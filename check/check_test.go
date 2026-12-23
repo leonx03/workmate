@@ -31,6 +31,7 @@ import (
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/app"
 	"github.com/leonx03/workmate/internal/github"
+	"github.com/leonx03/workmate/internal/memory"
 	"github.com/leonx03/workmate/internal/wire"
 	"tailscale.com/net/netns"
 	"tailscale.com/tailcfg"
@@ -126,7 +127,10 @@ func (w *world) startApp() {
 	os.MkdirAll(home, 0o700)
 	w.host = &agent.Host{Env: []string{"HOME=" + home, "USERPROFILE=" + home, "CLAUDE_CONFIG_DIR=" + home, "ANTHROPIC_BASE_URL=" + w.model,
 		"ANTHROPIC_API_KEY=check", "ANTHROPIC_AUTH_TOKEN=", "CLAUDE_CODE_OAUTH_TOKEN=", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1"}}
-	core, err := app.Open(app.Options{Dir: w.appDir, Version: "check", Client: n.HTTPClient(), Agent: w.host, GitHub: w.github})
+	core, err := app.Open(app.Options{Dir: w.appDir, Version: "check", Client: n.HTTPClient(), Agent: w.host, GitHub: w.github,
+		// This starts more agents in half a minute than a small computer has
+		// room for. Waiting for memory has a test of its own.
+		Memory: func() (memory.Room, error) { return memory.Room{Total: 64 << 30, Free: 48 << 30}, nil }})
 	if err != nil {
 		w.t.Fatal(err)
 	}
