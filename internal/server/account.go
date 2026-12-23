@@ -24,8 +24,13 @@ func (s *Server) account(l *link, folder, where, id, model, atWork string) (a *w
 	}
 	s.mu.Lock()
 	list := slices.Clone(l.hello.Accounts)
+	asks := map[string]bool{} // they need a yes of a person first
 	if f := rights.Around(l.hello.Rights, folder); f != nil {
-		list = slices.DeleteFunc(list, func(a wire.Account) bool { _, in := f.Who[a.ID]; return !in })
+		list = slices.DeleteFunc(list, func(a wire.Account) bool {
+			level := rights.Level(f, a.ID, rights.Real(&a, model))
+			asks[a.ID] = level == wire.Asks
+			return level == wire.No
+		})
 	}
 	s.mu.Unlock()
 	kind, chosen := strings.CutPrefix(id, auto)
@@ -35,7 +40,7 @@ func (s *Server) account(l *link, folder, where, id, model, atWork string) (a *w
 		}
 		return nil, false
 	}
-	most := -1.0
+	most := -1000.0
 	for i := range list {
 		x := &list[i]
 		if x.Kind != kind || !x.SignedIn || !slices.ContainsFunc(x.Models, func(m wire.Model) bool { return m.ID == model }) {
@@ -47,6 +52,9 @@ func (s *Server) account(l *link, folder, where, id, model, atWork string) (a *w
 		left, known := left(x, model, time.Now())
 		if x.ID == atWork && (left > 0 || !known) {
 			return x, true
+		}
+		if asks[x.ID] {
+			left -= 200 // only if there is no other
 		}
 		if left > most {
 			a, most = x, left

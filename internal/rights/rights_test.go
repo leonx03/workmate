@@ -8,7 +8,8 @@ import (
 )
 
 func list() []wire.Folder {
-	return []wire.Folder{{Path: "/a", Sandbox: true, Who: map[string]wire.Rule{"x": {Write: wire.Asks, Run: wire.Asks, Net: wire.No, Push: wire.No}}}}
+	return []wire.Folder{{Path: "/a", Sandbox: true, Who: map[string]wire.Rule{"x": {Write: wire.Asks, Run: wire.Asks, Net: wire.No, Push: wire.No}, "z": Default},
+		Models: map[string]map[string]string{"z": {"big": wire.No}}}}
 }
 
 func TestWhatIsWider(t *testing.T) {
@@ -23,6 +24,12 @@ func TestWhatIsWider(t *testing.T) {
 		{wire.Change{What: wire.Who, Account: "y", To: wire.Yes}, true},
 		{wire.Change{What: wire.Who, Account: "x", To: wire.Yes}, false},
 		{wire.Change{What: wire.Who, Account: "x", To: wire.No}, false},
+		{wire.Change{What: wire.Who, Account: "x", To: wire.Asks}, false},
+		{wire.Change{What: wire.Who, Account: "y", To: wire.Asks}, false}, // that is how it was
+		{wire.Change{What: wire.Who, Account: "x", Model: "small", To: wire.No}, false},
+		{wire.Change{What: wire.Who, Account: "y", Model: "small", To: wire.Yes}, true},
+		{wire.Change{What: wire.Who, Account: "z", Model: "big", To: wire.Asks}, true},
+		{wire.Change{What: wire.Who, Account: "z", Model: "big", To: ""}, true}, // goes back to the yes of its account
 		{wire.Change{What: wire.Direct, To: wire.Yes}, true},
 		{wire.Change{What: wire.Link, Folder: "/b", To: wire.Yes}, true},
 		{wire.Change{What: wire.Link, To: wire.No}, false},
@@ -43,10 +50,10 @@ func TestWhatIsWider(t *testing.T) {
 
 func TestWhatCannotBe(t *testing.T) {
 	for _, c := range []wire.Change{
-		{Folder: "/a", What: wire.Write, Account: "y", To: wire.Yes},
+		{Folder: "/a", What: wire.Who, Account: "x", To: ""},
 		{Folder: "/a", What: wire.Write, Account: "x", To: "always"},
 		{Folder: "/a", What: "everything", Account: "x", To: wire.Yes},
-		{Folder: "/a", What: wire.Who, Account: "x", To: wire.Asks},
+		{Folder: "/a", What: wire.Direct, To: wire.Asks},
 		{Folder: "/a", What: wire.Sandbox, To: wire.No},
 		{Folder: "/b", What: wire.Direct, To: wire.Yes},
 		{What: wire.Link, To: wire.Yes},
@@ -59,6 +66,33 @@ func TestWhatCannotBe(t *testing.T) {
 	Apply(old, wire.Change{Folder: "/a", What: wire.Who, Account: "x", To: wire.No})
 	if !Same(old, list()) {
 		t.Error("a change shows in the old list")
+	}
+}
+
+// Without rules of its own a person decides everything, and "ask first" must
+// not quietly give more than that.
+func TestAskFirstGivesNoOtherRights(t *testing.T) {
+	out, wider, err := Apply(list(), wire.Change{Folder: "/a", What: wire.Who, Account: "new", To: wire.Asks})
+	if r := out[0].Who["new"]; err != nil || wider || r.Write != wire.Asks || r.Run != wire.Asks {
+		t.Errorf("%+v %v %v", r, wider, err)
+	}
+}
+
+func TestLevel(t *testing.T) {
+	f := &wire.Folder{Who: map[string]wire.Rule{"yes": Default, "no": {Use: wire.No}, "ask": {Use: wire.Asks}, "odd": {Use: "always"}},
+		Models: map[string]map[string]string{"yes": {"m-2": wire.No}, "no": {"m-1": wire.Yes}},
+		Known:  map[string][]string{"yes": {"m-1", "m-2"}, "ask": {"m-1"}}}
+	for _, c := range []struct{ account, model, want string }{
+		{"yes", "m-1", wire.Yes}, {"yes", "m-2", wire.No}, {"yes", "m-3", wire.Asks}, {"yes", "", wire.Asks},
+		{"no", "m-1", wire.Yes}, {"no", "m-3", wire.No}, {"no", "", wire.No},
+		{"ask", "m-1", wire.Asks}, {"ask", "m-3", wire.Asks}, {"odd", "m-1", wire.No}, {"new", "m-1", wire.Asks},
+	} {
+		if got := Level(f, c.account, c.model); got != c.want {
+			t.Errorf("%s with %q: %s, want %s", c.account, c.model, got, c.want)
+		}
+	}
+	if !Ever(f, "no") || Ever(f, "odd") {
+		t.Error("Ever")
 	}
 }
 
@@ -107,13 +141,16 @@ func TestTakingOwnRulesAwayCanGiveMore(t *testing.T) {
 		outer, inner wire.Folder
 		wider        bool
 	}{
-		"the same":            {wire.Folder{Sandbox: true, Who: all}, wire.Folder{Sandbox: true, Who: all}, false},
-		"the outer has less":  {wire.Folder{Sandbox: true, Who: some}, wire.Folder{Sandbox: true, Who: all}, false},
-		"another account":     {wire.Folder{Sandbox: true, Who: all}, wire.Folder{Sandbox: true, Who: some}, true},
-		"a higher level":      {wire.Folder{Sandbox: true, Who: some}, wire.Folder{Sandbox: true, Who: strict}, true},
-		"work without a wall": {wire.Folder{Sandbox: true, Direct: true, Who: some}, wire.Folder{Sandbox: true, Who: some}, true},
-		"other repositories":  {wire.Folder{Sandbox: true, Who: some, Repos: []string{"me/a"}}, wire.Folder{Sandbox: true, Who: some, Repos: []string{"me/b"}}, true},
-		"the same ones":       {wire.Folder{Sandbox: true, Who: some, Repos: []string{"me/a"}}, wire.Folder{Sandbox: true, Who: some}, false},
+		"the same":                 {wire.Folder{Sandbox: true, Who: all}, wire.Folder{Sandbox: true, Who: all}, false},
+		"the outer has less":       {wire.Folder{Sandbox: true, Who: some}, wire.Folder{Sandbox: true, Who: all}, false},
+		"another account":          {wire.Folder{Sandbox: true, Who: all}, wire.Folder{Sandbox: true, Who: some}, true},
+		"a higher level":           {wire.Folder{Sandbox: true, Who: some}, wire.Folder{Sandbox: true, Who: strict}, true},
+		"a model that never may":   {wire.Folder{Sandbox: true, Who: some}, wire.Folder{Sandbox: true, Who: some, Models: map[string]map[string]string{"x": {"big": wire.No}}}, true},
+		"never against a question": {wire.Folder{Sandbox: true, Who: some}, wire.Folder{Sandbox: true, Who: map[string]wire.Rule{"x": Default, "y": {Use: wire.No}}}, true},
+		"past the VPN":             {wire.Folder{Sandbox: true, NoVPN: true, Who: some}, wire.Folder{Sandbox: true, Who: some}, true},
+		"work without a wall":      {wire.Folder{Sandbox: true, Direct: true, Who: some}, wire.Folder{Sandbox: true, Who: some}, true},
+		"other repositories":       {wire.Folder{Sandbox: true, Who: some, Repos: []string{"me/a"}}, wire.Folder{Sandbox: true, Who: some, Repos: []string{"me/b"}}, true},
+		"the same ones":            {wire.Folder{Sandbox: true, Who: some, Repos: []string{"me/a"}}, wire.Folder{Sandbox: true, Who: some}, false},
 	} {
 		c.outer.Path, c.inner.Path = "/a", "/a/b"
 		if _, wider, err := Apply([]wire.Folder{c.outer, c.inner}, wire.Change{Folder: "/a/b", What: wire.Link, To: wire.No}); err != nil || wider != c.wider {

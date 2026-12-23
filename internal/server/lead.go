@@ -135,8 +135,20 @@ func (s *Server) mayLead(me wire.Session, l *link, folder string) bool {
 	if f == nil || !rights.Within(me.Folder, folder) {
 		return false
 	}
-	_, in := f.Who[me.Account]
-	return in
+	return opens(f, rights.Around(l.hello.Rights, me.Folder), l.hello.Accounts, me)
+}
+
+// opens reports whether what is kept of a linked folder is open to a session.
+// Its own folder asked before it started. What asks first elsewhere does not
+// open what sessions there said and shared.
+func opens(f, own *wire.Folder, accounts []wire.Account, me wire.Session) bool {
+	level := wire.Asks
+	for _, a := range accounts {
+		if a.ID == me.Account {
+			level = rights.Level(f, a.ID, rights.Real(&a, me.Model))
+		}
+	}
+	return level == wire.Yes || level == wire.Asks && f.Path == own.Path
 }
 
 // under lists the sessions that a leading session may reach.
@@ -201,7 +213,7 @@ func (s *Server) leadLook(me wire.Session, l *link) (wire.Led, error) {
 		}
 		names := []string{}
 		for _, a := range accounts {
-			if _, in := f.Who[a.ID]; in {
+			if rights.Ever(&f, a.ID) {
 				names, used[a.ID] = append(names, a.Name), true
 			}
 		}
@@ -294,7 +306,7 @@ func (s *Server) leadStart(me wire.Session, l *link, q wire.Lead) (wire.Led, err
 			}
 		}
 		s.mu.Unlock()
-		if acc, _ := s.account(l, q.Folder, where, id, "", ""); acc == nil || !strings.EqualFold(acc.Name, q.Account) {
+		if acc, _ := s.account(l, q.Folder, where, id, q.Model, ""); acc == nil || !strings.EqualFold(acc.Name, q.Account) {
 			return none, errors.New("this account may not work in that folder")
 		}
 	}

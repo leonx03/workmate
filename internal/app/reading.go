@@ -81,14 +81,14 @@ func (a *App) closedIn(folder string) []string {
 // mayRead says whether a session may read a real path without a question: in
 // the folder where it started and what is below that, and where a person let it.
 func (a *App) mayRead(w work, real string) bool {
-	if shut(a.closed(), real) {
+	if shut(a.closed(), real) || never(a.Config().Folders, real, w.Account, w.Real) {
 		return false
 	}
 	if slices.ContainsFunc(w.Reads, func(p string) bool { return within(p, real) }) {
 		return true
 	}
 	folder, err := filepath.EvalSymlinks(w.Folder)
-	return err == nil && w.Place != wire.Sandbox && within(folder, real) && !shut(a.hidden(a.Config().Folders, w.Folder, w.Account), real)
+	return err == nil && w.Place != wire.Sandbox && within(folder, real) && !shut(a.hidden(a.Config().Folders, w.Folder, w.Account, w.Real), real)
 }
 
 const maxRead = 256 << 10
@@ -107,6 +107,9 @@ func (a *App) readOutside(session string, w work, input json.RawMessage) (string
 	}
 	if shut(a.closed(), real) {
 		return "this holds sign-ins or keys, and stays closed", false
+	}
+	if never(a.Config().Folders, real, w.Account, w.Real) {
+		return "the user decided that this model may never read here", false
 	}
 	if !a.mayRead(w, real) {
 		detail := "read: " + real + "\nsession: " + a.accountName(w.Account) + " in " + w.Folder +
@@ -183,20 +186,28 @@ func line(s string) string {
 	return s
 }
 
-// hidden lists the linked folders inside another one that a session of this
-// account may not read without a question, because it may not work there. For
-// an own model there are none: what it reads stays with the user.
-func (a *App) hidden(list []wire.Folder, folder, account string) []string {
-	if a.own(account) {
-		return nil
-	}
+// hidden lists the linked folders inside another one that a session may not
+// read without a question, because its model may not simply work there. An own
+// model reads them unless somebody set that: what it reads stays with the user.
+func (a *App) hidden(list []wire.Folder, folder, account, model string) []string {
+	own := a.own(account)
 	out := []string{}
 	for _, f := range list {
-		if _, in := f.Who[account]; !in && f.Path != folder && within(folder, f.Path) {
+		if _, set := f.Who[account]; own && !set || f.Path == folder || !within(folder, f.Path) {
+			continue
+		}
+		if rights.Level(&f, account, model) != wire.Yes {
 			out = append(out, f.Path)
 		}
 	}
 	return out
+}
+
+// never reports whether a path is in a linked folder that this model may never
+// reach. There it cannot ask either.
+func never(list []wire.Folder, path, account, model string) bool {
+	f := rights.Around(list, path)
+	return f != nil && rights.Level(f, account, model) == wire.No
 }
 
 // own reports whether an account is an own model.
@@ -208,6 +219,6 @@ func (a *App) own(account string) bool {
 // one project: nothing changes there without a question.
 func careful(list []wire.Folder, folder, account string) {
 	if f := rights.Find(list, folder); f != nil {
-		f.Who[account] = wire.Rule{Write: wire.Asks, Run: wire.Asks, Net: wire.Asks, Push: wire.Asks}
+		f.Who[account] = wire.Rule{Use: f.Who[account].Use, Write: wire.Asks, Run: wire.Asks, Net: wire.Asks, Push: wire.Asks}
 	}
 }

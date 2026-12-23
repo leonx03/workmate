@@ -120,7 +120,7 @@ func (a *App) lead(session, tool string, in json.RawMessage) (string, bool) {
 }
 
 // foldersFor lists the folders in one that the server lets a session reach,
-// without those where its account may not work.
+// without those where it may not simply work.
 func (a *App) foldersFor(session, path string) (string, bool) {
 	if err := a.workable(path); err != nil {
 		return err.Error(), false
@@ -129,13 +129,13 @@ func (a *App) foldersFor(session, path string) (string, bool) {
 	if err != nil {
 		return "this folder cannot be read", false
 	}
-	linked, account := a.Config().Folders, a.works.get(session).Account
+	linked, w := a.Config().Folders, a.works.get(session)
 	out := []string{}
 	for _, e := range list {
 		in := filepath.Join(path, e.Name)
 		if f := rights.Around(linked, in); f == nil {
 			continue
-		} else if _, may := f.Who[account]; may {
+		} else if lets(linked, f, w) {
 			out = append(out, in)
 		}
 	}
@@ -170,8 +170,10 @@ func (a *App) askLead(q wire.Lead) (got wire.Led, err error) {
 
 // mayMerge goes by the right to push: in the folder, and in the one around it
 // that the repository is linked to.
-func mayMerge(list []wire.Folder, folder, account, repo string) bool {
-	may := func(f *wire.Folder) bool { return f != nil && rights.Least(f.Who[account].Push, wire.Yes) != wire.No }
+func mayMerge(list []wire.Folder, w work, folder, repo string) bool {
+	may := func(f *wire.Folder) bool {
+		return f != nil && lets(list, f, w) && rights.Least(rights.Of(f, w.Account).Push, wire.Yes) != wire.No
+	}
 	for i, f := range list {
 		if within(f.Path, folder) && slices.ContainsFunc(f.Repos, func(r string) bool { return strings.EqualFold(r, repo) }) && !may(&list[i]) {
 			return false
@@ -202,7 +204,7 @@ func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 		if err != nil {
 			return err
 		}
-		if !mayMerge(a.Config().Folders, got.Folder, a.works.get(session).Account, q.Repo) {
+		if !mayMerge(a.Config().Folders, a.works.get(session), got.Folder, q.Repo) {
 			return errors.New("this account may not push in that folder, so it may not merge there either")
 		}
 		return nil

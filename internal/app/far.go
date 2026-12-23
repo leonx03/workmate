@@ -50,7 +50,7 @@ func (a *App) useComputer(session string, w work, input json.RawMessage) (string
 	}
 	if q.Do == wire.FarRun || q.Do == wire.FarStart {
 		f := rights.Around(a.Config().Folders, w.Folder)
-		if f == nil || rights.Least(f.Who[w.Account].Run, f.Who[w.Account].Write) == wire.No {
+		if f == nil || rights.Least(rights.Of(f, w.Account).Run, rights.Of(f, w.Account).Write) == wire.No {
 			return "This account may not run commands in this folder, so it may not do that elsewhere either.", false
 		}
 	}
@@ -244,8 +244,9 @@ func (a *App) carryOut(ctx context.Context, x *far) {
 }
 
 var (
-	errFarOff  = errors.New("the user does not let sessions use this computer")
-	errRefused = errors.New("The user did not allow this. Do not ask it again unless they say so.")
+	errFarOff   = errors.New("the user does not let sessions use this computer")
+	errFarNever = errors.New("the user decided that this model may never work there")
+	errRefused  = errors.New("The user did not allow this. Do not ask it again unless they say so.")
 )
 
 func (a *App) farDo(ctx context.Context, x *far) (string, error) {
@@ -296,6 +297,9 @@ func (a *App) farRead(ctx context.Context, x *far) (string, error) {
 	if shut(a.closed(), real) {
 		return "", errors.New("this holds sign-ins or keys, and stays closed")
 	}
+	if a.farNever(x, real) {
+		return "", errFarNever
+	}
 	// Two requests at once ask one question.
 	f := &a.fars
 	f.mu.Lock()
@@ -318,7 +322,7 @@ func (a *App) farRead(ctx context.Context, x *far) (string, error) {
 	if !a.farAsk(ctx, x, "Read", real, "read: "+real, "After a yes this session may read this, and all that is below it, and copy files from it to its shared files, until Workmate stops on this computer. Sign-ins and keys stay closed. The model, and who runs it, sees what it reads.") {
 		return "", errRefused
 	}
-	if now, err := realPath(path); err != nil || now != real || shut(a.closed(), now) || !a.Config().Far {
+	if now, err := realPath(path); err != nil || now != real || shut(a.closed(), now) || a.farNever(x, now) || !a.Config().Far {
 		return "", errors.New("this is not there, or it is not what the user was asked about")
 	}
 	f.mu.Lock()
@@ -328,6 +332,14 @@ func (a *App) farRead(ctx context.Context, x *far) (string, error) {
 	}
 	f.reads[x.Session] = append(f.reads[x.Session], real)
 	return real, nil
+}
+
+// farNever reports whether the model that asks may never work in a linked
+// folder of this computer. The accounts of the computers go by their names.
+func (a *App) farNever(x *far, real string) bool {
+	return slices.ContainsFunc(a.accounts(), func(y wire.Account) bool {
+		return y.Kind == x.Kind && strings.EqualFold(y.Name, x.Account) && never(a.Config().Folders, real, y.ID, rights.Real(&y, x.Model))
+	})
 }
 
 // farAsk asks a person, in the session, and waits. All words but the reason are
@@ -383,6 +395,13 @@ func (a *App) farRun(ctx context.Context, x *far) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	never := func() bool {
+		real, err := realPath(dir)
+		return err == nil && a.farNever(x, real)
+	}
+	if never() {
+		return "", errFarNever
+	}
 	tool, about := "Run", "This runs with all your rights on this computer and reaches everything there. The session gets the output."
 	if x.Do == wire.FarStart {
 		tool, about = "Start", "This runs with all your rights on this computer and reaches everything there. It goes on when the session ends; stop it there yourself."
@@ -392,6 +411,9 @@ func (a *App) farRun(ctx context.Context, x *far) (string, error) {
 	}
 	if !a.Config().Far {
 		return "", errFarOff
+	}
+	if never() {
+		return "", errFarNever
 	}
 	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
 		return "", errors.New("there is no folder " + dir + " on that computer")

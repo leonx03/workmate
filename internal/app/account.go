@@ -73,6 +73,8 @@ func (a *App) RemoveAccount(id string) error {
 		c.Folders = rights.Clone(c.Folders)
 		for _, f := range c.Folders {
 			delete(f.Who, id)
+			delete(f.Models, id)
+			delete(f.Known, id)
 		}
 	})
 }
@@ -128,6 +130,9 @@ func (a *App) readUsage(ctx context.Context, x agent.Account) {
 		u.Problem = err.Error()
 	}
 	a.usage[x.ID] = u
+	if len(u.Models) > 0 {
+		go a.remember()
+	}
 }
 
 func (a *App) tellAccounts(ctx context.Context) {

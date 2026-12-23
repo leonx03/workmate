@@ -422,6 +422,45 @@ func TestUseOwnComputer(t *testing.T) {
 	}
 }
 
+// A model that may never work in a folder does not reach it from elsewhere.
+func TestNeverHoldsFromElsewhere(t *testing.T) {
+	n, phone := newNetwork(t)
+	here, there := n.computer("here"), n.computer("there")
+	work := folder(t, filepath.Dir(here.opt.Dir), "work")
+	linkDirect(t, here, work)
+	place := folder(t, filepath.Dir(there.opt.Dir), "stuff")
+	note := filepath.Join(place, "note.txt")
+	os.WriteFile(note, []byte("plum"), 0o600)
+	linkDirect(t, there, place)
+	if err := there.SetFar(true); err != nil {
+		t.Fatal(err)
+	}
+	s := n.session(phone, here, work, "c")
+	ask := func(do string) chan result {
+		return use(here, s, "use_computer", map[string]any{"do": do, "computer": "there", "path": place, "command": "cat note.txt"})
+	}
+	eventually(t, "the switch is known", func() bool { return strings.Contains(get(t, ask("list")).text, "there (") })
+
+	// The right is taken away while the question is open, and after a yes.
+	c := ask("look")
+	q := n.ask(phone, s, 1)
+	if err := there.Change("me", true, false, wire.Change{Folder: place, Account: "c", What: wire.Who, To: wire.No}); err != nil {
+		t.Fatal(err)
+	}
+	n.answer(phone, s, q.ID, true)
+	if r := get(t, c); r.ok || strings.Contains(r.text, "note.txt") {
+		t.Errorf("%+v", r)
+	}
+	there.fars.mu.Lock()
+	there.fars.reads = map[string][]string{s: {place}}
+	there.fars.mu.Unlock()
+	for _, do := range []string{"look", "get", "run", "start"} {
+		if r := get(t, ask(do)); r.ok || !strings.Contains(r.text, "never work there") {
+			t.Errorf("%s: %+v", do, r)
+		}
+	}
+}
+
 // What a computer began and lost by a restart is never done twice.
 func TestARestartDoesNotRepeat(t *testing.T) {
 	n, phone := newNetwork(t)
@@ -454,6 +493,29 @@ func TestARestartDoesNotRepeat(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	if b, _ := os.ReadFile(proof); string(b) != "x\n" {
 		t.Errorf("it ran %q", b)
+	}
+}
+
+// What asks first, or is never, stays closed from the folder around it.
+func TestSharedFilesFollowTheRights(t *testing.T) {
+	n, phone := newNetwork(t)
+	a := n.computer("pc")
+	top := folder(t, filepath.Dir(a.opt.Dir), "top")
+	linkDirect(t, a, top)
+	for name, to := range map[string]string{"yes": wire.Yes, "asks": wire.Asks, "never": wire.No} {
+		in := folder(t, top, name)
+		linkDirect(t, a, in)
+		if err := a.Change("me", true, false, wire.Change{Folder: in, Account: "c", What: wire.Who, To: to}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := n.session(phone, a, top, "c")
+	os.WriteFile(filepath.Join(top, "a.txt"), []byte("x"), 0o600)
+	for name, open := range map[string]bool{"yes": true, "asks": false, "never": false} {
+		r := get(t, use(a, s, "shared_files", map[string]any{"do": "share", "path": "a.txt", "folder": "top/" + name}))
+		if r.ok != open || !open && !strings.Contains(r.text, "only shares files in its own folder") {
+			t.Errorf("%s: %+v", name, r)
+		}
 	}
 }
 

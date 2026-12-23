@@ -28,6 +28,7 @@ import (
 	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/github"
 	"github.com/leonx03/workmate/internal/memory"
+	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -43,7 +44,9 @@ type Config struct {
 
 	Accounts []agent.Account `json:"accounts"`
 	Folders  []wire.Folder   `json:"folders"`
+	VPN      *VPN            `json:"vpn,omitempty"`
 	Cut      *int64          `json:"cut,omitempty"`     // the last narrowing from the server; nothing before the first connection
+	Asking   bool            `json:"asking,omitempty"`  // the rights know of asking first; before that, who was not in them might not work
 	Far      bool            `json:"far,omitempty"`     // sessions elsewhere may ask things of this computer
 	Pending  []wire.Cut      `json:"pending,omitempty"` // narrowings that the server does not know yet
 }
@@ -71,11 +74,13 @@ type App struct {
 	relink context.CancelFunc
 	taken  map[string]bool // commands that were carried out
 	lives  map[string]*liveFeed
+	asks   map[string]question     // of Workmate itself, that are open
 	usage  map[string]wire.Account // by account
 	stale  map[string]string       // by kind, why its agent could not be updated
 	look   chan struct{}           // asks for a fresh look at the usage
 	works  works
 	boxes  sandboxes
+	vpn    vpns
 	repos  repos
 	memory waiting
 	setup  sync.Mutex // held while the setup changes
@@ -105,7 +110,7 @@ func Open(opt Options) (*App, error) {
 	if opt.Memory == nil {
 		opt.Memory = memory.Now
 	}
-	a := &App{opt: opt, link: Connecting, taken: map[string]bool{}, lives: map[string]*liveFeed{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}}
+	a := &App{opt: opt, link: Connecting, taken: map[string]bool{}, lives: map[string]*liveFeed{}, asks: map[string]question{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}}
 	b, err := os.ReadFile(filepath.Join(opt.Dir, "config.json"))
 	if err == nil {
 		err = json.Unmarshal(b, &a.cfg)
@@ -126,6 +131,14 @@ func Open(opt Options) (*App, error) {
 			who[x.ID] = wire.Rule{Write: wire.Asks, Run: wire.Asks, Net: wire.Asks, Push: wire.Asks}
 		}
 		a.cfg.Folders, a.cfg.Folder = []wire.Folder{{Path: a.cfg.Folder, Sandbox: true, Direct: true, Who: who}}, ""
+		if err := a.save(); err != nil {
+			return nil, err
+		}
+	}
+	if !a.cfg.Asking {
+		a.cfg.Folders = rights.Clone(a.cfg.Folders)
+		keepOut(a.cfg.Folders, a.cfg.Accounts)
+		a.cfg.Asking = true
 		if err := a.save(); err != nil {
 			return nil, err
 		}
@@ -268,6 +281,9 @@ func (a *App) Run(ctx context.Context) {
 	if slices.ContainsFunc(a.Config().Folders, func(f wire.Folder) bool { return f.Sandbox }) {
 		go a.prepareSandbox()
 	}
+	if a.usesVPN() {
+		go a.connectVPN()
+	}
 	wg.Go(func() { a.getRepos(ctx) })
 	wg.Go(func() { a.updateAgents(ctx) })
 	for ctx.Err() == nil {
@@ -288,6 +304,7 @@ func (a *App) Run(ctx context.Context) {
 	a.works.pending.Wait()
 	a.opt.Agent.Close()
 	wg.Wait()
+	a.dropVPN()
 }
 
 func (a *App) setLink(s string) {
@@ -415,7 +432,7 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	}
 	if c.Type == "stop" {
 		a.memory.stop(c.Session)
-		a.opt.Agent.Interrupt(c.Session)
+		a.interrupt(c.Session)
 		return
 	}
 	id := c.Type + ":" + c.ID
@@ -443,13 +460,13 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	a.outbox.add(c.Session, wire.Event{Kind: wire.Got, ID: id, At: time.Now().UnixMilli()})
 	switch c.Type {
 	case wire.Answer:
-		a.opt.Agent.Answer(c.Session, c.ID, c.OK, false)
+		a.answered(c.Session, c.ID, c.OK, false)
 	case wire.User, wire.Compact:
 		if c.Place == "" {
 			c.Place = wire.Direct
 		}
 		// The rules of this computer decide, whatever the server says.
-		err := allowed(a.Config().Folders, c.Folder, c.Account, c.Place)
+		var err error
 		if i < 0 {
 			err = errors.New("this account is not on this computer any more")
 		} else if err == nil {

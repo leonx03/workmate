@@ -16,7 +16,7 @@ func TestLookingOnTheDiskOfAComputer(t *testing.T) {
 	n.join("phone", "")
 	zero := int64(0)
 	h := withFolder(&zero)
-	h.Rights = []wire.Folder{{Path: `D:\Work`, Root: true, Sandbox: true, Who: map[string]wire.Rule{"a": rights.Default}}, {Path: `D:\Work\Client`, Sandbox: true, Who: map[string]wire.Rule{"b": rights.Default}}}
+	h.Rights = []wire.Folder{{Path: `D:\Work`, Root: true, Sandbox: true, Who: map[string]wire.Rule{"a": rights.Default, "b": {Use: wire.No}}}, {Path: `D:\Work\Client`, Sandbox: true, Who: map[string]wire.Rule{"a": {Use: wire.No}, "b": rights.Default}}}
 	at := func(folder string) string {
 		return "/api/folders?computer=" + pc + "&folder=" + url.QueryEscape(folder)
 	}

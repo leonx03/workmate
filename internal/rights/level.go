@@ -1,0 +1,82 @@
+package rights
+
+import (
+	"slices"
+
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// Level says whether an account may work in a folder with a model: yes, only
+// after a person said so in that session, or no. The model goes by its full
+// name; empty is a model that is not known. What nobody has set, and a model
+// that came later, gets no more than a question.
+func Level(f *wire.Folder, account, model string) string {
+	r, in := f.Who[account]
+	if !in {
+		return wire.Asks
+	}
+	own, known := f.Models[account], f.Known[account]
+	if l, ok := own[model]; ok && model != "" {
+		return Least(l, wire.Yes)
+	}
+	use := r.Use
+	if use == "" {
+		use = wire.Yes
+	}
+	if model == "" && len(own) > 0 || len(known) > 0 && !slices.Contains(known, model) {
+		return Least(use, wire.Asks)
+	}
+	return Least(use, wire.Yes)
+}
+
+// Ever reports whether an account can work in a folder with any model.
+func Ever(f *wire.Folder, account string) bool {
+	if Level(f, account, "") != wire.No {
+		return true
+	}
+	for _, l := range f.Models[account] {
+		if l != wire.No {
+			return true
+		}
+	}
+	return false
+}
+
+// Of returns what an account may do in a folder. If nobody set that, a person
+// decides about everything.
+func Of(f *wire.Folder, account string) wire.Rule {
+	if r, in := f.Who[account]; in {
+		return r
+	}
+	return wire.Rule{Use: wire.Asks, Write: wire.Asks, Run: wire.Asks, Net: wire.Asks, Push: wire.Asks}
+}
+
+// Real returns the full name of a model of an account. A short name, such as
+// that of a family, can mean another model tomorrow. Empty means unknown.
+func Real(a *wire.Account, model string) string {
+	for _, m := range a.Models {
+		if m.ID == model {
+			if m.Real != "" {
+				return m.Real
+			}
+			return m.ID
+		}
+	}
+	return ""
+}
+
+// more reports whether an account gets more in one version of a folder than
+// in another, with any model.
+func more(old, now *wire.Folder, account string) bool {
+	names := []string{"", "a model that does not exist yet"}
+	for _, f := range []*wire.Folder{old, now} {
+		names = append(names, f.Known[account]...)
+		for m := range f.Models[account] {
+			names = append(names, m)
+		}
+	}
+	return slices.ContainsFunc(names, func(m string) bool {
+		a, b := Level(old, account, m), Level(now, account, m)
+		return Least(a, b) != b
+	})
+}

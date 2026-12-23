@@ -118,7 +118,7 @@ func (a *App) takeFile(ctx context.Context, session string, w work, look bool, n
 		return "", errors.New("this name cannot be used here")
 	}
 	if w.Place != wire.Sandbox {
-		if f := rights.Around(a.Config().Folders, w.Folder); f == nil || rights.Least(f.Who[w.Account].Write, wire.Yes) == wire.No {
+		if f := rights.Around(a.Config().Folders, w.Folder); f == nil || rights.Least(rights.Of(f, w.Account).Write, wire.Yes) == wire.No {
 			return "", errors.New("this account may not change files in this folder, so it cannot take a copy")
 		}
 	}
