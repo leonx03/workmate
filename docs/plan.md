@@ -92,7 +92,7 @@ In a newly linked folder your own models are on and outside models are off, unti
 
 The rules of the deepest linked folder win. A folder can be linked on several computers as the same project; that is what makes taking over possible.
 
-Linking a folder or widening its rights is done on the computer itself. From a phone you can see links, narrow them and remove them, but not widen them. Otherwise one lost phone would open every computer.
+**Widening counts on one computer, narrowing counts everywhere.** Linking a folder or widening its rights is done on the computer itself, and only for that computer. Narrowing works from any device and applies at once to every computer where the folder is linked. From a phone you can see links, narrow them and remove them. That way one lost phone or one computer in the wrong hands cannot open the same folder on the others.
 
 ## How a session is kept
 
