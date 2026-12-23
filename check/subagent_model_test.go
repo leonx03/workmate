@@ -50,9 +50,12 @@ func TestSubagentModel(t *testing.T) {
 		{openAI(t, between.URL), "gpt-6-sol", "gpt-5.6", "gpt-6-luna", false},
 	} {
 		t.Run(k.account.ID, func(t *testing.T) {
-			done := make(chan wire.Event, 1000)
+			done, seen := make(chan wire.Event, 1000), []string{}
 			h := &agent.Host{Env: []string{"ANTHROPIC_BASE_URL=" + between.URL, "ANTHROPIC_API_KEY=check", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1"},
 				Emit: func(_ string, ev wire.Event) {
+					mu.Lock()
+					seen = append(seen, ev.Kind+" "+ev.Tool+" "+ev.Text)
+					mu.Unlock()
 					if ev.Kind == wire.Done {
 						done <- ev
 					}
@@ -69,7 +72,9 @@ func TestSubagentModel(t *testing.T) {
 				select {
 				case <-done:
 				case <-time.After(40 * time.Second):
-					t.Fatal("waited in vain")
+					mu.Lock()
+					defer mu.Unlock()
+					t.Fatalf("waited in vain with %s, requests %v, events %q", m, used, seen)
 				}
 				time.Sleep(time.Second) // for one that goes on by itself
 				mu.Lock()
