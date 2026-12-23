@@ -80,7 +80,7 @@ dialog .seats{flex-direction:column}dialog .seats .b{justify-content:space-betwe
 details{border-bottom:1px solid var(--line)}.pg details{border:0;border-top:1.5px solid var(--line)}.pg details>.in{margin:0 0 12px var(--in)}.pg .in>*{margin-bottom:10px}.nm{align-items:center;margin-bottom:6px}.nm>b{flex:1}.lv{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}details details{border:0;margin-left:var(--in)}
 .m{display:flex;align-items:center;justify-content:space-between;gap:10px;width:calc(100% - var(--in));min-height:48px;margin-left:var(--in);padding:0 10px 0 2ch;font-weight:600}.m:hover{background:var(--up)}dialog>.shut{margin-top:14px;width:100%;justify-content:center;position:sticky;bottom:0;background:var(--bg);box-shadow:0 14px var(--bg),0 -8px var(--bg)}.who .pick{flex:0 1 auto}.who .mdl{font-size:14px}.who>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* How full the conversation is: a bar with a notch where it is compacted. */
-.who>span:empty{display:none}.fill{flex:1 1 165px;min-height:44px;border:1.5px solid var(--line);padding:4px 10px;display:flex;align-items:center;gap:1.2ch;white-space:nowrap;font-size:14px}.fill:hover,.fill[aria-expanded=true]{border-color:var(--ink)}.fill .mt{flex:1 1 40px}
+.who>span:empty{display:none}.fits{margin:0 var(--edge) 8px;max-width:var(--w);flex:none}.fill{flex:1 1 165px;min-height:44px;border:1.5px solid var(--line);padding:4px 10px;display:flex;align-items:center;gap:1.2ch;white-space:nowrap;font-size:14px}.fill:hover,.fill[aria-expanded=true]{border-color:var(--ink)}.fill .mt{flex:1 1 40px}
 .mt{position:relative;display:flex;height:14px;background:var(--up)}.mt i{height:100%;transition:width .5s}.mt u{position:absolute;top:-4px;bottom:-4px;width:3px;margin-left:-1px;background:var(--ink)}
 .c0{background:var(--fix)}.c1{background:var(--z)}.c2{background:var(--out)}.near .c1{background:var(--hot)}.near .c2{background:var(--hoto)}
 .spin::before{display:inline-block;width:2ch;content:"⠋";animation:sp .9s steps(1) infinite}
@@ -343,20 +343,24 @@ async function openSession(id) {
   const part = el('div', {class: 'a', hidden: true}); log.append(part);
   const mine = ses = {id, first: 1, last: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, answers: new Map};
   const input = el('textarea', {placeholder: 'Message', 'aria-label': 'Message', rows: '1', enterkeyhint: 'send',
-    oninput: () => { input.style.height = '44px'; input.style.height = Math.min(input.scrollHeight, 180) + 'px'; keep('draft/' + id, input.value) },
+    oninput: () => { input.style.height = '44px'; input.style.height = Math.min(input.scrollHeight, 180) + 'px'; keep('draft/' + id, input.value); showFit() },
     onkeydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) { e.preventDefault(); send() } }});
   input.value = load('draft/' + id, '');
   const button = el('button', {onclick: () => send()}, 'Send');
   const send = () => input.value.trim() && !button.disabled && attempt(async () => {
     const to = pick(who), now = row(), out = now.own && accountOf({...now, ...to})?.kind !== 'own';
+    const big = fit(now, to, input.value);
+    if (big?.stop && !confirm(big.text + '\n\nSend it anyway?')) return;
     if (out && !confirm('This session was private until now. May all of it go to an outside model?')) return;
     await call('POST', `/api/sessions/${id}/messages`, {text: input.value, ...to, share: out});
     keep('pick', to); ses.who.touched = false;
-    input.value = ''; input.style.height = '44px'; localStorage.removeItem('draft/' + id); log.scrollTop = log.scrollHeight;
+    input.value = ''; input.style.height = '44px'; showFit(); localStorage.removeItem('draft/' + id); log.scrollTop = log.scrollHeight;
   }, button);
   const row = () => state.sessions.find(x => x.id === id) || {};
+  const fits = el('p', {class: 'fits sm', role: 'status', hidden: true});
+  const showFit = ses.showFit = () => { const f = fit(row(), who.now(), input.value); fits.textContent = f?.text || ''; fits.className = 'fits sm' + (f?.stop ? ' bad' : ' dim'); fits.hidden = !f };
   const who = ses.who = picker(allowedIn(computer(row().computer), row().folder), row(), () => { who.touched = true; drawHead() });
-  $('main').replaceChildren(el('div', {id: 'head'}), log, ses.gauge = gauge(id), el('div', {class: 'who'}, who, ses.gauge.button, ses.known = el('span', {class: 'dim'})), el('div', {class: 'cmp'}, input, button));
+  $('main').replaceChildren(el('div', {id: 'head'}), log, ses.gauge = gauge(id), el('div', {class: 'who'}, who, ses.gauge.button, ses.known = el('span', {class: 'dim'})), fits, el('div', {class: 'cmp'}, input, button));
   drawHead();
   // The last known steps first, then what is new.
   const old = load('last/' + id, null);
@@ -389,7 +393,7 @@ function drawHead() {
   if (!ses.who.contains(document.activeElement)) ses.who.fill(allowedIn(c, s.folder), ses.who.touched ? ses.who.now() : s);
   const next = accounts(c).find(a => a.id === (ses.who.now().account.startsWith('auto:') ? s.account : ses.who.now().account));
   ses.known.replaceChildren((next?.limits || []).filter(l => period[l.name]).map(l => `${limitName(l.name)} ${Math.round(l.used)}%`).join(' · '));
-  ses.gauge.fill(s);
+  ses.gauge.fill(s); ses.showFit();
   h.replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, s.title), status(s),
       s.state === 'running' || s.state === 'asking' || s.compacting ? el('button', {class: 'i', 'aria-label': 'Stop', title: 'Stop', onclick: e => attempt(() => call('POST', `/api/sessions/${s.id}/stop`), e.currentTarget)}, '■') : null,
       el('button', {class: 'i', 'aria-label': 'Archive or delete', title: 'Archive or delete', 'aria-haspopup': 'dialog', onclick: () => putAway(s.id)}, '⋯')),
@@ -404,6 +408,20 @@ function room(s) {
   const c = s.context, kind = accountOf(s)?.kind, set = (state.rooms || {})[`${kind}/${s.model}`] || {}, most = c?.stop || c?.size || 0;
   const limit = set.limit && !set.manual ? Math.min(set.limit, most || set.limit) : most;
   return {c, kind, set, most, limit, near: !!limit && c.used >= limit * .8, full: limit ? Math.min(100, Math.round(c.used / limit * 100)) : 0};
+}
+// fit says what happens to the conversation with the model that is chosen, if
+// that is not simply going on. The window of a model is known from its server,
+// or from another session with it.
+function fit(s, to, text) {
+  const c = computer(s.computer), kind = kindOf(c, to.account), m = modelsOf(c, to.account).find(m => m.id === to.model);
+  if (!m) return null;
+  const seen = state.sessions.find(x => x.context?.size && x.model === m.id && accountOf(x)?.kind === kind)?.context;
+  const size = m.size || (state.rooms || {})[`${kind}/${m.id}`]?.size || seen?.size || 0, long = Math.round(text.length / 4);
+  const same = to.account === s.account || to.account === auto(accountOf(s)?.kind);
+  if (size && long + (s.context?.fixed || 12000) > size * .9) return {stop: true, text: `This message is about ${K(long)}, and ${m.name} holds ${K(size)} with everything else. Make it shorter, or send it in parts.`};
+  if (!same) return {text: 'Another account gets the last part of this conversation, after a summary if there is one. It does not get all of it.'};
+  if (size && m.id !== s.model && s.context?.used > size * .9) return {text: `This conversation is ${K(s.context.used)}, and ${m.name} holds ${K(size)}. ${kind === 'own' ? 'Compact it before you switch.' : 'It is compacted first.'}`};
+  return null;
 }
 function fullness(s) {
   const r = s.context && room(s);

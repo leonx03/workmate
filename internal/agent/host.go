@@ -112,7 +112,8 @@ type run struct {
 	stderr  *tail
 	p       protocol
 	box     Place
-	size    int // of an own model, as a person gave it
+	model   string // it started with
+	size    int    // of an own model, as a person gave it
 
 	mu      sync.Mutex // guards stdin and the fields below, and those of p
 	stdin   io.WriteCloser
@@ -262,7 +263,7 @@ func (h *Host) give(j Job, t turn) error {
 		}
 		r = nil
 	}
-	if r != nil && j.Account.Kind == wire.Own && r.size != j.Room.Size && r.rest() {
+	if r != nil && j.Account.Kind == wire.Own && j.Conversation != "" && (r.size != j.Room.Size || r.model != j.Model) && r.rest() {
 		r = nil // it only hears at its start how much the model holds
 	}
 	if r != nil && r.say(t) == nil {
@@ -289,7 +290,7 @@ func (h *Host) start(j Job) (*run, error) {
 	if j.Boxed != (j.Box != nil) {
 		return nil, ErrNoBox
 	}
-	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, box: j.Box, stderr: &tail{}, asks: map[string]question{}, gone: make(chan struct{})}
+	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, model: j.Model, box: j.Box, stderr: &tail{}, asks: map[string]question{}, gone: make(chan struct{})}
 	args := codexArgs(j)
 	var env []string
 	if j.Box != nil {

@@ -709,7 +709,7 @@ func (s *Server) deliver(id string, evs []wire.Event) {
 				c.Account, c.Model, c.Effort = ev.Account, ev.Model, ev.Effort
 				c.Room = s.roomFor(l, ev.Account, ev.Model)
 				if c.Agent = s.store.Conversation(id, ev.Account); c.Agent == "" {
-					c.History = s.store.History(id, ev.Seq)
+					c.History = s.store.History(id, ev.Seq, s.historyFor(l, ev.Account, ev.Model))
 				}
 			}
 			l.send(c)
