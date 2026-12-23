@@ -87,6 +87,7 @@ fragment F on PullRequest {
   repository { nameWithOwner }
   headRepositoryOwner { login }
   latestOpinionatedReviews(first: 50, writersOnly: true) { nodes { state } }
+  commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
 }`
 
 // question writes the request. All that comes from a repository goes in as a
@@ -122,6 +123,11 @@ type pull struct {
 	Repository     struct{ NameWithOwner string }
 	Head           struct{ Login string }                   `json:"headRepositoryOwner"`
 	Reviews        struct{ Nodes []struct{ State string } } `json:"latestOpinionatedReviews"`
+	Commits        struct {
+		Nodes []struct {
+			Commit struct{ StatusCheckRollup struct{ State string } }
+		}
+	}
 }
 
 func (c *Client) look(ctx context.Context, refs []Ref) ([][]wire.PR, error) {
@@ -199,7 +205,24 @@ func (c *Client) look(ctx context.Context, refs []Ref) ([][]wire.PR, error) {
 }
 
 func (p *pull) row() wire.PR {
-	return wire.PR{Repo: p.Repository.NameWithOwner, Number: p.Number, Title: p.Title, State: p.state()}
+	return wire.PR{Repo: p.Repository.NameWithOwner, Number: p.Number, Title: p.Title, State: p.state(), Checks: p.checks()}
+}
+
+// checks says how the checks of the last commit are doing. Without checks, and
+// after the end of a pull request, there is nothing to say.
+func (p *pull) checks() string {
+	if p.State != "OPEN" || len(p.Commits.Nodes) == 0 {
+		return ""
+	}
+	switch p.Commits.Nodes[0].Commit.StatusCheckRollup.State {
+	case "PENDING", "EXPECTED":
+		return wire.ChecksRunning
+	case "SUCCESS":
+		return wire.ChecksPassed
+	case "FAILURE", "ERROR":
+		return wire.ChecksFailed
+	}
+	return ""
 }
 
 func (p *pull) state() string {

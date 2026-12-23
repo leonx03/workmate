@@ -103,6 +103,52 @@ func Worktree(ctx context.Context, folder, path, branch string, hide ...string) 
 	return Branch(ctx, path), nil
 }
 
+// ErrWork says that a copy holds work that is nowhere else.
+var ErrWork = errors.New("there is work here that is not committed and pushed")
+
+// Remove takes away a copy and the branch that was made for it, but only if no
+// work gets lost: everything is committed, and each commit is also on another
+// branch or was pushed. Files that git ignores do not count as work.
+func Remove(ctx context.Context, folder, path, branch string) error {
+	elsewhere := func(name string) error {
+		only, err := run(ctx, folder, "rev-list", "-n", "1", name, "--not", "--exclude="+branch, "--branches", "--remotes", "--")
+		if err == nil && only != "" {
+			err = ErrWork
+		}
+		return err
+	}
+	if _, err := os.Lstat(filepath.Join(path, ".git")); err == nil {
+		// Asked for in full, whatever the settings of the repository say.
+		changes, err := run(ctx, path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
+		if err != nil {
+			return err
+		}
+		if changes != "" {
+			return ErrWork
+		}
+		head, err := run(ctx, path, "rev-parse", "--verify", "HEAD^{commit}")
+		if err != nil {
+			return err
+		}
+		if err := elsewhere(head); err != nil {
+			return err
+		}
+		if _, err := run(ctx, folder, "worktree", "remove", path); err != nil {
+			return err
+		}
+	} else if _, err := run(ctx, folder, "worktree", "prune"); err != nil {
+		return err
+	}
+	if known, err := has(ctx, folder, "refs/heads/"+branch); err != nil || !known {
+		return err
+	}
+	if err := elsewhere("refs/heads/" + branch); err != nil {
+		return err
+	}
+	_, err := run(ctx, folder, "branch", "-D", "--", branch)
+	return err
+}
+
 // exclude hides what Workmate puts in a folder from git, for this computer
 // only: nothing in the repository itself changes.
 func exclude(ctx context.Context, folder string, names []string) error {

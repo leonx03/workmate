@@ -173,3 +173,71 @@ func TestTokenOfGit(t *testing.T) {
 		t.Errorf("%q %v", tok, err)
 	}
 }
+
+func TestRemoveLosesNoWork(t *testing.T) {
+	const branch = "workmate/x"
+	there := func(path string) bool { _, err := os.Stat(path); return err == nil }
+	for name, c := range map[string]struct {
+		work func(t *testing.T, r, dir string)
+		goes bool // the copy
+	}{
+		"nothing done": {func(t *testing.T, r, dir string) {}, true},
+		"a new file": {func(t *testing.T, r, dir string) {
+			in(t, r, "config", "status.showUntrackedFiles", "no")
+			write(t, filepath.Join(dir, "new.txt"), "x")
+		}, false},
+		"a change":      {func(t *testing.T, r, dir string) { write(t, filepath.Join(dir, "a.txt"), "x") }, false},
+		"only a commit": {func(t *testing.T, r, dir string) { in(t, dir, "commit", "-q", "--allow-empty", "-m", "x") }, false},
+		"a commit on no branch": {func(t *testing.T, r, dir string) {
+			in(t, dir, "checkout", "-q", "--detach")
+			in(t, dir, "commit", "-q", "--allow-empty", "-m", "x")
+		}, false},
+		"a pushed commit": {func(t *testing.T, r, dir string) {
+			in(t, dir, "commit", "-q", "--allow-empty", "-m", "x")
+			far := t.TempDir()
+			in(t, far, "init", "-q", "--bare")
+			in(t, r, "remote", "add", "origin", far)
+			in(t, dir, "push", "-q", "origin", "HEAD")
+		}, true},
+		"a branch of its own": {func(t *testing.T, r, dir string) {
+			in(t, dir, "checkout", "-q", "-b", "feature")
+			in(t, dir, "commit", "-q", "--allow-empty", "-m", "x")
+		}, true},
+		"deleted by hand": {func(t *testing.T, r, dir string) { os.RemoveAll(dir) }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, r := t.Context(), repo(t)
+			dir := filepath.Join(r, Dir, "x")
+			if _, err := Worktree(ctx, r, dir, branch); err != nil {
+				t.Fatal(err)
+			}
+			c.work(t, r, dir)
+			err := Remove(ctx, r, dir, branch)
+			if c.goes && err != nil || !c.goes && err != ErrWork {
+				t.Error(err)
+			}
+			known, _ := has(ctx, r, "refs/heads/"+branch)
+			if there(dir) == c.goes || known == c.goes {
+				t.Errorf("copy there: %v, branch there: %v", there(dir), known)
+			}
+			if name == "a branch of its own" {
+				if kept, _ := has(ctx, r, "refs/heads/feature"); !kept {
+					t.Error("the branch of the agent is gone")
+				}
+			}
+		})
+	}
+
+	// Work on the first branch, while the copy is on another one.
+	ctx, r := t.Context(), repo(t)
+	dir := filepath.Join(r, Dir, "x")
+	Worktree(ctx, r, dir, branch)
+	in(t, dir, "commit", "-q", "--allow-empty", "-m", "x")
+	in(t, dir, "checkout", "-q", "-b", "other", "main")
+	if err := Remove(ctx, r, dir, branch); err != ErrWork {
+		t.Error(err)
+	}
+	if known, _ := has(ctx, r, "refs/heads/"+branch); !known {
+		t.Error("a commit is lost")
+	}
+}

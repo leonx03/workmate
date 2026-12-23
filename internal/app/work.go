@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -79,6 +80,17 @@ func (w *works) change(session string, f func(*work)) work {
 	return *x
 }
 
+// drop forgets a session.
+func (w *works) drop(session string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	delete(w.all, session)
+	delete(w.fresh, session)
+	if b, err := json.Marshal(w.all); err == nil {
+		store.WriteFile(w.path, b)
+	}
+}
+
 func (w *works) get(session string) work {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -99,16 +111,7 @@ func (a *App) preparing() []string {
 // its agent. A copy of a large repository takes a while, so the connection does
 // not wait for it. The messages of one session keep their order.
 func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
-	w := &a.works
-	mine := make(chan struct{})
-	w.mu.Lock()
-	before := w.last[c.Session]
-	w.last[c.Session] = mine
-	w.mu.Unlock()
-	w.pending.Go(func() {
-		if before != nil {
-			<-before
-		}
+	a.works.inOrder(c.Session, func() {
 		folder := job.Folder
 		var err error
 		if job.Folder, err = a.place(ctx, c); err == nil {
@@ -123,12 +126,57 @@ func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 		if err != nil {
 			a.outbox.add(c.Session, wire.Event{Kind: wire.Stopped, Text: err.Error(), At: time.Now().UnixMilli()})
 		}
+	})
+}
+
+// inOrder does something for a session beside the connection, after what was
+// asked for that session before.
+func (w *works) inOrder(session string, f func()) {
+	mine := make(chan struct{})
+	w.mu.Lock()
+	before := w.last[session]
+	w.last[session] = mine
+	w.mu.Unlock()
+	w.pending.Go(func() {
+		if before != nil {
+			<-before
+		}
+		f()
 		w.mu.Lock()
-		if w.last[c.Session] == mine {
-			delete(w.last, c.Session)
+		if w.last[session] == mine {
+			delete(w.last, session)
 		}
 		w.mu.Unlock()
 		close(mine)
+	})
+}
+
+// ownBranch is the name of the copy of a session, and of the branch made for it.
+func ownBranch(session string) (name, branch string) {
+	name = session[:min(len(session), 8)]
+	return name, "workmate/" + name
+}
+
+// forget cleans up after a session that was deleted. Its copy goes too, unless
+// that holds work that is nowhere else.
+func (a *App) forget(ctx context.Context, c wire.Command) {
+	a.works.inOrder(c.Session, func() {
+		a.opt.Agent.Stop(c.Session)
+		folder := a.Config().Folder
+		name, branch := ownBranch(c.Session)
+		// Only in the linked folder, and only what Workmate made there.
+		if dir := a.works.get(c.Session).Dir; dir != "" && folder != "" && dir == filepath.Join(folder, git.Dir, name) {
+			ctx, cancel := context.WithTimeout(ctx, copyTime)
+			defer cancel()
+			if err := git.Remove(ctx, folder, dir, branch); err != nil && !errors.Is(err, git.ErrWork) {
+				log.Printf("the copy of a deleted session stays: %v", err)
+			}
+		}
+		if ctx.Err() != nil {
+			return // the server asks again
+		}
+		a.works.drop(c.Session)
+		a.outbox.add(c.Session, wire.Event{Kind: wire.Got, ID: wire.Forget + ":" + c.ID, At: time.Now().UnixMilli()})
 	})
 }
 
@@ -146,8 +194,7 @@ func (a *App) place(ctx context.Context, c wire.Command) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, copyTime)
 	defer cancel()
-	name := c.Session[:min(len(c.Session), 8)]
-	branch := "workmate/" + name
+	name, branch := ownBranch(c.Session)
 	if c.Branch != "" {
 		branch = c.Branch
 	}
