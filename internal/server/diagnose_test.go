@@ -1,0 +1,110 @@
+package server
+
+import (
+	"encoding/json"
+	"io"
+	"strings"
+	"testing"
+
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+func diagnose(evs ...wire.Event) (out []wire.Diagnosis) {
+	d := newDiagnosis(func(x *wire.Diagnosis) { out = append(out, *x) })
+	for i, ev := range evs {
+		ev.Seq = int64(i + 1)
+		d.add(ev)
+	}
+	d.finish()
+	return out
+}
+
+func TestDiagnosis(t *testing.T) {
+	user := func(id string) wire.Event {
+		return wire.Event{Kind: wire.User, ID: id, Text: "secret", Account: "a", Model: "m"}
+	}
+	got := func(id string) wire.Event { return wire.Event{Kind: wire.Got, ID: "user:" + id} }
+	turned := func(x wire.Turn) wire.Event { return wire.Event{Kind: wire.Turned, Turn: &x} }
+	list := diagnose(
+		user("1"), got("1"), user("2"), got("2"), // the second waits in line
+		wire.Event{Kind: wire.Tool, ID: "t", Tool: "Bash", Text: "secret", Detail: "secret"},
+		wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash"}, wire.Event{Kind: wire.Answer, ID: "q", By: "phone"},
+		wire.Event{Kind: wire.Result, ID: "t", Text: "secret", MS: 700},
+		turned(wire.Turn{Model: 300, Tools: 700}), wire.Event{Kind: wire.Done, MS: 1000},
+		turned(wire.Turn{Own: true, Compact: 50}),
+		turned(wire.Turn{Queue: 1000, Model: 5}), wire.Event{Kind: wire.Done, MS: 5, Text: "API Error: 429 secret"},
+		user("3"), got("3"), wire.Event{Kind: wire.Stopped, Text: "no such folder"},
+		user("4"), got("4"), user("5"), got("5"), user("6"),
+		turned(wire.Turn{Model: 9}), wire.Event{Kind: wire.Stopped, Text: "exit status 1"},
+	)
+	want := []struct{ end, why string }{{wire.EndOK, ""}, {wire.EndOK, ""}, {wire.EndBad, wire.WhyLimit}, {wire.EndBad, wire.WhyStart}, {wire.EndBad, wire.WhyCrash}, {wire.EndBad, wire.WhyCrash}, {wire.EndWorking, ""}}
+	if len(list) != len(want) {
+		t.Fatalf("%d turns: %+v", len(list), list)
+	}
+	for i, w := range want {
+		if list[i].End != w.end || list[i].Why != w.why {
+			t.Errorf("turn %d: %s %s, not %v", i, list[i].End, list[i].Why, w)
+		}
+	}
+	one := list[0]
+	if len(one.Tools) != 1 || one.Tools[0] != (wire.ToolUse{Name: "Bash", N: 1, Bad: 1, MS: 700, Max: 700}) || one.Refused != 1 || one.MS != 1000 {
+		t.Errorf("%+v", one)
+	}
+	if b, _ := json.Marshal(list); strings.Contains(string(b), "secret") {
+		t.Errorf("it holds something of the conversation: %s", b)
+	}
+}
+
+func TestWhy(t *testing.T) {
+	for text, want := range map[string]string{
+		"Not logged in · Please run /login":        wire.WhySignIn,
+		"You've hit your session limit":            wire.WhyLimit,
+		"Prompt is too long":                       wire.WhyFull,
+		"API Error: 529 Overloaded":                wire.WhyBusy,
+		"API Error: Unable to connect to API":      wire.WhyNetwork,
+		"Workmate restarted on this computer":      wire.WhyRestart,
+		"This computer was almost out of memory, ": wire.WhyMemory,
+		"something new":                            wire.WhyOther,
+	} {
+		if got := why(wire.Event{Kind: wire.Done, Text: text}, true); got != want {
+			t.Errorf("%s: %s", text, got)
+		}
+	}
+}
+
+// What the app measured comes out for the session and for the model.
+func TestDiagnosticsOverTheNetwork(t *testing.T) {
+	n := newNet(t)
+	n.join("phone", "")
+	pc := n.join("pc", "key")
+	id, _, err := n.srv.store.Create(wire.Session{Title: "secret", Computer: pc, Folder: "/secret", Account: "a", Model: "m"}, "secret", "phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := []wire.Posted{
+		{Session: id, Event: wire.Event{Src: "x", N: 1, Kind: wire.Turned, Turn: &wire.Turn{Model: 40, In: 9, First: 7}}},
+		{Session: id, Event: wire.Event{Src: "x", N: 2, Kind: wire.Done, MS: 40}},
+	}
+	if code := n.do("pc", "key", "POST", "/api/app/events", post); code != 204 {
+		t.Fatal(code)
+	}
+	get := func(path string, v any) {
+		t.Helper()
+		resp := n.request(t.Context(), "phone", "", "GET", path, nil)
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		if err := json.Unmarshal(b, v); err != nil || strings.Contains(string(b), "secret") {
+			t.Fatalf("%v %s", err, b)
+		}
+	}
+	var r wire.Report
+	get("/api/sessions/"+id+"/diagnostics", &r)
+	if r.Count != 1 || r.Bad != 0 || r.Total.In != 9 || r.Turns[0].Turn.Model != 40 {
+		t.Errorf("%+v", r)
+	}
+	var f []wire.Fleet
+	get("/api/diagnostics", &f)
+	if len(f) != 1 || f[0].Turns != 1 || f[0].Median != 40 || f[0].First != 7 || f[0].Model != "m" {
+		t.Errorf("%+v", f)
+	}
+}
