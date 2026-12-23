@@ -1,0 +1,21 @@
+//go:build !linux && !windows
+
+package agent
+
+import (
+	"os/exec"
+	"syscall"
+)
+
+type group struct{ cmd *exec.Cmd }
+
+func newGroup(c *exec.Cmd, _ string) *group {
+	ownGroup(c)
+	return &group{c}
+}
+
+func (g *group) started() {}
+func (g *group) kill()    { syscall.Kill(-g.cmd.Process.Pid, syscall.SIGKILL) }
+
+func used(map[string]*group) map[string]uint64 { return nil }
+func sweep(string)                             {}
