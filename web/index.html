@@ -415,7 +415,7 @@ function usage(a) {
     ...(rows.length || a.kind === 'own' ? rows : [el('div', {class: 'dim sm'}, 'No usage known.')])];
 }
 // picker lets a person choose the model: first the provider, then the model,
-// then how hard it thinks. What they chose last stands ready. The account only
+// then how hard it thinks. The account only
 // shows if there are more of a kind, and then Workmate may choose it too.
 const providers = [['claude', 'Claude'], ['openai', 'ChatGPT'], ['own', 'Local']];
 const ofKind = (c, kind) => accounts(c).filter(a => a.kind === kind);
@@ -426,6 +426,14 @@ function modelsOf(c, id) {
   const kind = kindOf(c, id), from = ofKind(c, kind).filter(a => a.signedIn && (a.id === id || auto(kind) === id)), out = new Map;
   for (const a of from) for (const m of a.models || []) if (!out.has(m.id)) out.set(m.id, m);
   return [...out.values()];
+}
+// usual is what a new session begins with: the newest Opus on medium, with the
+// account of Claude that was used last. Without Claude it is the last choice.
+function usual(c, last) {
+  const all = ofKind(c, 'claude').filter(a => a.signedIn), many = ofKind(c, 'claude').length > 1;
+  const account = [last.account, load('seat/claude', '')].find(id => all.some(a => a.id === id) || many && all.length && id === auto('claude')) || (many ? auto('claude') : all[0]?.id);
+  const m = all.length && modelsOf(c, account).find(m => !m.older && /^opus\b/i.test(m.name));
+  return m ? {account, model: m.id, effort: 'medium'} : last;
 }
 function picker(c, now, changed) {
   let cur = {account: '', model: '', effort: ''};
@@ -502,9 +510,10 @@ function openNew() {
     hint.replaceChildren(spot.value !== 'sandbox' || !pool.length || pool.some(a => a.sandbox) ? '' : 'This account still has to sign in for the sandbox: on that computer, in Settings.');
   };
   spot.onchange = () => { keep('place', spot.value); showHint() };
-  const showUsage = () => { const a = place() && accounts(place().c).find(a => a.id === last.account); known.replaceChildren(...(a && who.now().model ? usage(a) : last.account?.startsWith('auto:') ? [el('div', {class: 'dim sm'}, 'The account with the most left does the work.')] : [])) };
-  const who = picker(here(), last, p => { Object.assign(last, p); showUsage(); showHint() });
-  where.onchange = () => { who.fill(here(), last); showUsage(); showSpots() };
+  const showUsage = () => { const {account} = who.now(), a = place() && accounts(place().c).find(a => a.id === account); known.replaceChildren(...(a && who.now().model ? usage(a) : account.startsWith('auto:') ? [el('div', {class: 'dim sm'}, 'The account with the most left does the work.')] : [])) };
+  let mine = null; // what the person chose here
+  const who = picker(here(), usual(here(), last), p => { mine = p; showUsage(); showHint() });
+  where.onchange = () => { who.fill(here(), mine || usual(here(), last)); if (!who.now().model) who.fill(here(), usual(here(), last)); showUsage(); showSpots() };
   showUsage(); showSpots();
   const start = el('button', {class: 'b main', onclick: () => attempt(async () => {
     const p = places[where.value];
