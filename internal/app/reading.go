@@ -39,7 +39,8 @@ var secrets = []string{
 }
 
 // closed lists the files and folders that stay shut for every agent, also
-// inside a linked folder: sign-ins, keys, and what Workmate itself keeps. It
+// inside a linked folder: sign-ins, keys, what Workmate itself keeps, and folders
+// that were deleted. It
 // names only what is there.
 func (a *App) closed() []string {
 	list := []string{a.opt.Dir}
@@ -47,6 +48,9 @@ func (a *App) closed() []string {
 		if x.Dir != "" {
 			list = append(list, x.Dir)
 		}
+	}
+	for _, x := range a.Config().Deleted {
+		list = append(list, x.Dir)
 	}
 	if home, err := os.UserHomeDir(); err == nil {
 		for _, s := range secrets {
@@ -72,7 +76,12 @@ func shut(list []string, path string) bool {
 
 // wide reports whether a folder holds places that stay closed. That is so for
 // a whole disk and for a home folder.
-func (a *App) wide(folder string) bool { return len(a.closedIn(folder)) > 0 }
+func (a *App) wide(folder string) bool {
+	gone := a.Config().Deleted // no sign-ins, only old work
+	return slices.ContainsFunc(a.closedIn(folder), func(c string) bool {
+		return !slices.ContainsFunc(gone, func(x Deleted) bool { return under(x.Dir, c) })
+	})
+}
 
 func (a *App) closedIn(folder string) []string {
 	return slices.DeleteFunc(a.closed(), func(c string) bool { return !under(folder, c) })

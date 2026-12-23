@@ -172,10 +172,10 @@ func (a *App) askLead(q wire.Lead) (got wire.Led, err error) {
 // that the repository is linked to.
 func mayMerge(list []wire.Folder, w work, folder, repo string) bool {
 	may := func(f *wire.Folder) bool {
-		return f != nil && lets(list, f, w) && rights.Least(rights.Of(f, w.Account).Push, wire.Yes) != wire.No
+		return f != nil && !f.Local && lets(list, f, w) && rights.Least(rights.Of(f, w.Account).Push, wire.Yes) != wire.No
 	}
 	for i, f := range list {
-		if within(f.Path, folder) && slices.ContainsFunc(f.Repos, func(r string) bool { return strings.EqualFold(r, repo) }) && !may(&list[i]) {
+		if within(f.Path, folder) && slices.ContainsFunc(f.Repos, func(r string) bool { return strings.EqualFold(r, repo) }) && (!may(&list[i]) || rights.Local(list, clonePath(f.Path, repo))) {
 			return false
 		}
 	}

@@ -153,13 +153,23 @@ A session may read the folder in which it started, and everything below that. Fo
 
 **Where it is kept.** The rights are on the computer, next to the link itself, with a history of every change that you can put back. The server only passes narrowings on, in a numbered list. It holds no rights that it could give, so whoever takes over the server cannot widen anything. The price: a new computer starts without the rules of the others.
 
+**Deleting a folder.** At the bottom of the page of a folder you can delete it, in the window of the computer that has it. No agent and no phone can.
+
+- You first see what goes: how many files, which sessions work in it, and above all **work that is nowhere else**: files that are not in a commit, and commits that no remote has, for each repository and worktree in it.
+- **It can be put back.** Workmate moves the folder aside in one step: to `.workmate/deleted` in the outermost linked folder around it, or to `.workmate-deleted` next to it if there is none. That is the same disk, so it works for large folders too, and it does not depend on a recycle bin that some disks do not have. **Settings, Deleted folders** puts it back with its rules, or removes it for good. Nothing is removed by itself, so until then it takes its space.
+- That place is closed for agents, like the places with sign-ins. For a command directly on the computer that is [no wall](#reading).
+- Its sessions go to Archived, and come back with the folder. A session that is still at work has to be stopped first. If another program holds the folder, nothing changes.
+- The clone of a linked repository is unlinked with it, or it would come back.
+- The work folder, a disk, a home folder and what holds sign-ins cannot be deleted here.
+- A folder that is linked by itself has **Only unlink** as the first choice: it goes out of Workmate and its files stay.
+
 **Its name.** A folder is called by its path from the outermost linked folder around it, in small letters, such as `work/shop`. Two folders on two computers with the same name are the same folder to Workmate: narrowings and [notes](#instructions-skills-and-memory) count for both.
 
 **From a session.** You can ask an agent to change the setup, for example "let my second account work here too". The agent has a tool to propose that. Workmate itself shows what would change, in its own words, and nothing happens before you approve. More rights can only be approved in the window of that computer; a phone can refuse them. An agent sees only the folders in which its own account can work, if need be after a question.
 
 ### Repositories from GitHub
 
-A folder can have one or more repositories from GitHub. In **Settings, Folders** you choose them from a list of your own ones, or type `owner/name`. Every session that starts in the folder then gets its own copy of each, on a branch of its own.
+A folder can have one or more repositories from GitHub. Behind its gear, under **GitHub**, or in **Settings, Folders**, you choose them from a list of your own ones, or type `owner/name`. Every session that starts in the folder then gets its own copy of each, on a branch of its own.
 
 - **Clones.** Workmate puts a clone of each in the folder, by the name of the repository. If that clone is there already, it is used as it is. If something else has that name, Workmate refuses and writes over nothing. A clone is made elsewhere first, so half a one never shows.
 - **A session begins at the newest default branch on GitHub**, not at what the clone happens to be on. Commits that are only in the clone do not come along. Without a connection it begins at what was fetched last. Your own files and branches in the clone do not change.
@@ -169,7 +179,20 @@ A folder can have one or more repositories from GitHub. In **Settings, Folders**
 - **Folders inside.** A linked folder without repositories of its own gets those of the nearest linked folder around it, if the account may work in that one too. Pushing then needs the right in both. If a clone is a linked folder itself, its own rules decide who gets a copy.
 - **The sign-in** is the one that is on the computer already. Git gets it for one command, only for GitHub, and it is written nowhere. It does not go to the server or into the sandbox.
 - **Linking gives more**, so it is only possible in the window of that computer; an agent can propose it. Unlinking is possible on a phone too. It removes no files, and stops pushing from sessions that have a copy.
+- **In a folder that follows the one around it** you can add one as well. That folder then gets its own rules, which begin as a copy, without the repositories of the folder around it.
+- **A new folder** in the window can begin empty, with a repository from GitHub, or with git and [only on this computer](#only-on-this-computer).
 - A folder that is a repository itself, or is in one, cannot have others. A session that starts there works as in any other repository, also if it is a clone that Workmate made: it begins at the commit that the clone is on.
+
+### Only on this computer
+
+For each folder you choose: **with GitHub**, or **only on this computer**. The second keeps the work away from GitHub, also if the repository has a remote there.
+
+- Git goes on as usual: commits, branches, and a copy for each session.
+- The app pushes nothing, looks for no pull requests, merges nothing, fetches nothing and links no repository. The sandbox cannot use GitHub there. For the sandbox this is a wall, because the sign-in is only with the app.
+- Directly on the computer, Workmate refuses each command that it recognises as a push or as `gh`, before it looks at anything that was approved: no question, and an earlier "always" or "all commands" does not count. Git in such a session also refuses every push, and `gh` has no sign-in, so a script does not do it by accident. **It is not a wall**: a program that wants to can get around it, as with everything directly on the computer. If it has to be one, let the folder only work in the sandbox.
+- It is about GitHub and pushing, not about the internet or the model: what a provider sees does not change.
+- It goes by the nearest folder with own rules, like all rules. For one repository of a folder, open the folder of its clone and choose it there. A copy of a repository keeps away from GitHub if the folder of the session, the one that it is linked to, or its own folder says so.
+- Switching it on takes something away, so a phone can do that for a folder with its own rules. Back to GitHub is only possible in the window of that computer. An agent can propose both.
 
 ## Sandbox
 
@@ -580,6 +603,7 @@ Each step works on its own. After each one we decide whether to go on.
 | **0.2.6** Work folder | All folders of one work folder in the list, and sessions that start in any of them | A session cannot start through a link, `..` or a folder of git; an account that is kept out of a folder stays out from above |
 | **0.2.7** Repositories | Repositories from GitHub in a folder, and a copy of each for every session | A session changes one of two repositories in the sandbox and pushes only that one; an account gets none from a folder where it may not work |
 | **0.2.8** Other computers | A session looks, gets a file, runs or starts something on another computer. Shared files for each folder | Tests that try it without the switch, without a yes, for a sign-in, from the computer that asks, and twice; and for the files of a folder beside it |
+| **0.2.9** Tidy folders | Deleting a folder and putting it back, repositories from the page of a folder, and work that stays only on this computer | A deleted folder comes back with its files, rules and sessions, and no agent reads it meanwhile; in a folder that stays here a push is refused, also in a script, after an earlier yes, and for one of two repositories |
 | **0.3** Taking over | A second computer goes on with a session. The app can be the server too | Cut the first computer off mid-turn; the second goes on within a minute, with the files |
 | **0.4** Private models | A separate store for sessions with own models | A test fails to read a private model's sessions |
 | **0.5** Folder rights and moving | Real folders may be linked, with rights per account and model, and a sandbox (built, ahead of 0.3 and 0.4), and the server can move to an always-on computer | Tests that try to get out of the sandbox, and fail. After a move, phone and app work without linking again |

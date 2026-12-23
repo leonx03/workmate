@@ -111,6 +111,7 @@ func (a *App) begin(list []wire.Folder, path string) {
 	others := slices.DeleteFunc(rights.Clone(list), func(x wire.Folder) bool { return x.Path == path })
 	if up := rights.Around(others, path); up != nil {
 		like(f, up)
+		f.Repos = nil // those stay with the folder around it, which this one may use
 		return
 	}
 	for _, x := range a.Config().Accounts {
@@ -201,7 +202,7 @@ func (a *App) spread(list []wire.Folder, changes []wire.Change) {
 		if err != nil {
 			continue
 		}
-		if !wider && c.What != wire.Link && c.What != wire.Sandbox && c.What != wire.VPN && c.What != wire.Repo && !rights.Same(list, next) {
+		if !wider && c.What != wire.Link && c.What != wire.Sandbox && c.What != wire.VPN && c.What != wire.Repo && c.What != wire.Local && !rights.Same(list, next) {
 			cut := wire.Cut{At: time.Now().UnixMilli(), By: cfg.Name, Folder: rights.Name(list, c.Folder), Model: c.Model, Allow: c.Allow, What: c.What, To: c.To}
 			for _, x := range cfg.Accounts {
 				if x.ID == c.Account {
@@ -245,14 +246,7 @@ func (a *App) Restore(at int64) error {
 			keepOut(now, cfg.Accounts)
 		}
 		for _, f := range now {
-			for id := range f.Who {
-				if !slices.ContainsFunc(cfg.Accounts, func(x agent.Account) bool { return x.ID == id }) {
-					delete(f.Who, id)
-					delete(f.Models, id)
-					delete(f.Known, id)
-					delete(f.Always, id)
-				}
-			}
+			a.known(&f)
 		}
 		now = slices.DeleteFunc(now, func(f wire.Folder) bool {
 			_, err := a.linkable(f.Path)
@@ -311,6 +305,8 @@ func (a *App) enforce(old, now []wire.Folder) {
 			a.opt.Agent.Renew(id, err.Error())
 		} else if w.Place == wire.Direct && !slices.Equal(a.hidden(old, w.Folder, w.Account, w.Real), a.hidden(now, w.Folder, w.Account, w.Real)) {
 			a.opt.Agent.Renew(id, "the linked folders inside this one changed; your next message goes on with that")
+		} else if w.Place == wire.Direct && stays(old, w) != stays(now, w) {
+			a.opt.Agent.Renew(id, "whether this folder works with GitHub changed; your next message goes on with that")
 		}
 	}
 }
@@ -433,8 +429,8 @@ func (a *App) decide(session string, act agent.Action) string {
 	case wire.Run:
 		// A command can change files, so it never gets more than that.
 		level := rights.Least(rule.Run, rule.Write)
-		if level == wire.No {
-			return level
+		if level == wire.No || !boxed && stays(list, w) && kinds.GitHub(act.Command) {
+			return wire.No
 		}
 		free := boxed || a.granted(w, []string{kinds.Any})
 		if level == wire.Yes && free && (boxed || !a.delicate(w, act.Command)) {
@@ -526,8 +522,8 @@ var tools = []agent.Tool{
 				"account": map[string]any{"type": "string", "description": "Name of the account, for account, write, run, net and push. Leave out for the account of this session."},
 				"model":   map[string]any{"type": "string", "description": "Only with account: the full name of one model that differs from its account."},
 				"repo":    map[string]any{"type": "string", "description": "Only for repo: the repository on GitHub, as owner/name."},
-				"what": map[string]any{"type": "string", "enum": []string{wire.Link, wire.Sandbox, wire.Direct, wire.VPN, wire.Who, wire.Write, wire.Run, wire.Net, wire.Push, wire.Repo},
-					"description": "link: the folder is linked. sandbox: sessions may work in the sandbox. direct: sessions may work on the computer itself, without a wall. vpn: what commands in the sandbox do on the internet goes through the VPN, if the user has one. account: the account may work in the folder; with ask the user is asked once in each session. write: change files. run: run commands. net: use the internet. push: push to the repository. repo: a repository on GitHub belongs to the folder, and each session there gets its own copy of it."},
+				"what": map[string]any{"type": "string", "enum": []string{wire.Link, wire.Sandbox, wire.Direct, wire.VPN, wire.Who, wire.Write, wire.Run, wire.Net, wire.Push, wire.Repo, wire.Local},
+					"description": "link: the folder is linked. sandbox: sessions may work in the sandbox. direct: sessions may work on the computer itself, without a wall. vpn: what commands in the sandbox do on the internet goes through the VPN, if the user has one. account: the account may work in the folder; with ask the user is asked once in each session. write: change files. run: run commands. net: use the internet. push: push to the repository. repo: a repository on GitHub belongs to the folder, and each session there gets its own copy of it. local: the work stays on this computer; git works, but nothing is pushed and nothing happens on GitHub."},
 				"to": map[string]any{"type": "string", "enum": []string{wire.Yes, wire.Asks, wire.No}, "description": "ask is only for account, write, run, net and push. For the last four the user is asked each time."},
 			}}},
 		}}},
@@ -600,6 +596,7 @@ func (a *App) showSetup(w work) string {
 		Current  bool                         `json:"thisSession,omitempty"`
 		Sandbox  bool                         `json:"sandbox"`
 		Direct   bool                         `json:"direct"`
+		Local    bool                         `json:"onlyOnThisComputer,omitempty"`
 		Accounts map[string]wire.Rule         `json:"accounts"`
 		Models   map[string]map[string]string `json:"modelsThatDiffer,omitempty"` // by account
 		Repos    []string                     `json:"repos,omitempty"`
@@ -614,7 +611,7 @@ func (a *App) showSetup(w work) string {
 		if !rights.Ever(&f, w.Account) {
 			continue
 		}
-		x := folder{f.Path, rights.Name(cfg.Folders, f.Path), &cfg.Folders[i] == here, f.Sandbox, f.Direct, map[string]wire.Rule{}, map[string]map[string]string{}, f.Repos}
+		x := folder{f.Path, rights.Name(cfg.Folders, f.Path), &cfg.Folders[i] == here, f.Sandbox, f.Direct, f.Local, map[string]wire.Rule{}, map[string]map[string]string{}, f.Repos}
 		for id, r := range f.Who {
 			x.Accounts[a.accountName(id)] = r
 			if len(f.Models[id]) > 0 {
@@ -649,7 +646,7 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 			}
 		}
 		switch c.What {
-		case wire.Link, wire.Sandbox, wire.Direct, wire.VPN, wire.Repo:
+		case wire.Link, wire.Sandbox, wire.Direct, wire.VPN, wire.Repo, wire.Local:
 			c.Account = ""
 			continue
 		}

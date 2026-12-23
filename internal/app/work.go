@@ -163,6 +163,7 @@ func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 		} else if !job.Boxed {
 			job.Hidden = append(a.hidden(a.Config().Folders, c.Folder, c.Account, real), a.closedIn(c.Folder)...)
 			job.Linked = c.Folder
+			job.Local = stays(a.Config().Folders, a.works.get(c.Session))
 			job.Folder, err = a.place(ctx, c)
 			for _, h := range job.Hidden { // its own copy holds them too, if they are part of the same repository
 				if rel, e := filepath.Rel(c.Folder, h); e == nil && job.Folder != c.Folder {
@@ -414,7 +415,7 @@ func (a *App) lookAtPRs(ctx context.Context) {
 
 	refs, of := []github.Ref{}, []string{}
 	for _, id := range look {
-		r := w.get(id).refs()
+		r := a.refsOf(id)
 		refs = append(refs, r...)
 		of = append(of, slices.Repeat([]string{id}, len(r))...)
 	}
@@ -446,6 +447,28 @@ func (a *App) lookAtPRs(ctx context.Context) {
 		w.change(id, func(x *work) { x.PRs = now })
 		a.outbox.add(id, wire.Event{Kind: wire.PRs, PRs: now, At: time.Now().UnixMilli()})
 	}
+}
+
+// refsOf are the questions to GitHub about a session, without those about work
+// that stays on this computer. What the list still showed of that goes.
+func (a *App) refsOf(id string) []github.Ref {
+	x, list := a.works.get(id), a.Config().Folders
+	if !stays(list, x) {
+		return x.refs()
+	}
+	if rights.Local(list, x.Folder) {
+		x.Copies, x.Repos, x.Made = nil, nil, nil
+	}
+	x.Made = slices.DeleteFunc(slices.Clone(x.Made), func(p wire.PR) bool {
+		return slices.ContainsFunc(x.Copies, func(y repoCopy) bool { return localCopy(list, y) && strings.EqualFold(y.Repo, p.Repo) })
+	})
+	x.Copies = slices.DeleteFunc(slices.Clone(x.Copies), func(y repoCopy) bool { return localCopy(list, y) })
+	r := x.refs()
+	if len(r) == 0 && len(x.PRs) > 0 {
+		a.works.change(id, func(w *work) { w.PRs = nil })
+		a.outbox.add(id, wire.Event{Kind: wire.PRs, At: time.Now().UnixMilli()})
+	}
+	return r
 }
 
 // lookAtBranches reads what a session did in its copy.

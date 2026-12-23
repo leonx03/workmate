@@ -48,6 +48,7 @@ type Config struct {
 	Cut      *int64          `json:"cut,omitempty"`     // the last narrowing from the server; nothing before the first connection
 	Asking   bool            `json:"asking,omitempty"`  // the rights know of asking first; before that, who was not in them might not work
 	Far      bool            `json:"far,omitempty"`     // sessions elsewhere may ask things of this computer
+	Deleted  []Deleted       `json:"deleted,omitempty"` // folders that can be put back
 	Pending  []wire.Cut      `json:"pending,omitempty"` // narrowings that the server does not know yet
 }
 

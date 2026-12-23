@@ -206,8 +206,55 @@ func (a *App) Window(d Desktop) http.Handler {
 			http.Error(w, "unreadable request", http.StatusBadRequest)
 			return
 		}
-		fail(w, a.Change(a.Config().Name, true, true, q))
+		fail(w, a.ChangeHere(q))
 	})
+	mux.HandleFunc("GET /app/folder", func(w http.ResponseWriter, r *http.Request) {
+		x, err := a.About(r.Context(), r.URL.Query().Get("path"))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		json.NewEncoder(w).Encode(x)
+	})
+	mux.HandleFunc("GET /app/folder/contents", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(a.Contents(r.Context(), r.URL.Query().Get("path")))
+	})
+	mux.HandleFunc("POST /app/folder/delete", func(w http.ResponseWriter, r *http.Request) {
+		var q struct {
+			Path     string
+			Sessions []string
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&q) != nil {
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		fail(w, a.DeleteFolder(context.WithoutCancel(r.Context()), q.Path, q.Sessions))
+	})
+	mux.HandleFunc("POST /app/folder/new", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ In, Name string }
+		json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q)
+		path, err := a.NewFolder(r.Context(), q.In, q.Name)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]string{"path": path})
+	})
+	mux.HandleFunc("POST /app/folder/git", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Path string }
+		json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q)
+		fail(w, a.BeginGit(r.Context(), q.Path))
+	})
+	mux.HandleFunc("GET /app/deleted", func(w http.ResponseWriter, r *http.Request) { json.NewEncoder(w).Encode(a.DeletedFolders()) })
+	mux.HandleFunc("POST /app/deleted/{id}", func(w http.ResponseWriter, r *http.Request) {
+		x, err := a.PutBack(r.PathValue("id"))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		json.NewEncoder(w).Encode(x)
+	})
+	mux.HandleFunc("DELETE /app/deleted/{id}", func(w http.ResponseWriter, r *http.Request) { fail(w, a.RemoveDeleted(r.PathValue("id"))) })
 	mux.HandleFunc("GET /app/repos", func(w http.ResponseWriter, r *http.Request) {
 		list, err := a.opt.GitHub.Repos(r.Context())
 		if err != nil {

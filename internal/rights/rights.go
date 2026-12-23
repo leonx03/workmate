@@ -72,7 +72,7 @@ func Around(list []wire.Folder, path string) (found *wire.Folder) {
 
 // covers reports whether b gives nobody more than a.
 func covers(a, b wire.Folder) bool {
-	if b.Direct && !a.Direct || a.Sandbox && !b.Sandbox || b.NoVPN && !a.NoVPN {
+	if b.Direct && !a.Direct || a.Sandbox && !b.Sandbox || b.NoVPN && !a.NoVPN || a.Local && !b.Local {
 		return false
 	}
 	ids := maps.Clone(a.Who)
@@ -183,6 +183,9 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 	case wire.VPN:
 		wider = !yes && !f.NoVPN
 		f.NoVPN = !yes
+	case wire.Local:
+		wider = !yes && f.Local
+		f.Local = yes
 	case wire.Who:
 		old := Clone([]wire.Folder{*f})
 		if c.Model != "" {
@@ -226,7 +229,7 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 // Same reports whether two lists say the same.
 func Same(a, b []wire.Folder) bool {
 	return slices.EqualFunc(a, b, func(f, g wire.Folder) bool {
-		return f.Path == g.Path && f.Root == g.Root && f.Sandbox == g.Sandbox && f.Direct == g.Direct && f.NoVPN == g.NoVPN && maps.Equal(f.Who, g.Who) &&
+		return f.Path == g.Path && f.Root == g.Root && f.Sandbox == g.Sandbox && f.Direct == g.Direct && f.NoVPN == g.NoVPN && f.Local == g.Local && maps.Equal(f.Who, g.Who) &&
 			sameModels(f.Models, g.Models) && maps.EqualFunc(f.Known, g.Known, slices.Equal) && slices.Equal(f.Repos, g.Repos) && same(f.Always, g.Always)
 	})
 }
@@ -320,6 +323,9 @@ func Describe(old, now []wire.Folder, account func(id string) string) []string {
 		if f.NoVPN != was.NoVPN {
 			add(f.Path, "the sandbox goes through the VPN: %s → %s", yesNo(!was.NoVPN), yesNo(!f.NoVPN))
 		}
+		if f.Local != was.Local {
+			add(f.Path, "only on this computer, nothing to GitHub: %s → %s", yesNo(was.Local), yesNo(f.Local))
+		}
 		for _, r := range was.Repos {
 			if !slices.Contains(f.Repos, r) {
 				add(f.Path, "without the repository %s; its files stay", r)
@@ -393,6 +399,12 @@ func yesNo(b bool) string {
 		return wire.Yes
 	}
 	return wire.No
+}
+
+// Local reports whether the work in a folder stays away from GitHub.
+func Local(list []wire.Folder, path string) bool {
+	f := Around(list, path)
+	return f != nil && f.Local
 }
 
 // Name is what a linked folder is called on every computer: the way to it from

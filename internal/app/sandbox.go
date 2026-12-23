@@ -294,7 +294,7 @@ func (a *App) bringAndTell(ctx context.Context, session string) {
 // mayPush says whether a session may send its work out, as the folder says now.
 func (a *App) mayPush(w work) string {
 	list := a.Config().Folders
-	if may(list, w) != nil {
+	if may(list, w) != nil || rights.Local(list, w.Folder) {
 		return wire.No
 	}
 	r := rights.Of(rights.Around(list, w.Folder), w.Account)
