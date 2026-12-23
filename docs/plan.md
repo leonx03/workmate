@@ -340,11 +340,16 @@ For each session you can see what every turn took and why it was slow, dear or w
 
 ### Focus
 
-`/focus` in the message box keeps the screen calm: what you and the agent say stays, and the steps in between fold into one line. That line says how many there were, which was the last and whether something failed. A tap unfolds it. Typing `/focus` again shows every step.
+Focus keeps the screen calm, and it is on from the start: between what you say and the answer, the work is one line. That line says how many steps there were, what they came to ("Ran 4 commands, read 3 files") and whether something failed. A tap unfolds it. `/focus` in the message box shows every step, and `/focus` again folds them.
 
+- Short remarks between the steps fold with them. The last text of a turn stays, and so does every text that is longer than one paragraph or 400 characters.
 - A question from the agent always shows, and so do errors and the end of a turn.
-- It is a choice of the device, for every session on it, and it starts off. It changes only what the page shows: the command does not go to the agent, costs no tokens and works the same for every model.
+- It is a choice of the device, for every session on it. It changes only what the page shows: the command does not go to the agent, costs no tokens and works the same for every model.
 - What the model says itself does not get shorter. That takes an instruction or a skill.
+
+### What a session does now
+
+A bar above the message box always says who has to act: **Working**, with the step of this moment and for how long; **Waits for you**, with the question, and a tap goes there; **Ready**; **Stopped**, when something went wrong; or that the computer is off. The conversation and the message box use the whole width of the window. What you said stands out, so you can find the start of each turn.
 
 ## Instructions, skills and memory
 
