@@ -503,6 +503,7 @@ const (
 	Instructions = "instructions" // agents always get these, in full
 	Skill        = "skill"        // a way of working, for when it is needed
 	MemoryNote   = "memory"       // what earlier sessions learned
+	Subagent     = "subagent"     // a role that Claude can give a part of its work to
 )
 
 // Note is one version of a text that a person wants agents to know. The server
@@ -518,6 +519,9 @@ type Note struct {
 	// Models says who gets a skill, if not every model: "claude", "chatgpt" or
 	// "local" for a kind of account, or a part of the name of a model.
 	Models []string `json:"models,omitempty"`
+
+	// Effort is how hard a subagent thinks; empty is as hard as its session.
+	Effort string `json:"effort,omitempty"`
 
 	// Files come with a skill, such as scripts that its text names.
 	Files []NoteFile `json:"files,omitempty"`

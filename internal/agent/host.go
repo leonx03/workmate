@@ -96,12 +96,26 @@ type Job struct {
 	History      string            // what was said before, for a new conversation
 	Notes        string            // what the user wants it to know
 	Files        map[string]string // of its skills, by the name of the skill
+	Subagents    []Subagent        // that the user described, for Claude
 	Tools        []Tool            // of Workmate, on top of those that every session has
 	Boxed        bool              // it works in a sandbox, and never outside one
 	Box          Place             // that sandbox, if the agent has to start; Send takes it over
 	Room         wire.Room         // when to summarise
 	Hidden       []string          // files and folders inside this one that the agent may not read
 	Since        time.Time         // when the message came in, to measure from
+}
+
+// Subagent is a role to which Claude can give a part of its work. It has the
+// model and the rights of its session.
+type Subagent struct {
+	Name, About, Text string
+	Effort            string // empty is that of the session
+}
+
+// known is all that an agent only hears at its start.
+func (j Job) known() string {
+	b, _ := json.Marshal(j.Subagents)
+	return j.Notes + "\x00" + string(b)
 }
 
 // ErrNoBox says that the agent has to start in a sandbox, but got none.
@@ -119,7 +133,7 @@ type run struct {
 	session string
 	folder  string
 	account Account
-	notes   string
+	known   string // as in Job
 	tools   []Tool
 	cmd     *exec.Cmd
 	group   *group // the agent and all that it started
@@ -211,6 +225,7 @@ func (h *Host) env(a Account) []string {
 		name, _, _ := strings.Cut(e, "=")
 		return slices.Contains([]string{"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_OAUTH_TOKEN",
 			"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL",
+			"CLAUDE_CODE_EFFORT_LEVEL", "CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL_FORCE",
 			"OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"}, strings.ToUpper(name))
 	}), h.Env...), accountEnv(a, a.Dir, a.URL, a.Key)...)
 }
@@ -283,7 +298,7 @@ func (h *Host) give(j Job, t turn) error {
 	}
 	// Other notes need a new start. An agent at work keeps those it has, and so
 	// does one in a sandbox without a new one to start in.
-	if r != nil && r.notes != j.Notes && j.Boxed == (j.Box != nil) && r.rest() {
+	if r != nil && r.known != j.known() && j.Boxed == (j.Box != nil) && r.rest() {
 		r = nil
 	}
 	if r != nil && j.Account.Kind == wire.Own && j.Conversation != "" && (r.size != j.Room.Size || r.model != j.Model) && r.rest() {
@@ -313,7 +328,7 @@ func (h *Host) start(j Job) (*run, error) {
 	if j.Boxed != (j.Box != nil) {
 		return nil, ErrNoBox
 	}
-	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, model: j.Model, notes: j.Notes, tools: slices.Concat(h.Tools, j.Tools), box: j.Box, stderr: &tail{}, asks: map[string]question{}, gone: make(chan struct{})}
+	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, model: j.Model, known: j.known(), tools: slices.Concat(h.Tools, j.Tools), box: j.Box, stderr: &tail{}, asks: map[string]question{}, gone: make(chan struct{})}
 	args := codexArgs(j)
 	var env []string
 	if j.Box != nil {
@@ -324,7 +339,7 @@ func (h *Host) start(j Job) (*run, error) {
 	if j.Account.Kind == wire.OpenAI {
 		r.p = newCodex(r, j)
 	} else {
-		c := &claude{r: r, model: j.Model, effort: j.Effort, brief: j.brief()}
+		c := &claude{r: r, model: j.Model, effort: j.Effort, brief: j.brief(), agents: j.agents()}
 		if j.Conversation == "" {
 			c.used = &tally{}
 		}
@@ -535,14 +550,14 @@ func (r *run) decide(a Action) string {
 
 // Ready reports whether the agent of a session runs and can take a message, with
 // these notes or while it is at work.
-func (h *Host) Ready(session, account, notes string) bool {
-	r := h.get(session)
+func (h *Host) Ready(j Job) bool {
+	r := h.get(j.Session)
 	if r == nil {
 		return false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.stdin != nil && !r.stale && r.account.ID == account && (r.turns > 0 || r.notes == notes)
+	return r.stdin != nil && !r.stale && r.account.ID == j.Account.ID && (r.turns > 0 || r.known == j.known())
 }
 
 // Renew lets a session start a new agent at its next message, because what

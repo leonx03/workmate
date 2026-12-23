@@ -54,7 +54,11 @@ type Draft struct {
 func (a *App) writtenFile() string { return filepath.Join(a.opt.Dir, "files.json") }
 
 func sumOf(n wire.Note) string {
-	b, _ := json.Marshal([]any{n.Kind, n.Name, n.About, n.Text, n.Models, n.Files})
+	all := []any{n.Kind, n.Name, n.About, n.Text, n.Models, n.Files}
+	if n.Effort != "" { // the sums of all others stay what they were
+		all = append(all, n.Effort)
+	}
+	b, _ := json.Marshal(all)
 	s := sha256.Sum256(b)
 	return hex.EncodeToString(s[:12])
 }
@@ -213,7 +217,7 @@ func (a *App) compareIn(ctx context.Context, folder, name string, approved []wir
 		}
 		if i < 0 {
 			now = was
-			now.About, now.Text, now.Models, now.Files, now.Gone = "", "", nil, nil, true
+			now.About, now.Text, now.Models, now.Effort, now.Files, now.Gone = "", "", nil, "", nil, true
 		}
 		old := was
 		if !good {

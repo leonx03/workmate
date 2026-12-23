@@ -61,6 +61,7 @@ func TestNotesOfASession(t *testing.T) {
 		{Kind: wire.Instructions, Text: "house rules", N: 1},
 		{Kind: wire.Skill, Name: "local", About: "for qwen", Text: "secret way", Models: []string{"qwen"}, N: 2},
 		{Kind: wire.MemoryNote, Name: "colour", Folder: "work/shop", About: "the colour", Text: "it is blue", N: 3},
+		{Kind: wire.Subagent, Name: "explorer", About: "search", Text: "look", Effort: "low", N: 4},
 	})
 	a.works.change("s", func(w *work) { w.Folder, w.Account, w.Place, w.Model = inner, "c", wire.Sandbox, "claude-opus-5-6" })
 	ask := func(tool, input string) (string, bool) {
@@ -95,6 +96,13 @@ func TestNotesOfASession(t *testing.T) {
 	if err != nil || text != "go" || !strings.Contains(job.Notes, "house rules") || !strings.Contains(job.Notes, "colour") || strings.Contains(job.Notes, "for qwen") {
 		t.Fatalf("%q %v\n%s", text, err, job.Notes)
 	}
+	if len(job.Subagents) != 1 || job.Subagents[0] != (agent.Subagent{Name: "explorer", About: "search", Text: "look", Effort: "low"}) {
+		t.Errorf("%+v", job.Subagents)
+	}
+	other := agent.Job{Account: agent.Account{ID: "o", Kind: wire.OpenAI}}
+	if a.withNotes(t.Context(), c, &other); len(other.Subagents) > 0 || strings.Contains(other.Notes, "explorer") {
+		t.Error("another model got a subagent of Claude")
+	}
 	told()
 	c.Agent = "talk"
 	if text, _, _ := a.withNotes(t.Context(), c, &job); text != "go" {
@@ -122,5 +130,17 @@ func TestTheQuestionShowsAll(t *testing.T) {
 		if !strings.Contains(detail, want) {
 			t.Errorf("without %q:\n%s", want, detail)
 		}
+	}
+}
+
+func TestTheQuestionShowsTheEffort(t *testing.T) {
+	was := wire.Note{Kind: wire.Subagent, Name: "x", About: "use", Text: "a", Effort: "low", N: 1}
+	n := was
+	n.Effort = "max"
+	if _, detail := noteQuestion(was, n); !strings.Contains(detail, "Effort: low → max") {
+		t.Error(detail)
+	}
+	if _, detail := noteQuestion(wire.Note{}, was); !strings.Contains(detail, "Effort: low\n") {
+		t.Error(detail)
 	}
 }

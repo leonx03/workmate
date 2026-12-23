@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -57,7 +58,11 @@ func (a *App) withNotes(ctx context.Context, c wire.Command, job *agent.Job) (te
 	// What a model may not have, it does not get as files either.
 	may := func(n wire.Note) bool { return notes.May(n, job.Account.Kind, c.Model) }
 	job.Files = map[string]string{}
+	job.Subagents = nil
 	for _, n := range all {
+		if n.Kind == wire.Subagent && may(n) {
+			job.Subagents = append(job.Subagents, agent.Subagent{Name: n.Name, About: n.About, Text: n.Text, Effort: n.Effort})
+		}
 		if len(n.Files) == 0 || !may(n) {
 			continue
 		}
@@ -166,10 +171,10 @@ func (a *App) readNote(session string, w work, input json.RawMessage) (string, b
 // keeps it after approval.
 func (a *App) proposeNote(session string, w work, input json.RawMessage) (string, bool) {
 	var q struct {
-		Kind, Name, About, Text, Folder, Reason string
-		Remove                                  bool
-		Models                                  []string
-		Files                                   *[]wire.NoteFile
+		Kind, Name, About, Text, Folder, Effort, Reason string
+		Remove                                          bool
+		Models                                          []string
+		Files                                           *[]wire.NoteFile
 	}
 	if err := json.Unmarshal(input, &q); err != nil {
 		return "unreadable input", false
@@ -186,7 +191,7 @@ func (a *App) proposeNote(session string, w work, input json.RawMessage) (string
 	if q.Files != nil {
 		files = *q.Files
 	}
-	n, err := notes.Tidy(wire.Note{Kind: q.Kind, Folder: q.Folder, Name: q.Name, About: q.About, Text: q.Text, Models: q.Models, Files: files, Gone: q.Remove})
+	n, err := notes.Tidy(wire.Note{Kind: q.Kind, Folder: q.Folder, Name: q.Name, About: q.About, Text: q.Text, Models: q.Models, Effort: q.Effort, Files: files, Gone: q.Remove})
 	if err != nil {
 		return err.Error(), false
 	}
@@ -260,6 +265,13 @@ func noteQuestion(was, n wire.Note) (title, detail string) {
 		} else {
 			detail += "For " + only(n.Models) + "\n"
 		}
+	}
+	if n.Kind == wire.Subagent && !n.Gone {
+		level := func(e string) string { return cmp.Or(e, "that of the session") }
+		if detail += "Effort: "; was.N != 0 && was.Effort != n.Effort {
+			detail += level(was.Effort) + " → "
+		}
+		detail += level(n.Effort) + "\n"
 	}
 	if was.About != n.About {
 		detail += "\n" + notes.Diff(was.About, n.About) + "\n"

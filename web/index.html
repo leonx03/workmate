@@ -935,7 +935,8 @@ function openNew() {
 }
 
 // ---- Instructions, skills and memory ----
-const KINDS = {instructions: 'Instructions', skill: 'Skill', memory: 'Memory'};
+const KINDS = {instructions: 'Instructions', skill: 'Skill', memory: 'Memory', subagent: 'Subagent'};
+const EFFORTS = ['', 'low', 'medium', 'high', 'xhigh', 'max'];
 const mayWrite = () => APP || me.mayApprove;
 const noteKey = n => 'note/' + [n.kind, n.folder, n.name || ''].map(encodeURIComponent).join('/');
 const forWhom = f => f || 'every folder';
@@ -952,7 +953,7 @@ const skillsIn = (c, path) => { const f = c && path ? folderName(c, path) : ''; 
 function openNotes() {
   const list = state.notes || [], names = [...new Set(['', ...list.map(n => n.folder)])].sort();
   const row = n => el('button', {class: 'row', onclick: () => go(noteKey(n))}, el('b', {}, n.name || KINDS[n.kind]), el('span', {class: 'dim sm'}, n.name ? KINDS[n.kind].toLowerCase() : ''),
-    el('small', {}, [n.models?.length ? 'only ' + n.models.join(', ') : '', n.about || 'Every session here gets this in full'].filter(Boolean).join(' · ')));
+    el('small', {}, [n.models?.length ? 'only ' + n.models.join(', ') : '', n.kind === 'subagent' ? 'effort ' + (n.effort || 'of the session') : '', n.about || 'Every session here gets this in full'].filter(Boolean).join(' · ')));
   const files = el('div', {class: 'changed'}), shown = view;
   // Files that somebody changed, in the window of the computer that has them.
   if (APP) attempt(async () => {
@@ -980,23 +981,24 @@ async function openNote(v) {
   const field = (label, placeholder, value) => { const i = el('input', {'aria-label': label, placeholder, autocapitalize: 'none', autocomplete: 'off'}); i.value = value || ''; return i };
   const what = select('Kind', Object.entries(KINDS), from.kind), where = select('For which folder', [...new Set(['', ...folderNames(), from.folder])].map(f => [f, forWhom(f)]), from.folder);
   const title = field('Name', 'Small letters, digits and dashes', from.name), about = field('When is this useful?', 'One line; a model chooses by it', from.about), only = field('Only for', 'Every model, or for example: qwen, claude', from.models?.join(', '));
+  const effort = select('Effort', EFFORTS.map(e => [e, e || 'The same as the session']), from.effort || ''); effort.disabled = false;
   const text = el('textarea', {'aria-label': 'Text', class: 'long', spellcheck: 'false'}); text.value = from.text;
   let files = from.files || [];
   const beside = el('div'), showFiles = () => beside.replaceChildren(...files.map(f => el('details', {}, el('summary', {}, el('b', {}, f.path)), el('pre', {class: 'in sm'}, f.text)))); showFiles();
   title.readOnly = !fresh;
-  const lab = (n, i) => el('label', {}, el('span', {class: 'lb'}, n), i), named = [lab('Name', title), lab('When is this useful?', about)], models = lab('Only for', only), hint = el('div', {class: 'dim sm'});
+  const lab = (n, i) => el('label', {}, el('span', {class: 'lb'}, n), i), named = [lab('Name', title), lab('When is this useful?', about)], models = lab('Only for', only), level = lab('Effort', effort), hint = el('div', {class: 'dim sm'});
   what.onchange = () => {
-    named.forEach(x => x.hidden = what.value === 'instructions'); models.hidden = what.value !== 'skill';
-    hint.textContent = {instructions: 'Every session gets this in full, so keep it short.', skill: 'A model sees the name and the line above, and reads the text when it needs it. In a chat you start it with /name.', memory: 'Something lasting. A model sees the name and the line above, and reads the text when it needs it.'}[what.value];
+    named.forEach(x => x.hidden = what.value === 'instructions'); models.hidden = what.value !== 'skill'; level.hidden = what.value !== 'subagent';
+    hint.textContent = {instructions: 'Every session gets this in full, so keep it short.', skill: 'A model sees the name and the line above, and reads the text when it needs it. In a chat you start it with /name.', memory: 'Something lasting. A model sees the name and the line above, and reads the text when it needs it.', subagent: 'Claude can give this one a part of its work. It has the model and the rights of the session, and its own effort. Other models do not have it.'}[what.value];
   }; what.onchange();
   const send = (body, b) => attempt(async () => { await call('POST', '/api/notes', {kind: what.value, folder: where.value, name: what.value === 'instructions' ? '' : title.value, was: old?.n || 0, files: body.gone ? [] : files, ...body}); go('notes', true) }, b);
-  const save = el('button', {class: 'b main', onclick: () => send({about: about.value, text: text.value, models: what.value === 'skill' ? only.value.split(',') : []}, save)}, 'Save');
+  const save = el('button', {class: 'b main', onclick: () => send({about: about.value, text: text.value, models: what.value === 'skill' ? only.value.split(',') : [], effort: what.value === 'subagent' ? effort.value : ''}, save)}, 'Save');
   const remove = el('button', {class: 'b', onclick: () => confirm('Remove this? Older versions stay on the server.') && send({gone: true}, remove)}, 'Remove');
   const when = n => `${new Date(n.at).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'})} · ${n.by}${n.session ? ' · proposed in a session' : ''}`;
   $('main').replaceChildren(el('div', {class: 'head'}, el('button', {class: 'i', 'aria-label': 'Back', onclick: () => go('notes')}, '←'), el('h2', {}, fresh ? 'Write something' : name || KINDS[kind])),
-    el('div', {class: 'pg'}, lab('Kind', what), lab('For which folder', where), ...named, models, lab('Text', text), beside, hint, mayWrite() ? el('div', {class: 'ops'}, save, old ? remove : '') : '',
+    el('div', {class: 'pg'}, lab('Kind', what), lab('For which folder', where), ...named, models, level, lab('Text', text), beside, hint, mayWrite() ? el('div', {class: 'ops'}, save, old ? remove : '') : '',
       old ? el('p', {class: 'dim sm'}, when(old)) : '',
-      past.length ? el('details', {}, el('summary', {}, el('b', {}, 'Older versions')), el('div', {class: 'in'}, ...past.map(n => el('div', {}, el('div', {class: 'dim sm'}, when(n)), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { about.value = n.about || ''; only.value = n.models?.join(', ') || ''; text.value = n.text; files = n.files || []; showFiles(); text.focus(); note('This is the older text. Save to use it again.') }}, 'Look at it')))))) : ''));
+      past.length ? el('details', {}, el('summary', {}, el('b', {}, 'Older versions')), el('div', {class: 'in'}, ...past.map(n => el('div', {}, el('div', {class: 'dim sm'}, when(n)), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { about.value = n.about || ''; only.value = n.models?.join(', ') || ''; effort.value = n.effort || ''; text.value = n.text; files = n.files || []; showFiles(); text.focus(); note('This is the older text. Save to use it again.') }}, 'Look at it')))))) : ''));
 }
 // suggest offers the commands of this page and the skills, for a message that
 // begins with a slash.

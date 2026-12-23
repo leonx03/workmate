@@ -152,7 +152,7 @@ func (n *network) session(phone *http.Client, a *App, dir, account string) strin
 		return code == 200
 	})
 	eventually(n.t, "at work: "+text, func() bool {
-		return len(a.opt.Agent.Live()) > 0 && a.works.get(made.ID).Folder != "" && a.opt.Agent.Ready(made.ID, account, "")
+		return len(a.opt.Agent.Live()) > 0 && a.works.get(made.ID).Folder != "" && a.opt.Agent.Ready(agent.Job{Session: made.ID, Account: agent.Account{ID: account}})
 	})
 	return made.ID
 }

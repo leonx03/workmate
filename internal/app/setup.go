@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/notes"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -475,19 +476,20 @@ var tools = []agent.Tool{
 				"to": map[string]any{"type": "string", "enum": []string{wire.Yes, wire.Asks, wire.No}, "description": "ask is only for write, run, net and push: the user is asked each time."},
 			}}},
 		}}},
-	{Name: "read_note", Description: "Reads a skill or a memory of the user in full. Their names are in what you got at the start.",
+	{Name: "read_note", Description: "Reads a skill, a memory or a subagent of the user in full. Their names are in what you got at the start.",
 		Input: map[string]any{"type": "object", "required": []string{"kind", "name"}, "properties": map[string]any{
-			"kind": map[string]any{"type": "string", "enum": []string{wire.Skill, wire.MemoryNote, wire.Instructions}},
+			"kind": map[string]any{"type": "string", "enum": []string{wire.Skill, wire.MemoryNote, wire.Subagent, wire.Instructions}},
 			"name": map[string]any{"type": "string", "description": "Empty for instructions."},
 		}}},
-	{Name: "propose_note", Description: "Proposes to add, change or remove instructions, a skill or a memory. The user sees the whole text and approves or refuses; you get the answer. Read an existing one first, because your text replaces it.",
+	{Name: "propose_note", Description: "Proposes to add, change or remove instructions, a skill, a memory or a subagent. The user sees the whole text and approves or refuses; you get the answer. Read an existing one first, because your text replaces it.",
 		Input: map[string]any{"type": "object", "required": []string{"kind", "reason"}, "properties": map[string]any{
-			"kind":   map[string]any{"type": "string", "enum": []string{wire.Instructions, wire.Skill, wire.MemoryNote}, "description": "instructions: every session gets them in full, so keep them short. skill: a way of working, read when it is needed. memory: something lasting that was learned."},
+			"kind":   map[string]any{"type": "string", "enum": []string{wire.Instructions, wire.Skill, wire.MemoryNote, wire.Subagent}, "description": "instructions: every session gets them in full, so keep them short. skill: a way of working, read when it is needed. memory: something lasting that was learned. subagent: a role that Claude can give a part of its work to, with an effort of its own; it has the model and the rights of the session."},
 			"name":   map[string]any{"type": "string", "description": "Small letters, digits and dashes. Leave out for instructions."},
 			"about":  map[string]any{"type": "string", "description": "One line that says when this is useful. Leave out for instructions."},
 			"text":   map[string]any{"type": "string", "description": "The whole new text, in Markdown."},
 			"folder": map[string]any{"type": "string", "description": "For which folder, by its name as show_setup gives it. It counts in the folders inside that one too. Leave out for the folder of this session; use * for every folder."},
 			"models": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Only for a skill that is not for every model: claude, chatgpt or local for all models of that kind, or a part of a model's name, such as qwen. Leave out for every model, which is the usual choice."},
+			"effort": map[string]any{"type": "string", "enum": notes.Efforts, "description": "Only for a subagent: how hard it thinks. Leave out for the effort of the session."},
 			"files": map[string]any{"type": "array", "items": map[string]any{"type": "object", "required": []string{"path", "text"}, "properties": map[string]any{
 				"path": map[string]any{"type": "string"}, "text": map[string]any{"type": "string"}}},
 				"description": "Only for a skill: all text files that come with it, such as scripts. Leave out to keep those it has; an empty list removes them."},

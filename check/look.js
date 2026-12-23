@@ -74,6 +74,7 @@ full.state.notes = [
   note(1, 'instructions', '', '', '', 'Answer in Dutch.\nKeep it short.'),
   note(2, 'skill', '', 'review', 'Before you say that work is done, and always when somebody else is going to read it', 'Look at your work again.', {models: ['qwen', 'claude'], files: [{path: 'scripts/count-the-lines-of-every-file-that-changed.sh', text: 'git diff --stat "$1"...HEAD | tail -n 1 | tee a-file-with-a-long-name-for-the-result.txt\n'}]}),
   note(3, 'memory', 'webshop', 'a-name-that-is-really-very-long-for-a-memory-of-a-shop', 'Where the prices come from', 'From the supplier, every night.', {session: 's1'}),
+  note(4, 'subagent', '', 'migrator', 'For a change that touches many files and takes half an hour or more, such as moving to another library', 'Work in small steps.', {effort: 'xhigh'}),
 ];
 full.drafts = [
   {id: 'n1', title: 'Change skill review, for every folder', path: 'C:\\demo\\.workmate\\skills\\review', detail: 'Change skill review, for every folder\n\n- Look again.\n+ Look at your work again.\n\n== scripts/count.sh\n+ git diff --stat "$1"...HEAD | tail -n 1 | tee a-file-with-a-long-name.txt'},
@@ -272,6 +273,9 @@ const states = {
   'note': {at: 'note/skill//review'},
   'note-older': {at: 'note/skill//review', act: async p => { await unfold('Older versions')(p); await to('Look at it')(p) }},
   'note-new': {at: 'note/new'},
+  'note-subagent': {at: 'note/subagent//migrator'},
+  'note-new-subagent': {at: 'note/new', act: p => p.getByRole('combobox', {name: 'Kind'}).selectOption('subagent')},
+  'session-subagents': {at: 's/s1', talk: [['user', {text: 'Find out where the prices come from, and look at the change'}], ['tool', {id: 'h1', tool: 'Agent', text: 'explorer: find where the prices come from and which files read them every night', detail: 'subagent_type: explorer'}], ['result', {id: 'h1', ok: true, text: 'prices.js'}], ['tool', {id: 'h2', tool: 'Agent', text: 'reviewer: look at the change', detail: 'subagent_type: reviewer'}]]},
   'new': {at: 'new'},
   'new-in-folder': {at: 'new/' + encodeURIComponent(root + '\\school')},
   'new-folder': {at: 'new/' + encodeURIComponent(shop), act: async p => { await press('New folder')(p); await p.getByLabel('Name of the new folder').fill('a-new-one') }},
