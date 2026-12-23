@@ -8,7 +8,7 @@
 <style>
 :root{color-scheme:light dark;
 --bg:light-dark(#fbfcfa,#0b2227);--side:light-dark(#edf3f1,#0f2b31);--up:light-dark(#dfe9e6,#173a42);--line:light-dark(#bfd0cd,#28525b);
---ink:light-dark(#0b2227,#e8f2ef);--dim:light-dark(#486467,#9dbbb9);--hot:#ff6a4d;--hott:light-dark(#b5310f,#ff927a);--on:#0b2227;--z:#7fd6cb;
+--ink:light-dark(#0b2227,#e8f2ef);--dim:light-dark(#486467,#9dbbb9);--hot:#ff6a4d;--hott:light-dark(#b5310f,#ff927a);--on:#0b2227;--z:#7fd6cb;--fix:light-dark(#5d7f82,#5f8a8c);--out:light-dark(#2f9c90,#3f9c93);--hoto:light-dark(#d9492c,#d9583e);
 /* One left edge, one width for what you read, one step in. In rem, so small text lines up with the rest. */
 --edge:16px;--w:44rem;--in:1.1rem}
 *{box-sizing:border-box;min-width:0}
@@ -41,7 +41,7 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 .st.failed{color:var(--hott)}.st.failed::before{content:"✕"}.st.off::before{content:"○"}.st.idle::before{content:"✓"}
 .st.running::before{content:"⠋";animation:sp .9s steps(1) infinite}
 @keyframes sp{0%{content:"⠋"}16%{content:"⠙"}33%{content:"⠸"}50%{content:"⠴"}66%{content:"⠦"}83%{content:"⠇"}}
-@media(prefers-reduced-motion:reduce){.st.running::before{animation:none}}
+@media(prefers-reduced-motion:reduce){.st.running::before,.spin::before{animation:none}.mt i{transition:none}}
 .head,.foot{padding-inline:var(--edge)}.head{display:flex;align-items:center;gap:10px;padding-block:6px;min-height:57px;flex:none;border-bottom:1px solid var(--line)}
 /* The sign lines up with the edge; the area to tap is larger. */
 .head .i{margin:0 -14px}.head .i+.i{margin-left:0}
@@ -79,6 +79,19 @@ dialog .ops{margin:4px 0 12px var(--in);gap:6px}dialog .ops .b{flex:1 1 auto;jus
 dialog .seats{flex-direction:column}dialog .seats .b{justify-content:space-between;gap:10px;padding:0 12px}dialog [aria-pressed=true],.pg [aria-pressed=true]{background:var(--z);color:var(--on);border-color:var(--z)}
 details{border-bottom:1px solid var(--line)}.pg details{border:0;border-top:1.5px solid var(--line)}.pg details>.in{margin:0 0 12px var(--in)}.pg .in>*{margin-bottom:10px}.nm{align-items:center;margin-bottom:6px}.nm>b{flex:1}.lv{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}details details{border:0;margin-left:var(--in)}
 .m{display:flex;align-items:center;justify-content:space-between;gap:10px;width:calc(100% - var(--in));min-height:48px;margin-left:var(--in);padding:0 10px 0 2ch;font-weight:600}.m:hover{background:var(--up)}dialog>.shut{margin-top:14px;width:100%;justify-content:center;position:sticky;bottom:0;background:var(--bg);box-shadow:0 14px var(--bg),0 -8px var(--bg)}.who .pick{flex:0 1 auto}.who .mdl{font-size:14px}.who>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* How full the conversation is: a bar with a notch where it is compacted. */
+.who>span:empty{display:none}.fill{flex:1 1 165px;min-height:44px;border:1.5px solid var(--line);padding:4px 10px;display:flex;align-items:center;gap:1.2ch;white-space:nowrap;font-size:14px}.fill:hover,.fill[aria-expanded=true]{border-color:var(--ink)}.fill .mt{flex:1 1 40px}
+.mt{position:relative;display:flex;height:14px;background:var(--up)}.mt i{height:100%;transition:width .5s}.mt u{position:absolute;top:-4px;bottom:-4px;width:3px;margin-left:-1px;background:var(--ink)}
+.c0{background:var(--fix)}.c1{background:var(--z)}.c2{background:var(--out)}.near .c1{background:var(--hot)}.near .c2{background:var(--hoto)}
+.spin::before{display:inline-block;width:2ch;content:"⠋";animation:sp .9s steps(1) infinite}
+#fill{border:1.5px solid var(--ink);margin:0 var(--edge) 8px;padding:14px;max-width:var(--w);max-height:min(62vh,560px);overflow-y:auto;font-size:14px;flex:0 1 auto}
+#fill .top{display:flex;flex-wrap:wrap;gap:0 12px;align-items:baseline;justify-content:space-between;margin-bottom:14px}#fill .top b{font-size:22px;line-height:1.2}#fill .mt{height:30px}#fill p{margin-top:12px}
+#fill dl{display:grid;grid-template-columns:2ch 1fr auto;gap:2px 1ch;margin:14px 0 0}#fill dt,#fill dd{margin:0}#fill dd{text-align:right}#fill dl i{width:12px;height:12px;align-self:center}
+.duo{display:grid;grid-template-columns:1fr 1fr;margin-top:16px}.duo button{border:1.5px solid var(--line);padding:8px 12px;min-height:56px;font-weight:700}.duo button+button{border-left:0}.duo small{display:block;font-weight:400;font-size:13px}.duo [aria-pressed=true]{background:var(--z);color:var(--on);border-color:var(--z)}.duo button:hover:not([aria-pressed=true]){background:var(--up)}
+#fill label{display:block;margin-top:14px}#fill label span{display:flex;justify-content:space-between;gap:12px}.kp{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}.kp input{flex:1 1 220px;min-height:44px;border:1.5px solid var(--line)}
+input[type=range]{appearance:none;height:44px;background:none;padding:0;cursor:pointer}input[type=range]::-webkit-slider-runnable-track{height:4px;background:var(--line)}input[type=range]::-moz-range-track{height:4px;background:var(--line)}input[type=range]::-webkit-slider-thumb{appearance:none;width:14px;height:28px;margin-top:-12px;background:var(--ink)}input[type=range]::-moz-range-thumb{width:14px;height:28px;background:var(--ink);border:0;border-radius:0}
+.warn{background:var(--hot);color:var(--on);margin:0 var(--edge) 8px;padding:10px 14px;max-width:var(--w);font-size:14px;flex:none}.warn .b{border-color:var(--on)}.warn .b.main{background:var(--on);color:#fff}
+.cut>button{display:flex;width:100%;min-height:44px;align-items:center;gap:1.5ch;font-size:13px;color:var(--dim)}.cut>button::after{content:"";flex:1;border-top:1px solid var(--line)}.cut>button:not(:disabled):hover{color:var(--ink)}.cut>button:disabled{cursor:default}.cut b{color:var(--on);background:var(--z);padding:0 8px}
 textarea,input,select{border:0;background:var(--bg);padding:10px 14px;outline:0;resize:none;font-size:16px;line-height:1.4;width:100%}
 .cmp textarea{height:44px;flex:1}.cmp button{min-height:44px;padding:0 14px;font-weight:700;background:var(--up)}.cmp button:hover{background:var(--ink);color:var(--bg)}
 .pg{flex:1;overflow-y:auto;padding:20px var(--edge) 40px}.pg>*{max-width:var(--w);margin-bottom:14px}.pg>*+h1{margin-top:36px}
@@ -210,7 +223,7 @@ function drawList() {
   const rank = s => s.state === 'asking' ? 0 : 1;
   state.sessions.sort((a, b) => rank(a) - rank(b) || b.updated - a.updated);
   const row = s => el('button', {class: 'row', 'aria-current': String(view === 's/' + s.id), onclick: () => go('s/' + s.id)},
-    el('b', {}, s.title), status(s), el('small', {}, `${computer(s.computer).name} · ${ago(s.updated)}`), el('div', {class: 'prs'}, ...prs(s).map(prRow)));
+    el('b', {}, s.title), status(s), el('small', {}, `${computer(s.computer).name} · ${ago(s.updated)}`, fullness(s)), el('div', {class: 'prs'}, ...prs(s).map(prRow)));
   const fold = (key, open, cls, head, ...kids) => {
     const d = el('details', {class: cls}, el('summary', {onclick: () => keep('fold/' + key, !d.open)}, ...head), ...kids);
     d.open = load('fold/' + key, open);
@@ -260,6 +273,7 @@ function prose(text) {
 }
 function took(ms) { const s = Math.round(ms / 1000); return s < 60 ? s + 's' : Math.floor(s / 60) + 'm ' + s % 60 + 's' }
 function step(e) {
+  const after = ses.cut; ses.cut = e.kind === 'compacted';
   switch (e.kind) {
   case 'user': return el('div', {class: 'u'}, el('span', {}, e.text));
   case 'text': return prose(e.text);
@@ -289,7 +303,8 @@ function step(e) {
     return d;
   }
   case 'answer': { ses.answers.set(e.id, e); const d = ses.asks.get(e.id); if (d) d.close(e); return null }
-  case 'done': closeAsks(); return e.text ? el('div', {class: 'bad'}, e.text, /not logged in|\/login|authenticat/i.test(e.text) ? el('p', {}, 'On that computer, open Workmate, choose Settings and then Sign in. You can also choose another model here. Send your message again after that.') : null) : el('div', {class: 'end'}, 'Done in ' + took(e.ms || 0));
+  case 'compacted': return cutLine(e);
+  case 'done': closeAsks(); return after && !e.text ? null : e.text ? el('div', {class: 'bad'}, e.text, /not logged in|\/login|authenticat/i.test(e.text) ? el('p', {}, 'On that computer, open Workmate, choose Settings and then Sign in. You can also choose another model here. Send your message again after that.') : null) : el('div', {class: 'end'}, 'Done in ' + took(e.ms || 0));
   case 'stopped': closeAsks(); return el('div', {class: 'bad'}, 'Stopped: ' + e.text);
   case 'lost': return el('div', {class: 'bad sm'}, 'One step could not be read from disk.');
   }
@@ -341,7 +356,7 @@ async function openSession(id) {
   }, button);
   const row = () => state.sessions.find(x => x.id === id) || {};
   const who = ses.who = picker(allowedIn(computer(row().computer), row().folder), row(), () => { who.touched = true; drawHead() });
-  $('main').replaceChildren(el('div', {id: 'head'}), log, el('div', {class: 'who'}, who, ses.known = el('span', {class: 'dim'})), el('div', {class: 'cmp'}, input, button));
+  $('main').replaceChildren(el('div', {id: 'head'}), log, ses.gauge = gauge(id), el('div', {class: 'who'}, who, ses.gauge.button, ses.known = el('span', {class: 'dim'})), el('div', {class: 'cmp'}, input, button));
   drawHead();
   // The last known steps first, then what is new.
   const old = load('last/' + id, null);
@@ -374,11 +389,80 @@ function drawHead() {
   if (!ses.who.contains(document.activeElement)) ses.who.fill(allowedIn(c, s.folder), ses.who.touched ? ses.who.now() : s);
   const next = accounts(c).find(a => a.id === (ses.who.now().account.startsWith('auto:') ? s.account : ses.who.now().account));
   ses.known.replaceChildren((next?.limits || []).filter(l => period[l.name]).map(l => `${limitName(l.name)} ${Math.round(l.used)}%`).join(' · '));
+  ses.gauge.fill(s);
   h.replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, s.title), status(s),
-      s.state === 'running' || s.state === 'asking' ? el('button', {class: 'i', 'aria-label': 'Stop', title: 'Stop', onclick: e => attempt(() => call('POST', `/api/sessions/${s.id}/stop`), e.currentTarget)}, '■') : null,
+      s.state === 'running' || s.state === 'asking' || s.compacting ? el('button', {class: 'i', 'aria-label': 'Stop', title: 'Stop', onclick: e => attempt(() => call('POST', `/api/sessions/${s.id}/stop`), e.currentTarget)}, '■') : null,
       el('button', {class: 'i', 'aria-label': 'Archive or delete', title: 'Archive or delete', 'aria-haspopup': 'dialog', onclick: () => putAway(s.id)}, '⋯')),
     el('div', {class: 'seg'}, el('span', c.online ? {} : {class: 'off'}, (c.online ? '● ' : '○ ') + c.name), el('span', {}, base(s.folder)), el('span', {}, chosen(s) || 'no model')),
     el('div', {class: 'prs'}, s.branch || s.place === 'sandbox' ? el('span', {class: 'dim branch'}, [s.place === 'sandbox' ? 'in the sandbox' : '', s.branch ? 'branch ' + s.branch : ''].filter(Boolean).join(' · ')) : null, ...prs(s).map(prLink)));
+}
+// ---- How full the conversation is ----
+// Tokens as the agent counts them. "limit" is where it is compacted: at the
+// latest where the agent does that itself, or sooner if a person chose that.
+const K = n => n < 1000 ? String(n) : n >= 999500 ? +(n / 1e6).toFixed(1) + 'M' : Math.round(n / 1000) + 'K';
+function room(s) {
+  const c = s.context, kind = accountOf(s)?.kind, set = (state.rooms || {})[`${kind}/${s.model}`] || {}, most = c?.stop || c?.size || 0;
+  const limit = set.limit && !set.manual ? Math.min(set.limit, most || set.limit) : most;
+  return {c, kind, set, most, limit, near: !!limit && c.used >= limit * .8, full: limit ? Math.min(100, Math.round(c.used / limit * 100)) : 0};
+}
+function fullness(s) {
+  const r = s.context && room(s);
+  return r?.near ? el('span', {class: r.set.manual ? 'bad' : ''}, ` · ${r.full}% full`) : '';
+}
+function bar({c, limit, near}) {
+  const of = c.size || 1, pct = n => Math.min(100, n / of * 100) + '%', at = (e, side, n) => { e.style[side] = pct(n); return e }, part = (n, i) => at(el('i', {class: 'c' + i}), 'width', n);
+  const fixed = Math.min(c.fixed || 0, c.used), tools = c.tools || 0;
+  return el('span', {class: near ? 'mt near' : 'mt', 'aria-hidden': 'true'}, part(fixed, 0), part(c.used - fixed - tools, 1), part(tools, 2), limit ? at(el('u'), 'left', limit) : '');
+}
+// cutLine shows where a summary took the place of what came before.
+function cutLine(e) {
+  if (!e.ok) return el('div', {class: 'dim sm'}, 'Not compacted: ' + e.text);
+  const box = el('div', {class: 'bx', hidden: true}, e.text ? prose(e.text) : '', el('p', {class: 'dim'}, 'Your conversation stays here. Only the model reads the summary from now on.'));
+  const b = el('button', {disabled: !e.text, 'aria-expanded': 'false', onclick: () => { box.hidden = !box.hidden; b.setAttribute('aria-expanded', String(!box.hidden)) }}, el('b', {}, e.after < e.before ? `${K(e.before)} to ${K(e.after)}` : K(e.after || e.before || 0)), (e.auto ? 'compacted automatically' : 'compacted by you') + (e.after < e.before ? '' : ', no smaller'));
+  return el('div', {class: 'cut'}, b, box);
+}
+function gauge(id) {
+  let s = {}, open = false, said = '';
+  const warn = el('div', {class: 'warn', hidden: true}), pan = el('section', {id: 'fill', hidden: true, 'aria-label': 'Context'});
+  const box = el('div', {}, warn, pan);
+  const button = box.button = el('button', {class: 'fill', hidden: true, 'aria-expanded': 'false', onclick: () => { open = !open; draw() }});
+  const now = text => ev => attempt(async () => { await call('POST', `/api/sessions/${id}/compact`, {text: text?.value || ''}); open = false; said = ''; draw() }, ev.currentTarget);
+  const set = to => { const r = room(s); return attempt(() => call('POST', '/api/rooms', {kind: r.kind, model: s.model, ...r.set, ...to})) };
+  function draw() {
+    const r = room(s), {c, kind, limit, near, most} = r, codex = kind === 'openai', manual = !!r.set.manual;
+    button.hidden = !c; if (!c) { box.hidden = true; return }
+    const busy = atWork(s) || s.compacting, can = kind && computer(s.computer).online && !busy;
+    button.setAttribute('aria-expanded', String(open));
+    button.setAttribute('aria-label', s.compacting ? 'Context: compacting' : `Context: ${K(c.used)}${c.size ? ' of ' + K(c.size) : ''}`);
+    button.replaceChildren(...(s.compacting ? [el('span', {class: 'spin'}, 'compacting…')] : c.size ? [bar(r), `${K(c.used)} of ${K(c.size)}`] : [`${K(c.used)} used, size unknown`]));
+    warn.hidden = open || !manual || !near || busy;
+    if (!warn.hidden) warn.replaceChildren(el('b', {}, `Room for ${K(Math.max(0, limit - c.used))} more.`), el('p', {}, codex ? 'After that Codex compacts by itself.' : 'After that the conversation stops until you compact it.'),
+      el('div', {class: 'ops'}, el('button', {class: 'b main', disabled: !can, onclick: now()}, 'Compact now'), el('button', {class: 'b', disabled: !kind, onclick: () => set({manual: false})}, 'Set to automatic')));
+    box.hidden = warn.hidden && !open; pan.hidden = !open;
+    if (!open || pan.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;
+    const name = accountOf(s)?.models?.find(m => m.id === s.model)?.name || s.model || 'this model', split = c.fixed > 0, tools = c.tools || 0;
+    const rows = split ? [[0, 'Instructions and tools', c.fixed], [1, 'Conversation', Math.max(0, c.used - c.fixed - tools)], [2, 'Output of tools', tools]] : [[1, 'In use', c.used]];
+    const step = most < 1e5 ? 1000 : most < 5e5 ? 5000 : 25000, least = Math.min(most, Math.ceil(Math.max(c.fixed * 2 || 0, most / 5) / step) * step);
+    const at = el('b', {}, K(limit)), slide = el('input', {type: 'range', min: least, max: most, step: 'any', 'aria-valuetext': K(limit), oninput: () => { at.textContent = K(+slide.value); slide.setAttribute('aria-valuetext', K(+slide.value)) },
+      onchange: () => { const v = Math.round(slide.value / step) * step; slide.blur(); set({limit: v >= most ? 0 : Math.max(v, least)}) }});
+    slide.value = limit;
+    const text = el('input', {'aria-label': 'What must stay', placeholder: codex ? 'Codex chooses what stays' : 'What must stay? (optional)', disabled: codex, oninput: () => said = text.value});
+    text.value = said;
+    const size = el('input', {type: 'number', min: '4000', inputmode: 'numeric', 'aria-label': 'Size in tokens', placeholder: 'Such as 65536'});
+    const go = el('button', {class: 'b main', disabled: !can, onclick: now(text)}, 'Compact now'), choice = (on, title, about) => el('button', {'aria-pressed': String(on), disabled: !kind, onclick: () => set({manual: title === 'Manual'})}, title, el('small', {}, about));
+    const had = [...pan.querySelectorAll('button')].indexOf(document.activeElement);
+    pan.replaceChildren(el('div', {class: 'top'}, el('div', {}, el('b', {}, K(c.used)), c.size ? ' of ' + K(c.size) : ' tokens'), limit ? el('span', {class: near ? 'bad' : 'dim'}, c.used >= limit ? 'full' : `${K(limit - c.used)} until ${manual && !codex ? 'it is full' : 'it is compacted'}`) : ''),
+      c.size ? bar(r) : '', el('dl', {class: near ? 'near' : ''}, ...rows.flatMap(([i, n, v]) => [el('i', {class: 'c' + i}), el('dt', {}, n), el('dd', {}, K(v))])),
+      ...(!c.size && kind === 'own' ? [el('p', {}, 'The server of this model does not say how much it holds. Then nobody can warn you in time.'), el('div', {class: 'kp'}, size, el('button', {class: 'b', onclick: () => size.value && set({size: Math.round(+size.value)})}, 'Save')), r.set.size ? el('p', {class: 'dim sm'}, `Saved: ${K(r.set.size)}. It counts from the next message.`) : ''] : []),
+      el('div', {class: 'duo', role: 'group', 'aria-label': 'Compacting'}, choice(!manual, 'Automatic', 'compacts at the limit'), choice(manual, 'Manual', codex ? `Codex still does at ${K(most)}` : 'warns you, and you choose')),
+      !manual && most && kind ? el('label', {}, el('span', {}, `Limit for ${name}`, at), slide) : '',
+      el('div', {class: 'kp'}, text, go),
+      el('p', {class: 'dim sm'}, `Compacting puts a summary in the place of the conversation, for the model. The model itself makes it. This choice counts for every session with ${name}.`));
+    if (had >= 0) pan.querySelectorAll('button')[had]?.focus();
+  }
+  box.fill = to => { s = to; draw() };
+  box.hidden = true;
+  return box;
 }
 // putAway asks what to do with a session: archive it, take it back or delete it.
 function putAway(id) {
