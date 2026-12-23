@@ -303,7 +303,7 @@ function add(events) {
 }
 function partial(text) { ses.text = text; ses.partial.replaceChildren(text); ses.partial.hidden = !text }
 async function older() {
-  if (ses.first <= 1 || ses.busy) return;
+  if (!ses || ses.first <= 1 || ses.busy) return; // a last scroll can come after leaving
   const mine = ses; ses.busy = true;
   try {
     const r = await call('GET', `/api/sessions/${ses.id}/events?before=${ses.first}`);
