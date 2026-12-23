@@ -282,6 +282,21 @@ var (
 	madePR  = regexp.MustCompile(`https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)`)
 )
 
+// madeAt remembers a pull request whose address is in a text, so that it is
+// followed.
+func (w *works) madeAt(session, text string) {
+	m := madePR.FindStringSubmatch(text)
+	if m == nil {
+		return
+	}
+	n, _ := strconv.Atoi(m[2])
+	w.change(session, func(x *work) {
+		if p := (wire.PR{Repo: m[1], Number: n}); !slices.Contains(x.Made, p) {
+			x.Made = append(slices.Clone(x.Made), p)
+		}
+	})
+}
+
 // notice sees what an agent does. It must be quick: the agent waits.
 func (a *App) notice(session string, ev wire.Event) {
 	w := &a.works
@@ -297,13 +312,8 @@ func (a *App) notice(session string, ev wire.Event) {
 		making := w.making[session+ev.ID]
 		delete(w.making, session+ev.ID)
 		w.mu.Unlock()
-		if m := madePR.FindStringSubmatch(ev.Text); making && ev.OK && m != nil {
-			n, _ := strconv.Atoi(m[2])
-			w.change(session, func(x *work) {
-				if p := (wire.PR{Repo: m[1], Number: n}); !slices.Contains(x.Made, p) {
-					x.Made = append(slices.Clone(x.Made), p)
-				}
-			})
+		if making && ev.OK {
+			w.madeAt(session, ev.Text)
 		}
 	case wire.Done, wire.Stopped:
 		w.mu.Lock()

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -95,6 +96,7 @@ func (a *App) gate(session string, x agent.Account) *box.Gate {
 	}
 	if session != "" {
 		g.Allow = func(ctx context.Context, host string) bool { return a.mayReach(session, host) }
+		g.GitHub = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { a.gitHub(session, w, r) })
 	}
 	return g
 }
@@ -238,18 +240,22 @@ func (a *App) bringAndTell(ctx context.Context, session string) {
 	}
 }
 
+// mayPush says whether a session may send its work out, as the folder says now.
+func (a *App) mayPush(w work) string {
+	list := a.Config().Folders
+	if allowed(list, w.Folder, w.Account, w.Place) != nil {
+		return wire.No
+	}
+	r := rights.Find(list, w.Folder).Who[w.Account]
+	return rights.Least(r.Push, rights.Least(r.Write, wire.Yes))
+}
+
 // push sends the branch of a session to where its repository came from. The
 // app does that itself, so the sign-in never reaches the agent.
 func (a *App) push(session string, w work) (string, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), copyTime)
 	defer cancel()
-	level := func() string {
-		if f := rights.Find(a.Config().Folders, w.Folder); f != nil {
-			r := f.Who[w.Account]
-			return rights.Least(r.Push, rights.Least(r.Write, wire.Yes))
-		}
-		return wire.No
-	}
+	level := func() string { return a.mayPush(w) }
 	if level() == wire.No {
 		return "Pushing is not allowed in this folder.", false
 	}
