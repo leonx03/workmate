@@ -69,26 +69,27 @@ type App struct {
 	opt    Options
 	outbox *outbox
 
-	mu     sync.Mutex
-	cfg    Config
-	link   string // how the connection is doing
-	relink context.CancelFunc
-	taken  map[string]bool // commands that were carried out
-	lives  map[string]*liveFeed
-	asks   map[string]question     // of Workmate itself, that are open
-	usage  map[string]wire.Account // by account
-	stale  map[string]string       // by kind, why its agent could not be updated
-	look   chan struct{}           // asks for a fresh look at the usage
-	works  works
-	boxes  sandboxes
-	vpn    vpns
-	repos  repos
-	memory waiting
-	setup  sync.Mutex // held while the setup changes
-	cuts   sync.Mutex
-	fars   fars
-	files  noteFiles
-	runs   runs
+	mu      sync.Mutex
+	cfg     Config
+	link    string // how the connection is doing
+	relink  context.CancelFunc
+	taken   map[string]bool // commands that were carried out
+	lives   map[string]*liveFeed
+	asks    map[string]question     // of Workmate itself, that are open
+	usage   map[string]wire.Account // by account
+	stale   map[string]string       // by kind, why its agent could not be updated
+	look    chan struct{}           // asks for a fresh look at the usage
+	works   works
+	boxes   sandboxes
+	vpn     vpns
+	repos   repos
+	memory  waiting
+	setup   sync.Mutex // held while the setup changes
+	cuts    sync.Mutex
+	telling sync.Mutex // held while the server hears of folders or accounts
+	fars    fars
+	files   noteFiles
+	runs    runs
 }
 
 // States of the connection.
@@ -381,6 +382,9 @@ func (a *App) connect(life, ctx context.Context) error {
 		return fmt.Errorf("server: %s", resp.Status)
 	}
 	a.setLink(Linked)
+	if !rights.Same(cfg.Folders, a.Config().Folders) { // changed while it connected
+		go a.tellFolders(life)
+	}
 	go a.sendCuts(life)
 
 	go func() {
