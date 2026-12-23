@@ -61,7 +61,7 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 .odd{background:var(--hot);color:var(--on)}
 .cmp{display:flex;align-items:flex-end;margin:0 16px 14px;border:1.5px solid var(--line);max-width:80ch;flex:none}
 .cmp:focus-within{border-color:var(--ink)}
-.who{display:flex;align-items:center;gap:10px;margin:0 16px 6px;max-width:80ch;font-size:13px;flex:none}.who select{width:auto;max-width:65%;min-height:40px;padding:4px 6px;border:1.5px solid var(--line)}.who span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.who{display:flex;align-items:center;gap:10px;margin:0 16px 6px;max-width:80ch;font-size:13px;flex:none}.pick{display:flex;gap:6px;min-width:0}.pick select{min-width:0;flex:0 1 auto;width:auto}.pick select+select{flex:none}.who .pick{flex:0 1 auto}.who select{min-height:40px;font-size:14px;padding:4px 6px;border:1.5px solid var(--line)}.who>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 textarea,input,select{border:0;background:var(--bg);padding:10px;outline:0;resize:none;font-size:16px;line-height:1.4;width:100%}
 .cmp textarea{height:44px;flex:1}.cmp button{min-height:44px;padding:0 14px;font-weight:700;background:var(--up)}.cmp button:hover{background:var(--ink);color:var(--bg)}
 .pg{flex:1;overflow-y:auto;padding:20px 16px 40px}.pg>*{max-width:760px;margin-bottom:14px}
@@ -280,8 +280,8 @@ function drawHead() {
   if (!s || !h) return;
   const c = computer(s.computer);
   // The choice for the next message; a list that is open stays as it is.
-  if (document.activeElement !== ses.who) { const v = ses.who.value.split('\n'); ses.who.fill(c, ses.who.touched ? {account: v[0], model: v[1]} : s) }
-  const next = accounts(c).find(a => a.id === ses.who.value.split('\n')[0]);
+  if (!ses.who.contains(document.activeElement)) ses.who.fill(c, ses.who.touched ? ses.who.now() : s);
+  const next = accounts(c).find(a => a.id === ses.who.now().account);
   ses.known.replaceChildren((next?.limits || []).filter(l => period[l.name]).map(l => `${limitName(l.name)} ${Math.round(l.used)}%`).join(' · '));
   h.replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, s.title), status(s),
       s.state === 'running' || s.state === 'asking' ? el('button', {class: 'i', 'aria-label': 'Stop', title: 'Stop', onclick: e => attempt(() => call('POST', `/api/sessions/${s.id}/stop`), e.currentTarget)}, '■') : null),
@@ -304,22 +304,35 @@ function usage(a) {
     a.problem ? el('div', {class: 'bad sm'}, a.problem) : '',
     ...(rows.length || a.kind === 'own' ? rows : [el('div', {class: 'dim sm'}, 'No usage known.')])];
 }
-// picker lets a person choose the account and the model. Nothing is chosen
-// for them; what they chose last stands ready.
+// picker lets a person choose the account, the model and how hard it thinks.
+// Nothing is chosen for them; what they chose last stands ready.
 function picker(c, now, changed) {
-  const s = el('select', {'aria-label': 'Model', onchange: () => changed(...s.value.split('\n'))});
-  s.fill = (c, now) => {
+  const s = el('select', {'aria-label': 'Model'}), effort = el('select', {'aria-label': 'Effort'});
+  const box = el('span', {class: 'pick'}, s, effort);
+  const model = () => { const [a, m] = s.value.split('\n'); return accounts(c).find(x => x.id === a)?.models?.find(x => x.id === m) };
+  const levels = want => {
+    const m = model(), list = m?.efforts || [];
+    effort.hidden = !list.length;
+    effort.replaceChildren(...(m?.effort ? [] : [el('option', {value: ''}, 'usual effort')]), ...list.map(x => el('option', {value: x}, x)));
+    effort.value = list.includes(want) ? want : m?.effort || '';
+  };
+  box.now = () => { const [account, model] = s.value.split('\n'); return {account, model, effort: effort.value || ''} };
+  box.fill = (to, now) => {
+    c = to;
     s.replaceChildren(el('option', {value: '', disabled: true}, 'Choose a model'), ...accounts(c).map(a => el('optgroup', {label: a.name + (a.signedIn ? '' : a.kind === 'own' ? ': does not answer' : ': not signed in')},
       ...(a.models || []).map(m => el('option', {value: a.id + '\n' + m.id, disabled: !a.signedIn}, a.name + ' · ' + m.name)))));
     s.value = now.account + '\n' + now.model;
     if (s.selectedIndex < 0 || s.selectedOptions[0].disabled) s.value = '';
+    levels(now.effort);
   };
-  s.fill(c, now);
-  return s;
+  s.onchange = () => { levels(effort.value); changed(box.now()) };
+  effort.onchange = () => changed(box.now());
+  box.fill(c, now);
+  return box;
 }
-function pick(s) { const [account, model] = s.value.split('\n'); if (!model) throw new Error('Choose a model first.'); return {account, model} }
+function pick(box) { const p = box.now(); if (!p.model) throw new Error('Choose a model first.'); return p }
 const accountOf = s => accounts(computer(s.computer)).find(a => a.id === s.account);
-function chosen(s) { const a = accountOf(s); return a && a.name + ' · ' + (a.models?.find(m => m.id === s.model)?.name || s.model) }
+function chosen(s) { const a = accountOf(s); return a && a.name + ' · ' + (a.models?.find(m => m.id === s.model)?.name || s.model) + (s.effort ? ' · ' + s.effort : '') }
 
 // ---- New session ----
 function openNew() {
@@ -328,8 +341,8 @@ function openNew() {
   text.value = load('draft/new', ''); text.oninput = () => keep('draft/new', text.value);
   const where = el('select', {'aria-label': 'Folder'}, ...places.map(({c, f}, i) => el('option', {value: String(i)}, `${base(f)} · ${c.name}`)));
   const known = el('div', {}), last = load('pick', {});
-  const place = () => places[where.value], showUsage = () => { const a = place() && accounts(place().c).find(a => a.id === last.account); known.replaceChildren(...(a && who.value ? usage(a) : [])) };
-  const who = picker(places[0]?.c || {}, last, (account, model) => { Object.assign(last, {account, model}); showUsage() });
+  const place = () => places[where.value], showUsage = () => { const a = place() && accounts(place().c).find(a => a.id === last.account); known.replaceChildren(...(a && who.now().model ? usage(a) : [])) };
+  const who = picker(places[0]?.c || {}, last, p => { Object.assign(last, p); showUsage() });
   where.onchange = () => { who.fill(place().c, last); showUsage() };
   showUsage();
   const start = el('button', {class: 'b main', onclick: () => attempt(async () => {
@@ -340,7 +353,7 @@ function openNew() {
   }, start)}, 'Start');
   const none = state.computers.some(c => c.online) ? 'No folder is linked yet. On your computer, open Workmate, choose Settings and then Make one for me. This page follows by itself.' : state.computers.length ? 'Your computer is off, or Workmate is not running there.' : 'No computer is linked yet. Install the Workmate app on a computer.';
   $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'New session')),
-    el('div', {class: 'pg'}, ...(places.length ? [el('label', {}, el('span', {}, 'Folder'), where), el('label', {}, el('span', {}, 'Model'), who), known, text, start] : [el('p', {}, none)])));
+    el('div', {class: 'pg'}, ...(places.length ? [el('label', {}, el('span', {}, 'Folder'), where), el('div', {}, el('span', {class: 'dim sm'}, 'Model'), who), known, text, start] : [el('p', {}, none)])));
 }
 
 // ---- Settings ----

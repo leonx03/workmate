@@ -34,7 +34,8 @@ type Event struct {
 	Folder   string `json:"folder,omitempty"`
 	Account  string `json:"account,omitempty"`
 	Model    string `json:"model,omitempty"`
-	Own      bool   `json:"own,omitempty"` // the model is on an own computer
+	Effort   string `json:"effort,omitempty"` // how long the model may think; empty is its own choice
+	Own      bool   `json:"own,omitempty"`    // the model is on an own computer
 
 	// Src and N number the events of one run of the app, so that sending
 	// them twice does no harm.
@@ -58,6 +59,7 @@ type Session struct {
 	Folder   string `json:"folder"`
 	Account  string `json:"account"`
 	Model    string `json:"model"`
+	Effort   string `json:"effort"`
 	Own      bool   `json:"own"`
 	State    string `json:"state"`
 	Updated  int64  `json:"updated"`
@@ -72,6 +74,7 @@ type Command struct {
 	Folder  string `json:"folder,omitempty"`
 	Account string `json:"account,omitempty"`
 	Model   string `json:"model,omitempty"`
+	Effort  string `json:"effort,omitempty"`
 	Agent   string `json:"agent,omitempty"`
 	History string `json:"history,omitempty"` // for an agent that is new in the session
 	Text    string `json:"text,omitempty"`
@@ -119,8 +122,10 @@ type Account struct {
 
 // Model is one model of an account.
 type Model struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Efforts []string `json:"efforts,omitempty"` // the levels it knows, from low to high
+	Effort  string   `json:"effort,omitempty"`  // the usual one, if the agent says so
 }
 
 // Limit is how much of a plan is used up in one period.

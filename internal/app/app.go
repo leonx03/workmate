@@ -349,7 +349,7 @@ func (a *App) do(c wire.Command) {
 	again := a.taken[c.Session+id]
 	a.taken[c.Session+id] = true
 	folder := a.cfg.Folder
-	job := agent.Job{Session: c.Session, Folder: folder, Model: c.Model, Conversation: c.Agent, History: c.History}
+	job := agent.Job{Session: c.Session, Folder: folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History}
 	i := slices.IndexFunc(a.cfg.Accounts, func(x agent.Account) bool { return x.ID == c.Account })
 	if i >= 0 {
 		job.Account = a.cfg.Accounts[i]

@@ -74,6 +74,9 @@ func (c *codex) begin(t turn) error {
 	if t.model != "" {
 		p["model"] = t.model
 	}
+	if t.effort != "" {
+		p["effort"] = t.effort
+	}
 	return c.call("turn/start", p)
 }
 

@@ -93,6 +93,9 @@ func main() {
 			Model    string    `json:"model"`
 			Stream   bool      `json:"stream"`
 			Messages []message `json:"messages"`
+			Output   struct {
+				Effort string `json:"effort"`
+			} `json:"output_config"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -100,6 +103,9 @@ func main() {
 		}
 		n++
 		text, tool, input := answer(req.Messages, *dir)
+		if strings.HasSuffix(text, "which model?") {
+			text = req.Model + ", effort " + req.Output.Effort
+		}
 		stop := "end_turn"
 		content := []any{map[string]any{"type": "text", "text": text}}
 		if tool != "" {

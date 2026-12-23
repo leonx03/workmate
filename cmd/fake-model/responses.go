@@ -12,6 +12,10 @@ import (
 // piece of JavaScript, so that is how a command is asked for here.
 func responses(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		Model     string `json:"model"`
+		Reasoning struct {
+			Effort string `json:"effort"`
+		} `json:"reasoning"`
 		Input []struct {
 			Type    string          `json:"type"`
 			Role    string          `json:"role"`
@@ -39,6 +43,8 @@ func responses(w http.ResponseWriter, r *http.Request) {
 	} else if f, ok := strings.CutPrefix(text, "write: "); ok {
 		arg, _ := json.Marshal("*** Begin Patch\n*** Add File: " + f + "\n+written by the fake model\n*** End Patch\n")
 		item = use("exec", "text(await tools.apply_patch("+string(arg)+"))")
+	} else if text == "which model?" {
+		item = say(req.Model + ", effort " + req.Reasoning.Effort)
 	} else if last.Type != "message" {
 		item = say("The tool said: " + string(last.Output))
 	} else {

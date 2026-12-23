@@ -1,6 +1,6 @@
 # Plan
 
-Status on 23 December 2026: version 0.1 is built, passes its quick check on a made-up network, and works from a real phone on mobile data. ChatGPT and own models were only tried with a fake model.
+Status on 23 December 2026: version 0.1 is built and works from a real phone on mobile data. Version 0.2 is built and passes its quick check on a made-up network. ChatGPT and own models were only tried with a fake model.
 
 **Workmate is one small codebase with two downloads: an app for the computers you work on, and a server that keeps the sessions.** The app starts agents that already exist (Claude Code, Codex). The server keeps every conversation itself, so another computer or model can go on with it.
 
@@ -58,7 +58,7 @@ What a container on a work computer does not show honestly:
 
 | Difference | Why it matters | Where it is tested |
 | --- | --- | --- |
-| Network. Docker on Windows runs inside WSL 2, behind extra layers | Speed, and whether devices connect directly or through a relay, can differ | On the always-on computer, before 0.4 |
+| Network. Docker on Windows runs inside WSL 2, behind extra layers | Speed, and whether devices connect directly or through a relay, can differ | On the always-on computer, before 0.5 |
 | It sleeps, restarts and stops with the computer. WSL can also stop when nothing uses it | A dropped connection may be the computer and not a fault in Workmate | A run of several days on the always-on computer |
 | App and server share one computer | A cut connection or a server that is off looks different when they are apart. Memory and disk are shared too | Taking over is always tested with a second computer |
 | Disk. A volume in WSL behaves differently from a server disk after a power cut | Saved sessions must survive one | A hard stop during writing, on the always-on computer |
@@ -121,7 +121,7 @@ Own models run in Claude Code as well, and not in a third agent. That way there 
 
 **Accounts.** You add as many accounts as you like in the settings of the computer that does the work: a name, and one sign-in in the browser. Each account gets a folder of its own, so two seats of the same team do not get in each other's way. A Claude account that is signed in already can be used from its folder. An own server needs only its address.
 
-**You choose, nothing is automatic.** Above the message you choose the account and the model, in a new session and halfway. Workmate never switches by itself, not even when a limit is reached. What you chose last stands ready. Keys that happen to be set in the environment are not used, so the account you see is the account that works.
+**You choose, nothing is automatic.** Above the message you choose the account, the model and how hard it thinks (effort), in a new session and halfway. The lists come from the agent itself, so new models show up without a new Workmate, and effort only shows for models that know it. Workmate never switches by itself, not even when a limit is reached. What you chose last stands ready. Keys that happen to be set in the environment are not used, so the account you see is the account that works.
 
 **Switching.** Another model of the same account goes on in the same conversation. Another account does not know the conversation, so it gets what was said before as text: the messages, the answers and which tools were used, at most the last 60 KB. Switching waits until the current answer is finished.
 
@@ -143,9 +143,9 @@ One sign-in per app, for all agents. The sign-in stays with the server and never
 - Folder rules need walls from the operating system, each with a test that tries to get out. Until those exist, only a test folder may be linked.
 - An agent on a linked computer must not be able to approve its own requests. Approving is done in the app window or on a phone, and the app does not offer the page to other programs on the computer.
 - The server therefore refuses approvals from every linked computer: from the app's own connection, and from a browser on that computer. The app window gives the answer to its own agent directly, without the server. A question on one computer cannot be answered in the window of another one; a phone can answer all of them.
-- In 0.1 Claude Code asks before everything except reading inside the linked folder. It does not load settings, hooks or MCP servers from files, because an agent could write those. As a result, it does not read a `CLAUDE.md` either.
+- For now Claude Code asks before everything except reading inside the linked folder. It does not load settings, hooks or MCP servers from files, because an agent could write those. As a result, it does not read a `CLAUDE.md` either.
 - Codex asks before every command and every change, also before reading. On Linux an approved command still runs in the sandbox of Codex: it can write only in the linked folder and in temporary folders, and has no network. On Windows Workmate does not use that sandbox yet, so there an approved command has all your rights.
-- **What 0.1 does not stop:** a command that you approve runs with all the rights of your account. Read a command before you approve it.
+- **What this version does not stop:** a command that you approve runs with all the rights of your account. Read a command before you approve it.
 
 ## Size
 
@@ -166,7 +166,7 @@ Speed is a requirement. Each version is measured on the same computer and phone,
 
 | What you notice | Limit | Measured so far |
 | --- | --- | --- |
-| App: from click to a usable window | 1 second | Linux 0.3 to 0.5 seconds, Windows 0.5 to 4.2 seconds on a build machine. **The first start after installing misses the limit:** 1.8 seconds on Linux, 7.5 on that Windows machine. 0.8 seconds on a real Windows computer, measured once |
+| App: from click to a usable window | 1 second | Linux 0.3 to 0.5 seconds, Windows 0.5 to 4.2 seconds on a build machine. **The first start after installing misses the limit:** 1.8 seconds on Linux, 7.5 on that Windows machine. 0.6 and 0.8 seconds on a real Windows computer |
 | Server: from start to serving the page | 0.3 seconds, before the network sign-in | 0.2 seconds to read 200 sessions of 1,000 steps each |
 | Phone: opening the session list, second time | 0.5 seconds; the last known state shows first and refreshes after | 18 milliseconds in a browser the size of a phone, not on a real phone |
 | Phone: from a message to the answer or the question | None; it depends on the model | On a real phone, counted from when the server has the message: 2.0 seconds to a short answer, and over mobile data 1.7 seconds to a request for approval. Measured once each |
@@ -215,15 +215,16 @@ Each step works on its own. After each one we decide whether to go on.
 
 | Version | What works afterwards | Proof |
 | --- | --- | --- |
-| **0.1** Phone and Claude | `workmate-server` in a container, the app on Windows and Linux, linking one test folder in the settings, Claude from the phone. Several accounts, ChatGPT and own models, chosen in the chat | On a real phone on mobile data, typing only the address |
-| **0.2** Taking over | A second computer goes on with a session. The app can be the server too | Cut the first computer off mid-turn; the second goes on within a minute, with the files |
-| **0.3** Private models | A separate store for sessions with own models | A test fails to read a private model's sessions |
-| **0.4** Folder rights and moving | Real folders may be linked, and the server can move to an always-on computer | Tests that try to read and write outside the folder, and fail. After a move, phone and app work without linking again |
-| **0.5** Coordinator and threads | Projects, memory, notifications | One task split over two models and two computers |
-| **0.6** Connectors | One sign-in per app, rules per folder | A connector works in one folder and is refused in another |
+| **0.1** Phone and Claude | `workmate-server` in a container, the app on Windows and Linux, linking one test folder in the settings, Claude from the phone | On a real phone on mobile data, typing only the address |
+| **0.2** Accounts and models | Several accounts of Claude and ChatGPT, own models, and their usage. The account, model and effort are chosen in the chat | The real agents with a fake model on Windows and Linux; a message with each kind of account on a real computer |
+| **0.3** Taking over | A second computer goes on with a session. The app can be the server too | Cut the first computer off mid-turn; the second goes on within a minute, with the files |
+| **0.4** Private models | A separate store for sessions with own models | A test fails to read a private model's sessions |
+| **0.5** Folder rights and moving | Real folders may be linked, and the server can move to an always-on computer | Tests that try to read and write outside the folder, and fail. After a move, phone and app work without linking again |
+| **0.6** Coordinator and threads | Projects, memory, notifications | One task split over two models and two computers |
+| **0.7** Connectors | One sign-in per app, rules per folder | A connector works in one folder and is refused in another |
 | **1.0** Public release | Signed installers and automatic updates | Install on a clean Windows and a clean Linux computer |
 
-Not in 0.1: the server inside the app, taking over, automatic updates, signed installers and macOS.
+Not in 0.2: the server inside the app, taking over, automatic updates, signed installers and macOS.
 
 ## Building blocks
 

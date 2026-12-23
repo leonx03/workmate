@@ -407,7 +407,7 @@ func clip(s string, n int) string {
 }
 
 func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
-	var q struct{ Computer, Folder, Account, Model, Text string }
+	var q struct{ Computer, Folder, Account, Model, Effort, Text string }
 	if !read(w, r, maxMessage, &q) {
 		return
 	}
@@ -427,7 +427,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, "this account is not on that computer", http.StatusBadRequest)
 		return
 	}
-	id, evs, err := s.store.Create(wire.Session{Title: clip(q.Text, 60), Computer: q.Computer, Folder: q.Folder, Account: q.Account, Model: q.Model, Own: own}, q.Text, c.name)
+	id, evs, err := s.store.Create(wire.Session{Title: clip(q.Text, 60), Computer: q.Computer, Folder: q.Folder, Account: q.Account, Model: q.Model, Effort: q.Effort, Own: own}, q.Text, c.name)
 	if err != nil {
 		fail(w, err)
 		return
@@ -450,8 +450,8 @@ func (s *Server) account(l *link, id string) (own, found bool) {
 
 func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 	var q struct {
-		Text, Account, Model string
-		Share                bool // what an own model saw may go to an outside one
+		Text, Account, Model, Effort string
+		Share                        bool // what an own model saw may go to an outside one
 	}
 	if !read(w, r, maxMessage, &q) {
 		return
@@ -472,7 +472,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	if q.Account == "" {
-		q.Account, q.Model = sum.Account, sum.Model
+		q.Account, q.Model, q.Effort = sum.Account, sum.Model, sum.Effort
 	}
 	own, found := s.account(l, q.Account)
 	switch {
@@ -486,7 +486,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, "this session was private until now; confirm that it may go to an outside model", http.StatusConflict)
 		return
 	}
-	evs, err := s.store.Append(id, wire.Event{Kind: wire.User, ID: store.NewID(), Text: q.Text, By: c.name, Account: q.Account, Model: q.Model, Own: own})
+	evs, err := s.store.Append(id, wire.Event{Kind: wire.User, ID: store.NewID(), Text: q.Text, By: c.name, Account: q.Account, Model: q.Model, Effort: q.Effort, Own: own})
 	if err != nil {
 		fail(w, err)
 		return
@@ -627,7 +627,7 @@ func (s *Server) deliver(id string, evs []wire.Event) {
 		if ev.Kind == wire.User || ev.Kind == wire.Answer {
 			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Text: ev.Text, OK: ev.OK}
 			if ev.Kind == wire.User {
-				c.Account, c.Model = ev.Account, ev.Model
+				c.Account, c.Model, c.Effort = ev.Account, ev.Model, ev.Effort
 				if c.Agent = s.store.Conversation(id, ev.Account); c.Agent == "" {
 					c.History = s.store.History(id, ev.Seq)
 				}

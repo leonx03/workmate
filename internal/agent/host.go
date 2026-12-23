@@ -53,6 +53,7 @@ type Job struct {
 	Folder       string
 	Account      Account
 	Model        string // empty is the first choice of the account
+	Effort       string // the same
 	Conversation string // to go on with
 	History      string // what was said before, for a new conversation
 }
@@ -80,7 +81,7 @@ type run struct {
 	ended string        // why Workmate stopped it, if it did
 }
 
-type turn struct{ text, model string }
+type turn struct{ text, model, effort string }
 
 // protocol is what differs between the agents. All but handle are called with
 // the lock of the run held.
@@ -173,7 +174,7 @@ func (h *Host) Send(j Job, text string) error {
 		}
 		r = nil
 	}
-	if r != nil && r.say(turn{text, j.Model}) == nil {
+	if r != nil && r.say(turn{text, j.Model, j.Effort}) == nil {
 		return nil
 	}
 	r, err := h.start(j)
@@ -187,7 +188,7 @@ func (h *Host) Send(j Job, text string) error {
 	if j.Conversation == "" && j.History != "" {
 		text = "This conversation began with another model. This is what was said so far:\n\n" + j.History + "\n\n---\n\nThe new message:\n\n" + text
 	}
-	return r.say(turn{text, j.Model})
+	return r.say(turn{text, j.Model, j.Effort})
 }
 
 func (h *Host) start(j Job) (*run, error) {
@@ -201,8 +202,8 @@ func (h *Host) start(j Job) (*run, error) {
 	if j.Account.Kind == wire.OpenAI {
 		r.p = newCodex(r, j)
 	} else {
-		r.p = &claude{r: r, model: j.Model}
-		args = claudeArgs(j.Conversation, j.Model)
+		r.p = &claude{r: r, model: j.Model, effort: j.Effort}
+		args = claudeArgs(j.Conversation, j.Model, j.Effort)
 		if j.Account.Kind == wire.Own {
 			env = append(env, ownModel(j.Account, j.Model)...)
 		}

@@ -14,7 +14,7 @@ import (
 // args are the walls on Claude Code's side: every action that is not
 // plain reading in the folder asks first, and no setting can take that away,
 // because settings and MCP servers from files are not loaded.
-func claudeArgs(conversation, model string) []string {
+func claudeArgs(conversation, model, effort string) []string {
 	a := []string{"-p", "--verbose",
 		"--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages",
 		"--permission-mode", "manual", "--permission-prompt-tool", "stdio",
@@ -26,6 +26,9 @@ func claudeArgs(conversation, model string) []string {
 	if model != "" {
 		a = append(a, "--model="+model)
 	}
+	if effort != "" {
+		a = append(a, "--effort="+effort)
+	}
 	return a
 }
 
@@ -33,6 +36,7 @@ func claudeArgs(conversation, model string) []string {
 type claude struct {
 	r            *run
 	model        string
+	effort       string
 	conversation string
 }
 
@@ -42,6 +46,16 @@ func (c *claude) begin(t turn) error {
 			return err
 		}
 		c.model = t.model
+	}
+	if t.effort != c.effort {
+		var level any // nothing gives the choice back to the model
+		if t.effort != "" {
+			level = t.effort
+		}
+		if err := c.control(map[string]any{"subtype": "apply_flag_settings", "settings": map[string]any{"effortLevel": level}}); err != nil {
+			return err
+		}
+		c.effort = t.effort
 	}
 	return c.r.sendLocked(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": t.text}})
 }

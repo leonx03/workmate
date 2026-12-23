@@ -59,7 +59,8 @@ func TestAgents(t *testing.T) {
 	for _, c := range []struct {
 		account agent.Account
 		model   string
-	}{{ownModels(t, url), "own-model"}, {openAI(t, url), "gpt-6-sol"}} {
+		levels  string // a model that knows levels of effort
+	}{{ownModels(t, url), "own-model", "claude-opus-5-6"}, {openAI(t, url), "gpt-6-sol", "gpt-6-luna"}} {
 		t.Run(c.account.Kind, func(t *testing.T) {
 			var mu sync.Mutex
 			var evs []wire.Event
@@ -106,6 +107,18 @@ func TestAgents(t *testing.T) {
 				t.Errorf("without what was said before: %q", ev.Text)
 			}
 			wait(wire.Done)
+
+			// The level of effort reaches the model, also halfway.
+			was := job
+			job.Model = c.levels
+			for _, job.Effort = range []string{"low", "high"} {
+				say("which model?")
+				if ev := wait(wire.Text); ev.Text != c.levels+", effort "+job.Effort {
+					t.Errorf("%q", ev.Text)
+				}
+				wait(wire.Done)
+			}
+			job = was
 
 			say("run: echo yes > " + c.account.Kind + ".txt")
 			ask := wait(wire.Ask)

@@ -121,7 +121,7 @@ func (h *Host) lookClaude(ctx context.Context, a Account, out *wire.Account) err
 		return map[string]any{"type": "control_request", "request_id": what, "request": map[string]any{"subtype": what, "skip_behaviors": true}}
 	}
 	left := 2
-	return h.ask(ctx, a, claudeArgs("", ""), []any{ask("initialize"), ask("get_usage")}, func(line []byte) bool {
+	return h.ask(ctx, a, claudeArgs("", "", ""), []any{ask("initialize"), ask("get_usage")}, func(line []byte) bool {
 		if readClaude(line, out) {
 			left--
 		}
@@ -138,9 +138,10 @@ func readClaude(line []byte, out *wire.Account) bool {
 				Plan   string                     `json:"subscription_type"`
 				Limits map[string]json.RawMessage `json:"rate_limits"`
 				Models []struct {
-					ID   string `json:"value"`
-					Name string `json:"displayName"`
-					Real string `json:"resolvedModel"`
+					ID      string   `json:"value"`
+					Name    string   `json:"displayName"`
+					Real    string   `json:"resolvedModel"`
+					Efforts []string `json:"supportedEffortLevels"`
 				} `json:"models"`
 			} `json:"response"`
 		} `json:"response"`
@@ -152,7 +153,7 @@ func readClaude(line []byte, out *wire.Account) bool {
 	if m.Response.ID == "initialize" {
 		for _, x := range r.Models {
 			if x.ID != "default" { // which model that is may change
-				out.Models = append(out.Models, wire.Model{ID: x.ID, Name: modelName(x.Name, x.Real)})
+				out.Models = append(out.Models, wire.Model{ID: x.ID, Name: modelName(x.Name, x.Real), Efforts: x.Efforts})
 			}
 		}
 		return true
@@ -210,9 +211,13 @@ func readCodex(line []byte, out *wire.Account) bool {
 			} `json:"account"`
 			NeedsAccount bool `json:"requiresOpenaiAuth"`
 			Data         []struct {
-				ID     string `json:"model"`
-				Name   string `json:"displayName"`
-				Hidden bool   `json:"hidden"`
+				ID      string `json:"model"`
+				Name    string `json:"displayName"`
+				Hidden  bool   `json:"hidden"`
+				Efforts []struct {
+					ID string `json:"reasoningEffort"`
+				} `json:"supportedReasoningEfforts"`
+				Effort string `json:"defaultReasoningEffort"`
 			} `json:"data"`
 			Limits struct {
 				First  *window `json:"primary"`
@@ -231,9 +236,14 @@ func readCodex(line []byte, out *wire.Account) bool {
 		}
 	case "models":
 		for _, x := range m.Result.Data {
-			if !x.Hidden {
-				out.Models = append(out.Models, wire.Model{ID: x.ID, Name: x.Name})
+			if x.Hidden {
+				continue
 			}
+			m := wire.Model{ID: x.ID, Name: x.Name, Effort: x.Effort}
+			for _, e := range x.Efforts {
+				m.Efforts = append(m.Efforts, e.ID)
+			}
+			out.Models = append(out.Models, m)
 		}
 	case "limits":
 		for _, w := range []*window{m.Result.Limits.First, m.Result.Limits.Second} {

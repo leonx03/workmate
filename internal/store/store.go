@@ -139,7 +139,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	case wire.Created:
 		s.sum.Title, s.sum.Computer, s.sum.Folder = ev.Text, ev.Computer, ev.Folder
 	case wire.User:
-		s.sum.Account, s.sum.Model, s.sum.Own = ev.Account, ev.Model, ev.Own
+		s.sum.Account, s.sum.Model, s.sum.Effort, s.sum.Own = ev.Account, ev.Model, ev.Effort, ev.Own
 		if s.sum.State != wire.Asking {
 			s.sum.State = wire.Running
 		}
@@ -208,7 +208,7 @@ func (s *Store) Create(row wire.Session, text, by string) (string, []wire.Event,
 	ses := fresh(filepath.Join(s.dir, id+".jsonl"), id)
 	evs, err := ses.add([]wire.Event{
 		{Kind: wire.Created, Text: row.Title, Computer: row.Computer, Folder: row.Folder},
-		{Kind: wire.User, ID: NewID(), Text: text, By: by, Account: row.Account, Model: row.Model, Own: row.Own},
+		{Kind: wire.User, ID: NewID(), Text: text, By: by, Account: row.Account, Model: row.Model, Effort: row.Effort, Own: row.Own},
 	})
 	if err != nil {
 		return "", nil, err

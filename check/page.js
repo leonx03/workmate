@@ -45,6 +45,11 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await shot(p, 'session');
   const wide = await p.evaluate(() => document.documentElement.scrollWidth > innerWidth);
   must(!wide, 'nothing is wider than the phone');
+  must(await p.getByRole('combobox', {name: 'Effort'}).count() === 0, 'a model without levels shows none');
+  await p.getByRole('combobox', {name: 'Model'}).selectOption({label: await p.getByRole('option', {name: /^Claude · Opus/}).first().textContent()});
+  await p.getByRole('combobox', {name: 'Effort'}).selectOption('low');
+  must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'the choice of effort fits too');
+  await shot(p, 'effort');
 
   await p.goBack();
   await p.getByRole('button', {name: 'Settings'}).click();
@@ -71,6 +76,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await w.getByText('You said: still there?', {exact: true}).waitFor();
   w.on('dialog', d => d.accept()); // from an own model to an outside one
   await w.getByRole('combobox', {name: 'Model'}).selectOption({index: 1});
+  await w.getByRole('combobox', {name: 'Effort'}).selectOption('low');
   await w.getByRole('textbox', {name: 'Message'}).fill('and now with this');
   await w.getByRole('button', {name: 'Send'}).click();
   await w.getByText(/The new message:\s+and now with this/).waitFor();
@@ -80,6 +86,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await w.getByText('The tool said:').last().waitFor();
   await p.getByRole('button', {name: /hello from the phone/}).click();
   await p.getByText(/Approved: Bash echo window/).waitFor();
+  await p.locator('#head').getByText('· low').waitFor();
   must(true, 'the window answers its own agent, and the phone sees it');
   await shot(w, 'window');
   await w.getByRole('button', {name: 'Settings'}).click();
