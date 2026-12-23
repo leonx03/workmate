@@ -22,6 +22,7 @@ button,input,textarea,select{font:inherit;color:inherit}button{cursor:pointer;ba
 .dim{color:var(--dim)}.sm{font-size:13px}.bad{color:var(--hott)}.use{display:grid;grid-template-columns:minmax(9ch,max-content) 11ch 4ch 1fr;font-size:13px;white-space:nowrap}.use :nth-child(3){text-align:right}.use :nth-child(4){padding-left:1ch}
 .b{min-height:44px;padding:0 14px;border:1.5px solid var(--line);display:inline-flex;align-items:center;font-weight:600}
 .b:hover{border-color:var(--ink)}.b.main{background:var(--ink);color:var(--bg);border-color:var(--ink)}.b:disabled{opacity:.45;cursor:not-allowed}
+.cmd{gap:1.5ch}
 .i{width:44px;height:44px;display:grid;place-items:center;flex:none;font-size:18px}.i:hover{background:var(--up)}
 #note{background:var(--hot);color:var(--on);padding:8px var(--edge);font-weight:600;font-size:14px;flex:none}
 #body{flex:1;display:flex;min-height:0}
@@ -402,7 +403,8 @@ function step(e) {
   case 'tool': {
     const res = el('span', {class: 'r sm'}), [name, text] = said(e), raw = /^mcp__/.test(e.tool) ? e.tool + '\n' : '';
     const [b, box] = folded(name, text, res, raw, ...honest(e.detail || '')), d = el('div', {class: 'ln'}, b, box);
-    d.done = r => { res.textContent = r.ok ? 'done' : 'failed'; if (!r.ok) res.classList.add('bad'); box.append('\n\n', ...honest(r.text || '(no output)')) };
+    d.says = [name, text];
+    d.done = r => { d.ok = !!r.ok; res.textContent = r.ok ? 'done' : 'failed'; if (!r.ok) res.classList.add('bad'); box.append('\n\n', ...honest(r.text || '(no output)')) };
     ses.tools.set(e.id, d);
     // Older steps are read backwards, so the result can be there first.
     const early = ses.results.get(e.id); if (early) d.done(early);
@@ -436,6 +438,53 @@ function step(e) {
   }
   return null;
 }
+// ---- Focus ----
+// Focus folds the steps between what you and the agent say into one line. It
+// only changes what this device shows, so it is the same for every model.
+const focused = () => load('focus', false);
+const isStep = e => !!e && e.matches('.ln:not(.run)');
+function runLine() {
+  const name = el('span'), last = el('span', {class: 'o'}), res = el('span', {class: 'r sm'});
+  const b = el('button', {'aria-expanded': 'false', onclick: () => {
+    d.open = !d.open; tidy();
+    if (d.open) for (const e of [d.steps.at(-1), d]) e.scrollIntoView({block: 'nearest'});
+  }}, el('span', {class: 'g'}), name, last, res), d = el('div', {class: 'ln run'}, b);
+  d.show = steps => {
+    d.steps = steps;
+    const tools = steps.filter(x => x.says), now = tools.at(-1), bad = tools.filter(x => x.ok === false).length;
+    b.setAttribute('aria-expanded', String(!!d.open));
+    name.textContent = tools.length + ' steps'; last.textContent = now.says.filter(Boolean).join(' ');
+    res.textContent = bad ? bad + ' failed' : now.ok ? 'done' : ''; res.classList.toggle('bad', !!bad);
+  };
+  return d;
+}
+// tidy puts one line above each run of steps, or takes those lines away. A
+// question that is still open is no step, so it always shows.
+function tidy() {
+  const log = $('log'), on = focused(), kept = new Set;
+  if (!log || !ses) return;
+  const all = [...log.children].filter(e => !e.matches('.run'));
+  for (let i = 0; i < all.length; i++) {
+    if (!isStep(all[i])) continue;
+    const steps = [];
+    while (isStep(all[i])) steps.push(all[i++]);
+    // One step is one line already.
+    const run = on && steps.filter(x => x.says).length > 1 ? steps.map(x => x.run).find(x => x && !kept.has(x)) || runLine() : null;
+    for (const x of steps) { x.run = run; x.hidden = !!run && !run.open }
+    if (!run) continue;
+    kept.add(run); run.show(steps);
+    if (run.nextSibling !== steps[0]) log.insertBefore(run, steps[0]);
+  }
+  for (const e of log.querySelectorAll(':scope>.run')) if (!kept.has(e)) e.remove();
+}
+function setFocus(on) {
+  keep('focus', on);
+  // What you were reading stays where it was.
+  const log = $('log'), end = atEnd(log), top = log.getBoundingClientRect().top, seen = [...log.children].find(e => !e.hidden && !isStep(e) && !e.matches('.run') && e.getBoundingClientRect().bottom > top), from = seen?.getBoundingClientRect().top;
+  tidy();
+  log.scrollTop = end || !seen ? log.scrollHeight : log.scrollTop + seen.getBoundingClientRect().top - from;
+  ses.hint();
+}
 function closeAsks() { for (const [id, d] of ses.asks) if (!ses.answers.has(id)) { ses.answers.set(id, {ok: false, by: 'cancelled'}); d.close({ok: false, by: 'cancelled'}) } }
 const atEnd = l => l.scrollHeight - l.scrollTop - l.clientHeight < 80;
 function add(events) {
@@ -446,6 +495,7 @@ function add(events) {
     if (e.kind === 'text' || e.kind === 'done' || e.kind === 'stopped') partial('');
     const d = step(e); if (d) log.insertBefore(d, ses.partial);
   }
+  tidy();
   if (stick) log.scrollTop = log.scrollHeight;
 }
 function partial(text) { ses.text = text; write(ses.partial, text, true); ses.partial.hidden = !text }
@@ -466,7 +516,7 @@ async function older() {
     // Answers and results come after what they belong to.
     for (const e of r.events) if (e.kind === 'answer') ses.answers.set(e.id, e);
     const past = r.events.map(step).filter(Boolean);
-    log.prepend(...past);
+    log.prepend(...past); tidy();
     log.scrollTop = log.scrollHeight - from;
   } catch (e) { note(e.message) } finally { mine.busy = false }
 }
@@ -478,25 +528,29 @@ async function openSession(id) {
   const part = el('div', {class: 'a', hidden: true}); log.append(part);
   const mine = ses = {id, first: 1, last: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, answers: new Map};
   const input = el('textarea', {placeholder: 'Message', 'aria-label': 'Message', rows: '1', enterkeyhint: 'send',
-    oninput: () => { input.style.height = '44px'; input.style.height = Math.min(input.scrollHeight, 180) + 'px'; keep('draft/' + id, input.value); showFit(); hints.look() },
+    oninput: () => { input.style.height = '44px'; input.style.height = Math.min(input.scrollHeight, 180) + 'px'; keep('draft/' + id, input.value); hints.look(); showFit() },
     onkeydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) { e.preventDefault(); send() } }});
-  const hints = suggest(input, () => skillsIn(computer(row().computer), row().folder));
   input.value = load('draft/' + id, '');
   const button = el('button', {onclick: () => send()}, 'Send');
-  const send = () => input.value.trim() && !button.disabled && attempt(async () => {
+  const clear = () => { input.value = ''; input.style.height = '44px'; localStorage.removeItem('draft/' + id); hints.look(); showFit() };
+  const focus = () => { clear(); setFocus(!focused()) };
+  const hints = suggest(input, () => skillsIn(computer(row().computer), row().folder), [['focus', () => focused() ? 'every step again' : 'steps in one line', focus]]);
+  mine.hint = () => { input.placeholder = focused() ? 'Message · /focus is on' : 'Message' }; mine.hint();
+  // A command is for this page; it does not go to the agent.
+  const send = () => /^\s*\.?\/focus\s*$/i.test(input.value) ? focus() : input.value.trim() && !button.disabled && attempt(async () => {
     const to = pick(who), now = row(), out = now.own && accountOf({...now, ...to})?.kind !== 'own';
     const big = fit(now, to, input.value);
     if (big?.stop && !confirm(big.text + '\n\nSend it anyway?')) return;
     if (out && !confirm('This session was private until now. May all of it go to an outside model?')) return;
     await call('POST', `/api/sessions/${id}/messages`, {text: input.value, ...to, share: out});
     keep('pick', to); ses.who.touched = false;
-    input.value = ''; input.style.height = '44px'; showFit(); localStorage.removeItem('draft/' + id); log.scrollTop = log.scrollHeight;
+    clear(); log.scrollTop = log.scrollHeight;
   }, button);
   const row = () => state.sessions.find(x => x.id === id) || {};
   const fits = el('p', {class: 'fits sm', role: 'status', hidden: true});
   const showFit = ses.showFit = () => { const f = fit(row(), who.now(), input.value); fits.textContent = f?.text || ''; fits.className = 'fits sm' + (f?.stop ? ' bad' : ' dim'); fits.hidden = !f };
   const who = ses.who = picker(allowedIn(computer(row().computer), row().folder), row(), () => { who.touched = true; drawHead() });
-  $('main').replaceChildren(el('div', {id: 'head'}), log, ses.gauge = gauge(id), el('div', {class: 'who'}, who, ses.gauge.button, ses.known = el('span', {class: 'dim'})), fits, hints, el('div', {class: 'cmp'}, input, button));
+  $('main').replaceChildren(el('div', {id: 'head'}), log, ses.gauge = gauge(id), el('div', {class: 'who'}, who, ses.gauge.button, ses.known = el('span', {class: 'dim'})), hints, fits, el('div', {class: 'cmp'}, input, button));
   drawHead();
   // The last known steps first, then what is new.
   const old = load('last/' + id, null);
@@ -825,13 +879,14 @@ async function openNote(v) {
       old ? el('p', {class: 'dim sm'}, when(old)) : '',
       past.length ? el('details', {}, el('summary', {}, el('b', {}, 'Older versions')), el('div', {class: 'in'}, ...past.map(n => el('div', {}, el('div', {class: 'dim sm'}, when(n)), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { about.value = n.about || ''; only.value = n.models?.join(', ') || ''; text.value = n.text; text.focus(); note('This is the older text. Save to use it again.') }}, 'Look at it')))))) : ''));
 }
-// suggest offers the skills for a message that begins with a slash.
-function suggest(input, skills) {
+// suggest offers the commands of this page, and then the skills, for a message
+// that begins with a slash.
+function suggest(input, skills, commands = []) {
   const box = el('div', {class: 'who', hidden: true});
   box.look = () => {
-    const m = /^\/([a-z0-9-]*)$/.exec(input.value), list = m ? skills().filter(n => n.name.startsWith(m[1])).slice(0, 6) : [];
-    box.hidden = !list.length;
-    box.replaceChildren(...list.map(n => el('button', {class: 'b', title: n.about, onclick: () => { input.value = `/${n.name} `; input.focus(); input.dispatchEvent(new Event('input')) }}, '/' + n.name)));
+    const m = /^\.?\/([a-z0-9-]*)$/.exec(input.value), own = m ? commands.filter(([name]) => name.startsWith(m[1])) : [], list = m ? skills().filter(n => n.name.startsWith(m[1])).slice(0, 6) : [];
+    box.hidden = !own.length && !list.length;
+    box.replaceChildren(...own.map(([name, about, run]) => el('button', {class: 'b cmd', onclick: run}, '/' + name, el('span', {class: 'dim sm'}, about()))), ...list.map(n => el('button', {class: 'b', title: n.about, onclick: () => { input.value = `/${n.name} `; input.focus(); input.dispatchEvent(new Event('input')) }}, '/' + n.name)));
   };
   return box;
 }
