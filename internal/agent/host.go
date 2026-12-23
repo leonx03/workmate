@@ -249,7 +249,11 @@ func accountEnv(a Account, dir, url, key string) (env []string) {
 		}
 		env = append(env, "ANTHROPIC_BASE_URL="+url, "ANTHROPIC_AUTH_TOKEN="+key, "ANTHROPIC_API_KEY=",
 			"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "CLAUDE_CODE_ATTRIBUTION_HEADER=0",
-			"API_FORCE_IDLE_TIMEOUT=0") // an own computer may think for long
+			"API_FORCE_IDLE_TIMEOUT=0", // an own computer may think for long
+			// It would load tools when they are needed, with a kind of content
+			// that the templates of own models refuse. It drops that from an
+			// earlier conversation too.
+			"ENABLE_TOOL_SEARCH=false")
 	}
 	return env
 }
