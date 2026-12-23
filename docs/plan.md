@@ -369,6 +369,7 @@ Find what was asked, and answer with the places and what is there.
 - **The model and the rights are those of the session.** Claude cannot choose another model for it, because [rights can differ per model](#linking-folders). What a subagent does goes through the same walls and the same questions. A file that sets a model, tools or a mode for permissions cannot be used, so that nobody counts on a limit that is not there.
 - **It gets the instructions of the folder too**, because it does not see what the session got at its start.
 - **Claude waits for it.** By itself, Claude Code lets a subagent go on after the turn. The session would look finished, a question of the subagent would be lost, and Workmate would stop the agent after a while as one that has nothing to do. Workmate therefore changes each such call. Several subagents can still work at the same time.
+- **One with the name `explorer` replaces Explore**, which Claude Code has for searching and which thinks as hard as the session. Without an `explorer`, Explore stays.
 - **Only for accounts of Claude.** Codex and own models do not see them.
 
 You do not see yet what a subagent says while it works, only what it does and its answer.

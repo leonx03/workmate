@@ -19,6 +19,9 @@ func claudeArgs(j Job) []string {
 	conversation, model, effort := j.Conversation, j.Model, j.Effort
 	off := "AskUserQuestion,EnterPlanMode,EnterWorktree,CronCreate"
 	tools := `{"mcpServers":{"workmate":{"type":"sdk","name":"workmate"}}}`
+	if slices.ContainsFunc(j.Subagents, func(s Subagent) bool { return s.Name == explorer }) {
+		off += "," + subagentTool + "(Explore)"
+	}
 	if j.Box != nil {
 		// These run as the agent itself, so a link to its sign-in must not work.
 		// Pages it fetches itself would go around the wall.
@@ -359,6 +362,10 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 }
 
 const subagentTool = "Agent"
+
+// explorer is the name of a subagent that takes the place of the one that
+// Claude Code has for searching. That one thinks as hard as the session.
+const explorer = "explorer"
 
 // waited lets Claude wait for a subagent. By itself it lets most of them go on
 // after its turn. The session would look finished then, and Workmate stops an

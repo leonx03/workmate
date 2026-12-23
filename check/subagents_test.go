@@ -125,4 +125,20 @@ func TestSubagents(t *testing.T) {
 	if got := result(until(wire.Done)); !strings.Contains(got, "effort high") {
 		t.Errorf("after a change: %q", got)
 	}
+
+	// The one of Claude Code for searching thinks as hard as the session, until
+	// there is one here in its place.
+	say("agent: Explore which model?")
+	if got := result(until(wire.Done)); !strings.Contains(got, model+", effort medium") {
+		t.Errorf("Explore: %q", got)
+	}
+	job.Subagents = append(job.Subagents, agent.Subagent{Name: "explorer", About: "to search", Text: "Search.", Effort: "low"})
+	say("agent: Explore which model?")
+	if got := result(until(wire.Done)); strings.Contains(got, "effort") {
+		t.Errorf("Explore is still there: %q", got)
+	}
+	say("agent: explorer which model?")
+	if got := result(until(wire.Done)); !strings.Contains(got, model+", effort low") {
+		t.Errorf("explorer: %q", got)
+	}
 }
