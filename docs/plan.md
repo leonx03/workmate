@@ -287,11 +287,11 @@ Agents come on top, see [Memory](#memory). The server gets at most 256 MB from D
 
 Many sessions together must not fill a computer. Agents only use memory on the computers with the app; the server runs none.
 
-| Measured on Linux, with a fake model and a short conversation | |
+| Measured with a fake model and a short conversation | |
 | --- | --- |
-| Claude Code, without work | 80 to 90 MB |
-| Codex, without work | 160 to 180 MB |
-| Either of them in a sandbox | At most 64 MB, as Docker counts: without the program files, which it can drop |
+| Claude Code, without work | 80 to 150 MB on Linux, 170 MB on Windows |
+| Codex, without work | 160 to 180 MB on Linux, 50 MB on Windows |
+| Either of them in a sandbox | 60 to 100 MB on Linux, as Docker counts: without the program files, which it can drop |
 
 A long conversation takes more, and so does what an agent starts: a build or a test can take gigabytes. So the app does not count agents, it looks at the memory.
 
