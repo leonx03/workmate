@@ -628,6 +628,21 @@ func TestSandbox(t *testing.T) {
 				s.wait(wire.Done)
 			}
 			t.Log("✓ a pull request opens after a question, and only for this repository")
+			open := "run: gh api repos/me/shop/pulls -f title=Next -f head=" + branch + " -f base=main --jq .html_url 2>&1"
+			s.say(open)
+			ask = s.wait(wire.Ask)
+			if code, why := s.phone("POST", "/api/sessions/"+s.id+"/answer", map[string]any{"id": ask.ID, "ok": true, "keep": wire.ThisSession}, nil); code != 204 {
+				t.Fatal(code, why)
+			}
+			s.wait(wire.Done)
+			says(strings.TrimPrefix(open, "run: "), "https://github.com/me/shop/pull/9")
+			s.say("run: gh api -X PATCH repos/me/shop/issues/1 -f title=Other 2>&1")
+			ask = s.wait(wire.Ask)
+			if s.answer(ask.ID, false); !strings.Contains(s.wait(wire.Result).Text, "did not approve") {
+				t.Error("another sort of change went on")
+			}
+			s.wait(wire.Done)
+			t.Log("✓ a sort of change at GitHub can be approved for the session, and another one still asks")
 			says("cd /tmp && printf 'package main\nfunc main() { println(6*7) }' > x.go && go run x.go 2>&1", "42")
 
 			// From a phone a right can only go away, and that counts at once.

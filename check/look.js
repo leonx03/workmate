@@ -54,7 +54,7 @@ const full = {
   inIt: null,
   setup: [{at: NOW - 50 * MIN, by: 'desktop', text: ['webshop: agents may work here', 'webshop: agents, push: ask to no']}, {at: NOW - 90 * MIN, by: 'phone', text: ['notes: linked']}],
 };
-const inIt = {[root]: ['archive', 'clients', 'private', 'school'], [root + '\\clients']: ['bakery', 'webshop'], [root + '\\private']: ['holiday', 'notes'], [root + '\\school']: [], [shop]: ['packages', 'src', 'tests']};
+const inIt = {[root]: ['archive', 'clients', 'private', 'school'], [root + '\\clients']: ['bakery', 'webshop'], [root + '\\private']: ['holiday', 'notes'], [root + '\\school']: [], [shop]: [], [root + '\\clients\\bakery']: []};
 const used = (name, n, ms, max, bad) => ({name, n, ms, max, bad});
 const turn = (seq, minutes, end, ms, more) => ({seq, at: NOW - minutes * MIN, account: 'a1', model: 'm1', effort: 'high', end, ms, context: {used: 131000, size: 200000}, ...more});
 full.report = {count: 41, bad: 2, turns: [
@@ -172,6 +172,7 @@ const states = {
   'list': {},
   'list-empty': {data: d => { d.state.sessions = [] }},
   'list-unfolded': {data: d => { d.state.sessions = d.state.sessions.slice(1, 3) }, act: async p => { await p.locator('#list summary', {hasText: /^private/}).click(); await p.locator('#list summary', {hasText: /^school/}).click(); await p.getByText('No folders in it').waitFor() }},
+  'list-project': {act: async p => { await p.locator('#list summary', {hasText: /^bakery/}).click(); await p.getByText('No sessions yet').waitFor() }},
   'list-folder-problem': {on: 'phone', data: d => { d.state.sessions = []; d.inIt = {} }, act: p => p.getByText('cannot be read').first().waitFor()},
   'first-folder': {on: 'window', data: d => { d.app.folders = []; d.state.sessions = []; d.state.computers[0].folders = d.state.computers[0].rights = [] }},
   'list-waiting-device': {data: d => { d.state.devices.push({id: 'p2', name: 'tablet', owner: 'me@example.com', waiting: true}) }},
@@ -242,6 +243,7 @@ const states = {
   'far-read': {at: 's/s1', talk: asks({computer: 'c1', tool: 'Read', text: notes, detail: notes}), act: p => p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight })},
   'ask-kinds': {at: 's/s1', talk: asks({tool: 'Bash', text: 'mkdir', detail: 'command: mkdir -p /tmp/src && cd /tmp/src && for f in docs/a.md docs/b.md; do curl -fsSL "https://raw.example.com/x/$f"; done', kinds: ['run mkdir', 'site raw.example.com']}), act: p => p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight })},
   'ask-kinds-many': {at: 's/s2', talk: asks({tool: 'Bash', text: 'npm test', detail: 'command: npm run a-script-with-a-long-name && git fetch', kinds: ['run git fetch', 'run git log', 'run npm run a-script-with-a-long-name-that-goes-on-for-a-while', 'site raw.a-site-with-a-very-long-name.example.com', 'tool mcp__tickets__close_ticket', 'write']}), act: p => p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight })},
+  'ask-kinds-github': {at: 's/s1', talk: asks({tool: 'GitHub', text: 'change an issue', detail: 'change an issue in me/webshop\nPATCH /repos/me/webshop/issues/7\n\nbody:\n    The button is too small on a phone.\n\nlabels:\n    ["bug"]', kinds: ['issues me/webshop', 'labels me/webshop']}), act: p => p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight })},
   'ask-once': {at: 's/s1', talk: asks({tool: 'Bash', text: 'sh', detail: 'command: sh -c "$(cat x)"'}), act: p => p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight })},
   'ask-kept': {at: 's/s1', talk: [...asks({tool: 'Bash', text: 'git fetch', detail: 'command: git fetch', kinds: ['run git fetch']}), ['answer', {id: 'q2', ok: true, by: 'desktop', keep: 'always'}]]},
   'far-answered': {at: 's/s1', talk: [...asks({computer: 'c2', tool: 'Run', text: 'npm test -- --run order-button --reporter dot', detail: 'npm test -- --run order-button --reporter dot'}), ['answer', {id: 'q2', ok: true, by: 'phone'}]]},
@@ -425,8 +427,8 @@ function stand({drafts, versions, report, fleet, me, app, state, setup, events, 
     if (at === '/app/live') return answer({id: String(++line)});
     if (at.startsWith('/app/live/')) return heard.has(at) ? new Promise(() => {}) : (heard.add(at), new Response(live));
     if (at === '/api/folders') {
-      const names = inIt[new URL(url, location).searchParams.get('folder')];
-      return names ? answer({folders: names.map(name => ({name}))}) : new Response('This folder cannot be read: access is denied', {status: 502});
+      const folder = new URL(url, location).searchParams.get('folder'), names = inIt[folder];
+      return names ? answer({folders: names.map(name => ({name})), repo: /webshop|bakery/.test(folder)}) : new Response('This folder cannot be read: access is denied', {status: 502});
     }
     if (at === '/api/live') return new Response(new ReadableStream({start: c => c.enqueue(new TextEncoder().encode(live))}));
     if (/^\/api\/sessions\/\w+\/events$/.test(at)) return answer({first: 1, last: events.length, events, partial: ''});

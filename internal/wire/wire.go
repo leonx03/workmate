@@ -408,6 +408,7 @@ type Looked struct {
 	ID      string  `json:"id"`
 	Path    string  `json:"path,omitempty"` // of the folder that was made
 	Folders []Entry `json:"folders"`
+	Repo    bool    `json:"repo,omitempty"` // the folder is in a repository, so what is in it does not show
 	Problem string  `json:"problem,omitempty"`
 }
 
