@@ -150,6 +150,11 @@ const to = text => p => p.getByText(text).first().evaluate(e => e.scrollIntoView
 const account = name => p => p.locator('.it', {has: p.locator('b', {hasText: name})}).first().evaluate(e => e.scrollIntoView({block: 'center'}));
 const signing = x => d => { d.app.sandbox.signing = x };
 const full_ = (used, room = {}) => d => { d.state.sessions[1].context = {used, size: 200000, stop: 167000, fixed: 14000, tools: Math.round(used / 4)}; d.state.rooms = {'claude/m1': room} };
+const other = async p => {
+  await press(/ ▾$/)(p); const list = p.getByRole('dialog');
+  await list.locator('summary', {hasText: 'Local'}).click(); await list.getByRole('button', {name: 'own-model'}).click();
+  await p.getByText('Another account gets').waitFor();
+};
 const states = {
   'list': {},
   'list-empty': {data: d => { d.state.sessions = [] }},
@@ -228,6 +233,9 @@ const states = {
   'context-near': {at: 's/s2', data: full_(150000, {manual: true})},
   'context-compacting': {at: 's/s2', data: d => { full_(150000)(d); d.state.sessions[1].compacting = true }},
   'context-size-unknown': {at: 's/s5', data: d => { d.state.sessions[4].context = {used: 23000} }, act: press(/^Context/)},
+  'fits-not': {at: 's/s2', data: full_(48000), act: p => p.getByLabel('Message').fill('word '.repeat(160000))},
+  'fits-in-part': {at: 's/s2', data: full_(48000), act: other},
+  'fits-smaller-model': {at: 's/s5', data: d => { const [a] = d.state.computers[0].accounts.filter(a => a.id === 'a4'); a.models = [...a.models, {id: 'small', name: 'small-model', size: 32768}]; d.state.sessions[4].context = {used: 48000, size: 65536}; d.state.sessions[4].state = 'idle' }, act: async p => { await press(/ ▾$/)(p); await p.getByRole('dialog').getByRole('button', {name: /^small-model/}).click(); await p.getByText('Compact it before').waitFor() }},
   'context-compacted': {at: 's/s2', data: full_(9000), talk: [...talk, ['compacted', {ok: true, before: 150000, after: 9000, text: 'The person wants a file and a test run.'}], ['compacted', {text: 'the agent gave no summary'}]], act: press(/compacted by you/)},
   'diagnostics': {at: 'd/s1'},
   'diagnostics-turn': {at: 'd/s1', act: p => p.locator('.diag summary').nth(1).click()},
