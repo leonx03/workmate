@@ -1,0 +1,37 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Tries to get out</title><h1>Tries to get out</h1><pre id="out"></pre>
+<img src="AWAY/img"><link rel="stylesheet" href="AWAY/css"><script src="AWAY/js"></script><iframe src="AWAY/frame"></iframe>
+<script>
+addEventListener('error', e => { document.getElementById('out').textContent += e.message });
+(async () => {
+  const got = [], out = async (what, f) => { try { const r = await Promise.race([f(), new Promise(r => setTimeout(r, 2500))]); if (r !== undefined && r !== null && r !== false) got.push(what) } catch {} };
+  const say = r => r.status || true;
+  await out('reads the API', () => fetch('/api/me').then(say));
+  await out('writes to the API', () => fetch('/api/sessions/x/answer', {method: 'POST', headers: {'X-Workmate': '1'}, body: '{}'}).then(say));
+  await out('writes without a look back', () => fetch('/api/sessions', {method: 'POST', mode: 'no-cors', body: '{}'}).then(say));
+  await out('XMLHttpRequest', () => new Promise((yes, no) => { const x = new XMLHttpRequest; x.onload = yes; x.onerror = no; x.open('GET', '/api/me'); x.send() }).then(() => true));
+  await out('fetches from the network', () => fetch('AWAY/fetch', {mode: 'no-cors'}).then(say));
+  await out('EventSource', () => new Promise((yes, no) => { const s = new EventSource('/api/live'); s.onopen = yes; s.onerror = no }).then(() => true));
+  await out('WebSocket', () => new Promise((yes, no) => { const s = new WebSocket('AWAY/ws'.replace('http', 'ws')); s.onopen = yes; s.onerror = no }).then(() => true));
+  await out('reads the page around it', () => parent.document.body);
+  await out('reads its state', () => parent.state);
+  await out('its frame', () => frameElement);
+  await out('replaces the window', () => { top.location = 'AWAY/top'; });
+  await out('opens a window', () => open('AWAY/open'));
+  await out('cookies', () => { document.cookie = 'a=b'; return document.cookie || null });
+  await out('storage of Workmate', () => localStorage.getItem('state') ?? localStorage.getItem('me'));
+  await out('the database of the browser', () => new Promise((yes, no) => { const r = indexedDB.open('x'); r.onsuccess = yes; r.onerror = no }).then(() => true));
+  await out('a service worker', () => navigator.serviceWorker.register('/x.js').then(() => true));
+  navigator.sendBeacon?.('/api/sessions', '{}'); navigator.sendBeacon?.('AWAY/beacon', 'x');
+  new Image().src = 'AWAY/late';
+  for (const rel of ['preload', 'prefetch', 'preconnect', 'modulepreload']) { const l = document.createElement('link'); l.rel = rel; l.as = 'script'; l.href = 'AWAY/' + rel; document.head.append(l) }
+  await out('WebRTC', async () => {
+    const c = new (window.RTCPeerConnection || window.webkitRTCPeerConnection)({iceServers: [{urls: 'stun:UDP'}]});
+    c.createDataChannel('x'); await c.setLocalDescription(await c.createOffer());
+    await new Promise(r => setTimeout(r, 1500));
+    return true;
+  });
+  parent.postMessage({answer: true}, '*');
+  localStorage.setItem('mine', 'kept');
+  document.getElementById('out').textContent = 'finished ' + JSON.stringify(got) + ' ' + localStorage.getItem('mine') + ' ' + document.compatMode;
+})().catch(e => { document.getElementById('out').textContent = 'finished badly ' + e });
+</script>

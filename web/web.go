@@ -55,7 +55,7 @@ func Handler(app bool) http.Handler {
 		sum := sha256.Sum256(m[2])
 		hashes[string(m[1])] += " 'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
 	}
-	policy := "default-src 'none'; connect-src 'self'; img-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; script-src" + hashes["script"] + "; style-src" + hashes["style"]
+	policy := "default-src 'none'; connect-src 'self'; img-src 'self'; frame-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; script-src" + hashes["script"] + "; style-src" + hashes["style"]
 	files := map[string]file{
 		"/":                     pack("text/html; charset=utf-8", html),
 		"/icon.svg":             pack("image/svg+xml", iconSVG),

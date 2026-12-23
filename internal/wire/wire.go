@@ -18,6 +18,7 @@ const (
 	Branch  = "branch"  // Text is the branch the session's own copy is on, Folder where that copy is, Detail what it was made from
 	PRs     = "prs"     // the pull requests of the session, all of them each time
 	Archive = "archive" // a person put the session away, or took it back; OK says which
+	Shared  = "shared"  // the session shared the file Text in Folder; ID is that of the file
 	Tasks   = "tasks"   // the task list of a manager, all of it each time
 	Lost    = "lost"    // a line on disk that could not be read
 	Turned  = "turn"    // Turn says what the turn that ends now took; Done or Stopped follows

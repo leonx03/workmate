@@ -220,8 +220,20 @@ Each folder where sessions work has a place for loose files, for you and for tho
 - It reaches the shared files of its own folder and of the folders in it, where its model may work without a question. It does not see those of the folder around it or beside it. The server checks that.
 - It can replace only a file that it made itself. Deleting is for people, on a device that may approve.
 - A file from a private session goes to an outside model only after a yes.
-- You find them under **Settings, Shared files**, and can add some there. A download is never opened as a page, because an agent may have made it.
+- You find them under **Settings, Shared files**, and can add some there. What a session shares also shows in its conversation.
 - At most 100 MB for one file and 10 GB together.
+
+### A page that a session made
+
+An HTML file, such as a prototype, has a button **Open** beside **Save**. It opens next to the conversation, or in its place on a phone, and **Full screen** gives it the whole window or the whole screen. Shared again, the new version shows by itself. Only HTML for now, not pictures or Markdown.
+
+An agent made that page, so it is not trusted:
+
+- It runs in a frame with an origin of its own. It has no sign-in, storage or requests of Workmate, and cannot read or replace the page around it, open a window or show a dialog.
+- It gets nothing from the network and sends nothing there, so all of it must be in the one file. It cannot send its own frame elsewhere either.
+- The bar above it always shows, also in full screen: that it is a preview, which session made it, and the way back. Escape works too. A question of an agent shows as a button in that bar and is answered in the conversation.
+- `go test -tags check -run TestPreview ./check` opens a page that tries all of this in a real browser.
+- **What this does not stop:** WebRTC. Browsers have no rule that closes it. Workmate takes it out of the page, but a page made for that can get it back, and then send away what is in it or what you type in it. So do not type a secret in a preview.
 
 ## How a session is kept
 
