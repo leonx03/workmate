@@ -143,7 +143,7 @@ One sign-in per app, for all agents. The sign-in stays with the server and never
 | App on Windows | 33 MB | 40 MB |
 | App on Linux | 32 MB | 40 MB |
 | App memory on Linux | 400 MB with the window open, nearly all of it the browser engine of the system. Measured without a graphics card, which makes it higher | Set after measuring on a real computer |
-| App memory on Windows | Not measured yet | Set after measuring on a real computer |
+| App memory on Windows | 160 MB with the window open, of which 60 MB for the app itself. Measured on a build machine without a graphics card | Set after measuring on a real computer |
 
 Agents come on top. One that has nothing to do stops after ten minutes, and the next message starts it again in the same conversation.
 
@@ -153,7 +153,7 @@ Speed is a requirement. Each version is measured on the same computer and phone,
 
 | What you notice | Limit | Measured so far |
 | --- | --- | --- |
-| App: from click to a usable window | 1 second | Linux 0.3 to 0.5 seconds, Windows not measured yet. The very first start on a computer can take longer: 1.8 seconds on Linux |
+| App: from click to a usable window | 1 second | Linux 0.3 to 0.5 seconds, Windows 0.5 seconds. **The first starts after installing miss the limit:** 1.8 seconds on Linux, 7.5 and 4.2 seconds on a Windows build machine. To be measured on a real Windows computer |
 | Server: from start to serving the page | 0.3 seconds, before the network sign-in | 0.2 seconds to read 200 sessions of 1,000 steps each |
 | Phone: opening the session list, second time | 0.5 seconds; the last known state shows first and refreshes after | 18 milliseconds in a browser the size of a phone, not on a real phone |
 | Phone: opening a session with 1,000 steps | 1 second on mobile data; the last screen loads first, older steps while scrolling | Reading the last screen takes 0.1 milliseconds on the server. Not measured on a phone |
@@ -225,6 +225,7 @@ Not in 0.1: the server inside the app, taking over, other models, automatic upda
 - Taking over conversation and files together while the old computer is off. We found no existing project that does this, so it is the hardest part.
 - The page on a real phone through Workmate's own connection. From inside a container without a published port it works on a made-up network.
 - The tray icon on every Linux desktop. Some need an extension for it.
+- The app on Ubuntu 24.04 and later as it comes. Ubuntu blocks the sandbox that WebKitGTK puts around the page, and the app then stops at once. The package for Ubuntu has to bring an AppArmor profile; switching the sandbox off is not an option.
 - Notifications on a phone. They need HTTPS.
 
 ## Open questions

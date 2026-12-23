@@ -28,7 +28,10 @@ jobs:
           test $(stat -c %s bin/workmate-server) -lt 30000000
           test $(stat -c %s bin/workmate) -lt 40000000
       - name: The window starts
+        # Ubuntu blocks the sandbox of WebKitGTK for programs without an
+        # AppArmor profile. See "Not proven yet" in the plan.
         run: |
+          sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
           export WORKMATE_DIR=$RUNNER_TEMP/app WORKMATE_MEASURE=1 WORKMATE_CONTROL_URL=http://127.0.0.1:9
           for i in 1 2 3; do timeout 60 xvfb-run -a dbus-run-session bin/workmate 2>/dev/null | tee -a start.txt; done
           test $(grep -c usable start.txt) = 3
