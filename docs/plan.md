@@ -133,7 +133,7 @@ You set this per account, for example your Claude account. Under **Per model** y
 
 **What came later asks first.** A yes for an account holds for the models that it has at that moment. A new model, a new account, and a model that Workmate does not know get no more than a question. The folder shows which models are new, with a button to say yes to those too. Short names such as "opus" mean another model after a release, so the rights go by the full name.
 
-This is about the model that you choose for a session. An agent can use other models of the same account for its own helpers, and Workmate does not control that. If a whole provider has to stay out, set the account to never.
+**Subagents get no other model.** Claude Code gives each subagent the model of the session, whatever is asked for it, and does not go to another model by itself when one refuses. Codex cannot hold its subagents to a model, so there they are off. One small thing is left: Claude Code can let the smallest model of the same account summarize a web page or make a title. If a whole provider has to stay out, set the account to never.
 
 ### Reading
 

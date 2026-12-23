@@ -21,7 +21,11 @@ func codexArgs(j Job) []string {
 			list = append(list, string(name)+`={trust_level="untrusted"}`)
 		}
 	}
-	return []string{"-c", "projects={" + strings.Join(list, ",") + "}", "app-server"}
+	// Codex lets the model choose another model for a subagent. It can hide that
+	// choice, but then still follows it. So there are no subagents, until it can
+	// hold them to the model that a person chose.
+	return []string{"-c", "agents.enabled=false", "-c", "features.multi_agent_v2=false",
+		"-c", "projects={" + strings.Join(list, ",") + "}", "app-server"}
 }
 
 // codex talks to Codex, through the server it has for other programs.

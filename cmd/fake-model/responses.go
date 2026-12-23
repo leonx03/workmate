@@ -57,6 +57,15 @@ func responses(w http.ResponseWriter, r *http.Request) {
 	} else if c, ok := strings.CutPrefix(text, "call: "); ok {
 		name, in, _ := strings.Cut(c, " ")
 		item = use("exec", "text(JSON.stringify(await tools."+name+"("+in+")))")
+	} else if c, ok := strings.CutPrefix(text, "agent with: "); ok {
+		model, prompt, _ := strings.Cut(c, " ")
+		arg, _ := json.Marshal(map[string]any{"task_name": "part", "message": prompt, "model": model, "fork_turns": "none"})
+		where := "collaboration"
+		if strings.Contains(string(body), "multi_agent_v1") { // what older models get
+			where = "multi_agent_v1"
+			arg, _ = json.Marshal(map[string]any{"message": prompt, "model": model})
+		}
+		item = map[string]any{"type": "function_call", "id": "fc_" + id, "call_id": "call_" + id, "namespace": where, "name": "spawn_agent", "arguments": string(arg)}
 	} else if text == "which notes?" {
 		var before []json.RawMessage
 		for _, x := range req.Input {
