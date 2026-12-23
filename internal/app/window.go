@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 	"github.com/leonx03/workmate/web"
@@ -63,7 +64,7 @@ func (a *App) Window(d Desktop) http.Handler {
 			}
 			if json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q) != nil {
 				http.Error(w, "unreadable request", http.StatusBadRequest)
-			} else if !a.opt.Agent.Answer(m[1], q.ID, q.OK) {
+			} else if !a.opt.Agent.Answer(m[1], q.ID, q.OK, true) {
 				http.Error(w, "this question is not open on this computer; answer it on a phone", http.StatusConflict)
 			} else {
 				a.outbox.add(m[1], wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, By: a.Config().Name, At: time.Now().UnixMilli()})
@@ -83,7 +84,7 @@ func (a *App) Window(d Desktop) http.Handler {
 	}
 	mux.HandleFunc("GET /app/status", func(w http.ResponseWriter, r *http.Request) {
 		cfg := a.Config()
-		json.NewEncoder(w).Encode(map[string]any{"server": cfg.Server, "name": cfg.Name, "folder": cfg.Folder,
+		json.NewEncoder(w).Encode(map[string]any{"server": cfg.Server, "name": cfg.Name, "folders": cfg.Folders, "sandbox": a.sandboxState(),
 			"link": a.LinkState(), "login": d.LoginURL() != "", "accounts": a.accounts(), "github": a.opt.GitHub.SignedIn(r.Context())})
 	})
 	mux.HandleFunc("POST /app/accounts", func(w http.ResponseWriter, r *http.Request) {
@@ -125,7 +126,7 @@ func (a *App) Window(d Desktop) http.Handler {
 		fail(w, a.SetServer(q.Name))
 	})
 	mux.HandleFunc("POST /app/folder/pick", func(w http.ResponseWriter, r *http.Request) {
-		path, err := d.PickFolder("Choose an empty test folder")
+		path, err := d.PickFolder("Choose a folder to link")
 		if err == nil && path != "" {
 			err = a.LinkFolder(path)
 		}
@@ -136,12 +137,46 @@ func (a *App) Window(d Desktop) http.Handler {
 		if err == nil {
 			path := filepath.Join(home, "workmate-test")
 			if err = os.MkdirAll(path, 0o700); err == nil {
+				if ready, _ := git.Ready(r.Context(), path); !ready {
+					err = git.Init(r.Context(), path)
+				}
+			}
+			if err == nil {
 				err = a.LinkFolder(path)
 			}
 		}
 		fail(w, err)
 	})
-	mux.HandleFunc("POST /app/folder/unlink", func(w http.ResponseWriter, r *http.Request) { fail(w, a.UnlinkFolder()) })
+	mux.HandleFunc("POST /app/folder/change", func(w http.ResponseWriter, r *http.Request) {
+		var q wire.Change
+		if json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q) != nil {
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		fail(w, a.Change(a.Config().Name, true, true, q))
+	})
+	mux.HandleFunc("GET /app/setup", func(w http.ResponseWriter, r *http.Request) { json.NewEncoder(w).Encode(a.History(20)) })
+	mux.HandleFunc("POST /app/setup/restore", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ At int64 }
+		json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q)
+		fail(w, a.Restore(q.At))
+	})
+	mux.HandleFunc("POST /app/sandbox", func(w http.ResponseWriter, r *http.Request) {
+		go a.prepareSandbox()
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /app/accounts/{id}/sandbox", func(w http.ResponseWriter, r *http.Request) {
+		page, err := a.SignInSandbox(r.PathValue("id"))
+		if err == nil {
+			d.Open(page)
+		}
+		fail(w, err)
+	})
+	mux.HandleFunc("POST /app/accounts/{id}/sandbox/code", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Code string }
+		json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q)
+		fail(w, a.PasteCode(r.PathValue("id"), q.Code))
+	})
 
 	// WebView2 hands a response over only when it is complete, so the window
 	// asks for the live messages piece by piece.

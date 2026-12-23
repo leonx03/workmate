@@ -8,18 +8,38 @@ import (
 	"strings"
 	"time"
 
+	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
 // args are the walls on Claude Code's side: every action that is not
 // plain reading in the folder asks first, and no setting can take that away,
 // because settings and MCP servers from files are not loaded.
-func claudeArgs(conversation, model, effort string) []string {
+func claudeArgs(j Job) []string {
+	conversation, model, effort := j.Conversation, j.Model, j.Effort
+	off := "AskUserQuestion,EnterPlanMode,EnterWorktree,CronCreate"
+	tools := `{"mcpServers":{"workmate":{"type":"sdk","name":"workmate"}}}`
+	if j.Box != nil {
+		// These run as the agent itself, so a link to its sign-in must not work.
+		// Pages it fetches itself would go around the wall.
+		off += ",WebFetch,Read(/" + box.Login + "/**),Edit(/" + box.Login + "/**),Read(//proc/**),Edit(//proc/**)"
+		tools = box.MCP
+	}
+	for _, f := range j.Hidden {
+		f = strings.TrimPrefix(filepath.ToSlash(f), "/")
+		if len(f) > 1 && f[1] == ':' {
+			f = strings.ToLower(f[:1]) + f[2:]
+		}
+		off += ",Read(//" + f + "/**),Edit(//" + f + "/**)"
+	}
 	a := []string{"-p", "--verbose",
 		"--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages",
 		"--permission-mode", "manual", "--permission-prompt-tool", "stdio",
 		"--setting-sources", "", "--strict-mcp-config",
-		"--disallowedTools", "AskUserQuestion,EnterPlanMode,EnterWorktree,CronCreate"}
+		"--mcp-config", tools, "--disallowedTools", off}
+	if j.Box != nil {
+		a = append(a, "--append-system-prompt", boxNote)
+	}
 	if conversation != "" {
 		a = append(a, "--resume", conversation)
 	}
@@ -38,9 +58,16 @@ type claude struct {
 	model        string
 	effort       string
 	conversation string
+	greeted      bool
 }
 
 func (c *claude) begin(t turn) error {
+	if !c.greeted {
+		c.greeted = true
+		if err := c.control(map[string]any{"subtype": "initialize", "sdkMcpServers": []string{"workmate"}}); err != nil {
+			return err
+		}
+	}
 	if t.model != "" && t.model != c.model {
 		if err := c.control(map[string]any{"subtype": "set_model", "model": t.model}); err != nil {
 			return err
@@ -95,6 +122,7 @@ type line struct {
 		Subtype string          `json:"subtype"`
 		Tool    string          `json:"tool_name"`
 		Input   json.RawMessage `json:"input"`
+		Message json.RawMessage `json:"message"`
 	} `json:"request"`
 	Event struct {
 		Type  string `json:"type"`
@@ -165,22 +193,92 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 
 func (c *claude) ask(l line, emit func(wire.Event)) {
 	r := c.r
+	if l.Request.Subtype == "mcp_message" {
+		c.tool(l)
+		return
+	}
 	if l.Request.Subtype != "can_use_tool" {
 		r.send(map[string]any{"type": "control_response", "response": map[string]any{
 			"subtype": "error", "request_id": l.RequestID, "error": "not supported"}})
 		return
 	}
 	detail := pretty(l.Request.Input)
+	may := wire.Yes
+	if !strings.HasPrefix(l.Request.Tool, "mcp__workmate__") { // those ask by themselves
+		may = r.decide(action(l.Request.Tool, l.Request.Input))
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if may != wire.Asks {
+		c.reply(l.RequestID, l.Request.Input, may == wire.Yes, "This is not allowed in this folder.")
+		return
+	}
 	if len(detail) > maxInput {
 		// What is approved must be shown in full, so this cannot be asked.
 		c.reply(l.RequestID, nil, false, "The input is too long to show for approval. Use smaller steps.")
 		return
 	}
-	r.asks[l.RequestID] = l.Request.Input
+	r.asks[l.RequestID] = question{raw: l.Request.Input}
 	r.asksChanged()
 	emit(wire.Event{Kind: wire.Ask, ID: l.RequestID, Tool: l.Request.Tool, Text: r.subject(l.Request.Input), Detail: detail})
+}
+
+// action translates a tool of Claude Code.
+func action(tool string, input json.RawMessage) Action {
+	var in struct {
+		File     string `json:"file_path"`
+		Notebook string `json:"notebook_path"`
+	}
+	json.Unmarshal(input, &in)
+	switch tool {
+	case "Write", "Edit", "MultiEdit", "NotebookEdit":
+		return Action{wire.Write, []string{in.File + in.Notebook}}
+	case "Bash", "PowerShell", "Monitor":
+		return Action{What: wire.Run}
+	case "WebFetch", "WebSearch":
+		return Action{What: wire.Net}
+	}
+	return Action{What: tool}
+}
+
+// tool answers as the MCP server with the tools of Workmate. The messages go
+// through Claude Code itself, so that needs no port and no other program.
+func (c *claude) tool(l line) {
+	var m struct {
+		ID     json.RawMessage `json:"id"`
+		Method string          `json:"method"`
+		Params struct {
+			Version string          `json:"protocolVersion"`
+			Name    string          `json:"name"`
+			Input   json.RawMessage `json:"arguments"`
+		} `json:"params"`
+	}
+	json.Unmarshal(l.Request.Message, &m)
+	if len(m.ID) == 0 {
+		m.ID = json.RawMessage("0")
+	}
+	reply := func(result any) {
+		c.r.send(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": l.RequestID,
+			"response": map[string]any{"mcp_response": map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": result}}}})
+	}
+	switch m.Method {
+	case "initialize":
+		reply(map[string]any{"protocolVersion": m.Params.Version, "capabilities": map[string]any{"tools": map[string]any{}},
+			"serverInfo": map[string]any{"name": "workmate", "version": "1"}})
+	case "tools/list":
+		list := []any{}
+		for _, t := range c.r.host.Tools {
+			list = append(list, map[string]any{"name": t.Name, "description": t.Description, "inputSchema": t.Input})
+		}
+		reply(map[string]any{"tools": list})
+	case "tools/call":
+		go func() { // it may have to wait for a person
+			text, ok := c.r.host.Call(c.r.session, m.Params.Name, m.Params.Input)
+			reply(map[string]any{"isError": !ok, "content": []any{map[string]any{"type": "text", "text": text}}})
+		}()
+	default:
+		reply(map[string]any{})
+	}
 }
 
 // subject says in a few words what a tool works on.

@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,9 +24,15 @@ const Dir = ".workmate"
 // run starts git in dir. What an agent may have written in the repository does
 // not get a chance to start programs here: no hooks and no file monitor.
 func run(ctx context.Context, dir string, args ...string) (string, error) {
+	var out bytes.Buffer
+	err := into(ctx, dir, &out, args...)
+	return strings.TrimSpace(out.String()), err
+}
+
+func into(ctx context.Context, dir string, out io.Writer, args ...string) error {
 	path, err := exec.LookPath("git")
 	if err != nil {
-		return "", errors.New("git is not installed on this computer")
+		return errors.New("git is not installed on this computer")
 	}
 	c := exec.CommandContext(ctx, path, append([]string{"-C", dir, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.longpaths=true"}, args...)...)
 	c.Env = append(slices.DeleteFunc(os.Environ(), func(e string) bool {
@@ -33,12 +41,12 @@ func run(ctx context.Context, dir string, args ...string) (string, error) {
 	}), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 	c.WaitDelay = 5 * time.Second
 	quiet(c)
-	var out, problem bytes.Buffer
-	c.Stdout, c.Stderr = &out, &problem
+	var problem bytes.Buffer
+	c.Stdout, c.Stderr = out, &problem
 	if err := c.Run(); err != nil {
-		return "", &failure{strings.TrimSpace(problem.String()), err}
+		return &failure{strings.TrimSpace(problem.String()), err}
 	}
-	return strings.TrimSpace(out.String()), nil
+	return nil
 }
 
 type failure struct {
@@ -235,4 +243,71 @@ func GitHubToken(ctx context.Context) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("no sign-in to GitHub was found on this computer")
+}
+
+// Commit returns the commit that a name stands for.
+func Commit(ctx context.Context, folder, name string) (string, error) {
+	return run(ctx, folder, "rev-parse", "--verify", name+"^{commit}")
+}
+
+// HasBranch reports whether there is a branch with this name.
+func HasBranch(ctx context.Context, folder, branch string) bool {
+	ok, _ := has(ctx, folder, "refs/heads/"+branch)
+	return ok
+}
+
+// Holds reports whether a folder inside a repository is part of what is
+// committed there, now or at any time before.
+func Holds(ctx context.Context, folder, name, inside string) (bool, error) {
+	out, err := run(ctx, folder, "rev-list", "-1", name, "--", inside)
+	return out != "", err
+}
+
+// Bundle writes a branch or HEAD with its whole history.
+func Bundle(ctx context.Context, folder, name string, w io.Writer) error {
+	return into(ctx, folder, w, "bundle", "create", "--quiet", "-", name)
+}
+
+// Take reads a bundle that a session made in its sandbox, and moves branch to
+// what is in it. Everything in the bundle is checked, no hook runs, and no
+// file outside .git changes.
+func Take(ctx context.Context, folder, bundle, branch string) error {
+	_, err := run(ctx, folder, "-c", "fetch.fsckObjects=true", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch", "--quiet", "--no-tags",
+		"--no-write-fetch-head", "--no-recurse-submodules", bundle, "+HEAD:refs/heads/"+branch)
+	return err
+}
+
+// Push sends one branch to where the repository came from, with the sign-in
+// on this computer.
+func Push(ctx context.Context, folder, branch string) (string, error) {
+	return run(ctx, folder, "push", "--porcelain", "--no-recurse-submodules", "origin", "refs/heads/"+branch+":refs/heads/"+branch)
+}
+
+// About returns who commits here, and where the repository came from, without
+// any sign-in that is in that address.
+func About(ctx context.Context, folder string) (name, email, origin string) {
+	name, _ = run(ctx, folder, "config", "user.name")
+	email, _ = run(ctx, folder, "config", "user.email")
+	origin, _ = run(ctx, folder, "config", "remote.origin.url")
+	if u, err := url.Parse(origin); err == nil && u.User != nil {
+		u.User = nil
+		origin = u.String()
+	}
+	if name == "" {
+		name = "Workmate"
+	}
+	if email == "" {
+		email = "workmate@localhost"
+	}
+	return name, email, origin
+}
+
+// Init makes a repository with an empty first commit.
+func Init(ctx context.Context, folder string) error {
+	if _, err := run(ctx, folder, "init", "--quiet"); err != nil {
+		return err
+	}
+	name, email, _ := About(ctx, folder)
+	_, err := run(ctx, folder, "-c", "user.name="+name, "-c", "user.email="+email, "-c", "commit.gpgSign=false", "commit", "--quiet", "--allow-empty", "--message", "Start")
+	return err
 }

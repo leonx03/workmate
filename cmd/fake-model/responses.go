@@ -37,12 +37,20 @@ func responses(w http.ResponseWriter, r *http.Request) {
 	}
 	var item map[string]any
 	text := strings.TrimSpace(plain(last.Content))
-	if c, ok := strings.CutPrefix(text, "run: "); ok {
+	if c, ok := strings.CutPrefix(text, "run with: "); ok { // the program that a model may choose as its shell
+		shell, c, _ := strings.Cut(c, " ")
+		arg, _ := json.Marshal(map[string]any{"cmd": c, "shell": shell, "login": false})
+		item = use("exec", "text(JSON.stringify(await tools.exec_command("+string(arg)+")))")
+	} else if c, ok := strings.CutPrefix(text, "run: "); ok {
 		arg, _ := json.Marshal(map[string]string{"cmd": c})
 		item = use("exec", "text(JSON.stringify(await tools.exec_command("+string(arg)+")))")
 	} else if f, ok := strings.CutPrefix(text, "write: "); ok {
 		arg, _ := json.Marshal("*** Begin Patch\n*** Add File: " + f + "\n+written by the fake model\n*** End Patch\n")
 		item = use("exec", "text(await tools.apply_patch("+string(arg)+"))")
+	} else if c, ok := strings.CutPrefix(text, "propose: "); ok {
+		item = use("exec", `text(JSON.stringify(await tools.propose_setup({"reason":"You asked for it.","changes":`+c+`})))`)
+	} else if text == "push" {
+		item = use("exec", "text(JSON.stringify(await tools.push({})))")
 	} else if text == "which model?" {
 		item = say(req.Model + ", effort " + req.Reasoning.Effort)
 	} else if last.Type != "message" {

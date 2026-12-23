@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/github"
 	"github.com/leonx03/workmate/internal/store"
@@ -29,7 +30,12 @@ const (
 
 // work is what this computer knows of the files of one session.
 type work struct {
-	Dir      string    `json:"dir,omitempty"`      // its own copy
+	Dir      string    `json:"dir,omitempty"`    // its own copy
+	Folder   string    `json:"folder,omitempty"` // the linked one
+	Account  string    `json:"account,omitempty"`
+	Place    string    `json:"place,omitempty"`
+	Box      string    `json:"box,omitempty"`      // its own copy in the sandbox
+	Base     string    `json:"base,omitempty"`     // the last commit that is outside the sandbox
 	Branch   string    `json:"branch,omitempty"`   // that the copy is on
 	Repos    []string  `json:"repos,omitempty"`    // on GitHub
 	Branches []string  `json:"branches,omitempty"` // that the session committed on
@@ -109,16 +115,38 @@ func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 		if before != nil {
 			<-before
 		}
-		folder := job.Folder
+		w.change(c.Session, func(w *work) { w.Folder, w.Account, w.Place = c.Folder, c.Account, c.Place })
+		var b *box.Box
 		var err error
-		if job.Folder, err = a.place(ctx, c); err == nil {
+		if c.Place == wire.Direct {
+			job.Hidden = hidden(a.Config().Folders, c.Folder, c.Account)
+			job.Linked = c.Folder
+			job.Folder, err = a.place(ctx, c)
+			for _, h := range job.Hidden { // its own copy holds them too, if they are part of the same repository
+				if rel, e := filepath.Rel(c.Folder, h); e == nil && job.Folder != c.Folder {
+					job.Hidden = append(job.Hidden, filepath.Join(job.Folder, rel))
+				}
+			}
+		} else if job.Account.Kind != wire.Own && !job.Account.Sandbox {
+			err = errors.New(job.Account.Name + " did not sign in for the sandbox of this computer yet. Open Workmate there, choose Settings, and then Sign in for the sandbox")
+		} else if !a.opt.Agent.Ready(c.Session, c.Account) {
+			b, job.Folder, err = a.openBox(ctx, c, job.Account)
+		}
+		if err == nil {
 			if ctx.Err() != nil {
 				err = errors.New("Workmate stopped before the agent could start")
-			} else if a.Config().Folder != folder {
-				err = errors.New("this folder is not linked on this computer any more")
 			} else {
-				err = a.opt.Agent.Send(job, c.Text)
+				err = allowed(a.Config().Folders, c.Folder, c.Account, c.Place)
 			}
+		}
+		if b != nil {
+			job.Box = b
+			if err != nil {
+				b.Close()
+			}
+		}
+		if err == nil {
+			err = a.opt.Agent.Send(job, c.Text)
 		}
 		if err != nil {
 			a.outbox.add(c.Session, wire.Event{Kind: wire.Stopped, Text: err.Error(), At: time.Now().UnixMilli()})
@@ -152,7 +180,7 @@ func (a *App) place(ctx context.Context, c wire.Command) (string, error) {
 		branch = c.Branch
 	}
 	dir := filepath.Join(c.Folder, git.Dir, name)
-	now, err := git.Worktree(ctx, c.Folder, dir, branch, marker)
+	now, err := git.Worktree(ctx, c.Folder, dir, branch, marker) // hidden, for folders that were linked before 0.3
 	if err != nil {
 		return "", errors.New("this session could not get its own copy of the folder. " + err.Error())
 	}
@@ -283,8 +311,9 @@ func (a *App) lookAtPRs(ctx context.Context) {
 
 // lookAtBranches reads what a session did in its copy.
 func (a *App) lookAtBranches(ctx context.Context, id string) {
+	a.bringAndTell(ctx, id)
 	x := a.works.get(id)
-	if x.Dir != "" {
+	if x.Dir != "" && x.Place != wire.Sandbox {
 		if now := git.Branch(ctx, x.Dir); now != x.Branch {
 			a.onBranch(id, now, x.Branch)
 		}
@@ -299,7 +328,7 @@ func (a *App) lookAtBranches(ctx context.Context, id string) {
 			}
 		}
 	}
-	if x.Dir == "" && len(x.Made) == 0 {
+	if x.Dir == "" && x.Box == "" && len(x.Made) == 0 {
 		return // nothing to follow
 	}
 	a.works.change(id, func(w *work) { w.Repos, w.Branches, w.Active = x.Repos, x.Branches, time.Now().UnixMilli() })

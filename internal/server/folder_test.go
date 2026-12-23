@@ -1,0 +1,122 @@
+package server
+
+import (
+	"path/filepath"
+	"testing"
+
+	"github.com/leonx03/workmate/internal/rights"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+func withFolder(cut *int64) wire.Hello {
+	return wire.Hello{Folders: []string{"/home/me/Shop"}, Cut: cut, Live: []string{}, Addrs: []string{},
+		Accounts: []wire.Account{{ID: "a", Name: "Claude", Kind: wire.Claude}, {ID: "b", Name: "Seat 2", Kind: wire.Claude}},
+		Rights:   []wire.Folder{{Path: "/home/me/Shop", Sandbox: true, Who: map[string]wire.Rule{"a": rights.Default}}}}
+}
+
+func TestTheFolderSaysWhoMayWorkAndWhere(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("phone", "")
+	zero := int64(0)
+	cmds, _ := n.connect("pc", "key", withFolder(&zero))
+	start := func(folder, account, place string) int {
+		return n.do("phone", "", "POST", "/api/sessions", map[string]string{"computer": pc, "folder": folder, "account": account, "place": place, "text": "go"})
+	}
+	if got := start("/home/me/Shop", "b", ""); got != 400 {
+		t.Errorf("an account that may not work here: %d", got)
+	}
+	if got := start("/home/me/Shop", "a", wire.Direct); got != 400 {
+		t.Errorf("without the sandbox: %d", got)
+	}
+	if got := start("/home/me", "a", ""); got != 400 {
+		t.Errorf("another folder: %d", got)
+	}
+	if got := start("/home/me/Shop", "a", ""); got != 200 {
+		t.Fatalf("a good one: %d", got)
+	}
+	if c := command(t, cmds); c.Place != wire.Sandbox {
+		t.Errorf("%+v", c)
+	}
+}
+
+func TestFromAPhoneRightsOnlyGetNarrower(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("laptop", "key2")
+	n.join("phone", "")
+	n.join("browser-on-pc", "")
+	zero := int64(0)
+	h := withFolder(&zero)
+	h.Addrs = []string{"addr-of-browser-on-pc"}
+	cmds, _ := n.connect("pc", "key", h)
+	set := func(peer, key, what, to string) int {
+		return n.do(peer, key, "POST", "/api/folders", map[string]string{"computer": pc, "folder": "/home/me/Shop", "account": "a", "what": what, "to": to})
+	}
+	for _, c := range []struct {
+		name, peer, key, what, to string
+		want                      int
+	}{
+		{"wider", "phone", "", wire.Net, wire.Yes, 403}, {"work without a wall", "phone", "", wire.Direct, wire.Yes, 403},
+		{"a folder without a place to work", "phone", "", wire.Sandbox, wire.No, 400},
+		{"beside an agent", "browser-on-pc", "", wire.Net, wire.No, 403}, {"the app of another computer", "laptop", "key2", wire.Net, wire.No, 403},
+		{"narrower", "phone", "", wire.Net, wire.No, 204},
+	} {
+		if got := set(c.peer, c.key, c.what, c.to); got != c.want {
+			t.Errorf("%s: %d, want %d", c.name, got, c.want)
+		}
+	}
+	first := command(t, cmds)
+	if first.Type != wire.Narrow || first.Cut == nil || first.Cut.Folder != "shop" || first.Cut.Account != "Claude" || first.Cut.What != wire.Net || first.Cut.To != wire.No {
+		t.Fatalf("%+v %+v", first, first.Cut)
+	}
+
+	// A computer that was off gets it later. One that is new does not.
+	late, _ := n.connect("laptop", "key2", withFolder(&zero))
+	if c := command(t, late); c.Type != wire.Narrow || *c.Cut != *first.Cut {
+		t.Errorf("later: %+v", c)
+	}
+	n.join("new", "key3")
+	fresh, _ := n.connect("new", "key3", withFolder(nil))
+	if c := command(t, fresh); c.Type != wire.Narrow || c.Cut.Folder != "" || c.Cut.N != first.Cut.N {
+		t.Errorf("a new computer: %+v %+v", c, c.Cut)
+	}
+
+	// What one computer narrows reaches the others, but not itself. An unlinked
+	// folder is only that on its own computer.
+	n.do("laptop", "key2", "POST", "/api/app/cuts", []wire.Cut{{Folder: "shop", Kind: wire.Claude, Account: "Claude", What: wire.Push, To: wire.No}})
+	if c := command(t, cmds); c.Cut == nil || c.Cut.What != wire.Push || c.Cut.N <= first.Cut.N {
+		t.Errorf("%+v", c)
+	}
+	set("phone", "", wire.Link, wire.No)
+	if c := command(t, cmds); c.Cut == nil || c.Cut.What != wire.Link || c.Cut.Account != "" {
+		t.Errorf("%+v", c.Cut)
+	}
+	again, err := openCuts(filepath.Join(n.srv.opt.Dir, "cuts.jsonl"))
+	if err != nil || len(again.all) != 3 {
+		t.Fatalf("on disk: %+v %v", again, err)
+	}
+	laptop := n.srv.cuts.all[1].From
+	if list := again.after(laptop, &first.Cut.N); len(list) != 0 {
+		t.Errorf("for the laptop: %+v", list)
+	}
+}
+
+func TestMoreRightsAreOnlyApprovedAtTheComputer(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("phone", "")
+	zero := int64(0)
+	n.connect("pc", "key", withFolder(&zero))
+	id, _, _ := n.srv.store.Create(wire.Session{Title: "t", Computer: pc, Folder: "/home/me/Shop"}, "hi", "me")
+	n.do("pc", "key", "POST", "/api/app/events", []wire.Posted{{Session: id, Event: wire.Event{Kind: wire.Ask, ID: "q", Here: true, Src: "r", N: 1}}})
+	answer := func(ok bool) int {
+		return n.do("phone", "", "POST", "/api/sessions/"+id+"/answer", map[string]any{"id": "q", "ok": ok})
+	}
+	if got := answer(true); got != 403 {
+		t.Errorf("approved on a phone: %d", got)
+	}
+	if got := answer(false); got != 204 {
+		t.Errorf("refused on a phone: %d", got)
+	}
+}

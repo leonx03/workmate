@@ -137,6 +137,32 @@ func (w *world) startApp() {
 	w.t.Cleanup(func() { w.stopApp() })
 }
 
+// letIn lets an account work in the folder, directly on this computer. It asks
+// before each change.
+func (w *world) letIn(account string) {
+	w.t.Helper()
+	list := []wire.Change{{What: wire.Direct, To: wire.Yes}, {What: wire.Sandbox, To: wire.No}, {Account: account, What: wire.Who, To: wire.Yes}, {Account: account, What: wire.Write, To: wire.Asks}}
+	for i := range list {
+		list[i].Folder = w.folder
+	}
+	if err := w.core.Change("check", true, true, list...); err != nil {
+		w.t.Fatal(err)
+	}
+	w.until("the phone sees who may work in the folder", func() bool {
+		if w.core.LinkState() != app.Linked {
+			return true // it will tell when it connects
+		}
+		for _, c := range w.state().Computers {
+			for _, f := range c.Rights {
+				if _, in := f.Who[account]; in && f.Direct {
+					return true
+				}
+			}
+		}
+		return false
+	})
+}
+
 func do(c *http.Client, method, path string, body, out any) (int, string) {
 	b, _ := json.Marshal(body)
 	r, _ := http.NewRequest(method, "http://workmate"+path, bytes.NewReader(b))
@@ -231,6 +257,7 @@ func TestQuickCheck(t *testing.T) {
 	if err := w.core.LinkFolder(w.folder); err != nil {
 		t.Fatal(err)
 	}
+	w.letIn("default")
 	w.until("the app waits", func() bool { return w.core.LinkState() == app.Waiting })
 	for _, d := range w.state().Devices {
 		if d.Waiting {
@@ -353,6 +380,10 @@ func (w *world) secondAccount(computer string) {
 	if _, err := w.core.AddAccount(w.t.Context(), agent.Account{Name: "Seat 2", Kind: wire.Claude}); err == nil {
 		w.t.Error("the same name was added twice")
 	}
+	if code, _ := do(w.phone, "POST", "/api/sessions", map[string]string{"computer": computer, "folder": w.folder, "account": account, "text": "not yet"}, nil); code != 400 {
+		w.t.Errorf("an account that may not work here gets %d", code)
+	}
+	w.letIn(account)
 	w.until("the phone sees the second account", func() bool {
 		c := w.state().Computers
 		return len(c) == 1 && c[0].Online && len(c[0].Accounts) == 2 && c[0].Accounts[1].SignedIn
@@ -384,6 +415,7 @@ func (w *world) secondAccount(computer string) {
 		c := w.state().Computers
 		return len(c) == 1 && c[0].Online && len(c[0].Accounts) == 3 && len(c[0].Accounts[2].Models) == 1
 	})
+	w.letIn(own)
 	say := func(account, model string, share bool, want int) {
 		w.t.Helper()
 		q := map[string]any{"text": "now with " + model, "account": account, "model": model, "share": share}

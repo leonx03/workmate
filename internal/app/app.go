@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/github"
 	"github.com/leonx03/workmate/internal/store"
@@ -32,12 +33,15 @@ const silence = 25 * time.Second
 
 // Config is what the app remembers.
 type Config struct {
-	Server string `json:"server"` // name on the network
-	Name   string `json:"name"`   // of this computer
-	Folder string `json:"folder"`
+	Server string `json:"server"`           // name on the network
+	Name   string `json:"name"`             // of this computer
+	Folder string `json:"folder,omitempty"` // the one test folder of 0.2
 	Key    string `json:"key"`
 
 	Accounts []agent.Account `json:"accounts"`
+	Folders  []wire.Folder   `json:"folders"`
+	Cut      *int64          `json:"cut,omitempty"`     // the last narrowing from the server; nothing before the first connection
+	Pending  []wire.Cut      `json:"pending,omitempty"` // narrowings that the server does not know yet
 }
 
 // Options of the app.
@@ -47,6 +51,7 @@ type Options struct {
 	Client  *http.Client // reaches the server by name
 	Addrs   func() []string
 	Agent   *agent.Host
+	Sandbox *box.Engine
 	GitHub  *github.Client // empty means: with the sign-in on this computer
 }
 
@@ -64,6 +69,9 @@ type App struct {
 	usage  map[string]wire.Account // by account
 	look   chan struct{}           // asks for a fresh look at the usage
 	works  works
+	boxes  sandboxes
+	setup  sync.Mutex // held while the setup changes
+	cuts   sync.Mutex
 }
 
 // States of the connection.
@@ -81,6 +89,9 @@ func Open(opt Options) (*App, error) {
 	if opt.GitHub == nil {
 		opt.GitHub = &github.Client{Token: git.GitHubToken}
 	}
+	if opt.Sandbox == nil {
+		opt.Sandbox = &box.Engine{}
+	}
 	a := &App{opt: opt, link: Connecting, taken: map[string]bool{}, lives: map[string]*liveFeed{}, usage: map[string]wire.Account{}, look: make(chan struct{}, 1), relink: func() {}}
 	b, err := os.ReadFile(filepath.Join(opt.Dir, "config.json"))
 	if err == nil {
@@ -93,6 +104,18 @@ func Open(opt Options) (*App, error) {
 	}
 	if len(a.cfg.Accounts) == 0 {
 		a.cfg.Accounts = []agent.Account{{ID: "default", Name: "Claude", Kind: wire.Claude}}
+	}
+	a.boxes.all, a.boxes.hosts, a.boxes.signing = map[string]*box.Box{}, map[string]*answer{}, map[string]*signing{}
+	if a.cfg.Folder != "" {
+		// The test folder goes on as it was: everything asks first.
+		who := map[string]wire.Rule{}
+		for _, x := range a.cfg.Accounts {
+			who[x.ID] = wire.Rule{Write: wire.Asks, Run: wire.Asks, Net: wire.Asks, Push: wire.Asks}
+		}
+		a.cfg.Folders, a.cfg.Folder = []wire.Folder{{Path: a.cfg.Folder, Sandbox: true, Direct: true, Who: who}}, ""
+		if err := a.save(); err != nil {
+			return nil, err
+		}
 	}
 	if a.cfg.Key == "" {
 		a.cfg.Key = store.NewID() + store.NewID()
@@ -110,6 +133,7 @@ func Open(opt Options) (*App, error) {
 	if a.outbox, err = openOutbox(filepath.Join(opt.Dir, "outbox.jsonl")); err != nil {
 		return nil, err
 	}
+	opt.Agent.Decide, opt.Agent.Tools, opt.Agent.Call = a.decide, tools, a.call
 	opt.Agent.Emit = func(session string, ev wire.Event) {
 		a.outbox.add(session, ev)
 		a.notice(session, ev)
@@ -135,7 +159,19 @@ func (a *App) Config() Config {
 	return a.cfg
 }
 
+// change alters the settings and tells the server by connecting anew.
 func (a *App) change(f func(*Config)) error {
+	err := a.keep(f)
+	if err == nil {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.relink()
+	}
+	return err
+}
+
+// keep alters the settings and nothing else.
+func (a *App) keep(f func(*Config)) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	old := a.cfg
@@ -144,7 +180,6 @@ func (a *App) change(f func(*Config)) error {
 		a.cfg = old
 		return err
 	}
-	a.relink()
 	return nil
 }
 
@@ -155,24 +190,6 @@ func (a *App) SetServer(name string) error {
 		return errors.New("this is not a server name")
 	}
 	return a.change(func(c *Config) { c.Server = name })
-}
-
-// LinkFolder links a test folder in place of the one before.
-func (a *App) LinkFolder(path string) error {
-	path, err := linkable(path)
-	if err != nil {
-		return err
-	}
-	if err := mark(path); err != nil {
-		return err
-	}
-	return a.change(func(c *Config) { c.Folder = path })
-}
-
-// UnlinkFolder leaves the folder as it is, without agents.
-func (a *App) UnlinkFolder() error {
-	a.opt.Agent.Close()
-	return a.change(func(c *Config) { c.Folder = "" })
 }
 
 func (a *App) request(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
@@ -226,6 +243,9 @@ func (a *App) Run(ctx context.Context) {
 	})
 	wg.Go(func() { a.watchUsage(ctx) })
 	wg.Go(func() { a.watchPRs(ctx) })
+	if slices.ContainsFunc(a.Config().Folders, func(f wire.Folder) bool { return f.Sandbox }) {
+		go a.prepareSandbox()
+	}
 	for ctx.Err() == nil {
 		one, cancel := context.WithCancel(ctx)
 		a.mu.Lock()
@@ -293,10 +313,12 @@ func (a *App) connect(life, ctx context.Context) error {
 	a.outbox.drained(ctx)
 	cfg := a.Config()
 	hello := wire.Hello{Name: cfg.Name, OS: runtime.GOOS, Version: a.opt.Version, Folders: []string{}, Live: append(a.preparing(), a.opt.Agent.Live()...), Addrs: a.addrs(), Accounts: a.accounts()}
-	if cfg.Folder != "" {
-		if _, err := linkable(cfg.Folder); err == nil {
-			hello.Folders = append(hello.Folders, cfg.Folder)
-		}
+	hello.Rights, hello.Cut = cfg.Folders, cfg.Cut
+	if hello.Rights == nil {
+		hello.Rights = []wire.Folder{}
+	}
+	for _, f := range cfg.Folders {
+		hello.Folders = append(hello.Folders, f.Path)
 	}
 	b, err := json.Marshal(hello)
 	if err != nil {
@@ -313,6 +335,7 @@ func (a *App) connect(life, ctx context.Context) error {
 		return fmt.Errorf("server: %s", resp.Status)
 	}
 	a.setLink(Linked)
+	go a.sendCuts(life)
 
 	go func() {
 		for ctx.Err() == nil {
@@ -354,6 +377,10 @@ func (a *App) addrs() []string {
 }
 
 func (a *App) do(ctx context.Context, c wire.Command) {
+	if c.Type == wire.Narrow && c.Cut != nil {
+		a.narrow(*c.Cut)
+		return
+	}
 	if c.Type == "stop" {
 		a.opt.Agent.Interrupt(c.Session)
 		return
@@ -362,8 +389,7 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	a.mu.Lock()
 	again := a.taken[c.Session+id]
 	a.taken[c.Session+id] = true
-	folder := a.cfg.Folder
-	job := agent.Job{Session: c.Session, Folder: folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History}
+	job := agent.Job{Session: c.Session, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History}
 	i := slices.IndexFunc(a.cfg.Accounts, func(x agent.Account) bool { return x.ID == c.Account })
 	if i >= 0 {
 		job.Account = a.cfg.Accounts[i]
@@ -377,19 +403,25 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	a.outbox.add(c.Session, wire.Event{Kind: wire.Got, ID: id, At: time.Now().UnixMilli()})
 	switch c.Type {
 	case wire.Answer:
-		a.opt.Agent.Answer(c.Session, c.ID, c.OK)
+		a.opt.Agent.Answer(c.Session, c.ID, c.OK, false)
 	case wire.User:
-		err := errors.New("this folder is not linked on this computer any more")
+		if c.Place == "" {
+			c.Place = wire.Direct
+		}
+		// The rules of this computer decide, whatever the server says.
+		err := allowed(a.Config().Folders, c.Folder, c.Account, c.Place)
 		if i < 0 {
 			err = errors.New("this account is not on this computer any more")
-		} else if c.Folder == folder && folder != "" {
-			// The rules of this computer decide, whatever the server says.
-			if _, err = linkable(folder); err == nil {
-				a.prepare(ctx, c, job)
-				return
+		} else if err == nil {
+			if real, e := a.linkable(c.Folder); e != nil {
+				err = e
+			} else if real != c.Folder {
+				err = errors.New("this folder is now a link to another one; link it again")
 			}
 		}
-		if err != nil {
+		if err == nil {
+			a.prepare(ctx, c, job)
+		} else {
 			a.outbox.add(c.Session, wire.Event{Kind: wire.Stopped, Text: err.Error(), At: time.Now().UnixMilli()})
 		}
 	}

@@ -40,6 +40,8 @@ type Event struct {
 	Auto     bool   `json:"auto,omitempty"`   // Workmate chose the account, because a person asked for that
 	Own      bool   `json:"own,omitempty"`    // the model is on an own computer
 	PRs      []PR   `json:"prs,omitempty"`
+	Place    string `json:"place,omitempty"` // where the agent works: Sandbox or Direct
+	Here     bool   `json:"here,omitempty"`  // only a person at the computer itself may approve this
 
 	// Src and N number the events of one run of the app, so that sending
 	// them twice does no harm.
@@ -67,6 +69,7 @@ type Session struct {
 	Auto     bool   `json:"auto"`
 	Own      bool   `json:"own"`
 	Branch   string `json:"branch,omitempty"` // of its own copy of the folder
+	Place    string `json:"place,omitempty"`  // empty is Direct, from before there was a choice
 	PRs      []PR   `json:"prs,omitempty"`
 	State    string `json:"state"`
 	Updated  int64  `json:"updated"`
@@ -93,7 +96,7 @@ const (
 
 // Command goes from the server to the app.
 type Command struct {
-	Type    string `json:"type"` // User, Answer or "stop"
+	Type    string `json:"type"` // User, Answer, Narrow or "stop"
 	Session string `json:"session"`
 	ID      string `json:"id,omitempty"`
 	Folder  string `json:"folder,omitempty"`
@@ -105,6 +108,8 @@ type Command struct {
 	History string `json:"history,omitempty"` // for an agent that is new in the session
 	Text    string `json:"text,omitempty"`
 	OK      bool   `json:"ok,omitempty"`
+	Place   string `json:"place,omitempty"`
+	Cut     *Cut   `json:"cut,omitempty"`
 }
 
 // Posted is one event from the app, with the session it belongs to.
@@ -123,6 +128,73 @@ type Hello struct {
 	Addrs   []string `json:"addrs"` // addresses of this computer
 
 	Accounts []Account `json:"accounts"`
+	Rights   []Folder  `json:"rights"` // of the linked folders; nothing from an older app
+	Cut      *int64    `json:"cut"`    // the last narrowing this computer knows of
+}
+
+// Where an agent may work.
+const (
+	Sandbox = "sandbox" // in a container that only sees its own copy
+	Direct  = "direct"  // on the computer itself, without a wall
+)
+
+// Folder is a linked folder with its rights. They live on the computer that
+// has the folder, and only that computer can widen them.
+type Folder struct {
+	Path    string          `json:"path"`
+	Sandbox bool            `json:"sandbox"`
+	Direct  bool            `json:"direct"`
+	Who     map[string]Rule `json:"who"` // by account; who is not in it may not work here
+}
+
+// Levels of a right.
+const (
+	Yes  = "yes"
+	Asks = "ask" // each time
+	No   = "no"
+)
+
+// Rule is what one account may do in a folder, apart from reading there.
+type Rule struct {
+	Write string `json:"write"`
+	Run   string `json:"run"`
+	Net   string `json:"net"`
+	Push  string `json:"push"`
+}
+
+// What a Change can be about.
+const (
+	Link  = "link"    // the folder itself: yes or no
+	Who   = "account" // an account in the folder: yes or no
+	Write = "write"
+	Run   = "run"
+	Net   = "net"
+	Push  = "push"
+)
+
+// Change is one step in the setup. Besides the ones above, What can be Sandbox
+// or Direct.
+type Change struct {
+	Folder  string `json:"folder"`
+	Account string `json:"account,omitempty"`
+	What    string `json:"what"`
+	To      string `json:"to"`
+}
+
+// Narrow is the command that takes a right away, given on another device.
+const Narrow = "narrow"
+
+// Cut is a narrowing that counts on every computer with the folder. Computers
+// have their own paths and accounts, so it goes by name.
+type Cut struct {
+	N       int64  `json:"n"`
+	At      int64  `json:"at"`
+	By      string `json:"by"`
+	Folder  string `json:"folder"` // the last part of the path
+	Kind    string `json:"kind,omitempty"`
+	Account string `json:"account,omitempty"` // its name
+	What    string `json:"what"`
+	To      string `json:"to"`
 }
 
 // Kinds of Account.
@@ -144,6 +216,7 @@ type Account struct {
 	Plan     string  `json:"plan,omitempty"`
 	Limits   []Limit `json:"limits,omitempty"`
 	Checked  int64   `json:"checked,omitempty"` // Unix milliseconds
+	Sandbox  bool    `json:"sandbox"`           // it can work in the sandbox: it signed in there, or needs no sign-in
 }
 
 // Model is one model of an account.
@@ -170,6 +243,7 @@ type Computer struct {
 	Folders []string `json:"folders"`
 
 	Accounts []Account `json:"accounts"`
+	Rights   []Folder  `json:"rights"`
 }
 
 // Device is anything that was, or wants to be, linked.

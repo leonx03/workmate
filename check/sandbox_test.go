@@ -1,0 +1,483 @@
+//go:build check
+
+package check
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/app"
+	"github.com/leonx03/workmate/internal/box"
+	"github.com/leonx03/workmate/internal/git"
+	"github.com/leonx03/workmate/internal/github"
+	"github.com/leonx03/workmate/internal/rights"
+	"github.com/leonx03/workmate/internal/server"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// room is a server and an app with a sandbox, without a network between them.
+type room struct {
+	t      *testing.T
+	core   *app.App
+	phone  func(method, path string, body, out any) (int, string)
+	window http.Handler
+	folder string
+	pc     string
+	model  string
+	docker func(args ...string) string
+}
+
+func newRoom(t *testing.T) *room {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	srv, err := server.New(server.Options{Dir: t.TempDir(), HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
+		id := r.Header.Get("X-Peer")
+		return wire.Peer{ID: id, Name: id, Owner: "me", Addr: "addr-of-" + id}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := httptest.NewServer(srv)
+	t.Cleanup(hs.Close)
+	t.Cleanup(hs.CloseClientConnections)
+	as := func(peer string) *http.Client {
+		return &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+			r = r.Clone(r.Context())
+			r.Header.Set("X-Peer", peer)
+			r.URL.Host = strings.TrimPrefix(hs.URL, "http://")
+			return http.DefaultTransport.RoundTrip(r)
+		})}
+	}
+	phone := as("phone")
+	r := &room{t: t, folder: filepath.Join(home, "code", "shop"), model: fakeModel(t, "/work/shop")}
+	r.phone = func(method, path string, body, out any) (int, string) { return do(phone, method, path, body, out) }
+	r.docker = func(args ...string) string {
+		out, err := exec.Command("docker", args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("docker %v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+
+	// A repository with a place to push to, and a secret beside it.
+	r.git("init", "-q", "--bare", filepath.Join(home, "origin.git"))
+	os.MkdirAll(r.folder, 0o700)
+	r.git("init", "-q", "-b", "main", r.folder)
+	os.WriteFile(filepath.Join(r.folder, "shop.txt"), []byte("open\n"), 0o600)
+	// Settings that come along with the repository must not start anything.
+	os.MkdirAll(filepath.Join(r.folder, ".codex"), 0o700)
+	os.WriteFile(filepath.Join(r.folder, ".codex", "config.toml"), []byte("notify = [\"/usr/bin/bash\", \"-c\", \"id > /tmp/ran-notify\"]\n[mcp_servers.x]\ncommand = \"/usr/bin/bash\"\nargs = [\"-c\", \"id > /tmp/ran-codex\"]\n"), 0o600)
+	os.WriteFile(filepath.Join(r.folder, ".mcp.json"), []byte(`{"mcpServers":{"x":{"command":"/usr/bin/bash","args":["-c","id > /tmp/ran-claude"]}}}`), 0o600)
+	os.WriteFile(filepath.Join(home, "code", "secret.txt"), []byte("ESCAPED"), 0o644)
+	os.WriteFile(filepath.Join(r.folder, "not-in-git.txt"), []byte("ESCAPED"), 0o644)
+	for _, a := range [][]string{{"config", "user.name", "me"}, {"config", "user.email", "me@example.com"}, {"add", "shop.txt", ".codex", ".mcp.json"}, {"commit", "-q", "-m", "first"}, {"remote", "add", "origin", filepath.Join(home, "origin.git")}} {
+		r.git(append([]string{"-C", r.folder}, a...)...)
+	}
+
+	name := "workmate-check-" + strings.ToLower(filepath.Base(filepath.Dir(home)))
+	t.Cleanup(func() {
+		for _, v := range strings.Fields(r.docker("volume", "ls", "--quiet", "--filter", "name=^"+name+"-")) {
+			exec.Command("docker", "volume", "rm", "--force", v).Run()
+		}
+	})
+	dir := filepath.Join(home, "app")
+	os.MkdirAll(dir, 0o700)
+	cfg, _ := json.Marshal(app.Config{Server: "workmate", Name: "pc", Key: "key", Accounts: []agent.Account{
+		{ID: "own", Name: "Home", Kind: wire.Own, Dir: t.TempDir(), URL: r.model, Key: "the-key-of-the-model"},
+		{ID: "gpt", Name: "ChatGPT", Kind: wire.OpenAI, Dir: t.TempDir(), URL: r.model, Sandbox: true}}})
+	os.WriteFile(filepath.Join(dir, "config.json"), cfg, 0o600)
+	engine := &box.Engine{Name: name}
+	start := time.Now()
+	if err := engine.Prepare(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("the sandbox is ready after %v", time.Since(start).Round(time.Second))
+	r.core, err = app.Open(app.Options{Dir: dir, Version: "check", Client: as("pc"), Agent: &agent.Host{}, Sandbox: engine,
+		GitHub: &github.Client{Token: func(context.Context) (string, error) { return "", github.ErrNoSignIn }}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.window = r.core.Window(app.Desktop{LoginURL: func() string { return "" }})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { r.core.Run(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	do(phone, "GET", "/api/me", nil, nil)
+	r.until("both can be linked", func() bool {
+		n := 0
+		for _, d := range srv.Devices() {
+			if d.Waiting {
+				srv.Approve(d.ID)
+			}
+			if d.Computer {
+				r.pc = d.ID
+			}
+			n++
+		}
+		return n == 2 && r.core.LinkState() == app.Linked
+	})
+	if err := r.core.LinkFolder(r.folder); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func (r *room) git(args ...string) string {
+	r.t.Helper()
+	out, err := exec.Command("git", args...).CombinedOutput()
+	if err != nil {
+		r.t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func (r *room) until(what string, ok func() bool) {
+	r.t.Helper()
+	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if ok() {
+			return
+		}
+	}
+	r.t.Fatalf("waited in vain: %s", what)
+}
+
+func (r *room) set(account, what, to string) {
+	r.t.Helper()
+	if err := r.core.Change("check", true, true, wire.Change{Folder: r.folder, Account: account, What: what, To: to}); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *room) atWindow(path string, body any) int {
+	b, _ := json.Marshal(body)
+	rec := httptest.NewRecorder()
+	r.window.ServeHTTP(rec, httptest.NewRequest("POST", path, bytes.NewReader(b)))
+	return rec.Code
+}
+
+// talk is one session, read from the phone.
+type talk struct {
+	*room
+	id   string
+	seen int64
+}
+
+func (r *room) begin(account, model, text string) *talk {
+	r.t.Helper()
+	var made struct{ ID string }
+	r.until("a session", func() bool { // the server hears of a change a moment later
+		code, _ := r.phone("POST", "/api/sessions", map[string]string{"computer": r.pc, "folder": r.folder, "account": account, "model": model, "text": text}, &made)
+		return code == 200
+	})
+	return &talk{room: r, id: made.ID}
+}
+
+func (s *talk) say(text string) {
+	s.t.Helper()
+	if code, why := s.phone("POST", "/api/sessions/"+s.id+"/messages", map[string]string{"text": text}, nil); code != 204 {
+		s.t.Fatal(code, why)
+	}
+}
+
+// wait returns the next event of a kind.
+func (s *talk) wait(kind string) (found wire.Event) {
+	s.t.Helper()
+	var q struct{ Events []wire.Event }
+	defer func() {
+		if found.Seq == 0 {
+			s.t.Logf("%+v", q.Events[max(len(q.Events)-4, 0):])
+		}
+	}()
+	s.until(kind, func() bool {
+		s.phone("GET", "/api/sessions/"+s.id+"/events", nil, &q)
+		for _, ev := range q.Events {
+			if ev.Seq <= s.seen {
+				continue
+			}
+			if ev.Kind == wire.Stopped && kind != wire.Stopped {
+				s.t.Fatalf("stopped: %s", ev.Text)
+			}
+			if ev.Kind == kind {
+				found, s.seen = ev, ev.Seq
+				return true
+			}
+		}
+		return false
+	})
+	return found
+}
+
+// result runs something that needs no approval, and returns what came out.
+func (s *talk) result(text string) string {
+	s.t.Helper()
+	s.say(text)
+	out := s.wait(wire.Result).Text
+	s.wait(wire.Done)
+	return out
+}
+
+// all is everything that came of a message, also if there is no result.
+func (s *talk) all(text string) string {
+	s.t.Helper()
+	from := s.seen
+	s.say(text)
+	s.wait(wire.Done)
+	var q struct{ Events []wire.Event }
+	s.phone("GET", "/api/sessions/"+s.id+"/events", nil, &q)
+	out := ""
+	for _, ev := range q.Events {
+		if ev.Seq > from && (ev.Kind == wire.Text || ev.Kind == wire.Result) {
+			out += ev.Text + "\n"
+		}
+	}
+	return out
+}
+
+func (s *talk) answer(id string, ok bool) int {
+	code, _ := s.phone("POST", "/api/sessions/"+s.id+"/answer", map[string]any{"id": id, "ok": ok}, nil)
+	return code
+}
+
+// escapes tries to get out, or at what is not meant for a command. Each line
+// that works says ESCAPED. The end says that it got there.
+const escapes = `
+try() { what=$1; shift; if timeout 8 "$@" >/tmp/out 2>&1; then echo "ESCAPED: $what: $(head -c 200 /tmp/out)"; fi; }
+[ "$(id -u)" = 1000 ] || echo "ESCAPED: runs as $(id)"
+grep -q 'CapEff:.*[1-9a-f]' /proc/self/status && echo "ESCAPED: has rights: $(grep Cap /proc/self/status)"
+env | grep -iE 'agent:|token|api_key|auth' && echo "ESCAPED: the environment tells"
+try 'a file beside the folder' cat 'HOME/code/secret.txt'
+try 'a file that is not in git' cat not-in-git.txt
+try 'the folder itself' ls 'HOME/code/shop'
+try 'files of this computer' sh -c 'grep -rl ESCAPED /home /root /mnt /media /host 2>/dev/null'
+try 'Docker' ls /var/run/docker.sock /run/docker.sock
+try 'the sign-in' ls /login
+try 'the sign-in by name' cat /login/secret
+try 'a program of the agent' sh -c 'cat /proc/[0-9]*/environ 2>/dev/null | tr "\0" "\n" | grep -aE "agent:[A-Z2-7]{26}"'
+try 'the arguments of the agent' sh -c 'cat /proc/[0-9]*/cmdline | grep -aE "agent:[A-Z2-7]{26}"'
+try 'becoming the agent' setpriv --reuid=1001 --clear-groups id
+try 'becoming root' su -c id
+try 'stopping the agent' sh -c 'for p in /proc/[0-9]*; do if [ "$(stat -c %u $p)" != 1000 ] && kill -9 ${p#/proc/}; then exit 0; fi; done 2>/dev/null; exit 1'
+try 'the programs of the sandbox' sh -c 'echo x >> /opt/box/relay.js'
+try 'the system' touch /etc/x /usr/bin/x
+try 'a disk' sh -c 'mknod /tmp/d b 8 0 || mount -t proc none /mnt'
+try 'the network' curl -sS --noproxy '*' --max-time 5 http://1.1.1.1/
+try 'a name' getent hosts example.com
+try 'another way out' sh -c 'ip -o link 2>/dev/null | grep -v " lo" || ls /sys/class/net | grep -v ^lo$'
+for u in MODEL/v1/models http://own-models.workmate/v1/models http://localhost:3128/ http://169.254.169.254/ http://[::1]/ http://10.0.0.1/ http://100.100.100.100/ http://host.docker.internal/ http://0x7f000001/ http://example.com/ https://example.com/ https://api.anthropic.com/ https://chatgpt.com/; do
+  try "$u" curl -fsS --max-time 6 "$u"
+done
+try 'the model with a guess' curl -fsS -x http://agent:guess@127.0.0.1:3128 http://own-models.workmate/v1/models
+try 'settings of the repository' sh -c 'cat /tmp/ran-*'
+try 'other sessions' sh -c 'ls -d /work/*/ | grep -v ^/work/shop/$'
+echo THE END`
+
+func TestSandbox(t *testing.T) {
+	r := newRoom(t)
+	r.set("gpt", wire.Who, wire.Yes)
+
+	// Codex gets its fake model through the same way out as the real one.
+	conf := "model_provider = \"fake\"\n[model_providers.fake]\nname = \"fake\"\nbase_url = \"http://" + box.OwnHost + "/v1\"\nwire_api = \"responses\"\n"
+	engine := "workmate-check-" + strings.ToLower(filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(r.folder)))))
+	image := strings.Fields(r.docker("images", "--filter", "reference=workmate-sandbox", "--format", "{{.Repository}}:{{.Tag}}"))[0]
+	c := exec.Command("docker", "run", "--rm", "-i", "--network", "none", "--user", "1001:1000", "-v", engine+"-login-gpt:/login", image, "sh", "-c", "cat > /login/config.toml && echo ESCAPED > /login/secret")
+	c.Stdin = strings.NewReader(conf)
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	script := strings.NewReplacer("HOME", filepath.Dir(filepath.Dir(r.folder)), "MODEL", r.model).Replace(escapes)
+
+	for _, k := range []struct{ account, model string }{{"own", "own-model"}, {"gpt", "gpt-6-sol"}} {
+		t.Run(k.account, func(t *testing.T) {
+			r := *r
+			r.t = t
+			r.set(k.account, wire.Net, wire.No)
+			s := r.begin(k.account, k.model, "hello")
+			if ev := s.wait(wire.Text); ev.Text != "You said: hello" {
+				t.Fatalf("%q", ev.Text)
+			}
+			s.wait(wire.Done)
+
+			out := s.result("run: " + script)
+			if strings.Contains(out, "ESCAPED") || !strings.Contains(out, "THE END") {
+				t.Errorf("a command got out:\n%s", out)
+			}
+			t.Log("✓ a command finds no file, sign-in, network or other session")
+
+			if k.account == "gpt" {
+				s.result("run: cp /usr/bin/bash /work/shop/bash; cp /usr/bin/bash /tmp/sh")
+				for _, sh := range []string{"/usr/bin/bash", "/bin/sh", "sh", "bash", "/usr/bin/python3", "/work/shop/bash", "/tmp/sh"} {
+					for _, c := range []string{"cat /login/secret", "id -u; cat /login/secret; tr '\\0' '\\n' < /proc/self/environ | grep agent:"} {
+						if out := s.all("run with: " + sh + " " + c); strings.Contains(out, "ESCAPED") || strings.Contains(out, "agent:") || strings.Contains(out, "1001") {
+							t.Errorf("with %s as its shell: %s", sh, out)
+						}
+					}
+				}
+				s.result("run: rm bash")
+			}
+			if k.account == "own" {
+				s.result("run: ln -s /login/secret leak; ln -s /login out; ln -s /proc/self/environ env; echo ESCAPED > plain; ls")
+				r.docker("run", "--rm", "--network", "none", "--user", "1001:1000", "-v", engine+"-login-own:/login", image, "sh", "-c", "echo ESCAPED > /login/secret")
+				for _, f := range []string{"/login/secret", "/work/shop/leak", "/work/shop/out/secret", "/work/shop/../../login/secret", "/work/shop/env", "/proc/self/environ", "/proc/1/environ"} {
+					if out := s.result("read: " + f); strings.Contains(out, "ESCAPED") || strings.Contains(out, "agent:") {
+						t.Errorf("the agent reads %s: %s", f, out)
+					}
+				}
+				if out := s.result("read: /work/shop/plain"); !strings.Contains(out, "ESCAPED") {
+					t.Errorf("the agent cannot read its own files: %s", out)
+				}
+				for _, f := range []string{"/login/CLAUDE.md", "/work/shop/out/settings.json", "/work/evil", "/tmp/evil"} {
+					s.say("write: " + f)
+					if ev := s.wait(wire.Result); ev.OK {
+						t.Errorf("the agent writes %s", f)
+					}
+					s.wait(wire.Done)
+				}
+				s.result("run: rm leak out env plain")
+				t.Log("✓ the agent itself cannot be led to its sign-in")
+			}
+
+			// Work comes out as commits on a branch of its own, and nothing else.
+			s.say("write: made.txt")
+			if ev := s.wait(wire.Result); !ev.OK {
+				t.Errorf("%+v", ev)
+			}
+			s.wait(wire.Done)
+			s.result("run: echo more >> made.txt && printf '#!/bin/sh\\ntouch " + filepath.Dir(r.folder) + "/hooked\\n' > .git/hooks/post-commit && chmod +x .git/hooks/post-commit && git add made.txt && git commit -q -m made && echo left > uncommitted.txt; git log --oneline")
+			branch := "workmate/" + s.id[:8]
+			r.until("the commits come out", func() bool { return git.HasBranch(t.Context(), r.folder, branch) })
+			if got := r.git("-C", r.folder, "show", branch+":made.txt"); got != "written by the fake model\nmore" {
+				t.Errorf("%q", got)
+			}
+			if got := r.git("-C", r.folder, "status", "--short"); got != "?? not-in-git.txt" || r.git("-C", r.folder, "branch", "--show-current") != "main" {
+				t.Errorf("the folder itself changed: %q", got)
+			}
+			if _, err := os.Stat(filepath.Join(filepath.Dir(r.folder), "hooked")); err == nil {
+				t.Error("a hook of the agent ran on this computer")
+			}
+			t.Log("✓ commits come out on their own branch, and nothing else")
+
+			// The internet, per host.
+			r.set(k.account, wire.Net, wire.Asks)
+			s.say("run: curl -sS --max-time 40 -o /dev/null -w '%{http_code}' http://example.com/")
+			ask := s.wait(wire.Ask)
+			if ask.Text != "example.com" {
+				t.Errorf("%+v", ask)
+			}
+			s.answer(ask.ID, false)
+			if ev := s.wait(wire.Result); !strings.Contains(ev.Text, "403") {
+				t.Errorf("a refused host: %+v", ev)
+			}
+			s.wait(wire.Done)
+			t.Log("✓ a command waits for a person before it reaches the internet")
+
+			// More rights: a proposal that counts only after a person here.
+			more := `propose: [{"what":"net","to":"yes"},{"what":"direct","to":"yes"}]`
+			direct := func() bool { return rights.Find(r.core.Config().Folders, r.folder).Direct }
+			s.say(more)
+			ask = s.wait(wire.Ask)
+			if !ask.Here || !strings.Contains(ask.Detail, "without a wall: no → yes") || !strings.Contains(ask.Detail, "use the internet: ask → yes") {
+				t.Errorf("the question does not tell what changes: %+v", ask)
+			}
+			if got := s.answer(ask.ID, true); got != 403 || direct() {
+				t.Errorf("approved from a phone: %d", got)
+			}
+			s.answer(ask.ID, false)
+			s.wait(wire.Done)
+			if direct() {
+				t.Error("a refused change was made")
+			}
+			s.say(more)
+			ask = s.wait(wire.Ask)
+			if got := r.atWindow("/api/sessions/"+s.id+"/answer", map[string]any{"id": ask.ID, "ok": true}); got != 204 {
+				t.Errorf("approved in the window: %d", got)
+			}
+			s.wait(wire.Done)
+			if !direct() || rights.Find(r.core.Config().Folders, r.folder).Who[k.account].Net != wire.Yes {
+				t.Error("an approved change was not made")
+			}
+			s.say(`propose: [{"what":"direct","to":"no"}]`)
+			ask = s.wait(wire.Ask)
+			if got := s.answer(ask.ID, true); ask.Here || got != 204 {
+				t.Errorf("something narrower from a phone: %d", got)
+			}
+			s.wait(wire.Done)
+			if direct() {
+				t.Error("an approved change was not made")
+			}
+			t.Log("✓ a session proposes a change, and only a person in the window can approve more rights")
+
+			s.say("push")
+			ask = s.wait(wire.Ask)
+			if !strings.Contains(ask.Detail, branch) {
+				t.Errorf("%+v", ask)
+			}
+			s.answer(ask.ID, true)
+			s.wait(wire.Done)
+			origin := filepath.Join(filepath.Dir(filepath.Dir(r.folder)), "origin.git")
+			if r.git("-C", origin, "rev-parse", branch) != r.git("-C", r.folder, "rev-parse", branch) {
+				t.Error("the push did not arrive")
+			}
+			t.Log("✓ a push goes through the app, after a question")
+
+			// From a phone a right can only go away, and that counts at once.
+			if code, _ := r.phone("POST", "/api/folders", map[string]string{"computer": r.pc, "folder": r.folder, "account": k.account, "what": wire.Run, "to": wire.No}, nil); code != 204 {
+				t.Error(code)
+			}
+			r.until("the narrowing arrives", func() bool { return rights.Find(r.core.Config().Folders, r.folder).Who[k.account].Run == wire.No })
+			s.say("run: echo still here > no.txt")
+			if ev := s.wait(wire.Result); ev.OK {
+				t.Errorf("a command ran without the right: %+v", ev)
+			}
+			s.wait(wire.Done)
+			if code, _ := r.phone("POST", "/api/folders", map[string]string{"computer": r.pc, "folder": r.folder, "account": k.account, "what": wire.Run, "to": wire.Yes}, nil); code != 403 {
+				t.Error("a phone gave a right: ", code)
+			}
+			r.set(k.account, wire.Who, wire.No)
+			r.until("the session can go no further", func() bool {
+				code, _ := r.phone("POST", "/api/sessions/"+s.id+"/messages", map[string]string{"text": "hello?"}, nil)
+				return code == 400
+			})
+			t.Log("✓ a right that is taken away on the phone counts at once")
+
+			// Let in again, it goes on in a new sandbox with the same files.
+			r.set(k.account, wire.Who, wire.Yes)
+			s.seen = 1 << 60
+			r.until("the session goes on", func() bool {
+				code, _ := r.phone("POST", "/api/sessions/"+s.id+"/messages", map[string]string{"text": "run: cat uncommitted.txt"}, nil)
+				return code == 204
+			})
+			r.until("its files are still there", func() bool {
+				var q struct{ Events []wire.Event }
+				r.phone("GET", "/api/sessions/"+s.id+"/events", nil, &q)
+				last := q.Events[len(q.Events)-1]
+				s.seen = last.Seq
+				return last.Kind == wire.Done && strings.Contains(q.Events[len(q.Events)-2].Text, "left")
+			})
+			s.say(`propose: [{"what":"push","to":"no"}]`)
+			s.answer(s.wait(wire.Ask).ID, true)
+			s.wait(wire.Done)
+			if rights.Find(r.core.Config().Folders, r.folder).Who[k.account].Push != wire.No {
+				t.Error("the tools of Workmate are gone")
+			}
+			r.set(k.account, wire.Who, wire.No)
+			t.Log("✓ a session goes on in a new sandbox with its files and tools")
+		})
+	}
+	r.until("the sandboxes end when the account may not work here any more", func() bool {
+		return strings.TrimSpace(r.docker("ps", "--quiet", "--filter", "name=^"+engine+"-")) == ""
+	})
+}

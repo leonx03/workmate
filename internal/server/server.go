@@ -42,6 +42,7 @@ type Server struct {
 	opt     Options
 	store   *store.Store
 	devices *devices
+	cuts    *cuts
 	mux     *http.ServeMux
 
 	mu        sync.Mutex
@@ -81,7 +82,11 @@ func New(opt Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{opt: opt, store: st, devices: dev, mux: http.NewServeMux(),
+	cut, err := openCuts(filepath.Join(opt.Dir, "cuts.jsonl"))
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{opt: opt, store: st, devices: dev, cuts: cut, mux: http.NewServeMux(),
 		watchers: map[*watcher]bool{}, computers: map[string]*link{}, partial: map[string]string{}}
 	s.routes()
 	return s, nil
@@ -101,6 +106,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/app/link", s.computer(s.link))
 	s.mux.HandleFunc("POST /api/app/events", s.computer(s.posted))
 	s.mux.HandleFunc("POST /api/app/accounts", s.computer(s.accounts))
+	s.mux.HandleFunc("POST /api/folders", s.viewer(s.narrow))
+	s.mux.HandleFunc("POST /api/app/folders", s.computer(s.folders))
+	s.mux.HandleFunc("POST /api/app/cuts", s.computer(s.narrowed))
 	s.mux.HandleFunc("POST /api/app/ping", s.computer(func(w http.ResponseWriter, r *http.Request, _ caller) { w.WriteHeader(http.StatusNoContent) }))
 }
 
@@ -237,7 +245,7 @@ func (s *Server) state() wire.State {
 		}
 		c := wire.Computer{ID: d.ID, Name: d.Name, Folders: []string{}, Accounts: []wire.Account{}}
 		if l := s.computers[d.ID]; l != nil {
-			c.OS, c.Online, c.Folders, c.Accounts = l.hello.OS, true, l.hello.Folders, l.hello.Accounts
+			c.OS, c.Online, c.Folders, c.Accounts, c.Rights = l.hello.OS, true, l.hello.Folders, l.hello.Accounts, l.hello.Rights
 		}
 		st.Computers = append(st.Computers, c)
 	}
@@ -407,12 +415,11 @@ func clip(s string, n int) string {
 }
 
 func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
-	var q struct{ Computer, Folder, Account, Model, Effort, Text string }
+	var q struct{ Computer, Folder, Account, Model, Effort, Place, Text string }
 	if !read(w, r, maxMessage, &q) {
 		return
 	}
 	l := s.linkOf(q.Computer)
-	acc, auto := s.account(l, q.Account, q.Model, "")
 	switch {
 	case strings.TrimSpace(q.Text) == "":
 		http.Error(w, "the message is empty", http.StatusBadRequest)
@@ -420,14 +427,18 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 	case l == nil:
 		off(w)
 		return
-	case !slices.Contains(l.hello.Folders, q.Folder):
-		http.Error(w, "this folder is not linked", http.StatusBadRequest)
-		return
-	case acc == nil:
-		http.Error(w, "this account is not on that computer", http.StatusBadRequest)
+	}
+	where, err := s.place(l, q.Folder, q.Place)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	id, evs, err := s.store.Create(wire.Session{Title: clip(q.Text, 60), Computer: q.Computer, Folder: q.Folder, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own}, q.Text, c.name)
+	acc, auto := s.account(l, q.Folder, where, q.Account, q.Model, "")
+	if acc == nil {
+		http.Error(w, "no account that may work here can use this model", http.StatusBadRequest)
+		return
+	}
+	id, evs, err := s.store.Create(wire.Session{Place: where, Title: clip(q.Text, 60), Computer: q.Computer, Folder: q.Folder, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own}, q.Text, c.name)
 	if err != nil {
 		fail(w, err)
 		return
@@ -464,13 +475,13 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		q.Account, q.Model, q.Effort = sum.Account, sum.Model, sum.Effort
 	}
 	busy := sum.State == wire.Running || sum.State == wire.Asking
-	acc, auto := s.account(l, q.Account, q.Model, sum.Account)
+	acc, auto := s.account(l, sum.Folder, sum.Place, q.Account, q.Model, sum.Account)
 	if auto && busy {
-		acc, _ = s.account(l, sum.Account, "", "") // it can move after this answer
+		acc, _ = s.account(l, sum.Folder, sum.Place, sum.Account, "", "") // it can move after this answer
 	}
 	switch {
 	case acc == nil:
-		http.Error(w, "choose a model first", http.StatusBadRequest)
+		http.Error(w, "choose a model that may work in this folder", http.StatusBadRequest)
 		return
 	case acc.ID != sum.Account && busy:
 		http.Error(w, "wait until this answer is finished, then switch", http.StatusConflict)
@@ -511,9 +522,13 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
 		off(w)
 		return
 	}
-	evs, open, err := s.store.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, By: c.name})
+	evs, open, here, err := s.store.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, By: c.name})
 	if err != nil {
 		fail(w, err)
+		return
+	}
+	if here {
+		http.Error(w, "this gives more rights, so approve it in the Workmate window on that computer", http.StatusForbidden)
 		return
 	}
 	if !open {
@@ -618,7 +633,7 @@ func (s *Server) deliver(id string, evs []wire.Event) {
 	}
 	for _, ev := range evs {
 		if ev.Kind == wire.User || ev.Kind == wire.Answer {
-			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Text: ev.Text, OK: ev.OK}
+			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Place: sum.Place, Text: ev.Text, OK: ev.OK}
 			if ev.Kind == wire.User {
 				c.Account, c.Model, c.Effort = ev.Account, ev.Model, ev.Effort
 				if c.Agent = s.store.Conversation(id, ev.Account); c.Agent == "" {
@@ -677,6 +692,11 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 			s.pushEvents(sum.ID, evs)
 		}
 		s.deliver(sum.ID, s.store.Pending(sum.ID))
+	}
+	if hello.Rights != nil {
+		for _, x := range s.cuts.after(c.id, hello.Cut) {
+			l.send(wire.Command{Type: wire.Narrow, Cut: &x})
+		}
 	}
 	s.pushState()
 

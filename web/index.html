@@ -67,8 +67,8 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 .who{display:flex;align-items:center;gap:10px;margin:0 16px 6px;max-width:80ch;font-size:13px;flex:none}.pick{display:flex;gap:6px;min-width:0}.mdl{min-width:0;font-weight:400;white-space:pre}.mdl span{overflow:hidden;text-overflow:ellipsis}
 dialog{margin:auto;width:min(460px,calc(100vw - 24px));max-height:80vh;overflow-y:auto;background:var(--bg);color:var(--ink);border:1.5px solid var(--ink);padding:0 14px 14px;font-size:15px;white-space:normal}dialog p{margin:0 0 8px 2ch}dialog::backdrop{background:#0009}
 summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;list-style:none}summary::before{content:"▸";width:1ch}[open]>summary::before{content:"▾"}summary::-webkit-details-marker{display:none}summary>b{flex:1}
-dialog .ops{margin:4px 0 12px 2ch}dialog [aria-pressed=true]{background:var(--z);color:var(--on);border-color:var(--z)}
-details{border-bottom:1px solid var(--line)}details details{border:0;margin-left:2ch}
+dialog .ops{margin:4px 0 12px 2ch}dialog [aria-pressed=true],.pg [aria-pressed=true]{background:var(--z);color:var(--on);border-color:var(--z)}
+details{border-bottom:1px solid var(--line)}.pg details{border:0;border-top:1.5px solid var(--line)}.pg details>.in{margin:0 0 12px 2ch}.pg .in>*{margin-bottom:10px}.lv{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}details details{border:0;margin-left:2ch}
 .m{display:block;width:100%;min-height:44px;padding:0 10px 0 3ch;text-align:left}.m:hover{background:var(--up)}dialog>.shut{margin-top:14px;width:100%;justify-content:center}.who .pick{flex:0 1 auto}.who .mdl{min-height:40px;font-size:14px;padding:4px 6px;border:1.5px solid var(--line)}.who>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 textarea,input,select{border:0;background:var(--bg);padding:10px;outline:0;resize:none;font-size:16px;line-height:1.4;width:100%}
 .cmp textarea{height:44px;flex:1}.cmp button{min-height:44px;padding:0 14px;font-weight:700;background:var(--up)}.cmp button:hover{background:var(--ink);color:var(--bg)}
@@ -134,6 +134,10 @@ function status(s) {
   const off = !computer(s.computer).online && s.state !== 'idle';
   return el('span', {class: 'st ' + (off && s.state !== 'asking' ? 'off' : s.state)}, off && s.state !== 'asking' ? 'computer off' : WORD[s.state]);
 }
+// Who may work where. The computer itself decides; this only keeps the page
+// from offering what it would refuse.
+const rightsOf = (c, folder) => (c.rights || []).find(f => f.path === folder);
+const allowedIn = (c, folder) => { const f = rightsOf(c, folder); return f ? {...c, accounts: accounts(c).filter(a => f.who?.[a.id])} : c };
 const base = p => p.split(/[\\/]/).filter(Boolean).pop() || p;
 // The pull requests of a session and what their reviewers think.
 const PRS = {draft: 'draft', review: 'waiting for review', approved: 'approved', changes: 'changes requested', merged: 'merged', closed: 'closed'};
@@ -205,8 +209,10 @@ function step(e) {
     d.close = a => { d.className = 'dim sm'; d.replaceChildren(`${a.ok ? 'Approved' : a.by === 'cancelled' ? 'Not needed any more' : 'Refused'}: ${e.tool} ${e.text || ''}${a.by && a.by !== 'cancelled' ? ' · ' + a.by : ''}`) };
     if (known) { d.close(known); return d }
     const give = ok => ev => attempt(() => call('POST', `/api/sessions/${ses.id}/answer`, {id: e.id, ok}), ev.currentTarget);
-    d.append(el('b', {}, `May I use ${e.tool}?`), el('pre', {}, ...honest(e.detail || '')),
-      me.mayApprove || APP ? el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: give(true)}, 'Approve'), el('button', {class: 'b', onclick: give(false)}, 'Refuse'))
+    const only = e.here && !APP; // more rights are only given at the computer itself
+    d.append(el('b', {}, e.tool === 'Setup' ? 'May I change the setup?' : e.tool === 'Push' ? 'May I push this branch?' : `May I use ${e.tool}?`), el('pre', {}, ...honest(e.detail || '')),
+      only ? el('p', {}, 'This gives more rights, so it can only be approved in the Workmate window on that computer.') : '',
+      only && me.mayApprove ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: give(false)}, 'Refuse')) : only ? '' : me.mayApprove || APP ? el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: give(true)}, 'Approve'), el('button', {class: 'b', onclick: give(false)}, 'Refuse'))
         : el('p', {}, 'Answer this on a phone or in the Workmate window of that computer.'));
     ses.asks.set(e.id, d);
     return d;
@@ -263,7 +269,7 @@ async function openSession(id) {
     input.value = ''; input.style.height = '44px'; localStorage.removeItem('draft/' + id); log.scrollTop = log.scrollHeight;
   }, button);
   const row = () => state.sessions.find(x => x.id === id) || {};
-  const who = ses.who = picker(computer(row().computer), row(), () => { who.touched = true; drawHead() });
+  const who = ses.who = picker(allowedIn(computer(row().computer), row().folder), row(), () => { who.touched = true; drawHead() });
   $('main').replaceChildren(el('div', {id: 'head'}), log, el('div', {class: 'who'}, who, ses.known = el('span', {class: 'dim'})), el('div', {class: 'cmp'}, input, button));
   drawHead();
   // The last known steps first, then what is new.
@@ -294,13 +300,13 @@ function drawHead() {
   if (!s || !h) return;
   const c = computer(s.computer);
   // The choice for the next message; a list that is open stays as it is.
-  if (!ses.who.contains(document.activeElement)) ses.who.fill(c, ses.who.touched ? ses.who.now() : s);
+  if (!ses.who.contains(document.activeElement)) ses.who.fill(allowedIn(c, s.folder), ses.who.touched ? ses.who.now() : s);
   const next = accounts(c).find(a => a.id === (ses.who.now().account.startsWith('auto:') ? s.account : ses.who.now().account));
   ses.known.replaceChildren((next?.limits || []).filter(l => period[l.name]).map(l => `${limitName(l.name)} ${Math.round(l.used)}%`).join(' · '));
   h.replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, s.title), status(s),
       s.state === 'running' || s.state === 'asking' ? el('button', {class: 'i', 'aria-label': 'Stop', title: 'Stop', onclick: e => attempt(() => call('POST', `/api/sessions/${s.id}/stop`), e.currentTarget)}, '■') : null),
     el('div', {class: 'seg'}, el('span', c.online ? {} : {class: 'off'}, (c.online ? '● ' : '○ ') + c.name), el('span', {}, base(s.folder)), el('span', {}, chosen(s) || 'no model')),
-    el('div', {class: 'prs'}, s.branch ? el('span', {class: 'dim branch'}, 'branch ' + s.branch) : null, ...prs(s).map(prLink)));
+    el('div', {class: 'prs'}, s.branch || s.place === 'sandbox' ? el('span', {class: 'dim branch'}, [s.place === 'sandbox' ? 'in the sandbox' : '', s.branch ? 'branch ' + s.branch : ''].filter(Boolean).join(' · ')) : null, ...prs(s).map(prLink)));
 }
 const back = () => el('button', {class: 'i back', 'aria-label': 'Back to the list', onclick: () => go('')}, '←');
 
@@ -370,7 +376,7 @@ function picker(c, now, changed) {
   const show = () => {
     const there = providers.filter(([kind]) => ofKind(c, kind).length);
     list.replaceChildren(...there.map(([kind, name]) => provider(kind, name, there.length === 1)),
-      there.length ? '' : el('p', {}, 'No accounts yet. Add one in Settings on that computer.'), el('button', {class: 'b shut', onclick: () => list.close()}, 'Close'));
+      there.length ? '' : el('p', {}, 'No account may work here yet. Choose who may in Settings on that computer.'), el('button', {class: 'b shut', onclick: () => list.close()}, 'Close'));
     list.showModal();
   };
   box.now = () => ({...cur});
@@ -389,22 +395,90 @@ function openNew() {
   text.value = load('draft/new', ''); text.oninput = () => keep('draft/new', text.value);
   const where = el('select', {'aria-label': 'Folder'}, ...places.map(({c, f}, i) => el('option', {value: String(i)}, `${base(f)} · ${c.name}`)));
   const known = el('div', {}), last = load('pick', {});
-  const place = () => places[where.value], showUsage = () => { const a = place() && accounts(place().c).find(a => a.id === last.account); known.replaceChildren(...(a && who.now().model ? usage(a) : last.account?.startsWith('auto:') ? [el('div', {class: 'dim sm'}, 'The account with the most left does the work.')] : [])) };
-  const who = picker(places[0]?.c || {}, last, p => { Object.assign(last, p); showUsage() });
-  where.onchange = () => { who.fill(place().c, last); showUsage() };
-  showUsage();
+  const spot = el('select', {'aria-label': 'Where it works'}), spots = el('label', {}, el('span', {}, 'Where it works'), spot), hint = el('div', {class: 'dim sm'});
+  const place = () => places[where.value], here = () => { const p = place(); return p ? allowedIn(p.c, p.f) : {} };
+  const showSpots = () => {
+    const f = place() && rightsOf(place().c, place().f), list = f ? [f.sandbox && ['sandbox', 'In the sandbox'], f.direct && ['direct', 'Directly on the computer, without a wall']].filter(Boolean) : [];
+    spot.replaceChildren(...list.map(([v, n]) => el('option', {value: v}, n)));
+    if (list.some(([v]) => v === load('place', ''))) spot.value = load('place', '');
+    spots.hidden = !list.length; showHint();
+  };
+  const showHint = () => {
+    const now = who.now(), pool = accounts(here()).filter(a => now.account.startsWith('auto:') ? a.kind === now.account.slice(5) : a.id === now.account);
+    hint.replaceChildren(spot.value !== 'sandbox' || !pool.length || pool.some(a => a.sandbox) ? '' : 'This account still has to sign in for the sandbox: on that computer, in Settings.');
+  };
+  spot.onchange = () => { keep('place', spot.value); showHint() };
+  const showUsage = () => { const a = place() && accounts(place().c).find(a => a.id === last.account); known.replaceChildren(...(a && who.now().model ? usage(a) : last.account?.startsWith('auto:') ? [el('div', {class: 'dim sm'}, 'The account with the most left does the work.')] : [])) };
+  const who = picker(here(), last, p => { Object.assign(last, p); showUsage(); showHint() });
+  where.onchange = () => { who.fill(here(), last); showUsage(); showSpots() };
+  showUsage(); showSpots();
   const start = el('button', {class: 'b main', onclick: () => attempt(async () => {
     const p = places[where.value];
-    const r = await call('POST', '/api/sessions', {computer: p.c.id, folder: p.f, ...pick(who), text: text.value});
+    const r = await call('POST', '/api/sessions', {computer: p.c.id, folder: p.f, place: spot.value, ...pick(who), text: text.value});
     keep('pick', pick(who));
     localStorage.removeItem('draft/new'); go('s/' + r.id, true);
   }, start)}, 'Start');
-  const none = state.computers.some(c => c.online) ? 'No folder is linked yet. On your computer, open Workmate, choose Settings and then Make one for me. This page follows by itself.' : state.computers.length ? 'Your computer is off, or Workmate is not running there.' : 'No computer is linked yet. Install the Workmate app on a computer.';
+  const none = state.computers.some(c => c.online) ? 'No folder is linked yet. On your computer, open Workmate, choose Settings and then a folder. This page follows by itself.' : state.computers.length ? 'Your computer is off, or Workmate is not running there.' : 'No computer is linked yet. Install the Workmate app on a computer.';
   $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'New session')),
-    el('div', {class: 'pg'}, ...(places.length ? [el('label', {}, el('span', {}, 'Folder'), where), el('div', {}, el('span', {class: 'dim sm'}, 'Model'), who), known, text, start] : [el('p', {}, none)])));
+    el('div', {class: 'pg'}, ...(places.length ? [el('label', {}, el('span', {}, 'Folder'), where), el('div', {}, el('span', {class: 'dim sm'}, 'Model'), who), known, spots, hint, text, start] : [el('p', {}, none)])));
 }
 
 // ---- Settings ----
+const LEVEL = {yes: 'Yes', ask: 'Ask each time', no: 'No'}, order = ['yes', 'ask', 'no'];
+const RIGHTS = [['write', 'Change files'], ['run', 'Run commands'], ['net', 'Use the internet'], ['push', 'Push']];
+const unfolded = new Set;
+// folderCard shows one folder and who may do what in it. Without "all" it only
+// offers what takes rights away, and without "change" nothing.
+function folderCard(f, list, change, all) {
+  const press = (on, text, what, off) => el('button', {class: 'b', 'aria-pressed': String(on), disabled: !change || off, onclick: e => {
+    if (what === 'direct' && !on && !confirm('Directly on the computer there is no wall: a command that you approve can reach everything that you can. Allow this in ' + f.path + '?')) return;
+    change(f.path, '', what, on ? 'no' : 'yes')(e);
+  }}, text);
+  const level = (a, rule, [what, name]) => {
+    const s = el('select', {'aria-label': `${a.name}: ${name}`, disabled: !change, onchange: e => change(f.path, a.id, what, s.value)(e)},
+      ...order.map(l => el('option', {value: l, disabled: !all && order.indexOf(l) < order.indexOf(rule[what])}, LEVEL[l])));
+    s.value = rule[what];
+    return el('label', {}, el('span', {}, name), s);
+  };
+  const inside = list.filter(a => f.who?.[a.id]), out = list.filter(a => !f.who?.[a.id]);
+  const d = el('details', {ontoggle: () => { if (d.open) unfolded.add(f.path); else unfolded.delete(f.path) }},
+    el('summary', {}, el('b', {}, base(f.path)), el('span', {class: 'dim sm'}, [f.sandbox && 'sandbox', f.direct && 'direct'].filter(Boolean).join(' + '))),
+    el('div', {class: 'in'}, el('div', {class: 'dim sm'}, f.path),
+      el('div', {class: 'ops', role: 'group', 'aria-label': 'Where sessions work'}, press(f.sandbox, 'Sandbox', 'sandbox', !all || f.sandbox && !f.direct), press(f.direct, 'Directly on the computer', 'direct', f.direct ? !f.sandbox : !all)),
+      ...inside.map(a => el('div', {}, el('div', {class: 'ops'}, el('b', {style: 'flex:1;align-self:center'}, a.name), change ? el('button', {class: 'b', onclick: change(f.path, a.id, 'account', 'no')}, 'Keep out') : ''), el('div', {class: 'lv'}, ...RIGHTS.map(r => level(a, f.who[a.id], r))))),
+      f.direct && inside.length ? el('p', {class: 'dim sm'}, 'Directly on the computer every command still asks, also with "Yes".') : '',
+      out.length ? el('div', {class: 'dim sm'}, 'May not work here: ' + out.map(a => a.name).join(', ')) : '',
+      change ? el('div', {class: 'ops'}, ...(all ? out.map(a => el('button', {class: 'b', onclick: change(f.path, a.id, 'account', 'yes')}, 'Let ' + a.name + ' in')) : []),
+        el('button', {class: 'b', onclick: e => confirm(`Unlink ${f.path}? The files stay.`) && change(f.path, '', 'link', 'no')(e)}, 'Unlink')) : ''));
+  d.open = unfolded.has(f.path);
+  return d;
+}
+function sandboxLine() {
+  const s = app.sandbox || {};
+  return s.problem ? el('div', {class: 'bad sm'}, s.problem) : el('div', {class: 'dim sm'}, s.busy ? 'Is being made. The first time that takes some minutes.' : s.ready ? 'Ready. Commands in it only see the copy of their session.' : 'Is made when a folder needs it.');
+}
+// signing shows a sign-in for the sandbox that is not finished.
+function signing(a, act) {
+  const s = app.sandbox?.signing?.[a.id];
+  if (!s) return '';
+  if (s.problem) return el('div', {class: 'bad sm'}, s.problem);
+  const code = el('input', {'aria-label': 'Code from the page', placeholder: 'Code from the page', autocomplete: 'off', spellcheck: 'false'});
+  return el('div', {class: 'sm'}, s.paste ? 'Sign in on the page that opened in your browser, and put the code that it shows here.' : 'Type this code on the page that opened in your browser: ', s.paste ? '' : el('b', {}, s.code || '…'),
+    s.paste ? el('div', {class: 'ops'}, code, el('button', {class: 'b main', onclick: act(`/app/accounts/${a.id}/sandbox/code`, () => ({code: code.value}))}, 'Continue')) : '');
+}
+// changes is the history of the setup, which can be put back.
+function changes(act) {
+  const box = el('div', {class: 'in'}), d = el('details', {ontoggle: async () => {
+    if (!d.open) return unfolded.delete('changes');
+    unfolded.add('changes');
+    const list = await attempt(() => call('GET', '/app/setup')) || [];
+    box.replaceChildren(...(list.length ? list.map(c => el('div', {}, el('div', {class: 'dim sm'}, `${new Date(c.at).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'})} · ${c.by}`), ...c.text.map(t => el('div', {class: 'sm'}, ...honest(t))),
+      el('div', {class: 'ops'}, el('button', {class: 'b', onclick: e => confirm('Put the setup back to how it was before this change?') && act('/app/setup/restore', () => ({at: c.at}))(e)}, 'Put back'))))
+      : [el('p', {class: 'dim sm'}, 'Nothing changed yet.')]));
+  }}, el('summary', {}, el('b', {}, 'Changes of the setup')), box);
+  d.open = unfolded.has('changes');
+  return d;
+}
 function openSettings() {
   const pg = el('div', {class: 'pg'});
   if (APP && app) {
@@ -419,13 +493,19 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
       url.hidden = key.hidden = !own; use.hidden = adding !== 'claude'; add.textContent = own ? 'Add' : 'Add and sign in';
       about.textContent = own ? 'Any server that speaks the Anthropic format, such as llama.cpp, Ollama, LM Studio or vLLM. Claude Code does the work, your model does the thinking.' : adding === 'openai' ? 'With your ChatGPT subscription, through Codex.' : 'With your Claude subscription, through Claude Code. An account that is signed in already can be used from its folder.';
     }; kind.onchange();
-    pg.append(el('h1', {}, 'This computer'),
-      ...app.accounts.map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), ...usage(a)),
+    const change = (folder, account, what, to) => act('/app/folder/change', () => ({folder, account, what, to}));
+    pg.append(el('h1', {}, 'Folders'), el('p', {class: 'dim sm'}, 'The folder in which a session starts decides who may work there, and what they may do.'),
+      ...app.folders.map(f => folderCard(f, app.accounts, change, true)),
+      el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Link a folder'), el('div', {class: 'dim sm'}, 'A new folder begins with work in the sandbox only, for your own models. You let others in.')),
+        el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: act('/app/folder/pick')}, 'Choose folder'), app.folders.length ? null : el('button', {class: 'b', onclick: act('/app/folder/make')}, 'Make one to try'))),
+      el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Sandbox'), sandboxLine()), app.sandbox?.problem ? el('button', {class: 'b', onclick: act('/app/sandbox')}, 'Try again') : ''),
+      changes(act),
+      el('h1', {}, 'This computer'),
+      ...app.accounts.map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), ...usage(a), signing(a, act)),
         el('div', {class: 'ops'}, a.signedIn || a.kind === 'own' ? null : el('button', {class: 'b main', onclick: act(`/app/accounts/${a.id}/login`)}, 'Sign in'),
+          a.kind !== 'own' && a.signedIn && !a.sandbox && app.folders?.some(f => f.sandbox && f.who?.[a.id]) ? el('button', {class: 'b', onclick: act(`/app/accounts/${a.id}/sandbox`)}, 'Sign in for the sandbox') : null,
           app.accounts.length > 1 ? el('button', {class: 'b', onclick: e => confirm(`Remove ${a.name} from Workmate?`) && act(`/app/accounts/${a.id}`, null, 'DELETE')(e)}, 'Remove') : null))),
       el('div', {class: 'it add'}, el('div', {}, el('b', {}, 'Add an account'), kind, extra, url, key, about), el('div', {class: 'ops'}, add, use)),
-      el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Test folder'), el('div', {class: 'dim sm'}, app.folder || 'Not linked. This version only links one empty folder.')),
-        el('div', {class: 'ops'}, ...(app.folder ? [el('button', {class: 'b', onclick: act('/app/folder/unlink')}, 'Unlink')] : [el('button', {class: 'b main', onclick: act('/app/folder/make')}, 'Make one for me'), el('button', {class: 'b', onclick: act('/app/folder/pick')}, 'Choose folder')]))),
       el('div', {class: 'it'}, el('div', {}, el('b', {}, 'GitHub'), el('div', {class: 'dim sm'}, app.github ? 'Signed in. Sessions show their pull requests.' : 'Not signed in, so pull requests do not show. Sign in once with "gh auth login", or push once with git.'))),
       el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Server'), name), el('button', {class: 'b', onclick: act('/app/server', () => ({name: name.value}))}, 'Save')));
   }
@@ -434,8 +514,11 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
       d.id === me.id ? null : el('button', {class: 'b', onclick: e => (d.waiting || confirm(`Remove ${d.name}?`)) && attempt(() => call('DELETE', `/api/devices/${d.id}`), e.currentTarget)}, d.waiting ? 'Ignore' : 'Remove')) : null);
   const waiting = state.devices.filter(d => d.waiting), linked = state.devices.filter(d => !d.waiting);
   if (waiting.length) pg.append(el('h1', {}, 'Wants to join'), ...waiting.map(line), me.mayApprove ? '' : el('p', {class: 'dim'}, 'Link it on a phone, or on the server with "workmate-server approve".'));
-  for (const c of state.computers) if (!APP || c.id !== me.id)
+  for (const c of state.computers) if (!APP || c.id !== me.id) {
+    if (c.online && c.rights?.length) pg.append(el('h1', {}, 'Folders on ' + c.name), el('p', {class: 'dim sm'}, 'From here you can take rights away, on every computer with this folder. Giving more is only possible in the Workmate window on that computer.'),
+      ...c.rights.map(f => folderCard(f, accounts(c), me.mayApprove && ((folder, account, what, to) => e => attempt(() => call('POST', '/api/folders', {computer: c.id, folder, account, what, to}), e.currentTarget)), false)));
     if (accounts(c).length) pg.append(el('h1', {}, 'Accounts on ' + c.name), ...accounts(c).map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), ...usage(a)))));
+  }
   pg.append(el('h1', {}, 'Linked devices'), ...linked.map(line), el('p', {class: 'dim sm'}, 'Workmate ' + (me.version || '')));
   $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'Settings')), pg);
 }
@@ -451,7 +534,7 @@ function draw() {
   if (changed && was) { refreshKept(was.id); ses = null }
   if (v.startsWith('s/')) { if (changed) openSession(v.slice(2)); else drawHead() }
   else if (v === 'new') { if (changed || !document.activeElement?.closest?.('main')) openNew() }
-  else if (v === 'settings') { if (changed || document.activeElement?.tagName !== 'INPUT') openSettings() }
+  else if (v === 'settings') { if (changed || !['INPUT', 'SELECT'].includes(document.activeElement?.tagName)) openSettings() }
   else if (changed || !$('main').firstChild) $('main').replaceChildren(el('div', {class: 'pg'}, el('p', {class: 'dim'}, 'Choose a session, or start a new one.')));
 }
 $('new').onclick = () => go('new'); $('set').onclick = () => go('settings');
@@ -525,7 +608,7 @@ async function whoami() {
   if (was !== me.waiting) { if (me.waiting) { state = {sessions: [], computers: [], devices: []}; keep('state', state); if (view) go('', true) } drawList() }
   showLink();
 }
-async function askApp() { try { app = await call('GET', '/app/status') } catch {} showLink(); if (view === 'settings' && document.activeElement?.tagName !== 'INPUT') openSettings() }
+async function askApp() { try { app = await call('GET', '/app/status') } catch {} showLink(); if (view === 'settings' && !['INPUT', 'SELECT'].includes(document.activeElement?.tagName)) openSettings() }
 function showLink() {
   if (APP && app && app.login) { note('', true); const n = $('note'); n.replaceChildren('Sign in to Tailscale once to reach your server. ', el('button', {class: 'b', onclick: () => call('POST', '/app/login')}, 'Sign in')); n.hidden = false; return }
   if (APP && app && app.link === 'waiting') return note(`Almost there. Open Workmate on a linked phone and choose Link for "${app.name}".`, true);
@@ -534,7 +617,7 @@ function showLink() {
   note('', true);
 }
 
-if (APP) { askApp(); setInterval(() => { if (!online) askApp() }, 2000) } else whoami();
+if (APP) { askApp(); setInterval(() => { if (!online || view === 'settings' && (app?.sandbox?.busy || Object.keys(app?.sandbox?.signing || {}).length)) askApp() }, 2000) } else whoami();
 draw();
 if (!ses) connect();
 </script>

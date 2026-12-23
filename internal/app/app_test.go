@@ -12,32 +12,6 @@ import (
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-func TestOnlyATestFolderCanBeLinked(t *testing.T) {
-	real := t.TempDir()
-	os.WriteFile(filepath.Join(real, "work.txt"), nil, 0o600)
-	if _, err := linkable(real); err == nil {
-		t.Error("a folder with work in it was accepted")
-	}
-	link := filepath.Join(t.TempDir(), "link")
-	if os.Symlink(real, link) == nil {
-		if _, err := linkable(link); err == nil {
-			t.Error("a link to a folder with work in it was accepted")
-		}
-	}
-	empty := t.TempDir()
-	path, err := linkable(empty)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := mark(path); err != nil {
-		t.Fatal(err)
-	}
-	os.WriteFile(filepath.Join(empty, "made-by-agent.txt"), nil, 0o600)
-	if _, err := linkable(empty); err != nil {
-		t.Error("the test folder is refused after use: ", err)
-	}
-}
-
 func TestOutboxOutlivesTheAppAndTheConnection(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "outbox.jsonl")
 	o, err := openOutbox(path)

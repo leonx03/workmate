@@ -3,7 +3,8 @@
 // and the real Codex without an account.
 //
 // A message "run: <command>" makes it ask for the Bash tool. "write: <file>"
-// makes it ask for the Write tool. Anything else is echoed.
+// makes it ask for the Write tool, "read: <file>" for the Read tool, and
+// "propose: <changes>" and "push" for those of Workmate. Anything else is echoed.
 package main
 
 import (
@@ -76,9 +77,25 @@ func answer(msgs []message, dir string) (text, tool string, input map[string]any
 		return "I will run that.", "Bash", map[string]any{"command": c, "description": "Run the requested command"}
 	}
 	if f, ok := strings.CutPrefix(last, "write: "); ok {
-		return "I will write that file.", "Write", map[string]any{"file_path": filepath.Join(dir, f), "content": "written by the fake model\n"}
+		return "I will write that file.", "Write", map[string]any{"file_path": place(dir, f), "content": "written by the fake model\n"}
+	}
+	if f, ok := strings.CutPrefix(last, "read: "); ok {
+		return "I will read that file.", "Read", map[string]any{"file_path": place(dir, f)}
+	}
+	if c, ok := strings.CutPrefix(last, "propose: "); ok {
+		return "I will propose that.", "mcp__workmate__propose_setup", map[string]any{"reason": "You asked for it.", "changes": json.RawMessage(c)}
+	}
+	if last == "push" {
+		return "I will push that.", "mcp__workmate__push", map[string]any{}
 	}
 	return "You said: " + last, "", nil
+}
+
+func place(dir, file string) string {
+	if strings.HasPrefix(file, "/") {
+		return file
+	}
+	return filepath.Join(dir, file)
 }
 
 func main() {

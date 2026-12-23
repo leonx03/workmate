@@ -121,7 +121,7 @@ func (h *Host) lookClaude(ctx context.Context, a Account, out *wire.Account) err
 		return map[string]any{"type": "control_request", "request_id": what, "request": map[string]any{"subtype": what, "skip_behaviors": true}}
 	}
 	left := 2
-	return h.ask(ctx, a, claudeArgs("", "", ""), []any{ask("initialize"), ask("get_usage")}, func(line []byte) bool {
+	return h.ask(ctx, a, claudeArgs(Job{}), []any{ask("initialize"), ask("get_usage")}, func(line []byte) bool {
 		if readClaude(line, out) {
 			left--
 		}
@@ -184,7 +184,7 @@ func modelName(name, real string) string {
 
 func (h *Host) lookCodex(ctx context.Context, a Account, out *wire.Account) error {
 	left := 3
-	return h.ask(ctx, a, codexArgs, []any{
+	return h.ask(ctx, a, []string{"app-server"}, []any{
 		map[string]any{"id": 1, "method": "initialize", "params": hello}, map[string]any{"method": "initialized"},
 		map[string]any{"id": "account", "method": "account/read", "params": map[string]any{}},
 		map[string]any{"id": "models", "method": "model/list", "params": map[string]any{}},

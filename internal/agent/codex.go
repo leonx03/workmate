@@ -11,7 +11,18 @@ import (
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-var codexArgs = []string{"app-server"}
+// codexArgs keep Codex from trusting a folder by itself. A trusted one can hold
+// settings that start programs, and nobody would be asked about those.
+func codexArgs(j Job) []string {
+	list := []string{}
+	for _, f := range append([]string{j.Folder}, j.Linked) {
+		if f != "" {
+			name, _ := json.Marshal(f)
+			list = append(list, string(name)+`={trust_level="untrusted"}`)
+		}
+	}
+	return []string{"-c", "projects={" + strings.Join(list, ",") + "}", "app-server"}
+}
 
 // codex talks to Codex, through the server it has for other programs.
 type codex struct {
@@ -21,13 +32,14 @@ type codex struct {
 	calls   map[string]string // what an answer of Codex belongs to
 	thread  string
 	turn    string
-	waiting *turn             // the first message, until there is a thread
-	edits   map[string]string // what a change of files holds, until it is asked
-	prefix  string            // makes the numbers of questions unique over restarts
+	waiting *turn               // the first message, until there is a thread
+	edits   map[string]string   // what a change of files holds, until it is asked
+	paths   map[string][]string // and which files
+	prefix  string              // makes the numbers of questions unique over restarts
 }
 
 func newCodex(r *run, j Job) *codex {
-	return &codex{r: r, job: j, calls: map[string]string{}, edits: map[string]string{}, prefix: fmt.Sprintf("codex-%d-", time.Now().UnixNano())}
+	return &codex{r: r, job: j, calls: map[string]string{}, edits: map[string]string{}, paths: map[string][]string{}, prefix: fmt.Sprintf("codex-%d-", time.Now().UnixNano())}
 }
 
 type rpc struct {
@@ -42,7 +54,8 @@ func (c *codex) call(method string, params any) error {
 	return c.r.sendLocked(rpc{ID: json.RawMessage(fmt.Sprint(c.n)), Method: method, Params: params})
 }
 
-var hello = map[string]any{"clientInfo": map[string]any{"name": "workmate", "title": "Workmate", "version": "0.1"}}
+var hello = map[string]any{"clientInfo": map[string]any{"name": "workmate", "title": "Workmate", "version": "0.1"},
+	"capabilities": map[string]any{"experimentalApi": true}} // for the tools of Workmate
 
 // where holds the walls on Codex's side: everything asks first, and what is
 // approved still runs in the sandbox of Codex, where that needs no setup. The
@@ -50,11 +63,14 @@ var hello = map[string]any{"clientInfo": map[string]any{"name": "workmate", "tit
 // count.
 func (c *codex) where() map[string]any {
 	sandbox := "workspace-write"
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == "windows" || c.job.Box != nil { // the container is the wall there
 		sandbox = "danger-full-access"
 	}
 	m := map[string]any{"cwd": c.job.Folder, "approvalPolicy": "untrusted", "approvalsReviewer": "user", "sandbox": sandbox,
 		"config": map[string]any{"web_search": "disabled"}}
+	if c.job.Box != nil {
+		m["developerInstructions"] = boxNote
+	}
 	if c.job.Model != "" {
 		m["model"] = c.job.Model
 	}
@@ -107,16 +123,18 @@ type codexLine struct {
 		} `json:"thread"`
 	} `json:"result"`
 	Params struct {
-		Thread  string          `json:"threadId"`
-		ItemID  string          `json:"itemId"`
-		Request json.RawMessage `json:"requestId"`
-		Delta   string          `json:"delta"`
-		Command string          `json:"command"`
-		Cwd     string          `json:"cwd"`
-		Reason  string          `json:"reason"`
-		Network json.RawMessage `json:"networkApprovalContext"`
-		Item    codexItem       `json:"item"`
-		Turn    struct {
+		Thread    string          `json:"threadId"`
+		ItemID    string          `json:"itemId"`
+		Request   json.RawMessage `json:"requestId"`
+		Delta     string          `json:"delta"`
+		Command   string          `json:"command"`
+		Cwd       string          `json:"cwd"`
+		Reason    string          `json:"reason"`
+		Network   json.RawMessage `json:"networkApprovalContext"`
+		Item      codexItem       `json:"item"`
+		Tool      string          `json:"tool"`
+		Arguments json.RawMessage `json:"arguments"`
+		Turn      struct {
 			ID     string `json:"id"`
 			Status string `json:"status"`
 			Error  *struct {
@@ -177,13 +195,22 @@ func (c *codex) handle(raw []byte, emit func(wire.Event)) {
 		if len(p.Network) > 0 && string(p.Network) != "null" {
 			detail += "\nnetwork: " + string(p.Network)
 		}
-		c.ask(l.ID, "Command", p.Command, detail, emit)
+		act := Action{What: wire.Run}
+		if len(p.Network) > 0 && string(p.Network) != "null" {
+			act.What = "network"
+		}
+		c.ask(l.ID, act, "Command", p.Command, detail, emit)
 	case "item/fileChange/requestApproval":
 		detail := c.edits[p.ItemID]
 		if p.Reason != "" && detail != "" {
 			detail = "reason: " + p.Reason + "\n" + detail
 		}
-		c.ask(l.ID, "Edit", "", detail, emit)
+		c.ask(l.ID, Action{wire.Write, c.paths[p.ItemID]}, "Edit", "", detail, emit)
+	case "item/tool/call":
+		go func() { // it may have to wait for a person
+			text, ok := c.r.host.Call(c.r.session, p.Tool, p.Arguments)
+			c.r.send(map[string]any{"id": l.ID, "result": map[string]any{"success": ok, "contentItems": []any{map[string]any{"type": "inputText", "text": text}}}})
+		}()
 	case "serverRequest/resolved":
 		c.r.withdraw(c.prefix+string(p.Request), emit)
 	case "turn/started":
@@ -206,6 +233,7 @@ func (c *codex) handle(raw []byte, emit func(wire.Event)) {
 		c.turn = ""
 		c.r.mu.Unlock()
 		clear(c.edits)
+		clear(c.paths)
 		c.r.finish(problem, emit)
 	default:
 		if len(l.ID) > 0 {
@@ -234,7 +262,14 @@ func (c *codex) result(l codexLine, emit func(wire.Event)) error {
 	case "initialize":
 		c.r.sendLocked(rpc{Method: "initialized"})
 		if c.job.Conversation == "" {
-			return c.call("thread/start", c.where())
+			m, tools := c.where(), []any{}
+			for _, t := range c.r.host.Tools {
+				tools = append(tools, map[string]any{"type": "function", "name": t.Name, "description": t.Description, "inputSchema": t.Input})
+			}
+			if len(tools) > 0 {
+				m["dynamicTools"] = tools
+			}
+			return c.call("thread/start", m)
 		}
 		m := c.where()
 		m["threadId"], m["excludeTurns"] = c.job.Conversation, true
@@ -263,11 +298,16 @@ func (c *codex) item(i codexItem, done, main bool, emit func(wire.Event)) {
 	case "fileChange":
 		tool = "Edit"
 		var b strings.Builder
+		var files []string
 		for n, ch := range i.Changes {
 			if n > 0 {
 				text += ", "
 			}
 			text += c.r.inFolder(ch.Path)
+			files = append(files, ch.Path)
+			if ch.Kind.Move != "" {
+				files = append(files, ch.Kind.Move)
+			}
 			fmt.Fprintf(&b, "%s %s", ch.Kind.Type, ch.Path)
 			if ch.Kind.Move != "" {
 				b.WriteString(" to " + ch.Kind.Move)
@@ -275,7 +315,7 @@ func (c *codex) item(i codexItem, done, main bool, emit func(wire.Event)) {
 			b.WriteString("\n" + ch.Diff + "\n")
 		}
 		detail = strings.TrimSpace(b.String())
-		c.edits[i.ID] = detail
+		c.edits[i.ID], c.paths[i.ID] = detail, files
 	case "mcpToolCall":
 		tool, text = i.Server, i.Tool
 	default:
@@ -291,16 +331,21 @@ func (c *codex) item(i codexItem, done, main bool, emit func(wire.Event)) {
 	emit(wire.Event{Kind: wire.Result, ID: i.ID, OK: i.Status == "completed" && i.Exit == 0, Text: cut(output, maxOutput)})
 }
 
-func (c *codex) ask(id json.RawMessage, tool, text, detail string, emit func(wire.Event)) {
+func (c *codex) ask(id json.RawMessage, act Action, tool, text, detail string, emit func(wire.Event)) {
+	may := c.r.decide(act)
 	c.r.mu.Lock()
 	defer c.r.mu.Unlock()
+	if may != wire.Asks {
+		c.answer("", id, may == wire.Yes)
+		return
+	}
 	if detail == "" || len(detail) > maxInput {
 		// What is approved must be shown in full, so this cannot be asked.
 		c.answer("", id, false)
 		return
 	}
 	name := c.prefix + string(id)
-	c.r.asks[name] = id
+	c.r.asks[name] = question{raw: id}
 	c.r.asksChanged()
 	emit(wire.Event{Kind: wire.Ask, ID: name, Tool: tool, Text: cut(text, 300), Detail: detail})
 }
