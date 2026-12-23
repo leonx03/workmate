@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -228,10 +229,13 @@ func TestRelayIsFast(t *testing.T) {
 	live := bufio.NewReader(resp.Body)
 	live.ReadString('}')
 	var took []time.Duration
+	var sent sync.WaitGroup
 	for i := range 300 {
 		mark := fmt.Sprintf("piece-%d.", i)
 		start := time.Now()
-		go n.do("pc", "key", "POST", "/api/app/events", []wire.Posted{{Session: id, Event: wire.Event{Kind: wire.Delta, Text: mark}}})
+		sent.Go(func() {
+			n.do("pc", "key", "POST", "/api/app/events", []wire.Posted{{Session: id, Event: wire.Event{Kind: wire.Delta, Text: mark}}})
+		})
 		for {
 			l, err := live.ReadString('\n')
 			if err != nil {
@@ -242,6 +246,7 @@ func TestRelayIsFast(t *testing.T) {
 			}
 		}
 		took = append(took, time.Since(start))
+		sent.Wait()
 	}
 	slices.Sort(took)
 	t.Logf("median %v, slowest 1 percent %v", took[150], took[297])

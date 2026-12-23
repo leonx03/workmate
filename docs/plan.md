@@ -153,7 +153,7 @@ Speed is a requirement. Each version is measured on the same computer and phone,
 
 | What you notice | Limit | Measured so far |
 | --- | --- | --- |
-| App: from click to a usable window | 1 second | Linux 0.3 to 0.5 seconds, Windows 0.5 seconds. **The first starts after installing miss the limit:** 1.8 seconds on Linux, 7.5 and 4.2 seconds on a Windows build machine. To be measured on a real Windows computer |
+| App: from click to a usable window | 1 second | Linux 0.3 to 0.5 seconds, Windows 0.5 to 4.2 seconds on a build machine. **The first start after installing misses the limit:** 1.8 seconds on Linux, 7.5 on that Windows machine. To be measured on a real Windows computer |
 | Server: from start to serving the page | 0.3 seconds, before the network sign-in | 0.2 seconds to read 200 sessions of 1,000 steps each |
 | Phone: opening the session list, second time | 0.5 seconds; the last known state shows first and refreshes after | 18 milliseconds in a browser the size of a phone, not on a real phone |
 | Phone: opening a session with 1,000 steps | 1 second on mobile data; the last screen loads first, older steps while scrolling | Reading the last screen takes 0.1 milliseconds on the server. Not measured on a phone |
