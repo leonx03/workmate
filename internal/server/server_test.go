@@ -379,3 +379,36 @@ func TestCompact(t *testing.T) {
 		t.Fatalf("%+v", s)
 	}
 }
+
+// The page keeps the last state it hears, so an older one may never come after
+// a newer one.
+func TestThePageEndsWithTheLatestState(t *testing.T) {
+	n := newNet(t)
+	pcs := []string{}
+	for i := range 8 {
+		name := fmt.Sprintf("pc-%d", i)
+		pcs = append(pcs, n.join(name, name))
+		n.connect(name, name, wire.Hello{Folders: []string{"/x"}})
+	}
+	page := &watcher{out: make(chan []byte, 256), stop: make(chan struct{})}
+	n.srv.mu.Lock()
+	n.srv.watchers[page] = true
+	n.srv.mu.Unlock()
+	for round := range 2000 {
+		var all sync.WaitGroup
+		for _, pc := range pcs {
+			all.Go(func() {
+				body := strings.NewReader(fmt.Sprintf(`[{"path": "/x/%d"}]`, round))
+				n.srv.folders(httptest.NewRecorder(), httptest.NewRequest("POST", "/", body), caller{id: pc})
+			})
+		}
+		all.Wait()
+		var last []byte
+		for len(page.out) > 0 {
+			last = <-page.out
+		}
+		if want := sse("state", n.srv.state()); !bytes.Equal(last, want) {
+			t.Fatalf("round %d: the page ends with an older state", round)
+		}
+	}
+}

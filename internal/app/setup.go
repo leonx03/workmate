@@ -239,9 +239,18 @@ func allowed(list []wire.Folder, folder, account, place string) error {
 	return nil
 }
 
+// tellFolders gives the server the folders as they are now. If that fails, the
+// app connects anew, which tells them too.
 func (a *App) tellFolders(ctx context.Context) {
-	if b, err := json.Marshal(a.Config().Folders); err == nil && a.LinkState() == Linked {
-		a.post(ctx, "/api/app/folders", b)
+	a.tell.Lock()
+	defer a.tell.Unlock()
+	if a.LinkState() != Linked {
+		return
+	}
+	if b, err := json.Marshal(a.Config().Folders); err == nil && a.post(ctx, "/api/app/folders", b) != nil {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.relink()
 	}
 }
 

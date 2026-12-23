@@ -46,6 +46,7 @@ type Server struct {
 	rooms   *rooms
 	mux     *http.ServeMux
 
+	latest    sync.Mutex // held from reading what is so until it is sent; taken before mu
 	mu        sync.Mutex
 	watchers  map[*watcher]bool
 	computers map[string]*link  // by device
@@ -282,7 +283,13 @@ func (s *Server) pushLocked(msg []byte) {
 	}
 }
 
-func (s *Server) pushState() { s.push(sse("state", s.state())) }
+// pushState tells every page how things are now. Reading and sending are one
+// step: otherwise an older state can arrive last, and the page keeps it.
+func (s *Server) pushState() {
+	s.latest.Lock()
+	defer s.latest.Unlock()
+	s.push(sse("state", s.state()))
+}
 
 type stepMsg struct {
 	Session string       `json:"session"`
@@ -294,6 +301,8 @@ func (s *Server) pushEvents(id string, evs []wire.Event) {
 		return
 	}
 	s.push(sse("steps", stepMsg{id, visible(evs)}))
+	s.latest.Lock()
+	defer s.latest.Unlock()
 	if sum, err := s.store.Session(id); err == nil {
 		s.push(sse("session", sum))
 	}

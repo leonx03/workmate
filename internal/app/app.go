@@ -25,6 +25,7 @@ import (
 	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/github"
+	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -73,6 +74,7 @@ type App struct {
 	boxes  sandboxes
 	setup  sync.Mutex // held while the setup changes
 	cuts   sync.Mutex
+	tell   sync.Mutex // held while the server hears about the folders
 }
 
 // States of the connection.
@@ -338,6 +340,9 @@ func (a *App) connect(life, ctx context.Context) error {
 	}
 	a.setLink(Linked)
 	go a.sendCuts(life)
+	if !rights.Same(cfg.Folders, a.Config().Folders) {
+		go a.tellFolders(life) // they changed while hello was on its way
+	}
 
 	go func() {
 		for ctx.Err() == nil {
