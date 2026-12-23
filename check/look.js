@@ -141,7 +141,10 @@ const busy = [...talk, ['text', {text: 'I will look for the slow ones first.'}],
 // the states it brings: busy, wrong, empty, and with long text.
 const press = name => p => p.getByRole('button', {name}).first().click();
 const focus = async p => {
+  await p.locator('.run').first().waitFor(); // it is on from the start
   await p.getByLabel('Message').fill('/focus'); await press('Send')(p);
+  await p.locator('.run').first().waitFor({state: 'detached'});
+  await p.getByLabel('Message').fill('./focus'); await press('Send')(p);
   await p.locator('.run').first().waitFor();
   if (await p.getByLabel('Message').inputValue()) throw new Error('the command stays in the message box');
 };
@@ -178,6 +181,11 @@ const states = {
   'session-focus': {at: 's/s3', talk: busy, act: focus},
   'session-focus-asks': {at: 's/s1', talk: asks(), act: focus},
   'session-focus-unfolded': {at: 's/s3', talk: busy, act: async p => { await focus(p); await p.locator('.run button').last().click() }},
+  // A finished turn on a wide screen, with remarks between the steps.
+  'session-wide': {at: 's/s2', on: 'window', width: 1700, talk: [...talk.slice(0, -1), ['user', {text: 'yes'}], ['text', {text: 'I put your answer in the ticket, and read how it goes on.'}],
+    ['tool', {id: 'v1', tool: 'Bash', text: 'cd /work/webshop; grep -rniE "approved" $(git ls-files) | head', detail: 'command: cd /work/webshop; grep -rniE "approved" $(git ls-files) | head\ndescription: Look for the approval in the files'}], ['result', {id: 'v1', ok: true, text: 'ok'}],
+    ['text', {text: 'It is not in the ticket. I look for the cause first.'}], ...tool('v2', 'Read', 'ticket.md', true), ...tool('v3', 'mcp__workmate__read_note', '', true), ...tool('v4', 'Bash', 'false', false),
+    ['text', {text: words.split('\n').slice(0, 14).join('\n')}], ['done', {ms: 58000}]]},
   // What comes in while focus is on: an open question shows, an answered one
   // folds, an unfolded run stays so, and /focus again brings every step back.
   'session-focus-live': {at: 's/s1', talk: busy, act: async p => {
@@ -189,7 +197,7 @@ const states = {
       come(['ask', {id: 'l1', tool: 'Bash', text: 'npm test'}]);
       must(log.querySelector('.ask')?.checkVisibility(), 'an open question is hidden');
       come(['answer', {id: 'l1', ok: true, by: 'phone'}], ['result', {id: 'b5', ok: false, text: 'no'}], ['tool', {id: 'l2', tool: 'Read', text: 'cart.js'}]);
-      must(runs().length === n && /3 steps.*cart\.js.*1 failed/.test(last()), 'an answered question does not fold: ' + last());
+      must(runs().length === n && /3 steps.*Ran 1 command, read 1 file, changed 1 file.*1 failed/.test(last()), 'an answered question does not fold: ' + last());
       must(!ses.asks.get('l1').checkVisibility(), 'an answered question still shows');
       runs().at(-1).firstChild.click();
       come(['tool', {id: 'l3', tool: 'Read', text: 'cart.css'}]);
@@ -379,7 +387,7 @@ function rules(touch) {
   const loose = all.filter(e => !e.matches(rows) && !e.closest('.cmp, .duo') && !(e.closest('dialog') && e.matches('.shut')));
   loose.forEach((a, i) => loose.slice(i + 1).forEach(b => {
     const x = box(a), y = box(b), dx = Math.max(x.left, y.left) - Math.min(x.right, y.right), dy = Math.max(x.top, y.top) - Math.min(x.bottom, y.bottom);
-    const same = a.closest('#side') === b.closest('#side') && (e => e(a) === e(b))(e => e.closest('.it, .who, .ask, dialog, .in > div, #fill, .warn, .foot'));
+    const same = ['#side', '#log'].every(q => a.closest(q) === b.closest(q)) && (e => e(a) === e(b))(e => e.closest('.it, .who, .ask, dialog, .in > div, #fill, .warn, .foot'));
     if (!same) return;
     if (Math.max(dx, dy) < 5.5) bad.push(`too close: ${name(a)} and ${name(b)}`);
     if (dy < 0 && (Math.abs(x.top - y.top) > 1 || Math.abs(x.bottom - y.bottom) > 1)) bad.push(`next to each other, but not level: ${name(a)} and ${name(b)}`);
@@ -432,7 +440,7 @@ function stand({drafts, versions, report, fleet, me, app, state, setup, events, 
   const looks = {phone: {viewport: {width: 360, height: 780}, colorScheme: 'dark', hasTouch: true, isMobile: true, deviceScaleFactor: 2}, window: {viewport: {width: 1000, height: 780}, colorScheme: 'light', deviceScaleFactor: 1.5}};
   for (const [name, s] of Object.entries(states)) for (const on of Object.keys(looks)) if ((!s.on || s.on === on) && name.includes(only)) jobs.push([name, s, on]);
   const shoot = async ([name, s, on]) => {
-    const context = await browser.newContext({...looks[on], reducedMotion: 'reduce', locale: 'en-GB', timezoneId: 'UTC'}), p = await context.newPage(), id = `${on}-${name}`;
+    const context = await browser.newContext({...looks[on], ...(s.width ? {viewport: {width: s.width, height: 950}} : {}), reducedMotion: 'reduce', locale: 'en-GB', timezoneId: 'UTC'}), p = await context.newPage(), id = `${on}-${name}`;
     p.setDefaultTimeout(8000);
     p.on('pageerror', e => wrong.push([id, e.message]));
     try {

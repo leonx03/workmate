@@ -41,9 +41,15 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 .st{white-space:nowrap;font-size:13px;color:var(--dim)}.st::before{display:inline-block;width:1ch;margin-right:1ch;content:"·"}
 .st.asking{background:var(--hot);color:var(--on)!important;padding:0 6px;font-weight:650}.st.asking::before{content:"!"}
 .st.failed{color:var(--hott)}.st.failed::before{content:"✕"}.st.off::before{content:"○"}.st.idle::before{content:"✓"}
-.st.running::before{content:"⠋";animation:sp .9s steps(1) infinite}
+.st.running{color:var(--ink);font-weight:650}.st.running::before{content:"⠋";animation:sp .9s steps(1) infinite}
 @keyframes sp{0%{content:"⠋"}16%{content:"⠙"}33%{content:"⠸"}50%{content:"⠴"}66%{content:"⠦"}83%{content:"⠇"}}
-@media(prefers-reduced-motion:reduce){.st.running::before,.spin::before{animation:none}.mt i{transition:none}}
+@media(prefers-reduced-motion:reduce){.st.running::before,.spin::before,.now::before{animation:none!important}.mt i{transition:none}}
+/* What the session does now, above the message box: at work, waiting for you, or done. */
+.now{display:flex;align-items:center;gap:1.2ch;min-height:44px;margin:8px var(--edge);padding:0 12px;flex:none;font-size:14px;white-space:nowrap;border:1.5px solid var(--line);color:var(--dim)}.now b{flex:none;color:var(--ink)}.now::before{width:1ch;flex:none;content:"✓";color:var(--ink)}
+.now span{overflow:hidden;text-overflow:ellipsis;flex:1}.now time{flex:none}
+.now.busy{background:var(--z);border-color:var(--z);color:var(--on)}.now.busy b,.now.busy::before{color:inherit}.now.busy::before{content:"⠋";animation:sp .9s steps(1) infinite}
+.now.asks{background:var(--hot);border-color:var(--hot);color:var(--on)}.now.asks b,.now.asks::before{color:inherit}.now.asks::before{content:"!";font-weight:700}
+.now.wrong{border-color:var(--hott)}.now.wrong b,.now.wrong::before{color:var(--hott)}.now.wrong::before{content:"✕"}.now.waits::before{content:"○"}
 .head,.foot{padding-inline:var(--edge)}.head{display:flex;align-items:center;gap:10px;padding-block:6px;min-height:57px;flex:none;border-bottom:1px solid var(--line)}
 /* The sign lines up with the edge; the area to tap is larger. */
 .head .i{margin:0 -14px}.head .i+.i{margin-left:-10px}
@@ -54,8 +60,10 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 .seg span:nth-child(1).off{background:var(--hot);color:var(--on)}
 .seg span:nth-child(2){background:var(--z);color:var(--on);flex:none;max-width:45%}.seg span:nth-child(3){background:var(--up);flex:0 1 auto}
 #log{flex:1;overflow-y:auto;padding:16px var(--edge) 8px;overscroll-behavior:contain;overflow-anchor:none}
-#log>*{max-width:var(--w);margin:0 0 14px;overflow-wrap:anywhere}
-.u{display:flex;font-weight:650;white-space:pre-wrap}.u::before{content:"❯";color:var(--on);background:var(--z);width:22px;height:22px;line-height:22px;text-align:center;flex:none;margin-right:11px}
+/* The scrollbar stands in the margin, so the text ends where the message box does. */
+@media(pointer:fine){#log{scrollbar-gutter:stable;padding-right:calc(var(--edge) - 10px)}#log::-webkit-scrollbar{width:10px}#log::-webkit-scrollbar-thumb{background:var(--line)}#log::-webkit-scrollbar-thumb:hover{background:var(--dim)}}
+#log>*{margin:0 0 14px;overflow-wrap:anywhere}
+.u{display:flex;font-weight:650;white-space:pre-wrap;background:var(--up);padding:9px 12px 9px 0}#log>*+.u{margin-top:26px}.u::before{content:"❯";color:var(--on);background:var(--z);width:22px;height:22px;line-height:22px;text-align:center;flex:none;margin:0 11px 0 0}
 .a>*+*,.a li>*+*,.a blockquote>*+*{margin-top:12px}.a>*+h3,.a>*+h4{margin-top:22px}.a p{white-space:pre-wrap}.a h3,.a h4{font-size:15px;line-height:1.4}.a h3{font-size:18px}
 .a ul,.a ol{padding-left:var(--in)}.a li+li,.a li>ul,.a li>ol{margin-top:4px}.a ::marker{color:var(--dim)}.a blockquote{border-left:3px solid var(--line);padding-left:12px;color:var(--dim)}.a hr{width:100%;border:0;border-top:1px solid var(--line);margin:18px 0}
 .a pre{background:var(--side);border-left:3px solid var(--line);padding:8px 12px;overflow-x:auto;font:inherit;font-size:13px}.a code{white-space:normal;background:var(--up);padding:0 4px;-webkit-box-decoration-break:clone;box-decoration-break:clone}
@@ -72,9 +80,9 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 .later{border-top:1.5px solid var(--on);margin-top:14px;padding-top:10px}.later p{margin:0 0 6px}.later ul{margin:0 0 6px;padding-left:20px;overflow-wrap:anywhere}.later .sm{margin-top:8px}.once{margin:10px 0 0}
 .ops{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.ask .b{border-color:var(--on)}.ask .b.main{background:var(--on);color:#fff}
 .odd{background:var(--hot);color:var(--on)}
-.cmp{display:flex;align-items:flex-end;margin:0 var(--edge) 14px;border:1.5px solid var(--line);max-width:var(--w);flex:none}
+.cmp{display:flex;align-items:flex-end;margin:0 var(--edge) 14px;border:1.5px solid var(--line);flex:none}
 .cmp:focus-within{border-color:var(--ink)}
-.who{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:0 var(--edge) 6px;max-width:var(--w);font-size:13px;flex:none}.pick{display:flex}.mdl{min-width:0;font-weight:400;white-space:pre}.mdl span{overflow:hidden;text-overflow:ellipsis}
+.who{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:0 var(--edge) 6px;font-size:13px;flex:none}.pick{display:flex}.mdl{min-width:0;font-weight:400;white-space:pre}.mdl span{overflow:hidden;text-overflow:ellipsis}
 dialog{margin:auto;width:min(460px,calc(100vw - 24px));max-height:80vh;overflow-y:auto;background:var(--bg);color:var(--ink);border:1.5px solid var(--ink);padding:0 14px 14px;font-size:15px;white-space:normal}dialog h2{margin:14px 0 10px var(--in);overflow-wrap:anywhere}dialog p{margin:0 0 8px var(--in)}.put h2,.put p,dialog.put .ops{margin-left:0}dialog::backdrop{background:#0009}
 summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;list-style:none}summary::before{content:"▸";width:1ch}[open]>summary::before{content:"▾"}summary::-webkit-details-marker{display:none}summary>b{flex:1}
 #list summary{padding:0 var(--edge);min-height:44px;font-size:13px}#list summary:hover{background:var(--up)}#list .hot>summary b{color:var(--hott)}
@@ -85,12 +93,14 @@ summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;l
 #list .bare>summary{background:none}#list .bare>summary b{font-weight:400}#list .bare>summary:hover{background:var(--up)}#list .none{padding:8px var(--edge) 12px calc(var(--edge) + 2ch);margin:0}
 #head details{font-size:13px;flex:none}#head summary{min-height:44px;padding:0 var(--edge)}#head summary b{font-weight:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#head summary .dim{flex:none}@media(pointer:fine){#head summary{min-height:32px}}
 #head dl{display:grid;grid-template-columns:max-content 1fr;gap:2px 2ch;margin:0;padding:0 var(--edge) 10px calc(var(--edge) + 2ch)}#head dt{color:var(--dim)}#head dd{margin:0;overflow-wrap:anywhere}
+/* In a window it is one line, and the folder is in the line above. */
+@media(min-width:701px){#head dl{display:flex;flex-wrap:wrap;gap:2px 1ch}#head dd{margin-right:2ch}#head dl>:nth-child(-n+2){display:none}}@media(max-width:700px){.run>button{grid-template-columns:22px max-content minmax(0,1fr) auto}}
 dialog .ops{margin:4px 0 12px var(--in);gap:6px}dialog .ops .b{flex:1 1 auto;justify-content:center;padding:0 3px;font-size:14px}
 dialog .seats{flex-direction:column}dialog .seats .b{justify-content:space-between;gap:10px;padding:0 12px}dialog [aria-pressed=true],.pg [aria-pressed=true]{background:var(--z);color:var(--on);border-color:var(--z)}
 details{border-bottom:1px solid var(--line)}.pg details{border:0;border-top:1.5px solid var(--line)}.pg details{margin-bottom:0}.pg details+.it{margin-top:0}.pg details>.in{margin:0 0 14px var(--in)}.pg .in>*{margin-bottom:14px}.pg .in>.dim{margin-bottom:10px}.pg .in>.both .b{flex:1 1 auto;justify-content:center}.pg .in>.who1{border-top:1px solid var(--line);padding-top:14px}.nm{align-items:center;margin:0 0 6px}.nm>b{flex:1}.nm>select{width:auto}.lv{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}details details{border:0;margin-left:var(--in)}
 .m{display:flex;align-items:center;justify-content:space-between;gap:10px;width:calc(100% - var(--in));min-height:48px;margin-left:var(--in);padding:0 10px 0 2ch;font-weight:600}.m:hover{background:var(--up)}dialog>.shut{margin-top:14px;width:100%;justify-content:center;position:sticky;bottom:0;background:var(--bg);box-shadow:0 14px var(--bg),0 -8px var(--bg)}.who .pick{flex:0 1 auto}.who .mdl{font-size:14px}.who>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* How full the conversation is: a bar with a notch where it is compacted. */
-.who>span:empty{display:none}.fits{margin:0 var(--edge) 8px;max-width:var(--w);flex:none}.fill{flex:1 1 165px;min-height:44px;border:1.5px solid var(--line);padding:4px 10px;display:flex;align-items:center;gap:1.2ch;white-space:nowrap;font-size:14px}.fill:hover,.fill[aria-expanded=true]{border-color:var(--ink)}.fill .mt{flex:1 1 40px}
+.who>span:empty{display:none}.fits{margin:0 var(--edge) 8px;flex:none}.fill{flex:1 1 165px;min-height:44px;border:1.5px solid var(--line);padding:4px 10px;display:flex;align-items:center;gap:1.2ch;white-space:nowrap;font-size:14px}.fill:hover,.fill[aria-expanded=true]{border-color:var(--ink)}.fill .mt{flex:1 1 40px}
 .mt{position:relative;display:flex;height:14px;background:var(--up)}.mt i{height:100%;transition:width .5s}.mt u{position:absolute;top:-4px;bottom:-4px;width:3px;margin-left:-1px;background:var(--ink)}
 .c0{background:var(--fix)}.c1{background:var(--z)}.c2{background:var(--out)}.near .c1{background:var(--hot)}.near .c2{background:var(--hoto)}
 .spin::before{display:inline-block;width:2ch;content:"⠋";animation:sp .9s steps(1) infinite}
@@ -100,7 +110,7 @@ details{border-bottom:1px solid var(--line)}.pg details{border:0;border-top:1.5p
 .duo{display:grid;grid-template-columns:1fr 1fr;margin-top:16px}.duo button{border:1.5px solid var(--line);padding:8px 12px;min-height:56px;font-weight:700}.duo button+button{border-left:0}.duo small{display:block;font-weight:400;font-size:13px}.duo [aria-pressed=true]{background:var(--z);color:var(--on);border-color:var(--z)}.duo button:hover:not([aria-pressed=true]){background:var(--up)}
 #fill label{display:block;margin-top:14px}#fill label span{display:flex;justify-content:space-between;gap:12px}.kp{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}.kp input{flex:1 1 220px;min-height:44px;border:1.5px solid var(--line)}
 input[type=range]{appearance:none;height:44px;background:none;padding:0;cursor:pointer}input[type=range]::-webkit-slider-runnable-track{height:4px;background:var(--line)}input[type=range]::-moz-range-track{height:4px;background:var(--line)}input[type=range]::-webkit-slider-thumb{appearance:none;width:14px;height:28px;margin-top:-12px;background:var(--ink)}input[type=range]::-moz-range-thumb{width:14px;height:28px;background:var(--ink);border:0;border-radius:0}
-.warn{background:var(--hot);color:var(--on);margin:0 var(--edge) 8px;padding:10px 14px;max-width:var(--w);font-size:14px;flex:none}.warn .b{border-color:var(--on)}.warn .b.main{background:var(--on);color:#fff}
+.warn{background:var(--hot);color:var(--on);margin:0 var(--edge) 8px;padding:10px 14px;font-size:14px;flex:none}.warn .b{border-color:var(--on)}.warn .b.main{background:var(--on);color:#fff}
 .cut>button{display:flex;width:100%;min-height:44px;align-items:center;gap:1.5ch;font-size:13px;color:var(--dim)}.cut>button::after{content:"";flex:1;border-top:1px solid var(--line)}.cut>button:not(:disabled):hover{color:var(--ink)}.cut>button:disabled{cursor:default}.cut b{color:var(--on);background:var(--z);padding:0 8px}
 textarea,input,select{border:0;background:var(--bg);padding:10px 14px;outline:0;resize:none;font-size:16px;line-height:1.4;width:100%}
 .cmp textarea{height:44px;flex:1;outline:0}.cmp button{min-height:44px;padding:0 14px;font-weight:700;background:var(--up)}.cmp button:hover{background:var(--ink);color:var(--bg)}
@@ -442,6 +452,9 @@ const plainly = t => t.replace(/^mcp__(.+?)__/, '$1: ').replaceAll('_', ' ');
 function said(e) {
   const m = /^mcp__(.+?)__(.+)$/.exec(e.tool), up = t => t[0].toUpperCase() + t.slice(1), text = e.text || '';
   if (m) return [up(plainly(m[1])), plainly(m[2]) + (text ? ': ' + text : '')];
+  // The agent says in a few words what a command is for. The command is under it.
+  const why = /^(Bash|PowerShell)$/.test(e.tool) && /\ndescription: (.+)$/m.exec(e.detail || '')?.[1];
+  if (why) return [e.tool, why];
   return [up(e.tool.replace(/([a-z])([A-Z])/g, (_, a, b) => a + ' ' + b.toLowerCase())), e.tool === 'ToolSearch' ? text.replace(/^select:/, '').split(',').map(plainly).join(', ') : text];
 }
 // folded is one line of the work, with the rest under it.
@@ -454,6 +467,7 @@ function step(e) {
   const after = ses.cut; ses.cut = e.kind === 'compacted';
   switch (e.kind) {
   case 'user': {
+    if (e.seq > (ses.began?.seq || 0)) ses.began = e;
     if (!e.from) return el('div', {class: 'u'}, el('span', {}, e.text));
     // Between sessions: who it is from, and the text for who wants to see it.
     const open = el('button', {class: 'b', onclick: () => go('s/' + e.from)}, 'Open that session'), told = e.by === 'Workmate';
@@ -463,11 +477,16 @@ function step(e) {
     d.name();
     return d;
   }
-  case 'text': return prose(e.text);
+  case 'text': {
+    const d = prose(e.text);
+    // A remark along the way: one short paragraph.
+    d.small = d.children.length === 1 && d.firstChild.tagName === 'P' && e.text.length <= 400;
+    return d;
+  }
   case 'tool': {
     const res = el('span', {class: 'r sm'}), [name, text] = said(e), raw = /^mcp__/.test(e.tool) ? e.tool + '\n' : '';
     const [b, box] = folded(name, text, res, raw, ...honest(e.detail || '')), d = el('div', {class: 'ln'}, b, box);
-    d.says = [name, text];
+    d.says = [name, text]; d.tool = e.tool;
     d.done = r => { d.ok = !!r.ok; res.textContent = r.ok ? 'done' : 'failed'; if (!r.ok) res.classList.add('bad'); box.append('\n\n', ...honest(r.text || '(no output)')) };
     ses.tools.set(e.id, d);
     // Older steps are read backwards, so the result can be there first.
@@ -524,22 +543,31 @@ function step(e) {
 }
 function redrawAsks() { if (!ses) return; const log = $('log'), stick = log && atEnd(log); ses.asks.forEach(d => d.fill()); if (stick) log.scrollTop = log.scrollHeight }
 // ---- Focus ----
-// Focus folds the steps between what you and the agent say into one line. It
-// only changes what this device shows, so it is the same for every model.
-const focused = () => load('focus', false);
+// Focus folds the work between what you say and the answer: the steps, and the
+// short remarks between them. The last remark stays, and so does a longer text.
+// It only changes what this device shows, so it is the same for every model.
+const focused = () => load('focus', true);
 const isStep = e => !!e && e.matches('.ln:not(.run, .by)');
+// sums says what a run of steps came to.
+const DID = [[/^(Bash|PowerShell|Command)$/, 'ran', 'command'], [/^(Read|NotebookRead)$/, 'read', 'file'], [/^(Edit|Write|MultiEdit|NotebookEdit)$/, 'changed', 'file'], [/^(Grep|Glob|ToolSearch|WebSearch)$/, 'searched', 'time']];
+function sums(tools) {
+  const n = new Map, more = new Set;
+  for (const t of tools) { const k = DID.find(d => d[0].test(t.tool)); if (k) n.set(k, (n.get(k) || 0) + 1); else more.add(t.says[0]) }
+  const list = [...DID.filter(k => n.has(k)).map(k => `${k[1]} ${n.get(k)} ${k[2]}${n.get(k) > 1 ? 's' : ''}`), more.size ? 'used ' + [...more].join(', ') : ''].filter(Boolean).join(', ');
+  return list[0].toUpperCase() + list.slice(1);
+}
 function runLine() {
-  const name = el('span'), last = el('span', {class: 'o'}), res = el('span', {class: 'r sm'});
+  const name = el('span'), what = el('span', {class: 'o'}), res = el('span', {class: 'r sm'});
   const b = el('button', {'aria-expanded': 'false', onclick: () => {
     d.open = !d.open; tidy();
     if (d.open) for (const e of [d.steps.at(-1), d]) e.scrollIntoView({block: 'nearest'});
-  }}, el('span', {class: 'g'}), name, last, res), d = el('div', {class: 'ln run'}, b);
+  }}, el('span', {class: 'g'}), name, what, res), d = el('div', {class: 'ln run'}, b);
   d.show = steps => {
     d.steps = steps;
-    const tools = steps.filter(x => x.says), now = tools.at(-1), bad = tools.filter(x => x.ok === false).length;
+    const tools = steps.filter(x => x.says), bad = tools.filter(x => x.ok === false).length;
     b.setAttribute('aria-expanded', String(!!d.open));
-    name.textContent = tools.length + ' steps'; last.textContent = now.says.filter(Boolean).join(' ');
-    res.textContent = bad ? bad + ' failed' : now.ok ? 'done' : ''; res.classList.toggle('bad', !!bad);
+    name.textContent = tools.length + (tools.length === 1 ? ' step' : ' steps'); what.textContent = sums(tools);
+    res.textContent = bad ? bad + ' failed' : '';
   };
   return d;
 }
@@ -548,24 +576,54 @@ function runLine() {
 function tidy() {
   const log = $('log'), on = focused(), kept = new Set;
   if (!log || !ses) return;
-  const all = [...log.children].filter(e => !e.matches('.run'));
+  const all = [...log.children].filter(e => !e.matches('.run') && e !== ses.partial), folds = new Set;
+  // From the end of each turn to its start: only the last text stays, or a long one.
+  for (let i = all.length - 1, said = false; i >= 0; i--) {
+    const e = all[i];
+    if (isStep(e)) folds.add(e);
+    else if (!e.matches('.a, .ask')) said = false;
+    else if (e.matches('.a')) { if (said && e.small) folds.add(e); said = true }
+  }
+  for (const e of all) if (e.small) e.hidden = false;
   for (let i = 0; i < all.length; i++) {
-    if (!isStep(all[i])) continue;
+    if (!folds.has(all[i])) continue;
     const steps = [];
-    while (isStep(all[i])) steps.push(all[i++]);
-    // One step is one line already.
-    const run = on && steps.filter(x => x.says).length > 1 ? steps.map(x => x.run).find(x => x && !kept.has(x)) || runLine() : null;
+    while (folds.has(all[i])) steps.push(all[i++]);
+    // One step is one line already, and words alone are no work.
+    const had = steps.map(x => x.run).filter(x => x && !kept.has(x)), run = on && steps.length > 1 && steps.some(x => x.says) ? had[0] || runLine() : null;
+    if (run) run.open = had.some(x => x.open);
     for (const x of steps) { x.run = run; x.hidden = !!run && !run.open }
     if (!run) continue;
     kept.add(run); run.show(steps);
     if (run.nextSibling !== steps[0]) log.insertBefore(run, steps[0]);
   }
   for (const e of log.querySelectorAll(':scope>.run')) if (!kept.has(e)) e.remove();
+  showNow();
 }
+// showNow says what the session does at this moment, and who has to act.
+function showNow() {
+  const s = ses && state.sessions.find(x => x.id === ses.id), b = ses?.now;
+  if (!s || !b) return;
+  const c = computer(s.computer), kids = [...$('log').children].filter(e => !e.matches('.run'));
+  let kind = '', head = 'Ready', text = 'Your turn', time = s.updated ? ago(s.updated).replace(/^\d+\S*$/, '$& ago') : '';
+  if (s.state === 'asking') { const n = [...ses.asks.values()].filter(d => d.matches('.ask')); kind = 'asks'; head = 'Waits for you'; text = n.at(-1)?.querySelector('b')?.textContent || 'A question'; time = '' }
+  else if (s.state === 'running' && !c.online) { kind = 'waits'; head = c.name + ' is off'; text = 'It goes on when that computer is back' }
+  else if (s.queued) { kind = 'waits'; head = 'Sent'; text = `Waits for ${c.name}`; time = '' }
+  else if (s.compacting) { kind = 'busy'; head = 'Compacting'; text = 'Makes a summary of the conversation'; time = '' }
+  else if (s.state === 'running') {
+    let does; for (const e of kids.reverse()) { if (e.matches('.u, .end')) break; if (e.says && e.ok === undefined) { does = e.says.filter(Boolean).join(': '); break } }
+    kind = 'busy'; head = 'Working'; text = does || (ses.text ? 'Writes an answer' : 'Thinks');
+    time = ses.began?.at ? took(Math.max(0, Date.now() - ses.began.at)) : '';
+  } else if (s.state === 'failed') { kind = 'wrong'; head = 'Stopped'; text = 'Something went wrong. Write again to go on' }
+  const now = [kind, head, text].join('\n');
+  if (b.said !== now) { b.said = now; b.className = 'now ' + kind; b.replaceChildren(el('b', {}, head), el('span', {}, text), el('time')) }
+  b.lastChild.textContent = time;
+}
+setInterval(() => { if (!document.hidden && ses) showNow() }, 1000);
 function setFocus(on) {
   keep('focus', on);
   // What you were reading stays where it was.
-  const log = $('log'), end = atEnd(log), top = log.getBoundingClientRect().top, seen = [...log.children].find(e => !e.hidden && !isStep(e) && !e.matches('.run') && e.getBoundingClientRect().bottom > top), from = seen?.getBoundingClientRect().top;
+  const log = $('log'), end = atEnd(log), top = log.getBoundingClientRect().top, seen = [...log.children].find(e => !e.hidden && !isStep(e) && !e.small && !e.matches('.run') && e.getBoundingClientRect().bottom > top), from = seen?.getBoundingClientRect().top;
   tidy();
   log.scrollTop = end || !seen ? log.scrollHeight : log.scrollTop + seen.getBoundingClientRect().top - from;
   ses.hint();
@@ -583,7 +641,7 @@ function add(events) {
   tidy();
   if (stick) log.scrollTop = log.scrollHeight;
 }
-function partial(text) { ses.text = text; write(ses.partial, text, true); ses.partial.hidden = !text }
+function partial(text) { const began = !ses.text !== !text; ses.text = text; write(ses.partial, text, true); ses.partial.hidden = !text; if (began) showNow() }
 // What comes in is drawn once for each picture of the screen, however many pieces it has.
 function paint() {
   if (!ses || ses.painting) return;
@@ -620,7 +678,7 @@ async function openSession(id) {
   const clear = () => { input.value = ''; input.style.height = '44px'; localStorage.removeItem('draft/' + id); hints.look(); showFit() };
   const focus = () => { clear(); setFocus(!focused()) };
   const hints = suggest(input, () => skillsIn(computer(row().computer), row().folder), [['focus', () => focused() ? 'every step again' : 'steps in one line', focus]]);
-  mine.hint = () => { input.placeholder = focused() ? 'Message · /focus is on' : 'Message' }; mine.hint();
+  mine.hint = () => { input.placeholder = focused() ? 'Message' : 'Message · /focus is off' }; mine.hint();
   // A command is for this page; it does not go to the agent.
   const send = () => /^\s*\.?\/focus\s*$/i.test(input.value) ? focus() : input.value.trim() && !button.disabled && attempt(async () => {
     const to = pick(who), now = row(), out = now.own && accountOf({...now, ...to})?.kind !== 'own';
@@ -634,8 +692,10 @@ async function openSession(id) {
   const row = () => state.sessions.find(x => x.id === id) || {};
   const fits = el('p', {class: 'fits sm', role: 'status', hidden: true});
   const showFit = ses.showFit = () => { const f = fit(row(), who.now(), input.value); fits.textContent = f?.text || ''; fits.className = 'fits sm' + (f?.stop ? ' bad' : ' dim'); fits.hidden = !f };
+  // A tap goes to the question, or to the end.
+  ses.now = el('button', {class: 'now', onclick: () => { const q = [...log.querySelectorAll('.ask')].at(-1); if (q) q.scrollIntoView({block: 'nearest'}); else log.scrollTop = log.scrollHeight }});
   const who = ses.who = picker(allowedIn(computer(row().computer), row().folder), row(), () => { who.touched = true; drawHead() });
-  $('main').replaceChildren(el('div', {id: 'head'}), log, ses.gauge = gauge(id), el('div', {class: 'who'}, who, ses.gauge.button, ses.known = el('span', {class: 'dim'})), hints, fits, el('div', {class: 'cmp'}, input, button));
+  $('main').replaceChildren(el('div', {id: 'head'}), log, ses.now, ses.gauge = gauge(id), el('div', {class: 'who'}, who, ses.gauge.button, ses.known = el('span', {class: 'dim'})), hints, fits, el('div', {class: 'cmp'}, input, button));
   drawHead();
   // The last known steps first, then what is new.
   const old = load('last/' + id, null);
@@ -669,7 +729,7 @@ function drawHead() {
   if (!ses.who.contains(document.activeElement)) ses.who.fill(allowedIn(c, s.folder), ses.who.touched ? ses.who.now() : s);
   const next = accounts(c).find(a => a.id === (ses.who.now().account.startsWith('auto:') ? s.account : ses.who.now().account));
   ses.known.replaceChildren((next?.limits || []).filter(l => period[l.name]).map(l => `${limitName(l.name)} ${Math.round(l.used)}%`).join(' · '));
-  ses.gauge.fill(s); ses.showFit();
+  ses.gauge.fill(s); ses.showFit(); showNow();
   h.replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, s.title), status(s),
       s.state === 'running' || s.state === 'asking' || s.compacting ? el('button', {class: 'i', 'aria-label': 'Stop', title: 'Stop', onclick: e => attempt(() => call('POST', `/api/sessions/${s.id}/stop`), e.currentTarget)}, '■') : null,
       el('button', {class: 'i', 'aria-label': 'Diagnostics, archive or delete', title: 'Diagnostics, archive or delete', 'aria-haspopup': 'dialog', onclick: () => putAway(s.id)}, '⋯')),
