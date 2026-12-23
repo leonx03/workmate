@@ -69,6 +69,15 @@ func TestWhatCannotBe(t *testing.T) {
 	}
 }
 
+// Without rules of its own a person decides everything, and "ask first" must
+// not quietly give more than that.
+func TestAskFirstGivesNoOtherRights(t *testing.T) {
+	out, wider, err := Apply(list(), wire.Change{Folder: "/a", What: wire.Who, Account: "new", To: wire.Asks})
+	if r := out[0].Who["new"]; err != nil || wider || r.Write != wire.Asks || r.Run != wire.Asks {
+		t.Errorf("%+v %v %v", r, wider, err)
+	}
+}
+
 func TestLevel(t *testing.T) {
 	f := &wire.Folder{Who: map[string]wire.Rule{"yes": Default, "no": {Use: wire.No}, "ask": {Use: wire.Asks}, "odd": {Use: "always"}},
 		Models: map[string]map[string]string{"yes": {"m-2": wire.No}, "no": {"m-1": wire.Yes}},
@@ -140,6 +149,8 @@ func TestTakingOwnRulesAwayCanGiveMore(t *testing.T) {
 		"never against a question": {wire.Folder{Sandbox: true, Who: some}, wire.Folder{Sandbox: true, Who: map[string]wire.Rule{"x": Default, "y": {Use: wire.No}}}, true},
 		"past the VPN":             {wire.Folder{Sandbox: true, NoVPN: true, Who: some}, wire.Folder{Sandbox: true, Who: some}, true},
 		"work without a wall":      {wire.Folder{Sandbox: true, Direct: true, Who: some}, wire.Folder{Sandbox: true, Who: some}, true},
+		"other repositories":       {wire.Folder{Sandbox: true, Who: some, Repos: []string{"me/a"}}, wire.Folder{Sandbox: true, Who: some, Repos: []string{"me/b"}}, true},
+		"the same ones":            {wire.Folder{Sandbox: true, Who: some, Repos: []string{"me/a"}}, wire.Folder{Sandbox: true, Who: some}, false},
 	} {
 		c.outer.Path, c.inner.Path = "/a", "/a/b"
 		if _, wider, err := Apply([]wire.Folder{c.outer, c.inner}, wire.Change{Folder: "/a/b", What: wire.Link, To: wire.No}); err != nil || wider != c.wider {

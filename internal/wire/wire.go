@@ -18,6 +18,7 @@ const (
 	Branch  = "branch"  // Text is the branch the session's own copy is on, Folder where that copy is, Detail what it was made from
 	PRs     = "prs"     // the pull requests of the session, all of them each time
 	Archive = "archive" // a person put the session away, or took it back; OK says which
+	Tasks   = "tasks"   // the task list of a manager, all of it each time
 	Lost    = "lost"    // a line on disk that could not be read
 	Turned  = "turn"    // Turn says what the turn that ends now took; Done or Stopped follows
 
@@ -54,6 +55,9 @@ type Event struct {
 	Place    string   `json:"place,omitempty"` // where the agent works: Sandbox or Direct
 	Here     bool     `json:"here,omitempty"`  // only a person at the computer itself may approve this
 	Turn     *Turn    `json:"turn,omitempty"`
+	Role     string   `json:"role,omitempty"` // of a session that leads others
+	From     string   `json:"from,omitempty"` // the session that a message comes from, if not from a person
+	Tasks    []Task   `json:"tasks,omitempty"`
 
 	// Src and N number the events of one run of the app, so that sending
 	// them twice does no harm.
@@ -91,7 +95,57 @@ type Session struct {
 	Queued     bool     `json:"queued,omitempty"` // running, but no agent took the message yet
 	Archived   bool     `json:"archived,omitempty"`
 	Updated    int64    `json:"updated"`
-	Last       int64    `json:"last"` // Seq of the last event
+	Last       int64    `json:"last"`             // Seq of the last event
+	Role       string   `json:"role,omitempty"`   // Coordinator or Manager; only a person gives it, at the start
+	Parent     string   `json:"parent,omitempty"` // the session that started this one
+	Tasks      []Task   `json:"tasks,omitempty"`
+
+	Asker string `json:"-"` // the session that the last message came from, if not from a person
+	Alone int    `json:"-"` // messages in a row that did not come from a person
+}
+
+// Roles of a session that leads others. It can start and follow sessions in its
+// own folder and the folders in it.
+const (
+	Coordinator = "coordinator" // for all work in a folder
+	Manager     = "manager"     // for one goal, step by step, with a list of tasks
+)
+
+// Task is one step to the goal of a manager.
+type Task struct {
+	Text  string `json:"text"`
+	Done  string `json:"done,omitempty"` // how to see that it is finished
+	State string `json:"state"`
+	Note  string `json:"note,omitempty"` // what came out of it
+}
+
+// TaskStates are the states of a Task.
+var TaskStates = []string{"todo", "busy", "done", "stuck"}
+
+// Lead is what the agent of a leading session asks of the server.
+type Lead struct {
+	Session string `json:"session"` // that leads
+	Do      string `json:"do"`      // look, folders, read, start, send, stop, archive, pr or tasks
+	To      string `json:"to,omitempty"`
+	Folder  string `json:"folder,omitempty"`
+	Place   string `json:"place,omitempty"`
+	Account string `json:"account,omitempty"` // its name
+	Model   string `json:"model,omitempty"`
+	Effort  string `json:"effort,omitempty"`
+	Skill   string `json:"skill,omitempty"`
+	Title   string `json:"title,omitempty"`
+	Text    string `json:"text,omitempty"`
+	Repo    string `json:"repo,omitempty"`
+	Number  int    `json:"number,omitempty"`
+	Tasks   []Task `json:"tasks,omitempty"`
+	OK      bool   `json:"ok,omitempty"` // a person approved what Led.Ask said
+}
+
+// Led is the answer. With Ask nothing happened yet: a person has to approve.
+type Led struct {
+	Text   string `json:"text"`
+	Ask    string `json:"ask,omitempty"`
+	Folder string `json:"folder,omitempty"` // of the session with the pull request
 }
 
 // PR is a pull request on GitHub.
@@ -263,6 +317,7 @@ type Command struct {
 	OK      bool   `json:"ok,omitempty"`
 	Place   string `json:"place,omitempty"`
 	Cut     *Cut   `json:"cut,omitempty"`
+	Role    string `json:"role,omitempty"` // of the session
 }
 
 // Look is the Command to tell which folders are in Folder. Make also makes one
@@ -335,6 +390,7 @@ type Folder struct {
 	// account, and which ones there were when the account got its yes.
 	Models map[string]map[string]string `json:"models,omitempty"`
 	Known  map[string][]string          `json:"known,omitempty"`
+	Repos  []string                     `json:"repos,omitempty"` // on GitHub, as owner/name; each has a clone in the folder
 }
 
 // Levels of a right.
@@ -361,7 +417,8 @@ const (
 	Run   = "run"
 	Net   = "net"
 	Push  = "push"
-	VPN   = "vpn" // sandboxes in the folder go through the VPN: yes or no
+	VPN   = "vpn"  // sandboxes in the folder go through the VPN: yes or no
+	Repo  = "repo" // a repository on GitHub that belongs to the folder: yes or no
 )
 
 // Change is one step in the setup. Besides the ones above, What can be Sandbox
@@ -370,6 +427,7 @@ type Change struct {
 	Folder  string `json:"folder"`
 	Account string `json:"account,omitempty"`
 	Model   string `json:"model,omitempty"` // with Who: only this model; To is then empty for the same as the account
+	Repo    string `json:"repo,omitempty"`  // owner/name
 	What    string `json:"what"`
 	To      string `json:"to"`
 }
@@ -387,6 +445,7 @@ type Cut struct {
 	Kind    string `json:"kind,omitempty"`
 	Account string `json:"account,omitempty"` // its name
 	Model   string `json:"model,omitempty"`
+	Repo    string `json:"repo,omitempty"`
 	What    string `json:"what"`
 	To      string `json:"to"`
 }

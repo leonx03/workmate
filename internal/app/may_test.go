@@ -158,3 +158,17 @@ func TestBeforeThereWasAskingNotSetMeantNo(t *testing.T) {
 		t.Errorf("%+v", list)
 	}
 }
+
+// A question before a session starts is about its own folder. Repositories of a
+// folder around that need a yes there, or there would be no question at all.
+func TestRepositoriesOfAFolderThatAsksFirst(t *testing.T) {
+	outer := wire.Folder{Path: "/w", Repos: []string{"me/shop"}, Who: map[string]wire.Rule{"c": {Use: wire.Asks, Push: wire.Yes}}}
+	inner := wire.Folder{Path: "/w/in", Who: map[string]wire.Rule{"c": rights.Default}}
+	list := []wire.Folder{outer, inner}
+	if reposFor(list, work{Folder: "/w", Account: "c"}) == nil {
+		t.Error("a session gets no repositories of its own folder")
+	}
+	if w := (work{Folder: "/w/in", Account: "c"}); reposFor(list, w) != nil || mayMerge(list, w, "/w/in", "me/shop") {
+		t.Error("a way around the question")
+	}
+}

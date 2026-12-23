@@ -80,6 +80,7 @@ type App struct {
 	works  works
 	boxes  sandboxes
 	vpn    vpns
+	repos  repos
 	memory waiting
 	setup  sync.Mutex // held while the setup changes
 	cuts   sync.Mutex
@@ -281,6 +282,7 @@ func (a *App) Run(ctx context.Context) {
 	if a.usesVPN() {
 		go a.connectVPN()
 	}
+	wg.Go(func() { a.getRepos(ctx) })
 	wg.Go(func() { a.updateAgents(ctx) })
 	for ctx.Err() == nil {
 		one, cancel := context.WithCancel(ctx)
@@ -431,7 +433,7 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	a.mu.Lock()
 	again := a.taken[c.Session+id]
 	a.taken[c.Session+id] = true
-	job := agent.Job{Session: c.Session, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History, Since: time.Now()}
+	job := agent.Job{Session: c.Session, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History, Since: time.Now(), Tools: leadTools(c.Role)}
 	if c.Room != nil {
 		job.Room = *c.Room
 	}

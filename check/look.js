@@ -26,7 +26,7 @@ const rule = (write, run, net, push, use) => ({write, run, net, push, ...(use &&
 const root = 'D:\\work', shop = root + '\\clients\\webshop', notes = root + '\\private\\notes', deep = shop + '\\packages\\a-folder-with-a-name-that-is-really-too-long';
 const rights = [
   {path: root, root: true, sandbox: true, direct: false, who: {a1: rule('yes', 'yes', 'ask', 'ask'), a2: rule('yes', 'yes', 'ask', 'ask', 'no'), a3: rule('yes', 'yes', 'ask', 'ask', 'no'), a4: rule('yes', 'yes', 'ask', 'ask')}},
-  {path: shop, sandbox: true, direct: true, who: {a1: rule('yes', 'ask', 'ask', 'no'), a2: rule('ask', 'ask', 'no', 'no'), a3: rule('yes', 'yes', 'ask', 'ask', 'ask'), a4: rule('yes', 'yes', 'yes', 'yes')}, models: {a2: {m3: 'no'}}, known: {a1: ['m2', 'm3', 'm4']}},
+  {path: shop, repos: ['example/webshop', 'example/a-repository-with-a-name-that-is-really-too-long-for-a-phone', 'example/gone'], sandbox: true, direct: true, who: {a1: rule('yes', 'ask', 'ask', 'no'), a2: rule('ask', 'ask', 'no', 'no'), a3: rule('yes', 'yes', 'ask', 'ask', 'ask'), a4: rule('yes', 'yes', 'yes', 'yes')}, models: {a2: {m3: 'no'}}, known: {a1: ['m2', 'm3', 'm4']}},
   {path: notes, sandbox: true, direct: false, who: {a1: rule('yes', 'yes', 'ask', 'ask', 'no'), a2: rule('yes', 'yes', 'ask', 'ask', 'no'), a3: rule('yes', 'yes', 'ask', 'ask', 'no'), a4: rule('yes', 'yes', 'ask', 'no')}},
 ];
 const long = 'Make the order button work on small screens and check that the cart keeps its contents';
@@ -34,7 +34,7 @@ const pr = (number, state, title, checks) => ({repo: 'example/webshop', number, 
 const session = (id, title, state, minutes, more) => ({id, title, state, computer: 'c1', folder: shop, account: 'a1', model: 'm1', effort: 'high', updated: NOW - minutes * MIN, last: 40, ...more});
 const full = {
   me: {id: 'p1', name: 'phone', mayApprove: true, version: '0.0'},
-  app: {name: 'desktop', server: 'workmate', link: 'linked', accounts, folders: rights, github: true, sandbox: {ready: true, signing: {}}},
+  app: {name: 'desktop', server: 'workmate', link: 'linked', accounts, folders: rights, github: true, repos: {[shop]: {'example/webshop': {}, 'example/a-repository-with-a-name-that-is-really-too-long-for-a-phone': {busy: true}, 'example/gone': {problem: 'example/gone could not be fetched from GitHub. git: remote: Repository not found.'}}}, sandbox: {ready: true, signing: {}}},
   state: {
     sessions: [
       session('s1', long, 'asking', 1, {branch: 'workmate/order-button', place: 'sandbox', dir: '/work/webshop', base: 'main at 1a2b3c4', prs: [pr(12, 'changes', 'Order button on small screens', 'failed'), pr(9, 'approved', 'Cart keeps its contents')]}),
@@ -150,6 +150,10 @@ const to = text => p => p.getByText(text).first().evaluate(e => e.scrollIntoView
 const account = name => p => p.locator('.it', {has: p.locator('b', {hasText: name})}).first().evaluate(e => e.scrollIntoView({block: 'center'}));
 const signing = x => d => { d.app.sandbox.signing = x };
 const full_ = (used, room = {}) => d => { d.state.sessions[1].context = {used, size: 200000, stop: 167000, fixed: 14000, tools: Math.round(used / 4)}; d.state.rooms = {'claude/m1': room} };
+// A manager with its tasks, and what a session it started told it.
+const led = tasks => d => { Object.assign(d.state.sessions[0], {role: 'manager', tasks: tasks || [{text: 'Find out why the button is too small', state: 'done', note: 'a fixed width in cart.css'}, {text: long, state: 'busy', done: 'the tests pass'}, {text: 'Ask which phones count', state: 'stuck', note: 'nobody answered yet'}, {text: 'Open a pull request', state: 'todo'}]}); d.state.sessions[1].parent = 's1' };
+const leading = [['user', {text: 'Make the order button work on small screens'}], ['text', {text: 'I start with the cause.'}], ['done', {ms: 9000}],
+  ['user', {from: 's2', by: 'Workmate', text: 'This comes from Workmate, not from the user. A session that you gave work has ended its turn:\ns2 "Write a file hello.txt"\n\nThe button has a fixed width in cart.css.'}], ['text', {text: 'That is the cause.'}], ['user', {from: 'gone', by: 'Workmate', text: 'It is done.'}]];
 const other = async p => {
   await press(/ ▾$/)(p); const list = p.getByRole('dialog');
   await list.locator('summary', {hasText: 'Local'}).click(); await list.getByRole('button', {name: 'own-model'}).click();
@@ -246,6 +250,15 @@ const states = {
   'diagnostics-all-empty': {at: 'diagnostics', data: d => { d.fleet = [] }},
   'message-too-long': {at: 's/s2', data: full_(9000, {size: 20000}), act: p => p.getByRole('textbox', {name: 'Message'}).fill('word '.repeat(16000))},
   'session-asks-note': {at: 's/s1', talk: asks({tool: 'Notes', text: 'Change skill review', detail: 'Change skill review, for every folder\n\n- Look again.\n+ Look at your work again.\n\nThe agent says: this was missing'})},
+  'lead': {at: 's/s1', data: led(), talk: leading},
+  'lead-open': {at: 's/s1', data: led(), talk: leading, act: async p => { await p.locator('.tasks summary').click(); if (await p.evaluate(() => { const at = q => document.querySelector('.tasks ' + q).getBoundingClientRect().left; return Math.abs(at('summary') - at('li')) > 1 })) throw new Error('the title of the tasks is not above them'); await p.locator('.ln > button', {hasText: /Report.*Write a file/}).first().click() }},
+  'lead-no-tasks-yet': {at: 's/s1', data: led([])},
+  'lead-asks-merge': {at: 's/s1', data: led(), talk: asks({tool: 'Merge', text: 'example/webshop#12', detail: 'Order button on small screens\nexample/webshop#12, into main\nchecks: passed\nlast commit: 0123456789ab'})},
+  'lead-asks-session': {at: 's/s1', data: led(), talk: asks({tool: 'Sessions', text: 'a session directly on the computer', detail: 'Start a session in ' + deep + '\nIt works directly on the computer, outside the sandbox.'})},
+  'led': {at: 's/s2', data: led(), talk: [['user', {from: 's1', by: long, text: 'Make the button larger.'}], ...talk.slice(1, 4)]},
+  'list-lead': {data: led()},
+  'new-coordinator': {at: 'new', act: p => p.getByRole('combobox', {name: 'Kind of session'}).selectOption('coordinator')},
+  'new-manager': {at: 'new', act: p => p.getByRole('combobox', {name: 'Kind of session'}).selectOption('manager')},
   'message-skills': {at: 's/s2', act: p => p.getByRole('textbox', {name: 'Message'}).pressSequentially('/re')},
   'notes': {at: 'notes'},
   'notes-changed': {at: 'notes', on: 'window', data: d => { d.app.changed = 2 }, act: p => p.getByText('A file changed').waitFor()},
@@ -272,6 +285,11 @@ const states = {
   'settings-vpn-empty': {at: 'settings', on: 'window', act: to('VPN')},
   'new-asks-first': {at: 'new/' + encodeURIComponent(shop), data: d => { const w = d.state.computers[0].rights[1].who; for (const id of ['a1', 'a2']) w[id] = {...w[id], use: 'ask'} }},
   'session-asks-to-start': {at: 's/s1', talk: asks({tool: 'Start', text: 'ChatGPT with GPT-A', detail: 'ChatGPT with GPT-A wants to work in:\n\n' + shop + '\n\nIt can then read this folder and all that is below it, and its provider sees what it reads. Yes counts for this session.'})},
+  'settings-repos-shown': {at: 'settings', act: unfold('webshop')},
+  'settings-repos-none': {at: 'settings', on: 'window', act: unfold('notes')},
+  'settings-repos-choose': {at: 'settings', on: 'window', act: async p => { await unfold('webshop')(p); await press('Add a repository')(p); await p.locator('.repos input').waitFor() }},
+  'settings-repos-typed': {at: 'settings', on: 'window', act: async p => { await unfold('notes')(p); await press('Add a repository')(p); await p.locator('.repos input').fill('other/thing') }},
+  'settings-repos-no-github': {at: 'settings', on: 'window', data: d => { d.app.github = false }, act: unfold('notes')},
   'settings-changes': {at: 'settings', on: 'window', act: async p => { await unfold('Changes of the setup')(p); await p.getByText('Put back').first().waitFor(); await to('Put back')(p) }},
   'settings-sandbox-busy': {at: 'settings', on: 'window', data: d => { d.app.sandbox = {busy: true} }},
   'settings-sandbox-problem': {at: 'settings', on: 'window', data: d => { d.app.sandbox = {problem: 'Docker does not answer. Start Docker Desktop, or install it from its own site, and try again.'} }},
@@ -343,6 +361,7 @@ function stand({drafts, versions, report, fleet, me, app, state, setup, events, 
     if (at === '/app/status') return answer(app);
     if (at === '/api/diagnostics') return answer(fleet);
     if (/\/diagnostics$/.test(at)) return answer(report);
+    if (at === '/app/repos') return answer([...Array(12)].map((_, i) => ({name: 'example/' + ['webshop','notes','website','handbook','a-very-long-name-of-a-repository-that-does-not-fit'][i%5] + (i > 4 ? i : ''), private: i % 2 === 0, old: i === 3, about: i === 1 ? 'Notes about everything that has to be done this year and the next, in one place' : ''})));
     if (at === '/app/setup') return answer(setup);
     if (at === '/app/notes') return answer(app.changed ? drafts : []);
     if (at === '/api/notes') return answer({notes: state.notes, versions});
@@ -378,7 +397,7 @@ function stand({drafts, versions, report, fleet, me, app, state, setup, events, 
       await p.addInitScript(x => localStorage.setItem('pick', JSON.stringify(x)), s.pick || {account: 'auto:claude', model: 'm1', effort: 'high'});
       await p.goto('http://workmate.example/#' + (s.at || ''));
       await p.locator('#note').waitFor({state: d.me.waiting ? 'visible' : 'hidden'});
-      if (s.at?.startsWith('s/')) await p.locator('#log .u').first().waitFor();
+      if (s.at?.startsWith('s/')) await p.locator('#log .u, #log .ln').first().waitFor();
       if (/^d(\/|iag)/.test(s.at || '')) await p.getByText('Measuring…').waitFor({state: 'detached'});
       if (s.at?.startsWith('note/')) await p.getByRole('textbox', {name: 'Text', exact: true}).waitFor();
       await s.act?.(p);

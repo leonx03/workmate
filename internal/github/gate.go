@@ -181,7 +181,7 @@ func (c *Client) Send(w http.ResponseWriter, r *http.Request, q Request) (string
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized {
-		c.forget(token)
+		c.refused(token)
 		return "", ErrNoSignIn
 	}
 	for _, h := range passed {
@@ -249,13 +249,4 @@ func (c *capped) Write(p []byte) (int, error) {
 		c.Buffer.Write(p)
 	}
 	return len(p), nil
-}
-
-// forget makes the client look for a fresh sign-in, but not at once.
-func (c *Client) forget(token string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.token == token {
-		c.token, c.tried = "", time.Now()
-	}
 }

@@ -52,6 +52,8 @@ type Server struct {
 	computers map[string]*link  // by device
 	partial   map[string]string // unfinished answers, by session
 	looking   map[string]chan wire.Looked
+
+	leads sync.Mutex // held while a session gives work to another
 }
 
 // watcher is one open page.
@@ -123,6 +125,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/notes", s.viewer(s.readNotes))
 	s.mux.HandleFunc("POST /api/notes", s.viewer(s.writeNote))
 	s.mux.HandleFunc("GET /api/app/notes", s.computer(s.appNotes))
+	s.mux.HandleFunc("POST /api/app/lead", s.computer(s.lead))
 	s.mux.HandleFunc("GET /api/app/link", s.computer(s.link))
 	s.mux.HandleFunc("POST /api/app/events", s.computer(s.posted))
 	s.mux.HandleFunc("POST /api/app/accounts", s.computer(s.accounts))
@@ -319,7 +322,7 @@ func (s *Server) pushEvents(id string, evs []wire.Event) {
 func visible(evs []wire.Event) []wire.Event {
 	out := make([]wire.Event, 0, len(evs))
 	for _, ev := range evs {
-		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Turned, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive}, ev.Kind) {
+		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Turned, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive, wire.Tasks}, ev.Kind) {
 			ev.Src, ev.N = "", 0
 			out = append(out, ev)
 		}
@@ -439,7 +442,7 @@ func clip(s string, n int) string {
 }
 
 func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
-	var q struct{ Computer, Folder, Account, Model, Effort, Place, Text string }
+	var q struct{ Computer, Folder, Account, Model, Effort, Place, Text, Role string }
 	if !read(w, r, maxMessage, &q) {
 		return
 	}
@@ -447,6 +450,9 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 	switch {
 	case strings.TrimSpace(q.Text) == "":
 		http.Error(w, "the message is empty", http.StatusBadRequest)
+		return
+	case !slices.Contains([]string{"", wire.Coordinator, wire.Manager}, q.Role):
+		http.Error(w, "unknown role", http.StatusBadRequest)
 		return
 	case l == nil:
 		off(w)
@@ -462,7 +468,11 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, "no account that may work here can use this model", http.StatusBadRequest)
 		return
 	}
-	id, evs, err := s.store.Create(wire.Session{Place: where, Title: clip(q.Text, 60), Computer: q.Computer, Folder: q.Folder, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own}, q.Text, c.name)
+	title := clip(q.Text, 60)
+	if q.Role != "" {
+		q.Text = s.withRole(l, q.Role, q.Folder, acc.Kind, q.Model, q.Text)
+	}
+	id, evs, err := s.store.Create(wire.Session{Role: q.Role, Place: where, Title: title, Computer: q.Computer, Folder: q.Folder, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own}, q.Text, c.name)
 	if err != nil {
 		fail(w, err)
 		return
@@ -719,12 +729,15 @@ func (s *Server) deliver(id string, evs []wire.Event) {
 	}
 	for _, ev := range evs {
 		if store.ForAgent(ev.Kind) || ev.Kind == wire.Answer {
-			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Dir: sum.Dir, Place: sum.Place, Text: ev.Text, OK: ev.OK}
+			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Dir: sum.Dir, Place: sum.Place, Text: ev.Text, OK: ev.OK, Role: sum.Role}
 			if store.ForAgent(ev.Kind) {
 				c.Account, c.Model, c.Effort = ev.Account, ev.Model, ev.Effort
 				c.Room = s.roomFor(l, ev.Account, ev.Model)
 				if c.Agent = s.store.Conversation(id, ev.Account); c.Agent == "" {
 					c.History = s.store.History(id, ev.Seq, s.historyFor(l, ev.Account, ev.Model))
+					if len(sum.Tasks) > 0 && c.History != "" {
+						c.History += "\n\n" + taskList(sum.Tasks)
+					}
 				}
 			}
 			l.send(c)
@@ -782,6 +795,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 			}
 			s.clearPartial(sum.ID)
 			s.pushEvents(sum.ID, evs)
+			s.report(sum.ID, evs)
 		}
 		s.deliver(sum.ID, s.store.Pending(sum.ID))
 	}
@@ -912,6 +926,7 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 			}
 		}
 		s.pushEvents(id, kept)
+		s.report(id, kept)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

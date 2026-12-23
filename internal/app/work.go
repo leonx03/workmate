@@ -48,8 +48,9 @@ type work struct {
 	PRs      []wire.PR `json:"prs,omitempty"`
 	Active   int64     `json:"active,omitempty"` // Unix milliseconds
 
-	Model string            `json:"model,omitempty"`
-	Told  map[string]string `json:"told,omitempty"` // the notes that the conversation of each account has, as a hash
+	Model  string            `json:"model,omitempty"`
+	Told   map[string]string `json:"told,omitempty"`   // the notes that the conversation of each account has, as a hash
+	Copies []repoCopy        `json:"copies,omitempty"` // of the linked repositories, if the folder has those
 }
 
 // works keeps the work of all sessions, also on disk.
@@ -165,6 +166,7 @@ func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 					job.Hidden = append(job.Hidden, filepath.Join(job.Folder, rel))
 				}
 			}
+			job.Hidden = append(job.Hidden, a.hiddenCopies(c.Session)...)
 		} else if job.Account.Kind != wire.Own && !job.Account.Sandbox {
 			err = errors.New(job.Account.Name + " did not sign in for the sandbox of this computer yet. Open Workmate there, choose Settings, and then Sign in for the sandbox")
 		} else if !a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
@@ -254,7 +256,9 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 		}
 		if rights.Around(a.Config().Folders, w.Folder) != nil {
 			dir := filepath.Join(w.Folder, git.Dir, name)
-			if w.Dir == dir {
+			if len(w.Copies) > 0 {
+				clean(a.forgetCopies(short, c.Session, w))
+			} else if w.Dir == dir {
 				clean(git.Remove(short, w.Folder, dir, branch))
 			} else if w.Box != "" {
 				err := a.emptyBox(short, c.Session, w)
@@ -276,6 +280,9 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 // place returns the folder in which a session works: its own copy, or the
 // linked folder itself if that has no git.
 func (a *App) place(ctx context.Context, c wire.Command) (string, error) {
+	if a.withRepos(ctx, c) {
+		return a.placeRepos(ctx, c)
+	}
 	known := a.works.get(c.Session)
 	if c.Branch == "" && known.Dir == "" {
 		if c.Agent != "" {
@@ -439,6 +446,13 @@ func (a *App) lookAtPRs(ctx context.Context) {
 func (a *App) lookAtBranches(ctx context.Context, id string) {
 	a.bringAndTell(ctx, id)
 	x := a.works.get(id)
+	if len(x.Copies) > 0 {
+		if x.Place != wire.Sandbox {
+			a.lookAtCopies(ctx, id, x)
+		}
+		a.works.change(id, func(w *work) { w.Active = time.Now().UnixMilli() })
+		return
+	}
 	if x.Dir != "" && x.Place != wire.Sandbox {
 		if now := git.Branch(ctx, x.Dir); now != x.Branch {
 			a.onBranch(id, now, x.Branch, "", "", "")
@@ -463,14 +477,17 @@ func (a *App) lookAtBranches(ctx context.Context, id string) {
 // refs are the questions to GitHub about a session.
 func (x work) refs() []github.Ref {
 	out := []github.Ref{}
-	owners := []string{}
-	for _, r := range x.Repos {
-		owner, _, _ := strings.Cut(r, "/")
-		owners = append(owners, owner)
-	}
-	for _, r := range x.Repos {
-		for _, b := range x.Branches {
-			out = append(out, github.Ref{Repo: r, Branch: b, Owners: owners})
+	// A branch only counts for the repository that it is in.
+	for _, y := range append([]repoCopy{{Repos: x.Repos, Branches: x.Branches}}, x.Copies...) {
+		owners := []string{}
+		for _, r := range y.Repos {
+			owner, _, _ := strings.Cut(r, "/")
+			owners = append(owners, owner)
+		}
+		for _, r := range y.Repos {
+			for _, b := range y.Branches {
+				out = append(out, github.Ref{Repo: r, Branch: b, Owners: owners})
+			}
 		}
 	}
 	for _, p := range x.Made {

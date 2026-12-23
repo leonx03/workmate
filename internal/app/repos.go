@@ -1,0 +1,513 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/leonx03/workmate/internal/box"
+	"github.com/leonx03/workmate/internal/git"
+	"github.com/leonx03/workmate/internal/rights"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// repos is how the clones of the linked repositories are doing.
+type repos struct {
+	mu   sync.Mutex
+	all  map[string]repoNow
+	lock map[string]*sync.Mutex // one at a time works on a clone
+
+	pending sync.WaitGroup
+}
+
+type repoNow struct {
+	Busy    bool   `json:"busy,omitempty"`
+	Problem string `json:"problem,omitempty"`
+}
+
+// repoCopy is what a session has of one linked repository.
+type repoCopy struct {
+	Repo     string   `json:"repo"`               // owner/name
+	Clone    string   `json:"clone"`              // in the linked folder
+	Dir      string   `json:"dir"`                // of the session, on this computer or in the sandbox
+	Start    string   `json:"start,omitempty"`    // the commit it began at
+	Base     string   `json:"base,omitempty"`     // the last commit that is outside the sandbox
+	Repos    []string `json:"repos,omitempty"`    // on GitHub
+	Branches []string `json:"branches,omitempty"` // that the session committed on
+}
+
+func hasGit(dir string) bool {
+	_, err := os.Lstat(filepath.Join(dir, ".git"))
+	return err == nil
+}
+
+// clonePath is where the clone of a repository is: in the folder, by its name.
+func clonePath(folder, repo string) string {
+	return filepath.Join(folder, repo[strings.LastIndexByte(repo, '/')+1:])
+}
+
+// isClone reports whether a folder is a clone of a repository on GitHub.
+func isClone(ctx context.Context, dir, repo string) bool {
+	if !hasGit(dir) {
+		return false
+	}
+	list, _ := git.GitHub(ctx, dir)
+	return slices.ContainsFunc(list, func(r string) bool { return strings.EqualFold(r, repo) })
+}
+
+// linkableRepo says why a repository cannot belong to a folder, if it cannot.
+func (a *App) linkableRepo(f *wire.Folder, repo string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	name := repo[strings.LastIndexByte(repo, '/')+1:]
+	if !goodRepo.MatchString(repo) || strings.Trim(name, ".") == "" || strings.HasSuffix(name, ".") || slices.Contains([]string{".git", git.Dir}, strings.ToLower(name)) {
+		return errors.New("give a repository on GitHub, as owner/name")
+	}
+	if isClone(ctx, f.Path, repo) {
+		return errors.New("this folder is that repository already, so there is nothing to link")
+	}
+	if git.Inside(ctx, f.Path) {
+		return errors.New("this folder is part of a repository itself; link " + repo + " to a folder without git, such as the one above it")
+	}
+	for _, r := range f.Repos {
+		if !strings.EqualFold(r, repo) && strings.EqualFold(clonePath("", r), clonePath("", repo)) {
+			return errors.New(r + " has the same name, so both would need the same folder")
+		}
+	}
+	return usable(ctx, clonePath(f.Path, repo), repo)
+}
+
+// usable checks the place for a clone: free, or that clone already.
+func usable(ctx context.Context, dir, repo string) error {
+	st, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if st.IsDir() {
+		if isClone(ctx, dir, repo) {
+			return nil
+		}
+		if list, err := os.ReadDir(dir); err == nil && len(list) == 0 {
+			return nil
+		}
+	}
+	return errors.New("there is something else at " + dir + ", and Workmate does not write over it")
+}
+
+// getRepo makes sure that the clone is there, and with newest that it knows
+// the newest commits. Without a connection an older clone does as well.
+func (a *App) getRepo(ctx context.Context, folder, repo string, newest bool) error {
+	dir, s := clonePath(folder, repo), &a.repos
+	s.mu.Lock()
+	if s.all == nil {
+		s.all, s.lock = map[string]repoNow{}, map[string]*sync.Mutex{}
+	}
+	if s.lock[dir] == nil {
+		s.lock[dir] = &sync.Mutex{}
+	}
+	one := s.lock[dir]
+	s.mu.Unlock()
+	one.Lock()
+	defer one.Unlock()
+
+	if err := usable(ctx, dir, repo); err != nil {
+		return a.repoSays(dir, false, err)
+	}
+	there := hasGit(dir)
+	if there && !newest {
+		return a.repoSays(dir, false, nil)
+	}
+	url, token := a.opt.GitHub.Access(ctx, repo)
+	if there {
+		short, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		git.Fetch(short, dir, url, token)
+		return a.repoSays(dir, false, nil)
+	}
+	a.repoSays(dir, true, nil)
+	ctx, cancel := context.WithTimeout(ctx, copyTime)
+	defer cancel()
+	err := git.Clone(ctx, url, filepath.Join(folder, git.Dir, "clone-"+filepath.Base(dir)), dir, token)
+	if err != nil {
+		err = errors.New(repo + " could not be fetched from GitHub. " + err.Error())
+	}
+	return a.repoSays(dir, false, err)
+}
+
+func (a *App) repoSays(dir string, busy bool, err error) error {
+	now := repoNow{Busy: busy}
+	if err != nil {
+		now.Problem = err.Error()
+	}
+	a.repos.mu.Lock()
+	defer a.repos.mu.Unlock()
+	a.repos.all[dir] = now
+	return err
+}
+
+// getRepos clones what is linked and not there yet.
+func (a *App) getRepos(ctx context.Context) {
+	for _, f := range a.Config().Folders {
+		for _, r := range f.Repos {
+			a.getRepo(ctx, f.Path, r, false) // the settings show what went wrong
+		}
+	}
+}
+
+// repoState tells the window how the clones are doing, by folder and name.
+func (a *App) repoState() map[string]map[string]repoNow {
+	out := map[string]map[string]repoNow{}
+	a.repos.mu.Lock()
+	defer a.repos.mu.Unlock()
+	for _, f := range a.Config().Folders {
+		for _, r := range f.Repos {
+			if out[f.Path] == nil {
+				out[f.Path] = map[string]repoNow{}
+			}
+			out[f.Path][r] = a.repos.all[clonePath(f.Path, r)]
+		}
+	}
+	return out
+}
+
+// withGit lists the linked folders that are a repository themselves.
+func (a *App) withGit() []string {
+	out := []string{}
+	for _, f := range a.Config().Folders {
+		if hasGit(f.Path) {
+			out = append(out, f.Path)
+		}
+	}
+	return out
+}
+
+// reposFor returns the folder whose repositories a session gets: its own one,
+// or else the nearest one around it that has any. A session only gets those of
+// a folder in which it may work.
+func reposFor(list []wire.Folder, w work) *wire.Folder {
+	var found *wire.Folder
+	for i, f := range list {
+		if len(f.Repos) > 0 && within(f.Path, w.Folder) && (found == nil || within(found.Path, f.Path)) {
+			found = &list[i]
+		}
+	}
+	if found == nil || !lets(list, found, w) {
+		return nil
+	}
+	return found
+}
+
+// lets reports whether a session may use what is in a linked folder. The one
+// that has the rules for the session asks before it starts, if it has to ask.
+// There is no such question for another one, so that has to say yes.
+func lets(list []wire.Folder, f *wire.Folder, w work) bool {
+	level := rights.Level(f, w.Account, w.Real)
+	return level == wire.Yes || level == wire.Asks && f == rights.Around(list, w.Folder)
+}
+
+// withRepos reports whether a session works in copies of linked repositories.
+// A folder that is a repository or in one does not need those.
+func (a *App) withRepos(ctx context.Context, c wire.Command) bool {
+	w := a.works.get(c.Session)
+	if len(w.Copies) > 0 {
+		return true
+	}
+	return w.Dir == "" && w.Box == "" && c.Agent == "" && reposFor(a.Config().Folders, w) != nil && !git.Inside(ctx, c.Folder)
+}
+
+// copyRepos gives a session its own copy of each linked repository, in dir.
+// What it has already stays as it is, and one that was linked later is added.
+// The function copy makes one, and returns the commit it begins at.
+func (a *App) copyRepos(ctx context.Context, c wire.Command, dir func(name string) string, there func(dir string) bool, copy func(clone, dir string) (string, error)) error {
+	ctx, cancel := context.WithTimeout(ctx, copyTime)
+	defer cancel()
+	list := a.Config().Folders
+	w := a.works.get(c.Session)
+	known := w.Copies
+	want := slices.Clone(known)
+	if f := reposFor(list, w); f != nil {
+		for _, r := range f.Repos {
+			clone := clonePath(f.Path, r)
+			// A clone can be a linked folder too, with rules of its own.
+			if in := rights.Find(list, clone); in != nil && !lets(list, in, w) {
+				continue
+			}
+			if !slices.ContainsFunc(want, func(x repoCopy) bool { return x.Clone == clone }) {
+				want = append(want, repoCopy{Repo: r, Clone: clone, Dir: dir(filepath.Base(clone))})
+			}
+		}
+	}
+	if len(want) == 0 {
+		return errors.New("this account may not work in the repositories of this folder")
+	}
+	has := func(x repoCopy) bool {
+		return slices.ContainsFunc(known, func(y repoCopy) bool { return y.Clone == x.Clone })
+	}
+	want = slices.DeleteFunc(want, func(x repoCopy) bool { return has(x) && there(x.Dir) })
+	// All at once, because each has to wait for GitHub.
+	problems := make([]error, len(want))
+	var all sync.WaitGroup
+	for i, x := range want {
+		all.Go(func() { problems[i] = a.getRepo(ctx, filepath.Dir(x.Clone), x.Repo, true) })
+	}
+	all.Wait()
+	for i, x := range want {
+		if problems[i] != nil {
+			if len(known) > 0 && !has(x) {
+				continue // it was linked later; the session goes on without it
+			}
+			return problems[i]
+		}
+		start, err := copy(x.Clone, x.Dir)
+		if err != nil {
+			return errors.New("this session could not get its own copy of " + x.Repo + ". " + err.Error())
+		}
+		a.works.change(c.Session, func(w *work) {
+			w.Copies = slices.Clone(w.Copies)
+			if i := slices.IndexFunc(w.Copies, func(y repoCopy) bool { return y.Clone == x.Clone }); i >= 0 {
+				w.Copies[i].Base = start
+				return
+			}
+			x.Start, x.Base = start, start
+			w.Copies = append(w.Copies, x)
+		})
+	}
+	return nil
+}
+
+// placeRepos is place for a folder with linked repositories: each has its own
+// copy beside the others, in one folder of the session.
+func (a *App) placeRepos(ctx context.Context, c wire.Command) (string, error) {
+	name, branch := ownBranch(c.Session)
+	top := filepath.Join(c.Folder, git.Dir, name)
+	err := a.copyRepos(ctx, c, func(name string) string { return filepath.Join(top, name) }, hasGit, func(clone, dir string) (string, error) {
+		at, err := git.Newest(ctx, clone)
+		if err != nil {
+			return "", err
+		}
+		if _, err := git.WorktreeFrom(ctx, clone, dir, branch, at); err != nil {
+			return "", err
+		}
+		return git.Commit(ctx, dir, "HEAD")
+	})
+	if err != nil {
+		return "", err
+	}
+	a.works.change(c.Session, func(w *work) { w.Dir = top })
+	a.onBranch(c.Session, branch, c.Branch, top, c.Dir, "")
+	return top, nil
+}
+
+// fillRepos is fill for a folder with linked repositories.
+func (a *App) fillRepos(ctx context.Context, b *box.Box, c wire.Command, top, branch string) error {
+	if err := b.Folder(ctx, top); err != nil {
+		return err
+	}
+	inBox := func(dir string) string { return strings.TrimPrefix(dir, box.Work+"/") }
+	return a.copyRepos(ctx, c, func(name string) string { return path.Join(box.Work, top, name) },
+		func(dir string) bool { return b.Has(ctx, inBox(dir)) },
+		func(clone, dir string) (string, error) {
+			at, err := git.Newest(ctx, clone)
+			if err == nil { // a bundle needs a branch
+				err = git.Start(ctx, clone, branch, at)
+			}
+			if err != nil {
+				return "", err
+			}
+			return a.fill(ctx, b, clone, c.Account, a.works.get(c.Session).Real, inBox(dir), branch)
+		})
+}
+
+// hiddenCopies lists what stays closed in the copies of a session, because it
+// is closed in the clones.
+func (a *App) hiddenCopies(session string) []string {
+	out, w := []string{}, a.works.get(session)
+	for _, x := range w.Copies {
+		for _, h := range a.hidden(a.Config().Folders, x.Clone, w.Account, w.Real) {
+			if rel, err := filepath.Rel(x.Clone, h); err == nil {
+				out = append(out, filepath.Join(x.Dir, rel))
+			}
+		}
+	}
+	return out
+}
+
+// loose reports whether a path is a file of the linked folder itself, beside
+// the clones. Those files have no copy, so sessions share them.
+func (a *App) loose(w work, file string) bool {
+	folder, err := filepath.EvalSymlinks(w.Folder)
+	if err != nil || !filepath.IsAbs(file) {
+		return false
+	}
+	real, err := realPath(file)
+	if err != nil || !within(folder, real) || real == folder {
+		return false
+	}
+	rel, _ := filepath.Rel(folder, real)
+	for _, s := range strings.Split(filepath.ToSlash(rel), "/") {
+		if protected(s) {
+			return false
+		}
+	}
+	for dir := real; dir != folder; dir = filepath.Dir(dir) {
+		if hasGit(dir) {
+			return false
+		}
+	}
+	// Another folder with rules of its own is not part of this one.
+	return !slices.ContainsFunc(a.Config().Folders, func(f wire.Folder) bool {
+		return f.Path != w.Folder && within(w.Folder, f.Path) && within(f.Path, real)
+	})
+}
+
+// ownerLevel is what a session may do in the folder that a repository is
+// linked to. That can be a folder around the one of the session.
+func (a *App) ownerLevel(x repoCopy, w work) wire.Rule {
+	list := a.Config().Folders
+	f := rights.Find(list, filepath.Dir(x.Clone))
+	if f == nil || !lets(list, f, w) || !slices.Contains(f.Repos, x.Repo) {
+		return wire.Rule{Write: wire.No, Push: wire.No}
+	}
+	return rights.Of(f, w.Account)
+}
+
+// mayPushCopy is mayPush for one of the linked repositories.
+func (a *App) mayPushCopy(w work, x repoCopy) string {
+	r := a.ownerLevel(x, w)
+	return rights.Least(a.mayPush(w), rights.Least(r.Push, rights.Least(r.Write, wire.Yes)))
+}
+
+// atGitHub finds a repository of a session by its name on GitHub, and returns
+// what the session may do there. It goes by the clones, not by the copies: an
+// agent can change those.
+func (a *App) atGitHub(ctx context.Context, w work, repo string) (level func() string, found bool) {
+	in := func(folder string) bool {
+		list, _ := git.GitHub(ctx, folder)
+		return slices.ContainsFunc(list, func(r string) bool { return strings.EqualFold(r, repo) })
+	}
+	for _, x := range w.Copies {
+		if in(x.Clone) {
+			return func() string { return a.mayPushCopy(w, x) }, true
+		}
+	}
+	return func() string { return a.mayPush(w) }, len(w.Copies) == 0 && in(w.Folder)
+}
+
+// bringRepos takes the new commits out of the sandbox, to the branch of the
+// session in each clone.
+func (a *App) bringRepos(ctx context.Context, b *box.Box, session, branch string, w work) error {
+	problems := []error{}
+	for _, x := range w.Copies {
+		if a.ownerLevel(x, w).Write == wire.No {
+			continue
+		}
+		now, err := a.bringOne(ctx, b, x.Clone, strings.TrimPrefix(x.Dir, box.Work+"/"), x.Base, branch)
+		if err != nil {
+			problems = append(problems, errors.New(x.Repo+": "+err.Error()))
+			continue
+		}
+		if now == "" {
+			continue
+		}
+		list, _ := git.GitHub(ctx, x.Clone)
+		a.changeCopy(session, x.Clone, func(x *repoCopy) { x.Base, x.Repos, x.Branches = now, list, []string{branch} })
+	}
+	return errors.Join(problems...)
+}
+
+func (a *App) changeCopy(session, clone string, f func(*repoCopy)) {
+	a.works.change(session, func(w *work) {
+		w.Copies = slices.Clone(w.Copies)
+		for i := range w.Copies {
+			if w.Copies[i].Clone == clone {
+				f(&w.Copies[i])
+			}
+		}
+	})
+}
+
+// lookAtCopies reads on which branches a session committed in each copy.
+func (a *App) lookAtCopies(ctx context.Context, session string, w work) {
+	for _, x := range w.Copies {
+		branches, err := git.Worked(ctx, x.Dir)
+		list, err2 := git.GitHub(ctx, x.Dir)
+		if err != nil || err2 != nil {
+			continue
+		}
+		a.changeCopy(session, x.Clone, func(x *repoCopy) {
+			x.Repos = list
+			for _, b := range branches {
+				if !slices.Contains(x.Branches, b) {
+					x.Branches = append(slices.Clone(x.Branches), b)
+				}
+			}
+		})
+	}
+}
+
+// forgetCopies cleans up what a deleted session had of linked repositories.
+// The clones stay.
+func (a *App) forgetCopies(ctx context.Context, session string, w work) error {
+	name, branch := ownBranch(session)
+	if w.Place == wire.Sandbox {
+		if err := a.emptyBox(ctx, session, w); err != nil {
+			return err
+		}
+	}
+	problems := []error{}
+	for _, x := range w.Copies {
+		problems = append(problems, git.Remove(ctx, x.Clone, filepath.Join(w.Folder, git.Dir, name, filepath.Base(x.Clone)), branch))
+	}
+	os.Remove(filepath.Join(w.Folder, git.Dir, name)) // only if nothing is left in it
+	return errors.Join(problems...)
+}
+
+// toPush is what a session wants to push.
+type toPush struct {
+	folder string // with the repository, on this computer
+	branch string
+	start  string // where the session began; empty if nobody knows
+	level  func() string
+}
+
+// pushFrom finds the repository that an agent wants to push.
+func (a *App) pushFrom(ctx context.Context, session string, w work, input json.RawMessage) (toPush, error) {
+	var q struct{ Repo string }
+	if err := json.Unmarshal(input, &q); err != nil && !errors.Is(err, io.EOF) && len(input) > 0 {
+		return toPush{}, errors.New("give the repository as owner/name")
+	}
+	p := toPush{folder: w.Folder, branch: w.Branch, level: func() string { return a.mayPush(w) }}
+	if len(w.Copies) > 0 {
+		names, i := []string{}, 0
+		for _, x := range w.Copies {
+			names = append(names, x.Repo)
+		}
+		if q.Repo != "" {
+			i = slices.IndexFunc(names, func(n string) bool { return strings.EqualFold(n, q.Repo) })
+		} else if len(names) > 1 {
+			i = -1
+		}
+		if i < 0 {
+			return toPush{}, errors.New("say which repository to push: " + strings.Join(names, ", "))
+		}
+		x := w.Copies[i]
+		p.folder, p.start, p.level = x.Clone, x.Start, func() string { return a.mayPushCopy(w, x) }
+		if w.Place != wire.Sandbox {
+			p.branch = git.Branch(ctx, x.Dir)
+		}
+	}
+	if w.Place == wire.Sandbox {
+		_, p.branch = ownBranch(session)
+	}
+	return p, nil
+}

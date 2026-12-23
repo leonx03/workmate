@@ -24,11 +24,20 @@ func newApp(t *testing.T) (a *App, home string) {
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	// The real Docker would build the sandbox in the background, and keep files
+	// in this home folder while the test already cleans it up.
+	none := t.TempDir()
+	for name, text := range map[string]string{"docker": "#!/bin/sh\nexit 1\n", "docker.bat": "@exit /b 1\r\n"} {
+		if err := os.WriteFile(filepath.Join(none, name), []byte(text), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", none+string(os.PathListSeparator)+os.Getenv("PATH"))
 	a, err = Open(Options{Dir: filepath.Join(home, "app"), Client: &http.Client{}, Agent: &agent.Host{}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { a.outbox.file.Close() })
+	t.Cleanup(func() { a.repos.pending.Wait(); a.outbox.file.Close() })
 	a.keep(func(c *Config) {
 		c.Accounts = []agent.Account{{ID: "c", Name: "Claude", Kind: wire.Claude}, {ID: "o", Name: "Home", Kind: wire.Own, URL: "http://127.0.0.1:1"}}
 	})

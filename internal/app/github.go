@@ -3,11 +3,8 @@ package app
 import (
 	"encoding/json"
 	"net/http"
-	"slices"
-	"strings"
 	"time"
 
-	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/github"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -31,18 +28,21 @@ func (a *App) gitHub(session string, w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusForbidden, err.Error())
 		return
 	}
-	// Those of the linked folder, not of the copy: an agent can change that one.
-	repos, err := git.GitHub(r.Context(), x.Folder)
-	if err != nil || !slices.ContainsFunc(repos, func(n string) bool { return strings.EqualFold(n, q.Repo) }) {
+	level, found := a.atGitHub(r.Context(), x, q.Repo)
+	if !found {
 		refuse(http.StatusForbidden, q.Repo+" is not a repository of this folder")
 		return
 	}
+	if level() == wire.No {
+		refuse(http.StatusForbidden, "this session may not push to "+q.Repo+", and so not use it on GitHub")
+		return
+	}
 	if !q.Reads {
-		if (q.Speaks || a.mayPush(x) != wire.Yes) && !a.opt.Agent.Ask(session, wire.Event{Tool: "GitHub", Text: q.Does, Detail: q.Text(), At: time.Now().UnixMilli()}) {
+		if (q.Speaks || level() != wire.Yes) && !a.opt.Agent.Ask(session, wire.Event{Tool: "GitHub", Text: q.Does, Detail: q.Text(), At: time.Now().UnixMilli()}) {
 			refuse(http.StatusForbidden, "the user did not approve this")
 			return
 		}
-		if a.mayPush(x) == wire.No {
+		if level() == wire.No {
 			refuse(http.StatusForbidden, "this changed in the meantime")
 			return
 		}

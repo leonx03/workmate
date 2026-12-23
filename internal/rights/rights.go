@@ -97,6 +97,7 @@ func Clone(list []wire.Folder) []wire.Folder {
 	out := make([]wire.Folder, len(list))
 	for i, f := range list {
 		out[i] = f
+		out[i].Repos = slices.Clone(f.Repos)
 		if out[i].Who = maps.Clone(f.Who); out[i].Who == nil {
 			out[i].Who = map[string]wire.Rule{}
 		}
@@ -132,7 +133,9 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 			was := *f
 			out = slices.DeleteFunc(out, func(f wire.Folder) bool { return f.Path == c.Folder })
 			up := Around(out, c.Folder)
-			return out, up != nil && !covers(was, *up), nil
+			// Its sessions can then get other repositories, from any folder around it.
+			others := len(was.Repos) > 0 && slices.ContainsFunc(out, func(f wire.Folder) bool { return len(f.Repos) > 0 && Around([]wire.Folder{f}, c.Folder) != nil })
+			return out, up != nil && (others || !covers(was, *up)), nil
 		}
 		return out, false, nil
 	}
@@ -140,6 +143,14 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 		return nil, false, errors.New("this folder is not linked: " + c.Folder)
 	}
 	switch c.What {
+	case wire.Repo:
+		// Agents see what is in a repository, so a new one gives them more.
+		i := slices.IndexFunc(f.Repos, func(r string) bool { return strings.EqualFold(r, c.Repo) })
+		if yes && i < 0 {
+			f.Repos, wider = append(f.Repos, c.Repo), true
+		} else if !yes && i >= 0 {
+			f.Repos = slices.Delete(f.Repos, i, i+1)
+		}
 	case wire.Sandbox:
 		// Without the sandbox, work that had a wall would lose it.
 		wider = !yes && f.Sandbox
@@ -163,8 +174,10 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 			f.Who[c.Account] = Of(f, c.Account)
 		} else {
 			r, in := f.Who[c.Account]
-			if !in {
+			if !in && yes {
 				r = Default
+			} else if !in {
+				r = Of(f, c.Account)
 			}
 			if r.Use = c.To; yes {
 				r.Use = ""
@@ -192,7 +205,7 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 func Same(a, b []wire.Folder) bool {
 	return slices.EqualFunc(a, b, func(f, g wire.Folder) bool {
 		return f.Path == g.Path && f.Root == g.Root && f.Sandbox == g.Sandbox && f.Direct == g.Direct && f.NoVPN == g.NoVPN && maps.Equal(f.Who, g.Who) &&
-			sameModels(f.Models, g.Models) && maps.EqualFunc(f.Known, g.Known, slices.Equal)
+			sameModels(f.Models, g.Models) && maps.EqualFunc(f.Known, g.Known, slices.Equal) && slices.Equal(f.Repos, g.Repos)
 	})
 }
 
@@ -242,6 +255,16 @@ func Describe(old, now []wire.Folder, account func(id string) string) []string {
 		}
 		if f.NoVPN != was.NoVPN {
 			add(f.Path, "the sandbox goes through the VPN: %s → %s", yesNo(!was.NoVPN), yesNo(!f.NoVPN))
+		}
+		for _, r := range was.Repos {
+			if !slices.Contains(f.Repos, r) {
+				add(f.Path, "without the repository %s; its files stay", r)
+			}
+		}
+		for _, r := range f.Repos {
+			if !slices.Contains(was.Repos, r) {
+				add(f.Path, "with the repository %s from GitHub, for everyone who may work here", r)
+			}
 		}
 		ids := slices.Collect(maps.Keys(f.Who))
 		for id := range was.Who {
@@ -311,4 +334,12 @@ func Name(list []wire.Folder, path string) string {
 
 func small(path string) string {
 	return strings.ToLower(strings.TrimRight(strings.ReplaceAll(path, `\`, "/"), "/"))
+}
+
+// Within reports whether a path is a folder or something in it, for the paths
+// of any system.
+func Within(folder, path string) bool {
+	up, ok := plain(folder)
+	p, fine := plain(path)
+	return ok && fine && (p == up || strings.HasPrefix(p, up+"/"))
 }
