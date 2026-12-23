@@ -7,10 +7,14 @@ services:
     restart: unless-stopped
     environment:
       WORKMATE_NAME: ${WORKMATE_NAME:-workmate}
+      GOMEMLIMIT: 200MiB
     volumes:
       - data:/data
     read_only: true
     cap_drop: [ALL]
+    # Far above what it needs; see Size in the plan. A fault in it stays small.
+    mem_limit: 256m
+    memswap_limit: 256m
     security_opt: ["no-new-privileges:true"]
 volumes:
   data:

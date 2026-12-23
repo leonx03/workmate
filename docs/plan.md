@@ -281,7 +281,29 @@ One sign-in per app, for all agents. The sign-in stays with the server and never
 | App memory on Linux | 400 MB with the window open, nearly all of it the browser engine of the system. Measured without a graphics card, which makes it higher | Set after measuring on a real computer |
 | App memory on Windows | 82 MB with the window open, of which 16 MB for the app itself, shortly after starting on a real computer. 160 MB on a build machine without a graphics card | 150 MB, on a real computer |
 
-Agents come on top. One that has nothing to do stops after ten minutes, and the next message starts it again in the same conversation.
+Agents come on top, see [Memory](#memory). The server gets at most 256 MB from Docker, whatever goes wrong in it. With 1,000 sessions of 1,000 steps it takes 60 MB, just after starting.
+
+## Memory
+
+Many sessions together must not fill a computer. Agents only use memory on the computers with the app; the server runs none.
+
+| Measured on Linux, with a fake model and a short conversation | |
+| --- | --- |
+| Claude Code, without work | 80 to 90 MB |
+| Codex, without work | 160 to 180 MB |
+| Either of them in a sandbox | At most 64 MB, as Docker counts: without the program files, which it can drop |
+
+A long conversation takes more, and so does what an agent starts: a build or a test can take gigabytes. So the app does not count agents, it looks at the memory.
+
+- **Before an agent starts**, there must be 1 GB for it, on top of what stays free for the rest: an eighth of the computer, at least 1 and at most 4 GB. If not, idle agents go first. If that is not enough, the message waits its turn. The session says so, and Stop takes the message back. One agent may always run.
+- **Idle agents.** One that has nothing to do stops after ten minutes, and sooner if there are more than four. The next message starts it again in the same conversation.
+- **When it runs out anyway**, because a command grows while it runs: if less than half of what should stay free is left, all idle agents stop. If that does not help within a few seconds, the session that uses most stops, if that is more than 2 GB. It says why, and its files stay.
+- **Nothing stays behind.** When an agent stops, all that it started stops too, also a server or a watcher in the background. Claude Code by itself leaves those running. After a crash of the app, Windows does this at once, and on Linux the app does it at its next start.
+- **It shows.** Each session shows what it uses, and the settings show what is free on each computer and who uses the rest.
+
+A sandbox has its own limit of 4 GB, which Docker holds. Directly on Windows, an agent with all that it started gets at most half of the memory of the computer, which Windows holds. Directly on Linux there is no such wall yet: there the app looks every five seconds, and a command that grows faster can be ahead of it. On Windows the sandboxes share the memory of the virtual machine that Docker runs in, so the app looks at that one too.
+
+On macOS the app does not see how much memory is free, and does none of this apart from the idle agents.
 
 ## Speed
 
@@ -395,6 +417,7 @@ Not in 0.2: the server inside the app, taking over, automatic updates, signed in
 - The tray icon on every Linux desktop. Some need an extension for it.
 - The app on Ubuntu 24.04 and later as it comes. Ubuntu blocks the sandbox that WebKitGTK puts around the page, and the app then stops at once. The package for Ubuntu has to bring an AppArmor profile; switching the sandbox off is not an option.
 - Notifications on a phone. They need HTTPS.
+- The memory of agents with real, long conversations, and on a real Windows computer with Docker inside WSL.
 
 ## Open questions
 
