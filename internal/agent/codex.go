@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,8 +16,8 @@ import (
 // settings that start programs, and nobody would be asked about those.
 func codexArgs(j Job) []string {
 	list := []string{}
-	for _, f := range append([]string{j.Folder}, j.Linked) {
-		if f != "" {
+	for i, f := range []string{j.Folder, j.Linked} {
+		if f != "" && (i == 0 || f != j.Folder) { // a name that is there twice makes it stop
 			name, _ := json.Marshal(f)
 			list = append(list, string(name)+`={trust_level="untrusted"}`)
 		}
@@ -27,6 +28,11 @@ func codexArgs(j Job) []string {
 	return []string{"-c", "agents.enabled=false", "-c", "features.multi_agent_v2=false",
 		"-c", "projects={" + strings.Join(list, ",") + "}", "app-server"}
 }
+
+// codexPictures goes with a tool that answers with a picture. The newer models
+// of Codex use tools from a script, where all of an answer is one text.
+const codexPictures = " Inside a script the answer is one text, and a picture is the last line of it, beginning with data:image/. " +
+	"Give that line to image() to see it, and only the text before it to text()."
 
 // codex talks to Codex, through the server it has for other programs.
 type codex struct {
@@ -162,16 +168,17 @@ type codexLine struct {
 }
 
 type codexItem struct {
-	Type    string `json:"type"`
-	ID      string `json:"id"`
-	Text    string `json:"text"`
-	Command string `json:"command"`
-	Output  string `json:"aggregatedOutput"`
-	Exit    int    `json:"exitCode"`
-	Status  string `json:"status"`
-	Server  string `json:"server"`
-	Tool    string `json:"tool"`
-	Changes []struct {
+	Type      string          `json:"type"`
+	ID        string          `json:"id"`
+	Text      string          `json:"text"`
+	Command   string          `json:"command"`
+	Output    string          `json:"aggregatedOutput"`
+	Exit      int             `json:"exitCode"`
+	Status    string          `json:"status"`
+	Server    string          `json:"server"`
+	Tool      string          `json:"tool"`
+	Arguments json.RawMessage `json:"arguments"`
+	Changes   []struct {
 		Path string `json:"path"`
 		Kind struct {
 			Type string `json:"type"`
@@ -243,8 +250,12 @@ func (c *codex) handle(raw []byte, emit func(wire.Event)) {
 		c.ask(l.ID, Action{What: wire.Write, Paths: c.paths[p.ItemID]}, "Edit", "", detail, emit)
 	case "item/tool/call":
 		go func() { // it may have to wait for a person
-			text, ok := c.r.host.Call(c.r.session, p.Tool, p.Arguments)
-			c.r.send(map[string]any{"id": l.ID, "result": map[string]any{"success": ok, "contentItems": []any{map[string]any{"type": "inputText", "text": text}}}})
+			got := c.r.host.Call(c.r.session, p.Tool, p.Arguments)
+			content := []any{map[string]any{"type": "inputText", "text": got.Text}}
+			if len(got.Image) > 0 {
+				content = append(content, map[string]any{"type": "inputImage", "imageUrl": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(got.Image)})
+			}
+			c.r.send(map[string]any{"id": l.ID, "result": map[string]any{"success": got.OK, "contentItems": content}})
 		}()
 	case "serverRequest/resolved":
 		c.r.withdraw(c.prefix+string(p.Request), emit)
@@ -303,7 +314,11 @@ func (c *codex) result(l codexLine, emit func(wire.Event)) error {
 		if c.job.Conversation == "" {
 			m, tools := c.where(), []any{}
 			for _, t := range c.r.tools {
-				tools = append(tools, map[string]any{"type": "function", "name": t.Name, "description": t.Description, "inputSchema": t.Input})
+				told := t.Description
+				if t.Pictures {
+					told += codexPictures
+				}
+				tools = append(tools, map[string]any{"type": "function", "name": t.Name, "description": told, "inputSchema": t.Input})
 			}
 			if len(tools) > 0 {
 				m["dynamicTools"] = tools
@@ -394,6 +409,9 @@ func (c *codex) item(i codexItem, done, main bool, emit func(wire.Event)) {
 		c.edits[i.ID], c.paths[i.ID] = detail, files
 	case "mcpToolCall":
 		tool, text = i.Server, i.Tool
+	case "dynamicToolCall": // of Workmate; what came back can hold a picture
+		tool, detail = i.Tool, cut(pretty(i.Arguments), maxOutput)
+		text = c.r.saidOf(i.Tool, i.Arguments)
 	default:
 		return
 	}

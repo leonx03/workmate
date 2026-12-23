@@ -230,7 +230,7 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 			case b.Type == "text" && !sub && strings.TrimSpace(b.Text) != "":
 				emit(wire.Event{Kind: wire.Text, Text: b.Text})
 			case b.Type == "tool_use":
-				emit(wire.Event{Kind: wire.Tool, ID: b.ID, Tool: b.Name, Text: r.subject(b.Input), Detail: cut(pretty(b.Input), maxOutput)})
+				emit(wire.Event{Kind: wire.Tool, ID: b.ID, Tool: b.Name, Text: r.saidOf(strings.TrimPrefix(b.Name, "mcp__workmate__"), b.Input), Detail: cut(pretty(b.Input), maxOutput)})
 			}
 		}
 	case "system":
@@ -433,12 +433,24 @@ func (c *claude) tool(l line) {
 		reply(map[string]any{"tools": list})
 	case "tools/call":
 		go func() { // it may have to wait for a person
-			text, ok := c.r.host.Call(c.r.session, m.Params.Name, m.Params.Input)
-			reply(map[string]any{"isError": !ok, "content": []any{map[string]any{"type": "text", "text": text}}})
+			got := c.r.host.Call(c.r.session, m.Params.Name, m.Params.Input)
+			content := []any{map[string]any{"type": "text", "text": got.Text}}
+			if len(got.Image) > 0 {
+				content = append(content, map[string]any{"type": "image", "mimeType": "image/jpeg", "data": got.Image})
+			}
+			reply(map[string]any{"isError": !got.OK, "content": content})
 		}()
 	default:
 		reply(map[string]any{})
 	}
+}
+
+// saidOf is subject, unless the tool has words of its own.
+func (r *run) saidOf(tool string, input json.RawMessage) string {
+	if i := slices.IndexFunc(r.tools, func(t Tool) bool { return t.Name == tool && t.Say != nil }); i >= 0 {
+		return cut(r.tools[i].Say(input), 300)
+	}
+	return r.subject(input)
 }
 
 // subject says in a few words what a tool works on.
