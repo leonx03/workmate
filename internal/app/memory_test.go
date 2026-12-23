@@ -186,8 +186,9 @@ func TestTheLargestStopsWhenMemoryRunsOut(t *testing.T) {
 	host := m.opt.Agent
 	m.say(t.Context(), "small00001", "think")
 	m.say(t.Context(), "large00001", "hog")
-	m.until("one uses much", func() bool { return host.Memory()["large00001"] > blame })
-	if n := host.Memory()["small00001"]; n == 0 || n > 200<<20 {
+	// Either of them can be the first to start.
+	m.until("one uses much and one a little", func() bool { use := host.Memory(); return use["large00001"] > blame && use["small00001"] > 0 })
+	if n := host.Memory()["small00001"]; n > 200<<20 {
 		t.Errorf("the small one uses %d MB", n>>20)
 	}
 	ctx, cancel := context.WithCancel(t.Context())

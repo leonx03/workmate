@@ -148,6 +148,9 @@ func Open(opt Options) (*App, error) {
 	opt.Agent.Mark = hex.EncodeToString(sum[:6])
 	opt.Agent.Decide, opt.Agent.Tools, opt.Agent.Call = a.decide, tools, a.call
 	opt.Agent.Emit = func(session string, ev wire.Event) {
+		if ev.Turn != nil {
+			ev.Turn.Memory = a.memory.peak(session)
+		}
 		a.outbox.add(session, ev)
 		a.notice(session, ev)
 		if ev.Kind == wire.Done {
@@ -407,7 +410,7 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	a.mu.Lock()
 	again := a.taken[c.Session+id]
 	a.taken[c.Session+id] = true
-	job := agent.Job{Session: c.Session, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History}
+	job := agent.Job{Session: c.Session, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History, Since: time.Now()}
 	if c.Room != nil {
 		job.Room = *c.Room
 	}

@@ -8,7 +8,9 @@
 // "outside: <path>", "propose: <changes>", "push" and "call: <tool> <input>"
 // for those of Workmate. "which notes?" gives back what stands between double
 // brackets in what the model gets to know beforehand. "fill: <tokens>" gets a
-// long answer, and a request for a summary a short one. Anything else is echoed.
+// long answer, and a request for a summary a short one.
+// "busy: <times>" is refused that often as too busy, and then answered.
+// Anything else is echoed.
 package main
 
 import (
@@ -22,6 +24,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -136,6 +139,27 @@ func fill(tokens string) string {
 	return strings.Repeat("lorem-", min(max(n, 1), 1<<20)*4/6)
 }
 
+var refused atomic.Int32
+
+// busy refuses a request as a provider does that has too much to do.
+func busy(w http.ResponseWriter, body []byte) bool {
+	_, after, asked := strings.Cut(string(body), `"busy: `)
+	n, _, _ := strings.Cut(after, `"`)
+	times, _ := strconv.Atoi(n)
+	if !asked {
+		return false
+	}
+	if int(refused.Load()) >= times {
+		refused.Store(0) // for the next one
+		return false
+	}
+	refused.Add(1)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	fmt.Fprint(w, `{"type":"error","error":{"type":"overloaded_error","message":"Too busy"}}`)
+	return true
+}
+
 func place(dir, file string) string {
 	if strings.HasPrefix(file, "/") || filepath.IsAbs(file) {
 		return file
@@ -161,6 +185,9 @@ func main() {
 			} `json:"output_config"`
 		}
 		body, _ := io.ReadAll(r.Body)
+		if busy(w, body) {
+			return
+		}
 		used := len(body) / 4 // about as many tokens as a real model would count
 		if err := json.Unmarshal(body, &req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)

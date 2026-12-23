@@ -100,6 +100,7 @@ type Job struct {
 	Box          Place             // that sandbox, if the agent has to start; Send takes it over
 	Room         wire.Room         // when to summarise
 	Hidden       []string          // files and folders inside this one that the agent may not read
+	Since        time.Time         // when the message came in, to measure from
 }
 
 // ErrNoBox says that the agent has to start in a sandbox, but got none.
@@ -138,11 +139,11 @@ type run struct {
 	low     int                 // what was left after the last summary
 	over    bool                // a turn ended after which a summary may come
 	idle    *time.Timer
-	began   time.Time
-	asked   time.Time     // since when a person is asked something
-	spent   time.Duration // on waiting for a person, in this turn
-	halted  bool          // a person stopped this turn
-	ended   string        // why Workmate stopped it, if it did
+	began   time.Time // when it last got work or finished it
+	halted  bool      // a person stopped this turn
+	ended   string    // why Workmate stopped it, if it did
+
+	gauge gauge
 
 	gone chan struct{} // closed when the program has ended
 }
@@ -157,8 +158,9 @@ type question struct {
 type turn struct {
 	text, model, effort string
 	room                wire.Room
-	compact             bool // make a summary; text says what must stay
-	own                 bool // Workmate itself wants that, so nobody waits for its end
+	compact             bool      // make a summary; text says what must stay
+	own                 bool      // Workmate itself wants that, so nobody waits for its end
+	since, said         time.Time // when the message came in, and when the agent could have it
 }
 
 // protocol is what differs between the agents. All but handle are called with
@@ -249,7 +251,7 @@ func (h *Host) Live() []string {
 
 // Send gives a message to the agent of a session and starts it if needed.
 func (h *Host) Send(j Job, text string) error {
-	return h.give(j, turn{text: text, model: j.Model, effort: j.Effort, room: j.Room})
+	return h.give(j, turn{text: text, model: j.Model, effort: j.Effort, room: j.Room, since: j.Since})
 }
 
 func (h *Host) give(j Job, t turn) error {
@@ -321,6 +323,9 @@ func (h *Host) start(j Job) (*run, error) {
 		r.p = newCodex(r, j)
 	} else {
 		c := &claude{r: r, model: j.Model, effort: j.Effort, brief: j.brief()}
+		if j.Conversation == "" {
+			c.used = &tally{}
+		}
 		r.p = c
 		args = claudeArgs(j)
 		if j.Account.Kind == wire.Own {
@@ -375,6 +380,10 @@ func (r *run) say(t turn) error {
 	if r.stdin == nil {
 		return errStopped
 	}
+	t.said = time.Now()
+	if t.since.IsZero() {
+		t.since = t.said
+	}
 	if r.turns > 0 {
 		r.queue = append(r.queue, t)
 		r.turns++
@@ -383,12 +392,21 @@ func (r *run) say(t turn) error {
 	return r.startLocked(t)
 }
 
+// measure starts the gauge for a turn, before the agent can say anything.
+func (r *run) measure(t turn) {
+	if t.said.IsZero() { // a summary that Workmate wants itself
+		t.since, t.said = time.Now(), time.Now()
+	}
+	r.gauge.begin(t.said.Sub(t.since), time.Since(t.said), t.own)
+}
+
 func (r *run) startLocked(t turn) error {
+	r.measure(t)
 	if err := r.p.begin(t); err != nil {
 		return err
 	}
 	r.now, r.over = t, false
-	r.turns, r.began, r.spent = 1, time.Now(), 0
+	r.turns, r.began = 1, time.Now()
 	if r.idle != nil {
 		r.idle.Stop()
 	}
@@ -400,12 +418,11 @@ func (r *run) finish(problem string, emit func(wire.Event)) {
 	r.mu.Lock()
 	own := r.now.own
 	r.over = !r.now.compact && !r.halted && (problem == "" || strings.Contains(strings.ToLower(problem), "too long"))
-	r.halted = false
 	r.turns = max(r.turns-1, 0)
-	took := time.Since(r.began)
 	r.dropAsks()
-	took -= r.spent
-	r.began, r.spent = time.Now(), 0
+	spent, took := r.gauge.end()
+	spent.Halted, r.halted = r.halted, false
+	r.began = time.Now()
 	if r.turns == 0 {
 		if r.idle != nil {
 			r.idle.Stop()
@@ -414,12 +431,14 @@ func (r *run) finish(problem string, emit func(wire.Event)) {
 		go r.host.Trim(mostIdle)
 	} else if len(r.queue) > 0 {
 		r.now = r.queue[0]
+		r.measure(r.now)
 		r.p.begin(r.now) // if this fails, the agent is gone and read says so
 		r.queue = r.queue[1:]
 	}
 	r.mu.Unlock()
+	emit(wire.Event{Kind: wire.Turned, Turn: &spent})
 	if !own {
-		emit(wire.Event{Kind: wire.Done, MS: took.Milliseconds(), Text: problem})
+		emit(wire.Event{Kind: wire.Done, MS: took, Text: problem})
 	}
 }
 
@@ -545,15 +564,7 @@ func (r *run) isStale() bool {
 
 // asksChanged keeps the time that the agent waits for a person out of the
 // time that a turn took.
-func (r *run) asksChanged() {
-	switch {
-	case len(r.asks) > 0 && r.asked.IsZero():
-		r.asked = time.Now()
-	case len(r.asks) == 0 && !r.asked.IsZero():
-		r.spent += time.Since(r.asked)
-		r.asked = time.Time{}
-	}
-}
+func (r *run) asksChanged() { r.gauge.asking(len(r.asks)) }
 
 // withdraw closes a question that the agent does not need any more.
 func (r *run) withdraw(id string, emit func(wire.Event)) {
@@ -695,7 +706,10 @@ func (r *run) rest() bool {
 }
 
 func (r *run) read(out io.Reader) {
-	emit := func(ev wire.Event) { r.host.Emit(r.session, ev) }
+	emit := func(ev wire.Event) {
+		r.gauge.see(&ev)
+		r.host.Emit(r.session, ev)
+	}
 	in := bufio.NewReaderSize(out, 64<<10)
 	for {
 		raw, err := in.ReadBytes('\n')
@@ -716,6 +730,8 @@ func (r *run) read(out io.Reader) {
 	own := r.turns == 1 && r.now.own
 	r.stdin, r.turns = nil, 0
 	r.dropAsks()
+	spent, _ := r.gauge.end()
+	spent.Halted = r.halted
 	r.mu.Unlock()
 	r.host.mu.Lock()
 	if r.host.all[r.session] == r {
@@ -733,6 +749,7 @@ func (r *run) read(out io.Reader) {
 				why += ": " + err.Error()
 			}
 		}
+		emit(wire.Event{Kind: wire.Turned, Turn: &spent})
 		if own {
 			emit(wire.Event{Kind: wire.Compacted, Auto: true, Text: why})
 			return

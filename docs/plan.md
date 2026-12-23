@@ -240,6 +240,23 @@ Each model holds a different amount of text, its window. Above the message a bar
 
 **Before you send** the page says so when a message is larger than the chosen model holds, when another model of the account has to compact the conversation first, and when another account gets only a part of it.
 
+### Diagnostics
+
+For each session you can see what every turn took and why it was slow, dear or wrong, in the same way for Claude Code, Codex and own models. Tap **Done in …** under an answer, or choose **Diagnostics** behind the three dots of the session. Settings, Diagnostics compares the models over the last seven days.
+
+| What | From |
+| --- | --- |
+| Time: getting ready (the copy of the folder, the sandbox, waiting for memory), waiting in line, starting the agent, the model, tools, waiting for a person, a summary | The app, from the steps that pass by. Each moment counts once, so the parts add up |
+| Time to the first sign of the model, and how often each tool was used, failed and how long it took | The same |
+| Tokens in and out, how much of that came from the cache, requests, and trying again after a fault | The agent |
+| Questions to a person, what they refused, and what the rights of the folder answered by themselves | Workmate |
+| How full the conversation was, memory at its highest, the model that really answered, the version of the agent, and why it ended | Workmate and the agent |
+
+- **Only measurements.** Numbers, names of tools and models, and one of a few words for what went wrong. No message, command, path or text of an error. **Copy measurements** therefore gives something that you can show to others, and a test holds it to that. The conversation itself stays where it was.
+- **They stay on your own server**, with the session, and go when the session is deleted. Nothing is sent anywhere.
+- **Nothing is kept twice.** The app adds one line of some 300 bytes to each turn. The server makes the rest from the steps of the session, when somebody looks: 6 milliseconds for a session of 1,000 steps, and 0.9 seconds for a week with 200 of those.
+- Not everything is known. Codex does not tell of each time that it tries again. The first turn after Claude Code restarts leaves out the tokens of its helpers. Turns from before this version have no times, only how they ended.
+
 ## Instructions, skills and memory
 
 What an agent gets to know beside your message is a **note**. There are three kinds:
@@ -313,11 +330,11 @@ Agents come on top, see [Memory](#memory). The server gets at most 256 MB from D
 
 Many sessions together must not fill a computer. Agents only use memory on the computers with the app; the server runs none.
 
-| Measured on Linux, with a fake model and a short conversation | |
+| Measured with a fake model and a short conversation | |
 | --- | --- |
-| Claude Code, without work | 80 to 90 MB |
-| Codex, without work | 160 to 180 MB |
-| Either of them in a sandbox | At most 64 MB, as Docker counts: without the program files, which it can drop |
+| Claude Code, without work | 80 to 150 MB on Linux, 170 MB on Windows |
+| Codex, without work | 160 to 180 MB on Linux, 50 MB on Windows |
+| Either of them in a sandbox | 60 to 100 MB on Linux, as Docker counts: without the program files, which it can drop |
 
 A long conversation takes more, and so does what an agent starts: a build or a test can take gigabytes. So the app does not count agents, it looks at the memory.
 
@@ -345,6 +362,30 @@ Speed is a requirement. Each version is measured on the same computer and phone,
 | From the agent's output to the screen on the same network | 50 milliseconds, of which at most 5 in Workmate itself | 0.09 milliseconds median and 0.3 at the slowest 1 percent in the server, on one computer |
 
 The time a model takes to think is not in these numbers. It is far larger than all of them together, so what makes Workmate feel fast is showing each piece at once, not waiting for a whole answer.
+
+## Look
+
+The page is one style everywhere, and every change to it is checked against these rules. `node check/look.js` opens every screen and every state in between on made-up data, on a phone and in the window. It takes about ten seconds and needs no server. It measures the first list, and leaves pictures in `look/` for the second.
+
+Measured, and a mistake stops the build:
+
+- One left edge for what is under each other. Nothing sticks out of the screen or is cut off without "…".
+- Controls next to each other are equally high and level, with at least 6 pixels between them, and with room under the text above.
+- Buttons at the side of a row start at its top and do not float halfway.
+- On a phone everything you tap is at least 44 pixels high.
+- At most one main button in a row, a question or a dialog.
+
+Looked at, by whoever makes the change:
+
+- A step that is still to do has a block of its own, over the whole width, under what it belongs to. It shows only what can be done now: a button that began something goes away until it is over.
+- What is busy says so, what went wrong says what to do, and what is empty says how to begin.
+- What is drawn again stays where it was: the place on the page, what was typed, and what was unfolded.
+- A step of the agent is one line: what it used, on what, and how it went. The whole command, the full name of the tool and what came back are under it, folded.
+- Space sets things apart before lines do. The spaces, sizes and colours come from the names at the top of the style, not from new numbers.
+
+What an agent writes shows as markdown, also while it comes in: headings, bold, lists, tables, quotes, code and links. It is not to be trusted, so it only ever becomes those parts of the page, never HTML of its own. A picture is not fetched but shown as a link, only web addresses can be clicked, and a link with other words than its address shows where it goes. The check tries to get around this, and tries text made to be slow.
+
+A new part of the page brings its states to `check/look.js`, with the ones that are easy to forget: busy, wrong, empty, and with long text.
 
 ## Language: Go
 
@@ -391,7 +432,8 @@ Each step works on its own. After each one we decide whether to go on.
 | **0.2.1** Side by side | A copy of the folder for each session, and its pull requests with what reviewers think | Two sessions write the same file and do not see each other's; a review shows on the phone |
 | **0.2.2** Order in the list | Sessions by folder, and in groups by who has to do something; archiving and deleting | A deleted session is gone from server and phone, and its copy only if no work gets lost; an agent cannot delete |
 | **0.2.3** Context | How full a conversation is, and compacting: automatic, by hand, or at a limit per model | The real agents fill a conversation and compact it when asked, at the limit, and not when it is off |
-| **0.2.4** Notes | Instructions, skills and memory for each folder, the same for every model | Each agent knows a note at its start and after a change; a folder next to it does not; an agent cannot write one without approval |
+| **0.2.4** Diagnostics | What each turn took and why it was slow, dear or wrong, for every agent | The real agents with a fake model that is slow, too busy or waits for a person; nothing of the conversation in what comes out |
+| **0.2.5** Notes | Instructions, skills and memory for each folder, the same for every model | Each agent knows a note at its start and after a change; a folder next to it does not; an agent cannot write one without approval |
 | **0.3** Taking over | A second computer goes on with a session. The app can be the server too | Cut the first computer off mid-turn; the second goes on within a minute, with the files |
 | **0.4** Private models | A separate store for sessions with own models | A test fails to read a private model's sessions |
 | **0.5** Folder rights and moving | Real folders may be linked, with rights per account and a sandbox (built, ahead of 0.3 and 0.4), and the server can move to an always-on computer | Tests that try to get out of the sandbox, and fail. After a move, phone and app work without linking again |

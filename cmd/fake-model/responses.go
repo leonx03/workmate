@@ -25,6 +25,9 @@ func responses(w http.ResponseWriter, r *http.Request) {
 		} `json:"input"`
 	}
 	body, _ := io.ReadAll(r.Body)
+	if busy(w, body) {
+		return
+	}
 	if err := json.Unmarshal(body, &req); err != nil || len(req.Input) == 0 {
 		http.Error(w, "unreadable request", http.StatusBadRequest)
 		return
