@@ -340,6 +340,26 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   must(true, 'a right that goes away on the phone is in the history of the computer');
   await w.getByRole('button', {name: 'Remove'}).nth(1).waitFor();
   await shot(w, 'window-settings');
+  // Another computer from a session, and the shared files.
+  await w.getByRole('button', {name: 'Off', exact: true}).click();
+  await w.getByRole('button', {name: 'On', exact: true}).waitFor();
+  await shot(w, 'window-far');
+  await p.locator('input[type=file]').setInputFiles({name: 'list.txt', mimeType: 'text/plain', buffer: Buffer.from('from the phone')});
+  await p.locator('.it', {hasText: 'list.txt'}).getByRole('link', {name: 'Save'}).waitFor();
+  const [saved] = await Promise.all([p.waitForEvent('download'), p.locator('.it', {hasText: 'list.txt'}).getByRole('link', {name: 'Save'}).click()]);
+  must(saved.suggestedFilename() === 'list.txt', 'a person shares a file from the phone and saves it');
+  must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'the shared files fit on the phone');
+  await p.locator('.it', {hasText: 'list.txt'}).scrollIntoViewIfNeeded();
+  await shot(p, 'files');
+  if (await p.getByRole('button', {name: 'Back to the list'}).isVisible()) await p.goBack();
+  await p.getByRole('button', {name: /hello from the phone/}).click();
+  await p.getByRole('textbox', {name: 'Message'}).fill(`call: use_computer {"do":"run","computer":"${await w.evaluate(() => app.name)}","command":"echo over there","reason":"You asked for it."}`);
+  await p.getByRole('button', {name: 'Send'}).click();
+  await p.getByText(/May I run this on /).waitFor();
+  await shot(p, 'far-ask');
+  await p.getByRole('button', {name: 'Approve', exact: true}).click();
+  await p.getByText(/The tool said: over there/).waitFor();
+  must(true, 'a session runs a command on a computer after a yes on the phone');
   await w.getByRole('combobox', {name: 'Kind of account'}).selectOption({label: 'Own models'});
   await w.getByRole('textbox', {name: 'Address'}).waitFor();
   await shot(w, 'window-own');

@@ -247,6 +247,7 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 		}
 		if rights.Around(a.Config().Folders, w.Folder) != nil {
 			dir := filepath.Join(w.Folder, git.Dir, name)
+			os.RemoveAll(dir + sharedExt)
 			if len(w.Copies) > 0 {
 				clean(a.forgetCopies(short, c.Session, w))
 			} else if w.Dir == dir {
