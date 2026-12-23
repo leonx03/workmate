@@ -307,3 +307,75 @@ func TestArchiveAndDelete(t *testing.T) {
 	}
 	cut()
 }
+
+// A summary is asked for once, of a session at rest, and the choice for a
+// model reaches the computer.
+func TestCompact(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("phone", "")
+	hello := wire.Hello{Accounts: []wire.Account{{ID: "a", Kind: wire.Own}}, Folders: []string{"/x"}}
+	cmds, cut := n.connect("pc", "key", hello)
+	if got := n.do("phone", "", "POST", "/api/rooms", map[string]any{"kind": "own", "model": "m", "limit": 30000}); got != 204 {
+		t.Fatal(got)
+	}
+	n.do("phone", "", "POST", "/api/rooms", map[string]any{"kind": "own", "model": "other", "manual": true})
+	if got := n.do("phone", "", "POST", "/api/rooms", map[string]any{"kind": "own", "model": "m", "limit": -1}); got != 400 {
+		t.Error("a limit below zero: ", got)
+	}
+	n.do("phone", "", "POST", "/api/sessions", map[string]string{"computer": pc, "folder": "/x", "account": "a", "model": "m", "text": "one"})
+	c := command(t, cmds)
+	if c.Room == nil || *c.Room != (wire.Room{Limit: 30000}) {
+		t.Fatalf("%+v", c.Room)
+	}
+	i := int64(0)
+	tell := func(evs ...wire.Event) wire.Session {
+		for _, ev := range evs {
+			i++
+			ev.Src, ev.N = "r", i
+			n.do("pc", "key", "POST", "/api/app/events", []wire.Posted{{Session: c.Session, Event: ev}})
+		}
+		s, _ := n.srv.store.Session(c.Session)
+		return s
+	}
+	ask := func(want int) {
+		t.Helper()
+		if got := n.do("phone", "", "POST", "/api/sessions/"+c.Session+"/compact", map[string]string{"text": "the names"}); got != want {
+			t.Fatalf("%d, want %d", got, want)
+		}
+	}
+	tell(wire.Event{Kind: wire.Got, ID: wire.User + ":" + c.ID}, wire.Event{Kind: wire.Agent, ID: "talk", Account: "a"})
+	ask(409) // at work
+	tell(wire.Event{Kind: wire.Done})
+	ask(409) // nothing known of how full it is
+	if s := tell(wire.Event{Kind: wire.Measured, Context: &wire.Context{Used: 20000, Size: 65536, Stop: 44344}}); s.Context == nil || s.Context.Used != 20000 {
+		t.Fatalf("%+v", s.Context)
+	}
+	ask(204)
+	ask(409) // once is enough
+	c2 := command(t, cmds)
+	if c2.Type != wire.Compact || c2.Text != "the names" || c2.Agent != "talk" || c2.Model != "m" {
+		t.Fatalf("%+v", c2)
+	}
+	if s := tell(wire.Event{Kind: wire.Got, ID: wire.Compact + ":" + c2.ID}); !s.Compacting || s.State != wire.Running || s.Queued {
+		t.Fatalf("%+v", s)
+	}
+	s := tell(wire.Event{Kind: wire.Compacted, OK: true, Before: 20000, After: 5000}, wire.Event{Kind: wire.Done},
+		wire.Event{Kind: wire.Measured, Context: &wire.Context{Used: 5000, Size: 65536}})
+	if s.Compacting || s.State != wire.Idle || s.Context.Stop != 44344 {
+		t.Fatalf("%+v %+v", s, s.Context)
+	}
+	// One that Workmate began itself does not stay open after a restart.
+	tell(wire.Event{Kind: wire.Compacting})
+	cut()
+	cmds, _ = n.connect("pc", "key", hello)
+	for range 200 {
+		if s, _ = n.srv.store.Session(c.Session); !s.Compacting {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if s.Compacting || s.State != wire.Idle {
+		t.Fatalf("%+v", s)
+	}
+}

@@ -313,15 +313,21 @@ func ownModels(ctx context.Context, a Account) (map[string]int, []wire.Model, er
 }
 
 // ownModel makes Claude Code use one model for everything it does, within
-// what that model can hold.
-func ownModel(a Account, model string) []string {
+// what that model can hold. If the server does not say how much that is, a
+// person may have. It returns 0 if nobody knows.
+func ownModel(a Account, model string, size int) ([]string, int) {
 	env := []string{"ANTHROPIC_DEFAULT_OPUS_MODEL=" + model, "ANTHROPIC_DEFAULT_SONNET_MODEL=" + model,
 		"ANTHROPIC_DEFAULT_HAIKU_MODEL=" + model, "CLAUDE_CODE_SUBAGENT_MODEL=" + model}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if sizes, _, _ := ownModels(ctx, a); sizes[model] > 0 {
-		env = append(env, fmt.Sprintf("CLAUDE_CODE_MAX_CONTEXT_TOKENS=%d", sizes[model]),
-			fmt.Sprintf("CLAUDE_CODE_MAX_OUTPUT_TOKENS=%d", min(32000, sizes[model]/4)))
+		size = sizes[model]
 	}
-	return env
+	if size > 0 {
+		// Claude Code keeps the room for one answer free, so in a small model
+		// a long answer would cost much of the conversation.
+		env = append(env, fmt.Sprintf("CLAUDE_CODE_MAX_CONTEXT_TOKENS=%d", size),
+			fmt.Sprintf("CLAUDE_CODE_MAX_OUTPUT_TOKENS=%d", min(32000, size/8)))
+	}
+	return env, size
 }

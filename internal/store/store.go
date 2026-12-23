@@ -163,6 +163,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 	case wire.Created:
 		s.sum.Title, s.sum.Computer, s.sum.Folder, s.sum.Place = ev.Text, ev.Computer, ev.Folder, ev.Place
 	case wire.User:
+		if ev.Account != s.sum.Account {
+			s.sum.Context = nil // the other one starts anew
+		}
 		s.sum.Account, s.sum.Model, s.sum.Effort, s.sum.Auto, s.sum.Own = ev.Account, ev.Model, ev.Effort, ev.Auto, ev.Own
 		if s.sum.State != wire.Asking {
 			s.sum.State = wire.Running
@@ -171,6 +174,25 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.pending = append(s.pending, ev)
 	case wire.Archive:
 		s.sum.Archived = ev.OK
+	case wire.Compact:
+		if s.sum.State != wire.Asking {
+			s.sum.State = wire.Running
+		}
+		s.sum.Compacting = true
+		s.pending = append(s.pending, ev)
+	case wire.Compacting:
+		s.sum.Compacting = true
+	case wire.Compacted:
+		s.sum.Compacting = false
+	case wire.Measured:
+		if c := ev.Context; c != nil {
+			now := *c
+			// While the agent does not summarise by itself, it does not say where it would.
+			if old := s.sum.Context; now.Stop == 0 && old != nil && old.Size == now.Size {
+				now.Stop = old.Stop
+			}
+			s.sum.Context = &now
+		}
 	case wire.Text, wire.Tool:
 		if s.sum.State != wire.Asking {
 			s.sum.State = wire.Running
@@ -193,7 +215,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		for _, p := range s.pending {
 			if CommandID(p) != ev.ID {
 				keep = append(keep, p)
-			} else if p.Kind == wire.User {
+			} else if ForAgent(p.Kind) {
 				s.turns++
 			}
 		}
@@ -205,10 +227,11 @@ func (s *session) apply(ev wire.Event, size int64) {
 	case wire.PRs:
 		s.sum.PRs = ev.PRs
 	case wire.Done, wire.Stopped:
+		s.sum.Compacting = false
 		clear(s.asks)
 		keep := s.pending[:0]
 		for _, p := range s.pending {
-			if p.Kind == wire.User {
+			if ForAgent(p.Kind) {
 				keep = append(keep, p)
 			}
 		}
@@ -224,8 +247,11 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.sum.State = wire.Failed
 		}
 	}
-	s.sum.Queued = s.sum.State == wire.Running && s.turns == 0 && slices.ContainsFunc(s.pending, func(p wire.Event) bool { return p.Kind == wire.User })
+	s.sum.Queued = s.sum.State == wire.Running && s.turns == 0 && slices.ContainsFunc(s.pending, func(p wire.Event) bool { return ForAgent(p.Kind) })
 }
+
+// ForAgent says that something is work for the agent, which ends with Done.
+func ForAgent(kind string) bool { return kind == wire.User || kind == wire.Compact }
 
 // CommandID names a message or answer, for the computer to confirm.
 func CommandID(ev wire.Event) string { return ev.Kind + ":" + ev.ID }
