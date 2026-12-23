@@ -87,7 +87,7 @@ The app has **Settings, Folders**. Choose **Choose folder** and pick one in the 
 - which accounts may work there. Who is not on the list cannot start there
 - for each of those accounts: change files, run commands, use the internet and push, each with yes, ask each time, or no
 
-A new folder begins with the sandbox on and direct work off. Your own models may work there: files and commands in the sandbox go without a question, the internet and pushing ask. Outside accounts wait until you let them in. Rights per connector come with [Connectors](#connectors).
+A new folder begins with the sandbox on and direct work off. Your own models may work there: files and commands in the sandbox go without a question, the internet and pushing ask. Outside accounts wait until you let them in. A folder inside a linked one begins with a copy of the rights of that one; a later change to the outer folder does not change the inner one. Rights per connector come with [Connectors](#connectors).
 
 | | In the sandbox | Directly on the computer |
 | --- | --- | --- |
@@ -103,6 +103,8 @@ A command can change files, so it never gets more than the right to change files
 **Widening counts on one computer, narrowing counts everywhere.** Linking a folder or giving more rights is only possible in the window of the computer that has the folder. A phone shows the rights and can take them away; that counts for every linked folder with the same name, on every computer, also on one that is off and comes back later. Accounts are matched by kind and name. Unlinking, and switching the sandbox on or off, stay on one computer. One lost phone therefore cannot open a folder.
 
 **Where it is kept.** The rights are on the computer, next to the link itself, with a history of every change that you can put back. The server only passes narrowings on, in a numbered list. It holds no rights that it could give, so whoever takes over the server cannot widen anything. The price: a new computer starts without the rules of the others.
+
+**Its name.** A folder is called by its path from the outermost linked folder around it, in small letters, such as `work/shop`. Two folders on two computers with the same name are the same folder to Workmate: narrowings and [notes](#instructions-skills-and-memory) count for both.
 
 **From a session.** You can ask an agent to change the setup, for example "let my second account work here too". The agent has a tool to propose that. Workmate itself shows what would change, in its own words, and nothing happens before you approve. More rights can only be approved in the window of that computer; a phone can refuse them. An agent sees only the folders in which its own account may work.
 
@@ -211,6 +213,26 @@ Own models run in Claude Code as well, and not in a third agent. That way there 
 
 **Private.** A session with an own model goes to an outside model only after a separate confirmation, and the server refuses it otherwise. Still to do: a separate store for private sessions, which other models cannot read.
 
+## Instructions, skills and memory
+
+What an agent gets to know beside your message is a **note**. There are three kinds:
+
+| Kind | What the agent gets |
+| --- | --- |
+| Instructions | The whole text, in every session. One for each folder, so keep it short and let it point to the rest |
+| Skill | Its name and one line on when it is useful. The agent reads the text when it needs it, and you start one with `/name` |
+| Memory | The same as a skill, for facts and decisions |
+
+- **They begin empty.** Workmate takes over nothing from the settings of Claude Code or Codex, or from a `CLAUDE.md` or `AGENTS.md`.
+- **They are the same for every model.** Workmate gives the text to the agent itself, so Claude, ChatGPT and own models read the same words. A skill can be limited to some models: to `claude`, `chatgpt` or `local`, or to a part of the name of a model. The app checks that. Another model does not see the skill, cannot read it and cannot start it. What a model has read stays in the conversation, also when you switch to another model.
+- **They belong to a folder.** A note counts in its folder and in the folders in it. A note without a folder counts everywhere. If two have the same name, the nearest one counts. Folders next to each other do not see each other's notes, also not by asking.
+- **They are on the server, not in files.** An agent can write files in its folder, so a file with instructions would be a way to steer later sessions. An agent has a tool to propose a note. You see the difference, and nothing is kept before you approve. Only a device that may approve can write one itself.
+- **Every version is kept**, with who wrote it, and you can put an older one back.
+
+Agents record their instructions at the start of a conversation and use those again when it goes on. A session that is under way therefore gets a changed note with your next message.
+
+The limits: 16 KB for instructions and memory, 64 KB for a skill, 60 notes of a kind for each folder. Still to do: skills with scripts and other files next to the text.
+
 ## Coordinator and threads
 
 A project has a goal, memory, files and a coordinator. The coordinator hands out work as threads, on any linked computer and with any allowed model, and collects the results. One list shows everything that waits for you.
@@ -226,10 +248,11 @@ One sign-in per app, for all agents. The sign-in stays with the server and never
 - Work directly on the computer has no wall. That is why commands always ask there.
 - An agent on a linked computer must not be able to approve its own requests. Approving is done in the app window or on a phone, and the app does not offer the page to other programs on the computer.
 - The server therefore refuses approvals from every linked computer: from the app's own connection, and from a browser on that computer. The app window gives the answer to its own agent directly, without the server. A question on one computer cannot be answered in the window of another one; a phone can answer all of them.
-- Directly on the computer, Claude Code asks before everything except reading, and changing files if the folder allows that. It does not load settings, hooks or MCP servers from files, because an agent could write those. As a result, it does not read a `CLAUDE.md` either.
+- Directly on the computer, Claude Code asks before everything except reading, and changing files if the folder allows that. It does not load settings, hooks or MCP servers from files, because an agent could write those. As a result, it does not read a `CLAUDE.md` either; [notes](#instructions-skills-and-memory) take that place.
 - Codex asks before every command, also before reading. It treats every folder as not trusted, because settings in a trusted one can start programs without a question. On Linux an approved command still runs in the sandbox of Codex: it can write only in the linked folder and in temporary folders, and has no network. On Windows Workmate does not use that sandbox yet, so there an approved command has all your rights.
 - **What this version does not stop:**
   - Directly on the computer, a command that you approve runs with all the rights of your account. Read it before you approve it.
+  - Such a command could also use the app's own sign-in at the server, and with that write a [note](#instructions-skills-and-memory) without asking. The list of versions then shows it.
   - In the sandbox, a host that you allow can receive everything that is in the sandbox. The provider of the model sees what the agent reads, as always.
   - Code that an agent wrote is only code until you run it outside the sandbox. Look at a branch before you do.
   - A container shares the kernel of the computer. A fault in that kernel or in Docker can be a way out; a virtual machine would be a stronger wall.
@@ -307,6 +330,7 @@ Each step works on its own. After each one we decide whether to go on.
 | **0.2** Accounts and models | Several accounts of Claude and ChatGPT, own models, and their usage. The account, model and effort are chosen in the chat | The real agents with a fake model on Windows and Linux; a message with each kind of account on a real computer |
 | **0.2.1** Side by side | A copy of the folder for each session, and its pull requests with what reviewers think | Two sessions write the same file and do not see each other's; a review shows on the phone |
 | **0.2.2** Order in the list | Sessions by folder, and in groups by who has to do something; archiving and deleting | A deleted session is gone from server and phone, and its copy only if no work gets lost; an agent cannot delete |
+| **0.2.3** Notes | Instructions, skills and memory for each folder, the same for every model | Each agent knows a note at its start and after a change; a folder next to it does not; an agent cannot write one without approval |
 | **0.3** Taking over | A second computer goes on with a session. The app can be the server too | Cut the first computer off mid-turn; the second goes on within a minute, with the files |
 | **0.4** Private models | A separate store for sessions with own models | A test fails to read a private model's sessions |
 | **0.5** Folder rights and moving | Real folders may be linked, with rights per account and a sandbox (built, ahead of 0.3 and 0.4), and the server can move to an always-on computer | Tests that try to get out of the sandbox, and fail. After a move, phone and app work without linking again |

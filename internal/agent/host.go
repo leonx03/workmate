@@ -86,6 +86,7 @@ type Job struct {
 	Effort       string   // the same
 	Conversation string   // to go on with
 	History      string   // what was said before, for a new conversation
+	Notes        string   // what the user wants it to know
 	Boxed        bool     // it works in a sandbox, and never outside one
 	Box          Place    // that sandbox, if the agent has to start; Send takes it over
 	Hidden       []string // folders inside this one that the agent may not read
@@ -106,6 +107,7 @@ type run struct {
 	session string
 	folder  string
 	account Account
+	notes   string
 	cmd     *exec.Cmd
 	stderr  *tail
 	p       protocol
@@ -244,6 +246,11 @@ func (h *Host) Send(j Job, text string) error {
 		}
 		r = nil
 	}
+	// Other notes need a new start. An agent at work keeps those it has, and so
+	// does one in a sandbox without a new one to start in.
+	if r != nil && r.notes != j.Notes && j.Boxed == (j.Box != nil) && r.rest() {
+		r = nil
+	}
 	if r != nil && r.say(turn{text, j.Model, j.Effort}) == nil {
 		return nil
 	}
@@ -268,7 +275,7 @@ func (h *Host) start(j Job) (*run, error) {
 	if j.Boxed != (j.Box != nil) {
 		return nil, ErrNoBox
 	}
-	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, box: j.Box, stderr: &tail{}, asks: map[string]question{}, gone: make(chan struct{})}
+	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, notes: j.Notes, box: j.Box, stderr: &tail{}, asks: map[string]question{}, gone: make(chan struct{})}
 	args := codexArgs(j)
 	var env []string
 	if j.Box != nil {
@@ -279,7 +286,7 @@ func (h *Host) start(j Job) (*run, error) {
 	if j.Account.Kind == wire.OpenAI {
 		r.p = newCodex(r, j)
 	} else {
-		r.p = &claude{r: r, model: j.Model, effort: j.Effort}
+		r.p = &claude{r: r, model: j.Model, effort: j.Effort, brief: j.brief()}
 		args = claudeArgs(j)
 		if j.Account.Kind == wire.Own {
 			env = append(env, ownModel(j.Account, j.Model)...)
@@ -455,15 +462,16 @@ func (r *run) decide(a Action) string {
 	return r.host.Decide(r.session, a)
 }
 
-// Ready reports whether the agent of a session runs and can take a message.
-func (h *Host) Ready(session, account string) bool {
+// Ready reports whether the agent of a session runs and can take a message, with
+// these notes or while it is at work.
+func (h *Host) Ready(session, account, notes string) bool {
 	r := h.get(session)
 	if r == nil {
 		return false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.stdin != nil && !r.stale && r.account.ID == account
+	return r.stdin != nil && !r.stale && r.account.ID == account && (r.turns > 0 || r.notes == notes)
 }
 
 // Renew lets a session start a new agent at its next message, because what
@@ -641,6 +649,14 @@ const boxNote = `You work in a sandbox that Workmate made: a container with its 
 	`There is no sign-in here: to push, use the push tool of Workmate, not git push. ` +
 	`A command that uses the internet waits until the user allows that host, and fails if they do not. ` +
 	`If you need other rights, propose them with propose_setup.`
+
+// brief is what an agent gets to know on top of what it knows itself.
+func (j Job) brief() string {
+	if j.Box == nil {
+		return j.Notes
+	}
+	return strings.TrimSpace(boxNote + "\n\n" + j.Notes)
+}
 
 // boxEnv is what an agent in a sandbox needs to know. Its key, if any, stays
 // outside: the way out of the sandbox adds it.

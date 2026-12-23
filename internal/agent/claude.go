@@ -37,9 +37,6 @@ func claudeArgs(j Job) []string {
 		"--permission-mode", "manual", "--permission-prompt-tool", "stdio",
 		"--setting-sources", "", "--strict-mcp-config",
 		"--mcp-config", tools, "--disallowedTools", off}
-	if j.Box != nil {
-		a = append(a, "--append-system-prompt", boxNote)
-	}
 	if conversation != "" {
 		a = append(a, "--resume", conversation)
 	}
@@ -58,13 +55,14 @@ type claude struct {
 	model        string
 	effort       string
 	conversation string
+	brief        string
 	greeted      bool
 }
 
 func (c *claude) begin(t turn) error {
 	if !c.greeted {
 		c.greeted = true
-		if err := c.control(map[string]any{"subtype": "initialize", "sdkMcpServers": []string{"workmate"}}); err != nil {
+		if err := c.control(map[string]any{"subtype": "initialize", "sdkMcpServers": []string{"workmate"}, "appendSystemPrompt": c.brief}); err != nil {
 			return err
 		}
 	}

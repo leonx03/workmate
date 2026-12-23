@@ -150,7 +150,7 @@ func (s *Server) narrow(w http.ResponseWriter, r *http.Request, c caller) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	x := cut{Cut: wire.Cut{At: time.Now().UnixMilli(), By: c.name, Folder: rights.Base(q.Folder), What: q.What, To: q.To}}
+	x := cut{Cut: wire.Cut{At: time.Now().UnixMilli(), By: c.name, Folder: rights.Name(folders, q.Folder), What: q.What, To: q.To}}
 	if q.Account != "" {
 		i := slices.IndexFunc(accounts, func(a wire.Account) bool { return a.ID == q.Account })
 		if i < 0 {

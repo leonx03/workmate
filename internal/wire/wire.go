@@ -205,11 +205,45 @@ type Cut struct {
 	N       int64  `json:"n"`
 	At      int64  `json:"at"`
 	By      string `json:"by"`
-	Folder  string `json:"folder"` // the last part of the path
+	Folder  string `json:"folder"` // its name, as in rights.Name
 	Kind    string `json:"kind,omitempty"`
 	Account string `json:"account,omitempty"` // its name
 	What    string `json:"what"`
 	To      string `json:"to"`
+}
+
+// Kinds of Note.
+const (
+	Instructions = "instructions" // agents always get these, in full
+	Skill        = "skill"        // a way of working, for when it is needed
+	Memory       = "memory"       // what earlier sessions learned
+)
+
+// Note is one version of a text that a person wants agents to know. The server
+// keeps it, and only a person changes it.
+type Note struct {
+	Kind   string `json:"kind"`
+	Folder string `json:"folder"`         // its name, as in rights.Name; empty is every folder
+	Name   string `json:"name,omitempty"` // empty for instructions
+	About  string `json:"about,omitempty"`
+	Text   string `json:"text,omitempty"`
+	Gone   bool   `json:"gone,omitempty"` // this version removes it
+
+	// Models says who gets a skill, if not every model: "claude", "chatgpt" or
+	// "local" for a kind of account, or a part of the name of a model.
+	Models []string `json:"models,omitempty"`
+
+	N       int64  `json:"n"` // of this version, over all notes
+	At      int64  `json:"at"`
+	By      string `json:"by"`
+	Session string `json:"session,omitempty"` // if an agent proposed it there
+}
+
+// NoteChange is a new version of a note. Was is the N of the version that the
+// person saw, or 0 if there was none.
+type NoteChange struct {
+	Note
+	Was int64 `json:"was"`
 }
 
 // Kinds of Account.
@@ -276,6 +310,7 @@ type State struct {
 	Sessions  []Session  `json:"sessions"`
 	Computers []Computer `json:"computers"`
 	Devices   []Device   `json:"devices"`
+	Notes     []Note     `json:"notes"` // without their texts
 }
 
 // Peer is who is at the other end of a connection. The network vouches for

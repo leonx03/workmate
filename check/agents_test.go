@@ -111,7 +111,7 @@ func TestAgents(t *testing.T) {
 			if err != nil || !look.SignedIn || len(look.Models) == 0 {
 				t.Fatalf("%+v %v", look, err)
 			}
-			job := agent.Job{Session: "s", Folder: folder, Account: c.account, Model: c.model, History: "User: the secret word is plum"}
+			job := agent.Job{Session: "s", Folder: folder, Account: c.account, Model: c.model, History: "User: the secret word is plum", Notes: "[[noted]]"}
 			say := func(text string) {
 				t.Helper()
 				if err := h.Send(job, text); err != nil {
@@ -139,6 +139,13 @@ func TestAgents(t *testing.T) {
 				wait(wire.Done)
 			}
 			job = was
+
+			// What the user wrote down reached the model at the start.
+			say("which notes?")
+			if ev := wait(wire.Text); ev.Text != "I know: [[noted]]" {
+				t.Errorf("%q", ev.Text)
+			}
+			wait(wire.Done)
 
 			say("run: echo yes > " + c.account.Kind + ".txt")
 			ask := wait(wire.Ask)

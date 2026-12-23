@@ -68,8 +68,8 @@ func (c *codex) where() map[string]any {
 	}
 	m := map[string]any{"cwd": c.job.Folder, "approvalPolicy": "untrusted", "approvalsReviewer": "user", "sandbox": sandbox,
 		"config": map[string]any{"web_search": "disabled"}}
-	if c.job.Box != nil {
-		m["developerInstructions"] = boxNote
+	if b := c.job.brief(); b != "" {
+		m["developerInstructions"] = b
 	}
 	if c.job.Model != "" {
 		m["model"] = c.job.Model

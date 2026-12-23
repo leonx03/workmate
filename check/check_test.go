@@ -366,9 +366,63 @@ func TestQuickCheck(t *testing.T) {
 	w.ownCopies(computer)
 	step("two sessions in one folder do not touch each other's files, and show their pull requests; deleting one keeps work that is nowhere else")
 
+	w.notes(computer)
+	step("a session proposes a memory; after approval on the phone a new session knows it, and an open one hears of it")
+
 	stats, _ := exec.Command("docker", "stats", "--no-stream", "--format", "{{.MemUsage}}", "workmate-check-server-1").Output()
 	t.Logf("server memory: %s", strings.TrimSpace(string(stats)))
 	w.page(id, phone)
+}
+
+// notes lets a session propose something to remember.
+func (w *world) notes(computer wire.Computer) {
+	w.t.Helper()
+	begin := func(text string) string {
+		var made struct{ ID string }
+		q := map[string]string{"computer": computer.ID, "folder": w.folder, "account": computer.Accounts[0].ID, "text": text}
+		if code, text := do(w.phone, "POST", "/api/sessions", q, &made); code != 200 {
+			w.t.Fatal(code, text)
+		}
+		return made.ID
+	}
+	list := func() []wire.Note {
+		var r struct{ Notes []wire.Note }
+		do(w.phone, "GET", "/api/notes", nil, &r)
+		return r.Notes
+	}
+	id := begin(`call: propose_note {"kind":"memory","name":"colour","about":"[[the colour of the shop]]","text":"it is blue","reason":"You said so."}`)
+	ask := w.waitEvent(id, wire.Ask, 1)
+	if !strings.Contains(ask.Detail, "+ it is blue") || !strings.Contains(ask.Detail, "You said so.") {
+		w.t.Errorf("the question does not show the text: %+v", ask)
+	}
+	if n := list(); len(n) != 0 {
+		w.t.Fatalf("kept without approval: %+v", n)
+	}
+	do(w.phone, "POST", "/api/sessions/"+id+"/answer", map[string]any{"id": ask.ID, "ok": true}, nil)
+	w.waitEvent(id, wire.Done, 1)
+	if n := list(); len(n) != 1 || n[0].Session != id || n[0].Text != "it is blue" {
+		w.t.Fatalf("%+v", n)
+	}
+	other := begin("which notes?")
+	w.waitEvent(other, wire.Done, 1)
+	if ev := w.waitEvent(other, wire.Text, 1); ev.Text != "I know: [[the colour of the shop]]" {
+		w.t.Errorf("%q", ev.Text)
+	}
+	if code, text := do(w.phone, "POST", "/api/notes", wire.NoteChange{Note: wire.Note{Kind: wire.Skill, Name: "greet", About: "to greet", Text: "say hello first", Models: []string{"own-model"}}}, nil); code != 200 {
+		w.t.Fatal(code, text)
+	}
+	if code, text := do(w.phone, "POST", "/api/notes", wire.NoteChange{Note: wire.Note{Kind: wire.Instructions, Text: "be [[brief]]"}}, nil); code != 200 {
+		w.t.Fatal(code, text)
+	}
+	do(w.phone, "POST", "/api/sessions/"+other+"/messages", map[string]string{"text": "and now?"}, nil)
+	w.waitEvent(other, wire.Done, 2)
+	if ev := w.waitEvent(other, wire.Text, 2); !strings.Contains(ev.Text, "be [[brief]]") || strings.Contains(ev.Text, "greet") || !strings.HasSuffix(ev.Text, "and now?") {
+		w.t.Errorf("halfway it hears %q", ev.Text)
+	}
+	do(w.phone, "POST", "/api/sessions/"+other+"/messages", map[string]string{"text": "/greet me"}, nil)
+	if ev := w.waitEvent(other, wire.Stopped, 1); !strings.Contains(ev.Text, "only for own-model") {
+		w.t.Errorf("%q", ev.Text)
+	}
 }
 
 // secondAccount adds an account and works with it.

@@ -43,6 +43,9 @@ type work struct {
 	Made     []wire.PR `json:"made,omitempty"`     // pull requests it made with gh; only the place
 	PRs      []wire.PR `json:"prs,omitempty"`
 	Active   int64     `json:"active,omitempty"` // Unix milliseconds
+
+	Model string            `json:"model,omitempty"`
+	Told  map[string]string `json:"told,omitempty"` // the notes that the conversation of each account has, as a hash
 }
 
 // works keeps the work of all sessions, also on disk.
@@ -124,11 +127,14 @@ func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 			a.outbox.add(c.Session, wire.Event{Kind: wire.Stopped, Text: "a session cannot move to another folder or place", At: time.Now().UnixMilli()})
 			return
 		}
-		a.works.change(c.Session, func(w *work) { w.Folder, w.Account, w.Place = c.Folder, c.Account, c.Place })
+		a.works.change(c.Session, func(w *work) { w.Folder, w.Account, w.Place, w.Model = c.Folder, c.Account, c.Place, c.Model })
 		var b *box.Box
 		var err error
 		job.Boxed = c.Place != wire.Direct
-		if !job.Boxed {
+		var told func()
+		if c.Text, told, err = a.withNotes(ctx, c, &job); err != nil {
+			// What went wrong is told below.
+		} else if !job.Boxed {
 			job.Hidden = hidden(a.Config().Folders, c.Folder, c.Account)
 			job.Linked = c.Folder
 			job.Folder, err = a.place(ctx, c)
@@ -139,7 +145,7 @@ func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 			}
 		} else if job.Account.Kind != wire.Own && !job.Account.Sandbox {
 			err = errors.New(job.Account.Name + " did not sign in for the sandbox of this computer yet. Open Workmate there, choose Settings, and then Sign in for the sandbox")
-		} else if !a.opt.Agent.Ready(c.Session, c.Account) {
+		} else if !a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
 			b, job.Folder, err = a.openBox(ctx, c, job.Account)
 		}
 		if err == nil {
@@ -166,7 +172,9 @@ func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 		}
 		if err != nil {
 			a.outbox.add(c.Session, wire.Event{Kind: wire.Stopped, Text: err.Error(), At: time.Now().UnixMilli()})
+			return
 		}
+		told()
 	})
 }
 

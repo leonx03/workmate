@@ -89,6 +89,16 @@ func hidden(list []wire.Folder, folder, account string) []string {
 	return out
 }
 
+// around returns the deepest linked folder that a folder is in, if any.
+func around(list []wire.Folder, path string) (found *wire.Folder) {
+	for i, f := range list {
+		if f.Path != path && within(f.Path, path) && (found == nil || within(found.Path, f.Path)) {
+			found = &list[i]
+		}
+	}
+	return found
+}
+
 // plainName makes a name for a folder in the sandbox.
 func plainName(path string) string {
 	name := strings.Map(func(r rune) rune {

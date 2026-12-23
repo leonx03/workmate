@@ -155,6 +155,35 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.waitForFunction(() => !location.hash.slice(1) && !document.querySelector('#list').textContent.includes('hello from seat 2'));
   must(!await p.evaluate(() => JSON.stringify(localStorage).includes('hello from seat 2')), 'a deleted session is gone, also from the phone');
 
+  await p.getByRole('button', {name: 'Settings'}).click();
+  await p.getByRole('button', {name: 'Open', exact: true}).click();
+  await p.getByRole('button', {name: /^colour/}).waitFor();
+  await shot(p, 'notes');
+  await p.getByRole('button', {name: 'Write something'}).click();
+  await p.getByRole('combobox', {name: 'Kind'}).selectOption({label: 'Skill'});
+  await p.getByRole('textbox', {name: 'Name'}).fill('look-twice');
+  await p.getByRole('textbox', {name: 'When is this useful?'}).fill('Before you say that work is done');
+  await p.getByRole('textbox', {name: 'Only for'}).fill('qwen, claude');
+  await p.getByRole('textbox', {name: 'Text'}).fill('Look at your work again.');
+  must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'the form for a skill fits');
+  await shot(p, 'note-new');
+  await p.getByRole('button', {name: 'Save'}).click();
+  await p.getByRole('button', {name: /look-twice.*only qwen, claude/}).click();
+  await p.getByRole('textbox', {name: 'Text'}).fill('Look at your work twice.');
+  await p.getByRole('button', {name: 'Save'}).click();
+  await p.getByRole('button', {name: /look-twice/}).click();
+  await p.locator('summary', {hasText: 'Older versions'}).click();
+  await p.getByRole('button', {name: 'Look at it'}).click();
+  must(await p.getByRole('textbox', {name: 'Text'}).inputValue() === 'Look at your work again.', 'a person writes a skill, changes it and gets the older text back');
+  await shot(p, 'note');
+  await p.goto(phoneURL + '/#s/' + id);
+  await p.getByRole('textbox', {name: 'Message'}).fill('/lo');
+  await p.getByRole('button', {name: '/look-twice'}).click();
+  must(await p.getByRole('textbox', {name: 'Message'}).inputValue() === '/look-twice ', 'a slash offers the skills');
+  await shot(p, 'slash');
+  await p.getByRole('textbox', {name: 'Message'}).fill('');
+  await p.goto(phoneURL);
+
   // The limit of the plan: the list within half a second, the second time.
   await p.reload();
   const ms = await p.evaluate(async () => {
