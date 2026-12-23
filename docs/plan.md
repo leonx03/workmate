@@ -296,7 +296,10 @@ Looked at, by whoever makes the change:
 - A step that is still to do has a block of its own, over the whole width, under what it belongs to. It shows only what can be done now: a button that began something goes away until it is over.
 - What is busy says so, what went wrong says what to do, and what is empty says how to begin.
 - What is drawn again stays where it was: the place on the page, what was typed, and what was unfolded.
+- A step of the agent is one line: what it used, on what, and how it went. The whole command, the full name of the tool and what came back are under it, folded.
 - Space sets things apart before lines do. The spaces, sizes and colours come from the names at the top of the style, not from new numbers.
+
+What an agent writes shows as markdown, also while it comes in: headings, bold, lists, tables, quotes, code and links. It is not to be trusted, so it only ever becomes those parts of the page, never HTML of its own. A picture is not fetched but shown as a link, only web addresses can be clicked, and a link with other words than its address shows where it goes. The check tries to get around this, and tries text made to be slow.
 
 A new part of the page brings its states to `check/look.js`, with the ones that are easy to forget: busy, wrong, empty, and with long text.
 

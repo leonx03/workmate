@@ -52,7 +52,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.getByText('May I use Bash?').waitFor();
   await shot(p, 'ask');
   await p.getByRole('button', {name: 'Approve'}).click();
-  await p.getByText(/Approved: Bash echo page/).waitFor();
+  await p.locator('.ln', {hasText: 'echo page >'}).filter({hasText: /^Approved/}).waitFor({state: 'attached'});
   await p.getByText('The tool said:').last().waitFor();
   must(true, 'a request is approved with one tap');
   await p.waitForFunction(() => /Done in/.test(document.querySelector('#log').lastElementChild.previousElementSibling?.textContent));
@@ -206,7 +206,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await w.getByRole('button', {name: 'Approve'}).click();
   await w.getByText('The tool said:').last().waitFor();
   await p.getByRole('button', {name: /hello from the phone/}).click();
-  await p.getByText(/Approved: Bash echo window/).waitFor();
+  await p.locator('.ln', {hasText: 'echo window >'}).filter({hasText: /^Approved/}).waitFor({state: 'attached'});
   await p.locator('#head').getByText('· low').waitFor();
   must(true, 'the window answers its own agent, and the phone sees it');
   await w.getByRole('button', {name: 'Archive or delete'}).click();
