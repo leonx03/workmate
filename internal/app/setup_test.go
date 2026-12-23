@@ -110,8 +110,8 @@ func TestAWholeDiskKeepsSignInsClosed(t *testing.T) {
 				}
 			}
 			if in, _ := json.Marshal(map[string]string{"path": path}); want == wire.No {
-				if text, ok := a.call("s", "read_outside", in); ok || !strings.Contains(text, "stays closed") {
-					t.Errorf("read_outside %s: %s", path, text)
+				if got := a.call("s", "read_outside", in); got.OK || !strings.Contains(got.Text, "stays closed") {
+					t.Errorf("read_outside %s: %s", path, got.Text)
 				}
 			}
 		}
@@ -149,7 +149,8 @@ func TestReadingOutsideTheFolder(t *testing.T) {
 	}
 	tool := func(session, p string) (string, bool) {
 		in, _ := json.Marshal(map[string]string{"path": p})
-		return a.call(session, "read_outside", in)
+		got := a.call(session, "read_outside", in)
+		return got.Text, got.OK
 	}
 	if !may("s", dir) || may("s", other) || may("s", inner) || !may("own", inner) || may("own", other) || may("boxed", dir) {
 		t.Error("the wrong files can be read without a question")

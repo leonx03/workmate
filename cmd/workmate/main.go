@@ -58,6 +58,7 @@ func run() error {
 			return core.Window(app.Desktop{
 				LoginURL:  node.Login,
 				Open:      func(url string) { ui.Browser.OpenURL(url) },
+				Shield:    func(on bool) { window.SetContentProtection(on) },
 				OpenLogin: func() { ui.Browser.OpenURL(node.Login()) },
 				PickFolder: func(title string) (string, error) {
 					return ui.Dialog.OpenFile().SetTitle(title).ShowHiddenFiles(true).CanChooseDirectories(true).

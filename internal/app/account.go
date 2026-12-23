@@ -71,7 +71,7 @@ func (a *App) RemoveAccount(id string) error {
 	}
 	a.setup.Lock()
 	defer a.setup.Unlock()
-	defer func(old []wire.Folder) { a.enforce(old, a.Config().Folders) }(a.Config().Folders)
+	defer func(old []wire.Folder) { a.enforce(old, a.Config().Folders); a.recheckDesk() }(a.Config().Folders)
 	return a.change(func(c *Config) {
 		c.Accounts = slices.DeleteFunc(slices.Clone(c.Accounts), func(x agent.Account) bool { return x.ID == id })
 		c.Folders = rights.Clone(c.Folders)
@@ -105,8 +105,9 @@ func (a *App) accounts() []wire.Account {
 	for _, x := range a.cfg.Accounts {
 		u := a.usage[x.ID]
 		u.ID, u.Name, u.Kind, u.Sandbox = x.ID, x.Name, x.Kind, x.Sandbox || x.Kind == wire.Own
-		if u.Models == nil {
-			u.Models = []wire.Model{}
+		u.Models = append([]wire.Model{}, u.Models...)
+		for i := range u.Models {
+			u.Models[i].Sees = sees(x, rights.Real(&u, u.Models[i].ID))
 		}
 		if u.Problem == "" {
 			u.Problem = a.stale[program(x.Kind)]

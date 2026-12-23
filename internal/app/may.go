@@ -41,6 +41,11 @@ func (a *App) ask(ctx context.Context, session string, ev wire.Event) bool {
 
 // answered gives an answer to whoever asked: Workmate or the agent.
 func (a *App) answered(session, id string, ok, here bool) bool {
+	return a.answeredFor(session, id, ok, here, 0)
+}
+
+// answeredFor is answered with the time that the person chose.
+func (a *App) answeredFor(session, id string, ok, here bool, minutes int) bool {
 	a.mu.Lock()
 	q, open := a.asks[id]
 	open = open && q.session == session
@@ -52,7 +57,7 @@ func (a *App) answered(session, id string, ok, here bool) bool {
 		q.done <- ok
 		return true
 	}
-	return a.opt.Agent.Answer(session, id, ok, here)
+	return a.opt.Agent.AnswerFor(session, id, ok, here, minutes)
 }
 
 // interrupt stops what a session does, also if that is waiting for an answer.
@@ -65,6 +70,7 @@ func (a *App) interrupt(session string) {
 		}
 	}
 	a.mu.Unlock()
+	a.deskTurn(session, true)
 	a.opt.Agent.Interrupt(session)
 }
 

@@ -143,6 +143,9 @@ func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 			a.outbox.add(c.Session, wire.Event{Kind: wire.Stopped, Text: err.Error(), At: time.Now().UnixMilli()})
 			return
 		}
+		if a.mayDesk(a.works.get(c.Session)) == nil {
+			job.Tools = append(slices.Clone(job.Tools), deskTool)
+		}
 		var b *box.Box
 		var err error
 		var told func()
@@ -243,6 +246,7 @@ func ownBranch(session string) (name, branch string) {
 // that holds work that is nowhere else.
 func (a *App) forget(ctx context.Context, c wire.Command) {
 	a.works.inOrder(c.Session, func() {
+		a.endDesk(c.Session, "", closedNow)
 		a.opt.Agent.Stop(c.Session)
 		w := a.works.get(c.Session)
 		name, branch := ownBranch(c.Session)
@@ -368,6 +372,7 @@ func (a *App) notice(session string, ev wire.Event) {
 		w.mu.Lock()
 		w.fresh[session] = true
 		w.mu.Unlock()
+		a.deskTurn(session, false)
 		select {
 		case w.wake <- struct{}{}:
 		default:

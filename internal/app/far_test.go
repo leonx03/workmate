@@ -33,9 +33,10 @@ func (p peer) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 type network struct {
-	t   *testing.T
-	srv *server.Server
-	url string
+	t    *testing.T
+	srv  *server.Server
+	url  string
+	data string // of the server
 }
 
 func (n *network) do(client *http.Client, method, path string, body, out any) (int, string) {
@@ -75,14 +76,16 @@ func eventually(t *testing.T, what string, ok func() bool) {
 
 // computer starts an app whose agent takes a message and never answers, so that
 // its sessions stay at work.
-func (n *network) computer(name string) *App {
+func (n *network) computer(name string) *App { return n.computerWith(name, nil) }
+
+func (n *network) computerWith(name string, d Desk) *App {
 	dir, err := filepath.EvalSymlinks(n.t.TempDir())
 	if err != nil {
 		n.t.Fatal(err)
 	}
 	quiet := filepath.Join(dir, "claude")
 	os.WriteFile(quiet, []byte("#!/bin/sh\nexec cat >/dev/null\n"), 0o700)
-	a, err := Open(Options{Dir: filepath.Join(dir, "app"), Client: &http.Client{Transport: peer{name, n.url}}, Agent: &agent.Host{Claude: quiet}})
+	a, err := Open(Options{Dir: filepath.Join(dir, "app"), Client: &http.Client{Transport: peer{name, n.url}}, Agent: &agent.Host{Claude: quiet}, Desk: d})
 	if err != nil {
 		n.t.Fatal(err)
 	}
@@ -108,7 +111,8 @@ func (n *network) run(a *App) (stop func()) {
 func newNetwork(t *testing.T) (*network, *http.Client) {
 	home, _ := filepath.EvalSymlinks(t.TempDir())
 	t.Setenv("HOME", home)
-	srv, err := server.New(server.Options{Dir: t.TempDir(), HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
+	data := t.TempDir()
+	srv, err := server.New(server.Options{Dir: data, HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
 		id := r.Header.Get("X-Peer")
 		return wire.Peer{ID: id, Name: id, Owner: "me", Addr: "addr-of-" + id}, nil
 	}})
@@ -118,7 +122,7 @@ func newNetwork(t *testing.T) (*network, *http.Client) {
 	hs := httptest.NewServer(srv)
 	t.Cleanup(hs.Close)
 	t.Cleanup(hs.CloseClientConnections)
-	n := &network{t, srv, strings.TrimPrefix(hs.URL, "http://")}
+	n := &network{t, srv, strings.TrimPrefix(hs.URL, "http://"), data}
 	phone := &http.Client{Transport: peer{"phone", n.url}}
 	n.do(phone, "GET", "/api/me", nil, nil)
 	n.approveAll()
@@ -195,7 +199,7 @@ type result struct {
 func use(a *App, session, tool string, in map[string]any) chan result {
 	out := make(chan result, 1)
 	b, _ := json.Marshal(in)
-	go func() { text, ok := a.call(session, tool, b); out <- result{text, ok} }()
+	go func() { got := a.call(session, tool, b); out <- result{got.Text, got.OK} }()
 	return out
 }
 
@@ -211,11 +215,15 @@ func get(t *testing.T, c chan result) result {
 }
 
 func atWindow(a *App, method, path string, body any) int {
+	return atHandler(a.Window(Desktop{LoginURL: func() string { return "" }}), method, path, body)
+}
+
+func atHandler(h http.Handler, method, path string, body any) int {
 	b, _ := json.Marshal(body)
 	r := httptest.NewRequest(method, path, bytes.NewReader(b))
 	r.Header.Set("X-Workmate", "1")
 	w := httptest.NewRecorder()
-	a.Window(Desktop{LoginURL: func() string { return "" }}).ServeHTTP(w, r)
+	h.ServeHTTP(w, r)
 	return w.Code
 }
 

@@ -1,0 +1,442 @@
+// Package desk lets a model see the screen of a computer and use its mouse and
+// keyboard. DeskDive does that work; this package fetches it, talks to it, and
+// knows in which program a step lands. Who may do what is up to package app.
+package desk
+
+import (
+	"bufio"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	maxSide   = 1280 // of a picture, in pixels
+	maxAnswer = 16 << 20
+	callTime  = 30 * time.Second
+	leaveTime = time.Second // to let go of the mouse and keyboard
+)
+
+// Rect is a part of the screen, in pixels of the whole desktop.
+type Rect struct {
+	X      int `json:"x"`
+	Y      int `json:"y"`
+	Width  int `json:"width"`
+	Height int `json:"height"`
+}
+
+// Holds reports whether a point is in the part.
+func (r Rect) Holds(x, y int) bool {
+	return x >= r.X && y >= r.Y && x < r.X+r.Width && y < r.Y+r.Height
+}
+
+// Picture is what is on one screen.
+type Picture struct {
+	JPEG          []byte
+	Width, Height int  // of the picture
+	Bounds        Rect // what it shows
+}
+
+// Pixel returns the place on the desktop of a place in the picture.
+func (p Picture) Pixel(x, y float64) (int, int, bool) {
+	if p.Width < 1 || p.Height < 1 || !(x >= 0 && y >= 0 && x < float64(p.Width) && y < float64(p.Height)) {
+		return 0, 0, false
+	}
+	return p.Bounds.X + int(x*float64(p.Bounds.Width)/float64(p.Width)), p.Bounds.Y + int(y*float64(p.Bounds.Height)/float64(p.Height)), true
+}
+
+// Kinds of Step.
+const (
+	Click  = "click"
+	Move   = "move"
+	Drag   = "drag"
+	Scroll = "scroll"
+	Type   = "type"
+	Key    = "key"
+)
+
+// Step is one thing to do. The places are pixels of the desktop.
+type Step struct {
+	Do       string
+	X, Y     int
+	ToX, ToY int // of a drag
+	Button   string
+	Count    int
+	Delta    int // of a scroll: how many notches up; below zero is down
+	Text     string
+	Keys     []string // that go down together
+}
+
+// States in which DeskDive does nothing.
+const (
+	Paused    = "paused"     // somebody used the mouse or keyboard
+	Stuck     = "stuck"      // steps changed nothing, so it paused itself
+	Stopped   = "terminated" // Escape twice, or Stop
+	Reviewing = "reviewing"  // it wants a click on its own card at the computer
+	Busy      = "busy"
+)
+
+// Halt says that DeskDive does not go on by itself.
+type Halt struct{ State string }
+
+func (h *Halt) Error() string {
+	switch h.State {
+	case Paused:
+		return "paused, because somebody uses the mouse or keyboard"
+	case Stuck:
+		return "paused, because the last steps changed nothing"
+	case Stopped:
+		return "stopped at the computer"
+	case Reviewing:
+		return "waiting for a click at the computer itself"
+	}
+	return "busy with something else"
+}
+
+// Driver is a DeskDive that runs.
+type Driver struct {
+	cmd  *exec.Cmd
+	in   io.WriteCloser
+	gone chan struct{}
+	why  error // after gone
+
+	calls sync.Mutex // one call at a time, apart from stop
+
+	mu     sync.Mutex
+	next   int
+	waits  map[int]chan answer
+	bounds Rect   // of the last picture
+	screen string // that it shows
+	list   []monitor
+}
+
+type monitor struct {
+	ID     string `json:"id"`
+	Bounds Rect   `json:"bounds"`
+}
+
+type answer struct {
+	Result struct {
+		Content []struct{ Type, Text, Data string }
+		IsError bool
+	}
+	Error *struct {
+		Code    int
+		Message string
+		Data    struct{ State string }
+	}
+}
+
+// Start runs DeskDive from dir, after a check that it is the right program.
+func Start(ctx context.Context, dir string) (*Driver, error) {
+	if resident() {
+		return nil, errors.New("a DeskDive that Workmate did not start runs on this computer. Quit that one first")
+	}
+	path, err := pinned.program(dir)
+	if err != nil {
+		return nil, err
+	}
+	settings := filepath.Join(dir, "deskdive.toml")
+	if err := replace(settings, []byte("version = 1\n"), 0o600); err != nil {
+		return nil, err
+	}
+	return start(ctx, exec.Command(path, "--config", settings, "mcp"))
+}
+
+// passed is all that DeskDive gets to know of the environment: no keys.
+var passed = []string{"SystemRoot", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "PATH"}
+
+func start(ctx context.Context, cmd *exec.Cmd) (*Driver, error) {
+	cmd.Env = append([]string{}, cmd.Env...)
+	for _, name := range passed {
+		if v, ok := os.LookupEnv(name); ok {
+			cmd.Env = append(cmd.Env, name+"="+v)
+		}
+	}
+	quiet(cmd)
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("DeskDive does not start: %w", err)
+	}
+	d := &Driver{cmd: cmd, in: in, gone: make(chan struct{}), waits: map[int]chan answer{}}
+	go d.read(out)
+	if _, err := d.call(ctx, "initialize", map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "workmate", "version": "1"}}); err != nil {
+		d.Close()
+		return nil, fmt.Errorf("DeskDive does not start: %w", err)
+	}
+	d.write(map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"})
+	return d, nil
+}
+
+func (d *Driver) read(out io.Reader) {
+	sc := bufio.NewScanner(out)
+	sc.Buffer(nil, maxAnswer)
+	for sc.Scan() {
+		var l struct {
+			ID *int
+			answer
+		}
+		if json.Unmarshal(sc.Bytes(), &l) != nil || l.ID == nil {
+			continue
+		}
+		d.mu.Lock()
+		if w := d.waits[*l.ID]; w != nil {
+			w <- l.answer
+			delete(d.waits, *l.ID)
+		}
+		d.mu.Unlock()
+	}
+	d.cmd.Process.Kill() // it said something unreadable, or is gone already
+	d.cmd.Wait()
+	d.why = errors.New("DeskDive stopped")
+	close(d.gone)
+}
+
+func (d *Driver) write(v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	_, err = d.in.Write(append(b, '\n'))
+	return err
+}
+
+func (d *Driver) call(ctx context.Context, method string, params any) (answer, error) {
+	ctx, cancel := context.WithTimeoutCause(ctx, callTime, errors.New("DeskDive does not answer"))
+	defer cancel()
+	w := make(chan answer, 1)
+	d.mu.Lock()
+	d.next++
+	id := d.next
+	d.waits[id] = w
+	err := d.write(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+	d.mu.Unlock()
+	if err != nil {
+		return answer{}, errors.New("DeskDive stopped")
+	}
+	select {
+	case a := <-w:
+		return a, a.err()
+	case <-d.gone:
+		return answer{}, d.why
+	case <-ctx.Done():
+		return answer{}, context.Cause(ctx)
+	}
+}
+
+func (a answer) err() error {
+	if a.Error == nil {
+		return nil
+	}
+	switch {
+	case a.Error.Code == -32002:
+		return &Halt{Busy}
+	case a.Error.Code == -32001:
+		return &Halt{a.Error.Data.State}
+	}
+	return errors.New("DeskDive says: " + a.Error.Message)
+}
+
+// text gives the data of an answer to a tool.
+func (a answer) text(v any) error {
+	for _, c := range a.Result.Content {
+		if c.Type == "text" {
+			return json.Unmarshal([]byte(c.Text), v)
+		}
+	}
+	return errors.New("DeskDive gave no answer")
+}
+
+func (d *Driver) tool(ctx context.Context, name string, args map[string]any) (answer, error) {
+	d.calls.Lock()
+	defer d.calls.Unlock()
+	return d.toolNow(ctx, name, args)
+}
+
+func (d *Driver) toolNow(ctx context.Context, name string, args map[string]any) (answer, error) {
+	a, err := d.call(ctx, "tools/call", map[string]any{"name": name, "arguments": args})
+	if h := (*Halt)(nil); errors.As(err, &h) && h.State == Paused && name != "session_status" {
+		if now, e := d.toolState(ctx); e == nil && now == Stuck {
+			h.State = Stuck
+		}
+	}
+	return a, err
+}
+
+func (d *Driver) toolState(ctx context.Context) (string, error) {
+	a, err := d.toolNow(ctx, "session_status", map[string]any{})
+	if err != nil {
+		return "", err
+	}
+	var s struct {
+		State string `json:"state"`
+		Cause string `json:"pause_cause"`
+	}
+	if err := a.text(&s); err != nil {
+		return "", err
+	}
+	if s.State == Paused && s.Cause == "no_progress" {
+		return Stuck, nil
+	}
+	return s.State, nil
+}
+
+// State tells what DeskDive is at: one of the states above, or else it goes on.
+func (d *Driver) State(ctx context.Context) (string, error) {
+	d.calls.Lock()
+	defer d.calls.Unlock()
+	return d.toolState(ctx)
+}
+
+// Look takes a picture of the screen that has the middle of a part of the
+// desktop, or of all screens if that is not known.
+func (d *Driver) Look(ctx context.Context, part Rect) (Picture, error) {
+	d.mu.Lock()
+	screen := d.on(part)
+	d.mu.Unlock()
+	p, err := d.look(ctx, screen)
+	if err != nil {
+		return p, err
+	}
+	d.mu.Lock()
+	now := d.on(part)
+	d.mu.Unlock()
+	if now != screen && now != "" { // the first time, or the screens changed
+		return d.look(ctx, now)
+	}
+	return p, nil
+}
+
+// on returns the screen that has the middle of a part.
+func (d *Driver) on(part Rect) string {
+	for _, m := range d.list {
+		if part.Width > 0 && m.Bounds.Holds(part.X+part.Width/2, part.Y+part.Height/2) {
+			return m.ID
+		}
+	}
+	return ""
+}
+
+func (d *Driver) look(ctx context.Context, screen string) (p Picture, err error) {
+	args := map[string]any{"max_size": []int{maxSide, maxSide}}
+	if screen != "" {
+		args["monitor_id"] = screen
+	}
+	a, err := d.tool(ctx, "desktop_observe", args)
+	if err != nil {
+		return p, err
+	}
+	var m struct {
+		Bounds        Rect
+		Monitors      []monitor
+		Width, Height int
+	}
+	if err := a.text(&m); err != nil || a.Result.IsError {
+		return p, errors.New("DeskDive gave no picture")
+	}
+	for _, c := range a.Result.Content {
+		if c.Type == "image" {
+			p.JPEG, err = base64.StdEncoding.DecodeString(c.Data)
+		}
+	}
+	if err != nil || len(p.JPEG) == 0 || m.Bounds.Width < 2 || m.Bounds.Height < 2 {
+		return p, errors.New("DeskDive gave no picture")
+	}
+	p.Width, p.Height, p.Bounds = m.Width, m.Height, m.Bounds
+	d.mu.Lock()
+	d.bounds, d.screen, d.list = m.Bounds, screen, m.Monitors
+	d.mu.Unlock()
+	return p, nil
+}
+
+// Do carries out one step. The places must be on the screen of the last
+// picture. A Halt with Reviewing means that it waits for a click.
+func (d *Driver) Do(ctx context.Context, s Step) error {
+	d.mu.Lock()
+	b := d.bounds
+	d.mu.Unlock()
+	var bad error
+	// DeskDive counts from 0 on the first pixel to 1 on the last, and rounds.
+	at := func(x, y int) map[string]any {
+		if !b.Holds(x, y) {
+			bad = errors.New("this place is not in the last picture")
+			return nil
+		}
+		return map[string]any{"point": map[string]any{"x": float64(x-b.X) / float64(b.Width-1), "y": float64(y-b.Y) / float64(b.Height-1)}}
+	}
+	var act map[string]any
+	switch s.Do {
+	case Click:
+		act = map[string]any{"click": map[string]any{"target": at(s.X, s.Y), "button": s.Button, "count": s.Count}}
+	case Move:
+		act = map[string]any{"move": map[string]any{"target": at(s.X, s.Y)}}
+	case Drag:
+		act = map[string]any{"drag": map[string]any{"from": at(s.X, s.Y), "to": at(s.ToX, s.ToY)}}
+	case Scroll:
+		act = map[string]any{"scroll": map[string]any{"target": at(s.X, s.Y), "delta": s.Delta}}
+	case Type:
+		act = map[string]any{"text": s.Text}
+	case Key:
+		act = map[string]any{"key": map[string]any{"chord": s.Keys}}
+	default:
+		bad = errors.New("unknown step")
+	}
+	if bad != nil {
+		return bad
+	}
+	a, err := d.tool(ctx, "desktop_act", map[string]any{"action": act, "post_action": "client_managed"})
+	if err != nil {
+		return err
+	}
+	var got struct{ Status, Reason string }
+	if err := a.text(&got); err != nil {
+		return err
+	}
+	if got.Status == Reviewing {
+		return &Halt{Reviewing}
+	}
+	if !a.Result.IsError && slices.Contains([]string{"executed", "verified", "applied_unverified"}, got.Status) {
+		return nil
+	}
+	return errors.New("DeskDive did not do this: " + strings.TrimSpace(got.Status+" "+got.Reason))
+}
+
+// Close lets go of the mouse and keyboard and ends DeskDive. It may be called
+// more than once, also while a step runs.
+func (d *Driver) Close() {
+	ctx, cancel := context.WithTimeout(context.Background(), leaveTime)
+	defer cancel()
+	said := make(chan bool)
+	go func() { // a program that hangs may not even read
+		d.call(ctx, "tools/call", map[string]any{"name": "session_stop", "arguments": map[string]any{}})
+		d.in.Close()
+		close(said)
+	}()
+	select {
+	case <-said:
+	case <-ctx.Done():
+	}
+	select { // it starts nothing else that could stay behind
+	case <-d.gone:
+	case <-ctx.Done():
+		d.cmd.Process.Kill()
+		<-d.gone
+	}
+}

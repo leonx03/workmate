@@ -48,6 +48,7 @@ type Config struct {
 	Cut      *int64          `json:"cut,omitempty"`     // the last narrowing from the server; nothing before the first connection
 	Asking   bool            `json:"asking,omitempty"`  // the rights know of asking first; before that, who was not in them might not work
 	Far      bool            `json:"far,omitempty"`     // sessions elsewhere may ask things of this computer
+	Desk     bool            `json:"desk,omitempty"`    // sessions may ask to use the desktop of this computer
 	Pending  []wire.Cut      `json:"pending,omitempty"` // narrowings that the server does not know yet
 }
 
@@ -61,6 +62,7 @@ type Options struct {
 	Sandbox *box.Engine
 	GitHub  *github.Client              // empty means: with the sign-in on this computer
 	Memory  func() (memory.Room, error) // of this computer, for tests
+	Desk    Desk                        // the same
 }
 
 // App is one running app.
@@ -87,6 +89,7 @@ type App struct {
 	cuts   sync.Mutex
 	fars   fars
 	files  noteFiles
+	desks  desks
 	runs   runs
 }
 
@@ -111,7 +114,11 @@ func Open(opt Options) (*App, error) {
 	if opt.Memory == nil {
 		opt.Memory = memory.Now
 	}
+	if opt.Desk == nil {
+		opt.Desk = realDesk{filepath.Join(opt.Dir, "deskdive")}
+	}
 	a := &App{opt: opt, link: Connecting, taken: map[string]bool{}, lives: map[string]*liveFeed{}, asks: map[string]question{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}}
+	a.desks.waits, a.desks.views = map[string]*waiter{}, map[string]*view{}
 	b, err := os.ReadFile(filepath.Join(opt.Dir, "config.json"))
 	if err == nil {
 		err = json.Unmarshal(b, &a.cfg)
@@ -284,6 +291,9 @@ func (a *App) Run(ctx context.Context) {
 	if slices.ContainsFunc(a.Config().Folders, func(f wire.Folder) bool { return f.Sandbox }) {
 		go a.prepareSandbox()
 	}
+	if a.Config().Desk && a.opt.Desk.Here() {
+		go a.fetchDesk()
+	}
 	if a.usesVPN() {
 		go a.connectVPN()
 	}
@@ -306,6 +316,12 @@ func (a *App) Run(ctx context.Context) {
 	}
 	a.works.pending.Wait()
 	a.opt.Agent.Close()
+	a.desks.mu.Lock()
+	t := a.desks.task
+	a.desks.mu.Unlock()
+	if t != nil {
+		a.endTask(t, "", closedNow)
+	}
 	wg.Wait()
 	a.dropVPN()
 }
@@ -433,6 +449,10 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		go a.lookIn(ctx, c) // a disk can be slow
 		return
 	}
+	if c.Type == wire.UseDesk {
+		go a.deskWord(c.Session, c.Text) // closing takes a moment
+		return
+	}
 	if c.Type == wire.Serve {
 		go a.RunServer(c.Account, c.OK) // what goes wrong shows with the account
 		return
@@ -470,10 +490,13 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		if c.OK && c.Keep == wire.ThisSession {
 			a.allow(c.Session, c.ID, c.Keep)
 		}
-		a.answered(c.Session, c.ID, c.OK, false)
+		a.answeredFor(c.Session, c.ID, c.OK, false, c.Minutes)
 	case wire.User, wire.Compact:
 		if c.Place == "" {
 			c.Place = wire.Direct
+		}
+		if a.desks.of(c.Session) == nil {
+			a.showDesk(c.Session, wire.Desktop{}, nil) // how the last task ended is no news any more
 		}
 		// The rules of this computer decide, whatever the server says.
 		var err error
