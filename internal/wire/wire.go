@@ -383,7 +383,8 @@ type Folder struct {
 	Root    bool            `json:"root,omitempty"` // the one folder in which all work goes
 	Sandbox bool            `json:"sandbox"`
 	Direct  bool            `json:"direct"`
-	Who     map[string]Rule `json:"who"` // by account; who is not in it may not work here
+	Who     map[string]Rule `json:"who"`             // by account; who is not in it may not work here
+	Repos   []string        `json:"repos,omitempty"` // on GitHub, as owner/name; each has a clone in the folder
 }
 
 // Levels of a right.
@@ -409,6 +410,7 @@ const (
 	Run   = "run"
 	Net   = "net"
 	Push  = "push"
+	Repo  = "repo" // a repository on GitHub that belongs to the folder: yes or no
 )
 
 // Change is one step in the setup. Besides the ones above, What can be Sandbox
@@ -416,6 +418,7 @@ const (
 type Change struct {
 	Folder  string `json:"folder"`
 	Account string `json:"account,omitempty"`
+	Repo    string `json:"repo,omitempty"` // owner/name
 	What    string `json:"what"`
 	To      string `json:"to"`
 }
@@ -432,6 +435,7 @@ type Cut struct {
 	Folder  string `json:"folder"` // its name, as in rights.Name
 	Kind    string `json:"kind,omitempty"`
 	Account string `json:"account,omitempty"` // its name
+	Repo    string `json:"repo,omitempty"`
 	What    string `json:"what"`
 	To      string `json:"to"`
 }

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -167,6 +168,18 @@ func (a *App) askLead(q wire.Lead) (got wire.Led, err error) {
 	return got, json.NewDecoder(resp.Body).Decode(&got)
 }
 
+// mayMerge goes by the right to push: in the folder, and in the one around it
+// that the repository is linked to.
+func mayMerge(list []wire.Folder, folder, account, repo string) bool {
+	may := func(f *wire.Folder) bool { return f != nil && rights.Least(f.Who[account].Push, wire.Yes) != wire.No }
+	for i, f := range list {
+		if within(f.Path, folder) && slices.ContainsFunc(f.Repos, func(r string) bool { return strings.EqualFold(r, repo) }) && !may(&list[i]) {
+			return false
+		}
+	}
+	return may(rights.Around(list, folder))
+}
+
 // merge merges a pull request, always after a person approved that one, with
 // the commits it had when they saw it.
 func (a *App) merge(session string, in json.RawMessage) (string, bool) {
@@ -189,8 +202,7 @@ func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 		if err != nil {
 			return err
 		}
-		f := rights.Around(a.Config().Folders, got.Folder)
-		if f == nil || rights.Least(f.Who[a.works.get(session).Account].Push, wire.Yes) == wire.No {
+		if !mayMerge(a.Config().Folders, got.Folder, a.works.get(session).Account, q.Repo) {
 			return errors.New("this account may not push in that folder, so it may not merge there either")
 		}
 		return nil

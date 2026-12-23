@@ -62,6 +62,11 @@ func (a *App) plan(changes []wire.Change) (now []wire.Folder, text []string, wid
 			}
 		}
 		linked := rights.Find(now, c.Folder) != nil
+		if c.What == wire.Repo && c.To == wire.Yes && linked {
+			if err = a.linkableRepo(rights.Find(now, c.Folder), c.Repo); err != nil {
+				return nil, nil, false, err
+			}
+		}
 		if c.What == wire.Who && c.To == wire.Yes && !slices.ContainsFunc(cfg.Accounts, func(x agent.Account) bool { return x.ID == c.Account }) {
 			return nil, nil, false, errors.New("unknown account")
 		}
@@ -176,7 +181,7 @@ func (a *App) spread(list []wire.Folder, changes []wire.Change) {
 		if err != nil {
 			continue
 		}
-		if !wider && c.What != wire.Link && c.What != wire.Sandbox && !rights.Same(list, next) {
+		if !wider && c.What != wire.Link && c.What != wire.Sandbox && c.What != wire.Repo && !rights.Same(list, next) {
 			cut := wire.Cut{At: time.Now().UnixMilli(), By: cfg.Name, Folder: rights.Name(list, c.Folder), What: c.What, To: c.To}
 			for _, x := range cfg.Accounts {
 				if x.ID == c.Account {
@@ -256,6 +261,7 @@ func (a *App) replace(by, session string, now []wire.Folder, text []string) erro
 	}
 	a.enforce(old.Folders, now)
 	go a.tellFolders(context.Background())
+	a.repos.pending.Go(func() { a.getRepos(context.Background()) })
 	if slices.ContainsFunc(now, func(f wire.Folder) bool { return f.Sandbox }) {
 		go a.prepareSandbox()
 	}
@@ -319,7 +325,7 @@ func (a *App) narrow(c wire.Cut) {
 			continue
 		}
 		if c.Account == "" {
-			a.Change(c.By, false, false, wire.Change{Folder: f.Path, What: c.What, To: c.To})
+			a.Change(c.By, false, false, wire.Change{Folder: f.Path, What: c.What, To: c.To, Repo: c.Repo})
 			continue
 		}
 		for _, x := range cfg.Accounts {
@@ -423,6 +429,9 @@ func (a *App) inside(w work, session, path string) bool {
 		real, err := b.Real(ctx, path)
 		return err == nil && strings.HasPrefix(real, w.Box+"/")
 	}
+	if len(w.Copies) > 0 && a.loose(w, path) {
+		return true
+	}
 	dir := w.Dir
 	if dir == "" {
 		dir = w.Folder
@@ -439,11 +448,14 @@ func (a *App) inside(w work, session, path string) bool {
 	if err != nil || !filepath.IsLocal(rel) || rel == "." {
 		return false
 	}
-	return !slices.ContainsFunc(strings.Split(filepath.ToSlash(rel), "/"), func(s string) bool {
-		// Windows also takes short names and names with something behind them.
-		s = strings.ToLower(s)
-		return strings.HasPrefix(s, ".git") && s != ".gitignore" && s != ".gitattributes" && s != ".github" || strings.HasPrefix(s, "git~") || s == ".workmate"
-	})
+	return !slices.ContainsFunc(strings.Split(filepath.ToSlash(rel), "/"), protected)
+}
+
+// protected reports whether a name in a path belongs to git or to Workmate.
+func protected(s string) bool {
+	// Windows also takes short names and names with something behind them.
+	s = strings.ToLower(s)
+	return strings.HasPrefix(s, ".git") && s != ".gitignore" && s != ".gitattributes" && s != ".github" || strings.HasPrefix(s, "git~") || s == ".workmate"
 }
 
 // ---- What an agent may ask of Workmate ----
@@ -457,8 +469,9 @@ var tools = []agent.Tool{
 			"changes": map[string]any{"type": "array", "minItems": 1, "maxItems": 20, "items": map[string]any{"type": "object", "required": []string{"what", "to"}, "properties": map[string]any{
 				"folder":  map[string]any{"type": "string", "description": "Full path on the user's computer. Leave out for the folder of this session."},
 				"account": map[string]any{"type": "string", "description": "Name of the account, for account, write, run, net and push. Leave out for the account of this session."},
-				"what": map[string]any{"type": "string", "enum": []string{wire.Link, wire.Sandbox, wire.Direct, wire.Who, wire.Write, wire.Run, wire.Net, wire.Push},
-					"description": "link: the folder is linked. sandbox: sessions may work in the sandbox. direct: sessions may work on the computer itself, without a wall. account: the account may work in the folder. write: change files. run: run commands. net: use the internet. push: push to the repository."},
+				"repo":    map[string]any{"type": "string", "description": "Only for repo: the repository on GitHub, as owner/name."},
+				"what": map[string]any{"type": "string", "enum": []string{wire.Link, wire.Sandbox, wire.Direct, wire.Who, wire.Write, wire.Run, wire.Net, wire.Push, wire.Repo},
+					"description": "link: the folder is linked. sandbox: sessions may work in the sandbox. direct: sessions may work on the computer itself, without a wall. account: the account may work in the folder. write: change files. run: run commands. net: use the internet. push: push to the repository. repo: a repository on GitHub belongs to the folder, and each session there gets its own copy of it."},
 				"to": map[string]any{"type": "string", "enum": []string{wire.Yes, wire.Asks, wire.No}, "description": "ask is only for write, run, net and push: the user is asked each time."},
 			}}},
 		}}},
@@ -486,7 +499,8 @@ var tools = []agent.Tool{
 			"path":   map[string]any{"type": "string", "description": "Full path on the user's computer."},
 			"reason": map[string]any{"type": "string", "description": "Why, in one sentence for the user."}}}},
 	{Name: "push", Description: "Pushes the commits of this session's branch to the repository it came from, with the user's own sign-in. Use this instead of git push. Commit first.",
-		Input: map[string]any{"type": "object", "properties": map[string]any{}}},
+		Input: map[string]any{"type": "object", "properties": map[string]any{
+			"repo": map[string]any{"type": "string", "description": "Which repository, as owner/name. Only needed if this session has more than one; each is in a folder of its own."}}}},
 }
 
 func (a *App) call(session, tool string, input json.RawMessage) (string, bool) {
@@ -502,7 +516,7 @@ func (a *App) call(session, tool string, input json.RawMessage) (string, bool) {
 	case "read_outside":
 		return a.readOutside(session, w, input)
 	case "push":
-		return a.push(session, w)
+		return a.push(session, w, input)
 	case "read_note":
 		return a.readNote(session, w, input)
 	case "propose_note":
@@ -522,6 +536,7 @@ func (a *App) showSetup(w work) string {
 		Sandbox  bool                 `json:"sandbox"`
 		Direct   bool                 `json:"direct"`
 		Accounts map[string]wire.Rule `json:"accounts"`
+		Repos    []string             `json:"repos,omitempty"`
 	}
 	out := struct {
 		Folders  []folder `json:"folders"`
@@ -533,7 +548,7 @@ func (a *App) showSetup(w work) string {
 		if _, in := f.Who[w.Account]; !in {
 			continue
 		}
-		x := folder{f.Path, rights.Name(cfg.Folders, f.Path), &cfg.Folders[i] == here, f.Sandbox, f.Direct, map[string]wire.Rule{}}
+		x := folder{f.Path, rights.Name(cfg.Folders, f.Path), &cfg.Folders[i] == here, f.Sandbox, f.Direct, map[string]wire.Rule{}, f.Repos}
 		for id, r := range f.Who {
 			x.Accounts[a.accountName(id)] = r
 		}
@@ -565,7 +580,7 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 			}
 		}
 		switch c.What {
-		case wire.Link, wire.Sandbox, wire.Direct:
+		case wire.Link, wire.Sandbox, wire.Direct, wire.Repo:
 			c.Account = ""
 			continue
 		}

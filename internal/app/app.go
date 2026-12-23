@@ -75,6 +75,7 @@ type App struct {
 	look   chan struct{}           // asks for a fresh look at the usage
 	works  works
 	boxes  sandboxes
+	repos  repos
 	memory waiting
 	setup  sync.Mutex // held while the setup changes
 	cuts   sync.Mutex
@@ -265,6 +266,7 @@ func (a *App) Run(ctx context.Context) {
 	if slices.ContainsFunc(a.Config().Folders, func(f wire.Folder) bool { return f.Sandbox }) {
 		go a.prepareSandbox()
 	}
+	wg.Go(func() { a.getRepos(ctx) })
 	wg.Go(func() { a.updateAgents(ctx) })
 	for ctx.Err() == nil {
 		one, cancel := context.WithCancel(ctx)
