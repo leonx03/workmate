@@ -17,12 +17,12 @@ import (
 var index []byte
 
 //go:embed icon.svg
-var icon []byte
+var iconSVG []byte
 
 //go:embed icon.png
-var Icon []byte
+var iconPNG []byte
 
-const manifest = `{"name":"Workmate","short_name":"Workmate","start_url":"/","display":"standalone","background_color":"#0b2227","theme_color":"#0b2227","icons":[{"src":"/icon.png","sizes":"512x512","type":"image/png"},{"src":"/icon.svg","sizes":"any","type":"image/svg+xml"}]}`
+const manifest = `{"name":"Workmate","short_name":"Workmate","start_url":"/","display":"standalone","background_color":"#0b2227","theme_color":"#0b2227","icons":[{"src":"/icon.png","sizes":"512x512","type":"image/png","purpose":"any maskable"},{"src":"/icon.svg","sizes":"any","type":"image/svg+xml"}]}`
 
 var inline = regexp.MustCompile(`(?s)<(script|style)>(.*?)</(?:script|style)>`)
 
@@ -58,8 +58,8 @@ func Handler(app bool) http.Handler {
 	policy := "default-src 'none'; connect-src 'self'; img-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; script-src" + hashes["script"] + "; style-src" + hashes["style"]
 	files := map[string]file{
 		"/":                     pack("text/html; charset=utf-8", html),
-		"/icon.svg":             pack("image/svg+xml", icon),
-		"/icon.png":             pack("image/png", Icon),
+		"/icon.svg":             pack("image/svg+xml", iconSVG),
+		"/icon.png":             pack("image/png", iconPNG),
 		"/manifest.webmanifest": pack("application/manifest+json", []byte(manifest)),
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

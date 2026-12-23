@@ -61,6 +61,13 @@ jobs:
           CGO_ENABLED=0 go build -trimpath -tags production -ldflags="-s -w -H windowsgui" -o bin/workmate.exe ./cmd/workmate
           ls -l bin
           test $(stat -c %s bin/workmate.exe) -lt 40000000
+      - name: The program file has its icon
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          $c = [System.Drawing.Icon]::ExtractAssociatedIcon((Resolve-Path bin\workmate.exe)).ToBitmap().GetPixel(16, 2)
+          "$c"
+          if ($c.R -ne 0x14 -or $c.G -ne 0x41 -or $c.B -ne 0x4a) { throw "Windows shows another icon" }
       - name: The agents
         shell: bash
         run: |
