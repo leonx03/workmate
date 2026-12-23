@@ -397,8 +397,10 @@ func TestSandbox(t *testing.T) {
 				t.Logf("the sandbox with its agent uses %d MB", m.Use[s.id]>>20)
 				return true
 			})
-			out = s.result("run: python3 -c 'x = bytearray(5 << 30)'; echo code $?")
-			if !strings.Contains(out, "code ") || strings.Contains(out, "code 0") {
+			// Out of memory, the system can stop the shell of the command as well.
+			// Then nothing comes back, so it is the program that says it got it.
+			out = s.result("run: python3 -c 'x = bytearray(5 << 30); print(len(x))'; echo code $?")
+			if strings.Contains(out, "5368709120") || strings.Contains(out, "code 0") {
 				t.Errorf("a command got more memory than the sandbox has: %s", out)
 			}
 			// If memory runs out, a command must go first, not the agent or the relay.

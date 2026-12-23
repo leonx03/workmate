@@ -467,6 +467,7 @@ type Folder struct {
 	Root    bool            `json:"root,omitempty"` // the one folder in which all work goes
 	Sandbox bool            `json:"sandbox"`
 	Direct  bool            `json:"direct"`
+	Local   bool            `json:"local,omitempty"` // nothing goes to GitHub from here
 	NoVPN   bool            `json:"noVpn,omitempty"` // its sandboxes go around the VPN of this computer, if it has one
 	Who     map[string]Rule `json:"who"`             // by account; about who is not in it, a person is asked
 
@@ -504,8 +505,9 @@ const (
 	Run   = "run"
 	Net   = "net"
 	Push  = "push"
-	VPN   = "vpn"  // sandboxes in the folder go through the VPN: yes or no
-	Repo  = "repo" // a repository on GitHub that belongs to the folder: yes or no
+	VPN   = "vpn"   // sandboxes in the folder go through the VPN: yes or no
+	Repo  = "repo"  // a repository on GitHub that belongs to the folder: yes or no
+	Local = "local" // the work stays on this computer, away from GitHub: yes or no
 )
 
 // Change is one step in the setup. Besides the ones above, What can be Sandbox

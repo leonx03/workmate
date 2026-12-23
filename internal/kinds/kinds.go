@@ -630,3 +630,11 @@ func Hard(command string) bool    { return hard.MatchString(command) }
 // agent that wants to can hide it.
 func Pushes(command string) bool { return pushes.MatchString(command) }
 func Merges(command string) bool { return merges.MatchString(command) }
+
+var github = regexp.MustCompile(`(?i)(^|[\s;&|(/\\"'])gh(\.exe)?["']?\s+[a-z-]`)
+
+// GitHub reports the same for a command that brings work to GitHub or does
+// something there.
+func GitHub(command string) bool {
+	return Pushes(command) || Merges(command) || github.MatchString(command)
+}

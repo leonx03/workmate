@@ -114,6 +114,7 @@ type Job struct {
 	Boxed        bool              // it works in a sandbox, and never outside one
 	Box          Place             // that sandbox, if the agent has to start; Send takes it over
 	Room         wire.Room         // when to summarise
+	Local        bool              // the work stays on this computer: no push, no GitHub
 	Hidden       []string          // files and folders inside this one that the agent may not read
 	Since        time.Time         // when the message came in, to measure from
 }
@@ -260,6 +261,17 @@ func accountEnv(a Account, dir, url, key string) (env []string) {
 	return env
 }
 
+// localEnv makes git refuse to push anywhere, and GitHub's own program go
+// without the sign-in, also from a script. This is not a wall: directly on the
+// computer a program can undo it.
+func localEnv() []string {
+	// One setting in the way that git itself hands it on. The numbered names
+	// have "key" in them, and Codex can keep such a variable from its commands.
+	refuse := strings.TrimSpace(os.Getenv("GIT_CONFIG_PARAMETERS") + " 'url.only-on-this-computer://.pushInsteadOf='")
+	return []string{"GIT_CONFIG_PARAMETERS=" + refuse, "GH_CONFIG_DIR=" + filepath.Join(os.TempDir(), "workmate-no-github"),
+		"GH_TOKEN=only-on-this-computer", "GITHUB_TOKEN=only-on-this-computer"}
+}
+
 // Live returns the sessions that are busy.
 func (h *Host) Live() []string {
 	h.mu.Lock()
@@ -344,6 +356,9 @@ func (h *Host) start(j Job) (*run, error) {
 		env = boxEnv(j.Account)
 	} else {
 		env = h.env(j.Account)
+		if j.Local {
+			env = append(env, localEnv()...)
+		}
 	}
 	if j.Account.Kind == wire.OpenAI {
 		r.p = newCodex(r, j)
