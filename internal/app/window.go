@@ -23,6 +23,7 @@ import (
 // Desktop is what only the window can do.
 type Desktop struct {
 	PickFolder func(title string) (string, error) // empty if the person changed their mind
+	PickFile   func(title string) (string, error) // the same
 	LoginURL   func() string                      // of the network, while it needs one
 	OpenLogin  func()
 	Open       func(url string) // in the browser
@@ -84,7 +85,7 @@ func (a *App) Window(d Desktop) http.Handler {
 	}
 	mux.HandleFunc("GET /app/status", func(w http.ResponseWriter, r *http.Request) {
 		cfg := a.Config()
-		json.NewEncoder(w).Encode(map[string]any{"server": cfg.Server, "name": cfg.Name, "folders": cfg.Folders, "sandbox": a.sandboxState(),
+		json.NewEncoder(w).Encode(map[string]any{"server": cfg.Server, "name": cfg.Name, "folders": cfg.Folders, "sandbox": a.sandboxState(), "vpn": a.vpnState(),
 			"link": a.LinkState(), "login": d.LoginURL() != "", "accounts": a.accounts(), "github": a.opt.GitHub.SignedIn(r.Context())})
 	})
 	mux.HandleFunc("POST /app/accounts", func(w http.ResponseWriter, r *http.Request) {
@@ -161,6 +162,20 @@ func (a *App) Window(d Desktop) http.Handler {
 		json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q)
 		fail(w, a.Restore(q.At))
 	})
+	mux.HandleFunc("POST /app/vpn/pick", func(w http.ResponseWriter, r *http.Request) {
+		path, err := d.PickFile("Choose the WireGuard file of your VPN")
+		if err == nil && path != "" {
+			err = a.SetVPN(path)
+		}
+		fail(w, err)
+	})
+	mux.HandleFunc("POST /app/vpn/connect", func(w http.ResponseWriter, r *http.Request) { go a.connectVPN(); w.WriteHeader(http.StatusNoContent) })
+	mux.HandleFunc("POST /app/vpn", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ All bool }
+		json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q)
+		fail(w, a.AllVPN(q.All))
+	})
+	mux.HandleFunc("DELETE /app/vpn", func(w http.ResponseWriter, r *http.Request) { fail(w, a.RemoveVPN()) })
 	mux.HandleFunc("POST /app/sandbox", func(w http.ResponseWriter, r *http.Request) {
 		go a.prepareSandbox()
 		w.WriteHeader(http.StatusNoContent)

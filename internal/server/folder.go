@@ -127,7 +127,7 @@ func (s *Server) narrow(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	switch q.What {
-	case wire.Link, wire.Sandbox, wire.Direct:
+	case wire.Link, wire.Sandbox, wire.Direct, wire.VPN:
 		q.Account = "" // these are about the folder
 	}
 	l := s.linkOf(q.Computer)

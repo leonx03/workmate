@@ -81,6 +81,9 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 	case wire.Direct:
 		wider = yes && !f.Direct
 		f.Direct = yes
+	case wire.VPN:
+		wider = !yes && !f.NoVPN
+		f.NoVPN = !yes
 	case wire.Who:
 		_, in := f.Who[c.Account]
 		if yes && !in {
@@ -110,7 +113,7 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 // Same reports whether two lists say the same.
 func Same(a, b []wire.Folder) bool {
 	return slices.EqualFunc(a, b, func(f, g wire.Folder) bool {
-		return f.Path == g.Path && f.Sandbox == g.Sandbox && f.Direct == g.Direct && maps.Equal(f.Who, g.Who)
+		return f.Path == g.Path && f.Sandbox == g.Sandbox && f.Direct == g.Direct && f.NoVPN == g.NoVPN && maps.Equal(f.Who, g.Who)
 	})
 }
 
@@ -137,6 +140,9 @@ func Describe(old, now []wire.Folder, account func(id string) string) []string {
 		}
 		if f.Direct != was.Direct {
 			add(f.Path, "work directly on this computer, without a wall: %s → %s", yesNo(was.Direct), yesNo(f.Direct))
+		}
+		if f.NoVPN != was.NoVPN {
+			add(f.Path, "the sandbox goes through the VPN: %s → %s", yesNo(!was.NoVPN), yesNo(!f.NoVPN))
 		}
 		ids := slices.Collect(maps.Keys(f.Who))
 		for id := range was.Who {

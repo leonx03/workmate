@@ -93,6 +93,7 @@ func (a *App) gate(session string, x agent.Account) *box.Gate {
 			g.Own = &url.URL{Scheme: u.Scheme, Host: u.Host}
 		}
 	}
+	g.Route = func(agent bool) (*box.Route, error) { return a.routeFor(session, agent) }
 	if session != "" {
 		g.Allow = func(ctx context.Context, host string) bool { return a.mayReach(session, host) }
 	}

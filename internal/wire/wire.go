@@ -187,7 +187,8 @@ type Folder struct {
 	Path    string          `json:"path"`
 	Sandbox bool            `json:"sandbox"`
 	Direct  bool            `json:"direct"`
-	Who     map[string]Rule `json:"who"` // by account; who is not in it may not work here
+	NoVPN   bool            `json:"noVpn,omitempty"` // its sandboxes go around the VPN of this computer, if it has one
+	Who     map[string]Rule `json:"who"`             // by account; who is not in it may not work here
 }
 
 // Levels of a right.
@@ -213,6 +214,7 @@ const (
 	Run   = "run"
 	Net   = "net"
 	Push  = "push"
+	VPN   = "vpn" // sandboxes in the folder go through the VPN: yes or no
 )
 
 // Change is one step in the setup. Besides the ones above, What can be Sandbox

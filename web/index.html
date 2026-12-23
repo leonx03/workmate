@@ -618,6 +618,7 @@ const unfolded = new Set;
 // offers what takes rights away, and without "change" nothing.
 function folderCard(f, list, change, all) {
   const press = (on, text, what, off) => el('button', {class: 'b', 'aria-pressed': String(on), disabled: !change || off, onclick: e => {
+    if (what === 'vpn' && on && !confirm('Commands in the sandbox then use your ordinary connection. Do this for ' + f.path + '?')) return;
     if (what === 'direct' && !on && !confirm('Directly on the computer there is no wall: a command that you approve can reach everything that you can. Allow this in ' + f.path + '?')) return;
     change(f.path, '', what, on ? 'no' : 'yes')(e);
   }}, text);
@@ -632,6 +633,7 @@ function folderCard(f, list, change, all) {
     el('summary', {}, el('b', {}, base(f.path)), el('span', {class: 'dim sm'}, [f.sandbox && 'sandbox', f.direct && 'direct'].filter(Boolean).join(' + '))),
     el('div', {class: 'in'}, el('div', {class: 'dim sm'}, f.path),
       el('div', {class: 'ops', role: 'group', 'aria-label': 'Where sessions work'}, press(f.sandbox, 'Sandbox', 'sandbox', !all || f.sandbox && !f.direct), press(f.direct, 'Directly on the computer', 'direct', f.direct ? !f.sandbox : !all)),
+      all && app.vpn && f.sandbox ? el('div', {class: 'ops'}, press(!f.noVpn, 'Sandbox through the VPN', 'vpn')) : '',
       ...inside.map(a => el('div', {}, el('div', {class: 'ops nm'}, el('b', {}, a.name), change ? el('button', {class: 'b', onclick: change(f.path, a.id, 'account', 'no')}, 'Keep out') : ''), el('div', {class: 'lv'}, ...RIGHTS.map(r => level(a, f.who[a.id], r))))),
       f.direct && inside.length ? el('p', {class: 'dim sm'}, 'Directly on the computer every command still asks, also with "Yes".') : '',
       out.length ? el('div', {class: 'dim sm'}, 'May not work here: ' + out.map(a => a.name).join(', ')) : '',
@@ -639,6 +641,17 @@ function folderCard(f, list, change, all) {
         el('button', {class: 'b', onclick: e => confirm(`Unlink ${f.path}? The files stay.`) && change(f.path, '', 'link', 'no')(e)}, 'Unlink')) : ''));
   d.open = unfolded.has(f.path);
   return d;
+}
+// vpnCard is about the VPN of this computer, and says what goes through it.
+function vpnCard(act) {
+  const v = app.vpn, pick = text => el('button', {class: v ? 'b' : 'b main', onclick: act('/app/vpn/pick')}, text);
+  if (!v) return el('div', {class: 'it'}, el('div', {}, el('b', {}, 'VPN'), el('div', {class: 'dim sm'}, 'Not set. Choose the WireGuard file that your VPN provider gives you. Commands in the sandbox then only reach the internet through it.')), el('div', {class: 'ops'}, pick('Choose file')));
+  const all = el('button', {class: 'b', 'aria-pressed': String(v.all), onclick: act('/app/vpn', () => ({all: !v.all}))}, 'Also Claude and ChatGPT themselves');
+  return el('div', {class: 'it'}, el('div', {}, el('b', {}, 'VPN'),
+    v.problem ? el('div', {class: 'bad sm'}, v.problem) : el('div', {class: 'dim sm'}, `${v.name} · ${v.busy ? 'connecting' : v.ready ? 'connected' : 'connects when it is needed'}`),
+    el('div', {class: 'dim sm'}, 'Through the VPN: what commands in the sandbox do on the internet. If the VPN is down, they have no internet.'),
+    el('div', {class: 'dim sm'}, `${v.all ? 'Also through it: the talk with Claude and ChatGPT. They see changing, shared addresses.' : 'Not through it: the talk with Claude and ChatGPT.'} Never through it: your own models, pushing, and work directly on the computer.`)),
+    el('div', {class: 'ops'}, all, v.problem ? el('button', {class: 'b', onclick: act('/app/vpn/connect')}, 'Try again') : '', pick('Another file'), el('button', {class: 'b', onclick: e => confirm('Remove the VPN? Sandboxes then use your ordinary connection.') && act('/app/vpn', null, 'DELETE')(e)}, 'Remove')));
 }
 function sandboxLine() {
   const s = app.sandbox || {};
@@ -686,6 +699,7 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
       el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Link a folder'), el('div', {class: 'dim sm'}, 'A new folder begins with work in the sandbox only, for your own models. You let others in.')),
         el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: act('/app/folder/pick')}, 'Choose folder'), app.folders.length ? null : el('button', {class: 'b', onclick: act('/app/folder/make')}, 'Make one to try'))),
       el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Sandbox'), sandboxLine()), app.sandbox?.problem ? el('button', {class: 'b', onclick: act('/app/sandbox')}, 'Try again') : ''),
+      vpnCard(act),
       changes(act),
       el('h1', {}, 'This computer'),
       ...app.accounts.map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), ...usage(a), signing(a, act)),

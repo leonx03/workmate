@@ -129,7 +129,7 @@ func (a *App) spread(list []wire.Folder, changes []wire.Change) {
 		if err != nil {
 			continue
 		}
-		if !wider && c.What != wire.Link && c.What != wire.Sandbox && !rights.Same(list, next) {
+		if !wider && c.What != wire.Link && c.What != wire.Sandbox && c.What != wire.VPN && !rights.Same(list, next) {
 			cut := wire.Cut{At: time.Now().UnixMilli(), By: cfg.Name, Folder: rights.Base(c.Folder), What: c.What, To: c.To}
 			for _, x := range cfg.Accounts {
 				if x.ID == c.Account {
@@ -395,8 +395,8 @@ var tools = []agent.Tool{
 			"changes": map[string]any{"type": "array", "minItems": 1, "maxItems": 20, "items": map[string]any{"type": "object", "required": []string{"what", "to"}, "properties": map[string]any{
 				"folder":  map[string]any{"type": "string", "description": "Full path on the user's computer. Leave out for the folder of this session."},
 				"account": map[string]any{"type": "string", "description": "Name of the account, for account, write, run, net and push. Leave out for the account of this session."},
-				"what": map[string]any{"type": "string", "enum": []string{wire.Link, wire.Sandbox, wire.Direct, wire.Who, wire.Write, wire.Run, wire.Net, wire.Push},
-					"description": "link: the folder is linked. sandbox: sessions may work in the sandbox. direct: sessions may work on the computer itself, without a wall. account: the account may work in the folder. write: change files. run: run commands. net: use the internet. push: push to the repository."},
+				"what": map[string]any{"type": "string", "enum": []string{wire.Link, wire.Sandbox, wire.Direct, wire.VPN, wire.Who, wire.Write, wire.Run, wire.Net, wire.Push},
+					"description": "link: the folder is linked. sandbox: sessions may work in the sandbox. direct: sessions may work on the computer itself, without a wall. vpn: what commands in the sandbox do on the internet goes through the VPN, if the user has one. account: the account may work in the folder. write: change files. run: run commands. net: use the internet. push: push to the repository."},
 				"to": map[string]any{"type": "string", "enum": []string{wire.Yes, wire.Asks, wire.No}, "description": "ask is only for write, run, net and push: the user is asked each time."},
 			}}},
 		}}},
@@ -475,7 +475,7 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 			c.Folder = w.Folder
 		}
 		switch c.What {
-		case wire.Link, wire.Sandbox, wire.Direct:
+		case wire.Link, wire.Sandbox, wire.Direct, wire.VPN:
 			c.Account = ""
 			continue
 		}

@@ -64,6 +64,9 @@ func run() error {
 					return ui.Dialog.OpenFile().SetTitle(title).ShowHiddenFiles(true).CanChooseDirectories(true).
 						CanChooseFiles(false).CanCreateDirectories(true).AttachToWindow(window).PromptForSingleSelection()
 				},
+				PickFile: func(title string) (string, error) {
+					return ui.Dialog.OpenFile().SetTitle(title).AttachToWindow(window).PromptForSingleSelection()
+				},
 			})
 		})},
 		// A second start shows the first one, and never runs beside it.

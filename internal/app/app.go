@@ -40,6 +40,7 @@ type Config struct {
 
 	Accounts []agent.Account `json:"accounts"`
 	Folders  []wire.Folder   `json:"folders"`
+	VPN      *VPN            `json:"vpn,omitempty"`
 	Cut      *int64          `json:"cut,omitempty"`     // the last narrowing from the server; nothing before the first connection
 	Pending  []wire.Cut      `json:"pending,omitempty"` // narrowings that the server does not know yet
 }
@@ -71,6 +72,7 @@ type App struct {
 	look   chan struct{}           // asks for a fresh look at the usage
 	works  works
 	boxes  sandboxes
+	vpn    vpns
 	setup  sync.Mutex // held while the setup changes
 	cuts   sync.Mutex
 }
@@ -247,6 +249,9 @@ func (a *App) Run(ctx context.Context) {
 	if slices.ContainsFunc(a.Config().Folders, func(f wire.Folder) bool { return f.Sandbox }) {
 		go a.prepareSandbox()
 	}
+	if a.usesVPN() {
+		go a.connectVPN()
+	}
 	wg.Go(func() { a.updateAgents(ctx) })
 	for ctx.Err() == nil {
 		one, cancel := context.WithCancel(ctx)
@@ -266,6 +271,7 @@ func (a *App) Run(ctx context.Context) {
 	a.works.pending.Wait()
 	a.opt.Agent.Close()
 	wg.Wait()
+	a.dropVPN()
 }
 
 func (a *App) setLink(s string) {
