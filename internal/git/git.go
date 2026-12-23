@@ -50,6 +50,14 @@ func into(ctx context.Context, dir string, out io.Writer, args ...string) error 
 }
 
 func intoWith(ctx context.Context, env []string, dir string, out io.Writer, args ...string) error {
+	return feedWith(ctx, env, dir, nil, out, args...)
+}
+
+func feed(ctx context.Context, dir string, in io.Reader, args ...string) error {
+	return feedWith(ctx, nil, dir, in, nil, args...)
+}
+
+func feedWith(ctx context.Context, env []string, dir string, in io.Reader, out io.Writer, args ...string) error {
 	path, err := exec.LookPath("git")
 	if err != nil {
 		return errors.New("git is not installed on this computer")
@@ -63,7 +71,7 @@ func intoWith(ctx context.Context, env []string, dir string, out io.Writer, args
 	c.WaitDelay = 5 * time.Second
 	quiet(c)
 	var problem bytes.Buffer
-	c.Stdout, c.Stderr = out, &problem
+	c.Stdin, c.Stdout, c.Stderr = in, out, &problem
 	if err := c.Run(); err != nil {
 		return &failure{strings.TrimSpace(problem.String()), err}
 	}
