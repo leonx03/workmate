@@ -63,11 +63,21 @@ const talk = [
 ];
 const asks = more => [...talk, ['ask', {id: 'q2', tool: 'Bash', text: 'npm test', detail: 'npm test -- --run order-button\nin ' + shop, ...more}]];
 
+// A turn with many steps, of which the last still runs.
+const tool = (id, name, text, ok) => [['tool', {id, tool: name, text, detail: text}], ...(ok == null ? [] : [['result', {id, ok, text: ok ? 'ok' : 'it went wrong'}]])];
+const busy = [...talk, ['text', {text: 'I will look for the slow ones first.'}], ...tool('b1', 'Read', 'tests/order-button.test.js', true), ...tool('b2', 'Grep', 'setTimeout', true),
+  ...tool('b3', 'Bash', 'npm test -- --run order-button', true), ['text', {text: 'Two tests wait longer than they need to. I will change those.'}], ...tool('b4', 'Edit', 'tests/order-button.test.js', true), ...tool('b5', 'Bash', 'npm test -- --run order-button --reporter dot --coverage')];
+
 // ---- The states ----
 // at: the part of the page. on: only 'phone' or only 'window'. data: changes
 // the made-up data. act: what a person does first. A change to the page adds
 // the states it brings: busy, wrong, empty, and with long text.
 const press = name => p => p.getByRole('button', {name}).first().click();
+const focus = async p => {
+  await p.getByLabel('Message').fill('/focus'); await press('Send')(p);
+  await p.locator('.run').first().waitFor();
+  if (await p.getByLabel('Message').inputValue()) throw new Error('the command stays in the message box');
+};
 const unfold = name => p => p.locator('.pg summary', {hasText: name}).first().click();
 const to = text => p => p.getByText(text).first().evaluate(e => e.scrollIntoView({block: 'center'}));
 const account = name => p => p.locator('.it', {has: p.locator('b', {hasText: name})}).first().evaluate(e => e.scrollIntoView({block: 'center'}));
@@ -79,6 +89,35 @@ const states = {
   'list-waiting-device': {data: d => { d.state.devices.push({id: 'p2', name: 'tablet', owner: 'me@example.com', waiting: true}) }},
   'list-this-device-waits': {on: 'phone', data: d => { d.me.waiting = true }},
   'session': {at: 's/s2'},
+  'session-focus': {at: 's/s3', talk: busy, act: focus},
+  'session-focus-asks': {at: 's/s1', talk: asks(), act: focus},
+  'session-focus-unfolded': {at: 's/s3', talk: busy, act: async p => { await focus(p); await p.locator('.run button').last().click() }},
+  // What comes in while focus is on: an open question shows, an answered one
+  // folds, an unfolded run stays so, and /focus again brings every step back.
+  'session-focus-live': {at: 's/s1', talk: busy, act: async p => {
+    await focus(p);
+    const wrong = await p.evaluate(() => {
+      const bad = [], must = (ok, what) => ok || bad.push(what), log = $('log'), runs = () => [...log.querySelectorAll('.run')], last = () => runs().at(-1).textContent;
+      const come = (...events) => add(events.map(([kind, more]) => ({seq: ses.last + 1, kind, ...more})).map((e, i) => ({...e, seq: e.seq + i})));
+      const n = runs().length;
+      come(['ask', {id: 'l1', tool: 'Bash', text: 'npm test'}]);
+      must(log.querySelector('.ask')?.checkVisibility(), 'an open question is hidden');
+      come(['answer', {id: 'l1', ok: true, by: 'phone'}], ['result', {id: 'b5', ok: false, text: 'no'}], ['tool', {id: 'l2', tool: 'Read', text: 'cart.js'}]);
+      must(runs().length === n && /3 steps.*cart\.js.*1 failed/.test(last()), 'an answered question does not fold: ' + last());
+      must(![...log.querySelectorAll('.did')].some(e => e.checkVisibility()), 'an answered question still shows');
+      runs().at(-1).firstChild.click();
+      come(['tool', {id: 'l3', tool: 'Read', text: 'cart.css'}]);
+      must(runs().at(-1).open && ses.tools.get('l3').checkVisibility(), 'an unfolded run folds by itself');
+      come(['done', {text: 'something broke'}]);
+      must(log.querySelector('.bad:not(.r)')?.checkVisibility(), 'an error is hidden');
+      setFocus(false);
+      must(!runs().length && [...log.children].every(e => e === ses.partial || e.checkVisibility()), 'not every step is back');
+      setFocus(true);
+      return bad;
+    });
+    if (wrong.length) throw new Error(wrong.join('; '));
+  }},
+  'session-commands': {at: 's/s2', act: p => p.getByLabel('Message').fill('/')},
   'session-asks': {at: 's/s1', talk: asks()},
   'session-asks-more-rights': {at: 's/s1', talk: asks({here: true, tool: 'Setup', detail: 'webshop: agents, push: no to ask'})},
   'session-failed': {at: 's/s4', talk: [...talk, ['done', {text: 'Not logged in. Run /login first.'}]]},

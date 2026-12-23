@@ -227,6 +227,14 @@ Each model holds a different amount of text, its window. Above the message a bar
 
 Still to do: a check before sending or switching whether the conversation fits the other model, and a summary for an account that takes over, in place of the last 60 KB.
 
+### Focus
+
+`/focus` in the message box keeps the screen calm: what you and the agent say stays, and the steps in between fold into one line. That line says how many there were, which was the last and whether something failed. A tap unfolds it. Typing `/focus` again shows every step.
+
+- A question from the agent always shows, and so do errors and the end of a turn.
+- It is a choice of the device, for every session on it, and it starts off. It changes only what the page shows: the command does not go to the agent, costs no tokens and works the same for every model.
+- What the model says itself does not get shorter. That takes an instruction or a skill.
+
 ## Coordinator and threads
 
 A project has a goal, memory, files and a coordinator. The coordinator hands out work as threads, on any linked computer and with any allowed model, and collects the results. One list shows everything that waits for you.
