@@ -343,7 +343,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.getByRole('button', {name: 'Send'}).click();
   await p.getByText(/May I run this on /).waitFor();
   await shot(p, 'far-ask');
-  await p.getByRole('button', {name: 'Approve'}).click();
+  await p.getByRole('button', {name: 'Approve', exact: true}).click();
   await p.getByText(/The tool said: over there/).waitFor();
   must(true, 'a session runs a command on a computer after a yes on the phone');
   await w.getByRole('combobox', {name: 'Kind of account'}).selectOption({label: 'Own models'});
