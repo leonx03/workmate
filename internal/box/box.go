@@ -43,7 +43,8 @@ const (
 
 // Engine is Docker on this computer.
 type Engine struct {
-	Name string // in front of what it makes; empty is "workmate"
+	Name  string // in front of what it makes; empty is "workmate"
+	Image string // what its images are called; empty is "workmate-sandbox"
 
 	mu    sync.Mutex
 	path  []string // the command, with what comes before the arguments
@@ -58,6 +59,13 @@ func (e *Engine) name() string {
 		return "workmate"
 	}
 	return e.Name
+}
+
+func (e *Engine) images() string {
+	if e.Image == "" {
+		return "workmate-sandbox"
+	}
+	return e.Image
 }
 
 // find looks for a Docker that answers. On Windows it can also be inside WSL.
@@ -146,7 +154,7 @@ func pack() ([]byte, string) {
 // minutes, because it downloads the agents.
 func (e *Engine) Prepare(ctx context.Context) error {
 	data, version := pack()
-	image := "workmate-sandbox:" + version
+	image := e.images() + ":" + version
 	if _, err := e.find(ctx); err != nil {
 		return err
 	}
@@ -172,6 +180,40 @@ func (e *Engine) Prepare(ctx context.Context) error {
 	}
 	e.image = image
 	return nil
+}
+
+// Clean removes the images of earlier versions, more than a gigabyte each.
+// Docker keeps one that a sandbox still uses; that goes a next time.
+func (e *Engine) Clean(ctx context.Context) error {
+	_, version := pack()
+	out, err := run(e.command(ctx, "image", "ls", "--filter", "reference="+e.images(), "--format", "{{.Repository}}:{{.Tag}}"))
+	if err != nil {
+		return err
+	}
+	var bad []error
+	gone := false
+	for _, image := range strings.Fields(string(out)) {
+		name, tag, _ := strings.Cut(image, ":")
+		if name != e.images() || tag == version || tag == "<none>" {
+			continue
+		}
+		if _, err := run(e.command(ctx, "image", "rm", image)); err != nil {
+			bad = append(bad, err)
+			continue
+		}
+		gone = true
+	}
+	// What Docker keeps of a build holds on to the files as well. Only steps of
+	// this image have these words. The last steps go first, as they stand on the
+	// others.
+	for _, word := range []string{"opt.box", "workmate-sandbox"} {
+		if gone {
+			if _, err := run(e.command(ctx, "builder", "prune", "--all", "--force", "--filter", "description~="+word)); err != nil {
+				bad = append(bad, err)
+			}
+		}
+	}
+	return errors.Join(bad...)
 }
 
 // Box is one running sandbox.
@@ -414,4 +456,30 @@ func (l *limited) Write(p []byte) (int, error) {
 func (b *Box) Real(ctx context.Context, path string) (string, error) {
 	out, err := run(b.exec(ctx, "login", "/", nil, "/usr/bin/realpath", "--canonicalize-missing", "--", path))
 	return strings.TrimSuffix(string(out), "\n"), err
+}
+
+// Put writes a file in the sandbox, for the commands of the agent.
+func (b *Box) Put(ctx context.Context, dir, name string, from io.Reader) error {
+	c, err := b.Command(ctx, "/", "/bin/bash", "-c", `mkdir -p "$1" && cat > "$1/.new" && mv -T "$1/.new" "$1/$2"`, "put", dir, name)
+	if err != nil {
+		return err
+	}
+	c.Stdin = from
+	_, err = run(c, nil)
+	return err
+}
+
+// Get reads a file as a command of the agent could, so never the sign-in.
+func (b *Box) Get(ctx context.Context, path string, most int64, to io.Writer) error {
+	c, err := b.Command(ctx, "/", "/bin/bash", "-c", `[ -f "$1" ] || { echo "there is no such file" >&2; exit 1; }; cat -- "$1"`, "get", path)
+	if err != nil {
+		return err
+	}
+	l := &limited{w: to, left: most}
+	c.Stdout = l
+	_, err = run(c, nil)
+	if l.left < 0 {
+		return errors.New("this file is too large")
+	}
+	return err
 }

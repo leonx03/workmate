@@ -135,15 +135,20 @@ func (s *Server) mayLead(me wire.Session, l *link, folder string) bool {
 	if f == nil || !rights.Within(me.Folder, folder) {
 		return false
 	}
+	return opens(f, rights.Around(l.hello.Rights, me.Folder), l.hello.Accounts, me)
+}
+
+// opens reports whether what is kept of a linked folder is open to a session.
+// Its own folder asked before it started. What asks first elsewhere does not
+// open what sessions there said and shared.
+func opens(f, own *wire.Folder, accounts []wire.Account, me wire.Session) bool {
 	level := wire.Asks
-	for _, a := range l.hello.Accounts {
+	for _, a := range accounts {
 		if a.ID == me.Account {
 			level = rights.Level(f, a.ID, rights.Real(&a, me.Model))
 		}
 	}
-	// Its own folder asked before it started. What asks first elsewhere does
-	// not open what sessions there said.
-	return level == wire.Yes || level == wire.Asks && f == rights.Around(l.hello.Rights, me.Folder)
+	return level == wire.Yes || level == wire.Asks && f.Path == own.Path
 }
 
 // under lists the sessions that a leading session may reach.

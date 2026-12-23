@@ -47,6 +47,7 @@ type Config struct {
 	VPN      *VPN            `json:"vpn,omitempty"`
 	Cut      *int64          `json:"cut,omitempty"`     // the last narrowing from the server; nothing before the first connection
 	Asking   bool            `json:"asking,omitempty"`  // the rights know of asking first; before that, who was not in them might not work
+	Far      bool            `json:"far,omitempty"`     // sessions elsewhere may ask things of this computer
 	Pending  []wire.Cut      `json:"pending,omitempty"` // narrowings that the server does not know yet
 }
 
@@ -84,6 +85,7 @@ type App struct {
 	memory waiting
 	setup  sync.Mutex // held while the setup changes
 	cuts   sync.Mutex
+	fars   fars
 	files  noteFiles
 }
 
@@ -353,6 +355,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	cfg := a.Config()
 	hello := wire.Hello{Name: cfg.Name, OS: runtime.GOOS, Version: a.opt.Version, Folders: []string{}, Live: append(a.preparing(), a.opt.Agent.Live()...), Addrs: a.addrs(), Accounts: a.accounts(), Memory: a.Memory()}
 	hello.Rights, hello.Cut, hello.Looks = cfg.Folders, cfg.Cut, true
+	hello.Far, hello.Doing = cfg.Far, a.fars.doing()
 	if hello.Rights == nil {
 		hello.Rights = []wire.Folder{}
 	}
@@ -418,6 +421,9 @@ func (a *App) addrs() []string {
 func (a *App) do(ctx context.Context, c wire.Command) {
 	if c.Type == wire.Narrow && c.Cut != nil {
 		a.narrow(*c.Cut)
+		return
+	}
+	if a.far(ctx, c) {
 		return
 	}
 	if c.Type == wire.Look || c.Type == wire.Make {

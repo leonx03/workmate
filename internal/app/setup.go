@@ -535,6 +535,7 @@ var tools = []agent.Tool{
 		Input: map[string]any{"type": "object", "required": []string{"path", "reason"}, "properties": map[string]any{
 			"path":   map[string]any{"type": "string", "description": "Full path on the user's computer."},
 			"reason": map[string]any{"type": "string", "description": "Why, in one sentence for the user."}}}},
+	filesTool, computerTool,
 	{Name: "push", Description: "Pushes the commits of this session's branch to the repository it came from, with the user's own sign-in. Use this instead of git push. Commit first.",
 		Input: map[string]any{"type": "object", "properties": map[string]any{
 			"repo": map[string]any{"type": "string", "description": "Which repository, as owner/name. Only needed if this session has more than one; each is in a folder of its own."}}}},
@@ -552,6 +553,10 @@ func (a *App) call(session, tool string, input json.RawMessage) (string, bool) {
 		return a.propose(session, w, input)
 	case "read_outside":
 		return a.readOutside(session, w, input)
+	case filesTool.Name:
+		return a.sharedFiles(session, w, input)
+	case computerTool.Name:
+		return a.useComputer(session, w, input)
 	case "push":
 		return a.push(session, w, input)
 	case "read_note":

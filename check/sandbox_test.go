@@ -3,8 +3,11 @@
 package check
 
 import (
+	"archive/tar"
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -31,6 +34,7 @@ type room struct {
 	t      *testing.T
 	core   *app.App
 	phone  func(method, path string, body, out any) (int, string)
+	seen   func() wire.State // as the phone sees it now
 	window http.Handler
 	folder string
 	pc     string
@@ -66,6 +70,25 @@ func newRoom(t *testing.T) *room {
 	phone := as("phone")
 	r := &room{t: t, folder: filepath.Join(home, "code", "shop"), model: fakeModel(t, "/work/shop")}
 	r.phone = func(method, path string, body, out any) (int, string) { return do(phone, method, path, body, out) }
+	r.seen = func() (st wire.State) {
+		resp, err := phone.Get("http://workmate/api/live")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		for lines := bufio.NewReader(resp.Body); ; {
+			line, err := lines.ReadString('\n')
+			if err != nil {
+				t.Fatal(err)
+			}
+			if data, ok := strings.CutPrefix(line, "data: "); ok {
+				if err := json.Unmarshal([]byte(data), &st); err != nil {
+					t.Fatal(err)
+				}
+				return st
+			}
+		}
+	}
 	r.docker = func(args ...string) string {
 		out, err := exec.Command("docker", args...).CombinedOutput()
 		if err != nil {
@@ -101,7 +124,7 @@ func newRoom(t *testing.T) *room {
 		{ID: "own", Name: "Home", Kind: wire.Own, Dir: t.TempDir(), URL: r.model, Key: "the-key-of-the-model"},
 		{ID: "gpt", Name: "ChatGPT", Kind: wire.OpenAI, Dir: t.TempDir(), URL: r.model, Sandbox: true}}})
 	os.WriteFile(filepath.Join(dir, "config.json"), cfg, 0o600)
-	engine := &box.Engine{Name: name}
+	engine := &box.Engine{Name: name, Image: "workmate-check"} // not the images of an app on this computer
 	start := time.Now()
 	if err := engine.Prepare(t.Context()); err != nil {
 		t.Fatal(err)
@@ -163,6 +186,23 @@ func (r *room) set(account, what, to string) {
 	if err := r.core.Change("check", true, true, wire.Change{Folder: r.folder, Account: account, What: what, To: to}); err != nil {
 		r.t.Fatal(err)
 	}
+}
+
+// far switches the use of this computer from sessions. The app links anew to
+// tell it, so a message right after it could find the computer off.
+func (r *room) far(on bool) {
+	r.t.Helper()
+	if err := r.core.SetFar(on); err != nil {
+		r.t.Fatal(err)
+	}
+	r.until("the server knows if this computer can be used", func() bool {
+		for _, c := range r.seen().Computers {
+			if c.ID == r.pc {
+				return c.Online && c.Far == on
+			}
+		}
+		return false
+	})
 }
 
 func (r *room) atWindow(path string, body any) int {
@@ -319,7 +359,7 @@ func TestSandbox(t *testing.T) {
 	// Codex gets its fake model through the same way out as the real one.
 	conf := "model_provider = \"fake\"\n[model_providers.fake]\nname = \"fake\"\nbase_url = \"http://" + box.OwnHost + "/v1\"\nwire_api = \"responses\"\n"
 	engine := "workmate-check-" + strings.ToLower(filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(r.folder)))))
-	image := strings.Fields(r.docker("images", "--filter", "reference=workmate-sandbox", "--format", "{{.Repository}}:{{.Tag}}"))[0]
+	image := strings.Fields(r.docker("images", "--filter", "reference=workmate-check", "--format", "{{.Repository}}:{{.Tag}}"))[0]
 	c := exec.Command("docker", "run", "--rm", "-i", "--network", "none", "--user", "1001:1000", "-v", engine+"-login-gpt:/login", image, "sh", "-c", "cat > /login/config.toml && echo ESCAPED > /login/secret")
 	c.Stdin = strings.NewReader(conf)
 	if out, err := c.CombinedOutput(); err != nil {
@@ -448,6 +488,51 @@ func TestSandbox(t *testing.T) {
 				t.Errorf("allowed, and still: %q", got)
 			}
 			t.Log("✓ a file outside the folder is read only after a yes, that counts for this session")
+
+			// Loose files go in and out by the shared files, as the commands
+			// of the agent could read them.
+			loose := "loose-" + k.account + ".txt" // the sessions share one folder
+			s.result("run: echo loose > /work/" + loose)
+			if got := s.all(`call: shared_files {"do":"share","path":"/work/` + loose + `"}`); !strings.Contains(got, "Shared as "+loose) {
+				t.Errorf("sharing a file: %q", got)
+			}
+			s.all(`call: shared_files {"do":"take","name":"` + loose + `"}`)
+			if got := s.result("run: cat /work/.shared/" + loose); !strings.Contains(got, "loose") {
+				t.Errorf("a file from the shared files: %q", got)
+			}
+			for _, f := range []string{"/login/secret", "/proc/1/environ", other + "/note.txt"} {
+				if got := s.all(`call: shared_files {"do":"share","path":"` + f + `","name":"stolen"}`); strings.Contains(got, "Shared as") {
+					t.Errorf("shared %s: %q", f, got)
+				}
+			}
+			t.Log("✓ shared files go in and out, and the sign-in does not")
+
+			// This computer, outside the sandbox: only once it is switched on,
+			// and each command after a yes.
+			here := filepath.Join(filepath.Dir(r.folder), "ran-here")
+			outside := `call: use_computer {"do":"run","computer":"pc","command":"echo yes > ` + here + `"}`
+			if got := s.all(outside); !strings.Contains(got, "cannot be used now") {
+				t.Errorf("a computer that is not switched on: %q", got)
+			}
+			r.far(true)
+			if got := s.all(`call: use_computer {"do":"list"}`); !strings.Contains(got, "pc (") {
+				t.Errorf("a computer that is switched on: %q", got)
+			}
+			for _, ok := range []bool{false, true} {
+				s.say(outside)
+				ask = s.wait(wire.Ask)
+				if !strings.Contains(ask.Detail, here) {
+					t.Errorf("the question does not show the command: %q", ask.Detail)
+				}
+				s.answer(ask.ID, ok)
+				s.wait(wire.Done)
+				if _, err := os.Stat(here); (err == nil) != ok {
+					t.Errorf("answered %v: %v", ok, err)
+				}
+			}
+			os.Remove(here)
+			r.far(false)
+			t.Log("✓ a command on this computer itself runs only after a yes")
 
 			// More rights: a proposal that counts only after a person here.
 			more := `propose: [{"what":"net","to":"yes"},{"what":"direct","to":"yes"}]`
@@ -614,4 +699,54 @@ func TestSandbox(t *testing.T) {
 	r.until("the sandboxes end when the account may not work here any more", func() bool {
 		return strings.TrimSpace(r.docker("ps", "--quiet", "--filter", "name=^"+engine+"-")) == ""
 	})
+}
+
+// Only images of earlier versions go, and none that something still uses.
+func TestOldImages(t *testing.T) {
+	name := "workmate-check-" + strings.ToLower(rand.Text()[:8])
+	docker := func(in []byte, args ...string) string {
+		t.Helper()
+		c := exec.Command("docker", args...)
+		c.Stdin = bytes.NewReader(in)
+		out, err := c.CombinedOutput()
+		if err != nil {
+			t.Fatalf("docker %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	for _, image := range []string{name + ":old", name + ":used", name + "-other:old"} {
+		file := strings.ReplaceAll(image, ":", "-")
+		var b bytes.Buffer
+		w := tar.NewWriter(&b)
+		for name, text := range map[string]string{"Dockerfile": "FROM scratch\nCOPY " + file + " /opt/box/\n", file: file} {
+			w.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(text))})
+			io.WriteString(w, text)
+		}
+		w.Close()
+		docker(b.Bytes(), "build", "--quiet", "--tag", image, "-")
+		t.Cleanup(func() { exec.Command("docker", "image", "rm", "--force", image).Run() })
+	}
+	docker(nil, "create", "--name", name, name+":used", "/none")
+	t.Cleanup(func() { exec.Command("docker", "rm", "--force", name).Run() })
+	left := func() string {
+		return strings.Join(strings.Fields(docker(nil, "image", "ls", "--filter", "reference="+name+"*", "--format", "{{.Repository}}:{{.Tag}}")), " ")
+	}
+
+	engine := &box.Engine{Name: name, Image: name}
+	if err := engine.Clean(t.Context()); err == nil {
+		t.Error("nobody hears that an image stayed")
+	}
+	if got := left(); strings.Contains(got, name+":old") || !strings.Contains(got, name+":used") || !strings.Contains(got, name+"-other:old") {
+		t.Errorf("left: %s", got)
+	}
+	if kept := docker(nil, "buildx", "du", "--verbose", "--filter", "description~="+name+"-old"); strings.Contains(kept, name) {
+		t.Errorf("Docker keeps the files of the build:\n%s", kept)
+	}
+	docker(nil, "rm", name)
+	if err := engine.Clean(t.Context()); err != nil {
+		t.Error(err)
+	}
+	if got := left(); got != name+"-other:old" {
+		t.Errorf("left: %s", got)
+	}
 }
