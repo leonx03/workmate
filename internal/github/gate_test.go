@@ -114,3 +114,19 @@ func TestReady(t *testing.T) {
 		t.Error(w, err)
 	}
 }
+
+func TestKindsAreOfOneRepository(t *testing.T) {
+	for _, c := range [][4]string{
+		{"PATCH", "/repos/Me/Thing/issues/3", `{"body":"x"}`, "issues me/thing"},
+		{"POST", "/repos/me/thing/issues", `{"title":"x","labels":["go"],"assignees":["you"]}`, "issues me/thing,labels me/thing,people me/thing"},
+		{"POST", "/repos/me/thing/pulls/3/ready", ``, "pulls me/thing"},
+		{"POST", "/repos/me/thing/issues/3/comments", `{"body":"x"}`, "comments me/thing"},
+		{"DELETE", "/repos/me/thing/issues/3/labels/go", ``, "labels me/thing"},
+		{"DELETE", "/repos/me/thing/git/refs/heads/old", ``, ""}, // cannot be undone, so each time
+	} {
+		q, err := ask(c[0], c[1], c[2])
+		if got := strings.Join(q.Kinds, ","); err != nil || got != c[3] {
+			t.Errorf("%s %s: %q %v", c[0], c[1], got, err)
+		}
+	}
+}

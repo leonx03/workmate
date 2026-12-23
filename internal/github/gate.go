@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/leonx03/workmate/internal/kinds"
 )
 
 // Host is where a program asks GitHub something.
@@ -22,9 +24,12 @@ type Request struct {
 	Repo  string // owner/name
 	Reads bool
 	// Speaks says that this tells others something as if you said it, or cannot
-	// be undone. A person decides that each time.
+	// be undone. A person decides that, whatever the right to push.
 	Speaks bool
 	Does   string // in words
+	// Kinds are what a person could approve at once for a next time. If it is
+	// empty, this is asked each time.
+	Kinds []string
 
 	method, path, query string
 	body                map[string]any
@@ -45,21 +50,22 @@ var (
 	writes = []struct {
 		method, path, does string
 		speaks             bool
+		kind               string
 	}{
-		{"POST", `/pulls`, "open a pull request", false},
-		{"PATCH", `/pulls/\d+`, "change a pull request", false},
-		{"POST", ready, "mark a pull request as ready for review", false},
-		{"POST", `/issues`, "open an issue", false},
-		{"PATCH", `/issues/\d+`, "change an issue", false},
-		{"POST", `/issues/\d+/sub_issues`, "put an issue under another one", false},
-		{"POST", `/issues/\d+/assignees`, "assign someone", true},
-		{"POST", `/pulls/\d+/requested_reviewers`, "ask for a review", true},
-		{"POST", `/issues/\d+/comments`, "write a comment", true},
-		{"POST", `/pulls/\d+/comments/\d+/replies`, "answer a comment", true},
-		{"POST", `/labels`, "make a label", false},
-		{"POST", `/issues/\d+/labels`, "put a label on", true},
-		{"DELETE", `/issues/\d+/labels/[^/]+`, "take a label off", true},
-		{"DELETE", `/git/refs/heads/.+`, "delete a branch", true},
+		{"POST", `/pulls`, "open a pull request", false, kinds.Pulls},
+		{"PATCH", `/pulls/\d+`, "change a pull request", false, kinds.Pulls},
+		{"POST", ready, "mark a pull request as ready for review", false, kinds.Pulls},
+		{"POST", `/issues`, "open an issue", false, kinds.Issues},
+		{"PATCH", `/issues/\d+`, "change an issue", false, kinds.Issues},
+		{"POST", `/issues/\d+/sub_issues`, "put an issue under another one", false, kinds.Issues},
+		{"POST", `/issues/\d+/assignees`, "assign someone", true, kinds.People},
+		{"POST", `/pulls/\d+/requested_reviewers`, "ask for a review", true, kinds.People},
+		{"POST", `/issues/\d+/comments`, "write a comment", true, kinds.Comments},
+		{"POST", `/pulls/\d+/comments/\d+/replies`, "answer a comment", true, kinds.Comments},
+		{"POST", `/labels`, "make a label", false, kinds.Labels},
+		{"POST", `/issues/\d+/labels`, "put a label on", true, kinds.Labels},
+		{"DELETE", `/issues/\d+/labels/[^/]+`, "take a label off", true, kinds.Labels},
+		{"DELETE", `/git/refs/heads/.+`, "delete a branch", true, ""},
 	}
 )
 
@@ -103,8 +109,25 @@ func Read(r *http.Request) (Request, error) {
 			}
 		}
 		q.Does, q.Speaks = w.does, w.speaks
-		if _, labels := q.body["labels"]; labels { // some start work elsewhere
+		_, labels := q.body["labels"]
+		if labels { // some start work elsewhere
 			q.Speaks = true
+		}
+		if w.kind != "" {
+			_, one := q.body["assignee"]
+			_, more := q.body["assignees"]
+			q.Kinds = []string{w.kind}
+			if labels {
+				q.Kinds = append(q.Kinds, kinds.Labels)
+			}
+			if one || more {
+				q.Kinds = append(q.Kinds, kinds.People)
+			}
+			for i := range q.Kinds {
+				q.Kinds[i] += strings.ToLower(q.Repo)
+			}
+			slices.Sort(q.Kinds)
+			q.Kinds = slices.Compact(q.Kinds)
 		}
 		return q, nil
 	}
