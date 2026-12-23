@@ -164,6 +164,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.sum.Title, s.sum.Computer, s.sum.Folder, s.sum.Place = ev.Text, ev.Computer, ev.Folder, ev.Place
 		s.sum.Role, s.sum.Parent = ev.Role, ev.From
 	case wire.User:
+		if ev.Account != s.sum.Account {
+			s.sum.Context = nil // the other one starts anew
+		}
 		s.sum.Account, s.sum.Model, s.sum.Effort, s.sum.Auto, s.sum.Own = ev.Account, ev.Model, ev.Effort, ev.Auto, ev.Own
 		if s.sum.Asker = ev.From; ev.From == "" {
 			s.sum.Alone = 0
@@ -177,6 +180,25 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.pending = append(s.pending, ev)
 	case wire.Archive:
 		s.sum.Archived = ev.OK
+	case wire.Compact:
+		if s.sum.State != wire.Asking {
+			s.sum.State = wire.Running
+		}
+		s.sum.Compacting = true
+		s.pending = append(s.pending, ev)
+	case wire.Compacting:
+		s.sum.Compacting = true
+	case wire.Compacted:
+		s.sum.Compacting = false
+	case wire.Measured:
+		if c := ev.Context; c != nil {
+			now := *c
+			// While the agent does not summarise by itself, it does not say where it would.
+			if old := s.sum.Context; now.Stop == 0 && old != nil && old.Size == now.Size {
+				now.Stop = old.Stop
+			}
+			s.sum.Context = &now
+		}
 	case wire.Text, wire.Tool:
 		if s.sum.State != wire.Asking {
 			s.sum.State = wire.Running
@@ -199,7 +221,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		for _, p := range s.pending {
 			if CommandID(p) != ev.ID {
 				keep = append(keep, p)
-			} else if p.Kind == wire.User {
+			} else if ForAgent(p.Kind) {
 				s.turns++
 			}
 		}
@@ -213,10 +235,11 @@ func (s *session) apply(ev wire.Event, size int64) {
 	case wire.PRs:
 		s.sum.PRs = ev.PRs
 	case wire.Done, wire.Stopped:
+		s.sum.Compacting = false
 		clear(s.asks)
 		keep := s.pending[:0]
 		for _, p := range s.pending {
-			if p.Kind == wire.User {
+			if ForAgent(p.Kind) {
 				keep = append(keep, p)
 			}
 		}
@@ -232,8 +255,11 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.sum.State = wire.Failed
 		}
 	}
-	s.sum.Queued = s.sum.State == wire.Running && s.turns == 0 && slices.ContainsFunc(s.pending, func(p wire.Event) bool { return p.Kind == wire.User })
+	s.sum.Queued = s.sum.State == wire.Running && s.turns == 0 && slices.ContainsFunc(s.pending, func(p wire.Event) bool { return ForAgent(p.Kind) })
 }
+
+// ForAgent says that something is work for the agent, which ends with Done.
+func ForAgent(kind string) bool { return kind == wire.User || kind == wire.Compact }
 
 // CommandID names a message or answer, for the computer to confirm.
 func CommandID(ev wire.Event) string { return ev.Kind + ":" + ev.ID }
@@ -460,6 +486,38 @@ func (s *Store) Events(id string, after, before int64, limit int) ([]wire.Event,
 	return out, nil
 }
 
+// Walk reads a whole session, one event at a time, so that a long one does not
+// have to fit in memory. What is added meanwhile does not come along.
+func (s *Store) Walk(id string, each func(wire.Event)) error {
+	ses, err := s.get(id)
+	if err != nil {
+		return err
+	}
+	ses.mu.Lock()
+	size, gone := ses.size, ses.gone
+	ses.mu.Unlock()
+	if gone {
+		return ErrUnknown
+	}
+	f, err := os.Open(ses.path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	r := bufio.NewReaderSize(io.LimitReader(f, size), 64<<10)
+	for seq := int64(1); ; seq++ {
+		line, err := r.ReadBytes('\n')
+		if err == io.EOF {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		ev := decode(line)
+		ev.Seq = seq
+		each(ev)
+	}
+}
+
 // Session returns one row.
 func (s *Store) Session(id string) (wire.Session, error) {
 	ses, err := s.get(id)
@@ -486,26 +544,42 @@ func (s *Store) Conversation(id, account string) string {
 	return ses.agent
 }
 
-const maxHistory = 60 << 10
+// MaxHistory is the most that comes along to another model, in bytes.
+const MaxHistory = 60 << 10
 
 // History tells what was said before a step, for a model that was not there.
-// Of a long session only the end comes along.
-func (s *Store) History(id string, before int64) string {
+// It begins at the last summary, if there is one. Of a long session only the
+// end comes along, at most size bytes besides that summary.
+func (s *Store) History(id string, before int64, size int) string {
 	evs, err := s.Events(id, 0, before, 2000)
 	if err != nil {
 		return ""
 	}
-	parts, size := []string{}, 0
+	parts, used := []string{}, 0
+	full := false
 	for _, ev := range slices.Backward(evs) {
+		if ev.Kind == wire.Compacted && ev.OK && ev.Text != "" {
+			if full {
+				parts = append(parts, "(A part is left out here.)")
+			}
+			parts, full = append(parts, "Summary of what came before: "+ev.Text), false
+			break
+		}
+		if full {
+			continue // still looking for a summary
+		}
 		who := map[string]string{wire.User: "User: ", wire.Text: "Assistant: ", wire.Tool: "Assistant used " + ev.Tool + ": "}[ev.Kind]
 		if who == "" {
 			continue
 		}
-		if size += len(who) + len(ev.Text) + 2; size > maxHistory {
-			parts = append(parts, "(The beginning is left out.)")
-			break
+		if used += len(who) + len(ev.Text) + 2; used > size {
+			full = true
+			continue
 		}
 		parts = append(parts, who+ev.Text)
+	}
+	if full {
+		parts = append(parts, "(The beginning is left out.)")
 	}
 	slices.Reverse(parts)
 	return strings.Join(parts, "\n\n")

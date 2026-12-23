@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
@@ -24,9 +25,12 @@ import (
 )
 
 const (
-	keepIdle  = 10 * time.Minute // an agent without work stops after this
-	maxOutput = 8 << 10          // of a tool result, what is kept
-	maxInput  = 256 << 10        // of a tool input; a longer one is refused
+	keepIdle     = 10 * time.Minute // an agent without work stops after this
+	mostIdle     = 4                // and the longest idle one sooner, if there are more
+	leaveTime    = 10 * time.Second // for an agent to stop by itself
+	maxOutput    = 8 << 10          // of a tool result, what is kept
+	measureEvery = 15 * time.Second // how often to look in a long turn how full the conversation is
+	maxInput     = 256 << 10        // of a tool input; a longer one is refused
 )
 
 // Host runs at most one agent per session.
@@ -41,6 +45,10 @@ type Host struct {
 	Decide func(session string, a Action) string
 	Tools  []Tool // of Workmate itself
 	Call   func(session, tool string, input json.RawMessage) (answer string, ok bool)
+
+	// Mark is the same at each start of the app, and differs from that of
+	// other apps. What an earlier one left behind is found by it.
+	Mark string
 
 	mu  sync.Mutex
 	all map[string]*run
@@ -82,15 +90,18 @@ type Job struct {
 	Folder       string
 	Linked       string // the folder that Folder is a copy of, if it is one
 	Account      Account
-	Model        string   // empty is the first choice of the account
-	Effort       string   // the same
-	Conversation string   // to go on with
-	History      string   // what was said before, for a new conversation
-	Notes        string   // what the user wants it to know
-	Tools        []Tool   // of Workmate, on top of those that every session has
-	Boxed        bool     // it works in a sandbox, and never outside one
-	Box          Place    // that sandbox, if the agent has to start; Send takes it over
-	Hidden       []string // folders inside this one that the agent may not read
+	Model        string            // empty is the first choice of the account
+	Effort       string            // the same
+	Conversation string            // to go on with
+	History      string            // what was said before, for a new conversation
+	Notes        string            // what the user wants it to know
+	Files        map[string]string // of its skills, by the name of the skill
+	Tools        []Tool            // of Workmate, on top of those that every session has
+	Boxed        bool              // it works in a sandbox, and never outside one
+	Box          Place             // that sandbox, if the agent has to start; Send takes it over
+	Room         wire.Room         // when to summarise
+	Hidden       []string          // files and folders inside this one that the agent may not read
+	Since        time.Time         // when the message came in, to measure from
 }
 
 // ErrNoBox says that the agent has to start in a sandbox, but got none.
@@ -111,21 +122,30 @@ type run struct {
 	notes   string
 	tools   []Tool
 	cmd     *exec.Cmd
+	group   *group // the agent and all that it started
 	stderr  *tail
 	p       protocol
 	box     Place
+	model   string // it started with
+	size    int    // of an own model, as a person gave it
 
-	mu    sync.Mutex // guards stdin and the fields below, and those of p
-	stdin io.WriteCloser
-	asks  map[string]question // that are open
-	stale bool                // its next message needs a new agent
-	turns int                 // messages not answered yet
-	queue []turn              // of those, the ones that wait for the current turn
-	idle  *time.Timer
-	began time.Time
-	asked time.Time     // since when a person is asked something
-	spent time.Duration // on waiting for a person, in this turn
-	ended string        // why Workmate stopped it, if it did
+	mu      sync.Mutex // guards stdin and the fields below, and those of p
+	stdin   io.WriteCloser
+	asks    map[string]question // that are open
+	stale   bool                // its next message needs a new agent
+	turns   int                 // messages not answered yet
+	queue   []turn              // of those, the ones that wait for the current turn
+	now     turn                // the current or last one
+	context wire.Context        // how full the conversation is
+	told    int                 // what the server knows of that
+	low     int                 // what was left after the last summary
+	over    bool                // a turn ended after which a summary may come
+	idle    *time.Timer
+	began   time.Time // when it last got work or finished it
+	halted  bool      // a person stopped this turn
+	ended   string    // why Workmate stopped it, if it did
+
+	gauge gauge
 
 	gone chan struct{} // closed when the program has ended
 }
@@ -137,7 +157,13 @@ type question struct {
 	done chan bool       // for a question of Workmate itself, instead of p
 }
 
-type turn struct{ text, model, effort string }
+type turn struct {
+	text, model, effort string
+	room                wire.Room
+	compact             bool      // make a summary; text says what must stay
+	own                 bool      // Workmate itself wants that, so nobody waits for its end
+	since, said         time.Time // when the message came in, and when the agent could have it
+}
 
 // protocol is what differs between the agents. All but handle are called with
 // the lock of the run held.
@@ -227,6 +253,10 @@ func (h *Host) Live() []string {
 
 // Send gives a message to the agent of a session and starts it if needed.
 func (h *Host) Send(j Job, text string) error {
+	return h.give(j, turn{text: text, model: j.Model, effort: j.Effort, room: j.Room, since: j.Since})
+}
+
+func (h *Host) give(j Job, t turn) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	r := h.all[j.Session]
@@ -256,7 +286,10 @@ func (h *Host) Send(j Job, text string) error {
 	if r != nil && r.notes != j.Notes && j.Boxed == (j.Box != nil) && r.rest() {
 		r = nil
 	}
-	if r != nil && r.say(turn{text, j.Model, j.Effort}) == nil {
+	if r != nil && j.Account.Kind == wire.Own && j.Conversation != "" && (r.size != j.Room.Size || r.model != j.Model) && r.rest() {
+		r = nil // it only hears at its start how much the model holds
+	}
+	if r != nil && r.say(t) == nil {
 		return nil
 	}
 	r, err := h.start(j)
@@ -269,9 +302,9 @@ func (h *Host) Send(j Job, text string) error {
 	}
 	h.all[j.Session] = r
 	if j.Conversation == "" && j.History != "" {
-		text = "This conversation began with another model. This is what was said so far:\n\n" + j.History + "\n\n---\n\nThe new message:\n\n" + text
+		t.text = "This conversation began with another model. This is what was said so far:\n\n" + j.History + "\n\n---\n\nThe new message:\n\n" + t.text
 	}
-	return r.say(turn{text, j.Model, j.Effort})
+	return r.say(t)
 }
 
 func (h *Host) start(j Job) (*run, error) {
@@ -280,7 +313,7 @@ func (h *Host) start(j Job) (*run, error) {
 	if j.Boxed != (j.Box != nil) {
 		return nil, ErrNoBox
 	}
-	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, notes: j.Notes, tools: slices.Concat(h.Tools, j.Tools), box: j.Box, stderr: &tail{}, asks: map[string]question{}, gone: make(chan struct{})}
+	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, model: j.Model, notes: j.Notes, tools: slices.Concat(h.Tools, j.Tools), box: j.Box, stderr: &tail{}, asks: map[string]question{}, gone: make(chan struct{})}
 	args := codexArgs(j)
 	var env []string
 	if j.Box != nil {
@@ -291,10 +324,16 @@ func (h *Host) start(j Job) (*run, error) {
 	if j.Account.Kind == wire.OpenAI {
 		r.p = newCodex(r, j)
 	} else {
-		r.p = &claude{r: r, model: j.Model, effort: j.Effort, brief: j.brief()}
+		c := &claude{r: r, model: j.Model, effort: j.Effort, brief: j.brief()}
+		if j.Conversation == "" {
+			c.used = &tally{}
+		}
+		r.p = c
 		args = claudeArgs(j)
 		if j.Account.Kind == wire.Own {
-			env = append(env, ownModel(j.Account, j.Model)...)
+			more, size := ownModel(j.Account, j.Model, j.Room.Size)
+			env = append(env, more...)
+			r.size, c.unsized = j.Room.Size, size == 0
 		}
 	}
 	if j.Box != nil {
@@ -317,7 +356,7 @@ func (h *Host) start(j Job) (*run, error) {
 	}
 	r.cmd.Stderr = r.stderr
 	r.cmd.WaitDelay = 5 * time.Second
-	ownGroup(r.cmd)
+	r.group = newGroup(r.cmd, h.Mark)
 	stdin, err := r.cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -329,6 +368,7 @@ func (h *Host) start(j Job) (*run, error) {
 	if err := r.cmd.Start(); err != nil {
 		return nil, fmt.Errorf("the agent did not start: %w", err)
 	}
+	r.group.started()
 	r.stdin = stdin
 	go r.read(stdout)
 	return r, nil
@@ -342,15 +382,33 @@ func (r *run) say(t turn) error {
 	if r.stdin == nil {
 		return errStopped
 	}
+	t.said = time.Now()
+	if t.since.IsZero() {
+		t.since = t.said
+	}
 	if r.turns > 0 {
 		r.queue = append(r.queue, t)
 		r.turns++
 		return nil
 	}
+	return r.startLocked(t)
+}
+
+// measure starts the gauge for a turn, before the agent can say anything.
+func (r *run) measure(t turn) {
+	if t.said.IsZero() { // a summary that Workmate wants itself
+		t.since, t.said = time.Now(), time.Now()
+	}
+	r.gauge.begin(t.said.Sub(t.since), time.Since(t.said), t.own)
+}
+
+func (r *run) startLocked(t turn) error {
+	r.measure(t)
 	if err := r.p.begin(t); err != nil {
 		return err
 	}
-	r.turns, r.began, r.spent = 1, time.Now(), 0
+	r.now, r.over = t, false
+	r.turns, r.began = 1, time.Now()
 	if r.idle != nil {
 		r.idle.Stop()
 	}
@@ -360,22 +418,30 @@ func (r *run) say(t turn) error {
 // finish ends a turn. A problem is what went wrong, if anything did.
 func (r *run) finish(problem string, emit func(wire.Event)) {
 	r.mu.Lock()
+	own := r.now.own
+	r.over = !r.now.compact && !r.halted && (problem == "" || strings.Contains(strings.ToLower(problem), "too long"))
 	r.turns = max(r.turns-1, 0)
-	took := time.Since(r.began)
 	r.dropAsks()
-	took -= r.spent
-	r.began, r.spent = time.Now(), 0
+	spent, took := r.gauge.end()
+	spent.Halted, r.halted = r.halted, false
+	r.began = time.Now()
 	if r.turns == 0 {
 		if r.idle != nil {
 			r.idle.Stop()
 		}
 		r.idle = time.AfterFunc(keepIdle, func() { r.rest() })
+		go r.host.Trim(mostIdle)
 	} else if len(r.queue) > 0 {
-		r.p.begin(r.queue[0]) // if this fails, the agent is gone and read says so
+		r.now = r.queue[0]
+		r.measure(r.now)
+		r.p.begin(r.now) // if this fails, the agent is gone and read says so
 		r.queue = r.queue[1:]
 	}
 	r.mu.Unlock()
-	emit(wire.Event{Kind: wire.Done, MS: took.Milliseconds(), Text: problem})
+	emit(wire.Event{Kind: wire.Turned, Turn: &spent})
+	if !own {
+		emit(wire.Event{Kind: wire.Done, MS: took, Text: problem})
+	}
 }
 
 var errStopped = errors.New("the agent stopped")
@@ -500,15 +566,7 @@ func (r *run) isStale() bool {
 
 // asksChanged keeps the time that the agent waits for a person out of the
 // time that a turn took.
-func (r *run) asksChanged() {
-	switch {
-	case len(r.asks) > 0 && r.asked.IsZero():
-		r.asked = time.Now()
-	case len(r.asks) == 0 && !r.asked.IsZero():
-		r.spent += time.Since(r.asked)
-		r.asked = time.Time{}
-	}
-}
+func (r *run) asksChanged() { r.gauge.asking(len(r.asks)) }
 
 // withdraw closes a question that the agent does not need any more.
 func (r *run) withdraw(id string, emit func(wire.Event)) {
@@ -529,6 +587,7 @@ func (h *Host) Interrupt(session string) {
 	if r := h.get(session); r != nil {
 		r.mu.Lock()
 		defer r.mu.Unlock()
+		r.halted = r.turns > 0
 		r.p.interrupt()
 	}
 }
@@ -557,13 +616,83 @@ func (r *run) stop(why string) {
 	if r.box != nil {
 		r.box.Close()
 	}
-	killGroup(r.cmd)
+	r.group.kill()
+}
+
+// End stops the agent of a session at once, and tells why.
+func (h *Host) End(session, why string) {
+	if r := h.get(session); r != nil {
+		r.stop(why)
+	}
+}
+
+// Idle counts the agents without work, and Busy the ones with it.
+func (h *Host) Idle() int { return len(h.idle()) }
+func (h *Host) Busy() int { return len(h.Live()) }
+
+// idle lists the agents without work, the longest idle one first.
+func (h *Host) idle() []*run {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.idleLocked()
+}
+
+func (h *Host) idleLocked() []*run {
+	since := map[*run]time.Time{}
+	for _, r := range h.all {
+		r.mu.Lock()
+		if r.turns == 0 && r.stdin != nil {
+			since[r] = r.began
+		}
+		r.mu.Unlock()
+	}
+	return slices.SortedFunc(maps.Keys(since), func(a, b *run) int { return since[a].Compare(since[b]) })
+}
+
+// Trim lets idle agents go until at most keep are left, the longest idle one
+// first. It returns how many went.
+func (h *Host) Trim(keep int) (n int) {
+	h.mu.Lock() // so that none of them gets a message meanwhile
+	defer h.mu.Unlock()
+	list := h.idleLocked()
+	for _, r := range list[:max(len(list)-keep, 0)] {
+		if r.rest() {
+			n++
+		}
+	}
+	return n
+}
+
+// Memory tells how much each agent uses, with all that it started. What works
+// in a sandbox is not in it.
+func (h *Host) Memory() map[string]uint64 {
+	h.mu.Lock()
+	groups := map[string]*group{}
+	for id, r := range h.all {
+		if r.box == nil {
+			groups[id] = r.group
+		}
+	}
+	h.mu.Unlock()
+	return used(groups)
+}
+
+// Sweep stops what an app that crashed left behind. No agent may run yet.
+func (h *Host) Sweep() {
+	if h.Mark != "" {
+		sweep(h.Mark)
+	}
 }
 
 // rest lets an agent without work go. The next message resumes it.
 func (r *run) rest() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.turns == 1 && r.now.own {
+		// Only its own summary is not finished, and nobody has to wait for that.
+		go r.stop("another agent goes on with this session")
+		return true
+	}
 	if r.turns > 0 {
 		return false
 	}
@@ -573,12 +702,16 @@ func (r *run) rest() bool {
 		if r.box != nil { // its sandbox takes memory, so that does not wait long
 			time.AfterFunc(3*time.Second, r.box.Close)
 		}
+		time.AfterFunc(leaveTime, r.group.kill)
 	}
 	return true
 }
 
 func (r *run) read(out io.Reader) {
-	emit := func(ev wire.Event) { r.host.Emit(r.session, ev) }
+	emit := func(ev wire.Event) {
+		r.gauge.see(&ev)
+		r.host.Emit(r.session, ev)
+	}
 	in := bufio.NewReaderSize(out, 64<<10)
 	for {
 		raw, err := in.ReadBytes('\n')
@@ -590,13 +723,17 @@ func (r *run) read(out io.Reader) {
 		}
 	}
 	err := r.cmd.Wait()
+	r.group.kill() // commands in the background can outlive their agent
 	if r.box != nil {
 		r.box.Close()
 	}
 	r.mu.Lock()
 	busy, why := r.turns > 0, r.ended
+	own := r.turns == 1 && r.now.own
 	r.stdin, r.turns = nil, 0
 	r.dropAsks()
+	spent, _ := r.gauge.end()
+	spent.Halted = r.halted
 	r.mu.Unlock()
 	r.host.mu.Lock()
 	if r.host.all[r.session] == r {
@@ -613,6 +750,11 @@ func (r *run) read(out io.Reader) {
 			if err != nil {
 				why += ": " + err.Error()
 			}
+		}
+		emit(wire.Event{Kind: wire.Turned, Turn: &spent})
+		if own {
+			emit(wire.Event{Kind: wire.Compacted, Auto: true, Text: why})
+			return
 		}
 		emit(wire.Event{Kind: wire.Stopped, Text: why})
 	}
@@ -651,8 +793,9 @@ func (t *tail) last() string {
 // out. It is no wall.
 const boxNote = `You work in a sandbox that Workmate made: a container with its own copy of the user's repository. ` +
 	`Only commits leave it. After each turn Workmate puts the new commits of the current branch in the user's repository, so commit finished work and stay on this branch. ` +
-	`There is no sign-in here: to push, use the push tool of Workmate, not git push. ` +
+	`There is no sign-in here: to push, use the push tool of Workmate, not git push. For issues and pull requests of this repository use gh api; to mark a pull request as ready: gh api -X POST repos/OWNER/NAME/pulls/NUMBER/ready. ` +
 	`A command that uses the internet waits until the user allows that host, and fails if they do not. ` +
+	`A file outside the repository you can only read with read_outside, which asks the user. ` +
 	`If you need other rights, propose them with propose_setup.`
 
 // brief is what an agent gets to know on top of what it knows itself.

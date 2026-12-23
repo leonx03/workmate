@@ -22,7 +22,7 @@ func TestTidy(t *testing.T) {
 		"no text":                       func(n *wire.Note) { n.Text = " \n" },
 		"too long":                      func(n *wire.Note) { n.Text = strings.Repeat("x", maxSkill+1) },
 		"instructions with a name":      func(n *wire.Note) { n.Kind = wire.Instructions },
-		"a memory for some models only": func(n *wire.Note) { n.Kind = wire.Memory },
+		"a memory for some models only": func(n *wire.Note) { n.Kind = wire.MemoryNote },
 		"models that are no words":      func(n *wire.Note) { n.Models = []string{"a b"} },
 	} {
 		n := good
@@ -39,9 +39,9 @@ func TestWhichNotesCount(t *testing.T) {
 		{Kind: wire.Skill, Name: "x", Text: "outer"},
 		{Kind: wire.Instructions, Folder: "work/shop", Text: "shop rules"},
 		{Kind: wire.Instructions, Text: "house rules"},
-		{Kind: wire.Memory, Name: "other", Folder: "work/site", About: "secret", Text: "secret"},
-		{Kind: wire.Memory, Name: "almost", Folder: "work/sho", About: "secret", Text: "secret"},
-		{Kind: wire.Memory, Name: "deeper", Folder: "work/shop/inner", About: "secret", Text: "secret"},
+		{Kind: wire.MemoryNote, Name: "other", Folder: "work/site", About: "secret", Text: "secret"},
+		{Kind: wire.MemoryNote, Name: "almost", Folder: "work/sho", About: "secret", Text: "secret"},
+		{Kind: wire.MemoryNote, Name: "deeper", Folder: "work/shop/inner", About: "secret", Text: "secret"},
 	}
 	got := For(list, "work/shop")
 	if p := Prompt(got); len(got) != 3 || strings.Contains(p, "secret") || strings.Index(p, "house rules") > strings.Index(p, "shop rules") {
@@ -77,7 +77,7 @@ func TestSkillsForSomeModels(t *testing.T) {
 }
 
 func TestExpand(t *testing.T) {
-	list := []wire.Note{{Kind: wire.Skill, Name: "review", Text: "look twice", Models: []string{"qwen"}}, {Kind: wire.Memory, Name: "old", Text: "x"}}
+	list := []wire.Note{{Kind: wire.Skill, Name: "review", Text: "look twice", Models: []string{"qwen"}}, {Kind: wire.MemoryNote, Name: "old", Text: "x"}}
 	if got, err := Expand("/review the last commit", list, wire.Own, "qwen4"); err != nil || !strings.Contains(got, "look twice") || !strings.HasSuffix(got, "the last commit") {
 		t.Errorf("%q %v", got, err)
 	}

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"slices"
@@ -16,8 +17,8 @@ import (
 )
 
 const (
-	maxNote  = 512 << 10 // of a request; the text itself has a lower limit
-	versions = 50        // that the page gets to choose from
+	maxNote  = 1 << 20 // of a request; the text itself has a lower limit
+	versions = 50      // that the page gets to choose from
 )
 
 // noteBook is every version of every note, one line each, only ever added to.
@@ -50,10 +51,12 @@ func openNotes(path string) (*noteBook, error) {
 func (b *noteBook) now() []wire.Note {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.nowLocked()
+	return slices.DeleteFunc(b.lastOfEach(), func(n wire.Note) bool { return n.Gone })
 }
 
-func (b *noteBook) nowLocked() []wire.Note {
+// lastOfEach also has the notes that were removed, as such. The caller holds
+// the lock.
+func (b *noteBook) lastOfEach() []wire.Note {
 	out := []wire.Note{}
 	for _, n := range b.all {
 		if i := slices.IndexFunc(out, func(x wire.Note) bool { return notes.Same(x, n) }); i >= 0 {
@@ -62,14 +65,14 @@ func (b *noteBook) nowLocked() []wire.Note {
 			out = append(out, n)
 		}
 	}
-	return slices.DeleteFunc(out, func(n wire.Note) bool { return n.Gone })
+	return out
 }
 
 // titles is the same without the texts.
 func (b *noteBook) titles() []wire.Note {
 	list := b.now()
 	for i := range list {
-		list[i].Text = ""
+		list[i].Text, list[i].Files = "", nil
 	}
 	return list
 }
@@ -83,12 +86,27 @@ func (b *noteBook) last(n int) []wire.Note {
 	return out
 }
 
+// since gives the last version of every note, also of those that were removed,
+// unless there is nothing newer than a version.
+func (b *noteBook) since(known string) wire.AllNotes {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := wire.AllNotes{Notes: []wire.Note{}}
+	if len(b.all) > 0 {
+		out.N = b.all[len(b.all)-1].N
+	}
+	if known != fmt.Sprint(out.N) {
+		out.Notes, out.New = b.lastOfEach(), true
+	}
+	return out
+}
+
 var errOtherNote = errors.New("this was changed meanwhile; look at it again")
 
 func (b *noteBook) add(c wire.NoteChange) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	list := b.nowLocked()
+	list := slices.DeleteFunc(b.lastOfEach(), func(n wire.Note) bool { return n.Gone })
 	was := notes.Find(list, c.Note)
 	if was.N != c.Was || c.Gone && was.N == 0 {
 		return errOtherNote
@@ -125,8 +143,13 @@ func (s *Server) readNotes(w http.ResponseWriter, r *http.Request, _ caller) {
 	reply(w, map[string]any{"notes": s.notes.now(), "versions": s.notes.last(versions)})
 }
 
-// appNotes gives a computer what counts in one folder.
+// appNotes gives a computer what counts in one folder, or all notes if it does
+// not know the version it names.
 func (s *Server) appNotes(w http.ResponseWriter, r *http.Request, _ caller) {
+	if q := r.URL.Query(); q.Has("since") {
+		reply(w, s.notes.since(q.Get("since")))
+		return
+	}
 	reply(w, notes.For(s.notes.now(), r.URL.Query().Get("folder")))
 }
 

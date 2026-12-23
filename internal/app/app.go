@@ -6,6 +6,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +27,7 @@ import (
 	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/github"
+	"github.com/leonx03/workmate/internal/memory"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -52,7 +55,8 @@ type Options struct {
 	Addrs   func() []string
 	Agent   *agent.Host
 	Sandbox *box.Engine
-	GitHub  *github.Client // empty means: with the sign-in on this computer
+	GitHub  *github.Client              // empty means: with the sign-in on this computer
+	Memory  func() (memory.Room, error) // of this computer, for tests
 }
 
 // App is one running app.
@@ -71,8 +75,10 @@ type App struct {
 	look   chan struct{}           // asks for a fresh look at the usage
 	works  works
 	boxes  sandboxes
+	memory waiting
 	setup  sync.Mutex // held while the setup changes
 	cuts   sync.Mutex
+	files  noteFiles
 }
 
 // States of the connection.
@@ -92,6 +98,9 @@ func Open(opt Options) (*App, error) {
 	}
 	if opt.Sandbox == nil {
 		opt.Sandbox = &box.Engine{}
+	}
+	if opt.Memory == nil {
+		opt.Memory = memory.Now
 	}
 	a := &App{opt: opt, link: Connecting, taken: map[string]bool{}, lives: map[string]*liveFeed{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}}
 	b, err := os.ReadFile(filepath.Join(opt.Dir, "config.json"))
@@ -134,8 +143,14 @@ func Open(opt Options) (*App, error) {
 	if a.outbox, err = openOutbox(filepath.Join(opt.Dir, "outbox.jsonl")); err != nil {
 		return nil, err
 	}
+	a.memory.waits, a.memory.fresh = map[string]context.CancelFunc{}, map[string]time.Time{}
+	sum := sha256.Sum256([]byte(opt.Dir))
+	opt.Agent.Mark = hex.EncodeToString(sum[:6])
 	opt.Agent.Decide, opt.Agent.Tools, opt.Agent.Call = a.decide, tools, a.call
 	opt.Agent.Emit = func(session string, ev wire.Event) {
+		if ev.Turn != nil {
+			ev.Turn.Memory = a.memory.peak(session)
+		}
 		a.outbox.add(session, ev)
 		a.notice(session, ev)
 		if ev.Kind == wire.Done {
@@ -238,12 +253,15 @@ func pause(ctx context.Context, d time.Duration) {
 // Run keeps the app connected until ctx ends.
 func (a *App) Run(ctx context.Context) {
 	var wg sync.WaitGroup
+	a.opt.Agent.Sweep()
+	wg.Go(func() { a.watchMemory(ctx) })
 	wg.Go(func() {
 		a.outbox.run(ctx, func(ctx context.Context, b []byte) error { return a.post(ctx, "/api/app/events", b) },
 			func(ctx context.Context) { pause(ctx, time.Second) })
 	})
 	wg.Go(func() { a.watchUsage(ctx) })
 	wg.Go(func() { a.watchPRs(ctx) })
+	wg.Go(func() { a.watchFiles(ctx) })
 	if slices.ContainsFunc(a.Config().Folders, func(f wire.Folder) bool { return f.Sandbox }) {
 		go a.prepareSandbox()
 	}
@@ -314,7 +332,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	// What happened before must be told before saying what runs now.
 	a.outbox.drained(ctx)
 	cfg := a.Config()
-	hello := wire.Hello{Name: cfg.Name, OS: runtime.GOOS, Version: a.opt.Version, Folders: []string{}, Live: append(a.preparing(), a.opt.Agent.Live()...), Addrs: a.addrs(), Accounts: a.accounts()}
+	hello := wire.Hello{Name: cfg.Name, OS: runtime.GOOS, Version: a.opt.Version, Folders: []string{}, Live: append(a.preparing(), a.opt.Agent.Live()...), Addrs: a.addrs(), Accounts: a.accounts(), Memory: a.Memory()}
 	hello.Rights, hello.Cut = cfg.Folders, cfg.Cut
 	if hello.Rights == nil {
 		hello.Rights = []wire.Folder{}
@@ -384,6 +402,7 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		return
 	}
 	if c.Type == "stop" {
+		a.memory.stop(c.Session)
 		a.opt.Agent.Interrupt(c.Session)
 		return
 	}
@@ -391,7 +410,10 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	a.mu.Lock()
 	again := a.taken[c.Session+id]
 	a.taken[c.Session+id] = true
-	job := agent.Job{Session: c.Session, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History, Tools: leadTools(c.Role)}
+	job := agent.Job{Session: c.Session, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History, Since: time.Now(), Tools: leadTools(c.Role)}
+	if c.Room != nil {
+		job.Room = *c.Room
+	}
 	i := slices.IndexFunc(a.cfg.Accounts, func(x agent.Account) bool { return x.ID == c.Account })
 	if i >= 0 {
 		job.Account = a.cfg.Accounts[i]
@@ -410,7 +432,7 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	switch c.Type {
 	case wire.Answer:
 		a.opt.Agent.Answer(c.Session, c.ID, c.OK, false)
-	case wire.User:
+	case wire.User, wire.Compact:
 		if c.Place == "" {
 			c.Place = wire.Direct
 		}

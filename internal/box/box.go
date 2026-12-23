@@ -13,9 +13,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -181,6 +183,9 @@ type Box struct {
 	over   chan struct{}
 	once   sync.Once
 	secret string
+
+	giving sync.Mutex
+	given  [32]byte // what Give put there last
 }
 
 // Start starts a sandbox for a session, with the sign-in of an account. Both
@@ -304,6 +309,41 @@ func (b *Box) TakeIn(ctx context.Context, folder, commit, branch, name, email, o
 		return bad
 	}
 	return err
+}
+
+// Skills is where the files of skills are in a sandbox, by the name of the skill.
+const Skills = "/tmp/skills"
+
+// Give puts files in the sandbox that commands can read and run, but not
+// change. They take the place of those that were there. The names have "/".
+func (b *Box) Give(ctx context.Context, all map[string]string) error {
+	var t bytes.Buffer
+	w := tar.NewWriter(&t)
+	for _, name := range slices.Sorted(maps.Keys(all)) {
+		if err := w.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(all[name]))}); err != nil {
+			return err
+		}
+		io.WriteString(w, all[name])
+	}
+	if err := w.Close(); err != nil {
+		return err
+	}
+	sum := sha256.Sum256(t.Bytes())
+	b.giving.Lock()
+	defer b.giving.Unlock()
+	if b.given == sum || len(all) == 0 && b.given == [32]byte{} {
+		return nil
+	}
+	c, err := b.engine.command(ctx, "exec", "--interactive", "--user", "0:0", b.name, "/opt/box/skills")
+	if err != nil {
+		return err
+	}
+	c.Stdin = &t
+	if _, err := run(c, nil); err != nil {
+		return err
+	}
+	b.given = sum
+	return nil
 }
 
 // Has reports whether the session has its copy already.

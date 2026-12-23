@@ -39,10 +39,14 @@ jobs:
         run: |
           npm install -g @anthropic-ai/claude-code @openai/codex playwright
           npx playwright install --with-deps chromium
+          NODE_PATH=$(npm root -g) node check/look.js
           NODE_PATH=$(npm root -g) go test -timeout 20m -tags check -v ./check 2>&1 | grep -vE '^20'
         shell: bash
       - uses: actions/upload-artifact@v4
         with: {name: workmate-linux, path: bin/}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: look, path: look/, if-no-files-found: ignore}
   windows:
     runs-on: windows-latest
     timeout-minutes: 30
@@ -61,7 +65,7 @@ jobs:
         shell: bash
         run: |
           npm install -g @anthropic-ai/claude-code @openai/codex
-          go test -tags check -run TestAgents -v ./check
+          go test -tags check -run 'TestAgents|TestClosed' -v ./check
       - name: The window starts
         shell: pwsh
         run: |

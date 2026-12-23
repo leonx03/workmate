@@ -407,6 +407,13 @@ func (w *world) notes(computer wire.Computer) {
 	if n := list(); len(n) != 1 || n[0].Session != id || n[0].Text != "it is blue" {
 		w.t.Fatalf("%+v", n)
 	}
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if b, _ := os.ReadFile(filepath.Join(w.folder, ".workmate", "memory", "colour.md")); strings.Contains(string(b), "it is blue") {
+			break
+		} else if time.Now().After(end) {
+			w.t.Fatal("what was approved is not in the folder")
+		}
+	}
 	other := begin("which notes?")
 	w.waitEvent(other, wire.Done, 1)
 	if ev := w.waitEvent(other, wire.Text, 1); ev.Text != "I know: [[the colour of the shop]]" {
@@ -784,7 +791,7 @@ func (w *world) page(id string, phone *tsnet.Server) {
 			p.Out.URL.Scheme, p.Out.URL.Host, p.Out.Host = "http", "workmate", "workmate"
 		}}
 	}
-	c := exec.Command("node", "page.js", serve(through(phone)), serve(w.window), serve(through(w.node("tablet", w.t.TempDir()))), id)
+	c := exec.Command("node", "page.js", serve(through(phone)), serve(w.window), serve(through(w.node("tablet", w.t.TempDir()))), id, w.folder)
 	c.Env = append(os.Environ(), "SHOTS="+os.Getenv("CHECK_SHOTS"))
 	out, err := c.CombinedOutput()
 	w.t.Logf("%s", bytes.TrimSpace(out))

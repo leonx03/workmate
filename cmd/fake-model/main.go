@@ -3,21 +3,28 @@
 // and the real Codex without an account.
 //
 // A message "run: <command>" makes it ask for the Bash tool. "write: <file>"
-// makes it ask for the Write tool, "read: <file>" for the Read tool, and
-// "propose: <changes>", "push" and "call: <tool> <input>" for those of Workmate.
-// "which notes?" gives back what stands between double brackets in what the
-// model gets to know beforehand. Anything else is echoed.
+// makes it ask for the Write tool, "read: <file>" for the Read tool,
+// "search: <folder>" for Grep, "find: <pattern>" for Glob, and
+// "outside: <path>", "propose: <changes>", "push" and "call: <tool> <input>"
+// for those of Workmate. "which notes?" gives back what stands between double
+// brackets in what the model gets to know beforehand. "fill: <tokens>" gets a
+// long answer, and a request for a summary a short one.
+// "busy: <times>" is refused that often as too busy, and then answered.
+// Anything else is echoed.
 package main
 
 import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -76,6 +83,12 @@ func answer(msgs []message, dir string) (text, tool string, input map[string]any
 			}
 		}
 	}
+	if strings.Contains(last, "detailed summary") {
+		return "<summary>A made-up summary: the secret word was plum.</summary>", "", nil
+	}
+	if n, ok := strings.CutPrefix(last, "fill: "); ok {
+		return fill(n), "", nil
+	}
 	if c, ok := strings.CutPrefix(last, "run: "); ok {
 		return "I will run that.", "Bash", map[string]any{"command": c, "description": "Run the requested command"}
 	}
@@ -84,6 +97,15 @@ func answer(msgs []message, dir string) (text, tool string, input map[string]any
 	}
 	if f, ok := strings.CutPrefix(last, "read: "); ok {
 		return "I will read that file.", "Read", map[string]any{"file_path": place(dir, f)}
+	}
+	if p, ok := strings.CutPrefix(last, "search: "); ok {
+		return "I will search there.", "Grep", map[string]any{"pattern": "SECRET", "path": place(dir, p), "output_mode": "content"}
+	}
+	if p, ok := strings.CutPrefix(last, "find: "); ok {
+		return "I will look for that.", "Glob", map[string]any{"pattern": p}
+	}
+	if p, ok := strings.CutPrefix(last, "outside: "); ok {
+		return "I will ask for that.", "mcp__workmate__read_outside", map[string]any{"path": p, "reason": "You asked for it."}
 	}
 	if c, ok := strings.CutPrefix(last, "propose: "); ok {
 		return "I will propose that.", "mcp__workmate__propose_setup", map[string]any{"reason": "You asked for it.", "changes": json.RawMessage(c)}
@@ -111,8 +133,35 @@ func known(texts ...json.RawMessage) string {
 	return "I know: " + strings.Join(marked.FindAllString(all, -1), " ")
 }
 
+// fill makes a text of about so many tokens, in one piece.
+func fill(tokens string) string {
+	n, _ := strconv.Atoi(strings.TrimSpace(tokens))
+	return strings.Repeat("lorem-", min(max(n, 1), 1<<20)*4/6)
+}
+
+var refused atomic.Int32
+
+// busy refuses a request as a provider does that has too much to do.
+func busy(w http.ResponseWriter, body []byte) bool {
+	_, after, asked := strings.Cut(string(body), `"busy: `)
+	n, _, _ := strings.Cut(after, `"`)
+	times, _ := strconv.Atoi(n)
+	if !asked {
+		return false
+	}
+	if int(refused.Load()) >= times {
+		refused.Store(0) // for the next one
+		return false
+	}
+	refused.Add(1)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	fmt.Fprint(w, `{"type":"error","error":{"type":"overloaded_error","message":"Too busy"}}`)
+	return true
+}
+
 func place(dir, file string) string {
-	if strings.HasPrefix(file, "/") {
+	if strings.HasPrefix(file, "/") || filepath.IsAbs(file) {
 		return file
 	}
 	return filepath.Join(dir, file)
@@ -135,7 +184,12 @@ func main() {
 				Effort string `json:"effort"`
 			} `json:"output_config"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		body, _ := io.ReadAll(r.Body)
+		if busy(w, body) {
+			return
+		}
+		used := len(body) / 4 // about as many tokens as a real model would count
+		if err := json.Unmarshal(body, &req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -156,7 +210,7 @@ func main() {
 		msg := map[string]any{
 			"id": fmt.Sprintf("msg_fake%d", n), "type": "message", "role": "assistant", "model": req.Model,
 			"stop_reason": nil, "stop_sequence": nil, "content": []any{},
-			"usage": map[string]any{"input_tokens": 1, "output_tokens": 1},
+			"usage": map[string]any{"input_tokens": used, "output_tokens": len(text)/4 + 1},
 		}
 		if !req.Stream {
 			msg["content"], msg["stop_reason"] = content, stop
@@ -185,7 +239,7 @@ func main() {
 			send("content_block_delta", map[string]any{"index": 1, "delta": map[string]any{"type": "input_json_delta", "partial_json": string(in)}})
 			send("content_block_stop", map[string]any{"index": 1})
 		}
-		send("message_delta", map[string]any{"delta": map[string]any{"stop_reason": stop, "stop_sequence": nil}, "usage": map[string]any{"output_tokens": 1}})
+		send("message_delta", map[string]any{"delta": map[string]any{"stop_reason": stop, "stop_sequence": nil}, "usage": map[string]any{"output_tokens": len(text)/4 + 1}})
 		send("message_stop", map[string]any{})
 	})
 	http.HandleFunc("GET /v1/models", func(w http.ResponseWriter, r *http.Request) {

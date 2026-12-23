@@ -20,33 +20,44 @@ const (
 	Archive = "archive" // a person put the session away, or took it back; OK says which
 	Tasks   = "tasks"   // the task list of a manager, all of it each time
 	Lost    = "lost"    // a line on disk that could not be read
+	Turned  = "turn"    // Turn says what the turn that ends now took; Done or Stopped follows
+
+	// How full the conversation is, and what is done about it.
+	Measured   = "measured"   // Context says how full it is
+	Compact    = "compact"    // a person wants a summary; Text says what must stay
+	Compacting = "compacting" // the agent is making one
+	Compacted  = "compacted"  // Text is the summary, if the agent shows it, or why there is none; OK says which
 )
 
 // Event is one step in a session.
 type Event struct {
-	Seq      int64  `json:"seq,omitempty"` // place in the session, from 1
-	At       int64  `json:"at,omitempty"`  // Unix milliseconds
-	Kind     string `json:"kind"`
-	ID       string `json:"id,omitempty"`
-	Text     string `json:"text,omitempty"`
-	Tool     string `json:"tool,omitempty"`
-	Detail   string `json:"detail,omitempty"`
-	OK       bool   `json:"ok,omitempty"`
-	By       string `json:"by,omitempty"`
-	MS       int64  `json:"ms,omitempty"`
-	Computer string `json:"computer,omitempty"`
-	Folder   string `json:"folder,omitempty"`
-	Account  string `json:"account,omitempty"`
-	Model    string `json:"model,omitempty"`
-	Effort   string `json:"effort,omitempty"` // how long the model may think; empty is its own choice
-	Auto     bool   `json:"auto,omitempty"`   // Workmate chose the account, because a person asked for that
-	Own      bool   `json:"own,omitempty"`    // the model is on an own computer
-	PRs      []PR   `json:"prs,omitempty"`
-	Place    string `json:"place,omitempty"` // where the agent works: Sandbox or Direct
-	Here     bool   `json:"here,omitempty"`  // only a person at the computer itself may approve this
-	Role     string `json:"role,omitempty"`  // of a session that leads others
-	From     string `json:"from,omitempty"`  // the session that a message comes from, if not from a person
-	Tasks    []Task `json:"tasks,omitempty"`
+	Seq      int64    `json:"seq,omitempty"` // place in the session, from 1
+	At       int64    `json:"at,omitempty"`  // Unix milliseconds
+	Kind     string   `json:"kind"`
+	ID       string   `json:"id,omitempty"`
+	Text     string   `json:"text,omitempty"`
+	Tool     string   `json:"tool,omitempty"`
+	Detail   string   `json:"detail,omitempty"`
+	OK       bool     `json:"ok,omitempty"`
+	By       string   `json:"by,omitempty"`
+	MS       int64    `json:"ms,omitempty"`
+	Computer string   `json:"computer,omitempty"`
+	Folder   string   `json:"folder,omitempty"`
+	Account  string   `json:"account,omitempty"`
+	Model    string   `json:"model,omitempty"`
+	Effort   string   `json:"effort,omitempty"` // how long the model may think; empty is its own choice
+	Auto     bool     `json:"auto,omitempty"`   // Workmate chose the account, because a person asked for that
+	Own      bool     `json:"own,omitempty"`    // the model is on an own computer
+	PRs      []PR     `json:"prs,omitempty"`
+	Before   int      `json:"before,omitempty"` // tokens, of a summary
+	After    int      `json:"after,omitempty"`
+	Context  *Context `json:"context,omitempty"`
+	Place    string   `json:"place,omitempty"` // where the agent works: Sandbox or Direct
+	Here     bool     `json:"here,omitempty"`  // only a person at the computer itself may approve this
+	Turn     *Turn    `json:"turn,omitempty"`
+	Role     string   `json:"role,omitempty"` // of a session that leads others
+	From     string   `json:"from,omitempty"` // the session that a message comes from, if not from a person
+	Tasks    []Task   `json:"tasks,omitempty"`
 
 	// Src and N number the events of one run of the app, so that sending
 	// them twice does no harm.
@@ -64,26 +75,28 @@ const (
 
 // Session is one row in the list.
 type Session struct {
-	ID       string `json:"id"`
-	Title    string `json:"title"`
-	Computer string `json:"computer"`
-	Folder   string `json:"folder"`
-	Account  string `json:"account"`
-	Model    string `json:"model"`
-	Effort   string `json:"effort"`
-	Auto     bool   `json:"auto"`
-	Own      bool   `json:"own"`
-	Branch   string `json:"branch,omitempty"` // of its own copy of the folder
-	Place    string `json:"place,omitempty"`  // empty is Direct, from before there was a choice
-	PRs      []PR   `json:"prs,omitempty"`
-	State    string `json:"state"`
-	Queued   bool   `json:"queued,omitempty"` // running, but no agent took the message yet
-	Archived bool   `json:"archived,omitempty"`
-	Updated  int64  `json:"updated"`
-	Last     int64  `json:"last"`             // Seq of the last event
-	Role     string `json:"role,omitempty"`   // Coordinator or Manager; only a person gives it, at the start
-	Parent   string `json:"parent,omitempty"` // the session that started this one
-	Tasks    []Task `json:"tasks,omitempty"`
+	ID         string   `json:"id"`
+	Title      string   `json:"title"`
+	Computer   string   `json:"computer"`
+	Folder     string   `json:"folder"`
+	Account    string   `json:"account"`
+	Model      string   `json:"model"`
+	Effort     string   `json:"effort"`
+	Auto       bool     `json:"auto"`
+	Own        bool     `json:"own"`
+	Branch     string   `json:"branch,omitempty"` // of its own copy of the folder
+	Place      string   `json:"place,omitempty"`  // empty is Direct, from before there was a choice
+	PRs        []PR     `json:"prs,omitempty"`
+	State      string   `json:"state"`
+	Context    *Context `json:"context,omitempty"` // as last measured
+	Compacting bool     `json:"compacting,omitempty"`
+	Queued     bool     `json:"queued,omitempty"` // running, but no agent took the message yet
+	Archived   bool     `json:"archived,omitempty"`
+	Updated    int64    `json:"updated"`
+	Last       int64    `json:"last"`             // Seq of the last event
+	Role       string   `json:"role,omitempty"`   // Coordinator or Manager; only a person gives it, at the start
+	Parent     string   `json:"parent,omitempty"` // the session that started this one
+	Tasks      []Task   `json:"tasks,omitempty"`
 
 	Asker string `json:"-"` // the session that the last message came from, if not from a person
 	Alone int    `json:"-"` // messages in a row that did not come from a person
@@ -159,13 +172,134 @@ const (
 	ChecksFailed  = "failed"
 )
 
+// Context is how full a conversation is, in tokens as the agent counts them.
+type Context struct {
+	Used  int `json:"used"`
+	Size  int `json:"size,omitempty"`  // of the window of the model; 0 if nobody knows
+	Stop  int `json:"stop,omitempty"`  // where the agent summarises by itself
+	Fixed int `json:"fixed,omitempty"` // of Used: instructions and tools
+	Tools int `json:"tools,omitempty"` // of Used: what tools were given and gave back
+}
+
+// Turn is what one turn took. It holds measurements only, never what was said.
+// Times are in milliseconds. Start, Model, Tools, Asked and Compact add up to
+// the whole turn; Prep and Queue came before it.
+type Turn struct {
+	Prep    int64 `json:"prep,omitempty"`    // the copy of the folder, the sandbox and starting the program
+	Queue   int64 `json:"queue,omitempty"`   // waiting for the turn before it
+	Start   int64 `json:"start,omitempty"`   // the agent itself, until it is ready
+	Model   int64 `json:"model,omitempty"`   // waiting for the model, and its answer
+	Tools   int64 `json:"tools,omitempty"`   // tools at work
+	Asked   int64 `json:"asked,omitempty"`   // waiting for a person
+	Compact int64 `json:"compact,omitempty"` // making a summary
+	First   int64 `json:"first,omitempty"`   // from the begin to the first sign of the model
+
+	In     int `json:"in,omitempty"`     // tokens to the model, over all requests
+	Cached int `json:"cached,omitempty"` // of In: what the provider still knew
+	Out    int `json:"out,omitempty"`
+	Calls  int `json:"calls,omitempty"` // requests to the model
+
+	Retries   int    `json:"retries,omitempty"` // of those, after a fault
+	RetryWait int64  `json:"retryWait,omitempty"`
+	Retry     string `json:"retry,omitempty"` // the last fault, as the provider calls it
+
+	Asks    int `json:"asks,omitempty"`    // questions to a person
+	Allowed int `json:"allowed,omitempty"` // what the rights of the folder allowed without a question
+	Denied  int `json:"denied,omitempty"`
+
+	Memory uint64 `json:"memory,omitempty"` // the most it used, in bytes, with all that the agent started
+	Name   string `json:"name,omitempty"`   // of the model that answered
+	Agent  string `json:"agent,omitempty"`  // the version of Claude Code or Codex
+	Halted bool   `json:"halted,omitempty"` // a person stopped it
+	Own    bool   `json:"own,omitempty"`    // Workmate itself wanted this one: a summary
+}
+
+// Report is the diagnosis of a session. Like Turn it holds no text of the
+// conversation, so it can be shown to others.
+type Report struct {
+	Turns []Diagnosis `json:"turns"` // the last ones, the newest first
+	Count int         `json:"count"` // of all turns
+	Bad   int         `json:"bad"`   // of those that went wrong
+	Total Turn        `json:"total"` // of all turns
+	Tools []ToolUse   `json:"tools"` // of all turns, the longest first
+}
+
+// Diagnosis is one turn of a Report.
+type Diagnosis struct {
+	Seq       int64     `json:"seq"` // of the message
+	At        int64     `json:"at"`
+	Account   string    `json:"account"`
+	Model     string    `json:"model"` // as it was chosen
+	Effort    string    `json:"effort,omitempty"`
+	End       string    `json:"end"`            // one of the Ends
+	Why       string    `json:"why,omitempty"`  // it went wrong: one of the Whys
+	MS        int64     `json:"ms"`             // without the time of a person
+	Turn      *Turn     `json:"turn,omitempty"` // nothing from an app that did not measure yet
+	Tools     []ToolUse `json:"tools,omitempty"`
+	Refused   int       `json:"refused,omitempty"` // by a person
+	Context   *Context  `json:"context,omitempty"` // at the end
+	Compacted int       `json:"compacted,omitempty"`
+}
+
+// How a turn ended.
+const (
+	EndOK      = "ok"
+	EndBad     = "bad"
+	EndHalted  = "halted" // by a person
+	EndWorking = "working"
+)
+
+// Why a turn went wrong.
+const (
+	WhyLimit   = "limit"   // the plan or the rate is used up
+	WhyBusy    = "busy"    // the provider has too much to do
+	WhySignIn  = "signin"  // the account is not signed in
+	WhyFull    = "full"    // the conversation does not fit the model
+	WhyNetwork = "network" // the model cannot be reached
+	WhyRestart = "restart" // Workmate or the computer restarted
+	WhyMemory  = "memory"  // the computer was almost out of memory
+	WhyStart   = "start"   // the agent never began
+	WhyCrash   = "crash"   // the agent stopped halfway
+	WhyOther   = "other"
+)
+
+// ToolUse is how one tool was used.
+type ToolUse struct {
+	Name string `json:"name"`
+	N    int    `json:"n"`
+	Bad  int    `json:"bad,omitempty"`
+	MS   int64  `json:"ms"`
+	Max  int64  `json:"max"` // the longest one
+}
+
+// Fleet is how one model did over the last days, on one computer.
+type Fleet struct {
+	Computer string         `json:"computer"`
+	Account  string         `json:"account"`
+	Model    string         `json:"model"`
+	Sessions int            `json:"sessions"`
+	Turns    int            `json:"turns"`
+	Whys     map[string]int `json:"whys"`   // what went wrong, and how often
+	Median   int64          `json:"median"` // of the time of a turn, without that of a person
+	Slow     int64          `json:"slow"`   // nine of ten turns were faster
+	First    int64          `json:"first"`  // median, until the first sign of the model
+	Total    Turn           `json:"total"`
+}
+
+// Room is what a person chose for the conversations of one model.
+type Room struct {
+	Manual bool `json:"manual,omitempty"` // only summarise when a person asks
+	Limit  int  `json:"limit,omitempty"`  // tokens at which to summarise; 0 leaves it to the agent
+	Size   int  `json:"size,omitempty"`   // of the window, if the server of an own model does not say
+}
+
 // Forget is the Command to clean up after a session that was deleted. The app
 // confirms it with Got, once it did.
 const Forget = "forget"
 
 // Command goes from the server to the app.
 type Command struct {
-	Type    string `json:"type"` // User, Answer, Narrow, Forget or "stop"
+	Type    string `json:"type"` // User, Compact, Answer, Narrow, Forget or "stop"
 	Session string `json:"session"`
 	ID      string `json:"id,omitempty"`
 	Folder  string `json:"folder,omitempty"`
@@ -174,6 +308,7 @@ type Command struct {
 	Model   string `json:"model,omitempty"`
 	Effort  string `json:"effort,omitempty"`
 	Agent   string `json:"agent,omitempty"`
+	Room    *Room  `json:"room,omitempty"`
 	History string `json:"history,omitempty"` // for an agent that is new in the session
 	Text    string `json:"text,omitempty"`
 	OK      bool   `json:"ok,omitempty"`
@@ -200,6 +335,14 @@ type Hello struct {
 	Accounts []Account `json:"accounts"`
 	Rights   []Folder  `json:"rights"` // of the linked folders; nothing from an older app
 	Cut      *int64    `json:"cut"`    // the last narrowing this computer knows of
+	Memory   *Memory   `json:"memory,omitempty"`
+}
+
+// Memory is that of a computer with agents, in bytes.
+type Memory struct {
+	Free  uint64            `json:"free"`
+	Total uint64            `json:"total"`
+	Use   map[string]uint64 `json:"use"` // by session, for those with a running agent
 }
 
 // Where an agent may work.
@@ -271,7 +414,7 @@ type Cut struct {
 const (
 	Instructions = "instructions" // agents always get these, in full
 	Skill        = "skill"        // a way of working, for when it is needed
-	Memory       = "memory"       // what earlier sessions learned
+	MemoryNote   = "memory"       // what earlier sessions learned
 )
 
 // Note is one version of a text that a person wants agents to know. The server
@@ -288,10 +431,26 @@ type Note struct {
 	// "local" for a kind of account, or a part of the name of a model.
 	Models []string `json:"models,omitempty"`
 
+	// Files come with a skill, such as scripts that its text names.
+	Files []NoteFile `json:"files,omitempty"`
+
 	N       int64  `json:"n"` // of this version, over all notes
 	At      int64  `json:"at"`
 	By      string `json:"by"`
 	Session string `json:"session,omitempty"` // if an agent proposed it there
+}
+
+// AllNotes is what the app gets to keep the files in its folders up to date.
+type AllNotes struct {
+	N     int64  `json:"n"`     // of the last version
+	New   bool   `json:"new"`   // since the version that was asked about
+	Notes []Note `json:"notes"` // also those that were removed
+}
+
+// NoteFile is a text file beside a skill.
+type NoteFile struct {
+	Path string `json:"path"` // with "/", from the folder of the skill
+	Text string `json:"text"`
 }
 
 // NoteChange is a new version of a note. Was is the N of the version that the
@@ -329,6 +488,7 @@ type Model struct {
 	Name    string   `json:"name"`
 	Efforts []string `json:"efforts,omitempty"` // the levels it knows, from low to high
 	Effort  string   `json:"effort,omitempty"`  // the usual one, if the agent says so
+	Size    int      `json:"size,omitempty"`    // of its window in tokens, if its server says so
 	Older   bool     `json:"older,omitempty"`   // there is a newer one of its family
 }
 
@@ -349,6 +509,7 @@ type Computer struct {
 
 	Accounts []Account `json:"accounts"`
 	Rights   []Folder  `json:"rights"`
+	Memory   *Memory   `json:"memory,omitempty"`
 }
 
 // Device is anything that was, or wants to be, linked.
@@ -362,10 +523,11 @@ type Device struct {
 
 // State is everything the page needs besides the events of one session.
 type State struct {
-	Sessions  []Session  `json:"sessions"`
-	Computers []Computer `json:"computers"`
-	Devices   []Device   `json:"devices"`
-	Notes     []Note     `json:"notes"` // without their texts
+	Sessions  []Session       `json:"sessions"`
+	Computers []Computer      `json:"computers"`
+	Devices   []Device        `json:"devices"`
+	Rooms     map[string]Room `json:"rooms,omitempty"` // by kind of account and model, as in "claude/opus"
+	Notes     []Note          `json:"notes"`           // without their texts
 }
 
 // Peer is who is at the other end of a connection. The network vouches for

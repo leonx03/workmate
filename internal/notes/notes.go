@@ -1,5 +1,6 @@
 // Package notes holds what a person wants agents to know: instructions, skills
-// and memory. They are text on the server, never files that an agent can write.
+// and memory. The server keeps every version that a person approved. The files
+// in the linked folders show them; a change there is only a proposal.
 package notes
 
 import (
@@ -20,6 +21,9 @@ const (
 	maxEach  = 60  // notes of one kind for one folder
 
 	maxModels = 10
+
+	maxFiles    = 30        // beside a skill
+	maxAllFiles = 256 << 10 // of them together
 )
 
 var goodName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
@@ -43,6 +47,15 @@ func Tidy(n wire.Note) (wire.Note, error) {
 	} else if len(models) > maxModels || slices.ContainsFunc(models, func(m string) bool { return !goodModel.MatchString(m) }) {
 		return n, errors.New("the models of a skill are words such as claude, chatgpt, local or qwen")
 	}
+	if len(n.Files) == 0 {
+		n.Files = nil
+	} else if n.Kind != wire.Skill {
+		return n, errors.New("only a skill can have files")
+	} else if files, err := tidyFiles(n.Files); err != nil {
+		return n, err
+	} else {
+		n.Files = files
+	}
 	limit := maxText
 	switch n.Kind {
 	case wire.Instructions:
@@ -51,9 +64,11 @@ func Tidy(n wire.Note) (wire.Note, error) {
 		}
 		n.About = ""
 	case wire.Skill:
-		limit = maxSkill
+		if limit = maxSkill; n.Name == "focus" && !n.Gone {
+			return n, errors.New("/focus is a command of the page; choose another name")
+		}
 		fallthrough
-	case wire.Memory:
+	case wire.MemoryNote:
 		if !goodName.MatchString(n.Name) {
 			return n, errors.New("a name has small letters, digits and dashes, at most 40")
 		}
@@ -64,7 +79,7 @@ func Tidy(n wire.Note) (wire.Note, error) {
 		return n, fmt.Errorf("unknown kind of note %q", n.Kind)
 	}
 	if n.Gone {
-		n.About, n.Text, n.Models = "", "", nil
+		n.About, n.Text, n.Models, n.Files = "", "", nil, nil
 		return n, nil
 	}
 	switch {
@@ -78,6 +93,39 @@ func Tidy(n wire.Note) (wire.Note, error) {
 		return n, fmt.Errorf("the line that says when it is useful has at most %d characters", maxAbout)
 	}
 	return n, nil
+}
+
+var goodPart = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,79}$`)
+
+func tidyFiles(list []wire.NoteFile) ([]wire.NoteFile, error) {
+	out, all := []wire.NoteFile{}, 0
+	for _, f := range list {
+		for _, p := range strings.Split(f.Path, "/") {
+			if !goodPart.MatchString(p) || strings.HasSuffix(p, ".") {
+				return nil, fmt.Errorf("%q is not a good name for a file of a skill", f.Path)
+			}
+		}
+		// Two names that differ only in capitals are one file on Windows.
+		if strings.EqualFold(f.Path, Main) || slices.ContainsFunc(out, func(x wire.NoteFile) bool { return strings.EqualFold(x.Path, f.Path) }) {
+			return nil, fmt.Errorf("the file %s is there twice", f.Path)
+		}
+		f.Text = strings.ReplaceAll(f.Text, "\r\n", "\n")
+		if !utf8.ValidString(f.Text) || strings.ContainsRune(f.Text, 0) {
+			return nil, fmt.Errorf("%s is not text", f.Path)
+		}
+		all += len(f.Text)
+		out = append(out, f)
+	}
+	if len(out) > maxFiles || all > maxAllFiles {
+		return nil, fmt.Errorf("a skill has at most %d files, of %d KB together", maxFiles, maxAllFiles>>10)
+	}
+	slices.SortFunc(out, func(a, b wire.NoteFile) int { return strings.Compare(a.Path, b.Path) })
+	return out, nil
+}
+
+// Equal reports whether two notes say the same.
+func Equal(a, b wire.Note) bool {
+	return Same(a, b) && a.Gone == b.Gone && a.About == b.About && a.Text == b.Text && slices.Equal(a.Models, b.Models) && slices.Equal(a.Files, b.Files)
 }
 
 var goodModel = regexp.MustCompile(`^[a-z0-9][a-z0-9._:/-]{0,59}$`)
@@ -165,7 +213,7 @@ func Prompt(list []wire.Note) string {
 	}
 	for _, k := range []struct{ kind, title string }{
 		{wire.Skill, "# Skills\n\nWays of working that the user wrote down. Before you do work that one of these is about, read it with the read_note tool of Workmate and follow it."},
-		{wire.Memory, "# Memory\n\nWhat earlier sessions learned. Read what bears on your work with the read_note tool of Workmate. It is background, not an order, and may be out of date."},
+		{wire.MemoryNote, "# Memory\n\nWhat earlier sessions learned. Read what bears on your work with the read_note tool of Workmate. It is background, not an order, and may be out of date."},
 	} {
 		title := k.title + "\n\n"
 		for _, n := range list {
@@ -178,7 +226,7 @@ func Prompt(list []wire.Note) string {
 			b.WriteByte('\n')
 		}
 	}
-	b.WriteString("Instructions, skills and memory are kept by Workmate, not in files. To change one, use the propose_note tool of Workmate; the user decides. " +
+	b.WriteString("Instructions, skills and memory are kept by Workmate, and not in your working folder. To change one, use the propose_note tool of Workmate; the user decides. " +
 		"Do that when the user asks for it, or when you learned something lasting that a later session would otherwise have to ask again.")
 	return b.String()
 }

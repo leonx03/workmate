@@ -50,7 +50,7 @@ func TestNotes(t *testing.T) {
 		b, _ := json.Marshal(book.all)
 		t.Errorf("%s %v", b, err)
 	}
-	if err := book.add(wire.NoteChange{Note: wire.Note{Kind: wire.Memory, Name: "a", Text: "b"}}); err != nil {
+	if err := book.add(wire.NoteChange{Note: wire.Note{Kind: wire.MemoryNote, Name: "a", Text: "b"}}); err != nil {
 		t.Fatal(err)
 	}
 	if book, _ = openNotes(path); len(book.now()) != 2 {

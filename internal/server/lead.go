@@ -435,6 +435,9 @@ func (s *Server) report(id string, evs []wire.Event) {
 	if err != nil || me.Role == "" || me.Archived || me.Alone >= maxAlone || l == nil || !s.mayLead(me, l, x.Folder) {
 		return
 	}
+	if s.onlyCompacted(id) {
+		return
+	}
 	text := "This comes from Workmate, not from the user. A session that you gave work has ended its turn:\n" + row(me, x) + "\n\n"
 	if private(me, x) {
 		text += "What it said stays private: " + errPrivate.Error() + "."
@@ -451,6 +454,29 @@ func (s *Server) report(id string, evs []wire.Event) {
 	}
 	s.pushEvents(me.ID, out)
 	s.deliver(me.ID, out)
+}
+
+// onlyCompacted says that a session made a summary after its work had ended, so
+// that there is nothing new to tell.
+func (s *Server) onlyCompacted(id string) bool {
+	evs, err := s.store.Events(id, 0, 0, 2000)
+	if err != nil {
+		return false
+	}
+	asked := false
+	for _, ev := range slices.Backward(evs) {
+		switch ev.Kind {
+		case wire.User:
+			return false
+		case wire.Compact:
+			asked = true
+		case wire.Done, wire.Stopped:
+			if asked {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // said is what an agent said since the last message, and how that ended. Of a

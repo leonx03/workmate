@@ -186,6 +186,15 @@ func TestALeadGivesWorkAndHearsBack(t *testing.T) {
 	if ev := n.last(boss); ev.Kind != wire.User || ev.From != kid.ID || !strings.Contains(ev.Text, "the hall is clean") || n.session(boss).State != wire.Running {
 		t.Errorf("%+v", ev)
 	}
+	// A summary that a person asked for afterwards is no news.
+	seq := n.last(boss).Seq
+	if _, err := n.srv.store.Append(kid.ID, wire.Event{Kind: wire.Compact, ID: "sum"}); err != nil {
+		t.Fatal(err)
+	}
+	n.happen(kid.ID, wire.Event{Kind: wire.Got, ID: "compact:sum"}, wire.Event{Kind: wire.Compacted, OK: true}, wire.Event{Kind: wire.Done})
+	if ev := n.last(boss); ev.Seq != seq {
+		t.Errorf("told twice: %+v", ev)
+	}
 
 	// What a person starts in that session is between them.
 	n.do("phone", "", "POST", "/api/sessions/"+kid.ID+"/messages", map[string]string{"text": "and me?"})

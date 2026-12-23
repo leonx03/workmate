@@ -25,17 +25,25 @@ func claudeArgs(j Job) []string {
 		off += ",WebFetch,Read(/" + box.Login + "/**),Edit(/" + box.Login + "/**),Read(//proc/**),Edit(//proc/**)"
 		tools = box.MCP
 	}
+	deny, ask := []string{}, []string{}
 	for _, f := range j.Hidden {
 		f = strings.TrimPrefix(filepath.ToSlash(f), "/")
 		if len(f) > 1 && f[1] == ':' {
 			f = strings.ToLower(f[:1]) + f[2:]
 		}
-		off += ",Read(//" + f + "/**),Edit(//" + f + "/**)"
+		deny = append(deny, "Read(//"+f+")", "Read(//"+f+"/**)", "Edit(//"+f+")", "Edit(//"+f+"/**)")
 	}
+	if len(deny) > 0 {
+		// Claude Code runs a command that only reads without a question. Here
+		// it would reach what is closed. The reading tools come by the app,
+		// which also follows links.
+		ask = []string{"Bash", "PowerShell", "Monitor", "Read", "Glob", "Grep"}
+	}
+	settings, _ := json.Marshal(map[string]any{"permissions": map[string]any{"deny": deny, "ask": ask}})
 	a := []string{"-p", "--verbose",
 		"--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages",
 		"--permission-mode", "manual", "--permission-prompt-tool", "stdio",
-		"--setting-sources", "", "--strict-mcp-config",
+		"--setting-sources", "", "--settings", string(settings), "--strict-mcp-config",
 		"--mcp-config", tools, "--disallowedTools", off}
 	if conversation != "" {
 		a = append(a, "--resume", conversation)
@@ -56,7 +64,14 @@ type claude struct {
 	effort       string
 	conversation string
 	brief        string
+	used         *tally // by this program, up to the last turn; nothing if it is not known
 	greeted      bool
+	manual       bool        // it does not summarise by itself
+	unsized      bool        // nobody knows how much the model holds
+	summary      *wire.Event // that was just made, until its size is known
+	failed       string      // why there is no summary
+	end          func()      // what waits for the size
+	asked        time.Time   // when it was last asked for the size in this turn
 }
 
 func (c *claude) begin(t turn) error {
@@ -82,7 +97,18 @@ func (c *claude) begin(t turn) error {
 		}
 		c.effort = t.effort
 	}
-	return c.r.sendLocked(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": t.text}})
+	if t.room.Manual != c.manual {
+		if err := c.control(map[string]any{"subtype": "apply_flag_settings", "settings": map[string]any{"autoCompactEnabled": !t.room.Manual}}); err != nil {
+			return err
+		}
+		c.manual = t.room.Manual
+	}
+	c.asked = time.Now()
+	text := t.text
+	if t.compact {
+		text = strings.TrimSpace("/compact " + strings.Join(strings.Fields(t.text), " "))
+	}
+	return c.r.sendLocked(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": text}})
 }
 
 func (c *claude) control(request map[string]any) error {
@@ -113,7 +139,21 @@ type line struct {
 	IsError   bool    `json:"is_error"`
 	Result    string  `json:"result"`
 	Errors    []string
-	Message   struct {
+	Synthetic bool   `json:"isSynthetic"` // a message that Claude Code wrote itself
+	Status    string `json:"status"`
+
+	CompactResult string `json:"compact_result"`
+	CompactError  string `json:"compact_error"`
+	Compact       struct {
+		Trigger string `json:"trigger"`
+		Before  int    `json:"pre_tokens"`
+	} `json:"compact_metadata"`
+	Response struct {
+		ID       string          `json:"request_id"`
+		Response json.RawMessage `json:"response"`
+	} `json:"response"`
+	Message struct {
+		Model   string          `json:"model"`
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
 	Request struct {
@@ -129,6 +169,23 @@ type line struct {
 			Text string `json:"text"`
 		} `json:"delta"`
 	} `json:"event"`
+}
+
+// numbers is what a line holds for the measurements. It is read apart: if one
+// of these ever changes, only the measurement is lost and not the line.
+type numbers struct {
+	Version string `json:"claude_code_version"`
+	Model   string `json:"model"`
+	Fault   string `json:"error"`
+	Code    int    `json:"error_status"`
+	Delay   int64  `json:"retry_delay_ms"`
+	Usage   struct {
+		In    int `json:"input_tokens"`
+		New   int `json:"cache_creation_input_tokens"`
+		Cache int `json:"cache_read_input_tokens"`
+		Out   int `json:"output_tokens"`
+	} `json:"usage"`
+	Models map[string]tally `json:"modelUsage"`
 }
 
 type block struct {
@@ -155,10 +212,19 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 	sub := l.Parent != nil && *l.Parent != ""
 	switch l.Type {
 	case "stream_event":
+		switch l.Event.Type {
+		case "message_start":
+			r.gauge.spent(0, 0, 0, 1)
+		case "content_block_delta": // also of its thinking
+			r.gauge.sign()
+		}
 		if !sub && l.Event.Type == "content_block_delta" && l.Event.Delta.Type == "text_delta" {
 			emit(wire.Event{Kind: wire.Delta, Text: l.Event.Delta.Text})
 		}
 	case "assistant":
+		if !sub {
+			r.gauge.who(l.Message.Model, "")
+		}
 		for _, b := range blocks(l.Message.Content) {
 			switch {
 			case b.Type == "text" && !sub && strings.TrimSpace(b.Text) != "":
@@ -167,7 +233,19 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 				emit(wire.Event{Kind: wire.Tool, ID: b.ID, Tool: b.Name, Text: r.subject(b.Input), Detail: cut(pretty(b.Input), maxOutput)})
 			}
 		}
+	case "system":
+		c.system(l, raw, emit)
+	case "control_response":
+		c.usage(l, emit)
 	case "user":
+		if l.Synthetic && !sub && c.summary != nil && c.summary.Text == "" {
+			c.summary.Text = summaryText(l.Message.Content)
+			c.measure()
+			return
+		}
+		if !sub {
+			c.measureNowAndThen()
+		}
 		for _, b := range blocks(l.Message.Content) {
 			if b.Type == "tool_result" {
 				emit(wire.Event{Kind: wire.Result, ID: b.ToolUseID, OK: !b.IsError, Text: cut(plain(b.Content), maxOutput)})
@@ -178,6 +256,7 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 	case "control_cancel_request":
 		r.withdraw(l.RequestID, emit)
 	case "result":
+		c.count(raw)
 		problem := ""
 		if l.IsError {
 			problem = l.Result
@@ -185,8 +264,35 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 				problem = strings.Join(append(l.Errors, "ended: "+l.Subtype), "\n")
 			}
 		}
-		r.finish(problem, emit)
+		c.ended(problem, emit)
 	}
+}
+
+// tally is what one model used, since the conversation began.
+type tally struct {
+	In    int `json:"inputTokens"`
+	New   int `json:"cacheCreationInputTokens"`
+	Cache int `json:"cacheReadInputTokens"`
+	Out   int `json:"outputTokens"`
+}
+
+// count adds the tokens of a turn. Claude Code counts those of its helpers
+// only in the total of the whole conversation. After a restart the total before
+// it is not known, so that one turn is without its helpers.
+func (c *claude) count(raw []byte) {
+	var l numbers
+	json.Unmarshal(raw, &l)
+	var all tally
+	for _, m := range l.Models {
+		all.In, all.New, all.Cache, all.Out = all.In+m.In, all.New+m.New, all.Cache+m.Cache, all.Out+m.Out
+	}
+	u := l.Usage
+	turn := tally{u.In, u.New, u.Cache, u.Out}
+	if was := c.used; was != nil && all.In >= was.In && all.New >= was.New && all.Cache >= was.Cache && all.Out >= was.Out {
+		turn = tally{all.In - was.In, all.New - was.New, all.Cache - was.Cache, all.Out - was.Out}
+	}
+	c.used = &all
+	c.r.gauge.spent(turn.In+turn.New+turn.Cache, turn.Cache, turn.Out, 0)
 }
 
 func (c *claude) ask(l line, emit func(wire.Event)) {
@@ -203,12 +309,21 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 	detail := pretty(l.Request.Input)
 	may := wire.Yes
 	if !strings.HasPrefix(l.Request.Tool, "mcp__workmate__") { // those ask by themselves
-		may = r.decide(action(l.Request.Tool, l.Request.Input))
+		act := action(l.Request.Tool, l.Request.Input, r.folder)
+		may = r.decide(act)
+		if r.box == nil {
+			for _, p := range act.Paths { // a link looks like something in the folder
+				if real, err := filepath.EvalSymlinks(p); err == nil && real != p {
+					detail += "\nthis is really: " + real
+				}
+			}
+		}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if may != wire.Asks {
-		c.reply(l.RequestID, l.Request.Input, may == wire.Yes, "This is not allowed in this folder.")
+		r.gauge.decided(may)
+		c.reply(l.RequestID, l.Request.Input, may == wire.Yes, refusal(l.Request.Tool))
 		return
 	}
 	if len(detail) > maxInput {
@@ -221,11 +336,22 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 	emit(wire.Event{Kind: wire.Ask, ID: l.RequestID, Tool: l.Request.Tool, Text: r.subject(l.Request.Input), Detail: detail})
 }
 
+// refusal is what an agent hears when the rights say no.
+func refusal(tool string) string {
+	switch tool {
+	case "Read", "Glob", "Grep":
+		return "This is outside what this session may read. If the task needs it, ask the user with read_outside."
+	}
+	return "This is not allowed in this folder."
+}
+
 // action translates a tool of Claude Code.
-func action(tool string, input json.RawMessage) Action {
+func action(tool string, input json.RawMessage, folder string) Action {
 	var in struct {
 		File     string `json:"file_path"`
 		Notebook string `json:"notebook_path"`
+		Path     string `json:"path"`
+		Pattern  string `json:"pattern"`
 	}
 	json.Unmarshal(input, &in)
 	switch tool {
@@ -235,6 +361,16 @@ func action(tool string, input json.RawMessage) Action {
 		return Action{What: wire.Run}
 	case "WebFetch", "WebSearch":
 		return Action{What: wire.Net}
+	case "Read":
+		return Action{tool, []string{in.File}}
+	case "Glob", "Grep":
+		if !filepath.IsAbs(in.Path) {
+			in.Path = filepath.Join(folder, in.Path)
+		}
+		if tool == "Glob" && (strings.Contains(in.Pattern, "..") || filepath.IsAbs(in.Pattern) || strings.HasPrefix(in.Pattern, "/") || strings.HasPrefix(in.Pattern, "~")) {
+			return Action{What: tool} // it can point elsewhere
+		}
+		return Action{tool, []string{in.Path}}
 	}
 	return Action{What: tool}
 }
