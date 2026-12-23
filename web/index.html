@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<title>Workmate</title>
+<link rel="icon" href="/icon.svg"><link rel="apple-touch-icon" href="/icon.png"><link rel="manifest" href="/manifest.webmanifest">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#fbfcfa,#0b2227);--side:light-dark(#edf3f1,#0f2b31);--up:light-dark(#dfe9e6,#173a42);--line:light-dark(#bfd0cd,#28525b);
+--ink:light-dark(#0b2227,#e8f2ef);--dim:light-dark(#486467,#9dbbb9);--hot:#ff6a4d;--hott:light-dark(#b5310f,#ff927a);--on:#0b2227;--z:#7fd6cb}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.55 "Cascadia Mono",Consolas,"Ubuntu Mono","Roboto Mono",monospace;font-variant-ligatures:none;overflow:hidden;
+display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+h1,h2,p{margin:0}h1{font-size:22px;line-height:1.2}h2{font-size:15px}
+button,input,textarea,select{font:inherit;color:inherit}button{cursor:pointer;background:none;border:0;padding:0;text-align:start}
+:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+[hidden]{display:none!important}
+.dim{color:var(--dim)}.sm{font-size:13px}.bad{color:var(--hott)}
+.b{min-height:44px;padding:0 14px;border:1.5px solid var(--line);display:inline-flex;align-items:center;font-weight:600}
+.b:hover{border-color:var(--ink)}.b.main{background:var(--ink);color:var(--bg);border-color:var(--ink)}.b:disabled{opacity:.45;cursor:not-allowed}
+.i{width:44px;height:44px;display:grid;place-items:center;flex:none;font-size:18px}.i:hover{background:var(--up)}
+#note{background:var(--hot);color:var(--on);padding:8px 14px;font-weight:600;font-size:14px;flex:none}
+#body{flex:1;display:flex;min-height:0}
+#side{width:330px;flex:none;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column}
+#list{flex:1;overflow-y:auto}
+main{flex:1;display:flex;flex-direction:column;min-height:0}
+.row{display:grid;grid-template-columns:1fr auto;gap:0 10px;width:100%;padding:8px 14px;min-height:56px;line-height:1.4}
+.row b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row small{font-size:13px;color:var(--dim);grid-column:1/-1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row:hover{background:var(--up)}.row[aria-current=true]{background:var(--z);color:var(--on)}.row[aria-current=true] *{color:inherit}
+.foot{padding:10px 14px;display:flex;gap:8px;border-top:1px solid var(--line)}.foot .b{flex:1;justify-content:center}
+.st{white-space:nowrap;font-size:13px;color:var(--dim)}.st::before{display:inline-block;width:1ch;margin-right:1ch;content:"·"}
+.st.asking{background:var(--hot);color:var(--on)!important;padding:0 6px;font-weight:650;align-self:start}.st.asking::before{content:"!"}
+.st.failed{color:var(--hott)}.st.failed::before{content:"✕"}.st.off::before{content:"○"}.st.idle::before{content:"✓"}
+.st.running::before{content:"⠋";animation:sp .9s steps(1) infinite}
+@keyframes sp{0%{content:"⠋"}16%{content:"⠙"}33%{content:"⠸"}50%{content:"⠴"}66%{content:"⠦"}83%{content:"⠇"}}
+@media(prefers-reduced-motion:reduce){.st.running::before{animation:none}}
+.head{display:flex;align-items:center;gap:6px;padding:6px 8px 6px 14px;flex:none;border-bottom:1px solid var(--line)}
+.head .st.asking{align-self:center}.head h2{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.seg{display:flex;flex:none;min-height:34px;background:var(--side);font-size:13px;font-weight:650;overflow:hidden}
+.seg span{display:flex;align-items:center;padding:4px 24px;margin-right:-13px;clip-path:polygon(0 0,calc(100% - 13px) 0,100% 50%,calc(100% - 13px) 100%,0 100%,13px 50%);white-space:nowrap}
+.seg span:nth-child(1){clip-path:polygon(0 0,calc(100% - 13px) 0,100% 50%,calc(100% - 13px) 100%,0 100%);background:var(--ink);color:var(--bg);padding-left:14px;flex:none}
+.seg span:nth-child(1).off{background:var(--hot);color:var(--on)}
+.seg span:nth-child(2){background:var(--z);color:var(--on)}.seg span:nth-child(3){background:var(--up);flex:none}
+#log{flex:1;overflow-y:auto;padding:16px 16px 8px;overscroll-behavior:contain;overflow-anchor:none}
+#log>*{max-width:80ch;margin:0 0 14px;overflow-wrap:anywhere}
+.u{display:flex;font-weight:650;white-space:pre-wrap}.u::before{content:"❯";color:var(--on);background:var(--z);width:22px;height:22px;line-height:22px;text-align:center;flex:none;margin-right:11px}
+.a{white-space:pre-wrap}.a pre{background:var(--side);border-left:3px solid var(--line);padding:8px 12px;margin:8px 0;overflow-x:auto;font:inherit;font-size:13px}
+.a code{background:var(--up);padding:0 4px}
+#log>.ln+.ln{margin-top:-14px}
+.ln>button{display:grid;grid-template-columns:2ch auto minmax(0,1fr) auto;gap:0 1ch;width:100%;min-height:36px;align-items:center;color:var(--dim);font-size:14px}
+.ln>button:hover{background:var(--side)}.ln .o{color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ln .g::before{content:"▸"}.ln button[aria-expanded=true] .g::before{content:"▾"}
+.bx{margin:2px 0 8px 2ch;padding:8px 12px;border-left:3px solid var(--line);font-size:13px;white-space:pre-wrap;color:var(--dim);max-height:50vh;overflow-y:auto}
+.end{font-size:13px;color:var(--dim);display:flex;align-items:center;gap:1.5ch}.end::after{content:"";flex:1;border-top:1px solid var(--line)}
+.ask{background:var(--hot);color:var(--on);padding:12px 14px}
+.ask pre{background:var(--on);color:#e8f2ef;padding:8px 10px;margin:8px 0;font:inherit;font-size:13px;white-space:pre-wrap;max-height:45vh;overflow-y:auto}
+.ops{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.ask .b{border-color:var(--on)}.ask .b.main{background:var(--on);color:#fff}
+.odd{background:var(--hot);color:var(--on)}
+.cmp{display:flex;align-items:flex-end;margin:0 16px 14px;border:1.5px solid var(--line);max-width:80ch;flex:none}
+.cmp:focus-within{border-color:var(--ink)}
+textarea,input,select{border:0;background:var(--bg);padding:10px;outline:0;resize:none;font-size:16px;line-height:1.4;width:100%}
+.cmp textarea{height:44px;flex:1}.cmp button{min-height:44px;padding:0 14px;font-weight:700;background:var(--up)}.cmp button:hover{background:var(--ink);color:var(--bg)}
+.pg{flex:1;overflow-y:auto;padding:20px 16px 40px}.pg>*{max-width:760px;margin-bottom:14px}
+.pg input,.pg select,.pg textarea{border:1.5px solid var(--line);min-height:48px}.pg textarea{min-height:120px;resize:vertical}
+.pg label{display:block}.pg label span{display:block;font-size:13px;color:var(--dim);margin-bottom:4px}
+.it{border-top:1.5px solid var(--line);padding:12px 0 0;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}.it>div:first-child{flex:1 1 220px;overflow-wrap:anywhere}
+@media(min-width:701px){.back{visibility:hidden;width:0}}
+@media(max-width:700px){#side{width:auto;flex:1;border:0}body:not(.open) main,body.open #side{display:none}}
+</style>
+</head>
+<body>
+<div id="note" role="status" hidden></div>
+<div id="body">
+<nav id="side" aria-label="Sessions"><div id="list"></div><div class="foot"><button class="b main" id="new">New session</button><button class="b" id="set">Settings</button></div></nav>
+<main id="main"></main>
+</div>
+<script>
+'use strict';
+const APP = document.documentElement.hasAttribute('data-app');
+const $ = id => document.getElementById(id);
+// Every text goes in as text, never as HTML: it may come from an agent.
+function el(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k === 'class') e.className = v;
+    else if (k in e && typeof v === 'boolean') e[k] = v;
+    else e.setAttribute(k, v);
+  }
+  e.append(...kids.filter(x => x != null));
+  return e;
+}
+const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d } catch { return d } };
+const keep = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)) } catch {} };
+
+let state = load('state', {sessions: [], computers: [], devices: []});
+let me = load('me', {});
+let app = null;       // status of this computer, only in the app's window
+let view = '';        // what the main part shows
+let ses = null;       // the open session: {id, first, last, partial, ...}
+let online = false;
+
+async function call(method, path, body) {
+  const r = await fetch(path, {method, headers: method === 'GET' ? {} : {'X-Workmate': '1', 'Content-Type': 'application/json'}, body: body && JSON.stringify(body)});
+  if (!r.ok) throw new Error((await r.text()).trim() || r.statusText);
+  return r.status === 204 ? null : r.json();
+}
+let noteTimer;
+function note(text, stay) {
+  clearTimeout(noteTimer);
+  $('note').textContent = text; $('note').hidden = !text;
+  if (text && !stay) noteTimer = setTimeout(() => showLink(), 6000);
+}
+const attempt = async (f, b) => { if (b) b.disabled = true; try { return await f() } catch (e) { note(e.message) } finally { if (b) b.disabled = false } };
+
+// ---- List ----
+const computer = id => state.computers.find(c => c.id === id) || {name: 'unlinked computer', online: false, folders: []};
+const WORD = {idle: 'ready', running: 'working', asking: 'asks you', failed: 'stopped'};
+function status(s) {
+  const off = !computer(s.computer).online && s.state !== 'idle';
+  return el('span', {class: 'st ' + (off && s.state !== 'asking' ? 'off' : s.state)}, off && s.state !== 'asking' ? 'computer off' : WORD[s.state]);
+}
+const base = p => p.split(/[\\/]/).filter(Boolean).pop() || p;
+function ago(ms) {
+  const m = Math.round((Date.now() - ms) / 60000);
+  return m < 1 ? 'now' : m < 60 ? m + 'm' : m < 1440 ? Math.round(m / 60) + 'h' : Math.round(m / 1440) + 'd';
+}
+function drawList() {
+  const rank = s => s.state === 'asking' ? 0 : 1;
+  state.sessions.sort((a, b) => rank(a) - rank(b) || b.updated - a.updated);
+  const waiting = state.devices.filter(d => d.waiting);
+  $('list').replaceChildren(
+    ...(waiting.length ? [el('button', {class: 'row', onclick: () => go('settings')}, el('b', {}, waiting.length === 1 ? 'A device wants to join' : waiting.length + ' devices want to join'), el('span', {class: 'st asking'}, 'asks you'), el('small', {}, waiting.map(d => d.name).join(', ')))] : []),
+    ...state.sessions.map(s => el('button', {class: 'row', 'aria-current': String(view === 's/' + s.id), onclick: () => go('s/' + s.id)},
+      el('b', {}, s.title), status(s), el('small', {}, `${computer(s.computer).name} · ${base(s.folder)} · ${ago(s.updated)}`))),
+  );
+  if (!state.sessions.length) $('list').append(el('div', {class: 'row'}, el('b', {}, 'No sessions yet'), el('span'), el('small', {}, 'Start one with the button below')));
+}
+
+// ---- One session ----
+// Characters that can hide or reorder text are shown by their number, so that
+// what you approve is what you see.
+const ODD = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0]|\udb40[\udc00-\udfff]/g;
+function honest(text) {
+  const out = []; let at = 0;
+  for (const m of text.matchAll(ODD)) {
+    out.push(text.slice(at, m.index), el('span', {class: 'odd'}, 'U+' + m[0].codePointAt(0).toString(16).toUpperCase().padStart(4, '0')));
+    at = m.index + m[0].length;
+  }
+  return [...out, text.slice(at)];
+}
+function prose(text) {
+  const out = [];
+  text.split(/^```.*$/m).forEach((part, i) => {
+    if (i % 2) return out.push(el('pre', {}, part.replace(/^\n|\n$/g, '')));
+    part.split(/`([^`\n]+)`/).forEach((t, j) => out.push(j % 2 ? el('code', {}, t) : t));
+  });
+  return el('div', {class: 'a'}, ...out);
+}
+function took(ms) { const s = Math.round(ms / 1000); return s < 60 ? s + 's' : Math.floor(s / 60) + 'm ' + s % 60 + 's' }
+function step(e) {
+  switch (e.kind) {
+  case 'user': return el('div', {class: 'u'}, el('span', {}, e.text));
+  case 'text': return prose(e.text);
+  case 'tool': {
+    const res = el('span', {class: 'r sm'}), box = el('div', {class: 'bx', hidden: true}, ...honest(e.detail || ''));
+    const b = el('button', {'aria-expanded': 'false', onclick: () => { box.hidden = !box.hidden; b.setAttribute('aria-expanded', String(!box.hidden)) }}, el('span', {class: 'g'}), el('span', {}, e.tool), el('span', {class: 'o'}, e.text || ''), res);
+    const d = el('div', {class: 'ln'}, b, box);
+    d.done = r => { res.textContent = r.ok ? 'done' : 'failed'; if (!r.ok) res.classList.add('bad'); box.append('\n\n', ...honest(r.text || '(no output)')) };
+    ses.tools.set(e.id, d);
+    // Older steps are read backwards, so the result can be there first.
+    const early = ses.results.get(e.id); if (early) d.done(early);
+    return d;
+  }
+  case 'result': { const t = ses.tools.get(e.id); if (t) t.done(e); else ses.results.set(e.id, e); return null }
+  case 'ask': {
+    const known = ses.answers.get(e.id);
+    const d = el('div', {class: 'ask'});
+    d.close = a => { d.className = 'dim sm'; d.replaceChildren(`${a.ok ? 'Approved' : a.by === 'cancelled' ? 'Not needed any more' : 'Refused'}: ${e.tool} ${e.text || ''}${a.by && a.by !== 'cancelled' ? ' · ' + a.by : ''}`) };
+    if (known) { d.close(known); return d }
+    const give = ok => ev => attempt(() => call('POST', `/api/sessions/${ses.id}/answer`, {id: e.id, ok}), ev.currentTarget);
+    d.append(el('b', {}, `May I use ${e.tool}?`), el('pre', {}, ...honest(e.detail || '')),
+      me.mayApprove || APP ? el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: give(true)}, 'Approve'), el('button', {class: 'b', onclick: give(false)}, 'Refuse'))
+        : el('p', {}, 'Answer this on a phone or in the Workmate window of that computer.'));
+    ses.asks.set(e.id, d);
+    return d;
+  }
+  case 'answer': { ses.answers.set(e.id, e); const d = ses.asks.get(e.id); if (d) d.close(e); return null }
+  case 'done': closeAsks(); return e.text ? el('div', {class: 'bad'}, e.text) : el('div', {class: 'end'}, 'Done in ' + took(e.ms || 0));
+  case 'stopped': closeAsks(); return el('div', {class: 'bad'}, 'Stopped: ' + e.text);
+  case 'lost': return el('div', {class: 'bad sm'}, 'One step could not be read from disk.');
+  }
+  return null;
+}
+function closeAsks() { for (const [id, d] of ses.asks) if (!ses.answers.has(id)) { ses.answers.set(id, {ok: false, by: 'cancelled'}); d.close({ok: false, by: 'cancelled'}) } }
+const atEnd = l => l.scrollHeight - l.scrollTop - l.clientHeight < 80;
+function add(events) {
+  const log = $('log'), stick = atEnd(log);
+  for (const e of events) {
+    if (e.seq <= ses.last) continue;
+    ses.last = e.seq;
+    if (e.kind === 'text' || e.kind === 'done' || e.kind === 'stopped') partial('');
+    const d = step(e); if (d) log.insertBefore(d, ses.partial);
+  }
+  if (stick) log.scrollTop = log.scrollHeight;
+}
+function partial(text) { ses.text = text; ses.partial.replaceChildren(text); ses.partial.hidden = !text }
+async function older() {
+  if (ses.first <= 1 || ses.busy) return;
+  const mine = ses; ses.busy = true;
+  try {
+    const r = await call('GET', `/api/sessions/${ses.id}/events?before=${ses.first}`);
+    if (ses !== mine) return;
+    const log = $('log'), from = log.scrollHeight - log.scrollTop;
+    ses.first = r.first;
+    // Answers and results come after what they belong to.
+    for (const e of r.events) if (e.kind === 'answer') ses.answers.set(e.id, e);
+    const past = r.events.map(step).filter(Boolean);
+    log.prepend(...past);
+    log.scrollTop = log.scrollHeight - from;
+  } catch (e) { note(e.message) } finally { mine.busy = false }
+}
+async function openSession(id) {
+  const log = el('div', {id: 'log', tabindex: '0', onscroll: () => { if (log.scrollTop < 400) older() }});
+  const part = el('div', {class: 'a', hidden: true}); log.append(part);
+  const mine = ses = {id, first: 1, last: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, answers: new Map};
+  const input = el('textarea', {placeholder: 'Message', 'aria-label': 'Message', rows: '1', enterkeyhint: 'send',
+    oninput: () => { input.style.height = '44px'; input.style.height = Math.min(input.scrollHeight, 180) + 'px'; keep('draft/' + id, input.value) },
+    onkeydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) { e.preventDefault(); send() } }});
+  input.value = load('draft/' + id, '');
+  const button = el('button', {onclick: () => send()}, 'Send');
+  const send = () => input.value.trim() && !button.disabled && attempt(async () => {
+    await call('POST', `/api/sessions/${id}/messages`, {text: input.value});
+    input.value = ''; input.style.height = '44px'; localStorage.removeItem('draft/' + id); log.scrollTop = log.scrollHeight;
+  }, button);
+  $('main').replaceChildren(el('div', {id: 'head'}), log, el('div', {class: 'cmp'}, input, button));
+  drawHead();
+  // The last known steps first, then what is new.
+  const old = load('last/' + id, null);
+  if (old) { ses.first = old.first; add(old.events); ses.last = old.last; log.scrollTop = log.scrollHeight }
+  connect();
+  if (old) return;
+  try {
+    const r = await call('GET', `/api/sessions/${id}/events`);
+    if (ses !== mine) return;
+    ses.first = r.first; add(r.events); ses.last = Math.max(ses.last, r.last); partial(r.partial || '');
+    log.scrollTop = log.scrollHeight;
+    keep('last/' + id, r); trim(id);
+    connect();
+  } catch (e) { note(e.message) }
+}
+// Only the last ten sessions stay on this device.
+function trim(id) {
+  const ids = [id, ...load('kept', []).filter(x => x !== id)];
+  ids.splice(10).forEach(x => localStorage.removeItem('last/' + x));
+  keep('kept', ids);
+}
+async function refreshKept(id) {
+  try { const r = await call('GET', `/api/sessions/${id}/events`); keep('last/' + id, r) } catch {}
+}
+function drawHead() {
+  const s = ses && state.sessions.find(x => x.id === ses.id), h = $('head');
+  if (!s || !h) return;
+  const c = computer(s.computer);
+  h.replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, s.title), status(s),
+      s.state === 'running' || s.state === 'asking' ? el('button', {class: 'i', 'aria-label': 'Stop', title: 'Stop', onclick: e => attempt(() => call('POST', `/api/sessions/${s.id}/stop`), e.currentTarget)}, '■') : null),
+    el('div', {class: 'seg'}, el('span', c.online ? {} : {class: 'off'}, (c.online ? '● ' : '○ ') + c.name), el('span', {}, base(s.folder)), el('span', {}, 'Claude')));
+}
+const back = () => el('button', {class: 'i back', 'aria-label': 'Back to the list', onclick: () => go('')}, '←');
+
+// ---- New session ----
+function openNew() {
+  const places = state.computers.flatMap(c => c.folders.map(f => ({c, f})));
+  const text = el('textarea', {placeholder: 'What should Claude do?', 'aria-label': 'Message'});
+  text.value = load('draft/new', ''); text.oninput = () => keep('draft/new', text.value);
+  const where = el('select', {'aria-label': 'Folder'}, ...places.map(({c, f}, i) => el('option', {value: String(i)}, `${c.name} · ${f}`)));
+  const start = el('button', {class: 'b main', onclick: () => attempt(async () => {
+    const p = places[where.value];
+    const r = await call('POST', '/api/sessions', {computer: p.c.id, folder: p.f, text: text.value});
+    localStorage.removeItem('draft/new'); go('s/' + r.id, true);
+  }, start)}, 'Start');
+  const none = state.computers.some(c => c.online) ? 'No folder is linked yet. Link one in the settings of the Workmate app on your computer.' : state.computers.length ? 'Your computer is off, or Workmate is not running there.' : 'No computer is linked yet. Install the Workmate app on a computer.';
+  const without = places.filter(p => !p.c.claude).map(p => p.c.name);
+  $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'New session')),
+    el('div', {class: 'pg'}, ...(places.length ? [el('label', {}, el('span', {}, 'Folder'), where), text, without.length ? el('p', {class: 'bad'}, 'Claude Code was not found on ' + without[0] + '.') : null, start].filter(Boolean) : [el('p', {}, none)])));
+}
+
+// ---- Settings ----
+function openSettings() {
+  const pg = el('div', {class: 'pg'});
+  if (APP && app) {
+    const act = (path, body) => e => attempt(async () => { await call('POST', path, body && body()); await askApp(); draw() }, e.currentTarget);
+    const name = el('input', {'aria-label': 'Server name', autocapitalize: 'none', spellcheck: 'false'}); name.value = app.server;
+    pg.append(el('h1', {}, 'This computer'),
+      app.claude ? '' : el('p', {class: 'bad'}, 'Claude Code was not found. Install it and sign in once.'),
+      el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Test folder'), el('div', {class: 'dim sm'}, app.folder || 'Not linked. This version only links one empty folder.')),
+        el('div', {class: 'ops'}, ...(app.folder ? [el('button', {class: 'b', onclick: act('/app/folder/unlink')}, 'Unlink')] : [el('button', {class: 'b main', onclick: act('/app/folder/make')}, 'Make one for me'), el('button', {class: 'b', onclick: act('/app/folder/pick')}, 'Choose folder')]))),
+      el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Server'), name), el('button', {class: 'b', onclick: act('/app/server', () => ({name: name.value}))}, 'Save')));
+  }
+  const line = d => el('div', {class: 'it'}, el('div', {}, el('b', {}, d.name), el('div', {class: 'dim sm'}, `${d.computer ? 'computer with agents' : 'browser'} · ${d.owner}${d.id === me.id ? ' · this device' : ''}`)),
+    me.mayApprove ? el('div', {class: 'ops'}, d.waiting ? el('button', {class: 'b main', onclick: e => attempt(() => call('POST', `/api/devices/${d.id}/approve`), e.currentTarget)}, 'Link') : null,
+      d.id === me.id ? null : el('button', {class: 'b', onclick: e => (d.waiting || confirm(`Remove ${d.name}?`)) && attempt(() => call('DELETE', `/api/devices/${d.id}`), e.currentTarget)}, d.waiting ? 'Ignore' : 'Remove')) : null);
+  const waiting = state.devices.filter(d => d.waiting), linked = state.devices.filter(d => !d.waiting);
+  if (waiting.length) pg.append(el('h1', {}, 'Wants to join'), ...waiting.map(line), me.mayApprove ? '' : el('p', {class: 'dim'}, 'Link it on a phone, or on the server with "workmate-server approve".'));
+  pg.append(el('h1', {}, 'Linked devices'), ...linked.map(line), el('p', {class: 'dim sm'}, 'Workmate ' + (me.version || '')));
+  $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'Settings')), pg);
+}
+
+// ---- Which part is shown ----
+function go(v, replace) { if (replace) history.replaceState(null, '', '#' + v); else history.pushState(null, '', '#' + v); draw() }
+addEventListener('popstate', () => draw());
+function draw() {
+  const v = location.hash.slice(1), changed = v !== view, was = ses;
+  view = v;
+  document.body.classList.toggle('open', !!v);
+  drawList();
+  if (changed && was) { refreshKept(was.id); ses = null }
+  if (v.startsWith('s/')) { if (changed) openSession(v.slice(2)); else drawHead() }
+  else if (v === 'new') { if (changed || !document.activeElement?.closest?.('main')) openNew() }
+  else if (v === 'settings') { if (changed || document.activeElement?.tagName !== 'INPUT') openSettings() }
+  else if (changed || !$('main').firstChild) $('main').replaceChildren(el('div', {class: 'pg'}, el('p', {class: 'dim'}, 'Choose a session, or start a new one.')));
+}
+$('new').onclick = () => go('new'); $('set').onclick = () => go('settings');
+
+// ---- Live ----
+const on = {
+  state(s) { state = s; keep('state', s); draw() },
+  session(s) {
+    const i = state.sessions.findIndex(x => x.id === s.id);
+    if (i < 0) state.sessions.push(s); else state.sessions[i] = s;
+    drawList(); drawHead(); keep('state', state);
+  },
+  steps(m) { if (ses && m.session === ses.id && ses.last) add(m.events) },
+  delta(m) { if (ses && m.session === ses.id) { const log = $('log'), stick = atEnd(log); ses.text += m.text; ses.partial.append(m.text); ses.partial.hidden = false; if (stick) log.scrollTop = log.scrollHeight } },
+  partial(m) { if (ses && m.session === ses.id) { const log = $('log'), stick = atEnd(log); partial(m.text); if (stick) log.scrollTop = log.scrollHeight } },
+  tick() {},
+};
+function parser() {
+  let rest = '';
+  return text => {
+    const parts = (rest + text).split('\n\n'); rest = parts.pop();
+    for (const p of parts) {
+      const m = /^event: (\w+)\ndata: (.*)$/s.exec(p);
+      if (m && on[m[1]]) on[m[1]](JSON.parse(m[2]));
+    }
+  };
+}
+let current = null, heard = 0;
+// connect opens the live connection anew, for the session that is open.
+async function connect() {
+  if (current) current.abort();
+  const mine = current = new AbortController();
+  while (current === mine) {
+    try {
+      const query = ses ? `?session=${ses.id}&after=${ses.last}` : '', feed = parser();
+      if (APP) {
+        const {id} = await call('POST', '/app/live' + query);
+        for (;;) {
+          const r = await fetch('/app/live/' + id, {signal: mine.signal, cache: 'no-store'});
+          if (!r.ok) throw new Error('closed');
+          const t = await r.text(); heard = Date.now();
+          if (current !== mine) return;
+          if (t) { setOnline(true); feed(t) }
+        }
+      }
+      const r = await fetch('/api/live' + query, {signal: mine.signal, cache: 'no-store'});
+      if (r.status === 403) { await whoami(); throw new Error('not linked') }
+      if (!r.ok) throw new Error(r.statusText);
+      const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+      for (;;) {
+        const {done, value} = await reader.read();
+        if (current !== mine) return;
+        if (done) break;
+        heard = Date.now(); setOnline(true); feed(value);
+      }
+    } catch (e) { if (current !== mine) return }
+    setOnline(false);
+    await new Promise(r => setTimeout(r, 1000));
+    if (APP) await askApp();
+  }
+}
+function setOnline(v) { if (online !== v) { online = v; if (v) whoami().then(showLink); showLink() } }
+// A phone that slept keeps a dead connection: look again on waking up.
+const wake = () => { if (!document.hidden && (!online || Date.now() - heard > 12000)) connect() };
+document.addEventListener('visibilitychange', wake); addEventListener('online', wake); addEventListener('pageshow', e => e.persisted && connect());
+setInterval(() => { if (!document.hidden && online && Date.now() - heard > 25000) { setOnline(false); connect() } }, 5000);
+
+async function whoami() {
+  try { me = await call('GET', '/api/me'); keep('me', me) } catch {}
+  showLink();
+}
+async function askApp() { try { app = await call('GET', '/app/status') } catch {} showLink(); if (view === 'settings' && document.activeElement?.tagName !== 'INPUT') openSettings() }
+function showLink() {
+  if (APP && app && app.login) { note('', true); const n = $('note'); n.replaceChildren('Sign in to Tailscale once to reach your server. ', el('button', {class: 'b', onclick: () => call('POST', '/app/login')}, 'Sign in')); n.hidden = false; return }
+  if (APP && app && app.link === 'waiting') return note(`Almost there. Open Workmate on a linked phone and choose Link for "${app.name}".`, true);
+  if (me.waiting) return note(`This device ("${me.name}") waits for approval. On the server, run: workmate-server approve`, true);
+  if (!online) return note(APP && app ? `Connecting to ${app.server}…` : 'Connecting…', true);
+  note('', true);
+}
+
+if (APP) { askApp(); setInterval(() => { if (!online) askApp() }, 2000) } else whoami();
+draw();
+if (!ses) connect();
+</script>
+</body>
+</html>

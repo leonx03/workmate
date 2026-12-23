@@ -1,0 +1,9 @@
+# On top of compose.yaml, for the quick check only: a made-up network.
+name: workmate-check
+services:
+  server:
+    restart: "no"
+    environment:
+      WORKMATE_NAME: workmate
+      WORKMATE_CONTROL_URL: ${CHECK_CONTROL_URL}
+      TS_AUTHKEY: check

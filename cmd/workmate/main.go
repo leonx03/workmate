@@ -1,0 +1,113 @@
+// Command workmate is the app: a window, a tray icon and the part that runs
+// agents on this computer.
+package main
+
+import (
+	"context"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/app"
+	"github.com/leonx03/workmate/internal/mesh"
+	"github.com/leonx03/workmate/internal/server"
+	"github.com/leonx03/workmate/web"
+	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
+)
+
+var notName = regexp.MustCompile(`[^a-z0-9]+`)
+
+func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
+	started := time.Now()
+	dir := os.Getenv("WORKMATE_DIR")
+	if dir == "" {
+		base, err := os.UserConfigDir()
+		if err != nil {
+			return err
+		}
+		dir = filepath.Join(base, "workmate")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var ui *application.App
+	var window *application.WebviewWindow
+	var core *app.App
+	var node *mesh.Node
+	var quitting atomic.Bool
+	show := func() { window.Show(); window.Focus() }
+
+	host, _ := os.Hostname()
+	ui = application.New(application.Options{
+		Name:        "Workmate",
+		Description: "Your AI sessions, on every device",
+		Icon:        web.Icon,
+		Assets: application.AssetOptions{DisableLogging: true, Handler: late(func() http.Handler {
+			return core.Window(app.Desktop{
+				LoginURL:  node.Login,
+				OpenLogin: func() { ui.Browser.OpenURL(node.Login()) },
+				PickFolder: func() (string, error) {
+					return ui.Dialog.OpenFile().SetTitle("Choose an empty test folder").CanChooseDirectories(true).
+						CanChooseFiles(false).CanCreateDirectories(true).AttachToWindow(window).PromptForSingleSelection()
+				},
+			})
+		})},
+		// A second start shows the first one, and never runs beside it.
+		SingleInstance: &application.SingleInstanceOptions{UniqueID: "io.github.leonx03.workmate",
+			OnSecondInstanceLaunch: func(application.SecondInstanceData) { show() }},
+	})
+
+	node, err := mesh.Start(ctx, filepath.Join(dir, "network"), "workmate-"+strings.Trim(notName.ReplaceAllString(strings.ToLower(host), "-"), "-"),
+		func(url string) { ui.Browser.OpenURL(url) })
+	if err != nil {
+		return err
+	}
+	defer node.Close()
+	runner := &agent.Host{}
+	core, err = app.Open(app.Options{Dir: dir, Version: server.Version(), Client: node.Client(), Addrs: node.Addrs, Agent: runner})
+	if err != nil {
+		return err
+	}
+	done := make(chan struct{})
+	go func() { core.Run(ctx); close(done) }()
+
+	window = ui.Window.NewWithOptions(application.WebviewWindowOptions{
+		Title: "Workmate", Width: 1100, Height: 760, MinWidth: 360, MinHeight: 480, URL: "/",
+		BackgroundColour: application.NewRGB(11, 34, 39),
+	})
+	window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		if !quitting.Load() { // work goes on in the tray
+			window.Hide()
+			e.Cancel()
+		}
+	})
+	menu := ui.NewMenu()
+	menu.Add("Open Workmate").OnClick(func(*application.Context) { show() })
+	menu.Add("Quit").OnClick(func(*application.Context) { quitting.Store(true); ui.Quit() })
+	tray := ui.SystemTray.New()
+	tray.SetIcon(web.Icon)
+	tray.SetTooltip("Workmate")
+	tray.SetMenu(menu)
+	tray.OnClick(show)
+
+	if os.Getenv("WORKMATE_MEASURE") != "" {
+		measure(started, ui)
+	}
+	err = ui.Run()
+	cancel()
+	<-done
+	return err
+}

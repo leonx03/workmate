@@ -1,0 +1,16 @@
+# docker compose up --build -d
+# No port is published: the server makes its own connection to your network.
+name: workmate
+services:
+  server:
+    build: .
+    restart: unless-stopped
+    environment:
+      WORKMATE_NAME: ${WORKMATE_NAME:-workmate}
+    volumes:
+      - data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+volumes:
+  data:

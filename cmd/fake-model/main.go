@@ -1,0 +1,145 @@
+// Command fake-model answers like the Anthropic Messages API, without a model.
+// The quick check uses it to run the real Claude Code without an account.
+//
+// A message "run: <command>" makes it ask for the Bash tool. "write: <file>"
+// makes it ask for the Write tool. Anything else is echoed.
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+type message struct {
+	Role    string          `json:"role"`
+	Content json.RawMessage `json:"content"`
+}
+
+type block struct {
+	Type    string          `json:"type"`
+	Text    string          `json:"text"`
+	Content json.RawMessage `json:"content"`
+	IsError bool            `json:"is_error"`
+}
+
+func blocks(raw json.RawMessage) []block {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return []block{{Type: "text", Text: s}}
+	}
+	var b []block
+	json.Unmarshal(raw, &b)
+	return b
+}
+
+func plain(raw json.RawMessage) string {
+	var parts []string
+	for _, b := range blocks(raw) {
+		parts = append(parts, b.Text)
+	}
+	return strings.Join(parts, "\n")
+}
+
+// answer decides what the "model" does: text, or a tool with its input.
+func answer(msgs []message, dir string) (text, tool string, input map[string]any) {
+	if len(msgs) == 0 {
+		return "Nothing to answer.", "", nil
+	}
+	// Claude Code adds its own notes, as system messages and as extra text, so
+	// only the last message of the user counts.
+	last := ""
+	for i := len(msgs) - 1; i >= 0 && last == ""; i-- {
+		if msgs[i].Role != "user" {
+			continue
+		}
+		for _, b := range blocks(msgs[i].Content) {
+			if b.Type == "tool_result" {
+				if b.IsError {
+					return "The tool did not run: " + plain(b.Content), "", nil
+				}
+				return "The tool said: " + plain(b.Content), "", nil
+			}
+			t := strings.TrimSpace(b.Text)
+			if b.Type == "text" && t != "" && !strings.HasPrefix(t, "<") && !strings.HasPrefix(t, "# ") {
+				last = t
+			}
+		}
+	}
+	if c, ok := strings.CutPrefix(last, "run: "); ok {
+		return "I will run that.", "Bash", map[string]any{"command": c, "description": "Run the requested command"}
+	}
+	if f, ok := strings.CutPrefix(last, "write: "); ok {
+		return "I will write that file.", "Write", map[string]any{"file_path": filepath.Join(dir, f), "content": "written by the fake model\n"}
+	}
+	return "You said: " + last, "", nil
+}
+
+func main() {
+	addr := flag.String("addr", "127.0.0.1:18080", "address to listen on")
+	dir := flag.String("dir", "/", "folder in which files are written")
+	pause := flag.Duration("pause", 10*time.Millisecond, "pause between pieces of text")
+	flag.Parse()
+
+	n := 0
+	http.HandleFunc("POST /v1/messages", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Model    string    `json:"model"`
+			Stream   bool      `json:"stream"`
+			Messages []message `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		n++
+		text, tool, input := answer(req.Messages, *dir)
+		stop := "end_turn"
+		content := []any{map[string]any{"type": "text", "text": text}}
+		if tool != "" {
+			stop = "tool_use"
+			content = append(content, map[string]any{"type": "tool_use", "id": fmt.Sprintf("toolu_fake%d_%d", time.Now().UnixNano(), n), "name": tool, "input": input})
+		}
+		msg := map[string]any{
+			"id": fmt.Sprintf("msg_fake%d", n), "type": "message", "role": "assistant", "model": req.Model,
+			"stop_reason": nil, "stop_sequence": nil, "content": []any{},
+			"usage": map[string]any{"input_tokens": 1, "output_tokens": 1},
+		}
+		if !req.Stream {
+			msg["content"], msg["stop_reason"] = content, stop
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(msg)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		send := func(kind string, v map[string]any) {
+			v["type"] = kind
+			b, _ := json.Marshal(v)
+			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", kind, b)
+			w.(http.Flusher).Flush()
+		}
+		send("message_start", map[string]any{"message": msg})
+		send("content_block_start", map[string]any{"index": 0, "content_block": map[string]any{"type": "text", "text": ""}})
+		for _, piece := range strings.SplitAfter(text, " ") {
+			send("content_block_delta", map[string]any{"index": 0, "delta": map[string]any{"type": "text_delta", "text": piece}})
+			time.Sleep(*pause)
+		}
+		send("content_block_stop", map[string]any{"index": 0})
+		if tool != "" {
+			use := content[1].(map[string]any)
+			in, _ := json.Marshal(input)
+			send("content_block_start", map[string]any{"index": 1, "content_block": map[string]any{"type": "tool_use", "id": use["id"], "name": tool, "input": map[string]any{}}})
+			send("content_block_delta", map[string]any{"index": 1, "delta": map[string]any{"type": "input_json_delta", "partial_json": string(in)}})
+			send("content_block_stop", map[string]any{"index": 1})
+		}
+		send("message_delta", map[string]any{"delta": map[string]any{"stop_reason": stop, "stop_sequence": nil}, "usage": map[string]any{"output_tokens": 1}})
+		send("message_stop", map[string]any{})
+	})
+	log.Printf("fake model on %s", *addr)
+	log.Fatal(http.ListenAndServe(*addr, nil))
+}

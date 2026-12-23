@@ -1,0 +1,251 @@
+package server
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+type net struct {
+	t   testing.TB
+	srv *Server
+	url string
+}
+
+// The test network believes the header X-Peer. The real one asks Tailscale.
+func newNet(t testing.TB) *net {
+	srv, err := New(Options{Dir: t.TempDir(), HostOK: func(h string) bool { return h == "workmate" },
+		Identify: func(r *http.Request) (wire.Peer, error) {
+			id := r.Header.Get("X-Peer")
+			return wire.Peer{ID: id, Name: id, Owner: "me", Addr: "addr-of-" + id}, nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := httptest.NewServer(srv)
+	t.Cleanup(hs.Close)
+	t.Cleanup(hs.CloseClientConnections)
+	return &net{t, srv, hs.URL}
+}
+
+func (n *net) request(ctx context.Context, peer, key, method, path string, body any) *http.Response {
+	n.t.Helper()
+	b, _ := json.Marshal(body)
+	r, _ := http.NewRequestWithContext(ctx, method, n.url+path, bytes.NewReader(b))
+	r.Host = "workmate"
+	r.Header.Set("X-Peer", peer)
+	r.Header.Set("X-Workmate", "1")
+	if key != "" {
+		r.Header.Set("Authorization", "Bearer "+key)
+	}
+	resp, err := http.DefaultClient.Do(r)
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	return resp
+}
+
+func (n *net) do(peer, key, method, path string, body any) int {
+	n.t.Helper()
+	resp := n.request(n.t.Context(), peer, key, method, path, body)
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+func (n *net) join(peer, key string) string {
+	n.t.Helper()
+	n.do(peer, key, "GET", "/api/me", nil)
+	for _, d := range n.srv.Devices() {
+		if d.Name == peer && d.Waiting && d.Computer == (key != "") {
+			if err := n.srv.Approve(d.ID); err != nil {
+				n.t.Fatal(err)
+			}
+			return d.ID
+		}
+	}
+	n.t.Fatal("no waiting device")
+	return ""
+}
+
+// connect links a computer and waits until it is on.
+func (n *net) connect(peer, key string, h wire.Hello) (commands *bufio.Reader, cut func()) {
+	b, _ := json.Marshal(h)
+	ctx, cancel := context.WithCancel(n.t.Context())
+	resp := n.request(ctx, peer, key, "GET", "/api/app/link?hello="+url.QueryEscape(string(b)), nil)
+	if resp.StatusCode != 200 {
+		n.t.Fatal(resp.Status)
+	}
+	return bufio.NewReader(resp.Body), cancel
+}
+
+func command(t *testing.T, r *bufio.Reader) (c wire.Command) {
+	t.Helper()
+	for {
+		l, err := r.ReadString('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v, ok := strings.CutPrefix(l, "data: "); ok {
+			json.Unmarshal([]byte(v), &c)
+			return c
+		}
+	}
+}
+
+func TestOtherWebsitesGetNothing(t *testing.T) {
+	n := newNet(t)
+	n.join("phone", "")
+	r, _ := http.NewRequest("GET", n.url+"/api/me", nil)
+	r.Host = "evil.example"
+	r.Header.Set("X-Peer", "phone")
+	resp, _ := http.DefaultClient.Do(r)
+	if resp.StatusCode != http.StatusMisdirectedRequest {
+		t.Errorf("another host name: %s", resp.Status)
+	}
+	r, _ = http.NewRequest("POST", n.url+"/api/sessions", strings.NewReader("{}"))
+	r.Host = "workmate"
+	r.Header.Set("X-Peer", "phone")
+	resp, _ = http.DefaultClient.Do(r)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Errorf("a form of another website: %s", resp.Status)
+	}
+}
+
+func TestOnlyLinkedDevices(t *testing.T) {
+	n := newNet(t)
+	paths := []struct{ method, path string }{{"GET", "/api/live"}, {"GET", "/api/sessions/x/events"}, {"POST", "/api/sessions"}, {"POST", "/api/sessions/x/messages"},
+		{"POST", "/api/sessions/x/answer"}, {"POST", "/api/sessions/x/stop"}, {"POST", "/api/devices/x/approve"}, {"DELETE", "/api/devices/x"},
+		{"GET", "/api/app/link"}, {"POST", "/api/app/events"}, {"POST", "/api/app/ping"}}
+	for _, p := range paths {
+		for _, key := range []string{"", "key"} {
+			if got := n.do("stranger", key, p.method, p.path, nil); got != 403 {
+				t.Errorf("%s %s: %d", p.method, p.path, got)
+			}
+		}
+	}
+	n.join("pc", "right")
+	if got := n.do("pc", "wrong", "POST", "/api/app/ping", nil); got != 403 {
+		t.Errorf("wrong key: %d", got)
+	}
+	if got := n.do("other", "right", "POST", "/api/app/ping", nil); got != 403 {
+		t.Errorf("right key from another computer: %d", got)
+	}
+}
+
+func TestARemovedComputerIsCutOff(t *testing.T) {
+	n := newNet(t)
+	id := n.join("pc", "key")
+	n.join("phone", "")
+	cmds, _ := n.connect("pc", "key", wire.Hello{})
+	if got := n.do("phone", "", "DELETE", "/api/devices/"+id, nil); got != 204 {
+		t.Fatal(got)
+	}
+	if _, err := io.Copy(io.Discard, cmds); err != nil {
+		t.Fatal(err)
+	}
+	if got := n.do("pc", "key", "POST", "/api/app/ping", nil); got != 403 {
+		t.Errorf("the old key still works: %d", got)
+	}
+}
+
+// A browser on a computer with agents may look and send, but an agent there
+// could use it too, so it cannot approve.
+func TestABrowserBesideAnAgentCannotApprove(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("phone", "")
+	n.join("browser-on-pc", "")
+	cmds, _ := n.connect("pc", "key", wire.Hello{Folders: []string{"/x"}, Addrs: []string{"addr-of-browser-on-pc"}})
+	resp := n.request(t.Context(), "browser-on-pc", "", "POST", "/api/sessions", map[string]string{"computer": pc, "folder": "/x", "text": "go"})
+	var made struct{ ID string }
+	json.NewDecoder(resp.Body).Decode(&made)
+	if c := command(t, cmds); c.Text != "go" || c.Session != made.ID {
+		t.Fatalf("%+v", c)
+	}
+	n.do("pc", "key", "POST", "/api/app/events", []wire.Posted{{Session: made.ID, Event: wire.Event{Kind: wire.Ask, ID: "q", Src: "r", N: 1}}})
+	yes := map[string]any{"id": "q", "ok": true}
+	if got := n.do("browser-on-pc", "", "POST", "/api/sessions/"+made.ID+"/answer", yes); got != 403 {
+		t.Errorf("browser on the computer: %d", got)
+	}
+	if got := n.do("phone", "", "POST", "/api/sessions/"+made.ID+"/answer", yes); got != 204 {
+		t.Errorf("phone: %d", got)
+	}
+	if c := command(t, cmds); c.Type != wire.Answer || !c.OK || c.ID != "q" {
+		t.Fatalf("%+v", c)
+	}
+	if got := n.do("phone", "", "POST", "/api/sessions/"+made.ID+"/answer", yes); got != 409 {
+		t.Errorf("a second answer: %d", got)
+	}
+}
+
+func TestAComputerCannotTouchSessionsOfAnother(t *testing.T) {
+	n := newNet(t)
+	a := n.join("a", "ka")
+	n.join("b", "kb")
+	n.connect("a", "ka", wire.Hello{Folders: []string{"/x"}})
+	id, _, _ := n.srv.store.Create("t", a, "/x", "hi", "me")
+	n.do("b", "kb", "POST", "/api/app/events", []wire.Posted{{Session: id, Event: wire.Event{Kind: wire.Text, Text: "forged", Src: "r", N: 1}}})
+	evs, _ := n.srv.store.Events(id, 0, 0, 100)
+	if slices.ContainsFunc(evs, func(e wire.Event) bool { return e.Text == "forged" }) {
+		t.Error("another computer wrote in this session")
+	}
+}
+
+func TestUnconfirmedMessagesComeAgain(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("phone", "")
+	cmds, cut := n.connect("pc", "key", wire.Hello{Folders: []string{"/x"}})
+	n.do("phone", "", "POST", "/api/sessions", map[string]string{"computer": pc, "folder": "/x", "text": "one"})
+	first := command(t, cmds)
+	cut()
+	cmds, _ = n.connect("pc", "key", wire.Hello{Folders: []string{"/x"}})
+	if again := command(t, cmds); again.ID != first.ID {
+		t.Fatalf("%+v", again)
+	}
+}
+
+// The plan allows 5 milliseconds in Workmate between the agent and the screen.
+func TestRelayIsFast(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("phone", "")
+	id, _, _ := n.srv.store.Create("t", pc, "/x", "hi", "me")
+	resp := n.request(t.Context(), "phone", "", "GET", "/api/live", nil)
+	live := bufio.NewReader(resp.Body)
+	live.ReadString('}')
+	var took []time.Duration
+	for i := range 300 {
+		mark := fmt.Sprintf("piece-%d.", i)
+		start := time.Now()
+		go n.do("pc", "key", "POST", "/api/app/events", []wire.Posted{{Session: id, Event: wire.Event{Kind: wire.Delta, Text: mark}}})
+		for {
+			l, err := live.ReadString('\n')
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(l, mark) {
+				break
+			}
+		}
+		took = append(took, time.Since(start))
+	}
+	slices.Sort(took)
+	t.Logf("median %v, slowest 1 percent %v", took[150], took[297])
+	if took[150] > 5*time.Millisecond {
+		t.Error("too slow")
+	}
+}
