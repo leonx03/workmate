@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
@@ -25,6 +26,8 @@ import (
 
 const (
 	keepIdle  = 10 * time.Minute // an agent without work stops after this
+	mostIdle  = 4                // and the longest idle one sooner, if there are more
+	leaveTime = 10 * time.Second // for an agent to stop by itself
 	maxOutput = 8 << 10          // of a tool result, what is kept
 	maxInput  = 256 << 10        // of a tool input; a longer one is refused
 )
@@ -41,6 +44,10 @@ type Host struct {
 	Decide func(session string, a Action) string
 	Tools  []Tool // of Workmate itself
 	Call   func(session, tool string, input json.RawMessage) (answer string, ok bool)
+
+	// Mark is the same at each start of the app, and differs from that of
+	// other apps. What an earlier one left behind is found by it.
+	Mark string
 
 	mu  sync.Mutex
 	all map[string]*run
@@ -107,6 +114,7 @@ type run struct {
 	folder  string
 	account Account
 	cmd     *exec.Cmd
+	group   *group // the agent and all that it started
 	stderr  *tail
 	p       protocol
 	box     Place
@@ -305,7 +313,7 @@ func (h *Host) start(j Job) (*run, error) {
 	}
 	r.cmd.Stderr = r.stderr
 	r.cmd.WaitDelay = 5 * time.Second
-	ownGroup(r.cmd)
+	r.group = newGroup(r.cmd, h.Mark)
 	stdin, err := r.cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -317,6 +325,7 @@ func (h *Host) start(j Job) (*run, error) {
 	if err := r.cmd.Start(); err != nil {
 		return nil, fmt.Errorf("the agent did not start: %w", err)
 	}
+	r.group.started()
 	r.stdin = stdin
 	go r.read(stdout)
 	return r, nil
@@ -358,6 +367,7 @@ func (r *run) finish(problem string, emit func(wire.Event)) {
 			r.idle.Stop()
 		}
 		r.idle = time.AfterFunc(keepIdle, func() { r.rest() })
+		go r.host.Trim(mostIdle)
 	} else if len(r.queue) > 0 {
 		r.p.begin(r.queue[0]) // if this fails, the agent is gone and read says so
 		r.queue = r.queue[1:]
@@ -544,7 +554,72 @@ func (r *run) stop(why string) {
 	if r.box != nil {
 		r.box.Close()
 	}
-	killGroup(r.cmd)
+	r.group.kill()
+}
+
+// End stops the agent of a session at once, and tells why.
+func (h *Host) End(session, why string) {
+	if r := h.get(session); r != nil {
+		r.stop(why)
+	}
+}
+
+// Idle counts the agents without work, and Busy the ones with it.
+func (h *Host) Idle() int { return len(h.idle()) }
+func (h *Host) Busy() int { return len(h.Live()) }
+
+// idle lists the agents without work, the longest idle one first.
+func (h *Host) idle() []*run {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.idleLocked()
+}
+
+func (h *Host) idleLocked() []*run {
+	since := map[*run]time.Time{}
+	for _, r := range h.all {
+		r.mu.Lock()
+		if r.turns == 0 && r.stdin != nil {
+			since[r] = r.began
+		}
+		r.mu.Unlock()
+	}
+	return slices.SortedFunc(maps.Keys(since), func(a, b *run) int { return since[a].Compare(since[b]) })
+}
+
+// Trim lets idle agents go until at most keep are left, the longest idle one
+// first. It returns how many went.
+func (h *Host) Trim(keep int) (n int) {
+	h.mu.Lock() // so that none of them gets a message meanwhile
+	defer h.mu.Unlock()
+	list := h.idleLocked()
+	for _, r := range list[:max(len(list)-keep, 0)] {
+		if r.rest() {
+			n++
+		}
+	}
+	return n
+}
+
+// Memory tells how much each agent uses, with all that it started. What works
+// in a sandbox is not in it.
+func (h *Host) Memory() map[string]uint64 {
+	h.mu.Lock()
+	groups := map[string]*group{}
+	for id, r := range h.all {
+		if r.box == nil {
+			groups[id] = r.group
+		}
+	}
+	h.mu.Unlock()
+	return used(groups)
+}
+
+// Sweep stops what an app that crashed left behind. No agent may run yet.
+func (h *Host) Sweep() {
+	if h.Mark != "" {
+		sweep(h.Mark)
+	}
 }
 
 // rest lets an agent without work go. The next message resumes it.
@@ -560,6 +635,7 @@ func (r *run) rest() bool {
 		if r.box != nil { // its sandbox takes memory, so that does not wait long
 			time.AfterFunc(3*time.Second, r.box.Close)
 		}
+		time.AfterFunc(leaveTime, r.group.kill)
 	}
 	return true
 }
@@ -577,6 +653,7 @@ func (r *run) read(out io.Reader) {
 		}
 	}
 	err := r.cmd.Wait()
+	r.group.kill() // commands in the background can outlive their agent
 	if r.box != nil {
 		r.box.Close()
 	}

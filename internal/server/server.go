@@ -108,6 +108,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/app/link", s.computer(s.link))
 	s.mux.HandleFunc("POST /api/app/events", s.computer(s.posted))
 	s.mux.HandleFunc("POST /api/app/accounts", s.computer(s.accounts))
+	s.mux.HandleFunc("POST /api/app/memory", s.computer(s.memory))
 	s.mux.HandleFunc("POST /api/folders", s.viewer(s.narrow))
 	s.mux.HandleFunc("POST /api/app/folders", s.computer(s.folders))
 	s.mux.HandleFunc("POST /api/app/cuts", s.computer(s.narrowed))
@@ -247,7 +248,7 @@ func (s *Server) state() wire.State {
 		}
 		c := wire.Computer{ID: d.ID, Name: d.Name, Folders: []string{}, Accounts: []wire.Account{}}
 		if l := s.computers[d.ID]; l != nil {
-			c.OS, c.Online, c.Folders, c.Accounts, c.Rights = l.hello.OS, true, l.hello.Folders, l.hello.Accounts, l.hello.Rights
+			c.OS, c.Online, c.Folders, c.Accounts, c.Rights, c.Memory = l.hello.OS, true, l.hello.Folders, l.hello.Accounts, l.hello.Rights, l.hello.Memory
 		}
 		st.Computers = append(st.Computers, c)
 	}
@@ -806,6 +807,22 @@ func (s *Server) accounts(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	s.mu.Unlock()
 	s.pushState()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// memory takes news about the memory of a computer. It comes often, so the
+// page gets only that.
+func (s *Server) memory(w http.ResponseWriter, r *http.Request, c caller) {
+	var m wire.Memory
+	if !read(w, r, 64<<10, &m) {
+		return
+	}
+	s.mu.Lock()
+	if l := s.computers[c.id]; l != nil {
+		l.hello.Memory = &m
+		s.pushLocked(sse("memory", map[string]any{"computer": c.id, "memory": m}))
+	}
+	s.mu.Unlock()
 	w.WriteHeader(http.StatusNoContent)
 }
 

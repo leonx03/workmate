@@ -316,6 +316,19 @@ func TestSandbox(t *testing.T) {
 				t.Errorf("a command got out:\n%s", out)
 			}
 			t.Log("✓ a command finds no file, sign-in, network or other session")
+			r.until("the memory of the session shows", func() bool {
+				m := r.core.Memory()
+				if m == nil || m.Use[s.id] < 30<<20 {
+					return false
+				}
+				t.Logf("the sandbox with its agent uses %d MB", m.Use[s.id]>>20)
+				return true
+			})
+			out = s.result("run: python3 -c 'x = bytearray(5 << 30)'; echo code $?")
+			if !strings.Contains(out, "code ") || strings.Contains(out, "code 0") {
+				t.Errorf("a command got more memory than the sandbox has: %s", out)
+			}
+			t.Log("✓ a sandbox gets no more memory than its limit, and shows what it uses")
 
 			if k.account == "gpt" {
 				s.result("run: cp /usr/bin/bash /work/shop/bash; cp /usr/bin/bash /tmp/sh")
