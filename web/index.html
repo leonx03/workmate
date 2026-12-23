@@ -257,7 +257,7 @@ function folders() {
   for (const c of state.computers) c.folders.forEach(p => { const f = meet(p); if (rightsOf(c, p)?.root) f.root = true });
   for (const s of state.sessions) meet(s.folder).sessions.push(s);
   for (const d of disk.values()) if (all.has(plain(d.path)) || rightsOf(computer(d.on), d.path)) {
-    const f = meet(d.path); f.known = true; f.problem = d.problem;
+    const f = meet(d.path); f.known = true; f.repo = d.repo; f.problem = d.problem;
     for (const x of d.folders) meet(join(d.path, x.name));
   }
   // The work folder first, whatever its name.
@@ -298,7 +298,7 @@ function drawList() {
       here ? el('button', {class: 'i', 'aria-label': 'New session in ' + f.name, title: 'New session here', onclick: e => { e.preventDefault(); e.stopPropagation(); go('new/' + encodeURIComponent(f.path)) }}, '+') : '',
       here ? el('button', {class: 'i', 'aria-label': 'Settings of ' + f.name, title: 'Rules and settings', onclick: e => { e.preventDefault(); e.stopPropagation(); go('f/' + encodeURIComponent(f.path)) }}, '⚙\uFE0E') : ''],
       ...GROUPS.map(part(f.key, f.sessions)), ...f.kids.map(place),
-      f.problem ? el('p', {class: 'none bad sm'}, f.problem) : f.sessions.length || f.kids.length ? '' : el('p', {class: 'none dim sm'}, here ? f.known ? 'No folders in it' : 'Looking…' : 'The computer is off'));
+      f.problem ? el('p', {class: 'none bad sm'}, f.problem) : f.sessions.length || f.kids.length ? '' : el('p', {class: 'none dim sm'}, here ? f.known ? f.repo ? 'No sessions yet' : 'No folders in it' : 'Looking…' : 'The computer is off'));
     // Unfolding looks again: something may have come or gone.
     d.firstChild.addEventListener('click', () => { if (!d.open) look(f.path, true) });
     if (d.open) look(f.path);
