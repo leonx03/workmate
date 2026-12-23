@@ -313,6 +313,49 @@ func TestArchiveAndDelete(t *testing.T) {
 	cut()
 }
 
+// A session that seems at work without an agent does not stay so: a restart of
+// the app ends it, and then it can be put away or deleted.
+func TestNothingIsAtWorkAfterRestart(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("phone", "")
+	hello := wire.Hello{Accounts: []wire.Account{{ID: "a"}}, Folders: []string{"/x"}}
+	cmds, cut := n.connect("pc", "key", hello)
+	n.do("phone", "", "POST", "/api/sessions", map[string]string{"computer": pc, "folder": "/x", "account": "a", "text": "one"})
+	c := command(t, cmds)
+	path := "/api/sessions/" + c.Session
+	n.do("pc", "key", "POST", "/api/app/events", []wire.Posted{
+		{Session: c.Session, Event: wire.Event{Kind: wire.Got, ID: wire.User + ":" + c.ID, Src: "r", N: 1}},
+		{Session: c.Session, Event: wire.Event{Kind: wire.Done, Src: "r", N: 2}},
+		{Session: c.Session, Event: wire.Event{Kind: wire.Text, Text: "after the end", Src: "r", N: 3}},
+	})
+	if got := n.do("phone", "", "POST", path+"/archive", map[string]bool{"ok": true}); got != 409 {
+		t.Fatalf("archive at work: %d", got)
+	}
+	if got := n.do("phone", "", "POST", path+"/stop", nil); got != 204 {
+		t.Errorf("stop: %d", got)
+	}
+	if got := command(t, cmds); got.Type != "stop" || got.Session != c.Session {
+		t.Errorf("%+v", got)
+	}
+	cut()
+	_, cut = n.connect("pc", "key", hello)
+	defer cut()
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if s, _ := n.srv.store.Session(c.Session); s.State == wire.Failed {
+			break
+		} else if time.Now().After(end) {
+			t.Fatalf("it stays %s", s.State)
+		}
+	}
+	if got := n.do("phone", "", "POST", path+"/archive", map[string]bool{"ok": true}); got != 204 {
+		t.Errorf("archive: %d", got)
+	}
+	if got := n.do("phone", "", "DELETE", path, nil); got != 204 {
+		t.Errorf("delete: %d", got)
+	}
+}
+
 // A summary is asked for once, of a session at rest, and the choice for a
 // model reaches the computer.
 func TestCompact(t *testing.T) {

@@ -539,6 +539,9 @@ type Cut struct {
 	To      string `json:"to"`
 }
 
+// Self is the Tool of a step that Workmate does itself, not an agent.
+const Self = "Workmate"
+
 // Kinds of Note.
 const (
 	Instructions = "instructions" // agents always get these, in full

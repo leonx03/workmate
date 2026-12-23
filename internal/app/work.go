@@ -64,6 +64,7 @@ type works struct {
 	fresh   map[string]bool          // sessions to look at now
 	making  map[string]bool          // tools that make a pull request
 	last    map[string]chan struct{} // closed when the last message of a session is on its way
+	halts   []*halting               // messages on their way to an agent
 	wake    chan struct{}
 	pending sync.WaitGroup
 }
@@ -124,11 +125,40 @@ func (a *App) preparing() []string {
 	return slices.Collect(maps.Keys(a.works.last))
 }
 
+// halting takes a message back that is on its way to an agent.
+type halting struct {
+	session string
+	cancel  context.CancelFunc
+}
+
 // prepare gives the session its own copy of the folder, and then the message to
 // its agent. A copy of a large repository takes a while, so the connection does
 // not wait for it. The messages of one session keep their order.
-func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
+func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
+	ctx, cancel := context.WithCancel(life)
+	mine := &halting{c.Session, cancel}
+	a.works.mu.Lock()
+	a.works.halts = append(a.works.halts, mine)
+	a.works.mu.Unlock()
 	a.works.inOrder(c.Session, func() {
+		defer func() {
+			a.works.mu.Lock()
+			a.works.halts = slices.DeleteFunc(a.works.halts, func(h *halting) bool { return h == mine })
+			a.works.mu.Unlock()
+			cancel()
+		}()
+		// halted tells that this ended before the agent had the message.
+		halted := func() {
+			end := wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()} // a person stopped it
+			if life.Err() != nil {
+				end.Kind, end.Text = wire.Stopped, "Workmate stopped before the agent could start"
+			}
+			a.outbox.add(c.Session, end)
+		}
+		if ctx.Err() != nil {
+			halted()
+			return
+		}
 		// The rights follow from these two, so a session keeps them, whatever
 		// the server says.
 		if w := a.works.get(c.Session); w.Folder != "" && (w.Folder != c.Folder || w.Place != c.Place) {
@@ -150,11 +180,7 @@ func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 		c.Text, told, err = a.withNotes(ctx, c, &job)
 		if err == nil && !a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
 			if err := a.waitForRoom(ctx, c.Session, c.Place != wire.Direct); err != nil {
-				end := wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()} // a person stopped it
-				if ctx.Err() != nil {
-					end.Kind, end.Text = wire.Stopped, "Workmate stopped before the agent could start"
-				}
-				a.outbox.add(c.Session, end)
+				halted()
 				return
 			}
 		}
@@ -178,9 +204,7 @@ func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 			err = running.Give(ctx, job.Files)
 		}
 		if err == nil {
-			if ctx.Err() != nil {
-				err = errors.New("Workmate stopped before the agent could start")
-			} else {
+			if err = ctx.Err(); err == nil {
 				err = may(a.Config().Folders, a.works.get(c.Session))
 			}
 		}
@@ -203,12 +227,38 @@ func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 				}
 			}
 		}
-		if err != nil {
+		if err != nil && ctx.Err() != nil {
+			halted()
+			return
+		} else if err != nil {
 			a.outbox.add(c.Session, wire.Event{Kind: wire.Stopped, Text: err.Error(), At: time.Now().UnixMilli()})
 			return
 		}
 		told()
+		if ctx.Err() != nil { // stopped just as the agent got it
+			a.interrupt(c.Session)
+		}
 	})
+}
+
+// halt ends what a session does, whatever that is. If nothing here knows of
+// work, the server hears that too, so a session cannot stay at work for ever.
+func (a *App) halt(session string) {
+	a.memory.stop(session)
+	a.works.mu.Lock()
+	busy := false
+	for _, h := range a.works.halts {
+		if h.session == session {
+			h.cancel()
+			busy = true
+		}
+	}
+	a.works.mu.Unlock()
+	busy = busy || slices.Contains(a.opt.Agent.Live(), session)
+	a.interrupt(session)
+	if !busy {
+		a.outbox.add(session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})
+	}
 }
 
 // inOrder does something for a session beside the connection, after what was

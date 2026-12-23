@@ -26,6 +26,7 @@ import (
 
 const (
 	keepIdle     = 10 * time.Minute // an agent without work stops after this
+	haltTime     = 10 * time.Second // to end a turn when asked, before the agent itself is ended
 	mostIdle     = 4                // and the longest idle one sooner, if there are more
 	leaveTime    = 10 * time.Second // for an agent to stop by itself
 	maxOutput    = 8 << 10          // of a tool result, what is kept
@@ -156,6 +157,7 @@ type run struct {
 	idle    *time.Timer
 	began   time.Time // when it last got work or finished it
 	halted  bool      // a person stopped this turn
+	halts   int       // how often that happened
 	ended   string    // why Workmate stopped it, if it did
 
 	gauge gauge
@@ -618,12 +620,24 @@ func (r *run) withdraw(id string, emit func(wire.Event)) {
 	}
 }
 
-// Interrupt ends the current turn. The conversation stays.
+// Interrupt ends the current turn. The conversation stays, also if the agent
+// does not listen and has to end itself.
 func (h *Host) Interrupt(session string) {
 	if r := h.get(session); r != nil {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		r.halted = r.turns > 0
+		if r.halted = r.turns > 0; r.halted {
+			r.halts++
+			n := r.halts
+			time.AfterFunc(haltTime, func() {
+				r.mu.Lock()
+				still := r.halted && r.halts == n
+				r.mu.Unlock()
+				if still {
+					r.stop("The agent did not stop by itself, so Workmate ended it. Send a message to go on.")
+				}
+			})
+		}
 		r.p.interrupt()
 	}
 }
