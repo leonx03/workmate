@@ -20,6 +20,7 @@ import (
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/git"
+	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
@@ -109,7 +110,12 @@ func (a *App) gate(session string, x agent.Account) *box.Gate {
 
 // mayReach decides about a command that wants to reach a host on the internet.
 func (a *App) mayReach(session, host string) bool {
-	switch a.decide(session, agent.Action{What: wire.Net}) {
+	reach := []string{kinds.Reach + host}
+	level := a.decide(session, agent.Action{What: wire.Net})
+	if level == wire.Asks && a.granted(a.works.get(session), reach) {
+		return true
+	}
+	switch level {
 	case wire.Yes:
 		return true
 	case wire.No:
@@ -130,9 +136,13 @@ func (a *App) mayReach(session, host string) bool {
 	s.hosts[key] = x
 	s.mu.Unlock()
 	ok := a.opt.Agent.Ask(session, wire.Event{Tool: "the internet", Text: host, At: time.Now().UnixMilli(),
+		Kinds:  reach,
 		Detail: "A command in the sandbox wants to reach:\n\n" + host + "\n\nWhat it can read in the sandbox, it can also send there. If you approve, this session may reach it until Workmate stops."})
 	s.mu.Lock()
 	x.ok, x.at = ok, time.Now()
+	if ok && a.granted(a.works.get(session), reach) {
+		delete(s.hosts, key) // what is kept elsewhere can be taken back
+	}
 	s.mu.Unlock()
 	close(x.done)
 	return ok

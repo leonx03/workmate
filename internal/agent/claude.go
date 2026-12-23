@@ -308,9 +308,12 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 	}
 	detail := pretty(l.Request.Input)
 	may := wire.Yes
+	var kinds []string
 	if !strings.HasPrefix(l.Request.Tool, "mcp__workmate__") { // those ask by themselves
 		act := action(l.Request.Tool, l.Request.Input, r.folder)
-		may = r.decide(act)
+		if may = r.decide(act); may == wire.Asks {
+			kinds = r.kinds(act)
+		}
 		if r.box == nil {
 			for _, p := range act.Paths { // a link looks like something in the folder
 				if real, err := filepath.EvalSymlinks(p); err == nil && real != p {
@@ -331,9 +334,9 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 		c.reply(l.RequestID, nil, false, "The input is too long to show for approval. Use smaller steps.")
 		return
 	}
-	r.asks[l.RequestID] = question{raw: l.Request.Input}
+	r.asks[l.RequestID] = question{raw: l.Request.Input, kinds: kinds}
 	r.asksChanged()
-	emit(wire.Event{Kind: wire.Ask, ID: l.RequestID, Tool: l.Request.Tool, Text: r.subject(l.Request.Input), Detail: detail})
+	emit(wire.Event{Kind: wire.Ask, ID: l.RequestID, Tool: l.Request.Tool, Text: r.subject(l.Request.Input), Detail: detail, Kinds: kinds})
 }
 
 // refusal is what an agent hears when the rights say no.
@@ -352,17 +355,19 @@ func action(tool string, input json.RawMessage, folder string) Action {
 		Notebook string `json:"notebook_path"`
 		Path     string `json:"path"`
 		Pattern  string `json:"pattern"`
+		Command  string `json:"command"`
+		URL      string `json:"url"`
 	}
 	json.Unmarshal(input, &in)
 	switch tool {
 	case "Write", "Edit", "MultiEdit", "NotebookEdit":
-		return Action{wire.Write, []string{in.File + in.Notebook}}
+		return Action{What: wire.Write, Paths: []string{in.File + in.Notebook}}
 	case "Bash", "PowerShell", "Monitor":
-		return Action{What: wire.Run}
+		return Action{What: wire.Run, Command: in.Command, Power: tool == "PowerShell"}
 	case "WebFetch", "WebSearch":
-		return Action{What: wire.Net}
+		return Action{What: wire.Net, URL: in.URL}
 	case "Read":
-		return Action{tool, []string{in.File}}
+		return Action{What: tool, Paths: []string{in.File}}
 	case "Glob", "Grep":
 		if !filepath.IsAbs(in.Path) {
 			in.Path = filepath.Join(folder, in.Path)
@@ -370,7 +375,7 @@ func action(tool string, input json.RawMessage, folder string) Action {
 		if tool == "Glob" && (strings.Contains(in.Pattern, "..") || filepath.IsAbs(in.Pattern) || strings.HasPrefix(in.Pattern, "/") || strings.HasPrefix(in.Pattern, "~")) {
 			return Action{What: tool} // it can point elsewhere
 		}
-		return Action{tool, []string{in.Path}}
+		return Action{What: tool, Paths: []string{in.Path}}
 	}
 	return Action{What: tool}
 }

@@ -7,7 +7,9 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode"
 
+	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -78,9 +80,15 @@ func covers(a, b wire.Folder) bool {
 		ids = map[string]wire.Rule{}
 	}
 	maps.Copy(ids, b.Who)
+	for id := range b.Always {
+		ids[id] = wire.Rule{}
+	}
 	for id := range ids {
 		was, r := Of(&a, id), Of(&b, id)
 		if more(&a, &b, id) {
+			return false
+		}
+		if slices.ContainsFunc(b.Always[id], func(k string) bool { return !slices.Contains(a.Always[id], k) }) {
 			return false
 		}
 		for what := range names {
@@ -100,6 +108,10 @@ func Clone(list []wire.Folder) []wire.Folder {
 		out[i].Repos = slices.Clone(f.Repos)
 		if out[i].Who = maps.Clone(f.Who); out[i].Who == nil {
 			out[i].Who = map[string]wire.Rule{}
+		}
+		out[i].Always = map[string][]string{}
+		for id, list := range f.Always {
+			out[i].Always[id] = slices.Clone(list)
 		}
 		out[i].Models, out[i].Known = map[string]map[string]string{}, maps.Clone(f.Known)
 		for id, m := range f.Models {
@@ -150,6 +162,16 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 			f.Repos, wider = append(f.Repos, c.Repo), true
 		} else if !yes && i >= 0 {
 			f.Repos = slices.Delete(f.Repos, i, i+1)
+		}
+	case wire.Always:
+		if c.Account == "" || !kind(c.Allow) {
+			return nil, false, errors.New("this cannot be approved for good")
+		}
+		had := slices.Contains(f.Always[c.Account], c.Allow)
+		if yes && !had {
+			f.Always[c.Account], wider = append(f.Always[c.Account], c.Allow), true
+		} else if !yes && had {
+			f.Always[c.Account] = slices.DeleteFunc(f.Always[c.Account], func(k string) bool { return k == c.Allow })
 		}
 	case wire.Sandbox:
 		// Without the sandbox, work that had a wall would lose it.
@@ -205,7 +227,7 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 func Same(a, b []wire.Folder) bool {
 	return slices.EqualFunc(a, b, func(f, g wire.Folder) bool {
 		return f.Path == g.Path && f.Root == g.Root && f.Sandbox == g.Sandbox && f.Direct == g.Direct && f.NoVPN == g.NoVPN && maps.Equal(f.Who, g.Who) &&
-			sameModels(f.Models, g.Models) && maps.EqualFunc(f.Known, g.Known, slices.Equal) && slices.Equal(f.Repos, g.Repos)
+			sameModels(f.Models, g.Models) && maps.EqualFunc(f.Known, g.Known, slices.Equal) && slices.Equal(f.Repos, g.Repos) && same(f.Always, g.Always)
 	})
 }
 
@@ -220,6 +242,44 @@ func sameModels(a, b map[string]map[string]string) bool {
 		return true
 	}
 	return in(a, b) && in(b, a)
+}
+
+// same passes over accounts without anything.
+func same(a, b map[string][]string) bool {
+	in := func(a, b map[string][]string) bool {
+		for id, list := range a {
+			if len(list) != len(b[id]) || slices.ContainsFunc(list, func(k string) bool { return !slices.Contains(b[id], k) }) {
+				return false
+			}
+		}
+		return true
+	}
+	return in(a, b) && in(b, a)
+}
+
+// kind reports whether a text is one of the kinds, and can be shown.
+func kind(k string) bool {
+	if len(k) > 300 || strings.ContainsFunc(k, func(r rune) bool { return !unicode.IsGraphic(r) }) {
+		return false
+	}
+	if k == kinds.Any || k == kinds.Write || k == kinds.Search {
+		return true
+	}
+	return slices.ContainsFunc([]string{kinds.Run, kinds.Site, kinds.Reach, kinds.Tool}, func(p string) bool { return strings.HasPrefix(k, p) && len(k) > len(p) })
+}
+
+// SayKind tells a person what a kind is.
+func SayKind(k string) string {
+	switch k {
+	case kinds.Any:
+		return "every command directly on this computer, without a wall"
+	case kinds.Write:
+		return "change files"
+	case kinds.Search:
+		return "search the web"
+	}
+	what, about, _ := strings.Cut(k, " ")
+	return map[string]string{"run": "commands that begin with ", "site": "read from ", "reach": "let commands in the sandbox use ", "tool": "use "}[what] + about
 }
 
 var names = map[string]string{wire.Write: "change files", wire.Run: "run commands", wire.Net: "use the internet", wire.Push: "push to the repository"}
@@ -266,17 +326,31 @@ func Describe(old, now []wire.Folder, account func(id string) string) []string {
 				add(f.Path, "with the repository %s from GitHub, for everyone who may work here", r)
 			}
 		}
-		ids := slices.Collect(maps.Keys(f.Who))
-		for id := range was.Who {
-			if _, in := f.Who[id]; !in {
-				ids = append(ids, id)
+		all := map[string]bool{}
+		for _, x := range []*wire.Folder{was, &f} {
+			for id := range x.Who {
+				all[id] = true
+			}
+			for id := range x.Always {
+				all[id] = true
 			}
 		}
+		ids := slices.Collect(maps.Keys(all))
 		slices.SortFunc(ids, func(a, b string) int { return strings.Compare(account(a), account(b)) })
 		for _, id := range ids {
 			a, b := Of(was, id), Of(&f, id)
 			if x, y := use(a), use(b); x != y {
 				add(f.Path, "%s may work here: %s → %s", account(id), x, y)
+			}
+			for _, k := range was.Always[id] {
+				if !slices.Contains(f.Always[id], k) {
+					add(f.Path, "%s asks again: %s", account(id), SayKind(k))
+				}
+			}
+			for _, k := range f.Always[id] {
+				if !slices.Contains(was.Always[id], k) {
+					add(f.Path, "%s may always, without a question: %s", account(id), SayKind(k))
+				}
 			}
 			models := slices.Collect(maps.Keys(f.Models[id]))
 			for m := range was.Models[id] {

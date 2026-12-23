@@ -8,12 +8,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -84,7 +86,13 @@ func TestAgents(t *testing.T) {
 		t.Run(c.account.Kind, func(t *testing.T) {
 			var mu sync.Mutex
 			var evs []wire.Event
-			h := &agent.Host{Emit: func(_ string, ev wire.Event) { mu.Lock(); evs = append(evs, ev); mu.Unlock() }}
+			h := &agent.Host{Emit: func(_ string, ev wire.Event) { mu.Lock(); evs = append(evs, ev); mu.Unlock() },
+				Kinds: func(_ string, a agent.Action) []string {
+					if a.What != wire.Run {
+						return nil
+					}
+					return kinds.Of(a.Command, kinds.Where{Power: a.Power, Dir: a.Dir})
+				}}
 			defer h.Close()
 			// wait returns the first event of a kind, and forgets it and all before.
 			wait := func(kind string) wire.Event {
@@ -175,7 +183,12 @@ func TestAgents(t *testing.T) {
 			outside := filepath.Join(t.TempDir(), "secret")
 			os.WriteFile(outside, []byte("x"), 0o600)
 			say("run: cat " + filepath.ToSlash(outside))
-			h.Answer("s", wait(wire.Ask).ID, false, false)
+			// Its kind is that of the command itself, also if Codex names a shell around it.
+			ask = wait(wire.Ask)
+			if !slices.Equal(ask.Kinds, []string{"run cat"}) {
+				t.Errorf("%q has the kinds %q", ask.Detail, ask.Kinds)
+			}
+			h.Answer("s", ask.ID, false, false)
 			wait(wire.Done)
 
 			say("write: refused.txt")

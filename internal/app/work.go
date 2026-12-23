@@ -39,6 +39,7 @@ type work struct {
 	Uses     []string  `json:"uses,omitempty"` // the accounts and models that a person let in
 	Place    string    `json:"place,omitempty"`
 	Box      string    `json:"box,omitempty"`      // its own copy in the sandbox
+	Allow    []string  `json:"allow,omitempty"`    // an account and a kind of thing, that a person approved for this session
 	Reads    []string  `json:"reads,omitempty"`    // elsewhere, that a person let it read
 	Base     string    `json:"base,omitempty"`     // the last commit that is outside the sandbox
 	Branch   string    `json:"branch,omitempty"`   // that the copy is on

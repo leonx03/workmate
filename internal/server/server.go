@@ -562,10 +562,19 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	var q struct {
-		ID string
-		OK bool
+		ID   string
+		OK   bool
+		Keep string
 	}
 	if !read(w, r, 1<<10, &q) {
+		return
+	}
+	if q.Keep == wire.Always {
+		http.Error(w, "this gives more rights, which is only possible in the Workmate window on that computer", http.StatusForbidden)
+		return
+	}
+	if q.Keep != "" && (q.Keep != wire.ThisSession || !q.OK) {
+		http.Error(w, "unreadable request", http.StatusBadRequest)
 		return
 	}
 	id := r.PathValue("id")
@@ -587,7 +596,7 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, "this question is no longer open", http.StatusConflict)
 		return
 	}
-	evs, open, here, err := s.store.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, By: c.name})
+	evs, open, here, err := s.store.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, Keep: q.Keep, By: c.name})
 	if err != nil {
 		fail(w, err)
 		return
@@ -765,7 +774,7 @@ func (s *Server) deliver(id string, evs []wire.Event) {
 	}
 	for _, ev := range evs {
 		if store.ForAgent(ev.Kind) || ev.Kind == wire.Answer {
-			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Dir: sum.Dir, Place: sum.Place, Text: ev.Text, OK: ev.OK, Role: sum.Role}
+			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Dir: sum.Dir, Place: sum.Place, Text: ev.Text, OK: ev.OK, Keep: ev.Keep, Role: sum.Role}
 			if store.ForAgent(ev.Kind) {
 				c.Account, c.Model, c.Effort = ev.Account, ev.Model, ev.Effort
 				c.Room = s.roomFor(l, ev.Account, ev.Model)

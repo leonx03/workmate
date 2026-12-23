@@ -75,6 +75,7 @@ func (a *App) RemoveAccount(id string) error {
 			delete(f.Who, id)
 			delete(f.Models, id)
 			delete(f.Known, id)
+			delete(f.Always, id)
 		}
 	})
 }
