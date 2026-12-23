@@ -35,6 +35,8 @@ The app can also be the server, for someone with one or two computers. It is the
 | Server without Docker | One file, started as a background service | Nothing else |
 | macOS | Later. The server part builds for it, but nothing is tested there | |
 
+The installer on Windows also puts Workmate in the Start menu and under App Paths, both for the one user. Then `start workmate` in a terminal opens it too, and no path needs to change.
+
 The app runs directly on the computer and not in a container, because it has to reach the linked folders and the sign-ins of the agents. The server fits well in a container: it only needs its own data folder.
 
 A container stops with the computer it runs on. While that computer is off, the page cannot be opened and nothing can be taken over. For taking over at any time, the server belongs on a computer that is always on.
