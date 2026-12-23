@@ -46,7 +46,11 @@ func TestStatesSurviveReopening(t *testing.T) {
 		{wire.Event{Kind: wire.Ask, ID: "q1", Src: "r", N: 3}, wire.Asking, 0},
 		{wire.Event{Kind: wire.Answer, ID: "q1", OK: true}, wire.Running, 1},
 		{wire.Event{Kind: wire.Got, ID: "answer:q1", Src: "r", N: 4}, wire.Running, 0},
-		{wire.Event{Kind: wire.Done, Src: "r", N: 5}, wire.Idle, 0},
+		{wire.Event{Kind: wire.Tool, ID: "own", Tool: wire.Self, Src: "r", N: 5}, wire.Running, 0},
+		{wire.Event{Kind: wire.Done, Src: "r", N: 6}, wire.Idle, 0},
+		// What Workmate does after the turn is not work: no end would follow.
+		{wire.Event{Kind: wire.Tool, ID: "after", Tool: wire.Self, Src: "r", N: 7}, wire.Idle, 0},
+		{wire.Event{Kind: wire.Result, ID: "after", Src: "r", N: 8}, wire.Idle, 0},
 	}
 	for _, st := range steps {
 		if _, err := s.Append(id, st.ev); err != nil {

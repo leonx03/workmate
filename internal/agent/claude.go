@@ -25,6 +25,11 @@ func claudeArgs(j Job) []string {
 		off += ",WebFetch,Read(/" + box.Login + "/**),Edit(/" + box.Login + "/**),Read(//proc/**),Edit(//proc/**)"
 		tools = box.MCP
 	}
+	if j.Account.Kind == wire.Own {
+		// It gets all tools from the start; see accountEnv. These have no use
+		// here or need the server of Anthropic, and take thousands of tokens.
+		off += ",WebSearch,CronDelete,CronList,ScheduleWakeup,ExitPlanMode,ExitWorktree,Workflow,ReportFindings"
+	}
 	deny, ask := []string{}, []string{subagentTool} // it is not a question for a person; see ask
 	for _, f := range j.Hidden {
 		f = strings.TrimPrefix(filepath.ToSlash(f), "/")

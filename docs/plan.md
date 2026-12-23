@@ -320,6 +320,16 @@ Within a folder, the list says who or what has to do something now. A session is
 
 A session that hits the limit of its account stops with an error, so it waits for a human: nothing sends the message again by itself.
 
+### Stopping
+
+**Stop always gives an end.** A session that stays at work without an agent could never be archived or deleted.
+
+- An agent gets 10 seconds to end its turn. If it does not, Workmate ends the agent; the conversation stays.
+- A message that is still on its way to the agent is taken back.
+- If the computer knows of no work for the session, it says so, and the session is at rest.
+- After a restart of the app every session that it does not know any more has stopped. Only a message that it still had to get goes on.
+- What Workmate does itself after a turn, such as taking the commits out of the sandbox, does not put the session back to work, also when it fails.
+
 ### Archiving and deleting
 
 **Archiving** puts a session out of sight and changes nothing else. You can take it back, and a new message does that too. An archived session that is at work after all shows in its ordinary group.
@@ -352,6 +362,8 @@ You choose another computer and, if you like, another model. Workmate shows what
 | Own or open models | Claude Code, with any server that speaks the Anthropic format, such as [llama.cpp](https://huggingface.co/blog/ggml-org/anthropic-messages-api-in-llamacpp), [Ollama](https://docs.ollama.com/api/anthropic-compatibility), [LM Studio](https://lmstudio.ai/docs/developer/anthropic-compat) or [vLLM](https://docs.vllm.ai/en/v0.35.0/serving/integrations/claude_code/) | None, or a key |
 
 Own models run in Claude Code as well, and not in a third agent. That way there is one program less to install, and the walls and questions are the same.
+
+For an own model, Claude Code gives all its tools from the start. Otherwise it looks them up when it needs them, with a kind of content that the template of many own models refuses, and then it keeps trying. All tools at once take room in the conversation, so the ones that have no use here, or that need the server of Anthropic, such as its web search, are off.
 
 **Accounts.** You add as many accounts as you like in the settings of the computer that does the work: a name, and one sign-in in the browser. Each account gets a folder of its own, so two seats of the same team do not get in each other's way. A Claude account that is signed in already can be used from its folder. An own server needs only its address, and Workmate can [start it](#starting-an-own-model).
 

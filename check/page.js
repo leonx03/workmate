@@ -387,7 +387,9 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   const [saved] = await Promise.all([p.waitForEvent('download'), p.locator('.it', {hasText: 'list.txt'}).getByRole('link', {name: 'Save'}).click()]);
   must(saved.suggestedFilename() === 'list.txt', 'a person shares a file from the phone and saves it');
   must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'the shared files fit on the phone');
-  await p.locator('.it', {hasText: 'list.txt'}).scrollIntoViewIfNeeded();
+  // In one go: news from a computer draws this page again, and Playwright waits
+  // in between for a row that is gone by then.
+  await p.evaluate(() => [...document.querySelectorAll('.it')].find(e => e.textContent.includes('list.txt')).scrollIntoView({block: 'nearest'}));
   await shot(p, 'files');
   if (await p.getByRole('button', {name: 'Back to the list'}).isVisible()) await p.goBack();
   await p.getByRole('button', {name: /hello from the phone/}).click();

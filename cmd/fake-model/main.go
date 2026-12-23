@@ -13,6 +13,8 @@
 // "agent: <name> <message>" gives the message to a subagent.
 // A picture in the answer of a tool gets "I see a picture of <n> bytes".
 // "twice: call: <tool> <input>" does that two times in one turn.
+// "load: <tool>" makes it ask for the tool search of Claude Code, and what that
+// gives is refused, as the templates of own models do.
 // "busy: <times>" is refused that often as too busy, and then answered.
 // Anything else is echoed.
 package main
@@ -27,6 +29,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -131,6 +134,9 @@ func answer(msgs []message, dir string) (text, tool string, input map[string]any
 	if p, ok := strings.CutPrefix(last, "find: "); ok {
 		return "I will look for that.", "Glob", map[string]any{"pattern": p}
 	}
+	if p, ok := strings.CutPrefix(last, "load: "); ok {
+		return "I will load that.", "ToolSearch", map[string]any{"query": "select:" + p, "max_results": 5}
+	}
 	if p, ok := strings.CutPrefix(last, "outside: "); ok {
 		return "I will ask for that.", "mcp__workmate__read_outside", map[string]any{"path": p, "reason": "You asked for it."}
 	}
@@ -198,6 +204,19 @@ func busy(w http.ResponseWriter, body []byte) bool {
 	return true
 }
 
+// strange tells whether there is a part in the result of a tool that the
+// template of an own model does not know. llama.cpp then answers with an error.
+func strange(msgs []message) bool {
+	for _, m := range msgs {
+		for _, b := range blocks(m.Content) {
+			if b.Type == "tool_result" && slices.ContainsFunc(blocks(b.Content), func(b block) bool { return b.Type == "tool_reference" }) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func place(dir, file string) string {
 	if strings.HasPrefix(file, "/") || filepath.IsAbs(file) {
 		return file
@@ -229,6 +248,12 @@ func main() {
 		used := len(body) / 4 // about as many tokens as a real model would count
 		if err := json.Unmarshal(body, &req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if strange(req.Messages) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"error":{"code":500,"message":"Unexpected content part type tool_reference","type":"server_error"}}`)
 			return
 		}
 		n++

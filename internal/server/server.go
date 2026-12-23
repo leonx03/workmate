@@ -852,8 +852,10 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		if sum.Computer != c.id || sum.State == wire.Idle || sum.State == wire.Failed {
 			continue
 		}
-		// What the app does not know any more was cut off by a restart.
-		if !slices.Contains(hello.Live, sum.ID) && s.store.Busy(sum.ID) {
+		// What the app does not know any more was cut off by a restart. Only a
+		// message that it still has to get goes on.
+		waits := slices.ContainsFunc(s.store.Pending(sum.ID), func(ev wire.Event) bool { return store.ForAgent(ev.Kind) })
+		if !slices.Contains(hello.Live, sum.ID) && (s.store.Busy(sum.ID) || !waits) {
 			evs, err := s.store.Append(sum.ID, wire.Event{Kind: wire.Stopped, Text: "Workmate restarted on this computer"})
 			if err != nil {
 				log.Printf("storage: %v", err)
