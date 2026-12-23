@@ -54,11 +54,15 @@ func Start(ctx context.Context, dir, name string, onLogin func(url string)) (*No
 }
 
 func (n *Node) watch(ctx context.Context, onLogin func(string)) {
-	last := ""
+	last, state := "", ""
 	for ctx.Err() == nil {
 		st, err := n.lc.StatusWithoutPeers(ctx)
 		wait := time.Second
 		if err == nil {
+			if st.BackendState != state && st.BackendState == "NeedsMachineAuth" {
+				log.Print("signed in; now approve this device in Tailscale's list of machines")
+			}
+			state = st.BackendState
 			url := st.AuthURL
 			if st.BackendState == "Running" {
 				url, wait = "", 10*time.Second
