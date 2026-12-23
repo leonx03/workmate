@@ -3,9 +3,11 @@
 package check
 
 import (
+	"archive/tar"
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -122,7 +124,7 @@ func newRoom(t *testing.T) *room {
 		{ID: "own", Name: "Home", Kind: wire.Own, Dir: t.TempDir(), URL: r.model, Key: "the-key-of-the-model"},
 		{ID: "gpt", Name: "ChatGPT", Kind: wire.OpenAI, Dir: t.TempDir(), URL: r.model, Sandbox: true}}})
 	os.WriteFile(filepath.Join(dir, "config.json"), cfg, 0o600)
-	engine := &box.Engine{Name: name}
+	engine := &box.Engine{Name: name, Image: "workmate-check"} // not the images of an app on this computer
 	start := time.Now()
 	if err := engine.Prepare(t.Context()); err != nil {
 		t.Fatal(err)
@@ -356,7 +358,7 @@ func TestSandbox(t *testing.T) {
 	// Codex gets its fake model through the same way out as the real one.
 	conf := "model_provider = \"fake\"\n[model_providers.fake]\nname = \"fake\"\nbase_url = \"http://" + box.OwnHost + "/v1\"\nwire_api = \"responses\"\n"
 	engine := "workmate-check-" + strings.ToLower(filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(r.folder)))))
-	image := strings.Fields(r.docker("images", "--filter", "reference=workmate-sandbox", "--format", "{{.Repository}}:{{.Tag}}"))[0]
+	image := strings.Fields(r.docker("images", "--filter", "reference=workmate-check", "--format", "{{.Repository}}:{{.Tag}}"))[0]
 	c := exec.Command("docker", "run", "--rm", "-i", "--network", "none", "--user", "1001:1000", "-v", engine+"-login-gpt:/login", image, "sh", "-c", "cat > /login/config.toml && echo ESCAPED > /login/secret")
 	c.Stdin = strings.NewReader(conf)
 	if out, err := c.CombinedOutput(); err != nil {
@@ -692,4 +694,54 @@ func TestSandbox(t *testing.T) {
 	r.until("the sandboxes end when the account may not work here any more", func() bool {
 		return strings.TrimSpace(r.docker("ps", "--quiet", "--filter", "name=^"+engine+"-")) == ""
 	})
+}
+
+// Only images of earlier versions go, and none that something still uses.
+func TestOldImages(t *testing.T) {
+	name := "workmate-check-" + strings.ToLower(rand.Text()[:8])
+	docker := func(in []byte, args ...string) string {
+		t.Helper()
+		c := exec.Command("docker", args...)
+		c.Stdin = bytes.NewReader(in)
+		out, err := c.CombinedOutput()
+		if err != nil {
+			t.Fatalf("docker %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	for _, image := range []string{name + ":old", name + ":used", name + "-other:old"} {
+		file := strings.ReplaceAll(image, ":", "-")
+		var b bytes.Buffer
+		w := tar.NewWriter(&b)
+		for name, text := range map[string]string{"Dockerfile": "FROM scratch\nCOPY " + file + " /opt/box/\n", file: file} {
+			w.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(text))})
+			io.WriteString(w, text)
+		}
+		w.Close()
+		docker(b.Bytes(), "build", "--quiet", "--tag", image, "-")
+		t.Cleanup(func() { exec.Command("docker", "image", "rm", "--force", image).Run() })
+	}
+	docker(nil, "create", "--name", name, name+":used", "/none")
+	t.Cleanup(func() { exec.Command("docker", "rm", "--force", name).Run() })
+	left := func() string {
+		return strings.Join(strings.Fields(docker(nil, "image", "ls", "--filter", "reference="+name+"*", "--format", "{{.Repository}}:{{.Tag}}")), " ")
+	}
+
+	engine := &box.Engine{Name: name, Image: name}
+	if err := engine.Clean(t.Context()); err == nil {
+		t.Error("nobody hears that an image stayed")
+	}
+	if got := left(); strings.Contains(got, name+":old") || !strings.Contains(got, name+":used") || !strings.Contains(got, name+"-other:old") {
+		t.Errorf("left: %s", got)
+	}
+	if kept := docker(nil, "buildx", "du", "--verbose", "--filter", "description~="+name+"-old"); strings.Contains(kept, name) {
+		t.Errorf("Docker keeps the files of the build:\n%s", kept)
+	}
+	docker(nil, "rm", name)
+	if err := engine.Clean(t.Context()); err != nil {
+		t.Error(err)
+	}
+	if got := left(); got != name+"-other:old" {
+		t.Errorf("left: %s", got)
+	}
 }

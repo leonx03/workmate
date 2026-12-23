@@ -75,7 +75,8 @@ jobs:
             Start-Sleep 5
             $all = Get-CimInstance Win32_Process
             $ids = @($p.Id); do { $n = $ids.Count; $ids = @($all | Where-Object { $ids -contains $_.ParentProcessId -or $ids -contains $_.ProcessId } | ForEach-Object ProcessId | Select-Object -Unique) } while ($ids.Count -gt $n)
-            Get-Process -Id $ids -ErrorAction SilentlyContinue | ForEach-Object { "{0,-24} {1,6:N0} MB private" -f $_.ProcessName, ($_.PrivateMemorySize64 / 1MB) }
+            $ram = @{}; Get-CimInstance Win32_PerfRawData_PerfProc_Process | ForEach-Object { $ram[[int]$_.IDProcess] = $_.WorkingSetPrivate }
+            Get-Process -Id $ids -ErrorAction SilentlyContinue | ForEach-Object { "{0,-24} {1,6:N0} MB private, of which {2,6:N0} MB in RAM" -f $_.ProcessName, ($_.PrivateMemorySize64 / 1MB), ($ram[$_.Id] / 1MB) }
             if (-not $p.WaitForExit(60000)) { $p.Kill(); Get-Content err.txt; throw "the window did not start" }
             Get-Content out.txt
             if (-not (Select-String -Quiet usable out.txt)) { Get-Content err.txt; throw "the window did not start" }
