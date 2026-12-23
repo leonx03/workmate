@@ -227,6 +227,8 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   const far = p.locator('details').filter({hasText: 'direct'}).first();
   await far.locator('summary').click();
   const push = far.getByRole('combobox', {name: 'Claude: Push'});
+  // The choice in the window goes to the computer and the server before it is here.
+  await p.waitForFunction(() => document.querySelector('select[aria-label="Claude: Push"]')?.value === 'no');
   must(await push.locator('option:not([disabled])').count() === 1, 'a phone cannot give a right back');
   await far.getByRole('combobox', {name: 'Claude: Use the internet'}).selectOption({label: 'No'});
   await w.waitForFunction(() => document.querySelector('select[aria-label="Claude: Use the internet"]')?.value === 'no', null, {timeout: 8000}).catch(() => {});
