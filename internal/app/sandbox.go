@@ -330,7 +330,7 @@ func (a *App) push(session string, w work, input json.RawMessage) (string, bool)
 	if origin == "" {
 		return "This repository has no origin to push to.", false
 	}
-	if p.level() == wire.Asks && !a.opt.Agent.Ask(session, wire.Event{Tool: "Push", Text: p.branch, At: time.Now().UnixMilli(),
+	if p.level() == wire.Asks && !a.auto(a.works.get(session)) && !a.opt.Agent.Ask(session, wire.Event{Tool: "Push", Text: p.branch, At: time.Now().UnixMilli(),
 		Detail: "branch: " + p.branch + "\ncommit: " + commit + "\nto: " + origin}) {
 		return "The user did not approve this push.", false
 	}

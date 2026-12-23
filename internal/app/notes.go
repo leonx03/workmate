@@ -223,7 +223,11 @@ func (a *App) proposeNote(session string, w work, input json.RawMessage) (string
 	if a.kindOf(w.Account) == wire.Own && !n.Gone {
 		detail += "\n\nThis comes from a private session. Outside models that work there will read it too."
 	}
-	if !a.opt.Agent.Ask(session, wire.Event{Tool: "Notes", Text: title, Detail: detail + because(q.Reason), At: time.Now().UnixMilli()}) {
+	// In auto mode a session can remember things by itself. Skills and
+	// instructions tell others what to do, and a private session tells outside
+	// models something, so those ask.
+	free := n.Kind == wire.MemoryNote && (was.N == 0 || was.Kind == wire.MemoryNote) && a.kindOf(w.Account) != wire.Own && a.auto(w)
+	if !free && !a.opt.Agent.Ask(session, wire.Event{Tool: "Notes", Text: title, Detail: detail + because(q.Reason), At: time.Now().UnixMilli()}) {
 		return "The user did not approve this. Do not propose it again unless they ask.", false
 	}
 	n.Session = session
