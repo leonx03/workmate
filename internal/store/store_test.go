@@ -21,7 +21,7 @@ func open(t testing.TB, dir string) *Store {
 
 func state(t *testing.T, s *Store, id string) string {
 	t.Helper()
-	sum, _, err := s.Session(id)
+	sum, err := s.Session(id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +31,7 @@ func state(t *testing.T, s *Store, id string) string {
 func TestStatesSurviveReopening(t *testing.T) {
 	dir := t.TempDir()
 	s := open(t, dir)
-	id, evs, err := s.Create("Title", "pc", "/x", "hello", "phone")
+	id, evs, err := s.Create(wire.Session{Title: "Title", Computer: "pc", Folder: "/x"}, "hello", "phone")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestStatesSurviveReopening(t *testing.T) {
 			}
 		}
 	}
-	if _, agent, _ := open(t, dir).Session(id); agent != "conv" {
+	if agent := open(t, dir).Conversation(id, ""); agent != "conv" {
 		t.Fatalf("agent %q", agent)
 	}
 }
@@ -66,7 +66,7 @@ func TestStatesSurviveReopening(t *testing.T) {
 func TestSentTwiceIsStoredOnce(t *testing.T) {
 	dir := t.TempDir()
 	s := open(t, dir)
-	id, _, _ := s.Create("T", "pc", "/x", "hi", "me")
+	id, _, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x"}, "hi", "me")
 	ev := wire.Event{Kind: wire.Text, Text: "a", Src: "run", N: 1}
 	s.Append(id, ev, ev)
 	again, _ := open(t, dir).Append(id, ev)
@@ -78,7 +78,7 @@ func TestSentTwiceIsStoredOnce(t *testing.T) {
 
 func TestAnswerOnlyOnce(t *testing.T) {
 	s := open(t, t.TempDir())
-	id, _, _ := s.Create("T", "pc", "/x", "hi", "me")
+	id, _, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x"}, "hi", "me")
 	s.Append(id, wire.Event{Kind: wire.Ask, ID: "q"})
 	_, first, _ := s.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: "q"})
 	_, second, _ := s.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: "q", OK: true})
@@ -90,7 +90,7 @@ func TestAnswerOnlyOnce(t *testing.T) {
 func TestCutOffWriteIsDropped(t *testing.T) {
 	dir := t.TempDir()
 	s := open(t, dir)
-	id, _, _ := s.Create("T", "pc", "/x", "hi", "me")
+	id, _, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x"}, "hi", "me")
 	path := filepath.Join(dir, id+".jsonl")
 	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 	f.WriteString(`{"kind":"text","te`)
@@ -107,7 +107,7 @@ func TestCutOffWriteIsDropped(t *testing.T) {
 
 func TestPages(t *testing.T) {
 	s := open(t, t.TempDir())
-	id, _, _ := s.Create("T", "pc", "/x", "hi", "me")
+	id, _, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x"}, "hi", "me")
 	for range 8 {
 		s.Append(id, wire.Event{Kind: wire.Text, Text: "x"})
 	}
@@ -124,7 +124,7 @@ func TestPages(t *testing.T) {
 func TestOpeningManySessionsIsFast(t *testing.T) {
 	dir := t.TempDir()
 	s := open(t, dir)
-	id, _, _ := s.Create("T", "pc", "/x", "hi", "me")
+	id, _, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x"}, "hi", "me")
 	evs := make([]wire.Event, 1000)
 	for i := range evs {
 		evs[i] = wire.Event{Kind: wire.Result, ID: "t", Text: strings.Repeat("output ", 60)}

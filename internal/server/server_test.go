@@ -169,8 +169,8 @@ func TestABrowserBesideAnAgentCannotApprove(t *testing.T) {
 	pc := n.join("pc", "key")
 	n.join("phone", "")
 	n.join("browser-on-pc", "")
-	cmds, _ := n.connect("pc", "key", wire.Hello{Folders: []string{"/x"}, Addrs: []string{"addr-of-browser-on-pc"}})
-	resp := n.request(t.Context(), "browser-on-pc", "", "POST", "/api/sessions", map[string]string{"computer": pc, "folder": "/x", "text": "go"})
+	cmds, _ := n.connect("pc", "key", wire.Hello{Accounts: []wire.Account{{ID: "a"}}, Folders: []string{"/x"}, Addrs: []string{"addr-of-browser-on-pc"}})
+	resp := n.request(t.Context(), "browser-on-pc", "", "POST", "/api/sessions", map[string]string{"computer": pc, "folder": "/x", "account": "a", "text": "go"})
 	var made struct{ ID string }
 	json.NewDecoder(resp.Body).Decode(&made)
 	if c := command(t, cmds); c.Text != "go" || c.Session != made.ID {
@@ -196,8 +196,8 @@ func TestAComputerCannotTouchSessionsOfAnother(t *testing.T) {
 	n := newNet(t)
 	a := n.join("a", "ka")
 	n.join("b", "kb")
-	n.connect("a", "ka", wire.Hello{Folders: []string{"/x"}})
-	id, _, _ := n.srv.store.Create("t", a, "/x", "hi", "me")
+	n.connect("a", "ka", wire.Hello{Accounts: []wire.Account{{ID: "a"}}, Folders: []string{"/x"}})
+	id, _, _ := n.srv.store.Create(wire.Session{Title: "t", Computer: a, Folder: "/x"}, "hi", "me")
 	n.do("b", "kb", "POST", "/api/app/events", []wire.Posted{{Session: id, Event: wire.Event{Kind: wire.Text, Text: "forged", Src: "r", N: 1}}})
 	evs, _ := n.srv.store.Events(id, 0, 0, 100)
 	if slices.ContainsFunc(evs, func(e wire.Event) bool { return e.Text == "forged" }) {
@@ -209,11 +209,11 @@ func TestUnconfirmedMessagesComeAgain(t *testing.T) {
 	n := newNet(t)
 	pc := n.join("pc", "key")
 	n.join("phone", "")
-	cmds, cut := n.connect("pc", "key", wire.Hello{Folders: []string{"/x"}})
-	n.do("phone", "", "POST", "/api/sessions", map[string]string{"computer": pc, "folder": "/x", "text": "one"})
+	cmds, cut := n.connect("pc", "key", wire.Hello{Accounts: []wire.Account{{ID: "a"}}, Folders: []string{"/x"}})
+	n.do("phone", "", "POST", "/api/sessions", map[string]string{"computer": pc, "folder": "/x", "account": "a", "text": "one"})
 	first := command(t, cmds)
 	cut()
-	cmds, _ = n.connect("pc", "key", wire.Hello{Folders: []string{"/x"}})
+	cmds, _ = n.connect("pc", "key", wire.Hello{Accounts: []wire.Account{{ID: "a"}}, Folders: []string{"/x"}})
 	if again := command(t, cmds); again.ID != first.ID {
 		t.Fatalf("%+v", again)
 	}
@@ -224,7 +224,7 @@ func TestRelayIsFast(t *testing.T) {
 	n := newNet(t)
 	pc := n.join("pc", "key")
 	n.join("phone", "")
-	id, _, _ := n.srv.store.Create("t", pc, "/x", "hi", "me")
+	id, _, _ := n.srv.store.Create(wire.Session{Title: "t", Computer: pc, Folder: "/x"}, "hi", "me")
 	resp := n.request(t.Context(), "phone", "", "GET", "/api/live", nil)
 	live := bufio.NewReader(resp.Body)
 	live.ReadString('}')

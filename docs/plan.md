@@ -1,8 +1,8 @@
 # Plan
 
-Status on 23 December 2026: version 0.1 is built and passes its quick check on a made-up network. It has not been tried on a real phone yet.
+Status on 23 December 2026: version 0.1 is built, passes its quick check on a made-up network, and works from a real phone on mobile data. ChatGPT and own models were only tried with a fake model.
 
-**Workmate is one small codebase with two downloads: an app for the computers you work on, and a server that keeps the sessions.** The app starts agents that already exist (Claude Code, Codex, OpenCode). The server keeps every conversation itself, so another computer or model can go on with it.
+**Workmate is one small codebase with two downloads: an app for the computers you work on, and a server that keeps the sessions.** The app starts agents that already exist (Claude Code, Codex). The server keeps every conversation itself, so another computer or model can go on with it.
 
 ## Parts
 
@@ -52,7 +52,7 @@ During development the server runs in a container on a computer you work on. Tha
 - **One command.** `docker compose up --build -d` builds the server from the working copy and replaces the running one. No version number, no release, no installer. The data volume stays.
 - **The same everywhere.** One image and one compose file for both places. Only a small settings file differs: the name on the network and where the data goes. The always-on server runs an image that passed the test, not a new build of it.
 - **Its own name and data.** Once there is a real server, the test server uses another name, such as `workmate-test`, and its own volume. A test can then never touch real sessions.
-- **A quick check after starting.** A script opens the page, links a test app, sends a message through a fake model, restarts the container and checks that the session is still there. It needs no account and no tokens. It is `go test -tags check -v ./check`, and it runs the real Claude Code.
+- **A quick check after starting.** A script opens the page, links a test app, sends a message through a fake model, restarts the container and checks that the session is still there. It needs no account and no tokens. It is `go test -tags check -v ./check`, and it runs the real Claude Code and the real Codex.
 
 What a container on a work computer does not show honestly:
 
@@ -71,7 +71,7 @@ The page and the connection use the same path in both places, because the server
 1. Install the app and choose **Connect to my server**.
 2. Sign in to Tailscale once in the browser that opens.
 3. Approve the new computer on a device that is already linked. The first one is approved on the server itself.
-4. Sign in to Claude or ChatGPT on that computer, if it is not signed in yet.
+4. Add your accounts in **Settings** on that computer. See [Models](#models).
 
 There are no passwords or codes to copy. Workmate carries its own connection through Tailscale's library, so a computer does not need Tailscale installed. A phone does need the Tailscale app, switched on.
 
@@ -115,9 +115,19 @@ You choose another computer and, if you like, another model. Workmate shows what
 | --- | --- | --- |
 | Claude | Claude Code | The subscription, on the computer that runs it |
 | ChatGPT | Codex | The subscription, on the computer that runs it |
-| Own or open models | OpenCode, with any server that speaks the OpenAI format | None, or a key |
+| Own or open models | Claude Code, with any server that speaks the Anthropic format, such as [llama.cpp](https://huggingface.co/blog/ggml-org/anthropic-messages-api-in-llamacpp), [Ollama](https://docs.ollama.com/api/anthropic-compatibility), [LM Studio](https://lmstudio.ai/docs/developer/anthropic-compat) or [vLLM](https://docs.vllm.ai/en/v0.35.0/serving/integrations/claude_code/) | None, or a key |
 
-You choose a model per session and can switch halfway. A model marked as private keeps its sessions in a separate store. Other models cannot read those, and such a session goes to another model only after a separate confirmation.
+Own models run in Claude Code as well, and not in a third agent. That way there is one program less to install, and the walls and questions are the same.
+
+**Accounts.** You add as many accounts as you like in the settings of the computer that does the work: a name, and one sign-in in the browser. Each account gets a folder of its own, so two seats of the same team do not get in each other's way. A Claude account that is signed in already can be used from its folder. An own server needs only its address.
+
+**You choose, nothing is automatic.** Above the message you choose the account and the model, in a new session and halfway. Workmate never switches by itself, not even when a limit is reached. What you chose last stands ready. Keys that happen to be set in the environment are not used, so the account you see is the account that works.
+
+**Switching.** Another model of the same account goes on in the same conversation. Another account does not know the conversation, so it gets what was said before as text: the messages, the answers and which tools were used, at most the last 60 KB. Switching waits until the current answer is finished.
+
+**Usage.** For each account you see how much of the limits is used and until when, on every device. Workmate asks the agent, which asks its provider: at the start, every ten minutes and after a turn. That costs no tokens, and Workmate does not touch the sign-in. This part of Claude Code is not documented and may change; the page then says that no usage is known.
+
+**Private.** A session with an own model goes to an outside model only after a separate confirmation, and the server refuses it otherwise. Still to do: a separate store for private sessions, which other models cannot read.
 
 ## Coordinator and threads
 
@@ -134,6 +144,7 @@ One sign-in per app, for all agents. The sign-in stays with the server and never
 - An agent on a linked computer must not be able to approve its own requests. Approving is done in the app window or on a phone, and the app does not offer the page to other programs on the computer.
 - The server therefore refuses approvals from every linked computer: from the app's own connection, and from a browser on that computer. The app window gives the answer to its own agent directly, without the server. A question on one computer cannot be answered in the window of another one; a phone can answer all of them.
 - In 0.1 Claude Code asks before everything except reading inside the linked folder. It does not load settings, hooks or MCP servers from files, because an agent could write those. As a result, it does not read a `CLAUDE.md` either.
+- Codex asks before every command and every change, also before reading. On Linux an approved command still runs in the sandbox of Codex: it can write only in the linked folder and in temporary folders, and has no network. On Windows Workmate does not use that sandbox yet, so there an approved command has all your rights.
 - **What 0.1 does not stop:** a command that you approve runs with all the rights of your account. Read a command before you approve it.
 
 ## Size
@@ -145,7 +156,7 @@ One sign-in per app, for all agents. The sign-in stays with the server and never
 | App on Windows | 33 MB | 40 MB |
 | App on Linux | 32 MB | 40 MB |
 | App memory on Linux | 400 MB with the window open, nearly all of it the browser engine of the system. Measured without a graphics card, which makes it higher | Set after measuring on a real computer |
-| App memory on Windows | 160 MB with the window open, of which 60 MB for the app itself. Measured on a build machine without a graphics card | Set after measuring on a real computer |
+| App memory on Windows | 82 MB with the window open, of which 16 MB for the app itself, shortly after starting on a real computer. 160 MB on a build machine without a graphics card | 150 MB, on a real computer |
 
 Agents come on top. One that has nothing to do stops after ten minutes, and the next message starts it again in the same conversation.
 
@@ -155,9 +166,10 @@ Speed is a requirement. Each version is measured on the same computer and phone,
 
 | What you notice | Limit | Measured so far |
 | --- | --- | --- |
-| App: from click to a usable window | 1 second | Linux 0.3 to 0.5 seconds, Windows 0.5 to 4.2 seconds on a build machine. **The first start after installing misses the limit:** 1.8 seconds on Linux, 7.5 on that Windows machine. To be measured on a real Windows computer |
+| App: from click to a usable window | 1 second | Linux 0.3 to 0.5 seconds, Windows 0.5 to 4.2 seconds on a build machine. **The first start after installing misses the limit:** 1.8 seconds on Linux, 7.5 on that Windows machine. 0.8 seconds on a real Windows computer, measured once |
 | Server: from start to serving the page | 0.3 seconds, before the network sign-in | 0.2 seconds to read 200 sessions of 1,000 steps each |
 | Phone: opening the session list, second time | 0.5 seconds; the last known state shows first and refreshes after | 18 milliseconds in a browser the size of a phone, not on a real phone |
+| Phone: from a message to the answer or the question | None; it depends on the model | On a real phone, counted from when the server has the message: 2.0 seconds to a short answer, and over mobile data 1.7 seconds to a request for approval. Measured once each |
 | Phone: opening a session with 1,000 steps | 1 second on mobile data; the last screen loads first, older steps while scrolling | Reading the last screen takes 0.1 milliseconds on the server. Not measured on a phone |
 | From the agent's output to the screen on the same network | 50 milliseconds, of which at most 5 in Workmate itself | 0.09 milliseconds median and 0.3 at the slowest 1 percent in the server, on one computer |
 
@@ -182,7 +194,7 @@ Go is mainly faster to build with, not faster to run. The network library decide
 
 **Updates.** The app checks the releases on GitHub, shows that there is a new version and installs it when you agree and no session is busy. Every release is signed with a key of the project, and the app refuses anything else. A container is updated by pulling the new image. App and server accept each other's previous version, so they need not be updated at the same moment.
 
-The versions of Claude Code, Codex and OpenCode that work are listed per release, because an update of those can break the link.
+The versions of Claude Code and Codex that work are listed per release, because an update of those can break the link.
 
 **Signing on Windows.** Without a signature Windows warns strongly at the first start. That is acceptable while only the makers use it. The options for a public release, from [Microsoft's overview](https://learn.microsoft.com/windows/apps/package-and-deploy/code-signing-options) and [SignPath's conditions](https://signpath.org/terms):
 
@@ -203,15 +215,15 @@ Each step works on its own. After each one we decide whether to go on.
 
 | Version | What works afterwards | Proof |
 | --- | --- | --- |
-| **0.1** Phone and Claude | `workmate-server` in a container, the app on Windows and Linux, linking one test folder in the settings, Claude from the phone | On a real phone on mobile data, typing only the address |
+| **0.1** Phone and Claude | `workmate-server` in a container, the app on Windows and Linux, linking one test folder in the settings, Claude from the phone. Several accounts, ChatGPT and own models, chosen in the chat | On a real phone on mobile data, typing only the address |
 | **0.2** Taking over | A second computer goes on with a session. The app can be the server too | Cut the first computer off mid-turn; the second goes on within a minute, with the files |
-| **0.3** Every model | ChatGPT and own models, switching within a session | One session moves from Claude to ChatGPT; a test fails to read a private model's sessions |
+| **0.3** Private models | A separate store for sessions with own models | A test fails to read a private model's sessions |
 | **0.4** Folder rights and moving | Real folders may be linked, and the server can move to an always-on computer | Tests that try to read and write outside the folder, and fail. After a move, phone and app work without linking again |
 | **0.5** Coordinator and threads | Projects, memory, notifications | One task split over two models and two computers |
 | **0.6** Connectors | One sign-in per app, rules per folder | A connector works in one folder and is refused in another |
 | **1.0** Public release | Signed installers and automatic updates | Install on a clean Windows and a clean Linux computer |
 
-Not in 0.1: the server inside the app, taking over, other models, automatic updates, signed installers and macOS.
+Not in 0.1: the server inside the app, taking over, automatic updates, signed installers and macOS.
 
 ## Building blocks
 
@@ -220,12 +232,12 @@ Not in 0.1: the server inside the app, taking over, other models, automatic upda
 - [Wails](https://wails.io) for the window, the tray and the folder window.
 - [tsnet](https://tailscale.com/kb/1244/tsnet), Tailscale's library, for the connection.
 - [Myco](https://github.com/myco-ai/myco) (MIT) as a source for driving Claude Code and Codex from Go. Its code was read, not run.
-- [Agent Client Protocol](https://github.com/agentclientprotocol/agent-client-protocol), which OpenCode speaks.
+- [Agent Client Protocol](https://github.com/agentclientprotocol/agent-client-protocol), which other agents speak.
 
 ## Not proven yet
 
 - Taking over conversation and files together while the old computer is off. We found no existing project that does this, so it is the hardest part.
-- The page on a real phone through Workmate's own connection. From inside a container without a published port it works on a made-up network.
+- ChatGPT with a real subscription, and own models with a real server. Both were tried with a fake model.
 - The tray icon on every Linux desktop. Some need an extension for it.
 - The app on Ubuntu 24.04 and later as it comes. Ubuntu blocks the sandbox that WebKitGTK puts around the page, and the app then stops at once. The package for Ubuntu has to bring an AppArmor profile; switching the sandbox off is not an option.
 - Notifications on a phone. They need HTTPS.

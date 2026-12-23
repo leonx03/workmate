@@ -100,6 +100,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/devices/{id}", s.viewer(s.remove))
 	s.mux.HandleFunc("GET /api/app/link", s.computer(s.link))
 	s.mux.HandleFunc("POST /api/app/events", s.computer(s.posted))
+	s.mux.HandleFunc("POST /api/app/accounts", s.computer(s.accounts))
 	s.mux.HandleFunc("POST /api/app/ping", s.computer(func(w http.ResponseWriter, r *http.Request, _ caller) { w.WriteHeader(http.StatusNoContent) }))
 }
 
@@ -234,9 +235,9 @@ func (s *Server) state() wire.State {
 		if !d.Computer || d.Waiting {
 			continue
 		}
-		c := wire.Computer{ID: d.ID, Name: d.Name, Folders: []string{}}
+		c := wire.Computer{ID: d.ID, Name: d.Name, Folders: []string{}, Accounts: []wire.Account{}}
 		if l := s.computers[d.ID]; l != nil {
-			c.OS, c.Online, c.Folders, c.Claude = l.hello.OS, true, l.hello.Folders, l.hello.Claude
+			c.OS, c.Online, c.Folders, c.Accounts = l.hello.OS, true, l.hello.Folders, l.hello.Accounts
 		}
 		st.Computers = append(st.Computers, c)
 	}
@@ -276,7 +277,7 @@ func (s *Server) pushEvents(id string, evs []wire.Event) {
 		return
 	}
 	s.push(sse("steps", stepMsg{id, visible(evs)}))
-	if sum, _, err := s.store.Session(id); err == nil {
+	if sum, err := s.store.Session(id); err == nil {
 		s.push(sse("session", sum))
 	}
 }
@@ -406,11 +407,12 @@ func clip(s string, n int) string {
 }
 
 func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
-	var q struct{ Computer, Folder, Text string }
+	var q struct{ Computer, Folder, Account, Model, Text string }
 	if !read(w, r, maxMessage, &q) {
 		return
 	}
 	l := s.linkOf(q.Computer)
+	own, found := s.account(l, q.Account)
 	switch {
 	case strings.TrimSpace(q.Text) == "":
 		http.Error(w, "the message is empty", http.StatusBadRequest)
@@ -421,8 +423,11 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 	case !slices.Contains(l.hello.Folders, q.Folder):
 		http.Error(w, "this folder is not linked", http.StatusBadRequest)
 		return
+	case !found:
+		http.Error(w, "this account is not on that computer", http.StatusBadRequest)
+		return
 	}
-	id, evs, err := s.store.Create(clip(q.Text, 60), q.Computer, q.Folder, q.Text, c.name)
+	id, evs, err := s.store.Create(wire.Session{Title: clip(q.Text, 60), Computer: q.Computer, Folder: q.Folder, Account: q.Account, Model: q.Model, Own: own}, q.Text, c.name)
 	if err != nil {
 		fail(w, err)
 		return
@@ -432,13 +437,27 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 	reply(w, map[string]string{"id": id})
 }
 
+// account looks an account up on a computer, and says if its models are own.
+func (s *Server) account(l *link, id string) (own, found bool) {
+	if l == nil {
+		return false, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := slices.IndexFunc(l.hello.Accounts, func(a wire.Account) bool { return a.ID == id })
+	return i >= 0 && l.hello.Accounts[i].Kind == wire.Own, i >= 0
+}
+
 func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
-	var q struct{ Text string }
+	var q struct {
+		Text, Account, Model string
+		Share                bool // what an own model saw may go to an outside one
+	}
 	if !read(w, r, maxMessage, &q) {
 		return
 	}
 	id := r.PathValue("id")
-	sum, _, err := s.store.Session(id)
+	sum, err := s.store.Session(id)
 	if err != nil {
 		fail(w, err)
 		return
@@ -447,11 +466,27 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, "the message is empty", http.StatusBadRequest)
 		return
 	}
-	if s.linkOf(sum.Computer) == nil {
+	l := s.linkOf(sum.Computer)
+	if l == nil {
 		off(w)
 		return
 	}
-	evs, err := s.store.Append(id, wire.Event{Kind: wire.User, ID: store.NewID(), Text: q.Text, By: c.name})
+	if q.Account == "" {
+		q.Account, q.Model = sum.Account, sum.Model
+	}
+	own, found := s.account(l, q.Account)
+	switch {
+	case !found:
+		http.Error(w, "choose a model first", http.StatusBadRequest)
+		return
+	case q.Account != sum.Account && (sum.State == wire.Running || sum.State == wire.Asking):
+		http.Error(w, "wait until this answer is finished, then switch", http.StatusConflict)
+		return
+	case sum.Own && !own && !q.Share:
+		http.Error(w, "this session was private until now; confirm that it may go to an outside model", http.StatusConflict)
+		return
+	}
+	evs, err := s.store.Append(id, wire.Event{Kind: wire.User, ID: store.NewID(), Text: q.Text, By: c.name, Account: q.Account, Model: q.Model, Own: own})
 	if err != nil {
 		fail(w, err)
 		return
@@ -474,7 +509,7 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	id := r.PathValue("id")
-	sum, _, err := s.store.Session(id)
+	sum, err := s.store.Session(id)
 	if err != nil {
 		fail(w, err)
 		return
@@ -498,7 +533,7 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
 }
 
 func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request, _ caller) {
-	sum, _, err := s.store.Session(r.PathValue("id"))
+	sum, err := s.store.Session(r.PathValue("id"))
 	if err != nil {
 		fail(w, err)
 		return
@@ -580,7 +615,7 @@ func (l *link) send(c wire.Command) {
 // deliver passes messages and answers on. What a computer does not confirm is
 // sent again when it reconnects.
 func (s *Server) deliver(id string, evs []wire.Event) {
-	sum, conversation, err := s.store.Session(id)
+	sum, err := s.store.Session(id)
 	if err != nil {
 		return
 	}
@@ -590,7 +625,14 @@ func (s *Server) deliver(id string, evs []wire.Event) {
 	}
 	for _, ev := range evs {
 		if ev.Kind == wire.User || ev.Kind == wire.Answer {
-			l.send(wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Agent: conversation, Text: ev.Text, OK: ev.OK})
+			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Text: ev.Text, OK: ev.OK}
+			if ev.Kind == wire.User {
+				c.Account, c.Model = ev.Account, ev.Model
+				if c.Agent = s.store.Conversation(id, ev.Account); c.Agent == "" {
+					c.History = s.store.History(id, ev.Seq)
+				}
+			}
+			l.send(c)
 		}
 	}
 }
@@ -668,6 +710,21 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 }
 
+// accounts takes news about the accounts of a computer, such as their usage.
+func (s *Server) accounts(w http.ResponseWriter, r *http.Request, c caller) {
+	var list []wire.Account
+	if !read(w, r, 64<<10, &list) {
+		return
+	}
+	s.mu.Lock()
+	if l := s.computers[c.id]; l != nil {
+		l.hello.Accounts = list
+	}
+	s.mu.Unlock()
+	s.pushState()
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) clearPartial(id string) {
 	s.mu.Lock()
 	delete(s.partial, id)
@@ -687,7 +744,7 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	for i := 0; i < len(batch); {
 		id := batch[i].Session
-		sum, _, err := s.store.Session(id)
+		sum, err := s.store.Session(id)
 		if err != nil || sum.Computer != c.id {
 			i++ // not a session of this computer: nothing to keep
 			continue

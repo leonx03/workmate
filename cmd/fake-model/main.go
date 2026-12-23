@@ -1,5 +1,6 @@
-// Command fake-model answers like the Anthropic Messages API, without a model.
-// The quick check uses it to run the real Claude Code without an account.
+// Command fake-model answers like the Anthropic Messages API and the OpenAI
+// Responses API, without a model. The checks use it to run the real Claude Code
+// and the real Codex without an account.
 //
 // A message "run: <command>" makes it ask for the Bash tool. "write: <file>"
 // makes it ask for the Write tool. Anything else is echoed.
@@ -140,6 +141,10 @@ func main() {
 		send("message_delta", map[string]any{"delta": map[string]any{"stop_reason": stop, "stop_sequence": nil}, "usage": map[string]any{"output_tokens": 1}})
 		send("message_stop", map[string]any{})
 	})
+	http.HandleFunc("GET /v1/models", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"data":[{"id":"own-model","max_model_len":65536}]}`)
+	})
+	http.HandleFunc("POST /v1/responses", responses)
 	log.Printf("fake model on %s", *addr)
 	log.Fatal(http.ListenAndServe(*addr, nil))
 }

@@ -108,19 +108,7 @@ func start(t *testing.T) *world {
 		t.Errorf("the container publishes ports: %s", p)
 	}
 
-	// The fake model.
-	bin := filepath.Join(t.TempDir(), "fake-model")
-	if out, err := exec.Command("go", "build", "-o", bin, "../cmd/fake-model").CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
-	free, _ := net.Listen("tcp", "127.0.0.1:0")
-	addr := free.Addr().String()
-	free.Close()
-	model := exec.CommandContext(t.Context(), bin, "-addr", addr, "-dir", w.folder)
-	if err := model.Start(); err != nil {
-		t.Fatal(err)
-	}
-	w.model = "http://" + addr
+	w.model = fakeModel(t, w.folder)
 	return w
 }
 
@@ -249,12 +237,12 @@ func TestQuickCheck(t *testing.T) {
 		for _, c := range w.state().Computers {
 			computer = c
 		}
-		return computer.Online && len(computer.Folders) == 1
+		return computer.Online && len(computer.Folders) == 1 && len(computer.Accounts) == 1 && computer.Accounts[0].SignedIn
 	})
 	step("the app is linked from the phone, and shows its folder")
 
 	var made struct{ ID string }
-	if code, text := do(w.phone, "POST", "/api/sessions", map[string]string{"computer": computer.ID, "folder": w.folder, "text": "hello from the phone"}, &made); code != 200 {
+	if code, text := do(w.phone, "POST", "/api/sessions", map[string]string{"computer": computer.ID, "folder": w.folder, "account": computer.Accounts[0].ID, "text": "hello from the phone"}, &made); code != 200 {
 		t.Fatal(code, text)
 	}
 	id := made.ID
@@ -339,9 +327,78 @@ func TestQuickCheck(t *testing.T) {
 	}
 	step("after a restart of the app the session goes on in the same conversation")
 
+	w.secondAccount(computer.ID)
+	step("a session keeps to its account, and goes to another model halfway")
+
 	stats, _ := exec.Command("docker", "stats", "--no-stream", "--format", "{{.MemUsage}}", "workmate-check-server-1").Output()
 	t.Logf("server memory: %s", strings.TrimSpace(string(stats)))
 	w.page(id, phone)
+}
+
+// secondAccount adds an account and works with it.
+func (w *world) secondAccount(computer string) {
+	dir := w.t.TempDir()
+	account, err := w.core.AddAccount(w.t.Context(), agent.Account{Name: "Seat 2", Kind: wire.Claude, Dir: dir})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if _, err := w.core.AddAccount(w.t.Context(), agent.Account{Name: "Seat 2", Kind: wire.Claude}); err == nil {
+		w.t.Error("the same name was added twice")
+	}
+	w.until("the phone sees the second account", func() bool {
+		c := w.state().Computers
+		return len(c) == 1 && c[0].Online && len(c[0].Accounts) == 2 && c[0].Accounts[1].SignedIn
+	})
+	q := map[string]string{"computer": computer, "folder": w.folder, "account": "made-up", "text": "hello from seat 2"}
+	if code, _ := do(w.phone, "POST", "/api/sessions", q, nil); code != 400 {
+		w.t.Errorf("an unknown account gets %d", code)
+	}
+	var made struct{ ID string }
+	q["account"] = account
+	if code, text := do(w.phone, "POST", "/api/sessions", q, &made); code != 200 {
+		w.t.Fatal(code, text)
+	}
+	w.waitEvent(made.ID, wire.Done, 1)
+	found := func(dir string) (n int) {
+		all, _ := filepath.Glob(filepath.Join(dir, "projects", "*", "*.jsonl"))
+		return len(all)
+	}
+	if a, b := found(dir), found(filepath.Join(w.appDir, "home")); a != 1 || b != 1 {
+		w.t.Errorf("conversations: %d with the second account, %d with the first", a, b)
+	}
+
+	// Halfway the same session goes to an own model, and back.
+	own, err := w.core.AddAccount(w.t.Context(), agent.Account{Name: "My server", Kind: wire.Own, URL: w.model})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	w.until("the phone sees the own models", func() bool {
+		c := w.state().Computers
+		return len(c) == 1 && c[0].Online && len(c[0].Accounts) == 3 && len(c[0].Accounts[2].Models) == 1
+	})
+	say := func(account, model string, share bool, want int) {
+		w.t.Helper()
+		q := map[string]any{"text": "now with " + model, "account": account, "model": model, "share": share}
+		if code, text := do(w.phone, "POST", "/api/sessions/"+made.ID+"/messages", q, nil); code != want {
+			w.t.Fatal(code, text)
+		}
+	}
+	say(own, "own-model", false, 204)
+	w.waitEvent(made.ID, wire.Done, 2)
+	if ev := w.waitEvent(made.ID, wire.Text, 2); !strings.Contains(ev.Text, "hello from seat 2") || !strings.HasSuffix(ev.Text, "now with own-model") {
+		w.t.Errorf("the own model did not get what was said before: %q", ev.Text)
+	}
+	say(account, "opus", false, 409) // an own model is private
+	say(account, "opus", true, 204)
+	w.waitEvent(made.ID, wire.Done, 3)
+	if ev := w.waitEvent(made.ID, wire.Text, 3); !strings.Contains(ev.Text, "now with own-model") {
+		w.t.Errorf("the other model did not get what was said before: %q", ev.Text)
+	}
+	say(account, "haiku", false, 204)
+	w.waitEvent(made.ID, wire.Done, 4)
+	if ev := w.waitEvent(made.ID, wire.Text, 4); ev.Text != "You said: now with haiku" {
+		w.t.Errorf("another model of the same account: %q", ev.Text)
+	}
 }
 
 // agentCannotApprove tries every way in that a program on the computer of the

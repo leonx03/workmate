@@ -1,0 +1,451 @@
+// Package agent runs Claude Code and Codex and turns what they say into events.
+package agent
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+const (
+	keepIdle  = 10 * time.Minute // an agent without work stops after this
+	maxOutput = 8 << 10          // of a tool result, what is kept
+	maxInput  = 256 << 10        // of a tool input; a longer one is refused
+)
+
+// Host runs at most one agent per session.
+type Host struct {
+	Claude string   // the claude program; empty means: look for it
+	Codex  string   // the same for codex
+	Env    []string // extra environment, for tests
+	Emit   func(session string, ev wire.Event)
+
+	mu  sync.Mutex
+	all map[string]*run
+}
+
+// Account is one place where models come from, on this computer.
+type Account struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Kind string `json:"kind"`          // wire.Claude, wire.OpenAI or wire.Own
+	Dir  string `json:"dir"`           // where the agent keeps its sign-in; empty is its own choice
+	URL  string `json:"url,omitempty"` // of a server with own models
+	Key  string `json:"key,omitempty"` // for that server, if it wants one
+}
+
+// Job says where and how the agent of a session runs.
+type Job struct {
+	Session      string
+	Folder       string
+	Account      Account
+	Model        string // empty is the first choice of the account
+	Conversation string // to go on with
+	History      string // what was said before, for a new conversation
+}
+
+const closed = "Workmate stopped the agent on this computer"
+
+type run struct {
+	host    *Host
+	session string
+	folder  string
+	account Account
+	cmd     *exec.Cmd
+	stderr  *tail
+	p       protocol
+
+	mu    sync.Mutex // guards stdin and the fields below, and those of p
+	stdin io.WriteCloser
+	asks  map[string]json.RawMessage // open questions, with what p needs to answer
+	turns int                        // messages not answered yet
+	queue []turn                     // of those, the ones that wait for the current turn
+	idle  *time.Timer
+	began time.Time
+	asked time.Time     // since when a person is asked something
+	spent time.Duration // on waiting for a person, in this turn
+	ended string        // why Workmate stopped it, if it did
+}
+
+type turn struct{ text, model string }
+
+// protocol is what differs between the agents. All but handle are called with
+// the lock of the run held.
+type protocol interface {
+	begin(t turn) error
+	answer(id string, asked json.RawMessage, ok bool) error
+	interrupt() error
+	handle(line []byte, emit func(wire.Event)) // without the lock
+}
+
+// find looks for the program of an agent.
+func find(name, set string) (string, error) {
+	if set != "" {
+		return set, nil
+	}
+	if p, err := exec.LookPath(name); err == nil {
+		return p, nil
+	}
+	// A program started from the desktop often lacks the shell's path.
+	home, err := os.UserHomeDir()
+	if err == nil {
+		file := name
+		if runtime.GOOS == "windows" {
+			file += ".exe"
+		}
+		if p, err := exec.LookPath(filepath.Join(home, ".local", "bin", file)); err == nil {
+			return p, nil
+		}
+	}
+	return "", errors.New(map[string]string{"claude": "Claude Code", "codex": "Codex"}[name] + " is not installed on this computer")
+}
+
+func (h *Host) program(kind string) (string, error) {
+	if kind == wire.OpenAI {
+		return find("codex", h.Codex)
+	}
+	return find("claude", h.Claude)
+}
+
+// env is the environment of an agent. A key that happens to be set would win
+// from the account that was chosen, so those do not come along.
+func (h *Host) env(a Account) []string {
+	env := append(slices.DeleteFunc(os.Environ(), func(e string) bool {
+		name, _, _ := strings.Cut(e, "=")
+		return slices.Contains([]string{"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_OAUTH_TOKEN",
+			"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL",
+			"OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"}, strings.ToUpper(name))
+	}), h.Env...)
+	switch {
+	case a.Kind == wire.OpenAI:
+		env = append(env, "CODEX_HOME="+a.Dir)
+	case a.Dir != "":
+		env = append(env, "CLAUDE_CONFIG_DIR="+a.Dir)
+	}
+	if a.Kind == wire.Own {
+		key := a.Key
+		if key == "" {
+			key = "none"
+		}
+		env = append(env, "ANTHROPIC_BASE_URL="+a.URL, "ANTHROPIC_AUTH_TOKEN="+key, "ANTHROPIC_API_KEY=",
+			"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "CLAUDE_CODE_ATTRIBUTION_HEADER=0",
+			"API_FORCE_IDLE_TIMEOUT=0") // an own computer may think for long
+	}
+	return env
+}
+
+// Live returns the sessions that are busy.
+func (h *Host) Live() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := []string{}
+	for id, r := range h.all {
+		r.mu.Lock()
+		if r.turns > 0 {
+			out = append(out, id)
+		}
+		r.mu.Unlock()
+	}
+	return out
+}
+
+// Send gives a message to the agent of a session and starts it if needed.
+func (h *Host) Send(j Job, text string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	r := h.all[j.Session]
+	if r != nil && r.account.ID != j.Account.ID {
+		if !r.rest() {
+			return errors.New("the other account is still busy with this session")
+		}
+		r = nil
+	}
+	if r != nil && r.say(turn{text, j.Model}) == nil {
+		return nil
+	}
+	r, err := h.start(j)
+	if err != nil {
+		return err
+	}
+	if h.all == nil {
+		h.all = map[string]*run{}
+	}
+	h.all[j.Session] = r
+	if j.Conversation == "" && j.History != "" {
+		text = "This conversation began with another model. This is what was said so far:\n\n" + j.History + "\n\n---\n\nThe new message:\n\n" + text
+	}
+	return r.say(turn{text, j.Model})
+}
+
+func (h *Host) start(j Job) (*run, error) {
+	path, err := h.program(j.Account.Kind)
+	if err != nil {
+		return nil, err
+	}
+	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, stderr: &tail{}, asks: map[string]json.RawMessage{}}
+	args := codexArgs
+	env := h.env(j.Account)
+	if j.Account.Kind == wire.OpenAI {
+		r.p = newCodex(r, j)
+	} else {
+		r.p = &claude{r: r, model: j.Model}
+		args = claudeArgs(j.Conversation, j.Model)
+		if j.Account.Kind == wire.Own {
+			env = append(env, ownModel(j.Account, j.Model)...)
+		}
+	}
+	r.cmd = exec.Command(path, args...)
+	r.cmd.Dir = j.Folder
+	r.cmd.Env = env
+	r.cmd.Stderr = r.stderr
+	r.cmd.WaitDelay = 5 * time.Second
+	ownGroup(r.cmd)
+	stdin, err := r.cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := r.cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := r.cmd.Start(); err != nil {
+		return nil, fmt.Errorf("the agent did not start: %w", err)
+	}
+	r.stdin = stdin
+	go r.read(stdout)
+	return r, nil
+}
+
+// say gives the agent a message, or keeps it until the current turn is over.
+// One message at a time means one end per message.
+func (r *run) say(t turn) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stdin == nil {
+		return errStopped
+	}
+	if r.turns > 0 {
+		r.queue = append(r.queue, t)
+		r.turns++
+		return nil
+	}
+	if err := r.p.begin(t); err != nil {
+		return err
+	}
+	r.turns, r.began, r.spent = 1, time.Now(), 0
+	if r.idle != nil {
+		r.idle.Stop()
+	}
+	return nil
+}
+
+// finish ends a turn. A problem is what went wrong, if anything did.
+func (r *run) finish(problem string, emit func(wire.Event)) {
+	r.mu.Lock()
+	r.turns = max(r.turns-1, 0)
+	took := time.Since(r.began)
+	if len(r.asks) > 0 {
+		clear(r.asks)
+		r.asksChanged()
+	}
+	took -= r.spent
+	r.began, r.spent = time.Now(), 0
+	if r.turns == 0 {
+		if r.idle != nil {
+			r.idle.Stop()
+		}
+		r.idle = time.AfterFunc(keepIdle, func() { r.rest() })
+	} else if len(r.queue) > 0 {
+		r.p.begin(r.queue[0]) // if this fails, the agent is gone and read says so
+		r.queue = r.queue[1:]
+	}
+	r.mu.Unlock()
+	emit(wire.Event{Kind: wire.Done, MS: took.Milliseconds(), Text: problem})
+}
+
+var errStopped = errors.New("the agent stopped")
+
+func (r *run) send(v any) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.sendLocked(v)
+}
+
+func (r *run) sendLocked(v any) error {
+	if r.stdin == nil {
+		return errStopped
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	_, err = r.stdin.Write(append(b, '\n'))
+	return err
+}
+
+func (h *Host) get(session string) *run {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.all[session]
+}
+
+// Answer approves or refuses an open question. It reports whether the
+// question was still open.
+func (h *Host) Answer(session, id string, ok bool) bool {
+	r := h.get(session)
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	asked, open := r.asks[id]
+	if !open {
+		return false
+	}
+	delete(r.asks, id)
+	r.asksChanged()
+	return r.p.answer(id, asked, ok) == nil
+}
+
+// asksChanged keeps the time that the agent waits for a person out of the
+// time that a turn took.
+func (r *run) asksChanged() {
+	switch {
+	case len(r.asks) > 0 && r.asked.IsZero():
+		r.asked = time.Now()
+	case len(r.asks) == 0 && !r.asked.IsZero():
+		r.spent += time.Since(r.asked)
+		r.asked = time.Time{}
+	}
+}
+
+// withdraw closes a question that the agent does not need any more.
+func (r *run) withdraw(id string, emit func(wire.Event)) {
+	r.mu.Lock()
+	_, open := r.asks[id]
+	delete(r.asks, id)
+	if open {
+		r.asksChanged()
+	}
+	r.mu.Unlock()
+	if open {
+		emit(wire.Event{Kind: wire.Answer, ID: id, By: "cancelled"})
+	}
+}
+
+// Interrupt ends the current turn. The conversation stays.
+func (h *Host) Interrupt(session string) {
+	if r := h.get(session); r != nil {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.p.interrupt()
+	}
+}
+
+// Close stops all agents and what they started.
+func (h *Host) Close() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, r := range h.all {
+		r.stop(closed)
+	}
+}
+
+func (r *run) stop(why string) {
+	r.mu.Lock()
+	r.ended = why
+	r.mu.Unlock()
+	killGroup(r.cmd)
+}
+
+// rest lets an agent without work go. The next message resumes it.
+func (r *run) rest() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.turns > 0 {
+		return false
+	}
+	if r.stdin != nil {
+		r.stdin.Close()
+		r.stdin = nil
+	}
+	return true
+}
+
+func (r *run) read(out io.Reader) {
+	emit := func(ev wire.Event) { r.host.Emit(r.session, ev) }
+	in := bufio.NewReaderSize(out, 64<<10)
+	for {
+		raw, err := in.ReadBytes('\n')
+		if raw = bytes.TrimSpace(raw); len(raw) > 0 {
+			r.p.handle(raw, emit)
+		}
+		if err != nil {
+			break
+		}
+	}
+	err := r.cmd.Wait()
+	r.mu.Lock()
+	busy, why := r.turns > 0, r.ended
+	r.stdin, r.turns = nil, 0
+	r.mu.Unlock()
+	r.host.mu.Lock()
+	if r.host.all[r.session] == r {
+		delete(r.host.all, r.session)
+	}
+	r.host.mu.Unlock()
+	if busy {
+		if why == "" {
+			why = r.stderr.last()
+		}
+		if why == "" {
+			why = "the agent stopped"
+			if err != nil {
+				why += ": " + err.Error()
+			}
+		}
+		emit(wire.Event{Kind: wire.Stopped, Text: why})
+	}
+}
+
+func cut(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return strings.ToValidUTF8(s[:n], "") + fmt.Sprintf("\n… %d more bytes", len(s)-n)
+}
+
+// tail remembers the end of what a program writes.
+type tail struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+func (t *tail) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.buf = append(t.buf, p...)
+	if len(t.buf) > 2000 {
+		t.buf = append([]byte(nil), t.buf[len(t.buf)-2000:]...)
+	}
+	return len(p), nil
+}
+
+func (t *tail) last() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return strings.TrimSpace(strings.ToValidUTF8(string(t.buf), ""))
+}

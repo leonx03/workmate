@@ -1,0 +1,143 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/store"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+const usageEvery = 10 * time.Minute
+
+// AddAccount adds an account and returns its id. Without a folder it gets one
+// of its own, and still has to sign in.
+func (a *App) AddAccount(ctx context.Context, x agent.Account) (string, error) {
+	x.Name = strings.Join(strings.Fields(x.Name), " ")
+	if x.Name == "" || len(x.Name) > 60 {
+		return "", errors.New("give it a short name")
+	}
+	switch x.Kind {
+	case wire.Claude, wire.OpenAI:
+		x.URL, x.Key = "", ""
+	case wire.Own:
+		if !strings.Contains(x.URL, "://") {
+			x.URL = "http://" + x.URL
+		}
+		x.URL = strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(x.URL), "/"), "/v1")
+		if u, err := url.Parse(x.URL); err != nil || u.Host == "" || u.Scheme != "http" && u.Scheme != "https" {
+			return "", errors.New("this is not an address, such as localhost:8080")
+		}
+	default:
+		return "", errors.New("unknown kind of account")
+	}
+	if x.Kind != wire.Claude && x.Dir != "" {
+		return "", errors.New("only Claude can use a folder that is there already")
+	}
+	if slices.ContainsFunc(a.Config().Accounts, func(y agent.Account) bool {
+		return x.Dir != "" && y.Dir == x.Dir || strings.EqualFold(y.Name, x.Name)
+	}) {
+		return "", errors.New("this account is there already")
+	}
+	x.ID = store.NewID()[:10]
+	if x.Dir == "" {
+		x.Dir = filepath.Join(a.opt.Dir, "accounts", x.ID)
+		if err := os.MkdirAll(x.Dir, 0o700); err != nil {
+			return "", err
+		}
+	}
+	a.readUsage(ctx, x)
+	return x.ID, a.change(func(c *Config) { c.Accounts = append(slices.Clone(c.Accounts), x) })
+}
+
+// RemoveAccount makes Workmate forget an account. The sign-in itself stays
+// where it is.
+func (a *App) RemoveAccount(id string) error {
+	if len(a.Config().Accounts) == 1 {
+		return errors.New("this is the only account")
+	}
+	return a.change(func(c *Config) {
+		c.Accounts = slices.DeleteFunc(slices.Clone(c.Accounts), func(x agent.Account) bool { return x.ID == id })
+	})
+}
+
+// SignIn opens the sign-in page of an account and waits until it is done.
+func (a *App) SignIn(ctx context.Context, id string) error {
+	for _, x := range a.Config().Accounts {
+		if x.ID == id {
+			err := a.opt.Agent.SignIn(ctx, x)
+			a.readUsage(ctx, x)
+			a.tellAccounts(ctx)
+			return err
+		}
+	}
+	return errors.New("unknown account")
+}
+
+// accounts lists the accounts with what is known about them.
+func (a *App) accounts() []wire.Account {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := []wire.Account{}
+	for _, x := range a.cfg.Accounts {
+		u := a.usage[x.ID]
+		u.ID, u.Name, u.Kind = x.ID, x.Name, x.Kind
+		if u.Models == nil {
+			u.Models = []wire.Model{}
+		}
+		out = append(out, u)
+	}
+	return out
+}
+
+func (a *App) lookAtUsage() {
+	select {
+	case a.look <- struct{}{}:
+	default:
+	}
+}
+
+func (a *App) readUsage(ctx context.Context, x agent.Account) {
+	u, err := a.opt.Agent.Look(ctx, x)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	// A failed look keeps the last known numbers, which show their age.
+	if err != nil {
+		if old := a.usage[x.ID]; old.SignedIn {
+			u = old
+		}
+		u.Problem = err.Error()
+	}
+	a.usage[x.ID] = u
+}
+
+func (a *App) tellAccounts(ctx context.Context) {
+	if b, err := json.Marshal(a.accounts()); err == nil && a.LinkState() == Linked {
+		a.post(ctx, "/api/app/accounts", b)
+	}
+}
+
+// watchUsage keeps the numbers fresh: at the start, now and then, and after a
+// turn, but at most once a minute for that.
+func (a *App) watchUsage(ctx context.Context) {
+	for ctx.Err() == nil {
+		for _, x := range a.Config().Accounts {
+			a.readUsage(ctx, x)
+		}
+		a.tellAccounts(ctx)
+		pause(ctx, time.Minute)
+		select {
+		case <-a.look:
+		case <-time.After(usageEvery - time.Minute):
+		case <-ctx.Done():
+		}
+	}
+}

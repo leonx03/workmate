@@ -8,6 +8,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   const browser = await chromium.launch();
   const phone = await browser.newContext({...devices['Galaxy S24'] || devices['Pixel 7'], colorScheme: 'dark'});
   const p = await phone.newPage();
+  phone.setDefaultTimeout(12000);
   const errors = [];
   p.on('pageerror', e => errors.push(e.message));
   p.on('console', m => m.type() === 'error' && errors.push(m.text()));
@@ -26,6 +27,12 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.getByText('You said: still there?').waitFor();
   must(true, 'the session shows its steps');
 
+  await p.getByRole('combobox', {name: 'Model'}).selectOption({label: 'My server · own-model'});
+  await p.getByRole('textbox', {name: 'Message'}).fill('go on with this');
+  await p.getByRole('button', {name: 'Send'}).click();
+  await p.getByText(/The new message:\s+go on with this/).waitFor();
+  await p.locator('#head').getByText('My server · own-model').waitFor();
+  must(true, 'a person changes the model in the session');
   await p.getByRole('textbox', {name: 'Message'}).fill('run: echo page > page.txt');
   await p.getByRole('button', {name: 'Send'}).click();
   await p.getByText('May I use Bash?').waitFor();
@@ -42,10 +49,11 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.goBack();
   await p.getByRole('button', {name: 'Settings'}).click();
   await p.getByText('Linked devices').waitFor();
+  must(await p.getByText('Seat 2', {exact: true}).isVisible(), 'the phone shows the accounts of a computer');
   await shot(p, 'settings');
   await p.goBack();
   await p.getByRole('button', {name: 'New session'}).click();
-  await p.getByRole('combobox').waitFor();
+  must(await p.getByRole('combobox', {name: 'Model'}).inputValue() !== '', 'the last choice of a model stands ready');
   await shot(p, 'new');
   await p.goBack();
 
@@ -60,7 +68,12 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
 
   const w = await (await browser.newContext({viewport: {width: 1100, height: 760}, colorScheme: 'dark'})).newPage();
   await w.goto(windowURL + '/#s/' + id);
-  await w.getByText('You said: still there?').waitFor();
+  await w.getByText('You said: still there?', {exact: true}).waitFor();
+  w.on('dialog', d => d.accept()); // from an own model to an outside one
+  await w.getByRole('combobox', {name: 'Model'}).selectOption({index: 1});
+  await w.getByRole('textbox', {name: 'Message'}).fill('and now with this');
+  await w.getByRole('button', {name: 'Send'}).click();
+  await w.getByText(/The new message:\s+and now with this/).waitFor();
   await w.getByRole('textbox', {name: 'Message'}).fill('run: echo window > window.txt');
   await w.getByRole('button', {name: 'Send'}).click();
   await w.getByRole('button', {name: 'Approve'}).click();
@@ -71,6 +84,10 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await shot(w, 'window');
   await w.getByRole('button', {name: 'Settings'}).click();
   await w.getByText('Test folder').waitFor();
+  await w.getByRole('button', {name: 'Remove'}).nth(1).waitFor();
   await shot(w, 'window-settings');
+  await w.getByRole('combobox', {name: 'Kind of account'}).selectOption({label: 'Own models'});
+  await w.getByRole('textbox', {name: 'Address'}).waitFor();
+  await shot(w, 'window-own');
   await browser.close();
 })().catch(e => { console.error('✗ ' + e.message); process.exit(1) });
