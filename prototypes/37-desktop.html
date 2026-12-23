@@ -32,6 +32,7 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 .live.on{background:var(--up)}
 .cols{flex:1;display:flex;min-height:0}
 .talk{flex:1;display:flex;flex-direction:column;min-height:0}
+.dot{display:inline-block;width:10px;height:10px;margin-right:1ch;background:var(--hot);animation:bl 1s steps(2) infinite}@keyframes bl{50%{opacity:.25}}@media(prefers-reduced-motion:reduce){.dot{animation:none}}
 #log{flex:1;overflow-y:auto;padding:16px var(--edge) 8px}#log>*{max-width:var(--w);margin:0 0 14px;overflow-wrap:anywhere}
 .u{display:flex;font-weight:650}.u::before{content:"❯";color:var(--on);background:var(--z);width:22px;height:22px;line-height:22px;text-align:center;flex:none;margin-right:11px}
 summary{display:flex;align-items:center;gap:11px;min-height:44px;cursor:pointer;list-style:none;color:var(--dim);font-size:14px}summary::-webkit-details-marker{display:none}summary::before{content:"▸";width:22px;text-align:center;flex:none}[open]>summary::before{content:"▾"}summary>span{flex:1;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}summary>b{font-weight:400;flex:none}
@@ -60,21 +61,23 @@ select{width:100%;min-height:48px;border:1.5px solid var(--line);background:var(
 <script>
 // Everything here is made up: no model, no screen and no company is real.
 const STATES = {
-  look: 'Vraag: meekijken', act1: 'Vraag: klikken', act2: 'Vraag: typen', done: 'Klaar', refused: 'Geweigerd',
+  ask: 'Vraag: taak', live: 'Live bezig', done: 'Klaar', other: 'Ander programma', time: 'Tijd is om', confirm: 'Klik op de computer', refused: 'Geweigerd',
   paused: 'Jij pakt de muis', stopped: 'Gestopt', busy: 'Andere sessie bezig', text: 'Model zonder beeld', broken: 'DeskDive start niet',
 };
-const VARIANTS = {a: 'A. Vraag in het gesprek', b: 'B. Scherm ernaast'};
-const S = {v: 'a', page: 'chat', st: 'look', dev: 'phone', on: true, sure: false, right: {huis: 'ask', extern: 'no'}, box: false, said: []};
+const VARIANTS = {a: 'A. Live in het gesprek', b: 'B. Live scherm ernaast'};
+// The steps that the model takes by itself after one approval.
+const STEPS = [['Kijken', 'het venster Facturen', 'list'], ['Klikken', '“Nieuwe factuur”', 'button'], ['Klikken', 'het veld Klant', 'field'], ['Typen', '“Bakkerij Voorbeeld”', 'typed']];
+const S = {v: 'a', page: 'chat', st: 'ask', n: 0, mins: 10, dev: 'phone', on: true, sure: false, right: {huis: 'ask', extern: 'no'}, box: false, said: []};
 
 // The made-up screen. Workmate itself is covered on it, and mark is where the next action lands.
-function shot(st) {
-  const form = st === 'act2' || st === 'done' || st === 'paused' || st === 'stopped';
-  const mark = {act1: [590, 74, 150, 36], act2: [250, 150, 330, 34], paused: [250, 150, 330, 34]}[st];
+function shot(view) {
+  const form = view === 'field' || view === 'typed';
+  const mark = {button: [590, 74, 150, 36], field: [250, 150, 330, 34]}[view];
   const t = (x, y, s, more = '') => `<text x="${x}" y="${y}" ${more}>${s}</text>`;
   const rows = [['2026-041', 'Bakkerij Voorbeeld', '€ 120,00'], ['2026-042', 'Fietsen Voorbeeld', '€ 85,50'], ['2026-043', 'Atelier Voorbeeld', '€ 240,00']];
   return `<svg class="shot" viewBox="0 0 800 450" role="img" aria-label="Verzonnen schermafdruk van een factuurprogramma${mark ? ', met een rand om de plek van de volgende handeling' : ''}" font-family="Segoe UI,Arial,sans-serif" font-size="15">
   <rect width="800" height="450" fill="#46707a"/><rect x="40" y="24" width="720" height="330" fill="#fff"/><rect x="40" y="24" width="720" height="32" fill="#e4e9ea"/>${t(54, 46, 'Facturen', 'fill="#222"')}
-  ${form ? t(70, 110, 'Nieuwe factuur', 'fill="#222" font-size="20"') + t(70, 172, 'Klant', 'fill="#444"') + `<rect x="250" y="150" width="330" height="34" fill="#fff" stroke="#999"/>` + (st === 'done' ? t(260, 173, 'Bakkerij Voorbeeld', 'fill="#222"') : '') + t(70, 222, 'Bedrag', 'fill="#444"') + `<rect x="250" y="200" width="160" height="34" fill="#fff" stroke="#999"/>`
+  ${form ? t(70, 110, 'Nieuwe factuur', 'fill="#222" font-size="20"') + t(70, 172, 'Klant', 'fill="#444"') + `<rect x="250" y="150" width="330" height="34" fill="#fff" stroke="#999"/>` + (view === 'typed' ? t(260, 173, 'Bakkerij Voorbeeld', 'fill="#222"') : '') + t(70, 222, 'Bedrag', 'fill="#444"') + `<rect x="250" y="200" width="160" height="34" fill="#fff" stroke="#999"/>`
     : `<rect x="590" y="74" width="150" height="36" fill="#2b6cb0"/>${t(612, 98, 'Nieuwe factuur', 'fill="#fff"')}` + rows.map((r, i) => t(70, 150 + i * 40, r[0], 'fill="#222"') + t(200, 150 + i * 40, r[1], 'fill="#222"') + t(640, 150 + i * 40, r[2], 'fill="#222"')).join('')}
   <rect x="470" y="270" width="300" height="130" fill="#0b2227"/>${t(620, 340, 'Workmate: afgedekt', 'fill="#9dbbb9" text-anchor="middle"')}
   <rect y="418" width="800" height="32" fill="#1c2b30"/>
@@ -83,46 +86,45 @@ function shot(st) {
 const btn = (what, text, main, more = '') => `<button class="b${main ? ' main' : ''}" data-do="${what}" ${more}>${text}</button>`;
 
 // ---- The conversation ----
-const ASKS = {
-  look: ['Mag ik meekijken op het scherm van studio-pc?', '', 'Het model krijgt dan schermafdrukken, met alles wat er op je scherm staat. Ze gaan naar je eigen model op studio-pc. Je ja geldt voor deze sessie.'],
-  act1: ['Mag ik dit doen op studio-pc?', 'Klik op “Nieuwe factuur”\nin het venster Facturen', ''],
-  act2: ['Mag ik dit doen op studio-pc?', 'Typ “Bakkerij Voorbeeld”\nin het veld Klant, in het venster Facturen', ''],
-};
-function ask(st, image) {
-  const [title, detail, why] = ASKS[st];
-  const ops = S.dev === 'phone' || st === 'look' ? `<div class="ops">${btn('yes', 'Akkoord', true)}${btn('no', 'Weigeren')}</div>`
-    : `<p>Akkoord geven kan hier niet: een agent die dit scherm bedient, zou zelf kunnen klikken. Doe het op je telefoon.</p><div class="ops">${btn('no', 'Weigeren')}</div>`;
-  return `<div class="ask"><b>${title}</b>${image && st !== 'look' ? shot(st) : ''}${detail ? `<pre>${detail}</pre>` : ''}${why ? `<p>${why}</p>` : ''}${ops}</div>`;
+function ask() {
+  const other = S.st === 'other', program = other ? 'Rekenblad' : 'Facturen';
+  const ops = S.dev === 'phone' || !other ? `<div class="ops">${btn('yes', `Akkoord, ${S.mins} minuten`, true)}${btn('no', 'Weigeren')}</div><div class="ops">${[10, 30].map(m => `<button class="b" data-do="mins:${m}" aria-pressed="${S.mins === m}">${m} minuten</button>`).join('')}</div>`
+    : `<p>Akkoord geven kan hier nu niet: deze sessie bedient het scherm en zou zelf kunnen klikken. Doe het op je telefoon.</p><div class="ops">${btn('no', 'Weigeren')}</div>`;
+  return `<div class="ask"><b>${other ? `Mag ik ook werken in ${program}?` : `Mag ik werken in ${program} op studio-pc?`}</b><pre>${other ? 'Taak: het adres opzoeken' : 'Taak: een factuur klaarzetten'}\nMag: kijken, klikken en typen in ${program}</pre><p>Daarna gaat het zonder vragen door. Je kijkt live mee en kunt altijd stoppen. Het model ziet je hele scherm.</p>${ops}</div>`;
 }
 const line = (name, text, res, inside) => `<details><summary><b>${name}</b><span>${text}</span><b class="${res === 'mislukt' ? 'bad' : ''}">${res}</b></summary><div class="bx">${inside}</div></details>`;
-const inLog = s => S.v === 'a' ? shot(s) : 'De schermafdruk staat in het paneel.';
+const step = i => line(STEPS[i][0], STEPS[i][1], 'klaar', 'Zonder vraag, binnen de taak die je goedkeurde. De schermafdruk is niet bewaard.');
+const view = () => STEPS[Math.min(S.n, STEPS.length - 1)][2];
+const live = () => `<div class="step"><b><span class="dot"></span>${STEPS[S.n][0]}: ${STEPS[S.n][1]}</b>${shot(view())}</div>`;
 function log() {
-  const st = S.st, past = ['act1', 'act2', 'done', 'paused', 'stopped'].includes(st), clicked = past && st !== 'act1', out = [];
-  out.push('<div class="u"><span>Maak in het factuurprogramma een factuur voor Bakkerij Voorbeeld. Vul alleen de klant in.</span></div>');
+  const st = S.st, out = ['<div class="u"><span>Maak in het factuurprogramma een factuur voor Bakkerij Voorbeeld. Vul alleen de klant in.</span></div>'];
   if (!S.on) return out.concat('<p>Ik kan het scherm niet zien: het bureaublad staat uit op studio-pc.</p>', `<div class="step">Je zet het aan bij Instellingen, op die computer zelf.<div class="ops">${btn('settings', 'Instellingen', true)}</div></div>`);
   if (st === 'busy') return out.concat('<p>Ik kan het scherm nu niet gebruiken.</p>', `<div class="step">De sessie “Handleiding bijwerken” gebruikt het bureaublad van studio-pc. Er kan er één tegelijk.<div class="ops">${btn('wait', 'Wacht tot het vrij is', true)}${btn('take', 'Neem het over')}</div></div>`);
   if (st === 'text') return out.concat('<p>Dit model kan geen beelden lezen, dus het krijgt het bureaublad niet.</p>', `<div class="step">Kies een model dat beelden aankan. Het gesprek gaat gewoon verder.<div class="ops">${btn('model', 'Kies een ander model', true)}</div></div>`);
   if (st === 'broken') return out.concat(line('Kijken', 'studio-pc', 'mislukt', 'DeskDive start niet.'), `<div class="step"><span class="bad">DeskDive start niet op studio-pc.</span> De rest van de sessie werkt gewoon.<div class="ops">${btn('retry', 'Probeer opnieuw', true)}${btn('settings', 'Instellingen')}</div></div>`);
-  out.push('<p>Ik kijk eerst wat er op het scherm staat.</p>');
-  if (st === 'look') out.push(ask('look'));
-  if (past) out.push(line('Kijken', 'studio-pc', 'klaar', inLog('act1')));
-  if (st === 'act1') out.push(S.v === 'a' ? ask('act1', true) : '<p class="dim">Er staat een vraag bij het scherm.</p>');
-  if (clicked) out.push(line('Klikken', '“Nieuwe factuur”', 'klaar', 'Akkoord op je telefoon.'));
-  if (st === 'act2') out.push(S.v === 'a' ? ask('act2', true) : '<p class="dim">Er staat een vraag bij het scherm.</p>');
-  if (st === 'done') out.push(line('Typen', '“Bakkerij Voorbeeld”', 'klaar', inLog('done')), '<p>De klant is ingevuld. Ik heb niets opgeslagen of verstuurd.</p>');
-  if (st === 'paused') out.push(`<div class="step"><b>Gepauzeerd: jij gebruikt de muis.</b><p class="dim">De agent doet niets op het scherm tot je verdergaat. Daarna kijkt het model eerst opnieuw.</p><div class="ops">${btn('resume', 'Ga verder', true)}${btn('stop', 'Stop met het scherm')}</div></div>`);
-  if (st === 'stopped') out.push('<p class="bad">Je hebt het gebruik van het scherm gestopt.</p>', `<div class="step">Het gesprek kan verder zonder scherm. Wil het model weer kijken, dan vraagt het dat opnieuw.<div class="ops">${btn('again', 'Laat het opnieuw vragen')}</div></div>`);
-  if (st === 'refused') out.push(line('Geweigerd', 'het scherm van studio-pc', '', 'Geweigerd door jou.'), '<p>Goed, ik doe dat niet. Wil je het zelf doen, of zal ik de stappen opschrijven?</p>', `<div class="ops">${btn('again', 'Laat het opnieuw vragen')}</div>`);
+  if (st === 'refused') return out.concat(line('Geweigerd', 'werken in Facturen', '', 'Geweigerd door jou.'), '<p>Goed, ik doe dat niet. Wil je het zelf doen, of zal ik de stappen opschrijven?</p>', `<div class="ops">${btn('again', 'Laat het opnieuw vragen')}</div>`);
+  if (st === 'ask') return out.concat(ask());
+  out.push(line('Akkoord', `Facturen, ${S.mins} minuten`, '', 'Akkoord op je telefoon.'));
+  const past = st === 'done' ? STEPS.length : st === 'live' ? S.n : 2;
+  for (let i = 0; i < past; i++) out.push(step(i));
+  if (st === 'live') out.push(S.v === 'a' ? live() : `<p class="dim"><span class="dot"></span>${STEPS[S.n][0]}: ${STEPS[S.n][1]}</p>`);
+  if (st === 'done') out.push('<p>De klant is ingevuld. Ik heb niets opgeslagen of verstuurd.</p>', `<div class="ops">${btn('again', 'Speel opnieuw af')}</div>`);
+  if (st === 'other') out.push('<p>Het adres staat in een ander programma.</p>', ask());
+  if (st === 'time') out.push(`<div class="step"><b>De ${S.mins} minuten zijn om.</b><p class="dim">Het model doet niets meer op het scherm.</p><div class="ops">${btn('more', `Nog ${S.mins} minuten`, true, S.dev === 'window' ? 'disabled' : '')}${btn('stop', 'Stop met het scherm')}</div>${S.dev === 'window' ? '<p>Verlengen kan op je telefoon.</p>' : ''}</div>`);
+  if (st === 'confirm') out.push(`<div class="step"><b>DeskDive wil een klik op studio-pc zelf.</b><p class="dim">Dat doet het bij verwijderen, versturen en betalen. Vanaf je telefoon kan dit niet.</p><div class="ops">${btn('skip', 'Sla deze stap over')}${btn('stop', 'Stop met het scherm')}</div></div>`);
+  if (st === 'paused') out.push(`<div class="step"><b>Gepauzeerd: jij gebruikt de muis.</b><p class="dim">Het model doet niets op het scherm tot je verdergaat. Daarna kijkt het eerst opnieuw.</p><div class="ops">${btn('resume', 'Ga verder', true)}${btn('stop', 'Stop met het scherm')}</div></div>`);
+  if (st === 'stopped') out.push('<p class="bad">Je hebt het gebruik van het scherm gestopt.</p>', `<div class="step">Het gesprek kan verder zonder scherm. Wil het model weer aan de slag, dan vraagt het dat opnieuw.<div class="ops">${btn('again', 'Laat het opnieuw vragen')}</div></div>`);
   return out.concat(S.said.map(t => `<div class="u"><span>${t}</span></div>`));
 }
-const using = () => S.on && ['act1', 'act2', 'paused'].includes(S.st);
+const using = () => S.on && ['live', 'other', 'time', 'confirm', 'paused'].includes(S.st);
+const left = () => S.st === 'time' ? 'tijd is om' : `nog ${S.mins - 1} minuten`;
 function chat() {
-  const panel = S.on && S.v === 'b' && [...['act1', 'act2', 'done', 'paused']].includes(S.st);
+  const panel = S.v === 'b' && using();
   return `<div class="head"><h2>Factuur klaarzetten</h2>${btn('settings', 'Instellingen', false, 'data-narrow')}</div>
   <div class="where"><span>● studio-pc</span><span>administratie</span><span>direct</span></div>
-  ${using() ? `<div class="live on"><span>▣ ${S.st === 'paused' ? 'Gepauzeerd op' : 'Deze sessie gebruikt'} het scherm van studio-pc. Twee keer Esc op die computer stopt het ook.</span>${btn('stop', '■ Stop met het scherm')}</div>` : ''}
+  ${using() ? `<div class="live on"><span>▣ ${S.st === 'paused' ? 'Gepauzeerd' : 'Werkt in Facturen'} op studio-pc · ${left()}. Twee keer Esc op die computer stopt het ook.</span>${btn('stop', '■ Stop')}</div>` : ''}
   <div class="cols"><div class="talk"><div id="log">${log().join('')}</div><form class="cmp"><textarea aria-label="Bericht" placeholder="Bericht"></textarea><button data-do="send" type="button">Stuur</button></form></div>
-  ${panel ? `<aside class="panel" aria-label="Het scherm"><b>Scherm van studio-pc</b> <span class="dim sm">zojuist</span>${shot(S.st)}${S.st === 'act1' || S.st === 'act2' ? ask(S.st, false) : ''}</aside>` : ''}</div>`;
+  ${panel ? `<aside class="panel" aria-label="Het scherm"><b>${S.st === 'live' ? '<span class="dot"></span>Live: ' : ''}scherm van studio-pc</b>${shot(S.st === 'live' ? view() : 'field')}</aside>` : ''}</div>`;
 }
 
 // ---- Settings ----
@@ -133,7 +135,7 @@ function settings() {
   return `<div class="head"><h2>Instellingen</h2>${btn('chat', 'Terug naar gesprek', false, 'data-narrow')}</div><div class="pg">
   <h1>Deze computer</h1>
   <div class="it"><div><b>Gebruiken vanuit sessies</b><div class="dim sm">Uit. Zet dit aan om vanuit een sessie op een andere computer iets te doen.</div></div><button class="b" disabled>Uit</button></div>
-  <div class="it"><div class="new"><b>Bureaublad gebruiken</b><div class="dim sm">${S.on ? 'Aan. Sessies die direct op deze computer werken, kunnen vragen om mee te kijken en iets te doen. Kijken vraagt één keer per sessie, elke handeling vraagt opnieuw.' : 'Uit. Geen enkel model ziet je scherm.'}</div>${S.on ? `<div class="${S.st === 'broken' ? 'bad' : 'dim'} sm">DeskDive ${S.st === 'broken' ? 'start niet' : 'staat klaar'}</div>` : ''}</div><button class="b" data-do="toggle" aria-pressed="${S.on}">${S.on ? 'Aan' : 'Uit'}</button>${S.sure ? sure : ''}</div>
+  <div class="it"><div class="new"><b>Bureaublad gebruiken</b><div class="dim sm">${S.on ? 'Aan. Sessies die direct op deze computer werken, kunnen vragen om mee te kijken en iets te doen. Ze vragen het per taak: één programma en een korte tijd. Daarbinnen klikken en typen ze zonder vragen.' : 'Uit. Geen enkel model ziet je scherm.'}</div>${S.on ? `<div class="${S.st === 'broken' ? 'bad' : 'dim'} sm">DeskDive ${S.st === 'broken' ? 'start niet' : 'staat klaar'}</div>` : ''}</div><button class="b" data-do="toggle" aria-pressed="${S.on}">${S.on ? 'Aan' : 'Uit'}</button>${S.sure ? sure : ''}</div>
   <h1>Mappen</h1><p class="dim sm">Per map en per account kies je wie het bureaublad mag gebruiken.</p>
   <div class="it"><div><b>administratie</b> <span class="dim sm">direct</span><div style="margin-top:12px">${level('huis', 'Eigen modellen')}${level('extern', 'Claude')}</div>${S.on ? '' : '<p class="dim sm">Zet eerst “Bureaublad gebruiken” aan.</p>'}</div></div>
   <div class="it"><div><b>website</b> <span class="dim sm">sandbox</span><div class="dim sm">Het bureaublad kan hier niet: sessies in de sandbox komen er niet bij.</div></div></div></div>`;
@@ -142,7 +144,7 @@ function settings() {
 // ---- The controls of the prototype ----
 const pick = (what, list, now) => `<div class="ops">${Object.entries(list).map(([k, n]) => `<button class="b" data-do="${what}:${k}" aria-pressed="${k === now}">${n}</button>`).join('')}</div>`;
 const controls = () => `<h2>Variant</h2>${pick('v', VARIANTS, S.v)}<h2>Waar kijk je</h2>${pick('dev', {phone: 'Telefoon', window: 'Venster op studio-pc'}, S.dev)}<h2>Pagina</h2>${pick('page', {chat: 'Gesprek', set: 'Instellingen'}, S.page)}<h2>Toestand</h2>${pick('st', STATES, S.st)}
-  <h2>Aangenomen</h2><ul><li>Bij Instellingen heeft wat nieuw is een lichte rand.</li><li>Mag een model eenmaal meekijken, dan geef je akkoord voor een handeling alleen op een ander apparaat. De eerste vraag kan ook in het venster.</li><li>Workmate staat zwart op elke schermafdruk, en een klik daarop wordt geweigerd.</li><li>Er is één schakelaar per computer, en daarna een recht per map en account. “Ja, zonder vragen” bestaat niet.</li><li>Eén sessie tegelijk gebruikt het scherm.</li><li>Een model zonder beeld krijgt het bureaublad niet.</li></ul>`;
+  <h2>Aangenomen</h2><ul><li>Bij Instellingen heeft wat nieuw is een lichte rand.</li><li>Eén akkoord geldt voor één programma en 10 of 30 minuten. Een ander programma vraagt opnieuw.</li><li>Het tempo hier is nagespeeld. In het echt bepaalt het model hoe snel elke stap gaat.</li><li>Zolang een sessie het scherm gebruikt, geef je akkoord alleen op een ander apparaat. De eerste vraag kan ook in het venster.</li><li>Live beelden worden niet bewaard op de server.</li><li>Workmate staat zwart op elke schermafdruk, en een klik daarop wordt geweigerd. Een opdrachtvenster kan geen taak krijgen.</li><li>Er is één schakelaar per computer, en daarna een recht per map en account. “Ja, zonder vragen” bestaat niet.</li><li>Eén sessie tegelijk gebruikt het scherm.</li><li>Een model zonder beeld krijgt het bureaublad niet.</li></ul>`;
 
 function draw() {
   document.getElementById('side').innerHTML = `<button class="row" data-do="chat" aria-current="${S.page === 'chat'}"><b>Factuur klaarzetten</b><small>administratie · studio-pc</small></button><div class="row"><b>Handleiding bijwerken</b><small>${S.st === 'busy' ? '▣ gebruikt het scherm' : 'website · klaar'}</small></div><div class="grow"></div><button class="row" data-do="settings" aria-current="${S.page === 'set'}"><b>Instellingen</b></button>`;
@@ -155,16 +157,18 @@ function draw() {
 const safe = t => t.replace(/[&<>]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;'}[c]));
 function act(what) {
   const [k, v] = what.split(':');
-  if (v) { S[k] = v; if (k === 'st') { S.page = 'chat'; S.said = [] } if (k === 'v') { S.page = 'chat'; history.replaceState(null, '', '#' + v) } return }
-  const to = {look: 'act1', act1: 'act2', act2: 'done'};
+  if (v) { S[k] = v; if (k === 'mins') S.mins = +v; if (k === 'st') { S.page = 'chat'; S.said = []; S.n = 0 } if (k === 'v') { S.page = 'chat'; history.replaceState(null, '', '#' + v) } return }
   ({box: () => S.box = !S.box, chat: () => S.page = 'chat', settings: () => S.page = 'set',
-    yes: () => S.st = to[S.st], no: () => S.st = 'refused', stop: () => S.st = 'stopped', resume: () => S.st = 'act2',
-    again: () => S.st = 'look', wait: () => S.st = 'look', take: () => S.st = 'look', model: () => S.st = 'look', retry: () => S.st = 'look',
+    yes: () => { S.n = S.st === 'other' ? 2 : 0; S.st = 'live' }, no: () => S.st = S.st === 'other' ? 'stopped' : 'refused', stop: () => S.st = 'stopped', resume: () => { S.st = 'live'; S.n = 2 }, more: () => { S.st = 'live'; S.n = 2 }, skip: () => { S.st = 'live'; S.n = 2 },
+    again: () => S.st = 'ask', wait: () => S.st = 'ask', take: () => S.st = 'ask', model: () => S.st = 'ask', retry: () => S.st = 'ask',
     toggle: () => { if (S.on) { S.on = false; if (using()) S.st = 'stopped' } else S.sure = true }, on: () => { S.on = true; S.sure = false }, cancel: () => S.sure = false,
     send: () => { const t = document.querySelector('.cmp textarea').value.trim(); if (t) S.said.push(safe(t)) }})[k]?.();
 }
 document.addEventListener('click', e => { const b = e.target.closest('[data-do]'); if (b) { act(b.dataset.do); draw() } });
 document.addEventListener('change', e => { const r = e.target.dataset.right; if (r) { S.right[r] = e.target.value; draw() } });
+// Plays the live steps, one after the other.
+function tick() { if (S.st !== 'live' || S.page !== 'chat' || !S.on || S.box) return; if (S.n < STEPS.length - 1) S.n++; else S.st = 'done'; draw() }
+setInterval(tick, 1600);
 const address = () => { const v = location.hash.slice(1); if (VARIANTS[v]) S.v = v; draw() };
 addEventListener('hashchange', address); address();
 </script>
