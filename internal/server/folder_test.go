@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"path/filepath"
 	"testing"
 
@@ -66,7 +67,16 @@ func TestFromAPhoneRightsOnlyGetNarrower(t *testing.T) {
 			t.Errorf("%s: %d, want %d", c.name, got, c.want)
 		}
 	}
+	// A narrowing can come twice around connecting; the app passes over that.
+	var had int64
+	news := func(t *testing.T, r *bufio.Reader) (c wire.Command) {
+		t.Helper()
+		for c = command(t, r); c.Cut != nil && c.Cut.N <= had; c = command(t, r) {
+		}
+		return c
+	}
 	first := command(t, cmds)
+	had = first.Cut.N
 	if first.Type != wire.Narrow || first.Cut == nil || first.Cut.Folder != "shop" || first.Cut.Account != "Claude" || first.Cut.What != wire.Net || first.Cut.To != wire.No {
 		t.Fatalf("%+v %+v", first, first.Cut)
 	}
@@ -85,11 +95,13 @@ func TestFromAPhoneRightsOnlyGetNarrower(t *testing.T) {
 	// What one computer narrows reaches the others, but not itself. An unlinked
 	// folder is only that on its own computer.
 	n.do("laptop", "key2", "POST", "/api/app/cuts", []wire.Cut{{Folder: "shop", Kind: wire.Claude, Account: "Claude", What: wire.Push, To: wire.No}})
-	if c := command(t, cmds); c.Cut == nil || c.Cut.What != wire.Push || c.Cut.N <= first.Cut.N {
+	c := news(t, cmds)
+	if c.Cut == nil || c.Cut.What != wire.Push {
 		t.Errorf("%+v", c)
 	}
+	had = c.Cut.N
 	set("phone", "", wire.Link, wire.No)
-	if c := command(t, cmds); c.Cut == nil || c.Cut.What != wire.Link || c.Cut.Account != "" {
+	if c := news(t, cmds); c.Cut == nil || c.Cut.What != wire.Link || c.Cut.Account != "" {
 		t.Errorf("%+v", c.Cut)
 	}
 	again, err := openCuts(filepath.Join(n.srv.opt.Dir, "cuts.jsonl"))

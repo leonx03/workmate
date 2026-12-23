@@ -101,6 +101,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/sessions/{id}/messages", s.viewer(s.message))
 	s.mux.HandleFunc("POST /api/sessions/{id}/answer", s.viewer(s.answer))
 	s.mux.HandleFunc("POST /api/sessions/{id}/stop", s.viewer(s.stopTurn))
+	s.mux.HandleFunc("POST /api/sessions/{id}/archive", s.viewer(s.archive))
+	s.mux.HandleFunc("DELETE /api/sessions/{id}", s.viewer(s.deleteSession))
 	s.mux.HandleFunc("POST /api/devices/{id}/approve", s.viewer(s.approve))
 	s.mux.HandleFunc("DELETE /api/devices/{id}", s.viewer(s.remove))
 	s.mux.HandleFunc("GET /api/app/link", s.computer(s.link))
@@ -295,7 +297,7 @@ func (s *Server) pushEvents(id string, evs []wire.Event) {
 func visible(evs []wire.Event) []wire.Event {
 	out := make([]wire.Event, 0, len(evs))
 	for _, ev := range evs {
-		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Branch, wire.PRs}, ev.Kind) {
+		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Branch, wire.PRs, wire.Archive}, ev.Kind) {
 			ev.Src, ev.N = "", 0
 			out = append(out, ev)
 		}
@@ -555,6 +557,68 @@ func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request, _ caller) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// atWork refuses what cannot be done to a session while its agent works. A
+// computer that is off does not count: it may never come back.
+func (s *Server) atWork(w http.ResponseWriter, sum wire.Session) bool {
+	if (sum.State == wire.Running || sum.State == wire.Asking) && s.linkOf(sum.Computer) != nil {
+		http.Error(w, "this session is still at work; stop it first", http.StatusConflict)
+		return true
+	}
+	return false
+}
+
+func (s *Server) archive(w http.ResponseWriter, r *http.Request, c caller) {
+	var q struct{ OK bool }
+	if !read(w, r, 1<<10, &q) {
+		return
+	}
+	sum, err := s.store.Session(r.PathValue("id"))
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if q.OK && s.atWork(w, sum) {
+		return
+	}
+	if sum.Archived != q.OK {
+		evs, err := s.store.Append(sum.ID, wire.Event{Kind: wire.Archive, OK: q.OK, By: c.name})
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		s.pushEvents(sum.ID, evs)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request, c caller) {
+	// An agent could otherwise wipe out what it did.
+	if !c.mayApprove {
+		http.Error(w, "a computer that runs agents cannot delete sessions; use a phone", http.StatusForbidden)
+		return
+	}
+	sum, err := s.store.Session(r.PathValue("id"))
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if s.atWork(w, sum) {
+		return
+	}
+	if err := s.store.Delete(sum.ID); err != nil {
+		fail(w, err)
+		return
+	}
+	s.clearPartial(sum.ID)
+	s.pushState()
+	if l := s.linkOf(sum.Computer); l != nil {
+		l.send(forget(sum.ID))
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func forget(id string) wire.Command { return wire.Command{Type: wire.Forget, Session: id, ID: id} }
+
 func (s *Server) approve(w http.ResponseWriter, r *http.Request, c caller) {
 	if !c.mayApprove {
 		http.Error(w, "a computer that runs agents cannot approve devices; use a phone or the server", http.StatusForbidden)
@@ -695,7 +759,14 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	if hello.Rights != nil {
 		for _, x := range s.cuts.after(c.id, hello.Cut) {
-			l.send(wire.Command{Type: wire.Narrow, Cut: &x})
+			if !send(sse("command", wire.Command{Type: wire.Narrow, Cut: &x})) {
+				return
+			}
+		}
+	}
+	for _, id := range s.store.Deleted(c.id) {
+		if !send(sse("command", forget(id))) {
+			return
 		}
 	}
 	s.pushState()
@@ -758,6 +829,12 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 	for i := 0; i < len(batch); {
 		id := batch[i].Session
 		sum, err := s.store.Session(id)
+		if ev := batch[i].Event; errors.Is(err, store.ErrUnknown) && ev.Kind == wire.Got && ev.ID == wire.Forget+":"+id {
+			if err := s.store.Forgotten(id, c.id); err != nil {
+				fail(w, err)
+				return
+			}
+		}
 		if err != nil || sum.Computer != c.id {
 			i++ // not a session of this computer: nothing to keep
 			continue

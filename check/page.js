@@ -59,6 +59,11 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await shot(p, 'session');
   const wide = await p.evaluate(() => document.documentElement.scrollWidth > innerWidth);
   must(!wide, 'nothing is wider than the phone');
+  const edges = await p.evaluate(() => ['#log>.a', '#log>.end', '.who', '.cmp', '#log'].map(q => {
+    const e = document.querySelector(q), r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    return q === '#log' ? [r.left + parseFloat(s.paddingLeft), r.left + e.clientWidth - parseFloat(s.paddingRight)] : [r.left, r.right];
+  }).map(x => x.map(Math.round).join(' to ')));
+  must(new Set(edges).size === 1, 'the conversation and the message box share their edges: ' + edges.join(', '));
   await choose(p, 'Claude', /^Opus/, 'low', 'Automatic');
   must(await p.getByRole('button', {name: /^Opus .* · low · automatic ▾$/}).isVisible(), 'provider, model, effort and the account that Workmate chooses');
   must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'the choice of effort fits too');
@@ -86,7 +91,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.goBack();
 
   const row = p.getByRole('button', {name: /echo one > same.txt/});
-  await row.getByText('#7 changes requested').waitFor();
+  await row.getByText('#7 changes requested · checks running').waitFor();
   await shot(p, 'list-prs');
   await row.click();
   const link = p.getByRole('link', {name: /#7 changes requested/});
@@ -95,6 +100,44 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   must(await link.evaluate(a => { const [x, y] = [...a.children].map(e => e.getBoundingClientRect()); return x.right <= y.left && a.children[0].scrollWidth <= Math.ceil(x.width) }), 'the state does not run into the title');
   await shot(p, 'prs');
   await p.goBack();
+
+  const group = name => p.locator('#list details').filter({has: p.locator('summary b', {hasText: name})});
+  must(await group('Waiting for human').getByRole('button', {name: /echo one > same.txt/}).isVisible(), 'a review that asks for changes waits for a human');
+  await group('Waiting for CI').getByRole('button', {name: /echo two > same.txt/}).waitFor();
+  must(true, 'checks that run wait for CI');
+  const wrong = await p.evaluate(() => {
+    const on = state.computers.find(c => c.online).id, pr = (state, checks) => ({state, checks, number: 1});
+    return [
+      ['human', {state: 'asking'}], ['human', {state: 'failed'}], ['human', {prs: [pr('review', 'passed')]}], ['human', {prs: [pr('approved', 'failed')]}],
+      ['human', {prs: [pr('changes', 'running')]}], ['ci', {prs: [pr('draft', 'running')]}], ['ci', {prs: [pr('merged'), pr('review', 'running')]}],
+      ['agent', {state: 'running', queued: true}], ['agent', {state: 'running', computer: 'off'}], ['busy', {state: 'running'}],
+      ['inactive', {}], ['inactive', {prs: [pr('merged'), pr('closed')]}],
+      ['archived', {archived: true}], ['archived', {archived: true, state: 'failed'}], ['archived', {archived: true, state: 'running', computer: 'off'}], ['human', {archived: true, state: 'asking'}],
+    ].filter(([want, s]) => group({state: 'idle', computer: on, ...s}) !== want).map(x => JSON.stringify(x));
+  });
+  must(!wrong.length, 'each session is in the group it belongs in' + wrong.map(x => '\n  not ' + x).join(''));
+  const first = group('Inactive').getByRole('button', {name: /hello from seat 2/});
+  await first.click();
+  const menu = () => p.getByRole('button', {name: 'Archive or delete'}).click();
+  await menu();
+  await shot(p, 'put-away');
+  must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'the choice to archive or delete fits');
+  await p.getByRole('button', {name: 'Archive', exact: true}).click();
+  await group('Archived').waitFor();
+  must(await group('Inactive').getByText('hello from seat 2').count() === 0 && !await group('Archived').getByText('hello from seat 2').isVisible(), 'an archived session is out of sight');
+  await group('Archived').locator('summary').click();
+  await shot(p, 'groups');
+  await group('Archived').getByRole('button', {name: /hello from seat 2/}).click();
+  await menu();
+  await p.getByRole('button', {name: 'Take back'}).click();
+  await p.goBack();
+  await group('Inactive').getByRole('button', {name: /hello from seat 2/}).click();
+  must(true, 'and comes back');
+  await menu();
+  p.once('dialog', d => d.accept());
+  await p.getByRole('button', {name: 'Delete', exact: true}).click();
+  await p.waitForFunction(() => !location.hash.slice(1) && !document.querySelector('#list').textContent.includes('hello from seat 2'));
+  must(!await p.evaluate(() => JSON.stringify(localStorage).includes('hello from seat 2')), 'a deleted session is gone, also from the phone');
 
   // The limit of the plan: the list within half a second, the second time.
   await p.reload();
@@ -121,6 +164,10 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.getByText(/Approved: Bash echo window/).waitFor();
   await p.locator('#head').getByText('· low').waitFor();
   must(true, 'the window answers its own agent, and the phone sees it');
+  await w.getByRole('button', {name: 'Archive or delete'}).click();
+  must(await w.getByRole('button', {name: 'Delete', exact: true}).isDisabled(), 'a computer that runs agents cannot delete');
+  await shot(w, 'window-put-away');
+  await w.getByRole('button', {name: 'Close'}).click();
   await shot(w, 'window');
   await w.getByRole('button', {name: 'Settings'}).click();
   await w.getByText('Link a folder').waitFor();
@@ -130,7 +177,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await w.waitForFunction(() => document.querySelector('select[aria-label="Claude: Push"]')?.value === 'no');
   must(await card.getByRole('button', {name: 'Sandbox', exact: true}).getAttribute('aria-pressed') === 'false', 'the window shows a folder and changes a right');
   await shot(w, 'window-folder');
-  await p.goBack();
+  if (await p.getByRole('button', {name: 'Back to the list'}).isVisible()) await p.goBack();
   await p.getByRole('button', {name: 'Settings'}).click();
   const far = p.locator('details').filter({hasText: 'direct'}).first();
   await far.locator('summary').click();

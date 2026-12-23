@@ -285,6 +285,28 @@ func (a *App) push(session string, w work) (string, bool) {
 	return "Pushed " + branch + ".\n" + out, true
 }
 
+// emptyBox removes the files of a session from the sandbox, unless they hold
+// work that is nowhere else.
+func (a *App) emptyBox(ctx context.Context, session string, w work) error {
+	b, err := a.opt.Sandbox.Start(ctx, session, w.Account, a.gate("", agent.Account{}))
+	if err != nil {
+		return err
+	}
+	defer b.Close()
+	clean, err := b.Clean(ctx, filepath.Base(w.Box), w.Base)
+	if err == nil && !clean {
+		err = git.ErrWork
+	}
+	if err != nil {
+		return err
+	}
+	b.Close()
+	for !b.Over() && ctx.Err() == nil {
+		pause(ctx, 50*time.Millisecond)
+	}
+	return a.opt.Sandbox.Forget(ctx, session)
+}
+
 // ---- Signing in ----
 
 // signing is a sign-in inside the sandbox that is not finished. The agent

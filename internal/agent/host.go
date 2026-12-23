@@ -118,6 +118,8 @@ type run struct {
 	asked time.Time     // since when a person is asked something
 	spent time.Duration // on waiting for a person, in this turn
 	ended string        // why Workmate stopped it, if it did
+
+	gone chan struct{} // closed when the program has ended
 }
 
 // question waits for a person.
@@ -254,7 +256,7 @@ func (h *Host) Send(j Job, text string) error {
 }
 
 func (h *Host) start(j Job) (*run, error) {
-	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, box: j.Box, stderr: &tail{}, asks: map[string]question{}}
+	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, box: j.Box, stderr: &tail{}, asks: map[string]question{}, gone: make(chan struct{})}
 	args := codexArgs(j)
 	var env []string
 	if j.Box != nil {
@@ -506,6 +508,14 @@ func (h *Host) Interrupt(session string) {
 	}
 }
 
+// Stop ends the agent of a session, and waits until it is gone.
+func (h *Host) Stop(session string) {
+	if r := h.get(session); r != nil {
+		r.stop(closed)
+		<-r.gone
+	}
+}
+
 // Close stops all agents and what they started.
 func (h *Host) Close() {
 	h.mu.Lock()
@@ -568,6 +578,7 @@ func (r *run) read(out io.Reader) {
 		delete(r.host.all, r.session)
 	}
 	r.host.mu.Unlock()
+	defer close(r.gone)
 	if busy {
 		if why == "" {
 			why = r.stderr.last()

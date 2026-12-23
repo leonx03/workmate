@@ -52,7 +52,8 @@ type world struct {
 	window  http.Handler
 	stopApp func()
 	github  *github.Client
-	review  atomic.Value // what the made-up GitHub says of a pull request
+	checks  atomic.Value // how the made-up GitHub says that checks are doing
+	unhappy atomic.Value // the branch on which its reviewer asks for changes
 }
 
 func (w *world) compose(stdin string, args ...string) string {
@@ -363,7 +364,7 @@ func TestQuickCheck(t *testing.T) {
 	step("a session keeps to its account, and goes to another model halfway")
 
 	w.ownCopies(computer)
-	step("two sessions in one folder do not touch each other's files, and show their pull requests")
+	step("two sessions in one folder do not touch each other's files, and show their pull requests; deleting one keeps work that is nowhere else")
 
 	stats, _ := exec.Command("docker", "stats", "--no-stream", "--format", "{{.MemUsage}}", "workmate-check-server-1").Output()
 	t.Logf("server memory: %s", strings.TrimSpace(string(stats)))
@@ -443,7 +444,8 @@ func (w *world) secondAccount(computer string) {
 
 // fakeGitHub knows one pull request for each branch that is asked for.
 func (w *world) fakeGitHub() *github.Client {
-	w.review.Store("REVIEW_REQUIRED")
+	w.unhappy.Store("")
+	w.checks.Store("PENDING")
 	s := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost { // only questions, so it does not pass for the window of the app
 			http.NotFound(rw, r)
@@ -453,8 +455,13 @@ func (w *world) fakeGitHub() *github.Client {
 		json.NewDecoder(r.Body).Decode(&q)
 		data := map[string]any{}
 		for i := 0; q.Variables[fmt.Sprint("b", i)] != nil; i++ {
+			review := "REVIEW_REQUIRED"
+			if q.Variables[fmt.Sprint("b", i)] == w.unhappy.Load() {
+				review = "CHANGES_REQUESTED"
+			}
 			data[fmt.Sprint("r", i)] = map[string]any{"pullRequests": map[string]any{"nodes": []any{map[string]any{
-				"number": 7, "title": "Work of " + fmt.Sprint(q.Variables[fmt.Sprint("b", i)]), "state": "OPEN", "reviewDecision": w.review.Load(),
+				"number": 7, "title": "Work of " + fmt.Sprint(q.Variables[fmt.Sprint("b", i)]), "state": "OPEN", "reviewDecision": review,
+				"commits":    map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"statusCheckRollup": map[string]any{"state": w.checks.Load()}}}}},
 				"repository": map[string]any{"nameWithOwner": "someone/thing"}, "headRepositoryOwner": map[string]any{"login": "someone"}}}}}
 		}
 		json.NewEncoder(rw).Encode(map[string]any{"data": data})
@@ -503,7 +510,7 @@ func (w *world) ownCopies(computer wire.Computer) {
 		}
 		w.until("the pull request of the session", func() bool {
 			s := row(id)
-			return s.Branch == "workmate/"+id[:8] && len(s.PRs) == 1 && s.PRs[0].State == wire.Review && strings.HasSuffix(s.PRs[0].Title, s.Branch)
+			return s.Branch == "workmate/"+id[:8] && len(s.PRs) == 1 && s.PRs[0].State == wire.Review && s.PRs[0].Checks == wire.ChecksRunning && strings.HasSuffix(s.PRs[0].Title, s.Branch)
 		})
 	}
 	if _, err := os.Stat(filepath.Join(w.folder, "same.txt")); err == nil {
@@ -511,7 +518,7 @@ func (w *world) ownCopies(computer wire.Computer) {
 	}
 
 	// After a restart the agent goes on in its own copy, and hears of a review.
-	w.review.Store("CHANGES_REQUESTED")
+	w.unhappy.Store("workmate/" + ids[0][:8])
 	w.stopApp()
 	w.startApp()
 	w.until("the review shows", func() bool { s := row(ids[0]); return len(s.PRs) == 1 && s.PRs[0].State == wire.Changes })
@@ -519,6 +526,40 @@ func (w *world) ownCopies(computer wire.Computer) {
 	w.waitEvent(ids[0], wire.Done, 2) // reading in its own copy needs no approval
 	if ev := w.waitEvent(ids[0], wire.Result, 2); strings.TrimSpace(ev.Text) != "one" {
 		w.t.Errorf("after a restart it finds %q", ev.Text)
+	}
+
+	// A third one, to delete: first with work in its copy, then without.
+	for _, c := range []struct {
+		text string
+		goes bool
+	}{{"run: echo three > same.txt", false}, {"run: echo nothing", true}} {
+		var made struct{ ID string }
+		q := map[string]string{"computer": computer.ID, "folder": w.folder, "account": computer.Accounts[0].ID, "text": c.text}
+		if code, text := do(w.phone, "POST", "/api/sessions", q, &made); code != 200 {
+			w.t.Fatal(code, text)
+		}
+		if c.goes {
+			w.waitEvent(made.ID, wire.Done, 1)
+		} else {
+			approve(made.ID, 1)
+		}
+		if code, text := do(w.phone, "DELETE", "/api/sessions/"+made.ID, nil, nil); code != 204 {
+			w.t.Fatal(code, text)
+		}
+		if row(made.ID).ID != "" {
+			w.t.Error("a deleted session is still in the list")
+		}
+		// Once the server forgot it too, the computer is done with it.
+		w.until("the computer cleans up", func() bool {
+			dir := w.t.TempDir()
+			w.compose("", "cp", "server:/data/sessions/.", dir)
+			all, _ := filepath.Glob(filepath.Join(dir, "*.jsonl"))
+			_, err := os.Stat(filepath.Join(dir, made.ID+".gone"))
+			return len(all) > 0 && err != nil
+		})
+		if _, err := os.Stat(filepath.Join(w.folder, ".workmate", made.ID[:8])); (err != nil) != c.goes {
+			w.t.Errorf("after deleting %q: %v", c.text, err)
+		}
 	}
 }
 

@@ -312,6 +312,19 @@ func (b *Box) Has(ctx context.Context, folder string) bool {
 	return err == nil
 }
 
+// Clean reports whether nothing would be lost with the files of the session:
+// all is committed, and the app has those commits.
+func (b *Box) Clean(ctx context.Context, folder, since string) (bool, error) {
+	out, err := run(b.Command(ctx, "/", "/opt/box/clean", folder, since))
+	return strings.TrimSpace(string(out)) == "clean", err
+}
+
+// Forget removes the files of a session. Its sandbox must have ended.
+func (e *Engine) Forget(ctx context.Context, session string) error {
+	_, err := run(e.command(ctx, "volume", "rm", "--force", e.volume(session)))
+	return err
+}
+
 const maxBundle = 1 << 30
 
 // GiveBack writes the commits since a known one as a bundle. It reports

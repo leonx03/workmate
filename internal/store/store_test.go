@@ -145,3 +145,60 @@ func TestOpeningManySessionsIsFast(t *testing.T) {
 		t.Fatal("sessions missing")
 	}
 }
+
+func TestArchive(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	id, _, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x"}, "hi", "me")
+	was, _ := s.Session(id)
+	if !was.Queued {
+		t.Error("a message that no agent took does not wait")
+	}
+	s.Append(id, wire.Event{Kind: wire.Archive, OK: true, At: was.Updated + 1000})
+	for _, x := range []*Store{s, open(t, dir)} {
+		if now, _ := x.Session(id); !now.Archived || now.Updated != was.Updated {
+			t.Errorf("%+v", now)
+		}
+	}
+	s.Append(id, wire.Event{Kind: wire.User, ID: "2", Text: "go on"})
+	if now, _ := s.Session(id); now.Archived {
+		t.Error("a new message does not bring it back")
+	}
+}
+
+func TestDeletedStaysDeleted(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	id, _, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x"}, "a secret", "me")
+	path := filepath.Join(dir, id+".jsonl")
+	data, _ := os.ReadFile(path)
+	late, _ := s.get(id) // a writer that was already on its way
+	if err := s.Delete(id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := late.add([]wire.Event{{Kind: wire.Text, Text: "late"}}); err != ErrUnknown {
+		t.Errorf("a late write: %v", err)
+	}
+	os.WriteFile(path, data, 0o600) // as if the server fell over halfway
+	s = open(t, dir)
+	if _, err := s.Session(id); err != ErrUnknown || len(s.List()) != 0 {
+		t.Error("it came back")
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "*"))
+	for _, f := range files {
+		if b, _ := os.ReadFile(f); strings.Contains(string(b), "secret") {
+			t.Errorf("%s still holds the conversation", f)
+		}
+	}
+	if got := s.Deleted("pc"); len(got) != 1 || len(s.Deleted("other")) != 0 {
+		t.Errorf("its computer has to hear %q", got)
+	}
+	s.Forgotten(id, "other")
+	if len(s.Deleted("pc")) != 1 {
+		t.Error("another computer spoke for it")
+	}
+	s.Forgotten(id, "pc")
+	if files, _ := filepath.Glob(filepath.Join(dir, "*")); len(open(t, dir).Deleted("pc")) != 0 || len(files) != 0 {
+		t.Errorf("left behind: %q", files)
+	}
+}

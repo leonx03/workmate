@@ -400,6 +400,10 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	if again {
 		return
 	}
+	if c.Type == wire.Forget {
+		a.forget(ctx, c)
+		return
+	}
 	// Confirmed first: after a crash a lost turn is shown as stopped, while a
 	// message carried out twice could do damage twice.
 	a.outbox.add(c.Session, wire.Event{Kind: wire.Got, ID: id, At: time.Now().UnixMilli()})

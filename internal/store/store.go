@@ -40,6 +40,7 @@ type session struct {
 	asks    map[string]wire.Event
 	pending []wire.Event     // messages and answers the computer did not confirm
 	seen    map[string]int64 // highest N per Src
+	gone    bool             // deleted
 }
 
 // Store is a folder of sessions.
@@ -47,6 +48,10 @@ type Store struct {
 	dir string
 	mu  sync.RWMutex
 	all map[string]*session
+
+	// Deleted sessions that their computer did not hear about yet, with that
+	// computer. On disk each is a file that holds only its name.
+	gone map[string]string
 }
 
 // Open reads the sessions in dir, and makes the folder if needed.
@@ -58,13 +63,32 @@ func Open(dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{dir: dir, all: map[string]*session{}}
+	s := &Store{dir: dir, all: map[string]*session{}, gone: map[string]string{}}
+	deleted, err := filepath.Glob(filepath.Join(dir, "*"+goneExt))
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range deleted {
+		id := strings.TrimSuffix(filepath.Base(f), goneExt)
+		if !goodID.MatchString(id) {
+			continue
+		}
+		computer, err := os.ReadFile(f)
+		if err != nil {
+			return nil, err
+		}
+		// A crash may have come between.
+		if err := os.Remove(filepath.Join(dir, id+".jsonl")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		s.gone[id] = string(computer)
+	}
 	var wg sync.WaitGroup
 	var firstErr error
 	slots := make(chan struct{}, runtime.NumCPU())
 	for _, f := range files {
 		id := strings.TrimSuffix(filepath.Base(f), ".jsonl")
-		if !goodID.MatchString(id) {
+		if _, deleted := s.gone[id]; deleted || !goodID.MatchString(id) {
 			continue
 		}
 		wg.Add(1)
@@ -129,7 +153,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	s.size += size
 	ev.Seq = int64(len(s.starts))
 	s.sum.Last = ev.Seq
-	if ev.At > s.sum.Updated {
+	if ev.At > s.sum.Updated && ev.Kind != wire.Archive {
 		s.sum.Updated = ev.At
 	}
 	if ev.Src != "" && ev.N > s.seen[ev.Src] {
@@ -143,7 +167,10 @@ func (s *session) apply(ev wire.Event, size int64) {
 		if s.sum.State != wire.Asking {
 			s.sum.State = wire.Running
 		}
+		s.sum.Archived = false // who goes on with it, wants to see it
 		s.pending = append(s.pending, ev)
+	case wire.Archive:
+		s.sum.Archived = ev.OK
 	case wire.Text, wire.Tool:
 		if s.sum.State != wire.Asking {
 			s.sum.State = wire.Running
@@ -197,6 +224,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.sum.State = wire.Failed
 		}
 	}
+	s.sum.Queued = s.sum.State == wire.Running && s.turns == 0 && slices.ContainsFunc(s.pending, func(p wire.Event) bool { return p.Kind == wire.User })
 }
 
 // CommandID names a message or answer, for the computer to confirm.
@@ -222,6 +250,60 @@ func (s *Store) Create(row wire.Session, text, by string) (string, []wire.Event,
 	s.all[id] = ses
 	s.mu.Unlock()
 	return id, evs, nil
+}
+
+const goneExt = ".gone"
+
+// Delete removes a session for good. Its computer still has to clean up: see
+// Deleted.
+func (s *Store) Delete(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ses := s.all[id]
+	if ses == nil {
+		return ErrUnknown
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	// First the note, so that after a crash the rest still happens.
+	if err := WriteFile(filepath.Join(s.dir, id+goneExt), []byte(ses.sum.Computer)); err != nil {
+		return err
+	}
+	ses.gone = true
+	delete(s.all, id)
+	s.gone[id] = ses.sum.Computer
+	if err := os.Remove(ses.path); err != nil {
+		return err
+	}
+	syncDir(s.dir)
+	return nil
+}
+
+// Deleted lists the deleted sessions that a computer did not clean up yet.
+func (s *Store) Deleted(computer string) []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := []string{}
+	for id, c := range s.gone {
+		if c == computer {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// Forgotten notes that the computer of a deleted session cleaned up.
+func (s *Store) Forgotten(id, computer string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c, ok := s.gone[id]; !ok || c != computer {
+		return nil
+	}
+	if err := os.Remove(filepath.Join(s.dir, id+goneExt)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	delete(s.gone, id)
+	return nil
 }
 
 func (s *Store) get(id string) (*session, error) {
@@ -267,6 +349,9 @@ func (s *session) add(evs []wire.Event) ([]wire.Event, error) {
 }
 
 func (s *session) addLocked(evs []wire.Event) ([]wire.Event, error) {
+	if s.gone {
+		return nil, ErrUnknown
+	}
 	var buf bytes.Buffer
 	var out []wire.Event
 	var sizes []int64
@@ -324,6 +409,9 @@ func (s *Store) Events(id string, after, before int64, limit int) ([]wire.Event,
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
+	if ses.gone {
+		return nil, ErrUnknown
+	}
 	n := int64(len(ses.starts))
 	from, to := max(after, 0), n
 	if before > 0 {

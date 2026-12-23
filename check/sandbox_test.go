@@ -346,7 +346,6 @@ func TestSandbox(t *testing.T) {
 					}
 					s.wait(wire.Done)
 				}
-				s.result("run: rm leak out env plain")
 				t.Log("✓ the agent itself cannot be led to its sign-in")
 			}
 
@@ -473,7 +472,25 @@ func TestSandbox(t *testing.T) {
 			if rights.Find(r.core.Config().Folders, r.folder).Who[k.account].Push != wire.No {
 				t.Error("the tools of Workmate are gone")
 			}
+			// Deleted, it leaves nothing behind but work that is nowhere else.
+			volume := engine + "-session-" + s.id
+			there := func() bool {
+				return strings.TrimSpace(r.docker("volume", "ls", "--quiet", "--filter", "name="+volume)) != ""
+			}
+			if k.account == "own" {
+				s.result("run: git clean -fdq")
+			}
+			r.until("the session is deleted", func() bool { code, _ := r.phone("DELETE", "/api/sessions/"+s.id, nil, nil); return code == 204 })
+			if k.account == "own" {
+				r.until("its files go", func() bool { return !there() && !git.HasBranch(t.Context(), r.folder, branch) })
+			} else {
+				time.Sleep(3 * time.Second)
+				if !there() || !git.HasBranch(t.Context(), r.folder, branch) {
+					t.Error("work that was not committed is lost")
+				}
+			}
 			r.set(k.account, wire.Who, wire.No)
+			t.Log("✓ a deleted session keeps only work that is nowhere else")
 			t.Log("✓ a session goes on in a new sandbox with its files and tools")
 		})
 	}

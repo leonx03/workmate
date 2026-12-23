@@ -138,16 +138,45 @@ Two sessions in one folder must not get in each other's way. In a folder with gi
 - Making the copy starts no hooks from the repository, because an agent could have written those.
 - A copy keeps sessions apart. It is not a wall: see [Safety](#safety).
 
-Still to do: cleaning up copies. For now they stay until you remove them with `git worktree remove`.
+A copy goes when its session is [deleted](#archiving-and-deleting), unless it holds work that is nowhere else.
 
 ### Pull requests
 
-Each session shows its pull requests on GitHub, in the list and above the conversation: draft, waiting for review, approved, changes requested, merged or closed.
+Each session shows its pull requests on GitHub, in the list and above the conversation: draft, waiting for review, approved, changes requested, merged or closed. While one is open, it also says that its checks (CI) are running or failed.
 
 - They are found by the branches on which the session committed, and by `gh pr create`. A branch that a session only looked at does not count, nor does one with the same name from a stranger's fork.
 - The app asks GitHub after each turn and every minute while a pull request is open.
 - It uses the sign-in that is on the computer already: that of `gh`, or the one git pushes with. There is nothing to add, and the sign-in does not go to the server. Once [Connectors](#connectors) exist, that sign-in takes over.
 - If a repository has no rule that asks for reviews, GitHub draws no conclusion. Workmate then takes the last word of each reviewer who may write.
+
+### Groups in the list
+
+The list says who or what has to do something now. A session is in one group, the first that fits:
+
+| Group | What is in it |
+| --- | --- |
+| **Waiting for human** | The agent asks something, or stopped with an error. Or a pull request needs you: changes requested, failed checks, a review, or merging |
+| **Waiting for CI** | The checks of a pull request are running, and nothing else needs you |
+| **Waiting for agent** | You sent a message, and no agent works on it yet or any more, because the computer is off |
+| **In progress** | The agent is at work |
+| **Inactive** | The agent is finished, and no pull request is open |
+| **Archived** | You put it away. This group starts folded |
+
+A session that hits the limit of its account stops with an error, so it waits for a human: nothing sends the message again by itself.
+
+### Archiving and deleting
+
+**Archiving** puts a session out of sight and changes nothing else. You can take it back, and a new message does that too. An archived session that is at work after all shows in its ordinary group.
+
+**Deleting** cannot be undone. Neither works while the agent is at work; a computer that is off does not hold it up.
+
+- The conversation goes from the server at once, and from each phone or window when it connects.
+- The computer then removes the session's own copy of the folder and the branch made for it, but only if no work gets lost: everything is committed, and each commit was pushed or is on another branch. Otherwise the copy and the branch stay. Files that git ignores do not count as work.
+- For a session in the [sandbox](#sandbox) the same holds for its files in there: they go if everything is committed and those commits came out.
+- If the computer is off, it does this when it comes back. Until then the server keeps the name of the session and nothing else.
+- Files in a folder without git stay, and so do pull requests, and branches the agent made itself.
+- Claude Code and Codex keep a record of their own on the computer. Workmate does not touch it.
+- Only a device that may approve can delete, so not a computer that runs agents: an agent there could wipe out what it did.
 
 ### Taking over
 
@@ -273,6 +302,7 @@ Each step works on its own. After each one we decide whether to go on.
 | **0.1** Phone and Claude | `workmate-server` in a container, the app on Windows and Linux, linking one test folder in the settings, Claude from the phone | On a real phone on mobile data, typing only the address |
 | **0.2** Accounts and models | Several accounts of Claude and ChatGPT, own models, and their usage. The account, model and effort are chosen in the chat | The real agents with a fake model on Windows and Linux; a message with each kind of account on a real computer |
 | **0.2.1** Side by side | A copy of the folder for each session, and its pull requests with what reviewers think | Two sessions write the same file and do not see each other's; a review shows on the phone |
+| **0.2.2** Order in the list | Sessions in groups by who has to do something, archiving and deleting | A deleted session is gone from server and phone, and its copy only if no work gets lost; an agent cannot delete |
 | **0.3** Taking over | A second computer goes on with a session. The app can be the server too | Cut the first computer off mid-turn; the second goes on within a minute, with the files |
 | **0.4** Private models | A separate store for sessions with own models | A test fails to read a private model's sessions |
 | **0.5** Folder rights and moving | Real folders may be linked, with rights per account and a sandbox (built, ahead of 0.3 and 0.4), and the server can move to an always-on computer | Tests that try to get out of the sandbox, and fail. After a move, phone and app work without linking again |
@@ -305,6 +335,5 @@ Not in 0.2: the server inside the app, taking over, automatic updates, signed in
 ## Open questions
 
 - A wall for computers without Docker, and for work that needs more than a container, such as building for Windows.
-- Cleaning up the files of old sandboxes. For now they stay in Docker volumes that begin with `workmate-session-`.
 - How a computer without a screen links folders. The server download could get this role later.
 - Whether Workmate should also work without Tailscale.

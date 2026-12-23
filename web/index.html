@@ -8,7 +8,9 @@
 <style>
 :root{color-scheme:light dark;
 --bg:light-dark(#fbfcfa,#0b2227);--side:light-dark(#edf3f1,#0f2b31);--up:light-dark(#dfe9e6,#173a42);--line:light-dark(#bfd0cd,#28525b);
---ink:light-dark(#0b2227,#e8f2ef);--dim:light-dark(#486467,#9dbbb9);--hot:#ff6a4d;--hott:light-dark(#b5310f,#ff927a);--on:#0b2227;--z:#7fd6cb}
+--ink:light-dark(#0b2227,#e8f2ef);--dim:light-dark(#486467,#9dbbb9);--hot:#ff6a4d;--hott:light-dark(#b5310f,#ff927a);--on:#0b2227;--z:#7fd6cb;
+/* One left edge, one width for what you read, one step in. In rem, so small text lines up with the rest. */
+--edge:16px;--w:44rem;--in:1.1rem}
 *{box-sizing:border-box;min-width:0}
 html,body{height:100%;margin:0}
 body{background:var(--bg);color:var(--ink);font:15px/1.55 "Cascadia Mono",Consolas,"Ubuntu Mono","Roboto Mono",monospace;font-variant-ligatures:none;overflow:hidden;
@@ -17,16 +19,16 @@ h1,h2,p{margin:0}h1{font-size:22px;line-height:1.2}h2{font-size:15px}
 button,input,textarea,select{font:inherit;color:inherit}button{cursor:pointer;background:none;border:0;padding:0;text-align:start}
 :focus-visible{outline:2px solid var(--ink);outline-offset:2px}
 [hidden]{display:none!important}
-.dim{color:var(--dim)}.sm{font-size:13px}.bad{color:var(--hott)}.use{display:grid;grid-template-columns:9ch 11ch 5ch 1fr;font-size:13px;white-space:nowrap}
+.dim{color:var(--dim)}.sm{font-size:13px}.bad{color:var(--hott)}.use{display:grid;grid-template-columns:minmax(9ch,max-content) 11ch 4ch 1fr;font-size:13px;white-space:nowrap}.use :nth-child(3){text-align:right}.use :nth-child(4){padding-left:1ch}
 .b{min-height:44px;padding:0 14px;border:1.5px solid var(--line);display:inline-flex;align-items:center;font-weight:600}
 .b:hover{border-color:var(--ink)}.b.main{background:var(--ink);color:var(--bg);border-color:var(--ink)}.b:disabled{opacity:.45;cursor:not-allowed}
 .i{width:44px;height:44px;display:grid;place-items:center;flex:none;font-size:18px}.i:hover{background:var(--up)}
-#note{background:var(--hot);color:var(--on);padding:8px 14px;font-weight:600;font-size:14px;flex:none}
+#note{background:var(--hot);color:var(--on);padding:8px var(--edge);font-weight:600;font-size:14px;flex:none}
 #body{flex:1;display:flex;min-height:0}
 #side{width:330px;flex:none;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column}
 #list{flex:1;overflow-y:auto}
 main{flex:1;display:flex;flex-direction:column;min-height:0}
-.row{display:grid;grid-template-columns:1fr auto;gap:0 10px;width:100%;padding:8px 14px;min-height:56px;line-height:1.4}
+.row{display:grid;grid-template-columns:1fr auto;gap:0 10px;align-items:baseline;align-content:center;width:100%;padding:8px var(--edge);min-height:56px;line-height:1.4}
 .row b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .row small{font-size:13px;color:var(--dim);grid-column:1/-1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .row:hover{background:var(--up)}.row[aria-current=true]{background:var(--z);color:var(--on)}.row[aria-current=true] *{color:inherit}
@@ -35,48 +37,55 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 #head .prs{padding:0 14px;border-bottom:1px solid var(--line);max-height:132px;overflow-y:auto}#head .pr{display:flex;gap:1ch;align-items:center;min-height:44px;max-width:100%}#head .pr:hover{text-decoration:underline}#head .branch{align-self:center;padding:3px 0;overflow-wrap:anywhere}#head .pr b{font-weight:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#head .pr span{white-space:nowrap;flex:none}
 .foot{padding:10px 14px;display:flex;gap:8px;border-top:1px solid var(--line)}.foot .b{flex:1;justify-content:center}
 .st{white-space:nowrap;font-size:13px;color:var(--dim)}.st::before{display:inline-block;width:1ch;margin-right:1ch;content:"·"}
-.st.asking{background:var(--hot);color:var(--on)!important;padding:0 6px;font-weight:650;align-self:start}.st.asking::before{content:"!"}
+.st.asking{background:var(--hot);color:var(--on)!important;padding:0 6px;font-weight:650}.st.asking::before{content:"!"}
 .st.failed{color:var(--hott)}.st.failed::before{content:"✕"}.st.off::before{content:"○"}.st.idle::before{content:"✓"}
 .st.running::before{content:"⠋";animation:sp .9s steps(1) infinite}
 @keyframes sp{0%{content:"⠋"}16%{content:"⠙"}33%{content:"⠸"}50%{content:"⠴"}66%{content:"⠦"}83%{content:"⠇"}}
 @media(prefers-reduced-motion:reduce){.st.running::before{animation:none}}
-.head{display:flex;align-items:center;gap:6px;padding:6px 8px 6px 14px;flex:none;border-bottom:1px solid var(--line)}
-.head .st.asking{align-self:center}.head h2{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.head,.foot{padding-inline:var(--edge)}.head{display:flex;align-items:center;gap:10px;padding-block:6px;min-height:57px;flex:none;border-bottom:1px solid var(--line)}
+/* The sign lines up with the edge; the area to tap is larger. */
+.head .i{margin:0 -14px}.head .i+.i{margin-left:0}
+.head h2{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .seg{display:flex;flex:none;min-height:34px;background:var(--side);font-size:13px;font-weight:650;overflow:hidden}
-.seg span{display:flex;align-items:center;padding:4px 24px;margin-right:-13px;clip-path:polygon(0 0,calc(100% - 13px) 0,100% 50%,calc(100% - 13px) 100%,0 100%,13px 50%);white-space:nowrap}
-.seg span:nth-child(1){clip-path:polygon(0 0,calc(100% - 13px) 0,100% 50%,calc(100% - 13px) 100%,0 100%);background:var(--ink);color:var(--bg);padding-left:14px;flex:none}
+.seg span{line-height:34px;padding:0 24px;overflow:hidden;text-overflow:ellipsis;margin-right:-13px;clip-path:polygon(0 0,calc(100% - 13px) 0,100% 50%,calc(100% - 13px) 100%,0 100%,13px 50%);white-space:nowrap}
+.seg span:nth-child(1){clip-path:polygon(0 0,calc(100% - 13px) 0,100% 50%,calc(100% - 13px) 100%,0 100%);background:var(--ink);color:var(--bg);padding-left:var(--edge);flex:none}
 .seg span:nth-child(1).off{background:var(--hot);color:var(--on)}
-.seg span:nth-child(2){background:var(--z);color:var(--on)}.seg span:nth-child(3){background:var(--up);flex:none}
-#log{flex:1;overflow-y:auto;padding:16px 16px 8px;overscroll-behavior:contain;overflow-anchor:none}
-#log>*{max-width:80ch;margin:0 0 14px;overflow-wrap:anywhere}
+.seg span:nth-child(2){background:var(--z);color:var(--on);flex:none;max-width:45%}.seg span:nth-child(3){background:var(--up);flex:0 1 auto}
+#log{flex:1;overflow-y:auto;padding:16px var(--edge) 8px;overscroll-behavior:contain;overflow-anchor:none}
+#log>*{max-width:var(--w);margin:0 0 14px;overflow-wrap:anywhere}
 .u{display:flex;font-weight:650;white-space:pre-wrap}.u::before{content:"❯";color:var(--on);background:var(--z);width:22px;height:22px;line-height:22px;text-align:center;flex:none;margin-right:11px}
 .a{white-space:pre-wrap}.a pre{background:var(--side);border-left:3px solid var(--line);padding:8px 12px;margin:8px 0;overflow-x:auto;font:inherit;font-size:13px}
 .a code{background:var(--up);padding:0 4px}
 #log>.ln+.ln{margin-top:-14px}
-.ln>button{display:grid;grid-template-columns:2ch auto minmax(0,1fr) auto;gap:0 1ch;width:100%;min-height:36px;align-items:center;color:var(--dim);font-size:14px}
+.ln>button{display:grid;grid-template-columns:22px minmax(9ch,auto) minmax(0,1fr) auto;gap:0 11px;width:100%;min-height:36px;align-items:center;color:var(--dim);font-size:14px}
 .ln>button:hover{background:var(--side)}.ln .o{color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ln .g::before{content:"▸"}.ln button[aria-expanded=true] .g::before{content:"▾"}
-.bx{margin:2px 0 8px 2ch;padding:8px 12px;border-left:3px solid var(--line);font-size:13px;white-space:pre-wrap;color:var(--dim);max-height:50vh;overflow-y:auto}
+.ln .g{text-align:center}.ln .g::before{content:"▸"}.ln button[aria-expanded=true] .g::before{content:"▾"}
+.bx{margin:2px 0 8px 33px;padding:8px 12px;border-left:3px solid var(--line);font-size:13px;white-space:pre-wrap;color:var(--dim);max-height:50vh;overflow-y:auto}
 .end{font-size:13px;color:var(--dim);display:flex;align-items:center;gap:1.5ch}.end::after{content:"";flex:1;border-top:1px solid var(--line)}
 .ask{background:var(--hot);color:var(--on);padding:12px 14px}
 .ask pre{background:var(--on);color:#e8f2ef;padding:8px 10px;margin:8px 0;font:inherit;font-size:13px;white-space:pre-wrap;max-height:45vh;overflow-y:auto}
 .ops{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.ask .b{border-color:var(--on)}.ask .b.main{background:var(--on);color:#fff}
 .odd{background:var(--hot);color:var(--on)}
-.cmp{display:flex;align-items:flex-end;margin:0 16px 14px;border:1.5px solid var(--line);max-width:80ch;flex:none}
+.cmp{display:flex;align-items:flex-end;margin:0 var(--edge) 14px;border:1.5px solid var(--line);max-width:var(--w);flex:none}
 .cmp:focus-within{border-color:var(--ink)}
-.who{display:flex;align-items:center;gap:10px;margin:0 16px 6px;max-width:80ch;font-size:13px;flex:none}.pick{display:flex;gap:6px;min-width:0}.mdl{min-width:0;font-weight:400;white-space:pre}.mdl span{overflow:hidden;text-overflow:ellipsis}
-dialog{margin:auto;width:min(460px,calc(100vw - 24px));max-height:80vh;overflow-y:auto;background:var(--bg);color:var(--ink);border:1.5px solid var(--ink);padding:0 14px 14px;font-size:15px;white-space:normal}dialog p{margin:0 0 8px 2ch}dialog::backdrop{background:#0009}
+.who{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin:0 var(--edge) 6px;max-width:var(--w);font-size:13px;flex:none}.pick{display:flex}.mdl{min-width:0;font-weight:400;white-space:pre}.mdl span{overflow:hidden;text-overflow:ellipsis}
+dialog{margin:auto;width:min(460px,calc(100vw - 24px));max-height:80vh;overflow-y:auto;background:var(--bg);color:var(--ink);border:1.5px solid var(--ink);padding:0 14px 14px;font-size:15px;white-space:normal}dialog h2{margin:14px 0 10px var(--in);overflow-wrap:anywhere}dialog p{margin:0 0 8px var(--in)}.put h2,.put p,dialog.put .ops{margin-left:0}dialog::backdrop{background:#0009}
 summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;list-style:none}summary::before{content:"▸";width:1ch}[open]>summary::before{content:"▾"}summary::-webkit-details-marker{display:none}summary>b{flex:1}
-dialog .ops{margin:4px 0 12px 2ch}dialog [aria-pressed=true],.pg [aria-pressed=true]{background:var(--z);color:var(--on);border-color:var(--z)}
-details{border-bottom:1px solid var(--line)}.pg details{border:0;border-top:1.5px solid var(--line)}.pg details>.in{margin:0 0 12px 2ch}.pg .in>*{margin-bottom:10px}.nm{align-items:center;margin-bottom:6px}.nm>b{flex:1}.lv{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}details details{border:0;margin-left:2ch}
-.m{display:block;width:100%;min-height:44px;padding:0 10px 0 3ch;text-align:left}.m:hover{background:var(--up)}dialog>.shut{margin-top:14px;width:100%;justify-content:center}.who .pick{flex:0 1 auto}.who .mdl{min-height:40px;font-size:14px;padding:4px 6px;border:1.5px solid var(--line)}.who>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-textarea,input,select{border:0;background:var(--bg);padding:10px;outline:0;resize:none;font-size:16px;line-height:1.4;width:100%}
+#list summary{padding:0 var(--edge);min-height:44px;font-size:13px}#list summary:hover{background:var(--up)}#list .hot>summary b{color:var(--hott)}
+dialog .ops{margin:4px 0 12px var(--in);gap:6px}dialog .ops .b{flex:1 1 auto;justify-content:center;padding:0 6px;font-size:14px}
+dialog .seats{flex-direction:column}dialog .seats .b{justify-content:space-between;gap:10px;padding:0 12px}dialog [aria-pressed=true],.pg [aria-pressed=true]{background:var(--z);color:var(--on);border-color:var(--z)}
+details{border-bottom:1px solid var(--line)}.pg details{border:0;border-top:1.5px solid var(--line)}.pg details>.in{margin:0 0 12px var(--in)}.pg .in>*{margin-bottom:10px}.nm{align-items:center;margin-bottom:6px}.nm>b{flex:1}.lv{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}details details{border:0;margin-left:var(--in)}
+.m{display:flex;align-items:center;justify-content:space-between;gap:10px;width:calc(100% - var(--in));min-height:48px;margin-left:var(--in);padding:0 10px 0 2ch;font-weight:600}.m:hover{background:var(--up)}dialog>.shut{margin-top:14px;width:100%;justify-content:center;position:sticky;bottom:0;background:var(--bg);box-shadow:0 14px var(--bg),0 -8px var(--bg)}.who .pick{flex:0 1 auto}.who .mdl{font-size:14px}.who>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+textarea,input,select{border:0;background:var(--bg);padding:10px 14px;outline:0;resize:none;font-size:16px;line-height:1.4;width:100%}
 .cmp textarea{height:44px;flex:1}.cmp button{min-height:44px;padding:0 14px;font-weight:700;background:var(--up)}.cmp button:hover{background:var(--ink);color:var(--bg)}
-.pg{flex:1;overflow-y:auto;padding:20px 16px 40px}.pg>*{max-width:760px;margin-bottom:14px}
+.pg{flex:1;overflow-y:auto;padding:20px var(--edge) 40px}.pg>*{max-width:var(--w);margin-bottom:14px}.pg>*+h1{margin-top:36px}
+/* The same sign as on the list of models. */
+select{appearance:none;text-overflow:ellipsis;padding-right:36px;background:linear-gradient(to top right,#0000 50%,currentcolor 51%) right 19px center/5px 6px no-repeat,linear-gradient(to top left,#0000 50%,currentcolor 51%) right 14px center/5px 6px no-repeat,var(--bg)}select option{background:var(--bg);color:var(--ink)}
+.pg .mdl{width:100%;min-height:48px;justify-content:space-between;font-size:16px}
 .pg input,.pg select,.pg textarea{border:1.5px solid var(--line);min-height:48px}.pg textarea{min-height:120px;resize:vertical}
-.pg label{display:block}.pg label span{display:block;font-size:13px;color:var(--dim);margin-bottom:4px}
-.it{border-top:1.5px solid var(--line);padding:12px 0 0;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}.add input,.add select{margin-top:8px}.it>div:first-child{flex:1 1 220px;overflow-wrap:anywhere}
-@media(min-width:701px){.back{visibility:hidden;width:0}}
+.pg label{display:block}.pg .lb{display:block;font-size:13px;color:var(--dim);margin-bottom:4px}
+.it{border-top:1.5px solid var(--line);padding:14px 0 0;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}.it input,.add select,.add .sm{margin-top:8px}.it .ops{margin:0}.it:has(>div>input){align-items:flex-end}.it:has(>div>input)>.b{min-height:48px}.it.add{display:block}.add .ops{margin-top:12px}.it>div:first-child{flex:1 1 220px;overflow-wrap:anywhere}
+@media(min-width:701px){.back{display:none}}
 @media(max-width:700px){#side{width:auto;flex:1;border:0}body:not(.open) main,body.open #side{display:none}}
 </style>
 </head>
@@ -131,8 +140,23 @@ const computer = id => state.computers.find(c => c.id === id) || {name: 'unlinke
 const accounts = c => c.accounts || [];
 const WORD = {idle: 'ready', running: 'working', asking: 'asks you', failed: 'stopped'};
 function status(s) {
-  const off = !computer(s.computer).online && s.state !== 'idle';
-  return el('span', {class: 'st ' + (off && s.state !== 'asking' ? 'off' : s.state)}, off && s.state !== 'asking' ? 'computer off' : WORD[s.state]);
+  const off = !computer(s.computer).online && s.state === 'running';
+  if (group(s) === 'archived') return el('span', {class: 'st'}, 'archived');
+  if (s.queued && !off) return el('span', {class: 'st'}, 'sent');
+  return el('span', {class: 'st ' + (off ? 'off' : s.state)}, off ? 'computer off' : WORD[s.state]);
+}
+// The list is in groups, by who or what has to do something now.
+const GROUPS = [['human', 'Waiting for human'], ['ci', 'Waiting for CI'], ['agent', 'Waiting for agent'], ['busy', 'In progress'], ['inactive', 'Inactive'], ['archived', 'Archived']];
+const atWork = s => (s.state === 'running' || s.state === 'asking') && computer(s.computer).online;
+function group(s) {
+  // What works or asks something is never out of sight.
+  if (s.archived && !atWork(s)) return 'archived';
+  if (s.state === 'asking' || s.state === 'failed') return 'human';
+  if (s.state === 'running') return s.queued || !computer(s.computer).online ? 'agent' : 'busy';
+  const open = prs(s).filter(p => p.state !== 'merged' && p.state !== 'closed');
+  if (open.some(p => p.state === 'changes' || p.checks === 'failed')) return 'human';
+  if (open.some(p => p.checks === 'running')) return 'ci';
+  return open.length ? 'human' : 'inactive';
 }
 // Who may work where. The computer itself decides; this only keeps the page
 // from offering what it would refuse.
@@ -142,9 +166,10 @@ const base = p => p.split(/[\\/]/).filter(Boolean).pop() || p;
 // The pull requests of a session and what their reviewers think.
 const PRS = {draft: 'draft', review: 'waiting for review', approved: 'approved', changes: 'changes requested', merged: 'merged', closed: 'closed'};
 const prs = s => (s.prs || []).filter(p => PRS[p.state]);
-const prRow = p => el('span', {class: 'pr ' + p.state}, `#${p.number} ${PRS[p.state]}`);
+const prSays = p => `#${p.number} ${PRS[p.state]}` + ({running: ' · checks running', failed: ' · checks failed'}[p.checks] || '');
+const prRow = p => el('span', {class: 'pr ' + p.state}, prSays(p));
 const prLink = p => el('a', {class: 'pr ' + p.state, href: `https://github.com/${p.repo}/pull/${p.number}`, target: '_blank', rel: 'noopener noreferrer', title: `${p.repo} #${p.number}: ${p.title}`,
-  onclick: e => { if (APP) { e.preventDefault(); attempt(() => call('POST', '/app/pr', {repo: p.repo, number: p.number})) } }}, el('span', {}, `#${p.number} ${PRS[p.state]}`), el('b', {}, p.title));
+  onclick: e => { if (APP) { e.preventDefault(); attempt(() => call('POST', '/app/pr', {repo: p.repo, number: p.number})) } }}, el('span', {}, prSays(p)), el('b', {}, p.title));
 function ago(ms) {
   const m = Math.round((Date.now() - ms) / 60000);
   return m < 1 ? 'now' : m < 60 ? m + 'm' : m < 1440 ? Math.round(m / 60) + 'h' : Math.round(m / 1440) + 'd';
@@ -158,11 +183,19 @@ function drawList() {
     el('p', {}, 'Is this the first one? Then run on the server: workmate-server approve')));
   const rank = s => s.state === 'asking' ? 0 : 1;
   state.sessions.sort((a, b) => rank(a) - rank(b) || b.updated - a.updated);
+  const row = s => el('button', {class: 'row', 'aria-current': String(view === 's/' + s.id), onclick: () => go('s/' + s.id)},
+    el('b', {}, s.title), status(s), el('small', {}, `${computer(s.computer).name} · ${base(s.folder)} · ${ago(s.updated)}`), el('div', {class: 'prs'}, ...prs(s).map(prRow)));
+  const part = ([key, name]) => {
+    const all = state.sessions.filter(s => group(s) === key);
+    if (!all.length) return '';
+    const d = el('details', {class: key === 'human' ? 'hot' : ''}, el('summary', {onclick: () => keep('fold/' + key, !d.open)}, el('b', {}, name), el('span', {class: 'dim'}, String(all.length))), ...all.map(row));
+    d.open = load('fold/' + key, key !== 'archived');
+    return d;
+  };
   const waiting = state.devices.filter(d => d.waiting);
   $('list').replaceChildren(
     ...(waiting.length ? [el('button', {class: 'row', onclick: () => go('settings')}, el('b', {}, waiting.length === 1 ? 'A device wants to join' : waiting.length + ' devices want to join'), el('span', {class: 'st asking'}, 'asks you'), el('small', {}, waiting.map(d => d.name).join(', ')))] : []),
-    ...state.sessions.map(s => el('button', {class: 'row', 'aria-current': String(view === 's/' + s.id), onclick: () => go('s/' + s.id)},
-      el('b', {}, s.title), status(s), el('small', {}, `${computer(s.computer).name} · ${base(s.folder)} · ${ago(s.updated)}`), el('div', {class: 'prs'}, ...prs(s).map(prRow)))),
+    ...GROUPS.map(part),
   );
   if (!state.sessions.length) $('list').append(el('div', {class: 'row'}, el('b', {}, 'No sessions yet'), el('span'), el('small', {}, 'Start one with the button below')));
 }
@@ -181,8 +214,12 @@ function honest(text) {
 }
 function prose(text) {
   const out = [];
-  text.split(/^```.*$/m).forEach((part, i) => {
+  const parts = text.split(/^```.*$/m);
+  parts.forEach((part, i) => {
     if (i % 2) return out.push(el('pre', {}, part.replace(/^\n|\n$/g, '')));
+    // A block has its own space around it.
+    if (i) part = part.replace(/^\n+/, '');
+    if (i < parts.length - 1) part = part.replace(/\n+$/, '');
     part.split(/`([^`\n]+)`/).forEach((t, j) => out.push(j % 2 ? el('code', {}, t) : t));
   });
   return el('div', {class: 'a'}, ...out);
@@ -304,9 +341,27 @@ function drawHead() {
   const next = accounts(c).find(a => a.id === (ses.who.now().account.startsWith('auto:') ? s.account : ses.who.now().account));
   ses.known.replaceChildren((next?.limits || []).filter(l => period[l.name]).map(l => `${limitName(l.name)} ${Math.round(l.used)}%`).join(' · '));
   h.replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, s.title), status(s),
-      s.state === 'running' || s.state === 'asking' ? el('button', {class: 'i', 'aria-label': 'Stop', title: 'Stop', onclick: e => attempt(() => call('POST', `/api/sessions/${s.id}/stop`), e.currentTarget)}, '■') : null),
+      s.state === 'running' || s.state === 'asking' ? el('button', {class: 'i', 'aria-label': 'Stop', title: 'Stop', onclick: e => attempt(() => call('POST', `/api/sessions/${s.id}/stop`), e.currentTarget)}, '■') : null,
+      el('button', {class: 'i', 'aria-label': 'Archive or delete', title: 'Archive or delete', 'aria-haspopup': 'dialog', onclick: () => putAway(s.id)}, '⋯')),
     el('div', {class: 'seg'}, el('span', c.online ? {} : {class: 'off'}, (c.online ? '● ' : '○ ') + c.name), el('span', {}, base(s.folder)), el('span', {}, chosen(s) || 'no model')),
     el('div', {class: 'prs'}, s.branch || s.place === 'sandbox' ? el('span', {class: 'dim branch'}, [s.place === 'sandbox' ? 'in the sandbox' : '', s.branch ? 'branch ' + s.branch : ''].filter(Boolean).join(' · ')) : null, ...prs(s).map(prLink)));
+}
+// putAway asks what to do with a session: archive it, take it back or delete it.
+function putAway(id) {
+  const s = state.sessions.find(x => x.id === id), c = computer(s.computer), busy = atWork(s), away = group(s) === 'archived';
+  const box = el('dialog', {class: 'put', 'aria-label': 'Archive or delete', onclick: e => e.target === box && box.close(), onclose: () => box.remove()});
+  const archive = el('button', {class: 'b main', disabled: busy, onclick: () => attempt(async () => {
+    await call('POST', `/api/sessions/${id}/archive`, {ok: !away}); box.close(); if (!away) go('');
+  }, archive)}, away ? 'Take back' : 'Archive');
+  const files = !s.branch ? 'The files in the folder stay.' : `Its copy of the folder on ${c.name} goes too${c.online ? '' : ', once that computer is on again'}. If work in it is not committed and pushed, the copy stays there, in .workmate/${id.slice(0, 8)}.`;
+  const remove = el('button', {class: 'b', disabled: busy || !me.mayApprove, onclick: () => confirm(`Delete "${s.title}"?\n\nThe conversation goes from Workmate for good. ${files}`) && attempt(async () => {
+    await call('DELETE', `/api/sessions/${id}`); box.close(); if (ses?.id === id) { ses = null; go('', true) }
+  }, remove)}, 'Delete');
+  box.append(el('h2', {}, s.title), busy ? el('p', {}, 'This session is still at work. Stop it first.') : '',
+    el('p', {class: 'dim sm'}, away ? 'Taking it back puts it in the list again. A new message does that too.' : 'Archive puts it away. Everything stays, and you can take it back.'),
+    el('p', {class: 'dim sm'}, 'Delete cannot be undone. ' + (me.mayApprove ? files : 'It only works on a phone, because an agent on this computer could otherwise wipe out what it did.')),
+    el('div', {class: 'ops'}, archive, remove), el('button', {class: 'b shut', onclick: () => box.close()}, 'Close'));
+  document.body.append(box); box.showModal();
 }
 const back = () => el('button', {class: 'i back', 'aria-label': 'Back to the list', onclick: () => go('')}, '←');
 
@@ -354,7 +409,7 @@ function picker(c, now, changed) {
   const left = a => !a.signedIn ? (a.kind === 'own' ? 'does not answer' : 'not signed in') : (a.limits || []).filter(l => period[l.name]).map(l => `${limitName(l.name)} ${Math.round(l.used)}%`).join(' · ');
   const model = (m, account, side) => {
     const isNow = cur.account === account && cur.model === m.id;
-    if (!m.efforts?.length) return el('button', {class: 'm', 'aria-pressed': String(isNow), onclick: () => choose({account, model: m.id})}, m.name, side ? el('span', {class: 'sm'}, ' · ' + side) : '');
+    if (!m.efforts?.length) return el('button', {class: 'm', 'aria-pressed': String(isNow), onclick: () => choose({account, model: m.id})}, m.name, side ? el('span', {class: 'sm'}, side) : '');
     return fold(m.name, isNow ? cur.effort || 'usual' : '', isNow, el('div', {class: 'ops', role: 'group', 'aria-label': 'Effort'},
       ...[...(m.effort ? [] : ['']), ...m.efforts].map(x => el('button', {class: 'b', 'aria-pressed': String(isNow && cur.effort === x), onclick: () => choose({account, model: m.id, effort: x})}, x || 'usual'))));
   };
@@ -369,9 +424,9 @@ function picker(c, now, changed) {
     if (!all.some(a => a.id === id) && !(id === auto(kind) && all.length > 1)) id = (all.find(a => a.signedIn) || all[0]).id;
     const fill = () => {
       if (kind === 'own') return kids.replaceChildren(...all.flatMap(a => a.signedIn ? a.models.map(m => model(m, a.id, all.length > 1 ? a.name : '')) : [el('p', {class: 'dim sm'}, a.name + ' does not answer.')]));
-      const seat = (value, text, off) => el('button', {class: 'b', disabled: !!off, 'aria-pressed': String(id === value), onclick: () => { id = value; keep('seat/' + kind, id); if (kindOf(c, cur.account) === kind) { set({...cur, account: id}); changed(box.now()) } fill() }}, text);
+      const seat = (value, text, off, side) => el('button', {class: 'b', disabled: !!off, 'aria-pressed': String(id === value), onclick: () => { id = value; keep('seat/' + kind, id); if (kindOf(c, cur.account) === kind) { set({...cur, account: id}); changed(box.now()) } fill() }}, text, side ? el('span', {class: 'sm'}, side) : '');
       const models = modelsOf(c, id);
-      kids.replaceChildren(...(all.length > 1 ? [el('div', {class: 'ops', role: 'group', 'aria-label': 'Account'}, seat(auto(kind), 'Automatic'), ...all.map(a => seat(a.id, a.name + (left(a) ? ' · ' + left(a) : ''), !a.signedIn))),
+      kids.replaceChildren(...(all.length > 1 ? [el('div', {class: 'ops seats', role: 'group', 'aria-label': 'Account'}, seat(auto(kind), 'Automatic'), ...all.map(a => seat(a.id, a.name, !a.signedIn, left(a)))),
         id === auto(kind) ? el('p', {class: 'dim sm'}, 'Takes the account with the most left. A session stays there until that is used up.') : ''] : []),
         ...rows(models, id), models.length ? '' : el('p', {class: 'dim sm'}, all[0].problem || 'Sign in on that computer, in Settings.'));
     };
@@ -391,7 +446,7 @@ function picker(c, now, changed) {
 }
 function pick(box) { const p = box.now(); if (!p.model) throw new Error('Choose a model first.'); return p }
 const accountOf = s => accounts(computer(s.computer)).find(a => a.id === s.account);
-function chosen(s) { const a = accountOf(s); return a && [ofKind(computer(s.computer), a.kind).length > 1 ? a.name : '', a.models?.find(m => m.id === s.model)?.name || s.model, s.effort].filter(Boolean).join(' · ') }
+function chosen(s) { const a = accountOf(s); return a && [a.models?.find(m => m.id === s.model)?.name || s.model, s.effort, ofKind(computer(s.computer), a.kind).length > 1 ? a.name : ''].filter(Boolean).join(' · ') }
 
 // ---- New session ----
 function openNew() {
@@ -400,7 +455,7 @@ function openNew() {
   text.value = load('draft/new', ''); text.oninput = () => keep('draft/new', text.value);
   const where = el('select', {'aria-label': 'Folder'}, ...places.map(({c, f}, i) => el('option', {value: String(i)}, `${base(f)} · ${c.name}`)));
   const known = el('div', {}), last = load('pick', {});
-  const spot = el('select', {'aria-label': 'Where it works'}), spots = el('label', {}, el('span', {}, 'Where it works'), spot), hint = el('div', {class: 'dim sm'});
+  const spot = el('select', {'aria-label': 'Where it works'}), spots = el('label', {}, el('span', {class: 'lb'}, 'Where it works'), spot), hint = el('div', {class: 'dim sm'});
   const place = () => places[where.value], here = () => { const p = place(); return p ? allowedIn(p.c, p.f) : {} };
   const showSpots = () => {
     const f = place() && rightsOf(place().c, place().f), list = f ? [f.sandbox && ['sandbox', 'In the sandbox'], f.direct && ['direct', 'Directly on the computer']].filter(Boolean) : [];
@@ -425,7 +480,7 @@ function openNew() {
   }, start)}, 'Start');
   const none = state.computers.some(c => c.online) ? 'No folder is linked yet. On your computer, open Workmate, choose Settings and then a folder. This page follows by itself.' : state.computers.length ? 'Your computer is off, or Workmate is not running there.' : 'No computer is linked yet. Install the Workmate app on a computer.';
   $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'New session')),
-    el('div', {class: 'pg'}, ...(places.length ? [el('label', {}, el('span', {}, 'Folder'), where), el('div', {}, el('span', {class: 'dim sm'}, 'Model'), who), known, spots, hint, text, start] : [el('p', {}, none)])));
+    el('div', {class: 'pg'}, ...(places.length ? [el('label', {}, el('span', {class: 'lb'}, 'Folder'), where), el('div', {}, el('span', {class: 'lb'}, 'Model'), who), known, spots, hint, text, start] : [el('p', {}, none)])));
 }
 
 // ---- Settings ----
@@ -443,7 +498,7 @@ function folderCard(f, list, change, all) {
     const s = el('select', {'aria-label': `${a.name}: ${name}`, disabled: !change, onchange: e => change(f.path, a.id, what, s.value)(e)},
       ...order.map(l => el('option', {value: l, disabled: !all && order.indexOf(l) < order.indexOf(rule[what])}, LEVEL[l])));
     s.value = rule[what];
-    return el('label', {}, el('span', {}, name), s);
+    return el('label', {}, el('span', {class: 'lb'}, name), s);
   };
   const inside = list.filter(a => f.who?.[a.id]), out = list.filter(a => !f.who?.[a.id]);
   const d = el('details', {ontoggle: () => { if (d.open) unfolded.add(f.path); else unfolded.delete(f.path) }},
@@ -546,7 +601,15 @@ $('new').onclick = () => go('new'); $('set').onclick = () => go('settings');
 
 // ---- Live ----
 const on = {
-  state(s) { state = s; keep('state', s); draw() },
+  state(s) {
+    const known = id => s.sessions.some(x => x.id === id), lost = ses && !known(ses.id) && state.sessions.some(x => x.id === ses.id);
+    state = s; keep('state', s);
+    // What was deleted does not stay on this device either.
+    const ids = load('kept', []);
+    for (const id of ids) if (!known(id)) { localStorage.removeItem('last/' + id); localStorage.removeItem('draft/' + id) }
+    keep('kept', ids.filter(known));
+    if (lost) { ses = null; go('', true); note('This session was deleted.') } else draw();
+  },
   session(s) {
     const i = state.sessions.findIndex(x => x.id === s.id);
     if (i < 0) state.sessions.push(s); else state.sessions[i] = s;

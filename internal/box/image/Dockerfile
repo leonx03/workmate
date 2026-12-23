@@ -17,7 +17,7 @@ RUN userdel -r node \
  && install -d -o work -g box -m 2775 /work && install -d -o login -g box -m 700 /login \
  && git config --system safe.directory '*' && git config --system core.sharedRepository group \
  && find / -xdev -perm /6000 -type f -exec chmod a-s {} +
-COPY --chmod=755 enter run-as-work take-in give-back /opt/box/
+COPY --chmod=755 enter run-as-work take-in give-back clean /opt/box/
 COPY --chmod=644 relay.js mcp.json /opt/box/
 COPY --chmod=755 as-work /opt/box/bin/bash
 COPY --chmod=755 codex /opt/box/bin/codex

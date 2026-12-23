@@ -17,6 +17,7 @@ const (
 	Got     = "got"     // the computer took a message or answer; ID says which
 	Branch  = "branch"  // Text is the branch the session's own copy is on
 	PRs     = "prs"     // the pull requests of the session, all of them each time
+	Archive = "archive" // a person put the session away, or took it back; OK says which
 	Lost    = "lost"    // a line on disk that could not be read
 )
 
@@ -72,6 +73,8 @@ type Session struct {
 	Place    string `json:"place,omitempty"`  // empty is Direct, from before there was a choice
 	PRs      []PR   `json:"prs,omitempty"`
 	State    string `json:"state"`
+	Queued   bool   `json:"queued,omitempty"` // running, but no agent took the message yet
+	Archived bool   `json:"archived,omitempty"`
 	Updated  int64  `json:"updated"`
 	Last     int64  `json:"last"` // Seq of the last event
 }
@@ -82,6 +85,7 @@ type PR struct {
 	Number int    `json:"number"`
 	Title  string `json:"title"`
 	State  string `json:"state"`
+	Checks string `json:"checks,omitempty"` // of the last commit, while the pull request is open
 }
 
 // States of a PR.
@@ -94,9 +98,20 @@ const (
 	Closed   = "closed" // without merging
 )
 
+// How the checks (CI) of a PR are doing.
+const (
+	ChecksRunning = "running"
+	ChecksPassed  = "passed"
+	ChecksFailed  = "failed"
+)
+
+// Forget is the Command to clean up after a session that was deleted. The app
+// confirms it with Got, once it did.
+const Forget = "forget"
+
 // Command goes from the server to the app.
 type Command struct {
-	Type    string `json:"type"` // User, Answer, Narrow or "stop"
+	Type    string `json:"type"` // User, Answer, Narrow, Forget or "stop"
 	Session string `json:"session"`
 	ID      string `json:"id,omitempty"`
 	Folder  string `json:"folder,omitempty"`
