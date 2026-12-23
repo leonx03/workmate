@@ -213,6 +213,7 @@ const sayKinds = list => [
   list.includes('*') && 'every command directly on this computer', list.includes('write') && 'change the files of the session', list.includes('search') && 'search the web', list.includes('back') && 'put changed files from the sandbox in the folder',
   about(list, 'run').length && 'commands that begin with ' + about(list, 'run').join(', '), about(list, 'site').length && 'read from ' + about(list, 'site').join(', '),
   about(list, 'reach').length && 'let commands in the sandbox use ' + about(list, 'reach').join(', '), about(list, 'tool').length && 'use ' + about(list, 'tool').map(plainly).join(', '),
+  ...Object.entries({issues: 'open and change issues', pulls: 'open and change pull requests', comments: 'write comments', labels: 'put labels on and off', people: 'assign people and ask for reviews'}).map(([k, says]) => about(list, k).length && says + ' in ' + about(list, k).join(', ')),
 ].filter(Boolean);
 // Programs that run what is in a file or a project, so they can do anything.
 const openEnded = list => about(list, 'run').filter(x => /^(python[\d.]*|py|node|deno|bun|ruby|perl|php|lua|awk|sed|make|just|npm|npx|pnpm|yarn|go|cargo|docker|podman|dotnet|gradle|mvn|uv|uvx|poetry|pip3?|msbuild|cmake|ansible.*|terraform|kubectl|helm)( |$)/.test(x));

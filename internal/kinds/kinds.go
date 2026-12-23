@@ -27,6 +27,13 @@ const (
 	Reach = "reach " // commands in the sandbox that use this site, also to send
 	Tool  = "tool "  // a tool of a connected service
 
+	// At GitHub, in one repository.
+	Issues   = "issues "   // open and change them
+	Pulls    = "pulls "    // open and change pull requests
+	Comments = "comments " // write them
+	Labels   = "labels "   // put them on and take them off
+	People   = "people "   // assign them and ask them for a review
+
 	Search = "search" // searching the web
 	Write  = "write"  // changing the files of the session
 	Back   = "back"   // putting changed files from the sandbox in a folder without git

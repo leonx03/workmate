@@ -265,7 +265,7 @@ func kind(k string) bool {
 	if k == kinds.Any || k == kinds.Write || k == kinds.Search || k == kinds.Back {
 		return true
 	}
-	return slices.ContainsFunc([]string{kinds.Run, kinds.Site, kinds.Reach, kinds.Tool}, func(p string) bool { return strings.HasPrefix(k, p) && len(k) > len(p) })
+	return slices.ContainsFunc([]string{kinds.Run, kinds.Site, kinds.Reach, kinds.Tool, kinds.Issues, kinds.Pulls, kinds.Comments, kinds.Labels, kinds.People}, func(p string) bool { return strings.HasPrefix(k, p) && len(k) > len(p) })
 }
 
 // SayKind tells a person what a kind is.
@@ -281,7 +281,9 @@ func SayKind(k string) string {
 		return "search the web"
 	}
 	what, about, _ := strings.Cut(k, " ")
-	return map[string]string{"run": "commands that begin with ", "site": "read from ", "reach": "let commands in the sandbox use ", "tool": "use "}[what] + about
+	return map[string]string{"run": "commands that begin with ", "site": "read from ", "reach": "let commands in the sandbox use ", "tool": "use ",
+		"issues": "open and change issues in ", "pulls": "open and change pull requests in ", "comments": "write comments in ",
+		"labels": "put labels on and off in ", "people": "assign people and ask for reviews in "}[what] + about
 }
 
 var names = map[string]string{wire.Write: "change files", wire.Run: "run commands", wire.Net: "use the internet", wire.Push: "push to the repository"}

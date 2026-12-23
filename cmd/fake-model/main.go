@@ -10,6 +10,7 @@
 // brackets in what the model gets to know beforehand. "fill: <tokens>" gets a
 // long answer, and a request for a summary a short one.
 // "agent with: <model> <message>" gives the message to a subagent with that model.
+// "agent: <name> <message>" gives the message to a subagent.
 // "busy: <times>" is refused that often as too busy, and then answered.
 // Anything else is echoed.
 package main
@@ -123,6 +124,10 @@ func answer(msgs []message, dir string) (text, tool string, input map[string]any
 	if c, ok := strings.CutPrefix(last, "agent with: "); ok {
 		model, prompt, _ := strings.Cut(c, " ")
 		return "I will ask a subagent.", "Agent", map[string]any{"subagent_type": "general-purpose", "description": "do a part", "prompt": prompt, "model": model, "run_in_background": false}
+	}
+	if c, ok := strings.CutPrefix(last, "agent: "); ok {
+		name, prompt, _ := strings.Cut(c, " ")
+		return "I will ask a subagent.", "Agent", map[string]any{"subagent_type": name, "description": "do a part", "prompt": prompt}
 	}
 	if last == "push" {
 		return "I will push that.", "mcp__workmate__push", map[string]any{}

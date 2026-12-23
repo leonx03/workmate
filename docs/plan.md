@@ -113,10 +113,10 @@ An approval can count for longer than once. A question then says in plain words 
 
 - **Once**, **for this session**, or **always**: in the folder whose rights count, for that account. Always gives more rights, so it is only possible in the window of that computer. On a phone you can approve once or for the session.
 - What you approved for good is with the rights of the folder, under **Without a question**, and in the history of the setup. You can take it back there, also on a phone.
-- **A kind is not the exact text**, because agents write each command a little differently. It is the program, with its first word if that matters (`git fetch`, `npm run build`), a site to read from, a tool of a connected service, changing the files of the session, or putting files from the sandbox in the folder.
+- **A kind is not the exact text**, because agents write each command a little differently. It is the program, with its first word if that matters (`git fetch`, `npm run build`), a site to read from, a tool of a connected service, changing the files of the session, putting files from the sandbox in the folder, or one sort of change in one repository [at GitHub](#github).
 - **All parts must be fine.** Workmate reads the command as the shell would. Each command in it needs a kind that you approved. What it cannot tell beforehand is asked each time: the output of another command as an argument, variables from elsewhere, writing to a file with `>`, another shell in it, programs that start what is in their arguments, and `curl` that sends or saves something. In PowerShell it only follows plain words and quotes.
 - Directly on the computer, all paths in the command must also be in the folder of the session or in that for temporary files, and not in a place with sign-ins. What asks first or is never in a folder below stays so.
-- Pushing with a command, everything of `gh` that does more than read, and merging have no kind.
+- Pushing with a command, everything of `gh` directly on the computer that does more than read, and merging have no kind.
 - **All commands.** For one account in one folder you can stop the questions for commands directly on the computer. It needs yes for running commands and changing files. Workmate still asks for what looks like a merge, a push without the right to push, or a place with sign-ins.
 
 **This is not a wall.** It saves questions; it does not hold a program. `npm test` runs whatever the project says, and an agent can write that. Directly on the computer such a command can reach everything that you can, also the rights that Workmate keeps there. Only the sandbox is a wall.
@@ -317,6 +317,8 @@ Own models run in Claude Code as well, and not in a third agent. That way there 
 
 **Private.** A session with an own model goes to an outside model only after a separate confirmation, and the server refuses it otherwise. Still to do: a separate store for private sessions, which other models cannot read.
 
+**Subagents.** Claude Code can give a part of the work to a subagent, and by itself lets that go on after the turn. The session would look finished, a question of the subagent would be lost, and Workmate would stop the agent after a while as one that has nothing to do. Workmate therefore makes Claude wait for it. What a subagent does asks the same questions.
+
 ### How full a conversation is
 
 Each model holds a different amount of text, its window. Above the message a bar shows how much of it is in use, with a notch where the conversation is compacted: a summary then takes its place, for the model. Your own conversation stays on the page, with a line that says what it went from and to, and the summary behind it.
@@ -420,7 +422,8 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 
 - Only the repositories of the folder in which the session works, also those that are [linked to it](#repositories-from-github), and only their REST addresses.
 - It goes by the right to push. No means nothing. Ask means that reading is free and each change is a question that shows all that is sent. Yes means that opening and changing pull requests and issues goes without a question.
-- What speaks for you always asks, also with yes: comments, labels, assigning, asking for a review and deleting a branch. A comment or a label can start work elsewhere.
+- What speaks for you asks also with yes: comments, labels, assigning, asking for a review and deleting a branch. A comment or a label can start work elsewhere.
+- You can approve a sort of change for the session or [for good](#not-asking-again), for one repository: issues, pull requests, comments, labels, or assigning and asking for reviews. A change that does two of those needs both. Deleting a branch asks each time.
 - What is not in the list is refused: merging, approving, settings, secrets, workflows, releases, and changing files past git.
 
 ## Safety
