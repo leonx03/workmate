@@ -263,7 +263,7 @@ func (c *codex) result(l codexLine, emit func(wire.Event)) error {
 		c.r.sendLocked(rpc{Method: "initialized"})
 		if c.job.Conversation == "" {
 			m, tools := c.where(), []any{}
-			for _, t := range c.r.host.Tools {
+			for _, t := range c.r.tools {
 				tools = append(tools, map[string]any{"type": "function", "name": t.Name, "description": t.Description, "inputSchema": t.Input})
 			}
 			if len(tools) > 0 {

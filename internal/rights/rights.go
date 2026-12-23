@@ -191,3 +191,19 @@ func Name(list []wire.Folder, path string) string {
 func plain(path string) string {
 	return strings.ToLower(strings.TrimRight(strings.ReplaceAll(path, `\`, "/"), "/"))
 }
+
+// Within reports whether a path is a folder or something in it, for the paths
+// of any system.
+func Within(folder, path string) bool {
+	folder, path = strict(folder), strict(path)
+	return path == folder || strings.HasPrefix(path, folder+"/")
+}
+
+// strict only takes capitals for the same where that system does.
+func strict(path string) string {
+	p := strings.ReplaceAll(path, `\`, "/")
+	if len(p) > 1 && p[1] == ':' || strings.HasPrefix(p, "//") {
+		return plain(path)
+	}
+	return strings.TrimRight(path, "/")
+}

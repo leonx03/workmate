@@ -54,6 +54,7 @@ type world struct {
 	github  *github.Client
 	checks  atomic.Value // how the made-up GitHub says that checks are doing
 	unhappy atomic.Value // the branch on which its reviewer asks for changes
+	merged  atomic.Value // what it was asked to merge
 }
 
 func (w *world) compose(stdin string, args ...string) string {
@@ -369,6 +370,9 @@ func TestQuickCheck(t *testing.T) {
 	w.notes(computer)
 	step("a session proposes a memory; after approval on the phone a new session knows it, and an open one hears of it")
 
+	w.leads(computer)
+	step("a coordinator starts a session and hears what came out; it merges a pull request only after approval; an ordinary session can do neither")
+
 	stats, _ := exec.Command("docker", "stats", "--no-stream", "--format", "{{.MemUsage}}", "workmate-check-server-1").Output()
 	t.Logf("server memory: %s", strings.TrimSpace(string(stats)))
 	w.page(id, phone)
@@ -500,7 +504,18 @@ func (w *world) secondAccount(computer string) {
 func (w *world) fakeGitHub() *github.Client {
 	w.unhappy.Store("")
 	w.checks.Store("PENDING")
+	w.merged.Store("")
 	s := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/someone/thing/pulls/7" {
+			io.WriteString(rw, `{"title":"Work","state":"open","head":{"ref":"work","sha":"abc"},"base":{"ref":"main","sha":"def"}}`)
+			return
+		}
+		if r.URL.Path == "/repos/someone/thing/pulls/7/merge" && r.Method == http.MethodPut {
+			b, _ := io.ReadAll(r.Body)
+			w.merged.Store(string(b))
+			io.WriteString(rw, `{"merged":true}`)
+			return
+		}
 		if r.Method != http.MethodPost { // only questions, so it does not pass for the window of the app
 			http.NotFound(rw, r)
 			return
@@ -613,6 +628,67 @@ func (w *world) ownCopies(computer wire.Computer) {
 		})
 		if _, err := os.Stat(filepath.Join(w.folder, ".workmate", made.ID[:8])); (err != nil) != c.goes {
 			w.t.Errorf("after deleting %q: %v", c.text, err)
+		}
+	}
+}
+
+// leads lets a coordinator give out work and merge.
+func (w *world) leads(computer wire.Computer) {
+	w.t.Helper()
+	begin := func(role, text string) string {
+		var made struct{ ID string }
+		q := map[string]string{"computer": computer.ID, "folder": w.folder, "account": computer.Accounts[0].ID, "role": role, "text": text}
+		if code, text := do(w.phone, "POST", "/api/sessions", q, &made); code != 200 {
+			w.t.Fatal(code, text)
+		}
+		return made.ID
+	}
+	say := func(id, text string) {
+		if code, text := do(w.phone, "POST", "/api/sessions/"+id+"/messages", map[string]string{"text": text}, nil); code != 204 {
+			w.t.Fatal(code, text)
+		}
+	}
+	const start = `call: start_session {"task":"sweep the hall","title":"The hall"}`
+	const merge = `call: merge_pull_request {"repo":"someone/thing","number":7}`
+	for _, text := range []string{start, merge} {
+		id := begin("", text)
+		w.waitEvent(id, wire.Done, 1)
+		if ev := w.waitEvent(id, wire.Result, 1); ev.OK {
+			w.t.Errorf("an ordinary session: %+v", ev)
+		}
+	}
+
+	boss := begin(wire.Coordinator, start)
+	if ev := w.waitEvent(boss, wire.Text, 3); !strings.Contains(ev.Text, "This comes from Workmate") || !strings.Contains(ev.Text, "You said: sweep the hall") {
+		w.t.Errorf("it hears %q", ev.Text)
+	}
+	w.waitEvent(boss, wire.Done, 2)
+
+	say(boss, merge)
+	ask := w.waitEvent(boss, wire.Ask, 1)
+	if ask.Tool != "Merge" || !strings.Contains(ask.Detail, "commit: abc") || w.merged.Load() != "" {
+		w.t.Errorf("%+v, merged %v", ask, w.merged.Load())
+	}
+	answer := func(ask wire.Event, ok bool) {
+		do(w.phone, "POST", "/api/sessions/"+boss+"/answer", map[string]any{"id": ask.ID, "ok": ok}, nil)
+	}
+	answer(ask, false)
+	w.waitEvent(boss, wire.Done, 3)
+	if w.merged.Load() != "" {
+		w.t.Error("merged after a refusal")
+	}
+	say(boss, merge)
+	answer(w.waitEvent(boss, wire.Ask, 2), true)
+	w.waitEvent(boss, wire.Done, 4)
+	if got := w.merged.Load().(string); !strings.Contains(got, `"sha":"abc"`) {
+		w.t.Errorf("merged %q", got)
+	}
+
+	keeper := begin(wire.Manager, `call: keep_tasks {"tasks":[{"text":"Sweep the hall","done":"no dust","state":"done","note":"It is clean."},{"text":"Paint the door of the hall in the colour of the shop","done":"it is blue","state":"busy"},{"text":"Hang the lamp","state":"todo"}]}`)
+	w.waitEvent(keeper, wire.Done, 1)
+	for _, s := range w.state().Sessions {
+		if s.ID == keeper && len(s.Tasks) != 3 {
+			w.t.Errorf("%+v", s)
 		}
 	}
 }

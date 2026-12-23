@@ -412,7 +412,7 @@ func (a *App) call(session, tool string, input json.RawMessage) (string, bool) {
 	case "propose_note":
 		return a.proposeNote(session, w, input)
 	}
-	return "unknown tool", false
+	return a.lead(session, tool, input)
 }
 
 // showSetup tells an agent about the folders in which its account may work.

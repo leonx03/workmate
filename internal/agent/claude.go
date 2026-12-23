@@ -265,7 +265,7 @@ func (c *claude) tool(l line) {
 			"serverInfo": map[string]any{"name": "workmate", "version": "1"}})
 	case "tools/list":
 		list := []any{}
-		for _, t := range c.r.host.Tools {
+		for _, t := range c.r.tools {
 			list = append(list, map[string]any{"name": t.Name, "description": t.Description, "inputSchema": t.Input})
 		}
 		reply(map[string]any{"tools": list})
