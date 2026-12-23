@@ -1,9 +1,11 @@
 package app
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -45,8 +47,8 @@ func folder(t *testing.T, parts ...string) string {
 func TestFoldersWithSignInsCannotBeLinked(t *testing.T) {
 	a, home := newApp(t)
 	dir := folder(t, home, "work")
-	bad := []string{home, filepath.Dir(home), filepath.VolumeName(home) + string(filepath.Separator), filepath.Join(home, "app"), folder(t, home, "app", "deeper"), filepath.Join(home, "nothing")}
-	if link := filepath.Join(dir, "link"); os.Symlink(home, link) == nil {
+	bad := []string{folder(t, home, ".ssh"), folder(t, home, ".claude", "projects"), filepath.Join(home, "app"), folder(t, home, "app", "deeper"), filepath.Join(home, "nothing")}
+	if link := filepath.Join(dir, "link"); os.Symlink(filepath.Join(home, ".ssh"), link) == nil {
 		bad = append(bad, link)
 	}
 	for _, p := range bad {
@@ -60,6 +62,99 @@ func TestFoldersWithSignInsCannotBeLinked(t *testing.T) {
 	f := a.Config().Folders[0]
 	if _, claude := f.Who["c"]; !f.Sandbox || f.Direct || claude || f.Who["o"] != rights.Default {
 		t.Errorf("a new folder begins as %+v", f)
+	}
+}
+
+// Around the sign-ins, a folder can be linked, but they stay closed in it.
+func TestAWholeDiskKeepsSignInsClosed(t *testing.T) {
+	a, home := newApp(t)
+	key := filepath.Join(folder(t, home, ".ssh"), "id")
+	os.WriteFile(key, []byte("KEY"), 0o600)
+	link := filepath.Join(folder(t, home, "work"), "link")
+	linked := os.Symlink(filepath.Join(home, ".ssh"), link) == nil
+	disk := filepath.VolumeName(home) + string(filepath.Separator)
+	for _, dir := range []string{home, disk} {
+		if err := a.LinkFolder(dir); err != nil {
+			t.Fatal(err)
+		}
+		if r := rights.Find(a.Config().Folders, dir).Who["o"]; r.Write != wire.Asks || r.Run != wire.Asks {
+			t.Errorf("%s begins with %+v", dir, r)
+		}
+		if h := a.History(1); !strings.Contains(strings.Join(h[0].Text, "\n"), "sign-ins") {
+			t.Errorf("nothing warns: %q", h[0].Text)
+		}
+		a.Change("me", true, false, wire.Change{Folder: dir, What: wire.Direct, To: wire.Yes}, wire.Change{Folder: dir, Account: "o", What: wire.Write, To: wire.Yes})
+		a.works.change("s", func(w *work) { *w = work{Folder: dir, Account: "o", Place: wire.Direct} })
+		check := func(path, want string) {
+			t.Helper()
+			for _, what := range []string{"Read", wire.Write} {
+				if got := a.decide("s", agent.Action{What: what, Paths: []string{path}}); got != want {
+					t.Errorf("%s %s in %s: %s, want %s", what, path, dir, got, want)
+				}
+			}
+			if in, _ := json.Marshal(map[string]string{"path": path}); want == wire.No {
+				if text, ok := a.call("s", "read_outside", in); ok || !strings.Contains(text, "stays closed") {
+					t.Errorf("read_outside %s: %s", path, text)
+				}
+			}
+		}
+		check(filepath.Join(home, "work", "x.txt"), wire.Yes)
+		check(key, wire.No)
+		check(filepath.Join(home, "work", "..", ".ssh", "id"), wire.No)
+		check(filepath.Join(home, "app", "config.json"), wire.No)
+		if linked {
+			check(filepath.Join(link, "id"), wire.No)
+		}
+		if runtime.GOOS == "windows" {
+			check(strings.ToUpper(key), wire.No)
+		}
+		if !slices.Contains(a.closedIn(dir), filepath.Join(home, ".ssh")) {
+			t.Errorf("Claude Code does not hear what is closed: %q", a.closedIn(dir))
+		}
+	}
+}
+
+func TestReadingOutsideTheFolder(t *testing.T) {
+	a, home := newApp(t)
+	dir, other := folder(t, home, "work"), folder(t, home, "other")
+	inner := folder(t, dir, "client")
+	for _, p := range []string{dir, other, inner} {
+		os.WriteFile(filepath.Join(p, "x.txt"), []byte("TEXT"), 0o600)
+	}
+	a.LinkFolder(dir)
+	a.LinkFolder(inner)
+	a.Change("me", true, false, wire.Change{Folder: dir, Account: "c", What: wire.Who, To: wire.Yes}, wire.Change{Folder: dir, What: wire.Direct, To: wire.Yes})
+	a.works.change("s", func(w *work) { *w = work{Folder: dir, Account: "c", Place: wire.Direct} })
+	a.works.change("own", func(w *work) { *w = work{Folder: dir, Account: "o", Place: wire.Direct} })
+	a.works.change("boxed", func(w *work) { *w = work{Folder: dir, Account: "c", Place: wire.Sandbox} })
+	may := func(session, p string) bool {
+		return a.decide(session, agent.Action{What: "Read", Paths: []string{filepath.Join(p, "x.txt")}}) == wire.Yes
+	}
+	tool := func(session, p string) (string, bool) {
+		in, _ := json.Marshal(map[string]string{"path": p})
+		return a.call(session, "read_outside", in)
+	}
+	if !may("s", dir) || may("s", other) || may("s", inner) || !may("own", inner) || may("own", other) || may("boxed", dir) {
+		t.Error("the wrong files can be read without a question")
+	}
+	// Nobody answers here, so that is a no.
+	for _, s := range []string{"s", "own", "boxed"} {
+		if text, ok := tool(s, filepath.Join(other, "x.txt")); ok || strings.Contains(text, "TEXT") {
+			t.Errorf("%s: %q", s, text)
+		}
+	}
+	a.works.change("s", func(w *work) { w.Reads = []string{other} })
+	if text, ok := tool("s", filepath.Join(other, "x.txt")); !ok || text != "TEXT" {
+		t.Errorf("after a yes: %q", text)
+	}
+	if text, ok := tool("s", other); !ok || text != "x.txt\n" {
+		t.Errorf("a list: %q", text)
+	}
+	if !may("s", other) || may("own", other) {
+		t.Error("a yes counts for the wrong session")
+	}
+	if _, ok := tool("s", other+"-2"); ok {
+		t.Error("a yes counts for a folder with a longer name")
 	}
 }
 
@@ -173,10 +268,10 @@ func TestAFolderInsideAnother(t *testing.T) {
 	a.LinkFolder(inner)
 	a.Change("me", true, false, wire.Change{Folder: outer, Account: "c", What: wire.Who, To: wire.Yes})
 	list := a.Config().Folders
-	if got := hidden(list, outer, "c"); !slices.Equal(got, []string{inner}) {
+	if got := a.hidden(list, outer, "c"); !slices.Equal(got, []string{inner}) {
 		t.Errorf("hidden: %q", got)
 	}
-	if got := hidden(list, outer, "o"); len(got) != 0 {
+	if got := a.hidden(list, outer, "o"); len(got) != 0 {
 		t.Errorf("hidden: %q", got)
 	}
 	if allowed(list, inner, "c", wire.Sandbox) == nil || allowed(list, outer, "c", wire.Sandbox) != nil || allowed(list, outer, "c", wire.Direct) == nil {

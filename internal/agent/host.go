@@ -90,7 +90,7 @@ type Job struct {
 	Boxed        bool      // it works in a sandbox, and never outside one
 	Box          Place     // that sandbox, if the agent has to start; Send takes it over
 	Room         wire.Room // when to summarise
-	Hidden       []string  // folders inside this one that the agent may not read
+	Hidden       []string  // files and folders inside this one that the agent may not read
 }
 
 // ErrNoBox says that the agent has to start in a sandbox, but got none.
@@ -687,6 +687,7 @@ const boxNote = `You work in a sandbox that Workmate made: a container with its 
 	`Only commits leave it. After each turn Workmate puts the new commits of the current branch in the user's repository, so commit finished work and stay on this branch. ` +
 	`There is no sign-in here: to push, use the push tool of Workmate, not git push. ` +
 	`A command that uses the internet waits until the user allows that host, and fails if they do not. ` +
+	`A file outside the repository you can only read with read_outside, which asks the user. ` +
 	`If you need other rights, propose them with propose_setup.`
 
 // boxEnv is what an agent in a sandbox needs to know. Its key, if any, stays
