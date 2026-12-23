@@ -155,6 +155,7 @@ func TestAgents(t *testing.T) {
 			}
 			wait(wire.Done)
 
+			asked := time.Now()
 			say("run: echo yes > " + c.account.Kind + ".txt")
 			ask := wait(wire.Ask)
 			made := filepath.Join(folder, c.account.Kind+".txt")
@@ -170,8 +171,9 @@ func TestAgents(t *testing.T) {
 			if r := wait(wire.Result); !r.OK {
 				t.Errorf("%+v", r)
 			}
-			if d := wait(wire.Done); d.MS >= waited.Milliseconds() {
-				t.Errorf("the turn took %d ms, with the wait for a person", d.MS)
+			// A slow computer may take its time; the wait itself does not count.
+			if d, most := wait(wire.Done), (time.Since(asked) - waited).Milliseconds(); d.MS > most {
+				t.Errorf("the turn took %d ms, with the wait for a person; without it at most %d", d.MS, most)
 			}
 			if _, err := os.Stat(made); err != nil {
 				t.Error(err)

@@ -159,6 +159,12 @@ const other = async p => {
   await list.locator('summary', {hasText: 'Local'}).click(); await list.getByRole('button', {name: 'own-model'}).click();
   await p.getByText('Another account gets').waitFor();
 };
+const own = {place: 'direct', role: 'manager', kind: 'claude', account: 'agents', model: 'm2', effort: 'high'}, at = path => 'f/' + encodeURIComponent(path);
+const starts = (x, name = 'work/clients/webshop') => d => { d.state.starts = {[name]: x} };
+const begins = (...want) => async p => { // what the page of a new session shows
+  const got = [await p.locator('.pg .mdl').innerText(), await p.getByLabel('Where it works').inputValue(), await p.getByLabel('Kind of session').inputValue()];
+  if (want.some((w, i) => !got[i].includes(w))) throw new Error('a new session begins with ' + got.join(', '));
+};
 const states = {
   'list': {},
   'list-empty': {data: d => { d.state.sessions = [] }},
@@ -282,6 +288,35 @@ const states = {
   'new-folder': {at: 'new/' + encodeURIComponent(shop), act: async p => { await press('New folder')(p); await p.getByLabel('Name of the new folder').fill('a-new-one') }},
   'new-needs-sign-in': {at: 'new', pick: {account: 'a2', model: 'm1', effort: 'high'}},
   'new-no-folder': {at: 'new', data: d => { for (const c of d.state.computers) c.folders = [] }},
+  'new-from-start': {at: 'new/' + encodeURIComponent(deep), data: starts(own), act: begins('Sonnet 5.6 · high · agents', 'direct', 'manager')},
+  // What the rules do not allow, or an account that is gone, is not taken.
+  'new-start-not-allowed': {at: 'new/' + encodeURIComponent(root), data: starts(own, 'work'), act: begins('Opus 5.6 · medium', 'sandbox', 'manager')},
+  'new-other-folder': {at: 'new/' + encodeURIComponent(root), data: starts(own), act: async p => {
+    await begins('Opus 5.6 · medium', 'sandbox', '')(p);
+    await p.getByRole('combobox', {name: 'Folder', exact: true}).selectOption({label: 'work / clients / webshop'}); await begins('Sonnet 5.6 · high · agents', 'direct', 'manager')(p);
+    await p.getByLabel('Kind of session').selectOption('coordinator'); await p.getByRole('combobox', {name: 'Folder', exact: true}).selectOption({label: 'work'}); await begins('Opus 5.6', 'sandbox', 'coordinator')(p);
+  }},
+  'folder': {at: at(shop), data: starts(own)},
+  'folder-rules': {at: at(shop), data: starts(own), act: p => p.getByRole('heading', {name: 'Rules'}).evaluate(e => e.scrollIntoView())},
+  'folder-notes': {at: at(shop), data: d => { starts(own)(d); d.state.notes[2].folder = 'work/clients/webshop' }, act: to('See all')},
+  'folder-usual': {at: at(root)},
+  'folder-follows': {at: at(deep), data: starts(own)},
+  'folder-follows-rules': {at: at(deep), data: starts(own), act: to('See all')},
+  'folder-model-gone': {at: at(notes), data: starts({...own, place: 'direct'}, 'work')},
+  'folder-model-gone-usual': {at: at(root), data: starts(own, 'work')},
+  'folder-models': {at: at(shop), act: press(/ ▾$/)},
+  'folder-may-not': {at: at(shop), on: 'phone', data: d => { d.me.mayApprove = false; starts(own)(d) }},
+  'folder-computer-off': {at: at(shop), data: d => { d.state.computers[0].online = false }},
+  'folder-changed': {at: at(shop), act: async p => {
+    // A choice shows at once, and the page keeps its place.
+    await p.getByLabel('Kind of session').selectOption('manager'); await p.getByRole('button', {name: 'Back to usual'}).waitFor();
+    if (await p.getByLabel('Kind of session').inputValue() !== 'manager') throw new Error('the choice is lost');
+    if (!await p.evaluate(() => { const y = document.querySelector('.pg').scrollTop = 300; redraw(); return document.querySelector('.pg').scrollTop === y })) throw new Error('drawn again, the page lost its place');
+    await p.getByRole('button', {name: 'Back to usual'}).click(); await p.getByText('Nothing is chosen yet').waitFor();
+    await p.getByRole('button', {name: 'Write instructions'}).click(); await p.getByRole('textbox', {name: 'Text', exact: true}).waitFor();
+    if (await p.getByLabel('For which folder').inputValue() !== 'work/clients/webshop') throw new Error('the instructions are for another folder');
+    await p.getByRole('button', {name: 'Back', exact: true}).click(); await p.getByRole('heading', {name: 'Settings of webshop'}).waitFor();
+  }},
   'settings': {at: 'settings'},
   'settings-empty': {at: 'settings', data: d => { d.app.folders = []; d.app.accounts = []; d.app.github = false; d.app.sandbox = {}; for (const c of d.state.computers) c.accounts = c.rights = [] }},
   'settings-own-rules': {at: 'settings', on: 'window', act: to('Own rules for a folder')},

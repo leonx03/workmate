@@ -15,11 +15,23 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
 // Dir is the folder inside a repository that holds the copies.
 const Dir = ".workmate"
+
+// copies holds a lock for each repository. Git reads the list of copies while
+// it makes one, and fails on another that is half made. So sessions that begin
+// at the same moment take turns.
+var copies sync.Map
+
+func turn(folder string) (done func()) {
+	m, _ := copies.LoadOrStore(filepath.Clean(folder), &sync.Mutex{})
+	m.(*sync.Mutex).Lock()
+	return m.(*sync.Mutex).Unlock
+}
 
 // run starts git in dir. What an agent may have written in the repository does
 // not get a chance to start programs here: no hooks and no file monitor.
@@ -106,6 +118,7 @@ func Worktree(ctx context.Context, folder, path, branch string, hide ...string) 
 
 // WorktreeFrom is Worktree, with another commit to start at.
 func WorktreeFrom(ctx context.Context, folder, path, branch, start string, hide ...string) (string, error) {
+	defer turn(folder)()
 	if _, err := os.Lstat(filepath.Join(path, ".git")); err != nil {
 		if err := exclude(ctx, folder, append(hide, Dir+"/")); err != nil {
 			return "", err
@@ -140,6 +153,7 @@ var ErrWork = errors.New("there is work here that is not committed and pushed")
 // work gets lost: everything is committed, and each commit is also on another
 // branch or was pushed. Files that git ignores do not count as work.
 func Remove(ctx context.Context, folder, path, branch string) error {
+	defer turn(folder)()
 	elsewhere := func(name string) error {
 		only, err := run(ctx, folder, "rev-list", "-n", "1", name, "--not", "--exclude="+branch, "--branches", "--remotes", "--")
 		if err == nil && only != "" {
