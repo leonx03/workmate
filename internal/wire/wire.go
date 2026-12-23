@@ -35,6 +35,7 @@ type Event struct {
 	Account  string `json:"account,omitempty"`
 	Model    string `json:"model,omitempty"`
 	Effort   string `json:"effort,omitempty"` // how long the model may think; empty is its own choice
+	Auto     bool   `json:"auto,omitempty"`   // Workmate chose the account, because a person asked for that
 	Own      bool   `json:"own,omitempty"`    // the model is on an own computer
 
 	// Src and N number the events of one run of the app, so that sending
@@ -60,6 +61,7 @@ type Session struct {
 	Account  string `json:"account"`
 	Model    string `json:"model"`
 	Effort   string `json:"effort"`
+	Auto     bool   `json:"auto"`
 	Own      bool   `json:"own"`
 	State    string `json:"state"`
 	Updated  int64  `json:"updated"`

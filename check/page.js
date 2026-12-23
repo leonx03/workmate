@@ -2,6 +2,20 @@
 const {chromium, devices} = require('playwright');
 const [, , phoneURL, windowURL, waitingURL, id] = process.argv;
 const shots = process.env.SHOTS;
+// choose opens the list of models and unfolds it: provider, model, effort.
+const choose = async (page, provider, model, effort, account) => {
+  await page.getByRole('button', {name: / ▾$/}).click();
+  const list = page.getByRole('dialog');
+  const unfold = async name => {
+    const s = list.locator('summary').filter({hasText: name}).first();
+    if (!await s.evaluate(x => x.parentElement.open)) await s.click();
+  };
+  await unfold(provider);
+  if (account) await list.getByRole('button', {name: account}).click();
+  if (!effort) return list.getByRole('button', {name: model}).click();
+  await unfold(model);
+  await list.locator('details', {hasText: model}).last().getByRole('button', {name: effort, exact: true}).click();
+};
 const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' + what) };
 
 (async () => {
@@ -27,11 +41,11 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.getByText('You said: still there?').waitFor();
   must(true, 'the session shows its steps');
 
-  await p.getByRole('combobox', {name: 'Model'}).selectOption({label: 'My server · own-model'});
+  await choose(p, 'Local', 'own-model');
   await p.getByRole('textbox', {name: 'Message'}).fill('go on with this');
   await p.getByRole('button', {name: 'Send'}).click();
   await p.getByText(/The new message:\s+go on with this/).waitFor();
-  await p.locator('#head').getByText('My server · own-model').waitFor();
+  await p.locator('#head').getByText('own-model').waitFor();
   must(true, 'a person changes the model in the session');
   await p.getByRole('textbox', {name: 'Message'}).fill('run: echo page > page.txt');
   await p.getByRole('button', {name: 'Send'}).click();
@@ -45,11 +59,15 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await shot(p, 'session');
   const wide = await p.evaluate(() => document.documentElement.scrollWidth > innerWidth);
   must(!wide, 'nothing is wider than the phone');
-  must(await p.getByRole('combobox', {name: 'Effort'}).count() === 0, 'a model without levels shows none');
-  await p.getByRole('combobox', {name: 'Model'}).selectOption({label: await p.getByRole('option', {name: /^Claude · Opus/}).first().textContent()});
-  await p.getByRole('combobox', {name: 'Effort'}).selectOption('low');
+  await choose(p, 'Claude', /^Opus/, 'low', 'Automatic');
+  must(await p.getByRole('button', {name: /^Opus .* · low · automatic ▾$/}).isVisible(), 'provider, model, effort and the account that Workmate chooses');
   must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'the choice of effort fits too');
   await shot(p, 'effort');
+  await p.getByRole('button', {name: / ▾$/}).click();
+  await p.getByRole('dialog').locator('summary', {hasText: 'Local'}).click();
+  must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'the list fits the phone');
+  await shot(p, 'models');
+  await p.getByRole('button', {name: 'Close'}).click();
 
   await p.goBack();
   await p.getByRole('button', {name: 'Settings'}).click();
@@ -58,7 +76,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await shot(p, 'settings');
   await p.goBack();
   await p.getByRole('button', {name: 'New session'}).click();
-  must(await p.getByRole('combobox', {name: 'Model'}).inputValue() !== '', 'the last choice of a model stands ready');
+  must(await p.getByRole('button', {name: /own-model ▾$/}).isVisible(), 'the last choice of a model stands ready');
   await shot(p, 'new');
   await p.goBack();
 
@@ -75,8 +93,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await w.goto(windowURL + '/#s/' + id);
   await w.getByText('You said: still there?', {exact: true}).waitFor();
   w.on('dialog', d => d.accept()); // from an own model to an outside one
-  await w.getByRole('combobox', {name: 'Model'}).selectOption({index: 1});
-  await w.getByRole('combobox', {name: 'Effort'}).selectOption('low');
+  await choose(w, 'Claude', /^Opus/, 'low', 'Automatic');
   await w.getByRole('textbox', {name: 'Message'}).fill('and now with this');
   await w.getByRole('button', {name: 'Send'}).click();
   await w.getByText(/The new message:\s+and now with this/).waitFor();

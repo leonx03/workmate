@@ -61,7 +61,12 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 .odd{background:var(--hot);color:var(--on)}
 .cmp{display:flex;align-items:flex-end;margin:0 16px 14px;border:1.5px solid var(--line);max-width:80ch;flex:none}
 .cmp:focus-within{border-color:var(--ink)}
-.who{display:flex;align-items:center;gap:10px;margin:0 16px 6px;max-width:80ch;font-size:13px;flex:none}.pick{display:flex;gap:6px;min-width:0}.pick select{min-width:0;flex:0 1 auto;width:auto}.pick select+select{flex:none}.who .pick{flex:0 1 auto}.who select{min-height:40px;font-size:14px;padding:4px 6px;border:1.5px solid var(--line)}.who>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.who{display:flex;align-items:center;gap:10px;margin:0 16px 6px;max-width:80ch;font-size:13px;flex:none}.pick{display:flex;gap:6px;min-width:0}.mdl{min-width:0;font-weight:400;white-space:pre}.mdl span{overflow:hidden;text-overflow:ellipsis}
+dialog{margin:auto;width:min(460px,calc(100vw - 24px));max-height:80vh;overflow-y:auto;background:var(--bg);color:var(--ink);border:1.5px solid var(--ink);padding:0 14px 14px;font-size:15px;white-space:normal}dialog p{margin:0 0 8px 2ch}dialog::backdrop{background:#0009}
+summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;list-style:none}summary::before{content:"▸";width:1ch}[open]>summary::before{content:"▾"}summary::-webkit-details-marker{display:none}summary>b{flex:1}
+dialog .ops{margin:4px 0 12px 2ch}dialog [aria-pressed=true]{background:var(--z);color:var(--on);border-color:var(--z)}
+details{border-bottom:1px solid var(--line)}details details{border:0;margin-left:2ch}
+.m{display:block;width:100%;min-height:44px;padding:0 10px 0 3ch;text-align:left}.m:hover{background:var(--up)}dialog>.shut{margin-top:14px;width:100%;justify-content:center}.who .pick{flex:0 1 auto}.who .mdl{min-height:40px;font-size:14px;padding:4px 6px;border:1.5px solid var(--line)}.who>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 textarea,input,select{border:0;background:var(--bg);padding:10px;outline:0;resize:none;font-size:16px;line-height:1.4;width:100%}
 .cmp textarea{height:44px;flex:1}.cmp button{min-height:44px;padding:0 14px;font-weight:700;background:var(--up)}.cmp button:hover{background:var(--ink);color:var(--bg)}
 .pg{flex:1;overflow-y:auto;padding:20px 16px 40px}.pg>*{max-width:760px;margin-bottom:14px}
@@ -281,7 +286,7 @@ function drawHead() {
   const c = computer(s.computer);
   // The choice for the next message; a list that is open stays as it is.
   if (!ses.who.contains(document.activeElement)) ses.who.fill(c, ses.who.touched ? ses.who.now() : s);
-  const next = accounts(c).find(a => a.id === ses.who.now().account);
+  const next = accounts(c).find(a => a.id === (ses.who.now().account.startsWith('auto:') ? s.account : ses.who.now().account));
   ses.known.replaceChildren((next?.limits || []).filter(l => period[l.name]).map(l => `${limitName(l.name)} ${Math.round(l.used)}%`).join(' · '));
   h.replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, s.title), status(s),
       s.state === 'running' || s.state === 'asking' ? el('button', {class: 'i', 'aria-label': 'Stop', title: 'Stop', onclick: e => attempt(() => call('POST', `/api/sessions/${s.id}/stop`), e.currentTarget)}, '■') : null),
@@ -304,35 +309,68 @@ function usage(a) {
     a.problem ? el('div', {class: 'bad sm'}, a.problem) : '',
     ...(rows.length || a.kind === 'own' ? rows : [el('div', {class: 'dim sm'}, 'No usage known.')])];
 }
-// picker lets a person choose the account, the model and how hard it thinks.
-// Nothing is chosen for them; what they chose last stands ready.
+// picker lets a person choose the model: first the provider, then the model,
+// then how hard it thinks. What they chose last stands ready. The account only
+// shows if there are more of a kind, and then Workmate may choose it too.
+const providers = [['claude', 'Claude'], ['openai', 'ChatGPT'], ['own', 'Local']];
+const ofKind = (c, kind) => accounts(c).filter(a => a.kind === kind);
+const auto = kind => 'auto:' + kind;
+const kindOf = (c, id) => id?.startsWith('auto:') ? id.slice(5) : accounts(c).find(a => a.id === id)?.kind;
+// modelsOf lists what a choice of account can use.
+function modelsOf(c, id) {
+  const kind = kindOf(c, id), from = ofKind(c, kind).filter(a => a.signedIn && (a.id === id || auto(kind) === id)), out = new Map;
+  for (const a of from) for (const m of a.models || []) if (!out.has(m.id)) out.set(m.id, m);
+  return [...out.values()];
+}
 function picker(c, now, changed) {
-  const s = el('select', {'aria-label': 'Model'}), effort = el('select', {'aria-label': 'Effort'});
-  const box = el('span', {class: 'pick'}, s, effort);
-  const model = () => { const [a, m] = s.value.split('\n'); return accounts(c).find(x => x.id === a)?.models?.find(x => x.id === m) };
-  const levels = want => {
-    const m = model(), list = m?.efforts || [];
-    effort.hidden = !list.length;
-    effort.replaceChildren(...(m?.effort ? [] : [el('option', {value: ''}, 'usual effort')]), ...list.map(x => el('option', {value: x}, x)));
-    effort.value = list.includes(want) ? want : m?.effort || '';
+  let cur = {account: '', model: '', effort: ''};
+  const open = el('button', {class: 'b mdl', 'aria-haspopup': 'dialog', onclick: () => show()});
+  const list = el('dialog', {'aria-label': 'Choose a model', onclick: e => e.target === list && list.close()});
+  const box = el('span', {class: 'pick'}, open, list);
+  const set = to => {
+    const m = modelsOf(c, to.account).find(m => m.id === to.model), kind = kindOf(c, to.account), levels = m?.efforts || [];
+    cur = m ? {account: to.account, model: m.id, effort: levels.includes(to.effort) ? to.effort : m.effort || ''} : {account: '', model: '', effort: ''};
+    const seat = kind !== 'own' && ofKind(c, kind).length > 1 ? to.account === auto(kind) ? 'automatic' : accounts(c).find(a => a.id === to.account).name : '';
+    open.replaceChildren(el('span', {}, m ? [m.name, cur.effort, seat].filter(Boolean).join(' · ') : 'Choose a model'), ' ▾');
   };
-  box.now = () => { const [account, model] = s.value.split('\n'); return {account, model, effort: effort.value || ''} };
-  box.fill = (to, now) => {
-    c = to;
-    s.replaceChildren(el('option', {value: '', disabled: true}, 'Choose a model'), ...accounts(c).map(a => el('optgroup', {label: a.name + (a.signedIn ? '' : a.kind === 'own' ? ': does not answer' : ': not signed in')},
-      ...(a.models || []).map(m => el('option', {value: a.id + '\n' + m.id, disabled: !a.signedIn}, a.name + ' · ' + m.name)))));
-    s.value = now.account + '\n' + now.model;
-    if (s.selectedIndex < 0 || s.selectedOptions[0].disabled) s.value = '';
-    levels(now.effort);
+  const choose = to => { set(to); list.close(); changed(box.now()) };
+  const fold = (name, side, isOpen, ...kids) => { const d = el('details', {}, el('summary', {}, el('b', {}, name), el('span', {class: 'dim sm'}, side)), ...kids); d.open = isOpen; return d };
+  const left = a => !a.signedIn ? (a.kind === 'own' ? 'does not answer' : 'not signed in') : (a.limits || []).filter(l => period[l.name]).map(l => `${limitName(l.name)} ${Math.round(l.used)}%`).join(' · ');
+  const model = (m, account, side) => {
+    const isNow = cur.account === account && cur.model === m.id;
+    if (!m.efforts?.length) return el('button', {class: 'm', 'aria-pressed': String(isNow), onclick: () => choose({account, model: m.id})}, m.name, side ? el('span', {class: 'sm'}, ' · ' + side) : '');
+    return fold(m.name, isNow ? cur.effort || 'usual' : '', isNow, el('div', {class: 'ops', role: 'group', 'aria-label': 'Effort'},
+      ...[...(m.effort ? [] : ['']), ...m.efforts].map(x => el('button', {class: 'b', 'aria-pressed': String(isNow && cur.effort === x), onclick: () => choose({account, model: m.id, effort: x})}, x || 'usual'))));
   };
-  s.onchange = () => { levels(effort.value); changed(box.now()) };
-  effort.onchange = () => changed(box.now());
+  const provider = (kind, name, only) => {
+    const all = ofKind(c, kind), d = fold(name, all.length > 1 ? '' : left(all[0]), only || kindOf(c, cur.account) === kind), kids = el('div', {});
+    let id = kindOf(c, cur.account) === kind ? cur.account : load('seat/' + kind, '');
+    if (!all.some(a => a.id === id) && !(id === auto(kind) && all.length > 1)) id = (all.find(a => a.signedIn) || all[0]).id;
+    const fill = () => {
+      if (kind === 'own') return kids.replaceChildren(...all.flatMap(a => a.signedIn ? a.models.map(m => model(m, a.id, all.length > 1 ? a.name : '')) : [el('p', {class: 'dim sm'}, a.name + ' does not answer.')]));
+      const seat = (value, text, off) => el('button', {class: 'b', disabled: !!off, 'aria-pressed': String(id === value), onclick: () => { id = value; keep('seat/' + kind, id); if (kindOf(c, cur.account) === kind) { set({...cur, account: id}); changed(box.now()) } fill() }}, text);
+      const models = modelsOf(c, id);
+      kids.replaceChildren(...(all.length > 1 ? [el('div', {class: 'ops', role: 'group', 'aria-label': 'Account'}, seat(auto(kind), 'Automatic'), ...all.map(a => seat(a.id, a.name + (left(a) ? ' · ' + left(a) : ''), !a.signedIn))),
+        id === auto(kind) ? el('p', {class: 'dim sm'}, 'Takes the account with the most left. A session stays there until that is used up.') : ''] : []),
+        ...models.map(m => model(m, id)), models.length ? '' : el('p', {class: 'dim sm'}, all[0].problem || 'Sign in on that computer, in Settings.'));
+    };
+    fill(); d.append(kids);
+    return d;
+  };
+  const show = () => {
+    const there = providers.filter(([kind]) => ofKind(c, kind).length);
+    list.replaceChildren(...there.map(([kind, name]) => provider(kind, name, there.length === 1)),
+      there.length ? '' : el('p', {}, 'No accounts yet. Add one in Settings on that computer.'), el('button', {class: 'b shut', onclick: () => list.close()}, 'Close'));
+    list.showModal();
+  };
+  box.now = () => ({...cur});
+  box.fill = (to, now) => { c = to; if (!list.open) set(now.auto ? {...now, account: auto(kindOf(c, now.account))} : now) };
   box.fill(c, now);
   return box;
 }
 function pick(box) { const p = box.now(); if (!p.model) throw new Error('Choose a model first.'); return p }
 const accountOf = s => accounts(computer(s.computer)).find(a => a.id === s.account);
-function chosen(s) { const a = accountOf(s); return a && a.name + ' · ' + (a.models?.find(m => m.id === s.model)?.name || s.model) + (s.effort ? ' · ' + s.effort : '') }
+function chosen(s) { const a = accountOf(s); return a && [ofKind(computer(s.computer), a.kind).length > 1 ? a.name : '', a.models?.find(m => m.id === s.model)?.name || s.model, s.effort].filter(Boolean).join(' · ') }
 
 // ---- New session ----
 function openNew() {
@@ -341,7 +379,7 @@ function openNew() {
   text.value = load('draft/new', ''); text.oninput = () => keep('draft/new', text.value);
   const where = el('select', {'aria-label': 'Folder'}, ...places.map(({c, f}, i) => el('option', {value: String(i)}, `${base(f)} · ${c.name}`)));
   const known = el('div', {}), last = load('pick', {});
-  const place = () => places[where.value], showUsage = () => { const a = place() && accounts(place().c).find(a => a.id === last.account); known.replaceChildren(...(a && who.now().model ? usage(a) : [])) };
+  const place = () => places[where.value], showUsage = () => { const a = place() && accounts(place().c).find(a => a.id === last.account); known.replaceChildren(...(a && who.now().model ? usage(a) : last.account?.startsWith('auto:') ? [el('div', {class: 'dim sm'}, 'The account with the most left does the work.')] : [])) };
   const who = picker(places[0]?.c || {}, last, p => { Object.assign(last, p); showUsage() });
   where.onchange = () => { who.fill(place().c, last); showUsage() };
   showUsage();

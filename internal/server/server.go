@@ -412,7 +412,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	l := s.linkOf(q.Computer)
-	own, found := s.account(l, q.Account)
+	acc, auto := s.account(l, q.Account, q.Model, "")
 	switch {
 	case strings.TrimSpace(q.Text) == "":
 		http.Error(w, "the message is empty", http.StatusBadRequest)
@@ -423,11 +423,11 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 	case !slices.Contains(l.hello.Folders, q.Folder):
 		http.Error(w, "this folder is not linked", http.StatusBadRequest)
 		return
-	case !found:
+	case acc == nil:
 		http.Error(w, "this account is not on that computer", http.StatusBadRequest)
 		return
 	}
-	id, evs, err := s.store.Create(wire.Session{Title: clip(q.Text, 60), Computer: q.Computer, Folder: q.Folder, Account: q.Account, Model: q.Model, Effort: q.Effort, Own: own}, q.Text, c.name)
+	id, evs, err := s.store.Create(wire.Session{Title: clip(q.Text, 60), Computer: q.Computer, Folder: q.Folder, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own}, q.Text, c.name)
 	if err != nil {
 		fail(w, err)
 		return
@@ -435,17 +435,6 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 	s.pushEvents(id, evs)
 	s.deliver(id, evs)
 	reply(w, map[string]string{"id": id})
-}
-
-// account looks an account up on a computer, and says if its models are own.
-func (s *Server) account(l *link, id string) (own, found bool) {
-	if l == nil {
-		return false, false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	i := slices.IndexFunc(l.hello.Accounts, func(a wire.Account) bool { return a.ID == id })
-	return i >= 0 && l.hello.Accounts[i].Kind == wire.Own, i >= 0
 }
 
 func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
@@ -474,19 +463,23 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 	if q.Account == "" {
 		q.Account, q.Model, q.Effort = sum.Account, sum.Model, sum.Effort
 	}
-	own, found := s.account(l, q.Account)
+	busy := sum.State == wire.Running || sum.State == wire.Asking
+	acc, auto := s.account(l, q.Account, q.Model, sum.Account)
+	if auto && busy {
+		acc, _ = s.account(l, sum.Account, "", "") // it can move after this answer
+	}
 	switch {
-	case !found:
+	case acc == nil:
 		http.Error(w, "choose a model first", http.StatusBadRequest)
 		return
-	case q.Account != sum.Account && (sum.State == wire.Running || sum.State == wire.Asking):
+	case acc.ID != sum.Account && busy:
 		http.Error(w, "wait until this answer is finished, then switch", http.StatusConflict)
 		return
-	case sum.Own && !own && !q.Share:
+	case sum.Own && acc.Kind != wire.Own && !q.Share:
 		http.Error(w, "this session was private until now; confirm that it may go to an outside model", http.StatusConflict)
 		return
 	}
-	evs, err := s.store.Append(id, wire.Event{Kind: wire.User, ID: store.NewID(), Text: q.Text, By: c.name, Account: q.Account, Model: q.Model, Effort: q.Effort, Own: own})
+	evs, err := s.store.Append(id, wire.Event{Kind: wire.User, ID: store.NewID(), Text: q.Text, By: c.name, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own})
 	if err != nil {
 		fail(w, err)
 		return
