@@ -44,6 +44,7 @@ type Server struct {
 	devices *devices
 	cuts    *cuts
 	notes   *noteBook
+	rooms   *rooms
 	mux     *http.ServeMux
 
 	mu        sync.Mutex
@@ -91,7 +92,11 @@ func New(opt Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{opt: opt, store: st, devices: dev, cuts: cut, notes: book, mux: http.NewServeMux(),
+	room, err := openRooms(filepath.Join(opt.Dir, "rooms.json"))
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{opt: opt, store: st, devices: dev, cuts: cut, rooms: room, notes: book, mux: http.NewServeMux(),
 		watchers: map[*watcher]bool{}, computers: map[string]*link{}, partial: map[string]string{}}
 	s.routes()
 	return s, nil
@@ -105,6 +110,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/sessions", s.viewer(s.create))
 	s.mux.HandleFunc("POST /api/sessions/{id}/messages", s.viewer(s.message))
 	s.mux.HandleFunc("POST /api/sessions/{id}/answer", s.viewer(s.answer))
+	s.mux.HandleFunc("POST /api/sessions/{id}/compact", s.viewer(s.compact))
+	s.mux.HandleFunc("POST /api/rooms", s.viewer(s.setRoom))
 	s.mux.HandleFunc("POST /api/sessions/{id}/stop", s.viewer(s.stopTurn))
 	s.mux.HandleFunc("POST /api/sessions/{id}/archive", s.viewer(s.archive))
 	s.mux.HandleFunc("DELETE /api/sessions/{id}", s.viewer(s.deleteSession))
@@ -246,7 +253,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 // ---- What the page asks ----
 
 func (s *Server) state() wire.State {
-	st := wire.State{Sessions: s.store.List(), Computers: []wire.Computer{}, Devices: s.devices.list(), Notes: s.notes.titles()}
+	st := wire.State{Sessions: s.store.List(), Computers: []wire.Computer{}, Devices: s.devices.list(), Rooms: s.rooms.list(), Notes: s.notes.titles()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, d := range st.Devices {
@@ -305,7 +312,7 @@ func (s *Server) pushEvents(id string, evs []wire.Event) {
 func visible(evs []wire.Event) []wire.Event {
 	out := make([]wire.Event, 0, len(evs))
 	for _, ev := range evs {
-		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Branch, wire.PRs, wire.Archive}, ev.Kind) {
+		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive}, ev.Kind) {
 			ev.Src, ev.N = "", 0
 			out = append(out, ev)
 		}
@@ -704,12 +711,13 @@ func (s *Server) deliver(id string, evs []wire.Event) {
 		return
 	}
 	for _, ev := range evs {
-		if ev.Kind == wire.User || ev.Kind == wire.Answer {
+		if store.ForAgent(ev.Kind) || ev.Kind == wire.Answer {
 			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Place: sum.Place, Text: ev.Text, OK: ev.OK}
-			if ev.Kind == wire.User {
+			if store.ForAgent(ev.Kind) {
 				c.Account, c.Model, c.Effort = ev.Account, ev.Model, ev.Effort
+				c.Room = s.roomFor(l, ev.Account, ev.Model)
 				if c.Agent = s.store.Conversation(id, ev.Account); c.Agent == "" {
-					c.History = s.store.History(id, ev.Seq)
+					c.History = s.store.History(id, ev.Seq, s.historyFor(l, ev.Account, ev.Model))
 				}
 			}
 			l.send(c)
@@ -751,6 +759,11 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	for _, sum := range s.store.List() {
+		if sum.Computer == c.id && sum.State != wire.Running && sum.Compacting && !slices.Contains(hello.Live, sum.ID) {
+			if evs, err := s.store.Append(sum.ID, wire.Event{Kind: wire.Compacted, Auto: true, Text: "Workmate restarted on this computer"}); err == nil {
+				s.pushEvents(sum.ID, evs)
+			}
+		}
 		if sum.Computer != c.id || sum.State == wire.Idle || sum.State == wire.Failed {
 			continue
 		}
@@ -825,7 +838,7 @@ func (s *Server) clearPartial(id string) {
 
 // fromApp lists what an app may add to a session. Messages are not in it:
 // those come from people.
-var fromApp = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Branch, wire.PRs}
+var fromApp = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Branch, wire.PRs, wire.Measured, wire.Compacting, wire.Compacted}
 
 func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 	var batch []wire.Posted

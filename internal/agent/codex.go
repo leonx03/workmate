@@ -35,6 +35,8 @@ type codex struct {
 	waiting *turn               // the first message, until there is a thread
 	edits   map[string]string   // what a change of files holds, until it is asked
 	paths   map[string][]string // and which files
+	last    wire.Context        // how full the conversation is
+	summary *wire.Event         // that is being made
 	prefix  string              // makes the numbers of questions unique over restarts
 }
 
@@ -86,6 +88,9 @@ func (c *codex) begin(t turn) error {
 		}
 		return c.call("initialize", hello)
 	}
+	if t.compact {
+		return c.call("thread/compact/start", map[string]any{"threadId": c.thread})
+	}
 	p := map[string]any{"threadId": c.thread, "input": []any{map[string]any{"type": "text", "text": t.text}}}
 	if t.model != "" {
 		p["model"] = t.model
@@ -134,6 +139,7 @@ type codexLine struct {
 		Item      codexItem       `json:"item"`
 		Tool      string          `json:"tool"`
 		Arguments json.RawMessage `json:"arguments"`
+		Usage     codexUsage      `json:"tokenUsage"`
 		Turn      struct {
 			ID     string `json:"id"`
 			Status string `json:"status"`
@@ -182,7 +188,17 @@ func (c *codex) handle(raw []byte, emit func(wire.Event)) {
 		if main {
 			emit(wire.Event{Kind: wire.Delta, Text: p.Delta})
 		}
+	case "thread/tokenUsage/updated":
+		if main {
+			c.usage(p.Usage, emit)
+		}
 	case "item/started", "item/completed":
+		if p.Item.Type == "contextCompaction" {
+			if main {
+				c.compaction(l.Method == "item/completed", emit)
+			}
+			return
+		}
 		c.item(p.Item, l.Method == "item/completed", main, emit)
 	case "item/commandExecution/requestApproval":
 		detail := "command: " + p.Command
@@ -234,7 +250,8 @@ func (c *codex) handle(raw []byte, emit func(wire.Event)) {
 		c.r.mu.Unlock()
 		clear(c.edits)
 		clear(c.paths)
-		c.r.finish(problem, emit)
+		c.summary = nil
+		c.ended(problem, emit)
 	default:
 		if len(l.ID) > 0 {
 			c.r.send(map[string]any{"id": l.ID, "error": map[string]any{"code": -32601, "message": "not supported"}})
@@ -252,8 +269,8 @@ func (c *codex) result(l codexLine, emit func(wire.Event)) error {
 		switch method {
 		case "initialize", "thread/start", "thread/resume":
 			return errors.New(l.Error.Message)
-		case "turn/start":
-			c.r.finish(l.Error.Message, emit)
+		case "turn/start", "thread/compact/start":
+			c.ended(l.Error.Message, emit)
 		}
 		return nil
 	}

@@ -202,3 +202,26 @@ func TestDeletedStaysDeleted(t *testing.T) {
 		t.Errorf("left behind: %q", files)
 	}
 }
+
+func TestHistoryBeginsAtTheSummary(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _, _ := s.Create(wire.Session{Title: "t"}, "the very first", "me")
+	s.Append(id, wire.Event{Kind: wire.Text, Text: strings.Repeat("a", 900)}, wire.Event{Kind: wire.User, Text: "second"})
+	if h := s.History(id, 0, 1000); !strings.Contains(h, "second") || strings.Contains(h, "very first") && len(h) > 1100 {
+		t.Errorf("%q", h)
+	}
+	if h := s.History(id, 0, 500); !strings.HasPrefix(h, "(The beginning is left out.)") || !strings.HasSuffix(h, "User: second") {
+		t.Errorf("%q", h)
+	}
+	s.Append(id, wire.Event{Kind: wire.Compacted, Text: "why it failed"}, wire.Event{Kind: wire.Compacted, OK: true, Text: "all in short"},
+		wire.Event{Kind: wire.Text, Text: strings.Repeat("b", 900)}, wire.Event{Kind: wire.User, Text: "third"})
+	if h := s.History(id, 0, 2000); !strings.HasPrefix(h, "Summary of what came before: all in short\n\nAssistant: bbb") || strings.Contains(h, "second") {
+		t.Errorf("%q", h)
+	}
+	if h := s.History(id, 0, 500); h != "Summary of what came before: all in short\n\n(A part is left out here.)\n\nUser: third" {
+		t.Errorf("%q", h)
+	}
+}

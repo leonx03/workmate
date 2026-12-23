@@ -57,6 +57,12 @@ type claude struct {
 	conversation string
 	brief        string
 	greeted      bool
+	manual       bool        // it does not summarise by itself
+	unsized      bool        // nobody knows how much the model holds
+	summary      *wire.Event // that was just made, until its size is known
+	failed       string      // why there is no summary
+	end          func()      // what waits for the size
+	asked        time.Time   // when it was last asked for the size in this turn
 }
 
 func (c *claude) begin(t turn) error {
@@ -82,7 +88,18 @@ func (c *claude) begin(t turn) error {
 		}
 		c.effort = t.effort
 	}
-	return c.r.sendLocked(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": t.text}})
+	if t.room.Manual != c.manual {
+		if err := c.control(map[string]any{"subtype": "apply_flag_settings", "settings": map[string]any{"autoCompactEnabled": !t.room.Manual}}); err != nil {
+			return err
+		}
+		c.manual = t.room.Manual
+	}
+	c.asked = time.Now()
+	text := t.text
+	if t.compact {
+		text = strings.TrimSpace("/compact " + strings.Join(strings.Fields(t.text), " "))
+	}
+	return c.r.sendLocked(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": text}})
 }
 
 func (c *claude) control(request map[string]any) error {
@@ -113,7 +130,20 @@ type line struct {
 	IsError   bool    `json:"is_error"`
 	Result    string  `json:"result"`
 	Errors    []string
-	Message   struct {
+	Synthetic bool   `json:"isSynthetic"` // a message that Claude Code wrote itself
+	Status    string `json:"status"`
+
+	CompactResult string `json:"compact_result"`
+	CompactError  string `json:"compact_error"`
+	Compact       struct {
+		Trigger string `json:"trigger"`
+		Before  int    `json:"pre_tokens"`
+	} `json:"compact_metadata"`
+	Response struct {
+		ID       string          `json:"request_id"`
+		Response json.RawMessage `json:"response"`
+	} `json:"response"`
+	Message struct {
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
 	Request struct {
@@ -167,7 +197,19 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 				emit(wire.Event{Kind: wire.Tool, ID: b.ID, Tool: b.Name, Text: r.subject(b.Input), Detail: cut(pretty(b.Input), maxOutput)})
 			}
 		}
+	case "system":
+		c.system(l, emit)
+	case "control_response":
+		c.usage(l, emit)
 	case "user":
+		if l.Synthetic && !sub && c.summary != nil && c.summary.Text == "" {
+			c.summary.Text = summaryText(l.Message.Content)
+			c.measure()
+			return
+		}
+		if !sub {
+			c.measureNowAndThen()
+		}
 		for _, b := range blocks(l.Message.Content) {
 			if b.Type == "tool_result" {
 				emit(wire.Event{Kind: wire.Result, ID: b.ToolUseID, OK: !b.IsError, Text: cut(plain(b.Content), maxOutput)})
@@ -185,7 +227,7 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 				problem = strings.Join(append(l.Errors, "ended: "+l.Subtype), "\n")
 			}
 		}
-		r.finish(problem, emit)
+		c.ended(problem, emit)
 	}
 }
 
