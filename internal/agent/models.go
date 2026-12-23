@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -78,6 +79,9 @@ func markOlder(list []wire.Model, real []string) {
 	}
 }
 
+// updateTime is how long an update may take.
+const updateTime = 15 * time.Minute
+
 // Update brings the agent of an account up to date, with its own command. New
 // models often need that. Whoever switched updates off, as Claude Code
 // describes it, gets none.
@@ -88,17 +92,55 @@ func (h *Host) Update(ctx context.Context, a Account) error {
 			return nil
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
-	defer cancel()
 	if a.Kind == wire.Own { // it is Claude Code too, and the update is not on that server
 		a = Account{Kind: wire.Claude}
 	}
-	c, err := h.command(ctx, a, "update")
+	// An update that is stopped halfway leaves an agent that no longer starts,
+	// and so cannot repair itself either. So nothing here stops it: if Workmate
+	// closes, it goes on. That is also why it writes to a file and not to us.
+	c, err := h.command(context.WithoutCancel(ctx), a, "update")
 	if err != nil {
 		return err
 	}
-	if out, err := c.CombinedOutput(); err != nil {
-		return errors.New(cut(strings.TrimSpace(string(out)+"\n"+err.Error()), 300))
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		dir = os.TempDir()
 	}
-	return nil
+	os.MkdirAll(dir, 0o700)
+	name := filepath.Join(dir, "workmate-update-"+a.Kind+".log")
+	if i, err := os.Stat(name); err == nil && time.Since(i.ModTime()) > updateTime {
+		os.Remove(name)
+	}
+	log, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return nil // one goes on from before Workmate started again
+	}
+	if err != nil {
+		return err
+	}
+	c.Stdout, c.Stderr = log, log
+	if err := c.Start(); err != nil {
+		log.Close()
+		os.Remove(name)
+		return err
+	}
+	done := make(chan error, 1)
+	go func() {
+		err := c.Wait()
+		if err != nil {
+			out, _ := os.ReadFile(name)
+			err = errors.New(cut(strings.TrimSpace(string(out)+"\n"+err.Error()), 300))
+		}
+		log.Close()
+		os.Remove(name)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return nil
+	case <-time.After(updateTime):
+		return errors.New("the update takes very long")
+	}
 }
