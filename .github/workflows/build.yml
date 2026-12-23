@@ -65,7 +65,7 @@ jobs:
         shell: bash
         run: |
           npm install -g @anthropic-ai/claude-code @openai/codex
-          go test -tags check -run TestAgents -v ./check
+          go test -tags check -run 'TestAgents|TestClosed' -v ./check
       - name: The window starts
         shell: pwsh
         run: |
