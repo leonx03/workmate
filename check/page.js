@@ -50,12 +50,15 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   must(true, 'a person changes the model in the session');
   await p.getByRole('textbox', {name: 'Message'}).fill('run: echo page > page.txt');
   await p.getByRole('button', {name: 'Send'}).click();
-  await p.getByText('May I use Bash?').waitFor();
+  await p.locator('.ask').getByText('May I use Bash?').waitFor();
+  await p.locator('.now.asks', {hasText: 'Waits for you'}).waitFor();
   await shot(p, 'ask');
   await p.getByRole('button', {name: 'Approve', exact: true}).click();
   await p.locator('.ln', {hasText: 'echo page >'}).filter({hasText: /^Approved/}).waitFor({state: 'attached'});
   await p.getByText('The tool said:').last().waitFor();
   must(true, 'a request is approved with one tap');
+  await p.locator('.now', {hasText: 'Ready'}).waitFor();
+  must(await p.locator('.run').last().isVisible() && !await p.locator('.ln', {hasText: /^Approved/}).last().isVisible(), 'the steps are one line from the start, and the page says whose turn it is');
   await p.waitForFunction(() => /Done in/.test(document.querySelector('#log').lastElementChild.previousElementSibling?.textContent));
   await shot(p, 'session');
   // Whether it fits the model that is chosen.
@@ -385,9 +388,9 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.getByRole('textbox', {name: 'Message'}).fill(`call: use_computer {"do":"run","computer":"${await w.evaluate(() => app.name)}","command":"echo over there","reason":"You asked for it."}`);
   await p.getByRole('button', {name: 'Send'}).click();
   // The phone made this account ask first, so the session asks to start again.
-  await p.getByText('May this model work here?').last().waitFor();
+  await p.locator('.ask').getByText('May this model work here?').last().waitFor();
   await p.getByRole('button', {name: 'Approve', exact: true}).click();
-  await p.getByText(/May I run this on /).waitFor();
+  await p.locator('.ask').getByText(/May I run this on /).waitFor();
   await shot(p, 'far-ask');
   await p.getByRole('button', {name: 'Approve', exact: true}).click();
   await p.getByText(/The tool said: over there/).waitFor();
