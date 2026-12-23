@@ -79,7 +79,7 @@ The server knows each app by its own network identity and an own key made at the
 
 ## Linking folders
 
-The app has **Settings, Folders**. Choose **Choose folder** and pick one in the normal folder window. Workmate only knows folders linked this way. A whole disk, your home folder and the folders of Workmate and its accounts cannot be linked, because sign-ins are in there.
+The app has **Settings, Folders**. Choose **Choose folder** and pick one in the normal folder window. Workmate only knows folders linked this way. A whole disk or your home folder can be linked too. What holds sign-ins or keys cannot, and [stays closed](#reading) inside a larger folder.
 
 **The folder in which a session starts decides.** For each folder you set:
 
@@ -91,14 +91,25 @@ A new folder begins with the sandbox on and direct work off. Your own models may
 
 | | In the sandbox | Directly on the computer |
 | --- | --- | --- |
+| Read files | In its own copy. Elsewhere [only after a yes](#reading) | In the folder and all that is below it. Elsewhere [only after a yes](#reading) |
 | Change files | In its own copy, nowhere else | In its own copy. Elsewhere, and in the files of git itself, it always asks |
-| Run commands | Yes means without a question: the sandbox is the wall | Always asks, also with yes, because there is no wall |
+| Run commands | Yes means without a question: the sandbox is the wall | Asks, also with yes, because there is no wall. Claude Code runs a command that only reads in the folder itself without a question |
 | Use the internet | No means closed. Ask means once for each host and session | Only for the agent's own tools; a command that you approve can do it anyway |
 | Push | Through Workmate only. The sign-in stays outside | Through Workmate, or with a command that you approve |
 
 A command can change files, so it never gets more than the right to change files. The levels are looked up for each action, so a change counts at once, also in a session that is busy. Whoever loses the folder is stopped.
 
-**A folder inside another one.** You can link both, with other rules. An account that may work in the outer one and not in the inner one cannot read the inner one from the sandbox: if both are the same repository, the session does not start. Directly on the computer its reading tools refuse the inner folder, but a command that you approve does not.
+### Reading
+
+A session may read the folder in which it started, and everything below that. For anything else a person has to say yes.
+
+- The agent asks with a tool of Workmate. The question shows the real path, the account and the folder of the session. A yes counts for that file, or that folder and all below it, until the session is deleted, and for no other session.
+- In the sandbox this is the only way: the container has no files of the computer, and Workmate hands over what you allowed. Directly on the computer the agent's own reading tools go by the same rule.
+- **A folder inside another one.** You can link both, with other accounts. An outside account that may work in the outer one and not in the inner one needs a yes for the inner one. If both are the same repository, it does not start in the sandbox. An own model that may work in the outer one reads both, because what it reads stays with you.
+- **Sign-ins and keys stay closed**, also after a yes and also for writing: those of the agents, git, clouds, password managers and browsers, and the folders of Workmate. The list is in `internal/app/reading.go`. It holds the usual places, so a key that you keep elsewhere is not on it.
+- A whole disk or home folder holds more than one project, so there every change and command asks at first. It has no git, so sessions work in it directly.
+
+**What is a wall here, and what is not.** The sandbox is a wall. Directly on the computer it is Workmate that refuses, and only for the reading and writing tools of the agent. A command runs with all your rights, on every system. That is why it asks, and why a yes to a command can reach a closed place too. A wall for that needs a second user on the computer.
 
 **Widening counts on one computer, narrowing counts everywhere.** Linking a folder or giving more rights is only possible in the window of the computer that has the folder. A phone shows the rights and can take them away; that counts for every linked folder with the same name, on every computer, also on one that is off and comes back later. Accounts are matched by kind and name. Unlinking, and switching the sandbox on or off, stay on one computer. One lost phone therefore cannot open a folder.
 
@@ -222,7 +233,7 @@ One sign-in per app, for all agents. The sign-in stays with the server and never
 - Work directly on the computer has no wall. That is why commands always ask there.
 - An agent on a linked computer must not be able to approve its own requests. Approving is done in the app window or on a phone, and the app does not offer the page to other programs on the computer.
 - The server therefore refuses approvals from every linked computer: from the app's own connection, and from a browser on that computer. The app window gives the answer to its own agent directly, without the server. A question on one computer cannot be answered in the window of another one; a phone can answer all of them.
-- Directly on the computer, Claude Code asks before everything except reading, and changing files if the folder allows that. It does not load settings, hooks or MCP servers from files, because an agent could write those. As a result, it does not read a `CLAUDE.md` either.
+- Directly on the computer, Claude Code asks before everything except reading in its folder, and changing files if the folder allows that. It does not load settings, hooks or MCP servers from files, because an agent could write those. As a result, it does not read a `CLAUDE.md` either.
 - Codex asks before every command, also before reading. It treats every folder as not trusted, because settings in a trusted one can start programs without a question. On Linux an approved command still runs in the sandbox of Codex: it can write only in the linked folder and in temporary folders, and has no network. On Windows Workmate does not use that sandbox yet, so there an approved command has all your rights.
 - **What this version does not stop:**
   - Directly on the computer, a command that you approve runs with all the rights of your account. Read it before you approve it.

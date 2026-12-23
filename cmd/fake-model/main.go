@@ -3,8 +3,9 @@
 // and the real Codex without an account.
 //
 // A message "run: <command>" makes it ask for the Bash tool. "write: <file>"
-// makes it ask for the Write tool, "read: <file>" for the Read tool, and
-// "propose: <changes>" and "push" for those of Workmate. Anything else is echoed.
+// makes it ask for the Write tool, "read: <file>" for the Read tool,
+// "search: <folder>" for Grep, "find: <pattern>" for Glob, and
+// "outside: <path>", "propose: <changes>" and "push" for those of Workmate. Anything else is echoed.
 package main
 
 import (
@@ -81,6 +82,15 @@ func answer(msgs []message, dir string) (text, tool string, input map[string]any
 	}
 	if f, ok := strings.CutPrefix(last, "read: "); ok {
 		return "I will read that file.", "Read", map[string]any{"file_path": place(dir, f)}
+	}
+	if p, ok := strings.CutPrefix(last, "search: "); ok {
+		return "I will search there.", "Grep", map[string]any{"pattern": "SECRET", "path": place(dir, p), "output_mode": "content"}
+	}
+	if p, ok := strings.CutPrefix(last, "find: "); ok {
+		return "I will look for that.", "Glob", map[string]any{"pattern": p}
+	}
+	if p, ok := strings.CutPrefix(last, "outside: "); ok {
+		return "I will ask for that.", "mcp__workmate__read_outside", map[string]any{"path": p, "reason": "You asked for it."}
 	}
 	if c, ok := strings.CutPrefix(last, "propose: "); ok {
 		return "I will propose that.", "mcp__workmate__propose_setup", map[string]any{"reason": "You asked for it.", "changes": json.RawMessage(c)}
