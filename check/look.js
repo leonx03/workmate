@@ -142,6 +142,17 @@ const sharing = [['user', {text: 'Show me how it would look'}], shared('a-protot
 const opened = async p => { await p.getByRole('button', {name: 'Open', exact: true}).first().click(); await p.frameLocator('#pre iframe').getByRole('heading', {name: 'Your order'}).waitFor() };
 const drawing = '<!doctype html><meta name="viewport" content="width=device-width"><body style="font:18px sans-serif;margin:24px"><h1>Your order</h1><p>Two breads, one cake.</p><button style="font:inherit;padding:14px 24px;width:100%">Order now</button>';
 
+// A session on the desktop, with a made-up screen.
+const using = (state, more, id = 's3') => d => { d.app.desk = {here: true, on: true}; d.state.desktops = {[id]: {state, program: 'Text Editor', task: 'fill in the name', now: state === 'live' ? 'open the list of customers' : '', until: NOW + 8.5 * MIN, shot: 7, ...more}} };
+const deskTalk = [['user', {text: 'Fill in the name of the bakery in the form'}], ['ask', {id: 'd1', tool: 'Desk', text: 'Text Editor', detail: 'Program: Text Editor'}], ['answer', {id: 'd1', ok: true, by: 'phone', minutes: 10}],
+  ['tool', {id: 'd2', tool: 'mcp__workmate__use_desktop', text: 'start in Text Editor', detail: '{}'}], ['result', {id: 'd2', ok: true, text: 'Approved'}], ['text', {text: 'The form is open. I fill in the name.'}], ['tool', {id: 'd3', tool: 'use_desktop', text: 'open the list of customers, type Bakery', detail: '{}'}]];
+const deskAsk = [['user', {text: 'Fill in the name of the bakery in the form'}], ['ask', {id: 'd1', tool: 'Desk', text: 'Text Editor', detail: 'Program: Text Editor, C:\\Program Files\\Text Editor\\editor.exe\nTask, as the agent says it: ' + long + '\nComputer: desktop\nWho sees the screen: personal, at Anthropic'}]];
+const seen = p => p.waitForFunction(() => { const i = document.querySelector('.desk img'); return i && !i.hidden && i.complete && i.naturalWidth });
+const inFull = async p => { await seen(p); await press('Full screen')(p); await p.waitForFunction(() => document.body.classList.contains('desk')) };
+const alone = async p => { if (await p.locator('#side, .cmp, .now, .seg').evaluateAll(l => l.some(e => e.checkVisibility()))) throw new Error('something is beside the picture in full screen') };
+const onDesk = (x, more) => d => { d.app.desk = {here: true, on: true, ...x}; more?.(d) };
+const deskScreen = '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" font-family="sans-serif" font-size="30"><rect width="1920" height="1080" fill="#46707a"/><rect x="120" y="80" width="1200" height="800" fill="#fff"/><rect x="120" y="80" width="1200" height="60" fill="#e4e9ea"/><text x="150" y="122">Text Editor</text><text x="180" y="260">Name</text><rect x="400" y="215" width="700" height="70" fill="#fff" stroke="#999"/></svg>';
+
 // ---- The states ----
 // at: the part of the page. on: only 'phone' or only 'window'. data: changes
 // the made-up data. act: what a person does first. A change to the page adds
@@ -438,6 +449,29 @@ const states = {
   'preview-asks': {at: 's/s1', data: pages, talk: [...asks(), ...sharing.slice(1)], act: opened},
   'preview-gone': {at: 's/s2', act: async p => { await p.evaluate(() => go('s/s2?page/webshop/gone.html')); await p.getByText('not there any more').waitFor() }},
   'settings-files-empty': {at: 'settings', act: to('Shared files')},
+  'desk-ask': {at: 's/s3', data: d => { onDesk()(d); d.state.sessions[2].state = 'asking' }, talk: deskAsk, act: press('30 minutes')},
+  'desk-live': {at: 's/s3', data: using('live'), talk: deskTalk, act: async p => { if (await p.evaluate(() => APP)) { if (await p.locator('.desk img').isVisible() || await p.getByRole('button', {name: 'Full screen'}).count()) throw new Error('the window shows its own screen') } else await seen(p) }},
+  'desk-live-far': {at: 's/s7', on: 'window', data: using('live', {}, 's7'), talk: deskTalk},
+  'desk-live-long': {at: 's/s3', data: using('live', {now: long + ' ' + long, program: 'A program with a really long name for a title of a window'}), talk: deskTalk},
+  'desk-full': {at: 's/s3', on: 'phone', data: using('live'), talk: deskTalk, act: async p => { await inFull(p); await alone(p); await press('Back')(p); await p.locator('.cmp').waitFor(); await inFull(p); await p.keyboard.press('Escape'); await p.locator('.cmp').waitFor(); await inFull(p); await p.goBack(); await p.locator('.cmp').waitFor(); await inFull(p) }},
+  'desk-full-wide': {at: 's/s3', on: 'phone', width: 844, height: 390, data: using('live'), talk: deskTalk, act: inFull},
+  'desk-full-ask': {at: 's/s3', on: 'phone', data: d => { using('live')(d); d.state.sessions[2].state = 'asking' }, talk: [...deskTalk, ['ask', {id: 'q9', tool: 'Bash', text: 'npm test', detail: 'npm test -- --run order-button\nin ' + shop}]], act: async p => { await inFull(p); await p.getByRole('button', {name: 'Approve', exact: true}).waitFor() }},
+  'desk-full-paused': {at: 's/s3', on: 'phone', data: using('paused'), talk: deskTalk, act: inFull},
+  'desk-held-ask': {at: 's/s1', on: 'window', data: using('live'), talk: asks(), act: async p => { await p.getByText('Approve it on your phone').waitFor(); if (await p.getByRole('button', {name: 'Approve', exact: true}).count()) throw new Error('the window approves while an agent has the mouse') }},
+  'desk-paused': {at: 's/s3', data: using('paused'), talk: deskTalk},
+  'desk-stuck': {at: 's/s3', data: using('stuck'), talk: deskTalk},
+  'desk-review': {at: 's/s3', data: using('review'), talk: deskTalk},
+  'desk-taken': {at: 's/s3', data: using('taken', {by: 's1', shot: 0}), talk: deskTalk.slice(0, 1).concat(deskTalk.slice(3, 4))},
+  'desk-over': {at: 's/s3', data: using('over', {shot: 0}), talk: deskTalk},
+  'desk-ended': {at: 's/s3', data: using('ended', {shot: 0}), talk: deskTalk},
+  'settings-desk-off': {at: 'settings', on: 'window', data: onDesk({on: false}), act: account('Use the desktop')},
+  'settings-desk-sure': {at: 'settings', on: 'window', data: onDesk({on: false}), act: async p => { await p.locator('.it', {hasText: 'Use the desktop'}).getByRole('button', {name: 'Off'}).click(); await to('Are you sure')(p) }},
+  'settings-desk-on': {at: 'settings', on: 'window', data: onDesk({}), act: account('Use the desktop')},
+  'settings-desk-busy': {at: 'settings', on: 'window', data: onDesk({busy: true}), act: account('Use the desktop')},
+  'settings-desk-problem': {at: 'settings', on: 'window', data: onDesk({problem: 'DeskDive could not be fetched: the file is not the one that Workmate knows, so it was thrown away. Try again later.'}), act: account('Use the desktop')},
+  'settings-desk-elsewhere': {at: 'settings', on: 'window', act: account('Use the desktop')},
+  'settings-desk-models': {at: 'settings', on: 'window', data: onDesk({}, d => { d.app.accounts[3].models = [{id: 'own-model', name: 'own-model', sees: true}, {id: 'x', name: 'a-model-of-my-own-with-a-really-long-name-that-goes-on-and-on-and-on-Q4_K_M.gguf'}] }), act: to('read images')},
+  'settings-folder-desk': {at: 'settings', data: onDesk({}, d => { for (const l of [d.app.folders, d.state.computers[0].rights]) l[1].who.a1.desk = 'ask' }), act: async p => { await unfold(/^webshop/)(p); await p.locator('select[aria-label="personal: Use the desktop"]:visible').first().evaluate(e => e.scrollIntoView({block: 'center'})) }},
   'settings-devices': {at: 'settings', data: d => { d.state.devices.push({id: 'p2', name: 'tablet', owner: 'someone.with.a.long.name@example.com', waiting: true}) }, act: to('Wants to join')},
 };
 
@@ -519,7 +553,7 @@ function stand({drafts, versions, report, fleet, me, app, state, setup, events, 
   const looks = {phone: {viewport: {width: 360, height: 780}, colorScheme: 'dark', hasTouch: true, isMobile: true, deviceScaleFactor: 2}, window: {viewport: {width: 1000, height: 780}, colorScheme: 'light', deviceScaleFactor: 1.5}};
   for (const [name, s] of Object.entries(states)) for (const on of Object.keys(looks)) if ((!s.on || s.on === on) && name.includes(only)) jobs.push([name, s, on]);
   const shoot = async ([name, s, on]) => {
-    const context = await browser.newContext({...looks[on], ...(s.width ? {viewport: {width: s.width, height: 950}} : {}), reducedMotion: 'reduce', locale: 'en-GB', timezoneId: 'UTC'}), p = await context.newPage(), id = `${on}-${name}`;
+    const context = await browser.newContext({...looks[on], ...(s.width ? {viewport: {width: s.width, height: s.height || 950}} : {}), reducedMotion: 'reduce', locale: 'en-GB', timezoneId: 'UTC'}), p = await context.newPage(), id = `${on}-${name}`;
     p.setDefaultTimeout(8000);
     p.on('pageerror', e => wrong.push([id, e.message]));
     try {
@@ -528,7 +562,7 @@ function stand({drafts, versions, report, fleet, me, app, state, setup, events, 
       d.inIt ||= inIt;
       d.events = (s.talk || talk).map(([kind, more], i) => ({seq: i + 1, at: NOW, kind, ...more}));
       await p.clock.setFixedTime(NOW);
-      await p.route('**/*', r => new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: on === 'window' ? page.replace('<html ', '<html data-app ') : page}) : /\/page$/.test(r.request().url()) ? r.fulfill({contentType: 'text/html', body: drawing}) : r.fulfill({status: 204}));
+      await p.route('**/*', r => new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: on === 'window' ? page.replace('<html ', '<html data-app ') : page}) : /\/page$/.test(r.request().url()) ? r.fulfill({contentType: 'text/html', body: drawing}) : /\/screen$/.test(new URL(r.request().url()).pathname) ? r.fulfill({contentType: 'image/svg+xml', body: deskScreen}) : r.fulfill({status: 204}));
       await p.addInitScript(stand, d);
       await p.addInitScript(x => self === top && localStorage.setItem('pick', JSON.stringify(x)), s.pick || {account: 'auto:claude', model: 'm1', effort: 'high'});
       await p.goto('http://workmate.example/#' + (s.at || ''));
