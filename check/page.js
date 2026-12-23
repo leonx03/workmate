@@ -317,15 +317,20 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await w.getByRole('button', {name: 'Settings', exact: true}).click();
   await w.getByText('Own rules for a folder').waitFor();
   const card = w.locator('details').filter({hasText: 'direct'}).first();
-  await card.locator('summary').click();
+  await card.locator('summary').first().click();
   await card.getByRole('combobox', {name: 'Claude: Push'}).selectOption({label: 'No'});
   await w.waitForFunction(() => document.querySelector('select[aria-label="Claude: Push"]')?.value === 'no');
   must(await card.getByRole('button', {name: 'Sandbox', exact: true}).getAttribute('aria-pressed') === 'false', 'the window shows a folder and changes a right');
+  await card.locator('summary', {hasText: 'Per model'}).first().click();
+  await card.locator('summary', {hasText: 'More models'}).first().click();
+  await card.getByRole('combobox', {name: /^Claude, Opus 4\.6: may/}).selectOption({label: 'Never'});
+  await card.getByText('1 differs').waitFor();
+  must(true, 'one model differs from its account');
   await shot(w, 'window-folder');
   if (await p.getByRole('button', {name: 'Back to the list'}).isVisible()) await p.goBack();
   await p.getByRole('button', {name: 'Settings', exact: true}).click();
   const far = p.locator('details').filter({hasText: 'direct'}).first();
-  await far.locator('summary').click();
+  await far.locator('summary').first().click();
   const push = far.getByRole('combobox', {name: 'Claude: Push'});
   // The choice in the window goes to the computer and the server before it is here.
   await p.waitForFunction(() => document.querySelector('select[aria-label="Claude: Push"]')?.value === 'no');
@@ -333,9 +338,16 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await far.getByRole('combobox', {name: 'Claude: Use the internet'}).selectOption({label: 'No'});
   await w.waitForFunction(() => document.querySelector('select[aria-label="Claude: Use the internet"]')?.value === 'no', null, {timeout: 8000}).catch(() => {});
   must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'the rights fit on the phone');
+  await far.locator('summary', {hasText: 'Per model'}).first().click();
+  must(await far.getByRole('combobox', {name: /^Claude, Opus 4\.6: may/}).locator('option:not([disabled])').count() === 1, 'a phone cannot let a model in');
+  await far.getByRole('combobox', {name: 'Claude: may work here'}).selectOption({label: 'Ask first'});
+  await p.waitForFunction(() => document.querySelector('select[aria-label="Claude: may work here"]')?.querySelector('option[value=yes]').disabled);
+  must(true, 'a phone can make an account ask first, and not take that back');
+  must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'the models fit on the phone');
   await shot(p, 'folder');
   await w.locator('summary', {hasText: 'Changes of the setup'}).click();
   await w.getByText(/use the internet: ask → no/).first().waitFor();
+  await w.getByText(/may work here: yes → ask/).first().waitFor();
   await w.getByRole('button', {name: 'Put back'}).first().waitFor();
   must(true, 'a right that goes away on the phone is in the history of the computer');
   await w.getByRole('button', {name: 'Remove'}).nth(1).waitFor();
@@ -355,6 +367,9 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.getByRole('button', {name: /hello from the phone/}).click();
   await p.getByRole('textbox', {name: 'Message'}).fill(`call: use_computer {"do":"run","computer":"${await w.evaluate(() => app.name)}","command":"echo over there","reason":"You asked for it."}`);
   await p.getByRole('button', {name: 'Send'}).click();
+  // The phone made this account ask first, so the session asks to start again.
+  await p.getByText('May this model work here?').last().waitFor();
+  await p.getByRole('button', {name: 'Approve', exact: true}).click();
   await p.getByText(/May I run this on /).waitFor();
   await shot(p, 'far-ask');
   await p.getByRole('button', {name: 'Approve', exact: true}).click();

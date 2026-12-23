@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -17,7 +18,7 @@ func leadNet(t *testing.T) (n *net, pc string) {
 	n.join("phone", "")
 	all := wire.Rule{Write: wire.Yes, Run: wire.Yes, Net: wire.Asks, Push: wire.Asks}
 	who := func(ids ...string) map[string]wire.Rule {
-		m := map[string]wire.Rule{}
+		m := map[string]wire.Rule{"c": {Use: wire.No}, "d": {Use: wire.No}, "o": {Use: wire.No}}
 		for _, id := range ids {
 			m[id] = all
 		}
@@ -330,5 +331,28 @@ func TestAManagerKeepsItsTasks(t *testing.T) {
 	}
 	if _, err := n.ask(wire.Lead{Session: chief, Do: "send", To: boss, Text: "x"}); err == "" {
 		t.Error("one lead gives work to another")
+	}
+}
+
+func TestALeadDoesNotPassAQuestion(t *testing.T) {
+	n, pc := leadNet(t)
+	l := n.srv.linkOf(pc)
+	me := wire.Session{Folder: "/w", Computer: pc, Account: "c", Model: "big"}
+	set := func(folder, model, level string) {
+		n.srv.mu.Lock()
+		rights.Find(l.hello.Rights, folder).Models = map[string]map[string]string{"c": {model: level}}
+		n.srv.mu.Unlock()
+	}
+	if !n.srv.mayLead(me, l, "/w/a") {
+		t.Fatal("it cannot lead where it may work")
+	}
+	set("/w/a", "big", wire.Asks)
+	set("/w", "big", wire.Asks)
+	if n.srv.mayLead(me, l, "/w/a") || !n.srv.mayLead(me, l, "/w/new") {
+		t.Error("it leads in a folder that asks first, or not in its own")
+	}
+	set("/w", "big", wire.No)
+	if n.srv.mayLead(me, l, "/w") {
+		t.Error("it leads with a model that never may")
 	}
 }

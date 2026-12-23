@@ -34,9 +34,20 @@ type Gate struct {
 	// take as long as a person needs to answer.
 	Allow func(ctx context.Context, host string) bool
 
+	// Route says which way out a connection takes: that of the agent itself,
+	// or that of a command. An error means none. Without it all go plain.
+	Route func(agent bool) (*Route, error)
+
 	// GitHub answers what a command asks of GitHub through the app, which has
 	// the sign-in.
 	GitHub http.Handler
+}
+
+func (g *Gate) route(agent bool) (*Route, error) {
+	if g.Route == nil {
+		return Plain, nil
+	}
+	return g.Route(agent)
 }
 
 // gitHub is the name that GitHub's own program asks for. It comes over a
@@ -76,8 +87,6 @@ var outside = &net.Dialer{Timeout: 20 * time.Second, Control: func(_, address st
 	return nil
 }}
 
-var outsideHTTP = &http.Transport{DialContext: outside.DialContext, DisableCompression: true, IdleConnTimeout: time.Minute}
-
 func (g *Gate) agent(r *http.Request) bool {
 	want := "Basic " + base64.StdEncoding.EncodeToString([]byte("agent:"+g.Secret))
 	return g.Secret != "" && subtle.ConstantTimeCompare([]byte(r.Header.Get("Proxy-Authorization")), []byte(want)) == 1
@@ -110,7 +119,7 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case agent:
 		for _, h := range g.Hosts {
 			if h == host && port == "443" && r.Method == http.MethodConnect {
-				g.tunnel(w, r, net.JoinHostPort(host, port))
+				g.tunnel(w, r, true, net.JoinHostPort(host, port))
 				return
 			}
 		}
@@ -118,11 +127,16 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case g.Allow == nil || !g.Allow(r.Context(), host):
 		http.Error(w, "Workmate: "+host+" is not allowed in this folder", http.StatusForbidden)
 	case r.Method == http.MethodConnect:
-		g.tunnel(w, r, net.JoinHostPort(host, port))
+		g.tunnel(w, r, false, net.JoinHostPort(host, port))
 	case r.URL.Scheme != "http":
 		http.Error(w, "this is a proxy for http and https", http.StatusBadRequest)
 	default:
-		(&httputil.ReverseProxy{Transport: outsideHTTP, FlushInterval: -1, Rewrite: func(p *httputil.ProxyRequest) {}, ErrorHandler: unreachable}).ServeHTTP(w, r)
+		way, err := g.route(false)
+		if err != nil {
+			unreachable(w, r, err)
+			return
+		}
+		(&httputil.ReverseProxy{Transport: way.http, FlushInterval: -1, Rewrite: func(p *httputil.ProxyRequest) {}, ErrorHandler: unreachable}).ServeHTTP(w, r)
 	}
 }
 
@@ -166,8 +180,13 @@ func (g *Gate) within(w http.ResponseWriter) {
 	(&http.Server{Handler: g.own(), ReadHeaderTimeout: time.Minute}).Serve(l)
 }
 
-func (g *Gate) tunnel(w http.ResponseWriter, r *http.Request, target string) {
-	out, err := outside.DialContext(r.Context(), "tcp", target)
+func (g *Gate) tunnel(w http.ResponseWriter, r *http.Request, agent bool, target string) {
+	way, err := g.route(agent)
+	if err != nil {
+		unreachable(w, r, err)
+		return
+	}
+	out, err := way.dial(r.Context(), "tcp", target)
 	if err != nil {
 		unreachable(w, r, err)
 		return

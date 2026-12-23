@@ -21,7 +21,7 @@ func TestStart(t *testing.T) {
 		}
 	}
 	_, cut := n.connect("pc", "key", wire.Hello{Accounts: []wire.Account{{ID: "a", Kind: wire.Claude, Name: "one"}}, Folders: []string{"/work"}, Addrs: []string{"addr-of-browser-on-pc"},
-		Rights: []wire.Folder{{Path: "/work", Sandbox: true, Who: map[string]wire.Rule{}}}})
+		Rights: []wire.Folder{{Path: "/work", Sandbox: true, Who: map[string]wire.Rule{"a": {Use: wire.No}}}}})
 	defer cut()
 
 	full := wire.Start{Place: wire.Direct, Role: wire.Manager, Kind: wire.Claude, Account: "one", Model: "opus", Effort: "high"}

@@ -63,7 +63,7 @@ func TestOwnRulesInTheWorkFolder(t *testing.T) {
 	root, client, deep := folder(t, home, "work"), folder(t, home, "work", "client"), folder(t, home, "work", "client", "site")
 	a.SetRoot(root)
 	a.Change("me", true, false, wire.Change{Folder: root, Account: "c", What: wire.Who, To: wire.Yes}, wire.Change{Folder: root, What: wire.Direct, To: wire.Yes})
-	if err := allowed(a.Config().Folders, deep, "c", wire.Direct); err != nil {
+	if err := allowed(a.Config().Folders, deep, "c", "", wire.Direct); err != nil {
 		t.Errorf("a folder without own rules: %v", err)
 	}
 	// Own rules begin as those around it, and then go their own way.
@@ -85,12 +85,14 @@ func TestOwnRulesInTheWorkFolder(t *testing.T) {
 		t.Errorf("a session higher up wrote where its account may not work: %s", got)
 	}
 	a.works.change("own", func(w *work) { w.Folder, w.Account, w.Place = root, "o", wire.Direct })
-	a.Change("me", true, false, wire.Change{Folder: client, Account: "o", What: wire.Who, To: wire.No})
-	if got := a.decide("own", write); got != wire.Asks {
-		t.Errorf("an own model that is not on the list deeper: %s", got)
+	for _, want := range []string{wire.Asks, wire.No} {
+		a.Change("me", true, false, wire.Change{Folder: client, Account: "o", What: wire.Who, To: want})
+		if got := a.decide("own", write); got != want {
+			t.Errorf("an own model that gets %q deeper: %s", want, got)
+		}
 	}
 	for _, p := range []string{client, deep} {
-		if allowed(a.Config().Folders, p, "c", wire.Sandbox) == nil {
+		if allowed(a.Config().Folders, p, "c", "", wire.Sandbox) == nil {
 			t.Errorf("an account that was kept out may work in %s", p)
 		}
 	}

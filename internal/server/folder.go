@@ -127,8 +127,8 @@ func (s *Server) narrow(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	switch q.What {
-	case wire.Link, wire.Sandbox, wire.Direct, wire.Repo:
-		q.Account = "" // these are about the folder
+	case wire.Link, wire.Sandbox, wire.Direct, wire.VPN, wire.Repo:
+		q.Account, q.Model = "", "" // these are about the folder
 	}
 	l := s.linkOf(q.Computer)
 	if l == nil {
@@ -150,7 +150,7 @@ func (s *Server) narrow(w http.ResponseWriter, r *http.Request, c caller) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	x := cut{Cut: wire.Cut{At: time.Now().UnixMilli(), By: c.name, Folder: rights.Name(folders, q.Folder), What: q.What, To: q.To, Repo: q.Repo}}
+	x := cut{Cut: wire.Cut{At: time.Now().UnixMilli(), By: c.name, Folder: rights.Name(folders, q.Folder), Model: q.Model, What: q.What, To: q.To, Repo: q.Repo}}
 	if q.Account != "" {
 		i := slices.IndexFunc(accounts, func(a wire.Account) bool { return a.ID == q.Account })
 		if i < 0 {

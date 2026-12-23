@@ -199,22 +199,22 @@ func TestRepositoriesOfTheFolderAbove(t *testing.T) {
 	a.LinkFolder(inner)
 	let(t, a, link(outer, "me/shop", wire.Yes), wire.Change{Folder: inner, Account: "c", What: wire.Who, To: wire.Yes})
 	list := a.Config().Folders
-	if !mayMerge(list, inner, "o", "me/shop") || !mayMerge(list, inner, "c", "me/site") || mayMerge(list, inner, "c", "me/shop") {
+	if !mayMerge(list, work{Folder: inner, Account: "o"}, inner, "me/shop") || !mayMerge(list, work{Folder: inner, Account: "c"}, inner, "me/site") || mayMerge(list, work{Folder: inner, Account: "c"}, inner, "me/shop") {
 		t.Error("merging does not go by the right to push in both folders")
 	}
-	if f := reposFor(list, inner, "o"); f == nil || f.Path != outer {
+	if f := reposFor(list, work{Folder: inner, Account: "o"}); f == nil || f.Path != outer {
 		t.Errorf("%+v", f)
 	}
 	// Claude may only work in the inner one, so it gets nothing of the outer one.
-	if f := reposFor(list, inner, "c"); f != nil {
+	if f := reposFor(list, work{Folder: inner, Account: "c"}); f != nil {
 		t.Errorf("a way around the rules: %+v", f)
 	}
 	let(t, a, link(inner, "me/site", wire.Yes))
-	if f := reposFor(a.Config().Folders, inner, "o"); f == nil || f.Path != inner {
+	if f := reposFor(a.Config().Folders, work{Folder: inner, Account: "o"}); f == nil || f.Path != inner {
 		t.Errorf("%+v", f)
 	}
 	// Nothing goes down to a folder beside it.
-	if f := reposFor(a.Config().Folders, outer+"-other", "o"); f != nil {
+	if f := reposFor(a.Config().Folders, work{Folder: outer + "-other", Account: "o"}); f != nil {
 		t.Errorf("%+v", f)
 	}
 	// The clone is a linked folder too, and this account may not work there.
@@ -224,6 +224,7 @@ func TestRepositoriesOfTheFolderAbove(t *testing.T) {
 		t.Fatal(err)
 	}
 	let(t, a, wire.Change{Folder: filepath.Join(outer, "shop"), Account: "c", What: wire.Who, To: wire.No})
+	a.works.change("abcdefghij", func(w *work) { w.Folder, w.Account, w.Place = outer, "c", wire.Direct })
 	if _, err := a.place(t.Context(), wire.Command{Session: "abcdefghij", Folder: outer, Account: "c", Place: wire.Direct}); err == nil {
 		t.Error("it got a copy of a folder where it may not work")
 	}
@@ -256,8 +257,11 @@ func TestAFolderWithoutOwnRulesGetsTheRepositoriesAroundIt(t *testing.T) {
 	let(t, a, link(outer, "me/shop", wire.Yes))
 	// A folder in a clone is a part of that repository, and gets no other ones.
 	deep := folder(t, outer, "shop", "src")
-	if a.withRepos(t.Context(), wire.Command{Session: "other", Folder: deep, Account: "o"}) || a.withRepos(t.Context(), wire.Command{Session: "other", Folder: filepath.Dir(deep), Account: "o"}) {
-		t.Error("copies of repositories in a clone")
+	for _, f := range []string{deep, filepath.Dir(deep)} {
+		a.works.change("other", func(w *work) { w.Folder, w.Account = f, "o" })
+		if a.withRepos(t.Context(), wire.Command{Session: "other", Folder: f, Account: "o"}) {
+			t.Error("copies of repositories in a clone")
+		}
 	}
 	a.do(t.Context(), wire.Command{Type: wire.Forget, Session: c.Session, ID: "f"})
 	a.works.pending.Wait()
@@ -272,6 +276,7 @@ func TestARepositoryThatCannotBeFetched(t *testing.T) {
 	dir := folder(t, home, "work")
 	a.LinkFolder(dir)
 	let(t, a, link(dir, "me/gone", wire.Yes), wire.Change{Folder: dir, What: wire.Direct, To: wire.Yes})
+	a.works.change("abcdefghij", func(w *work) { w.Folder, w.Account, w.Place = dir, "o", wire.Direct })
 	if _, err := a.place(t.Context(), wire.Command{Session: "abcdefghij", Folder: dir, Account: "o", Place: wire.Direct}); err == nil {
 		t.Error("the session began without its repository")
 	}

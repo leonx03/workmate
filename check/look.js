@@ -22,12 +22,12 @@ const accounts = [
   {id: 'a3', name: 'ChatGPT', kind: 'openai', signedIn: true, plan: 'plus', models: [model('g1', 'GPT-A')], limits: limits(3, 8), checked: NOW, sandbox: false},
   {id: 'a4', name: 'own server', kind: 'own', signedIn: true, models: [{id: 'own-model', name: 'own-model'}], sandbox: true},
 ];
-const rule = (write, run, net, push) => ({write, run, net, push});
+const rule = (write, run, net, push, use) => ({write, run, net, push, ...(use && {use})});
 const root = 'D:\\work', shop = root + '\\clients\\webshop', notes = root + '\\private\\notes', deep = shop + '\\packages\\a-folder-with-a-name-that-is-really-too-long';
 const rights = [
-  {path: root, root: true, sandbox: true, direct: false, who: {a1: rule('yes', 'yes', 'ask', 'ask'), a4: rule('yes', 'yes', 'ask', 'ask')}},
-  {path: shop, repos: ['example/webshop', 'example/a-repository-with-a-name-that-is-really-too-long-for-a-phone', 'example/gone'], sandbox: true, direct: true, who: {a1: rule('yes', 'ask', 'ask', 'no'), a2: rule('ask', 'ask', 'no', 'no'), a3: rule('yes', 'yes', 'ask', 'ask'), a4: rule('yes', 'yes', 'yes', 'yes')}},
-  {path: notes, sandbox: true, direct: false, who: {a4: rule('yes', 'yes', 'ask', 'no')}},
+  {path: root, root: true, sandbox: true, direct: false, who: {a1: rule('yes', 'yes', 'ask', 'ask'), a2: rule('yes', 'yes', 'ask', 'ask', 'no'), a3: rule('yes', 'yes', 'ask', 'ask', 'no'), a4: rule('yes', 'yes', 'ask', 'ask')}},
+  {path: shop, repos: ['example/webshop', 'example/a-repository-with-a-name-that-is-really-too-long-for-a-phone', 'example/gone'], sandbox: true, direct: true, who: {a1: rule('yes', 'ask', 'ask', 'no'), a2: rule('ask', 'ask', 'no', 'no'), a3: rule('yes', 'yes', 'ask', 'ask', 'ask'), a4: rule('yes', 'yes', 'yes', 'yes')}, models: {a2: {m3: 'no'}}, known: {a1: ['m2', 'm3', 'm4']}},
+  {path: notes, sandbox: true, direct: false, who: {a1: rule('yes', 'yes', 'ask', 'ask', 'no'), a2: rule('yes', 'yes', 'ask', 'ask', 'no'), a3: rule('yes', 'yes', 'ask', 'ask', 'no'), a4: rule('yes', 'yes', 'ask', 'no')}},
 ];
 const long = 'Make the order button work on small screens and check that the cart keeps its contents';
 const pr = (number, state, title, checks) => ({repo: 'example/webshop', number, state, title, checks});
@@ -316,6 +316,13 @@ const states = {
   'settings-empty': {at: 'settings', data: d => { d.app.folders = []; d.app.accounts = []; d.app.github = false; d.app.sandbox = {}; for (const c of d.state.computers) c.accounts = c.rights = [] }},
   'settings-own-rules': {at: 'settings', on: 'window', act: to('Own rules for a folder')},
   'settings-folder': {at: 'settings', act: unfold('webshop')},
+  'settings-models': {at: 'settings', on: 'window', act: async p => { await unfold('webshop')(p); await p.locator('summary:visible', {hasText: 'Per model'}).nth(1).click(); await p.locator('summary:visible', {hasText: 'Per model'}).nth(1).evaluate(e => e.scrollIntoView()) }},
+  'settings-models-phone': {at: 'settings', on: 'phone', act: async p => { await unfold('webshop')(p); await p.locator('summary:visible', {hasText: 'Per model'}).nth(1).click(); await p.locator('summary:visible', {hasText: 'Per model'}).nth(1).evaluate(e => e.scrollIntoView()) }},
+  'settings-vpn': {at: 'settings', on: 'window', data: d => { d.app.vpn = {name: 'a-made-up-place.conf', ready: true} }, act: to('VPN')},
+  'settings-vpn-problem': {at: 'settings', on: 'window', data: d => { d.app.vpn = {name: 'a-made-up-place.conf', all: true, problem: 'The VPN does not connect. Choose the file again, or a new one from your provider.'} }, act: to('VPN')},
+  'settings-vpn-empty': {at: 'settings', on: 'window', act: to('VPN')},
+  'new-asks-first': {at: 'new/' + encodeURIComponent(shop), data: d => { const w = d.state.computers[0].rights[1].who; for (const id of ['a1', 'a2']) w[id] = {...w[id], use: 'ask'} }},
+  'session-asks-to-start': {at: 's/s1', talk: asks({tool: 'Start', text: 'ChatGPT with GPT-A', detail: 'ChatGPT with GPT-A wants to work in:\n\n' + shop + '\n\nIt can then read this folder and all that is below it, and its provider sees what it reads. Yes counts for this session.'})},
   'settings-repos-shown': {at: 'settings', act: unfold('webshop')},
   'settings-repos-none': {at: 'settings', on: 'window', act: unfold('notes')},
   'settings-repos-choose': {at: 'settings', on: 'window', act: async p => { await unfold('webshop')(p); await press('Add a repository')(p); await p.locator('.repos input').waitFor() }},

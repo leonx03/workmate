@@ -246,6 +246,7 @@ func (s *talk) wait(kind string) (found wire.Event) {
 		}
 	}()
 	s.until(kind, func() bool {
+		q.Events = nil // decoding into old events keeps what the new ones leave out
 		s.phone("GET", "/api/sessions/"+s.id+"/events", nil, &q)
 		for _, ev := range q.Events {
 			if ev.Seq <= s.seen {
@@ -651,6 +652,10 @@ func TestSandbox(t *testing.T) {
 
 			// Let in again, it goes on in a new sandbox with the same files.
 			r.set(k.account, wire.Who, wire.Yes)
+			if rights.Find(r.core.Config().Folders, r.folder).Who[k.account].Run != wire.No {
+				t.Error("letting an account in again gave back what was taken away")
+			}
+			r.set(k.account, wire.Run, wire.Yes)
 			s.seen = 1 << 60
 			r.until("the session goes on", func() bool {
 				code, _ := r.phone("POST", "/api/sessions/"+s.id+"/messages", map[string]string{"text": "run: cat uncommitted.txt"}, nil)

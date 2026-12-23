@@ -272,12 +272,13 @@ func (s *Server) atWorkOn(id string, c caller) (sum wire.Session, l *link, err e
 
 // reach says whose shared files a session may use: those of its own folder and
 // of what is in it. The rights of the nearest linked folder count, so its
-// account must have a place there. The names are those for the files.
+// model must be allowed to work there without a question, or have had its yes. The names are those for the files.
 func (s *Server) reach(sum wire.Session, l *link) (here string, may func(name string) bool) {
 	s.mu.Lock()
-	list := l.hello.Rights
+	list, accounts := l.hello.Rights, l.hello.Accounts
 	s.mu.Unlock()
-	if rights.Around(list, sum.Folder) == nil {
+	own := rights.Around(list, sum.Folder)
+	if own == nil {
 		return "", func(string) bool { return false }
 	}
 	here = rights.Name(list, sum.Folder)
@@ -286,13 +287,13 @@ func (s *Server) reach(sum wire.Session, l *link) (here string, may func(name st
 			return false
 		}
 		most, ok := -1, false
-		for _, f := range list {
+		for i := range list {
+			f := &list[i]
 			at := rights.Name(list, f.Path)
 			if len(at) < most || name != at && !strings.HasPrefix(name, at+"/") {
 				continue
 			}
-			_, in := f.Who[sum.Account]
-			ok = in && (ok || len(at) > most) // folders with one name must all allow it
+			ok = opens(f, own, accounts, sum) && (ok || len(at) > most) // folders with one name must all allow it
 			most = len(at)
 		}
 		return ok
