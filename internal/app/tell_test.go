@@ -48,6 +48,7 @@ func TestTheServerKeepsTheNewestRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer a.outbox.file.Close()
 	a.setLink(Linked)
 	shop := wire.Folder{Path: filepath.Join(dir, "shop"), Sandbox: true}
 	a.keep(func(c *Config) { c.Folders = []wire.Folder{shop} })
