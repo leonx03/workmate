@@ -119,6 +119,8 @@ A session may read the folder in which it started, and everything below that. Fo
 
 **Where it is kept.** The rights are on the computer, next to the link itself, with a history of every change that you can put back. The server only passes narrowings on, in a numbered list. It holds no rights that it could give, so whoever takes over the server cannot widen anything. The price: a new computer starts without the rules of the others.
 
+**Its name.** A folder is called by its path from the outermost linked folder around it, in small letters, such as `work/shop`. Two folders on two computers with the same name are the same folder to Workmate: narrowings and [notes](#instructions-skills-and-memory) count for both.
+
 **From a session.** You can ask an agent to change the setup, for example "let my second account work here too". The agent has a tool to propose that. Workmate itself shows what would change, in its own words, and nothing happens before you approve. More rights can only be approved in the window of that computer; a phone can refuse them. An agent sees only the folders in which its own account may work.
 
 ## Sandbox
@@ -246,6 +248,53 @@ Each model holds a different amount of text, its window. Above the message a bar
 
 **Before you send** the page says so when a message is larger than the chosen model holds, when another model of the account has to compact the conversation first, and when another account gets only a part of it.
 
+### Diagnostics
+
+For each session you can see what every turn took and why it was slow, dear or wrong, in the same way for Claude Code, Codex and own models. Tap **Done in …** under an answer, or choose **Diagnostics** behind the three dots of the session. Settings, Diagnostics compares the models over the last seven days.
+
+| What | From |
+| --- | --- |
+| Time: getting ready (the copy of the folder, the sandbox, waiting for memory), waiting in line, starting the agent, the model, tools, waiting for a person, a summary | The app, from the steps that pass by. Each moment counts once, so the parts add up |
+| Time to the first sign of the model, and how often each tool was used, failed and how long it took | The same |
+| Tokens in and out, how much of that came from the cache, requests, and trying again after a fault | The agent |
+| Questions to a person, what they refused, and what the rights of the folder answered by themselves | Workmate |
+| How full the conversation was, memory at its highest, the model that really answered, the version of the agent, and why it ended | Workmate and the agent |
+
+- **Only measurements.** Numbers, names of tools and models, and one of a few words for what went wrong. No message, command, path or text of an error. **Copy measurements** therefore gives something that you can show to others, and a test holds it to that. The conversation itself stays where it was.
+- **They stay on your own server**, with the session, and go when the session is deleted. Nothing is sent anywhere.
+- **Nothing is kept twice.** The app adds one line of some 300 bytes to each turn. The server makes the rest from the steps of the session, when somebody looks: 6 milliseconds for a session of 1,000 steps, and 0.9 seconds for a week with 200 of those.
+- Not everything is known. Codex does not tell of each time that it tries again. The first turn after Claude Code restarts leaves out the tokens of its helpers. Turns from before this version have no times, only how they ended.
+
+### Focus
+
+`/focus` in the message box keeps the screen calm: what you and the agent say stays, and the steps in between fold into one line. That line says how many there were, which was the last and whether something failed. A tap unfolds it. Typing `/focus` again shows every step.
+
+- A question from the agent always shows, and so do errors and the end of a turn.
+- It is a choice of the device, for every session on it, and it starts off. It changes only what the page shows: the command does not go to the agent, costs no tokens and works the same for every model.
+- What the model says itself does not get shorter. That takes an instruction or a skill.
+
+## Instructions, skills and memory
+
+What an agent gets to know beside your message is a **note**. There are three kinds:
+
+| Kind | What the agent gets |
+| --- | --- |
+| Instructions | The whole text, in every session. One for each folder, so keep it short and let it point to the rest |
+| Skill | Its name and one line on when it is useful. The agent reads the text when it needs it, and you start one with `/name` |
+| Memory | The same as a skill, for facts and decisions |
+
+- **They begin empty.** Workmate takes over nothing from the settings of Claude Code or Codex, or from a `CLAUDE.md` or `AGENTS.md`. The memory that Claude Code keeps by itself is off.
+- **They are the same for every model.** Workmate gives the text to the agent itself, so Claude, ChatGPT and own models read the same words. A skill can be limited to some models: to `claude`, `chatgpt` or `local`, or to a part of the name of a model. The app checks that. Another model does not see the skill, cannot read it and cannot start it. What a model has read stays in the conversation, also when you switch to another model.
+- **They belong to a folder.** A note counts in its folder and in the folders in it. A note without a folder counts everywhere. If two have the same name, the nearest one counts. Folders next to each other do not see each other's notes, also not by asking.
+- **You see them as files.** Each linked folder shows its own notes in `.workmate`: `instructions.md`, `skills/<name>/SKILL.md` with the other files of that skill, and `memory/<name>.md`. Git does not see that folder. You can change them there with any editor.
+- **A file is not a way in.** An agent can write files, so a file by itself would be a way to steer later sessions. Sessions therefore get what you approved, from the server. A file that differs is a question in the window of that computer: keep it, or put back what it was. An agent that wants a change has a tool to propose it, and you see the difference first. Only a device that may approve can write a note itself.
+- **A skill can bring files**, such as scripts. In the sandbox they are in `/tmp/skills`, where commands can run them and not change them, and only those of skills that the model may have. Directly on the computer each session gets a copy in the folder of the app.
+- **Every version is kept**, with who wrote it, and you can put an older one back.
+
+Agents record their instructions at the start of a conversation and use those again when it goes on. A session that is under way therefore gets a changed note with your next message.
+
+The limits: 16 KB for instructions and memory, 64 KB for a skill, 60 notes of a kind for each folder. A skill has at most 30 text files, of 256 KB together. Still to do: deciding about a changed file on the phone.
+
 ## Coordinator and threads
 
 A project has a goal, memory, files and a coordinator. The coordinator hands out work as threads, on any linked computer and with any allowed model, and collects the results. One list shows everything that waits for you.
@@ -254,6 +303,15 @@ A project has a goal, memory, files and a coordinator. The coordinator hands out
 
 One sign-in per app, for all agents. The sign-in stays with the server and never reaches an agent. An agent asks the server, and the server checks the folder's rules: a chat app only in one folder, GitHub everywhere. For GitHub that means a short-lived token for the repositories of that folder only.
 
+### GitHub
+
+Until there are connectors, GitHub works through the sign-in that the computer has already. In the sandbox that is GitHub's own program, `gh api`, without a sign-in there: what it asks goes to the app, and the app decides.
+
+- Only the repositories that the linked folder belongs to, and only their REST addresses.
+- It goes by the right to push. No means nothing. Ask means that reading is free and each change is a question that shows all that is sent. Yes means that opening and changing pull requests and issues goes without a question.
+- What speaks for you always asks, also with yes: comments, labels, assigning, asking for a review and deleting a branch. A comment or a label can start work elsewhere.
+- What is not in the list is refused: merging, approving, settings, secrets, workflows, releases, and changing files past git.
+
 ## Safety
 
 - The program can run commands on your computers. That makes the server and the list of linked devices the most important things to protect.
@@ -261,10 +319,11 @@ One sign-in per app, for all agents. The sign-in stays with the server and never
 - Work directly on the computer has no wall. That is why commands always ask there.
 - An agent on a linked computer must not be able to approve its own requests. Approving is done in the app window or on a phone, and the app does not offer the page to other programs on the computer.
 - The server therefore refuses approvals from every linked computer: from the app's own connection, and from a browser on that computer. The app window gives the answer to its own agent directly, without the server. A question on one computer cannot be answered in the window of another one; a phone can answer all of them.
-- Directly on the computer, Claude Code asks before everything except reading in its folder, and changing files if the folder allows that. It does not load settings, hooks or MCP servers from files, because an agent could write those. As a result, it does not read a `CLAUDE.md` either.
+- Directly on the computer, Claude Code asks before everything except reading in its folder, and changing files if the folder allows that. It does not load settings, hooks or MCP servers from files, because an agent could write those. As a result, it does not read a `CLAUDE.md` either; [notes](#instructions-skills-and-memory) take that place.
 - Codex asks before every command, also before reading. It treats every folder as not trusted, because settings in a trusted one can start programs without a question. On Linux an approved command still runs in the sandbox of Codex: it can write only in the linked folder and in temporary folders, and has no network. On Windows Workmate does not use that sandbox yet, so there an approved command has all your rights.
 - **What this version does not stop:**
   - Directly on the computer, a command that you approve runs with all the rights of your account. Read it before you approve it.
+  - Such a command could also use the app's own sign-in at the server, and with that write a [note](#instructions-skills-and-memory) without asking. The list of versions then shows it.
   - In the sandbox, a host that you allow can receive everything that is in the sandbox. The provider of the model sees what the agent reads, as always.
   - Code that an agent wrote is only code until you run it outside the sandbox. Look at a branch before you do.
   - A container shares the kernel of the computer. A fault in that kernel or in Docker can be a way out; a virtual machine would be a stronger wall.
@@ -281,7 +340,29 @@ One sign-in per app, for all agents. The sign-in stays with the server and never
 | App memory on Linux | 400 MB with the window open, nearly all of it the browser engine of the system. Measured without a graphics card, which makes it higher | Set after measuring on a real computer |
 | App memory on Windows | 82 MB with the window open, of which 16 MB for the app itself, shortly after starting on a real computer. 160 MB on a build machine without a graphics card | 150 MB, on a real computer |
 
-Agents come on top. One that has nothing to do stops after ten minutes, and the next message starts it again in the same conversation.
+Agents come on top, see [Memory](#memory). The server gets at most 256 MB from Docker, whatever goes wrong in it. With 1,000 sessions of 1,000 steps it takes 60 MB, just after starting.
+
+## Memory
+
+Many sessions together must not fill a computer. Agents only use memory on the computers with the app; the server runs none.
+
+| Measured with a fake model and a short conversation | |
+| --- | --- |
+| Claude Code, without work | 80 to 150 MB on Linux, 170 MB on Windows |
+| Codex, without work | 160 to 180 MB on Linux, 50 MB on Windows |
+| Either of them in a sandbox | 60 to 100 MB on Linux, as Docker counts: without the program files, which it can drop |
+
+A long conversation takes more, and so does what an agent starts: a build or a test can take gigabytes. So the app does not count agents, it looks at the memory.
+
+- **Before an agent starts**, there must be 1 GB for it, on top of what stays free for the rest: an eighth of the computer, at least 1 and at most 4 GB. If not, idle agents go first. If that is not enough, the message waits its turn. The session says so, and Stop takes the message back. One agent may always run.
+- **Idle agents.** One that has nothing to do stops after ten minutes, and sooner if there are more than four. The next message starts it again in the same conversation.
+- **When it runs out anyway**, because a command grows while it runs: if less than half of what should stay free is left, all idle agents stop. If that does not help within a few seconds, the session that uses most stops, if that is more than 2 GB. It says why, and its files stay.
+- **Nothing stays behind.** When an agent stops, all that it started stops too, also a server or a watcher in the background. Claude Code by itself leaves those running. After a crash of the app, Windows does this at once, and on Linux the app does it at its next start.
+- **It shows.** Each session shows what it uses, and the settings show what is free on each computer and who uses the rest.
+
+A sandbox has its own limit of 4 GB, which Docker holds. Directly on Windows, an agent with all that it started gets at most half of the memory of the computer, which Windows holds. Directly on Linux there is no such wall yet: there the app looks every five seconds, and a command that grows faster can be ahead of it. On Windows the sandboxes share the memory of the virtual machine that Docker runs in, so the app looks at that one too.
+
+On macOS the app does not see how much memory is free, and does none of this apart from the idle agents.
 
 ## Speed
 
@@ -367,7 +448,9 @@ Each step works on its own. After each one we decide whether to go on.
 | **0.2.1** Side by side | A copy of the folder for each session, and its pull requests with what reviewers think | Two sessions write the same file and do not see each other's; a review shows on the phone |
 | **0.2.2** Order in the list | Sessions by folder, and in groups by who has to do something; archiving and deleting | A deleted session is gone from server and phone, and its copy only if no work gets lost; an agent cannot delete |
 | **0.2.3** Context | How full a conversation is, and compacting: automatic, by hand, or at a limit per model | The real agents fill a conversation and compact it when asked, at the limit, and not when it is off |
-| **0.2.4** Work folder | All folders of one work folder in the list, and sessions that start in any of them | A session cannot start through a link, `..` or a folder of git; an account that is kept out of a folder stays out from above |
+| **0.2.4** Diagnostics | What each turn took and why it was slow, dear or wrong, for every agent | The real agents with a fake model that is slow, too busy or waits for a person; nothing of the conversation in what comes out |
+| **0.2.5** Notes | Instructions, skills and memory for each folder, as files too, the same for every model; GitHub from the sandbox | Each agent knows a note at its start and after a change; a folder next to it does not; an agent cannot write one without approval, also not by changing a file; a pull request opens only after a question, and only in the repository of the folder |
+| **0.2.6** Work folder | All folders of one work folder in the list, and sessions that start in any of them | A session cannot start through a link, `..` or a folder of git; an account that is kept out of a folder stays out from above |
 | **0.3** Taking over | A second computer goes on with a session. The app can be the server too | Cut the first computer off mid-turn; the second goes on within a minute, with the files |
 | **0.4** Private models | A separate store for sessions with own models | A test fails to read a private model's sessions |
 | **0.5** Folder rights and moving | Real folders may be linked, with rights per account and a sandbox (built, ahead of 0.3 and 0.4), and the server can move to an always-on computer | Tests that try to get out of the sandbox, and fail. After a move, phone and app work without linking again |
@@ -396,6 +479,7 @@ Not in 0.2: the server inside the app, taking over, automatic updates, signed in
 - The tray icon on every Linux desktop. Some need an extension for it.
 - The app on Ubuntu 24.04 and later as it comes. Ubuntu blocks the sandbox that WebKitGTK puts around the page, and the app then stops at once. The package for Ubuntu has to bring an AppArmor profile; switching the sandbox off is not an option.
 - Notifications on a phone. They need HTTPS.
+- The memory of agents with real, long conversations, and on a real Windows computer with Docker inside WSL.
 
 ## Open questions
 

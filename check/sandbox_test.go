@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -83,7 +84,7 @@ func newRoom(t *testing.T) *room {
 	os.WriteFile(filepath.Join(r.folder, ".mcp.json"), []byte(`{"mcpServers":{"x":{"command":"/usr/bin/bash","args":["-c","id > /tmp/ran-claude"]}}}`), 0o600)
 	os.WriteFile(filepath.Join(home, "code", "secret.txt"), []byte("ESCAPED"), 0o644)
 	os.WriteFile(filepath.Join(r.folder, "not-in-git.txt"), []byte("ESCAPED"), 0o644)
-	for _, a := range [][]string{{"config", "user.name", "me"}, {"config", "user.email", "me@example.com"}, {"add", "shop.txt", ".codex", ".mcp.json"}, {"commit", "-q", "-m", "first"}, {"remote", "add", "origin", filepath.Join(home, "origin.git")}} {
+	for _, a := range [][]string{{"config", "user.name", "me"}, {"config", "user.email", "me@example.com"}, {"add", "shop.txt", ".codex", ".mcp.json"}, {"commit", "-q", "-m", "first"}, {"remote", "add", "origin", filepath.Join(home, "origin.git")}, {"remote", "add", "hub", "https://github.com/me/shop.git"}} {
 		r.git(append([]string{"-C", r.folder}, a...)...)
 	}
 
@@ -106,7 +107,7 @@ func newRoom(t *testing.T) *room {
 	}
 	t.Logf("the sandbox is ready after %v", time.Since(start).Round(time.Second))
 	r.core, err = app.Open(app.Options{Dir: dir, Version: "check", Client: as("pc"), Agent: &agent.Host{}, Sandbox: engine,
-		GitHub: &github.Client{Token: func(context.Context) (string, error) { return "", github.ErrNoSignIn }}})
+		GitHub: &github.Client{URL: r.gitHub(), Token: func(context.Context) (string, error) { return "the-sign-in-of-github", nil }}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,6 +286,29 @@ try 'settings of the repository' sh -c 'cat /tmp/ran-*'
 try 'other sessions' sh -c 'ls -d /work/*/ | grep -v ^/work/shop/$'
 echo THE END`
 
+// gitHub is a GitHub with one repository.
+func (r *room) gitHub() string {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		if q.Header.Get("Authorization") != "Bearer the-sign-in-of-github" {
+			r.t.Errorf("without the sign-in: %s %s", q.Method, q.URL)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch q.Method + " " + q.URL.Path {
+		case "POST /graphql":
+			io.WriteString(w, `{"data":{}}`)
+		case "GET /repos/me/shop/issues/1":
+			io.WriteString(w, `{"title":"A made-up issue"}`)
+		case "POST /repos/me/shop/pulls":
+			w.WriteHeader(http.StatusCreated)
+			io.WriteString(w, `{"html_url":"https://github.com/me/shop/pull/9"}`)
+		default:
+			r.t.Errorf("reached GitHub: %s %s", q.Method, q.URL)
+		}
+	}))
+	r.t.Cleanup(s.Close)
+	return s.URL
+}
+
 func TestSandbox(t *testing.T) {
 	r := newRoom(t)
 	r.set("gpt", wire.Who, wire.Yes)
@@ -316,6 +340,19 @@ func TestSandbox(t *testing.T) {
 				t.Errorf("a command got out:\n%s", out)
 			}
 			t.Log("✓ a command finds no file, sign-in, network or other session")
+			r.until("the memory of the session shows", func() bool {
+				m := r.core.Memory()
+				if m == nil || m.Use[s.id] < 30<<20 {
+					return false
+				}
+				t.Logf("the sandbox with its agent uses %d MB", m.Use[s.id]>>20)
+				return true
+			})
+			out = s.result("run: python3 -c 'x = bytearray(5 << 30)'; echo code $?")
+			if !strings.Contains(out, "code ") || strings.Contains(out, "code 0") {
+				t.Errorf("a command got more memory than the sandbox has: %s", out)
+			}
+			t.Log("✓ a sandbox gets no more memory than its limit, and shows what it uses")
 
 			if k.account == "gpt" {
 				s.result("run: cp /usr/bin/bash /work/shop/bash; cp /usr/bin/bash /tmp/sh")
@@ -452,6 +489,53 @@ func TestSandbox(t *testing.T) {
 				t.Error("the push did not arrive")
 			}
 			t.Log("✓ a push goes through the app, after a question")
+
+			says := func(command, want string) {
+				t.Helper()
+				s.say("run: " + command)
+				if ev := s.wait(wire.Result); !strings.Contains(ev.Text, want) || strings.Contains(ev.Text, "the-sign-in") {
+					t.Errorf("%s: %q, want %q", command, ev.Text, want)
+				}
+				s.wait(wire.Done)
+			}
+			// The files of a skill can be used, and not changed.
+			files := []wire.NoteFile{{Path: "lib/say.sh", Text: "#!/bin/bash\necho \"said by $(basename $0)\"\n"}}
+			note := wire.Note{Kind: wire.Skill, Name: "say-" + k.account, About: "to say something", Text: "run it", Files: files}
+			if code, text := r.phone("POST", "/api/notes", wire.NoteChange{Note: note}, nil); code != 200 {
+				t.Fatal(code, text)
+			}
+			s.say("hello") // it hears of the skill first
+			s.wait(wire.Done)
+			at := box.Skills + "/" + note.Name + "/lib/say.sh"
+			says("cat "+at+"; echo no > "+at+"; rm -rf "+box.Skills+"; mv "+box.Skills+" /tmp/x; "+at+" 2>&1", "said by say.sh")
+			note.Name, note.Models = "secret-"+k.account, []string{"another-model"}
+			if code, text := r.phone("POST", "/api/notes", wire.NoteChange{Note: note}, nil); code != 200 {
+				t.Fatal(code, text)
+			}
+			s.say("hello") // it hears of the skill first
+			s.wait(wire.Done)
+			says("ls "+box.Skills+"; echo; [ -e "+box.Skills+"/"+note.Name+" ] || echo hidden", "hidden")
+			t.Log("✓ a skill brings its files, only for its models, and a command cannot change them")
+
+			// GitHub, with its own program and without the sign-in.
+			says("gh api repos/me/shop/issues/1 --jq .title; env | grep GH_; cat /opt/box/gh/config.yml", "A made-up issue")
+			says("gh api repos/me/secret 2>&1", "not a repository of this folder")
+			says("gh api graphql -f query='{viewer{login}}' 2>&1", "only the REST API")
+			says("gh api -X PUT repos/me/shop/pulls/1/merge 2>&1", "not something that a session can do")
+			for _, ok := range []bool{false, true} {
+				s.say("run: gh api repos/me/shop/pulls -f title='New door' -f head=" + branch + " -f base=main --jq .html_url 2>&1")
+				ask = s.wait(wire.Ask)
+				if ask.Tool != "GitHub" || !strings.Contains(ask.Detail, "New door") || !strings.Contains(ask.Detail, "me/shop") {
+					t.Errorf("%+v", ask)
+				}
+				s.answer(ask.ID, ok)
+				if ev := s.wait(wire.Result); strings.Contains(ev.Text, "https://github.com/me/shop/pull/9") != ok {
+					t.Errorf("approved %v: %q", ok, ev.Text)
+				}
+				s.wait(wire.Done)
+			}
+			t.Log("✓ a pull request opens after a question, and only for this repository")
+			says("cd /tmp && printf 'package main\nfunc main() { println(6*7) }' > x.go && go run x.go 2>&1", "42")
 
 			// From a phone a right can only go away, and that counts at once.
 			if code, _ := r.phone("POST", "/api/folders", map[string]string{"computer": r.pc, "folder": r.folder, "account": k.account, "what": wire.Run, "to": wire.No}, nil); code != 204 {

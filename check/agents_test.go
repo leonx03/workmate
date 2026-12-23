@@ -111,7 +111,7 @@ func TestAgents(t *testing.T) {
 			if err != nil || !look.SignedIn || len(look.Models) == 0 {
 				t.Fatalf("%+v %v", look, err)
 			}
-			job := agent.Job{Session: "s", Folder: folder, Account: c.account, Model: c.model, History: "User: the secret word is plum"}
+			job := agent.Job{Session: "s", Folder: folder, Account: c.account, Model: c.model, History: "User: the secret word is plum", Notes: "[[noted]]"}
 			say := func(text string) {
 				t.Helper()
 				if err := h.Send(job, text); err != nil {
@@ -139,6 +139,13 @@ func TestAgents(t *testing.T) {
 				wait(wire.Done)
 			}
 			job = was
+
+			// What the user wrote down reached the model at the start.
+			say("which notes?")
+			if ev := wait(wire.Text); ev.Text != "I know: [[noted]]" {
+				t.Errorf("%q", ev.Text)
+			}
+			wait(wire.Done)
 
 			say("run: echo yes > " + c.account.Kind + ".txt")
 			ask := wait(wire.Ask)
@@ -204,6 +211,30 @@ func TestAgents(t *testing.T) {
 				t.Errorf("%q", ev.Text)
 			}
 			wait(wire.Done)
+
+			// What it left running in the background goes with it.
+			if use := h.Memory()["s"]; use < 20<<20 || use > 2<<30 {
+				t.Errorf("the agent uses %d MB", use>>20)
+			} else {
+				t.Logf("the agent uses %d MB", use>>20)
+			}
+			beat := filepath.Join(folder, c.account.Kind+"-beat.txt")
+			say("run: (while true; do echo x >> " + c.account.Kind + "-beat.txt; sleep 0.2; done) > /dev/null 2>&1 & echo started")
+			h.Answer("s", wait(wire.Ask).ID, true, false)
+			wait(wire.Done)
+			size := func() int64 {
+				if st, err := os.Stat(beat); err == nil {
+					return st.Size()
+				}
+				return 0
+			}
+			h.Stop("s")
+			time.Sleep(500 * time.Millisecond)
+			before := size()
+			time.Sleep(time.Second)
+			if now := size(); now != before {
+				t.Errorf("a command goes on after its agent stopped: %d bytes, then %d", before, now)
+			}
 			h.Close()
 			if runtime.GOOS == "windows" {
 				time.Sleep(time.Second) // for the files to be let go

@@ -237,9 +237,21 @@ func yesNo(b bool) string {
 	return wire.No
 }
 
-// Base is the last part of a path of any system. Folders with the same name
-// count as the same one on several computers.
-func Base(path string) string {
-	path = strings.TrimRight(path, `/\`)
-	return strings.ToLower(path[strings.LastIndexAny(path, `/\`)+1:])
+// Name is what a linked folder is called on every computer: the way to it from
+// the outermost linked folder around it, with the name of that one in front.
+// Folders with the same name count as the same one. It works for the paths of
+// any system, also on another one.
+func Name(list []wire.Folder, path string) string {
+	path = small(path)
+	top := path
+	for _, f := range list {
+		if p := small(f.Path); len(p) < len(top) && strings.HasPrefix(path, p+"/") {
+			top = p
+		}
+	}
+	return path[strings.LastIndex(top, "/")+1:]
+}
+
+func small(path string) string {
+	return strings.ToLower(strings.TrimRight(strings.ReplaceAll(path, `\`, "/"), "/"))
 }

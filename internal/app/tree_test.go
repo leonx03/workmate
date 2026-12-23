@@ -98,7 +98,7 @@ func TestOwnRulesInTheWorkFolder(t *testing.T) {
 	if err := a.Change("phone", false, false, wire.Change{Folder: client, What: wire.Link, To: wire.No}); err != errWider {
 		t.Errorf("from elsewhere: %v", err)
 	}
-	a.narrow(wire.Cut{N: 9, Folder: "client", What: wire.Link, To: wire.No})
+	a.narrow(wire.Cut{N: 9, Folder: "work/client", What: wire.Link, To: wire.No})
 	if rights.Find(a.Config().Folders, client) == nil {
 		t.Error("the server took the rules of a folder away")
 	}

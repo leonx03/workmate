@@ -45,6 +45,9 @@ type work struct {
 	Made     []wire.PR `json:"made,omitempty"`     // pull requests it made with gh; only the place
 	PRs      []wire.PR `json:"prs,omitempty"`
 	Active   int64     `json:"active,omitempty"` // Unix milliseconds
+
+	Model string            `json:"model,omitempty"`
+	Told  map[string]string `json:"told,omitempty"` // the notes that the conversation of each account has, as a hash
 }
 
 // works keeps the work of all sessions, also on disk.
@@ -126,11 +129,25 @@ func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 			a.outbox.add(c.Session, wire.Event{Kind: wire.Stopped, Text: "a session cannot move to another folder or place", At: time.Now().UnixMilli()})
 			return
 		}
-		a.works.change(c.Session, func(w *work) { w.Folder, w.Account, w.Place = c.Folder, c.Account, c.Place })
+		a.works.change(c.Session, func(w *work) { w.Folder, w.Account, w.Place, w.Model = c.Folder, c.Account, c.Place, c.Model })
 		var b *box.Box
 		var err error
+		var told func()
 		job.Boxed = c.Place != wire.Direct
-		if !job.Boxed {
+		c.Text, told, err = a.withNotes(ctx, c, &job)
+		if err == nil && !a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
+			if err := a.waitForRoom(ctx, c.Session, c.Place != wire.Direct); err != nil {
+				end := wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()} // a person stopped it
+				if ctx.Err() != nil {
+					end.Kind, end.Text = wire.Stopped, "Workmate stopped before the agent could start"
+				}
+				a.outbox.add(c.Session, end)
+				return
+			}
+		}
+		if err != nil {
+			// What went wrong is told below.
+		} else if !job.Boxed {
 			job.Hidden = append(a.hidden(a.Config().Folders, c.Folder, c.Account), a.closedIn(c.Folder)...)
 			job.Linked = c.Folder
 			job.Folder, err = a.place(ctx, c)
@@ -141,8 +158,10 @@ func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 			}
 		} else if job.Account.Kind != wire.Own && !job.Account.Sandbox {
 			err = errors.New(job.Account.Name + " did not sign in for the sandbox of this computer yet. Open Workmate there, choose Settings, and then Sign in for the sandbox")
-		} else if !a.opt.Agent.Ready(c.Session, c.Account) {
-			b, job.Folder, err = a.openBox(ctx, c, job.Account)
+		} else if !a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
+			b, job.Folder, err = a.openBox(ctx, c, job)
+		} else if running := a.boxOf(c.Session); running != nil {
+			err = running.Give(ctx, job.Files)
 		}
 		if err == nil {
 			if ctx.Err() != nil {
@@ -164,7 +183,7 @@ func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 		if err == nil {
 			err = give(job, c.Text)
 			if errors.Is(err, agent.ErrNoBox) { // it stopped just now
-				if b, job.Folder, err = a.openBox(ctx, c, job.Account); err == nil {
+				if b, job.Folder, err = a.openBox(ctx, c, job); err == nil {
 					job.Box = b
 					err = give(job, c.Text)
 				}
@@ -172,7 +191,9 @@ func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 		}
 		if err != nil {
 			a.outbox.add(c.Session, wire.Event{Kind: wire.Stopped, Text: err.Error(), At: time.Now().UnixMilli()})
+			return
 		}
+		told()
 	})
 }
 
@@ -237,6 +258,7 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 		if ctx.Err() != nil {
 			return // the server asks again
 		}
+		os.RemoveAll(a.skillsAt(c.Session, wire.Direct))
 		a.works.drop(c.Session)
 		a.outbox.add(c.Session, wire.Event{Kind: wire.Got, ID: wire.Forget + ":" + c.ID, At: time.Now().UnixMilli()})
 	})
@@ -287,6 +309,21 @@ var (
 	madePR  = regexp.MustCompile(`https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)`)
 )
 
+// madeAt remembers a pull request whose address is in a text, so that it is
+// followed.
+func (w *works) madeAt(session, text string) {
+	m := madePR.FindStringSubmatch(text)
+	if m == nil {
+		return
+	}
+	n, _ := strconv.Atoi(m[2])
+	w.change(session, func(x *work) {
+		if p := (wire.PR{Repo: m[1], Number: n}); !slices.Contains(x.Made, p) {
+			x.Made = append(slices.Clone(x.Made), p)
+		}
+	})
+}
+
 // notice sees what an agent does. It must be quick: the agent waits.
 func (a *App) notice(session string, ev wire.Event) {
 	w := &a.works
@@ -302,13 +339,8 @@ func (a *App) notice(session string, ev wire.Event) {
 		making := w.making[session+ev.ID]
 		delete(w.making, session+ev.ID)
 		w.mu.Unlock()
-		if m := madePR.FindStringSubmatch(ev.Text); making && ev.OK && m != nil {
-			n, _ := strconv.Atoi(m[2])
-			w.change(session, func(x *work) {
-				if p := (wire.PR{Repo: m[1], Number: n}); !slices.Contains(x.Made, p) {
-					x.Made = append(slices.Clone(x.Made), p)
-				}
-			})
+		if making && ev.OK {
+			w.madeAt(session, ev.Text)
 		}
 	case wire.Done, wire.Stopped:
 		w.mu.Lock()

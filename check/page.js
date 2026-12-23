@@ -1,6 +1,7 @@
 // Opens the page as a person would: on a phone, and in the app's window.
 const {chromium, devices} = require('playwright');
-const [, , phoneURL, windowURL, waitingURL, id] = process.argv;
+const fs = require('fs');
+const [, , phoneURL, windowURL, waitingURL, id, linked] = process.argv;
 const shots = process.env.SHOTS;
 // choose opens the list of models and unfolds it: provider, model, effort.
 const choose = async (page, provider, model, effort, account) => {
@@ -44,14 +45,14 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await choose(p, 'Local', 'own-model');
   await p.getByRole('textbox', {name: 'Message'}).fill('go on with this');
   await p.getByRole('button', {name: 'Send'}).click();
-  await p.getByText(/The new message:\s+go on with this/).waitFor();
+  await p.getByText(/The new message:\s*go on with this/).waitFor();
   await p.locator('#head').getByText('own-model').waitFor();
   must(true, 'a person changes the model in the session');
   await p.getByRole('textbox', {name: 'Message'}).fill('run: echo page > page.txt');
   await p.getByRole('button', {name: 'Send'}).click();
   await p.getByText('May I use Bash?').waitFor();
   await shot(p, 'ask');
-  await p.getByRole('button', {name: 'Approve'}).click();
+  await p.getByRole('button', {name: 'Approve', exact: true}).click();
   await p.locator('.ln', {hasText: 'echo page >'}).filter({hasText: /^Approved/}).waitFor({state: 'attached'});
   await p.getByText('The tool said:').last().waitFor();
   must(true, 'a request is approved with one tap');
@@ -124,6 +125,8 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.getByRole('button', {name: 'Settings'}).click();
   await p.getByText('Linked devices').waitFor();
   must(await p.locator('.it').getByText('Seat 2', {exact: true}).isVisible(), 'the phone shows the accounts of a computer');
+  await p.getByText(/of [\d.]+ GB is free/).waitFor();
+  must(true, 'the phone shows the memory of a computer');
   await shot(p, 'settings');
   await p.goBack();
   await p.getByRole('button', {name: 'New session', exact: true}).click();
@@ -219,6 +222,34 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.locator('#list .dir .dir > summary', {hasText: /^client/}).waitFor();
   must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'the folders fit on the phone');
   await shot(p, 'folders');
+  await p.getByRole('button', {name: 'Settings'}).click();
+  await p.locator('.it').filter({hasText: 'Instructions, skills and memory'}).getByRole('button', {name: 'Open'}).click();
+  await p.getByRole('button', {name: /^colour/}).waitFor();
+  await shot(p, 'notes');
+  await p.getByRole('button', {name: 'Write something'}).click();
+  await p.getByRole('combobox', {name: 'Kind'}).selectOption({label: 'Skill'});
+  await p.getByRole('textbox', {name: 'Name'}).fill('look-twice');
+  await p.getByRole('textbox', {name: 'When is this useful?'}).fill('Before you say that work is done');
+  await p.getByRole('textbox', {name: 'Only for'}).fill('qwen, claude');
+  await p.getByRole('textbox', {name: 'Text'}).fill('Look at your work again.');
+  must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'the form for a skill fits');
+  await shot(p, 'note-new');
+  await p.getByRole('button', {name: 'Save'}).click();
+  await p.getByRole('button', {name: /look-twice.*only qwen, claude/}).click();
+  await p.getByRole('textbox', {name: 'Text'}).fill('Look at your work twice.');
+  await p.getByRole('button', {name: 'Save'}).click();
+  await p.getByRole('button', {name: /look-twice/}).click();
+  await p.locator('summary', {hasText: 'Older versions'}).click();
+  await p.getByRole('button', {name: 'Look at it'}).click();
+  must(await p.getByRole('textbox', {name: 'Text'}).inputValue() === 'Look at your work again.', 'a person writes a skill, changes it and gets the older text back');
+  await shot(p, 'note');
+  await p.goto(phoneURL + '/#s/' + id);
+  await p.getByRole('textbox', {name: 'Message'}).fill('/lo');
+  await p.getByRole('button', {name: '/look-twice'}).click();
+  must(await p.getByRole('textbox', {name: 'Message'}).inputValue() === '/look-twice ', 'a slash offers the skills');
+  await shot(p, 'slash');
+  await p.getByRole('textbox', {name: 'Message'}).fill('');
+  await p.goto(phoneURL);
 
   // The limit of the plan: the list within half a second, the second time.
   await p.reload();
@@ -236,10 +267,10 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await choose(w, 'Claude', /^Opus/, 'low', 'Automatic');
   await w.getByRole('textbox', {name: 'Message'}).fill('and now with this');
   await w.getByRole('button', {name: 'Send'}).click();
-  await w.getByText(/The new message:\s+and now with this/).waitFor();
+  await w.getByText(/The new message:\s*and now with this/).waitFor();
   await w.getByRole('textbox', {name: 'Message'}).fill('run: echo window > window.txt');
   await w.getByRole('button', {name: 'Send'}).click();
-  await w.getByRole('button', {name: 'Approve'}).click();
+  await w.getByRole('button', {name: 'Approve', exact: true}).click();
   await w.getByText('The tool said:').last().waitFor();
   await p.getByRole('button', {name: /hello from the phone/}).click();
   await p.locator('.ln', {hasText: 'echo window >'}).filter({hasText: /^Approved/}).waitFor({state: 'attached'});
@@ -279,5 +310,30 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await w.getByRole('combobox', {name: 'Kind of account'}).selectOption({label: 'Own models'});
   await w.getByRole('textbox', {name: 'Address'}).waitFor();
   await shot(w, 'window-own');
+
+  const mine = linked + '/.workmate/';
+  fs.mkdirSync(mine + 'skills/count-lines', {recursive: true});
+  fs.writeFileSync(mine + 'skills/count-lines/SKILL.md', '---\nname: count-lines\ndescription: When you want to know how long a file is\nmodels: qwen, claude\n---\nRun count.sh with the file.\n');
+  fs.writeFileSync(mine + 'skills/count-lines/count.sh', 'wc -l "$1"\n');
+  fs.writeFileSync(mine + 'memory/colour.md', fs.readFileSync(mine + 'memory/colour.md', 'utf8').replace('blue', 'green'));
+  await w.goto(windowURL + '/#notes');
+  const skill = w.locator('.ask').filter({hasText: 'count-lines'}), memory = w.locator('.ask').filter({hasText: 'it is green'});
+  await skill.waitFor(); await memory.waitFor();
+  must((await skill.textContent()).includes('wc -l'), 'a new skill in a file waits in the window, with its script');
+  await shot(w, 'window-files');
+  await w.setViewportSize({width: 390, height: 760});
+  must(!await w.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'a changed file fits in a narrow window');
+  await shot(w, 'window-files-narrow');
+  await skill.getByRole('button', {name: 'Keep'}).click();
+  await skill.waitFor({state: 'detached'});
+  await memory.getByRole('button', {name: 'Put back'}).click();
+  await memory.waitFor({state: 'detached'});
+  must(fs.readFileSync(mine + 'memory/colour.md', 'utf8').includes('blue'), 'a change that is not wanted goes back');
+  await p.goto(phoneURL + '/#notes');
+  await p.getByRole('button', {name: /count-lines.*only qwen, claude/}).click();
+  await p.locator('summary', {hasText: 'count.sh'}).click();
+  await p.getByText('wc -l').waitFor();
+  must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'the phone shows a kept skill with its script');
+  await shot(p, 'note-files');
   await browser.close();
 })().catch(e => { console.error('✗ ' + e.message); process.exit(1) });

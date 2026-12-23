@@ -157,6 +157,16 @@ func Remove(ctx context.Context, folder, path, branch string) error {
 	return err
 }
 
+// Hide keeps what Workmate puts in a folder out of git, if the folder is in a
+// repository.
+func Hide(ctx context.Context, folder string) error {
+	under, err := run(ctx, folder, "rev-parse", "--show-prefix")
+	if err != nil {
+		return nil
+	}
+	return exclude(ctx, folder, []string{strings.TrimSpace(under) + Dir})
+}
+
 // exclude hides what Workmate puts in a folder from git, for this computer
 // only: nothing in the repository itself changes.
 func exclude(ctx context.Context, folder string, names []string) error {
