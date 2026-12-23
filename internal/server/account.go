@@ -1,6 +1,7 @@
 package server
 
 import (
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -83,4 +84,31 @@ func left(a *wire.Account, model string, now time.Time) (percent float64, known 
 		return 0, false
 	}
 	return percent, true
+}
+
+// runServer starts or stops the own server of an account. The computer decides
+// what that starts; from here it is only on or off.
+func (s *Server) runServer(w http.ResponseWriter, r *http.Request, c caller) {
+	if !c.mayApprove {
+		http.Error(w, "a computer that runs agents cannot start or stop a model elsewhere; use a phone or the window of that computer", http.StatusForbidden)
+		return
+	}
+	var q struct{ On bool }
+	if !read(w, r, 1<<10, &q) {
+		return
+	}
+	l, id := s.linkOf(r.PathValue("id")), r.PathValue("account")
+	if l == nil {
+		off(w)
+		return
+	}
+	s.mu.Lock()
+	known := slices.ContainsFunc(l.hello.Accounts, func(a wire.Account) bool { return a.ID == id && a.Runs != "" })
+	s.mu.Unlock()
+	if !known {
+		http.Error(w, "that computer does not know how to start this model; choose that in its Workmate window", http.StatusBadRequest)
+		return
+	}
+	l.send(wire.Command{Type: wire.Serve, Account: id, OK: q.On})
+	w.WriteHeader(http.StatusNoContent)
 }

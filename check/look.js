@@ -153,6 +153,11 @@ const unfold = name => p => p.locator('.pg summary', {hasText: name}).first().cl
 const to = text => p => p.getByText(text).first().evaluate(e => e.scrollIntoView({block: 'center'}));
 const account = name => p => p.locator('.it', {has: p.locator('b', {hasText: name})}).first().evaluate(e => e.scrollIntoView({block: 'center'}));
 const signing = x => d => { d.app.sandbox.signing = x };
+const runs = (state, problem, changed) => d => {
+  for (const list of [d.app.accounts, d.state.computers[0].accounts]) Object.assign(list.find(a => a.id === 'a4'), {runs: state, problem, ...(state === 'off' && problem && {models: [], signedIn: false})});
+  d.app.starts = {a4: {file: 'D:\\models\\a-folder-with-a-really-long-name-for-a-model\\start-the-large-model-with-everything-it-needs.ps1', args: '-Size large', changed: !!changed}};
+  d.state.sessions[4].state = 'idle';
+};
 const full_ = (used, room = {}) => d => { d.state.sessions[1].context = {used, size: 200000, stop: 167000, fixed: 14000, tools: Math.round(used / 4)}; d.state.rooms = {'claude/m1': room} };
 // A manager with its tasks, and what a session it started told it.
 const led = tasks => d => { Object.assign(d.state.sessions[0], {role: 'manager', tasks: tasks || [{text: 'Find out why the button is too small', state: 'done', note: 'a fixed width in cart.css'}, {text: long, state: 'busy', done: 'the tests pass'}, {text: 'Ask which phones count', state: 'stuck', note: 'nobody answered yet'}, {text: 'Open a pull request', state: 'todo'}]}); d.state.sessions[1].parent = 's1' };
@@ -394,6 +399,16 @@ const states = {
   'settings-signing-problem': {at: 'settings', on: 'window', data: signing({a2: {paste: true, problem: 'The sign-in did not finish. OAuth error: the code is not valid or it was used before'}}), act: account('agents')},
   'settings-signed-out': {at: 'settings', data: d => { for (const a of [d.app.accounts[1], d.state.computers[0].accounts[1]]) Object.assign(a, {signedIn: false, models: [], limits: [], problem: 'The sign-in of this account ended. Sign in again.'}) }, act: account('agents')},
   'settings-own-models': {at: 'settings', on: 'window', act: async p => { await p.getByRole('combobox', {name: 'Kind of account'}).selectOption('own'); await to('Add an account')(p) }},
+  'settings-model-off': {at: 'settings', data: runs('off'), act: account('own server')},
+  'settings-model-starting': {at: 'settings', data: runs('starting'), act: account('own server')},
+  'settings-model-on': {at: 'settings', data: runs('on'), act: async p => { if (await p.getByText('How it starts').count()) await p.getByText('How it starts').click(); await account('own server')(p) }},
+  'settings-model-outside': {at: 'settings', data: runs('outside'), act: account('own server')},
+  'settings-model-wrong': {at: 'settings', data: runs('off', 'It stopped by itself. Start its file by hand once to see why.'), act: account('own server')},
+  'settings-model-changed': {at: 'settings', on: 'window', data: runs('off', '', true), act: account('own server')},
+  'session-model-off': {at: 's/s5', data: runs('off')},
+  'session-model-starting': {at: 's/s5', data: runs('starting')},
+  'new-model-off': {at: 'new/' + encodeURIComponent(notes), data: runs('off'), pick: {account: 'a4', model: 'own-model', effort: ''}},
+  'new-model-not-listed': {at: 'new/' + encodeURIComponent(root), data: runs('off', 'It stopped by itself. Start its file by hand once to see why.')},
   'settings-far': {at: 'settings', on: 'window', data: d => { d.app.far = d.state.computers[0].far = true }, act: to('Use from sessions')},
   'settings-far-off': {at: 'settings', on: 'window', act: to('Use from sessions')},
   'settings-files': {at: 'settings', data: d => { d.state.files = [{id: 'f1', folder: 'webshop', name: 'a-report-with-a-name-that-is-really-long-and-goes-on.pdf', size: 2400000, at: NOW - 5 * MIN, by: 'desktop'}, {id: 'f2', folder: 'notes', name: 'plan.md', size: 900, at: NOW - 90 * MIN, by: 'phone', own: true}] }, act: to('Shared files')},

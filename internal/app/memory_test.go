@@ -25,6 +25,10 @@ import (
 const actsAsAgent = "WORKMATE_TEST_AGENT"
 
 func TestMain(m *testing.M) {
+	if port := os.Getenv("WORKMATE_TEST_SERVER"); port != "" {
+		modelServer(port)
+		return
+	}
 	if os.Getenv(actsAsAgent) == "" {
 		clean := noDocker()
 		code := m.Run()

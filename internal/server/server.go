@@ -127,6 +127,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/sessions/{id}/messages", s.viewer(s.message))
 	s.mux.HandleFunc("POST /api/sessions/{id}/answer", s.viewer(s.answer))
 	s.mux.HandleFunc("POST /api/sessions/{id}/compact", s.viewer(s.compact))
+	s.mux.HandleFunc("POST /api/computers/{id}/accounts/{account}/run", s.viewer(s.runServer))
 	s.mux.HandleFunc("POST /api/rooms", s.viewer(s.setRoom))
 	s.mux.HandleFunc("POST /api/starts", s.viewer(s.setStart))
 	s.mux.HandleFunc("POST /api/sessions/{id}/stop", s.viewer(s.stopTurn))

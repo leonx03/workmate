@@ -320,7 +320,7 @@ const Forget = "forget"
 
 // Command goes from the server to the app.
 type Command struct {
-	Type    string `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make or "stop"
+	Type    string `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make, Serve or "stop"
 	Session string `json:"session"`
 	ID      string `json:"id,omitempty"`
 	Folder  string `json:"folder,omitempty"`
@@ -348,6 +348,10 @@ const (
 	FarRun   = "run"   // run a command and give its output
 	FarStart = "start" // start something that goes on
 )
+
+// Serve is the kind of Command that starts or stops the own server of an account.
+// OK says which. What is started is a choice of that computer alone.
+const Serve = "serve"
 
 // Kinds of Command about a Far.
 const (
@@ -604,7 +608,16 @@ type Account struct {
 	Limits   []Limit `json:"limits,omitempty"`
 	Checked  int64   `json:"checked,omitempty"` // Unix milliseconds
 	Sandbox  bool    `json:"sandbox"`           // it can work in the sandbox: it signed in there, or needs no sign-in
+	Runs     string  `json:"runs,omitempty"`    // of an own server that Workmate can start: how it is, such as RunsOn
 }
+
+// How an own server is, that Workmate can start.
+const (
+	RunsOff      = "off"
+	RunsStarting = "starting" // it does not answer yet, or is still loading its model
+	RunsOn       = "on"
+	RunsOutside  = "outside" // it runs, but Workmate did not start it and does not stop it
+)
 
 // Model is one model of an account.
 type Model struct {
