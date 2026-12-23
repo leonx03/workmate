@@ -24,8 +24,6 @@ func Path(n wire.Note) string {
 		return "skills/" + n.Name
 	case wire.MemoryNote:
 		return "memory/" + n.Name + ".md"
-	case wire.Subagent:
-		return "agents/" + n.Name + ".md"
 	}
 	return "instructions.md"
 }
@@ -38,9 +36,6 @@ func Page(n wire.Note) string {
 	models := ""
 	if len(n.Models) > 0 {
 		models = "models: [" + strings.Join(n.Models, ", ") + "]\n"
-	}
-	if n.Effort != "" {
-		models += "effort: " + n.Effort + "\n"
 	}
 	about := n.About
 	if strings.HasPrefix(about, `"`) || strings.HasPrefix(about, "'") {
@@ -75,34 +70,9 @@ func read(kind, name, text string) wire.Note {
 			n.About = v
 		case "models":
 			n.Models = strings.Split(strings.Trim(v, "[]"), ",")
-		case "effort":
-			if kind == wire.Subagent {
-				n.Effort = v
-			}
 		}
 	}
 	return n
-}
-
-// foreign finds what Claude Code knows in the file of a subagent and Workmate
-// does not. Leaving that out unseen could take away a limit that somebody
-// thinks is there.
-func foreign(text string) error {
-	rest, _ := strings.CutPrefix(strings.TrimPrefix(strings.ReplaceAll(text, "\r\n", "\n"), "\ufeff"), "---\n")
-	head, _, ok := strings.Cut("\n"+rest, "\n---\n")
-	if !ok {
-		return nil
-	}
-	for _, l := range strings.Split(head, "\n") {
-		key, v, _ := strings.Cut(l, ":")
-		switch key = strings.TrimSpace(key); {
-		case key == "" || key[0] == '#' || slices.Contains([]string{"name", "description", "effort"}, key):
-		case key == "model" && strings.Trim(strings.TrimSpace(v), `"'`) == "inherit":
-		default:
-			return fmt.Errorf("a subagent has a name, a description and an effort, and always the model and the rights of its session; take out %q", key)
-		}
-	}
-	return nil
 }
 
 // ErrBroken says that a file is there, but cannot be used as it is.
@@ -135,9 +105,6 @@ func Load(root *os.Root, folder string) (list []wire.Note, broken []ErrBroken, e
 			return
 		}
 		n := read(kind, name, text)
-		if err == nil && kind == wire.Subagent {
-			err = foreign(text)
-		}
 		if err == nil && kind == wire.Skill {
 			n.Files, err = beside(dir, path.Dir(at))
 		}
@@ -150,7 +117,7 @@ func Load(root *os.Root, folder string) (list []wire.Note, broken []ErrBroken, e
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		take(wire.Note{Kind: wire.Instructions}, err)
 	}
-	for _, k := range []struct{ kind, dir string }{{wire.Skill, "skills"}, {wire.MemoryNote, "memory"}, {wire.Subagent, "agents"}} {
+	for _, k := range []struct{ kind, dir string }{{wire.Skill, "skills"}, {wire.MemoryNote, "memory"}} {
 		all, err := fs.ReadDir(dir, k.dir)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, nil, err
@@ -163,7 +130,7 @@ func Load(root *os.Root, folder string) (list []wire.Note, broken []ErrBroken, e
 			case strings.HasPrefix(e.Name(), "."):
 			case k.kind == wire.Skill && e.IsDir():
 				one(k.kind, e.Name(), k.dir+"/"+e.Name()+"/"+Main)
-			case k.kind != wire.Skill && md && !e.IsDir():
+			case k.kind == wire.MemoryNote && md && !e.IsDir():
 				one(k.kind, name, k.dir+"/"+e.Name())
 			}
 		}

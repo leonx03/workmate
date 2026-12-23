@@ -1,8 +1,6 @@
 package notes
 
 import (
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -25,8 +23,6 @@ func TestTidy(t *testing.T) {
 		"too long":                      func(n *wire.Note) { n.Text = strings.Repeat("x", maxSkill+1) },
 		"instructions with a name":      func(n *wire.Note) { n.Kind = wire.Instructions },
 		"a memory for some models only": func(n *wire.Note) { n.Kind = wire.MemoryNote },
-		"a skill with an effort":        func(n *wire.Note) { n.Effort = "low" },
-		"an effort that does not exist": func(n *wire.Note) { n.Kind, n.Models, n.Effort = wire.Subagent, nil, "huge" },
 		"models that are no words":      func(n *wire.Note) { n.Models = []string{"a b"} },
 	} {
 		n := good
@@ -115,37 +111,6 @@ func TestDiff(t *testing.T) {
 		}
 		if strings.Join(old, "\n") != c[0] || strings.Join(now, "\n") != c[1] {
 			t.Errorf("%q", c)
-		}
-	}
-}
-
-func TestSubagents(t *testing.T) {
-	dir := t.TempDir()
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer root.Close()
-	n := wire.Note{Kind: wire.Subagent, Name: "explorer", About: "search files", Text: "Look.", Effort: "low"}
-	if err := Save(root, n); err != nil {
-		t.Fatal(err)
-	}
-	// As others write them down.
-	os.WriteFile(filepath.Join(dir, "agents", "theirs.md"), []byte("---\r\nname: theirs\r\ndescription: read logs\r\nmodel: inherit\r\neffort: max\r\n---\r\nRead.\r\n"), 0o600)
-	list, broken, err := Load(root, "")
-	if err != nil || len(broken) > 0 || len(list) != 2 || !Equal(list[0], n) || list[1].Effort != "max" || list[1].Text != "Read." {
-		t.Fatalf("%+v %v %v", list, broken, err)
-	}
-	// A limit or a right that would not count is not left out in silence.
-	for _, l := range []string{"tools: Read", "permissionMode: bypassPermissions", "model: haiku", "hooks:"} {
-		os.WriteFile(filepath.Join(dir, "agents", "theirs.md"), []byte("---\ndescription: x\n"+l+"\n---\ny"), 0o600)
-		if list, broken, _ := Load(root, ""); len(list) != 1 || len(broken) != 1 {
-			t.Errorf("%s was accepted: %+v", l, list)
-		}
-	}
-	for kind, may := range map[string]bool{wire.Claude: true, wire.OpenAI: false, wire.Own: false} {
-		if May(n, kind, "claude-opus-5-6") != may {
-			t.Errorf("%s: not %v", kind, may)
 		}
 	}
 }

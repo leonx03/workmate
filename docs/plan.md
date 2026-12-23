@@ -287,6 +287,8 @@ Own models run in Claude Code as well, and not in a third agent. That way there 
 
 **Private.** A session with an own model goes to an outside model only after a separate confirmation, and the server refuses it otherwise. Still to do: a separate store for private sessions, which other models cannot read.
 
+**Subagents.** Claude Code can give a part of the work to a subagent, and by itself lets that go on after the turn. The session would look finished, a question of the subagent would be lost, and Workmate would stop the agent after a while as one that has nothing to do. Workmate therefore makes Claude wait for it. What a subagent does asks the same questions.
+
 ### How full a conversation is
 
 Each model holds a different amount of text, its window. Above the message a bar shows how much of it is in use, with a notch where the conversation is compacted: a summary then takes its place, for the model. Your own conversation stays on the page, with a line that says what it went from and to, and the summary behind it.
@@ -328,51 +330,25 @@ For each session you can see what every turn took and why it was slow, dear or w
 
 ## Instructions, skills and memory
 
-What an agent gets to know beside your message is a **note**. There are four kinds:
+What an agent gets to know beside your message is a **note**. There are three kinds:
 
 | Kind | What the agent gets |
 | --- | --- |
 | Instructions | The whole text, in every session. One for each folder, so keep it short and let it point to the rest |
 | Skill | Its name and one line on when it is useful. The agent reads the text when it needs it, and you start one with `/name` |
 | Memory | The same as a skill, for facts and decisions |
-| Subagent | Only Claude: a role to which it can give a part of its work, with a level of effort of its own. See [below](#subagents) |
 
 - **They begin empty.** Workmate takes over nothing from the settings of Claude Code or Codex, or from a `CLAUDE.md` or `AGENTS.md`. The memory that Claude Code keeps by itself is off.
-- **They are the same for every model**, except subagents. Workmate gives the text to the agent itself, so Claude, ChatGPT and own models read the same words. A skill can be limited to some models: to `claude`, `chatgpt` or `local`, or to a part of the name of a model. The app checks that. Another model does not see the skill, cannot read it and cannot start it. What a model has read stays in the conversation, also when you switch to another model.
+- **They are the same for every model.** Workmate gives the text to the agent itself, so Claude, ChatGPT and own models read the same words. A skill can be limited to some models: to `claude`, `chatgpt` or `local`, or to a part of the name of a model. The app checks that. Another model does not see the skill, cannot read it and cannot start it. What a model has read stays in the conversation, also when you switch to another model.
 - **They belong to a folder.** A note counts in its folder and in the folders in it. A note without a folder counts everywhere. If two have the same name, the nearest one counts. Folders next to each other do not see each other's notes, also not by asking.
-- **You see them as files.** Each linked folder shows its own notes in `.workmate`: `instructions.md`, `skills/<name>/SKILL.md` with the other files of that skill, `memory/<name>.md` and `agents/<name>.md`. Git does not see that folder. You can change them there with any editor.
+- **You see them as files.** Each linked folder shows its own notes in `.workmate`: `instructions.md`, `skills/<name>/SKILL.md` with the other files of that skill, and `memory/<name>.md`. Git does not see that folder. You can change them there with any editor.
 - **A file is not a way in.** An agent can write files, so a file by itself would be a way to steer later sessions. Sessions therefore get what you approved, from the server. A file that differs is a question in the window of that computer: keep it, or put back what it was. An agent that wants a change has a tool to propose it, and you see the difference first. Only a device that may approve can write a note itself.
 - **A skill can bring files**, such as scripts. In the sandbox they are in `/tmp/skills`, where commands can run them and not change them, and only those of skills that the model may have. Directly on the computer each session gets a copy in the folder of the app.
 - **Every version is kept**, with who wrote it, and you can put an older one back.
 
 Agents record their instructions at the start of a conversation and use those again when it goes on. A session that is under way therefore gets a changed note with your next message.
 
-The limits: 16 KB for instructions, memory and a subagent, 64 KB for a skill, 60 notes of a kind for each folder. A skill has at most 30 text files, of 256 KB together. Still to do: deciding about a changed file on the phone.
-
-### Subagents
-
-Claude Code can give a part of the work to a subagent, which has a conversation of its own and only gives back its answer. That keeps the main conversation short, and each part gets the effort that it needs: little to search files, much to review a change. You describe the roles. Claude chooses one by the line that says when it is useful, or because you name it.
-
-The file has the form that Claude Code uses in `.claude/agents`:
-
-```
----
-name: explorer
-description: Search files and read logs
-effort: low
----
-
-Find what was asked, and answer with the places and what is there.
-```
-
-- **The effort** is `low`, `medium`, `high`, `xhigh` or `max`. Without one it is that of the session. A model that lacks a level takes the highest one below it.
-- **The model and the rights are those of the session.** Claude cannot choose another model for it, because [rights can differ per model](#linking-folders). What a subagent does goes through the same walls and the same questions. A file that sets a model, tools or a mode for permissions cannot be used, so that nobody counts on a limit that is not there.
-- **It gets the instructions of the folder too**, because it does not see what the session got at its start.
-- **Claude waits for it.** By itself, Claude Code lets a subagent go on after the turn. The session would look finished, a question of the subagent would be lost, and Workmate would stop the agent after a while as one that has nothing to do. Workmate therefore changes each such call. Several subagents can still work at the same time.
-- **One with the name `explorer` replaces Explore**, which Claude Code has for searching and which thinks as hard as the session. Without an `explorer`, Explore stays.
-- **Only for accounts of Claude.** Codex and own models do not see them.
-
-You do not see yet what a subagent says while it works, only what it does and its answer.
+The limits: 16 KB for instructions and memory, 64 KB for a skill, 60 notes of a kind for each folder. A skill has at most 30 text files, of 256 KB together. Still to do: deciding about a changed file on the phone.
 
 ## Coordinator and manager
 

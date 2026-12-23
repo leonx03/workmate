@@ -145,7 +145,7 @@ func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 		var told func()
 		job.Boxed = c.Place != wire.Direct
 		c.Text, told, err = a.withNotes(ctx, c, &job)
-		if err == nil && !a.opt.Agent.Ready(job) {
+		if err == nil && !a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
 			if err := a.waitForRoom(ctx, c.Session, c.Place != wire.Direct); err != nil {
 				end := wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()} // a person stopped it
 				if ctx.Err() != nil {
@@ -169,7 +169,7 @@ func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 			job.Hidden = append(job.Hidden, a.hiddenCopies(c.Session)...)
 		} else if job.Account.Kind != wire.Own && !job.Account.Sandbox {
 			err = errors.New(job.Account.Name + " did not sign in for the sandbox of this computer yet. Open Workmate there, choose Settings, and then Sign in for the sandbox")
-		} else if !a.opt.Agent.Ready(job) {
+		} else if !a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
 			b, job.Folder, err = a.openBox(ctx, c, job)
 		} else if running := a.boxOf(c.Session); running != nil {
 			err = running.Give(ctx, job.Files)

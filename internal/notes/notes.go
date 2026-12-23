@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	maxText  = 16 << 10 // of instructions, memory and subagents, which cost room in every session
+	maxText  = 16 << 10 // of instructions and memory, which cost room in every session
 	maxSkill = 64 << 10
 	maxAbout = 200 // characters
 	maxEach  = 60  // notes of one kind for one folder
@@ -27,10 +27,6 @@ const (
 )
 
 var goodName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
-
-// Efforts are the levels that a subagent can have. A model that lacks one takes
-// the highest that it has below it.
-var Efforts = []string{"low", "medium", "high", "xhigh", "max"}
 
 // Tidy checks a note and brings it in its usual form.
 func Tidy(n wire.Note) (wire.Note, error) {
@@ -60,13 +56,6 @@ func Tidy(n wire.Note) (wire.Note, error) {
 	} else {
 		n.Files = files
 	}
-	if n.Effort = strings.ToLower(strings.TrimSpace(n.Effort)); n.Effort != "" {
-		if n.Kind != wire.Subagent {
-			return n, errors.New("only a subagent has an effort of its own")
-		} else if !slices.Contains(Efforts, n.Effort) {
-			return n, errors.New("the effort of a subagent is one of " + strings.Join(Efforts, ", "))
-		}
-	}
 	limit := maxText
 	switch n.Kind {
 	case wire.Instructions:
@@ -79,7 +68,7 @@ func Tidy(n wire.Note) (wire.Note, error) {
 			return n, errors.New("/focus is a command of the page; choose another name")
 		}
 		fallthrough
-	case wire.MemoryNote, wire.Subagent:
+	case wire.MemoryNote:
 		if !goodName.MatchString(n.Name) {
 			return n, errors.New("a name has small letters, digits and dashes, at most 40")
 		}
@@ -90,7 +79,7 @@ func Tidy(n wire.Note) (wire.Note, error) {
 		return n, fmt.Errorf("unknown kind of note %q", n.Kind)
 	}
 	if n.Gone {
-		n.About, n.Text, n.Models, n.Effort, n.Files = "", "", nil, "", nil
+		n.About, n.Text, n.Models, n.Files = "", "", nil, nil
 		return n, nil
 	}
 	switch {
@@ -136,7 +125,7 @@ func tidyFiles(list []wire.NoteFile) ([]wire.NoteFile, error) {
 
 // Equal reports whether two notes say the same.
 func Equal(a, b wire.Note) bool {
-	return Same(a, b) && a.Gone == b.Gone && a.About == b.About && a.Text == b.Text && a.Effort == b.Effort && slices.Equal(a.Models, b.Models) && slices.Equal(a.Files, b.Files)
+	return Same(a, b) && a.Gone == b.Gone && a.About == b.About && a.Text == b.Text && slices.Equal(a.Models, b.Models) && slices.Equal(a.Files, b.Files)
 }
 
 var goodModel = regexp.MustCompile(`^[a-z0-9][a-z0-9._:/-]{0,59}$`)
@@ -144,12 +133,8 @@ var goodModel = regexp.MustCompile(`^[a-z0-9][a-z0-9._:/-]{0,59}$`)
 // kinds are the words for all models of a kind of account.
 var kinds = map[string]string{"claude": wire.Claude, "chatgpt": wire.OpenAI, "openai": wire.OpenAI, "local": wire.Own, "own": wire.Own}
 
-// May reports whether a model gets a note. Only Claude itself has subagents of
-// this kind.
+// May reports whether a model gets a note.
 func May(n wire.Note, account, model string) bool {
-	if n.Kind == wire.Subagent {
-		return account == wire.Claude
-	}
 	return len(n.Models) == 0 || slices.ContainsFunc(n.Models, func(m string) bool {
 		if kind, is := kinds[m]; is {
 			return kind == account
@@ -241,7 +226,7 @@ func Prompt(list []wire.Note) string {
 			b.WriteByte('\n')
 		}
 	}
-	b.WriteString("Instructions, skills, memory and subagents are kept by Workmate, and not in your working folder. To change one, use the propose_note tool of Workmate; the user decides. " +
+	b.WriteString("Instructions, skills and memory are kept by Workmate, and not in your working folder. To change one, use the propose_note tool of Workmate; the user decides. " +
 		"Do that when the user asks for it, or when you learned something lasting that a later session would otherwise have to ask again.")
 	return b.String()
 }

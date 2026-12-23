@@ -19,9 +19,6 @@ func claudeArgs(j Job) []string {
 	conversation, model, effort := j.Conversation, j.Model, j.Effort
 	off := "AskUserQuestion,EnterPlanMode,EnterWorktree,CronCreate"
 	tools := `{"mcpServers":{"workmate":{"type":"sdk","name":"workmate"}}}`
-	if slices.ContainsFunc(j.Subagents, func(s Subagent) bool { return s.Name == explorer }) {
-		off += "," + subagentTool + "(Explore)"
-	}
 	if j.Box != nil {
 		// These run as the agent itself, so a link to its sign-in must not work.
 		// Pages it fetches itself would go around the wall.
@@ -60,21 +57,6 @@ func claudeArgs(j Job) []string {
 	return a
 }
 
-// agents describes the subagents to Claude Code. Rights are not in it: what a
-// subagent does goes through the same questions as what the session does. It
-// does not see the start of the conversation, so it gets the notes as well.
-func (j Job) agents() map[string]any {
-	out := map[string]any{}
-	for _, s := range j.Subagents {
-		a := map[string]any{"description": s.About, "prompt": strings.TrimSpace(s.Text + "\n\n" + j.brief()), "model": "inherit"}
-		if s.Effort != "" {
-			a["effort"] = s.Effort
-		}
-		out[s.Name] = a
-	}
-	return out
-}
-
 // claude talks to Claude Code, for accounts of Claude and for own models.
 type claude struct {
 	r            *run
@@ -82,7 +64,6 @@ type claude struct {
 	effort       string
 	conversation string
 	brief        string
-	agents       map[string]any
 	used         *tally // by this program, up to the last turn; nothing if it is not known
 	greeted      bool
 	manual       bool        // it does not summarise by itself
@@ -96,7 +77,7 @@ type claude struct {
 func (c *claude) begin(t turn) error {
 	if !c.greeted {
 		c.greeted = true
-		if err := c.control(map[string]any{"subtype": "initialize", "sdkMcpServers": []string{"workmate"}, "appendSystemPrompt": c.brief, "agents": c.agents}); err != nil {
+		if err := c.control(map[string]any{"subtype": "initialize", "sdkMcpServers": []string{"workmate"}, "appendSystemPrompt": c.brief}); err != nil {
 			return err
 		}
 	}
@@ -363,10 +344,6 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 
 const subagentTool = "Agent"
 
-// explorer is the name of a subagent that takes the place of the one that
-// Claude Code has for searching. That one thinks as hard as the session.
-const explorer = "explorer"
-
 // waited lets Claude wait for a subagent. By itself it lets most of them go on
 // after its turn. The session would look finished then, and Workmate stops an
 // agent that has nothing to do. What the subagent does is asked apart.
@@ -463,10 +440,6 @@ func (c *claude) tool(l line) {
 func (r *run) subject(input json.RawMessage) string {
 	var m map[string]any
 	json.Unmarshal(input, &m)
-	if who, ok := m["subagent_type"].(string); ok && who != "" {
-		what, _ := m["description"].(string)
-		return cut(strings.TrimSuffix(who+": "+what, ": "), 300)
-	}
 	for _, k := range []string{"command", "file_path", "notebook_path", "path", "pattern", "url", "query", "description"} {
 		s, ok := m[k].(string)
 		if !ok || s == "" {
