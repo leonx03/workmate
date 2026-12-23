@@ -130,7 +130,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await shot(p, 'prs');
   await p.goBack();
 
-  const group = name => p.locator('#list details').filter({has: p.locator('summary b', {hasText: name})});
+  const group = name => p.locator('#list details:not(.dir)').filter({has: p.locator('summary b', {hasText: name})});
   must(await group('Waiting for human').getByRole('button', {name: /echo one > same.txt/}).isVisible(), 'a review that asks for changes waits for a human');
   await group('Waiting for CI').getByRole('button', {name: /echo two > same.txt/}).waitFor();
   must(true, 'checks that run wait for CI');
@@ -145,6 +145,22 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
     ].filter(([want, s]) => group({state: 'idle', computer: on, ...s}) !== want).map(x => JSON.stringify(x));
   });
   must(!wrong.length, 'each session is in the group it belongs in' + wrong.map(x => '\n  not ' + x).join(''));
+  const tree = await p.evaluate(() => {
+    const was = state, s = (folder, computer) => ({folder, computer, state: 'idle'});
+    state = {computers: [{id: 'a', folders: ['C:\\', 'C:\\unused']}, {id: 'b', folders: []}], devices: [],
+      sessions: [s('C:\\work', 'a'), s('c:/work/', 'b'), s('C:\\work\\shop', 'a'), s('C:\\work\\shop2', 'a'), s('/home/me/work', 'b')]};
+    try { const show = f => `${f.name}=${f.sessions.length}(${f.kids.map(show)})`; return folders().map(show).join(' ') } finally { state = was }
+  });
+  must(tree === '/home/me/work=1() C:\\=0(work=2(shop=1(),shop2=1()))', 'each folder is under the one it is in, once for all computers: ' + tree);
+  const folder = p.locator('#list .dir > summary').first(), count = folder.getByLabel('waiting for human');
+  must(!await count.isVisible(), 'an open folder shows its sessions');
+  await folder.click();
+  must(await count.isVisible() && !await p.getByRole('button', {name: /echo one > same.txt/}).isVisible(), 'a folded folder still says that something waits');
+  await p.reload();
+  await count.waitFor();
+  must(true, 'a folder stays folded on this device');
+  await shot(p, 'folded');
+  await folder.click();
   const first = group('Inactive').getByRole('button', {name: /hello from seat 2/});
   await first.click();
   const menu = () => p.getByRole('button', {name: 'Archive or delete'}).click();

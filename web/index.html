@@ -72,6 +72,9 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 dialog{margin:auto;width:min(460px,calc(100vw - 24px));max-height:80vh;overflow-y:auto;background:var(--bg);color:var(--ink);border:1.5px solid var(--ink);padding:0 14px 14px;font-size:15px;white-space:normal}dialog h2{margin:14px 0 10px var(--in);overflow-wrap:anywhere}dialog p{margin:0 0 8px var(--in)}.put h2,.put p,dialog.put .ops{margin-left:0}dialog::backdrop{background:#0009}
 summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;list-style:none}summary::before{content:"▸";width:1ch}[open]>summary::before{content:"▾"}summary::-webkit-details-marker{display:none}summary>b{flex:1}
 #list summary{padding:0 var(--edge);min-height:44px;font-size:13px}#list summary:hover{background:var(--up)}#list .hot>summary b{color:var(--hott)}
+#list details details{margin:0;border-bottom:1px solid var(--line)}#list .dir>:last-child{border-bottom:0}
+#list .dir>summary{font-size:15px;background:var(--up)}#list .dir>summary b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#list .dir[open]>summary .st{display:none}
+#list .dir .dir{margin-left:var(--in);border-left:1px solid var(--line)}
 dialog .ops{margin:4px 0 12px var(--in);gap:6px}dialog .ops .b{flex:1 1 auto;justify-content:center;padding:0 6px;font-size:14px}
 dialog .seats{flex-direction:column}dialog .seats .b{justify-content:space-between;gap:10px;padding:0 12px}dialog [aria-pressed=true],.pg [aria-pressed=true]{background:var(--z);color:var(--on);border-color:var(--z)}
 details{border-bottom:1px solid var(--line)}.pg details{border:0;border-top:1.5px solid var(--line)}.pg details>.in{margin:0 0 12px var(--in)}.pg .in>*{margin-bottom:10px}.nm{align-items:center;margin-bottom:6px}.nm>b{flex:1}.lv{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}details details{border:0;margin-left:var(--in)}
@@ -187,6 +190,29 @@ function ago(ms) {
   const m = Math.round((Date.now() - ms) / 60000);
   return m < 1 ? 'now' : m < 60 ? m + 'm' : m < 1440 ? Math.round(m / 60) + 'h' : Math.round(m / 1440) + 'd';
 }
+// folders puts the sessions under the folder they work in, and a folder under
+// the one it is in. The same path on two computers is one folder. A session's
+// own copy counts as the folder it was made from.
+function folders() {
+  const all = new Map;
+  const meet = path => {
+    let key = path.replace(/\\/g, '/').replace(/(.)\/+$/, '$1');
+    if (/^([a-z]:|\/\/)/i.test(key)) key = key.toLowerCase(); // Windows does not mind
+    if (!all.has(key)) all.set(key, {key, path, name: path, sessions: [], kids: []});
+    return all.get(key);
+  };
+  for (const c of state.computers) c.folders.forEach(meet);
+  for (const s of state.sessions) meet(s.folder).sessions.push(s);
+  const list = [...all.values()].sort((a, b) => a.key < b.key ? -1 : 1), top = [];
+  for (const f of list) {
+    const up = list.filter(x => x !== f && f.key.startsWith(x.key.replace(/\/$/, '') + '/')).sort((a, b) => b.key.length - a.key.length)[0];
+    if (up) f.name = f.path.slice(up.key.length).replace(/^[\\/]+/, '');
+    (up ? up.kids : top).push(f);
+  }
+  const used = list => list.filter(f => (f.kids = used(f.kids), f.sessions.length || f.kids.length));
+  return used(top);
+}
+const inside = f => [...f.sessions, ...f.kids.flatMap(inside)];
 function drawList() {
   // A device that waits sees that, and nothing it cannot use yet.
   $('new').disabled = $('set').disabled = !!me.waiting;
@@ -197,18 +223,26 @@ function drawList() {
   const rank = s => s.state === 'asking' ? 0 : 1;
   state.sessions.sort((a, b) => rank(a) - rank(b) || b.updated - a.updated);
   const row = s => el('button', {class: 'row', 'aria-current': String(view === 's/' + s.id), onclick: () => go('s/' + s.id)},
-    el('b', {}, s.title), status(s), el('small', {}, `${computer(s.computer).name} · ${base(s.folder)} · ${ago(s.updated)}`, fullness(s)), el('div', {class: 'prs'}, ...prs(s).map(prRow)));
-  const part = ([key, name]) => {
-    const all = state.sessions.filter(s => group(s) === key);
-    if (!all.length) return '';
-    const d = el('details', {class: key === 'human' ? 'hot' : ''}, el('summary', {onclick: () => keep('fold/' + key, !d.open)}, el('b', {}, name), el('span', {class: 'dim'}, String(all.length))), ...all.map(row));
-    d.open = load('fold/' + key, key !== 'archived');
+    el('b', {}, s.title), status(s), el('small', {}, `${computer(s.computer).name} · ${ago(s.updated)}`, fullness(s)), el('div', {class: 'prs'}, ...prs(s).map(prRow)));
+  const fold = (key, open, cls, head, ...kids) => {
+    const d = el('details', {class: cls}, el('summary', {onclick: () => keep('fold/' + key, !d.open)}, ...head), ...kids);
+    d.open = load('fold/' + key, open);
     return d;
+  };
+  const part = (at, all) => ([key, name]) => {
+    const some = all.filter(s => group(s) === key);
+    return some.length ? fold(at + '|' + key, key !== 'archived', key === 'human' ? 'hot' : '', [el('b', {}, name), el('span', {class: 'dim'}, String(some.length))], ...some.map(row)) : '';
+  };
+  // What waits for you shows on a folder that is folded too.
+  const place = f => {
+    const n = inside(f).filter(s => group(s) === 'human').length;
+    return fold(f.key, true, 'dir', [el('b', {title: f.path}, f.name), n ? el('span', {class: 'st asking', 'aria-label': n + ' waiting for human'}, String(n)) : ''],
+      ...GROUPS.map(part(f.key, f.sessions)), ...f.kids.map(place));
   };
   const waiting = state.devices.filter(d => d.waiting);
   $('list').replaceChildren(
     ...(waiting.length ? [el('button', {class: 'row', onclick: () => go('settings')}, el('b', {}, waiting.length === 1 ? 'A device wants to join' : waiting.length + ' devices want to join'), el('span', {class: 'st asking'}, 'asks you'), el('small', {}, waiting.map(d => d.name).join(', ')))] : []),
-    ...GROUPS.map(part),
+    ...folders().map(place),
   );
   if (!state.sessions.length) $('list').append(el('div', {class: 'row'}, el('b', {}, 'No sessions yet'), el('span'), el('small', {}, 'Start one with the button below')));
 }

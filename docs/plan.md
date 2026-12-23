@@ -149,9 +149,13 @@ Each session shows its pull requests on GitHub, in the list and above the conver
 - It uses the sign-in that is on the computer already: that of `gh`, or the one git pushes with. There is nothing to add, and the sign-in does not go to the server. Once [Connectors](#connectors) exist, that sign-in takes over.
 - If a repository has no rule that asks for reviews, GitHub draws no conclusion. Workmate then takes the last word of each reviewer who may write.
 
-### Groups in the list
+### Folders and groups in the list
 
-The list says who or what has to do something now. A session is in one group, the first that fits:
+Sessions stand under the folder they work in, and a linked folder stands under the linked folder it is in. A session with its own copy stands under the folder that the copy was made from. The same path on two computers is one folder; each session says on which computer it is. Folders without sessions do not show.
+
+Folders and groups fold, and each device remembers that for itself. A folded folder shows how many sessions in it, and in the folders under it, wait for a human.
+
+Within a folder, the list says who or what has to do something now. A session is in one group, the first that fits:
 
 | Group | What is in it |
 | --- | --- |
@@ -318,7 +322,7 @@ Each step works on its own. After each one we decide whether to go on.
 | **0.1** Phone and Claude | `workmate-server` in a container, the app on Windows and Linux, linking one test folder in the settings, Claude from the phone | On a real phone on mobile data, typing only the address |
 | **0.2** Accounts and models | Several accounts of Claude and ChatGPT, own models, and their usage. The account, model and effort are chosen in the chat | The real agents with a fake model on Windows and Linux; a message with each kind of account on a real computer |
 | **0.2.1** Side by side | A copy of the folder for each session, and its pull requests with what reviewers think | Two sessions write the same file and do not see each other's; a review shows on the phone |
-| **0.2.2** Order in the list | Sessions in groups by who has to do something, archiving and deleting | A deleted session is gone from server and phone, and its copy only if no work gets lost; an agent cannot delete |
+| **0.2.2** Order in the list | Sessions by folder, and in groups by who has to do something; archiving and deleting | A deleted session is gone from server and phone, and its copy only if no work gets lost; an agent cannot delete |
 | **0.2.3** Context | How full a conversation is, and compacting: automatic, by hand, or at a limit per model | The real agents fill a conversation and compact it when asked, at the limit, and not when it is off |
 | **0.3** Taking over | A second computer goes on with a session. The app can be the server too | Cut the first computer off mid-turn; the second goes on within a minute, with the files |
 | **0.4** Private models | A separate store for sessions with own models | A test fails to read a private model's sessions |
