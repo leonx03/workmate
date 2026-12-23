@@ -5,8 +5,10 @@
 // A message "run: <command>" makes it ask for the Bash tool. "write: <file>"
 // makes it ask for the Write tool, "read: <file>" for the Read tool,
 // "search: <folder>" for Grep, "find: <pattern>" for Glob, and
-// "outside: <path>", "propose: <changes>" and "push" for those of Workmate.
-// "fill: <tokens>" gets a long answer, and a request for a summary a short one.
+// "outside: <path>", "propose: <changes>", "push" and "call: <tool> <input>"
+// for those of Workmate. "which notes?" gives back what stands between double
+// brackets in what the model gets to know beforehand. "fill: <tokens>" gets a
+// long answer, and a request for a summary a short one.
 // "busy: <times>" is refused that often as too busy, and then answered.
 // Anything else is echoed.
 package main
@@ -19,6 +21,7 @@ import (
 	"log"
 	"net/http"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -107,10 +110,27 @@ func answer(msgs []message, dir string) (text, tool string, input map[string]any
 	if c, ok := strings.CutPrefix(last, "propose: "); ok {
 		return "I will propose that.", "mcp__workmate__propose_setup", map[string]any{"reason": "You asked for it.", "changes": json.RawMessage(c)}
 	}
+	if c, ok := strings.CutPrefix(last, "call: "); ok {
+		name, in, _ := strings.Cut(c, " ")
+		input = map[string]any{}
+		json.Unmarshal([]byte(in), &input)
+		return "I will call that.", "mcp__workmate__" + name, input
+	}
 	if last == "push" {
 		return "I will push that.", "mcp__workmate__push", map[string]any{}
 	}
 	return "You said: " + last, "", nil
+}
+
+var marked = regexp.MustCompile(`\[\[.*?\]\]`)
+
+// known tells what is marked in the texts that come before the conversation.
+func known(texts ...json.RawMessage) string {
+	all := ""
+	for _, t := range texts {
+		all += plain(t) + "\n"
+	}
+	return "I know: " + strings.Join(marked.FindAllString(all, -1), " ")
 }
 
 // fill makes a text of about so many tokens, in one piece.
@@ -156,9 +176,10 @@ func main() {
 	n := 0
 	http.HandleFunc("POST /v1/messages", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Model    string    `json:"model"`
-			Stream   bool      `json:"stream"`
-			Messages []message `json:"messages"`
+			Model    string          `json:"model"`
+			Stream   bool            `json:"stream"`
+			Messages []message       `json:"messages"`
+			System   json.RawMessage `json:"system"`
 			Output   struct {
 				Effort string `json:"effort"`
 			} `json:"output_config"`
@@ -176,6 +197,9 @@ func main() {
 		text, tool, input := answer(req.Messages, *dir)
 		if strings.HasSuffix(text, "which model?") {
 			text = req.Model + ", effort " + req.Output.Effort
+		}
+		if strings.HasSuffix(text, "which notes?") {
+			text = known(req.System)
 		}
 		stop := "end_turn"
 		content := []any{map[string]any{"type": "text", "text": text}}

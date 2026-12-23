@@ -66,6 +66,17 @@ full.fleet = [
   {computer: 'c1', account: 'a1', model: 'm1', sessions: 5, turns: 41, whys: {limit: 1, start: 1}, median: 42000, slow: 754000, first: 2900, total: {in: 9410000, cached: 8190000, out: 78400, calls: 131, retries: 3, retryWait: 7200}},
   {computer: 'c1', account: 'a4', model: 'a-model-of-my-own-with-a-really-long-name-Q4_K_M.gguf', sessions: 2, turns: 9, whys: {}, median: 95000, slow: 340000, first: 21000, total: {in: 310000, out: 9000, calls: 22}},
 ];
+const note = (n, kind, folder, name, about, text, more) => ({n, kind, folder, name, about, text, by: 'phone', at: NOW - n * 60 * MIN, ...more});
+full.state.notes = [
+  note(1, 'instructions', '', '', '', 'Answer in Dutch.\nKeep it short.'),
+  note(2, 'skill', '', 'review', 'Before you say that work is done, and always when somebody else is going to read it', 'Look at your work again.', {models: ['qwen', 'claude'], files: [{path: 'scripts/count-the-lines-of-every-file-that-changed.sh', text: 'git diff --stat "$1"...HEAD | tail -n 1 | tee a-file-with-a-long-name-for-the-result.txt\n'}]}),
+  note(3, 'memory', 'webshop', 'a-name-that-is-really-very-long-for-a-memory-of-a-shop', 'Where the prices come from', 'From the supplier, every night.', {session: 's1'}),
+];
+full.drafts = [
+  {id: 'n1', title: 'Change skill review, for every folder', path: 'C:\\demo\\.workmate\\skills\\review', detail: 'Change skill review, for every folder\n\n- Look again.\n+ Look at your work again.\n\n== scripts/count.sh\n+ git diff --stat "$1"...HEAD | tail -n 1 | tee a-file-with-a-long-name.txt'},
+  {id: 'n2', broken: 'say in one line when this is useful; agents choose by that line', path: deep + '\\.workmate\\memory\\prices.md'},
+];
+full.versions = [...full.state.notes, note(9, 'skill', '', 'review', 'When work is done', 'Look again.')];
 const talk = [
   ['user', {text: 'Make a file hello.txt with the text hello'}], ['text', {text: 'I will make the file and then check it.'}],
   ['tool', {id: 't1', tool: 'Write', text: 'hello.txt', detail: 'hello'}], ['result', {id: 't1', ok: true, text: 'ok'}],
@@ -219,6 +230,17 @@ const states = {
   'diagnostics-all': {at: 'diagnostics'},
   'diagnostics-all-empty': {at: 'diagnostics', data: d => { d.fleet = [] }},
   'message-too-long': {at: 's/s2', data: full_(9000, {size: 20000}), act: p => p.getByRole('textbox', {name: 'Message'}).fill('word '.repeat(16000))},
+  'session-asks-note': {at: 's/s1', talk: asks({tool: 'Notes', text: 'Change skill review', detail: 'Change skill review, for every folder\n\n- Look again.\n+ Look at your work again.\n\nThe agent says: this was missing'})},
+  'message-skills': {at: 's/s2', act: p => p.getByRole('textbox', {name: 'Message'}).pressSequentially('/re')},
+  'notes': {at: 'notes'},
+  'notes-changed': {at: 'notes', on: 'window', data: d => { d.app.changed = 2 }, act: p => p.getByText('A file changed').waitFor()},
+  'settings-notes-changed': {at: 'settings', on: 'window', data: d => { d.app.changed = 2 }, act: to('Instructions, skills and memory')},
+  'note-files': {at: 'note/skill//review', act: async p => { await unfold('count-the-lines')(p); await to('git diff')(p) }},
+  'notes-empty': {at: 'notes', data: d => { d.state.notes = [] }},
+  'notes-may-not': {at: 'notes', on: 'phone', data: d => { d.me.mayApprove = false }},
+  'note': {at: 'note/skill//review'},
+  'note-older': {at: 'note/skill//review', act: async p => { await unfold('Older versions')(p); await to('Look at it')(p) }},
+  'note-new': {at: 'note/new'},
   'new': {at: 'new'},
   'new-needs-sign-in': {at: 'new', pick: {account: 'a2', model: 'm1', effort: 'high'}},
   'new-no-folder': {at: 'new', data: d => { for (const c of d.state.computers) c.folders = [] }},
@@ -286,7 +308,7 @@ function rules(touch) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({report, fleet, me, app, state, setup, events}) {
+function stand({drafts, versions, report, fleet, me, app, state, setup, events}) {
   const live = `event: state\ndata: ${JSON.stringify(state)}\n\n`, answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
   let line = 0;
   const heard = new Set;
@@ -297,6 +319,8 @@ function stand({report, fleet, me, app, state, setup, events}) {
     if (at === '/api/diagnostics') return answer(fleet);
     if (/\/diagnostics$/.test(at)) return answer(report);
     if (at === '/app/setup') return answer(setup);
+    if (at === '/app/notes') return answer(app.changed ? drafts : []);
+    if (at === '/api/notes') return answer({notes: state.notes, versions});
     if (at === '/app/live') return answer({id: String(++line)});
     if (at.startsWith('/app/live/')) return heard.has(at) ? new Promise(() => {}) : (heard.add(at), new Response(live));
     if (at === '/api/live') return new Response(new ReadableStream({start: c => c.enqueue(new TextEncoder().encode(live))}));
@@ -326,6 +350,7 @@ function stand({report, fleet, me, app, state, setup, events}) {
       await p.locator('#note').waitFor({state: d.me.waiting ? 'visible' : 'hidden'});
       if (s.at?.startsWith('s/')) await p.locator('#log .u').first().waitFor();
       if (/^d(\/|iag)/.test(s.at || '')) await p.getByText('Measuring…').waitFor({state: 'detached'});
+      if (s.at?.startsWith('note/')) await p.getByRole('textbox', {name: 'Text', exact: true}).waitFor();
       await s.act?.(p);
       await p.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
       for (const w of await p.evaluate(rules, on === 'phone')) wrong.push([id, w]);

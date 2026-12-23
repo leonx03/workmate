@@ -73,9 +73,11 @@ func TestDescribe(t *testing.T) {
 	}
 }
 
-func TestBase(t *testing.T) {
-	for in, want := range map[string]string{`C:\Work\Site`: "site", "/home/me/site/": "site", `C:\`: "c:"} {
-		if got := Base(in); got != want {
+func TestName(t *testing.T) {
+	list := []wire.Folder{{Path: `C:\Work`}, {Path: `C:\Work\Shop\Work`}, {Path: "/home/me/work"}, {Path: "/home/me/work/shop"}, {Path: "/home/me/workshop"}}
+	for in, want := range map[string]string{`C:\Work\Shop\Work`: "work/shop/work", "/home/me/work/shop/": "work/shop", "/home/me/work": "work", `C:\Work`: "work",
+		"/home/me/workshop": "workshop", "/elsewhere/Site": "site"} {
+		if got := Name(list, in); got != want {
 			t.Errorf("%s: %s", in, got)
 		}
 	}

@@ -90,15 +90,17 @@ type Job struct {
 	Folder       string
 	Linked       string // the folder that Folder is a copy of, if it is one
 	Account      Account
-	Model        string    // empty is the first choice of the account
-	Effort       string    // the same
-	Conversation string    // to go on with
-	History      string    // what was said before, for a new conversation
-	Boxed        bool      // it works in a sandbox, and never outside one
-	Box          Place     // that sandbox, if the agent has to start; Send takes it over
-	Room         wire.Room // when to summarise
-	Hidden       []string  // files and folders inside this one that the agent may not read
-	Since        time.Time // when the message came in, to measure from
+	Model        string            // empty is the first choice of the account
+	Effort       string            // the same
+	Conversation string            // to go on with
+	History      string            // what was said before, for a new conversation
+	Notes        string            // what the user wants it to know
+	Files        map[string]string // of its skills, by the name of the skill
+	Boxed        bool              // it works in a sandbox, and never outside one
+	Box          Place             // that sandbox, if the agent has to start; Send takes it over
+	Room         wire.Room         // when to summarise
+	Hidden       []string          // files and folders inside this one that the agent may not read
+	Since        time.Time         // when the message came in, to measure from
 }
 
 // ErrNoBox says that the agent has to start in a sandbox, but got none.
@@ -116,6 +118,7 @@ type run struct {
 	session string
 	folder  string
 	account Account
+	notes   string
 	cmd     *exec.Cmd
 	group   *group // the agent and all that it started
 	stderr  *tail
@@ -217,6 +220,9 @@ func accountEnv(a Account, dir, url, key string) (env []string) {
 	case dir != "":
 		env = append(env, "CLAUDE_CONFIG_DIR="+dir)
 	}
+	if a.Kind != wire.OpenAI { // it would keep a memory of its own, that nobody approved
+		env = append(env, "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1")
+	}
 	if a.Kind == wire.Own {
 		if key == "" {
 			key = "none"
@@ -273,6 +279,11 @@ func (h *Host) give(j Job, t turn) error {
 		}
 		r = nil
 	}
+	// Other notes need a new start. An agent at work keeps those it has, and so
+	// does one in a sandbox without a new one to start in.
+	if r != nil && r.notes != j.Notes && j.Boxed == (j.Box != nil) && r.rest() {
+		r = nil
+	}
 	if r != nil && j.Account.Kind == wire.Own && j.Conversation != "" && (r.size != j.Room.Size || r.model != j.Model) && r.rest() {
 		r = nil // it only hears at its start how much the model holds
 	}
@@ -300,7 +311,7 @@ func (h *Host) start(j Job) (*run, error) {
 	if j.Boxed != (j.Box != nil) {
 		return nil, ErrNoBox
 	}
-	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, model: j.Model, box: j.Box, stderr: &tail{}, asks: map[string]question{}, gone: make(chan struct{})}
+	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, model: j.Model, notes: j.Notes, box: j.Box, stderr: &tail{}, asks: map[string]question{}, gone: make(chan struct{})}
 	args := codexArgs(j)
 	var env []string
 	if j.Box != nil {
@@ -311,7 +322,7 @@ func (h *Host) start(j Job) (*run, error) {
 	if j.Account.Kind == wire.OpenAI {
 		r.p = newCodex(r, j)
 	} else {
-		c := &claude{r: r, model: j.Model, effort: j.Effort}
+		c := &claude{r: r, model: j.Model, effort: j.Effort, brief: j.brief()}
 		if j.Conversation == "" {
 			c.used = &tally{}
 		}
@@ -520,15 +531,16 @@ func (r *run) decide(a Action) string {
 	return r.host.Decide(r.session, a)
 }
 
-// Ready reports whether the agent of a session runs and can take a message.
-func (h *Host) Ready(session, account string) bool {
+// Ready reports whether the agent of a session runs and can take a message, with
+// these notes or while it is at work.
+func (h *Host) Ready(session, account, notes string) bool {
 	r := h.get(session)
 	if r == nil {
 		return false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.stdin != nil && !r.stale && r.account.ID == account
+	return r.stdin != nil && !r.stale && r.account.ID == account && (r.turns > 0 || r.notes == notes)
 }
 
 // Renew lets a session start a new agent at its next message, because what
@@ -783,10 +795,18 @@ func (t *tail) last() string {
 // out. It is no wall.
 const boxNote = `You work in a sandbox that Workmate made: a container with its own copy of the user's repository. ` +
 	`Only commits leave it. After each turn Workmate puts the new commits of the current branch in the user's repository, so commit finished work and stay on this branch. ` +
-	`There is no sign-in here: to push, use the push tool of Workmate, not git push. ` +
+	`There is no sign-in here: to push, use the push tool of Workmate, not git push. For issues and pull requests of this repository use gh api; to mark a pull request as ready: gh api -X POST repos/OWNER/NAME/pulls/NUMBER/ready. ` +
 	`A command that uses the internet waits until the user allows that host, and fails if they do not. ` +
 	`A file outside the repository you can only read with read_outside, which asks the user. ` +
 	`If you need other rights, propose them with propose_setup.`
+
+// brief is what an agent gets to know on top of what it knows itself.
+func (j Job) brief() string {
+	if j.Box == nil {
+		return j.Notes
+	}
+	return strings.TrimSpace(boxNote + "\n\n" + j.Notes)
+}
 
 // boxEnv is what an agent in a sandbox needs to know. Its key, if any, stays
 // outside: the way out of the sandbox adds it.

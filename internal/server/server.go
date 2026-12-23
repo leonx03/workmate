@@ -43,6 +43,7 @@ type Server struct {
 	store   *store.Store
 	devices *devices
 	cuts    *cuts
+	notes   *noteBook
 	rooms   *rooms
 	mux     *http.ServeMux
 
@@ -87,11 +88,15 @@ func New(opt Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	book, err := openNotes(filepath.Join(opt.Dir, "notes.jsonl"))
+	if err != nil {
+		return nil, err
+	}
 	room, err := openRooms(filepath.Join(opt.Dir, "rooms.json"))
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{opt: opt, store: st, devices: dev, cuts: cut, rooms: room, mux: http.NewServeMux(),
+	s := &Server{opt: opt, store: st, devices: dev, cuts: cut, rooms: room, notes: book, mux: http.NewServeMux(),
 		watchers: map[*watcher]bool{}, computers: map[string]*link{}, partial: map[string]string{}}
 	s.routes()
 	return s, nil
@@ -114,6 +119,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/sessions/{id}", s.viewer(s.deleteSession))
 	s.mux.HandleFunc("POST /api/devices/{id}/approve", s.viewer(s.approve))
 	s.mux.HandleFunc("DELETE /api/devices/{id}", s.viewer(s.remove))
+	s.mux.HandleFunc("GET /api/notes", s.viewer(s.readNotes))
+	s.mux.HandleFunc("POST /api/notes", s.viewer(s.writeNote))
+	s.mux.HandleFunc("GET /api/app/notes", s.computer(s.appNotes))
 	s.mux.HandleFunc("GET /api/app/link", s.computer(s.link))
 	s.mux.HandleFunc("POST /api/app/events", s.computer(s.posted))
 	s.mux.HandleFunc("POST /api/app/accounts", s.computer(s.accounts))
@@ -248,7 +256,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 // ---- What the page asks ----
 
 func (s *Server) state() wire.State {
-	st := wire.State{Sessions: s.store.List(), Computers: []wire.Computer{}, Devices: s.devices.list(), Rooms: s.rooms.list()}
+	st := wire.State{Sessions: s.store.List(), Computers: []wire.Computer{}, Devices: s.devices.list(), Rooms: s.rooms.list(), Notes: s.notes.titles()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, d := range st.Devices {

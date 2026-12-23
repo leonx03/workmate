@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"runtime"
 	"slices"
@@ -57,12 +59,15 @@ func newMemoryTest(t *testing.T, free uint64) *memoryTest {
 	m := &memoryTest{t: t}
 	m.free.Store(free)
 	host := &agent.Host{Claude: self, Env: []string{actsAsAgent + "=1"}}
-	m.App, err = Open(Options{Dir: t.TempDir(), Agent: host, Memory: func() (memory.Room, error) {
+	server := httptest.NewServer(http.NotFoundHandler()) // one without notes
+	t.Cleanup(server.Close)
+	m.App, err = Open(Options{Dir: t.TempDir(), Client: server.Client(), Agent: host, Memory: func() (memory.Room, error) {
 		return memory.Room{Free: m.free.Load(), Total: 16 << 30}, nil
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	m.cfg.Server = strings.TrimPrefix(server.URL, "http://")
 	folder := t.TempDir()
 	m.cfg.Folders = []wire.Folder{{Path: folder, Direct: true, Who: map[string]wire.Rule{"default": {}}}}
 	t.Cleanup(func() {
