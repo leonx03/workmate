@@ -102,7 +102,7 @@ func answer(msgs []message, dir string) (text, tool string, input map[string]any
 }
 
 func place(dir, file string) string {
-	if strings.HasPrefix(file, "/") {
+	if strings.HasPrefix(file, "/") || filepath.IsAbs(file) {
 		return file
 	}
 	return filepath.Join(dir, file)

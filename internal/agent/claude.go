@@ -267,14 +267,13 @@ func action(tool string, input json.RawMessage, folder string) Action {
 	case "Read":
 		return Action{tool, []string{in.File}}
 	case "Glob", "Grep":
-		paths := []string{in.Path}
-		if in.Path == "" {
-			paths[0] = folder
+		if !filepath.IsAbs(in.Path) {
+			in.Path = filepath.Join(folder, in.Path)
 		}
 		if tool == "Glob" && (strings.Contains(in.Pattern, "..") || filepath.IsAbs(in.Pattern) || strings.HasPrefix(in.Pattern, "/") || strings.HasPrefix(in.Pattern, "~")) {
 			return Action{What: tool} // it can point elsewhere
 		}
-		return Action{tool, paths}
+		return Action{tool, []string{in.Path}}
 	}
 	return Action{What: tool}
 }
