@@ -75,6 +75,30 @@ func (s *Server) roomFor(l *link, account, model string) *wire.Room {
 	return nil
 }
 
+// historyFor says how many bytes of an earlier conversation a model can get.
+// In a small window the instructions, the tools and the answer already take
+// most of the room, and a new conversation must not begin almost full.
+func (s *Server) historyFor(l *link, account, model string) int {
+	size := 0
+	s.mu.Lock()
+	for _, a := range l.hello.Accounts {
+		for _, m := range a.Models {
+			if a.ID == account && m.ID == model {
+				size = m.Size
+			}
+		}
+	}
+	s.mu.Unlock()
+	if r := s.roomFor(l, account, model); size == 0 && r != nil {
+		size = r.Size
+	}
+	if size == 0 {
+		return store.MaxHistory
+	}
+	const fixed, perToken = 30000, 3 // roughly: instructions, tools and what is kept free
+	return min(store.MaxHistory, max(4<<10, (size-size/8-fixed)/2*perToken))
+}
+
 func (s *Server) setRoom(w http.ResponseWriter, r *http.Request, _ caller) {
 	var q struct {
 		Kind, Model string

@@ -504,26 +504,42 @@ func (s *Store) Conversation(id, account string) string {
 	return ses.agent
 }
 
-const maxHistory = 60 << 10
+// MaxHistory is the most that comes along to another model, in bytes.
+const MaxHistory = 60 << 10
 
 // History tells what was said before a step, for a model that was not there.
-// Of a long session only the end comes along.
-func (s *Store) History(id string, before int64) string {
+// It begins at the last summary, if there is one. Of a long session only the
+// end comes along, at most size bytes besides that summary.
+func (s *Store) History(id string, before int64, size int) string {
 	evs, err := s.Events(id, 0, before, 2000)
 	if err != nil {
 		return ""
 	}
-	parts, size := []string{}, 0
+	parts, used := []string{}, 0
+	full := false
 	for _, ev := range slices.Backward(evs) {
+		if ev.Kind == wire.Compacted && ev.OK && ev.Text != "" {
+			if full {
+				parts = append(parts, "(A part is left out here.)")
+			}
+			parts, full = append(parts, "Summary of what came before: "+ev.Text), false
+			break
+		}
+		if full {
+			continue // still looking for a summary
+		}
 		who := map[string]string{wire.User: "User: ", wire.Text: "Assistant: ", wire.Tool: "Assistant used " + ev.Tool + ": "}[ev.Kind]
 		if who == "" {
 			continue
 		}
-		if size += len(who) + len(ev.Text) + 2; size > maxHistory {
-			parts = append(parts, "(The beginning is left out.)")
-			break
+		if used += len(who) + len(ev.Text) + 2; used > size {
+			full = true
+			continue
 		}
 		parts = append(parts, who+ev.Text)
+	}
+	if full {
+		parts = append(parts, "(The beginning is left out.)")
 	}
 	slices.Reverse(parts)
 	return strings.Join(parts, "\n\n")
