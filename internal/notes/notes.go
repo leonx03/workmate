@@ -64,7 +64,9 @@ func Tidy(n wire.Note) (wire.Note, error) {
 		}
 		n.About = ""
 	case wire.Skill:
-		limit = maxSkill
+		if limit = maxSkill; n.Name == "focus" && !n.Gone {
+			return n, errors.New("/focus is a command of the page; choose another name")
+		}
 		fallthrough
 	case wire.MemoryNote:
 		if !goodName.MatchString(n.Name) {

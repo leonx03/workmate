@@ -257,6 +257,14 @@ For each session you can see what every turn took and why it was slow, dear or w
 - **Nothing is kept twice.** The app adds one line of some 300 bytes to each turn. The server makes the rest from the steps of the session, when somebody looks: 6 milliseconds for a session of 1,000 steps, and 0.9 seconds for a week with 200 of those.
 - Not everything is known. Codex does not tell of each time that it tries again. The first turn after Claude Code restarts leaves out the tokens of its helpers. Turns from before this version have no times, only how they ended.
 
+### Focus
+
+`/focus` in the message box keeps the screen calm: what you and the agent say stays, and the steps in between fold into one line. That line says how many there were, which was the last and whether something failed. A tap unfolds it. Typing `/focus` again shows every step.
+
+- A question from the agent always shows, and so do errors and the end of a turn.
+- It is a choice of the device, for every session on it, and it starts off. It changes only what the page shows: the command does not go to the agent, costs no tokens and works the same for every model.
+- What the model says itself does not get shorter. That takes an instruction or a skill.
+
 ## Instructions, skills and memory
 
 What an agent gets to know beside your message is a **note**. There are three kinds:

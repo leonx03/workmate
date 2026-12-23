@@ -52,16 +52,16 @@ const full = {
   },
   setup: [{at: NOW - 50 * MIN, by: 'desktop', text: ['webshop: agents may work here', 'webshop: agents, push: ask to no']}, {at: NOW - 90 * MIN, by: 'phone', text: ['notes: linked']}],
 };
-const tool = (name, n, ms, max, bad) => ({name, n, ms, max, bad});
+const used = (name, n, ms, max, bad) => ({name, n, ms, max, bad});
 const turn = (seq, minutes, end, ms, more) => ({seq, at: NOW - minutes * MIN, account: 'a1', model: 'm1', effort: 'high', end, ms, context: {used: 131000, size: 200000}, ...more});
 full.report = {count: 41, bad: 2, turns: [
   turn(90, 1, 'working', 0),
-  turn(60, 20, 'ok', 754000, {refused: 1, compacted: 1, tools: [tool('Bash', 14, 401000, 212000, 2), tool('mcp__tickets__search_everything', 3, 4100, 2300), tool('Read', 22, 400, 90)],
+  turn(60, 20, 'ok', 754000, {refused: 1, compacted: 1, tools: [used('Bash', 14, 401000, 212000, 2), used('mcp__tickets__search_everything', 3, 4100, 2300), used('Read', 22, 400, 90)],
     turn: {prep: 2100, queue: 9000, start: 1400, model: 310000, tools: 405500, asked: 1260000, compact: 38000, first: 3100, in: 2410000, cached: 2190000, out: 18400, calls: 31, retries: 3, retryWait: 7200, retry: '529 overloaded', asks: 4, allowed: 12, denied: 1, memory: 1.4 * 2 ** 30, name: 'claude-opus-5-6', agent: '2.1.357'}}),
   turn(50, 45, 'bad', 4000, {why: 'limit', turn: {model: 4000, name: 'claude-opus-5-6', agent: '2.1.357'}}),
   turn(20, 70, 'ok', 6200, {turn: {start: 1400, model: 4800, first: 3000, in: 31000, cached: 28000, out: 240, calls: 1, name: 'claude-opus-5-6', agent: '2.1.357'}}),
   turn(2, 3000, 'bad', 0, {why: 'start', context: undefined}),
-], total: {prep: 2100, queue: 9000, start: 2800, model: 1310000, tools: 905500, asked: 1260000, compact: 38000, in: 9410000, cached: 8190000, out: 78400, calls: 131, retries: 3, retry: '', asks: 4, allowed: 40}, tools: [tool('Bash', 44, 901000, 212000, 5), tool('mcp__tickets__search_everything', 3, 4100, 2300), tool('Read', 82, 900, 90)]};
+], total: {prep: 2100, queue: 9000, start: 2800, model: 1310000, tools: 905500, asked: 1260000, compact: 38000, in: 9410000, cached: 8190000, out: 78400, calls: 131, retries: 3, retry: '', asks: 4, allowed: 40}, tools: [used('Bash', 44, 901000, 212000, 5), used('mcp__tickets__search_everything', 3, 4100, 2300), used('Read', 82, 900, 90)]};
 full.fleet = [
   {computer: 'c1', account: 'a1', model: 'm1', sessions: 5, turns: 41, whys: {limit: 1, start: 1}, median: 42000, slow: 754000, first: 2900, total: {in: 9410000, cached: 8190000, out: 78400, calls: 131, retries: 3, retryWait: 7200}},
   {computer: 'c1', account: 'a4', model: 'a-model-of-my-own-with-a-really-long-name-Q4_K_M.gguf', sessions: 2, turns: 9, whys: {}, median: 95000, slow: 340000, first: 21000, total: {in: 310000, out: 9000, calls: 22}},
@@ -69,8 +69,12 @@ full.fleet = [
 const note = (n, kind, folder, name, about, text, more) => ({n, kind, folder, name, about, text, by: 'phone', at: NOW - n * 60 * MIN, ...more});
 full.state.notes = [
   note(1, 'instructions', '', '', '', 'Answer in Dutch.\nKeep it short.'),
-  note(2, 'skill', '', 'review', 'Before you say that work is done, and always when somebody else is going to read it', 'Look at your work again.', {models: ['qwen', 'claude']}),
+  note(2, 'skill', '', 'review', 'Before you say that work is done, and always when somebody else is going to read it', 'Look at your work again.', {models: ['qwen', 'claude'], files: [{path: 'scripts/count-the-lines-of-every-file-that-changed.sh', text: 'git diff --stat "$1"...HEAD | tail -n 1 | tee a-file-with-a-long-name-for-the-result.txt\n'}]}),
   note(3, 'memory', 'webshop', 'a-name-that-is-really-very-long-for-a-memory-of-a-shop', 'Where the prices come from', 'From the supplier, every night.', {session: 's1'}),
+];
+full.drafts = [
+  {id: 'n1', title: 'Change skill review, for every folder', path: 'C:\\demo\\.workmate\\skills\\review', detail: 'Change skill review, for every folder\n\n- Look again.\n+ Look at your work again.\n\n== scripts/count.sh\n+ git diff --stat "$1"...HEAD | tail -n 1 | tee a-file-with-a-long-name.txt'},
+  {id: 'n2', broken: 'say in one line when this is useful; agents choose by that line', path: deep + '\\.workmate\\memory\\prices.md'},
 ];
 full.versions = [...full.state.notes, note(9, 'skill', '', 'review', 'When work is done', 'Look again.')];
 const talk = [
@@ -123,11 +127,21 @@ const steps = [
 ];
 const asks = more => [...talk, ['ask', {id: 'q2', tool: 'Bash', text: 'npm test', detail: 'npm test -- --run order-button\nin ' + shop, ...more}]];
 
+// A turn with many steps, of which the last still runs.
+const tool = (id, name, text, ok) => [['tool', {id, tool: name, text, detail: text}], ...(ok == null ? [] : [['result', {id, ok, text: ok ? 'ok' : 'it went wrong'}]])];
+const busy = [...talk, ['text', {text: 'I will look for the slow ones first.'}], ...tool('b1', 'Read', 'tests/order-button.test.js', true), ...tool('b2', 'Grep', 'setTimeout', true),
+  ...tool('b3', 'Bash', 'npm test -- --run order-button', true), ['text', {text: 'Two tests wait longer than they need to. I will change those.'}], ...tool('b4', 'Edit', 'tests/order-button.test.js', true), ...tool('b5', 'Bash', 'npm test -- --run order-button --reporter dot --coverage')];
+
 // ---- The states ----
 // at: the part of the page. on: only 'phone' or only 'window'. data: changes
 // the made-up data. act: what a person does first. A change to the page adds
 // the states it brings: busy, wrong, empty, and with long text.
 const press = name => p => p.getByRole('button', {name}).first().click();
+const focus = async p => {
+  await p.getByLabel('Message').fill('/focus'); await press('Send')(p);
+  await p.locator('.run').first().waitFor();
+  if (await p.getByLabel('Message').inputValue()) throw new Error('the command stays in the message box');
+};
 const unfold = name => p => p.locator('.pg summary', {hasText: name}).first().click();
 const to = text => p => p.getByText(text).first().evaluate(e => e.scrollIntoView({block: 'center'}));
 const account = name => p => p.locator('.it', {has: p.locator('b', {hasText: name})}).first().evaluate(e => e.scrollIntoView({block: 'center'}));
@@ -139,6 +153,35 @@ const states = {
   'list-waiting-device': {data: d => { d.state.devices.push({id: 'p2', name: 'tablet', owner: 'me@example.com', waiting: true}) }},
   'list-this-device-waits': {on: 'phone', data: d => { d.me.waiting = true }},
   'session': {at: 's/s2'},
+  'session-focus': {at: 's/s3', talk: busy, act: focus},
+  'session-focus-asks': {at: 's/s1', talk: asks(), act: focus},
+  'session-focus-unfolded': {at: 's/s3', talk: busy, act: async p => { await focus(p); await p.locator('.run button').last().click() }},
+  // What comes in while focus is on: an open question shows, an answered one
+  // folds, an unfolded run stays so, and /focus again brings every step back.
+  'session-focus-live': {at: 's/s1', talk: busy, act: async p => {
+    await focus(p);
+    const wrong = await p.evaluate(() => {
+      const bad = [], must = (ok, what) => ok || bad.push(what), log = $('log'), runs = () => [...log.querySelectorAll('.run')], last = () => runs().at(-1).textContent;
+      const come = (...events) => add(events.map(([kind, more]) => ({seq: ses.last + 1, kind, ...more})).map((e, i) => ({...e, seq: e.seq + i})));
+      const n = runs().length;
+      come(['ask', {id: 'l1', tool: 'Bash', text: 'npm test'}]);
+      must(log.querySelector('.ask')?.checkVisibility(), 'an open question is hidden');
+      come(['answer', {id: 'l1', ok: true, by: 'phone'}], ['result', {id: 'b5', ok: false, text: 'no'}], ['tool', {id: 'l2', tool: 'Read', text: 'cart.js'}]);
+      must(runs().length === n && /3 steps.*cart\.js.*1 failed/.test(last()), 'an answered question does not fold: ' + last());
+      must(!ses.asks.get('l1').checkVisibility(), 'an answered question still shows');
+      runs().at(-1).firstChild.click();
+      come(['tool', {id: 'l3', tool: 'Read', text: 'cart.css'}]);
+      must(runs().at(-1).open && ses.tools.get('l3').checkVisibility(), 'an unfolded run folds by itself');
+      come(['done', {text: 'something broke'}]);
+      must(log.querySelector('.bad:not(.r)')?.checkVisibility(), 'an error is hidden');
+      setFocus(false);
+      must(!runs().length && [...log.children].every(e => e === ses.partial || e.checkVisibility()), 'not every step is back');
+      setFocus(true);
+      return bad;
+    });
+    if (wrong.length) throw new Error(wrong.join('; '));
+  }},
+  'session-commands': {at: 's/s2', act: p => p.getByLabel('Message').fill('/')},
   'session-asks': {at: 's/s1', talk: asks()},
   'session-asks-more-rights': {at: 's/s1', talk: asks({here: true, tool: 'Setup', detail: 'webshop: agents, push: no to ask'})},
   'words': {at: 's/s2', talk: [['user', {text: 'What did you find?'}], ['text', {text: words}], ['done', {ms: 9000}]], act: async p => {
@@ -190,6 +233,9 @@ const states = {
   'session-asks-note': {at: 's/s1', talk: asks({tool: 'Notes', text: 'Change skill review', detail: 'Change skill review, for every folder\n\n- Look again.\n+ Look at your work again.\n\nThe agent says: this was missing'})},
   'message-skills': {at: 's/s2', act: p => p.getByRole('textbox', {name: 'Message'}).pressSequentially('/re')},
   'notes': {at: 'notes'},
+  'notes-changed': {at: 'notes', on: 'window', data: d => { d.app.changed = 2 }, act: p => p.getByText('A file changed').waitFor()},
+  'settings-notes-changed': {at: 'settings', on: 'window', data: d => { d.app.changed = 2 }, act: to('Instructions, skills and memory')},
+  'note-files': {at: 'note/skill//review', act: async p => { await unfold('count-the-lines')(p); await to('git diff')(p) }},
   'notes-empty': {at: 'notes', data: d => { d.state.notes = [] }},
   'notes-may-not': {at: 'notes', on: 'phone', data: d => { d.me.mayApprove = false }},
   'note': {at: 'note/skill//review'},
@@ -262,7 +308,7 @@ function rules(touch) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({versions, report, fleet, me, app, state, setup, events}) {
+function stand({drafts, versions, report, fleet, me, app, state, setup, events}) {
   const live = `event: state\ndata: ${JSON.stringify(state)}\n\n`, answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
   let line = 0;
   const heard = new Set;
@@ -273,6 +319,7 @@ function stand({versions, report, fleet, me, app, state, setup, events}) {
     if (at === '/api/diagnostics') return answer(fleet);
     if (/\/diagnostics$/.test(at)) return answer(report);
     if (at === '/app/setup') return answer(setup);
+    if (at === '/app/notes') return answer(app.changed ? drafts : []);
     if (at === '/api/notes') return answer({notes: state.notes, versions});
     if (at === '/app/live') return answer({id: String(++line)});
     if (at.startsWith('/app/live/')) return heard.has(at) ? new Promise(() => {}) : (heard.add(at), new Response(live));
