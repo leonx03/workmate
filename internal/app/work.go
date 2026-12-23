@@ -126,6 +126,16 @@ func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 			return
 		}
 		a.works.change(c.Session, func(w *work) { w.Folder, w.Account, w.Place = c.Folder, c.Account, c.Place })
+		if !a.opt.Agent.Ready(c.Session, c.Account) {
+			if err := a.waitForRoom(ctx, c.Session, c.Place != wire.Direct); err != nil {
+				end := wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()} // a person stopped it
+				if ctx.Err() != nil {
+					end.Kind, end.Text = wire.Stopped, "Workmate stopped before the agent could start"
+				}
+				a.outbox.add(c.Session, end)
+				return
+			}
+		}
 		var b *box.Box
 		var err error
 		job.Boxed = c.Place != wire.Direct

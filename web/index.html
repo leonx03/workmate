@@ -295,12 +295,16 @@ function step(e) {
     if (known) { d.close(known); return d }
     const give = ok => ev => attempt(() => call('POST', `/api/sessions/${ses.id}/answer`, {id: e.id, ok}), ev.currentTarget);
     // About a computer: on a phone, or in the window of that one.
-    const far = e.computer && computer(e.computer).name, elsewhere = e.computer && APP && e.computer !== me.id;
-    const only = e.here && !APP; // more rights are only given at the computer itself
-    d.append(el('b', {}, far ? ({Read: 'May I read this on ', Run: 'May I run this on ', Start: 'May I start this on '}[e.tool] || 'May I do this on ') + far + '?' : e.tool === 'Setup' ? 'May I change the setup?' : e.tool === 'Push' ? 'May I push this branch?' : `May I use ${e.tool}?`), el('pre', {}, ...honest(e.detail || '')),
-      only ? el('p', {}, 'This gives more rights, so it can only be approved in the Workmate window on that computer.') : '',
-      only && me.mayApprove ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: give(false)}, 'Refuse')) : only ? '' : elsewhere ? el('p', {}, `Answer this on a phone, or in the Workmate window on ${far}.`) : me.mayApprove || APP ? el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: give(true)}, 'Approve'), el('button', {class: 'b', onclick: give(false)}, 'Refuse'))
-        : el('p', {}, 'Answer this on a phone or in the Workmate window of that computer.'));
+    // The names, and who this is, can come in after the question does.
+    let drawn; d.fill = () => {
+      const far = e.computer && computer(e.computer).name, elsewhere = e.computer && APP && e.computer !== me.id;
+      const only = e.here && !APP; // more rights are only given at the computer itself
+      const now = JSON.stringify([far, elsewhere, me.mayApprove]); if (ses.answers.has(e.id) || now === drawn) return;
+      drawn = now; d.replaceChildren(el('b', {}, far ? ({Read: 'May I read this on ', Run: 'May I run this on ', Start: 'May I start this on '}[e.tool] || 'May I do this on ') + far + '?' : e.tool === 'Setup' ? 'May I change the setup?' : e.tool === 'Push' ? 'May I push this branch?' : `May I use ${e.tool}?`), el('pre', {}, ...honest(e.detail || '')),
+        only ? el('p', {}, 'This gives more rights, so it can only be approved in the Workmate window on that computer.') : '',
+        only && me.mayApprove ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: give(false)}, 'Refuse')) : only ? '' : elsewhere ? el('p', {}, `Answer this on a phone, or in the Workmate window on ${far}.`) : me.mayApprove || APP ? el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: give(true)}, 'Approve'), el('button', {class: 'b', onclick: give(false)}, 'Refuse'))
+          : el('p', {}, 'Answer this on a phone or in the Workmate window of that computer.'));
+    }; d.fill();
     ses.asks.set(e.id, d);
     return d;
   }
@@ -312,6 +316,7 @@ function step(e) {
   }
   return null;
 }
+function redrawAsks() { if (!ses) return; const log = $('log'), stick = log && atEnd(log); ses.asks.forEach(d => d.fill()); if (stick) log.scrollTop = log.scrollHeight }
 function closeAsks() { for (const [id, d] of ses.asks) if (!ses.answers.has(id)) { ses.answers.set(id, {ok: false, by: 'cancelled'}); d.close({ok: false, by: 'cancelled'}) } }
 const atEnd = l => l.scrollHeight - l.scrollTop - l.clientHeight < 80;
 function add(events) {
@@ -399,8 +404,16 @@ function drawHead() {
   h.replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, s.title), status(s),
       s.state === 'running' || s.state === 'asking' || s.compacting ? el('button', {class: 'i', 'aria-label': 'Stop', title: 'Stop', onclick: e => attempt(() => call('POST', `/api/sessions/${s.id}/stop`), e.currentTarget)}, '■') : null,
       el('button', {class: 'i', 'aria-label': 'Archive or delete', title: 'Archive or delete', 'aria-haspopup': 'dialog', onclick: () => putAway(s.id)}, '⋯')),
-    el('div', {class: 'seg'}, el('span', c.online ? {} : {class: 'off'}, (c.online ? '● ' : '○ ') + c.name), el('span', {}, base(s.folder)), el('span', {}, chosen(s) || 'no model')),
+    el('div', {class: 'seg'}, el('span', c.online ? {} : {class: 'off'}, (c.online ? '● ' : '○ ') + c.name), el('span', {}, base(s.folder)), el('span', {}, chosen(s) || 'no model'), memory(c)[s.id] ? el('span', {title: 'Memory in use, with all that the agent started'}, gb(memory(c)[s.id])) : null),
     el('div', {class: 'prs'}, s.branch || s.place === 'sandbox' ? el('span', {class: 'dim branch'}, [s.place === 'sandbox' ? 'in the sandbox' : '', s.branch ? 'branch ' + s.branch : ''].filter(Boolean).join(' · ')) : null, ...prs(s).map(prLink)));
+}
+const memory = c => c.online && c.memory?.use || {};
+const gb = n => n < 2 ** 30 ? Math.round(n / 2 ** 20) + ' MB' : (n / 2 ** 30).toFixed(1) + ' GB';
+// Which sessions take the memory of a computer, the largest first.
+function memoryOf(c) {
+  const use = Object.entries(memory(c)).sort((a, b) => b[1] - a[1]), name = id => state.sessions.find(s => s.id === id)?.title || 'a session';
+  return !c.online || !c.memory ? [] : [el('h1', {}, 'Memory of ' + c.name), el('p', {class: 'dim sm'}, `${gb(c.memory.free)} of ${gb(c.memory.total)} is free. ` + (use.length ? `${use.length} ${use.length === 1 ? 'agent uses' : 'agents use'} ${gb(use.reduce((n, u) => n + u[1], 0))}. An agent without work stops by itself.` : 'No agent is running.')),
+    ...use.map(([id, n]) => el('div', {class: 'it'}, el('div', {}, el('b', {}, name(id))), el('span', {}, gb(n))))];
 }
 // ---- How full the conversation is ----
 // Tokens as the agent counts them. "limit" is where it is compacted: at the
@@ -754,6 +767,7 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
     if (accounts(c).length) pg.append(el('h1', {}, 'Accounts on ' + c.name), ...accounts(c).map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), ...usage(a)))));
   }
   pg.append(...sharedFiles());
+  for (const c of state.computers) pg.append(...memoryOf(c));
   pg.append(el('h1', {}, 'Linked devices'), ...linked.map(line), el('p', {class: 'dim sm'}, 'Workmate ' + (me.version || '')));
   $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'Settings')), pg);
 }
@@ -783,7 +797,7 @@ const on = {
     const ids = load('kept', []);
     for (const id of ids) if (!known(id)) { localStorage.removeItem('last/' + id); localStorage.removeItem('draft/' + id) }
     keep('kept', ids.filter(known));
-    if (lost) { ses = null; go('', true); note('This session was deleted.') } else draw();
+    if (lost) { ses = null; go('', true); note('This session was deleted.') } else { draw(); redrawAsks() }
   },
   session(s) {
     const i = state.sessions.findIndex(x => x.id === s.id);
@@ -793,6 +807,7 @@ const on = {
   steps(m) { if (ses && m.session === ses.id && ses.last) add(m.events) },
   delta(m) { if (ses && m.session === ses.id) { const log = $('log'), stick = atEnd(log); ses.text += m.text; ses.partial.append(m.text); ses.partial.hidden = false; if (stick) log.scrollTop = log.scrollHeight } },
   partial(m) { if (ses && m.session === ses.id) { const log = $('log'), stick = atEnd(log); partial(m.text); if (stick) log.scrollTop = log.scrollHeight } },
+  memory(m) { const c = state.computers.find(c => c.id === m.computer); if (!c) return; c.memory = m.memory; drawHead(); if (view === 'settings' && !['INPUT', 'SELECT', 'BUTTON'].includes(document.activeElement?.tagName)) openSettings() },
   tick() {},
 };
 function parser() {
@@ -846,9 +861,11 @@ document.addEventListener('visibilitychange', wake); addEventListener('online', 
 setInterval(() => { if (!document.hidden && online && Date.now() - heard > 25000) { setOnline(false); connect() } }, 5000);
 
 async function whoami() {
-  const was = me.waiting;
+  const was = me.waiting, could = me.mayApprove;
   try { me = await call('GET', '/api/me'); keep('me', me) } catch {}
   if (was !== me.waiting) { if (me.waiting) { state = {sessions: [], computers: [], devices: []}; keep('state', state); if (view) go('', true) } drawList() }
+  redrawAsks();
+  if (could !== me.mayApprove && view === 'settings') draw();
   showLink();
 }
 async function askApp() { try { app = await call('GET', '/app/status') } catch {} showLink(); if (view === 'settings' && !['INPUT', 'SELECT'].includes(document.activeElement?.tagName)) openSettings() }

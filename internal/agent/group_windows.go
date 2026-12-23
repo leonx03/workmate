@@ -1,0 +1,81 @@
+package agent
+
+import (
+	"log"
+	"os/exec"
+	"sync"
+	"unsafe"
+
+	"github.com/leonx03/workmate/internal/memory"
+	"golang.org/x/sys/windows"
+)
+
+// group is a job object. Windows ends all that is in it when the app is gone,
+// also after a crash, and refuses it more memory than the limit.
+type group struct {
+	cmd *exec.Cmd
+	mu  sync.Mutex
+	job windows.Handle
+}
+
+func newGroup(c *exec.Cmd, _ string) *group {
+	ownGroup(c)
+	return &group{cmd: c}
+}
+
+func (g *group) started() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if err := g.limit(); err != nil {
+		log.Printf("an agent runs without a limit: %v", err)
+	}
+}
+
+func (g *group) limit() (err error) {
+	if g.job, err = windows.CreateJobObject(nil, nil); err != nil {
+		g.job = 0
+		return err
+	}
+	var limit windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	limit.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	if m, err := memory.Now(); err == nil {
+		limit.BasicLimitInformation.LimitFlags |= windows.JOB_OBJECT_LIMIT_JOB_MEMORY
+		limit.JobMemoryLimit = uintptr(max(m.Total/2, 4<<30))
+	}
+	if _, err := windows.SetInformationJobObject(g.job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limit)), uint32(unsafe.Sizeof(limit))); err != nil {
+		return err
+	}
+	p, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(g.cmd.Process.Pid))
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(p)
+	return windows.AssignProcessToJobObject(g.job, p)
+}
+
+func (g *group) kill() {
+	g.cmd.Process.Kill() // in case it is not in the job
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.job != 0 {
+		windows.TerminateJobObject(g.job, 1)
+		windows.CloseHandle(g.job)
+		g.job = 0
+	}
+}
+
+func used(groups map[string]*group) map[string]uint64 {
+	out := map[string]uint64{}
+	for id, g := range groups {
+		// JobObjectMemoryUsageInformation
+		var m struct{ now, peak uint64 }
+		g.mu.Lock()
+		if g.job != 0 && windows.QueryInformationJobObject(g.job, 28, uintptr(unsafe.Pointer(&m)), uint32(unsafe.Sizeof(m)), nil) == nil {
+			out[id] = m.now
+		}
+		g.mu.Unlock()
+	}
+	return out
+}
+
+func sweep(string) {} // Windows did it

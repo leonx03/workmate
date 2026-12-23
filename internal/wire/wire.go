@@ -231,6 +231,14 @@ type Hello struct {
 	Far      bool      `json:"far"`    // sessions elsewhere may ask things of this computer
 	Doing    []string  `json:"doing"`  // each Far that it is at work on
 	Cut      *int64    `json:"cut"`    // the last narrowing this computer knows of
+	Memory   *Memory   `json:"memory,omitempty"`
+}
+
+// Memory is that of a computer with agents, in bytes.
+type Memory struct {
+	Free  uint64            `json:"free"`
+	Total uint64            `json:"total"`
+	Use   map[string]uint64 `json:"use"` // by session, for those with a running agent
 }
 
 // Where an agent may work.
@@ -348,6 +356,7 @@ type Computer struct {
 	Accounts []Account `json:"accounts"`
 	Rights   []Folder  `json:"rights"`
 	Far      bool      `json:"far"`
+	Memory   *Memory   `json:"memory,omitempty"`
 }
 
 // Device is anything that was, or wants to be, linked.
