@@ -220,6 +220,9 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 		// Only in a linked folder, and only what Workmate made there.
 		for _, f := range a.Config().Folders {
 			dir := filepath.Join(f.Path, git.Dir, name)
+			if w.Folder == f.Path {
+				os.RemoveAll(dir + sharedExt)
+			}
 			if w.Dir == dir {
 				clean(git.Remove(short, f.Path, dir, branch))
 			} else if w.Box != "" && w.Folder == f.Path {

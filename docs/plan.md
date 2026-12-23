@@ -132,6 +132,29 @@ The versions of Claude Code and Codex in the sandbox are fixed, because the test
 
 It needs Docker. On Windows, Docker inside WSL is found as well. Making the image takes some minutes, once. Without Docker, or in a folder without git, a session in the sandbox does not start and says why. It never goes on without the sandbox by itself.
 
+## Another computer from a session
+
+In a session you can say "look on the laptop", "get that file", "run this there" or "start that". The session stays where it is; the app on the other computer does it. The same tool reaches the computer that the session runs on, outside its sandbox or folder.
+
+- **Switched on once, on that computer.** A computer is closed for this until you switch on **Use from sessions** in its Workmate window. No folder has to be linked there.
+- **Looking and getting** ask once for each place in each session. A yes counts for that file, or that folder and all below it, until Workmate stops on that computer.
+- **Running and starting** ask each time, and the question shows the whole command. It has all your rights there, because there is no wall. A command gives its output and stops after ten minutes, or when the session stops. What is started goes on, and you stop it there.
+- **Sign-ins and keys stay closed** for looking and getting: the same list as for [reading](#reading). A command that you approve can reach them.
+- **The other computer decides.** It writes the question, looks up its own list and carries nothing out without an answer. The question can be answered on a phone or in the window of that computer, not in the window of the one that asks: an agent there could otherwise approve it.
+- An account that may not run commands in the folder of its session may not run them elsewhere either.
+- **Once only.** The other computer tells the server that it begins, before it does. If it is cut off after that, the session hears that nobody knows how it ended, and nothing is done again by itself.
+
+## Shared files
+
+Each linked folder has a place for loose files, for you and for the sessions in it. It is on the server, so it is the same from every computer, and git does not see it.
+
+- A session shares a copy of a file it can read, and takes a copy of a shared one. What it gets from another computer arrives there too.
+- It reaches the shared files of its own folder and of the linked folders in it, where its account may work. It does not see those of the folder around it or beside it. The server checks that.
+- It can replace only a file that it made itself. Deleting is for people, on a device that may approve.
+- A file from a private session goes to an outside model only after a yes.
+- You find them under **Settings, Shared files**, and can add some there. A download is never opened as a page, because an agent may have made it.
+- At most 100 MB for one file and 10 GB together.
+
 ## How a session is kept
 
 1. **Conversation.** Every message and step goes to the server straight away. If the connection drops, the computer goes on and sends the rest later.
@@ -259,6 +282,7 @@ One sign-in per app, for all agents. The sign-in stays with the server and never
   - Directly on the computer, a command that you approve runs with all the rights of your account. Read it before you approve it.
   - In the sandbox, a host that you allow can receive everything that is in the sandbox. The provider of the model sees what the agent reads, as always.
   - Code that an agent wrote is only code until you run it outside the sandbox. Look at a branch before you do.
+  - A computer that you switched on for sessions trusts the server for the answers from a phone. Whoever takes over the server can have it read and run things there.
   - A container shares the kernel of the computer. A fault in that kernel or in Docker can be a way out; a virtual machine would be a stronger wall.
   - An agent could be talked into using its own sign-in at its provider. It cannot show that sign-in to a command.
 
@@ -335,6 +359,7 @@ Each step works on its own. After each one we decide whether to go on.
 | **0.2.1** Side by side | A copy of the folder for each session, and its pull requests with what reviewers think | Two sessions write the same file and do not see each other's; a review shows on the phone |
 | **0.2.2** Order in the list | Sessions by folder, and in groups by who has to do something; archiving and deleting | A deleted session is gone from server and phone, and its copy only if no work gets lost; an agent cannot delete |
 | **0.2.3** Context | How full a conversation is, and compacting: automatic, by hand, or at a limit per model | The real agents fill a conversation and compact it when asked, at the limit, and not when it is off |
+| **0.2.4** Other computers | A session looks, gets a file, runs or starts something on another computer. Shared files for each folder | Tests that try it without the switch, without a yes, for a sign-in, from the computer that asks, and twice; and for the files of a folder beside it |
 | **0.3** Taking over | A second computer goes on with a session. The app can be the server too | Cut the first computer off mid-turn; the second goes on within a minute, with the files |
 | **0.4** Private models | A separate store for sessions with own models | A test fails to read a private model's sessions |
 | **0.5** Folder rights and moving | Real folders may be linked, with rights per account and a sandbox (built, ahead of 0.3 and 0.4), and the server can move to an always-on computer | Tests that try to get out of the sandbox, and fail. After a move, phone and app work without linking again |

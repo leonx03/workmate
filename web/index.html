@@ -21,7 +21,7 @@ button,input,textarea,select{font:inherit;color:inherit}button{cursor:pointer;ba
 [hidden]{display:none!important}
 .dim{color:var(--dim)}.sm{font-size:13px}.bad{color:var(--hott)}.use{display:grid;grid-template-columns:minmax(9ch,max-content) 11ch 4ch 1fr;font-size:13px;white-space:nowrap}.use :nth-child(3){text-align:right}.use :nth-child(4){padding-left:1ch}
 .b{min-height:44px;padding:0 14px;border:1.5px solid var(--line);display:inline-flex;align-items:center;font-weight:600}
-.b:hover{border-color:var(--ink)}.b.main{background:var(--ink);color:var(--bg);border-color:var(--ink)}.b:disabled{opacity:.45;cursor:not-allowed}
+a.b{color:inherit;text-decoration:none}.b:hover{border-color:var(--ink)}.b.main{background:var(--ink);color:var(--bg);border-color:var(--ink)}.b:disabled{opacity:.45;cursor:not-allowed}
 .i{width:44px;height:44px;display:grid;place-items:center;flex:none;font-size:18px}.i:hover{background:var(--up)}
 #note{background:var(--hot);color:var(--on);padding:8px var(--edge);font-weight:600;font-size:14px;flex:none}
 #body{flex:1;display:flex;min-height:0}
@@ -294,10 +294,12 @@ function step(e) {
     d.close = a => { d.className = 'dim sm'; d.replaceChildren(`${a.ok ? 'Approved' : a.by === 'cancelled' ? 'Not needed any more' : 'Refused'}: ${e.tool} ${e.text || ''}${a.by && a.by !== 'cancelled' ? ' · ' + a.by : ''}`) };
     if (known) { d.close(known); return d }
     const give = ok => ev => attempt(() => call('POST', `/api/sessions/${ses.id}/answer`, {id: e.id, ok}), ev.currentTarget);
+    // About a computer: on a phone, or in the window of that one.
+    const far = e.computer && computer(e.computer).name, elsewhere = e.computer && APP && e.computer !== me.id;
     const only = e.here && !APP; // more rights are only given at the computer itself
-    d.append(el('b', {}, e.tool === 'Setup' ? 'May I change the setup?' : e.tool === 'Push' ? 'May I push this branch?' : `May I use ${e.tool}?`), el('pre', {}, ...honest(e.detail || '')),
+    d.append(el('b', {}, far ? ({Read: 'May I read this on ', Run: 'May I run this on ', Start: 'May I start this on '}[e.tool] || 'May I do this on ') + far + '?' : e.tool === 'Setup' ? 'May I change the setup?' : e.tool === 'Push' ? 'May I push this branch?' : `May I use ${e.tool}?`), el('pre', {}, ...honest(e.detail || '')),
       only ? el('p', {}, 'This gives more rights, so it can only be approved in the Workmate window on that computer.') : '',
-      only && me.mayApprove ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: give(false)}, 'Refuse')) : only ? '' : me.mayApprove || APP ? el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: give(true)}, 'Approve'), el('button', {class: 'b', onclick: give(false)}, 'Refuse'))
+      only && me.mayApprove ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: give(false)}, 'Refuse')) : only ? '' : elsewhere ? el('p', {}, `Answer this on a phone, or in the Workmate window on ${far}.`) : me.mayApprove || APP ? el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: give(true)}, 'Approve'), el('button', {class: 'b', onclick: give(false)}, 'Refuse'))
         : el('p', {}, 'Answer this on a phone or in the Workmate window of that computer.'));
     ses.asks.set(e.id, d);
     return d;
@@ -684,6 +686,31 @@ function changes(act) {
   d.open = unfolded.has('changes');
   return d;
 }
+const sizeOf = n => n < 1000 ? n + ' bytes' : n < 1e6 ? Math.round(n / 1000) + ' KB' : (n / 1e6).toFixed(1) + ' MB';
+// The shared files of the linked folders: for people here, for sessions through
+// a tool of Workmate.
+function sharedFiles() {
+  const list = [...state.files || []].sort((a, b) => a.folder < b.folder ? -1 : a.folder > b.folder ? 1 : b.at - a.at), out = [];
+  const spots = state.computers.filter(c => c.online).flatMap(c => (c.rights || []).map(f => [c, f.path]));
+  for (const f of list) out.push(el('div', {class: 'it'}, el('div', {}, el('b', {}, f.name), el('div', {class: 'dim sm'}, `${f.folder} · ${sizeOf(f.size)} · ${ago(f.at)} · ${f.by}${f.own ? ' · private' : ''}`)),
+    el('div', {class: 'ops'}, APP ? el('button', {class: 'b', onclick: e => attempt(async () => note('Saved as ' + (await call('POST', '/app/file', {id: f.id, name: f.name})).path), e.currentTarget)}, 'Save')
+      : el('a', {class: 'b', href: '/api/files/' + f.id, download: f.name}, 'Save'),
+      me.mayApprove ? el('button', {class: 'b', onclick: e => confirm(`Delete ${f.name}? This cannot be undone.`) && attempt(() => call('DELETE', '/api/files/' + f.id), e.currentTarget)}, 'Delete') : null)));
+  if (!list.length) out.push(el('p', {class: 'dim sm'}, 'Nothing yet.'));
+  if (spots.length && (APP || me.mayApprove)) {
+    const where = el('select', {'aria-label': 'Folder for the file'}, ...spots.map(([c, p], i) => el('option', {value: String(i)}, `${base(p)} · ${c.name}`)));
+    const file = el('input', {type: 'file', hidden: true, 'aria-label': 'File to share', onchange: () => attempt(async () => {
+      const f = file.files[0]; if (!f) return;
+      const [c, p] = spots[where.value];
+      note('Sharing ' + f.name + '…', true);
+      const r = await fetch('/api/files?' + new URLSearchParams({computer: c.id, folder: p, name: f.name}), {method: 'POST', headers: {'X-Workmate': '1'}, body: f});
+      if (!r.ok) throw new Error((await r.text()).trim());
+      note('Shared ' + f.name + '.');
+    })});
+    out.push(el('div', {class: 'it add'}, el('div', {}, el('b', {}, 'Add a file'), where), file, el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: () => { file.value = ''; file.click() }}, 'Choose file'))));
+  }
+  return [el('h1', {}, 'Shared files'), el('p', {class: 'dim sm'}, 'Loose files for the sessions in a folder. They are on the server, not in the folder itself.'), ...out];
+}
 function openSettings() {
   const pg = el('div', {class: 'pg'});
   if (APP && app) {
@@ -711,10 +738,12 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
           a.kind !== 'own' && a.signedIn && !a.sandbox && app.folders?.some(f => f.sandbox && f.who?.[a.id]) ? el('button', {class: 'b', onclick: act(`/app/accounts/${a.id}/sandbox`)}, 'Sign in for the sandbox') : null,
           app.accounts.length > 1 ? el('button', {class: 'b', onclick: e => confirm(`Remove ${a.name} from Workmate?`) && act(`/app/accounts/${a.id}`, null, 'DELETE')(e)}, 'Remove') : null))),
       el('div', {class: 'it add'}, el('div', {}, el('b', {}, 'Add an account'), kind, extra, url, key, about), el('div', {class: 'ops'}, add, use)),
+      el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Use from sessions'), el('div', {class: 'dim sm'}, app.far ? 'On. A session on any computer can ask to read here, copy a file from here, or run and start something here. You approve each place once for each session, and each command. Sign-ins and keys stay closed.' : 'Off. Switch it on to say in a session: look on this computer, get that file, run this.')),
+        el('button', {class: 'b', 'aria-pressed': String(!!app.far), onclick: act('/app/far', () => ({on: !app.far}))}, app.far ? 'On' : 'Off')),
       el('div', {class: 'it'}, el('div', {}, el('b', {}, 'GitHub'), el('div', {class: 'dim sm'}, app.github ? 'Signed in. Sessions show their pull requests.' : 'Not signed in, so pull requests do not show. Sign in once with "gh auth login", or push once with git.'))),
       el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Server'), name), el('button', {class: 'b', onclick: act('/app/server', () => ({name: name.value}))}, 'Save')));
   }
-  const line = d => el('div', {class: 'it'}, el('div', {}, el('b', {}, d.name), el('div', {class: 'dim sm'}, `${d.computer ? 'computer with agents' : 'browser'} · ${d.owner}${d.id === me.id ? ' · this device' : ''}`)),
+  const line = d => el('div', {class: 'it'}, el('div', {}, el('b', {}, d.name), el('div', {class: 'dim sm'}, `${d.computer ? 'computer with agents' + (computer(d.id).far ? ', used from sessions' : '') : 'browser'} · ${d.owner}${d.id === me.id ? ' · this device' : ''}`)),
     me.mayApprove ? el('div', {class: 'ops'}, d.waiting ? el('button', {class: 'b main', onclick: e => attempt(() => call('POST', `/api/devices/${d.id}/approve`), e.currentTarget)}, 'Link') : null,
       d.id === me.id ? null : el('button', {class: 'b', onclick: e => (d.waiting || confirm(`Remove ${d.name}?`)) && attempt(() => call('DELETE', `/api/devices/${d.id}`), e.currentTarget)}, d.waiting ? 'Ignore' : 'Remove')) : null);
   const waiting = state.devices.filter(d => d.waiting), linked = state.devices.filter(d => !d.waiting);
@@ -724,6 +753,7 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
       ...c.rights.map(f => folderCard(f, accounts(c), me.mayApprove && ((folder, account, what, to) => e => attempt(() => call('POST', '/api/folders', {computer: c.id, folder, account, what, to}), e.currentTarget)), false)));
     if (accounts(c).length) pg.append(el('h1', {}, 'Accounts on ' + c.name), ...accounts(c).map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), ...usage(a)))));
   }
+  pg.append(...sharedFiles());
   pg.append(el('h1', {}, 'Linked devices'), ...linked.map(line), el('p', {class: 'dim sm'}, 'Workmate ' + (me.version || '')));
   $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'Settings')), pg);
 }

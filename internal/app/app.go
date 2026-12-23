@@ -41,6 +41,7 @@ type Config struct {
 	Accounts []agent.Account `json:"accounts"`
 	Folders  []wire.Folder   `json:"folders"`
 	Cut      *int64          `json:"cut,omitempty"`     // the last narrowing from the server; nothing before the first connection
+	Far      bool            `json:"far,omitempty"`     // sessions elsewhere may ask things of this computer
 	Pending  []wire.Cut      `json:"pending,omitempty"` // narrowings that the server does not know yet
 }
 
@@ -73,6 +74,7 @@ type App struct {
 	boxes  sandboxes
 	setup  sync.Mutex // held while the setup changes
 	cuts   sync.Mutex
+	fars   fars
 }
 
 // States of the connection.
@@ -316,6 +318,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	cfg := a.Config()
 	hello := wire.Hello{Name: cfg.Name, OS: runtime.GOOS, Version: a.opt.Version, Folders: []string{}, Live: append(a.preparing(), a.opt.Agent.Live()...), Addrs: a.addrs(), Accounts: a.accounts()}
 	hello.Rights, hello.Cut = cfg.Folders, cfg.Cut
+	hello.Far, hello.Doing = cfg.Far, a.fars.doing()
 	if hello.Rights == nil {
 		hello.Rights = []wire.Folder{}
 	}
@@ -381,6 +384,9 @@ func (a *App) addrs() []string {
 func (a *App) do(ctx context.Context, c wire.Command) {
 	if c.Type == wire.Narrow && c.Cut != nil {
 		a.narrow(*c.Cut)
+		return
+	}
+	if a.far(ctx, c) {
 		return
 	}
 	if c.Type == "stop" {

@@ -5,7 +5,8 @@
 // A message "run: <command>" makes it ask for the Bash tool. "write: <file>"
 // makes it ask for the Write tool, "read: <file>" for the Read tool,
 // "search: <folder>" for Grep, "find: <pattern>" for Glob, and
-// "outside: <path>", "propose: <changes>" and "push" for those of Workmate.
+// "outside: <path>", "propose: <changes>", "shared: <input>",
+// "computer: <input>" and "push" for those of Workmate.
 // "fill: <tokens>" gets a long answer, and a request for a summary a short one.
 // Anything else is echoed.
 package main
@@ -104,6 +105,13 @@ func answer(msgs []message, dir string) (text, tool string, input map[string]any
 	}
 	if c, ok := strings.CutPrefix(last, "propose: "); ok {
 		return "I will propose that.", "mcp__workmate__propose_setup", map[string]any{"reason": "You asked for it.", "changes": json.RawMessage(c)}
+	}
+	for word, tool := range map[string]string{"shared: ": "shared_files", "computer: ": "use_computer"} {
+		if c, ok := strings.CutPrefix(last, word); ok {
+			var in map[string]any
+			json.Unmarshal([]byte(c), &in)
+			return "I will do that.", "mcp__workmate__" + tool, in
+		}
 	}
 	if last == "push" {
 		return "I will push that.", "mcp__workmate__push", map[string]any{}

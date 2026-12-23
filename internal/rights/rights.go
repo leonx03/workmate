@@ -173,8 +173,42 @@ func yesNo(b bool) string {
 	return wire.No
 }
 
-// Base is the last part of a path of any system. Folders with the same name
-// count as the same one on several computers.
+// Name is what a linked folder is called on every computer: the way to it from
+// the outermost linked folder around it, with the name of that one in front.
+// Folders with the same name count as the same one. It works for the paths of
+// any system, also on another one.
+func Name(list []wire.Folder, path string) string {
+	path = plain(path)
+	top := path
+	for _, f := range list {
+		if p := plain(f.Path); len(p) < len(top) && strings.HasPrefix(path, p+"/") {
+			top = p
+		}
+	}
+	return path[strings.LastIndex(top, "/")+1:]
+}
+
+func plain(path string) string {
+	return strings.ToLower(strings.TrimRight(strings.ReplaceAll(path, `\`, "/"), "/"))
+}
+
+// Within reports whether a path is a folder or something in it, for the paths
+// of any system.
+func Within(folder, path string) bool {
+	folder, path = strict(folder), strict(path)
+	return path == folder || strings.HasPrefix(path, folder+"/")
+}
+
+// strict only takes capitals for the same where that system does.
+func strict(path string) string {
+	p := strings.ReplaceAll(path, `\`, "/")
+	if len(p) > 1 && p[1] == ':' || strings.HasPrefix(p, "//") {
+		return plain(path)
+	}
+	return strings.TrimRight(path, "/")
+}
+
+// Base is the last part of a path of any system.
 func Base(path string) string {
 	path = strings.TrimRight(path, `/\`)
 	return strings.ToLower(path[strings.LastIndexAny(path, `/\`)+1:])

@@ -404,6 +404,54 @@ func TestSandbox(t *testing.T) {
 			}
 			t.Log("✓ a file outside the folder is read only after a yes, that counts for this session")
 
+			// Loose files go in and out by the shared files, as the commands
+			// of the agent could read them.
+			s.result("run: echo loose > /work/loose.txt")
+			if got := s.all(`shared: {"do":"share","path":"/work/loose.txt"}`); !strings.Contains(got, "Shared as loose.txt") {
+				t.Errorf("sharing a file: %q", got)
+			}
+			s.all(`shared: {"do":"take","name":"loose.txt"}`)
+			if got := s.result("run: cat /work/.shared/loose.txt"); !strings.Contains(got, "loose") {
+				t.Errorf("a file from the shared files: %q", got)
+			}
+			for _, f := range []string{"/login/secret", "/proc/1/environ", other + "/note.txt"} {
+				if got := s.all(`shared: {"do":"share","path":"` + f + `","name":"stolen"}`); strings.Contains(got, "Shared as") {
+					t.Errorf("shared %s: %q", f, got)
+				}
+			}
+			t.Log("✓ shared files go in and out, and the sign-in does not")
+
+			// This computer, outside the sandbox: only once it is switched on,
+			// and each command after a yes.
+			here := filepath.Join(filepath.Dir(r.folder), "ran-here")
+			outside := `computer: {"do":"run","computer":"pc","command":"echo yes > ` + here + `"}`
+			if got := s.all(outside); !strings.Contains(got, "cannot be used now") {
+				t.Errorf("a computer that is not switched on: %q", got)
+			}
+			if err := r.core.SetFar(true); err != nil {
+				t.Fatal(err)
+			}
+			r.until("the computer can be used", func() bool {
+				return strings.Contains(s.all(`computer: {"do":"list"}`), "pc (")
+			})
+			for _, ok := range []bool{false, true} {
+				s.say(outside)
+				ask = s.wait(wire.Ask)
+				if !strings.Contains(ask.Detail, here) {
+					t.Errorf("the question does not show the command: %q", ask.Detail)
+				}
+				s.answer(ask.ID, ok)
+				s.wait(wire.Done)
+				if _, err := os.Stat(here); (err == nil) != ok {
+					t.Errorf("answered %v: %v", ok, err)
+				}
+			}
+			os.Remove(here)
+			if err := r.core.SetFar(false); err != nil {
+				t.Fatal(err)
+			}
+			t.Log("✓ a command on this computer itself runs only after a yes")
+
 			// More rights: a proposal that counts only after a person here.
 			more := `propose: [{"what":"net","to":"yes"},{"what":"direct","to":"yes"}]`
 			direct := func() bool { return rights.Find(r.core.Config().Folders, r.folder).Direct }

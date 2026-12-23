@@ -64,8 +64,10 @@ func (a *App) Window(d Desktop) http.Handler {
 			}
 			if json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q) != nil {
 				http.Error(w, "unreadable request", http.StatusBadRequest)
+			} else if a.farWindow(r.Context(), m[1], q.ID, q.OK) {
+				w.WriteHeader(http.StatusNoContent)
 			} else if !a.opt.Agent.Answer(m[1], q.ID, q.OK, true) {
-				http.Error(w, "this question is not open on this computer; answer it on a phone", http.StatusConflict)
+				http.Error(w, "this question is not open on this computer; answer it on a phone, or in the window of the computer it is about", http.StatusConflict)
 			} else {
 				a.outbox.add(m[1], wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, By: a.Config().Name, At: time.Now().UnixMilli()})
 				w.WriteHeader(http.StatusNoContent)
@@ -84,7 +86,7 @@ func (a *App) Window(d Desktop) http.Handler {
 	}
 	mux.HandleFunc("GET /app/status", func(w http.ResponseWriter, r *http.Request) {
 		cfg := a.Config()
-		json.NewEncoder(w).Encode(map[string]any{"server": cfg.Server, "name": cfg.Name, "folders": cfg.Folders, "sandbox": a.sandboxState(),
+		json.NewEncoder(w).Encode(map[string]any{"server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "folders": cfg.Folders, "sandbox": a.sandboxState(),
 			"link": a.LinkState(), "login": d.LoginURL() != "", "accounts": a.accounts(), "github": a.opt.GitHub.SignedIn(r.Context())})
 	})
 	mux.HandleFunc("POST /app/accounts", func(w http.ResponseWriter, r *http.Request) {
@@ -124,6 +126,24 @@ func (a *App) Window(d Desktop) http.Handler {
 		var q struct{ Name string }
 		json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q)
 		fail(w, a.SetServer(q.Name))
+	})
+	mux.HandleFunc("POST /app/far", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ On bool }
+		if json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q) != nil {
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		fail(w, a.SetFar(q.On))
+	})
+	mux.HandleFunc("POST /app/file", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ ID, Name string }
+		json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q)
+		path, err := a.saveFile(r.Context(), q.ID, q.Name)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]string{"path": path})
 	})
 	mux.HandleFunc("POST /app/folder/pick", func(w http.ResponseWriter, r *http.Request) {
 		path, err := d.PickFolder("Choose a folder to link")

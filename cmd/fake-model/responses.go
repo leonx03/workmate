@@ -54,6 +54,10 @@ func responses(w http.ResponseWriter, r *http.Request) {
 	} else if p, ok := strings.CutPrefix(text, "outside: "); ok {
 		arg, _ := json.Marshal(map[string]string{"path": p, "reason": "You asked for it."})
 		item = use("exec", "text(JSON.stringify(await tools.read_outside("+string(arg)+")))")
+	} else if c, ok := strings.CutPrefix(text, "shared: "); ok {
+		item = use("exec", "text(JSON.stringify(await tools.shared_files("+c+")))")
+	} else if c, ok := strings.CutPrefix(text, "computer: "); ok {
+		item = use("exec", "text(JSON.stringify(await tools.use_computer("+c+")))")
 	} else if text == "push" {
 		item = use("exec", "text(JSON.stringify(await tools.push({})))")
 	} else if last.Type == "compaction_trigger" {

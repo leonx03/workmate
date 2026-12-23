@@ -153,6 +153,62 @@ type Command struct {
 	OK      bool   `json:"ok,omitempty"`
 	Place   string `json:"place,omitempty"`
 	Cut     *Cut   `json:"cut,omitempty"`
+	Far     *Far   `json:"far,omitempty"`
+}
+
+// What a session can do on another computer, or on its own outside its folder.
+const (
+	FarLook  = "look"  // read a text file, or list a folder
+	FarGet   = "get"   // copy a file to the shared files of the session's folder
+	FarRun   = "run"   // run a command and give its output
+	FarStart = "start" // start something that goes on
+)
+
+// Kinds of Command about a Far.
+const (
+	FarDo     = "far"        // carry it out
+	FarAnswer = "far-answer" // a person answered its question on a phone
+	FarStop   = "far-stop"   // nobody waits for it any more
+)
+
+// Far is something that a session asks of a computer.
+type Far struct {
+	ID      string `json:"id,omitempty"`
+	Session string `json:"session"`
+	To      string `json:"to"` // name of the computer
+	Do      string `json:"do"`
+	Path    string `json:"path,omitempty"`    // the file, or the folder to work in
+	Command string `json:"command,omitempty"` // for the shell there
+	Reason  string `json:"reason,omitempty"`  // as the agent says it
+	For     string `json:"for,omitempty"`     // which session asks, as the server says it
+
+	// Who works in that session, by name: this computer has accounts of its own.
+	Kind    string `json:"kind,omitempty"`
+	Account string `json:"account,omitempty"`
+	Model   string `json:"model,omitempty"`
+}
+
+// FarStep is what the computer that carries out a Far says about it.
+type FarStep struct {
+	Do     string `json:"do"` // take, ask, answer or done
+	ID     string `json:"id,omitempty"`
+	Tool   string `json:"tool,omitempty"`
+	Text   string `json:"text,omitempty"`
+	Detail string `json:"detail,omitempty"`
+	OK     bool   `json:"ok,omitempty"`
+	By     string `json:"by,omitempty"`
+}
+
+// File is one of the shared files of a folder. The server keeps it.
+type File struct {
+	ID      string `json:"id"`
+	Folder  string `json:"folder"` // its name, as in rights.Name
+	Name    string `json:"name"`
+	Size    int64  `json:"size"`
+	At      int64  `json:"at"`
+	By      string `json:"by"`
+	Session string `json:"session,omitempty"` // that made it
+	Own     bool   `json:"own,omitempty"`     // that session was private
 }
 
 // Posted is one event from the app, with the session it belongs to.
@@ -172,6 +228,8 @@ type Hello struct {
 
 	Accounts []Account `json:"accounts"`
 	Rights   []Folder  `json:"rights"` // of the linked folders; nothing from an older app
+	Far      bool      `json:"far"`    // sessions elsewhere may ask things of this computer
+	Doing    []string  `json:"doing"`  // each Far that it is at work on
 	Cut      *int64    `json:"cut"`    // the last narrowing this computer knows of
 }
 
@@ -289,6 +347,7 @@ type Computer struct {
 
 	Accounts []Account `json:"accounts"`
 	Rights   []Folder  `json:"rights"`
+	Far      bool      `json:"far"`
 }
 
 // Device is anything that was, or wants to be, linked.
@@ -305,6 +364,7 @@ type State struct {
 	Sessions  []Session       `json:"sessions"`
 	Computers []Computer      `json:"computers"`
 	Devices   []Device        `json:"devices"`
+	Files     []File          `json:"files"`
 	Rooms     map[string]Room `json:"rooms,omitempty"` // by kind of account and model, as in "claude/opus"
 }
 
