@@ -478,6 +478,38 @@ func (s *Store) Events(id string, after, before int64, limit int) ([]wire.Event,
 	return out, nil
 }
 
+// Walk reads a whole session, one event at a time, so that a long one does not
+// have to fit in memory. What is added meanwhile does not come along.
+func (s *Store) Walk(id string, each func(wire.Event)) error {
+	ses, err := s.get(id)
+	if err != nil {
+		return err
+	}
+	ses.mu.Lock()
+	size, gone := ses.size, ses.gone
+	ses.mu.Unlock()
+	if gone {
+		return ErrUnknown
+	}
+	f, err := os.Open(ses.path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	r := bufio.NewReaderSize(io.LimitReader(f, size), 64<<10)
+	for seq := int64(1); ; seq++ {
+		line, err := r.ReadBytes('\n')
+		if err == io.EOF {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		ev := decode(line)
+		ev.Seq = seq
+		each(ev)
+	}
+}
+
 // Session returns one row.
 func (s *Store) Session(id string) (wire.Session, error) {
 	ses, err := s.get(id)

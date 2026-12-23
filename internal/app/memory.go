@@ -33,6 +33,7 @@ type waiting struct {
 	line  []string
 	waits map[string]context.CancelFunc
 	fresh map[string]time.Time // agents that started a moment ago, by session
+	most  map[string]uint64    // that a session used in this turn, for its diagnosis
 	now   *wire.Memory         // what the server knows, or is about to
 }
 
@@ -51,6 +52,15 @@ func (w *waiting) starting() uint64 {
 	defer w.mu.Unlock()
 	maps.DeleteFunc(w.fresh, func(_ string, t time.Time) bool { return time.Since(t) > settles })
 	return uint64(len(w.fresh))
+}
+
+// peak returns the most that a session used, and begins anew.
+func (w *waiting) peak(session string) uint64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n := w.most[session]
+	delete(w.most, session)
+	return n
 }
 
 func (w *waiting) first(session string) bool {
@@ -223,6 +233,14 @@ func (a *App) measureMemory(ctx context.Context) map[string]uint64 {
 			}
 		}
 	}
+	a.memory.mu.Lock()
+	if a.memory.most == nil {
+		a.memory.most = map[string]uint64{}
+	}
+	for session, n := range use {
+		a.memory.most[session] = max(a.memory.most[session], n)
+	}
+	a.memory.mu.Unlock()
 	m, err := a.opt.Memory()
 	if err != nil {
 		return use
