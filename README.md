@@ -4,7 +4,7 @@ One place for your AI sessions, on every device and with every model.
 
 Start a session on one computer, follow it on your phone and go on with it on another computer, with Claude, ChatGPT or a model you run yourself. You run Workmate yourself: your sessions stay on your own server.
 
-**Status: design.** There is a plan and a clickable prototype. Nothing can be installed yet.
+**Status: first version, for testing.** Claude Code in one empty test folder, followed and answered from a phone. Do not use it for real work yet: see [Safety](docs/plan.md#safety).
 
 ## What it is built around
 
@@ -18,6 +18,29 @@ Start a session on one computer, follow it on your phone and go on with it on an
 | --- | --- | --- |
 | `workmate` | The app: the screen, linked folders and the part that starts agents. It can be the server too | Computers you work on |
 | `workmate-server` | Only the server, without a window | A container or a computer that is always on |
+
+## Try it
+
+You need [Tailscale](https://tailscale.com) (a free account is enough), Docker for the server, and Claude Code on the computer that does the work.
+
+1. **Server.** In this folder: `docker compose up --build -d`, then `docker compose logs`. Open the link you see there and sign in.
+2. **Phone.** Switch Tailscale on and open `http://workmate/`. The page says that it waits.
+3. **Approve the phone.** `docker compose exec server workmate-server approve`
+4. **App.** Start `workmate` on the computer and sign in once in the browser that opens. On the phone, choose **Link**.
+5. **Folder.** In the app: **Settings**, **Make one for me**.
+
+Tailscale signs devices out after a while. For the server, choose **Disable key expiry** in Tailscale's list of machines.
+
+The app is not released yet. Take it from the latest [build](https://github.com/leonx03/workmate/actions/workflows/build.yml), or build it with Go:
+
+| | Command |
+| --- | --- |
+| Windows | `go build -tags production -ldflags="-s -w -H windowsgui" ./cmd/workmate` |
+| Linux | `go build -tags production -ldflags="-s -w" ./cmd/workmate`, with the development files of GTK 4 and WebKitGTK 6 |
+
+## Test it
+
+`go test ./...` takes seconds. `go test -tags check -v ./check` tries everything together: the server in its container, the app, Claude Code and a phone, on a made-up network with a fake model.
 
 ## Read more
 

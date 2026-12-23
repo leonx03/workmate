@@ -1,6 +1,6 @@
 # Plan
 
-Status on 23 December 2026: design. No code yet.
+Status on 23 December 2026: version 0.1 is built and passes its quick check on a made-up network. It has not been tried on a real phone yet.
 
 **Workmate is one small codebase with two downloads: an app for the computers you work on, and a server that keeps the sessions.** The app starts agents that already exist (Claude Code, Codex, OpenCode). The server keeps every conversation itself, so another computer or model can go on with it.
 
@@ -52,7 +52,7 @@ During development the server runs in a container on a computer you work on. Tha
 - **One command.** `docker compose up --build -d` builds the server from the working copy and replaces the running one. No version number, no release, no installer. The data volume stays.
 - **The same everywhere.** One image and one compose file for both places. Only a small settings file differs: the name on the network and where the data goes. The always-on server runs an image that passed the test, not a new build of it.
 - **Its own name and data.** Once there is a real server, the test server uses another name, such as `workmate-test`, and its own volume. A test can then never touch real sessions.
-- **A quick check after starting.** A script opens the page, links a test app, sends a message through a fake model, restarts the container and checks that the session is still there. It needs no account and no tokens.
+- **A quick check after starting.** A script opens the page, links a test app, sends a message through a fake model, restarts the container and checks that the session is still there. It needs no account and no tokens. It is `go test -tags check -v ./check`, and it runs the real Claude Code.
 
 What a container on a work computer does not show honestly:
 
@@ -130,17 +130,22 @@ One sign-in per app, for all agents. The sign-in stays with the server and never
 - The program can run commands on your computers. That makes the server and the list of linked devices the most important things to protect.
 - Folder rules need walls from the operating system, each with a test that tries to get out. Until those exist, only a test folder may be linked.
 - An agent on a linked computer must not be able to approve its own requests. Approving is done in the app window or on a phone, and the app does not offer the page to other programs on the computer.
+- The server therefore refuses approvals from every linked computer: from the app's own connection, and from a browser on that computer. The app window gives the answer to its own agent directly, without the server. A question on one computer cannot be answered in the window of another one; a phone can answer all of them.
+- In 0.1 Claude Code asks before everything except reading inside the linked folder. It does not load settings, hooks or MCP servers from files, because an agent could write those. As a result, it does not read a `CLAUDE.md` either.
+- **What 0.1 does not stop:** a command that you approve runs with all the rights of your account. Read a command before you approve it.
 
 ## Size
 
 | | Measured on 23 December 2026 | Limit |
 | --- | --- | --- |
 | Server program | 21 to 23 MB, for Windows, Linux and macOS | 30 MB |
-| Server memory at rest | 22 MB, without sessions or a network sign-in | 50 MB |
-| App on Windows | 33 MB, with window, tray, folder window and network library. Built, not run | 40 MB |
-| App memory | Not measured. The window uses the browser engine of the system and will take more than the server | Set after the first measurement |
+| Server memory in use | 17 MB, in its container, on a made-up network | 50 MB |
+| App on Windows | 33 MB | 40 MB |
+| App on Linux | 32 MB | 40 MB |
+| App memory on Linux | 400 MB with the window open, nearly all of it the browser engine of the system. Measured without a graphics card, which makes it higher | Set after measuring on a real computer |
+| App memory on Windows | Not measured yet | Set after measuring on a real computer |
 
-These are bare test programs. Agents come on top and run only while they work.
+Agents come on top. One that has nothing to do stops after ten minutes, and the next message starts it again in the same conversation.
 
 ## Speed
 
@@ -148,11 +153,11 @@ Speed is a requirement. Each version is measured on the same computer and phone,
 
 | What you notice | Limit | Measured so far |
 | --- | --- | --- |
-| App: from click to a usable window | 1 second | Not measured |
-| Server: from start to serving the page | 0.3 seconds, before the network sign-in | 4 milliseconds for a bare server without the network library |
-| Phone: opening the session list, second time | 0.5 seconds; the last known state shows first and refreshes after | Not measured |
-| Phone: opening a session with 1,000 steps | 1 second on mobile data; the last screen loads first, older steps while scrolling | Not measured |
-| From the agent's output to the screen on the same network | 50 milliseconds, of which at most 5 in Workmate itself | 0.04 milliseconds median and 0.06 at the slowest 1 percent, for a bare relay that also writes to disk, on one computer |
+| App: from click to a usable window | 1 second | Linux 0.3 to 0.5 seconds, Windows not measured yet. The very first start on a computer can take longer: 1.8 seconds on Linux |
+| Server: from start to serving the page | 0.3 seconds, before the network sign-in | 0.2 seconds to read 200 sessions of 1,000 steps each |
+| Phone: opening the session list, second time | 0.5 seconds; the last known state shows first and refreshes after | 18 milliseconds in a browser the size of a phone, not on a real phone |
+| Phone: opening a session with 1,000 steps | 1 second on mobile data; the last screen loads first, older steps while scrolling | Reading the last screen takes 0.1 milliseconds on the server. Not measured on a phone |
+| From the agent's output to the screen on the same network | 50 milliseconds, of which at most 5 in Workmate itself | 0.09 milliseconds median and 0.3 at the slowest 1 percent in the server, on one computer |
 
 The time a model takes to think is not in these numbers. It is far larger than all of them together, so what makes Workmate feel fast is showing each piece at once, not waiting for a whole answer.
 
@@ -209,6 +214,7 @@ Not in 0.1: the server inside the app, taking over, other models, automatic upda
 ## Building blocks
 
 - **Go**, see Language.
+- Claude Code's machine-readable mode, in which it sends its permission questions to Workmate. The quick check holds it to that with every version.
 - [Wails](https://wails.io) for the window, the tray and the folder window.
 - [tsnet](https://tailscale.com/kb/1244/tsnet), Tailscale's library, for the connection.
 - [Myco](https://github.com/myco-ai/myco) (MIT) as a source for driving Claude Code and Codex from Go. Its code was read, not run.
@@ -217,9 +223,8 @@ Not in 0.1: the server inside the app, taking over, other models, automatic upda
 ## Not proven yet
 
 - Taking over conversation and files together while the old computer is off. We found no existing project that does this, so it is the hardest part.
-- The page on a real phone through Workmate's own connection, and that connection from inside a container without a published port.
-- Claude Code's permission questions through its machine-readable mode.
-- The app window on Linux, and the app's memory use.
+- The page on a real phone through Workmate's own connection. From inside a container without a published port it works on a made-up network.
+- The tray icon on every Linux desktop. Some need an extension for it.
 - Notifications on a phone. They need HTTPS.
 
 ## Open questions
