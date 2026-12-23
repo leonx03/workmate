@@ -223,7 +223,7 @@ What an agent gets to know beside your message is a **note**. There are three ki
 | Skill | Its name and one line on when it is useful. The agent reads the text when it needs it, and you start one with `/name` |
 | Memory | The same as a skill, for facts and decisions |
 
-- **They begin empty.** Workmate takes over nothing from the settings of Claude Code or Codex, or from a `CLAUDE.md` or `AGENTS.md`.
+- **They begin empty.** Workmate takes over nothing from the settings of Claude Code or Codex, or from a `CLAUDE.md` or `AGENTS.md`. The memory that Claude Code keeps by itself is off.
 - **They are the same for every model.** Workmate gives the text to the agent itself, so Claude, ChatGPT and own models read the same words. A skill can be limited to some models: to `claude`, `chatgpt` or `local`, or to a part of the name of a model. The app checks that. Another model does not see the skill, cannot read it and cannot start it. What a model has read stays in the conversation, also when you switch to another model.
 - **They belong to a folder.** A note counts in its folder and in the folders in it. A note without a folder counts everywhere. If two have the same name, the nearest one counts. Folders next to each other do not see each other's notes, also not by asking.
 - **They are on the server, not in files.** An agent can write files in its folder, so a file with instructions would be a way to steer later sessions. An agent has a tool to propose a note. You see the difference, and nothing is kept before you approve. Only a device that may approve can write one itself.

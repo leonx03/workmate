@@ -194,6 +194,9 @@ func accountEnv(a Account, dir, url, key string) (env []string) {
 	case dir != "":
 		env = append(env, "CLAUDE_CONFIG_DIR="+dir)
 	}
+	if a.Kind != wire.OpenAI { // it would keep a memory of its own, that nobody approved
+		env = append(env, "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1")
+	}
 	if a.Kind == wire.Own {
 		if key == "" {
 			key = "none"
