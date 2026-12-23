@@ -59,8 +59,8 @@ func run() error {
 			return core.Window(app.Desktop{
 				LoginURL:  node.Login,
 				OpenLogin: func() { ui.Browser.OpenURL(node.Login()) },
-				PickFolder: func() (string, error) {
-					return ui.Dialog.OpenFile().SetTitle("Choose an empty test folder").CanChooseDirectories(true).
+				PickFolder: func(title string) (string, error) {
+					return ui.Dialog.OpenFile().SetTitle(title).ShowHiddenFiles(true).CanChooseDirectories(true).
 						CanChooseFiles(false).CanCreateDirectories(true).AttachToWindow(window).PromptForSingleSelection()
 				},
 			})

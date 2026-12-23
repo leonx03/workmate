@@ -4,13 +4,13 @@ One place for your AI sessions, on every device and with every model.
 
 Start a session on one computer, follow it on your phone and go on with it on another computer, with Claude, ChatGPT or a model you run yourself. You run Workmate yourself: your sessions stay on your own server.
 
-**Status: first version, for testing.** Claude Code in one empty test folder, followed and answered from a phone. Do not use it for real work yet: see [Safety](docs/plan.md#safety).
+**Status: first version, for testing.** Claude, ChatGPT or your own model in one empty test folder, followed and answered from a phone. Do not use it for real work yet: see [Safety](docs/plan.md#safety).
 
 ## What it is built around
 
 1. **Every device.** Windows and Linux get an app, a phone needs only its browser. macOS is meant to follow.
 2. **Easy to take over.** If a computer goes off, another one goes on with the same conversation and files.
-3. **Every model.** Claude Code, Codex and OpenCode do the work. Workmate drives them; it has no agent of its own.
+3. **Every model.** Claude Code and Codex do the work, also with models you run yourself. Workmate drives them; it has no agent of its own.
 
 ## Two downloads
 
@@ -21,13 +21,14 @@ Start a session on one computer, follow it on your phone and go on with it on an
 
 ## Try it
 
-You need [Tailscale](https://tailscale.com) (a free account is enough), Docker for the server, and Claude Code on the computer that does the work.
+You need [Tailscale](https://tailscale.com) (a free account is enough), Docker for the server, and on the computer that does the work [Claude Code](https://code.claude.com/docs), [Codex](https://developers.openai.com/codex) or both.
 
 1. **Server.** In this folder: `docker compose up --build -d`, then `docker compose logs`. Open the link you see there and sign in.
 2. **Phone.** Switch Tailscale on and open the address from the log, such as `http://workmate.example.ts.net/`. The page says that it waits. Add it to your home screen, so you type this only once. The short `http://workmate/` works on most computers, but not on every phone.
 3. **Approve the phone.** `docker compose exec server workmate-server approve`
 4. **App.** Start `workmate` on the computer and sign in once in the browser that opens. On the phone, choose **Link**.
 5. **Folder.** In the app: **Settings**, **Make one for me**.
+6. **Accounts.** In the same place, add the accounts of Claude and ChatGPT that you want to use, or the address of a server with own models. In the chat you choose which one works.
 
 Tailscale signs devices out after a while. For the server, choose **Disable key expiry** in Tailscale's list of machines.
 

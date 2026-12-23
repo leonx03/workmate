@@ -37,7 +37,7 @@ jobs:
           test $(grep -c usable start.txt) = 3
       - name: Quick check
         run: |
-          npm install -g @anthropic-ai/claude-code playwright
+          npm install -g @anthropic-ai/claude-code @openai/codex playwright
           npx playwright install --with-deps chromium
           NODE_PATH=$(npm root -g) go test -tags check -v ./check 2>&1 | grep -vE '^20'
         shell: bash
@@ -57,6 +57,11 @@ jobs:
           CGO_ENABLED=0 go build -trimpath -tags production -ldflags="-s -w -H windowsgui" -o bin/workmate.exe ./cmd/workmate
           ls -l bin
           test $(stat -c %s bin/workmate.exe) -lt 40000000
+      - name: The agents
+        shell: bash
+        run: |
+          npm install -g @anthropic-ai/claude-code @openai/codex
+          go test -tags check -run TestAgents -v ./check
       - name: The window starts
         shell: pwsh
         run: |

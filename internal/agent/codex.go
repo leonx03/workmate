@@ -1,0 +1,306 @@
+package agent
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+var codexArgs = []string{"app-server"}
+
+// codex talks to Codex, through the server it has for other programs.
+type codex struct {
+	r       *run
+	job     Job
+	n       int
+	calls   map[string]string // what an answer of Codex belongs to
+	thread  string
+	turn    string
+	waiting *turn             // the first message, until there is a thread
+	edits   map[string]string // what a change of files holds, until it is asked
+	prefix  string            // makes the numbers of questions unique over restarts
+}
+
+func newCodex(r *run, j Job) *codex {
+	return &codex{r: r, job: j, calls: map[string]string{}, edits: map[string]string{}, prefix: fmt.Sprintf("codex-%d-", time.Now().UnixNano())}
+}
+
+type rpc struct {
+	ID     json.RawMessage `json:"id,omitempty"`
+	Method string          `json:"method,omitempty"`
+	Params any             `json:"params,omitempty"`
+}
+
+func (c *codex) call(method string, params any) error {
+	c.n++
+	c.calls[fmt.Sprint(c.n)] = method
+	return c.r.sendLocked(rpc{ID: json.RawMessage(fmt.Sprint(c.n)), Method: method, Params: params})
+}
+
+var hello = map[string]any{"clientInfo": map[string]any{"name": "workmate", "title": "Workmate", "version": "0.1"}}
+
+// where holds the walls on Codex's side: everything asks first, and what is
+// approved still runs in the sandbox of Codex, where that needs no setup. The
+// account has a folder of its own, so no rules or settings from elsewhere
+// count.
+func (c *codex) where() map[string]any {
+	sandbox := "workspace-write"
+	if runtime.GOOS == "windows" {
+		sandbox = "danger-full-access"
+	}
+	m := map[string]any{"cwd": c.job.Folder, "approvalPolicy": "untrusted", "approvalsReviewer": "user", "sandbox": sandbox,
+		"config": map[string]any{"web_search": "disabled"}}
+	if c.job.Model != "" {
+		m["model"] = c.job.Model
+	}
+	return m
+}
+
+func (c *codex) begin(t turn) error {
+	if c.thread == "" {
+		first := c.waiting == nil
+		c.waiting = &t
+		if !first {
+			return nil
+		}
+		return c.call("initialize", hello)
+	}
+	p := map[string]any{"threadId": c.thread, "input": []any{map[string]any{"type": "text", "text": t.text}}}
+	if t.model != "" {
+		p["model"] = t.model
+	}
+	if t.effort != "" {
+		p["effort"] = t.effort
+	}
+	return c.call("turn/start", p)
+}
+
+func (c *codex) interrupt() error {
+	if c.turn == "" {
+		return nil
+	}
+	return c.call("turn/interrupt", map[string]any{"threadId": c.thread, "turnId": c.turn})
+}
+
+func (c *codex) answer(_ string, asked json.RawMessage, ok bool) error {
+	decision := "decline"
+	if ok {
+		decision = "accept"
+	}
+	return c.r.sendLocked(map[string]any{"id": asked, "result": map[string]any{"decision": decision}})
+}
+
+type codexLine struct {
+	ID     json.RawMessage `json:"id"`
+	Method string          `json:"method"`
+	Error  *struct {
+		Message string `json:"message"`
+	} `json:"error"`
+	Result struct {
+		Thread struct {
+			ID string `json:"id"`
+		} `json:"thread"`
+	} `json:"result"`
+	Params struct {
+		Thread  string          `json:"threadId"`
+		ItemID  string          `json:"itemId"`
+		Request json.RawMessage `json:"requestId"`
+		Delta   string          `json:"delta"`
+		Command string          `json:"command"`
+		Cwd     string          `json:"cwd"`
+		Reason  string          `json:"reason"`
+		Network json.RawMessage `json:"networkApprovalContext"`
+		Item    codexItem       `json:"item"`
+		Turn    struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+			Error  *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		} `json:"turn"`
+	} `json:"params"`
+}
+
+type codexItem struct {
+	Type    string `json:"type"`
+	ID      string `json:"id"`
+	Text    string `json:"text"`
+	Command string `json:"command"`
+	Output  string `json:"aggregatedOutput"`
+	Exit    int    `json:"exitCode"`
+	Status  string `json:"status"`
+	Server  string `json:"server"`
+	Tool    string `json:"tool"`
+	Changes []struct {
+		Path string `json:"path"`
+		Kind struct {
+			Type string `json:"type"`
+			Move string `json:"move_path"`
+		} `json:"kind"`
+		Diff string `json:"diff"`
+	} `json:"changes"`
+}
+
+func (c *codex) handle(raw []byte, emit func(wire.Event)) {
+	var l codexLine
+	if json.Unmarshal(raw, &l) != nil {
+		return
+	}
+	if l.Method == "" {
+		if err := c.result(l, emit); err != nil {
+			c.r.stop(err.Error())
+		}
+		return
+	}
+	p := l.Params
+	main := p.Thread == c.thread // and not that of a helper it started
+	switch l.Method {
+	case "item/agentMessage/delta":
+		if main {
+			emit(wire.Event{Kind: wire.Delta, Text: p.Delta})
+		}
+	case "item/started", "item/completed":
+		c.item(p.Item, l.Method == "item/completed", main, emit)
+	case "item/commandExecution/requestApproval":
+		detail := "command: " + p.Command
+		if p.Cwd != "" && p.Cwd != c.r.folder {
+			detail += "\nfolder: " + p.Cwd
+		}
+		if p.Reason != "" {
+			detail += "\nreason: " + p.Reason
+		}
+		if len(p.Network) > 0 && string(p.Network) != "null" {
+			detail += "\nnetwork: " + string(p.Network)
+		}
+		c.ask(l.ID, "Command", p.Command, detail, emit)
+	case "item/fileChange/requestApproval":
+		detail := c.edits[p.ItemID]
+		if p.Reason != "" && detail != "" {
+			detail = "reason: " + p.Reason + "\n" + detail
+		}
+		c.ask(l.ID, "Edit", "", detail, emit)
+	case "serverRequest/resolved":
+		c.r.withdraw(c.prefix+string(p.Request), emit)
+	case "turn/started":
+		if main {
+			c.r.mu.Lock()
+			c.turn = p.Turn.ID
+			c.r.mu.Unlock()
+		}
+	case "turn/completed":
+		if !main {
+			return
+		}
+		problem := ""
+		if p.Turn.Error != nil {
+			problem = p.Turn.Error.Message
+		} else if p.Turn.Status != "completed" {
+			problem = "ended: " + p.Turn.Status
+		}
+		c.r.mu.Lock()
+		c.turn = ""
+		c.r.mu.Unlock()
+		clear(c.edits)
+		c.r.finish(problem, emit)
+	default:
+		if len(l.ID) > 0 {
+			c.r.send(map[string]any{"id": l.ID, "error": map[string]any{"code": -32601, "message": "not supported"}})
+		}
+	}
+}
+
+// result takes the answer to a call of ours.
+func (c *codex) result(l codexLine, emit func(wire.Event)) error {
+	c.r.mu.Lock()
+	method := c.calls[string(l.ID)]
+	delete(c.calls, string(l.ID))
+	if l.Error != nil {
+		c.r.mu.Unlock()
+		switch method {
+		case "initialize", "thread/start", "thread/resume":
+			return errors.New(l.Error.Message)
+		case "turn/start":
+			c.r.finish(l.Error.Message, emit)
+		}
+		return nil
+	}
+	defer c.r.mu.Unlock()
+	switch method {
+	case "initialize":
+		c.r.sendLocked(rpc{Method: "initialized"})
+		if c.job.Conversation == "" {
+			return c.call("thread/start", c.where())
+		}
+		m := c.where()
+		m["threadId"], m["excludeTurns"] = c.job.Conversation, true
+		return c.call("thread/resume", m)
+	case "thread/start", "thread/resume":
+		if l.Result.Thread.ID == "" || c.waiting == nil {
+			return errors.New("Codex did not start a conversation")
+		}
+		c.thread = l.Result.Thread.ID
+		emit(wire.Event{Kind: wire.Agent, ID: c.thread, Account: c.r.account.ID})
+		return c.begin(*c.waiting)
+	}
+	return nil
+}
+
+func (c *codex) item(i codexItem, done, main bool, emit func(wire.Event)) {
+	tool, text, detail, output := "", "", "", i.Output
+	switch i.Type {
+	case "agentMessage":
+		if done && main && strings.TrimSpace(i.Text) != "" {
+			emit(wire.Event{Kind: wire.Text, Text: i.Text})
+		}
+		return
+	case "commandExecution":
+		tool, text, detail = "Command", i.Command, i.Command
+	case "fileChange":
+		tool = "Edit"
+		var b strings.Builder
+		for n, ch := range i.Changes {
+			if n > 0 {
+				text += ", "
+			}
+			text += c.r.inFolder(ch.Path)
+			fmt.Fprintf(&b, "%s %s", ch.Kind.Type, ch.Path)
+			if ch.Kind.Move != "" {
+				b.WriteString(" to " + ch.Kind.Move)
+			}
+			b.WriteString("\n" + ch.Diff + "\n")
+		}
+		detail = strings.TrimSpace(b.String())
+		c.edits[i.ID] = detail
+	case "mcpToolCall":
+		tool, text = i.Server, i.Tool
+	default:
+		return
+	}
+	if !done {
+		emit(wire.Event{Kind: wire.Tool, ID: i.ID, Tool: tool, Text: cut(text, 300), Detail: cut(detail, maxOutput)})
+		return
+	}
+	if output == "" {
+		output = i.Status
+	}
+	emit(wire.Event{Kind: wire.Result, ID: i.ID, OK: i.Status == "completed" && i.Exit == 0, Text: cut(output, maxOutput)})
+}
+
+func (c *codex) ask(id json.RawMessage, tool, text, detail string, emit func(wire.Event)) {
+	c.r.mu.Lock()
+	defer c.r.mu.Unlock()
+	if detail == "" || len(detail) > maxInput {
+		// What is approved must be shown in full, so this cannot be asked.
+		c.answer("", id, false)
+		return
+	}
+	name := c.prefix + string(id)
+	c.r.asks[name] = id
+	c.r.asksChanged()
+	emit(wire.Event{Kind: wire.Ask, ID: name, Tool: tool, Text: cut(text, 300), Detail: detail})
+}

@@ -32,6 +32,11 @@ type Event struct {
 	MS       int64  `json:"ms,omitempty"`
 	Computer string `json:"computer,omitempty"`
 	Folder   string `json:"folder,omitempty"`
+	Account  string `json:"account,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Effort   string `json:"effort,omitempty"` // how long the model may think; empty is its own choice
+	Auto     bool   `json:"auto,omitempty"`   // Workmate chose the account, because a person asked for that
+	Own      bool   `json:"own,omitempty"`    // the model is on an own computer
 
 	// Src and N number the events of one run of the app, so that sending
 	// them twice does no harm.
@@ -53,6 +58,11 @@ type Session struct {
 	Title    string `json:"title"`
 	Computer string `json:"computer"`
 	Folder   string `json:"folder"`
+	Account  string `json:"account"`
+	Model    string `json:"model"`
+	Effort   string `json:"effort"`
+	Auto     bool   `json:"auto"`
+	Own      bool   `json:"own"`
 	State    string `json:"state"`
 	Updated  int64  `json:"updated"`
 	Last     int64  `json:"last"` // Seq of the last event
@@ -64,7 +74,11 @@ type Command struct {
 	Session string `json:"session"`
 	ID      string `json:"id,omitempty"`
 	Folder  string `json:"folder,omitempty"`
+	Account string `json:"account,omitempty"`
+	Model   string `json:"model,omitempty"`
+	Effort  string `json:"effort,omitempty"`
 	Agent   string `json:"agent,omitempty"`
+	History string `json:"history,omitempty"` // for an agent that is new in the session
 	Text    string `json:"text,omitempty"`
 	OK      bool   `json:"ok,omitempty"`
 }
@@ -83,7 +97,44 @@ type Hello struct {
 	Folders []string `json:"folders"`
 	Live    []string `json:"live"`  // sessions with a running agent
 	Addrs   []string `json:"addrs"` // addresses of this computer
-	Claude  bool     `json:"claude"`
+
+	Accounts []Account `json:"accounts"`
+}
+
+// Kinds of Account.
+const (
+	Claude = "claude" // Claude Code, with a subscription
+	OpenAI = "openai" // Codex, with a subscription
+	Own    = "own"    // an own server with open models
+)
+
+// Account is one place where models come from, such as a seat of a team. The
+// sign-in itself never leaves the computer.
+type Account struct {
+	ID       string  `json:"id"`
+	Name     string  `json:"name"`
+	Kind     string  `json:"kind"`
+	SignedIn bool    `json:"signedIn"`
+	Problem  string  `json:"problem,omitempty"`
+	Models   []Model `json:"models"`
+	Plan     string  `json:"plan,omitempty"`
+	Limits   []Limit `json:"limits,omitempty"`
+	Checked  int64   `json:"checked,omitempty"` // Unix milliseconds
+}
+
+// Model is one model of an account.
+type Model struct {
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Efforts []string `json:"efforts,omitempty"` // the levels it knows, from low to high
+	Effort  string   `json:"effort,omitempty"`  // the usual one, if the agent says so
+}
+
+// Limit is how much of a plan is used up in one period.
+type Limit struct {
+	Name   string  `json:"name"` // as the provider calls it, such as five_hour
+	Used   float64 `json:"used"` // percent
+	Resets string  `json:"resets,omitempty"`
 }
 
 // Computer is a linked computer, as the page shows it.
@@ -93,7 +144,8 @@ type Computer struct {
 	OS      string   `json:"os"`
 	Online  bool     `json:"online"`
 	Folders []string `json:"folders"`
-	Claude  bool     `json:"claude"`
+
+	Accounts []Account `json:"accounts"`
 }
 
 // Device is anything that was, or wants to be, linked.

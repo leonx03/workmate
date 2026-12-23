@@ -17,7 +17,7 @@ h1,h2,p{margin:0}h1{font-size:22px;line-height:1.2}h2{font-size:15px}
 button,input,textarea,select{font:inherit;color:inherit}button{cursor:pointer;background:none;border:0;padding:0;text-align:start}
 :focus-visible{outline:2px solid var(--ink);outline-offset:2px}
 [hidden]{display:none!important}
-.dim{color:var(--dim)}.sm{font-size:13px}.bad{color:var(--hott)}
+.dim{color:var(--dim)}.sm{font-size:13px}.bad{color:var(--hott)}.use{display:grid;grid-template-columns:9ch 11ch 5ch 1fr;font-size:13px;white-space:nowrap}
 .b{min-height:44px;padding:0 14px;border:1.5px solid var(--line);display:inline-flex;align-items:center;font-weight:600}
 .b:hover{border-color:var(--ink)}.b.main{background:var(--ink);color:var(--bg);border-color:var(--ink)}.b:disabled{opacity:.45;cursor:not-allowed}
 .i{width:44px;height:44px;display:grid;place-items:center;flex:none;font-size:18px}.i:hover{background:var(--up)}
@@ -61,12 +61,18 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 .odd{background:var(--hot);color:var(--on)}
 .cmp{display:flex;align-items:flex-end;margin:0 16px 14px;border:1.5px solid var(--line);max-width:80ch;flex:none}
 .cmp:focus-within{border-color:var(--ink)}
+.who{display:flex;align-items:center;gap:10px;margin:0 16px 6px;max-width:80ch;font-size:13px;flex:none}.pick{display:flex;gap:6px;min-width:0}.mdl{min-width:0;font-weight:400;white-space:pre}.mdl span{overflow:hidden;text-overflow:ellipsis}
+dialog{margin:auto;width:min(460px,calc(100vw - 24px));max-height:80vh;overflow-y:auto;background:var(--bg);color:var(--ink);border:1.5px solid var(--ink);padding:0 14px 14px;font-size:15px;white-space:normal}dialog p{margin:0 0 8px 2ch}dialog::backdrop{background:#0009}
+summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;list-style:none}summary::before{content:"▸";width:1ch}[open]>summary::before{content:"▾"}summary::-webkit-details-marker{display:none}summary>b{flex:1}
+dialog .ops{margin:4px 0 12px 2ch}dialog [aria-pressed=true]{background:var(--z);color:var(--on);border-color:var(--z)}
+details{border-bottom:1px solid var(--line)}details details{border:0;margin-left:2ch}
+.m{display:block;width:100%;min-height:44px;padding:0 10px 0 3ch;text-align:left}.m:hover{background:var(--up)}dialog>.shut{margin-top:14px;width:100%;justify-content:center}.who .pick{flex:0 1 auto}.who .mdl{min-height:40px;font-size:14px;padding:4px 6px;border:1.5px solid var(--line)}.who>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 textarea,input,select{border:0;background:var(--bg);padding:10px;outline:0;resize:none;font-size:16px;line-height:1.4;width:100%}
 .cmp textarea{height:44px;flex:1}.cmp button{min-height:44px;padding:0 14px;font-weight:700;background:var(--up)}.cmp button:hover{background:var(--ink);color:var(--bg)}
 .pg{flex:1;overflow-y:auto;padding:20px 16px 40px}.pg>*{max-width:760px;margin-bottom:14px}
 .pg input,.pg select,.pg textarea{border:1.5px solid var(--line);min-height:48px}.pg textarea{min-height:120px;resize:vertical}
 .pg label{display:block}.pg label span{display:block;font-size:13px;color:var(--dim);margin-bottom:4px}
-.it{border-top:1.5px solid var(--line);padding:12px 0 0;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}.it>div:first-child{flex:1 1 220px;overflow-wrap:anywhere}
+.it{border-top:1.5px solid var(--line);padding:12px 0 0;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}.add input,.add select{margin-top:8px}.it>div:first-child{flex:1 1 220px;overflow-wrap:anywhere}
 @media(min-width:701px){.back{visibility:hidden;width:0}}
 @media(max-width:700px){#side{width:auto;flex:1;border:0}body:not(.open) main,body.open #side{display:none}}
 </style>
@@ -102,6 +108,7 @@ let app = null;       // status of this computer, only in the app's window
 let view = '';        // what the main part shows
 let ses = null;       // the open session: {id, first, last, partial, ...}
 let online = false;
+let adding = 'claude'; // the kind of account in the form
 
 async function call(method, path, body) {
   const r = await fetch(path, {method, headers: method === 'GET' ? {} : {'X-Workmate': '1', 'Content-Type': 'application/json'}, body: body && JSON.stringify(body)});
@@ -117,7 +124,8 @@ function note(text, stay) {
 const attempt = async (f, b) => { if (b) b.disabled = true; try { return await f() } catch (e) { note(e.message) } finally { if (b) b.disabled = false } };
 
 // ---- List ----
-const computer = id => state.computers.find(c => c.id === id) || {name: 'unlinked computer', online: false, folders: []};
+const computer = id => state.computers.find(c => c.id === id) || {name: 'unlinked computer', online: false, folders: [], accounts: []};
+const accounts = c => c.accounts || [];
 const WORD = {idle: 'ready', running: 'working', asking: 'asks you', failed: 'stopped'};
 function status(s) {
   const off = !computer(s.computer).online && s.state !== 'idle';
@@ -195,7 +203,7 @@ function step(e) {
     return d;
   }
   case 'answer': { ses.answers.set(e.id, e); const d = ses.asks.get(e.id); if (d) d.close(e); return null }
-  case 'done': closeAsks(); return e.text ? el('div', {class: 'bad'}, e.text, /not logged in|\/login|authenticat/i.test(e.text) ? el('p', {}, 'On that computer, open Workmate, choose Settings and then Sign in. Send your message again after that.') : null) : el('div', {class: 'end'}, 'Done in ' + took(e.ms || 0));
+  case 'done': closeAsks(); return e.text ? el('div', {class: 'bad'}, e.text, /not logged in|\/login|authenticat/i.test(e.text) ? el('p', {}, 'On that computer, open Workmate, choose Settings and then Sign in. You can also choose another model here. Send your message again after that.') : null) : el('div', {class: 'end'}, 'Done in ' + took(e.ms || 0));
   case 'stopped': closeAsks(); return el('div', {class: 'bad'}, 'Stopped: ' + e.text);
   case 'lost': return el('div', {class: 'bad sm'}, 'One step could not be read from disk.');
   }
@@ -239,10 +247,15 @@ async function openSession(id) {
   input.value = load('draft/' + id, '');
   const button = el('button', {onclick: () => send()}, 'Send');
   const send = () => input.value.trim() && !button.disabled && attempt(async () => {
-    await call('POST', `/api/sessions/${id}/messages`, {text: input.value});
+    const to = pick(who), now = row(), out = now.own && accountOf({...now, ...to})?.kind !== 'own';
+    if (out && !confirm('This session was private until now. May all of it go to an outside model?')) return;
+    await call('POST', `/api/sessions/${id}/messages`, {text: input.value, ...to, share: out});
+    keep('pick', to); ses.who.touched = false;
     input.value = ''; input.style.height = '44px'; localStorage.removeItem('draft/' + id); log.scrollTop = log.scrollHeight;
   }, button);
-  $('main').replaceChildren(el('div', {id: 'head'}), log, el('div', {class: 'cmp'}, input, button));
+  const row = () => state.sessions.find(x => x.id === id) || {};
+  const who = ses.who = picker(computer(row().computer), row(), () => { who.touched = true; drawHead() });
+  $('main').replaceChildren(el('div', {id: 'head'}), log, el('div', {class: 'who'}, who, ses.known = el('span', {class: 'dim'})), el('div', {class: 'cmp'}, input, button));
   drawHead();
   // The last known steps first, then what is new.
   const old = load('last/' + id, null);
@@ -271,38 +284,136 @@ function drawHead() {
   const s = ses && state.sessions.find(x => x.id === ses.id), h = $('head');
   if (!s || !h) return;
   const c = computer(s.computer);
+  // The choice for the next message; a list that is open stays as it is.
+  if (!ses.who.contains(document.activeElement)) ses.who.fill(c, ses.who.touched ? ses.who.now() : s);
+  const next = accounts(c).find(a => a.id === (ses.who.now().account.startsWith('auto:') ? s.account : ses.who.now().account));
+  ses.known.replaceChildren((next?.limits || []).filter(l => period[l.name]).map(l => `${limitName(l.name)} ${Math.round(l.used)}%`).join(' · '));
   h.replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, s.title), status(s),
       s.state === 'running' || s.state === 'asking' ? el('button', {class: 'i', 'aria-label': 'Stop', title: 'Stop', onclick: e => attempt(() => call('POST', `/api/sessions/${s.id}/stop`), e.currentTarget)}, '■') : null),
-    el('div', {class: 'seg'}, el('span', c.online ? {} : {class: 'off'}, (c.online ? '● ' : '○ ') + c.name), el('span', {}, base(s.folder)), el('span', {}, 'Claude')));
+    el('div', {class: 'seg'}, el('span', c.online ? {} : {class: 'off'}, (c.online ? '● ' : '○ ') + c.name), el('span', {}, base(s.folder)), el('span', {}, chosen(s) || 'no model')));
 }
 const back = () => el('button', {class: 'i back', 'aria-label': 'Back to the list', onclick: () => go('')}, '←');
+
+// ---- Accounts ----
+const period = {five_hour: '5 hours', seven_day: 'week'};
+function when(t) {
+  const d = new Date(t);
+  return d.toLocaleString([], d - Date.now() < 864e5 ? {hour: '2-digit', minute: '2-digit'} : {weekday: 'short', hour: '2-digit', minute: '2-digit'});
+}
+const limitName = n => period[n] || n.replace('seven_day_', 'week, ').replaceAll('_', ' ');
+function usage(a) {
+  if (!a.signedIn) return [el('div', {class: 'bad sm'}, a.problem || (a.kind === 'own' ? 'Does not answer.' : 'Not signed in.'))];
+  const rows = (a.limits || []).map(l => el('div', {class: l.used >= 90 ? 'use bad' : 'use'}, el('span', {}, limitName(l.name)),
+    el('span', {'aria-hidden': 'true'}, '▰'.repeat(Math.min(10, Math.round(l.used / 10))).padEnd(10, '▱')), el('span', {}, Math.round(l.used) + '%'), el('span', {class: 'dim'}, l.resets ? 'until ' + when(l.resets) : '')));
+  return [el('div', {class: 'dim sm'}, [a.plan, a.checked ? 'seen ' + when(a.checked) : ''].filter(Boolean).join(' · ') || 'Signed in.'),
+    a.problem ? el('div', {class: 'bad sm'}, a.problem) : '',
+    ...(rows.length || a.kind === 'own' ? rows : [el('div', {class: 'dim sm'}, 'No usage known.')])];
+}
+// picker lets a person choose the model: first the provider, then the model,
+// then how hard it thinks. What they chose last stands ready. The account only
+// shows if there are more of a kind, and then Workmate may choose it too.
+const providers = [['claude', 'Claude'], ['openai', 'ChatGPT'], ['own', 'Local']];
+const ofKind = (c, kind) => accounts(c).filter(a => a.kind === kind);
+const auto = kind => 'auto:' + kind;
+const kindOf = (c, id) => id?.startsWith('auto:') ? id.slice(5) : accounts(c).find(a => a.id === id)?.kind;
+// modelsOf lists what a choice of account can use.
+function modelsOf(c, id) {
+  const kind = kindOf(c, id), from = ofKind(c, kind).filter(a => a.signedIn && (a.id === id || auto(kind) === id)), out = new Map;
+  for (const a of from) for (const m of a.models || []) if (!out.has(m.id)) out.set(m.id, m);
+  return [...out.values()];
+}
+function picker(c, now, changed) {
+  let cur = {account: '', model: '', effort: ''};
+  const open = el('button', {class: 'b mdl', 'aria-haspopup': 'dialog', onclick: () => show()});
+  const list = el('dialog', {'aria-label': 'Choose a model', onclick: e => e.target === list && list.close()});
+  const box = el('span', {class: 'pick'}, open, list);
+  const set = to => {
+    const m = modelsOf(c, to.account).find(m => m.id === to.model), kind = kindOf(c, to.account), levels = m?.efforts || [];
+    cur = m ? {account: to.account, model: m.id, effort: levels.includes(to.effort) ? to.effort : m.effort || ''} : {account: '', model: '', effort: ''};
+    const seat = kind !== 'own' && ofKind(c, kind).length > 1 ? to.account === auto(kind) ? 'automatic' : accounts(c).find(a => a.id === to.account).name : '';
+    open.replaceChildren(el('span', {}, m ? [m.name, cur.effort, seat].filter(Boolean).join(' · ') : 'Choose a model'), ' ▾');
+  };
+  const choose = to => { set(to); list.close(); changed(box.now()) };
+  const fold = (name, side, isOpen, ...kids) => { const d = el('details', {}, el('summary', {}, el('b', {}, name), el('span', {class: 'dim sm'}, side)), ...kids); d.open = isOpen; return d };
+  const left = a => !a.signedIn ? (a.kind === 'own' ? 'does not answer' : 'not signed in') : (a.limits || []).filter(l => period[l.name]).map(l => `${limitName(l.name)} ${Math.round(l.used)}%`).join(' · ');
+  const model = (m, account, side) => {
+    const isNow = cur.account === account && cur.model === m.id;
+    if (!m.efforts?.length) return el('button', {class: 'm', 'aria-pressed': String(isNow), onclick: () => choose({account, model: m.id})}, m.name, side ? el('span', {class: 'sm'}, ' · ' + side) : '');
+    return fold(m.name, isNow ? cur.effort || 'usual' : '', isNow, el('div', {class: 'ops', role: 'group', 'aria-label': 'Effort'},
+      ...[...(m.effort ? [] : ['']), ...m.efforts].map(x => el('button', {class: 'b', 'aria-pressed': String(isNow && cur.effort === x), onclick: () => choose({account, model: m.id, effort: x})}, x || 'usual'))));
+  };
+  const provider = (kind, name, only) => {
+    const all = ofKind(c, kind), d = fold(name, all.length > 1 ? '' : left(all[0]), only || kindOf(c, cur.account) === kind), kids = el('div', {});
+    let id = kindOf(c, cur.account) === kind ? cur.account : load('seat/' + kind, '');
+    if (!all.some(a => a.id === id) && !(id === auto(kind) && all.length > 1)) id = (all.find(a => a.signedIn) || all[0]).id;
+    const fill = () => {
+      if (kind === 'own') return kids.replaceChildren(...all.flatMap(a => a.signedIn ? a.models.map(m => model(m, a.id, all.length > 1 ? a.name : '')) : [el('p', {class: 'dim sm'}, a.name + ' does not answer.')]));
+      const seat = (value, text, off) => el('button', {class: 'b', disabled: !!off, 'aria-pressed': String(id === value), onclick: () => { id = value; keep('seat/' + kind, id); if (kindOf(c, cur.account) === kind) { set({...cur, account: id}); changed(box.now()) } fill() }}, text);
+      const models = modelsOf(c, id);
+      kids.replaceChildren(...(all.length > 1 ? [el('div', {class: 'ops', role: 'group', 'aria-label': 'Account'}, seat(auto(kind), 'Automatic'), ...all.map(a => seat(a.id, a.name + (left(a) ? ' · ' + left(a) : ''), !a.signedIn))),
+        id === auto(kind) ? el('p', {class: 'dim sm'}, 'Takes the account with the most left. A session stays there until that is used up.') : ''] : []),
+        ...models.map(m => model(m, id)), models.length ? '' : el('p', {class: 'dim sm'}, all[0].problem || 'Sign in on that computer, in Settings.'));
+    };
+    fill(); d.append(kids);
+    return d;
+  };
+  const show = () => {
+    const there = providers.filter(([kind]) => ofKind(c, kind).length);
+    list.replaceChildren(...there.map(([kind, name]) => provider(kind, name, there.length === 1)),
+      there.length ? '' : el('p', {}, 'No accounts yet. Add one in Settings on that computer.'), el('button', {class: 'b shut', onclick: () => list.close()}, 'Close'));
+    list.showModal();
+  };
+  box.now = () => ({...cur});
+  box.fill = (to, now) => { c = to; if (!list.open) set(now.auto ? {...now, account: auto(kindOf(c, now.account))} : now) };
+  box.fill(c, now);
+  return box;
+}
+function pick(box) { const p = box.now(); if (!p.model) throw new Error('Choose a model first.'); return p }
+const accountOf = s => accounts(computer(s.computer)).find(a => a.id === s.account);
+function chosen(s) { const a = accountOf(s); return a && [ofKind(computer(s.computer), a.kind).length > 1 ? a.name : '', a.models?.find(m => m.id === s.model)?.name || s.model, s.effort].filter(Boolean).join(' · ') }
 
 // ---- New session ----
 function openNew() {
   const places = state.computers.flatMap(c => c.folders.map(f => ({c, f})));
-  const text = el('textarea', {placeholder: 'What should Claude do?', 'aria-label': 'Message'});
+  const text = el('textarea', {placeholder: 'What should be done?', 'aria-label': 'Message'});
   text.value = load('draft/new', ''); text.oninput = () => keep('draft/new', text.value);
-  const where = el('select', {'aria-label': 'Folder'}, ...places.map(({c, f}, i) => el('option', {value: String(i)}, `${c.name} · ${f}`)));
+  const where = el('select', {'aria-label': 'Folder'}, ...places.map(({c, f}, i) => el('option', {value: String(i)}, `${base(f)} · ${c.name}`)));
+  const known = el('div', {}), last = load('pick', {});
+  const place = () => places[where.value], showUsage = () => { const a = place() && accounts(place().c).find(a => a.id === last.account); known.replaceChildren(...(a && who.now().model ? usage(a) : last.account?.startsWith('auto:') ? [el('div', {class: 'dim sm'}, 'The account with the most left does the work.')] : [])) };
+  const who = picker(places[0]?.c || {}, last, p => { Object.assign(last, p); showUsage() });
+  where.onchange = () => { who.fill(place().c, last); showUsage() };
+  showUsage();
   const start = el('button', {class: 'b main', onclick: () => attempt(async () => {
     const p = places[where.value];
-    const r = await call('POST', '/api/sessions', {computer: p.c.id, folder: p.f, text: text.value});
+    const r = await call('POST', '/api/sessions', {computer: p.c.id, folder: p.f, ...pick(who), text: text.value});
+    keep('pick', pick(who));
     localStorage.removeItem('draft/new'); go('s/' + r.id, true);
   }, start)}, 'Start');
   const none = state.computers.some(c => c.online) ? 'No folder is linked yet. On your computer, open Workmate, choose Settings and then Make one for me. This page follows by itself.' : state.computers.length ? 'Your computer is off, or Workmate is not running there.' : 'No computer is linked yet. Install the Workmate app on a computer.';
-  const without = places.filter(p => !p.c.claude).map(p => p.c.name);
   $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'New session')),
-    el('div', {class: 'pg'}, ...(places.length ? [el('label', {}, el('span', {}, 'Folder'), where), text, without.length ? el('p', {class: 'bad'}, 'Claude Code was not found on ' + without[0] + '. Install it there first.') : null, start].filter(Boolean) : [el('p', {}, none)])));
+    el('div', {class: 'pg'}, ...(places.length ? [el('label', {}, el('span', {}, 'Folder'), where), el('div', {}, el('span', {class: 'dim sm'}, 'Model'), who), known, text, start] : [el('p', {}, none)])));
 }
 
 // ---- Settings ----
 function openSettings() {
   const pg = el('div', {class: 'pg'});
   if (APP && app) {
-    const act = (path, body) => e => attempt(async () => { await call('POST', path, body && body()); await askApp(); draw() }, e.currentTarget);
+    const act = (path, body, method) => e => attempt(async () => { try { await call(method || 'POST', path, body && body()) } finally { await askApp(); openSettings() } }, e.currentTarget);
     const name = el('input', {'aria-label': 'Server name', autocapitalize: 'none', spellcheck: 'false'}); name.value = app.server;
+const field = (label, placeholder, type) => el('input', {'aria-label': label, placeholder, type: type || 'text', autocapitalize: 'none', spellcheck: 'false'});
+    const extra = field('Name of the account', 'Name, such as Seat 2'), url = field('Address', 'Address, such as localhost:8080'), key = field('Key', 'Key, if the server wants one', 'password');
+    const kind = el('select', {'aria-label': 'Kind of account'}, ...[['claude', 'Claude'], ['openai', 'ChatGPT'], ['own', 'Own models']].map(([v, n]) => el('option', {value: v}, n)));
+    const about = el('div', {class: 'dim sm'}), use = el('button', {class: 'b', onclick: act('/app/accounts', () => ({kind: 'claude', name: extra.value, pick: true}))}, 'Use its folder'), add = el('button', {class: 'b main', onclick: act('/app/accounts', () => ({kind: kind.value, name: extra.value, url: url.value, key: key.value}))});
+    kind.value = adding; kind.onchange = () => {
+      adding = kind.value; const own = adding === 'own';
+      url.hidden = key.hidden = !own; use.hidden = adding !== 'claude'; add.textContent = own ? 'Add' : 'Add and sign in';
+      about.textContent = own ? 'Any server that speaks the Anthropic format, such as llama.cpp, Ollama, LM Studio or vLLM. Claude Code does the work, your model does the thinking.' : adding === 'openai' ? 'With your ChatGPT subscription, through Codex.' : 'With your Claude subscription, through Claude Code. An account that is signed in already can be used from its folder.';
+    }; kind.onchange();
     pg.append(el('h1', {}, 'This computer'),
-      el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Claude'), el('div', {class: app.claude && app.signedIn ? 'dim sm' : 'bad sm'}, !app.claude ? 'Claude Code was not found. Install it first.' : app.signedIn ? 'Signed in.' : 'Claude Code is not signed in. The Claude app has its own sign-in.')),
-        app.claude && !app.signedIn ? el('button', {class: 'b main', onclick: act('/app/claude/login')}, 'Sign in') : null),
+      ...app.accounts.map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), ...usage(a)),
+        el('div', {class: 'ops'}, a.signedIn || a.kind === 'own' ? null : el('button', {class: 'b main', onclick: act(`/app/accounts/${a.id}/login`)}, 'Sign in'),
+          app.accounts.length > 1 ? el('button', {class: 'b', onclick: e => confirm(`Remove ${a.name} from Workmate?`) && act(`/app/accounts/${a.id}`, null, 'DELETE')(e)}, 'Remove') : null))),
+      el('div', {class: 'it add'}, el('div', {}, el('b', {}, 'Add an account'), kind, extra, url, key, about), el('div', {class: 'ops'}, add, use)),
       el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Test folder'), el('div', {class: 'dim sm'}, app.folder || 'Not linked. This version only links one empty folder.')),
         el('div', {class: 'ops'}, ...(app.folder ? [el('button', {class: 'b', onclick: act('/app/folder/unlink')}, 'Unlink')] : [el('button', {class: 'b main', onclick: act('/app/folder/make')}, 'Make one for me'), el('button', {class: 'b', onclick: act('/app/folder/pick')}, 'Choose folder')]))),
       el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Server'), name), el('button', {class: 'b', onclick: act('/app/server', () => ({name: name.value}))}, 'Save')));
@@ -312,6 +423,8 @@ function openSettings() {
       d.id === me.id ? null : el('button', {class: 'b', onclick: e => (d.waiting || confirm(`Remove ${d.name}?`)) && attempt(() => call('DELETE', `/api/devices/${d.id}`), e.currentTarget)}, d.waiting ? 'Ignore' : 'Remove')) : null);
   const waiting = state.devices.filter(d => d.waiting), linked = state.devices.filter(d => !d.waiting);
   if (waiting.length) pg.append(el('h1', {}, 'Wants to join'), ...waiting.map(line), me.mayApprove ? '' : el('p', {class: 'dim'}, 'Link it on a phone, or on the server with "workmate-server approve".'));
+  for (const c of state.computers) if (!APP || c.id !== me.id)
+    if (accounts(c).length) pg.append(el('h1', {}, 'Accounts on ' + c.name), ...accounts(c).map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), ...usage(a)))));
   pg.append(el('h1', {}, 'Linked devices'), ...linked.map(line), el('p', {class: 'dim sm'}, 'Workmate ' + (me.version || '')));
   $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'Settings')), pg);
 }

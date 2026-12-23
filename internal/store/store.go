@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -34,7 +35,8 @@ type session struct {
 	starts  []int64 // where each event starts in the file
 	size    int64
 	agent   string
-	turns   int // messages the agent took and did not finish
+	agentOf string // the account it belongs to
+	turns   int    // messages the agent took and did not finish
 	asks    map[string]wire.Event
 	pending []wire.Event     // messages and answers the computer did not confirm
 	seen    map[string]int64 // highest N per Src
@@ -137,6 +139,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	case wire.Created:
 		s.sum.Title, s.sum.Computer, s.sum.Folder = ev.Text, ev.Computer, ev.Folder
 	case wire.User:
+		s.sum.Account, s.sum.Model, s.sum.Effort, s.sum.Auto, s.sum.Own = ev.Account, ev.Model, ev.Effort, ev.Auto, ev.Own
 		if s.sum.State != wire.Asking {
 			s.sum.State = wire.Running
 		}
@@ -169,7 +172,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		}
 		s.pending = keep
 	case wire.Agent:
-		s.agent = ev.ID
+		s.agent, s.agentOf = ev.ID, ev.Account
 	case wire.Done, wire.Stopped:
 		clear(s.asks)
 		keep := s.pending[:0]
@@ -198,13 +201,14 @@ func CommandID(ev wire.Event) string { return ev.Kind + ":" + ev.ID }
 // NewID makes a random name.
 func NewID() string { return strings.ToLower(rand.Text()) }
 
-// Create starts a session with its first message.
-func (s *Store) Create(title, computer, folder, text, by string) (string, []wire.Event, error) {
+// Create starts a session with its first message. Of row, the title, the place
+// where it runs and the model count.
+func (s *Store) Create(row wire.Session, text, by string) (string, []wire.Event, error) {
 	id := NewID()
 	ses := fresh(filepath.Join(s.dir, id+".jsonl"), id)
 	evs, err := ses.add([]wire.Event{
-		{Kind: wire.Created, Text: title, Computer: computer, Folder: folder},
-		{Kind: wire.User, ID: NewID(), Text: text, By: by},
+		{Kind: wire.Created, Text: row.Title, Computer: row.Computer, Folder: row.Folder},
+		{Kind: wire.User, ID: NewID(), Text: text, By: by, Account: row.Account, Model: row.Model, Effort: row.Effort, Auto: row.Auto, Own: row.Own},
 	})
 	if err != nil {
 		return "", nil, err
@@ -354,15 +358,55 @@ func (s *Store) Events(id string, after, before int64, limit int) ([]wire.Event,
 	return out, nil
 }
 
-// Session returns one row, and the agent's own name for the conversation.
-func (s *Store) Session(id string) (wire.Session, string, error) {
+// Session returns one row.
+func (s *Store) Session(id string) (wire.Session, error) {
 	ses, err := s.get(id)
 	if err != nil {
-		return wire.Session{}, "", err
+		return wire.Session{}, err
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
-	return ses.sum, ses.agent, nil
+	return ses.sum, nil
+}
+
+// Conversation returns the agent's own name for the conversation, if the last
+// one was held with this account.
+func (s *Store) Conversation(id, account string) string {
+	ses, err := s.get(id)
+	if err != nil {
+		return ""
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if ses.agentOf != account {
+		return ""
+	}
+	return ses.agent
+}
+
+const maxHistory = 60 << 10
+
+// History tells what was said before a step, for a model that was not there.
+// Of a long session only the end comes along.
+func (s *Store) History(id string, before int64) string {
+	evs, err := s.Events(id, 0, before, 2000)
+	if err != nil {
+		return ""
+	}
+	parts, size := []string{}, 0
+	for _, ev := range slices.Backward(evs) {
+		who := map[string]string{wire.User: "User: ", wire.Text: "Assistant: ", wire.Tool: "Assistant used " + ev.Tool + ": "}[ev.Kind]
+		if who == "" {
+			continue
+		}
+		if size += len(who) + len(ev.Text) + 2; size > maxHistory {
+			parts = append(parts, "(The beginning is left out.)")
+			break
+		}
+		parts = append(parts, who+ev.Text)
+	}
+	slices.Reverse(parts)
+	return strings.Join(parts, "\n\n")
 }
 
 // Pending returns what the computer still has to hear in this session.

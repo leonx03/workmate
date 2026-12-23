@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 	"github.com/leonx03/workmate/web"
@@ -19,8 +20,8 @@ import (
 
 // Desktop is what only the window can do.
 type Desktop struct {
-	PickFolder func() (string, error) // empty if the person changed their mind
-	LoginURL   func() string          // of the network, while it needs one
+	PickFolder func(title string) (string, error) // empty if the person changed their mind
+	LoginURL   func() string                      // of the network, while it needs one
 	OpenLogin  func()
 }
 
@@ -78,11 +79,31 @@ func (a *App) Window(d Desktop) http.Handler {
 	}
 	mux.HandleFunc("GET /app/status", func(w http.ResponseWriter, r *http.Request) {
 		cfg := a.Config()
-		_, err := a.claude()
 		json.NewEncoder(w).Encode(map[string]any{"server": cfg.Server, "name": cfg.Name, "folder": cfg.Folder,
-			"link": a.LinkState(), "login": d.LoginURL() != "", "claude": err == nil, "signedIn": err == nil && a.opt.Agent.SignedIn(r.Context())})
+			"link": a.LinkState(), "login": d.LoginURL() != "", "accounts": a.accounts()})
 	})
-	mux.HandleFunc("POST /app/claude/login", func(w http.ResponseWriter, r *http.Request) { fail(w, a.opt.Agent.SignIn(r.Context())) })
+	mux.HandleFunc("POST /app/accounts", func(w http.ResponseWriter, r *http.Request) {
+		var q struct {
+			agent.Account
+			Pick bool // an existing folder of Claude Code
+		}
+		json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q)
+		q.Dir = ""
+		if q.Pick {
+			var err error
+			if q.Dir, err = d.PickFolder("Choose the folder of this Claude account"); err != nil || q.Dir == "" {
+				fail(w, err)
+				return
+			}
+		}
+		id, err := a.AddAccount(r.Context(), q.Account)
+		if err == nil && !q.Pick && q.Kind != wire.Own {
+			err = a.SignIn(r.Context(), id)
+		}
+		fail(w, err)
+	})
+	mux.HandleFunc("POST /app/accounts/{id}/login", func(w http.ResponseWriter, r *http.Request) { fail(w, a.SignIn(r.Context(), r.PathValue("id"))) })
+	mux.HandleFunc("DELETE /app/accounts/{id}", func(w http.ResponseWriter, r *http.Request) { fail(w, a.RemoveAccount(r.PathValue("id"))) })
 	mux.HandleFunc("POST /app/login", func(w http.ResponseWriter, r *http.Request) { d.OpenLogin(); w.WriteHeader(http.StatusNoContent) })
 	mux.HandleFunc("POST /app/server", func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ Name string }
@@ -90,7 +111,7 @@ func (a *App) Window(d Desktop) http.Handler {
 		fail(w, a.SetServer(q.Name))
 	})
 	mux.HandleFunc("POST /app/folder/pick", func(w http.ResponseWriter, r *http.Request) {
-		path, err := d.PickFolder()
+		path, err := d.PickFolder("Choose an empty test folder")
 		if err == nil && path != "" {
 			err = a.LinkFolder(path)
 		}

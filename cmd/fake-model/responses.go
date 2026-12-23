@@ -1,0 +1,71 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// responses answers Codex. Its newer models get their tools as functions of a
+// piece of JavaScript, so that is how a command is asked for here.
+func responses(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Model     string `json:"model"`
+		Reasoning struct {
+			Effort string `json:"effort"`
+		} `json:"reasoning"`
+		Input []struct {
+			Type    string          `json:"type"`
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+			Output  json.RawMessage `json:"output"`
+		} `json:"input"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Input) == 0 {
+		http.Error(w, "unreadable request", http.StatusBadRequest)
+		return
+	}
+	last := req.Input[len(req.Input)-1]
+	id := fmt.Sprint(time.Now().UnixNano())
+	say := func(text string) map[string]any {
+		return map[string]any{"type": "message", "id": "msg_" + id, "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": text}}}
+	}
+	use := func(tool, input string) map[string]any {
+		return map[string]any{"type": "custom_tool_call", "id": "ctc_" + id, "call_id": "call_" + id, "name": tool, "input": input}
+	}
+	var item map[string]any
+	text := strings.TrimSpace(plain(last.Content))
+	if c, ok := strings.CutPrefix(text, "run: "); ok {
+		arg, _ := json.Marshal(map[string]string{"cmd": c})
+		item = use("exec", "text(JSON.stringify(await tools.exec_command("+string(arg)+")))")
+	} else if f, ok := strings.CutPrefix(text, "write: "); ok {
+		arg, _ := json.Marshal("*** Begin Patch\n*** Add File: " + f + "\n+written by the fake model\n*** End Patch\n")
+		item = use("exec", "text(await tools.apply_patch("+string(arg)+"))")
+	} else if text == "which model?" {
+		item = say(req.Model + ", effort " + req.Reasoning.Effort)
+	} else if last.Type != "message" {
+		item = say("The tool said: " + string(last.Output))
+	} else {
+		item = say("You said: " + text)
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	send := func(kind string, v map[string]any) {
+		v["type"] = kind
+		b, _ := json.Marshal(v)
+		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", kind, b)
+		w.(http.Flusher).Flush()
+	}
+	send("response.created", map[string]any{"response": map[string]any{"id": "resp_" + id}})
+	if item["type"] == "message" {
+		send("response.output_item.added", map[string]any{"output_index": 0, "item": map[string]any{"type": "message", "id": item["id"], "role": "assistant", "content": []any{}}})
+		whole := item["content"].([]any)[0].(map[string]any)["text"].(string)
+		for _, piece := range strings.SplitAfter(whole, " ") {
+			send("response.output_text.delta", map[string]any{"item_id": item["id"], "output_index": 0, "content_index": 0, "delta": piece})
+		}
+	}
+	send("response.output_item.done", map[string]any{"output_index": 0, "item": item})
+	send("response.completed", map[string]any{"response": map[string]any{"id": "resp_" + id,
+		"usage": map[string]any{"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}})
+}

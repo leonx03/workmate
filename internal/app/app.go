@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -34,10 +35,7 @@ type Config struct {
 	Folder string `json:"folder"`
 	Key    string `json:"key"`
 
-	// ClaudeDir is the folder in which Claude Code keeps its sign-in and
-	// settings, for someone with more than one account. Empty means its own
-	// choice. It can only be changed in the file for now.
-	ClaudeDir string `json:"claudeDir,omitempty"`
+	Accounts []agent.Account `json:"accounts"`
 }
 
 // Options of the app.
@@ -60,6 +58,8 @@ type App struct {
 	relink context.CancelFunc
 	taken  map[string]bool // commands that were carried out
 	lives  map[string]*liveFeed
+	usage  map[string]wire.Account // by account
+	look   chan struct{}           // asks for a fresh look at the usage
 }
 
 // States of the connection.
@@ -74,7 +74,7 @@ func Open(opt Options) (*App, error) {
 	if err := os.MkdirAll(opt.Dir, 0o700); err != nil {
 		return nil, err
 	}
-	a := &App{opt: opt, link: Connecting, taken: map[string]bool{}, lives: map[string]*liveFeed{}, relink: func() {}}
+	a := &App{opt: opt, link: Connecting, taken: map[string]bool{}, lives: map[string]*liveFeed{}, usage: map[string]wire.Account{}, look: make(chan struct{}, 1), relink: func() {}}
 	b, err := os.ReadFile(filepath.Join(opt.Dir, "config.json"))
 	if err == nil {
 		err = json.Unmarshal(b, &a.cfg)
@@ -83,6 +83,9 @@ func Open(opt Options) (*App, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	if len(a.cfg.Accounts) == 0 {
+		a.cfg.Accounts = []agent.Account{{ID: "default", Name: "Claude", Kind: wire.Claude}}
 	}
 	if a.cfg.Key == "" {
 		a.cfg.Key = store.NewID() + store.NewID()
@@ -97,9 +100,11 @@ func Open(opt Options) (*App, error) {
 	if a.outbox, err = openOutbox(filepath.Join(opt.Dir, "outbox.jsonl")); err != nil {
 		return nil, err
 	}
-	opt.Agent.Emit = a.outbox.add
-	if a.cfg.ClaudeDir != "" {
-		opt.Agent.Env = append(opt.Agent.Env, "CLAUDE_CONFIG_DIR="+a.cfg.ClaudeDir)
+	opt.Agent.Emit = func(session string, ev wire.Event) {
+		a.outbox.add(session, ev)
+		if ev.Kind == wire.Done {
+			a.lookAtUsage()
+		}
 	}
 	return a, nil
 }
@@ -208,6 +213,7 @@ func (a *App) Run(ctx context.Context) {
 		a.outbox.run(ctx, func(ctx context.Context, b []byte) error { return a.post(ctx, "/api/app/events", b) },
 			func(ctx context.Context) { pause(ctx, time.Second) })
 	})
+	wg.Go(func() { a.watchUsage(ctx) })
 	for ctx.Err() == nil {
 		one, cancel := context.WithCancel(ctx)
 		a.mu.Lock()
@@ -272,14 +278,12 @@ func (a *App) connect(ctx context.Context) error {
 	// What happened before must be told before saying what runs now.
 	a.outbox.drained(ctx)
 	cfg := a.Config()
-	hello := wire.Hello{Name: cfg.Name, OS: runtime.GOOS, Version: a.opt.Version, Folders: []string{}, Live: a.opt.Agent.Live(), Addrs: a.addrs()}
+	hello := wire.Hello{Name: cfg.Name, OS: runtime.GOOS, Version: a.opt.Version, Folders: []string{}, Live: a.opt.Agent.Live(), Addrs: a.addrs(), Accounts: a.accounts()}
 	if cfg.Folder != "" {
 		if _, err := linkable(cfg.Folder); err == nil {
 			hello.Folders = append(hello.Folders, cfg.Folder)
 		}
 	}
-	_, err = a.claude()
-	hello.Claude = err == nil
 	b, err := json.Marshal(hello)
 	if err != nil {
 		return err
@@ -320,13 +324,6 @@ func (a *App) connect(ctx context.Context) error {
 	}
 }
 
-func (a *App) claude() (string, error) {
-	if a.opt.Agent.Path != "" {
-		return a.opt.Agent.Path, nil
-	}
-	return agent.Find()
-}
-
 func (a *App) addrs() []string {
 	out := []string{}
 	if list, err := net.InterfaceAddrs(); err == nil {
@@ -352,6 +349,11 @@ func (a *App) do(c wire.Command) {
 	again := a.taken[c.Session+id]
 	a.taken[c.Session+id] = true
 	folder := a.cfg.Folder
+	job := agent.Job{Session: c.Session, Folder: folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History}
+	i := slices.IndexFunc(a.cfg.Accounts, func(x agent.Account) bool { return x.ID == c.Account })
+	if i >= 0 {
+		job.Account = a.cfg.Accounts[i]
+	}
 	a.mu.Unlock()
 	if again {
 		return
@@ -364,10 +366,12 @@ func (a *App) do(c wire.Command) {
 		a.opt.Agent.Answer(c.Session, c.ID, c.OK)
 	case wire.User:
 		err := errors.New("this folder is not linked on this computer any more")
-		if c.Folder == folder && folder != "" {
+		if i < 0 {
+			err = errors.New("this account is not on this computer any more")
+		} else if c.Folder == folder && folder != "" {
 			// The rules of this computer decide, whatever the server says.
 			if _, err = linkable(folder); err == nil {
-				err = a.opt.Agent.Send(c.Session, folder, c.Agent, c.Text)
+				err = a.opt.Agent.Send(job, c.Text)
 			}
 		}
 		if err != nil {

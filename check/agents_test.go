@@ -1,0 +1,193 @@
+//go:build check
+
+package check
+
+import (
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+func fakeModel(t *testing.T, folder string) string {
+	bin := filepath.Join(t.TempDir(), "fake-model.exe")
+	if out, err := exec.Command("go", "build", "-o", bin, "../cmd/fake-model").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	free, _ := net.Listen("tcp", "127.0.0.1:0")
+	addr := free.Addr().String()
+	free.Close()
+	model := exec.Command(bin, "-addr", addr, "-dir", folder)
+	if err := model.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { model.Process.Kill(); model.Wait() })
+	for range 100 {
+		if c, err := net.Dial("tcp", addr); err == nil {
+			c.Close()
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return "http://" + addr
+}
+
+func ownModels(t *testing.T, url string) agent.Account {
+	return agent.Account{ID: "own", Name: "My server", Kind: wire.Own, Dir: t.TempDir(), URL: url}
+}
+
+// openAI is an account of Codex that talks to the fake model.
+func openAI(t *testing.T, url string) agent.Account {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "config.toml"), []byte("model_provider = \"fake\"\n[model_providers.fake]\nname = \"fake\"\nbase_url = \""+url+"/v1\"\nwire_api = \"responses\"\n"), 0o600)
+	return agent.Account{ID: "openai", Name: "ChatGPT", Kind: wire.OpenAI, Dir: dir}
+}
+
+// TestAgents holds the same conversation with each kind of account: an answer,
+// an approved command, a refused file, and going on after a restart.
+func TestAgents(t *testing.T) {
+	folder := t.TempDir()
+	url := fakeModel(t, folder)
+	for _, c := range []struct {
+		account agent.Account
+		model   string
+		levels  string // a model that knows levels of effort
+	}{{ownModels(t, url), "own-model", "claude-opus-5-6"}, {openAI(t, url), "gpt-6-sol", "gpt-6-luna"}} {
+		t.Run(c.account.Kind, func(t *testing.T) {
+			var mu sync.Mutex
+			var evs []wire.Event
+			h := &agent.Host{Emit: func(_ string, ev wire.Event) { mu.Lock(); evs = append(evs, ev); mu.Unlock() }}
+			defer h.Close()
+			// wait returns the first event of a kind, and forgets it and all before.
+			wait := func(kind string) wire.Event {
+				t.Helper()
+				for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+					mu.Lock()
+					for i, ev := range evs {
+						if ev.Kind == kind {
+							evs = evs[i+1:]
+							mu.Unlock()
+							return ev
+						}
+						if ev.Kind == wire.Stopped {
+							mu.Unlock()
+							t.Fatalf("stopped: %s", ev.Text)
+						}
+					}
+					mu.Unlock()
+				}
+				t.Fatalf("waited in vain for %s: %+v", kind, evs)
+				return wire.Event{}
+			}
+			look, err := h.Look(t.Context(), c.account)
+			if err != nil || !look.SignedIn || len(look.Models) == 0 {
+				t.Fatalf("%+v %v", look, err)
+			}
+			job := agent.Job{Session: "s", Folder: folder, Account: c.account, Model: c.model, History: "User: the secret word is plum"}
+			say := func(text string) {
+				t.Helper()
+				if err := h.Send(job, text); err != nil {
+					t.Fatal(err)
+				}
+			}
+			say("hello")
+			talk := wait(wire.Agent)
+			if talk.ID == "" || talk.Account != c.account.ID {
+				t.Fatalf("%+v", talk)
+			}
+			if ev := wait(wire.Text); !strings.Contains(ev.Text, "plum") || !strings.HasSuffix(ev.Text, "hello") {
+				t.Errorf("without what was said before: %q", ev.Text)
+			}
+			wait(wire.Done)
+
+			// The level of effort reaches the model, also halfway.
+			was := job
+			job.Model = c.levels
+			for _, job.Effort = range []string{"low", "high"} {
+				say("which model?")
+				if ev := wait(wire.Text); ev.Text != c.levels+", effort "+job.Effort {
+					t.Errorf("%q", ev.Text)
+				}
+				wait(wire.Done)
+			}
+			job = was
+
+			say("run: echo yes > " + c.account.Kind + ".txt")
+			ask := wait(wire.Ask)
+			made := filepath.Join(folder, c.account.Kind+".txt")
+			waited := 2 * time.Second
+			time.Sleep(waited)
+			if _, err := os.Stat(made); err == nil {
+				t.Fatal("the agent went on without approval")
+			}
+			if !strings.Contains(ask.Detail, "echo yes > ") {
+				t.Errorf("the question does not show the command: %q", ask.Detail)
+			}
+			h.Answer("s", ask.ID, true)
+			if r := wait(wire.Result); !r.OK {
+				t.Errorf("%+v", r)
+			}
+			if d := wait(wire.Done); d.MS >= waited.Milliseconds() {
+				t.Errorf("the turn took %d ms, with the wait for a person", d.MS)
+			}
+			if _, err := os.Stat(made); err != nil {
+				t.Error(err)
+			}
+
+			// Reading outside the folder asks too.
+			outside := filepath.Join(t.TempDir(), "secret")
+			os.WriteFile(outside, []byte("x"), 0o600)
+			say("run: cat " + filepath.ToSlash(outside))
+			h.Answer("s", wait(wire.Ask).ID, false)
+			wait(wire.Done)
+
+			say("write: refused.txt")
+			if ask = wait(wire.Ask); !strings.Contains(ask.Detail, "written by the fake model") {
+				t.Errorf("the question does not show the change: %q", ask.Detail)
+			}
+			h.Answer("s", ask.ID, false)
+			wait(wire.Done)
+			if _, err := os.Stat(filepath.Join(folder, "refused.txt")); err == nil {
+				t.Error("a refused change was made")
+			}
+
+			say("run: sleep 60 > busy.txt")
+			h.Answer("s", wait(wire.Ask).ID, true)
+			time.Sleep(time.Second)
+			h.Interrupt("s")
+			start := time.Now()
+			wait(wire.Done)
+			if time.Since(start) > 10*time.Second {
+				t.Error("stopping took ", time.Since(start))
+			}
+
+			// A new agent goes on in the same conversation.
+			h.Close()
+			h = &agent.Host{Emit: h.Emit}
+			mu.Lock()
+			evs = nil
+			mu.Unlock()
+			job.Conversation = talk.ID
+			say("still there?")
+			if again := wait(wire.Agent); again.ID != talk.ID {
+				t.Errorf("another conversation: %s, was %s", again.ID, talk.ID)
+			}
+			if ev := wait(wire.Text); ev.Text != "You said: still there?" {
+				t.Errorf("%q", ev.Text)
+			}
+			wait(wire.Done)
+			h.Close()
+			if runtime.GOOS == "windows" {
+				time.Sleep(time.Second) // for the files to be let go
+			}
+		})
+	}
+}
