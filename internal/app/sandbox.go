@@ -70,6 +70,9 @@ func (a *App) prepareSandbox() {
 	s.busy = true
 	s.mu.Unlock()
 	err := a.opt.Sandbox.Prepare(context.Background())
+	if err == nil {
+		go a.opt.Sandbox.Clean(context.Background()) // what stays now is tried again at the next start
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.busy, s.ready, s.problem = false, err == nil, ""
