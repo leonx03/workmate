@@ -380,14 +380,14 @@ func (w *world) secondAccount(computer string) {
 	if _, err := w.core.AddAccount(w.t.Context(), agent.Account{Name: "Seat 2", Kind: wire.Claude}); err == nil {
 		w.t.Error("the same name was added twice")
 	}
-	if code, _ := do(w.phone, "POST", "/api/sessions", map[string]string{"computer": computer, "folder": w.folder, "account": account, "text": "not yet"}, nil); code != 400 {
-		w.t.Errorf("an account that may not work here gets %d", code)
-	}
-	w.letIn(account)
 	w.until("the phone sees the second account", func() bool {
 		c := w.state().Computers
 		return len(c) == 1 && c[0].Online && len(c[0].Accounts) == 2 && c[0].Accounts[1].SignedIn
 	})
+	if code, _ := do(w.phone, "POST", "/api/sessions", map[string]string{"computer": computer, "folder": w.folder, "account": account, "text": "not yet"}, nil); code != 400 {
+		w.t.Errorf("an account that may not work here gets %d", code)
+	}
+	w.letIn(account)
 	q := map[string]string{"computer": computer, "folder": w.folder, "account": "made-up", "text": "hello from seat 2"}
 	if code, _ := do(w.phone, "POST", "/api/sessions", q, nil); code != 400 {
 		w.t.Errorf("an unknown account gets %d", code)

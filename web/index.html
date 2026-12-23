@@ -68,7 +68,7 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 dialog{margin:auto;width:min(460px,calc(100vw - 24px));max-height:80vh;overflow-y:auto;background:var(--bg);color:var(--ink);border:1.5px solid var(--ink);padding:0 14px 14px;font-size:15px;white-space:normal}dialog p{margin:0 0 8px 2ch}dialog::backdrop{background:#0009}
 summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;list-style:none}summary::before{content:"▸";width:1ch}[open]>summary::before{content:"▾"}summary::-webkit-details-marker{display:none}summary>b{flex:1}
 dialog .ops{margin:4px 0 12px 2ch}dialog [aria-pressed=true],.pg [aria-pressed=true]{background:var(--z);color:var(--on);border-color:var(--z)}
-details{border-bottom:1px solid var(--line)}.pg details{border:0;border-top:1.5px solid var(--line)}.pg details>.in{margin:0 0 12px 2ch}.pg .in>*{margin-bottom:10px}.lv{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}details details{border:0;margin-left:2ch}
+details{border-bottom:1px solid var(--line)}.pg details{border:0;border-top:1.5px solid var(--line)}.pg details>.in{margin:0 0 12px 2ch}.pg .in>*{margin-bottom:10px}.nm{align-items:center;margin-bottom:6px}.nm>b{flex:1}.lv{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}details details{border:0;margin-left:2ch}
 .m{display:block;width:100%;min-height:44px;padding:0 10px 0 3ch;text-align:left}.m:hover{background:var(--up)}dialog>.shut{margin-top:14px;width:100%;justify-content:center}.who .pick{flex:0 1 auto}.who .mdl{min-height:40px;font-size:14px;padding:4px 6px;border:1.5px solid var(--line)}.who>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 textarea,input,select{border:0;background:var(--bg);padding:10px;outline:0;resize:none;font-size:16px;line-height:1.4;width:100%}
 .cmp textarea{height:44px;flex:1}.cmp button{min-height:44px;padding:0 14px;font-weight:700;background:var(--up)}.cmp button:hover{background:var(--ink);color:var(--bg)}
@@ -403,7 +403,7 @@ function openNew() {
   const spot = el('select', {'aria-label': 'Where it works'}), spots = el('label', {}, el('span', {}, 'Where it works'), spot), hint = el('div', {class: 'dim sm'});
   const place = () => places[where.value], here = () => { const p = place(); return p ? allowedIn(p.c, p.f) : {} };
   const showSpots = () => {
-    const f = place() && rightsOf(place().c, place().f), list = f ? [f.sandbox && ['sandbox', 'In the sandbox'], f.direct && ['direct', 'Directly on the computer, without a wall']].filter(Boolean) : [];
+    const f = place() && rightsOf(place().c, place().f), list = f ? [f.sandbox && ['sandbox', 'In the sandbox'], f.direct && ['direct', 'Directly on the computer']].filter(Boolean) : [];
     spot.replaceChildren(...list.map(([v, n]) => el('option', {value: v}, n)));
     if (list.some(([v]) => v === load('place', ''))) spot.value = load('place', '');
     spots.hidden = !list.length; showHint();
@@ -429,7 +429,7 @@ function openNew() {
 }
 
 // ---- Settings ----
-const LEVEL = {yes: 'Yes', ask: 'Ask each time', no: 'No'}, order = ['yes', 'ask', 'no'];
+const LEVEL = {yes: 'Yes', ask: 'Ask', no: 'No'}, order = ['yes', 'ask', 'no'];
 const RIGHTS = [['write', 'Change files'], ['run', 'Run commands'], ['net', 'Use the internet'], ['push', 'Push']];
 const unfolded = new Set;
 // folderCard shows one folder and who may do what in it. Without "all" it only
@@ -450,7 +450,7 @@ function folderCard(f, list, change, all) {
     el('summary', {}, el('b', {}, base(f.path)), el('span', {class: 'dim sm'}, [f.sandbox && 'sandbox', f.direct && 'direct'].filter(Boolean).join(' + '))),
     el('div', {class: 'in'}, el('div', {class: 'dim sm'}, f.path),
       el('div', {class: 'ops', role: 'group', 'aria-label': 'Where sessions work'}, press(f.sandbox, 'Sandbox', 'sandbox', !all || f.sandbox && !f.direct), press(f.direct, 'Directly on the computer', 'direct', f.direct ? !f.sandbox : !all)),
-      ...inside.map(a => el('div', {}, el('div', {class: 'ops'}, el('b', {style: 'flex:1;align-self:center'}, a.name), change ? el('button', {class: 'b', onclick: change(f.path, a.id, 'account', 'no')}, 'Keep out') : ''), el('div', {class: 'lv'}, ...RIGHTS.map(r => level(a, f.who[a.id], r))))),
+      ...inside.map(a => el('div', {}, el('div', {class: 'ops nm'}, el('b', {}, a.name), change ? el('button', {class: 'b', onclick: change(f.path, a.id, 'account', 'no')}, 'Keep out') : ''), el('div', {class: 'lv'}, ...RIGHTS.map(r => level(a, f.who[a.id], r))))),
       f.direct && inside.length ? el('p', {class: 'dim sm'}, 'Directly on the computer every command still asks, also with "Yes".') : '',
       out.length ? el('div', {class: 'dim sm'}, 'May not work here: ' + out.map(a => a.name).join(', ')) : '',
       change ? el('div', {class: 'ops'}, ...(all ? out.map(a => el('button', {class: 'b', onclick: change(f.path, a.id, 'account', 'yes')}, 'Let ' + a.name + ' in')) : []),

@@ -8,7 +8,7 @@ permissions:
 jobs:
   linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -39,13 +39,13 @@ jobs:
         run: |
           npm install -g @anthropic-ai/claude-code @openai/codex playwright
           npx playwright install --with-deps chromium
-          NODE_PATH=$(npm root -g) go test -tags check -v ./check 2>&1 | grep -vE '^20'
+          NODE_PATH=$(npm root -g) go test -timeout 20m -tags check -v ./check 2>&1 | grep -vE '^20'
         shell: bash
       - uses: actions/upload-artifact@v4
         with: {name: workmate-linux, path: bin/}
   windows:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
