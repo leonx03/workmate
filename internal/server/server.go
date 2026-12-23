@@ -127,6 +127,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/sessions/{id}/messages", s.viewer(s.message))
 	s.mux.HandleFunc("POST /api/sessions/{id}/answer", s.viewer(s.answer))
 	s.mux.HandleFunc("POST /api/sessions/{id}/compact", s.viewer(s.compact))
+	s.mux.HandleFunc("POST /api/computers/{id}/accounts/{account}/run", s.viewer(s.runServer))
 	s.mux.HandleFunc("POST /api/rooms", s.viewer(s.setRoom))
 	s.mux.HandleFunc("POST /api/starts", s.viewer(s.setStart))
 	s.mux.HandleFunc("POST /api/sessions/{id}/stop", s.viewer(s.stopTurn))
@@ -135,6 +136,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/devices/{id}/approve", s.viewer(s.approve))
 	s.mux.HandleFunc("DELETE /api/devices/{id}", s.viewer(s.remove))
 	s.mux.HandleFunc("GET /api/files/{id}", s.viewer(s.download))
+	s.mux.HandleFunc("GET /api/files/{id}/page", s.viewer(s.showPage))
 	s.mux.HandleFunc("POST /api/files", s.viewer(s.upload))
 	s.mux.HandleFunc("DELETE /api/files/{id}", s.viewer(s.deleteFile))
 	s.mux.HandleFunc("GET /api/app/files", s.computer(s.appFiles))
@@ -837,8 +839,10 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		if sum.Computer != c.id || sum.State == wire.Idle || sum.State == wire.Failed {
 			continue
 		}
-		// What the app does not know any more was cut off by a restart.
-		if !slices.Contains(hello.Live, sum.ID) && s.store.Busy(sum.ID) {
+		// What the app does not know any more was cut off by a restart. Only a
+		// message that it still has to get goes on.
+		waits := slices.ContainsFunc(s.store.Pending(sum.ID), func(ev wire.Event) bool { return store.ForAgent(ev.Kind) })
+		if !slices.Contains(hello.Live, sum.ID) && (s.store.Busy(sum.ID) || !waits) {
 			evs, err := s.store.Append(sum.ID, wire.Event{Kind: wire.Stopped, Text: "Workmate restarted on this computer"})
 			if err != nil {
 				log.Printf("storage: %v", err)

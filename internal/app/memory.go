@@ -116,7 +116,7 @@ func (a *App) waitForRoom(ctx context.Context, session string, boxed bool) error
 		}
 		if told == "" {
 			told = store.NewID()
-			say(wire.Event{Kind: wire.Tool, Tool: "Workmate", Text: "wait for free memory", Detail: why + " The agent starts by itself once there is room. Stop takes the message back."})
+			say(wire.Event{Kind: wire.Tool, Tool: wire.Self, Text: "wait for free memory", Detail: why + " The agent starts by itself once there is room. Stop takes the message back."})
 		}
 		pause(ctx, time.Second)
 	}

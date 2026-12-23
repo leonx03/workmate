@@ -87,6 +87,7 @@ type App struct {
 	cuts   sync.Mutex
 	fars   fars
 	files  noteFiles
+	runs   runs
 }
 
 // States of the connection.
@@ -159,6 +160,7 @@ func Open(opt Options) (*App, error) {
 	if a.outbox, err = openOutbox(filepath.Join(opt.Dir, "outbox.jsonl")); err != nil {
 		return nil, err
 	}
+	a.runs.open(filepath.Join(opt.Dir, "servers.json"))
 	a.memory.waits, a.memory.fresh = map[string]context.CancelFunc{}, map[string]time.Time{}
 	sum := sha256.Sum256([]byte(opt.Dir))
 	opt.Agent.Mark = hex.EncodeToString(sum[:6])
@@ -278,6 +280,7 @@ func (a *App) Run(ctx context.Context) {
 	wg.Go(func() { a.watchUsage(ctx) })
 	wg.Go(func() { a.watchPRs(ctx) })
 	wg.Go(func() { a.watchFiles(ctx) })
+	wg.Go(func() { a.watchRuns(ctx) })
 	if slices.ContainsFunc(a.Config().Folders, func(f wire.Folder) bool { return f.Sandbox }) {
 		go a.prepareSandbox()
 	}
@@ -430,9 +433,12 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		go a.lookIn(ctx, c) // a disk can be slow
 		return
 	}
+	if c.Type == wire.Serve {
+		go a.RunServer(c.Account, c.OK) // what goes wrong shows with the account
+		return
+	}
 	if c.Type == "stop" {
-		a.memory.stop(c.Session)
-		a.interrupt(c.Session)
+		a.halt(c.Session)
 		return
 	}
 	id := c.Type + ":" + c.ID
@@ -473,7 +479,9 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		if i < 0 {
 			err = errors.New("this account is not on this computer any more")
 		} else if err == nil {
-			err = a.workable(c.Folder)
+			if err = a.workable(c.Folder); err == nil {
+				err = a.answers(job.Account)
+			}
 		}
 		if err == nil {
 			a.prepare(ctx, c, job)

@@ -232,7 +232,11 @@ func (a *App) shareFile(ctx context.Context, session string, w work, file, name,
 		return "", err
 	}
 	resp.Body.Close()
-	return "Shared as " + name + ". The user finds it in Workmate, under Settings, Shared files.", nil
+	about := ""
+	if ext := strings.ToLower(filepath.Ext(name)); ext == ".html" || ext == ".htm" {
+		about = " They can open it there as a page. It has no internet and cannot load other files, so all of it must be in this one file."
+	}
+	return "Shared as " + name + ". The user finds it in Workmate, in this conversation and under Settings, Shared files." + about, nil
 }
 
 // openFile opens an ordinary file that is not too large to share.

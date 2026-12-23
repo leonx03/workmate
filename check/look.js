@@ -135,6 +135,13 @@ const tool = (id, name, text, ok) => [['tool', {id, tool: name, text, detail: te
 const busy = [...talk, ['text', {text: 'I will look for the slow ones first.'}], ...tool('b1', 'Read', 'tests/order-button.test.js', true), ...tool('b2', 'Grep', 'setTimeout', true),
   ...tool('b3', 'Bash', 'npm test -- --run order-button', true), ['text', {text: 'Two tests wait longer than they need to. I will change those.'}], ...tool('b4', 'Edit', 'tests/order-button.test.js', true), ...tool('b5', 'Bash', 'npm test -- --run order-button --reporter dot --coverage')];
 
+// Files that a session shared: a page, twice, and something else.
+const pages = d => { d.state.files = [{id: 'h1', folder: 'webshop', name: 'a-prototype-of-the-order-button-on-a-small-screen.html', size: 41000, at: NOW - 5 * MIN, by: 'desktop', session: 's2'}, {id: 'h2', folder: 'webshop', name: 'numbers.csv', size: 900, at: NOW - 6 * MIN, by: 'desktop', session: 's2'}] };
+const shared = (name, id) => ['shared', {id, text: name, folder: 'webshop'}];
+const sharing = [['user', {text: 'Show me how it would look'}], shared('a-prototype-of-the-order-button-on-a-small-screen.html', 'h0'), ['text', {text: 'A first one. I make the button larger.'}], shared('numbers.csv', 'h2'), shared('a-prototype-of-the-order-button-on-a-small-screen.html', 'h1'), ['text', {text: 'You can open it here.'}], ['done', {ms: 9000}]];
+const opened = async p => { await p.getByRole('button', {name: 'Open', exact: true}).first().click(); await p.frameLocator('#pre iframe').getByRole('heading', {name: 'Your order'}).waitFor() };
+const drawing = '<!doctype html><meta name="viewport" content="width=device-width"><body style="font:18px sans-serif;margin:24px"><h1>Your order</h1><p>Two breads, one cake.</p><button style="font:inherit;padding:14px 24px;width:100%">Order now</button>';
+
 // ---- The states ----
 // at: the part of the page. on: only 'phone' or only 'window'. data: changes
 // the made-up data. act: what a person does first. A change to the page adds
@@ -153,6 +160,11 @@ const unfold = name => p => p.locator('.pg summary', {hasText: name}).first().cl
 const to = text => p => p.getByText(text).first().evaluate(e => e.scrollIntoView({block: 'center'}));
 const account = name => p => p.locator('.it', {has: p.locator('b', {hasText: name})}).first().evaluate(e => e.scrollIntoView({block: 'center'}));
 const signing = x => d => { d.app.sandbox.signing = x };
+const runs = (state, problem, changed) => d => {
+  for (const list of [d.app.accounts, d.state.computers[0].accounts]) Object.assign(list.find(a => a.id === 'a4'), {runs: state, problem, ...(state === 'off' && problem && {models: [], signedIn: false})});
+  d.app.starts = {a4: {file: 'D:\\models\\a-folder-with-a-really-long-name-for-a-model\\start-the-large-model-with-everything-it-needs.ps1', args: '-Size large', changed: !!changed}};
+  d.state.sessions[4].state = 'idle';
+};
 const full_ = (used, room = {}) => d => { d.state.sessions[1].context = {used, size: 200000, stop: 167000, fixed: 14000, tools: Math.round(used / 4)}; d.state.rooms = {'claude/m1': room} };
 // A manager with its tasks, and what a session it started told it.
 const led = tasks => d => { Object.assign(d.state.sessions[0], {role: 'manager', tasks: tasks || [{text: 'Find out why the button is too small', state: 'done', note: 'a fixed width in cart.css'}, {text: long, state: 'busy', done: 'the tests pass'}, {text: 'Ask which phones count', state: 'stuck', note: 'nobody answered yet'}, {text: 'Open a pull request', state: 'todo'}]}); d.state.sessions[1].parent = 's1' };
@@ -398,9 +410,37 @@ const states = {
   'settings-signing-problem': {at: 'settings', on: 'window', data: signing({a2: {paste: true, problem: 'The sign-in did not finish. OAuth error: the code is not valid or it was used before'}}), act: account('agents')},
   'settings-signed-out': {at: 'settings', data: d => { for (const a of [d.app.accounts[1], d.state.computers[0].accounts[1]]) Object.assign(a, {signedIn: false, models: [], limits: [], problem: 'The sign-in of this account ended. Sign in again.'}) }, act: account('agents')},
   'settings-own-models': {at: 'settings', on: 'window', act: async p => { await p.getByRole('combobox', {name: 'Kind of account'}).selectOption('own'); await to('Add an account')(p) }},
+  'settings-model-off': {at: 'settings', data: runs('off'), act: account('own server')},
+  'settings-model-starting': {at: 'settings', data: runs('starting'), act: account('own server')},
+  'settings-model-on': {at: 'settings', data: runs('on'), act: async p => { if (await p.getByText('How it starts').count()) await p.getByText('How it starts').click(); await account('own server')(p) }},
+  'settings-model-outside': {at: 'settings', data: runs('outside'), act: account('own server')},
+  'settings-model-wrong': {at: 'settings', data: runs('off', 'It stopped by itself. Start its file by hand once to see why.'), act: account('own server')},
+  'settings-model-changed': {at: 'settings', on: 'window', data: runs('off', '', true), act: account('own server')},
+  'session-model-off': {at: 's/s5', data: runs('off')},
+  'session-model-starting': {at: 's/s5', data: runs('starting')},
+  'new-model-off': {at: 'new/' + encodeURIComponent(notes), data: runs('off'), pick: {account: 'a4', model: 'own-model', effort: ''}},
+  'new-model-not-listed': {at: 'new/' + encodeURIComponent(root), data: runs('off', 'It stopped by itself. Start its file by hand once to see why.')},
   'settings-far': {at: 'settings', on: 'window', data: d => { d.app.far = d.state.computers[0].far = true }, act: to('Use from sessions')},
   'settings-far-off': {at: 'settings', on: 'window', act: to('Use from sessions')},
   'settings-files': {at: 'settings', data: d => { d.state.files = [{id: 'f1', folder: 'webshop', name: 'a-report-with-a-name-that-is-really-long-and-goes-on.pdf', size: 2400000, at: NOW - 5 * MIN, by: 'desktop'}, {id: 'f2', folder: 'notes', name: 'plan.md', size: 900, at: NOW - 90 * MIN, by: 'phone', own: true}] }, act: to('Shared files')},
+  'shared-page': {at: 's/s2', data: pages, talk: sharing},
+  'shared-page-deleted': {at: 's/s2', talk: sharing},
+  'shared-page-list': {at: 'settings', data: pages, act: to('Shared files')},
+  'preview': {at: 's/s2', data: pages, talk: sharing, act: opened},
+  'preview-wide': {at: 's/s2', on: 'window', width: 1700, data: pages, talk: sharing, act: opened},
+  'preview-full': {at: 's/s2', data: pages, talk: sharing, act: async p => {
+    await opened(p); await press('Full screen')(p); await press('Smaller')(p);
+    if (await p.evaluate(() => document.body.classList.contains('full'))) throw new Error('it stays full');
+    await press('Full screen')(p); await p.getByRole('button', {name: 'Smaller'}).waitFor();
+    if (await p.locator('#side, main').evaluateAll(l => l.some(e => e.checkVisibility()))) throw new Error('something is beside a page in full screen');
+  }},
+  'preview-escape': {at: 's/s2', data: pages, talk: sharing, act: async p => {
+    // Out of full screen first, and then out of the preview, also from in the page.
+    await opened(p); await press('Full screen')(p); await p.keyboard.press('Escape'); await p.getByRole('button', {name: 'Full screen'}).waitFor();
+    await p.keyboard.press('Escape'); await p.locator('#pre').waitFor({state: 'hidden'});
+  }},
+  'preview-asks': {at: 's/s1', data: pages, talk: [...asks(), ...sharing.slice(1)], act: opened},
+  'preview-gone': {at: 's/s2', act: async p => { await p.evaluate(() => go('s/s2?page/webshop/gone.html')); await p.getByText('not there any more').waitFor() }},
   'settings-files-empty': {at: 'settings', act: to('Shared files')},
   'settings-devices': {at: 'settings', data: d => { d.state.devices.push({id: 'p2', name: 'tablet', owner: 'someone.with.a.long.name@example.com', waiting: true}) }, act: to('Wants to join')},
 };
@@ -451,6 +491,7 @@ function rules(touch) {
 
 // stand puts made-up answers in the place of the server.
 function stand({drafts, versions, report, fleet, me, app, state, setup, events, inIt}) {
+  if (self !== top) return;
   const live = `event: state\ndata: ${JSON.stringify(state)}\n\n`, answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
   let line = 0;
   const heard = new Set;
@@ -491,9 +532,9 @@ function stand({drafts, versions, report, fleet, me, app, state, setup, events, 
       d.inIt ||= inIt;
       d.events = (s.talk || talk).map(([kind, more], i) => ({seq: i + 1, at: NOW, kind, ...more}));
       await p.clock.setFixedTime(NOW);
-      await p.route('**/*', r => new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: on === 'window' ? page.replace('<html ', '<html data-app ') : page}) : r.fulfill({status: 204}));
+      await p.route('**/*', r => new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: on === 'window' ? page.replace('<html ', '<html data-app ') : page}) : /\/page$/.test(r.request().url()) ? r.fulfill({contentType: 'text/html', body: drawing}) : r.fulfill({status: 204}));
       await p.addInitScript(stand, d);
-      await p.addInitScript(x => localStorage.setItem('pick', JSON.stringify(x)), s.pick || {account: 'auto:claude', model: 'm1', effort: 'high'});
+      await p.addInitScript(x => self === top && localStorage.setItem('pick', JSON.stringify(x)), s.pick || {account: 'auto:claude', model: 'm1', effort: 'high'});
       await p.goto('http://workmate.example/#' + (s.at || ''));
       await p.locator('#note').waitFor({state: d.me.waiting ? 'visible' : 'hidden'});
       if (s.at?.startsWith('s/')) await p.locator('#log .u, #log .ln').first().waitFor();
