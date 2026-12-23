@@ -88,6 +88,8 @@ For each folder you set:
 - what always needs approval
 - which connectors they may use
 
+In a newly linked folder your own models are on and outside models are off, until you switch them on. A folder without git shows that its files will not come along when another computer takes over, with a button to switch git on.
+
 The rules of the deepest linked folder win. A folder can be linked on several computers as the same project; that is what makes taking over possible.
 
 Linking a folder or widening its rights is done on the computer itself. From a phone you can see links, narrow them and remove them, but not widen them. Otherwise one lost phone would open every computer.
