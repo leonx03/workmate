@@ -128,7 +128,7 @@ func TestOtherWebsitesGetNothing(t *testing.T) {
 func TestOnlyLinkedDevices(t *testing.T) {
 	n := newNet(t)
 	paths := []struct{ method, path string }{{"GET", "/api/live"}, {"GET", "/api/sessions/x/events"}, {"POST", "/api/sessions"}, {"POST", "/api/sessions/x/messages"},
-		{"POST", "/api/sessions/x/answer"}, {"POST", "/api/sessions/x/stop"}, {"POST", "/api/devices/x/approve"}, {"DELETE", "/api/devices/x"},
+		{"POST", "/api/sessions/x/answer"}, {"POST", "/api/sessions/x/stop"}, {"POST", "/api/sessions/x/archive"}, {"DELETE", "/api/sessions/x"}, {"POST", "/api/devices/x/approve"}, {"DELETE", "/api/devices/x"},
 		{"GET", "/api/app/link"}, {"POST", "/api/app/events"}, {"POST", "/api/app/ping"}}
 	for _, p := range paths {
 		for _, key := range []string{"", "key"} {
@@ -253,4 +253,57 @@ func TestRelayIsFast(t *testing.T) {
 	if took[150] > 5*time.Millisecond {
 		t.Error("too slow")
 	}
+}
+
+func TestArchiveAndDelete(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("phone", "")
+	n.join("browser-on-pc", "")
+	hello := wire.Hello{Accounts: []wire.Account{{ID: "a"}}, Folders: []string{"/x"}, Addrs: []string{"addr-of-browser-on-pc"}}
+	cmds, cut := n.connect("pc", "key", hello)
+	n.do("phone", "", "POST", "/api/sessions", map[string]string{"computer": pc, "folder": "/x", "account": "a", "text": "one"})
+	c := command(t, cmds)
+	path := "/api/sessions/" + c.Session
+	try := func(what, peer, key, method, path string, want int) {
+		t.Helper()
+		if got := n.do(peer, key, method, path, map[string]bool{"ok": true}); got != want {
+			t.Errorf("%s: %d, want %d", what, got, want)
+		}
+	}
+	try("archive at work", "phone", "", "POST", path+"/archive", 409)
+	try("delete at work", "phone", "", "DELETE", path, 409)
+	tell := func(evs ...wire.Event) {
+		batch := []wire.Posted{}
+		for _, ev := range evs {
+			batch = append(batch, wire.Posted{Session: c.Session, Event: ev})
+		}
+		n.do("pc", "key", "POST", "/api/app/events", batch)
+	}
+	tell(wire.Event{Kind: wire.Got, ID: wire.User + ":" + c.ID, Src: "r", N: 1}, wire.Event{Kind: wire.Done, Src: "r", N: 2})
+	try("archive", "browser-on-pc", "", "POST", path+"/archive", 204)
+	if s, _ := n.srv.store.Session(c.Session); !s.Archived {
+		t.Error("not archived")
+	}
+	try("the app of the agent deletes", "pc", "key", "DELETE", path, 403)
+	try("a browser beside the agent deletes", "browser-on-pc", "", "DELETE", path, 403)
+	try("delete", "phone", "", "DELETE", path, 204)
+	try("delete again", "phone", "", "DELETE", path, 404)
+	try("read it", "phone", "", "GET", path+"/events", 404)
+	if got := command(t, cmds); got.Type != wire.Forget || got.Session != c.Session {
+		t.Fatalf("%+v", got)
+	}
+
+	// Not confirmed, so it comes again.
+	cut()
+	cmds, cut = n.connect("pc", "key", hello)
+	got := command(t, cmds)
+	if got.Type != wire.Forget || got.Session != c.Session {
+		t.Fatalf("%+v", got)
+	}
+	tell(wire.Event{Kind: wire.Text, Text: "late", Src: "r", N: 3}, wire.Event{Kind: wire.Got, ID: got.Type + ":" + got.ID, Src: "r", N: 4})
+	if left := n.srv.store.Deleted(pc); len(left) != 0 {
+		t.Errorf("still to clean up: %q", left)
+	}
+	cut()
 }

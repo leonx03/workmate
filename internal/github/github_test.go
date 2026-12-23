@@ -93,3 +93,27 @@ func TestQuestion(t *testing.T) {
 		os.WriteFile(f, []byte(q), 0o600)
 	}
 }
+
+func TestChecks(t *testing.T) {
+	last := func(state string) string {
+		return `"commits":{"nodes":[{"commit":{"statusCheckRollup":` + state + `}}]}`
+	}
+	for a, want := range map[string]string{
+		`"state":"OPEN",` + last(`{"state":"PENDING"}`):   wire.ChecksRunning,
+		`"state":"OPEN",` + last(`{"state":"EXPECTED"}`):  wire.ChecksRunning,
+		`"state":"OPEN",` + last(`{"state":"SUCCESS"}`):   wire.ChecksPassed,
+		`"state":"OPEN",` + last(`{"state":"FAILURE"}`):   wire.ChecksFailed,
+		`"state":"OPEN",` + last(`{"state":"ERROR"}`):     wire.ChecksFailed,
+		`"state":"OPEN",` + last(`null`):                  "",
+		`"state":"OPEN"`:                                  "",
+		`"state":"MERGED",` + last(`{"state":"PENDING"}`): "",
+	} {
+		var p pull
+		if err := json.Unmarshal([]byte("{"+a+"}"), &p); err != nil {
+			t.Fatal(err)
+		}
+		if got := p.checks(); got != want {
+			t.Errorf("%s: %q, want %q", a, got, want)
+		}
+	}
+}

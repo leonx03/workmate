@@ -79,6 +79,8 @@ type run struct {
 	asked time.Time     // since when a person is asked something
 	spent time.Duration // on waiting for a person, in this turn
 	ended string        // why Workmate stopped it, if it did
+
+	gone chan struct{} // closed when the program has ended
 }
 
 type turn struct{ text, model, effort string }
@@ -197,7 +199,7 @@ func (h *Host) start(j Job) (*run, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, stderr: &tail{}, asks: map[string]json.RawMessage{}}
+	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, stderr: &tail{}, asks: map[string]json.RawMessage{}, gone: make(chan struct{})}
 	args := codexArgs
 	env := h.env(j.Account)
 	if j.Account.Kind == wire.OpenAI {
@@ -357,6 +359,14 @@ func (h *Host) Interrupt(session string) {
 	}
 }
 
+// Stop ends the agent of a session, and waits until it is gone.
+func (h *Host) Stop(session string) {
+	if r := h.get(session); r != nil {
+		r.stop(closed)
+		<-r.gone
+	}
+}
+
 // Close stops all agents and what they started.
 func (h *Host) Close() {
 	h.mu.Lock()
@@ -409,6 +419,7 @@ func (r *run) read(out io.Reader) {
 		delete(r.host.all, r.session)
 	}
 	r.host.mu.Unlock()
+	defer close(r.gone)
 	if busy {
 		if why == "" {
 			why = r.stderr.last()

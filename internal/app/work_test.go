@@ -69,3 +69,38 @@ func TestMergeKeepsWhatIsUnsure(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 }
+
+func TestForget(t *testing.T) {
+	a, err := Open(Options{Dir: t.TempDir(), Agent: &agent.Host{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.outbox.file.Close()
+	repo := t.TempDir()
+	for _, args := range [][]string{{"init", "-q"}, {"-c", "user.name=me", "-c", "user.email=me@example.com", "commit", "-q", "--allow-empty", "-m", "first"}} {
+		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
+	}
+	for _, c := range []struct {
+		session, linked string
+		goes            bool
+	}{{"abcdefghij", repo, true}, {"elsewhere1", t.TempDir(), false}} {
+		dir, err := a.place(t.Context(), wire.Command{Session: c.session, Folder: repo})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.cfg.Folder = c.linked
+		a.do(t.Context(), wire.Command{Type: wire.Forget, Session: c.session, ID: c.session})
+		a.works.pending.Wait()
+		if _, err := os.Stat(dir); (err != nil) != c.goes {
+			t.Errorf("%s: %v", c.session, err)
+		}
+		if a.works.get(c.session).Dir != "" {
+			t.Error("it is still known")
+		}
+		if last := a.outbox.queue[len(a.outbox.queue)-1]; last.Event.Kind != wire.Got || last.Event.ID != "forget:"+c.session {
+			t.Errorf("not confirmed: %+v", last)
+		}
+	}
+}

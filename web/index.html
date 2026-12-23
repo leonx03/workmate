@@ -44,7 +44,7 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 @media(prefers-reduced-motion:reduce){.st.running::before{animation:none}}
 .head,.foot{padding-inline:var(--edge)}.head{display:flex;align-items:center;gap:10px;padding-block:6px;min-height:57px;flex:none;border-bottom:1px solid var(--line)}
 /* The sign lines up with the edge; the area to tap is larger. */
-.head .i{margin:0 -14px}
+.head .i{margin:0 -14px}.head .i+.i{margin-left:0}
 .head h2{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .seg{display:flex;flex:none;min-height:34px;background:var(--side);font-size:13px;font-weight:650;overflow:hidden}
 .seg span{line-height:34px;padding:0 24px;overflow:hidden;text-overflow:ellipsis;margin-right:-13px;clip-path:polygon(0 0,calc(100% - 13px) 0,100% 50%,calc(100% - 13px) 100%,0 100%,13px 50%);white-space:nowrap}
@@ -69,8 +69,9 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 .cmp{display:flex;align-items:flex-end;margin:0 var(--edge) 14px;border:1.5px solid var(--line);max-width:var(--w);flex:none}
 .cmp:focus-within{border-color:var(--ink)}
 .who{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin:0 var(--edge) 6px;max-width:var(--w);font-size:13px;flex:none}.pick{display:flex}.mdl{min-width:0;font-weight:400;white-space:pre}.mdl span{overflow:hidden;text-overflow:ellipsis}
-dialog{margin:auto;width:min(460px,calc(100vw - 24px));max-height:80vh;overflow-y:auto;background:var(--bg);color:var(--ink);border:1.5px solid var(--ink);padding:0 14px 14px;font-size:15px;white-space:normal}dialog p{margin:0 0 8px var(--in)}dialog::backdrop{background:#0009}
+dialog{margin:auto;width:min(460px,calc(100vw - 24px));max-height:80vh;overflow-y:auto;background:var(--bg);color:var(--ink);border:1.5px solid var(--ink);padding:0 14px 14px;font-size:15px;white-space:normal}dialog h2{margin:14px 0 10px var(--in);overflow-wrap:anywhere}dialog p{margin:0 0 8px var(--in)}.put h2,.put p,dialog.put .ops{margin-left:0}dialog::backdrop{background:#0009}
 summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;list-style:none}summary::before{content:"▸";width:1ch}[open]>summary::before{content:"▾"}summary::-webkit-details-marker{display:none}summary>b{flex:1}
+#list summary{padding:0 var(--edge);min-height:44px;font-size:13px}#list summary:hover{background:var(--up)}#list .hot>summary b{color:var(--hott)}
 dialog .ops{margin:4px 0 12px var(--in);gap:6px}dialog .ops .b{flex:1 1 auto;justify-content:center;padding:0 6px;font-size:14px}
 dialog .seats{flex-direction:column}dialog .seats .b{justify-content:space-between;gap:10px;padding:0 12px}dialog [aria-pressed=true]{background:var(--z);color:var(--on);border-color:var(--z)}
 details{border-bottom:1px solid var(--line)}details details{border:0;margin-left:var(--in)}
@@ -139,16 +140,32 @@ const computer = id => state.computers.find(c => c.id === id) || {name: 'unlinke
 const accounts = c => c.accounts || [];
 const WORD = {idle: 'ready', running: 'working', asking: 'asks you', failed: 'stopped'};
 function status(s) {
-  const off = !computer(s.computer).online && s.state !== 'idle';
-  return el('span', {class: 'st ' + (off && s.state !== 'asking' ? 'off' : s.state)}, off && s.state !== 'asking' ? 'computer off' : WORD[s.state]);
+  const off = !computer(s.computer).online && s.state === 'running';
+  if (group(s) === 'archived') return el('span', {class: 'st'}, 'archived');
+  if (s.queued && !off) return el('span', {class: 'st'}, 'sent');
+  return el('span', {class: 'st ' + (off ? 'off' : s.state)}, off ? 'computer off' : WORD[s.state]);
+}
+// The list is in groups, by who or what has to do something now.
+const GROUPS = [['human', 'Waiting for human'], ['ci', 'Waiting for CI'], ['agent', 'Waiting for agent'], ['busy', 'In progress'], ['inactive', 'Inactive'], ['archived', 'Archived']];
+const atWork = s => (s.state === 'running' || s.state === 'asking') && computer(s.computer).online;
+function group(s) {
+  // What works or asks something is never out of sight.
+  if (s.archived && !atWork(s)) return 'archived';
+  if (s.state === 'asking' || s.state === 'failed') return 'human';
+  if (s.state === 'running') return s.queued || !computer(s.computer).online ? 'agent' : 'busy';
+  const open = prs(s).filter(p => p.state !== 'merged' && p.state !== 'closed');
+  if (open.some(p => p.state === 'changes' || p.checks === 'failed')) return 'human';
+  if (open.some(p => p.checks === 'running')) return 'ci';
+  return open.length ? 'human' : 'inactive';
 }
 const base = p => p.split(/[\\/]/).filter(Boolean).pop() || p;
 // The pull requests of a session and what their reviewers think.
 const PRS = {draft: 'draft', review: 'waiting for review', approved: 'approved', changes: 'changes requested', merged: 'merged', closed: 'closed'};
 const prs = s => (s.prs || []).filter(p => PRS[p.state]);
-const prRow = p => el('span', {class: 'pr ' + p.state}, `#${p.number} ${PRS[p.state]}`);
+const prSays = p => `#${p.number} ${PRS[p.state]}` + ({running: ' · checks running', failed: ' · checks failed'}[p.checks] || '');
+const prRow = p => el('span', {class: 'pr ' + p.state}, prSays(p));
 const prLink = p => el('a', {class: 'pr ' + p.state, href: `https://github.com/${p.repo}/pull/${p.number}`, target: '_blank', rel: 'noopener noreferrer', title: `${p.repo} #${p.number}: ${p.title}`,
-  onclick: e => { if (APP) { e.preventDefault(); attempt(() => call('POST', '/app/pr', {repo: p.repo, number: p.number})) } }}, el('span', {}, `#${p.number} ${PRS[p.state]}`), el('b', {}, p.title));
+  onclick: e => { if (APP) { e.preventDefault(); attempt(() => call('POST', '/app/pr', {repo: p.repo, number: p.number})) } }}, el('span', {}, prSays(p)), el('b', {}, p.title));
 function ago(ms) {
   const m = Math.round((Date.now() - ms) / 60000);
   return m < 1 ? 'now' : m < 60 ? m + 'm' : m < 1440 ? Math.round(m / 60) + 'h' : Math.round(m / 1440) + 'd';
@@ -162,11 +179,19 @@ function drawList() {
     el('p', {}, 'Is this the first one? Then run on the server: workmate-server approve')));
   const rank = s => s.state === 'asking' ? 0 : 1;
   state.sessions.sort((a, b) => rank(a) - rank(b) || b.updated - a.updated);
+  const row = s => el('button', {class: 'row', 'aria-current': String(view === 's/' + s.id), onclick: () => go('s/' + s.id)},
+    el('b', {}, s.title), status(s), el('small', {}, `${computer(s.computer).name} · ${base(s.folder)} · ${ago(s.updated)}`), el('div', {class: 'prs'}, ...prs(s).map(prRow)));
+  const part = ([key, name]) => {
+    const all = state.sessions.filter(s => group(s) === key);
+    if (!all.length) return '';
+    const d = el('details', {class: key === 'human' ? 'hot' : ''}, el('summary', {onclick: () => keep('fold/' + key, !d.open)}, el('b', {}, name), el('span', {class: 'dim'}, String(all.length))), ...all.map(row));
+    d.open = load('fold/' + key, key !== 'archived');
+    return d;
+  };
   const waiting = state.devices.filter(d => d.waiting);
   $('list').replaceChildren(
     ...(waiting.length ? [el('button', {class: 'row', onclick: () => go('settings')}, el('b', {}, waiting.length === 1 ? 'A device wants to join' : waiting.length + ' devices want to join'), el('span', {class: 'st asking'}, 'asks you'), el('small', {}, waiting.map(d => d.name).join(', ')))] : []),
-    ...state.sessions.map(s => el('button', {class: 'row', 'aria-current': String(view === 's/' + s.id), onclick: () => go('s/' + s.id)},
-      el('b', {}, s.title), status(s), el('small', {}, `${computer(s.computer).name} · ${base(s.folder)} · ${ago(s.updated)}`), el('div', {class: 'prs'}, ...prs(s).map(prRow)))),
+    ...GROUPS.map(part),
   );
   if (!state.sessions.length) $('list').append(el('div', {class: 'row'}, el('b', {}, 'No sessions yet'), el('span'), el('small', {}, 'Start one with the button below')));
 }
@@ -244,7 +269,7 @@ function add(events) {
 }
 function partial(text) { ses.text = text; ses.partial.replaceChildren(text); ses.partial.hidden = !text }
 async function older() {
-  if (ses.first <= 1 || ses.busy) return;
+  if (!ses || ses.first <= 1 || ses.busy) return; // a last scroll can come after leaving
   const mine = ses; ses.busy = true;
   try {
     const r = await call('GET', `/api/sessions/${ses.id}/events?before=${ses.first}`);
@@ -310,9 +335,27 @@ function drawHead() {
   const next = accounts(c).find(a => a.id === (ses.who.now().account.startsWith('auto:') ? s.account : ses.who.now().account));
   ses.known.replaceChildren((next?.limits || []).filter(l => period[l.name]).map(l => `${limitName(l.name)} ${Math.round(l.used)}%`).join(' · '));
   h.replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, s.title), status(s),
-      s.state === 'running' || s.state === 'asking' ? el('button', {class: 'i', 'aria-label': 'Stop', title: 'Stop', onclick: e => attempt(() => call('POST', `/api/sessions/${s.id}/stop`), e.currentTarget)}, '■') : null),
+      s.state === 'running' || s.state === 'asking' ? el('button', {class: 'i', 'aria-label': 'Stop', title: 'Stop', onclick: e => attempt(() => call('POST', `/api/sessions/${s.id}/stop`), e.currentTarget)}, '■') : null,
+      el('button', {class: 'i', 'aria-label': 'Archive or delete', title: 'Archive or delete', 'aria-haspopup': 'dialog', onclick: () => putAway(s.id)}, '⋯')),
     el('div', {class: 'seg'}, el('span', c.online ? {} : {class: 'off'}, (c.online ? '● ' : '○ ') + c.name), el('span', {}, base(s.folder)), el('span', {}, chosen(s) || 'no model')),
     el('div', {class: 'prs'}, s.branch ? el('span', {class: 'dim branch'}, 'branch ' + s.branch) : null, ...prs(s).map(prLink)));
+}
+// putAway asks what to do with a session: archive it, take it back or delete it.
+function putAway(id) {
+  const s = state.sessions.find(x => x.id === id), c = computer(s.computer), busy = atWork(s), away = group(s) === 'archived';
+  const box = el('dialog', {class: 'put', 'aria-label': 'Archive or delete', onclick: e => e.target === box && box.close(), onclose: () => box.remove()});
+  const archive = el('button', {class: 'b main', disabled: busy, onclick: () => attempt(async () => {
+    await call('POST', `/api/sessions/${id}/archive`, {ok: !away}); box.close(); if (!away) go('');
+  }, archive)}, away ? 'Take back' : 'Archive');
+  const files = !s.branch ? 'The files in the folder stay.' : `Its copy of the folder on ${c.name} goes too${c.online ? '' : ', once that computer is on again'}. If work in it is not committed and pushed, the copy stays there, in .workmate/${id.slice(0, 8)}.`;
+  const remove = el('button', {class: 'b', disabled: busy || !me.mayApprove, onclick: () => confirm(`Delete "${s.title}"?\n\nThe conversation goes from Workmate for good. ${files}`) && attempt(async () => {
+    await call('DELETE', `/api/sessions/${id}`); box.close(); if (ses?.id === id) { ses = null; go('', true) }
+  }, remove)}, 'Delete');
+  box.append(el('h2', {}, s.title), busy ? el('p', {}, 'This session is still at work. Stop it first.') : '',
+    el('p', {class: 'dim sm'}, away ? 'Taking it back puts it in the list again. A new message does that too.' : 'Archive puts it away. Everything stays, and you can take it back.'),
+    el('p', {class: 'dim sm'}, 'Delete cannot be undone. ' + (me.mayApprove ? files : 'It only works on a phone, because an agent on this computer could otherwise wipe out what it did.')),
+    el('div', {class: 'ops'}, archive, remove), el('button', {class: 'b shut', onclick: () => box.close()}, 'Close'));
+  document.body.append(box); box.showModal();
 }
 const back = () => el('button', {class: 'i back', 'aria-label': 'Back to the list', onclick: () => go('')}, '←');
 
@@ -475,7 +518,15 @@ $('new').onclick = () => go('new'); $('set').onclick = () => go('settings');
 
 // ---- Live ----
 const on = {
-  state(s) { state = s; keep('state', s); draw() },
+  state(s) {
+    const known = id => s.sessions.some(x => x.id === id), lost = ses && !known(ses.id) && state.sessions.some(x => x.id === ses.id);
+    state = s; keep('state', s);
+    // What was deleted does not stay on this device either.
+    const ids = load('kept', []);
+    for (const id of ids) if (!known(id)) { localStorage.removeItem('last/' + id); localStorage.removeItem('draft/' + id) }
+    keep('kept', ids.filter(known));
+    if (lost) { ses = null; go('', true); note('This session was deleted.') } else draw();
+  },
   session(s) {
     const i = state.sessions.findIndex(x => x.id === s.id);
     if (i < 0) state.sessions.push(s); else state.sessions[i] = s;
