@@ -49,6 +49,7 @@ type Config struct {
 	Asking   bool            `json:"asking,omitempty"`  // the rights know of asking first; before that, who was not in them might not work
 	Far      bool            `json:"far,omitempty"`     // sessions elsewhere may ask things of this computer
 	Desk     bool            `json:"desk,omitempty"`    // sessions may ask to use the desktop of this computer
+	Deleted  []Deleted       `json:"deleted,omitempty"` // folders that can be put back
 	Pending  []wire.Cut      `json:"pending,omitempty"` // narrowings that the server does not know yet
 }
 
@@ -70,27 +71,28 @@ type App struct {
 	opt    Options
 	outbox *outbox
 
-	mu     sync.Mutex
-	cfg    Config
-	link   string // how the connection is doing
-	relink context.CancelFunc
-	taken  map[string]bool // commands that were carried out
-	lives  map[string]*liveFeed
-	asks   map[string]question     // of Workmate itself, that are open
-	usage  map[string]wire.Account // by account
-	stale  map[string]string       // by kind, why its agent could not be updated
-	look   chan struct{}           // asks for a fresh look at the usage
-	works  works
-	boxes  sandboxes
-	vpn    vpns
-	repos  repos
-	memory waiting
-	setup  sync.Mutex // held while the setup changes
-	cuts   sync.Mutex
-	fars   fars
-	files  noteFiles
-	desks  desks
-	runs   runs
+	mu      sync.Mutex
+	cfg     Config
+	link    string // how the connection is doing
+	relink  context.CancelFunc
+	taken   map[string]bool // commands that were carried out
+	lives   map[string]*liveFeed
+	asks    map[string]question     // of Workmate itself, that are open
+	usage   map[string]wire.Account // by account
+	stale   map[string]string       // by kind, why its agent could not be updated
+	look    chan struct{}           // asks for a fresh look at the usage
+	works   works
+	boxes   sandboxes
+	vpn     vpns
+	repos   repos
+	memory  waiting
+	setup   sync.Mutex // held while the setup changes
+	cuts    sync.Mutex
+	telling sync.Mutex // held while the server hears of folders or accounts
+	fars    fars
+	files   noteFiles
+	desks   desks
+	runs    runs
 }
 
 // States of the connection.
@@ -396,6 +398,9 @@ func (a *App) connect(life, ctx context.Context) error {
 		return fmt.Errorf("server: %s", resp.Status)
 	}
 	a.setLink(Linked)
+	if !rights.Same(cfg.Folders, a.Config().Folders) { // changed while it connected
+		go a.tellFolders(life)
+	}
 	go a.sendCuts(life)
 
 	go func() {

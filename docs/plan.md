@@ -124,6 +124,23 @@ An approval can count for longer than once. A question then says in plain words 
 
 **This is not a wall.** It saves questions; it does not hold a program. `npm test` runs whatever the project says, and an agent can write that. Directly on the computer such a command can reach everything that you can, also the rights that Workmate keeps there. Only the sandbox is a wall.
 
+### Auto mode
+
+For one account in one folder you can switch on **auto mode**. What would ask then goes on by itself, the same for Claude, ChatGPT and own models: commands, files of the session, the internet, pushing its own branch, putting files back, remembering things, and issues, pull requests, comments and labels at GitHub. What is on never stays never, and so do places with sign-ins.
+
+A person still decides on:
+
+1. Merging, deleting a branch at GitHub, and a tool of a connected service.
+2. Reading or writing outside the folder of the session, in a folder below with rules of its own, and private files.
+3. Rights, skills and instructions, whether an account or model may work here, and what a private session wants to tell others, also as a memory.
+4. Another computer, and starting a session with less of a wall.
+5. Directly on the computer, a command that looks risky: deleting folders, unless they surely are in the folder of the session; throwing away work that is not committed, in your own folder; pushing by force or from your own folder; the rights of an administrator; settings of the system; something from the internet straight into a shell; publishing; and signing in to another machine.
+6. Using the [desktop](#the-desktop), for each task.
+
+Auto mode gives more rights, so it is switched on in the window of that computer only. Any device can switch it off, and that counts at once. A session shows that it is in auto mode.
+
+In the sandbox there is a wall, so there every command goes on. It can then also send what is in its copy to any site; set the internet to never if it must not. Directly on the computer Workmate reads only the text of a command, so a risky one can slip through. The auto modes of the agents themselves let another model of the provider judge each step. Workmate does not use those: own models have none, and the [rights per model](#yes-ask-first-or-never) would not hold for the judge.
+
 ### Yes, ask first, or never
 
 You set this per account, for example your Claude account. Under **Per model** you can let one model differ.
@@ -154,13 +171,23 @@ A session may read the folder in which it started, and everything below that. Fo
 
 **Where it is kept.** The rights are on the computer, next to the link itself, with a history of every change that you can put back. The server only passes narrowings on, in a numbered list. It holds no rights that it could give, so whoever takes over the server cannot widen anything. The price: a new computer starts without the rules of the others.
 
+**Deleting a folder.** At the bottom of the page of a folder you can delete it, in the window of the computer that has it. No agent and no phone can.
+
+- You first see what goes: how many files, which sessions work in it, and above all **work that is nowhere else**: files that are not in a commit, and commits that no remote has, for each repository and worktree in it.
+- **It can be put back.** Workmate moves the folder aside in one step: to `.workmate/deleted` in the outermost linked folder around it, or to `.workmate-deleted` next to it if there is none. That is the same disk, so it works for large folders too, and it does not depend on a recycle bin that some disks do not have. **Settings, Deleted folders** puts it back with its rules, or removes it for good. Nothing is removed by itself, so until then it takes its space.
+- That place is closed for agents, like the places with sign-ins. For a command directly on the computer that is [no wall](#reading).
+- Its sessions go to Archived, and come back with the folder. A session that is still at work has to be stopped first. If another program holds the folder, nothing changes.
+- The clone of a linked repository is unlinked with it, or it would come back.
+- The work folder, a disk, a home folder and what holds sign-ins cannot be deleted here.
+- A folder that is linked by itself has **Only unlink** as the first choice: it goes out of Workmate and its files stay.
+
 **Its name.** A folder is called by its path from the outermost linked folder around it, in small letters, such as `work/shop`. Two folders on two computers with the same name are the same folder to Workmate: narrowings and [notes](#instructions-skills-and-memory) count for both.
 
 **From a session.** You can ask an agent to change the setup, for example "let my second account work here too". The agent has a tool to propose that. Workmate itself shows what would change, in its own words, and nothing happens before you approve. More rights can only be approved in the window of that computer; a phone can refuse them. An agent sees only the folders in which its own account can work, if need be after a question.
 
 ### Repositories from GitHub
 
-A folder can have one or more repositories from GitHub. In **Settings, Folders** you choose them from a list of your own ones, or type `owner/name`. Every session that starts in the folder then gets its own copy of each, on a branch of its own.
+A folder can have one or more repositories from GitHub. Behind its gear, under **GitHub**, or in **Settings, Folders**, you choose them from a list of your own ones, or type `owner/name`. Every session that starts in the folder then gets its own copy of each, on a branch of its own.
 
 - **Clones.** Workmate puts a clone of each in the folder, by the name of the repository. If that clone is there already, it is used as it is. If something else has that name, Workmate refuses and writes over nothing. A clone is made elsewhere first, so half a one never shows.
 - **A session begins at the newest default branch on GitHub**, not at what the clone happens to be on. Commits that are only in the clone do not come along. Without a connection it begins at what was fetched last. Your own files and branches in the clone do not change.
@@ -170,7 +197,20 @@ A folder can have one or more repositories from GitHub. In **Settings, Folders**
 - **Folders inside.** A linked folder without repositories of its own gets those of the nearest linked folder around it, if the account may work in that one too. Pushing then needs the right in both. If a clone is a linked folder itself, its own rules decide who gets a copy.
 - **The sign-in** is the one that is on the computer already. Git gets it for one command, only for GitHub, and it is written nowhere. It does not go to the server or into the sandbox.
 - **Linking gives more**, so it is only possible in the window of that computer; an agent can propose it. Unlinking is possible on a phone too. It removes no files, and stops pushing from sessions that have a copy.
+- **In a folder that follows the one around it** you can add one as well. That folder then gets its own rules, which begin as a copy, without the repositories of the folder around it.
+- **A new folder** in the window can begin empty, with a repository from GitHub, or with git and [only on this computer](#only-on-this-computer).
 - A folder that is a repository itself, or is in one, cannot have others. A session that starts there works as in any other repository, also if it is a clone that Workmate made: it begins at the commit that the clone is on.
+
+### Only on this computer
+
+For each folder you choose: **with GitHub**, or **only on this computer**. The second keeps the work away from GitHub, also if the repository has a remote there.
+
+- Git goes on as usual: commits, branches, and a copy for each session.
+- The app pushes nothing, looks for no pull requests, merges nothing, fetches nothing and links no repository. The sandbox cannot use GitHub there. For the sandbox this is a wall, because the sign-in is only with the app.
+- Directly on the computer, Workmate refuses each command that it recognises as a push or as `gh`, before it looks at anything that was approved: no question, and an earlier "always" or "all commands" does not count. Git in such a session also refuses every push, and `gh` has no sign-in, so a script does not do it by accident. **It is not a wall**: a program that wants to can get around it, as with everything directly on the computer. If it has to be one, let the folder only work in the sandbox.
+- It is about GitHub and pushing, not about the internet or the model: what a provider sees does not change.
+- It goes by the nearest folder with own rules, like all rules. For one repository of a folder, open the folder of its clone and choose it there. A copy of a repository keeps away from GitHub if the folder of the session, the one that it is linked to, or its own folder says so.
+- Switching it on takes something away, so a phone can do that for a folder with its own rules. Back to GitHub is only possible in the window of that computer. An agent can propose both.
 
 ## Sandbox
 
@@ -451,7 +491,7 @@ What an agent gets to know beside your message is a **note**. There are three ki
 - **They are the same for every model.** Workmate gives the text to the agent itself, so Claude, ChatGPT and own models read the same words. A skill can be limited to some models: to `claude`, `chatgpt` or `local`, or to a part of the name of a model. The app checks that. Another model does not see the skill, cannot read it and cannot start it. What a model has read stays in the conversation, also when you switch to another model.
 - **They belong to a folder.** A note counts in its folder and in the folders in it. A note without a folder counts everywhere. If two have the same name, the nearest one counts. Folders next to each other do not see each other's notes, also not by asking.
 - **You see them as files.** Each linked folder shows its own notes in `.workmate`: `instructions.md`, `skills/<name>/SKILL.md` with the other files of that skill, and `memory/<name>.md`. Git does not see that folder. You can change them there with any editor.
-- **A file is not a way in.** An agent can write files, so a file by itself would be a way to steer later sessions. Sessions therefore get what you approved, from the server. A file that differs is a question in the window of that computer: keep it, or put back what it was. An agent that wants a change has a tool to propose it, and you see the difference first. Only a device that may approve can write a note itself.
+- **A file is not a way in.** An agent can write files, so a file by itself would be a way to steer later sessions. Sessions therefore get what you approved, from the server, and what a session in [auto mode](#auto-mode) remembered. A file that differs is a question in the window of that computer: keep it, or put back what it was. An agent that wants a change has a tool to propose it, and you see the difference first. Only a device that may approve can write a note itself.
 - **A skill can bring files**, such as scripts. In the sandbox they are in `/tmp/skills`, where commands can run them and not change them, and only those of skills that the model may have. Directly on the computer each session gets a copy in the folder of the app.
 - **Every version is kept**, with who wrote it, and you can put an older one back.
 
@@ -657,7 +697,8 @@ Each step works on its own. After each one we decide whether to go on.
 | **0.2.7** Repositories | Repositories from GitHub in a folder, and a copy of each for every session | A session changes one of two repositories in the sandbox and pushes only that one; an account gets none from a folder where it may not work |
 | **0.2.8** Other computers | A session looks, gets a file, runs or starts something on another computer. Shared files for each folder | Tests that try it without the switch, without a yes, for a sign-in, from the computer that asks, and twice; and for the files of a folder beside it |
 | **0.2.9** Own model on and off | Start and stop the server of an own model with the script that you have, from the window and the phone | A made-up server starts, loads, stops with all that it started, and is known again after a restart; a changed file, a server that somebody else started, and a computer with agents are refused |
-| **0.2.10** The desktop | Every model that reads pictures uses one program on Windows after a question, and you watch and stop it on a phone | Tests that try to get out: Workmate itself, another program, a terminal, after the time, after Stop, without the switch or the right; the real agents do ten steps after one yes; the real DeskDive on a Windows build machine |
+| **0.2.10** Tidy folders | Deleting a folder and putting it back, repositories from the page of a folder, and work that stays only on this computer | A deleted folder comes back with its files, rules and sessions, and no agent reads it meanwhile; in a folder that stays here a push is refused, also in a script, after an earlier yes, and for one of two repositories |
+| **0.2.11** The desktop | Every model that reads pictures uses one program on Windows after a question, and you watch and stop it on a phone | Tests that try to get out: Workmate itself, another program, a terminal, after the time, after Stop, without the switch or the right; the real agents do ten steps after one yes; the real DeskDive on a Windows build machine |
 | **0.3** Taking over | A second computer goes on with a session. The app can be the server too | Cut the first computer off mid-turn; the second goes on within a minute, with the files |
 | **0.4** Private models | A separate store for sessions with own models | A test fails to read a private model's sessions |
 | **0.5** Folder rights and moving | Real folders may be linked, with rights per account and model, and a sandbox (built, ahead of 0.3 and 0.4), and the server can move to an always-on computer | Tests that try to get out of the sandbox, and fail. After a move, phone and app work without linking again |

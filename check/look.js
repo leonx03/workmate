@@ -201,6 +201,9 @@ const begins = (...want) => async p => { // what the page of a new session shows
   const got = [await p.locator('.pg .mdl').innerText(), await p.getByLabel('Where it works').inputValue(), await p.getByLabel('Kind of session').inputValue()];
   if (want.some((w, i) => !got[i].includes(w))) throw new Error('a new session begins with ' + got.join(', '));
 };
+const bin = text => async p => { await p.getByRole('button', {name: / this folder$/}).click(); await p.getByRole('dialog').getByText(text).first().waitFor() };
+const lots = {files: 48211, bytes: 2.4e9, more: true, rules: 2, sessions: ['s1', 's2', 's3'], unsafe: [{path: shop, changed: 3, commits: 12}, {path: deep, commits: 1, alone: true}, {path: deep + '\\other', problem: 'Workmate could not see whether everything in it is on GitHub'}]};
+const toGitHub = p => p.getByRole('heading', {name: 'GitHub'}).evaluate(e => e.scrollIntoView());
 const states = {
   'list': {},
   'list-empty': {data: d => { d.state.sessions = [] }},
@@ -353,6 +356,10 @@ const states = {
   'new': {at: 'new'},
   'new-in-folder': {at: 'new/' + encodeURIComponent(root + '\\school')},
   'new-folder': {at: 'new/' + encodeURIComponent(shop), act: async p => { await press('New folder')(p); await p.getByLabel('Name of the new folder').fill('a-new-one') }},
+  'new-folder-github': {at: 'new/' + encodeURIComponent(shop), on: 'window', act: async p => {
+    await press('New folder')(p); await p.getByLabel('What the new folder is for').selectOption('github'); await p.getByLabel('Name of the new folder').fill('school');
+    if (await p.getByLabel('What the new folder is for').locator('option').count() !== 3) throw new Error('a choice is missing');
+  }},
   'new-needs-sign-in': {at: 'new', pick: {account: 'a2', model: 'm1', effort: 'high'}},
   'new-no-folder': {at: 'new', data: d => { for (const c of d.state.computers) c.folders = [] }},
   'new-from-start': {at: 'new/' + encodeURIComponent(deep), data: starts(own), act: begins('Sonnet 5.6 · high · agents', 'direct', 'manager')},
@@ -366,6 +373,23 @@ const states = {
   'folder': {at: at(shop), data: starts(own)},
   'folder-rules': {at: at(shop), data: starts(own), act: p => p.getByRole('heading', {name: 'Rules'}).evaluate(e => e.scrollIntoView())},
   'folder-notes': {at: at(shop), data: d => { starts(own)(d); d.state.notes[2].folder = 'work/clients/webshop' }, act: to('See all')},
+  // GitHub or not, and deleting a folder.
+  'folder-github': {at: at(shop), act: toGitHub},
+  'folder-github-follows': {at: at(root + '\\school'), data: d => { d.folder = {git: false, empty: true} }, act: toGitHub},
+  'folder-github-from-above': {at: at(deep), data: d => { d.folder = {git: false} }, act: toGitHub},
+  'folder-github-looking': {at: at(root + '\\school'), on: 'window', data: d => { d.folder = 'wait' }, act: toGitHub},
+  'folder-github-choose': {at: at(root + '\\school'), on: 'window', act: async p => { await press('Add a repository')(p); await p.locator('.repos input').waitFor(); await toGitHub(p) }},
+  'folder-github-itself': {at: at(notes), on: 'window', data: d => { d.folder = {git: true, repos: ['example/a-repository-with-a-name-that-is-really-too-long-for-a-phone']} }, act: async p => { await p.getByText('On GitHub: ').waitFor(); await toGitHub(p) }},
+  'folder-local': {at: at(notes), data: d => { d.app.folders[2].local = d.state.computers[0].rights[2].local = true; d.folder = {git: true} }, act: toGitHub},
+  'folder-local-empty': {at: at(notes), on: 'window', data: d => { d.app.folders[2].local = true; d.folder = {git: false, empty: true} }, act: async p => { await p.getByRole('button', {name: 'Begin with git here'}).waitFor(); await toGitHub(p) }},
+  'folder-local-repo': {at: at(shop), data: d => { for (const l of [d.app.folders, d.state.computers[0].rights]) l.push({...l[1], path: shop + '\\webshop', repos: undefined, local: true}) }, act: toGitHub},
+  'folder-delete-place': {at: at(deep), act: to('Delete')},
+  'folder-delete': {at: at(root + '\\school'), on: 'window', data: d => { d.contents = {files: 12, bytes: 34000} }, act: bin('What goes away')},
+  'folder-delete-looking': {at: at(root + '\\school'), on: 'window', data: d => { d.contents = 'busy' }, act: bin('Looking at')},
+  'folder-delete-full': {at: at(shop), on: 'window', data: d => { d.contents = lots }, act: bin('What goes away')},
+  'folder-delete-narrow': {at: at(shop), on: 'window', width: 420, data: d => { d.contents = {...lots, busy: ['s3']} }, act: bin('What goes away')},
+  'folder-delete-may-not': {at: at(shop), on: 'window', data: d => { d.contents = {why: 'this folder holds sign-ins or more than work, so Workmate does not delete it'} }, act: bin('holds sign-ins')},
+  'folder-unlink': {at: at('E:\\loose\\an-old-test-folder'), on: 'window', data: d => { d.app.folders.push({...d.app.folders[2], path: 'E:\\loose\\an-old-test-folder'}); d.state.computers[0].rights = d.app.folders; d.contents = {loose: true, files: 3, bytes: 900} }, act: bin('Deleting takes away')},
   'folder-usual': {at: at(root)},
   'folder-follows': {at: at(deep), data: starts(own)},
   'folder-follows-rules': {at: at(deep), data: starts(own), act: to('See all')},
@@ -395,6 +419,10 @@ const states = {
   'settings-vpn-empty': {at: 'settings', on: 'window', act: to('VPN')},
   'new-asks-first': {at: 'new/' + encodeURIComponent(shop), data: d => { const w = d.state.computers[0].rights[1].who; for (const id of ['a1', 'a2']) w[id] = {...w[id], use: 'ask'} }},
   'session-asks-to-start': {at: 's/s1', talk: asks({tool: 'Start', text: 'ChatGPT with GPT-A', detail: 'ChatGPT with GPT-A wants to work in:\n\n' + shop + '\n\nIt can then read this folder and all that is below it, and its provider sees what it reads. Yes counts for this session.'})},
+  'settings-auto': {at: 'settings', on: 'window', data: d => { d.app.folders[1].direct = true; d.app.folders[1].always = {a1: ['auto', 'run git fetch']} }, act: async p => { await unfold('webshop')(p); await p.locator('button:visible', {hasText: 'Auto mode'}).first().evaluate(e => e.scrollIntoView()) }},
+  'settings-auto-off': {at: 'settings', on: 'window', act: async p => { await unfold('webshop')(p); await p.locator('button:visible', {hasText: 'Auto mode'}).first().evaluate(e => e.scrollIntoView()) }},
+  'settings-auto-phone': {at: 'settings', on: 'phone', data: d => { d.state.computers[0].rights[1].always = {a1: ['auto']} }, act: async p => { await unfold('webshop')(p); await p.locator('button:visible', {hasText: 'Auto mode'}).first().evaluate(e => e.scrollIntoView()) }},
+  'session-auto': {at: 's/s1', data: d => { for (const c of d.state.computers) for (const f of c.rights || []) f.always = {a1: ['auto'], a2: ['auto']} }},
   'settings-always': {at: 'settings', on: 'window', data: d => { d.app.folders[1].direct = true; d.app.folders[1].always = {a1: ['run git fetch', 'site raw.a-site-with-a-very-long-name.example.com', 'tool mcp__tickets__close_ticket']} }, act: async p => { await unfold('webshop')(p); const s = p.locator('summary:visible', {hasText: 'Without a question'}).first(); await s.click(); await s.evaluate(e => e.scrollIntoView()) }},
   'settings-always-all': {at: 'settings', on: 'window', data: d => { d.app.folders[1].direct = true; d.app.folders[1].always = {a1: ['*']} }, act: async p => { await unfold('webshop')(p); const s = p.locator('summary:visible', {hasText: 'Without a question'}).first(); await s.click(); await s.evaluate(e => e.scrollIntoView()) }},
   'settings-always-phone': {at: 'settings', on: 'phone', data: d => { d.state.computers[0].rights[1].always = {a1: ['run git fetch', '*']} }, act: async p => { await unfold('webshop')(p); const s = p.locator('summary:visible', {hasText: 'Without a question'}).first(); await s.click(); await s.evaluate(e => e.scrollIntoView()) }},
@@ -403,6 +431,8 @@ const states = {
   'settings-repos-choose': {at: 'settings', on: 'window', act: async p => { await unfold('webshop')(p); await press('Add a repository')(p); await p.locator('.repos input').waitFor() }},
   'settings-repos-typed': {at: 'settings', on: 'window', act: async p => { await unfold('notes')(p); await press('Add a repository')(p); await p.locator('.repos input').fill('other/thing') }},
   'settings-repos-no-github': {at: 'settings', on: 'window', data: d => { d.app.github = false }, act: unfold('notes')},
+  'settings-deleted': {at: 'settings', on: 'window', data: d => { d.deleted = [{id: 'x1', path: deep, at: NOW - 3 * MIN}, {id: 'x2', path: root + '\\school', at: NOW - 9000 * MIN}] }, act: async p => { await unfold('Deleted folders')(p); await p.getByText('Remove for good').first().waitFor(); await to('Deleted folders')(p) }},
+  'settings-deleted-none': {at: 'settings', on: 'window', act: async p => { await unfold('Deleted folders')(p); await p.getByText('waits here until').waitFor(); await to('Deleted folders')(p) }},
   'settings-changes': {at: 'settings', on: 'window', act: async p => { await unfold('Changes of the setup')(p); await p.getByText('Put back').first().waitFor(); await to('Put back')(p) }},
   'settings-sandbox-busy': {at: 'settings', on: 'window', data: d => { d.app.sandbox = {busy: true} }},
   'settings-sandbox-problem': {at: 'settings', on: 'window', data: d => { d.app.sandbox = {problem: 'Docker does not answer. Start Docker Desktop, or install it from its own site, and try again.'} }},
@@ -520,12 +550,12 @@ function rules(touch) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({drafts, versions, report, fleet, me, app, state, setup, events, inIt}) {
+function stand({drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, contents}) {
   if (self !== top) return;
   const live = `event: state\ndata: ${JSON.stringify(state)}\n\n`, answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
   let line = 0;
   const heard = new Set;
-  window.fetch = async url => {
+  window.fetch = async (url, opts) => {
     const at = String(url).split('?')[0];
     if (at === '/api/me') return answer(me);
     if (at === '/app/status') return answer(app);
@@ -533,6 +563,10 @@ function stand({drafts, versions, report, fleet, me, app, state, setup, events, 
     if (/\/diagnostics$/.test(at)) return answer(report);
     if (at === '/app/repos') return answer([...Array(12)].map((_, i) => ({name: 'example/' + ['webshop','notes','website','handbook','a-very-long-name-of-a-repository-that-does-not-fit'][i%5] + (i > 4 ? i : ''), private: i % 2 === 0, old: i === 3, about: i === 1 ? 'Notes about everything that has to be done this year and the next, in one place' : ''})));
     if (at === '/app/setup') return answer(setup);
+    if (at === '/app/deleted') return answer(deleted || []);
+    if (at === '/app/folder') return folder === 'wait' ? new Promise(() => {}) : answer(folder || {git: false});
+    if (at === '/app/folder/contents') return contents === 'busy' ? new Promise(() => {}) : answer({path: new URL(url, location).searchParams.get('path'), ...contents});
+    if (at === '/app/folder/delete' && opts?.method === 'POST' && contents?.problem) return new Response(contents.problem, {status: 400});
     if (at === '/app/notes') return answer(app.changed ? drafts : []);
     if (at === '/api/notes') return answer({notes: state.notes, versions});
     if (at === '/app/live') return answer({id: String(++line)});

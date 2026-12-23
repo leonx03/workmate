@@ -67,6 +67,9 @@ func isClone(ctx context.Context, dir, repo string) bool {
 func (a *App) linkableRepo(f *wire.Folder, repo string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	if f.Local {
+		return errors.New("this folder stays on this computer; let it work with GitHub first")
+	}
 	name := repo[strings.LastIndexByte(repo, '/')+1:]
 	if !goodRepo.MatchString(repo) || strings.Trim(name, ".") == "" || strings.HasSuffix(name, ".") || slices.Contains([]string{".git", git.Dir}, strings.ToLower(name)) {
 		return errors.New("give a repository on GitHub, as owner/name")
@@ -124,8 +127,12 @@ func (a *App) getRepo(ctx context.Context, folder, repo string, newest bool) err
 		return a.repoSays(dir, false, err)
 	}
 	there := hasGit(dir)
-	if there && !newest {
+	list := a.Config().Folders
+	local := rights.Local(list, folder) || rights.Local(list, dir)
+	if there && (!newest || local) {
 		return a.repoSays(dir, false, nil)
+	} else if local {
+		return a.repoSays(dir, false, errors.New("this folder stays on this computer, so "+repo+" is not fetched from GitHub"))
 	}
 	url, token := a.opt.GitHub.Access(ctx, repo)
 	if there {
@@ -383,8 +390,23 @@ func (a *App) ownerLevel(x repoCopy, w work) wire.Rule {
 
 // mayPushCopy is mayPush for one of the linked repositories.
 func (a *App) mayPushCopy(w work, x repoCopy) string {
+	if localCopy(a.Config().Folders, x) {
+		return wire.No
+	}
 	r := a.ownerLevel(x, w)
 	return rights.Least(a.mayPush(w), rights.Least(r.Push, rights.Least(r.Write, wire.Yes)))
+}
+
+// localCopy reports whether a repository stays away from GitHub: by the folder
+// it is linked to, or by rules of its own.
+func localCopy(list []wire.Folder, x repoCopy) bool {
+	return rights.Local(list, x.Clone) || rights.Local(list, filepath.Dir(x.Clone))
+}
+
+// stays reports whether something that a session works on stays away from
+// GitHub.
+func stays(list []wire.Folder, w work) bool {
+	return rights.Local(list, w.Folder) || slices.ContainsFunc(w.Copies, func(x repoCopy) bool { return localCopy(list, x) })
 }
 
 // atGitHub finds a repository of a session by its name on GitHub, and returns

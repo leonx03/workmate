@@ -1,0 +1,330 @@
+package app
+
+import (
+	"encoding/json"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/leonx03/workmate/internal/git"
+	"github.com/leonx03/workmate/internal/rights"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+func sh(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	c := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=a", "-c", "user.email=a@example.com"}, args...)...)
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v %s", args, err, out)
+	}
+}
+
+func write(t *testing.T, text string, parts ...string) string {
+	t.Helper()
+	p := filepath.Join(parts...)
+	if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func there(p string) bool { _, err := os.Lstat(p); return err == nil }
+
+func TestDeleteAFolderAndPutItBack(t *testing.T) {
+	a, home := newApp(t)
+	root := folder(t, home, "work")
+	shop := folder(t, root, "clients", "webshop")
+	if err := a.SetRoot(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := git.Init(t.Context(), shop); err != nil {
+		t.Fatal(err)
+	}
+	file := write(t, "hello", shop, "new.txt")
+	if err := a.ChangeHere(wire.Change{Folder: shop, What: wire.Local, To: wire.Yes}); err != nil {
+		t.Fatal(err)
+	}
+	rules := rights.Clone(a.Config().Folders)
+	a.works.change("s1", func(w *work) { *w = work{Folder: shop, Account: "c", Place: wire.Sandbox} })
+	a.works.change("s2", func(w *work) { *w = work{Folder: root, Account: "c", Place: wire.Direct} })
+
+	clients := filepath.Dir(shop)
+	x := a.Contents(t.Context(), clients)
+	if x.Why != "" || x.Files < 2 || x.Rules != 1 || !slices.Equal(x.Sessions, []string{"s1"}) || x.Loose || x.More {
+		t.Errorf("%+v", x)
+	}
+	if len(x.Unsafe) != 1 || x.Unsafe[0].Path != shop || x.Unsafe[0].Unsaved != (git.Unsaved{Changed: 1, Commits: 1, Alone: true}) {
+		t.Errorf("work that is only here: %+v", x.Unsafe)
+	}
+
+	if err := a.DeleteFolder(t.Context(), clients, []string{"s1", "s2", "unknown"}); err != nil {
+		t.Fatal(err)
+	}
+	if there(clients) || rights.Find(a.Config().Folders, shop) != nil {
+		t.Error("the folder or its rules are still there")
+	}
+	gone := a.DeletedFolders()
+	if len(gone) != 1 || !slices.Equal(gone[0].Sessions, []string{"s1"}) {
+		t.Fatalf("%+v", gone)
+	}
+	// Nobody reads what was deleted, and the work folder is not suddenly one
+	// that holds sign-ins.
+	old := filepath.Join(gone[0].Dir, "clients", "webshop", "new.txt")
+	if !there(old) {
+		t.Fatal("it is really gone")
+	}
+	if a.mayRead(a.works.get("s2"), old) || !a.mayRead(a.works.get("s2"), filepath.Join(root, "other.txt")) {
+		t.Error("an agent may read a deleted folder, or not what is next to it")
+	}
+	if _, err := a.linkable(filepath.Dir(old)); err == nil {
+		t.Error("a deleted folder can be linked")
+	}
+	if a.wide(root) {
+		t.Error("the work folder counts as one with sign-ins")
+	}
+
+	folder(t, clients)
+	if _, err := a.PutBack(gone[0].ID); err == nil || !there(old) {
+		t.Error("it was put back over something else")
+	}
+	os.Remove(clients)
+	if _, err := a.PutBack(gone[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if !there(file) || !rights.Same(rules, a.Config().Folders) || len(a.Config().Deleted) != 0 || there(gone[0].Dir) {
+		t.Errorf("not as it was: %+v", a.Config())
+	}
+	if h := a.History(2); !strings.Contains(h[0].Text[0], "put back") || !strings.Contains(h[1].Text[0], "deleted") {
+		t.Errorf("history: %+v", h)
+	}
+}
+
+func TestRemoveADeletedFolder(t *testing.T) {
+	a, home := newApp(t)
+	loose, other := folder(t, home, "code", "loose"), folder(t, home, "code", "other")
+	keep := write(t, "keep", other, "keep.txt")
+	os.Symlink(other, filepath.Join(loose, "link"))
+	a.LinkFolder(loose)
+	if x := a.Contents(t.Context(), loose); !x.Loose || x.Why != "" {
+		t.Errorf("%+v", x)
+	}
+	if err := a.DeleteFolder(t.Context(), loose, nil); err != nil {
+		t.Fatal(err)
+	}
+	x := a.DeletedFolders()[0]
+	if filepath.Dir(filepath.Dir(x.Dir)) != filepath.Join(home, "code") || len(a.Config().Folders) != 0 {
+		t.Errorf("%+v", x)
+	}
+	if err := a.RemoveDeleted(x.ID); err != nil {
+		t.Fatal(err)
+	}
+	if there(filepath.Dir(x.Dir)) || !there(keep) || len(a.DeletedFolders()) != 0 {
+		t.Error("too much or too little was removed")
+	}
+}
+
+func TestWhatCannotBeDeleted(t *testing.T) {
+	a, home := newApp(t)
+	root := folder(t, home, "work")
+	folder(t, root, "x")
+	folder(t, home, ".ssh")
+	a.LinkFolder(home)
+	a.SetRoot(root)
+	bad := []string{root, home, filepath.Dir(root), "/", filepath.Join(root, "nothing"), filepath.Join(root, ".git"), folder(t, home, ".ssh"), folder(t, root, git.Dir, "skills")}
+	if link := filepath.Join(root, "link"); os.Symlink(filepath.Join(root, "x"), link) == nil {
+		bad = append(bad, link)
+	}
+	for _, p := range bad {
+		if a.DeleteFolder(t.Context(), p, nil) == nil {
+			t.Errorf("%s was deleted", p)
+		}
+		if a.Contents(t.Context(), p).Why == "" {
+			t.Errorf("%s: the window offers to delete it", p)
+		}
+	}
+}
+
+func TestDeletingACloneUnlinksItsRepository(t *testing.T) {
+	a, home := newApp(t)
+	root := folder(t, home, "work")
+	a.SetRoot(root)
+	clone := folder(t, root, "webshop")
+	sh(t, clone, "init", "--quiet")
+	sh(t, clone, "remote", "add", "origin", "https://github.com/example/webshop.git")
+	if err := a.ChangeHere(wire.Change{Folder: root, What: wire.Repo, Repo: "example/webshop", To: wire.Yes}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.DeleteFolder(t.Context(), clone, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Config().Folders[0].Repos) != 0 {
+		t.Error("it is still linked, so it would come back")
+	}
+	if _, err := a.PutBack(a.DeletedFolders()[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(a.Config().Folders[0].Repos, []string{"example/webshop"}) || !there(clone) {
+		t.Error("the repository did not come back")
+	}
+}
+
+func TestOnlyOnThisComputer(t *testing.T) {
+	a, dir, run := direct(t)
+	sub := folder(t, dir, "deeper")
+	for _, x := range []string{wire.Run, wire.Push} {
+		if err := a.Change("me", true, false, wire.Change{Folder: dir, Account: "o", What: x, To: wire.Yes}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := a.works.get("s")
+	if a.mayPush(w) != wire.Yes || !mayMerge(a.Config().Folders, w, dir, "example/webshop") {
+		t.Fatal("the test proves nothing")
+	}
+	if err := a.Change("phone", false, false, wire.Change{Folder: dir, What: wire.Local, To: wire.Yes}); err != nil {
+		t.Fatal(err)
+	}
+	if a.mayPush(w) != wire.No || mayMerge(a.Config().Folders, w, dir, "example/webshop") {
+		t.Error("it can still go to GitHub")
+	}
+	w.Folder = sub
+	if a.mayPush(w) != wire.No {
+		t.Error("a folder in it can still push")
+	}
+	for _, c := range []string{"git push", "git -C . push origin HEAD", "cd x && git push", "gh pr create --fill", "gh api repos/a/b", "/usr/bin/gh pr view 1", "gh.exe pr merge 3", "(gh repo view)", `"gh" pr list`} {
+		if got := run(c); got != wire.No {
+			t.Errorf("%s: %s", c, got)
+		}
+	}
+	for _, c := range []string{"git commit -m x", "git worktree list", "git fetch", "go test ./...", "echo high 5"} {
+		if got := run(c); got == wire.No {
+			t.Errorf("%s is refused", c)
+		}
+	}
+	// Nothing that was approved before gets around it.
+	a.Change("me", true, false, always(dir, "run git push", wire.Yes))
+	if got := run("git push"); got != wire.No {
+		t.Errorf("approved for good: %s", got)
+	}
+	if err := a.Change("me", true, false, always(dir, "auto", wire.Yes)); err != nil {
+		t.Fatal(err)
+	}
+	if run("git push") != wire.No || run("gh pr create --fill") != wire.No || run("git commit -m x") != wire.Yes {
+		t.Error("auto mode gets around it, or does not work")
+	}
+	if err := a.Change("phone", false, false, wire.Change{Folder: dir, What: wire.Local, To: wire.No}); err != errWider {
+		t.Errorf("from a phone it goes to GitHub again: %v", err)
+	}
+	if err := a.Change("me", true, false, wire.Change{Folder: dir, What: wire.Repo, Repo: "example/webshop", To: wire.Yes}); err == nil {
+		t.Error("a repository was linked to a folder that stays here")
+	}
+}
+
+func TestOneRepositoryStaysHere(t *testing.T) {
+	a, home := newApp(t)
+	root := folder(t, home, "work")
+	a.SetRoot(root)
+	clones := []string{folder(t, root, "one"), folder(t, root, "two")}
+	for _, x := range []string{wire.Write, wire.Push} {
+		a.ChangeHere(wire.Change{Folder: root, Account: "o", What: x, To: wire.Yes})
+	}
+	for i, c := range clones {
+		sh(t, c, "init", "--quiet")
+		sh(t, c, "remote", "add", "origin", "https://github.com/example/"+filepath.Base(clones[i])+".git")
+		if err := a.ChangeHere(wire.Change{Folder: root, What: wire.Repo, Repo: "example/" + filepath.Base(c), To: wire.Yes}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.ChangeHere(wire.Change{Folder: clones[0], What: wire.Local, To: wire.Yes}); err != nil {
+		t.Fatal(err)
+	}
+	w := work{Folder: root, Account: "o", Place: wire.Sandbox, Copies: []repoCopy{{Repo: "example/one", Clone: clones[0]}, {Repo: "example/two", Clone: clones[1]}}}
+	if a.mayPushCopy(w, w.Copies[0]) != wire.No || a.mayPushCopy(w, w.Copies[1]) != wire.Yes {
+		t.Error("the choice is not per repository")
+	}
+	if list := a.Config().Folders; mayMerge(list, w, root, "example/one") || !mayMerge(list, w, root, "example/two") {
+		t.Error("merging does not go by it")
+	}
+	w.Copies[0].Branches, w.Copies[1].Branches = []string{"b"}, []string{"b"}
+	w.Copies[0].Repos, w.Copies[1].Repos = []string{"example/one"}, []string{"example/two"}
+	a.works.change("s", func(x *work) { *x = w })
+	if r := a.refsOf("s"); len(r) != 1 || r[0].Repo != "example/two" {
+		t.Errorf("asked GitHub about %+v", r)
+	}
+}
+
+func TestNewFolderThatStaysHere(t *testing.T) {
+	a, home := newApp(t)
+	root := folder(t, home, "work")
+	a.SetRoot(root)
+	path, err := a.NewFolder(t.Context(), root, "diary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ready, _ := git.Ready(t.Context(), path); !ready || !rights.Local(a.Config().Folders, path) || rights.Local(a.Config().Folders, root) {
+		t.Error("no git, or not only on this computer")
+	}
+	for _, name := range []string{"diary", "../up", ""} {
+		if _, err := a.NewFolder(t.Context(), root, name); err == nil {
+			t.Errorf("made %q", name)
+		}
+	}
+	x, err := a.About(t.Context(), path)
+	if err != nil || !x.Git || a.BeginGit(t.Context(), path) == nil {
+		t.Errorf("%+v %v", x, err)
+	}
+	if err := a.BeginGit(t.Context(), folder(t, root, "empty")); err != nil {
+		t.Error(err)
+	}
+	full := folder(t, root, "full")
+	write(t, "x", full, "x")
+	if a.BeginGit(t.Context(), full) == nil {
+		t.Error("began git in a folder with files")
+	}
+}
+
+func TestTheWindowDeletesAFolder(t *testing.T) {
+	a, home := newApp(t)
+	root := folder(t, home, "work")
+	a.SetRoot(root)
+	h := a.Window(Desktop{})
+	call := func(method, path, body string) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
+		if w.Code >= 300 {
+			t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	in, _ := json.Marshal(map[string]string{"in": root, "name": "diary"})
+	call("POST", "/app/folder/new", string(in))
+	diary := filepath.Join(root, "diary")
+	if x := call("GET", "/app/folder?path="+url.QueryEscape(diary), ""); !strings.Contains(x, `"git":true`) {
+		t.Error(x)
+	}
+	if x := call("GET", "/app/folder/contents?path="+url.QueryEscape(diary), ""); !strings.Contains(x, `"commits":1,"alone":true`) || !strings.Contains(x, `"files":`) {
+		t.Error(x)
+	}
+	q, _ := json.Marshal(map[string]any{"path": diary, "sessions": []string{}})
+	call("POST", "/app/folder/delete", string(q))
+	var list []Deleted
+	json.Unmarshal([]byte(call("GET", "/app/deleted", "")), &list)
+	if len(list) != 1 || there(diary) {
+		t.Fatalf("%+v", list)
+	}
+	call("POST", "/app/deleted/"+list[0].ID, "")
+	if !there(diary) || !rights.Local(a.Config().Folders, diary) {
+		t.Error("it did not come back as it was")
+	}
+	call("POST", "/app/folder/delete", string(q))
+	json.Unmarshal([]byte(call("GET", "/app/deleted", "")), &list)
+	call("DELETE", "/app/deleted/"+list[0].ID, "")
+	if call("GET", "/app/deleted", "") != "[]\n" {
+		t.Error("it is still listed")
+	}
+}

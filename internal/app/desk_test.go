@@ -486,6 +486,7 @@ func TestOneSessionAtATime(t *testing.T) {
 	if got := get(t, out); got.ok || c.a.desks.of(c.id) == nil {
 		t.Errorf("go on without it: %+v", got)
 	}
+	eventually(t, "the page shows no more that it waits", func() bool { return c.state(other).State == "" })
 	out = c.use(other, start)
 	taken()
 	c.press(other, wire.DeskTake)
@@ -523,4 +524,15 @@ func TestWhatTheModelGets(t *testing.T) {
 	if got := sayDesk(json.RawMessage(`{"do":"act","steps":[{"do":"click","about":"open the list"},{"do":"type","text":"Bakery"},{"do":"key","keys":["ctrl","s"]}]}`)); got != "open the list, type Bakery, press ctrl+s" {
 		t.Error(got)
 	}
+}
+
+func TestAutoModeStillAsksForTheDesktop(t *testing.T) {
+	c := newDesk(t)
+	if err := c.a.Change("me", true, true, wire.Change{Folder: c.dir, Account: "c", What: wire.Always, Allow: "auto", To: wire.Yes}); err != nil {
+		t.Fatal(err)
+	}
+	if !c.a.auto(c.a.works.get(c.id)) {
+		t.Fatal("it is not in auto mode")
+	}
+	c.begin(1, 10) // waits for the question
 }

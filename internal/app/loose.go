@@ -29,6 +29,9 @@ import (
 // as they were, and what the session made of them. The folder itself only
 // changes when a person says so.
 
+// mostGone is how many files auto mode may remove from a folder at once.
+const mostGone = 20
+
 var putTool = agent.Tool{Name: "put_back", Description: "Puts what you changed in the user's folder. Only for a session in the sandbox with a copy of a folder without git. The user sees all changes and approves or refuses; you get the answer. You do not have to commit.",
 	Input: map[string]any{"type": "object", "properties": map[string]any{
 		"reason": map[string]any{"type": "string", "description": "What you did, in one sentence for the user."}}}}
@@ -142,7 +145,13 @@ func (a *App) putBack(session string, w work, reason string) (string, bool) {
 		return text, false
 	}
 	back := []string{kinds.Back}
-	if !a.granted(w, back) {
+	gone := 0
+	for _, c := range p.list {
+		if c.New == "" {
+			gone++
+		}
+	}
+	if !a.approved(w, back, a.auto(w) && gone <= mostGone) {
 		detail, err := p.say(ctx, now)
 		if err != nil {
 			return err.Error(), false

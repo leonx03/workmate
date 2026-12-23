@@ -554,12 +554,12 @@ func (a *App) finishTask(t *task, state, why string) {
 		t.timer.Stop()
 	}
 	close(t.done)
-	a.letGo(t)
+	a.dropTask(t)
 	a.showDesk(t.session, wire.Desktop{State: state, Program: t.program.Name, Task: t.goal, Until: t.until.UnixMilli()}, nil)
 }
 
-// letGo closes the driver of a task. The next call of its agent can start one.
-func (a *App) letGo(t *task) { a.drop(t.take()) }
+// dropTask closes the driver of a task. The next call of its agent can start one.
+func (a *App) dropTask(t *task) { a.drop(t.take()) }
 
 // take stops what the driver does and takes it out of the task.
 func (t *task) take() DeskDriver {
@@ -866,7 +866,7 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 	}
 	if !errors.As(err, &h) {
 		if _, e := x.State(ctx); e != nil {
-			a.letGo(t) // it is gone; the next call starts another one
+			a.dropTask(t) // it is gone; the next call starts another one
 		}
 		return no("%s", strings.TrimSpace(before+" "+err.Error()))
 	}
@@ -890,7 +890,7 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 			if word == wire.DeskSkip {
 				note = "The user skipped the last step. Do not try it again."
 			}
-			a.letGo(t)
+			a.dropTask(t)
 			if x, ctx, err = a.drive(t); err != nil {
 				return no("%s", strings.TrimSpace(before+" "+err.Error()))
 			}
@@ -900,7 +900,7 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 				continue
 			}
 			if err != nil {
-				a.letGo(t)
+				a.dropTask(t)
 				return no("%s", strings.TrimSpace(before+" "+err.Error()))
 			}
 			if slices.Contains([]string{desk.Paused, desk.Stuck, desk.Reviewing, desk.Stopped}, now) {

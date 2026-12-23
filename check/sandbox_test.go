@@ -100,6 +100,9 @@ func newRoom(t *testing.T) *room {
 // the address of the server.
 func (r *room) link(home string, accounts []agent.Account, opt app.Options) string {
 	t := r.t
+	// An update replaces the agents of this computer, and the end of a test would
+	// stop it halfway. The next tests then find no agent.
+	t.Setenv("DISABLE_AUTOUPDATER", "1")
 	dir := filepath.Join(home, "app")
 	os.MkdirAll(dir, 0o700)
 	cfg, _ := json.Marshal(app.Config{Server: "workmate", Name: "pc", Key: "key", Accounts: accounts})
@@ -353,6 +356,8 @@ func (r *room) gitHub() string {
 			io.WriteString(w, `{"data":{}}`)
 		case "GET /repos/me/shop/issues/1":
 			io.WriteString(w, `{"title":"A made-up issue"}`)
+		case "PATCH /repos/me/shop/issues/1":
+			io.WriteString(w, `{"title":"Other"}`)
 		case "POST /repos/me/shop/pulls":
 			w.WriteHeader(http.StatusCreated)
 			io.WriteString(w, `{"html_url":"https://github.com/me/shop/pull/9"}`)
@@ -403,8 +408,10 @@ func TestSandbox(t *testing.T) {
 				t.Logf("the sandbox with its agent uses %d MB", m.Use[s.id]>>20)
 				return true
 			})
-			out = s.result("run: python3 -c 'x = bytearray(5 << 30)'; echo code $?")
-			if !strings.Contains(out, "code ") || strings.Contains(out, "code 0") {
+			// Out of memory, the system can stop the shell of the command as well.
+			// Then nothing comes back, so it is the program that says it got it.
+			out = s.result("run: python3 -c 'x = bytearray(5 << 30); print(len(x))'; echo code $?")
+			if strings.Contains(out, "5368709120") || strings.Contains(out, "code 0") {
 				t.Errorf("a command got more memory than the sandbox has: %s", out)
 			}
 			// If memory runs out, a command must go first, not the agent or the relay.
@@ -667,6 +674,33 @@ func TestSandbox(t *testing.T) {
 			}
 			s.wait(wire.Done)
 			t.Log("✓ a sort of change at GitHub can be approved for the session, and another one still asks")
+
+			// In auto mode the same goes on, and what is hard to undo still asks.
+			auto := func(to string) {
+				if err := r.core.Change("check", true, true, wire.Change{Folder: r.folder, Account: k.account, What: wire.Always, Allow: "auto", To: to}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.set(k.account, wire.Net, wire.Asks)
+			auto(wire.Yes)
+			says("gh api -X PATCH repos/me/shop/issues/1 -f title=Other --jq .title 2>&1", "Other")
+			says("curl -sS --max-time 40 -o /dev/null -w '%{http_code}' http://example.org/", "")
+			s.say("run: gh api -X DELETE repos/me/shop/git/refs/heads/old 2>&1")
+			ask = s.wait(wire.Ask)
+			if s.answer(ask.ID, false); !strings.Contains(s.wait(wire.Result).Text, "did not approve") {
+				t.Error("a branch is deleted in auto mode")
+			}
+			s.wait(wire.Done)
+			s.say("outside: " + filepath.Join(filepath.Dir(r.folder), "secret.txt"))
+			ask = s.wait(wire.Ask)
+			s.answer(ask.ID, false)
+			s.wait(wire.Done)
+			auto(wire.No)
+			s.say("run: gh api -X PATCH repos/me/shop/issues/1 -f title=Other 2>&1")
+			ask = s.wait(wire.Ask)
+			s.answer(ask.ID, false)
+			s.wait(wire.Done)
+			t.Log("✓ in auto mode a change at GitHub and a new site go on, and deleting a branch and reading elsewhere ask")
 			says("cd /tmp && printf 'package main\nfunc main() { println(6*7) }' > x.go && go run x.go 2>&1", "42")
 
 			// From a phone a right can only go away, and that counts at once.

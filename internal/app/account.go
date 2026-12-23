@@ -150,6 +150,8 @@ func (a *App) readUsage(ctx context.Context, x agent.Account) {
 }
 
 func (a *App) tellAccounts(ctx context.Context) {
+	a.telling.Lock()
+	defer a.telling.Unlock()
 	if b, err := json.Marshal(a.accounts()); err == nil && a.LinkState() == Linked {
 		a.post(ctx, "/api/app/accounts", b)
 	}

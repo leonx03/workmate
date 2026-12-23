@@ -38,6 +38,7 @@ const (
 	Write  = "write"  // changing the files of the session
 	Back   = "back"   // putting changed files from the sandbox in a folder without git
 	Any    = "*"      // every command directly on the computer
+	Auto   = "auto"   // all of these, but not what is hard to undo; see Hard
 )
 
 // Where says where a command runs.
@@ -579,7 +580,61 @@ var (
 	merges = regexp.MustCompile(`(?is)\bgh(\.exe)?\b.*\bmerge|/merge\b|mergePullRequest|enablePullRequestAutoMerge`)
 )
 
+// ByAuto reports whether auto mode covers a kind. A tool of a connected service
+// can speak to others, so that is not one of them.
+func ByAuto(k string) bool {
+	return k == Write || k == Back || k == Search || slices.ContainsFunc([]string{Site, Reach, Issues, Pulls, Comments, Labels, People}, func(p string) bool { return strings.HasPrefix(k, p) })
+}
+
+// begins is where a program can stand in a command.
+const begins = `(?:^|[\s;&|("'` + "`" + `/\\])`
+
+var (
+	deletes = regexp.MustCompile(`(?is)` + begins + `(?:rm|ri|remove-item)\b[^;&|]*\s-[a-z]*r|\brm\b[^;&|]*\s--recursive|` + begins + `(?:rmdir|rd|del|erase)\b[^;&|]*\s/s|\bfind\b.*(?:-delete|-exec\w*\s+rm)\b|\bxargs\b.*\brm\b|\brsync\b.*--del|\brobocopy\b.*/(?:mir|purge)|\brmtree\b`)
+	loses   = regexp.MustCompile(`(?is)\bgit\b[^;&|]*\s(?:reset\b[^;&|]*--(?:hard|merge)|clean\b|restore\b|checkout\b[^;&|]*\s(?:--|\.|-f|--force)(?:\s|$)|stash\s+(?:drop|clear)|branch\b[^;&|]*\s(?-i:-D)\b)`)
+	hard    = regexp.MustCompile(`(?is)` + strings.Join([]string{
+		// what is on a server is replaced or gone
+		`\bgit\b[^;&|]*\s(?:push|send-pack)\b[^;&|]*\s(?:-[a-z]*[fd]\b|--force|--mirror|--delete|--prune|\+\S|:\S)`,
+		// the rights of an administrator
+		begins + `(?:sudo|doas|pkexec|runas|gsudo)(?:\.exe)?\s`, `(?:^|[;&|]\s*)su(?:\s|$)`, `-verb\s+['"]?runas`,
+		// the system itself
+		begins + `(?:shutdown|reboot|poweroff|halt|restart-computer|stop-computer|diskpart|fdisk|parted|mkfs[.\w]*|format-volume|clear-disk|initialize-disk|remove-partition|schtasks|crontab|systemctl|launchctl|bcdedit|netsh|icacls|takeown|vssadmin|setx|iptables|nft|ufw|visudo|useradd|usermod|passwd|new-service|set-service|stop-service|remove-service|set-executionpolicy|register-scheduledtask|set-mppreference|add-mppreference|new-netfirewallrule|set-netfirewallrule|disable-netfirewallrule|new-localuser|add-localgroupmember)(?:\.exe)?(?:\s|$)`,
+		begins + `format(?:\.com)?\s+[a-z]:`, begins + `dd\s[^;&|]*\bof=`, begins + `reg(?:\.exe)?\s+(?:add|delete|import|restore|load)\b`, `\bhk(?:lm|cu|cr|u):`,
+		begins + `sc(?:\.exe)?\s+(?:create|delete|config|stop|start)\b`, begins + `net1?(?:\.exe)?\s+(?:user|localgroup|stop|start|share)\b`,
+		`\bwsl(?:\.exe)?\b.*--(?:unregister|shutdown)`, `\b(?:docker|podman)\b[^;&|]*\bprune\b`,
+		// from the internet straight into a program
+		`\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|downloadstring|downloadfile)\b.*\|\s*(?:\S*/)?(?:sudo\s+)?(?:ba|z|da|k)?sh\b`,
+		`\b(?:curl|wget|iwr|irm)\b.*\|\s*(?:\S*/)?(?:python[\d.]*|node|perl|ruby|php|pwsh|powershell|cmd)\b`,
+		begins + `(?:iex|invoke-expression)\b`, `\b(?:ba|z|da)?sh\b[^;&|]*[<$]\(\s*(?:curl|wget)\b`, "`\\s*(?:curl|wget)\\b", `\b(?:eval|source)\b.*\b(?:curl|wget)\b`,
+		`\b(?:powershell|pwsh)(?:\.exe)?\b.*\s-e(?:c|nc\w*)?\s`,
+		// for others to see or use
+		`\b(?:npm|pnpm|yarn|bun|cargo|poetry|uv|flit|hatch)\b[^;&|]*\spublish(?:\s|$)`, `\btwine\s+upload\b`, `\b(?:docker|podman|gem|nuget)\b[^;&|]*\spush\b`,
+		`\b(?:terraform|tofu|pulumi|cdk|terragrunt)\b[^;&|]*\s(?:apply|destroy|up|deploy)\b`, `\b(?:kubectl|helm)\b[^;&|]*\s(?:apply|delete|install|upgrade|uninstall|replace|scale)\b`,
+		`\b(?:vercel|netlify|wrangler|flyctl|fly|firebase|serverless|sls|gcloud|az|aws|heroku)\b[^;&|]*\s(?:deploy|delete|destroy|remove|rm|--prod)\b`,
+		`\bgh\b[^;&|]*\s(?:release|repo|secret|variable|workflow|run|ruleset|ssh-key|gpg-key|auth|extension|environment)\s+(?:create|delete|edit|upload|set|run|rerun|cancel|enable|disable|login|logout|token|refresh|setup-git|add|remove|archive|rename|install|upgrade)\b`,
+		`\bgh\b[^;&|]*\s(?:-X|--method)[\s=]*['"]?(?:delete|put)\b`, `\bgh\b[^;&|]*\sgraphql\b`,
+		// another computer
+		begins + `(?:ssh|scp|sftp|telnet|psexec|mstsc|winrs)(?:\.exe)?\s`, `\b(?:enter|new)-pssession\b`, `-computername\b`,
+	}, "|"))
+)
+
+// Deletes, Loses and Hard report whether a command looks as if it deletes whole
+// folders, as if it throws away work that is not committed, and as if it does
+// something else that a person should see first, also in auto mode. They read
+// the text only, so a command can hide it.
+func Deletes(command string) bool { return deletes.MatchString(command) }
+func Loses(command string) bool   { return loses.MatchString(command) }
+func Hard(command string) bool    { return hard.MatchString(command) }
+
 // Pushes and Merges report whether a command looks as if it does that. An
 // agent that wants to can hide it.
 func Pushes(command string) bool { return pushes.MatchString(command) }
 func Merges(command string) bool { return merges.MatchString(command) }
+
+var github = regexp.MustCompile(`(?i)(^|[\s;&|(/\\"'])gh(\.exe)?["']?\s+[a-z-]`)
+
+// GitHub reports the same for a command that brings work to GitHub or does
+// something there.
+func GitHub(command string) bool {
+	return Pushes(command) || Merges(command) || github.MatchString(command)
+}
