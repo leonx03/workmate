@@ -203,6 +203,7 @@ func (s *talk) wait(kind string) (found wire.Event) {
 		}
 	}()
 	s.until(kind, func() bool {
+		q.Events = nil // decoding into old events keeps what the new ones leave out
 		s.phone("GET", "/api/sessions/"+s.id+"/events", nil, &q)
 		for _, ev := range q.Events {
 			if ev.Seq <= s.seen {
