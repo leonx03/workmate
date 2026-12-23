@@ -45,6 +45,7 @@ type Server struct {
 	cuts    *cuts
 	notes   *noteBook
 	rooms   *rooms
+	starts  *starts
 	mux     *http.ServeMux
 
 	mu        sync.Mutex
@@ -99,7 +100,11 @@ func New(opt Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{opt: opt, store: st, devices: dev, cuts: cut, rooms: room, notes: book, mux: http.NewServeMux(),
+	start, err := openStarts(filepath.Join(opt.Dir, "starts.json"))
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{opt: opt, store: st, devices: dev, cuts: cut, rooms: room, starts: start, notes: book, mux: http.NewServeMux(),
 		watchers: map[*watcher]bool{}, computers: map[string]*link{}, partial: map[string]string{}, looking: map[string]chan wire.Looked{}}
 	s.routes()
 	return s, nil
@@ -117,6 +122,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/sessions/{id}/answer", s.viewer(s.answer))
 	s.mux.HandleFunc("POST /api/sessions/{id}/compact", s.viewer(s.compact))
 	s.mux.HandleFunc("POST /api/rooms", s.viewer(s.setRoom))
+	s.mux.HandleFunc("POST /api/starts", s.viewer(s.setStart))
 	s.mux.HandleFunc("POST /api/sessions/{id}/stop", s.viewer(s.stopTurn))
 	s.mux.HandleFunc("POST /api/sessions/{id}/archive", s.viewer(s.archive))
 	s.mux.HandleFunc("DELETE /api/sessions/{id}", s.viewer(s.deleteSession))
@@ -263,7 +269,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 // ---- What the page asks ----
 
 func (s *Server) state() wire.State {
-	st := wire.State{Sessions: s.store.List(), Computers: []wire.Computer{}, Devices: s.devices.list(), Rooms: s.rooms.list(), Notes: s.notes.titles()}
+	st := wire.State{Sessions: s.store.List(), Computers: []wire.Computer{}, Devices: s.devices.list(), Rooms: s.rooms.list(), Starts: s.starts.list(), Notes: s.notes.titles()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, d := range st.Devices {

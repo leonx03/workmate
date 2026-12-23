@@ -122,7 +122,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.getByRole('button', {name: 'Close'}).click();
 
   await p.goBack();
-  await p.getByRole('button', {name: 'Settings'}).click();
+  await p.getByRole('button', {name: 'Settings', exact: true}).click();
   await p.getByText('Linked devices').waitFor();
   must(await p.locator('.it').getByText('Seat 2', {exact: true}).isVisible(), 'the phone shows the accounts of a computer');
   await p.getByText(/of [\d.]+ GB is free/).waitFor();
@@ -241,7 +241,21 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await shot(p, 'new-coordinator');
   await p.getByRole('button', {name: 'Back to the list'}).click();
 
-  await p.getByRole('button', {name: 'Settings'}).click();
+  // What a new session in a folder begins with, chosen behind its gear.
+  await folder.getByRole('button', {name: /^Settings of /}).click();
+  await p.getByRole('combobox', {name: 'Kind of session'}).selectOption('manager');
+  await p.getByRole('button', {name: 'Back to usual'}).waitFor();
+  await shot(p, 'folder-start');
+  await p.getByRole('button', {name: 'Back to the list'}).click();
+  await p.locator('#list .dir .dir > summary', {hasText: /^client/}).getByRole('button', {name: /^New session in /}).click();
+  must(await p.getByRole('combobox', {name: 'Kind of session'}).inputValue() === 'manager', 'a new session begins with what was chosen for the folder around it');
+  await p.getByRole('button', {name: 'Back to the list'}).click();
+  await folder.getByRole('button', {name: /^Settings of /}).click();
+  await p.getByRole('button', {name: 'Back to usual'}).click();
+  await p.getByText('Nothing is chosen yet').waitFor();
+  await p.getByRole('button', {name: 'Back to the list'}).click();
+
+  await p.getByRole('button', {name: 'Settings', exact: true}).click();
   await p.locator('.it').filter({hasText: 'Instructions, skills and memory'}).getByRole('button', {name: 'Open'}).click();
   await p.getByRole('button', {name: /^colour/}).waitFor();
   await shot(p, 'notes');
@@ -300,7 +314,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await shot(w, 'window-put-away');
   await w.getByRole('button', {name: 'Close'}).click();
   await shot(w, 'window');
-  await w.getByRole('button', {name: 'Settings'}).click();
+  await w.getByRole('button', {name: 'Settings', exact: true}).click();
   await w.getByText('Own rules for a folder').waitFor();
   const card = w.locator('details').filter({hasText: 'direct'}).first();
   await card.locator('summary').click();
@@ -309,7 +323,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   must(await card.getByRole('button', {name: 'Sandbox', exact: true}).getAttribute('aria-pressed') === 'false', 'the window shows a folder and changes a right');
   await shot(w, 'window-folder');
   if (await p.getByRole('button', {name: 'Back to the list'}).isVisible()) await p.goBack();
-  await p.getByRole('button', {name: 'Settings'}).click();
+  await p.getByRole('button', {name: 'Settings', exact: true}).click();
   const far = p.locator('details').filter({hasText: 'direct'}).first();
   await far.locator('summary').click();
   const push = far.getByRole('combobox', {name: 'Claude: Push'});

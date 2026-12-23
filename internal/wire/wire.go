@@ -295,6 +295,17 @@ type Room struct {
 	Size   int  `json:"size,omitempty"`   // of the window, if the server of an own model does not say
 }
 
+// Start is what a new session in a folder begins with, unless a person chooses
+// something else. What is empty goes as usual. It gives no rights.
+type Start struct {
+	Place   string `json:"place,omitempty"`   // Sandbox or Direct
+	Role    string `json:"role,omitempty"`    // Coordinator or Manager
+	Kind    string `json:"kind,omitempty"`    // of the account
+	Account string `json:"account,omitempty"` // by its name, which is the same on every computer; empty is automatic
+	Model   string `json:"model,omitempty"`
+	Effort  string `json:"effort,omitempty"`
+}
+
 // Forget is the Command to clean up after a session that was deleted. The app
 // confirms it with Got, once it did.
 const Forget = "forget"
@@ -554,11 +565,12 @@ type Device struct {
 
 // State is everything the page needs besides the events of one session.
 type State struct {
-	Sessions  []Session       `json:"sessions"`
-	Computers []Computer      `json:"computers"`
-	Devices   []Device        `json:"devices"`
-	Rooms     map[string]Room `json:"rooms,omitempty"` // by kind of account and model, as in "claude/opus"
-	Notes     []Note          `json:"notes"`           // without their texts
+	Sessions  []Session        `json:"sessions"`
+	Computers []Computer       `json:"computers"`
+	Devices   []Device         `json:"devices"`
+	Rooms     map[string]Room  `json:"rooms,omitempty"`  // by kind of account and model, as in "claude/opus"
+	Starts    map[string]Start `json:"starts,omitempty"` // by the name of the folder
+	Notes     []Note           `json:"notes"`            // without their texts
 }
 
 // Peer is who is at the other end of a connection. The network vouches for
