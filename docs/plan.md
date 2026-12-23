@@ -318,7 +318,7 @@ A long conversation takes more, and so does what an agent starts: a build or a t
 - **Nothing stays behind.** When an agent stops, all that it started stops too, also a server or a watcher in the background. Claude Code by itself leaves those running. After a crash of the app, Windows does this at once, and on Linux the app does it at its next start.
 - **It shows.** Each session shows what it uses, and the settings show what is free on each computer and who uses the rest.
 
-A sandbox has its own limit of 4 GB, which Docker holds. Directly on Windows, an agent with all that it started gets at most half of the memory of the computer, which Windows holds. Directly on Linux there is no such wall yet: there the app looks every five seconds, and a command that grows faster can be ahead of it. On Windows the sandboxes share the memory of the virtual machine that Docker runs in, so the app looks at that one too.
+A sandbox has its own limit of 4 GB, which Docker holds. When that is full, the kernel ends a command first, and not the agent or its way out, also if the agent is larger than each command. Directly on Windows, an agent with all that it started gets at most half of the memory of the computer, which Windows holds. Directly on Linux there is no such wall yet: there the app looks every five seconds, and a command that grows faster can be ahead of it. On Windows the sandboxes share the memory of the virtual machine that Docker runs in, so the app looks at that one too.
 
 On macOS the app does not see how much memory is free, and does none of this apart from the idle agents.
 
