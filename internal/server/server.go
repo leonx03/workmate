@@ -135,6 +135,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/devices/{id}/approve", s.viewer(s.approve))
 	s.mux.HandleFunc("DELETE /api/devices/{id}", s.viewer(s.remove))
 	s.mux.HandleFunc("GET /api/files/{id}", s.viewer(s.download))
+	s.mux.HandleFunc("GET /api/files/{id}/page", s.viewer(s.showPage))
 	s.mux.HandleFunc("POST /api/files", s.viewer(s.upload))
 	s.mux.HandleFunc("DELETE /api/files/{id}", s.viewer(s.deleteFile))
 	s.mux.HandleFunc("GET /api/app/files", s.computer(s.appFiles))

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"os"
@@ -349,5 +350,12 @@ func (s *Server) appShare(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	x, err := s.files.put(wire.File{Folder: here, Name: q.Get("name"), By: c.name, Session: sum.ID, Own: sum.Own}, false, r.Body)
+	if err == nil { // the file is there, also if the conversation does not show it
+		if evs, err := s.store.Append(sum.ID, wire.Event{Kind: wire.Shared, ID: x.ID, Text: x.Name, Folder: x.Folder}); err != nil {
+			log.Printf("storage: %v", err)
+		} else {
+			s.pushEvents(sum.ID, evs)
+		}
+	}
 	s.kept(w, x, err)
 }

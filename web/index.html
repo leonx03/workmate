@@ -127,6 +127,12 @@ select{appearance:none;text-overflow:ellipsis;padding-right:36px;background:line
 .tm{display:grid;grid-template-columns:16ch 11ch 8ch 1fr;gap:0 1ch;font-size:13px}@media(max-width:700px){.tm .more{grid-column:2/-1}}.tm.two{grid-template-columns:16ch 1fr}.tm>:first-child{color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tm.bad>*{color:var(--hott)}
 .diag .in>div>h2{margin-bottom:4px}.diag>div>h2{margin-bottom:4px}.diag summary{padding:8px 0}.diag summary .sm{flex:none}.diag .ops{margin-top:0}.one{border-top:1.5px solid var(--line);padding-top:14px}
 .repo{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}.repo>div:first-child{flex:1 1 200px;overflow-wrap:anywhere}.repo .ops{margin:0}.repos{display:grid;gap:10px}
+/* A page that a session made. The bar is always there, so it never passes for Workmate. */
+#pre{flex:1;display:flex;flex-direction:column;min-height:0;background:var(--bg)}#pre iframe{flex:1;width:100%;border:0;background:#fff}#pre .pg{padding-top:24px}
+#pre .bar{display:flex;align-items:center;gap:10px;min-height:57px;padding:6px var(--edge);flex:none;background:var(--z);color:var(--on)}#pre .bar .i{margin:0 0 0 -14px}#pre .bar .i:hover{background:#0002}#pre .bar .b{border-color:var(--on);flex:none}#pre .bar .b.main{background:var(--hot);color:var(--on)}
+#pre .bar h2{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#pre .bar small{display:block;font-size:13px;font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+body.full #side,body.full main{display:none!important}@media(max-width:1099px){body.pre main{display:none}}@media(min-width:1100px){body.pre:not(.full) #pre{border-left:1px solid var(--line)}}
+.file{display:flex;flex-wrap:wrap;align-items:center;gap:10px;border:1.5px solid var(--line);padding:10px 12px}.file>div:first-child{flex:1 1 200px;overflow-wrap:anywhere}.file .ops{margin:0}
 @media(min-width:701px){.back{display:none}}
 @media(max-width:700px){#side{width:auto;flex:1;border:0}body:not(.open) main,body.open #side{display:none}}
 </style>
@@ -136,6 +142,7 @@ select{appearance:none;text-overflow:ellipsis;padding-right:36px;background:line
 <div id="body">
 <nav id="side" aria-label="Sessions"><div id="list"></div><div class="foot"><button class="b main" id="new">New session</button><button class="b" id="set">Settings</button></div></nav>
 <main id="main"></main>
+<section id="pre" aria-label="Preview" hidden></section>
 </div>
 <script>
 'use strict';
@@ -535,6 +542,7 @@ function step(e) {
     return d;
   }
   case 'answer': { ses.answers.set(e.id, e); const d = ses.asks.get(e.id); if (d) d.close(e); return null }
+  case 'shared': return fileCard(e);
   case 'compacted': return cutLine(e);
   case 'done': closeAsks(); return after && !e.text ? null : e.text ? el('div', {class: 'bad'}, e.text, /not logged in|\/login|authenticat/i.test(e.text) ? el('p', {}, 'On that computer, open Workmate, choose Settings and then Sign in. You can also choose another model here. Send your message again after that.') : null) : el('button', {class: 'end', title: 'Diagnostics', onclick: () => go('d/' + ses.id)}, 'Done in ' + took(e.ms || 0));
   case 'stopped': closeAsks(); return el('div', {class: 'bad'}, 'Stopped: ' + e.text);
@@ -542,7 +550,7 @@ function step(e) {
   }
   return null;
 }
-function redrawAsks() { if (!ses) return; const log = $('log'), stick = log && atEnd(log); ses.asks.forEach(d => d.fill()); if (stick) log.scrollTop = log.scrollHeight }
+function redrawAsks() { if (!ses) return; const log = $('log'), stick = log && atEnd(log); ses.asks.forEach(d => d.fill()); ses.cards.forEach(d => d.fill()); if (stick) log.scrollTop = log.scrollHeight }
 // ---- Focus ----
 // Focus folds the work between what you say and the answer: the steps, and the
 // short remarks between them. The last remark stays, and so does a longer text.
@@ -582,7 +590,7 @@ function tidy() {
   for (let i = all.length - 1, said = false; i >= 0; i--) {
     const e = all[i];
     if (isStep(e)) folds.add(e);
-    else if (!e.matches('.a, .ask')) said = false;
+    else if (!e.matches('.a, .ask, .file')) said = false;
     else if (e.matches('.a')) { if (said && e.small) folds.add(e); said = true }
   }
   for (const e of all) if (e.small) e.hidden = false;
@@ -670,7 +678,7 @@ async function openSession(id) {
   let end = true;
   new ResizeObserver(() => { if (end) log.scrollTop = log.scrollHeight }).observe(log);
   const part = el('div', {class: 'a', hidden: true}); log.append(part);
-  const mine = ses = {id, first: 1, last: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, answers: new Map};
+  const mine = ses = {id, first: 1, last: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, answers: new Map, cards: []};
   const input = el('textarea', {placeholder: 'Message', 'aria-label': 'Message', rows: '1', enterkeyhint: 'send',
     oninput: () => { input.style.height = '44px'; input.style.height = Math.min(input.scrollHeight, 180) + 'px'; keep('draft/' + id, input.value); hints.look(); showFit() },
     onkeydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) { e.preventDefault(); send() } }});
@@ -1339,14 +1347,68 @@ function openFolder() {
   putPage(title, pg);
 }
 const sizeOf = n => n < 1000 ? n + ' bytes' : n < 1e6 ? Math.round(n / 1000) + ' KB' : (n / 1e6).toFixed(1) + ' MB';
+// ---- Pages that a session made ----
+const isPage = f => /\.html?$/i.test(f.name), fileAt = (folder, name) => (state.files || []).find(f => f.folder === folder && f.name.toLowerCase() === name.toLowerCase());
+const fileOps = f => [isPage(f) ? el('button', {class: 'b', onclick: () => showPage(f)}, 'Open') : null,
+  APP ? el('button', {class: 'b', onclick: e => attempt(async () => note('Saved as ' + (await call('POST', '/app/file', {id: f.id, name: f.name})).path), e.currentTarget)}, 'Save')
+    : el('a', {class: 'b', href: '/api/files/' + f.id, download: f.name}, 'Save')];
+// fileCard is a file that the session shared. Shared again, only the last one shows.
+function fileCard(e) {
+  const d = el('div', {class: 'file'}), all = ses.cards;
+  let drawn; d.seq = e.seq; d.key = e.folder + '/' + e.text.toLowerCase();
+  d.fill = () => {
+    d.hidden = all.some(x => x.key === d.key && x.seq > d.seq);
+    const f = fileAt(e.folder, e.text), now = f ? f.id : ''; if (now === drawn) return;
+    drawn = now; d.replaceChildren(el('div', {}, el('b', {}, e.text), el('div', {class: 'dim sm'}, f ? `${isPage(f) ? 'Page' : 'File'} · ${sizeOf(f.size)}` : 'This file was deleted.')), f ? el('div', {class: 'ops'}, ...fileOps(f)) : '');
+  };
+  all.push(d); all.forEach(x => x.fill());
+  return d;
+}
+// The page that is open is in the address, behind what is under it, by folder
+// and name: shared again it is another file, and then the new one shows.
+let shown = null; // {at, full, folder, name, id}
+const pageAt = (f, full) => `${view}?${full ? 'full' : 'page'}/${encodeURIComponent(f.folder)}/${encodeURIComponent(f.name)}`;
+const showPage = f => go(pageAt(f, false)), closePage = () => go(view, true);
+function fullPage(full) {
+  // A phone gives the whole screen, if its browser can. The app fills its window.
+  if (!APP && full) $('pre').requestFullscreen?.().catch(() => {});
+  if (!full && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  go(pageAt(shown, full), true);
+}
+const leavePage = () => shown.full ? fullPage(false) : closePage();
+function drawPage(at) {
+  const box = $('pre'), [, mode, folder, name] = /^(page|full)\/([^/]*)\/([^/]*)$/.exec(at || '') || [];
+  document.body.classList.toggle('pre', !!mode); document.body.classList.toggle('full', mode === 'full'); box.hidden = !mode;
+  if (!mode) { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); shown = null; box.replaceChildren(); return }
+  const was = shown; shown = {folder: decodeURIComponent(folder), name: decodeURIComponent(name), full: mode === 'full'};
+  const f = fileAt(shown.folder, shown.name), same = was && was.folder === shown.folder && was.name === shown.name; shown.id = f?.id;
+  const s = f && state.sessions.find(s => s.id === f.session), asks = view.startsWith('s/') && state.sessions.some(s => s.id === view.slice(2) && s.state === 'asking');
+  const says = [f?.id, shown.full, asks, s?.title].join('\n');
+  if (!same || box.says !== says) {
+    const bar = el('div', {class: 'bar'}, el('button', {class: 'i', 'aria-label': 'Close the preview', title: 'Close the preview', onclick: closePage}, '←'),
+      el('h2', {}, shown.name, el('small', {}, 'Preview' + (s ? ' · made in ' + s.title : ''))),
+      asks ? el('button', {class: 'b main', onclick: closePage}, 'Asks you') : '', f ? el('button', {class: 'b', onclick: () => fullPage(!shown.full)}, shown.full ? 'Smaller' : 'Full screen') : '');
+    const held = document.activeElement?.closest?.('#pre .bar .b:not(.main)');
+    if (same && box.firstChild) box.firstChild.replaceWith(bar); else box.replaceChildren(bar);
+    if (held) bar.querySelector('.b:not(.main)')?.focus();
+    box.says = says;
+  }
+  if (same && was.id === shown.id && box.children.length > 1) return;
+  box.children[1]?.remove();
+  // The server gives such a page a wall as well; both have to hold.
+  box.append(f ? el('iframe', {sandbox: 'allow-scripts allow-forms', referrerpolicy: 'no-referrer', title: 'Preview of ' + f.name, src: `/api/files/${f.id}/page`}) : el('div', {class: 'pg'}, el('p', {}, online || state.files ? 'This page is not there any more.' : 'Connecting…')));
+}
+addEventListener('keydown', e => { if (e.key === 'Escape' && shown && !document.querySelector('dialog[open]')) { e.preventDefault(); leavePage() } });
+// A page can say this too without a key. All it does is close that page.
+addEventListener('message', e => { const f = $('pre').querySelector('iframe'); if (shown && f && e.source === f.contentWindow && e.data === 'workmate:escape') leavePage() });
+document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && shown?.full) go(pageAt(shown, false), true) });
 // The shared files of the folders with sessions: for people here, for sessions through
 // a tool of Workmate.
 function sharedFiles() {
   const list = [...state.files || []].sort((a, b) => a.folder < b.folder ? -1 : a.folder > b.folder ? 1 : b.at - a.at), out = [];
   const spots = state.computers.filter(c => c.online).flatMap(c => [...new Set([...(c.rights || []).map(f => f.path), ...state.sessions.filter(s => s.computer === c.id && !s.archived).map(s => s.folder)])].map(p => [c, p]));
   for (const f of list) out.push(el('div', {class: 'it'}, el('div', {}, el('b', {}, f.name), el('div', {class: 'dim sm'}, `${f.folder} · ${sizeOf(f.size)} · ${ago(f.at)} · ${f.by}${f.own ? ' · private' : ''}`)),
-    el('div', {class: 'ops'}, APP ? el('button', {class: 'b', onclick: e => attempt(async () => note('Saved as ' + (await call('POST', '/app/file', {id: f.id, name: f.name})).path), e.currentTarget)}, 'Save')
-      : el('a', {class: 'b', href: '/api/files/' + f.id, download: f.name}, 'Save'),
+    el('div', {class: 'ops'}, ...fileOps(f),
       me.mayApprove ? el('button', {class: 'b', onclick: e => confirm(`Delete ${f.name}? This cannot be undone.`) && attempt(() => call('DELETE', '/api/files/' + f.id), e.currentTarget)}, 'Delete') : null)));
   if (!list.length) out.push(el('p', {class: 'dim sm'}, 'Nothing yet.'));
   if (spots.length && (APP || me.mayApprove)) {
@@ -1519,8 +1581,8 @@ async function openFleet() {
 function go(v, replace) { if (replace) history.replaceState(null, '', '#' + v); else history.pushState(null, '', '#' + v); draw() }
 addEventListener('popstate', () => draw());
 function draw() {
-  const v = location.hash.slice(1), changed = v !== view, was = ses;
-  view = v;
+  const [v, over] = location.hash.slice(1).split('?'), changed = v !== view, was = ses;
+  view = v; drawPage(over);
   document.body.classList.toggle('open', !!v);
   drawList();
   if (changed && was) { refreshKept(was.id); ses = null }
