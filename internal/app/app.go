@@ -33,6 +33,11 @@ type Config struct {
 	Name   string `json:"name"`   // of this computer
 	Folder string `json:"folder"`
 	Key    string `json:"key"`
+
+	// ClaudeDir is the folder in which Claude Code keeps its sign-in and
+	// settings, for someone with more than one account. Empty means its own
+	// choice. It can only be changed in the file for now.
+	ClaudeDir string `json:"claudeDir,omitempty"`
 }
 
 // Options of the app.
@@ -93,6 +98,9 @@ func Open(opt Options) (*App, error) {
 		return nil, err
 	}
 	opt.Agent.Emit = a.outbox.add
+	if a.cfg.ClaudeDir != "" {
+		opt.Agent.Env = append(opt.Agent.Env, "CLAUDE_CONFIG_DIR="+a.cfg.ClaudeDir)
+	}
 	return a, nil
 }
 

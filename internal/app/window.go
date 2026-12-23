@@ -80,8 +80,9 @@ func (a *App) Window(d Desktop) http.Handler {
 		cfg := a.Config()
 		_, err := a.claude()
 		json.NewEncoder(w).Encode(map[string]any{"server": cfg.Server, "name": cfg.Name, "folder": cfg.Folder,
-			"link": a.LinkState(), "login": d.LoginURL() != "", "claude": err == nil})
+			"link": a.LinkState(), "login": d.LoginURL() != "", "claude": err == nil, "signedIn": err == nil && a.opt.Agent.SignedIn(r.Context())})
 	})
+	mux.HandleFunc("POST /app/claude/login", func(w http.ResponseWriter, r *http.Request) { fail(w, a.opt.Agent.SignIn(r.Context())) })
 	mux.HandleFunc("POST /app/login", func(w http.ResponseWriter, r *http.Request) { d.OpenLogin(); w.WriteHeader(http.StatusNoContent) })
 	mux.HandleFunc("POST /app/server", func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ Name string }

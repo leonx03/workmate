@@ -1,6 +1,6 @@
 // Opens the page as a person would: on a phone, and in the app's window.
 const {chromium, devices} = require('playwright');
-const [, , phoneURL, windowURL, id] = process.argv;
+const [, , phoneURL, windowURL, waitingURL, id] = process.argv;
 const shots = process.env.SHOTS;
 const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' + what) };
 
@@ -13,6 +13,11 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   p.on('console', m => m.type() === 'error' && errors.push(m.text()));
   const shot = async (page, name) => { if (shots) await page.screenshot({path: `${shots}/${name}.png`}) };
 
+  await p.goto(waitingURL);
+  await p.getByText('Almost there').waitFor();
+  must(await p.getByRole('button', {name: 'New session'}).isDisabled(), 'a device that waits sees only that');
+  await shot(p, 'waiting');
+  errors.length = 0; // the refusals above are meant to be
   await p.goto(phoneURL);
   await p.getByText('hello from the phone').waitFor();
   must(true, 'the list shows the session');

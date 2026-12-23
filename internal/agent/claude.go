@@ -4,6 +4,7 @@ package agent
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,8 +33,9 @@ type Host struct {
 	Env  []string // extra environment, for tests
 	Emit func(session string, ev wire.Event)
 
-	mu  sync.Mutex
-	all map[string]*run
+	mu       sync.Mutex
+	all      map[string]*run
+	signedIn time.Time // when it was last seen to be signed in
 }
 
 const closed = "Workmate stopped the agent on this computer"
@@ -87,6 +89,62 @@ func (h *Host) Live() []string {
 	return out
 }
 
+func (h *Host) env() []string {
+	return append(slices.DeleteFunc(os.Environ(), func(e string) bool {
+		return strings.HasPrefix(e, "CLAUDECODE=") || strings.HasPrefix(e, "CLAUDE_CODE_ENTRYPOINT=")
+	}), h.Env...)
+}
+
+func (h *Host) command(ctx context.Context, args ...string) (*exec.Cmd, error) {
+	path := h.Path
+	if path == "" {
+		var err error
+		if path, err = Find(); err != nil {
+			return nil, err
+		}
+	}
+	c := exec.CommandContext(ctx, path, args...)
+	c.Env = h.env()
+	ownGroup(c)
+	return c, nil
+}
+
+// SignedIn asks Claude Code whether it has a sign-in. A yes counts for a
+// minute, so that the window can ask often.
+func (h *Host) SignedIn(ctx context.Context) bool {
+	h.mu.Lock()
+	recent := time.Since(h.signedIn) < time.Minute
+	h.mu.Unlock()
+	if recent {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	c, err := h.command(ctx, "auth", "status")
+	if err != nil || c.Run() != nil {
+		return false
+	}
+	h.mu.Lock()
+	h.signedIn = time.Now()
+	h.mu.Unlock()
+	return true
+}
+
+// SignIn lets Claude Code open its own sign-in page in the browser, and waits
+// until that is done. Workmate does not see the sign-in itself.
+func (h *Host) SignIn(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	c, err := h.command(ctx, "auth", "login")
+	if err != nil {
+		return err
+	}
+	if out, err := c.CombinedOutput(); err != nil {
+		return fmt.Errorf("Claude Code did not sign in: %s", cut(strings.TrimSpace(string(out)), 300))
+	}
+	return nil
+}
+
 // args are the walls of 0.1 on Claude Code's side: every action that is not
 // plain reading in the folder asks first, and no setting can take that away,
 // because settings and MCP servers from files are not loaded.
@@ -132,9 +190,7 @@ func (h *Host) start(session, folder, conversation string) (*run, error) {
 	r := &run{host: h, session: session, folder: folder, stderr: &tail{}, asks: map[string]json.RawMessage{}}
 	r.cmd = exec.Command(path, args(conversation)...)
 	r.cmd.Dir = folder
-	r.cmd.Env = append(slices.DeleteFunc(os.Environ(), func(e string) bool {
-		return strings.HasPrefix(e, "CLAUDECODE=") || strings.HasPrefix(e, "CLAUDE_CODE_ENTRYPOINT=")
-	}), h.Env...)
+	r.cmd.Env = h.env()
 	r.cmd.Stderr = r.stderr
 	r.cmd.WaitDelay = 5 * time.Second
 	ownGroup(r.cmd)

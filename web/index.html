@@ -129,6 +129,12 @@ function ago(ms) {
   return m < 1 ? 'now' : m < 60 ? m + 'm' : m < 1440 ? Math.round(m / 60) + 'h' : Math.round(m / 1440) + 'd';
 }
 function drawList() {
+  // A device that waits sees that, and nothing it cannot use yet.
+  $('new').disabled = $('set').disabled = !!me.waiting;
+  if (me.waiting) return $('list').replaceChildren(el('div', {class: 'pg'}, el('h1', {}, 'Almost there'),
+    el('p', {}, `This device is "${me.name}". Link it once:`),
+    el('p', {}, 'On a phone that is linked already: Settings, Link.'),
+    el('p', {}, 'Is this the first one? Then run on the server: workmate-server approve')));
   const rank = s => s.state === 'asking' ? 0 : 1;
   state.sessions.sort((a, b) => rank(a) - rank(b) || b.updated - a.updated);
   const waiting = state.devices.filter(d => d.waiting);
@@ -189,7 +195,7 @@ function step(e) {
     return d;
   }
   case 'answer': { ses.answers.set(e.id, e); const d = ses.asks.get(e.id); if (d) d.close(e); return null }
-  case 'done': closeAsks(); return e.text ? el('div', {class: 'bad'}, e.text) : el('div', {class: 'end'}, 'Done in ' + took(e.ms || 0));
+  case 'done': closeAsks(); return e.text ? el('div', {class: 'bad'}, e.text, /not logged in|\/login|authenticat/i.test(e.text) ? el('p', {}, 'On that computer, open Workmate, choose Settings and then Sign in. Send your message again after that.') : null) : el('div', {class: 'end'}, 'Done in ' + took(e.ms || 0));
   case 'stopped': closeAsks(); return el('div', {class: 'bad'}, 'Stopped: ' + e.text);
   case 'lost': return el('div', {class: 'bad sm'}, 'One step could not be read from disk.');
   }
@@ -282,10 +288,10 @@ function openNew() {
     const r = await call('POST', '/api/sessions', {computer: p.c.id, folder: p.f, text: text.value});
     localStorage.removeItem('draft/new'); go('s/' + r.id, true);
   }, start)}, 'Start');
-  const none = state.computers.some(c => c.online) ? 'No folder is linked yet. Link one in the settings of the Workmate app on your computer.' : state.computers.length ? 'Your computer is off, or Workmate is not running there.' : 'No computer is linked yet. Install the Workmate app on a computer.';
+  const none = state.computers.some(c => c.online) ? 'No folder is linked yet. On your computer, open Workmate, choose Settings and then Make one for me. This page follows by itself.' : state.computers.length ? 'Your computer is off, or Workmate is not running there.' : 'No computer is linked yet. Install the Workmate app on a computer.';
   const without = places.filter(p => !p.c.claude).map(p => p.c.name);
   $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'New session')),
-    el('div', {class: 'pg'}, ...(places.length ? [el('label', {}, el('span', {}, 'Folder'), where), text, without.length ? el('p', {class: 'bad'}, 'Claude Code was not found on ' + without[0] + '.') : null, start].filter(Boolean) : [el('p', {}, none)])));
+    el('div', {class: 'pg'}, ...(places.length ? [el('label', {}, el('span', {}, 'Folder'), where), text, without.length ? el('p', {class: 'bad'}, 'Claude Code was not found on ' + without[0] + '. Install it there first.') : null, start].filter(Boolean) : [el('p', {}, none)])));
 }
 
 // ---- Settings ----
@@ -295,7 +301,8 @@ function openSettings() {
     const act = (path, body) => e => attempt(async () => { await call('POST', path, body && body()); await askApp(); draw() }, e.currentTarget);
     const name = el('input', {'aria-label': 'Server name', autocapitalize: 'none', spellcheck: 'false'}); name.value = app.server;
     pg.append(el('h1', {}, 'This computer'),
-      app.claude ? '' : el('p', {class: 'bad'}, 'Claude Code was not found. Install it and sign in once.'),
+      el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Claude'), el('div', {class: app.claude && app.signedIn ? 'dim sm' : 'bad sm'}, !app.claude ? 'Claude Code was not found. Install it first.' : app.signedIn ? 'Signed in.' : 'Claude Code is not signed in. The Claude app has its own sign-in.')),
+        app.claude && !app.signedIn ? el('button', {class: 'b main', onclick: act('/app/claude/login')}, 'Sign in') : null),
       el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Test folder'), el('div', {class: 'dim sm'}, app.folder || 'Not linked. This version only links one empty folder.')),
         el('div', {class: 'ops'}, ...(app.folder ? [el('button', {class: 'b', onclick: act('/app/folder/unlink')}, 'Unlink')] : [el('button', {class: 'b main', onclick: act('/app/folder/make')}, 'Make one for me'), el('button', {class: 'b', onclick: act('/app/folder/pick')}, 'Choose folder')]))),
       el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Server'), name), el('button', {class: 'b', onclick: act('/app/server', () => ({name: name.value}))}, 'Save')));
@@ -389,14 +396,16 @@ document.addEventListener('visibilitychange', wake); addEventListener('online', 
 setInterval(() => { if (!document.hidden && online && Date.now() - heard > 25000) { setOnline(false); connect() } }, 5000);
 
 async function whoami() {
+  const was = me.waiting;
   try { me = await call('GET', '/api/me'); keep('me', me) } catch {}
+  if (was !== me.waiting) { if (me.waiting) { state = {sessions: [], computers: [], devices: []}; keep('state', state); if (view) go('', true) } drawList() }
   showLink();
 }
 async function askApp() { try { app = await call('GET', '/app/status') } catch {} showLink(); if (view === 'settings' && document.activeElement?.tagName !== 'INPUT') openSettings() }
 function showLink() {
   if (APP && app && app.login) { note('', true); const n = $('note'); n.replaceChildren('Sign in to Tailscale once to reach your server. ', el('button', {class: 'b', onclick: () => call('POST', '/app/login')}, 'Sign in')); n.hidden = false; return }
   if (APP && app && app.link === 'waiting') return note(`Almost there. Open Workmate on a linked phone and choose Link for "${app.name}".`, true);
-  if (me.waiting) return note(`This device ("${me.name}") waits for approval. On the server, run: workmate-server approve`, true);
+  if (me.waiting) return note('Waiting for approval…', true);
   if (!online) return note(APP && app ? `Connecting to ${app.server}…` : 'Connecting…', true);
   note('', true);
 }

@@ -24,7 +24,7 @@ Start a session on one computer, follow it on your phone and go on with it on an
 You need [Tailscale](https://tailscale.com) (a free account is enough), Docker for the server, and Claude Code on the computer that does the work.
 
 1. **Server.** In this folder: `docker compose up --build -d`, then `docker compose logs`. Open the link you see there and sign in.
-2. **Phone.** Switch Tailscale on and open `http://workmate/`. The page says that it waits.
+2. **Phone.** Switch Tailscale on and open the address from the log, such as `http://workmate.example.ts.net/`. The page says that it waits. Add it to your home screen, so you type this only once. The short `http://workmate/` works on most computers, but not on every phone.
 3. **Approve the phone.** `docker compose exec server workmate-server approve`
 4. **App.** Start `workmate` on the computer and sign in once in the browser that opens. On the phone, choose **Link**.
 5. **Folder.** In the app: **Settings**, **Make one for me**.

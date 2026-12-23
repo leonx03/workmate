@@ -81,7 +81,7 @@ func (n *Node) watch(ctx context.Context, onLogin func(string)) {
 			}
 			n.mu.Lock()
 			if url == "" && len(n.names) == 0 && len(names) > 0 {
-				log.Printf("on the network as %s", names[0])
+				log.Printf("on the network as http://%s/", names[0])
 			}
 			n.login, n.names, n.addrs = url, names, addrs
 			n.mu.Unlock()
