@@ -15,7 +15,7 @@ func TestReadClaude(t *testing.T) {
 		t.Fatal(a)
 	}
 	if !readClaude([]byte(`{"type":"control_response","response":{"request_id":"initialize","response":{"models":[{"value":"default","displayName":"Default"},{"value":"opus","displayName":"Opus","resolvedModel":"claude-opus-9-1","supportedEffortLevels":["low","high"]}]}}}`), &a) ||
-		len(a.Models) != 1 || !reflect.DeepEqual(a.Models[0], wire.Model{ID: "opus", Name: "Opus 9.1", Efforts: []string{"low", "high"}}) {
+		len(a.Models) != 1+len(olderClaude) || !reflect.DeepEqual(a.Models[0], wire.Model{ID: "opus", Name: "Opus 9.1", Efforts: []string{"low", "high"}}) {
 		t.Fatal(a)
 	}
 	var none wire.Account
@@ -46,5 +46,31 @@ func TestReadCodex(t *testing.T) {
 	readCodex([]byte(`{"id":"limits","error":{"message":"sign in"}}`), &out)
 	if out.SignedIn || len(out.Limits) != 0 {
 		t.Fatalf("%+v", out)
+	}
+}
+
+func TestOlder(t *testing.T) {
+	list := func(all []wire.Model) (now, older []string) {
+		for _, m := range all {
+			if m.Older {
+				older = append(older, m.Name)
+			} else {
+				now = append(now, m.Name)
+			}
+		}
+		return now, older
+	}
+	var a wire.Account
+	readClaude([]byte(`{"type":"control_response","response":{"request_id":"initialize","response":{"models":[{"value":"opus","displayName":"Opus","resolvedModel":"claude-opus-5-5"},{"value":"fable","displayName":"Fable","resolvedModel":"claude-fable-5-2"},{"value":"claude-fable-5-1","displayName":"Fable 5.1"},{"value":"haiku","displayName":"Haiku","resolvedModel":"claude-haiku-4-5-20251001"},{"value":"new","displayName":"New","resolvedModel":"claude-new-1"}]}}}`), &a)
+	now, older := list(a.Models)
+	if !reflect.DeepEqual(now, []string{"Opus 5.5", "Fable 5.2", "Haiku 4.5", "New 1", "Sonnet 5.5"}) ||
+		!reflect.DeepEqual(older, []string{"Fable 5.1", "Opus 5", "Opus 4.8", "Opus 4.7", "Opus 4.6", "Fable 5", "Sonnet 5", "Sonnet 4.6"}) {
+		t.Errorf("%q, older %q", now, older)
+	}
+	var b wire.Account
+	readCodex([]byte(`{"id":"models","result":{"data":[{"model":"gpt-6.3-astra","displayName":"A 6.3"},{"model":"gpt-6.2-astra","displayName":"A 6.2"},{"model":"gpt-6-luna","displayName":"L 6"},{"model":"gpt-6.10-luna","displayName":"L 6.10"},{"model":"gpt-5.5","displayName":"5.5","upgrade":"gpt-6-luna"}]}}`), &b)
+	now, older = list(b.Models)
+	if !reflect.DeepEqual(now, []string{"A 6.3", "L 6.10"}) || !reflect.DeepEqual(older, []string{"A 6.2", "L 6", "5.5"}) {
+		t.Errorf("%q, older %q", now, older)
 	}
 }

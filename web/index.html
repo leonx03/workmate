@@ -358,6 +358,11 @@ function picker(c, now, changed) {
     return fold(m.name, isNow ? cur.effort || 'usual' : '', isNow, el('div', {class: 'ops', role: 'group', 'aria-label': 'Effort'},
       ...[...(m.effort ? [] : ['']), ...m.efforts].map(x => el('button', {class: 'b', 'aria-pressed': String(isNow && cur.effort === x), onclick: () => choose({account, model: m.id, effort: x})}, x || 'usual'))));
   };
+  // older models stand apart, so the list stays as short as it can be.
+  const rows = (models, account) => {
+    const old = models.filter(m => m.older), has = cur.account === account && old.some(m => m.id === cur.model);
+    return [...models.filter(m => !m.older).map(m => model(m, account)), old.length ? fold('More models', '', has, ...old.map(m => model(m, account))) : ''];
+  };
   const provider = (kind, name, only) => {
     const all = ofKind(c, kind), d = fold(name, all.length > 1 ? '' : left(all[0]), only || kindOf(c, cur.account) === kind), kids = el('div', {});
     let id = kindOf(c, cur.account) === kind ? cur.account : load('seat/' + kind, '');
@@ -368,7 +373,7 @@ function picker(c, now, changed) {
       const models = modelsOf(c, id);
       kids.replaceChildren(...(all.length > 1 ? [el('div', {class: 'ops', role: 'group', 'aria-label': 'Account'}, seat(auto(kind), 'Automatic'), ...all.map(a => seat(a.id, a.name + (left(a) ? ' · ' + left(a) : ''), !a.signedIn))),
         id === auto(kind) ? el('p', {class: 'dim sm'}, 'Takes the account with the most left. A session stays there until that is used up.') : ''] : []),
-        ...models.map(m => model(m, id)), models.length ? '' : el('p', {class: 'dim sm'}, all[0].problem || 'Sign in on that computer, in Settings.'));
+        ...rows(models, id), models.length ? '' : el('p', {class: 'dim sm'}, all[0].problem || 'Sign in on that computer, in Settings.'));
     };
     fill(); d.append(kids);
     return d;

@@ -67,6 +67,7 @@ type App struct {
 	taken  map[string]bool // commands that were carried out
 	lives  map[string]*liveFeed
 	usage  map[string]wire.Account // by account
+	stale  map[string]string       // by kind, why its agent could not be updated
 	look   chan struct{}           // asks for a fresh look at the usage
 	works  works
 	boxes  sandboxes
@@ -92,7 +93,7 @@ func Open(opt Options) (*App, error) {
 	if opt.Sandbox == nil {
 		opt.Sandbox = &box.Engine{}
 	}
-	a := &App{opt: opt, link: Connecting, taken: map[string]bool{}, lives: map[string]*liveFeed{}, usage: map[string]wire.Account{}, look: make(chan struct{}, 1), relink: func() {}}
+	a := &App{opt: opt, link: Connecting, taken: map[string]bool{}, lives: map[string]*liveFeed{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}}
 	b, err := os.ReadFile(filepath.Join(opt.Dir, "config.json"))
 	if err == nil {
 		err = json.Unmarshal(b, &a.cfg)
@@ -246,6 +247,7 @@ func (a *App) Run(ctx context.Context) {
 	if slices.ContainsFunc(a.Config().Folders, func(f wire.Folder) bool { return f.Sandbox }) {
 		go a.prepareSandbox()
 	}
+	wg.Go(func() { a.updateAgents(ctx) })
 	for ctx.Err() == nil {
 		one, cancel := context.WithCancel(ctx)
 		a.mu.Lock()

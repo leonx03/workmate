@@ -123,7 +123,7 @@ func (w *world) startApp() {
 	home := filepath.Join(w.appDir, "home")
 	os.MkdirAll(home, 0o700)
 	w.host = &agent.Host{Env: []string{"HOME=" + home, "USERPROFILE=" + home, "CLAUDE_CONFIG_DIR=" + home, "ANTHROPIC_BASE_URL=" + w.model,
-		"ANTHROPIC_API_KEY=check", "ANTHROPIC_AUTH_TOKEN=", "CLAUDE_CODE_OAUTH_TOKEN=", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"}}
+		"ANTHROPIC_API_KEY=check", "ANTHROPIC_AUTH_TOKEN=", "CLAUDE_CODE_OAUTH_TOKEN=", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1"}}
 	core, err := app.Open(app.Options{Dir: w.appDir, Version: "check", Client: n.HTTPClient(), Agent: w.host, GitHub: w.github})
 	if err != nil {
 		w.t.Fatal(err)
@@ -445,6 +445,10 @@ func (w *world) secondAccount(computer string) {
 func (w *world) fakeGitHub() *github.Client {
 	w.review.Store("REVIEW_REQUIRED")
 	s := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost { // only questions, so it does not pass for the window of the app
+			http.NotFound(rw, r)
+			return
+		}
 		var q struct{ Variables map[string]any }
 		json.NewDecoder(r.Body).Decode(&q)
 		data := map[string]any{}

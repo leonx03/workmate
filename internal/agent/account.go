@@ -151,11 +151,17 @@ func readClaude(line []byte, out *wire.Account) bool {
 	}
 	r := m.Response.Response
 	if m.Response.ID == "initialize" {
+		var real []string
 		for _, x := range r.Models {
 			if x.ID != "default" { // which model that is may change
 				out.Models = append(out.Models, wire.Model{ID: x.ID, Name: modelName(x.Name, x.Real), Efforts: x.Efforts})
+				if x.Real == "" {
+					x.Real = x.ID
+				}
+				real = append(real, x.Real)
 			}
 		}
+		out.Models = withOlder(out.Models, real)
 		return true
 	}
 	// This part of Claude Code may change, so take what looks like a limit and
@@ -176,8 +182,8 @@ func readClaude(line []byte, out *wire.Account) bool {
 
 // modelName adds the version: "Opus" of claude-opus-5-6 is Opus 5.6.
 func modelName(name, real string) string {
-	if _, version, ok := strings.Cut(real, strings.ToLower(name)+"-"); ok && name != "" {
-		return name + " " + strings.ReplaceAll(version, "-", ".")
+	if family, v := version(real); len(v) > 0 && strings.HasSuffix(family, "-"+strings.ToLower(name)) {
+		return name + " " + dotted(v)
 	}
 	return name
 }
@@ -214,6 +220,7 @@ func readCodex(line []byte, out *wire.Account) bool {
 				ID      string `json:"model"`
 				Name    string `json:"displayName"`
 				Hidden  bool   `json:"hidden"`
+				Next    string `json:"upgrade"` // the model that replaces it
 				Efforts []struct {
 					ID string `json:"reasoningEffort"`
 				} `json:"supportedReasoningEfforts"`
@@ -235,16 +242,18 @@ func readCodex(line []byte, out *wire.Account) bool {
 			out.Plan = m.Result.Account.Plan
 		}
 	case "models":
+		var real []string
 		for _, x := range m.Result.Data {
 			if x.Hidden {
 				continue
 			}
-			m := wire.Model{ID: x.ID, Name: x.Name, Effort: x.Effort}
+			m := wire.Model{ID: x.ID, Name: x.Name, Effort: x.Effort, Older: x.Next != ""}
 			for _, e := range x.Efforts {
 				m.Efforts = append(m.Efforts, e.ID)
 			}
-			out.Models = append(out.Models, m)
+			out.Models, real = append(out.Models, m), append(real, x.ID)
 		}
+		markOlder(out.Models, real)
 	case "limits":
 		for _, w := range []*window{m.Result.Limits.First, m.Result.Limits.Second} {
 			if w == nil {
