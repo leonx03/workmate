@@ -86,6 +86,7 @@ func (n *network) computer(name string) *App {
 	if err != nil {
 		n.t.Fatal(err)
 	}
+	a.boxes.ready = true // no Docker: it would go on after the test, and write in its home
 	a.keep(func(c *Config) {
 		c.Name = name
 		c.Accounts = []agent.Account{{ID: "c", Name: "Seat", Kind: wire.Claude, Dir: folder(n.t, dir, "seat")}, {ID: "o", Name: "Mine", Kind: wire.Own, URL: "http://127.0.0.1:1"}}
