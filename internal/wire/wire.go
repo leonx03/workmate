@@ -52,11 +52,20 @@ type Event struct {
 	Context  *Context `json:"context,omitempty"`
 	Place    string   `json:"place,omitempty"` // where the agent works: Sandbox or Direct
 	Here     bool     `json:"here,omitempty"`  // only a person at the computer itself may approve this
+	Files    []File   `json:"files,omitempty"` // that a person added to a message
 
 	// Src and N number the events of one run of the app, so that sending
 	// them twice does no harm.
 	Src string `json:"src,omitempty"`
 	N   int64  `json:"n,omitempty"`
+}
+
+// File is a file that a person added to a message. What is in it goes apart.
+type File struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Size int64  `json:"size"`
+	Type string `json:"type,omitempty"` // of an image that models know, such as image/png
 }
 
 // States of a session.
@@ -153,6 +162,7 @@ type Command struct {
 	OK      bool   `json:"ok,omitempty"`
 	Place   string `json:"place,omitempty"`
 	Cut     *Cut   `json:"cut,omitempty"`
+	Files   []File `json:"files,omitempty"` // the app fetches what is in them
 }
 
 // Posted is one event from the app, with the session it belongs to.
@@ -173,6 +183,7 @@ type Hello struct {
 	Accounts []Account `json:"accounts"`
 	Rights   []Folder  `json:"rights"` // of the linked folders; nothing from an older app
 	Cut      *int64    `json:"cut"`    // the last narrowing this computer knows of
+	Files    bool      `json:"files"`  // it can take files with a message; an older app would drop them
 }
 
 // Where an agent may work.
@@ -269,6 +280,7 @@ type Model struct {
 	Efforts []string `json:"efforts,omitempty"` // the levels it knows, from low to high
 	Effort  string   `json:"effort,omitempty"`  // the usual one, if the agent says so
 	Older   bool     `json:"older,omitempty"`   // there is a newer one of its family
+	Images  string   `json:"images,omitempty"`  // Yes or No: it can see images; empty if nobody says so
 }
 
 // Limit is how much of a plan is used up in one period.

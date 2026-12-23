@@ -279,6 +279,8 @@ func action(tool string, input json.RawMessage) Action {
 		return Action{What: wire.Run}
 	case "WebFetch", "WebSearch":
 		return Action{What: wire.Net}
+	case "Read":
+		return Action{tool, []string{in.File}}
 	}
 	return Action{What: tool}
 }

@@ -1,0 +1,76 @@
+//go:build check
+
+package check
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/app"
+	"github.com/leonx03/workmate/internal/github"
+	"github.com/leonx03/workmate/internal/server"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// Temporary: a server and an app to look at in a browser.
+func TestPreview(t *testing.T) {
+	out := os.Getenv("PREVIEW")
+	folder := t.TempDir()
+	model := fakeModel(t, folder)
+	srv, err := server.New(server.Options{Dir: t.TempDir(), HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
+		id := r.Header.Get("X-Peer")
+		if id == "" {
+			id = "phone"
+		}
+		return wire.Peer{ID: id, Name: id, Owner: "me", Addr: "addr-" + id}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := httptest.NewServer(srv)
+	defer hs.Close()
+	defer hs.CloseClientConnections()
+	pc := &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+		r = r.Clone(r.Context())
+		r.Header.Set("X-Peer", "pc")
+		r.URL.Host = strings.TrimPrefix(hs.URL, "http://")
+		return http.DefaultTransport.RoundTrip(r)
+	})}
+	dir := t.TempDir()
+	cfg, _ := json.Marshal(app.Config{Server: "workmate", Name: "pc", Key: "key", Accounts: []agent.Account{{ID: "own", Name: "Home", Kind: wire.Own, Dir: t.TempDir(), URL: model}},
+		Folders: []wire.Folder{{Path: folder, Direct: true, Who: map[string]wire.Rule{"own": {Write: wire.Asks, Run: wire.Asks, Net: wire.Asks, Push: wire.Asks}}}}})
+	os.WriteFile(filepath.Join(dir, "config.json"), cfg, 0o600)
+	core, err := app.Open(app.Options{Dir: dir, Version: "check", Client: pc, Agent: &agent.Host{},
+		GitHub: &github.Client{Token: func(context.Context) (string, error) { return "", github.ErrNoSignIn }}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	win := httptest.NewServer(core.Window(app.Desktop{LoginURL: func() string { return "" }}))
+	defer win.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { core.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done; time.Sleep(time.Second) }()
+	http.Get(hs.URL + "/api/me")
+	for core.LinkState() != app.Linked {
+		for _, d := range srv.Devices() {
+			srv.Approve(d.ID)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	os.WriteFile(filepath.Join(out, "urls"), []byte(hs.URL+" "+win.URL), 0o600)
+	for range 1200 {
+		if _, err := os.Stat(filepath.Join(out, "stop")); err == nil {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}

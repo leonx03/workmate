@@ -306,6 +306,19 @@ func (b *Box) TakeIn(ctx context.Context, folder, commit, branch, name, email, o
 	return err
 }
 
+// Put writes a file in a folder in the sandbox, as the agent's own commands
+// would. So a link that a command left there leads to nothing more than what
+// that command could write itself.
+func (b *Box) Put(ctx context.Context, dir, name string, data io.Reader) error {
+	c, err := b.Command(ctx, "/", "/bin/sh", "-c", `mkdir -p -- "$1" && cat > "$1/$2"`, "put", dir, name)
+	if err != nil {
+		return err
+	}
+	c.Stdin = data
+	_, err = run(c, nil)
+	return err
+}
+
 // Has reports whether the session has its copy already.
 func (b *Box) Has(ctx context.Context, folder string) bool {
 	_, err := run(b.Command(ctx, "/", "test", "-d", Work+"/"+folder+"/.git"))

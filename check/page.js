@@ -57,6 +57,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   must(true, 'a request is approved with one tap');
   await p.waitForFunction(() => /Done in/.test(document.querySelector('#log').lastElementChild.previousElementSibling?.textContent));
   await shot(p, 'session');
+  await require('./files.js')(p, must, shot);
   // How full the conversation is, and compacting it.
   const meter = p.getByRole('button', {name: /^Context: \d+K of 66K$/});
   await meter.waitFor();

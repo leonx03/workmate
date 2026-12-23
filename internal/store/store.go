@@ -260,13 +260,16 @@ func CommandID(ev wire.Event) string { return ev.Kind + ":" + ev.ID }
 func NewID() string { return strings.ToLower(rand.Text()) }
 
 // Create starts a session with its first message. Of row, the title, the place
-// where it runs and the model count.
-func (s *Store) Create(row wire.Session, text, by string) (string, []wire.Event, error) {
-	id := NewID()
+// where it runs and the model count, and the ID if there is one already.
+func (s *Store) Create(row wire.Session, text, by string, files ...wire.File) (string, []wire.Event, error) {
+	id := row.ID
+	if id == "" {
+		id = NewID()
+	}
 	ses := fresh(filepath.Join(s.dir, id+".jsonl"), id)
 	evs, err := ses.add([]wire.Event{
 		{Kind: wire.Created, Text: row.Title, Computer: row.Computer, Folder: row.Folder, Place: row.Place},
-		{Kind: wire.User, ID: NewID(), Text: text, By: by, Account: row.Account, Model: row.Model, Effort: row.Effort, Auto: row.Auto, Own: row.Own},
+		{Kind: wire.User, ID: NewID(), Text: text, By: by, Account: row.Account, Model: row.Model, Effort: row.Effort, Auto: row.Auto, Own: row.Own, Files: files},
 	})
 	if err != nil {
 		return "", nil, err
@@ -519,11 +522,15 @@ func (s *Store) History(id string, before int64) string {
 		if who == "" {
 			continue
 		}
-		if size += len(who) + len(ev.Text) + 2; size > maxHistory {
+		text := ev.Text
+		for _, f := range ev.Files {
+			text += "\n[added file: " + f.Name + "]"
+		}
+		if size += len(who) + len(text) + 2; size > maxHistory {
 			parts = append(parts, "(The beginning is left out.)")
 			break
 		}
-		parts = append(parts, who+ev.Text)
+		parts = append(parts, who+text)
 	}
 	slices.Reverse(parts)
 	return strings.Join(parts, "\n\n")

@@ -309,6 +309,9 @@ func (a *App) decide(session string, act agent.Action) string {
 	case wire.Net:
 		return rule.Net
 	case "Read", "Glob", "Grep", "LS":
+		if len(act.Paths) == 1 && a.added(w, session, act.Paths[0]) {
+			return wire.Yes
+		}
 		if boxed { // outside its own copy; the commands can look there
 			return wire.No
 		}

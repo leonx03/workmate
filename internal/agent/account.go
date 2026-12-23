@@ -224,7 +224,8 @@ func readCodex(line []byte, out *wire.Account) bool {
 				Efforts []struct {
 					ID string `json:"reasoningEffort"`
 				} `json:"supportedReasoningEfforts"`
-				Effort string `json:"defaultReasoningEffort"`
+				Effort string   `json:"defaultReasoningEffort"`
+				Takes  []string `json:"inputModalities"` // nothing from an older Codex
 			} `json:"data"`
 			Limits struct {
 				First  *window `json:"primary"`
@@ -247,7 +248,7 @@ func readCodex(line []byte, out *wire.Account) bool {
 			if x.Hidden {
 				continue
 			}
-			m := wire.Model{ID: x.ID, Name: x.Name, Effort: x.Effort, Older: x.Next != ""}
+			m := wire.Model{ID: x.ID, Name: x.Name, Effort: x.Effort, Older: x.Next != "", Images: seesImages(x.Takes, "image")}
 			for _, e := range x.Efforts {
 				m.Efforts = append(m.Efforts, e.ID)
 			}
@@ -272,6 +273,17 @@ func readCodex(line []byte, out *wire.Account) bool {
 		return false
 	}
 	return true
+}
+
+// seesImages looks for a word in the list of what a model can do.
+func seesImages(list []string, word string) string {
+	switch {
+	case len(list) == 0:
+		return ""
+	case slices.Contains(list, word):
+		return wire.Yes
+	}
+	return wire.No
 }
 
 // ownModels asks a server with own models what it has. The first number per
@@ -300,13 +312,23 @@ func ownModels(ctx context.Context, a Account) (map[string]int, []wire.Model, er
 				Size int `json:"n_ctx"` // llama.cpp
 			} `json:"meta"`
 		} `json:"data"`
+		More []struct { // llama.cpp
+			Name string   `json:"name"`
+			Can  []string `json:"capabilities"`
+		} `json:"models"`
 	}
 	if json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&m) != nil || len(m.Data) == 0 {
 		return nil, nil, errors.New("this server has no models")
 	}
 	sizes, out := map[string]int{}, []wire.Model{}
 	for _, x := range m.Data {
-		out = append(out, wire.Model{ID: x.ID, Name: x.ID})
+		own := wire.Model{ID: x.ID, Name: x.ID}
+		for _, y := range m.More {
+			if y.Name == x.ID {
+				own.Images = seesImages(y.Can, "multimodal")
+			}
+		}
+		out = append(out, own)
 		sizes[x.ID] = max(x.Size, x.Meta.Size)
 	}
 	return sizes, out, nil

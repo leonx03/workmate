@@ -66,7 +66,7 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 .ask pre{background:var(--on);color:#e8f2ef;padding:8px 10px;margin:8px 0;font:inherit;font-size:13px;white-space:pre-wrap;max-height:45vh;overflow-y:auto}
 .ops{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.ask .b{border-color:var(--on)}.ask .b.main{background:var(--on);color:#fff}
 .odd{background:var(--hot);color:var(--on)}
-.cmp{display:flex;align-items:flex-end;margin:0 var(--edge) 14px;border:1.5px solid var(--line);max-width:var(--w);flex:none}
+.cmp{display:flex;flex-wrap:wrap;align-items:flex-end;margin:0 var(--edge) 14px;border:1.5px solid var(--line);max-width:var(--w);flex:none}
 .cmp:focus-within{border-color:var(--ink)}
 .who{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin:0 var(--edge) 6px;max-width:var(--w);font-size:13px;flex:none}.pick{display:flex}.mdl{min-width:0;font-weight:400;white-space:pre}.mdl span{overflow:hidden;text-overflow:ellipsis}
 dialog{margin:auto;width:min(460px,calc(100vw - 24px));max-height:80vh;overflow-y:auto;background:var(--bg);color:var(--ink);border:1.5px solid var(--ink);padding:0 14px 14px;font-size:15px;white-space:normal}dialog h2{margin:14px 0 10px var(--in);overflow-wrap:anywhere}dialog p{margin:0 0 8px var(--in)}.put h2,.put p,dialog.put .ops{margin-left:0}dialog::backdrop{background:#0009}
@@ -94,6 +94,11 @@ input[type=range]{appearance:none;height:44px;background:none;padding:0;cursor:p
 .cut>button{display:flex;width:100%;min-height:44px;align-items:center;gap:1.5ch;font-size:13px;color:var(--dim)}.cut>button::after{content:"";flex:1;border-top:1px solid var(--line)}.cut>button:not(:disabled):hover{color:var(--ink)}.cut>button:disabled{cursor:default}.cut b{color:var(--on);background:var(--z);padding:0 8px}
 textarea,input,select{border:0;background:var(--bg);padding:10px 14px;outline:0;resize:none;font-size:16px;line-height:1.4;width:100%}
 .cmp textarea{height:44px;flex:1}.cmp button{min-height:44px;padding:0 14px;font-weight:700;background:var(--up)}.cmp button:hover{background:var(--ink);color:var(--bg)}
+/* Files with a message: before it is sent, and in the conversation. */
+.att{display:flex;flex-wrap:wrap;gap:8px}.att p{flex:1 0 100%}.cmp .att{flex:1 0 100%;padding:8px;max-height:35vh;overflow-y:auto}
+.file{display:flex;align-items:center;gap:10px;max-width:100%;min-height:44px;font-size:13px;background:var(--side)}.file>:first-child:not(img){padding-left:12px}.file img{width:44px;height:44px;object-fit:cover;flex:none}
+.file b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.file .dim{white-space:nowrap}
+.fl{display:flex;flex-wrap:wrap;gap:8px;white-space:normal}.fl:not(:first-child){margin-top:8px}.fl a{color:inherit;max-width:100%}.fl a.file{padding-right:12px}.fl a.file:hover{background:var(--up)}.fl a>img{display:block;height:160px;max-width:100%;object-fit:contain;object-position:left}
 .pg{flex:1;overflow-y:auto;padding:20px var(--edge) 40px}.pg>*{max-width:var(--w);margin-bottom:14px}.pg>*+h1{margin-top:36px}
 /* The same sign as on the list of models. */
 select{appearance:none;text-overflow:ellipsis;padding-right:36px;background:linear-gradient(to top right,#0000 50%,currentcolor 51%) right 19px center/5px 6px no-repeat,linear-gradient(to top left,#0000 50%,currentcolor 51%) right 14px center/5px 6px no-repeat,var(--bg)}select option{background:var(--bg);color:var(--ink)}
@@ -247,6 +252,62 @@ function drawList() {
   if (!state.sessions.length) $('list').append(el('div', {class: 'row'}, el('b', {}, 'No sessions yet'), el('span'), el('small', {}, 'Start one with the button below')));
 }
 
+// ---- Files with a message ----
+// The server has the same limits; here they only save a wait.
+const MOST = 10, LARGEST = 10 * 1048576, IMAGES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+const bytes = n => n < 1024 ? n + ' B' : n < 1048576 ? Math.round(n / 1024) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
+const bags = new Map; // what is not sent yet, by session, until the page loads again
+async function bring(file) {
+  let body;
+  try { body = await file.arrayBuffer() } catch { throw new Error(`${file.name} cannot be read any more. Remove it and add it again.`) }
+  const r = await fetch('/api/files?name=' + encodeURIComponent(file.name), {method: 'POST', headers: {'X-Workmate': '1', 'Content-Type': 'application/octet-stream'}, body});
+  if (r.status === 404 || r.status === 405) throw new Error('Your Workmate server is too old to take files. Update it first.');
+  if (!r.ok) throw new Error(`${file.name}: ${(await r.text()).trim() || r.statusText}`);
+  return (await r.json()).id;
+}
+// bag holds the files for the next message. chosen gives the model that gets it.
+function bag(key, text, chosen) {
+  const list = bags.get(key) || []; bags.set(key, list);
+  const row = el('div', {class: 'att', role: 'group', 'aria-label': 'Added files'});
+  const input = el('input', {type: 'file', multiple: true, hidden: true, onchange: () => { box.add([...input.files]); input.value = '' }});
+  const drop = x => { const i = list.indexOf(x); if (i >= 0) list.splice(i, 1); if (x.url) URL.revokeObjectURL(x.url) };
+  const box = {list, row, input, open: () => input.click(),
+    add(files) {
+      for (const file of files) {
+        if (file.size > LARGEST) { note(`${file.name} is too large; at most 10 MB.`); continue }
+        if (list.length >= MOST) { note('At most 10 files in one message.'); break }
+        list.push({file, url: IMAGES.includes(file.type) ? URL.createObjectURL(file) : ''});
+      }
+      box.draw();
+    },
+    draw() {
+      const m = chosen(), blind = list.some(x => x.url) && m && (m.images === 'no' ? `${m.name} cannot see images. Choose another model or remove them.` : m.own && m.images !== 'yes' ? `Workmate does not know whether ${m.name} can see images. If it cannot, the answer may be wrong or an error.` : '');
+      row.hidden = !list.length;
+      row.replaceChildren(...list.map(x => el('div', {class: 'file'}, x.url ? el('img', {src: x.url, alt: ''}) : '', el('b', {title: x.file.name}, x.file.name), x.side = el('span', {class: 'dim'}, bytes(x.file.size)),
+        el('button', {class: 'i', type: 'button', 'aria-label': 'Remove ' + x.file.name, title: 'Remove', onclick: () => { drop(x); box.draw(); text.focus() }}, '✕'))), blind ? el('p', {class: 'bad sm'}, blind) : '');
+    },
+    // send brings the files to the server, and then the message that names them.
+    async send(message) {
+      const now = [...list]; row.inert = true;
+      try {
+        const ids = [];
+        for (const x of now) { x.side.textContent = 'sending…'; ids.push(await bring(x.file)); x.side.textContent = 'sent' }
+        const r = await message(ids);
+        now.forEach(drop);
+        return r;
+      } finally { row.inert = false; box.draw() }
+    }};
+  // Text wins: a table or a page also comes with a picture of itself.
+  text.addEventListener('paste', e => {
+    const files = [...e.clipboardData?.files || []];
+    if (files.length && !e.clipboardData.getData('text/plain')) { e.preventDefault(); box.add(files) }
+  });
+  box.draw();
+  return box;
+}
+// seeing is what is known of the model that a picker stands on.
+function seeing(c, who) { const now = who.now(), m = modelsOf(c, now.account).find(m => m.id === now.model); return m && {...m, own: kindOf(c, now.account) === 'own'} }
+
 // ---- One session ----
 // Characters that can hide or reorder text are shown by their number, so that
 // what you approve is what you see.
@@ -275,7 +336,7 @@ function took(ms) { const s = Math.round(ms / 1000); return s < 60 ? s + 's' : M
 function step(e) {
   const after = ses.cut; ses.cut = e.kind === 'compacted';
   switch (e.kind) {
-  case 'user': return el('div', {class: 'u'}, el('span', {}, e.text));
+  case 'user': return el('div', {class: 'u'}, el('div', {}, e.text || '', e.files?.length ? added(e.files) : ''));
   case 'text': return prose(e.text);
   case 'tool': {
     const res = el('span', {class: 'r sm'}), box = el('div', {class: 'bx', hidden: true}, ...honest(e.detail || ''));
@@ -309,6 +370,15 @@ function step(e) {
   case 'lost': return el('div', {class: 'bad sm'}, 'One step could not be read from disk.');
   }
   return null;
+}
+// added shows the files that came with a message.
+function added(files) {
+  return el('div', {class: 'fl'}, ...files.map(f => {
+    const to = {href: `/api/sessions/${ses.id}/files/${f.id}`, download: f.name}, row = () => el('a', {class: 'file', ...to}, el('b', {}, f.name), el('span', {class: 'dim'}, bytes(f.size)));
+    if (!f.type) return row();
+    const a = el('a', {title: f.name, ...to}, el('img', {src: to.href, alt: f.name, loading: 'lazy', onerror: () => a.replaceWith(row())}));
+    return a;
+  }));
 }
 function closeAsks() { for (const [id, d] of ses.asks) if (!ses.answers.has(id)) { ses.answers.set(id, {ok: false, by: 'cancelled'}); d.close({ok: false, by: 'cancelled'}) } }
 const atEnd = l => l.scrollHeight - l.scrollTop - l.clientHeight < 80;
@@ -347,16 +417,17 @@ async function openSession(id) {
     onkeydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) { e.preventDefault(); send() } }});
   input.value = load('draft/' + id, '');
   const button = el('button', {onclick: () => send()}, 'Send');
-  const send = () => input.value.trim() && !button.disabled && attempt(async () => {
+  const send = () => (input.value.trim() || files.list.length) && !button.disabled && attempt(async () => {
     const to = pick(who), now = row(), out = now.own && accountOf({...now, ...to})?.kind !== 'own';
     if (out && !confirm('This session was private until now. May all of it go to an outside model?')) return;
-    await call('POST', `/api/sessions/${id}/messages`, {text: input.value, ...to, share: out});
+    await files.send(ids => call('POST', `/api/sessions/${id}/messages`, {text: input.value, ...to, share: out, files: ids}));
     keep('pick', to); ses.who.touched = false;
     input.value = ''; input.style.height = '44px'; localStorage.removeItem('draft/' + id); log.scrollTop = log.scrollHeight;
   }, button);
   const row = () => state.sessions.find(x => x.id === id) || {};
-  const who = ses.who = picker(allowedIn(computer(row().computer), row().folder), row(), () => { who.touched = true; drawHead() });
-  $('main').replaceChildren(el('div', {id: 'head'}), log, ses.gauge = gauge(id), el('div', {class: 'who'}, who, ses.gauge.button, ses.known = el('span', {class: 'dim'})), el('div', {class: 'cmp'}, input, button));
+  const who = ses.who = picker(allowedIn(computer(row().computer), row().folder), row(), () => { who.touched = true; files.draw(); drawHead() });
+  const files = ses.files = bag(id, input, () => seeing(computer(row().computer), who));
+  $('main').replaceChildren(el('div', {id: 'head'}), log, ses.gauge = gauge(id), el('div', {class: 'who'}, who, ses.gauge.button, ses.known = el('span', {class: 'dim'})), el('div', {class: 'cmp'}, files.row, files.input, el('button', {'aria-label': 'Add files', title: 'Add files', onclick: files.open}, '+'), input, button));
   drawHead();
   // The last known steps first, then what is new.
   const old = load('last/' + id, null);
@@ -596,18 +667,19 @@ function openNew() {
   spot.onchange = () => { keep('place', spot.value); showHint() };
   const showUsage = () => { const {account} = who.now(), a = place() && accounts(place().c).find(a => a.id === account); known.replaceChildren(...(a && who.now().model ? usage(a) : account.startsWith('auto:') ? [el('div', {class: 'dim sm'}, 'The account with the most left does the work.')] : [])) };
   let mine = null; // what the person chose here
-  const who = picker(here(), usual(here(), last), p => { mine = p; showUsage(); showHint() });
-  where.onchange = () => { who.fill(here(), mine || usual(here(), last)); if (!who.now().model) who.fill(here(), usual(here(), last)); showUsage(); showSpots() };
+  const who = picker(here(), usual(here(), last), p => { mine = p; showUsage(); showHint(); files.draw() });
+  const files = bag('new', text, () => seeing(here(), who));
+  where.onchange = () => { who.fill(here(), mine || usual(here(), last)); if (!who.now().model) who.fill(here(), usual(here(), last)); showUsage(); showSpots(); files.draw() };
   showUsage(); showSpots();
   const start = el('button', {class: 'b main', onclick: () => attempt(async () => {
     const p = places[where.value];
-    const r = await call('POST', '/api/sessions', {computer: p.c.id, folder: p.f, place: spot.value, ...pick(who), text: text.value});
+    const r = await files.send(ids => call('POST', '/api/sessions', {computer: p.c.id, folder: p.f, place: spot.value, ...pick(who), text: text.value, files: ids}));
     keep('pick', pick(who));
     localStorage.removeItem('draft/new'); go('s/' + r.id, true);
   }, start)}, 'Start');
   const none = state.computers.some(c => c.online) ? 'No folder is linked yet. On your computer, open Workmate, choose Settings and then a folder. This page follows by itself.' : state.computers.length ? 'Your computer is off, or Workmate is not running there.' : 'No computer is linked yet. Install the Workmate app on a computer.';
   $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'New session')),
-    el('div', {class: 'pg'}, ...(places.length ? [el('label', {}, el('span', {class: 'lb'}, 'Folder'), where), el('div', {}, el('span', {class: 'lb'}, 'Model'), who), known, spots, hint, text, start] : [el('p', {}, none)])));
+    el('div', {class: 'pg'}, ...(places.length ? [el('label', {}, el('span', {class: 'lb'}, 'Folder'), where), el('div', {}, el('span', {class: 'lb'}, 'Model'), who), known, spots, hint, text, files.row, files.input, el('div', {class: 'ops'}, el('button', {class: 'b', onclick: files.open}, 'Add files'), start)] : [el('p', {}, none)])));
 }
 
 // ---- Settings ----
@@ -733,7 +805,7 @@ const on = {
     state = s; keep('state', s);
     // What was deleted does not stay on this device either.
     const ids = load('kept', []);
-    for (const id of ids) if (!known(id)) { localStorage.removeItem('last/' + id); localStorage.removeItem('draft/' + id) }
+    for (const id of ids) if (!known(id)) { localStorage.removeItem('last/' + id); localStorage.removeItem('draft/' + id); bags.delete(id) }
     keep('kept', ids.filter(known));
     if (lost) { ses = null; go('', true); note('This session was deleted.') } else draw();
   },

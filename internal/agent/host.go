@@ -91,6 +91,8 @@ type Job struct {
 	Box          Place     // that sandbox, if the agent has to start; Send takes it over
 	Room         wire.Room // when to summarise
 	Hidden       []string  // folders inside this one that the agent may not read
+	Files        []File    // that came with the message
+	Earlier      string    // the folder with the files of earlier messages, if there are any
 }
 
 // ErrNoBox says that the agent has to start in a sandbox, but got none.
@@ -144,6 +146,7 @@ type question struct {
 
 type turn struct {
 	text, model, effort string
+	images              []string // as data URLs, for an agent that cannot open them itself
 	room                wire.Room
 	compact             bool // make a summary; text says what must stay
 	own                 bool // Workmate itself wants that, so nobody waits for its end
@@ -234,7 +237,14 @@ func (h *Host) Live() []string {
 
 // Send gives a message to the agent of a session and starts it if needed.
 func (h *Host) Send(j Job, text string) error {
-	return h.give(j, turn{text: text, model: j.Model, effort: j.Effort, room: j.Room})
+	text, images, err := j.withFiles(text)
+	if err != nil {
+		if j.Box != nil {
+			j.Box.Close()
+		}
+		return err
+	}
+	return h.give(j, turn{text: text, images: images, model: j.Model, effort: j.Effort, room: j.Room})
 }
 
 func (h *Host) give(j Job, t turn) error {
@@ -278,7 +288,11 @@ func (h *Host) give(j Job, t turn) error {
 	}
 	h.all[j.Session] = r
 	if j.Conversation == "" && j.History != "" {
-		t.text = "This conversation began with another model. This is what was said so far:\n\n" + j.History + "\n\n---\n\nThe new message:\n\n" + t.text
+		said := j.History
+		if j.Earlier != "" {
+			said += "\n\n(The files that were added earlier are in " + j.Earlier + ", each in a folder of its own.)"
+		}
+		t.text = "This conversation began with another model. This is what was said so far:\n\n" + said + "\n\n---\n\nThe new message:\n\n" + t.text
 	}
 	return r.say(t)
 }
@@ -367,6 +381,7 @@ func (r *run) startLocked(t turn) error {
 		return err
 	}
 	r.now, r.over = t, false
+	r.now.images = nil // they are large, and an agent can rest for long
 	r.turns, r.began, r.spent = 1, time.Now(), 0
 	if r.idle != nil {
 		r.idle.Stop()
@@ -393,6 +408,7 @@ func (r *run) finish(problem string, emit func(wire.Event)) {
 	} else if len(r.queue) > 0 {
 		r.now = r.queue[0]
 		r.p.begin(r.now) // if this fails, the agent is gone and read says so
+		r.now.images = nil
 		r.queue = r.queue[1:]
 	}
 	r.mu.Unlock()

@@ -128,6 +128,7 @@ func TestOtherWebsitesGetNothing(t *testing.T) {
 func TestOnlyLinkedDevices(t *testing.T) {
 	n := newNet(t)
 	paths := []struct{ method, path string }{{"GET", "/api/live"}, {"GET", "/api/sessions/x/events"}, {"POST", "/api/sessions"}, {"POST", "/api/sessions/x/messages"},
+		{"POST", "/api/files"}, {"GET", "/api/sessions/x/files/y"},
 		{"POST", "/api/sessions/x/answer"}, {"POST", "/api/sessions/x/stop"}, {"POST", "/api/sessions/x/archive"}, {"DELETE", "/api/sessions/x"}, {"POST", "/api/devices/x/approve"}, {"DELETE", "/api/devices/x"},
 		{"GET", "/api/app/link"}, {"POST", "/api/app/events"}, {"POST", "/api/app/ping"}}
 	for _, p := range paths {

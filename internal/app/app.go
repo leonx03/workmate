@@ -315,7 +315,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	a.outbox.drained(ctx)
 	cfg := a.Config()
 	hello := wire.Hello{Name: cfg.Name, OS: runtime.GOOS, Version: a.opt.Version, Folders: []string{}, Live: append(a.preparing(), a.opt.Agent.Live()...), Addrs: a.addrs(), Accounts: a.accounts()}
-	hello.Rights, hello.Cut = cfg.Folders, cfg.Cut
+	hello.Rights, hello.Cut, hello.Files = cfg.Folders, cfg.Cut, true
 	if hello.Rights == nil {
 		hello.Rights = []wire.Folder{}
 	}

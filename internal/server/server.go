@@ -44,6 +44,7 @@ type Server struct {
 	devices *devices
 	cuts    *cuts
 	rooms   *rooms
+	shelf   *shelf
 	mux     *http.ServeMux
 
 	mu        sync.Mutex
@@ -91,7 +92,11 @@ func New(opt Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{opt: opt, store: st, devices: dev, cuts: cut, rooms: room, mux: http.NewServeMux(),
+	files, err := openShelf(filepath.Join(opt.Dir, "files"), func(id string) bool { _, err := st.Session(id); return err == nil })
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{opt: opt, store: st, devices: dev, cuts: cut, rooms: room, shelf: files, mux: http.NewServeMux(),
 		watchers: map[*watcher]bool{}, computers: map[string]*link{}, partial: map[string]string{}}
 	s.routes()
 	return s, nil
@@ -102,6 +107,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/me", s.me)
 	s.mux.HandleFunc("GET /api/live", s.viewer(s.live))
 	s.mux.HandleFunc("GET /api/sessions/{id}/events", s.viewer(s.events))
+	s.mux.HandleFunc("GET /api/sessions/{id}/files/{file}", s.viewer(s.file))
+	s.mux.HandleFunc("POST /api/files", s.viewer(s.addFile))
 	s.mux.HandleFunc("POST /api/sessions", s.viewer(s.create))
 	s.mux.HandleFunc("POST /api/sessions/{id}/messages", s.viewer(s.message))
 	s.mux.HandleFunc("POST /api/sessions/{id}/answer", s.viewer(s.answer))
@@ -399,6 +406,10 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, _ caller) {
 }
 
 func fail(w http.ResponseWriter, err error) {
+	if errors.Is(err, errNoFile) {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	if errors.Is(err, store.ErrUnknown) {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
@@ -424,13 +435,16 @@ func clip(s string, n int) string {
 }
 
 func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
-	var q struct{ Computer, Folder, Account, Model, Effort, Place, Text string }
+	var q struct {
+		Computer, Folder, Account, Model, Effort, Place, Text string
+		Files                                                 []string // that were brought before
+	}
 	if !read(w, r, maxMessage, &q) {
 		return
 	}
 	l := s.linkOf(q.Computer)
 	switch {
-	case strings.TrimSpace(q.Text) == "":
+	case strings.TrimSpace(q.Text) == "" && len(q.Files) == 0:
 		http.Error(w, "the message is empty", http.StatusBadRequest)
 		return
 	case l == nil:
@@ -447,8 +461,18 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, "no account that may work here can use this model", http.StatusBadRequest)
 		return
 	}
-	id, evs, err := s.store.Create(wire.Session{Place: where, Title: clip(q.Text, 60), Computer: q.Computer, Folder: q.Folder, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own}, q.Text, c.name)
+	files, ok := s.files(w, c, l, acc, q.Model, q.Files)
+	if !ok {
+		return
+	}
+	id := store.NewID()
+	if err := s.shelf.give(id, files); err != nil {
+		fail(w, err)
+		return
+	}
+	_, evs, err := s.store.Create(wire.Session{ID: id, Place: where, Title: title(q.Text, files), Computer: q.Computer, Folder: q.Folder, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own}, q.Text, c.name, files...)
 	if err != nil {
+		s.shelf.drop(id)
 		fail(w, err)
 		return
 	}
@@ -460,7 +484,8 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 	var q struct {
 		Text, Account, Model, Effort string
-		Share                        bool // what an own model saw may go to an outside one
+		Share                        bool     // what an own model saw may go to an outside one
+		Files                        []string // that were brought before
 	}
 	if !read(w, r, maxMessage, &q) {
 		return
@@ -471,7 +496,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		fail(w, err)
 		return
 	}
-	if strings.TrimSpace(q.Text) == "" {
+	if strings.TrimSpace(q.Text) == "" && len(q.Files) == 0 {
 		http.Error(w, "the message is empty", http.StatusBadRequest)
 		return
 	}
@@ -499,8 +524,17 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, "this session was private until now; confirm that it may go to an outside model", http.StatusConflict)
 		return
 	}
-	evs, err := s.store.Append(id, wire.Event{Kind: wire.User, ID: store.NewID(), Text: q.Text, By: c.name, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own})
+	files, ok := s.files(w, c, l, acc, q.Model, q.Files)
+	if !ok {
+		return
+	}
+	if err := s.shelf.give(id, files); err != nil {
+		fail(w, err)
+		return
+	}
+	evs, err := s.store.Append(id, wire.Event{Kind: wire.User, ID: store.NewID(), Text: q.Text, By: c.name, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own, Files: files})
 	if err != nil {
+		s.shelf.takeBack(id, files)
 		fail(w, err)
 		return
 	}
@@ -616,6 +650,9 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request, c caller)
 		fail(w, err)
 		return
 	}
+	if err := s.shelf.drop(sum.ID); err != nil {
+		log.Printf("the files of a deleted session go at the next start: %v", err)
+	}
 	s.clearPartial(sum.ID)
 	s.pushState()
 	if l := s.linkOf(sum.Computer); l != nil {
@@ -704,7 +741,7 @@ func (s *Server) deliver(id string, evs []wire.Event) {
 	}
 	for _, ev := range evs {
 		if store.ForAgent(ev.Kind) || ev.Kind == wire.Answer {
-			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Place: sum.Place, Text: ev.Text, OK: ev.OK}
+			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Place: sum.Place, Text: ev.Text, OK: ev.OK, Files: ev.Files}
 			if store.ForAgent(ev.Kind) {
 				c.Account, c.Model, c.Effort = ev.Account, ev.Model, ev.Effort
 				c.Room = s.roomFor(l, ev.Account, ev.Model)

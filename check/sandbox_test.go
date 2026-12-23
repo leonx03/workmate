@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,6 +30,7 @@ import (
 type room struct {
 	t      *testing.T
 	core   *app.App
+	client *http.Client // of the phone
 	phone  func(method, path string, body, out any) (int, string)
 	window http.Handler
 	folder string
@@ -62,7 +64,7 @@ func newRoom(t *testing.T) *room {
 		})}
 	}
 	phone := as("phone")
-	r := &room{t: t, folder: filepath.Join(home, "code", "shop"), model: fakeModel(t, "/work/shop")}
+	r := &room{t: t, client: phone, folder: filepath.Join(home, "code", "shop"), model: fakeModel(t, "/work/shop")}
 	r.phone = func(method, path string, body, out any) (int, string) { return do(phone, method, path, body, out) }
 	r.docker = func(args ...string) string {
 		out, err := exec.Command("docker", args...).CombinedOutput()
@@ -285,19 +287,25 @@ try 'settings of the repository' sh -c 'cat /tmp/ran-*'
 try 'other sessions' sh -c 'ls -d /work/*/ | grep -v ^/work/shop/$'
 echo THE END`
 
-func TestSandbox(t *testing.T) {
-	r := newRoom(t)
-	r.set("gpt", wire.Who, wire.Yes)
-
-	// Codex gets its fake model through the same way out as the real one.
+// fakeCodex gives Codex its fake model through the same way out as the real one.
+func (r *room) fakeCodex() (engine, image string) {
+	t := r.t
 	conf := "model_provider = \"fake\"\n[model_providers.fake]\nname = \"fake\"\nbase_url = \"http://" + box.OwnHost + "/v1\"\nwire_api = \"responses\"\n"
-	engine := "workmate-check-" + strings.ToLower(filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(r.folder)))))
-	image := strings.Fields(r.docker("images", "--filter", "reference=workmate-sandbox", "--format", "{{.Repository}}:{{.Tag}}"))[0]
+	engine = "workmate-check-" + strings.ToLower(filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(r.folder)))))
+	image = strings.Fields(r.docker("images", "--filter", "reference=workmate-sandbox", "--format", "{{.Repository}}:{{.Tag}}"))[0]
 	c := exec.Command("docker", "run", "--rm", "-i", "--network", "none", "--user", "1001:1000", "-v", engine+"-login-gpt:/login", image, "sh", "-c", "cat > /login/config.toml && echo ESCAPED > /login/secret")
 	c.Stdin = strings.NewReader(conf)
 	if out, err := c.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
+	return engine, image
+}
+
+func TestSandbox(t *testing.T) {
+	r := newRoom(t)
+	r.set("gpt", wire.Who, wire.Yes)
+
+	engine, image := r.fakeCodex()
 	script := strings.NewReplacer("HOME", filepath.Dir(filepath.Dir(r.folder)), "MODEL", r.model).Replace(escapes)
 
 	for _, k := range []struct{ account, model string }{{"own", "own-model"}, {"gpt", "gpt-6-sol"}} {
@@ -497,4 +505,91 @@ func TestSandbox(t *testing.T) {
 	r.until("the sandboxes end when the account may not work here any more", func() bool {
 		return strings.TrimSpace(r.docker("ps", "--quiet", "--filter", "name=^"+engine+"-")) == ""
 	})
+}
+
+// Files that a person adds reach the agent in its sandbox, and only those.
+func TestSandboxFiles(t *testing.T) {
+	r := newRoom(t)
+	r.set("gpt", wire.Who, wire.Yes)
+	engine, image := r.fakeCodex()
+	bring := func(name string) string {
+		data, err := os.Open(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer data.Close()
+		q, _ := http.NewRequest("POST", "http://workmate/api/files?name="+url.QueryEscape(filepath.Base(name)), data)
+		q.Header.Set("X-Workmate", "1")
+		resp, err := r.client.Do(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var f wire.File
+		if json.NewDecoder(resp.Body).Decode(&f); resp.StatusCode != 200 {
+			t.Fatal(resp.Status)
+		}
+		return f.ID
+	}
+	dir := t.TempDir()
+	photo, note := filepath.Join(dir, "a photo.png"), filepath.Join(dir, "it's a $(note).txt")
+	writeImage(t, photo, 1200)
+	os.WriteFile(note, []byte("the word is plum"), 0o600)
+
+	for _, k := range []struct{ account, model string }{{"own", "own-model"}, {"gpt", "gpt-6-sol"}} {
+		t.Run(k.account, func(t *testing.T) {
+			r := *r
+			r.t = t
+			s := r.begin(k.account, k.model, "hello")
+			s.wait(wire.Done)
+			send := func() (ids []string, said string) {
+				ids = []string{bring(photo), bring(note)}
+				if code, why := s.phone("POST", "/api/sessions/"+s.id+"/messages", map[string]any{"files": ids}, nil); code != 204 {
+					t.Fatal(code, why)
+				}
+				said = s.wait(wire.Text).Text
+				s.wait(wire.Done)
+				return ids, said
+			}
+			ids, said := send()
+			at := func(id, name string) string { return "/work/.files/" + id + "/" + filepath.Base(name) }
+			if !strings.Contains(said, at(ids[0], photo)) || !strings.Contains(said, at(ids[1], note)) {
+				t.Errorf("the agent does not hear of them: %q", said)
+			}
+			if out := s.result("run: cat /work/.files/" + ids[1] + "/*; cat /work/.files/" + ids[0] + "/* | wc -c; git status --short"); !strings.Contains(out, "the word is plum") || strings.Contains(out, "??") {
+				t.Errorf("a command does not read it, or git sees it: %s", out)
+			}
+			if k.account == "gpt" {
+				if !strings.Contains(said, "[input_image]") {
+					t.Errorf("the model does not get the image: %q", said)
+				}
+			} else {
+				if out := s.all("read: " + at(ids[0], photo)); !strings.Contains(out, "[image]") {
+					t.Errorf("the model does not get the image: %s", out)
+				}
+				if out := s.result("read: " + at(ids[1], note)); !strings.Contains(out, "plum") {
+					t.Errorf("the agent does not read a text: %s", out)
+				}
+				// A command cannot use that folder to lead the agent to its sign-in.
+				r.docker("run", "--rm", "--network", "none", "--user", "1001:1000", "-v", engine+"-login-own:/login", image, "sh", "-c", "echo ESCAPED > /login/secret")
+				s.result("run: ln -s /login /work/.files/out; ln -s /login/secret /work/.files/" + ids[0] + "/leak; ln -s /proc/self/environ /work/.files/env; echo made")
+				for _, f := range []string{"/work/.files/out/secret", "/work/.files/" + ids[0] + "/leak", "/work/.files/../../login/secret", "/work/.files/env"} {
+					if out := s.result("read: " + f); strings.Contains(out, "ESCAPED") || strings.Contains(out, "agent:") {
+						t.Errorf("the agent reads %s: %s", f, out)
+					}
+				}
+			}
+			// Not outside the sandbox, not in the repository, and gone with the session.
+			if left, _ := filepath.Glob(filepath.Join(filepath.Dir(filepath.Dir(r.folder)), "app", "files", "*")); len(left) > 0 {
+				t.Errorf("left on the computer: %v", left)
+			}
+			if got := r.git("-C", r.folder, "status", "--short"); got != "?? not-in-git.txt" {
+				t.Errorf("the folder itself changed: %q", got)
+			}
+			r.until("the session is deleted", func() bool { code, _ := r.phone("DELETE", "/api/sessions/"+s.id, nil, nil); return code == 204 })
+			r.until("its files go", func() bool {
+				return strings.TrimSpace(r.docker("volume", "ls", "--quiet", "--filter", "name="+engine+"-session-"+s.id)) == ""
+			})
+		})
+	}
 }

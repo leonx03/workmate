@@ -43,6 +43,7 @@ type work struct {
 	Made     []wire.PR `json:"made,omitempty"`     // pull requests it made with gh; only the place
 	PRs      []wire.PR `json:"prs,omitempty"`
 	Active   int64     `json:"active,omitempty"` // Unix milliseconds
+	Files    bool      `json:"files,omitempty"`  // a person added some
 }
 
 // works keeps the work of all sessions, also on disk.
@@ -128,6 +129,19 @@ func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 		var b *box.Box
 		var err error
 		job.Boxed = c.Place != wire.Direct
+		if job.Files, err = a.fetch(ctx, c); err != nil {
+			a.outbox.add(c.Session, wire.Event{Kind: wire.Stopped, Text: err.Error(), At: time.Now().UnixMilli()})
+			return
+		}
+		if len(job.Files) > 0 {
+			a.works.change(c.Session, func(w *work) { w.Files = true })
+		}
+		if a.works.get(c.Session).Files {
+			job.Earlier = a.filesOf(c.Session)
+			if job.Boxed {
+				job.Earlier = boxFiles
+			}
+		}
 		if !job.Boxed {
 			job.Hidden = hidden(a.Config().Folders, c.Folder, c.Account)
 			job.Linked = c.Folder
@@ -141,6 +155,20 @@ func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 			err = errors.New(job.Account.Name + " did not sign in for the sandbox of this computer yet. Open Workmate there, choose Settings, and then Sign in for the sandbox")
 		} else if !a.opt.Agent.Ready(c.Session, c.Account) {
 			b, job.Folder, err = a.openBox(ctx, c, job.Account)
+		}
+		if job.Boxed && len(job.Files) > 0 {
+			defer a.dropFiles(c.Session) // the sandbox has its own
+			in := b
+			if in == nil {
+				in = a.boxOf(c.Session)
+			}
+			if err == nil && in == nil { // it stopped just now
+				b, job.Folder, err = a.openBox(ctx, c, job.Account)
+				in = b
+			}
+			if err == nil {
+				err = putIn(ctx, in, job.Files)
+			}
 		}
 		if err == nil {
 			if ctx.Err() != nil {
@@ -231,6 +259,9 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 		}
 		if ctx.Err() != nil {
 			return // the server asks again
+		}
+		if err := a.dropFiles(c.Session); err != nil {
+			log.Printf("the files of a deleted session stay: %v", err)
 		}
 		a.works.drop(c.Session)
 		a.outbox.add(c.Session, wire.Event{Kind: wire.Got, ID: wire.Forget + ":" + c.ID, At: time.Now().UnixMilli()})
