@@ -15,6 +15,23 @@ import (
 	"github.com/leonx03/workmate/internal/wire"
 )
 
+// noDocker puts a Docker that does nothing before the real one, for all tests.
+// The real one would build the sandbox in the background, and keep files in the
+// home folder of a test that already cleans it up.
+func noDocker() (clean func()) {
+	dir, err := os.MkdirTemp("", "no-docker")
+	if err != nil {
+		panic(err)
+	}
+	for name, text := range map[string]string{"docker": "#!/bin/sh\nexit 1\n", "docker.bat": "@exit /b 1\r\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o700); err != nil {
+			panic(err)
+		}
+	}
+	os.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return func() { os.RemoveAll(dir) }
+}
+
 // newApp makes an app with two accounts and a home folder of its own.
 func newApp(t *testing.T) (a *App, home string) {
 	t.Helper()
@@ -24,15 +41,6 @@ func newApp(t *testing.T) (a *App, home string) {
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	// The real Docker would build the sandbox in the background, and keep files
-	// in this home folder while the test already cleans it up.
-	none := t.TempDir()
-	for name, text := range map[string]string{"docker": "#!/bin/sh\nexit 1\n", "docker.bat": "@exit /b 1\r\n"} {
-		if err := os.WriteFile(filepath.Join(none, name), []byte(text), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("PATH", none+string(os.PathListSeparator)+os.Getenv("PATH"))
 	a, err = Open(Options{Dir: filepath.Join(home, "app"), Client: &http.Client{}, Agent: &agent.Host{}})
 	if err != nil {
 		t.Fatal(err)
