@@ -193,6 +193,9 @@ const begins = (...want) => async p => { // what the page of a new session shows
 const bin = text => async p => { await p.getByRole('button', {name: / this folder$/}).click(); await p.getByRole('dialog').getByText(text).first().waitFor() };
 const lots = {files: 48211, bytes: 2.4e9, more: true, rules: 2, sessions: ['s1', 's2', 's3'], unsafe: [{path: shop, changed: 3, commits: 12}, {path: deep, commits: 1, alone: true}, {path: deep + '\\other', problem: 'Workmate could not see whether everything in it is on GitHub'}]};
 const toGitHub = p => p.getByRole('heading', {name: 'GitHub'}).evaluate(e => e.scrollIntoView());
+// Blocks of code as an agent writes them, and what each has to give when copied.
+const copies = ['npm run build', 'build:\n\tgo build ./...\n\n    echo "a line that is much too long for a phone, and also for most windows, so that it has to scroll inside its own block"  ', 'if (a) {\n  b();\n}', '\tone\n  two', 'quoted'];
+const code = 'Run `npm ci` first:\n\n```\n' + copies[0] + '\n```\n\nThen this one:\n\n```makefile\n' + copies[1] + '\n```\n\n- In a list:\n\n  ```js\n' + copies[2].replace(/^/gm, '  ') + '\n  ```\n- With a tab:\n  ```\n' + copies[3].replace(/^/gm, '  ') + '\n  ```\n\n> ```\n> ' + copies[4] + '\n> ```\n';
 const states = {
   'list': {},
   'list-empty': {data: d => { d.state.sessions = [] }},
@@ -261,6 +264,39 @@ const states = {
       partial(words.slice(0, words.indexOf('2. **Check') + 12)); const l = document.querySelector('#log'); l.scrollTop = l.scrollHeight;
     }, words);
     if (wrong) throw new Error(wrong);
+  }},
+  'code': {at: 's/s2', talk: [['user', {text: 'How do I build it?'}], ['text', {text: code}], ['done', {ms: 9000}]], act: async p => {
+    // Each block gives exactly its code, and nothing moves or loses the focus.
+    const wrong = await p.evaluate(async want => {
+      const bad = [], must = (ok, what) => ok || bad.push(what), log = document.querySelector('#log'), all = [...log.querySelectorAll('.cp button')];
+      let got; const real = document.execCommand; document.execCommand = () => { got = document.activeElement.value; return true };
+      must(all.length === want.length && log.querySelectorAll('.a button').length === want.length, all.length + ' buttons');
+      const high = log.scrollHeight;
+      all.forEach((b, i) => {
+        const wide = b.offsetWidth; b.focus(); b.click();
+        must(got === want[i], 'copied ' + JSON.stringify(got)); must(document.activeElement === b, 'the focus is gone');
+        must(b.textContent === 'Copied' && document.querySelector('#told').textContent === 'Copied', 'it does not say that it copied');
+        must(b.offsetWidth === wide && b.scrollWidth <= b.clientWidth, 'the button changes its size');
+        must(b.previousSibling.getBoundingClientRect().right <= b.getBoundingClientRect().left, 'the button covers the code');
+      });
+      must(log.scrollHeight === high, 'the page moves');
+      // Coming in, also in a list: the same button stays and gives what is there.
+      for (const [from, more, all] of [['```js\none', '\n\ttwo', 'one\n\ttwo'], ['- a\n  ```\n  one', '\n    two\n  ```\n- b', 'one\n  two']]) {
+        partial(from); const b = ses.partial.querySelector('.cp button'); b.focus(); partial(from + more);
+        must(b.isConnected && document.activeElement === b, 'the button is drawn again'); b.click(); must(got === all, 'coming in, copied ' + JSON.stringify(got));
+      }
+      partial('```js'); must(!ses.partial.querySelector('.cp button').checkVisibility({visibilityProperty: true}), 'a button without code'); partial('');
+      document.execCommand = () => false; all[1].click(); must(all[1].textContent === 'Failed' && !document.querySelector('#note').hidden, 'it does not say that it failed');
+      document.execCommand = real; note('');
+      return bad;
+    }, copies);
+    if (wrong.length) throw new Error(wrong.join('; '));
+    // The real clipboard, with the keyboard.
+    await p.context().grantPermissions(['clipboard-read']).catch(() => {});
+    const b = p.locator('.cp button').first(); await b.focus(); await p.keyboard.press('Enter');
+    const real = await p.evaluate(() => navigator.clipboard?.readText());
+    if (real != null && real.replaceAll('\r\n', '\n') !== copies[0]) throw new Error('on the clipboard: ' + JSON.stringify(real));
+    await p.locator('#log').evaluate(l => { l.scrollTop = 0 });
   }},
   'steps': {at: 's/s2', talk: steps},
   'steps-open': {at: 's/s2', talk: steps, act: async p => { for (const n of [0, 1, 3]) await p.locator('.ln > button').nth(n).click() }},
@@ -489,7 +525,7 @@ function rules(touch) {
     for (const e of c.children) if (seen.includes(e) && Math.abs(box(e).left - left) > 1) bad.push('not on the left edge: ' + name(e));
   }
   // Controls. Rows of a list may touch; other controls may not.
-  const all = seen.filter(e => e.matches('button, input, select, textarea, summary, a') && !e.closest('.a')), rows = '.row, summary, .m, .i, .ln > button, .pr';
+  const all = seen.filter(e => e.matches('button, input, select, textarea, summary, a') && (!e.closest('.a') || e.matches('button'))), rows = '.row, summary, .m, .i, .ln > button, .pr';
   if (touch) for (const e of all) if (box(e).height < 43.5) bad.push('too low for a finger: ' + name(e));
   const loose = all.filter(e => !e.matches(rows) && !e.closest('.cmp, .duo') && !(e.closest('dialog') && e.matches('.shut')));
   loose.forEach((a, i) => loose.slice(i + 1).forEach(b => {

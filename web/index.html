@@ -66,7 +66,11 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 .u{display:flex;font-weight:650;white-space:pre-wrap;background:var(--up);padding:9px 12px 9px 0}#log>*+.u{margin-top:26px}.u::before{content:"❯";color:var(--on);background:var(--z);width:22px;height:22px;line-height:22px;text-align:center;flex:none;margin:0 11px 0 0}
 .a>*+*,.a li>*+*,.a blockquote>*+*{margin-top:12px}.a>*+h3,.a>*+h4{margin-top:22px}.a p{white-space:pre-wrap}.a h3,.a h4{font-size:15px;line-height:1.4}.a h3{font-size:18px}
 .a ul,.a ol{padding-left:var(--in)}.a li+li,.a li>ul,.a li>ol{margin-top:4px}.a ::marker{color:var(--dim)}.a blockquote{border-left:3px solid var(--line);padding-left:12px;color:var(--dim)}.a hr{width:100%;border:0;border-top:1px solid var(--line);margin:18px 0}
-.a pre{background:var(--side);border-left:3px solid var(--line);padding:8px 12px;overflow-x:auto;font:inherit;font-size:13px}.a code{white-space:normal;background:var(--up);padding:0 4px;-webkit-box-decoration-break:clone;box-decoration-break:clone}
+.cp{display:flex;align-items:flex-start;background:var(--side);border-left:3px solid var(--line)}.cp pre{flex:1;padding:8px 12px;overflow-x:auto;font:inherit;font-size:13px;tab-size:4}
+/* Beside the code, never over it, and as wide for each word it says. */
+.cp button{flex:none;width:calc(6ch + 24px);min-height:36px;text-align:center;font-size:13px;color:var(--dim);user-select:none;-webkit-user-select:none}.cp button:hover{background:var(--up);color:var(--ink)}.cp pre:empty+button{visibility:hidden}@media(pointer:coarse){.cp pre{padding-block:12px}.cp button{min-height:44px}}
+#told{position:fixed;top:0;left:0;clip-path:inset(50%);pointer-events:none}
+.a code{white-space:normal;background:var(--up);padding:0 4px;-webkit-box-decoration-break:clone;box-decoration-break:clone}
 .a a{color:inherit;text-underline-offset:3px;unicode-bidi:isolate}.a a:hover{background:var(--up)}
 .tb{overflow-x:auto}.tb table{border-collapse:collapse;font-size:14px;line-height:1.45;overflow-wrap:break-word}.tb th,.tb td{padding:7px 18px 7px 0;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;white-space:pre-wrap}.tb th{border-color:var(--ink)}.tb .num{text-align:right;white-space:nowrap}.tb :last-child{padding-right:0}
 #log>.ln+.ln{margin-top:-14px}
@@ -146,7 +150,7 @@ body.full #side,body.full main{display:none!important}@media(max-width:1099px){b
 </style>
 </head>
 <body>
-<div id="note" role="status" hidden></div>
+<div id="note" role="status" hidden></div><div id="told" role="status"></div>
 <div id="body">
 <nav id="side" aria-label="Sessions"><div id="list"></div><div class="foot"><button class="b main" id="new">New session</button><button class="b" id="set">Settings</button></div></nav>
 <main id="main"></main>
@@ -478,7 +482,7 @@ function block([kind, lines], deep = 0) {
   const text = lines.join('\n');
   if (kind === 'pre') { // its lines stand as far in as the fence does
     const f = FENCE.exec(lines[0]), last = lines.length > 1 && lines.at(-1).trim().startsWith(f[1]), pad = new RegExp(`^ {0,${lines[0].search(/\S/)}}`);
-    return el('pre', {}, lines.slice(1, last ? -1 : undefined).map(l => l.replace(pad, '')).join('\n'));
+    return el('div', {class: 'cp'}, el('pre', {}, lines.slice(1, last ? -1 : undefined).map(l => l.replace(pad, '')).join('\n')), el('button', {title: 'Copy this code', onclick: copyCode}, 'Copy'));
   }
   if (kind === 'h') return el(/^##? /.test(text) ? 'h3' : 'h4', {}, ...inline(text.replace(HEAD, '').replace(/ #+ *$/, '')));
   if (kind === 'hr') return el('hr');
@@ -514,16 +518,42 @@ function ended([kind, lines]) {
   else if (bare.split('**').length % 2 === 0) l += /[^*]\*$/.test(l) ? '*' : '**';
   return [kind, [...lines, l]];
 }
+// spaced makes spaces of tabs, but not in code: there a tab can matter.
+function spaced(text) {
+  let sign = '', deep = 0;
+  return text.split('\n').map(l => {
+    if (sign) {
+      const end = l.replace(/^[ >]*/, '').trim();
+      if (end.startsWith(sign) && !end.replaceAll(sign[0], '')) sign = '';
+      while (/^ *\t/.test(l) && l.search(/[^ ]/) < deep) l = l.replace('\t', '    ');
+      return l;
+    }
+    l = l.replaceAll('\t', '    ');
+    const f = /^((?: *(?:>|[-*+] |\d{1,9}[.)] )){0,9} *)(`{3,}|~{3,})[^`]*$/.exec(l);
+    if (f) { deep = f[1].length; sign = f[2] }
+    return l;
+  });
+}
+// patch makes a the same as b and keeps the elements that can stay, so a button
+// in an answer that is coming in can be pressed and keeps the focus.
+function patch(a, b) {
+  if (a.nodeName === 'BUTTON' && b.nodeName === 'BUTTON') return a;
+  if (!a.cloneNode().isEqualNode(b.cloneNode())) { a.replaceWith(b); return b }
+  const now = [...b.childNodes];
+  now.forEach((n, i) => a.childNodes[i] ? patch(a.childNodes[i], n) : a.append(n));
+  while (a.childNodes.length > now.length) a.lastChild.remove();
+  return a;
+}
 // write puts text in box as markdown and leaves the blocks that did not change
 // alone, so a long answer stays light while it comes in.
 function write(box, text, live) {
-  const now = parts(text.replaceAll('\r\n', '\n').replaceAll('\t', '    ').split('\n'));
+  const now = parts(spaced(text.replaceAll('\r\n', '\n')));
   if (live && now.length) now.push(...[ended(now.pop())].filter(p => p.length));
   now.forEach((p, i) => {
     const old = box.children[i], src = p[0] + '\n' + p[1].join('\n');
     if (old?.src === src) return;
-    const e = block(p); e.src = src;
-    if (old) old.replaceWith(e); else box.append(e);
+    const e = block(p);
+    if (old) patch(old, e).src = src; else { e.src = src; box.append(e) }
   });
   while (box.children.length > now.length) box.lastChild.remove();
   return box;
@@ -1774,12 +1804,19 @@ function turnCard(d, c) {
 }
 // copyText also works on a page without HTTPS, where the clipboard is closed.
 function copyText(text) {
-  const t = el('textarea', {readonly: '', style: 'position:fixed;opacity:0'});
+  const t = el('textarea', {readonly: '', style: 'position:fixed;opacity:0'}), had = document.activeElement;
   t.value = text; document.body.append(t); t.select();
-  const ok = document.execCommand('copy'); t.remove();
-  note(ok ? 'Copied: numbers and names of tools and models, nothing of the conversation.' : 'This browser does not allow copying.');
+  const ok = document.execCommand('copy'); t.remove(); had?.focus({preventScroll: true});
+  if (!ok) note('This browser does not allow copying.');
+  return ok;
 }
-const copyButton = what => el('button', {class: 'b', onclick: () => copyText(JSON.stringify(what, null, 1))}, 'Copy measurements');
+// copyCode is the button beside a block of code. It says itself how it went.
+function copyCode(ev) {
+  const b = ev.currentTarget, ok = copyText(b.previousSibling.textContent);
+  b.textContent = ok ? 'Copied' : 'Failed'; $('told').textContent = ok ? 'Copied' : '';
+  clearTimeout(b.timer); b.timer = setTimeout(() => { b.textContent = 'Copy'; $('told').textContent = '' }, 2000);
+}
+const copyButton = what => el('button', {class: 'b', onclick: () => { if (copyText(JSON.stringify(what, null, 1))) note('Copied: numbers and names of tools and models, nothing of the conversation.') }}, 'Copy measurements');
 // show draws a page of diagnostics. Drawn again, it stays where it was.
 function show(at, title, up, ...kids) {
   if (view !== at) return;
