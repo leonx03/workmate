@@ -51,7 +51,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.getByRole('button', {name: 'Send'}).click();
   await p.getByText('May I use Bash?').waitFor();
   await shot(p, 'ask');
-  await p.getByRole('button', {name: 'Approve'}).click();
+  await p.getByRole('button', {name: 'Approve', exact: true}).click();
   await p.locator('.ln', {hasText: 'echo page >'}).filter({hasText: /^Approved/}).waitFor({state: 'attached'});
   await p.getByText('The tool said:').last().waitFor();
   must(true, 'a request is approved with one tap');
@@ -217,7 +217,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await w.getByText(/The new message:\s*and now with this/).waitFor();
   await w.getByRole('textbox', {name: 'Message'}).fill('run: echo window > window.txt');
   await w.getByRole('button', {name: 'Send'}).click();
-  await w.getByRole('button', {name: 'Approve'}).click();
+  await w.getByRole('button', {name: 'Approve', exact: true}).click();
   await w.getByText('The tool said:').last().waitFor();
   await p.getByRole('button', {name: /hello from the phone/}).click();
   await p.locator('.ln', {hasText: 'echo window >'}).filter({hasText: /^Approved/}).waitFor({state: 'attached'});
