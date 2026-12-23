@@ -32,6 +32,9 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 .row b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .row small{font-size:13px;color:var(--dim);grid-column:1/-1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .row:hover{background:var(--up)}.row[aria-current=true]{background:var(--z);color:var(--on)}.row[aria-current=true] *{color:inherit}
+.prs{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:2px 1.5ch;font-size:13px}.prs:empty{display:none}.pr{color:var(--dim);text-decoration:none}.pr::before{content:"◌ "}
+.pr.approved{color:var(--ink);font-weight:650}.pr.approved::before{content:"✓ "}.pr.changes{color:var(--hott);font-weight:650}.pr.changes::before{content:"± "}.pr.merged::before{content:"● "}.pr.closed::before{content:"✕ "}
+#head .prs{padding:0 14px;border-bottom:1px solid var(--line);max-height:132px;overflow-y:auto}#head .pr{display:flex;gap:1ch;align-items:center;min-height:44px;max-width:100%}#head .pr:hover{text-decoration:underline}#head .branch{align-self:center;padding:3px 0;overflow-wrap:anywhere}#head .pr b{font-weight:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#head .pr span{white-space:nowrap;flex:none}
 .foot{padding:10px 14px;display:flex;gap:8px;border-top:1px solid var(--line)}.foot .b{flex:1;justify-content:center}
 .st{white-space:nowrap;font-size:13px;color:var(--dim)}.st::before{display:inline-block;width:1ch;margin-right:1ch;content:"·"}
 .st.asking{background:var(--hot);color:var(--on)!important;padding:0 6px;font-weight:650}.st.asking::before{content:"!"}
@@ -140,6 +143,12 @@ function status(s) {
   return el('span', {class: 'st ' + (off && s.state !== 'asking' ? 'off' : s.state)}, off && s.state !== 'asking' ? 'computer off' : WORD[s.state]);
 }
 const base = p => p.split(/[\\/]/).filter(Boolean).pop() || p;
+// The pull requests of a session and what their reviewers think.
+const PRS = {draft: 'draft', review: 'waiting for review', approved: 'approved', changes: 'changes requested', merged: 'merged', closed: 'closed'};
+const prs = s => (s.prs || []).filter(p => PRS[p.state]);
+const prRow = p => el('span', {class: 'pr ' + p.state}, `#${p.number} ${PRS[p.state]}`);
+const prLink = p => el('a', {class: 'pr ' + p.state, href: `https://github.com/${p.repo}/pull/${p.number}`, target: '_blank', rel: 'noopener noreferrer', title: `${p.repo} #${p.number}: ${p.title}`,
+  onclick: e => { if (APP) { e.preventDefault(); attempt(() => call('POST', '/app/pr', {repo: p.repo, number: p.number})) } }}, el('span', {}, `#${p.number} ${PRS[p.state]}`), el('b', {}, p.title));
 function ago(ms) {
   const m = Math.round((Date.now() - ms) / 60000);
   return m < 1 ? 'now' : m < 60 ? m + 'm' : m < 1440 ? Math.round(m / 60) + 'h' : Math.round(m / 1440) + 'd';
@@ -157,7 +166,7 @@ function drawList() {
   $('list').replaceChildren(
     ...(waiting.length ? [el('button', {class: 'row', onclick: () => go('settings')}, el('b', {}, waiting.length === 1 ? 'A device wants to join' : waiting.length + ' devices want to join'), el('span', {class: 'st asking'}, 'asks you'), el('small', {}, waiting.map(d => d.name).join(', ')))] : []),
     ...state.sessions.map(s => el('button', {class: 'row', 'aria-current': String(view === 's/' + s.id), onclick: () => go('s/' + s.id)},
-      el('b', {}, s.title), status(s), el('small', {}, `${computer(s.computer).name} · ${base(s.folder)} · ${ago(s.updated)}`))),
+      el('b', {}, s.title), status(s), el('small', {}, `${computer(s.computer).name} · ${base(s.folder)} · ${ago(s.updated)}`), el('div', {class: 'prs'}, ...prs(s).map(prRow)))),
   );
   if (!state.sessions.length) $('list').append(el('div', {class: 'row'}, el('b', {}, 'No sessions yet'), el('span'), el('small', {}, 'Start one with the button below')));
 }
@@ -302,7 +311,8 @@ function drawHead() {
   ses.known.replaceChildren((next?.limits || []).filter(l => period[l.name]).map(l => `${limitName(l.name)} ${Math.round(l.used)}%`).join(' · '));
   h.replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, s.title), status(s),
       s.state === 'running' || s.state === 'asking' ? el('button', {class: 'i', 'aria-label': 'Stop', title: 'Stop', onclick: e => attempt(() => call('POST', `/api/sessions/${s.id}/stop`), e.currentTarget)}, '■') : null),
-    el('div', {class: 'seg'}, el('span', c.online ? {} : {class: 'off'}, (c.online ? '● ' : '○ ') + c.name), el('span', {}, base(s.folder)), el('span', {}, chosen(s) || 'no model')));
+    el('div', {class: 'seg'}, el('span', c.online ? {} : {class: 'off'}, (c.online ? '● ' : '○ ') + c.name), el('span', {}, base(s.folder)), el('span', {}, chosen(s) || 'no model')),
+    el('div', {class: 'prs'}, s.branch ? el('span', {class: 'dim branch'}, 'branch ' + s.branch) : null, ...prs(s).map(prLink)));
 }
 const back = () => el('button', {class: 'i back', 'aria-label': 'Back to the list', onclick: () => go('')}, '←');
 
@@ -354,6 +364,11 @@ function picker(c, now, changed) {
     return fold(m.name, isNow ? cur.effort || 'usual' : '', isNow, el('div', {class: 'ops', role: 'group', 'aria-label': 'Effort'},
       ...[...(m.effort ? [] : ['']), ...m.efforts].map(x => el('button', {class: 'b', 'aria-pressed': String(isNow && cur.effort === x), onclick: () => choose({account, model: m.id, effort: x})}, x || 'usual'))));
   };
+  // older models stand apart, so the list stays as short as it can be.
+  const rows = (models, account) => {
+    const old = models.filter(m => m.older), has = cur.account === account && old.some(m => m.id === cur.model);
+    return [...models.filter(m => !m.older).map(m => model(m, account)), old.length ? fold('More models', '', has, ...old.map(m => model(m, account))) : ''];
+  };
   const provider = (kind, name, only) => {
     const all = ofKind(c, kind), d = fold(name, all.length > 1 ? '' : left(all[0]), only || kindOf(c, cur.account) === kind), kids = el('div', {});
     let id = kindOf(c, cur.account) === kind ? cur.account : load('seat/' + kind, '');
@@ -364,7 +379,7 @@ function picker(c, now, changed) {
       const models = modelsOf(c, id);
       kids.replaceChildren(...(all.length > 1 ? [el('div', {class: 'ops seats', role: 'group', 'aria-label': 'Account'}, seat(auto(kind), 'Automatic'), ...all.map(a => seat(a.id, a.name, !a.signedIn, left(a)))),
         id === auto(kind) ? el('p', {class: 'dim sm'}, 'Takes the account with the most left. A session stays there until that is used up.') : ''] : []),
-        ...models.map(m => model(m, id)), models.length ? '' : el('p', {class: 'dim sm'}, all[0].problem || 'Sign in on that computer, in Settings.'));
+        ...rows(models, id), models.length ? '' : el('p', {class: 'dim sm'}, all[0].problem || 'Sign in on that computer, in Settings.'));
     };
     fill(); d.append(kids);
     return d;
@@ -428,6 +443,7 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
       el('div', {class: 'it add'}, el('div', {}, el('b', {}, 'Add an account'), kind, extra, url, key, about), el('div', {class: 'ops'}, add, use)),
       el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Test folder'), el('div', {class: 'dim sm'}, app.folder || 'Not linked. This version only links one empty folder.')),
         el('div', {class: 'ops'}, ...(app.folder ? [el('button', {class: 'b', onclick: act('/app/folder/unlink')}, 'Unlink')] : [el('button', {class: 'b main', onclick: act('/app/folder/make')}, 'Make one for me'), el('button', {class: 'b', onclick: act('/app/folder/pick')}, 'Choose folder')]))),
+      el('div', {class: 'it'}, el('div', {}, el('b', {}, 'GitHub'), el('div', {class: 'dim sm'}, app.github ? 'Signed in. Sessions show their pull requests.' : 'Not signed in, so pull requests do not show. Sign in once with "gh auth login", or push once with git.'))),
       el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Server'), name), el('button', {class: 'b', onclick: act('/app/server', () => ({name: name.value}))}, 'Save')));
   }
   const line = d => el('div', {class: 'it'}, el('div', {}, el('b', {}, d.name), el('div', {class: 'dim sm'}, `${d.computer ? 'computer with agents' : 'browser'} · ${d.owner}${d.id === me.id ? ' · this device' : ''}`)),

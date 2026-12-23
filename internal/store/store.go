@@ -173,6 +173,10 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.pending = keep
 	case wire.Agent:
 		s.agent, s.agentOf = ev.ID, ev.Account
+	case wire.Branch:
+		s.sum.Branch = ev.Text
+	case wire.PRs:
+		s.sum.PRs = ev.PRs
 	case wire.Done, wire.Stopped:
 		clear(s.asks)
 		keep := s.pending[:0]

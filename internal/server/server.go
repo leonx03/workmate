@@ -287,7 +287,7 @@ func (s *Server) pushEvents(id string, evs []wire.Event) {
 func visible(evs []wire.Event) []wire.Event {
 	out := make([]wire.Event, 0, len(evs))
 	for _, ev := range evs {
-		if ev.Kind != wire.Got && ev.Kind != wire.Agent && ev.Kind != wire.Created {
+		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Branch, wire.PRs}, ev.Kind) {
 			ev.Src, ev.N = "", 0
 			out = append(out, ev)
 		}
@@ -618,7 +618,7 @@ func (s *Server) deliver(id string, evs []wire.Event) {
 	}
 	for _, ev := range evs {
 		if ev.Kind == wire.User || ev.Kind == wire.Answer {
-			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Text: ev.Text, OK: ev.OK}
+			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Text: ev.Text, OK: ev.OK}
 			if ev.Kind == wire.User {
 				c.Account, c.Model, c.Effort = ev.Account, ev.Model, ev.Effort
 				if c.Agent = s.store.Conversation(id, ev.Account); c.Agent == "" {
@@ -726,7 +726,7 @@ func (s *Server) clearPartial(id string) {
 
 // fromApp lists what an app may add to a session. Messages are not in it:
 // those come from people.
-var fromApp = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got}
+var fromApp = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Branch, wire.PRs}
 
 func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 	var batch []wire.Posted

@@ -14,7 +14,7 @@ const choose = async (page, provider, model, effort, account) => {
   if (account) await list.getByRole('button', {name: account}).click();
   if (!effort) return list.getByRole('button', {name: model}).click();
   await unfold(model);
-  await list.locator('details', {hasText: model}).last().getByRole('button', {name: effort, exact: true}).click();
+  await list.locator('details', {hasText: model}).first().getByRole('button', {name: effort, exact: true}).click();
 };
 const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' + what) };
 
@@ -72,6 +72,11 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.getByRole('dialog').locator('summary', {hasText: 'Local'}).click();
   must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'the list fits the phone');
   await shot(p, 'models');
+  const old = p.getByRole('dialog').getByText('Opus 5.5', {exact: true});
+  must(!await old.isVisible(), 'an older model stays out of the way');
+  await p.getByRole('dialog').locator('summary', {hasText: 'More models'}).click();
+  must(await old.isVisible(), 'more models shows the older ones');
+  await shot(p, 'more');
   await p.getByRole('button', {name: 'Close'}).click();
 
   await p.goBack();
@@ -83,6 +88,17 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.getByRole('button', {name: 'New session'}).click();
   must(await p.getByRole('button', {name: /own-model ▾$/}).isVisible(), 'the last choice of a model stands ready');
   await shot(p, 'new');
+  await p.goBack();
+
+  const row = p.getByRole('button', {name: /echo one > same.txt/});
+  await row.getByText('#7 changes requested').waitFor();
+  await shot(p, 'list-prs');
+  await row.click();
+  const link = p.getByRole('link', {name: /#7 changes requested/});
+  must(await link.getAttribute('href') === 'https://github.com/someone/thing/pull/7', 'a session links its pull requests and says what the reviewers think');
+  must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'the pull requests fit on the phone');
+  must(await link.evaluate(a => { const [x, y] = [...a.children].map(e => e.getBoundingClientRect()); return x.right <= y.left && a.children[0].scrollWidth <= Math.ceil(x.width) }), 'the state does not run into the title');
+  await shot(p, 'prs');
   await p.goBack();
 
   // The limit of the plan: the list within half a second, the second time.

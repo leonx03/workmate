@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httputil"
@@ -23,7 +24,10 @@ type Desktop struct {
 	PickFolder func(title string) (string, error) // empty if the person changed their mind
 	LoginURL   func() string                      // of the network, while it needs one
 	OpenLogin  func()
+	Open       func(url string) // in the browser
 }
+
+var goodRepo = regexp.MustCompile(`^[\w.-]+/[\w.-]+$`)
 
 var answerPath = regexp.MustCompile(`^/api/sessions/([a-z0-9]+)/answer$`)
 
@@ -80,7 +84,7 @@ func (a *App) Window(d Desktop) http.Handler {
 	mux.HandleFunc("GET /app/status", func(w http.ResponseWriter, r *http.Request) {
 		cfg := a.Config()
 		json.NewEncoder(w).Encode(map[string]any{"server": cfg.Server, "name": cfg.Name, "folder": cfg.Folder,
-			"link": a.LinkState(), "login": d.LoginURL() != "", "accounts": a.accounts()})
+			"link": a.LinkState(), "login": d.LoginURL() != "", "accounts": a.accounts(), "github": a.opt.GitHub.SignedIn(r.Context())})
 	})
 	mux.HandleFunc("POST /app/accounts", func(w http.ResponseWriter, r *http.Request) {
 		var q struct {
@@ -105,6 +109,16 @@ func (a *App) Window(d Desktop) http.Handler {
 	mux.HandleFunc("POST /app/accounts/{id}/login", func(w http.ResponseWriter, r *http.Request) { fail(w, a.SignIn(r.Context(), r.PathValue("id"))) })
 	mux.HandleFunc("DELETE /app/accounts/{id}", func(w http.ResponseWriter, r *http.Request) { fail(w, a.RemoveAccount(r.PathValue("id"))) })
 	mux.HandleFunc("POST /app/login", func(w http.ResponseWriter, r *http.Request) { d.OpenLogin(); w.WriteHeader(http.StatusNoContent) })
+	mux.HandleFunc("POST /app/pr", func(w http.ResponseWriter, r *http.Request) {
+		var q wire.PR
+		json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q)
+		if !goodRepo.MatchString(q.Repo) || q.Number < 1 {
+			http.Error(w, "this is not a pull request", http.StatusBadRequest)
+			return
+		}
+		d.Open(fmt.Sprintf("https://github.com/%s/pull/%d", q.Repo, q.Number))
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("POST /app/server", func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ Name string }
 		json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q)
