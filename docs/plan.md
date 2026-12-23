@@ -1,0 +1,229 @@
+# Plan
+
+Status on 23 December 2026: design. No code yet.
+
+**Workmate is one small codebase with two downloads: an app for the computers you work on, and a server that keeps the sessions.** The app starts agents that already exist (Claude Code, Codex, OpenCode). The server keeps every conversation itself, so another computer or model can go on with it.
+
+## Parts
+
+```mermaid
+flowchart LR
+  phone["Phone or tablet: browser only"] --> server
+  a["Computer A: workmate app"] -->|connects out| server["workmate-server: sessions, page, rules"]
+  b["Computer B: workmate app"] -->|connects out| server
+  a --> fa["linked folders and agents on A"]
+  b --> fb["linked folders and agents on B"]
+```
+
+| Part | Does | Does not |
+| --- | --- | --- |
+| **App** (`workmate`) | Shows the screen, links folders, starts agents on that computer. Stays in the system tray, so work goes on when the window closes | Open a port |
+| **Server** (`workmate-server`) | Keeps sessions and file snapshots, serves the page to phones, passes messages, checks who may do what | Run agents, or see folders of the computer it runs on |
+| **Phone** | Opens the page in the browser | Need a Workmate app |
+
+**Does every computer need a server? No.** There is one server. Every computer that runs agents has the app, and the app connects out to the server. No open port, no port forwarding and no address to type on each computer.
+
+The app can also be the server, for someone with one or two computers. It is the same server code inside the app, switched on in the settings. It can move to a separate server later.
+
+## Installing
+
+| | How | Needs |
+| --- | --- | --- |
+| App on Windows | Installer | Nothing else. The window uses WebView2, which is part of Windows 11 |
+| App on Linux | Package or one file | WebKitGTK 6, or use the page in a browser instead |
+| Server with Docker | One container with one data volume. No published port | Docker, on Windows or Linux |
+| Server without Docker | One file, started as a background service | Nothing else |
+| macOS | Later. The server part builds for it, but nothing is tested there | |
+
+The app runs directly on the computer and not in a container, because it has to reach the linked folders and the sign-ins of the agents. The server fits well in a container: it only needs its own data folder.
+
+A container stops with the computer it runs on. While that computer is off, the page cannot be opened and nothing can be taken over. For taking over at any time, the server belongs on a computer that is always on.
+
+### The intended setup
+
+A computer you work on gets the app. A computer that is always on gets only `workmate-server`.
+
+You can start with both on one computer: the app, and the server in a container beside it. Moving the server later takes three steps: stop it, copy its data folder to the other computer, start it there. Its network identity is in that folder, so the address and the linked computers stay the same. The old server must not start again with that folder.
+
+## Testing without a release
+
+During development the server runs in a container on a computer you work on. That container stands in for the always-on server, so a change can be tried there without release steps.
+
+- **One command.** `docker compose up --build -d` builds the server from the working copy and replaces the running one. No version number, no release, no installer. The data volume stays.
+- **The same everywhere.** One image and one compose file for both places. Only a small settings file differs: the name on the network and where the data goes. The always-on server runs an image that passed the test, not a new build of it.
+- **Its own name and data.** Once there is a real server, the test server uses another name, such as `workmate-test`, and its own volume. A test can then never touch real sessions.
+- **A quick check after starting.** A script opens the page, links a test app, sends a message through a fake model, restarts the container and checks that the session is still there. It needs no account and no tokens.
+
+What a container on a work computer does not show honestly:
+
+| Difference | Why it matters | Where it is tested |
+| --- | --- | --- |
+| Network. Docker on Windows runs inside WSL 2, behind extra layers | Speed, and whether devices connect directly or through a relay, can differ | On the always-on computer, before 0.4 |
+| It sleeps, restarts and stops with the computer. WSL can also stop when nothing uses it | A dropped connection may be the computer and not a fault in Workmate | A run of several days on the always-on computer |
+| App and server share one computer | A cut connection or a server that is off looks different when they are apart. Memory and disk are shared too | Taking over is always tested with a second computer |
+| Disk. A volume in WSL behaves differently from a server disk after a power cut | Saved sessions must survive one | A hard stop during writing, on the always-on computer |
+| Processor. An always-on computer may be ARM | The image must exist for both | Built for both kinds each time |
+
+The page and the connection use the same path in both places, because the server makes its own network connection and publishes no port.
+
+## Linking a computer
+
+1. Install the app and choose **Connect to my server**.
+2. Sign in to Tailscale once in the browser that opens.
+3. Approve the new computer on a device that is already linked. The first one is approved on the server itself.
+4. Sign in to Claude or ChatGPT on that computer, if it is not signed in yet.
+
+There are no passwords or codes to copy. Workmate carries its own connection through Tailscale's library, so a computer does not need Tailscale installed. A phone does need the Tailscale app, switched on.
+
+The server knows each app by its own network identity and an own key made at the first start. Removing a computer in the settings makes that key worthless.
+
+## Linking folders
+
+The app has **Settings, Folders**. Choose **Link folder** and pick one in the normal folder window. Workmate only knows folders linked this way.
+
+For each folder you set:
+
+- which models may work there
+- what they may do: read, write, run commands, use the internet, push
+- what always needs approval
+- which connectors they may use
+
+The rules of the deepest linked folder win. A folder can be linked on several computers as the same project; that is what makes taking over possible.
+
+Linking a folder or widening its rights is done on the computer itself. From a phone you can see links, narrow them and remove them, but not widen them. Otherwise one lost phone would open every computer.
+
+## How a session is kept
+
+1. **Conversation.** Every message and step goes to the server straight away. If the connection drops, the computer goes on and sends the rest later.
+2. **Files.** After every turn, and every two minutes in a long one, unfinished files are stored on the server as a hidden git snapshot. Ignored files, such as `.env` and installed packages, do not come along. A folder without git needs git first.
+3. **One writer.** Each session has one computer that may write, with a number that goes up at every takeover. The server refuses writes that carry an old number.
+
+### Taking over
+
+You choose another computer and, if you like, another model. Workmate shows what comes along and what does not, and you confirm.
+
+- The new computer gets the last snapshot and the saved conversation. A long conversation is shortened to a summary, the open work and the last messages.
+- Subagents that were interrupted start again from the snapshot.
+- If the old computer comes back with later work, that is kept separately. You choose whether to merge it.
+- A message to a computer that is off is answered at once with "this computer is off", never with silence.
+
+## Models
+
+| Model | Through | Sign-in |
+| --- | --- | --- |
+| Claude | Claude Code | The subscription, on the computer that runs it |
+| ChatGPT | Codex | The subscription, on the computer that runs it |
+| Own or open models | OpenCode, with any server that speaks the OpenAI format | None, or a key |
+
+You choose a model per session and can switch halfway. A model marked as private keeps its sessions in a separate store. Other models cannot read those, and such a session goes to another model only after a separate confirmation.
+
+## Coordinator and threads
+
+A project has a goal, memory, files and a coordinator. The coordinator hands out work as threads, on any linked computer and with any allowed model, and collects the results. One list shows everything that waits for you.
+
+## Connectors
+
+One sign-in per app, for all agents. The sign-in stays with the server and never reaches an agent. An agent asks the server, and the server checks the folder's rules: a chat app only in one folder, GitHub everywhere. For GitHub that means a short-lived token for the repositories of that folder only.
+
+## Safety
+
+- The program can run commands on your computers. That makes the server and the list of linked devices the most important things to protect.
+- Folder rules need walls from the operating system, each with a test that tries to get out. Until those exist, only a test folder may be linked.
+- An agent on a linked computer must not be able to approve its own requests. Approving is done in the app window or on a phone, and the app does not offer the page to other programs on the computer.
+
+## Size
+
+| | Measured on 23 December 2026 | Limit |
+| --- | --- | --- |
+| Server program | 21 to 23 MB, for Windows, Linux and macOS | 30 MB |
+| Server memory at rest | 22 MB, without sessions or a network sign-in | 50 MB |
+| App on Windows | 33 MB, with window, tray, folder window and network library. Built, not run | 40 MB |
+| App memory | Not measured. The window uses the browser engine of the system and will take more than the server | Set after the first measurement |
+
+These are bare test programs. Agents come on top and run only while they work.
+
+## Speed
+
+Speed is a requirement. Each version is measured on the same computer and phone, and a version that misses a limit does not go out.
+
+| What you notice | Limit | Measured so far |
+| --- | --- | --- |
+| App: from click to a usable window | 1 second | Not measured |
+| Server: from start to serving the page | 0.3 seconds, before the network sign-in | 4 milliseconds for a bare server without the network library |
+| Phone: opening the session list, second time | 0.5 seconds; the last known state shows first and refreshes after | Not measured |
+| Phone: opening a session with 1,000 steps | 1 second on mobile data; the last screen loads first, older steps while scrolling | Not measured |
+| From the agent's output to the screen on the same network | 50 milliseconds, of which at most 5 in Workmate itself | 0.04 milliseconds median and 0.06 at the slowest 1 percent, for a bare relay that also writes to disk, on one computer |
+
+The time a model takes to think is not in these numbers. It is far larger than all of them together, so what makes Workmate feel fast is showing each piece at once, not waiting for a whole answer.
+
+## Language: Go
+
+Chosen: Go. Rust was the other candidate.
+
+| | Go | Rust |
+| --- | --- | --- |
+| Running speed | Fast enough by a wide margin, see the relay above | Can be somewhat faster and use less memory, because it has no garbage collector |
+| Size and memory | Measured, see Size | Usually smaller. Not measured here |
+| Network library | tsnet, Tailscale's own and in wide use | [tailscale-rs](https://docs.rs/crate/tailscale/0.5.0) calls itself unstable and unaudited, and sends all traffic through relays |
+| Window, tray, folder window | Wails | Tauri, equally capable |
+| Driving Claude Code and Codex | Existing open code to learn from | To be written |
+| Speed of building | Faster: quick builds, one command for every system | Slower |
+
+Go is mainly faster to build with, not faster to run. The network library decides it: in Rust, the connection would be the slowest and least safe part, and its relays would cost far more time than Go does. If a limit above cannot be met in Go, that one part can be rewritten.
+
+## Updates and signing
+
+**Updates.** The app checks the releases on GitHub, shows that there is a new version and installs it when you agree and no session is busy. Every release is signed with a key of the project, and the app refuses anything else. A container is updated by pulling the new image. App and server accept each other's previous version, so they need not be updated at the same moment.
+
+The versions of Claude Code, Codex and OpenCode that work are listed per release, because an update of those can break the link.
+
+**Signing on Windows.** Without a signature Windows warns strongly at the first start. That is acceptable while only the makers use it. The options for a public release, from [Microsoft's overview](https://learn.microsoft.com/windows/apps/package-and-deploy/code-signing-options) and [SignPath's conditions](https://signpath.org/terms):
+
+| Option | Cost | Note |
+| --- | --- | --- |
+| Microsoft Store (MSIX) | Free | No warning. Whether the Store accepts an app that starts other programs is not checked |
+| SignPath Foundation | Free for open source | The project must already have releases. SignPath is shown as the publisher |
+| Azure Artifact Signing | About 10 dollars a month | In the EU only for organisations, not for individuals. Warnings fade as downloads grow |
+| Own certificate | 150 to 300 dollars a year | Warnings fade as downloads grow |
+
+The order to try: SignPath first, the Store second.
+
+**Signing on Linux.** No central signature is needed. Releases carry checksums and the project's signature.
+
+## Order
+
+Each step works on its own. After each one we decide whether to go on.
+
+| Version | What works afterwards | Proof |
+| --- | --- | --- |
+| **0.1** Phone and Claude | `workmate-server` in a container, the app on Windows and Linux, linking one test folder in the settings, Claude from the phone | On a real phone on mobile data, typing only the address |
+| **0.2** Taking over | A second computer goes on with a session. The app can be the server too | Cut the first computer off mid-turn; the second goes on within a minute, with the files |
+| **0.3** Every model | ChatGPT and own models, switching within a session | One session moves from Claude to ChatGPT; a test fails to read a private model's sessions |
+| **0.4** Folder rights and moving | Real folders may be linked, and the server can move to an always-on computer | Tests that try to read and write outside the folder, and fail. After a move, phone and app work without linking again |
+| **0.5** Coordinator and threads | Projects, memory, notifications | One task split over two models and two computers |
+| **0.6** Connectors | One sign-in per app, rules per folder | A connector works in one folder and is refused in another |
+| **1.0** Public release | Signed installers and automatic updates | Install on a clean Windows and a clean Linux computer |
+
+Not in 0.1: the server inside the app, taking over, other models, automatic updates, signed installers and macOS.
+
+## Building blocks
+
+- **Go**, see Language.
+- [Wails](https://wails.io) for the window, the tray and the folder window.
+- [tsnet](https://tailscale.com/kb/1244/tsnet), Tailscale's library, for the connection.
+- [Myco](https://github.com/myco-ai/myco) (MIT) as a source for driving Claude Code and Codex from Go. Its code was read, not run.
+- [Agent Client Protocol](https://github.com/agentclientprotocol/agent-client-protocol), which OpenCode speaks.
+
+## Not proven yet
+
+- Taking over conversation and files together while the old computer is off. We found no existing project that does this, so it is the hardest part.
+- The page on a real phone through Workmate's own connection, and that connection from inside a container without a published port.
+- Claude Code's permission questions through its machine-readable mode.
+- The app window on Linux, and the app's memory use.
+- Notifications on a phone. They need HTTPS.
+
+## Open questions
+
+- How a folder is walled off on Windows: a separate user or a container.
+- How a computer without a screen links folders. The server download could get this role later.
+- Whether Workmate should also work without Tailscale.
