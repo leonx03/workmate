@@ -98,7 +98,7 @@ textarea,input,select{border:0;background:var(--bg);padding:10px 14px;outline:0;
 /* The same sign as on the list of models. */
 select{appearance:none;text-overflow:ellipsis;padding-right:36px;background:linear-gradient(to top right,#0000 50%,currentcolor 51%) right 19px center/5px 6px no-repeat,linear-gradient(to top left,#0000 50%,currentcolor 51%) right 14px center/5px 6px no-repeat,var(--bg)}select option{background:var(--bg);color:var(--ink)}
 .pg .mdl{width:100%;min-height:48px;justify-content:space-between;font-size:16px}
-.pg input,.pg select,.pg textarea{border:1.5px solid var(--line);min-height:48px}.pg textarea{min-height:120px;resize:vertical}.pg .long{min-height:45vh;font-size:14px}.notes .row{padding-inline:0}.changed{display:grid;gap:12px}.changed pre{max-height:30vh}pre.in{white-space:pre-wrap;overflow-wrap:anywhere;max-height:45vh;overflow-y:auto}.pg .who{margin-inline:0}
+.pg input,.pg select,.pg textarea{border:1.5px solid var(--line);min-height:48px}.pg textarea{min-height:120px;resize:vertical}.pg .long{min-height:45vh;font-size:14px}.notes .row{padding-inline:0}.changed{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;overflow-wrap:anywhere}.changed pre{max-height:30vh}pre.in{white-space:pre-wrap;overflow-wrap:anywhere;max-height:45vh;overflow-y:auto}.pg .who{margin-inline:0}
 .pg label{display:block}.pg .lb{display:block;font-size:13px;color:var(--dim);margin-bottom:4px}
 .it{border-top:1.5px solid var(--line);padding:14px 0 0;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}.it input,.add select,.add .sm{margin-top:8px}.it .ops{margin:0}.it:has(>div>input){align-items:flex-end}.it:has(>div>input)>.b{min-height:48px}.it.add{display:block}.add .ops{margin-top:12px}.it>div:first-child{flex:1 1 220px;overflow-wrap:anywhere}
 @media(min-width:701px){.back{display:none}}
@@ -663,7 +663,7 @@ function openNotes() {
     const all = await call('GET', '/app/notes');
     if (view !== shown) return;
     const decide = (d, keep) => e => (keep || confirm('The file goes back to what you approved. What is in it now is lost.')) && attempt(async () => { await call('POST', '/app/notes/' + d.id, {keep}); openNotes() }, e.target);
-    files.replaceChildren(...all.map(d => el('div', {class: 'ask'}, el('b', {}, d.broken ? 'This file cannot be used yet' : 'Changed in a file: ' + d.title), el('div', {class: 'sm'}, d.path), el('pre', {}, d.broken || d.detail),
+    files.replaceChildren(...all.map(d => el('div', {class: 'ask'}, el('b', {}, d.broken ? 'This file cannot be used yet' : 'A file changed'), el('div', {class: 'sm'}, d.path), el('pre', {}, d.broken || d.detail),
       d.broken ? '' : el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: decide(d, true)}, 'Keep'), el('button', {class: 'b', onclick: decide(d, false)}, 'Put back')))));
   });
   $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'Instructions, skills and memory')), el('div', {class: 'pg'},
