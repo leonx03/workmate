@@ -44,7 +44,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await choose(p, 'Local', 'own-model');
   await p.getByRole('textbox', {name: 'Message'}).fill('go on with this');
   await p.getByRole('button', {name: 'Send'}).click();
-  await p.getByText(/The new message:\s+go on with this/).waitFor();
+  await p.getByText(/The new message:\s*go on with this/).waitFor();
   await p.locator('#head').getByText('own-model').waitFor();
   must(true, 'a person changes the model in the session');
   await p.getByRole('textbox', {name: 'Message'}).fill('run: echo page > page.txt');
@@ -212,7 +212,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await choose(w, 'Claude', /^Opus/, 'low', 'Automatic');
   await w.getByRole('textbox', {name: 'Message'}).fill('and now with this');
   await w.getByRole('button', {name: 'Send'}).click();
-  await w.getByText(/The new message:\s+and now with this/).waitFor();
+  await w.getByText(/The new message:\s*and now with this/).waitFor();
   await w.getByRole('textbox', {name: 'Message'}).fill('run: echo window > window.txt');
   await w.getByRole('button', {name: 'Send'}).click();
   await w.getByRole('button', {name: 'Approve'}).click();
