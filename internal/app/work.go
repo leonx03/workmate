@@ -161,12 +161,16 @@ func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 				b.Close()
 			}
 		}
+		give := a.opt.Agent.Send
+		if c.Type == wire.Compact {
+			give = a.opt.Agent.Compact
+		}
 		if err == nil {
-			err = a.opt.Agent.Send(job, c.Text)
+			err = give(job, c.Text)
 			if errors.Is(err, agent.ErrNoBox) { // it stopped just now
 				if b, job.Folder, err = a.openBox(ctx, c, job.Account); err == nil {
 					job.Box = b
-					err = a.opt.Agent.Send(job, c.Text)
+					err = give(job, c.Text)
 				}
 			}
 		}

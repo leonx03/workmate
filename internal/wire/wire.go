@@ -19,30 +19,39 @@ const (
 	PRs     = "prs"     // the pull requests of the session, all of them each time
 	Archive = "archive" // a person put the session away, or took it back; OK says which
 	Lost    = "lost"    // a line on disk that could not be read
+
+	// How full the conversation is, and what is done about it.
+	Measured   = "measured"   // Context says how full it is
+	Compact    = "compact"    // a person wants a summary; Text says what must stay
+	Compacting = "compacting" // the agent is making one
+	Compacted  = "compacted"  // Text is the summary, if the agent shows it, or why there is none; OK says which
 )
 
 // Event is one step in a session.
 type Event struct {
-	Seq      int64  `json:"seq,omitempty"` // place in the session, from 1
-	At       int64  `json:"at,omitempty"`  // Unix milliseconds
-	Kind     string `json:"kind"`
-	ID       string `json:"id,omitempty"`
-	Text     string `json:"text,omitempty"`
-	Tool     string `json:"tool,omitempty"`
-	Detail   string `json:"detail,omitempty"`
-	OK       bool   `json:"ok,omitempty"`
-	By       string `json:"by,omitempty"`
-	MS       int64  `json:"ms,omitempty"`
-	Computer string `json:"computer,omitempty"`
-	Folder   string `json:"folder,omitempty"`
-	Account  string `json:"account,omitempty"`
-	Model    string `json:"model,omitempty"`
-	Effort   string `json:"effort,omitempty"` // how long the model may think; empty is its own choice
-	Auto     bool   `json:"auto,omitempty"`   // Workmate chose the account, because a person asked for that
-	Own      bool   `json:"own,omitempty"`    // the model is on an own computer
-	PRs      []PR   `json:"prs,omitempty"`
-	Place    string `json:"place,omitempty"` // where the agent works: Sandbox or Direct
-	Here     bool   `json:"here,omitempty"`  // only a person at the computer itself may approve this
+	Seq      int64    `json:"seq,omitempty"` // place in the session, from 1
+	At       int64    `json:"at,omitempty"`  // Unix milliseconds
+	Kind     string   `json:"kind"`
+	ID       string   `json:"id,omitempty"`
+	Text     string   `json:"text,omitempty"`
+	Tool     string   `json:"tool,omitempty"`
+	Detail   string   `json:"detail,omitempty"`
+	OK       bool     `json:"ok,omitempty"`
+	By       string   `json:"by,omitempty"`
+	MS       int64    `json:"ms,omitempty"`
+	Computer string   `json:"computer,omitempty"`
+	Folder   string   `json:"folder,omitempty"`
+	Account  string   `json:"account,omitempty"`
+	Model    string   `json:"model,omitempty"`
+	Effort   string   `json:"effort,omitempty"` // how long the model may think; empty is its own choice
+	Auto     bool     `json:"auto,omitempty"`   // Workmate chose the account, because a person asked for that
+	Own      bool     `json:"own,omitempty"`    // the model is on an own computer
+	PRs      []PR     `json:"prs,omitempty"`
+	Before   int      `json:"before,omitempty"` // tokens, of a summary
+	After    int      `json:"after,omitempty"`
+	Context  *Context `json:"context,omitempty"`
+	Place    string   `json:"place,omitempty"` // where the agent works: Sandbox or Direct
+	Here     bool     `json:"here,omitempty"`  // only a person at the computer itself may approve this
 
 	// Src and N number the events of one run of the app, so that sending
 	// them twice does no harm.
@@ -60,23 +69,25 @@ const (
 
 // Session is one row in the list.
 type Session struct {
-	ID       string `json:"id"`
-	Title    string `json:"title"`
-	Computer string `json:"computer"`
-	Folder   string `json:"folder"`
-	Account  string `json:"account"`
-	Model    string `json:"model"`
-	Effort   string `json:"effort"`
-	Auto     bool   `json:"auto"`
-	Own      bool   `json:"own"`
-	Branch   string `json:"branch,omitempty"` // of its own copy of the folder
-	Place    string `json:"place,omitempty"`  // empty is Direct, from before there was a choice
-	PRs      []PR   `json:"prs,omitempty"`
-	State    string `json:"state"`
-	Queued   bool   `json:"queued,omitempty"` // running, but no agent took the message yet
-	Archived bool   `json:"archived,omitempty"`
-	Updated  int64  `json:"updated"`
-	Last     int64  `json:"last"` // Seq of the last event
+	ID         string   `json:"id"`
+	Title      string   `json:"title"`
+	Computer   string   `json:"computer"`
+	Folder     string   `json:"folder"`
+	Account    string   `json:"account"`
+	Model      string   `json:"model"`
+	Effort     string   `json:"effort"`
+	Auto       bool     `json:"auto"`
+	Own        bool     `json:"own"`
+	Branch     string   `json:"branch,omitempty"` // of its own copy of the folder
+	Place      string   `json:"place,omitempty"`  // empty is Direct, from before there was a choice
+	PRs        []PR     `json:"prs,omitempty"`
+	State      string   `json:"state"`
+	Context    *Context `json:"context,omitempty"` // as last measured
+	Compacting bool     `json:"compacting,omitempty"`
+	Queued     bool     `json:"queued,omitempty"` // running, but no agent took the message yet
+	Archived   bool     `json:"archived,omitempty"`
+	Updated    int64    `json:"updated"`
+	Last       int64    `json:"last"` // Seq of the last event
 }
 
 // PR is a pull request on GitHub.
@@ -105,13 +116,29 @@ const (
 	ChecksFailed  = "failed"
 )
 
+// Context is how full a conversation is, in tokens as the agent counts them.
+type Context struct {
+	Used  int `json:"used"`
+	Size  int `json:"size,omitempty"`  // of the window of the model; 0 if nobody knows
+	Stop  int `json:"stop,omitempty"`  // where the agent summarises by itself
+	Fixed int `json:"fixed,omitempty"` // of Used: instructions and tools
+	Tools int `json:"tools,omitempty"` // of Used: what tools were given and gave back
+}
+
+// Room is what a person chose for the conversations of one model.
+type Room struct {
+	Manual bool `json:"manual,omitempty"` // only summarise when a person asks
+	Limit  int  `json:"limit,omitempty"`  // tokens at which to summarise; 0 leaves it to the agent
+	Size   int  `json:"size,omitempty"`   // of the window, if the server of an own model does not say
+}
+
 // Forget is the Command to clean up after a session that was deleted. The app
 // confirms it with Got, once it did.
 const Forget = "forget"
 
 // Command goes from the server to the app.
 type Command struct {
-	Type    string `json:"type"` // User, Answer, Narrow, Forget or "stop"
+	Type    string `json:"type"` // User, Compact, Answer, Narrow, Forget or "stop"
 	Session string `json:"session"`
 	ID      string `json:"id,omitempty"`
 	Folder  string `json:"folder,omitempty"`
@@ -120,6 +147,7 @@ type Command struct {
 	Model   string `json:"model,omitempty"`
 	Effort  string `json:"effort,omitempty"`
 	Agent   string `json:"agent,omitempty"`
+	Room    *Room  `json:"room,omitempty"`
 	History string `json:"history,omitempty"` // for an agent that is new in the session
 	Text    string `json:"text,omitempty"`
 	OK      bool   `json:"ok,omitempty"`
@@ -307,10 +335,11 @@ type Device struct {
 
 // State is everything the page needs besides the events of one session.
 type State struct {
-	Sessions  []Session  `json:"sessions"`
-	Computers []Computer `json:"computers"`
-	Devices   []Device   `json:"devices"`
-	Notes     []Note     `json:"notes"` // without their texts
+	Sessions  []Session       `json:"sessions"`
+	Computers []Computer      `json:"computers"`
+	Devices   []Device        `json:"devices"`
+	Rooms     map[string]Room `json:"rooms,omitempty"` // by kind of account and model, as in "claude/opus"
+	Notes     []Note          `json:"notes"`           // without their texts
 }
 
 // Peer is who is at the other end of a connection. The network vouches for
