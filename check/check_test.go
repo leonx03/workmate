@@ -413,6 +413,10 @@ func (w *world) secondAccount(computer string) {
 func (w *world) fakeGitHub() *github.Client {
 	w.review.Store("REVIEW_REQUIRED")
 	s := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost { // only questions, so it does not pass for the window of the app
+			http.NotFound(rw, r)
+			return
+		}
 		var q struct{ Variables map[string]any }
 		json.NewDecoder(r.Body).Decode(&q)
 		data := map[string]any{}
