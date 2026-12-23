@@ -1,0 +1,215 @@
+// The look of the page: every screen and every state in between, on a phone
+// and in the window, on made-up data. It takes pictures for a person or an
+// agent to look at, and measures the rules under "Look" in the plan.
+//
+//	node check/look.js            all of it, with the pictures in look/
+//	node check/look.js signing    only the states with this in their name
+//
+// It needs Playwright and nothing else: no server, no Docker, no agent.
+const {chromium} = require('playwright');
+const fs = require('fs'), path = require('path');
+const out = process.env.LOOK || path.join(__dirname, '..', 'look'), only = process.argv[2] || '';
+const page = fs.readFileSync(process.env.PAGE || path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+
+// ---- Made-up data ----
+const NOW = Date.UTC(2026, 0, 14, 12), MIN = 6e4, clone = structuredClone;
+const model = (id, name, more) => ({id, name, efforts: ['low', 'medium', 'high', 'xhigh', 'max'], effort: 'high', ...more});
+const models = [model('m1', 'Opus 5.6'), model('m2', 'Sonnet 5.6'), {id: 'm3', name: 'Haiku 5.5'}, model('m4', 'Opus 5.5', {older: true})];
+const limits = (a, b) => [['five_hour', a, 150], ['seven_day', b, 9000]].map(([name, used, m]) => ({name, used, resets: new Date(NOW + m * MIN).toISOString()}));
+const accounts = [
+  {id: 'a1', name: 'personal', kind: 'claude', signedIn: true, plan: 'max', models, limits: limits(28, 42), checked: NOW, sandbox: true},
+  {id: 'a2', name: 'agents', kind: 'claude', signedIn: true, plan: 'team', models, limits: limits(0, 93), checked: NOW, sandbox: false},
+  {id: 'a3', name: 'ChatGPT', kind: 'openai', signedIn: true, plan: 'plus', models: [model('g1', 'GPT-A')], limits: limits(3, 8), checked: NOW, sandbox: false},
+  {id: 'a4', name: 'own server', kind: 'own', signedIn: true, models: [{id: 'own-model', name: 'own-model'}], sandbox: true},
+];
+const rule = (write, run, net, push) => ({write, run, net, push});
+const shop = 'C:\\demo\\webshop', notes = 'C:\\demo\\notes', deep = shop + '\\packages\\a-folder-with-a-name-that-is-really-too-long';
+const rights = [
+  {path: shop, sandbox: true, direct: true, who: {a1: rule('yes', 'ask', 'ask', 'no'), a2: rule('ask', 'ask', 'no', 'no'), a3: rule('yes', 'yes', 'ask', 'ask'), a4: rule('yes', 'yes', 'yes', 'yes')}},
+  {path: notes, sandbox: true, direct: false, who: {a4: rule('yes', 'yes', 'ask', 'no')}},
+];
+const long = 'Make the order button work on small screens and check that the cart keeps its contents';
+const pr = (number, state, title, checks) => ({repo: 'example/webshop', number, state, title, checks});
+const session = (id, title, state, minutes, more) => ({id, title, state, computer: 'c1', folder: shop, account: 'a1', model: 'm1', effort: 'high', updated: NOW - minutes * MIN, last: 40, ...more});
+const full = {
+  me: {id: 'p1', name: 'phone', mayApprove: true, version: '0.0'},
+  app: {name: 'desktop', server: 'workmate', link: 'linked', accounts, folders: rights, github: true, sandbox: {ready: true, signing: {}}},
+  state: {
+    sessions: [
+      session('s1', long, 'asking', 1, {branch: 'workmate/order-button', place: 'sandbox', prs: [pr(12, 'changes', 'Order button on small screens', 'failed'), pr(9, 'approved', 'Cart keeps its contents')]}),
+      session('s2', 'Write a file hello.txt', 'idle', 4),
+      session('s3', 'Look at the slow start page', 'running', 12, {prs: [pr(14, 'review', 'Faster start page', 'running')]}),
+      session('s4', 'Update the packages', 'failed', 190, {folder: deep}),
+      session('s5', 'Clean up the notes', 'running', 300, {folder: notes, account: 'a4', model: 'own-model', effort: '', own: true}),
+      session('s6', 'Try another font', 'idle', 9000, {archived: true}),
+      session('s7', 'Sort the photos', 'running', 40, {computer: 'c2', account: 'b1', model: '', effort: '', folder: '/home/me/photos'}),
+    ],
+    computers: [
+      {id: 'c1', name: 'desktop', os: 'windows', online: true, folders: [shop, notes], accounts, rights},
+      {id: 'c2', name: 'laptop', os: 'linux', online: false, folders: [], accounts: [{id: 'b1', name: 'Claude', kind: 'claude', signedIn: false, models: []}], rights: []},
+    ],
+    devices: [{id: 'c1', name: 'desktop', owner: 'me@example.com', computer: true}, {id: 'p1', name: 'phone', owner: 'me@example.com'}],
+  },
+  setup: [{at: NOW - 50 * MIN, by: 'desktop', text: ['webshop: agents may work here', 'webshop: agents, push: ask to no']}, {at: NOW - 90 * MIN, by: 'phone', text: ['notes: linked']}],
+};
+const talk = [
+  ['user', {text: 'Make a file hello.txt with the text hello'}], ['text', {text: 'I will make the file and then check it.'}],
+  ['tool', {id: 't1', tool: 'Write', text: 'hello.txt', detail: 'hello'}], ['result', {id: 't1', ok: true, text: 'ok'}],
+  ['tool', {id: 't2', tool: 'Bash', text: 'cat hello.txt && npm test -- --run order-button --reporter dot --coverage', detail: 'cat hello.txt'}], ['result', {id: 't2', text: '1 failed'}],
+  ['tool', {id: 't3', tool: 'mcp__tickets__search', text: 'order button', detail: '{}'}], ['result', {id: 't3', ok: true, text: 'ok'}],
+  ['ask', {id: 'q1', tool: 'Write', text: 'hello.txt', detail: 'hello'}], ['answer', {id: 'q1', ok: true, by: 'phone'}],
+  ['text', {text: 'I made `hello.txt`. It holds one line.\n```\n$ cat hello.txt\nhello\n```\nIs there anything else?'}], ['done', {ms: 12000}],
+  ['user', {text: 'Now run the tests as well, on the small screens too, and tell me which of them are slower than they were last week'}],
+];
+const asks = more => [...talk, ['ask', {id: 'q2', tool: 'Bash', text: 'npm test', detail: 'npm test -- --run order-button\nin ' + shop, ...more}]];
+
+// ---- The states ----
+// at: the part of the page. on: only 'phone' or only 'window'. data: changes
+// the made-up data. act: what a person does first. A change to the page adds
+// the states it brings: busy, wrong, empty, and with long text.
+const press = name => p => p.getByRole('button', {name}).first().click();
+const unfold = name => p => p.locator('.pg summary', {hasText: name}).first().click();
+const to = text => p => p.getByText(text).first().evaluate(e => e.scrollIntoView({block: 'center'}));
+const account = name => p => p.locator('.it', {has: p.locator('b', {hasText: name})}).first().evaluate(e => e.scrollIntoView({block: 'center'}));
+const signing = x => d => { d.app.sandbox.signing = x };
+const states = {
+  'list': {},
+  'list-empty': {data: d => { d.state.sessions = [] }},
+  'list-waiting-device': {data: d => { d.state.devices.push({id: 'p2', name: 'tablet', owner: 'me@example.com', waiting: true}) }},
+  'list-this-device-waits': {on: 'phone', data: d => { d.me.waiting = true }},
+  'session': {at: 's/s2'},
+  'session-asks': {at: 's/s1', talk: asks()},
+  'session-asks-more-rights': {at: 's/s1', talk: asks({here: true, tool: 'Setup', detail: 'webshop: agents, push: no to ask'})},
+  'session-failed': {at: 's/s4', talk: [...talk, ['done', {text: 'Not logged in. Run /login first.'}]]},
+  'session-stopped-midway': {at: 's/s4', talk: [...talk, ['stopped', {text: 'the app was closed'}]]},
+  'session-computer-off': {at: 's/s7'},
+  'session-put-away': {at: 's/s2', act: press('Archive or delete')},
+  'models': {at: 's/s2', act: press(/ ▾$/)},
+  'models-own': {at: 's/s5', act: press(/ ▾$/)},
+  'new': {at: 'new'},
+  'new-needs-sign-in': {at: 'new', pick: {account: 'a2', model: 'm1', effort: 'high'}},
+  'new-no-folder': {at: 'new', data: d => { for (const c of d.state.computers) c.folders = [] }},
+  'settings': {at: 'settings'},
+  'settings-empty': {at: 'settings', data: d => { d.app.folders = []; d.app.accounts = []; d.app.github = false; d.app.sandbox = {}; for (const c of d.state.computers) c.accounts = c.rights = [] }},
+  'settings-folder': {at: 'settings', act: unfold('webshop')},
+  'settings-changes': {at: 'settings', on: 'window', act: async p => { await unfold('Changes of the setup')(p); await p.getByText('Put back').first().waitFor(); await to('Put back')(p) }},
+  'settings-sandbox-busy': {at: 'settings', on: 'window', data: d => { d.app.sandbox = {busy: true} }},
+  'settings-sandbox-problem': {at: 'settings', on: 'window', data: d => { d.app.sandbox = {problem: 'Docker does not answer. Start Docker Desktop, or install it from its own site, and try again.'} }},
+  'settings-accounts': {at: 'settings', act: account('agents')},
+  'settings-signing-paste': {at: 'settings', on: 'window', data: signing({a2: {paste: true}}), act: async p => {
+    // Drawn again, the page keeps its place and what was typed.
+    await p.getByLabel('Code from the page').fill('a-made-up'); await account('agents')(p);
+    if (!await p.evaluate(() => { const at = document.querySelector('.pg').scrollTop; openSettings(); return at > 0 && document.querySelector('.pg').scrollTop === at && document.querySelector('.step input').value === 'a-made-up' })) throw new Error('drawn again, the page lost its place or what was typed');
+  }},
+  'settings-signing-sent': {at: 'settings', on: 'window', data: signing({a2: {paste: true}}), act: async p => { await p.getByLabel('Code from the page').fill('a-made-up-code'); await press('Continue')(p); await to('Checking the code')(p) }},
+  'settings-signing-code': {at: 'settings', on: 'window', data: signing({a3: {code: 'ABCD-EFGHI'}}), act: account('ChatGPT')},
+  'settings-signing-problem': {at: 'settings', on: 'window', data: signing({a2: {paste: true, problem: 'The sign-in did not finish. OAuth error: the code is not valid or it was used before'}}), act: account('agents')},
+  'settings-signed-out': {at: 'settings', data: d => { for (const a of [d.app.accounts[1], d.state.computers[0].accounts[1]]) Object.assign(a, {signedIn: false, models: [], limits: [], problem: 'The sign-in of this account ended. Sign in again.'}) }, act: account('agents')},
+  'settings-own-models': {at: 'settings', on: 'window', act: async p => { await p.getByRole('combobox', {name: 'Kind of account'}).selectOption('own'); await to('Add an account')(p) }},
+  'settings-devices': {at: 'settings', data: d => { d.state.devices.push({id: 'p2', name: 'tablet', owner: 'someone.with.a.long.name@example.com', waiting: true}) }, act: to('Wants to join')},
+};
+
+// ---- The rules ----
+// rules runs in the page and returns what is wrong.
+function rules(touch) {
+  const bad = [], box = e => e.getBoundingClientRect(), name = e => `${e.tagName.toLowerCase()}${e.className ? '.' + String(e.className).trim().replace(/\s+/g, '.') : ''} "${(e.getAttribute('aria-label') || e.placeholder || e.textContent).trim().slice(0, 30)}"`;
+  const top = [...document.querySelectorAll('dialog[open]')].pop() || document.body;
+  const seen = [...top.querySelectorAll('*')].filter(e => e.checkVisibility({visibilityProperty: true}) && box(e).width > 0);
+  const inScroll = e => e.closest('pre, .seg');
+  for (const e of seen) {
+    const r = box(e), s = getComputedStyle(e);
+    if (!inScroll(e) && (r.right > innerWidth + 1 || r.left < -1)) bad.push('sticks out of the screen: ' + name(e));
+    if (!inScroll(e) && e.scrollWidth > e.clientWidth + 1 && s.overflowX !== 'visible' && s.textOverflow !== 'ellipsis' && !/INPUT|TEXTAREA/.test(e.tagName)) bad.push('wider than its place: ' + name(e));
+  }
+  // One left edge for what is under each other.
+  for (const q of ['.pg', '#log']) for (const c of top.querySelectorAll(q)) {
+    const left = box(c).left + parseFloat(getComputedStyle(c).paddingLeft);
+    for (const e of c.children) if (seen.includes(e) && Math.abs(box(e).left - left) > 1) bad.push('not on the left edge: ' + name(e));
+  }
+  // Controls. Rows of a list may touch; other controls may not.
+  const all = seen.filter(e => e.matches('button, input, select, textarea, summary, a')), rows = '.row, summary, .m, .i, .ln > button, .pr';
+  if (touch) for (const e of all) if (box(e).height < 43.5) bad.push('too low for a finger: ' + name(e));
+  const loose = all.filter(e => !e.matches(rows) && !e.closest('.cmp, .duo') && !(e.closest('dialog') && e.matches('.shut')));
+  loose.forEach((a, i) => loose.slice(i + 1).forEach(b => {
+    const x = box(a), y = box(b), dx = Math.max(x.left, y.left) - Math.min(x.right, y.right), dy = Math.max(x.top, y.top) - Math.min(x.bottom, y.bottom);
+    const same = a.closest('#side') === b.closest('#side') && (e => e(a) === e(b))(e => e.closest('.it, .who, .ask, dialog, .in > div, #fill, .warn, .foot'));
+    if (!same) return;
+    if (Math.max(dx, dy) < 5.5) bad.push(`too close: ${name(a)} and ${name(b)}`);
+    if (dy < 0 && (Math.abs(x.top - y.top) > 1 || Math.abs(x.bottom - y.bottom) > 1)) bad.push(`next to each other, but not level: ${name(a)} and ${name(b)}`);
+  }));
+  // Room between text and the control under it.
+  for (const e of loose) if (e.type !== 'range') { // a slider is lower than where you can touch it
+    let c = e; while (!c.previousElementSibling && c.parentElement.matches('.ops')) c = c.parentElement;
+    const up = c.previousElementSibling;
+    if (up && seen.includes(up) && !up.matches('button, input, select, textarea') && up.textContent.trim() && box(c).top - box(up).bottom > -1 && box(c).top - box(up).bottom < 3.5) bad.push('no room above: ' + name(e));
+  }
+  // What belongs to a row starts at its top, not halfway.
+  for (const it of top.querySelectorAll('.it')) if (seen.includes(it)) {
+    const text = box(it.firstElementChild);
+    for (const e of it.querySelectorAll(':scope > .b, :scope > .ops > .b')) { const r = box(e); if (r.top < text.bottom - 1 && r.top > text.top + 8 && !it.querySelector(':scope > div > input')) bad.push('floats halfway its row: ' + name(e)) }
+  }
+  for (const g of top.querySelectorAll('.it, .ask, dialog, .warn')) if (g.querySelectorAll('.b.main').length > 1) bad.push('more than one main button: ' + name(g));
+  return [...new Set(bad)];
+}
+
+// stand puts made-up answers in the place of the server.
+function stand({me, app, state, setup, events}) {
+  const live = `event: state\ndata: ${JSON.stringify(state)}\n\n`, answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
+  let line = 0;
+  const heard = new Set;
+  window.fetch = async url => {
+    const at = String(url).split('?')[0];
+    if (at === '/api/me') return answer(me);
+    if (at === '/app/status') return answer(app);
+    if (at === '/app/setup') return answer(setup);
+    if (at === '/app/live') return answer({id: String(++line)});
+    if (at.startsWith('/app/live/')) return heard.has(at) ? new Promise(() => {}) : (heard.add(at), new Response(live));
+    if (at === '/api/live') return new Response(new ReadableStream({start: c => c.enqueue(new TextEncoder().encode(live))}));
+    if (/^\/api\/sessions\/\w+\/events$/.test(at)) return answer({first: 1, last: events.length, events, partial: ''});
+    return answer({});
+  };
+}
+
+(async () => {
+  fs.rmSync(out, {recursive: true, force: true}); fs.mkdirSync(out, {recursive: true});
+  const browser = await chromium.launch(), wrong = [], jobs = [], took = {phone: [], window: []};
+  const looks = {phone: {viewport: {width: 360, height: 780}, colorScheme: 'dark', hasTouch: true, isMobile: true, deviceScaleFactor: 2}, window: {viewport: {width: 1000, height: 780}, colorScheme: 'light', deviceScaleFactor: 1.5}};
+  for (const [name, s] of Object.entries(states)) for (const on of Object.keys(looks)) if ((!s.on || s.on === on) && name.includes(only)) jobs.push([name, s, on]);
+  const shoot = async ([name, s, on]) => {
+    const context = await browser.newContext({...looks[on], reducedMotion: 'reduce', locale: 'en-GB', timezoneId: 'UTC'}), p = await context.newPage(), id = `${on}-${name}`;
+    p.setDefaultTimeout(8000);
+    p.on('pageerror', e => wrong.push([id, e.message]));
+    try {
+      const d = clone(full); if (on === 'window') Object.assign(d.me, {id: 'c1', name: 'desktop', mayApprove: false});
+      s.data?.(d);
+      d.events = (s.talk || talk).map(([kind, more], i) => ({seq: i + 1, at: NOW, kind, ...more}));
+      await p.clock.setFixedTime(NOW);
+      await p.route('**/*', r => new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: on === 'window' ? page.replace('<html ', '<html data-app ') : page}) : r.fulfill({status: 204}));
+      await p.addInitScript(stand, d);
+      await p.addInitScript(x => localStorage.setItem('pick', JSON.stringify(x)), s.pick || {account: 'auto:claude', model: 'm1', effort: 'high'});
+      await p.goto('http://workmate.example/#' + (s.at || ''));
+      await p.locator('#note').waitFor({state: d.me.waiting ? 'visible' : 'hidden'});
+      if (s.at?.startsWith('s/')) await p.locator('#log .u').first().waitFor();
+      await s.act?.(p);
+      await p.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      for (const w of await p.evaluate(rules, on === 'phone')) wrong.push([id, w]);
+      await p.screenshot({path: path.join(out, id + '.png')});
+      took[on].push(id);
+    } catch (e) { wrong.push([id, e.message.split('\n')[0]]) } finally { await context.close() }
+  };
+  const count = jobs.length;
+  await Promise.all(Array.from({length: 4}, async () => { while (jobs.length) await shoot(jobs.shift()) }));
+  // All of them next to each other, to look at in one go.
+  for (const on of Object.keys(took)) for (let i = 0, n = on === 'phone' ? 10 : 6; i * n < took[on].length; i++) {
+    const p = await browser.newPage({viewport: {width: 1900, height: 100}});
+    await p.setContent(`<body style="margin:0;padding:10px;background:#888;display:grid;grid-template-columns:repeat(${on === 'phone' ? 5 : 2},1fr);gap:10px;font:14px monospace">` + took[on].sort().slice(i * n, i * n + n).map(id => `<div>${id}<img style="width:100%;display:block" src="data:image/png;base64,${fs.readFileSync(path.join(out, id + '.png'), 'base64')}"></div>`).join(''));
+    await p.screenshot({path: path.join(out, `all-${on}-${i + 1}.png`), fullPage: true});
+  }
+  await browser.close();
+  // The same mistake shows in many states; say it once.
+  const where = {};
+  for (const [id, w] of wrong.sort()) (where[w] ||= []).push(id);
+  for (const [w, ids] of Object.entries(where)) console.error(`✗ ${w}\n    ${ids.slice(0, 4).join(', ')}${ids.length > 4 ? ` and ${ids.length - 4} more` : ''}`);
+  console.log(`${count} pictures in ${out}, ${Object.keys(where).length} wrong`);
+  process.exit(wrong.length ? 1 : 0);
+})();
