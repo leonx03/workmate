@@ -22,7 +22,7 @@ func Path(n wire.Note) string {
 	switch n.Kind {
 	case wire.Skill:
 		return "skills/" + n.Name
-	case wire.Memory:
+	case wire.MemoryNote:
 		return "memory/" + n.Name + ".md"
 	}
 	return "instructions.md"
@@ -117,7 +117,7 @@ func Load(root *os.Root, folder string) (list []wire.Note, broken []ErrBroken, e
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		take(wire.Note{Kind: wire.Instructions}, err)
 	}
-	for _, k := range []struct{ kind, dir string }{{wire.Skill, "skills"}, {wire.Memory, "memory"}} {
+	for _, k := range []struct{ kind, dir string }{{wire.Skill, "skills"}, {wire.MemoryNote, "memory"}} {
 		all, err := fs.ReadDir(dir, k.dir)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, nil, err
@@ -130,7 +130,7 @@ func Load(root *os.Root, folder string) (list []wire.Note, broken []ErrBroken, e
 			case strings.HasPrefix(e.Name(), "."):
 			case k.kind == wire.Skill && e.IsDir():
 				one(k.kind, e.Name(), k.dir+"/"+e.Name()+"/"+Main)
-			case k.kind == wire.Memory && md && !e.IsDir():
+			case k.kind == wire.MemoryNote && md && !e.IsDir():
 				one(k.kind, name, k.dir+"/"+e.Name())
 			}
 		}

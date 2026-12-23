@@ -79,7 +79,7 @@ The server knows each app by its own network identity and an own key made at the
 
 ## Linking folders
 
-The app has **Settings, Folders**. Choose **Choose folder** and pick one in the normal folder window. Workmate only knows folders linked this way. A whole disk, your home folder and the folders of Workmate and its accounts cannot be linked, because sign-ins are in there.
+The app has **Settings, Folders**. Choose **Choose folder** and pick one in the normal folder window. Workmate only knows folders linked this way. A whole disk or your home folder can be linked too. What holds sign-ins or keys cannot, and [stays closed](#reading) inside a larger folder.
 
 **The folder in which a session starts decides.** For each folder you set:
 
@@ -91,14 +91,25 @@ A new folder begins with the sandbox on and direct work off. Your own models may
 
 | | In the sandbox | Directly on the computer |
 | --- | --- | --- |
+| Read files | In its own copy. Elsewhere [only after a yes](#reading) | In the folder and all that is below it. Elsewhere [only after a yes](#reading) |
 | Change files | In its own copy, nowhere else | In its own copy. Elsewhere, and in the files of git itself, it always asks |
-| Run commands | Yes means without a question: the sandbox is the wall | Always asks, also with yes, because there is no wall |
+| Run commands | Yes means without a question: the sandbox is the wall | Asks, also with yes, because there is no wall. Claude Code runs a command that only reads in the folder itself without a question |
 | Use the internet | No means closed. Ask means once for each host and session | Only for the agent's own tools; a command that you approve can do it anyway |
 | Push | Through Workmate only. The sign-in stays outside | Through Workmate, or with a command that you approve |
 
 A command can change files, so it never gets more than the right to change files. The levels are looked up for each action, so a change counts at once, also in a session that is busy. Whoever loses the folder is stopped.
 
-**A folder inside another one.** You can link both, with other rules. An account that may work in the outer one and not in the inner one cannot read the inner one from the sandbox: if both are the same repository, the session does not start. Directly on the computer its reading tools refuse the inner folder, but a command that you approve does not.
+### Reading
+
+A session may read the folder in which it started, and everything below that. For anything else a person has to say yes.
+
+- The agent asks with a tool of Workmate. The question shows the real path, the account and the folder of the session. A yes counts for that file, or that folder and all below it, until the session is deleted, and for no other session.
+- In the sandbox this is the only way: the container has no files of the computer, and Workmate hands over what you allowed. Directly on the computer the agent's own reading tools go by the same rule.
+- **A folder inside another one.** You can link both, with other accounts. An outside account that may work in the outer one and not in the inner one needs a yes for the inner one. If both are the same repository, it does not start in the sandbox. An own model that may work in the outer one reads both, because what it reads stays with you.
+- **Sign-ins and keys stay closed**, also after a yes and also for writing: those of the agents, git, clouds, password managers and browsers, and the folders of Workmate. The list is in `internal/app/reading.go`. It holds the usual places, so a key that you keep elsewhere is not on it.
+- A whole disk or home folder holds more than one project, so there every change and command asks at first. It has no git, so sessions work in it directly.
+
+**What is a wall here, and what is not.** The sandbox is a wall. Directly on the computer it is Workmate that refuses, and only for the reading and writing tools of the agent. A command runs with all your rights, on every system. That is why it asks, and why a yes to a command can reach a closed place too. A wall for that needs a second user on the computer.
 
 **Widening counts on one computer, narrowing counts everywhere.** Linking a folder or giving more rights is only possible in the window of the computer that has the folder. A phone shows the rights and can take them away; that counts for every linked folder with the same name, on every computer, also on one that is off and comes back later. Accounts are matched by kind and name. Unlinking, and switching the sandbox on or off, stay on one computer. One lost phone therefore cannot open a folder.
 
@@ -242,12 +253,14 @@ What an agent gets to know beside your message is a **note**. There are three ki
 - **They begin empty.** Workmate takes over nothing from the settings of Claude Code or Codex, or from a `CLAUDE.md` or `AGENTS.md`. The memory that Claude Code keeps by itself is off.
 - **They are the same for every model.** Workmate gives the text to the agent itself, so Claude, ChatGPT and own models read the same words. A skill can be limited to some models: to `claude`, `chatgpt` or `local`, or to a part of the name of a model. The app checks that. Another model does not see the skill, cannot read it and cannot start it. What a model has read stays in the conversation, also when you switch to another model.
 - **They belong to a folder.** A note counts in its folder and in the folders in it. A note without a folder counts everywhere. If two have the same name, the nearest one counts. Folders next to each other do not see each other's notes, also not by asking.
-- **They are on the server, not in files.** An agent can write files in its folder, so a file with instructions would be a way to steer later sessions. An agent has a tool to propose a note. You see the difference, and nothing is kept before you approve. Only a device that may approve can write one itself.
+- **You see them as files.** Each linked folder shows its own notes in `.workmate`: `instructions.md`, `skills/<name>/SKILL.md` with the other files of that skill, and `memory/<name>.md`. Git does not see that folder. You can change them there with any editor.
+- **A file is not a way in.** An agent can write files, so a file by itself would be a way to steer later sessions. Sessions therefore get what you approved, from the server. A file that differs is a question in the window of that computer: keep it, or put back what it was. An agent that wants a change has a tool to propose it, and you see the difference first. Only a device that may approve can write a note itself.
+- **A skill can bring files**, such as scripts. In the sandbox they are in `/tmp/skills`, where commands can run them and not change them, and only those of skills that the model may have. Directly on the computer each session gets a copy in the folder of the app.
 - **Every version is kept**, with who wrote it, and you can put an older one back.
 
 Agents record their instructions at the start of a conversation and use those again when it goes on. A session that is under way therefore gets a changed note with your next message.
 
-The limits: 16 KB for instructions and memory, 64 KB for a skill, 60 notes of a kind for each folder. Still to do: skills with scripts and other files next to the text.
+The limits: 16 KB for instructions and memory, 64 KB for a skill, 60 notes of a kind for each folder. A skill has at most 30 text files, of 256 KB together. Still to do: deciding about a changed file on the phone.
 
 ## Coordinator and threads
 
@@ -257,6 +270,15 @@ A project has a goal, memory, files and a coordinator. The coordinator hands out
 
 One sign-in per app, for all agents. The sign-in stays with the server and never reaches an agent. An agent asks the server, and the server checks the folder's rules: a chat app only in one folder, GitHub everywhere. For GitHub that means a short-lived token for the repositories of that folder only.
 
+### GitHub
+
+Until there are connectors, GitHub works through the sign-in that the computer has already. In the sandbox that is GitHub's own program, `gh api`, without a sign-in there: what it asks goes to the app, and the app decides.
+
+- Only the repositories that the linked folder belongs to, and only their REST addresses.
+- It goes by the right to push. No means nothing. Ask means that reading is free and each change is a question that shows all that is sent. Yes means that opening and changing pull requests and issues goes without a question.
+- What speaks for you always asks, also with yes: comments, labels, assigning, asking for a review and deleting a branch. A comment or a label can start work elsewhere.
+- What is not in the list is refused: merging, approving, settings, secrets, workflows, releases, and changing files past git.
+
 ## Safety
 
 - The program can run commands on your computers. That makes the server and the list of linked devices the most important things to protect.
@@ -264,7 +286,7 @@ One sign-in per app, for all agents. The sign-in stays with the server and never
 - Work directly on the computer has no wall. That is why commands always ask there.
 - An agent on a linked computer must not be able to approve its own requests. Approving is done in the app window or on a phone, and the app does not offer the page to other programs on the computer.
 - The server therefore refuses approvals from every linked computer: from the app's own connection, and from a browser on that computer. The app window gives the answer to its own agent directly, without the server. A question on one computer cannot be answered in the window of another one; a phone can answer all of them.
-- Directly on the computer, Claude Code asks before everything except reading, and changing files if the folder allows that. It does not load settings, hooks or MCP servers from files, because an agent could write those. As a result, it does not read a `CLAUDE.md` either; [notes](#instructions-skills-and-memory) take that place.
+- Directly on the computer, Claude Code asks before everything except reading in its folder, and changing files if the folder allows that. It does not load settings, hooks or MCP servers from files, because an agent could write those. As a result, it does not read a `CLAUDE.md` either; [notes](#instructions-skills-and-memory) take that place.
 - Codex asks before every command, also before reading. It treats every folder as not trusted, because settings in a trusted one can start programs without a question. On Linux an approved command still runs in the sandbox of Codex: it can write only in the linked folder and in temporary folders, and has no network. On Windows Workmate does not use that sandbox yet, so there an approved command has all your rights.
 - **What this version does not stop:**
   - Directly on the computer, a command that you approve runs with all the rights of your account. Read it before you approve it.
@@ -285,7 +307,29 @@ One sign-in per app, for all agents. The sign-in stays with the server and never
 | App memory on Linux | 400 MB with the window open, nearly all of it the browser engine of the system. Measured without a graphics card, which makes it higher | Set after measuring on a real computer |
 | App memory on Windows | 82 MB with the window open, of which 16 MB for the app itself, shortly after starting on a real computer. 160 MB on a build machine without a graphics card | 150 MB, on a real computer |
 
-Agents come on top. One that has nothing to do stops after ten minutes, and the next message starts it again in the same conversation.
+Agents come on top, see [Memory](#memory). The server gets at most 256 MB from Docker, whatever goes wrong in it. With 1,000 sessions of 1,000 steps it takes 60 MB, just after starting.
+
+## Memory
+
+Many sessions together must not fill a computer. Agents only use memory on the computers with the app; the server runs none.
+
+| Measured on Linux, with a fake model and a short conversation | |
+| --- | --- |
+| Claude Code, without work | 80 to 90 MB |
+| Codex, without work | 160 to 180 MB |
+| Either of them in a sandbox | At most 64 MB, as Docker counts: without the program files, which it can drop |
+
+A long conversation takes more, and so does what an agent starts: a build or a test can take gigabytes. So the app does not count agents, it looks at the memory.
+
+- **Before an agent starts**, there must be 1 GB for it, on top of what stays free for the rest: an eighth of the computer, at least 1 and at most 4 GB. If not, idle agents go first. If that is not enough, the message waits its turn. The session says so, and Stop takes the message back. One agent may always run.
+- **Idle agents.** One that has nothing to do stops after ten minutes, and sooner if there are more than four. The next message starts it again in the same conversation.
+- **When it runs out anyway**, because a command grows while it runs: if less than half of what should stay free is left, all idle agents stop. If that does not help within a few seconds, the session that uses most stops, if that is more than 2 GB. It says why, and its files stay.
+- **Nothing stays behind.** When an agent stops, all that it started stops too, also a server or a watcher in the background. Claude Code by itself leaves those running. After a crash of the app, Windows does this at once, and on Linux the app does it at its next start.
+- **It shows.** Each session shows what it uses, and the settings show what is free on each computer and who uses the rest.
+
+A sandbox has its own limit of 4 GB, which Docker holds. Directly on Windows, an agent with all that it started gets at most half of the memory of the computer, which Windows holds. Directly on Linux there is no such wall yet: there the app looks every five seconds, and a command that grows faster can be ahead of it. On Windows the sandboxes share the memory of the virtual machine that Docker runs in, so the app looks at that one too.
+
+On macOS the app does not see how much memory is free, and does none of this apart from the idle agents.
 
 ## Speed
 
@@ -376,6 +420,7 @@ Not in 0.2: the server inside the app, taking over, automatic updates, signed in
 - The tray icon on every Linux desktop. Some need an extension for it.
 - The app on Ubuntu 24.04 and later as it comes. Ubuntu blocks the sandbox that WebKitGTK puts around the page, and the app then stops at once. The package for Ubuntu has to bring an AppArmor profile; switching the sandbox off is not an option.
 - Notifications on a phone. They need HTTPS.
+- The memory of agents with real, long conversations, and on a real Windows computer with Docker inside WSL.
 
 ## Open questions
 

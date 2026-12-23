@@ -9,9 +9,8 @@ import (
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-// linkable checks a folder and returns its real path. A whole disk, a home
-// folder and the folder of Workmate itself hold sign-ins, also that of
-// Workmate, so an agent never gets one of those.
+// linkable checks a folder and returns its real path. What holds sign-ins
+// cannot be linked. A folder around that can, and then those places stay closed.
 func (a *App) linkable(path string) (string, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
@@ -25,28 +24,8 @@ func (a *App) linkable(path string) (string, error) {
 	} else if !st.IsDir() {
 		return "", errors.New("this is not a folder")
 	}
-	if filepath.Dir(path) == path {
-		return "", errors.New("a whole disk cannot be linked; choose a folder on it")
-	}
-	keep := []string{a.opt.Dir}
-	if home, err := os.UserHomeDir(); err == nil {
-		keep = append(keep, home)
-	}
-	for _, x := range a.Config().Accounts {
-		if x.Dir != "" {
-			keep = append(keep, x.Dir)
-		}
-	}
-	for _, k := range keep {
-		if real, err := filepath.EvalSymlinks(k); err == nil {
-			k = real
-		}
-		if within(path, k) {
-			return "", errors.New("this folder holds your sign-ins; choose a folder deeper")
-		}
-	}
-	if own, err := filepath.EvalSymlinks(a.opt.Dir); err == nil && within(own, path) {
-		return "", errors.New("this folder belongs to Workmate itself")
+	if shut(a.closed(), path) {
+		return "", errors.New("this folder holds sign-ins or keys, so it stays closed for agents")
 	}
 	return path, nil
 }
@@ -75,18 +54,6 @@ func realPath(path string) (string, error) {
 		}
 		rest, path = filepath.Join(filepath.Base(path), rest), up
 	}
-}
-
-// hidden lists the linked folders inside another one where an account may not
-// work.
-func hidden(list []wire.Folder, folder, account string) []string {
-	out := []string{}
-	for _, f := range list {
-		if _, in := f.Who[account]; !in && f.Path != folder && within(folder, f.Path) {
-			out = append(out, f.Path)
-		}
-	}
-	return out
 }
 
 // around returns the deepest linked folder that a folder is in, if any.

@@ -73,7 +73,7 @@ func TestFilesInTheFolders(t *testing.T) {
 	// What was approved shows up in the folder it is for, and nowhere else.
 	skill := wire.Note{Kind: wire.Skill, Name: "ship", Folder: "work", About: `"quoted" words`, Text: "run go.sh", Models: []string{"qwen"}, Files: []wire.NoteFile{{Path: "lib/go.sh", Text: "#!/bin/sh\necho 1\n"}}}
 	set(skill)
-	set(wire.Note{Kind: wire.Memory, Name: "colour", Folder: "work/shop", About: "the colour", Text: "blue"})
+	set(wire.Note{Kind: wire.MemoryNote, Name: "colour", Folder: "work/shop", About: "the colour", Text: "blue"})
 	look(0)
 	look(0)
 	if !strings.Contains(text(at(outer, "skills/ship/SKILL.md")), "models: [qwen]") || text(at(outer, "skills/ship/lib/go.sh")) != skill.Files[0].Text || !strings.Contains(text(at(inner, "memory/colour.md")), "blue") {
@@ -125,7 +125,7 @@ func TestFilesInTheFolders(t *testing.T) {
 
 	// What is approved elsewhere arrives, also a removal.
 	set(wire.Note{Kind: wire.Instructions, Folder: "work/shop", Text: "be brief"})
-	set(wire.Note{Kind: wire.Memory, Name: "colour", Folder: "work/shop", Gone: true})
+	set(wire.Note{Kind: wire.MemoryNote, Name: "colour", Folder: "work/shop", Gone: true})
 	look(0)
 	if text(at(inner, "instructions.md")) != "be brief\n" || text(at(inner, "memory/colour.md")) != "" {
 		t.Error("the files are behind")
@@ -148,7 +148,7 @@ func TestFilesDoNotLeadOutOfTheFolder(t *testing.T) {
 		t.Skip(err)
 	}
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(wire.AllNotes{N: 1, New: true, Notes: []wire.Note{{Kind: wire.Memory, Name: "key", Folder: "work", About: "x", Text: "other", N: 1}}})
+		json.NewEncoder(w).Encode(wire.AllNotes{N: 1, New: true, Notes: []wire.Note{{Kind: wire.MemoryNote, Name: "key", Folder: "work", About: "x", Text: "other", N: 1}}})
 	}))
 	defer s.Close()
 	a.keep(func(c *Config) { c.Server = strings.TrimPrefix(s.URL, "http://") })

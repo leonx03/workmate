@@ -60,7 +60,7 @@ func TestNotesOfASession(t *testing.T) {
 	wrote := notesServer(t, a, []wire.Note{
 		{Kind: wire.Instructions, Text: "house rules", N: 1},
 		{Kind: wire.Skill, Name: "local", About: "for qwen", Text: "secret way", Models: []string{"qwen"}, N: 2},
-		{Kind: wire.Memory, Name: "colour", Folder: "work/shop", About: "the colour", Text: "it is blue", N: 3},
+		{Kind: wire.MemoryNote, Name: "colour", Folder: "work/shop", About: "the colour", Text: "it is blue", N: 3},
 	})
 	a.works.change("s", func(w *work) { w.Folder, w.Account, w.Place, w.Model = inner, "c", wire.Sandbox, "claude-opus-5-6" })
 	ask := func(tool, input string) (string, bool) {
