@@ -19,6 +19,7 @@ const maxBatch = 500
 type outbox struct {
 	mu    sync.Mutex
 	file  *os.File
+	size  int64  // of what is on disk and not confirmed
 	src   string // this run of the app
 	n     int64
 	queue []wire.Posted
@@ -27,7 +28,7 @@ type outbox struct {
 }
 
 func openOutbox(path string) (*outbox, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -39,6 +40,7 @@ func openOutbox(path string) (*outbox, error) {
 		if err != nil {
 			break // the end, or a last line that was cut off
 		}
+		o.size += int64(len(line))
 		var p wire.Posted
 		if json.Unmarshal(line, &p) == nil {
 			o.queue = append(o.queue, p)
@@ -62,7 +64,9 @@ func (o *outbox) add(session string, ev wire.Event) {
 		p := wire.Posted{Session: session, Event: ev}
 		o.queue = append(o.queue, p)
 		if b, err := json.Marshal(p); err == nil {
-			o.file.Write(append(b, '\n'))
+			// Not opened for appending: Windows then refuses to empty the file.
+			n, _ := o.file.WriteAt(append(b, '\n'), o.size)
+			o.size += int64(n)
 		}
 	}
 	select {
@@ -106,6 +110,7 @@ func (o *outbox) run(ctx context.Context, send func(context.Context, []byte) err
 		} else if len(o.queue) == 0 {
 			o.queue = nil
 			o.file.Truncate(0)
+			o.size = 0
 			o.empty.Broadcast()
 		}
 		o.mu.Unlock()
@@ -119,10 +124,8 @@ func (o *outbox) run(ctx context.Context, send func(context.Context, []byte) err
 func (o *outbox) drained(ctx context.Context) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	st, err := o.file.Stat()
-	for err == nil && st.Size() > 0 && ctx.Err() == nil {
+	for o.size > 0 && ctx.Err() == nil {
 		o.empty.Wait()
-		st, err = o.file.Stat()
 	}
 }
 
