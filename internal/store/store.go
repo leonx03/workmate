@@ -1,0 +1,433 @@
+// Package store keeps sessions on disk: one file per session, one line per
+// event, only ever added to.
+package store
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// ErrUnknown says that there is no such session.
+var ErrUnknown = errors.New("unknown session")
+
+var goodID = regexp.MustCompile(`^[a-z0-9]{10,40}$`)
+
+type session struct {
+	mu      sync.Mutex
+	path    string
+	sum     wire.Session
+	starts  []int64 // where each event starts in the file
+	size    int64
+	agent   string
+	turns   int // messages the agent took and did not finish
+	asks    map[string]wire.Event
+	pending []wire.Event     // messages and answers the computer did not confirm
+	seen    map[string]int64 // highest N per Src
+}
+
+// Store is a folder of sessions.
+type Store struct {
+	dir string
+	mu  sync.RWMutex
+	all map[string]*session
+}
+
+// Open reads the sessions in dir, and makes the folder if needed.
+func Open(dir string) (*Store, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "*.jsonl"))
+	if err != nil {
+		return nil, err
+	}
+	s := &Store{dir: dir, all: map[string]*session{}}
+	var wg sync.WaitGroup
+	var firstErr error
+	slots := make(chan struct{}, runtime.NumCPU())
+	for _, f := range files {
+		id := strings.TrimSuffix(filepath.Base(f), ".jsonl")
+		if !goodID.MatchString(id) {
+			continue
+		}
+		wg.Add(1)
+		slots <- struct{}{}
+		go func() {
+			defer func() { <-slots; wg.Done() }()
+			ses, err := load(f, id)
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if err != nil {
+				firstErr = errors.Join(firstErr, fmt.Errorf("%s: %w", f, err))
+			} else if len(ses.starts) > 0 {
+				s.all[id] = ses
+			}
+		}()
+	}
+	wg.Wait()
+	return s, firstErr
+}
+
+func fresh(path, id string) *session {
+	return &session{path: path, sum: wire.Session{ID: id, State: wire.Idle}, asks: map[string]wire.Event{}, seen: map[string]int64{}}
+}
+
+func load(path, id string) (*session, error) {
+	f, err := os.OpenFile(path, os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	ses := fresh(path, id)
+	r := bufio.NewReaderSize(f, 256<<10)
+	for {
+		line, err := r.ReadBytes('\n')
+		if err == io.EOF {
+			// Without a line end the last write was cut off: it never happened.
+			if len(line) > 0 {
+				if err := f.Truncate(ses.size); err != nil {
+					return nil, err
+				}
+			}
+			return ses, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		ses.apply(decode(line), int64(len(line)))
+	}
+}
+
+func decode(line []byte) wire.Event {
+	var ev wire.Event
+	if json.Unmarshal(line, &ev) != nil || ev.Kind == "" {
+		return wire.Event{Kind: wire.Lost}
+	}
+	return ev
+}
+
+// apply moves the session on by one event that is on disk.
+func (s *session) apply(ev wire.Event, size int64) {
+	s.starts = append(s.starts, s.size)
+	s.size += size
+	ev.Seq = int64(len(s.starts))
+	s.sum.Last = ev.Seq
+	if ev.At > s.sum.Updated {
+		s.sum.Updated = ev.At
+	}
+	if ev.Src != "" && ev.N > s.seen[ev.Src] {
+		s.seen[ev.Src] = ev.N
+	}
+	switch ev.Kind {
+	case wire.Created:
+		s.sum.Title, s.sum.Computer, s.sum.Folder = ev.Text, ev.Computer, ev.Folder
+	case wire.User:
+		if s.sum.State != wire.Asking {
+			s.sum.State = wire.Running
+		}
+		s.pending = append(s.pending, ev)
+	case wire.Text, wire.Tool:
+		if s.sum.State != wire.Asking {
+			s.sum.State = wire.Running
+		}
+	case wire.Ask:
+		s.asks[ev.ID] = ev
+		s.sum.State = wire.Asking
+	case wire.Answer:
+		if _, open := s.asks[ev.ID]; open {
+			delete(s.asks, ev.ID)
+			if ev.Src == "" { // given on a phone, so the computer must hear it
+				s.pending = append(s.pending, ev)
+			}
+		}
+		if len(s.asks) == 0 && s.sum.State == wire.Asking {
+			s.sum.State = wire.Running
+		}
+	case wire.Got:
+		keep := s.pending[:0]
+		for _, p := range s.pending {
+			if CommandID(p) != ev.ID {
+				keep = append(keep, p)
+			} else if p.Kind == wire.User {
+				s.turns++
+			}
+		}
+		s.pending = keep
+	case wire.Agent:
+		s.agent = ev.ID
+	case wire.Done, wire.Stopped:
+		clear(s.asks)
+		keep := s.pending[:0]
+		for _, p := range s.pending {
+			if p.Kind == wire.User {
+				keep = append(keep, p)
+			}
+		}
+		s.pending = keep
+		s.turns = max(s.turns-1, 0)
+		if ev.Kind == wire.Stopped {
+			s.turns = 0
+		}
+		s.sum.State = wire.Idle
+		if len(keep)+s.turns > 0 {
+			s.sum.State = wire.Running
+		} else if ev.Kind == wire.Stopped || ev.Text != "" {
+			s.sum.State = wire.Failed
+		}
+	}
+}
+
+// CommandID names a message or answer, for the computer to confirm.
+func CommandID(ev wire.Event) string { return ev.Kind + ":" + ev.ID }
+
+// NewID makes a random name.
+func NewID() string { return strings.ToLower(rand.Text()) }
+
+// Create starts a session with its first message.
+func (s *Store) Create(title, computer, folder, text, by string) (string, []wire.Event, error) {
+	id := NewID()
+	ses := fresh(filepath.Join(s.dir, id+".jsonl"), id)
+	evs, err := ses.add([]wire.Event{
+		{Kind: wire.Created, Text: title, Computer: computer, Folder: folder},
+		{Kind: wire.User, ID: NewID(), Text: text, By: by},
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	syncDir(s.dir)
+	s.mu.Lock()
+	s.all[id] = ses
+	s.mu.Unlock()
+	return id, evs, nil
+}
+
+func (s *Store) get(id string) (*session, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if ses := s.all[id]; ses != nil {
+		return ses, nil
+	}
+	return nil, ErrUnknown
+}
+
+// Append stores events, and returns the new ones with their number. When it
+// returns, they are on disk.
+func (s *Store) Append(id string, evs ...wire.Event) ([]wire.Event, error) {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil, err
+	}
+	return ses.add(evs)
+}
+
+// AnswerAsk stores an answer, but only to a question that is still open.
+func (s *Store) AnswerAsk(id string, ev wire.Event) ([]wire.Event, bool, error) {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil, false, err
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if _, open := ses.asks[ev.ID]; !open {
+		return nil, false, nil
+	}
+	evs, err := ses.addLocked([]wire.Event{ev})
+	return evs, err == nil, err
+}
+
+func (s *session) add(evs []wire.Event) ([]wire.Event, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.addLocked(evs)
+}
+
+func (s *session) addLocked(evs []wire.Event) ([]wire.Event, error) {
+	var buf bytes.Buffer
+	var out []wire.Event
+	var sizes []int64
+	seen := map[string]int64{}
+	for _, ev := range evs {
+		if ev.Src != "" {
+			if ev.N <= max(s.seen[ev.Src], seen[ev.Src]) {
+				continue
+			}
+			seen[ev.Src] = ev.N
+		}
+		if ev.At == 0 {
+			ev.At = time.Now().UnixMilli()
+		}
+		ev.Seq = 0
+		line, err := json.Marshal(ev)
+		if err != nil {
+			return nil, err
+		}
+		buf.Write(line)
+		buf.WriteByte('\n')
+		sizes = append(sizes, int64(len(line))+1)
+		out = append(out, ev)
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	f, err := os.OpenFile(s.path, os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	// Written at the known end, so what a failed write left behind is replaced.
+	_, err = f.WriteAt(buf.Bytes(), s.size)
+	if err == nil {
+		err = f.Sync()
+	}
+	if err != nil {
+		f.Truncate(s.size)
+		return nil, err
+	}
+	for i := range out {
+		s.apply(out[i], sizes[i])
+		out[i].Seq = s.sum.Last
+	}
+	return out, nil
+}
+
+// Events returns at most limit events with a number between after and before.
+// Without after it returns the last ones, else the first ones.
+func (s *Store) Events(id string, after, before int64, limit int) ([]wire.Event, error) {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil, err
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	n := int64(len(ses.starts))
+	from, to := max(after, 0), n
+	if before > 0 {
+		to = min(before-1, n)
+	}
+	if to-from > int64(limit) {
+		if after > 0 {
+			to = from + int64(limit)
+		} else {
+			from = to - int64(limit)
+		}
+	}
+	if from >= to {
+		return []wire.Event{}, nil
+	}
+	end := ses.size
+	if to < n {
+		end = ses.starts[to]
+	}
+	f, err := os.Open(ses.path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	buf := make([]byte, end-ses.starts[from])
+	if _, err := f.ReadAt(buf, ses.starts[from]); err != nil {
+		return nil, err
+	}
+	out := make([]wire.Event, 0, to-from)
+	for i, line := range bytes.SplitAfter(buf, []byte{'\n'}) {
+		if len(line) == 0 {
+			break
+		}
+		ev := decode(line)
+		ev.Seq = from + int64(i) + 1
+		out = append(out, ev)
+	}
+	return out, nil
+}
+
+// Session returns one row, and the agent's own name for the conversation.
+func (s *Store) Session(id string) (wire.Session, string, error) {
+	ses, err := s.get(id)
+	if err != nil {
+		return wire.Session{}, "", err
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return ses.sum, ses.agent, nil
+}
+
+// Pending returns what the computer still has to hear in this session.
+func (s *Store) Pending(id string) []wire.Event {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return append([]wire.Event(nil), ses.pending...)
+}
+
+// Busy reports whether the agent took a message and did not finish it.
+func (s *Store) Busy(id string) bool {
+	ses, err := s.get(id)
+	if err != nil {
+		return false
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return ses.turns > 0 || len(ses.asks) > 0
+}
+
+// List returns all sessions, the last used first.
+func (s *Store) List() []wire.Session {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]wire.Session, 0, len(s.all))
+	for _, ses := range s.all {
+		ses.mu.Lock()
+		out = append(out, ses.sum)
+		ses.mu.Unlock()
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Updated > out[j].Updated })
+	return out
+}
+
+// WriteFile replaces a file in one step, so a crash leaves the old or the new.
+func WriteFile(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".new-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(f.Name(), path); err != nil {
+		return err
+	}
+	syncDir(filepath.Dir(path))
+	return nil
+}
+
+func syncDir(dir string) {
+	if d, err := os.Open(dir); err == nil {
+		d.Sync()
+		d.Close()
+	}
+}

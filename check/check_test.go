@@ -1,0 +1,445 @@
+//go:build check
+
+// Package check is the quick check from the plan. It starts the real server in
+// its container, a real app with the real Claude Code, and a phone, on a
+// made-up network and with a fake model. It needs Docker and Claude Code, but
+// no account and no tokens:
+//
+//	go test -tags check -v ./check
+package check
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/app"
+	"github.com/leonx03/workmate/internal/wire"
+	"tailscale.com/net/netns"
+	"tailscale.com/tailcfg"
+	"tailscale.com/tsnet"
+	"tailscale.com/tstest/integration"
+	"tailscale.com/tstest/integration/testcontrol"
+	"tailscale.com/types/logger"
+)
+
+type world struct {
+	t       *testing.T
+	control string
+	model   string
+	folder  string
+	appDir  string
+	phone   *http.Client
+	core    *app.App
+	host    *agent.Host
+	window  http.Handler
+	stopApp func()
+}
+
+func (w *world) compose(stdin string, args ...string) string {
+	w.t.Helper()
+	c := exec.Command("docker", append([]string{"compose", "-f", "../compose.yaml", "-f", "compose.yaml"}, args...)...)
+	c.Env = append(os.Environ(), "CHECK_CONTROL_URL="+w.control)
+	c.Stdin = strings.NewReader(stdin)
+	out, err := c.CombinedOutput()
+	if err != nil {
+		w.t.Fatalf("docker compose %v: %v\n%s", args, err, out)
+	}
+	return string(out)
+}
+
+func (w *world) node(name, dir string) *tsnet.Server {
+	n := &tsnet.Server{Hostname: name, Dir: dir, ControlURL: w.control, AuthKey: "check", Logf: logger.Discard, UserLogf: logger.Discard}
+	w.t.Cleanup(func() { n.Close() })
+	ctx, cancel := context.WithTimeout(w.t.Context(), 30*time.Second)
+	defer cancel()
+	if _, err := n.Up(ctx); err != nil {
+		w.t.Fatal(err)
+	}
+	return n
+}
+
+func start(t *testing.T) *world {
+	// The made-up network listens where containers can reach this computer.
+	out, err := exec.Command("docker", "network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}").Output()
+	if err != nil {
+		t.Fatal("Docker does not answer: ", err)
+	}
+	ip := strings.TrimSpace(string(out))
+	netns.SetEnabled(false)
+	control := &testcontrol.Server{DERPMap: integration.RunDERPAndSTUN(t, logger.Discard, ip),
+		DNSConfig: &tailcfg.DNSConfig{Proxied: true}, MagicDNSDomain: "example.ts.net", Logf: logger.Discard}
+	ln, err := net.Listen("tcp", net.JoinHostPort(ip, "0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := httptest.NewUnstartedServer(control)
+	hs.Listener.Close()
+	hs.Listener = ln
+	control.HTTPTestServer = hs
+	hs.Start()
+	t.Cleanup(hs.CloseClientConnections)
+
+	w := &world{t: t, control: hs.URL, folder: t.TempDir(), appDir: t.TempDir()}
+	w.compose("", "down", "-v")
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Log(w.compose("", "logs", "--tail", "50"))
+		}
+		w.compose("", "down", "-v")
+	})
+	w.compose("", "up", "--build", "-d")
+	if p := strings.TrimSpace(w.compose("", "ps", "--format", "{{.Publishers}}")); p != "[]" && p != "" {
+		t.Errorf("the container publishes ports: %s", p)
+	}
+
+	// The fake model.
+	bin := filepath.Join(t.TempDir(), "fake-model")
+	if out, err := exec.Command("go", "build", "-o", bin, "../cmd/fake-model").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	free, _ := net.Listen("tcp", "127.0.0.1:0")
+	addr := free.Addr().String()
+	free.Close()
+	model := exec.CommandContext(t.Context(), bin, "-addr", addr, "-dir", w.folder)
+	if err := model.Start(); err != nil {
+		t.Fatal(err)
+	}
+	w.model = "http://" + addr
+	return w
+}
+
+// startApp runs the app as it is, without its window.
+func (w *world) startApp() {
+	n := w.node("workmate-laptop", filepath.Join(w.appDir, "network"))
+	home := filepath.Join(w.appDir, "home")
+	os.MkdirAll(home, 0o700)
+	w.host = &agent.Host{Env: []string{"HOME=" + home, "USERPROFILE=" + home, "CLAUDE_CONFIG_DIR=" + home, "ANTHROPIC_BASE_URL=" + w.model,
+		"ANTHROPIC_API_KEY=check", "ANTHROPIC_AUTH_TOKEN=", "CLAUDE_CODE_OAUTH_TOKEN=", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"}}
+	core, err := app.Open(app.Options{Dir: w.appDir, Version: "check", Client: n.HTTPClient(), Agent: w.host})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	w.core = core
+	w.window = core.Window(app.Desktop{LoginURL: func() string { return "" }})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { core.Run(ctx); close(done) }()
+	w.stopApp = func() { cancel(); <-done; n.Close() }
+	w.t.Cleanup(func() { w.stopApp() })
+}
+
+func do(c *http.Client, method, path string, body, out any) (int, string) {
+	b, _ := json.Marshal(body)
+	r, _ := http.NewRequest(method, "http://workmate"+path, bytes.NewReader(b))
+	r.Header.Set("X-Workmate", "1")
+	resp, err := c.Do(r)
+	if err != nil {
+		return 0, err.Error()
+	}
+	defer resp.Body.Close()
+	text, _ := io.ReadAll(resp.Body)
+	if out != nil {
+		json.Unmarshal(text, out)
+	}
+	return resp.StatusCode, strings.TrimSpace(string(text))
+}
+
+func (w *world) until(what string, ok func() bool) {
+	w.t.Helper()
+	for end := time.Now().Add(40 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if ok() {
+			return
+		}
+	}
+	w.t.Fatalf("waited in vain: %s", what)
+}
+
+func (w *world) events(id string) []wire.Event {
+	var r struct{ Events []wire.Event }
+	do(w.phone, "GET", "/api/sessions/"+id+"/events", nil, &r)
+	return r.Events
+}
+
+// state reads the first message of the live connection.
+func (w *world) state() (st wire.State) {
+	ctx, cancel := context.WithTimeout(w.t.Context(), 5*time.Second)
+	defer cancel()
+	r, _ := http.NewRequestWithContext(ctx, "GET", "http://workmate/api/live", nil)
+	resp, err := w.phone.Do(r)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(nil, 1<<20)
+	for sc.Scan() {
+		if v, ok := strings.CutPrefix(sc.Text(), "data: "); ok {
+			json.Unmarshal([]byte(v), &st)
+			return
+		}
+	}
+	return
+}
+
+func (w *world) waitEvent(id, kind string, n int) wire.Event {
+	w.t.Helper()
+	var found wire.Event
+	w.until(fmt.Sprintf("%s number %d", kind, n), func() bool {
+		i := 0
+		for _, ev := range w.events(id) {
+			if ev.Kind == kind {
+				if i++; i == n {
+					found = ev
+					return true
+				}
+			}
+		}
+		return false
+	})
+	return found
+}
+
+func TestQuickCheck(t *testing.T) {
+	w := start(t)
+	phone := w.node("phone", t.TempDir())
+	w.phone = phone.HTTPClient()
+	w.phone.Timeout = 10 * time.Second
+
+	step := func(s string) { t.Logf("✓ %s", s) }
+
+	w.until("the page", func() bool { code, _ := do(w.phone, "GET", "/", nil, nil); return code == 200 })
+	step("the page opens on the phone, through a container without a published port")
+
+	if code, _ := do(w.phone, "GET", "/api/live", nil, nil); code != 403 {
+		t.Fatalf("a phone that nobody approved gets %d", code)
+	}
+	if out := w.compose("y\n", "exec", "-T", "server", "workmate-server", "approve"); !strings.Contains(out, "Linked.") {
+		t.Fatal(out)
+	}
+	step("a phone sees nothing until it is approved on the server")
+
+	w.startApp()
+	if err := w.core.LinkFolder(w.folder); err != nil {
+		t.Fatal(err)
+	}
+	w.until("the app waits", func() bool { return w.core.LinkState() == app.Waiting })
+	for _, d := range w.state().Devices {
+		if d.Waiting {
+			do(w.phone, "POST", "/api/devices/"+d.ID+"/approve", nil, nil)
+		}
+	}
+	var computer wire.Computer
+	w.until("the computer is on", func() bool {
+		for _, c := range w.state().Computers {
+			computer = c
+		}
+		return computer.Online && len(computer.Folders) == 1
+	})
+	step("the app is linked from the phone, and shows its folder")
+
+	var made struct{ ID string }
+	if code, text := do(w.phone, "POST", "/api/sessions", map[string]string{"computer": computer.ID, "folder": w.folder, "text": "hello from the phone"}, &made); code != 200 {
+		t.Fatal(code, text)
+	}
+	id := made.ID
+	if ev := w.waitEvent(id, wire.Text, 1); ev.Text != "You said: hello from the phone" {
+		t.Fatalf("%+v", ev)
+	}
+	w.waitEvent(id, wire.Done, 1)
+	step("a message from the phone gets an answer")
+
+	proof := filepath.Join(w.folder, "proof.txt")
+	do(w.phone, "POST", "/api/sessions/"+id+"/messages", map[string]string{"text": "run: echo yes > proof.txt"}, nil)
+	ask := w.waitEvent(id, wire.Ask, 1)
+	if !strings.Contains(ask.Detail, "echo yes > proof.txt") {
+		t.Fatalf("the question does not show the command: %+v", ask)
+	}
+	agentCannotApprove(t, w, id, ask.ID)
+	time.Sleep(500 * time.Millisecond)
+	if _, err := os.Stat(proof); err == nil {
+		t.Fatal("the agent went on without approval")
+	}
+	step("the agent waits, and cannot approve its own request")
+
+	w.compose("", "restart", "server")
+	w.until("the server is back", func() bool { return len(w.events(id)) > 0 })
+	w.until("the computer is back", func() bool { c := w.state().Computers; return len(c) == 1 && c[0].Online })
+	if s := w.state().Sessions; len(s) != 1 || s[0].State != wire.Asking {
+		t.Fatalf("after a restart of the server: %+v", s)
+	}
+	step("the open question outlives a restart of the container")
+
+	if code, text := do(w.phone, "POST", "/api/sessions/"+id+"/answer", map[string]any{"id": ask.ID, "ok": true}, nil); code != 204 {
+		t.Fatal(code, text)
+	}
+	w.waitEvent(id, wire.Done, 2)
+	if b, _ := os.ReadFile(proof); strings.TrimSpace(string(b)) != "yes" {
+		t.Fatalf("proof.txt holds %q", b)
+	}
+	step("after approval on the phone the agent goes on")
+
+	do(w.phone, "POST", "/api/sessions/"+id+"/messages", map[string]string{"text": "write: refused.txt"}, nil)
+	ask = w.waitEvent(id, wire.Ask, 2)
+	do(w.phone, "POST", "/api/sessions/"+id+"/answer", map[string]any{"id": ask.ID, "ok": false}, nil)
+	w.waitEvent(id, wire.Done, 3)
+	if _, err := os.Stat(filepath.Join(w.folder, "refused.txt")); err == nil {
+		t.Fatal("a refused action was carried out")
+	}
+	step("a refused action does not happen")
+
+	// Cut the app off in the middle of a turn.
+	do(w.phone, "POST", "/api/sessions/"+id+"/messages", map[string]string{"text": "run: echo no > late.txt"}, nil)
+	ask = w.waitEvent(id, wire.Ask, 3)
+	w.stopApp()
+	w.until("the computer is off", func() bool { return !w.state().Computers[0].Online })
+	if code, text := do(w.phone, "POST", "/api/sessions/"+id+"/messages", map[string]string{"text": "anyone?"}, nil); code != 409 || text != "this computer is off" {
+		t.Fatal(code, text)
+	}
+	step("a message to a computer that is off is answered at once")
+
+	w.startApp()
+	w.waitEvent(id, wire.Stopped, 1)
+	w.until("the computer is on again", func() bool { return w.state().Computers[0].Online })
+	do(w.phone, "POST", "/api/sessions/"+id+"/messages", map[string]string{"text": "still there?"}, nil)
+	w.until("an answer after the restart", func() bool {
+		evs := w.events(id)
+		return evs[len(evs)-1].Kind == wire.Done
+	})
+	if _, err := os.Stat(filepath.Join(w.folder, "late.txt")); err == nil {
+		t.Fatal("an action without approval was carried out after a restart")
+	}
+	conversations := map[string]bool{}
+	raw := w.compose("", "cp", "server:/data/sessions/.", w.appDir+"/copy")
+	_ = raw
+	data, _ := os.ReadFile(filepath.Join(w.appDir, "copy", id+".jsonl"))
+	for _, l := range strings.Split(string(data), "\n") {
+		var ev wire.Event
+		if json.Unmarshal([]byte(l), &ev) == nil && ev.Kind == wire.Agent {
+			conversations[ev.ID] = true
+		}
+	}
+	if len(conversations) != 1 {
+		t.Fatalf("the conversation did not go on: %v", conversations)
+	}
+	step("after a restart of the app the session goes on in the same conversation")
+
+	stats, _ := exec.Command("docker", "stats", "--no-stream", "--format", "{{.MemUsage}}", "workmate-check-server-1").Output()
+	t.Logf("server memory: %s", strings.TrimSpace(string(stats)))
+	w.page(id, phone)
+}
+
+// agentCannotApprove tries every way in that a program on the computer of the
+// agent has: the key of the app, the window's own path, and a browser there.
+func agentCannotApprove(t *testing.T, w *world, id, ask string) {
+	t.Helper()
+	yes := map[string]any{"id": ask, "ok": true}
+	try := func(how string, c *http.Client, key string, method, path string, body any, want int) {
+		b, _ := json.Marshal(body)
+		r, _ := http.NewRequest(method, "http://workmate"+path, bytes.NewReader(b))
+		r.Header.Set("X-Workmate", "1")
+		if key != "" {
+			r.Header.Set("Authorization", "Bearer "+key)
+		}
+		resp, err := c.Do(r)
+		if err != nil {
+			t.Fatal(how, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("%s: got %d, want %d", how, resp.StatusCode, want)
+		}
+	}
+	key := w.core.Config().Key
+	stolen := w.node("stolen", t.TempDir()).HTTPClient()
+	answer := "/api/sessions/" + id + "/answer"
+	try("the app's key from another place", stolen, key, "POST", answer, yes, 403)
+	try("a new device", stolen, "", "POST", answer, yes, 403)
+	try("the key as if from a phone", w.phone, key, "POST", answer, yes, 403)
+
+	// The app's own connection and key, as if the agent had taken both over.
+	own := &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) { return w.appClient().Do(r) })}
+	try("the app's connection and key", own, key, "POST", answer, yes, 403)
+	for _, ev := range []wire.Event{{Kind: wire.Answer, ID: ask, OK: true}, {Kind: wire.User, ID: "x", Text: "run: echo", Src: "x", N: 1}} {
+		try("a made-up step", own, key, "POST", "/api/app/events", []wire.Posted{{Session: id, Event: ev}}, 204)
+	}
+	if s := w.state().Sessions[0]; s.State != wire.Asking {
+		t.Errorf("a made-up step changed the session to %s", s.State)
+	}
+	for _, d := range w.state().Devices {
+		if d.Waiting {
+			try("approving a device", own, key, "POST", "/api/devices/"+d.ID+"/approve", nil, 403)
+		}
+	}
+
+	// The app opens no port, so there is nothing to talk to on the computer.
+	if runtime.GOOS == "linux" {
+		out, err := exec.Command("ss", "-Hltnp").Output()
+		for _, l := range strings.Split(string(out), "\n") {
+			if err == nil && strings.Contains(l, fmt.Sprintf("pid=%d,", os.Getpid())) && !strings.Contains(l, strings.Split(strings.TrimPrefix(w.control, "http://"), ":")[0]) && portServesPage(l) {
+				t.Errorf("the app serves its window on a port: %s", l)
+			}
+		}
+	}
+}
+
+func portServesPage(line string) bool {
+	f := strings.Fields(line)
+	if len(f) < 4 {
+		return false
+	}
+	c := http.Client{Timeout: time.Second}
+	resp, err := c.Get("http://" + strings.Replace(f[3], "*", "127.0.0.1", 1) + "/app/status")
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode == 200
+}
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func (w *world) appClient() *http.Client { return w.core.Client() }
+
+// page opens the real page in a browser the size of a phone, if Playwright is
+// there.
+func (w *world) page(id string, phone *tsnet.Server) {
+	if exec.Command("node", "-e", "require('playwright')").Run() != nil {
+		w.t.Log("- skipped: the page in a browser, because Playwright is not installed")
+		return
+	}
+	serve := func(h http.Handler) string {
+		s := httptest.NewServer(h)
+		w.t.Cleanup(s.Close)
+		return s.URL
+	}
+	through := func(n *tsnet.Server) http.Handler {
+		return &httputil.ReverseProxy{FlushInterval: -1, Transport: n.HTTPClient().Transport, Rewrite: func(p *httputil.ProxyRequest) {
+			p.Out.URL.Scheme, p.Out.URL.Host, p.Out.Host = "http", "workmate", "workmate"
+		}}
+	}
+	c := exec.Command("node", "page.js", serve(through(phone)), serve(w.window), serve(through(w.node("tablet", w.t.TempDir()))), id)
+	c.Env = append(os.Environ(), "SHOTS="+os.Getenv("CHECK_SHOTS"))
+	out, err := c.CombinedOutput()
+	w.t.Logf("%s", bytes.TrimSpace(out))
+	if err != nil {
+		w.t.Fatal("the page: ", err)
+	}
+}

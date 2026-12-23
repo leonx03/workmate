@@ -1,0 +1,216 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httputil"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sync"
+	"time"
+
+	"github.com/leonx03/workmate/internal/store"
+	"github.com/leonx03/workmate/internal/wire"
+	"github.com/leonx03/workmate/web"
+)
+
+// Desktop is what only the window can do.
+type Desktop struct {
+	PickFolder func() (string, error) // empty if the person changed their mind
+	LoginURL   func() string          // of the network, while it needs one
+	OpenLogin  func()
+}
+
+var answerPath = regexp.MustCompile(`^/api/sessions/([a-z0-9]+)/answer$`)
+
+// Window serves the page to the app's own window. It must never be put on a
+// port: whoever reaches it can approve what the agents here ask.
+func (a *App) Window(d Desktop) http.Handler {
+	mux := http.NewServeMux()
+	page := web.Handler(true)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Del("If-None-Match") // WebView2 hangs on "not modified"
+		page.ServeHTTP(w, r)
+	})
+
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(p *httputil.ProxyRequest) {
+			cfg := a.Config()
+			p.Out.URL.Scheme, p.Out.URL.Host, p.Out.Host = "http", cfg.Server, cfg.Server
+			p.Out.Header.Del("Accept-Encoding")
+			a.sign(p.Out, cfg)
+		},
+		Transport: a.opt.Client.Transport,
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
+			http.Error(w, "the server cannot be reached", http.StatusBadGateway)
+		},
+	}
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		// An agent of this computer waits here, so the answer goes straight to
+		// it. The server refuses answers that come from a computer.
+		if m := answerPath.FindStringSubmatch(r.URL.Path); m != nil && r.Method == http.MethodPost {
+			var q struct {
+				ID string
+				OK bool
+			}
+			if json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q) != nil {
+				http.Error(w, "unreadable request", http.StatusBadRequest)
+			} else if !a.opt.Agent.Answer(m[1], q.ID, q.OK) {
+				http.Error(w, "this question is not open on this computer; answer it on a phone", http.StatusConflict)
+			} else {
+				a.outbox.add(m[1], wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, By: a.Config().Name, At: time.Now().UnixMilli()})
+				w.WriteHeader(http.StatusNoContent)
+			}
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	})
+
+	fail := func(w http.ResponseWriter, err error) {
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+	mux.HandleFunc("GET /app/status", func(w http.ResponseWriter, r *http.Request) {
+		cfg := a.Config()
+		_, err := a.claude()
+		json.NewEncoder(w).Encode(map[string]any{"server": cfg.Server, "name": cfg.Name, "folder": cfg.Folder,
+			"link": a.LinkState(), "login": d.LoginURL() != "", "claude": err == nil, "signedIn": err == nil && a.opt.Agent.SignedIn(r.Context())})
+	})
+	mux.HandleFunc("POST /app/claude/login", func(w http.ResponseWriter, r *http.Request) { fail(w, a.opt.Agent.SignIn(r.Context())) })
+	mux.HandleFunc("POST /app/login", func(w http.ResponseWriter, r *http.Request) { d.OpenLogin(); w.WriteHeader(http.StatusNoContent) })
+	mux.HandleFunc("POST /app/server", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Name string }
+		json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q)
+		fail(w, a.SetServer(q.Name))
+	})
+	mux.HandleFunc("POST /app/folder/pick", func(w http.ResponseWriter, r *http.Request) {
+		path, err := d.PickFolder()
+		if err == nil && path != "" {
+			err = a.LinkFolder(path)
+		}
+		fail(w, err)
+	})
+	mux.HandleFunc("POST /app/folder/make", func(w http.ResponseWriter, r *http.Request) {
+		home, err := os.UserHomeDir()
+		if err == nil {
+			path := filepath.Join(home, "workmate-test")
+			if err = os.MkdirAll(path, 0o700); err == nil {
+				err = a.LinkFolder(path)
+			}
+		}
+		fail(w, err)
+	})
+	mux.HandleFunc("POST /app/folder/unlink", func(w http.ResponseWriter, r *http.Request) { fail(w, a.UnlinkFolder()) })
+
+	// WebView2 hands a response over only when it is complete, so the window
+	// asks for the live messages piece by piece.
+	mux.HandleFunc("POST /app/live", func(w http.ResponseWriter, r *http.Request) {
+		f, err := a.follow(r.URL.RawQuery)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]string{"id": f})
+	})
+	mux.HandleFunc("GET /app/live/{id}", func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		f := a.lives[r.PathValue("id")]
+		a.mu.Unlock()
+		if f == nil {
+			http.Error(w, "gone", http.StatusGone)
+			return
+		}
+		b, open := f.next(20 * time.Second)
+		if !open {
+			http.Error(w, "gone", http.StatusGone)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Write(b)
+	})
+	return mux
+}
+
+// liveFeed is the stream of the server for one view of the window.
+type liveFeed struct {
+	mu     sync.Mutex
+	buf    []byte
+	closed bool
+	ready  chan struct{}
+	asked  time.Time
+	cancel context.CancelFunc
+}
+
+func (a *App) follow(query string) (string, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	r, err := a.request(ctx, http.MethodGet, "/api/live?"+query, nil)
+	if err != nil {
+		cancel()
+		return "", err
+	}
+	resp, err := a.opt.Client.Do(r)
+	if err != nil {
+		cancel()
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		cancel()
+		return "", errNotApproved
+	}
+	f := &liveFeed{ready: make(chan struct{}, 1), asked: time.Now(), cancel: cancel}
+	id := store.NewID()
+	a.mu.Lock()
+	for _, old := range a.lives { // there is one window with one view
+		old.cancel()
+	}
+	a.lives = map[string]*liveFeed{id: f}
+	a.mu.Unlock()
+	go func() {
+		defer resp.Body.Close()
+		defer cancel()
+		b := make([]byte, 32<<10)
+		for {
+			n, err := resp.Body.Read(b)
+			f.mu.Lock()
+			f.buf = append(f.buf, b[:n]...)
+			f.closed = err != nil || time.Since(f.asked) > time.Minute || len(f.buf) > 32<<20
+			done := f.closed
+			f.mu.Unlock()
+			select {
+			case f.ready <- struct{}{}:
+			default:
+			}
+			if done {
+				return
+			}
+		}
+	}()
+	return id, nil
+}
+
+func (f *liveFeed) next(wait time.Duration) (b []byte, open bool) {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	for {
+		f.mu.Lock()
+		f.asked = time.Now()
+		b, f.buf = f.buf, nil
+		closed := f.closed
+		f.mu.Unlock()
+		if len(b) > 0 || closed {
+			return b, len(b) > 0 || !closed
+		}
+		select {
+		case <-f.ready:
+		case <-timer.C:
+			return nil, true
+		}
+	}
+}

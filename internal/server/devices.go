@@ -1,0 +1,178 @@
+package server
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"slices"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/leonx03/workmate/internal/store"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+const maxWaiting = 20
+
+type device struct {
+	ID       string    `json:"id"`
+	Peer     string    `json:"peer"` // who the network says it is
+	Key      string    `json:"key"`  // hash of the app's key; empty for a page
+	Name     string    `json:"name"`
+	Owner    string    `json:"owner"`
+	Computer bool      `json:"computer"`
+	Addrs    []string  `json:"addrs,omitempty"`
+	Added    time.Time `json:"added"`
+	Waiting  bool      `json:"-"`
+}
+
+// devices is the list of what is linked. Waiting devices are not on disk.
+type devices struct {
+	path string
+	mu   sync.Mutex
+	all  map[string]*device
+}
+
+func openDevices(path string) (*devices, error) {
+	d := &devices{path: path, all: map[string]*device{}}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return d, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var list []*device
+	if err := json.Unmarshal(b, &list); err != nil {
+		return nil, err
+	}
+	for _, x := range list {
+		d.all[x.ID] = x
+	}
+	return d, nil
+}
+
+func (d *devices) saveLocked() error {
+	list := []*device{}
+	for _, x := range d.all {
+		if !x.Waiting {
+			list = append(list, x)
+		}
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
+	b, err := json.MarshalIndent(list, "", "  ")
+	if err != nil {
+		return err
+	}
+	return store.WriteFile(d.path, b)
+}
+
+// meet finds a device by its network identity and key, both of which must
+// match, or puts it on the waiting list.
+func (d *devices) meet(p wire.Peer, name, key string) (dev device, fresh bool) {
+	hash := ""
+	if key != "" {
+		sum := sha256.Sum256([]byte(key))
+		hash = hex.EncodeToString(sum[:])
+	}
+	sum := sha256.Sum256([]byte(p.ID + "\n" + hash))
+	id := hex.EncodeToString(sum[:10])
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if x := d.all[id]; x != nil {
+		return *x, false
+	}
+	x := &device{ID: id, Peer: p.ID, Key: hash, Name: name, Owner: p.Owner, Computer: key != "", Added: time.Now(), Waiting: true}
+	var oldest *device
+	n := 0
+	for _, w := range d.all {
+		if w.Waiting {
+			n++
+			if oldest == nil || w.Added.Before(oldest.Added) {
+				oldest = w
+			}
+		}
+	}
+	if n >= maxWaiting {
+		delete(d.all, oldest.ID)
+	}
+	d.all[id] = x
+	return *x, true
+}
+
+var errNoDevice = errors.New("unknown device")
+
+func (d *devices) approve(id string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	x := d.all[id]
+	if x == nil {
+		return errNoDevice
+	}
+	if !x.Waiting {
+		return nil
+	}
+	x.Waiting = false
+	if err := d.saveLocked(); err != nil {
+		x.Waiting = true
+		return err
+	}
+	return nil
+}
+
+func (d *devices) remove(id string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	x := d.all[id]
+	if x == nil {
+		return errNoDevice
+	}
+	delete(d.all, id)
+	if err := d.saveLocked(); err != nil {
+		d.all[id] = x
+		return err
+	}
+	return nil
+}
+
+// addrs remembers the addresses a computer with agents has.
+func (d *devices) addrs(id string, list []string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	x := d.all[id]
+	if x == nil {
+		return errNoDevice
+	}
+	if slices.Equal(x.Addrs, list) {
+		return nil
+	}
+	x.Addrs = list
+	return d.saveLocked()
+}
+
+// runsAgents reports whether an address belongs to a linked computer. A
+// browser on that computer comes in with it, and so does an agent there.
+func (d *devices) runsAgents(addr string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, x := range d.all {
+		if x.Computer && !x.Waiting && slices.Contains(x.Addrs, addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *devices) list() []wire.Device {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := []wire.Device{}
+	for _, x := range d.all {
+		out = append(out, wire.Device{ID: x.ID, Name: x.Name, Owner: x.Owner, Computer: x.Computer, Waiting: x.Waiting})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name+out[i].ID < out[j].Name+out[j].ID })
+	return out
+}

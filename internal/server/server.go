@@ -1,0 +1,726 @@
+// Package server is workmate-server: it keeps the sessions, serves the page and
+// passes messages between the page and the computers.
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"path/filepath"
+	"runtime/debug"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/leonx03/workmate/internal/store"
+	"github.com/leonx03/workmate/internal/wire"
+	"github.com/leonx03/workmate/web"
+)
+
+const (
+	page       = 60               // steps sent at once
+	silence    = 25 * time.Second // a computer that says nothing this long is off
+	heartbeat  = 10 * time.Second
+	maxMessage = 200 << 10
+)
+
+// Options of a server.
+type Options struct {
+	Dir      string // where everything is kept
+	Identify func(*http.Request) (wire.Peer, error)
+	HostOK   func(host string) bool // whether the server goes by this name
+}
+
+// Server is the whole server. It is an http.Handler.
+type Server struct {
+	opt     Options
+	store   *store.Store
+	devices *devices
+	mux     *http.ServeMux
+
+	mu        sync.Mutex
+	watchers  map[*watcher]bool
+	computers map[string]*link  // by device
+	partial   map[string]string // unfinished answers, by session
+}
+
+// watcher is one open page.
+type watcher struct {
+	out  chan []byte
+	stop chan struct{} // closed when it cannot keep up or may no longer look
+	once sync.Once
+	id   string
+}
+
+func (w *watcher) close() { w.once.Do(func() { close(w.stop) }) }
+
+// link is one connected computer.
+type link struct {
+	hello wire.Hello
+	out   chan wire.Command
+	stop  chan struct{}
+	once  sync.Once
+	heard time.Time
+}
+
+func (l *link) close() { l.once.Do(func() { close(l.stop) }) }
+
+// New opens the data folder and makes a server.
+func New(opt Options) (*Server, error) {
+	st, err := store.Open(filepath.Join(opt.Dir, "sessions"))
+	if err != nil {
+		return nil, err
+	}
+	dev, err := openDevices(filepath.Join(opt.Dir, "devices.json"))
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{opt: opt, store: st, devices: dev, mux: http.NewServeMux(),
+		watchers: map[*watcher]bool{}, computers: map[string]*link{}, partial: map[string]string{}}
+	s.routes()
+	return s, nil
+}
+
+func (s *Server) routes() {
+	s.mux.Handle("GET /", web.Handler(false))
+	s.mux.HandleFunc("GET /api/me", s.me)
+	s.mux.HandleFunc("GET /api/live", s.viewer(s.live))
+	s.mux.HandleFunc("GET /api/sessions/{id}/events", s.viewer(s.events))
+	s.mux.HandleFunc("POST /api/sessions", s.viewer(s.create))
+	s.mux.HandleFunc("POST /api/sessions/{id}/messages", s.viewer(s.message))
+	s.mux.HandleFunc("POST /api/sessions/{id}/answer", s.viewer(s.answer))
+	s.mux.HandleFunc("POST /api/sessions/{id}/stop", s.viewer(s.stopTurn))
+	s.mux.HandleFunc("POST /api/devices/{id}/approve", s.viewer(s.approve))
+	s.mux.HandleFunc("DELETE /api/devices/{id}", s.viewer(s.remove))
+	s.mux.HandleFunc("GET /api/app/link", s.computer(s.link))
+	s.mux.HandleFunc("POST /api/app/events", s.computer(s.posted))
+	s.mux.HandleFunc("POST /api/app/ping", s.computer(func(w http.ResponseWriter, r *http.Request, _ caller) { w.WriteHeader(http.StatusNoContent) }))
+}
+
+// Version says which build this is.
+func Version() string {
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		for _, kv := range bi.Settings {
+			if kv.Key == "vcs.revision" && len(kv.Value) >= 7 {
+				return kv.Value[:7]
+			}
+		}
+	}
+	return "dev"
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("X-Frame-Options", "DENY")
+	// Another website may point its own name at this server, to use the
+	// visitor's device. Then the name is wrong.
+	if !s.opt.HostOK(r.Host) {
+		http.Error(w, "unknown host name", http.StatusMisdirectedRequest)
+		return
+	}
+	// Another website cannot send this header.
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Header.Get("X-Workmate") == "" {
+		http.Error(w, "missing X-Workmate header", http.StatusForbidden)
+		return
+	}
+	s.mux.ServeHTTP(w, r)
+}
+
+// caller is a linked device.
+type caller struct {
+	id         string
+	name       string
+	isComputer bool
+	// mayApprove is false for a computer that runs agents, whichever way it
+	// comes in: an agent there could otherwise approve its own request.
+	mayApprove bool
+}
+
+var errWaiting = errors.New("this device is not approved yet")
+
+func bearer(r *http.Request) string {
+	k, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	return k
+}
+
+func (s *Server) who(r *http.Request) (caller, error) {
+	p, err := s.opt.Identify(r)
+	if err != nil {
+		return caller{}, err
+	}
+	key := bearer(r)
+	name := p.Name
+	if n := r.Header.Get("X-Workmate-Name"); key != "" && n != "" {
+		name = clip(n, 60)
+	}
+	d, fresh := s.devices.meet(p, name, key)
+	if fresh {
+		s.pushState()
+	}
+	if d.Waiting {
+		return caller{id: d.ID, name: d.Name}, errWaiting
+	}
+	return caller{id: d.ID, name: d.Name, isComputer: d.Computer, mayApprove: !d.Computer && !s.devices.runsAgents(p.Addr)}, nil
+}
+
+func (s *Server) guard(next func(http.ResponseWriter, *http.Request, caller)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		c, err := s.who(r)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusForbidden)
+			return
+		}
+		next(w, r, c)
+	}
+}
+
+func (s *Server) viewer(next func(http.ResponseWriter, *http.Request, caller)) http.HandlerFunc {
+	return s.guard(next)
+}
+
+func (s *Server) computer(next func(http.ResponseWriter, *http.Request, caller)) http.HandlerFunc {
+	return s.guard(func(w http.ResponseWriter, r *http.Request, c caller) {
+		if !c.isComputer {
+			http.Error(w, "only for the app", http.StatusForbidden)
+			return
+		}
+		s.mu.Lock()
+		if l := s.computers[c.id]; l != nil {
+			l.heard = time.Now()
+		}
+		s.mu.Unlock()
+		next(w, r, c)
+	})
+}
+
+func reply(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	json.NewEncoder(w).Encode(v)
+}
+
+func read(w http.ResponseWriter, r *http.Request, limit int64, v any) bool {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit)).Decode(v); err != nil {
+		http.Error(w, "unreadable request", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+func (s *Server) me(w http.ResponseWriter, r *http.Request) {
+	c, err := s.who(r)
+	if err != nil && !errors.Is(err, errWaiting) {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+	reply(w, map[string]any{"id": c.id, "name": c.name, "waiting": err != nil, "mayApprove": c.mayApprove, "version": Version()})
+}
+
+// ---- What the page asks ----
+
+func (s *Server) state() wire.State {
+	st := wire.State{Sessions: s.store.List(), Computers: []wire.Computer{}, Devices: s.devices.list()}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, d := range st.Devices {
+		if !d.Computer || d.Waiting {
+			continue
+		}
+		c := wire.Computer{ID: d.ID, Name: d.Name, Folders: []string{}}
+		if l := s.computers[d.ID]; l != nil {
+			c.OS, c.Online, c.Folders, c.Claude = l.hello.OS, true, l.hello.Folders, l.hello.Claude
+		}
+		st.Computers = append(st.Computers, c)
+	}
+	return st
+}
+
+func sse(kind string, v any) []byte {
+	b, _ := json.Marshal(v)
+	return fmt.Appendf(nil, "event: %s\ndata: %s\n\n", kind, b)
+}
+
+func (s *Server) push(msg []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pushLocked(msg)
+}
+
+func (s *Server) pushLocked(msg []byte) {
+	for w := range s.watchers {
+		select {
+		case w.out <- msg:
+		default: // too slow; the page connects again and catches up
+			w.close()
+		}
+	}
+}
+
+func (s *Server) pushState() { s.push(sse("state", s.state())) }
+
+type stepMsg struct {
+	Session string       `json:"session"`
+	Events  []wire.Event `json:"events"`
+}
+
+func (s *Server) pushEvents(id string, evs []wire.Event) {
+	if len(evs) == 0 {
+		return
+	}
+	s.push(sse("steps", stepMsg{id, visible(evs)}))
+	if sum, _, err := s.store.Session(id); err == nil {
+		s.push(sse("session", sum))
+	}
+}
+
+// visible leaves out what is only for Workmate itself. The page still learns
+// the last number from the session row.
+func visible(evs []wire.Event) []wire.Event {
+	out := make([]wire.Event, 0, len(evs))
+	for _, ev := range evs {
+		if ev.Kind != wire.Got && ev.Kind != wire.Agent && ev.Kind != wire.Created {
+			ev.Src, ev.N = "", 0
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+func stream(w http.ResponseWriter) func([]byte) bool {
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-store")
+	rc := http.NewResponseController(w)
+	return func(b []byte) bool {
+		rc.SetWriteDeadline(time.Now().Add(silence))
+		if _, err := w.Write(b); err != nil {
+			return false
+		}
+		return rc.Flush() == nil
+	}
+}
+
+func (s *Server) live(w http.ResponseWriter, r *http.Request, c caller) {
+	me := &watcher{out: make(chan []byte, 256), stop: make(chan struct{}), id: c.id}
+	s.mu.Lock()
+	s.watchers[me] = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.watchers, me)
+		s.mu.Unlock()
+	}()
+	send := stream(w)
+	if !send(sse("state", s.state())) {
+		return
+	}
+	// Catch up on the open session. Steps that also arrive live are the same
+	// by number, so the page skips them.
+	if id := r.URL.Query().Get("session"); id != "" {
+		after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+		for after > 0 {
+			evs, err := s.store.Events(id, after, 0, 500)
+			if err != nil || len(evs) == 0 {
+				break
+			}
+			if !send(sse("steps", stepMsg{id, visible(evs)})) {
+				return
+			}
+			after = evs[len(evs)-1].Seq
+		}
+		s.mu.Lock()
+		text := s.partial[id]
+		s.mu.Unlock()
+		if !send(sse("partial", map[string]string{"session": id, "text": text})) {
+			return
+		}
+	}
+	tick := time.NewTicker(heartbeat)
+	defer tick.Stop()
+	for {
+		select {
+		case b := <-me.out:
+			if !send(b) {
+				return
+			}
+		case <-tick.C:
+			if !send([]byte("event: tick\ndata: 0\n\n")) {
+				return
+			}
+		case <-me.stop:
+			return
+		case <-r.Context().Done():
+			return
+		}
+	}
+}
+
+func (s *Server) events(w http.ResponseWriter, r *http.Request, _ caller) {
+	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
+	evs, err := s.store.Events(r.PathValue("id"), 0, before, page)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	first, last := int64(1), int64(0)
+	if len(evs) > 0 {
+		first, last = evs[0].Seq, evs[len(evs)-1].Seq
+	}
+	s.mu.Lock()
+	text := s.partial[r.PathValue("id")]
+	s.mu.Unlock()
+	reply(w, map[string]any{"events": visible(evs), "first": first, "last": last, "partial": text})
+}
+
+func fail(w http.ResponseWriter, err error) {
+	if errors.Is(err, store.ErrUnknown) {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	log.Printf("storage: %v", err)
+	http.Error(w, "the server could not store or read this", http.StatusInternalServerError)
+}
+
+func off(w http.ResponseWriter) { http.Error(w, "this computer is off", http.StatusConflict) }
+
+func (s *Server) linkOf(computer string) *link {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.computers[computer]
+}
+
+func clip(s string, n int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if utf8.RuneCountInString(s) > n {
+		s = string([]rune(s)[:n]) + "…"
+	}
+	return s
+}
+
+func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
+	var q struct{ Computer, Folder, Text string }
+	if !read(w, r, maxMessage, &q) {
+		return
+	}
+	l := s.linkOf(q.Computer)
+	switch {
+	case strings.TrimSpace(q.Text) == "":
+		http.Error(w, "the message is empty", http.StatusBadRequest)
+		return
+	case l == nil:
+		off(w)
+		return
+	case !slices.Contains(l.hello.Folders, q.Folder):
+		http.Error(w, "this folder is not linked", http.StatusBadRequest)
+		return
+	}
+	id, evs, err := s.store.Create(clip(q.Text, 60), q.Computer, q.Folder, q.Text, c.name)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	s.pushEvents(id, evs)
+	s.deliver(id, evs)
+	reply(w, map[string]string{"id": id})
+}
+
+func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
+	var q struct{ Text string }
+	if !read(w, r, maxMessage, &q) {
+		return
+	}
+	id := r.PathValue("id")
+	sum, _, err := s.store.Session(id)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if strings.TrimSpace(q.Text) == "" {
+		http.Error(w, "the message is empty", http.StatusBadRequest)
+		return
+	}
+	if s.linkOf(sum.Computer) == nil {
+		off(w)
+		return
+	}
+	evs, err := s.store.Append(id, wire.Event{Kind: wire.User, ID: store.NewID(), Text: q.Text, By: c.name})
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	s.pushEvents(id, evs)
+	s.deliver(id, evs)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
+	if !c.mayApprove {
+		http.Error(w, "a computer that runs agents cannot approve; use a phone or that computer's Workmate window", http.StatusForbidden)
+		return
+	}
+	var q struct {
+		ID string
+		OK bool
+	}
+	if !read(w, r, 1<<10, &q) {
+		return
+	}
+	id := r.PathValue("id")
+	sum, _, err := s.store.Session(id)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if s.linkOf(sum.Computer) == nil {
+		off(w)
+		return
+	}
+	evs, open, err := s.store.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, By: c.name})
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if !open {
+		http.Error(w, "this question is no longer open", http.StatusConflict)
+		return
+	}
+	s.pushEvents(id, evs)
+	s.deliver(id, evs)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request, _ caller) {
+	sum, _, err := s.store.Session(r.PathValue("id"))
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	l := s.linkOf(sum.Computer)
+	if l == nil {
+		off(w)
+		return
+	}
+	l.send(wire.Command{Type: "stop", Session: sum.ID})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) approve(w http.ResponseWriter, r *http.Request, c caller) {
+	if !c.mayApprove {
+		http.Error(w, "a computer that runs agents cannot approve devices; use a phone or the server", http.StatusForbidden)
+		return
+	}
+	if err := s.Approve(r.PathValue("id")); err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) remove(w http.ResponseWriter, r *http.Request, c caller) {
+	if !c.mayApprove {
+		http.Error(w, "a computer that runs agents cannot remove devices; use a phone or the server", http.StatusForbidden)
+		return
+	}
+	if err := s.Remove(r.PathValue("id")); err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// Approve links a waiting device.
+func (s *Server) Approve(id string) error {
+	if err := s.devices.approve(id); err != nil {
+		return err
+	}
+	s.pushState()
+	return nil
+}
+
+// Remove unlinks a device and cuts its connections.
+func (s *Server) Remove(id string) error {
+	if err := s.devices.remove(id); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	if l := s.computers[id]; l != nil {
+		l.close()
+	}
+	for w := range s.watchers {
+		if w.id == id {
+			w.close()
+		}
+	}
+	s.mu.Unlock()
+	s.pushState()
+	return nil
+}
+
+// Devices lists linked and waiting devices.
+func (s *Server) Devices() []wire.Device { return s.devices.list() }
+
+// ---- What the app asks ----
+
+func (l *link) send(c wire.Command) {
+	select {
+	case l.out <- c:
+	default: // it does not take anything any more; let it connect again
+		l.close()
+	}
+}
+
+// deliver passes messages and answers on. What a computer does not confirm is
+// sent again when it reconnects.
+func (s *Server) deliver(id string, evs []wire.Event) {
+	sum, conversation, err := s.store.Session(id)
+	if err != nil {
+		return
+	}
+	l := s.linkOf(sum.Computer)
+	if l == nil {
+		return
+	}
+	for _, ev := range evs {
+		if ev.Kind == wire.User || ev.Kind == wire.Answer {
+			l.send(wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Agent: conversation, Text: ev.Text, OK: ev.OK})
+		}
+	}
+}
+
+func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
+	var hello wire.Hello
+	if json.Unmarshal([]byte(r.URL.Query().Get("hello")), &hello) != nil {
+		http.Error(w, "unreadable request", http.StatusBadRequest)
+		return
+	}
+	if err := s.devices.addrs(c.id, hello.Addrs); err != nil {
+		fail(w, err)
+		return
+	}
+	l := &link{hello: hello, out: make(chan wire.Command, 256), stop: make(chan struct{}), heard: time.Now()}
+	s.mu.Lock()
+	if old := s.computers[c.id]; old != nil {
+		old.close()
+	}
+	s.computers[c.id] = l
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		mine := s.computers[c.id] == l
+		if mine {
+			delete(s.computers, c.id)
+		}
+		s.mu.Unlock()
+		if mine {
+			s.pushState()
+		}
+	}()
+
+	send := stream(w)
+	if !send([]byte(": hello\n\n")) {
+		return
+	}
+	for _, sum := range s.store.List() {
+		if sum.Computer != c.id || sum.State == wire.Idle || sum.State == wire.Failed {
+			continue
+		}
+		// What the app does not know any more was cut off by a restart.
+		if !slices.Contains(hello.Live, sum.ID) && s.store.Busy(sum.ID) {
+			evs, err := s.store.Append(sum.ID, wire.Event{Kind: wire.Stopped, Text: "Workmate restarted on this computer"})
+			if err != nil {
+				log.Printf("storage: %v", err)
+			}
+			s.clearPartial(sum.ID)
+			s.pushEvents(sum.ID, evs)
+		}
+		s.deliver(sum.ID, s.store.Pending(sum.ID))
+	}
+	s.pushState()
+
+	tick := time.NewTicker(heartbeat)
+	defer tick.Stop()
+	for {
+		select {
+		case cmd := <-l.out:
+			if !send(sse("command", cmd)) {
+				return
+			}
+		case <-tick.C:
+			s.mu.Lock()
+			quiet := time.Since(l.heard) > silence
+			s.mu.Unlock()
+			if quiet || !send([]byte(": tick\n\n")) {
+				return
+			}
+		case <-l.stop:
+			return
+		case <-r.Context().Done():
+			return
+		}
+	}
+}
+
+func (s *Server) clearPartial(id string) {
+	s.mu.Lock()
+	delete(s.partial, id)
+	s.mu.Unlock()
+}
+
+// fromApp lists what an app may add to a session. Messages are not in it:
+// those come from people.
+var fromApp = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got}
+
+func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
+	var batch []wire.Posted
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 32<<20))
+	if err != nil || json.Unmarshal(body, &batch) != nil {
+		http.Error(w, "unreadable request", http.StatusBadRequest)
+		return
+	}
+	for i := 0; i < len(batch); {
+		id := batch[i].Session
+		sum, _, err := s.store.Session(id)
+		if err != nil || sum.Computer != c.id {
+			i++ // not a session of this computer: nothing to keep
+			continue
+		}
+		if batch[i].Event.Kind == wire.Delta {
+			text := batch[i].Event.Text
+			s.mu.Lock()
+			s.partial[id] += text
+			s.pushLocked(sse("delta", map[string]string{"session": id, "text": text}))
+			s.mu.Unlock()
+			i++
+			continue
+		}
+		var evs []wire.Event
+		for ; i < len(batch) && batch[i].Session == id && batch[i].Event.Kind != wire.Delta; i++ {
+			ev := batch[i].Event
+			// Only a numbered event counts as the app's own. An answer
+			// without a number would pass for one given on a phone.
+			if ev.Src != "" && ev.N > 0 && slices.Contains(fromApp, ev.Kind) {
+				evs = append(evs, ev)
+			}
+		}
+		kept, err := s.store.Append(id, evs...)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		for _, ev := range kept {
+			if ev.Kind == wire.Text || ev.Kind == wire.Done || ev.Kind == wire.Stopped {
+				s.clearPartial(id)
+			}
+		}
+		s.pushEvents(id, kept)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
