@@ -432,6 +432,9 @@ func (a *App) decide(session string, act agent.Action) string {
 		if level == wire.No || !boxed && stays(list, w) && kinds.GitHub(act.Command) {
 			return wire.No
 		}
+		if a.auto(w) && (boxed || !a.touchy(w, act.Command) && !a.hard(session, w, act)) {
+			return wire.Yes
+		}
 		free := boxed || a.granted(w, []string{kinds.Any})
 		if level == wire.Yes && free && (boxed || !a.delicate(w, act.Command)) {
 			return wire.Yes
@@ -462,6 +465,9 @@ func (a *App) decide(session string, act agent.Action) string {
 		return wire.Yes
 	}
 	if a.granted(w, a.kindsOf(session, act)) {
+		return wire.Yes
+	}
+	if act.What == "network" && rule.Net != wire.No && a.auto(w) { // a command of Codex
 		return wire.Yes
 	}
 	return wire.Asks

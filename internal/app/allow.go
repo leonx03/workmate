@@ -100,12 +100,34 @@ func (a *App) nearby(list []wire.Folder, w work, session, dir string) func(strin
 	}
 }
 
+// auto reports whether a session works in auto mode: what would ask goes on,
+// except what is hard to undo. What is never stays never.
+func (a *App) auto(w work) bool {
+	f := rights.Around(a.Config().Folders, w.Folder)
+	return f != nil && slices.Contains(f.Always[w.Account], kinds.Auto)
+}
+
+// hard reports whether a command, directly on the computer, asks also in auto
+// mode. In the sandbox there is a wall, so there it does not matter.
+func (a *App) hard(session string, w work, act agent.Action) bool {
+	c := act.Command
+	switch own := w.Dir == "" || w.Dir == w.Folder; { // the user's own files, and not a copy
+	case kinds.Hard(c), own && kinds.Loses(c):
+		return true
+	case kinds.Pushes(c):
+		return own && a.mayPush(w) != wire.Yes || a.mayPush(w) == wire.No
+	}
+	return kinds.Deletes(c) && len(a.kindsOf(session, act)) == 0 // unless it surely stays in the folder
+}
+
 // granted reports whether a person approved all of these kinds, for this
-// session or for good.
-func (a *App) granted(w work, list []string) bool {
+// session or for good, or with auto mode.
+func (a *App) granted(w work, list []string) bool { return a.approved(w, list, a.auto(w)) }
+
+func (a *App) approved(w work, list []string, auto bool) bool {
 	f := rights.Around(a.Config().Folders, w.Folder)
 	return f != nil && len(list) > 0 && !slices.ContainsFunc(list, func(k string) bool {
-		return !slices.Contains(f.Always[w.Account], k) && !slices.Contains(w.Allow, w.Account+" "+k)
+		return !(auto && kinds.ByAuto(k)) && !slices.Contains(f.Always[w.Account], k) && !slices.Contains(w.Allow, w.Account+" "+k)
 	})
 }
 
@@ -113,10 +135,14 @@ func (a *App) granted(w work, list []string) bool {
 // if all others are not: it looks as if it merges, pushes without the right to,
 // or uses a place with sign-ins. A command can hide that; there is no wall.
 func (a *App) delicate(w work, command string) bool {
-	if kinds.Merges(command) {
+	if f := rights.Around(a.Config().Folders, w.Folder); kinds.Pushes(command) && rights.Of(f, w.Account).Push != wire.Yes {
 		return true
 	}
-	if f := rights.Around(a.Config().Folders, w.Folder); kinds.Pushes(command) && rights.Of(f, w.Account).Push != wire.Yes {
+	return a.touchy(w, command)
+}
+
+func (a *App) touchy(w work, command string) bool {
+	if kinds.Merges(command) {
 		return true
 	}
 	home, _ := os.UserHomeDir()
