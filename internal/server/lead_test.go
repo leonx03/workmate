@@ -185,7 +185,7 @@ func TestALeadGivesWorkAndHearsBack(t *testing.T) {
 	n.do("phone", "", "POST", "/api/notes", wire.NoteChange{Note: wire.Note{Kind: wire.Skill, Name: "tidy", Folder: "w/a", About: "a", Text: "b", Models: []string{"small"}}})
 	n.do("phone", "", "POST", "/api/notes", wire.NoteChange{Note: wire.Note{Kind: wire.Skill, Name: wire.Coordinator, About: "a", Text: "b"}})
 	boss := n.begin(pc, "/w", "c", "big", wire.Coordinator)
-	if evs, _ := n.srv.store.Events(boss, 0, 0, 9); evs[1].Text != "/coordinator begin in /w" || n.session(boss).Title != "begin in /w" {
+	if evs, _ := n.srv.store.Events(boss, 0, 0, 9); evs[1].Text != "/coordinator begin in /w" || n.session(boss).Title != "Coordinator of w" {
 		t.Errorf("%+v", evs)
 	}
 	if _, err := n.ask(wire.Lead{Session: boss, Do: "start", Folder: "/w/a", Model: "big", Skill: "tidy", Text: "x"}); err == "" {

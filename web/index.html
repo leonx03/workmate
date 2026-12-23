@@ -80,7 +80,9 @@ summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;l
 #list summary{padding:0 var(--edge);min-height:44px;font-size:13px}#list summary:hover{background:var(--up)}#list .hot>summary b{color:var(--hott)}
 #list details details{margin:0;border-bottom:1px solid var(--line)}#list .dir>:last-child{border-bottom:0}
 #list .dir>summary{font-size:15px;background:var(--up)}#list .dir>summary b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#list .dir[open]>summary .st{display:none}
-#list .dir .dir{margin-left:var(--in);border-left:1px solid var(--line)}#list .dir>summary{padding-right:0}#list .dir>summary .st{flex:none}#list .dir>summary .i+.i{margin-left:calc(-1ch - 6px)}
+#list .dir .dir{margin-left:var(--in);border-left:1px solid var(--line)}#list .dir>summary{padding-right:0}#list .dir>summary .st{flex:none}/* A balloon, filled if there is a coordinator to talk to. */
+.chat{position:relative;width:17px;height:12px;border:1.5px solid;margin-bottom:4px}.chat::after{content:"";position:absolute;left:2px;top:100%;border:solid;border-width:5px 5px 0 0;border-color:currentcolor #0000}.chat.on{background:currentcolor}
+#list .dir>summary .i+.i{margin-left:calc(-1ch - 6px)}
 /* The threads of a coordinator: beside the conversation, or on a page of their own. */
 #threads{width:330px;flex:none;background:var(--side);border-left:1px solid var(--line);display:flex;flex-direction:column}.row.lead{flex:none;min-height:57px;border-bottom:1px solid var(--line)}.list{flex:1;overflow-y:auto}
 .list summary{padding:0 var(--edge);min-height:44px;font-size:13px}.list summary:hover{background:var(--up)}.list .hot>summary b{color:var(--hott)}.none{padding:12px var(--edge);margin:0}
@@ -94,7 +96,7 @@ summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;l
 dialog .ops{margin:4px 0 12px var(--in);gap:6px}dialog .ops .b{flex:1 1 auto;justify-content:center;padding:0 3px;font-size:14px}
 dialog .seats{flex-direction:column}dialog .seats .b{justify-content:space-between;gap:10px;padding:0 12px}dialog [aria-pressed=true],.pg [aria-pressed=true]{background:var(--z);color:var(--on);border-color:var(--z)}
 details{border-bottom:1px solid var(--line)}.pg details{border:0;border-top:1.5px solid var(--line)}.pg details{margin-bottom:0}.pg details+.it{margin-top:0}.pg details>.in{margin:0 0 14px var(--in)}.pg .in>*{margin-bottom:14px}.pg .in>.dim{margin-bottom:10px}.pg .in>.both .b{flex:1 1 auto;justify-content:center}.pg .in>.who1{border-top:1px solid var(--line);padding-top:14px}.nm{align-items:center;margin:0 0 6px}.nm>b{flex:1}.nm>select{width:auto}.lv{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}details details{border:0;margin-left:var(--in)}
-.m{display:flex;align-items:center;justify-content:space-between;gap:10px;width:calc(100% - var(--in));min-height:48px;margin-left:var(--in);padding:0 10px 0 2ch;font-weight:600}.m:hover{background:var(--up)}dialog>.shut{margin-top:14px;width:100%;justify-content:center;position:sticky;bottom:0;background:var(--bg);box-shadow:0 14px var(--bg),0 -8px var(--bg)}.who .pick{flex:0 1 auto}.who .mdl{font-size:14px}.who>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m{display:flex;align-items:center;justify-content:space-between;gap:10px;width:calc(100% - var(--in));min-height:48px;margin-left:var(--in);padding:0 10px 0 2ch;font-weight:600}.m:hover{background:var(--up)}dialog>.shut{margin-top:14px;width:100%;justify-content:center;position:sticky;bottom:0;background:var(--bg);box-shadow:0 14px var(--bg),0 -8px var(--bg)}.who .pick{flex:0 1 auto}.who .mdl{font-size:14px}.who select{width:auto;min-height:44px;padding-block:0;border:1.5px solid var(--line);font-size:14px}.who>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* How full the conversation is: a bar with a notch where it is compacted. */
 .who>span:empty{display:none}.fits{margin:0 var(--edge) 8px;max-width:var(--w);flex:none}.fill{flex:1 1 165px;min-height:44px;border:1.5px solid var(--line);padding:4px 10px;display:flex;align-items:center;gap:1.2ch;white-space:nowrap;font-size:14px}.fill:hover,.fill[aria-expanded=true]{border-color:var(--ink)}.fill .mt{flex:1 1 40px}
 .mt{position:relative;display:flex;height:14px;background:var(--up)}.mt i{height:100%;transition:width .5s}.mt u{position:absolute;top:-4px;bottom:-4px;width:3px;margin-left:-1px;background:var(--ink)}
@@ -297,7 +299,7 @@ function drawList() {
   state.sessions.sort((a, b) => rank(a) - rank(b) || b.updated - a.updated);
   const open = /^[st]\//.test(view) && state.sessions.find(x => x.id === view.slice(2));
   const row = s => {
-    const mine = threadsOf(s).filter(led), n = mine.filter(waits).length, d = sessionRow(s, ROLES[s.role], mine.length && many(mine.length, 'thread'), computer(s.computer).name);
+    const mine = threadsOf(s).filter(led), n = mine.filter(waits).length, d = sessionRow(s, s.role === 'manager' && 'manager', mine.length && many(mine.length, 'thread'), computer(s.computer).name);
     if (n) d.querySelector('small').after(el('small', {class: 'hott'}, `! ${many(n, 'thread')} waiting for you`));
     if (open && led(open) === s || open === s) d.setAttribute('aria-current', 'true');
     return d;
@@ -308,8 +310,9 @@ function drawList() {
   };
   // What waits for you shows on a folder that is folded too.
   const place = f => {
-    const all = inside(f), n = all.flatMap(s => [s, ...threadsOf(s).filter(led)]).filter(waits).length, here = state.computers.some(c => c.online && rightsOf(c, f.path));
+    const all = inside(f), n = all.flatMap(s => [s, ...threadsOf(s).filter(led)]).filter(waits).length, here = state.computers.some(c => c.online && rightsOf(c, f.path)), lead = coordinatorOf(f.path);
     const d = fold(f.key, f.root || all.length > 0, all.length || f.root ? 'dir' : 'dir bare', [el('b', {title: f.path}, f.name), n ? el('span', {class: 'st asking', 'aria-label': n + ' waiting for human'}, String(n)) : '',
+      here || lead ? el('button', {class: 'i', 'aria-label': 'Coordinator of ' + f.name, title: lead ? 'Open the coordinator' : 'Start a coordinator', onclick: e => { e.preventDefault(); e.stopPropagation(); go(lead ? 's/' + lead.id : 'c/' + encodeURIComponent(f.path)) }}, el('span', {class: lead ? 'chat on' : 'chat'})) : '',
       here ? el('button', {class: 'i', 'aria-label': 'New session in ' + f.name, title: 'New session here', onclick: e => { e.preventDefault(); e.stopPropagation(); go('new/' + encodeURIComponent(f.path)) }}, '+') : '',
       here ? el('button', {class: 'i', 'aria-label': 'Settings of ' + f.name, title: 'Rules and settings', onclick: e => { e.preventDefault(); e.stopPropagation(); go('f/' + encodeURIComponent(f.path)) }}, '⚙\uFE0E') : ''],
       ...GROUPS.map(part(f.key, f.sessions)), ...f.kids.map(place),
@@ -334,6 +337,8 @@ const threadsOf = s => state.sessions.filter(x => x.parent === s.id);
 const leadOf = s => !s ? null : ROLES[s.role] ? s : state.sessions.find(x => x.id === s.parent && ROLES[x.role]);
 // led is the session that a thread stands with in the list, as long as that is there.
 const led = s => { const lead = s.role ? null : leadOf(s); return lead && group(lead) !== 'archived' ? lead : null };
+// A folder has one coordinator: the one that is not put away.
+const coordinatorOf = path => state.sessions.filter(s => s.role === 'coordinator' && plain(s.folder) === plain(path) && group(s) !== 'archived').sort((a, b) => b.updated - a.updated)[0];
 const waits = s => group(s) === 'human';
 const WIDE = matchMedia('(min-width:1201px)');
 function threadList(lead) {
@@ -706,7 +711,7 @@ async function openSession(id) {
   const row = () => state.sessions.find(x => x.id === id) || {};
   const fits = el('p', {class: 'fits sm', role: 'status', hidden: true});
   const showFit = ses.showFit = () => { const f = fit(row(), who.now(), input.value); fits.textContent = f?.text || ''; fits.className = 'fits sm' + (f?.stop ? ' bad' : ' dim'); fits.hidden = !f };
-  const who = ses.who = picker(allowedIn(computer(row().computer), row().folder), row(), () => { who.touched = true; drawHead() });
+  const who = ses.who = picker(allowedIn(computer(row().computer), row().folder), row(), () => { who.touched = true; drawHead() }, row().role === 'coordinator' && STEADY);
   $('main').replaceChildren(el('div', {id: 'head'}), log, ses.gauge = gauge(id), el('div', {class: 'who'}, who, ses.gauge.button, ses.known = el('span', {class: 'dim'})), hints, fits, el('div', {class: 'cmp'}, input, button));
   drawHead();
   // The last known steps first, then what is new.
@@ -914,14 +919,15 @@ function usual(c, last) {
   const m = all.length && modelsOf(c, account).find(m => !m.older && /^opus\b/i.test(m.name));
   return m ? {account, model: m.id, effort: 'medium'} : last;
 }
-function picker(c, now, changed) {
+// With an effort that is fixed, only the model is there to choose.
+function picker(c, now, changed, fixed) {
   let cur = {account: '', model: '', effort: ''};
   const open = el('button', {class: 'b mdl', 'aria-haspopup': 'dialog', onclick: () => show()});
   const list = el('dialog', {'aria-label': 'Choose a model', onclick: e => e.target === list && list.close()});
   const box = el('span', {class: 'pick'}, open, list);
   const set = to => {
     const m = modelsOf(c, to.account).find(m => m.id === to.model), kind = kindOf(c, to.account), levels = m?.efforts || [];
-    cur = m ? {account: to.account, model: m.id, effort: levels.includes(to.effort) ? to.effort : m.effort || ''} : {account: '', model: '', effort: ''};
+    cur = m ? {account: to.account, model: m.id, effort: [fixed, to.effort].find(x => x && levels.includes(x)) || m.effort || ''} : {account: '', model: '', effort: ''};
     const seat = kind !== 'own' && ofKind(c, kind).length > 1 ? to.account === auto(kind) ? 'automatic' : accounts(c).find(a => a.id === to.account).name : '';
     open.replaceChildren(el('span', {}, m ? [m.name, cur.effort, seat].filter(Boolean).join(' · ') : 'Choose a model'), ' ▾');
   };
@@ -930,7 +936,7 @@ function picker(c, now, changed) {
   const left = a => !a.signedIn ? (a.kind === 'own' ? 'does not answer' : 'not signed in') : (a.limits || []).filter(l => period[l.name]).map(l => `${limitName(l.name)} ${Math.round(l.used)}%`).join(' · ');
   const model = (m, account, side) => {
     const isNow = cur.account === account && cur.model === m.id;
-    if (!m.efforts?.length) return el('button', {class: 'm', 'aria-pressed': String(isNow), onclick: () => choose({account, model: m.id})}, m.name, side ? el('span', {class: 'sm'}, side) : '');
+    if (fixed || !m.efforts?.length) return el('button', {class: 'm', 'aria-pressed': String(isNow), onclick: () => choose({account, model: m.id})}, m.name, side ? el('span', {class: 'sm'}, side) : '');
     return fold(m.name, isNow ? cur.effort || 'usual' : '', isNow, el('div', {class: 'ops', role: 'group', 'aria-label': 'Effort'},
       ...[...(m.effort ? [] : ['']), ...m.efforts].map(x => el('button', {class: 'b', 'aria-pressed': String(isNow && cur.effort === x), onclick: () => choose({account, model: m.id, effort: x})}, x || 'usual'))));
   };
@@ -984,13 +990,14 @@ function places(want) {
   }
   return list;
 }
+const PLACES = [['sandbox', 'In the sandbox'], ['direct', 'Directly on the computer']];
 // startOf finds what new sessions in a folder begin with: what was chosen for
 // it, or for the nearest folder around it. It goes by the name of the folder,
 // so it counts on every computer.
 function startOf(name) {
   const all = state.starts || {};
   for (let at = name; ;) {
-    if (Object.hasOwn(all, at)) return {from: at, ...all[at]};
+    if (Object.hasOwn(all, at)) return {from: at, ...all[at], role: all[at].role === 'manager' ? 'manager' : ''}; // a coordinator starts from the list
     const i = at.lastIndexOf('/');
     if (i < 0) return {};
     at = at.slice(0, i);
@@ -1015,7 +1022,7 @@ function openNew() {
   const start = () => { const p = place(); return p ? startOf(folderName(p.c, p.f)) : {} }, begin = () => modelOf(here(), start()) || usual(here(), last);
   let spotted = false, cast = false; // the person chose these here
   const showSpots = () => {
-    const f = place() && rightsOf(place().c, place().f), ways = f ? [f.sandbox && ['sandbox', 'In the sandbox'], f.direct && ['direct', 'Directly on the computer']].filter(Boolean) : [];
+    const f = place() && rightsOf(place().c, place().f), ways = f ? PLACES.filter(([v]) => f[v]) : [];
     spot.replaceChildren(...ways.map(([v, n]) => el('option', {value: v}, n)));
     const want = [!spotted && start().place, load('place', '')].find(v => ways.some(([w]) => w === v));
     if (want) spot.value = want;
@@ -1041,10 +1048,9 @@ function openNew() {
     making.firstChild.textContent = p ? 'A new folder in ' + p.f : '';
     if (!p?.c.looks || !p.c.online) more.hidden = making.hidden = true; else if (making.hidden) more.hidden = false;
   };
-  const role = el('select', {'aria-label': 'Kind of session'}, el('option', {value: ''}, 'Ordinary'), el('option', {value: 'coordinator'}, 'Coordinator'), el('option', {value: 'manager'}, 'Manager'));
+  const role = el('select', {'aria-label': 'Kind of session'}, el('option', {value: ''}, 'Ordinary'), el('option', {value: 'manager'}, 'Manager'));
   const roleHint = el('div', {class: 'dim sm'});
-  const showRole = () => roleHint.replaceChildren({coordinator: 'Starts and follows sessions in this folder and the folders in it. It merges a pull request only after your approval.',
-    manager: 'Works on one goal with a list of tasks, and gives each task to a session of its own, one at a time. That keeps its own conversation short.'}[role.value] || '');
+  const showRole = () => roleHint.replaceChildren(role.value ? 'Works on one goal with a list of tasks, and gives each task to a session of its own, one at a time. That keeps its own conversation short.' : '');
   role.onchange = () => { cast = true; showRole() };
   const showStart = () => { if (!cast) role.value = start().role || ''; showRole() };
   const showUsage = () => { const {account} = who.now(), a = place() && accounts(place().c).find(a => a.id === account); known.replaceChildren(...(a && who.now().model ? usage(a) : account.startsWith('auto:') ? [el('div', {class: 'dim sm'}, 'The account with the most left does the work.')] : [])) };
@@ -1061,6 +1067,45 @@ function openNew() {
   const none = state.computers.some(c => c.online) ? 'There is no work folder yet. On your computer, open Workmate and choose one. This page follows by itself.' : state.computers.length ? 'Your computer is off, or Workmate is not running there.' : 'No computer is linked yet. Install the Workmate app on a computer.';
   $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'New session')),
     el('div', {class: 'pg'}, ...(list.length ? [el('label', {}, el('span', {class: 'lb'}, 'Folder'), where), rules, more, making, el('div', {}, el('span', {class: 'lb'}, 'Model'), who), known, spots, hint, el('label', {}, el('span', {class: 'lb'}, 'Kind of session'), role), roleHint, text, hints, send] : [el('p', {}, none)])));
+}
+
+// ---- A new coordinator ----
+// The balloon of a folder opens its coordinator. Without one it is a
+// conversation that is still empty, and the first message starts it. It works
+// on Claude unless you choose another model, always with the same effort.
+const STEADY = 'medium';
+function openLead() {
+  const path = decodeURIComponent(view.slice(2)), there = coordinatorOf(path), draft = 'draft/' + view;
+  if (there) return go('s/' + there.id, true);
+  const all = state.computers.filter(c => c.online && rightsOf(c, path)), name = base(path), head = [el('div', {class: 'head'}, back(), el('h2', {}, 'Coordinator of ' + name))];
+  if (!all.length) return $('main').replaceChildren(...head, el('div', {class: 'pg'}, el('p', {}, 'The computer with this folder is off, or Workmate is not running there.')));
+  const on = el('select', {'aria-label': 'Computer'}, ...all.map(c => el('option', {value: c.id}, c.name))), spot = el('select', {'aria-label': 'Where it works'});
+  const here = () => allowedIn(computer(on.value), path), hint = el('p', {class: 'dim sm'});
+  const say = () => {
+    const pool = accounts(here()).filter(a => a.kind === kindOf(here(), who.now().account));
+    hint.textContent = spot.value === 'sandbox' && pool.length && !pool.some(a => a.sandbox) ? 'This account still has to sign in for the sandbox: on that computer, in Settings.' : '';
+  };
+  const who = picker(here(), usual(here(), load('pick', {})), say, STEADY);
+  const fill = () => {
+    const c = computer(on.value), f = rightsOf(c, path);
+    spot.replaceChildren(...PLACES.filter(([v]) => f[v]).map(([v, n]) => el('option', {value: v}, n)));
+    const want = [startOf(folderName(c, path)).place, load('place', '')].find(v => v && f[v]);
+    if (want) spot.value = want;
+    spot.hidden = spot.options.length < 2; say();
+  };
+  on.onchange = () => { who.fill(here(), usual(here(), load('pick', {}))); fill() }; spot.onchange = say;
+  on.hidden = all.length < 2; fill();
+  const text = el('textarea', {rows: 1, placeholder: 'Message', 'aria-label': 'Message'}), hints = suggest(text, () => skillsIn(computer(on.value), path));
+  const grow = () => { text.style.height = '44px'; text.style.height = Math.min(text.scrollHeight, 200) + 'px' };
+  text.value = load(draft, ''); text.oninput = () => { keep(draft, text.value); grow(); hints.look() };
+  const send = el('button', {onclick: () => attempt(async () => {
+    const r = await call('POST', '/api/sessions', {computer: on.value, folder: path, place: spot.value, role: 'coordinator', ...pick(who), text: text.value});
+    localStorage.removeItem(draft); go('s/' + r.id, true);
+  }, send)}, 'Send');
+  $('main').replaceChildren(...head, el('div', {class: 'pg'}, el('p', {}, `Say what has to be done in ${name}.`),
+    el('p', {class: 'dim'}, 'The coordinator starts a thread for each piece of work, in this folder and the folders in it, and tells you what comes out. It merges a pull request only after your approval.'), hint),
+    el('div', {class: 'who'}, who, on, spot), hints, el('div', {class: 'cmp'}, text, send));
+  grow();
 }
 
 // ---- Instructions, skills and memory ----
@@ -1325,9 +1370,9 @@ function openFolder() {
     el('p', {class: 'dim sm'}, 'What a session here begins with. You can still choose something else each time. ' + (own ? 'It also counts in the folders in it.' : from != null ? `This comes from ${from}. If you change something, this folder gets its own.` : 'Nothing is chosen yet, so it goes as usual.')),
     el('div', {}, el('span', {class: 'lb'}, 'Model and account'), who),
     model ? '' : el('p', {class: now.model ? 'bad sm' : 'dim sm'}, now.model ? `${[called, now.account].filter(Boolean).join(' of ')} cannot be used here now. ` + (who.now().model ? 'Until it can, a session begins with the model above.' : 'Choose another one.') : who.now().model ? 'As usual: the newest Opus on medium, or else what you used last.' : 'No account that may work here has a model yet.'),
-    choice('Where it works', now.place, [['', 'What you chose last'], ...[['sandbox', 'In the sandbox'], ['direct', 'Directly on the computer']].filter(([v]) => f[v] || v === now.place)], place => ({place})),
+    choice('Where it works', now.place, [['', 'What you chose last'], ...PLACES.filter(([v]) => f[v] || v === now.place)], place => ({place})),
     closed ? el('p', {class: 'bad sm'}, 'The rules of this folder do not allow that now, so a session works where they do.') : '',
-    choice('Kind of session', now.role, [['', 'Ordinary'], ['coordinator', 'Coordinator'], ['manager', 'Manager']], role => ({role})),
+    choice('Kind of session', now.role, [['', 'Ordinary'], ['manager', 'Manager']], role => ({role})),
     own && mayWrite() ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => save(null)}, up != null ? `Follow ${up} again` : 'Back to usual')) : '',
     mayWrite() ? '' : el('p', {class: 'dim sm'}, 'You can change this on a phone, or in the Workmate window of a computer.'));
   for (const x of all) {
@@ -1540,6 +1585,7 @@ function draw() {
   if (v !== view || v.startsWith('t/')) return; // that went on, or has drawn it
   if (v.startsWith('s/')) { if (changed) openSession(v.slice(2)); else drawHead() }
   else if (v === 'new' || v.startsWith('new/')) { if (changed || !document.activeElement?.closest?.('main')) openNew() }
+  else if (v.startsWith('c/')) { if (changed || !document.activeElement?.closest?.('main')) openLead() }
   else if (v === 'notes') openNotes();
   else if (v.startsWith('note/')) { if (changed) { $('main').replaceChildren(); openNote(v) } }
   else if (v.startsWith('d/')) { if (changed) openDiagnostics(v.slice(2)); else if (bare && state.sessions.some(s => s.id === v.slice(2))) { bare = false; openDiagnostics(v.slice(2), true) } }

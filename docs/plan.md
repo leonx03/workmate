@@ -89,7 +89,7 @@ The server knows each app by its own network identity and an own key made at the
 
 **Behind the gear of a folder**, next to its + in the list, is everything about that folder on one page: what new sessions begin with, the rules above, and its [notes](#instructions-skills-and-memory). The same rules are in **Settings, Folders**.
 
-**What a new session begins with.** For each folder you can choose the model with its account and effort, where the session works, and its kind: ordinary, coordinator or manager. It is only what the page of a new session starts from, and you can still choose something else there. A folder without a choice of its own follows the nearest folder around it that has one, as a whole. The server keeps it by the [name](#linking-folders) of the folder, with accounts by kind and name, so it counts on every computer. It gives no rights: what the rules do not allow, or a model that is not there, is passed over, and another account never takes its place without a word on that page. An agent cannot change it, and a session that a coordinator starts does not use it.
+**What a new session begins with.** For each folder you can choose the model with its account and effort, where the session works, and its kind: ordinary or manager. It is only what the page of a new session starts from, and you can still choose something else there. A folder without a choice of its own follows the nearest folder around it that has one, as a whole. The server keeps it by the [name](#linking-folders) of the folder, with accounts by kind and name, so it counts on every computer. It gives no rights: what the rules do not allow, or a model that is not there, is passed over, and another account never takes its place without a word on that page. An agent cannot change it, and a session that a coordinator starts does not use it.
 
 **A folder follows the one around it.** The rights of a folder are its own, or those of the nearest folder around it that has its own. In **Settings, Folders** you give a folder its own rules. They begin as a copy, and a later change around it does not reach them. Taking own rules away counts as giving more if the folder around it allows more. A session higher up keeps to the rules of the folders below when it changes files there directly on the computer: what is [never](#yes-ask-first-or-never) there gets a no, and what asks first there asks for each change.
 
@@ -241,7 +241,7 @@ Each session shows its pull requests on GitHub, in the list and above the conver
 
 Sessions stand under the folder they work in, and a linked folder stands under the linked folder it is in. A session with its own copy stands under the folder that the copy was made from. The same path on two computers is one folder; each session says on which computer it is.
 
-The work folder stands first, with all folders in it, also without sessions. The computer tells what is in a folder when you unfold it, one level at a time, and nothing keeps that. Links do not show, and neither do folders that begin with a dot or that programs keep for themselves, such as `.workmate` and `node_modules`. The gear of a folder opens [its settings](#linking-folders). The + begins a session there, and on that page you can make a new folder in it. While the computer is off, only folders with sessions show.
+The work folder stands first, with all folders in it, also without sessions. The computer tells what is in a folder when you unfold it, one level at a time, and nothing keeps that. Links do not show, and neither do folders that begin with a dot or that programs keep for themselves, such as `.workmate` and `node_modules`. The gear of a folder opens [its settings](#linking-folders). The balloon opens the [coordinator](#coordinator-and-manager) of the folder. The + begins a session there, and on that page you can make a new folder in it. While the computer is off, only folders with sessions show.
 
 A session says at its top where it works: the real folder on the computer, in the sandbox or directly, where its own copy is, on which branch, and from which branch and commit that copy was made.
 
@@ -370,7 +370,7 @@ The limits: 16 KB for instructions and memory, 64 KB for a skill, 60 notes of a 
 
 ## Coordinator and manager
 
-An ordinary session works for you alone. Two kinds lead other sessions. You choose the kind when you start one, and no agent can make a session into one.
+An ordinary session works for you alone. Two kinds lead other sessions. Only you start one, and no agent can make a session into one.
 
 | | Coordinator | Manager |
 | --- | --- | --- |
@@ -378,6 +378,8 @@ An ordinary session works for you alone. Two kinds lead other sessions. You choo
 | Keeps | The conversation with you | A list of tasks, outside the conversation |
 | At work at the same time | At most five sessions | One |
 | Pull requests | Sees how they are, and merges one when you ask and approve | Sees how they are |
+
+**Starting one.** A folder has one coordinator. The balloon next to the + of a folder opens it, and is filled if there is one. If there is none, you get an empty conversation, and your first message starts it. It works on the newest Opus of Claude unless you choose another model, and always on medium effort, if the model has that. It is called after its folder. When you archive it, the balloon begins a new one. A manager is a kind of session that you choose on the page of a new session.
 
 **What it can do.** It shows the sessions and the folders, starts a session, reads what one said, gives one a next message, stops one, and closes one by archiving it. For a new session it chooses the folder, the account, the model, the effort and a [skill](#instructions-skills-and-memory). Without a choice, the new one gets the model of the one that leads.
 

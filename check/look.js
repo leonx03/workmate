@@ -145,6 +145,7 @@ const focus = async p => {
   await p.locator('.run').first().waitFor();
   if (await p.getByLabel('Message').inputValue()) throw new Error('the command stays in the message box');
 };
+const balloon = p => p.getByRole('button', {name: 'Coordinator of clients', exact: true}).first().click();
 const unfold = name => p => p.locator('.pg summary', {hasText: name}).first().click();
 const to = text => p => p.getByText(text).first().evaluate(e => e.scrollIntoView({block: 'center'}));
 const account = name => p => p.locator('.it', {has: p.locator('b', {hasText: name})}).first().evaluate(e => e.scrollIntoView({block: 'center'}));
@@ -157,7 +158,7 @@ const leading = [['user', {text: 'Make the order button work on small screens'}]
 // A coordinator of the folder of all clients, with threads in the folders in it.
 const crew = (...own) => d => {
   const all = own.length ? own : ['s1', 's2', 's3', 's4', 's6'];
-  d.state.sessions.push(session('s0', 'Everything for the clients of this year, and what is left of last year', 'idle', 2, {folder: root + '\\clients', role: 'coordinator', place: 'sandbox'}));
+  d.state.sessions.push(session('s0', 'Coordinator of clients', 'idle', 2, {effort: 'medium', folder: root + '\\clients', role: 'coordinator', place: 'sandbox'}));
   for (const s of d.state.sessions) if (all.includes(s.id)) s.parent = 's0';
 };
 const crewTalk = [['user', {text: 'Fix the order button, and see why the start page is slow'}], ['text', {text: 'I start a thread for each.'}],
@@ -292,9 +293,18 @@ const states = {
   'crew-threads-empty': {at: 't/s0', data: crew('none')},
   'crew-thread': {at: 't/s0', data: crew(), act: async p => {
     await p.locator('main .row', {hasText: 'Make the order'}).click(); await p.locator('#log .u').first().waitFor();
-    await p.getByRole('button', {name: 'Coordinator', exact: true}).click(); await p.locator('.head h2', {hasText: 'Everything'}).waitFor(); await p.goBack(); await p.locator('.head h2', {hasText: 'Make the order'}).waitFor();
+    await p.getByRole('button', {name: 'Coordinator', exact: true}).click(); await p.locator('.head h2', {hasText: 'Coordinator of'}).waitFor(); await p.goBack(); await p.locator('.head h2', {hasText: 'Make the order'}).waitFor();
   }},
-  'new-coordinator': {at: 'new', act: p => p.getByRole('combobox', {name: 'Kind of session'}).selectOption('coordinator')},
+  // The balloon of a folder: a coordinator that is not there yet, and one that is.
+  'lead-new': {act: async p => { await balloon(p); await p.getByText('Say what has to be done in clients').waitFor(); if (!/medium/.test(await p.locator('.who .mdl').innerText())) throw new Error('not on medium') }},
+  'lead-new-text': {at: 'c/' + encodeURIComponent(deep), act: p => p.getByRole('textbox', {name: 'Message'}).fill(long + '\n' + long)},
+  'lead-new-models': {at: 'c/' + encodeURIComponent(root), act: async p => {
+    await press(/ ▾$/)(p); await p.getByRole('dialog').getByRole('button', {name: /^Sonnet/}).click();
+    if (!/Sonnet.*medium/.test(await p.locator('.who .mdl').innerText())) throw new Error('another model, another effort'); await press(/ ▾$/)(p);
+  }},
+  'lead-new-off': {at: 'c/' + encodeURIComponent(root), data: d => { for (const c of d.state.computers) c.online = false }},
+  'lead-open': {data: crew(), act: async p => { await balloon(p); await p.locator('.head h2', {hasText: 'Coordinator of clients'}).waitFor(); await p.locator('#log').waitFor() }},
+  'lead-list': {data: crew()},
   'new-manager': {at: 'new', act: p => p.getByRole('combobox', {name: 'Kind of session'}).selectOption('manager')},
   'message-skills': {at: 's/s2', act: p => p.getByRole('textbox', {name: 'Message'}).pressSequentially('/re')},
   'notes': {at: 'notes'},
@@ -317,7 +327,7 @@ const states = {
   'new-other-folder': {at: 'new/' + encodeURIComponent(root), data: starts(own), act: async p => {
     await begins('Opus 5.6 · medium', 'sandbox', '')(p);
     await p.getByRole('combobox', {name: 'Folder', exact: true}).selectOption({label: 'work / clients / webshop'}); await begins('Sonnet 5.6 · high · agents', 'direct', 'manager')(p);
-    await p.getByLabel('Kind of session').selectOption('coordinator'); await p.getByRole('combobox', {name: 'Folder', exact: true}).selectOption({label: 'work'}); await begins('Opus 5.6', 'sandbox', 'coordinator')(p);
+    await p.getByLabel('Kind of session').selectOption(''); await p.getByRole('combobox', {name: 'Folder', exact: true}).selectOption({label: 'work'}); await begins('Opus 5.6', 'sandbox', '')(p);
   }},
   'folder': {at: at(shop), data: starts(own)},
   'folder-rules': {at: at(shop), data: starts(own), act: p => p.getByRole('heading', {name: 'Rules'}).evaluate(e => e.scrollIntoView())},
