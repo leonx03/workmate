@@ -63,11 +63,42 @@ func (a *App) lookIn(ctx context.Context, c wire.Command) {
 	if err == nil {
 		out.Folders, err = foldersIn(c.Folder)
 	}
+	// The folders of a project are not places to begin at. Another repository in
+	// it is.
+	if out.Repo = err == nil && a.inRepo(c.Folder); out.Repo {
+		out.Folders = slices.DeleteFunc(out.Folders, func(e wire.Entry) bool { return !isRepo(filepath.Join(c.Folder, e.Name)) })
+	}
 	if err != nil {
 		out.Problem = err.Error()
 	}
 	if b, err := json.Marshal(out); err == nil {
 		a.post(ctx, "/api/app/looked", b)
+	}
+}
+
+// isRepo reports whether a folder is the top of a repository of its own. A part
+// of another one, such as a submodule, has a file with this name.
+func isRepo(path string) bool {
+	x, err := os.Lstat(filepath.Join(path, ".git"))
+	return err == nil && x.IsDir()
+}
+
+// inRepo reports whether a folder is a repository or somewhere in one. The work
+// folder never counts: it holds the projects, also when git keeps it.
+func (a *App) inRepo(path string) bool {
+	list := a.Config().Folders
+	for {
+		if f := rights.Around(list, path); f == nil || f.Root && f.Path == path {
+			return false
+		}
+		if _, err := os.Lstat(filepath.Join(path, ".git")); err == nil {
+			return true
+		}
+		up := filepath.Dir(path)
+		if up == path {
+			return false
+		}
+		path = up
 	}
 }
 

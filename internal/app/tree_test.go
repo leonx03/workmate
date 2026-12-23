@@ -1,6 +1,9 @@
 package app
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -120,6 +123,36 @@ func TestFoldersInAFolder(t *testing.T) {
 	}
 	if got := strings.Join(names, " "); err != nil || got != "art Zoo" {
 		t.Errorf("%q %v", got, err)
+	}
+}
+
+func TestTheListEndsAtARepository(t *testing.T) {
+	a, home := newApp(t)
+	var got wire.Looked
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { json.NewDecoder(r.Body).Decode(&got) }))
+	defer s.Close()
+	a.keep(func(c *Config) { c.Server = strings.TrimPrefix(s.URL, "http://") })
+	root := folder(t, home, "work")
+	a.SetRoot(root)
+	site := folder(t, root, "clients", "site")
+	folder(t, root, ".git")
+	folder(t, site, ".git")
+	folder(t, site, "src", "deep")
+	folder(t, site, "other", ".git")
+	os.WriteFile(filepath.Join(folder(t, site, "module"), ".git"), []byte("gitdir: x"), 0o600)
+	for path, want := range map[string]string{root: "clients", filepath.Join(root, "clients"): "site", site: "repo other", filepath.Join(site, "src"): "repo"} {
+		got = wire.Looked{}
+		a.lookIn(t.Context(), wire.Command{Type: wire.Look, Folder: path})
+		names := []string{}
+		if got.Repo {
+			names = append(names, "repo")
+		}
+		for _, e := range got.Folders {
+			names = append(names, e.Name)
+		}
+		if have := strings.Join(names, " "); have != want || got.Problem != "" {
+			t.Errorf("%s: %q, want %q %s", path, have, want, got.Problem)
+		}
 	}
 }
 
