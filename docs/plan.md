@@ -205,7 +205,23 @@ Own models run in Claude Code as well, and not in a third agent. That way there 
 
 **Usage.** For each account you see how much of the limits is used and until when, on every device. Workmate asks the agent, which asks its provider: at the start, every ten minutes and after a turn. That costs no tokens, and Workmate does not touch the sign-in. This part of Claude Code is not documented and may change; the page then says that no usage is known.
 
+**Context.** See [How full a conversation is](#how-full-a-conversation-is).
+
 **Private.** A session with an own model goes to an outside model only after a separate confirmation, and the server refuses it otherwise. Still to do: a separate store for private sessions, which other models cannot read.
+
+### How full a conversation is
+
+Each model holds a different amount of text, its window. Above the message a bar shows how much of it is in use, with a notch where the conversation is compacted: a summary then takes its place, for the model. Your own conversation stays on the page, with a line that says what it went from and to, and the summary behind it.
+
+- **The numbers come from the agent**, after each turn and now and then in a long one. That costs no tokens. Claude Code also says what takes the room: instructions and tools, the conversation, and the output of tools. Codex only gives the total, and does not show its summary.
+- **Automatic**, the usual choice, leaves it to the agent, or to a lower limit that you set. Workmate then asks for the summary itself, right after the answer. The limit cannot be higher than that of the agent.
+- **Manual** switches it off in Claude Code. Workmate warns you from 80 percent. If you do nothing, the model refuses the next message once it is full, and compacting still works then. Codex cannot be switched off: it always steps in at 90 percent, and the page says so.
+- **Compact now** works in both, when the agent is at rest. You can say what must stay, but not to Codex.
+- The choice counts for one model, in every session and with every account, and is kept on the server.
+- The model that knows the conversation makes the summary, so a private session stays private.
+- An own server says how much its model holds. If it does not, you can fill that in; until then the page shows no share, because Claude Code would take it for a very large model. Of a window of 65,536 tokens, 8,192 are kept free for an answer, and Claude Code compacts at about 44,000.
+
+Still to do: a check before sending or switching whether the conversation fits the other model, and a summary for an account that takes over, in place of the last 60 KB.
 
 ## Coordinator and threads
 
@@ -303,6 +319,7 @@ Each step works on its own. After each one we decide whether to go on.
 | **0.2** Accounts and models | Several accounts of Claude and ChatGPT, own models, and their usage. The account, model and effort are chosen in the chat | The real agents with a fake model on Windows and Linux; a message with each kind of account on a real computer |
 | **0.2.1** Side by side | A copy of the folder for each session, and its pull requests with what reviewers think | Two sessions write the same file and do not see each other's; a review shows on the phone |
 | **0.2.2** Order in the list | Sessions in groups by who has to do something, archiving and deleting | A deleted session is gone from server and phone, and its copy only if no work gets lost; an agent cannot delete |
+| **0.2.3** Context | How full a conversation is, and compacting: automatic, by hand, or at a limit per model | The real agents fill a conversation and compact it when asked, at the limit, and not when it is off |
 | **0.3** Taking over | A second computer goes on with a session. The app can be the server too | Cut the first computer off mid-turn; the second goes on within a minute, with the files |
 | **0.4** Private models | A separate store for sessions with own models | A test fails to read a private model's sessions |
 | **0.5** Folder rights and moving | Real folders may be linked, with rights per account and a sandbox (built, ahead of 0.3 and 0.4), and the server can move to an always-on computer | Tests that try to get out of the sandbox, and fail. After a move, phone and app work without linking again |

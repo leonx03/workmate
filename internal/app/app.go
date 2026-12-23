@@ -392,6 +392,9 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	again := a.taken[c.Session+id]
 	a.taken[c.Session+id] = true
 	job := agent.Job{Session: c.Session, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History}
+	if c.Room != nil {
+		job.Room = *c.Room
+	}
 	i := slices.IndexFunc(a.cfg.Accounts, func(x agent.Account) bool { return x.ID == c.Account })
 	if i >= 0 {
 		job.Account = a.cfg.Accounts[i]
@@ -410,7 +413,7 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	switch c.Type {
 	case wire.Answer:
 		a.opt.Agent.Answer(c.Session, c.ID, c.OK, false)
-	case wire.User:
+	case wire.User, wire.Compact:
 		if c.Place == "" {
 			c.Place = wire.Direct
 		}
