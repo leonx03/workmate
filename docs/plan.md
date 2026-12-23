@@ -263,6 +263,27 @@ Speed is a requirement. Each version is measured on the same computer and phone,
 
 The time a model takes to think is not in these numbers. It is far larger than all of them together, so what makes Workmate feel fast is showing each piece at once, not waiting for a whole answer.
 
+## Look
+
+The page is one style everywhere, and every change to it is checked against these rules. `node check/look.js` opens every screen and every state in between on made-up data, on a phone and in the window. It takes about ten seconds and needs no server. It measures the first list, and leaves pictures in `look/` for the second.
+
+Measured, and a mistake stops the build:
+
+- One left edge for what is under each other. Nothing sticks out of the screen or is cut off without "…".
+- Controls next to each other are equally high and level, with at least 6 pixels between them, and with room under the text above.
+- Buttons at the side of a row start at its top and do not float halfway.
+- On a phone everything you tap is at least 44 pixels high.
+- At most one main button in a row, a question or a dialog.
+
+Looked at, by whoever makes the change:
+
+- A step that is still to do has a block of its own, over the whole width, under what it belongs to. It shows only what can be done now: a button that began something goes away until it is over.
+- What is busy says so, what went wrong says what to do, and what is empty says how to begin.
+- What is drawn again stays where it was: the place on the page, what was typed, and what was unfolded.
+- Space sets things apart before lines do. The spaces, sizes and colours come from the names at the top of the style, not from new numbers.
+
+A new part of the page brings its states to `check/look.js`, with the ones that are easy to forget: busy, wrong, empty, and with long text.
+
 ## Language: Go
 
 Chosen: Go. Rust was the other candidate.
