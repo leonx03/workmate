@@ -196,7 +196,12 @@ type Folder struct {
 	Sandbox bool            `json:"sandbox"`
 	Direct  bool            `json:"direct"`
 	NoVPN   bool            `json:"noVpn,omitempty"` // its sandboxes go around the VPN of this computer, if it has one
-	Who     map[string]Rule `json:"who"`             // by account; who is not in it may not work here
+	Who     map[string]Rule `json:"who"`             // by account; about who is not in it, a person is asked
+
+	// Per account, by the full name of a model: where one differs from its
+	// account, and which ones there were when the account got its yes.
+	Models map[string]map[string]string `json:"models,omitempty"`
+	Known  map[string][]string          `json:"known,omitempty"`
 }
 
 // Levels of a right.
@@ -208,6 +213,7 @@ const (
 
 // Rule is what one account may do in a folder, apart from reading there.
 type Rule struct {
+	Use   string `json:"use,omitempty"` // whether it may work there; empty is yes, and ask is once per session
 	Write string `json:"write"`
 	Run   string `json:"run"`
 	Net   string `json:"net"`
@@ -217,7 +223,7 @@ type Rule struct {
 // What a Change can be about.
 const (
 	Link  = "link"    // the folder itself: yes or no
-	Who   = "account" // an account in the folder: yes or no
+	Who   = "account" // an account in the folder, or one of its models: yes, ask or no
 	Write = "write"
 	Run   = "run"
 	Net   = "net"
@@ -230,6 +236,7 @@ const (
 type Change struct {
 	Folder  string `json:"folder"`
 	Account string `json:"account,omitempty"`
+	Model   string `json:"model,omitempty"` // with Who: only this model; To is then empty for the same as the account
 	What    string `json:"what"`
 	To      string `json:"to"`
 }
@@ -246,6 +253,7 @@ type Cut struct {
 	Folder  string `json:"folder"` // the last part of the path
 	Kind    string `json:"kind,omitempty"`
 	Account string `json:"account,omitempty"` // its name
+	Model   string `json:"model,omitempty"`
 	What    string `json:"what"`
 	To      string `json:"to"`
 }
@@ -276,6 +284,7 @@ type Account struct {
 type Model struct {
 	ID      string   `json:"id"`
 	Name    string   `json:"name"`
+	Real    string   `json:"real,omitempty"`    // the full name, if ID is a short one
 	Efforts []string `json:"efforts,omitempty"` // the levels it knows, from low to high
 	Effort  string   `json:"effort,omitempty"`  // the usual one, if the agent says so
 	Size    int      `json:"size,omitempty"`    // of its window in tokens, if its server says so

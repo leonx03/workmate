@@ -270,12 +270,12 @@ func TestQuickCheck(t *testing.T) {
 		for _, c := range w.state().Computers {
 			computer = c
 		}
-		return computer.Online && len(computer.Folders) == 1 && len(computer.Accounts) == 1 && computer.Accounts[0].SignedIn
+		return computer.Online && len(computer.Folders) == 1 && len(computer.Accounts) == 1 && computer.Accounts[0].SignedIn && len(computer.Accounts[0].Models) > 0
 	})
 	step("the app is linked from the phone, and shows its folder")
 
 	var made struct{ ID string }
-	if code, text := do(w.phone, "POST", "/api/sessions", map[string]string{"computer": computer.ID, "folder": w.folder, "account": computer.Accounts[0].ID, "text": "hello from the phone"}, &made); code != 200 {
+	if code, text := do(w.phone, "POST", "/api/sessions", map[string]string{"computer": computer.ID, "folder": w.folder, "account": computer.Accounts[0].ID, "model": computer.Accounts[0].Models[0].ID, "text": "hello from the phone"}, &made); code != 200 {
 		t.Fatal(code, text)
 	}
 	id := made.ID
@@ -383,13 +383,25 @@ func (w *world) secondAccount(computer string) {
 	}
 	w.until("the phone sees the second account", func() bool {
 		c := w.state().Computers
-		return len(c) == 1 && c[0].Online && len(c[0].Accounts) == 2 && c[0].Accounts[1].SignedIn
+		return len(c) == 1 && c[0].Online && len(c[0].Accounts) == 2 && c[0].Accounts[1].SignedIn && len(c[0].Accounts[1].Models) > 0
 	})
-	if code, _ := do(w.phone, "POST", "/api/sessions", map[string]string{"computer": computer, "folder": w.folder, "account": account, "text": "not yet"}, nil); code != 400 {
-		w.t.Errorf("an account that may not work here gets %d", code)
+	model := w.state().Computers[0].Accounts[1].Models[0].ID
+	var early struct{ ID string }
+	if code, text := do(w.phone, "POST", "/api/sessions", map[string]string{"computer": computer, "folder": w.folder, "account": account, "model": model, "text": "not yet"}, &early); code != 200 {
+		w.t.Fatal(code, text)
 	}
+	asks := w.waitEvent(early.ID, wire.Ask, 1)
+	if !strings.Contains(asks.Text, "Seat 2") || !strings.Contains(asks.Detail, w.folder) {
+		w.t.Errorf("the question does not show who and where: %+v", asks)
+	}
+	do(w.phone, "POST", "/api/sessions/"+early.ID+"/answer", map[string]any{"id": asks.ID, "ok": false}, nil)
+	w.waitEvent(early.ID, wire.Stopped, 1)
+	w.until("the session is deleted", func() bool {
+		code, _ := do(w.phone, "DELETE", "/api/sessions/"+early.ID, nil, nil)
+		return code == 204
+	})
 	w.letIn(account)
-	q := map[string]string{"computer": computer, "folder": w.folder, "account": "made-up", "text": "hello from seat 2"}
+	q := map[string]string{"computer": computer, "folder": w.folder, "account": "made-up", "model": model, "text": "hello from seat 2"}
 	if code, _ := do(w.phone, "POST", "/api/sessions", q, nil); code != 400 {
 		w.t.Errorf("an unknown account gets %d", code)
 	}
@@ -496,7 +508,7 @@ func (w *world) ownCopies(computer wire.Computer) {
 	ids := []string{}
 	for _, word := range []string{"one", "two"} {
 		var made struct{ ID string }
-		q := map[string]string{"computer": computer.ID, "folder": w.folder, "account": computer.Accounts[0].ID, "text": "run: echo " + word + " > same.txt; git add same.txt; git commit -q -m " + word}
+		q := map[string]string{"computer": computer.ID, "folder": w.folder, "account": computer.Accounts[0].ID, "model": computer.Accounts[0].Models[0].ID, "text": "run: echo " + word + " > same.txt; git add same.txt; git commit -q -m " + word}
 		if code, text := do(w.phone, "POST", "/api/sessions", q, &made); code != 200 {
 			w.t.Fatal(code, text)
 		}
@@ -534,7 +546,7 @@ func (w *world) ownCopies(computer wire.Computer) {
 		goes bool
 	}{{"run: echo three > same.txt", false}, {"run: echo nothing", true}} {
 		var made struct{ ID string }
-		q := map[string]string{"computer": computer.ID, "folder": w.folder, "account": computer.Accounts[0].ID, "text": c.text}
+		q := map[string]string{"computer": computer.ID, "folder": w.folder, "account": computer.Accounts[0].ID, "model": computer.Accounts[0].Models[0].ID, "text": c.text}
 		if code, text := do(w.phone, "POST", "/api/sessions", q, &made); code != 200 {
 			w.t.Fatal(code, text)
 		}

@@ -1,0 +1,168 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/rights"
+	"github.com/leonx03/workmate/internal/store"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// question waits for a person before there is an agent that could ask.
+type question struct {
+	session string
+	done    chan bool
+}
+
+// ask puts a question of Workmate in a session and waits for the answer.
+func (a *App) ask(ctx context.Context, session string, ev wire.Event) bool {
+	ev.Kind, ev.ID, ev.At = wire.Ask, "workmate-"+store.NewID(), time.Now().UnixMilli()
+	q := question{session, make(chan bool, 1)}
+	a.mu.Lock()
+	a.asks[ev.ID] = q
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		delete(a.asks, ev.ID)
+		a.mu.Unlock()
+	}()
+	a.outbox.add(session, ev)
+	select {
+	case ok := <-q.done:
+		return ok
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// answered gives an answer to whoever asked: Workmate or the agent.
+func (a *App) answered(session, id string, ok, here bool) bool {
+	a.mu.Lock()
+	q, open := a.asks[id]
+	open = open && q.session == session
+	if open {
+		delete(a.asks, id)
+	}
+	a.mu.Unlock()
+	if open {
+		q.done <- ok
+		return true
+	}
+	return a.opt.Agent.Answer(session, id, ok, here)
+}
+
+// interrupt stops what a session does, also if that is waiting for an answer.
+func (a *App) interrupt(session string) {
+	a.mu.Lock()
+	for id, q := range a.asks {
+		if q.session == session {
+			delete(a.asks, id)
+			q.done <- false
+		}
+	}
+	a.mu.Unlock()
+	a.opt.Agent.Interrupt(session)
+}
+
+// realModel is the full name of a model. Short names can mean another model
+// tomorrow, so the rights go by the full one. Empty means unknown.
+func (a *App) realModel(ctx context.Context, x agent.Account, model string) string {
+	look := func() (string, bool) {
+		for _, y := range a.accounts() {
+			if y.ID == x.ID {
+				return rights.Real(&y, model), len(y.Models) > 0
+			}
+		}
+		return "", true
+	}
+	name, known := look()
+	if !known && model != "" { // just started
+		a.readUsage(ctx, x)
+		name, _ = look()
+	}
+	return name
+}
+
+// models are the full names of the models that an account has now.
+func (a *App) models(account string) []string {
+	out := []string{}
+	for _, x := range a.accounts() {
+		if x.ID == account {
+			for _, m := range x.Models {
+				out = append(out, rights.Real(&x, m.ID))
+			}
+		}
+	}
+	return out
+}
+
+// remember keeps which models an account had when it got its yes, once that is
+// known. A model that comes later then asks first.
+func (a *App) remember() {
+	a.setup.Lock()
+	defer a.setup.Unlock()
+	now := rights.Clone(a.Config().Folders)
+	for i := range now {
+		a.know(&now[i], false)
+	}
+	if !rights.Same(now, a.Config().Folders) {
+		a.keep(func(c *Config) { c.Folders = now })
+		go a.tellFolders(context.Background())
+	}
+}
+
+// know writes the models of the accounts with a yes in a folder.
+func (a *App) know(f *wire.Folder, again bool, only ...string) {
+	for id, r := range f.Who {
+		if len(only) > 0 && !slices.Contains(only, id) || r.Use != "" && r.Use != wire.Yes || len(f.Known[id]) > 0 && !again {
+			continue
+		}
+		if list := a.models(id); len(list) > 0 {
+			if f.Known == nil {
+				f.Known = map[string][]string{}
+			}
+			f.Known[id] = list
+		}
+	}
+}
+
+// may says why a session may not go on, if it may not. What asks first is fine
+// once a person said yes in this session.
+func may(list []wire.Folder, w work) error {
+	if err := allowed(list, w.Folder, w.Account, w.Model, w.Place); err != nil {
+		return err
+	}
+	if rights.Level(rights.Find(list, w.Folder), w.Account, w.Model) == wire.Asks && !slices.Contains(w.Uses, w.Account+" "+w.Model) {
+		return errNotYet
+	}
+	return nil
+}
+
+var errNotYet = errors.New("this model asks first in this folder; send a message to be asked")
+
+// letIn asks a person whether a session may work with its model, if the folder
+// says so. That counts once for each model in each session.
+func (a *App) letIn(ctx context.Context, session string) error {
+	w := a.works.get(session)
+	err := may(a.Config().Folders, w)
+	if err != errNotYet {
+		return err
+	}
+	name := a.accountName(w.Account)
+	if w.Model != "" {
+		name += " with " + w.Model
+	}
+	if !a.ask(ctx, session, wire.Event{Tool: "Work in this folder", Text: name,
+		Detail: name + " wants to work in:\n\n" + w.Folder + "\n\nIt can then read this folder and all that is below it, and its provider sees what it reads. Yes counts for this session."}) {
+		if ctx.Err() != nil {
+			return errors.New("Workmate stopped before there was an answer")
+		}
+		return errors.New(name + " may not work in this folder in this session")
+	}
+	a.works.change(session, func(w2 *work) { w2.Uses = append(slices.Clone(w2.Uses), w.Account+" "+w.Model) })
+	return may(a.Config().Folders, a.works.get(session))
+}

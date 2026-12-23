@@ -11,8 +11,8 @@ import (
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-// Default is what an account may do in a folder when it is let in: work there,
-// and ask before anything leaves it.
+// Default is what an account may do in a new folder, once it may work there:
+// work, and ask before anything leaves it.
 var Default = wire.Rule{Write: wire.Yes, Run: wire.Yes, Net: wire.Asks, Push: wire.Asks}
 
 var levels = []string{wire.Yes, wire.Asks, wire.No}
@@ -42,6 +42,10 @@ func Clone(list []wire.Folder) []wire.Folder {
 		if out[i].Who = maps.Clone(f.Who); out[i].Who == nil {
 			out[i].Who = map[string]wire.Rule{}
 		}
+		out[i].Models, out[i].Known = map[string]map[string]string{}, maps.Clone(f.Known)
+		for id, m := range f.Models {
+			out[i].Models[id] = maps.Clone(m)
+		}
 	}
 	return out
 }
@@ -56,7 +60,7 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 	out = Clone(list)
 	f := Find(out, c.Folder)
 	yes := c.To == wire.Yes
-	if !yes && c.To != wire.No && (c.To != wire.Asks || field(&wire.Rule{}, c.What) == nil) {
+	if !yes && c.To != wire.No && (c.To != wire.Asks || c.What != wire.Who && field(&wire.Rule{}, c.What) == nil) && (c.To != "" || c.What != wire.Who || c.Model == "") {
 		return nil, false, fmt.Errorf("%q cannot be set to %q", c.What, c.To)
 	}
 	if c.What == wire.Link {
@@ -85,20 +89,32 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 		wider = !yes && !f.NoVPN
 		f.NoVPN = !yes
 	case wire.Who:
-		_, in := f.Who[c.Account]
-		if yes && !in {
-			f.Who[c.Account], wider = Default, true
-		} else if !yes {
-			delete(f.Who, c.Account)
+		old := Clone([]wire.Folder{*f})
+		if c.Model != "" {
+			if f.Models[c.Account] == nil {
+				f.Models[c.Account] = map[string]string{}
+			}
+			f.Models[c.Account][c.Model] = c.To
+			if c.To == "" {
+				delete(f.Models[c.Account], c.Model)
+			}
+			f.Who[c.Account] = Of(f, c.Account)
+		} else {
+			r, in := f.Who[c.Account]
+			if !in {
+				r = Default
+			}
+			if r.Use = c.To; yes {
+				r.Use = ""
+			}
+			f.Who[c.Account] = r
 		}
+		wider = more(&old[0], f, c.Account)
 	default:
-		r, in := f.Who[c.Account]
+		r := Of(f, c.Account)
 		level := field(&r, c.What)
 		if level == nil {
 			return nil, false, fmt.Errorf("unknown right %q", c.What)
-		}
-		if !in {
-			return nil, false, errors.New("this account may not work in this folder yet")
 		}
 		wider = Least(*level, c.To) != c.To
 		*level = c.To
@@ -113,8 +129,22 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 // Same reports whether two lists say the same.
 func Same(a, b []wire.Folder) bool {
 	return slices.EqualFunc(a, b, func(f, g wire.Folder) bool {
-		return f.Path == g.Path && f.Sandbox == g.Sandbox && f.Direct == g.Direct && f.NoVPN == g.NoVPN && maps.Equal(f.Who, g.Who)
+		return f.Path == g.Path && f.Sandbox == g.Sandbox && f.Direct == g.Direct && f.NoVPN == g.NoVPN && maps.Equal(f.Who, g.Who) &&
+			sameModels(f.Models, g.Models) && maps.EqualFunc(f.Known, g.Known, slices.Equal)
 	})
+}
+
+// sameModels passes over accounts without a model of their own.
+func sameModels(a, b map[string]map[string]string) bool {
+	in := func(a, b map[string]map[string]string) bool {
+		for id, m := range a {
+			if !maps.Equal(m, b[id]) {
+				return false
+			}
+		}
+		return true
+	}
+	return in(a, b) && in(b, a)
 }
 
 var names = map[string]string{wire.Write: "change files", wire.Run: "run commands", wire.Net: "use the internet", wire.Push: "push to the repository"}
@@ -152,15 +182,24 @@ func Describe(old, now []wire.Folder, account func(id string) string) []string {
 		}
 		slices.SortFunc(ids, func(a, b string) int { return strings.Compare(account(a), account(b)) })
 		for _, id := range ids {
-			a, before := was.Who[id]
-			b, after := f.Who[id]
-			if !after {
-				add(f.Path, "%s may not work here any more", account(id))
-				continue
+			a, b := Of(was, id), Of(&f, id)
+			if x, y := use(a), use(b); x != y {
+				add(f.Path, "%s may work here: %s → %s", account(id), x, y)
 			}
-			if !before {
-				a = wire.Rule{Write: wire.No, Run: wire.No, Net: wire.No, Push: wire.No}
-				add(f.Path, "%s may work here", account(id))
+			models := slices.Collect(maps.Keys(f.Models[id]))
+			for m := range was.Models[id] {
+				if _, in := f.Models[id][m]; !in {
+					models = append(models, m)
+				}
+			}
+			slices.Sort(models)
+			for _, m := range models {
+				if f.Models[id][m] != was.Models[id][m] {
+					add(f.Path, "%s with %s may work here: %s → %s", account(id), m, Level(was, id, m), Level(&f, id, m))
+				}
+			}
+			if later := slices.DeleteFunc(slices.Clone(f.Known[id]), func(m string) bool { return slices.Contains(was.Known[id], m) }); len(later) > 0 && len(was.Known[id]) > 0 {
+				add(f.Path, "%s: what counts for the account now counts for %s too", account(id), strings.Join(later, ", "))
 			}
 			for _, what := range []string{wire.Write, wire.Run, wire.Net, wire.Push} {
 				if x, y := *field(&a, what), *field(&b, what); x != y {
@@ -170,6 +209,13 @@ func Describe(old, now []wire.Folder, account func(id string) string) []string {
 		}
 	}
 	return out
+}
+
+func use(r wire.Rule) string {
+	if r.Use == "" {
+		return wire.Yes
+	}
+	return r.Use
 }
 
 func yesNo(b bool) string {

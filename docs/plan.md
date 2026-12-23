@@ -84,10 +84,10 @@ The app has **Settings, Folders**. Choose **Choose folder** and pick one in the 
 **The folder in which a session starts decides.** For each folder you set:
 
 - where sessions work: in the [sandbox](#sandbox), directly on the computer, or both. With both, you choose for each session
-- which accounts may work there. Who is not on the list cannot start there
-- for each of those accounts: change files, run commands, use the internet and push, each with yes, ask each time, or no
+- whether each account may work there: [yes, ask first, or never](#yes-ask-first-or-never), and where needed for one model apart
+- for each account: change files, run commands, use the internet and push, each with yes, ask each time, or no
 
-A new folder begins with the sandbox on and direct work off. Your own models may work there: files and commands in the sandbox go without a question, the internet and pushing ask. Outside accounts wait until you let them in. Rights per connector come with [Connectors](#connectors).
+A new folder begins with the sandbox on and direct work off. Your own models may work there: files and commands in the sandbox go without a question, the internet and pushing ask. Outside accounts ask first. Rights per connector come with [Connectors](#connectors).
 
 | | In the sandbox | Directly on the computer |
 | --- | --- | --- |
@@ -99,13 +99,25 @@ A new folder begins with the sandbox on and direct work off. Your own models may
 
 A command can change files, so it never gets more than the right to change files. The levels are looked up for each action, so a change counts at once, also in a session that is busy. Whoever loses the folder is stopped.
 
+### Yes, ask first, or never
+
+You set this per account, for example your Claude account. Under **Per model** you can let one model differ.
+
+- **Yes**: a session starts without a question.
+- **Ask first**: before the agent starts, Workmate asks once in each session, with the account, the model and the folder. Another model in the same session asks again. Before a yes the agent does not run, and its provider sees nothing.
+- **Never**: a session cannot start with it, and it does not show in the list of models. A session in a folder above cannot read or change files there with its file tools either, also not after a question.
+
+**What came later asks first.** A yes for an account holds for the models that it has at that moment. A new model, a new account, and a model that Workmate does not know get no more than a question. The folder shows which models are new, with a button to say yes to those too. Short names such as "opus" mean another model after a release, so the rights go by the full name.
+
+This is about the model that you choose for a session. An agent can use other models of the same account for its own helpers, and Workmate does not control that. If a whole provider has to stay out, set the account to never.
+
 ### Reading
 
 A session may read the folder in which it started, and everything below that. For anything else a person has to say yes.
 
 - The agent asks with a tool of Workmate. The question shows the real path, the account and the folder of the session. A yes counts for that file, or that folder and all below it, until the session is deleted, and for no other session.
 - In the sandbox this is the only way: the container has no files of the computer, and Workmate hands over what you allowed. Directly on the computer the agent's own reading tools go by the same rule.
-- **A folder inside another one.** You can link both, with other accounts. An outside account that may work in the outer one and not in the inner one needs a yes for the inner one. If both are the same repository, it does not start in the sandbox. An own model that may work in the outer one reads both, because what it reads stays with you.
+- **A folder inside another one.** You can link both, with other accounts. A model that may work in the outer one and asks first in the inner one needs a yes for the inner one. With never it cannot read there at all. If both are the same repository, it does not start in the sandbox. An own model for which you set nothing in the inner one reads both, because what it reads stays with you.
 - **Sign-ins and keys stay closed**, also after a yes and also for writing: those of the agents, git, clouds, password managers and browsers, and the folders of Workmate. The list is in `internal/app/reading.go`. It holds the usual places, so a key that you keep elsewhere is not on it.
 - A whole disk or home folder holds more than one project, so there every change and command asks at first. It has no git, so sessions work in it directly.
 
@@ -115,7 +127,7 @@ A session may read the folder in which it started, and everything below that. Fo
 
 **Where it is kept.** The rights are on the computer, next to the link itself, with a history of every change that you can put back. The server only passes narrowings on, in a numbered list. It holds no rights that it could give, so whoever takes over the server cannot widen anything. The price: a new computer starts without the rules of the others.
 
-**From a session.** You can ask an agent to change the setup, for example "let my second account work here too". The agent has a tool to propose that. Workmate itself shows what would change, in its own words, and nothing happens before you approve. More rights can only be approved in the window of that computer; a phone can refuse them. An agent sees only the folders in which its own account may work.
+**From a session.** You can ask an agent to change the setup, for example "let my second account work here too". The agent has a tool to propose that. Workmate itself shows what would change, in its own words, and nothing happens before you approve. More rights can only be approved in the window of that computer; a phone can refuse them. An agent sees only the folders in which its own account can work, if need be after a question.
 
 ## Sandbox
 
@@ -360,7 +372,7 @@ Each step works on its own. After each one we decide whether to go on.
 | **0.2.3** Context | How full a conversation is, and compacting: automatic, by hand, or at a limit per model | The real agents fill a conversation and compact it when asked, at the limit, and not when it is off |
 | **0.3** Taking over | A second computer goes on with a session. The app can be the server too | Cut the first computer off mid-turn; the second goes on within a minute, with the files |
 | **0.4** Private models | A separate store for sessions with own models | A test fails to read a private model's sessions |
-| **0.5** Folder rights and moving | Real folders may be linked, with rights per account and a sandbox (built, ahead of 0.3 and 0.4), and the server can move to an always-on computer | Tests that try to get out of the sandbox, and fail. After a move, phone and app work without linking again |
+| **0.5** Folder rights and moving | Real folders may be linked, with rights per account and model, and a sandbox (built, ahead of 0.3 and 0.4), and the server can move to an always-on computer | Tests that try to get out of the sandbox, and fail. After a move, phone and app work without linking again |
 | **0.6** Coordinator and threads | Projects, memory, notifications | One task split over two models and two computers |
 | **0.7** Connectors | One sign-in per app, rules per folder | A connector works in one folder and is refused in another |
 | **0.8** Scheduled tasks | A prompt that starts a session by itself, once or on a schedule, with the rights of an ordinary session. See [#7](https://github.com/leonx03/workmate/issues/7) | A task runs at its time, and once only, also after a restart of the server |

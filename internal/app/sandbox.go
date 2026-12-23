@@ -148,7 +148,7 @@ func (a *App) openBox(ctx context.Context, c wire.Command, x agent.Account) (*bo
 	dir := box.Work + "/" + name
 	branch := "workmate/" + c.Session[:min(len(c.Session), 8)]
 	if !b.Has(ctx, name) {
-		base, err := a.fill(ctx, b, c.Folder, x.ID, name, branch)
+		base, err := a.fill(ctx, b, c.Folder, x.ID, a.works.get(c.Session).Model, name, branch)
 		if err != nil {
 			b.Close()
 			return nil, "", errors.New("this session could not get its own copy of the folder. " + err.Error())
@@ -164,7 +164,7 @@ func (a *App) openBox(ctx context.Context, c wire.Command, x agent.Account) (*bo
 }
 
 // fill puts the repository in a sandbox, and returns the commit it is at.
-func (a *App) fill(ctx context.Context, b *box.Box, folder, account, name, branch string) (string, error) {
+func (a *App) fill(ctx context.Context, b *box.Box, folder, account, model, name, branch string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, copyTime)
 	defer cancel()
 	ready, err := git.Ready(ctx, folder)
@@ -177,7 +177,7 @@ func (a *App) fill(ctx context.Context, b *box.Box, folder, account, name, branc
 	if git.HasBranch(ctx, folder, branch) { // the sandbox was lost, its commits were not
 		from = "refs/heads/" + branch
 	}
-	for _, h := range a.hidden(a.Config().Folders, folder, account) {
+	for _, h := range a.hidden(a.Config().Folders, folder, account, model) {
 		if in, err := git.Holds(ctx, folder, from, h); err != nil {
 			return "", err
 		} else if in {
@@ -200,7 +200,7 @@ func (a *App) bring(ctx context.Context, session string) error {
 		return nil
 	}
 	f := rights.Find(a.Config().Folders, w.Folder)
-	if f == nil || f.Who[w.Account].Write == "" || f.Who[w.Account].Write == wire.No {
+	if f == nil || may(a.Config().Folders, w) != nil || rights.Least(rights.Of(f, w.Account).Write, wire.Yes) == wire.No {
 		return nil
 	}
 	a.boxes.give.Lock()
@@ -245,8 +245,8 @@ func (a *App) push(session string, w work) (string, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), copyTime)
 	defer cancel()
 	level := func() string {
-		if f := rights.Find(a.Config().Folders, w.Folder); f != nil {
-			r := f.Who[w.Account]
+		if f := rights.Find(a.Config().Folders, w.Folder); f != nil && may(a.Config().Folders, w) == nil {
+			r := rights.Of(f, w.Account)
 			return rights.Least(r.Push, rights.Least(r.Write, wire.Yes))
 		}
 		return wire.No

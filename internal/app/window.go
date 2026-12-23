@@ -65,7 +65,7 @@ func (a *App) Window(d Desktop) http.Handler {
 			}
 			if json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q) != nil {
 				http.Error(w, "unreadable request", http.StatusBadRequest)
-			} else if !a.opt.Agent.Answer(m[1], q.ID, q.OK, true) {
+			} else if !a.answered(m[1], q.ID, q.OK, true) {
 				http.Error(w, "this question is not open on this computer; answer it on a phone", http.StatusConflict)
 			} else {
 				a.outbox.add(m[1], wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, By: a.Config().Name, At: time.Now().UnixMilli()})
