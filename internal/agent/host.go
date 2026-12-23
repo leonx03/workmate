@@ -742,6 +742,10 @@ func (r *run) read(out io.Reader) {
 	r.host.mu.Unlock()
 	defer close(r.gone)
 	if busy {
+		var x *exec.ExitError
+		if why == "" && r.box != nil && errors.As(err, &x) && x.ExitCode() == 128+9 {
+			why = "Something ended the agent at once. Most likely its sandbox ran out of memory. Send a message to go on."
+		}
 		if why == "" {
 			why = r.stderr.last()
 		}

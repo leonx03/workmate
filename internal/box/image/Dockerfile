@@ -18,6 +18,7 @@ RUN userdel -r node && install -d -m 755 /opt/box /opt/box/gh \
  && useradd -u 1003 -g 1003 -d /nonexistent -s /usr/sbin/nologin relay \
  && install -d -o work -g box -m 2775 /work && install -d -o login -g box -m 700 /login \
  && git config --system safe.directory '*' && git config --system core.sharedRepository group \
+ && echo '[ "$(id -u)" != 1000 ] || echo 1000 > /proc/self/oom_score_adj' > /etc/profile.d/first.sh \
  && find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 COPY --chmod=755 enter run-as-work take-in give-back clean skills /opt/box/
 COPY --chmod=644 relay.js mcp.json /opt/box/
