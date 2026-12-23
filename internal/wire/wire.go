@@ -15,6 +15,8 @@ const (
 	Stopped = "stopped" // the agent went away in the middle of a turn
 	Agent   = "agent"   // ID is the agent's own name for the conversation
 	Got     = "got"     // the computer took a message or answer; ID says which
+	Branch  = "branch"  // Text is the branch the session's own copy is on
+	PRs     = "prs"     // the pull requests of the session, all of them each time
 	Lost    = "lost"    // a line on disk that could not be read
 )
 
@@ -37,6 +39,7 @@ type Event struct {
 	Effort   string `json:"effort,omitempty"` // how long the model may think; empty is its own choice
 	Auto     bool   `json:"auto,omitempty"`   // Workmate chose the account, because a person asked for that
 	Own      bool   `json:"own,omitempty"`    // the model is on an own computer
+	PRs      []PR   `json:"prs,omitempty"`
 
 	// Src and N number the events of one run of the app, so that sending
 	// them twice does no harm.
@@ -63,10 +66,30 @@ type Session struct {
 	Effort   string `json:"effort"`
 	Auto     bool   `json:"auto"`
 	Own      bool   `json:"own"`
+	Branch   string `json:"branch,omitempty"` // of its own copy of the folder
+	PRs      []PR   `json:"prs,omitempty"`
 	State    string `json:"state"`
 	Updated  int64  `json:"updated"`
 	Last     int64  `json:"last"` // Seq of the last event
 }
+
+// PR is a pull request on GitHub.
+type PR struct {
+	Repo   string `json:"repo"` // owner/name
+	Number int    `json:"number"`
+	Title  string `json:"title"`
+	State  string `json:"state"`
+}
+
+// States of a PR.
+const (
+	Draft    = "draft"
+	Review   = "review" // waits for a review
+	Approved = "approved"
+	Changes  = "changes" // a reviewer asked for changes
+	Merged   = "merged"
+	Closed   = "closed" // without merging
+)
 
 // Command goes from the server to the app.
 type Command struct {
@@ -74,6 +97,7 @@ type Command struct {
 	Session string `json:"session"`
 	ID      string `json:"id,omitempty"`
 	Folder  string `json:"folder,omitempty"`
+	Branch  string `json:"branch,omitempty"`
 	Account string `json:"account,omitempty"`
 	Model   string `json:"model,omitempty"`
 	Effort  string `json:"effort,omitempty"`
