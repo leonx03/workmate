@@ -255,7 +255,7 @@ func TestQuickCheck(t *testing.T) {
 	step("a phone sees nothing until it is approved on the server")
 
 	w.startApp()
-	if err := w.core.LinkFolder(w.folder); err != nil {
+	if err := w.core.SetRoot(w.folder); err != nil {
 		t.Fatal(err)
 	}
 	w.letIn("default")

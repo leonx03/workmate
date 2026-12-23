@@ -35,7 +35,7 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 .row:hover{background:var(--up)}.row[aria-current=true]{background:var(--z);color:var(--on)}.row[aria-current=true] *{color:inherit}
 .prs{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:2px 1.5ch;font-size:13px}.prs:empty{display:none}.pr{color:var(--dim);text-decoration:none}.pr::before{content:"◌ "}
 .pr.approved{color:var(--ink);font-weight:650}.pr.approved::before{content:"✓ "}.pr.changes{color:var(--hott);font-weight:650}.pr.changes::before{content:"± "}.pr.merged::before{content:"● "}.pr.closed::before{content:"✕ "}
-#head .prs{flex-flow:column;gap:0;padding:6px var(--edge);border-bottom:1px solid var(--line);max-height:132px;overflow-y:auto}#head .pr{display:flex;gap:1ch;align-items:center;flex:none;min-height:44px}@media(pointer:fine){#head .pr{min-height:28px}}#head .pr:hover{text-decoration:underline}#head .branch{flex:none;padding:3px 0;overflow-wrap:anywhere}#head .pr b{font-weight:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#head .pr span{white-space:nowrap;flex:none}
+#head .prs{flex-flow:column;gap:0;padding:6px var(--edge);border-bottom:1px solid var(--line);max-height:132px;overflow-y:auto}#head .prs:empty{display:none}#head .pr{display:flex;gap:1ch;align-items:center;flex:none;min-height:44px}@media(pointer:fine){#head .pr{min-height:28px}}#head .pr:hover{text-decoration:underline}#head .pr b{font-weight:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#head .pr span{white-space:nowrap;flex:none}
 .foot{padding:10px 14px;display:flex;gap:8px;border-top:1px solid var(--line)}.foot .b{flex:1;justify-content:center}
 .st{white-space:nowrap;font-size:13px;color:var(--dim)}.st::before{display:inline-block;width:1ch;margin-right:1ch;content:"·"}
 .st.asking{background:var(--hot);color:var(--on)!important;padding:0 6px;font-weight:650}.st.asking::before{content:"!"}
@@ -78,7 +78,11 @@ summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;l
 #list summary{padding:0 var(--edge);min-height:44px;font-size:13px}#list summary:hover{background:var(--up)}#list .hot>summary b{color:var(--hott)}
 #list details details{margin:0;border-bottom:1px solid var(--line)}#list .dir>:last-child{border-bottom:0}
 #list .dir>summary{font-size:15px;background:var(--up)}#list .dir>summary b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#list .dir[open]>summary .st{display:none}
-#list .dir .dir{margin-left:var(--in);border-left:1px solid var(--line)}
+#list .dir .dir{margin-left:var(--in);border-left:1px solid var(--line)}#list .dir>summary{padding-right:0}#list .dir>summary .st{flex:none}
+/* A folder without sessions is there to choose, and does not ask for attention. */
+#list .bare>summary{background:none}#list .bare>summary b{font-weight:400}#list .bare>summary:hover{background:var(--up)}#list .none{padding:8px var(--edge) 12px calc(var(--edge) + 2ch);margin:0}
+#head details{font-size:13px;flex:none}#head summary{min-height:44px;padding:0 var(--edge)}#head summary b{font-weight:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#head summary .dim{flex:none}@media(pointer:fine){#head summary{min-height:32px}}
+#head dl{display:grid;grid-template-columns:max-content 1fr;gap:2px 2ch;margin:0;padding:0 var(--edge) 10px calc(var(--edge) + 2ch)}#head dt{color:var(--dim)}#head dd{margin:0;overflow-wrap:anywhere}
 dialog .ops{margin:4px 0 12px var(--in);gap:6px}dialog .ops .b{flex:1 1 auto;justify-content:center;padding:0 3px;font-size:14px}
 dialog .seats{flex-direction:column}dialog .seats .b{justify-content:space-between;gap:10px;padding:0 12px}dialog [aria-pressed=true],.pg [aria-pressed=true]{background:var(--z);color:var(--on);border-color:var(--z)}
 details{border-bottom:1px solid var(--line)}.pg details{border:0;border-top:1.5px solid var(--line)}.pg details{margin-bottom:0}.pg details+.it{margin-top:0}.pg details>.in{margin:0 0 14px var(--in)}.pg .in>*{margin-bottom:14px}.pg .in>.dim{margin-bottom:10px}.pg .in>.both .b{flex:1 1 auto;justify-content:center}.pg .in>.who1{border-top:1px solid var(--line);padding-top:14px}.nm{align-items:center;margin:0 0 6px}.nm>b{flex:1}.lv{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}details details{border:0;margin-left:var(--in)}
@@ -185,7 +189,10 @@ function group(s) {
 }
 // Who may work where. The computer itself decides; this only keeps the page
 // from offering what it would refuse.
-const rightsOf = (c, folder) => (c.rights || []).find(f => f.path === folder);
+// The rules of a folder are its own, or those of the nearest folder around it.
+const plain = p => { p = p.replace(/\\/g, '/').replace(/(.)\/+$/, '$1'); return /^([a-z]:|\/\/)/i.test(p) ? p.toLowerCase() : p }; // Windows does not mind capitals
+const holds = (up, path) => { up = plain(up); path = plain(path); return path === up || path.startsWith(up.replace(/\/$/, '') + '/') };
+const rightsOf = (c, folder) => (c.rights || []).filter(f => holds(f.path, folder)).sort((a, b) => b.path.length - a.path.length)[0];
 const allowedIn = (c, folder) => { const f = rightsOf(c, folder); return f ? {...c, accounts: accounts(c).filter(a => f.who?.[a.id])} : c };
 const base = p => p.split(/[\\/]/).filter(Boolean).pop() || p;
 // The pull requests of a session and what their reviewers think.
@@ -199,27 +206,45 @@ function ago(ms) {
   const m = Math.round((Date.now() - ms) / 60000);
   return m < 1 ? 'now' : m < 60 ? m + 'm' : m < 1440 ? Math.round(m / 60) + 'h' : Math.round(m / 1440) + 'd';
 }
+// What is on the disk of a computer: the folders in a folder, by computer and
+// path. A computer tells that when somebody unfolds the folder.
+const disk = new Map, asked = new Set, spot = (c, path) => c.id + '|' + plain(path);
+const join = (path, name) => { const by = path.includes('\\') ? '\\' : '/'; return path.replace(/[\\/]$/, '') + by + name };
+async function look(path, again) {
+  for (const c of state.computers) {
+    const key = spot(c, path);
+    if (!c.online || !c.looks || !rightsOf(c, path) || asked.has(key) && !again) continue;
+    asked.add(key);
+    try { disk.set(key, {on: c.id, path, ...await call('GET', `/api/folders?computer=${encodeURIComponent(c.id)}&folder=${encodeURIComponent(path)}`)}) }
+    catch (e) { disk.set(key, {on: c.id, path, folders: disk.get(key)?.folders || [], problem: e.message}) }
+    drawList();
+  }
+}
 // folders puts the sessions under the folder they work in, and a folder under
 // the one it is in. The same path on two computers is one folder. A session's
 // own copy counts as the folder it was made from.
 function folders() {
   const all = new Map;
   const meet = path => {
-    let key = path.replace(/\\/g, '/').replace(/(.)\/+$/, '$1');
-    if (/^([a-z]:|\/\/)/i.test(key)) key = key.toLowerCase(); // Windows does not mind
+    const key = plain(path);
     if (!all.has(key)) all.set(key, {key, path, name: path, sessions: [], kids: []});
     return all.get(key);
   };
-  for (const c of state.computers) c.folders.forEach(meet);
+  for (const c of state.computers) c.folders.forEach(p => { const f = meet(p); if (rightsOf(c, p)?.root) f.root = true });
   for (const s of state.sessions) meet(s.folder).sessions.push(s);
-  const list = [...all.values()].sort((a, b) => a.key < b.key ? -1 : 1), top = [];
+  for (const d of disk.values()) if (all.has(plain(d.path)) || rightsOf(computer(d.on), d.path)) {
+    const f = meet(d.path); f.known = true; f.problem = d.problem;
+    for (const x of d.folders) meet(join(d.path, x.name));
+  }
+  // The work folder first, whatever its name.
+  const list = [...all.values()].sort((a, b) => !!b.root - !!a.root || (a.key < b.key ? -1 : 1)), top = [];
   for (const f of list) {
-    const up = list.filter(x => x !== f && f.key.startsWith(x.key.replace(/\/$/, '') + '/')).sort((a, b) => b.key.length - a.key.length)[0];
+    const up = list.filter(x => x !== f && holds(x.key, f.key)).sort((a, b) => b.key.length - a.key.length)[0];
     if (up) f.name = f.path.slice(up.key.length).replace(/^[\\/]+/, '');
+    else if (f.root) f.name = base(f.path);
     (up ? up.kids : top).push(f);
   }
-  const used = list => list.filter(f => (f.kids = used(f.kids), f.sessions.length || f.kids.length));
-  return used(top);
+  return top;
 }
 const inside = f => [...f.sessions, ...f.kids.flatMap(inside)];
 function drawList() {
@@ -244,9 +269,15 @@ function drawList() {
   };
   // What waits for you shows on a folder that is folded too.
   const place = f => {
-    const n = inside(f).filter(s => group(s) === 'human').length;
-    return fold(f.key, true, 'dir', [el('b', {title: f.path}, f.name), n ? el('span', {class: 'st asking', 'aria-label': n + ' waiting for human'}, String(n)) : ''],
-      ...GROUPS.map(part(f.key, f.sessions)), ...f.kids.map(place));
+    const all = inside(f), n = all.filter(s => group(s) === 'human').length, here = state.computers.some(c => c.online && rightsOf(c, f.path));
+    const d = fold(f.key, f.root || all.length > 0, all.length || f.root ? 'dir' : 'dir bare', [el('b', {title: f.path}, f.name), n ? el('span', {class: 'st asking', 'aria-label': n + ' waiting for human'}, String(n)) : '',
+      here ? el('button', {class: 'i', 'aria-label': 'New session in ' + f.name, title: 'New session here', onclick: e => { e.preventDefault(); e.stopPropagation(); go('new/' + encodeURIComponent(f.path)) }}, '+') : ''],
+      ...GROUPS.map(part(f.key, f.sessions)), ...f.kids.map(place),
+      f.problem ? el('p', {class: 'none bad sm'}, f.problem) : f.sessions.length || f.kids.length ? '' : el('p', {class: 'none dim sm'}, here ? f.known ? 'No folders in it' : 'Looking…' : 'The computer is off'));
+    // Unfolding looks again: something may have come or gone.
+    d.firstChild.addEventListener('click', () => { if (!d.open) look(f.path, true) });
+    if (d.open) look(f.path);
+    return d;
   };
   const waiting = state.devices.filter(d => d.waiting);
   $('list').replaceChildren(
@@ -588,7 +619,17 @@ function drawHead() {
       s.state === 'running' || s.state === 'asking' || s.compacting ? el('button', {class: 'i', 'aria-label': 'Stop', title: 'Stop', onclick: e => attempt(() => call('POST', `/api/sessions/${s.id}/stop`), e.currentTarget)}, '■') : null,
       el('button', {class: 'i', 'aria-label': 'Diagnostics, archive or delete', title: 'Diagnostics, archive or delete', 'aria-haspopup': 'dialog', onclick: () => putAway(s.id)}, '⋯')),
     el('div', {class: 'seg'}, el('span', c.online ? {} : {class: 'off'}, (c.online ? '● ' : '○ ') + c.name), el('span', {}, base(s.folder)), el('span', {}, chosen(s) || 'no model'), memory(c)[s.id] ? el('span', {title: 'Memory in use, with all that the agent started'}, gb(memory(c)[s.id])) : null),
-    el('div', {class: 'prs'}, s.branch || s.place === 'sandbox' ? el('span', {class: 'dim branch'}, [s.place === 'sandbox' ? 'in the sandbox' : '', s.branch ? 'branch ' + s.branch : ''].filter(Boolean).join(' · ')) : null, ...prs(s).map(prLink)));
+    whereabouts(s), el('div', {class: 'prs'}, ...prs(s).map(prLink)));
+}
+// whereabouts says where a session works: the real folder on the computer, and
+// which copy of it the agent changes.
+function whereabouts(s) {
+  const boxed = s.place === 'sandbox', copy = s.dir && s.dir !== s.folder;
+  const list = [['Folder', s.folder], ['Works in', boxed ? 'the sandbox, on a copy' + (copy ? ` that is called ${s.dir} there` : '') : copy || s.branch ? 'its own copy' + (copy ? ': ' + s.dir : '') : 'the folder itself'],
+    s.branch && ['Branch', s.branch], s.base && ['Made from', s.base]].filter(Boolean);
+  const d = el('details', {}, el('summary', {onclick: () => keep('fold/where', !d.open)}, el('b', {}, s.folder), el('span', {class: 'dim'}, boxed ? 'sandbox' : 'direct')), el('dl', {}, ...list.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)])));
+  d.open = load('fold/where', matchMedia('(min-width:701px)').matches);
+  return d;
 }
 const memory = c => c.online && c.memory?.use || {};
 const gb = n => n < 2 ** 30 ? Math.round(n / 2 ** 20) + ' MB' : (n / 2 ** 30).toFixed(1) + ' GB';
@@ -791,40 +832,68 @@ const accountOf = s => accounts(computer(s.computer)).find(a => a.id === s.accou
 function chosen(s) { const a = accountOf(s); return a && [a.models?.find(m => m.id === s.model)?.name || s.model, s.effort, ofKind(computer(s.computer), a.kind).length > 1 ? a.name : ''].filter(Boolean).join(' · ') }
 
 // ---- New session ----
+// places lists every folder that is known, on each computer that has it.
+function places(want) {
+  const flat = list => list.flatMap(f => [f, ...flat(f.kids)]), all = flat(folders());
+  const list = state.computers.flatMap(c => all.filter(x => c.rights?.length ? rightsOf(c, x.path) : c.folders.includes(x.path)).map(x => ({c, f: x.path})));
+  const c = want && !list.some(p => p.f === want) && state.computers.find(c => rightsOf(c, want)); // not looked at yet
+  if (c) list.push({c, f: want});
+  const several = new Set(list.map(p => p.c.id)).size > 1;
+  for (const p of list) {
+    const top = p.c.folders.filter(x => holds(x, p.f)).sort((a, b) => a.length - b.length)[0] || p.f;
+    p.name = [base(top), ...p.f.slice(top.length).split(/[\\/]/).filter(Boolean)].join(' / ') + (several ? ' · ' + p.c.name : '');
+  }
+  return list;
+}
 function openNew() {
-  const places = state.computers.flatMap(c => c.folders.map(f => ({c, f})));
+  const want = decodeURIComponent(view.split('/')[1] || ''), list = places(want);
   const text = el('textarea', {placeholder: 'What should be done?', 'aria-label': 'Message'});
   text.value = load('draft/new', ''); text.oninput = () => { keep('draft/new', text.value); hints.look() };
   const hints = suggest(text, () => skillsIn(place()?.c, place()?.f));
-  const where = el('select', {'aria-label': 'Folder'}, ...places.map(({c, f}, i) => el('option', {value: String(i)}, `${base(f)} · ${c.name}`)));
+  const where = el('select', {'aria-label': 'Folder'}, ...list.map((p, i) => el('option', {value: String(i)}, p.name)));
+  where.value = String(Math.max(0, list.findIndex(p => p.f === want)));
   const known = el('div', {}), last = load('pick', {});
   const spot = el('select', {'aria-label': 'Where it works'}), spots = el('label', {}, el('span', {class: 'lb'}, 'Where it works'), spot), hint = el('div', {class: 'dim sm'});
-  const place = () => places[where.value], here = () => { const p = place(); return p ? allowedIn(p.c, p.f) : {} };
+  const place = () => list[where.value], here = () => { const p = place(); return p ? allowedIn(p.c, p.f) : {} };
   const showSpots = () => {
-    const f = place() && rightsOf(place().c, place().f), list = f ? [f.sandbox && ['sandbox', 'In the sandbox'], f.direct && ['direct', 'Directly on the computer']].filter(Boolean) : [];
-    spot.replaceChildren(...list.map(([v, n]) => el('option', {value: v}, n)));
-    if (list.some(([v]) => v === load('place', ''))) spot.value = load('place', '');
-    spots.hidden = !list.length; showHint();
+    const f = place() && rightsOf(place().c, place().f), ways = f ? [f.sandbox && ['sandbox', 'In the sandbox'], f.direct && ['direct', 'Directly on the computer']].filter(Boolean) : [];
+    spot.replaceChildren(...ways.map(([v, n]) => el('option', {value: v}, n)));
+    if (ways.some(([v]) => v === load('place', ''))) spot.value = load('place', '');
+    spots.hidden = !ways.length; showHint(); showRules();
   };
   const showHint = () => {
     const now = who.now(), pool = accounts(here()).filter(a => now.account.startsWith('auto:') ? a.kind === now.account.slice(5) : a.id === now.account);
     hint.replaceChildren(spot.value !== 'sandbox' || !pool.length || pool.some(a => a.sandbox) ? '' : 'This account still has to sign in for the sandbox: on that computer, in Settings.');
   };
   spot.onchange = () => { keep('place', spot.value); showHint() };
+  // Who may work there, and a new folder in the one that is chosen.
+  const rules = el('div', {class: 'dim sm'}), name = el('input', {'aria-label': 'Name of the new folder', placeholder: 'Name', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false', onkeydown: e => e.key === 'Enter' && make.click()});
+  const make = el('button', {class: 'b main', onclick: () => name.value.trim() ? attempt(async () => {
+    const {c, f} = place(), {path} = await call('POST', '/api/folders/new', {computer: c.id, folder: f, name: name.value.trim()});
+    await look(f, true); keep('fold/' + plain(f), true); go('new/' + encodeURIComponent(path), true);
+  }, make) : name.focus()}, 'Make');
+  const making = el('div', {class: 'step', hidden: true}, el('div', {}), el('div', {class: 'ops'}, name, make, el('button', {class: 'b', onclick: () => { making.hidden = true; more.hidden = false }}, 'Cancel')));
+  const more = el('button', {class: 'b', onclick: () => { making.hidden = false; more.hidden = true; name.focus() }}, 'New folder');
+  const showRules = () => {
+    const p = place(), f = p && rightsOf(p.c, p.f);
+    rules.replaceChildren(!f ? '' : (plain(f.path) === plain(p.f) ? 'This folder has its own rules. ' : `The rules of ${base(f.path)} count here. `) + 'May work here: ' + (accounts(allowedIn(p.c, p.f)).map(a => a.name).join(', ') || 'nobody yet') + '.');
+    making.firstChild.textContent = p ? 'A new folder in ' + p.f : '';
+    if (!p?.c.looks || !p.c.online) more.hidden = making.hidden = true; else if (making.hidden) more.hidden = false;
+  };
   const showUsage = () => { const {account} = who.now(), a = place() && accounts(place().c).find(a => a.id === account); known.replaceChildren(...(a && who.now().model ? usage(a) : account.startsWith('auto:') ? [el('div', {class: 'dim sm'}, 'The account with the most left does the work.')] : [])) };
   let mine = null; // what the person chose here
   const who = picker(here(), usual(here(), last), p => { mine = p; showUsage(); showHint() });
   where.onchange = () => { who.fill(here(), mine || usual(here(), last)); if (!who.now().model) who.fill(here(), usual(here(), last)); showUsage(); showSpots() };
   showUsage(); showSpots();
   const start = el('button', {class: 'b main', onclick: () => attempt(async () => {
-    const p = places[where.value];
+    const p = place();
     const r = await call('POST', '/api/sessions', {computer: p.c.id, folder: p.f, place: spot.value, ...pick(who), text: text.value});
     keep('pick', pick(who));
     localStorage.removeItem('draft/new'); go('s/' + r.id, true);
   }, start)}, 'Start');
-  const none = state.computers.some(c => c.online) ? 'No folder is linked yet. On your computer, open Workmate, choose Settings and then a folder. This page follows by itself.' : state.computers.length ? 'Your computer is off, or Workmate is not running there.' : 'No computer is linked yet. Install the Workmate app on a computer.';
+  const none = state.computers.some(c => c.online) ? 'There is no work folder yet. On your computer, open Workmate and choose one. This page follows by itself.' : state.computers.length ? 'Your computer is off, or Workmate is not running there.' : 'No computer is linked yet. Install the Workmate app on a computer.';
   $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'New session')),
-    el('div', {class: 'pg'}, ...(places.length ? [el('label', {}, el('span', {class: 'lb'}, 'Folder'), where), el('div', {}, el('span', {class: 'lb'}, 'Model'), who), known, spots, hint, text, hints, start] : [el('p', {}, none)])));
+    el('div', {class: 'pg'}, ...(list.length ? [el('label', {}, el('span', {class: 'lb'}, 'Folder'), where), rules, more, making, el('div', {}, el('span', {class: 'lb'}, 'Model'), who), known, spots, hint, text, hints, start] : [el('p', {}, none)])));
 }
 
 // ---- Instructions, skills and memory ----
@@ -839,7 +908,7 @@ function folderName(c, path) {
   const top = c.folders.map(plain).filter(f => p.startsWith(f + '/')).sort((a, b) => a.length - b.length)[0] || p;
   return p.slice(top.lastIndexOf('/') + 1);
 }
-const folderNames = () => [...new Set(state.computers.flatMap(c => c.folders.map(f => folderName(c, f))))].sort();
+const folderNames = () => [...new Set(places().map(p => folderName(p.c, p.f)))].sort();
 // What counts in a folder also counts in the folders in it.
 const skillsIn = (c, path) => { const f = c && path ? folderName(c, path) : ''; return (state.notes || []).filter(n => n.kind === 'skill' && (!n.folder || f === n.folder || f.startsWith(n.folder + '/'))) };
 function openNotes() {
@@ -911,7 +980,7 @@ const RIGHTS = [['write', 'Change files'], ['run', 'Run commands'], ['net', 'Use
 const unfolded = new Set;
 // folderCard shows one folder and who may do what in it. Without "all" it only
 // offers what takes rights away, and without "change" nothing.
-function folderCard(f, list, change, all) {
+function folderCard(f, list, change, all, nested) {
   const press = (on, text, what, off) => el('button', {class: 'b', 'aria-pressed': String(on), disabled: !change || off, onclick: e => {
     if (what === 'direct' && !on && !confirm('Directly on the computer there is no wall: a command that you approve can reach everything that you can. Allow this in ' + f.path + '?')) return;
     change(f.path, '', what, on ? 'no' : 'yes')(e);
@@ -924,14 +993,15 @@ function folderCard(f, list, change, all) {
   };
   const inside = list.filter(a => f.who?.[a.id]), out = list.filter(a => !f.who?.[a.id]);
   const d = el('details', {ontoggle: () => { if (d.open) unfolded.add(f.path); else unfolded.delete(f.path) }},
-    el('summary', {}, el('b', {}, base(f.path)), el('span', {class: 'dim sm'}, [f.sandbox && 'sandbox', f.direct && 'direct'].filter(Boolean).join(' + '))),
+    el('summary', {}, el('b', {}, base(f.path)), el('span', {class: 'dim sm'}, [f.root && 'work folder', f.sandbox && 'sandbox', f.direct && 'direct'].filter(Boolean).join(' · '))),
     el('div', {class: 'in'}, el('div', {class: 'dim sm'}, f.path),
       el('div', {class: 'ops both', role: 'group', 'aria-label': 'Where sessions work'}, press(f.sandbox, 'Sandbox', 'sandbox', !all || f.sandbox && !f.direct), press(f.direct, 'Directly on the computer', 'direct', f.direct ? !f.sandbox : !all)),
       ...inside.map(a => el('div', {class: 'who1'}, el('div', {class: 'ops nm'}, el('b', {}, a.name), change ? el('button', {class: 'b', onclick: change(f.path, a.id, 'account', 'no')}, 'Keep out') : ''), el('div', {class: 'lv'}, ...RIGHTS.map(r => level(a, f.who[a.id], r))))),
       f.direct && inside.length ? el('p', {class: 'dim sm'}, 'Directly on the computer every command still asks, also with "Yes".') : '',
       out.length ? el('div', {class: 'dim sm'}, 'May not work here: ' + out.map(a => a.name).join(', ')) : '',
       change ? el('div', {class: 'ops'}, ...(all ? out.map(a => el('button', {class: 'b', onclick: change(f.path, a.id, 'account', 'yes')}, 'Let ' + a.name + ' in')) : []),
-        el('button', {class: 'b', onclick: e => confirm(`Unlink ${f.path}? The files stay.`) && change(f.path, '', 'link', 'no')(e)}, 'Unlink')) : ''));
+        f.root ? '' : nested ? all ? el('button', {class: 'b', onclick: e => confirm(`Remove the own rules of ${f.path}? Then those of the folder around it count.`) && change(f.path, '', 'link', 'no')(e)}, 'Remove own rules') : ''
+          : el('button', {class: 'b', onclick: e => confirm(`Unlink ${f.path}? The files stay.`) && change(f.path, '', 'link', 'no')(e)}, 'Unlink')) : ''));
   d.open = unfolded.has(f.path);
   return d;
 }
@@ -958,6 +1028,10 @@ function sandboxStep(a, act) {
   code.value = now.text;
   return step(el('div', {}, 'Sign in on the page that opened in your browser. It shows a code: put that here.'), ops(code, send, begin('Start again')));
 }
+const nestedIn = (list, f) => list.some(x => x !== f && holds(x.path, f.path));
+// firstFolder asks once where all work goes.
+const firstFolder = act => el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Choose your work folder'), el('div', {class: 'dim sm'}, 'One folder for all your work, on the disk that you want. Workmate shows everything in it, and you start sessions from there. Outside accounts may only work in it once you let them in.')),
+  el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: act('/app/folder/root')}, 'Choose folder')));
 // changes is the history of the setup, which can be put back.
 function changes(act) {
   const box = el('div', {class: 'in'}), d = el('details', {ontoggle: async () => {
@@ -986,11 +1060,13 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
       url.hidden = key.hidden = !own; use.hidden = adding !== 'claude'; add.textContent = own ? 'Add' : 'Add and sign in';
       about.textContent = own ? 'Any server that speaks the Anthropic format, such as llama.cpp, Ollama, LM Studio or vLLM. Claude Code does the work, your model does the thinking.' : adding === 'openai' ? 'With your ChatGPT subscription, through Codex.' : 'With your Claude subscription, through Claude Code. An account that is signed in already can be used from its folder.';
     }; kind.onchange();
+    const root = app.folders.find(f => f.root), free = root ? places().filter(p => p.c.id === me.id && !app.folders.some(f => plain(f.path) === plain(p.f))) : [];
+    const which = el('select', {'aria-label': 'Folder'}, ...free.map(p => el('option', {value: p.f}, p.name)));
     const change = (folder, account, what, to) => act('/app/folder/change', () => ({folder, account, what, to}));
-    pg.append(el('h1', {}, 'Folders'), el('p', {class: 'dim sm'}, 'The folder in which a session starts decides who may work there, and what they may do.'),
-      ...app.folders.map(f => folderCard(f, app.accounts, change, true)),
-      el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Link a folder'), el('div', {class: 'dim sm'}, 'A new folder begins with work in the sandbox only, for your own models. You let others in. A folder in a linked one begins with the rights of that one.')),
-        el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: act('/app/folder/pick')}, 'Choose folder'), app.folders.length ? null : el('button', {class: 'b', onclick: act('/app/folder/make')}, 'Make one to try'))),
+    pg.append(el('h1', {}, 'Folders'), el('p', {class: 'dim sm'}, 'The folder in which a session starts decides who may work there, and what they may do. A folder without own rules follows the one around it.'),
+      ...app.folders.map(f => folderCard(f, app.accounts, change, true, nestedIn(app.folders, f))),
+      root ? el('div', {class: 'it add'}, el('div', {}, el('b', {}, 'Own rules for a folder'), el('div', {class: 'dim sm'}, 'They begin as those of the folder around it. After that you change them here.'), free.length ? which : ''),
+          free.length ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: e => change(which.value, '', 'link', 'yes')(e)}, 'Give own rules')) : el('div', {class: 'dim sm'}, 'There is no folder without own rules in what you unfolded in the list.')) : firstFolder(act),
       el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Sandbox'), sandboxLine()), app.sandbox?.problem ? el('button', {class: 'b', onclick: act('/app/sandbox')}, 'Try again') : ''),
       changes(act),
       el('h1', {}, 'This computer'),
@@ -1008,7 +1084,7 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
   if (waiting.length) pg.append(el('h1', {}, 'Wants to join'), ...waiting.map(line), me.mayApprove ? '' : el('p', {class: 'dim'}, 'Link it on a phone, or on the server with "workmate-server approve".'));
   for (const c of state.computers) if (!APP || c.id !== me.id) {
     if (c.online && c.rights?.length) pg.append(el('h1', {}, 'Folders on ' + c.name), el('p', {class: 'dim sm'}, 'From here you can take rights away, on every computer with this folder. Giving more is only possible in the Workmate window on that computer.'),
-      ...c.rights.map(f => folderCard(f, accounts(c), me.mayApprove && ((folder, account, what, to) => e => attempt(() => call('POST', '/api/folders', {computer: c.id, folder, account, what, to}), e.currentTarget)), false)));
+      ...c.rights.map(f => folderCard(f, accounts(c), me.mayApprove && ((folder, account, what, to) => e => attempt(() => call('POST', '/api/folders', {computer: c.id, folder, account, what, to}), e.currentTarget)), false, nestedIn(c.rights, f))));
     if (accounts(c).length) pg.append(el('h1', {}, 'Accounts on ' + c.name), ...accounts(c).map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), ...usage(a)))));
   }
   for (const c of state.computers) pg.append(...memoryOf(c));
@@ -1132,12 +1208,13 @@ function draw() {
   drawList();
   if (changed && was) { refreshKept(was.id); ses = null }
   if (v.startsWith('s/')) { if (changed) openSession(v.slice(2)); else drawHead() }
-  else if (v === 'new') { if (changed || !document.activeElement?.closest?.('main')) openNew() }
+  else if (v === 'new' || v.startsWith('new/')) { if (changed || !document.activeElement?.closest?.('main')) openNew() }
   else if (v === 'notes') openNotes();
   else if (v.startsWith('note/')) { if (changed) { $('main').replaceChildren(); openNote(v) } }
   else if (v.startsWith('d/')) { if (changed) openDiagnostics(v.slice(2)); else if (bare && state.sessions.some(s => s.id === v.slice(2))) { bare = false; openDiagnostics(v.slice(2), true) } }
   else if (v === 'diagnostics') { if (changed || bare && state.computers.length) openFleet() }
   else if (v === 'settings') { if (changed || !['INPUT', 'SELECT'].includes(document.activeElement?.tagName)) openSettings() }
+  else if (APP && app && !app.folders?.some(f => f.root)) $('main').replaceChildren(el('div', {class: 'pg'}, firstFolder(path => e => attempt(async () => { await call('POST', path); await askApp(); view = null; draw() }, e.currentTarget))));
   else if (changed || !$('main').firstChild) $('main').replaceChildren(el('div', {class: 'pg'}, el('p', {class: 'dim'}, 'Choose a session, or start a new one.')));
 }
 $('new').onclick = () => go('new'); $('set').onclick = () => go('settings');

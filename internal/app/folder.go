@@ -5,8 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	"github.com/leonx03/workmate/internal/wire"
 )
 
 // linkable checks a folder and returns its real path. What holds sign-ins
@@ -54,16 +52,6 @@ func realPath(path string) (string, error) {
 		}
 		rest, path = filepath.Join(filepath.Base(path), rest), up
 	}
-}
-
-// around returns the deepest linked folder that a folder is in, if any.
-func around(list []wire.Folder, path string) (found *wire.Folder) {
-	for i, f := range list {
-		if f.Path != path && within(f.Path, path) && (found == nil || within(found.Path, f.Path)) {
-			found = &list[i]
-		}
-	}
-	return found
 }
 
 // plainName makes a name for a folder in the sandbox.

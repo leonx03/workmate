@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -78,21 +77,7 @@ func (a *App) plan(changes []wire.Change) (now []wire.Folder, text []string, wid
 			careful(now, c.Folder, c.Account)
 		}
 		if c.What == wire.Link && c.To == wire.Yes && !linked {
-			// It begins as the linked folder around it. Without one, own models
-			// may work, and others not yet.
-			if in := around(cfg.Folders, c.Folder); in != nil {
-				f := rights.Find(now, c.Folder)
-				f.Sandbox, f.Direct, f.Who = in.Sandbox, in.Direct, maps.Clone(in.Who)
-				continue
-			}
-			for _, x := range cfg.Accounts {
-				if x.Kind == wire.Own {
-					rights.Find(now, c.Folder).Who[x.ID] = rights.Default
-					if a.wide(c.Folder) {
-						careful(now, c.Folder, x.ID)
-					}
-				}
-			}
+			a.begin(now, c.Folder)
 		}
 	}
 	text = rights.Describe(cfg.Folders, now, a.accountName)
@@ -102,6 +87,61 @@ func (a *App) plan(changes []wire.Change) (now []wire.Folder, text []string, wid
 		}
 	}
 	return now, text, wider, nil
+}
+
+// begin gives a folder that is new in the list its first rights: those of the
+// folder around it, or else own models may work there and others not yet.
+func (a *App) begin(list []wire.Folder, path string) {
+	f := rights.Find(list, path)
+	others := slices.DeleteFunc(rights.Clone(list), func(x wire.Folder) bool { return x.Path == path })
+	if up := rights.Around(others, path); up != nil {
+		f.Sandbox, f.Direct, f.Who = up.Sandbox, up.Direct, up.Who
+		return
+	}
+	for _, x := range a.Config().Accounts {
+		if x.Kind == wire.Own {
+			f.Who[x.ID] = rights.Default
+			if a.wide(path) {
+				careful(list, path, x.ID)
+			}
+		}
+	}
+}
+
+// SetRoot makes a folder the work folder: the one that holds all work. A person
+// at this computer chose it. It takes over the rights of the one before.
+func (a *App) SetRoot(path string) error {
+	a.setup.Lock()
+	defer a.setup.Unlock()
+	path, err := a.linkable(path)
+	if err != nil {
+		return err
+	}
+	cfg := a.Config()
+	now := rights.Clone(cfg.Folders)
+	var old *wire.Folder
+	if i := slices.IndexFunc(now, func(f wire.Folder) bool { return f.Root }); i >= 0 {
+		if now[i].Path == path {
+			return nil
+		}
+		x := now[i]
+		old, now = &x, slices.Delete(now, i, i+1)
+	}
+	if rights.Find(now, path) == nil {
+		now = append(now, wire.Folder{Path: path, Sandbox: true, Who: map[string]wire.Rule{}})
+		if f := rights.Find(now, path); old != nil {
+			f.Sandbox, f.Direct, f.Who = old.Sandbox, old.Direct, old.Who
+			if a.wide(path) {
+				for id := range f.Who {
+					careful(now, path, id)
+				}
+			}
+		} else {
+			a.begin(now, path)
+		}
+	}
+	rights.Find(now, path).Root = true
+	return a.replace(cfg.Name, "", now, rights.Describe(cfg.Folders, now, a.accountName))
 }
 
 // Change changes the setup. It widens rights only if a person at this
@@ -245,7 +285,7 @@ func (a *App) enforce(old, now []wire.Folder) {
 
 // allowed says why an account may not work somewhere, if it may not.
 func allowed(list []wire.Folder, folder, account, place string) error {
-	f := rights.Find(list, folder)
+	f := rights.Around(list, folder)
 	if f == nil {
 		return errors.New("this folder is not linked on this computer any more")
 	}
@@ -302,7 +342,7 @@ func (a *App) decide(session string, act agent.Action) string {
 	if allowed(list, w.Folder, w.Account, w.Place) != nil {
 		return wire.No
 	}
-	rule := rights.Find(list, w.Folder).Who[w.Account]
+	rule := rights.Around(list, w.Folder).Who[w.Account]
 	boxed := w.Place == wire.Sandbox
 	switch act.What {
 	case wire.Write:
@@ -325,6 +365,21 @@ func (a *App) decide(session string, act agent.Action) string {
 		}
 		if len(act.Paths) == 0 {
 			return wire.Asks
+		}
+		if !boxed { // a folder deeper can have stricter rules
+			for _, p := range act.Paths {
+				if real, err := realPath(p); err == nil {
+					if f := rights.Around(list, real); f != nil {
+						level := wire.No
+						if x, in := f.Who[w.Account]; in {
+							level = x.Write
+						} else if a.own(w.Account) {
+							level = wire.Asks
+						}
+						rule.Write = rights.Least(rule.Write, level)
+					}
+				}
+			}
 		}
 		return rule.Write
 	case wire.Run:
@@ -473,11 +528,12 @@ func (a *App) showSetup(w work) string {
 		Accounts []string `json:"accounts"`
 		You      string   `json:"yourAccount"`
 	}{You: a.accountName(w.Account)}
-	for _, f := range cfg.Folders {
+	here := rights.Around(cfg.Folders, w.Folder)
+	for i, f := range cfg.Folders {
 		if _, in := f.Who[w.Account]; !in {
 			continue
 		}
-		x := folder{f.Path, rights.Name(cfg.Folders, f.Path), f.Path == w.Folder, f.Sandbox, f.Direct, map[string]wire.Rule{}}
+		x := folder{f.Path, rights.Name(cfg.Folders, f.Path), &cfg.Folders[i] == here, f.Sandbox, f.Direct, map[string]wire.Rule{}}
 		for id, r := range f.Who {
 			x.Accounts[a.accountName(id)] = r
 		}
@@ -504,6 +560,9 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 		c := &q.Changes[i]
 		if c.Folder == "" {
 			c.Folder = w.Folder
+			if f := rights.Around(a.Config().Folders, w.Folder); f != nil && c.What != wire.Link {
+				c.Folder = f.Path // it has the rights that count there
+			}
 		}
 		switch c.What {
 		case wire.Link, wire.Sandbox, wire.Direct:

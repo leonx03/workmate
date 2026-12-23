@@ -1,0 +1,112 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/leonx03/workmate/internal/git"
+	"github.com/leonx03/workmate/internal/rights"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// maxFolders is how many folders in one folder show.
+const maxFolders = 1000
+
+// workable says why a session may not start in a folder, if it may not. The
+// folder is a linked one or somewhere in it, and by its real path: a link could
+// lead out of it.
+func (a *App) workable(path string) error {
+	f := rights.Around(a.Config().Folders, path)
+	if f == nil {
+		return errors.New("this folder is not in one that Workmate may work in")
+	}
+	real, err := a.linkable(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return errors.New("this folder is not there any more")
+	} else if err != nil {
+		return err
+	}
+	if real != path {
+		return errors.New("this folder is a link to another one; start in that one")
+	}
+	rel, err := filepath.Rel(f.Path, path)
+	if err != nil || !filepath.IsLocal(rel) {
+		return errors.New("this folder is not in one that Workmate may work in")
+	}
+	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
+		if part = strings.ToLower(part); part == ".git" || part == git.Dir {
+			return errors.New("this folder belongs to git or to Workmate itself")
+		}
+	}
+	return nil
+}
+
+// lookIn tells the server which folders are in a folder, and makes one first if
+// a person asked for that.
+func (a *App) lookIn(ctx context.Context, c wire.Command) {
+	out := wire.Looked{ID: c.ID, Folders: []wire.Entry{}}
+	err := a.workable(c.Folder)
+	if err == nil && c.Type == wire.Make {
+		if err = goodName(c.Text); err == nil {
+			out.Path = filepath.Join(c.Folder, c.Text)
+			if err = os.Mkdir(out.Path, 0o755); errors.Is(err, fs.ErrExist) {
+				err = errors.New("there is something with this name already")
+			}
+		}
+	}
+	if err == nil {
+		out.Folders, err = foldersIn(c.Folder)
+	}
+	if err != nil {
+		out.Problem = err.Error()
+	}
+	if b, err := json.Marshal(out); err == nil {
+		a.post(ctx, "/api/app/looked", b)
+	}
+}
+
+// foldersIn lists the folders that a person may want to work in. Links are not
+// among them, and neither is what a program keeps for itself.
+func foldersIn(path string) ([]wire.Entry, error) {
+	list, err := os.ReadDir(path)
+	if err != nil {
+		return []wire.Entry{}, err
+	}
+	out := []wire.Entry{}
+	for _, e := range list {
+		name := e.Name()
+		if !e.IsDir() || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "$") || name == "node_modules" || name == "System Volume Information" {
+			continue
+		}
+		if len(out) == maxFolders {
+			break
+		}
+		out = append(out, wire.Entry{Name: name})
+	}
+	slices.SortFunc(out, func(a, b wire.Entry) int { return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)) })
+	return out, nil
+}
+
+// goodName checks the name of a new folder. It has to work on every system, so
+// that the same folder can also be on another computer.
+func goodName(name string) error {
+	first, _, _ := strings.Cut(strings.ToUpper(name), ".")
+	switch {
+	case name == "" || len(name) > 100:
+		return errors.New("a name has 1 to 100 characters")
+	case strings.ContainsAny(name, `/\:*?"<>|`) || strings.ContainsFunc(name, func(r rune) bool { return r < ' ' || r == 0x7f }):
+		return errors.New(`a name cannot have / \ : * ? " < > or | in it`)
+	case strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".") || strings.TrimSpace(name) != name:
+		return errors.New("a name cannot begin or end with a dot or a space")
+	case strings.HasPrefix(name, "$") || strings.EqualFold(name, "node_modules") || slices.Contains([]string{"CON", "PRN", "AUX", "NUL"}, first) ||
+		len(first) == 4 && (strings.HasPrefix(first, "COM") || strings.HasPrefix(first, "LPT")) && first[3] >= '0' && first[3] <= '9':
+		return errors.New("this name has a meaning of its own; choose another one")
+	}
+	return nil
+}
