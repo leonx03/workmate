@@ -43,8 +43,12 @@ type Host struct {
 	// Decide says whether an agent may do something: wire.Yes, wire.Asks or
 	// wire.No. Without it, a person is asked everything.
 	Decide func(session string, a Action) string
-	Tools  []Tool // of Workmate itself
-	Call   func(session, tool string, input json.RawMessage) (answer string, ok bool)
+
+	// Kinds says of what that is asked a person could approve the kind.
+	Kinds func(session string, a Action) []string
+
+	Tools []Tool // of Workmate itself
+	Call  func(session, tool string, input json.RawMessage) (answer string, ok bool)
 
 	// Mark is the same at each start of the app, and differs from that of
 	// other apps. What an earlier one left behind is found by it.
@@ -58,6 +62,11 @@ type Host struct {
 type Action struct {
 	What  string   // wire.Write, wire.Run, wire.Net, or something else that is always asked
 	Paths []string // the files, if it says which
+
+	Command string // for wire.Run
+	Power   bool   // that is for PowerShell
+	Dir     string // where it runs, if that is not the folder of the session
+	URL     string // for wire.Net
 }
 
 // Tool is something an agent can ask of Workmate.
@@ -152,9 +161,10 @@ type run struct {
 
 // question waits for a person.
 type question struct {
-	raw  json.RawMessage // what p needs to answer
-	here bool            // only at this computer it can be approved
-	done chan bool       // for a question of Workmate itself, instead of p
+	raw   json.RawMessage // what p needs to answer
+	kinds []string        // that a person can approve with it
+	here  bool            // only at this computer it can be approved
+	done  chan bool       // for a question of Workmate itself, instead of p
 }
 
 type turn struct {
@@ -501,7 +511,7 @@ func (h *Host) Ask(session string, ev wire.Event) bool {
 		return false
 	}
 	ev.Kind, ev.ID = wire.Ask, fmt.Sprint("workmate-", time.Now().UnixNano())
-	q := question{here: ev.Here, done: make(chan bool, 1)}
+	q := question{here: ev.Here, kinds: ev.Kinds, done: make(chan bool, 1)}
 	r.mu.Lock()
 	if r.turns == 0 || r.stdin == nil {
 		r.mu.Unlock()
@@ -531,6 +541,24 @@ func (r *run) decide(a Action) string {
 		return wire.Asks
 	}
 	return r.host.Decide(r.session, a)
+}
+
+func (r *run) kinds(a Action) []string {
+	if r.host.Kinds == nil {
+		return nil
+	}
+	return r.host.Kinds(r.session, a)
+}
+
+// KindsOf returns the kinds of an open question.
+func (h *Host) KindsOf(session, id string) []string {
+	r := h.get(session)
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.asks[id].kinds
 }
 
 // Ready reports whether the agent of a session runs and can take a message, with

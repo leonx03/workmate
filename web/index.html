@@ -69,6 +69,7 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 .end{width:100%;font-size:13px;color:var(--dim);display:flex;align-items:center;gap:1.5ch}.end::after{content:"";flex:1;border-top:1px solid var(--line)}
 .ask{background:var(--hot);color:var(--on);padding:12px 14px}
 .ask pre{background:var(--on);color:#e8f2ef;padding:8px 10px;margin:8px 0;font:inherit;font-size:13px;white-space:pre-wrap;max-height:45vh;overflow-y:auto}
+.later{border-top:1.5px solid var(--on);margin-top:14px;padding-top:10px}.later p{margin:0 0 6px}.later ul{margin:0 0 6px;padding-left:20px;overflow-wrap:anywhere}.later .sm{margin-top:8px}.once{margin:10px 0 0}
 .ops{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.ask .b{border-color:var(--on)}.ask .b.main{background:var(--on);color:#fff}
 .odd{background:var(--hot);color:var(--on)}
 .cmp{display:flex;align-items:flex-end;margin:0 var(--edge) 14px;border:1.5px solid var(--line);max-width:var(--w);flex:none}
@@ -205,6 +206,16 @@ function useOf(f, id, model) {
   if (model && own[model]) return own[model];
   return use === 'yes' && (!model && Object.keys(own).length || known.length && !known.includes(model)) ? 'ask' : use;
 }
+// The kinds of things that a person can approve for later, as in the package
+// kinds of the app.
+const about = (list, k) => list.filter(x => x.startsWith(k + ' ')).map(x => x.slice(k.length + 1));
+const sayKinds = list => [
+  list.includes('*') && 'every command directly on this computer', list.includes('write') && 'change the files of the session', list.includes('search') && 'search the web',
+  about(list, 'run').length && 'commands that begin with ' + about(list, 'run').join(', '), about(list, 'site').length && 'read from ' + about(list, 'site').join(', '),
+  about(list, 'reach').length && 'let commands in the sandbox use ' + about(list, 'reach').join(', '), about(list, 'tool').length && 'use ' + about(list, 'tool').map(plainly).join(', '),
+].filter(Boolean);
+// Programs that run what is in a file or a project, so they can do anything.
+const openEnded = list => about(list, 'run').filter(x => /^(python[\d.]*|py|node|deno|bun|ruby|perl|php|lua|awk|sed|make|just|npm|npx|pnpm|yarn|go|cargo|docker|podman|dotnet|gradle|mvn|uv|uvx|poetry|pip3?|msbuild|cmake|ansible.*|terraform|kubectl|helm)( |$)/.test(x));
 const base = p => p.split(/[\\/]/).filter(Boolean).pop() || p;
 // The pull requests of a session and what their reviewers think.
 const PRS = {draft: 'draft', review: 'waiting for review', approved: 'approved', changes: 'changes requested', merged: 'merged', closed: 'closed'};
@@ -470,14 +481,25 @@ function step(e) {
     // The step itself says what was done; this line only who allowed it.
     let where;
     d.close = a => {
-      const word = a.ok ? 'Approved' : a.by === 'cancelled' ? 'Not needed' : 'Refused';
+      const word = a.ok ? {session: 'Approved for this session', always: 'Approved for good'}[a.keep] || 'Approved' : a.by === 'cancelled' ? 'Not needed' : 'Refused';
       d.className = 'ln'; d.replaceChildren(...folded(word, (other ? text : e.computer ? `${where = computer(e.computer).name}: ${e.text}` : name) + (a.by && a.by !== 'cancelled' ? ' · ' + a.by : ''), '', other ? e.tool + '\n' : '', ...honest(e.detail || e.text || '')));
     };
     // The names, and who this is, can come in after the question or its answer.
     const again = () => { const a = ses.answers.get(e.id); if (a && e.computer && where !== computer(e.computer).name) d.close(a); return a };
     ses.asks.set(e.id, d);
     if (known) { d.close(known); d.fill = again; return d }
-    const give = ok => ev => attempt(() => call('POST', `/api/sessions/${ses.id}/answer`, {id: e.id, ok}), ev.currentTarget);
+    const give = (ok, keep) => ev => attempt(() => call('POST', `/api/sessions/${ses.id}/answer`, {id: e.id, ok, keep}), ev.currentTarget);
+    // What the same yes can count for later. More than this session is only
+    // given at the computer itself.
+    const later = () => {
+      const list = e.kinds || [], s = state.sessions.find(s => s.id === ses.id) || {}, f = APP && rightsOf({rights: app.folders}, s.folder || ''), any = openEnded(list), free = s.place !== 'sandbox' && about(list, 'run').length;
+      if (!list.length) return /^(Bash|PowerShell|Monitor|Command)$/.test(e.tool) && !e.computer ? el('p', {class: 'sm once'}, 'This can only be approved once, because Workmate cannot tell for sure what it does.') : '';
+      return el('div', {class: 'later'}, el('p', {}, 'Or do not ask again for this:'), el('ul', {}, ...sayKinds(list).map(t => el('li', {}, t))),
+        any.length ? el('p', {}, `${any.join(', ')} can run anything that is in the project.`) : '',
+        free ? el('p', {}, 'This counts for commands that stay in the folder of the session, as far as Workmate can see. There is no wall around them.') : '',
+        el('div', {class: 'ops'}, el('button', {class: 'b', onclick: give(true, 'session')}, 'Approve for this session'), f ? el('button', {class: 'b', onclick: give(true, 'always')}, 'Always in ' + base(f.path)) : ''),
+        f ? '' : el('p', {class: 'sm'}, 'You can choose always in the Workmate window on that computer.'));
+    };
     // About a computer: on a phone, or in the window of that one.
     let drawn; d.fill = () => {
       if (again()) return;
@@ -487,7 +509,7 @@ function step(e) {
       drawn = now; d.replaceChildren(el('b', {}, far ? ({Read: 'May I read this on ', Run: 'May I run this on ', Start: 'May I start this on '}[e.tool] || 'May I do this on ') + far + '?' : e.tool === 'Setup' ? 'May I change the setup?' : e.tool === 'Notes' ? 'May I keep this for later sessions?' : e.tool === 'Push' ? 'May I push this branch?' : e.tool === 'Merge' ? 'May I merge this pull request?' : e.tool === 'Sessions' ? 'May I give this work to another session?' : e.tool === 'Start' ? 'May this model work here?' : other ? `May I use “${plainly(e.tool.replace(/^mcp__.+?__/, ''))}” of ${name}?` : `May I use ${e.tool}?`), other ? el('div', {class: 'sm'}, e.tool) : '', el('pre', {}, ...honest(e.detail || '')),
         only ? el('p', {}, 'This gives more rights, so it can only be approved in the Workmate window on that computer.') : '',
         only && me.mayApprove ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: give(false)}, 'Refuse')) : only ? '' : elsewhere ? el('p', {}, `Answer this on a phone, or in the Workmate window on ${far}.`) : me.mayApprove || APP ? el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: give(true)}, 'Approve'), el('button', {class: 'b', onclick: give(false)}, 'Refuse'))
-          : el('p', {}, 'Answer this on a phone or in the Workmate window of that computer.'));
+          : el('p', {}, 'Answer this on a phone or in the Workmate window of that computer.'), !only && !elsewhere && (me.mayApprove || APP) ? later() : '');
     }; d.fill();
     return d;
   }
@@ -1057,9 +1079,21 @@ function folderCard(f, list, change, all, nested) {
     const per = el('details', {ontoggle: () => { if (per.open) unfolded.add(key); else unfolded.delete(key) }}, el('summary', {}, el('b', {}, 'Per model'), el('span', {class: 'dim sm'}, n ? n + (n > 1 ? ' differ' : ' differs') : 'all the same')),
       el('div', {class: 'in lv'}, ...some(m => !older.has(m) || own[m])), rest.length ? el('details', {}, el('summary', {}, el('b', {}, 'More models')), el('div', {class: 'in lv'}, ...rest)) : '');
     per.open = unfolded.has(key);
+    // What was approved for good, to take back.
+    const kept = f.always?.[a.id] || [], list = kept.filter(k => k !== '*'), key2 = key + '|always', off = kept.includes('*');
+    const always = el('details', {ontoggle: () => { if (always.open) unfolded.add(key2); else unfolded.delete(key2) }}, el('summary', {}, el('b', {}, 'Without a question'), el('span', {class: 'dim sm'}, off ? 'every command' : list.length ? list.length + ' approved' : 'nothing yet')),
+      el('div', {class: 'in'}, ...list.map(k => el('div', {class: 'repo'}, el('div', {}, sayKinds([k])[0]), change ? el('button', {class: 'b', 'aria-label': 'Ask again: ' + sayKinds([k])[0], onclick: change(f.path, a.id, 'always', 'no', {allow: k})}, 'Ask again') : '')),
+        list.length || off ? '' : el('p', {class: 'dim sm'}, 'When an agent asks something, choose "Always" there. It then shows here.'),
+        f.direct ? el('div', {class: 'ops'}, el('button', {class: 'b', 'aria-pressed': String(off), disabled: !change || !all && !off, onclick: e => {
+          if (!off && !confirm(`Stop asking for commands of ${a.name} directly on the computer, in ${f.path}?\n\nThere is no wall. A command can read, change and delete everything that you can, also outside this folder, and sign-ins and keys too. Nobody looks first.\n\nMerging still asks, and so does pushing without the right to push, as far as Workmate can see that.`)) return;
+          change(f.path, a.id, 'always', off ? 'no' : 'yes', {allow: '*'})(e);
+        }}, 'All commands directly on the computer')) : '',
+        off ? el('p', {class: 'bad sm'}, rule.run === 'yes' && rule.write === 'yes' ? 'There is no wall, and nobody looks first.' : 'Commands still ask, because running commands or changing files is not on "Yes".') : ''));
+    always.open = unfolded.has(key2);
     return el('div', {class: 'who1'}, el('div', {class: 'ops nm'}, el('b', {}, a.name), use(a, a.name + ': may work here', rule.use || 'yes')),
       later.length ? el('div', {class: 'ops'}, el('span', {class: 'dim sm'}, `New, so ${later.length > 1 ? 'they ask' : 'it asks'} first: ${later.map(([, name]) => name).join(', ')}`), all ? el('button', {class: 'b', onclick: change(f.path, a.id, 'account', 'yes')}, 'Yes for new ones too') : '') : '',
       (rule.use || 'yes') === 'no' && !Object.values(own).some(l => l !== 'no') ? '' : el('div', {class: 'lv'}, ...RIGHTS.map(r => level(a, rule, r))),
+      kept.length || f.direct && (all || kept.includes('*')) ? always : '',
       models.size ? per : '');
   };
   const now = all && app.repos?.[f.path] || {}, own = all && app.git?.includes(f.path);
@@ -1075,7 +1109,7 @@ function folderCard(f, list, change, all, nested) {
       all && app.vpn && f.sandbox ? el('div', {class: 'ops'}, press(!f.noVpn, 'Sandbox through the VPN', 'vpn')) : '',
       ...repos,
       list.length ? el('p', {class: 'dim sm'}, 'Who may work here. "Ask first" asks you once in each session.') : '', ...list.map(who),
-      f.direct && list.length ? el('p', {class: 'dim sm'}, 'Directly on the computer every command still asks, also with "Yes".') : '',
+      f.direct && list.length ? el('p', {class: 'dim sm'}, 'Directly on the computer every command still asks, also with "Yes", unless you chose otherwise under "Without a question".') : '',
       change ? el('div', {class: 'ops'}, f.root ? '' : nested ? all ? el('button', {class: 'b', onclick: e => confirm(`Remove the own rules of ${f.path}? Then those of the folder around it count.`) && change(f.path, '', 'link', 'no')(e)}, 'Remove own rules') : ''
           : el('button', {class: 'b', onclick: e => confirm(`Unlink ${f.path}? The files stay.`) && change(f.path, '', 'link', 'no')(e)}, 'Unlink')) : ''));
   d.open = unfolded.has(f.path);

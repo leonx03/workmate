@@ -97,11 +97,25 @@ The work folder begins with the sandbox on and direct work off. Your own models 
 | --- | --- | --- |
 | Read files | In its own copy. Elsewhere [only after a yes](#reading) | In the folder and all that is below it. Elsewhere [only after a yes](#reading) |
 | Change files | In its own copy, nowhere else | In its own copy. Elsewhere, and in the files of git itself, it always asks |
-| Run commands | Yes means without a question: the sandbox is the wall | Asks, also with yes, because there is no wall. Claude Code runs a command that only reads in the folder itself without a question |
+| Run commands | Yes means without a question: the sandbox is the wall | Asks, also with yes, because there is no wall, unless you approved [its kind](#not-asking-again). Claude Code runs a command that only reads in the folder itself without a question |
 | Use the internet | No means closed. Ask means once for each host and session | Only for the agent's own tools; a command that you approve can do it anyway |
 | Push | Through Workmate only. The sign-in stays outside | Through Workmate, or with a command that you approve |
 
 A command can change files, so it never gets more than the right to change files. The levels are looked up for each action, so a change counts at once, also in a session that is busy. Whoever loses the folder is stopped.
+
+### Not asking again
+
+An approval can count for longer than once. A question then says in plain words what else it would allow, such as "commands that begin with git fetch" or "read from docs.example.com".
+
+- **Once**, **for this session**, or **always**: in the folder whose rights count, for that account. Always gives more rights, so it is only possible in the window of that computer. On a phone you can approve once or for the session.
+- What you approved for good is with the rights of the folder, under **Without a question**, and in the history of the setup. You can take it back there, also on a phone.
+- **A kind is not the exact text**, because agents write each command a little differently. It is the program, with its first word if that matters (`git fetch`, `npm run build`), a site to read from, a tool of a connected service, or changing the files of the session.
+- **All parts must be fine.** Workmate reads the command as the shell would. Each command in it needs a kind that you approved. What it cannot tell beforehand is asked each time: the output of another command as an argument, variables from elsewhere, writing to a file with `>`, another shell in it, programs that start what is in their arguments, and `curl` that sends or saves something. In PowerShell it only follows plain words and quotes.
+- Directly on the computer, all paths in the command must also be in the folder of the session or in that for temporary files, and not in a place with sign-ins. What asks first or is never in a folder below stays so.
+- Pushing with a command, everything of `gh` that does more than read, and merging have no kind.
+- **All commands.** For one account in one folder you can stop the questions for commands directly on the computer. It needs yes for running commands and changing files. Workmate still asks for what looks like a merge, a push without the right to push, or a place with sign-ins.
+
+**This is not a wall.** It saves questions; it does not hold a program. `npm test` runs whatever the project says, and an agent can write that. Directly on the computer such a command can reach everything that you can, also the rights that Workmate keeps there. Only the sandbox is a wall.
 
 ### Yes, ask first, or never
 
@@ -397,14 +411,14 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 
 - The program can run commands on your computers. That makes the server and the list of linked devices the most important things to protect.
 - The wall around an agent is the [sandbox](#sandbox). `go test -tags check -run TestSandbox ./check` lets Claude Code and Codex try to get out: to files of the computer, Docker, the sign-in, the network, private addresses, a model server and other sessions. `TestVPN` does the same with a made-up VPN that breaks.
-- Work directly on the computer has no wall. That is why commands always ask there.
+- Work directly on the computer has no wall. That is why commands ask there, until you [choose otherwise](#not-asking-again).
 - An agent on a linked computer must not be able to approve its own requests. Approving is done in the app window or on a phone, and the app does not offer the page to other programs on the computer.
 - The server therefore refuses approvals from every linked computer: from the app's own connection, and from a browser on that computer. The app window gives the answer to its own agent directly, without the server. A question on one computer cannot be answered in the window of another one; a phone can answer all of them.
 - Directly on the computer, Claude Code asks before everything except reading in its folder, and changing files if the folder allows that. It does not load settings, hooks or MCP servers from files, because an agent could write those. As a result, it does not read a `CLAUDE.md` either; [notes](#instructions-skills-and-memory) take that place.
-- Codex asks before every command, also before reading. It treats every folder as not trusted, because settings in a trusted one can start programs without a question. On Linux an approved command still runs in the sandbox of Codex: it can write only in the linked folder and in temporary folders, and has no network. On Windows Workmate does not use that sandbox yet, so there an approved command has all your rights.
+- Codex asks before every command, also before reading, unless you approved its kind. It treats every folder as not trusted, because settings in a trusted one can start programs without a question. On Linux an approved command still runs in the sandbox of Codex: it can write only in the linked folder and in temporary folders, and has no network. On Windows Workmate does not use that sandbox yet, so there an approved command has all your rights.
 - A [coordinator](#coordinator-and-manager) reads what other agents wrote, and one of those can try to steer it. That is why the server holds it to its folder, and why a merge always asks.
 - **What this version does not stop:**
-  - Directly on the computer, a command that you approve runs with all the rights of your account. Read it before you approve it.
+  - Directly on the computer, a command that you approve runs with all the rights of your account. Read it before you approve it. What you approve for good, nobody reads any more.
   - Such a command could also use the app's own sign-in at the server, and with that write a [note](#instructions-skills-and-memory) without asking. The list of versions then shows it.
   - In the sandbox, a host that you allow can receive everything that is in the sandbox. The provider of the model sees what the agent reads, as always.
   - Code that an agent wrote is only code until you run it outside the sandbox. Look at a branch before you do.

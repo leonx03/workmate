@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -201,7 +202,7 @@ func (a *App) spread(list []wire.Folder, changes []wire.Change) {
 			continue
 		}
 		if !wider && c.What != wire.Link && c.What != wire.Sandbox && c.What != wire.VPN && c.What != wire.Repo && !rights.Same(list, next) {
-			cut := wire.Cut{At: time.Now().UnixMilli(), By: cfg.Name, Folder: rights.Name(list, c.Folder), Model: c.Model, What: c.What, To: c.To}
+			cut := wire.Cut{At: time.Now().UnixMilli(), By: cfg.Name, Folder: rights.Name(list, c.Folder), Model: c.Model, Allow: c.Allow, What: c.What, To: c.To}
 			for _, x := range cfg.Accounts {
 				if x.ID == c.Account {
 					cut.Kind, cut.Account = x.Kind, x.Name
@@ -249,6 +250,7 @@ func (a *App) Restore(at int64) error {
 					delete(f.Who, id)
 					delete(f.Models, id)
 					delete(f.Known, id)
+					delete(f.Always, id)
 				}
 			}
 		}
@@ -369,7 +371,7 @@ func (a *App) narrow(c wire.Cut) {
 		}
 		for _, x := range cfg.Accounts {
 			if x.Kind == c.Kind && strings.EqualFold(x.Name, c.Account) {
-				a.Change(c.By, false, false, wire.Change{Folder: f.Path, Account: x.ID, Model: c.Model, What: c.What, To: c.To})
+				a.Change(c.By, false, false, wire.Change{Folder: f.Path, Account: x.ID, Model: c.Model, Allow: c.Allow, What: c.What, To: c.To})
 			}
 		}
 	}
@@ -380,7 +382,8 @@ func (a *App) narrow(c wire.Cut) {
 
 // decide answers what an agent asks, by the rights of the folder as they are
 // now. A command that is approved, directly on the computer, has no wall
-// around it, so there a person always decides.
+// around it, so there a person decides, unless they said before that its kind
+// is fine.
 func (a *App) decide(session string, act agent.Action) string {
 	w := a.works.get(session)
 	list := a.Config().Folders
@@ -423,15 +426,28 @@ func (a *App) decide(session string, act agent.Action) string {
 				}
 			}
 		}
+		if rule.Write == wire.Asks && a.granted(w, a.kindsOf(session, act)) {
+			return wire.Yes
+		}
 		return rule.Write
 	case wire.Run:
 		// A command can change files, so it never gets more than that.
 		level := rights.Least(rule.Run, rule.Write)
-		if !boxed {
-			level = rights.Least(level, wire.Asks)
+		if level == wire.No {
+			return level
 		}
-		return level
+		free := boxed || a.granted(w, []string{kinds.Any})
+		if level == wire.Yes && free && (boxed || !a.delicate(w, act.Command)) {
+			return wire.Yes
+		}
+		if a.granted(w, a.kindsOf(session, act)) {
+			return wire.Yes
+		}
+		return wire.Asks
 	case wire.Net:
+		if rule.Net == wire.Asks && a.granted(w, a.kindsOf(session, act)) {
+			return wire.Yes
+		}
 		return rule.Net
 	case "Read", "Glob", "Grep":
 		if boxed { // outside its own copy; the commands can look there
@@ -447,6 +463,9 @@ func (a *App) decide(session string, act agent.Action) string {
 				return wire.No
 			}
 		}
+		return wire.Yes
+	}
+	if a.granted(w, a.kindsOf(session, act)) {
 		return wire.Yes
 	}
 	return wire.Asks

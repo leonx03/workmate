@@ -54,6 +54,8 @@ type Event struct {
 	Context  *Context `json:"context,omitempty"`
 	Place    string   `json:"place,omitempty"` // where the agent works: Sandbox or Direct
 	Here     bool     `json:"here,omitempty"`  // only a person at the computer itself may approve this
+	Kinds    []string `json:"kinds,omitempty"` // of an Ask: what a person can approve with it for later, as in package kinds
+	Keep     string   `json:"keep,omitempty"`  // of an Answer: how long the kinds are approved, if not once
 	Turn     *Turn    `json:"turn,omitempty"`
 	Role     string   `json:"role,omitempty"` // of a session that leads others
 	From     string   `json:"from,omitempty"` // the session that a message comes from, if not from a person
@@ -64,6 +66,12 @@ type Event struct {
 	Src string `json:"src,omitempty"`
 	N   int64  `json:"n,omitempty"`
 }
+
+// How long an answer counts, besides once.
+const (
+	ThisSession = "session"
+	Always      = "always" // in the folder with the rules, for the account; also a thing that a Change is about
+)
 
 // States of a session.
 const (
@@ -315,6 +323,7 @@ type Command struct {
 	History string `json:"history,omitempty"` // for an agent that is new in the session
 	Text    string `json:"text,omitempty"`
 	OK      bool   `json:"ok,omitempty"`
+	Keep    string `json:"keep,omitempty"`
 	Place   string `json:"place,omitempty"`
 	Cut     *Cut   `json:"cut,omitempty"`
 	Far     *Far   `json:"far,omitempty"`
@@ -449,6 +458,9 @@ type Folder struct {
 	Models map[string]map[string]string `json:"models,omitempty"`
 	Known  map[string][]string          `json:"known,omitempty"`
 	Repos  []string                     `json:"repos,omitempty"` // on GitHub, as owner/name; each has a clone in the folder
+
+	// Per account, the kinds of things that a person approved for good.
+	Always map[string][]string `json:"always,omitempty"`
 }
 
 // Levels of a right.
@@ -486,6 +498,7 @@ type Change struct {
 	Account string `json:"account,omitempty"`
 	Model   string `json:"model,omitempty"` // with Who: only this model; To is then empty for the same as the account
 	Repo    string `json:"repo,omitempty"`  // owner/name
+	Allow   string `json:"allow,omitempty"` // with Always: the kind
 	What    string `json:"what"`
 	To      string `json:"to"`
 }
@@ -504,6 +517,7 @@ type Cut struct {
 	Account string `json:"account,omitempty"` // its name
 	Model   string `json:"model,omitempty"`
 	Repo    string `json:"repo,omitempty"`
+	Allow   string `json:"allow,omitempty"`
 	What    string `json:"what"`
 	To      string `json:"to"`
 }

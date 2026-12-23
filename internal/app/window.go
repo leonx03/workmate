@@ -60,17 +60,20 @@ func (a *App) Window(d Desktop) http.Handler {
 		// it. The server refuses answers that come from a computer.
 		if m := answerPath.FindStringSubmatch(r.URL.Path); m != nil && r.Method == http.MethodPost {
 			var q struct {
-				ID string
-				OK bool
+				ID   string
+				OK   bool
+				Keep string
 			}
 			if json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q) != nil {
 				http.Error(w, "unreadable request", http.StatusBadRequest)
+			} else if err := a.allow(m[1], q.ID, q.Keep); q.OK && q.Keep != "" && err != nil {
+				http.Error(w, err.Error(), http.StatusConflict)
 			} else if a.farWindow(r.Context(), m[1], q.ID, q.OK) {
 				w.WriteHeader(http.StatusNoContent)
 			} else if !a.answered(m[1], q.ID, q.OK, true) {
 				http.Error(w, "this question is not open on this computer; answer it on a phone, or in the window of the computer it is about", http.StatusConflict)
 			} else {
-				a.outbox.add(m[1], wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, By: a.Config().Name, At: time.Now().UnixMilli()})
+				a.outbox.add(m[1], wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, Keep: q.Keep, By: a.Config().Name, At: time.Now().UnixMilli()})
 				w.WriteHeader(http.StatusNoContent)
 			}
 			return

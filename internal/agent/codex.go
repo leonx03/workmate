@@ -226,9 +226,9 @@ func (c *codex) handle(raw []byte, emit func(wire.Event)) {
 		if len(p.Network) > 0 && string(p.Network) != "null" {
 			detail += "\nnetwork: " + string(p.Network)
 		}
-		act := Action{What: wire.Run}
+		act := Action{What: wire.Run, Command: p.Command, Dir: p.Cwd}
 		if len(p.Network) > 0 && string(p.Network) != "null" {
-			act.What = "network"
+			act = Action{What: "network"}
 		}
 		c.ask(l.ID, act, "Command", p.Command, detail, emit)
 	case "item/fileChange/requestApproval":
@@ -236,7 +236,7 @@ func (c *codex) handle(raw []byte, emit func(wire.Event)) {
 		if p.Reason != "" && detail != "" {
 			detail = "reason: " + p.Reason + "\n" + detail
 		}
-		c.ask(l.ID, Action{wire.Write, c.paths[p.ItemID]}, "Edit", "", detail, emit)
+		c.ask(l.ID, Action{What: wire.Write, Paths: c.paths[p.ItemID]}, "Edit", "", detail, emit)
 	case "item/tool/call":
 		go func() { // it may have to wait for a person
 			text, ok := c.r.host.Call(c.r.session, p.Tool, p.Arguments)
@@ -405,6 +405,10 @@ func (c *codex) item(i codexItem, done, main bool, emit func(wire.Event)) {
 
 func (c *codex) ask(id json.RawMessage, act Action, tool, text, detail string, emit func(wire.Event)) {
 	may := c.r.decide(act)
+	var kinds []string
+	if may == wire.Asks {
+		kinds = c.r.kinds(act)
+	}
 	c.r.mu.Lock()
 	defer c.r.mu.Unlock()
 	if may != wire.Asks {
@@ -418,7 +422,7 @@ func (c *codex) ask(id json.RawMessage, act Action, tool, text, detail string, e
 		return
 	}
 	name := c.prefix + string(id)
-	c.r.asks[name] = question{raw: id}
+	c.r.asks[name] = question{raw: id, kinds: kinds}
 	c.r.asksChanged()
-	emit(wire.Event{Kind: wire.Ask, ID: name, Tool: tool, Text: cut(text, 300), Detail: detail})
+	emit(wire.Event{Kind: wire.Ask, ID: name, Tool: tool, Text: cut(text, 300), Detail: detail, Kinds: kinds})
 }

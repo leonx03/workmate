@@ -162,7 +162,7 @@ func Open(opt Options) (*App, error) {
 	a.memory.waits, a.memory.fresh = map[string]context.CancelFunc{}, map[string]time.Time{}
 	sum := sha256.Sum256([]byte(opt.Dir))
 	opt.Agent.Mark = hex.EncodeToString(sum[:6])
-	opt.Agent.Decide, opt.Agent.Tools, opt.Agent.Call = a.decide, tools, a.call
+	opt.Agent.Decide, opt.Agent.Kinds, opt.Agent.Tools, opt.Agent.Call = a.decide, a.kindsOf, tools, a.call
 	opt.Agent.Emit = func(session string, ev wire.Event) {
 		if ev.Turn != nil {
 			ev.Turn.Memory = a.memory.peak(session)
@@ -460,6 +460,9 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	a.outbox.add(c.Session, wire.Event{Kind: wire.Got, ID: id, At: time.Now().UnixMilli()})
 	switch c.Type {
 	case wire.Answer:
+		if c.OK && c.Keep == wire.ThisSession {
+			a.allow(c.Session, c.ID, c.Keep)
+		}
 		a.answered(c.Session, c.ID, c.OK, false)
 	case wire.User, wire.Compact:
 		if c.Place == "" {

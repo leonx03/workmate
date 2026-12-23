@@ -295,6 +295,23 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.locator('.ln', {hasText: 'echo window >'}).filter({hasText: /^Approved/}).waitFor({state: 'attached'});
   await p.locator('#head').getByText('· low').waitFor();
   must(true, 'the window answers its own agent, and the phone sees it');
+  // A kind of command, approved for the session on the phone and for good in the window.
+  const tell = async text => { await w.getByRole('textbox', {name: 'Message'}).fill(text); await w.getByRole('button', {name: 'Send'}).click() };
+  await tell('run: mkdir -p one && echo made-one');
+  await p.getByText('commands that begin with mkdir').waitFor();
+  must(!await p.getByRole('button', {name: /^Always in/}).isVisible(), 'the phone cannot approve for good');
+  await shot(p, 'ask-later');
+  await p.getByRole('button', {name: 'Approve for this session'}).click();
+  await w.getByText(/The tool said: made-one/).waitFor();
+  await tell('run: mkdir -p two && echo made-two');
+  await w.getByText(/The tool said: made-two/).waitFor();
+  must(true, 'the same kind of command does not ask again in the session');
+  await tell('run: touch three && echo made-three');
+  await w.getByRole('button', {name: /^Always in/}).click();
+  await w.getByText(/The tool said: made-three/).waitFor();
+  await tell('run: touch four && echo made-four');
+  await w.getByText(/The tool said: made-four/).waitFor();
+  must((await w.evaluate(async () => (await (await fetch('/app/status')).json()).folders.flatMap(f => Object.values(f.always || {}).flat()).join())) === 'run touch', 'a kind that is approved for good is in the rights of the folder');
   await w.getByRole('button', {name: 'Archive or delete'}).click();
   must(await w.getByRole('button', {name: 'Delete', exact: true}).isDisabled(), 'a computer that runs agents cannot delete');
   await shot(w, 'window-put-away');
