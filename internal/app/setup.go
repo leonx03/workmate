@@ -344,7 +344,11 @@ func keepOut(list []wire.Folder, accounts []agent.Account) {
 	}
 }
 
+// tellFolders tells the server the folders and their rules, one message at a
+// time. Otherwise the older of two could arrive last, and stay.
 func (a *App) tellFolders(ctx context.Context) {
+	a.telling.Lock()
+	defer a.telling.Unlock()
 	if b, err := json.Marshal(a.Config().Folders); err == nil && a.LinkState() == Linked {
 		a.post(ctx, "/api/app/folders", b)
 	}
