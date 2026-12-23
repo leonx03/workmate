@@ -1,6 +1,6 @@
 # Plan
 
-Status on 23 December 2026: version 0.1 is built and works from a real phone on mobile data. Version 0.2 is built and passes its quick check on a made-up network. ChatGPT and own models were only tried with a fake model.
+Status on 23 December 2026: version 0.1 is built and works from a real phone on mobile data. Version 0.2, and the folder rights and the sandbox of 0.5, are built and pass their checks on a made-up network. ChatGPT and own models were only tried with a fake model.
 
 **Workmate is one small codebase with two downloads: an app for the computers you work on, and a server that keeps the sessions.** The app starts agents that already exist (Claude Code, Codex). The server keeps every conversation itself, so another computer or model can go on with it.
 
@@ -79,20 +79,47 @@ The server knows each app by its own network identity and an own key made at the
 
 ## Linking folders
 
-The app has **Settings, Folders**. Choose **Link folder** and pick one in the normal folder window. Workmate only knows folders linked this way.
+The app has **Settings, Folders**. Choose **Choose folder** and pick one in the normal folder window. Workmate only knows folders linked this way. A whole disk, your home folder and the folders of Workmate and its accounts cannot be linked, because sign-ins are in there.
 
-For each folder you set:
+**The folder in which a session starts decides.** For each folder you set:
 
-- which models may work there
-- what they may do: read, write, run commands, use the internet, push
-- what always needs approval
-- which connectors they may use
+- where sessions work: in the [sandbox](#sandbox), directly on the computer, or both. With both, you choose for each session
+- which accounts may work there. Who is not on the list cannot start there
+- for each of those accounts: change files, run commands, use the internet and push, each with yes, ask each time, or no
 
-In a newly linked folder your own models are on and outside models are off, until you switch them on. A folder without git shows that its files will not come along when another computer takes over, with a button to switch git on.
+A new folder begins with the sandbox on and direct work off. Your own models may work there: files and commands in the sandbox go without a question, the internet and pushing ask. Outside accounts wait until you let them in. Rights per connector come with [Connectors](#connectors).
 
-The rules of the deepest linked folder win. A folder can be linked on several computers as the same project; that is what makes taking over possible.
+| | In the sandbox | Directly on the computer |
+| --- | --- | --- |
+| Change files | In its own copy, nowhere else | In its own copy. Elsewhere, and in the files of git itself, it always asks |
+| Run commands | Yes means without a question: the sandbox is the wall | Always asks, also with yes, because there is no wall |
+| Use the internet | No means closed. Ask means once for each host and session | Only for the agent's own tools; a command that you approve can do it anyway |
+| Push | Through Workmate only. The sign-in stays outside | Through Workmate, or with a command that you approve |
 
-**Widening counts on one computer, narrowing counts everywhere.** Linking a folder or widening its rights is done on the computer itself, and only for that computer. Narrowing works from any device and applies at once to every computer where the folder is linked. From a phone you can see links, narrow them and remove them. After narrowing, each computer has to be widened again on its own. Unlinking a folder also removes the wider rules it had there. That way one lost phone or one computer in the wrong hands cannot open the same folder on the others.
+A command can change files, so it never gets more than the right to change files. The levels are looked up for each action, so a change counts at once, also in a session that is busy. Whoever loses the folder is stopped.
+
+**A folder inside another one.** You can link both, with other rules. An account that may work in the outer one and not in the inner one cannot read the inner one from the sandbox: if both are the same repository, the session does not start. Directly on the computer its reading tools refuse the inner folder, but a command that you approve does not.
+
+**Widening counts on one computer, narrowing counts everywhere.** Linking a folder or giving more rights is only possible in the window of the computer that has the folder. A phone shows the rights and can take them away; that counts for every linked folder with the same name, on every computer, also on one that is off and comes back later. Accounts are matched by kind and name. Unlinking, and switching the sandbox on or off, stay on one computer. One lost phone therefore cannot open a folder.
+
+**Where it is kept.** The rights are on the computer, next to the link itself, with a history of every change that you can put back. The server only passes narrowings on, in a numbered list. It holds no rights that it could give, so whoever takes over the server cannot widen anything. The price: a new computer starts without the rules of the others.
+
+**From a session.** You can ask an agent to change the setup, for example "let my second account work here too". The agent has a tool to propose that. Workmate itself shows what would change, in its own words, and nothing happens before you approve. More rights can only be approved in the window of that computer; a phone can refuse them. An agent sees only the folders in which its own account may work.
+
+## Sandbox
+
+A session in the sandbox runs in a container of its own, on the computer with the folder. The agent is in there too, so the same holds for Claude Code, Codex and own models.
+
+- **Files.** The container has no folder of the computer. It gets the commits of the repository and makes its own copy, on a branch of its own. After each turn Workmate takes the new commits out, checks them and puts them on that branch in your repository. Git on your computer never runs in files that an agent can write, so hooks and settings in there do nothing. What is not committed stays in the sandbox and is there again at the next message.
+- **Network.** The container has none. One connection, over the standard input and output of the container, leads to the app, and the app decides for each host. The agent itself reaches only its provider. A command reaches a host after your answer, and never this computer, its network or an own model server.
+- **Sign-in.** The agent signs in once more for the sandbox, with its own sign-in page. That sign-in is in a volume that only the user of the agent can read. Commands run as another user, with an empty environment. The key of an own model server stays outside; the app adds it on the way. Workmate does not put a subscription in between, because [Anthropic does not allow that](https://code.claude.com/docs/en/legal-and-compliance).
+- **Limits.** No rights of the system, a read-only system, 4 GB of memory and 1,000 processes.
+
+Codex lets the model choose with which program a command starts, so there a second Codex runs as the user of the commands and does all work on files and commands.
+
+The versions of Claude Code and Codex in the sandbox are fixed, because the tests that try to get out hold for those versions. A new model can therefore reach the sandbox later than the rest.
+
+It needs Docker. On Windows, Docker inside WSL is found as well. Making the image takes some minutes, once. Without Docker, or in a folder without git, a session in the sandbox does not start and says why. It never goes on without the sandbox by itself.
 
 ## How a session is kept
 
@@ -145,6 +172,7 @@ A session that hits the limit of its account stops with an error, so it waits fo
 
 - The conversation goes from the server at once, and from each phone or window when it connects.
 - The computer then removes the session's own copy of the folder and the branch made for it, but only if no work gets lost: everything is committed, and each commit was pushed or is on another branch. Otherwise the copy and the branch stay. Files that git ignores do not count as work.
+- For a session in the [sandbox](#sandbox) the same holds for its files in there: they go if everything is committed and those commits came out.
 - If the computer is off, it does this when it comes back. Until then the server keeps the name of the session and nothing else.
 - Files in a folder without git stay, and so do pull requests, and branches the agent made itself.
 - Claude Code and Codex keep a record of their own on the computer. Workmate does not touch it.
@@ -171,7 +199,7 @@ Own models run in Claude Code as well, and not in a third agent. That way there 
 
 **Accounts.** You add as many accounts as you like in the settings of the computer that does the work: a name, and one sign-in in the browser. Each account gets a folder of its own, so two seats of the same team do not get in each other's way. A Claude account that is signed in already can be used from its folder. An own server needs only its address.
 
-**You choose.** Above the message you choose the account, the model and how hard it thinks (effort), in a new session and halfway. The models are in a list that folds: first the provider (Claude, ChatGPT, Local for own models), then the model, then the effort. The lists come from the agent itself, so new models show up without a new Workmate. Of each family (Opus, Sonnet, and so on) the list shows the newest model; the others are under **More models**. Claude Code does not list its earlier models, so Workmate adds those from a short list of its own. New models often need a new version of the agent, and agents do not update themselves when a program drives them. So the app runs their own update command at the start and once a day, while no session is busy. Set `DISABLE_AUTOUPDATER=1` to switch that off. Effort only shows for models that know it. What you chose last stands ready. Workmate only chooses an account if you ask for that: with two or more accounts of a provider you can choose one, or **Automatic**. That starts a session with the account that has the most left, counted by the limit that is nearest. The session stays there, because another account does not know the conversation, until nothing is left; then the next message goes to the account with the most left. With one account there is no choice to make. Once folders have rights, only accounts that may work in the folder count. Keys that happen to be set in the environment are not used, so the account you see is the account that works.
+**You choose.** Above the message you choose the account, the model and how hard it thinks (effort), in a new session and halfway. The models are in a list that folds: first the provider (Claude, ChatGPT, Local for own models), then the model, then the effort. The lists come from the agent itself, so new models show up without a new Workmate. Of each family (Opus, Sonnet, and so on) the list shows the newest model; the others are under **More models**. Claude Code does not list its earlier models, so Workmate adds those from a short list of its own. New models often need a new version of the agent, and agents do not update themselves when a program drives them. So the app runs their own update command at the start and once a day, while no session is busy. Set `DISABLE_AUTOUPDATER=1` to switch that off. Effort only shows for models that know it. What you chose last stands ready. Workmate only chooses an account if you ask for that: with two or more accounts of a provider you can choose one, or **Automatic**. That starts a session with the account that has the most left, counted by the limit that is nearest. The session stays there, because another account does not know the conversation, until nothing is left; then the next message goes to the account with the most left. With one account there is no choice to make. Only accounts that may work in the folder count. Keys that happen to be set in the environment are not used, so the account you see is the account that works.
 
 **Switching.** Another model of the same account goes on in the same conversation. Another account does not know the conversation, so it gets what was said before as text: the messages, the answers and which tools were used, at most the last 60 KB. Switching waits until the current answer is finished.
 
@@ -190,12 +218,18 @@ One sign-in per app, for all agents. The sign-in stays with the server and never
 ## Safety
 
 - The program can run commands on your computers. That makes the server and the list of linked devices the most important things to protect.
-- Folder rules need walls from the operating system, each with a test that tries to get out. Until those exist, only a test folder may be linked.
+- The wall around an agent is the [sandbox](#sandbox). `go test -tags check -run TestSandbox ./check` lets Claude Code and Codex try to get out: to files of the computer, Docker, the sign-in, the network, private addresses, a model server and other sessions.
+- Work directly on the computer has no wall. That is why commands always ask there.
 - An agent on a linked computer must not be able to approve its own requests. Approving is done in the app window or on a phone, and the app does not offer the page to other programs on the computer.
 - The server therefore refuses approvals from every linked computer: from the app's own connection, and from a browser on that computer. The app window gives the answer to its own agent directly, without the server. A question on one computer cannot be answered in the window of another one; a phone can answer all of them.
-- For now Claude Code asks before everything except reading inside the linked folder. It does not load settings, hooks or MCP servers from files, because an agent could write those. As a result, it does not read a `CLAUDE.md` either.
-- Codex asks before every command and every change, also before reading. On Linux an approved command still runs in the sandbox of Codex: it can write only in the linked folder and in temporary folders, and has no network. On Windows Workmate does not use that sandbox yet, so there an approved command has all your rights.
-- **What this version does not stop:** a command that you approve runs with all the rights of your account. Read a command before you approve it.
+- Directly on the computer, Claude Code asks before everything except reading, and changing files if the folder allows that. It does not load settings, hooks or MCP servers from files, because an agent could write those. As a result, it does not read a `CLAUDE.md` either.
+- Codex asks before every command, also before reading. It treats every folder as not trusted, because settings in a trusted one can start programs without a question. On Linux an approved command still runs in the sandbox of Codex: it can write only in the linked folder and in temporary folders, and has no network. On Windows Workmate does not use that sandbox yet, so there an approved command has all your rights.
+- **What this version does not stop:**
+  - Directly on the computer, a command that you approve runs with all the rights of your account. Read it before you approve it.
+  - In the sandbox, a host that you allow can receive everything that is in the sandbox. The provider of the model sees what the agent reads, as always.
+  - Code that an agent wrote is only code until you run it outside the sandbox. Look at a branch before you do.
+  - A container shares the kernel of the computer. A fault in that kernel or in Docker can be a way out; a virtual machine would be a stronger wall.
+  - An agent could be talked into using its own sign-in at its provider. It cannot show that sign-in to a command.
 
 ## Size
 
@@ -271,7 +305,7 @@ Each step works on its own. After each one we decide whether to go on.
 | **0.2.2** Order in the list | Sessions in groups by who has to do something, archiving and deleting | A deleted session is gone from server and phone, and its copy only if no work gets lost; an agent cannot delete |
 | **0.3** Taking over | A second computer goes on with a session. The app can be the server too | Cut the first computer off mid-turn; the second goes on within a minute, with the files |
 | **0.4** Private models | A separate store for sessions with own models | A test fails to read a private model's sessions |
-| **0.5** Folder rights and moving | Real folders may be linked, and the server can move to an always-on computer | Tests that try to read and write outside the folder, and fail. After a move, phone and app work without linking again |
+| **0.5** Folder rights and moving | Real folders may be linked, with rights per account and a sandbox (built, ahead of 0.3 and 0.4), and the server can move to an always-on computer | Tests that try to get out of the sandbox, and fail. After a move, phone and app work without linking again |
 | **0.6** Coordinator and threads | Projects, memory, notifications | One task split over two models and two computers |
 | **0.7** Connectors | One sign-in per app, rules per folder | A connector works in one folder and is refused in another |
 | **0.8** Scheduled tasks | A prompt that starts a session by itself, once or on a schedule, with the rights of an ordinary session. See [#7](https://github.com/leonx03/workmate/issues/7) | A task runs at its time, and once only, also after a restart of the server |
@@ -290,6 +324,7 @@ Not in 0.2: the server inside the app, taking over, automatic updates, signed in
 
 ## Not proven yet
 
+- The sandbox with a real subscription: the second sign-in was tried up to the page of Claude, and not at all for ChatGPT. Also not tried: the sandbox on a real Windows computer, with Docker inside WSL.
 - Codex on Linux in a copy of its own: its sandbox may refuse a commit, because the data of git is outside the copy.
 - Taking over conversation and files together while the old computer is off. We found no existing project that does this, so it is the hardest part.
 - ChatGPT with a real subscription, and own models with a real server. Both were tried with a fake model.
@@ -299,6 +334,6 @@ Not in 0.2: the server inside the app, taking over, automatic updates, signed in
 
 ## Open questions
 
-- How a folder is walled off on Windows: a separate user or a container.
+- A wall for computers without Docker, and for work that needs more than a container, such as building for Windows.
 - How a computer without a screen links folders. The server download could get this role later.
 - Whether Workmate should also work without Tailscale.

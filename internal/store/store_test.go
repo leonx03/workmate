@@ -80,8 +80,8 @@ func TestAnswerOnlyOnce(t *testing.T) {
 	s := open(t, t.TempDir())
 	id, _, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x"}, "hi", "me")
 	s.Append(id, wire.Event{Kind: wire.Ask, ID: "q"})
-	_, first, _ := s.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: "q"})
-	_, second, _ := s.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: "q", OK: true})
+	_, first, _, _ := s.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: "q"})
+	_, second, _, _ := s.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: "q", OK: true})
 	if !first || second {
 		t.Fatal(first, second)
 	}

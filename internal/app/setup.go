@@ -1,0 +1,493 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/rights"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// Changed is one line in the history of the setup.
+type Changed struct {
+	At      int64         `json:"at"`
+	By      string        `json:"by"`
+	Session string        `json:"session,omitempty"` // if an agent proposed it there
+	Text    []string      `json:"text"`
+	Before  []wire.Folder `json:"before"`
+}
+
+var errWider = errors.New("this gives more rights, so it can only be approved in the Workmate window on this computer")
+
+func (a *App) historyFile() string { return filepath.Join(a.opt.Dir, "setup.jsonl") }
+
+// History returns the last changes of the setup, the newest first.
+func (a *App) History(n int) []Changed {
+	b, _ := os.ReadFile(a.historyFile())
+	out := []Changed{}
+	for _, l := range slices.Backward(bytes.Split(b, []byte{'\n'})) {
+		var c Changed
+		if json.Unmarshal(l, &c) == nil && len(out) < n {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (a *App) accountName(id string) string {
+	for _, x := range a.Config().Accounts {
+		if x.ID == id {
+			return x.Name
+		}
+	}
+	return "an account that is gone"
+}
+
+// plan works out what changes would do, without doing them.
+func (a *App) plan(changes []wire.Change) (now []wire.Folder, text []string, wider bool, err error) {
+	cfg := a.Config()
+	now = cfg.Folders
+	for _, c := range changes {
+		if c.What == wire.Link && c.To == wire.Yes {
+			if c.Folder, err = a.linkable(c.Folder); err != nil {
+				return nil, nil, false, err
+			}
+		}
+		linked := rights.Find(now, c.Folder) != nil
+		if c.What == wire.Who && c.To == wire.Yes && !slices.ContainsFunc(cfg.Accounts, func(x agent.Account) bool { return x.ID == c.Account }) {
+			return nil, nil, false, errors.New("unknown account")
+		}
+		var w bool
+		if now, w, err = rights.Apply(now, c); err != nil {
+			return nil, nil, false, err
+		}
+		wider = wider || w
+		if c.What == wire.Link && c.To == wire.Yes && !linked {
+			// In a new folder own models may work, and others not yet.
+			for _, x := range cfg.Accounts {
+				if x.Kind == wire.Own {
+					rights.Find(now, c.Folder).Who[x.ID] = rights.Default
+				}
+			}
+		}
+	}
+	return now, rights.Describe(cfg.Folders, now, a.accountName), wider, nil
+}
+
+// Change changes the setup. It widens rights only if a person at this
+// computer decided so.
+func (a *App) Change(by string, here, spread bool, changes ...wire.Change) error {
+	a.setup.Lock()
+	defer a.setup.Unlock()
+	now, text, wider, err := a.plan(changes)
+	if err != nil {
+		return err
+	}
+	if wider && !here {
+		return errWider
+	}
+	old := a.Config().Folders
+	if err := a.replace(by, "", now, text); err != nil {
+		return err
+	}
+	if spread {
+		a.spread(old, changes)
+	}
+	return nil
+}
+
+// spread sends what became narrower to the server, for the other computers
+// with the same folder. Without a connection it waits.
+func (a *App) spread(list []wire.Folder, changes []wire.Change) {
+	cfg := a.Config()
+	cuts := []wire.Cut{}
+	for _, c := range changes {
+		next, wider, err := rights.Apply(list, c)
+		if err != nil {
+			continue
+		}
+		if !wider && c.What != wire.Link && c.What != wire.Sandbox && !rights.Same(list, next) {
+			cut := wire.Cut{At: time.Now().UnixMilli(), By: cfg.Name, Folder: rights.Base(c.Folder), What: c.What, To: c.To}
+			for _, x := range cfg.Accounts {
+				if x.ID == c.Account {
+					cut.Kind, cut.Account = x.Kind, x.Name
+				}
+			}
+			cuts = append(cuts, cut)
+		}
+		list = next
+	}
+	if len(cuts) > 0 {
+		a.keep(func(c *Config) { c.Pending = append(slices.Clone(c.Pending), cuts...) })
+		go a.sendCuts(context.Background())
+	}
+}
+
+func (a *App) sendCuts(ctx context.Context) {
+	a.cuts.Lock()
+	defer a.cuts.Unlock()
+	list := a.Config().Pending
+	if len(list) == 0 || a.LinkState() != Linked {
+		return
+	}
+	if b, err := json.Marshal(list); err == nil && a.post(ctx, "/api/app/cuts", b) == nil {
+		a.keep(func(c *Config) { c.Pending = slices.Clone(c.Pending[len(list):]) })
+	}
+}
+
+// Restore puts back how the setup was before one of the changes in the
+// history.
+func (a *App) Restore(at int64) error {
+	a.setup.Lock()
+	defer a.setup.Unlock()
+	for _, c := range a.History(1000) {
+		if c.At != at {
+			continue
+		}
+		now := rights.Clone(c.Before)
+		cfg := a.Config()
+		for _, f := range now {
+			for id := range f.Who {
+				if !slices.ContainsFunc(cfg.Accounts, func(x agent.Account) bool { return x.ID == id }) {
+					delete(f.Who, id)
+				}
+			}
+		}
+		now = slices.DeleteFunc(now, func(f wire.Folder) bool {
+			_, err := a.linkable(f.Path)
+			return err != nil
+		})
+		return a.replace(cfg.Name, "", now, rights.Describe(cfg.Folders, now, a.accountName))
+	}
+	return errors.New("this change is not in the history")
+}
+
+// replace puts a new list of folders in force. The caller holds a.setup.
+func (a *App) replace(by, session string, now []wire.Folder, text []string) error {
+	old := a.Config()
+	if rights.Same(old.Folders, now) {
+		return nil
+	}
+	line, err := json.Marshal(Changed{At: time.Now().UnixMilli(), By: by, Session: session, Text: text, Before: old.Folders})
+	if err != nil {
+		return err
+	}
+	// The history first: without it nothing changes.
+	f, err := os.OpenFile(a.historyFile(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(append(line, '\n'))
+	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	if err := a.keep(func(c *Config) { c.Folders = now }); err != nil {
+		return err
+	}
+	a.enforce(old.Folders, now)
+	go a.tellFolders(context.Background())
+	if slices.ContainsFunc(now, func(f wire.Folder) bool { return f.Sandbox }) {
+		go a.prepareSandbox()
+	}
+	return nil
+}
+
+// enforce stops what may not go on. The levels need nothing here: those are
+// looked up for each action.
+func (a *App) enforce(old, now []wire.Folder) {
+	a.works.mu.Lock()
+	all := map[string]work{}
+	for id, w := range a.works.all {
+		all[id] = *w
+	}
+	a.works.mu.Unlock()
+	for id, w := range all {
+		if w.Folder == "" {
+			continue
+		}
+		if err := allowed(now, w.Folder, w.Account, w.Place); err != nil {
+			a.opt.Agent.Renew(id, err.Error())
+		} else if w.Place == wire.Direct && !slices.Equal(hidden(old, w.Folder, w.Account), hidden(now, w.Folder, w.Account)) {
+			a.opt.Agent.Renew(id, "the linked folders inside this one changed; your next message goes on with that")
+		}
+	}
+}
+
+// allowed says why an account may not work somewhere, if it may not.
+func allowed(list []wire.Folder, folder, account, place string) error {
+	f := rights.Find(list, folder)
+	if f == nil {
+		return errors.New("this folder is not linked on this computer any more")
+	}
+	if _, in := f.Who[account]; !in {
+		return errors.New("this account may not work in this folder")
+	}
+	if place == wire.Sandbox && !f.Sandbox {
+		return errors.New("the sandbox is off for this folder; start a new session")
+	}
+	if place != wire.Sandbox && !f.Direct {
+		return errors.New("this folder only allows work in the sandbox; start a new session")
+	}
+	return nil
+}
+
+func (a *App) tellFolders(ctx context.Context) {
+	if b, err := json.Marshal(a.Config().Folders); err == nil && a.LinkState() == Linked {
+		a.post(ctx, "/api/app/folders", b)
+	}
+}
+
+// narrow carries out what was taken away on another device. It goes by name,
+// and never gives anything.
+func (a *App) narrow(c wire.Cut) {
+	cfg := a.Config()
+	if cfg.Cut != nil && c.N <= *cfg.Cut {
+		return
+	}
+	for _, f := range cfg.Folders {
+		if rights.Base(f.Path) != c.Folder {
+			continue
+		}
+		if c.Account == "" {
+			a.Change(c.By, false, false, wire.Change{Folder: f.Path, What: c.What, To: c.To})
+			continue
+		}
+		for _, x := range cfg.Accounts {
+			if x.Kind == c.Kind && strings.EqualFold(x.Name, c.Account) {
+				a.Change(c.By, false, false, wire.Change{Folder: f.Path, Account: x.ID, What: c.What, To: c.To})
+			}
+		}
+	}
+	a.keep(func(cfg *Config) { cfg.Cut = &c.N })
+}
+
+// ---- What an agent may do ----
+
+// decide answers what an agent asks, by the rights of the folder as they are
+// now. A command that is approved, directly on the computer, has no wall
+// around it, so there a person always decides.
+func (a *App) decide(session string, act agent.Action) string {
+	w := a.works.get(session)
+	list := a.Config().Folders
+	if allowed(list, w.Folder, w.Account, w.Place) != nil {
+		return wire.No
+	}
+	rule := rights.Find(list, w.Folder).Who[w.Account]
+	boxed := w.Place == wire.Sandbox
+	switch act.What {
+	case wire.Write:
+		if rule.Write == wire.No {
+			return wire.No
+		}
+		for _, p := range act.Paths {
+			switch in := a.inside(w, session, p); {
+			case !in && boxed:
+				return wire.No
+			case !in:
+				return wire.Asks
+			}
+		}
+		if len(act.Paths) == 0 {
+			return wire.Asks
+		}
+		return rule.Write
+	case wire.Run:
+		// A command can change files, so it never gets more than that.
+		level := rights.Least(rule.Run, rule.Write)
+		if !boxed {
+			level = rights.Least(level, wire.Asks)
+		}
+		return level
+	case wire.Net:
+		return rule.Net
+	case "Read", "Glob", "Grep", "LS":
+		if boxed { // outside its own copy; the commands can look there
+			return wire.No
+		}
+	}
+	return wire.Asks
+}
+
+// inside reports whether a file is part of the session's own files. Git's own
+// files do not count: what is in there can start programs.
+func (a *App) inside(w work, session, path string) bool {
+	if w.Place == wire.Sandbox {
+		b := a.boxOf(session)
+		if b == nil || !strings.HasPrefix(path, "/") {
+			return false
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		real, err := b.Real(ctx, path)
+		return err == nil && strings.HasPrefix(real, w.Box+"/")
+	}
+	dir := w.Dir
+	if dir == "" {
+		dir = w.Folder
+	}
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil || !filepath.IsAbs(path) {
+		return false
+	}
+	real, err := realPath(path)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(dir, real)
+	if err != nil || !filepath.IsLocal(rel) || rel == "." {
+		return false
+	}
+	return !slices.ContainsFunc(strings.Split(filepath.ToSlash(rel), "/"), func(s string) bool {
+		// Windows also takes short names and names with something behind them.
+		s = strings.ToLower(s)
+		return strings.HasPrefix(s, ".git") && s != ".gitignore" && s != ".gitattributes" && s != ".github" || strings.HasPrefix(s, "git~") || s == ".workmate"
+	})
+}
+
+// ---- What an agent may ask of Workmate ----
+
+var tools = []agent.Tool{
+	{Name: "show_setup", Description: "Shows the rights in the linked folder of this session, and which other folders and accounts Workmate knows. Read this before you propose a change.",
+		Input: map[string]any{"type": "object", "properties": map[string]any{}}},
+	{Name: "propose_setup", Description: "Proposes a change of the Workmate setup: linked folders and what each account may do there. The user sees what would change and approves or refuses; you get the answer. Only propose what the user asked for, or what you need and cannot do.",
+		Input: map[string]any{"type": "object", "required": []string{"changes", "reason"}, "properties": map[string]any{
+			"reason": map[string]any{"type": "string", "description": "Why, in one sentence for the user."},
+			"changes": map[string]any{"type": "array", "minItems": 1, "maxItems": 20, "items": map[string]any{"type": "object", "required": []string{"what", "to"}, "properties": map[string]any{
+				"folder":  map[string]any{"type": "string", "description": "Full path on the user's computer. Leave out for the folder of this session."},
+				"account": map[string]any{"type": "string", "description": "Name of the account, for account, write, run, net and push. Leave out for the account of this session."},
+				"what": map[string]any{"type": "string", "enum": []string{wire.Link, wire.Sandbox, wire.Direct, wire.Who, wire.Write, wire.Run, wire.Net, wire.Push},
+					"description": "link: the folder is linked. sandbox: sessions may work in the sandbox. direct: sessions may work on the computer itself, without a wall. account: the account may work in the folder. write: change files. run: run commands. net: use the internet. push: push to the repository."},
+				"to": map[string]any{"type": "string", "enum": []string{wire.Yes, wire.Asks, wire.No}, "description": "ask is only for write, run, net and push: the user is asked each time."},
+			}}},
+		}}},
+	{Name: "push", Description: "Pushes the commits of this session's branch to the repository it came from, with the user's own sign-in. Use this instead of git push. Commit first.",
+		Input: map[string]any{"type": "object", "properties": map[string]any{}}},
+}
+
+func (a *App) call(session, tool string, input json.RawMessage) (string, bool) {
+	w := a.works.get(session)
+	if err := allowed(a.Config().Folders, w.Folder, w.Account, w.Place); err != nil {
+		return err.Error(), false
+	}
+	switch tool {
+	case "show_setup":
+		return a.showSetup(w), true
+	case "propose_setup":
+		return a.propose(session, w, input)
+	case "push":
+		return a.push(session, w)
+	}
+	return "unknown tool", false
+}
+
+// showSetup tells an agent about the folders in which its account may work.
+// That others exist, and what they are called, is not its business.
+func (a *App) showSetup(w work) string {
+	cfg := a.Config()
+	type folder struct {
+		Folder   string               `json:"folder"`
+		Current  bool                 `json:"thisSession,omitempty"`
+		Sandbox  bool                 `json:"sandbox"`
+		Direct   bool                 `json:"direct"`
+		Accounts map[string]wire.Rule `json:"accounts"`
+	}
+	out := struct {
+		Folders  []folder `json:"folders"`
+		Accounts []string `json:"accounts"`
+		You      string   `json:"yourAccount"`
+	}{You: a.accountName(w.Account)}
+	for _, f := range cfg.Folders {
+		if _, in := f.Who[w.Account]; !in {
+			continue
+		}
+		x := folder{f.Path, f.Path == w.Folder, f.Sandbox, f.Direct, map[string]wire.Rule{}}
+		for id, r := range f.Who {
+			x.Accounts[a.accountName(id)] = r
+		}
+		out.Folders = append(out.Folders, x)
+	}
+	for _, x := range cfg.Accounts {
+		out.Accounts = append(out.Accounts, x.Name)
+	}
+	b, _ := json.MarshalIndent(out, "", " ")
+	return string(b)
+}
+
+// propose shows a person what an agent wants to change, in Workmate's own
+// words, and does it after approval.
+func (a *App) propose(session string, w work, input json.RawMessage) (string, bool) {
+	var q struct {
+		Reason  string
+		Changes []wire.Change
+	}
+	if err := json.Unmarshal(input, &q); err != nil || len(q.Changes) == 0 || len(q.Changes) > 20 {
+		return "give between 1 and 20 changes", false
+	}
+	for i := range q.Changes {
+		c := &q.Changes[i]
+		if c.Folder == "" {
+			c.Folder = w.Folder
+		}
+		switch c.What {
+		case wire.Link, wire.Sandbox, wire.Direct:
+			c.Account = ""
+			continue
+		}
+		if c.Account == "" {
+			c.Account = w.Account
+			continue
+		}
+		j := slices.IndexFunc(a.Config().Accounts, func(x agent.Account) bool { return strings.EqualFold(x.Name, c.Account) })
+		if j < 0 {
+			return "there is no account called " + c.Account, false
+		}
+		c.Account = a.Config().Accounts[j].ID
+	}
+	_, text, wider, err := a.plan(q.Changes)
+	if err != nil {
+		return err.Error(), false
+	}
+	if len(text) == 0 {
+		return "nothing would change: it is like that already", true
+	}
+	detail := strings.Join(text, "\n")
+	if reason := strings.Join(strings.Fields(q.Reason), " "); reason != "" {
+		if r := []rune(reason); len(r) > 300 {
+			reason = string(r[:300]) + "…"
+		}
+		detail += "\n\nThe agent says: " + reason
+	}
+	if !a.opt.Agent.Ask(session, wire.Event{Tool: "Setup", Text: text[0], Detail: detail, Here: wider, At: time.Now().UnixMilli()}) {
+		return "The user did not approve this change. Do not propose it again unless they ask.", false
+	}
+	// Meanwhile something else may have changed. Then this is another
+	// change than the one that was shown.
+	a.setup.Lock()
+	defer a.setup.Unlock()
+	now, again, _, err := a.plan(q.Changes)
+	if err != nil {
+		return err.Error(), false
+	}
+	if !slices.Equal(text, again) {
+		return "the setup changed in the meantime; look at it again", false
+	}
+	old := a.Config().Folders
+	if err := a.replace("approved in a session", session, now, text); err != nil {
+		return err.Error(), false
+	}
+	a.spread(old, q.Changes)
+	return "Approved, and in force now:\n" + strings.Join(text, "\n"), true
+}
+
+// LinkFolder links a folder, as a person at this computer.
+func (a *App) LinkFolder(path string) error {
+	return a.Change(a.Config().Name, true, true, wire.Change{Folder: path, What: wire.Link, To: wire.Yes})
+}

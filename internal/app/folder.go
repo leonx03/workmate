@@ -4,17 +4,15 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
+
+	"github.com/leonx03/workmate/internal/wire"
 )
 
-// marker makes a folder a test folder.
-const marker = ".workmate-test-folder"
-
-var errRealFolder = errors.New("this version only links a test folder: choose an empty folder")
-
-// linkable checks a folder and returns its real path. Until the operating
-// system walls folders off, only a folder that was empty when it was linked is
-// accepted, so no real work can be in reach by accident.
-func linkable(path string) (string, error) {
+// linkable checks a folder and returns its real path. A whole disk, a home
+// folder and the folder of Workmate itself hold sign-ins, also that of
+// Workmate, so an agent never gets one of those.
+func (a *App) linkable(path string) (string, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
 		return "", err
@@ -22,19 +20,85 @@ func linkable(path string) (string, error) {
 	if path, err = filepath.EvalSymlinks(path); err != nil {
 		return "", err
 	}
-	entries, err := os.ReadDir(path)
-	if err != nil {
+	if st, err := os.Stat(path); err != nil {
 		return "", err
+	} else if !st.IsDir() {
+		return "", errors.New("this is not a folder")
 	}
-	if len(entries) == 0 {
-		return path, nil
+	if filepath.Dir(path) == path {
+		return "", errors.New("a whole disk cannot be linked; choose a folder on it")
 	}
-	if st, err := os.Lstat(filepath.Join(path, marker)); err == nil && st.Mode().IsRegular() {
-		return path, nil
+	keep := []string{a.opt.Dir}
+	if home, err := os.UserHomeDir(); err == nil {
+		keep = append(keep, home)
 	}
-	return "", errRealFolder
+	for _, x := range a.Config().Accounts {
+		if x.Dir != "" {
+			keep = append(keep, x.Dir)
+		}
+	}
+	for _, k := range keep {
+		if real, err := filepath.EvalSymlinks(k); err == nil {
+			k = real
+		}
+		if within(path, k) {
+			return "", errors.New("this folder holds your sign-ins; choose a folder deeper")
+		}
+	}
+	if own, err := filepath.EvalSymlinks(a.opt.Dir); err == nil && within(own, path) {
+		return "", errors.New("this folder belongs to Workmate itself")
+	}
+	return path, nil
 }
 
-func mark(path string) error {
-	return os.WriteFile(filepath.Join(path, marker), []byte("Workmate may work in this folder. Do not keep real work here.\n"), 0o600)
+// marker made a folder a test folder, up to 0.2.
+const marker = ".workmate-test-folder"
+
+// within reports whether path is dir or something in it.
+func within(dir, path string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && filepath.IsLocal(rel)
+}
+
+// realPath follows links, also for a file that is still to be made.
+func realPath(path string) (string, error) {
+	rest := ""
+	for {
+		if real, err := filepath.EvalSymlinks(path); err == nil {
+			return filepath.Join(real, rest), nil
+		} else if _, err := os.Lstat(path); err == nil {
+			return "", errors.New("this link leads nowhere")
+		}
+		up := filepath.Dir(path)
+		if up == path {
+			return "", os.ErrNotExist
+		}
+		rest, path = filepath.Join(filepath.Base(path), rest), up
+	}
+}
+
+// hidden lists the linked folders inside another one where an account may not
+// work.
+func hidden(list []wire.Folder, folder, account string) []string {
+	out := []string{}
+	for _, f := range list {
+		if _, in := f.Who[account]; !in && f.Path != folder && within(folder, f.Path) {
+			out = append(out, f.Path)
+		}
+	}
+	return out
+}
+
+// plainName makes a name for a folder in the sandbox.
+func plainName(path string) string {
+	name := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' {
+			return r
+		}
+		return '-'
+	}, filepath.Base(path))
+	if name = strings.Trim(name, "-"); name == "" {
+		return "project"
+	}
+	return name
 }

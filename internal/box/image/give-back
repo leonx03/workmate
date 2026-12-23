@@ -1,0 +1,6 @@
+#!/bin/bash
+# Writes the commits of a session as a bundle, or nothing if there is no news.
+# Runs as "work". Arguments: folder, the last commit the app has.
+cd "/work/$1" || exit 1
+now=$(git rev-parse --verify --quiet HEAD) || exit 0
+[ "$now" = "$2" ] || exec git bundle create -q - HEAD "^$2"

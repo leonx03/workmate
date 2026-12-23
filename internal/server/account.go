@@ -5,21 +5,28 @@ import (
 	"strings"
 	"time"
 
+	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
 // auto before a kind of account asks Workmate to choose one of that kind.
 const auto = "auto:"
 
-// account looks an account up on a computer, or chooses one if a person left
+// account looks up which account does the work. Only those that may work in
+// the folder count.
+//
+// It looks an account up on a computer, or chooses one if a person left
 // that to Workmate. The one that is at work in a session stays, because
 // another one does not know the conversation, until it has nothing left.
-func (s *Server) account(l *link, id, model, atWork string) (a *wire.Account, chosen bool) {
+func (s *Server) account(l *link, folder, where, id, model, atWork string) (a *wire.Account, chosen bool) {
 	if l == nil {
 		return nil, false
 	}
 	s.mu.Lock()
 	list := slices.Clone(l.hello.Accounts)
+	if f := rights.Find(l.hello.Rights, folder); f != nil {
+		list = slices.DeleteFunc(list, func(a wire.Account) bool { _, in := f.Who[a.ID]; return !in })
+	}
 	s.mu.Unlock()
 	kind, chosen := strings.CutPrefix(id, auto)
 	if !chosen {
@@ -33,6 +40,9 @@ func (s *Server) account(l *link, id, model, atWork string) (a *wire.Account, ch
 		x := &list[i]
 		if x.Kind != kind || !x.SignedIn || !slices.ContainsFunc(x.Models, func(m wire.Model) bool { return m.ID == model }) {
 			continue
+		}
+		if where == wire.Sandbox && !x.Sandbox {
+			continue // it did not sign in there yet
 		}
 		left, known := left(x, model, time.Now())
 		if x.ID == atWork && (left > 0 || !known) {

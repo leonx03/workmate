@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -64,8 +65,15 @@ func (a *App) RemoveAccount(id string) error {
 	if len(a.Config().Accounts) == 1 {
 		return errors.New("this is the only account")
 	}
+	a.setup.Lock()
+	defer a.setup.Unlock()
+	defer func(old []wire.Folder) { a.enforce(old, a.Config().Folders) }(a.Config().Folders)
 	return a.change(func(c *Config) {
 		c.Accounts = slices.DeleteFunc(slices.Clone(c.Accounts), func(x agent.Account) bool { return x.ID == id })
+		c.Folders = rights.Clone(c.Folders)
+		for _, f := range c.Folders {
+			delete(f.Who, id)
+		}
 	})
 }
 
@@ -89,7 +97,7 @@ func (a *App) accounts() []wire.Account {
 	out := []wire.Account{}
 	for _, x := range a.cfg.Accounts {
 		u := a.usage[x.ID]
-		u.ID, u.Name, u.Kind = x.ID, x.Name, x.Kind
+		u.ID, u.Name, u.Kind, u.Sandbox = x.ID, x.Name, x.Kind, x.Sandbox || x.Kind == wire.Own
 		if u.Models == nil {
 			u.Models = []wire.Model{}
 		}

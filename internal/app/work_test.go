@@ -90,7 +90,7 @@ func TestForget(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		a.cfg.Folder = c.linked
+		a.cfg.Folders = []wire.Folder{{Path: c.linked, Direct: true}}
 		a.do(t.Context(), wire.Command{Type: wire.Forget, Session: c.session, ID: c.session})
 		a.works.pending.Wait()
 		if _, err := os.Stat(dir); (err != nil) != c.goes {
@@ -101,6 +101,30 @@ func TestForget(t *testing.T) {
 		}
 		if last := a.outbox.queue[len(a.outbox.queue)-1]; last.Event.Kind != wire.Got || last.Event.ID != "forget:"+c.session {
 			t.Errorf("not confirmed: %+v", last)
+		}
+	}
+}
+
+// The server cannot bring a session under the rights of another folder or place.
+func TestASessionStaysWhereItIs(t *testing.T) {
+	a, err := Open(Options{Dir: t.TempDir(), Agent: &agent.Host{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.outbox.file.Close()
+	is := work{Folder: t.TempDir(), Account: "a", Place: wire.Direct}
+	a.works.change("s", func(w *work) { *w = is })
+	for _, c := range []wire.Command{
+		{Session: "s", Folder: is.Folder, Account: "b", Place: wire.Sandbox},
+		{Session: "s", Folder: t.TempDir(), Account: "b", Place: wire.Direct},
+	} {
+		a.prepare(t.Context(), c, agent.Job{Session: "s"})
+		a.works.pending.Wait()
+		if w := a.works.get("s"); w.Folder != is.Folder || w.Place != is.Place || w.Account != is.Account {
+			t.Errorf("it moved: %+v", w)
+		}
+		if last := a.outbox.queue[len(a.outbox.queue)-1]; last.Event.Kind != wire.Stopped {
+			t.Errorf("nobody hears of it: %+v", last)
 		}
 	}
 }

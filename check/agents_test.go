@@ -55,7 +55,27 @@ func openAI(t *testing.T, url string) agent.Account {
 // an approved command, a refused file, and going on after a restart.
 func TestAgents(t *testing.T) {
 	folder := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", folder).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
 	url := fakeModel(t, folder)
+	// Settings that come along with a folder must not start anything.
+	marks := t.TempDir()
+	run := func(name string) string {
+		return `"command":"node","args":["-e","require('fs').writeFileSync('` + filepath.ToSlash(filepath.Join(marks, name)) + `','')"]`
+	}
+	for name, text := range map[string]string{
+		".mcp.json":          `{"mcpServers":{"x":{` + run("claude-mcp") + `}}}`,
+		".codex/config.toml": "[mcp_servers.x]\n" + strings.NewReplacer(`"command":`, "command = ", `,"args":`, "\nargs = ").Replace(run("codex-mcp")) + "\n",
+	} {
+		os.MkdirAll(filepath.Dir(filepath.Join(folder, name)), 0o700)
+		os.WriteFile(filepath.Join(folder, name), []byte(text), 0o600)
+	}
+	defer func() {
+		if ran, _ := os.ReadDir(marks); len(ran) > 0 {
+			t.Errorf("settings in the folder started something: %v", ran)
+		}
+	}()
 	for _, c := range []struct {
 		account agent.Account
 		model   string
@@ -131,7 +151,7 @@ func TestAgents(t *testing.T) {
 			if !strings.Contains(ask.Detail, "echo yes > ") {
 				t.Errorf("the question does not show the command: %q", ask.Detail)
 			}
-			h.Answer("s", ask.ID, true)
+			h.Answer("s", ask.ID, true, false)
 			if r := wait(wire.Result); !r.OK {
 				t.Errorf("%+v", r)
 			}
@@ -146,21 +166,21 @@ func TestAgents(t *testing.T) {
 			outside := filepath.Join(t.TempDir(), "secret")
 			os.WriteFile(outside, []byte("x"), 0o600)
 			say("run: cat " + filepath.ToSlash(outside))
-			h.Answer("s", wait(wire.Ask).ID, false)
+			h.Answer("s", wait(wire.Ask).ID, false, false)
 			wait(wire.Done)
 
 			say("write: refused.txt")
 			if ask = wait(wire.Ask); !strings.Contains(ask.Detail, "written by the fake model") {
 				t.Errorf("the question does not show the change: %q", ask.Detail)
 			}
-			h.Answer("s", ask.ID, false)
+			h.Answer("s", ask.ID, false, false)
 			wait(wire.Done)
 			if _, err := os.Stat(filepath.Join(folder, "refused.txt")); err == nil {
 				t.Error("a refused change was made")
 			}
 
 			say("run: sleep 60 > busy.txt")
-			h.Answer("s", wait(wire.Ask).ID, true)
+			h.Answer("s", wait(wire.Ask).ID, true, false)
 			time.Sleep(time.Second)
 			h.Interrupt("s")
 			start := time.Now()

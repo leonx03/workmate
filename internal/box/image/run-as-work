@@ -1,0 +1,14 @@
+#!/bin/bash -p
+# Runs the real program as "work". The first argument is what it was called as.
+umask 002
+proxy=http://127.0.0.1:3128
+name=${1##*/}; shift
+export HOME=/work/.home USER=work LOGNAME=work SHELL=/bin/bash LANG=C.UTF-8 TERM=dumb \
+  PATH=/work/.home/.local/bin:/usr/local/bin:/usr/bin:/bin npm_config_prefix=/work/.home/.local \
+  HTTP_PROXY=$proxy HTTPS_PROXY=$proxy http_proxy=$proxy https_proxy=$proxy NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 \
+  NODE_USE_ENV_PROXY=1 GIT_TERMINAL_PROMPT=0 GIT_EDITOR=true
+if [ "$name" = codex-hands ]; then
+  mkdir -p "$HOME/.codex"
+  exec /usr/local/bin/codex -c analytics.enabled=false exec-server --listen ws://127.0.0.1:4500
+fi
+exec "/usr/bin/$name" "$@"

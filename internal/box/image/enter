@@ -1,0 +1,12 @@
+#!/bin/bash -p
+# Starts a program for the app: as "login" with an agent, or as "work".
+# The agent may change to "work" and may stop what runs as "work". It gets no
+# other rights, and what runs as "work" gets none at all.
+umask 002
+who=$1; shift
+if [ "$who" = login ]; then
+  export HOME=/login USER=login SHELL=/opt/box/bin/bash PATH=/opt/box/bin:/usr/local/bin:/usr/bin:/bin
+  caps=+kill,+setuid,+setgid
+  exec setpriv --reuid=1001 --regid=1000 --clear-groups --inh-caps=$caps --ambient-caps=$caps -- "$@"
+fi
+PATH=/usr/local/bin:/usr/bin:/bin exec /opt/box/bin/bash -c 'exec "$@"' work "$@"

@@ -161,7 +161,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	}
 	switch ev.Kind {
 	case wire.Created:
-		s.sum.Title, s.sum.Computer, s.sum.Folder = ev.Text, ev.Computer, ev.Folder
+		s.sum.Title, s.sum.Computer, s.sum.Folder, s.sum.Place = ev.Text, ev.Computer, ev.Folder, ev.Place
 	case wire.User:
 		s.sum.Account, s.sum.Model, s.sum.Effort, s.sum.Auto, s.sum.Own = ev.Account, ev.Model, ev.Effort, ev.Auto, ev.Own
 		if s.sum.State != wire.Asking {
@@ -239,7 +239,7 @@ func (s *Store) Create(row wire.Session, text, by string) (string, []wire.Event,
 	id := NewID()
 	ses := fresh(filepath.Join(s.dir, id+".jsonl"), id)
 	evs, err := ses.add([]wire.Event{
-		{Kind: wire.Created, Text: row.Title, Computer: row.Computer, Folder: row.Folder},
+		{Kind: wire.Created, Text: row.Title, Computer: row.Computer, Folder: row.Folder, Place: row.Place},
 		{Kind: wire.User, ID: NewID(), Text: text, By: by, Account: row.Account, Model: row.Model, Effort: row.Effort, Auto: row.Auto, Own: row.Own},
 	})
 	if err != nil {
@@ -325,19 +325,21 @@ func (s *Store) Append(id string, evs ...wire.Event) ([]wire.Event, error) {
 	return ses.add(evs)
 }
 
-// AnswerAsk stores an answer, but only to a question that is still open.
-func (s *Store) AnswerAsk(id string, ev wire.Event) ([]wire.Event, bool, error) {
+// AnswerAsk stores an answer, but only to a question that is still open. With
+// here it says that this one can only be approved at the computer itself.
+func (s *Store) AnswerAsk(id string, ev wire.Event) (evs []wire.Event, open, here bool, err error) {
 	ses, err := s.get(id)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
-	if _, open := ses.asks[ev.ID]; !open {
-		return nil, false, nil
+	ask, open := ses.asks[ev.ID]
+	if !open || ask.Here && ev.OK {
+		return nil, false, open, nil
 	}
-	evs, err := ses.addLocked([]wire.Event{ev})
-	return evs, err == nil, err
+	evs, err = ses.addLocked([]wire.Event{ev})
+	return evs, err == nil, false, err
 }
 
 func (s *session) add(evs []wire.Event) ([]wire.Event, error) {

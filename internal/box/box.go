@@ -1,0 +1,360 @@
+// Package box runs agents in a sandbox: a container without a network, without
+// any folder of this computer, and with one way out that the app watches.
+package box
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"embed"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os/exec"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+)
+
+//go:embed image
+var files embed.FS
+
+const (
+	memory    = "4g"
+	processes = "1000"
+	startTime = 40 * time.Second
+	buildTime = 20 * time.Minute
+)
+
+// Login is the folder that only the agent itself can read, and MCP the file
+// that tells Claude Code about the tools of Workmate.
+const (
+	Login = "/login"
+	Work  = "/work"
+	MCP   = "/opt/box/mcp.json"
+)
+
+// Engine is Docker on this computer.
+type Engine struct {
+	Name string // in front of what it makes; empty is "workmate"
+
+	mu    sync.Mutex
+	path  []string // the command, with what comes before the arguments
+	image string
+}
+
+// ErrNone says that this computer cannot run a sandbox.
+var ErrNone = errors.New("the sandbox needs Docker, which does not answer on this computer")
+
+func (e *Engine) name() string {
+	if e.Name == "" {
+		return "workmate"
+	}
+	return e.Name
+}
+
+// find looks for a Docker that answers. On Windows it can also be inside WSL.
+func (e *Engine) find(ctx context.Context) ([]string, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	works := func(cmd ...string) bool {
+		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		c := exec.CommandContext(ctx, cmd[0], append(cmd[1:len(cmd):len(cmd)], "version", "--format", "{{.Server.Os}}")...)
+		c.WaitDelay = time.Second
+		quiet(c)
+		out, err := c.Output()
+		return err == nil && strings.TrimSpace(string(out)) == "linux"
+	}
+	if e.path != nil {
+		return e.path, nil
+	}
+	if p, err := exec.LookPath("docker"); err == nil && works(p) {
+		e.path = []string{p}
+		return e.path, nil
+	}
+	if runtime.GOOS == "windows" {
+		if wsl, err := exec.LookPath("wsl.exe"); err == nil {
+			c := exec.CommandContext(ctx, wsl, "--list", "--quiet")
+			quiet(c)
+			list, _ := c.Output()
+			for _, d := range strings.Fields(strings.ReplaceAll(string(list), "\x00", "")) {
+				if cmd := []string{wsl, "-d", d, "-u", "root", "--exec", "docker"}; !strings.HasPrefix(d, "docker-desktop") && works(cmd...) {
+					e.path = cmd
+					return e.path, nil
+				}
+			}
+		}
+	}
+	return nil, ErrNone
+}
+
+func (e *Engine) command(ctx context.Context, args ...string) (*exec.Cmd, error) {
+	path, err := e.find(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c := exec.CommandContext(ctx, path[0], append(path[1:len(path):len(path)], args...)...)
+	c.WaitDelay = 5 * time.Second
+	quiet(c)
+	return c, nil
+}
+
+func run(c *exec.Cmd, err error) ([]byte, error) {
+	if err != nil {
+		return nil, err
+	}
+	var out, problem bytes.Buffer
+	if c.Stdout == nil {
+		c.Stdout = &out
+	}
+	c.Stderr = &problem
+	if err := c.Run(); err != nil {
+		text := strings.TrimSpace(problem.String())
+		if len(text) > 1500 {
+			text = "… " + strings.ToValidUTF8(text[len(text)-1500:], "")
+		}
+		return nil, fmt.Errorf("%s (%w)", text, err)
+	}
+	return out.Bytes(), nil
+}
+
+// pack packs the files of the image, and names them by what is in them.
+func pack() ([]byte, string) {
+	var b bytes.Buffer
+	t := tar.NewWriter(&b)
+	list, _ := files.ReadDir("image")
+	for _, f := range list {
+		data, _ := files.ReadFile("image/" + f.Name())
+		data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+		t.WriteHeader(&tar.Header{Name: f.Name(), Mode: 0o755, Size: int64(len(data))})
+		t.Write(data)
+	}
+	t.Close()
+	sum := sha256.Sum256(b.Bytes())
+	return b.Bytes(), hex.EncodeToString(sum[:6])
+}
+
+// Prepare makes sure that the image is there. The first time that takes some
+// minutes, because it downloads the agents.
+func (e *Engine) Prepare(ctx context.Context) error {
+	data, version := pack()
+	image := "workmate-sandbox:" + version
+	if _, err := e.find(ctx); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.image == image {
+		return nil
+	}
+	cmd := func(ctx context.Context, args ...string) *exec.Cmd {
+		c := exec.CommandContext(ctx, e.path[0], append(e.path[1:len(e.path):len(e.path)], args...)...)
+		c.WaitDelay = 5 * time.Second
+		quiet(c)
+		return c
+	}
+	if _, err := run(cmd(ctx, "image", "inspect", "--format", "{{.Id}}", image), nil); err != nil {
+		ctx, cancel := context.WithTimeout(ctx, buildTime)
+		defer cancel()
+		c := cmd(ctx, "build", "--quiet", "--tag", image, "-")
+		c.Stdin = bytes.NewReader(data)
+		if _, err := run(c, nil); err != nil {
+			return fmt.Errorf("the sandbox could not be built: %w", err)
+		}
+	}
+	e.image = image
+	return nil
+}
+
+// Box is one running sandbox.
+type Box struct {
+	engine *Engine
+	name   string
+	run    *exec.Cmd
+	stdin  io.Closer
+	over   chan struct{}
+	once   sync.Once
+	secret string
+}
+
+// Start starts a sandbox for a session, with the sign-in of an account. Both
+// keep their files from one time to the next.
+func (e *Engine) Start(ctx context.Context, session, account string, gate *Gate) (*Box, error) {
+	if err := e.Prepare(ctx); err != nil {
+		return nil, err
+	}
+	b := &Box{engine: e, name: e.name() + "-" + strings.ToLower(rand.Text()[:12]), over: make(chan struct{}), secret: rand.Text()}
+	gate.Secret = b.secret
+	args := []string{"run", "--rm", "--interactive", "--name", b.name, "--pull", "never", "--log-driver", "none",
+		"--network", "none", "--cap-drop", "ALL", "--cap-add", "SETUID", "--cap-add", "SETGID", "--cap-add", "KILL",
+		"--security-opt", "no-new-privileges", "--pids-limit", processes, "--memory", memory, "--memory-swap", memory,
+		"--read-only", "--tmpfs", "/tmp:exec,mode=1777,size=2g",
+		"--volume", e.name() + "-login-" + account + ":" + Login}
+	if session != "" {
+		args = append(args, "--volume", e.volume(session)+":"+Work)
+	}
+	// Not with ctx: the sandbox lives as long as its agent.
+	c, err := e.command(context.WithoutCancel(ctx), append(args, e.image)...)
+	if err != nil {
+		return nil, err
+	}
+	stdin, err := c.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := c.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	var problem bytes.Buffer
+	c.Stderr = &problem
+	if err := c.Start(); err != nil {
+		return nil, err
+	}
+	b.run, b.stdin = c, stdin
+	m := newMux(stdin)
+	go func() {
+		m.read(stdout)
+		c.Wait()
+		close(b.over)
+	}()
+	go (&http.Server{Handler: gate, ReadHeaderTimeout: time.Minute}).Serve(m)
+	select {
+	case <-m.hello:
+		return b, nil
+	case <-b.over:
+		return nil, fmt.Errorf("the sandbox did not start: %s", strings.TrimSpace(problem.String()))
+	case <-time.After(startTime):
+		b.Close()
+		return nil, errors.New("the sandbox did not start in time")
+	case <-ctx.Done():
+		b.Close()
+		return nil, ctx.Err()
+	}
+}
+
+func (e *Engine) volume(session string) string { return e.name() + "-session-" + session }
+
+// Over reports whether the sandbox ended.
+func (b *Box) Over() bool {
+	select {
+	case <-b.over:
+		return true
+	default:
+		return false
+	}
+}
+
+// Close ends the sandbox and everything in it. The files stay.
+func (b *Box) Close() {
+	b.once.Do(func() {
+		b.stdin.Close() // its relay sees that, and is the first process
+		go func() {
+			select {
+			case <-b.over:
+			case <-time.After(5 * time.Second):
+				run(b.engine.command(context.Background(), "kill", b.name))
+			}
+		}()
+	})
+}
+
+// Agent makes the command that runs an agent, as the user with the sign-in.
+func (b *Box) Agent(ctx context.Context, dir string, env []string, args ...string) (*exec.Cmd, error) {
+	proxy := "http://agent:" + b.secret + "@127.0.0.1:3128"
+	env = append([]string{"HTTPS_PROXY=" + proxy, "HTTP_PROXY=" + proxy, "https_proxy=" + proxy, "http_proxy=" + proxy, "LANG=C.UTF-8"}, env...)
+	return b.exec(ctx, "login", dir, env, args...)
+}
+
+// Command makes a command that runs as the agent's own commands do.
+func (b *Box) Command(ctx context.Context, dir string, args ...string) (*exec.Cmd, error) {
+	return b.exec(ctx, "work", dir, nil, args...)
+}
+
+func (b *Box) exec(ctx context.Context, who, dir string, env []string, args ...string) (*exec.Cmd, error) {
+	all := []string{"exec", "--interactive", "--user", "0:0", "--workdir", dir}
+	for _, e := range env {
+		all = append(all, "--env", e)
+	}
+	return b.engine.command(ctx, append(append(all, b.name, "/opt/box/enter", who), args...)...)
+}
+
+// TakeIn gives the session its own copy of a repository, if it has none yet.
+// The bundle comes from the real one, in which nothing changes.
+func (b *Box) TakeIn(ctx context.Context, folder, commit, branch, name, email, origin string, bundle func(io.Writer) error) error {
+	c, err := b.Command(ctx, "/", "/opt/box/take-in", folder, commit, branch, name, email, origin)
+	if err != nil {
+		return err
+	}
+	r, w := io.Pipe()
+	c.Stdin = r
+	var bad error
+	made := make(chan struct{})
+	go func() { bad = bundle(w); w.CloseWithError(bad); close(made) }()
+	_, err = run(c, nil)
+	r.Close()
+	<-made
+	if bad != nil && !errors.Is(bad, io.ErrClosedPipe) {
+		return bad
+	}
+	return err
+}
+
+// Has reports whether the session has its copy already.
+func (b *Box) Has(ctx context.Context, folder string) bool {
+	_, err := run(b.Command(ctx, "/", "test", "-d", Work+"/"+folder+"/.git"))
+	return err == nil
+}
+
+// Clean reports whether nothing would be lost with the files of the session:
+// all is committed, and the app has those commits.
+func (b *Box) Clean(ctx context.Context, folder, since string) (bool, error) {
+	out, err := run(b.Command(ctx, "/", "/opt/box/clean", folder, since))
+	return strings.TrimSpace(string(out)) == "clean", err
+}
+
+// Forget removes the files of a session. Its sandbox must have ended.
+func (e *Engine) Forget(ctx context.Context, session string) error {
+	_, err := run(e.command(ctx, "volume", "rm", "--force", e.volume(session)))
+	return err
+}
+
+const maxBundle = 1 << 30
+
+// GiveBack writes the commits since a known one as a bundle. It reports
+// whether there were any. The bundle was made by the other side of the wall,
+// so whoever reads it must not trust it.
+func (b *Box) GiveBack(ctx context.Context, folder, since string, w io.Writer) (bool, error) {
+	c, err := b.Command(ctx, "/", "/opt/box/give-back", folder, since)
+	if err != nil {
+		return false, err
+	}
+	l := &limited{w: w, left: maxBundle}
+	c.Stdout = l
+	_, err = run(c, nil)
+	return l.left < maxBundle, err
+}
+
+type limited struct {
+	w    io.Writer
+	left int64
+}
+
+func (l *limited) Write(p []byte) (int, error) {
+	if l.left -= int64(len(p)); l.left < 0 {
+		return 0, errors.New("too much at once")
+	}
+	return l.w.Write(p)
+}
+
+// Real tells where a path in the sandbox really leads, for the agent.
+func (b *Box) Real(ctx context.Context, path string) (string, error) {
+	out, err := run(b.exec(ctx, "login", "/", nil, "/usr/bin/realpath", "--canonicalize-missing", "--", path))
+	return strings.TrimSuffix(string(out), "\n"), err
+}

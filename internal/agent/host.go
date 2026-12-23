@@ -4,10 +4,12 @@ package agent
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -33,8 +36,32 @@ type Host struct {
 	Env    []string // extra environment, for tests
 	Emit   func(session string, ev wire.Event)
 
+	// Decide says whether an agent may do something: wire.Yes, wire.Asks or
+	// wire.No. Without it, a person is asked everything.
+	Decide func(session string, a Action) string
+	Tools  []Tool // of Workmate itself
+	Call   func(session, tool string, input json.RawMessage) (answer string, ok bool)
+
 	mu  sync.Mutex
 	all map[string]*run
+}
+
+// Action is what an agent wants to do.
+type Action struct {
+	What  string   // wire.Write, wire.Run, wire.Net, or something else that is always asked
+	Paths []string // the files, if it says which
+}
+
+// Tool is something an agent can ask of Workmate.
+type Tool struct {
+	Name, Description string
+	Input             map[string]any // JSON schema
+}
+
+// Place is where an agent runs, if that is not on the computer itself.
+type Place interface {
+	Agent(ctx context.Context, dir string, env []string, args ...string) (*exec.Cmd, error)
+	Close()
 }
 
 // Account is one place where models come from, on this computer.
@@ -45,17 +72,31 @@ type Account struct {
 	Dir  string `json:"dir"`           // where the agent keeps its sign-in; empty is its own choice
 	URL  string `json:"url,omitempty"` // of a server with own models
 	Key  string `json:"key,omitempty"` // for that server, if it wants one
+
+	Sandbox bool `json:"sandbox,omitempty"` // it signed in for the sandbox too, where the sign-in stays
 }
 
 // Job says where and how the agent of a session runs.
 type Job struct {
 	Session      string
 	Folder       string
+	Linked       string // the folder that Folder is a copy of, if it is one
 	Account      Account
-	Model        string // empty is the first choice of the account
-	Effort       string // the same
-	Conversation string // to go on with
-	History      string // what was said before, for a new conversation
+	Model        string   // empty is the first choice of the account
+	Effort       string   // the same
+	Conversation string   // to go on with
+	History      string   // what was said before, for a new conversation
+	Boxed        bool     // it works in a sandbox, and never outside one
+	Box          Place    // that sandbox, if the agent has to start; Send takes it over
+	Hidden       []string // folders inside this one that the agent may not read
+}
+
+// ErrNoBox says that the agent has to start in a sandbox, but got none.
+var ErrNoBox = errors.New("the sandbox of this session is gone")
+
+// Command makes a command of the agent in the sandbox of a job.
+func (j Job) Command(ctx context.Context, args ...string) (*exec.Cmd, error) {
+	return j.Box.Agent(ctx, j.Folder, boxEnv(j.Account), args...)
 }
 
 const closed = "Workmate stopped the agent on this computer"
@@ -68,12 +109,14 @@ type run struct {
 	cmd     *exec.Cmd
 	stderr  *tail
 	p       protocol
+	box     Place
 
 	mu    sync.Mutex // guards stdin and the fields below, and those of p
 	stdin io.WriteCloser
-	asks  map[string]json.RawMessage // open questions, with what p needs to answer
-	turns int                        // messages not answered yet
-	queue []turn                     // of those, the ones that wait for the current turn
+	asks  map[string]question // that are open
+	stale bool                // its next message needs a new agent
+	turns int                 // messages not answered yet
+	queue []turn              // of those, the ones that wait for the current turn
 	idle  *time.Timer
 	began time.Time
 	asked time.Time     // since when a person is asked something
@@ -81,6 +124,13 @@ type run struct {
 	ended string        // why Workmate stopped it, if it did
 
 	gone chan struct{} // closed when the program has ended
+}
+
+// question waits for a person.
+type question struct {
+	raw  json.RawMessage // what p needs to answer
+	here bool            // only at this computer it can be approved
+	done chan bool       // for a question of Workmate itself, instead of p
 }
 
 type turn struct{ text, model, effort string }
@@ -127,24 +177,26 @@ func (h *Host) program(kind string) (string, error) {
 // env is the environment of an agent. A key that happens to be set would win
 // from the account that was chosen, so those do not come along.
 func (h *Host) env(a Account) []string {
-	env := append(slices.DeleteFunc(os.Environ(), func(e string) bool {
+	return append(append(slices.DeleteFunc(os.Environ(), func(e string) bool {
 		name, _, _ := strings.Cut(e, "=")
 		return slices.Contains([]string{"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_OAUTH_TOKEN",
 			"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL",
 			"OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"}, strings.ToUpper(name))
-	}), h.Env...)
+	}), h.Env...), accountEnv(a, a.Dir, a.URL, a.Key)...)
+}
+
+func accountEnv(a Account, dir, url, key string) (env []string) {
 	switch {
 	case a.Kind == wire.OpenAI:
-		env = append(env, "CODEX_HOME="+a.Dir)
-	case a.Dir != "":
-		env = append(env, "CLAUDE_CONFIG_DIR="+a.Dir)
+		env = append(env, "CODEX_HOME="+dir)
+	case dir != "":
+		env = append(env, "CLAUDE_CONFIG_DIR="+dir)
 	}
 	if a.Kind == wire.Own {
-		key := a.Key
 		if key == "" {
 			key = "none"
 		}
-		env = append(env, "ANTHROPIC_BASE_URL="+a.URL, "ANTHROPIC_AUTH_TOKEN="+key, "ANTHROPIC_API_KEY=",
+		env = append(env, "ANTHROPIC_BASE_URL="+url, "ANTHROPIC_AUTH_TOKEN="+key, "ANTHROPIC_API_KEY=",
 			"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "CLAUDE_CODE_ATTRIBUTION_HEADER=0",
 			"API_FORCE_IDLE_TIMEOUT=0") // an own computer may think for long
 	}
@@ -171,6 +223,21 @@ func (h *Host) Send(j Job, text string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	r := h.all[j.Session]
+	used := false
+	defer func() {
+		if j.Box != nil && !used {
+			j.Box.Close()
+		}
+	}()
+	if r != nil && r.isStale() {
+		if !r.rest() {
+			return errors.New("the rights of this folder changed; send this again when the answer is finished")
+		}
+		r = nil
+	}
+	if r != nil && (r.box != nil) != j.Boxed {
+		return errors.New("a session cannot move into or out of the sandbox")
+	}
 	if r != nil && r.account.ID != j.Account.ID {
 		if !r.rest() {
 			return errors.New("the other account is still busy with this session")
@@ -184,6 +251,7 @@ func (h *Host) Send(j Job, text string) error {
 	if err != nil {
 		return err
 	}
+	used = true
 	if h.all == nil {
 		h.all = map[string]*run{}
 	}
@@ -195,25 +263,46 @@ func (h *Host) Send(j Job, text string) error {
 }
 
 func (h *Host) start(j Job) (*run, error) {
-	path, err := h.program(j.Account.Kind)
-	if err != nil {
-		return nil, err
+	// The agent can stop after Ready said that it runs. It must not start on
+	// the computer itself then, where the rights of a sandbox are too wide.
+	if j.Boxed != (j.Box != nil) {
+		return nil, ErrNoBox
 	}
-	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, stderr: &tail{}, asks: map[string]json.RawMessage{}, gone: make(chan struct{})}
-	args := codexArgs
-	env := h.env(j.Account)
+	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, box: j.Box, stderr: &tail{}, asks: map[string]question{}, gone: make(chan struct{})}
+	args := codexArgs(j)
+	var env []string
+	if j.Box != nil {
+		env = boxEnv(j.Account)
+	} else {
+		env = h.env(j.Account)
+	}
 	if j.Account.Kind == wire.OpenAI {
 		r.p = newCodex(r, j)
 	} else {
 		r.p = &claude{r: r, model: j.Model, effort: j.Effort}
-		args = claudeArgs(j.Conversation, j.Model, j.Effort)
+		args = claudeArgs(j)
 		if j.Account.Kind == wire.Own {
 			env = append(env, ownModel(j.Account, j.Model)...)
 		}
 	}
-	r.cmd = exec.Command(path, args...)
-	r.cmd.Dir = j.Folder
-	r.cmd.Env = env
+	if j.Box != nil {
+		name := "claude"
+		if j.Account.Kind == wire.OpenAI {
+			name = "codex"
+		}
+		var err error
+		if r.cmd, err = j.Box.Agent(context.Background(), j.Folder, env, append([]string{name}, args...)...); err != nil {
+			return nil, err
+		}
+	} else {
+		path, err := h.program(j.Account.Kind)
+		if err != nil {
+			return nil, err
+		}
+		r.cmd = exec.Command(path, args...)
+		r.cmd.Dir = j.Folder
+		r.cmd.Env = env
+	}
 	r.cmd.Stderr = r.stderr
 	r.cmd.WaitDelay = 5 * time.Second
 	ownGroup(r.cmd)
@@ -261,10 +350,7 @@ func (r *run) finish(problem string, emit func(wire.Event)) {
 	r.mu.Lock()
 	r.turns = max(r.turns-1, 0)
 	took := time.Since(r.began)
-	if len(r.asks) > 0 {
-		clear(r.asks)
-		r.asksChanged()
-	}
+	r.dropAsks()
 	took -= r.spent
 	r.began, r.spent = time.Now(), 0
 	if r.turns == 0 {
@@ -307,8 +393,9 @@ func (h *Host) get(session string) *run {
 }
 
 // Answer approves or refuses an open question. It reports whether the
-// question was still open.
-func (h *Host) Answer(session, id string, ok bool) bool {
+// question was still open. Some questions can only be approved here, at this
+// computer; a refusal counts from everywhere.
+func (h *Host) Answer(session, id string, ok, here bool) bool {
 	r := h.get(session)
 	if r == nil {
 		return false
@@ -316,12 +403,86 @@ func (h *Host) Answer(session, id string, ok bool) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	asked, open := r.asks[id]
-	if !open {
+	if !open || ok && asked.here && !here {
 		return false
 	}
 	delete(r.asks, id)
 	r.asksChanged()
-	return r.p.answer(id, asked, ok) == nil
+	if asked.done != nil {
+		asked.done <- ok
+		return true
+	}
+	return r.p.answer(id, asked.raw, ok) == nil
+}
+
+// Ask puts a question of Workmate itself in a session and waits for the
+// answer. Without a turn that waits for it, the answer is no.
+func (h *Host) Ask(session string, ev wire.Event) bool {
+	r := h.get(session)
+	if r == nil {
+		return false
+	}
+	ev.Kind, ev.ID = wire.Ask, fmt.Sprint("workmate-", time.Now().UnixNano())
+	q := question{here: ev.Here, done: make(chan bool, 1)}
+	r.mu.Lock()
+	if r.turns == 0 || r.stdin == nil {
+		r.mu.Unlock()
+		return false
+	}
+	r.asks[ev.ID] = q
+	r.asksChanged()
+	h.Emit(session, ev)
+	r.mu.Unlock()
+	return <-q.done
+}
+
+// dropAsks forgets the open questions, because nobody waits for them any more.
+func (r *run) dropAsks() {
+	for _, q := range r.asks {
+		if q.done != nil {
+			q.done <- false
+		}
+	}
+	clear(r.asks)
+	r.asksChanged()
+}
+
+// decide says whether an agent may do something without asking a person.
+func (r *run) decide(a Action) string {
+	if r.host.Decide == nil {
+		return wire.Asks
+	}
+	return r.host.Decide(r.session, a)
+}
+
+// Ready reports whether the agent of a session runs and can take a message.
+func (h *Host) Ready(session, account string) bool {
+	r := h.get(session)
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.stdin != nil && !r.stale && r.account.ID == account
+}
+
+// Renew lets a session start a new agent at its next message, because what
+// holds for the current one changed. With a reason it also stops at once.
+func (h *Host) Renew(session, why string) {
+	if r := h.get(session); r != nil {
+		r.mu.Lock()
+		r.stale = true
+		r.mu.Unlock()
+		if why != "" && !r.rest() {
+			r.stop(why)
+		}
+	}
+}
+
+func (r *run) isStale() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.stale
 }
 
 // asksChanged keeps the time that the agent waits for a person out of the
@@ -380,6 +541,9 @@ func (r *run) stop(why string) {
 	r.mu.Lock()
 	r.ended = why
 	r.mu.Unlock()
+	if r.box != nil {
+		r.box.Close()
+	}
 	killGroup(r.cmd)
 }
 
@@ -393,6 +557,9 @@ func (r *run) rest() bool {
 	if r.stdin != nil {
 		r.stdin.Close()
 		r.stdin = nil
+		if r.box != nil { // its sandbox takes memory, so that does not wait long
+			time.AfterFunc(3*time.Second, r.box.Close)
+		}
 	}
 	return true
 }
@@ -410,9 +577,13 @@ func (r *run) read(out io.Reader) {
 		}
 	}
 	err := r.cmd.Wait()
+	if r.box != nil {
+		r.box.Close()
+	}
 	r.mu.Lock()
 	busy, why := r.turns > 0, r.ended
 	r.stdin, r.turns = nil, 0
+	r.dropAsks()
 	r.mu.Unlock()
 	r.host.mu.Lock()
 	if r.host.all[r.session] == r {
@@ -461,4 +632,22 @@ func (t *tail) last() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return strings.TrimSpace(strings.ToValidUTF8(string(t.buf), ""))
+}
+
+// boxNote tells an agent about the sandbox, so that it does not have to find
+// out. It is no wall.
+const boxNote = `You work in a sandbox that Workmate made: a container with its own copy of the user's repository. ` +
+	`Only commits leave it. After each turn Workmate puts the new commits of the current branch in the user's repository, so commit finished work and stay on this branch. ` +
+	`There is no sign-in here: to push, use the push tool of Workmate, not git push. ` +
+	`A command that uses the internet waits until the user allows that host, and fails if they do not. ` +
+	`If you need other rights, propose them with propose_setup.`
+
+// boxEnv is what an agent in a sandbox needs to know. Its key, if any, stays
+// outside: the way out of the sandbox adds it.
+func boxEnv(a Account) []string {
+	where := "http://" + box.OwnHost
+	if u, err := url.Parse(a.URL); err == nil {
+		where += u.Path
+	}
+	return accountEnv(a, box.Login, where, "")
 }

@@ -4,7 +4,7 @@ One place for your AI sessions, on every device and with every model.
 
 Start a session on one computer, follow it on your phone and go on with it on another computer, with Claude, ChatGPT or a model you run yourself. You run Workmate yourself: your sessions stay on your own server.
 
-**Status: first version, for testing.** Claude, ChatGPT or your own model in one empty test folder, followed and answered from a phone. Do not use it for real work yet: see [Safety](docs/plan.md#safety).
+**Status: early version, for testing.** Claude, ChatGPT or your own model in the folders you link, in a sandbox or directly on the computer, followed and answered from a phone. Read [Safety](docs/plan.md#safety) before you use it for real work.
 
 ## What it is built around
 
@@ -27,8 +27,8 @@ You need [Tailscale](https://tailscale.com) (a free account is enough), Docker f
 2. **Phone.** Switch Tailscale on and open the address from the log, such as `http://workmate.example.ts.net/`. The page says that it waits. Add it to your home screen, so you type this only once. The short `http://workmate/` works on most computers, but not on every phone.
 3. **Approve the phone.** `docker compose exec server workmate-server approve`
 4. **App.** Start `workmate` on the computer and sign in once in the browser that opens. On the phone, choose **Link**.
-5. **Folder.** In the app: **Settings**, **Make one for me**.
-6. **Accounts.** In the same place, add the accounts of Claude and ChatGPT that you want to use, or the address of a server with own models. In the chat you choose which one works.
+5. **Accounts.** In the app: **Settings**. Add the accounts of Claude and ChatGPT that you want to use, or the address of a server with own models.
+6. **Folder.** In the same place, choose a folder and who may work in it. Work in the sandbox needs Docker on that computer, a folder with git, and once per account a second sign-in: **Sign in for the sandbox**.
 
 Tailscale signs devices out after a while. For the server, choose **Disable key expiry** in Tailscale's list of machines.
 
@@ -41,7 +41,7 @@ The app is not released yet. Take it from the latest [build](https://github.com/
 
 ## Test it
 
-`go test ./...` takes seconds. `go test -tags check -v ./check` tries everything together: the server in its container, the app, Claude Code and a phone, on a made-up network with a fake model.
+`go test ./...` takes seconds. `go test -tags check -v ./check` tries everything together: the server in its container, the app, Claude Code and a phone, on a made-up network with a fake model. It also lets the agents try to get out of the sandbox.
 
 ## Read more
 
