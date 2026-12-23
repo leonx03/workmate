@@ -154,7 +154,7 @@ func readClaude(line []byte, out *wire.Account) bool {
 		var real []string
 		for _, x := range r.Models {
 			if x.ID != "default" { // which model that is may change
-				out.Models = append(out.Models, wire.Model{ID: x.ID, Name: modelName(x.Name, x.Real), Efforts: x.Efforts})
+				out.Models = append(out.Models, wire.Model{ID: x.ID, Name: modelName(x.Name, x.Real), Real: x.Real, Efforts: x.Efforts})
 				if x.Real == "" {
 					x.Real = x.ID
 				}
@@ -306,8 +306,8 @@ func ownModels(ctx context.Context, a Account) (map[string]int, []wire.Model, er
 	}
 	sizes, out := map[string]int{}, []wire.Model{}
 	for _, x := range m.Data {
-		out = append(out, wire.Model{ID: x.ID, Name: x.ID})
 		sizes[x.ID] = max(x.Size, x.Meta.Size)
+		out = append(out, wire.Model{ID: x.ID, Name: x.ID, Size: sizes[x.ID]})
 	}
 	return sizes, out, nil
 }

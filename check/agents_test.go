@@ -8,12 +8,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -84,7 +86,13 @@ func TestAgents(t *testing.T) {
 		t.Run(c.account.Kind, func(t *testing.T) {
 			var mu sync.Mutex
 			var evs []wire.Event
-			h := &agent.Host{Emit: func(_ string, ev wire.Event) { mu.Lock(); evs = append(evs, ev); mu.Unlock() }}
+			h := &agent.Host{Emit: func(_ string, ev wire.Event) { mu.Lock(); evs = append(evs, ev); mu.Unlock() },
+				Kinds: func(_ string, a agent.Action) []string {
+					if a.What != wire.Run {
+						return nil
+					}
+					return kinds.Of(a.Command, kinds.Where{Power: a.Power, Dir: a.Dir})
+				}}
 			defer h.Close()
 			// wait returns the first event of a kind, and forgets it and all before.
 			wait := func(kind string) wire.Event {
@@ -111,7 +119,7 @@ func TestAgents(t *testing.T) {
 			if err != nil || !look.SignedIn || len(look.Models) == 0 {
 				t.Fatalf("%+v %v", look, err)
 			}
-			job := agent.Job{Session: "s", Folder: folder, Account: c.account, Model: c.model, History: "User: the secret word is plum"}
+			job := agent.Job{Session: "s", Folder: folder, Account: c.account, Model: c.model, History: "User: the secret word is plum", Notes: "[[noted]]"}
 			say := func(text string) {
 				t.Helper()
 				if err := h.Send(job, text); err != nil {
@@ -140,6 +148,14 @@ func TestAgents(t *testing.T) {
 			}
 			job = was
 
+			// What the user wrote down reached the model at the start.
+			say("which notes?")
+			if ev := wait(wire.Text); ev.Text != "I know: [[noted]]" {
+				t.Errorf("%q", ev.Text)
+			}
+			wait(wire.Done)
+
+			asked := time.Now()
 			say("run: echo yes > " + c.account.Kind + ".txt")
 			ask := wait(wire.Ask)
 			made := filepath.Join(folder, c.account.Kind+".txt")
@@ -155,8 +171,9 @@ func TestAgents(t *testing.T) {
 			if r := wait(wire.Result); !r.OK {
 				t.Errorf("%+v", r)
 			}
-			if d := wait(wire.Done); d.MS >= waited.Milliseconds() {
-				t.Errorf("the turn took %d ms, with the wait for a person", d.MS)
+			// A slow computer may take its time; the wait itself does not count.
+			if d, most := wait(wire.Done), (time.Since(asked) - waited).Milliseconds(); d.MS > most {
+				t.Errorf("the turn took %d ms, with the wait for a person; without it at most %d", d.MS, most)
 			}
 			if _, err := os.Stat(made); err != nil {
 				t.Error(err)
@@ -166,7 +183,12 @@ func TestAgents(t *testing.T) {
 			outside := filepath.Join(t.TempDir(), "secret")
 			os.WriteFile(outside, []byte("x"), 0o600)
 			say("run: cat " + filepath.ToSlash(outside))
-			h.Answer("s", wait(wire.Ask).ID, false, false)
+			// Its kind is that of the command itself, also if Codex names a shell around it.
+			ask = wait(wire.Ask)
+			if !slices.Equal(ask.Kinds, []string{"run cat"}) {
+				t.Errorf("%q has the kinds %q", ask.Detail, ask.Kinds)
+			}
+			h.Answer("s", ask.ID, false, false)
 			wait(wire.Done)
 
 			say("write: refused.txt")
@@ -204,6 +226,30 @@ func TestAgents(t *testing.T) {
 				t.Errorf("%q", ev.Text)
 			}
 			wait(wire.Done)
+
+			// What it left running in the background goes with it.
+			if use := h.Memory()["s"]; use < 20<<20 || use > 2<<30 {
+				t.Errorf("the agent uses %d MB", use>>20)
+			} else {
+				t.Logf("the agent uses %d MB", use>>20)
+			}
+			beat := filepath.Join(folder, c.account.Kind+"-beat.txt")
+			say("run: (while true; do echo x >> " + c.account.Kind + "-beat.txt; sleep 0.2; done) > /dev/null 2>&1 & echo started")
+			h.Answer("s", wait(wire.Ask).ID, true, false)
+			wait(wire.Done)
+			size := func() int64 {
+				if st, err := os.Stat(beat); err == nil {
+					return st.Size()
+				}
+				return 0
+			}
+			h.Stop("s")
+			time.Sleep(500 * time.Millisecond)
+			before := size()
+			time.Sleep(time.Second)
+			if now := size(); now != before {
+				t.Errorf("a command goes on after its agent stopped: %d bytes, then %d", before, now)
+			}
 			h.Close()
 			if runtime.GOOS == "windows" {
 				time.Sleep(time.Second) // for the files to be let go

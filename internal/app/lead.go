@@ -1,0 +1,252 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/github"
+	"github.com/leonx03/workmate/internal/rights"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// ---- Sessions that lead others ----
+//
+// The server decides what a leading session may reach, for each request. Here
+// are only the tools, and the questions to a person.
+
+func text(about string) map[string]any { return map[string]any{"type": "string", "description": about} }
+
+func input(required []string, fields map[string]any) map[string]any {
+	return map[string]any{"type": "object", "required": required, "properties": fields}
+}
+
+var (
+	oneSession = map[string]any{"session": text("The name of the session, as show_sessions gives it.")}
+
+	leading = []agent.Tool{
+		{Name: "show_sessions", Description: "Shows the sessions in this folder and the folders in it, with their state and pull requests, and with which accounts, models and levels of effort you can start new ones.",
+			Input: input([]string{}, map[string]any{})},
+		{Name: "show_folders", Description: "Shows the folders in the folder of this session, or in one of those.",
+			Input: input([]string{}, map[string]any{"folder": text("Full path. Leave out for the folder of this session.")})},
+		{Name: "start_session", Description: "Starts a session that works on its own, in its own conversation and its own copy of the folder. It knows nothing of this conversation, so the task has to say it all: the goal, the exact files, when it is done, what to leave alone, and how long the report may be. You get a message when it is finished.",
+			Input: input([]string{"task", "title"}, map[string]any{
+				"task":    text("The whole message for the session."),
+				"title":   text("A few words for the list of the user."),
+				"folder":  text("Full path of the folder of this session or one in it. Leave out for the folder of this session."),
+				"skill":   text("Name of a skill that the session begins with."),
+				"account": text("Name of the account. Leave out for the account of this session."),
+				"model":   text("Name of the model, as show_sessions gives it. Leave out for the model of this session."),
+				"effort":  text("How hard the model thinks, as show_sessions gives it. Leave out for its usual level."),
+				"place":   map[string]any{"type": "string", "enum": []string{wire.Sandbox, wire.Direct}, "description": "Leave out for the sandbox, if the folder has it."},
+			})},
+		{Name: "read_session", Description: "Gives what a session said since its last message.", Input: input([]string{"session"}, oneSession)},
+		{Name: "message_session", Description: "Gives a session that is finished a next message. You get a message when it is finished again.",
+			Input: input([]string{"session", "text"}, map[string]any{"session": oneSession["session"], "text": text("The message.")})},
+		{Name: "stop_session", Description: "Stops the work of a session. Its conversation and files stay.", Input: input([]string{"session"}, oneSession)},
+		{Name: "archive_session", Description: "Closes a session that is finished: it goes out of the list, and the user can take it back.", Input: input([]string{"session"}, oneSession)},
+	}
+	merging = agent.Tool{Name: "merge_pull_request", Description: "Merges a pull request of one of the sessions. Only use this when the user asks for it. The user sees which one and approves or refuses.",
+		Input: input([]string{"repo", "number"}, map[string]any{
+			"repo":   text("owner/name"),
+			"number": map[string]any{"type": "integer"},
+			"method": map[string]any{"type": "string", "enum": []string{"merge", "squash", "rebase"}, "description": "Leave out for merge."},
+		})}
+	keeping = agent.Tool{Name: "keep_tasks", Description: "Keeps your list of tasks outside this conversation, so that it is still there when the conversation is shortened or another model goes on. The user sees it too. Always give the whole list, because it replaces the old one. show_sessions gives it back.",
+		Input: input([]string{"tasks"}, map[string]any{"tasks": map[string]any{"type": "array", "items": input([]string{"text", "state"}, map[string]any{
+			"text":  text("What has to be done."),
+			"done":  text("How to see that it is finished."),
+			"state": map[string]any{"type": "string", "enum": wire.TaskStates},
+			"note":  text("What came out of it, or why it is stuck, in one or two sentences."),
+		})}})}
+)
+
+// leadTools are the tools that come with a role.
+func leadTools(role string) []agent.Tool {
+	switch role {
+	case wire.Coordinator:
+		return append(append([]agent.Tool{}, leading...), merging)
+	case wire.Manager:
+		return append(append([]agent.Tool{}, leading...), keeping)
+	}
+	return nil
+}
+
+var leadDoes = map[string]string{"show_sessions": "look", "show_folders": "folders", "start_session": "start", "read_session": "read", "message_session": "send",
+	"stop_session": "stop", "archive_session": "archive", "keep_tasks": "tasks"}
+
+func (a *App) lead(session, tool string, in json.RawMessage) (string, bool) {
+	if tool == merging.Name {
+		return a.merge(session, in)
+	}
+	do := leadDoes[tool]
+	if do == "" {
+		return "unknown tool", false
+	}
+	var q struct {
+		Session, Task, Text, Title, Folder, Skill, Account, Model, Effort, Place string
+		Tasks                                                                    []wire.Task
+	}
+	if err := json.Unmarshal(in, &q); err != nil {
+		return "unreadable input", false
+	}
+	ask := wire.Lead{Session: session, Do: do, To: q.Session, Text: q.Text + q.Task, Title: q.Title, Folder: q.Folder, Skill: q.Skill,
+		Account: q.Account, Model: q.Model, Effort: q.Effort, Place: q.Place, Tasks: q.Tasks}
+	got, err := a.askLead(ask)
+	if err == nil && got.Ask != "" {
+		title, _, _ := strings.Cut(got.Ask, "\n")
+		if !a.opt.Agent.Ask(session, wire.Event{Tool: "Sessions", Text: title, Detail: got.Ask, At: time.Now().UnixMilli()}) {
+			return "The user did not approve this. Do not try it again unless they ask.", false
+		}
+		ask.OK = true
+		got, err = a.askLead(ask)
+	}
+	if err != nil {
+		return err.Error(), false
+	}
+	if do == "folders" {
+		return a.foldersFor(session, got.Folder)
+	}
+	return got.Text, true
+}
+
+// foldersFor lists the folders in one that the server lets a session reach,
+// without those where it may not simply work.
+func (a *App) foldersFor(session, path string) (string, bool) {
+	if err := a.workable(path); err != nil {
+		return err.Error(), false
+	}
+	list, err := foldersIn(path)
+	if err != nil {
+		return "this folder cannot be read", false
+	}
+	linked, w := a.Config().Folders, a.works.get(session)
+	out := []string{}
+	for _, e := range list {
+		in := filepath.Join(path, e.Name)
+		if f := rights.Around(linked, in); f == nil {
+			continue
+		} else if lets(linked, f, w) {
+			out = append(out, in)
+		}
+	}
+	if len(out) == 0 {
+		return "There are no folders in " + path + " where you may work.", true
+	}
+	return strings.Join(out, "\n"), true
+}
+
+func (a *App) askLead(q wire.Lead) (got wire.Led, err error) {
+	b, err := json.Marshal(q)
+	if err != nil {
+		return got, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), silence)
+	defer cancel()
+	r, err := a.request(ctx, http.MethodPost, "/api/app/lead", bytes.NewReader(b))
+	if err != nil {
+		return got, err
+	}
+	resp, err := a.opt.Client.Do(r)
+	if err != nil {
+		return got, errors.New("the server cannot be reached; try again later")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		why, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<10))
+		return got, errors.New(strings.TrimSpace(string(why)))
+	}
+	return got, json.NewDecoder(resp.Body).Decode(&got)
+}
+
+// mayMerge goes by the right to push: in the folder, and in the one around it
+// that the repository is linked to.
+func mayMerge(list []wire.Folder, w work, folder, repo string) bool {
+	may := func(f *wire.Folder) bool {
+		return f != nil && !f.Local && lets(list, f, w) && rights.Least(rights.Of(f, w.Account).Push, wire.Yes) != wire.No
+	}
+	for i, f := range list {
+		if within(f.Path, folder) && slices.ContainsFunc(f.Repos, func(r string) bool { return strings.EqualFold(r, repo) }) && (!may(&list[i]) || rights.Local(list, clonePath(f.Path, repo))) {
+			return false
+		}
+	}
+	return may(rights.Around(list, folder))
+}
+
+// merge merges a pull request, always after a person approved that one, with
+// the commits it had when they saw it.
+func (a *App) merge(session string, in json.RawMessage) (string, bool) {
+	var q struct {
+		Repo, Method string
+		Number       int
+	}
+	if json.Unmarshal(in, &q) != nil || !goodRepo.MatchString(q.Repo) || q.Number < 1 {
+		return "give the repository as owner/name, and the number", false
+	}
+	switch q.Method {
+	case "":
+		q.Method = "merge"
+	case "merge", "squash", "rebase":
+	default:
+		return "unknown way to merge", false
+	}
+	may := func() error {
+		got, err := a.askLead(wire.Lead{Session: session, Do: "pr", Repo: q.Repo, Number: q.Number})
+		if err != nil {
+			return err
+		}
+		if !mayMerge(a.Config().Folders, a.works.get(session), got.Folder, q.Repo) {
+			return errors.New("this account may not push in that folder, so it may not merge there either")
+		}
+		return nil
+	}
+	if err := may(); err != nil {
+		return err.Error(), false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), copyTime)
+	defer cancel()
+	was, err := a.opt.GitHub.Pull(ctx, q.Repo, q.Number)
+	if err != nil {
+		return err.Error(), false
+	}
+	if was.State != "open" || was.Draft {
+		return "This pull request is a draft, or not open any more.", false
+	}
+	checks := "none, or unknown"
+	if list, err := a.opt.GitHub.Look(ctx, []github.Ref{{Repo: q.Repo, Number: q.Number}}); err == nil && len(list[0]) == 1 && list[0][0].Checks != "" {
+		checks = list[0][0].Checks
+	}
+	name := fmt.Sprintf("%s#%d", q.Repo, q.Number)
+	if !a.opt.Agent.Ask(session, wire.Event{Tool: "Merge", Text: name, At: time.Now().UnixMilli(),
+		Detail: fmt.Sprintf("%s: %s\nfrom: %s\ninto: %s\ncommit: %s\nchecks: %s\nhow: %s", name, was.Title, was.Head.Ref, was.Base.Ref, was.Head.SHA, checks, q.Method)}) {
+		return "The user did not approve this merge. Do not try it again unless they ask.", false
+	}
+	// A person can take a while, so all of it has to hold still.
+	ctx, stop := context.WithTimeout(context.Background(), copyTime)
+	defer stop()
+	if err := may(); err != nil {
+		return err.Error(), false
+	}
+	if now, err := a.opt.GitHub.Pull(ctx, q.Repo, q.Number); err != nil {
+		return err.Error(), false
+	} else if now != was {
+		return "This pull request changed in the meantime. Look at it again.", false
+	}
+	if err := a.opt.GitHub.Merge(ctx, q.Repo, q.Number, was.Head.SHA, q.Method); err != nil {
+		return err.Error(), false
+	}
+	select { // the list shows it soon
+	case a.works.wake <- struct{}{}:
+	default:
+	}
+	return "Merged " + name + ".", true
+}

@@ -49,6 +49,7 @@ func (a *App) AddAccount(ctx context.Context, x agent.Account) (string, error) {
 		return "", errors.New("this account is there already")
 	}
 	x.ID = store.NewID()[:10]
+	x.Start, x.Args, x.Sum = "", "", "" // chosen afterwards, with SetStart
 	if x.Dir == "" {
 		x.Dir = filepath.Join(a.opt.Dir, "accounts", x.ID)
 		if err := os.MkdirAll(x.Dir, 0o700); err != nil {
@@ -65,6 +66,9 @@ func (a *App) RemoveAccount(id string) error {
 	if len(a.Config().Accounts) == 1 {
 		return errors.New("this is the only account")
 	}
+	if a.runs.ours(id) {
+		return errors.New("Workmate runs the server of this account; stop it first")
+	}
 	a.setup.Lock()
 	defer a.setup.Unlock()
 	defer func(old []wire.Folder) { a.enforce(old, a.Config().Folders) }(a.Config().Folders)
@@ -73,6 +77,9 @@ func (a *App) RemoveAccount(id string) error {
 		c.Folders = rights.Clone(c.Folders)
 		for _, f := range c.Folders {
 			delete(f.Who, id)
+			delete(f.Models, id)
+			delete(f.Known, id)
+			delete(f.Always, id)
 		}
 	})
 }
@@ -104,6 +111,14 @@ func (a *App) accounts() []wire.Account {
 		if u.Problem == "" {
 			u.Problem = a.stale[program(x.Kind)]
 		}
+		if u.Runs = ""; x.Start != "" {
+			// That nobody answers is no news while the server is off.
+			if state, problem := a.runs.state(x.ID); state != wire.RunsOn && state != wire.RunsOutside {
+				u.Runs, u.Problem = state, problem
+			} else {
+				u.Runs = state
+			}
+		}
 		out = append(out, u)
 	}
 	return out
@@ -128,9 +143,14 @@ func (a *App) readUsage(ctx context.Context, x agent.Account) {
 		u.Problem = err.Error()
 	}
 	a.usage[x.ID] = u
+	if len(u.Models) > 0 {
+		go a.remember()
+	}
 }
 
 func (a *App) tellAccounts(ctx context.Context) {
+	a.telling.Lock()
+	defer a.telling.Unlock()
 	if b, err := json.Marshal(a.accounts()); err == nil && a.LinkState() == Linked {
 		a.post(ctx, "/api/app/accounts", b)
 	}

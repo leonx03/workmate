@@ -17,7 +17,6 @@ import (
 	"github.com/leonx03/workmate/internal/app"
 	"github.com/leonx03/workmate/internal/mesh"
 	"github.com/leonx03/workmate/internal/server"
-	"github.com/leonx03/workmate/web"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
@@ -54,7 +53,7 @@ func run() error {
 	ui = application.New(application.Options{
 		Name:        "Workmate",
 		Description: "Your AI sessions, on every device",
-		Icon:        web.Icon,
+		Icon:        icon,
 		Assets: application.AssetOptions{DisableLogging: true, Handler: late(func() http.Handler {
 			return core.Window(app.Desktop{
 				LoginURL:  node.Login,
@@ -63,6 +62,9 @@ func run() error {
 				PickFolder: func(title string) (string, error) {
 					return ui.Dialog.OpenFile().SetTitle(title).ShowHiddenFiles(true).CanChooseDirectories(true).
 						CanChooseFiles(false).CanCreateDirectories(true).AttachToWindow(window).PromptForSingleSelection()
+				},
+				PickFile: func(title string) (string, error) {
+					return ui.Dialog.OpenFile().SetTitle(title).AttachToWindow(window).PromptForSingleSelection()
 				},
 			})
 		})},
@@ -99,7 +101,7 @@ func run() error {
 	menu.Add("Open Workmate").OnClick(func(*application.Context) { show() })
 	menu.Add("Quit").OnClick(func(*application.Context) { quitting.Store(true); ui.Quit() })
 	tray := ui.SystemTray.New()
-	tray.SetIcon(web.Icon)
+	tray.SetIcon(icon)
 	tray.SetTooltip("Workmate")
 	tray.SetMenu(menu)
 	tray.OnClick(show)

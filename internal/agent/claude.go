@@ -25,21 +25,31 @@ func claudeArgs(j Job) []string {
 		off += ",WebFetch,Read(/" + box.Login + "/**),Edit(/" + box.Login + "/**),Read(//proc/**),Edit(//proc/**)"
 		tools = box.MCP
 	}
+	if j.Account.Kind == wire.Own {
+		// It gets all tools from the start; see accountEnv. These have no use
+		// here or need the server of Anthropic, and take thousands of tokens.
+		off += ",WebSearch,CronDelete,CronList,ScheduleWakeup,ExitPlanMode,ExitWorktree,Workflow,ReportFindings"
+	}
+	deny, ask := []string{}, []string{subagentTool} // it is not a question for a person; see ask
 	for _, f := range j.Hidden {
 		f = strings.TrimPrefix(filepath.ToSlash(f), "/")
 		if len(f) > 1 && f[1] == ':' {
 			f = strings.ToLower(f[:1]) + f[2:]
 		}
-		off += ",Read(//" + f + "/**),Edit(//" + f + "/**)"
+		deny = append(deny, "Read(//"+f+")", "Read(//"+f+"/**)", "Edit(//"+f+")", "Edit(//"+f+"/**)")
 	}
+	if len(deny) > 0 {
+		// Claude Code runs a command that only reads without a question. Here
+		// it would reach what is closed. The reading tools come by the app,
+		// which also follows links.
+		ask = append(ask, "Bash", "PowerShell", "Monitor", "Read", "Glob", "Grep")
+	}
+	settings, _ := json.Marshal(map[string]any{"permissions": map[string]any{"deny": deny, "ask": ask}})
 	a := []string{"-p", "--verbose",
 		"--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages",
 		"--permission-mode", "manual", "--permission-prompt-tool", "stdio",
-		"--setting-sources", "", "--strict-mcp-config",
+		"--setting-sources", "", "--settings", string(settings), "--strict-mcp-config",
 		"--mcp-config", tools, "--disallowedTools", off}
-	if j.Box != nil {
-		a = append(a, "--append-system-prompt", boxNote)
-	}
 	if conversation != "" {
 		a = append(a, "--resume", conversation)
 	}
@@ -58,6 +68,8 @@ type claude struct {
 	model        string
 	effort       string
 	conversation string
+	brief        string
+	used         *tally // by this program, up to the last turn; nothing if it is not known
 	greeted      bool
 	manual       bool        // it does not summarise by itself
 	unsized      bool        // nobody knows how much the model holds
@@ -70,7 +82,7 @@ type claude struct {
 func (c *claude) begin(t turn) error {
 	if !c.greeted {
 		c.greeted = true
-		if err := c.control(map[string]any{"subtype": "initialize", "sdkMcpServers": []string{"workmate"}}); err != nil {
+		if err := c.control(map[string]any{"subtype": "initialize", "sdkMcpServers": []string{"workmate"}, "appendSystemPrompt": c.brief}); err != nil {
 			return err
 		}
 	}
@@ -146,6 +158,7 @@ type line struct {
 		Response json.RawMessage `json:"response"`
 	} `json:"response"`
 	Message struct {
+		Model   string          `json:"model"`
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
 	Request struct {
@@ -161,6 +174,23 @@ type line struct {
 			Text string `json:"text"`
 		} `json:"delta"`
 	} `json:"event"`
+}
+
+// numbers is what a line holds for the measurements. It is read apart: if one
+// of these ever changes, only the measurement is lost and not the line.
+type numbers struct {
+	Version string `json:"claude_code_version"`
+	Model   string `json:"model"`
+	Fault   string `json:"error"`
+	Code    int    `json:"error_status"`
+	Delay   int64  `json:"retry_delay_ms"`
+	Usage   struct {
+		In    int `json:"input_tokens"`
+		New   int `json:"cache_creation_input_tokens"`
+		Cache int `json:"cache_read_input_tokens"`
+		Out   int `json:"output_tokens"`
+	} `json:"usage"`
+	Models map[string]tally `json:"modelUsage"`
 }
 
 type block struct {
@@ -187,10 +217,19 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 	sub := l.Parent != nil && *l.Parent != ""
 	switch l.Type {
 	case "stream_event":
+		switch l.Event.Type {
+		case "message_start":
+			r.gauge.spent(0, 0, 0, 1)
+		case "content_block_delta": // also of its thinking
+			r.gauge.sign()
+		}
 		if !sub && l.Event.Type == "content_block_delta" && l.Event.Delta.Type == "text_delta" {
 			emit(wire.Event{Kind: wire.Delta, Text: l.Event.Delta.Text})
 		}
 	case "assistant":
+		if !sub {
+			r.gauge.who(l.Message.Model, "")
+		}
 		for _, b := range blocks(l.Message.Content) {
 			switch {
 			case b.Type == "text" && !sub && strings.TrimSpace(b.Text) != "":
@@ -200,7 +239,7 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 			}
 		}
 	case "system":
-		c.system(l, emit)
+		c.system(l, raw, emit)
 	case "control_response":
 		c.usage(l, emit)
 	case "user":
@@ -222,6 +261,7 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 	case "control_cancel_request":
 		r.withdraw(l.RequestID, emit)
 	case "result":
+		c.count(raw)
 		problem := ""
 		if l.IsError {
 			problem = l.Result
@@ -231,6 +271,33 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 		}
 		c.ended(problem, emit)
 	}
+}
+
+// tally is what one model used, since the conversation began.
+type tally struct {
+	In    int `json:"inputTokens"`
+	New   int `json:"cacheCreationInputTokens"`
+	Cache int `json:"cacheReadInputTokens"`
+	Out   int `json:"outputTokens"`
+}
+
+// count adds the tokens of a turn. Claude Code counts those of its helpers
+// only in the total of the whole conversation. After a restart the total before
+// it is not known, so that one turn is without its helpers.
+func (c *claude) count(raw []byte) {
+	var l numbers
+	json.Unmarshal(raw, &l)
+	var all tally
+	for _, m := range l.Models {
+		all.In, all.New, all.Cache, all.Out = all.In+m.In, all.New+m.New, all.Cache+m.Cache, all.Out+m.Out
+	}
+	u := l.Usage
+	turn := tally{u.In, u.New, u.Cache, u.Out}
+	if was := c.used; was != nil && all.In >= was.In && all.New >= was.New && all.Cache >= was.Cache && all.Out >= was.Out {
+		turn = tally{all.In - was.In, all.New - was.New, all.Cache - was.Cache, all.Out - was.Out}
+	}
+	c.used = &all
+	c.r.gauge.spent(turn.In+turn.New+turn.Cache, turn.Cache, turn.Out, 0)
 }
 
 func (c *claude) ask(l line, emit func(wire.Event)) {
@@ -244,15 +311,33 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 			"subtype": "error", "request_id": l.RequestID, "error": "not supported"}})
 		return
 	}
+	if l.Request.Tool == subagentTool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		c.reply(l.RequestID, waited(l.Request.Input), true, "")
+		return
+	}
 	detail := pretty(l.Request.Input)
 	may := wire.Yes
+	var kinds []string
 	if !strings.HasPrefix(l.Request.Tool, "mcp__workmate__") { // those ask by themselves
-		may = r.decide(action(l.Request.Tool, l.Request.Input))
+		act := action(l.Request.Tool, l.Request.Input, r.folder)
+		if may = r.decide(act); may == wire.Asks {
+			kinds = r.kinds(act)
+		}
+		if r.box == nil {
+			for _, p := range act.Paths { // a link looks like something in the folder
+				if real, err := filepath.EvalSymlinks(p); err == nil && real != p {
+					detail += "\nthis is really: " + real
+				}
+			}
+		}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if may != wire.Asks {
-		c.reply(l.RequestID, l.Request.Input, may == wire.Yes, "This is not allowed in this folder.")
+		r.gauge.decided(may)
+		c.reply(l.RequestID, l.Request.Input, may == wire.Yes, refusal(l.Request.Tool))
 		return
 	}
 	if len(detail) > maxInput {
@@ -260,25 +345,63 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 		c.reply(l.RequestID, nil, false, "The input is too long to show for approval. Use smaller steps.")
 		return
 	}
-	r.asks[l.RequestID] = question{raw: l.Request.Input}
+	r.asks[l.RequestID] = question{raw: l.Request.Input, kinds: kinds}
 	r.asksChanged()
-	emit(wire.Event{Kind: wire.Ask, ID: l.RequestID, Tool: l.Request.Tool, Text: r.subject(l.Request.Input), Detail: detail})
+	emit(wire.Event{Kind: wire.Ask, ID: l.RequestID, Tool: l.Request.Tool, Text: r.subject(l.Request.Input), Detail: detail, Kinds: kinds})
+}
+
+const subagentTool = "Agent"
+
+// waited lets Claude wait for a subagent. By itself it lets most of them go on
+// after its turn. The session would look finished then, and Workmate stops an
+// agent that has nothing to do. What the subagent does is asked apart.
+func waited(input json.RawMessage) json.RawMessage {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(input, &m) != nil || m == nil {
+		return input
+	}
+	m["run_in_background"] = json.RawMessage("false")
+	b, _ := json.Marshal(m)
+	return b
+}
+
+// refusal is what an agent hears when the rights say no.
+func refusal(tool string) string {
+	switch tool {
+	case "Read", "Glob", "Grep":
+		return "This is outside what this session may read. If the task needs it, ask the user with read_outside."
+	}
+	return "This is not allowed in this folder."
 }
 
 // action translates a tool of Claude Code.
-func action(tool string, input json.RawMessage) Action {
+func action(tool string, input json.RawMessage, folder string) Action {
 	var in struct {
 		File     string `json:"file_path"`
 		Notebook string `json:"notebook_path"`
+		Path     string `json:"path"`
+		Pattern  string `json:"pattern"`
+		Command  string `json:"command"`
+		URL      string `json:"url"`
 	}
 	json.Unmarshal(input, &in)
 	switch tool {
 	case "Write", "Edit", "MultiEdit", "NotebookEdit":
-		return Action{wire.Write, []string{in.File + in.Notebook}}
+		return Action{What: wire.Write, Paths: []string{in.File + in.Notebook}}
 	case "Bash", "PowerShell", "Monitor":
-		return Action{What: wire.Run}
+		return Action{What: wire.Run, Command: in.Command, Power: tool == "PowerShell"}
 	case "WebFetch", "WebSearch":
-		return Action{What: wire.Net}
+		return Action{What: wire.Net, URL: in.URL}
+	case "Read":
+		return Action{What: tool, Paths: []string{in.File}}
+	case "Glob", "Grep":
+		if !filepath.IsAbs(in.Path) {
+			in.Path = filepath.Join(folder, in.Path)
+		}
+		if tool == "Glob" && (strings.Contains(in.Pattern, "..") || filepath.IsAbs(in.Pattern) || strings.HasPrefix(in.Pattern, "/") || strings.HasPrefix(in.Pattern, "~")) {
+			return Action{What: tool} // it can point elsewhere
+		}
+		return Action{What: tool, Paths: []string{in.Path}}
 	}
 	return Action{What: tool}
 }
@@ -309,7 +432,7 @@ func (c *claude) tool(l line) {
 			"serverInfo": map[string]any{"name": "workmate", "version": "1"}})
 	case "tools/list":
 		list := []any{}
-		for _, t := range c.r.host.Tools {
+		for _, t := range c.r.tools {
 			list = append(list, map[string]any{"name": t.Name, "description": t.Description, "inputSchema": t.Input})
 		}
 		reply(map[string]any{"tools": list})

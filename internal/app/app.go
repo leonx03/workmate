@@ -6,6 +6,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +27,7 @@ import (
 	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/github"
+	"github.com/leonx03/workmate/internal/memory"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
@@ -41,7 +44,11 @@ type Config struct {
 
 	Accounts []agent.Account `json:"accounts"`
 	Folders  []wire.Folder   `json:"folders"`
+	VPN      *VPN            `json:"vpn,omitempty"`
 	Cut      *int64          `json:"cut,omitempty"`     // the last narrowing from the server; nothing before the first connection
+	Asking   bool            `json:"asking,omitempty"`  // the rights know of asking first; before that, who was not in them might not work
+	Far      bool            `json:"far,omitempty"`     // sessions elsewhere may ask things of this computer
+	Deleted  []Deleted       `json:"deleted,omitempty"` // folders that can be put back
 	Pending  []wire.Cut      `json:"pending,omitempty"` // narrowings that the server does not know yet
 }
 
@@ -53,7 +60,8 @@ type Options struct {
 	Addrs   func() []string
 	Agent   *agent.Host
 	Sandbox *box.Engine
-	GitHub  *github.Client // empty means: with the sign-in on this computer
+	GitHub  *github.Client              // empty means: with the sign-in on this computer
+	Memory  func() (memory.Room, error) // of this computer, for tests
 }
 
 // App is one running app.
@@ -61,20 +69,27 @@ type App struct {
 	opt    Options
 	outbox *outbox
 
-	mu     sync.Mutex
-	cfg    Config
-	link   string // how the connection is doing
-	relink context.CancelFunc
-	taken  map[string]bool // commands that were carried out
-	lives  map[string]*liveFeed
-	usage  map[string]wire.Account // by account
-	stale  map[string]string       // by kind, why its agent could not be updated
-	look   chan struct{}           // asks for a fresh look at the usage
-	works  works
-	boxes  sandboxes
-	setup  sync.Mutex // held while the setup changes
-	cuts   sync.Mutex
-	tell   sync.Mutex // held while the server hears about the folders
+	mu      sync.Mutex
+	cfg     Config
+	link    string // how the connection is doing
+	relink  context.CancelFunc
+	taken   map[string]bool // commands that were carried out
+	lives   map[string]*liveFeed
+	asks    map[string]question     // of Workmate itself, that are open
+	usage   map[string]wire.Account // by account
+	stale   map[string]string       // by kind, why its agent could not be updated
+	look    chan struct{}           // asks for a fresh look at the usage
+	works   works
+	boxes   sandboxes
+	vpn     vpns
+	repos   repos
+	memory  waiting
+	setup   sync.Mutex // held while the setup changes
+	cuts    sync.Mutex
+	telling sync.Mutex // held while the server hears of folders or accounts
+	fars    fars
+	files   noteFiles
+	runs    runs
 }
 
 // States of the connection.
@@ -95,7 +110,10 @@ func Open(opt Options) (*App, error) {
 	if opt.Sandbox == nil {
 		opt.Sandbox = &box.Engine{}
 	}
-	a := &App{opt: opt, link: Connecting, taken: map[string]bool{}, lives: map[string]*liveFeed{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}}
+	if opt.Memory == nil {
+		opt.Memory = memory.Now
+	}
+	a := &App{opt: opt, link: Connecting, taken: map[string]bool{}, lives: map[string]*liveFeed{}, asks: map[string]question{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}}
 	b, err := os.ReadFile(filepath.Join(opt.Dir, "config.json"))
 	if err == nil {
 		err = json.Unmarshal(b, &a.cfg)
@@ -120,6 +138,14 @@ func Open(opt Options) (*App, error) {
 			return nil, err
 		}
 	}
+	if !a.cfg.Asking {
+		a.cfg.Folders = rights.Clone(a.cfg.Folders)
+		keepOut(a.cfg.Folders, a.cfg.Accounts)
+		a.cfg.Asking = true
+		if err := a.save(); err != nil {
+			return nil, err
+		}
+	}
 	if a.cfg.Key == "" {
 		a.cfg.Key = store.NewID() + store.NewID()
 		a.cfg.Server = "workmate"
@@ -136,8 +162,15 @@ func Open(opt Options) (*App, error) {
 	if a.outbox, err = openOutbox(filepath.Join(opt.Dir, "outbox.jsonl")); err != nil {
 		return nil, err
 	}
-	opt.Agent.Decide, opt.Agent.Tools, opt.Agent.Call = a.decide, tools, a.call
+	a.runs.open(filepath.Join(opt.Dir, "servers.json"))
+	a.memory.waits, a.memory.fresh = map[string]context.CancelFunc{}, map[string]time.Time{}
+	sum := sha256.Sum256([]byte(opt.Dir))
+	opt.Agent.Mark = hex.EncodeToString(sum[:6])
+	opt.Agent.Decide, opt.Agent.Kinds, opt.Agent.Tools, opt.Agent.Call = a.decide, a.kindsOf, tools, a.call
 	opt.Agent.Emit = func(session string, ev wire.Event) {
+		if ev.Turn != nil {
+			ev.Turn.Memory = a.memory.peak(session)
+		}
 		a.outbox.add(session, ev)
 		a.notice(session, ev)
 		if ev.Kind == wire.Done {
@@ -240,15 +273,23 @@ func pause(ctx context.Context, d time.Duration) {
 // Run keeps the app connected until ctx ends.
 func (a *App) Run(ctx context.Context) {
 	var wg sync.WaitGroup
+	a.opt.Agent.Sweep()
+	wg.Go(func() { a.watchMemory(ctx) })
 	wg.Go(func() {
 		a.outbox.run(ctx, func(ctx context.Context, b []byte) error { return a.post(ctx, "/api/app/events", b) },
 			func(ctx context.Context) { pause(ctx, time.Second) })
 	})
 	wg.Go(func() { a.watchUsage(ctx) })
 	wg.Go(func() { a.watchPRs(ctx) })
+	wg.Go(func() { a.watchFiles(ctx) })
+	wg.Go(func() { a.watchRuns(ctx) })
 	if slices.ContainsFunc(a.Config().Folders, func(f wire.Folder) bool { return f.Sandbox }) {
 		go a.prepareSandbox()
 	}
+	if a.usesVPN() {
+		go a.connectVPN()
+	}
+	wg.Go(func() { a.getRepos(ctx) })
 	wg.Go(func() { a.updateAgents(ctx) })
 	for ctx.Err() == nil {
 		one, cancel := context.WithCancel(ctx)
@@ -268,6 +309,7 @@ func (a *App) Run(ctx context.Context) {
 	a.works.pending.Wait()
 	a.opt.Agent.Close()
 	wg.Wait()
+	a.dropVPN()
 }
 
 func (a *App) setLink(s string) {
@@ -316,8 +358,9 @@ func (a *App) connect(life, ctx context.Context) error {
 	// What happened before must be told before saying what runs now.
 	a.outbox.drained(ctx)
 	cfg := a.Config()
-	hello := wire.Hello{Name: cfg.Name, OS: runtime.GOOS, Version: a.opt.Version, Folders: []string{}, Live: append(a.preparing(), a.opt.Agent.Live()...), Addrs: a.addrs(), Accounts: a.accounts()}
-	hello.Rights, hello.Cut = cfg.Folders, cfg.Cut
+	hello := wire.Hello{Name: cfg.Name, OS: runtime.GOOS, Version: a.opt.Version, Folders: []string{}, Live: append(a.preparing(), a.opt.Agent.Live()...), Addrs: a.addrs(), Accounts: a.accounts(), Memory: a.Memory()}
+	hello.Rights, hello.Cut, hello.Looks = cfg.Folders, cfg.Cut, true
+	hello.Far, hello.Doing = cfg.Far, a.fars.doing()
 	if hello.Rights == nil {
 		hello.Rights = []wire.Folder{}
 	}
@@ -339,10 +382,10 @@ func (a *App) connect(life, ctx context.Context) error {
 		return fmt.Errorf("server: %s", resp.Status)
 	}
 	a.setLink(Linked)
-	go a.sendCuts(life)
-	if !rights.Same(cfg.Folders, a.Config().Folders) {
-		go a.tellFolders(life) // they changed while hello was on its way
+	if !rights.Same(cfg.Folders, a.Config().Folders) { // changed while it connected
+		go a.tellFolders(life)
 	}
+	go a.sendCuts(life)
 
 	go func() {
 		for ctx.Err() == nil {
@@ -388,15 +431,26 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		a.narrow(*c.Cut)
 		return
 	}
+	if a.far(ctx, c) {
+		return
+	}
+	if c.Type == wire.Look || c.Type == wire.Make {
+		go a.lookIn(ctx, c) // a disk can be slow
+		return
+	}
+	if c.Type == wire.Serve {
+		go a.RunServer(c.Account, c.OK) // what goes wrong shows with the account
+		return
+	}
 	if c.Type == "stop" {
-		a.opt.Agent.Interrupt(c.Session)
+		a.halt(c.Session)
 		return
 	}
 	id := c.Type + ":" + c.ID
 	a.mu.Lock()
 	again := a.taken[c.Session+id]
 	a.taken[c.Session+id] = true
-	job := agent.Job{Session: c.Session, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History}
+	job := agent.Job{Session: c.Session, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History, Since: time.Now(), Tools: leadTools(c.Role)}
 	if c.Room != nil {
 		job.Room = *c.Room
 	}
@@ -417,20 +471,21 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	a.outbox.add(c.Session, wire.Event{Kind: wire.Got, ID: id, At: time.Now().UnixMilli()})
 	switch c.Type {
 	case wire.Answer:
-		a.opt.Agent.Answer(c.Session, c.ID, c.OK, false)
+		if c.OK && c.Keep == wire.ThisSession {
+			a.allow(c.Session, c.ID, c.Keep)
+		}
+		a.answered(c.Session, c.ID, c.OK, false)
 	case wire.User, wire.Compact:
 		if c.Place == "" {
 			c.Place = wire.Direct
 		}
 		// The rules of this computer decide, whatever the server says.
-		err := allowed(a.Config().Folders, c.Folder, c.Account, c.Place)
+		var err error
 		if i < 0 {
 			err = errors.New("this account is not on this computer any more")
 		} else if err == nil {
-			if real, e := a.linkable(c.Folder); e != nil {
-				err = e
-			} else if real != c.Folder {
-				err = errors.New("this folder is now a link to another one; link it again")
+			if err = a.workable(c.Folder); err == nil {
+				err = a.answers(job.Account)
 			}
 		}
 		if err == nil {

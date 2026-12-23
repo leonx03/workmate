@@ -19,6 +19,7 @@ import (
 	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/github"
+	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -34,15 +35,25 @@ type work struct {
 	Dir      string    `json:"dir,omitempty"`    // its own copy
 	Folder   string    `json:"folder,omitempty"` // the linked one
 	Account  string    `json:"account,omitempty"`
+	Real     string    `json:"real,omitempty"` // the full name of its model
+	Uses     []string  `json:"uses,omitempty"` // the accounts and models that a person let in
 	Place    string    `json:"place,omitempty"`
 	Box      string    `json:"box,omitempty"`      // its own copy in the sandbox
+	Allow    []string  `json:"allow,omitempty"`    // an account and a kind of thing, that a person approved for this session
+	Reads    []string  `json:"reads,omitempty"`    // elsewhere, that a person let it read
 	Base     string    `json:"base,omitempty"`     // the last commit that is outside the sandbox
+	Put      string    `json:"put,omitempty"`      // of a folder without git: the commit that is in the folder
 	Branch   string    `json:"branch,omitempty"`   // that the copy is on
 	Repos    []string  `json:"repos,omitempty"`    // on GitHub
 	Branches []string  `json:"branches,omitempty"` // that the session committed on
 	Made     []wire.PR `json:"made,omitempty"`     // pull requests it made with gh; only the place
 	PRs      []wire.PR `json:"prs,omitempty"`
 	Active   int64     `json:"active,omitempty"` // Unix milliseconds
+
+	Model  string            `json:"model,omitempty"`
+	Seen   map[string]string `json:"seen,omitempty"`   // files of such a folder that somebody else changed, as a hash
+	Told   map[string]string `json:"told,omitempty"`   // the notes that the conversation of each account has, as a hash
+	Copies []repoCopy        `json:"copies,omitempty"` // of the linked repositories, if the folder has those
 }
 
 // works keeps the work of all sessions, also on disk.
@@ -53,6 +64,7 @@ type works struct {
 	fresh   map[string]bool          // sessions to look at now
 	making  map[string]bool          // tools that make a pull request
 	last    map[string]chan struct{} // closed when the last message of a session is on its way
+	halts   []*halting               // messages on their way to an agent
 	wake    chan struct{}
 	pending sync.WaitGroup
 }
@@ -113,40 +125,88 @@ func (a *App) preparing() []string {
 	return slices.Collect(maps.Keys(a.works.last))
 }
 
+// halting takes a message back that is on its way to an agent.
+type halting struct {
+	session string
+	cancel  context.CancelFunc
+}
+
 // prepare gives the session its own copy of the folder, and then the message to
 // its agent. A copy of a large repository takes a while, so the connection does
 // not wait for it. The messages of one session keep their order.
-func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
+func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
+	ctx, cancel := context.WithCancel(life)
+	mine := &halting{c.Session, cancel}
+	a.works.mu.Lock()
+	a.works.halts = append(a.works.halts, mine)
+	a.works.mu.Unlock()
 	a.works.inOrder(c.Session, func() {
+		defer func() {
+			a.works.mu.Lock()
+			a.works.halts = slices.DeleteFunc(a.works.halts, func(h *halting) bool { return h == mine })
+			a.works.mu.Unlock()
+			cancel()
+		}()
+		// halted tells that this ended before the agent had the message.
+		halted := func() {
+			end := wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()} // a person stopped it
+			if life.Err() != nil {
+				end.Kind, end.Text = wire.Stopped, "Workmate stopped before the agent could start"
+			}
+			a.outbox.add(c.Session, end)
+		}
+		if ctx.Err() != nil {
+			halted()
+			return
+		}
 		// The rights follow from these two, so a session keeps them, whatever
 		// the server says.
 		if w := a.works.get(c.Session); w.Folder != "" && (w.Folder != c.Folder || w.Place != c.Place) {
 			a.outbox.add(c.Session, wire.Event{Kind: wire.Stopped, Text: "a session cannot move to another folder or place", At: time.Now().UnixMilli()})
 			return
 		}
-		a.works.change(c.Session, func(w *work) { w.Folder, w.Account, w.Place = c.Folder, c.Account, c.Place })
+		real := a.realModel(ctx, job.Account, c.Model)
+		a.works.change(c.Session, func(w *work) {
+			w.Folder, w.Account, w.Place, w.Model, w.Real = c.Folder, c.Account, c.Place, c.Model, real
+		})
+		if err := a.letIn(ctx, c.Session); err != nil {
+			a.outbox.add(c.Session, wire.Event{Kind: wire.Stopped, Text: err.Error(), At: time.Now().UnixMilli()})
+			return
+		}
 		var b *box.Box
 		var err error
+		var told func()
 		job.Boxed = c.Place != wire.Direct
-		if !job.Boxed {
-			job.Hidden = hidden(a.Config().Folders, c.Folder, c.Account)
+		c.Text, told, err = a.withNotes(ctx, c, &job)
+		if err == nil && !a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
+			if err := a.waitForRoom(ctx, c.Session, c.Place != wire.Direct); err != nil {
+				halted()
+				return
+			}
+		}
+		if err != nil {
+			// What went wrong is told below.
+		} else if !job.Boxed {
+			job.Hidden = append(a.hidden(a.Config().Folders, c.Folder, c.Account, real), a.closedIn(c.Folder)...)
 			job.Linked = c.Folder
+			job.Local = stays(a.Config().Folders, a.works.get(c.Session))
 			job.Folder, err = a.place(ctx, c)
 			for _, h := range job.Hidden { // its own copy holds them too, if they are part of the same repository
 				if rel, e := filepath.Rel(c.Folder, h); e == nil && job.Folder != c.Folder {
 					job.Hidden = append(job.Hidden, filepath.Join(job.Folder, rel))
 				}
 			}
+			job.Hidden = append(job.Hidden, a.hiddenCopies(c.Session)...)
 		} else if job.Account.Kind != wire.Own && !job.Account.Sandbox {
 			err = errors.New(job.Account.Name + " did not sign in for the sandbox of this computer yet. Open Workmate there, choose Settings, and then Sign in for the sandbox")
-		} else if !a.opt.Agent.Ready(c.Session, c.Account) {
-			b, job.Folder, err = a.openBox(ctx, c, job.Account)
+		} else if !a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
+			b, job.Folder, err = a.openBox(ctx, c, job)
+		} else if running := a.boxOf(c.Session); running != nil {
+			err = running.Give(ctx, job.Files)
 		}
 		if err == nil {
-			if ctx.Err() != nil {
-				err = errors.New("Workmate stopped before the agent could start")
-			} else {
-				err = allowed(a.Config().Folders, c.Folder, c.Account, c.Place)
+			if err = ctx.Err(); err == nil {
+				err = may(a.Config().Folders, a.works.get(c.Session))
 			}
 		}
 		if b != nil {
@@ -162,16 +222,44 @@ func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 		if err == nil {
 			err = give(job, c.Text)
 			if errors.Is(err, agent.ErrNoBox) { // it stopped just now
-				if b, job.Folder, err = a.openBox(ctx, c, job.Account); err == nil {
+				if b, job.Folder, err = a.openBox(ctx, c, job); err == nil {
 					job.Box = b
 					err = give(job, c.Text)
 				}
 			}
 		}
-		if err != nil {
+		if err != nil && ctx.Err() != nil {
+			halted()
+			return
+		} else if err != nil {
 			a.outbox.add(c.Session, wire.Event{Kind: wire.Stopped, Text: err.Error(), At: time.Now().UnixMilli()})
+			return
+		}
+		told()
+		if ctx.Err() != nil { // stopped just as the agent got it
+			a.interrupt(c.Session)
 		}
 	})
+}
+
+// halt ends what a session does, whatever that is. If nothing here knows of
+// work, the server hears that too, so a session cannot stay at work for ever.
+func (a *App) halt(session string) {
+	a.memory.stop(session)
+	a.works.mu.Lock()
+	busy := false
+	for _, h := range a.works.halts {
+		if h.session == session {
+			h.cancel()
+			busy = true
+		}
+	}
+	a.works.mu.Unlock()
+	busy = busy || slices.Contains(a.opt.Agent.Live(), session)
+	a.interrupt(session)
+	if !busy {
+		a.outbox.add(session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})
+	}
 }
 
 // inOrder does something for a session beside the connection, after what was
@@ -217,14 +305,22 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 			}
 		}
 		// Only in a linked folder, and only what Workmate made there.
-		for _, f := range a.Config().Folders {
-			dir := filepath.Join(f.Path, git.Dir, name)
-			if w.Dir == dir {
-				clean(git.Remove(short, f.Path, dir, branch))
-			} else if w.Box != "" && w.Folder == f.Path {
+		if w.Folder == "" && w.Dir != "" { // from before the folder was kept
+			w.Folder = filepath.Dir(filepath.Dir(w.Dir))
+		}
+		if rights.Around(a.Config().Folders, w.Folder) != nil {
+			dir := filepath.Join(w.Folder, git.Dir, name)
+			os.RemoveAll(dir + sharedExt)
+			if len(w.Copies) > 0 {
+				clean(a.forgetCopies(short, c.Session, w))
+			} else if w.Dir == dir {
+				clean(git.Remove(short, w.Folder, dir, branch))
+			} else if w.Box != "" {
 				err := a.emptyBox(short, c.Session, w)
-				if err == nil {
-					err = git.Remove(short, f.Path, dir, branch)
+				if err == nil && w.Put != "" {
+					err = os.RemoveAll(a.looseAt(c.Session))
+				} else if err == nil {
+					err = git.Remove(short, w.Folder, dir, branch)
 				}
 				clean(err)
 			}
@@ -232,6 +328,7 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 		if ctx.Err() != nil {
 			return // the server asks again
 		}
+		os.RemoveAll(a.skillsAt(c.Session, wire.Direct))
 		a.works.drop(c.Session)
 		a.outbox.add(c.Session, wire.Event{Kind: wire.Got, ID: wire.Forget + ":" + c.ID, At: time.Now().UnixMilli()})
 	})
@@ -240,6 +337,9 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 // place returns the folder in which a session works: its own copy, or the
 // linked folder itself if that has no git.
 func (a *App) place(ctx context.Context, c wire.Command) (string, error) {
+	if a.withRepos(ctx, c) {
+		return a.placeRepos(ctx, c)
+	}
 	known := a.works.get(c.Session)
 	if c.Branch == "" && known.Dir == "" {
 		if c.Agent != "" {
@@ -255,20 +355,24 @@ func (a *App) place(ctx context.Context, c wire.Command) (string, error) {
 	if c.Branch != "" {
 		branch = c.Branch
 	}
-	dir := filepath.Join(c.Folder, git.Dir, name)
+	dir, from := filepath.Join(c.Folder, git.Dir, name), ""
+	if c.Branch == "" && !git.HasBranch(ctx, c.Folder, branch) {
+		from = git.At(ctx, c.Folder)
+	}
 	now, err := git.Worktree(ctx, c.Folder, dir, branch, marker) // hidden, for folders that were linked before 0.3
 	if err != nil {
 		return "", errors.New("this session could not get its own copy of the folder. " + err.Error())
 	}
 	a.works.change(c.Session, func(w *work) { w.Dir = dir })
-	a.onBranch(c.Session, now, c.Branch)
+	a.onBranch(c.Session, now, c.Branch, dir, c.Dir, from)
 	return dir, nil
 }
 
-// onBranch tells the server on which branch a session is, if that is news.
-func (a *App) onBranch(session, now, known string) {
-	if now != "" && now != known {
-		a.outbox.add(session, wire.Event{Kind: wire.Branch, Text: now, At: time.Now().UnixMilli()})
+// onBranch tells the server on which branch a session is, and where its copy is,
+// if that is news. from is what a new copy was made from.
+func (a *App) onBranch(session, now, known, dir, knownDir, from string) {
+	if now != "" && (now != known || dir != knownDir) {
+		a.outbox.add(session, wire.Event{Kind: wire.Branch, Text: now, Folder: dir, Detail: from, At: time.Now().UnixMilli()})
 	}
 	a.works.change(session, func(w *work) { w.Branch = now })
 }
@@ -277,6 +381,21 @@ var (
 	makesPR = regexp.MustCompile(`\bgh\s+pr\s+create\b`)
 	madePR  = regexp.MustCompile(`https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)`)
 )
+
+// madeAt remembers a pull request whose address is in a text, so that it is
+// followed.
+func (w *works) madeAt(session, text string) {
+	m := madePR.FindStringSubmatch(text)
+	if m == nil {
+		return
+	}
+	n, _ := strconv.Atoi(m[2])
+	w.change(session, func(x *work) {
+		if p := (wire.PR{Repo: m[1], Number: n}); !slices.Contains(x.Made, p) {
+			x.Made = append(slices.Clone(x.Made), p)
+		}
+	})
+}
 
 // notice sees what an agent does. It must be quick: the agent waits.
 func (a *App) notice(session string, ev wire.Event) {
@@ -293,13 +412,8 @@ func (a *App) notice(session string, ev wire.Event) {
 		making := w.making[session+ev.ID]
 		delete(w.making, session+ev.ID)
 		w.mu.Unlock()
-		if m := madePR.FindStringSubmatch(ev.Text); making && ev.OK && m != nil {
-			n, _ := strconv.Atoi(m[2])
-			w.change(session, func(x *work) {
-				if p := (wire.PR{Repo: m[1], Number: n}); !slices.Contains(x.Made, p) {
-					x.Made = append(slices.Clone(x.Made), p)
-				}
-			})
+		if making && ev.OK {
+			w.madeAt(session, ev.Text)
 		}
 	case wire.Done, wire.Stopped:
 		w.mu.Lock()
@@ -351,7 +465,7 @@ func (a *App) lookAtPRs(ctx context.Context) {
 
 	refs, of := []github.Ref{}, []string{}
 	for _, id := range look {
-		r := w.get(id).refs()
+		r := a.refsOf(id)
 		refs = append(refs, r...)
 		of = append(of, slices.Repeat([]string{id}, len(r))...)
 	}
@@ -385,13 +499,42 @@ func (a *App) lookAtPRs(ctx context.Context) {
 	}
 }
 
+// refsOf are the questions to GitHub about a session, without those about work
+// that stays on this computer. What the list still showed of that goes.
+func (a *App) refsOf(id string) []github.Ref {
+	x, list := a.works.get(id), a.Config().Folders
+	if !stays(list, x) {
+		return x.refs()
+	}
+	if rights.Local(list, x.Folder) {
+		x.Copies, x.Repos, x.Made = nil, nil, nil
+	}
+	x.Made = slices.DeleteFunc(slices.Clone(x.Made), func(p wire.PR) bool {
+		return slices.ContainsFunc(x.Copies, func(y repoCopy) bool { return localCopy(list, y) && strings.EqualFold(y.Repo, p.Repo) })
+	})
+	x.Copies = slices.DeleteFunc(slices.Clone(x.Copies), func(y repoCopy) bool { return localCopy(list, y) })
+	r := x.refs()
+	if len(r) == 0 && len(x.PRs) > 0 {
+		a.works.change(id, func(w *work) { w.PRs = nil })
+		a.outbox.add(id, wire.Event{Kind: wire.PRs, At: time.Now().UnixMilli()})
+	}
+	return r
+}
+
 // lookAtBranches reads what a session did in its copy.
 func (a *App) lookAtBranches(ctx context.Context, id string) {
 	a.bringAndTell(ctx, id)
 	x := a.works.get(id)
+	if len(x.Copies) > 0 {
+		if x.Place != wire.Sandbox {
+			a.lookAtCopies(ctx, id, x)
+		}
+		a.works.change(id, func(w *work) { w.Active = time.Now().UnixMilli() })
+		return
+	}
 	if x.Dir != "" && x.Place != wire.Sandbox {
 		if now := git.Branch(ctx, x.Dir); now != x.Branch {
-			a.onBranch(id, now, x.Branch)
+			a.onBranch(id, now, x.Branch, "", "", "")
 		}
 		branches, err := git.Worked(ctx, x.Dir)
 		repos, err2 := git.GitHub(ctx, x.Dir)
@@ -413,14 +556,17 @@ func (a *App) lookAtBranches(ctx context.Context, id string) {
 // refs are the questions to GitHub about a session.
 func (x work) refs() []github.Ref {
 	out := []github.Ref{}
-	owners := []string{}
-	for _, r := range x.Repos {
-		owner, _, _ := strings.Cut(r, "/")
-		owners = append(owners, owner)
-	}
-	for _, r := range x.Repos {
-		for _, b := range x.Branches {
-			out = append(out, github.Ref{Repo: r, Branch: b, Owners: owners})
+	// A branch only counts for the repository that it is in.
+	for _, y := range append([]repoCopy{{Repos: x.Repos, Branches: x.Branches}}, x.Copies...) {
+		owners := []string{}
+		for _, r := range y.Repos {
+			owner, _, _ := strings.Cut(r, "/")
+			owners = append(owners, owner)
+		}
+		for _, r := range y.Repos {
+			for _, b := range y.Branches {
+				out = append(out, github.Ref{Repo: r, Branch: b, Owners: owners})
+			}
 		}
 	}
 	for _, p := range x.Made {

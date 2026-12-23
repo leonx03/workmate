@@ -1,0 +1,3 @@
+version: "1"
+http_unix_socket: /tmp/github.sock
+prompt: disabled

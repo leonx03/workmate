@@ -23,6 +23,7 @@ import (
 // Desktop is what only the window can do.
 type Desktop struct {
 	PickFolder func(title string) (string, error) // empty if the person changed their mind
+	PickFile   func(title string) (string, error) // the same
 	LoginURL   func() string                      // of the network, while it needs one
 	OpenLogin  func()
 	Open       func(url string) // in the browser
@@ -59,15 +60,26 @@ func (a *App) Window(d Desktop) http.Handler {
 		// it. The server refuses answers that come from a computer.
 		if m := answerPath.FindStringSubmatch(r.URL.Path); m != nil && r.Method == http.MethodPost {
 			var q struct {
-				ID string
-				OK bool
+				ID   string
+				OK   bool
+				Keep string
 			}
 			if json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q) != nil {
 				http.Error(w, "unreadable request", http.StatusBadRequest)
-			} else if !a.opt.Agent.Answer(m[1], q.ID, q.OK, true) {
-				http.Error(w, "this question is not open on this computer; answer it on a phone", http.StatusConflict)
+				return
+			}
+			if q.OK && q.Keep != "" {
+				if err := a.allow(m[1], q.ID, q.Keep); err != nil {
+					http.Error(w, err.Error(), http.StatusConflict)
+					return
+				}
+			}
+			if a.farWindow(r.Context(), m[1], q.ID, q.OK) {
+				w.WriteHeader(http.StatusNoContent)
+			} else if !a.answered(m[1], q.ID, q.OK, true) {
+				http.Error(w, "this question is not open on this computer; answer it on a phone, or in the window of the computer it is about", http.StatusConflict)
 			} else {
-				a.outbox.add(m[1], wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, By: a.Config().Name, At: time.Now().UnixMilli()})
+				a.outbox.add(m[1], wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, Keep: q.Keep, By: a.Config().Name, At: time.Now().UnixMilli()})
 				w.WriteHeader(http.StatusNoContent)
 			}
 			return
@@ -84,16 +96,24 @@ func (a *App) Window(d Desktop) http.Handler {
 	}
 	mux.HandleFunc("GET /app/status", func(w http.ResponseWriter, r *http.Request) {
 		cfg := a.Config()
-		json.NewEncoder(w).Encode(map[string]any{"server": cfg.Server, "name": cfg.Name, "folders": cfg.Folders, "sandbox": a.sandboxState(),
-			"link": a.LinkState(), "login": d.LoginURL() != "", "accounts": a.accounts(), "github": a.opt.GitHub.SignedIn(r.Context())})
+		json.NewEncoder(w).Encode(map[string]any{"server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "folders": cfg.Folders, "sandbox": a.sandboxState(), "vpn": a.vpnState(), "repos": a.repoState(), "git": a.withGit(),
+			"link": a.LinkState(), "login": d.LoginURL() != "", "accounts": a.accounts(), "starts": a.starts(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())})
 	})
 	mux.HandleFunc("POST /app/accounts", func(w http.ResponseWriter, r *http.Request) {
 		var q struct {
 			agent.Account
-			Pick bool // an existing folder of Claude Code
+			Pick bool // an existing folder of Claude Code, or the file that starts an own server
 		}
 		json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q)
 		q.Dir = ""
+		if q.Pick && q.Kind == wire.Own {
+			path, err := d.PickFile("Choose the script or program that starts this server")
+			if err == nil && path != "" {
+				err = a.AddServer(r.Context(), q.Account, path)
+			}
+			fail(w, err)
+			return
+		}
 		if q.Pick {
 			var err error
 			if q.Dir, err = d.PickFolder("Choose the folder of this Claude account"); err != nil || q.Dir == "" {
@@ -109,6 +129,34 @@ func (a *App) Window(d Desktop) http.Handler {
 	})
 	mux.HandleFunc("POST /app/accounts/{id}/login", func(w http.ResponseWriter, r *http.Request) { fail(w, a.SignIn(r.Context(), r.PathValue("id"))) })
 	mux.HandleFunc("DELETE /app/accounts/{id}", func(w http.ResponseWriter, r *http.Request) { fail(w, a.RemoveAccount(r.PathValue("id"))) })
+	mux.HandleFunc("POST /app/accounts/{id}/start", func(w http.ResponseWriter, r *http.Request) {
+		var q struct {
+			Pick bool
+			Args string
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q) != nil {
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		path := ""
+		if q.Pick {
+			var err error
+			if path, err = d.PickFile("Choose the script or program that starts this server"); err != nil || path == "" {
+				fail(w, err)
+				return
+			}
+		}
+		fail(w, a.SetStart(r.PathValue("id"), path, q.Args))
+	})
+	mux.HandleFunc("DELETE /app/accounts/{id}/start", func(w http.ResponseWriter, r *http.Request) { fail(w, a.ForgetStart(r.PathValue("id"))) })
+	mux.HandleFunc("POST /app/accounts/{id}/run", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ On bool }
+		if json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q) != nil {
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		fail(w, a.RunServer(r.PathValue("id"), q.On))
+	})
 	mux.HandleFunc("POST /app/login", func(w http.ResponseWriter, r *http.Request) { d.OpenLogin(); w.WriteHeader(http.StatusNoContent) })
 	mux.HandleFunc("POST /app/pr", func(w http.ResponseWriter, r *http.Request) {
 		var q wire.PR
@@ -120,15 +168,56 @@ func (a *App) Window(d Desktop) http.Handler {
 		d.Open(fmt.Sprintf("https://github.com/%s/pull/%d", q.Repo, q.Number))
 		w.WriteHeader(http.StatusNoContent)
 	})
+	mux.HandleFunc("GET /app/notes", func(w http.ResponseWriter, r *http.Request) {
+		list, err := a.Drafts(r.Context())
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		json.NewEncoder(w).Encode(list)
+	})
+	mux.HandleFunc("POST /app/notes/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Keep bool }
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q); err != nil {
+			fail(w, err)
+			return
+		}
+		fail(w, a.Decide(r.Context(), r.PathValue("id"), q.Keep))
+	})
 	mux.HandleFunc("POST /app/server", func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ Name string }
 		json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q)
 		fail(w, a.SetServer(q.Name))
 	})
+	mux.HandleFunc("POST /app/far", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ On bool }
+		if json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q) != nil {
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		fail(w, a.SetFar(q.On))
+	})
+	mux.HandleFunc("POST /app/file", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ ID, Name string }
+		json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q)
+		path, err := a.saveFile(r.Context(), q.ID, q.Name)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]string{"path": path})
+	})
 	mux.HandleFunc("POST /app/folder/pick", func(w http.ResponseWriter, r *http.Request) {
 		path, err := d.PickFolder("Choose a folder to link")
 		if err == nil && path != "" {
 			err = a.LinkFolder(path)
+		}
+		fail(w, err)
+	})
+	mux.HandleFunc("POST /app/folder/root", func(w http.ResponseWriter, r *http.Request) {
+		path, err := d.PickFolder("Choose your work folder")
+		if err == nil && path != "" {
+			err = a.SetRoot(path)
 		}
 		fail(w, err)
 	})
@@ -153,7 +242,66 @@ func (a *App) Window(d Desktop) http.Handler {
 			http.Error(w, "unreadable request", http.StatusBadRequest)
 			return
 		}
-		fail(w, a.Change(a.Config().Name, true, true, q))
+		fail(w, a.ChangeHere(q))
+	})
+	mux.HandleFunc("GET /app/folder", func(w http.ResponseWriter, r *http.Request) {
+		x, err := a.About(r.Context(), r.URL.Query().Get("path"))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		json.NewEncoder(w).Encode(x)
+	})
+	mux.HandleFunc("GET /app/folder/contents", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(a.Contents(r.Context(), r.URL.Query().Get("path")))
+	})
+	mux.HandleFunc("POST /app/folder/delete", func(w http.ResponseWriter, r *http.Request) {
+		var q struct {
+			Path     string
+			Sessions []string
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&q) != nil {
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		fail(w, a.DeleteFolder(context.WithoutCancel(r.Context()), q.Path, q.Sessions))
+	})
+	mux.HandleFunc("POST /app/folder/new", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ In, Name string }
+		json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q)
+		path, err := a.NewFolder(r.Context(), q.In, q.Name)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]string{"path": path})
+	})
+	mux.HandleFunc("POST /app/folder/git", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Path string }
+		json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q)
+		fail(w, a.BeginGit(r.Context(), q.Path))
+	})
+	mux.HandleFunc("GET /app/deleted", func(w http.ResponseWriter, r *http.Request) { json.NewEncoder(w).Encode(a.DeletedFolders()) })
+	mux.HandleFunc("POST /app/deleted/{id}", func(w http.ResponseWriter, r *http.Request) {
+		x, err := a.PutBack(r.PathValue("id"))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		json.NewEncoder(w).Encode(x)
+	})
+	mux.HandleFunc("DELETE /app/deleted/{id}", func(w http.ResponseWriter, r *http.Request) { fail(w, a.RemoveDeleted(r.PathValue("id"))) })
+	mux.HandleFunc("GET /app/repos", func(w http.ResponseWriter, r *http.Request) {
+		list, err := a.opt.GitHub.Repos(r.Context())
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		json.NewEncoder(w).Encode(list)
+	})
+	mux.HandleFunc("POST /app/repos", func(w http.ResponseWriter, r *http.Request) {
+		go a.getRepos(context.Background())
+		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /app/setup", func(w http.ResponseWriter, r *http.Request) { json.NewEncoder(w).Encode(a.History(20)) })
 	mux.HandleFunc("POST /app/setup/restore", func(w http.ResponseWriter, r *http.Request) {
@@ -161,6 +309,20 @@ func (a *App) Window(d Desktop) http.Handler {
 		json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q)
 		fail(w, a.Restore(q.At))
 	})
+	mux.HandleFunc("POST /app/vpn/pick", func(w http.ResponseWriter, r *http.Request) {
+		path, err := d.PickFile("Choose the WireGuard file of your VPN")
+		if err == nil && path != "" {
+			err = a.SetVPN(path)
+		}
+		fail(w, err)
+	})
+	mux.HandleFunc("POST /app/vpn/connect", func(w http.ResponseWriter, r *http.Request) { go a.connectVPN(); w.WriteHeader(http.StatusNoContent) })
+	mux.HandleFunc("POST /app/vpn", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ All bool }
+		json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q)
+		fail(w, a.AllVPN(q.All))
+	})
+	mux.HandleFunc("DELETE /app/vpn", func(w http.ResponseWriter, r *http.Request) { fail(w, a.RemoveVPN()) })
 	mux.HandleFunc("POST /app/sandbox", func(w http.ResponseWriter, r *http.Request) {
 		go a.prepareSandbox()
 		w.WriteHeader(http.StatusNoContent)

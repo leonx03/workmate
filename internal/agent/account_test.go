@@ -15,7 +15,7 @@ func TestReadClaude(t *testing.T) {
 		t.Fatal(a)
 	}
 	if !readClaude([]byte(`{"type":"control_response","response":{"request_id":"initialize","response":{"models":[{"value":"default","displayName":"Default"},{"value":"opus","displayName":"Opus","resolvedModel":"claude-opus-9-1","supportedEffortLevels":["low","high"]}]}}}`), &a) ||
-		len(a.Models) != 1+len(olderClaude) || !reflect.DeepEqual(a.Models[0], wire.Model{ID: "opus", Name: "Opus 9.1", Efforts: []string{"low", "high"}}) {
+		len(a.Models) != 1+len(olderClaude) || !reflect.DeepEqual(a.Models[0], wire.Model{ID: "opus", Name: "Opus 9.1", Real: "claude-opus-9-1", Efforts: []string{"low", "high"}}) {
 		t.Fatal(a)
 	}
 	var none wire.Account

@@ -13,9 +13,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -41,7 +43,8 @@ const (
 
 // Engine is Docker on this computer.
 type Engine struct {
-	Name string // in front of what it makes; empty is "workmate"
+	Name  string // in front of what it makes; empty is "workmate"
+	Image string // what its images are called; empty is "workmate-sandbox"
 
 	mu    sync.Mutex
 	path  []string // the command, with what comes before the arguments
@@ -56,6 +59,13 @@ func (e *Engine) name() string {
 		return "workmate"
 	}
 	return e.Name
+}
+
+func (e *Engine) images() string {
+	if e.Image == "" {
+		return "workmate-sandbox"
+	}
+	return e.Image
 }
 
 // find looks for a Docker that answers. On Windows it can also be inside WSL.
@@ -144,7 +154,7 @@ func pack() ([]byte, string) {
 // minutes, because it downloads the agents.
 func (e *Engine) Prepare(ctx context.Context) error {
 	data, version := pack()
-	image := "workmate-sandbox:" + version
+	image := e.images() + ":" + version
 	if _, err := e.find(ctx); err != nil {
 		return err
 	}
@@ -172,6 +182,40 @@ func (e *Engine) Prepare(ctx context.Context) error {
 	return nil
 }
 
+// Clean removes the images of earlier versions, more than a gigabyte each.
+// Docker keeps one that a sandbox still uses; that goes a next time.
+func (e *Engine) Clean(ctx context.Context) error {
+	_, version := pack()
+	out, err := run(e.command(ctx, "image", "ls", "--filter", "reference="+e.images(), "--format", "{{.Repository}}:{{.Tag}}"))
+	if err != nil {
+		return err
+	}
+	var bad []error
+	gone := false
+	for _, image := range strings.Fields(string(out)) {
+		name, tag, _ := strings.Cut(image, ":")
+		if name != e.images() || tag == version || tag == "<none>" {
+			continue
+		}
+		if _, err := run(e.command(ctx, "image", "rm", image)); err != nil {
+			bad = append(bad, err)
+			continue
+		}
+		gone = true
+	}
+	// What Docker keeps of a build holds on to the files as well. Only steps of
+	// this image have these words. The last steps go first, as they stand on the
+	// others.
+	for _, word := range []string{"opt.box", "workmate-sandbox"} {
+		if gone {
+			if _, err := run(e.command(ctx, "builder", "prune", "--all", "--force", "--filter", "description~="+word)); err != nil {
+				bad = append(bad, err)
+			}
+		}
+	}
+	return errors.Join(bad...)
+}
+
 // Box is one running sandbox.
 type Box struct {
 	engine *Engine
@@ -181,6 +225,9 @@ type Box struct {
 	over   chan struct{}
 	once   sync.Once
 	secret string
+
+	giving sync.Mutex
+	given  [32]byte // what Give put there last
 }
 
 // Start starts a sandbox for a session, with the sign-in of an account. Both
@@ -306,10 +353,69 @@ func (b *Box) TakeIn(ctx context.Context, folder, commit, branch, name, email, o
 	return err
 }
 
+// Folder makes a folder for several copies.
+func (b *Box) Folder(ctx context.Context, name string) error {
+	_, err := run(b.Command(ctx, "/", "mkdir", "-p", Work+"/"+name))
+	return err
+}
+
+// Only reports whether a folder holds nothing besides these names.
+func (b *Box) Only(ctx context.Context, folder string, names []string) (bool, error) {
+	out, err := run(b.Command(ctx, "/", "ls", "-A", Work+"/"+folder))
+	for _, n := range strings.Fields(string(out)) {
+		if !slices.Contains(names, n) {
+			return false, err
+		}
+	}
+	return true, err
+}
+
+// Skills is where the files of skills are in a sandbox, by the name of the skill.
+const Skills = "/tmp/skills"
+
+// Give puts files in the sandbox that commands can read and run, but not
+// change. They take the place of those that were there. The names have "/".
+func (b *Box) Give(ctx context.Context, all map[string]string) error {
+	var t bytes.Buffer
+	w := tar.NewWriter(&t)
+	for _, name := range slices.Sorted(maps.Keys(all)) {
+		if err := w.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(all[name]))}); err != nil {
+			return err
+		}
+		io.WriteString(w, all[name])
+	}
+	if err := w.Close(); err != nil {
+		return err
+	}
+	sum := sha256.Sum256(t.Bytes())
+	b.giving.Lock()
+	defer b.giving.Unlock()
+	if b.given == sum || len(all) == 0 && b.given == [32]byte{} {
+		return nil
+	}
+	c, err := b.engine.command(ctx, "exec", "--interactive", "--user", "0:0", b.name, "/opt/box/skills")
+	if err != nil {
+		return err
+	}
+	c.Stdin = &t
+	if _, err := run(c, nil); err != nil {
+		return err
+	}
+	b.given = sum
+	return nil
+}
+
 // Has reports whether the session has its copy already.
 func (b *Box) Has(ctx context.Context, folder string) bool {
 	_, err := run(b.Command(ctx, "/", "test", "-d", Work+"/"+folder+"/.git"))
 	return err == nil
+}
+
+// Keep commits all that is in a copy. That is work of the other side of the
+// wall like any other.
+func (b *Box) Keep(ctx context.Context, folder string) error {
+	_, err := run(b.Command(ctx, Work+"/"+folder, "/bin/bash", "-c", `rm -f .git/index.lock; git add -A && { git diff --cached --quiet || git -c commit.gpgSign=false commit -q --no-verify -m "Work of this session"; }`))
+	return err
 }
 
 // Clean reports whether nothing would be lost with the files of the session:
@@ -357,4 +463,30 @@ func (l *limited) Write(p []byte) (int, error) {
 func (b *Box) Real(ctx context.Context, path string) (string, error) {
 	out, err := run(b.exec(ctx, "login", "/", nil, "/usr/bin/realpath", "--canonicalize-missing", "--", path))
 	return strings.TrimSuffix(string(out), "\n"), err
+}
+
+// Put writes a file in the sandbox, for the commands of the agent.
+func (b *Box) Put(ctx context.Context, dir, name string, from io.Reader) error {
+	c, err := b.Command(ctx, "/", "/bin/bash", "-c", `mkdir -p "$1" && cat > "$1/.new" && mv -T "$1/.new" "$1/$2"`, "put", dir, name)
+	if err != nil {
+		return err
+	}
+	c.Stdin = from
+	_, err = run(c, nil)
+	return err
+}
+
+// Get reads a file as a command of the agent could, so never the sign-in.
+func (b *Box) Get(ctx context.Context, path string, most int64, to io.Writer) error {
+	c, err := b.Command(ctx, "/", "/bin/bash", "-c", `[ -f "$1" ] || { echo "there is no such file" >&2; exit 1; }; cat -- "$1"`, "get", path)
+	if err != nil {
+		return err
+	}
+	l := &limited{w: to, left: most}
+	c.Stdout = l
+	_, err = run(c, nil)
+	if l.left < 0 {
+		return errors.New("this file is too large")
+	}
+	return err
 }

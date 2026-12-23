@@ -87,7 +87,9 @@ func TestContext(t *testing.T) {
 				t.Errorf("no share of instructions and tools: %+v", first)
 			}
 			say("fill: 12000")
-			grown := full(func(c wire.Context) bool { return c.Used > first.Used+8000 })
+			// Not all 12000: before the first answer Claude Code guesses the size
+			// of its tools, and that is more than the fake model counts.
+			grown := full(func(c wire.Context) bool { return c.Used > first.Used+6000 })
 
 			for range 3 { // what was said last stays as it is
 				say("a short one")

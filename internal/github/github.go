@@ -28,6 +28,7 @@ var ErrNoSignIn = errors.New("no sign-in to GitHub was found on this computer")
 // Client asks GitHub. The sign-in stays in its memory.
 type Client struct {
 	URL   string // of the API; empty is GitHub itself
+	Web   string // where the repositories are; empty is GitHub itself
 	Token func(context.Context) (string, error)
 
 	mu    sync.Mutex
@@ -59,6 +60,16 @@ func (c *Client) signIn(ctx context.Context) (string, error) {
 	}
 	c.token = t
 	return t, nil
+}
+
+// refused forgets a sign-in that GitHub did not take. The next one is looked
+// for later, not at once.
+func (c *Client) refused(token string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.token == token {
+		c.token, c.tried = "", time.Now()
+	}
 }
 
 // SignedIn reports whether there is a sign-in to use.
@@ -130,45 +141,45 @@ type pull struct {
 	}
 }
 
-func (c *Client) look(ctx context.Context, refs []Ref) ([][]wire.PR, error) {
+// graphQL asks a question in GitHub's own language, and reads the answer.
+func (c *Client) graphQL(ctx context.Context, query string, vars map[string]any, answer any) error {
 	token, err := c.signIn(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	query, vars := question(refs)
 	b, err := json.Marshal(map[string]any{"query": query, "variables": vars})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	url := c.URL
-	if url == "" {
-		url = "https://api.github.com/graphql"
+	url := "https://" + Host
+	if c.URL != "" {
+		url = c.URL
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url+"/graphql", bytes.NewReader(b))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "workmate")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized {
-		c.mu.Lock()
-		if c.token == token { // look for a fresh one, but not at once
-			c.token, c.tried = "", time.Now()
-		}
-		c.mu.Unlock()
-		return nil, ErrNoSignIn
+		c.refused(token)
+		return ErrNoSignIn
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub: %s", resp.Status)
+		return fmt.Errorf("GitHub: %s", resp.Status)
 	}
+	return json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(answer)
+}
+
+func (c *Client) look(ctx context.Context, refs []Ref) ([][]wire.PR, error) {
 	var a struct {
 		Data map[string]*struct {
 			PullRequest  *pull
@@ -176,7 +187,8 @@ func (c *Client) look(ctx context.Context, refs []Ref) ([][]wire.PR, error) {
 		}
 		Errors []struct{ Message string }
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&a); err != nil {
+	query, vars := question(refs)
+	if err := c.graphQL(ctx, query, vars, &a); err != nil {
 		return nil, err
 	}
 	if a.Data == nil {

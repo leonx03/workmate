@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -127,7 +128,7 @@ func TestOtherWebsitesGetNothing(t *testing.T) {
 
 func TestOnlyLinkedDevices(t *testing.T) {
 	n := newNet(t)
-	paths := []struct{ method, path string }{{"GET", "/api/live"}, {"GET", "/api/sessions/x/events"}, {"POST", "/api/sessions"}, {"POST", "/api/sessions/x/messages"},
+	paths := []struct{ method, path string }{{"GET", "/api/live"}, {"GET", "/api/sessions/x/events"}, {"GET", "/api/sessions/x/diagnostics"}, {"GET", "/api/diagnostics"}, {"POST", "/api/sessions"}, {"POST", "/api/sessions/x/messages"},
 		{"POST", "/api/sessions/x/answer"}, {"POST", "/api/sessions/x/stop"}, {"POST", "/api/sessions/x/archive"}, {"DELETE", "/api/sessions/x"}, {"POST", "/api/devices/x/approve"}, {"DELETE", "/api/devices/x"},
 		{"GET", "/api/app/link"}, {"POST", "/api/app/events"}, {"POST", "/api/app/ping"}}
 	for _, p := range paths {
@@ -181,10 +182,14 @@ func TestABrowserBesideAnAgentCannotApprove(t *testing.T) {
 	if got := n.do("browser-on-pc", "", "POST", "/api/sessions/"+made.ID+"/answer", yes); got != 403 {
 		t.Errorf("browser on the computer: %d", got)
 	}
+	if got := n.do("phone", "", "POST", "/api/sessions/"+made.ID+"/answer", map[string]any{"id": "q", "ok": true, "keep": wire.Always}); got != 403 {
+		t.Errorf("a phone approved for good: %d", got)
+	}
+	yes["keep"] = wire.ThisSession
 	if got := n.do("phone", "", "POST", "/api/sessions/"+made.ID+"/answer", yes); got != 204 {
 		t.Errorf("phone: %d", got)
 	}
-	if c := command(t, cmds); c.Type != wire.Answer || !c.OK || c.ID != "q" {
+	if c := command(t, cmds); c.Type != wire.Answer || !c.OK || c.ID != "q" || c.Keep != wire.ThisSession {
 		t.Fatalf("%+v", c)
 	}
 	if got := n.do("phone", "", "POST", "/api/sessions/"+made.ID+"/answer", yes); got != 409 {
@@ -308,6 +313,49 @@ func TestArchiveAndDelete(t *testing.T) {
 	cut()
 }
 
+// A session that seems at work without an agent does not stay so: a restart of
+// the app ends it, and then it can be put away or deleted.
+func TestNothingIsAtWorkAfterRestart(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("phone", "")
+	hello := wire.Hello{Accounts: []wire.Account{{ID: "a"}}, Folders: []string{"/x"}}
+	cmds, cut := n.connect("pc", "key", hello)
+	n.do("phone", "", "POST", "/api/sessions", map[string]string{"computer": pc, "folder": "/x", "account": "a", "text": "one"})
+	c := command(t, cmds)
+	path := "/api/sessions/" + c.Session
+	n.do("pc", "key", "POST", "/api/app/events", []wire.Posted{
+		{Session: c.Session, Event: wire.Event{Kind: wire.Got, ID: wire.User + ":" + c.ID, Src: "r", N: 1}},
+		{Session: c.Session, Event: wire.Event{Kind: wire.Done, Src: "r", N: 2}},
+		{Session: c.Session, Event: wire.Event{Kind: wire.Text, Text: "after the end", Src: "r", N: 3}},
+	})
+	if got := n.do("phone", "", "POST", path+"/archive", map[string]bool{"ok": true}); got != 409 {
+		t.Fatalf("archive at work: %d", got)
+	}
+	if got := n.do("phone", "", "POST", path+"/stop", nil); got != 204 {
+		t.Errorf("stop: %d", got)
+	}
+	if got := command(t, cmds); got.Type != "stop" || got.Session != c.Session {
+		t.Errorf("%+v", got)
+	}
+	cut()
+	_, cut = n.connect("pc", "key", hello)
+	defer cut()
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if s, _ := n.srv.store.Session(c.Session); s.State == wire.Failed {
+			break
+		} else if time.Now().After(end) {
+			t.Fatalf("it stays %s", s.State)
+		}
+	}
+	if got := n.do("phone", "", "POST", path+"/archive", map[string]bool{"ok": true}); got != 204 {
+		t.Errorf("archive: %d", got)
+	}
+	if got := n.do("phone", "", "DELETE", path, nil); got != 204 {
+		t.Errorf("delete: %d", got)
+	}
+}
+
 // A summary is asked for once, of a session at rest, and the choice for a
 // model reaches the computer.
 func TestCompact(t *testing.T) {
@@ -410,5 +458,19 @@ func TestThePageEndsWithTheLatestState(t *testing.T) {
 		if want := sse("state", n.srv.state()); !bytes.Equal(last, want) {
 			t.Fatalf("round %d: the page ends with an older state", round)
 		}
+	}
+}
+
+func TestASmallModelGetsLessHistory(t *testing.T) {
+	n := newNet(t)
+	n.connect("pc", func() string { n.join("pc", "key"); return "key" }(), wire.Hello{Accounts: []wire.Account{{ID: "a", Kind: wire.Own, Models: []wire.Model{{ID: "small", Size: 32768}, {ID: "middle", Size: 65536}, {ID: "unknown"}}}}})
+	l := n.srv.linkOf(n.srv.Devices()[0].ID)
+	small, middle, unknown := n.srv.historyFor(l, "a", "small"), n.srv.historyFor(l, "a", "middle"), n.srv.historyFor(l, "a", "unknown")
+	if small != 4<<10 || middle <= small || middle >= store.MaxHistory || unknown != store.MaxHistory {
+		t.Error(small, middle, unknown)
+	}
+	n.srv.rooms.set("own/unknown", wire.Room{Size: 65536})
+	if got := n.srv.historyFor(l, "a", "unknown"); got != middle {
+		t.Error("the size that a person gave does not count: ", got)
 	}
 }

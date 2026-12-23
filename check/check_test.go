@@ -31,6 +31,7 @@ import (
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/app"
 	"github.com/leonx03/workmate/internal/github"
+	"github.com/leonx03/workmate/internal/memory"
 	"github.com/leonx03/workmate/internal/wire"
 	"tailscale.com/net/netns"
 	"tailscale.com/tailcfg"
@@ -54,6 +55,7 @@ type world struct {
 	github  *github.Client
 	checks  atomic.Value // how the made-up GitHub says that checks are doing
 	unhappy atomic.Value // the branch on which its reviewer asks for changes
+	merged  atomic.Value // what it was asked to merge
 }
 
 func (w *world) compose(stdin string, args ...string) string {
@@ -125,7 +127,10 @@ func (w *world) startApp() {
 	os.MkdirAll(home, 0o700)
 	w.host = &agent.Host{Env: []string{"HOME=" + home, "USERPROFILE=" + home, "CLAUDE_CONFIG_DIR=" + home, "ANTHROPIC_BASE_URL=" + w.model,
 		"ANTHROPIC_API_KEY=check", "ANTHROPIC_AUTH_TOKEN=", "CLAUDE_CODE_OAUTH_TOKEN=", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1"}}
-	core, err := app.Open(app.Options{Dir: w.appDir, Version: "check", Client: n.HTTPClient(), Agent: w.host, GitHub: w.github})
+	core, err := app.Open(app.Options{Dir: w.appDir, Version: "check", Client: n.HTTPClient(), Agent: w.host, GitHub: w.github,
+		// This starts more agents in half a minute than a small computer has
+		// room for. Waiting for memory has a test of its own.
+		Memory: func() (memory.Room, error) { return memory.Room{Total: 64 << 30, Free: 48 << 30}, nil }})
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -255,7 +260,7 @@ func TestQuickCheck(t *testing.T) {
 	step("a phone sees nothing until it is approved on the server")
 
 	w.startApp()
-	if err := w.core.LinkFolder(w.folder); err != nil {
+	if err := w.core.SetRoot(w.folder); err != nil {
 		t.Fatal(err)
 	}
 	w.letIn("default")
@@ -270,12 +275,12 @@ func TestQuickCheck(t *testing.T) {
 		for _, c := range w.state().Computers {
 			computer = c
 		}
-		return computer.Online && len(computer.Folders) == 1 && len(computer.Accounts) == 1 && computer.Accounts[0].SignedIn
+		return computer.Online && len(computer.Folders) == 1 && len(computer.Accounts) == 1 && computer.Accounts[0].SignedIn && len(computer.Accounts[0].Models) > 0
 	})
 	step("the app is linked from the phone, and shows its folder")
 
 	var made struct{ ID string }
-	if code, text := do(w.phone, "POST", "/api/sessions", map[string]string{"computer": computer.ID, "folder": w.folder, "account": computer.Accounts[0].ID, "text": "hello from the phone"}, &made); code != 200 {
+	if code, text := do(w.phone, "POST", "/api/sessions", map[string]string{"computer": computer.ID, "folder": w.folder, "account": computer.Accounts[0].ID, "model": computer.Accounts[0].Models[0].ID, "text": "hello from the phone"}, &made); code != 200 {
 		t.Fatal(code, text)
 	}
 	id := made.ID
@@ -366,9 +371,73 @@ func TestQuickCheck(t *testing.T) {
 	w.ownCopies(computer)
 	step("two sessions in one folder do not touch each other's files, and show their pull requests; deleting one keeps work that is nowhere else")
 
+	w.notes(computer)
+	step("a session proposes a memory; after approval on the phone a new session knows it, and an open one hears of it")
+
+	w.leads(computer)
+	step("a coordinator starts a session and hears what came out; it merges a pull request only after approval; an ordinary session can do neither")
+
 	stats, _ := exec.Command("docker", "stats", "--no-stream", "--format", "{{.MemUsage}}", "workmate-check-server-1").Output()
 	t.Logf("server memory: %s", strings.TrimSpace(string(stats)))
 	w.page(id, phone)
+}
+
+// notes lets a session propose something to remember.
+func (w *world) notes(computer wire.Computer) {
+	w.t.Helper()
+	begin := func(text string) string {
+		var made struct{ ID string }
+		q := map[string]string{"computer": computer.ID, "folder": w.folder, "account": computer.Accounts[0].ID, "model": computer.Accounts[0].Models[0].ID, "text": text}
+		if code, text := do(w.phone, "POST", "/api/sessions", q, &made); code != 200 {
+			w.t.Fatal(code, text)
+		}
+		return made.ID
+	}
+	list := func() []wire.Note {
+		var r struct{ Notes []wire.Note }
+		do(w.phone, "GET", "/api/notes", nil, &r)
+		return r.Notes
+	}
+	id := begin(`call: propose_note {"kind":"memory","name":"colour","about":"[[the colour of the shop]]","text":"it is blue","reason":"You said so."}`)
+	ask := w.waitEvent(id, wire.Ask, 1)
+	if !strings.Contains(ask.Detail, "+ it is blue") || !strings.Contains(ask.Detail, "You said so.") {
+		w.t.Errorf("the question does not show the text: %+v", ask)
+	}
+	if n := list(); len(n) != 0 {
+		w.t.Fatalf("kept without approval: %+v", n)
+	}
+	do(w.phone, "POST", "/api/sessions/"+id+"/answer", map[string]any{"id": ask.ID, "ok": true}, nil)
+	w.waitEvent(id, wire.Done, 1)
+	if n := list(); len(n) != 1 || n[0].Session != id || n[0].Text != "it is blue" {
+		w.t.Fatalf("%+v", n)
+	}
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if b, _ := os.ReadFile(filepath.Join(w.folder, ".workmate", "memory", "colour.md")); strings.Contains(string(b), "it is blue") {
+			break
+		} else if time.Now().After(end) {
+			w.t.Fatal("what was approved is not in the folder")
+		}
+	}
+	other := begin("which notes?")
+	w.waitEvent(other, wire.Done, 1)
+	if ev := w.waitEvent(other, wire.Text, 1); ev.Text != "I know: [[the colour of the shop]]" {
+		w.t.Errorf("%q", ev.Text)
+	}
+	if code, text := do(w.phone, "POST", "/api/notes", wire.NoteChange{Note: wire.Note{Kind: wire.Skill, Name: "greet", About: "to greet", Text: "say hello first", Models: []string{"own-model"}}}, nil); code != 200 {
+		w.t.Fatal(code, text)
+	}
+	if code, text := do(w.phone, "POST", "/api/notes", wire.NoteChange{Note: wire.Note{Kind: wire.Instructions, Text: "be [[brief]]"}}, nil); code != 200 {
+		w.t.Fatal(code, text)
+	}
+	do(w.phone, "POST", "/api/sessions/"+other+"/messages", map[string]string{"text": "and now?"}, nil)
+	w.waitEvent(other, wire.Done, 2)
+	if ev := w.waitEvent(other, wire.Text, 2); !strings.Contains(ev.Text, "be [[brief]]") || strings.Contains(ev.Text, "greet") || !strings.HasSuffix(ev.Text, "and now?") {
+		w.t.Errorf("halfway it hears %q", ev.Text)
+	}
+	do(w.phone, "POST", "/api/sessions/"+other+"/messages", map[string]string{"text": "/greet me"}, nil)
+	if ev := w.waitEvent(other, wire.Stopped, 1); !strings.Contains(ev.Text, "only for own-model") {
+		w.t.Errorf("%q", ev.Text)
+	}
 }
 
 // secondAccount adds an account and works with it.
@@ -383,13 +452,25 @@ func (w *world) secondAccount(computer string) {
 	}
 	w.until("the phone sees the second account", func() bool {
 		c := w.state().Computers
-		return len(c) == 1 && c[0].Online && len(c[0].Accounts) == 2 && c[0].Accounts[1].SignedIn
+		return len(c) == 1 && c[0].Online && len(c[0].Accounts) == 2 && c[0].Accounts[1].SignedIn && len(c[0].Accounts[1].Models) > 0
 	})
-	if code, _ := do(w.phone, "POST", "/api/sessions", map[string]string{"computer": computer, "folder": w.folder, "account": account, "text": "not yet"}, nil); code != 400 {
-		w.t.Errorf("an account that may not work here gets %d", code)
+	model := w.state().Computers[0].Accounts[1].Models[0].ID
+	var early struct{ ID string }
+	if code, text := do(w.phone, "POST", "/api/sessions", map[string]string{"computer": computer, "folder": w.folder, "account": account, "model": model, "text": "not yet"}, &early); code != 200 {
+		w.t.Fatal(code, text)
 	}
+	asks := w.waitEvent(early.ID, wire.Ask, 1)
+	if !strings.Contains(asks.Text, "Seat 2") || !strings.Contains(asks.Detail, w.folder) {
+		w.t.Errorf("the question does not show who and where: %+v", asks)
+	}
+	do(w.phone, "POST", "/api/sessions/"+early.ID+"/answer", map[string]any{"id": asks.ID, "ok": false}, nil)
+	w.waitEvent(early.ID, wire.Stopped, 1)
+	w.until("the session is deleted", func() bool {
+		code, _ := do(w.phone, "DELETE", "/api/sessions/"+early.ID, nil, nil)
+		return code == 204
+	})
 	w.letIn(account)
-	q := map[string]string{"computer": computer, "folder": w.folder, "account": "made-up", "text": "hello from seat 2"}
+	q := map[string]string{"computer": computer, "folder": w.folder, "account": "made-up", "model": model, "text": "hello from seat 2"}
 	if code, _ := do(w.phone, "POST", "/api/sessions", q, nil); code != 400 {
 		w.t.Errorf("an unknown account gets %d", code)
 	}
@@ -446,7 +527,18 @@ func (w *world) secondAccount(computer string) {
 func (w *world) fakeGitHub() *github.Client {
 	w.unhappy.Store("")
 	w.checks.Store("PENDING")
+	w.merged.Store("")
 	s := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/someone/thing/pulls/7" {
+			io.WriteString(rw, `{"title":"Work","state":"open","head":{"ref":"work","sha":"abc"},"base":{"ref":"main","sha":"def"}}`)
+			return
+		}
+		if r.URL.Path == "/repos/someone/thing/pulls/7/merge" && r.Method == http.MethodPut {
+			b, _ := io.ReadAll(r.Body)
+			w.merged.Store(string(b))
+			io.WriteString(rw, `{"merged":true}`)
+			return
+		}
 		if r.Method != http.MethodPost { // only questions, so it does not pass for the window of the app
 			http.NotFound(rw, r)
 			return
@@ -496,7 +588,7 @@ func (w *world) ownCopies(computer wire.Computer) {
 	ids := []string{}
 	for _, word := range []string{"one", "two"} {
 		var made struct{ ID string }
-		q := map[string]string{"computer": computer.ID, "folder": w.folder, "account": computer.Accounts[0].ID, "text": "run: echo " + word + " > same.txt; git add same.txt; git commit -q -m " + word}
+		q := map[string]string{"computer": computer.ID, "folder": w.folder, "account": computer.Accounts[0].ID, "model": computer.Accounts[0].Models[0].ID, "text": "run: echo " + word + " > same.txt; git add same.txt; git commit -q -m " + word}
 		if code, text := do(w.phone, "POST", "/api/sessions", q, &made); code != 200 {
 			w.t.Fatal(code, text)
 		}
@@ -534,7 +626,7 @@ func (w *world) ownCopies(computer wire.Computer) {
 		goes bool
 	}{{"run: echo three > same.txt", false}, {"run: echo nothing", true}} {
 		var made struct{ ID string }
-		q := map[string]string{"computer": computer.ID, "folder": w.folder, "account": computer.Accounts[0].ID, "text": c.text}
+		q := map[string]string{"computer": computer.ID, "folder": w.folder, "account": computer.Accounts[0].ID, "model": computer.Accounts[0].Models[0].ID, "text": c.text}
 		if code, text := do(w.phone, "POST", "/api/sessions", q, &made); code != 200 {
 			w.t.Fatal(code, text)
 		}
@@ -559,6 +651,76 @@ func (w *world) ownCopies(computer wire.Computer) {
 		})
 		if _, err := os.Stat(filepath.Join(w.folder, ".workmate", made.ID[:8])); (err != nil) != c.goes {
 			w.t.Errorf("after deleting %q: %v", c.text, err)
+		}
+	}
+}
+
+// leads lets a coordinator give out work and merge.
+func (w *world) leads(computer wire.Computer) {
+	w.t.Helper()
+	begin := func(role, text string) string {
+		var made struct{ ID string }
+		q := map[string]string{"computer": computer.ID, "folder": w.folder, "account": computer.Accounts[0].ID, "model": computer.Accounts[0].Models[0].ID, "role": role, "text": text}
+		if code, text := do(w.phone, "POST", "/api/sessions", q, &made); code != 200 {
+			w.t.Fatal(code, text)
+		}
+		return made.ID
+	}
+	say := func(id, text string) {
+		if code, text := do(w.phone, "POST", "/api/sessions/"+id+"/messages", map[string]string{"text": text}, nil); code != 204 {
+			w.t.Fatal(code, text)
+		}
+	}
+	const start = `call: start_session {"task":"sweep the hall","title":"The hall"}`
+	const merge = `call: merge_pull_request {"repo":"someone/thing","number":7}`
+	for _, text := range []string{start, merge} {
+		id := begin("", text)
+		w.waitEvent(id, wire.Done, 1)
+		if ev := w.waitEvent(id, wire.Result, 1); ev.OK {
+			w.t.Errorf("an ordinary session: %+v", ev)
+		}
+	}
+
+	boss := begin(wire.Coordinator, start)
+	if ev := w.waitEvent(boss, wire.Text, 3); !strings.Contains(ev.Text, "This comes from Workmate") || !strings.Contains(ev.Text, "You said: sweep the hall") {
+		w.t.Errorf("it hears %q", ev.Text)
+	}
+	w.waitEvent(boss, wire.Done, 2)
+
+	if err := os.Mkdir(filepath.Join(w.folder, "shed"), 0o755); err != nil {
+		w.t.Fatal(err)
+	}
+	looker := begin(wire.Coordinator, `call: show_folders {}`)
+	w.waitEvent(looker, wire.Done, 1)
+	if ev := w.waitEvent(looker, wire.Result, 1); !ev.OK || !strings.Contains(ev.Text, filepath.Join(w.folder, "shed")) || strings.Contains(ev.Text, ".git") {
+		w.t.Errorf("the folders: %+v", ev)
+	}
+
+	say(boss, merge)
+	ask := w.waitEvent(boss, wire.Ask, 1)
+	if ask.Tool != "Merge" || !strings.Contains(ask.Detail, "commit: abc") || w.merged.Load() != "" {
+		w.t.Errorf("%+v, merged %v", ask, w.merged.Load())
+	}
+	answer := func(ask wire.Event, ok bool) {
+		do(w.phone, "POST", "/api/sessions/"+boss+"/answer", map[string]any{"id": ask.ID, "ok": ok}, nil)
+	}
+	answer(ask, false)
+	w.waitEvent(boss, wire.Done, 3)
+	if w.merged.Load() != "" {
+		w.t.Error("merged after a refusal")
+	}
+	say(boss, merge)
+	answer(w.waitEvent(boss, wire.Ask, 2), true)
+	w.waitEvent(boss, wire.Done, 4)
+	if got := w.merged.Load().(string); !strings.Contains(got, `"sha":"abc"`) {
+		w.t.Errorf("merged %q", got)
+	}
+
+	keeper := begin(wire.Manager, `call: keep_tasks {"tasks":[{"text":"Sweep the hall","done":"no dust","state":"done","note":"It is clean."},{"text":"Paint the door of the hall in the colour of the shop","done":"it is blue","state":"busy"},{"text":"Hang the lamp","state":"todo"}]}`)
+	w.waitEvent(keeper, wire.Done, 1)
+	for _, s := range w.state().Sessions {
+		if s.ID == keeper && len(s.Tasks) != 3 {
+			w.t.Errorf("%+v", s)
 		}
 	}
 }
@@ -654,7 +816,7 @@ func (w *world) page(id string, phone *tsnet.Server) {
 			p.Out.URL.Scheme, p.Out.URL.Host, p.Out.Host = "http", "workmate", "workmate"
 		}}
 	}
-	c := exec.Command("node", "page.js", serve(through(phone)), serve(w.window), serve(through(w.node("tablet", w.t.TempDir()))), id)
+	c := exec.Command("node", "page.js", serve(through(phone)), serve(w.window), serve(through(w.node("tablet", w.t.TempDir()))), id, w.folder)
 	c.Env = append(os.Environ(), "SHOTS="+os.Getenv("CHECK_SHOTS"))
 	out, err := c.CombinedOutput()
 	w.t.Logf("%s", bytes.TrimSpace(out))

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
@@ -25,6 +26,9 @@ import (
 
 const (
 	keepIdle     = 10 * time.Minute // an agent without work stops after this
+	haltTime     = 10 * time.Second // to end a turn when asked, before the agent itself is ended
+	mostIdle     = 4                // and the longest idle one sooner, if there are more
+	leaveTime    = 10 * time.Second // for an agent to stop by itself
 	maxOutput    = 8 << 10          // of a tool result, what is kept
 	measureEvery = 15 * time.Second // how often to look in a long turn how full the conversation is
 	maxInput     = 256 << 10        // of a tool input; a longer one is refused
@@ -40,8 +44,16 @@ type Host struct {
 	// Decide says whether an agent may do something: wire.Yes, wire.Asks or
 	// wire.No. Without it, a person is asked everything.
 	Decide func(session string, a Action) string
-	Tools  []Tool // of Workmate itself
-	Call   func(session, tool string, input json.RawMessage) (answer string, ok bool)
+
+	// Kinds says of what that is asked a person could approve the kind.
+	Kinds func(session string, a Action) []string
+
+	Tools []Tool // of Workmate itself
+	Call  func(session, tool string, input json.RawMessage) (answer string, ok bool)
+
+	// Mark is the same at each start of the app, and differs from that of
+	// other apps. What an earlier one left behind is found by it.
+	Mark string
 
 	mu  sync.Mutex
 	all map[string]*run
@@ -51,6 +63,11 @@ type Host struct {
 type Action struct {
 	What  string   // wire.Write, wire.Run, wire.Net, or something else that is always asked
 	Paths []string // the files, if it says which
+
+	Command string // for wire.Run
+	Power   bool   // that is for PowerShell
+	Dir     string // where it runs, if that is not the folder of the session
+	URL     string // for wire.Net
 }
 
 // Tool is something an agent can ask of Workmate.
@@ -74,6 +91,10 @@ type Account struct {
 	URL  string `json:"url,omitempty"` // of a server with own models
 	Key  string `json:"key,omitempty"` // for that server, if it wants one
 
+	Start string `json:"start,omitempty"` // the script or program that starts that server
+	Args  string `json:"args,omitempty"`  // what it gets, with spaces between
+	Sum   string `json:"sum,omitempty"`   // of that file, as the person chose it
+
 	Sandbox bool `json:"sandbox,omitempty"` // it signed in for the sandbox too, where the sign-in stays
 }
 
@@ -83,14 +104,19 @@ type Job struct {
 	Folder       string
 	Linked       string // the folder that Folder is a copy of, if it is one
 	Account      Account
-	Model        string    // empty is the first choice of the account
-	Effort       string    // the same
-	Conversation string    // to go on with
-	History      string    // what was said before, for a new conversation
-	Boxed        bool      // it works in a sandbox, and never outside one
-	Box          Place     // that sandbox, if the agent has to start; Send takes it over
-	Room         wire.Room // when to summarise
-	Hidden       []string  // folders inside this one that the agent may not read
+	Model        string            // empty is the first choice of the account
+	Effort       string            // the same
+	Conversation string            // to go on with
+	History      string            // what was said before, for a new conversation
+	Notes        string            // what the user wants it to know
+	Files        map[string]string // of its skills, by the name of the skill
+	Tools        []Tool            // of Workmate, on top of those that every session has
+	Boxed        bool              // it works in a sandbox, and never outside one
+	Box          Place             // that sandbox, if the agent has to start; Send takes it over
+	Room         wire.Room         // when to summarise
+	Local        bool              // the work stays on this computer: no push, no GitHub
+	Hidden       []string          // files and folders inside this one that the agent may not read
+	Since        time.Time         // when the message came in, to measure from
 }
 
 // ErrNoBox says that the agent has to start in a sandbox, but got none.
@@ -108,11 +134,15 @@ type run struct {
 	session string
 	folder  string
 	account Account
+	notes   string
+	tools   []Tool
 	cmd     *exec.Cmd
+	group   *group // the agent and all that it started
 	stderr  *tail
 	p       protocol
 	box     Place
-	size    int // of an own model, as a person gave it
+	model   string // it started with
+	size    int    // of an own model, as a person gave it
 
 	mu      sync.Mutex // guards stdin and the fields below, and those of p
 	stdin   io.WriteCloser
@@ -126,27 +156,30 @@ type run struct {
 	low     int                 // what was left after the last summary
 	over    bool                // a turn ended after which a summary may come
 	idle    *time.Timer
-	began   time.Time
-	asked   time.Time     // since when a person is asked something
-	spent   time.Duration // on waiting for a person, in this turn
-	halted  bool          // a person stopped this turn
-	ended   string        // why Workmate stopped it, if it did
+	began   time.Time // when it last got work or finished it
+	halted  bool      // a person stopped this turn
+	halts   int       // how often that happened
+	ended   string    // why Workmate stopped it, if it did
+
+	gauge gauge
 
 	gone chan struct{} // closed when the program has ended
 }
 
 // question waits for a person.
 type question struct {
-	raw  json.RawMessage // what p needs to answer
-	here bool            // only at this computer it can be approved
-	done chan bool       // for a question of Workmate itself, instead of p
+	raw   json.RawMessage // what p needs to answer
+	kinds []string        // that a person can approve with it
+	here  bool            // only at this computer it can be approved
+	done  chan bool       // for a question of Workmate itself, instead of p
 }
 
 type turn struct {
 	text, model, effort string
 	room                wire.Room
-	compact             bool // make a summary; text says what must stay
-	own                 bool // Workmate itself wants that, so nobody waits for its end
+	compact             bool      // make a summary; text says what must stay
+	own                 bool      // Workmate itself wants that, so nobody waits for its end
+	since, said         time.Time // when the message came in, and when the agent could have it
 }
 
 // protocol is what differs between the agents. All but handle are called with
@@ -194,7 +227,7 @@ func (h *Host) env(a Account) []string {
 	return append(append(slices.DeleteFunc(os.Environ(), func(e string) bool {
 		name, _, _ := strings.Cut(e, "=")
 		return slices.Contains([]string{"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_OAUTH_TOKEN",
-			"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL",
+			"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL",
 			"OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"}, strings.ToUpper(name))
 	}), h.Env...), accountEnv(a, a.Dir, a.URL, a.Key)...)
 }
@@ -206,15 +239,37 @@ func accountEnv(a Account, dir, url, key string) (env []string) {
 	case dir != "":
 		env = append(env, "CLAUDE_CONFIG_DIR="+dir)
 	}
+	if a.Kind != wire.OpenAI { // it would keep a memory of its own, that nobody approved
+		env = append(env, "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
+			// The rights are about the model that a person chose, so Claude Code
+			// does not choose another: not for a subagent, whatever is asked for
+			// it, and not when the model refuses.
+			"CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1", "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK=1")
+	}
 	if a.Kind == wire.Own {
 		if key == "" {
 			key = "none"
 		}
 		env = append(env, "ANTHROPIC_BASE_URL="+url, "ANTHROPIC_AUTH_TOKEN="+key, "ANTHROPIC_API_KEY=",
 			"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "CLAUDE_CODE_ATTRIBUTION_HEADER=0",
-			"API_FORCE_IDLE_TIMEOUT=0") // an own computer may think for long
+			"API_FORCE_IDLE_TIMEOUT=0", // an own computer may think for long
+			// It would load tools when they are needed, with a kind of content
+			// that the templates of own models refuse. It drops that from an
+			// earlier conversation too.
+			"ENABLE_TOOL_SEARCH=false")
 	}
 	return env
+}
+
+// localEnv makes git refuse to push anywhere, and GitHub's own program go
+// without the sign-in, also from a script. This is not a wall: directly on the
+// computer a program can undo it.
+func localEnv() []string {
+	// One setting in the way that git itself hands it on. The numbered names
+	// have "key" in them, and Codex can keep such a variable from its commands.
+	refuse := strings.TrimSpace(os.Getenv("GIT_CONFIG_PARAMETERS") + " 'url.only-on-this-computer://.pushInsteadOf='")
+	return []string{"GIT_CONFIG_PARAMETERS=" + refuse, "GH_CONFIG_DIR=" + filepath.Join(os.TempDir(), "workmate-no-github"),
+		"GH_TOKEN=only-on-this-computer", "GITHUB_TOKEN=only-on-this-computer"}
 }
 
 // Live returns the sessions that are busy.
@@ -234,7 +289,7 @@ func (h *Host) Live() []string {
 
 // Send gives a message to the agent of a session and starts it if needed.
 func (h *Host) Send(j Job, text string) error {
-	return h.give(j, turn{text: text, model: j.Model, effort: j.Effort, room: j.Room})
+	return h.give(j, turn{text: text, model: j.Model, effort: j.Effort, room: j.Room, since: j.Since})
 }
 
 func (h *Host) give(j Job, t turn) error {
@@ -262,7 +317,12 @@ func (h *Host) give(j Job, t turn) error {
 		}
 		r = nil
 	}
-	if r != nil && j.Account.Kind == wire.Own && r.size != j.Room.Size && r.rest() {
+	// Other notes need a new start. An agent at work keeps those it has, and so
+	// does one in a sandbox without a new one to start in.
+	if r != nil && r.notes != j.Notes && j.Boxed == (j.Box != nil) && r.rest() {
+		r = nil
+	}
+	if r != nil && j.Account.Kind == wire.Own && j.Conversation != "" && (r.size != j.Room.Size || r.model != j.Model) && r.rest() {
 		r = nil // it only hears at its start how much the model holds
 	}
 	if r != nil && r.say(t) == nil {
@@ -289,18 +349,24 @@ func (h *Host) start(j Job) (*run, error) {
 	if j.Boxed != (j.Box != nil) {
 		return nil, ErrNoBox
 	}
-	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, box: j.Box, stderr: &tail{}, asks: map[string]question{}, gone: make(chan struct{})}
+	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, model: j.Model, notes: j.Notes, tools: slices.Concat(h.Tools, j.Tools), box: j.Box, stderr: &tail{}, asks: map[string]question{}, gone: make(chan struct{})}
 	args := codexArgs(j)
 	var env []string
 	if j.Box != nil {
 		env = boxEnv(j.Account)
 	} else {
 		env = h.env(j.Account)
+		if j.Local {
+			env = append(env, localEnv()...)
+		}
 	}
 	if j.Account.Kind == wire.OpenAI {
 		r.p = newCodex(r, j)
 	} else {
-		c := &claude{r: r, model: j.Model, effort: j.Effort}
+		c := &claude{r: r, model: j.Model, effort: j.Effort, brief: j.brief()}
+		if j.Conversation == "" {
+			c.used = &tally{}
+		}
 		r.p = c
 		args = claudeArgs(j)
 		if j.Account.Kind == wire.Own {
@@ -329,7 +395,7 @@ func (h *Host) start(j Job) (*run, error) {
 	}
 	r.cmd.Stderr = r.stderr
 	r.cmd.WaitDelay = 5 * time.Second
-	ownGroup(r.cmd)
+	r.group = newGroup(r.cmd, h.Mark)
 	stdin, err := r.cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -341,6 +407,7 @@ func (h *Host) start(j Job) (*run, error) {
 	if err := r.cmd.Start(); err != nil {
 		return nil, fmt.Errorf("the agent did not start: %w", err)
 	}
+	r.group.started()
 	r.stdin = stdin
 	go r.read(stdout)
 	return r, nil
@@ -354,6 +421,10 @@ func (r *run) say(t turn) error {
 	if r.stdin == nil {
 		return errStopped
 	}
+	t.said = time.Now()
+	if t.since.IsZero() {
+		t.since = t.said
+	}
 	if r.turns > 0 {
 		r.queue = append(r.queue, t)
 		r.turns++
@@ -362,12 +433,21 @@ func (r *run) say(t turn) error {
 	return r.startLocked(t)
 }
 
+// measure starts the gauge for a turn, before the agent can say anything.
+func (r *run) measure(t turn) {
+	if t.said.IsZero() { // a summary that Workmate wants itself
+		t.since, t.said = time.Now(), time.Now()
+	}
+	r.gauge.begin(t.said.Sub(t.since), time.Since(t.said), t.own)
+}
+
 func (r *run) startLocked(t turn) error {
+	r.measure(t)
 	if err := r.p.begin(t); err != nil {
 		return err
 	}
 	r.now, r.over = t, false
-	r.turns, r.began, r.spent = 1, time.Now(), 0
+	r.turns, r.began = 1, time.Now()
 	if r.idle != nil {
 		r.idle.Stop()
 	}
@@ -379,25 +459,27 @@ func (r *run) finish(problem string, emit func(wire.Event)) {
 	r.mu.Lock()
 	own := r.now.own
 	r.over = !r.now.compact && !r.halted && (problem == "" || strings.Contains(strings.ToLower(problem), "too long"))
-	r.halted = false
 	r.turns = max(r.turns-1, 0)
-	took := time.Since(r.began)
 	r.dropAsks()
-	took -= r.spent
-	r.began, r.spent = time.Now(), 0
+	spent, took := r.gauge.end()
+	spent.Halted, r.halted = r.halted, false
+	r.began = time.Now()
 	if r.turns == 0 {
 		if r.idle != nil {
 			r.idle.Stop()
 		}
 		r.idle = time.AfterFunc(keepIdle, func() { r.rest() })
+		go r.host.Trim(mostIdle)
 	} else if len(r.queue) > 0 {
 		r.now = r.queue[0]
+		r.measure(r.now)
 		r.p.begin(r.now) // if this fails, the agent is gone and read says so
 		r.queue = r.queue[1:]
 	}
 	r.mu.Unlock()
+	emit(wire.Event{Kind: wire.Turned, Turn: &spent})
 	if !own {
-		emit(wire.Event{Kind: wire.Done, MS: took.Milliseconds(), Text: problem})
+		emit(wire.Event{Kind: wire.Done, MS: took, Text: problem})
 	}
 }
 
@@ -458,7 +540,7 @@ func (h *Host) Ask(session string, ev wire.Event) bool {
 		return false
 	}
 	ev.Kind, ev.ID = wire.Ask, fmt.Sprint("workmate-", time.Now().UnixNano())
-	q := question{here: ev.Here, done: make(chan bool, 1)}
+	q := question{here: ev.Here, kinds: ev.Kinds, done: make(chan bool, 1)}
 	r.mu.Lock()
 	if r.turns == 0 || r.stdin == nil {
 		r.mu.Unlock()
@@ -490,15 +572,34 @@ func (r *run) decide(a Action) string {
 	return r.host.Decide(r.session, a)
 }
 
-// Ready reports whether the agent of a session runs and can take a message.
-func (h *Host) Ready(session, account string) bool {
+func (r *run) kinds(a Action) []string {
+	if r.host.Kinds == nil {
+		return nil
+	}
+	return r.host.Kinds(r.session, a)
+}
+
+// KindsOf returns the kinds of an open question.
+func (h *Host) KindsOf(session, id string) []string {
+	r := h.get(session)
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.asks[id].kinds
+}
+
+// Ready reports whether the agent of a session runs and can take a message, with
+// these notes or while it is at work.
+func (h *Host) Ready(session, account, notes string) bool {
 	r := h.get(session)
 	if r == nil {
 		return false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.stdin != nil && !r.stale && r.account.ID == account
+	return r.stdin != nil && !r.stale && r.account.ID == account && (r.turns > 0 || r.notes == notes)
 }
 
 // Renew lets a session start a new agent at its next message, because what
@@ -522,15 +623,7 @@ func (r *run) isStale() bool {
 
 // asksChanged keeps the time that the agent waits for a person out of the
 // time that a turn took.
-func (r *run) asksChanged() {
-	switch {
-	case len(r.asks) > 0 && r.asked.IsZero():
-		r.asked = time.Now()
-	case len(r.asks) == 0 && !r.asked.IsZero():
-		r.spent += time.Since(r.asked)
-		r.asked = time.Time{}
-	}
-}
+func (r *run) asksChanged() { r.gauge.asking(len(r.asks)) }
 
 // withdraw closes a question that the agent does not need any more.
 func (r *run) withdraw(id string, emit func(wire.Event)) {
@@ -546,12 +639,24 @@ func (r *run) withdraw(id string, emit func(wire.Event)) {
 	}
 }
 
-// Interrupt ends the current turn. The conversation stays.
+// Interrupt ends the current turn. The conversation stays, also if the agent
+// does not listen and has to end itself.
 func (h *Host) Interrupt(session string) {
 	if r := h.get(session); r != nil {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		r.halted = r.turns > 0
+		if r.halted = r.turns > 0; r.halted {
+			r.halts++
+			n := r.halts
+			time.AfterFunc(haltTime, func() {
+				r.mu.Lock()
+				still := r.halted && r.halts == n
+				r.mu.Unlock()
+				if still {
+					r.stop("The agent did not stop by itself, so Workmate ended it. Send a message to go on.")
+				}
+			})
+		}
 		r.p.interrupt()
 	}
 }
@@ -580,7 +685,72 @@ func (r *run) stop(why string) {
 	if r.box != nil {
 		r.box.Close()
 	}
-	killGroup(r.cmd)
+	r.group.kill()
+}
+
+// End stops the agent of a session at once, and tells why.
+func (h *Host) End(session, why string) {
+	if r := h.get(session); r != nil {
+		r.stop(why)
+	}
+}
+
+// Idle counts the agents without work, and Busy the ones with it.
+func (h *Host) Idle() int { return len(h.idle()) }
+func (h *Host) Busy() int { return len(h.Live()) }
+
+// idle lists the agents without work, the longest idle one first.
+func (h *Host) idle() []*run {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.idleLocked()
+}
+
+func (h *Host) idleLocked() []*run {
+	since := map[*run]time.Time{}
+	for _, r := range h.all {
+		r.mu.Lock()
+		if r.turns == 0 && r.stdin != nil {
+			since[r] = r.began
+		}
+		r.mu.Unlock()
+	}
+	return slices.SortedFunc(maps.Keys(since), func(a, b *run) int { return since[a].Compare(since[b]) })
+}
+
+// Trim lets idle agents go until at most keep are left, the longest idle one
+// first. It returns how many went.
+func (h *Host) Trim(keep int) (n int) {
+	h.mu.Lock() // so that none of them gets a message meanwhile
+	defer h.mu.Unlock()
+	list := h.idleLocked()
+	for _, r := range list[:max(len(list)-keep, 0)] {
+		if r.rest() {
+			n++
+		}
+	}
+	return n
+}
+
+// Memory tells how much each agent uses, with all that it started. What works
+// in a sandbox is not in it.
+func (h *Host) Memory() map[string]uint64 {
+	h.mu.Lock()
+	groups := map[string]*group{}
+	for id, r := range h.all {
+		if r.box == nil {
+			groups[id] = r.group
+		}
+	}
+	h.mu.Unlock()
+	return used(groups)
+}
+
+// Sweep stops what an app that crashed left behind. No agent may run yet.
+func (h *Host) Sweep() {
+	if h.Mark != "" {
+		sweep(h.Mark)
+	}
 }
 
 // rest lets an agent without work go. The next message resumes it.
@@ -601,12 +771,16 @@ func (r *run) rest() bool {
 		if r.box != nil { // its sandbox takes memory, so that does not wait long
 			time.AfterFunc(3*time.Second, r.box.Close)
 		}
+		time.AfterFunc(leaveTime, r.group.kill)
 	}
 	return true
 }
 
 func (r *run) read(out io.Reader) {
-	emit := func(ev wire.Event) { r.host.Emit(r.session, ev) }
+	emit := func(ev wire.Event) {
+		r.gauge.see(&ev)
+		r.host.Emit(r.session, ev)
+	}
 	in := bufio.NewReaderSize(out, 64<<10)
 	for {
 		raw, err := in.ReadBytes('\n')
@@ -618,6 +792,7 @@ func (r *run) read(out io.Reader) {
 		}
 	}
 	err := r.cmd.Wait()
+	r.group.kill() // commands in the background can outlive their agent
 	if r.box != nil {
 		r.box.Close()
 	}
@@ -626,6 +801,8 @@ func (r *run) read(out io.Reader) {
 	own := r.turns == 1 && r.now.own
 	r.stdin, r.turns = nil, 0
 	r.dropAsks()
+	spent, _ := r.gauge.end()
+	spent.Halted = r.halted
 	r.mu.Unlock()
 	r.host.mu.Lock()
 	if r.host.all[r.session] == r {
@@ -634,6 +811,10 @@ func (r *run) read(out io.Reader) {
 	r.host.mu.Unlock()
 	defer close(r.gone)
 	if busy {
+		var x *exec.ExitError
+		if why == "" && r.box != nil && errors.As(err, &x) && x.ExitCode() == 128+9 {
+			why = "Something ended the agent at once. Most likely its sandbox ran out of memory. Send a message to go on."
+		}
 		if why == "" {
 			why = r.stderr.last()
 		}
@@ -643,6 +824,7 @@ func (r *run) read(out io.Reader) {
 				why += ": " + err.Error()
 			}
 		}
+		emit(wire.Event{Kind: wire.Turned, Turn: &spent})
 		if own {
 			emit(wire.Event{Kind: wire.Compacted, Auto: true, Text: why})
 			return
@@ -684,9 +866,18 @@ func (t *tail) last() string {
 // out. It is no wall.
 const boxNote = `You work in a sandbox that Workmate made: a container with its own copy of the user's repository. ` +
 	`Only commits leave it. After each turn Workmate puts the new commits of the current branch in the user's repository, so commit finished work and stay on this branch. ` +
-	`There is no sign-in here: to push, use the push tool of Workmate, not git push. ` +
+	`There is no sign-in here: to push, use the push tool of Workmate, not git push. For issues and pull requests of this repository use gh api; to mark a pull request as ready: gh api -X POST repos/OWNER/NAME/pulls/NUMBER/ready. ` +
 	`A command that uses the internet waits until the user allows that host, and fails if they do not. ` +
+	`A file outside the repository you can only read with read_outside, which asks the user. ` +
 	`If you need other rights, propose them with propose_setup.`
+
+// brief is what an agent gets to know on top of what it knows itself.
+func (j Job) brief() string {
+	if j.Box == nil {
+		return j.Notes
+	}
+	return strings.TrimSpace(boxNote + "\n\n" + j.Notes)
+}
 
 // boxEnv is what an agent in a sandbox needs to know. Its key, if any, stays
 // outside: the way out of the sandbox adds it.

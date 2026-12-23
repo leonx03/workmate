@@ -46,7 +46,11 @@ func TestStatesSurviveReopening(t *testing.T) {
 		{wire.Event{Kind: wire.Ask, ID: "q1", Src: "r", N: 3}, wire.Asking, 0},
 		{wire.Event{Kind: wire.Answer, ID: "q1", OK: true}, wire.Running, 1},
 		{wire.Event{Kind: wire.Got, ID: "answer:q1", Src: "r", N: 4}, wire.Running, 0},
-		{wire.Event{Kind: wire.Done, Src: "r", N: 5}, wire.Idle, 0},
+		{wire.Event{Kind: wire.Tool, ID: "own", Tool: wire.Self, Src: "r", N: 5}, wire.Running, 0},
+		{wire.Event{Kind: wire.Done, Src: "r", N: 6}, wire.Idle, 0},
+		// What Workmate does after the turn is not work: no end would follow.
+		{wire.Event{Kind: wire.Tool, ID: "after", Tool: wire.Self, Src: "r", N: 7}, wire.Idle, 0},
+		{wire.Event{Kind: wire.Result, ID: "after", Src: "r", N: 8}, wire.Idle, 0},
 	}
 	for _, st := range steps {
 		if _, err := s.Append(id, st.ev); err != nil {
@@ -200,5 +204,28 @@ func TestDeletedStaysDeleted(t *testing.T) {
 	s.Forgotten(id, "pc")
 	if files, _ := filepath.Glob(filepath.Join(dir, "*")); len(open(t, dir).Deleted("pc")) != 0 || len(files) != 0 {
 		t.Errorf("left behind: %q", files)
+	}
+}
+
+func TestHistoryBeginsAtTheSummary(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _, _ := s.Create(wire.Session{Title: "t"}, "the very first", "me")
+	s.Append(id, wire.Event{Kind: wire.Text, Text: strings.Repeat("a", 900)}, wire.Event{Kind: wire.User, Text: "second"})
+	if h := s.History(id, 0, 1000); !strings.Contains(h, "second") || strings.Contains(h, "very first") && len(h) > 1100 {
+		t.Errorf("%q", h)
+	}
+	if h := s.History(id, 0, 500); !strings.HasPrefix(h, "(The beginning is left out.)") || !strings.HasSuffix(h, "User: second") {
+		t.Errorf("%q", h)
+	}
+	s.Append(id, wire.Event{Kind: wire.Compacted, Text: "why it failed"}, wire.Event{Kind: wire.Compacted, OK: true, Text: "all in short"},
+		wire.Event{Kind: wire.Text, Text: strings.Repeat("b", 900)}, wire.Event{Kind: wire.User, Text: "third"})
+	if h := s.History(id, 0, 2000); !strings.HasPrefix(h, "Summary of what came before: all in short\n\nAssistant: bbb") || strings.Contains(h, "second") {
+		t.Errorf("%q", h)
+	}
+	if h := s.History(id, 0, 500); h != "Summary of what came before: all in short\n\n(A part is left out here.)\n\nUser: third" {
+		t.Errorf("%q", h)
 	}
 }

@@ -43,7 +43,11 @@ type Server struct {
 	store   *store.Store
 	devices *devices
 	cuts    *cuts
+	files   *files
+	fars    fars
+	notes   *noteBook
 	rooms   *rooms
+	starts  *starts
 	mux     *http.ServeMux
 
 	latest    sync.Mutex // held from reading what is so until it is sent; taken before mu
@@ -51,6 +55,9 @@ type Server struct {
 	watchers  map[*watcher]bool
 	computers map[string]*link  // by device
 	partial   map[string]string // unfinished answers, by session
+	looking   map[string]chan wire.Looked
+
+	leads sync.Mutex // held while a session gives work to another
 }
 
 // watcher is one open page.
@@ -88,12 +95,24 @@ func New(opt Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	book, err := openNotes(filepath.Join(opt.Dir, "notes.jsonl"))
+	if err != nil {
+		return nil, err
+	}
 	room, err := openRooms(filepath.Join(opt.Dir, "rooms.json"))
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{opt: opt, store: st, devices: dev, cuts: cut, rooms: room, mux: http.NewServeMux(),
-		watchers: map[*watcher]bool{}, computers: map[string]*link{}, partial: map[string]string{}}
+	start, err := openStarts(filepath.Join(opt.Dir, "starts.json"))
+	if err != nil {
+		return nil, err
+	}
+	shared, err := openFiles(filepath.Join(opt.Dir, "files"))
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{opt: opt, store: st, devices: dev, cuts: cut, files: shared, rooms: room, starts: start, notes: book, mux: http.NewServeMux(),
+		watchers: map[*watcher]bool{}, computers: map[string]*link{}, partial: map[string]string{}, looking: map[string]chan wire.Looked{}}
 	s.routes()
 	return s, nil
 }
@@ -103,19 +122,42 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/me", s.me)
 	s.mux.HandleFunc("GET /api/live", s.viewer(s.live))
 	s.mux.HandleFunc("GET /api/sessions/{id}/events", s.viewer(s.events))
+	s.mux.HandleFunc("GET /api/sessions/{id}/diagnostics", s.viewer(s.diagnostics))
+	s.mux.HandleFunc("GET /api/diagnostics", s.viewer(s.fleet))
 	s.mux.HandleFunc("POST /api/sessions", s.viewer(s.create))
 	s.mux.HandleFunc("POST /api/sessions/{id}/messages", s.viewer(s.message))
 	s.mux.HandleFunc("POST /api/sessions/{id}/answer", s.viewer(s.answer))
 	s.mux.HandleFunc("POST /api/sessions/{id}/compact", s.viewer(s.compact))
+	s.mux.HandleFunc("POST /api/computers/{id}/accounts/{account}/run", s.viewer(s.runServer))
 	s.mux.HandleFunc("POST /api/rooms", s.viewer(s.setRoom))
+	s.mux.HandleFunc("POST /api/starts", s.viewer(s.setStart))
 	s.mux.HandleFunc("POST /api/sessions/{id}/stop", s.viewer(s.stopTurn))
 	s.mux.HandleFunc("POST /api/sessions/{id}/archive", s.viewer(s.archive))
 	s.mux.HandleFunc("DELETE /api/sessions/{id}", s.viewer(s.deleteSession))
 	s.mux.HandleFunc("POST /api/devices/{id}/approve", s.viewer(s.approve))
 	s.mux.HandleFunc("DELETE /api/devices/{id}", s.viewer(s.remove))
+	s.mux.HandleFunc("GET /api/files/{id}", s.viewer(s.download))
+	s.mux.HandleFunc("GET /api/files/{id}/page", s.viewer(s.showPage))
+	s.mux.HandleFunc("POST /api/files", s.viewer(s.upload))
+	s.mux.HandleFunc("DELETE /api/files/{id}", s.viewer(s.deleteFile))
+	s.mux.HandleFunc("GET /api/app/files", s.computer(s.appFiles))
+	s.mux.HandleFunc("GET /api/app/files/{id}", s.computer(s.appTake))
+	s.mux.HandleFunc("POST /api/app/files", s.computer(s.appShare))
+	s.mux.HandleFunc("POST /api/app/far", s.computer(s.farAsked))
+	s.mux.HandleFunc("GET /api/app/far/{id}", s.computer(s.farResult))
+	s.mux.HandleFunc("POST /api/app/far/{id}/step", s.computer(s.farStep))
+	s.mux.HandleFunc("POST /api/app/far/{id}/file", s.computer(s.farFile))
+	s.mux.HandleFunc("GET /api/notes", s.viewer(s.readNotes))
+	s.mux.HandleFunc("POST /api/notes", s.viewer(s.writeNote))
+	s.mux.HandleFunc("GET /api/app/notes", s.computer(s.appNotes))
+	s.mux.HandleFunc("POST /api/app/lead", s.computer(s.lead))
 	s.mux.HandleFunc("GET /api/app/link", s.computer(s.link))
 	s.mux.HandleFunc("POST /api/app/events", s.computer(s.posted))
 	s.mux.HandleFunc("POST /api/app/accounts", s.computer(s.accounts))
+	s.mux.HandleFunc("GET /api/folders", s.viewer(s.look))
+	s.mux.HandleFunc("POST /api/folders/new", s.viewer(s.makeFolder))
+	s.mux.HandleFunc("POST /api/app/looked", s.computer(s.looked))
+	s.mux.HandleFunc("POST /api/app/memory", s.computer(s.memory))
 	s.mux.HandleFunc("POST /api/folders", s.viewer(s.narrow))
 	s.mux.HandleFunc("POST /api/app/folders", s.computer(s.folders))
 	s.mux.HandleFunc("POST /api/app/cuts", s.computer(s.narrowed))
@@ -246,7 +288,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 // ---- What the page asks ----
 
 func (s *Server) state() wire.State {
-	st := wire.State{Sessions: s.store.List(), Computers: []wire.Computer{}, Devices: s.devices.list(), Rooms: s.rooms.list()}
+	st := wire.State{Sessions: s.store.List(), Computers: []wire.Computer{}, Devices: s.devices.list(), Files: s.files.all(), Rooms: s.rooms.list(), Starts: s.starts.list(), Notes: s.notes.titles()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, d := range st.Devices {
@@ -255,7 +297,7 @@ func (s *Server) state() wire.State {
 		}
 		c := wire.Computer{ID: d.ID, Name: d.Name, Folders: []string{}, Accounts: []wire.Account{}}
 		if l := s.computers[d.ID]; l != nil {
-			c.OS, c.Online, c.Folders, c.Accounts, c.Rights = l.hello.OS, true, l.hello.Folders, l.hello.Accounts, l.hello.Rights
+			c.OS, c.Online, c.Folders, c.Accounts, c.Rights, c.Memory, c.Looks, c.Far = l.hello.OS, true, l.hello.Folders, l.hello.Accounts, l.hello.Rights, l.hello.Memory, l.hello.Looks, l.hello.Far
 		}
 		st.Computers = append(st.Computers, c)
 	}
@@ -313,7 +355,7 @@ func (s *Server) pushEvents(id string, evs []wire.Event) {
 func visible(evs []wire.Event) []wire.Event {
 	out := make([]wire.Event, 0, len(evs))
 	for _, ev := range evs {
-		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive}, ev.Kind) {
+		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Turned, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive, wire.Tasks}, ev.Kind) {
 			ev.Src, ev.N = "", 0
 			out = append(out, ev)
 		}
@@ -433,7 +475,7 @@ func clip(s string, n int) string {
 }
 
 func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
-	var q struct{ Computer, Folder, Account, Model, Effort, Place, Text string }
+	var q struct{ Computer, Folder, Account, Model, Effort, Place, Text, Role string }
 	if !read(w, r, maxMessage, &q) {
 		return
 	}
@@ -441,6 +483,9 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 	switch {
 	case strings.TrimSpace(q.Text) == "":
 		http.Error(w, "the message is empty", http.StatusBadRequest)
+		return
+	case !slices.Contains([]string{"", wire.Coordinator, wire.Manager}, q.Role):
+		http.Error(w, "unknown role", http.StatusBadRequest)
 		return
 	case l == nil:
 		off(w)
@@ -456,7 +501,16 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, "no account that may work here can use this model", http.StatusBadRequest)
 		return
 	}
-	id, evs, err := s.store.Create(wire.Session{Place: where, Title: clip(q.Text, 60), Computer: q.Computer, Folder: q.Folder, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own}, q.Text, c.name)
+	title := clip(q.Text, 60)
+	if q.Role == wire.Coordinator {
+		// It stays, whatever the first message was about.
+		at := strings.TrimRight(q.Folder, `/\`)
+		title = "Coordinator of " + clip(at[strings.LastIndexAny(at, `/\`)+1:], 60)
+	}
+	if q.Role != "" {
+		q.Text = s.withRole(l, q.Role, q.Folder, acc.Kind, q.Model, q.Text)
+	}
+	id, evs, err := s.store.Create(wire.Session{Role: q.Role, Place: where, Title: title, Computer: q.Computer, Folder: q.Folder, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own}, q.Text, c.name)
 	if err != nil {
 		fail(w, err)
 		return
@@ -495,7 +549,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 	busy := sum.State == wire.Running || sum.State == wire.Asking
 	acc, auto := s.account(l, sum.Folder, sum.Place, q.Account, q.Model, sum.Account)
 	if auto && busy {
-		acc, _ = s.account(l, sum.Folder, sum.Place, sum.Account, "", "") // it can move after this answer
+		acc, _ = s.account(l, sum.Folder, sum.Place, sum.Account, sum.Model, "") // it can move after this answer
 	}
 	switch {
 	case acc == nil:
@@ -524,10 +578,19 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	var q struct {
-		ID string
-		OK bool
+		ID   string
+		OK   bool
+		Keep string
 	}
 	if !read(w, r, 1<<10, &q) {
+		return
+	}
+	if q.Keep == wire.Always {
+		http.Error(w, "this gives more rights, which is only possible in the Workmate window on that computer", http.StatusForbidden)
+		return
+	}
+	if q.Keep != "" && (q.Keep != wire.ThisSession || !q.OK) {
+		http.Error(w, "unreadable request", http.StatusBadRequest)
 		return
 	}
 	id := r.PathValue("id")
@@ -536,11 +599,20 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
 		fail(w, err)
 		return
 	}
-	if s.linkOf(sum.Computer) == nil {
+	on := sum.Computer
+	far := s.store.AskedBy(id, q.ID) // a computer that this session uses
+	if far != "" {
+		on = far
+	}
+	if s.linkOf(on) == nil {
 		off(w)
 		return
 	}
-	evs, open, here, err := s.store.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, By: c.name})
+	if far != "" && !s.fars.asks(id, q.ID) {
+		http.Error(w, "this question is no longer open", http.StatusConflict)
+		return
+	}
+	evs, open, here, err := s.store.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, Keep: q.Keep, By: c.name})
 	if err != nil {
 		fail(w, err)
 		return
@@ -554,7 +626,11 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	s.pushEvents(id, evs)
-	s.deliver(id, evs)
+	if far != "" {
+		s.farAnswered(id, q.ID, q.OK)
+	} else {
+		s.deliver(id, evs)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -626,6 +702,7 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request, c caller)
 		return
 	}
 	s.clearPartial(sum.ID)
+	s.endFars(sum.ID)
 	s.pushState()
 	if l := s.linkOf(sum.Computer); l != nil {
 		l.send(forget(sum.ID))
@@ -713,12 +790,15 @@ func (s *Server) deliver(id string, evs []wire.Event) {
 	}
 	for _, ev := range evs {
 		if store.ForAgent(ev.Kind) || ev.Kind == wire.Answer {
-			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Place: sum.Place, Text: ev.Text, OK: ev.OK}
+			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Dir: sum.Dir, Place: sum.Place, Text: ev.Text, OK: ev.OK, Keep: ev.Keep, Role: sum.Role}
 			if store.ForAgent(ev.Kind) {
 				c.Account, c.Model, c.Effort = ev.Account, ev.Model, ev.Effort
 				c.Room = s.roomFor(l, ev.Account, ev.Model)
 				if c.Agent = s.store.Conversation(id, ev.Account); c.Agent == "" {
-					c.History = s.store.History(id, ev.Seq)
+					c.History = s.store.History(id, ev.Seq, s.historyFor(l, ev.Account, ev.Model))
+					if len(sum.Tasks) > 0 && c.History != "" {
+						c.History += "\n\n" + taskList(sum.Tasks)
+					}
 				}
 			}
 			l.send(c)
@@ -768,14 +848,18 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		if sum.Computer != c.id || sum.State == wire.Idle || sum.State == wire.Failed {
 			continue
 		}
-		// What the app does not know any more was cut off by a restart.
-		if !slices.Contains(hello.Live, sum.ID) && s.store.Busy(sum.ID) {
+		// What the app does not know any more was cut off by a restart. Only a
+		// message that it still has to get goes on.
+		waits := slices.ContainsFunc(s.store.Pending(sum.ID), func(ev wire.Event) bool { return store.ForAgent(ev.Kind) })
+		if !slices.Contains(hello.Live, sum.ID) && (s.store.Busy(sum.ID) || !waits) {
 			evs, err := s.store.Append(sum.ID, wire.Event{Kind: wire.Stopped, Text: "Workmate restarted on this computer"})
 			if err != nil {
 				log.Printf("storage: %v", err)
 			}
 			s.clearPartial(sum.ID)
+			s.endFars(sum.ID)
 			s.pushEvents(sum.ID, evs)
+			s.report(sum.ID, evs)
 		}
 		s.deliver(sum.ID, s.store.Pending(sum.ID))
 	}
@@ -791,6 +875,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 			return
 		}
 	}
+	s.farConnected(c.id, l)
 	s.pushState()
 
 	tick := time.NewTicker(heartbeat)
@@ -831,6 +916,22 @@ func (s *Server) accounts(w http.ResponseWriter, r *http.Request, c caller) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// memory takes news about the memory of a computer. It comes often, so the
+// page gets only that.
+func (s *Server) memory(w http.ResponseWriter, r *http.Request, c caller) {
+	var m wire.Memory
+	if !read(w, r, 64<<10, &m) {
+		return
+	}
+	s.mu.Lock()
+	if l := s.computers[c.id]; l != nil {
+		l.hello.Memory = &m
+		s.pushLocked(sse("memory", map[string]any{"computer": c.id, "memory": m}))
+	}
+	s.mu.Unlock()
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) clearPartial(id string) {
 	s.mu.Lock()
 	delete(s.partial, id)
@@ -839,7 +940,7 @@ func (s *Server) clearPartial(id string) {
 
 // fromApp lists what an app may add to a session. Messages are not in it:
 // those come from people.
-var fromApp = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Branch, wire.PRs, wire.Measured, wire.Compacting, wire.Compacted}
+var fromApp = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted}
 
 func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 	var batch []wire.Posted
@@ -888,8 +989,12 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 			if ev.Kind == wire.Text || ev.Kind == wire.Done || ev.Kind == wire.Stopped {
 				s.clearPartial(id)
 			}
+			if ev.Kind == wire.Done || ev.Kind == wire.Stopped {
+				s.endFars(id)
+			}
 		}
 		s.pushEvents(id, kept)
+		s.report(id, kept)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

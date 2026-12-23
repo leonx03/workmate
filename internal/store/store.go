@@ -162,11 +162,17 @@ func (s *session) apply(ev wire.Event, size int64) {
 	switch ev.Kind {
 	case wire.Created:
 		s.sum.Title, s.sum.Computer, s.sum.Folder, s.sum.Place = ev.Text, ev.Computer, ev.Folder, ev.Place
+		s.sum.Role, s.sum.Parent = ev.Role, ev.From
 	case wire.User:
 		if ev.Account != s.sum.Account {
 			s.sum.Context = nil // the other one starts anew
 		}
 		s.sum.Account, s.sum.Model, s.sum.Effort, s.sum.Auto, s.sum.Own = ev.Account, ev.Model, ev.Effort, ev.Auto, ev.Own
+		if s.sum.Asker = ev.From; ev.From == "" {
+			s.sum.Alone = 0
+		} else {
+			s.sum.Alone++
+		}
 		if s.sum.State != wire.Asking {
 			s.sum.State = wire.Running
 		}
@@ -194,6 +200,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.sum.Context = &now
 		}
 	case wire.Text, wire.Tool:
+		if ev.Tool == wire.Self && !s.atWork() {
+			break // Workmate tidies up after a turn, and nothing follows that ends it
+		}
 		if s.sum.State != wire.Asking {
 			s.sum.State = wire.Running
 		}
@@ -201,9 +210,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.asks[ev.ID] = ev
 		s.sum.State = wire.Asking
 	case wire.Answer:
-		if _, open := s.asks[ev.ID]; open {
+		if ask, open := s.asks[ev.ID]; open {
 			delete(s.asks, ev.ID)
-			if ev.Src == "" { // given on a phone, so the computer must hear it
+			if ev.Src == "" && ask.Computer == "" { // given on a phone, so the computer must hear it
 				s.pending = append(s.pending, ev)
 			}
 		}
@@ -224,6 +233,14 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.agent, s.agentOf = ev.ID, ev.Account
 	case wire.Branch:
 		s.sum.Branch = ev.Text
+		if ev.Folder != "" {
+			s.sum.Dir = ev.Folder
+		}
+		if ev.Detail != "" {
+			s.sum.Base = ev.Detail
+		}
+	case wire.Tasks:
+		s.sum.Tasks = ev.Tasks
 	case wire.PRs:
 		s.sum.PRs = ev.PRs
 	case wire.Done, wire.Stopped:
@@ -247,7 +264,12 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.sum.State = wire.Failed
 		}
 	}
-	s.sum.Queued = s.sum.State == wire.Running && s.turns == 0 && slices.ContainsFunc(s.pending, func(p wire.Event) bool { return ForAgent(p.Kind) })
+	s.sum.Queued = s.sum.State == wire.Running && s.turns == 0 && s.atWork()
+}
+
+// atWork says whether a message waits for its end.
+func (s *session) atWork() bool {
+	return s.turns > 0 || slices.ContainsFunc(s.pending, func(p wire.Event) bool { return ForAgent(p.Kind) })
 }
 
 // ForAgent says that something is work for the agent, which ends with Done.
@@ -265,8 +287,8 @@ func (s *Store) Create(row wire.Session, text, by string) (string, []wire.Event,
 	id := NewID()
 	ses := fresh(filepath.Join(s.dir, id+".jsonl"), id)
 	evs, err := ses.add([]wire.Event{
-		{Kind: wire.Created, Text: row.Title, Computer: row.Computer, Folder: row.Folder, Place: row.Place},
-		{Kind: wire.User, ID: NewID(), Text: text, By: by, Account: row.Account, Model: row.Model, Effort: row.Effort, Auto: row.Auto, Own: row.Own},
+		{Kind: wire.Created, Text: row.Title, Computer: row.Computer, Folder: row.Folder, Place: row.Place, Role: row.Role, From: row.Parent},
+		{Kind: wire.User, ID: NewID(), Text: text, By: by, Account: row.Account, Model: row.Model, Effort: row.Effort, Auto: row.Auto, Own: row.Own, From: row.Parent},
 	})
 	if err != nil {
 		return "", nil, err
@@ -349,6 +371,18 @@ func (s *Store) Append(id string, evs ...wire.Event) ([]wire.Event, error) {
 		return nil, err
 	}
 	return ses.add(evs)
+}
+
+// AskedBy says which computer put a question in a session, if that is not the
+// app that runs its agent.
+func (s *Store) AskedBy(id, ask string) string {
+	ses, err := s.get(id)
+	if err != nil {
+		return ""
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return ses.asks[ask].Computer
 }
 
 // AnswerAsk stores an answer, but only to a question that is still open. With
@@ -478,6 +512,38 @@ func (s *Store) Events(id string, after, before int64, limit int) ([]wire.Event,
 	return out, nil
 }
 
+// Walk reads a whole session, one event at a time, so that a long one does not
+// have to fit in memory. What is added meanwhile does not come along.
+func (s *Store) Walk(id string, each func(wire.Event)) error {
+	ses, err := s.get(id)
+	if err != nil {
+		return err
+	}
+	ses.mu.Lock()
+	size, gone := ses.size, ses.gone
+	ses.mu.Unlock()
+	if gone {
+		return ErrUnknown
+	}
+	f, err := os.Open(ses.path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	r := bufio.NewReaderSize(io.LimitReader(f, size), 64<<10)
+	for seq := int64(1); ; seq++ {
+		line, err := r.ReadBytes('\n')
+		if err == io.EOF {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		ev := decode(line)
+		ev.Seq = seq
+		each(ev)
+	}
+}
+
 // Session returns one row.
 func (s *Store) Session(id string) (wire.Session, error) {
 	ses, err := s.get(id)
@@ -504,26 +570,42 @@ func (s *Store) Conversation(id, account string) string {
 	return ses.agent
 }
 
-const maxHistory = 60 << 10
+// MaxHistory is the most that comes along to another model, in bytes.
+const MaxHistory = 60 << 10
 
 // History tells what was said before a step, for a model that was not there.
-// Of a long session only the end comes along.
-func (s *Store) History(id string, before int64) string {
+// It begins at the last summary, if there is one. Of a long session only the
+// end comes along, at most size bytes besides that summary.
+func (s *Store) History(id string, before int64, size int) string {
 	evs, err := s.Events(id, 0, before, 2000)
 	if err != nil {
 		return ""
 	}
-	parts, size := []string{}, 0
+	parts, used := []string{}, 0
+	full := false
 	for _, ev := range slices.Backward(evs) {
+		if ev.Kind == wire.Compacted && ev.OK && ev.Text != "" {
+			if full {
+				parts = append(parts, "(A part is left out here.)")
+			}
+			parts, full = append(parts, "Summary of what came before: "+ev.Text), false
+			break
+		}
+		if full {
+			continue // still looking for a summary
+		}
 		who := map[string]string{wire.User: "User: ", wire.Text: "Assistant: ", wire.Tool: "Assistant used " + ev.Tool + ": "}[ev.Kind]
 		if who == "" {
 			continue
 		}
-		if size += len(who) + len(ev.Text) + 2; size > maxHistory {
-			parts = append(parts, "(The beginning is left out.)")
-			break
+		if used += len(who) + len(ev.Text) + 2; used > size {
+			full = true
+			continue
 		}
 		parts = append(parts, who+ev.Text)
+	}
+	if full {
+		parts = append(parts, "(The beginning is left out.)")
 	}
 	slices.Reverse(parts)
 	return strings.Join(parts, "\n\n")

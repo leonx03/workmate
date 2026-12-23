@@ -7,12 +7,14 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode"
 
+	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-// Default is what an account may do in a folder when it is let in: work there,
-// and ask before anything leaves it.
+// Default is what an account may do in a new folder, once it may work there:
+// work, and ask before anything leaves it.
 var Default = wire.Rule{Write: wire.Yes, Run: wire.Yes, Net: wire.Asks, Push: wire.Asks}
 
 var levels = []string{wire.Yes, wire.Asks, wire.No}
@@ -34,13 +36,86 @@ func Find(list []wire.Folder, path string) *wire.Folder {
 	return nil
 }
 
+// plain writes a path of any system in one way. The server may run on another
+// system than the computer that has the folder.
+func plain(path string) (p string, ok bool) {
+	p = path
+	if len(p) > 1 && p[1] == ':' || strings.HasPrefix(p, `\\`) { // Windows does not mind capitals
+		p = strings.ToLower(strings.ReplaceAll(p, `\`, "/"))
+	} else if !strings.HasPrefix(p, "/") {
+		return "", false
+	}
+	p = strings.TrimRight(p, "/")
+	for _, part := range strings.Split(p, "/") {
+		if part == "." || part == ".." {
+			return "", false
+		}
+	}
+	return p, true
+}
+
+// Around returns the linked folder whose rights count for a path: that folder
+// itself, or else the nearest one it is in.
+func Around(list []wire.Folder, path string) (found *wire.Folder) {
+	p, ok := plain(path)
+	if !ok {
+		return nil
+	}
+	most := -1
+	for i, f := range list {
+		if up, ok := plain(f.Path); ok && len(up) > most && (p == up || strings.HasPrefix(p, up+"/")) {
+			found, most = &list[i], len(up)
+		}
+	}
+	return found
+}
+
+// covers reports whether b gives nobody more than a.
+func covers(a, b wire.Folder) bool {
+	if b.Direct && !a.Direct || a.Sandbox && !b.Sandbox || b.NoVPN && !a.NoVPN || a.Local && !b.Local {
+		return false
+	}
+	ids := maps.Clone(a.Who)
+	if ids == nil {
+		ids = map[string]wire.Rule{}
+	}
+	maps.Copy(ids, b.Who)
+	for id := range b.Always {
+		ids[id] = wire.Rule{}
+	}
+	for id := range ids {
+		was, r := Of(&a, id), Of(&b, id)
+		if more(&a, &b, id) {
+			return false
+		}
+		if slices.ContainsFunc(b.Always[id], func(k string) bool { return !slices.Contains(a.Always[id], k) }) {
+			return false
+		}
+		for what := range names {
+			if x := *field(&r, what); Least(*field(&was, what), x) != x {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // Clone copies a list, so that a change does not show in the old one.
 func Clone(list []wire.Folder) []wire.Folder {
 	out := make([]wire.Folder, len(list))
 	for i, f := range list {
 		out[i] = f
+		out[i].Repos = slices.Clone(f.Repos)
 		if out[i].Who = maps.Clone(f.Who); out[i].Who == nil {
 			out[i].Who = map[string]wire.Rule{}
+		}
+		out[i].Always = map[string][]string{}
+		for id, list := range f.Always {
+			out[i].Always[id] = slices.Clone(list)
+		}
+		out[i].Models, out[i].Known = map[string]map[string]string{}, maps.Clone(f.Known)
+		for id, m := range f.Models {
+			out[i].Models[id] = maps.Clone(m)
 		}
 	}
 	return out
@@ -56,7 +131,7 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 	out = Clone(list)
 	f := Find(out, c.Folder)
 	yes := c.To == wire.Yes
-	if !yes && c.To != wire.No && (c.To != wire.Asks || field(&wire.Rule{}, c.What) == nil) {
+	if !yes && c.To != wire.No && (c.To != wire.Asks || c.What != wire.Who && field(&wire.Rule{}, c.What) == nil) && (c.To != "" || c.What != wire.Who || c.Model == "") {
 		return nil, false, fmt.Errorf("%q cannot be set to %q", c.What, c.To)
 	}
 	if c.What == wire.Link {
@@ -66,7 +141,13 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 		case yes && f == nil:
 			return append(out, wire.Folder{Path: c.Folder, Sandbox: true, Who: map[string]wire.Rule{}}), true, nil
 		case !yes && f != nil:
-			return slices.DeleteFunc(out, func(f wire.Folder) bool { return f.Path == c.Folder }), false, nil
+			// Then the rights of the folder around it count, if there is one.
+			was := *f
+			out = slices.DeleteFunc(out, func(f wire.Folder) bool { return f.Path == c.Folder })
+			up := Around(out, c.Folder)
+			// Its sessions can then get other repositories, from any folder around it.
+			others := len(was.Repos) > 0 && slices.ContainsFunc(out, func(f wire.Folder) bool { return len(f.Repos) > 0 && Around([]wire.Folder{f}, c.Folder) != nil })
+			return out, up != nil && (others || !covers(was, *up)), nil
 		}
 		return out, false, nil
 	}
@@ -74,6 +155,24 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 		return nil, false, errors.New("this folder is not linked: " + c.Folder)
 	}
 	switch c.What {
+	case wire.Repo:
+		// Agents see what is in a repository, so a new one gives them more.
+		i := slices.IndexFunc(f.Repos, func(r string) bool { return strings.EqualFold(r, c.Repo) })
+		if yes && i < 0 {
+			f.Repos, wider = append(f.Repos, c.Repo), true
+		} else if !yes && i >= 0 {
+			f.Repos = slices.Delete(f.Repos, i, i+1)
+		}
+	case wire.Always:
+		if c.Account == "" || !kind(c.Allow) {
+			return nil, false, errors.New("this cannot be approved for good")
+		}
+		had := slices.Contains(f.Always[c.Account], c.Allow)
+		if yes && !had {
+			f.Always[c.Account], wider = append(f.Always[c.Account], c.Allow), true
+		} else if !yes && had {
+			f.Always[c.Account] = slices.DeleteFunc(f.Always[c.Account], func(k string) bool { return k == c.Allow })
+		}
 	case wire.Sandbox:
 		// Without the sandbox, work that had a wall would lose it.
 		wider = !yes && f.Sandbox
@@ -81,21 +180,41 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 	case wire.Direct:
 		wider = yes && !f.Direct
 		f.Direct = yes
+	case wire.VPN:
+		wider = !yes && !f.NoVPN
+		f.NoVPN = !yes
+	case wire.Local:
+		wider = !yes && f.Local
+		f.Local = yes
 	case wire.Who:
-		_, in := f.Who[c.Account]
-		if yes && !in {
-			f.Who[c.Account], wider = Default, true
-		} else if !yes {
-			delete(f.Who, c.Account)
+		old := Clone([]wire.Folder{*f})
+		if c.Model != "" {
+			if f.Models[c.Account] == nil {
+				f.Models[c.Account] = map[string]string{}
+			}
+			f.Models[c.Account][c.Model] = c.To
+			if c.To == "" {
+				delete(f.Models[c.Account], c.Model)
+			}
+			f.Who[c.Account] = Of(f, c.Account)
+		} else {
+			r, in := f.Who[c.Account]
+			if !in && yes {
+				r = Default
+			} else if !in {
+				r = Of(f, c.Account)
+			}
+			if r.Use = c.To; yes {
+				r.Use = ""
+			}
+			f.Who[c.Account] = r
 		}
+		wider = more(&old[0], f, c.Account)
 	default:
-		r, in := f.Who[c.Account]
+		r := Of(f, c.Account)
 		level := field(&r, c.What)
 		if level == nil {
 			return nil, false, fmt.Errorf("unknown right %q", c.What)
-		}
-		if !in {
-			return nil, false, errors.New("this account may not work in this folder yet")
 		}
 		wider = Least(*level, c.To) != c.To
 		*level = c.To
@@ -110,8 +229,66 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 // Same reports whether two lists say the same.
 func Same(a, b []wire.Folder) bool {
 	return slices.EqualFunc(a, b, func(f, g wire.Folder) bool {
-		return f.Path == g.Path && f.Sandbox == g.Sandbox && f.Direct == g.Direct && maps.Equal(f.Who, g.Who)
+		return f.Path == g.Path && f.Root == g.Root && f.Sandbox == g.Sandbox && f.Direct == g.Direct && f.NoVPN == g.NoVPN && f.Local == g.Local && maps.Equal(f.Who, g.Who) &&
+			sameModels(f.Models, g.Models) && maps.EqualFunc(f.Known, g.Known, slices.Equal) && slices.Equal(f.Repos, g.Repos) && same(f.Always, g.Always)
 	})
+}
+
+// sameModels passes over accounts without a model of their own.
+func sameModels(a, b map[string]map[string]string) bool {
+	in := func(a, b map[string]map[string]string) bool {
+		for id, m := range a {
+			if !maps.Equal(m, b[id]) {
+				return false
+			}
+		}
+		return true
+	}
+	return in(a, b) && in(b, a)
+}
+
+// same passes over accounts without anything.
+func same(a, b map[string][]string) bool {
+	in := func(a, b map[string][]string) bool {
+		for id, list := range a {
+			if len(list) != len(b[id]) || slices.ContainsFunc(list, func(k string) bool { return !slices.Contains(b[id], k) }) {
+				return false
+			}
+		}
+		return true
+	}
+	return in(a, b) && in(b, a)
+}
+
+// kind reports whether a text is one of the kinds, and can be shown.
+func kind(k string) bool {
+	if len(k) > 300 || strings.ContainsFunc(k, func(r rune) bool { return !unicode.IsGraphic(r) }) {
+		return false
+	}
+	if k == kinds.Any || k == kinds.Auto || k == kinds.Write || k == kinds.Search || k == kinds.Back {
+		return true
+	}
+	return slices.ContainsFunc([]string{kinds.Run, kinds.Site, kinds.Reach, kinds.Tool, kinds.Issues, kinds.Pulls, kinds.Comments, kinds.Labels, kinds.People}, func(p string) bool { return strings.HasPrefix(k, p) && len(k) > len(p) })
+}
+
+// SayKind tells a person what a kind is.
+func SayKind(k string) string {
+	switch k {
+	case kinds.Any:
+		return "every command directly on this computer, without a wall"
+	case kinds.Auto:
+		return "everything that would ask, except what is hard to undo (auto mode)"
+	case kinds.Write:
+		return "change files"
+	case kinds.Back:
+		return "put changed files from the sandbox in the folder"
+	case kinds.Search:
+		return "search the web"
+	}
+	what, about, _ := strings.Cut(k, " ")
+	return map[string]string{"run": "commands that begin with ", "site": "read from ", "reach": "let commands in the sandbox use ", "tool": "use ",
+		"issues": "open and change issues in ", "pulls": "open and change pull requests in ", "comments": "write comments in ",
+		"labels": "put labels on and off in ", "people": "assign people and ask for reviews in "}[what] + about
 }
 
 var names = map[string]string{wire.Write: "change files", wire.Run: "run commands", wire.Net: "use the internet", wire.Push: "push to the repository"}
@@ -123,7 +300,11 @@ func Describe(old, now []wire.Folder, account func(id string) string) []string {
 	add := func(f, text string, args ...any) { out = append(out, f+": "+fmt.Sprintf(text, args...)) }
 	for _, f := range old {
 		if Find(now, f.Path) == nil {
-			add(f.Path, "not linked any more")
+			if up := Around(now, f.Path); up != nil {
+				add(f.Path, "no own rules any more; those of %s count", up.Path)
+			} else {
+				add(f.Path, "not linked any more")
+			}
 		}
 	}
 	for _, f := range now {
@@ -132,29 +313,71 @@ func Describe(old, now []wire.Folder, account func(id string) string) []string {
 			add(f.Path, "linked")
 			was = &wire.Folder{}
 		}
+		if f.Root != was.Root {
+			add(f.Path, "the work folder: %s → %s", yesNo(was.Root), yesNo(f.Root))
+		}
 		if f.Sandbox != was.Sandbox {
 			add(f.Path, "work in the sandbox: %s → %s", yesNo(was.Sandbox), yesNo(f.Sandbox))
 		}
 		if f.Direct != was.Direct {
 			add(f.Path, "work directly on this computer, without a wall: %s → %s", yesNo(was.Direct), yesNo(f.Direct))
 		}
-		ids := slices.Collect(maps.Keys(f.Who))
-		for id := range was.Who {
-			if _, in := f.Who[id]; !in {
-				ids = append(ids, id)
+		if f.NoVPN != was.NoVPN {
+			add(f.Path, "the sandbox goes through the VPN: %s → %s", yesNo(!was.NoVPN), yesNo(!f.NoVPN))
+		}
+		if f.Local != was.Local {
+			add(f.Path, "only on this computer, nothing to GitHub: %s → %s", yesNo(was.Local), yesNo(f.Local))
+		}
+		for _, r := range was.Repos {
+			if !slices.Contains(f.Repos, r) {
+				add(f.Path, "without the repository %s; its files stay", r)
 			}
 		}
+		for _, r := range f.Repos {
+			if !slices.Contains(was.Repos, r) {
+				add(f.Path, "with the repository %s from GitHub, for everyone who may work here", r)
+			}
+		}
+		all := map[string]bool{}
+		for _, x := range []*wire.Folder{was, &f} {
+			for id := range x.Who {
+				all[id] = true
+			}
+			for id := range x.Always {
+				all[id] = true
+			}
+		}
+		ids := slices.Collect(maps.Keys(all))
 		slices.SortFunc(ids, func(a, b string) int { return strings.Compare(account(a), account(b)) })
 		for _, id := range ids {
-			a, before := was.Who[id]
-			b, after := f.Who[id]
-			if !after {
-				add(f.Path, "%s may not work here any more", account(id))
-				continue
+			a, b := Of(was, id), Of(&f, id)
+			if x, y := use(a), use(b); x != y {
+				add(f.Path, "%s may work here: %s → %s", account(id), x, y)
 			}
-			if !before {
-				a = wire.Rule{Write: wire.No, Run: wire.No, Net: wire.No, Push: wire.No}
-				add(f.Path, "%s may work here", account(id))
+			for _, k := range was.Always[id] {
+				if !slices.Contains(f.Always[id], k) {
+					add(f.Path, "%s asks again: %s", account(id), SayKind(k))
+				}
+			}
+			for _, k := range f.Always[id] {
+				if !slices.Contains(was.Always[id], k) {
+					add(f.Path, "%s may always, without a question: %s", account(id), SayKind(k))
+				}
+			}
+			models := slices.Collect(maps.Keys(f.Models[id]))
+			for m := range was.Models[id] {
+				if _, in := f.Models[id][m]; !in {
+					models = append(models, m)
+				}
+			}
+			slices.Sort(models)
+			for _, m := range models {
+				if f.Models[id][m] != was.Models[id][m] {
+					add(f.Path, "%s with %s may work here: %s → %s", account(id), m, Level(was, id, m), Level(&f, id, m))
+				}
+			}
+			if later := slices.DeleteFunc(slices.Clone(f.Known[id]), func(m string) bool { return slices.Contains(was.Known[id], m) }); len(later) > 0 && len(was.Known[id]) > 0 {
+				add(f.Path, "%s: what counts for the account now counts for %s too", account(id), strings.Join(later, ", "))
 			}
 			for _, what := range []string{wire.Write, wire.Run, wire.Net, wire.Push} {
 				if x, y := *field(&a, what), *field(&b, what); x != y {
@@ -166,6 +389,13 @@ func Describe(old, now []wire.Folder, account func(id string) string) []string {
 	return out
 }
 
+func use(r wire.Rule) string {
+	if r.Use == "" {
+		return wire.Yes
+	}
+	return r.Use
+}
+
 func yesNo(b bool) string {
 	if b {
 		return wire.Yes
@@ -173,9 +403,35 @@ func yesNo(b bool) string {
 	return wire.No
 }
 
-// Base is the last part of a path of any system. Folders with the same name
-// count as the same one on several computers.
-func Base(path string) string {
-	path = strings.TrimRight(path, `/\`)
-	return strings.ToLower(path[strings.LastIndexAny(path, `/\`)+1:])
+// Local reports whether the work in a folder stays away from GitHub.
+func Local(list []wire.Folder, path string) bool {
+	f := Around(list, path)
+	return f != nil && f.Local
+}
+
+// Name is what a linked folder is called on every computer: the way to it from
+// the outermost linked folder around it, with the name of that one in front.
+// Folders with the same name count as the same one. It works for the paths of
+// any system, also on another one.
+func Name(list []wire.Folder, path string) string {
+	path = small(path)
+	top := path
+	for _, f := range list {
+		if p := small(f.Path); len(p) < len(top) && strings.HasPrefix(path, p+"/") {
+			top = p
+		}
+	}
+	return path[strings.LastIndex(top, "/")+1:]
+}
+
+func small(path string) string {
+	return strings.ToLower(strings.TrimRight(strings.ReplaceAll(path, `\`, "/"), "/"))
+}
+
+// Within reports whether a path is a folder or something in it, for the paths
+// of any system.
+func Within(folder, path string) bool {
+	up, ok := plain(folder)
+	p, fine := plain(path)
+	return ok && fine && (p == up || strings.HasPrefix(p, up+"/"))
 }
