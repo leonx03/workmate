@@ -352,7 +352,12 @@ func TestSandbox(t *testing.T) {
 			if !strings.Contains(out, "code ") || strings.Contains(out, "code 0") {
 				t.Errorf("a command got more memory than the sandbox has: %s", out)
 			}
-			t.Log("✓ a sandbox gets no more memory than its limit, and shows what it uses")
+			// If memory runs out, a command must go first, not the agent or the relay.
+			out = s.result("run: cat /proc/self/oom_score_adj; (echo 0 > /proc/self/oom_score_adj) 2>/dev/null; cat /proc/self/oom_score_adj; echo relay $(cat /proc/1/oom_score_adj); for p in /proc/[0-9]*; do [ $(stat -c %u $p) != 1001 ] || echo agent $(cat $p/oom_score_adj); done")
+			if strings.Count(out, "1000\n") != 2 || !strings.Contains(out, "relay 0\n") || !strings.Contains(out, "agent 0") || strings.Contains(out, "agent 1") {
+				t.Errorf("a command is not the first to go: %s", out)
+			}
+			t.Log("✓ a sandbox gets no more memory than its limit, a command goes first, and it shows what it uses")
 
 			if k.account == "gpt" {
 				s.result("run: cp /usr/bin/bash /work/shop/bash; cp /usr/bin/bash /tmp/sh")
