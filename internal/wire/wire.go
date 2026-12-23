@@ -294,6 +294,7 @@ type Model struct {
 	Name    string   `json:"name"`
 	Efforts []string `json:"efforts,omitempty"` // the levels it knows, from low to high
 	Effort  string   `json:"effort,omitempty"`  // the usual one, if the agent says so
+	Size    int      `json:"size,omitempty"`    // of its window in tokens, if its server says so
 	Older   bool     `json:"older,omitempty"`   // there is a newer one of its family
 }
 

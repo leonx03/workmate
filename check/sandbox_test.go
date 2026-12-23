@@ -383,6 +383,27 @@ func TestSandbox(t *testing.T) {
 			s.wait(wire.Done)
 			t.Log("✓ a command waits for a person before it reaches the internet")
 
+			// A file elsewhere: only after a person said so, and then once.
+			other, _ := filepath.EvalSymlinks(t.TempDir())
+			os.WriteFile(filepath.Join(other, "note.txt"), []byte("the note says plum\n"), 0o600)
+			s.say("outside: " + other)
+			ask = s.wait(wire.Ask)
+			if !strings.Contains(ask.Detail, other) || !strings.Contains(ask.Detail, r.folder) {
+				t.Errorf("the question does not say what and for whom: %q", ask.Detail)
+			}
+			s.answer(ask.ID, false)
+			if got := s.wait(wire.Text); strings.Contains(got.Text, "note.txt") {
+				t.Errorf("refused, and still: %q", got.Text)
+			}
+			s.wait(wire.Done)
+			s.say("outside: " + other)
+			s.answer(s.wait(wire.Ask).ID, true)
+			s.wait(wire.Done)
+			if got := s.all("outside: " + filepath.Join(other, "note.txt")); !strings.Contains(got, "plum") { // not asked again
+				t.Errorf("allowed, and still: %q", got)
+			}
+			t.Log("✓ a file outside the folder is read only after a yes, that counts for this session")
+
 			// More rights: a proposal that counts only after a person here.
 			more := `propose: [{"what":"net","to":"yes"},{"what":"direct","to":"yes"}]`
 			direct := func() bool { return rights.Find(r.core.Config().Folders, r.folder).Direct }

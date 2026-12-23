@@ -37,6 +37,7 @@ type work struct {
 	Account  string    `json:"account,omitempty"`
 	Place    string    `json:"place,omitempty"`
 	Box      string    `json:"box,omitempty"`      // its own copy in the sandbox
+	Reads    []string  `json:"reads,omitempty"`    // elsewhere, that a person let it read
 	Base     string    `json:"base,omitempty"`     // the last commit that is outside the sandbox
 	Branch   string    `json:"branch,omitempty"`   // that the copy is on
 	Repos    []string  `json:"repos,omitempty"`    // on GitHub
@@ -130,7 +131,7 @@ func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 		var err error
 		job.Boxed = c.Place != wire.Direct
 		if !job.Boxed {
-			job.Hidden = hidden(a.Config().Folders, c.Folder, c.Account)
+			job.Hidden = append(a.hidden(a.Config().Folders, c.Folder, c.Account), a.closedIn(c.Folder)...)
 			job.Linked = c.Folder
 			job.Folder, err = a.place(ctx, c)
 			for _, h := range job.Hidden { // its own copy holds them too, if they are part of the same repository

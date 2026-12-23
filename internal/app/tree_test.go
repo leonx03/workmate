@@ -41,7 +41,7 @@ func TestOneWorkFolder(t *testing.T) {
 	a, home := newApp(t)
 	test, one, two := folder(t, home, "test"), folder(t, home, "one"), folder(t, home, "two")
 	a.LinkFolder(test)
-	if a.SetRoot(home) == nil {
+	if a.SetRoot(a.opt.Dir) == nil {
 		t.Error("a folder with sign-ins became the work folder")
 	}
 	a.SetRoot(one)
@@ -83,6 +83,11 @@ func TestOwnRulesInTheWorkFolder(t *testing.T) {
 	a.Change("me", true, false, wire.Change{Folder: client, Account: "c", What: wire.Who, To: wire.No})
 	if got := a.decide("s", write); got != wire.No {
 		t.Errorf("a session higher up wrote where its account may not work: %s", got)
+	}
+	a.works.change("own", func(w *work) { w.Folder, w.Account, w.Place = root, "o", wire.Direct })
+	a.Change("me", true, false, wire.Change{Folder: client, Account: "o", What: wire.Who, To: wire.No})
+	if got := a.decide("own", write); got != wire.Asks {
+		t.Errorf("an own model that is not on the list deeper: %s", got)
 	}
 	for _, p := range []string{client, deep} {
 		if allowed(a.Config().Folders, p, "c", wire.Sandbox) == nil {

@@ -25,17 +25,25 @@ func claudeArgs(j Job) []string {
 		off += ",WebFetch,Read(/" + box.Login + "/**),Edit(/" + box.Login + "/**),Read(//proc/**),Edit(//proc/**)"
 		tools = box.MCP
 	}
+	deny, ask := []string{}, []string{}
 	for _, f := range j.Hidden {
 		f = strings.TrimPrefix(filepath.ToSlash(f), "/")
 		if len(f) > 1 && f[1] == ':' {
 			f = strings.ToLower(f[:1]) + f[2:]
 		}
-		off += ",Read(//" + f + "/**),Edit(//" + f + "/**)"
+		deny = append(deny, "Read(//"+f+")", "Read(//"+f+"/**)", "Edit(//"+f+")", "Edit(//"+f+"/**)")
 	}
+	if len(deny) > 0 {
+		// Claude Code runs a command that only reads without a question. Here
+		// it would reach what is closed. The reading tools come by the app,
+		// which also follows links.
+		ask = []string{"Bash", "PowerShell", "Monitor", "Read", "Glob", "Grep"}
+	}
+	settings, _ := json.Marshal(map[string]any{"permissions": map[string]any{"deny": deny, "ask": ask}})
 	a := []string{"-p", "--verbose",
 		"--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages",
 		"--permission-mode", "manual", "--permission-prompt-tool", "stdio",
-		"--setting-sources", "", "--strict-mcp-config",
+		"--setting-sources", "", "--settings", string(settings), "--strict-mcp-config",
 		"--mcp-config", tools, "--disallowedTools", off}
 	if j.Box != nil {
 		a = append(a, "--append-system-prompt", boxNote)
@@ -247,12 +255,20 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 	detail := pretty(l.Request.Input)
 	may := wire.Yes
 	if !strings.HasPrefix(l.Request.Tool, "mcp__workmate__") { // those ask by themselves
-		may = r.decide(action(l.Request.Tool, l.Request.Input))
+		act := action(l.Request.Tool, l.Request.Input, r.folder)
+		may = r.decide(act)
+		if r.box == nil {
+			for _, p := range act.Paths { // a link looks like something in the folder
+				if real, err := filepath.EvalSymlinks(p); err == nil && real != p {
+					detail += "\nthis is really: " + real
+				}
+			}
+		}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if may != wire.Asks {
-		c.reply(l.RequestID, l.Request.Input, may == wire.Yes, "This is not allowed in this folder.")
+		c.reply(l.RequestID, l.Request.Input, may == wire.Yes, refusal(l.Request.Tool))
 		return
 	}
 	if len(detail) > maxInput {
@@ -265,11 +281,22 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 	emit(wire.Event{Kind: wire.Ask, ID: l.RequestID, Tool: l.Request.Tool, Text: r.subject(l.Request.Input), Detail: detail})
 }
 
+// refusal is what an agent hears when the rights say no.
+func refusal(tool string) string {
+	switch tool {
+	case "Read", "Glob", "Grep":
+		return "This is outside what this session may read. If the task needs it, ask the user with read_outside."
+	}
+	return "This is not allowed in this folder."
+}
+
 // action translates a tool of Claude Code.
-func action(tool string, input json.RawMessage) Action {
+func action(tool string, input json.RawMessage, folder string) Action {
 	var in struct {
 		File     string `json:"file_path"`
 		Notebook string `json:"notebook_path"`
+		Path     string `json:"path"`
+		Pattern  string `json:"pattern"`
 	}
 	json.Unmarshal(input, &in)
 	switch tool {
@@ -279,6 +306,16 @@ func action(tool string, input json.RawMessage) Action {
 		return Action{What: wire.Run}
 	case "WebFetch", "WebSearch":
 		return Action{What: wire.Net}
+	case "Read":
+		return Action{tool, []string{in.File}}
+	case "Glob", "Grep":
+		if !filepath.IsAbs(in.Path) {
+			in.Path = filepath.Join(folder, in.Path)
+		}
+		if tool == "Glob" && (strings.Contains(in.Pattern, "..") || filepath.IsAbs(in.Pattern) || strings.HasPrefix(in.Pattern, "/") || strings.HasPrefix(in.Pattern, "~")) {
+			return Action{What: tool} // it can point elsewhere
+		}
+		return Action{tool, []string{in.Path}}
 	}
 	return Action{What: tool}
 }

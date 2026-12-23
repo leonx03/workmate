@@ -180,7 +180,7 @@ func (a *App) fill(ctx context.Context, b *box.Box, folder, account, name, branc
 	if git.HasBranch(ctx, folder, branch) { // the sandbox was lost, its commits were not
 		from = "refs/heads/" + branch
 	}
-	for _, h := range hidden(a.Config().Folders, folder, account) {
+	for _, h := range a.hidden(a.Config().Folders, folder, account) {
 		if in, err := git.Holds(ctx, folder, from, h); err != nil {
 			return "", err
 		} else if in {
