@@ -46,7 +46,7 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 @media(prefers-reduced-motion:reduce){.st.running::before,.spin::before,.now::before{animation:none!important}.mt i{transition:none}}
 /* What the session does now, above the message box: at work, waiting for you, or done. */
 .now{display:flex;align-items:center;gap:1.2ch;min-height:44px;margin:8px var(--edge);padding:0 12px;flex:none;font-size:14px;white-space:nowrap;border:1.5px solid var(--line);color:var(--dim)}.now b{flex:none;color:var(--ink)}.now::before{width:1ch;flex:none;content:"✓";color:var(--ink)}
-.now span{overflow:hidden;text-overflow:ellipsis;flex:1}.now time{flex:none}
+.how{flex:1 0 100%}.other{margin-top:12px}.starts{display:flex;margin:0 var(--edge) 8px;flex:none}.starts .b{flex:1;justify-content:center}.now span{overflow:hidden;text-overflow:ellipsis;flex:1}.now time{flex:none}
 .now.busy{background:var(--z);border-color:var(--z);color:var(--on)}.now.busy b,.now.busy::before{color:inherit}.now.busy::before{content:"⠋";animation:sp .9s steps(1) infinite}
 .now.asks{background:var(--hot);border-color:var(--hot);color:var(--on)}.now.asks b,.now.asks::before{color:inherit}.now.asks::before{content:"!";font-weight:700}
 .now.wrong{border-color:var(--hott)}.now.wrong b,.now.wrong::before{color:var(--hott)}.now.wrong::before{content:"✕"}.now.waits::before{content:"○"}
@@ -135,6 +135,12 @@ select{appearance:none;text-overflow:ellipsis;padding-right:36px;background:line
 .tm{display:grid;grid-template-columns:16ch 11ch 8ch 1fr;gap:0 1ch;font-size:13px}@media(max-width:700px){.tm .more{grid-column:2/-1}}.tm.two{grid-template-columns:16ch 1fr}.tm>:first-child{color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tm.bad>*{color:var(--hott)}
 .diag .in>div>h2{margin-bottom:4px}.diag>div>h2{margin-bottom:4px}.diag summary{padding:8px 0}.diag summary .sm{flex:none}.diag .ops{margin-top:0}.one{border-top:1.5px solid var(--line);padding-top:14px}
 .repo{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}.repo>div:first-child{flex:1 1 200px;overflow-wrap:anywhere}.repo .ops{margin:0}.repos{display:grid;gap:10px}.lost{margin:0 0 12px;padding:8px 12px;border-left:3px solid var(--hott);background:var(--side);font-size:14px;overflow-wrap:anywhere}.lost>div{margin-top:4px}.step>select{margin:8px 0 2px}dialog.put p{overflow-wrap:anywhere}.cut{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* A page that a session made. The bar is always there, so it never passes for Workmate. */
+#pre{flex:1;display:flex;flex-direction:column;min-height:0;background:var(--bg)}#pre iframe{flex:1;width:100%;border:0;background:#fff}#pre .pg{padding-top:24px}
+#pre .bar{display:flex;align-items:center;gap:10px;min-height:57px;padding:6px var(--edge);flex:none;background:var(--z);color:var(--on)}#pre .bar .i{margin:0 0 0 -14px}#pre .bar .i:hover{background:#0002}#pre .bar .b{border-color:var(--on);flex:none}#pre .bar .b.main{background:var(--hot);color:var(--on)}
+#pre .bar h2{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#pre .bar small{display:block;font-size:13px;font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+body.full #side,body.full main{display:none!important}@media(max-width:1099px){body.pre main{display:none}}@media(min-width:1100px){body.pre:not(.full) #pre{border-left:1px solid var(--line)}}
+.file{display:flex;flex-wrap:wrap;align-items:center;gap:10px;border:1.5px solid var(--line);padding:10px 12px}.file>div:first-child{flex:1 1 200px;overflow-wrap:anywhere}.file .ops{margin:0}
 @media(min-width:701px){.back{display:none}}
 @media(max-width:700px){#side{width:auto;flex:1;border:0}body:not(.open) main,body.open #side{display:none}}
 </style>
@@ -144,6 +150,7 @@ select{appearance:none;text-overflow:ellipsis;padding-right:36px;background:line
 <div id="body">
 <nav id="side" aria-label="Sessions"><div id="list"></div><div class="foot"><button class="b main" id="new">New session</button><button class="b" id="set">Settings</button></div></nav>
 <main id="main"></main>
+<section id="pre" aria-label="Preview" hidden></section>
 <aside id="threads" aria-label="Threads" hidden></aside>
 </div>
 <script>
@@ -612,6 +619,7 @@ function step(e) {
     return d;
   }
   case 'answer': { ses.answers.set(e.id, e); const d = ses.asks.get(e.id); if (d) d.close(e); return null }
+  case 'shared': return fileCard(e);
   case 'compacted': return cutLine(e);
   case 'done': closeAsks(); return after && !e.text ? null : e.text ? el('div', {class: 'bad'}, e.text, /not logged in|\/login|authenticat/i.test(e.text) ? el('p', {}, 'On that computer, open Workmate, choose Settings and then Sign in. You can also choose another model here. Send your message again after that.') : null) : el('button', {class: 'end', title: 'Diagnostics', onclick: () => go('d/' + ses.id)}, 'Done in ' + took(e.ms || 0));
   case 'stopped': closeAsks(); return el('div', {class: 'bad'}, 'Stopped: ' + e.text);
@@ -619,7 +627,7 @@ function step(e) {
   }
   return null;
 }
-function redrawAsks() { if (!ses) return; const log = $('log'), stick = log && atEnd(log); ses.asks.forEach(d => d.fill()); if (stick) log.scrollTop = log.scrollHeight }
+function redrawAsks() { if (!ses) return; const log = $('log'), stick = log && atEnd(log); ses.asks.forEach(d => d.fill()); ses.cards.forEach(d => d.fill()); if (stick) log.scrollTop = log.scrollHeight }
 // ---- Focus ----
 // Focus folds the work between what you say and the answer: the steps, and the
 // short remarks between them. The last remark stays, and so does a longer text.
@@ -659,7 +667,7 @@ function tidy() {
   for (let i = all.length - 1, said = false; i >= 0; i--) {
     const e = all[i];
     if (isStep(e)) folds.add(e);
-    else if (!e.matches('.a, .ask')) said = false;
+    else if (!e.matches('.a, .ask, .file')) said = false;
     else if (e.matches('.a')) { if (said && e.small) folds.add(e); said = true }
   }
   for (const e of all) if (e.small) e.hidden = false;
@@ -686,6 +694,7 @@ function showNow() {
   let kind = '', head = 'Ready', text = 'Your turn', time = s.updated ? ago(s.updated).replace(/^\d+\S*$/, '$& ago') : '';
   if (s.state === 'asking') { const n = [...ses.asks.values()].filter(d => d.matches('.ask')); kind = 'asks'; head = 'Waits for you'; text = n.at(-1)?.querySelector('b')?.textContent || 'A question'; time = '' }
   else if (s.state === 'running' && !c.online) { kind = 'waits'; head = c.name + ' is off'; text = 'It goes on when that computer is back' }
+  else if (s.state !== 'running' && isOff(accountOf(s))) { const a = accountOf(s); kind = 'waits'; head = a.runs === 'off' ? 'Model is off' : 'Model starts'; text = a.runs === 'off' ? a.problem || 'Start it to go on' : 'This can take some minutes'; time = '' }
   else if (s.queued) { kind = 'waits'; head = 'Sent'; text = `Waits for ${c.name}`; time = '' }
   else if (s.compacting) { kind = 'busy'; head = 'Compacting'; text = 'Makes a summary of the conversation'; time = '' }
   else if (s.state === 'running') {
@@ -747,7 +756,7 @@ async function openSession(id) {
   let end = true;
   new ResizeObserver(() => { if (end) log.scrollTop = log.scrollHeight }).observe(log);
   const part = el('div', {class: 'a', hidden: true}); log.append(part);
-  const mine = ses = {id, first: 1, last: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, answers: new Map};
+  const mine = ses = {id, first: 1, last: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, answers: new Map, cards: []};
   const input = el('textarea', {placeholder: 'Message', 'aria-label': 'Message', rows: '1', enterkeyhint: 'send',
     oninput: () => { input.style.height = '44px'; input.style.height = Math.min(input.scrollHeight, 180) + 'px'; keep('draft/' + id, input.value); hints.look(); showFit() },
     onkeydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) { e.preventDefault(); send() } }});
@@ -773,7 +782,7 @@ async function openSession(id) {
   // A tap goes to the question, or to the end.
   ses.now = el('button', {class: 'now', onclick: () => { const q = [...log.querySelectorAll('.ask')].at(-1); if (q) q.scrollIntoView({block: 'nearest'}); else log.scrollTop = log.scrollHeight }});
   const who = ses.who = picker(allowedIn(computer(row().computer), row().folder), row(), () => { who.touched = true; drawHead() }, row().role === 'coordinator' && STEADY);
-  $('main').replaceChildren(el('div', {id: 'head'}), log, ses.now, ses.gauge = gauge(id), el('div', {class: 'who'}, who, ses.gauge.button, ses.known = el('span', {class: 'dim'})), hints, fits, el('div', {class: 'cmp'}, input, button));
+  $('main').replaceChildren(el('div', {id: 'head'}), log, ses.now, ses.gauge = gauge(id), el('div', {class: 'who'}, who, ses.gauge.button, ses.known = el('span', {class: 'dim'})), hints, fits, ses.start = el('div', {class: 'starts'}), el('div', {class: 'cmp'}, input, button));
   drawHead();
   // The last known steps first, then what is new.
   const old = load('last/' + id, null);
@@ -807,6 +816,7 @@ function drawHead() {
   if (!ses.who.contains(document.activeElement)) ses.who.fill(allowedIn(c, s.folder), ses.who.touched ? ses.who.now() : s);
   const next = accounts(c).find(a => a.id === (ses.who.now().account.startsWith('auto:') ? s.account : ses.who.now().account));
   ses.known.replaceChildren((next?.limits || []).filter(l => period[l.name]).map(l => `${limitName(l.name)} ${Math.round(l.used)}%`).join(' · '));
+  const key = isOff(next) && runKey(next, true, ' model'); ses.start.hidden = !key; ses.start.replaceChildren(key || '');
   ses.gauge.fill(s); ses.showFit(); showNow();
   h.replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, s.title), status(s),
       s.state === 'running' || s.state === 'asking' || s.compacting ? el('button', {class: 'i', 'aria-label': 'Stop', title: 'Stop', onclick: e => attempt(() => call('POST', `/api/sessions/${s.id}/stop`), e.currentTarget)}, '■') : null,
@@ -951,7 +961,21 @@ function when(t) {
   return d.toLocaleString([], d - Date.now() < 864e5 ? {hour: '2-digit', minute: '2-digit'} : {weekday: 'short', hour: '2-digit', minute: '2-digit'});
 }
 const limitName = n => period[n] || n.replace('seven_day_', 'week, ').replaceAll('_', ' ');
+// An own server that Workmate can start: how it is, and what a person can do
+// about it. Its own window asks the computer itself, a phone asks the server.
+const RUNS = {off: 'Off.', starting: 'Starting. A large model takes some minutes.', on: 'Running.', outside: 'Running. Workmate did not start it, so stop it where you did.'};
+const isOff = a => a?.runs === 'off' || a?.runs === 'starting';
+function runKey(a, main, what = '') {
+  const c = state.computers.find(c => accounts(c).some(x => x.id === a.id)), here = APP && app?.accounts.some(x => x.id === a.id), on = a.runs === 'off';
+  if (!a.runs || a.runs === 'outside' || !here && !(me.mayApprove && c?.online)) return null;
+  return el('button', {class: on && main ? 'b main' : 'b', onclick: e => (on || a.runs === 'starting' || confirm(`Stop ${a.name}? A session that works with it stops too.`)) && attempt(async () => {
+    try { await call('POST', here ? `/app/accounts/${a.id}/run` : `/api/computers/${c.id}/accounts/${a.id}/run`, {on}) } finally { if (here) { await askApp(); if (setting()) redraw() } }
+  }, e.currentTarget)}, (on ? 'Start' : 'Stop') + what);
+}
+const modelLine = a => { const key = isOff(a) && runKey(a, false, ' model'); return [...usage(a), key ? el('div', {class: 'ops'}, key) : ''] };
+let showRuns = () => {};
 function usage(a) {
+  if (a.runs) return [el('div', {class: a.runs === 'starting' ? 'spin sm' : 'dim sm'}, RUNS[a.runs]), a.problem ? el('div', {class: 'bad sm'}, a.problem) : ''];
   if (!a.signedIn) return [el('div', {class: 'bad sm'}, a.problem || (a.kind === 'own' ? 'Does not answer.' : 'Not signed in.'))];
   const rows = (a.limits || []).map(l => el('div', {class: l.used >= 90 ? 'use bad' : 'use'}, el('span', {}, limitName(l.name)),
     el('span', {'aria-hidden': 'true'}, '▰'.repeat(Math.min(10, Math.round(l.used / 10))).padEnd(10, '▱')), el('span', {}, Math.round(l.used) + '%'), el('span', {class: 'dim'}, l.resets ? 'until ' + when(l.resets) : '')));
@@ -1120,7 +1144,13 @@ function openNew() {
   const showRole = () => roleHint.replaceChildren(role.value ? 'Works on one goal with a list of tasks, and gives each task to a session of its own, one at a time. That keeps its own conversation short.' : '');
   role.onchange = () => { cast = true; showRole() };
   const showStart = () => { if (!cast) role.value = start().role || ''; showRole() };
-  const showUsage = () => { const {account} = who.now(), a = place() && accounts(place().c).find(a => a.id === account); known.replaceChildren(...(a && who.now().model ? usage(a) : account.startsWith('auto:') ? [el('div', {class: 'dim sm'}, 'The account with the most left does the work.')] : [])) };
+  const showUsage = showRuns = () => {
+    const p = place(), {account, model} = who.now(), a = p && accounts(p.c).find(a => a.id === account);
+    // A model that is off since the computer started is not in the list yet.
+    const others = p ? accounts(p.c).filter(x => isOff(x) && !x.models?.length && useOf(rightsOf(p.c, p.f), x.id, '') !== 'no') : [];
+    known.replaceChildren(...(a && model ? modelLine(a) : account.startsWith('auto:') ? [el('div', {class: 'dim sm'}, 'The account with the most left does the work.')] : []),
+      ...others.filter(x => x !== a).map(x => el('div', {class: 'other'}, el('b', {class: 'sm'}, x.name), ...modelLine(x))));
+  };
   let mine = null; // what the person chose here
   const who = picker(here(), begin(), p => { mine = p; showUsage(); showHint() });
   where.onchange = () => { who.fill(here(), mine || begin()); if (!who.now().model) who.fill(here(), begin()); showUsage(); showSpots(); showStart() };
@@ -1376,6 +1406,22 @@ function sandboxLine() {
   const s = app.sandbox || {};
   return s.problem ? el('div', {class: 'bad sm'}, s.problem) : el('div', {class: 'dim sm'}, s.busy ? 'Is being made. The first time that takes some minutes.' : s.ready ? 'Ready. Commands in it only see the copy of their session.' : 'Is made when a folder needs it.');
 }
+// startStep is where a person chooses what starts an own server. Only here: it
+// runs with all their rights.
+const typedArgs = new Map;
+function startStep(a) {
+  if (a.kind !== 'own') return '';
+  const s = app.starts?.[a.id], url = `/app/accounts/${a.id}/start`, choose = text => el('button', {class: 'b', onclick: act(url, () => ({pick: true, args: s?.args || ''}))}, text);
+  if (!s) return el('div', {class: 'step'}, el('div', {}, 'Choose the file that starts this server, and you can start and stop it here and on your phone.'), el('div', {class: 'ops'}, choose('Choose start file')));
+  const args = el('input', {'aria-label': 'Options for the start file', placeholder: 'Options, if it needs any', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false', oninput: () => typedArgs.set(a.id, args.value)});
+  args.value = typedArgs.get(a.id) ?? s.args;
+  const d = el('details', {class: 'how', ontoggle: () => d.open ? unfolded.add('start/' + a.id) : unfolded.delete('start/' + a.id)}, el('summary', {}, 'How it starts'), el('div', {class: 'step'}, el('div', {class: 'path'}, s.file),
+    s.changed ? el('div', {class: 'bad'}, 'This file was changed since you chose it, so it does not start. Look at it, and choose it again.') : '',
+    el('div', {class: 'ops'}, args, el('button', {class: 'b', onclick: e => { const text = args.value; typedArgs.delete(a.id); act(url, () => ({args: text}))(e) }}, 'Save')),
+    el('div', {class: 'ops'}, choose('Choose again'), el('button', {class: 'b', onclick: act(url, null, 'DELETE')}, 'Forget'))));
+  d.open = s.changed || unfolded.has('start/' + a.id);
+  return d;
+}
 // sandboxStep shows what an account still has to do before it can work in the
 // sandbox: begin, use the page that opened, wait, or begin again.
 const pasted = new Map; // the code that was typed, and whether it is sent, by account
@@ -1538,14 +1584,68 @@ function openFolder() {
   putPage(title, pg);
 }
 const sizeOf = n => n < 1000 ? n + ' bytes' : n < 1e6 ? Math.round(n / 1000) + ' KB' : n < 1e9 ? (n / 1e6).toFixed(1) + ' MB' : (n / 1e9).toFixed(1) + ' GB';
+// ---- Pages that a session made ----
+const isPage = f => /\.html?$/i.test(f.name), fileAt = (folder, name) => (state.files || []).find(f => f.folder === folder && f.name.toLowerCase() === name.toLowerCase());
+const fileOps = f => [isPage(f) ? el('button', {class: 'b', onclick: () => showPage(f)}, 'Open') : null,
+  APP ? el('button', {class: 'b', onclick: e => attempt(async () => note('Saved as ' + (await call('POST', '/app/file', {id: f.id, name: f.name})).path), e.currentTarget)}, 'Save')
+    : el('a', {class: 'b', href: '/api/files/' + f.id, download: f.name}, 'Save')];
+// fileCard is a file that the session shared. Shared again, only the last one shows.
+function fileCard(e) {
+  const d = el('div', {class: 'file'}), all = ses.cards;
+  let drawn; d.seq = e.seq; d.key = e.folder + '/' + e.text.toLowerCase();
+  d.fill = () => {
+    d.hidden = all.some(x => x.key === d.key && x.seq > d.seq);
+    const f = fileAt(e.folder, e.text), now = f ? f.id : ''; if (now === drawn) return;
+    drawn = now; d.replaceChildren(el('div', {}, el('b', {}, e.text), el('div', {class: 'dim sm'}, f ? `${isPage(f) ? 'Page' : 'File'} · ${sizeOf(f.size)}` : 'This file was deleted.')), f ? el('div', {class: 'ops'}, ...fileOps(f)) : '');
+  };
+  all.push(d); all.forEach(x => x.fill());
+  return d;
+}
+// The page that is open is in the address, behind what is under it, by folder
+// and name: shared again it is another file, and then the new one shows.
+let shown = null; // {at, full, folder, name, id}
+const pageAt = (f, full) => `${view}?${full ? 'full' : 'page'}/${encodeURIComponent(f.folder)}/${encodeURIComponent(f.name)}`;
+const showPage = f => go(pageAt(f, false)), closePage = () => go(view, true);
+function fullPage(full) {
+  // A phone gives the whole screen, if its browser can. The app fills its window.
+  if (!APP && full) $('pre').requestFullscreen?.().catch(() => {});
+  if (!full && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  go(pageAt(shown, full), true);
+}
+const leavePage = () => shown.full ? fullPage(false) : closePage();
+function drawPage(at) {
+  const box = $('pre'), [, mode, folder, name] = /^(page|full)\/([^/]*)\/([^/]*)$/.exec(at || '') || [];
+  document.body.classList.toggle('pre', !!mode); document.body.classList.toggle('full', mode === 'full'); box.hidden = !mode;
+  if (!mode) { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); shown = null; box.replaceChildren(); return }
+  const was = shown; shown = {folder: decodeURIComponent(folder), name: decodeURIComponent(name), full: mode === 'full'};
+  const f = fileAt(shown.folder, shown.name), same = was && was.folder === shown.folder && was.name === shown.name; shown.id = f?.id;
+  const s = f && state.sessions.find(s => s.id === f.session), asks = view.startsWith('s/') && state.sessions.some(s => s.id === view.slice(2) && s.state === 'asking');
+  const says = [f?.id, shown.full, asks, s?.title].join('\n');
+  if (!same || box.says !== says) {
+    const bar = el('div', {class: 'bar'}, el('button', {class: 'i', 'aria-label': 'Close the preview', title: 'Close the preview', onclick: closePage}, '←'),
+      el('h2', {}, shown.name, el('small', {}, 'Preview' + (s ? ' · made in ' + s.title : ''))),
+      asks ? el('button', {class: 'b main', onclick: closePage}, 'Asks you') : '', f ? el('button', {class: 'b', onclick: () => fullPage(!shown.full)}, shown.full ? 'Smaller' : 'Full screen') : '');
+    const held = document.activeElement?.closest?.('#pre .bar .b:not(.main)');
+    if (same && box.firstChild) box.firstChild.replaceWith(bar); else box.replaceChildren(bar);
+    if (held) bar.querySelector('.b:not(.main)')?.focus();
+    box.says = says;
+  }
+  if (same && was.id === shown.id && box.children.length > 1) return;
+  box.children[1]?.remove();
+  // The server gives such a page a wall as well; both have to hold.
+  box.append(f ? el('iframe', {sandbox: 'allow-scripts allow-forms', referrerpolicy: 'no-referrer', title: 'Preview of ' + f.name, src: `/api/files/${f.id}/page`}) : el('div', {class: 'pg'}, el('p', {}, online || state.files ? 'This page is not there any more.' : 'Connecting…')));
+}
+addEventListener('keydown', e => { if (e.key === 'Escape' && shown && !document.querySelector('dialog[open]')) { e.preventDefault(); leavePage() } });
+// A page can say this too without a key. All it does is close that page.
+addEventListener('message', e => { const f = $('pre').querySelector('iframe'); if (shown && f && e.source === f.contentWindow && e.data === 'workmate:escape') leavePage() });
+document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && shown?.full) go(pageAt(shown, false), true) });
 // The shared files of the folders with sessions: for people here, for sessions through
 // a tool of Workmate.
 function sharedFiles() {
   const list = [...state.files || []].sort((a, b) => a.folder < b.folder ? -1 : a.folder > b.folder ? 1 : b.at - a.at), out = [];
   const spots = state.computers.filter(c => c.online).flatMap(c => [...new Set([...(c.rights || []).map(f => f.path), ...state.sessions.filter(s => s.computer === c.id && !s.archived).map(s => s.folder)])].map(p => [c, p]));
   for (const f of list) out.push(el('div', {class: 'it'}, el('div', {}, el('b', {}, f.name), el('div', {class: 'dim sm'}, `${f.folder} · ${sizeOf(f.size)} · ${ago(f.at)} · ${f.by}${f.own ? ' · private' : ''}`)),
-    el('div', {class: 'ops'}, APP ? el('button', {class: 'b', onclick: e => attempt(async () => note('Saved as ' + (await call('POST', '/app/file', {id: f.id, name: f.name})).path), e.currentTarget)}, 'Save')
-      : el('a', {class: 'b', href: '/api/files/' + f.id, download: f.name}, 'Save'),
+    el('div', {class: 'ops'}, ...fileOps(f),
       me.mayApprove ? el('button', {class: 'b', onclick: e => confirm(`Delete ${f.name}? This cannot be undone.`) && attempt(() => call('DELETE', '/api/files/' + f.id), e.currentTarget)}, 'Delete') : null)));
   if (!list.length) out.push(el('p', {class: 'dim sm'}, 'Nothing yet.'));
   if (spots.length && (APP || me.mayApprove)) {
@@ -1570,11 +1670,11 @@ function openSettings() {
 const field = (label, placeholder, type) => el('input', {'aria-label': label, placeholder, type: type || 'text', autocapitalize: 'none', spellcheck: 'false'});
     const extra = field('Name of the account', 'Name, such as Seat 2'), url = field('Address', 'Address, such as localhost:8080'), key = field('Key', 'Key, if the server wants one', 'password');
     const kind = el('select', {'aria-label': 'Kind of account'}, ...[['claude', 'Claude'], ['openai', 'ChatGPT'], ['own', 'Own models']].map(([v, n]) => el('option', {value: v}, n)));
-    const about = el('div', {class: 'dim sm'}), use = el('button', {class: 'b', onclick: act('/app/accounts', () => ({kind: 'claude', name: extra.value, pick: true}))}, 'Use its folder'), add = el('button', {class: 'b main', onclick: act('/app/accounts', () => ({kind: kind.value, name: extra.value, url: url.value, key: key.value}))});
+    const about = el('div', {class: 'dim sm'}), use = el('button', {class: 'b', onclick: act('/app/accounts', () => ({kind: 'claude', name: extra.value, pick: true}))}, 'Use its folder'), file = el('button', {class: 'b main', onclick: act('/app/accounts', () => ({kind: 'own', name: extra.value, url: url.value, key: key.value, pick: true}))}, 'Choose start file'), add = el('button', {class: 'b main', onclick: act('/app/accounts', () => ({kind: kind.value, name: extra.value, url: url.value, key: key.value}))});
     kind.value = adding; kind.onchange = () => {
       adding = kind.value; const own = adding === 'own';
-      url.hidden = key.hidden = !own; use.hidden = adding !== 'claude'; add.textContent = own ? 'Add' : 'Add and sign in';
-      about.textContent = own ? 'Any server that speaks the Anthropic format, such as llama.cpp, Ollama, LM Studio or vLLM. Claude Code does the work, your model does the thinking.' : adding === 'openai' ? 'With your ChatGPT subscription, through Codex.' : 'With your Claude subscription, through Claude Code. An account that is signed in already can be used from its folder.';
+      url.hidden = key.hidden = !own; use.hidden = adding !== 'claude'; file.hidden = !own; file.className = own ? 'b main' : 'b'; add.className = own ? 'b' : 'b main'; add.textContent = own ? 'Add without' : 'Add and sign in';
+      about.textContent = own ? 'Any server that speaks the Anthropic format, such as llama.cpp, Ollama, LM Studio or vLLM. Claude Code does the work, your model does the thinking. Choose the file that starts it, and Workmate reads the address and the key from it where it can.' : adding === 'openai' ? 'With your ChatGPT subscription, through Codex.' : 'With your Claude subscription, through Claude Code. An account that is signed in already can be used from its folder.';
     }; kind.onchange();
     const root = app.folders.find(f => f.root), free = root ? places().filter(p => p.c.id === me.id && !app.folders.some(f => plain(f.path) === plain(p.f))) : [];
     const which = el('select', {'aria-label': 'Folder'}, ...free.map(p => el('option', {value: p.f}, p.name)));
@@ -1588,9 +1688,9 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
       changes(act), deletedFolders(),
       el('h1', {}, 'This computer'),
       ...app.accounts.map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), ...usage(a)),
-        el('div', {class: 'ops'}, a.signedIn || a.kind === 'own' ? null : el('button', {class: 'b main', onclick: act(`/app/accounts/${a.id}/login`)}, 'Sign in'),
-          app.accounts.length > 1 ? el('button', {class: 'b', onclick: e => confirm(`Remove ${a.name} from Workmate?`) && act(`/app/accounts/${a.id}`, null, 'DELETE')(e)}, 'Remove') : null), sandboxStep(a, act))),
-      el('div', {class: 'it add'}, el('div', {}, el('b', {}, 'Add an account'), kind, extra, url, key, about), el('div', {class: 'ops'}, add, use)),
+        el('div', {class: 'ops'}, runKey(a, true), a.signedIn || a.kind === 'own' ? null : el('button', {class: 'b main', onclick: act(`/app/accounts/${a.id}/login`)}, 'Sign in'),
+          app.accounts.length > 1 ? el('button', {class: 'b', onclick: e => confirm(`Remove ${a.name} from Workmate?`) && act(`/app/accounts/${a.id}`, null, 'DELETE')(e)}, 'Remove') : null), sandboxStep(a, act), startStep(a))),
+      el('div', {class: 'it add'}, el('div', {}, el('b', {}, 'Add an account'), kind, extra, url, key, about), el('div', {class: 'ops'}, file, add, use)),
       el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Use from sessions'), el('div', {class: 'dim sm'}, app.far ? 'On. A session on any computer can ask to read here, copy a file from here, or run and start something here. You approve each place once for each session, and each command. Sign-ins and keys stay closed.' : 'Off. Switch it on to say in a session: look on this computer, get that file, run this.')),
         el('button', {class: 'b', 'aria-pressed': String(!!app.far), onclick: act('/app/far', () => ({on: !app.far}))}, app.far ? 'On' : 'Off')),
       el('div', {class: 'it'}, el('div', {}, el('b', {}, 'GitHub'), el('div', {class: 'dim sm'}, app.github ? 'Signed in. Sessions show their pull requests.' : 'Not signed in, so pull requests do not show. Sign in once with "gh auth login", or push once with git.'))),
@@ -1604,7 +1704,7 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
   for (const c of state.computers) if (!APP || c.id !== me.id) {
     if (c.online && c.rights?.length) pg.append(el('h1', {}, 'Folders on ' + c.name), el('p', {class: 'dim sm'}, 'From here you can take rights away, on every computer with this folder. Giving more is only possible in the Workmate window on that computer.'),
       ...c.rights.map(f => folderCard(f, accounts(c), me.mayApprove && changeFar(c), false, nestedIn(c.rights, f))));
-    if (accounts(c).length) pg.append(el('h1', {}, 'Accounts on ' + c.name), ...accounts(c).map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), ...usage(a)))));
+    if (accounts(c).length) pg.append(el('h1', {}, 'Accounts on ' + c.name), ...accounts(c).map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), ...usage(a)), runKey(a, true) || '')));
   }
   pg.append(...sharedFiles());
   for (const c of state.computers) pg.append(...memoryOf(c));
@@ -1718,15 +1818,15 @@ async function openFleet() {
 function go(v, replace) { if (replace) history.replaceState(null, '', '#' + v); else history.pushState(null, '', '#' + v); draw() }
 addEventListener('popstate', () => draw());
 function draw() {
-  const v = location.hash.slice(1), changed = v !== view, was = ses;
-  view = v; if (changed) known.clear();
+  const [v, over] = location.hash.slice(1).split('?'), changed = v !== view, was = ses;
+  view = v; if (changed) known.clear(); drawPage(over);
   document.body.classList.toggle('open', !!v);
   drawList();
   if (changed && was) { refreshKept(was.id); ses = null }
   drawThreads();
   if (v !== view || v.startsWith('t/')) return; // that went on, or has drawn it
   if (v.startsWith('s/')) { if (changed) openSession(v.slice(2)); else drawHead() }
-  else if (v === 'new' || v.startsWith('new/')) { if (changed || !document.activeElement?.closest?.('main')) openNew() }
+  else if (v === 'new' || v.startsWith('new/')) { if (changed || !document.activeElement?.closest?.('main')) openNew(); else showRuns() }
   else if (v.startsWith('c/')) { if (changed || !document.activeElement?.closest?.('main')) openLead() }
   else if (v === 'notes') openNotes();
   else if (v.startsWith('note/')) { if (changed) { $('main').replaceChildren(); openNote(v) } }
@@ -1814,6 +1914,7 @@ setInterval(() => { if (!document.hidden && online && Date.now() - heard > 25000
 async function whoami() {
   const was = me.waiting, old = JSON.stringify(me);
   try { me = await call('GET', '/api/me'); keep('me', me) } catch {}
+  if (/^new/.test(view || '')) showRuns();
   if ((setting() || view === 'notes') && old !== JSON.stringify(me)) draw();
   if (was !== me.waiting) { if (me.waiting) { state = {sessions: [], computers: [], devices: []}; keep('state', state); if (view) go('', true) } drawList() }
   redrawAsks();
@@ -1828,7 +1929,7 @@ function showLink() {
   note('', true);
 }
 
-if (APP) { askApp(); setInterval(() => { if (!online || view === 'settings' && (app?.sandbox?.busy || Object.keys(app?.sandbox?.signing || {}).length)) askApp() }, 2000) } else whoami();
+if (APP) { askApp(); setInterval(() => { if (!online || view === 'settings' && (app?.sandbox?.busy || app?.accounts?.some(a => a.runs === 'starting') || Object.keys(app?.sandbox?.signing || {}).length)) askApp() }, 2000) } else whoami();
 draw();
 if (!ses) connect();
 </script>

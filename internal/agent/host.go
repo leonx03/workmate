@@ -90,6 +90,10 @@ type Account struct {
 	URL  string `json:"url,omitempty"` // of a server with own models
 	Key  string `json:"key,omitempty"` // for that server, if it wants one
 
+	Start string `json:"start,omitempty"` // the script or program that starts that server
+	Args  string `json:"args,omitempty"`  // what it gets, with spaces between
+	Sum   string `json:"sum,omitempty"`   // of that file, as the person chose it
+
 	Sandbox bool `json:"sandbox,omitempty"` // it signed in for the sandbox too, where the sign-in stays
 }
 

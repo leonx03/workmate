@@ -243,8 +243,20 @@ Each folder where sessions work has a place for loose files, for you and for tho
 - It reaches the shared files of its own folder and of the folders in it, where its model may work without a question. It does not see those of the folder around it or beside it. The server checks that.
 - It can replace only a file that it made itself. Deleting is for people, on a device that may approve.
 - A file from a private session goes to an outside model only after a yes.
-- You find them under **Settings, Shared files**, and can add some there. A download is never opened as a page, because an agent may have made it.
+- You find them under **Settings, Shared files**, and can add some there. What a session shares also shows in its conversation.
 - At most 100 MB for one file and 10 GB together.
+
+### A page that a session made
+
+An HTML file, such as a prototype, has a button **Open** beside **Save**. It opens next to the conversation, or in its place on a phone, and **Full screen** gives it the whole window or the whole screen. Shared again, the new version shows by itself. Only HTML for now, not pictures or Markdown.
+
+An agent made that page, so it is not trusted:
+
+- It runs in a frame with an origin of its own. It has no sign-in, storage or requests of Workmate, and cannot read or replace the page around it, open a window or show a dialog.
+- It gets nothing from the network and sends nothing there, so all of it must be in the one file. It cannot send its own frame elsewhere either.
+- The bar above it always shows, also in full screen: that it is a preview, which session made it, and the way back. Escape works too. A question of an agent shows as a button in that bar and is answered in the conversation.
+- `go test -tags check -run TestPreview ./check` opens a page that tries all of this in a real browser.
+- **What this does not stop:** WebRTC. Browsers have no rule that closes it. Workmate takes it out of the page, but a page made for that can get it back, and then send away what is in it or what you type in it. So do not type a secret in a preview.
 
 ## How a session is kept
 
@@ -330,7 +342,7 @@ You choose another computer and, if you like, another model. Workmate shows what
 
 Own models run in Claude Code as well, and not in a third agent. That way there is one program less to install, and the walls and questions are the same.
 
-**Accounts.** You add as many accounts as you like in the settings of the computer that does the work: a name, and one sign-in in the browser. Each account gets a folder of its own, so two seats of the same team do not get in each other's way. A Claude account that is signed in already can be used from its folder. An own server needs only its address.
+**Accounts.** You add as many accounts as you like in the settings of the computer that does the work: a name, and one sign-in in the browser. Each account gets a folder of its own, so two seats of the same team do not get in each other's way. A Claude account that is signed in already can be used from its folder. An own server needs only its address, and Workmate can [start it](#starting-an-own-model).
 
 **You choose.** Above the message you choose the account, the model and how hard it thinks (effort), in a new session and halfway. The models are in a list that folds: first the provider (Claude, ChatGPT, Local for own models), then the model, then the effort. The lists come from the agent itself, so new models show up without a new Workmate. Of each family (Opus, Sonnet, and so on) the list shows the newest model; the others are under **More models**. Claude Code does not list its earlier models, so Workmate adds those from a short list of its own. New models often need a new version of the agent, and agents do not update themselves when a program drives them. So the app runs their own update command at the start and once a day, while no session is busy. Set `DISABLE_AUTOUPDATER=1` to switch that off. Effort only shows for models that know it. A new session begins with the newest Opus on medium, whatever you chose before, so a newer Opus takes over by itself, unless [the folder says otherwise](#linking-folders); without an account of Claude your last choice stands ready. Workmate only chooses an account if you ask for that: with two or more accounts of a provider you can choose one, or **Automatic**. That starts a session with the account that has the most left, counted by the limit that is nearest. The session stays there, because another account does not know the conversation, until nothing is left; then the next message goes to the account with the most left. With one account there is no choice to make. Only accounts that may work in the folder count. Keys that happen to be set in the environment are not used, so the account you see is the account that works.
 
@@ -343,6 +355,20 @@ Own models run in Claude Code as well, and not in a third agent. That way there 
 **Private.** A session with an own model goes to an outside model only after a separate confirmation, and the server refuses it otherwise. Still to do: a separate store for private sessions, which other models cannot read.
 
 **Subagents.** Claude Code can give a part of the work to a subagent, and by itself lets that go on after the turn. The session would look finished, a question of the subagent would be lost, and Workmate would stop the agent after a while as one that has nothing to do. Workmate therefore makes Claude wait for it. What a subagent does asks the same questions.
+
+### Starting an own model
+
+Workmate can start and stop the server of an own model. In **Settings** on the computer that has it, choose the file that starts the server: the script or program that you use already. Workmate runs that file as it is, with the options that you fill in, and adds nothing of its own. So a model runs with the same settings as when you start it by hand.
+
+- **Address and key** come from the script if it names them: `--port`, and a file such as `api-key.txt` in the folder of the script. You can also fill them in yourself.
+- **Start and Stop** are in Settings, on the page of a new session, and in a session whose model is off. Also on a phone.
+- **How it is:** off, starting, or running. Workmate asks the server itself, at `/health`. While it is off or still loading, a message is refused at once with that reason. A server that you started yourself shows as running, and Workmate does not stop it.
+- **It goes on when Workmate closes**, because loading a large model can take minutes. Workmate knows it again at its next start. It never starts or stops one by itself.
+- **What the server writes goes nowhere.** It could hold a part of a conversation. If it does not start, start the file by hand once to see why.
+- **Only a person chooses the file**, in the window of that computer, because it runs with all your rights and outside the sandbox. The server and a phone can only say on or off. A computer with agents cannot start a model on another one.
+- **A changed file does not start.** An agent may be able to write to it. Workmate keeps a fingerprint of the file, and asks you to choose it again after a change. Other files that the script uses are not checked.
+
+What is set on the computer outside the script, such as in the firmware or the driver of the graphics card, stays as it is. Workmate does not touch or check that.
 
 ### How full a conversation is
 
@@ -603,7 +629,8 @@ Each step works on its own. After each one we decide whether to go on.
 | **0.2.6** Work folder | All folders of one work folder in the list, and sessions that start in any of them | A session cannot start through a link, `..` or a folder of git; an account that is kept out of a folder stays out from above |
 | **0.2.7** Repositories | Repositories from GitHub in a folder, and a copy of each for every session | A session changes one of two repositories in the sandbox and pushes only that one; an account gets none from a folder where it may not work |
 | **0.2.8** Other computers | A session looks, gets a file, runs or starts something on another computer. Shared files for each folder | Tests that try it without the switch, without a yes, for a sign-in, from the computer that asks, and twice; and for the files of a folder beside it |
-| **0.2.9** Tidy folders | Deleting a folder and putting it back, repositories from the page of a folder, and work that stays only on this computer | A deleted folder comes back with its files, rules and sessions, and no agent reads it meanwhile; in a folder that stays here a push is refused, also in a script, after an earlier yes, and for one of two repositories |
+| **0.2.9** Own model on and off | Start and stop the server of an own model with the script that you have, from the window and the phone | A made-up server starts, loads, stops with all that it started, and is known again after a restart; a changed file, a server that somebody else started, and a computer with agents are refused |
+| **0.2.10** Tidy folders | Deleting a folder and putting it back, repositories from the page of a folder, and work that stays only on this computer | A deleted folder comes back with its files, rules and sessions, and no agent reads it meanwhile; in a folder that stays here a push is refused, also in a script, after an earlier yes, and for one of two repositories |
 | **0.3** Taking over | A second computer goes on with a session. The app can be the server too | Cut the first computer off mid-turn; the second goes on within a minute, with the files |
 | **0.4** Private models | A separate store for sessions with own models | A test fails to read a private model's sessions |
 | **0.5** Folder rights and moving | Real folders may be linked, with rights per account and model, and a sandbox (built, ahead of 0.3 and 0.4), and the server can move to an always-on computer | Tests that try to get out of the sandbox, and fail. After a move, phone and app work without linking again |
@@ -625,6 +652,7 @@ Not in 0.2: the server inside the app, taking over, automatic updates, signed in
 
 ## Not proven yet
 
+- Starting a real, large model from Workmate on Windows, and stopping it again. It was tried with a made-up server and a PowerShell script on a build machine.
 - Linking repositories with the real GitHub: private ones, and a list of them. It was tried with clones on one computer and a made-up list. Also not tried: a session of Codex with more than one repository.
 - The sandbox with a real subscription: the second sign-in was tried up to the page of Claude, and not at all for ChatGPT. Also not tried: the sandbox on a real Windows computer, with Docker inside WSL.
 - Codex on Linux in a copy of its own: its sandbox may refuse a commit, because the data of git is outside the copy.

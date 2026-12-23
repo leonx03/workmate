@@ -549,6 +549,10 @@ func TestSharedFiles(t *testing.T) {
 	if r := share(sLeft, "a.txt", "one", nil); !r.ok {
 		t.Fatalf("%+v", r)
 	}
+	eventually(t, "the conversation shows it", func() bool {
+		evs := n.events(phone, sLeft)
+		return slices.ContainsFunc(evs, func(e wire.Event) bool { return e.Kind == wire.Shared && e.Text == "a.txt" && e.Folder == "top/left" })
+	})
 	if got := list(sRight); strings.Contains(got, "a.txt") {
 		t.Errorf("a folder beside it sees %q", got)
 	}

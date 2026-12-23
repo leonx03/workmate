@@ -97,15 +97,23 @@ func (a *App) Window(d Desktop) http.Handler {
 	mux.HandleFunc("GET /app/status", func(w http.ResponseWriter, r *http.Request) {
 		cfg := a.Config()
 		json.NewEncoder(w).Encode(map[string]any{"server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "folders": cfg.Folders, "sandbox": a.sandboxState(), "vpn": a.vpnState(), "repos": a.repoState(), "git": a.withGit(),
-			"link": a.LinkState(), "login": d.LoginURL() != "", "accounts": a.accounts(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())})
+			"link": a.LinkState(), "login": d.LoginURL() != "", "accounts": a.accounts(), "starts": a.starts(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())})
 	})
 	mux.HandleFunc("POST /app/accounts", func(w http.ResponseWriter, r *http.Request) {
 		var q struct {
 			agent.Account
-			Pick bool // an existing folder of Claude Code
+			Pick bool // an existing folder of Claude Code, or the file that starts an own server
 		}
 		json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q)
 		q.Dir = ""
+		if q.Pick && q.Kind == wire.Own {
+			path, err := d.PickFile("Choose the script or program that starts this server")
+			if err == nil && path != "" {
+				err = a.AddServer(r.Context(), q.Account, path)
+			}
+			fail(w, err)
+			return
+		}
 		if q.Pick {
 			var err error
 			if q.Dir, err = d.PickFolder("Choose the folder of this Claude account"); err != nil || q.Dir == "" {
@@ -121,6 +129,34 @@ func (a *App) Window(d Desktop) http.Handler {
 	})
 	mux.HandleFunc("POST /app/accounts/{id}/login", func(w http.ResponseWriter, r *http.Request) { fail(w, a.SignIn(r.Context(), r.PathValue("id"))) })
 	mux.HandleFunc("DELETE /app/accounts/{id}", func(w http.ResponseWriter, r *http.Request) { fail(w, a.RemoveAccount(r.PathValue("id"))) })
+	mux.HandleFunc("POST /app/accounts/{id}/start", func(w http.ResponseWriter, r *http.Request) {
+		var q struct {
+			Pick bool
+			Args string
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q) != nil {
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		path := ""
+		if q.Pick {
+			var err error
+			if path, err = d.PickFile("Choose the script or program that starts this server"); err != nil || path == "" {
+				fail(w, err)
+				return
+			}
+		}
+		fail(w, a.SetStart(r.PathValue("id"), path, q.Args))
+	})
+	mux.HandleFunc("DELETE /app/accounts/{id}/start", func(w http.ResponseWriter, r *http.Request) { fail(w, a.ForgetStart(r.PathValue("id"))) })
+	mux.HandleFunc("POST /app/accounts/{id}/run", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ On bool }
+		if json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q) != nil {
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		fail(w, a.RunServer(r.PathValue("id"), q.On))
+	})
 	mux.HandleFunc("POST /app/login", func(w http.ResponseWriter, r *http.Request) { d.OpenLogin(); w.WriteHeader(http.StatusNoContent) })
 	mux.HandleFunc("POST /app/pr", func(w http.ResponseWriter, r *http.Request) {
 		var q wire.PR
