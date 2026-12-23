@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -377,5 +378,19 @@ func TestCompact(t *testing.T) {
 	}
 	if s.Compacting || s.State != wire.Idle {
 		t.Fatalf("%+v", s)
+	}
+}
+
+func TestASmallModelGetsLessHistory(t *testing.T) {
+	n := newNet(t)
+	n.connect("pc", func() string { n.join("pc", "key"); return "key" }(), wire.Hello{Accounts: []wire.Account{{ID: "a", Kind: wire.Own, Models: []wire.Model{{ID: "small", Size: 32768}, {ID: "middle", Size: 65536}, {ID: "unknown"}}}}})
+	l := n.srv.linkOf(n.srv.Devices()[0].ID)
+	small, middle, unknown := n.srv.historyFor(l, "a", "small"), n.srv.historyFor(l, "a", "middle"), n.srv.historyFor(l, "a", "unknown")
+	if small != 4<<10 || middle <= small || middle >= store.MaxHistory || unknown != store.MaxHistory {
+		t.Error(small, middle, unknown)
+	}
+	n.srv.rooms.set("own/unknown", wire.Room{Size: 65536})
+	if got := n.srv.historyFor(l, "a", "unknown"); got != middle {
+		t.Error("the size that a person gave does not count: ", got)
 	}
 }

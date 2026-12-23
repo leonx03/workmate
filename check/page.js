@@ -57,6 +57,18 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   must(true, 'a request is approved with one tap');
   await p.waitForFunction(() => /Done in/.test(document.querySelector('#log').lastElementChild.previousElementSibling?.textContent));
   await shot(p, 'session');
+  // Whether it fits the model that is chosen.
+  await choose(p, 'Claude', /^Opus/, 'low', 'Automatic');
+  await p.getByText('Another account gets the last part').waitFor();
+  await choose(p, 'Local', 'own-model');
+  await p.getByRole('textbox', {name: 'Message'}).fill('word '.repeat(48000));
+  await p.getByText('This message is about 60K, and own-model holds 66K').waitFor();
+  p.once('dialog', d => d.dismiss());
+  await p.getByRole('button', {name: 'Send'}).click();
+  must((await p.getByRole('textbox', {name: 'Message'}).inputValue()).length > 1000, 'the page warns before a message that does not fit');
+  await shot(p, 'too-long');
+  await p.getByRole('textbox', {name: 'Message'}).fill('');
+  must(await p.locator('.fits').isHidden(), 'and says nothing when it fits');
   // How full the conversation is, and compacting it.
   const meter = p.getByRole('button', {name: /^Context: \d+K of 66K$/});
   await meter.waitFor();
