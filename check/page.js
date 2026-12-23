@@ -86,7 +86,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await shot(p, 'settings');
   await p.goBack();
   await p.getByRole('button', {name: 'New session'}).click();
-  must(await p.getByRole('button', {name: /own-model ▾$/}).isVisible(), 'the last choice of a model stands ready');
+  must(await p.getByRole('button', {name: /^Opus .* · medium · automatic ▾$/}).isVisible(), 'a new session begins with the newest Opus on medium');
   await shot(p, 'new');
   await p.goBack();
 
