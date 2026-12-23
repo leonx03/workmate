@@ -2,142 +2,273 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
+	"slices"
+	"sync"
+	"sync/atomic"
 	"time"
 
-	"github.com/leonx03/workmate/internal/agent"
-	"github.com/leonx03/workmate/internal/box"
-	"github.com/leonx03/workmate/internal/files"
+	"github.com/leonx03/workmate/internal/git"
+	"github.com/leonx03/workmate/internal/notes"
+	"github.com/leonx03/workmate/internal/rights"
+	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-// Files that a person adds to a message come from the server. They are never in
-// the folder of the session, so git does not see them. Directly on the computer
-// they are with the app's own data, in the sandbox beside the copy.
+const filesEvery = 30 * time.Second
 
-// boxFiles is where they are in a sandbox. The copy of a repository cannot have
-// this name: see plainName.
-const boxFiles = box.Work + "/.files"
-
-// filesOf is the folder with the files of a session on this computer.
-func (a *App) filesOf(session string) string { return filepath.Join(a.opt.Dir, "files", session) }
-
-// fetch gets the files of a message. What the server says of them is checked,
-// because the names become paths here.
-func (a *App) fetch(ctx context.Context, c wire.Command) ([]agent.File, error) {
-	if len(c.Files) == 0 {
-		return nil, nil
-	}
-	if !files.GoodID(c.Session) || len(c.Files) > files.MaxCount {
-		return nil, errors.New("these are not files of this session")
-	}
-	ctx, cancel := context.WithTimeout(ctx, copyTime)
-	defer cancel()
-	var out []agent.File
-	for _, f := range c.Files {
-		if !files.GoodID(f.ID) {
-			return nil, errors.New("these are not files of this session")
-		}
-		x, err := a.fetchOne(ctx, c.Session, f)
-		if err != nil {
-			return nil, fmt.Errorf("the file %s did not reach this computer, so the agent did not start: %w", files.CleanName(f.Name), err)
-		}
-		out = append(out, x)
-	}
-	return out, nil
+// noteFiles keeps the notes of each linked folder in that folder as well, where
+// a person can read and change them. Sessions never read those files: they get
+// what was approved. A change in a file waits here until a person decides.
+type noteFiles struct {
+	waiting atomic.Int64 // how many drafts there are
+	mu      sync.Mutex   // held while the files are compared
+	n       string       // the version of the server's list
+	list    []wire.Note
+	drafts  []Draft
+	written map[string]map[string]string // by folder and file: what Workmate last saw there and agreed with
 }
 
-func (a *App) fetchOne(ctx context.Context, session string, f wire.File) (agent.File, error) {
-	x := agent.File{}
-	r, err := a.request(ctx, http.MethodGet, "/api/sessions/"+session+"/files/"+f.ID, nil)
+// Draft is a file that differs from what was approved.
+type Draft struct {
+	ID     string `json:"id"` // of exactly this content
+	Folder string `json:"folder"`
+	Path   string `json:"path"`
+	Title  string `json:"title"`
+	Detail string `json:"detail"`
+	Broken string `json:"broken,omitempty"` // why it cannot be used
+
+	note wire.Note
+	was  wire.Note
+}
+
+func (a *App) writtenFile() string { return filepath.Join(a.opt.Dir, "files.json") }
+
+func sumOf(n wire.Note) string {
+	b, _ := json.Marshal([]any{n.Kind, n.Name, n.About, n.Text, n.Models, n.Files})
+	s := sha256.Sum256(b)
+	return hex.EncodeToString(s[:12])
+}
+
+func (a *App) watchFiles(ctx context.Context) {
+	for ctx.Err() == nil {
+		if a.LinkState() == Linked {
+			a.Drafts(ctx)
+		}
+		pause(ctx, filesEvery)
+	}
+}
+
+// Drafts brings the files up to date, and returns what a person has to look at.
+func (a *App) Drafts(ctx context.Context) ([]Draft, error) {
+	f := &a.files
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return a.compare(ctx, "")
+}
+
+// compare goes over all linked folders. The draft with the id of put is not
+// kept: its file goes back to what was approved.
+func (a *App) compare(ctx context.Context, put string) ([]Draft, error) {
+	f := &a.files
+	if f.written == nil {
+		f.written = map[string]map[string]string{}
+		if b, err := os.ReadFile(a.writtenFile()); err == nil {
+			json.Unmarshal(b, &f.written)
+		}
+	}
+	if err := a.fetchNotes(ctx); err != nil {
+		return nil, err
+	}
+	old, _ := json.Marshal(f.written)
+	f.drafts = []Draft{}
+	folders := a.Config().Folders
+	paths := map[string]bool{}
+	for _, l := range folders {
+		paths[l.Path] = true
+		mine := slices.DeleteFunc(slices.Clone(f.list), func(n wire.Note) bool { return n.Folder != rights.Name(folders, l.Path) })
+		if err := a.compareIn(ctx, l.Path, rights.Name(folders, l.Path), mine, put); err != nil {
+			f.drafts = append(f.drafts, Draft{Folder: l.Path, Path: filepath.Join(l.Path, git.Dir), Title: "These files cannot be read or written", Broken: err.Error()})
+		}
+	}
+	maps.DeleteFunc(f.written, func(path string, _ map[string]string) bool { return !paths[path] })
+	if now, err := json.Marshal(f.written); err == nil && string(now) != string(old) {
+		if err := store.WriteFile(a.writtenFile(), now); err != nil {
+			return nil, err
+		}
+	}
+	f.waiting.Store(int64(len(f.drafts)))
+	return slices.Clone(f.drafts), nil
+}
+
+func (a *App) fetchNotes(ctx context.Context) error {
+	f := &a.files
+	ctx, cancel := context.WithTimeout(ctx, silence)
+	defer cancel()
+	r, err := a.request(ctx, http.MethodGet, "/api/app/notes?since="+f.n, nil)
 	if err != nil {
-		return x, err
+		return err
 	}
 	resp, err := a.opt.Client.Do(r)
 	if err != nil {
-		return x, err
+		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return x, fmt.Errorf("server: %s", resp.Status)
+		return errors.New("server: " + resp.Status)
 	}
-	dir := filepath.Join(a.filesOf(session), f.ID)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return x, err
+	var all wire.AllNotes
+	if err := json.NewDecoder(resp.Body).Decode(&all); err != nil {
+		return err
 	}
-	x.Path = filepath.Join(dir, files.CleanName(f.Name))
-	x.Local = x.Path
-	out, err := os.OpenFile(x.Path, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o600)
-	if err != nil {
-		return x, err
-	}
-	defer out.Close()
-	if x.Size, err = io.Copy(out, io.LimitReader(resp.Body, files.MaxSize+1)); err != nil {
-		return x, err
-	}
-	if x.Size != f.Size || x.Size > files.MaxSize {
-		return x, errors.New("it is not complete")
-	}
-	head := make([]byte, 512)
-	n, _ := out.ReadAt(head, 0)
-	x.Type = files.ImageType(head[:n])
-	return x, nil
-}
-
-// putIn copies files into the sandbox of a session.
-func putIn(ctx context.Context, b *box.Box, list []agent.File) error {
-	ctx, cancel := context.WithTimeout(ctx, copyTime)
-	defer cancel()
-	for i, f := range list {
-		id, name := filepath.Base(filepath.Dir(f.Local)), filepath.Base(f.Local)
-		in, err := os.Open(f.Local)
-		if err != nil {
-			return err
-		}
-		err = b.Put(ctx, boxFiles+"/"+id, name, in)
-		in.Close()
-		if err != nil {
-			return fmt.Errorf("the file %s did not reach the sandbox: %w", name, err)
-		}
-		list[i].Path = boxFiles + "/" + id + "/" + name
+	if all.New {
+		f.n, f.list = fmt.Sprint(all.N), all.Notes
 	}
 	return nil
 }
 
-// added reports whether a path is a file that a person added to this session.
-// An agent may read those without a question: the person gave them.
-func (a *App) added(w work, session, path string) bool {
-	if w.Place == wire.Sandbox {
-		b := a.boxOf(session)
-		if b == nil || !strings.HasPrefix(path, "/") {
-			return false
+// compareIn compares the files in one folder with what was approved for it.
+func (a *App) compareIn(ctx context.Context, folder, name string, approved []wire.Note, put string) error {
+	dir := filepath.Join(folder, git.Dir)
+	f := &a.files
+	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+		if !slices.ContainsFunc(approved, func(n wire.Note) bool { return !n.Gone }) && len(f.written[folder]) == 0 {
+			return nil // nothing to show yet
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		real, err := b.Real(ctx, path)
-		return err == nil && strings.HasPrefix(real, boxFiles+"/")
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			return err
+		}
+		if err := git.Hide(ctx, folder); err != nil {
+			return err
+		}
 	}
-	if !files.GoodID(session) || !filepath.IsAbs(path) {
-		return false
-	}
-	dir, err := filepath.EvalSymlinks(a.filesOf(session))
+	// An agent that works outside the sandbox could put links here. They do not
+	// lead out of the linked folder.
+	outer, err := os.OpenRoot(folder)
 	if err != nil {
-		return false
+		return err
 	}
-	real, err := realPath(path)
-	return err == nil && real != dir && within(dir, real)
+	defer outer.Close()
+	root, err := outer.OpenRoot(git.Dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	there, broken, err := notes.Load(root, name)
+	if err != nil {
+		return err
+	}
+	seen := f.written[folder]
+	if seen == nil {
+		seen = map[string]string{}
+		f.written[folder] = seen
+	}
+	at := map[string]bool{}
+	for _, n := range slices.Concat(there, approved) {
+		at[notes.Path(n)] = true
+	}
+	for _, b := range broken {
+		delete(at, b.Path)
+		f.drafts = append(f.drafts, Draft{Folder: folder, Path: filepath.Join(dir, filepath.FromSlash(b.Path)), Title: b.Path, Broken: b.Why.Error()})
+	}
+	for _, p := range slices.Sorted(maps.Keys(at)) {
+		is := func(n wire.Note) bool { return notes.Path(n) == p }
+		var was, now wire.Note // nothing is a note without a kind
+		if i := slices.IndexFunc(approved, is); i >= 0 {
+			was = approved[i]
+		}
+		i := slices.IndexFunc(there, is)
+		if i >= 0 {
+			now = there[i]
+		}
+		good := was.Kind != "" && !was.Gone
+		sum := "gone"
+		if i >= 0 {
+			sum = sumOf(now)
+		}
+		switch known, ever := seen[p]; {
+		case good && i >= 0 && sum == sumOf(was):
+			seen[p] = sum // the same
+			continue
+		case !good && i < 0:
+			delete(seen, p)
+			continue
+		// Nobody touched the file since, so what changed is what was approved.
+		// Without a trace of a removal the server forgot it, and then the file
+		// may be the only one left.
+		case ever && known == sum && (good || was.Gone), !ever && i < 0:
+			if err := a.putFile(root, p, was, good, seen); err != nil {
+				return err
+			}
+			continue
+		}
+		if i < 0 {
+			now = was
+			now.About, now.Text, now.Models, now.Files, now.Gone = "", "", nil, nil, true
+		}
+		old := was
+		if !good {
+			old = wire.Note{}
+		}
+		d := Draft{Folder: folder, Path: filepath.Join(dir, filepath.FromSlash(p)), note: now, was: old}
+		id := sha256.Sum256([]byte(folder + "\x00" + p + "\x00" + sum + "\x00" + fmt.Sprint(old.N)))
+		d.ID = hex.EncodeToString(id[:12])
+		if d.ID == put {
+			if err := a.putFile(root, p, was, good, seen); err != nil {
+				return err
+			}
+			continue
+		}
+		d.Title, d.Detail = noteQuestion(old, now)
+		f.drafts = append(f.drafts, d)
+	}
+	return nil
 }
 
-// dropFiles removes the files of a session from this computer.
-func (a *App) dropFiles(session string) error {
-	if !files.GoodID(session) {
-		return nil
+// putFile makes a file what was approved.
+func (a *App) putFile(root *os.Root, path string, was wire.Note, good bool, seen map[string]string) error {
+	if !good {
+		delete(seen, path)
+		return root.RemoveAll(path)
 	}
-	return os.RemoveAll(a.filesOf(session))
+	if err := notes.Save(root, was); err != nil {
+		return err
+	}
+	seen[path] = sumOf(was)
+	return nil
+}
+
+var errOtherFile = errors.New("this file changed meanwhile; look at it again")
+
+// Decide keeps what is in a file, or puts back what was approved. The id says
+// which content the person saw.
+func (a *App) Decide(ctx context.Context, id string, keep bool) error {
+	f := &a.files
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	list, err := a.compare(ctx, "")
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(list, func(d Draft) bool { return d.ID == id && id != "" })
+	if i < 0 {
+		return errOtherFile
+	}
+	if keep {
+		if err := a.sendNote(wire.NoteChange{Note: list[i].note, Was: list[i].was.N}); err != nil {
+			return err
+		}
+		id = ""
+	}
+	_, err = a.compare(ctx, id)
+	return err
 }

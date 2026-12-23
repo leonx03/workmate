@@ -3,10 +3,13 @@ package app
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -17,6 +20,7 @@ import (
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/git"
+	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
@@ -67,6 +71,9 @@ func (a *App) prepareSandbox() {
 	s.busy = true
 	s.mu.Unlock()
 	err := a.opt.Sandbox.Prepare(context.Background())
+	if err == nil {
+		go a.opt.Sandbox.Clean(context.Background()) // what stays now is tried again at the next start
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.busy, s.ready, s.problem = false, err == nil, ""
@@ -93,15 +100,22 @@ func (a *App) gate(session string, x agent.Account) *box.Gate {
 			g.Own = &url.URL{Scheme: u.Scheme, Host: u.Host}
 		}
 	}
+	g.Route = func(agent bool) (*box.Route, error) { return a.routeFor(session, agent) }
 	if session != "" {
 		g.Allow = func(ctx context.Context, host string) bool { return a.mayReach(session, host) }
+		g.GitHub = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { a.gitHub(session, w, r) })
 	}
 	return g
 }
 
 // mayReach decides about a command that wants to reach a host on the internet.
 func (a *App) mayReach(session, host string) bool {
-	switch a.decide(session, agent.Action{What: wire.Net}) {
+	reach := []string{kinds.Reach + host}
+	level := a.decide(session, agent.Action{What: wire.Net})
+	if level == wire.Asks && a.granted(a.works.get(session), reach) {
+		return true
+	}
+	switch level {
 	case wire.Yes:
 		return true
 	case wire.No:
@@ -122,9 +136,13 @@ func (a *App) mayReach(session, host string) bool {
 	s.hosts[key] = x
 	s.mu.Unlock()
 	ok := a.opt.Agent.Ask(session, wire.Event{Tool: "the internet", Text: host, At: time.Now().UnixMilli(),
+		Kinds:  reach,
 		Detail: "A command in the sandbox wants to reach:\n\n" + host + "\n\nWhat it can read in the sandbox, it can also send there. If you approve, this session may reach it until Workmate stops."})
 	s.mu.Lock()
 	x.ok, x.at = ok, time.Now()
+	if ok && a.granted(a.works.get(session), reach) {
+		delete(s.hosts, key) // what is kept elsewhere can be taken back
+	}
 	s.mu.Unlock()
 	close(x.done)
 	return ok
@@ -132,7 +150,8 @@ func (a *App) mayReach(session, host string) bool {
 
 // openBox starts the sandbox of a session, with its own copy of the
 // repository in it. It returns the folder of that copy.
-func (a *App) openBox(ctx context.Context, c wire.Command, x agent.Account) (*box.Box, string, error) {
+func (a *App) openBox(ctx context.Context, c wire.Command, job agent.Job) (*box.Box, string, error) {
+	x := job.Account
 	name := plainName(c.Folder)
 	if known := a.works.get(c.Session).Box; known != "" {
 		name = filepath.Base(known)
@@ -146,16 +165,37 @@ func (a *App) openBox(ctx context.Context, c wire.Command, x agent.Account) (*bo
 	}
 	dir := box.Work + "/" + name
 	branch := "workmate/" + c.Session[:min(len(c.Session), 8)]
-	if !b.Has(ctx, name) {
-		base, err := a.fill(ctx, b, c.Folder, x.ID, name, branch)
+	from := ""
+	if a.withRepos(ctx, c) {
+		if err := a.fillRepos(ctx, b, c, name, branch); err != nil {
+			b.Close()
+			return nil, "", err
+		}
+	} else if a.isLoose(ctx, c) {
+		if !b.Has(ctx, name) {
+			if err := a.fillLoose(ctx, b, c.Session, name, branch); err != nil {
+				b.Close()
+				return nil, "", errors.New("this session could not get its own copy of the folder. " + err.Error())
+			}
+		}
+		branch = "" // there is nothing to show of it
+	} else if !b.Has(ctx, name) {
+		if !git.HasBranch(ctx, c.Folder, branch) {
+			from = git.At(ctx, c.Folder)
+		}
+		base, err := a.fill(ctx, b, c.Folder, x.ID, a.works.get(c.Session).Real, name, branch)
 		if err != nil {
 			b.Close()
 			return nil, "", errors.New("this session could not get its own copy of the folder. " + err.Error())
 		}
 		a.works.change(c.Session, func(w *work) { w.Base = base })
 	}
+	if err := b.Give(ctx, job.Files); err != nil {
+		b.Close()
+		return nil, "", errors.New("the files of your skills could not be put in the sandbox. " + err.Error())
+	}
 	a.works.change(c.Session, func(w *work) { w.Box = dir })
-	a.onBranch(c.Session, branch, c.Branch)
+	a.onBranch(c.Session, branch, c.Branch, dir, c.Dir, from)
 	a.boxes.mu.Lock()
 	a.boxes.all[c.Session] = b
 	a.boxes.mu.Unlock()
@@ -163,7 +203,7 @@ func (a *App) openBox(ctx context.Context, c wire.Command, x agent.Account) (*bo
 }
 
 // fill puts the repository in a sandbox, and returns the commit it is at.
-func (a *App) fill(ctx context.Context, b *box.Box, folder, account, name, branch string) (string, error) {
+func (a *App) fill(ctx context.Context, b *box.Box, folder, account, model, name, branch string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, copyTime)
 	defer cancel()
 	ready, err := git.Ready(ctx, folder)
@@ -176,7 +216,7 @@ func (a *App) fill(ctx context.Context, b *box.Box, folder, account, name, branc
 	if git.HasBranch(ctx, folder, branch) { // the sandbox was lost, its commits were not
 		from = "refs/heads/" + branch
 	}
-	for _, h := range hidden(a.Config().Folders, folder, account) {
+	for _, h := range a.hidden(a.Config().Folders, folder, account, model) {
 		if in, err := git.Holds(ctx, folder, from, h); err != nil {
 			return "", err
 		} else if in {
@@ -198,8 +238,8 @@ func (a *App) bring(ctx context.Context, session string) error {
 	if b == nil || w.Box == "" {
 		return nil
 	}
-	f := rights.Find(a.Config().Folders, w.Folder)
-	if f == nil || f.Who[w.Account].Write == "" || f.Who[w.Account].Write == wire.No {
+	f := rights.Around(a.Config().Folders, w.Folder)
+	if f == nil || may(a.Config().Folders, w) != nil || rights.Least(rights.Of(f, w.Account).Write, wire.Yes) == wire.No {
 		return nil
 	}
 	a.boxes.give.Lock()
@@ -207,21 +247,16 @@ func (a *App) bring(ctx context.Context, session string) error {
 	w = a.works.get(session)
 	ctx, cancel := context.WithTimeout(ctx, copyTime)
 	defer cancel()
-	file, err := os.CreateTemp(a.opt.Dir, "commits-*.bundle")
-	if err != nil {
+	_, branch := ownBranch(session)
+	if len(w.Copies) > 0 {
+		return a.bringRepos(ctx, b, session, branch, w)
+	}
+	if w.Put != "" {
+		_, err := a.bringLoose(ctx, b, session)
 		return err
 	}
-	defer os.Remove(file.Name())
-	some, err := b.GiveBack(ctx, filepath.Base(w.Box), w.Base, file)
-	if err = errors.Join(err, file.Close()); err != nil || !some {
-		return err
-	}
-	branch := "workmate/" + session[:min(len(session), 8)]
-	if err := git.Take(ctx, w.Folder, file.Name(), branch); err != nil {
-		return err
-	}
-	now, err := git.Commit(ctx, w.Folder, "refs/heads/"+branch)
-	if err != nil {
+	now, err := a.bringOne(ctx, b, w.Folder, filepath.Base(w.Box), w.Base, branch)
+	if err != nil || now == "" {
 		return err
 	}
 	repos, _ := git.GitHub(ctx, w.Folder)
@@ -229,60 +264,84 @@ func (a *App) bring(ctx context.Context, session string) error {
 	return nil
 }
 
+// bringOne does that for one repository, and returns the last commit, or
+// nothing if there is no news.
+func (a *App) bringOne(ctx context.Context, b *box.Box, repo, name, base, branch string) (string, error) {
+	file, err := os.CreateTemp(a.opt.Dir, "commits-*.bundle")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(file.Name())
+	some, err := b.GiveBack(ctx, name, base, file)
+	if err = errors.Join(err, file.Close()); err != nil || !some {
+		return "", err
+	}
+	if err := git.Take(ctx, repo, file.Name(), branch); err != nil {
+		return "", err
+	}
+	return git.Commit(ctx, repo, "refs/heads/"+branch)
+}
+
 // bringAndTell does the same after a turn, and shows it if that fails.
 func (a *App) bringAndTell(ctx context.Context, session string) {
 	if err := a.bring(ctx, session); err != nil && ctx.Err() == nil && a.boxOf(session) != nil {
 		id, now := store.NewID(), time.Now().UnixMilli()
-		a.outbox.add(session, wire.Event{Kind: wire.Tool, ID: id, Tool: "Workmate", Text: "take the commits out of the sandbox", At: now})
+		a.outbox.add(session, wire.Event{Kind: wire.Tool, ID: id, Tool: wire.Self, Text: "take the commits out of the sandbox", At: now})
 		a.outbox.add(session, wire.Event{Kind: wire.Result, ID: id, Text: err.Error() + "\n\nThe work is still in the sandbox. Workmate tries again after the next turn.", At: now})
 	}
 }
 
-// push sends the branch of a session to where its repository came from. The
-// app does that itself, so the sign-in never reaches the agent.
-func (a *App) push(session string, w work) (string, bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), copyTime)
-	defer cancel()
-	level := func() string {
-		if f := rights.Find(a.Config().Folders, w.Folder); f != nil {
-			r := f.Who[w.Account]
-			return rights.Least(r.Push, rights.Least(r.Write, wire.Yes))
-		}
+// mayPush says whether a session may send its work out, as the folder says now.
+func (a *App) mayPush(w work) string {
+	list := a.Config().Folders
+	if may(list, w) != nil || rights.Local(list, w.Folder) {
 		return wire.No
 	}
-	if level() == wire.No {
+	r := rights.Of(rights.Around(list, w.Folder), w.Account)
+	return rights.Least(r.Push, rights.Least(r.Write, wire.Yes))
+}
+
+// push sends the branch of a session to where its repository came from. The
+// app does that itself, so the sign-in never reaches the agent.
+func (a *App) push(session string, w work, input json.RawMessage) (string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), copyTime)
+	defer cancel()
+	p, err := a.pushFrom(ctx, session, w, input)
+	if err != nil {
+		return err.Error(), false
+	}
+	if p.level() == wire.No {
 		return "Pushing is not allowed in this folder.", false
 	}
 	if err := a.bring(ctx, session); err != nil {
 		return err.Error(), false
 	}
-	branch := a.works.get(session).Branch
-	if w.Place == wire.Sandbox {
-		branch = "workmate/" + session[:min(len(session), 8)]
-	}
-	if branch == "" || !git.HasBranch(ctx, w.Folder, branch) {
+	if p.branch == "" || !git.HasBranch(ctx, p.folder, p.branch) {
 		return "There are no commits of this session to push.", false
 	}
-	commit, err := git.Commit(ctx, w.Folder, "refs/heads/"+branch)
+	commit, err := git.Commit(ctx, p.folder, "refs/heads/"+p.branch)
 	if err != nil {
 		return err.Error(), false
 	}
-	_, _, origin := git.About(ctx, w.Folder)
+	if commit == p.start {
+		return "There are no commits of this session to push.", false
+	}
+	_, _, origin := git.About(ctx, p.folder)
 	if origin == "" {
 		return "This repository has no origin to push to.", false
 	}
-	if level() == wire.Asks && !a.opt.Agent.Ask(session, wire.Event{Tool: "Push", Text: branch, At: time.Now().UnixMilli(),
-		Detail: "branch: " + branch + "\ncommit: " + commit + "\nto: " + origin}) {
+	if p.level() == wire.Asks && !a.auto(a.works.get(session)) && !a.opt.Agent.Ask(session, wire.Event{Tool: "Push", Text: p.branch, At: time.Now().UnixMilli(),
+		Detail: "branch: " + p.branch + "\ncommit: " + commit + "\nto: " + origin}) {
 		return "The user did not approve this push.", false
 	}
-	if now, err := git.Commit(ctx, w.Folder, "refs/heads/"+branch); err != nil || now != commit || level() == wire.No {
+	if now, err := git.Commit(ctx, p.folder, "refs/heads/"+p.branch); err != nil || now != commit || p.level() == wire.No {
 		return "This changed in the meantime. Try again.", false
 	}
-	out, err := git.Push(ctx, w.Folder, branch)
+	out, err := git.Push(ctx, p.folder, p.branch, a.opt.GitHub.SignIn(ctx))
 	if err != nil {
 		return err.Error(), false
 	}
-	return "Pushed " + branch + ".\n" + out, true
+	return "Pushed " + p.branch + ".\n" + out, true
 }
 
 // emptyBox removes the files of a session from the sandbox, unless they hold
@@ -293,7 +352,28 @@ func (a *App) emptyBox(ctx context.Context, session string, w work) error {
 		return err
 	}
 	defer b.Close()
-	clean, err := b.Clean(ctx, filepath.Base(w.Box), w.Base)
+	clean := true
+	if w.Put != "" {
+		var now string
+		var list []git.Changed
+		if now, err = a.bringLoose(ctx, b, session); err == nil {
+			list, err = git.Changes(ctx, a.looseAt(session), w.Put, now)
+		}
+		clean = len(list) == 0
+	} else if len(w.Copies) == 0 {
+		clean, err = b.Clean(ctx, filepath.Base(w.Box), w.Base)
+	} else {
+		names := []string{}
+		for _, x := range w.Copies {
+			names = append(names, path.Base(x.Dir))
+			if clean && err == nil {
+				clean, err = b.Clean(ctx, strings.TrimPrefix(x.Dir, box.Work+"/"), x.Base)
+			}
+		}
+		if clean && err == nil { // files beside the copies are in no commit
+			clean, err = b.Only(ctx, filepath.Base(w.Box), names)
+		}
+	}
 	if err == nil && !clean {
 		err = git.ErrWork
 	}

@@ -1,0 +1,431 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/git"
+	"github.com/leonx03/workmate/internal/rights"
+	"github.com/leonx03/workmate/internal/store"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+const (
+	countTime  = 3 * time.Second // to count what is in a folder; after that it is "more than"
+	lookTime   = 30 * time.Second
+	mostUnsafe = 50 // repositories to look in
+)
+
+// Deleted is a folder that a person deleted. It is moved to a place that stays
+// closed for agents, so it can be put back until a person removes it for good.
+type Deleted struct {
+	ID       string        `json:"id"`
+	Path     string        `json:"path"` // where it was
+	Dir      string        `json:"dir"`  // where it is now
+	At       int64         `json:"at"`
+	Rules    []wire.Folder `json:"rules,omitempty"`    // of the folder and what is in it
+	Of       string        `json:"of,omitempty"`       // the folder that it was the clone for
+	Repo     string        `json:"repo,omitempty"`     // of that repository
+	Sessions []string      `json:"sessions,omitempty"` // that were archived with it
+}
+
+// Contents is what a person sees before they delete a folder.
+type Contents struct {
+	Path     string   `json:"path"`
+	Files    int      `json:"files"`
+	Bytes    int64    `json:"bytes"`
+	More     bool     `json:"more,omitempty"`     // there was no time to count everything
+	Rules    int      `json:"rules,omitempty"`    // folders in it with rules of their own
+	Sessions []string `json:"sessions,omitempty"` // that work in it
+	Busy     []string `json:"busy,omitempty"`     // of those
+	Unsafe   []Unsafe `json:"unsafe,omitempty"`   // work that is nowhere else
+	Loose    bool     `json:"loose,omitempty"`    // linked by itself, not in another linked folder
+	Why      string   `json:"why,omitempty"`      // it cannot be deleted
+}
+
+// Unsafe is a repository or worktree with work that is only there.
+type Unsafe struct {
+	Path string `json:"path"`
+	git.Unsaved
+	Problem string `json:"problem,omitempty"` // it could not be looked at
+}
+
+// deletable says why a folder cannot be deleted, if it cannot.
+func (a *App) deletable(path string) error {
+	if err := a.workable(path); err != nil {
+		return err
+	}
+	list := a.Config().Folders
+	if slices.ContainsFunc(list, func(f wire.Folder) bool { return f.Root && within(path, f.Path) }) {
+		return errors.New("this is your work folder; choose another one in Settings first")
+	}
+	home, _ := os.UserHomeDir()
+	if filepath.Dir(path) == path || home != "" && under(path, home) || a.wide(path) {
+		return errors.New("this folder holds sign-ins or more than work, so Workmate does not delete it")
+	}
+	return nil
+}
+
+// sessionsIn lists the sessions that work in a folder, or in a copy of a
+// repository in it.
+func (a *App) sessionsIn(path string) []string {
+	a.works.mu.Lock()
+	defer a.works.mu.Unlock()
+	out := []string{}
+	for id, w := range a.works.all {
+		if w.Folder != "" && within(path, w.Folder) || slices.ContainsFunc(w.Copies, func(x repoCopy) bool { return within(path, x.Clone) }) {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func (a *App) busyIn(sessions []string) []string {
+	live := a.opt.Agent.Live()
+	return slices.DeleteFunc(slices.Clone(sessions), func(id string) bool { return !slices.Contains(live, id) })
+}
+
+// Contents looks at what goes away with a folder.
+func (a *App) Contents(ctx context.Context, path string) Contents {
+	out := Contents{Path: path}
+	if err := a.deletable(path); err != nil {
+		out.Why = err.Error()
+		return out
+	}
+	list := a.Config().Folders
+	out.Loose = outermost(list, path) == path
+	for _, f := range list {
+		if f.Path != path && within(path, f.Path) {
+			out.Rules++
+		}
+	}
+	out.Sessions = a.sessionsIn(path)
+	out.Busy = a.busyIn(out.Sessions)
+
+	ctx, cancel := context.WithTimeout(ctx, lookTime)
+	defer cancel()
+	until := time.Now().Add(countTime)
+	repos := []string{}
+	filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			out.More = true // it cannot be read, but it does go away
+			return nil
+		}
+		if time.Now().After(until) || ctx.Err() != nil {
+			out.More = true
+			return filepath.SkipAll
+		}
+		if d.Name() == ".git" {
+			repos = append(repos, filepath.Dir(p))
+		}
+		if !d.IsDir() {
+			out.Files++
+			if st, err := d.Info(); err == nil {
+				out.Bytes += st.Size()
+			}
+		}
+		return nil
+	})
+	if !slices.Contains(repos, path) && git.Inside(ctx, path) {
+		repos = append(repos, path) // a part of a project
+	}
+	for i, r := range repos {
+		if i == mostUnsafe {
+			out.Unsafe = append(out.Unsafe, Unsafe{Path: path, Problem: "there are more repositories than Workmate looked in"})
+			break
+		}
+		x := Unsafe{Path: r}
+		var err error
+		if x.Unsaved, err = git.Unsafe(ctx, r); err != nil {
+			x.Problem = "Workmate could not see whether everything in it is on GitHub"
+		}
+		if x.Problem != "" || x.Unsaved != (git.Unsaved{}) {
+			out.Unsafe = append(out.Unsafe, x)
+		}
+	}
+	return out
+}
+
+// outermost is the linked folder around a path that is in no other one.
+func outermost(list []wire.Folder, path string) string {
+	out := ""
+	for _, f := range list {
+		if within(f.Path, path) && (out == "" || within(f.Path, out)) {
+			out = f.Path
+		}
+	}
+	return out
+}
+
+// aside is where a deleted folder waits. It is on the same disk, so that moving
+// it is one step that happens or does not.
+func aside(list []wire.Folder, path, id string) string {
+	if top := outermost(list, path); top != path {
+		return filepath.Join(top, git.Dir, "deleted", id)
+	}
+	return filepath.Join(filepath.Dir(path), git.Dir+"-deleted", id)
+}
+
+// move renames a folder. On Windows a program that just stopped, or one that
+// looks for viruses, can hold it for a moment.
+func move(from, to string) error {
+	var err error
+	for range 10 {
+		if err = os.Rename(from, to); err == nil || runtime.GOOS != "windows" {
+			break
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	var x *os.LinkError
+	if errors.As(err, &x) {
+		err = x.Err
+	}
+	return err
+}
+
+// DeleteFolder takes a folder away, after a person at this computer saw what is
+// in it. The sessions are those that the window archives with it.
+func (a *App) DeleteFolder(ctx context.Context, path string, sessions []string) error {
+	a.setup.Lock()
+	defer a.setup.Unlock()
+	if err := a.deletable(path); err != nil {
+		return err
+	}
+	in := a.sessionsIn(path)
+	if len(a.busyIn(in)) > 0 {
+		return errors.New("a session is still at work in this folder; stop it first")
+	}
+	cfg := a.Config()
+	x := Deleted{ID: store.NewID(), Path: path, At: time.Now().UnixMilli()}
+	x.Dir = aside(cfg.Folders, path, x.ID)
+	for _, id := range sessions {
+		if slices.Contains(in, id) {
+			x.Sessions = append(x.Sessions, id)
+		}
+	}
+	now := rights.Clone(cfg.Folders)
+	now = slices.DeleteFunc(now, func(f wire.Folder) bool {
+		if !within(path, f.Path) {
+			return false
+		}
+		x.Rules = append(x.Rules, f)
+		return true
+	})
+	for i := range now {
+		f := &now[i]
+		f.Repos = slices.DeleteFunc(f.Repos, func(r string) bool {
+			if clonePath(f.Path, r) != path {
+				return false
+			}
+			x.Of, x.Repo = f.Path, r
+			return true
+		})
+	}
+	for _, id := range in {
+		a.opt.Agent.Stop(id) // one that waits still holds the folder on Windows
+	}
+	if err := os.MkdirAll(x.Dir, 0o700); err != nil {
+		return err
+	}
+	if top := outermost(cfg.Folders, path); top != path {
+		git.Hide(ctx, top)
+	}
+	// Known first, so that the new place is closed from the beginning.
+	if err := a.keep(func(c *Config) { c.Deleted = append(slices.Clone(c.Deleted), x) }); err != nil {
+		os.Remove(x.Dir)
+		return err
+	}
+	if err := move(path, filepath.Join(x.Dir, filepath.Base(path))); err != nil {
+		a.letGo(x)
+		return errors.New("nothing is deleted: another program uses this folder, or it cannot be moved (" + err.Error() + ")")
+	}
+	// An agent that runs was told which places are closed before this one was.
+	a.works.mu.Lock()
+	around := []string{}
+	for id, w := range a.works.all {
+		if w.Place == wire.Direct && w.Folder != "" && within(w.Folder, x.Dir) {
+			around = append(around, id)
+		}
+	}
+	a.works.mu.Unlock()
+	for _, id := range around {
+		a.opt.Agent.Renew(id, "")
+	}
+	return a.replace(cfg.Name, "", now, append([]string{path + ": deleted, and it can be put back"}, rights.Describe(cfg.Folders, now, a.accountName)...))
+}
+
+func (a *App) letGo(x Deleted) error {
+	os.Remove(x.Dir)
+	os.Remove(filepath.Dir(x.Dir)) // if it is empty
+	return a.keep(func(c *Config) {
+		c.Deleted = slices.DeleteFunc(slices.Clone(c.Deleted), func(y Deleted) bool { return y.ID == x.ID })
+	})
+}
+
+// DeletedFolders lists what can be put back, the last one first.
+func (a *App) DeletedFolders() []Deleted {
+	out := slices.DeleteFunc(slices.Clone(a.Config().Deleted), func(x Deleted) bool {
+		_, err := os.Lstat(filepath.Join(x.Dir, filepath.Base(x.Path)))
+		return errors.Is(err, fs.ErrNotExist)
+	})
+	slices.Reverse(out)
+	return append([]Deleted{}, out...)
+}
+
+func (a *App) deleted(id string) (Deleted, error) {
+	for _, x := range a.Config().Deleted {
+		if x.ID == id {
+			return x, nil
+		}
+	}
+	return Deleted{}, errors.New("this folder is not among the deleted ones any more")
+}
+
+// PutBack brings a deleted folder back, with its rules.
+func (a *App) PutBack(id string) (Deleted, error) {
+	a.setup.Lock()
+	defer a.setup.Unlock()
+	x, err := a.deleted(id)
+	if err != nil {
+		return x, err
+	}
+	if _, err := os.Lstat(x.Path); err == nil {
+		return x, errors.New("there is something else at " + x.Path + " now; rename that first")
+	}
+	up, err := filepath.EvalSymlinks(filepath.Dir(x.Path))
+	if err != nil || up != filepath.Dir(x.Path) {
+		return x, errors.New("the folder it was in is not there any more: " + filepath.Dir(x.Path))
+	}
+	if err := move(filepath.Join(x.Dir, filepath.Base(x.Path)), x.Path); err != nil {
+		return x, errors.New("it could not be moved back: " + err.Error())
+	}
+	if err := a.letGo(x); err != nil {
+		return x, err
+	}
+	cfg := a.Config()
+	now := rights.Clone(cfg.Folders)
+	for _, f := range rights.Clone(x.Rules) {
+		if rights.Find(now, f.Path) == nil {
+			f.Root = false
+			a.known(&f)
+			now = append(now, f)
+		}
+	}
+	if f := rights.Find(now, x.Of); f != nil && !f.Local && !slices.ContainsFunc(f.Repos, func(r string) bool { return strings.EqualFold(r, x.Repo) }) {
+		f.Repos = append(f.Repos, x.Repo)
+	}
+	return x, a.replace(cfg.Name, "", now, append([]string{x.Path + ": put back"}, rights.Describe(cfg.Folders, now, a.accountName)...))
+}
+
+// known leaves out the rules for accounts that are gone.
+func (a *App) known(f *wire.Folder) {
+	list := a.Config().Accounts
+	for id := range f.Who {
+		if !slices.ContainsFunc(list, func(x agent.Account) bool { return x.ID == id }) {
+			delete(f.Who, id)
+			delete(f.Models, id)
+			delete(f.Known, id)
+			delete(f.Always, id)
+		}
+	}
+}
+
+// RemoveDeleted removes a deleted folder for good.
+func (a *App) RemoveDeleted(id string) error {
+	a.setup.Lock()
+	defer a.setup.Unlock()
+	x, err := a.deleted(id)
+	if err != nil {
+		return err
+	}
+	if err := os.RemoveAll(x.Dir); err != nil {
+		return errors.New("not everything could be removed; try it again: " + err.Error())
+	}
+	return a.letGo(x)
+}
+
+// About is what the page of a folder shows of it.
+type About struct {
+	Git   bool     `json:"git"`             // a repository itself
+	In    bool     `json:"in,omitempty"`    // a part of one
+	Repos []string `json:"repos,omitempty"` // where that is on GitHub
+	Empty bool     `json:"empty,omitempty"`
+}
+
+func (a *App) About(ctx context.Context, path string) (out About, err error) {
+	if err = a.workable(path); err != nil {
+		return out, err
+	}
+	out.Git = hasGit(path)
+	out.In = !out.Git && a.inRepo(path)
+	if out.Git || out.In {
+		out.Repos, _ = git.GitHub(ctx, path)
+	}
+	list, err := os.ReadDir(path)
+	out.Empty = err == nil && !slices.ContainsFunc(list, func(e os.DirEntry) bool { return e.Name() != git.Dir })
+	return out, nil
+}
+
+// NewFolder makes a folder in another one, for work that stays on this
+// computer: with git, and away from GitHub.
+func (a *App) NewFolder(ctx context.Context, in, name string) (string, error) {
+	if err := a.workable(in); err != nil {
+		return "", err
+	}
+	if err := goodName(name); err != nil {
+		return "", err
+	}
+	path := filepath.Join(in, name)
+	if err := os.Mkdir(path, 0o755); errors.Is(err, fs.ErrExist) {
+		return "", errors.New("there is something with this name already")
+	} else if err != nil {
+		return "", err
+	}
+	return path, a.beginLocal(ctx, path)
+}
+
+// BeginGit does the same for an empty folder that is there already.
+func (a *App) BeginGit(ctx context.Context, path string) error {
+	x, err := a.About(ctx, path)
+	if err != nil {
+		return err
+	}
+	if !x.Empty || x.Git || x.In {
+		return errors.New("this folder is not empty, or it is in git already")
+	}
+	return a.beginLocal(ctx, path)
+}
+
+func (a *App) beginLocal(ctx context.Context, path string) error {
+	if err := git.Init(ctx, path); err != nil {
+		return err
+	}
+	if rights.Local(a.Config().Folders, path) {
+		return nil
+	}
+	return a.ChangeHere(wire.Change{Folder: path, What: wire.Local, To: wire.Yes})
+}
+
+// ChangeHere is a change by a person in the window of this computer. What is
+// about GitHub belongs to the folder itself, so one that follows the rules of a
+// folder around it first gets the same rules of its own.
+func (a *App) ChangeHere(c wire.Change) error {
+	list := a.Config().Folders
+	changes := []wire.Change{c}
+	if (c.What == wire.Local || c.What == wire.Repo) && rights.Find(list, c.Folder) == nil && rights.Around(list, c.Folder) != nil {
+		if err := a.workable(c.Folder); err != nil {
+			return err
+		}
+		changes = slices.Insert(changes, 0, wire.Change{Folder: c.Folder, What: wire.Link, To: wire.Yes})
+	}
+	return a.Change(a.Config().Name, true, true, changes...)
+}

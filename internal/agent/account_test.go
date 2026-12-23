@@ -1,8 +1,6 @@
 package agent
 
 import (
-	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"testing"
 
@@ -17,7 +15,7 @@ func TestReadClaude(t *testing.T) {
 		t.Fatal(a)
 	}
 	if !readClaude([]byte(`{"type":"control_response","response":{"request_id":"initialize","response":{"models":[{"value":"default","displayName":"Default"},{"value":"opus","displayName":"Opus","resolvedModel":"claude-opus-9-1","supportedEffortLevels":["low","high"]}]}}}`), &a) ||
-		len(a.Models) != 1+len(olderClaude) || !reflect.DeepEqual(a.Models[0], wire.Model{ID: "opus", Name: "Opus 9.1", Efforts: []string{"low", "high"}}) {
+		len(a.Models) != 1+len(olderClaude) || !reflect.DeepEqual(a.Models[0], wire.Model{ID: "opus", Name: "Opus 9.1", Real: "claude-opus-9-1", Efforts: []string{"low", "high"}}) {
 		t.Fatal(a)
 	}
 	var none wire.Account
@@ -33,14 +31,14 @@ func TestReadCodex(t *testing.T) {
 	var a wire.Account
 	for _, l := range []string{
 		`{"id":"account","result":{"account":{"type":"chatgpt","planType":"plus"},"requiresOpenaiAuth":true}}`,
-		`{"id":"models","result":{"data":[{"model":"m-1","displayName":"M 1","hidden":false,"supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"}],"defaultReasoningEffort":"medium","inputModalities":["text"]},{"model":"m-0","displayName":"M 0","hidden":true}]}}`,
+		`{"id":"models","result":{"data":[{"model":"m-1","displayName":"M 1","hidden":false,"supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"}],"defaultReasoningEffort":"medium"},{"model":"m-0","displayName":"M 0","hidden":true}]}}`,
 		`{"id":"limits","result":{"rateLimits":{"primary":{"usedPercent":31,"windowDurationMins":300,"resetsAt":1900000000},"secondary":null}}}`,
 	} {
 		if !readCodex([]byte(l), &a) {
 			t.Fatal(l)
 		}
 	}
-	if !a.SignedIn || a.Plan != "plus" || len(a.Models) != 1 || !reflect.DeepEqual(a.Models[0], wire.Model{ID: "m-1", Name: "M 1", Efforts: []string{"low", "medium"}, Effort: "medium", Images: wire.No}) || len(a.Limits) != 1 || a.Limits[0] != (wire.Limit{Name: "five_hour", Used: 31, Resets: "2030-03-17T17:46:40Z"}) {
+	if !a.SignedIn || a.Plan != "plus" || len(a.Models) != 1 || !reflect.DeepEqual(a.Models[0], wire.Model{ID: "m-1", Name: "M 1", Efforts: []string{"low", "medium"}, Effort: "medium"}) || len(a.Limits) != 1 || a.Limits[0] != (wire.Limit{Name: "five_hour", Used: 31, Resets: "2030-03-17T17:46:40Z"}) {
 		t.Fatalf("%+v", a)
 	}
 	var out wire.Account
@@ -74,16 +72,5 @@ func TestOlder(t *testing.T) {
 	now, older = list(b.Models)
 	if !reflect.DeepEqual(now, []string{"A 6.3", "L 6.10"}) || !reflect.DeepEqual(older, []string{"A 6.2", "L 6", "5.5"}) {
 		t.Errorf("%q, older %q", now, older)
-	}
-}
-
-func TestWhichOwnModelsSeeImages(t *testing.T) {
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Write([]byte(`{"models":[{"name":"sees","capabilities":["completion","multimodal"]},{"name":"blind","capabilities":["completion"]}],"data":[{"id":"sees"},{"id":"blind"},{"id":"unknown"}]}`))
-	}))
-	defer s.Close()
-	_, list, err := ownModels(t.Context(), Account{URL: s.URL})
-	if err != nil || len(list) != 3 || list[0].Images != wire.Yes || list[1].Images != wire.No || list[2].Images != "" {
-		t.Errorf("%+v %v", list, err)
 	}
 }

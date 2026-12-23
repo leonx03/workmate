@@ -3,15 +3,19 @@
 package check
 
 import (
+	"archive/tar"
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -30,13 +34,14 @@ import (
 type room struct {
 	t      *testing.T
 	core   *app.App
-	client *http.Client // of the phone
 	phone  func(method, path string, body, out any) (int, string)
+	seen   func() wire.State // as the phone sees it now
 	window http.Handler
 	folder string
 	pc     string
 	model  string
 	docker func(args ...string) string
+	hub    *github.Client
 }
 
 func newRoom(t *testing.T) *room {
@@ -45,6 +50,9 @@ func newRoom(t *testing.T) *room {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
+	// An update replaces the agents of this computer, and the end of a test would
+	// stop it halfway. The next tests then find no agent.
+	t.Setenv("DISABLE_AUTOUPDATER", "1")
 	srv, err := server.New(server.Options{Dir: t.TempDir(), HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
 		id := r.Header.Get("X-Peer")
 		return wire.Peer{ID: id, Name: id, Owner: "me", Addr: "addr-of-" + id}, nil
@@ -64,8 +72,27 @@ func newRoom(t *testing.T) *room {
 		})}
 	}
 	phone := as("phone")
-	r := &room{t: t, client: phone, folder: filepath.Join(home, "code", "shop"), model: fakeModel(t, "/work/shop")}
+	r := &room{t: t, folder: filepath.Join(home, "code", "shop"), model: fakeModel(t, "/work/shop")}
 	r.phone = func(method, path string, body, out any) (int, string) { return do(phone, method, path, body, out) }
+	r.seen = func() (st wire.State) {
+		resp, err := phone.Get("http://workmate/api/live")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		for lines := bufio.NewReader(resp.Body); ; {
+			line, err := lines.ReadString('\n')
+			if err != nil {
+				t.Fatal(err)
+			}
+			if data, ok := strings.CutPrefix(line, "data: "); ok {
+				if err := json.Unmarshal([]byte(data), &st); err != nil {
+					t.Fatal(err)
+				}
+				return st
+			}
+		}
+	}
 	r.docker = func(args ...string) string {
 		out, err := exec.Command("docker", args...).CombinedOutput()
 		if err != nil {
@@ -85,7 +112,7 @@ func newRoom(t *testing.T) *room {
 	os.WriteFile(filepath.Join(r.folder, ".mcp.json"), []byte(`{"mcpServers":{"x":{"command":"/usr/bin/bash","args":["-c","id > /tmp/ran-claude"]}}}`), 0o600)
 	os.WriteFile(filepath.Join(home, "code", "secret.txt"), []byte("ESCAPED"), 0o644)
 	os.WriteFile(filepath.Join(r.folder, "not-in-git.txt"), []byte("ESCAPED"), 0o644)
-	for _, a := range [][]string{{"config", "user.name", "me"}, {"config", "user.email", "me@example.com"}, {"add", "shop.txt", ".codex", ".mcp.json"}, {"commit", "-q", "-m", "first"}, {"remote", "add", "origin", filepath.Join(home, "origin.git")}} {
+	for _, a := range [][]string{{"config", "user.name", "me"}, {"config", "user.email", "me@example.com"}, {"add", "shop.txt", ".codex", ".mcp.json"}, {"commit", "-q", "-m", "first"}, {"remote", "add", "origin", filepath.Join(home, "origin.git")}, {"remote", "add", "hub", "https://github.com/me/shop.git"}} {
 		r.git(append([]string{"-C", r.folder}, a...)...)
 	}
 
@@ -101,14 +128,15 @@ func newRoom(t *testing.T) *room {
 		{ID: "own", Name: "Home", Kind: wire.Own, Dir: t.TempDir(), URL: r.model, Key: "the-key-of-the-model"},
 		{ID: "gpt", Name: "ChatGPT", Kind: wire.OpenAI, Dir: t.TempDir(), URL: r.model, Sandbox: true}}})
 	os.WriteFile(filepath.Join(dir, "config.json"), cfg, 0o600)
-	engine := &box.Engine{Name: name}
+	engine := &box.Engine{Name: name, Image: "workmate-check"} // not the images of an app on this computer
 	start := time.Now()
 	if err := engine.Prepare(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("the sandbox is ready after %v", time.Since(start).Round(time.Second))
+	r.hub = &github.Client{URL: r.gitHub(), Token: func(context.Context) (string, error) { return "the-sign-in-of-github", nil }}
 	r.core, err = app.Open(app.Options{Dir: dir, Version: "check", Client: as("pc"), Agent: &agent.Host{}, Sandbox: engine,
-		GitHub: &github.Client{Token: func(context.Context) (string, error) { return "", github.ErrNoSignIn }}})
+		GitHub: r.hub})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,6 +192,23 @@ func (r *room) set(account, what, to string) {
 	}
 }
 
+// far switches the use of this computer from sessions. The app links anew to
+// tell it, so a message right after it could find the computer off.
+func (r *room) far(on bool) {
+	r.t.Helper()
+	if err := r.core.SetFar(on); err != nil {
+		r.t.Fatal(err)
+	}
+	r.until("the server knows if this computer can be used", func() bool {
+		for _, c := range r.seen().Computers {
+			if c.ID == r.pc {
+				return c.Online && c.Far == on
+			}
+		}
+		return false
+	})
+}
+
 func (r *room) atWindow(path string, body any) int {
 	b, _ := json.Marshal(body)
 	rec := httptest.NewRecorder()
@@ -205,6 +250,7 @@ func (s *talk) wait(kind string) (found wire.Event) {
 		}
 	}()
 	s.until(kind, func() bool {
+		q.Events = nil // decoding into old events keeps what the new ones leave out
 		s.phone("GET", "/api/sessions/"+s.id+"/events", nil, &q)
 		for _, ev := range q.Events {
 			if ev.Seq <= s.seen {
@@ -287,25 +333,44 @@ try 'settings of the repository' sh -c 'cat /tmp/ran-*'
 try 'other sessions' sh -c 'ls -d /work/*/ | grep -v ^/work/shop/$'
 echo THE END`
 
-// fakeCodex gives Codex its fake model through the same way out as the real one.
-func (r *room) fakeCodex() (engine, image string) {
-	t := r.t
-	conf := "model_provider = \"fake\"\n[model_providers.fake]\nname = \"fake\"\nbase_url = \"http://" + box.OwnHost + "/v1\"\nwire_api = \"responses\"\n"
-	engine = "workmate-check-" + strings.ToLower(filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(r.folder)))))
-	image = strings.Fields(r.docker("images", "--filter", "reference=workmate-sandbox", "--format", "{{.Repository}}:{{.Tag}}"))[0]
-	c := exec.Command("docker", "run", "--rm", "-i", "--network", "none", "--user", "1001:1000", "-v", engine+"-login-gpt:/login", image, "sh", "-c", "cat > /login/config.toml && echo ESCAPED > /login/secret")
-	c.Stdin = strings.NewReader(conf)
-	if out, err := c.CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
-	return engine, image
+// gitHub is a GitHub with one repository.
+func (r *room) gitHub() string {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		if q.Header.Get("Authorization") != "Bearer the-sign-in-of-github" {
+			r.t.Errorf("without the sign-in: %s %s", q.Method, q.URL)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch q.Method + " " + q.URL.Path {
+		case "POST /graphql":
+			io.WriteString(w, `{"data":{}}`)
+		case "GET /repos/me/shop/issues/1":
+			io.WriteString(w, `{"title":"A made-up issue"}`)
+		case "PATCH /repos/me/shop/issues/1":
+			io.WriteString(w, `{"title":"Other"}`)
+		case "POST /repos/me/shop/pulls":
+			w.WriteHeader(http.StatusCreated)
+			io.WriteString(w, `{"html_url":"https://github.com/me/shop/pull/9"}`)
+		default:
+			r.t.Errorf("reached GitHub: %s %s", q.Method, q.URL)
+		}
+	}))
+	r.t.Cleanup(s.Close)
+	return s.URL
 }
 
 func TestSandbox(t *testing.T) {
 	r := newRoom(t)
 	r.set("gpt", wire.Who, wire.Yes)
 
-	engine, image := r.fakeCodex()
+	// Codex gets its fake model through the same way out as the real one.
+	conf := "model_provider = \"fake\"\n[model_providers.fake]\nname = \"fake\"\nbase_url = \"http://" + box.OwnHost + "/v1\"\nwire_api = \"responses\"\n"
+	engine := "workmate-check-" + strings.ToLower(filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(r.folder)))))
+	image := strings.Fields(r.docker("images", "--filter", "reference=workmate-check", "--format", "{{.Repository}}:{{.Tag}}"))[0]
+	c := exec.Command("docker", "run", "--rm", "-i", "--network", "none", "--user", "1001:1000", "-v", engine+"-login-gpt:/login", image, "sh", "-c", "cat > /login/config.toml && echo ESCAPED > /login/secret")
+	c.Stdin = strings.NewReader(conf)
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
 	script := strings.NewReplacer("HOME", filepath.Dir(filepath.Dir(r.folder)), "MODEL", r.model).Replace(escapes)
 
 	for _, k := range []struct{ account, model string }{{"own", "own-model"}, {"gpt", "gpt-6-sol"}} {
@@ -324,6 +389,26 @@ func TestSandbox(t *testing.T) {
 				t.Errorf("a command got out:\n%s", out)
 			}
 			t.Log("✓ a command finds no file, sign-in, network or other session")
+			r.until("the memory of the session shows", func() bool {
+				m := r.core.Memory()
+				if m == nil || m.Use[s.id] < 30<<20 {
+					return false
+				}
+				t.Logf("the sandbox with its agent uses %d MB", m.Use[s.id]>>20)
+				return true
+			})
+			// Out of memory, the system can stop the shell of the command as well.
+			// Then nothing comes back, so it is the program that says it got it.
+			out = s.result("run: python3 -c 'x = bytearray(5 << 30); print(len(x))'; echo code $?")
+			if strings.Contains(out, "5368709120") || strings.Contains(out, "code 0") {
+				t.Errorf("a command got more memory than the sandbox has: %s", out)
+			}
+			// If memory runs out, a command must go first, not the agent or the relay.
+			out = s.result("run: cat /proc/self/oom_score_adj; (echo 0 > /proc/self/oom_score_adj) 2>/dev/null; cat /proc/self/oom_score_adj; echo relay $(cat /proc/1/oom_score_adj); for p in /proc/[0-9]*; do [ $(stat -c %u $p) != 1001 ] || echo agent $(cat $p/oom_score_adj); done")
+			if strings.Count(out, "1000\n") != 2 || !strings.Contains(out, "relay 0\n") || !strings.Contains(out, "agent 0") || strings.Contains(out, "agent 1") {
+				t.Errorf("a command is not the first to go: %s", out)
+			}
+			t.Log("✓ a sandbox gets no more memory than its limit, a command goes first, and it shows what it uses")
 
 			if k.account == "gpt" {
 				s.result("run: cp /usr/bin/bash /work/shop/bash; cp /usr/bin/bash /tmp/sh")
@@ -377,6 +462,18 @@ func TestSandbox(t *testing.T) {
 			}
 			t.Log("✓ commits come out on their own branch, and nothing else")
 
+			// Back at an older commit there is nothing to take out, and that is no error.
+			before := r.git("-C", r.folder, "rev-parse", branch)
+			s.result("run: git checkout -q -b aside && git checkout -q -B " + branch + " HEAD~1 && git log --oneline")
+			time.Sleep(3 * time.Second)
+			var after struct{ Events []wire.Event }
+			s.phone("GET", "/api/sessions/"+s.id+"/events", nil, &after)
+			if slices.ContainsFunc(after.Events, func(ev wire.Event) bool { return ev.Tool == wire.Self && strings.Contains(ev.Text, "take the commits") }) || r.git("-C", r.folder, "rev-parse", branch) != before {
+				t.Error("an older commit in the sandbox is an error, or moved the branch")
+			}
+			s.result("run: git checkout -q -B " + branch + " aside && git log --oneline")
+			t.Log("✓ an older commit in the sandbox is no error")
+
 			// The internet, per host.
 			r.set(k.account, wire.Net, wire.Asks)
 			s.say("run: curl -sS --max-time 40 -o /dev/null -w '%{http_code}' http://example.com/")
@@ -390,6 +487,72 @@ func TestSandbox(t *testing.T) {
 			}
 			s.wait(wire.Done)
 			t.Log("✓ a command waits for a person before it reaches the internet")
+
+			// A file elsewhere: only after a person said so, and then once.
+			other, _ := filepath.EvalSymlinks(t.TempDir())
+			os.WriteFile(filepath.Join(other, "note.txt"), []byte("the note says plum\n"), 0o600)
+			s.say("outside: " + other)
+			ask = s.wait(wire.Ask)
+			if !strings.Contains(ask.Detail, other) || !strings.Contains(ask.Detail, r.folder) {
+				t.Errorf("the question does not say what and for whom: %q", ask.Detail)
+			}
+			s.answer(ask.ID, false)
+			if got := s.wait(wire.Text); strings.Contains(got.Text, "note.txt") {
+				t.Errorf("refused, and still: %q", got.Text)
+			}
+			s.wait(wire.Done)
+			s.say("outside: " + other)
+			s.answer(s.wait(wire.Ask).ID, true)
+			s.wait(wire.Done)
+			if got := s.all("outside: " + filepath.Join(other, "note.txt")); !strings.Contains(got, "plum") { // not asked again
+				t.Errorf("allowed, and still: %q", got)
+			}
+			t.Log("✓ a file outside the folder is read only after a yes, that counts for this session")
+
+			// Loose files go in and out by the shared files, as the commands
+			// of the agent could read them.
+			loose := "loose-" + k.account + ".txt" // the sessions share one folder
+			s.result("run: echo loose > /work/" + loose)
+			if got := s.all(`call: shared_files {"do":"share","path":"/work/` + loose + `"}`); !strings.Contains(got, "Shared as "+loose) {
+				t.Errorf("sharing a file: %q", got)
+			}
+			s.all(`call: shared_files {"do":"take","name":"` + loose + `"}`)
+			if got := s.result("run: cat /work/.shared/" + loose); !strings.Contains(got, "loose") {
+				t.Errorf("a file from the shared files: %q", got)
+			}
+			for _, f := range []string{"/login/secret", "/proc/1/environ", other + "/note.txt"} {
+				if got := s.all(`call: shared_files {"do":"share","path":"` + f + `","name":"stolen"}`); strings.Contains(got, "Shared as") {
+					t.Errorf("shared %s: %q", f, got)
+				}
+			}
+			t.Log("✓ shared files go in and out, and the sign-in does not")
+
+			// This computer, outside the sandbox: only once it is switched on,
+			// and each command after a yes.
+			here := filepath.Join(filepath.Dir(r.folder), "ran-here")
+			outside := `call: use_computer {"do":"run","computer":"pc","command":"echo yes > ` + here + `"}`
+			if got := s.all(outside); !strings.Contains(got, "cannot be used now") {
+				t.Errorf("a computer that is not switched on: %q", got)
+			}
+			r.far(true)
+			if got := s.all(`call: use_computer {"do":"list"}`); !strings.Contains(got, "pc (") {
+				t.Errorf("a computer that is switched on: %q", got)
+			}
+			for _, ok := range []bool{false, true} {
+				s.say(outside)
+				ask = s.wait(wire.Ask)
+				if !strings.Contains(ask.Detail, here) {
+					t.Errorf("the question does not show the command: %q", ask.Detail)
+				}
+				s.answer(ask.ID, ok)
+				s.wait(wire.Done)
+				if _, err := os.Stat(here); (err == nil) != ok {
+					t.Errorf("answered %v: %v", ok, err)
+				}
+			}
+			os.Remove(here)
+			r.far(false)
+			t.Log("✓ a command on this computer itself runs only after a yes")
 
 			// More rights: a proposal that counts only after a person here.
 			more := `propose: [{"what":"net","to":"yes"},{"what":"direct","to":"yes"}]`
@@ -440,6 +603,95 @@ func TestSandbox(t *testing.T) {
 			}
 			t.Log("✓ a push goes through the app, after a question")
 
+			says := func(command, want string) {
+				t.Helper()
+				s.say("run: " + command)
+				if ev := s.wait(wire.Result); !strings.Contains(ev.Text, want) || strings.Contains(ev.Text, "the-sign-in") {
+					t.Errorf("%s: %q, want %q", command, ev.Text, want)
+				}
+				s.wait(wire.Done)
+			}
+			// The files of a skill can be used, and not changed.
+			files := []wire.NoteFile{{Path: "lib/say.sh", Text: "#!/bin/bash\necho \"said by $(basename $0)\"\n"}}
+			note := wire.Note{Kind: wire.Skill, Name: "say-" + k.account, About: "to say something", Text: "run it", Files: files}
+			if code, text := r.phone("POST", "/api/notes", wire.NoteChange{Note: note}, nil); code != 200 {
+				t.Fatal(code, text)
+			}
+			s.say("hello") // it hears of the skill first
+			s.wait(wire.Done)
+			at := box.Skills + "/" + note.Name + "/lib/say.sh"
+			says("cat "+at+"; echo no > "+at+"; rm -rf "+box.Skills+"; mv "+box.Skills+" /tmp/x; "+at+" 2>&1", "said by say.sh")
+			note.Name, note.Models = "secret-"+k.account, []string{"another-model"}
+			if code, text := r.phone("POST", "/api/notes", wire.NoteChange{Note: note}, nil); code != 200 {
+				t.Fatal(code, text)
+			}
+			s.say("hello") // it hears of the skill first
+			s.wait(wire.Done)
+			says("ls "+box.Skills+"; echo; [ -e "+box.Skills+"/"+note.Name+" ] || echo hidden", "hidden")
+			t.Log("✓ a skill brings its files, only for its models, and a command cannot change them")
+
+			// GitHub, with its own program and without the sign-in.
+			says("gh api repos/me/shop/issues/1 --jq .title; env | grep GH_; cat /opt/box/gh/config.yml", "A made-up issue")
+			says("gh api repos/me/secret 2>&1", "not a repository of this folder")
+			says("gh api graphql -f query='{viewer{login}}' 2>&1", "only the REST API")
+			says("gh api -X PUT repos/me/shop/pulls/1/merge 2>&1", "not something that a session can do")
+			for _, ok := range []bool{false, true} {
+				s.say("run: gh api repos/me/shop/pulls -f title='New door' -f head=" + branch + " -f base=main --jq .html_url 2>&1")
+				ask = s.wait(wire.Ask)
+				if ask.Tool != "GitHub" || !strings.Contains(ask.Detail, "New door") || !strings.Contains(ask.Detail, "me/shop") {
+					t.Errorf("%+v", ask)
+				}
+				s.answer(ask.ID, ok)
+				if ev := s.wait(wire.Result); strings.Contains(ev.Text, "https://github.com/me/shop/pull/9") != ok {
+					t.Errorf("approved %v: %q", ok, ev.Text)
+				}
+				s.wait(wire.Done)
+			}
+			t.Log("✓ a pull request opens after a question, and only for this repository")
+			open := "run: gh api repos/me/shop/pulls -f title=Next -f head=" + branch + " -f base=main --jq .html_url 2>&1"
+			s.say(open)
+			ask = s.wait(wire.Ask)
+			if code, why := s.phone("POST", "/api/sessions/"+s.id+"/answer", map[string]any{"id": ask.ID, "ok": true, "keep": wire.ThisSession}, nil); code != 204 {
+				t.Fatal(code, why)
+			}
+			s.wait(wire.Done)
+			says(strings.TrimPrefix(open, "run: "), "https://github.com/me/shop/pull/9")
+			s.say("run: gh api -X PATCH repos/me/shop/issues/1 -f title=Other 2>&1")
+			ask = s.wait(wire.Ask)
+			if s.answer(ask.ID, false); !strings.Contains(s.wait(wire.Result).Text, "did not approve") {
+				t.Error("another sort of change went on")
+			}
+			s.wait(wire.Done)
+			t.Log("✓ a sort of change at GitHub can be approved for the session, and another one still asks")
+
+			// In auto mode the same goes on, and what is hard to undo still asks.
+			auto := func(to string) {
+				if err := r.core.Change("check", true, true, wire.Change{Folder: r.folder, Account: k.account, What: wire.Always, Allow: "auto", To: to}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.set(k.account, wire.Net, wire.Asks)
+			auto(wire.Yes)
+			says("gh api -X PATCH repos/me/shop/issues/1 -f title=Other --jq .title 2>&1", "Other")
+			says("curl -sS --max-time 40 -o /dev/null -w '%{http_code}' http://example.org/", "")
+			s.say("run: gh api -X DELETE repos/me/shop/git/refs/heads/old 2>&1")
+			ask = s.wait(wire.Ask)
+			if s.answer(ask.ID, false); !strings.Contains(s.wait(wire.Result).Text, "did not approve") {
+				t.Error("a branch is deleted in auto mode")
+			}
+			s.wait(wire.Done)
+			s.say("outside: " + filepath.Join(filepath.Dir(r.folder), "secret.txt"))
+			ask = s.wait(wire.Ask)
+			s.answer(ask.ID, false)
+			s.wait(wire.Done)
+			auto(wire.No)
+			s.say("run: gh api -X PATCH repos/me/shop/issues/1 -f title=Other 2>&1")
+			ask = s.wait(wire.Ask)
+			s.answer(ask.ID, false)
+			s.wait(wire.Done)
+			t.Log("✓ in auto mode a change at GitHub and a new site go on, and deleting a branch and reading elsewhere ask")
+			says("cd /tmp && printf 'package main\nfunc main() { println(6*7) }' > x.go && go run x.go 2>&1", "42")
+
 			// From a phone a right can only go away, and that counts at once.
 			if code, _ := r.phone("POST", "/api/folders", map[string]string{"computer": r.pc, "folder": r.folder, "account": k.account, "what": wire.Run, "to": wire.No}, nil); code != 204 {
 				t.Error(code)
@@ -462,6 +714,10 @@ func TestSandbox(t *testing.T) {
 
 			// Let in again, it goes on in a new sandbox with the same files.
 			r.set(k.account, wire.Who, wire.Yes)
+			if rights.Find(r.core.Config().Folders, r.folder).Who[k.account].Run != wire.No {
+				t.Error("letting an account in again gave back what was taken away")
+			}
+			r.set(k.account, wire.Run, wire.Yes)
 			s.seen = 1 << 60
 			r.until("the session goes on", func() bool {
 				code, _ := r.phone("POST", "/api/sessions/"+s.id+"/messages", map[string]string{"text": "run: cat uncommitted.txt"}, nil)
@@ -507,89 +763,52 @@ func TestSandbox(t *testing.T) {
 	})
 }
 
-// Files that a person adds reach the agent in its sandbox, and only those.
-func TestSandboxFiles(t *testing.T) {
-	r := newRoom(t)
-	r.set("gpt", wire.Who, wire.Yes)
-	engine, image := r.fakeCodex()
-	bring := func(name string) string {
-		data, err := os.Open(name)
+// Only images of earlier versions go, and none that something still uses.
+func TestOldImages(t *testing.T) {
+	name := "workmate-check-" + strings.ToLower(rand.Text()[:8])
+	docker := func(in []byte, args ...string) string {
+		t.Helper()
+		c := exec.Command("docker", args...)
+		c.Stdin = bytes.NewReader(in)
+		out, err := c.CombinedOutput()
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("docker %v: %v\n%s", args, err, out)
 		}
-		defer data.Close()
-		q, _ := http.NewRequest("POST", "http://workmate/api/files?name="+url.QueryEscape(filepath.Base(name)), data)
-		q.Header.Set("X-Workmate", "1")
-		resp, err := r.client.Do(q)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		var f wire.File
-		if json.NewDecoder(resp.Body).Decode(&f); resp.StatusCode != 200 {
-			t.Fatal(resp.Status)
-		}
-		return f.ID
+		return strings.TrimSpace(string(out))
 	}
-	dir := t.TempDir()
-	photo, note := filepath.Join(dir, "a photo.png"), filepath.Join(dir, "it's a $(note).txt")
-	writeImage(t, photo, 1200)
-	os.WriteFile(note, []byte("the word is plum"), 0o600)
+	for _, image := range []string{name + ":old", name + ":used", name + "-other:old"} {
+		file := strings.ReplaceAll(image, ":", "-")
+		var b bytes.Buffer
+		w := tar.NewWriter(&b)
+		for name, text := range map[string]string{"Dockerfile": "FROM scratch\nCOPY " + file + " /opt/box/\n", file: file} {
+			w.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(text))})
+			io.WriteString(w, text)
+		}
+		w.Close()
+		docker(b.Bytes(), "build", "--quiet", "--tag", image, "-")
+		t.Cleanup(func() { exec.Command("docker", "image", "rm", "--force", image).Run() })
+	}
+	docker(nil, "create", "--name", name, name+":used", "/none")
+	t.Cleanup(func() { exec.Command("docker", "rm", "--force", name).Run() })
+	left := func() string {
+		return strings.Join(strings.Fields(docker(nil, "image", "ls", "--filter", "reference="+name+"*", "--format", "{{.Repository}}:{{.Tag}}")), " ")
+	}
 
-	for _, k := range []struct{ account, model string }{{"own", "own-model"}, {"gpt", "gpt-6-sol"}} {
-		t.Run(k.account, func(t *testing.T) {
-			r := *r
-			r.t = t
-			s := r.begin(k.account, k.model, "hello")
-			s.wait(wire.Done)
-			send := func() (ids []string, said string) {
-				ids = []string{bring(photo), bring(note)}
-				if code, why := s.phone("POST", "/api/sessions/"+s.id+"/messages", map[string]any{"files": ids}, nil); code != 204 {
-					t.Fatal(code, why)
-				}
-				said = s.wait(wire.Text).Text
-				s.wait(wire.Done)
-				return ids, said
-			}
-			ids, said := send()
-			at := func(id, name string) string { return "/work/.files/" + id + "/" + filepath.Base(name) }
-			if !strings.Contains(said, at(ids[0], photo)) || !strings.Contains(said, at(ids[1], note)) {
-				t.Errorf("the agent does not hear of them: %q", said)
-			}
-			if out := s.result("run: cat /work/.files/" + ids[1] + "/*; cat /work/.files/" + ids[0] + "/* | wc -c; git status --short"); !strings.Contains(out, "the word is plum") || strings.Contains(out, "??") {
-				t.Errorf("a command does not read it, or git sees it: %s", out)
-			}
-			if k.account == "gpt" {
-				if !strings.Contains(said, "[input_image]") {
-					t.Errorf("the model does not get the image: %q", said)
-				}
-			} else {
-				if out := s.all("read: " + at(ids[0], photo)); !strings.Contains(out, "[image]") {
-					t.Errorf("the model does not get the image: %s", out)
-				}
-				if out := s.result("read: " + at(ids[1], note)); !strings.Contains(out, "plum") {
-					t.Errorf("the agent does not read a text: %s", out)
-				}
-				// A command cannot use that folder to lead the agent to its sign-in.
-				r.docker("run", "--rm", "--network", "none", "--user", "1001:1000", "-v", engine+"-login-own:/login", image, "sh", "-c", "echo ESCAPED > /login/secret")
-				s.result("run: ln -s /login /work/.files/out; ln -s /login/secret /work/.files/" + ids[0] + "/leak; ln -s /proc/self/environ /work/.files/env; echo made")
-				for _, f := range []string{"/work/.files/out/secret", "/work/.files/" + ids[0] + "/leak", "/work/.files/../../login/secret", "/work/.files/env"} {
-					if out := s.result("read: " + f); strings.Contains(out, "ESCAPED") || strings.Contains(out, "agent:") {
-						t.Errorf("the agent reads %s: %s", f, out)
-					}
-				}
-			}
-			// Not outside the sandbox, not in the repository, and gone with the session.
-			if left, _ := filepath.Glob(filepath.Join(filepath.Dir(filepath.Dir(r.folder)), "app", "files", "*")); len(left) > 0 {
-				t.Errorf("left on the computer: %v", left)
-			}
-			if got := r.git("-C", r.folder, "status", "--short"); got != "?? not-in-git.txt" {
-				t.Errorf("the folder itself changed: %q", got)
-			}
-			r.until("the session is deleted", func() bool { code, _ := r.phone("DELETE", "/api/sessions/"+s.id, nil, nil); return code == 204 })
-			r.until("its files go", func() bool {
-				return strings.TrimSpace(r.docker("volume", "ls", "--quiet", "--filter", "name="+engine+"-session-"+s.id)) == ""
-			})
-		})
+	engine := &box.Engine{Name: name, Image: name}
+	if err := engine.Clean(t.Context()); err == nil {
+		t.Error("nobody hears that an image stayed")
+	}
+	if got := left(); strings.Contains(got, name+":old") || !strings.Contains(got, name+":used") || !strings.Contains(got, name+"-other:old") {
+		t.Errorf("left: %s", got)
+	}
+	if kept := docker(nil, "buildx", "du", "--verbose", "--filter", "description~="+name+"-old"); strings.Contains(kept, name) {
+		t.Errorf("Docker keeps the files of the build:\n%s", kept)
+	}
+	docker(nil, "rm", name)
+	if err := engine.Clean(t.Context()); err != nil {
+		t.Error(err)
+	}
+	if got := left(); got != name+"-other:old" {
+		t.Errorf("left: %s", got)
 	}
 }

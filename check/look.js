@@ -1,0 +1,595 @@
+// The look of the page: every screen and every state in between, on a phone
+// and in the window, on made-up data. It takes pictures for a person or an
+// agent to look at, and measures the rules under "Look" in the plan.
+//
+//	node check/look.js            all of it, with the pictures in look/
+//	node check/look.js signing    only the states with this in their name
+//
+// It needs Playwright and nothing else: no server, no Docker, no agent.
+const {chromium} = require('playwright');
+const fs = require('fs'), path = require('path');
+const out = process.env.LOOK || path.join(__dirname, '..', 'look'), only = process.argv[2] || '';
+const page = fs.readFileSync(process.env.PAGE || path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+
+// ---- Made-up data ----
+const NOW = Date.UTC(2026, 0, 14, 12), MIN = 6e4, clone = structuredClone;
+const model = (id, name, more) => ({id, name, efforts: ['low', 'medium', 'high', 'xhigh', 'max'], effort: 'high', ...more});
+const models = [model('m1', 'Opus 5.6'), model('m2', 'Sonnet 5.6'), {id: 'm3', name: 'Haiku 5.5'}, model('m4', 'Opus 5.5', {older: true})];
+const limits = (a, b) => [['five_hour', a, 150], ['seven_day', b, 9000]].map(([name, used, m]) => ({name, used, resets: new Date(NOW + m * MIN).toISOString()}));
+const accounts = [
+  {id: 'a1', name: 'personal', kind: 'claude', signedIn: true, plan: 'max', models, limits: limits(28, 42), checked: NOW, sandbox: true},
+  {id: 'a2', name: 'agents', kind: 'claude', signedIn: true, plan: 'team', models, limits: limits(0, 93), checked: NOW, sandbox: false},
+  {id: 'a3', name: 'ChatGPT', kind: 'openai', signedIn: true, plan: 'plus', models: [model('g1', 'GPT-A')], limits: limits(3, 8), checked: NOW, sandbox: false},
+  {id: 'a4', name: 'own server', kind: 'own', signedIn: true, models: [{id: 'own-model', name: 'own-model'}], sandbox: true},
+];
+const rule = (write, run, net, push, use) => ({write, run, net, push, ...(use && {use})});
+const root = 'D:\\work', shop = root + '\\clients\\webshop', notes = root + '\\private\\notes', deep = shop + '\\packages\\a-folder-with-a-name-that-is-really-too-long';
+const rights = [
+  {path: root, root: true, sandbox: true, direct: false, who: {a1: rule('yes', 'yes', 'ask', 'ask'), a2: rule('yes', 'yes', 'ask', 'ask', 'no'), a3: rule('yes', 'yes', 'ask', 'ask', 'no'), a4: rule('yes', 'yes', 'ask', 'ask')}},
+  {path: shop, repos: ['example/webshop', 'example/a-repository-with-a-name-that-is-really-too-long-for-a-phone', 'example/gone'], sandbox: true, direct: true, who: {a1: rule('yes', 'ask', 'ask', 'no'), a2: rule('ask', 'ask', 'no', 'no'), a3: rule('yes', 'yes', 'ask', 'ask', 'ask'), a4: rule('yes', 'yes', 'yes', 'yes')}, models: {a2: {m3: 'no'}}, known: {a1: ['m2', 'm3', 'm4']}},
+  {path: notes, sandbox: true, direct: false, who: {a1: rule('yes', 'yes', 'ask', 'ask', 'no'), a2: rule('yes', 'yes', 'ask', 'ask', 'no'), a3: rule('yes', 'yes', 'ask', 'ask', 'no'), a4: rule('yes', 'yes', 'ask', 'no')}},
+];
+const long = 'Make the order button work on small screens and check that the cart keeps its contents';
+const pr = (number, state, title, checks) => ({repo: 'example/webshop', number, state, title, checks});
+const session = (id, title, state, minutes, more) => ({id, title, state, computer: 'c1', folder: shop, account: 'a1', model: 'm1', effort: 'high', updated: NOW - minutes * MIN, last: 40, ...more});
+const full = {
+  me: {id: 'p1', name: 'phone', mayApprove: true, version: '0.0'},
+  app: {name: 'desktop', server: 'workmate', link: 'linked', accounts, folders: rights, github: true, repos: {[shop]: {'example/webshop': {}, 'example/a-repository-with-a-name-that-is-really-too-long-for-a-phone': {busy: true}, 'example/gone': {problem: 'example/gone could not be fetched from GitHub. git: remote: Repository not found.'}}}, sandbox: {ready: true, signing: {}}},
+  state: {
+    sessions: [
+      session('s1', long, 'asking', 1, {branch: 'workmate/order-button', place: 'sandbox', dir: '/work/webshop', base: 'main at 1a2b3c4', prs: [pr(12, 'changes', 'Order button on small screens', 'failed'), pr(9, 'approved', 'Cart keeps its contents')]}),
+      session('s2', 'Write a file hello.txt', 'idle', 4),
+      session('s3', 'Look at the slow start page', 'running', 12, {prs: [pr(14, 'review', 'Faster start page', 'running')]}),
+      session('s4', 'Update the packages', 'failed', 190, {folder: deep}),
+      session('s5', 'Clean up the notes', 'running', 300, {folder: notes, account: 'a4', model: 'own-model', effort: '', own: true}),
+      session('s6', 'Try another font', 'idle', 9000, {archived: true}),
+      session('s7', 'Sort the photos', 'running', 40, {computer: 'c2', account: 'b1', model: '', effort: '', folder: '/home/me/photos'}),
+    ],
+    computers: [
+      {id: 'c1', name: 'desktop', os: 'windows', online: true, folders: [root, shop, notes], looks: true, accounts, rights},
+      {id: 'c2', name: 'laptop', os: 'linux', online: false, folders: [], accounts: [{id: 'b1', name: 'Claude', kind: 'claude', signedIn: false, models: []}], rights: []},
+    ],
+    devices: [{id: 'c1', name: 'desktop', owner: 'me@example.com', computer: true}, {id: 'p1', name: 'phone', owner: 'me@example.com'}],
+  },
+  inIt: null,
+  setup: [{at: NOW - 50 * MIN, by: 'desktop', text: ['webshop: agents may work here', 'webshop: agents, push: ask to no']}, {at: NOW - 90 * MIN, by: 'phone', text: ['notes: linked']}],
+};
+const inIt = {[root]: ['archive', 'clients', 'private', 'school'], [root + '\\clients']: ['bakery', 'webshop'], [root + '\\private']: ['holiday', 'notes'], [root + '\\school']: [], [shop]: [], [root + '\\clients\\bakery']: []};
+const used = (name, n, ms, max, bad) => ({name, n, ms, max, bad});
+const turn = (seq, minutes, end, ms, more) => ({seq, at: NOW - minutes * MIN, account: 'a1', model: 'm1', effort: 'high', end, ms, context: {used: 131000, size: 200000}, ...more});
+full.report = {count: 41, bad: 2, turns: [
+  turn(90, 1, 'working', 0),
+  turn(60, 20, 'ok', 754000, {refused: 1, compacted: 1, tools: [used('Bash', 14, 401000, 212000, 2), used('mcp__tickets__search_everything', 3, 4100, 2300), used('Read', 22, 400, 90)],
+    turn: {prep: 2100, queue: 9000, start: 1400, model: 310000, tools: 405500, asked: 1260000, compact: 38000, first: 3100, in: 2410000, cached: 2190000, out: 18400, calls: 31, retries: 3, retryWait: 7200, retry: '529 overloaded', asks: 4, allowed: 12, denied: 1, memory: 1.4 * 2 ** 30, name: 'claude-opus-5-6', agent: '2.1.357'}}),
+  turn(50, 45, 'bad', 4000, {why: 'limit', turn: {model: 4000, name: 'claude-opus-5-6', agent: '2.1.357'}}),
+  turn(20, 70, 'ok', 6200, {turn: {start: 1400, model: 4800, first: 3000, in: 31000, cached: 28000, out: 240, calls: 1, name: 'claude-opus-5-6', agent: '2.1.357'}}),
+  turn(2, 3000, 'bad', 0, {why: 'start', context: undefined}),
+], total: {prep: 2100, queue: 9000, start: 2800, model: 1310000, tools: 905500, asked: 1260000, compact: 38000, in: 9410000, cached: 8190000, out: 78400, calls: 131, retries: 3, retry: '', asks: 4, allowed: 40}, tools: [used('Bash', 44, 901000, 212000, 5), used('mcp__tickets__search_everything', 3, 4100, 2300), used('Read', 82, 900, 90)]};
+full.fleet = [
+  {computer: 'c1', account: 'a1', model: 'm1', sessions: 5, turns: 41, whys: {limit: 1, start: 1}, median: 42000, slow: 754000, first: 2900, total: {in: 9410000, cached: 8190000, out: 78400, calls: 131, retries: 3, retryWait: 7200}},
+  {computer: 'c1', account: 'a4', model: 'a-model-of-my-own-with-a-really-long-name-Q4_K_M.gguf', sessions: 2, turns: 9, whys: {}, median: 95000, slow: 340000, first: 21000, total: {in: 310000, out: 9000, calls: 22}},
+];
+const note = (n, kind, folder, name, about, text, more) => ({n, kind, folder, name, about, text, by: 'phone', at: NOW - n * 60 * MIN, ...more});
+full.state.notes = [
+  note(1, 'instructions', '', '', '', 'Answer in Dutch.\nKeep it short.'),
+  note(2, 'skill', '', 'review', 'Before you say that work is done, and always when somebody else is going to read it', 'Look at your work again.', {models: ['qwen', 'claude'], files: [{path: 'scripts/count-the-lines-of-every-file-that-changed.sh', text: 'git diff --stat "$1"...HEAD | tail -n 1 | tee a-file-with-a-long-name-for-the-result.txt\n'}]}),
+  note(3, 'memory', 'webshop', 'a-name-that-is-really-very-long-for-a-memory-of-a-shop', 'Where the prices come from', 'From the supplier, every night.', {session: 's1'}),
+];
+full.drafts = [
+  {id: 'n1', title: 'Change skill review, for every folder', path: 'C:\\demo\\.workmate\\skills\\review', detail: 'Change skill review, for every folder\n\n- Look again.\n+ Look at your work again.\n\n== scripts/count.sh\n+ git diff --stat "$1"...HEAD | tail -n 1 | tee a-file-with-a-long-name.txt'},
+  {id: 'n2', broken: 'say in one line when this is useful; agents choose by that line', path: deep + '\\.workmate\\memory\\prices.md'},
+];
+full.versions = [...full.state.notes, note(9, 'skill', '', 'review', 'When work is done', 'Look again.')];
+const talk = [
+  ['user', {text: 'Make a file hello.txt with the text hello'}], ['text', {text: 'I will make the file and then check it.'}],
+  ['tool', {id: 't1', tool: 'Write', text: 'hello.txt', detail: 'hello'}], ['result', {id: 't1', ok: true, text: 'ok'}],
+  ['tool', {id: 't2', tool: 'Bash', text: 'cat hello.txt && npm test -- --run order-button --reporter dot --coverage', detail: 'cat hello.txt'}], ['result', {id: 't2', text: '1 failed'}],
+  ['tool', {id: 't3', tool: 'mcp__tickets__search', text: 'order button', detail: '{}'}], ['result', {id: 't3', ok: true, text: 'ok'}],
+  ['ask', {id: 'q1', tool: 'Write', text: 'hello.txt', detail: 'hello'}], ['answer', {id: 'q1', ok: true, by: 'phone'}],
+  ['text', {text: 'I made `hello.txt`. It holds one line.\n```\n$ cat hello.txt\nhello\n```\nIs there anything else?'}], ['done', {ms: 12000}],
+  ['user', {text: 'Now run the tests as well, on the small screens too, and tell me which of them are slower than they were last week'}],
+];
+// What an agent writes, with everything in it, and what it should not get done.
+const words = `## What I found
+
+**Use main as the base**, because that is the *main branch* here. See \`git branch -avv\`, ~~or not~~, and snake_case_names and 2*3*4 stay as they are.
+
+| Folder | What for | Size |
+|---|---|--:|
+| **/work** | Your project: \`webshop\` | 12 MB |
+| /home, /root | The homes of the users, and that of the one who looks after it all | 1 MB |
+| /var, /run | Logs, caches and data of programs that run | 340 MB |
+
+1. **Work on the real code (my advice):** link your own folder and begin there.
+   - first this
+     - and then that
+   - then this, with a second line that is long enough to wrap on a phone
+2. **Check main first:**
+
+   \`\`\`sh
+   git fetch origin main && git log --oneline --graph --decorate origin/main..HEAD
+   \`\`\`
+10. Only test.
+
+### Where to read more
+
+> A quote, over
+> two lines.
+
+- [ ] The [pull request](https://github.com/example/webshop/pull/12), or https://example.com/a/page.
+- [x] The file [cart.js](src/cart.js:12)
+
+---
+Not to be trusted: [https://example.com](https://example.org/login), <img src=x onerror=alert(1)>, [run](javascript:alert(1)) and ![a picture](https://example.org/secret.png)`;
+const steps = [
+  ['user', {text: 'Which folders are there?'}],
+  ['tool', {id: 'w1', tool: 'Bash', text: 'ls -la /work /work/webshop; git -C /work/webshop status -sb; git -C /work/webshop branch -avv', detail: 'ls -la /work /work/webshop\ngit -C /work/webshop status -sb'}], ['ask', {id: 'x1', tool: 'Bash', text: 'ls -la /work /work/webshop; git -C /work/webshop status -sb', detail: 'ls -la /work /work/webshop'}], ['answer', {id: 'x1', ok: true, by: 'a computer with a really long name'}], ['result', {id: 'w1', ok: true, text: 'total 8'}],
+  ['tool', {id: 'w2', tool: 'ToolSearch', text: 'select:mcp__workmate__show_setup,WebFetch', detail: 'query: select:mcp__workmate__show_setup'}], ['result', {id: 'w2', ok: true}],
+  ['tool', {id: 'w3', tool: 'mcp__workmate__show_setup', detail: '{}'}], ['result', {id: 'w3', ok: true}],
+  ['ask', {id: 'x2', tool: 'mcp__tickets__close_ticket', text: 'order button', detail: 'ticket: 12'}], ['answer', {id: 'x2', by: 'phone'}],
+];
+const asks = more => [...talk, ['ask', {id: 'q2', tool: 'Bash', text: 'npm test', detail: 'npm test -- --run order-button\nin ' + shop, ...more}]];
+
+// A turn with many steps, of which the last still runs.
+const tool = (id, name, text, ok) => [['tool', {id, tool: name, text, detail: text}], ...(ok == null ? [] : [['result', {id, ok, text: ok ? 'ok' : 'it went wrong'}]])];
+const busy = [...talk, ['text', {text: 'I will look for the slow ones first.'}], ...tool('b1', 'Read', 'tests/order-button.test.js', true), ...tool('b2', 'Grep', 'setTimeout', true),
+  ...tool('b3', 'Bash', 'npm test -- --run order-button', true), ['text', {text: 'Two tests wait longer than they need to. I will change those.'}], ...tool('b4', 'Edit', 'tests/order-button.test.js', true), ...tool('b5', 'Bash', 'npm test -- --run order-button --reporter dot --coverage')];
+
+// Files that a session shared: a page, twice, and something else.
+const pages = d => { d.state.files = [{id: 'h1', folder: 'webshop', name: 'a-prototype-of-the-order-button-on-a-small-screen.html', size: 41000, at: NOW - 5 * MIN, by: 'desktop', session: 's2'}, {id: 'h2', folder: 'webshop', name: 'numbers.csv', size: 900, at: NOW - 6 * MIN, by: 'desktop', session: 's2'}] };
+const shared = (name, id) => ['shared', {id, text: name, folder: 'webshop'}];
+const sharing = [['user', {text: 'Show me how it would look'}], shared('a-prototype-of-the-order-button-on-a-small-screen.html', 'h0'), ['text', {text: 'A first one. I make the button larger.'}], shared('numbers.csv', 'h2'), shared('a-prototype-of-the-order-button-on-a-small-screen.html', 'h1'), ['text', {text: 'You can open it here.'}], ['done', {ms: 9000}]];
+const opened = async p => { await p.getByRole('button', {name: 'Open', exact: true}).first().click(); await p.frameLocator('#pre iframe').getByRole('heading', {name: 'Your order'}).waitFor() };
+const drawing = '<!doctype html><meta name="viewport" content="width=device-width"><body style="font:18px sans-serif;margin:24px"><h1>Your order</h1><p>Two breads, one cake.</p><button style="font:inherit;padding:14px 24px;width:100%">Order now</button>';
+
+// ---- The states ----
+// at: the part of the page. on: only 'phone' or only 'window'. data: changes
+// the made-up data. act: what a person does first. A change to the page adds
+// the states it brings: busy, wrong, empty, and with long text.
+const press = name => p => p.getByRole('button', {name}).first().click();
+const focus = async p => {
+  await p.locator('.run').first().waitFor(); // it is on from the start
+  await p.getByLabel('Message').fill('/focus'); await press('Send')(p);
+  await p.locator('.run').first().waitFor({state: 'detached'});
+  await p.getByLabel('Message').fill('./focus'); await press('Send')(p);
+  await p.locator('.run').first().waitFor();
+  if (await p.getByLabel('Message').inputValue()) throw new Error('the command stays in the message box');
+};
+const balloon = p => p.getByRole('button', {name: 'Coordinator of clients', exact: true}).first().click();
+const unfold = name => p => p.locator('.pg summary', {hasText: name}).first().click();
+const to = text => p => p.getByText(text).first().evaluate(e => e.scrollIntoView({block: 'center'}));
+const account = name => p => p.locator('.it', {has: p.locator('b', {hasText: name})}).first().evaluate(e => e.scrollIntoView({block: 'center'}));
+const signing = x => d => { d.app.sandbox.signing = x };
+const runs = (state, problem, changed) => d => {
+  for (const list of [d.app.accounts, d.state.computers[0].accounts]) Object.assign(list.find(a => a.id === 'a4'), {runs: state, problem, ...(state === 'off' && problem && {models: [], signedIn: false})});
+  d.app.starts = {a4: {file: 'D:\\models\\a-folder-with-a-really-long-name-for-a-model\\start-the-large-model-with-everything-it-needs.ps1', args: '-Size large', changed: !!changed}};
+  d.state.sessions[4].state = 'idle';
+};
+const full_ = (used, room = {}) => d => { d.state.sessions[1].context = {used, size: 200000, stop: 167000, fixed: 14000, tools: Math.round(used / 4)}; d.state.rooms = {'claude/m1': room} };
+// A manager with its tasks, and what a session it started told it.
+const led = tasks => d => { Object.assign(d.state.sessions[0], {role: 'manager', tasks: tasks || [{text: 'Find out why the button is too small', state: 'done', note: 'a fixed width in cart.css'}, {text: long, state: 'busy', done: 'the tests pass'}, {text: 'Ask which phones count', state: 'stuck', note: 'nobody answered yet'}, {text: 'Open a pull request', state: 'todo'}]}); d.state.sessions[1].parent = 's1' };
+const leading = [['user', {text: 'Make the order button work on small screens'}], ['text', {text: 'I start with the cause.'}], ['done', {ms: 9000}],
+  ['user', {from: 's2', by: 'Workmate', text: 'This comes from Workmate, not from the user. A session that you gave work has ended its turn:\ns2 "Write a file hello.txt"\n\nThe button has a fixed width in cart.css.'}], ['text', {text: 'That is the cause.'}], ['user', {from: 'gone', by: 'Workmate', text: 'It is done.'}]];
+// A coordinator of the folder of all clients, with threads in the folders in it.
+const crew = (...own) => d => {
+  const all = own.length ? own : ['s1', 's2', 's3', 's4', 's6'];
+  d.state.sessions.push(session('s0', 'Coordinator of clients', 'idle', 2, {effort: 'medium', folder: root + '\\clients', role: 'coordinator', place: 'sandbox'}));
+  for (const s of d.state.sessions) if (all.includes(s.id)) s.parent = 's0';
+};
+const crewTalk = [['user', {text: 'Fix the order button, and see why the start page is slow'}], ['text', {text: 'I start a thread for each.'}],
+  ...[['c1', 's1'], ['c2', 's3'], ['c3', 'gone']].flatMap(([id, to]) => [['tool', {id, tool: 'mcp__workmate__start_session', text: 'a title', detail: 'task: the whole message'}], ['result', {id, ok: true, text: `Started as ${to}. You get a message when it is finished, so do not wait or look for it in this turn.`}]]),
+  ['text', {text: 'Both are at work. I tell you when there is something for you to decide.'}], ['done', {ms: 21000}]];
+const other = async p => {
+  await press(/ ▾$/)(p); const list = p.getByRole('dialog');
+  await list.locator('summary', {hasText: 'Local'}).click(); await list.getByRole('button', {name: 'own-model'}).click();
+  await p.getByText('Another account gets').waitFor();
+};
+const own = {place: 'direct', role: 'manager', kind: 'claude', account: 'agents', model: 'm2', effort: 'high'}, at = path => 'f/' + encodeURIComponent(path);
+const starts = (x, name = 'work/clients/webshop') => d => { d.state.starts = {[name]: x} };
+const begins = (...want) => async p => { // what the page of a new session shows
+  const got = [await p.locator('.pg .mdl').innerText(), await p.getByLabel('Where it works').inputValue(), await p.getByLabel('Kind of session').inputValue()];
+  if (want.some((w, i) => !got[i].includes(w))) throw new Error('a new session begins with ' + got.join(', '));
+};
+const bin = text => async p => { await p.getByRole('button', {name: / this folder$/}).click(); await p.getByRole('dialog').getByText(text).first().waitFor() };
+const lots = {files: 48211, bytes: 2.4e9, more: true, rules: 2, sessions: ['s1', 's2', 's3'], unsafe: [{path: shop, changed: 3, commits: 12}, {path: deep, commits: 1, alone: true}, {path: deep + '\\other', problem: 'Workmate could not see whether everything in it is on GitHub'}]};
+const toGitHub = p => p.getByRole('heading', {name: 'GitHub'}).evaluate(e => e.scrollIntoView());
+const states = {
+  'list': {},
+  'list-empty': {data: d => { d.state.sessions = [] }},
+  'list-unfolded': {data: d => { d.state.sessions = d.state.sessions.slice(1, 3) }, act: async p => { await p.locator('#list summary', {hasText: /^private/}).click(); await p.locator('#list summary', {hasText: /^school/}).click(); await p.getByText('No folders in it').waitFor() }},
+  'list-project': {act: async p => { await p.locator('#list summary', {hasText: /^bakery/}).click(); await p.getByText('No sessions yet').waitFor() }},
+  'list-folder-problem': {on: 'phone', data: d => { d.state.sessions = []; d.inIt = {} }, act: p => p.getByText('cannot be read').first().waitFor()},
+  'first-folder': {on: 'window', data: d => { d.app.folders = []; d.state.sessions = []; d.state.computers[0].folders = d.state.computers[0].rights = [] }},
+  'list-waiting-device': {data: d => { d.state.devices.push({id: 'p2', name: 'tablet', owner: 'me@example.com', waiting: true}) }},
+  'list-this-device-waits': {on: 'phone', data: d => { d.me.waiting = true }},
+  'session': {at: 's/s2'},
+  'session-where': {at: 's/s1', act: p => p.locator('#head details').evaluate(d => { d.open = true })},
+  'session-focus': {at: 's/s3', talk: busy, act: focus},
+  'session-focus-asks': {at: 's/s1', talk: asks(), act: focus},
+  'session-focus-unfolded': {at: 's/s3', talk: busy, act: async p => { await focus(p); await p.locator('.run button').last().click() }},
+  // A finished turn on a wide screen, with remarks between the steps.
+  'session-wide': {at: 's/s2', on: 'window', width: 1700, talk: [...talk.slice(0, -1), ['user', {text: 'yes'}], ['text', {text: 'I put your answer in the ticket, and read how it goes on.'}],
+    ['tool', {id: 'v1', tool: 'Bash', text: 'cd /work/webshop; grep -rniE "approved" $(git ls-files) | head', detail: 'command: cd /work/webshop; grep -rniE "approved" $(git ls-files) | head\ndescription: Look for the approval in the files'}], ['result', {id: 'v1', ok: true, text: 'ok'}],
+    ['text', {text: 'It is not in the ticket. I look for the cause first.'}], ...tool('v2', 'Read', 'ticket.md', true), ...tool('v3', 'mcp__workmate__read_note', '', true), ...tool('v4', 'Bash', 'false', false),
+    ['text', {text: words.split('\n').slice(0, 14).join('\n')}], ['done', {ms: 58000}]]},
+  // What comes in while focus is on: an open question shows, an answered one
+  // folds, an unfolded run stays so, and /focus again brings every step back.
+  'session-focus-live': {at: 's/s1', talk: busy, act: async p => {
+    await focus(p);
+    const wrong = await p.evaluate(() => {
+      const bad = [], must = (ok, what) => ok || bad.push(what), log = $('log'), runs = () => [...log.querySelectorAll('.run')], last = () => runs().at(-1).textContent;
+      const come = (...events) => add(events.map(([kind, more]) => ({seq: ses.last + 1, kind, ...more})).map((e, i) => ({...e, seq: e.seq + i})));
+      const n = runs().length;
+      come(['ask', {id: 'l1', tool: 'Bash', text: 'npm test'}]);
+      must(log.querySelector('.ask')?.checkVisibility(), 'an open question is hidden');
+      come(['answer', {id: 'l1', ok: true, by: 'phone'}], ['result', {id: 'b5', ok: false, text: 'no'}], ['tool', {id: 'l2', tool: 'Read', text: 'cart.js'}]);
+      must(runs().length === n && /3 steps.*Ran 1 command, read 1 file, changed 1 file.*1 failed/.test(last()), 'an answered question does not fold: ' + last());
+      must(!ses.asks.get('l1').checkVisibility(), 'an answered question still shows');
+      runs().at(-1).firstChild.click();
+      come(['tool', {id: 'l3', tool: 'Read', text: 'cart.css'}]);
+      must(runs().at(-1).open && ses.tools.get('l3').checkVisibility(), 'an unfolded run folds by itself');
+      come(['done', {text: 'something broke'}]);
+      must(log.querySelector('.bad:not(.r)')?.checkVisibility(), 'an error is hidden');
+      setFocus(false);
+      must(!runs().length && [...log.children].every(e => e === ses.partial || e.checkVisibility()), 'not every step is back');
+      setFocus(true);
+      return bad;
+    });
+    if (wrong.length) throw new Error(wrong.join('; '));
+  }},
+  'session-commands': {at: 's/s2', act: p => p.getByLabel('Message').fill('/')},
+  'session-asks': {at: 's/s1', talk: asks()},
+  'session-asks-more-rights': {at: 's/s1', talk: asks({here: true, tool: 'Setup', detail: 'webshop: agents, push: no to ask'})},
+  'words': {at: 's/s2', talk: [['user', {text: 'What did you find?'}], ['text', {text: words}], ['done', {ms: 9000}]], act: async p => {
+    // Nothing of it runs, is fetched, or leads somewhere it does not say.
+    const got = await p.evaluate(() => [document.querySelectorAll('#log img, #log script').length, [...document.querySelectorAll('#log a')].map(a => a.href + a.parentElement.textContent.includes(` (${a.host})`)).join(' ')].join(' '));
+    const want = '0 https://github.com/example/webshop/pull/12true https://example.com/a/pagefalse https://example.org/logintrue https://example.org/secret.pngtrue';
+    if (got !== want) throw new Error('what an agent writes became: ' + got);
+    if (/\*\*|\|--/.test(await p.locator('#log .a').first().innerText())) throw new Error('loose signs of markdown');
+  }},
+  'words-top': {at: 's/s2', talk: [['user', {text: 'What did you find?'}], ['text', {text: words}], ['done', {ms: 9000}]], act: p => p.locator('#log').evaluate(l => new Promise(r => requestAnimationFrame(() => { l.scrollTop = 0; r() })))},
+  'words-coming-in': {at: 's/s3', talk: talk.slice(-1), act: async p => {
+    // Piece by piece, no loose signs flash by, and the end is the same as in one go.
+    const wrong = await p.evaluate(async words => {
+      const s = ses, frame = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      for (let i = 0; i < words.length; i += 1) { partial(words.slice(0, i)); const t = [...s.partial.querySelectorAll('p, li, td, th, h3')].map(e => e.innerText).join(' '); if (/\*\*|^\||`/.test(t)) return 'loose signs at ' + JSON.stringify(words.slice(Math.max(0, i - 20), i)) }
+      partial(''); for (let i = 0; i < words.length; i += 7) on.delta({session: s.id, text: words.slice(i, i + 7)});
+      await frame(); const whole = s.partial.innerHTML; if (whole !== prose(words).innerHTML) return 'it ends up different';
+      // Text made to be slow may not keep the page busy.
+      const from = performance.now(); for (const x of ['**a ', '[a](', '`a ``', '*a _b ~~', '> ', '| ', '- '].map(x => x.repeat(20000)).concat('> '.repeat(500) + 'a', Array.from({length: 200}, (_, i) => ' '.repeat(i * 2) + '- a').join('\n'))) prose(x);
+      const ms = performance.now() - from; if (ms > 3000) return 'slow: ' + Math.round(ms) + ' ms';
+      partial(words.slice(0, words.indexOf('2. **Check') + 12)); const l = document.querySelector('#log'); l.scrollTop = l.scrollHeight;
+    }, words);
+    if (wrong) throw new Error(wrong);
+  }},
+  'steps': {at: 's/s2', talk: steps},
+  'steps-open': {at: 's/s2', talk: steps, act: async p => { for (const n of [0, 1, 3]) await p.locator('.ln > button').nth(n).click() }},
+  'far-run': {at: 's/s1', talk: asks({computer: 'c2', tool: 'Run', text: 'npm test', detail: 'npm test -- --run order-button --reporter dot --coverage --a-flag-that-goes-on-for-a-while\nin /home/me/webshop'}), act: p => p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight })},
+  'far-read': {at: 's/s1', talk: asks({computer: 'c1', tool: 'Read', text: notes, detail: notes}), act: p => p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight })},
+  'ask-kinds': {at: 's/s1', talk: asks({tool: 'Bash', text: 'mkdir', detail: 'command: mkdir -p /tmp/src && cd /tmp/src && for f in docs/a.md docs/b.md; do curl -fsSL "https://raw.example.com/x/$f"; done', kinds: ['run mkdir', 'site raw.example.com']}), act: p => p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight })},
+  'ask-kinds-many': {at: 's/s2', talk: asks({tool: 'Bash', text: 'npm test', detail: 'command: npm run a-script-with-a-long-name && git fetch', kinds: ['run git fetch', 'run git log', 'run npm run a-script-with-a-long-name-that-goes-on-for-a-while', 'site raw.a-site-with-a-very-long-name.example.com', 'tool mcp__tickets__close_ticket', 'write']}), act: p => p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight })},
+  'ask-files': {at: 's/s1', talk: asks({tool: 'Files', text: '2 files', detail: 'in: ' + notes + '\n\nplan.txt (changed)\nnew/tool (new, a program)\n\ndiff --git a/plan.txt b/plan.txt\n--- a/plan.txt\n+++ b/plan.txt\n@@ -1 +1,2 @@\n one\n+two\n\nThe agent says: The plan has a second step.', kinds: ['back']}), act: p => p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight })},
+  'ask-kinds-github': {at: 's/s1', talk: asks({tool: 'GitHub', text: 'change an issue', detail: 'change an issue in me/webshop\nPATCH /repos/me/webshop/issues/7\n\nbody:\n    The button is too small on a phone.\n\nlabels:\n    ["bug"]', kinds: ['issues me/webshop', 'labels me/webshop']}), act: p => p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight })},
+  'ask-once': {at: 's/s1', talk: asks({tool: 'Bash', text: 'sh', detail: 'command: sh -c "$(cat x)"'}), act: p => p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight })},
+  'ask-kept': {at: 's/s1', talk: [...asks({tool: 'Bash', text: 'git fetch', detail: 'command: git fetch', kinds: ['run git fetch']}), ['answer', {id: 'q2', ok: true, by: 'desktop', keep: 'always'}]]},
+  'far-answered': {at: 's/s1', talk: [...asks({computer: 'c2', tool: 'Run', text: 'npm test -- --run order-button --reporter dot', detail: 'npm test -- --run order-button --reporter dot'}), ['answer', {id: 'q2', ok: true, by: 'phone'}]]},
+  'steps-ask': {at: 's/s1', talk: asks({tool: 'mcp__tickets__close_ticket', text: 'order button', detail: 'ticket: 12\nreason: the button works on small screens'})},
+  'session-failed': {at: 's/s4', talk: [...talk, ['done', {text: 'Not logged in. Run /login first.'}]]},
+  'session-stopped-midway': {at: 's/s4', talk: [...talk, ['stopped', {text: 'the app was closed'}]]},
+  'session-computer-off': {at: 's/s7'},
+  'session-put-away': {at: 's/s2', act: press('Archive or delete')},
+  'models': {at: 's/s2', act: press(/ ▾$/)},
+  'models-own': {at: 's/s5', act: press(/ ▾$/)},
+  'context': {at: 's/s2', data: full_(48000)},
+  'context-open': {at: 's/s2', data: full_(48000), act: press(/^Context/)},
+  'context-manual': {at: 's/s2', data: full_(150000, {manual: true}), act: press(/^Context/)},
+  'context-near': {at: 's/s2', data: full_(150000, {manual: true})},
+  'context-compacting': {at: 's/s2', data: d => { full_(150000)(d); d.state.sessions[1].compacting = true }},
+  'context-size-unknown': {at: 's/s5', data: d => { d.state.sessions[4].context = {used: 23000} }, act: press(/^Context/)},
+  'fits-not': {at: 's/s2', data: full_(48000), act: p => p.getByLabel('Message').fill('word '.repeat(160000))},
+  'fits-in-part': {at: 's/s2', data: full_(48000), act: other},
+  'fits-smaller-model': {at: 's/s5', data: d => { const [a] = d.state.computers[0].accounts.filter(a => a.id === 'a4'); a.models = [...a.models, {id: 'small', name: 'small-model', size: 32768}]; d.state.sessions[4].context = {used: 48000, size: 65536}; d.state.sessions[4].state = 'idle' }, act: async p => { await press(/ ▾$/)(p); await p.getByRole('dialog').getByRole('button', {name: /^small-model/}).click(); await p.getByText('Compact it before').waitFor() }},
+  'context-compacted': {at: 's/s2', data: full_(9000), talk: [...talk, ['compacted', {ok: true, before: 150000, after: 9000, text: 'The person wants a file and a test run.'}], ['compacted', {text: 'the agent gave no summary'}]], act: press(/compacted by you/)},
+  'diagnostics': {at: 'd/s1'},
+  'diagnostics-turn': {at: 'd/s1', act: p => p.locator('.diag summary').nth(1).click()},
+  'diagnostics-wrong': {at: 'd/s1', act: async p => { await p.locator('.diag summary').nth(2).click(); await p.locator('.diag summary').nth(2).evaluate(e => e.scrollIntoView()) }},
+  'diagnostics-one-turn': {at: 'd/s2', data: d => { d.report.turns = [d.report.turns[3]]; d.report.count = 1; d.report.bad = 0 }},
+  'diagnostics-empty': {at: 'd/s2', data: d => { d.report = {turns: [], count: 0, bad: 0, total: {}, tools: []} }},
+  'diagnostics-all': {at: 'diagnostics'},
+  'diagnostics-all-empty': {at: 'diagnostics', data: d => { d.fleet = [] }},
+  'message-too-long': {at: 's/s2', data: full_(9000, {size: 20000}), act: p => p.getByRole('textbox', {name: 'Message'}).fill('word '.repeat(16000))},
+  'session-asks-note': {at: 's/s1', talk: asks({tool: 'Notes', text: 'Change skill review', detail: 'Change skill review, for every folder\n\n- Look again.\n+ Look at your work again.\n\nThe agent says: this was missing'})},
+  'lead': {at: 's/s1', data: led(), talk: leading},
+  'lead-open': {at: 's/s1', data: led(), talk: leading, act: async p => { await p.locator('.tasks summary').click(); if (await p.evaluate(() => { const at = q => document.querySelector('.tasks ' + q).getBoundingClientRect().left; return Math.abs(at('summary') - at('li')) > 1 })) throw new Error('the title of the tasks is not above them'); await p.locator('.ln > button', {hasText: /Report.*Write a file/}).first().click() }},
+  'lead-no-tasks-yet': {at: 's/s1', data: led([])},
+  'lead-asks-merge': {at: 's/s1', data: led(), talk: asks({tool: 'Merge', text: 'example/webshop#12', detail: 'Order button on small screens\nexample/webshop#12, into main\nchecks: passed\nlast commit: 0123456789ab'})},
+  'lead-asks-session': {at: 's/s1', data: led(), talk: asks({tool: 'Sessions', text: 'a session directly on the computer', detail: 'Start a session in ' + deep + '\nIt works directly on the computer, outside the sandbox.'})},
+  'led': {at: 's/s2', data: led(), talk: [['user', {from: 's1', by: long, text: 'Make the button larger.'}], ...talk.slice(1, 4)]},
+  'list-lead': {data: led()},
+  'crew': {at: 's/s0', data: crew(), talk: crewTalk, act: async p => {
+    const n = await p.locator('#log .th').count(); if (n !== 3) throw new Error(`${n} cards of threads, not 3`);
+    await p.locator('#log .th', {hasText: 'Make the order button'}).waitFor();
+  }},
+  'crew-wide': {at: 's/s0', on: 'window', width: 1500, data: crew(), talk: crewTalk},
+  'crew-wide-empty': {at: 's/s0', on: 'window', width: 1500, data: crew('none')},
+  'crew-wide-thread': {at: 's/s0', on: 'window', width: 1500, data: crew(), talk: crewTalk, act: async p => {
+    await p.locator('#threads .row', {hasText: 'Look at the slow'}).click(); await p.locator('#threads .row[aria-current=true]', {hasText: 'Look at the slow'}).waitFor(); await p.locator('.head h2', {hasText: 'Look at the slow'}).waitFor();
+  }},
+  'crew-threads': {at: 's/s0', data: crew(), talk: crewTalk, act: async p => { await p.getByRole('button', {name: /^Threads/}).click(); await p.locator('main .list .row').first().waitFor() }},
+  'crew-threads-empty': {at: 't/s0', data: crew('none')},
+  'crew-thread': {at: 't/s0', data: crew(), act: async p => {
+    await p.locator('main .row', {hasText: 'Make the order'}).click(); await p.locator('#log .u').first().waitFor();
+    await p.getByRole('button', {name: 'Coordinator', exact: true}).click(); await p.locator('.head h2', {hasText: 'Coordinator of'}).waitFor(); await p.goBack(); await p.locator('.head h2', {hasText: 'Make the order'}).waitFor();
+  }},
+  // The balloon of a folder: a coordinator that is not there yet, and one that is.
+  'lead-new': {act: async p => { await balloon(p); await p.getByText('Say what has to be done in clients').waitFor(); if (!/medium/.test(await p.locator('.who .mdl').innerText())) throw new Error('not on medium') }},
+  'lead-new-text': {at: 'c/' + encodeURIComponent(deep), act: p => p.getByRole('textbox', {name: 'Message'}).fill(long + '\n' + long)},
+  'lead-new-models': {at: 'c/' + encodeURIComponent(root), act: async p => {
+    await press(/ ▾$/)(p); await p.getByRole('dialog').getByRole('button', {name: /^Sonnet/}).click();
+    if (!/Sonnet.*medium/.test(await p.locator('.who .mdl').innerText())) throw new Error('another model, another effort'); await press(/ ▾$/)(p);
+  }},
+  'lead-new-off': {at: 'c/' + encodeURIComponent(root), data: d => { for (const c of d.state.computers) c.online = false }},
+  'lead-open': {data: crew(), act: async p => { await balloon(p); await p.locator('.head h2', {hasText: 'Coordinator of clients'}).waitFor(); await p.locator('#log').waitFor() }},
+  'lead-list': {data: crew()},
+  'new-manager': {at: 'new', act: p => p.getByRole('combobox', {name: 'Kind of session'}).selectOption('manager')},
+  'message-skills': {at: 's/s2', act: p => p.getByRole('textbox', {name: 'Message'}).pressSequentially('/re')},
+  'notes': {at: 'notes'},
+  'notes-changed': {at: 'notes', on: 'window', data: d => { d.app.changed = 2 }, act: p => p.getByText('A file changed').waitFor()},
+  'settings-notes-changed': {at: 'settings', on: 'window', data: d => { d.app.changed = 2 }, act: to('Instructions, skills and memory')},
+  'note-files': {at: 'note/skill//review', act: async p => { await unfold('count-the-lines')(p); await to('git diff')(p) }},
+  'notes-empty': {at: 'notes', data: d => { d.state.notes = [] }},
+  'notes-may-not': {at: 'notes', on: 'phone', data: d => { d.me.mayApprove = false }},
+  'note': {at: 'note/skill//review'},
+  'note-older': {at: 'note/skill//review', act: async p => { await unfold('Older versions')(p); await to('Look at it')(p) }},
+  'note-new': {at: 'note/new'},
+  'new': {at: 'new'},
+  'new-in-folder': {at: 'new/' + encodeURIComponent(root + '\\school')},
+  'new-folder': {at: 'new/' + encodeURIComponent(shop), act: async p => { await press('New folder')(p); await p.getByLabel('Name of the new folder').fill('a-new-one') }},
+  'new-folder-github': {at: 'new/' + encodeURIComponent(shop), on: 'window', act: async p => {
+    await press('New folder')(p); await p.getByLabel('What the new folder is for').selectOption('github'); await p.getByLabel('Name of the new folder').fill('school');
+    if (await p.getByLabel('What the new folder is for').locator('option').count() !== 3) throw new Error('a choice is missing');
+  }},
+  'new-needs-sign-in': {at: 'new', pick: {account: 'a2', model: 'm1', effort: 'high'}},
+  'new-no-folder': {at: 'new', data: d => { for (const c of d.state.computers) c.folders = [] }},
+  'new-from-start': {at: 'new/' + encodeURIComponent(deep), data: starts(own), act: begins('Sonnet 5.6 · high · agents', 'direct', 'manager')},
+  // What the rules do not allow, or an account that is gone, is not taken.
+  'new-start-not-allowed': {at: 'new/' + encodeURIComponent(root), data: starts(own, 'work'), act: begins('Opus 5.6 · medium', 'sandbox', 'manager')},
+  'new-other-folder': {at: 'new/' + encodeURIComponent(root), data: starts(own), act: async p => {
+    await begins('Opus 5.6 · medium', 'sandbox', '')(p);
+    await p.getByRole('combobox', {name: 'Folder', exact: true}).selectOption({label: 'work / clients / webshop'}); await begins('Sonnet 5.6 · high · agents', 'direct', 'manager')(p);
+    await p.getByLabel('Kind of session').selectOption(''); await p.getByRole('combobox', {name: 'Folder', exact: true}).selectOption({label: 'work'}); await begins('Opus 5.6', 'sandbox', '')(p);
+  }},
+  'folder': {at: at(shop), data: starts(own)},
+  'folder-rules': {at: at(shop), data: starts(own), act: p => p.getByRole('heading', {name: 'Rules'}).evaluate(e => e.scrollIntoView())},
+  'folder-notes': {at: at(shop), data: d => { starts(own)(d); d.state.notes[2].folder = 'work/clients/webshop' }, act: to('See all')},
+  // GitHub or not, and deleting a folder.
+  'folder-github': {at: at(shop), act: toGitHub},
+  'folder-github-follows': {at: at(root + '\\school'), data: d => { d.folder = {git: false, empty: true} }, act: toGitHub},
+  'folder-github-from-above': {at: at(deep), data: d => { d.folder = {git: false} }, act: toGitHub},
+  'folder-github-looking': {at: at(root + '\\school'), on: 'window', data: d => { d.folder = 'wait' }, act: toGitHub},
+  'folder-github-choose': {at: at(root + '\\school'), on: 'window', act: async p => { await press('Add a repository')(p); await p.locator('.repos input').waitFor(); await toGitHub(p) }},
+  'folder-github-itself': {at: at(notes), on: 'window', data: d => { d.folder = {git: true, repos: ['example/a-repository-with-a-name-that-is-really-too-long-for-a-phone']} }, act: async p => { await p.getByText('On GitHub: ').waitFor(); await toGitHub(p) }},
+  'folder-local': {at: at(notes), data: d => { d.app.folders[2].local = d.state.computers[0].rights[2].local = true; d.folder = {git: true} }, act: toGitHub},
+  'folder-local-empty': {at: at(notes), on: 'window', data: d => { d.app.folders[2].local = true; d.folder = {git: false, empty: true} }, act: async p => { await p.getByRole('button', {name: 'Begin with git here'}).waitFor(); await toGitHub(p) }},
+  'folder-local-repo': {at: at(shop), data: d => { for (const l of [d.app.folders, d.state.computers[0].rights]) l.push({...l[1], path: shop + '\\webshop', repos: undefined, local: true}) }, act: toGitHub},
+  'folder-delete-place': {at: at(deep), act: to('Delete')},
+  'folder-delete': {at: at(root + '\\school'), on: 'window', data: d => { d.contents = {files: 12, bytes: 34000} }, act: bin('What goes away')},
+  'folder-delete-looking': {at: at(root + '\\school'), on: 'window', data: d => { d.contents = 'busy' }, act: bin('Looking at')},
+  'folder-delete-full': {at: at(shop), on: 'window', data: d => { d.contents = lots }, act: bin('What goes away')},
+  'folder-delete-narrow': {at: at(shop), on: 'window', width: 420, data: d => { d.contents = {...lots, busy: ['s3']} }, act: bin('What goes away')},
+  'folder-delete-may-not': {at: at(shop), on: 'window', data: d => { d.contents = {why: 'this folder holds sign-ins or more than work, so Workmate does not delete it'} }, act: bin('holds sign-ins')},
+  'folder-unlink': {at: at('E:\\loose\\an-old-test-folder'), on: 'window', data: d => { d.app.folders.push({...d.app.folders[2], path: 'E:\\loose\\an-old-test-folder'}); d.state.computers[0].rights = d.app.folders; d.contents = {loose: true, files: 3, bytes: 900} }, act: bin('Deleting takes away')},
+  'folder-usual': {at: at(root)},
+  'folder-follows': {at: at(deep), data: starts(own)},
+  'folder-follows-rules': {at: at(deep), data: starts(own), act: to('See all')},
+  'folder-model-gone': {at: at(notes), data: starts({...own, place: 'direct'}, 'work')},
+  'folder-model-gone-usual': {at: at(root), data: starts(own, 'work')},
+  'folder-models': {at: at(shop), act: press(/ ▾$/)},
+  'folder-may-not': {at: at(shop), on: 'phone', data: d => { d.me.mayApprove = false; starts(own)(d) }},
+  'folder-computer-off': {at: at(shop), data: d => { d.state.computers[0].online = false }},
+  'folder-changed': {at: at(shop), act: async p => {
+    // A choice shows at once, and the page keeps its place.
+    await p.getByLabel('Kind of session').selectOption('manager'); await p.getByRole('button', {name: 'Back to usual'}).waitFor();
+    if (await p.getByLabel('Kind of session').inputValue() !== 'manager') throw new Error('the choice is lost');
+    if (!await p.evaluate(() => { const y = document.querySelector('.pg').scrollTop = 300; redraw(); return document.querySelector('.pg').scrollTop === y })) throw new Error('drawn again, the page lost its place');
+    await p.getByRole('button', {name: 'Back to usual'}).click(); await p.getByText('Nothing is chosen yet').waitFor();
+    await p.getByRole('button', {name: 'Write instructions'}).click(); await p.getByRole('textbox', {name: 'Text', exact: true}).waitFor();
+    if (await p.getByLabel('For which folder').inputValue() !== 'work/clients/webshop') throw new Error('the instructions are for another folder');
+    await p.getByRole('button', {name: 'Back', exact: true}).click(); await p.getByRole('heading', {name: 'Settings of webshop'}).waitFor();
+  }},
+  'settings': {at: 'settings'},
+  'settings-empty': {at: 'settings', data: d => { d.app.folders = []; d.app.accounts = []; d.app.github = false; d.app.sandbox = {}; for (const c of d.state.computers) c.accounts = c.rights = [] }},
+  'settings-own-rules': {at: 'settings', on: 'window', act: to('Own rules for a folder')},
+  'settings-folder': {at: 'settings', act: unfold('webshop')},
+  'settings-models': {at: 'settings', on: 'window', act: async p => { await unfold('webshop')(p); await p.locator('summary:visible', {hasText: 'Per model'}).nth(1).click(); await p.locator('summary:visible', {hasText: 'Per model'}).nth(1).evaluate(e => e.scrollIntoView()) }},
+  'settings-models-phone': {at: 'settings', on: 'phone', act: async p => { await unfold('webshop')(p); await p.locator('summary:visible', {hasText: 'Per model'}).nth(1).click(); await p.locator('summary:visible', {hasText: 'Per model'}).nth(1).evaluate(e => e.scrollIntoView()) }},
+  'settings-vpn': {at: 'settings', on: 'window', data: d => { d.app.vpn = {name: 'a-made-up-place.conf', ready: true} }, act: to('VPN')},
+  'settings-vpn-problem': {at: 'settings', on: 'window', data: d => { d.app.vpn = {name: 'a-made-up-place.conf', all: true, problem: 'The VPN does not connect. Choose the file again, or a new one from your provider.'} }, act: to('VPN')},
+  'settings-vpn-empty': {at: 'settings', on: 'window', act: to('VPN')},
+  'new-asks-first': {at: 'new/' + encodeURIComponent(shop), data: d => { const w = d.state.computers[0].rights[1].who; for (const id of ['a1', 'a2']) w[id] = {...w[id], use: 'ask'} }},
+  'session-asks-to-start': {at: 's/s1', talk: asks({tool: 'Start', text: 'ChatGPT with GPT-A', detail: 'ChatGPT with GPT-A wants to work in:\n\n' + shop + '\n\nIt can then read this folder and all that is below it, and its provider sees what it reads. Yes counts for this session.'})},
+  'settings-auto': {at: 'settings', on: 'window', data: d => { d.app.folders[1].direct = true; d.app.folders[1].always = {a1: ['auto', 'run git fetch']} }, act: async p => { await unfold('webshop')(p); await p.locator('button:visible', {hasText: 'Auto mode'}).first().evaluate(e => e.scrollIntoView()) }},
+  'settings-auto-off': {at: 'settings', on: 'window', act: async p => { await unfold('webshop')(p); await p.locator('button:visible', {hasText: 'Auto mode'}).first().evaluate(e => e.scrollIntoView()) }},
+  'settings-auto-phone': {at: 'settings', on: 'phone', data: d => { d.state.computers[0].rights[1].always = {a1: ['auto']} }, act: async p => { await unfold('webshop')(p); await p.locator('button:visible', {hasText: 'Auto mode'}).first().evaluate(e => e.scrollIntoView()) }},
+  'session-auto': {at: 's/s1', data: d => { for (const c of d.state.computers) for (const f of c.rights || []) f.always = {a1: ['auto'], a2: ['auto']} }},
+  'settings-always': {at: 'settings', on: 'window', data: d => { d.app.folders[1].direct = true; d.app.folders[1].always = {a1: ['run git fetch', 'site raw.a-site-with-a-very-long-name.example.com', 'tool mcp__tickets__close_ticket']} }, act: async p => { await unfold('webshop')(p); const s = p.locator('summary:visible', {hasText: 'Without a question'}).first(); await s.click(); await s.evaluate(e => e.scrollIntoView()) }},
+  'settings-always-all': {at: 'settings', on: 'window', data: d => { d.app.folders[1].direct = true; d.app.folders[1].always = {a1: ['*']} }, act: async p => { await unfold('webshop')(p); const s = p.locator('summary:visible', {hasText: 'Without a question'}).first(); await s.click(); await s.evaluate(e => e.scrollIntoView()) }},
+  'settings-always-phone': {at: 'settings', on: 'phone', data: d => { d.state.computers[0].rights[1].always = {a1: ['run git fetch', '*']} }, act: async p => { await unfold('webshop')(p); const s = p.locator('summary:visible', {hasText: 'Without a question'}).first(); await s.click(); await s.evaluate(e => e.scrollIntoView()) }},
+  'settings-repos-shown': {at: 'settings', act: unfold('webshop')},
+  'settings-repos-none': {at: 'settings', on: 'window', act: unfold('notes')},
+  'settings-repos-choose': {at: 'settings', on: 'window', act: async p => { await unfold('webshop')(p); await press('Add a repository')(p); await p.locator('.repos input').waitFor() }},
+  'settings-repos-typed': {at: 'settings', on: 'window', act: async p => { await unfold('notes')(p); await press('Add a repository')(p); await p.locator('.repos input').fill('other/thing') }},
+  'settings-repos-no-github': {at: 'settings', on: 'window', data: d => { d.app.github = false }, act: unfold('notes')},
+  'settings-deleted': {at: 'settings', on: 'window', data: d => { d.deleted = [{id: 'x1', path: deep, at: NOW - 3 * MIN}, {id: 'x2', path: root + '\\school', at: NOW - 9000 * MIN}] }, act: async p => { await unfold('Deleted folders')(p); await p.getByText('Remove for good').first().waitFor(); await to('Deleted folders')(p) }},
+  'settings-deleted-none': {at: 'settings', on: 'window', act: async p => { await unfold('Deleted folders')(p); await p.getByText('waits here until').waitFor(); await to('Deleted folders')(p) }},
+  'settings-changes': {at: 'settings', on: 'window', act: async p => { await unfold('Changes of the setup')(p); await p.getByText('Put back').first().waitFor(); await to('Put back')(p) }},
+  'settings-sandbox-busy': {at: 'settings', on: 'window', data: d => { d.app.sandbox = {busy: true} }},
+  'settings-sandbox-problem': {at: 'settings', on: 'window', data: d => { d.app.sandbox = {problem: 'Docker does not answer. Start Docker Desktop, or install it from its own site, and try again.'} }},
+  'settings-accounts': {at: 'settings', act: account('agents')},
+  'settings-signing-paste': {at: 'settings', on: 'window', data: signing({a2: {paste: true}}), act: async p => {
+    // Drawn again, the page keeps its place and what was typed.
+    await p.getByLabel('Code from the page').fill('a-made-up'); await account('agents')(p);
+    if (!await p.evaluate(() => { const at = document.querySelector('.pg').scrollTop; openSettings(); return at > 0 && document.querySelector('.pg').scrollTop === at && document.querySelector('.step input').value === 'a-made-up' })) throw new Error('drawn again, the page lost its place or what was typed');
+  }},
+  'settings-signing-sent': {at: 'settings', on: 'window', data: signing({a2: {paste: true}}), act: async p => { await p.getByLabel('Code from the page').fill('a-made-up-code'); await press('Continue')(p); await to('Checking the code')(p) }},
+  'settings-signing-code': {at: 'settings', on: 'window', data: signing({a3: {code: 'ABCD-EFGHI'}}), act: account('ChatGPT')},
+  'settings-signing-problem': {at: 'settings', on: 'window', data: signing({a2: {paste: true, problem: 'The sign-in did not finish. OAuth error: the code is not valid or it was used before'}}), act: account('agents')},
+  'settings-signed-out': {at: 'settings', data: d => { for (const a of [d.app.accounts[1], d.state.computers[0].accounts[1]]) Object.assign(a, {signedIn: false, models: [], limits: [], problem: 'The sign-in of this account ended. Sign in again.'}) }, act: account('agents')},
+  'settings-own-models': {at: 'settings', on: 'window', act: async p => { await p.getByRole('combobox', {name: 'Kind of account'}).selectOption('own'); await to('Add an account')(p) }},
+  'settings-model-off': {at: 'settings', data: runs('off'), act: account('own server')},
+  'settings-model-starting': {at: 'settings', data: runs('starting'), act: account('own server')},
+  'settings-model-on': {at: 'settings', data: runs('on'), act: async p => { if (await p.getByText('How it starts').count()) await p.getByText('How it starts').click(); await account('own server')(p) }},
+  'settings-model-outside': {at: 'settings', data: runs('outside'), act: account('own server')},
+  'settings-model-wrong': {at: 'settings', data: runs('off', 'It stopped by itself. Start its file by hand once to see why.'), act: account('own server')},
+  'settings-model-changed': {at: 'settings', on: 'window', data: runs('off', '', true), act: account('own server')},
+  'session-model-off': {at: 's/s5', data: runs('off')},
+  'session-model-starting': {at: 's/s5', data: runs('starting')},
+  'new-model-off': {at: 'new/' + encodeURIComponent(notes), data: runs('off'), pick: {account: 'a4', model: 'own-model', effort: ''}},
+  'new-model-not-listed': {at: 'new/' + encodeURIComponent(root), data: runs('off', 'It stopped by itself. Start its file by hand once to see why.')},
+  'settings-far': {at: 'settings', on: 'window', data: d => { d.app.far = d.state.computers[0].far = true }, act: to('Use from sessions')},
+  'settings-far-off': {at: 'settings', on: 'window', act: to('Use from sessions')},
+  'settings-files': {at: 'settings', data: d => { d.state.files = [{id: 'f1', folder: 'webshop', name: 'a-report-with-a-name-that-is-really-long-and-goes-on.pdf', size: 2400000, at: NOW - 5 * MIN, by: 'desktop'}, {id: 'f2', folder: 'notes', name: 'plan.md', size: 900, at: NOW - 90 * MIN, by: 'phone', own: true}] }, act: to('Shared files')},
+  'shared-page': {at: 's/s2', data: pages, talk: sharing},
+  'shared-page-deleted': {at: 's/s2', talk: sharing},
+  'shared-page-list': {at: 'settings', data: pages, act: to('Shared files')},
+  'preview': {at: 's/s2', data: pages, talk: sharing, act: opened},
+  'preview-wide': {at: 's/s2', on: 'window', width: 1700, data: pages, talk: sharing, act: opened},
+  'preview-full': {at: 's/s2', data: pages, talk: sharing, act: async p => {
+    await opened(p); await press('Full screen')(p); await press('Smaller')(p);
+    if (await p.evaluate(() => document.body.classList.contains('full'))) throw new Error('it stays full');
+    await press('Full screen')(p); await p.getByRole('button', {name: 'Smaller'}).waitFor();
+    if (await p.locator('#side, main').evaluateAll(l => l.some(e => e.checkVisibility()))) throw new Error('something is beside a page in full screen');
+  }},
+  'preview-escape': {at: 's/s2', data: pages, talk: sharing, act: async p => {
+    // Out of full screen first, and then out of the preview, also from in the page.
+    await opened(p); await press('Full screen')(p); await p.keyboard.press('Escape'); await p.getByRole('button', {name: 'Full screen'}).waitFor();
+    await p.keyboard.press('Escape'); await p.locator('#pre').waitFor({state: 'hidden'});
+  }},
+  'preview-asks': {at: 's/s1', data: pages, talk: [...asks(), ...sharing.slice(1)], act: opened},
+  'preview-gone': {at: 's/s2', act: async p => { await p.evaluate(() => go('s/s2?page/webshop/gone.html')); await p.getByText('not there any more').waitFor() }},
+  'settings-files-empty': {at: 'settings', act: to('Shared files')},
+  'settings-devices': {at: 'settings', data: d => { d.state.devices.push({id: 'p2', name: 'tablet', owner: 'someone.with.a.long.name@example.com', waiting: true}) }, act: to('Wants to join')},
+};
+
+// ---- The rules ----
+// rules runs in the page and returns what is wrong.
+function rules(touch) {
+  const bad = [], box = e => e.getBoundingClientRect(), name = e => `${e.tagName.toLowerCase()}${e.className ? '.' + String(e.className).trim().replace(/\s+/g, '.') : ''} "${(e.getAttribute('aria-label') || e.placeholder || e.textContent).trim().slice(0, 30)}"`;
+  const top = [...document.querySelectorAll('dialog[open]')].pop() || document.body;
+  const seen = [...top.querySelectorAll('*')].filter(e => e.checkVisibility({visibilityProperty: true}) && box(e).width > 0);
+  const inScroll = e => e.closest('pre, .seg, .tb');
+  for (const e of seen) {
+    const r = box(e), s = getComputedStyle(e);
+    if (!inScroll(e) && (r.right > innerWidth + 1 || r.left < -1)) bad.push('sticks out of the screen: ' + name(e));
+    if (!inScroll(e) && e.scrollWidth > e.clientWidth + 1 && s.overflowX !== 'visible' && s.textOverflow !== 'ellipsis' && !/INPUT|TEXTAREA/.test(e.tagName)) bad.push('wider than its place: ' + name(e));
+  }
+  // One left edge for what is under each other.
+  for (const q of ['.pg', '#log']) for (const c of top.querySelectorAll(q)) {
+    const left = box(c).left + parseFloat(getComputedStyle(c).paddingLeft);
+    for (const e of c.children) if (seen.includes(e) && Math.abs(box(e).left - left) > 1) bad.push('not on the left edge: ' + name(e));
+  }
+  // Controls. Rows of a list may touch; other controls may not.
+  const all = seen.filter(e => e.matches('button, input, select, textarea, summary, a') && !e.closest('.a')), rows = '.row, summary, .m, .i, .ln > button, .pr';
+  if (touch) for (const e of all) if (box(e).height < 43.5) bad.push('too low for a finger: ' + name(e));
+  const loose = all.filter(e => !e.matches(rows) && !e.closest('.cmp, .duo') && !(e.closest('dialog') && e.matches('.shut')));
+  loose.forEach((a, i) => loose.slice(i + 1).forEach(b => {
+    const x = box(a), y = box(b), dx = Math.max(x.left, y.left) - Math.min(x.right, y.right), dy = Math.max(x.top, y.top) - Math.min(x.bottom, y.bottom);
+    if (a.closest('.tabs')) return; // halves of one bar
+    const same = ['#side', '#log'].every(q => a.closest(q) === b.closest(q)) && (e => e(a) === e(b))(e => e.closest('.it, .who, .ask, dialog, .in > div, #fill, .warn, .foot'));
+    if (!same) return;
+    if (Math.max(dx, dy) < 5.5) bad.push(`too close: ${name(a)} and ${name(b)}`);
+    if (dy < 0 && (Math.abs(x.top - y.top) > 1 || Math.abs(x.bottom - y.bottom) > 1)) bad.push(`next to each other, but not level: ${name(a)} and ${name(b)}`);
+  }));
+  // Room between text and the control under it.
+  for (const e of loose) if (e.type !== 'range') { // a slider is lower than where you can touch it
+    let c = e; while (!c.previousElementSibling && c.parentElement.matches('.ops')) c = c.parentElement;
+    const up = c.previousElementSibling;
+    if (up && seen.includes(up) && !up.matches('button, input, select, textarea') && up.textContent.trim() && box(c).top - box(up).bottom > -1 && box(c).top - box(up).bottom < 3.5) bad.push('no room above: ' + name(e));
+  }
+  // What belongs to a row starts at its top, not halfway.
+  for (const it of top.querySelectorAll('.it')) if (seen.includes(it)) {
+    const text = box(it.firstElementChild);
+    for (const e of it.querySelectorAll(':scope > .b, :scope > .ops > .b')) { const r = box(e); if (r.top < text.bottom - 1 && r.top > text.top + 8 && !it.querySelector(':scope > div > input')) bad.push('floats halfway its row: ' + name(e)) }
+  }
+  for (const g of top.querySelectorAll('.it, .ask, dialog, .warn')) if (g.querySelectorAll('.b.main').length > 1) bad.push('more than one main button: ' + name(g));
+  return [...new Set(bad)];
+}
+
+// stand puts made-up answers in the place of the server.
+function stand({drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, contents}) {
+  if (self !== top) return;
+  const live = `event: state\ndata: ${JSON.stringify(state)}\n\n`, answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
+  let line = 0;
+  const heard = new Set;
+  window.fetch = async (url, opts) => {
+    const at = String(url).split('?')[0];
+    if (at === '/api/me') return answer(me);
+    if (at === '/app/status') return answer(app);
+    if (at === '/api/diagnostics') return answer(fleet);
+    if (/\/diagnostics$/.test(at)) return answer(report);
+    if (at === '/app/repos') return answer([...Array(12)].map((_, i) => ({name: 'example/' + ['webshop','notes','website','handbook','a-very-long-name-of-a-repository-that-does-not-fit'][i%5] + (i > 4 ? i : ''), private: i % 2 === 0, old: i === 3, about: i === 1 ? 'Notes about everything that has to be done this year and the next, in one place' : ''})));
+    if (at === '/app/setup') return answer(setup);
+    if (at === '/app/deleted') return answer(deleted || []);
+    if (at === '/app/folder') return folder === 'wait' ? new Promise(() => {}) : answer(folder || {git: false});
+    if (at === '/app/folder/contents') return contents === 'busy' ? new Promise(() => {}) : answer({path: new URL(url, location).searchParams.get('path'), ...contents});
+    if (at === '/app/folder/delete' && opts?.method === 'POST' && contents?.problem) return new Response(contents.problem, {status: 400});
+    if (at === '/app/notes') return answer(app.changed ? drafts : []);
+    if (at === '/api/notes') return answer({notes: state.notes, versions});
+    if (at === '/app/live') return answer({id: String(++line)});
+    if (at.startsWith('/app/live/')) return heard.has(at) ? new Promise(() => {}) : (heard.add(at), new Response(live));
+    if (at === '/api/folders') {
+      const folder = new URL(url, location).searchParams.get('folder'), names = inIt[folder];
+      return names ? answer({folders: names.map(name => ({name})), repo: /webshop|bakery/.test(folder)}) : new Response('This folder cannot be read: access is denied', {status: 502});
+    }
+    if (at === '/api/live') return new Response(new ReadableStream({start: c => c.enqueue(new TextEncoder().encode(live))}));
+    if (/^\/api\/sessions\/\w+\/events$/.test(at)) return answer({first: 1, last: events.length, events, partial: ''});
+    return answer({});
+  };
+}
+
+(async () => {
+  fs.rmSync(out, {recursive: true, force: true}); fs.mkdirSync(out, {recursive: true});
+  const browser = await chromium.launch(), wrong = [], jobs = [], took = {phone: [], window: []};
+  const looks = {phone: {viewport: {width: 360, height: 780}, colorScheme: 'dark', hasTouch: true, isMobile: true, deviceScaleFactor: 2}, window: {viewport: {width: 1000, height: 780}, colorScheme: 'light', deviceScaleFactor: 1.5}};
+  for (const [name, s] of Object.entries(states)) for (const on of Object.keys(looks)) if ((!s.on || s.on === on) && name.includes(only)) jobs.push([name, s, on]);
+  const shoot = async ([name, s, on]) => {
+    const context = await browser.newContext({...looks[on], ...(s.width ? {viewport: {width: s.width, height: 950}} : {}), reducedMotion: 'reduce', locale: 'en-GB', timezoneId: 'UTC'}), p = await context.newPage(), id = `${on}-${name}`;
+    p.setDefaultTimeout(8000);
+    p.on('pageerror', e => wrong.push([id, e.message]));
+    try {
+      const d = clone(full); if (on === 'window') Object.assign(d.me, {id: 'c1', name: 'desktop', mayApprove: false});
+      s.data?.(d);
+      d.inIt ||= inIt;
+      d.events = (s.talk || talk).map(([kind, more], i) => ({seq: i + 1, at: NOW, kind, ...more}));
+      await p.clock.setFixedTime(NOW);
+      await p.route('**/*', r => new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: on === 'window' ? page.replace('<html ', '<html data-app ') : page}) : /\/page$/.test(r.request().url()) ? r.fulfill({contentType: 'text/html', body: drawing}) : r.fulfill({status: 204}));
+      await p.addInitScript(stand, d);
+      await p.addInitScript(x => self === top && localStorage.setItem('pick', JSON.stringify(x)), s.pick || {account: 'auto:claude', model: 'm1', effort: 'high'});
+      await p.goto('http://workmate.example/#' + (s.at || ''));
+      await p.locator('#note').waitFor({state: d.me.waiting ? 'visible' : 'hidden'});
+      if (s.at?.startsWith('s/')) await p.locator('#log .u, #log .ln').first().waitFor();
+      if (/^d(\/|iag)/.test(s.at || '')) await p.getByText('Measuring…').waitFor({state: 'detached'});
+      if (s.at?.startsWith('note/')) await p.getByRole('textbox', {name: 'Text', exact: true}).waitFor();
+      await s.act?.(p);
+      await p.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      for (const w of await p.evaluate(rules, on === 'phone')) wrong.push([id, w]);
+      await p.screenshot({path: path.join(out, id + '.png')});
+      took[on].push(id);
+    } catch (e) { wrong.push([id, e.message.split('\n')[0]]) } finally { await context.close() }
+  };
+  const count = jobs.length;
+  await Promise.all(Array.from({length: 4}, async () => { while (jobs.length) await shoot(jobs.shift()) }));
+  // All of them next to each other, to look at in one go.
+  for (const on of Object.keys(took)) for (let i = 0, n = on === 'phone' ? 10 : 6; i * n < took[on].length; i++) {
+    const p = await browser.newPage({viewport: {width: 1900, height: 100}});
+    await p.setContent(`<body style="margin:0;padding:10px;background:#888;display:grid;grid-template-columns:repeat(${on === 'phone' ? 5 : 2},1fr);gap:10px;font:14px monospace">` + took[on].sort().slice(i * n, i * n + n).map(id => `<div>${id}<img style="width:100%;display:block" src="data:image/png;base64,${fs.readFileSync(path.join(out, id + '.png'), 'base64')}"></div>`).join(''));
+    await p.screenshot({path: path.join(out, `all-${on}-${i + 1}.png`), fullPage: true});
+  }
+  await browser.close();
+  // The same mistake shows in many states; say it once.
+  const where = {};
+  for (const [id, w] of wrong.sort()) (where[w] ||= []).push(id);
+  for (const [w, ids] of Object.entries(where)) console.error(`✗ ${w}\n    ${ids.slice(0, 4).join(', ')}${ids.length > 4 ? ` and ${ids.length - 4} more` : ''}`);
+  console.log(`${count} pictures in ${out}, ${Object.keys(where).length} wrong`);
+  process.exit(wrong.length ? 1 : 0);
+})();

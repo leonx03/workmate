@@ -1,294 +1,361 @@
 package server
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
-	"github.com/leonx03/workmate/internal/files"
+	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
 const (
-	waitTime   = time.Hour          // a file without a message goes after this
-	maxUploads = 3 * files.MaxCount // that one device may have waiting; then the oldest goes
-	uploadTime = 10 * time.Minute
+	maxFile  = 100 << 20 // of one shared file
+	maxFiles = 10 << 30  // of all of them together
+	fileTime = 10 * time.Minute
 )
 
-// shelf keeps the files that people add to messages. A page first brings a file
-// and then sends the message that names it. Until then the file waits, and only
-// the device that brought it can use it. Each file is alone in a folder with a
-// name that Workmate made: <session>/<file>/<name>.
-type shelf struct {
-	dir     string
-	mu      sync.Mutex
-	waiting map[string]upload
+// files are the shared files of all folders: a list, and each file under a
+// name of its own.
+type files struct {
+	dir  string
+	mu   sync.Mutex
+	list []wire.File
 }
 
-type upload struct {
-	wire.File
-	device string
-	at     time.Time
-}
-
-const newFiles = "new" // cannot be the name of a session
-
-var errNoFile = errors.New("a file of this message is not on the server any more; add it again")
-
-// openShelf throws away what no message or session belongs to any more.
-func openShelf(dir string, known func(session string) bool) (*shelf, error) {
-	f := &shelf{dir: dir, waiting: map[string]upload{}}
-	if err := os.RemoveAll(filepath.Join(dir, newFiles)); err != nil {
+func openFiles(dir string) (*files, error) {
+	f := &files{dir: dir}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Join(dir, newFiles), 0o700); err != nil {
-		return nil, err
+	b, err := os.ReadFile(filepath.Join(dir, "list.json"))
+	if err == nil {
+		err = json.Unmarshal(b, &f.list)
+	} else if errors.Is(err, os.ErrNotExist) {
+		err = nil
 	}
-	list, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
-	for _, x := range list {
-		if files.GoodID(x.Name()) && !known(x.Name()) {
-			if err := os.RemoveAll(filepath.Join(dir, x.Name())); err != nil {
-				return nil, err
-			}
+	// What a crash left behind has no place in the list.
+	there, err := os.ReadDir(dir)
+	for _, e := range there {
+		if e.Name() != "list.json" && !slices.ContainsFunc(f.list, func(x wire.File) bool { return x.ID == e.Name() }) {
+			os.Remove(filepath.Join(dir, e.Name()))
 		}
 	}
-	return f, nil
+	return f, err
 }
 
-var errTooLarge = errors.New("this file is too large; at most 10 MB")
-
-// add takes a file in for a device.
-func (f *shelf) add(device, name string, r io.Reader) (wire.File, error) {
-	x := wire.File{ID: store.NewID(), Name: files.CleanName(name)}
-	dir := filepath.Join(f.dir, newFiles, x.ID)
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		return x, err
-	}
-	err := func() error {
-		out, err := os.OpenFile(filepath.Join(dir, x.Name), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
-		if err != nil {
-			return err
-		}
-		defer out.Close()
-		if x.Size, err = io.Copy(out, io.LimitReader(r, files.MaxSize+1)); err != nil {
-			return err
-		}
-		if x.Size > files.MaxSize {
-			return errTooLarge
-		}
-		x.Type = imageType(out)
-		return out.Sync()
-	}()
-	if err != nil {
-		os.RemoveAll(dir)
-		return x, err
-	}
+func (f *files) all() []wire.File {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.waiting[x.ID] = upload{x, device, time.Now()}
-	f.tidyLocked(device)
-	return x, nil
+	return append([]wire.File{}, f.list...)
 }
 
-func imageType(f io.ReaderAt) string {
-	head := make([]byte, 512)
-	n, _ := f.ReadAt(head, 0)
-	return files.ImageType(head[:n])
-}
-
-// tidyLocked removes files that no message came for.
-func (f *shelf) tidyLocked(device string) {
-	var mine []upload
-	for id, x := range f.waiting {
-		if time.Since(x.at) > waitTime {
-			f.dropLocked(id)
-		} else if x.device == device {
-			mine = append(mine, x)
-		}
-	}
-	slices.SortFunc(mine, func(a, b upload) int { return a.at.Compare(b.at) })
-	for _, x := range mine[:max(0, len(mine)-maxUploads)] {
-		f.dropLocked(x.ID)
-	}
-}
-
-func (f *shelf) dropLocked(id string) {
-	delete(f.waiting, id)
-	os.RemoveAll(filepath.Join(f.dir, newFiles, id))
-}
-
-// look returns the files that a device brought for a message.
-func (f *shelf) look(device string, ids []string) ([]wire.File, error) {
+func (f *files) get(id string) (wire.File, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(ids) > files.MaxCount {
-		return nil, errors.New("too many files; at most 10 in one message")
+	if i := slices.IndexFunc(f.list, func(x wire.File) bool { return x.ID == id }); i >= 0 {
+		return f.list[i], true
 	}
-	var out []wire.File
-	for i, id := range ids {
-		x, ok := f.waiting[id]
-		if !ok || x.device != device || slices.Contains(ids[:i], id) {
-			return nil, errNoFile
-		}
-		out = append(out, x.File)
-	}
-	return out, nil
+	return wire.File{}, false
 }
 
-// give puts files with a session.
-func (f *shelf) give(session string, list []wire.File) error {
-	if len(list) == 0 {
-		return nil
+func (f *files) save(list []wire.File) error {
+	b, err := json.Marshal(list)
+	if err == nil {
+		err = store.WriteFile(filepath.Join(f.dir, "list.json"), b)
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, x := range list {
-		if _, ok := f.waiting[x.ID]; !ok {
-			return errNoFile // another message was first
-		}
+	if err == nil {
+		f.list = list
 	}
-	if err := os.MkdirAll(filepath.Join(f.dir, session), 0o700); err != nil {
-		return err
-	}
-	for i, x := range list {
-		if err := os.Rename(filepath.Join(f.dir, newFiles, x.ID), filepath.Join(f.dir, session, x.ID)); err != nil {
-			f.takeBack(session, list[:i])
-			return err
-		}
-	}
-	for _, x := range list {
-		delete(f.waiting, x.ID)
+	return err
+}
+
+// errFile is what the one who shares a file did wrong.
+type errFile string
+
+func (e errFile) Error() string { return string(e) }
+
+// goodName keeps to what every system takes as the name of a file.
+func goodName(name string) error {
+	bad := strings.ContainsFunc(name, func(r rune) bool { return strings.ContainsRune(`/\:*?"<>|`, r) || !unicode.IsPrint(r) })
+	stem, _, _ := strings.Cut(strings.ToUpper(name), ".")
+	device := slices.Contains([]string{"CON", "PRN", "AUX", "NUL"}, stem) || len(stem) == 4 && (strings.HasPrefix(stem, "COM") || strings.HasPrefix(stem, "LPT"))
+	if name == "" || len(name) > 200 || bad || device || strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".") || strings.TrimSpace(name) != name {
+		return errFile("this cannot be the name of a shared file; use a plain name without folders")
 	}
 	return nil
 }
 
-// takeBack removes files of a message that could not be stored.
-func (f *shelf) takeBack(session string, list []wire.File) {
-	for _, x := range list {
-		os.RemoveAll(filepath.Join(f.dir, session, x.ID))
-	}
+func (f *files) find(folder, name string) int {
+	return slices.IndexFunc(f.list, func(x wire.File) bool { return x.Folder == folder && strings.EqualFold(x.Name, name) })
 }
 
-// drop removes all files of a session.
-func (f *shelf) drop(session string) error { return os.RemoveAll(filepath.Join(f.dir, session)) }
-
-// open opens a file of a session.
-func (f *shelf) open(session, id string) (*os.File, error) {
-	if !files.GoodID(session) || !files.GoodID(id) {
-		return nil, os.ErrNotExist
+// put keeps a file. A session only replaces a file that it made itself. With
+// beside, a name that is taken gets a number.
+func (f *files) put(x wire.File, beside bool, from io.Reader) (wire.File, error) {
+	if err := goodName(x.Name); err != nil {
+		return x, err
 	}
-	dir := filepath.Join(f.dir, session, id)
-	list, err := os.ReadDir(dir)
-	if err != nil || len(list) != 1 || !list[0].Type().IsRegular() {
-		return nil, os.ErrNotExist
+	x.ID, x.At = store.NewID(), time.Now().UnixMilli()
+	path := filepath.Join(f.dir, x.ID)
+	out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return x, err
 	}
-	return os.Open(filepath.Join(dir, list[0].Name()))
+	kept := false
+	defer func() {
+		if !kept {
+			os.Remove(path)
+		}
+	}()
+	x.Size, err = io.Copy(out, io.LimitReader(from, maxFile+1))
+	if err == nil {
+		err = out.Sync()
+	}
+	if err = errors.Join(err, out.Close()); err != nil {
+		return x, err
+	}
+	if x.Size > maxFile {
+		return x, errFile("this file is larger than 100 MB")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	total := x.Size
+	for _, y := range f.list {
+		total += y.Size
+	}
+	if total > maxFiles {
+		return x, errFile("the shared files take 10 GB, and that is the most; delete some first")
+	}
+	list := slices.Clone(f.list)
+	old := ""
+	if beside {
+		ext := filepath.Ext(x.Name)
+		stem := strings.TrimSuffix(x.Name, ext)
+		for n := 2; f.find(x.Folder, x.Name) >= 0; n++ {
+			x.Name = fmt.Sprintf("%s (%d)%s", stem, n, ext)
+		}
+	} else if i := f.find(x.Folder, x.Name); i >= 0 {
+		if x.Session == "" || list[i].Session != x.Session {
+			return x, errFile("there is a file with this name already; choose another name")
+		}
+		old = list[i].ID
+		list = slices.Delete(list, i, i+1)
+	}
+	if err := f.save(append(list, x)); err != nil {
+		return x, err
+	}
+	kept = true
+	if old != "" {
+		os.Remove(filepath.Join(f.dir, old))
+	}
+	return x, nil
 }
 
-func (s *Server) addFile(w http.ResponseWriter, r *http.Request, c caller) {
-	if r.ContentLength > files.MaxSize {
-		http.Error(w, errTooLarge.Error(), http.StatusRequestEntityTooLarge)
+func (f *files) remove(id string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	i := slices.IndexFunc(f.list, func(x wire.File) bool { return x.ID == id })
+	if i < 0 {
+		return false, nil
+	}
+	if err := f.save(slices.Delete(slices.Clone(f.list), i, i+1)); err != nil {
+		return false, err
+	}
+	os.Remove(filepath.Join(f.dir, id))
+	return true, nil
+}
+
+// send gives a file, always as a download: it may be a page that an agent made.
+func (s *Server) send(w http.ResponseWriter, x wire.File) {
+	f, err := os.Open(filepath.Join(s.files.dir, x.ID))
+	if err != nil {
+		http.Error(w, "this file is gone", http.StatusNotFound)
 		return
 	}
-	http.NewResponseController(w).SetReadDeadline(time.Now().Add(uploadTime))
-	body := &source{r: r.Body}
-	x, err := s.shelf.add(c.id, r.URL.Query().Get("name"), body)
+	defer f.Close()
+	h := w.Header()
+	h.Set("Content-Type", "application/octet-stream")
+	h.Set("Content-Length", strconv.FormatInt(x.Size, 10))
+	h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": x.Name}))
+	h.Set("Content-Security-Policy", "sandbox")
+	h.Set("Cache-Control", "no-store")
+	http.NewResponseController(w).SetWriteDeadline(time.Now().Add(fileTime))
+	io.Copy(w, f)
+}
+
+func (s *Server) kept(w http.ResponseWriter, x wire.File, err error) {
+	var bad errFile
 	switch {
-	case errors.Is(err, errTooLarge):
-		http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
-	case body.err != nil:
-		http.Error(w, "the file did not arrive in full", http.StatusBadRequest)
+	case errors.As(err, &bad):
+		http.Error(w, err.Error(), http.StatusBadRequest)
 	case err != nil:
 		fail(w, err)
 	default:
+		s.pushState()
 		reply(w, x)
 	}
 }
 
-// source remembers whether it was the sender that failed.
-type source struct {
-	r   io.Reader
-	err error
-}
+// ---- For people ----
 
-func (s *source) Read(p []byte) (int, error) {
-	n, err := s.r.Read(p)
-	if err != nil && err != io.EOF {
-		s.err = err
+func (s *Server) download(w http.ResponseWriter, r *http.Request, _ caller) {
+	x, ok := s.files.get(r.PathValue("id"))
+	if !ok {
+		http.Error(w, "this file is gone", http.StatusNotFound)
+		return
 	}
-	return n, err
+	s.send(w, x)
 }
 
-// file gives a file of a session to whoever may read that session. It must
-// never run as a page here: then it could approve what an agent asks.
-func (s *Server) file(w http.ResponseWriter, r *http.Request, _ caller) {
-	sum, err := s.store.Session(r.PathValue("id"))
-	if err != nil {
+// upload takes a file from a person, for a folder that is linked somewhere.
+func (s *Server) upload(w http.ResponseWriter, r *http.Request, c caller) {
+	if !c.mayApprove && !c.isComputer {
+		http.Error(w, "on a computer that runs agents, use the Workmate window", http.StatusForbidden)
+		return
+	}
+	l, path := s.linkOf(r.URL.Query().Get("computer")), r.URL.Query().Get("folder")
+	if l == nil {
+		off(w)
+		return
+	}
+	s.mu.Lock()
+	list := l.hello.Rights
+	s.mu.Unlock()
+	if rights.Around(list, path) == nil {
+		http.Error(w, "this folder is not linked", http.StatusBadRequest)
+		return
+	}
+	x, err := s.files.put(wire.File{Folder: rights.Name(list, path), Name: r.URL.Query().Get("name"), By: c.name}, true, r.Body)
+	s.kept(w, x, err)
+}
+
+func (s *Server) deleteFile(w http.ResponseWriter, r *http.Request, c caller) {
+	if !c.mayApprove {
+		http.Error(w, "a computer that runs agents cannot delete shared files; use a phone", http.StatusForbidden)
+		return
+	}
+	if _, err := s.files.remove(r.PathValue("id")); err != nil {
 		fail(w, err)
 		return
 	}
-	f, err := s.shelf.open(sum.ID, r.PathValue("file"))
+	s.pushState()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---- For sessions ----
+
+// atWorkOn returns a session that works on this computer now.
+func (s *Server) atWorkOn(id string, c caller) (sum wire.Session, l *link, err error) {
+	sum, err = s.store.Session(id)
+	l = s.linkOf(c.id)
+	if err != nil || sum.Computer != c.id || l == nil || sum.State != wire.Running && sum.State != wire.Asking {
+		return sum, nil, errors.New("this session is not at work on this computer")
+	}
+	return sum, l, nil
+}
+
+// reach says whose shared files a session may use: those of its own folder and
+// of what is in it. The rights of the nearest linked folder count, so its
+// model must be allowed to work there without a question, or have had its yes. The names are those for the files.
+func (s *Server) reach(sum wire.Session, l *link) (here string, may func(name string) bool) {
+	s.mu.Lock()
+	list, accounts := l.hello.Rights, l.hello.Accounts
+	s.mu.Unlock()
+	own := rights.Around(list, sum.Folder)
+	if own == nil {
+		return "", func(string) bool { return false }
+	}
+	here = rights.Name(list, sum.Folder)
+	may = func(name string) bool {
+		if name != here && !strings.HasPrefix(name, here+"/") {
+			return false
+		}
+		most, ok := -1, false
+		for i := range list {
+			f := &list[i]
+			at := rights.Name(list, f.Path)
+			if len(at) < most || name != at && !strings.HasPrefix(name, at+"/") {
+				continue
+			}
+			ok = opens(f, own, accounts, sum) && (ok || len(at) > most) // folders with one name must all allow it
+			most = len(at)
+		}
+		return ok
+	}
+	if !may(here) {
+		here = ""
+	}
+	return here, may
+}
+
+func (s *Server) appFiles(w http.ResponseWriter, r *http.Request, c caller) {
+	sum, l, err := s.atWorkOn(r.URL.Query().Get("session"), c)
 	if err != nil {
-		http.Error(w, "unknown file", http.StatusNotFound)
+		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	defer f.Close()
-	kind := imageType(f)
-	if kind == "" {
-		kind = "application/octet-stream"
-	}
-	h := w.Header()
-	h.Set("Content-Type", kind)
-	h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(f.Name())}))
-	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
-	h.Set("Cross-Origin-Resource-Policy", "same-origin")
-	h.Set("Cache-Control", "no-store") // so that it goes with its session
-	http.ServeContent(w, r, "", time.Time{}, f)
+	_, may := s.reach(sum, l)
+	reply(w, slices.DeleteFunc(s.files.all(), func(x wire.File) bool { return !may(x.Folder) }))
 }
 
-// files looks up what goes with a message, and says why it cannot. It writes
-// the answer itself if so.
-func (s *Server) files(w http.ResponseWriter, c caller, l *link, acc *wire.Account, model string, ids []string) ([]wire.File, bool) {
-	if len(ids) == 0 {
-		return nil, true
-	}
-	if !l.hello.Files {
-		http.Error(w, "Workmate on that computer is too old to take files; update it there first", http.StatusConflict)
-		return nil, false
-	}
-	list, err := s.shelf.look(c.id, ids)
+func (s *Server) appTake(w http.ResponseWriter, r *http.Request, c caller) {
+	sum, l, err := s.atWorkOn(r.URL.Query().Get("session"), c)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return nil, false
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
 	}
-	image := slices.ContainsFunc(list, func(x wire.File) bool { return x.Type != "" })
-	i := slices.IndexFunc(acc.Models, func(m wire.Model) bool { return m.ID == model })
-	if image && i >= 0 && acc.Models[i].Images == wire.No {
-		http.Error(w, acc.Models[i].Name+" cannot see images; choose another model or remove them", http.StatusBadRequest)
-		return nil, false
+	_, may := s.reach(sum, l)
+	x, ok := s.files.get(r.PathValue("id"))
+	if !ok || !may(x.Folder) {
+		http.Error(w, "there is no such shared file for this session", http.StatusNotFound)
+		return
 	}
-	return list, true
+	if x.Own && !sum.Own && r.URL.Query().Get("ok") == "" {
+		http.Error(w, "this file comes from a private session", http.StatusPreconditionRequired)
+		return
+	}
+	s.send(w, x)
 }
 
-// title names a session by its first message.
-func title(text string, list []wire.File) string {
-	if strings.TrimSpace(text) == "" {
-		names := []string{}
-		for _, x := range list {
-			names = append(names, x.Name)
-		}
-		text = strings.Join(names, ", ")
+func (s *Server) appShare(w http.ResponseWriter, r *http.Request, c caller) {
+	q := r.URL.Query()
+	sum, l, err := s.atWorkOn(q.Get("session"), c)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
 	}
-	return clip(text, 60)
+	here, may := s.reach(sum, l)
+	if f := q.Get("folder"); f != "" {
+		here = strings.ToLower(f)
+	}
+	if here == "" || !may(here) {
+		http.Error(w, "a session only shares files in its own folder and the folders in it", http.StatusForbidden)
+		return
+	}
+	x, err := s.files.put(wire.File{Folder: here, Name: q.Get("name"), By: c.name, Session: sum.ID, Own: sum.Own}, false, r.Body)
+	if err == nil { // the file is there, also if the conversation does not show it
+		if evs, err := s.store.Append(sum.ID, wire.Event{Kind: wire.Shared, ID: x.ID, Text: x.Name, Folder: x.Folder}); err != nil {
+			log.Printf("storage: %v", err)
+		} else {
+			s.pushEvents(sum.ID, evs)
+		}
+	}
+	s.kept(w, x, err)
 }

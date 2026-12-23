@@ -15,21 +15,49 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
 // Dir is the folder inside a repository that holds the copies.
 const Dir = ".workmate"
 
+// copies holds a lock for each repository. Git reads the list of copies while
+// it makes one, and fails on another that is half made. So sessions that begin
+// at the same moment take turns.
+var copies sync.Map
+
+func turn(folder string) (done func()) {
+	m, _ := copies.LoadOrStore(filepath.Clean(folder), &sync.Mutex{})
+	m.(*sync.Mutex).Lock()
+	return m.(*sync.Mutex).Unlock
+}
+
 // run starts git in dir. What an agent may have written in the repository does
 // not get a chance to start programs here: no hooks and no file monitor.
 func run(ctx context.Context, dir string, args ...string) (string, error) {
+	return runWith(ctx, nil, dir, args...)
+}
+
+func runWith(ctx context.Context, env []string, dir string, args ...string) (string, error) {
 	var out bytes.Buffer
-	err := into(ctx, dir, &out, args...)
+	err := intoWith(ctx, env, dir, &out, args...)
 	return strings.TrimSpace(out.String()), err
 }
 
 func into(ctx context.Context, dir string, out io.Writer, args ...string) error {
+	return intoWith(ctx, nil, dir, out, args...)
+}
+
+func intoWith(ctx context.Context, env []string, dir string, out io.Writer, args ...string) error {
+	return feedWith(ctx, env, dir, nil, out, args...)
+}
+
+func feed(ctx context.Context, dir string, in io.Reader, args ...string) error {
+	return feedWith(ctx, nil, dir, in, nil, args...)
+}
+
+func feedWith(ctx context.Context, env []string, dir string, in io.Reader, out io.Writer, args ...string) error {
 	path, err := exec.LookPath("git")
 	if err != nil {
 		return errors.New("git is not installed on this computer")
@@ -39,10 +67,11 @@ func into(ctx context.Context, dir string, out io.Writer, args ...string) error 
 		name, _, _ := strings.Cut(e, "=")
 		return slices.Contains([]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"}, strings.ToUpper(name))
 	}), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	c.Env = append(c.Env, env...)
 	c.WaitDelay = 5 * time.Second
 	quiet(c)
 	var problem bytes.Buffer
-	c.Stdout, c.Stderr = out, &problem
+	c.Stdin, c.Stdout, c.Stderr = in, out, &problem
 	if err := c.Run(); err != nil {
 		return &failure{strings.TrimSpace(problem.String()), err}
 	}
@@ -84,6 +113,12 @@ func Ready(ctx context.Context, folder string) (bool, error) {
 // branch it is on. A new copy starts at the current commit of the folder, on
 // branch, or goes on with branch if that is there already.
 func Worktree(ctx context.Context, folder, path, branch string, hide ...string) (string, error) {
+	return WorktreeFrom(ctx, folder, path, branch, "HEAD", hide...)
+}
+
+// WorktreeFrom is Worktree, with another commit to start at.
+func WorktreeFrom(ctx context.Context, folder, path, branch, start string, hide ...string) (string, error) {
+	defer turn(folder)()
 	if _, err := os.Lstat(filepath.Join(path, ".git")); err != nil {
 		if err := exclude(ctx, folder, append(hide, Dir+"/")); err != nil {
 			return "", err
@@ -96,7 +131,7 @@ func Worktree(ctx context.Context, folder, path, branch string, hide ...string) 
 		if err != nil {
 			return "", err
 		}
-		args := []string{"worktree", "add", "-b", branch, path, "HEAD"}
+		args := []string{"worktree", "add", "--no-track", "-b", branch, path, start}
 		if known {
 			args = []string{"worktree", "add", path, branch}
 		}
@@ -118,6 +153,7 @@ var ErrWork = errors.New("there is work here that is not committed and pushed")
 // work gets lost: everything is committed, and each commit is also on another
 // branch or was pushed. Files that git ignores do not count as work.
 func Remove(ctx context.Context, folder, path, branch string) error {
+	defer turn(folder)()
 	elsewhere := func(name string) error {
 		only, err := run(ctx, folder, "rev-list", "-n", "1", name, "--not", "--exclude="+branch, "--branches", "--remotes", "--")
 		if err == nil && only != "" {
@@ -157,6 +193,16 @@ func Remove(ctx context.Context, folder, path, branch string) error {
 	return err
 }
 
+// Hide keeps what Workmate puts in a folder out of git, if the folder is in a
+// repository.
+func Hide(ctx context.Context, folder string) error {
+	under, err := run(ctx, folder, "rev-parse", "--show-prefix")
+	if err != nil {
+		return nil
+	}
+	return exclude(ctx, folder, []string{strings.TrimSpace(under) + Dir})
+}
+
 // exclude hides what Workmate puts in a folder from git, for this computer
 // only: nothing in the repository itself changes.
 func exclude(ctx context.Context, folder string, names []string) error {
@@ -193,6 +239,18 @@ func exclude(ctx context.Context, folder string, names []string) error {
 	}
 	_, err = f.WriteString(add)
 	return errors.Join(err, f.Close())
+}
+
+// At says where a folder is now, for a person: the branch and the short commit.
+func At(ctx context.Context, dir string) string {
+	c, err := run(ctx, dir, "rev-parse", "--short", "HEAD")
+	if err != nil {
+		return ""
+	}
+	if b := Branch(ctx, dir); b != "" {
+		return b + " at " + c
+	}
+	return "commit " + c
 }
 
 // Branch returns the branch that dir is on, or nothing.
@@ -324,9 +382,9 @@ func Take(ctx context.Context, folder, bundle, branch string) error {
 }
 
 // Push sends one branch to where the repository came from, with the sign-in
-// on this computer.
-func Push(ctx context.Context, folder, branch string) (string, error) {
-	return run(ctx, folder, "push", "--porcelain", "--no-recurse-submodules", "origin", "refs/heads/"+branch+":refs/heads/"+branch)
+// on this computer. The token, if any, only goes to GitHub.
+func Push(ctx context.Context, folder, branch, token string) (string, error) {
+	return runWith(ctx, signedIn(token), folder, "push", "--porcelain", "--no-recurse-submodules", "origin", "refs/heads/"+branch+":refs/heads/"+branch)
 }
 
 // About returns who commits here, and where the repository came from, without

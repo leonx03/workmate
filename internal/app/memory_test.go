@@ -1,0 +1,264 @@
+package app
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"runtime"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/memory"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// With this set, the test program is an agent: it answers each message, but
+// at "hog" it takes a lot of memory and says nothing more.
+const actsAsAgent = "WORKMATE_TEST_AGENT"
+
+func TestMain(m *testing.M) {
+	if port := os.Getenv("WORKMATE_TEST_SERVER"); port != "" {
+		modelServer(port)
+		return
+	}
+	if os.Getenv(actsAsAgent) == "" {
+		clean := noDocker()
+		code := m.Run()
+		clean()
+		os.Exit(code)
+	}
+	var hog []byte
+	for in := bufio.NewScanner(os.Stdin); in.Scan(); {
+		switch {
+		case !strings.Contains(in.Text(), `"type":"user"`):
+		case strings.Contains(in.Text(), "hog"):
+			hog = make([]byte, blame+blame/4)
+			for i := 0; i < len(hog); i += 4096 {
+				hog[i] = 1
+			}
+		case strings.Contains(in.Text(), "think"):
+		default:
+			fmt.Println(`{"type":"result"}`)
+		}
+	}
+	runtime.KeepAlive(hog)
+}
+
+type memoryTest struct {
+	*App
+	t    *testing.T
+	free atomic.Uint64
+}
+
+func newMemoryTest(t *testing.T, free uint64) *memoryTest {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &memoryTest{t: t}
+	m.free.Store(free)
+	host := &agent.Host{Claude: self, Env: []string{actsAsAgent + "=1"}}
+	server := httptest.NewServer(http.NotFoundHandler()) // one without notes
+	t.Cleanup(server.Close)
+	m.App, err = Open(Options{Dir: t.TempDir(), Client: server.Client(), Agent: host, Memory: func() (memory.Room, error) {
+		return memory.Room{Free: m.free.Load(), Total: 16 << 30}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.cfg.Server = strings.TrimPrefix(server.URL, "http://")
+	folder := t.TempDir()
+	m.cfg.Folders = []wire.Folder{{Path: folder, Direct: true, Who: map[string]wire.Rule{"default": {}}}}
+	t.Cleanup(func() {
+		m.works.pending.Wait()
+		host.Close()
+		m.until("all agents are gone", func() bool { return host.Busy()+host.Idle() == 0 && len(host.Memory()) == 0 })
+		m.outbox.file.Close()
+	})
+	return m
+}
+
+func (m *memoryTest) say(ctx context.Context, session, text string) {
+	folder := m.cfg.Folders[0].Path
+	m.prepare(ctx, wire.Command{Session: session, Folder: folder, Account: "default", Place: wire.Direct, Text: text},
+		agent.Job{Session: session, Folder: folder, Account: m.cfg.Accounts[0]})
+}
+
+func (m *memoryTest) events(session string) (all []wire.Event) {
+	m.outbox.mu.Lock()
+	defer m.outbox.mu.Unlock()
+	for _, p := range m.outbox.queue {
+		if p.Session == session {
+			all = append(all, p.Event)
+		}
+	}
+	return all
+}
+
+func (m *memoryTest) has(session, kind string) bool {
+	return slices.ContainsFunc(m.events(session), func(ev wire.Event) bool { return ev.Kind == kind })
+}
+
+func (m *memoryTest) until(what string, ok func() bool) {
+	m.t.Helper()
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if ok() {
+			return
+		}
+	}
+	m.t.Errorf("waited in vain: %s", what)
+}
+
+// Twenty sessions at once on a computer with room for three.
+func TestManySessionsWaitForMemory(t *testing.T) {
+	m := newMemoryTest(t, spare(16<<30)+3*agentNeeds)
+	names := []string{}
+	for i := range 20 {
+		names = append(names, fmt.Sprintf("session%03d", i))
+		m.say(t.Context(), names[i], "think")
+	}
+	host := m.opt.Agent
+	m.until("three agents run", func() bool { return host.Busy() == 3 })
+	time.Sleep(1500 * time.Millisecond)
+	if n := host.Busy(); n != 3 {
+		t.Fatalf("%d agents run", n)
+	}
+	waits := func() (list []string) {
+		for _, s := range names {
+			if m.has(s, wire.Tool) && !m.has(s, wire.Result) {
+				list = append(list, s)
+			}
+		}
+		return list
+	}
+	m.until("the others say that they wait", func() bool { return len(waits()) == 17 })
+
+	// Taking a message back works while it waits.
+	gone := waits()[5]
+	m.do(t.Context(), wire.Command{Type: "stop", Session: gone})
+	m.until("a waiting session stops", func() bool { return m.has(gone, wire.Done) })
+
+	// With more room, the next ones go on by themselves.
+	m.free.Add(2 * agentNeeds)
+	m.until("two more run", func() bool { return host.Busy() == 5 })
+	m.memory.mu.Lock()
+	line := slices.Clone(m.memory.line)
+	m.memory.mu.Unlock()
+	for _, s := range line {
+		m.do(t.Context(), wire.Command{Type: "stop", Session: s})
+	}
+}
+
+// Stop always gives an end, or the server would show the session at work for ever.
+func TestStopAlwaysEnds(t *testing.T) {
+	m := newMemoryTest(t, 15<<30)
+	stop := func(session string) { m.do(t.Context(), wire.Command{Type: "stop", Session: session}) }
+	ends := func(session string) (n int) {
+		for _, ev := range m.events(session) {
+			if ev.Kind == wire.Done || ev.Kind == wire.Stopped {
+				n++
+			}
+		}
+		return n
+	}
+
+	stop("nothing0") // nothing here knows of it
+	m.until("a session without an agent ends", func() bool { return ends("nothing0") == 1 })
+
+	m.say(t.Context(), "resting0", "hello")
+	m.until("it answers", func() bool { return ends("resting0") == 1 && m.opt.Agent.Busy() == 0 })
+	m.works.pending.Wait()
+	stop("resting0")
+	m.until("a session with an agent at rest ends", func() bool { return ends("resting0") == 2 })
+
+	free := make(chan struct{}) // the message waits for something before it
+	m.works.inOrder("waiting0", func() { <-free })
+	m.say(t.Context(), "waiting0", "think")
+	stop("waiting0")
+	close(free)
+	m.until("a message on its way is taken back", func() bool { return ends("waiting0") == 1 })
+	if n := m.opt.Agent.Busy(); n != 0 {
+		t.Errorf("%d agents at work", n)
+	}
+
+	m.say(t.Context(), "hanging0", "think") // this agent does not listen either
+	m.until("it is at work", func() bool { return m.opt.Agent.Busy() == 1 })
+	m.works.pending.Wait()
+	stop("hanging0")
+	m.until("an agent that does not listen is ended", func() bool { return ends("hanging0") == 1 && m.opt.Agent.Busy() == 0 })
+}
+
+func TestIdleAgentsMakeRoom(t *testing.T) {
+	m := newMemoryTest(t, 15<<30)
+	host := m.opt.Agent
+	for i := range 7 {
+		m.say(t.Context(), fmt.Sprintf("session%03d", i), "hello")
+	}
+	m.until("all seven answered", func() bool {
+		for i := range 7 {
+			if !m.has(fmt.Sprintf("session%03d", i), wire.Done) {
+				return false
+			}
+		}
+		return true
+	})
+	m.until("at most four stay", func() bool { return host.Idle() == 4 })
+
+	// The computer is full: the first agent can still work, once the idle ones are gone.
+	m.free.Store(spare(16<<30) + agentNeeds/2)
+	m.memory.mu.Lock()
+	clear(m.memory.fresh)
+	m.memory.mu.Unlock()
+	m.say(t.Context(), "newcomer01", "think")
+	m.until("the new one works", func() bool { return host.Busy() == 1 })
+	if n := host.Idle(); n != 0 {
+		t.Errorf("%d idle agents kept their memory", n)
+	}
+}
+
+func TestTheLargestStopsWhenMemoryRunsOut(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+		t.Skip()
+	}
+	m := newMemoryTest(t, 15<<30)
+	host := m.opt.Agent
+	m.say(t.Context(), "small00001", "think")
+	m.say(t.Context(), "large00001", "hog")
+	// Either of them can be the first to start.
+	m.until("one uses much and one a little", func() bool { use := host.Memory(); return use["large00001"] > blame && use["small00001"] > 0 })
+	if n := host.Memory()["small00001"]; n > 200<<20 {
+		t.Errorf("the small one uses %d MB", n>>20)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { m.watchMemory(ctx); close(done) }()
+	time.Sleep(500 * time.Millisecond)
+	if host.Busy() != 2 {
+		t.Fatal("something stopped while there was memory")
+	}
+	m.free.Store(spare(16<<30)/2 - 1)
+	m.until("the large one stops", func() bool { return m.has("large00001", wire.Stopped) })
+	if m.has("small00001", wire.Stopped) {
+		t.Error("the small one stopped too")
+	}
+	for _, ev := range m.events("large00001") {
+		if ev.Kind == wire.Stopped && !strings.Contains(ev.Text, "out of memory") {
+			t.Errorf("it does not say why: %s", ev.Text)
+		}
+	}
+	b, _ := json.Marshal(m.Memory())
+	if !strings.Contains(string(b), "large00001") {
+		t.Errorf("the server does not hear what it uses: %s", b)
+	}
+	cancel()
+	<-done
+}

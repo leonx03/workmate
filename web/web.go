@@ -17,12 +17,12 @@ import (
 var index []byte
 
 //go:embed icon.svg
-var icon []byte
+var iconSVG []byte
 
 //go:embed icon.png
-var Icon []byte
+var iconPNG []byte
 
-const manifest = `{"name":"Workmate","short_name":"Workmate","start_url":"/","display":"standalone","background_color":"#0b2227","theme_color":"#0b2227","icons":[{"src":"/icon.png","sizes":"512x512","type":"image/png"},{"src":"/icon.svg","sizes":"any","type":"image/svg+xml"}]}`
+const manifest = `{"name":"Workmate","short_name":"Workmate","start_url":"/","display":"standalone","background_color":"#0b2227","theme_color":"#0b2227","icons":[{"src":"/icon.png","sizes":"512x512","type":"image/png","purpose":"any maskable"},{"src":"/icon.svg","sizes":"any","type":"image/svg+xml"}]}`
 
 var inline = regexp.MustCompile(`(?s)<(script|style)>(.*?)</(?:script|style)>`)
 
@@ -49,18 +49,17 @@ func Handler(app bool) http.Handler {
 	if app {
 		html = bytes.Replace(html, []byte("<html "), []byte("<html data-app "), 1)
 	}
-	// Only the script and style of the page itself may run. A blob is an image
-	// that a person just added, before it is sent.
+	// Only the script and style of the page itself may run.
 	hashes := map[string]string{}
 	for _, m := range inline.FindAllSubmatch(html, -1) {
 		sum := sha256.Sum256(m[2])
 		hashes[string(m[1])] += " 'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
 	}
-	policy := "default-src 'none'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; script-src" + hashes["script"] + "; style-src" + hashes["style"]
+	policy := "default-src 'none'; connect-src 'self'; img-src 'self'; frame-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; script-src" + hashes["script"] + "; style-src" + hashes["style"]
 	files := map[string]file{
 		"/":                     pack("text/html; charset=utf-8", html),
-		"/icon.svg":             pack("image/svg+xml", icon),
-		"/icon.png":             pack("image/png", Icon),
+		"/icon.svg":             pack("image/svg+xml", iconSVG),
+		"/icon.png":             pack("image/png", iconPNG),
 		"/manifest.webmanifest": pack("application/manifest+json", []byte(manifest)),
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

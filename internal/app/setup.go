@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -23,6 +24,7 @@ type Changed struct {
 	Session string        `json:"session,omitempty"` // if an agent proposed it there
 	Text    []string      `json:"text"`
 	Before  []wire.Folder `json:"before"`
+	Asking  bool          `json:"asking"` // Before knows of asking first
 }
 
 var errWider = errors.New("this gives more rights, so it can only be approved in the Workmate window on this computer")
@@ -62,24 +64,110 @@ func (a *App) plan(changes []wire.Change) (now []wire.Folder, text []string, wid
 			}
 		}
 		linked := rights.Find(now, c.Folder) != nil
+		if c.What == wire.Repo && c.To == wire.Yes && linked {
+			if err = a.linkableRepo(rights.Find(now, c.Folder), c.Repo); err != nil {
+				return nil, nil, false, err
+			}
+		}
 		if c.What == wire.Who && c.To == wire.Yes && !slices.ContainsFunc(cfg.Accounts, func(x agent.Account) bool { return x.ID == c.Account }) {
 			return nil, nil, false, errors.New("unknown account")
 		}
-		var w bool
+		var in, w bool
+		if f := rights.Find(now, c.Folder); f != nil {
+			_, in = f.Who[c.Account]
+		}
+		before := now
 		if now, w, err = rights.Apply(now, c); err != nil {
 			return nil, nil, false, err
 		}
 		wider = wider || w
-		if c.What == wire.Link && c.To == wire.Yes && !linked {
-			// In a new folder own models may work, and others not yet.
-			for _, x := range cfg.Accounts {
-				if x.Kind == wire.Own {
-					rights.Find(now, c.Folder).Who[x.ID] = rights.Default
-				}
+		if f := rights.Find(now, c.Folder); c.What == wire.Who && c.To == wire.Yes && c.Model == "" {
+			// A yes is for the models there are now, also if it is given again.
+			a.know(f, true, c.Account)
+			if old := rights.Find(before, c.Folder).Known[c.Account]; len(old) > 0 {
+				wider = wider || slices.ContainsFunc(f.Known[c.Account], func(m string) bool { return !slices.Contains(old, m) })
 			}
 		}
+		if c.What == wire.Who && c.To != wire.No && c.To != "" && !in && a.wide(c.Folder) {
+			careful(now, c.Folder, c.Account)
+		}
+		if c.What == wire.Link && c.To == wire.Yes && !linked {
+			a.begin(now, c.Folder)
+		}
 	}
-	return now, rights.Describe(cfg.Folders, now, a.accountName), wider, nil
+	text = rights.Describe(cfg.Folders, now, a.accountName)
+	for _, f := range now {
+		if was := rights.Find(cfg.Folders, f.Path); a.wide(f.Path) && (was == nil || f.Direct && !was.Direct) {
+			text = append(text, f.Path+": holds sign-ins and keys. Those stay closed for the reading tools of an agent, but a command that you approve directly on the computer can reach them")
+		}
+	}
+	return now, text, wider, nil
+}
+
+// begin gives a folder that is new in the list its first rights: those of the
+// folder around it, or else own models may work there and others ask first.
+func (a *App) begin(list []wire.Folder, path string) {
+	f := rights.Find(list, path)
+	others := slices.DeleteFunc(rights.Clone(list), func(x wire.Folder) bool { return x.Path == path })
+	if up := rights.Around(others, path); up != nil {
+		like(f, up)
+		f.Repos = nil // those stay with the folder around it, which this one may use
+		return
+	}
+	for _, x := range a.Config().Accounts {
+		r := rights.Default
+		if x.Kind != wire.Own {
+			r.Use = wire.Asks
+		}
+		f.Who[x.ID] = r
+		if a.wide(path) {
+			careful(list, path, x.ID)
+		}
+	}
+	a.know(f, true)
+}
+
+// like gives a folder all rights of another one.
+func like(f, from *wire.Folder) {
+	path, root := f.Path, f.Root
+	*f = *from
+	f.Path, f.Root = path, root
+}
+
+// SetRoot makes a folder the work folder: the one that holds all work. A person
+// at this computer chose it. It takes over the rights of the one before.
+func (a *App) SetRoot(path string) error {
+	a.setup.Lock()
+	defer a.setup.Unlock()
+	path, err := a.linkable(path)
+	if err != nil {
+		return err
+	}
+	cfg := a.Config()
+	now := rights.Clone(cfg.Folders)
+	var old *wire.Folder
+	if i := slices.IndexFunc(now, func(f wire.Folder) bool { return f.Root }); i >= 0 {
+		if now[i].Path == path {
+			return nil
+		}
+		x := now[i]
+		old, now = &x, slices.Delete(now, i, i+1)
+	}
+	if rights.Find(now, path) == nil {
+		now = append(now, wire.Folder{Path: path, Sandbox: true, Who: map[string]wire.Rule{}})
+		if f := rights.Find(now, path); old != nil {
+			like(f, old)
+			if a.wide(path) {
+				for id := range f.Who {
+					careful(now, path, id)
+				}
+			}
+		} else {
+			a.begin(now, path)
+		}
+	}
+	rights.Find(now, path).Root = true
+	return a.replace(cfg.Name, "", now, rights.Describe(cfg.Folders, now, a.accountName))
 }
 
 // Change changes the setup. It widens rights only if a person at this
@@ -114,8 +202,8 @@ func (a *App) spread(list []wire.Folder, changes []wire.Change) {
 		if err != nil {
 			continue
 		}
-		if !wider && c.What != wire.Link && c.What != wire.Sandbox && !rights.Same(list, next) {
-			cut := wire.Cut{At: time.Now().UnixMilli(), By: cfg.Name, Folder: rights.Base(c.Folder), What: c.What, To: c.To}
+		if !wider && c.What != wire.Link && c.What != wire.Sandbox && c.What != wire.VPN && c.What != wire.Repo && c.What != wire.Local && !rights.Same(list, next) {
+			cut := wire.Cut{At: time.Now().UnixMilli(), By: cfg.Name, Folder: rights.Name(list, c.Folder), Model: c.Model, Allow: c.Allow, What: c.What, To: c.To}
 			for _, x := range cfg.Accounts {
 				if x.ID == c.Account {
 					cut.Kind, cut.Account = x.Kind, x.Name
@@ -154,12 +242,11 @@ func (a *App) Restore(at int64) error {
 		}
 		now := rights.Clone(c.Before)
 		cfg := a.Config()
+		if !c.Asking {
+			keepOut(now, cfg.Accounts)
+		}
 		for _, f := range now {
-			for id := range f.Who {
-				if !slices.ContainsFunc(cfg.Accounts, func(x agent.Account) bool { return x.ID == id }) {
-					delete(f.Who, id)
-				}
-			}
+			a.known(&f)
 		}
 		now = slices.DeleteFunc(now, func(f wire.Folder) bool {
 			_, err := a.linkable(f.Path)
@@ -176,7 +263,7 @@ func (a *App) replace(by, session string, now []wire.Folder, text []string) erro
 	if rights.Same(old.Folders, now) {
 		return nil
 	}
-	line, err := json.Marshal(Changed{At: time.Now().UnixMilli(), By: by, Session: session, Text: text, Before: old.Folders})
+	line, err := json.Marshal(Changed{At: time.Now().UnixMilli(), By: by, Session: session, Text: text, Before: old.Folders, Asking: true})
 	if err != nil {
 		return err
 	}
@@ -194,6 +281,7 @@ func (a *App) replace(by, session string, now []wire.Folder, text []string) erro
 	}
 	a.enforce(old.Folders, now)
 	go a.tellFolders(context.Background())
+	a.repos.pending.Go(func() { a.getRepos(context.Background()) })
 	if slices.ContainsFunc(now, func(f wire.Folder) bool { return f.Sandbox }) {
 		go a.prepareSandbox()
 	}
@@ -213,21 +301,23 @@ func (a *App) enforce(old, now []wire.Folder) {
 		if w.Folder == "" {
 			continue
 		}
-		if err := allowed(now, w.Folder, w.Account, w.Place); err != nil {
+		if err := may(now, w); err != nil {
 			a.opt.Agent.Renew(id, err.Error())
-		} else if w.Place == wire.Direct && !slices.Equal(hidden(old, w.Folder, w.Account), hidden(now, w.Folder, w.Account)) {
+		} else if w.Place == wire.Direct && !slices.Equal(a.hidden(old, w.Folder, w.Account, w.Real), a.hidden(now, w.Folder, w.Account, w.Real)) {
 			a.opt.Agent.Renew(id, "the linked folders inside this one changed; your next message goes on with that")
+		} else if w.Place == wire.Direct && stays(old, w) != stays(now, w) {
+			a.opt.Agent.Renew(id, "whether this folder works with GitHub changed; your next message goes on with that")
 		}
 	}
 }
 
 // allowed says why an account may not work somewhere, if it may not.
-func allowed(list []wire.Folder, folder, account, place string) error {
-	f := rights.Find(list, folder)
+func allowed(list []wire.Folder, folder, account, model, place string) error {
+	f := rights.Around(list, folder)
 	if f == nil {
 		return errors.New("this folder is not linked on this computer any more")
 	}
-	if _, in := f.Who[account]; !in {
+	if rights.Level(f, account, model) == wire.No {
 		return errors.New("this account may not work in this folder")
 	}
 	if place == wire.Sandbox && !f.Sandbox {
@@ -239,7 +329,26 @@ func allowed(list []wire.Folder, folder, account, place string) error {
 	return nil
 }
 
+// keepOut makes a no of what is not set. That is what it meant before there
+// was such a thing as asking first. An own model stays unset: it could read
+// that folder from the one above it, and now it asks before it works there.
+func keepOut(list []wire.Folder, accounts []agent.Account) {
+	for _, f := range list {
+		for _, x := range accounts {
+			if _, in := f.Who[x.ID]; !in && x.Kind != wire.Own {
+				r := rights.Default
+				r.Use = wire.No
+				f.Who[x.ID] = r
+			}
+		}
+	}
+}
+
+// tellFolders tells the server the folders and their rules, one message at a
+// time. Otherwise the older of two could arrive last, and stay.
 func (a *App) tellFolders(ctx context.Context) {
+	a.telling.Lock()
+	defer a.telling.Unlock()
 	if b, err := json.Marshal(a.Config().Folders); err == nil && a.LinkState() == Linked {
 		a.post(ctx, "/api/app/folders", b)
 	}
@@ -253,16 +362,16 @@ func (a *App) narrow(c wire.Cut) {
 		return
 	}
 	for _, f := range cfg.Folders {
-		if rights.Base(f.Path) != c.Folder {
+		if rights.Name(cfg.Folders, f.Path) != c.Folder {
 			continue
 		}
 		if c.Account == "" {
-			a.Change(c.By, false, false, wire.Change{Folder: f.Path, What: c.What, To: c.To})
+			a.Change(c.By, false, false, wire.Change{Folder: f.Path, What: c.What, To: c.To, Repo: c.Repo})
 			continue
 		}
 		for _, x := range cfg.Accounts {
 			if x.Kind == c.Kind && strings.EqualFold(x.Name, c.Account) {
-				a.Change(c.By, false, false, wire.Change{Folder: f.Path, Account: x.ID, What: c.What, To: c.To})
+				a.Change(c.By, false, false, wire.Change{Folder: f.Path, Account: x.ID, Model: c.Model, Allow: c.Allow, What: c.What, To: c.To})
 			}
 		}
 	}
@@ -273,18 +382,25 @@ func (a *App) narrow(c wire.Cut) {
 
 // decide answers what an agent asks, by the rights of the folder as they are
 // now. A command that is approved, directly on the computer, has no wall
-// around it, so there a person always decides.
+// around it, so there a person decides, unless they said before that its kind
+// is fine.
 func (a *App) decide(session string, act agent.Action) string {
 	w := a.works.get(session)
 	list := a.Config().Folders
-	if allowed(list, w.Folder, w.Account, w.Place) != nil {
+	if may(list, w) != nil {
 		return wire.No
 	}
-	rule := rights.Find(list, w.Folder).Who[w.Account]
+	rule := rights.Of(rights.Around(list, w.Folder), w.Account)
 	boxed := w.Place == wire.Sandbox
 	switch act.What {
 	case wire.Write:
 		if rule.Write == wire.No {
+			return wire.No
+		}
+		if !boxed && slices.ContainsFunc(act.Paths, func(p string) bool {
+			real, err := realPath(p)
+			return err == nil && (shut(a.closed(), real) || never(list, real, w.Account, w.Real))
+		}) {
 			return wire.No
 		}
 		for _, p := range act.Paths {
@@ -298,23 +414,68 @@ func (a *App) decide(session string, act agent.Action) string {
 		if len(act.Paths) == 0 {
 			return wire.Asks
 		}
+		if !boxed { // a folder deeper can have stricter rules
+			here := rights.Around(list, w.Folder)
+			for _, p := range act.Paths {
+				real, err := realPath(p)
+				if err != nil {
+					return rights.Least(rule.Write, wire.Asks)
+				}
+				if f := rights.Around(list, real); f != nil && f != here {
+					rule.Write = rights.Least(rule.Write, rights.Least(rights.Of(f, w.Account).Write, rights.Level(f, w.Account, w.Real)))
+				}
+			}
+		}
+		if rule.Write == wire.Asks && a.granted(w, a.kindsOf(session, act)) {
+			return wire.Yes
+		}
 		return rule.Write
 	case wire.Run:
 		// A command can change files, so it never gets more than that.
 		level := rights.Least(rule.Run, rule.Write)
-		if !boxed {
-			level = rights.Least(level, wire.Asks)
+		if level == wire.No || !boxed && stays(list, w) && kinds.GitHub(act.Command) {
+			return wire.No
 		}
-		return level
-	case wire.Net:
-		return rule.Net
-	case "Read", "Glob", "Grep", "LS":
-		if len(act.Paths) == 1 && a.added(w, session, act.Paths[0]) {
+		if a.auto(w) && (boxed || !a.touchy(w, act.Command) && !a.hard(session, w, act)) {
 			return wire.Yes
 		}
+		if a.auto(w) && (boxed || !a.touchy(w, act.Command) && !a.hard(session, w, act)) {
+			return wire.Yes
+		}
+		free := boxed || a.granted(w, []string{kinds.Any})
+		if level == wire.Yes && free && (boxed || !a.delicate(w, act.Command)) {
+			return wire.Yes
+		}
+		if a.granted(w, a.kindsOf(session, act)) {
+			return wire.Yes
+		}
+		return wire.Asks
+	case wire.Net:
+		if rule.Net == wire.Asks && a.granted(w, a.kindsOf(session, act)) {
+			return wire.Yes
+		}
+		return rule.Net
+	case "Read", "Glob", "Grep":
 		if boxed { // outside its own copy; the commands can look there
 			return wire.No
 		}
+		if len(act.Paths) == 0 {
+			return wire.Asks
+		}
+		for _, p := range act.Paths {
+			// Elsewhere it goes through read_outside, so that a person is
+			// asked once, with the place it is really about.
+			if real, err := realPath(p); err != nil || !filepath.IsAbs(p) || !a.mayRead(w, real) {
+				return wire.No
+			}
+		}
+		return wire.Yes
+	}
+	if a.granted(w, a.kindsOf(session, act)) {
+		return wire.Yes
+	}
+	if act.What == "network" && rule.Net != wire.No && a.auto(w) { // a command of Codex
+		return wire.Yes
 	}
 	return wire.Asks
 }
@@ -332,6 +493,9 @@ func (a *App) inside(w work, session, path string) bool {
 		real, err := b.Real(ctx, path)
 		return err == nil && strings.HasPrefix(real, w.Box+"/")
 	}
+	if len(w.Copies) > 0 && a.loose(w, path) {
+		return true
+	}
 	dir := w.Dir
 	if dir == "" {
 		dir = w.Folder
@@ -348,11 +512,14 @@ func (a *App) inside(w work, session, path string) bool {
 	if err != nil || !filepath.IsLocal(rel) || rel == "." {
 		return false
 	}
-	return !slices.ContainsFunc(strings.Split(filepath.ToSlash(rel), "/"), func(s string) bool {
-		// Windows also takes short names and names with something behind them.
-		s = strings.ToLower(s)
-		return strings.HasPrefix(s, ".git") && s != ".gitignore" && s != ".gitattributes" && s != ".github" || strings.HasPrefix(s, "git~") || s == ".workmate"
-	})
+	return !slices.ContainsFunc(strings.Split(filepath.ToSlash(rel), "/"), protected)
+}
+
+// protected reports whether a name in a path belongs to git or to Workmate.
+func protected(s string) bool {
+	// Windows also takes short names and names with something behind them.
+	s = strings.ToLower(s)
+	return strings.HasPrefix(s, ".git") && s != ".gitignore" && s != ".gitattributes" && s != ".github" || strings.HasPrefix(s, "git~") || s == ".workmate"
 }
 
 // ---- What an agent may ask of Workmate ----
@@ -366,18 +533,45 @@ var tools = []agent.Tool{
 			"changes": map[string]any{"type": "array", "minItems": 1, "maxItems": 20, "items": map[string]any{"type": "object", "required": []string{"what", "to"}, "properties": map[string]any{
 				"folder":  map[string]any{"type": "string", "description": "Full path on the user's computer. Leave out for the folder of this session."},
 				"account": map[string]any{"type": "string", "description": "Name of the account, for account, write, run, net and push. Leave out for the account of this session."},
-				"what": map[string]any{"type": "string", "enum": []string{wire.Link, wire.Sandbox, wire.Direct, wire.Who, wire.Write, wire.Run, wire.Net, wire.Push},
-					"description": "link: the folder is linked. sandbox: sessions may work in the sandbox. direct: sessions may work on the computer itself, without a wall. account: the account may work in the folder. write: change files. run: run commands. net: use the internet. push: push to the repository."},
-				"to": map[string]any{"type": "string", "enum": []string{wire.Yes, wire.Asks, wire.No}, "description": "ask is only for write, run, net and push: the user is asked each time."},
+				"model":   map[string]any{"type": "string", "description": "Only with account: the full name of one model that differs from its account."},
+				"repo":    map[string]any{"type": "string", "description": "Only for repo: the repository on GitHub, as owner/name."},
+				"what": map[string]any{"type": "string", "enum": []string{wire.Link, wire.Sandbox, wire.Direct, wire.VPN, wire.Who, wire.Write, wire.Run, wire.Net, wire.Push, wire.Repo, wire.Local},
+					"description": "link: the folder is linked. sandbox: sessions may work in the sandbox. direct: sessions may work on the computer itself, without a wall. vpn: what commands in the sandbox do on the internet goes through the VPN, if the user has one. account: the account may work in the folder; with ask the user is asked once in each session. write: change files. run: run commands. net: use the internet. push: push to the repository. repo: a repository on GitHub belongs to the folder, and each session there gets its own copy of it. local: the work stays on this computer; git works, but nothing is pushed and nothing happens on GitHub."},
+				"to": map[string]any{"type": "string", "enum": []string{wire.Yes, wire.Asks, wire.No}, "description": "ask is only for account, write, run, net and push. For the last four the user is asked each time."},
 			}}},
 		}}},
+	{Name: "read_note", Description: "Reads a skill or a memory of the user in full. Their names are in what you got at the start.",
+		Input: map[string]any{"type": "object", "required": []string{"kind", "name"}, "properties": map[string]any{
+			"kind": map[string]any{"type": "string", "enum": []string{wire.Skill, wire.MemoryNote, wire.Instructions}},
+			"name": map[string]any{"type": "string", "description": "Empty for instructions."},
+		}}},
+	{Name: "propose_note", Description: "Proposes to add, change or remove instructions, a skill or a memory. The user sees the whole text and approves or refuses; you get the answer. Read an existing one first, because your text replaces it.",
+		Input: map[string]any{"type": "object", "required": []string{"kind", "reason"}, "properties": map[string]any{
+			"kind":   map[string]any{"type": "string", "enum": []string{wire.Instructions, wire.Skill, wire.MemoryNote}, "description": "instructions: every session gets them in full, so keep them short. skill: a way of working, read when it is needed. memory: something lasting that was learned."},
+			"name":   map[string]any{"type": "string", "description": "Small letters, digits and dashes. Leave out for instructions."},
+			"about":  map[string]any{"type": "string", "description": "One line that says when this is useful. Leave out for instructions."},
+			"text":   map[string]any{"type": "string", "description": "The whole new text, in Markdown."},
+			"folder": map[string]any{"type": "string", "description": "For which folder, by its name as show_setup gives it. It counts in the folders inside that one too. Leave out for the folder of this session; use * for every folder."},
+			"models": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Only for a skill that is not for every model: claude, chatgpt or local for all models of that kind, or a part of a model's name, such as qwen. Leave out for every model, which is the usual choice."},
+			"files": map[string]any{"type": "array", "items": map[string]any{"type": "object", "required": []string{"path", "text"}, "properties": map[string]any{
+				"path": map[string]any{"type": "string"}, "text": map[string]any{"type": "string"}}},
+				"description": "Only for a skill: all text files that come with it, such as scripts. Leave out to keep those it has; an empty list removes them."},
+			"remove": map[string]any{"type": "boolean"},
+			"reason": map[string]any{"type": "string", "description": "Why, in one sentence for the user."},
+		}}},
+	{Name: "read_outside", Description: "Reads a text file, or lists a folder, on the user's computer outside the folder of this session. The user is asked once for each place; after that the session may read all that is below it. So ask for the folder if you need more than one file in it, and only for what the task needs.",
+		Input: map[string]any{"type": "object", "required": []string{"path", "reason"}, "properties": map[string]any{
+			"path":   map[string]any{"type": "string", "description": "Full path on the user's computer."},
+			"reason": map[string]any{"type": "string", "description": "Why, in one sentence for the user."}}}},
+	filesTool, computerTool, putTool,
 	{Name: "push", Description: "Pushes the commits of this session's branch to the repository it came from, with the user's own sign-in. Use this instead of git push. Commit first.",
-		Input: map[string]any{"type": "object", "properties": map[string]any{}}},
+		Input: map[string]any{"type": "object", "properties": map[string]any{
+			"repo": map[string]any{"type": "string", "description": "Which repository, as owner/name. Only needed if this session has more than one; each is in a folder of its own."}}}},
 }
 
 func (a *App) call(session, tool string, input json.RawMessage) (string, bool) {
 	w := a.works.get(session)
-	if err := allowed(a.Config().Folders, w.Folder, w.Account, w.Place); err != nil {
+	if err := may(a.Config().Folders, w); err != nil {
 		return err.Error(), false
 	}
 	switch tool {
@@ -385,10 +579,24 @@ func (a *App) call(session, tool string, input json.RawMessage) (string, bool) {
 		return a.showSetup(w), true
 	case "propose_setup":
 		return a.propose(session, w, input)
+	case "read_outside":
+		return a.readOutside(session, w, input)
+	case filesTool.Name:
+		return a.sharedFiles(session, w, input)
+	case computerTool.Name:
+		return a.useComputer(session, w, input)
+	case putTool.Name:
+		var q struct{ Reason string }
+		json.Unmarshal(input, &q)
+		return a.putBack(session, w, q.Reason)
 	case "push":
-		return a.push(session, w)
+		return a.push(session, w, input)
+	case "read_note":
+		return a.readNote(session, w, input)
+	case "propose_note":
+		return a.proposeNote(session, w, input)
 	}
-	return "unknown tool", false
+	return a.lead(session, tool, input)
 }
 
 // showSetup tells an agent about the folders in which its account may work.
@@ -396,24 +604,32 @@ func (a *App) call(session, tool string, input json.RawMessage) (string, bool) {
 func (a *App) showSetup(w work) string {
 	cfg := a.Config()
 	type folder struct {
-		Folder   string               `json:"folder"`
-		Current  bool                 `json:"thisSession,omitempty"`
-		Sandbox  bool                 `json:"sandbox"`
-		Direct   bool                 `json:"direct"`
-		Accounts map[string]wire.Rule `json:"accounts"`
+		Folder   string                       `json:"folder"`
+		Name     string                       `json:"name"` // for notes
+		Current  bool                         `json:"thisSession,omitempty"`
+		Sandbox  bool                         `json:"sandbox"`
+		Direct   bool                         `json:"direct"`
+		Local    bool                         `json:"onlyOnThisComputer,omitempty"`
+		Accounts map[string]wire.Rule         `json:"accounts"`
+		Models   map[string]map[string]string `json:"modelsThatDiffer,omitempty"` // by account
+		Repos    []string                     `json:"repos,omitempty"`
 	}
 	out := struct {
 		Folders  []folder `json:"folders"`
 		Accounts []string `json:"accounts"`
 		You      string   `json:"yourAccount"`
 	}{You: a.accountName(w.Account)}
-	for _, f := range cfg.Folders {
-		if _, in := f.Who[w.Account]; !in {
+	here := rights.Around(cfg.Folders, w.Folder)
+	for i, f := range cfg.Folders {
+		if !rights.Ever(&f, w.Account) {
 			continue
 		}
-		x := folder{f.Path, f.Path == w.Folder, f.Sandbox, f.Direct, map[string]wire.Rule{}}
+		x := folder{f.Path, rights.Name(cfg.Folders, f.Path), &cfg.Folders[i] == here, f.Sandbox, f.Direct, f.Local, map[string]wire.Rule{}, map[string]map[string]string{}, f.Repos}
 		for id, r := range f.Who {
 			x.Accounts[a.accountName(id)] = r
+			if len(f.Models[id]) > 0 {
+				x.Models[a.accountName(id)] = f.Models[id]
+			}
 		}
 		out.Folders = append(out.Folders, x)
 	}
@@ -438,9 +654,12 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 		c := &q.Changes[i]
 		if c.Folder == "" {
 			c.Folder = w.Folder
+			if f := rights.Around(a.Config().Folders, w.Folder); f != nil && c.What != wire.Link {
+				c.Folder = f.Path // it has the rights that count there
+			}
 		}
 		switch c.What {
-		case wire.Link, wire.Sandbox, wire.Direct:
+		case wire.Link, wire.Sandbox, wire.Direct, wire.VPN, wire.Repo, wire.Local:
 			c.Account = ""
 			continue
 		}
@@ -461,13 +680,7 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 	if len(text) == 0 {
 		return "nothing would change: it is like that already", true
 	}
-	detail := strings.Join(text, "\n")
-	if reason := strings.Join(strings.Fields(q.Reason), " "); reason != "" {
-		if r := []rune(reason); len(r) > 300 {
-			reason = string(r[:300]) + "…"
-		}
-		detail += "\n\nThe agent says: " + reason
-	}
+	detail := strings.Join(text, "\n") + because(q.Reason)
 	if !a.opt.Agent.Ask(session, wire.Event{Tool: "Setup", Text: text[0], Detail: detail, Here: wider, At: time.Now().UnixMilli()}) {
 		return "The user did not approve this change. Do not propose it again unless they ask.", false
 	}
@@ -488,6 +701,14 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 	}
 	a.spread(old, q.Changes)
 	return "Approved, and in force now:\n" + strings.Join(text, "\n"), true
+}
+
+// because passes on why an agent wants something.
+func because(reason string) string {
+	if reason = line(reason); reason == "" {
+		return ""
+	}
+	return "\n\nThe agent says: " + reason
 }
 
 // LinkFolder links a folder, as a person at this computer.

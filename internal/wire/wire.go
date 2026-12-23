@@ -15,10 +15,13 @@ const (
 	Stopped = "stopped" // the agent went away in the middle of a turn
 	Agent   = "agent"   // ID is the agent's own name for the conversation
 	Got     = "got"     // the computer took a message or answer; ID says which
-	Branch  = "branch"  // Text is the branch the session's own copy is on
+	Branch  = "branch"  // Text is the branch the session's own copy is on, Folder where that copy is, Detail what it was made from
 	PRs     = "prs"     // the pull requests of the session, all of them each time
 	Archive = "archive" // a person put the session away, or took it back; OK says which
+	Shared  = "shared"  // the session shared the file Text in Folder; ID is that of the file
+	Tasks   = "tasks"   // the task list of a manager, all of it each time
 	Lost    = "lost"    // a line on disk that could not be read
+	Turned  = "turn"    // Turn says what the turn that ends now took; Done or Stopped follows
 
 	// How full the conversation is, and what is done about it.
 	Measured   = "measured"   // Context says how full it is
@@ -52,7 +55,12 @@ type Event struct {
 	Context  *Context `json:"context,omitempty"`
 	Place    string   `json:"place,omitempty"` // where the agent works: Sandbox or Direct
 	Here     bool     `json:"here,omitempty"`  // only a person at the computer itself may approve this
-	Files    []File   `json:"files,omitempty"` // that a person added to a message
+	Kinds    []string `json:"kinds,omitempty"` // of an Ask: what a person can approve with it for later, as in package kinds
+	Keep     string   `json:"keep,omitempty"`  // of an Answer: how long the kinds are approved, if not once
+	Turn     *Turn    `json:"turn,omitempty"`
+	Role     string   `json:"role,omitempty"` // of a session that leads others
+	From     string   `json:"from,omitempty"` // the session that a message comes from, if not from a person
+	Tasks    []Task   `json:"tasks,omitempty"`
 
 	// Src and N number the events of one run of the app, so that sending
 	// them twice does no harm.
@@ -60,13 +68,11 @@ type Event struct {
 	N   int64  `json:"n,omitempty"`
 }
 
-// File is a file that a person added to a message. What is in it goes apart.
-type File struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Size int64  `json:"size"`
-	Type string `json:"type,omitempty"` // of an image that models know, such as image/png
-}
+// How long an answer counts, besides once.
+const (
+	ThisSession = "session"
+	Always      = "always" // in the folder with the rules, for the account; also a thing that a Change is about
+)
 
 // States of a session.
 const (
@@ -88,6 +94,8 @@ type Session struct {
 	Auto       bool     `json:"auto"`
 	Own        bool     `json:"own"`
 	Branch     string   `json:"branch,omitempty"` // of its own copy of the folder
+	Dir        string   `json:"dir,omitempty"`    // where that copy is: on the computer, or in the sandbox
+	Base       string   `json:"base,omitempty"`   // what the copy was made from, for a person
 	Place      string   `json:"place,omitempty"`  // empty is Direct, from before there was a choice
 	PRs        []PR     `json:"prs,omitempty"`
 	State      string   `json:"state"`
@@ -96,7 +104,57 @@ type Session struct {
 	Queued     bool     `json:"queued,omitempty"` // running, but no agent took the message yet
 	Archived   bool     `json:"archived,omitempty"`
 	Updated    int64    `json:"updated"`
-	Last       int64    `json:"last"` // Seq of the last event
+	Last       int64    `json:"last"`             // Seq of the last event
+	Role       string   `json:"role,omitempty"`   // Coordinator or Manager; only a person gives it, at the start
+	Parent     string   `json:"parent,omitempty"` // the session that started this one
+	Tasks      []Task   `json:"tasks,omitempty"`
+
+	Asker string `json:"-"` // the session that the last message came from, if not from a person
+	Alone int    `json:"-"` // messages in a row that did not come from a person
+}
+
+// Roles of a session that leads others. It can start and follow sessions in its
+// own folder and the folders in it.
+const (
+	Coordinator = "coordinator" // for all work in a folder
+	Manager     = "manager"     // for one goal, step by step, with a list of tasks
+)
+
+// Task is one step to the goal of a manager.
+type Task struct {
+	Text  string `json:"text"`
+	Done  string `json:"done,omitempty"` // how to see that it is finished
+	State string `json:"state"`
+	Note  string `json:"note,omitempty"` // what came out of it
+}
+
+// TaskStates are the states of a Task.
+var TaskStates = []string{"todo", "busy", "done", "stuck"}
+
+// Lead is what the agent of a leading session asks of the server.
+type Lead struct {
+	Session string `json:"session"` // that leads
+	Do      string `json:"do"`      // look, folders, read, start, send, stop, archive, pr or tasks
+	To      string `json:"to,omitempty"`
+	Folder  string `json:"folder,omitempty"`
+	Place   string `json:"place,omitempty"`
+	Account string `json:"account,omitempty"` // its name
+	Model   string `json:"model,omitempty"`
+	Effort  string `json:"effort,omitempty"`
+	Skill   string `json:"skill,omitempty"`
+	Title   string `json:"title,omitempty"`
+	Text    string `json:"text,omitempty"`
+	Repo    string `json:"repo,omitempty"`
+	Number  int    `json:"number,omitempty"`
+	Tasks   []Task `json:"tasks,omitempty"`
+	OK      bool   `json:"ok,omitempty"` // a person approved what Led.Ask said
+}
+
+// Led is the answer. With Ask nothing happened yet: a person has to approve.
+type Led struct {
+	Text   string `json:"text"`
+	Ask    string `json:"ask,omitempty"`
+	Folder string `json:"folder,omitempty"` // of the session with the pull request
 }
 
 // PR is a pull request on GitHub.
@@ -134,11 +192,127 @@ type Context struct {
 	Tools int `json:"tools,omitempty"` // of Used: what tools were given and gave back
 }
 
+// Turn is what one turn took. It holds measurements only, never what was said.
+// Times are in milliseconds. Start, Model, Tools, Asked and Compact add up to
+// the whole turn; Prep and Queue came before it.
+type Turn struct {
+	Prep    int64 `json:"prep,omitempty"`    // the copy of the folder, the sandbox and starting the program
+	Queue   int64 `json:"queue,omitempty"`   // waiting for the turn before it
+	Start   int64 `json:"start,omitempty"`   // the agent itself, until it is ready
+	Model   int64 `json:"model,omitempty"`   // waiting for the model, and its answer
+	Tools   int64 `json:"tools,omitempty"`   // tools at work
+	Asked   int64 `json:"asked,omitempty"`   // waiting for a person
+	Compact int64 `json:"compact,omitempty"` // making a summary
+	First   int64 `json:"first,omitempty"`   // from the begin to the first sign of the model
+
+	In     int `json:"in,omitempty"`     // tokens to the model, over all requests
+	Cached int `json:"cached,omitempty"` // of In: what the provider still knew
+	Out    int `json:"out,omitempty"`
+	Calls  int `json:"calls,omitempty"` // requests to the model
+
+	Retries   int    `json:"retries,omitempty"` // of those, after a fault
+	RetryWait int64  `json:"retryWait,omitempty"`
+	Retry     string `json:"retry,omitempty"` // the last fault, as the provider calls it
+
+	Asks    int `json:"asks,omitempty"`    // questions to a person
+	Allowed int `json:"allowed,omitempty"` // what the rights of the folder allowed without a question
+	Denied  int `json:"denied,omitempty"`
+
+	Memory uint64 `json:"memory,omitempty"` // the most it used, in bytes, with all that the agent started
+	Name   string `json:"name,omitempty"`   // of the model that answered
+	Agent  string `json:"agent,omitempty"`  // the version of Claude Code or Codex
+	Halted bool   `json:"halted,omitempty"` // a person stopped it
+	Own    bool   `json:"own,omitempty"`    // Workmate itself wanted this one: a summary
+}
+
+// Report is the diagnosis of a session. Like Turn it holds no text of the
+// conversation, so it can be shown to others.
+type Report struct {
+	Turns []Diagnosis `json:"turns"` // the last ones, the newest first
+	Count int         `json:"count"` // of all turns
+	Bad   int         `json:"bad"`   // of those that went wrong
+	Total Turn        `json:"total"` // of all turns
+	Tools []ToolUse   `json:"tools"` // of all turns, the longest first
+}
+
+// Diagnosis is one turn of a Report.
+type Diagnosis struct {
+	Seq       int64     `json:"seq"` // of the message
+	At        int64     `json:"at"`
+	Account   string    `json:"account"`
+	Model     string    `json:"model"` // as it was chosen
+	Effort    string    `json:"effort,omitempty"`
+	End       string    `json:"end"`            // one of the Ends
+	Why       string    `json:"why,omitempty"`  // it went wrong: one of the Whys
+	MS        int64     `json:"ms"`             // without the time of a person
+	Turn      *Turn     `json:"turn,omitempty"` // nothing from an app that did not measure yet
+	Tools     []ToolUse `json:"tools,omitempty"`
+	Refused   int       `json:"refused,omitempty"` // by a person
+	Context   *Context  `json:"context,omitempty"` // at the end
+	Compacted int       `json:"compacted,omitempty"`
+}
+
+// How a turn ended.
+const (
+	EndOK      = "ok"
+	EndBad     = "bad"
+	EndHalted  = "halted" // by a person
+	EndWorking = "working"
+)
+
+// Why a turn went wrong.
+const (
+	WhyLimit   = "limit"   // the plan or the rate is used up
+	WhyBusy    = "busy"    // the provider has too much to do
+	WhySignIn  = "signin"  // the account is not signed in
+	WhyFull    = "full"    // the conversation does not fit the model
+	WhyNetwork = "network" // the model cannot be reached
+	WhyRestart = "restart" // Workmate or the computer restarted
+	WhyMemory  = "memory"  // the computer was almost out of memory
+	WhyStart   = "start"   // the agent never began
+	WhyCrash   = "crash"   // the agent stopped halfway
+	WhyOther   = "other"
+)
+
+// ToolUse is how one tool was used.
+type ToolUse struct {
+	Name string `json:"name"`
+	N    int    `json:"n"`
+	Bad  int    `json:"bad,omitempty"`
+	MS   int64  `json:"ms"`
+	Max  int64  `json:"max"` // the longest one
+}
+
+// Fleet is how one model did over the last days, on one computer.
+type Fleet struct {
+	Computer string         `json:"computer"`
+	Account  string         `json:"account"`
+	Model    string         `json:"model"`
+	Sessions int            `json:"sessions"`
+	Turns    int            `json:"turns"`
+	Whys     map[string]int `json:"whys"`   // what went wrong, and how often
+	Median   int64          `json:"median"` // of the time of a turn, without that of a person
+	Slow     int64          `json:"slow"`   // nine of ten turns were faster
+	First    int64          `json:"first"`  // median, until the first sign of the model
+	Total    Turn           `json:"total"`
+}
+
 // Room is what a person chose for the conversations of one model.
 type Room struct {
 	Manual bool `json:"manual,omitempty"` // only summarise when a person asks
 	Limit  int  `json:"limit,omitempty"`  // tokens at which to summarise; 0 leaves it to the agent
 	Size   int  `json:"size,omitempty"`   // of the window, if the server of an own model does not say
+}
+
+// Start is what a new session in a folder begins with, unless a person chooses
+// something else. What is empty goes as usual. It gives no rights.
+type Start struct {
+	Place   string `json:"place,omitempty"`   // Sandbox or Direct
+	Role    string `json:"role,omitempty"`    // Coordinator or Manager
+	Kind    string `json:"kind,omitempty"`    // of the account
+	Account string `json:"account,omitempty"` // by its name, which is the same on every computer; empty is automatic
+	Model   string `json:"model,omitempty"`
+	Effort  string `json:"effort,omitempty"`
 }
 
 // Forget is the Command to clean up after a session that was deleted. The app
@@ -147,11 +321,12 @@ const Forget = "forget"
 
 // Command goes from the server to the app.
 type Command struct {
-	Type    string `json:"type"` // User, Compact, Answer, Narrow, Forget or "stop"
+	Type    string `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make, Serve or "stop"
 	Session string `json:"session"`
 	ID      string `json:"id,omitempty"`
 	Folder  string `json:"folder,omitempty"`
 	Branch  string `json:"branch,omitempty"`
+	Dir     string `json:"dir,omitempty"`
 	Account string `json:"account,omitempty"`
 	Model   string `json:"model,omitempty"`
 	Effort  string `json:"effort,omitempty"`
@@ -160,9 +335,91 @@ type Command struct {
 	History string `json:"history,omitempty"` // for an agent that is new in the session
 	Text    string `json:"text,omitempty"`
 	OK      bool   `json:"ok,omitempty"`
+	Keep    string `json:"keep,omitempty"`
 	Place   string `json:"place,omitempty"`
 	Cut     *Cut   `json:"cut,omitempty"`
-	Files   []File `json:"files,omitempty"` // the app fetches what is in them
+	Far     *Far   `json:"far,omitempty"`
+	Role    string `json:"role,omitempty"` // of the session
+}
+
+// What a session can do on another computer, or on its own outside its folder.
+const (
+	FarLook  = "look"  // read a text file, or list a folder
+	FarGet   = "get"   // copy a file to the shared files of the session's folder
+	FarRun   = "run"   // run a command and give its output
+	FarStart = "start" // start something that goes on
+)
+
+// Serve is the kind of Command that starts or stops the own server of an account.
+// OK says which. What is started is a choice of that computer alone.
+const Serve = "serve"
+
+// Kinds of Command about a Far.
+const (
+	FarDo     = "far"        // carry it out
+	FarAnswer = "far-answer" // a person answered its question on a phone
+	FarStop   = "far-stop"   // nobody waits for it any more
+)
+
+// Far is something that a session asks of a computer.
+type Far struct {
+	ID      string `json:"id,omitempty"`
+	Session string `json:"session"`
+	To      string `json:"to"` // name of the computer
+	Do      string `json:"do"`
+	Path    string `json:"path,omitempty"`    // the file, or the folder to work in
+	Command string `json:"command,omitempty"` // for the shell there
+	Reason  string `json:"reason,omitempty"`  // as the agent says it
+	For     string `json:"for,omitempty"`     // which session asks, as the server says it
+
+	// Who works in that session, by name: this computer has accounts of its own.
+	Kind    string `json:"kind,omitempty"`
+	Account string `json:"account,omitempty"`
+	Model   string `json:"model,omitempty"`
+}
+
+// FarStep is what the computer that carries out a Far says about it.
+type FarStep struct {
+	Do     string `json:"do"` // take, ask, answer or done
+	ID     string `json:"id,omitempty"`
+	Tool   string `json:"tool,omitempty"`
+	Text   string `json:"text,omitempty"`
+	Detail string `json:"detail,omitempty"`
+	OK     bool   `json:"ok,omitempty"`
+	By     string `json:"by,omitempty"`
+}
+
+// File is one of the shared files of a folder. The server keeps it.
+type File struct {
+	ID      string `json:"id"`
+	Folder  string `json:"folder"` // its name, as in rights.Name
+	Name    string `json:"name"`
+	Size    int64  `json:"size"`
+	At      int64  `json:"at"`
+	By      string `json:"by"`
+	Session string `json:"session,omitempty"` // that made it
+	Own     bool   `json:"own,omitempty"`     // that session was private
+}
+
+// Look is the Command to tell which folders are in Folder. Make also makes one
+// there first, called Text. The app answers with Looked, under the same ID.
+const (
+	Look = "look"
+	Make = "make"
+)
+
+// Looked is what the app found on its disk.
+type Looked struct {
+	ID      string  `json:"id"`
+	Path    string  `json:"path,omitempty"` // of the folder that was made
+	Folders []Entry `json:"folders"`
+	Repo    bool    `json:"repo,omitempty"` // the folder is in a repository, so what is in it does not show
+	Problem string  `json:"problem,omitempty"`
+}
+
+// Entry is one folder in another one.
+type Entry struct {
+	Name string `json:"name"`
 }
 
 // Posted is one event from the app, with the session it belongs to.
@@ -182,8 +439,18 @@ type Hello struct {
 
 	Accounts []Account `json:"accounts"`
 	Rights   []Folder  `json:"rights"` // of the linked folders; nothing from an older app
+	Far      bool      `json:"far"`    // sessions elsewhere may ask things of this computer
+	Doing    []string  `json:"doing"`  // each Far that it is at work on
 	Cut      *int64    `json:"cut"`    // the last narrowing this computer knows of
-	Files    bool      `json:"files"`  // it can take files with a message; an older app would drop them
+	Looks    bool      `json:"looks"`  // it knows Look and Make
+	Memory   *Memory   `json:"memory,omitempty"`
+}
+
+// Memory is that of a computer with agents, in bytes.
+type Memory struct {
+	Free  uint64            `json:"free"`
+	Total uint64            `json:"total"`
+	Use   map[string]uint64 `json:"use"` // by session, for those with a running agent
 }
 
 // Where an agent may work.
@@ -193,12 +460,25 @@ const (
 )
 
 // Folder is a linked folder with its rights. They live on the computer that
-// has the folder, and only that computer can widen them.
+// has the folder, and only that computer can widen them. They also count in the
+// folders in it, up to the next one with rights of its own.
 type Folder struct {
 	Path    string          `json:"path"`
+	Root    bool            `json:"root,omitempty"` // the one folder in which all work goes
 	Sandbox bool            `json:"sandbox"`
 	Direct  bool            `json:"direct"`
-	Who     map[string]Rule `json:"who"` // by account; who is not in it may not work here
+	Local   bool            `json:"local,omitempty"` // nothing goes to GitHub from here
+	NoVPN   bool            `json:"noVpn,omitempty"` // its sandboxes go around the VPN of this computer, if it has one
+	Who     map[string]Rule `json:"who"`             // by account; about who is not in it, a person is asked
+
+	// Per account, by the full name of a model: where one differs from its
+	// account, and which ones there were when the account got its yes.
+	Models map[string]map[string]string `json:"models,omitempty"`
+	Known  map[string][]string          `json:"known,omitempty"`
+	Repos  []string                     `json:"repos,omitempty"` // on GitHub, as owner/name; each has a clone in the folder
+
+	// Per account, the kinds of things that a person approved for good.
+	Always map[string][]string `json:"always,omitempty"`
 }
 
 // Levels of a right.
@@ -210,6 +490,7 @@ const (
 
 // Rule is what one account may do in a folder, apart from reading there.
 type Rule struct {
+	Use   string `json:"use,omitempty"` // whether it may work there; empty is yes, and ask is once per session
 	Write string `json:"write"`
 	Run   string `json:"run"`
 	Net   string `json:"net"`
@@ -219,11 +500,14 @@ type Rule struct {
 // What a Change can be about.
 const (
 	Link  = "link"    // the folder itself: yes or no
-	Who   = "account" // an account in the folder: yes or no
+	Who   = "account" // an account in the folder, or one of its models: yes, ask or no
 	Write = "write"
 	Run   = "run"
 	Net   = "net"
 	Push  = "push"
+	VPN   = "vpn"   // sandboxes in the folder go through the VPN: yes or no
+	Repo  = "repo"  // a repository on GitHub that belongs to the folder: yes or no
+	Local = "local" // the work stays on this computer, away from GitHub: yes or no
 )
 
 // Change is one step in the setup. Besides the ones above, What can be Sandbox
@@ -231,6 +515,9 @@ const (
 type Change struct {
 	Folder  string `json:"folder"`
 	Account string `json:"account,omitempty"`
+	Model   string `json:"model,omitempty"` // with Who: only this model; To is then empty for the same as the account
+	Repo    string `json:"repo,omitempty"`  // owner/name
+	Allow   string `json:"allow,omitempty"` // with Always: the kind
 	What    string `json:"what"`
 	To      string `json:"to"`
 }
@@ -244,11 +531,67 @@ type Cut struct {
 	N       int64  `json:"n"`
 	At      int64  `json:"at"`
 	By      string `json:"by"`
-	Folder  string `json:"folder"` // the last part of the path
+	Folder  string `json:"folder"` // its name, as in rights.Name
 	Kind    string `json:"kind,omitempty"`
 	Account string `json:"account,omitempty"` // its name
+	Model   string `json:"model,omitempty"`
+	Repo    string `json:"repo,omitempty"`
+	Allow   string `json:"allow,omitempty"`
 	What    string `json:"what"`
 	To      string `json:"to"`
+}
+
+// Self is the Tool of a step that Workmate does itself, not an agent.
+const Self = "Workmate"
+
+// Kinds of Note.
+const (
+	Instructions = "instructions" // agents always get these, in full
+	Skill        = "skill"        // a way of working, for when it is needed
+	MemoryNote   = "memory"       // what earlier sessions learned
+)
+
+// Note is one version of a text that a person wants agents to know. The server
+// keeps it, and only a person changes it.
+type Note struct {
+	Kind   string `json:"kind"`
+	Folder string `json:"folder"`         // its name, as in rights.Name; empty is every folder
+	Name   string `json:"name,omitempty"` // empty for instructions
+	About  string `json:"about,omitempty"`
+	Text   string `json:"text,omitempty"`
+	Gone   bool   `json:"gone,omitempty"` // this version removes it
+
+	// Models says who gets a skill, if not every model: "claude", "chatgpt" or
+	// "local" for a kind of account, or a part of the name of a model.
+	Models []string `json:"models,omitempty"`
+
+	// Files come with a skill, such as scripts that its text names.
+	Files []NoteFile `json:"files,omitempty"`
+
+	N       int64  `json:"n"` // of this version, over all notes
+	At      int64  `json:"at"`
+	By      string `json:"by"`
+	Session string `json:"session,omitempty"` // if an agent proposed it there
+}
+
+// AllNotes is what the app gets to keep the files in its folders up to date.
+type AllNotes struct {
+	N     int64  `json:"n"`     // of the last version
+	New   bool   `json:"new"`   // since the version that was asked about
+	Notes []Note `json:"notes"` // also those that were removed
+}
+
+// NoteFile is a text file beside a skill.
+type NoteFile struct {
+	Path string `json:"path"` // with "/", from the folder of the skill
+	Text string `json:"text"`
+}
+
+// NoteChange is a new version of a note. Was is the N of the version that the
+// person saw, or 0 if there was none.
+type NoteChange struct {
+	Note
+	Was int64 `json:"was"`
 }
 
 // Kinds of Account.
@@ -271,16 +614,26 @@ type Account struct {
 	Limits   []Limit `json:"limits,omitempty"`
 	Checked  int64   `json:"checked,omitempty"` // Unix milliseconds
 	Sandbox  bool    `json:"sandbox"`           // it can work in the sandbox: it signed in there, or needs no sign-in
+	Runs     string  `json:"runs,omitempty"`    // of an own server that Workmate can start: how it is, such as RunsOn
 }
+
+// How an own server is, that Workmate can start.
+const (
+	RunsOff      = "off"
+	RunsStarting = "starting" // it does not answer yet, or is still loading its model
+	RunsOn       = "on"
+	RunsOutside  = "outside" // it runs, but Workmate did not start it and does not stop it
+)
 
 // Model is one model of an account.
 type Model struct {
 	ID      string   `json:"id"`
 	Name    string   `json:"name"`
+	Real    string   `json:"real,omitempty"`    // the full name, if ID is a short one
 	Efforts []string `json:"efforts,omitempty"` // the levels it knows, from low to high
 	Effort  string   `json:"effort,omitempty"`  // the usual one, if the agent says so
+	Size    int      `json:"size,omitempty"`    // of its window in tokens, if its server says so
 	Older   bool     `json:"older,omitempty"`   // there is a newer one of its family
-	Images  string   `json:"images,omitempty"`  // Yes or No: it can see images; empty if nobody says so
 }
 
 // Limit is how much of a plan is used up in one period.
@@ -300,6 +653,9 @@ type Computer struct {
 
 	Accounts []Account `json:"accounts"`
 	Rights   []Folder  `json:"rights"`
+	Far      bool      `json:"far"`
+	Looks    bool      `json:"looks,omitempty"` // it can tell which folders are on its disk
+	Memory   *Memory   `json:"memory,omitempty"`
 }
 
 // Device is anything that was, or wants to be, linked.
@@ -313,10 +669,13 @@ type Device struct {
 
 // State is everything the page needs besides the events of one session.
 type State struct {
-	Sessions  []Session       `json:"sessions"`
-	Computers []Computer      `json:"computers"`
-	Devices   []Device        `json:"devices"`
-	Rooms     map[string]Room `json:"rooms,omitempty"` // by kind of account and model, as in "claude/opus"
+	Sessions  []Session        `json:"sessions"`
+	Computers []Computer       `json:"computers"`
+	Devices   []Device         `json:"devices"`
+	Files     []File           `json:"files"`
+	Rooms     map[string]Room  `json:"rooms,omitempty"`  // by kind of account and model, as in "claude/opus"
+	Starts    map[string]Start `json:"starts,omitempty"` // by the name of the folder
+	Notes     []Note           `json:"notes"`            // without their texts
 }
 
 // Peer is who is at the other end of a connection. The network vouches for

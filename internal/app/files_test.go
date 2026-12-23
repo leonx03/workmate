@@ -1,157 +1,162 @@
 package app
 
 import (
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/leonx03/workmate/internal/agent"
+	"encoding/json"
+
+	"github.com/leonx03/workmate/internal/notes"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-const session, fileID = "abcdefghijklmnop", "filefilefilefile"
+func TestFilesInTheFolders(t *testing.T) {
+	a, home := newApp(t)
+	outer := folder(t, home, "work")
+	inner := folder(t, outer, "shop")
+	a.LinkFolder(outer)
+	a.LinkFolder(inner)
 
-// serving is an app whose server gives the same for every file.
-func serving(t *testing.T, body string) *App {
-	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/sessions/"+session+"/files/"+fileID {
-			t.Errorf("asked for %s", r.URL.Path)
+	// A server that keeps what it gets.
+	all := []wire.Note{}
+	n := int64(0)
+	set := func(x wire.Note) {
+		n++
+		x.N = n
+		for i := range all {
+			if notes.Same(all[i], x) {
+				all[i] = x
+				return
+			}
 		}
-		io.WriteString(w, body)
+		all = append(all, x)
+	}
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			var c wire.NoteChange
+			json.NewDecoder(r.Body).Decode(&c)
+			set(c.Note)
+			return
+		}
+		json.NewEncoder(w).Encode(wire.AllNotes{N: n, New: true, Notes: all})
 	}))
-	t.Cleanup(hs.Close)
-	a, err := Open(Options{Dir: t.TempDir(), Agent: &agent.Host{}, Client: hs.Client()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { a.outbox.file.Close() })
-	a.cfg.Server = strings.TrimPrefix(hs.URL, "http://")
-	return a
-}
+	defer s.Close()
+	a.keep(func(c *Config) { c.Server = strings.TrimPrefix(s.URL, "http://") })
 
-// The server cannot make the app write elsewhere, or start with half a file.
-func TestFetchBelievesNothing(t *testing.T) {
-	a := serving(t, "hello")
-	for _, name := range []string{"note.txt", "../../../config.json", `..\..\..\config.json`, "/etc/x", `C:\x`, "", "..", "NUL", "x:y"} {
-		got, err := a.fetch(t.Context(), wire.Command{Session: session, Files: []wire.File{{ID: fileID, Name: name, Size: 5, Type: "image/png"}}})
-		if err != nil {
-			t.Errorf("%q: %v", name, err)
-			continue
+	look := func(want int) []Draft {
+		t.Helper()
+		d, err := a.Drafts(t.Context())
+		if err != nil || len(d) != want {
+			t.Fatalf("%+v %v, want %d", d, err, want)
 		}
-		if filepath.Dir(got[0].Path) != filepath.Join(a.filesOf(session), fileID) || got[0].Type != "" {
-			t.Errorf("%q became %+v", name, got[0])
-		}
-		if b, _ := os.ReadFile(got[0].Path); string(b) != "hello" {
-			t.Errorf("%q holds %q", name, b)
+		return d
+	}
+	at := func(dir, name string) string { return filepath.Join(dir, ".workmate", filepath.FromSlash(name)) }
+	text := func(file string) string { b, _ := os.ReadFile(file); return string(b) }
+	write := func(file, text string) {
+		t.Helper()
+		os.MkdirAll(filepath.Dir(file), 0o755)
+		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
 		}
 	}
-	good := wire.File{ID: fileID, Name: "x", Size: 5}
-	for what, c := range map[string]wire.Command{
-		"a session that is a path": {Session: "../../abcdefghij", Files: []wire.File{good}},
-		"a file that is a path":    {Session: session, Files: []wire.File{{ID: "../../abcdefghij", Name: "x", Size: 5}}},
-		"half a file":              {Session: session, Files: []wire.File{{ID: fileID, Name: "x", Size: 6}}},
-		"too many":                 {Session: session, Files: make([]wire.File, 11)},
-	} {
-		if got, err := a.fetch(t.Context(), c); err == nil {
-			t.Errorf("%s: %+v", what, got)
-		}
-	}
-	big := serving(t, strings.Repeat("x", 10<<20+1))
-	if _, err := big.fetch(t.Context(), wire.Command{Session: session, Files: []wire.File{{ID: fileID, Name: "x", Size: 10<<20 + 1}}}); err == nil {
-		t.Error("a file over the limit was taken")
-	}
-}
 
-// An agent reads what a person added to its own session without a question, and
-// nothing else beside it.
-func TestOnlyAddedFilesAreReadWithoutAsking(t *testing.T) {
-	a := serving(t, "hello")
-	folder := t.TempDir()
-	a.cfg.Folders = []wire.Folder{{Path: folder, Direct: true, Sandbox: true, Who: map[string]wire.Rule{"a": {Write: wire.Yes, Run: wire.Yes, Net: wire.Yes, Push: wire.Yes}}}}
-	a.works.change(session, func(w *work) { w.Folder, w.Account, w.Place = folder, "a", wire.Direct })
-	got, err := a.fetch(t.Context(), wire.Command{Session: session, Files: []wire.File{{ID: fileID, Name: "x.txt", Size: 5}}})
-	if err != nil {
-		t.Fatal(err)
+	look(0)
+	if _, err := os.Stat(at(outer, "")); err == nil {
+		t.Error("a folder without notes got files")
 	}
-	other := filepath.Join(a.filesOf("ponmlkjihgfedcba"), fileID, "x.txt")
-	os.MkdirAll(filepath.Dir(other), 0o700)
-	os.WriteFile(other, nil, 0o600)
-	mine := a.filesOf(session)
-	for path, want := range map[string]string{
-		got[0].Path: wire.Yes, other: wire.Asks, mine: wire.Asks, filepath.Join(a.opt.Dir, "config.json"): wire.Asks,
-		mine + "/../../config.json": wire.Asks, mine + "/../ponmlkjihgfedcba/" + fileID + "/x.txt": wire.Asks, mine + "x": wire.Asks, "x.txt": wire.Asks, "": wire.Asks,
-	} {
-		if level := a.decide(session, agent.Action{What: "Read", Paths: []string{path}}); level != want {
-			t.Errorf("read %q: %s", path, level)
-		}
-	}
-	if level := a.decide(session, agent.Action{What: wire.Write, Paths: []string{got[0].Path}}); level != wire.Asks {
-		t.Errorf("write: %s", level)
-	}
-	if err := os.Symlink(filepath.Join(a.opt.Dir, "config.json"), filepath.Join(mine, "link")); err == nil {
-		if level := a.decide(session, agent.Action{What: "Read", Paths: []string{filepath.Join(mine, "link")}}); level != wire.Asks {
-			t.Errorf("a link: %s", level)
-		}
-	}
-	a.works.change(session, func(w *work) { w.Place = wire.Sandbox })
-	if level := a.decide(session, agent.Action{What: "Read", Paths: []string{got[0].Path}}); level != wire.No {
-		t.Errorf("from the sandbox: %s", level)
-	}
-	// Who may not work in the folder any more reads nothing.
-	a.works.change(session, func(w *work) { w.Place, w.Account = wire.Direct, "gone" })
-	if level := a.decide(session, agent.Action{What: "Read", Paths: []string{got[0].Path}}); level != wire.No {
-		t.Errorf("without the folder: %s", level)
-	}
-}
 
-// Files of a message are not in the copy of the repository, and go with their
-// session.
-func TestFilesStayOutOfGitAndGo(t *testing.T) {
-	a := serving(t, "hello")
-	repo := t.TempDir()
-	for _, args := range [][]string{{"init", "-q"}, {"-c", "user.name=me", "-c", "user.email=me@example.com", "commit", "-q", "--allow-empty", "-m", "first"}} {
-		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
-			t.Fatalf("%v %s", err, out)
+	// What was approved shows up in the folder it is for, and nowhere else.
+	skill := wire.Note{Kind: wire.Skill, Name: "ship", Folder: "work", About: `"quoted" words`, Text: "run go.sh", Models: []string{"qwen"}, Files: []wire.NoteFile{{Path: "lib/go.sh", Text: "#!/bin/sh\necho 1\n"}}}
+	set(skill)
+	set(wire.Note{Kind: wire.MemoryNote, Name: "colour", Folder: "work/shop", About: "the colour", Text: "blue"})
+	look(0)
+	look(0)
+	if !strings.Contains(text(at(outer, "skills/ship/SKILL.md")), "models: [qwen]") || text(at(outer, "skills/ship/lib/go.sh")) != skill.Files[0].Text || !strings.Contains(text(at(inner, "memory/colour.md")), "blue") {
+		t.Error("the files are not there")
+	}
+	if _, err := os.Stat(at(outer, "memory/colour.md")); err == nil {
+		t.Error("a note is in the wrong folder")
+	}
+
+	// A change in a file is a question, and does not get lost while it waits.
+	write(at(outer, "skills/ship/lib/go.sh"), "#!/bin/sh\necho 2\n")
+	d := look(1)[0]
+	if !strings.Contains(d.Detail, "- echo 1") || !strings.Contains(d.Detail, "+ echo 2") || all[0].Files[0].Text != skill.Files[0].Text {
+		t.Errorf("%+v", d)
+	}
+	write(at(outer, "skills/ship/lib/go.sh"), "#!/bin/sh\nrm -r /\n")
+	if err := a.Decide(t.Context(), d.ID, true); err != errOtherFile {
+		t.Errorf("kept something that nobody saw: %v", err)
+	}
+	if err := a.Decide(t.Context(), look(1)[0].ID, false); err != nil || text(at(outer, "skills/ship/lib/go.sh")) != skill.Files[0].Text {
+		t.Error("not put back", err)
+	}
+	write(at(inner, "memory/colour.md"), "---\r\ndescription: the colour\r\n---\r\ngreen\r\n")
+	if err := a.Decide(t.Context(), look(1)[0].ID, true); err != nil || all[1].Text != "green" {
+		t.Error(all, err)
+	}
+	look(0)
+
+	// New, removed and unusable files.
+	write(at(inner, "instructions.md"), "be kind")
+	write(at(inner, "memory/bare.md"), "without a line on top")
+	for _, d := range look(2) {
+		if d.Broken == "" {
+			if err := a.Decide(t.Context(), d.ID, true); err != nil {
+				t.Error(err)
+			}
 		}
 	}
-	a.cfg.Folders = []wire.Folder{{Path: repo, Direct: true}}
-	c := wire.Command{Session: session, Folder: repo, Files: []wire.File{{ID: fileID, Name: "x.txt", Size: 5}}}
-	dir, err := a.place(t.Context(), c)
-	if err != nil {
-		t.Fatal(err)
+	os.Remove(at(inner, "memory/bare.md"))
+	os.RemoveAll(at(outer, "skills/ship"))
+	d = look(1)[0]
+	if !strings.HasPrefix(d.Title, "Remove skill ship") {
+		t.Errorf("%+v", d)
 	}
-	got, err := a.fetch(t.Context(), c)
-	if err != nil {
-		t.Fatal(err)
+	a.Decide(t.Context(), d.ID, false)
+	if text(at(outer, "skills/ship/SKILL.md")) == "" {
+		t.Error("a removed file did not come back")
 	}
-	for _, d := range []string{repo, dir} {
-		if out, err := exec.Command("git", "-C", d, "status", "--porcelain", "--untracked-files=all", "--ignored").CombinedOutput(); err != nil || strings.Contains(string(out), "x.txt") || within(d, got[0].Path) {
-			t.Errorf("%s: %v %s", d, err, out)
-		}
+
+	// What is approved elsewhere arrives, also a removal.
+	set(wire.Note{Kind: wire.Instructions, Folder: "work/shop", Text: "be brief"})
+	set(wire.Note{Kind: wire.MemoryNote, Name: "colour", Folder: "work/shop", Gone: true})
+	look(0)
+	if text(at(inner, "instructions.md")) != "be brief\n" || text(at(inner, "memory/colour.md")) != "" {
+		t.Error("the files are behind")
 	}
-	a.do(t.Context(), wire.Command{Type: wire.Forget, Session: session, ID: session})
-	a.works.pending.Wait()
-	if _, err := os.Stat(a.filesOf(session)); err == nil {
-		t.Error("the files of a deleted session stay")
-	}
-	if _, err := os.Stat(dir); err == nil {
-		t.Error("its copy stays because of them")
+	// A server that lost everything does not take the files along.
+	all = nil
+	if look(2); text(at(outer, "skills/ship/SKILL.md")) == "" {
+		t.Error("the last copy is gone")
 	}
 }
 
-// If a file does not arrive, the agent does not start without it.
-func TestAMissingFileIsTold(t *testing.T) {
-	a := serving(t, "hell")
-	folder := t.TempDir()
-	c := wire.Command{Session: session, Folder: folder, Place: wire.Direct, Files: []wire.File{{ID: fileID, Name: "x.txt", Size: 5}}}
-	a.prepare(t.Context(), c, agent.Job{Session: session})
-	a.works.pending.Wait()
-	if last := a.outbox.queue[len(a.outbox.queue)-1].Event; last.Kind != wire.Stopped || !strings.Contains(last.Text, "x.txt did not reach this computer") {
-		t.Errorf("%+v", last)
+func TestFilesDoNotLeadOutOfTheFolder(t *testing.T) {
+	a, home := newApp(t)
+	outer := folder(t, home, "work")
+	a.LinkFolder(outer)
+	secret := folder(t, home, "secret")
+	os.WriteFile(filepath.Join(secret, "key.md"), []byte("---\ndescription: x\n---\nthe key"), 0o600)
+	os.MkdirAll(filepath.Join(outer, ".workmate"), 0o755)
+	if err := os.Symlink(secret, filepath.Join(outer, ".workmate", "memory")); err != nil {
+		t.Skip(err)
+	}
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(wire.AllNotes{N: 1, New: true, Notes: []wire.Note{{Kind: wire.MemoryNote, Name: "key", Folder: "work", About: "x", Text: "other", N: 1}}})
+	}))
+	defer s.Close()
+	a.keep(func(c *Config) { c.Server = strings.TrimPrefix(s.URL, "http://") })
+	list, err := a.Drafts(t.Context())
+	if b, _ := json.Marshal(list); err != nil || len(list) != 1 || strings.Contains(string(b), "the key") {
+		t.Errorf("%s %v", b, err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(secret, "key.md")); !strings.Contains(string(b), "the key") {
+		t.Error("a file outside the folder was changed")
 	}
 }

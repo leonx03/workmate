@@ -1,0 +1,233 @@
+package app
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/rights"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// secrets are the places in a home folder where programs keep sign-ins and
+// keys. Capitals do not count.
+var secrets = []string{
+	// The agents, git and its hosts.
+	".claude", ".claude.json", ".codex", ".git-credentials", ".config/git/credentials", ".config/gh", "AppData/Roaming/GitHub CLI",
+	"AppData/Roaming/Claude", ".config/Claude", "Library/Application Support/Claude",
+	// Keys and clouds.
+	".ssh", ".gnupg", "AppData/Roaming/gnupg", ".netrc", "_netrc", ".npmrc", ".pypirc", ".aws", ".azure", ".kube", ".docker",
+	".config/gcloud", "AppData/Roaming/gcloud", "AppData/Roaming/NuGet", ".terraform.d",
+	// Password managers and the key stores of the system.
+	".config/op", ".op", ".1password", ".config/1Password", "AppData/Local/1Password", "AppData/Roaming/1Password",
+	".config/Bitwarden", "AppData/Roaming/Bitwarden", ".local/share/keyrings", ".password-store", "Library/Keychains",
+	"Library/Group Containers", "AppData/Local/Microsoft/Credentials", "AppData/Roaming/Microsoft/Credentials",
+	"AppData/Local/Microsoft/Vault", "AppData/Roaming/Microsoft/Protect",
+	// Browsers and other apps that stay signed in, and the disks of WSL.
+	".config/google-chrome", ".config/chromium", ".config/microsoft-edge", ".config/BraveSoftware", ".mozilla",
+	"AppData/Local/Google/Chrome", "AppData/Local/Microsoft/Edge", "AppData/Local/BraveSoftware", "AppData/Roaming/Mozilla",
+	"Library/Application Support/Google/Chrome", "Library/Application Support/Firefox", "Library/Safari", "Library/Cookies",
+	"AppData/Local/Packages", "AppData/Local/wsl", "AppData/Local/Docker",
+}
+
+// closed lists the files and folders that stay shut for every agent, also
+// inside a linked folder: sign-ins, keys, what Workmate itself keeps, and folders
+// that were deleted. It
+// names only what is there.
+func (a *App) closed() []string {
+	list := []string{a.opt.Dir}
+	for _, x := range a.Config().Accounts {
+		if x.Dir != "" {
+			list = append(list, x.Dir)
+		}
+	}
+	for _, x := range a.Config().Deleted {
+		list = append(list, x.Dir)
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		for _, s := range secrets {
+			list = append(list, filepath.Join(home, filepath.FromSlash(s)))
+		}
+	}
+	out := []string{}
+	for _, p := range list {
+		if real, err := filepath.EvalSymlinks(p); err == nil && !slices.Contains(out, real) {
+			out = append(out, real)
+		}
+	}
+	return out
+}
+
+// under is within, and does not mind capitals.
+func under(dir, path string) bool { return within(strings.ToLower(dir), strings.ToLower(path)) }
+
+// shut reports whether a real path is in one of the places of a list.
+func shut(list []string, path string) bool {
+	return slices.ContainsFunc(list, func(c string) bool { return under(c, path) })
+}
+
+// wide reports whether a folder holds places that stay closed. That is so for
+// a whole disk and for a home folder.
+func (a *App) wide(folder string) bool {
+	gone := a.Config().Deleted // no sign-ins, only old work
+	return slices.ContainsFunc(a.closedIn(folder), func(c string) bool {
+		return !slices.ContainsFunc(gone, func(x Deleted) bool { return under(x.Dir, c) })
+	})
+}
+
+func (a *App) closedIn(folder string) []string {
+	return slices.DeleteFunc(a.closed(), func(c string) bool { return !under(folder, c) })
+}
+
+// mayRead says whether a session may read a real path without a question: in
+// the folder where it started and what is below that, and where a person let it.
+func (a *App) mayRead(w work, real string) bool {
+	if shut(a.closed(), real) || never(a.Config().Folders, real, w.Account, w.Real) {
+		return false
+	}
+	if slices.ContainsFunc(w.Reads, func(p string) bool { return within(p, real) }) {
+		return true
+	}
+	folder, err := filepath.EvalSymlinks(w.Folder)
+	return err == nil && w.Place != wire.Sandbox && within(folder, real) && !shut(a.hidden(a.Config().Folders, w.Folder, w.Account, w.Real), real)
+}
+
+const maxRead = 256 << 10
+
+// readOutside gives a session a file, or the names in a folder, that it cannot
+// reach itself. A person decides that once for each place in each session.
+func (a *App) readOutside(session string, w work, input json.RawMessage) (string, bool) {
+	var q struct{ Path, Reason string }
+	if json.Unmarshal(input, &q) != nil || !filepath.IsAbs(q.Path) || runtime.GOOS == "windows" && strings.HasPrefix(filepath.ToSlash(q.Path), "//") {
+		return "give the full path of a file or folder on the user's computer", false
+	}
+	// Before the answer the agent hears nothing about what is there.
+	real, err := realPath(q.Path)
+	if err != nil {
+		real = filepath.Clean(q.Path)
+	}
+	if shut(a.closed(), real) {
+		return "this holds sign-ins or keys, and stays closed", false
+	}
+	if never(a.Config().Folders, real, w.Account, w.Real) {
+		return "the user decided that this model may never read here", false
+	}
+	if !a.mayRead(w, real) {
+		detail := "read: " + real + "\nsession: " + a.accountName(w.Account) + " in " + w.Folder +
+			"\n\nThis is outside what the session may read. After a yes it may read this, and all that is below it, until the session is deleted. Sign-ins and keys stay closed. The model, and who runs it, sees what it reads."
+		if why := line(q.Reason); why != "" {
+			detail += "\n\nThe agent says: " + why
+		}
+		if !a.opt.Agent.Ask(session, wire.Event{Tool: "Read outside the folder", Text: real, Detail: detail, At: time.Now().UnixMilli()}) {
+			return "The user did not allow this. Do not ask it again unless they say so.", false
+		}
+		if now, err := realPath(q.Path); err != nil || now != real || shut(a.closed(), now) {
+			return "this is not there, or it is not what the user was asked about", false
+		}
+		a.works.change(session, func(w *work) { w.Reads = append(slices.Clone(w.Reads), real) })
+	}
+	text, err := peek(real)
+	if err != nil {
+		return err.Error(), false
+	}
+	return text, true
+}
+
+func peek(path string) (string, error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if st.IsDir() {
+		list, err := os.ReadDir(path)
+		if err != nil {
+			return "", err
+		}
+		var b strings.Builder
+		for _, e := range list {
+			b.WriteString(e.Name())
+			if e.IsDir() {
+				b.WriteByte('/')
+			}
+			b.WriteByte('\n')
+			if b.Len() > maxRead {
+				b.WriteString("… and more\n")
+				break
+			}
+		}
+		return b.String(), nil
+	}
+	if !st.Mode().IsRegular() {
+		return "", errors.New("this is not a file or a folder")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxRead+1))
+	if err != nil {
+		return "", err
+	}
+	if len(b) > maxRead {
+		return "", errors.New("this file is larger than 256 KB")
+	}
+	if !utf8.Valid(b) {
+		return "", errors.New("this file is not text")
+	}
+	return string(b), nil
+}
+
+// line makes one short line of what an agent wrote.
+func line(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > 300 {
+		s = string(r[:300]) + "…"
+	}
+	return s
+}
+
+// hidden lists the linked folders inside another one that a session may not
+// read without a question, because its model may not simply work there. An own
+// model reads them unless somebody set that: what it reads stays with the user.
+func (a *App) hidden(list []wire.Folder, folder, account, model string) []string {
+	own := a.own(account)
+	out := []string{}
+	for _, f := range list {
+		if _, set := f.Who[account]; own && !set || f.Path == folder || !within(folder, f.Path) {
+			continue
+		}
+		if rights.Level(&f, account, model) != wire.Yes {
+			out = append(out, f.Path)
+		}
+	}
+	return out
+}
+
+// never reports whether a path is in a linked folder that this model may never
+// reach. There it cannot ask either.
+func never(list []wire.Folder, path, account, model string) bool {
+	f := rights.Around(list, path)
+	return f != nil && rights.Level(f, account, model) == wire.No
+}
+
+// own reports whether an account is an own model.
+func (a *App) own(account string) bool {
+	return slices.ContainsFunc(a.Config().Accounts, func(x agent.Account) bool { return x.ID == account && x.Kind == wire.Own })
+}
+
+// careful is what an account may do at first in a folder that holds more than
+// one project: nothing changes there without a question.
+func careful(list []wire.Folder, folder, account string) {
+	if f := rights.Find(list, folder); f != nil {
+		f.Who[account] = wire.Rule{Use: f.Who[account].Use, Write: wire.Asks, Run: wire.Asks, Net: wire.Asks, Push: wire.Asks}
+	}
+}

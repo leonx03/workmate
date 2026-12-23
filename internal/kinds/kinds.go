@@ -1,0 +1,640 @@
+// Package kinds says in what kinds of thing a command falls, so that a person
+// can approve a kind once. It reads commands in the narrowest way: what it does
+// not understand has no kind, and is asked each time.
+//
+// This is not a wall. A program can do more than its name says. Only the
+// sandbox holds a program.
+package kinds
+
+import (
+	"errors"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strings"
+
+	"mvdan.cc/sh/v3/expand"
+	"mvdan.cc/sh/v3/syntax"
+)
+
+// The kinds, each followed by what it is about.
+const (
+	Run   = "run "   // commands that begin with these words
+	Site  = "site "  // reading from this site
+	Reach = "reach " // commands in the sandbox that use this site, also to send
+	Tool  = "tool "  // a tool of a connected service
+
+	// At GitHub, in one repository.
+	Issues   = "issues "   // open and change them
+	Pulls    = "pulls "    // open and change pull requests
+	Comments = "comments " // write them
+	Labels   = "labels "   // put them on and take them off
+	People   = "people "   // assign them and ask them for a review
+
+	Search = "search" // searching the web
+	Write  = "write"  // changing the files of the session
+	Back   = "back"   // putting changed files from the sandbox in a folder without git
+	Any    = "*"      // every command directly on the computer
+	Auto   = "auto"   // all of these, but not what is hard to undo; see Hard
+)
+
+// Where says where a command runs.
+type Where struct {
+	Power  bool                   // in PowerShell instead of a Unix shell
+	Dir    string                 // it starts in
+	Home   string                 // of the user
+	Inside func(path string) bool // whether it may touch a full path; nothing if there is a wall around it
+}
+
+// Of returns the kinds of all parts of a command, or nothing if one of them
+// has none.
+func Of(command string, w Where) []string {
+	r := &reader{Where: w, dirs: []string{w.Dir}, vars: map[string]string{}}
+	if w.Inside != nil && !w.Inside(w.Dir) || !r.read(command, w.Power) {
+		return nil
+	}
+	if len(r.out) == 0 { // only an echo, or the like
+		r.out = r.plain
+	}
+	slices.Sort(r.out)
+	if r.out = slices.Compact(r.out); len(r.out) > 12 {
+		return nil
+	}
+	return r.out
+}
+
+type reader struct {
+	Where
+	dirs       []string          // it can be in
+	vars       map[string]string // that have a known value
+	unknown    bool              // a word used something else
+	calls      int
+	deep       int
+	out, plain []string
+}
+
+func (r *reader) read(command string, power bool) bool {
+	if len(command) > 16<<10 || strings.ContainsRune(command, 0) || r.deep > 2 {
+		return false
+	}
+	r.deep++
+	defer func() { r.deep-- }()
+	if power {
+		return r.power(command)
+	}
+	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
+	return err == nil && r.stmts(f.Stmts, true)
+}
+
+// stmts reads commands in a row. Only at the top, where each one surely runs
+// before the next, can a variable get a value.
+func (r *reader) stmts(list []*syntax.Stmt, top bool) bool {
+	for _, s := range list {
+		if !r.stmt(s, top) {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *reader) stmt(s *syntax.Stmt, top bool) bool {
+	if s.Coprocess {
+		return false
+	}
+	for _, x := range s.Redirs {
+		if !r.redirect(x) {
+			return false
+		}
+	}
+	top = top && !s.Background
+	switch c := s.Cmd.(type) {
+	case *syntax.CallExpr:
+		return r.call(c, top && !s.Negated && len(s.Redirs) == 0)
+	case *syntax.BinaryCmd:
+		return r.stmt(c.X, false) && r.stmt(c.Y, false)
+	case *syntax.Block:
+		return r.stmts(c.Stmts, false)
+	case *syntax.Subshell:
+		return r.stmts(c.Stmts, false)
+	case *syntax.IfClause:
+		for ; c != nil; c = c.Else {
+			if !r.stmts(c.Cond, false) || !r.stmts(c.Then, false) {
+				return false
+			}
+		}
+		return true
+	case *syntax.WhileClause:
+		return r.stmts(c.Cond, false) && r.stmts(c.Do, false)
+	case *syntax.ForClause:
+		return r.loop(c)
+	}
+	return false
+}
+
+func (r *reader) loop(c *syntax.ForClause) bool {
+	it, ok := c.Loop.(*syntax.WordIter)
+	if !ok || c.Select || it.Name == nil || !it.InPos.IsValid() || !free(it.Name.Value) {
+		return false
+	}
+	if _, twice := r.vars[it.Name.Value]; twice {
+		return false
+	}
+	items, ok := r.words(it.Items)
+	if !ok || slices.ContainsFunc(items, globbed) {
+		return false
+	}
+	defer delete(r.vars, it.Name.Value)
+	for _, x := range items {
+		r.vars[it.Name.Value] = x
+		if !r.stmts(c.Do, false) {
+			return false
+		}
+	}
+	return true
+}
+
+// free reports whether a variable is only one of the command itself. Others
+// can change what a shell or a program does.
+func free(name string) bool {
+	return name == strings.ToLower(name) && !strings.Contains(name, "path") && !strings.Contains(name, "proxy") && name != "_" && name != "prompt" && name != "argv" && name != "status"
+}
+
+// redirect allows what writes no file.
+func (r *reader) redirect(x *syntax.Redirect) bool {
+	if x.Word == nil || x.Hdoc != nil {
+		return false
+	}
+	to, ok := r.words([]*syntax.Word{x.Word})
+	if !ok || len(to) != 1 {
+		return false
+	}
+	switch x.Op.String() {
+	case ">", ">>", "&>", "&>>":
+		return to[0] == "/dev/null"
+	case ">&":
+		return to[0] == "1" || to[0] == "2"
+	case "<":
+		return to[0] == "/dev/null" || !globbed(to[0]) && r.near(to[0])
+	}
+	return false
+}
+
+// words gives words as the shell would. All that is not known beforehand, such
+// as the output of another command, makes that impossible.
+func (r *reader) words(list []*syntax.Word) ([]string, bool) {
+	r.unknown = false
+	for _, w := range list {
+		syntax.Walk(w, func(n syntax.Node) bool {
+			if x, ok := n.(*syntax.ParamExp); ok && (x.Param == nil || x.Param.Value == "PWD") {
+				r.unknown = true
+			}
+			return true
+		})
+	}
+	if r.unknown {
+		return nil, false
+	}
+	out, err := expand.Fields(&expand.Config{Env: env{r}, ProcSubst: func(*syntax.ProcSubst) (string, error) { return "", errors.New("not known") }}, list...)
+	return out, err == nil && !r.unknown && r.calls < 500
+}
+
+type env struct{ r *reader }
+
+func (e env) Get(name string) expand.Variable {
+	v, ok := e.r.vars[name]
+	if name == "HOME" && e.r.Home != "" {
+		v, ok = e.r.Home, true
+	}
+	if name == "IFS" { // cannot be set here, so it is the usual one
+		v, ok = " \t\n", true
+	}
+	if !ok {
+		e.r.unknown = e.r.unknown || name != "PWD" // that one is always looked up
+		return expand.Variable{}
+	}
+	return expand.Variable{Set: true, Kind: expand.String, Str: v}
+}
+
+func (e env) Each(func(string, expand.Variable) bool) {}
+
+func (r *reader) call(c *syntax.CallExpr, top bool) bool {
+	if len(c.Assigns) > 0 {
+		if !top || len(c.Args) > 0 {
+			return false
+		}
+		for _, a := range c.Assigns {
+			if a.Append || a.Naked || a.Name == nil || a.Array != nil || a.Index != nil {
+				return false
+			}
+			if _, twice := r.vars[a.Name.Value]; twice || !free(a.Name.Value) {
+				return false
+			}
+			v := ""
+			if a.Value != nil {
+				list, ok := r.words([]*syntax.Word{a.Value})
+				if !ok || len(list) > 1 || len(list) == 1 && globbed(list[0]) {
+					return false
+				}
+				v = strings.Join(list, "")
+			}
+			r.vars[a.Name.Value] = v
+		}
+		return true
+	}
+	words, ok := r.words(c.Args)
+	return ok && len(words) > 0 && r.command(words, false)
+}
+
+var (
+	name  = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.+-]*$`)
+	word  = regexp.MustCompile(`^[a-z][a-z0-9:-]*$`)
+	host  = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`)
+	piece = regexp.MustCompile(`[A-Za-z]:[\\/][^=:,;]*|[^=:,;]+`)
+	short = regexp.MustCompile(`^-+[A-Za-z]?`)
+	runs  = regexp.MustCompile(`(?i)^--?[a-z-]*(exec|command|program|pager|hook|-pack|-cmd|ext-diff|config|eval)`)
+	drive = regexp.MustCompile(`^[A-Za-z]{2,}:`)
+	shell = regexp.MustCompile(`(?i)^(/bin/|/usr/bin/|/usr/local/bin/|C:[\\/]Program Files[\\/][^/]*[\\/]|C:[\\/]Windows[\\/][^/]*[\\/])?(sh|bash|zsh|pwsh|powershell)(\.exe)?$`)
+)
+
+// plain are commands that change nothing. Next to others they do not count.
+var plain = []string{"echo", "printf", "true", "false", "test", "[", "pwd", "sleep", ":", "write-output", "write-host", "get-location"}
+
+// never are those that a person cannot approve as a kind: they run what is in
+// their words, change the shell, or hand out sign-ins.
+var never = strings.Fields(`sh bash zsh dash ksh fish pwsh powershell cmd wsl eval exec source . sudo su doas runas env printenv xargs parallel
+	nohup time timeout nice setsid watch script expect ssh scp sftp wget command builtin alias unalias export declare typeset set unset trap enable hash read
+	export pushd popd osascript crontab at schtasks reg regedit sc systemctl launchctl op pass security secret-tool gpg claude codex
+	iex iwr irm curl.exe icm saps start sal nal ipmo si add-type set-alias new-alias import-module set-item set-variable foreach foreach-object
+	set-executionpolicy get-credential get-secret register-scheduledtask register-objectevent new-service`)
+
+// tools do many things, so for those the next word counts too.
+var tools = strings.Fields(`git gh npm pnpm yarn bun deno go cargo docker podman dotnet pip pip3 uv poetry composer gradle mvn kubectl helm terraform
+	az gcloud aws brew apt apt-get dnf winget choco scoop`)
+
+// gh commands that only read. Others can merge, or say something as the user.
+var ghReads = strings.Fields("pr:view pr:list pr:diff pr:checks pr:status issue:view issue:list issue:status run:view run:list run:watch repo:view repo:list release:view release:list search:code search:prs search:issues search:repos search:commits")
+
+func (r *reader) command(words []string, power bool) bool {
+	if r.calls++; r.calls > 500 {
+		return false
+	}
+	if m := shell.FindStringSubmatch(words[0]); m != nil {
+		return r.inner(strings.ToLower(m[2]), words[1:])
+	}
+	if !name.MatchString(words[0]) && words[0] != "[" && words[0] != ":" {
+		return false
+	}
+	cmd, args := words[0], words[1:]
+	if power || runtime.GOOS == "windows" {
+		cmd = strings.ToLower(cmd)
+	}
+	for _, end := range []string{".exe", ".cmd"} {
+		if !power || cmd != "curl.exe" {
+			cmd = strings.TrimSuffix(cmd, end)
+		}
+	}
+	if slices.Contains(never, cmd) || power && (cmd == "curl" || strings.HasPrefix(cmd, "invoke-") || strings.HasPrefix(cmd, "start-") && cmd != "start-sleep") {
+		return false
+	}
+	if cmd == "cd" || power && (cmd == "set-location" || cmd == "sl" || cmd == "chdir") {
+		return r.cd(args)
+	}
+	if slices.Contains(plain, cmd) {
+		if cmd == "printf" && len(args) > 0 && strings.HasPrefix(args[0], "-") {
+			return false // it can set a variable
+		}
+		r.plain = append(r.plain, Run+cmd)
+		return true
+	}
+	if cmd == "curl" {
+		return r.curl(args)
+	}
+	if slices.ContainsFunc(args, func(a string) bool {
+		return runs.MatchString(a) || strings.Contains(a, "ext::") || power && drive.MatchString(a) && !web(a) || !r.near(a)
+	}) {
+		return false
+	}
+	switch cmd {
+	case "git":
+		return r.git(args)
+	case "gh":
+		if len(args) < 2 || !slices.Contains(ghReads, args[0]+":"+args[1]) {
+			return false
+		}
+		r.out = append(r.out, Run+"gh "+args[0]+" "+args[1])
+		return true
+	case "find":
+		if slices.ContainsFunc(args, func(a string) bool {
+			return strings.HasPrefix(a, "-ok") || strings.HasPrefix(a, "-delete") || strings.HasPrefix(a, "-fprint") || strings.HasPrefix(a, "-fls")
+		}) {
+			return false
+		}
+	}
+	if slices.Contains(tools, cmd) {
+		if len(args) == 0 {
+			return false
+		}
+		sub := args[0]
+		if !word.MatchString(sub) && sub != "--version" && sub != "--help" {
+			return false
+		}
+		cmd += " " + sub
+		if sub == "run" || sub == "exec" || sub == "compose" { // of npm and the like
+			if len(args) < 2 || !word.MatchString(args[1]) {
+				return false
+			}
+			cmd += " " + args[1]
+		}
+	}
+	r.out = append(r.out, Run+cmd)
+	return true
+}
+
+// inner reads a command for another shell, as Codex writes them.
+func (r *reader) inner(sh string, args []string) bool {
+	power := sh == "pwsh" || sh == "powershell"
+	for power && len(args) > 0 && slices.Contains([]string{"-noprofile", "-nologo", "-noninteractive"}, strings.ToLower(args[0])) {
+		args = args[1:]
+	}
+	if len(args) != 2 || power && !strings.EqualFold(args[0], "-command") && args[0] != "-c" || !power && args[0] != "-c" && args[0] != "-lc" {
+		return false
+	}
+	was := r.vars
+	r.vars = map[string]string{}
+	defer func() { r.vars = was }()
+	return r.read(args[1], power)
+}
+
+func (r *reader) git(args []string) bool {
+	for len(args) > 1 && args[0] == "-C" {
+		args = args[2:]
+	}
+	if len(args) > 0 && args[0] == "--no-pager" {
+		args = args[1:]
+	}
+	if len(args) == 0 || !word.MatchString(args[0]) || slices.Contains([]string{"push", "send-pack", "config", "filter-branch", "bisect", "submodule", "credential", "daemon", "difftool", "mergetool", "shell", "hook"}, args[0]) ||
+		slices.ContainsFunc(args[1:], func(a string) bool {
+			return strings.HasPrefix(a, "-c") || strings.HasPrefix(a, "-O") || strings.HasPrefix(a, "--open-files") || strings.HasPrefix(a, "--output") || a == "-x" && args[0] == "rebase" || strings.HasPrefix(a, "-u") && args[0] == "clone"
+		}) {
+		return false
+	}
+	r.out = append(r.out, Run+"git "+args[0])
+	return true
+}
+
+func (r *reader) cd(args []string) bool {
+	if len(args) != 1 || strings.HasPrefix(args[0], "-") || globbed(args[0]) || !r.near(args[0]) {
+		return false
+	}
+	for _, d := range slices.Clone(r.dirs) {
+		if to := r.full(d, args[0]); !slices.Contains(r.dirs, to) {
+			r.dirs = append(r.dirs, to)
+		}
+	}
+	r.plain = append(r.plain, Run+"cd")
+	return len(r.dirs) < 20
+}
+
+// curl only has a kind if it reads from sites and writes no file.
+func (r *reader) curl(args []string) bool {
+	sites := []string{}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case slices.Contains([]string{"--fail", "--silent", "--show-error", "--location", "--head", "--include", "--compressed", "--verbose"}, a):
+		case slices.Contains([]string{"--max-time", "--retry", "--connect-timeout", "-m"}, a):
+			i++
+		case a == "-o" || a == "--output":
+			if i++; i >= len(args) || args[i] != "/dev/null" {
+				return false
+			}
+		case strings.HasPrefix(a, "-"):
+			if len(a) < 2 || strings.Trim(a[1:], "fsSLIiv") != "" {
+				return false
+			}
+		default:
+			s := SiteOf(a)
+			if s == "" {
+				return false
+			}
+			sites = append(sites, s)
+		}
+	}
+	r.out = append(r.out, sites...)
+	return len(sites) > 0
+}
+
+// SiteOf returns the kind of reading an address.
+func SiteOf(address string) string {
+	u, err := url.Parse(address)
+	if err != nil || !web(address) || u.User != nil {
+		return ""
+	}
+	h := strings.ToLower(u.Hostname())
+	if !host.MatchString(h) || strings.ContainsAny(address[:strings.Index(address, "://")+3+len(u.Host)], `\{}[]`) {
+		return ""
+	}
+	if p := u.Port(); p != "" {
+		h += ":" + p
+	}
+	return Site + h
+}
+
+func web(a string) bool {
+	return strings.HasPrefix(a, "https://") || strings.HasPrefix(a, "http://")
+}
+
+func globbed(s string) bool { return strings.ContainsAny(s, "*?[") }
+
+// near reports whether all that looks like a path in a word is where the
+// command may be.
+func (r *reader) near(arg string) bool {
+	if r.Inside == nil || web(arg) || arg == "/dev/null" {
+		return true
+	}
+	for _, p := range piece.FindAllString(arg, -1) {
+		if !r.nearPath(p) || strings.HasPrefix(p, "-") && !r.nearPath(short.ReplaceAllString(p, "")) {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *reader) nearPath(p string) bool {
+	if p == "" {
+		return true
+	}
+	if strings.HasPrefix(p, "~") {
+		return false
+	}
+	if runtime.GOOS != "windows" {
+		p = strings.ReplaceAll(p, `\`, "/")
+	}
+	if i := strings.IndexAny(p, "*?["); i >= 0 {
+		if strings.Contains(p[i:], "..") {
+			return false
+		}
+		if p = p[:strings.LastIndexAny(p[:i], `/\`)+1]; p == "" {
+			p = "."
+		}
+	}
+	for _, d := range r.dirs {
+		if !r.Inside(r.full(d, p)) {
+			return false
+		}
+	}
+	return true
+}
+
+var msys = regexp.MustCompile(`^/([A-Za-z])(/|$)`)
+
+// full returns the full path of what a shell means in a folder.
+func (r *reader) full(dir, p string) string {
+	if runtime.GOOS == "windows" {
+		if rest, ok := strings.CutPrefix(p, "/tmp"); ok && !r.Power && (rest == "" || rest[0] == '/') {
+			return filepath.Join(os.TempDir(), rest)
+		}
+		if msys.MatchString(p) { // as Git Bash writes it
+			p = msys.ReplaceAllString(p, "$1:/")
+		} else if strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`) {
+			return filepath.Clean(filepath.VolumeName(dir) + `\` + p)
+		}
+	}
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p)
+	}
+	return filepath.Join(dir, p)
+}
+
+// power reads the simplest commands of PowerShell: words, quotes, and what
+// goes between commands.
+func (r *reader) power(command string) bool {
+	var words []string
+	var b strings.Builder
+	open := false // a word
+	word := func() {
+		if open {
+			words, open = append(words, b.String()), false
+			b.Reset()
+		}
+	}
+	end := func() bool {
+		word()
+		list := words
+		words = nil
+		return len(list) == 0 || !slices.Contains(list, "--%") && r.command(list, true)
+	}
+	for s := strings.ReplaceAll(command, "\r\n", "\n"); s != ""; {
+		c := s[0]
+		if c >= 0x80 { // PowerShell takes some of these for quotes and dashes
+			return false
+		}
+		s = s[1:]
+		switch {
+		case c == '\'':
+			i := strings.IndexByte(s, '\'')
+			if i < 0 || strings.HasPrefix(s[i+1:], "'") {
+				return false
+			}
+			b.WriteString(s[:i])
+			s, open = s[i+1:], true
+		case c == '"':
+			i := strings.IndexByte(s, '"')
+			if i < 0 || strings.ContainsAny(s[:i], "$`") || strings.HasPrefix(s[i+1:], `"`) {
+				return false
+			}
+			b.WriteString(s[:i])
+			s, open = s[i+1:], true
+		case c == ' ' || c == '\t':
+			word()
+			for _, x := range []string{"2>&1", "2>$null", ">$null", "> $null", "2> $null"} {
+				if rest, ok := strings.CutPrefix(s, x); ok && (rest == "" || strings.ContainsRune(" \n;|", rune(rest[0]))) {
+					s = rest
+				}
+			}
+		case c == ';' || c == '\n' || c == '|':
+			if !end() {
+				return false
+			}
+			s = strings.TrimPrefix(s, "|")
+		case c == '&' && strings.HasPrefix(s, "&"):
+			if !end() {
+				return false
+			}
+			s = s[1:]
+		case strings.IndexByte("$`(){}[]<>@#%&!^", c) >= 0:
+			return false
+		default:
+			b.WriteByte(c)
+			open = true
+		}
+	}
+	return end()
+}
+
+var (
+	pushes = regexp.MustCompile(`(?is)\bgit(\.exe)?\b.*\b(push|send-pack)\b`)
+	merges = regexp.MustCompile(`(?is)\bgh(\.exe)?\b.*\bmerge|/merge\b|mergePullRequest|enablePullRequestAutoMerge`)
+)
+
+// ByAuto reports whether auto mode covers a kind. A tool of a connected service
+// can speak to others, so that is not one of them.
+func ByAuto(k string) bool {
+	return k == Write || k == Back || k == Search || slices.ContainsFunc([]string{Site, Reach, Issues, Pulls, Comments, Labels, People}, func(p string) bool { return strings.HasPrefix(k, p) })
+}
+
+// begins is where a program can stand in a command.
+const begins = `(?:^|[\s;&|("'` + "`" + `/\\])`
+
+var (
+	deletes = regexp.MustCompile(`(?is)` + begins + `(?:rm|ri|remove-item)\b[^;&|]*\s-[a-z]*r|\brm\b[^;&|]*\s--recursive|` + begins + `(?:rmdir|rd|del|erase)\b[^;&|]*\s/s|\bfind\b.*(?:-delete|-exec\w*\s+rm)\b|\bxargs\b.*\brm\b|\brsync\b.*--del|\brobocopy\b.*/(?:mir|purge)|\brmtree\b`)
+	loses   = regexp.MustCompile(`(?is)\bgit\b[^;&|]*\s(?:reset\b[^;&|]*--(?:hard|merge)|clean\b|restore\b|checkout\b[^;&|]*\s(?:--|\.|-f|--force)(?:\s|$)|stash\s+(?:drop|clear)|branch\b[^;&|]*\s(?-i:-D)\b)`)
+	hard    = regexp.MustCompile(`(?is)` + strings.Join([]string{
+		// what is on a server is replaced or gone
+		`\bgit\b[^;&|]*\s(?:push|send-pack)\b[^;&|]*\s(?:-[a-z]*[fd]\b|--force|--mirror|--delete|--prune|\+\S|:\S)`,
+		// the rights of an administrator
+		begins + `(?:sudo|doas|pkexec|runas|gsudo)(?:\.exe)?\s`, `(?:^|[;&|]\s*)su(?:\s|$)`, `-verb\s+['"]?runas`,
+		// the system itself
+		begins + `(?:shutdown|reboot|poweroff|halt|restart-computer|stop-computer|diskpart|fdisk|parted|mkfs[.\w]*|format-volume|clear-disk|initialize-disk|remove-partition|schtasks|crontab|systemctl|launchctl|bcdedit|netsh|icacls|takeown|vssadmin|setx|iptables|nft|ufw|visudo|useradd|usermod|passwd|new-service|set-service|stop-service|remove-service|set-executionpolicy|register-scheduledtask|set-mppreference|add-mppreference|new-netfirewallrule|set-netfirewallrule|disable-netfirewallrule|new-localuser|add-localgroupmember)(?:\.exe)?(?:\s|$)`,
+		begins + `format(?:\.com)?\s+[a-z]:`, begins + `dd\s[^;&|]*\bof=`, begins + `reg(?:\.exe)?\s+(?:add|delete|import|restore|load)\b`, `\bhk(?:lm|cu|cr|u):`,
+		begins + `sc(?:\.exe)?\s+(?:create|delete|config|stop|start)\b`, begins + `net1?(?:\.exe)?\s+(?:user|localgroup|stop|start|share)\b`,
+		`\bwsl(?:\.exe)?\b.*--(?:unregister|shutdown)`, `\b(?:docker|podman)\b[^;&|]*\bprune\b`,
+		// from the internet straight into a program
+		`\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|downloadstring|downloadfile)\b.*\|\s*(?:\S*/)?(?:sudo\s+)?(?:ba|z|da|k)?sh\b`,
+		`\b(?:curl|wget|iwr|irm)\b.*\|\s*(?:\S*/)?(?:python[\d.]*|node|perl|ruby|php|pwsh|powershell|cmd)\b`,
+		begins + `(?:iex|invoke-expression)\b`, `\b(?:ba|z|da)?sh\b[^;&|]*[<$]\(\s*(?:curl|wget)\b`, "`\\s*(?:curl|wget)\\b", `\b(?:eval|source)\b.*\b(?:curl|wget)\b`,
+		`\b(?:powershell|pwsh)(?:\.exe)?\b.*\s-e(?:c|nc\w*)?\s`,
+		// for others to see or use
+		`\b(?:npm|pnpm|yarn|bun|cargo|poetry|uv|flit|hatch)\b[^;&|]*\spublish(?:\s|$)`, `\btwine\s+upload\b`, `\b(?:docker|podman|gem|nuget)\b[^;&|]*\spush\b`,
+		`\b(?:terraform|tofu|pulumi|cdk|terragrunt)\b[^;&|]*\s(?:apply|destroy|up|deploy)\b`, `\b(?:kubectl|helm)\b[^;&|]*\s(?:apply|delete|install|upgrade|uninstall|replace|scale)\b`,
+		`\b(?:vercel|netlify|wrangler|flyctl|fly|firebase|serverless|sls|gcloud|az|aws|heroku)\b[^;&|]*\s(?:deploy|delete|destroy|remove|rm|--prod)\b`,
+		`\bgh\b[^;&|]*\s(?:release|repo|secret|variable|workflow|run|ruleset|ssh-key|gpg-key|auth|extension|environment)\s+(?:create|delete|edit|upload|set|run|rerun|cancel|enable|disable|login|logout|token|refresh|setup-git|add|remove|archive|rename|install|upgrade)\b`,
+		`\bgh\b[^;&|]*\s(?:-X|--method)[\s=]*['"]?(?:delete|put)\b`, `\bgh\b[^;&|]*\sgraphql\b`,
+		// another computer
+		begins + `(?:ssh|scp|sftp|telnet|psexec|mstsc|winrs)(?:\.exe)?\s`, `\b(?:enter|new)-pssession\b`, `-computername\b`,
+	}, "|"))
+)
+
+// Deletes, Loses and Hard report whether a command looks as if it deletes whole
+// folders, as if it throws away work that is not committed, and as if it does
+// something else that a person should see first, also in auto mode. They read
+// the text only, so a command can hide it.
+func Deletes(command string) bool { return deletes.MatchString(command) }
+func Loses(command string) bool   { return loses.MatchString(command) }
+func Hard(command string) bool    { return hard.MatchString(command) }
+
+// Pushes and Merges report whether a command looks as if it does that. An
+// agent that wants to can hide it.
+func Pushes(command string) bool { return pushes.MatchString(command) }
+func Merges(command string) bool { return merges.MatchString(command) }
+
+var github = regexp.MustCompile(`(?i)(^|[\s;&|(/\\"'])gh(\.exe)?["']?\s+[a-z-]`)
+
+// GitHub reports the same for a command that brings work to GitHub or does
+// something there.
+func GitHub(command string) bool {
+	return Pushes(command) || Merges(command) || github.MatchString(command)
+}

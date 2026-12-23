@@ -11,8 +11,9 @@ import (
 
 func withFolder(cut *int64) wire.Hello {
 	return wire.Hello{Folders: []string{"/home/me/Shop"}, Cut: cut, Live: []string{}, Addrs: []string{},
-		Accounts: []wire.Account{{ID: "a", Name: "Claude", Kind: wire.Claude}, {ID: "b", Name: "Seat 2", Kind: wire.Claude}},
-		Rights:   []wire.Folder{{Path: "/home/me/Shop", Sandbox: true, Who: map[string]wire.Rule{"a": rights.Default}}}}
+		Accounts: []wire.Account{{ID: "a", Name: "Claude", Kind: wire.Claude, Models: []wire.Model{{ID: "small", Real: "small-1"}}}, {ID: "b", Name: "Seat 2", Kind: wire.Claude}},
+		Rights: []wire.Folder{{Path: "/home/me/Shop", Sandbox: true, Who: map[string]wire.Rule{"a": rights.Default, "b": {Use: wire.No}},
+			Models: map[string]map[string]string{"a": {"small-1": wire.No}}}}}
 }
 
 func TestTheFolderSaysWhoMayWorkAndWhere(t *testing.T) {
@@ -26,6 +27,9 @@ func TestTheFolderSaysWhoMayWorkAndWhere(t *testing.T) {
 	}
 	if got := start("/home/me/Shop", "b", ""); got != 400 {
 		t.Errorf("an account that may not work here: %d", got)
+	}
+	if got := n.do("phone", "", "POST", "/api/sessions", map[string]string{"computer": pc, "folder": "/home/me/Shop", "account": "a", "model": "small", "text": "go"}); got != 400 {
+		t.Errorf("a model that may not work here: %d", got)
 	}
 	if got := start("/home/me/Shop", "a", wire.Direct); got != 400 {
 		t.Errorf("without the sandbox: %d", got)
