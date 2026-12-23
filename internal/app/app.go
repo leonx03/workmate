@@ -414,7 +414,7 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	a.mu.Lock()
 	again := a.taken[c.Session+id]
 	a.taken[c.Session+id] = true
-	job := agent.Job{Session: c.Session, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History, Since: time.Now()}
+	job := agent.Job{Session: c.Session, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History, Since: time.Now(), Tools: leadTools(c.Role)}
 	if c.Room != nil {
 		job.Room = *c.Room
 	}
