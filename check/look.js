@@ -54,7 +54,7 @@ const full = {
   inIt: null,
   setup: [{at: NOW - 50 * MIN, by: 'desktop', text: ['webshop: agents may work here', 'webshop: agents, push: ask to no']}, {at: NOW - 90 * MIN, by: 'phone', text: ['notes: linked']}],
 };
-const inIt = {[root]: ['archive', 'clients', 'private', 'school'], [root + '\\clients']: ['bakery', 'webshop'], [root + '\\private']: ['holiday', 'notes'], [root + '\\school']: [], [shop]: ['packages', 'src', 'tests']};
+const inIt = {[root]: ['archive', 'clients', 'private', 'school'], [root + '\\clients']: ['bakery', 'webshop'], [root + '\\private']: ['holiday', 'notes'], [root + '\\school']: [], [shop]: [], [root + '\\clients\\bakery']: []};
 const used = (name, n, ms, max, bad) => ({name, n, ms, max, bad});
 const turn = (seq, minutes, end, ms, more) => ({seq, at: NOW - minutes * MIN, account: 'a1', model: 'm1', effort: 'high', end, ms, context: {used: 131000, size: 200000}, ...more});
 full.report = {count: 41, bad: 2, turns: [
@@ -179,6 +179,7 @@ const states = {
   'list': {},
   'list-empty': {data: d => { d.state.sessions = [] }},
   'list-unfolded': {data: d => { d.state.sessions = d.state.sessions.slice(1, 3) }, act: async p => { await p.locator('#list summary', {hasText: /^private/}).click(); await p.locator('#list summary', {hasText: /^school/}).click(); await p.getByText('No folders in it').waitFor() }},
+  'list-project': {act: async p => { await p.locator('#list summary', {hasText: /^bakery/}).click(); await p.getByText('No sessions yet').waitFor() }},
   'list-folder-problem': {on: 'phone', data: d => { d.state.sessions = []; d.inIt = {} }, act: p => p.getByText('cannot be read').first().waitFor()},
   'first-folder': {on: 'window', data: d => { d.app.folders = []; d.state.sessions = []; d.state.computers[0].folders = d.state.computers[0].rights = [] }},
   'list-waiting-device': {data: d => { d.state.devices.push({id: 'p2', name: 'tablet', owner: 'me@example.com', waiting: true}) }},
@@ -452,8 +453,8 @@ function stand({drafts, versions, report, fleet, me, app, state, setup, events, 
     if (at === '/app/live') return answer({id: String(++line)});
     if (at.startsWith('/app/live/')) return heard.has(at) ? new Promise(() => {}) : (heard.add(at), new Response(live));
     if (at === '/api/folders') {
-      const names = inIt[new URL(url, location).searchParams.get('folder')];
-      return names ? answer({folders: names.map(name => ({name}))}) : new Response('This folder cannot be read: access is denied', {status: 502});
+      const folder = new URL(url, location).searchParams.get('folder'), names = inIt[folder];
+      return names ? answer({folders: names.map(name => ({name})), repo: /webshop|bakery/.test(folder)}) : new Response('This folder cannot be read: access is denied', {status: 502});
     }
     if (at === '/api/live') return new Response(new ReadableStream({start: c => c.enqueue(new TextEncoder().encode(live))}));
     if (/^\/api\/sessions\/\w+\/events$/.test(at)) return answer({first: 1, last: events.length, events, partial: ''});
