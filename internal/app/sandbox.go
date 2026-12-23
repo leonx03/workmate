@@ -149,7 +149,11 @@ func (a *App) openBox(ctx context.Context, c wire.Command, job agent.Job) (*box.
 	}
 	dir := box.Work + "/" + name
 	branch := "workmate/" + c.Session[:min(len(c.Session), 8)]
+	from := ""
 	if !b.Has(ctx, name) {
+		if !git.HasBranch(ctx, c.Folder, branch) {
+			from = git.At(ctx, c.Folder)
+		}
 		base, err := a.fill(ctx, b, c.Folder, x.ID, name, branch)
 		if err != nil {
 			b.Close()
@@ -162,7 +166,7 @@ func (a *App) openBox(ctx context.Context, c wire.Command, job agent.Job) (*box.
 		return nil, "", errors.New("the files of your skills could not be put in the sandbox. " + err.Error())
 	}
 	a.works.change(c.Session, func(w *work) { w.Box = dir })
-	a.onBranch(c.Session, branch, c.Branch)
+	a.onBranch(c.Session, branch, c.Branch, dir, c.Dir, from)
 	a.boxes.mu.Lock()
 	a.boxes.all[c.Session] = b
 	a.boxes.mu.Unlock()
@@ -205,7 +209,7 @@ func (a *App) bring(ctx context.Context, session string) error {
 	if b == nil || w.Box == "" {
 		return nil
 	}
-	f := rights.Find(a.Config().Folders, w.Folder)
+	f := rights.Around(a.Config().Folders, w.Folder)
 	if f == nil || f.Who[w.Account].Write == "" || f.Who[w.Account].Write == wire.No {
 		return nil
 	}
@@ -251,7 +255,7 @@ func (a *App) mayPush(w work) string {
 	if allowed(list, w.Folder, w.Account, w.Place) != nil {
 		return wire.No
 	}
-	r := rights.Find(list, w.Folder).Who[w.Account]
+	r := rights.Around(list, w.Folder).Who[w.Account]
 	return rights.Least(r.Push, rights.Least(r.Write, wire.Yes))
 }
 

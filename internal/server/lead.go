@@ -59,6 +59,14 @@ func (s *Server) led(me wire.Session, l *link, q wire.Lead) (wire.Led, error) {
 		s.leads.Lock()
 		defer s.leads.Unlock()
 		return s.leadStart(me, l, q)
+	case "folders": // the app looks on its disk
+		if q.Folder == "" {
+			q.Folder = me.Folder
+		}
+		if !s.mayLead(me, l, q.Folder) {
+			return wire.Led{}, errNotUnder
+		}
+		return wire.Led{Folder: q.Folder}, nil
 	case "tasks":
 		return s.leadTasks(me, q)
 	case "pr":
@@ -112,6 +120,8 @@ func (s *Server) led(me wire.Session, l *link, q wire.Lead) (wire.Led, error) {
 	return wire.Led{}, errors.New("unknown request")
 }
 
+var errNotUnder = errors.New("you only reach the folder of this session and those in it, where your account may work")
+
 var errPrivate = errors.New("this session is with an own model, so what is in it does not go to an outside model; the user can look at it")
 
 // private reports whether what is in a session may not go to the one that leads.
@@ -121,7 +131,7 @@ func private(me, x wire.Session) bool { return x.Own && !me.Own }
 func (s *Server) mayLead(me wire.Session, l *link, folder string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	f := rights.Find(l.hello.Rights, folder)
+	f := rights.Around(l.hello.Rights, folder)
 	if f == nil || !rights.Within(me.Folder, folder) {
 		return false
 	}
@@ -174,10 +184,16 @@ func row(me, x wire.Session) string {
 
 func (s *Server) leadLook(me wire.Session, l *link) (wire.Led, error) {
 	var b strings.Builder
-	b.WriteString("Folders where you can start sessions, with who may work there:\n")
+	b.WriteString("Folders where you can start sessions, with who may work there. A folder in one of these follows it; show_folders gives those:\n")
 	s.mu.Lock()
 	folders, accounts := slices.Clone(l.hello.Rights), slices.Clone(l.hello.Accounts)
 	s.mu.Unlock()
+	// Its own folder may follow one that is linked around it.
+	if f := rights.Around(folders, me.Folder); f != nil && f.Path != me.Folder {
+		own := *f
+		own.Path = me.Folder
+		folders = slices.Insert(folders, 0, own)
+	}
 	used := map[string]bool{}
 	for _, f := range folders {
 		if !s.mayLead(me, l, f.Path) {
@@ -262,7 +278,7 @@ func (s *Server) leadStart(me wire.Session, l *link, q wire.Lead) (wire.Led, err
 		q.Folder = me.Folder
 	}
 	if !s.mayLead(me, l, q.Folder) {
-		return none, errors.New("you can only start sessions in the linked folders that show_sessions gives")
+		return none, errNotUnder
 	}
 	where, err := s.place(l, q.Folder, q.Place)
 	if err != nil {

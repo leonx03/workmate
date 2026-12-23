@@ -34,6 +34,59 @@ func Find(list []wire.Folder, path string) *wire.Folder {
 	return nil
 }
 
+// plain writes a path of any system in one way. The server may run on another
+// system than the computer that has the folder.
+func plain(path string) (p string, ok bool) {
+	p = path
+	if len(p) > 1 && p[1] == ':' || strings.HasPrefix(p, `\\`) { // Windows does not mind capitals
+		p = strings.ToLower(strings.ReplaceAll(p, `\`, "/"))
+	} else if !strings.HasPrefix(p, "/") {
+		return "", false
+	}
+	p = strings.TrimRight(p, "/")
+	for _, part := range strings.Split(p, "/") {
+		if part == "." || part == ".." {
+			return "", false
+		}
+	}
+	return p, true
+}
+
+// Around returns the linked folder whose rights count for a path: that folder
+// itself, or else the nearest one it is in.
+func Around(list []wire.Folder, path string) (found *wire.Folder) {
+	p, ok := plain(path)
+	if !ok {
+		return nil
+	}
+	most := -1
+	for i, f := range list {
+		if up, ok := plain(f.Path); ok && len(up) > most && (p == up || strings.HasPrefix(p, up+"/")) {
+			found, most = &list[i], len(up)
+		}
+	}
+	return found
+}
+
+// covers reports whether b gives nobody more than a.
+func covers(a, b wire.Folder) bool {
+	if b.Direct && !a.Direct || a.Sandbox && !b.Sandbox {
+		return false
+	}
+	for id, r := range b.Who {
+		was, in := a.Who[id]
+		if !in {
+			return false
+		}
+		for what := range names {
+			if x := *field(&r, what); Least(*field(&was, what), x) != x {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // Clone copies a list, so that a change does not show in the old one.
 func Clone(list []wire.Folder) []wire.Folder {
 	out := make([]wire.Folder, len(list))
@@ -66,7 +119,11 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 		case yes && f == nil:
 			return append(out, wire.Folder{Path: c.Folder, Sandbox: true, Who: map[string]wire.Rule{}}), true, nil
 		case !yes && f != nil:
-			return slices.DeleteFunc(out, func(f wire.Folder) bool { return f.Path == c.Folder }), false, nil
+			// Then the rights of the folder around it count, if there is one.
+			was := *f
+			out = slices.DeleteFunc(out, func(f wire.Folder) bool { return f.Path == c.Folder })
+			up := Around(out, c.Folder)
+			return out, up != nil && !covers(was, *up), nil
 		}
 		return out, false, nil
 	}
@@ -110,7 +167,7 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 // Same reports whether two lists say the same.
 func Same(a, b []wire.Folder) bool {
 	return slices.EqualFunc(a, b, func(f, g wire.Folder) bool {
-		return f.Path == g.Path && f.Sandbox == g.Sandbox && f.Direct == g.Direct && maps.Equal(f.Who, g.Who)
+		return f.Path == g.Path && f.Root == g.Root && f.Sandbox == g.Sandbox && f.Direct == g.Direct && maps.Equal(f.Who, g.Who)
 	})
 }
 
@@ -123,7 +180,11 @@ func Describe(old, now []wire.Folder, account func(id string) string) []string {
 	add := func(f, text string, args ...any) { out = append(out, f+": "+fmt.Sprintf(text, args...)) }
 	for _, f := range old {
 		if Find(now, f.Path) == nil {
-			add(f.Path, "not linked any more")
+			if up := Around(now, f.Path); up != nil {
+				add(f.Path, "no own rules any more; those of %s count", up.Path)
+			} else {
+				add(f.Path, "not linked any more")
+			}
 		}
 	}
 	for _, f := range now {
@@ -131,6 +192,9 @@ func Describe(old, now []wire.Folder, account func(id string) string) []string {
 		if was == nil {
 			add(f.Path, "linked")
 			was = &wire.Folder{}
+		}
+		if f.Root != was.Root {
+			add(f.Path, "the work folder: %s → %s", yesNo(was.Root), yesNo(f.Root))
 		}
 		if f.Sandbox != was.Sandbox {
 			add(f.Path, "work in the sandbox: %s → %s", yesNo(was.Sandbox), yesNo(f.Sandbox))
@@ -178,32 +242,24 @@ func yesNo(b bool) string {
 // Folders with the same name count as the same one. It works for the paths of
 // any system, also on another one.
 func Name(list []wire.Folder, path string) string {
-	path = plain(path)
+	path = small(path)
 	top := path
 	for _, f := range list {
-		if p := plain(f.Path); len(p) < len(top) && strings.HasPrefix(path, p+"/") {
+		if p := small(f.Path); len(p) < len(top) && strings.HasPrefix(path, p+"/") {
 			top = p
 		}
 	}
 	return path[strings.LastIndex(top, "/")+1:]
 }
 
-func plain(path string) string {
+func small(path string) string {
 	return strings.ToLower(strings.TrimRight(strings.ReplaceAll(path, `\`, "/"), "/"))
 }
 
 // Within reports whether a path is a folder or something in it, for the paths
 // of any system.
 func Within(folder, path string) bool {
-	folder, path = strict(folder), strict(path)
-	return path == folder || strings.HasPrefix(path, folder+"/")
-}
-
-// strict only takes capitals for the same where that system does.
-func strict(path string) string {
-	p := strings.ReplaceAll(path, `\`, "/")
-	if len(p) > 1 && p[1] == ':' || strings.HasPrefix(p, "//") {
-		return plain(path)
-	}
-	return strings.TrimRight(path, "/")
+	up, ok := plain(folder)
+	p, fine := plain(path)
+	return ok && fine && (p == up || strings.HasPrefix(p, up+"/"))
 }

@@ -31,7 +31,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
 
   await p.goto(waitingURL);
   await p.getByText('Almost there').waitFor();
-  must(await p.getByRole('button', {name: 'New session'}).isDisabled(), 'a device that waits sees only that');
+  must(await p.getByRole('button', {name: 'New session', exact: true}).isDisabled(), 'a device that waits sees only that');
   await shot(p, 'waiting');
   errors.length = 0; // the refusals above are meant to be
   await p.goto(phoneURL);
@@ -129,7 +129,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   must(true, 'the phone shows the memory of a computer');
   await shot(p, 'settings');
   await p.goBack();
-  await p.getByRole('button', {name: 'New session'}).click();
+  await p.getByRole('button', {name: 'New session', exact: true}).click();
   must(await p.getByRole('button', {name: /^Opus .* · medium · automatic ▾$/}).isVisible(), 'a new session begins with the newest Opus on medium');
   await shot(p, 'new');
   await p.goBack();
@@ -166,7 +166,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
       sessions: [s('C:\\work', 'a'), s('c:/work/', 'b'), s('C:\\work\\shop', 'a'), s('C:\\work\\shop2', 'a'), s('/home/me/work', 'b')]};
     try { const show = f => `${f.name}=${f.sessions.length}(${f.kids.map(show)})`; return folders().map(show).join(' ') } finally { state = was }
   });
-  must(tree === '/home/me/work=1() C:\\=0(work=2(shop=1(),shop2=1()))', 'each folder is under the one it is in, once for all computers: ' + tree);
+  must(tree === '/home/me/work=1() C:\\=0(unused=0(),work=2(shop=1(),shop2=1()))', 'each folder is under the one it is in, once for all computers: ' + tree);
   const folder = p.locator('#list .dir > summary').first(), count = folder.getByLabel('waiting for human');
   must(!await count.isVisible(), 'an open folder shows its sessions');
   await folder.click();
@@ -199,6 +199,30 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.waitForFunction(() => !location.hash.slice(1) && !document.querySelector('#list').textContent.includes('hello from seat 2'));
   must(!await p.evaluate(() => JSON.stringify(localStorage).includes('hello from seat 2')), 'a deleted session is gone, also from the phone');
 
+  // From the folders to a session: a new folder, and work in it.
+  await folder.getByRole('button', {name: /^New session in /}).click();
+  must(await folder.evaluate(e => e.parentElement.open), 'the plus of a folder does not fold it');
+  await p.getByRole('button', {name: 'New folder'}).click();
+  await p.getByLabel('Name of the new folder').fill('../out');
+  await p.getByRole('button', {name: 'Make'}).click();
+  await p.getByText('a name cannot').waitFor();
+  must(errors.splice(0).every(e => e.includes('400')), 'a new folder cannot be made outside the one that is chosen');
+  await p.getByLabel('Name of the new folder').fill('client');
+  await p.getByRole('button', {name: 'Make'}).click();
+  await p.waitForFunction(() => document.querySelector('select[aria-label=Folder]')?.selectedOptions[0].textContent.endsWith(' / client'));
+  await p.getByText(/^The rules of /).waitFor();
+  await p.getByRole('textbox', {name: 'Message'}).fill('hello from a new folder');
+  await p.getByRole('button', {name: 'Start'}).click();
+  await p.getByText('You said: hello from a new folder', {exact: true}).waitFor();
+  await p.locator('#head summary').click();
+  must(/[\\/]client$/.test(await p.locator('#head dd').first().textContent()) && await p.getByText('the folder itself').isVisible(), 'a session in a new folder says where it works');
+  await shot(p, 'where');
+  await p.goBack();
+  await p.goBack();
+  await p.locator('#list .dir .dir > summary', {hasText: /^client/}).waitFor();
+  must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'the folders fit on the phone');
+  await shot(p, 'folders');
+
   await p.getByRole('button', {name: /keep_tasks/}).click();
   await p.locator('.tasks summary').click();
   must(await p.getByText('Tasks 1/3').isVisible() && await p.locator('.tasks').getByText('It is clean.').isVisible(), 'the list of tasks of a manager shows');
@@ -211,7 +235,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   must(await p.getByText('This comes from Workmate').first().isVisible(), 'a report from another session unfolds');
   await shot(p, 'coordinator');
   await p.getByRole('button', {name: 'Back to the list'}).click();
-  await p.getByRole('button', {name: 'New session'}).click();
+  await p.getByRole('button', {name: 'New session', exact: true}).click();
   await p.getByRole('combobox', {name: 'Kind of session'}).selectOption('coordinator');
   must(await p.getByText('only after your approval').isVisible(), 'a person starts a coordinator');
   await shot(p, 'new-coordinator');
@@ -277,7 +301,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await w.getByRole('button', {name: 'Close'}).click();
   await shot(w, 'window');
   await w.getByRole('button', {name: 'Settings'}).click();
-  await w.getByText('Link a folder').waitFor();
+  await w.getByText('Own rules for a folder').waitFor();
   const card = w.locator('details').filter({hasText: 'direct'}).first();
   await card.locator('summary').click();
   await card.getByRole('combobox', {name: 'Claude: Push'}).selectOption({label: 'No'});

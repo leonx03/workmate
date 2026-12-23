@@ -82,3 +82,40 @@ func TestName(t *testing.T) {
 		}
 	}
 }
+
+func TestAFolderFollowsTheOneAroundIt(t *testing.T) {
+	list := []wire.Folder{{Path: `D:\Work`}, {Path: `D:\Work\Client`}, {Path: "/srv/work"}, {Path: "/"}}
+	for path, want := range map[string]string{
+		`D:\Work`: `D:\Work`, `d:\work\private\site`: `D:\Work`, `D:\Work\client\a`: `D:\Work\Client`, "D:/Work/Client": `D:\Work\Client`,
+		`D:\Work\Clients`: `D:\Work`, `D:\Work\Client\..\private`: "", `D:\Workshop`: "", `D:\`: "", `D:\Work\..`: "", `C:\Work`: "", "": "", "work": "",
+		"/srv/work/x": "/srv/work", "/srv/Work/x": "/", "/srv/work/../../etc": "",
+	} {
+		got := ""
+		if f := Around(list, path); f != nil {
+			got = f.Path
+		}
+		if got != want {
+			t.Errorf("%q: %q, want %q", path, got, want)
+		}
+	}
+}
+
+func TestTakingOwnRulesAwayCanGiveMore(t *testing.T) {
+	all, some := map[string]wire.Rule{"x": Default, "y": Default}, map[string]wire.Rule{"x": Default}
+	strict := map[string]wire.Rule{"x": {Write: wire.Yes, Run: wire.No, Net: wire.Asks, Push: wire.Asks}}
+	for name, c := range map[string]struct {
+		outer, inner wire.Folder
+		wider        bool
+	}{
+		"the same":            {wire.Folder{Sandbox: true, Who: all}, wire.Folder{Sandbox: true, Who: all}, false},
+		"the outer has less":  {wire.Folder{Sandbox: true, Who: some}, wire.Folder{Sandbox: true, Who: all}, false},
+		"another account":     {wire.Folder{Sandbox: true, Who: all}, wire.Folder{Sandbox: true, Who: some}, true},
+		"a higher level":      {wire.Folder{Sandbox: true, Who: some}, wire.Folder{Sandbox: true, Who: strict}, true},
+		"work without a wall": {wire.Folder{Sandbox: true, Direct: true, Who: some}, wire.Folder{Sandbox: true, Who: some}, true},
+	} {
+		c.outer.Path, c.inner.Path = "/a", "/a/b"
+		if _, wider, err := Apply([]wire.Folder{c.outer, c.inner}, wire.Change{Folder: "/a/b", What: wire.Link, To: wire.No}); err != nil || wider != c.wider {
+			t.Errorf("%s: wider is %v, %v", name, wider, err)
+		}
+	}
+}

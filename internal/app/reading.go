@@ -187,7 +187,7 @@ func line(s string) string {
 // account may not read without a question, because it may not work there. For
 // an own model there are none: what it reads stays with the user.
 func (a *App) hidden(list []wire.Folder, folder, account string) []string {
-	if slices.ContainsFunc(a.Config().Accounts, func(x agent.Account) bool { return x.ID == account && x.Kind == wire.Own }) {
+	if a.own(account) {
 		return nil
 	}
 	out := []string{}
@@ -197,6 +197,11 @@ func (a *App) hidden(list []wire.Folder, folder, account string) []string {
 		}
 	}
 	return out
+}
+
+// own reports whether an account is an own model.
+func (a *App) own(account string) bool {
+	return slices.ContainsFunc(a.Config().Accounts, func(x agent.Account) bool { return x.ID == account && x.Kind == wire.Own })
 }
 
 // careful is what an account may do at first in a folder that holds more than

@@ -24,7 +24,7 @@ func leadNet(t *testing.T) (n *net, pc string) {
 		return m
 	}
 	models := []wire.Model{{ID: "big", Efforts: []string{"low", "high"}}, {ID: "small"}}
-	n.connect("pc", "key", wire.Hello{Live: []string{}, Addrs: []string{"addr-of-browser"},
+	n.connect("pc", "key", wire.Hello{Live: []string{}, Looks: true, Addrs: []string{"addr-of-browser"},
 		Folders: []string{"/w", "/w/a", "/w/secret", "/other"},
 		Accounts: []wire.Account{{ID: "c", Name: "Seat", Kind: wire.Claude, SignedIn: true, Models: models}, {ID: "d", Name: "Second", Kind: wire.Claude, SignedIn: true, Models: models},
 			{ID: "o", Name: "Home", Kind: wire.Own, SignedIn: true, Models: []wire.Model{{ID: "qwen"}}}},
@@ -125,16 +125,25 @@ func TestALeadStaysInItsFolder(t *testing.T) {
 			}
 		}
 	}
+	for _, f := range []string{"/w/secret", "/w/secret/deep", "/other", "/", "/w/a/../../other"} {
+		if got, err := n.ask(wire.Lead{Session: boss, Do: "folders", Folder: f}); err == "" {
+			t.Errorf("it looks in %s: %+v", f, got)
+		}
+	}
+	if got, err := n.ask(wire.Lead{Session: boss, Do: "folders", Folder: "/w/new/deep"}); err != "" || got.Folder != "/w/new/deep" {
+		t.Errorf("%+v %s", got, err)
+	}
 	for what, q := range map[string]wire.Lead{
-		"next to it":                    {Folder: "/other"},
-		"where its account may not":     {Folder: "/w/secret", Account: "Second", Model: "big"},
-		"up and down again":             {Folder: "/w/../other"},
-		"an account that may not there": {Account: "Second", Model: "big"},
-		"a made-up account":             {Account: "Nobody", Model: "big"},
-		"a made-up model":               {Model: "huge"},
-		"a made-up effort":              {Model: "big", Effort: "max"},
-		"a made-up skill":               {Skill: "nothing"},
-		"a made-up place":               {Place: "elsewhere"},
+		"in a folder that follows a closed one": {Folder: "/w/secret/deep"},
+		"next to it":                            {Folder: "/other"},
+		"where its account may not":             {Folder: "/w/secret", Account: "Second", Model: "big"},
+		"up and down again":                     {Folder: "/w/../other"},
+		"an account that may not there":         {Account: "Second", Model: "big"},
+		"a made-up account":                     {Account: "Nobody", Model: "big"},
+		"a made-up model":                       {Model: "huge"},
+		"a made-up effort":                      {Model: "big", Effort: "max"},
+		"a made-up skill":                       {Skill: "nothing"},
+		"a made-up place":                       {Place: "elsewhere"},
 	} {
 		q.Session, q.Do, q.Text = boss, "start", "x"
 		if got, err := n.ask(q); err == "" {
@@ -151,6 +160,22 @@ func TestALeadStaysInItsFolder(t *testing.T) {
 	n.finish(boss, "done")
 	if _, err := n.ask(wire.Lead{Session: boss, Do: "look"}); err == "" {
 		t.Error("a session without work goes on")
+	}
+}
+
+// A folder without rules of its own follows the one around it.
+func TestALeadInAFolderThatFollows(t *testing.T) {
+	n, pc := leadNet(t)
+	boss := n.begin(pc, "/w/new", "c", "big", wire.Coordinator)
+	look, err := n.ask(wire.Lead{Session: boss, Do: "look"})
+	if err != "" || !strings.Contains(look.Text, "- /w/new (sandbox, direct): Seat, Home") || strings.Contains(look.Text, "/w/a") {
+		t.Errorf("%s %s", look.Text, err)
+	}
+	if _, err := n.ask(wire.Lead{Session: boss, Do: "start", Folder: "/w/new/deep", Text: "x"}); err != "" {
+		t.Error(err)
+	}
+	if got, err := n.ask(wire.Lead{Session: boss, Do: "start", Folder: "/w", Text: "x"}); err == "" {
+		t.Errorf("it works above its folder: %+v", got)
 	}
 }
 

@@ -15,7 +15,7 @@ const (
 	Stopped = "stopped" // the agent went away in the middle of a turn
 	Agent   = "agent"   // ID is the agent's own name for the conversation
 	Got     = "got"     // the computer took a message or answer; ID says which
-	Branch  = "branch"  // Text is the branch the session's own copy is on
+	Branch  = "branch"  // Text is the branch the session's own copy is on, Folder where that copy is, Detail what it was made from
 	PRs     = "prs"     // the pull requests of the session, all of them each time
 	Archive = "archive" // a person put the session away, or took it back; OK says which
 	Tasks   = "tasks"   // the task list of a manager, all of it each time
@@ -85,6 +85,8 @@ type Session struct {
 	Auto       bool     `json:"auto"`
 	Own        bool     `json:"own"`
 	Branch     string   `json:"branch,omitempty"` // of its own copy of the folder
+	Dir        string   `json:"dir,omitempty"`    // where that copy is: on the computer, or in the sandbox
+	Base       string   `json:"base,omitempty"`   // what the copy was made from, for a person
 	Place      string   `json:"place,omitempty"`  // empty is Direct, from before there was a choice
 	PRs        []PR     `json:"prs,omitempty"`
 	State      string   `json:"state"`
@@ -123,7 +125,7 @@ var TaskStates = []string{"todo", "busy", "done", "stuck"}
 // Lead is what the agent of a leading session asks of the server.
 type Lead struct {
 	Session string `json:"session"` // that leads
-	Do      string `json:"do"`      // look, read, start, send, stop, archive, pr or tasks
+	Do      string `json:"do"`      // look, folders, read, start, send, stop, archive, pr or tasks
 	To      string `json:"to,omitempty"`
 	Folder  string `json:"folder,omitempty"`
 	Place   string `json:"place,omitempty"`
@@ -299,11 +301,12 @@ const Forget = "forget"
 
 // Command goes from the server to the app.
 type Command struct {
-	Type    string `json:"type"` // User, Compact, Answer, Narrow, Forget or "stop"
+	Type    string `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make or "stop"
 	Session string `json:"session"`
 	ID      string `json:"id,omitempty"`
 	Folder  string `json:"folder,omitempty"`
 	Branch  string `json:"branch,omitempty"`
+	Dir     string `json:"dir,omitempty"`
 	Account string `json:"account,omitempty"`
 	Model   string `json:"model,omitempty"`
 	Effort  string `json:"effort,omitempty"`
@@ -315,6 +318,26 @@ type Command struct {
 	Place   string `json:"place,omitempty"`
 	Cut     *Cut   `json:"cut,omitempty"`
 	Role    string `json:"role,omitempty"` // of the session
+}
+
+// Look is the Command to tell which folders are in Folder. Make also makes one
+// there first, called Text. The app answers with Looked, under the same ID.
+const (
+	Look = "look"
+	Make = "make"
+)
+
+// Looked is what the app found on its disk.
+type Looked struct {
+	ID      string  `json:"id"`
+	Path    string  `json:"path,omitempty"` // of the folder that was made
+	Folders []Entry `json:"folders"`
+	Problem string  `json:"problem,omitempty"`
+}
+
+// Entry is one folder in another one.
+type Entry struct {
+	Name string `json:"name"`
 }
 
 // Posted is one event from the app, with the session it belongs to.
@@ -335,6 +358,7 @@ type Hello struct {
 	Accounts []Account `json:"accounts"`
 	Rights   []Folder  `json:"rights"` // of the linked folders; nothing from an older app
 	Cut      *int64    `json:"cut"`    // the last narrowing this computer knows of
+	Looks    bool      `json:"looks"`  // it knows Look and Make
 	Memory   *Memory   `json:"memory,omitempty"`
 }
 
@@ -352,9 +376,11 @@ const (
 )
 
 // Folder is a linked folder with its rights. They live on the computer that
-// has the folder, and only that computer can widen them.
+// has the folder, and only that computer can widen them. They also count in the
+// folders in it, up to the next one with rights of its own.
 type Folder struct {
 	Path    string          `json:"path"`
+	Root    bool            `json:"root,omitempty"` // the one folder in which all work goes
 	Sandbox bool            `json:"sandbox"`
 	Direct  bool            `json:"direct"`
 	Who     map[string]Rule `json:"who"` // by account; who is not in it may not work here
@@ -509,6 +535,7 @@ type Computer struct {
 
 	Accounts []Account `json:"accounts"`
 	Rights   []Folder  `json:"rights"`
+	Looks    bool      `json:"looks,omitempty"` // it can tell which folders are on its disk
 	Memory   *Memory   `json:"memory,omitempty"`
 }
 

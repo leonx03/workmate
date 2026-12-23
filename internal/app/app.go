@@ -333,7 +333,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	a.outbox.drained(ctx)
 	cfg := a.Config()
 	hello := wire.Hello{Name: cfg.Name, OS: runtime.GOOS, Version: a.opt.Version, Folders: []string{}, Live: append(a.preparing(), a.opt.Agent.Live()...), Addrs: a.addrs(), Accounts: a.accounts(), Memory: a.Memory()}
-	hello.Rights, hello.Cut = cfg.Folders, cfg.Cut
+	hello.Rights, hello.Cut, hello.Looks = cfg.Folders, cfg.Cut, true
 	if hello.Rights == nil {
 		hello.Rights = []wire.Folder{}
 	}
@@ -401,6 +401,10 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		a.narrow(*c.Cut)
 		return
 	}
+	if c.Type == wire.Look || c.Type == wire.Make {
+		go a.lookIn(ctx, c) // a disk can be slow
+		return
+	}
 	if c.Type == "stop" {
 		a.memory.stop(c.Session)
 		a.opt.Agent.Interrupt(c.Session)
@@ -441,11 +445,7 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		if i < 0 {
 			err = errors.New("this account is not on this computer any more")
 		} else if err == nil {
-			if real, e := a.linkable(c.Folder); e != nil {
-				err = e
-			} else if real != c.Folder {
-				err = errors.New("this folder is now a link to another one; link it again")
-			}
+			err = a.workable(c.Folder)
 		}
 		if err == nil {
 			a.prepare(ctx, c, job)

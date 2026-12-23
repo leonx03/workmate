@@ -79,7 +79,7 @@ The server knows each app by its own network identity and an own key made at the
 
 ## Linking folders
 
-The app has **Settings, Folders**. Choose **Choose folder** and pick one in the normal folder window. Workmate only knows folders linked this way. A whole disk or your home folder can be linked too. What holds sign-ins or keys cannot, and [stays closed](#reading) inside a larger folder.
+**One work folder.** At the first start you choose one folder for all your work, on the disk that you want. Workmate shows [the folders in it](#folders-and-groups-in-the-list), and a session can start in each of them. Workmate only knows that folder and, from before, folders that were linked one by one. Linking more of those is out of sight for now; the code for it stays, for folders on other computers. If you choose another work folder, the rights move along, and sessions in the old one stop. A whole disk or your home folder can be linked too. What holds sign-ins or keys cannot, and [stays closed](#reading) inside a larger folder.
 
 **The folder in which a session starts decides.** For each folder you set:
 
@@ -87,7 +87,11 @@ The app has **Settings, Folders**. Choose **Choose folder** and pick one in the 
 - which accounts may work there. Who is not on the list cannot start there
 - for each of those accounts: change files, run commands, use the internet and push, each with yes, ask each time, or no
 
-A new folder begins with the sandbox on and direct work off. Your own models may work there: files and commands in the sandbox go without a question, the internet and pushing ask. Outside accounts wait until you let them in. A folder inside a linked one begins with a copy of the rights of that one; a later change to the outer folder does not change the inner one. Rights per connector come with [Connectors](#connectors).
+**A folder follows the one around it.** The rights of a folder are its own, or those of the nearest folder around it that has its own. In **Settings, Folders** you give a folder its own rules. They begin as a copy, and a later change around it does not reach them. Taking own rules away counts as giving more if the folder around it allows more. A session higher up keeps to the rules of the folders below when it changes files there directly on the computer: an outside account that is not on the list there gets a no, and an own model has to ask.
+
+**Not a way out.** The app checks the folder of a session by its real path, for each message: a link, `..`, or a folder of git or of Workmate itself does not count as a folder in the work folder.
+
+The work folder begins with the sandbox on and direct work off. Your own models may work there: files and commands in the sandbox go without a question, the internet and pushing ask. Outside accounts wait until you let them in. Rights per connector come with [Connectors](#connectors).
 
 | | In the sandbox | Directly on the computer |
 | --- | --- | --- |
@@ -164,7 +168,11 @@ Each session shows its pull requests on GitHub, in the list and above the conver
 
 ### Folders and groups in the list
 
-Sessions stand under the folder they work in, and a linked folder stands under the linked folder it is in. A session with its own copy stands under the folder that the copy was made from. The same path on two computers is one folder; each session says on which computer it is. Folders without sessions do not show.
+Sessions stand under the folder they work in, and a linked folder stands under the linked folder it is in. A session with its own copy stands under the folder that the copy was made from. The same path on two computers is one folder; each session says on which computer it is.
+
+The work folder stands first, with all folders in it, also without sessions. The computer tells what is in a folder when you unfold it, one level at a time, and nothing keeps that. Links do not show, and neither do folders that begin with a dot or that programs keep for themselves, such as `.workmate` and `node_modules`. The + of a folder begins a session there, and on that page you can make a new folder in it. While the computer is off, only folders with sessions show.
+
+A session says at its top where it works: the real folder on the computer, in the sandbox or directly, where its own copy is, on which branch, and from which branch and commit that copy was made.
 
 Folders and groups fold, and each device remembers that for itself. A folded folder shows how many sessions in it, and in the folders under it, wait for a human.
 
@@ -298,7 +306,7 @@ An ordinary session works for you alone. Two kinds lead other sessions. You choo
 | At work at the same time | At most five sessions | One |
 | Pull requests | Sees how they are, and merges one when you ask and approve | Sees how they are |
 
-**What it can do.** It shows the sessions, starts one, reads what one said, gives one a next message, stops one, and closes one by archiving it. For a new session it chooses the folder, the account, the model, the effort and a [skill](#instructions-skills-and-memory). Without a choice, the new one gets the model of the one that leads.
+**What it can do.** It shows the sessions and the folders, starts a session, reads what one said, gives one a next message, stops one, and closes one by archiving it. For a new session it chooses the folder, the account, the model, the effort and a [skill](#instructions-skills-and-memory). Without a choice, the new one gets the model of the one that leads.
 
 **How work comes back.** A session that was started this way knows only the message it got. When it has finished, Workmate gives the end of its answer to the session that asked, at most 4 KB. Nothing has to wait or look in the meantime. If you write in such a session yourself, the answer to you is not passed on.
 
@@ -306,7 +314,7 @@ An ordinary session works for you alone. Two kinds lead other sessions. You choo
 
 **Its limits.** The server checks each of these, whatever the model or its skill says:
 
-- It reaches its own folder and the folders in it, on its own computer. Of those, only the ones where its own account may work. Others it does not even see.
+- It reaches its own folder and the folders in it, on its own computer. Of those, only the ones where its own account may work. Others it does not even see. A folder without rules of its own [follows the one around it](#linking-folders).
 - A new session has the rights that you gave its account in that folder, and nothing on top.
 - A session in the sandbox that wants to start or continue one directly on the computer, asks you first. So does a private session that gives work to an outside model.
 - What a session with an own model says does not go to a coordinator with an outside model. It hears only that the session has finished.
@@ -471,6 +479,7 @@ Each step works on its own. After each one we decide whether to go on.
 | **0.2.3** Context | How full a conversation is, and compacting: automatic, by hand, or at a limit per model | The real agents fill a conversation and compact it when asked, at the limit, and not when it is off |
 | **0.2.4** Diagnostics | What each turn took and why it was slow, dear or wrong, for every agent | The real agents with a fake model that is slow, too busy or waits for a person; nothing of the conversation in what comes out |
 | **0.2.5** Notes | Instructions, skills and memory for each folder, as files too, the same for every model; GitHub from the sandbox | Each agent knows a note at its start and after a change; a folder next to it does not; an agent cannot write one without approval, also not by changing a file; a pull request opens only after a question, and only in the repository of the folder |
+| **0.2.6** Work folder | All folders of one work folder in the list, and sessions that start in any of them | A session cannot start through a link, `..` or a folder of git; an account that is kept out of a folder stays out from above |
 | **0.3** Taking over | A second computer goes on with a session. The app can be the server too | Cut the first computer off mid-turn; the second goes on within a minute, with the files |
 | **0.4** Private models | A separate store for sessions with own models | A test fails to read a private model's sessions |
 | **0.5** Folder rights and moving | Real folders may be linked, with rights per account and a sandbox (built, ahead of 0.3 and 0.4), and the server can move to an always-on computer | Tests that try to get out of the sandbox, and fail. After a move, phone and app work without linking again |

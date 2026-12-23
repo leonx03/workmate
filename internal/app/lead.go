@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -34,11 +35,13 @@ var (
 	leading = []agent.Tool{
 		{Name: "show_sessions", Description: "Shows the sessions in this folder and the folders in it, with their state and pull requests, and with which accounts, models and levels of effort you can start new ones.",
 			Input: input([]string{}, map[string]any{})},
+		{Name: "show_folders", Description: "Shows the folders in the folder of this session, or in one of those.",
+			Input: input([]string{}, map[string]any{"folder": text("Full path. Leave out for the folder of this session.")})},
 		{Name: "start_session", Description: "Starts a session that works on its own, in its own conversation and its own copy of the folder. It knows nothing of this conversation, so the task has to say it all: the goal, the exact files, when it is done, what to leave alone, and how long the report may be. You get a message when it is finished.",
 			Input: input([]string{"task", "title"}, map[string]any{
 				"task":    text("The whole message for the session."),
 				"title":   text("A few words for the list of the user."),
-				"folder":  text("Full path of a linked folder. Leave out for the folder of this session."),
+				"folder":  text("Full path of the folder of this session or one in it. Leave out for the folder of this session."),
 				"skill":   text("Name of a skill that the session begins with."),
 				"account": text("Name of the account. Leave out for the account of this session."),
 				"model":   text("Name of the model, as show_sessions gives it. Leave out for the model of this session."),
@@ -77,7 +80,7 @@ func leadTools(role string) []agent.Tool {
 	return nil
 }
 
-var leadDoes = map[string]string{"show_sessions": "look", "start_session": "start", "read_session": "read", "message_session": "send",
+var leadDoes = map[string]string{"show_sessions": "look", "show_folders": "folders", "start_session": "start", "read_session": "read", "message_session": "send",
 	"stop_session": "stop", "archive_session": "archive", "keep_tasks": "tasks"}
 
 func (a *App) lead(session, tool string, in json.RawMessage) (string, bool) {
@@ -109,7 +112,36 @@ func (a *App) lead(session, tool string, in json.RawMessage) (string, bool) {
 	if err != nil {
 		return err.Error(), false
 	}
+	if do == "folders" {
+		return a.foldersFor(session, got.Folder)
+	}
 	return got.Text, true
+}
+
+// foldersFor lists the folders in one that the server lets a session reach,
+// without those where its account may not work.
+func (a *App) foldersFor(session, path string) (string, bool) {
+	if err := a.workable(path); err != nil {
+		return err.Error(), false
+	}
+	list, err := foldersIn(path)
+	if err != nil {
+		return "this folder cannot be read", false
+	}
+	linked, account := a.Config().Folders, a.works.get(session).Account
+	out := []string{}
+	for _, e := range list {
+		in := filepath.Join(path, e.Name)
+		if f := rights.Around(linked, in); f == nil {
+			continue
+		} else if _, may := f.Who[account]; may {
+			out = append(out, in)
+		}
+	}
+	if len(out) == 0 {
+		return "There are no folders in " + path + " where you may work.", true
+	}
+	return strings.Join(out, "\n"), true
 }
 
 func (a *App) askLead(q wire.Lead) (got wire.Led, err error) {
@@ -157,7 +189,7 @@ func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 		if err != nil {
 			return err
 		}
-		f := rights.Find(a.Config().Folders, got.Folder)
+		f := rights.Around(a.Config().Folders, got.Folder)
 		if f == nil || rights.Least(f.Who[a.works.get(session).Account].Push, wire.Yes) == wire.No {
 			return errors.New("this account may not push in that folder, so it may not merge there either")
 		}

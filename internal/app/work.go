@@ -19,6 +19,7 @@ import (
 	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/github"
+	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -239,14 +240,17 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 			}
 		}
 		// Only in a linked folder, and only what Workmate made there.
-		for _, f := range a.Config().Folders {
-			dir := filepath.Join(f.Path, git.Dir, name)
+		if w.Folder == "" && w.Dir != "" { // from before the folder was kept
+			w.Folder = filepath.Dir(filepath.Dir(w.Dir))
+		}
+		if rights.Around(a.Config().Folders, w.Folder) != nil {
+			dir := filepath.Join(w.Folder, git.Dir, name)
 			if w.Dir == dir {
-				clean(git.Remove(short, f.Path, dir, branch))
-			} else if w.Box != "" && w.Folder == f.Path {
+				clean(git.Remove(short, w.Folder, dir, branch))
+			} else if w.Box != "" {
 				err := a.emptyBox(short, c.Session, w)
 				if err == nil {
-					err = git.Remove(short, f.Path, dir, branch)
+					err = git.Remove(short, w.Folder, dir, branch)
 				}
 				clean(err)
 			}
@@ -278,20 +282,24 @@ func (a *App) place(ctx context.Context, c wire.Command) (string, error) {
 	if c.Branch != "" {
 		branch = c.Branch
 	}
-	dir := filepath.Join(c.Folder, git.Dir, name)
+	dir, from := filepath.Join(c.Folder, git.Dir, name), ""
+	if c.Branch == "" && !git.HasBranch(ctx, c.Folder, branch) {
+		from = git.At(ctx, c.Folder)
+	}
 	now, err := git.Worktree(ctx, c.Folder, dir, branch, marker) // hidden, for folders that were linked before 0.3
 	if err != nil {
 		return "", errors.New("this session could not get its own copy of the folder. " + err.Error())
 	}
 	a.works.change(c.Session, func(w *work) { w.Dir = dir })
-	a.onBranch(c.Session, now, c.Branch)
+	a.onBranch(c.Session, now, c.Branch, dir, c.Dir, from)
 	return dir, nil
 }
 
-// onBranch tells the server on which branch a session is, if that is news.
-func (a *App) onBranch(session, now, known string) {
-	if now != "" && now != known {
-		a.outbox.add(session, wire.Event{Kind: wire.Branch, Text: now, At: time.Now().UnixMilli()})
+// onBranch tells the server on which branch a session is, and where its copy is,
+// if that is news. from is what a new copy was made from.
+func (a *App) onBranch(session, now, known, dir, knownDir, from string) {
+	if now != "" && (now != known || dir != knownDir) {
+		a.outbox.add(session, wire.Event{Kind: wire.Branch, Text: now, Folder: dir, Detail: from, At: time.Now().UnixMilli()})
 	}
 	a.works.change(session, func(w *work) { w.Branch = now })
 }
@@ -424,7 +432,7 @@ func (a *App) lookAtBranches(ctx context.Context, id string) {
 	x := a.works.get(id)
 	if x.Dir != "" && x.Place != wire.Sandbox {
 		if now := git.Branch(ctx, x.Dir); now != x.Branch {
-			a.onBranch(id, now, x.Branch)
+			a.onBranch(id, now, x.Branch, "", "", "")
 		}
 		branches, err := git.Worked(ctx, x.Dir)
 		repos, err2 := git.GitHub(ctx, x.Dir)

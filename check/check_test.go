@@ -256,7 +256,7 @@ func TestQuickCheck(t *testing.T) {
 	step("a phone sees nothing until it is approved on the server")
 
 	w.startApp()
-	if err := w.core.LinkFolder(w.folder); err != nil {
+	if err := w.core.SetRoot(w.folder); err != nil {
 		t.Fatal(err)
 	}
 	w.letIn("default")
@@ -670,6 +670,15 @@ func (w *world) leads(computer wire.Computer) {
 		w.t.Errorf("it hears %q", ev.Text)
 	}
 	w.waitEvent(boss, wire.Done, 2)
+
+	if err := os.Mkdir(filepath.Join(w.folder, "shed"), 0o755); err != nil {
+		w.t.Fatal(err)
+	}
+	looker := begin(wire.Coordinator, `call: show_folders {}`)
+	w.waitEvent(looker, wire.Done, 1)
+	if ev := w.waitEvent(looker, wire.Result, 1); !ev.OK || !strings.Contains(ev.Text, filepath.Join(w.folder, "shed")) || strings.Contains(ev.Text, ".git") {
+		w.t.Errorf("the folders: %+v", ev)
+	}
 
 	say(boss, merge)
 	ask := w.waitEvent(boss, wire.Ask, 1)
