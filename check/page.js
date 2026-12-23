@@ -80,6 +80,17 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await shot(p, 'new');
   await p.goBack();
 
+  const row = p.getByRole('button', {name: /echo one > same.txt/});
+  await row.getByText('#7 changes requested').waitFor();
+  await shot(p, 'list-prs');
+  await row.click();
+  const link = p.getByRole('link', {name: /#7 changes requested/});
+  must(await link.getAttribute('href') === 'https://github.com/someone/thing/pull/7', 'a session links its pull requests and says what the reviewers think');
+  must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'the pull requests fit on the phone');
+  must(await link.evaluate(a => { const [x, y] = [...a.children].map(e => e.getBoundingClientRect()); return x.right <= y.left && a.children[0].scrollWidth <= Math.ceil(x.width) }), 'the state does not run into the title');
+  await shot(p, 'prs');
+  await p.goBack();
+
   // The limit of the plan: the list within half a second, the second time.
   await p.reload();
   const ms = await p.evaluate(async () => {

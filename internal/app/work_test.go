@@ -1,0 +1,71 @@
+package app
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+func TestWhereASessionWorks(t *testing.T) {
+	a, err := Open(Options{Dir: t.TempDir(), Agent: &agent.Host{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.outbox.file.Close()
+	plain, repo := t.TempDir(), t.TempDir()
+	for _, args := range [][]string{{"init", "-q"}, {"-c", "user.name=me", "-c", "user.email=me@example.com", "commit", "-q", "--allow-empty", "-m", "first"}} {
+		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
+	}
+	at := func(what string, c wire.Command, want string) {
+		t.Helper()
+		if got, err := a.place(t.Context(), c); err != nil || got != want {
+			t.Errorf("%s: %q %v, want %q", what, got, err, want)
+		}
+	}
+	own := filepath.Join(repo, ".workmate", "abcdefgh")
+	at("a folder without git", wire.Command{Session: "abcdefghij", Folder: plain}, plain)
+	at("a session from before", wire.Command{Session: "older12345", Folder: repo, Agent: "talk"}, repo)
+	at("a new session", wire.Command{Session: "abcdefghij", Folder: repo}, own)
+	at("the same with a server that does not know branches", wire.Command{Session: "abcdefghij", Folder: repo, Agent: "talk"}, own)
+
+	os.MkdirAll(filepath.Join(repo, ".workmate", "inthewa1"), 0o755)
+	os.WriteFile(filepath.Join(repo, ".workmate", "inthewa1", "file"), nil, 0o600)
+	if got, err := a.place(t.Context(), wire.Command{Session: "inthewa1xx", Folder: repo}); err == nil {
+		t.Errorf("without a copy it works in %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(repo, ".workmate", "inthewa1", "file")); err != nil {
+		t.Error("a file that was in the way is gone")
+	}
+}
+
+func TestPullRequestsMadeWithGh(t *testing.T) {
+	a, err := Open(Options{Dir: t.TempDir(), Agent: &agent.Host{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.outbox.file.Close()
+	say := func(command, result string) {
+		a.notice("s", wire.Event{Kind: wire.Tool, ID: "t", Text: command})
+		a.notice("s", wire.Event{Kind: wire.Result, ID: "t", OK: true, Text: result})
+	}
+	say("gh pr list", "https://github.com/a/b/pull/1")
+	say("gh pr create --fill", "Creating\nhttps://github.com/a/b/pull/2")
+	if got := a.works.get("s").Made; !slices.Equal(got, []wire.PR{{Repo: "a/b", Number: 2}}) {
+		t.Errorf("%+v", got)
+	}
+}
+
+func TestMergeKeepsWhatIsUnsure(t *testing.T) {
+	was := []wire.PR{{Repo: "a/b", Number: 1, State: wire.Review}, {Repo: "a/c", Number: 1, State: wire.Review}}
+	got := merge([]wire.PR{{Repo: "a/b", Number: 1, State: wire.Approved}}, was, true)
+	if want := []wire.PR{{Repo: "a/b", Number: 1, State: wire.Approved}, was[1]}; !slices.Equal(got, want) {
+		t.Errorf("%+v", got)
+	}
+}

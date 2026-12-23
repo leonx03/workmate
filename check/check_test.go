@@ -24,11 +24,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/app"
+	"github.com/leonx03/workmate/internal/github"
 	"github.com/leonx03/workmate/internal/wire"
 	"tailscale.com/net/netns"
 	"tailscale.com/tailcfg"
@@ -49,6 +51,8 @@ type world struct {
 	host    *agent.Host
 	window  http.Handler
 	stopApp func()
+	github  *github.Client
+	review  atomic.Value // what the made-up GitHub says of a pull request
 }
 
 func (w *world) compose(stdin string, args ...string) string {
@@ -109,6 +113,7 @@ func start(t *testing.T) *world {
 	}
 
 	w.model = fakeModel(t, w.folder)
+	w.github = w.fakeGitHub()
 	return w
 }
 
@@ -119,7 +124,7 @@ func (w *world) startApp() {
 	os.MkdirAll(home, 0o700)
 	w.host = &agent.Host{Env: []string{"HOME=" + home, "USERPROFILE=" + home, "CLAUDE_CONFIG_DIR=" + home, "ANTHROPIC_BASE_URL=" + w.model,
 		"ANTHROPIC_API_KEY=check", "ANTHROPIC_AUTH_TOKEN=", "CLAUDE_CODE_OAUTH_TOKEN=", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"}}
-	core, err := app.Open(app.Options{Dir: w.appDir, Version: "check", Client: n.HTTPClient(), Agent: w.host})
+	core, err := app.Open(app.Options{Dir: w.appDir, Version: "check", Client: n.HTTPClient(), Agent: w.host, GitHub: w.github})
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -330,6 +335,9 @@ func TestQuickCheck(t *testing.T) {
 	w.secondAccount(computer.ID)
 	step("a session keeps to its account, and goes to another model halfway")
 
+	w.ownCopies(computer)
+	step("two sessions in one folder do not touch each other's files, and show their pull requests")
+
 	stats, _ := exec.Command("docker", "stats", "--no-stream", "--format", "{{.MemUsage}}", "workmate-check-server-1").Output()
 	t.Logf("server memory: %s", strings.TrimSpace(string(stats)))
 	w.page(id, phone)
@@ -398,6 +406,83 @@ func (w *world) secondAccount(computer string) {
 	w.waitEvent(made.ID, wire.Done, 4)
 	if ev := w.waitEvent(made.ID, wire.Text, 4); ev.Text != "You said: now with haiku" {
 		w.t.Errorf("another model of the same account: %q", ev.Text)
+	}
+}
+
+// fakeGitHub knows one pull request for each branch that is asked for.
+func (w *world) fakeGitHub() *github.Client {
+	w.review.Store("REVIEW_REQUIRED")
+	s := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		var q struct{ Variables map[string]any }
+		json.NewDecoder(r.Body).Decode(&q)
+		data := map[string]any{}
+		for i := 0; q.Variables[fmt.Sprint("b", i)] != nil; i++ {
+			data[fmt.Sprint("r", i)] = map[string]any{"pullRequests": map[string]any{"nodes": []any{map[string]any{
+				"number": 7, "title": "Work of " + fmt.Sprint(q.Variables[fmt.Sprint("b", i)]), "state": "OPEN", "reviewDecision": w.review.Load(),
+				"repository": map[string]any{"nameWithOwner": "someone/thing"}, "headRepositoryOwner": map[string]any{"login": "someone"}}}}}
+		}
+		json.NewEncoder(rw).Encode(map[string]any{"data": data})
+	}))
+	w.t.Cleanup(s.Close)
+	return &github.Client{URL: s.URL, Token: func(context.Context) (string, error) { return "made-up", nil }}
+}
+
+// ownCopies lets two sessions write the same file in a folder with git.
+func (w *world) ownCopies(computer wire.Computer) {
+	w.t.Helper()
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"config", "user.name", "me"}, {"config", "user.email", "me@example.com"},
+		{"remote", "add", "origin", "https://github.com/someone/thing.git"}, {"commit", "-q", "--allow-empty", "-m", "first"}} {
+		if out, err := exec.Command("git", append([]string{"-C", w.folder}, args...)...).CombinedOutput(); err != nil {
+			w.t.Fatalf("%v: %s", err, out)
+		}
+	}
+	approve := func(id string, n int) {
+		w.t.Helper()
+		ask := w.waitEvent(id, wire.Ask, n)
+		do(w.phone, "POST", "/api/sessions/"+id+"/answer", map[string]any{"id": ask.ID, "ok": true}, nil)
+		w.waitEvent(id, wire.Done, n)
+	}
+	row := func(id string) (found wire.Session) {
+		for _, s := range w.state().Sessions {
+			if s.ID == id {
+				found = s
+			}
+		}
+		return
+	}
+	ids := []string{}
+	for _, word := range []string{"one", "two"} {
+		var made struct{ ID string }
+		q := map[string]string{"computer": computer.ID, "folder": w.folder, "account": computer.Accounts[0].ID, "text": "run: echo " + word + " > same.txt; git add same.txt; git commit -q -m " + word}
+		if code, text := do(w.phone, "POST", "/api/sessions", q, &made); code != 200 {
+			w.t.Fatal(code, text)
+		}
+		ids = append(ids, made.ID)
+	}
+	for i, id := range ids {
+		approve(id, 1)
+		dir := filepath.Join(w.folder, ".workmate", id[:8])
+		if b, _ := os.ReadFile(filepath.Join(dir, "same.txt")); strings.TrimSpace(string(b)) != []string{"one", "two"}[i] {
+			w.t.Errorf("session %d finds %q", i, b)
+		}
+		w.until("the pull request of the session", func() bool {
+			s := row(id)
+			return s.Branch == "workmate/"+id[:8] && len(s.PRs) == 1 && s.PRs[0].State == wire.Review && strings.HasSuffix(s.PRs[0].Title, s.Branch)
+		})
+	}
+	if _, err := os.Stat(filepath.Join(w.folder, "same.txt")); err == nil {
+		w.t.Error("a session wrote in the folder itself")
+	}
+
+	// After a restart the agent goes on in its own copy, and hears of a review.
+	w.review.Store("CHANGES_REQUESTED")
+	w.stopApp()
+	w.startApp()
+	w.until("the review shows", func() bool { s := row(ids[0]); return len(s.PRs) == 1 && s.PRs[0].State == wire.Changes })
+	do(w.phone, "POST", "/api/sessions/"+ids[0]+"/messages", map[string]string{"text": "run: cat same.txt"}, nil)
+	w.waitEvent(ids[0], wire.Done, 2) // reading in its own copy needs no approval
+	if ev := w.waitEvent(ids[0], wire.Result, 2); strings.TrimSpace(ev.Text) != "one" {
+		w.t.Errorf("after a restart it finds %q", ev.Text)
 	}
 }
 

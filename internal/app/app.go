@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/git"
+	"github.com/leonx03/workmate/internal/github"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -45,6 +47,7 @@ type Options struct {
 	Client  *http.Client // reaches the server by name
 	Addrs   func() []string
 	Agent   *agent.Host
+	GitHub  *github.Client // empty means: with the sign-in on this computer
 }
 
 // App is one running app.
@@ -60,6 +63,7 @@ type App struct {
 	lives  map[string]*liveFeed
 	usage  map[string]wire.Account // by account
 	look   chan struct{}           // asks for a fresh look at the usage
+	works  works
 }
 
 // States of the connection.
@@ -73,6 +77,9 @@ const (
 func Open(opt Options) (*App, error) {
 	if err := os.MkdirAll(opt.Dir, 0o700); err != nil {
 		return nil, err
+	}
+	if opt.GitHub == nil {
+		opt.GitHub = &github.Client{Token: git.GitHubToken}
 	}
 	a := &App{opt: opt, link: Connecting, taken: map[string]bool{}, lives: map[string]*liveFeed{}, usage: map[string]wire.Account{}, look: make(chan struct{}, 1), relink: func() {}}
 	b, err := os.ReadFile(filepath.Join(opt.Dir, "config.json"))
@@ -97,11 +104,15 @@ func Open(opt Options) (*App, error) {
 			return nil, err
 		}
 	}
+	if err := a.works.open(filepath.Join(opt.Dir, "work.json")); err != nil {
+		return nil, err
+	}
 	if a.outbox, err = openOutbox(filepath.Join(opt.Dir, "outbox.jsonl")); err != nil {
 		return nil, err
 	}
 	opt.Agent.Emit = func(session string, ev wire.Event) {
 		a.outbox.add(session, ev)
+		a.notice(session, ev)
 		if ev.Kind == wire.Done {
 			a.lookAtUsage()
 		}
@@ -214,12 +225,13 @@ func (a *App) Run(ctx context.Context) {
 			func(ctx context.Context) { pause(ctx, time.Second) })
 	})
 	wg.Go(func() { a.watchUsage(ctx) })
+	wg.Go(func() { a.watchPRs(ctx) })
 	for ctx.Err() == nil {
 		one, cancel := context.WithCancel(ctx)
 		a.mu.Lock()
 		a.relink = cancel
 		a.mu.Unlock()
-		err := a.connect(one)
+		err := a.connect(ctx, one)
 		changed := one.Err() != nil
 		cancel()
 		if !errors.Is(err, errNotApproved) {
@@ -229,6 +241,7 @@ func (a *App) Run(ctx context.Context) {
 			pause(ctx, time.Second)
 		}
 	}
+	a.works.pending.Wait()
 	a.opt.Agent.Close()
 	wg.Wait()
 }
@@ -248,8 +261,9 @@ func (a *App) LinkState() string {
 
 var errNotApproved = errors.New("not approved yet")
 
-// connect holds one connection to the server and carries out what comes in.
-func (a *App) connect(ctx context.Context) error {
+// connect holds one connection to the server and carries out what comes in. What
+// it starts goes on when the connection breaks, but not longer than life.
+func (a *App) connect(life, ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -278,7 +292,7 @@ func (a *App) connect(ctx context.Context) error {
 	// What happened before must be told before saying what runs now.
 	a.outbox.drained(ctx)
 	cfg := a.Config()
-	hello := wire.Hello{Name: cfg.Name, OS: runtime.GOOS, Version: a.opt.Version, Folders: []string{}, Live: a.opt.Agent.Live(), Addrs: a.addrs(), Accounts: a.accounts()}
+	hello := wire.Hello{Name: cfg.Name, OS: runtime.GOOS, Version: a.opt.Version, Folders: []string{}, Live: append(a.preparing(), a.opt.Agent.Live()...), Addrs: a.addrs(), Accounts: a.accounts()}
 	if cfg.Folder != "" {
 		if _, err := linkable(cfg.Folder); err == nil {
 			hello.Folders = append(hello.Folders, cfg.Folder)
@@ -318,7 +332,7 @@ func (a *App) connect(ctx context.Context) error {
 		eachLine(line, "data: ", func(b []byte) {
 			var c wire.Command
 			if json.Unmarshal(b, &c) == nil {
-				a.do(c)
+				a.do(life, c)
 			}
 		})
 	}
@@ -339,7 +353,7 @@ func (a *App) addrs() []string {
 	return out
 }
 
-func (a *App) do(c wire.Command) {
+func (a *App) do(ctx context.Context, c wire.Command) {
 	if c.Type == "stop" {
 		a.opt.Agent.Interrupt(c.Session)
 		return
@@ -371,7 +385,8 @@ func (a *App) do(c wire.Command) {
 		} else if c.Folder == folder && folder != "" {
 			// The rules of this computer decide, whatever the server says.
 			if _, err = linkable(folder); err == nil {
-				err = a.opt.Agent.Send(job, c.Text)
+				a.prepare(ctx, c, job)
+				return
 			}
 		}
 		if err != nil {

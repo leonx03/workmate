@@ -1,0 +1,238 @@
+// Package git gives each session its own copy of a repository, and tells which
+// branches the session worked on.
+package git
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+// Dir is the folder inside a repository that holds the copies.
+const Dir = ".workmate"
+
+// run starts git in dir. What an agent may have written in the repository does
+// not get a chance to start programs here: no hooks and no file monitor.
+func run(ctx context.Context, dir string, args ...string) (string, error) {
+	path, err := exec.LookPath("git")
+	if err != nil {
+		return "", errors.New("git is not installed on this computer")
+	}
+	c := exec.CommandContext(ctx, path, append([]string{"-C", dir, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.longpaths=true"}, args...)...)
+	c.Env = append(slices.DeleteFunc(os.Environ(), func(e string) bool {
+		name, _, _ := strings.Cut(e, "=")
+		return slices.Contains([]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"}, strings.ToUpper(name))
+	}), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	c.WaitDelay = 5 * time.Second
+	quiet(c)
+	var out, problem bytes.Buffer
+	c.Stdout, c.Stderr = &out, &problem
+	if err := c.Run(); err != nil {
+		return "", &failure{strings.TrimSpace(problem.String()), err}
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+
+type failure struct {
+	text string
+	err  error
+}
+
+func (f *failure) Error() string {
+	if f.text == "" {
+		return "git: " + f.err.Error()
+	}
+	return "git: " + f.text
+}
+
+// has reports whether a name stands for a commit.
+func has(ctx context.Context, dir, name string) (bool, error) {
+	_, err := run(ctx, dir, "rev-parse", "--quiet", "--verify", name+"^{commit}")
+	if f := (*failure)(nil); errors.As(err, &f) && f.text == "" {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// Ready reports whether folder is the top of a repository with a commit in it.
+// Only then a session can have its own copy. A folder deeper in a repository
+// does not count: a copy would show the agent more than the linked folder.
+func Ready(ctx context.Context, folder string) (bool, error) {
+	if _, err := os.Lstat(filepath.Join(folder, ".git")); err != nil {
+		return false, nil
+	}
+	return has(ctx, folder, "HEAD")
+}
+
+// Worktree makes sure that there is a copy of folder at path, and returns the
+// branch it is on. A new copy starts at the current commit of the folder, on
+// branch, or goes on with branch if that is there already.
+func Worktree(ctx context.Context, folder, path, branch string, hide ...string) (string, error) {
+	if _, err := os.Lstat(filepath.Join(path, ".git")); err != nil {
+		if err := exclude(ctx, folder, append(hide, Dir+"/")); err != nil {
+			return "", err
+		}
+		// Forget a copy that somebody deleted by hand.
+		if _, err := run(ctx, folder, "worktree", "prune"); err != nil {
+			return "", err
+		}
+		known, err := has(ctx, folder, "refs/heads/"+branch)
+		if err != nil {
+			return "", err
+		}
+		args := []string{"worktree", "add", "-b", branch, path, "HEAD"}
+		if known {
+			args = []string{"worktree", "add", path, branch}
+		}
+		if _, err := run(ctx, folder, args...); err != nil {
+			// Half a copy would look like deleted files.
+			clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+			defer cancel()
+			run(clean, folder, "worktree", "remove", "--force", "--force", path)
+			return "", err
+		}
+	}
+	return Branch(ctx, path), nil
+}
+
+// exclude hides what Workmate puts in a folder from git, for this computer
+// only: nothing in the repository itself changes.
+func exclude(ctx context.Context, folder string, names []string) error {
+	file, err := run(ctx, folder, "rev-parse", "--git-path", "info/exclude")
+	if err != nil {
+		return err
+	}
+	if !filepath.IsAbs(file) {
+		file = filepath.Join(folder, file)
+	}
+	old, err := os.ReadFile(file)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	lines := strings.Split(strings.ReplaceAll(string(old), "\r\n", "\n"), "\n")
+	add := ""
+	for _, n := range names {
+		if !slices.Contains(lines, "/"+n) {
+			add += "/" + n + "\n"
+		}
+	}
+	if add == "" {
+		return nil
+	}
+	if len(old) > 0 && old[len(old)-1] != '\n' {
+		add = "\n" + add
+	}
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(file, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(add)
+	return errors.Join(err, f.Close())
+}
+
+// Branch returns the branch that dir is on, or nothing.
+func Branch(ctx context.Context, dir string) string {
+	b, _ := run(ctx, dir, "symbolic-ref", "--quiet", "--short", "HEAD")
+	return b
+}
+
+var (
+	moved   = regexp.MustCompile(`^checkout: moving from (\S+) to \S+$`)
+	renamed = regexp.MustCompile(`^Branch: renamed refs/heads/(\S+) to refs/heads/\S+$`)
+	worked  = regexp.MustCompile(`^(commit|cherry-pick|revert|rebase|am)\b`)
+)
+
+// Worked returns the branches on which something was committed in this copy.
+// Git keeps a log per copy, so work of other sessions is not in it, and a
+// branch that was only looked at does not count.
+func Worked(ctx context.Context, dir string) ([]string, error) {
+	log, err := run(ctx, dir, "log", "--walk-reflogs", "--format=%gs", "-n", "2000", "HEAD", "--")
+	if err != nil {
+		return nil, err
+	}
+	return workedIn(Branch(ctx, dir), strings.Split(log, "\n")), nil
+}
+
+// workedIn reads a log from new to old, starting at the current branch.
+func workedIn(now string, log []string) []string {
+	names := []string{now} // of the branch at this point; more after a rename
+	out := []string{}
+	for _, l := range log {
+		if m := moved.FindStringSubmatch(l); m != nil {
+			names = []string{m[1]}
+		} else if m := renamed.FindStringSubmatch(l); m != nil {
+			names = append(names, m[1])
+		} else if worked.MatchString(l) {
+			for _, n := range names {
+				if n != "" && !slices.Contains(out, n) {
+					out = append(out, n)
+				}
+			}
+		}
+	}
+	return out
+}
+
+var onGitHub = regexp.MustCompile(`(?i)(?:^|[/@])github\.com[\w.-]*(?::\d+)?[:/]+([\w.-]+/[\w.-]+?)(?:\.git)?/?$`)
+
+// GitHub returns the repositories on GitHub that dir is connected to, as
+// owner/name.
+func GitHub(ctx context.Context, dir string) ([]string, error) {
+	list, err := run(ctx, dir, "remote", "-v")
+	if err != nil {
+		return nil, err
+	}
+	out := []string{}
+	for _, l := range strings.Split(list, "\n") {
+		if f := strings.Fields(l); len(f) >= 2 {
+			if m := onGitHub.FindStringSubmatch(f[1]); m != nil && !slices.Contains(out, m[1]) {
+				out = append(out, m[1])
+			}
+		}
+	}
+	return out, nil
+}
+
+// GitHubToken returns a sign-in to GitHub that is on this computer already: of
+// GitHub's own program, or the one git uses to push. It never asks for one.
+func GitHubToken(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	// Not in a linked folder: the settings there could name another program.
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	ask := func(name, stdin string, args ...string) string {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			return ""
+		}
+		c := exec.CommandContext(ctx, path, args...)
+		c.Dir, c.Stdin, c.WaitDelay = home, strings.NewReader(stdin), time.Second
+		c.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never", "GIT_ASKPASS=", "SSH_ASKPASS=")
+		quiet(c)
+		out, _ := c.Output()
+		return strings.TrimSpace(string(out))
+	}
+	if t := ask("gh", "", "auth", "token", "--hostname", "github.com"); t != "" {
+		return t, nil
+	}
+	for _, l := range strings.Split(ask("git", "protocol=https\nhost=github.com\n\n", "-c", "credential.interactive=false", "credential", "fill"), "\n") {
+		if t, ok := strings.CutPrefix(strings.TrimSpace(l), "password="); ok && t != "" {
+			return t, nil
+		}
+	}
+	return "", fmt.Errorf("no sign-in to GitHub was found on this computer")
+}

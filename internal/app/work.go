@@ -1,0 +1,346 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/git"
+	"github.com/leonx03/workmate/internal/github"
+	"github.com/leonx03/workmate/internal/store"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+const (
+	prsEvery = time.Minute
+	prsFor   = 7 * 24 * time.Hour // how long to look for a first pull request after the last turn
+	copyTime = 5 * time.Minute    // for making a copy of a large repository
+)
+
+// work is what this computer knows of the files of one session.
+type work struct {
+	Dir      string    `json:"dir,omitempty"`      // its own copy
+	Branch   string    `json:"branch,omitempty"`   // that the copy is on
+	Repos    []string  `json:"repos,omitempty"`    // on GitHub
+	Branches []string  `json:"branches,omitempty"` // that the session committed on
+	Made     []wire.PR `json:"made,omitempty"`     // pull requests it made with gh; only the place
+	PRs      []wire.PR `json:"prs,omitempty"`
+	Active   int64     `json:"active,omitempty"` // Unix milliseconds
+}
+
+// works keeps the work of all sessions, also on disk.
+type works struct {
+	mu      sync.Mutex
+	path    string
+	all     map[string]*work
+	fresh   map[string]bool          // sessions to look at now
+	making  map[string]bool          // tools that make a pull request
+	last    map[string]chan struct{} // closed when the last message of a session is on its way
+	wake    chan struct{}
+	pending sync.WaitGroup
+}
+
+func (w *works) open(path string) error {
+	w.path, w.all, w.fresh, w.making, w.last = path, map[string]*work{}, map[string]bool{}, map[string]bool{}, map[string]chan struct{}{}
+	w.wake = make(chan struct{}, 1)
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, &w.all)
+}
+
+// change alters what is known of a session, and returns a copy of it.
+func (w *works) change(session string, f func(*work)) work {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	x := w.all[session]
+	if x == nil {
+		x = &work{}
+		w.all[session] = x
+	}
+	f(x)
+	// If this fails, it is found again after the next turn.
+	if b, err := json.Marshal(w.all); err == nil {
+		store.WriteFile(w.path, b)
+	}
+	return *x
+}
+
+func (w *works) get(session string) work {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if x := w.all[session]; x != nil {
+		return *x
+	}
+	return work{}
+}
+
+// preparing lists the sessions whose agent is about to start.
+func (a *App) preparing() []string {
+	a.works.mu.Lock()
+	defer a.works.mu.Unlock()
+	return slices.Collect(maps.Keys(a.works.last))
+}
+
+// prepare gives the session its own copy of the folder, and then the message to
+// its agent. A copy of a large repository takes a while, so the connection does
+// not wait for it. The messages of one session keep their order.
+func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
+	w := &a.works
+	mine := make(chan struct{})
+	w.mu.Lock()
+	before := w.last[c.Session]
+	w.last[c.Session] = mine
+	w.mu.Unlock()
+	w.pending.Go(func() {
+		if before != nil {
+			<-before
+		}
+		folder := job.Folder
+		var err error
+		if job.Folder, err = a.place(ctx, c); err == nil {
+			if ctx.Err() != nil {
+				err = errors.New("Workmate stopped before the agent could start")
+			} else if a.Config().Folder != folder {
+				err = errors.New("this folder is not linked on this computer any more")
+			} else {
+				err = a.opt.Agent.Send(job, c.Text)
+			}
+		}
+		if err != nil {
+			a.outbox.add(c.Session, wire.Event{Kind: wire.Stopped, Text: err.Error(), At: time.Now().UnixMilli()})
+		}
+		w.mu.Lock()
+		if w.last[c.Session] == mine {
+			delete(w.last, c.Session)
+		}
+		w.mu.Unlock()
+		close(mine)
+	})
+}
+
+// place returns the folder in which a session works: its own copy, or the
+// linked folder itself if that has no git.
+func (a *App) place(ctx context.Context, c wire.Command) (string, error) {
+	known := a.works.get(c.Session)
+	if c.Branch == "" && known.Dir == "" {
+		if c.Agent != "" {
+			return c.Folder, nil // it began in the folder itself, and its agent goes on there
+		}
+		if ready, err := git.Ready(ctx, c.Folder); err != nil || !ready {
+			return c.Folder, err
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, copyTime)
+	defer cancel()
+	name := c.Session[:min(len(c.Session), 8)]
+	branch := "workmate/" + name
+	if c.Branch != "" {
+		branch = c.Branch
+	}
+	dir := filepath.Join(c.Folder, git.Dir, name)
+	now, err := git.Worktree(ctx, c.Folder, dir, branch, marker)
+	if err != nil {
+		return "", errors.New("this session could not get its own copy of the folder. " + err.Error())
+	}
+	a.works.change(c.Session, func(w *work) { w.Dir = dir })
+	a.onBranch(c.Session, now, c.Branch)
+	return dir, nil
+}
+
+// onBranch tells the server on which branch a session is, if that is news.
+func (a *App) onBranch(session, now, known string) {
+	if now != "" && now != known {
+		a.outbox.add(session, wire.Event{Kind: wire.Branch, Text: now, At: time.Now().UnixMilli()})
+	}
+	a.works.change(session, func(w *work) { w.Branch = now })
+}
+
+var (
+	makesPR = regexp.MustCompile(`\bgh\s+pr\s+create\b`)
+	madePR  = regexp.MustCompile(`https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)`)
+)
+
+// notice sees what an agent does. It must be quick: the agent waits.
+func (a *App) notice(session string, ev wire.Event) {
+	w := &a.works
+	switch ev.Kind {
+	case wire.Tool:
+		if makesPR.MatchString(ev.Text) || makesPR.MatchString(ev.Detail) {
+			w.mu.Lock()
+			w.making[session+ev.ID] = true
+			w.mu.Unlock()
+		}
+	case wire.Result:
+		w.mu.Lock()
+		making := w.making[session+ev.ID]
+		delete(w.making, session+ev.ID)
+		w.mu.Unlock()
+		if m := madePR.FindStringSubmatch(ev.Text); making && ev.OK && m != nil {
+			n, _ := strconv.Atoi(m[2])
+			w.change(session, func(x *work) {
+				if p := (wire.PR{Repo: m[1], Number: n}); !slices.Contains(x.Made, p) {
+					x.Made = append(slices.Clone(x.Made), p)
+				}
+			})
+		}
+	case wire.Done, wire.Stopped:
+		w.mu.Lock()
+		w.fresh[session] = true
+		w.mu.Unlock()
+		select {
+		case w.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// watchPRs keeps the state of the pull requests fresh: after a turn, and every
+// minute while one is open.
+func (a *App) watchPRs(ctx context.Context) {
+	tick := time.NewTicker(prsEvery)
+	defer tick.Stop()
+	for ctx.Err() == nil {
+		a.lookAtPRs(ctx)
+		select {
+		case <-a.works.wake:
+		case <-tick.C:
+		case <-ctx.Done():
+		}
+	}
+}
+
+func openPR(p wire.PR) bool { return p.State != wire.Merged && p.State != wire.Closed }
+
+func (a *App) lookAtPRs(ctx context.Context) {
+	w := &a.works
+	w.mu.Lock()
+	fresh := slices.Collect(maps.Keys(w.fresh))
+	clear(w.fresh)
+	w.mu.Unlock()
+	for _, id := range fresh {
+		a.lookAtBranches(ctx, id)
+	}
+
+	w.mu.Lock()
+	since := time.Now().Add(-prsFor).UnixMilli()
+	look := []string{}
+	for id, x := range w.all {
+		if slices.Contains(fresh, id) || slices.ContainsFunc(x.PRs, openPR) || len(x.PRs) == 0 && x.Active > since {
+			look = append(look, id)
+		}
+	}
+	w.mu.Unlock()
+
+	refs, of := []github.Ref{}, []string{}
+	for _, id := range look {
+		r := w.get(id).refs()
+		refs = append(refs, r...)
+		of = append(of, slices.Repeat([]string{id}, len(r))...)
+	}
+	if len(refs) == 0 {
+		return
+	}
+	answers, err := a.opt.GitHub.Look(ctx, refs)
+	if errors.Is(err, github.ErrNoSignIn) {
+		return
+	} else if err != nil {
+		w.mu.Lock() // try again in a minute
+		for _, id := range fresh {
+			w.fresh[id] = true
+		}
+		w.mu.Unlock()
+		return
+	}
+	found, unsure := map[string][]wire.PR{}, map[string]bool{}
+	for i, list := range answers {
+		unsure[of[i]] = unsure[of[i]] || list == nil
+		found[of[i]] = append(found[of[i]], list...)
+	}
+	for _, id := range slices.Compact(of) {
+		was := w.get(id).PRs
+		now := merge(found[id], was, unsure[id])
+		if slices.Equal(now, was) {
+			continue
+		}
+		w.change(id, func(x *work) { x.PRs = now })
+		a.outbox.add(id, wire.Event{Kind: wire.PRs, PRs: now, At: time.Now().UnixMilli()})
+	}
+}
+
+// lookAtBranches reads what a session did in its copy.
+func (a *App) lookAtBranches(ctx context.Context, id string) {
+	x := a.works.get(id)
+	if x.Dir != "" {
+		if now := git.Branch(ctx, x.Dir); now != x.Branch {
+			a.onBranch(id, now, x.Branch)
+		}
+		branches, err := git.Worked(ctx, x.Dir)
+		repos, err2 := git.GitHub(ctx, x.Dir)
+		if err == nil && err2 == nil {
+			x.Repos = repos
+			for _, b := range branches {
+				if !slices.Contains(x.Branches, b) {
+					x.Branches = append(slices.Clone(x.Branches), b)
+				}
+			}
+		}
+	}
+	if x.Dir == "" && len(x.Made) == 0 {
+		return // nothing to follow
+	}
+	a.works.change(id, func(w *work) { w.Repos, w.Branches, w.Active = x.Repos, x.Branches, time.Now().UnixMilli() })
+}
+
+// refs are the questions to GitHub about a session.
+func (x work) refs() []github.Ref {
+	out := []github.Ref{}
+	owners := []string{}
+	for _, r := range x.Repos {
+		owner, _, _ := strings.Cut(r, "/")
+		owners = append(owners, owner)
+	}
+	for _, r := range x.Repos {
+		for _, b := range x.Branches {
+			out = append(out, github.Ref{Repo: r, Branch: b, Owners: owners})
+		}
+	}
+	for _, p := range x.Made {
+		out = append(out, github.Ref{Repo: p.Repo, Number: p.Number})
+	}
+	return out
+}
+
+// merge puts what was found in order, each pull request once. What GitHub could
+// not tell now stays as it was.
+func merge(found, was []wire.PR, unsure bool) []wire.PR {
+	if unsure {
+		found = append(found, was...)
+	}
+	out := []wire.PR{}
+	for _, p := range found {
+		if !slices.ContainsFunc(out, func(q wire.PR) bool { return q.Repo == p.Repo && q.Number == p.Number }) {
+			out = append(out, p)
+		}
+	}
+	slices.SortFunc(out, func(p, q wire.PR) int {
+		if c := strings.Compare(p.Repo, q.Repo); c != 0 {
+			return c
+		}
+		return p.Number - q.Number
+	})
+	return out
+}

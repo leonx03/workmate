@@ -100,6 +100,28 @@ The rules of the deepest linked folder win. A folder can be linked on several co
 2. **Files.** After every turn, and every two minutes in a long one, unfinished files are stored on the server as a hidden git snapshot. Ignored files, such as `.env` and installed packages, do not come along. A folder without git needs git first.
 3. **One writer.** Each session has one computer that may write, with a number that goes up at every takeover. The server refuses writes that carry an old number.
 
+### A copy for each session
+
+Two sessions in one folder must not get in each other's way. In a folder with git, each new session therefore gets a worktree and a branch of its own, at its first message.
+
+- The copy is in `.workmate` inside the linked folder, and git does not see it. It starts at the commit the folder is on. Changes there that are not committed yet do not come along, and neither do ignored files such as `.env` and installed packages.
+- The branch is called `workmate/` and eight characters, not the words of your message, because a branch often ends up in public. An agent may rename it or start another.
+- If the copy cannot be made, the session stops and says why. It never goes to work in the shared folder without telling.
+- A folder without git, or without a first commit, works as before: all sessions share it. The same goes for a folder deeper in a repository, because a copy would show the agent more than the linked folder. Sessions that began in the folder itself stay there.
+- Making the copy starts no hooks from the repository, because an agent could have written those.
+- A copy keeps sessions apart. It is not a wall: see [Safety](#safety).
+
+Still to do: cleaning up copies. For now they stay until you remove them with `git worktree remove`.
+
+### Pull requests
+
+Each session shows its pull requests on GitHub, in the list and above the conversation: draft, waiting for review, approved, changes requested, merged or closed.
+
+- They are found by the branches on which the session committed, and by `gh pr create`. A branch that a session only looked at does not count, nor does one with the same name from a stranger's fork.
+- The app asks GitHub after each turn and every minute while a pull request is open.
+- It uses the sign-in that is on the computer already: that of `gh`, or the one git pushes with. There is nothing to add, and the sign-in does not go to the server. Once [Connectors](#connectors) exist, that sign-in takes over.
+- If a repository has no rule that asks for reviews, GitHub draws no conclusion. Workmate then takes the last word of each reviewer who may write.
+
 ### Taking over
 
 You choose another computer and, if you like, another model. Workmate shows what comes along and what does not, and you confirm.
@@ -217,6 +239,7 @@ Each step works on its own. After each one we decide whether to go on.
 | --- | --- | --- |
 | **0.1** Phone and Claude | `workmate-server` in a container, the app on Windows and Linux, linking one test folder in the settings, Claude from the phone | On a real phone on mobile data, typing only the address |
 | **0.2** Accounts and models | Several accounts of Claude and ChatGPT, own models, and their usage. The account, model and effort are chosen in the chat | The real agents with a fake model on Windows and Linux; a message with each kind of account on a real computer |
+| **0.2.1** Side by side | A copy of the folder for each session, and its pull requests with what reviewers think | Two sessions write the same file and do not see each other's; a review shows on the phone |
 | **0.3** Taking over | A second computer goes on with a session. The app can be the server too | Cut the first computer off mid-turn; the second goes on within a minute, with the files |
 | **0.4** Private models | A separate store for sessions with own models | A test fails to read a private model's sessions |
 | **0.5** Folder rights and moving | Real folders may be linked, and the server can move to an always-on computer | Tests that try to read and write outside the folder, and fail. After a move, phone and app work without linking again |
@@ -237,6 +260,7 @@ Not in 0.2: the server inside the app, taking over, automatic updates, signed in
 
 ## Not proven yet
 
+- Codex on Linux in a copy of its own: its sandbox may refuse a commit, because the data of git is outside the copy.
 - Taking over conversation and files together while the old computer is off. We found no existing project that does this, so it is the hardest part.
 - ChatGPT with a real subscription, and own models with a real server. Both were tried with a fake model.
 - The tray icon on every Linux desktop. Some need an extension for it.
