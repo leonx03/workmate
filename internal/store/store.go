@@ -224,6 +224,12 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.agent, s.agentOf = ev.ID, ev.Account
 	case wire.Branch:
 		s.sum.Branch = ev.Text
+		if ev.Folder != "" {
+			s.sum.Dir = ev.Folder
+		}
+		if ev.Detail != "" {
+			s.sum.Base = ev.Detail
+		}
 	case wire.PRs:
 		s.sum.PRs = ev.PRs
 	case wire.Done, wire.Stopped:

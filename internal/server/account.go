@@ -24,7 +24,7 @@ func (s *Server) account(l *link, folder, where, id, model, atWork string) (a *w
 	}
 	s.mu.Lock()
 	list := slices.Clone(l.hello.Accounts)
-	if f := rights.Find(l.hello.Rights, folder); f != nil {
+	if f := rights.Around(l.hello.Rights, folder); f != nil {
 		list = slices.DeleteFunc(list, func(a wire.Account) bool { _, in := f.Who[a.ID]; return !in })
 	}
 	s.mu.Unlock()

@@ -23,8 +23,9 @@ const accounts = [
   {id: 'a4', name: 'own server', kind: 'own', signedIn: true, models: [{id: 'own-model', name: 'own-model'}], sandbox: true},
 ];
 const rule = (write, run, net, push) => ({write, run, net, push});
-const shop = 'C:\\demo\\webshop', notes = 'C:\\demo\\notes', deep = shop + '\\packages\\a-folder-with-a-name-that-is-really-too-long';
+const root = 'D:\\work', shop = root + '\\clients\\webshop', notes = root + '\\private\\notes', deep = shop + '\\packages\\a-folder-with-a-name-that-is-really-too-long';
 const rights = [
+  {path: root, root: true, sandbox: true, direct: false, who: {a1: rule('yes', 'yes', 'ask', 'ask'), a4: rule('yes', 'yes', 'ask', 'ask')}},
   {path: shop, sandbox: true, direct: true, who: {a1: rule('yes', 'ask', 'ask', 'no'), a2: rule('ask', 'ask', 'no', 'no'), a3: rule('yes', 'yes', 'ask', 'ask'), a4: rule('yes', 'yes', 'yes', 'yes')}},
   {path: notes, sandbox: true, direct: false, who: {a4: rule('yes', 'yes', 'ask', 'no')}},
 ];
@@ -36,7 +37,7 @@ const full = {
   app: {name: 'desktop', server: 'workmate', link: 'linked', accounts, folders: rights, github: true, sandbox: {ready: true, signing: {}}},
   state: {
     sessions: [
-      session('s1', long, 'asking', 1, {branch: 'workmate/order-button', place: 'sandbox', prs: [pr(12, 'changes', 'Order button on small screens', 'failed'), pr(9, 'approved', 'Cart keeps its contents')]}),
+      session('s1', long, 'asking', 1, {branch: 'workmate/order-button', place: 'sandbox', dir: '/work/webshop', base: 'main at 1a2b3c4', prs: [pr(12, 'changes', 'Order button on small screens', 'failed'), pr(9, 'approved', 'Cart keeps its contents')]}),
       session('s2', 'Write a file hello.txt', 'idle', 4),
       session('s3', 'Look at the slow start page', 'running', 12, {prs: [pr(14, 'review', 'Faster start page', 'running')]}),
       session('s4', 'Update the packages', 'failed', 190, {folder: deep}),
@@ -45,13 +46,15 @@ const full = {
       session('s7', 'Sort the photos', 'running', 40, {computer: 'c2', account: 'b1', model: '', effort: '', folder: '/home/me/photos'}),
     ],
     computers: [
-      {id: 'c1', name: 'desktop', os: 'windows', online: true, folders: [shop, notes], accounts, rights},
+      {id: 'c1', name: 'desktop', os: 'windows', online: true, folders: [root, shop, notes], looks: true, accounts, rights},
       {id: 'c2', name: 'laptop', os: 'linux', online: false, folders: [], accounts: [{id: 'b1', name: 'Claude', kind: 'claude', signedIn: false, models: []}], rights: []},
     ],
     devices: [{id: 'c1', name: 'desktop', owner: 'me@example.com', computer: true}, {id: 'p1', name: 'phone', owner: 'me@example.com'}],
   },
+  inIt: null,
   setup: [{at: NOW - 50 * MIN, by: 'desktop', text: ['webshop: agents may work here', 'webshop: agents, push: ask to no']}, {at: NOW - 90 * MIN, by: 'phone', text: ['notes: linked']}],
 };
+const inIt = {[root]: ['archive', 'clients', 'private', 'school'], [root + '\\clients']: ['bakery', 'webshop'], [root + '\\private']: ['holiday', 'notes'], [root + '\\school']: [], [shop]: ['packages', 'src', 'tests']};
 const talk = [
   ['user', {text: 'Make a file hello.txt with the text hello'}], ['text', {text: 'I will make the file and then check it.'}],
   ['tool', {id: 't1', tool: 'Write', text: 'hello.txt', detail: 'hello'}], ['result', {id: 't1', ok: true, text: 'ok'}],
@@ -75,9 +78,13 @@ const signing = x => d => { d.app.sandbox.signing = x };
 const states = {
   'list': {},
   'list-empty': {data: d => { d.state.sessions = [] }},
+  'list-unfolded': {data: d => { d.state.sessions = d.state.sessions.slice(1, 3) }, act: async p => { await p.locator('#list summary', {hasText: /^private/}).click(); await p.locator('#list summary', {hasText: /^school/}).click(); await p.getByText('No folders in it').waitFor() }},
+  'list-folder-problem': {on: 'phone', data: d => { d.state.sessions = []; d.inIt = {} }, act: p => p.getByText('cannot be read').first().waitFor()},
+  'first-folder': {on: 'window', data: d => { d.app.folders = []; d.state.sessions = []; d.state.computers[0].folders = d.state.computers[0].rights = [] }},
   'list-waiting-device': {data: d => { d.state.devices.push({id: 'p2', name: 'tablet', owner: 'me@example.com', waiting: true}) }},
   'list-this-device-waits': {on: 'phone', data: d => { d.me.waiting = true }},
   'session': {at: 's/s2'},
+  'session-where': {at: 's/s1', act: p => p.locator('#head details').evaluate(d => { d.open = true })},
   'session-asks': {at: 's/s1', talk: asks()},
   'session-asks-more-rights': {at: 's/s1', talk: asks({here: true, tool: 'Setup', detail: 'webshop: agents, push: no to ask'})},
   'session-failed': {at: 's/s4', talk: [...talk, ['done', {text: 'Not logged in. Run /login first.'}]]},
@@ -87,10 +94,13 @@ const states = {
   'models': {at: 's/s2', act: press(/ ▾$/)},
   'models-own': {at: 's/s5', act: press(/ ▾$/)},
   'new': {at: 'new'},
+  'new-in-folder': {at: 'new/' + encodeURIComponent(root + '\\school')},
+  'new-folder': {at: 'new/' + encodeURIComponent(shop), act: async p => { await press('New folder')(p); await p.getByLabel('Name of the new folder').fill('a-new-one') }},
   'new-needs-sign-in': {at: 'new', pick: {account: 'a2', model: 'm1', effort: 'high'}},
   'new-no-folder': {at: 'new', data: d => { for (const c of d.state.computers) c.folders = [] }},
   'settings': {at: 'settings'},
   'settings-empty': {at: 'settings', data: d => { d.app.folders = []; d.app.accounts = []; d.app.github = false; d.app.sandbox = {}; for (const c of d.state.computers) c.accounts = c.rights = [] }},
+  'settings-own-rules': {at: 'settings', on: 'window', act: to('Own rules for a folder')},
   'settings-folder': {at: 'settings', act: unfold('webshop')},
   'settings-changes': {at: 'settings', on: 'window', act: async p => { await unfold('Changes of the setup')(p); await p.getByText('Put back').first().waitFor(); await to('Put back')(p) }},
   'settings-sandbox-busy': {at: 'settings', on: 'window', data: d => { d.app.sandbox = {busy: true} }},
@@ -153,7 +163,7 @@ function rules(touch) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({me, app, state, setup, events}) {
+function stand({me, app, state, setup, events, inIt}) {
   const live = `event: state\ndata: ${JSON.stringify(state)}\n\n`, answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
   let line = 0;
   const heard = new Set;
@@ -164,6 +174,10 @@ function stand({me, app, state, setup, events}) {
     if (at === '/app/setup') return answer(setup);
     if (at === '/app/live') return answer({id: String(++line)});
     if (at.startsWith('/app/live/')) return heard.has(at) ? new Promise(() => {}) : (heard.add(at), new Response(live));
+    if (at === '/api/folders') {
+      const names = inIt[new URL(url, location).searchParams.get('folder')];
+      return names ? answer({folders: names.map(name => ({name}))}) : new Response('This folder cannot be read: access is denied', {status: 502});
+    }
     if (at === '/api/live') return new Response(new ReadableStream({start: c => c.enqueue(new TextEncoder().encode(live))}));
     if (/^\/api\/sessions\/\w+\/events$/.test(at)) return answer({first: 1, last: events.length, events, partial: ''});
     return answer({});
@@ -182,6 +196,7 @@ function stand({me, app, state, setup, events}) {
     try {
       const d = clone(full); if (on === 'window') Object.assign(d.me, {id: 'c1', name: 'desktop', mayApprove: false});
       s.data?.(d);
+      d.inIt ||= inIt;
       d.events = (s.talk || talk).map(([kind, more], i) => ({seq: i + 1, at: NOW, kind, ...more}));
       await p.clock.setFixedTime(NOW);
       await p.route('**/*', r => new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: on === 'window' ? page.replace('<html ', '<html data-app ') : page}) : r.fulfill({status: 204}));

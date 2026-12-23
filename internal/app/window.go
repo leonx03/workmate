@@ -132,6 +132,13 @@ func (a *App) Window(d Desktop) http.Handler {
 		}
 		fail(w, err)
 	})
+	mux.HandleFunc("POST /app/folder/root", func(w http.ResponseWriter, r *http.Request) {
+		path, err := d.PickFolder("Choose your work folder")
+		if err == nil && path != "" {
+			err = a.SetRoot(path)
+		}
+		fail(w, err)
+	})
 	mux.HandleFunc("POST /app/folder/make", func(w http.ResponseWriter, r *http.Request) {
 		home, err := os.UserHomeDir()
 		if err == nil {

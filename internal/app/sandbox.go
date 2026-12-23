@@ -146,7 +146,11 @@ func (a *App) openBox(ctx context.Context, c wire.Command, x agent.Account) (*bo
 	}
 	dir := box.Work + "/" + name
 	branch := "workmate/" + c.Session[:min(len(c.Session), 8)]
+	from := ""
 	if !b.Has(ctx, name) {
+		if !git.HasBranch(ctx, c.Folder, branch) {
+			from = git.At(ctx, c.Folder)
+		}
 		base, err := a.fill(ctx, b, c.Folder, x.ID, name, branch)
 		if err != nil {
 			b.Close()
@@ -155,7 +159,7 @@ func (a *App) openBox(ctx context.Context, c wire.Command, x agent.Account) (*bo
 		a.works.change(c.Session, func(w *work) { w.Base = base })
 	}
 	a.works.change(c.Session, func(w *work) { w.Box = dir })
-	a.onBranch(c.Session, branch, c.Branch)
+	a.onBranch(c.Session, branch, c.Branch, dir, c.Dir, from)
 	a.boxes.mu.Lock()
 	a.boxes.all[c.Session] = b
 	a.boxes.mu.Unlock()
@@ -198,7 +202,7 @@ func (a *App) bring(ctx context.Context, session string) error {
 	if b == nil || w.Box == "" {
 		return nil
 	}
-	f := rights.Find(a.Config().Folders, w.Folder)
+	f := rights.Around(a.Config().Folders, w.Folder)
 	if f == nil || f.Who[w.Account].Write == "" || f.Who[w.Account].Write == wire.No {
 		return nil
 	}
@@ -244,7 +248,7 @@ func (a *App) push(session string, w work) (string, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), copyTime)
 	defer cancel()
 	level := func() string {
-		if f := rights.Find(a.Config().Folders, w.Folder); f != nil {
+		if f := rights.Around(a.Config().Folders, w.Folder); f != nil {
 			r := f.Who[w.Account]
 			return rights.Least(r.Push, rights.Least(r.Write, wire.Yes))
 		}

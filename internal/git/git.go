@@ -195,6 +195,18 @@ func exclude(ctx context.Context, folder string, names []string) error {
 	return errors.Join(err, f.Close())
 }
 
+// At says where a folder is now, for a person: the branch and the short commit.
+func At(ctx context.Context, dir string) string {
+	c, err := run(ctx, dir, "rev-parse", "--short", "HEAD")
+	if err != nil {
+		return ""
+	}
+	if b := Branch(ctx, dir); b != "" {
+		return b + " at " + c
+	}
+	return "commit " + c
+}
+
 // Branch returns the branch that dir is on, or nothing.
 func Branch(ctx context.Context, dir string) string {
 	b, _ := run(ctx, dir, "symbolic-ref", "--quiet", "--short", "HEAD")

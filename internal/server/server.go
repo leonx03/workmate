@@ -50,6 +50,7 @@ type Server struct {
 	watchers  map[*watcher]bool
 	computers map[string]*link  // by device
 	partial   map[string]string // unfinished answers, by session
+	looking   map[string]chan wire.Looked
 }
 
 // watcher is one open page.
@@ -92,7 +93,7 @@ func New(opt Options) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{opt: opt, store: st, devices: dev, cuts: cut, rooms: room, mux: http.NewServeMux(),
-		watchers: map[*watcher]bool{}, computers: map[string]*link{}, partial: map[string]string{}}
+		watchers: map[*watcher]bool{}, computers: map[string]*link{}, partial: map[string]string{}, looking: map[string]chan wire.Looked{}}
 	s.routes()
 	return s, nil
 }
@@ -115,6 +116,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/app/link", s.computer(s.link))
 	s.mux.HandleFunc("POST /api/app/events", s.computer(s.posted))
 	s.mux.HandleFunc("POST /api/app/accounts", s.computer(s.accounts))
+	s.mux.HandleFunc("GET /api/folders", s.viewer(s.look))
+	s.mux.HandleFunc("POST /api/folders/new", s.viewer(s.makeFolder))
+	s.mux.HandleFunc("POST /api/app/looked", s.computer(s.looked))
 	s.mux.HandleFunc("POST /api/folders", s.viewer(s.narrow))
 	s.mux.HandleFunc("POST /api/app/folders", s.computer(s.folders))
 	s.mux.HandleFunc("POST /api/app/cuts", s.computer(s.narrowed))
@@ -254,7 +258,7 @@ func (s *Server) state() wire.State {
 		}
 		c := wire.Computer{ID: d.ID, Name: d.Name, Folders: []string{}, Accounts: []wire.Account{}}
 		if l := s.computers[d.ID]; l != nil {
-			c.OS, c.Online, c.Folders, c.Accounts, c.Rights = l.hello.OS, true, l.hello.Folders, l.hello.Accounts, l.hello.Rights
+			c.OS, c.Online, c.Folders, c.Accounts, c.Rights, c.Looks = l.hello.OS, true, l.hello.Folders, l.hello.Accounts, l.hello.Rights, l.hello.Looks
 		}
 		st.Computers = append(st.Computers, c)
 	}
@@ -704,7 +708,7 @@ func (s *Server) deliver(id string, evs []wire.Event) {
 	}
 	for _, ev := range evs {
 		if store.ForAgent(ev.Kind) || ev.Kind == wire.Answer {
-			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Place: sum.Place, Text: ev.Text, OK: ev.OK}
+			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Dir: sum.Dir, Place: sum.Place, Text: ev.Text, OK: ev.OK}
 			if store.ForAgent(ev.Kind) {
 				c.Account, c.Model, c.Effort = ev.Account, ev.Model, ev.Effort
 				c.Room = s.roomFor(l, ev.Account, ev.Model)
