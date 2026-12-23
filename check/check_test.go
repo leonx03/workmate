@@ -118,7 +118,7 @@ func (w *world) startApp() {
 	home := filepath.Join(w.appDir, "home")
 	os.MkdirAll(home, 0o700)
 	w.host = &agent.Host{Env: []string{"HOME=" + home, "USERPROFILE=" + home, "CLAUDE_CONFIG_DIR=" + home, "ANTHROPIC_BASE_URL=" + w.model,
-		"ANTHROPIC_API_KEY=check", "ANTHROPIC_AUTH_TOKEN=", "CLAUDE_CODE_OAUTH_TOKEN=", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"}}
+		"ANTHROPIC_API_KEY=check", "ANTHROPIC_AUTH_TOKEN=", "CLAUDE_CODE_OAUTH_TOKEN=", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1"}}
 	core, err := app.Open(app.Options{Dir: w.appDir, Version: "check", Client: n.HTTPClient(), Agent: w.host})
 	if err != nil {
 		w.t.Fatal(err)
