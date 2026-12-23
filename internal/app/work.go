@@ -42,6 +42,7 @@ type work struct {
 	Allow    []string  `json:"allow,omitempty"`    // an account and a kind of thing, that a person approved for this session
 	Reads    []string  `json:"reads,omitempty"`    // elsewhere, that a person let it read
 	Base     string    `json:"base,omitempty"`     // the last commit that is outside the sandbox
+	Put      string    `json:"put,omitempty"`      // of a folder without git: the commit that is in the folder
 	Branch   string    `json:"branch,omitempty"`   // that the copy is on
 	Repos    []string  `json:"repos,omitempty"`    // on GitHub
 	Branches []string  `json:"branches,omitempty"` // that the session committed on
@@ -50,6 +51,7 @@ type work struct {
 	Active   int64     `json:"active,omitempty"` // Unix milliseconds
 
 	Model  string            `json:"model,omitempty"`
+	Seen   map[string]string `json:"seen,omitempty"`   // files of such a folder that somebody else changed, as a hash
 	Told   map[string]string `json:"told,omitempty"`   // the notes that the conversation of each account has, as a hash
 	Copies []repoCopy        `json:"copies,omitempty"` // of the linked repositories, if the folder has those
 }
@@ -264,7 +266,9 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 				clean(git.Remove(short, w.Folder, dir, branch))
 			} else if w.Box != "" {
 				err := a.emptyBox(short, c.Session, w)
-				if err == nil {
+				if err == nil && w.Put != "" {
+					err = os.RemoveAll(a.looseAt(c.Session))
+				} else if err == nil {
 					err = git.Remove(short, w.Folder, dir, branch)
 				}
 				clean(err)

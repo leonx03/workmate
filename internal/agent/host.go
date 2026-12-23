@@ -220,7 +220,7 @@ func (h *Host) env(a Account) []string {
 	return append(append(slices.DeleteFunc(os.Environ(), func(e string) bool {
 		name, _, _ := strings.Cut(e, "=")
 		return slices.Contains([]string{"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_OAUTH_TOKEN",
-			"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL",
+			"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL",
 			"OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"}, strings.ToUpper(name))
 	}), h.Env...), accountEnv(a, a.Dir, a.URL, a.Key)...)
 }
@@ -233,7 +233,11 @@ func accountEnv(a Account, dir, url, key string) (env []string) {
 		env = append(env, "CLAUDE_CONFIG_DIR="+dir)
 	}
 	if a.Kind != wire.OpenAI { // it would keep a memory of its own, that nobody approved
-		env = append(env, "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1")
+		env = append(env, "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
+			// The rights are about the model that a person chose, so Claude Code
+			// does not choose another: not for a subagent, whatever is asked for
+			// it, and not when the model refuses.
+			"CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1", "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK=1")
 	}
 	if a.Kind == wire.Own {
 		if key == "" {

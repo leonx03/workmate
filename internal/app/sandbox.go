@@ -171,6 +171,14 @@ func (a *App) openBox(ctx context.Context, c wire.Command, job agent.Job) (*box.
 			b.Close()
 			return nil, "", err
 		}
+	} else if a.isLoose(ctx, c) {
+		if !b.Has(ctx, name) {
+			if err := a.fillLoose(ctx, b, c.Session, name, branch); err != nil {
+				b.Close()
+				return nil, "", errors.New("this session could not get its own copy of the folder. " + err.Error())
+			}
+		}
+		branch = "" // there is nothing to show of it
 	} else if !b.Has(ctx, name) {
 		if !git.HasBranch(ctx, c.Folder, branch) {
 			from = git.At(ctx, c.Folder)
@@ -242,6 +250,10 @@ func (a *App) bring(ctx context.Context, session string) error {
 	_, branch := ownBranch(session)
 	if len(w.Copies) > 0 {
 		return a.bringRepos(ctx, b, session, branch, w)
+	}
+	if w.Put != "" {
+		_, err := a.bringLoose(ctx, b, session)
+		return err
 	}
 	now, err := a.bringOne(ctx, b, w.Folder, filepath.Base(w.Box), w.Base, branch)
 	if err != nil || now == "" {
@@ -341,7 +353,14 @@ func (a *App) emptyBox(ctx context.Context, session string, w work) error {
 	}
 	defer b.Close()
 	clean := true
-	if len(w.Copies) == 0 {
+	if w.Put != "" {
+		var now string
+		var list []git.Changed
+		if now, err = a.bringLoose(ctx, b, session); err == nil {
+			list, err = git.Changes(ctx, a.looseAt(session), w.Put, now)
+		}
+		clean = len(list) == 0
+	} else if len(w.Copies) == 0 {
 		clean, err = b.Clean(ctx, filepath.Base(w.Box), w.Base)
 	} else {
 		names := []string{}
