@@ -23,6 +23,7 @@ import (
 // Desktop is what only the window can do.
 type Desktop struct {
 	PickFolder func(title string) (string, error) // empty if the person changed their mind
+	PickFile   func(title string) (string, error) // the same
 	LoginURL   func() string                      // of the network, while it needs one
 	OpenLogin  func()
 	Open       func(url string) // in the browser
@@ -66,7 +67,7 @@ func (a *App) Window(d Desktop) http.Handler {
 				http.Error(w, "unreadable request", http.StatusBadRequest)
 			} else if a.farWindow(r.Context(), m[1], q.ID, q.OK) {
 				w.WriteHeader(http.StatusNoContent)
-			} else if !a.opt.Agent.Answer(m[1], q.ID, q.OK, true) {
+			} else if !a.answered(m[1], q.ID, q.OK, true) {
 				http.Error(w, "this question is not open on this computer; answer it on a phone, or in the window of the computer it is about", http.StatusConflict)
 			} else {
 				a.outbox.add(m[1], wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, By: a.Config().Name, At: time.Now().UnixMilli()})
@@ -86,7 +87,7 @@ func (a *App) Window(d Desktop) http.Handler {
 	}
 	mux.HandleFunc("GET /app/status", func(w http.ResponseWriter, r *http.Request) {
 		cfg := a.Config()
-		json.NewEncoder(w).Encode(map[string]any{"server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "folders": cfg.Folders, "sandbox": a.sandboxState(), "repos": a.repoState(), "git": a.withGit(),
+		json.NewEncoder(w).Encode(map[string]any{"server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "folders": cfg.Folders, "sandbox": a.sandboxState(), "vpn": a.vpnState(), "repos": a.repoState(), "git": a.withGit(),
 			"link": a.LinkState(), "login": d.LoginURL() != "", "accounts": a.accounts(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())})
 	})
 	mux.HandleFunc("POST /app/accounts", func(w http.ResponseWriter, r *http.Request) {
@@ -216,6 +217,20 @@ func (a *App) Window(d Desktop) http.Handler {
 		json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q)
 		fail(w, a.Restore(q.At))
 	})
+	mux.HandleFunc("POST /app/vpn/pick", func(w http.ResponseWriter, r *http.Request) {
+		path, err := d.PickFile("Choose the WireGuard file of your VPN")
+		if err == nil && path != "" {
+			err = a.SetVPN(path)
+		}
+		fail(w, err)
+	})
+	mux.HandleFunc("POST /app/vpn/connect", func(w http.ResponseWriter, r *http.Request) { go a.connectVPN(); w.WriteHeader(http.StatusNoContent) })
+	mux.HandleFunc("POST /app/vpn", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ All bool }
+		json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q)
+		fail(w, a.AllVPN(q.All))
+	})
+	mux.HandleFunc("DELETE /app/vpn", func(w http.ResponseWriter, r *http.Request) { fail(w, a.RemoveVPN()) })
 	mux.HandleFunc("POST /app/sandbox", func(w http.ResponseWriter, r *http.Request) {
 		go a.prepareSandbox()
 		w.WriteHeader(http.StatusNoContent)

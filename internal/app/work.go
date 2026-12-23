@@ -35,6 +35,8 @@ type work struct {
 	Dir      string    `json:"dir,omitempty"`    // its own copy
 	Folder   string    `json:"folder,omitempty"` // the linked one
 	Account  string    `json:"account,omitempty"`
+	Real     string    `json:"real,omitempty"` // the full name of its model
+	Uses     []string  `json:"uses,omitempty"` // the accounts and models that a person let in
 	Place    string    `json:"place,omitempty"`
 	Box      string    `json:"box,omitempty"`      // its own copy in the sandbox
 	Reads    []string  `json:"reads,omitempty"`    // elsewhere, that a person let it read
@@ -130,7 +132,14 @@ func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 			a.outbox.add(c.Session, wire.Event{Kind: wire.Stopped, Text: "a session cannot move to another folder or place", At: time.Now().UnixMilli()})
 			return
 		}
-		a.works.change(c.Session, func(w *work) { w.Folder, w.Account, w.Place, w.Model = c.Folder, c.Account, c.Place, c.Model })
+		real := a.realModel(ctx, job.Account, c.Model)
+		a.works.change(c.Session, func(w *work) {
+			w.Folder, w.Account, w.Place, w.Model, w.Real = c.Folder, c.Account, c.Place, c.Model, real
+		})
+		if err := a.letIn(ctx, c.Session); err != nil {
+			a.outbox.add(c.Session, wire.Event{Kind: wire.Stopped, Text: err.Error(), At: time.Now().UnixMilli()})
+			return
+		}
 		var b *box.Box
 		var err error
 		var told func()
@@ -149,7 +158,7 @@ func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 		if err != nil {
 			// What went wrong is told below.
 		} else if !job.Boxed {
-			job.Hidden = append(a.hidden(a.Config().Folders, c.Folder, c.Account), a.closedIn(c.Folder)...)
+			job.Hidden = append(a.hidden(a.Config().Folders, c.Folder, c.Account, real), a.closedIn(c.Folder)...)
 			job.Linked = c.Folder
 			job.Folder, err = a.place(ctx, c)
 			for _, h := range job.Hidden { // its own copy holds them too, if they are part of the same repository
@@ -157,7 +166,7 @@ func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 					job.Hidden = append(job.Hidden, filepath.Join(job.Folder, rel))
 				}
 			}
-			job.Hidden = append(job.Hidden, a.hiddenCopies(c.Session, c.Account)...)
+			job.Hidden = append(job.Hidden, a.hiddenCopies(c.Session)...)
 		} else if job.Account.Kind != wire.Own && !job.Account.Sandbox {
 			err = errors.New(job.Account.Name + " did not sign in for the sandbox of this computer yet. Open Workmate there, choose Settings, and then Sign in for the sandbox")
 		} else if !a.opt.Agent.Ready(job) {
@@ -169,7 +178,7 @@ func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 			if ctx.Err() != nil {
 				err = errors.New("Workmate stopped before the agent could start")
 			} else {
-				err = allowed(a.Config().Folders, c.Folder, c.Account, c.Place)
+				err = may(a.Config().Folders, a.works.get(c.Session))
 			}
 		}
 		if b != nil {

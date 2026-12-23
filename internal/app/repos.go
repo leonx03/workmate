@@ -192,22 +192,27 @@ func (a *App) withGit() []string {
 }
 
 // reposFor returns the folder whose repositories a session gets: its own one,
-// or else the nearest one around it that has any. An account only gets those of
+// or else the nearest one around it that has any. A session only gets those of
 // a folder in which it may work.
-func reposFor(list []wire.Folder, folder, account string) *wire.Folder {
+func reposFor(list []wire.Folder, w work) *wire.Folder {
 	var found *wire.Folder
 	for i, f := range list {
-		if len(f.Repos) > 0 && within(f.Path, folder) && (found == nil || within(found.Path, f.Path)) {
+		if len(f.Repos) > 0 && within(f.Path, w.Folder) && (found == nil || within(found.Path, f.Path)) {
 			found = &list[i]
 		}
 	}
-	if found == nil {
-		return nil
-	}
-	if _, in := found.Who[account]; !in {
+	if found == nil || !lets(list, found, w) {
 		return nil
 	}
 	return found
+}
+
+// lets reports whether a session may use what is in a linked folder. The one
+// that has the rules for the session asks before it starts, if it has to ask.
+// There is no such question for another one, so that has to say yes.
+func lets(list []wire.Folder, f *wire.Folder, w work) bool {
+	level := rights.Level(f, w.Account, w.Real)
+	return level == wire.Yes || level == wire.Asks && f == rights.Around(list, w.Folder)
 }
 
 // withRepos reports whether a session works in copies of linked repositories.
@@ -217,7 +222,7 @@ func (a *App) withRepos(ctx context.Context, c wire.Command) bool {
 	if len(w.Copies) > 0 {
 		return true
 	}
-	return w.Dir == "" && w.Box == "" && c.Agent == "" && reposFor(a.Config().Folders, c.Folder, c.Account) != nil && !git.Inside(ctx, c.Folder)
+	return w.Dir == "" && w.Box == "" && c.Agent == "" && reposFor(a.Config().Folders, w) != nil && !git.Inside(ctx, c.Folder)
 }
 
 // copyRepos gives a session its own copy of each linked repository, in dir.
@@ -227,16 +232,15 @@ func (a *App) copyRepos(ctx context.Context, c wire.Command, dir func(name strin
 	ctx, cancel := context.WithTimeout(ctx, copyTime)
 	defer cancel()
 	list := a.Config().Folders
-	known := a.works.get(c.Session).Copies
+	w := a.works.get(c.Session)
+	known := w.Copies
 	want := slices.Clone(known)
-	if f := reposFor(list, c.Folder, c.Account); f != nil {
+	if f := reposFor(list, w); f != nil {
 		for _, r := range f.Repos {
 			clone := clonePath(f.Path, r)
 			// A clone can be a linked folder too, with rules of its own.
-			if in := rights.Find(list, clone); in != nil {
-				if _, ok := in.Who[c.Account]; !ok {
-					continue
-				}
+			if in := rights.Find(list, clone); in != nil && !lets(list, in, w) {
+				continue
 			}
 			if !slices.ContainsFunc(want, func(x repoCopy) bool { return x.Clone == clone }) {
 				want = append(want, repoCopy{Repo: r, Clone: clone, Dir: dir(filepath.Base(clone))})
@@ -320,16 +324,16 @@ func (a *App) fillRepos(ctx context.Context, b *box.Box, c wire.Command, top, br
 			if err != nil {
 				return "", err
 			}
-			return a.fill(ctx, b, clone, c.Account, inBox(dir), branch)
+			return a.fill(ctx, b, clone, c.Account, a.works.get(c.Session).Real, inBox(dir), branch)
 		})
 }
 
 // hiddenCopies lists what stays closed in the copies of a session, because it
 // is closed in the clones.
-func (a *App) hiddenCopies(session, account string) []string {
-	out := []string{}
-	for _, x := range a.works.get(session).Copies {
-		for _, h := range a.hidden(a.Config().Folders, x.Clone, account) {
+func (a *App) hiddenCopies(session string) []string {
+	out, w := []string{}, a.works.get(session)
+	for _, x := range w.Copies {
+		for _, h := range a.hidden(a.Config().Folders, x.Clone, w.Account, w.Real) {
 			if rel, err := filepath.Rel(x.Clone, h); err == nil {
 				out = append(out, filepath.Join(x.Dir, rel))
 			}
@@ -366,23 +370,20 @@ func (a *App) loose(w work, file string) bool {
 	})
 }
 
-// ownerLevel is what an account may do in the folder that a repository is
+// ownerLevel is what a session may do in the folder that a repository is
 // linked to. That can be a folder around the one of the session.
-func (a *App) ownerLevel(x repoCopy, account string) wire.Rule {
-	f := rights.Find(a.Config().Folders, filepath.Dir(x.Clone))
-	if f == nil || !slices.Contains(f.Repos, x.Repo) {
+func (a *App) ownerLevel(x repoCopy, w work) wire.Rule {
+	list := a.Config().Folders
+	f := rights.Find(list, filepath.Dir(x.Clone))
+	if f == nil || !lets(list, f, w) || !slices.Contains(f.Repos, x.Repo) {
 		return wire.Rule{Write: wire.No, Push: wire.No}
 	}
-	r, in := f.Who[account]
-	if !in {
-		return wire.Rule{Write: wire.No, Push: wire.No}
-	}
-	return r
+	return rights.Of(f, w.Account)
 }
 
 // mayPushCopy is mayPush for one of the linked repositories.
 func (a *App) mayPushCopy(w work, x repoCopy) string {
-	r := a.ownerLevel(x, w.Account)
+	r := a.ownerLevel(x, w)
 	return rights.Least(a.mayPush(w), rights.Least(r.Push, rights.Least(r.Write, wire.Yes)))
 }
 
@@ -407,7 +408,7 @@ func (a *App) atGitHub(ctx context.Context, w work, repo string) (level func() s
 func (a *App) bringRepos(ctx context.Context, b *box.Box, session, branch string, w work) error {
 	problems := []error{}
 	for _, x := range w.Copies {
-		if a.ownerLevel(x, w.Account).Write == wire.No {
+		if a.ownerLevel(x, w).Write == wire.No {
 			continue
 		}
 		now, err := a.bringOne(ctx, b, x.Clone, strings.TrimPrefix(x.Dir, box.Work+"/"), x.Base, branch)

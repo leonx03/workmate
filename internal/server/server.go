@@ -527,7 +527,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 	busy := sum.State == wire.Running || sum.State == wire.Asking
 	acc, auto := s.account(l, sum.Folder, sum.Place, q.Account, q.Model, sum.Account)
 	if auto && busy {
-		acc, _ = s.account(l, sum.Folder, sum.Place, sum.Account, "", "") // it can move after this answer
+		acc, _ = s.account(l, sum.Folder, sum.Place, sum.Account, sum.Model, "") // it can move after this answer
 	}
 	switch {
 	case acc == nil:

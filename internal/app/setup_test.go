@@ -69,7 +69,7 @@ func TestFoldersWithSignInsCannotBeLinked(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := a.Config().Folders[0]
-	if _, claude := f.Who["c"]; !f.Sandbox || f.Direct || claude || f.Who["o"] != rights.Default {
+	if !f.Sandbox || f.Direct || f.Who["c"].Use != wire.Asks || f.Who["o"] != rights.Default {
 		t.Errorf("a new folder begins as %+v", f)
 	}
 }
@@ -277,13 +277,13 @@ func TestAFolderInsideAnother(t *testing.T) {
 	a.LinkFolder(inner)
 	a.Change("me", true, false, wire.Change{Folder: outer, Account: "c", What: wire.Who, To: wire.Yes})
 	list := a.Config().Folders
-	if got := a.hidden(list, outer, "c"); !slices.Equal(got, []string{inner}) {
+	if got := a.hidden(list, outer, "c", ""); !slices.Equal(got, []string{inner}) {
 		t.Errorf("hidden: %q", got)
 	}
-	if got := a.hidden(list, outer, "o"); len(got) != 0 {
+	if got := a.hidden(list, outer, "o", ""); len(got) != 0 {
 		t.Errorf("hidden: %q", got)
 	}
-	if allowed(list, inner, "c", wire.Sandbox) == nil || allowed(list, outer, "c", wire.Sandbox) != nil || allowed(list, outer, "c", wire.Direct) == nil {
+	if may(list, work{Folder: inner, Account: "c", Place: wire.Sandbox}) != errNotYet || allowed(list, outer, "c", "", wire.Sandbox) != nil || allowed(list, outer, "c", "", wire.Direct) == nil {
 		t.Error("the wrong places are allowed")
 	}
 }

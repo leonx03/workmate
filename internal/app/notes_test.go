@@ -25,7 +25,7 @@ func TestAFolderBeginsAsTheOneAroundIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := rights.Find(a.Config().Folders, inner)
-	if _, own := f.Who["o"]; own || f.Who["c"].Net != wire.No || f.Direct {
+	if f.Who["o"].Use != wire.No || f.Who["c"].Net != wire.No || f.Direct {
 		t.Errorf("%+v", f)
 	}
 	// From then on it has rights of its own.

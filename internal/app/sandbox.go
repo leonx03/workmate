@@ -99,6 +99,7 @@ func (a *App) gate(session string, x agent.Account) *box.Gate {
 			g.Own = &url.URL{Scheme: u.Scheme, Host: u.Host}
 		}
 	}
+	g.Route = func(agent bool) (*box.Route, error) { return a.routeFor(session, agent) }
 	if session != "" {
 		g.Allow = func(ctx context.Context, host string) bool { return a.mayReach(session, host) }
 		g.GitHub = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { a.gitHub(session, w, r) })
@@ -164,7 +165,7 @@ func (a *App) openBox(ctx context.Context, c wire.Command, job agent.Job) (*box.
 		if !git.HasBranch(ctx, c.Folder, branch) {
 			from = git.At(ctx, c.Folder)
 		}
-		base, err := a.fill(ctx, b, c.Folder, x.ID, name, branch)
+		base, err := a.fill(ctx, b, c.Folder, x.ID, a.works.get(c.Session).Real, name, branch)
 		if err != nil {
 			b.Close()
 			return nil, "", errors.New("this session could not get its own copy of the folder. " + err.Error())
@@ -184,7 +185,7 @@ func (a *App) openBox(ctx context.Context, c wire.Command, job agent.Job) (*box.
 }
 
 // fill puts the repository in a sandbox, and returns the commit it is at.
-func (a *App) fill(ctx context.Context, b *box.Box, folder, account, name, branch string) (string, error) {
+func (a *App) fill(ctx context.Context, b *box.Box, folder, account, model, name, branch string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, copyTime)
 	defer cancel()
 	ready, err := git.Ready(ctx, folder)
@@ -197,7 +198,7 @@ func (a *App) fill(ctx context.Context, b *box.Box, folder, account, name, branc
 	if git.HasBranch(ctx, folder, branch) { // the sandbox was lost, its commits were not
 		from = "refs/heads/" + branch
 	}
-	for _, h := range a.hidden(a.Config().Folders, folder, account) {
+	for _, h := range a.hidden(a.Config().Folders, folder, account, model) {
 		if in, err := git.Holds(ctx, folder, from, h); err != nil {
 			return "", err
 		} else if in {
@@ -220,7 +221,7 @@ func (a *App) bring(ctx context.Context, session string) error {
 		return nil
 	}
 	f := rights.Around(a.Config().Folders, w.Folder)
-	if f == nil || f.Who[w.Account].Write == "" || f.Who[w.Account].Write == wire.No {
+	if f == nil || may(a.Config().Folders, w) != nil || rights.Least(rights.Of(f, w.Account).Write, wire.Yes) == wire.No {
 		return nil
 	}
 	a.boxes.give.Lock()
@@ -271,10 +272,10 @@ func (a *App) bringAndTell(ctx context.Context, session string) {
 // mayPush says whether a session may send its work out, as the folder says now.
 func (a *App) mayPush(w work) string {
 	list := a.Config().Folders
-	if allowed(list, w.Folder, w.Account, w.Place) != nil {
+	if may(list, w) != nil {
 		return wire.No
 	}
-	r := rights.Around(list, w.Folder).Who[w.Account]
+	r := rights.Of(rights.Around(list, w.Folder), w.Account)
 	return rights.Least(r.Push, rights.Least(r.Write, wire.Yes))
 }
 
