@@ -73,6 +73,11 @@ jobs:
         run: |
           npm install -g @anthropic-ai/claude-code @openai/codex
           go test -tags check -run 'TestAgents|TestClosed' -v ./check
+      - name: The desktop
+        shell: bash
+        run: |
+          go test -count=1 -run 'TestWindows|TestResident' -v ./internal/desk
+          go test -tags check -run 'TestDesk$' -v ./check
       - name: The window starts
         shell: pwsh
         run: |

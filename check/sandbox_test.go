@@ -49,46 +49,7 @@ func newRoom(t *testing.T) *room {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
-	srv, err := server.New(server.Options{Dir: t.TempDir(), HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
-		id := r.Header.Get("X-Peer")
-		return wire.Peer{ID: id, Name: id, Owner: "me", Addr: "addr-of-" + id}, nil
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	hs := httptest.NewServer(srv)
-	t.Cleanup(hs.Close)
-	t.Cleanup(hs.CloseClientConnections)
-	as := func(peer string) *http.Client {
-		return &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
-			r = r.Clone(r.Context())
-			r.Header.Set("X-Peer", peer)
-			r.URL.Host = strings.TrimPrefix(hs.URL, "http://")
-			return http.DefaultTransport.RoundTrip(r)
-		})}
-	}
-	phone := as("phone")
 	r := &room{t: t, folder: filepath.Join(home, "code", "shop"), model: fakeModel(t, "/work/shop")}
-	r.phone = func(method, path string, body, out any) (int, string) { return do(phone, method, path, body, out) }
-	r.seen = func() (st wire.State) {
-		resp, err := phone.Get("http://workmate/api/live")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		for lines := bufio.NewReader(resp.Body); ; {
-			line, err := lines.ReadString('\n')
-			if err != nil {
-				t.Fatal(err)
-			}
-			if data, ok := strings.CutPrefix(line, "data: "); ok {
-				if err := json.Unmarshal([]byte(data), &st); err != nil {
-					t.Fatal(err)
-				}
-				return st
-			}
-		}
-	}
 	r.docker = func(args ...string) string {
 		out, err := exec.Command("docker", args...).CombinedOutput()
 		if err != nil {
@@ -118,12 +79,6 @@ func newRoom(t *testing.T) *room {
 			exec.Command("docker", "volume", "rm", "--force", v).Run()
 		}
 	})
-	dir := filepath.Join(home, "app")
-	os.MkdirAll(dir, 0o700)
-	cfg, _ := json.Marshal(app.Config{Server: "workmate", Name: "pc", Key: "key", Accounts: []agent.Account{
-		{ID: "own", Name: "Home", Kind: wire.Own, Dir: t.TempDir(), URL: r.model, Key: "the-key-of-the-model"},
-		{ID: "gpt", Name: "ChatGPT", Kind: wire.OpenAI, Dir: t.TempDir(), URL: r.model, Sandbox: true}}})
-	os.WriteFile(filepath.Join(dir, "config.json"), cfg, 0o600)
 	engine := &box.Engine{Name: name, Image: "workmate-check"} // not the images of an app on this computer
 	start := time.Now()
 	if err := engine.Prepare(t.Context()); err != nil {
@@ -131,8 +86,67 @@ func newRoom(t *testing.T) *room {
 	}
 	t.Logf("the sandbox is ready after %v", time.Since(start).Round(time.Second))
 	r.hub = &github.Client{URL: r.gitHub(), Token: func(context.Context) (string, error) { return "the-sign-in-of-github", nil }}
-	r.core, err = app.Open(app.Options{Dir: dir, Version: "check", Client: as("pc"), Agent: &agent.Host{}, Sandbox: engine,
-		GitHub: r.hub})
+	r.link(home, []agent.Account{
+		{ID: "own", Name: "Home", Kind: wire.Own, Dir: t.TempDir(), URL: r.model, Key: "the-key-of-the-model"},
+		{ID: "gpt", Name: "ChatGPT", Kind: wire.OpenAI, Dir: t.TempDir(), URL: r.model, Sandbox: true}}, app.Options{Agent: &agent.Host{}, Sandbox: engine, GitHub: r.hub})
+	if err := r.core.LinkFolder(r.folder); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// link makes a server and an app that is linked to it, and a phone. It returns
+// the address of the server.
+func (r *room) link(home string, accounts []agent.Account, opt app.Options) string {
+	t := r.t
+	dir := filepath.Join(home, "app")
+	os.MkdirAll(dir, 0o700)
+	cfg, _ := json.Marshal(app.Config{Server: "workmate", Name: "pc", Key: "key", Accounts: accounts})
+	os.WriteFile(filepath.Join(dir, "config.json"), cfg, 0o600)
+	srv, err := server.New(server.Options{Dir: t.TempDir(), HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
+		id := r.Header.Get("X-Peer")
+		if id == "" {
+			id = "phone" // a browser
+		}
+		return wire.Peer{ID: id, Name: id, Owner: "me", Addr: "addr-of-" + id}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := httptest.NewServer(srv)
+	t.Cleanup(hs.Close)
+	t.Cleanup(hs.CloseClientConnections)
+	as := func(peer string) *http.Client {
+		return &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+			r = r.Clone(r.Context())
+			r.Header.Set("X-Peer", peer)
+			r.URL.Host = strings.TrimPrefix(hs.URL, "http://")
+			return http.DefaultTransport.RoundTrip(r)
+		})}
+	}
+	phone := as("phone")
+	r.phone = func(method, path string, body, out any) (int, string) { return do(phone, method, path, body, out) }
+	r.seen = func() (st wire.State) {
+		resp, err := phone.Get("http://workmate/api/live")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		for lines := bufio.NewReader(resp.Body); ; {
+			line, err := lines.ReadString('\n')
+			if err != nil {
+				t.Fatal(err)
+			}
+			if data, ok := strings.CutPrefix(line, "data: "); ok {
+				if err := json.Unmarshal([]byte(data), &st); err != nil {
+					t.Fatal(err)
+				}
+				return st
+			}
+		}
+	}
+	opt.Dir, opt.Version, opt.Client = dir, "check", as("pc")
+	r.core, err = app.Open(opt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,10 +170,7 @@ func newRoom(t *testing.T) *room {
 		}
 		return n == 2 && r.core.LinkState() == app.Linked
 	})
-	if err := r.core.LinkFolder(r.folder); err != nil {
-		t.Fatal(err)
-	}
-	return r
+	return hs.URL
 }
 
 func (r *room) git(args ...string) string {
