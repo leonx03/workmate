@@ -182,10 +182,14 @@ func TestABrowserBesideAnAgentCannotApprove(t *testing.T) {
 	if got := n.do("browser-on-pc", "", "POST", "/api/sessions/"+made.ID+"/answer", yes); got != 403 {
 		t.Errorf("browser on the computer: %d", got)
 	}
+	if got := n.do("phone", "", "POST", "/api/sessions/"+made.ID+"/answer", map[string]any{"id": "q", "ok": true, "keep": wire.Always}); got != 403 {
+		t.Errorf("a phone approved for good: %d", got)
+	}
+	yes["keep"] = wire.ThisSession
 	if got := n.do("phone", "", "POST", "/api/sessions/"+made.ID+"/answer", yes); got != 204 {
 		t.Errorf("phone: %d", got)
 	}
-	if c := command(t, cmds); c.Type != wire.Answer || !c.OK || c.ID != "q" {
+	if c := command(t, cmds); c.Type != wire.Answer || !c.OK || c.ID != "q" || c.Keep != wire.ThisSession {
 		t.Fatalf("%+v", c)
 	}
 	if got := n.do("phone", "", "POST", "/api/sessions/"+made.ID+"/answer", yes); got != 409 {

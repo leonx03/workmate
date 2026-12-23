@@ -66,9 +66,15 @@ func (a *App) Window(d Desktop) http.Handler {
 			}
 			if json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q) != nil {
 				http.Error(w, "unreadable request", http.StatusBadRequest)
-			} else if err := a.allow(m[1], q.ID, q.Keep); q.OK && q.Keep != "" && err != nil {
-				http.Error(w, err.Error(), http.StatusConflict)
-			} else if a.farWindow(r.Context(), m[1], q.ID, q.OK) {
+				return
+			}
+			if q.OK && q.Keep != "" {
+				if err := a.allow(m[1], q.ID, q.Keep); err != nil {
+					http.Error(w, err.Error(), http.StatusConflict)
+					return
+				}
+			}
+			if a.farWindow(r.Context(), m[1], q.ID, q.OK) {
 				w.WriteHeader(http.StatusNoContent)
 			} else if !a.answered(m[1], q.ID, q.OK, true) {
 				http.Error(w, "this question is not open on this computer; answer it on a phone, or in the window of the computer it is about", http.StatusConflict)
