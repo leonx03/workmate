@@ -63,9 +63,9 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 #log>.ln+.ln{margin-top:-14px}
 .ln>button{display:grid;grid-template-columns:22px minmax(11ch,auto) minmax(0,1fr) auto;gap:0 11px;width:100%;min-height:36px;align-items:center;color:var(--dim);font-size:14px}
 .ln>button:hover{background:var(--side)}.ln .o{color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ln>button>:nth-child(2){max-width:16ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}@media(pointer:coarse){.ln>button{min-height:44px}}.ln .g{text-align:center}.ln .g::before{content:"▸"}.ln button[aria-expanded=true] .g::before{content:"▾"}
+.ln>button>:nth-child(2){max-width:16ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}@media(pointer:coarse){.ln>button,.end{min-height:44px}}.ln .g{text-align:center}.ln .g::before{content:"▸"}.ln button[aria-expanded=true] .g::before{content:"▾"}
 .bx{margin:2px 0 8px 33px;padding:8px 12px;border-left:3px solid var(--line);font-size:13px;white-space:pre-wrap;color:var(--dim);max-height:50vh;overflow-y:auto}
-.end{font-size:13px;color:var(--dim);display:flex;align-items:center;gap:1.5ch}.end::after{content:"";flex:1;border-top:1px solid var(--line)}
+.end{width:100%;font-size:13px;color:var(--dim);display:flex;align-items:center;gap:1.5ch}.end::after{content:"";flex:1;border-top:1px solid var(--line)}
 .ask{background:var(--hot);color:var(--on);padding:12px 14px}
 .ask pre{background:var(--on);color:#e8f2ef;padding:8px 10px;margin:8px 0;font:inherit;font-size:13px;white-space:pre-wrap;max-height:45vh;overflow-y:auto}
 .ops{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.ask .b{border-color:var(--on)}.ask .b.main{background:var(--on);color:#fff}
@@ -107,6 +107,9 @@ select{appearance:none;text-overflow:ellipsis;padding-right:36px;background:line
 .it{border-top:1.5px solid var(--line);padding:14px 0 0;display:flex;gap:10px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap}
 /* A step that is still to do: it gets the whole width, under what it belongs to. */
 .step{flex:1 0 100%;background:var(--side);border-left:3px solid var(--line);padding:12px 14px;font-size:14px}.it .step .ops{margin-top:10px}.it .step input{flex:1 1 220px;margin:0;width:auto}.step .b{min-height:48px;background:var(--bg)}.step .b.main{background:var(--ink)}.step .code{display:block;font-size:22px;letter-spacing:.08em;margin-top:6px}.it input,.add select,.add .sm{margin-top:8px}.it .ops{margin:0}.it:has(>div>input){align-items:flex-end}.it:has(>div>input)>.b{min-height:48px}.it.add{display:block}.add .ops{margin-top:12px}.it>div:first-child{flex:1 1 220px;overflow-wrap:anywhere}
+/* Measurements: a name, how large a share, and the number. */
+.tm{display:grid;grid-template-columns:16ch 11ch 8ch 1fr;gap:0 1ch;font-size:13px}@media(max-width:700px){.tm .more{grid-column:2/-1}}.tm.two{grid-template-columns:16ch 1fr}.tm>:first-child{color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tm.bad>*{color:var(--hott)}
+.diag .in>div>h2{margin-bottom:4px}.diag>div>h2{margin-bottom:4px}.diag summary{padding:8px 0}.diag summary .sm{flex:none}.diag .ops{margin-top:0}.one{border-top:1.5px solid var(--line);padding-top:14px}
 @media(min-width:701px){.back{display:none}}
 @media(max-width:700px){#side{width:auto;flex:1;border:0}body:not(.open) main,body.open #side{display:none}}
 </style>
@@ -429,7 +432,7 @@ function step(e) {
   }
   case 'answer': { ses.answers.set(e.id, e); const d = ses.asks.get(e.id); if (d) d.close(e); return null }
   case 'compacted': return cutLine(e);
-  case 'done': closeAsks(); return after && !e.text ? null : e.text ? el('div', {class: 'bad'}, e.text, /not logged in|\/login|authenticat/i.test(e.text) ? el('p', {}, 'On that computer, open Workmate, choose Settings and then Sign in. You can also choose another model here. Send your message again after that.') : null) : el('div', {class: 'end'}, 'Done in ' + took(e.ms || 0));
+  case 'done': closeAsks(); return after && !e.text ? null : e.text ? el('div', {class: 'bad'}, e.text, /not logged in|\/login|authenticat/i.test(e.text) ? el('p', {}, 'On that computer, open Workmate, choose Settings and then Sign in. You can also choose another model here. Send your message again after that.') : null) : el('button', {class: 'end', title: 'Diagnostics', onclick: () => go('d/' + ses.id)}, 'Done in ' + took(e.ms || 0));
   case 'stopped': closeAsks(); return el('div', {class: 'bad'}, 'Stopped: ' + e.text);
   case 'lost': return el('div', {class: 'bad sm'}, 'One step could not be read from disk.');
   }
@@ -583,7 +586,7 @@ function drawHead() {
   ses.gauge.fill(s); ses.showFit();
   h.replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, s.title), status(s),
       s.state === 'running' || s.state === 'asking' || s.compacting ? el('button', {class: 'i', 'aria-label': 'Stop', title: 'Stop', onclick: e => attempt(() => call('POST', `/api/sessions/${s.id}/stop`), e.currentTarget)}, '■') : null,
-      el('button', {class: 'i', 'aria-label': 'Archive or delete', title: 'Archive or delete', 'aria-haspopup': 'dialog', onclick: () => putAway(s.id)}, '⋯')),
+      el('button', {class: 'i', 'aria-label': 'Diagnostics, archive or delete', title: 'Diagnostics, archive or delete', 'aria-haspopup': 'dialog', onclick: () => putAway(s.id)}, '⋯')),
     el('div', {class: 'seg'}, el('span', c.online ? {} : {class: 'off'}, (c.online ? '● ' : '○ ') + c.name), el('span', {}, base(s.folder)), el('span', {}, chosen(s) || 'no model'), memory(c)[s.id] ? el('span', {title: 'Memory in use, with all that the agent started'}, gb(memory(c)[s.id])) : null),
     el('div', {class: 'prs'}, s.branch || s.place === 'sandbox' ? el('span', {class: 'dim branch'}, [s.place === 'sandbox' ? 'in the sandbox' : '', s.branch ? 'branch ' + s.branch : ''].filter(Boolean).join(' · ')) : null, ...prs(s).map(prLink)));
 }
@@ -688,7 +691,7 @@ function putAway(id) {
   const remove = el('button', {class: 'b', disabled: busy || !me.mayApprove, onclick: () => confirm(`Delete "${s.title}"?\n\nThe conversation goes from Workmate for good. ${files}`) && attempt(async () => {
     await call('DELETE', `/api/sessions/${id}`); box.close(); if (ses?.id === id) { ses = null; go('', true) }
   }, remove)}, 'Delete');
-  box.append(el('h2', {}, s.title), busy ? el('p', {}, 'This session is still at work. Stop it first.') : '',
+  box.append(el('h2', {}, s.title), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { box.close(); go('d/' + id) }}, 'Diagnostics')), busy ? el('p', {}, 'This session is still at work. Stop it first.') : '',
     el('p', {class: 'dim sm'}, away ? 'Taking it back puts it in the list again. A new message does that too.' : 'Archive puts it away. Everything stays, and you can take it back.'),
     el('p', {class: 'dim sm'}, 'Delete cannot be undone. ' + (me.mayApprove ? files : 'It only works on a phone, because an agent on this computer could otherwise wipe out what it did.')),
     el('div', {class: 'ops'}, archive, remove), el('button', {class: 'b shut', onclick: () => box.close()}, 'Close'));
@@ -940,12 +943,114 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
     if (accounts(c).length) pg.append(el('h1', {}, 'Accounts on ' + c.name), ...accounts(c).map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), ...usage(a)))));
   }
   for (const c of state.computers) pg.append(...memoryOf(c));
+  pg.append(el('h1', {}, 'Diagnostics'), el('div', {class: 'it'}, el('div', {}, el('b', {}, 'All models'), el('div', {class: 'dim sm'}, 'How fast they are, what they use and what goes wrong.')), el('button', {class: 'b', onclick: () => go('diagnostics')}, 'Open')));
   pg.append(el('h1', {}, 'Linked devices'), ...linked.map(line), el('p', {class: 'dim sm'}, 'Workmate ' + (me.version || '')));
   // Drawn again, the page stays where it was.
   const at = $('main').querySelector('.pg.set')?.scrollTop || 0;
   pg.classList.add('set');
   $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'Settings')), pg);
   pg.scrollTop = at;
+}
+
+// ---- Diagnostics ----
+// What each turn took and why it was slow, dear or wrong. The server makes this
+// from its steps, in numbers and names only: no text of the conversation.
+const PARTS = [['prep', 'Getting ready'], ['queue', 'Waiting in line'], ['start', 'Agent starts'], ['model', 'Model'], ['tools', 'Tools'], ['asked', 'Waiting for you'], ['compact', 'Summary']];
+const WHY = {
+  limit: ['the limit was reached', 'The plan or the rate of this account is used up. Wait, or choose another account.'],
+  busy: ['the provider was too busy', 'This passes by itself. Send your message again, or choose another model.'],
+  signin: ['not signed in', 'Sign in on that computer, in Settings.'],
+  full: ['the conversation was too long', 'Compact it, or choose a model that holds more.'],
+  network: ['the model could not be reached', 'Look at the connection of that computer, or whether your own server runs.'],
+  restart: ['Workmate restarted', 'The app or the computer stopped halfway. Send your message again.'],
+  memory: ['out of memory', 'That computer had too little memory. Settings shows what uses it.'],
+  start: ['the agent did not start', 'The conversation says why.'],
+  crash: ['the agent stopped halfway', 'The conversation shows its last words.'],
+  other: ['it went wrong', 'The conversation says how.'],
+};
+const span = ms => ms < 9950 ? (ms / 1000).toFixed(1) + 's' : ms < 36e5 ? took(ms) : `${Math.floor(ms / 36e5)}h ${Math.round(ms % 36e5 / 6e4)}m`;
+const many = (n, one, more) => `${n} ${n === 1 ? one : more || one + 's'}`;
+const meter = (name, ms, all, more) => el('div', {class: 'tm'}, el('span', {title: name}, name), el('span', {'aria-hidden': 'true'}, '▰'.repeat(Math.min(10, Math.round(ms / all * 10))).padEnd(10, '▱')), el('span', {}, span(ms)), more ? el('span', {class: 'dim more'}, more) : '');
+const fact = (name, text) => text ? el('div', {class: 'tm two'}, el('span', {}, name), el('span', {}, text)) : '';
+const cached = t => t.in ? `${K(t.in)}, ${Math.round((t.cached || 0) / t.in * 100)}% from cache` : '';
+function times(t) {
+  const all = PARTS.reduce((n, [k]) => n + (t[k] || 0), 0);
+  return all ? PARTS.filter(([k]) => t[k] >= 50).map(([k, name]) => meter(name, t[k], all)) : [];
+}
+const facts = t => [fact('Tokens in', cached(t)), fact('Tokens out', t.out ? K(t.out) : ''),
+  fact('Requests', t.calls ? String(t.calls) : ''),
+  fact('Tried again', t.retries ? `${many(t.retries, 'time')}${t.retry ? ', last for ' + t.retry : ''}${t.retryWait >= 1000 ? ', waited ' + span(t.retryWait) : ''}` : ''),
+  fact('Questions', t.asks ? `${t.asks} to you` : ''), fact('By the rules', [t.allowed && `${t.allowed} allowed`, t.denied && `${t.denied} refused`].filter(Boolean).join(', '))];
+function toolRows(list) {
+  const all = list.reduce((n, t) => n + t.ms, 0) || 1;
+  return list.length ? [el('h2', {}, 'Tools'), ...list.map(t => meter(t.name, t.ms, all, [many(t.n, 'time'), t.bad && `${t.bad} failed`, t.n > 1 && t.max >= 1000 && 'longest ' + span(t.max)].filter(Boolean).join(' · ')))] : [];
+}
+// headline says in a few words what stands out in a turn.
+function headline(d) {
+  if (d.end === 'working') return 'at work, or not begun yet';
+  if (d.end === 'bad') return (WHY[d.why] || WHY.other)[0];
+  const t = d.turn || {}, all = PARTS.reduce((n, [k]) => n + (t[k] || 0), 0), most = PARTS.reduce((a, b) => (t[b[0]] || 0) > (t[a[0]] || 0) ? b : a);
+  return [d.end === 'halted' ? 'you stopped it' : t.own ? 'made a summary' : all > 1e4 ? 'mostly ' + {prep: 'getting ready', queue: 'waiting in line', start: 'starting', model: 'the model', tools: 'tools', asked: 'waiting for you', compact: 'a summary'}[most[0]] : 'done', t.retries ? 'tried again ' + many(t.retries, 'time') : ''].filter(Boolean).join(' · ');
+}
+function turnCard(d, c) {
+  const t = d.turn, key = 'turn/' + d.seq, a = accounts(c).find(a => a.id === d.account), full = d.context;
+  const box = el('details', {ontoggle: () => { if (box.open) unfolded.add(key); else unfolded.delete(key) }},
+    el('summary', {}, el('span', {class: 'dim sm'}, new Date(d.at).toLocaleString([], {weekday: 'short', hour: '2-digit', minute: '2-digit'})), el('b', {class: d.end === 'bad' ? 'bad' : ''}, headline(d)), el('span', {class: 'sm'}, d.ms ? span(d.ms) : '')),
+    el('div', {class: 'in'}, d.end === 'bad' ? el('p', {}, (WHY[d.why] || WHY.other)[1]) : '',
+      el('div', {}, ...(t ? times(t) : [])),
+      el('div', {}, fact('First sign', t?.first ? 'after ' + span(t.first) : ''), fact('Model', [t?.name || d.model, d.effort, a?.name].filter(Boolean).join(' · ')), fact('Agent', t?.agent || ''),
+        ...(t ? facts(t) : []), fact('You refused', d.refused ? many(d.refused, 'time') : ''),
+        fact('Context', full ? K(full.used) + (full.size ? ` of ${K(full.size)}, ${Math.round(full.used / full.size * 100)}%` : ' tokens') : ''), fact('Compacted', d.compacted ? many(d.compacted, 'time') : ''), fact('Memory', t?.memory ? 'at most ' + gb(t.memory) : '')),
+      d.tools?.length ? el('div', {}, ...toolRows(d.tools)) : '',
+      t || d.end === 'working' ? '' : el('p', {class: 'dim sm'}, d.why === 'start' ? 'It never began, so there is nothing to measure.' : 'There are no measurements of this turn.')));
+  box.open = unfolded.has(key);
+  return box;
+}
+// copyText also works on a page without HTTPS, where the clipboard is closed.
+function copyText(text) {
+  const t = el('textarea', {readonly: '', style: 'position:fixed;opacity:0'});
+  t.value = text; document.body.append(t); t.select();
+  const ok = document.execCommand('copy'); t.remove();
+  note(ok ? 'Copied: numbers and names of tools and models, nothing of the conversation.' : 'This browser does not allow copying.');
+}
+const copyButton = what => el('button', {class: 'b', onclick: () => copyText(JSON.stringify(what, null, 1))}, 'Copy measurements');
+// show draws a page of diagnostics. Drawn again, it stays where it was.
+function show(at, title, up, ...kids) {
+  if (view !== at) return;
+  const y = $('main').querySelector('.pg.diag')?.scrollTop || 0, pg = el('div', {class: 'pg diag'}, ...kids);
+  $('main').replaceChildren(el('div', {class: 'head'}, el('button', {class: 'i', 'aria-label': 'Back', onclick: () => go(up)}, '←'), el('h2', {}, title)), pg);
+  pg.scrollTop = y;
+}
+let bare = false; // it was drawn before the names were there
+async function openDiagnostics(id, again) {
+  const at = 'd/' + id, s = state.sessions.find(x => x.id === id), title = 'Diagnostics';
+  if (!again) show(at, title, 's/' + id, el('p', {class: 'dim'}, 'Measuring…'));
+  let r;
+  try { r = await call('GET', `/api/sessions/${id}/diagnostics`) } catch (e) { return show(at, title, 's/' + id, el('p', {class: 'bad'}, e.message), el('button', {class: 'b', onclick: () => openDiagnostics(id)}, 'Try again')) }
+  bare = !s;
+  const c = computer(s?.computer), own = r.turns.filter(d => d.turn).length;
+  if (r.turns.length === 1 && !again) unfolded.add('turn/' + r.turns[0].seq);
+  show(at, title, 's/' + id, el('h1', {}, s?.title || 'Session'),
+    el('p', {class: 'dim sm'}, `${many(r.count, 'turn')}${r.bad ? `, ${r.bad} went wrong` : ''}. Only numbers and names are kept, nothing of what was said.`),
+    ...(r.count > 1 && own ? [el('div', {}, ...times(r.total)), el('div', {}, ...facts(r.total)), r.tools.length ? el('div', {}, ...toolRows(r.tools)) : ''] : []),
+    el('div', {class: 'ops'}, copyButton(r), el('button', {class: 'b', onclick: () => go('diagnostics')}, 'All models')),
+    el('h1', {}, 'Turns'), r.count ? el('div', {}, ...r.turns.map(d => turnCard(d, c))) : el('p', {class: 'dim'}, 'None yet. What a message takes shows here.'), r.count > r.turns.length ? el('p', {class: 'dim sm'}, `The last ${r.turns.length} are shown.`) : '');
+}
+async function openFleet() {
+  const title = 'All models';
+  if (!$('main').querySelector('.one')) show('diagnostics', title, 'settings', el('p', {class: 'dim'}, 'Measuring…'));
+  let list;
+  bare = !state.computers.length;
+  try { list = await call('GET', '/api/diagnostics') } catch (e) { return show('diagnostics', title, 'settings', el('p', {class: 'bad'}, e.message), el('button', {class: 'b', onclick: openFleet}, 'Try again')) }
+  show('diagnostics', title, 'settings', el('p', {class: 'dim sm'}, 'The last seven days, in all sessions. How long a turn takes also depends on what you ask, so compare with care.'),
+    ...(list.length ? list.map(f => {
+      const c = computer(f.computer), a = accounts(c).find(a => a.id === f.account), bad = Object.entries(f.whys).sort((x, y) => y[1] - x[1]);
+      return el('div', {class: 'one'}, el('h2', {}, a?.models?.find(m => m.id === f.model)?.name || f.model || 'Usual model'), el('p', {class: 'dim sm'}, `${a?.name || 'an account that is gone'} · ${c.name}`),
+        fact('Turns', `${f.turns}, in ${many(f.sessions, 'session')}`),
+        bad.length ? el('div', {class: 'tm two bad'}, el('span', {}, 'Went wrong'), el('span', {}, bad.map(([w, n]) => `${n}× ${(WHY[w] || WHY.other)[0]}`).join(', '))) : '',
+        fact('Usual turn', f.median ? span(f.median) : ''), fact('Slow turn', f.slow ? span(f.slow) + ' or more, one in ten' : ''), fact('First sign', f.first ? 'after ' + span(f.first) : ''), ...facts(f.total).slice(0, 4));
+    }) : [el('p', {}, 'No turns yet. Send a message in a session, and what it took shows here.')]),
+    list.length ? el('div', {class: 'ops'}, copyButton(list)) : '');
 }
 
 // ---- Which part is shown ----
@@ -959,6 +1064,8 @@ function draw() {
   if (changed && was) { refreshKept(was.id); ses = null }
   if (v.startsWith('s/')) { if (changed) openSession(v.slice(2)); else drawHead() }
   else if (v === 'new') { if (changed || !document.activeElement?.closest?.('main')) openNew() }
+  else if (v.startsWith('d/')) { if (changed) openDiagnostics(v.slice(2)); else if (bare && state.sessions.some(s => s.id === v.slice(2))) { bare = false; openDiagnostics(v.slice(2), true) } }
+  else if (v === 'diagnostics') { if (changed || bare && state.computers.length) openFleet() }
   else if (v === 'settings') { if (changed || !['INPUT', 'SELECT'].includes(document.activeElement?.tagName)) openSettings() }
   else if (changed || !$('main').firstChild) $('main').replaceChildren(el('div', {class: 'pg'}, el('p', {class: 'dim'}, 'Choose a session, or start a new one.')));
 }
@@ -977,6 +1084,7 @@ const on = {
   },
   session(s) {
     const i = state.sessions.findIndex(x => x.id === s.id);
+    if (view === 'd/' + s.id && state.sessions[i]?.state !== s.state) openDiagnostics(s.id, true);
     if (i < 0) state.sessions.push(s); else state.sessions[i] = s;
     drawList(); drawHead(); keep('state', state);
   },

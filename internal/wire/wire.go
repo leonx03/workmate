@@ -19,6 +19,7 @@ const (
 	PRs     = "prs"     // the pull requests of the session, all of them each time
 	Archive = "archive" // a person put the session away, or took it back; OK says which
 	Lost    = "lost"    // a line on disk that could not be read
+	Turned  = "turn"    // Turn says what the turn that ends now took; Done or Stopped follows
 
 	// How full the conversation is, and what is done about it.
 	Measured   = "measured"   // Context says how full it is
@@ -52,6 +53,7 @@ type Event struct {
 	Context  *Context `json:"context,omitempty"`
 	Place    string   `json:"place,omitempty"` // where the agent works: Sandbox or Direct
 	Here     bool     `json:"here,omitempty"`  // only a person at the computer itself may approve this
+	Turn     *Turn    `json:"turn,omitempty"`
 
 	// Src and N number the events of one run of the app, so that sending
 	// them twice does no harm.
@@ -123,6 +125,111 @@ type Context struct {
 	Stop  int `json:"stop,omitempty"`  // where the agent summarises by itself
 	Fixed int `json:"fixed,omitempty"` // of Used: instructions and tools
 	Tools int `json:"tools,omitempty"` // of Used: what tools were given and gave back
+}
+
+// Turn is what one turn took. It holds measurements only, never what was said.
+// Times are in milliseconds. Start, Model, Tools, Asked and Compact add up to
+// the whole turn; Prep and Queue came before it.
+type Turn struct {
+	Prep    int64 `json:"prep,omitempty"`    // the copy of the folder, the sandbox and starting the program
+	Queue   int64 `json:"queue,omitempty"`   // waiting for the turn before it
+	Start   int64 `json:"start,omitempty"`   // the agent itself, until it is ready
+	Model   int64 `json:"model,omitempty"`   // waiting for the model, and its answer
+	Tools   int64 `json:"tools,omitempty"`   // tools at work
+	Asked   int64 `json:"asked,omitempty"`   // waiting for a person
+	Compact int64 `json:"compact,omitempty"` // making a summary
+	First   int64 `json:"first,omitempty"`   // from the begin to the first sign of the model
+
+	In     int `json:"in,omitempty"`     // tokens to the model, over all requests
+	Cached int `json:"cached,omitempty"` // of In: what the provider still knew
+	Out    int `json:"out,omitempty"`
+	Calls  int `json:"calls,omitempty"` // requests to the model
+
+	Retries   int    `json:"retries,omitempty"` // of those, after a fault
+	RetryWait int64  `json:"retryWait,omitempty"`
+	Retry     string `json:"retry,omitempty"` // the last fault, as the provider calls it
+
+	Asks    int `json:"asks,omitempty"`    // questions to a person
+	Allowed int `json:"allowed,omitempty"` // what the rights of the folder allowed without a question
+	Denied  int `json:"denied,omitempty"`
+
+	Memory uint64 `json:"memory,omitempty"` // the most it used, in bytes, with all that the agent started
+	Name   string `json:"name,omitempty"`   // of the model that answered
+	Agent  string `json:"agent,omitempty"`  // the version of Claude Code or Codex
+	Halted bool   `json:"halted,omitempty"` // a person stopped it
+	Own    bool   `json:"own,omitempty"`    // Workmate itself wanted this one: a summary
+}
+
+// Report is the diagnosis of a session. Like Turn it holds no text of the
+// conversation, so it can be shown to others.
+type Report struct {
+	Turns []Diagnosis `json:"turns"` // the last ones, the newest first
+	Count int         `json:"count"` // of all turns
+	Bad   int         `json:"bad"`   // of those that went wrong
+	Total Turn        `json:"total"` // of all turns
+	Tools []ToolUse   `json:"tools"` // of all turns, the longest first
+}
+
+// Diagnosis is one turn of a Report.
+type Diagnosis struct {
+	Seq       int64     `json:"seq"` // of the message
+	At        int64     `json:"at"`
+	Account   string    `json:"account"`
+	Model     string    `json:"model"` // as it was chosen
+	Effort    string    `json:"effort,omitempty"`
+	End       string    `json:"end"`            // one of the Ends
+	Why       string    `json:"why,omitempty"`  // it went wrong: one of the Whys
+	MS        int64     `json:"ms"`             // without the time of a person
+	Turn      *Turn     `json:"turn,omitempty"` // nothing from an app that did not measure yet
+	Tools     []ToolUse `json:"tools,omitempty"`
+	Refused   int       `json:"refused,omitempty"` // by a person
+	Context   *Context  `json:"context,omitempty"` // at the end
+	Compacted int       `json:"compacted,omitempty"`
+}
+
+// How a turn ended.
+const (
+	EndOK      = "ok"
+	EndBad     = "bad"
+	EndHalted  = "halted" // by a person
+	EndWorking = "working"
+)
+
+// Why a turn went wrong.
+const (
+	WhyLimit   = "limit"   // the plan or the rate is used up
+	WhyBusy    = "busy"    // the provider has too much to do
+	WhySignIn  = "signin"  // the account is not signed in
+	WhyFull    = "full"    // the conversation does not fit the model
+	WhyNetwork = "network" // the model cannot be reached
+	WhyRestart = "restart" // Workmate or the computer restarted
+	WhyMemory  = "memory"  // the computer was almost out of memory
+	WhyStart   = "start"   // the agent never began
+	WhyCrash   = "crash"   // the agent stopped halfway
+	WhyOther   = "other"
+)
+
+// ToolUse is how one tool was used.
+type ToolUse struct {
+	Name string `json:"name"`
+	N    int    `json:"n"`
+	Bad  int    `json:"bad,omitempty"`
+	MS   int64  `json:"ms"`
+	Max  int64  `json:"max"` // the longest one
+}
+
+// Fleet is how one model did over the last days, on one computer.
+type Fleet struct {
+	Computer string         `json:"computer"`
+	Account  string         `json:"account"`
+	Model    string         `json:"model"`
+	Sessions int            `json:"sessions"`
+	Turns    int            `json:"turns"`
+	Whys     map[string]int `json:"whys"`   // what went wrong, and how often
+	Median   int64          `json:"median"` // of the time of a turn, without that of a person
+	Slow     int64          `json:"slow"`   // nine of ten turns were faster
+	First    int64          `json:"first"`  // median, until the first sign of the model
+	Total    Turn           `json:"total"`
 }
 
 // Room is what a person chose for the conversations of one model.

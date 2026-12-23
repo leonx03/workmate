@@ -52,6 +52,20 @@ const full = {
   },
   setup: [{at: NOW - 50 * MIN, by: 'desktop', text: ['webshop: agents may work here', 'webshop: agents, push: ask to no']}, {at: NOW - 90 * MIN, by: 'phone', text: ['notes: linked']}],
 };
+const used = (name, n, ms, max, bad) => ({name, n, ms, max, bad});
+const turn = (seq, minutes, end, ms, more) => ({seq, at: NOW - minutes * MIN, account: 'a1', model: 'm1', effort: 'high', end, ms, context: {used: 131000, size: 200000}, ...more});
+full.report = {count: 41, bad: 2, turns: [
+  turn(90, 1, 'working', 0),
+  turn(60, 20, 'ok', 754000, {refused: 1, compacted: 1, tools: [used('Bash', 14, 401000, 212000, 2), used('mcp__tickets__search_everything', 3, 4100, 2300), used('Read', 22, 400, 90)],
+    turn: {prep: 2100, queue: 9000, start: 1400, model: 310000, tools: 405500, asked: 1260000, compact: 38000, first: 3100, in: 2410000, cached: 2190000, out: 18400, calls: 31, retries: 3, retryWait: 7200, retry: '529 overloaded', asks: 4, allowed: 12, denied: 1, memory: 1.4 * 2 ** 30, name: 'claude-opus-5-6', agent: '2.1.357'}}),
+  turn(50, 45, 'bad', 4000, {why: 'limit', turn: {model: 4000, name: 'claude-opus-5-6', agent: '2.1.357'}}),
+  turn(20, 70, 'ok', 6200, {turn: {start: 1400, model: 4800, first: 3000, in: 31000, cached: 28000, out: 240, calls: 1, name: 'claude-opus-5-6', agent: '2.1.357'}}),
+  turn(2, 3000, 'bad', 0, {why: 'start', context: undefined}),
+], total: {prep: 2100, queue: 9000, start: 2800, model: 1310000, tools: 905500, asked: 1260000, compact: 38000, in: 9410000, cached: 8190000, out: 78400, calls: 131, retries: 3, retry: '', asks: 4, allowed: 40}, tools: [used('Bash', 44, 901000, 212000, 5), used('mcp__tickets__search_everything', 3, 4100, 2300), used('Read', 82, 900, 90)]};
+full.fleet = [
+  {computer: 'c1', account: 'a1', model: 'm1', sessions: 5, turns: 41, whys: {limit: 1, start: 1}, median: 42000, slow: 754000, first: 2900, total: {in: 9410000, cached: 8190000, out: 78400, calls: 131, retries: 3, retryWait: 7200}},
+  {computer: 'c1', account: 'a4', model: 'a-model-of-my-own-with-a-really-long-name-Q4_K_M.gguf', sessions: 2, turns: 9, whys: {}, median: 95000, slow: 340000, first: 21000, total: {in: 310000, out: 9000, calls: 22}},
+];
 const talk = [
   ['user', {text: 'Make a file hello.txt with the text hello'}], ['text', {text: 'I will make the file and then check it.'}],
   ['tool', {id: 't1', tool: 'Write', text: 'hello.txt', detail: 'hello'}], ['result', {id: 't1', ok: true, text: 'ok'}],
@@ -197,6 +211,13 @@ const states = {
   'context-compacting': {at: 's/s2', data: d => { full_(150000)(d); d.state.sessions[1].compacting = true }},
   'context-size-unknown': {at: 's/s5', data: d => { d.state.sessions[4].context = {used: 23000} }, act: press(/^Context/)},
   'context-compacted': {at: 's/s2', data: full_(9000), talk: [...talk, ['compacted', {ok: true, before: 150000, after: 9000, text: 'The person wants a file and a test run.'}], ['compacted', {text: 'the agent gave no summary'}]], act: press(/compacted by you/)},
+  'diagnostics': {at: 'd/s1'},
+  'diagnostics-turn': {at: 'd/s1', act: p => p.locator('.diag summary').nth(1).click()},
+  'diagnostics-wrong': {at: 'd/s1', act: async p => { await p.locator('.diag summary').nth(2).click(); await p.locator('.diag summary').nth(2).evaluate(e => e.scrollIntoView()) }},
+  'diagnostics-one-turn': {at: 'd/s2', data: d => { d.report.turns = [d.report.turns[3]]; d.report.count = 1; d.report.bad = 0 }},
+  'diagnostics-empty': {at: 'd/s2', data: d => { d.report = {turns: [], count: 0, bad: 0, total: {}, tools: []} }},
+  'diagnostics-all': {at: 'diagnostics'},
+  'diagnostics-all-empty': {at: 'diagnostics', data: d => { d.fleet = [] }},
   'message-too-long': {at: 's/s2', data: full_(9000, {size: 20000}), act: p => p.getByRole('textbox', {name: 'Message'}).fill('word '.repeat(16000))},
   'new': {at: 'new'},
   'new-needs-sign-in': {at: 'new', pick: {account: 'a2', model: 'm1', effort: 'high'}},
@@ -265,7 +286,7 @@ function rules(touch) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({me, app, state, setup, events}) {
+function stand({report, fleet, me, app, state, setup, events}) {
   const live = `event: state\ndata: ${JSON.stringify(state)}\n\n`, answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
   let line = 0;
   const heard = new Set;
@@ -273,6 +294,8 @@ function stand({me, app, state, setup, events}) {
     const at = String(url).split('?')[0];
     if (at === '/api/me') return answer(me);
     if (at === '/app/status') return answer(app);
+    if (at === '/api/diagnostics') return answer(fleet);
+    if (/\/diagnostics$/.test(at)) return answer(report);
     if (at === '/app/setup') return answer(setup);
     if (at === '/app/live') return answer({id: String(++line)});
     if (at.startsWith('/app/live/')) return heard.has(at) ? new Promise(() => {}) : (heard.add(at), new Response(live));
@@ -302,6 +325,7 @@ function stand({me, app, state, setup, events}) {
       await p.goto('http://workmate.example/#' + (s.at || ''));
       await p.locator('#note').waitFor({state: d.me.waiting ? 'visible' : 'hidden'});
       if (s.at?.startsWith('s/')) await p.locator('#log .u').first().waitFor();
+      if (/^d(\/|iag)/.test(s.at || '')) await p.getByText('Measuring…').waitFor({state: 'detached'});
       await s.act?.(p);
       await p.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
       for (const w of await p.evaluate(rules, on === 'phone')) wrong.push([id, w]);

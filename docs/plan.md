@@ -238,6 +238,23 @@ Each model holds a different amount of text, its window. Above the message a bar
 
 **Before you send** the page says so when a message is larger than the chosen model holds, when another model of the account has to compact the conversation first, and when another account gets only a part of it.
 
+### Diagnostics
+
+For each session you can see what every turn took and why it was slow, dear or wrong, in the same way for Claude Code, Codex and own models. Tap **Done in …** under an answer, or choose **Diagnostics** behind the three dots of the session. Settings, Diagnostics compares the models over the last seven days.
+
+| What | From |
+| --- | --- |
+| Time: getting ready (the copy of the folder, the sandbox, waiting for memory), waiting in line, starting the agent, the model, tools, waiting for a person, a summary | The app, from the steps that pass by. Each moment counts once, so the parts add up |
+| Time to the first sign of the model, and how often each tool was used, failed and how long it took | The same |
+| Tokens in and out, how much of that came from the cache, requests, and trying again after a fault | The agent |
+| Questions to a person, what they refused, and what the rights of the folder answered by themselves | Workmate |
+| How full the conversation was, memory at its highest, the model that really answered, the version of the agent, and why it ended | Workmate and the agent |
+
+- **Only measurements.** Numbers, names of tools and models, and one of a few words for what went wrong. No message, command, path or text of an error. **Copy measurements** therefore gives something that you can show to others, and a test holds it to that. The conversation itself stays where it was.
+- **They stay on your own server**, with the session, and go when the session is deleted. Nothing is sent anywhere.
+- **Nothing is kept twice.** The app adds one line of some 300 bytes to each turn. The server makes the rest from the steps of the session, when somebody looks: 6 milliseconds for a session of 1,000 steps, and 0.9 seconds for a week with 200 of those.
+- Not everything is known. Codex does not tell of each time that it tries again. The first turn after Claude Code restarts leaves out the tokens of its helpers. Turns from before this version have no times, only how they ended.
+
 ### Focus
 
 `/focus` in the message box keeps the screen calm: what you and the agent say stays, and the steps in between fold into one line. That line says how many there were, which was the last and whether something failed. A tap unfolds it. Typing `/focus` again shows every step.
@@ -389,6 +406,7 @@ Each step works on its own. After each one we decide whether to go on.
 | **0.2.1** Side by side | A copy of the folder for each session, and its pull requests with what reviewers think | Two sessions write the same file and do not see each other's; a review shows on the phone |
 | **0.2.2** Order in the list | Sessions by folder, and in groups by who has to do something; archiving and deleting | A deleted session is gone from server and phone, and its copy only if no work gets lost; an agent cannot delete |
 | **0.2.3** Context | How full a conversation is, and compacting: automatic, by hand, or at a limit per model | The real agents fill a conversation and compact it when asked, at the limit, and not when it is off |
+| **0.2.4** Diagnostics | What each turn took and why it was slow, dear or wrong, for every agent | The real agents with a fake model that is slow, too busy or waits for a person; nothing of the conversation in what comes out |
 | **0.3** Taking over | A second computer goes on with a session. The app can be the server too | Cut the first computer off mid-turn; the second goes on within a minute, with the files |
 | **0.4** Private models | A separate store for sessions with own models | A test fails to read a private model's sessions |
 | **0.5** Folder rights and moving | Real folders may be linked, with rights per account and a sandbox (built, ahead of 0.3 and 0.4), and the server can move to an always-on computer | Tests that try to get out of the sandbox, and fail. After a move, phone and app work without linking again |

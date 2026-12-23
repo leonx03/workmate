@@ -66,6 +66,7 @@ type claude struct {
 	model        string
 	effort       string
 	conversation string
+	used         *tally // by this program, up to the last turn; nothing if it is not known
 	greeted      bool
 	manual       bool        // it does not summarise by itself
 	unsized      bool        // nobody knows how much the model holds
@@ -154,6 +155,7 @@ type line struct {
 		Response json.RawMessage `json:"response"`
 	} `json:"response"`
 	Message struct {
+		Model   string          `json:"model"`
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
 	Request struct {
@@ -169,6 +171,23 @@ type line struct {
 			Text string `json:"text"`
 		} `json:"delta"`
 	} `json:"event"`
+}
+
+// numbers is what a line holds for the measurements. It is read apart: if one
+// of these ever changes, only the measurement is lost and not the line.
+type numbers struct {
+	Version string `json:"claude_code_version"`
+	Model   string `json:"model"`
+	Fault   string `json:"error"`
+	Code    int    `json:"error_status"`
+	Delay   int64  `json:"retry_delay_ms"`
+	Usage   struct {
+		In    int `json:"input_tokens"`
+		New   int `json:"cache_creation_input_tokens"`
+		Cache int `json:"cache_read_input_tokens"`
+		Out   int `json:"output_tokens"`
+	} `json:"usage"`
+	Models map[string]tally `json:"modelUsage"`
 }
 
 type block struct {
@@ -195,10 +214,19 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 	sub := l.Parent != nil && *l.Parent != ""
 	switch l.Type {
 	case "stream_event":
+		switch l.Event.Type {
+		case "message_start":
+			r.gauge.spent(0, 0, 0, 1)
+		case "content_block_delta": // also of its thinking
+			r.gauge.sign()
+		}
 		if !sub && l.Event.Type == "content_block_delta" && l.Event.Delta.Type == "text_delta" {
 			emit(wire.Event{Kind: wire.Delta, Text: l.Event.Delta.Text})
 		}
 	case "assistant":
+		if !sub {
+			r.gauge.who(l.Message.Model, "")
+		}
 		for _, b := range blocks(l.Message.Content) {
 			switch {
 			case b.Type == "text" && !sub && strings.TrimSpace(b.Text) != "":
@@ -208,7 +236,7 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 			}
 		}
 	case "system":
-		c.system(l, emit)
+		c.system(l, raw, emit)
 	case "control_response":
 		c.usage(l, emit)
 	case "user":
@@ -230,6 +258,7 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 	case "control_cancel_request":
 		r.withdraw(l.RequestID, emit)
 	case "result":
+		c.count(raw)
 		problem := ""
 		if l.IsError {
 			problem = l.Result
@@ -239,6 +268,33 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 		}
 		c.ended(problem, emit)
 	}
+}
+
+// tally is what one model used, since the conversation began.
+type tally struct {
+	In    int `json:"inputTokens"`
+	New   int `json:"cacheCreationInputTokens"`
+	Cache int `json:"cacheReadInputTokens"`
+	Out   int `json:"outputTokens"`
+}
+
+// count adds the tokens of a turn. Claude Code counts those of its helpers
+// only in the total of the whole conversation. After a restart the total before
+// it is not known, so that one turn is without its helpers.
+func (c *claude) count(raw []byte) {
+	var l numbers
+	json.Unmarshal(raw, &l)
+	var all tally
+	for _, m := range l.Models {
+		all.In, all.New, all.Cache, all.Out = all.In+m.In, all.New+m.New, all.Cache+m.Cache, all.Out+m.Out
+	}
+	u := l.Usage
+	turn := tally{u.In, u.New, u.Cache, u.Out}
+	if was := c.used; was != nil && all.In >= was.In && all.New >= was.New && all.Cache >= was.Cache && all.Out >= was.Out {
+		turn = tally{all.In - was.In, all.New - was.New, all.Cache - was.Cache, all.Out - was.Out}
+	}
+	c.used = &all
+	c.r.gauge.spent(turn.In+turn.New+turn.Cache, turn.Cache, turn.Out, 0)
 }
 
 func (c *claude) ask(l line, emit func(wire.Event)) {
@@ -268,6 +324,7 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if may != wire.Asks {
+		r.gauge.decided(may)
 		c.reply(l.RequestID, l.Request.Input, may == wire.Yes, refusal(l.Request.Tool))
 		return
 	}
