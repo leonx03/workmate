@@ -32,7 +32,7 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 .row{display:grid;grid-template-columns:1fr auto;gap:0 10px;align-items:baseline;align-content:center;width:100%;padding:8px var(--edge);min-height:56px;line-height:1.4}
 .row b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .row small{font-size:13px;color:var(--dim);grid-column:1/-1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.row:hover{background:var(--up)}.row[aria-current=true]{background:var(--z);color:var(--on)}.row[aria-current=true] *{color:inherit}
+.row .hott{color:var(--hott)}.row:hover{background:var(--up)}.row[aria-current=true]{background:var(--z);color:var(--on)}.row[aria-current=true] *{color:inherit}
 .prs{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:2px 1.5ch;font-size:13px}.prs:empty{display:none}.pr{color:var(--dim);text-decoration:none}.pr::before{content:"◌ "}
 .pr.approved{color:var(--ink);font-weight:650}.pr.approved::before{content:"✓ "}.pr.changes{color:var(--hott);font-weight:650}.pr.changes::before{content:"± "}.pr.merged::before{content:"● "}.pr.closed::before{content:"✕ "}
 #head .prs{flex-flow:column;gap:0;padding:6px var(--edge);border-bottom:1px solid var(--line);max-height:132px;overflow-y:auto}#head .prs:empty{display:none}#head .pr{display:flex;gap:1ch;align-items:center;flex:none;min-height:44px}@media(pointer:fine){#head .pr{min-height:28px}}#head .pr:hover{text-decoration:underline}#head .pr b{font-weight:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#head .pr span{white-space:nowrap;flex:none}
@@ -81,6 +81,12 @@ summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;l
 #list details details{margin:0;border-bottom:1px solid var(--line)}#list .dir>:last-child{border-bottom:0}
 #list .dir>summary{font-size:15px;background:var(--up)}#list .dir>summary b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#list .dir[open]>summary .st{display:none}
 #list .dir .dir{margin-left:var(--in);border-left:1px solid var(--line)}#list .dir>summary{padding-right:0}#list .dir>summary .st{flex:none}#list .dir>summary .i+.i{margin-left:calc(-1ch - 6px)}
+/* The threads of a coordinator: beside the conversation, or on a page of their own. */
+#threads{width:330px;flex:none;background:var(--side);border-left:1px solid var(--line);display:flex;flex-direction:column}.row.lead{flex:none;min-height:57px;border-bottom:1px solid var(--line)}.list{flex:1;overflow-y:auto}
+.list summary{padding:0 var(--edge);min-height:44px;font-size:13px}.list summary:hover{background:var(--up)}.list .hot>summary b{color:var(--hott)}.none{padding:12px var(--edge);margin:0}
+.tabs{display:none;flex:none;border-bottom:1px solid var(--line)}.tabs button{flex:1;min-height:44px;display:flex;align-items:center;justify-content:center;gap:1ch;font-weight:600;color:var(--dim)}.tabs [aria-current=true]{color:var(--ink);box-shadow:inset 0 -3px var(--z)}
+@media(max-width:1200px){#threads{display:none}.tabs{display:flex}}
+.th{display:grid;min-height:44px;align-content:center;grid-template-columns:1fr auto;gap:0 10px;align-items:baseline;width:100%;padding:10px 14px;border:1.5px solid var(--line);line-height:1.4}.th b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.th small{font-size:13px;color:var(--dim);grid-column:1/-1}.th:hover:not(:disabled){border-color:var(--ink)}.th:disabled{color:var(--dim);cursor:default}
 /* A folder without sessions is there to choose, and does not ask for attention. */
 #list .bare>summary{background:none}#list .bare>summary b{font-weight:400}#list .bare>summary:hover{background:var(--up)}#list .none{padding:8px var(--edge) 12px calc(var(--edge) + 2ch);margin:0}
 #head details{font-size:13px;flex:none}#head summary{min-height:44px;padding:0 var(--edge)}#head summary b{font-weight:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#head summary .dim{flex:none}@media(pointer:fine){#head summary{min-height:32px}}
@@ -126,6 +132,7 @@ select{appearance:none;text-overflow:ellipsis;padding-right:36px;background:line
 <div id="body">
 <nav id="side" aria-label="Sessions"><div id="list"></div><div class="foot"><button class="b main" id="new">New session</button><button class="b" id="set">Settings</button></div></nav>
 <main id="main"></main>
+<aside id="threads" aria-label="Threads" hidden></aside>
 </div>
 <script>
 'use strict';
@@ -254,7 +261,8 @@ function folders() {
     return all.get(key);
   };
   for (const c of state.computers) c.folders.forEach(p => { const f = meet(p); if (rightsOf(c, p)?.root) f.root = true });
-  for (const s of state.sessions) meet(s.folder).sessions.push(s);
+  // A thread is with the session that leads it, not in this list as well.
+  for (const s of state.sessions) if (!led(s)) meet(s.folder).sessions.push(s);
   for (const d of disk.values()) if (all.has(plain(d.path)) || rightsOf(computer(d.on), d.path)) {
     const f = meet(d.path); f.known = true; f.problem = d.problem;
     for (const x of d.folders) meet(join(d.path, x.name));
@@ -269,6 +277,14 @@ function folders() {
   }
   return top;
 }
+// sessionRow is one session in a list, with some words about it.
+const sessionRow = (s, ...says) => el('button', {class: 'row', 'aria-current': String(view === 's/' + s.id), onclick: () => go('s/' + s.id)},
+  el('b', {}, s.title), status(s), el('small', {}, [...says, ago(s.updated)].filter(Boolean).join(' · '), fullness(s)), el('div', {class: 'prs'}, ...prs(s).map(prRow)));
+function fold(key, open, cls, head, ...kids) {
+  const d = el('details', {class: cls}, el('summary', {onclick: () => keep('fold/' + key, !d.open)}, ...head), ...kids);
+  d.open = load('fold/' + key, open);
+  return d;
+}
 const inside = f => [...f.sessions, ...f.kids.flatMap(inside)];
 function drawList() {
   // A device that waits sees that, and nothing it cannot use yet.
@@ -279,11 +295,11 @@ function drawList() {
     el('p', {}, 'Is this the first one? Then run on the server: workmate-server approve')));
   const rank = s => s.state === 'asking' ? 0 : 1;
   state.sessions.sort((a, b) => rank(a) - rank(b) || b.updated - a.updated);
-  const row = s => el('button', {class: 'row', 'aria-current': String(view === 's/' + s.id), onclick: () => go('s/' + s.id)},
-    el('b', {}, s.title), status(s), el('small', {}, [ROLES[s.role], computer(s.computer).name, ago(s.updated)].filter(Boolean).join(' · '), fullness(s)), el('div', {class: 'prs'}, ...prs(s).map(prRow)));
-  const fold = (key, open, cls, head, ...kids) => {
-    const d = el('details', {class: cls}, el('summary', {onclick: () => keep('fold/' + key, !d.open)}, ...head), ...kids);
-    d.open = load('fold/' + key, open);
+  const open = /^[st]\//.test(view) && state.sessions.find(x => x.id === view.slice(2));
+  const row = s => {
+    const mine = threadsOf(s).filter(led), n = mine.filter(waits).length, d = sessionRow(s, ROLES[s.role], mine.length && many(mine.length, 'thread'), computer(s.computer).name);
+    if (n) d.querySelector('small').after(el('small', {class: 'hott'}, `! ${many(n, 'thread')} waiting for you`));
+    if (open && led(open) === s || open === s) d.setAttribute('aria-current', 'true');
     return d;
   };
   const part = (at, all) => ([key, name]) => {
@@ -292,7 +308,7 @@ function drawList() {
   };
   // What waits for you shows on a folder that is folded too.
   const place = f => {
-    const all = inside(f), n = all.filter(s => group(s) === 'human').length, here = state.computers.some(c => c.online && rightsOf(c, f.path));
+    const all = inside(f), n = all.flatMap(s => [s, ...threadsOf(s).filter(led)]).filter(waits).length, here = state.computers.some(c => c.online && rightsOf(c, f.path));
     const d = fold(f.key, f.root || all.length > 0, all.length || f.root ? 'dir' : 'dir bare', [el('b', {title: f.path}, f.name), n ? el('span', {class: 'st asking', 'aria-label': n + ' waiting for human'}, String(n)) : '',
       here ? el('button', {class: 'i', 'aria-label': 'New session in ' + f.name, title: 'New session here', onclick: e => { e.preventDefault(); e.stopPropagation(); go('new/' + encodeURIComponent(f.path)) }}, '+') : '',
       here ? el('button', {class: 'i', 'aria-label': 'Settings of ' + f.name, title: 'Rules and settings', onclick: e => { e.preventDefault(); e.stopPropagation(); go('f/' + encodeURIComponent(f.path)) }}, '⚙\uFE0E') : ''],
@@ -309,6 +325,60 @@ function drawList() {
     ...folders().map(place),
   );
   if (!state.sessions.length) $('list').append(el('div', {class: 'row'}, el('b', {}, 'No sessions yet'), el('span'), el('small', {}, 'Start one with the button below')));
+}
+
+// ---- Threads ----
+// The sessions that a coordinator or manager started are its threads. They
+// stand beside the conversation, and on a small screen on a page of their own.
+const threadsOf = s => state.sessions.filter(x => x.parent === s.id);
+const leadOf = s => !s ? null : ROLES[s.role] ? s : state.sessions.find(x => x.id === s.parent && ROLES[x.role]);
+// led is the session that a thread stands with in the list, as long as that is there.
+const led = s => { const lead = s.role ? null : leadOf(s); return lead && group(lead) !== 'archived' ? lead : null };
+const waits = s => group(s) === 'human';
+const WIDE = matchMedia('(min-width:1201px)');
+function threadList(lead) {
+  const mine = threadsOf(lead).sort((a, b) => b.updated - a.updated), at = 'threads/' + lead.id;
+  const row = s => sessionRow(s, s.folder === lead.folder ? '' : base(s.folder), modelName(s));
+  const part = ([key, name]) => {
+    const some = mine.filter(s => group(s) === key);
+    return some.length ? fold(at + '|' + key, key !== 'archived', key === 'human' ? 'hot' : '', [el('b', {}, key === 'inactive' ? 'Ready' : name), el('span', {class: 'dim'}, String(some.length))], ...some.map(row)) : '';
+  };
+  // A coordinator reaches the rest of its folder too.
+  const rest = lead.role !== 'coordinator' ? [] : state.sessions.filter(s => s !== lead && s.parent !== lead.id && !s.role && s.computer === lead.computer && holds(lead.folder, s.folder) && group(s) !== 'archived');
+  return [...GROUPS.map(part), mine.length ? '' : el('p', {class: 'none dim sm'}, `No threads yet. Say what has to be done, and the ${lead.role} starts a thread for it.`),
+    rest.length ? fold(at + '|rest', false, '', [el('b', {}, 'Other sessions here'), el('span', {class: 'dim'}, String(rest.length))], ...rest.map(row)) : ''];
+}
+function drawThreads() {
+  const at = view.slice(2), s = /^[st]\//.test(view) && state.sessions.find(x => x.id === at), lead = leadOf(s);
+  $('threads').hidden = !lead;
+  if (!lead) return $('threads').replaceChildren();
+  if (view.startsWith('t/') && WIDE.matches) return go('s/' + lead.id, true);
+  const list = $('threads').querySelector('.list'), top = list?.scrollTop || 0, now = el('div', {class: 'list'}, ...threadList(lead));
+  $('threads').replaceChildren(el('button', {class: 'row lead', 'aria-current': String(s === lead), onclick: () => go('s/' + lead.id)}, el('b', {}, lead.title), status(lead), el('small', {}, 'the ' + lead.role)), now);
+  now.scrollTop = top;
+  if (view.startsWith('t/')) {
+    const old = $('main').querySelector('.list'), from = old?.scrollTop || 0, page = el('div', {class: 'list'}, ...threadList(lead));
+    $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, lead.title), status(lead)), leadTabs(s), page);
+    page.scrollTop = from;
+  }
+}
+// leadTabs goes between the conversation and the threads on a small screen.
+function leadTabs(s) {
+  const lead = leadOf(s);
+  if (!lead) return '';
+  const all = threadsOf(lead), n = all.filter(x => group(x) === 'human').length, chat = view === 's/' + lead.id;
+  return el('nav', {class: 'tabs', 'aria-label': 'Conversation and threads'}, el('button', {'aria-current': String(chat), onclick: () => go('s/' + lead.id)}, lead.role[0].toUpperCase() + lead.role.slice(1)),
+    el('button', {'aria-current': String(!chat), onclick: () => go('t/' + lead.id)}, all.length ? `Threads ${all.length}` : 'Threads', n ? el('span', {class: 'st asking', 'aria-label': n + ' waiting for human'}, String(n)) : ''));
+}
+WIDE.onchange = () => draw();
+const withCard = d => d.card ? [d, d.card] : [d];
+// threadCard stands in the conversation where a thread was started.
+function threadCard(id) {
+  const b = el('button', {class: 'th', onclick: () => go('s/' + id)}), d = el('div', {class: 'by'}, b);
+  // The list of sessions may come in later than the conversation.
+  d.name = () => { const s = state.sessions.find(x => x.id === id); b.disabled = !s; b.replaceChildren(...(s ? [el('b', {}, s.title), status(s), el('small', {}, [s.folder && base(s.folder), modelName(s)].filter(Boolean).join(' · ')), el('div', {class: 'prs'}, ...prs(s).map(prRow))] : [el('b', {}, 'A deleted thread')])) };
+  d.name();
+  return d;
 }
 
 // ---- One session ----
@@ -468,7 +538,9 @@ function step(e) {
     const res = el('span', {class: 'r sm'}), [name, text] = said(e), raw = /^mcp__/.test(e.tool) ? e.tool + '\n' : '';
     const [b, box] = folded(name, text, res, raw, ...honest(e.detail || '')), d = el('div', {class: 'ln'}, b, box);
     d.says = [name, text];
-    d.done = r => { d.ok = !!r.ok; res.textContent = r.ok ? 'done' : 'failed'; if (!r.ok) res.classList.add('bad'); box.append('\n\n', ...honest(r.text || '(no output)')) };
+    d.done = r => { d.ok = !!r.ok; res.textContent = r.ok ? 'done' : 'failed'; if (!r.ok) res.classList.add('bad'); box.append('\n\n', ...honest(r.text || '(no output)'));
+      const made = r.ok && /(^|__)start_session$/.test(e.tool) && /^Started as (\w+)\./.exec(r.text || '');
+      if (made) { d.card = threadCard(made[1]); d.className = ''; d.hidden = true; if (d.parentNode) d.after(d.card) } };
     ses.tools.set(e.id, d);
     // Older steps are read backwards, so the result can be there first.
     const early = ses.results.get(e.id); if (early) d.done(early);
@@ -578,7 +650,7 @@ function add(events) {
     if (e.seq <= ses.last) continue;
     ses.last = e.seq;
     if (e.kind === 'text' || e.kind === 'done' || e.kind === 'stopped') partial('');
-    const d = step(e); if (d) log.insertBefore(d, ses.partial);
+    const d = step(e); if (d) for (const x of withCard(d)) log.insertBefore(x, ses.partial);
   }
   tidy();
   if (stick) log.scrollTop = log.scrollHeight;
@@ -600,7 +672,7 @@ async function older() {
     ses.first = r.first;
     // Answers and results come after what they belong to.
     for (const e of r.events) if (e.kind === 'answer') ses.answers.set(e.id, e);
-    const past = r.events.map(step).filter(Boolean);
+    const past = r.events.map(step).filter(Boolean).flatMap(withCard);
     log.prepend(...past); tidy();
     log.scrollTop = log.scrollHeight - from;
   } catch (e) { note(e.message) } finally { mine.busy = false }
@@ -673,7 +745,7 @@ function drawHead() {
   h.replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, s.title), status(s),
       s.state === 'running' || s.state === 'asking' || s.compacting ? el('button', {class: 'i', 'aria-label': 'Stop', title: 'Stop', onclick: e => attempt(() => call('POST', `/api/sessions/${s.id}/stop`), e.currentTarget)}, '■') : null,
       el('button', {class: 'i', 'aria-label': 'Diagnostics, archive or delete', title: 'Diagnostics, archive or delete', 'aria-haspopup': 'dialog', onclick: () => putAway(s.id)}, '⋯')),
-    el('div', {class: 'seg'}, el('span', c.online ? {} : {class: 'off'}, (c.online ? '● ' : '○ ') + c.name), el('span', {}, base(s.folder)), el('span', {}, chosen(s) || 'no model'), memory(c)[s.id] ? el('span', {title: 'Memory in use, with all that the agent started'}, gb(memory(c)[s.id])) : null),
+    leadTabs(s), el('div', {class: 'seg'}, el('span', c.online ? {} : {class: 'off'}, (c.online ? '● ' : '○ ') + c.name), el('span', {}, base(s.folder)), el('span', {}, chosen(s) || 'no model'), memory(c)[s.id] ? el('span', {title: 'Memory in use, with all that the agent started'}, gb(memory(c)[s.id])) : null),
     whereabouts(s), el('div', {class: 'prs'}, ...prs(s).map(prLink)), tasks(s));
 }
 // tasks shows the list that a manager keeps.
@@ -895,6 +967,7 @@ function picker(c, now, changed) {
 }
 function pick(box) { const p = box.now(); if (!p.model) throw new Error('Choose a model first.'); return p }
 const accountOf = s => accounts(computer(s.computer)).find(a => a.id === s.account);
+const modelName = s => accountOf(s)?.models?.find(m => m.id === s.model)?.name || s.model;
 function chosen(s) { const a = accountOf(s); return a && [a.models?.find(m => m.id === s.model)?.name || s.model, s.effort, ofKind(computer(s.computer), a.kind).length > 1 ? a.name : ''].filter(Boolean).join(' · ') }
 
 // ---- New session ----
@@ -1463,6 +1536,8 @@ function draw() {
   document.body.classList.toggle('open', !!v);
   drawList();
   if (changed && was) { refreshKept(was.id); ses = null }
+  drawThreads();
+  if (v !== view || v.startsWith('t/')) return; // that went on, or has drawn it
   if (v.startsWith('s/')) { if (changed) openSession(v.slice(2)); else drawHead() }
   else if (v === 'new' || v.startsWith('new/')) { if (changed || !document.activeElement?.closest?.('main')) openNew() }
   else if (v === 'notes') openNotes();
@@ -1490,7 +1565,7 @@ const on = {
     const i = state.sessions.findIndex(x => x.id === s.id);
     if (view === 'd/' + s.id && state.sessions[i]?.state !== s.state) openDiagnostics(s.id, true);
     if (i < 0) state.sessions.push(s); else state.sessions[i] = s;
-    drawList(); drawHead(); keep('state', state);
+    drawList(); drawThreads(); drawHead(); keep('state', state);
   },
   steps(m) { if (ses && m.session === ses.id && ses.last) add(m.events) },
   delta(m) { if (ses && m.session === ses.id) { ses.text += m.text; paint() } },

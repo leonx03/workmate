@@ -231,6 +231,13 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.locator('.tasks summary').click();
   await p.getByRole('button', {name: 'Back to the list'}).click();
   await p.locator('.row', {hasText: 'start_session'}).filter({hasText: 'coordinator'}).click();
+  await p.locator('#log .th', {hasText: 'The hall'}).waitFor();
+  await p.getByRole('button', {name: /^Threads 1/}).click();
+  await p.locator('main .list .row', {has: p.getByText('The hall', {exact: true})}).click();
+  await p.locator('.ln', {hasText: 'Task'}).waitFor();
+  must(await p.locator('#log').getByText('You said: sweep the hall').isVisible(), 'a coordinator shows its threads, and each opens');
+  await p.getByRole('button', {name: 'Coordinator', exact: true}).click();
+  await p.locator('#log .th').waitFor();
   await p.locator('.ln', {hasText: 'Report'}).locator('button').first().click();
   must(await p.getByText('This comes from Workmate').first().isVisible(), 'a report from another session unfolds');
   await shot(p, 'coordinator');
