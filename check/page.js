@@ -26,7 +26,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.getByText('May I use Bash?').waitFor();
   await shot(p, 'ask');
   await p.getByRole('button', {name: 'Approve'}).click();
-  await p.getByText(/Approved: Bash/).waitFor();
+  await p.getByText(/Approved: Bash echo page/).waitFor();
   await p.getByText('The tool said:').last().waitFor();
   must(true, 'a request is approved with one tap');
   await p.waitForFunction(() => /Done in/.test(document.querySelector('#log').lastElementChild.previousElementSibling?.textContent));
