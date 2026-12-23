@@ -66,11 +66,17 @@ func (a *App) plan(changes []wire.Change) (now []wire.Folder, text []string, wid
 		if c.What == wire.Who && c.To == wire.Yes && !slices.ContainsFunc(cfg.Accounts, func(x agent.Account) bool { return x.ID == c.Account }) {
 			return nil, nil, false, errors.New("unknown account")
 		}
-		var w bool
+		var in, w bool
+		if f := rights.Find(now, c.Folder); f != nil {
+			_, in = f.Who[c.Account]
+		}
 		if now, w, err = rights.Apply(now, c); err != nil {
 			return nil, nil, false, err
 		}
 		wider = wider || w
+		if c.What == wire.Who && c.To == wire.Yes && !in && a.wide(c.Folder) {
+			careful(now, c.Folder, c.Account)
+		}
 		if c.What == wire.Link && c.To == wire.Yes && !linked {
 			// It begins as the linked folder around it. Without one, own models
 			// may work, and others not yet.
@@ -82,11 +88,20 @@ func (a *App) plan(changes []wire.Change) (now []wire.Folder, text []string, wid
 			for _, x := range cfg.Accounts {
 				if x.Kind == wire.Own {
 					rights.Find(now, c.Folder).Who[x.ID] = rights.Default
+					if a.wide(c.Folder) {
+						careful(now, c.Folder, x.ID)
+					}
 				}
 			}
 		}
 	}
-	return now, rights.Describe(cfg.Folders, now, a.accountName), wider, nil
+	text = rights.Describe(cfg.Folders, now, a.accountName)
+	for _, f := range now {
+		if was := rights.Find(cfg.Folders, f.Path); a.wide(f.Path) && (was == nil || f.Direct && !was.Direct) {
+			text = append(text, f.Path+": holds sign-ins and keys. Those stay closed for the reading tools of an agent, but a command that you approve directly on the computer can reach them")
+		}
+	}
+	return now, text, wider, nil
 }
 
 // Change changes the setup. It widens rights only if a person at this
@@ -222,7 +237,7 @@ func (a *App) enforce(old, now []wire.Folder) {
 		}
 		if err := allowed(now, w.Folder, w.Account, w.Place); err != nil {
 			a.opt.Agent.Renew(id, err.Error())
-		} else if w.Place == wire.Direct && !slices.Equal(hidden(old, w.Folder, w.Account), hidden(now, w.Folder, w.Account)) {
+		} else if w.Place == wire.Direct && !slices.Equal(a.hidden(old, w.Folder, w.Account), a.hidden(now, w.Folder, w.Account)) {
 			a.opt.Agent.Renew(id, "the linked folders inside this one changed; your next message goes on with that")
 		}
 	}
@@ -294,6 +309,12 @@ func (a *App) decide(session string, act agent.Action) string {
 		if rule.Write == wire.No {
 			return wire.No
 		}
+		if !boxed && slices.ContainsFunc(act.Paths, func(p string) bool {
+			real, err := realPath(p)
+			return err == nil && shut(a.closed(), real)
+		}) {
+			return wire.No
+		}
 		for _, p := range act.Paths {
 			switch in := a.inside(w, session, p); {
 			case !in && boxed:
@@ -315,10 +336,21 @@ func (a *App) decide(session string, act agent.Action) string {
 		return level
 	case wire.Net:
 		return rule.Net
-	case "Read", "Glob", "Grep", "LS":
+	case "Read", "Glob", "Grep":
 		if boxed { // outside its own copy; the commands can look there
 			return wire.No
 		}
+		if len(act.Paths) == 0 {
+			return wire.Asks
+		}
+		for _, p := range act.Paths {
+			// Elsewhere it goes through read_outside, so that a person is
+			// asked once, with the place it is really about.
+			if real, err := realPath(p); err != nil || !filepath.IsAbs(p) || !a.mayRead(w, real) {
+				return wire.No
+			}
+		}
+		return wire.Yes
 	}
 	return wire.Asks
 }
@@ -377,12 +409,12 @@ var tools = []agent.Tool{
 		}}},
 	{Name: "read_note", Description: "Reads a skill or a memory of the user in full. Their names are in what you got at the start.",
 		Input: map[string]any{"type": "object", "required": []string{"kind", "name"}, "properties": map[string]any{
-			"kind": map[string]any{"type": "string", "enum": []string{wire.Skill, wire.Memory, wire.Instructions}},
+			"kind": map[string]any{"type": "string", "enum": []string{wire.Skill, wire.MemoryNote, wire.Instructions}},
 			"name": map[string]any{"type": "string", "description": "Empty for instructions."},
 		}}},
 	{Name: "propose_note", Description: "Proposes to add, change or remove instructions, a skill or a memory. The user sees the whole text and approves or refuses; you get the answer. Read an existing one first, because your text replaces it.",
 		Input: map[string]any{"type": "object", "required": []string{"kind", "reason"}, "properties": map[string]any{
-			"kind":   map[string]any{"type": "string", "enum": []string{wire.Instructions, wire.Skill, wire.Memory}, "description": "instructions: every session gets them in full, so keep them short. skill: a way of working, read when it is needed. memory: something lasting that was learned."},
+			"kind":   map[string]any{"type": "string", "enum": []string{wire.Instructions, wire.Skill, wire.MemoryNote}, "description": "instructions: every session gets them in full, so keep them short. skill: a way of working, read when it is needed. memory: something lasting that was learned."},
 			"name":   map[string]any{"type": "string", "description": "Small letters, digits and dashes. Leave out for instructions."},
 			"about":  map[string]any{"type": "string", "description": "One line that says when this is useful. Leave out for instructions."},
 			"text":   map[string]any{"type": "string", "description": "The whole new text, in Markdown."},
@@ -391,6 +423,10 @@ var tools = []agent.Tool{
 			"remove": map[string]any{"type": "boolean"},
 			"reason": map[string]any{"type": "string", "description": "Why, in one sentence for the user."},
 		}}},
+	{Name: "read_outside", Description: "Reads a text file, or lists a folder, on the user's computer outside the folder of this session. The user is asked once for each place; after that the session may read all that is below it. So ask for the folder if you need more than one file in it, and only for what the task needs.",
+		Input: map[string]any{"type": "object", "required": []string{"path", "reason"}, "properties": map[string]any{
+			"path":   map[string]any{"type": "string", "description": "Full path on the user's computer."},
+			"reason": map[string]any{"type": "string", "description": "Why, in one sentence for the user."}}}},
 	{Name: "push", Description: "Pushes the commits of this session's branch to the repository it came from, with the user's own sign-in. Use this instead of git push. Commit first.",
 		Input: map[string]any{"type": "object", "properties": map[string]any{}}},
 }
@@ -405,6 +441,8 @@ func (a *App) call(session, tool string, input json.RawMessage) (string, bool) {
 		return a.showSetup(w), true
 	case "propose_setup":
 		return a.propose(session, w, input)
+	case "read_outside":
+		return a.readOutside(session, w, input)
 	case "push":
 		return a.push(session, w)
 	case "read_note":
@@ -511,11 +549,8 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 
 // because passes on why an agent wants something.
 func because(reason string) string {
-	if reason = strings.Join(strings.Fields(reason), " "); reason == "" {
+	if reason = line(reason); reason == "" {
 		return ""
-	}
-	if r := []rune(reason); len(r) > 300 {
-		reason = string(r[:300]) + "…"
 	}
 	return "\n\nThe agent says: " + reason
 }

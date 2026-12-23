@@ -173,6 +173,14 @@ type Hello struct {
 	Accounts []Account `json:"accounts"`
 	Rights   []Folder  `json:"rights"` // of the linked folders; nothing from an older app
 	Cut      *int64    `json:"cut"`    // the last narrowing this computer knows of
+	Memory   *Memory   `json:"memory,omitempty"`
+}
+
+// Memory is that of a computer with agents, in bytes.
+type Memory struct {
+	Free  uint64            `json:"free"`
+	Total uint64            `json:"total"`
+	Use   map[string]uint64 `json:"use"` // by session, for those with a running agent
 }
 
 // Where an agent may work.
@@ -244,7 +252,7 @@ type Cut struct {
 const (
 	Instructions = "instructions" // agents always get these, in full
 	Skill        = "skill"        // a way of working, for when it is needed
-	Memory       = "memory"       // what earlier sessions learned
+	MemoryNote   = "memory"       // what earlier sessions learned
 )
 
 // Note is one version of a text that a person wants agents to know. The server
@@ -323,6 +331,7 @@ type Computer struct {
 
 	Accounts []Account `json:"accounts"`
 	Rights   []Folder  `json:"rights"`
+	Memory   *Memory   `json:"memory,omitempty"`
 }
 
 // Device is anything that was, or wants to be, linked.

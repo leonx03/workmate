@@ -398,8 +398,16 @@ function drawHead() {
   h.replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, s.title), status(s),
       s.state === 'running' || s.state === 'asking' || s.compacting ? el('button', {class: 'i', 'aria-label': 'Stop', title: 'Stop', onclick: e => attempt(() => call('POST', `/api/sessions/${s.id}/stop`), e.currentTarget)}, '■') : null,
       el('button', {class: 'i', 'aria-label': 'Archive or delete', title: 'Archive or delete', 'aria-haspopup': 'dialog', onclick: () => putAway(s.id)}, '⋯')),
-    el('div', {class: 'seg'}, el('span', c.online ? {} : {class: 'off'}, (c.online ? '● ' : '○ ') + c.name), el('span', {}, base(s.folder)), el('span', {}, chosen(s) || 'no model')),
+    el('div', {class: 'seg'}, el('span', c.online ? {} : {class: 'off'}, (c.online ? '● ' : '○ ') + c.name), el('span', {}, base(s.folder)), el('span', {}, chosen(s) || 'no model'), memory(c)[s.id] ? el('span', {title: 'Memory in use, with all that the agent started'}, gb(memory(c)[s.id])) : null),
     el('div', {class: 'prs'}, s.branch || s.place === 'sandbox' ? el('span', {class: 'dim branch'}, [s.place === 'sandbox' ? 'in the sandbox' : '', s.branch ? 'branch ' + s.branch : ''].filter(Boolean).join(' · ')) : null, ...prs(s).map(prLink)));
+}
+const memory = c => c.online && c.memory?.use || {};
+const gb = n => n < 2 ** 30 ? Math.round(n / 2 ** 20) + ' MB' : (n / 2 ** 30).toFixed(1) + ' GB';
+// Which sessions take the memory of a computer, the largest first.
+function memoryOf(c) {
+  const use = Object.entries(memory(c)).sort((a, b) => b[1] - a[1]), name = id => state.sessions.find(s => s.id === id)?.title || 'a session';
+  return !c.online || !c.memory ? [] : [el('h1', {}, 'Memory of ' + c.name), el('p', {class: 'dim sm'}, `${gb(c.memory.free)} of ${gb(c.memory.total)} is free. ` + (use.length ? `${use.length} ${use.length === 1 ? 'agent uses' : 'agents use'} ${gb(use.reduce((n, u) => n + u[1], 0))}. An agent without work stops by itself.` : 'No agent is running.')),
+    ...use.map(([id, n]) => el('div', {class: 'it'}, el('div', {}, el('b', {}, name(id))), el('span', {}, gb(n))))];
 }
 // ---- How full the conversation is ----
 // Tokens as the agent counts them. "limit" is where it is compacted: at the
@@ -790,6 +798,7 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
       ...c.rights.map(f => folderCard(f, accounts(c), me.mayApprove && ((folder, account, what, to) => e => attempt(() => call('POST', '/api/folders', {computer: c.id, folder, account, what, to}), e.currentTarget)), false)));
     if (accounts(c).length) pg.append(el('h1', {}, 'Accounts on ' + c.name), ...accounts(c).map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), ...usage(a)))));
   }
+  for (const c of state.computers) pg.append(...memoryOf(c));
   pg.append(el('h1', {}, 'Linked devices'), ...linked.map(line), el('p', {class: 'dim sm'}, 'Workmate ' + (me.version || '')));
   $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'Settings')), pg);
 }
@@ -831,6 +840,7 @@ const on = {
   steps(m) { if (ses && m.session === ses.id && ses.last) add(m.events) },
   delta(m) { if (ses && m.session === ses.id) { const log = $('log'), stick = atEnd(log); ses.text += m.text; ses.partial.append(m.text); ses.partial.hidden = false; if (stick) log.scrollTop = log.scrollHeight } },
   partial(m) { if (ses && m.session === ses.id) { const log = $('log'), stick = atEnd(log); partial(m.text); if (stick) log.scrollTop = log.scrollHeight } },
+  memory(m) { const c = state.computers.find(c => c.id === m.computer); if (!c) return; c.memory = m.memory; drawHead(); if (view === 'settings' && !['INPUT', 'SELECT', 'BUTTON'].includes(document.activeElement?.tagName)) openSettings() },
   tick() {},
 };
 function parser() {

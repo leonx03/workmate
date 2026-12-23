@@ -124,6 +124,8 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.getByRole('button', {name: 'Settings'}).click();
   await p.getByText('Linked devices').waitFor();
   must(await p.locator('.it').getByText('Seat 2', {exact: true}).isVisible(), 'the phone shows the accounts of a computer');
+  await p.getByText(/of [\d.]+ GB is free/).waitFor();
+  must(true, 'the phone shows the memory of a computer');
   await shot(p, 'settings');
   await p.goBack();
   await p.getByRole('button', {name: 'New session'}).click();
