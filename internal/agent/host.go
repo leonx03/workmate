@@ -239,6 +239,8 @@ func accountEnv(a Account, dir, url, key string) (env []string) {
 	}
 	if a.Kind != wire.OpenAI { // it would keep a memory of its own, that nobody approved
 		env = append(env, "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1")
+		// A subagent on another model could have rights that this one lacks.
+		env = append(env, "CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1")
 	}
 	if a.Kind == wire.Own {
 		if key == "" {

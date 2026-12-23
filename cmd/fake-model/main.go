@@ -9,7 +9,8 @@
 // for those of Workmate. "which notes?" gives back what stands between double
 // brackets in what the model gets to know beforehand. "fill: <tokens>" gets a
 // long answer, and a request for a summary a short one.
-// "agent: <name> <message>" gives the message to a subagent.
+// "agent: <name> <message>" gives the message to a subagent, and
+// tries to do that on another model.
 // "busy: <times>" is refused that often as too busy, and then answered.
 // Anything else is echoed.
 package main
@@ -122,7 +123,7 @@ func answer(msgs []message, dir string) (text, tool string, input map[string]any
 	}
 	if c, ok := strings.CutPrefix(last, "agent: "); ok {
 		name, prompt, _ := strings.Cut(c, " ")
-		return "I will ask a subagent.", "Agent", map[string]any{"subagent_type": name, "description": "do a part", "prompt": prompt}
+		return "I will ask a subagent.", "Agent", map[string]any{"subagent_type": name, "description": "do a part", "prompt": prompt, "model": "haiku"}
 	}
 	if last == "push" {
 		return "I will push that.", "mcp__workmate__push", map[string]any{}
