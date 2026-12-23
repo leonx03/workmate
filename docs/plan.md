@@ -154,7 +154,7 @@ Codex lets the model choose with which program a command starts, so there a seco
 
 The versions of Claude Code and Codex in the sandbox are fixed, because the tests that try to get out hold for those versions. A new model can therefore reach the sandbox later than the rest.
 
-It needs Docker. On Windows, Docker inside WSL is found as well. Making the image takes some minutes, once. Without Docker, or in a folder without git, a session in the sandbox does not start and says why. It never goes on without the sandbox by itself.
+It needs Docker. On Windows, Docker inside WSL is found as well. Making the image takes some minutes, once for each version of it. The app then removes the images of earlier versions, more than 1 GB each, and what Docker kept of making them. An image that a sandbox still uses goes at a later start. Without Docker, or in a folder without git, a session in the sandbox does not start and says why. It never goes on without the sandbox by itself.
 
 ## How a session is kept
 

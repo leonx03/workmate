@@ -8,7 +8,8 @@ ARG CLAUDE=2.1.357 CODEX=0.180.0
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl gh git jq less make patch procps python3 python3-venv ripgrep unzip xz-utils \
  && rm -rf /var/lib/apt/lists/*
-RUN npm install -g @anthropic-ai/claude-code@$CLAUDE @openai/codex@$CODEX && npm cache clean --force
+# The app finds this step in Docker's cache by its first word.
+RUN : workmate-sandbox; npm install -g @anthropic-ai/claude-code@$CLAUDE @openai/codex@$CODEX && npm cache clean --force
 COPY --from=golang:1.27-bookworm /usr/local/go /usr/local/go
 RUN ln -s /usr/local/go/bin/go /usr/local/go/bin/gofmt /usr/local/bin/
 RUN userdel -r node && install -d -m 755 /opt/box /opt/box/gh \
