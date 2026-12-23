@@ -15,7 +15,7 @@ func TestAModelAsksOnceInASession(t *testing.T) {
 	a, home := newApp(t)
 	dir := folder(t, home, "work")
 	a.LinkFolder(dir)
-	a.works.change("s", func(w *work) { w.Folder, w.Account, w.Place, w.Model = dir, "c", wire.Sandbox, "big-1" })
+	a.works.change("s", func(w *work) { w.Folder, w.Account, w.Place, w.Real = dir, "c", wire.Sandbox, "big-1" })
 	look := agent.Action{What: wire.Run}
 	if a.decide("s", look) != wire.No {
 		t.Error("a session got something before there was an answer")
@@ -70,7 +70,7 @@ func TestAModelAsksOnceInASession(t *testing.T) {
 	if err := try(never); err != nil {
 		t.Error(err)
 	}
-	a.works.change("s", func(w *work) { w.Model = "big-2" })
+	a.works.change("s", func(w *work) { w.Real = "big-2" })
 	if err := may(a.Config().Folders, a.works.get("s")); err != errNotYet {
 		t.Errorf("another model did not ask: %v", err)
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -96,6 +97,7 @@ func (a *App) gate(session string, x agent.Account) *box.Gate {
 	g.Route = func(agent bool) (*box.Route, error) { return a.routeFor(session, agent) }
 	if session != "" {
 		g.Allow = func(ctx context.Context, host string) bool { return a.mayReach(session, host) }
+		g.GitHub = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { a.gitHub(session, w, r) })
 	}
 	return g
 }
@@ -133,7 +135,8 @@ func (a *App) mayReach(session, host string) bool {
 
 // openBox starts the sandbox of a session, with its own copy of the
 // repository in it. It returns the folder of that copy.
-func (a *App) openBox(ctx context.Context, c wire.Command, x agent.Account) (*box.Box, string, error) {
+func (a *App) openBox(ctx context.Context, c wire.Command, job agent.Job) (*box.Box, string, error) {
+	x := job.Account
 	name := plainName(c.Folder)
 	if known := a.works.get(c.Session).Box; known != "" {
 		name = filepath.Base(known)
@@ -147,16 +150,24 @@ func (a *App) openBox(ctx context.Context, c wire.Command, x agent.Account) (*bo
 	}
 	dir := box.Work + "/" + name
 	branch := "workmate/" + c.Session[:min(len(c.Session), 8)]
+	from := ""
 	if !b.Has(ctx, name) {
-		base, err := a.fill(ctx, b, c.Folder, x.ID, a.works.get(c.Session).Model, name, branch)
+		if !git.HasBranch(ctx, c.Folder, branch) {
+			from = git.At(ctx, c.Folder)
+		}
+		base, err := a.fill(ctx, b, c.Folder, x.ID, a.works.get(c.Session).Real, name, branch)
 		if err != nil {
 			b.Close()
 			return nil, "", errors.New("this session could not get its own copy of the folder. " + err.Error())
 		}
 		a.works.change(c.Session, func(w *work) { w.Base = base })
 	}
+	if err := b.Give(ctx, job.Files); err != nil {
+		b.Close()
+		return nil, "", errors.New("the files of your skills could not be put in the sandbox. " + err.Error())
+	}
 	a.works.change(c.Session, func(w *work) { w.Box = dir })
-	a.onBranch(c.Session, branch, c.Branch)
+	a.onBranch(c.Session, branch, c.Branch, dir, c.Dir, from)
 	a.boxes.mu.Lock()
 	a.boxes.all[c.Session] = b
 	a.boxes.mu.Unlock()
@@ -199,7 +210,7 @@ func (a *App) bring(ctx context.Context, session string) error {
 	if b == nil || w.Box == "" {
 		return nil
 	}
-	f := rights.Find(a.Config().Folders, w.Folder)
+	f := rights.Around(a.Config().Folders, w.Folder)
 	if f == nil || may(a.Config().Folders, w) != nil || rights.Least(rights.Of(f, w.Account).Write, wire.Yes) == wire.No {
 		return nil
 	}
@@ -239,18 +250,22 @@ func (a *App) bringAndTell(ctx context.Context, session string) {
 	}
 }
 
+// mayPush says whether a session may send its work out, as the folder says now.
+func (a *App) mayPush(w work) string {
+	list := a.Config().Folders
+	if may(list, w) != nil {
+		return wire.No
+	}
+	r := rights.Of(rights.Around(list, w.Folder), w.Account)
+	return rights.Least(r.Push, rights.Least(r.Write, wire.Yes))
+}
+
 // push sends the branch of a session to where its repository came from. The
 // app does that itself, so the sign-in never reaches the agent.
 func (a *App) push(session string, w work) (string, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), copyTime)
 	defer cancel()
-	level := func() string {
-		if f := rights.Find(a.Config().Folders, w.Folder); f != nil && may(a.Config().Folders, w) == nil {
-			r := rights.Of(f, w.Account)
-			return rights.Least(r.Push, rights.Least(r.Write, wire.Yes))
-		}
-		return wire.No
-	}
+	level := func() string { return a.mayPush(w) }
 	if level() == wire.No {
 		return "Pushing is not allowed in this folder.", false
 	}

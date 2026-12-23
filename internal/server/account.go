@@ -25,7 +25,7 @@ func (s *Server) account(l *link, folder, where, id, model, atWork string) (a *w
 	s.mu.Lock()
 	list := slices.Clone(l.hello.Accounts)
 	asks := map[string]bool{} // they need a yes of a person first
-	if f := rights.Find(l.hello.Rights, folder); f != nil {
+	if f := rights.Around(l.hello.Rights, folder); f != nil {
 		list = slices.DeleteFunc(list, func(a wire.Account) bool {
 			level := rights.Level(f, a.ID, rights.Real(&a, model))
 			asks[a.ID] = level == wire.Asks

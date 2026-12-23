@@ -54,7 +54,7 @@ func (a *App) routeFor(session string, agent bool) (*box.Route, error) {
 	if cfg.VPN == nil || agent && !cfg.VPN.All {
 		return box.Plain, nil
 	}
-	if f := rights.Find(cfg.Folders, a.works.get(session).Folder); f != nil && f.NoVPN {
+	if f := rights.Around(cfg.Folders, a.works.get(session).Folder); f != nil && f.NoVPN {
 		return box.Plain, nil
 	}
 	v, err := a.tunnel()

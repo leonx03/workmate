@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -22,7 +23,7 @@ func (h *Host) Compact(j Job, keep string) error {
 		}
 		return errors.New("there is no conversation to summarise yet")
 	}
-	return h.give(j, turn{text: keep, model: j.Model, effort: j.Effort, room: j.Room, compact: true})
+	return h.give(j, turn{text: keep, model: j.Model, effort: j.Effort, room: j.Room, compact: true, since: j.Since})
 }
 
 // measured takes the news of how full the conversation is. Small steps in the
@@ -169,8 +170,19 @@ func (c *claude) usage(l line, emit func(wire.Event)) {
 }
 
 // system takes what Claude Code says about a summary while it makes one.
-func (c *claude) system(l line, emit func(wire.Event)) {
+func (c *claude) system(l line, raw []byte, emit func(wire.Event)) {
 	switch {
+	case l.Subtype == "init":
+		var n numbers
+		json.Unmarshal(raw, &n)
+		c.r.gauge.who(n.Model, n.Version)
+	case l.Subtype == "api_retry":
+		var n numbers
+		json.Unmarshal(raw, &n)
+		if n.Code > 0 {
+			n.Fault = fmt.Sprint(n.Code, " ", n.Fault)
+		}
+		c.r.gauge.retry(n.Fault, n.Delay)
 	case l.Subtype == "status" && l.Status == "compacting":
 		c.failed = ""
 		emit(wire.Event{Kind: wire.Compacting})
@@ -232,7 +244,13 @@ func (c *claude) ended(problem string, emit func(wire.Event)) {
 type codexUsage struct {
 	Last struct {
 		Tokens int `json:"totalTokens"`
+		In     int `json:"inputTokens"`
+		Cache  int `json:"cachedInputTokens"`
+		Out    int `json:"outputTokens"`
 	} `json:"last"`
+	Total struct {
+		Tokens int `json:"totalTokens"`
+	} `json:"total"`
 	Size int `json:"modelContextWindow"`
 }
 

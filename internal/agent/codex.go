@@ -35,13 +35,14 @@ type codex struct {
 	waiting *turn               // the first message, until there is a thread
 	edits   map[string]string   // what a change of files holds, until it is asked
 	paths   map[string][]string // and which files
+	totals  map[string]int      // tokens that were counted, by thread
 	last    wire.Context        // how full the conversation is
 	summary *wire.Event         // that is being made
 	prefix  string              // makes the numbers of questions unique over restarts
 }
 
 func newCodex(r *run, j Job) *codex {
-	return &codex{r: r, job: j, calls: map[string]string{}, edits: map[string]string{}, paths: map[string][]string{}, prefix: fmt.Sprintf("codex-%d-", time.Now().UnixNano())}
+	return &codex{r: r, job: j, calls: map[string]string{}, edits: map[string]string{}, paths: map[string][]string{}, totals: map[string]int{}, prefix: fmt.Sprintf("codex-%d-", time.Now().UnixNano())}
 }
 
 type rpc struct {
@@ -70,8 +71,8 @@ func (c *codex) where() map[string]any {
 	}
 	m := map[string]any{"cwd": c.job.Folder, "approvalPolicy": "untrusted", "approvalsReviewer": "user", "sandbox": sandbox,
 		"config": map[string]any{"web_search": "disabled"}}
-	if c.job.Box != nil {
-		m["developerInstructions"] = boxNote
+	if b := c.job.brief(); b != "" {
+		m["developerInstructions"] = b
 	}
 	if c.job.Model != "" {
 		m["model"] = c.job.Model
@@ -93,6 +94,7 @@ func (c *codex) begin(t turn) error {
 	}
 	p := map[string]any{"threadId": c.thread, "input": []any{map[string]any{"type": "text", "text": t.text}}}
 	if t.model != "" {
+		c.r.gauge.who(t.model, "")
 		p["model"] = t.model
 	}
 	if t.effort != "" {
@@ -126,9 +128,14 @@ type codexLine struct {
 		Thread struct {
 			ID string `json:"id"`
 		} `json:"thread"`
+		Model  string `json:"model"`
+		Client string `json:"userAgent"`
 	} `json:"result"`
 	Params struct {
 		Thread    string          `json:"threadId"`
+		TurnID    string          `json:"turnId"`
+		Again     bool            `json:"willRetry"`
+		Fault     json.RawMessage `json:"error"`
 		ItemID    string          `json:"itemId"`
 		Request   json.RawMessage `json:"requestId"`
 		Delta     string          `json:"delta"`
@@ -188,11 +195,19 @@ func (c *codex) handle(raw []byte, emit func(wire.Event)) {
 		if main {
 			emit(wire.Event{Kind: wire.Delta, Text: p.Delta})
 		}
+	case "error":
+		if p.Again {
+			c.r.gauge.retry(faultName(p.Fault), 0)
+		}
 	case "thread/tokenUsage/updated":
+		c.count(p.Thread, p.TurnID, p.Usage)
 		if main {
 			c.usage(p.Usage, emit)
 		}
 	case "item/started", "item/completed":
+		if main && p.Item.Type != "userMessage" {
+			c.r.gauge.sign()
+		}
 		if p.Item.Type == "contextCompaction" {
 			if main {
 				c.compaction(l.Method == "item/completed", emit)
@@ -278,6 +293,9 @@ func (c *codex) result(l codexLine, emit func(wire.Event)) error {
 	switch method {
 	case "initialize":
 		c.r.sendLocked(rpc{Method: "initialized"})
+		_, version, _ := strings.Cut(l.Result.Client, "/")
+		version, _, _ = strings.Cut(version, " ")
+		c.r.gauge.who("", version)
 		if c.job.Conversation == "" {
 			m, tools := c.where(), []any{}
 			for _, t := range c.r.host.Tools {
@@ -296,10 +314,47 @@ func (c *codex) result(l codexLine, emit func(wire.Event)) error {
 			return errors.New("Codex did not start a conversation")
 		}
 		c.thread = l.Result.Thread.ID
+		c.r.gauge.who(l.Result.Model, "")
 		emit(wire.Event{Kind: wire.Agent, ID: c.thread, Account: c.r.account.ID})
 		return c.begin(*c.waiting)
 	}
 	return nil
+}
+
+// count adds the tokens of a request, also of the helpers that Codex started.
+// What it repeats about an earlier turn does not count.
+func (c *codex) count(thread, turn string, u codexUsage) {
+	c.r.mu.Lock()
+	old := thread == c.thread && turn != c.turn
+	c.r.mu.Unlock()
+	if !old && u.Total.Tokens != c.totals[thread] {
+		c.r.gauge.spent(u.Last.In, u.Last.Cache, u.Last.Out, 1)
+	}
+	c.totals[thread] = u.Total.Tokens
+}
+
+// faultName takes the name of a fault: a word, or the only key of an object
+// that may hold the status.
+func faultName(fault json.RawMessage) string {
+	var f struct {
+		Info json.RawMessage `json:"codexErrorInfo"`
+	}
+	json.Unmarshal(fault, &f)
+	raw, name := f.Info, ""
+	if json.Unmarshal(raw, &name) == nil && name != "" {
+		return name
+	}
+	var m map[string]struct {
+		Code int `json:"httpStatusCode"`
+	}
+	json.Unmarshal(raw, &m)
+	for name, x := range m {
+		if x.Code > 0 {
+			return fmt.Sprint(x.Code, " ", name)
+		}
+		return name
+	}
+	return "unknown"
 }
 
 func (c *codex) item(i codexItem, done, main bool, emit func(wire.Event)) {
@@ -353,6 +408,7 @@ func (c *codex) ask(id json.RawMessage, act Action, tool, text, detail string, e
 	c.r.mu.Lock()
 	defer c.r.mu.Unlock()
 	if may != wire.Asks {
+		c.r.gauge.decided(may)
 		c.answer("", id, may == wire.Yes)
 		return
 	}

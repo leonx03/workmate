@@ -37,6 +37,10 @@ type Gate struct {
 	// Route says which way out a connection takes: that of the agent itself,
 	// or that of a command. An error means none. Without it all go plain.
 	Route func(agent bool) (*Route, error)
+
+	// GitHub answers what a command asks of GitHub through the app, which has
+	// the sign-in.
+	GitHub http.Handler
 }
 
 func (g *Gate) route(agent bool) (*Route, error) {
@@ -45,6 +49,10 @@ func (g *Gate) route(agent bool) (*Route, error) {
 	}
 	return g.Route(agent)
 }
+
+// gitHub is the name that GitHub's own program asks for. It comes over a
+// socket in the sandbox and not as a request to a proxy.
+const gitHub = "api.github.com"
 
 // public accepts addresses on the internet. The computer itself, the network
 // at home and a private network such as Tailscale are not for a sandbox.
@@ -98,6 +106,8 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	switch {
+	case host == "" && !agent && r.Host == gitHub && g.GitHub != nil:
+		g.GitHub.ServeHTTP(w, r)
 	case host == "":
 		http.Error(w, "this is a proxy", http.StatusBadRequest)
 	case agent && host == OwnHost && g.Own != nil:

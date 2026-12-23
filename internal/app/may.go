@@ -133,10 +133,10 @@ func (a *App) know(f *wire.Folder, again bool, only ...string) {
 // may says why a session may not go on, if it may not. What asks first is fine
 // once a person said yes in this session.
 func may(list []wire.Folder, w work) error {
-	if err := allowed(list, w.Folder, w.Account, w.Model, w.Place); err != nil {
+	if err := allowed(list, w.Folder, w.Account, w.Real, w.Place); err != nil {
 		return err
 	}
-	if rights.Level(rights.Find(list, w.Folder), w.Account, w.Model) == wire.Asks && !slices.Contains(w.Uses, w.Account+" "+w.Model) {
+	if rights.Level(rights.Around(list, w.Folder), w.Account, w.Real) == wire.Asks && !slices.Contains(w.Uses, w.Account+" "+w.Real) {
 		return errNotYet
 	}
 	return nil
@@ -153,16 +153,16 @@ func (a *App) letIn(ctx context.Context, session string) error {
 		return err
 	}
 	name := a.accountName(w.Account)
-	if w.Model != "" {
-		name += " with " + w.Model
+	if w.Real != "" {
+		name += " with " + w.Real
 	}
-	if !a.ask(ctx, session, wire.Event{Tool: "Work in this folder", Text: name,
+	if !a.ask(ctx, session, wire.Event{Tool: "Start", Text: name,
 		Detail: name + " wants to work in:\n\n" + w.Folder + "\n\nIt can then read this folder and all that is below it, and its provider sees what it reads. Yes counts for this session."}) {
 		if ctx.Err() != nil {
 			return errors.New("Workmate stopped before there was an answer")
 		}
 		return errors.New(name + " may not work in this folder in this session")
 	}
-	a.works.change(session, func(w2 *work) { w2.Uses = append(slices.Clone(w2.Uses), w.Account+" "+w.Model) })
+	a.works.change(session, func(w2 *work) { w2.Uses = append(slices.Clone(w2.Uses), w.Account+" "+w.Real) })
 	return may(a.Config().Folders, a.works.get(session))
 }

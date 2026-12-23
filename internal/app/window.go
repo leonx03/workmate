@@ -86,7 +86,7 @@ func (a *App) Window(d Desktop) http.Handler {
 	mux.HandleFunc("GET /app/status", func(w http.ResponseWriter, r *http.Request) {
 		cfg := a.Config()
 		json.NewEncoder(w).Encode(map[string]any{"server": cfg.Server, "name": cfg.Name, "folders": cfg.Folders, "sandbox": a.sandboxState(), "vpn": a.vpnState(),
-			"link": a.LinkState(), "login": d.LoginURL() != "", "accounts": a.accounts(), "github": a.opt.GitHub.SignedIn(r.Context())})
+			"link": a.LinkState(), "login": d.LoginURL() != "", "accounts": a.accounts(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())})
 	})
 	mux.HandleFunc("POST /app/accounts", func(w http.ResponseWriter, r *http.Request) {
 		var q struct {
@@ -121,6 +121,22 @@ func (a *App) Window(d Desktop) http.Handler {
 		d.Open(fmt.Sprintf("https://github.com/%s/pull/%d", q.Repo, q.Number))
 		w.WriteHeader(http.StatusNoContent)
 	})
+	mux.HandleFunc("GET /app/notes", func(w http.ResponseWriter, r *http.Request) {
+		list, err := a.Drafts(r.Context())
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		json.NewEncoder(w).Encode(list)
+	})
+	mux.HandleFunc("POST /app/notes/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Keep bool }
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q); err != nil {
+			fail(w, err)
+			return
+		}
+		fail(w, a.Decide(r.Context(), r.PathValue("id"), q.Keep))
+	})
 	mux.HandleFunc("POST /app/server", func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ Name string }
 		json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q)
@@ -130,6 +146,13 @@ func (a *App) Window(d Desktop) http.Handler {
 		path, err := d.PickFolder("Choose a folder to link")
 		if err == nil && path != "" {
 			err = a.LinkFolder(path)
+		}
+		fail(w, err)
+	})
+	mux.HandleFunc("POST /app/folder/root", func(w http.ResponseWriter, r *http.Request) {
+		path, err := d.PickFolder("Choose your work folder")
+		if err == nil && path != "" {
+			err = a.SetRoot(path)
 		}
 		fail(w, err)
 	})
