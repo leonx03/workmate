@@ -446,8 +446,8 @@ func TestThePageEndsWithTheLatestState(t *testing.T) {
 		var all sync.WaitGroup
 		for _, pc := range pcs {
 			all.Go(func() {
-				body := strings.NewReader(fmt.Sprintf(`[{"path": "/x/%d"}]`, round))
-				n.srv.folders(httptest.NewRecorder(), httptest.NewRequest("POST", "/", body), caller{id: pc})
+				body := strings.NewReader(fmt.Sprintf(`[{"id": "a%d"}]`, round))
+				n.srv.accounts(httptest.NewRecorder(), httptest.NewRequest("POST", "/", body), caller{id: pc})
 			})
 		}
 		all.Wait()

@@ -179,6 +179,10 @@ A session may read the folder in which it started, and everything below that. Fo
 - The work folder, a disk, a home folder and what holds sign-ins cannot be deleted here.
 - A folder that is linked by itself has **Only unlink** as the first choice: it goes out of Workmate and its files stay.
 
+**Unlinking a folder** takes it out of the list on every open page at once, also if it has sessions. None of those is lost: they stand under [Archived at the end of the list](#folders-and-groups-in-the-list), and are back in their place when the folder is linked again. A session that is still at work has to be stopped first. The server remembers the paths of the linked folders of each computer, and nothing of their rules, so the folder also stays away while that computer is off.
+
+**A folder that is not on the disk** any more shows as not found, with a button to unlink it. Workmate never unlinks it by itself, because a disk that is not connected looks the same. The app looks once a minute, and when something goes wrong with a folder, whether the linked folders and those with a session are there. When the folder is back, the mark goes. A message in it stops with an error that says so. The work folder has no such button: you choose another one in Settings.
+
 **Its name.** A folder is called by its path from the outermost linked folder around it, in small letters, such as `work/shop`. Two folders on two computers with the same name are the same folder to Workmate: narrowings and [notes](#instructions-skills-and-memory) count for both.
 
 **From a session.** You can ask an agent to change the setup, for example "let my second account work here too". The agent has a tool to propose that. Workmate itself shows what would change, in its own words, and nothing happens before you approve. More rights can only be approved in the window of that computer; a phone can refuse them. An agent sees only the folders in which its own account can work, if need be after a question.
@@ -307,6 +311,8 @@ Each session shows its pull requests on GitHub, in the list and above the conver
 Sessions stand under the folder they work in, and a linked folder stands under the linked folder it is in. A session with its own copy stands under the folder that the copy was made from. The same path on two computers is one folder; each session says on which computer it is.
 
 The work folder stands first, with all folders in it, also without sessions. The computer tells what is in a folder when you unfold it, one level at a time, and nothing keeps that. Links do not show, and neither do folders that begin with a dot or that programs keep for themselves, such as `.workmate` and `node_modules`. A folder with a repository is where you work, so the list ends there: of what is in it, only folders with a session, with rules of their own or with a repository of their own show. The work folder itself always shows its folders. The gear of a folder opens [its settings](#linking-folders). The balloon opens the [coordinator](#coordinator-and-manager) of the folder. The + begins a session there, and on that page you can make a new folder in it. While the computer is off, only folders with sessions show.
+
+**Archived at the end of the list** holds the sessions that have no folder in the list any more: their folder is not linked on their computer, or they are archived and it is not on the disk. Each says which folder and computer it was. If the same folder is still linked on another computer, it stays in the list with the sessions of that computer.
 
 A session says at its top where it works: the real folder on the computer, in the sandbox or directly, where its own copy is, on which branch, and from which branch and commit that copy was made.
 

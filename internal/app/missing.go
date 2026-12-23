@@ -1,0 +1,89 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/leonx03/workmate/internal/rights"
+)
+
+const missingEvery = time.Minute
+
+// missing is what the server knows of folders that are not on this disk.
+type missing struct {
+	mu    sync.Mutex
+	told  []string
+	known bool // the server has it
+}
+
+// notFound lists the folders that are linked, have a session or were deleted,
+// and are not on the disk. Of folders in each other it gives the outer one. It
+// only looks: a disk that is not connected looks the same as a folder that went.
+func (a *App) notFound() []string {
+	cfg := a.Config()
+	look := []string{}
+	for _, f := range cfg.Folders {
+		look = append(look, f.Path)
+	}
+	for _, x := range cfg.Deleted {
+		look = append(look, x.Path)
+	}
+	a.works.mu.Lock()
+	for _, w := range a.works.all {
+		if w.Folder != "" {
+			look = append(look, w.Folder)
+		}
+	}
+	a.works.mu.Unlock()
+	slices.SortFunc(look, func(a, b string) int {
+		if len(a) != len(b) {
+			return len(a) - len(b)
+		}
+		return strings.Compare(a, b)
+	})
+	out := []string{}
+	for _, path := range slices.Compact(look) {
+		if rights.Around(cfg.Folders, path) == nil || slices.ContainsFunc(out, func(up string) bool { return within(up, path) }) {
+			continue
+		}
+		if st, err := os.Stat(path); err != nil && !errors.Is(err, fs.ErrPermission) || err == nil && !st.IsDir() {
+			out = append(out, path)
+		}
+	}
+	return out
+}
+
+// tellMissing tells the server which folders are not there, if that changed. An
+// older server does not know this message, and then nothing is marked.
+func (a *App) tellMissing(ctx context.Context, again bool) {
+	m := &a.missing
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if again {
+		m.known = false
+	}
+	if a.LinkState() != Linked {
+		return
+	}
+	now := a.notFound()
+	if m.known && slices.Equal(m.told, now) {
+		return
+	}
+	if b, err := json.Marshal(now); err == nil {
+		m.told, m.known = now, a.post(ctx, "/api/app/missing", b) == nil
+	}
+}
+
+func (a *App) watchMissing(ctx context.Context) {
+	for ctx.Err() == nil {
+		pause(ctx, missingEvery)
+		a.tellMissing(ctx, false)
+	}
+}

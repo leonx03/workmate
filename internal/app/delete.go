@@ -195,6 +195,7 @@ func move(from, to string) error {
 // DeleteFolder takes a folder away, after a person at this computer saw what is
 // in it. The sessions are those that the window archives with it.
 func (a *App) DeleteFolder(ctx context.Context, path string, sessions []string) error {
+	defer func() { go a.tellMissing(context.Background(), false) }()
 	a.setup.Lock()
 	defer a.setup.Unlock()
 	if err := a.deletable(path); err != nil {
@@ -292,6 +293,7 @@ func (a *App) deleted(id string) (Deleted, error) {
 
 // PutBack brings a deleted folder back, with its rules.
 func (a *App) PutBack(id string) (Deleted, error) {
+	defer func() { go a.tellMissing(context.Background(), false) }()
 	a.setup.Lock()
 	defer a.setup.Unlock()
 	x, err := a.deleted(id)
@@ -341,6 +343,7 @@ func (a *App) known(f *wire.Folder) {
 
 // RemoveDeleted removes a deleted folder for good.
 func (a *App) RemoveDeleted(id string) error {
+	defer func() { go a.tellMissing(context.Background(), false) }()
 	a.setup.Lock()
 	defer a.setup.Unlock()
 	x, err := a.deleted(id)
@@ -426,6 +429,17 @@ func (a *App) ChangeHere(c wire.Change) error {
 			return err
 		}
 		changes = slices.Insert(changes, 0, wire.Change{Folder: c.Folder, What: wire.Link, To: wire.Yes})
+	}
+	if c.What == wire.Link && c.To == wire.No {
+		if next, _, err := rights.Apply(list, c); err == nil {
+			leave := slices.DeleteFunc(a.sessionsIn(c.Folder), func(id string) bool {
+				folder := a.works.get(id).Folder
+				return rights.Around(list, folder) == nil || rights.Around(next, folder) != nil
+			})
+			if len(a.busyIn(leave)) > 0 {
+				return errors.New("a session is still at work in this folder; stop it first")
+			}
+		}
 	}
 	return a.Change(a.Config().Name, true, true, changes...)
 }

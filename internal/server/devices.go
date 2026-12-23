@@ -26,6 +26,8 @@ type device struct {
 	Computer bool      `json:"computer"`
 	Addrs    []string  `json:"addrs,omitempty"`
 	Added    time.Time `json:"added"`
+	Linked   []string  `json:"linked,omitzero"`   // its folders, also while it is off
+	Missing  []string  `json:"missing,omitempty"` // those that are not on its disk
 	Waiting  bool      `json:"-"`
 }
 
@@ -151,6 +153,41 @@ func (d *devices) addrs(id string, list []string) error {
 	}
 	x.Addrs = list
 	return d.saveLocked()
+}
+
+// linked remembers the paths of the linked folders of a computer, and nothing of
+// their rules. So a page knows that a folder went, also while it is off.
+func (d *devices) linked(id string, list []string) error {
+	return d.keep(id, func(x *device) *[]string { return &x.Linked }, list)
+}
+
+// missing remembers which folders are not on the disk of a computer.
+func (d *devices) missing(id string, list []string) error {
+	return d.keep(id, func(x *device) *[]string { return &x.Missing }, list)
+}
+
+func (d *devices) keep(id string, at func(*device) *[]string, list []string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	x := d.all[id]
+	if x == nil {
+		return errNoDevice
+	}
+	old := at(x)
+	if *old != nil && slices.Equal(*old, list) {
+		return nil
+	}
+	*old = append([]string{}, list...)
+	return d.saveLocked()
+}
+
+func (d *devices) places(id string) (linked, missing []string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if x := d.all[id]; x != nil {
+		return x.Linked, x.Missing
+	}
+	return nil, nil
 }
 
 // runsAgents reports whether an address belongs to a linked computer. A

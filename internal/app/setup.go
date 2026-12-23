@@ -280,7 +280,10 @@ func (a *App) replace(by, session string, now []wire.Folder, text []string) erro
 		return err
 	}
 	a.enforce(old.Folders, now)
-	go a.tellFolders(context.Background())
+	go func() {
+		a.tellFolders(context.Background())
+		a.tellMissing(context.Background(), false)
+	}()
 	a.repos.pending.Go(func() { a.getRepos(context.Background()) })
 	if slices.ContainsFunc(now, func(f wire.Folder) bool { return f.Sandbox }) {
 		go a.prepareSandbox()

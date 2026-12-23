@@ -160,6 +160,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/app/memory", s.computer(s.memory))
 	s.mux.HandleFunc("POST /api/folders", s.viewer(s.narrow))
 	s.mux.HandleFunc("POST /api/app/folders", s.computer(s.folders))
+	s.mux.HandleFunc("POST /api/app/missing", s.computer(s.missing))
 	s.mux.HandleFunc("POST /api/app/cuts", s.computer(s.narrowed))
 	s.mux.HandleFunc("POST /api/app/ping", s.computer(func(w http.ResponseWriter, r *http.Request, _ caller) { w.WriteHeader(http.StatusNoContent) }))
 }
@@ -296,6 +297,7 @@ func (s *Server) state() wire.State {
 			continue
 		}
 		c := wire.Computer{ID: d.ID, Name: d.Name, Folders: []string{}, Accounts: []wire.Account{}}
+		c.Linked, c.Missing = s.devices.places(d.ID)
 		if l := s.computers[d.ID]; l != nil {
 			c.OS, c.Online, c.Folders, c.Accounts, c.Rights, c.Memory, c.Looks, c.Far = l.hello.OS, true, l.hello.Folders, l.hello.Accounts, l.hello.Rights, l.hello.Memory, l.hello.Looks, l.hello.Far
 		}
@@ -541,6 +543,10 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 	l := s.linkOf(sum.Computer)
 	if l == nil {
 		off(w)
+		return
+	}
+	if !s.isLinked(l, sum.Folder) {
+		http.Error(w, "the folder of this session is not linked on that computer any more; link it again to go on", http.StatusConflict)
 		return
 	}
 	if q.Account == "" {
@@ -812,7 +818,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, "unreadable request", http.StatusBadRequest)
 		return
 	}
-	if err := s.devices.addrs(c.id, hello.Addrs); err != nil {
+	if err := errors.Join(s.devices.addrs(c.id, hello.Addrs), s.devices.linked(c.id, hello.Folders)); err != nil {
 		fail(w, err)
 		return
 	}

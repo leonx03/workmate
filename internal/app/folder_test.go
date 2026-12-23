@@ -4,25 +4,36 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
 // linkTo connects an app with one linked folder to a made-up server.
-func linkTo(t *testing.T, a *App, dir string, link, folders http.HandlerFunc) {
+func linkTo(t *testing.T, a *App, dir string, folders http.HandlerFunc, missing chan []string) {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/me", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("{}")) })
 	mux.HandleFunc("GET /api/app/link", func(w http.ResponseWriter, r *http.Request) {
-		link(w, r)
 		w.WriteHeader(http.StatusOK)
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 	})
 	mux.HandleFunc("POST /api/app/folders", folders)
+	mux.HandleFunc("POST /api/app/missing", func(w http.ResponseWriter, r *http.Request) {
+		var list []string
+		json.NewDecoder(r.Body).Decode(&list)
+		if missing != nil {
+			missing <- list
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -35,37 +46,13 @@ func linkTo(t *testing.T, a *App, dir string, link, folders http.HandlerFunc) {
 	t.Cleanup(func() { <-done })
 }
 
-func TestAFolderUnlinkedWhileConnecting(t *testing.T) {
-	a, home := newApp(t)
-	dir, told := folder(t, home, "work"), make(chan []wire.Folder, 10)
-	linkTo(t, a, dir, func(http.ResponseWriter, *http.Request) {
-		// What the app said of itself is on its way, with the folder in it.
-		if err := a.Change("me", true, false, wire.Change{Folder: dir, What: wire.Link, To: wire.No}); err != nil {
-			t.Error(err)
-		}
-	}, func(w http.ResponseWriter, r *http.Request) {
-		var list []wire.Folder
-		json.NewDecoder(r.Body).Decode(&list)
-		told <- list
-		w.WriteHeader(http.StatusNoContent)
-	})
-	select {
-	case list := <-told:
-		if len(list) != 0 {
-			t.Errorf("%+v", list)
-		}
-	case <-time.After(5 * time.Second):
-		t.Error("the server still thinks that the folder is linked")
-	}
-}
-
 func TestNewsAboutFoldersThatDoesNotArrive(t *testing.T) {
 	a, home := newApp(t)
 	dir, again := folder(t, home, "work"), make(chan bool, 10)
 	a.relink = func() { again <- true }
-	linkTo(t, a, dir, func(http.ResponseWriter, *http.Request) {}, func(w http.ResponseWriter, _ *http.Request) {
+	linkTo(t, a, dir, func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "no", http.StatusBadGateway)
-	})
+	}, nil)
 	for a.LinkState() != Linked && t.Context().Err() == nil {
 		time.Sleep(time.Millisecond)
 	}
@@ -76,5 +63,68 @@ func TestNewsAboutFoldersThatDoesNotArrive(t *testing.T) {
 	case <-again:
 	case <-time.After(5 * time.Second):
 		t.Error("the app leaves the server with the old folders")
+	}
+}
+
+// A folder that is not on the disk is told and never unlinked, and told again
+// when it is back.
+func TestAFolderThatIsNotOnTheDisk(t *testing.T) {
+	a, home := newApp(t)
+	dir, missing := folder(t, home, "work"), make(chan []string, 10)
+	linkTo(t, a, dir, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }, missing)
+	a.works.change("s1", func(w *work) { w.Folder = folder(t, dir, "shop") })
+	hears := func(what string, want ...string) {
+		t.Helper()
+		select {
+		case got := <-missing:
+			if !slices.Equal(got, want) {
+				t.Errorf("%s: %q", what, got)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("nothing told: " + what)
+		}
+	}
+	hears("at first")
+	away := filepath.Join(home, "away")
+	if err := os.Rename(dir, away); err != nil {
+		t.Fatal(err)
+	}
+	a.tellMissing(t.Context(), false)
+	hears("the disk is away", dir)
+	if err := a.workable(dir); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Error(err)
+	}
+	if rights.Find(a.Config().Folders, dir) == nil {
+		t.Error("unlinked by itself")
+	}
+	if err := os.Rename(away, dir); err != nil {
+		t.Fatal(err)
+	}
+	a.tellMissing(t.Context(), false)
+	hears("it is back")
+	if err := os.Remove(filepath.Join(dir, "shop")); err != nil {
+		t.Fatal(err)
+	}
+	a.tellMissing(t.Context(), false)
+	hears("the folder of a session", filepath.Join(dir, "shop"))
+	a.tellMissing(t.Context(), false)
+	if len(missing) != 0 {
+		t.Error("the same is told again")
+	}
+}
+
+func TestAFolderWithASessionAtWorkStaysLinked(t *testing.T) {
+	m := newMemoryTest(t, 16<<30)
+	dir := m.Config().Folders[0].Path
+	m.say(t.Context(), "session1", "think")
+	m.until("it is at work", func() bool { return len(m.busyIn(m.sessionsIn(dir))) == 1 })
+	unlink := wire.Change{Folder: dir, What: wire.Link, To: wire.No}
+	if err := m.ChangeHere(unlink); err == nil || rights.Find(m.Config().Folders, dir) == nil {
+		t.Errorf("unlinked under a session at work: %v", err)
+	}
+	m.opt.Agent.Stop("session1")
+	m.until("it stopped", func() bool { return len(m.opt.Agent.Live()) == 0 })
+	if err := m.ChangeHere(unlink); err != nil || rights.Find(m.Config().Folders, dir) != nil {
+		t.Errorf("at rest: %v", err)
 	}
 }

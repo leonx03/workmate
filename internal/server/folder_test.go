@@ -3,7 +3,9 @@ package server
 import (
 	"bufio"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
@@ -134,5 +136,70 @@ func TestMoreRightsAreOnlyApprovedAtTheComputer(t *testing.T) {
 	}
 	if got := answer(false); got != 204 {
 		t.Errorf("refused on a phone: %d", got)
+	}
+}
+
+// A page has to know that a folder went, also while its computer is off and
+// after the server started again. A session at work holds it.
+func TestUnlinkingAFolder(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("phone", "")
+	zero := int64(0)
+	shop := "/home/me/Shop"
+	cmds, cut := n.connect("pc", "key", withFolder(&zero))
+	at := func(s *Server) wire.Computer {
+		for _, c := range s.state().Computers {
+			if c.ID == pc {
+				return c
+			}
+		}
+		t.Fatal("no computer")
+		return wire.Computer{}
+	}
+	if c := at(n.srv); !slices.Equal(c.Linked, []string{shop}) {
+		t.Fatalf("%+v", c)
+	}
+	n.do("phone", "", "POST", "/api/sessions", map[string]string{"computer": pc, "folder": shop, "account": "a", "text": "go"})
+	c := command(t, cmds)
+	unlink := func() int {
+		return n.do("phone", "", "POST", "/api/folders", map[string]string{"computer": pc, "folder": shop, "what": wire.Link, "to": wire.No})
+	}
+	if got := unlink(); got != 409 {
+		t.Errorf("with a session at work: %d", got)
+	}
+	n.do("pc", "key", "POST", "/api/app/events", []wire.Posted{{Session: c.Session, Event: wire.Event{Kind: wire.Got, ID: wire.User + ":" + c.ID, Src: "r", N: 1}}, {Session: c.Session, Event: wire.Event{Kind: wire.Done, Src: "r", N: 2}}})
+	if got := unlink(); got != 204 {
+		t.Errorf("at rest: %d", got)
+	}
+	if got := n.do("pc", "key", "POST", "/api/app/missing", []string{shop}); got != 204 {
+		t.Error(got)
+	}
+	if c := at(n.srv); !slices.Equal(c.Missing, []string{shop}) {
+		t.Errorf("not marked: %+v", c)
+	}
+	n.do("pc", "key", "POST", "/api/app/missing", []string{})
+	n.do("pc", "key", "POST", "/api/app/folders", []wire.Folder{})
+	if got := n.do("phone", "", "POST", "/api/sessions/"+c.Session+"/messages", map[string]string{"text": "more"}); got != 409 {
+		t.Errorf("a message in an unlinked folder: %d", got)
+	}
+	cut()
+	for range 200 {
+		if !at(n.srv).Online {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	again, err := New(n.srv.opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []*Server{n.srv, again} {
+		if c := at(s); c.Online || c.Linked == nil || len(c.Linked) != 0 || len(c.Missing) != 0 {
+			t.Errorf("while it is off: %+v", c)
+		}
+		if _, err := s.store.Session(c.Session); err != nil {
+			t.Error("the session is lost: ", err)
+		}
 	}
 }
