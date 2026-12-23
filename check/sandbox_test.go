@@ -49,6 +49,9 @@ func newRoom(t *testing.T) *room {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
+	// An update replaces the agents of this computer, and the end of a test would
+	// stop it halfway. The next tests then find no agent.
+	t.Setenv("DISABLE_AUTOUPDATER", "1")
 	srv, err := server.New(server.Options{Dir: t.TempDir(), HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
 		id := r.Header.Get("X-Peer")
 		return wire.Peer{ID: id, Name: id, Owner: "me", Addr: "addr-of-" + id}, nil
