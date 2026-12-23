@@ -162,11 +162,17 @@ func (s *session) apply(ev wire.Event, size int64) {
 	switch ev.Kind {
 	case wire.Created:
 		s.sum.Title, s.sum.Computer, s.sum.Folder, s.sum.Place = ev.Text, ev.Computer, ev.Folder, ev.Place
+		s.sum.Role, s.sum.Parent = ev.Role, ev.From
 	case wire.User:
 		if ev.Account != s.sum.Account {
 			s.sum.Context = nil // the other one starts anew
 		}
 		s.sum.Account, s.sum.Model, s.sum.Effort, s.sum.Auto, s.sum.Own = ev.Account, ev.Model, ev.Effort, ev.Auto, ev.Own
+		if s.sum.Asker = ev.From; ev.From == "" {
+			s.sum.Alone = 0
+		} else {
+			s.sum.Alone++
+		}
 		if s.sum.State != wire.Asking {
 			s.sum.State = wire.Running
 		}
@@ -224,6 +230,14 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.agent, s.agentOf = ev.ID, ev.Account
 	case wire.Branch:
 		s.sum.Branch = ev.Text
+		if ev.Folder != "" {
+			s.sum.Dir = ev.Folder
+		}
+		if ev.Detail != "" {
+			s.sum.Base = ev.Detail
+		}
+	case wire.Tasks:
+		s.sum.Tasks = ev.Tasks
 	case wire.PRs:
 		s.sum.PRs = ev.PRs
 	case wire.Done, wire.Stopped:
@@ -265,8 +279,8 @@ func (s *Store) Create(row wire.Session, text, by string) (string, []wire.Event,
 	id := NewID()
 	ses := fresh(filepath.Join(s.dir, id+".jsonl"), id)
 	evs, err := ses.add([]wire.Event{
-		{Kind: wire.Created, Text: row.Title, Computer: row.Computer, Folder: row.Folder, Place: row.Place},
-		{Kind: wire.User, ID: NewID(), Text: text, By: by, Account: row.Account, Model: row.Model, Effort: row.Effort, Auto: row.Auto, Own: row.Own},
+		{Kind: wire.Created, Text: row.Title, Computer: row.Computer, Folder: row.Folder, Place: row.Place, Role: row.Role, From: row.Parent},
+		{Kind: wire.User, ID: NewID(), Text: text, By: by, Account: row.Account, Model: row.Model, Effort: row.Effort, Auto: row.Auto, Own: row.Own, From: row.Parent},
 	})
 	if err != nil {
 		return "", nil, err
@@ -488,6 +502,38 @@ func (s *Store) Events(id string, after, before int64, limit int) ([]wire.Event,
 		out = append(out, ev)
 	}
 	return out, nil
+}
+
+// Walk reads a whole session, one event at a time, so that a long one does not
+// have to fit in memory. What is added meanwhile does not come along.
+func (s *Store) Walk(id string, each func(wire.Event)) error {
+	ses, err := s.get(id)
+	if err != nil {
+		return err
+	}
+	ses.mu.Lock()
+	size, gone := ses.size, ses.gone
+	ses.mu.Unlock()
+	if gone {
+		return ErrUnknown
+	}
+	f, err := os.Open(ses.path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	r := bufio.NewReaderSize(io.LimitReader(f, size), 64<<10)
+	for seq := int64(1); ; seq++ {
+		line, err := r.ReadBytes('\n')
+		if err == io.EOF {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		ev := decode(line)
+		ev.Seq = seq
+		each(ev)
+	}
 }
 
 // Session returns one row.

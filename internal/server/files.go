@@ -237,7 +237,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, c caller) {
 	s.mu.Lock()
 	list := l.hello.Rights
 	s.mu.Unlock()
-	if rights.Find(list, path) == nil {
+	if rights.Around(list, path) == nil {
 		http.Error(w, "this folder is not linked", http.StatusBadRequest)
 		return
 	}
@@ -270,21 +270,37 @@ func (s *Server) atWorkOn(id string, c caller) (sum wire.Session, l *link, err e
 	return sum, l, nil
 }
 
-// reach lists the linked folders whose shared files a session may use: its own
-// and those in it, where its account may work. The names are for the files.
-func (s *Server) reach(sum wire.Session, l *link) (here string, names map[string]string) {
+// reach says whose shared files a session may use: those of its own folder and
+// of what is in it. The rights of the nearest linked folder count, so its
+// account must have a place there. The names are those for the files.
+func (s *Server) reach(sum wire.Session, l *link) (here string, may func(name string) bool) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	names = map[string]string{}
-	for _, f := range l.hello.Rights {
-		if _, in := f.Who[sum.Account]; in && rights.Within(sum.Folder, f.Path) {
-			names[rights.Name(l.hello.Rights, f.Path)] = f.Path
-			if f.Path == sum.Folder {
-				here = rights.Name(l.hello.Rights, f.Path)
-			}
-		}
+	list := l.hello.Rights
+	s.mu.Unlock()
+	if rights.Around(list, sum.Folder) == nil {
+		return "", func(string) bool { return false }
 	}
-	return here, names
+	here = rights.Name(list, sum.Folder)
+	may = func(name string) bool {
+		if name != here && !strings.HasPrefix(name, here+"/") {
+			return false
+		}
+		most, ok := -1, false
+		for _, f := range list {
+			at := rights.Name(list, f.Path)
+			if len(at) < most || name != at && !strings.HasPrefix(name, at+"/") {
+				continue
+			}
+			_, in := f.Who[sum.Account]
+			ok = in && (ok || len(at) > most) // folders with one name must all allow it
+			most = len(at)
+		}
+		return ok
+	}
+	if !may(here) {
+		here = ""
+	}
+	return here, may
 }
 
 func (s *Server) appFiles(w http.ResponseWriter, r *http.Request, c caller) {
@@ -293,8 +309,8 @@ func (s *Server) appFiles(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	_, names := s.reach(sum, l)
-	reply(w, slices.DeleteFunc(s.files.all(), func(x wire.File) bool { return names[x.Folder] == "" }))
+	_, may := s.reach(sum, l)
+	reply(w, slices.DeleteFunc(s.files.all(), func(x wire.File) bool { return !may(x.Folder) }))
 }
 
 func (s *Server) appTake(w http.ResponseWriter, r *http.Request, c caller) {
@@ -303,9 +319,9 @@ func (s *Server) appTake(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	_, names := s.reach(sum, l)
+	_, may := s.reach(sum, l)
 	x, ok := s.files.get(r.PathValue("id"))
-	if !ok || names[x.Folder] == "" {
+	if !ok || !may(x.Folder) {
 		http.Error(w, "there is no such shared file for this session", http.StatusNotFound)
 		return
 	}
@@ -323,11 +339,11 @@ func (s *Server) appShare(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	here, names := s.reach(sum, l)
+	here, may := s.reach(sum, l)
 	if f := q.Get("folder"); f != "" {
 		here = strings.ToLower(f)
 	}
-	if here == "" || names[here] == "" {
+	if here == "" || !may(here) {
 		http.Error(w, "a session only shares files in its own folder and the folders in it", http.StatusForbidden)
 		return
 	}

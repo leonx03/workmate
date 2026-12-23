@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"runtime"
 	"slices"
@@ -57,12 +59,15 @@ func newMemoryTest(t *testing.T, free uint64) *memoryTest {
 	m := &memoryTest{t: t}
 	m.free.Store(free)
 	host := &agent.Host{Claude: self, Env: []string{actsAsAgent + "=1"}}
-	m.App, err = Open(Options{Dir: t.TempDir(), Agent: host, Memory: func() (memory.Room, error) {
+	server := httptest.NewServer(http.NotFoundHandler()) // one without notes
+	t.Cleanup(server.Close)
+	m.App, err = Open(Options{Dir: t.TempDir(), Client: server.Client(), Agent: host, Memory: func() (memory.Room, error) {
 		return memory.Room{Free: m.free.Load(), Total: 16 << 30}, nil
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	m.cfg.Server = strings.TrimPrefix(server.URL, "http://")
 	folder := t.TempDir()
 	m.cfg.Folders = []wire.Folder{{Path: folder, Direct: true, Who: map[string]wire.Rule{"default": {}}}}
 	t.Cleanup(func() {
@@ -181,8 +186,9 @@ func TestTheLargestStopsWhenMemoryRunsOut(t *testing.T) {
 	host := m.opt.Agent
 	m.say(t.Context(), "small00001", "think")
 	m.say(t.Context(), "large00001", "hog")
-	m.until("one uses much", func() bool { return host.Memory()["large00001"] > blame })
-	if n := host.Memory()["small00001"]; n == 0 || n > 200<<20 {
+	// Either of them can be the first to start.
+	m.until("one uses much and one a little", func() bool { use := host.Memory(); return use["large00001"] > blame && use["small00001"] > 0 })
+	if n := host.Memory()["small00001"]; n > 200<<20 {
 		t.Errorf("the small one uses %d MB", n>>20)
 	}
 	ctx, cancel := context.WithCancel(t.Context())

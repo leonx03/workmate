@@ -49,7 +49,7 @@ func (a *App) useComputer(session string, w work, input json.RawMessage) (string
 		return "unreadable input", false
 	}
 	if q.Do == wire.FarRun || q.Do == wire.FarStart {
-		f := rights.Find(a.Config().Folders, w.Folder)
+		f := rights.Around(a.Config().Folders, w.Folder)
 		if f == nil || rights.Least(f.Who[w.Account].Run, f.Who[w.Account].Write) == wire.No {
 			return "This account may not run commands in this folder, so it may not do that elsewhere either.", false
 		}

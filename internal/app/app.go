@@ -76,10 +76,12 @@ type App struct {
 	look   chan struct{}           // asks for a fresh look at the usage
 	works  works
 	boxes  sandboxes
+	repos  repos
 	memory waiting
 	setup  sync.Mutex // held while the setup changes
 	cuts   sync.Mutex
 	fars   fars
+	files  noteFiles
 }
 
 // States of the connection.
@@ -149,6 +151,9 @@ func Open(opt Options) (*App, error) {
 	opt.Agent.Mark = hex.EncodeToString(sum[:6])
 	opt.Agent.Decide, opt.Agent.Tools, opt.Agent.Call = a.decide, tools, a.call
 	opt.Agent.Emit = func(session string, ev wire.Event) {
+		if ev.Turn != nil {
+			ev.Turn.Memory = a.memory.peak(session)
+		}
 		a.outbox.add(session, ev)
 		a.notice(session, ev)
 		if ev.Kind == wire.Done {
@@ -259,9 +264,11 @@ func (a *App) Run(ctx context.Context) {
 	})
 	wg.Go(func() { a.watchUsage(ctx) })
 	wg.Go(func() { a.watchPRs(ctx) })
+	wg.Go(func() { a.watchFiles(ctx) })
 	if slices.ContainsFunc(a.Config().Folders, func(f wire.Folder) bool { return f.Sandbox }) {
 		go a.prepareSandbox()
 	}
+	wg.Go(func() { a.getRepos(ctx) })
 	wg.Go(func() { a.updateAgents(ctx) })
 	for ctx.Err() == nil {
 		one, cancel := context.WithCancel(ctx)
@@ -330,7 +337,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	a.outbox.drained(ctx)
 	cfg := a.Config()
 	hello := wire.Hello{Name: cfg.Name, OS: runtime.GOOS, Version: a.opt.Version, Folders: []string{}, Live: append(a.preparing(), a.opt.Agent.Live()...), Addrs: a.addrs(), Accounts: a.accounts(), Memory: a.Memory()}
-	hello.Rights, hello.Cut = cfg.Folders, cfg.Cut
+	hello.Rights, hello.Cut, hello.Looks = cfg.Folders, cfg.Cut, true
 	hello.Far, hello.Doing = cfg.Far, a.fars.doing()
 	if hello.Rights == nil {
 		hello.Rights = []wire.Folder{}
@@ -402,6 +409,10 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	if a.far(ctx, c) {
 		return
 	}
+	if c.Type == wire.Look || c.Type == wire.Make {
+		go a.lookIn(ctx, c) // a disk can be slow
+		return
+	}
 	if c.Type == "stop" {
 		a.memory.stop(c.Session)
 		a.opt.Agent.Interrupt(c.Session)
@@ -411,7 +422,7 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	a.mu.Lock()
 	again := a.taken[c.Session+id]
 	a.taken[c.Session+id] = true
-	job := agent.Job{Session: c.Session, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History}
+	job := agent.Job{Session: c.Session, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History, Since: time.Now(), Tools: leadTools(c.Role)}
 	if c.Room != nil {
 		job.Room = *c.Room
 	}
@@ -442,11 +453,7 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		if i < 0 {
 			err = errors.New("this account is not on this computer any more")
 		} else if err == nil {
-			if real, e := a.linkable(c.Folder); e != nil {
-				err = e
-			} else if real != c.Folder {
-				err = errors.New("this folder is now a link to another one; link it again")
-			}
+			err = a.workable(c.Folder)
 		}
 		if err == nil {
 			a.prepare(ctx, c, job)

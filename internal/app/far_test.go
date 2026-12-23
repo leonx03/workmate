@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -151,7 +152,7 @@ func (n *network) session(phone *http.Client, a *App, dir, account string) strin
 		return code == 200
 	})
 	eventually(n.t, "at work: "+text, func() bool {
-		return len(a.opt.Agent.Live()) > 0 && a.works.get(made.ID).Folder != "" && a.opt.Agent.Ready(made.ID, account)
+		return len(a.opt.Agent.Live()) > 0 && a.works.get(made.ID).Folder != "" && a.opt.Agent.Ready(made.ID, account, "")
 	})
 	return made.ID
 }
@@ -464,6 +465,13 @@ func TestSharedFiles(t *testing.T) {
 	for _, d := range []string{top, left, right} {
 		linkDirect(t, a, d)
 	}
+	shut := folder(t, left, "deep", "shut")
+	if err := a.LinkFolder(shut); err != nil { // for own models only
+		t.Fatal(err)
+	}
+	if err := a.Change("me", true, false, wire.Change{Folder: shut, Account: "c", What: wire.Who, To: wire.No}); err != nil {
+		t.Fatal(err)
+	}
 	sLeft, sRight, sTop := n.session(phone, a, left, "c"), n.session(phone, a, right, "c"), n.session(phone, a, top, "c")
 	share := func(s, name, text string, more map[string]any) result {
 		p := filepath.Join(a.works.get(s).Folder, name)
@@ -499,6 +507,30 @@ func TestSharedFiles(t *testing.T) {
 	json.NewDecoder(resp.Body).Decode(&st.Files)
 	if _, code, _ := a.fetch(t.Context(), "GET", "/api/app/files/"+st.Files[0].ID+"?session="+sRight, nil); code != 404 {
 		t.Errorf("by its id: %d", code)
+	}
+
+	// A folder that is not linked itself has its own files too. Where the
+	// account may not work, they stay closed from above.
+	deep := folder(t, left, "deep")
+	sDeep := n.session(phone, a, deep, "c")
+	if r := share(sDeep, "d.txt", "deep", nil); !r.ok {
+		t.Errorf("%+v", r)
+	}
+	if r := get(t, use(a, sDeep, "shared_files", map[string]any{"do": "take", "name": "d.txt"})); !r.ok {
+		t.Errorf("%+v", r)
+	}
+	if got := list(sDeep); strings.Contains(got, "a.txt") || !strings.Contains(got, "d.txt") {
+		t.Errorf("a folder in it sees %q", got)
+	}
+	if got := list(sRight); strings.Contains(got, "d.txt") {
+		t.Errorf("a folder beside it sees %q", got)
+	}
+	if got := list(sTop); !strings.Contains(got, "folder top/left/deep") {
+		t.Errorf("from the top: %q", got)
+	}
+	os.WriteFile(filepath.Join(top, "s.txt"), []byte("x"), 0o600)
+	if r := get(t, use(a, sTop, "shared_files", map[string]any{"do": "share", "path": "s.txt", "folder": "top/left/deep/shut"})); r.ok || !strings.Contains(r.text, "only shares files in its own folder") {
+		t.Errorf("closed, and still: %+v", r)
 	}
 
 	// Only the session that made a file replaces it.
@@ -548,8 +580,9 @@ func TestSharedFiles(t *testing.T) {
 	// People: anyone linked reads, a computer with agents does not delete.
 	id := st.Files[0].ID
 	resp, _, _ = a.fetch(t.Context(), "GET", "/api/app/files?session="+sLeft, nil)
+	st.Files = nil
 	json.NewDecoder(resp.Body).Decode(&st.Files)
-	id = st.Files[0].ID
+	id = st.Files[slices.IndexFunc(st.Files, func(x wire.File) bool { return x.Name == "a.txt" })].ID
 	if _, code, _ := a.fetch(t.Context(), "DELETE", "/api/files/"+id, nil); code != 403 {
 		t.Errorf("deleted by a computer: %d", code)
 	}

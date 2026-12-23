@@ -1,0 +1,288 @@
+package server
+
+import (
+	"cmp"
+	"net/http"
+	"regexp"
+	"slices"
+	"time"
+
+	"github.com/leonx03/workmate/internal/store"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// The diagnosis of a session is made from its own steps when somebody asks for
+// it. Nothing is kept twice, and it costs nothing while nobody looks. What
+// comes out holds no text of the conversation.
+
+const (
+	reportTurns = 100                // at most, in one report
+	fleetFor    = 7 * 24 * time.Hour // how far the overview looks back
+)
+
+// diagnosis collects the turns of one session.
+type diagnosis struct {
+	open  []*wire.Diagnosis // messages that have no end yet, in order
+	each  func(*wire.Diagnosis)
+	took  map[string]bool // messages the computer took
+	ids   map[*wire.Diagnosis]string
+	names map[string]string // tools that are at work
+	asks  map[string]bool
+	last  wire.Event // the last message
+	full  *wire.Context
+}
+
+func newDiagnosis(each func(*wire.Diagnosis)) *diagnosis {
+	return &diagnosis{each: each, took: map[string]bool{}, ids: map[*wire.Diagnosis]string{}, names: map[string]string{}, asks: map[string]bool{}}
+}
+
+func (d *diagnosis) add(ev wire.Event) {
+	var now *wire.Diagnosis
+	if len(d.open) > 0 {
+		now = d.open[0]
+	}
+	switch ev.Kind {
+	case wire.User, wire.Compact:
+		if ev.Kind == wire.User {
+			d.last = ev
+		}
+		x := &wire.Diagnosis{Seq: ev.Seq, At: ev.At, Account: d.last.Account, Model: d.last.Model, Effort: d.last.Effort, End: wire.EndWorking}
+		d.ids[x] = store.CommandID(ev)
+		d.open = append(d.open, x)
+	case wire.Got:
+		d.took[ev.ID] = true
+	case wire.Tool:
+		d.names[ev.ID] = ev.Tool
+	case wire.Result:
+		name, ok := d.names[ev.ID]
+		delete(d.names, ev.ID)
+		if ok && now != nil {
+			now.Tools = use(now.Tools, wire.ToolUse{Name: name, N: 1, Bad: count(!ev.OK), MS: ev.MS, Max: ev.MS})
+		}
+	case wire.Ask:
+		d.asks[ev.ID] = true
+	case wire.Answer:
+		if d.asks[ev.ID] && !ev.OK && ev.By != "cancelled" && now != nil {
+			now.Refused++
+		}
+		delete(d.asks, ev.ID)
+	case wire.Measured:
+		d.full = ev.Context
+	case wire.Compacted:
+		if ev.OK && now != nil {
+			now.Compacted++
+		}
+	case wire.Turned:
+		if ev.Turn == nil {
+			return
+		}
+		if ev.Turn.Own { // nobody sent a message for this one
+			d.each(&wire.Diagnosis{Seq: ev.Seq, At: ev.At, Account: d.last.Account, Model: d.last.Model, Effort: d.last.Effort, End: wire.EndOK, Turn: ev.Turn, MS: working(ev.Turn), Compacted: 1, Context: d.full})
+		} else if now != nil {
+			now.Turn = ev.Turn
+		}
+	case wire.Done, wire.Stopped:
+		if now == nil {
+			return
+		}
+		now.MS, now.End = ev.MS, wire.EndOK
+		if now.MS == 0 && now.Turn != nil {
+			now.MS = working(now.Turn)
+		}
+		if now.Turn != nil && now.Turn.Halted {
+			now.End = wire.EndHalted
+		} else if ev.Kind == wire.Stopped || ev.Text != "" {
+			now.End, now.Why = wire.EndBad, why(ev, now.Turn != nil)
+		}
+		// When the agent stops, so do the messages that it already had.
+		n := 1
+		for ev.Kind == wire.Stopped && now.Turn != nil && n < len(d.open) && d.took[d.ids[d.open[n]]] {
+			d.open[n].End, d.open[n].Why = now.End, now.Why
+			n++
+		}
+		for _, x := range d.open[:n] {
+			d.close(x)
+		}
+		d.open = d.open[n:]
+	}
+}
+
+func (d *diagnosis) close(x *wire.Diagnosis) {
+	if x.End != wire.EndWorking {
+		x.Context = d.full
+	}
+	delete(d.took, d.ids[x])
+	delete(d.ids, x)
+	slices.SortFunc(x.Tools, func(a, b wire.ToolUse) int { return cmp.Compare(b.MS, a.MS) })
+	d.each(x)
+}
+
+// finish hands over what has no end yet.
+func (d *diagnosis) finish() {
+	for _, x := range d.open {
+		d.close(x)
+	}
+}
+
+func count(yes bool) int {
+	if yes {
+		return 1
+	}
+	return 0
+}
+
+func working(t *wire.Turn) int64 { return t.Start + t.Model + t.Tools + t.Compact }
+
+func use(list []wire.ToolUse, x wire.ToolUse) []wire.ToolUse {
+	i := slices.IndexFunc(list, func(y wire.ToolUse) bool { return y.Name == x.Name })
+	if i < 0 {
+		return append(list, x)
+	}
+	y := &list[i]
+	y.N, y.Bad, y.MS, y.Max = y.N+x.N, y.Bad+x.Bad, y.MS+x.MS, max(y.Max, x.Max)
+	return list
+}
+
+var whys = []struct {
+	why  string
+	says *regexp.Regexp
+}{
+	{wire.WhyMemory, regexp.MustCompile(`^This computer was almost out of memory`)},
+	{wire.WhyRestart, regexp.MustCompile(`(?i)workmate (restarted|stopped)|another agent goes on`)},
+	{wire.WhyFull, regexp.MustCompile(`(?i)too long|context (window|length)|exceeds? .*context`)},
+	{wire.WhyLimit, regexp.MustCompile(`(?i)(usage|session|weekly|spend\w*|rate|hour) limit|limit reached|hit your .*limit|\b429\b|quota|credit balance`)},
+	{wire.WhySignIn, regexp.MustCompile(`(?i)not logged in|/login|authenticat|unauthori|\b401\b|sign(ed)? in`)},
+	{wire.WhyBusy, regexp.MustCompile(`(?i)overloaded|too busy|at capacity|\b(502|503|529)\b`)},
+	{wire.WhyNetwork, regexp.MustCompile(`(?i)connection|connect to|network|timed? ?out|ECONN|ENOTFOUND|EAI_AGAIN|no such host|stream disconnected`)},
+}
+
+// why puts what went wrong in one of a few words. The text itself can hold
+// something of the conversation, so it stays out of the diagnosis.
+func why(ev wire.Event, began bool) string {
+	for _, x := range whys {
+		if x.says.MatchString(ev.Text) {
+			return x.why
+		}
+	}
+	switch {
+	case ev.Kind != wire.Stopped:
+		return wire.WhyOther
+	case !began:
+		return wire.WhyStart
+	}
+	return wire.WhyCrash
+}
+
+// sum adds up turns.
+func sum(all *wire.Turn, t *wire.Turn) {
+	for _, x := range []struct {
+		to   *int64
+		more int64
+	}{{&all.Prep, t.Prep}, {&all.Queue, t.Queue}, {&all.Start, t.Start}, {&all.Model, t.Model}, {&all.Tools, t.Tools}, {&all.Asked, t.Asked}, {&all.Compact, t.Compact}, {&all.RetryWait, t.RetryWait}} {
+		*x.to += x.more
+	}
+	all.Memory = max(all.Memory, t.Memory)
+	for _, x := range []struct {
+		to   *int
+		more int
+	}{{&all.In, t.In}, {&all.Cached, t.Cached}, {&all.Out, t.Out}, {&all.Calls, t.Calls}, {&all.Retries, t.Retries}, {&all.Asks, t.Asks}, {&all.Allowed, t.Allowed}, {&all.Denied, t.Denied}} {
+		*x.to += x.more
+	}
+}
+
+func (s *Server) diagnostics(w http.ResponseWriter, r *http.Request, _ caller) {
+	out := wire.Report{Turns: []wire.Diagnosis{}, Tools: []wire.ToolUse{}}
+	d := newDiagnosis(func(x *wire.Diagnosis) {
+		out.Count++
+		out.Bad += count(x.End == wire.EndBad)
+		if x.Turn != nil {
+			sum(&out.Total, x.Turn)
+		}
+		for _, t := range x.Tools {
+			out.Tools = use(out.Tools, t)
+		}
+		if out.Turns = append(out.Turns, *x); len(out.Turns) > 2*reportTurns {
+			out.Turns = slices.Delete(out.Turns, 0, reportTurns)
+		}
+	})
+	if err := s.store.Walk(r.PathValue("id"), d.add); err != nil {
+		fail(w, err)
+		return
+	}
+	d.finish()
+	out.Turns = out.Turns[max(0, len(out.Turns)-reportTurns):]
+	slices.Reverse(out.Turns)
+	slices.SortFunc(out.Tools, func(a, b wire.ToolUse) int { return cmp.Compare(b.MS, a.MS) })
+	reply(w, out)
+}
+
+// fleet compares the models over the last days.
+func (s *Server) fleet(w http.ResponseWriter, r *http.Request, _ caller) {
+	type key struct{ computer, account, model string }
+	type group struct {
+		wire.Fleet
+		took, first []int64
+	}
+	all, since := map[key]*group{}, time.Now().Add(-fleetFor).UnixMilli()
+	for _, ses := range s.store.List() {
+		if ses.Updated < since {
+			break // the last used come first
+		}
+		if r.Context().Err() != nil {
+			return
+		}
+		seen := map[*group]bool{}
+		d := newDiagnosis(func(x *wire.Diagnosis) {
+			if x.At < since || x.End == wire.EndWorking {
+				return
+			}
+			k := key{ses.Computer, x.Account, x.Model}
+			g := all[k]
+			if g == nil {
+				g = &group{Fleet: wire.Fleet{Computer: k.computer, Account: k.account, Model: k.model, Whys: map[string]int{}}}
+				all[k] = g
+			}
+			if !seen[g] {
+				seen[g] = true
+				g.Sessions++
+			}
+			if x.Turn != nil {
+				sum(&g.Total, x.Turn)
+			}
+			if x.Turn != nil && x.Turn.Own {
+				return // its tokens count, but nobody waited for it
+			}
+			g.Turns++
+			if x.End == wire.EndBad {
+				g.Whys[x.Why]++
+			}
+			if x.End == wire.EndOK {
+				g.took = append(g.took, x.MS)
+				if x.Turn != nil && x.Turn.First > 0 {
+					g.first = append(g.first, x.Turn.First)
+				}
+			}
+		})
+		if s.store.Walk(ses.ID, d.add) == nil { // else it was deleted just now
+			d.finish()
+		}
+	}
+	out := []wire.Fleet{}
+	for _, g := range all {
+		g.Median, g.Slow, g.First = nth(g.took, 50), nth(g.took, 90), nth(g.first, 50)
+		out = append(out, g.Fleet)
+	}
+	slices.SortFunc(out, func(a, b wire.Fleet) int {
+		return cmp.Or(cmp.Compare(b.Turns, a.Turns), cmp.Compare(a.Computer+a.Account+a.Model, b.Computer+b.Account+b.Model))
+	})
+	reply(w, out)
+}
+
+// nth is the value that so many percent do not go above.
+func nth(list []int64, percent int) int64 {
+	if len(list) == 0 {
+		return 0
+	}
+	slices.Sort(list)
+	return list[(len(list)*percent+99)/100-1]
+}

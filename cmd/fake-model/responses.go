@@ -25,6 +25,9 @@ func responses(w http.ResponseWriter, r *http.Request) {
 		} `json:"input"`
 	}
 	body, _ := io.ReadAll(r.Body)
+	if busy(w, body) {
+		return
+	}
 	if err := json.Unmarshal(body, &req); err != nil || len(req.Input) == 0 {
 		http.Error(w, "unreadable request", http.StatusBadRequest)
 		return
@@ -51,13 +54,20 @@ func responses(w http.ResponseWriter, r *http.Request) {
 		item = use("exec", "text(await tools.apply_patch("+string(arg)+"))")
 	} else if c, ok := strings.CutPrefix(text, "propose: "); ok {
 		item = use("exec", `text(JSON.stringify(await tools.propose_setup({"reason":"You asked for it.","changes":`+c+`})))`)
+	} else if c, ok := strings.CutPrefix(text, "call: "); ok {
+		name, in, _ := strings.Cut(c, " ")
+		item = use("exec", "text(JSON.stringify(await tools."+name+"("+in+")))")
+	} else if text == "which notes?" {
+		var before []json.RawMessage
+		for _, x := range req.Input {
+			if x.Role == "developer" {
+				before = append(before, x.Content)
+			}
+		}
+		item = say(known(before...))
 	} else if p, ok := strings.CutPrefix(text, "outside: "); ok {
 		arg, _ := json.Marshal(map[string]string{"path": p, "reason": "You asked for it."})
 		item = use("exec", "text(JSON.stringify(await tools.read_outside("+string(arg)+")))")
-	} else if c, ok := strings.CutPrefix(text, "shared: "); ok {
-		item = use("exec", "text(JSON.stringify(await tools.shared_files("+c+")))")
-	} else if c, ok := strings.CutPrefix(text, "computer: "); ok {
-		item = use("exec", "text(JSON.stringify(await tools.use_computer("+c+")))")
 	} else if text == "push" {
 		item = use("exec", "text(JSON.stringify(await tools.push({})))")
 	} else if last.Type == "compaction_trigger" {
