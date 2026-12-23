@@ -1149,7 +1149,7 @@ setInterval(() => { if (!document.hidden && online && Date.now() - heard > 25000
 async function whoami() {
   const was = me.waiting, old = JSON.stringify(me);
   try { me = await call('GET', '/api/me'); keep('me', me) } catch {}
-  if (view === 'settings' && old !== JSON.stringify(me)) draw();
+  if (['settings', 'notes'].includes(view) && old !== JSON.stringify(me)) draw();
   if (was !== me.waiting) { if (me.waiting) { state = {sessions: [], computers: [], devices: []}; keep('state', state); if (view) go('', true) } drawList() }
   showLink();
 }

@@ -199,7 +199,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   must(!await p.evaluate(() => JSON.stringify(localStorage).includes('hello from seat 2')), 'a deleted session is gone, also from the phone');
 
   await p.getByRole('button', {name: 'Settings'}).click();
-  await p.getByRole('button', {name: 'Open', exact: true}).click();
+  await p.locator('.it').filter({hasText: 'Instructions, skills and memory'}).getByRole('button', {name: 'Open'}).click();
   await p.getByRole('button', {name: /^colour/}).waitFor();
   await shot(p, 'notes');
   await p.getByRole('button', {name: 'Write something'}).click();
