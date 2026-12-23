@@ -12,7 +12,7 @@ if [ ! -d "$1/.git" ]; then
   [ -z "$6" ] || git remote add origin "$6"
   git config user.name "$4"; git config user.email "$5"
   git checkout -q -b "$3" "$2"
-  cd ..; mv "$1.new" "$1"; rm -f .in
+  cd /work; mv "$1.new" "$1"; rm -f .in
 else
   cat > /dev/null
 fi

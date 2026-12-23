@@ -28,6 +28,7 @@ var ErrNoSignIn = errors.New("no sign-in to GitHub was found on this computer")
 // Client asks GitHub. The sign-in stays in its memory.
 type Client struct {
 	URL   string // of the API; empty is GitHub itself
+	Web   string // where the repositories are; empty is GitHub itself
 	Token func(context.Context) (string, error)
 
 	mu    sync.Mutex
@@ -59,6 +60,16 @@ func (c *Client) signIn(ctx context.Context) (string, error) {
 	}
 	c.token = t
 	return t, nil
+}
+
+// refused forgets a sign-in that GitHub did not take. The next one is looked
+// for later, not at once.
+func (c *Client) refused(token string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.token == token {
+		c.token, c.tried = "", time.Now()
+	}
 }
 
 // SignedIn reports whether there is a sign-in to use.
@@ -159,7 +170,7 @@ func (c *Client) graphQL(ctx context.Context, query string, vars map[string]any,
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized {
-		c.forget(token)
+		c.refused(token)
 		return ErrNoSignIn
 	}
 	if resp.StatusCode != http.StatusOK {

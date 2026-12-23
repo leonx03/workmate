@@ -37,7 +37,7 @@ func newApp(t *testing.T) (a *App, home string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { a.outbox.file.Close() })
+	t.Cleanup(func() { a.repos.pending.Wait(); a.outbox.file.Close() })
 	a.keep(func(c *Config) {
 		c.Accounts = []agent.Account{{ID: "c", Name: "Claude", Kind: wire.Claude}, {ID: "o", Name: "Home", Kind: wire.Own, URL: "http://127.0.0.1:1"}}
 	})

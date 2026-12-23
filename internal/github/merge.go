@@ -76,6 +76,10 @@ func (c *Client) rest(ctx context.Context, method, path string, in, out any) err
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		c.refused(token)
+		return ErrNoSignIn
+	}
 	if resp.StatusCode != http.StatusOK {
 		var why struct{ Message string }
 		json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&why)
