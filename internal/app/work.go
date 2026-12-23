@@ -118,10 +118,17 @@ func (a *App) preparing() []string {
 // not wait for it. The messages of one session keep their order.
 func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 	a.works.inOrder(c.Session, func() {
+		// The rights follow from these two, so a session keeps them, whatever
+		// the server says.
+		if w := a.works.get(c.Session); w.Folder != "" && (w.Folder != c.Folder || w.Place != c.Place) {
+			a.outbox.add(c.Session, wire.Event{Kind: wire.Stopped, Text: "a session cannot move to another folder or place", At: time.Now().UnixMilli()})
+			return
+		}
 		a.works.change(c.Session, func(w *work) { w.Folder, w.Account, w.Place = c.Folder, c.Account, c.Place })
 		var b *box.Box
 		var err error
-		if c.Place == wire.Direct {
+		job.Boxed = c.Place != wire.Direct
+		if !job.Boxed {
 			job.Hidden = hidden(a.Config().Folders, c.Folder, c.Account)
 			job.Linked = c.Folder
 			job.Folder, err = a.place(ctx, c)
@@ -150,6 +157,12 @@ func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 		}
 		if err == nil {
 			err = a.opt.Agent.Send(job, c.Text)
+			if errors.Is(err, agent.ErrNoBox) { // it stopped just now
+				if b, job.Folder, err = a.openBox(ctx, c, job.Account); err == nil {
+					job.Box = b
+					err = a.opt.Agent.Send(job, c.Text)
+				}
+			}
 		}
 		if err != nil {
 			a.outbox.add(c.Session, wire.Event{Kind: wire.Stopped, Text: err.Error(), At: time.Now().UnixMilli()})

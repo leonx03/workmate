@@ -86,9 +86,13 @@ type Job struct {
 	Effort       string   // the same
 	Conversation string   // to go on with
 	History      string   // what was said before, for a new conversation
-	Box          Place    // the sandbox, if it works in one; Send takes it over
+	Boxed        bool     // it works in a sandbox, and never outside one
+	Box          Place    // that sandbox, if the agent has to start; Send takes it over
 	Hidden       []string // folders inside this one that the agent may not read
 }
+
+// ErrNoBox says that the agent has to start in a sandbox, but got none.
+var ErrNoBox = errors.New("the sandbox of this session is gone")
 
 // Command makes a command of the agent in the sandbox of a job.
 func (j Job) Command(ctx context.Context, args ...string) (*exec.Cmd, error) {
@@ -231,6 +235,9 @@ func (h *Host) Send(j Job, text string) error {
 		}
 		r = nil
 	}
+	if r != nil && (r.box != nil) != j.Boxed {
+		return errors.New("a session cannot move into or out of the sandbox")
+	}
 	if r != nil && r.account.ID != j.Account.ID {
 		if !r.rest() {
 			return errors.New("the other account is still busy with this session")
@@ -256,6 +263,11 @@ func (h *Host) Send(j Job, text string) error {
 }
 
 func (h *Host) start(j Job) (*run, error) {
+	// The agent can stop after Ready said that it runs. It must not start on
+	// the computer itself then, where the rights of a sandbox are too wide.
+	if j.Boxed != (j.Box != nil) {
+		return nil, ErrNoBox
+	}
 	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, box: j.Box, stderr: &tail{}, asks: map[string]question{}, gone: make(chan struct{})}
 	args := codexArgs(j)
 	var env []string

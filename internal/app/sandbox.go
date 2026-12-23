@@ -346,7 +346,7 @@ func (a *App) SignInSandbox(id string) (string, error) {
 	if x.Kind == wire.OpenAI {
 		args = []string{"codex", "login", "--device-auth"}
 	}
-	job := agent.Job{Account: x, Folder: box.Login, Box: b}
+	job := agent.Job{Account: x, Folder: box.Login, Boxed: true, Box: b}
 	c, err := job.Command(ctx, args...)
 	if err != nil {
 		b.Close()
