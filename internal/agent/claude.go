@@ -25,7 +25,7 @@ func claudeArgs(j Job) []string {
 		off += ",WebFetch,Read(/" + box.Login + "/**),Edit(/" + box.Login + "/**),Read(//proc/**),Edit(//proc/**)"
 		tools = box.MCP
 	}
-	deny, ask := []string{}, []string{}
+	deny, ask := []string{}, []string{subagentTool} // it is not a question for a person; see ask
 	for _, f := range j.Hidden {
 		f = strings.TrimPrefix(filepath.ToSlash(f), "/")
 		if len(f) > 1 && f[1] == ':' {
@@ -37,7 +37,7 @@ func claudeArgs(j Job) []string {
 		// Claude Code runs a command that only reads without a question. Here
 		// it would reach what is closed. The reading tools come by the app,
 		// which also follows links.
-		ask = []string{"Bash", "PowerShell", "Monitor", "Read", "Glob", "Grep"}
+		ask = append(ask, "Bash", "PowerShell", "Monitor", "Read", "Glob", "Grep")
 	}
 	settings, _ := json.Marshal(map[string]any{"permissions": map[string]any{"deny": deny, "ask": ask}})
 	a := []string{"-p", "--verbose",
@@ -306,6 +306,12 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 			"subtype": "error", "request_id": l.RequestID, "error": "not supported"}})
 		return
 	}
+	if l.Request.Tool == subagentTool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		c.reply(l.RequestID, waited(l.Request.Input), true, "")
+		return
+	}
 	detail := pretty(l.Request.Input)
 	may := wire.Yes
 	var kinds []string
@@ -337,6 +343,21 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 	r.asks[l.RequestID] = question{raw: l.Request.Input, kinds: kinds}
 	r.asksChanged()
 	emit(wire.Event{Kind: wire.Ask, ID: l.RequestID, Tool: l.Request.Tool, Text: r.subject(l.Request.Input), Detail: detail, Kinds: kinds})
+}
+
+const subagentTool = "Agent"
+
+// waited lets Claude wait for a subagent. By itself it lets most of them go on
+// after its turn. The session would look finished then, and Workmate stops an
+// agent that has nothing to do. What the subagent does is asked apart.
+func waited(input json.RawMessage) json.RawMessage {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(input, &m) != nil || m == nil {
+		return input
+	}
+	m["run_in_background"] = json.RawMessage("false")
+	b, _ := json.Marshal(m)
+	return b
 }
 
 // refusal is what an agent hears when the rights say no.

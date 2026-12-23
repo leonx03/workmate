@@ -305,6 +305,8 @@ Own models run in Claude Code as well, and not in a third agent. That way there 
 
 **Private.** A session with an own model goes to an outside model only after a separate confirmation, and the server refuses it otherwise. Still to do: a separate store for private sessions, which other models cannot read.
 
+**Subagents.** Claude Code can give a part of the work to a subagent, and by itself lets that go on after the turn. The session would look finished, a question of the subagent would be lost, and Workmate would stop the agent after a while as one that has nothing to do. Workmate therefore makes Claude wait for it. What a subagent does asks the same questions.
+
 ### How full a conversation is
 
 Each model holds a different amount of text, its window. Above the message a bar shows how much of it is in use, with a notch where the conversation is compacted: a summary then takes its place, for the model. Your own conversation stays on the page, with a line that says what it went from and to, and the summary behind it.
