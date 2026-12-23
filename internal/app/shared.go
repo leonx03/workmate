@@ -1,0 +1,291 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/box"
+	"github.com/leonx03/workmate/internal/git"
+	"github.com/leonx03/workmate/internal/rights"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+const (
+	maxFile   = 100 << 20
+	fileTime  = 10 * time.Minute
+	sharedExt = "-files"               // behind the name of a session's copy: what it took from the shared files
+	boxShared = box.Work + "/.shared/" // the same in the sandbox
+)
+
+func str(about string) map[string]any { return map[string]any{"type": "string", "description": about} }
+
+var filesTool = agent.Tool{Name: "shared_files", Description: "The shared files of the folder of this session: loose files that the user and other sessions can use too, outside git. list: shows them. share: puts a copy of a file of yours there. take: gives you a copy, and says where it is.",
+	Input: map[string]any{"type": "object", "required": []string{"do"}, "properties": map[string]any{
+		"do":     map[string]any{"type": "string", "enum": []string{"list", "share", "take"}},
+		"path":   str("For share: your file."),
+		"name":   str("For take: its name. For share: another name than it has."),
+		"folder": str("Only for a folder inside this one: its name, as list gives it."),
+	}}}
+
+// fetch sends a request and returns the answer if it went well.
+func (a *App) fetch(ctx context.Context, method, path string, body io.Reader) (*http.Response, int, error) {
+	r, err := a.request(ctx, method, path, body)
+	if err != nil {
+		return nil, 0, err
+	}
+	resp, err := a.opt.Client.Do(r)
+	if err != nil {
+		return nil, 0, errors.New("the server cannot be reached; try again later")
+	}
+	if resp.StatusCode >= 300 {
+		defer resp.Body.Close()
+		why, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		return nil, resp.StatusCode, errors.New(strings.TrimSpace(string(why)))
+	}
+	return resp, resp.StatusCode, nil
+}
+
+func (a *App) sharedFiles(session string, w work, input json.RawMessage) (string, bool) {
+	var q struct{ Do, Path, Name, Folder string }
+	if json.Unmarshal(input, &q) != nil {
+		return "unreadable input", false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), fileTime)
+	defer cancel()
+	text, err := "", error(nil)
+	switch q.Do {
+	case "list", "take":
+		text, err = a.takeFile(ctx, session, w, q.Do == "list", q.Name, strings.ToLower(q.Folder))
+	case "share":
+		text, err = a.shareFile(ctx, session, w, q.Path, q.Name, q.Folder)
+	default:
+		err = errors.New("choose list, share or take")
+	}
+	if err != nil {
+		return err.Error(), false
+	}
+	return text, true
+}
+
+func (a *App) takeFile(ctx context.Context, session string, w work, look bool, name, folder string) (string, error) {
+	about := "session=" + url.QueryEscape(session)
+	resp, _, err := a.fetch(ctx, http.MethodGet, "/api/app/files?"+about, nil)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var list []wire.File
+	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
+		return "", err
+	}
+	here := rights.Name(a.Config().Folders, w.Folder)
+	if look {
+		if len(list) == 0 {
+			return "There are no shared files yet.", nil
+		}
+		var b strings.Builder
+		for _, x := range list {
+			fmt.Fprintf(&b, "%s (%d bytes, %s", x.Name, x.Size, time.UnixMilli(x.At).Format("2006-01-02 15:04"))
+			if x.Folder != here {
+				b.WriteString(", folder " + x.Folder)
+			}
+			b.WriteString(")\n")
+		}
+		return b.String(), nil
+	}
+	if folder == "" {
+		folder = here
+	}
+	i := slices.IndexFunc(list, func(x wire.File) bool { return x.Folder == folder && strings.EqualFold(x.Name, name) })
+	if i < 0 {
+		return "", errors.New("there is no shared file with this name; list shows them")
+	}
+	x := list[i]
+	if x.Name != filepath.Base(x.Name) || x.Name != path.Base(x.Name) || strings.HasPrefix(x.Name, ".") {
+		return "", errors.New("this name cannot be used here")
+	}
+	if w.Place != wire.Sandbox {
+		if f := rights.Around(a.Config().Folders, w.Folder); f == nil || rights.Least(f.Who[w.Account].Write, wire.Yes) == wire.No {
+			return "", errors.New("this account may not change files in this folder, so it cannot take a copy")
+		}
+	}
+	from := "/api/app/files/" + x.ID + "?" + about
+	resp, code, err := a.fetch(ctx, http.MethodGet, from, nil)
+	if code == http.StatusPreconditionRequired {
+		if !a.opt.Agent.Ask(session, wire.Event{Tool: "Private file", Text: x.Name, At: time.Now().UnixMilli(),
+			Detail: "file: " + x.Name + "\nsession: " + a.accountName(w.Account) + " in " + w.Folder + "\n\nThis file comes from a private session with an own model. After a yes, an outside model can read it."}) {
+			return "", errors.New("The user did not allow this. Do not ask it again unless they say so.")
+		}
+		resp, _, err = a.fetch(ctx, http.MethodGet, from+"&ok=1", nil)
+	}
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if w.Place == wire.Sandbox {
+		b := a.boxOf(session)
+		if b == nil {
+			return "", errors.New("the sandbox of this session is gone")
+		}
+		return "It is in " + boxShared + x.Name, b.Put(ctx, boxShared, x.Name, resp.Body)
+	}
+	real, err := filepath.EvalSymlinks(w.Folder)
+	if err != nil {
+		return "", err
+	}
+	short, _ := ownBranch(session)
+	dir := filepath.Join(real, git.Dir, short+sharedExt)
+	if err := git.Hide(ctx, real); err != nil {
+		return "", err
+	}
+	if err := keepAt(dir, x.Name, resp.Body); err != nil {
+		return "", err
+	}
+	return "It is in " + filepath.Join(dir, x.Name), nil
+}
+
+// keepAt writes a file in a folder that may not be a link to elsewhere. A link
+// with the name of the file is replaced, not followed.
+func keepAt(dir, name string, from io.Reader) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if now, err := filepath.EvalSymlinks(dir); err != nil || now != dir {
+		return errors.New("the folder for shared files is a link to another one")
+	}
+	f, err := os.CreateTemp(dir, ".new-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = io.Copy(f, from)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), filepath.Join(dir, name))
+}
+
+func (a *App) shareFile(ctx context.Context, session string, w work, file, name, folder string) (string, error) {
+	if file == "" {
+		return "", errors.New("say which file")
+	}
+	var body io.Reader
+	if w.Place == wire.Sandbox {
+		if !path.IsAbs(file) {
+			file = path.Join(w.Box, file)
+		}
+		b := a.boxOf(session)
+		if b == nil {
+			return "", errors.New("the sandbox of this session is gone")
+		}
+		// First to a file of our own, so that a half one is never shared.
+		f, err := os.CreateTemp(a.opt.Dir, "shared-*")
+		if err != nil {
+			return "", err
+		}
+		defer os.Remove(f.Name())
+		defer f.Close()
+		if err := b.Get(ctx, file, maxFile, f); err != nil {
+			return "", err
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return "", err
+		}
+		body = f
+	} else {
+		if !filepath.IsAbs(file) {
+			dir := w.Dir
+			if dir == "" {
+				dir = w.Folder
+			}
+			file = filepath.Join(dir, file)
+		}
+		real, err := realPath(file)
+		if err != nil || !a.mayRead(w, real) {
+			return "", errors.New("this file is outside what this session may read")
+		}
+		f, err := openFile(real)
+		if err != nil {
+			return "", err
+		}
+		defer f.Close()
+		body = f
+	}
+	if name == "" {
+		name = filepath.Base(filepath.FromSlash(file))
+	}
+	resp, _, err := a.fetch(ctx, http.MethodPost, "/api/app/files?session="+url.QueryEscape(session)+"&name="+url.QueryEscape(name)+"&folder="+url.QueryEscape(folder), body)
+	if err != nil {
+		return "", err
+	}
+	resp.Body.Close()
+	return "Shared as " + name + ". The user finds it in Workmate, under Settings, Shared files.", nil
+}
+
+// openFile opens an ordinary file that is not too large to share.
+func openFile(path string) (*os.File, error) {
+	if st, err := os.Stat(path); err != nil { // before opening: a pipe would wait
+		return nil, err
+	} else if !st.Mode().IsRegular() {
+		return nil, errors.New("this is not a file")
+	} else if st.Size() > maxFile {
+		return nil, errors.New("this file is larger than 100 MB")
+	}
+	return os.Open(path)
+}
+
+var goodID = regexp.MustCompile(`^[a-z0-9]+$`)
+
+// saveFile puts a shared file in the downloads of the person at this computer.
+func (a *App) saveFile(ctx context.Context, id, name string) (string, error) {
+	if !goodID.MatchString(id) || name == "" || name != filepath.Base(name) || strings.HasPrefix(name, ".") {
+		return "", errors.New("this is not a shared file")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(home, "Downloads")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(ctx, fileTime)
+	defer cancel()
+	resp, _, err := a.fetch(ctx, http.MethodGet, "/api/files/"+id, nil)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	ext := filepath.Ext(name)
+	for n := 1; ; n++ {
+		path := filepath.Join(dir, name)
+		if n > 1 {
+			path = filepath.Join(dir, fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(name, ext), n, ext))
+		}
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		} else if err != nil {
+			return "", err
+		}
+		_, err = io.Copy(f, resp.Body)
+		if err = errors.Join(err, f.Close()); err != nil {
+			os.Remove(path)
+			return "", err
+		}
+		return path, nil
+	}
+}

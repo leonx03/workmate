@@ -4,6 +4,7 @@ package check
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -33,6 +34,7 @@ type room struct {
 	t      *testing.T
 	core   *app.App
 	phone  func(method, path string, body, out any) (int, string)
+	seen   func() wire.State // as the phone sees it now
 	window http.Handler
 	folder string
 	pc     string
@@ -68,6 +70,25 @@ func newRoom(t *testing.T) *room {
 	phone := as("phone")
 	r := &room{t: t, folder: filepath.Join(home, "code", "shop"), model: fakeModel(t, "/work/shop")}
 	r.phone = func(method, path string, body, out any) (int, string) { return do(phone, method, path, body, out) }
+	r.seen = func() (st wire.State) {
+		resp, err := phone.Get("http://workmate/api/live")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		for lines := bufio.NewReader(resp.Body); ; {
+			line, err := lines.ReadString('\n')
+			if err != nil {
+				t.Fatal(err)
+			}
+			if data, ok := strings.CutPrefix(line, "data: "); ok {
+				if err := json.Unmarshal([]byte(data), &st); err != nil {
+					t.Fatal(err)
+				}
+				return st
+			}
+		}
+	}
 	r.docker = func(args ...string) string {
 		out, err := exec.Command("docker", args...).CombinedOutput()
 		if err != nil {
@@ -165,6 +186,23 @@ func (r *room) set(account, what, to string) {
 	if err := r.core.Change("check", true, true, wire.Change{Folder: r.folder, Account: account, What: what, To: to}); err != nil {
 		r.t.Fatal(err)
 	}
+}
+
+// far switches the use of this computer from sessions. The app links anew to
+// tell it, so a message right after it could find the computer off.
+func (r *room) far(on bool) {
+	r.t.Helper()
+	if err := r.core.SetFar(on); err != nil {
+		r.t.Fatal(err)
+	}
+	r.until("the server knows if this computer can be used", func() bool {
+		for _, c := range r.seen().Computers {
+			if c.ID == r.pc {
+				return c.Online && c.Far == on
+			}
+		}
+		return false
+	})
 }
 
 func (r *room) atWindow(path string, body any) int {
@@ -449,6 +487,51 @@ func TestSandbox(t *testing.T) {
 				t.Errorf("allowed, and still: %q", got)
 			}
 			t.Log("✓ a file outside the folder is read only after a yes, that counts for this session")
+
+			// Loose files go in and out by the shared files, as the commands
+			// of the agent could read them.
+			loose := "loose-" + k.account + ".txt" // the sessions share one folder
+			s.result("run: echo loose > /work/" + loose)
+			if got := s.all(`call: shared_files {"do":"share","path":"/work/` + loose + `"}`); !strings.Contains(got, "Shared as "+loose) {
+				t.Errorf("sharing a file: %q", got)
+			}
+			s.all(`call: shared_files {"do":"take","name":"` + loose + `"}`)
+			if got := s.result("run: cat /work/.shared/" + loose); !strings.Contains(got, "loose") {
+				t.Errorf("a file from the shared files: %q", got)
+			}
+			for _, f := range []string{"/login/secret", "/proc/1/environ", other + "/note.txt"} {
+				if got := s.all(`call: shared_files {"do":"share","path":"` + f + `","name":"stolen"}`); strings.Contains(got, "Shared as") {
+					t.Errorf("shared %s: %q", f, got)
+				}
+			}
+			t.Log("✓ shared files go in and out, and the sign-in does not")
+
+			// This computer, outside the sandbox: only once it is switched on,
+			// and each command after a yes.
+			here := filepath.Join(filepath.Dir(r.folder), "ran-here")
+			outside := `call: use_computer {"do":"run","computer":"pc","command":"echo yes > ` + here + `"}`
+			if got := s.all(outside); !strings.Contains(got, "cannot be used now") {
+				t.Errorf("a computer that is not switched on: %q", got)
+			}
+			r.far(true)
+			if got := s.all(`call: use_computer {"do":"list"}`); !strings.Contains(got, "pc (") {
+				t.Errorf("a computer that is switched on: %q", got)
+			}
+			for _, ok := range []bool{false, true} {
+				s.say(outside)
+				ask = s.wait(wire.Ask)
+				if !strings.Contains(ask.Detail, here) {
+					t.Errorf("the question does not show the command: %q", ask.Detail)
+				}
+				s.answer(ask.ID, ok)
+				s.wait(wire.Done)
+				if _, err := os.Stat(here); (err == nil) != ok {
+					t.Errorf("answered %v: %v", ok, err)
+				}
+			}
+			os.Remove(here)
+			r.far(false)
+			t.Log("✓ a command on this computer itself runs only after a yes")
 
 			// More rights: a proposal that counts only after a person here.
 			more := `propose: [{"what":"net","to":"yes"},{"what":"direct","to":"yes"}]`

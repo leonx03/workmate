@@ -457,3 +457,29 @@ func (b *Box) Real(ctx context.Context, path string) (string, error) {
 	out, err := run(b.exec(ctx, "login", "/", nil, "/usr/bin/realpath", "--canonicalize-missing", "--", path))
 	return strings.TrimSuffix(string(out), "\n"), err
 }
+
+// Put writes a file in the sandbox, for the commands of the agent.
+func (b *Box) Put(ctx context.Context, dir, name string, from io.Reader) error {
+	c, err := b.Command(ctx, "/", "/bin/bash", "-c", `mkdir -p "$1" && cat > "$1/.new" && mv -T "$1/.new" "$1/$2"`, "put", dir, name)
+	if err != nil {
+		return err
+	}
+	c.Stdin = from
+	_, err = run(c, nil)
+	return err
+}
+
+// Get reads a file as a command of the agent could, so never the sign-in.
+func (b *Box) Get(ctx context.Context, path string, most int64, to io.Writer) error {
+	c, err := b.Command(ctx, "/", "/bin/bash", "-c", `[ -f "$1" ] || { echo "there is no such file" >&2; exit 1; }; cat -- "$1"`, "get", path)
+	if err != nil {
+		return err
+	}
+	l := &limited{w: to, left: most}
+	c.Stdout = l
+	_, err = run(c, nil)
+	if l.left < 0 {
+		return errors.New("this file is too large")
+	}
+	return err
+}

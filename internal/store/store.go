@@ -207,9 +207,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.asks[ev.ID] = ev
 		s.sum.State = wire.Asking
 	case wire.Answer:
-		if _, open := s.asks[ev.ID]; open {
+		if ask, open := s.asks[ev.ID]; open {
 			delete(s.asks, ev.ID)
-			if ev.Src == "" { // given on a phone, so the computer must hear it
+			if ev.Src == "" && ask.Computer == "" { // given on a phone, so the computer must hear it
 				s.pending = append(s.pending, ev)
 			}
 		}
@@ -363,6 +363,18 @@ func (s *Store) Append(id string, evs ...wire.Event) ([]wire.Event, error) {
 		return nil, err
 	}
 	return ses.add(evs)
+}
+
+// AskedBy says which computer put a question in a session, if that is not the
+// app that runs its agent.
+func (s *Store) AskedBy(id, ask string) string {
+	ses, err := s.get(id)
+	if err != nil {
+		return ""
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return ses.asks[ask].Computer
 }
 
 // AnswerAsk stores an answer, but only to a question that is still open. With

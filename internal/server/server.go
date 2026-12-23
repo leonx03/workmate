@@ -43,6 +43,8 @@ type Server struct {
 	store   *store.Store
 	devices *devices
 	cuts    *cuts
+	files   *files
+	fars    fars
 	notes   *noteBook
 	rooms   *rooms
 	mux     *http.ServeMux
@@ -99,7 +101,11 @@ func New(opt Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{opt: opt, store: st, devices: dev, cuts: cut, rooms: room, notes: book, mux: http.NewServeMux(),
+	shared, err := openFiles(filepath.Join(opt.Dir, "files"))
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{opt: opt, store: st, devices: dev, cuts: cut, files: shared, rooms: room, notes: book, mux: http.NewServeMux(),
 		watchers: map[*watcher]bool{}, computers: map[string]*link{}, partial: map[string]string{}, looking: map[string]chan wire.Looked{}}
 	s.routes()
 	return s, nil
@@ -122,6 +128,16 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/sessions/{id}", s.viewer(s.deleteSession))
 	s.mux.HandleFunc("POST /api/devices/{id}/approve", s.viewer(s.approve))
 	s.mux.HandleFunc("DELETE /api/devices/{id}", s.viewer(s.remove))
+	s.mux.HandleFunc("GET /api/files/{id}", s.viewer(s.download))
+	s.mux.HandleFunc("POST /api/files", s.viewer(s.upload))
+	s.mux.HandleFunc("DELETE /api/files/{id}", s.viewer(s.deleteFile))
+	s.mux.HandleFunc("GET /api/app/files", s.computer(s.appFiles))
+	s.mux.HandleFunc("GET /api/app/files/{id}", s.computer(s.appTake))
+	s.mux.HandleFunc("POST /api/app/files", s.computer(s.appShare))
+	s.mux.HandleFunc("POST /api/app/far", s.computer(s.farAsked))
+	s.mux.HandleFunc("GET /api/app/far/{id}", s.computer(s.farResult))
+	s.mux.HandleFunc("POST /api/app/far/{id}/step", s.computer(s.farStep))
+	s.mux.HandleFunc("POST /api/app/far/{id}/file", s.computer(s.farFile))
 	s.mux.HandleFunc("GET /api/notes", s.viewer(s.readNotes))
 	s.mux.HandleFunc("POST /api/notes", s.viewer(s.writeNote))
 	s.mux.HandleFunc("GET /api/app/notes", s.computer(s.appNotes))
@@ -263,7 +279,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 // ---- What the page asks ----
 
 func (s *Server) state() wire.State {
-	st := wire.State{Sessions: s.store.List(), Computers: []wire.Computer{}, Devices: s.devices.list(), Rooms: s.rooms.list(), Notes: s.notes.titles()}
+	st := wire.State{Sessions: s.store.List(), Computers: []wire.Computer{}, Devices: s.devices.list(), Files: s.files.all(), Rooms: s.rooms.list(), Notes: s.notes.titles()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, d := range st.Devices {
@@ -272,7 +288,7 @@ func (s *Server) state() wire.State {
 		}
 		c := wire.Computer{ID: d.ID, Name: d.Name, Folders: []string{}, Accounts: []wire.Account{}}
 		if l := s.computers[d.ID]; l != nil {
-			c.OS, c.Online, c.Folders, c.Accounts, c.Rights, c.Memory, c.Looks = l.hello.OS, true, l.hello.Folders, l.hello.Accounts, l.hello.Rights, l.hello.Memory, l.hello.Looks
+			c.OS, c.Online, c.Folders, c.Accounts, c.Rights, c.Memory, c.Looks, c.Far = l.hello.OS, true, l.hello.Folders, l.hello.Accounts, l.hello.Rights, l.hello.Memory, l.hello.Looks, l.hello.Far
 		}
 		st.Computers = append(st.Computers, c)
 	}
@@ -552,8 +568,17 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
 		fail(w, err)
 		return
 	}
-	if s.linkOf(sum.Computer) == nil {
+	on := sum.Computer
+	far := s.store.AskedBy(id, q.ID) // a computer that this session uses
+	if far != "" {
+		on = far
+	}
+	if s.linkOf(on) == nil {
 		off(w)
+		return
+	}
+	if far != "" && !s.fars.asks(id, q.ID) {
+		http.Error(w, "this question is no longer open", http.StatusConflict)
 		return
 	}
 	evs, open, here, err := s.store.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, By: c.name})
@@ -570,7 +595,11 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	s.pushEvents(id, evs)
-	s.deliver(id, evs)
+	if far != "" {
+		s.farAnswered(id, q.ID, q.OK)
+	} else {
+		s.deliver(id, evs)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -642,6 +671,7 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request, c caller)
 		return
 	}
 	s.clearPartial(sum.ID)
+	s.endFars(sum.ID)
 	s.pushState()
 	if l := s.linkOf(sum.Computer); l != nil {
 		l.send(forget(sum.ID))
@@ -794,6 +824,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 				log.Printf("storage: %v", err)
 			}
 			s.clearPartial(sum.ID)
+			s.endFars(sum.ID)
 			s.pushEvents(sum.ID, evs)
 			s.report(sum.ID, evs)
 		}
@@ -811,6 +842,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 			return
 		}
 	}
+	s.farConnected(c.id, l)
 	s.pushState()
 
 	tick := time.NewTicker(heartbeat)
@@ -923,6 +955,9 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 		for _, ev := range kept {
 			if ev.Kind == wire.Text || ev.Kind == wire.Done || ev.Kind == wire.Stopped {
 				s.clearPartial(id)
+			}
+			if ev.Kind == wire.Done || ev.Kind == wire.Stopped {
+				s.endFars(id)
 			}
 		}
 		s.pushEvents(id, kept)
