@@ -26,7 +26,10 @@ const actsAsAgent = "WORKMATE_TEST_AGENT"
 
 func TestMain(m *testing.M) {
 	if os.Getenv(actsAsAgent) == "" {
-		os.Exit(m.Run())
+		clean := noDocker()
+		code := m.Run()
+		clean()
+		os.Exit(code)
 	}
 	var hog []byte
 	for in := bufio.NewScanner(os.Stdin); in.Scan(); {
