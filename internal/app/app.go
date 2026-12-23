@@ -62,6 +62,7 @@ type App struct {
 	taken  map[string]bool // commands that were carried out
 	lives  map[string]*liveFeed
 	usage  map[string]wire.Account // by account
+	stale  map[string]string       // by kind, why its agent could not be updated
 	look   chan struct{}           // asks for a fresh look at the usage
 	works  works
 }
@@ -81,7 +82,7 @@ func Open(opt Options) (*App, error) {
 	if opt.GitHub == nil {
 		opt.GitHub = &github.Client{Token: git.GitHubToken}
 	}
-	a := &App{opt: opt, link: Connecting, taken: map[string]bool{}, lives: map[string]*liveFeed{}, usage: map[string]wire.Account{}, look: make(chan struct{}, 1), relink: func() {}}
+	a := &App{opt: opt, link: Connecting, taken: map[string]bool{}, lives: map[string]*liveFeed{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}}
 	b, err := os.ReadFile(filepath.Join(opt.Dir, "config.json"))
 	if err == nil {
 		err = json.Unmarshal(b, &a.cfg)
@@ -226,6 +227,7 @@ func (a *App) Run(ctx context.Context) {
 	})
 	wg.Go(func() { a.watchUsage(ctx) })
 	wg.Go(func() { a.watchPRs(ctx) })
+	wg.Go(func() { a.updateAgents(ctx) })
 	for ctx.Err() == nil {
 		one, cancel := context.WithCancel(ctx)
 		a.mu.Lock()

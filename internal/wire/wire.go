@@ -152,6 +152,7 @@ type Model struct {
 	Name    string   `json:"name"`
 	Efforts []string `json:"efforts,omitempty"` // the levels it knows, from low to high
 	Effort  string   `json:"effort,omitempty"`  // the usual one, if the agent says so
+	Older   bool     `json:"older,omitempty"`   // there is a newer one of its family
 }
 
 // Limit is how much of a plan is used up in one period.

@@ -14,7 +14,7 @@ const choose = async (page, provider, model, effort, account) => {
   if (account) await list.getByRole('button', {name: account}).click();
   if (!effort) return list.getByRole('button', {name: model}).click();
   await unfold(model);
-  await list.locator('details', {hasText: model}).last().getByRole('button', {name: effort, exact: true}).click();
+  await list.locator('details', {hasText: model}).first().getByRole('button', {name: effort, exact: true}).click();
 };
 const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' + what) };
 
@@ -67,6 +67,11 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.getByRole('dialog').locator('summary', {hasText: 'Local'}).click();
   must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'the list fits the phone');
   await shot(p, 'models');
+  const old = p.getByRole('dialog').getByText('Opus 5.5', {exact: true});
+  must(!await old.isVisible(), 'an older model stays out of the way');
+  await p.getByRole('dialog').locator('summary', {hasText: 'More models'}).click();
+  must(await old.isVisible(), 'more models shows the older ones');
+  await shot(p, 'more');
   await p.getByRole('button', {name: 'Close'}).click();
 
   await p.goBack();

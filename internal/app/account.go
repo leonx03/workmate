@@ -93,6 +93,9 @@ func (a *App) accounts() []wire.Account {
 		if u.Models == nil {
 			u.Models = []wire.Model{}
 		}
+		if u.Problem == "" {
+			u.Problem = a.stale[program(x.Kind)]
+		}
 		out = append(out, u)
 	}
 	return out
@@ -122,6 +125,37 @@ func (a *App) readUsage(ctx context.Context, x agent.Account) {
 func (a *App) tellAccounts(ctx context.Context) {
 	if b, err := json.Marshal(a.accounts()); err == nil && a.LinkState() == Linked {
 		a.post(ctx, "/api/app/accounts", b)
+	}
+}
+
+// program is the kind of account whose agent also does the work of this kind.
+func program(kind string) string {
+	if kind == wire.Own {
+		return wire.Claude
+	}
+	return kind
+}
+
+// updateAgents keeps Claude Code and Codex up to date: at the start and once a
+// day, while no session is busy. They do not do it themselves when a program
+// drives them, and an old one does not know the new models.
+func (a *App) updateAgents(ctx context.Context) {
+	for done := map[string]time.Time{}; ctx.Err() == nil; pause(ctx, time.Minute) {
+		for _, x := range a.Config().Accounts {
+			kind := program(x.Kind)
+			if time.Since(done[kind]) < 24*time.Hour || len(a.opt.Agent.Live()) > 0 {
+				continue
+			}
+			done[kind] = time.Now()
+			problem := ""
+			if err := a.opt.Agent.Update(ctx, x); err != nil {
+				problem = "Could not update the agent, so new models may be missing: " + err.Error()
+			}
+			a.mu.Lock()
+			a.stale[kind] = problem
+			a.mu.Unlock()
+			a.lookAtUsage()
+		}
 	}
 }
 
