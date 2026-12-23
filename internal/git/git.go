@@ -171,6 +171,16 @@ func Remove(ctx context.Context, folder, path, branch string) error {
 	return err
 }
 
+// Hide keeps what Workmate puts in a folder out of git, if the folder is in a
+// repository.
+func Hide(ctx context.Context, folder string) error {
+	under, err := run(ctx, folder, "rev-parse", "--show-prefix")
+	if err != nil {
+		return nil
+	}
+	return exclude(ctx, folder, []string{strings.TrimSpace(under) + Dir})
+}
+
 // exclude hides what Workmate puts in a folder from git, for this computer
 // only: nothing in the repository itself changes.
 func exclude(ctx context.Context, folder string, names []string) error {
@@ -207,6 +217,18 @@ func exclude(ctx context.Context, folder string, names []string) error {
 	}
 	_, err = f.WriteString(add)
 	return errors.Join(err, f.Close())
+}
+
+// At says where a folder is now, for a person: the branch and the short commit.
+func At(ctx context.Context, dir string) string {
+	c, err := run(ctx, dir, "rev-parse", "--short", "HEAD")
+	if err != nil {
+		return ""
+	}
+	if b := Branch(ctx, dir); b != "" {
+		return b + " at " + c
+	}
+	return "commit " + c
 }
 
 // Branch returns the branch that dir is on, or nothing.

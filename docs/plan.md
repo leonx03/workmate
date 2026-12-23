@@ -79,7 +79,7 @@ The server knows each app by its own network identity and an own key made at the
 
 ## Linking folders
 
-The app has **Settings, Folders**. Choose **Choose folder** and pick one in the normal folder window. Workmate only knows folders linked this way. A whole disk or your home folder can be linked too. What holds sign-ins or keys cannot, and [stays closed](#reading) inside a larger folder.
+**One work folder.** At the first start you choose one folder for all your work, on the disk that you want. Workmate shows [the folders in it](#folders-and-groups-in-the-list), and a session can start in each of them. Workmate only knows that folder and, from before, folders that were linked one by one. Linking more of those is out of sight for now; the code for it stays, for folders on other computers. If you choose another work folder, the rights move along, and sessions in the old one stop. A whole disk or your home folder can be linked too. What holds sign-ins or keys cannot, and [stays closed](#reading) inside a larger folder.
 
 **The folder in which a session starts decides.** For each folder you set:
 
@@ -87,7 +87,11 @@ The app has **Settings, Folders**. Choose **Choose folder** and pick one in the 
 - which accounts may work there. Who is not on the list cannot start there
 - for each of those accounts: change files, run commands, use the internet and push, each with yes, ask each time, or no
 
-A new folder begins with the sandbox on and direct work off. Your own models may work there: files and commands in the sandbox go without a question, the internet and pushing ask. Outside accounts wait until you let them in. Rights per connector come with [Connectors](#connectors).
+**A folder follows the one around it.** The rights of a folder are its own, or those of the nearest folder around it that has its own. In **Settings, Folders** you give a folder its own rules. They begin as a copy, and a later change around it does not reach them. Taking own rules away counts as giving more if the folder around it allows more. A session higher up keeps to the rules of the folders below when it changes files there directly on the computer: an outside account that is not on the list there gets a no, and an own model has to ask.
+
+**Not a way out.** The app checks the folder of a session by its real path, for each message: a link, `..`, or a folder of git or of Workmate itself does not count as a folder in the work folder.
+
+The work folder begins with the sandbox on and direct work off. Your own models may work there: files and commands in the sandbox go without a question, the internet and pushing ask. Outside accounts wait until you let them in. Rights per connector come with [Connectors](#connectors).
 
 | | In the sandbox | Directly on the computer |
 | --- | --- | --- |
@@ -115,6 +119,8 @@ A session may read the folder in which it started, and everything below that. Fo
 
 **Where it is kept.** The rights are on the computer, next to the link itself, with a history of every change that you can put back. The server only passes narrowings on, in a numbered list. It holds no rights that it could give, so whoever takes over the server cannot widen anything. The price: a new computer starts without the rules of the others.
 
+**Its name.** A folder is called by its path from the outermost linked folder around it, in small letters, such as `work/shop`. Two folders on two computers with the same name are the same folder to Workmate: narrowings and [notes](#instructions-skills-and-memory) count for both.
+
 **From a session.** You can ask an agent to change the setup, for example "let my second account work here too". The agent has a tool to propose that. Workmate itself shows what would change, in its own words, and nothing happens before you approve. More rights can only be approved in the window of that computer; a phone can refuse them. An agent sees only the folders in which its own account may work.
 
 ### Repositories from GitHub
@@ -125,11 +131,11 @@ A folder can have one or more repositories from GitHub. In **Settings, Folders**
 - **A session begins at the newest default branch on GitHub**, not at what the clone happens to be on. Commits that are only in the clone do not come along. Without a connection it begins at what was fetched last. Your own files and branches in the clone do not change.
 - **The copies** stand next to each other in one folder of the session: in `.workmate` directly on the computer, or in the sandbox. A repository that you link later comes with the next message that starts the agent.
 - **Other files in the folder** are not in a copy. Directly on the computer, sessions share them. The sandbox does not have them.
-- **Pushing** goes for each repository apart, by the right of the folder. Pull requests are found for each repository, only on the branches that the session committed on there.
+- **Pushing** goes for each repository apart, by the right of the folder. So does what the sandbox may [ask of GitHub](#github). Pull requests are found for each repository, only on the branches that the session committed on there.
 - **Folders inside.** A linked folder without repositories of its own gets those of the nearest linked folder around it, if the account may work in that one too. Pushing then needs the right in both. If a clone is a linked folder itself, its own rules decide who gets a copy.
 - **The sign-in** is the one that is on the computer already. Git gets it for one command, only for GitHub, and it is written nowhere. It does not go to the server or into the sandbox.
 - **Linking gives more**, so it is only possible in the window of that computer; an agent can propose it. Unlinking is possible on a phone too. It removes no files, and stops pushing from sessions that have a copy.
-- A folder that is a repository itself, or is in one, cannot have others. Its sessions get a copy of that repository, as before.
+- A folder that is a repository itself, or is in one, cannot have others. A session that starts there works as in any other repository, also if it is a clone that Workmate made: it begins at the commit that the clone is on.
 
 ## Sandbox
 
@@ -176,7 +182,11 @@ Each session shows its pull requests on GitHub, in the list and above the conver
 
 ### Folders and groups in the list
 
-Sessions stand under the folder they work in, and a linked folder stands under the linked folder it is in. A session with its own copy stands under the folder that the copy was made from. The same path on two computers is one folder; each session says on which computer it is. Folders without sessions do not show.
+Sessions stand under the folder they work in, and a linked folder stands under the linked folder it is in. A session with its own copy stands under the folder that the copy was made from. The same path on two computers is one folder; each session says on which computer it is.
+
+The work folder stands first, with all folders in it, also without sessions. The computer tells what is in a folder when you unfold it, one level at a time, and nothing keeps that. Links do not show, and neither do folders that begin with a dot or that programs keep for themselves, such as `.workmate` and `node_modules`. The + of a folder begins a session there, and on that page you can make a new folder in it. While the computer is off, only folders with sessions show.
+
+A session says at its top where it works: the real folder on the computer, in the sandbox or directly, where its own copy is, on which branch, and from which branch and commit that copy was made.
 
 Folders and groups fold, and each device remembers that for itself. A folded folder shows how many sessions in it, and in the folders under it, wait for a human.
 
@@ -252,6 +262,53 @@ Each model holds a different amount of text, its window. Above the message a bar
 
 **Before you send** the page says so when a message is larger than the chosen model holds, when another model of the account has to compact the conversation first, and when another account gets only a part of it.
 
+### Diagnostics
+
+For each session you can see what every turn took and why it was slow, dear or wrong, in the same way for Claude Code, Codex and own models. Tap **Done in …** under an answer, or choose **Diagnostics** behind the three dots of the session. Settings, Diagnostics compares the models over the last seven days.
+
+| What | From |
+| --- | --- |
+| Time: getting ready (the copy of the folder, the sandbox, waiting for memory), waiting in line, starting the agent, the model, tools, waiting for a person, a summary | The app, from the steps that pass by. Each moment counts once, so the parts add up |
+| Time to the first sign of the model, and how often each tool was used, failed and how long it took | The same |
+| Tokens in and out, how much of that came from the cache, requests, and trying again after a fault | The agent |
+| Questions to a person, what they refused, and what the rights of the folder answered by themselves | Workmate |
+| How full the conversation was, memory at its highest, the model that really answered, the version of the agent, and why it ended | Workmate and the agent |
+
+- **Only measurements.** Numbers, names of tools and models, and one of a few words for what went wrong. No message, command, path or text of an error. **Copy measurements** therefore gives something that you can show to others, and a test holds it to that. The conversation itself stays where it was.
+- **They stay on your own server**, with the session, and go when the session is deleted. Nothing is sent anywhere.
+- **Nothing is kept twice.** The app adds one line of some 300 bytes to each turn. The server makes the rest from the steps of the session, when somebody looks: 6 milliseconds for a session of 1,000 steps, and 0.9 seconds for a week with 200 of those.
+- Not everything is known. Codex does not tell of each time that it tries again. The first turn after Claude Code restarts leaves out the tokens of its helpers. Turns from before this version have no times, only how they ended.
+
+### Focus
+
+`/focus` in the message box keeps the screen calm: what you and the agent say stays, and the steps in between fold into one line. That line says how many there were, which was the last and whether something failed. A tap unfolds it. Typing `/focus` again shows every step.
+
+- A question from the agent always shows, and so do errors and the end of a turn.
+- It is a choice of the device, for every session on it, and it starts off. It changes only what the page shows: the command does not go to the agent, costs no tokens and works the same for every model.
+- What the model says itself does not get shorter. That takes an instruction or a skill.
+
+## Instructions, skills and memory
+
+What an agent gets to know beside your message is a **note**. There are three kinds:
+
+| Kind | What the agent gets |
+| --- | --- |
+| Instructions | The whole text, in every session. One for each folder, so keep it short and let it point to the rest |
+| Skill | Its name and one line on when it is useful. The agent reads the text when it needs it, and you start one with `/name` |
+| Memory | The same as a skill, for facts and decisions |
+
+- **They begin empty.** Workmate takes over nothing from the settings of Claude Code or Codex, or from a `CLAUDE.md` or `AGENTS.md`. The memory that Claude Code keeps by itself is off.
+- **They are the same for every model.** Workmate gives the text to the agent itself, so Claude, ChatGPT and own models read the same words. A skill can be limited to some models: to `claude`, `chatgpt` or `local`, or to a part of the name of a model. The app checks that. Another model does not see the skill, cannot read it and cannot start it. What a model has read stays in the conversation, also when you switch to another model.
+- **They belong to a folder.** A note counts in its folder and in the folders in it. A note without a folder counts everywhere. If two have the same name, the nearest one counts. Folders next to each other do not see each other's notes, also not by asking.
+- **You see them as files.** Each linked folder shows its own notes in `.workmate`: `instructions.md`, `skills/<name>/SKILL.md` with the other files of that skill, and `memory/<name>.md`. Git does not see that folder. You can change them there with any editor.
+- **A file is not a way in.** An agent can write files, so a file by itself would be a way to steer later sessions. Sessions therefore get what you approved, from the server. A file that differs is a question in the window of that computer: keep it, or put back what it was. An agent that wants a change has a tool to propose it, and you see the difference first. Only a device that may approve can write a note itself.
+- **A skill can bring files**, such as scripts. In the sandbox they are in `/tmp/skills`, where commands can run them and not change them, and only those of skills that the model may have. Directly on the computer each session gets a copy in the folder of the app.
+- **Every version is kept**, with who wrote it, and you can put an older one back.
+
+Agents record their instructions at the start of a conversation and use those again when it goes on. A session that is under way therefore gets a changed note with your next message.
+
+The limits: 16 KB for instructions and memory, 64 KB for a skill, 60 notes of a kind for each folder. A skill has at most 30 text files, of 256 KB together. Still to do: deciding about a changed file on the phone.
+
 ## Coordinator and threads
 
 A project has a goal, memory, files and a coordinator. The coordinator hands out work as threads, on any linked computer and with any allowed model, and collects the results. One list shows everything that waits for you.
@@ -260,6 +317,15 @@ A project has a goal, memory, files and a coordinator. The coordinator hands out
 
 One sign-in per app, for all agents. The sign-in stays with the server and never reaches an agent. An agent asks the server, and the server checks the folder's rules: a chat app only in one folder, GitHub everywhere. For GitHub that means a short-lived token for the repositories of that folder only.
 
+### GitHub
+
+Until there are connectors, GitHub works through the sign-in that the computer has already. In the sandbox that is GitHub's own program, `gh api`, without a sign-in there: what it asks goes to the app, and the app decides.
+
+- Only the repositories of the folder in which the session works, also those that are [linked to it](#repositories-from-github), and only their REST addresses.
+- It goes by the right to push. No means nothing. Ask means that reading is free and each change is a question that shows all that is sent. Yes means that opening and changing pull requests and issues goes without a question.
+- What speaks for you always asks, also with yes: comments, labels, assigning, asking for a review and deleting a branch. A comment or a label can start work elsewhere.
+- What is not in the list is refused: merging, approving, settings, secrets, workflows, releases, and changing files past git.
+
 ## Safety
 
 - The program can run commands on your computers. That makes the server and the list of linked devices the most important things to protect.
@@ -267,10 +333,11 @@ One sign-in per app, for all agents. The sign-in stays with the server and never
 - Work directly on the computer has no wall. That is why commands always ask there.
 - An agent on a linked computer must not be able to approve its own requests. Approving is done in the app window or on a phone, and the app does not offer the page to other programs on the computer.
 - The server therefore refuses approvals from every linked computer: from the app's own connection, and from a browser on that computer. The app window gives the answer to its own agent directly, without the server. A question on one computer cannot be answered in the window of another one; a phone can answer all of them.
-- Directly on the computer, Claude Code asks before everything except reading in its folder, and changing files if the folder allows that. It does not load settings, hooks or MCP servers from files, because an agent could write those. As a result, it does not read a `CLAUDE.md` either.
+- Directly on the computer, Claude Code asks before everything except reading in its folder, and changing files if the folder allows that. It does not load settings, hooks or MCP servers from files, because an agent could write those. As a result, it does not read a `CLAUDE.md` either; [notes](#instructions-skills-and-memory) take that place.
 - Codex asks before every command, also before reading. It treats every folder as not trusted, because settings in a trusted one can start programs without a question. On Linux an approved command still runs in the sandbox of Codex: it can write only in the linked folder and in temporary folders, and has no network. On Windows Workmate does not use that sandbox yet, so there an approved command has all your rights.
 - **What this version does not stop:**
   - Directly on the computer, a command that you approve runs with all the rights of your account. Read it before you approve it.
+  - Such a command could also use the app's own sign-in at the server, and with that write a [note](#instructions-skills-and-memory) without asking. The list of versions then shows it.
   - In the sandbox, a host that you allow can receive everything that is in the sandbox. The provider of the model sees what the agent reads, as always.
   - Code that an agent wrote is only code until you run it outside the sandbox. Look at a branch before you do.
   - A container shares the kernel of the computer. A fault in that kernel or in Docker can be a way out; a virtual machine would be a stronger wall.
@@ -293,11 +360,11 @@ Agents come on top, see [Memory](#memory). The server gets at most 256 MB from D
 
 Many sessions together must not fill a computer. Agents only use memory on the computers with the app; the server runs none.
 
-| Measured on Linux, with a fake model and a short conversation | |
+| Measured with a fake model and a short conversation | |
 | --- | --- |
-| Claude Code, without work | 80 to 90 MB |
-| Codex, without work | 160 to 180 MB |
-| Either of them in a sandbox | At most 64 MB, as Docker counts: without the program files, which it can drop |
+| Claude Code, without work | 80 to 150 MB on Linux, 170 MB on Windows |
+| Codex, without work | 160 to 180 MB on Linux, 50 MB on Windows |
+| Either of them in a sandbox | 60 to 100 MB on Linux, as Docker counts: without the program files, which it can drop |
 
 A long conversation takes more, and so does what an agent starts: a build or a test can take gigabytes. So the app does not count agents, it looks at the memory.
 
@@ -307,7 +374,7 @@ A long conversation takes more, and so does what an agent starts: a build or a t
 - **Nothing stays behind.** When an agent stops, all that it started stops too, also a server or a watcher in the background. Claude Code by itself leaves those running. After a crash of the app, Windows does this at once, and on Linux the app does it at its next start.
 - **It shows.** Each session shows what it uses, and the settings show what is free on each computer and who uses the rest.
 
-A sandbox has its own limit of 4 GB, which Docker holds. Directly on Windows, an agent with all that it started gets at most half of the memory of the computer, which Windows holds. Directly on Linux there is no such wall yet: there the app looks every five seconds, and a command that grows faster can be ahead of it. On Windows the sandboxes share the memory of the virtual machine that Docker runs in, so the app looks at that one too.
+A sandbox has its own limit of 4 GB, which Docker holds. When that is full, the kernel ends a command first, and not the agent or its way out, also if the agent is larger than each command. Directly on Windows, an agent with all that it started gets at most half of the memory of the computer, which Windows holds. Directly on Linux there is no such wall yet: there the app looks every five seconds, and a command that grows faster can be ahead of it. On Windows the sandboxes share the memory of the virtual machine that Docker runs in, so the app looks at that one too.
 
 On macOS the app does not see how much memory is free, and does none of this apart from the idle agents.
 
@@ -325,6 +392,30 @@ Speed is a requirement. Each version is measured on the same computer and phone,
 | From the agent's output to the screen on the same network | 50 milliseconds, of which at most 5 in Workmate itself | 0.09 milliseconds median and 0.3 at the slowest 1 percent in the server, on one computer |
 
 The time a model takes to think is not in these numbers. It is far larger than all of them together, so what makes Workmate feel fast is showing each piece at once, not waiting for a whole answer.
+
+## Look
+
+The page is one style everywhere, and every change to it is checked against these rules. `node check/look.js` opens every screen and every state in between on made-up data, on a phone and in the window. It takes about ten seconds and needs no server. It measures the first list, and leaves pictures in `look/` for the second.
+
+Measured, and a mistake stops the build:
+
+- One left edge for what is under each other. Nothing sticks out of the screen or is cut off without "…".
+- Controls next to each other are equally high and level, with at least 6 pixels between them, and with room under the text above.
+- Buttons at the side of a row start at its top and do not float halfway.
+- On a phone everything you tap is at least 44 pixels high.
+- At most one main button in a row, a question or a dialog.
+
+Looked at, by whoever makes the change:
+
+- A step that is still to do has a block of its own, over the whole width, under what it belongs to. It shows only what can be done now: a button that began something goes away until it is over.
+- What is busy says so, what went wrong says what to do, and what is empty says how to begin.
+- What is drawn again stays where it was: the place on the page, what was typed, and what was unfolded.
+- A step of the agent is one line: what it used, on what, and how it went. The whole command, the full name of the tool and what came back are under it, folded.
+- Space sets things apart before lines do. The spaces, sizes and colours come from the names at the top of the style, not from new numbers.
+
+What an agent writes shows as markdown, also while it comes in: headings, bold, lists, tables, quotes, code and links. It is not to be trusted, so it only ever becomes those parts of the page, never HTML of its own. A picture is not fetched but shown as a link, only web addresses can be clicked, and a link with other words than its address shows where it goes. The check tries to get around this, and tries text made to be slow.
+
+A new part of the page brings its states to `check/look.js`, with the ones that are easy to forget: busy, wrong, empty, and with long text.
 
 ## Language: Go
 
@@ -371,7 +462,10 @@ Each step works on its own. After each one we decide whether to go on.
 | **0.2.1** Side by side | A copy of the folder for each session, and its pull requests with what reviewers think | Two sessions write the same file and do not see each other's; a review shows on the phone |
 | **0.2.2** Order in the list | Sessions by folder, and in groups by who has to do something; archiving and deleting | A deleted session is gone from server and phone, and its copy only if no work gets lost; an agent cannot delete |
 | **0.2.3** Context | How full a conversation is, and compacting: automatic, by hand, or at a limit per model | The real agents fill a conversation and compact it when asked, at the limit, and not when it is off |
-| **0.2.4** Repositories | Repositories from GitHub in a folder, and a copy of each for every session | A session changes one of two repositories in the sandbox and pushes only that one; an account gets none from a folder where it may not work |
+| **0.2.4** Diagnostics | What each turn took and why it was slow, dear or wrong, for every agent | The real agents with a fake model that is slow, too busy or waits for a person; nothing of the conversation in what comes out |
+| **0.2.5** Notes | Instructions, skills and memory for each folder, as files too, the same for every model; GitHub from the sandbox | Each agent knows a note at its start and after a change; a folder next to it does not; an agent cannot write one without approval, also not by changing a file; a pull request opens only after a question, and only in the repository of the folder |
+| **0.2.6** Work folder | All folders of one work folder in the list, and sessions that start in any of them | A session cannot start through a link, `..` or a folder of git; an account that is kept out of a folder stays out from above |
+| **0.2.7** Repositories | Repositories from GitHub in a folder, and a copy of each for every session | A session changes one of two repositories in the sandbox and pushes only that one; an account gets none from a folder where it may not work |
 | **0.3** Taking over | A second computer goes on with a session. The app can be the server too | Cut the first computer off mid-turn; the second goes on within a minute, with the files |
 | **0.4** Private models | A separate store for sessions with own models | A test fails to read a private model's sessions |
 | **0.5** Folder rights and moving | Real folders may be linked, with rights per account and a sandbox (built, ahead of 0.3 and 0.4), and the server can move to an always-on computer | Tests that try to get out of the sandbox, and fail. After a move, phone and app work without linking again |

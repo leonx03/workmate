@@ -226,6 +226,43 @@ func TestRepositoriesOfTheFolderAbove(t *testing.T) {
 	}
 }
 
+func TestAFolderWithoutOwnRulesGetsTheRepositoriesAroundIt(t *testing.T) {
+	a, home := newApp(t)
+	withGitHub(t, a, home, "me/shop")
+	outer, inner := folder(t, home, "all"), folder(t, home, "all", "client", "plan")
+	a.LinkFolder(outer)
+	let(t, a, link(outer, "me/shop", wire.Yes), wire.Change{Folder: outer, What: wire.Direct, To: wire.Yes}, wire.Change{Folder: outer, Account: "o", What: wire.Push, To: wire.Yes})
+	a.getRepos(t.Context())
+	c := wire.Command{Session: "abcdefghij", Folder: inner, Account: "o", Place: wire.Direct}
+	a.works.change(c.Session, func(w *work) { w.Folder, w.Account, w.Place = inner, "o", wire.Direct })
+	top, err := a.place(t.Context(), c)
+	if err != nil || top != filepath.Join(inner, ".workmate", "abcdefgh") || !hasGit(filepath.Join(top, "shop")) {
+		t.Fatalf("%q %v", top, err)
+	}
+	w := a.works.get(c.Session)
+	if level, found := a.atGitHub(t.Context(), w, "Me/shop"); !found || level() != wire.Yes {
+		t.Errorf("its own repository: %v", found)
+	}
+	if _, found := a.atGitHub(t.Context(), w, "me/other"); found {
+		t.Error("it reaches another repository on GitHub")
+	}
+	let(t, a, link(outer, "me/shop", wire.No))
+	if level, _ := a.atGitHub(t.Context(), w, "me/shop"); level() != wire.No {
+		t.Error("it still reaches a repository that is not linked any more")
+	}
+	let(t, a, link(outer, "me/shop", wire.Yes))
+	// A folder in a clone is a part of that repository, and gets no other ones.
+	deep := folder(t, outer, "shop", "src")
+	if a.withRepos(t.Context(), wire.Command{Session: "other", Folder: deep, Account: "o"}) || a.withRepos(t.Context(), wire.Command{Session: "other", Folder: filepath.Dir(deep), Account: "o"}) {
+		t.Error("copies of repositories in a clone")
+	}
+	a.do(t.Context(), wire.Command{Type: wire.Forget, Session: c.Session, ID: "f"})
+	a.works.pending.Wait()
+	if _, err := os.Stat(top); err == nil {
+		t.Error("the copies of a deleted session stay")
+	}
+}
+
 func TestARepositoryThatCannotBeFetched(t *testing.T) {
 	a, home := newApp(t)
 	withGitHub(t, a, home)

@@ -211,13 +211,13 @@ func reposFor(list []wire.Folder, folder, account string) *wire.Folder {
 }
 
 // withRepos reports whether a session works in copies of linked repositories.
-// A folder with git of its own does not need those.
-func (a *App) withRepos(c wire.Command) bool {
+// A folder that is a repository or in one does not need those.
+func (a *App) withRepos(ctx context.Context, c wire.Command) bool {
 	w := a.works.get(c.Session)
 	if len(w.Copies) > 0 {
 		return true
 	}
-	return w.Dir == "" && w.Box == "" && c.Agent == "" && !hasGit(c.Folder) && reposFor(a.Config().Folders, c.Folder, c.Account) != nil
+	return w.Dir == "" && w.Box == "" && c.Agent == "" && reposFor(a.Config().Folders, c.Folder, c.Account) != nil && !git.Inside(ctx, c.Folder)
 }
 
 // copyRepos gives a session its own copy of each linked repository, in dir.
@@ -300,7 +300,7 @@ func (a *App) placeRepos(ctx context.Context, c wire.Command) (string, error) {
 		return "", err
 	}
 	a.works.change(c.Session, func(w *work) { w.Dir = top })
-	a.onBranch(c.Session, branch, c.Branch)
+	a.onBranch(c.Session, branch, c.Branch, top, c.Dir, "")
 	return top, nil
 }
 
@@ -378,6 +378,28 @@ func (a *App) ownerLevel(x repoCopy, account string) wire.Rule {
 		return wire.Rule{Write: wire.No, Push: wire.No}
 	}
 	return r
+}
+
+// mayPushCopy is mayPush for one of the linked repositories.
+func (a *App) mayPushCopy(w work, x repoCopy) string {
+	r := a.ownerLevel(x, w.Account)
+	return rights.Least(a.mayPush(w), rights.Least(r.Push, rights.Least(r.Write, wire.Yes)))
+}
+
+// atGitHub finds a repository of a session by its name on GitHub, and returns
+// what the session may do there. It goes by the clones, not by the copies: an
+// agent can change those.
+func (a *App) atGitHub(ctx context.Context, w work, repo string) (level func() string, found bool) {
+	in := func(folder string) bool {
+		list, _ := git.GitHub(ctx, folder)
+		return slices.ContainsFunc(list, func(r string) bool { return strings.EqualFold(r, repo) })
+	}
+	for _, x := range w.Copies {
+		if in(x.Clone) {
+			return func() string { return a.mayPushCopy(w, x) }, true
+		}
+	}
+	return func() string { return a.mayPush(w) }, len(w.Copies) == 0 && in(w.Folder)
 }
 
 // bringRepos takes the new commits out of the sandbox, to the branch of the
@@ -463,13 +485,7 @@ func (a *App) pushFrom(ctx context.Context, session string, w work, input json.R
 	if err := json.Unmarshal(input, &q); err != nil && !errors.Is(err, io.EOF) && len(input) > 0 {
 		return toPush{}, errors.New("give the repository as owner/name")
 	}
-	p := toPush{folder: w.Folder, branch: w.Branch, level: func() string {
-		if f := rights.Find(a.Config().Folders, w.Folder); f != nil {
-			r := f.Who[w.Account]
-			return rights.Least(r.Push, rights.Least(r.Write, wire.Yes))
-		}
-		return wire.No
-	}}
+	p := toPush{folder: w.Folder, branch: w.Branch, level: func() string { return a.mayPush(w) }}
 	if len(w.Copies) > 0 {
 		names, i := []string{}, 0
 		for _, x := range w.Copies {
@@ -483,12 +499,8 @@ func (a *App) pushFrom(ctx context.Context, session string, w work, input json.R
 		if i < 0 {
 			return toPush{}, errors.New("say which repository to push: " + strings.Join(names, ", "))
 		}
-		x, own := w.Copies[i], p.level
-		p.folder, p.start = x.Clone, x.Start
-		p.level = func() string {
-			r := a.ownerLevel(x, w.Account)
-			return rights.Least(own(), rights.Least(r.Push, rights.Least(r.Write, wire.Yes)))
-		}
+		x := w.Copies[i]
+		p.folder, p.start, p.level = x.Clone, x.Start, func() string { return a.mayPushCopy(w, x) }
 		if w.Place != wire.Sandbox {
 			p.branch = git.Branch(ctx, x.Dir)
 		}

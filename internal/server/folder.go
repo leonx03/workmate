@@ -150,7 +150,7 @@ func (s *Server) narrow(w http.ResponseWriter, r *http.Request, c caller) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	x := cut{Cut: wire.Cut{At: time.Now().UnixMilli(), By: c.name, Folder: rights.Base(q.Folder), What: q.What, To: q.To, Repo: q.Repo}}
+	x := cut{Cut: wire.Cut{At: time.Now().UnixMilli(), By: c.name, Folder: rights.Name(folders, q.Folder), What: q.What, To: q.To, Repo: q.Repo}}
 	if q.Account != "" {
 		i := slices.IndexFunc(accounts, func(a wire.Account) bool { return a.ID == q.Account })
 		if i < 0 {
@@ -207,12 +207,15 @@ func (s *Server) folders(w http.ResponseWriter, r *http.Request, c caller) {
 func (s *Server) place(l *link, folder, want string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !slices.Contains(l.hello.Folders, folder) {
-		return "", errors.New("this folder is not linked")
+	f := rights.Around(l.hello.Rights, folder)
+	if f != nil && f.Path != folder && !l.hello.Looks { // an older app only knows the linked ones
+		f = nil
 	}
-	f := rights.Find(l.hello.Rights, folder)
-	if f == nil { // an older app
-		return wire.Direct, nil
+	if f == nil {
+		if l.hello.Rights == nil && slices.Contains(l.hello.Folders, folder) { // older still
+			return wire.Direct, nil
+		}
+		return "", errors.New("this folder is not in one that Workmate may work in")
 	}
 	if want == "" {
 		want = wire.Direct

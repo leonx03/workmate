@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path"
@@ -97,6 +98,7 @@ func (a *App) gate(session string, x agent.Account) *box.Gate {
 	}
 	if session != "" {
 		g.Allow = func(ctx context.Context, host string) bool { return a.mayReach(session, host) }
+		g.GitHub = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { a.gitHub(session, w, r) })
 	}
 	return g
 }
@@ -134,7 +136,8 @@ func (a *App) mayReach(session, host string) bool {
 
 // openBox starts the sandbox of a session, with its own copy of the
 // repository in it. It returns the folder of that copy.
-func (a *App) openBox(ctx context.Context, c wire.Command, x agent.Account) (*box.Box, string, error) {
+func (a *App) openBox(ctx context.Context, c wire.Command, job agent.Job) (*box.Box, string, error) {
+	x := job.Account
 	name := plainName(c.Folder)
 	if known := a.works.get(c.Session).Box; known != "" {
 		name = filepath.Base(known)
@@ -148,12 +151,16 @@ func (a *App) openBox(ctx context.Context, c wire.Command, x agent.Account) (*bo
 	}
 	dir := box.Work + "/" + name
 	branch := "workmate/" + c.Session[:min(len(c.Session), 8)]
-	if a.withRepos(c) {
+	from := ""
+	if a.withRepos(ctx, c) {
 		if err := a.fillRepos(ctx, b, c, name, branch); err != nil {
 			b.Close()
 			return nil, "", err
 		}
 	} else if !b.Has(ctx, name) {
+		if !git.HasBranch(ctx, c.Folder, branch) {
+			from = git.At(ctx, c.Folder)
+		}
 		base, err := a.fill(ctx, b, c.Folder, x.ID, name, branch)
 		if err != nil {
 			b.Close()
@@ -161,8 +168,12 @@ func (a *App) openBox(ctx context.Context, c wire.Command, x agent.Account) (*bo
 		}
 		a.works.change(c.Session, func(w *work) { w.Base = base })
 	}
+	if err := b.Give(ctx, job.Files); err != nil {
+		b.Close()
+		return nil, "", errors.New("the files of your skills could not be put in the sandbox. " + err.Error())
+	}
 	a.works.change(c.Session, func(w *work) { w.Box = dir })
-	a.onBranch(c.Session, branch, c.Branch)
+	a.onBranch(c.Session, branch, c.Branch, dir, c.Dir, from)
 	a.boxes.mu.Lock()
 	a.boxes.all[c.Session] = b
 	a.boxes.mu.Unlock()
@@ -205,7 +216,7 @@ func (a *App) bring(ctx context.Context, session string) error {
 	if b == nil || w.Box == "" {
 		return nil
 	}
-	f := rights.Find(a.Config().Folders, w.Folder)
+	f := rights.Around(a.Config().Folders, w.Folder)
 	if f == nil || f.Who[w.Account].Write == "" || f.Who[w.Account].Write == wire.No {
 		return nil
 	}
@@ -252,6 +263,16 @@ func (a *App) bringAndTell(ctx context.Context, session string) {
 		a.outbox.add(session, wire.Event{Kind: wire.Tool, ID: id, Tool: "Workmate", Text: "take the commits out of the sandbox", At: now})
 		a.outbox.add(session, wire.Event{Kind: wire.Result, ID: id, Text: err.Error() + "\n\nThe work is still in the sandbox. Workmate tries again after the next turn.", At: now})
 	}
+}
+
+// mayPush says whether a session may send its work out, as the folder says now.
+func (a *App) mayPush(w work) string {
+	list := a.Config().Folders
+	if allowed(list, w.Folder, w.Account, w.Place) != nil {
+		return wire.No
+	}
+	r := rights.Around(list, w.Folder).Who[w.Account]
+	return rights.Least(r.Push, rights.Least(r.Write, wire.Yes))
 }
 
 // push sends the branch of a session to where its repository came from. The

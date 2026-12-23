@@ -5,8 +5,11 @@
 // A message "run: <command>" makes it ask for the Bash tool. "write: <file>"
 // makes it ask for the Write tool, "read: <file>" for the Read tool,
 // "search: <folder>" for Grep, "find: <pattern>" for Glob, and
-// "outside: <path>", "propose: <changes>" and "push" for those of Workmate.
-// "fill: <tokens>" gets a long answer, and a request for a summary a short one.
+// "outside: <path>", "propose: <changes>", "push" and "call: <tool> <input>"
+// for those of Workmate. "which notes?" gives back what stands between double
+// brackets in what the model gets to know beforehand. "fill: <tokens>" gets a
+// long answer, and a request for a summary a short one.
+// "busy: <times>" is refused that often as too busy, and then answered.
 // Anything else is echoed.
 package main
 
@@ -18,8 +21,10 @@ import (
 	"log"
 	"net/http"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -108,16 +113,54 @@ func answer(msgs []message, dir string) (text, tool string, input map[string]any
 	if r, ok := strings.CutPrefix(last, "push: "); ok {
 		return "I will push that.", "mcp__workmate__push", map[string]any{"repo": r}
 	}
+	if c, ok := strings.CutPrefix(last, "call: "); ok {
+		name, in, _ := strings.Cut(c, " ")
+		input = map[string]any{}
+		json.Unmarshal([]byte(in), &input)
+		return "I will call that.", "mcp__workmate__" + name, input
+	}
 	if last == "push" {
 		return "I will push that.", "mcp__workmate__push", map[string]any{}
 	}
 	return "You said: " + last, "", nil
 }
 
+var marked = regexp.MustCompile(`\[\[.*?\]\]`)
+
+// known tells what is marked in the texts that come before the conversation.
+func known(texts ...json.RawMessage) string {
+	all := ""
+	for _, t := range texts {
+		all += plain(t) + "\n"
+	}
+	return "I know: " + strings.Join(marked.FindAllString(all, -1), " ")
+}
+
 // fill makes a text of about so many tokens, in one piece.
 func fill(tokens string) string {
 	n, _ := strconv.Atoi(strings.TrimSpace(tokens))
 	return strings.Repeat("lorem-", min(max(n, 1), 1<<20)*4/6)
+}
+
+var refused atomic.Int32
+
+// busy refuses a request as a provider does that has too much to do.
+func busy(w http.ResponseWriter, body []byte) bool {
+	_, after, asked := strings.Cut(string(body), `"busy: `)
+	n, _, _ := strings.Cut(after, `"`)
+	times, _ := strconv.Atoi(n)
+	if !asked {
+		return false
+	}
+	if int(refused.Load()) >= times {
+		refused.Store(0) // for the next one
+		return false
+	}
+	refused.Add(1)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	fmt.Fprint(w, `{"type":"error","error":{"type":"overloaded_error","message":"Too busy"}}`)
+	return true
 }
 
 func place(dir, file string) string {
@@ -136,14 +179,18 @@ func main() {
 	n := 0
 	http.HandleFunc("POST /v1/messages", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Model    string    `json:"model"`
-			Stream   bool      `json:"stream"`
-			Messages []message `json:"messages"`
+			Model    string          `json:"model"`
+			Stream   bool            `json:"stream"`
+			Messages []message       `json:"messages"`
+			System   json.RawMessage `json:"system"`
 			Output   struct {
 				Effort string `json:"effort"`
 			} `json:"output_config"`
 		}
 		body, _ := io.ReadAll(r.Body)
+		if busy(w, body) {
+			return
+		}
 		used := len(body) / 4 // about as many tokens as a real model would count
 		if err := json.Unmarshal(body, &req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -153,6 +200,9 @@ func main() {
 		text, tool, input := answer(req.Messages, *dir)
 		if strings.HasSuffix(text, "which model?") {
 			text = req.Model + ", effort " + req.Output.Effort
+		}
+		if strings.HasSuffix(text, "which notes?") {
+			text = known(req.System)
 		}
 		stop := "end_turn"
 		content := []any{map[string]any{"type": "text", "text": text}}

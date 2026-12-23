@@ -255,7 +255,7 @@ func TestQuickCheck(t *testing.T) {
 	step("a phone sees nothing until it is approved on the server")
 
 	w.startApp()
-	if err := w.core.LinkFolder(w.folder); err != nil {
+	if err := w.core.SetRoot(w.folder); err != nil {
 		t.Fatal(err)
 	}
 	w.letIn("default")
@@ -366,9 +366,70 @@ func TestQuickCheck(t *testing.T) {
 	w.ownCopies(computer)
 	step("two sessions in one folder do not touch each other's files, and show their pull requests; deleting one keeps work that is nowhere else")
 
+	w.notes(computer)
+	step("a session proposes a memory; after approval on the phone a new session knows it, and an open one hears of it")
+
 	stats, _ := exec.Command("docker", "stats", "--no-stream", "--format", "{{.MemUsage}}", "workmate-check-server-1").Output()
 	t.Logf("server memory: %s", strings.TrimSpace(string(stats)))
 	w.page(id, phone)
+}
+
+// notes lets a session propose something to remember.
+func (w *world) notes(computer wire.Computer) {
+	w.t.Helper()
+	begin := func(text string) string {
+		var made struct{ ID string }
+		q := map[string]string{"computer": computer.ID, "folder": w.folder, "account": computer.Accounts[0].ID, "text": text}
+		if code, text := do(w.phone, "POST", "/api/sessions", q, &made); code != 200 {
+			w.t.Fatal(code, text)
+		}
+		return made.ID
+	}
+	list := func() []wire.Note {
+		var r struct{ Notes []wire.Note }
+		do(w.phone, "GET", "/api/notes", nil, &r)
+		return r.Notes
+	}
+	id := begin(`call: propose_note {"kind":"memory","name":"colour","about":"[[the colour of the shop]]","text":"it is blue","reason":"You said so."}`)
+	ask := w.waitEvent(id, wire.Ask, 1)
+	if !strings.Contains(ask.Detail, "+ it is blue") || !strings.Contains(ask.Detail, "You said so.") {
+		w.t.Errorf("the question does not show the text: %+v", ask)
+	}
+	if n := list(); len(n) != 0 {
+		w.t.Fatalf("kept without approval: %+v", n)
+	}
+	do(w.phone, "POST", "/api/sessions/"+id+"/answer", map[string]any{"id": ask.ID, "ok": true}, nil)
+	w.waitEvent(id, wire.Done, 1)
+	if n := list(); len(n) != 1 || n[0].Session != id || n[0].Text != "it is blue" {
+		w.t.Fatalf("%+v", n)
+	}
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if b, _ := os.ReadFile(filepath.Join(w.folder, ".workmate", "memory", "colour.md")); strings.Contains(string(b), "it is blue") {
+			break
+		} else if time.Now().After(end) {
+			w.t.Fatal("what was approved is not in the folder")
+		}
+	}
+	other := begin("which notes?")
+	w.waitEvent(other, wire.Done, 1)
+	if ev := w.waitEvent(other, wire.Text, 1); ev.Text != "I know: [[the colour of the shop]]" {
+		w.t.Errorf("%q", ev.Text)
+	}
+	if code, text := do(w.phone, "POST", "/api/notes", wire.NoteChange{Note: wire.Note{Kind: wire.Skill, Name: "greet", About: "to greet", Text: "say hello first", Models: []string{"own-model"}}}, nil); code != 200 {
+		w.t.Fatal(code, text)
+	}
+	if code, text := do(w.phone, "POST", "/api/notes", wire.NoteChange{Note: wire.Note{Kind: wire.Instructions, Text: "be [[brief]]"}}, nil); code != 200 {
+		w.t.Fatal(code, text)
+	}
+	do(w.phone, "POST", "/api/sessions/"+other+"/messages", map[string]string{"text": "and now?"}, nil)
+	w.waitEvent(other, wire.Done, 2)
+	if ev := w.waitEvent(other, wire.Text, 2); !strings.Contains(ev.Text, "be [[brief]]") || strings.Contains(ev.Text, "greet") || !strings.HasSuffix(ev.Text, "and now?") {
+		w.t.Errorf("halfway it hears %q", ev.Text)
+	}
+	do(w.phone, "POST", "/api/sessions/"+other+"/messages", map[string]string{"text": "/greet me"}, nil)
+	if ev := w.waitEvent(other, wire.Stopped, 1); !strings.Contains(ev.Text, "only for own-model") {
+		w.t.Errorf("%q", ev.Text)
+	}
 }
 
 // secondAccount adds an account and works with it.
@@ -654,7 +715,7 @@ func (w *world) page(id string, phone *tsnet.Server) {
 			p.Out.URL.Scheme, p.Out.URL.Host, p.Out.Host = "http", "workmate", "workmate"
 		}}
 	}
-	c := exec.Command("node", "page.js", serve(through(phone)), serve(w.window), serve(through(w.node("tablet", w.t.TempDir()))), id)
+	c := exec.Command("node", "page.js", serve(through(phone)), serve(w.window), serve(through(w.node("tablet", w.t.TempDir()))), id, w.folder)
 	c.Env = append(os.Environ(), "SHOTS="+os.Getenv("CHECK_SHOTS"))
 	out, err := c.CombinedOutput()
 	w.t.Logf("%s", bytes.TrimSpace(out))

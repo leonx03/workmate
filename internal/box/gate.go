@@ -33,7 +33,15 @@ type Gate struct {
 	// Allow says whether a command may reach a host on the internet. It may
 	// take as long as a person needs to answer.
 	Allow func(ctx context.Context, host string) bool
+
+	// GitHub answers what a command asks of GitHub through the app, which has
+	// the sign-in.
+	GitHub http.Handler
 }
+
+// gitHub is the name that GitHub's own program asks for. It comes over a
+// socket in the sandbox and not as a request to a proxy.
+const gitHub = "api.github.com"
 
 // public accepts addresses on the internet. The computer itself, the network
 // at home and a private network such as Tailscale are not for a sandbox.
@@ -89,6 +97,8 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	switch {
+	case host == "" && !agent && r.Host == gitHub && g.GitHub != nil:
+		g.GitHub.ServeHTTP(w, r)
 	case host == "":
 		http.Error(w, "this is a proxy", http.StatusBadRequest)
 	case agent && host == OwnHost && g.Own != nil:

@@ -82,15 +82,7 @@ func (a *App) plan(changes []wire.Change) (now []wire.Folder, text []string, wid
 			careful(now, c.Folder, c.Account)
 		}
 		if c.What == wire.Link && c.To == wire.Yes && !linked {
-			// In a new folder own models may work, and others not yet.
-			for _, x := range cfg.Accounts {
-				if x.Kind == wire.Own {
-					rights.Find(now, c.Folder).Who[x.ID] = rights.Default
-					if a.wide(c.Folder) {
-						careful(now, c.Folder, x.ID)
-					}
-				}
-			}
+			a.begin(now, c.Folder)
 		}
 	}
 	text = rights.Describe(cfg.Folders, now, a.accountName)
@@ -100,6 +92,61 @@ func (a *App) plan(changes []wire.Change) (now []wire.Folder, text []string, wid
 		}
 	}
 	return now, text, wider, nil
+}
+
+// begin gives a folder that is new in the list its first rights: those of the
+// folder around it, or else own models may work there and others not yet.
+func (a *App) begin(list []wire.Folder, path string) {
+	f := rights.Find(list, path)
+	others := slices.DeleteFunc(rights.Clone(list), func(x wire.Folder) bool { return x.Path == path })
+	if up := rights.Around(others, path); up != nil {
+		f.Sandbox, f.Direct, f.Who = up.Sandbox, up.Direct, up.Who
+		return
+	}
+	for _, x := range a.Config().Accounts {
+		if x.Kind == wire.Own {
+			f.Who[x.ID] = rights.Default
+			if a.wide(path) {
+				careful(list, path, x.ID)
+			}
+		}
+	}
+}
+
+// SetRoot makes a folder the work folder: the one that holds all work. A person
+// at this computer chose it. It takes over the rights of the one before.
+func (a *App) SetRoot(path string) error {
+	a.setup.Lock()
+	defer a.setup.Unlock()
+	path, err := a.linkable(path)
+	if err != nil {
+		return err
+	}
+	cfg := a.Config()
+	now := rights.Clone(cfg.Folders)
+	var old *wire.Folder
+	if i := slices.IndexFunc(now, func(f wire.Folder) bool { return f.Root }); i >= 0 {
+		if now[i].Path == path {
+			return nil
+		}
+		x := now[i]
+		old, now = &x, slices.Delete(now, i, i+1)
+	}
+	if rights.Find(now, path) == nil {
+		now = append(now, wire.Folder{Path: path, Sandbox: true, Who: map[string]wire.Rule{}})
+		if f := rights.Find(now, path); old != nil {
+			f.Sandbox, f.Direct, f.Who = old.Sandbox, old.Direct, old.Who
+			if a.wide(path) {
+				for id := range f.Who {
+					careful(now, path, id)
+				}
+			}
+		} else {
+			a.begin(now, path)
+		}
+	}
+	rights.Find(now, path).Root = true
+	return a.replace(cfg.Name, "", now, rights.Describe(cfg.Folders, now, a.accountName))
 }
 
 // Change changes the setup. It widens rights only if a person at this
@@ -135,7 +182,7 @@ func (a *App) spread(list []wire.Folder, changes []wire.Change) {
 			continue
 		}
 		if !wider && c.What != wire.Link && c.What != wire.Sandbox && c.What != wire.Repo && !rights.Same(list, next) {
-			cut := wire.Cut{At: time.Now().UnixMilli(), By: cfg.Name, Folder: rights.Base(c.Folder), What: c.What, To: c.To}
+			cut := wire.Cut{At: time.Now().UnixMilli(), By: cfg.Name, Folder: rights.Name(list, c.Folder), What: c.What, To: c.To}
 			for _, x := range cfg.Accounts {
 				if x.ID == c.Account {
 					cut.Kind, cut.Account = x.Kind, x.Name
@@ -244,7 +291,7 @@ func (a *App) enforce(old, now []wire.Folder) {
 
 // allowed says why an account may not work somewhere, if it may not.
 func allowed(list []wire.Folder, folder, account, place string) error {
-	f := rights.Find(list, folder)
+	f := rights.Around(list, folder)
 	if f == nil {
 		return errors.New("this folder is not linked on this computer any more")
 	}
@@ -274,7 +321,7 @@ func (a *App) narrow(c wire.Cut) {
 		return
 	}
 	for _, f := range cfg.Folders {
-		if rights.Base(f.Path) != c.Folder {
+		if rights.Name(cfg.Folders, f.Path) != c.Folder {
 			continue
 		}
 		if c.Account == "" {
@@ -301,7 +348,7 @@ func (a *App) decide(session string, act agent.Action) string {
 	if allowed(list, w.Folder, w.Account, w.Place) != nil {
 		return wire.No
 	}
-	rule := rights.Find(list, w.Folder).Who[w.Account]
+	rule := rights.Around(list, w.Folder).Who[w.Account]
 	boxed := w.Place == wire.Sandbox
 	switch act.What {
 	case wire.Write:
@@ -324,6 +371,21 @@ func (a *App) decide(session string, act agent.Action) string {
 		}
 		if len(act.Paths) == 0 {
 			return wire.Asks
+		}
+		if !boxed { // a folder deeper can have stricter rules
+			for _, p := range act.Paths {
+				if real, err := realPath(p); err == nil {
+					if f := rights.Around(list, real); f != nil {
+						level := wire.No
+						if x, in := f.Who[w.Account]; in {
+							level = x.Write
+						} else if a.own(w.Account) {
+							level = wire.Asks
+						}
+						rule.Write = rights.Least(rule.Write, level)
+					}
+				}
+			}
 		}
 		return rule.Write
 	case wire.Run:
@@ -413,6 +475,25 @@ var tools = []agent.Tool{
 				"to": map[string]any{"type": "string", "enum": []string{wire.Yes, wire.Asks, wire.No}, "description": "ask is only for write, run, net and push: the user is asked each time."},
 			}}},
 		}}},
+	{Name: "read_note", Description: "Reads a skill or a memory of the user in full. Their names are in what you got at the start.",
+		Input: map[string]any{"type": "object", "required": []string{"kind", "name"}, "properties": map[string]any{
+			"kind": map[string]any{"type": "string", "enum": []string{wire.Skill, wire.MemoryNote, wire.Instructions}},
+			"name": map[string]any{"type": "string", "description": "Empty for instructions."},
+		}}},
+	{Name: "propose_note", Description: "Proposes to add, change or remove instructions, a skill or a memory. The user sees the whole text and approves or refuses; you get the answer. Read an existing one first, because your text replaces it.",
+		Input: map[string]any{"type": "object", "required": []string{"kind", "reason"}, "properties": map[string]any{
+			"kind":   map[string]any{"type": "string", "enum": []string{wire.Instructions, wire.Skill, wire.MemoryNote}, "description": "instructions: every session gets them in full, so keep them short. skill: a way of working, read when it is needed. memory: something lasting that was learned."},
+			"name":   map[string]any{"type": "string", "description": "Small letters, digits and dashes. Leave out for instructions."},
+			"about":  map[string]any{"type": "string", "description": "One line that says when this is useful. Leave out for instructions."},
+			"text":   map[string]any{"type": "string", "description": "The whole new text, in Markdown."},
+			"folder": map[string]any{"type": "string", "description": "For which folder, by its name as show_setup gives it. It counts in the folders inside that one too. Leave out for the folder of this session; use * for every folder."},
+			"models": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Only for a skill that is not for every model: claude, chatgpt or local for all models of that kind, or a part of a model's name, such as qwen. Leave out for every model, which is the usual choice."},
+			"files": map[string]any{"type": "array", "items": map[string]any{"type": "object", "required": []string{"path", "text"}, "properties": map[string]any{
+				"path": map[string]any{"type": "string"}, "text": map[string]any{"type": "string"}}},
+				"description": "Only for a skill: all text files that come with it, such as scripts. Leave out to keep those it has; an empty list removes them."},
+			"remove": map[string]any{"type": "boolean"},
+			"reason": map[string]any{"type": "string", "description": "Why, in one sentence for the user."},
+		}}},
 	{Name: "read_outside", Description: "Reads a text file, or lists a folder, on the user's computer outside the folder of this session. The user is asked once for each place; after that the session may read all that is below it. So ask for the folder if you need more than one file in it, and only for what the task needs.",
 		Input: map[string]any{"type": "object", "required": []string{"path", "reason"}, "properties": map[string]any{
 			"path":   map[string]any{"type": "string", "description": "Full path on the user's computer."},
@@ -436,6 +517,10 @@ func (a *App) call(session, tool string, input json.RawMessage) (string, bool) {
 		return a.readOutside(session, w, input)
 	case "push":
 		return a.push(session, w, input)
+	case "read_note":
+		return a.readNote(session, w, input)
+	case "propose_note":
+		return a.proposeNote(session, w, input)
 	}
 	return "unknown tool", false
 }
@@ -446,6 +531,7 @@ func (a *App) showSetup(w work) string {
 	cfg := a.Config()
 	type folder struct {
 		Folder   string               `json:"folder"`
+		Name     string               `json:"name"` // for notes
 		Current  bool                 `json:"thisSession,omitempty"`
 		Sandbox  bool                 `json:"sandbox"`
 		Direct   bool                 `json:"direct"`
@@ -457,11 +543,12 @@ func (a *App) showSetup(w work) string {
 		Accounts []string `json:"accounts"`
 		You      string   `json:"yourAccount"`
 	}{You: a.accountName(w.Account)}
-	for _, f := range cfg.Folders {
+	here := rights.Around(cfg.Folders, w.Folder)
+	for i, f := range cfg.Folders {
 		if _, in := f.Who[w.Account]; !in {
 			continue
 		}
-		x := folder{f.Path, f.Path == w.Folder, f.Sandbox, f.Direct, map[string]wire.Rule{}, f.Repos}
+		x := folder{f.Path, rights.Name(cfg.Folders, f.Path), &cfg.Folders[i] == here, f.Sandbox, f.Direct, map[string]wire.Rule{}, f.Repos}
 		for id, r := range f.Who {
 			x.Accounts[a.accountName(id)] = r
 		}
@@ -488,6 +575,9 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 		c := &q.Changes[i]
 		if c.Folder == "" {
 			c.Folder = w.Folder
+			if f := rights.Around(a.Config().Folders, w.Folder); f != nil && c.What != wire.Link {
+				c.Folder = f.Path // it has the rights that count there
+			}
 		}
 		switch c.What {
 		case wire.Link, wire.Sandbox, wire.Direct, wire.Repo:
@@ -511,10 +601,7 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 	if len(text) == 0 {
 		return "nothing would change: it is like that already", true
 	}
-	detail := strings.Join(text, "\n")
-	if reason := line(q.Reason); reason != "" {
-		detail += "\n\nThe agent says: " + reason
-	}
+	detail := strings.Join(text, "\n") + because(q.Reason)
 	if !a.opt.Agent.Ask(session, wire.Event{Tool: "Setup", Text: text[0], Detail: detail, Here: wider, At: time.Now().UnixMilli()}) {
 		return "The user did not approve this change. Do not propose it again unless they ask.", false
 	}
@@ -535,6 +622,14 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 	}
 	a.spread(old, q.Changes)
 	return "Approved, and in force now:\n" + strings.Join(text, "\n"), true
+}
+
+// because passes on why an agent wants something.
+func because(reason string) string {
+	if reason = line(reason); reason == "" {
+		return ""
+	}
+	return "\n\nThe agent says: " + reason
 }
 
 // LinkFolder links a folder, as a person at this computer.
