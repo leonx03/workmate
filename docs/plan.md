@@ -274,6 +274,16 @@ Within a folder, the list says who or what has to do something now. A session is
 
 A session that hits the limit of its account stops with an error, so it waits for a human: nothing sends the message again by itself.
 
+### Stopping
+
+**Stop always gives an end.** A session that stays at work without an agent could never be archived or deleted.
+
+- An agent gets 10 seconds to end its turn. If it does not, Workmate ends the agent; the conversation stays.
+- A message that is still on its way to the agent is taken back.
+- If the computer knows of no work for the session, it says so, and the session is at rest.
+- After a restart of the app every session that it does not know any more has stopped. Only a message that it still had to get goes on.
+- What Workmate does itself after a turn, such as taking the commits out of the sandbox, does not put the session back to work, also when it fails.
+
 ### Archiving and deleting
 
 **Archiving** puts a session out of sight and changes nothing else. You can take it back, and a new message does that too. An archived session that is at work after all shows in its ordinary group.

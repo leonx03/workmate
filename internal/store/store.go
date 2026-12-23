@@ -200,6 +200,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.sum.Context = &now
 		}
 	case wire.Text, wire.Tool:
+		if ev.Tool == wire.Self && !s.atWork() {
+			break // Workmate tidies up after a turn, and nothing follows that ends it
+		}
 		if s.sum.State != wire.Asking {
 			s.sum.State = wire.Running
 		}
@@ -261,7 +264,12 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.sum.State = wire.Failed
 		}
 	}
-	s.sum.Queued = s.sum.State == wire.Running && s.turns == 0 && slices.ContainsFunc(s.pending, func(p wire.Event) bool { return ForAgent(p.Kind) })
+	s.sum.Queued = s.sum.State == wire.Running && s.turns == 0 && s.atWork()
+}
+
+// atWork says whether a message waits for its end.
+func (s *session) atWork() bool {
+	return s.turns > 0 || slices.ContainsFunc(s.pending, func(p wire.Event) bool { return ForAgent(p.Kind) })
 }
 
 // ForAgent says that something is work for the agent, which ends with Done.

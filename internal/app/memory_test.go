@@ -153,6 +153,45 @@ func TestManySessionsWaitForMemory(t *testing.T) {
 	}
 }
 
+// Stop always gives an end, or the server would show the session at work for ever.
+func TestStopAlwaysEnds(t *testing.T) {
+	m := newMemoryTest(t, 15<<30)
+	stop := func(session string) { m.do(t.Context(), wire.Command{Type: "stop", Session: session}) }
+	ends := func(session string) (n int) {
+		for _, ev := range m.events(session) {
+			if ev.Kind == wire.Done || ev.Kind == wire.Stopped {
+				n++
+			}
+		}
+		return n
+	}
+
+	stop("nothing0") // nothing here knows of it
+	m.until("a session without an agent ends", func() bool { return ends("nothing0") == 1 })
+
+	m.say(t.Context(), "resting0", "hello")
+	m.until("it answers", func() bool { return ends("resting0") == 1 && m.opt.Agent.Busy() == 0 })
+	m.works.pending.Wait()
+	stop("resting0")
+	m.until("a session with an agent at rest ends", func() bool { return ends("resting0") == 2 })
+
+	free := make(chan struct{}) // the message waits for something before it
+	m.works.inOrder("waiting0", func() { <-free })
+	m.say(t.Context(), "waiting0", "think")
+	stop("waiting0")
+	close(free)
+	m.until("a message on its way is taken back", func() bool { return ends("waiting0") == 1 })
+	if n := m.opt.Agent.Busy(); n != 0 {
+		t.Errorf("%d agents at work", n)
+	}
+
+	m.say(t.Context(), "hanging0", "think") // this agent does not listen either
+	m.until("it is at work", func() bool { return m.opt.Agent.Busy() == 1 })
+	m.works.pending.Wait()
+	stop("hanging0")
+	m.until("an agent that does not listen is ended", func() bool { return ends("hanging0") == 1 && m.opt.Agent.Busy() == 0 })
+}
+
 func TestIdleAgentsMakeRoom(t *testing.T) {
 	m := newMemoryTest(t, 15<<30)
 	host := m.opt.Agent

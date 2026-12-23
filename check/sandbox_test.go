@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -453,6 +454,18 @@ func TestSandbox(t *testing.T) {
 				t.Error("a hook of the agent ran on this computer")
 			}
 			t.Log("✓ commits come out on their own branch, and nothing else")
+
+			// Back at an older commit there is nothing to take out, and that is no error.
+			before := r.git("-C", r.folder, "rev-parse", branch)
+			s.result("run: git checkout -q -b aside && git checkout -q -B " + branch + " HEAD~1 && git log --oneline")
+			time.Sleep(3 * time.Second)
+			var after struct{ Events []wire.Event }
+			s.phone("GET", "/api/sessions/"+s.id+"/events", nil, &after)
+			if slices.ContainsFunc(after.Events, func(ev wire.Event) bool { return ev.Tool == wire.Self && strings.Contains(ev.Text, "take the commits") }) || r.git("-C", r.folder, "rev-parse", branch) != before {
+				t.Error("an older commit in the sandbox is an error, or moved the branch")
+			}
+			s.result("run: git checkout -q -B " + branch + " aside && git log --oneline")
+			t.Log("✓ an older commit in the sandbox is no error")
 
 			// The internet, per host.
 			r.set(k.account, wire.Net, wire.Asks)
