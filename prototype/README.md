@@ -2,6 +2,6 @@
 
 One HTML file, no build step: open `index.html` in a browser. Its text is in Dutch.
 
-It runs no model. All sessions, folders, computers and customers in it are made up. The purple button in the lower right corner walks through the main situations: a computer that goes off, one that comes back, switching models, everything that waits for you, and adding a device.
+It runs no model. All sessions, folders, computers and customers in it are made up. The purple button in the lower right corner walks through the main situations, from the first start and linking a folder to a computer that goes off in the middle of a session.
 
-It predates part of the plan: linking folders in the settings is not in it yet.
+It shows assumptions as well as decisions. Where it differs from [the plan](../docs/plan.md), the plan leads.
