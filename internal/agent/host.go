@@ -100,18 +100,19 @@ func find(name, set string) (string, error) {
 	if p, err := exec.LookPath(name); err == nil {
 		return p, nil
 	}
-	// A program started from the desktop often lacks the shell's path.
-	home, err := os.UserHomeDir()
-	if err == nil {
-		file := name
-		if runtime.GOOS == "windows" {
-			file += ".exe"
-		}
-		if p, err := exec.LookPath(filepath.Join(home, ".local", "bin", file)); err == nil {
-			return p, nil
+	// A program started from the desktop often lacks the shell's path, or has
+	// that of before the installation.
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		for _, dir := range []string{filepath.Join(home, ".local", "bin"), filepath.Join(home, "AppData", "Local", "Programs", "OpenAI", "Codex", "bin")} {
+			if p, err := exec.LookPath(filepath.Join(dir, name)); err == nil {
+				return p, nil
+			}
 		}
 	}
-	return "", errors.New(map[string]string{"claude": "Claude Code", "codex": "Codex"}[name] + " is not installed on this computer")
+	return "", errors.New(map[string]string{"claude": "Claude Code", "codex": "Codex"}[strings.TrimSuffix(name, ".exe")] + " is not installed on this computer")
 }
 
 func (h *Host) program(kind string) (string, error) {
