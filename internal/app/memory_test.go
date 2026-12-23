@@ -30,7 +30,10 @@ func TestMain(m *testing.M) {
 		return
 	}
 	if os.Getenv(actsAsAgent) == "" {
-		os.Exit(m.Run())
+		clean := noDocker()
+		code := m.Run()
+		clean()
+		os.Exit(code)
 	}
 	var hog []byte
 	for in := bufio.NewScanner(os.Stdin); in.Scan(); {

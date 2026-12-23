@@ -148,6 +148,7 @@ const focus = async p => {
   await p.locator('.run').first().waitFor();
   if (await p.getByLabel('Message').inputValue()) throw new Error('the command stays in the message box');
 };
+const balloon = p => p.getByRole('button', {name: 'Coordinator of clients', exact: true}).first().click();
 const unfold = name => p => p.locator('.pg summary', {hasText: name}).first().click();
 const to = text => p => p.getByText(text).first().evaluate(e => e.scrollIntoView({block: 'center'}));
 const account = name => p => p.locator('.it', {has: p.locator('b', {hasText: name})}).first().evaluate(e => e.scrollIntoView({block: 'center'}));
@@ -162,6 +163,15 @@ const full_ = (used, room = {}) => d => { d.state.sessions[1].context = {used, s
 const led = tasks => d => { Object.assign(d.state.sessions[0], {role: 'manager', tasks: tasks || [{text: 'Find out why the button is too small', state: 'done', note: 'a fixed width in cart.css'}, {text: long, state: 'busy', done: 'the tests pass'}, {text: 'Ask which phones count', state: 'stuck', note: 'nobody answered yet'}, {text: 'Open a pull request', state: 'todo'}]}); d.state.sessions[1].parent = 's1' };
 const leading = [['user', {text: 'Make the order button work on small screens'}], ['text', {text: 'I start with the cause.'}], ['done', {ms: 9000}],
   ['user', {from: 's2', by: 'Workmate', text: 'This comes from Workmate, not from the user. A session that you gave work has ended its turn:\ns2 "Write a file hello.txt"\n\nThe button has a fixed width in cart.css.'}], ['text', {text: 'That is the cause.'}], ['user', {from: 'gone', by: 'Workmate', text: 'It is done.'}]];
+// A coordinator of the folder of all clients, with threads in the folders in it.
+const crew = (...own) => d => {
+  const all = own.length ? own : ['s1', 's2', 's3', 's4', 's6'];
+  d.state.sessions.push(session('s0', 'Coordinator of clients', 'idle', 2, {effort: 'medium', folder: root + '\\clients', role: 'coordinator', place: 'sandbox'}));
+  for (const s of d.state.sessions) if (all.includes(s.id)) s.parent = 's0';
+};
+const crewTalk = [['user', {text: 'Fix the order button, and see why the start page is slow'}], ['text', {text: 'I start a thread for each.'}],
+  ...[['c1', 's1'], ['c2', 's3'], ['c3', 'gone']].flatMap(([id, to]) => [['tool', {id, tool: 'mcp__workmate__start_session', text: 'a title', detail: 'task: the whole message'}], ['result', {id, ok: true, text: `Started as ${to}. You get a message when it is finished, so do not wait or look for it in this turn.`}]]),
+  ['text', {text: 'Both are at work. I tell you when there is something for you to decide.'}], ['done', {ms: 21000}]];
 const other = async p => {
   await press(/ ▾$/)(p); const list = p.getByRole('dialog');
   await list.locator('summary', {hasText: 'Local'}).click(); await list.getByRole('button', {name: 'own-model'}).click();
@@ -286,7 +296,31 @@ const states = {
   'lead-asks-session': {at: 's/s1', data: led(), talk: asks({tool: 'Sessions', text: 'a session directly on the computer', detail: 'Start a session in ' + deep + '\nIt works directly on the computer, outside the sandbox.'})},
   'led': {at: 's/s2', data: led(), talk: [['user', {from: 's1', by: long, text: 'Make the button larger.'}], ...talk.slice(1, 4)]},
   'list-lead': {data: led()},
-  'new-coordinator': {at: 'new', act: p => p.getByRole('combobox', {name: 'Kind of session'}).selectOption('coordinator')},
+  'crew': {at: 's/s0', data: crew(), talk: crewTalk, act: async p => {
+    const n = await p.locator('#log .th').count(); if (n !== 3) throw new Error(`${n} cards of threads, not 3`);
+    await p.locator('#log .th', {hasText: 'Make the order button'}).waitFor();
+  }},
+  'crew-wide': {at: 's/s0', on: 'window', width: 1500, data: crew(), talk: crewTalk},
+  'crew-wide-empty': {at: 's/s0', on: 'window', width: 1500, data: crew('none')},
+  'crew-wide-thread': {at: 's/s0', on: 'window', width: 1500, data: crew(), talk: crewTalk, act: async p => {
+    await p.locator('#threads .row', {hasText: 'Look at the slow'}).click(); await p.locator('#threads .row[aria-current=true]', {hasText: 'Look at the slow'}).waitFor(); await p.locator('.head h2', {hasText: 'Look at the slow'}).waitFor();
+  }},
+  'crew-threads': {at: 's/s0', data: crew(), talk: crewTalk, act: async p => { await p.getByRole('button', {name: /^Threads/}).click(); await p.locator('main .list .row').first().waitFor() }},
+  'crew-threads-empty': {at: 't/s0', data: crew('none')},
+  'crew-thread': {at: 't/s0', data: crew(), act: async p => {
+    await p.locator('main .row', {hasText: 'Make the order'}).click(); await p.locator('#log .u').first().waitFor();
+    await p.getByRole('button', {name: 'Coordinator', exact: true}).click(); await p.locator('.head h2', {hasText: 'Coordinator of'}).waitFor(); await p.goBack(); await p.locator('.head h2', {hasText: 'Make the order'}).waitFor();
+  }},
+  // The balloon of a folder: a coordinator that is not there yet, and one that is.
+  'lead-new': {act: async p => { await balloon(p); await p.getByText('Say what has to be done in clients').waitFor(); if (!/medium/.test(await p.locator('.who .mdl').innerText())) throw new Error('not on medium') }},
+  'lead-new-text': {at: 'c/' + encodeURIComponent(deep), act: p => p.getByRole('textbox', {name: 'Message'}).fill(long + '\n' + long)},
+  'lead-new-models': {at: 'c/' + encodeURIComponent(root), act: async p => {
+    await press(/ ▾$/)(p); await p.getByRole('dialog').getByRole('button', {name: /^Sonnet/}).click();
+    if (!/Sonnet.*medium/.test(await p.locator('.who .mdl').innerText())) throw new Error('another model, another effort'); await press(/ ▾$/)(p);
+  }},
+  'lead-new-off': {at: 'c/' + encodeURIComponent(root), data: d => { for (const c of d.state.computers) c.online = false }},
+  'lead-open': {data: crew(), act: async p => { await balloon(p); await p.locator('.head h2', {hasText: 'Coordinator of clients'}).waitFor(); await p.locator('#log').waitFor() }},
+  'lead-list': {data: crew()},
   'new-manager': {at: 'new', act: p => p.getByRole('combobox', {name: 'Kind of session'}).selectOption('manager')},
   'message-skills': {at: 's/s2', act: p => p.getByRole('textbox', {name: 'Message'}).pressSequentially('/re')},
   'notes': {at: 'notes'},
@@ -309,7 +343,7 @@ const states = {
   'new-other-folder': {at: 'new/' + encodeURIComponent(root), data: starts(own), act: async p => {
     await begins('Opus 5.6 · medium', 'sandbox', '')(p);
     await p.getByRole('combobox', {name: 'Folder', exact: true}).selectOption({label: 'work / clients / webshop'}); await begins('Sonnet 5.6 · high · agents', 'direct', 'manager')(p);
-    await p.getByLabel('Kind of session').selectOption('coordinator'); await p.getByRole('combobox', {name: 'Folder', exact: true}).selectOption({label: 'work'}); await begins('Opus 5.6', 'sandbox', 'coordinator')(p);
+    await p.getByLabel('Kind of session').selectOption(''); await p.getByRole('combobox', {name: 'Folder', exact: true}).selectOption({label: 'work'}); await begins('Opus 5.6', 'sandbox', '')(p);
   }},
   'folder': {at: at(shop), data: starts(own)},
   'folder-rules': {at: at(shop), data: starts(own), act: p => p.getByRole('heading', {name: 'Rules'}).evaluate(e => e.scrollIntoView())},
@@ -405,6 +439,7 @@ function rules(touch) {
   const loose = all.filter(e => !e.matches(rows) && !e.closest('.cmp, .duo') && !(e.closest('dialog') && e.matches('.shut')));
   loose.forEach((a, i) => loose.slice(i + 1).forEach(b => {
     const x = box(a), y = box(b), dx = Math.max(x.left, y.left) - Math.min(x.right, y.right), dy = Math.max(x.top, y.top) - Math.min(x.bottom, y.bottom);
+    if (a.closest('.tabs')) return; // halves of one bar
     const same = ['#side', '#log'].every(q => a.closest(q) === b.closest(q)) && (e => e(a) === e(b))(e => e.closest('.it, .who, .ask, dialog, .in > div, #fill, .warn, .foot'));
     if (!same) return;
     if (Math.max(dx, dy) < 5.5) bad.push(`too close: ${name(a)} and ${name(b)}`);

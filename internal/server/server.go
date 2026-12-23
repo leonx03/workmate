@@ -492,6 +492,11 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	title := clip(q.Text, 60)
+	if q.Role == wire.Coordinator {
+		// It stays, whatever the first message was about.
+		at := strings.TrimRight(q.Folder, `/\`)
+		title = "Coordinator of " + clip(at[strings.LastIndexAny(at, `/\`)+1:], 60)
+	}
 	if q.Role != "" {
 		q.Text = s.withRole(l, q.Role, q.Folder, acc.Kind, q.Model, q.Text)
 	}
