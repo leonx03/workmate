@@ -1,12 +1,14 @@
 package git
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -239,5 +241,22 @@ func TestRemoveLosesNoWork(t *testing.T) {
 	}
 	if known, _ := has(ctx, r, "refs/heads/"+branch); !known {
 		t.Error("a commit is lost")
+	}
+}
+
+// Sessions that begin at the same moment each get their copy.
+func TestCopiesAtOnce(t *testing.T) {
+	for range 8 {
+		dir := repo(t)
+		var all sync.WaitGroup
+		for i := range 8 {
+			all.Go(func() {
+				name := fmt.Sprint("s", i)
+				if _, err := Worktree(t.Context(), dir, filepath.Join(dir, Dir, name), "workmate/"+name); err != nil {
+					t.Errorf("copy %d: %v", i, err)
+				}
+			})
+		}
+		all.Wait()
 	}
 }
