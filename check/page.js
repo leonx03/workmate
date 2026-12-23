@@ -59,6 +59,11 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await shot(p, 'session');
   const wide = await p.evaluate(() => document.documentElement.scrollWidth > innerWidth);
   must(!wide, 'nothing is wider than the phone');
+  const edges = await p.evaluate(() => ['#log>.a', '#log>.end', '.who', '.cmp', '#log'].map(q => {
+    const e = document.querySelector(q), r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    return q === '#log' ? [r.left + parseFloat(s.paddingLeft), r.left + e.clientWidth - parseFloat(s.paddingRight)] : [r.left, r.right];
+  }).map(x => x.map(Math.round).join(' to ')));
+  must(new Set(edges).size === 1, 'the conversation and the message box share their edges: ' + edges.join(', '));
   await choose(p, 'Claude', /^Opus/, 'low', 'Automatic');
   must(await p.getByRole('button', {name: /^Opus .* · low · automatic ▾$/}).isVisible(), 'provider, model, effort and the account that Workmate chooses');
   must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'the choice of effort fits too');
