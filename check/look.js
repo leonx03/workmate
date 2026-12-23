@@ -61,6 +61,45 @@ const talk = [
   ['text', {text: 'I made `hello.txt`. It holds one line.\n```\n$ cat hello.txt\nhello\n```\nIs there anything else?'}], ['done', {ms: 12000}],
   ['user', {text: 'Now run the tests as well, on the small screens too, and tell me which of them are slower than they were last week'}],
 ];
+// What an agent writes, with everything in it, and what it should not get done.
+const words = `## What I found
+
+**Use main as the base**, because that is the *main branch* here. See \`git branch -avv\`, ~~or not~~, and snake_case_names and 2*3*4 stay as they are.
+
+| Folder | What for | Size |
+|---|---|--:|
+| **/work** | Your project: \`webshop\` | 12 MB |
+| /home, /root | The homes of the users, and that of the one who looks after it all | 1 MB |
+| /var, /run | Logs, caches and data of programs that run | 340 MB |
+
+1. **Work on the real code (my advice):** link your own folder and begin there.
+   - first this
+     - and then that
+   - then this, with a second line that is long enough to wrap on a phone
+2. **Check main first:**
+
+   \`\`\`sh
+   git fetch origin main && git log --oneline --graph --decorate origin/main..HEAD
+   \`\`\`
+10. Only test.
+
+### Where to read more
+
+> A quote, over
+> two lines.
+
+- [ ] The [pull request](https://github.com/example/webshop/pull/12), or https://example.com/a/page.
+- [x] The file [cart.js](src/cart.js:12)
+
+---
+Not to be trusted: [https://example.com](https://example.org/login), <img src=x onerror=alert(1)>, [run](javascript:alert(1)) and ![a picture](https://example.org/secret.png)`;
+const steps = [
+  ['user', {text: 'Which folders are there?'}],
+  ['tool', {id: 'w1', tool: 'Bash', text: 'ls -la /work /work/webshop; git -C /work/webshop status -sb; git -C /work/webshop branch -avv', detail: 'ls -la /work /work/webshop\ngit -C /work/webshop status -sb'}], ['ask', {id: 'x1', tool: 'Bash', text: 'ls -la /work /work/webshop; git -C /work/webshop status -sb', detail: 'ls -la /work /work/webshop'}], ['answer', {id: 'x1', ok: true, by: 'a computer with a really long name'}], ['result', {id: 'w1', ok: true, text: 'total 8'}],
+  ['tool', {id: 'w2', tool: 'ToolSearch', text: 'select:mcp__workmate__show_setup,WebFetch', detail: 'query: select:mcp__workmate__show_setup'}], ['result', {id: 'w2', ok: true}],
+  ['tool', {id: 'w3', tool: 'mcp__workmate__show_setup', detail: '{}'}], ['result', {id: 'w3', ok: true}],
+  ['ask', {id: 'x2', tool: 'mcp__tickets__close_ticket', text: 'order button', detail: 'ticket: 12'}], ['answer', {id: 'x2', by: 'phone'}],
+];
 const asks = more => [...talk, ['ask', {id: 'q2', tool: 'Bash', text: 'npm test', detail: 'npm test -- --run order-button\nin ' + shop, ...more}]];
 
 // A turn with many steps, of which the last still runs.
@@ -104,7 +143,7 @@ const states = {
       must(log.querySelector('.ask')?.checkVisibility(), 'an open question is hidden');
       come(['answer', {id: 'l1', ok: true, by: 'phone'}], ['result', {id: 'b5', ok: false, text: 'no'}], ['tool', {id: 'l2', tool: 'Read', text: 'cart.js'}]);
       must(runs().length === n && /3 steps.*cart\.js.*1 failed/.test(last()), 'an answered question does not fold: ' + last());
-      must(![...log.querySelectorAll('.did')].some(e => e.checkVisibility()), 'an answered question still shows');
+      must(!ses.asks.get('l1').checkVisibility(), 'an answered question still shows');
       runs().at(-1).firstChild.click();
       come(['tool', {id: 'l3', tool: 'Read', text: 'cart.css'}]);
       must(runs().at(-1).open && ses.tools.get('l3').checkVisibility(), 'an unfolded run folds by itself');
@@ -120,6 +159,31 @@ const states = {
   'session-commands': {at: 's/s2', act: p => p.getByLabel('Message').fill('/')},
   'session-asks': {at: 's/s1', talk: asks()},
   'session-asks-more-rights': {at: 's/s1', talk: asks({here: true, tool: 'Setup', detail: 'webshop: agents, push: no to ask'})},
+  'words': {at: 's/s2', talk: [['user', {text: 'What did you find?'}], ['text', {text: words}], ['done', {ms: 9000}]], act: async p => {
+    // Nothing of it runs, is fetched, or leads somewhere it does not say.
+    const got = await p.evaluate(() => [document.querySelectorAll('#log img, #log script').length, [...document.querySelectorAll('#log a')].map(a => a.href + a.parentElement.textContent.includes(` (${a.host})`)).join(' ')].join(' '));
+    const want = '0 https://github.com/example/webshop/pull/12true https://example.com/a/pagefalse https://example.org/logintrue https://example.org/secret.pngtrue';
+    if (got !== want) throw new Error('what an agent writes became: ' + got);
+    if (/\*\*|\|--/.test(await p.locator('#log .a').first().innerText())) throw new Error('loose signs of markdown');
+  }},
+  'words-top': {at: 's/s2', talk: [['user', {text: 'What did you find?'}], ['text', {text: words}], ['done', {ms: 9000}]], act: p => p.locator('#log').evaluate(l => new Promise(r => requestAnimationFrame(() => { l.scrollTop = 0; r() })))},
+  'words-coming-in': {at: 's/s3', talk: talk.slice(-1), act: async p => {
+    // Piece by piece, no loose signs flash by, and the end is the same as in one go.
+    const wrong = await p.evaluate(async words => {
+      const s = ses, frame = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      for (let i = 0; i < words.length; i += 1) { partial(words.slice(0, i)); const t = [...s.partial.querySelectorAll('p, li, td, th, h3')].map(e => e.innerText).join(' '); if (/\*\*|^\||`/.test(t)) return 'loose signs at ' + JSON.stringify(words.slice(Math.max(0, i - 20), i)) }
+      partial(''); for (let i = 0; i < words.length; i += 7) on.delta({session: s.id, text: words.slice(i, i + 7)});
+      await frame(); const whole = s.partial.innerHTML; if (whole !== prose(words).innerHTML) return 'it ends up different';
+      // Text made to be slow may not keep the page busy.
+      const from = performance.now(); for (const x of ['**a ', '[a](', '`a ``', '*a _b ~~', '> ', '| ', '- '].map(x => x.repeat(20000)).concat('> '.repeat(500) + 'a', Array.from({length: 200}, (_, i) => ' '.repeat(i * 2) + '- a').join('\n'))) prose(x);
+      const ms = performance.now() - from; if (ms > 3000) return 'slow: ' + Math.round(ms) + ' ms';
+      partial(words.slice(0, words.indexOf('2. **Check') + 12)); const l = document.querySelector('#log'); l.scrollTop = l.scrollHeight;
+    }, words);
+    if (wrong) throw new Error(wrong);
+  }},
+  'steps': {at: 's/s2', talk: steps},
+  'steps-open': {at: 's/s2', talk: steps, act: async p => { for (const n of [0, 1, 3]) await p.locator('.ln > button').nth(n).click() }},
+  'steps-ask': {at: 's/s1', talk: asks({tool: 'mcp__tickets__close_ticket', text: 'order button', detail: 'ticket: 12\nreason: the button works on small screens'})},
   'session-failed': {at: 's/s4', talk: [...talk, ['done', {text: 'Not logged in. Run /login first.'}]]},
   'session-stopped-midway': {at: 's/s4', talk: [...talk, ['stopped', {text: 'the app was closed'}]]},
   'session-computer-off': {at: 's/s7'},
@@ -133,6 +197,7 @@ const states = {
   'context-compacting': {at: 's/s2', data: d => { full_(150000)(d); d.state.sessions[1].compacting = true }},
   'context-size-unknown': {at: 's/s5', data: d => { d.state.sessions[4].context = {used: 23000} }, act: press(/^Context/)},
   'context-compacted': {at: 's/s2', data: full_(9000), talk: [...talk, ['compacted', {ok: true, before: 150000, after: 9000, text: 'The person wants a file and a test run.'}], ['compacted', {text: 'the agent gave no summary'}]], act: press(/compacted by you/)},
+  'message-too-long': {at: 's/s2', data: full_(9000, {size: 20000}), act: p => p.getByRole('textbox', {name: 'Message'}).fill('word '.repeat(16000))},
   'new': {at: 'new'},
   'new-needs-sign-in': {at: 'new', pick: {account: 'a2', model: 'm1', effort: 'high'}},
   'new-no-folder': {at: 'new', data: d => { for (const c of d.state.computers) c.folders = [] }},
@@ -162,7 +227,7 @@ function rules(touch) {
   const bad = [], box = e => e.getBoundingClientRect(), name = e => `${e.tagName.toLowerCase()}${e.className ? '.' + String(e.className).trim().replace(/\s+/g, '.') : ''} "${(e.getAttribute('aria-label') || e.placeholder || e.textContent).trim().slice(0, 30)}"`;
   const top = [...document.querySelectorAll('dialog[open]')].pop() || document.body;
   const seen = [...top.querySelectorAll('*')].filter(e => e.checkVisibility({visibilityProperty: true}) && box(e).width > 0);
-  const inScroll = e => e.closest('pre, .seg');
+  const inScroll = e => e.closest('pre, .seg, .tb');
   for (const e of seen) {
     const r = box(e), s = getComputedStyle(e);
     if (!inScroll(e) && (r.right > innerWidth + 1 || r.left < -1)) bad.push('sticks out of the screen: ' + name(e));
@@ -174,7 +239,7 @@ function rules(touch) {
     for (const e of c.children) if (seen.includes(e) && Math.abs(box(e).left - left) > 1) bad.push('not on the left edge: ' + name(e));
   }
   // Controls. Rows of a list may touch; other controls may not.
-  const all = seen.filter(e => e.matches('button, input, select, textarea, summary, a')), rows = '.row, summary, .m, .i, .ln > button, .pr';
+  const all = seen.filter(e => e.matches('button, input, select, textarea, summary, a') && !e.closest('.a')), rows = '.row, summary, .m, .i, .ln > button, .pr';
   if (touch) for (const e of all) if (box(e).height < 43.5) bad.push('too low for a finger: ' + name(e));
   const loose = all.filter(e => !e.matches(rows) && !e.closest('.cmp, .duo') && !(e.closest('dialog') && e.matches('.shut')));
   loose.forEach((a, i) => loose.slice(i + 1).forEach(b => {
