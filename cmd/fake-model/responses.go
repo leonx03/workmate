@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -23,7 +24,8 @@ func responses(w http.ResponseWriter, r *http.Request) {
 			Output  json.RawMessage `json:"output"`
 		} `json:"input"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Input) == 0 {
+	body, _ := io.ReadAll(r.Body)
+	if err := json.Unmarshal(body, &req); err != nil || len(req.Input) == 0 {
 		http.Error(w, "unreadable request", http.StatusBadRequest)
 		return
 	}
@@ -51,6 +53,10 @@ func responses(w http.ResponseWriter, r *http.Request) {
 		item = use("exec", `text(JSON.stringify(await tools.propose_setup({"reason":"You asked for it.","changes":`+c+`})))`)
 	} else if text == "push" {
 		item = use("exec", "text(JSON.stringify(await tools.push({})))")
+	} else if last.Type == "compaction_trigger" {
+		item = map[string]any{"type": "compaction", "id": "cmp_" + id, "encrypted_content": "made up"}
+	} else if n, ok := strings.CutPrefix(text, "fill: "); ok {
+		item = say(fill(n))
 	} else if text == "which model?" {
 		item = say(req.Model + ", effort " + req.Reasoning.Effort)
 	} else if last.Type != "message" {
@@ -58,6 +64,8 @@ func responses(w http.ResponseWriter, r *http.Request) {
 	} else {
 		item = say("You said: " + text)
 	}
+	answer, _ := json.Marshal(item)
+	said := len(answer) / 4
 	w.Header().Set("Content-Type", "text/event-stream")
 	send := func(kind string, v map[string]any) {
 		v["type"] = kind
@@ -75,5 +83,5 @@ func responses(w http.ResponseWriter, r *http.Request) {
 	}
 	send("response.output_item.done", map[string]any{"output_index": 0, "item": item})
 	send("response.completed", map[string]any{"response": map[string]any{"id": "resp_" + id,
-		"usage": map[string]any{"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}})
+		"usage": map[string]any{"input_tokens": len(body) / 4, "output_tokens": said, "total_tokens": len(body)/4 + said}}})
 }

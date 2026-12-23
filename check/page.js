@@ -57,6 +57,35 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   must(true, 'a request is approved with one tap');
   await p.waitForFunction(() => /Done in/.test(document.querySelector('#log').lastElementChild.previousElementSibling?.textContent));
   await shot(p, 'session');
+  // How full the conversation is, and compacting it.
+  const meter = p.getByRole('button', {name: /^Context: \d+K of 66K$/});
+  await meter.waitFor();
+  await p.getByRole('textbox', {name: 'Message'}).fill('fill: 1500');
+  await p.getByRole('button', {name: 'Send'}).click();
+  await p.getByText('lorem-lorem').last().waitFor();
+  await p.waitForFunction(() => !state.sessions.some(s => s.state === 'running'));
+  await meter.click();
+  await p.getByText('Limit for own-model').waitFor();
+  must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'the context of the session fits the phone');
+  must(await p.locator('#fill .mt').evaluate(m => { const w = m.clientWidth, [i, u] = [m.querySelector('i').clientWidth, m.querySelector('u').offsetLeft]; return i > w * .1 && i < w * .5 && u > w * .6 && u < w * .75 }), 'the bar shows how full it is, and where it is compacted');
+  await shot(p, 'context');
+  await p.getByRole('slider').evaluate(s => { s.value = 40000; s.dispatchEvent(new Event('change')) });
+  await p.waitForFunction(() => state.rooms?.['own/own-model']?.limit === 40000);
+  await p.getByRole('button', {name: /^Manual/}).click();
+  await p.waitForFunction(() => state.rooms['own/own-model'].manual && state.rooms['own/own-model'].limit === 40000);
+  must(await p.getByRole('slider').count() === 0, 'a person chooses a limit for a model, or compacts by hand');
+  await p.evaluate(() => { const s = structuredClone(state.sessions.find(x => x.id === ses.id)); s.context.used = 41000; ses.gauge.button.click(); on.session(s) });
+  await p.getByText('Room for 3K more.').waitFor();
+  await shot(p, 'context-near');
+  await p.getByRole('button', {name: 'Set to automatic'}).click();
+  await p.waitForFunction(() => !state.rooms['own/own-model'].manual);
+  await p.getByRole('button', {name: /^Context: /}).click();
+  await p.getByRole('textbox', {name: 'What must stay'}).fill('the name of the file');
+  await p.getByRole('button', {name: 'Compact now'}).click();
+  await p.getByText('compacted by you').click();
+  await p.getByText('A made-up summary').waitFor();
+  must(true, 'a person has the conversation compacted, and reads the summary');
+  await shot(p, 'compacted');
   const wide = await p.evaluate(() => document.documentElement.scrollWidth > innerWidth);
   must(!wide, 'nothing is wider than the phone');
   const edges = await p.evaluate(() => ['#log>.a', '#log>.end', '.who', '.cmp', '#log'].map(q => {
@@ -88,7 +117,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await shot(p, 'settings');
   await p.goBack();
   await p.getByRole('button', {name: 'New session'}).click();
-  must(await p.getByRole('button', {name: /own-model ▾$/}).isVisible(), 'the last choice of a model stands ready');
+  must(await p.getByRole('button', {name: /^Opus .* · medium · automatic ▾$/}).isVisible(), 'a new session begins with the newest Opus on medium');
   await shot(p, 'new');
   await p.goBack();
 
