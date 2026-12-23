@@ -24,12 +24,20 @@ const Dir = ".workmate"
 // run starts git in dir. What an agent may have written in the repository does
 // not get a chance to start programs here: no hooks and no file monitor.
 func run(ctx context.Context, dir string, args ...string) (string, error) {
+	return runWith(ctx, nil, dir, args...)
+}
+
+func runWith(ctx context.Context, env []string, dir string, args ...string) (string, error) {
 	var out bytes.Buffer
-	err := into(ctx, dir, &out, args...)
+	err := intoWith(ctx, env, dir, &out, args...)
 	return strings.TrimSpace(out.String()), err
 }
 
 func into(ctx context.Context, dir string, out io.Writer, args ...string) error {
+	return intoWith(ctx, nil, dir, out, args...)
+}
+
+func intoWith(ctx context.Context, env []string, dir string, out io.Writer, args ...string) error {
 	path, err := exec.LookPath("git")
 	if err != nil {
 		return errors.New("git is not installed on this computer")
@@ -39,6 +47,7 @@ func into(ctx context.Context, dir string, out io.Writer, args ...string) error 
 		name, _, _ := strings.Cut(e, "=")
 		return slices.Contains([]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"}, strings.ToUpper(name))
 	}), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	c.Env = append(c.Env, env...)
 	c.WaitDelay = 5 * time.Second
 	quiet(c)
 	var problem bytes.Buffer
@@ -84,6 +93,11 @@ func Ready(ctx context.Context, folder string) (bool, error) {
 // branch it is on. A new copy starts at the current commit of the folder, on
 // branch, or goes on with branch if that is there already.
 func Worktree(ctx context.Context, folder, path, branch string, hide ...string) (string, error) {
+	return WorktreeFrom(ctx, folder, path, branch, "HEAD", hide...)
+}
+
+// WorktreeFrom is Worktree, with another commit to start at.
+func WorktreeFrom(ctx context.Context, folder, path, branch, start string, hide ...string) (string, error) {
 	if _, err := os.Lstat(filepath.Join(path, ".git")); err != nil {
 		if err := exclude(ctx, folder, append(hide, Dir+"/")); err != nil {
 			return "", err
@@ -96,7 +110,7 @@ func Worktree(ctx context.Context, folder, path, branch string, hide ...string) 
 		if err != nil {
 			return "", err
 		}
-		args := []string{"worktree", "add", "-b", branch, path, "HEAD"}
+		args := []string{"worktree", "add", "--no-track", "-b", branch, path, start}
 		if known {
 			args = []string{"worktree", "add", path, branch}
 		}
@@ -324,9 +338,9 @@ func Take(ctx context.Context, folder, bundle, branch string) error {
 }
 
 // Push sends one branch to where the repository came from, with the sign-in
-// on this computer.
-func Push(ctx context.Context, folder, branch string) (string, error) {
-	return run(ctx, folder, "push", "--porcelain", "--no-recurse-submodules", "origin", "refs/heads/"+branch+":refs/heads/"+branch)
+// on this computer. The token, if any, only goes to GitHub.
+func Push(ctx context.Context, folder, branch, token string) (string, error) {
+	return runWith(ctx, signedIn(token), folder, "push", "--porcelain", "--no-recurse-submodules", "origin", "refs/heads/"+branch+":refs/heads/"+branch)
 }
 
 // About returns who commits here, and where the repository came from, without

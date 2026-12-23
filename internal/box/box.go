@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -304,6 +305,23 @@ func (b *Box) TakeIn(ctx context.Context, folder, commit, branch, name, email, o
 		return bad
 	}
 	return err
+}
+
+// Folder makes a folder for several copies.
+func (b *Box) Folder(ctx context.Context, name string) error {
+	_, err := run(b.Command(ctx, "/", "mkdir", "-p", Work+"/"+name))
+	return err
+}
+
+// Only reports whether a folder holds nothing besides these names.
+func (b *Box) Only(ctx context.Context, folder string, names []string) (bool, error) {
+	out, err := run(b.Command(ctx, "/", "ls", "-A", Work+"/"+folder))
+	for _, n := range strings.Fields(string(out)) {
+		if !slices.Contains(names, n) {
+			return false, err
+		}
+	}
+	return true, err
 }
 
 // Has reports whether the session has its copy already.

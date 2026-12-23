@@ -1,0 +1,244 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/github"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+func gitIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=me", "-c", "user.email=me@example.com"}, args...)...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %v %s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// withGitHub puts repositories in a folder that stands in for GitHub.
+func withGitHub(t *testing.T, a *App, home string, names ...string) (web string) {
+	web = filepath.Join(home, "github.com")
+	for _, n := range names {
+		bare := folder(t, web, n+".git")
+		gitIn(t, bare, "init", "-q", "--bare", "-b", "main")
+		tmp := t.TempDir()
+		gitIn(t, tmp, "init", "-q", "-b", "main")
+		os.WriteFile(filepath.Join(tmp, "is.txt"), []byte(n), 0o600)
+		gitIn(t, tmp, "add", ".")
+		gitIn(t, tmp, "commit", "-q", "-m", "first")
+		gitIn(t, tmp, "push", "-q", bare, "main")
+	}
+	url := "file://" + filepath.ToSlash(web)
+	if filepath.Separator == '\\' {
+		url = "file:///" + filepath.ToSlash(web)
+	}
+	a.opt.GitHub = &github.Client{Web: url, Token: func(context.Context) (string, error) { return "", github.ErrNoSignIn }}
+	return web
+}
+
+func link(dir, repo, to string) wire.Change {
+	return wire.Change{Folder: dir, What: wire.Repo, Repo: repo, To: to}
+}
+
+func let(t *testing.T, a *App, c ...wire.Change) {
+	t.Helper()
+	if err := a.Change("me", true, true, c...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWhichRepositoriesCanBeLinked(t *testing.T) {
+	a, home := newApp(t)
+	withGitHub(t, a, home, "me/shop", "me/site")
+	dir := folder(t, home, "work")
+	a.LinkFolder(dir)
+	if err := a.Change("phone", false, false, link(dir, "me/shop", wire.Yes)); err != errWider {
+		t.Errorf("from elsewhere: %v", err)
+	}
+	os.WriteFile(filepath.Join(folder(t, dir, "taken"), "mine.txt"), nil, 0o600)
+	mine := folder(t, dir, "site")
+	gitIn(t, mine, "init", "-q")
+	gitIn(t, mine, "remote", "add", "origin", "git@github.com:Me/Site.git")
+	repo := folder(t, home, "repo")
+	gitIn(t, repo, "init", "-q")
+	a.LinkFolder(repo)
+	a.LinkFolder(folder(t, repo, "deeper"))
+	for _, c := range []wire.Change{link(dir, "me/taken", wire.Yes), link(dir, "me/..", wire.Yes), link(dir, "me/.workmate", wire.Yes), link(dir, "shop", wire.Yes), link(dir, "--x=/y/z", wire.Yes),
+		link(repo, "me/shop", wire.Yes), link(filepath.Join(repo, "deeper"), "me/shop", wire.Yes)} {
+		if a.Change("me", true, false, c) == nil {
+			t.Errorf("%+v was linked", c)
+		}
+	}
+	let(t, a, link(dir, "me/site", wire.Yes), link(dir, "me/shop", wire.Yes))
+	if a.Change("me", true, false, link(dir, "other/Shop", wire.Yes)) == nil {
+		t.Error("two with the same name")
+	}
+	if len(a.Config().Pending) != 0 {
+		t.Error("other computers hear of it")
+	}
+	a.getRepos(t.Context())
+	if _, err := os.Stat(filepath.Join(dir, "shop", "is.txt")); err != nil {
+		t.Error(err)
+	}
+	if list, _ := os.ReadDir(mine); len(list) != 1 {
+		t.Error("a clone that was there already changed")
+	}
+
+	a.narrow(wire.Cut{N: 1, Folder: "work", What: wire.Repo, Repo: "me/shop", To: wire.No})
+	if f := a.Config().Folders[0]; !slices.Equal(f.Repos, []string{"me/site"}) {
+		t.Errorf("%q", f.Repos)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "shop", "is.txt")); err != nil {
+		t.Error("unlinking took files away")
+	}
+	if h := a.History(1); len(h) != 1 || !strings.Contains(h[0].Text[0], "me/shop") {
+		t.Errorf("%+v", h)
+	}
+}
+
+func TestASessionWithTwoRepositories(t *testing.T) {
+	a, home := newApp(t)
+	web := withGitHub(t, a, home, "me/shop", "me/site")
+	dir := folder(t, home, "work")
+	a.LinkFolder(dir)
+	let(t, a, link(dir, "me/shop", wire.Yes), link(dir, "me/site", wire.Yes), wire.Change{Folder: dir, What: wire.Direct, To: wire.Yes})
+	a.getRepos(t.Context())
+
+	// Something newer on GitHub, that the clone does not have yet.
+	other := t.TempDir()
+	gitIn(t, other, "clone", "-q", filepath.Join(web, "me", "shop.git"), ".")
+	os.WriteFile(filepath.Join(other, "new.txt"), nil, 0o600)
+	gitIn(t, other, "add", ".")
+	gitIn(t, other, "commit", "-q", "-m", "newer")
+	gitIn(t, other, "push", "-q", "origin", "main")
+
+	c := wire.Command{Session: "abcdefghij", Folder: dir, Account: "o", Place: wire.Direct}
+	a.works.change(c.Session, func(w *work) { w.Folder, w.Account, w.Place = dir, "o", wire.Direct })
+	top, err := a.place(t.Context(), c)
+	if want := filepath.Join(dir, ".workmate", "abcdefgh"); err != nil || top != want {
+		t.Fatalf("%q %v", top, err)
+	}
+	for _, f := range []string{"shop/new.txt", "site/is.txt"} {
+		if _, err := os.Stat(filepath.Join(top, f)); err != nil {
+			t.Error(err)
+		}
+	}
+	if again, err := a.place(t.Context(), c); err != nil || again != top || len(a.works.get(c.Session).Copies) != 2 {
+		t.Errorf("the next message: %q %v", again, err)
+	}
+
+	// What it may write without a question.
+	may := func(want string, p ...string) {
+		t.Helper()
+		if got := a.decide(c.Session, agent.Action{What: wire.Write, Paths: []string{filepath.Join(p...)}}); got != want {
+			t.Errorf("%v: %s, want %s", p, got, want)
+		}
+	}
+	may(wire.Yes, top, "shop", "x.txt")
+	may(wire.Yes, dir, "notes", "x.txt")
+	may(wire.Asks, dir, "shop", "x.txt")
+	may(wire.Asks, dir, "shop", ".git", "config")
+	may(wire.Asks, dir, ".workmate", "zzzzzzzz", "shop", "x.txt")
+	may(wire.Asks, home, "x.txt")
+
+	push := func(repo string) (string, bool) {
+		in, _ := json.Marshal(map[string]string{"repo": repo})
+		return a.push(c.Session, a.works.get(c.Session), in)
+	}
+	let(t, a, wire.Change{Folder: dir, Account: "o", What: wire.Push, To: wire.Yes})
+	if text, ok := push(""); ok || !strings.Contains(text, "me/shop, me/site") {
+		t.Errorf("which one? %s", text)
+	}
+	if text, ok := push("me/shop"); ok || !strings.Contains(text, "no commits") {
+		t.Errorf("nothing to push: %s", text)
+	}
+	os.WriteFile(filepath.Join(top, "shop", "mine.txt"), nil, 0o600)
+	gitIn(t, filepath.Join(top, "shop"), "add", ".")
+	gitIn(t, filepath.Join(top, "shop"), "commit", "-q", "-m", "mine")
+	if text, ok := push("ME/shop"); !ok {
+		t.Error(text)
+	}
+	gitIn(t, filepath.Join(web, "me", "shop.git"), "rev-parse", "--verify", "refs/heads/workmate/abcdefgh")
+
+	// Only the repository with commits is asked about.
+	a.lookAtBranches(t.Context(), c.Session)
+	if refs := a.works.get(c.Session).refs(); len(refs) != 1 || refs[0].Repo != "me/shop" || refs[0].Branch != "workmate/abcdefgh" {
+		t.Errorf("%+v", refs)
+	}
+
+	let(t, a, link(dir, "me/shop", wire.No))
+	if text, ok := push("me/shop"); ok {
+		t.Errorf("not linked any more: %s", text)
+	}
+
+	// Unfinished work stays, the rest goes, and so do the clones not.
+	os.WriteFile(filepath.Join(top, "site", "unfinished.txt"), nil, 0o600)
+	a.do(t.Context(), wire.Command{Type: wire.Forget, Session: c.Session, ID: "f"})
+	a.works.pending.Wait()
+	for f, there := range map[string]bool{filepath.Join(top, "shop"): false, filepath.Join(top, "site", "unfinished.txt"): true, filepath.Join(dir, "shop", "is.txt"): true} {
+		if _, err := os.Stat(f); (err == nil) != there {
+			t.Errorf("%s: %v", f, err)
+		}
+	}
+}
+
+func TestRepositoriesOfTheFolderAbove(t *testing.T) {
+	a, home := newApp(t)
+	withGitHub(t, a, home, "me/shop", "me/site")
+	outer, inner := folder(t, home, "all"), folder(t, home, "all", "client")
+	a.LinkFolder(outer)
+	a.LinkFolder(inner)
+	let(t, a, link(outer, "me/shop", wire.Yes), wire.Change{Folder: inner, Account: "c", What: wire.Who, To: wire.Yes})
+	list := a.Config().Folders
+	if f := reposFor(list, inner, "o"); f == nil || f.Path != outer {
+		t.Errorf("%+v", f)
+	}
+	// Claude may only work in the inner one, so it gets nothing of the outer one.
+	if f := reposFor(list, inner, "c"); f != nil {
+		t.Errorf("a way around the rules: %+v", f)
+	}
+	let(t, a, link(inner, "me/site", wire.Yes))
+	if f := reposFor(a.Config().Folders, inner, "o"); f == nil || f.Path != inner {
+		t.Errorf("%+v", f)
+	}
+	// Nothing goes down to a folder beside it.
+	if f := reposFor(a.Config().Folders, outer+"-other", "o"); f != nil {
+		t.Errorf("%+v", f)
+	}
+	// The clone is a linked folder too, and this account may not work there.
+	a.getRepos(t.Context())
+	let(t, a, wire.Change{Folder: outer, Account: "c", What: wire.Who, To: wire.Yes}, wire.Change{Folder: outer, What: wire.Direct, To: wire.Yes})
+	if err := a.LinkFolder(filepath.Join(outer, "shop")); err != nil {
+		t.Fatal(err)
+	}
+	let(t, a, wire.Change{Folder: filepath.Join(outer, "shop"), Account: "c", What: wire.Who, To: wire.No})
+	if _, err := a.place(t.Context(), wire.Command{Session: "abcdefghij", Folder: outer, Account: "c", Place: wire.Direct}); err == nil {
+		t.Error("it got a copy of a folder where it may not work")
+	}
+}
+
+func TestARepositoryThatCannotBeFetched(t *testing.T) {
+	a, home := newApp(t)
+	withGitHub(t, a, home)
+	dir := folder(t, home, "work")
+	a.LinkFolder(dir)
+	let(t, a, link(dir, "me/gone", wire.Yes), wire.Change{Folder: dir, What: wire.Direct, To: wire.Yes})
+	if _, err := a.place(t.Context(), wire.Command{Session: "abcdefghij", Folder: dir, Account: "o", Place: wire.Direct}); err == nil {
+		t.Error("the session began without its repository")
+	}
+	if a.repoState()[dir]["me/gone"].Problem == "" {
+		t.Error("the settings do not show it")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "gone")); err == nil {
+		t.Error("half a clone")
+	}
+}

@@ -84,7 +84,7 @@ func (a *App) Window(d Desktop) http.Handler {
 	}
 	mux.HandleFunc("GET /app/status", func(w http.ResponseWriter, r *http.Request) {
 		cfg := a.Config()
-		json.NewEncoder(w).Encode(map[string]any{"server": cfg.Server, "name": cfg.Name, "folders": cfg.Folders, "sandbox": a.sandboxState(),
+		json.NewEncoder(w).Encode(map[string]any{"server": cfg.Server, "name": cfg.Name, "folders": cfg.Folders, "sandbox": a.sandboxState(), "repos": a.repoState(), "git": a.withGit(),
 			"link": a.LinkState(), "login": d.LoginURL() != "", "accounts": a.accounts(), "github": a.opt.GitHub.SignedIn(r.Context())})
 	})
 	mux.HandleFunc("POST /app/accounts", func(w http.ResponseWriter, r *http.Request) {
@@ -154,6 +154,18 @@ func (a *App) Window(d Desktop) http.Handler {
 			return
 		}
 		fail(w, a.Change(a.Config().Name, true, true, q))
+	})
+	mux.HandleFunc("GET /app/repos", func(w http.ResponseWriter, r *http.Request) {
+		list, err := a.opt.GitHub.Repos(r.Context())
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		json.NewEncoder(w).Encode(list)
+	})
+	mux.HandleFunc("POST /app/repos", func(w http.ResponseWriter, r *http.Request) {
+		go a.getRepos(context.Background())
+		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /app/setup", func(w http.ResponseWriter, r *http.Request) { json.NewEncoder(w).Encode(a.History(20)) })
 	mux.HandleFunc("POST /app/setup/restore", func(w http.ResponseWriter, r *http.Request) {

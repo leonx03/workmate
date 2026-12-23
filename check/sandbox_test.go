@@ -35,6 +35,7 @@ type room struct {
 	pc     string
 	model  string
 	docker func(args ...string) string
+	hub    *github.Client
 }
 
 func newRoom(t *testing.T) *room {
@@ -105,8 +106,9 @@ func newRoom(t *testing.T) *room {
 		t.Fatal(err)
 	}
 	t.Logf("the sandbox is ready after %v", time.Since(start).Round(time.Second))
+	r.hub = &github.Client{Token: func(context.Context) (string, error) { return "", github.ErrNoSignIn }}
 	r.core, err = app.Open(app.Options{Dir: dir, Version: "check", Client: as("pc"), Agent: &agent.Host{}, Sandbox: engine,
-		GitHub: &github.Client{Token: func(context.Context) (string, error) { return "", github.ErrNoSignIn }}})
+		GitHub: r.hub})
 	if err != nil {
 		t.Fatal(err)
 	}

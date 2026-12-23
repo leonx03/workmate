@@ -105,6 +105,9 @@ func answer(msgs []message, dir string) (text, tool string, input map[string]any
 	if c, ok := strings.CutPrefix(last, "propose: "); ok {
 		return "I will propose that.", "mcp__workmate__propose_setup", map[string]any{"reason": "You asked for it.", "changes": json.RawMessage(c)}
 	}
+	if r, ok := strings.CutPrefix(last, "push: "); ok {
+		return "I will push that.", "mcp__workmate__push", map[string]any{"repo": r}
+	}
 	if last == "push" {
 		return "I will push that.", "mcp__workmate__push", map[string]any{}
 	}

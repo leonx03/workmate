@@ -39,6 +39,7 @@ func Clone(list []wire.Folder) []wire.Folder {
 	out := make([]wire.Folder, len(list))
 	for i, f := range list {
 		out[i] = f
+		out[i].Repos = slices.Clone(f.Repos)
 		if out[i].Who = maps.Clone(f.Who); out[i].Who == nil {
 			out[i].Who = map[string]wire.Rule{}
 		}
@@ -74,6 +75,14 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 		return nil, false, errors.New("this folder is not linked: " + c.Folder)
 	}
 	switch c.What {
+	case wire.Repo:
+		// Agents see what is in a repository, so a new one gives them more.
+		i := slices.IndexFunc(f.Repos, func(r string) bool { return strings.EqualFold(r, c.Repo) })
+		if yes && i < 0 {
+			f.Repos, wider = append(f.Repos, c.Repo), true
+		} else if !yes && i >= 0 {
+			f.Repos = slices.Delete(f.Repos, i, i+1)
+		}
 	case wire.Sandbox:
 		// Without the sandbox, work that had a wall would lose it.
 		wider = !yes && f.Sandbox
@@ -110,7 +119,7 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 // Same reports whether two lists say the same.
 func Same(a, b []wire.Folder) bool {
 	return slices.EqualFunc(a, b, func(f, g wire.Folder) bool {
-		return f.Path == g.Path && f.Sandbox == g.Sandbox && f.Direct == g.Direct && maps.Equal(f.Who, g.Who)
+		return f.Path == g.Path && f.Sandbox == g.Sandbox && f.Direct == g.Direct && maps.Equal(f.Who, g.Who) && slices.Equal(f.Repos, g.Repos)
 	})
 }
 
@@ -137,6 +146,16 @@ func Describe(old, now []wire.Folder, account func(id string) string) []string {
 		}
 		if f.Direct != was.Direct {
 			add(f.Path, "work directly on this computer, without a wall: %s → %s", yesNo(was.Direct), yesNo(f.Direct))
+		}
+		for _, r := range was.Repos {
+			if !slices.Contains(f.Repos, r) {
+				add(f.Path, "without the repository %s; its files stay", r)
+			}
+		}
+		for _, r := range f.Repos {
+			if !slices.Contains(was.Repos, r) {
+				add(f.Path, "with the repository %s from GitHub, for everyone who may work here", r)
+			}
 		}
 		ids := slices.Collect(maps.Keys(f.Who))
 		for id := range was.Who {
