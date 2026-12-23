@@ -206,7 +206,7 @@ func (e *Engine) Clean(ctx context.Context) error {
 	// What Docker keeps of a build holds on to the files as well. Only steps of
 	// this image have these words. The last steps go first, as they stand on the
 	// others.
-	for _, word := range []string{"opt.box", "claude-code@"} {
+	for _, word := range []string{"opt.box", "workmate-sandbox"} {
 		if gone {
 			if _, err := run(e.command(ctx, "builder", "prune", "--all", "--force", "--filter", "description~="+word)); err != nil {
 				bad = append(bad, err)
