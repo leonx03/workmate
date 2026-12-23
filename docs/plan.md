@@ -109,7 +109,7 @@ An approval can count for longer than once. A question then says in plain words 
 
 - **Once**, **for this session**, or **always**: in the folder whose rights count, for that account. Always gives more rights, so it is only possible in the window of that computer. On a phone you can approve once or for the session.
 - What you approved for good is with the rights of the folder, under **Without a question**, and in the history of the setup. You can take it back there, also on a phone.
-- **A kind is not the exact text**, because agents write each command a little differently. It is the program, with its first word if that matters (`git fetch`, `npm run build`), a site to read from, a tool of a connected service, or changing the files of the session.
+- **A kind is not the exact text**, because agents write each command a little differently. It is the program, with its first word if that matters (`git fetch`, `npm run build`), a site to read from, a tool of a connected service, changing the files of the session, or putting files from the sandbox in the folder.
 - **All parts must be fine.** Workmate reads the command as the shell would. Each command in it needs a kind that you approved. What it cannot tell beforehand is asked each time: the output of another command as an argument, variables from elsewhere, writing to a file with `>`, another shell in it, programs that start what is in their arguments, and `curl` that sends or saves something. In PowerShell it only follows plain words and quotes.
 - Directly on the computer, all paths in the command must also be in the folder of the session or in that for temporary files, and not in a place with sign-ins. What asks first or is never in a folder below stays so.
 - Pushing with a command, everything of `gh` that does more than read, and merging have no kind.
@@ -139,7 +139,7 @@ A session may read the folder in which it started, and everything below that. Fo
 - In the sandbox this is the only way: the container has no files of the computer, and Workmate hands over what you allowed. Directly on the computer the agent's own reading tools go by the same rule.
 - **A folder inside another one.** You can link both, with other accounts. A model that may work in the outer one and asks first in the inner one needs a yes for the inner one. With never it cannot read there at all. If both are the same repository, it does not start in the sandbox. An own model for which you set nothing in the inner one reads both, because what it reads stays with you.
 - **Sign-ins and keys stay closed**, also after a yes and also for writing: those of the agents, git, clouds, password managers and browsers, and the folders of Workmate. The list is in `internal/app/reading.go`. It holds the usual places, so a key that you keep elsewhere is not on it.
-- A whole disk or home folder holds more than one project, so there every change and command asks at first. It has no git, so sessions work in it directly.
+- A whole disk or home folder holds more than one project, so there every change and command asks at first. It has no git, so sessions work in it directly, or in the sandbox on [a copy](#a-folder-without-git-in-the-sandbox) if it is not too large.
 
 **What is a wall here, and what is not.** The sandbox is a wall. Directly on the computer it is Workmate that refuses, and only for the reading and writing tools of the agent. A command runs with all your rights, on every system. That is why it asks, and why a yes to a command can reach a closed place too. A wall for that needs a second user on the computer.
 
@@ -179,7 +179,19 @@ Codex lets the model choose with which program a command starts, so there a seco
 
 The versions of Claude Code and Codex in the sandbox are fixed, because the tests that try to get out hold for those versions. A new model can therefore reach the sandbox later than the rest.
 
-It needs Docker. On Windows, Docker inside WSL is found as well. Making the image takes some minutes, once for each version of it. The app then removes the images of earlier versions, more than 1 GB each, and what Docker kept of making them. An image that a sandbox still uses goes at a later start. Without Docker, or in a folder without git, a session in the sandbox does not start and says why. It never goes on without the sandbox by itself.
+It needs Docker. On Windows, Docker inside WSL is found as well. Making the image takes some minutes, once for each version of it. The app then removes the images of earlier versions, more than 1 GB each, and what Docker kept of making them. An image that a sandbox still uses goes at a later start. Without Docker a session in the sandbox does not start and says why. It never goes on without the sandbox by itself.
+
+### A folder without git, in the sandbox
+
+There are no commits to go in and out, so Workmate keeps a hidden repository for each session, with its own data and not in your folder.
+
+- **In.** The session gets a copy of the files as they are at its first message. What `.gitignore` names stays out, and so do repositories inside the folder, links, places with sign-ins, and folders inside it with rights of their own. A folder with more than 20,000 files or 1 GB is refused with that reason. The session does not see what you change in the folder later.
+- **Out.** The folder changes only when the agent asks to put its work back. The question shows the list of files and the differences. You can approve it once, for the session, or always, as with other questions.
+- **You changed the same file.** Then nothing is put back. The agent gets your version beside its own, puts the two together and asks again. Workmate never writes over your work without a word.
+- **What cannot come back:** links, anything in `.git` or `.workmate`, names that do not work on every system, and files in a place that the session may not have. One such file stops the whole lot.
+- Deleting a session with work that is not in the folder yet keeps its sandbox, as for work that is not committed.
+
+A folder with linked repositories works with those. Loose files beside them do not go into the sandbox.
 
 ## Another computer from a session
 
@@ -218,7 +230,7 @@ Two sessions in one folder must not get in each other's way. In a folder with gi
 - The copy is in `.workmate` inside the linked folder, and git does not see it. It starts at the commit the folder is on. Changes there that are not committed yet do not come along, and neither do ignored files such as `.env` and installed packages.
 - The branch is called `workmate/` and eight characters, not the words of your message, because a branch often ends up in public. An agent may rename it or start another.
 - If the copy cannot be made, the session stops and says why. It never goes to work in the shared folder without telling.
-- A folder without git, or without a first commit, works as before: all sessions share it. The same goes for a folder deeper in a repository, because a copy would show the agent more than the linked folder. Sessions that began in the folder itself stay there.
+- Directly on the computer, a folder without git, or without a first commit, works as before: all sessions share it. The same goes for a folder deeper in a repository, because a copy would show the agent more than the linked folder. Sessions that began in the folder itself stay there.
 - Making the copy starts no hooks from the repository, because an agent could have written those.
 - A copy keeps sessions apart. It is not a wall: see [Safety](#safety).
 

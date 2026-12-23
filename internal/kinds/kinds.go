@@ -29,6 +29,7 @@ const (
 
 	Search = "search" // searching the web
 	Write  = "write"  // changing the files of the session
+	Back   = "back"   // putting changed files from the sandbox in a folder without git
 	Any    = "*"      // every command directly on the computer
 )
 
