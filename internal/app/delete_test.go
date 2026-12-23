@@ -210,6 +210,12 @@ func TestOnlyOnThisComputer(t *testing.T) {
 	if got := run("git push"); got != wire.No {
 		t.Errorf("approved for good: %s", got)
 	}
+	if err := a.Change("me", true, false, always(dir, "auto", wire.Yes)); err != nil {
+		t.Fatal(err)
+	}
+	if run("git push") != wire.No || run("gh pr create --fill") != wire.No || run("git commit -m x") != wire.Yes {
+		t.Error("auto mode gets around it, or does not work")
+	}
 	if err := a.Change("phone", false, false, wire.Change{Folder: dir, What: wire.Local, To: wire.No}); err != errWider {
 		t.Errorf("from a phone it goes to GitHub again: %v", err)
 	}
