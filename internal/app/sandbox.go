@@ -134,7 +134,8 @@ func (a *App) mayReach(session, host string) bool {
 
 // openBox starts the sandbox of a session, with its own copy of the
 // repository in it. It returns the folder of that copy.
-func (a *App) openBox(ctx context.Context, c wire.Command, x agent.Account) (*box.Box, string, error) {
+func (a *App) openBox(ctx context.Context, c wire.Command, job agent.Job) (*box.Box, string, error) {
+	x := job.Account
 	name := plainName(c.Folder)
 	if known := a.works.get(c.Session).Box; known != "" {
 		name = filepath.Base(known)
@@ -155,6 +156,10 @@ func (a *App) openBox(ctx context.Context, c wire.Command, x agent.Account) (*bo
 			return nil, "", errors.New("this session could not get its own copy of the folder. " + err.Error())
 		}
 		a.works.change(c.Session, func(w *work) { w.Base = base })
+	}
+	if err := b.Give(ctx, job.Files); err != nil {
+		b.Close()
+		return nil, "", errors.New("the files of your skills could not be put in the sandbox. " + err.Error())
 	}
 	a.works.change(c.Session, func(w *work) { w.Box = dir })
 	a.onBranch(c.Session, branch, c.Branch)

@@ -98,7 +98,7 @@ textarea,input,select{border:0;background:var(--bg);padding:10px 14px;outline:0;
 /* The same sign as on the list of models. */
 select{appearance:none;text-overflow:ellipsis;padding-right:36px;background:linear-gradient(to top right,#0000 50%,currentcolor 51%) right 19px center/5px 6px no-repeat,linear-gradient(to top left,#0000 50%,currentcolor 51%) right 14px center/5px 6px no-repeat,var(--bg)}select option{background:var(--bg);color:var(--ink)}
 .pg .mdl{width:100%;min-height:48px;justify-content:space-between;font-size:16px}
-.pg input,.pg select,.pg textarea{border:1.5px solid var(--line);min-height:48px}.pg textarea{min-height:120px;resize:vertical}.pg .long{min-height:45vh;font-size:14px}.notes .row{padding-inline:0}.pg .who{margin-inline:0}
+.pg input,.pg select,.pg textarea{border:1.5px solid var(--line);min-height:48px}.pg textarea{min-height:120px;resize:vertical}.pg .long{min-height:45vh;font-size:14px}.notes .row{padding-inline:0}.changed{display:grid;gap:12px}.changed pre{max-height:30vh}pre.in{white-space:pre-wrap;overflow-wrap:anywhere;max-height:45vh;overflow-y:auto}.pg .who{margin-inline:0}
 .pg label{display:block}.pg .lb{display:block;font-size:13px;color:var(--dim);margin-bottom:4px}
 .it{border-top:1.5px solid var(--line);padding:14px 0 0;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}.it input,.add select,.add .sm{margin-top:8px}.it .ops{margin:0}.it:has(>div>input){align-items:flex-end}.it:has(>div>input)>.b{min-height:48px}.it.add{display:block}.add .ops{margin-top:12px}.it>div:first-child{flex:1 1 220px;overflow-wrap:anywhere}
 @media(min-width:701px){.back{display:none}}
@@ -649,8 +649,18 @@ function openNotes() {
   const list = state.notes || [], names = [...new Set(['', ...list.map(n => n.folder)])].sort();
   const row = n => el('button', {class: 'row', onclick: () => go(noteKey(n))}, el('b', {}, n.name || KINDS[n.kind]), el('span', {class: 'dim sm'}, n.name ? KINDS[n.kind].toLowerCase() : ''),
     el('small', {}, [n.models?.length ? 'only ' + n.models.join(', ') : '', n.about || 'Every session here gets this in full'].filter(Boolean).join(' · ')));
+  const files = el('div', {class: 'changed'}), shown = view;
+  // Files that somebody changed, in the window of the computer that has them.
+  if (APP) attempt(async () => {
+    const all = await call('GET', '/app/notes');
+    if (view !== shown) return;
+    const decide = (d, keep) => e => (keep || confirm('The file goes back to what you approved. What is in it now is lost.')) && attempt(async () => { await call('POST', '/app/notes/' + d.id, {keep}); openNotes() }, e.target);
+    files.replaceChildren(...all.map(d => el('div', {class: 'ask'}, el('b', {}, d.broken ? 'This file cannot be used yet' : 'Changed in a file: ' + d.title), el('div', {class: 'sm'}, d.path), el('pre', {}, d.broken || d.detail),
+      d.broken ? '' : el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: decide(d, true)}, 'Keep'), el('button', {class: 'b', onclick: decide(d, false)}, 'Put back')))));
+  });
   $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'Instructions, skills and memory')), el('div', {class: 'pg'},
-    el('p', {class: 'dim sm'}, 'What every model gets to know. It is kept on your server, not in files, so an agent can only propose a change. What you write for a folder also counts in the folders in it.'),
+    el('p', {class: 'dim sm'}, 'What every model gets to know. An agent can only propose a change. What you write for a folder also counts in the folders in it. On a computer you find the same as files, in the folder .workmate of each linked folder. If you change a file, it counts once you keep it here.'),
+    files,
     mayWrite() ? el('button', {class: 'b main', onclick: () => go('note/new')}, 'Write something') : el('p', {}, 'You can change this on a phone, or in the Workmate window of a computer.'),
     ...names.flatMap(f => { const mine = list.filter(n => n.folder === f); return mine.length ? [el('h1', {}, f || 'Every folder'), el('div', {class: 'notes'}, ...Object.keys(KINDS).flatMap(k => mine.filter(n => n.kind === k)).map(row))] : [] }),
     list.length ? '' : el('p', {class: 'dim'}, 'Nothing yet. Agents start without anything from you.')));
@@ -667,20 +677,22 @@ async function openNote(v) {
   const what = select('Kind', Object.entries(KINDS), from.kind), where = select('For which folder', [...new Set(['', ...folderNames(), from.folder])].map(f => [f, forWhom(f)]), from.folder);
   const title = field('Name', 'Small letters, digits and dashes', from.name), about = field('When is this useful?', 'One line; a model chooses by it', from.about), only = field('Only for', 'Every model, or for example: qwen, claude', from.models?.join(', '));
   const text = el('textarea', {'aria-label': 'Text', class: 'long', spellcheck: 'false'}); text.value = from.text;
+  let files = from.files || [];
+  const beside = el('div'), showFiles = () => beside.replaceChildren(...files.map(f => el('details', {}, el('summary', {}, el('b', {}, f.path)), el('pre', {class: 'in sm'}, f.text)))); showFiles();
   title.readOnly = !fresh;
   const lab = (n, i) => el('label', {}, el('span', {class: 'lb'}, n), i), named = [lab('Name', title), lab('When is this useful?', about)], models = lab('Only for', only), hint = el('div', {class: 'dim sm'});
   what.onchange = () => {
     named.forEach(x => x.hidden = what.value === 'instructions'); models.hidden = what.value !== 'skill';
     hint.textContent = {instructions: 'Every session gets this in full, so keep it short.', skill: 'A model sees the name and the line above, and reads the text when it needs it. In a chat you start it with /name.', memory: 'Something lasting. A model sees the name and the line above, and reads the text when it needs it.'}[what.value];
   }; what.onchange();
-  const send = (body, b) => attempt(async () => { await call('POST', '/api/notes', {kind: what.value, folder: where.value, name: what.value === 'instructions' ? '' : title.value, was: old?.n || 0, ...body}); go('notes', true) }, b);
+  const send = (body, b) => attempt(async () => { await call('POST', '/api/notes', {kind: what.value, folder: where.value, name: what.value === 'instructions' ? '' : title.value, was: old?.n || 0, files: body.gone ? [] : files, ...body}); go('notes', true) }, b);
   const save = el('button', {class: 'b main', onclick: () => send({about: about.value, text: text.value, models: what.value === 'skill' ? only.value.split(',') : []}, save)}, 'Save');
   const remove = el('button', {class: 'b', onclick: () => confirm('Remove this? Older versions stay on the server.') && send({gone: true}, remove)}, 'Remove');
   const when = n => `${new Date(n.at).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'})} · ${n.by}${n.session ? ' · proposed in a session' : ''}`;
   $('main').replaceChildren(el('div', {class: 'head'}, el('button', {class: 'i', 'aria-label': 'Back', onclick: () => go('notes')}, '←'), el('h2', {}, fresh ? 'Write something' : name || KINDS[kind])),
-    el('div', {class: 'pg'}, lab('Kind', what), lab('For which folder', where), ...named, models, lab('Text', text), hint, mayWrite() ? el('div', {class: 'ops'}, save, old ? remove : '') : '',
+    el('div', {class: 'pg'}, lab('Kind', what), lab('For which folder', where), ...named, models, lab('Text', text), beside, hint, mayWrite() ? el('div', {class: 'ops'}, save, old ? remove : '') : '',
       old ? el('p', {class: 'dim sm'}, when(old)) : '',
-      past.length ? el('details', {}, el('summary', {}, el('b', {}, 'Older versions')), el('div', {class: 'in'}, ...past.map(n => el('div', {}, el('div', {class: 'dim sm'}, when(n)), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { about.value = n.about || ''; only.value = n.models?.join(', ') || ''; text.value = n.text; text.focus(); note('This is the older text. Save to use it again.') }}, 'Look at it')))))) : ''));
+      past.length ? el('details', {}, el('summary', {}, el('b', {}, 'Older versions')), el('div', {class: 'in'}, ...past.map(n => el('div', {}, el('div', {class: 'dim sm'}, when(n)), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { about.value = n.about || ''; only.value = n.models?.join(', ') || ''; text.value = n.text; files = n.files || []; showFiles(); text.focus(); note('This is the older text. Save to use it again.') }}, 'Look at it')))))) : ''));
 }
 // suggest offers the skills for a message that begins with a slash.
 function suggest(input, skills) {
@@ -751,7 +763,7 @@ function changes(act) {
 }
 function openSettings() {
   const pg = el('div', {class: 'pg'});
-  pg.append(el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Instructions, skills and memory'), el('div', {class: 'dim sm'}, 'What every model gets to know from you.')), el('button', {class: 'b', onclick: () => go('notes')}, 'Open')));
+  pg.append(el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Instructions, skills and memory'), el('div', {class: 'dim sm'}, app?.changed ? (app.changed === 1 ? 'One file waits' : app.changed + ' files wait') + ' for you.' : 'What every model gets to know from you.')), el('button', {class: 'b', onclick: () => go('notes')}, 'Open')));
   if (APP && app) {
     const act = (path, body, method) => e => attempt(async () => { try { await call(method || 'POST', path, body && body()) } finally { await askApp(); openSettings() } }, e.currentTarget);
     const name = el('input', {'aria-label': 'Server name', autocapitalize: 'none', spellcheck: 'false'}); name.value = app.server;

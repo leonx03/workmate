@@ -83,15 +83,16 @@ type Job struct {
 	Folder       string
 	Linked       string // the folder that Folder is a copy of, if it is one
 	Account      Account
-	Model        string    // empty is the first choice of the account
-	Effort       string    // the same
-	Conversation string    // to go on with
-	History      string    // what was said before, for a new conversation
-	Notes        string    // what the user wants it to know
-	Boxed        bool      // it works in a sandbox, and never outside one
-	Box          Place     // that sandbox, if the agent has to start; Send takes it over
-	Room         wire.Room // when to summarise
-	Hidden       []string  // folders inside this one that the agent may not read
+	Model        string            // empty is the first choice of the account
+	Effort       string            // the same
+	Conversation string            // to go on with
+	History      string            // what was said before, for a new conversation
+	Notes        string            // what the user wants it to know
+	Files        map[string]string // of its skills, by the name of the skill
+	Boxed        bool              // it works in a sandbox, and never outside one
+	Box          Place             // that sandbox, if the agent has to start; Send takes it over
+	Room         wire.Room         // when to summarise
+	Hidden       []string          // folders inside this one that the agent may not read
 }
 
 // ErrNoBox says that the agent has to start in a sandbox, but got none.
@@ -696,7 +697,7 @@ func (t *tail) last() string {
 // out. It is no wall.
 const boxNote = `You work in a sandbox that Workmate made: a container with its own copy of the user's repository. ` +
 	`Only commits leave it. After each turn Workmate puts the new commits of the current branch in the user's repository, so commit finished work and stay on this branch. ` +
-	`There is no sign-in here: to push, use the push tool of Workmate, not git push. ` +
+	`There is no sign-in here: to push, use the push tool of Workmate, not git push. For issues and pull requests of this repository use gh api; to mark a pull request as ready: gh api -X POST repos/OWNER/NAME/pulls/NUMBER/ready. ` +
 	`A command that uses the internet waits until the user allows that host, and fails if they do not. ` +
 	`If you need other rights, propose them with propose_setup.`
 

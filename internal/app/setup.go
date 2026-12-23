@@ -388,6 +388,9 @@ var tools = []agent.Tool{
 			"text":   map[string]any{"type": "string", "description": "The whole new text, in Markdown."},
 			"folder": map[string]any{"type": "string", "description": "For which folder, by its name as show_setup gives it. It counts in the folders inside that one too. Leave out for the folder of this session; use * for every folder."},
 			"models": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Only for a skill that is not for every model: claude, chatgpt or local for all models of that kind, or a part of a model's name, such as qwen. Leave out for every model, which is the usual choice."},
+			"files": map[string]any{"type": "array", "items": map[string]any{"type": "object", "required": []string{"path", "text"}, "properties": map[string]any{
+				"path": map[string]any{"type": "string"}, "text": map[string]any{"type": "string"}}},
+				"description": "Only for a skill: all text files that come with it, such as scripts. Leave out to keep those it has; an empty list removes them."},
 			"remove": map[string]any{"type": "boolean"},
 			"reason": map[string]any{"type": "string", "description": "Why, in one sentence for the user."},
 		}}},
@@ -408,7 +411,7 @@ func (a *App) call(session, tool string, input json.RawMessage) (string, bool) {
 	case "push":
 		return a.push(session, w)
 	case "read_note":
-		return a.readNote(w, input)
+		return a.readNote(session, w, input)
 	case "propose_note":
 		return a.proposeNote(session, w, input)
 	}

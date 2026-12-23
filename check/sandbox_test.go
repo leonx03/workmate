@@ -456,7 +456,6 @@ func TestSandbox(t *testing.T) {
 			}
 			t.Log("✓ a push goes through the app, after a question")
 
-			// GitHub, with its own program and without the sign-in.
 			says := func(command, want string) {
 				t.Helper()
 				s.say("run: " + command)
@@ -465,6 +464,26 @@ func TestSandbox(t *testing.T) {
 				}
 				s.wait(wire.Done)
 			}
+			// The files of a skill can be used, and not changed.
+			files := []wire.NoteFile{{Path: "lib/say.sh", Text: "#!/bin/bash\necho \"said by $(basename $0)\"\n"}}
+			note := wire.Note{Kind: wire.Skill, Name: "say-" + k.account, About: "to say something", Text: "run it", Files: files}
+			if code, text := r.phone("POST", "/api/notes", wire.NoteChange{Note: note}, nil); code != 200 {
+				t.Fatal(code, text)
+			}
+			s.say("hello") // it hears of the skill first
+			s.wait(wire.Done)
+			at := box.Skills + "/" + note.Name + "/lib/say.sh"
+			says("cat "+at+"; echo no > "+at+"; rm -rf "+box.Skills+"; mv "+box.Skills+" /tmp/x; "+at+" 2>&1", "said by say.sh")
+			note.Name, note.Models = "secret-"+k.account, []string{"another-model"}
+			if code, text := r.phone("POST", "/api/notes", wire.NoteChange{Note: note}, nil); code != 200 {
+				t.Fatal(code, text)
+			}
+			s.say("hello") // it hears of the skill first
+			s.wait(wire.Done)
+			says("ls "+box.Skills+"; echo; [ -e "+box.Skills+"/"+note.Name+" ] || echo hidden", "hidden")
+			t.Log("✓ a skill brings its files, only for its models, and a command cannot change them")
+
+			// GitHub, with its own program and without the sign-in.
 			says("gh api repos/me/shop/issues/1 --jq .title; env | grep GH_; cat /opt/box/gh/config.yml", "A made-up issue")
 			says("gh api repos/me/secret 2>&1", "not a repository of this folder")
 			says("gh api graphql -f query='{viewer{login}}' 2>&1", "only the REST API")

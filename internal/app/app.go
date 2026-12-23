@@ -73,6 +73,7 @@ type App struct {
 	boxes  sandboxes
 	setup  sync.Mutex // held while the setup changes
 	cuts   sync.Mutex
+	files  noteFiles
 }
 
 // States of the connection.
@@ -244,6 +245,7 @@ func (a *App) Run(ctx context.Context) {
 	})
 	wg.Go(func() { a.watchUsage(ctx) })
 	wg.Go(func() { a.watchPRs(ctx) })
+	wg.Go(func() { a.watchFiles(ctx) })
 	if slices.ContainsFunc(a.Config().Folders, func(f wire.Folder) bool { return f.Sandbox }) {
 		go a.prepareSandbox()
 	}

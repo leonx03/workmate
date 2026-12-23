@@ -1,0 +1,13 @@
+#!/bin/bash -p
+# Puts the files of skills, a tar on standard input, where commands can read
+# and run them but not change them. Runs as root, without any rights beside.
+PATH=/usr/bin:/bin
+set -e
+umask 022
+cd /tmp
+rm -rf .skills.new .skills.old
+mkdir .skills.new
+tar --extract --no-same-owner --directory .skills.new
+[ ! -e skills ] || mv -T skills .skills.old
+mv -T .skills.new skills
+rm -rf .skills.old

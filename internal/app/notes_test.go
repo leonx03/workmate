@@ -66,7 +66,7 @@ func TestNotesOfASession(t *testing.T) {
 	ask := func(tool, input string) (string, bool) {
 		w := a.works.get("s")
 		if tool == "read_note" {
-			return a.readNote(w, json.RawMessage(input))
+			return a.readNote("s", w, json.RawMessage(input))
 		}
 		return a.proposeNote("s", w, json.RawMessage(input))
 	}

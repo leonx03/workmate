@@ -146,7 +146,9 @@ func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 		} else if job.Account.Kind != wire.Own && !job.Account.Sandbox {
 			err = errors.New(job.Account.Name + " did not sign in for the sandbox of this computer yet. Open Workmate there, choose Settings, and then Sign in for the sandbox")
 		} else if !a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
-			b, job.Folder, err = a.openBox(ctx, c, job.Account)
+			b, job.Folder, err = a.openBox(ctx, c, job)
+		} else if running := a.boxOf(c.Session); running != nil {
+			err = running.Give(ctx, job.Files)
 		}
 		if err == nil {
 			if ctx.Err() != nil {
@@ -168,7 +170,7 @@ func (a *App) prepare(ctx context.Context, c wire.Command, job agent.Job) {
 		if err == nil {
 			err = give(job, c.Text)
 			if errors.Is(err, agent.ErrNoBox) { // it stopped just now
-				if b, job.Folder, err = a.openBox(ctx, c, job.Account); err == nil {
+				if b, job.Folder, err = a.openBox(ctx, c, job); err == nil {
 					job.Box = b
 					err = give(job, c.Text)
 				}
@@ -240,6 +242,7 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 		if ctx.Err() != nil {
 			return // the server asks again
 		}
+		os.RemoveAll(a.skillsAt(c.Session, wire.Direct))
 		a.works.drop(c.Session)
 		a.outbox.add(c.Session, wire.Event{Kind: wire.Got, ID: wire.Forget + ":" + c.ID, At: time.Now().UnixMilli()})
 	})

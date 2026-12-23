@@ -261,10 +261,26 @@ type Note struct {
 	// "local" for a kind of account, or a part of the name of a model.
 	Models []string `json:"models,omitempty"`
 
+	// Files come with a skill, such as scripts that its text names.
+	Files []NoteFile `json:"files,omitempty"`
+
 	N       int64  `json:"n"` // of this version, over all notes
 	At      int64  `json:"at"`
 	By      string `json:"by"`
 	Session string `json:"session,omitempty"` // if an agent proposed it there
+}
+
+// AllNotes is what the app gets to keep the files in its folders up to date.
+type AllNotes struct {
+	N     int64  `json:"n"`     // of the last version
+	New   bool   `json:"new"`   // since the version that was asked about
+	Notes []Note `json:"notes"` // also those that were removed
+}
+
+// NoteFile is a text file beside a skill.
+type NoteFile struct {
+	Path string `json:"path"` // with "/", from the folder of the skill
+	Text string `json:"text"`
 }
 
 // NoteChange is a new version of a note. Was is the N of the version that the
