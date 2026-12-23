@@ -411,6 +411,13 @@ func (b *Box) Has(ctx context.Context, folder string) bool {
 	return err == nil
 }
 
+// Keep commits all that is in a copy. That is work of the other side of the
+// wall like any other.
+func (b *Box) Keep(ctx context.Context, folder string) error {
+	_, err := run(b.Command(ctx, Work+"/"+folder, "/bin/bash", "-c", `rm -f .git/index.lock; git add -A && { git diff --cached --quiet || git -c commit.gpgSign=false commit -q --no-verify -m "Work of this session"; }`))
+	return err
+}
+
 // Clean reports whether nothing would be lost with the files of the session:
 // all is committed, and the app has those commits.
 func (b *Box) Clean(ctx context.Context, folder, since string) (bool, error) {

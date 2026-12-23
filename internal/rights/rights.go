@@ -262,7 +262,7 @@ func kind(k string) bool {
 	if len(k) > 300 || strings.ContainsFunc(k, func(r rune) bool { return !unicode.IsGraphic(r) }) {
 		return false
 	}
-	if k == kinds.Any || k == kinds.Write || k == kinds.Search {
+	if k == kinds.Any || k == kinds.Write || k == kinds.Search || k == kinds.Back {
 		return true
 	}
 	return slices.ContainsFunc([]string{kinds.Run, kinds.Site, kinds.Reach, kinds.Tool, kinds.Issues, kinds.Pulls, kinds.Comments, kinds.Labels, kinds.People}, func(p string) bool { return strings.HasPrefix(k, p) && len(k) > len(p) })
@@ -275,6 +275,8 @@ func SayKind(k string) string {
 		return "every command directly on this computer, without a wall"
 	case kinds.Write:
 		return "change files"
+	case kinds.Back:
+		return "put changed files from the sandbox in the folder"
 	case kinds.Search:
 		return "search the web"
 	}
