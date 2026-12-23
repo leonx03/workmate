@@ -2,13 +2,8 @@ package github
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"strings"
-	"time"
 )
 
 // Repo is a repository that this sign-in can reach.
@@ -34,7 +29,7 @@ func (c *Client) Repos(ctx context.Context) ([]Repo, error) {
 			Private     bool
 			Archived    bool
 		}
-		if err := c.get(ctx, fmt.Sprintf("/user/repos?sort=pushed&per_page=%d&page=%d", perPage, page), &got); err != nil {
+		if err := c.rest(ctx, http.MethodGet, fmt.Sprintf("/user/repos?sort=pushed&per_page=%d&page=%d", perPage, page), nil, &got); err != nil {
 			return nil, err
 		}
 		for _, r := range got {
@@ -61,37 +56,4 @@ func (c *Client) Access(ctx context.Context, repo string) (url, token string) {
 		web = "https://github.com"
 	}
 	return web + "/" + repo + ".git", c.SignIn(ctx)
-}
-
-func (c *Client) get(ctx context.Context, path string, out any) error {
-	token, err := c.signIn(ctx)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	url := strings.TrimSuffix(c.URL, "/graphql")
-	if url == "" {
-		url = "https://api.github.com"
-	}
-	r, err := http.NewRequestWithContext(ctx, http.MethodGet, url+path, nil)
-	if err != nil {
-		return err
-	}
-	r.Header.Set("Authorization", "Bearer "+token)
-	r.Header.Set("Accept", "application/vnd.github+json")
-	r.Header.Set("User-Agent", "workmate")
-	resp, err := http.DefaultClient.Do(r)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized {
-		c.refused(token)
-		return ErrNoSignIn
-	}
-	if resp.StatusCode != http.StatusOK {
-		return errors.New("GitHub: " + resp.Status)
-	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(out)
 }

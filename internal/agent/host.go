@@ -96,6 +96,7 @@ type Job struct {
 	History      string            // what was said before, for a new conversation
 	Notes        string            // what the user wants it to know
 	Files        map[string]string // of its skills, by the name of the skill
+	Tools        []Tool            // of Workmate, on top of those that every session has
 	Boxed        bool              // it works in a sandbox, and never outside one
 	Box          Place             // that sandbox, if the agent has to start; Send takes it over
 	Room         wire.Room         // when to summarise
@@ -119,6 +120,7 @@ type run struct {
 	folder  string
 	account Account
 	notes   string
+	tools   []Tool
 	cmd     *exec.Cmd
 	group   *group // the agent and all that it started
 	stderr  *tail
@@ -311,7 +313,7 @@ func (h *Host) start(j Job) (*run, error) {
 	if j.Boxed != (j.Box != nil) {
 		return nil, ErrNoBox
 	}
-	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, model: j.Model, notes: j.Notes, box: j.Box, stderr: &tail{}, asks: map[string]question{}, gone: make(chan struct{})}
+	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, model: j.Model, notes: j.Notes, tools: slices.Concat(h.Tools, j.Tools), box: j.Box, stderr: &tail{}, asks: map[string]question{}, gone: make(chan struct{})}
 	args := codexArgs(j)
 	var env []string
 	if j.Box != nil {

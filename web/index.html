@@ -36,6 +36,7 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 .prs{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:2px 1.5ch;font-size:13px}.prs:empty{display:none}.pr{color:var(--dim);text-decoration:none}.pr::before{content:"◌ "}
 .pr.approved{color:var(--ink);font-weight:650}.pr.approved::before{content:"✓ "}.pr.changes{color:var(--hott);font-weight:650}.pr.changes::before{content:"± "}.pr.merged::before{content:"● "}.pr.closed::before{content:"✕ "}
 #head .prs{flex-flow:column;gap:0;padding:6px var(--edge);border-bottom:1px solid var(--line);max-height:132px;overflow-y:auto}#head .prs:empty{display:none}#head .pr{display:flex;gap:1ch;align-items:center;flex:none;min-height:44px}@media(pointer:fine){#head .pr{min-height:28px}}#head .pr:hover{text-decoration:underline}#head .pr b{font-weight:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#head .pr span{white-space:nowrap;flex:none}
+#head .tasks{border-bottom:1px solid var(--line);padding:0 var(--edge)}#head .tasks summary{min-height:44px;padding:0}.tasks summary>b{flex:none}.tasks summary>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tasks ol{list-style:none;margin:0 0 10px;padding:0;max-height:38vh;overflow-y:auto;font-size:13px;max-width:var(--w)}.tasks li{display:flex;gap:1ch;padding:4px 0;overflow-wrap:anywhere}.tasks li .g{width:1ch;flex:none}.tasks .stuck .g{color:var(--hott);font-weight:700}
 .foot{padding:10px 14px;display:flex;gap:8px;border-top:1px solid var(--line)}.foot .b{flex:1;justify-content:center}
 .st{white-space:nowrap;font-size:13px;color:var(--dim)}.st::before{display:inline-block;width:1ch;margin-right:1ch;content:"·"}
 .st.asking{background:var(--hot);color:var(--on)!important;padding:0 6px;font-weight:650}.st.asking::before{content:"!"}
@@ -203,6 +204,7 @@ const prSays = p => `#${p.number} ${PRS[p.state]}` + ({running: ' · checks runn
 const prRow = p => el('span', {class: 'pr ' + p.state}, prSays(p));
 const prLink = p => el('a', {class: 'pr ' + p.state, href: `https://github.com/${p.repo}/pull/${p.number}`, target: '_blank', rel: 'noopener noreferrer', title: `${p.repo} #${p.number}: ${p.title}`,
   onclick: e => { if (APP) { e.preventDefault(); attempt(() => call('POST', '/app/pr', {repo: p.repo, number: p.number})) } }}, el('span', {}, prSays(p)), el('b', {}, p.title));
+const ROLES = {coordinator: 'coordinator', manager: 'manager'};
 function ago(ms) {
   const m = Math.round((Date.now() - ms) / 60000);
   return m < 1 ? 'now' : m < 60 ? m + 'm' : m < 1440 ? Math.round(m / 60) + 'h' : Math.round(m / 1440) + 'd';
@@ -258,7 +260,7 @@ function drawList() {
   const rank = s => s.state === 'asking' ? 0 : 1;
   state.sessions.sort((a, b) => rank(a) - rank(b) || b.updated - a.updated);
   const row = s => el('button', {class: 'row', 'aria-current': String(view === 's/' + s.id), onclick: () => go('s/' + s.id)},
-    el('b', {}, s.title), status(s), el('small', {}, `${computer(s.computer).name} · ${ago(s.updated)}`, fullness(s)), el('div', {class: 'prs'}, ...prs(s).map(prRow)));
+    el('b', {}, s.title), status(s), el('small', {}, [ROLES[s.role], computer(s.computer).name, ago(s.updated)].filter(Boolean).join(' · '), fullness(s)), el('div', {class: 'prs'}, ...prs(s).map(prRow)));
   const fold = (key, open, cls, head, ...kids) => {
     const d = el('details', {class: cls}, el('summary', {onclick: () => keep('fold/' + key, !d.open)}, ...head), ...kids);
     d.open = load('fold/' + key, open);
@@ -430,7 +432,16 @@ function folded(name, text, side, ...inside) {
 function step(e) {
   const after = ses.cut; ses.cut = e.kind === 'compacted';
   switch (e.kind) {
-  case 'user': return el('div', {class: 'u'}, el('span', {}, e.text));
+  case 'user': {
+    if (!e.from) return el('div', {class: 'u'}, el('span', {}, e.text));
+    // Between sessions: who it is from, and the text for who wants to see it.
+    const open = el('button', {class: 'b', onclick: () => go('s/' + e.from)}, 'Open that session'), told = e.by === 'Workmate';
+    const [b, box] = folded(told ? 'Report' : 'Task', '', el('span'), ...honest(e.text), '\n\n', open), d = el('div', {class: 'ln by'}, b, box);
+    // The list of sessions may come in later than the conversation.
+    d.name = () => { const s = state.sessions.find(x => x.id === e.from); b.querySelector('.o').textContent = (told ? '' : 'from ') + (s?.title || 'a deleted session'); open.hidden = !s };
+    d.name();
+    return d;
+  }
   case 'text': return prose(e.text);
   case 'tool': {
     const res = el('span', {class: 'r sm'}), [name, text] = said(e), raw = /^mcp__/.test(e.tool) ? e.tool + '\n' : '';
@@ -455,7 +466,7 @@ function step(e) {
     if (known) { d.close(known); return d }
     const give = ok => ev => attempt(() => call('POST', `/api/sessions/${ses.id}/answer`, {id: e.id, ok}), ev.currentTarget);
     const only = e.here && !APP; // more rights are only given at the computer itself
-    d.append(el('b', {}, e.tool === 'Setup' ? 'May I change the setup?' : e.tool === 'Notes' ? 'May I keep this for later sessions?' : e.tool === 'Push' ? 'May I push this branch?' : other ? `May I use “${plainly(e.tool.replace(/^mcp__.+?__/, ''))}” of ${name}?` : `May I use ${e.tool}?`), other ? el('div', {class: 'sm'}, e.tool) : '', el('pre', {}, ...honest(e.detail || '')),
+    d.append(el('b', {}, e.tool === 'Setup' ? 'May I change the setup?' : e.tool === 'Notes' ? 'May I keep this for later sessions?' : e.tool === 'Push' ? 'May I push this branch?' : e.tool === 'Merge' ? 'May I merge this pull request?' : e.tool === 'Sessions' ? 'May I give this work to another session?' : other ? `May I use “${plainly(e.tool.replace(/^mcp__.+?__/, ''))}” of ${name}?` : `May I use ${e.tool}?`), other ? el('div', {class: 'sm'}, e.tool) : '', el('pre', {}, ...honest(e.detail || '')),
       only ? el('p', {}, 'This gives more rights, so it can only be approved in the Workmate window on that computer.') : '',
       only && me.mayApprove ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: give(false)}, 'Refuse')) : only ? '' : me.mayApprove || APP ? el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: give(true)}, 'Approve'), el('button', {class: 'b', onclick: give(false)}, 'Refuse'))
         : el('p', {}, 'Answer this on a phone or in the Workmate window of that computer.'));
@@ -474,7 +485,7 @@ function step(e) {
 // Focus folds the steps between what you and the agent say into one line. It
 // only changes what this device shows, so it is the same for every model.
 const focused = () => load('focus', false);
-const isStep = e => !!e && e.matches('.ln:not(.run)');
+const isStep = e => !!e && e.matches('.ln:not(.run, .by)');
 function runLine() {
   const name = el('span'), last = el('span', {class: 'o'}), res = el('span', {class: 'r sm'});
   const b = el('button', {'aria-expanded': 'false', onclick: () => {
@@ -610,6 +621,7 @@ async function refreshKept(id) {
 function drawHead() {
   const s = ses && state.sessions.find(x => x.id === ses.id), h = $('head');
   if (!s || !h) return;
+  for (const d of h.parentElement.querySelectorAll('#log .by')) d.name();
   const c = computer(s.computer);
   // The choice for the next message; a list that is open stays as it is.
   if (!ses.who.contains(document.activeElement)) ses.who.fill(allowedIn(c, s.folder), ses.who.touched ? ses.who.now() : s);
@@ -620,7 +632,18 @@ function drawHead() {
       s.state === 'running' || s.state === 'asking' || s.compacting ? el('button', {class: 'i', 'aria-label': 'Stop', title: 'Stop', onclick: e => attempt(() => call('POST', `/api/sessions/${s.id}/stop`), e.currentTarget)}, '■') : null,
       el('button', {class: 'i', 'aria-label': 'Diagnostics, archive or delete', title: 'Diagnostics, archive or delete', 'aria-haspopup': 'dialog', onclick: () => putAway(s.id)}, '⋯')),
     el('div', {class: 'seg'}, el('span', c.online ? {} : {class: 'off'}, (c.online ? '● ' : '○ ') + c.name), el('span', {}, base(s.folder)), el('span', {}, chosen(s) || 'no model'), memory(c)[s.id] ? el('span', {title: 'Memory in use, with all that the agent started'}, gb(memory(c)[s.id])) : null),
-    whereabouts(s), el('div', {class: 'prs'}, ...prs(s).map(prLink)));
+    whereabouts(s), el('div', {class: 'prs'}, ...prs(s).map(prLink)), tasks(s));
+}
+// tasks shows the list that a manager keeps.
+const TASK = {todo: '·', busy: '▸', done: '✓', stuck: '!'};
+function tasks(s) {
+  const list = s.tasks || [];
+  if (!list.length) return '';
+  const now = list.find(t => t.state === 'stuck') || list.find(t => t.state === 'busy');
+  const d = el('details', {class: 'tasks', ontoggle: () => keep('fold/tasks', d.open)}, el('summary', {}, el('b', {}, `Tasks ${list.filter(t => t.state === 'done').length}/${list.length}`), el('span', {class: 'dim sm'}, now ? now.text : '')),
+    el('ol', {}, ...list.map(t => el('li', {class: t.state}, el('span', {class: 'g', 'aria-hidden': 'true'}, TASK[t.state] || '·'), el('div', {}, t.text, el('span', {class: 'dim'}, ' · ' + t.state), t.note ? el('div', {class: 'dim'}, t.note) : '')))));
+  d.open = load('fold/tasks', false);
+  return d;
 }
 // whereabouts says where a session works: the real folder on the computer, and
 // which copy of it the agent changes.
@@ -628,7 +651,7 @@ function whereabouts(s) {
   const boxed = s.place === 'sandbox', copy = s.dir && s.dir !== s.folder;
   const list = [['Folder', s.folder], ['Works in', boxed ? 'the sandbox, on a copy' + (copy ? ` that is called ${s.dir} there` : '') : copy || s.branch ? 'its own copy' + (copy ? ': ' + s.dir : '') : 'the folder itself'],
     s.branch && ['Branch', s.branch], s.base && ['Made from', s.base]].filter(Boolean);
-  const d = el('details', {}, el('summary', {onclick: () => keep('fold/where', !d.open)}, el('b', {}, s.folder), el('span', {class: 'dim'}, boxed ? 'sandbox' : 'direct')), el('dl', {}, ...list.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)])));
+  const d = el('details', {}, el('summary', {onclick: () => keep('fold/where', !d.open)}, el('b', {}, s.folder), el('span', {class: 'dim'}, [ROLES[s.role], boxed ? 'sandbox' : 'direct'].filter(Boolean).join(' · '))), el('dl', {}, ...list.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)])));
   d.open = load('fold/where', matchMedia('(min-width:701px)').matches);
   return d;
 }
@@ -881,6 +904,10 @@ function openNew() {
     making.firstChild.textContent = p ? 'A new folder in ' + p.f : '';
     if (!p?.c.looks || !p.c.online) more.hidden = making.hidden = true; else if (making.hidden) more.hidden = false;
   };
+  const role = el('select', {'aria-label': 'Kind of session'}, el('option', {value: ''}, 'Ordinary'), el('option', {value: 'coordinator'}, 'Coordinator'), el('option', {value: 'manager'}, 'Manager'));
+  const roleHint = el('div', {class: 'dim sm'});
+  role.onchange = () => roleHint.replaceChildren({coordinator: 'Starts and follows sessions in this folder and the folders in it. It merges a pull request only after your approval.',
+    manager: 'Works on one goal with a list of tasks, and gives each task to a session of its own, one at a time. That keeps its own conversation short.'}[role.value] || '');
   const showUsage = () => { const {account} = who.now(), a = place() && accounts(place().c).find(a => a.id === account); known.replaceChildren(...(a && who.now().model ? usage(a) : account.startsWith('auto:') ? [el('div', {class: 'dim sm'}, 'The account with the most left does the work.')] : [])) };
   let mine = null; // what the person chose here
   const who = picker(here(), usual(here(), last), p => { mine = p; showUsage(); showHint() });
@@ -888,13 +915,13 @@ function openNew() {
   showUsage(); showSpots();
   const start = el('button', {class: 'b main', onclick: () => attempt(async () => {
     const p = place();
-    const r = await call('POST', '/api/sessions', {computer: p.c.id, folder: p.f, place: spot.value, ...pick(who), text: text.value});
+    const r = await call('POST', '/api/sessions', {computer: p.c.id, folder: p.f, place: spot.value, role: role.value, ...pick(who), text: text.value});
     keep('pick', pick(who));
     localStorage.removeItem('draft/new'); go('s/' + r.id, true);
   }, start)}, 'Start');
   const none = state.computers.some(c => c.online) ? 'There is no work folder yet. On your computer, open Workmate and choose one. This page follows by itself.' : state.computers.length ? 'Your computer is off, or Workmate is not running there.' : 'No computer is linked yet. Install the Workmate app on a computer.';
   $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'New session')),
-    el('div', {class: 'pg'}, ...(list.length ? [el('label', {}, el('span', {class: 'lb'}, 'Folder'), where), rules, more, making, el('div', {}, el('span', {class: 'lb'}, 'Model'), who), known, spots, hint, text, hints, start] : [el('p', {}, none)])));
+    el('div', {class: 'pg'}, ...(list.length ? [el('label', {}, el('span', {class: 'lb'}, 'Folder'), where), rules, more, making, el('div', {}, el('span', {class: 'lb'}, 'Model'), who), known, spots, hint, el('label', {}, el('span', {class: 'lb'}, 'Kind of session'), role), roleHint, text, hints, start] : [el('p', {}, none)])));
 }
 
 // ---- Instructions, skills and memory ----

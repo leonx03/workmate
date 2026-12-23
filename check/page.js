@@ -222,6 +222,25 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.locator('#list .dir .dir > summary', {hasText: /^client/}).waitFor();
   must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'the folders fit on the phone');
   await shot(p, 'folders');
+
+  await p.getByRole('button', {name: /keep_tasks/}).click();
+  await p.locator('.tasks summary').click();
+  must(await p.getByText('Tasks 1/3').isVisible() && await p.locator('.tasks').getByText('It is clean.').isVisible(), 'the list of tasks of a manager shows');
+  must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'and fits');
+  await shot(p, 'manager');
+  await p.locator('.tasks summary').click();
+  await p.getByRole('button', {name: 'Back to the list'}).click();
+  await p.locator('.row', {hasText: 'start_session'}).filter({hasText: 'coordinator'}).click();
+  await p.locator('.ln', {hasText: 'Report'}).locator('button').first().click();
+  must(await p.getByText('This comes from Workmate').first().isVisible(), 'a report from another session unfolds');
+  await shot(p, 'coordinator');
+  await p.getByRole('button', {name: 'Back to the list'}).click();
+  await p.getByRole('button', {name: 'New session', exact: true}).click();
+  await p.getByRole('combobox', {name: 'Kind of session'}).selectOption('coordinator');
+  must(await p.getByText('only after your approval').isVisible(), 'a person starts a coordinator');
+  await shot(p, 'new-coordinator');
+  await p.getByRole('button', {name: 'Back to the list'}).click();
+
   await p.getByRole('button', {name: 'Settings'}).click();
   await p.locator('.it').filter({hasText: 'Instructions, skills and memory'}).getByRole('button', {name: 'Open'}).click();
   await p.getByRole('button', {name: /^colour/}).waitFor();

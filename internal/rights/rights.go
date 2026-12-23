@@ -276,3 +276,11 @@ func Name(list []wire.Folder, path string) string {
 func small(path string) string {
 	return strings.ToLower(strings.TrimRight(strings.ReplaceAll(path, `\`, "/"), "/"))
 }
+
+// Within reports whether a path is a folder or something in it, for the paths
+// of any system.
+func Within(folder, path string) bool {
+	up, ok := plain(folder)
+	p, fine := plain(path)
+	return ok && fine && (p == up || strings.HasPrefix(p, up+"/"))
+}

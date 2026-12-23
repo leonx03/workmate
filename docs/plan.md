@@ -309,9 +309,37 @@ Agents record their instructions at the start of a conversation and use those ag
 
 The limits: 16 KB for instructions and memory, 64 KB for a skill, 60 notes of a kind for each folder. A skill has at most 30 text files, of 256 KB together. Still to do: deciding about a changed file on the phone.
 
-## Coordinator and threads
+## Coordinator and manager
 
-A project has a goal, memory, files and a coordinator. The coordinator hands out work as threads, on any linked computer and with any allowed model, and collects the results. One list shows everything that waits for you.
+An ordinary session works for you alone. Two kinds lead other sessions. You choose the kind when you start one, and no agent can make a session into one.
+
+| | Coordinator | Manager |
+| --- | --- | --- |
+| For | All work in a folder and the folders in it | One goal of several steps, mainly for own models, whose conversation is soon full |
+| Keeps | The conversation with you | A list of tasks, outside the conversation |
+| At work at the same time | At most five sessions | One |
+| Pull requests | Sees how they are, and merges one when you ask and approve | Sees how they are |
+
+**What it can do.** It shows the sessions and the folders, starts a session, reads what one said, gives one a next message, stops one, and closes one by archiving it. For a new session it chooses the folder, the account, the model, the effort and a [skill](#instructions-skills-and-memory). Without a choice, the new one gets the model of the one that leads.
+
+**How work comes back.** A session that was started this way knows only the message it got. When it has finished, Workmate gives the end of its answer to the session that asked, at most 4 KB. Nothing has to wait or look in the meantime. If you write in such a session yourself, the answer to you is not passed on.
+
+**The list of tasks.** Each task has a text, a way to see that it is finished, a state (todo, busy, done or stuck) and what came out of it. The server keeps the list with the session, you see it above the conversation, and the manager gets it again with every report. So it is still there when the conversation is shortened or another model goes on.
+
+**Its limits.** The server checks each of these, whatever the model or its skill says:
+
+- It reaches its own folder and the folders in it, on its own computer. Of those, only the ones where its own account may work. Others it does not even see. A folder without rules of its own [follows the one around it](#linking-folders).
+- A new session has the rights that you gave its account in that folder, and nothing on top.
+- A session in the sandbox that wants to start or continue one directly on the computer, asks you first. So does a private session that gives work to an outside model.
+- What a session with an own model says does not go to a coordinator with an outside model. It hears only that the session has finished.
+- It cannot delete a session, approve anything, change the model of a session, or lead another coordinator or manager. A session that it starts cannot lead.
+- After 40 reports in a row without a message from you, it gets no more and can give out no more work.
+
+**Merging.** Workmate shows the pull request, its last commit and its checks, and asks you each time; there is no setting that skips this. It only merges a pull request of a session that the coordinator can see, in a folder where its account may push, and only if nothing changed after you saw it. GitHub holds it to the rules of the repository.
+
+How they should work is not built in. That is a skill with the name `coordinator` or `manager`, which you write yourself. If there is one, such a session begins with it.
+
+Still to do: work on other computers, and projects with files of their own.
 
 ## Connectors
 
@@ -335,6 +363,7 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 - The server therefore refuses approvals from every linked computer: from the app's own connection, and from a browser on that computer. The app window gives the answer to its own agent directly, without the server. A question on one computer cannot be answered in the window of another one; a phone can answer all of them.
 - Directly on the computer, Claude Code asks before everything except reading in its folder, and changing files if the folder allows that. It does not load settings, hooks or MCP servers from files, because an agent could write those. As a result, it does not read a `CLAUDE.md` either; [notes](#instructions-skills-and-memory) take that place.
 - Codex asks before every command, also before reading. It treats every folder as not trusted, because settings in a trusted one can start programs without a question. On Linux an approved command still runs in the sandbox of Codex: it can write only in the linked folder and in temporary folders, and has no network. On Windows Workmate does not use that sandbox yet, so there an approved command has all your rights.
+- A [coordinator](#coordinator-and-manager) reads what other agents wrote, and one of those can try to steer it. That is why the server holds it to its folder, and why a merge always asks.
 - **What this version does not stop:**
   - Directly on the computer, a command that you approve runs with all the rights of your account. Read it before you approve it.
   - Such a command could also use the app's own sign-in at the server, and with that write a [note](#instructions-skills-and-memory) without asking. The list of versions then shows it.
@@ -469,7 +498,7 @@ Each step works on its own. After each one we decide whether to go on.
 | **0.3** Taking over | A second computer goes on with a session. The app can be the server too | Cut the first computer off mid-turn; the second goes on within a minute, with the files |
 | **0.4** Private models | A separate store for sessions with own models | A test fails to read a private model's sessions |
 | **0.5** Folder rights and moving | Real folders may be linked, with rights per account and a sandbox (built, ahead of 0.3 and 0.4), and the server can move to an always-on computer | Tests that try to get out of the sandbox, and fail. After a move, phone and app work without linking again |
-| **0.6** Coordinator and threads | Projects, memory, notifications | One task split over two models and two computers |
+| **0.6** Coordinator and manager | Sessions that lead others in a folder (built, ahead of 0.3). Then on several computers, with projects and notifications | Tests that try to reach a folder, a private session or a merge without you, and fail. One task split over two models and two computers |
 | **0.7** Connectors | One sign-in per app, rules per folder | A connector works in one folder and is refused in another |
 | **0.8** Scheduled tasks | A prompt that starts a session by itself, once or on a schedule, with the rights of an ordinary session. See [#7](https://github.com/leonx03/workmate/issues/7) | A task runs at its time, and once only, also after a restart of the server |
 | **1.0** Public release | Signed installers and automatic updates | Install on a clean Windows and a clean Linux computer |
