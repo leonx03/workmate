@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/leonx03/workmate/internal/agent"
@@ -232,6 +233,67 @@ func TestOnlyPlainCommandsUseItsOwnFiles(t *testing.T) {
 		if got := a.decide("s", agent.Action{What: wire.Run, Command: c, Power: true}); got != wire.Yes {
 			t.Errorf("PowerShell: %s: %s", c, got)
 		}
+	}
+}
+
+// A reader next to an own file may only have options that are known to do
+// nothing but read. All others ask, also those that a program gets later.
+func TestReadersHaveFewOptions(t *testing.T) {
+	a, _, _ := inAuto(t)
+	if err := a.giveFiles("s", map[string]string{"ship/go.sh": "x"}); err != nil {
+		t.Fatal(err)
+	}
+	file := slash(a.skillsAt("s", wire.Direct), "ship", "go.sh")
+	try := func(power bool, command, want string) {
+		t.Helper()
+		if got := a.decide("s", agent.Action{What: wire.Run, Command: command, Power: power}); got != want {
+			t.Errorf("PowerShell %t: %s: %s, not %s", power, command, got, want)
+		}
+	}
+	const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789%+@.,:="
+	digits := "0123456789"
+	may := map[string]string{"cat": "nbsA", "head": "nc" + digits, "tail": "nc" + digits, "wc": "lwcm", "ls": "laAh1tSrRd", "grep": "nivclowhEFrABCme", "diff": "uqbwi", "jq": ""}
+	for name, known := range may {
+		for _, power := range []bool{false, true} {
+			if power && strings.Contains("cat ls diff", name) { // those are other commands there
+				continue
+			}
+			for _, x := range letters {
+				if power && strings.ContainsRune("%@,", x) {
+					continue // never plain there
+				}
+				want := wire.Asks
+				if strings.ContainsRune(known, x) {
+					want = wire.Yes
+				}
+				try(power, name+" -"+string(x)+" "+file, want)
+				try(power, "ls "+file+" | "+name+" -"+string(x)+" x", want)
+				if want == wire.Asks {
+					try(power, name+" '-"+string(x)+"' "+file, want)
+					try(power, name+" -"+known[:min(1, len(known))]+string(x)+" "+file, want)
+				}
+			}
+			for _, x := range []string{"--", "--from=-", "--files0-from=-", "--file=x", "--pager=x", "--config=x", "--filter=x", "--format=x", "--view=x", "--include=x", "--help", "--x", "-n-5", "-A5x", "-e5"} {
+				try(power, name+" "+x+" "+file, wire.Asks)
+				try(power, "ls "+file+" | "+name+" "+x, wire.Asks)
+			}
+		}
+	}
+	for _, c := range []string{"jq . F", "ls F | jq .", "cat F; jq -n 1", "jq --arg a b . F", "jq --args . F", "jq --slurpfile a F .", "jq --rawfile a F .", "cd -P; cat F", "cd -; cat F", "dir F", "type F"} {
+		try(false, strings.ReplaceAll(c, "F", file), wire.Asks)
+	}
+	for _, name := range []string{"jq .", "diff x"} {
+		try(true, name+" "+file, wire.Asks)
+	}
+	for _, name := range []string{"Get-Content", "gc", "cat", "type", "Get-ChildItem", "gci", "ls", "dir", "Select-String -Pattern x", "sls x"} {
+		for _, x := range []string{"-Wait", "-Stream", "-Delimiter", "-ReadCount", "-Filter", "-Include", "-Exclude", "-FollowSymlink", "-Credential", "-OutVariable", "-ov", "-PipelineVariable", "-OutBuffer", "-ErrorVariable", "-InputObject", "-P", "-x", "--", "'-ov'"} {
+			try(true, name+" "+file+" "+x+" y", wire.Asks)
+		}
+		try(true, name+" -LiteralPath "+file, wire.Yes)
+	}
+	try(true, "echo -OutVariable y; cat "+file, wire.Asks)
+	for _, c := range []string{"head -n 5 F", "tail -20 F", "grep -rn -A3 x F", "cat F | grep -e x -m 1 | wc -l", "ls -la F", "diff -u F F", "echo -n a; cat -n F", "tail -n +3 F", "ls F | cat -"} {
+		try(false, strings.ReplaceAll(c, " F", " "+file), wire.Yes)
 	}
 }
 
