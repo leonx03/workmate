@@ -335,6 +335,7 @@ func (a *App) known(f *wire.Folder) {
 			delete(f.Models, id)
 			delete(f.Known, id)
 			delete(f.Always, id)
+			delete(f.Off, id)
 		}
 	}
 }
