@@ -279,7 +279,7 @@ func (a *App) pushThere(w work, act agent.Action) string {
 }
 
 // landing looks in the repository whether something reaches the main branch, or
-// is a tag, and to which repositories on GitHub it goes. A merge of a pull
+// is a tag, and to which projects it goes. A merge of a pull
 // request counts whatever branch it goes to.
 func landing(ctx context.Context, g kinds.Landing, usual string) (repos []string, lands bool, tag string) {
 	st, err := os.Stat(g.Dir)
@@ -300,6 +300,8 @@ func landing(ctx context.Context, g kinds.Landing, usual string) (repos []string
 	remote, now := git.PushesTo(ctx, dir)
 	if !there {
 		now = ""
+	} else if g.Named && slices.Contains(g.To, kinds.Now) { // git is not set to another branch for that
+		now = git.Branch(ctx, dir)
 	}
 	for _, s := range g.On {
 		if s.Made || slices.Contains(main, s.Name) || git.HasBranch(ctx, dir, s.Name) {
@@ -319,10 +321,8 @@ func landing(ctx context.Context, g kinds.Landing, usual string) (repos []string
 	if g.Remote != "" {
 		remote = g.Remote
 	}
-	if r := ""; lands && there && !strings.Contains(remote, "$") {
-		if r = git.RepoAt(ctx, dir, remote); r != "" {
-			repos = []string{r}
-		}
+	if lands && there && !strings.Contains(remote, "$") {
+		repos = git.Projects(ctx, dir, remote)
 	}
 	return repos, lands, ""
 }

@@ -100,7 +100,7 @@ func TestWhoHasItAllGoesOn(t *testing.T) {
 		t.Errorf("only %d commands", n)
 	}
 	// It depends on where the session is: a push that names nothing.
-	for _, c := range []string{"git push", "git push -u origin HEAD", "git add . && git commit -m x && git push"} {
+	for _, c := range []string{"git push", "git push origin HEAD", "git push -u origin HEAD", "git add . && git commit -m x && git push", `git push -u origin "$(git branch --show-current)"`, "git push origin $(git rev-parse --abbrev-ref HEAD)", `B=$(git branch --show-current) && git push -u origin "$B"`} {
 		if here, copy := runIn(a, "here", c), runIn(a, "copy", c); here != wire.Asks || copy != wire.Yes {
 			t.Errorf("%s: on main %s, in a copy %s", c, here, copy)
 		}
@@ -191,13 +191,45 @@ func TestTheMainBranch(t *testing.T) {
 			}
 		}
 	}
-	check("without origin/HEAD", map[string]string{"git push origin master": wire.Asks, "git push origin develop": wire.Yes, "git push origin autumn": wire.Asks, "git switch x && git push": wire.Yes, "git switch main && git push": wire.Asks, "git checkout file.txt && git push": wire.Yes, "git push origin $B": wire.Asks, "git push origin $(git branch --show-current)": wire.Asks})
+	check("without origin/HEAD", map[string]string{"git push origin master": wire.Asks, "git push origin develop": wire.Yes, "git push origin autumn": wire.Asks, "git switch x && git push": wire.Yes, "git switch main && git push": wire.Asks, "git checkout file.txt && git push": wire.Yes, "git push origin $B": wire.Asks, "git push origin $(git branch --show-current)": wire.Yes, "git switch main && git push origin $(git branch --show-current)": wire.Asks, "git push origin $(cat x)": wire.Asks})
 	gitIn(t, dir, "update-ref", "refs/remotes/origin/develop", "HEAD")
 	gitIn(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop")
 	check("with origin/HEAD", map[string]string{"git push origin main": wire.Yes, "git push origin develop": wire.Asks, "git push": wire.Yes})
 	gitIn(t, dir, "config", "push.default", "upstream")
 	gitIn(t, dir, "branch", "-q", "--set-upstream-to=origin/develop", "workmate/abc")
-	check("a branch that pushes to it", map[string]string{"git push": wire.Asks, "git push origin workmate/abc": wire.Yes})
+	check("a branch that pushes to it", map[string]string{"git push": wire.Asks, "git push origin workmate/abc": wire.Yes, "git push origin HEAD": wire.Yes, `git push -u origin "$(git branch --show-current)"`: wire.Yes})
+}
+
+// A project that is not at GitHub goes by its address, or by its folder.
+func TestAProjectThatIsNotAtGitHub(t *testing.T) {
+	a, dir := hasAll(t)
+	for remote, kind := range map[string]string{"https://me:plum@gitlab.example.com/me/shop.git": "land https://gitlab.example.com/me/shop", "git@example.com:me/shop.git": "land example.com:me/shop", "../bare/shop.git": "/bare/shop"} {
+		gitIn(t, dir, "remote", "set-url", "origin", remote)
+		push := agent.Action{What: wire.Run, Command: "git push origin main"}
+		got := a.kindsOf("here", push)
+		if len(got) != 1 || !strings.HasPrefix(got[0], "land ") || !strings.HasSuffix(got[0], kind) {
+			t.Fatalf("%s: it offers %q", remote, got)
+		}
+		kind = got[0] // with the whole path
+		if got := runIn(a, "here", "git push origin x"); got != wire.Yes {
+			t.Errorf("%s: another branch: %s", remote, got)
+		}
+		for _, to := range []string{wire.No, wire.Yes, wire.No} {
+			let(t, a, wire.Change{Folder: dir, What: wire.Always, Allow: kind, To: to})
+			want := wire.Asks
+			if to == wire.Yes {
+				want = wire.Yes
+			}
+			for _, c := range []string{"git push origin main", "git push " + remote + " main"} {
+				if got := runIn(a, "here", c); got != want {
+					t.Errorf("%s: always %s: %s: %s", remote, to, got, c)
+				}
+			}
+			if got := runIn(a, "here", "git push https://github.com/me/shop main"); got != wire.Asks {
+				t.Errorf("%s: always %s: at GitHub: %s", remote, to, got)
+			}
+		}
+	}
 }
 
 // The file tools, and the tool of Workmate to read.

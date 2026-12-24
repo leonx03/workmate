@@ -10,6 +10,10 @@ goes asks goes | git push -u origin workmate/abc
 goes asks goes | git push -u origin workmate/abc --force
 goes asks goes | git push --force-with-lease origin workmate/abc
 goes asks goes | git push origin --delete workmate/abc
+goes asks goes | git fetch origin && git push origin HEAD:workmate/abc
+goes asks goes | gofmt -d internal/github/merge.go
+goes asks goes | test -f src/merge.go
+goes asks goes | tar -xzf out/merge.tgz
 goes asks goes | gh pr create --fill
 goes asks goes | gh pr view 3
 goes asks goes | gh pr diff 3

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // Dir is the folder inside a repository that holds the copies.
@@ -316,24 +317,63 @@ func GitHub(ctx context.Context, dir string) ([]string, error) {
 	return out, nil
 }
 
-// RepoAt returns the repository on GitHub, as owner/name, that a push to a
-// remote or an address goes to, or nothing if it goes elsewhere too.
-func RepoAt(ctx context.Context, dir, remote string) (repo string) {
+// Projects returns where a push to a remote or an address goes: a repository on
+// GitHub as owner/name, and another one by its address, without a sign-in. It is
+// nothing if one of them cannot be named.
+func Projects(ctx context.Context, dir, remote string) (out []string) {
 	list := remote
 	if !strings.ContainsAny(remote, `/\:`) {
 		var err error
 		if list, err = run(ctx, dir, "remote", "get-url", "--push", "--all", "--", remote); err != nil {
-			return ""
+			return nil
 		}
 	}
 	for _, l := range strings.Split(list, "\n") {
-		m := onGitHub.FindStringSubmatch(strings.TrimSpace(l))
-		if m == nil || repo != "" && !strings.EqualFold(repo, m[1]) {
+		l = strings.TrimSpace(l)
+		name := ""
+		if m := onGitHub.FindStringSubmatch(l); m != nil {
+			name = m[1]
+		} else if name = plain(l); strings.HasPrefix(name, ".") { // git goes on from the top of the repository
+			top, err := run(ctx, dir, "rev-parse", "--show-toplevel")
+			if err != nil {
+				return nil
+			}
+			name = filepath.ToSlash(filepath.Join(top, name))
+		}
+		if name == "" || len(name) > 250 || strings.ContainsFunc(name, func(r rune) bool { return !unicode.IsGraphic(r) }) {
+			return nil
+		} else if !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+var (
+	// atHost is the short way to write an address for ssh. One letter is a disk.
+	atHost = regexp.MustCompile(`^(?:[^@/\\:]+@)?([\w.-]{2,}:[^:@][^@]*)$`)
+	aPath  = regexp.MustCompile(`^(?:/|\.\.?/|[A-Za-z]:[/\\]|\\\\)`)
+)
+
+// plain gives an address without a sign-in, or nothing if it is not surely one
+// without. It never looks like owner/name.
+func plain(address string) string {
+	short := func(s string) string { return strings.TrimSuffix(strings.TrimRight(s, "/"), ".git") }
+	if strings.Contains(address, "://") {
+		u, err := url.Parse(address)
+		if err != nil || u.Opaque != "" || u.RawQuery != "" || u.Fragment != "" || strings.Contains(u.Path, "@") {
 			return ""
 		}
-		repo = m[1]
+		u.User = nil
+		return short(u.String())
 	}
-	return repo
+	if aPath.MatchString(address) {
+		return short(address)
+	}
+	if m := atHost.FindStringSubmatch(address); m != nil {
+		return short(m[1])
+	}
+	return ""
 }
 
 // Main returns the names that the main branch can have: the one that origin
