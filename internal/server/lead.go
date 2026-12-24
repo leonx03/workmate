@@ -308,7 +308,7 @@ func (s *Server) leadStart(me wire.Session, l *link, q wire.Lead) (wire.Led, err
 			}
 		}
 		s.mu.Unlock()
-		if acc, _ := s.account(l, q.Folder, where, id, q.Model, ""); acc == nil || !strings.EqualFold(acc.Name, q.Account) {
+		if acc, _, _ := s.account(l, q.Folder, where, id, q.Model, ""); acc == nil || !strings.EqualFold(acc.Name, q.Account) {
 			return none, errors.New("this account may not work in that folder")
 		}
 	}
@@ -321,7 +321,7 @@ func (s *Server) leadStart(me wire.Session, l *link, q wire.Lead) (wire.Led, err
 			q.Effort = me.Effort
 		}
 	}
-	acc, _ := s.account(l, q.Folder, where, id, q.Model, "")
+	acc, _, _ := s.account(l, q.Folder, where, id, q.Model, "")
 	if acc == nil {
 		return none, errors.New("this account may not work in that folder")
 	}
@@ -382,7 +382,7 @@ func (s *Server) leadSend(me wire.Session, l *link, x wire.Session, q wire.Lead)
 		return none, errors.New("this session is still at work; wait until it is finished, or stop it first")
 	}
 	// The model stays: that is for the user to change.
-	acc, _ := s.account(l, x.Folder, x.Place, x.Account, x.Model, x.Account)
+	acc, _, _ := s.account(l, x.Folder, x.Place, x.Account, x.Model, x.Account)
 	if acc == nil {
 		return none, errors.New("the account of this session may not work in its folder any more")
 	}

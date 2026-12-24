@@ -57,6 +57,7 @@ type Server struct {
 	computers map[string]*link  // by device
 	partial   map[string]string // unfinished answers, by session
 	looking   map[string]chan wire.Looked
+	spent     map[seat][]hit // limits that a turn ended on
 
 	leads   sync.Mutex // held while a session gives work to another
 	reports sync.Mutex // held while one hears that work has ended
@@ -74,6 +75,7 @@ func (w *watcher) close() { w.once.Do(func() { close(w.stop) }) }
 
 // link is one connected computer.
 type link struct {
+	id    string // of the computer
 	hello wire.Hello
 	out   chan wire.Command
 	stop  chan struct{}
@@ -520,7 +522,11 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	acc, auto := s.account(l, q.Folder, where, q.Account, q.Model, "")
+	acc, auto, err := s.account(l, q.Folder, where, q.Account, q.Model, "")
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	if acc == nil {
 		http.Error(w, "no account that may work here can use this model", http.StatusBadRequest)
 		return
@@ -592,11 +598,14 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		q.Account, q.Model, q.Effort = sum.Account, sum.Model, sum.Effort
 	}
 	busy := sum.State == wire.Running || sum.State == wire.Asking
-	acc, auto := s.account(l, sum.Folder, sum.Place, q.Account, q.Model, sum.Account)
+	acc, auto, err := s.account(l, sum.Folder, sum.Place, q.Account, q.Model, sum.Account)
 	if auto && busy {
-		acc, _ = s.account(l, sum.Folder, sum.Place, sum.Account, sum.Model, "") // it can move after this answer
+		acc, _, err = s.account(l, sum.Folder, sum.Place, sum.Account, sum.Model, "") // it can move after this answer
 	}
 	switch {
+	case err != nil:
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
 	case acc == nil:
 		http.Error(w, "choose a model that may work in this folder", http.StatusBadRequest)
 		return
@@ -916,7 +925,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		fail(w, err)
 		return
 	}
-	l := &link{hello: hello, out: make(chan wire.Command, 256), stop: make(chan struct{}), heard: time.Now()}
+	l := &link{id: c.id, hello: hello, out: make(chan wire.Command, 256), stop: make(chan struct{}), heard: time.Now()}
 	s.mu.Lock()
 	if old := s.computers[c.id]; old != nil {
 		old.close()
@@ -1140,6 +1149,7 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 				s.clearPartial(id)
 			}
 			if ev.Kind == wire.Done || ev.Kind == wire.Stopped {
+				s.ended(sum, ev)
 				s.endFars(id)
 			}
 		}
