@@ -141,7 +141,7 @@ A person still decides on:
 2. Reading or writing outside the folder of the session, in a folder below with rules of its own, and private files.
 3. Rights, skills and instructions, whether an account or model may work here, and what a private session wants to tell others, also as a memory.
 4. Another computer, and starting a session with less of a wall.
-5. Directly on the computer, a command that looks risky: deleting folders, except [some of its own](#deleting-in-auto-mode); moving a folder that is not surely its own; throwing away work that is not committed, in your own folder or in another one than the session's copy, and repositories in that; pushing by force or from your own folder; the rights of an administrator; settings of the system; something from the internet straight into a shell; publishing; and signing in to another machine.
+5. Directly on the computer, a command that looks risky: deleting folders, except [some of its own](#deleting-in-auto-mode); moving a folder that is not surely its own; throwing away work that is not committed, anywhere but in the session's copy; throwing away a stash, or a branch by force; pushing by force or from your own folder; the rights of an administrator; settings of the system; something from the internet straight into a shell; publishing; and signing in to another machine.
 
 Auto mode gives more rights, so it is switched on in the window of that computer only. Any device can switch it off, and that counts at once. A session shows that it is in auto mode. It stays on until a person switches it off: a restart, another rule or a message from another session does not change it.
 
@@ -151,18 +151,29 @@ In the sandbox there is a wall, so there every command goes on. It can then also
 
 #### Deleting in auto mode
 
-Directly on the computer, a command that looks as if it deletes folders asks. So does one that writes this in another way, such as a program that does it, and one of which Workmate cannot tell what it deletes. **Only this goes on without a question**, and all of it must hold:
+Directly on the computer, deleting folders goes on without a question in three places, also as a part of a longer command:
 
-- **The form.** The command is `rm`, `git rm` without force, or `Remove-Item`, by that name, with a few plain options. In a Unix shell a `cd` to a full path with `&&` can stand before it, and Codex may put its own shell around it. After it anything may follow that would go on by itself, but of that only other such deletions may delete.
-- **The paths** are written out: nothing that a shell fills in, no pattern, no `..`, no escape, and quotes only around a whole path. A path that is not full counts from the folder in which the command really runs. Claude Code tells that for each command in a Unix shell, because a `cd` stays for the next one, and Codex tells it too. If it is not known, as in PowerShell with Claude Code, only a full path will do.
-- **The place** is in the session's own copy of the folder, or in the folder for temporary files that Claude Code gives to that conversation (`scratchpad`), but not all of it. A session that works in the linked folder itself has no copy, so there it asks.
-- **What is there**, looked at just before: no link on the way, each name written as it is on the disk, nothing of git or Workmate, no repository in it or around it, no folder with rules of its own, also not its place in the copy, and no place of another session. On Windows and in PowerShell also no link in it. If it holds more than 200,000 files and folders, or looking takes more than five seconds, it asks.
+- **The session's own copy.** Everything in it may go, also by a pattern such as `build/*` and also a repository that the session made there. Not the whole copy, nor the `.git` that makes it one: without that, git would work in the linked folder.
+- **The folder for temporary files** that Claude Code gives to that conversation (`scratchpad`), except all of it and what holds a repository.
+- **What programs make in the linked folder**, for a session that works there itself: `build`, `dist`, `target`, `node_modules`, `coverage`, `__pycache__`, and the folders for a cache of the usual programs, such as `.next` and `.pytest_cache`. Only if git ignores such a folder and holds no file in it, and there is no repository in it. Everything else there asks.
 
-A command that only reads or says something, such as `grep` or `git commit`, may have a word for deleting in its text. A single file is no folder: `rm` without an option for folders goes on, and so does `Remove-Item` without `-Recurse` in the plain form. What a person [approved before](#not-asking-again), such as all commands or those that begin with `rm`, still goes on by the rules of that.
+Everywhere, a folder with rules of its own, also its place in the copy, a closed place and the place of another session ask.
+
+**Workmate must be able to tell what goes.** It reads the command step by step: `rm`, `git rm`, `find`, `rimraf` and `Remove-Item`, with the folders that each step can be in, because a `cd` stays for the next one. Claude Code tells for each command in a Unix shell where it starts, and Codex tells it too. If that is not known, as in PowerShell with Claude Code, only a full path will do. It asks if:
+
+- a path is in a variable or in what another command says, or the deletion is in another program, such as a script in the command or `xargs`;
+- there is a link on the way to it, or the command makes one first. A link that is itself deleted is no problem: only the link goes. On Windows and in PowerShell it also asks for that, and for a link in the folder that leads out of the copy;
+- a program ran before it and the path goes through a folder that is not there yet: that could be a link by then;
+- a name is not written as it is on the disk;
+- there are more than 200,000 files and folders to look at, or that takes more than five seconds.
+
+**A text is no command.** What a command only says, reads or writes to a file, such as `grep`, a message for `git commit` or the text of a pull request, may have a word for deleting in it. It does count when the same command gives that text to a shell or another program. A single file is no folder: `rm` without an option for folders goes on. What a person [approved before](#not-asking-again), such as all commands or those that begin with `rm`, still goes on by the rules of that.
 
 **Other temporary folders ask**, also if the session made them. Such a name can be of another session by now, and that cannot be told for sure.
 
-**Moving** anything but a single file asks too, unless it is in one of those two places by the same rules, or stays inside the folder of a session without a copy. Otherwise the work of others would go with the next deletion. A single file may be moved, as it may be deleted. Workmate has to be able to tell from the command what is moved, and before it may stand only programs that make a folder, delete, move, read or say something.
+**Moving** follows the same rules, for what is moved and for where it goes. Otherwise the work of others would go with the next deletion. So something may be moved inside the own copy and the folder for temporary files, and inside the linked folder by a session that works there, but not into a folder of the list above. A single file that is there may be moved from anywhere, as it may be deleted.
+
+**Throwing away work** that is not committed, such as with `git reset --hard`, goes on only where Workmate knows that it runs in the own copy. **Throwing away a stash and deleting a branch by force always ask**, also from an own copy, because all copies of a repository share these. `git branch -d` goes on: git refuses it for work that is not merged.
 
 This reads the text of a command and then looks at the disk. It is no wall: a program can hide what it deletes, and something else can change the disk between the look and the deletion.
 

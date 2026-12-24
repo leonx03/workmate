@@ -102,16 +102,20 @@ type part struct {
 // split cuts a plain command in parts. It is not ok if there is anything else
 // in it.
 func split(command string, power bool) (out []part, ok bool) {
+	if power {
+		return cut(command, power, silentPwr, barePower, quotedPwr)
+	}
+	return cut(command, power, silent, bare, quoted)
+}
+
+// cut does that with what can stand for a word there.
+func cut(command string, power bool, still, plain, quote *regexp.Regexp) (out []part, ok bool) {
 	// A shell drops or changes some signs that cannot be seen, and PowerShell
 	// takes some others for quotes and dashes.
 	if strings.ContainsFunc(command, func(c rune) bool {
 		return c < ' ' && c != '\n' && c != '\t' || c == 0x7f || power && c >= 0x80
 	}) {
 		return nil, false
-	}
-	still, plain, quote := silent, bare, quoted
-	if power {
-		still, plain, quote = silentPwr, barePower, quotedPwr
 	}
 	now := part{}
 	// loose is whether a new word can begin here.

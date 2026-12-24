@@ -210,7 +210,11 @@ func TestAutoMode(t *testing.T) {
 	// In a copy of its own it may do more with git, but not by force.
 	own := folder(t, dir, "copy")
 	a.works.change("s", func(w *work) { w.Dir = own })
-	check(map[string]string{"git push": wire.Yes, "git reset --hard": wire.Yes, "git push --force": wire.Asks, "gh pr merge 3": wire.Asks, "git push && rm -rf /opt/x": wire.Asks})
+	check(map[string]string{"git push": wire.Yes, "git reset --hard": wire.Asks, "git push --force": wire.Asks, "gh pr merge 3": wire.Asks, "git push && rm -rf /opt/x": wire.Asks})
+	folder(t, own, ".git")
+	if got := a.decide("s", agent.Action{What: wire.Run, Command: "git reset --hard", Now: own}); got != wire.Yes {
+		t.Error("throwing away its own work:", got)
+	}
 	a.works.change("s", func(w *work) { w.Dir = "" })
 
 	does := func(what string, path ...string) string {
