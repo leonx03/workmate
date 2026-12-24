@@ -93,7 +93,7 @@ The app also keeps `workmate.log` in its data folder: start, stop, link up and d
 - whether each account may work there: [yes, ask first, or never](#yes-ask-first-or-never), and where needed for one model apart
 - for each account: change files, run commands, use the internet and push, each with yes, ask each time, or no
 
-**Behind the gear of a folder**, next to its + in the list, is everything about that folder on one page: what new sessions begin with, the rules above, and its [notes](#instructions-skills-and-memory). The same rules are in **Settings, Folders**.
+**Behind the gear of a folder**, next to its **+ New session** in the [second sidebar](#folders-and-groups-in-the-list), is everything about that folder on one page: what new sessions begin with, the rules above, and its [notes](#instructions-skills-and-memory). The same rules are in **Settings, Folders**.
 
 **What a new session begins with.** For each folder you can choose the model with its account and effort, where the session works, and its kind: ordinary or manager. It is only what the page of a new session starts from, and you can still choose something else there. A folder without a choice of its own follows the nearest folder around it that has one, as a whole. The server keeps it by the [name](#linking-folders) of the folder, with accounts by kind and name, so it counts on every computer. It gives no rights: what the rules do not allow, or a model that is not there, is passed over, and another account never takes its place without a word on that page. An agent cannot change it, and a session that a coordinator starts does not use it.
 
@@ -347,17 +347,31 @@ Each session shows its pull requests on GitHub, in the list and above the conver
 
 ### Folders and groups in the list
 
-Sessions stand under the folder they work in, and a linked folder stands under the linked folder it is in. A session with its own copy stands under the folder that the copy was made from. The same path on two computers is one folder; each session says on which computer it is.
+Two sidebars stand on the left of the conversation. The first has the folders, the second what is in the folder that is open. On the right stand the [threads](#coordinator-and-manager) of the coordinator or manager that is open. Nothing in them is indented and no folder unfolds.
 
-The work folder stands first, with all folders in it, also without sessions. The computer tells what is in a folder when you unfold it, one level at a time, and nothing keeps that. Links do not show, and neither do folders that begin with a dot or that programs keep for themselves, such as `.workmate` and `node_modules`. A folder with a repository is where you work, so the list ends there: of what is in it, only folders with a session, with rules of their own or with a repository of their own show. The work folder itself always shows its folders. The gear of a folder opens [its settings](#linking-folders). The balloon opens the [coordinator](#coordinator-and-manager) of the folder. The + begins a session there, and on that page you can make a new folder in it. While the computer is off, only folders with sessions show.
+**The first sidebar** begins with **Recent**: the sessions that you opened or wrote in on this device, across all folders, with a mark on the last one. For a [thread](#coordinator-and-manager) you see its coordinator, unless you went into that thread yourself. The server does not know who opened what, so each device has its own. Under it stand the places with sessions, all at one level, each under the name of the folder around it. That name opens the folder around it. A work folder without any sessions stands there too, so work can begin on a second computer. A folder with a repository is one place with all that is in it, and so is a folder with a coordinator, which has a border and opens that coordinator. At the end are **Folders without sessions** and **Archived**. A device that wants to join stands on top.
 
-**Archived at the end of the list** holds the sessions that have no folder in the list any more: their folder is not linked on their computer, or they are archived and it is not on the disk. Each says which folder and computer it was. If the same folder is still linked on another computer, it stays in the list with the sessions of that computer.
+**The second sidebar** has the next layer of a folder: the folders in it, and its sessions. A coordinator is not in it, and neither are threads. It goes along with the conversation. You can also open another folder there, and the conversation stays. At its top are **+ New session**, where you can also make a new folder, the balloon for the [coordinator](#coordinator-and-manager), and the gear for [its settings](#linking-folders). Then come its sessions, what waits for a human first, then what is archived, the folders in it, and the folder around it. So every folder can be reached, also without sessions.
+
+The computer tells what is in a folder one level at a time, and nothing keeps that. Links do not show, and neither do folders that begin with a dot or that programs keep for themselves, such as `.workmate` and `node_modules`. A folder with a repository is where you work, so it ends there: of what is in it, only folders with a session, with rules of their own or with a repository of their own show. The work folder itself always shows its folders. While the computer is off, only folders with sessions show.
+
+A session with its own copy stands under the folder that the copy was made from. The same path on two computers is one folder; with more than one computer, each session says on which it is.
+
+**Archived at the end of the list** holds the sessions that have no folder in the list any more: their folder is not linked on their computer, or they are archived and it is not on the disk. Each says which folder it was, and with more than one computer also which computer. If the same folder is still linked on another computer, it stays in the list with the sessions of that computer.
 
 A session says at its top where it works: the real folder on the computer, in the sandbox or directly, where its own copy is, on which branch, and from which branch and commit that copy was made.
 
-Folders and groups fold, and each device remembers that for itself. A folded folder shows how many sessions in it, and in the folders under it, wait for a human.
+**Each column folds by itself**, with its button or with Alt+1, Alt+2 and Alt+3, and each device remembers that. Folded, it is a strip with a button to open it again. The first keeps two letters for each folder, the second the name of what is open and the third the number of threads, all with how many sessions wait for a human. If a folder has a coordinator and nothing else, the second sidebar stays closed until you open it.
 
-Within a folder, the list says who or what has to do something now. A session is in one group, the first that fits:
+**In a narrow window the conversation goes first**, and keeps at least 560 px. What does not fit beside that folds, in this order: the folders, then the second sidebar, and the threads last. So without threads both sidebars are open from 1164 px. With threads all three are open from 1484 px, the second sidebar and the threads from 1280 px, and only the threads from 988 px. A page beside the conversation needs room too, so more folds then. What you open by hand goes first, also if the conversation then gets less, and the others give way. When you fold one, no other opens in its place until you go to another page or change the window.
+
+**What you fold stays folded** until you open it again with its button or keys, in a wide and in a narrow window, and beside a preview. Only what you chose is kept, and not what folded for lack of room, so that opens again when there is room. A click on a folder opens the second sidebar if it had folded for lack of room, but not if you folded it: then its strip shows the name of the folder. Only a folder without a coordinator that is still empty opens it then too, until you go to another page, because its buttons to begin are there.
+
+**On a phone** they are pages after each other: the folders, what is in one, and the session, and the back button goes the same way. The threads are a page too. When a phone turns and gets wide, back closes the session and shows its folder beside an empty page. If it showed threads, it opens their coordinator, with the threads beside it.
+
+News does not take away the focus, the place in a column or what is unfolded, and folding moves the focus to the button that unfolds. Rows that look the same still each open their own folder or session. The arrow keys walk through a column and to the one beside it. With 300 sessions in 40 folders, drawing them takes less than 50 ms.
+
+A session is in one group, by who or what has to do something now, and that gives the order in a folder. It is the first that fits:
 
 | Group | What is in it |
 | --- | --- |
@@ -366,7 +380,7 @@ Within a folder, the list says who or what has to do something now. A session is
 | **Waiting for agent** | You sent a message, and no agent works on it yet or any more, because the computer is off |
 | **In progress** | The agent is at work |
 | **Inactive** | The agent is finished, and no pull request is open |
-| **Archived** | You put it away. This group starts folded |
+| **Archived** | You put it away. These start folded |
 
 A session that hits the limit of its account stops with an error, so it waits for a human: nothing sends the message again by itself.
 
@@ -521,11 +535,11 @@ An ordinary session works for you alone. Two kinds lead other sessions. Only you
 | At work at the same time | At most five sessions | One |
 | Pull requests | Sees how they are, and merges one when you ask and approve | Sees how they are |
 
-**Starting one.** A folder has one coordinator. The balloon next to the + of a folder opens it, and is filled if there is one. If there is none, you get an empty conversation, and your first message starts it. It works on the newest Opus of Claude unless you choose another model, and always on medium effort, if the model has that. It is called after its folder. When you archive it, the balloon begins a new one. A manager is a kind of session that you choose on the page of a new session.
+**Starting one.** A folder has one coordinator. The balloon next to **+ New session** of a folder opens it, and is filled if there is one. If there is none, you get an empty conversation, and your first message starts it. It works on the newest Opus of Claude unless you choose another model, and always on medium effort, if the model has that. It is called after its folder. When you archive it, the balloon begins a new one. A manager is a kind of session that you choose on the page of a new session.
 
 **What it can do.** It shows the sessions and the folders, starts a session, reads what one said, gives one a next message, stops one, and closes one by archiving it. For a new session it chooses the folder, the account, the model, the effort and a [skill](#instructions-skills-and-memory). Without a choice, the new one gets the model of the one that leads.
 
-**What you see.** The sessions that it started are its threads. They stand in a column beside the conversation: what waits for you first, then what is at work and what is ready, each with its title, state, model and pull requests. You open one there and can write in it yourself, while the column stays. On a phone or in a small window, two buttons at the top go between the conversation and the threads. In the conversation each thread has a card where it was started, which shows how it is now. In the list of folders the threads are not repeated: the coordinator says how many it has, and how many wait for you. If it is archived or deleted, they stand under their own folder again. The other sessions in its folder are in the column too, folded.
+**What you see.** The sessions that it started are its threads. They stand in a [column on the right](#folders-and-groups-in-the-list) of the conversation: what waits for you first, then what is at work and what is ready, each with its title, state, model and pull requests. You open one there and can write in it yourself, while the threads stay. On a phone, buttons at the top go between the conversation, the threads and, for a coordinator, the rest of its folder. In the conversation each thread has a card where it was started, which shows how it is now. In the first sidebar the threads are not repeated: the folder of the coordinator says how many it has, and how many wait for you. If it is archived or deleted, they stand under their own folder again. The other sessions in its folder stand in the second sidebar.
 
 **How work comes back.** A session that was started this way knows only the message it got. When it has finished, Workmate gives the end of its answer to the session that asked, at most 4 KB. Nothing has to wait or look in the meantime. If you write in such a session yourself, the answer to you is not passed on.
 
