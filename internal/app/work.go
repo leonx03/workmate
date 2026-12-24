@@ -48,8 +48,8 @@ type work struct {
 	Branches []string  `json:"branches,omitempty"` // that the session committed on
 	Made     []wire.PR `json:"made,omitempty"`     // pull requests it made with gh; only the place
 	PRs      []wire.PR `json:"prs,omitempty"`
-	Active   int64     `json:"active,omitempty"` // Unix milliseconds
-	Added    bool      `json:"added,omitempty"`  // a person added files to a message
+	Active   int64     `json:"active,omitempty"`   // Unix milliseconds
+	Added    []string  `json:"addedIDs,omitempty"` // of the files that people added; each names a folder
 
 	Model  string            `json:"model,omitempty"`
 	Seen   map[string]string `json:"seen,omitempty"`   // files of such a folder that somebody else changed, as a hash
@@ -226,7 +226,7 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 			job.Added, done, err = a.bringAdded(ctx, c, in)
 			defer done()
 		}
-		if err == nil && a.works.get(c.Session).Added {
+		if err == nil && len(a.works.get(c.Session).Added) > 0 {
 			if job.Earlier = boxShared; !job.Boxed {
 				job.Earlier, err = takenAt(c.Folder, c.Session)
 			}
@@ -345,7 +345,7 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 		}
 		if rights.Around(a.Config().Folders, w.Folder) != nil {
 			dir := filepath.Join(w.Folder, git.Dir, name)
-			os.RemoveAll(dir + sharedExt)
+			dropTree(dir + sharedExt)
 			if len(w.Copies) > 0 {
 				clean(a.forgetCopies(short, c.Session, w))
 			} else if w.Dir == dir {
@@ -359,6 +359,8 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 				}
 				clean(err)
 			}
+		} else if err := a.dropAdded(short, c.Session, w); err != nil {
+			log.Printf("files that were added to a deleted session stay: %v", err)
 		}
 		if ctx.Err() != nil {
 			return // the server asks again

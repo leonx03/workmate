@@ -452,7 +452,8 @@ async function bring(file) {
   return (await r.json()).id;
 }
 // bag holds the files for the next message. chosen gives the model that gets it.
-function bag(key, text, chosen) {
+// near says that they come to stand where other sessions can read them.
+function bag(key, text, chosen, near) {
   const list = bags.get(key) || []; bags.set(key, list);
   const row = el('div', {class: 'att', role: 'group', 'aria-label': 'Added files'});
   const input = el('input', {type: 'file', multiple: true, hidden: true, 'aria-label': 'Files to add', onchange: () => { box.add([...input.files]); input.value = '' }});
@@ -470,7 +471,8 @@ function bag(key, text, chosen) {
       const m = chosen(), blind = list.some(x => x.url) && m && (m.images === 'no' ? `${m.name} cannot see images. Choose another model or remove them.` : m.own && m.images !== 'yes' ? `Workmate does not know whether ${m.name} can see images. If it cannot, the answer may be wrong or an error.` : '');
       row.hidden = !list.length;
       row.replaceChildren(...list.map(x => el('div', {class: 'chip'}, x.url ? el('img', {src: x.url, alt: ''}) : '', el('b', {title: x.file.name}, x.file.name), x.side = el('span', {class: 'dim'}, sizeOf(x.file.size)),
-        el('button', {class: 'i', type: 'button', 'aria-label': 'Remove ' + x.file.name, title: 'Remove', onclick: () => { drop(x); box.draw(); text.focus() }}, '✕'))), blind ? el('p', {class: 'bad sm'}, blind) : '');
+        el('button', {class: 'i', type: 'button', 'aria-label': 'Remove ' + x.file.name, title: 'Remove', onclick: () => { drop(x); box.draw(); text.focus() }}, '✕'))), blind ? el('p', {class: 'bad sm'}, blind) : '',
+        near() ? el('p', {class: 'dim sm'}, 'Other sessions that work directly in this folder can read these files.') : '');
     },
     // send brings the files to the server, and then the message that names them.
     async send(message) {
@@ -923,7 +925,7 @@ async function openSession(id) {
   // A tap goes to the question, or to the end.
   ses.now = el('button', {class: 'now', onclick: () => { const q = [...log.querySelectorAll('.ask')].at(-1); if (q) q.scrollIntoView({block: 'nearest'}); else log.scrollTop = log.scrollHeight }});
   const who = ses.who = picker(allowedIn(computer(row().computer), row().folder), row(), () => { who.touched = true; files.draw(); drawHead() }, row().role === 'coordinator' && STEADY);
-  const files = bag(id, input, () => seeing(computer(row().computer), who));
+  const files = bag(id, input, () => seeing(computer(row().computer), who), () => row().place !== 'sandbox' && !log.querySelector('.fl')); // only at its first files
   $('main').replaceChildren(el('div', {id: 'head'}), log, ses.now, ses.gauge = gauge(id), el('div', {class: 'who'}, who, ses.gauge.button, ses.known = el('span', {class: 'dim'})), hints, fits, ses.start = el('div', {class: 'starts'}), el('div', {class: 'cmp'}, files.row, files.input, plus(files), input, button));
   drawHead();
   // The last known steps first, then what is new.
@@ -1272,7 +1274,7 @@ function openNew() {
     const f = place() && rightsOf(place().c, place().f), asks = f && now.model && pool.length && pool.every(a => { const m = a.models?.find(m => m.id === now.model); return useOf(f, a.id, m ? realOf(m) : '') === 'ask' });
     hint.replaceChildren(asks ? el('div', {}, 'This model asks you first in this folder, once in each session.') : '', spot.value !== 'sandbox' || !pool.length || pool.some(a => a.sandbox) ? '' : 'This account still has to sign in for the sandbox: on that computer, in Settings.');
   };
-  spot.onchange = () => { spotted = true; keep('place', spot.value); showHint() };
+  spot.onchange = () => { spotted = true; keep('place', spot.value); showHint(); files.draw() };
   // Who may work there, and a new folder in the one that is chosen.
   const rules = el('div', {class: 'dim sm'}), name = el('input', {'aria-label': 'Name of the new folder', placeholder: 'Name', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false', onkeydown: e => e.key === 'Enter' && make.click()});
   const make = el('button', {class: 'b main', onclick: () => name.value.trim() ? attempt(async () => {
@@ -1307,7 +1309,7 @@ function openNew() {
   };
   let mine = null; // what the person chose here
   const who = picker(here(), begin(), p => { mine = p; showUsage(); showHint(); files.draw() });
-  const files = bag('new', text, () => seeing(here(), who));
+  const files = bag('new', text, () => seeing(here(), who), () => spot.value === 'direct');
   where.onchange = () => { who.fill(here(), mine || begin()); if (!who.now().model) who.fill(here(), begin()); showUsage(); showSpots(); showStart(); files.draw() };
   showUsage(); showSpots(); showStart();
   const send = el('button', {class: 'b main', onclick: () => attempt(async () => {
@@ -1345,12 +1347,12 @@ function openLead() {
     if (want) spot.value = want;
     spot.hidden = spot.options.length < 2; say();
   };
-  on.onchange = () => { who.fill(here(), usual(here(), load('pick', {}))); fill() }; spot.onchange = say;
+  on.onchange = () => { who.fill(here(), usual(here(), load('pick', {}))); fill(); files.draw() }; spot.onchange = () => { say(); files.draw() };
   on.hidden = all.length < 2; fill();
   const text = el('textarea', {rows: 1, placeholder: 'Message', 'aria-label': 'Message'}), hints = suggest(text, () => skillsIn(computer(on.value), path));
   const grow = () => { text.style.height = '44px'; text.style.height = Math.min(text.scrollHeight, 200) + 'px' };
   text.value = load(draft, ''); text.oninput = () => { keep(draft, text.value); grow(); hints.look() };
-  const files = bag(view, text, () => seeing(here(), who));
+  const files = bag(view, text, () => seeing(here(), who), () => spot.value === 'direct');
   const send = el('button', {onclick: () => attempt(async () => {
     const r = await files.send(ids => call('POST', '/api/sessions', {computer: on.value, folder: path, place: spot.value, role: 'coordinator', ...pick(who), text: text.value, files: ids}));
     localStorage.removeItem(draft); go('s/' + r.id, true);

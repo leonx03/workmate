@@ -297,7 +297,7 @@ You can add files to a message with **+** beside it, or **Add files** at a new s
 - PNG, JPEG, GIF and WebP show as an image, in the message box and in the conversation. The server and the app tell that from the first bytes, not from the name. All else is a file to save, also HTML and SVG.
 - The agent gets the path of each file. Claude Code opens it with its own tool; Codex gets the images themselves too. If a model cannot see images, an image is refused, and the page says so before you send. If nobody knows whether an own model can, the page warns.
 - When a session goes to another model, that one hears the names of the earlier files and where they are.
-- If a file does not reach the agent whole, the agent does not start, and the session says why.
+- If the connection breaks while the app fetches a file, it tries again for about a minute. If a file still does not reach the agent whole, the agent does not start, and the session says why.
 - An app that is too old for this gets no message with files, because it would leave them out without a word.
 
 **Where they are, and for how long:**
@@ -307,15 +307,15 @@ You can add files to a message with **+** beside it, or **Add files** at a new s
 | In the page | Until you send them. They are gone when the page loads again |
 | On the server, without a message | One hour, or until the server starts again. At most 30 of one device; then the oldest goes. Only that device can use them |
 | On the server, with a message | Until the session is deleted |
-| On the computer, directly | In `.workmate`, beside the session's own copy and outside git, until the session is deleted |
-| In the sandbox | In a folder beside the copy, until the session is deleted, also if its unfinished work stays. The copy that the app makes on the way there goes at once |
+| On the computer, directly | In `.workmate`, beside the session's own copy and outside git, until the session is deleted, also if the folder is not linked any more |
+| In the sandbox | In a folder beside the copy, until the session is deleted, also if its unfinished work stays. What else is in that folder, such as files that the agent made, stays with that work. The copy that the app makes on the way there goes at once |
 
 **What keeps it safe:**
 
 - The server makes each name plain: no folders, no hidden files, no characters that reorder text, no names that Windows keeps for itself. The app checks that again, and does not follow a link in the place of its folder.
 - Every approved device can fetch the files of a session, as it can read the conversation. A file is found only under its own session, and never among the shared files.
 - A file never opens as a page of Workmate: it goes out as a download, with a type that is one of those four images or no type at all, and in a sandbox without scripts.
-- **What this does not stop:** directly on the computer, another session in the same linked folder can read them, as it can read everything in that folder. So for a private session, use the sandbox or a folder of its own.
+- **What this does not stop:** directly on the computer, another session in the same linked folder can read them, as it can read everything in that folder. The page says so in one line: at a new session when you add files, and later at the first files of a session. So for a private session, use the sandbox or a folder of its own.
 
 ## How a session is kept
 

@@ -145,6 +145,7 @@ const drawing = '<!doctype html><meta name="viewport" content="width=device-widt
 // Files that a person adds to a message. The picture is a real one.
 const pixels = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
 const picture = {id: 'i1', name: 'image.png', size: 48000, type: 'image/png'}, papers = [picture, {id: 'i2', name: 'the-minutes-of-the-meeting-about-the-order-button-on-small-screens.pdf', size: 2.4e6}, {id: 'i3', name: 'numbers.csv', size: 900}];
+const NEAR = 'Other sessions that work directly in this folder can read these files.';
 const choose = async (p, n) => {
   await p.locator('main input[type=file]').setInputFiles(Array.from({length: n}, (_, i) => ({name: papers[i % 3].name, mimeType: papers[i % 3].type || 'text/plain', buffer: i % 3 ? Buffer.alloc(papers[i % 3].size) : pixels})));
   await p.locator('.chip').nth(n - 1).waitFor();
@@ -298,6 +299,16 @@ const states = {
   'files-sent-beside': {at: 's/s2', talk: [['user', {files: [papers[2], picture]}]], act: async p => { await p.locator('.fl img').waitFor(); if (await p.locator('.fl .chip').evaluate(e => e.offsetHeight) > 60) throw new Error('a file is as high as the image') }},
   'files-sent-gone': {at: 's/s2', talk: [['user', {files: [{...picture, id: 'gone'}]}]], act: p => p.locator('.fl .chip').waitFor()},
   'files-new': {at: 'new', act: async p => { await choose(p, 3); await p.getByRole('button', {name: 'Start', exact: true}).evaluate(e => e.scrollIntoView({block: 'end'})) }},
+  // Who else can read them: where that is so, and only at the first files.
+  'files-near': {at: 's/s2', data: d => { d.state.sessions.find(s => s.id === 's2').place = 'direct' }, act: async p => { await choose(p, 1); await p.getByText(NEAR).waitFor() }},
+  'files-near-again': {at: 's/s2', data: d => { d.state.sessions.find(s => s.id === 's2').place = 'direct' }, talk: [['user', {files: [picture]}]], act: async p => { await p.locator('.fl img').waitFor(); await choose(p, 1); if (await p.getByText(NEAR).count()) throw new Error('it says so at every message') }},
+  'files-near-new': {at: 'new/' + encodeURIComponent(shop), act: async p => {
+    const spot = p.getByRole('combobox', {name: 'Where it works'});
+    await spot.selectOption('sandbox'); await choose(p, 3);
+    if (await p.getByText(NEAR).count()) throw new Error('it says so of the sandbox');
+    await spot.selectOption('direct'); await p.getByText(NEAR).waitFor(); await p.getByRole('button', {name: 'Start', exact: true}).evaluate(e => e.scrollIntoView({block: 'end'}));
+  }},
+  'files-near-lead': {at: 'c/' + encodeURIComponent(shop), act: async p => { await choose(p, 3); await p.getByRole('combobox', {name: 'Where it works'}).selectOption('direct'); await p.getByText(NEAR).waitFor() }},
   'files-lead': {at: 'c/' + encodeURIComponent(root), act: p => choose(p, 3)},
   'session-commands': {at: 's/s2', act: p => p.getByLabel('Message').fill('/')},
   'session-asks': {at: 's/s1', talk: asks()},

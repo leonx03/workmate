@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -352,9 +353,10 @@ func (a *App) emptyBox(ctx context.Context, session string, w work) error {
 		return err
 	}
 	defer b.Close()
-	// What people added is not work of the session. It goes also if that stays.
-	if err := b.Drop(ctx, strings.TrimSuffix(boxShared, "/")); err != nil {
-		return err
+	// What people added is not work of the session. It goes also if that stays,
+	// and what else is in that folder stays with it.
+	if err := b.Drop(ctx, strings.TrimSuffix(boxShared, "/"), w.Added); err != nil {
+		log.Printf("files that were added to a deleted session stay for now: %v", err)
 	}
 	clean := true
 	if w.Put != "" {

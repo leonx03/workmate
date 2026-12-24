@@ -94,7 +94,8 @@ func (e errFile) Error() string { return string(e) }
 func goodName(name string) error {
 	bad := strings.ContainsFunc(name, func(r rune) bool { return strings.ContainsRune(`/\:*?"<>|`, r) || !unicode.IsPrint(r) })
 	stem, _, _ := strings.Cut(strings.ToUpper(name), ".")
-	device := slices.Contains([]string{"CON", "PRN", "AUX", "NUL"}, stem) || len(stem) == 4 && (strings.HasPrefix(stem, "COM") || strings.HasPrefix(stem, "LPT"))
+	stem = strings.TrimRight(stem, " ")
+	device := slices.Contains([]string{"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}, stem) || len([]rune(stem)) == 4 && (strings.HasPrefix(stem, "COM") || strings.HasPrefix(stem, "LPT")) // COM¹ is one too
 	if name == "" || len(name) > 200 || bad || device || strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".") || strings.TrimSpace(name) != name {
 		return errFile("this cannot be the name of a shared file; use a plain name without folders")
 	}

@@ -301,7 +301,7 @@ func TestTidyName(t *testing.T) {
 		"photo.png": "photo.png", "My notes (2).txt": "My notes (2).txt", "café.pdf": "café.pdf", ".env": "_.env",
 		"../../etc/passwd": "passwd", `..\..\Startup\run.bat`: "run.bat", "/abs/x": "x", `C:\x\y.txt`: "y.txt", "C:evil": "C_evil",
 		"": "file", ".": "file", "..": "file", "/": "file", "...": "file", "a/..": "file", " . ": "file",
-		"CON": "_CON", "nul.txt": "_nul.txt", "x.txt:stream": "x.txt_stream", "x.txt. .": "x.txt",
+		"CON": "_CON", "nul.txt": "_nul.txt", "COM¹": "_COM¹", "lpt³.txt": "_lpt³.txt", "conin$": "_conin$", "CONOUT$.log": "_CONOUT$.log", "con .txt": "_con .txt", "comma.txt": "comma.txt", "x.txt:stream": "x.txt_stream", "x.txt. .": "x.txt",
 		"a\x00b\nc.txt": "abc.txt", "gpj\u202e.exe": "gpj.exe", "bad\xff.txt": "bad.txt",
 	} {
 		if got := tidyName(in); got != want {

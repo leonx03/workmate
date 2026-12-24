@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -66,6 +67,19 @@ func (a *App) bringAdded(ctx context.Context, c wire.Command, in *box.Box) (list
 		}
 	}
 	for _, f := range c.Files {
+		if !goodID.MatchString(f.ID) {
+			return nil, done, errors.New("these are not files of this session")
+		}
+	}
+	// Before they are there, so that none is forgotten.
+	a.works.change(c.Session, func(w *work) {
+		for _, f := range c.Files {
+			if !slices.Contains(w.Added, f.ID) {
+				w.Added = append(slices.Clone(w.Added), f.ID)
+			}
+		}
+	})
+	for _, f := range c.Files {
 		x, err := a.fetchAdded(ctx, c.Session, dir, f)
 		if err == nil && c.Place == wire.Sandbox {
 			x.Path = boxShared + f.ID + "/" + f.Name
@@ -76,7 +90,6 @@ func (a *App) bringAdded(ctx context.Context, c wire.Command, in *box.Box) (list
 		}
 		list = append(list, x)
 	}
-	a.works.change(c.Session, func(w *work) { w.Added = true })
 	return list, done, nil
 }
 
@@ -97,13 +110,19 @@ func (a *App) fetchAdded(ctx context.Context, session, dir string, f wire.File) 
 	if !goodID.MatchString(f.ID) || !filepath.IsLocal(f.Name) || f.Name != filepath.Base(f.Name) || f.Name != path.Base(f.Name) || strings.HasPrefix(f.Name, ".") {
 		return x, errors.New("this name cannot be used here")
 	}
-	resp, _, err := a.fetch(ctx, http.MethodGet, "/api/sessions/"+session+"/files/"+f.ID, nil)
-	if err != nil {
-		return x, err
-	}
-	defer resp.Body.Close()
 	at := filepath.Join(dir, f.ID)
-	if err := keepAt(at, f.Name, io.LimitReader(resp.Body, wire.MaxAdded+1)); err != nil {
+	again, err := a.tryAdded(ctx, session, at, f)
+	for _, wait := range addedWaits {
+		if err == nil || !again {
+			break
+		}
+		pause(ctx, wait)
+		if ctx.Err() != nil {
+			break
+		}
+		again, err = a.tryAdded(ctx, session, at, f)
+	}
+	if err != nil {
 		return x, err
 	}
 	x.Path = filepath.Join(at, f.Name)
@@ -125,6 +144,83 @@ func (a *App) fetchAdded(ctx context.Context, session, dir string, f wire.File) 
 	n, _ := io.ReadFull(in, head)
 	x.Type = wire.ImageType(head[:n])
 	return x, nil
+}
+
+// addedWaits are the pauses before a file is fetched again. The page has
+// cleared the message by then, so a short break must not lose it.
+var addedWaits = []time.Duration{time.Second, 2 * time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second}
+
+// tryAdded fetches a file once. again says that the connection or the server
+// failed, so that another try can help.
+func (a *App) tryAdded(ctx context.Context, session, at string, f wire.File) (again bool, err error) {
+	resp, code, err := a.fetch(ctx, http.MethodGet, "/api/sessions/"+session+"/files/"+f.ID, nil)
+	if err != nil {
+		return code == 0 || code >= 500 || code == http.StatusTooManyRequests, err
+	}
+	defer resp.Body.Close()
+	body := &heard{from: io.LimitReader(resp.Body, wire.MaxAdded+1)}
+	err = keepAt(at, f.Name, body)
+	return body.broke, err
+}
+
+// heard remembers whether reading failed, and not the writing after it.
+type heard struct {
+	from  io.Reader
+	broke bool
+}
+
+func (h *heard) Read(p []byte) (int, error) {
+	n, err := h.from.Read(p)
+	h.broke = h.broke || err != nil && err != io.EOF
+	return n, err
+}
+
+// dropAdded removes the files that people added to a session, and nothing else.
+// It is for a folder that is not linked any more: what else is there, also in
+// the sandbox, is no longer for Workmate to judge.
+func (a *App) dropAdded(ctx context.Context, session string, w work) error {
+	if len(w.Added) == 0 {
+		return nil
+	}
+	if w.Place == wire.Sandbox {
+		b, err := a.opt.Sandbox.Start(ctx, session, w.Account, a.gate("", agent.Account{}))
+		if err != nil {
+			return err
+		}
+		defer b.Close()
+		return b.Drop(ctx, strings.TrimSuffix(boxShared, "/"), w.Added)
+	}
+	dir, err := takenAt(w.Folder, session)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil // the folder itself is gone
+	} else if err != nil {
+		return err
+	}
+	if now, err := filepath.EvalSymlinks(dir); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil || now != dir {
+		return errors.New("the folder for added files is a link to another one")
+	}
+	problems := []error{}
+	for _, id := range w.Added {
+		if goodID.MatchString(id) {
+			problems = append(problems, dropTree(filepath.Join(dir, id)))
+		}
+	}
+	os.Remove(dir) // only if nothing is left in it
+	return errors.Join(problems...)
+}
+
+// dropTree removes a folder and what is in it, also if a folder there is
+// read-only. It follows no links.
+func dropTree(dir string) error {
+	filepath.WalkDir(dir, func(at string, d os.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			os.Chmod(at, 0o700) // before what is in it is read
+		}
+		return nil
+	})
+	return os.RemoveAll(dir)
 }
 
 func putAdded(ctx context.Context, b *box.Box, x agent.File) error {

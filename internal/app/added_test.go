@@ -121,12 +121,7 @@ func TestAddedFilesAreReadWithoutAsking(t *testing.T) {
 
 // Files of a message are not in git, and go with their session.
 func TestAddedFilesStayOutOfGitAndGo(t *testing.T) {
-	a, repo := serving(t, "hello"), t.TempDir()
-	for _, args := range [][]string{{"init", "-q"}, {"-c", "user.name=me", "-c", "user.email=me@example.com", "commit", "-q", "--allow-empty", "-m", "first"}} {
-		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
-			t.Fatalf("%v %s", err, out)
-		}
-	}
+	a, repo := serving(t, "hello"), repository(t)
 	a.cfg.Folders = []wire.Folder{{Path: repo, Direct: true}}
 	c := withAdded(repo, wire.File{ID: addedID, Name: "x.txt", Size: 5})
 	a.works.change(addedTo, func(w *work) { w.Folder, w.Place = repo, wire.Direct })
@@ -143,8 +138,11 @@ func TestAddedFilesStayOutOfGitAndGo(t *testing.T) {
 			t.Errorf("%s: %v %s", d, err, out)
 		}
 	}
-	a.do(t.Context(), wire.Command{Type: wire.Forget, Session: addedTo, ID: addedTo})
-	a.works.pending.Wait()
+	closed := filepath.Dir(putFile(t, filepath.Join(filepath.Dir(got[0].Path), "closed", "y"))) // a read-only folder goes too
+	if err := os.Chmod(closed, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	a.forgetNow(t)
 	for _, x := range []string{got[0].Path, dir} {
 		if _, err := os.Stat(x); err == nil {
 			t.Errorf("%s stays with a deleted session", x)
