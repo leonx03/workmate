@@ -107,7 +107,7 @@ func TestFromAPhoneRightsOnlyGetNarrower(t *testing.T) {
 	}
 	had = c.Cut.N
 	set("phone", "", wire.Link, wire.No)
-	if c := news(t, cmds); c.Cut == nil || c.Cut.What != wire.Link || c.Cut.Account != "" {
+	if c := news(t, cmds); c.Cut == nil || c.Cut.What != wire.Link || c.Cut.Account != "" || c.Cut.Path != "/home/me/Shop" {
 		t.Errorf("%+v", c.Cut)
 	}
 	again, err := openCuts(filepath.Join(n.srv.opt.Dir, "cuts.jsonl"))

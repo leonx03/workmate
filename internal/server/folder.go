@@ -170,6 +170,9 @@ func (s *Server) narrow(w http.ResponseWriter, r *http.Request, c caller) {
 	if q.What == wire.Link || q.What == wire.Sandbox || q.What == wire.Repo {
 		x.Only = q.Computer
 	}
+	if q.What == wire.Link {
+		x.Path = q.Folder
+	}
 	if err := s.cut(x); err != nil {
 		fail(w, err)
 		return
