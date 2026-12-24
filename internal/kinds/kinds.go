@@ -79,9 +79,9 @@ type reader struct {
 	vars       map[string]string // that have a known value
 	unknown    bool              // a word used something else
 	calls      int
+	spent      int // on filling in words; see size
 	deep       int
 	out, plain []string
-	each       func(words []string) bool // looks at the commands of PowerShell instead
 }
 
 func (r *reader) read(command string, power bool) bool {
@@ -156,6 +156,9 @@ func (r *reader) loop(c *syntax.ForClause) bool {
 	}
 	defer delete(r.vars, it.Name.Value)
 	for _, x := range items {
+		if r.calls++; r.calls > 500 { // also if there is nothing in it but loops
+			return false
+		}
 		r.vars[it.Name.Value] = x
 		if !r.stmts(c.Do, false) {
 			return false
@@ -195,14 +198,18 @@ func (r *reader) redirect(x *syntax.Redirect) bool {
 func (r *reader) words(list []*syntax.Word) ([]string, bool) {
 	r.unknown = false
 	for _, w := range list {
-		if many(w) {
+		times := fan(w)
+		if times == 0 {
+			return nil, false
+		}
+		if r.spent += times * r.size(w); r.spent > most {
 			return nil, false
 		}
 		syntax.Walk(w, func(n syntax.Node) bool {
-			if x, ok := n.(*syntax.ParamExp); ok && (x.Param == nil || x.Param.Value == "PWD") {
+			if x, ok := n.(*syntax.ParamExp); ok && (x.Param == nil || x.Param.Value == "PWD" || replaces(x)) {
 				r.unknown = true
 			}
-			return true
+			return !r.unknown
 		})
 	}
 	if r.unknown {
@@ -212,9 +219,89 @@ func (r *reader) words(list []*syntax.Word) ([]string, bool) {
 	return out, err == nil && !r.unknown && r.calls < 500
 }
 
-// many reports whether the braces in a word can make so many words of it that
-// the memory of this computer is not enough. No panic tells that in time.
-func many(w *syntax.Word) bool {
+// most is what filling in all words of one command may cost, in bytes. Memory
+// that is not there cannot be told in time by a panic, so it is counted before.
+const most = 256 << 10
+
+// size gives at least what it costs to fill in a part of a command, or more than
+// most. What stands inside a variable, such as a replacement or a pattern, can
+// count once for each letter of its value.
+func (r *reader) size(n syntax.Node) int {
+	all := 0
+	syntax.Walk(n, func(n syntax.Node) bool {
+		switch x := n.(type) {
+		case *syntax.Lit:
+			all += len(x.Value)
+		case *syntax.SglQuoted:
+			all += len(x.Value)
+		case *syntax.ParamExp:
+			value, inside := longest, 1
+			if x.Param != nil && !x.Excl {
+				value = len(r.vars[x.Param.Value])
+				if x.Param.Value == "HOME" {
+					value = len(r.Home)
+				}
+			}
+			for _, part := range within(x) {
+				inside += r.size(part)
+			}
+			all += (value + 1) * inside
+			return false
+		}
+		all = min(all, most+1)
+		return all <= most
+	})
+	return min(all, most+1)
+}
+
+// longest is how long the value of a variable may be.
+const longest = 4 << 10
+
+// within gives the parts of a variable that are filled in too.
+func within(x *syntax.ParamExp) (out []syntax.Node) {
+	if x.Index != nil {
+		out = append(out, x.Index)
+	}
+	if x.Slice != nil {
+		for _, a := range []syntax.ArithmExpr{x.Slice.Offset, x.Slice.Length} {
+			if a != nil {
+				out = append(out, a)
+			}
+		}
+	}
+	words := []*syntax.Word{}
+	if x.Repl != nil {
+		words = append(words, x.Repl.Orig, x.Repl.With)
+	}
+	if x.Exp != nil {
+		words = append(words, x.Exp.Word)
+	}
+	for _, w := range words {
+		if w != nil {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// replaces reports whether a variable has a replacement inside a replacement.
+func replaces(x *syntax.ParamExp) (yes bool) {
+	if x.Repl == nil {
+		return false
+	}
+	for _, part := range within(x) {
+		syntax.Walk(part, func(n syntax.Node) bool {
+			y, ok := n.(*syntax.ParamExp)
+			yes = yes || ok && y.Repl != nil
+			return !yes
+		})
+	}
+	return yes
+}
+
+// fan gives how many words the braces in a word can make of it at most, or
+// nothing if that is too many.
+func fan(w *syntax.Word) int {
 	open, commas, rows := 0, 0, 0
 	syntax.Walk(w, func(n syntax.Node) bool {
 		if l, ok := n.(*syntax.Lit); ok {
@@ -223,18 +310,21 @@ func many(w *syntax.Word) bool {
 		return true
 	})
 	if open == 0 {
-		return false
+		return 1
 	}
-	if rows > 0 && long.MatchString(printed(w)) {
-		return true
+	if rows > 0 {
+		if rows > 1 || open > 1 || commas > 2000 || long.MatchString(printed(w)) {
+			return 0
+		}
+		return 2002 // {-999..999}, or commas and another ..
 	}
 	all := 1
 	for range min(open, 20) {
 		if all *= commas/open + 2; all > 5000 {
-			return true
+			return 0
 		}
 	}
-	return rows > 1 || rows == 1 && open > 1
+	return all
 }
 
 // long is a row such as {1..5000}.
@@ -285,7 +375,7 @@ func (r *reader) call(c *syntax.CallExpr, top bool) bool {
 				}
 				v = strings.Join(list, "")
 			}
-			if len(v) > 4<<10 { // each next one could be many times as long
+			if len(v) > longest { // each next one could be many times as long
 				return false
 			}
 			r.vars[a.Name.Value] = v
@@ -573,13 +663,7 @@ func (r *reader) power(command string) bool {
 		word()
 		list := words
 		words = nil
-		if len(list) == 0 || slices.Contains(list, "--%") {
-			return len(list) == 0
-		}
-		if r.each != nil {
-			return r.each(list)
-		}
-		return r.command(list, true)
+		return len(list) == 0 || !slices.Contains(list, "--%") && r.command(list, true)
 	}
 	for s := strings.ReplaceAll(command, "\r\n", "\n"); s != ""; {
 		c := s[0]

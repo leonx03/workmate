@@ -3,6 +3,7 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"testing"
 
@@ -40,7 +41,8 @@ func TestASkillOfTheSession(t *testing.T) {
 	other := put1(t, filepath.Join(a.skillsAt("s2", wire.Direct), "ship", "go.sh"), "x")
 	key := put1(t, filepath.Join(a.opt.Dir, "key"), "x")
 	for _, c := range []string{
-		"bash " + at + "/go.sh a b", `node "` + at + `/go.sh"`, at + "/go.sh", "cat '" + at + "/SKILL.md' | head -5", "ls " + at, "npm test && bash " + at + "/go.sh",
+		"bash " + at + "/go.sh a b", `node "` + at + `/go.sh"`, at + "/go.sh", "cat '" + at + "/SKILL.md' | head -5", "ls " + at, "cd build~1 && bash " + at + "/go.sh 2>&1 | tail -5",
+		"echo a; grep -n 'a b' " + at + "/go.sh 2>/dev/null || cat \"" + at + "/SKILL.md\"",
 	} {
 		if got := run(c); got != wire.Yes {
 			t.Errorf("%s: %s", c, got)
@@ -183,4 +185,103 @@ func TestItsOwnFilesLoosenNothingElse(t *testing.T) {
 		t.Error("it asks with all commands on")
 	}
 	check("all commands")
+}
+
+// Next to a file of its own, another part of a command could use its name again
+// without writing it. So only a few plain forms go on, and all else asks.
+func TestOnlyPlainCommandsUseItsOwnFiles(t *testing.T) {
+	a, _, _ := inAuto(t)
+	if err := a.giveFiles("s", map[string]string{"ship/go.sh": "x", "ship/SKILL.md": "x"}); err != nil {
+		t.Fatal(err)
+	}
+	ship := slash(a.skillsAt("s", wire.Direct), "ship")
+	file := ship + "/go.sh"
+	fill := func(c string) string {
+		return regexp.MustCompile(`\b(F|SHIP)\b`).ReplaceAllStringFunc(c, func(name string) string { return map[string]string{"F": file, "SHIP": ship}[name] })
+	}
+	for power, list := range map[bool][]string{
+		false: {
+			`cat F; cat "$(dirname "$_")/../../../key"`, `cat F; cp evil "$_"`, `ls F | xargs cp evil`, "cat F; cat `dirname $_`/x", `cat F; cat ${_%/*}/x`, "cat F\ncp evil $_",
+			`cat F && cp evil $_`, `cat F & cp evil $_`, `cat F; { cp evil $_; }`, `cat F; (cp evil $_)`, `if cat F; then cp evil $_; fi`, `cat F; eval 'cp evil $_'`, `cat F; trap 'cp evil $_' EXIT`,
+			`trap 'cp evil $_' DEBUG; cat F`, `alias cat='cp evil'; cat F`, `cat F; . ./go`, `cat F; source go`, `cat F; test -v 'a[$(cp evil $_)]'`, `cat F; [ -v 'a[$(cp evil $_)]' ]`, `cat F; printf -v 'a[$(cp evil $_)]' x`,
+			`cat F; read 'a[$(cp evil $_)]'`, `cat F; command eval 'cp evil $_'`, `cat F; builtin eval 'cp evil $_'`, `ls F | sh`, `ls F | bash -s`, `ls F | python3`, `ls F | node -`, `ls F | sed s/^/rm/e`, `ls F | tee out`, `ls F | cpio -p x`,
+			`ls F > list; xargs cp evil < list`, `ls F >list`, `ls F 1>list`, `ls F &>list`, `ls F >>list`, `ls F >| list`, `cat <(ls F)`, `ls F | while read x; do cp evil $x; done`, `ls F | go run .`, `ls F | F`, `ls F | bash F`, `ls F |& xargs rm`,
+			`for x in F; do cp evil $x; done`, `x=F; cp evil $x`, `cat() { cp evil $1; }; cat F`, `function ls { cp evil $1; }; ls F`, `PATH=. cat F`, `BASH_ENV=x bash F`, `env cat F`, `exec cat F`, `time cat F`, `! cat F`, `coproc cat F`,
+			`ls F | wc --files0-from=-`, `ls F | wc --fi=-`, `ls F | jq -Rf /dev/stdin`, `ls F | jq -n --from-file /dev/stdin`, `cat F | jq -L / .`, `bash F ../../../key`, `cat F ../key`, `cat F; cat ..`, `cat 'F'/../../../../key`,
+			`cat F*`, `cat F{,x}`, `cat F?`, `cat F[a]`, `cat F\x`, `cat F''x`, `cat "F"'x'`, `cat F <<< x`, "cat F <<E\n$_\nE", `cat $'F'`, `cat F; echo "$_"`, `cat F; echo $((x))`, `cat F #x`, `cat F; fc -s cat=rm`, `cat F; set -- x`, `bash -x F`, `python3 -c x F`, `bash x F`,
+			`find F -exec cp evil {} +`, `cp evil F`, `ln -s x F`, `sort -o F x`, `cd SHIP; cat go.sh`, `cd SHIP && ls`, `pushd SHIP`, `cat F; npm test`, `cat F; cat ~/x`, `cat F; cat a=~/x`, `cat F; cat a:~/x`, `cat F;; ls`, `; cat F`, "cat F '.\x00./key'", "cat F \"a\rb\"",
+		},
+		true: {
+			"Get-ChildItem F | Set-Content -Value x", "gci F | sc -Value x", "Get-ChildItem F | Out-File x", "Get-ChildItem F | Remove-Item", "Get-ChildItem F | Copy-Item -Destination x", "Get-ChildItem F | Move-Item", "Get-ChildItem F | Clear-Content", "Get-ChildItem F | Tee-Object x",
+			"Get-ChildItem F | % { $_ }", "Get-ChildItem F | % Delete", "Get-ChildItem F | ForEach-Object Delete", "Get-ChildItem F | Invoke-Item", "Get-Content F | Invoke-Expression", "Get-Content F | iex", "ls F | xargs rm", "Get-ChildItem F | jq -R . | Get-Content",
+			"Get-ChildItem F | jq -R . | cat", "Get-ChildItem F | gci", "Get-ChildItem F -OutVariable x; Set-Content $x 1", "Get-ChildItem F -OutVariable x", "gci F -ov x", "gci F -PipelineVariable x", "gci F -pv x", "gci F '-ov' x", "Get-Content -Path:F", "Get-Content F -ReadCount 0",
+			"Get-Content F; Get-Content Variable:x", "Get-Content F; $^", "Get-Content F; Set-Content $$ x", "Get-Content F > x", "Get-Content F >> x", "Get-Content F; Set-Alias cat ri", "sal cat ri; cat F", "Get-Content F; New-PSDrive x", "Get-Content F,x", "Get-Content @x F",
+			"Get-Content F; . x", "& F", "Get-Content (F)", "Get-Content \"$(F)\"", "'F' | Set-Content x", "'F'", "Get-Content 'F'x", "Get-Content F../../key", "Get-Content F ../key", "Get-Content F &", "Get-Content F; cat ~/x", "Get-Content F `\n x", "Get-Content F; trap { x }", "Get-ChildItem F | bash", "Get-Content F \u201cx\u201d",
+			"Get-Content F; Get-Content Microsoft.PowerShell.Core\\Variable::x", "cd SHIP; cat go.sh", "Get-Content F; npm test", "Get-ChildItem F | select Directory", "Get-Content F --% x", "Get-Content F #x", "Get-ChildItem F | F", "Get-Content F 'a\u2019b'",
+		},
+	} {
+		for _, c := range list {
+			c = fill(c)
+			if got := a.decide("s", agent.Action{What: wire.Run, Command: c, Power: power}); got != wire.Asks {
+				t.Errorf("PowerShell %t: %s: %s", power, c, got)
+			}
+		}
+	}
+	for _, c := range []string{"Get-Content F -Tail 5 | Select-String -Pattern x", "Get-ChildItem SHIP -Recurse 2>$null", "cat F | head -5; ls 'F'", "cd build; bash F a", "F a"} {
+		c = fill(c)
+		if got := a.decide("s", agent.Action{What: wire.Run, Command: c, Power: true}); got != wire.Yes {
+			t.Errorf("PowerShell: %s: %s", c, got)
+		}
+	}
+}
+
+// A link instead of a folder of Workmate itself, or in a skill, gives nothing.
+func TestItsOwnFilesAreNoLinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("making a link needs rights there")
+	}
+	a, _, run := inAuto(t)
+	if err := a.giveFiles("s", map[string]string{"ship/go.sh": "x"}); err != nil {
+		t.Fatal(err)
+	}
+	shut := folder(t, a.opt.Dir, "shut")
+	put1(t, filepath.Join(shut, "ship", "go.sh"), "x")
+	dir := a.skillsAt("s", wire.Direct)
+	asks := func(what, path string) {
+		t.Helper()
+		act := agent.Action{What: "Read", Paths: []string{path}}
+		if got := a.decide("s", act); got != wire.No {
+			t.Errorf("%s: the tool: %s", what, got)
+		}
+		for _, c := range []string{"cat ", "bash ", "ls "} {
+			if got := run(c + path); got != wire.Asks {
+				t.Errorf("%s: %s: %s", what, c, got)
+			}
+			if got := a.decide("s", agent.Action{What: wire.Run, Command: c + path, Power: true}); got != wire.Asks {
+				t.Errorf("%s: %s in PowerShell: %s", what, c, got)
+			}
+		}
+	}
+	if run("ls "+dir+"/ship") != wire.Yes {
+		t.Fatal("its own folder asks")
+	}
+	os.Symlink(shut, filepath.Join(dir, "ship", "more"))
+	if got := run("grep -R x " + dir + "/ship"); got != wire.Asks {
+		t.Error("a folder with a link in it:", got)
+	}
+	swap := func(from, to string) {
+		t.Helper()
+		if err := os.Rename(from, from+"-was"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(to, from); err != nil {
+			t.Fatal(err)
+		}
+	}
+	swap(dir, shut)
+	asks("the folder of the session", dir+"/ship/go.sh")
+	os.Remove(dir)
+	os.Rename(shut, filepath.Join(a.opt.Dir, "s"))
+	swap(filepath.Dir(dir), a.opt.Dir)
+	asks("the folder of all sessions", dir+"/ship/go.sh")
 }

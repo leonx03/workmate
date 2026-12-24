@@ -2,6 +2,7 @@ package kinds
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -50,6 +51,41 @@ func TestOddCommandsOnlyAsk(t *testing.T) {
 	for c, want := range map[string]string{"ls {a,b}": "run ls", "ls x{1..3}": "run ls"} {
 		if got := strings.Join(try(c, Where{Dir: "/work/x"}), ", "); got != want {
 			t.Errorf("%s has %q", c, got)
+		}
+	}
+}
+
+// Filling in the words of a short command must not use much memory. These are
+// kept small enough for a computer to go through also if the limit is gone.
+func TestShortCommandsStaySmall(t *testing.T) {
+	x := "x=" + strings.Repeat("a", 200) + "; "
+	big := "y=" + strings.Repeat("a", 4000) + "; "
+	for _, c := range []string{
+		x + "ls ${x//a/${x//a/${x//a/bb}}}",
+		x + `ls "${x//a/"${x//a/${x//a/bb}}"}"`,
+		x + "ls ${x//${x//a/b}/c}",
+		x + "ls ${x//a/${z:-${x//a/b}}}",
+		x + "ls ${z:-${x//a/${x//a/${x//a/bb}}}}",
+		x + "ls ${x//a/" + strings.Repeat("$x", 800) + "}",
+		big + "ls ${y//a/$y}${y//a/$y}${y//a/$y}",
+		big + "ls {" + strings.Repeat("a,", 2000) + "}$y$y$y$y",
+		big + "ls ${y##" + strings.Repeat("$y", 30) + "}${y%%" + strings.Repeat("$y", 30) + "}",
+		big + "for i in {1..400}; do ls " + strings.Repeat("$y", 60) + "; done",
+		"for a in {1..300}; do for b in {1..300}; do for c in; do ls; done; done; done",
+	} {
+		var from, to runtime.MemStats
+		runtime.ReadMemStats(&from)
+		start := time.Now()
+		got := Of(c, Where{Dir: "/work/x"})
+		took := time.Since(start)
+		runtime.ReadMemStats(&to)
+		if used := (to.TotalAlloc - from.TotalAlloc) >> 20; got != nil || used > 60 || took > 3*time.Second {
+			t.Errorf("%.90s has %q, and used %d MB in %s", c, got, used, took)
+		}
+	}
+	for _, c := range []string{x + "ls ${x//a/b}", "f=a.ts; ls ${f%.ts}.js ${f/a/b} ${f:-c}", "for f in a.ts b.ts; do ls ${f%.ts}.js; done", big + "ls $y ${y%b}"} {
+		if got := strings.Join(Of(c, Where{Dir: "/work/x"}), ", "); got != "run ls" {
+			t.Errorf("%.90s has %q", c, got)
 		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/leonx03/workmate/internal/agent"
@@ -20,7 +21,28 @@ func (a *App) ownPlace(session string, w work, act agent.Action, path string, ru
 	if w.Place == wire.Sandbox || !filepath.IsAbs(path) {
 		return false
 	}
-	return inPlace(a.skillsAt(session, wire.Direct), path) || !run && a.ownOutput(w, act.Conversation, path)
+	return a.ownSkill(session, path) || !run && a.ownOutput(w, act.Conversation, path)
+}
+
+// ownSkill reports whether something is in the folder of the session's skills.
+// That folder is looked for from the one of Workmate itself, so it cannot be a
+// link to another place. In a folder with a link in it, a program could go on.
+func (a *App) ownSkill(session, path string) bool {
+	rel, err := filepath.Rel(a.opt.Dir, a.skillsAt(session, wire.Direct))
+	if err != nil || filepath.Base(session) != session || !filepath.IsLocal(session) || session == "." {
+		return false
+	}
+	dir := strings.Split(filepath.ToSlash(rel), "/")
+	part := below(a.opt.Dir, path)
+	if len(part) <= len(dir) || !slices.Equal(part[:len(dir)], dir) {
+		return false
+	}
+	return filepath.WalkDir(path, func(_ string, x os.DirEntry, err error) error {
+		if err == nil && linked(x.Type()) {
+			err = os.ErrInvalid
+		}
+		return err
+	}) == nil
 }
 
 var conversation = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
@@ -33,10 +55,6 @@ func (a *App) ownOutput(w work, id, path string) bool {
 	if !conversation.MatchString(id) {
 		return false
 	}
-	real, err := realPath(path)
-	if err != nil {
-		return false
-	}
 	for _, x := range a.Config().Accounts {
 		if x.ID != w.Account || x.Kind == wire.OpenAI {
 			continue
@@ -45,47 +63,37 @@ func (a *App) ownOutput(w work, id, path string) bool {
 		if home, err := os.UserHomeDir(); dir == "" && err == nil {
 			dir = filepath.Join(home, ".claude")
 		}
-		if part := below(filepath.Join(dir, "projects"), real); len(part) == 4 && part[1] == id && part[2] == "tool-results" {
-			return inPlace(dir, path)
+		if part := below(dir, path); len(part) == 5 && part[0] == "projects" && part[2] == id && part[3] == "tool-results" {
+			return true
 		}
 	}
-	temp := os.TempDir()
-	part := below(temp, real)
-	return len(part) == 5 && claudeTemp.MatchString(part[0]) && part[2] == id && part[3] == "tasks" && inPlace(temp, path)
+	part := below(os.TempDir(), path)
+	return len(part) == 5 && claudeTemp.MatchString(part[0]) && part[2] == id && part[3] == "tasks"
 }
 
 // claudeTemp is where Claude Code keeps temporary files, on Unix one for each user.
 var claudeTemp = regexp.MustCompile(`^claude(-\d+)?$`)
 
-// below gives the names on the way from a folder to a real path.
-func below(dir, real string) []string {
+// below gives the names on the way from a folder to where a path really is, or
+// nothing if that is not in the folder. As links are followed first, a link on
+// the way gives other names. On Windows some links do not show in the real path,
+// but they are no plain folder either.
+func below(dir, path string) []string {
 	dir, err := filepath.EvalSymlinks(dir)
-	if err != nil || !within(dir, real) {
+	if err != nil {
 		return nil
+	}
+	real, err := realPath(path)
+	if err != nil || real == dir || !within(dir, real) {
+		return nil
+	}
+	for at := real; at != dir && within(dir, at); at = filepath.Dir(at) {
+		if st, err := os.Lstat(at); err != nil || linked(st.Mode()) {
+			return nil
+		}
 	}
 	rel, _ := filepath.Rel(dir, real)
 	return strings.Split(filepath.ToSlash(rel), "/")
 }
 
-// inPlace reports whether something is really in a folder, and there without a
-// link on the way.
-func inPlace(dir, path string) bool {
-	dir, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return false
-	}
-	real, err := realPath(path)
-	return err == nil && real != dir && within(dir, real) && noLinks(dir, real)
-}
-
-// noLinks looks at each step from a folder to a real path. On Windows some
-// links do not show in the real path, but they are no plain folder either.
-func noLinks(dir, real string) bool {
-	for real != dir && within(dir, real) {
-		if st, err := os.Lstat(real); err != nil || st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-			return false
-		}
-		real = filepath.Dir(real)
-	}
-	return true
-}
+func linked(m os.FileMode) bool { return m&(os.ModeSymlink|os.ModeIrregular) != 0 }
