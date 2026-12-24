@@ -1,10 +1,12 @@
 package kinds
 
 import (
+	"errors"
 	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -176,6 +178,7 @@ type Landing struct {
 	Remote string   // that it pushes to; nothing if the command does not say
 	To     []string // the branches or tags that it pushes to; Now is the one that it is on
 	On     []Switch // what it went to before that, in the same command
+	Named  bool     // the command says so itself; else it goes where git sends it
 	All    bool     // every branch
 	Vague  bool     // it cannot be told where it goes
 
@@ -191,6 +194,10 @@ type Switch struct {
 	Name string
 	Made bool
 }
+
+// many is how many tags of a command are looked at. With more, each name that is
+// pushed can be one.
+const many = 1000
 
 // Landings gives the merges and pushes in a command.
 func Landings(command string, w Where) (list []Landing) {
@@ -214,7 +221,7 @@ func (p program) git() (does string, args []string, dir string) {
 	for args = p.words[1:]; len(args) > 0 && strings.HasPrefix(args[0], "-"); args = args[1:] {
 		if slices.Contains([]string{"-C", "-c", "--git-dir", "--work-tree", "--namespace"}, args[0]) && len(args) > 1 {
 			if args[0] == "-C" {
-				dir = p.at.full(dir, args[1])
+				dir = p.full(dir, args[1])
 			}
 			args = args[1:]
 		}
@@ -284,7 +291,7 @@ func (p program) push() (g Landing, ok bool) {
 			switch {
 			case strings.Contains(to, "$"):
 				g.Vague = true
-			case tag || version.MatchString(to) || slices.Contains(p.tags, to):
+			case tag || version.MatchString(to) || slices.Contains(p.tags, to) || len(p.tags) > many:
 				g.tags = g.tags || !lost
 			case strings.Contains(to, "*"):
 				g.All = true
@@ -296,7 +303,7 @@ func (p program) push() (g Landing, ok bool) {
 		}
 	}
 	g.Vague = g.Vague || strings.Contains(g.Remote, "$")
-	if !given && !g.All {
+	if g.Named = given; !given && !g.All {
 		g.To = []string{Now}
 	}
 	return g, true
@@ -308,7 +315,16 @@ var (
 	named     = regexp.MustCompile(`(?:^|/)([\w.-]+/[\w.-]+)$`)
 	// tellers only say or look for a text; what they say goes nowhere.
 	tellers = append(strings.Fields("git sed awk tee jq head tail less rm mv cp mkdir touch ls"), says...)
+	// talkers can ask a server for something. Only for those is an address to
+	// merge at more than the name of a file.
+	talkers = regexp.MustCompile(`(?i)(?:^|[\s"'/\\])(?:curl|wget|https?|xh|invoke-restmethod|irm|invoke-webrequest|iwr|python[\d.]*|py|node|bun|deno|tsx|ts-node|ruby|perl|php)(?:\.exe)?(?:["'\s]|$)`)
+	mergeAt = regexp.MustCompile(`(?i)(?:https?://|\brepos/|\bpulls/|\$)[^\s"'` + "`" + `]*/merge(?:s|-upstream)?(?:[^\w./-]|$)`)
 )
+
+// asksToMerge reports whether the words of a program ask GitHub itself to merge.
+func asksToMerge(s string) bool {
+	return mutates.MatchString(s) || mergeAt.MatchString(s) && (changes(s) || ofPull.MatchString(s) && !looksUp.MatchString(s))
+}
 
 // merge reports whether a program merges at GitHub, and where.
 func (p program) merge(vague bool) (g Landing, ok bool) {
@@ -318,12 +334,13 @@ func (p program) merge(vague bool) (g Landing, ok bool) {
 	switch cmd := p.name(); {
 	case cmd == "gh":
 		if does = loose("gh", args); len(does) > 0 && does[0] == "api" {
-			ok = mergesOne(" gh" + text)
+			ok = asksToMerge(" gh" + text)
 		} else {
 			ok = mergesGh(text) || chats.MatchString(text)
 		}
 	case !slices.Contains(tellers, cmd):
-		ok = mergesOne(strings.Join(p.words, " "))
+		all := strings.Join(p.words, " ")
+		ok = callsGh(all) || talkers.MatchString(all) && asksToMerge(all)
 	}
 	if !ok {
 		return g, false
@@ -360,6 +377,14 @@ type program struct {
 	at    *reader  // to work out a path
 }
 
+// full is where a path leads from a folder.
+func (p program) full(dir, to string) string {
+	if dir = p.at.full(dir, to); len(dir) > longest {
+		return "$"
+	}
+	return dir
+}
+
 func (p program) name() string {
 	s := strings.ToLower(path.Base(strings.ReplaceAll(p.words[0], `\`, "/")))
 	for _, end := range []string{".exe", ".cmd", ".bat"} {
@@ -377,7 +402,61 @@ type outs struct {
 	also  map[string][]string
 	vague bool // the repository of gh is set in another way
 	deep  int
+	spent int // on filling in what variables and aliases stand for
 }
+
+// spend reports whether so much more can be filled in. Without an end to that, a
+// short command could stand for more than there is memory.
+func (x *outs) spend(n int) bool {
+	if x.spent+n > most {
+		return false
+	}
+	x.spent += n
+	return true
+}
+
+// A built is a word that is put together of parts. What a variable stands for
+// is a $ in it from where that gets too much, as if it cannot be known.
+type built struct {
+	strings.Builder
+	x      *outs
+	filled int
+}
+
+func (b *built) fill(value string) {
+	if b.filled += len(value); b.filled > longest || !b.x.spend(len(value)) {
+		value = "$"
+	}
+	b.WriteString(value)
+}
+
+// askNow is how a command asks git on which branch it is, with the folder if
+// it names one.
+const askNow = `git(?:\s+-C\s+("[^"$` + "`" + `]*"|'[^']*'|[^\s"'$` + "`" + `();|&]+))?\s+(?:branch\s+--show-current|rev-parse\s+--abbrev-ref\s+HEAD|symbolic-ref\s+(?:(?:-q|--quiet)\s+)?--short\s+HEAD)\s*(?:2>\s*(?:/dev/|\$)null\s*)?`
+
+var (
+	// The end can be cut off, as in the value of a variable.
+	branchNow = regexp.MustCompile("^(?:\\$\\(|`)\\s*" + askNow + "[)`]?$")
+	inText    = regexp.MustCompile(`\$\(\s*` + askNow + `\)`)
+	inPlace   = regexp.MustCompile(`^\$\(\s*` + askNow + `\)`)
+	setNow    = regexp.MustCompile(`^` + askNow + `$`)
+)
+
+// here gives what such a question stands for as a part of a command: the branch
+// of now, if it is about the folder where that command goes, or else a $.
+func here(m []string, words []string) string {
+	of := ""
+	if len(words) > 2 && words[1] == "-C" {
+		of = words[2]
+	}
+	if m == nil || strings.Trim(m[1], `"'`) != of {
+		return "$"
+	}
+	return Now
+}
+
+// at says where a command got to, for as far as that says which branch it is on.
+func (x *outs) at() string { return x.now.dir + "\n" + strconv.Itoa(len(x.now.on)) }
 
 func out(command string, w Where) (x *outs) {
 	w.Inside = nil
@@ -390,7 +469,12 @@ func out(command string, w Where) (x *outs) {
 
 func (x *outs) read(command string, power bool) {
 	if x.deep++; x.deep <= 4 {
-		if f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), ""); power || err != nil {
+		var f *syntax.File
+		err := errDeep
+		if !power && len(opened.FindAllStringIndex(command, nested)) < nested {
+			f, err = syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
+		}
+		if err != nil {
 			x.pieces(command)
 		} else {
 			x.shell(f, command)
@@ -398,6 +482,15 @@ func (x *outs) read(command string, power bool) {
 	}
 	x.deep--
 }
+
+// The parser goes one deeper for each of these, and a program that goes too deep
+// stops as a whole.
+var (
+	opened  = regexp.MustCompile("[({`]|\\b(?:if|while|until|for|select|case|then|do|else|elif|function|time|coproc)\\b")
+	errDeep = errors.New("not read")
+)
+
+const nested = 10_000
 
 // shell goes through all that a command could start, whether it does or not.
 func (x *outs) shell(f *syntax.File, command string) {
@@ -426,54 +519,64 @@ func (x *outs) shell(f *syntax.File, command string) {
 		_, ok = values[name]
 		return v, ok && len(v) <= longest && !strings.ContainsAny(v, "$`(")
 	}
-	var part func(p syntax.WordPart, quoted bool) (s string, open bool) // open: the shell splits it at spaces
-	part = func(p syntax.WordPart, quoted bool) (string, bool) {
+	asked := map[string]string{} // where a variable got the branch of then
+
+	var part func(to *built, p syntax.WordPart, quoted bool, before []string) (open bool) // open: the shell splits it at spaces
+	part = func(to *built, p syntax.WordPart, quoted bool, before []string) bool {
 		switch p := p.(type) {
 		case *syntax.Lit:
-			return escaped.ReplaceAllString(strings.ReplaceAll(p.Value, "\\\n", ""), "$1"), false
+			to.WriteString(escaped.ReplaceAllString(strings.ReplaceAll(p.Value, "\\\n", ""), "$1"))
+			return false
 		case *syntax.SglQuoted:
-			return p.Value, false
+			to.WriteString(p.Value)
+			return false
 		case *syntax.DblQuoted:
-			all := ""
 			for _, q := range p.Parts {
-				s, _ := part(q, true)
-				all += s
+				part(to, q, true, before)
 			}
-			return all, false
+			return false
 		case *syntax.ParamExp:
 			if p.Param != nil && p.Exp == nil && p.Repl == nil && p.Slice == nil && p.Index == nil && !p.Excl && !p.Length {
-				if v, ok := fill(p.Param.Value); ok {
-					return v, !quoted
+				name := p.Param.Value
+				if asked[name] != "" && asked[name] == x.at() {
+					to.WriteString(here(branchNow.FindStringSubmatch(values[name]), before))
+					return false
+				} else if v, ok := fill(name); ok {
+					to.fill(v)
+					return !quoted
 				}
 			}
+		case *syntax.CmdSubst:
+			if from, end := int(p.Pos().Offset()), int(p.End().Offset()); from < end && end <= len(command) && end-from <= longest {
+				to.WriteString(here(branchNow.FindStringSubmatch(command[from:end]), before))
+				return false
+			}
 		}
-		return "$", false
+		to.WriteByte('$')
+		return false
 	}
 	words := func(list []*syntax.Word) (out []string) {
 		for _, w := range list {
-			all, open := "", false
+			all, open := built{x: x}, false
 			for _, p := range w.Parts {
-				s, o := part(p, false)
-				all, open = all+s, open || o
+				open = part(&all, p, false, out) || open
 			}
 			if open { // the shell makes more words of it
-				out = append(out, strings.Fields(all)...)
+				out = append(out, strings.Fields(all.String())...)
 			} else {
-				out = append(out, all)
+				out = append(out, all.String())
 			}
 		}
 		return out
 	}
 	text := func(w *syntax.Word) string {
-		if w == nil {
-			return ""
+		all := built{x: x}
+		if w != nil {
+			for _, p := range w.Parts {
+				part(&all, p, true, nil)
+			}
 		}
-		all := ""
-		for _, p := range w.Parts {
-			s, _ := part(p, true)
-			all += s
-		}
-		return all
+		return all.String()
 	}
 	call := func(s *syntax.Stmt) []string {
 		if s != nil {
@@ -500,6 +603,10 @@ func (x *outs) shell(f *syntax.File, command string) {
 			if said := call(n.X); n.Op == syntax.Pipe && isShell(call(n.Y)) && len(said) > 1 && (said[0] == "echo" || said[0] == "printf") {
 				x.read(strings.Join(said[1:], " "), false)
 			}
+		case *syntax.Assign:
+			if n.Name != nil && len(values[n.Name.Value]) <= longest && branchNow.MatchString(values[n.Name.Value]) {
+				asked[n.Name.Value] = x.at()
+			}
 		case *syntax.CallExpr:
 			x.add(words(n.Args))
 		}
@@ -519,17 +626,24 @@ func isShell(words []string) bool {
 // spaces and what stands between commands.
 func (x *outs) pieces(command string) {
 	command = folded.ReplaceAllString(strings.ReplaceAll(command, "\r\n", "\n"), " ")
-	values, words, now, open := map[string]string{}, []string{}, "", false
+	values, asked, words, now, open := map[string]string{}, map[string]string{}, []string{}, built{x: x}, false
 	word := func() {
 		if open {
-			words = append(words, now)
+			words = append(words, now.String())
 		}
-		now, open = "", false
+		now, open = built{x: x}, false
 	}
 	end := func() {
 		word()
 		if len(words) > 2 && strings.HasPrefix(words[0], "$") && words[1] == "=" {
-			values[strings.ToLower(words[0][1:])] = strings.Join(words[2:], " ")
+			name, value := strings.ToLower(words[0][1:]), strings.Join(words[2:], " ")
+			delete(asked, name)
+			if value == Now || len(value) <= longest && setNow.MatchString(value) {
+				asked[name], value = x.at(), here(append(setNow.FindStringSubmatch(value), "", "")[:2], nil)
+			} else if len(value) > longest {
+				value = "$"
+			}
+			values[name] = value
 			words = words[2:]
 		}
 		if len(words) > 0 && (len(words) > 1 || !strings.HasPrefix(words[0], "$")) {
@@ -537,13 +651,21 @@ func (x *outs) pieces(command string) {
 		}
 		words = nil
 	}
-	fill := func(s string) string {
-		return uses.ReplaceAllStringFunc(s, func(m string) string {
-			if v, ok := values[strings.ToLower(m[1:])]; ok {
-				return v
+	// fill puts a text with variables in it in the word.
+	fill := func(s string) {
+		from := 0
+		for _, at := range uses.FindAllStringIndex(s, -1) {
+			name := strings.ToLower(s[at[0]+1 : at[1]])
+			if v, ok := values[name]; ok {
+				if asked[name] != "" && asked[name] != x.at() {
+					v = "$" // it is on another branch by now
+				}
+				now.WriteString(s[from:at[0]])
+				now.fill(v)
+				from = at[1]
 			}
-			return m
-		})
+		}
+		now.WriteString(s[from:])
 	}
 	for i := 0; i < len(command); i++ {
 		switch c := command[i]; {
@@ -552,18 +674,20 @@ func (x *outs) pieces(command string) {
 			if to < 0 {
 				to = len(command) - i - 2
 			}
-			now, open = now+command[i+2:i+2+to], true
+			now.WriteString(command[i+2 : i+2+to])
+			open = true
 			i += to + 4
 		case c == '\'' || c == '"':
 			to := strings.IndexByte(command[i+1:], c)
 			if to < 0 {
 				to = len(command) - i - 1
 			}
-			s := command[i+1 : i+1+to]
-			if c == '"' {
-				s = fill(s)
+			if s := command[i+1 : i+1+to]; c == '"' {
+				fill(inText.ReplaceAllStringFunc(s, func(m string) string { return here(inText.FindStringSubmatch(m), words) }))
+			} else {
+				now.WriteString(s)
 			}
-			now, open = now+s, true
+			open = true
 			i += to + 1
 		case c == ' ' || c == '\t':
 			word()
@@ -574,14 +698,19 @@ func (x *outs) pieces(command string) {
 				i++
 			}
 		case c == '$' && !(len(words) == 0 && isSet.MatchString(command[i:])):
-			name := isUsed.FindString(command[i:])
-			if name == "" {
-				name = "$"
+			open = true
+			if name := isUsed.FindString(command[i:]); name != "" {
+				fill(name)
+				i += len(name) - 1
+			} else if m := inPlace.FindStringSubmatch(command[i:]); m != nil {
+				now.WriteString(here(m, words))
+				i += len(m[0]) - 1
+			} else {
+				now.WriteByte(c)
 			}
-			now, open = now+fill(name), true
-			i += len(name) - 1
 		default:
-			now, open = now+string(c), true
+			now.WriteByte(c)
+			open = true
 		}
 	}
 	end()
@@ -621,6 +750,13 @@ func (x *outs) add(words []string) {
 			return
 		}
 		if to, ok := x.also[words[0]]; ok {
+			size := len(to)
+			for _, s := range to {
+				size += len(s)
+			}
+			if !x.spend(size) {
+				to = []string{"$"}
+			}
 			words = append(slices.Clone(to), words[1:]...)
 		}
 		p := x.now
@@ -690,6 +826,9 @@ func (x *outs) add(words []string) {
 		case cmd == "alias":
 			for _, a := range args {
 				if name, to, ok := strings.Cut(a, "="); ok {
+					if len(to) > longest {
+						to = "$"
+					}
 					x.also[name] = strings.Fields(to)
 				}
 			}
@@ -699,9 +838,9 @@ func (x *outs) add(words []string) {
 			if to := args[len(args)-1]; to == "$" || to == "-" {
 				x.now.dir = "$"
 			} else if rest, home := strings.CutPrefix(to, "~"); home && p.at.Home != "" {
-				x.now.dir = filepath.Join(p.at.Home, rest)
+				x.now.dir = p.full(p.at.Home, "./"+rest)
 			} else {
-				x.now.dir = p.at.full(p.dir, to)
+				x.now.dir = p.full(p.dir, to)
 			}
 		default:
 			x.all = append(x.all, p)
@@ -742,8 +881,10 @@ func (x *outs) follow(p program) {
 	}
 	switch {
 	case does == "tag":
-		x.now.tags = append(slices.Clone(x.now.tags), names...)
+		if len(x.now.tags) <= many { // what an earlier program has of it stays
+			x.now.tags = append(x.now.tags, names[:min(len(names), many+1)]...)
+		}
 	case (does == "checkout" || does == "switch") && len(names) > 0 && (made || len(names) == 1):
-		x.now.on = append(slices.Clone(x.now.on), Switch{Name: names[0], Made: made || does == "switch"})
+		x.now.on = append(x.now.on, Switch{Name: names[0], Made: made || does == "switch"})
 	}
 }

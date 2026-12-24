@@ -3,6 +3,7 @@ package kinds
 import (
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -85,6 +86,10 @@ func TestLandings(t *testing.T) {
 	}
 	for c, want := range map[string]string{
 		"git push": "push HEAD", "git push origin": "push origin HEAD", "git push -u origin workmate/abc": "push origin workmate/abc", "git push --force origin main": "push origin main", "git push origin +main": "push origin main",
+		`git push -u origin "$(git branch --show-current)"`: "push origin HEAD", "git push origin $(git rev-parse --abbrev-ref HEAD)": "push origin HEAD", "git push origin `git branch --show-current`": "push origin HEAD", `git push origin "HEAD:refs/heads/$(git symbolic-ref --short HEAD 2>/dev/null)"`: "push origin HEAD",
+		"git switch -c x && git push -u origin $(git branch --show-current)": "push on x true origin HEAD", `git -C ../x push origin "$(git -C ../x branch --show-current)"`: "push in ../x origin HEAD", `git -C ../x push origin "$(git branch --show-current)"`: "push in ../x origin vague", `git push origin "$(git -C ../x branch --show-current)"`: "push origin vague",
+		`B=$(git branch --show-current); git push -u origin "$B"`: "push origin HEAD", `B="$(git branch --show-current)" && git push origin HEAD:$B`: "push origin HEAD", "B=$(git branch --show-current); git switch -c x; git push origin $B": "push on x true origin vague", "B=$(git branch --show-current); cd ../x; git push origin $B": "push in ../x origin vague",
+		"git push origin $(git branch --show-current; echo x)": "push origin vague", "git push origin $(git branch --show-current)x": "push origin HEADx",
 		"git push origin HEAD:main": "push origin main", "git push origin x:refs/heads/main": "push origin main", "git push origin HEAD": "push origin HEAD", "git push -fu origin x main": "push origin x,main", "git push origin --delete main": "push origin main", "git push origin :main": "push origin main",
 		"git push --all": "push all", "git push origin 'refs/heads/*'": "push origin all", "git push --force-with-lease=x origin y": "push origin y", "git push -o ci.skip origin x": "push origin x", "git push https://github.com/me/shop.git main": "push https://github.com/me/shop.git main",
 		"git push --dry-run origin main": "", "git push -n origin main": "", "git stash push": "", "git log push": "", `git commit -m "git push origin main"`: "", "echo git push origin main": "", "grep 'git push' x": "", "git subtree split": "",
@@ -97,6 +102,8 @@ func TestLandings(t *testing.T) {
 		`gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: "x"}) { clientMutationId } }'`: "merge vague", "GH_REPO=me/x gh pr merge 3": "merge vague", "gh pr merge 3 -R $(cat x)": "merge $ vague",
 		"for n in 3 4; do gh pr merge $n; done": "merge", `gh pr ${x:-merge} 3`: "merge", `m() { gh pr "$@"; }; m merge 3`: "merge", "alias g=gh; g pr merge 3": "merge", "echo 3 | xargs gh pr merge": "merge", `bash -c "gh pr merge 3"`: "merge", "echo gh pr merge 3 | sh": "merge",
 		"gh pr comment 3 --body '/merge'": "merge", `python3 -c "import subprocess; subprocess.run(['gh','pr','merge','3'])"`: "merge vague",
+		"curl -X PUT $API/pulls/3/merge": "merge vague", "flock x curl -X PUT https://api.github.com/repos/me/shop/pulls/3/merge": "merge me/shop", `node -e "fetch('https://api.github.com/repos/me/shop/pulls/3/merge', {method: 'PUT'})"`: "merge me/shop", "gh api -X POST repos/me/shop/merges -f base=main -f head=x": "merge me/shop", "gh api -X POST repos/me/shop/merge-upstream -f branch=main": "merge me/shop",
+		"gofmt -d internal/github/merge.go": "", "test -f src/merge.go": "", "test -d src/merge": "", "tar -xzf out/merge.tgz": "", "python3 tools/merge.py -d x": "", "node scripts/merge.js --data x": "", "curl -d @out/merge.json https://example.com/x": "", "gh api -X PUT repos/me/shop/contents/docs/merge.md -f message=x": "",
 		"gh pr view 3": "", "gh pr diff 3": "", "gh pr create --fill": "", "gh pr view 3 --json mergeable": "", "gh api repos/o/n/pulls/3 --jq .mergeable": "", "gh api repos/o/n/pulls/3/merge": "", "git merge main": "", "git merge-base main x": "", "gh pr list --state merged": "", `gh pr create --title "Say when a merge asks" --body "run gh pr merge 3"`: "", `git commit -m "gh pr merge 3"`: "", "echo gh pr merge 3": "", "grep 'gh pr merge' x": "",
 	} {
 		if got := say(Landings(c, inShop(false))); got != want {
@@ -105,6 +112,8 @@ func TestLandings(t *testing.T) {
 	}
 	for c, want := range map[string]string{
 		"gh pr merge 3 --squash": "merge", "$a = 'pr'; gh $a merge 3": "merge", "$g = 'gh'; & $g pr merge 3": "merge", "Set-Alias g gh; g pr merge 3": "merge", "gh pr `\n merge 3": "merge", "git status; git push origin main": "push origin main", "Set-Location web; git push": "push in web HEAD",
+		`git push -u origin "$(git branch --show-current)"`: "push origin HEAD", "git push origin $(git rev-parse --abbrev-ref HEAD)": "push origin HEAD", "$b = git branch --show-current; git push origin $b": "push origin HEAD", "$b = $(git branch --show-current 2>$null); git push origin $b": "push origin HEAD",
+		"$b = git branch --show-current; git switch -c x; git push origin $b": "push on x true origin vague", "git -C ../x push origin $(git branch --show-current)": "push in ../x origin vague", "gofmt -d internal/github/merge.go": "",
 		"git push origin $b": "push origin vague", "git commit -m 'git push origin main'": "", "gh pr view 3 --json mergeable": "", "Invoke-RestMethod -Method Put https://api.github.com/repos/me/shop/pulls/3/merge": "merge me/shop",
 	} {
 		if got := say(Landings(c, inShop(true))); got != want {
@@ -113,21 +122,34 @@ func TestLandings(t *testing.T) {
 	}
 }
 
-// A command cannot keep Workmate busy.
+// A command cannot keep Workmate busy, nor take its memory.
 func TestLongCommandsAreReadSoon(t *testing.T) {
 	r := strings.Repeat
+	double := "$a = '" + r("x", 1000) + "'; " + r(`$a = "$a$a"; `, 24) // 16 GB, if all of it were filled in
 	for name, c := range map[string]string{
 		"variables": "a=" + r("x", 4000) + "; b=" + r("$a", 4000) + "; " + r("git push $b; ", 200), "signs": r("$ ", 8000), "in each other": r("$(", 2000) + r(")", 2000), "shells": r("bash -c '", 1000), "pipes": r("a | ", 4000) + "sh",
 		"names": "git push origin " + r("x ", 8000), "a text": "gh pr create --body-file - <<'E'\n" + r("npm publish a line of text\n", 9000) + "E", "programs": r("echo x | sh; git tag x; git switch x; cd x; ", 700),
+		"variables from each other": double + "git push origin $a", "the same, not to be read": double + "git push origin $a; if (", "many in one word": "a=" + r("x", 4000) + "; git push origin " + r("$a", 20_000), "many in one word of PowerShell": "$a = '" + r("x", 4000) + "'; git push origin " + r("$a", 20_000),
+		"many in quotes": "a=" + r("x", 4000) + "; git push origin \"" + r("$a", 20_000) + "\"", "many words": "$a = '" + r("x", 4000) + "'; git push origin" + r(" $a", 20_000), "a long word": "git push origin " + r("x", 200_000), "set again": r("a=xx; ", 20_000) + "git push origin $a",
+		"an alias": "alias a='" + r("x ", 8000) + "'; " + r("a; ", 8000), "tags": r("git tag x; ", 8000), "folders": r("cd xxxxxxxx; a; ", 8000), "names of gh": "x '" + r("gh a ", 50_000) + "'", "names and tags": "git tag " + r("x ", 20_000) + "; git push o " + r("y ", 20_000), "closed": r("$(", 9000) + r(")", 9000),
+		"deep": r("(", 400_000), "deep in words": r("if ", 200_000),
 	} {
 		for _, power := range []bool{false, true} {
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
 			from := time.Now()
 			Release(c, inShop(power))
-			Landings(c, inShop(power))
-			if took := time.Since(from); took > 3*time.Second {
-				t.Errorf("%s (PowerShell %v): %v", name, power, took)
-			} else {
-				t.Logf("%s (PowerShell %v): %v", name, power, took)
+			list := Landings(c, inShop(power))
+			took := time.Since(from)
+			runtime.ReadMemStats(&after)
+			size := (after.TotalAlloc - before.TotalAlloc) >> 20
+			t.Logf("%s (PowerShell %v): %v, %d MB", name, power, took, size)
+			if took > time.Second || size > 100 {
+				t.Errorf("%s (PowerShell %v): %v, %d MB", name, power, took, size)
+			}
+			// What is too much cannot be known, so it can be the main branch.
+			if power == strings.HasPrefix(c, "$a") && strings.Contains(c, "$a = '") && (len(list) != 1 || !list[0].Vague) {
+				t.Errorf("%s: %d pushes", name, len(list))
 			}
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -93,9 +94,20 @@ func stepsShell(command string) (out []string, values map[string]string, ok bool
 		}
 		return command[a:b]
 	}
-	values, ok = map[string]string{}, true
+	ok = true
+	all := map[string]*strings.Builder{}
 	set := func(name, value string) {
-		values[name] = strings.TrimSpace(values[name] + " " + strings.Trim(value, `"'()`))
+		if all[name] == nil {
+			all[name] = &strings.Builder{}
+		}
+		if value = strings.TrimRightFunc(strings.Trim(value, `"'()`), unicode.IsSpace); value == "" {
+			return
+		} else if all[name].Len() == 0 {
+			value = strings.TrimSpace(value)
+		} else {
+			all[name].WriteByte(' ')
+		}
+		all[name].WriteString(value)
 	}
 	syntax.Walk(f, func(n syntax.Node) bool {
 		switch x := n.(type) {
@@ -118,7 +130,7 @@ func stepsShell(command string) (out []string, values map[string]string, ok bool
 			}
 		case *syntax.CallExpr:
 			if len(x.Args) > 0 {
-				ok = ok && !others.MatchString(text(x.Args[0].Pos(), x.Args[0].End()))
+				ok = ok && !isOne(others, text(x.Args[0].Pos(), x.Args[0].End()))
 				for _, w := range x.Args[1:] { // printf can set a variable
 					ok = ok && !(x.Args[0].Lit() == "printf" && strings.HasPrefix(w.Lit(), "-v"))
 				}
@@ -126,7 +138,7 @@ func stepsShell(command string) (out []string, values map[string]string, ok bool
 		case *syntax.BinaryCmd:
 			if x.Op == syntax.Pipe || x.Op == syntax.PipeAll {
 				c, _ := x.Y.Cmd.(*syntax.CallExpr)
-				ok = ok && c != nil && len(c.Args) > 0 && !runners.MatchString(text(c.Args[0].Pos(), c.Args[0].End()))
+				ok = ok && c != nil && len(c.Args) > 0 && !isOne(runners, text(c.Args[0].Pos(), c.Args[0].End()))
 			}
 		case *syntax.Stmt:
 			if x.Cmd == nil {
@@ -148,7 +160,18 @@ func stepsShell(command string) (out []string, values map[string]string, ok bool
 		}
 		return ok
 	})
+	values = map[string]string{}
+	for name, b := range all {
+		values[name] = b.String()
+	}
 	return out, values, ok
+}
+
+// isOne reports whether a word is one of these programs, with or without a path.
+// It looks at the end first: a word can be long, with many others in it.
+func isOne(programs *regexp.Regexp, word string) bool {
+	name := word[strings.LastIndexAny(word, `/\`)+1:]
+	return len(name) < 100 && programs.MatchString(name) && programs.MatchString(word)
 }
 
 // ownName is a name that a command sets itself, and not a number or a sign.
@@ -232,8 +255,19 @@ func mergesOne(s string) bool {
 	if mutates.MatchString(s) || address.MatchString(s) && (changes(s) || ofPull.MatchString(s) && !looksUp.MatchString(s)) {
 		return true
 	}
-	for _, at := range ghWord.FindAllStringIndex(s, -1) {
-		if rest := s[at[1]-1:]; mergesGh(rest) || chats.MatchString(rest) {
+	return callsGh(s)
+}
+
+// callsGh does that for the program of GitHub, anywhere in it.
+func callsGh(s string) bool {
+	last, looks := -1, 0 // where merging is named last, and how many words were looked at
+	if all := merged.FindAllStringIndex(s, -1); len(all) > 0 {
+		last = all[len(all)-1][0]
+	}
+	for i, at := range ghWord.FindAllStringIndex(s, -1) {
+		from := at[1] - 1
+		// What asks another program is found from the first one, if at all.
+		if mergesAfter(s[from:], last >= from, &looks) || i == 0 && chats.MatchString(s[from:]) || looks > 8_000_000 {
 			return true
 		}
 	}
@@ -241,14 +275,24 @@ func mergesOne(s string) bool {
 }
 
 // mergesGh does that for what stands after gh.
-func mergesGh(rest string) bool {
+func mergesGh(rest string) bool { return mergesAfter(rest, merged.MatchString(rest), new(int)) }
+
+func mergesAfter(rest string, merges bool, looks *int) bool {
 	list := []string{} // the words that are no option
-	words := gaps.Split(rest, -1)
-	for i := 0; i < len(words) && len(list) < 2; i++ {
-		switch w := words[i]; {
+	skip := false
+	for left, more := rest, true; more && len(list) < 2; *looks++ {
+		w := left
+		if at := gaps.FindStringIndex(left); at != nil {
+			w, left = left[:at[0]], left[at[1]:]
+		} else {
+			more = false
+		}
+		switch {
+		case skip:
+			skip = false
 		case w == "":
 		case w == "-R", w == "--repo", w == "--hostname":
-			i++
+			skip = true
 		case w[0] != '-':
 			list = append(list, strings.ToLower(w))
 		}
@@ -257,13 +301,13 @@ func mergesGh(rest string) bool {
 		if i >= len(list) || slices.Contains(known, list[i]) {
 			return false
 		}
-		return strings.ContainsAny(list[i], "$@`<") || merged.MatchString(rest)
+		return strings.ContainsAny(list[i], "$@`<") || merges
 	}
 	if unknown(0, ghKnown) || len(list) > 0 && list[0] == "pr" && unknown(1, prKnown) {
 		return true
 	}
 	// A question from a file is not here to look at.
-	return len(list) > 1 && list[0] == "api" && list[1] == "graphql" && merged.MatchString(rest) && (strings.Contains(rest, "=@") || strings.Contains(rest, "--input"))
+	return len(list) > 1 && list[0] == "api" && list[1] == "graphql" && merges && (strings.Contains(rest, "=@") || strings.Contains(rest, "--input"))
 }
 
 // ---- PowerShell with a command that cannot be read ----
