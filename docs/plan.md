@@ -467,7 +467,7 @@ For an own model, Claude Code gives all its tools from the start. Otherwise it l
 
 **Switching.** Another model of the same account goes on in the same conversation. Another account does not know the conversation, so it gets what was said before as text: the messages, the answers and which tools were used, at most the last 60 KB, and less for a model with a small window. If the conversation was compacted, it begins with that summary. Switching waits until the current answer is finished.
 
-**Usage.** For each account you see how much of the limits is used and until when, on every device. Workmate asks the agent, which asks its provider: at the start, every ten minutes and after a turn. That costs no tokens, and Workmate does not touch the sign-in. This part of Claude Code is not documented and may change; the page then says that no usage is known.
+**Usage.** For each account you see how much of the limits is used and until when, on every device. Workmate asks the agent, which asks its provider: at the start, every ten minutes and after a turn. Open settings show new numbers by themselves, and leave what you type there alone. That costs no tokens, and Workmate does not touch the sign-in. This part of Claude Code is not documented and may change; the page then says that no usage is known.
 
 **Context.** See [How full a conversation is](#how-full-a-conversation-is).
 
