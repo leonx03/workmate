@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -990,6 +991,99 @@ func TestAPersonWritesInAManager(t *testing.T) {
 	if _, why := m.ask(wire.Lead{Session: m.boss, Do: "send", To: own, Text: "x"}); !strings.Contains(why, "leads others itself") {
 		t.Errorf("a coordinator gives work to a manager of a person: %q", why)
 	}
+}
+
+// What a person writes in a manager does not take the end of its work away from
+// the coordinator.
+func TestAPersonWritesBeforeTheEnd(t *testing.T) {
+	const aside = "for the person only"
+	gone := func(m managed, id string) {
+		if got := m.do("phone", "", "DELETE", "/api/sessions/"+id, nil); got != 204 {
+			m.t.Fatal(got)
+		}
+	}
+	waits := func(m managed, kid string) {
+		m.finish(m.man, "I wait")
+		m.write(m.man, "how is it?")
+		m.finish(m.man, aside)
+	}
+	for name, x := range map[string]struct {
+		before, do func(m managed, kid string)
+		says       string
+	}{
+		"in its last turn": {func(m managed, kid string) {
+			m.finish(m.man, "I wait")
+			m.finish(kid, "a part")
+			m.happen(m.man, wire.Event{Kind: wire.Got, ID: "user:" + m.last(m.man).ID})
+			m.write(m.man, "how is it?")
+		}, func(m managed, kid string) {
+			m.happen(m.man, wire.Event{Kind: wire.Text, Text: "the hall is done"}, wire.Event{Kind: wire.Done})
+			m.heard(0)
+			m.finish(m.man, aside)
+		}, "the hall is done"},
+		"its session is deleted": {waits, func(m managed, kid string) { m.off(func() { gone(m, kid) }) }, "I wait"},
+		"its session is put away before it is told": {func(m managed, kid string) {
+			m.finish(m.man, "I wait")
+			m.change(func(h *wire.Hello) { h.Accounts[0].Sandbox, h.Accounts[1].Sandbox = true, true })
+			if got := m.do("phone", "", "POST", "/api/sessions/"+m.man+"/messages", map[string]string{"text": "how is it?", "account": "auto:claude", "model": "big"}); got != 204 {
+				m.t.Fatal(got)
+			}
+			m.finish(m.man, aside)
+			for _, a := range []string{"c", "d"} {
+				m.srv.hitLimit(seat{m.pc, a}, "big", "You've hit your limit", time.Now())
+			}
+			m.finish(kid, "a part")
+		}, func(m managed, kid string) {
+			m.srv.reports.Lock()
+			m.srv.held = nil // as after a new start
+			m.srv.reports.Unlock()
+			if got := m.do("phone", "", "POST", "/api/sessions/"+kid+"/archive", map[string]bool{"ok": true}); got != 204 {
+				m.t.Fatal(got)
+			}
+		}, "The user put one of its sessions away"},
+		"its session is taken over": {waits, func(m managed, kid string) { m.write(kid, "and for me?") }, "The user went on with one of its sessions"},
+		"it is deleted":             {waits, func(m managed, kid string) { gone(m, m.man) }, "The user deleted this session"},
+	} {
+		for _, restart := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, restart %v", name, restart), func(t *testing.T) {
+				m := newManaged(t)
+				kid := m.kid()
+				x.before(m, kid)
+				if restart {
+					m.again()
+				}
+				m.heard(0)
+				x.do(m, kid)
+				evs, _ := m.srv.store.Events(m.boss, 0, 0, 2000)
+				for _, ev := range evs {
+					if strings.Contains(ev.Text, aside) {
+						t.Errorf("the coordinator gets the answer to the person: %s", ev.Text)
+					}
+				}
+				m.heard(1, x.says, "The user wrote in this session")
+				m.again()
+				m.heard(0)
+			})
+		}
+	}
+
+	// Once the end is told, what a person writes there is nothing for the coordinator.
+	m := newManaged(t)
+	m.finish(m.man, "the hall is done")
+	m.heard(1, "the hall is done")
+	m.write(m.boss, "go on")
+	m.write(m.man, "thanks")
+	for i := range maxLed {
+		if _, why := m.ask(wire.Lead{Session: m.boss, Do: "start", Text: "x"}); why != "" {
+			t.Errorf("number %d while the manager answers the user: %q", i+1, why)
+		}
+	}
+	m.finish(m.boss, "I wait")
+	m.finish(m.man, aside)
+	m.again()
+	m.heard(0)
+	gone(m, m.man)
+	m.heard(0)
 }
 
 // A manager that waits is at work for its coordinator.

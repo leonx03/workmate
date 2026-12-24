@@ -144,7 +144,8 @@ type Session struct {
 	Parent     string   `json:"parent,omitempty"` // the session that started this one
 	Tasks      []Task   `json:"tasks,omitempty"`
 
-	Asker  string `json:"-"` // the session that hears how this turn ends: the last message came from it, or it started this Manager
+	Asker  string `json:"-"` // the session that hears how this work ends: the last message came from it, or it started this Manager
+	Aside  bool   `json:"-"` // the last message in this Manager came from a person, and is no part of that work
 	Alone  int    `json:"-"` // messages in a row that did not come from a person
 	Halter string `json:"-"` // who stopped it since the last message
 }

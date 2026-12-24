@@ -446,7 +446,7 @@ func TestWhoHearsOfAManager(t *testing.T) {
 		ev                  wire.Event
 		under, alone, plain string
 	}{
-		{wire.Event{Kind: wire.User, By: "me"}, "", "", ""},
+		{wire.Event{Kind: wire.User, By: "me"}, "boss", "", ""},
 		{wire.Event{Kind: wire.User, From: "kid", About: 2}, "boss", "", "kid"},
 		{wire.Event{Kind: wire.User, Cut: wire.CutOff, By: wire.Self}, "boss", "", "kid"},
 		{wire.Event{Kind: wire.User, From: "other"}, "other", "other", "other"},

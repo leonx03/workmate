@@ -317,7 +317,8 @@ func (s *Server) room(me wire.Session, to string) error {
 	}
 	n := 0
 	for _, x := range s.store.List() {
-		if x.ID != to && (x.Asker == me.ID && busy(x) || x.Parent == me.ID && s.waitsForWork(x)) {
+		answers := x.Aside && s.store.Unheard(x.ID) == 0 // only the user
+		if x.ID != to && (x.Asker == me.ID && busy(x) && !answers || x.Parent == me.ID && s.waitsForWork(x)) {
 			n++
 		}
 	}
@@ -653,9 +654,13 @@ func (s *Server) tellOf(x wire.Session, why string) error {
 }
 
 func (s *Server) endingOf(x wire.Session, about int64, why string) ending {
-	r := ending{lead: x.Asker, about: about, work: x, why: why}
+	r, work := ending{lead: x.Asker, about: about, work: x, why: why}, int64(0)
+	if x.Aside {
+		work = about
+		r.why = strings.TrimSpace(why + " The user wrote in this session in the meantime, and what it said to that is left out.")
+	}
 	if me, err := s.store.Session(x.Asker); err == nil && me.Role == wire.Coordinator {
-		r.said = s.ending(x.ID)
+		r.said = s.ending(x.ID, work)
 	} else {
 		r.said = s.said(x.ID, maxReport)
 	}
@@ -814,16 +819,30 @@ type spoken struct {
 }
 
 // spoke gives what an agent said since the last message, and how that ended,
-// the newest first.
-func (s *Server) spoke(id string) (list []spoken) {
+// the newest first. With work it is about that message, without the turns for a
+// person who wrote after it.
+func (s *Server) spoke(id string, work int64) (list []spoken) {
 	evs, err := s.store.Events(id, 0, 0, 2000)
 	if err != nil {
 		return nil
+	}
+	later := func(ev wire.Event) bool { return work > 0 && ev.Seq > work && ev.Kind == wire.User && ev.Cut == "" }
+	aside := map[string]bool{}
+	for i, ev := range evs {
+		if later(ev) {
+			aside[store.CommandID(ev)] = true
+		} else if ev.Kind == wire.Got && aside[ev.ID] {
+			evs = evs[:i]
+			break
+		}
 	}
 	goes := false
 	for _, ev := range slices.Backward(evs) {
 		switch ev.Kind {
 		case wire.User:
+			if later(ev) {
+				continue
+			}
 			if ev.Cut == "" {
 				return list
 			}
@@ -847,7 +866,7 @@ const nothingSaid = "(It said nothing.)"
 // long answer the end counts.
 func (s *Server) said(id string, limit int) string {
 	parts, size := []string{}, 0
-	for _, x := range s.spoke(id) {
+	for _, x := range s.spoke(id, 0) {
 		text := x.text
 		if left := limit - size; len(text) > left {
 			parts = append(parts, "(The beginning is left out.) "+endOf(text, left))
@@ -865,8 +884,8 @@ func (s *Server) said(id string, limit int) string {
 
 // ending is the last that an agent said, in short, for a session that has to
 // hear of many: what went before stays where it is.
-func (s *Server) ending(id string) string {
-	list, parts := s.spoke(id), []string{}
+func (s *Server) ending(id string, work int64) string {
+	list, parts := s.spoke(id, work), []string{}
 	for _, wrong := range []bool{false, true} { // the reason comes last
 		if i := slices.IndexFunc(list, func(x spoken) bool { return x.wrong == wrong }); i >= 0 {
 			parts = append(parts, list[i].text)
