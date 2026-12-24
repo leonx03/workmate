@@ -587,7 +587,9 @@ An ordinary session works for you alone. Two kinds lead other sessions. Only you
 
 **Merging.** Workmate shows the pull request, its last commit and its checks, and asks you each time; there is no setting that skips this. It only merges a pull request of a session that the coordinator can see, in a folder where its account may push, and only if nothing changed after you saw it. GitHub holds it to the rules of the repository.
 
-How they should work is not built in. That is a skill with the name `coordinator` or `manager`, which you write yourself. If there is one, such a session begins with it.
+**How a coordinator works** is built in. Workmate tells its agent what a coordinator is and what its tools are for, at the start of each conversation, and nothing of that shows on the page. Claude Code gets those tools with their descriptions, also when it searches for the others. So it works in a folder without instructions or skills. A skill with the name `coordinator`, which you write yourself, can add to it or change the way of working: such a session begins with it, and it wins where they differ.
+
+How a manager should work is not built in. That is a skill with the name `manager`, which you write yourself. If there is one, such a session begins with it.
 
 Still to do: work on other computers, and projects with files of their own.
 

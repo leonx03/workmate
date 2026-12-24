@@ -476,7 +476,11 @@ func (c *claude) tool(l line) {
 	case "tools/list":
 		list := []any{}
 		for _, t := range c.r.tools {
-			list = append(list, map[string]any{"name": t.Name, "description": t.Description, "inputSchema": t.Input})
+			tool := map[string]any{"name": t.Name, "description": t.Description, "inputSchema": t.Input}
+			if t.Always {
+				tool["_meta"] = map[string]any{"anthropic/alwaysLoad": true}
+			}
+			list = append(list, tool)
 		}
 		reply(map[string]any{"tools": list})
 	case "tools/call":

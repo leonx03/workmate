@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -107,6 +108,75 @@ func TestNotesOfASession(t *testing.T) {
 	a.keep(func(c *Config) { c.Server = "127.0.0.1:1" })
 	if _, _, err := a.withNotes(t.Context(), c, &job); err == nil {
 		t.Error("it starts without the instructions, and does not tell")
+	}
+}
+
+// A coordinator knows from Workmate itself what it is, also in a folder where
+// the user wrote nothing.
+func TestACoordinatorKnowsItsRole(t *testing.T) {
+	a, home := newApp(t)
+	in := folder(t, home, "work")
+	a.LinkFolder(in)
+	notesServer(t, a, []wire.Note{})
+	give := func(c wire.Command) (text, brief string, told func()) {
+		t.Helper()
+		c.Folder, c.Account, c.Model, c.Place = in, "c", "claude-opus-5-6", wire.Direct
+		job := agent.Job{Account: a.Config().Accounts[0]}
+		text, told, err := a.withNotes(t.Context(), c, &job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return text, job.Notes, told
+	}
+	const role = "You are the coordinator of this folder"
+	text, brief, _ := give(wire.Command{Session: "s", Role: wire.Coordinator, Text: "go"})
+	if text != "go" || !strings.HasPrefix(brief, role) || strings.Count(brief, role) != 1 {
+		t.Errorf("without notes: %q\n%s", text, brief)
+	}
+	for _, x := range []string{"", wire.Manager} {
+		if text, brief, _ := give(wire.Command{Session: "x" + x, Role: x, Text: "go"}); text != "go" || strings.Contains(brief, "coordinator") {
+			t.Errorf("a session with the role %q: %q\n%s", x, text, brief)
+		}
+	}
+
+	// One that exists already, from before the text was there.
+	a.works.change("old", func(w *work) { w.Told = map[string]string{"c": "something else"} })
+	old := wire.Command{Session: "old", Role: wire.Coordinator, Agent: "talk", Text: "go"}
+	text, _, told := give(old)
+	if strings.Count(text, role) != 1 || !strings.HasSuffix(text, "go") {
+		t.Errorf("one that exists already: %q", text)
+	}
+	told()
+	if text, _, _ := give(old); text != "go" {
+		t.Errorf("it gets it twice: %q", text)
+	}
+
+	// What the user wrote comes on top.
+	notesServer(t, a, []wire.Note{{Kind: wire.Instructions, Text: "house rules", N: 1}, {Kind: wire.Skill, Name: wire.Coordinator, About: "leads", Text: "my own way", N: 2}})
+	text, brief, _ = give(wire.Command{Session: "s", Role: wire.Coordinator, Text: "/coordinator go"})
+	if strings.Count(text, "my own way") != 1 || strings.Contains(text, role) || strings.Count(brief, role) != 1 || strings.Count(brief, "house rules") != 1 || strings.Index(brief, role) > strings.Index(brief, "house rules") {
+		t.Errorf("with a skill and instructions: %q\n%s", text, brief)
+	}
+}
+
+// The text on the role names only tools that a coordinator has, and its model
+// sees what each of those is for from the start.
+func TestTheToolsOfACoordinatorAlwaysShow(t *testing.T) {
+	has := map[string]bool{}
+	for _, x := range leadTools(wire.Coordinator) {
+		if has[x.Name] = true; !x.Always {
+			t.Errorf("%s does not always show", x.Name)
+		}
+	}
+	for _, name := range regexp.MustCompile(`[a-z]+_[a-z_]+`).FindAllString(leadNote, -1) {
+		if !has[name] {
+			t.Errorf("the text on the role names %s, which is not there", name)
+		}
+	}
+	for _, x := range append(leadTools(wire.Manager), tools...) {
+		if x.Always {
+			t.Errorf("%s always shows, and is not only of a coordinator", x.Name)
+		}
 	}
 }
 
