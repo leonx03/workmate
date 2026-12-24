@@ -89,3 +89,26 @@ func TestShortCommandsStaySmall(t *testing.T) {
 		}
 	}
 }
+
+// Braces that a shell leaves as they are do not count.
+func TestBracesThatStay(t *testing.T) {
+	many := strings.Repeat("if (a) { b(1, 2) } ", 30)
+	for c, want := range map[string]string{
+		"git diff HEAD@{2}..HEAD@{1}": "run git diff", "git log main@{2024-01-01}..HEAD": "run git log", "git show stash@{0} HEAD@{1}": "run git show",
+		`node -e "` + many + `"`: "run node", `node -e '` + many + `'`: "run node", `x=a; node -e "$x ` + many + `"`: "run node",
+		"ls {a,b}{c,{d,e}}": "run ls", "ls {1..999}": "run ls", "ls {a..e..2}": "run ls",
+	} {
+		if got := strings.Join(Of(c, Where{Dir: "/work/x"}), ", "); got != want {
+			t.Errorf("%.90s has %q", c, got)
+		}
+	}
+	for _, c := range []string{
+		"ls {1..1000}", "ls {0001..2}", "ls {1..99}{1..99}", "ls {{1..99},a}{1..99}", "ls {9223372036854775806..9223372036854775807}", "ls {-9223372036854775808..9223372036854775807}", "ls {1..2..3..99999}",
+		"ls " + strings.Repeat("{a,b}", 13), "ls " + strings.Repeat("{", 16000), "ls " + strings.Repeat("{a,", 5000), "ls " + strings.Repeat("{x}", 5000), "ls " + strings.Repeat("{a,b}", 12) + strings.Repeat("x", 9000),
+	} {
+		start := time.Now()
+		if got := Of(c, Where{Dir: "/work/x"}); got != nil || time.Since(start) > time.Second {
+			t.Errorf("%.90s has %q after %s", c, got, time.Since(start))
+		}
+	}
+}

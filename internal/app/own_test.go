@@ -42,7 +42,7 @@ func TestASkillOfTheSession(t *testing.T) {
 	other := put1(t, filepath.Join(a.skillsAt("s2", wire.Direct), "ship", "go.sh"), "x")
 	key := put1(t, filepath.Join(a.opt.Dir, "key"), "x")
 	for _, c := range []string{
-		"bash " + at + "/go.sh a b", `node "` + at + `/go.sh"`, at + "/go.sh", "cat '" + at + "/SKILL.md' | head -5", "ls " + at, "cd build~1 && bash " + at + "/go.sh 2>&1 | tail -5",
+		"bash " + at + "/go.sh a b", `node "` + at + `/go.sh"`, "sh " + at + "/go.sh", "python " + at + "/go.sh", "python3 " + at + "/go.sh a", at + "/go.sh", "cat '" + at + "/SKILL.md' | head -5", "ls " + at, "cd build~1 && bash " + at + "/go.sh 2>&1 | tail -5",
 		"echo a; grep -n 'a b' " + at + "/go.sh 2>/dev/null || cat \"" + at + "/SKILL.md\"",
 	} {
 		if got := run(c); got != wire.Yes {
@@ -54,6 +54,7 @@ func TestASkillOfTheSession(t *testing.T) {
 		"echo x > " + at + "/go.sh", "cp x " + at + "/go.sh", "rm " + at + "/go.sh", "sed -i s/a/b/ " + at + "/go.sh", "cd " + at + " && rm go.sh", "tee " + at + "/go.sh",
 		"x=" + at + "; cat $x/../../../key", "cat " + at + "/$x", "cat " + at + "/*", "cat() { rm $1; }; cat " + at + "/go.sh", "alias cat=rm; cat " + at + "/go.sh", "bash -c 'cat " + at + "/go.sh " + key + "'",
 		"cat " + at + "/nothing", "cat " + at + "/go.sh | tee " + key,
+		"cd " + at, "echo " + at + "/go.sh", "bash " + at + "/go.sh " + at + "/SKILL.md", at + "/go.sh " + at + "/SKILL.md",
 	} {
 		if got := run(c); got != wire.Asks {
 			t.Errorf("%s: %s", c, got)
@@ -324,12 +325,14 @@ func TestItsOwnFilesAreNoLinks(t *testing.T) {
 			}
 		}
 	}
-	if run("ls "+dir+"/ship") != wire.Yes {
+	if run("ls "+dir+"/ship") != wire.Yes || run("grep -r x "+dir+"/ship") != wire.Yes {
 		t.Fatal("its own folder asks")
 	}
 	os.Symlink(shut, filepath.Join(dir, "ship", "more"))
-	if got := run("grep -R x " + dir + "/ship"); got != wire.Asks {
-		t.Error("a folder with a link in it:", got)
+	for _, c := range []string{"ls ", "grep -r x "} { // without the link these go on
+		if got := run(c + dir + "/ship"); got != wire.Asks {
+			t.Errorf("%sa folder with a link in it: %s", c, got)
+		}
 	}
 	swap := func(from, to string) {
 		t.Helper()

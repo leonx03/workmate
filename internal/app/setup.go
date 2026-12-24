@@ -488,9 +488,6 @@ func (a *App) decide(session string, act agent.Action) string {
 		if a.auto(w) && (boxed || !a.touchy(session, w, act) && !a.hard(session, w, act)) {
 			return wire.Yes
 		}
-		if a.auto(w) && (boxed || !a.touchy(session, w, act) && !a.hard(session, w, act)) {
-			return wire.Yes
-		}
 		free := boxed || a.granted(w, []string{kinds.Any})
 		if level == wire.Yes && free && (boxed || !a.delicate(session, w, act)) {
 			return wire.Yes
@@ -505,6 +502,9 @@ func (a *App) decide(session string, act agent.Action) string {
 		}
 		return rule.Net
 	case "Read", "Glob", "Grep":
+		if boxed && act.What == "Read" && len(act.Paths) == 1 && a.tookIn(session, act.Paths[0]) {
+			return wire.Yes
+		}
 		if boxed { // outside its own copy; the commands can look there
 			return wire.No
 		}

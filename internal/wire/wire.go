@@ -61,6 +61,7 @@ type Event struct {
 	Role     string   `json:"role,omitempty"` // of a session that leads others
 	From     string   `json:"from,omitempty"` // the session that a message comes from, if not from a person
 	Tasks    []Task   `json:"tasks,omitempty"`
+	Files    []File   `json:"files,omitempty"` // that a person added to a message
 
 	// Src and N number the events of one run of the app, so that sending
 	// them twice does no harm.
@@ -339,7 +340,8 @@ type Command struct {
 	Place   string `json:"place,omitempty"`
 	Cut     *Cut   `json:"cut,omitempty"`
 	Far     *Far   `json:"far,omitempty"`
-	Role    string `json:"role,omitempty"` // of the session
+	Role    string `json:"role,omitempty"`  // of the session
+	Files   []File `json:"files,omitempty"` // with a message; the app fetches what is in them
 }
 
 // What a session can do on another computer, or on its own outside its folder.
@@ -389,15 +391,18 @@ type FarStep struct {
 	By     string `json:"by,omitempty"`
 }
 
-// File is one of the shared files of a folder. The server keeps it.
+// File is one of the shared files of a folder, or one that a person added to a
+// message. The server keeps it.
 type File struct {
 	ID      string `json:"id"`
-	Folder  string `json:"folder"` // its name, as in rights.Name
+	Folder  string `json:"folder,omitempty"` // its name, as in rights.Name
 	Name    string `json:"name"`
 	Size    int64  `json:"size"`
-	At      int64  `json:"at"`
-	By      string `json:"by"`
-	Session string `json:"session,omitempty"` // that made it
+	At      int64  `json:"at,omitempty"`
+	By      string `json:"by,omitempty"`
+	Session string `json:"session,omitempty"` // that made it, or that has the message
+	Type    string `json:"type,omitempty"`    // of an image in a message, such as image/png
+	Device  string `json:"device,omitempty"`  // that brought it, while there is no message yet
 	Own     bool   `json:"own,omitempty"`     // that session was private
 }
 
@@ -443,6 +448,7 @@ type Hello struct {
 	Doing    []string  `json:"doing"`  // each Far that it is at work on
 	Cut      *int64    `json:"cut"`    // the last narrowing this computer knows of
 	Looks    bool      `json:"looks"`  // it knows Look and Make
+	Files    bool      `json:"files"`  // it takes files with a message; an older app would drop them
 	Memory   *Memory   `json:"memory,omitempty"`
 }
 
@@ -644,6 +650,7 @@ type Model struct {
 	Effort  string   `json:"effort,omitempty"`  // the usual one, if the agent says so
 	Size    int      `json:"size,omitempty"`    // of its window in tokens, if its server says so
 	Older   bool     `json:"older,omitempty"`   // there is a newer one of its family
+	Images  string   `json:"images,omitempty"`  // Yes or No: whether it can see images; empty if nobody says so
 }
 
 // Limit is how much of a plan is used up in one period.

@@ -3,6 +3,8 @@
 package check
 
 import (
+	"image"
+	"image/png"
 	"net"
 	"os"
 	"os/exec"
@@ -51,6 +53,29 @@ func openAI(t *testing.T, url string) agent.Account {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "config.toml"), []byte("model_provider = \"fake\"\n[model_providers.fake]\nname = \"fake\"\nbase_url = \""+url+"/v1\"\nwire_api = \"responses\"\n"), 0o600)
 	return agent.Account{ID: "openai", Name: "ChatGPT", Kind: wire.OpenAI, Dir: dir}
+}
+
+// writeImage makes a picture that does not get much smaller on disk.
+func writeImage(t *testing.T, path string, size int) int64 {
+	img := image.NewRGBA(image.Rect(0, 0, size, size))
+	n := uint32(1)
+	for i := range img.Pix {
+		n = n*1664525 + 1013904223
+		img.Pix[i] = byte(n >> 26)
+		if i%4 == 3 {
+			img.Pix[i] = 255
+		}
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, img); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := f.Stat()
+	return st.Size()
 }
 
 // TestAgents holds the same conversation with each kind of account: an answer,
@@ -154,6 +179,34 @@ func TestAgents(t *testing.T) {
 				t.Errorf("%q", ev.Text)
 			}
 			wait(wire.Done)
+
+			// Files that a person added. The large one has to fit too.
+			for _, size := range []int{8, 2400} {
+				added := filepath.Join(t.TempDir(), "a photo.png")
+				length := writeImage(t, added, size)
+				job.Added = []agent.File{{Path: added, Local: added, Type: "image/png", Size: length}}
+				say("look")
+				ev := wait(wire.Text)
+				if !strings.Contains(ev.Text, added) {
+					t.Errorf("the agent does not hear where the file is: %q", ev.Text)
+				}
+				if c.account.Kind == wire.OpenAI && !strings.Contains(ev.Text, "[input_image]") {
+					t.Errorf("the model does not get the image: %q", ev.Text)
+				}
+				wait(wire.Done)
+				job.Added = nil
+				if c.account.Kind == wire.Own {
+					say("read: " + added)
+					h.Answer("s", wait(wire.Ask).ID, true, false)
+					if r := wait(wire.Result); !r.OK {
+						t.Errorf("%+v", r)
+					}
+					if ev := wait(wire.Text); !strings.Contains(ev.Text, "[image]") {
+						t.Errorf("the model does not get the image: %q", ev.Text)
+					}
+					wait(wire.Done)
+				}
+			}
 
 			asked := time.Now()
 			say("run: echo yes > " + c.account.Kind + ".txt")
