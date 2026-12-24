@@ -901,13 +901,24 @@ function tasks(s) {
   d.open = load('fold/tasks', false);
   return d;
 }
+// autoOf says whether a session is in auto mode, and why not if a person could
+// expect it: somebody switched it off, it is on for another account, or only in
+// the folder around this one.
+const offBy = x => `Switched off ${x.by ? 'by ' + x.by : 'in a session, after a yes'}, ${new Date(x.at).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'})}.`;
+function autoOf(s) {
+  const c = computer(s.computer), f = rightsOf(c, s.folder), has = (f, id) => f.always?.[id]?.includes('auto');
+  if (!f) return {};
+  if (has(f, s.account)) return {on: true, text: 'On, by the rules of ' + base(f.path)};
+  const name = accountOf(s)?.name || 'this account', others = accounts(c).filter(a => has(f, a.id)).map(a => a.name), up = (c.rights || []).find(x => x !== f && holds(x.path, f.path) && has(x, s.account));
+  return {text: f.off?.[s.account] ? offBy(f.off[s.account]) : others.length ? `Off: in ${base(f.path)} it is on for ${others.join(', ')}, not for ${name}` : up ? `Off: ${base(f.path)} has rules of its own, and it is only on in ${base(up.path)}` : ''};
+}
 // whereabouts says where a session works: the real folder on the computer, and
 // which copy of it the agent changes.
 function whereabouts(s) {
-  const boxed = s.place === 'sandbox', copy = s.dir && s.dir !== s.folder;
+  const boxed = s.place === 'sandbox', copy = s.dir && s.dir !== s.folder, mode = autoOf(s);
   const list = [['Folder', s.folder], ['Works in', boxed ? 'the sandbox, on a copy' + (copy ? ` that is called ${s.dir} there` : '') : copy || s.branch ? 'its own copy' + (copy ? ': ' + s.dir : '') : 'the folder itself'],
-    s.branch && ['Branch', s.branch], s.base && ['Made from', s.base]].filter(Boolean);
-  const d = el('details', {}, el('summary', {onclick: () => keep('fold/where', !d.open)}, el('b', {}, s.folder), el('span', {class: 'dim'}, [ROLES[s.role], boxed ? 'sandbox' : 'direct', rightsOf(computer(s.computer), s.folder)?.always?.[s.account]?.includes('auto') && 'auto'].filter(Boolean).join(' · '))), el('dl', {}, ...list.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)])));
+    s.branch && ['Branch', s.branch], s.base && ['Made from', s.base], mode.text && ['Auto mode', mode.text]].filter(Boolean);
+  const d = el('details', {}, el('summary', {onclick: () => keep('fold/where', !d.open)}, el('b', {}, s.folder), el('span', {class: 'dim'}, [ROLES[s.role], boxed ? 'sandbox' : 'direct', mode.on ? 'auto' : mode.text && 'auto off'].filter(Boolean).join(' · '))), el('dl', {}, ...list.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)])));
   d.open = load('fold/where', matchMedia('(min-width:701px)').matches);
   return d;
 }
@@ -1401,11 +1412,11 @@ function folderCard(f, list, change, all, nested, page) {
     const mode = el('div', {class: 'mode'}, el('div', {class: 'ops'}, el('button', {class: 'b', 'aria-pressed': String(auto), 'aria-label': 'Auto mode for ' + a.name, disabled: !change || !all && !auto, onclick: e => {
       if (!auto && f.direct && !confirm(`Turn on auto mode for ${a.name} in ${f.path}?\n\nSessions here can also work directly on the computer. There is no wall there: Workmate knows a risky command only by its text, so one can slip through. In the sandbox there is a wall.`)) return;
       change(f.path, a.id, 'always', auto ? 'no' : 'yes', {allow: 'auto'})(e);
-    }}, 'Auto mode')), el('p', {class: 'dim sm'}, auto ? 'What says “Ask” goes on by itself. You still get a question for merging, deleting a branch at GitHub, files outside the folder, rules, skills and instructions, another computer, and risky commands directly on the computer.' : 'Goes on without questions, except for what is hard to undo.'));
+    }}, 'Auto mode')), el('p', {class: 'dim sm'}, auto ? 'What says “Ask” goes on by itself. You still get a question for merging, deleting a branch at GitHub, files outside the folder, rules, skills and instructions, another computer, and risky commands directly on the computer.' : (f.off?.[a.id] ? offBy(f.off[a.id]) + ' ' : '') + 'Goes on without questions, except for what is hard to undo.'));
     return el('div', {class: 'who1'}, el('div', {class: 'ops nm'}, el('b', {}, a.name), use(a, a.name + ': may work here', rule.use || 'yes')),
       later.length ? el('div', {class: 'ops'}, el('span', {class: 'dim sm'}, `New, so ${later.length > 1 ? 'they ask' : 'it asks'} first: ${later.map(([, name]) => name).join(', ')}`), all ? el('button', {class: 'b', onclick: change(f.path, a.id, 'account', 'yes')}, 'Yes for new ones too') : '') : '',
       (rule.use || 'yes') === 'no' && !Object.values(own).some(l => l !== 'no') ? '' : el('div', {class: 'lv'}, ...RIGHTS.map(r => level(a, rule, r))),
-      all || auto ? mode : '', list.length || f.direct && (all || kept.includes('*')) ? always : '',
+      all || auto || f.off?.[a.id] ? mode : '', list.length || f.direct && (all || kept.includes('*')) ? always : '',
       models.size ? per : '');
   };
   const repos = page ? [] : withGitHub(f, change, all, all && {git: app.git?.includes(f.path)});
@@ -1640,7 +1651,7 @@ function openFolder() {
       card.firstChild.remove(); // the path is on top already
       if (!here) pg.append(el('p', {class: 'dim sm'}, 'From here you can take rights away. Giving more is only possible in the Workmate window on that computer.'));
       pg.append(card);
-    } else pg.append(el('p', {}, `The rules of ${base(f.path)} count here. May work here: ${accounts(allowedIn(x, path)).map(a => a.name).join(', ') || 'nobody yet'}.`),
+    } else pg.append(el('p', {}, `The rules of ${base(f.path)} count here. May work here: ${accounts(allowedIn(x, path)).map(a => a.name).join(', ') || 'nobody yet'}. Auto mode is ${(l => l.length ? 'on for ' + l.join(', ') : 'off')(accounts(x).filter(a => f.always?.[a.id]?.includes('auto')).map(a => a.name))}.`),
       el('div', {class: 'ops'}, here ? el('button', {class: 'b', onclick: e => changeHere(path, '', 'link', 'yes')(e)}, 'Give own rules') : '', el('button', {class: 'b', onclick: () => go('f/' + encodeURIComponent(f.path))}, `Open ${base(f.path)}`)),
       here ? '' : el('p', {class: 'dim sm'}, 'You give a folder its own rules in the Workmate window on that computer.'));
   }
@@ -1918,6 +1929,7 @@ function draw() {
 $('new').onclick = () => go('new'); $('set').onclick = () => go('settings');
 
 // ---- Live ----
+let rulesSeen;
 const on = {
   state(s) {
     const known = id => s.sessions.some(x => x.id === id), lost = ses && !known(ses.id) && state.sessions.some(x => x.id === ses.id);
@@ -1925,6 +1937,8 @@ const on = {
     const disks = x => JSON.stringify(x.computers.map(c => [c.id, c.missing || []]));
     if (disks(state) !== disks(s)) asked.clear();
     state = s; keep('state', s);
+    // The rules can change on another device too.
+    const rules = JSON.stringify(computer(me.id).rights); if (APP && rules !== rulesSeen) { rulesSeen = rules; askApp() }
     // What was deleted does not stay on this device either.
     const ids = load('kept', []);
     for (const id of ids) if (!known(id)) { localStorage.removeItem('last/' + id); localStorage.removeItem('draft/' + id) }
@@ -2002,7 +2016,9 @@ async function whoami() {
   redrawAsks();
   showLink();
 }
-async function askApp() { const old = JSON.stringify(app); try { app = await call('GET', '/app/status') } catch {} showLink(); if (old !== JSON.stringify(app) && setting() && !typing()) redraw() }
+// An answer that was asked for earlier can come in later. It is older, so it does not count.
+let appAsked = 0, appNewest = 0;
+async function askApp() { const old = JSON.stringify(app), n = ++appAsked; try { const x = await call('GET', '/app/status'); if (n > appNewest) { appNewest = n; app = x } } catch {} showLink(); if (old !== JSON.stringify(app) && setting() && !typing()) redraw() }
 function showLink() {
   if (APP && app && app.login) { note('', true); const n = $('note'); n.replaceChildren('Sign in to Tailscale once to reach your server. ', el('button', {class: 'b', onclick: () => call('POST', '/app/login')}, 'Sign in')); n.hidden = false; return }
   if (APP && app && app.link === 'waiting') return note(`Almost there. Open Workmate on a linked phone and choose Link for "${app.name}".`, true);
