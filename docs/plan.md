@@ -333,6 +333,7 @@ A session that hits the limit of its account stops with an error, so it waits fo
 - A message that is still on its way to the agent is taken back.
 - If the computer knows of no work for the session, it says so, and the session is at rest.
 - After a restart of the app every session that it does not know any more has stopped. Only a message that it still had to get goes on.
+- The end of a turn closes the questions that came before it, on the server and on the page, and none that came later. A question about the next message, such as whether another model may work here, therefore waits until the turn before it has ended.
 - What Workmate does itself after a turn, such as taking the commits out of the sandbox, does not put the session back to work, also when it fails.
 
 ### Archiving and deleting

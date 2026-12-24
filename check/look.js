@@ -242,6 +242,16 @@ const states = {
   }},
   'session-commands': {at: 's/s2', act: p => p.getByLabel('Message').fill('/')},
   'session-asks': {at: 's/s1', talk: asks()},
+  // Older steps come in while a question is open. The ends of their turns close
+  // the old questions, not this one.
+  'session-asks-history': {at: 's/s1', past: [['user', {text: 'Is it clean?'}], ['ask', {id: 'p1', tool: 'Bash', text: 'git status'}], ['done', {ms: 4000}], ['user', {text: 'And now?'}], ['ask', {id: 'p2', tool: 'Bash', text: 'git diff'}]],
+    talk: [['stopped', {text: 'the app was closed'}], ...asks()], act: async p => {
+      await p.locator('#log').evaluate(l => { l.scrollTop = 0 }); await p.waitForFunction(() => ses.first === 1 && !ses.busy);
+      const open = await p.evaluate(() => [...ses.asks].filter(([, d]) => d.matches('.ask') && [...d.querySelectorAll('button')].some(b => b.textContent === 'Approve')).map(([id]) => id).join());
+      if (open !== 'q2') throw new Error('open after older steps came in: ' + (open || 'nothing'));
+    }},
+  // The question came before all the steps that are sent at first.
+  'session-asks-far-back': {at: 's/s1', past: asks(), talk: Array.from({length: 6}, () => ['text', {text: words}]), act: p => p.getByRole('button', {name: 'Approve', exact: true}).waitFor({state: 'attached'})},
   'session-asks-more-rights': {at: 's/s1', talk: asks({here: true, tool: 'Setup', detail: 'webshop: agents, push: no to ask'})},
   'words': {at: 's/s2', talk: [['user', {text: 'What did you find?'}], ['text', {text: words}], ['done', {ms: 9000}]], act: async p => {
     // Nothing of it runs, is fetched, or leads somewhere it does not say.
@@ -552,10 +562,12 @@ function rules(touch) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, contents}) {
+function stand({split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, contents}) {
   if (self !== top) return;
   const live = `event: state\ndata: ${JSON.stringify(state)}\n\n`, answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
-  let line = 0;
+  // After the steps of the open session comes what is not finished yet.
+  let line = 0, last = '';
+  const rest = url => { const id = /session=(\w+)/.exec(url)?.[1]; return id ? `event: partial\ndata: ${JSON.stringify({session: id, text: ''})}\n\n` : '' };
   const heard = new Set;
   window.fetch = async (url, opts) => {
     const at = String(url).split('?')[0];
@@ -571,14 +583,14 @@ function stand({drafts, versions, report, fleet, me, app, state, setup, events, 
     if (at === '/app/folder/delete' && opts?.method === 'POST' && contents?.problem) return new Response(contents.problem, {status: 400});
     if (at === '/app/notes') return answer(app.changed ? drafts : []);
     if (at === '/api/notes') return answer({notes: state.notes, versions});
-    if (at === '/app/live') return answer({id: String(++line)});
-    if (at.startsWith('/app/live/')) return heard.has(at) ? new Promise(() => {}) : (heard.add(at), new Response(live));
+    if (at === '/app/live') { last = rest(url); return answer({id: String(++line)}) }
+    if (at.startsWith('/app/live/')) return heard.has(at) ? new Promise(() => {}) : (heard.add(at), new Response(live + last));
     if (at === '/api/folders') {
       const folder = new URL(url, location).searchParams.get('folder'), names = inIt[folder];
       return names ? answer({folders: names.map(name => ({name})), repo: /webshop|bakery/.test(folder)}) : new Response('This folder cannot be read: access is denied', {status: 502});
     }
-    if (at === '/api/live') return new Response(new ReadableStream({start: c => c.enqueue(new TextEncoder().encode(live))}));
-    if (/^\/api\/sessions\/\w+\/events$/.test(at)) return answer({first: 1, last: events.length, events, partial: ''});
+    if (at === '/api/live') return new Response(new ReadableStream({start: c => c.enqueue(new TextEncoder().encode(live + rest(url)))}));
+    if (/^\/api\/sessions\/\w+\/events$/.test(at)) return answer(/before=/.test(url) ? {first: 1, events: events.slice(0, split)} : {first: split + 1, last: events.length, events: events.slice(split), partial: ''});
     return answer({});
   };
 }
@@ -596,7 +608,8 @@ function stand({drafts, versions, report, fleet, me, app, state, setup, events, 
       const d = clone(full); if (on === 'window') Object.assign(d.me, {id: 'c1', name: 'desktop', mayApprove: false});
       s.data?.(d);
       d.inIt ||= inIt;
-      d.events = (s.talk || talk).map(([kind, more], i) => ({seq: i + 1, at: NOW, kind, ...more}));
+      d.split = s.past?.length || 0;
+      d.events = [...s.past || [], ...s.talk || talk].map(([kind, more], i) => ({seq: i + 1, at: NOW, kind, ...more}));
       await p.clock.setFixedTime(NOW);
       await p.route('**/*', r => new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: on === 'window' ? page.replace('<html ', '<html data-app ') : page}) : /\/page$/.test(r.request().url()) ? r.fulfill({contentType: 'text/html', body: drawing}) : r.fulfill({status: 204}));
       await p.addInitScript(stand, d);
