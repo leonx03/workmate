@@ -208,6 +208,14 @@ const nested = d => {
   d.state.sessions = d.state.sessions.filter(s => s.computer === 'c1');
   d.state.sessions.push(session('p0', 'Tidy up the folders', 'idle', 6, {folder: root}), session('p1', 'Plan the holiday', 'idle', 7, {folder: root + '\\private'}), session('p2', 'Write to every client', 'asking', 8, {folder: root + '\\clients'}), session('p3', 'Taxes', 'idle', 9, {folder: old + '\\2025'}));
 };
+// What two threads told a coordinator, the second one while it was at work.
+const told = [['user', {text: 'Make the order button work on small screens'}], ...tool('r1', 'Bash', 'git status', true), ...tool('r2', 'Read', 'cart.css', true), ['done', {ms: 9000}],
+  ...leading.slice(3, 4), ...tool('r3', 'Bash', 'git log', true), ...tool('r4', 'Read', 'order.js', true), ...leading.slice(5), ...tool('r5', 'Bash', 'git diff', true), ...tool('r6', 'Read', 'order.css', true), ['text', {text: 'Both are done. The order button works on small screens.'}], ['done', {ms: 3000}]];
+// showsReports says whether the reports in the open conversation can be seen.
+const showsReports = async (p, want) => {
+  const all = await p.locator('#log .ln.by', {hasText: 'Report'}).evaluateAll(l => l.map(e => e.checkVisibility()));
+  if (!all.length || all.some(x => x !== want)) throw new Error(`the reports that show: ${all.join() || 'none is there'}`);
+};
 // A coordinator of a folder with nothing in it but its thread.
 const alone = d => { d.state.sessions.push(session('n0', 'Coordinator of notes', 'idle', 3, {folder: notes, role: 'coordinator'})); d.state.sessions[4].parent = 'n0'; d.inIt = {...inIt, [notes]: []} };
 const crewTalk = [['user', {text: 'Fix the order button, and see why the start page is slow'}], ['text', {text: 'I start a thread for each.'}],
@@ -783,6 +791,31 @@ const states = {
   }},
   'folder-1440': {on: 'window', at: 's/s2', width: 1440, act: p => columns(p, 'AB', 'a folder without a coordinator')},
   'folders-in-folders': {width: 1440, act: async p => { await around('private')(p); await p.locator('#in .fo', {hasText: 'holiday'}).waitFor(); await p.locator('#in .fo', {hasText: 'notes'}).waitFor() }},
+  // A report is for the coordinator only: the card says how the thread is.
+  'coordinator-reports': {at: 's/s0', data: crew(), talk: told, act: async p => {
+    await p.getByText('Both are done').waitFor(); await showsReports(p, false);
+    const runs = await p.locator('#log .run').allInnerTexts();
+    if (runs.length !== 3) throw new Error('the steps before and after a report fold together: ' + runs.join(' / '));
+  }},
+  'manager-reports': {at: 's/s1', data: led(), talk: told, act: async p => { await p.getByText('Both are done').waitFor(); await showsReports(p, true);
+    await p.locator('#log .ln', {hasText: 'Report'}).first().locator('button').first().click(); await p.getByText('This comes from Workmate').first().waitFor() }},
+  'coordinator-reports-list-later': {at: 's/s0', data: crew(), talk: told, act: async p => {
+    await p.evaluate(async () => { const all = structuredClone(state); go('settings'); state.sessions = []; go('s/s0'); await new Promise(r => setTimeout(r, 300)); window.late = all });
+    await showsReports(p, false); await p.evaluate(() => on.state(late)); await showsReports(p, false);
+    await p.evaluate(() => { const all = structuredClone(late); all.sessions.find(s => s.id === 's0').role = 'manager'; on.state(all) }); await showsReports(p, true);
+    await p.evaluate(() => on.state(late)); await showsReports(p, false);
+  }},
+  // Nothing of the last 200 steps shows, so nothing scrolls: it reads on by itself.
+  'coordinator-reports-many': {at: 's/s0', data: crew(), page: 60, talk: [['user', {text: 'The very first message'}], ...Array(12).fill(['text', {text: words}]), ...Array(200).fill(leading[3])], act: async p => {
+    const first = p.getByText('The very first message', {exact: true}), log = p.locator('#log');
+    await p.waitForFunction(() => { const l = $('log'); return !ses.busy && l.scrollHeight > l.clientHeight });
+    for (let i = 0; i < 20 && !await first.count(); i++) { await log.evaluate(l => { l.scrollTop = 0 }); await p.waitForTimeout(50) }
+    await first.scrollIntoViewIfNeeded(); await showsReports(p, false);
+  }},
+  // The end of its last turn is the only thing that shows, and that does not scroll either.
+  'coordinator-reports-one-line': {at: 's/s0', data: crew(), page: 60, talk: [['user', {text: 'The very first message'}], ...Array(100).fill(leading[3]), ['text', {text: 'All of it is done.'}], ['done', {ms: 3000}]], act: async p => {
+    await p.getByText('The very first message', {exact: true}).waitFor(); await showsReports(p, false);
+  }},
   'manager-threads': {at: 's/s1', on: 'window', width: 1440, data: led(), act: async p => { await p.locator('#crew .row', {hasText: 'Write a file'}).waitFor(); await p.locator('#in .row[aria-current=true]', {hasText: 'Make the order'}).waitFor() }},
   // The balloon of a folder: a coordinator that is not there yet, and one that is.
   'lead-new': {width: 1200, act: async p => { await balloon(p); await p.getByText('Say what has to be done in clients').waitFor(); if (!/medium/.test(await p.locator('.who .mdl').innerText())) throw new Error('not on medium') }},
@@ -1060,7 +1093,7 @@ function rules(touch) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, contents}) {
+function stand({page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, contents}) {
   if (self !== top) return;
   if (lost) for (const [k, v] of Object.entries({me, state})) localStorage.setItem(k, JSON.stringify(v)); // what the window still has from before
   const live = `event: state\ndata: ${JSON.stringify(state)}\n\n`, answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
@@ -1091,6 +1124,10 @@ function stand({adding, lost, split, drafts, versions, report, fleet, me, app, s
       return names ? answer({folders: names.map(name => ({name})), repo: /webshop|bakery/.test(folder)}) : new Response('This folder cannot be read: access is denied', {status: 502});
     }
     if (at === '/api/live') return new Response(new ReadableStream({start: c => c.enqueue(new TextEncoder().encode(live + rest(url)))}));
+    if (page && /^\/api\/sessions\/\w+\/events$/.test(at)) { // as the server does it: so many steps at a time
+      const end = +(/before=(\d+)/.exec(url)?.[1] || events.length + 1) - 1, from = Math.max(0, end - page);
+      return answer({first: from + 1, last: end, events: events.slice(from, end), partial: ''});
+    }
     if (/^\/api\/sessions\/\w+\/events$/.test(at)) return answer(/before=/.test(url) ? {first: 1, events: events.slice(0, split)} : {first: split + 1, last: events.length, events: events.slice(split), partial: ''});
     return answer({});
   };
@@ -1109,7 +1146,7 @@ function stand({adding, lost, split, drafts, versions, report, fleet, me, app, s
       const d = clone(full); if (on === 'window') Object.assign(d.me, {id: 'c1', name: 'desktop', mayApprove: false});
       s.data?.(d);
       d.inIt ||= inIt;
-      d.split = s.past?.length || 0;
+      d.split = s.past?.length || 0; d.page = s.page;
       d.events = [...s.past || [], ...s.talk || talk].map(([kind, more], i) => ({seq: i + 1, at: NOW, kind, ...more}));
       await p.clock.setFixedTime(NOW);
       await p.route('**/*', r => new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: page.replace('<html ', `<html data-page="old" ${on === 'window' ? 'data-app ' : ''}`)}) : /\/page$/.test(r.request().url()) ? r.fulfill({contentType: 'text/html', body: drawing}) : /\/files\/i1$/.test(r.request().url()) ? r.fulfill({contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500"><rect width="800" height="500" fill="#8ac"/><circle cx="400" cy="250" r="150" fill="#fff"/></svg>'}) : r.fulfill({status: 204}));
@@ -1138,6 +1175,7 @@ function stand({adding, lost, split, drafts, versions, report, fleet, me, app, s
     const p = await browser.newPage({viewport: {width: 1900, height: 100}});
     await p.setContent(`<body style="margin:0;padding:10px;background:#888;display:grid;grid-template-columns:repeat(${on === 'phone' ? 5 : 2},1fr);gap:10px;font:14px monospace">` + took[on].sort().slice(i * n, i * n + n).map(id => `<div>${id}<img style="width:100%;display:block" src="data:image/png;base64,${fs.readFileSync(path.join(out, id + '.png'), 'base64')}"></div>`).join(''));
     await p.screenshot({path: path.join(out, `all-${on}-${i + 1}.png`), fullPage: true});
+    await p.close(); // all of them open is more than a small computer has
   }
   await browser.close();
   // The same mistake shows in many states; say it once.
