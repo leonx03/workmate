@@ -187,9 +187,11 @@ let adding = 'claude'; // the kind of account in the form
 // namely gives a message a name. When the reply gets lost and the same message is
 // sent again, it has the same name, so the server knows it.
 function namely(path, body) {
-  const key = [path, body.computer, body.folder, body.text].join('\n'), list = load('unsure', []).filter(x => x[0] !== key).slice(-4), id = (load('unsure', []).find(x => x[0] === key) || [])[1]
+  // After an hour it is more likely that somebody wants the same thing once more.
+  const all = load('unsure', []).filter(x => Date.now() - x[2] < 3600e3);
+  const key = [path, body.computer, body.folder, body.text].join('\n'), list = all.filter(x => x[0] !== key).slice(-4), id = (all.find(x => x[0] === key) || [])[1]
     || [...crypto.getRandomValues(new Uint8Array(26))].map(n => (n % 32).toString(32)).join('');
-  keep('unsure', [...list, [key, id]]);
+  keep('unsure', [...list, [key, id, Date.now()]]);
   return {body: {...body, id}, known: () => keep('unsure', load('unsure', []).filter(x => x[0] !== key))};
 }
 let calls = 0; // that are on their way
@@ -624,6 +626,7 @@ function step(e) {
   switch (e.kind) {
   case 'user': {
     if (e.seq > (ses.began?.seq || 0)) ses.began = e;
+    ses.said.set(e.id, e); ses.arrived();
     if (e.cut) { // the same turn, after it was cut off
       const [b, box] = folded('Goes on', e.by === 'Workmate' ? 'by itself, where it was cut off' : 'where it was cut off · ' + e.by, '', ...honest(e.text));
       return named(el('div', {class: 'ln by'}, b, box), () => {});
@@ -858,7 +861,7 @@ async function openSession(id) {
   let end = true;
   new ResizeObserver(() => { if (end) log.scrollTop = log.scrollHeight }).observe(log);
   const part = el('div', {class: 'a', hidden: true}); log.append(part);
-  const mine = ses = {id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, answers: new Map, cards: []};
+  const mine = ses = {id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, answers: new Map, said: new Map, arrived() {}, cards: []};
   const input = el('textarea', {placeholder: 'Message', 'aria-label': 'Message', rows: '1', enterkeyhint: 'send',
     oninput: () => { input.style.height = '44px'; input.style.height = Math.min(input.scrollHeight, 180) + 'px'; keep('draft/' + id, input.value); hints.look(); showFit() },
     onkeydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) { e.preventDefault(); send() } }});
@@ -866,6 +869,15 @@ async function openSession(id) {
   const button = el('button', {onclick: () => send()}, 'Send');
   const clear = () => { input.value = ''; input.style.height = '44px'; localStorage.removeItem('draft/' + id); hints.look(); showFit() };
   const focus = () => { clear(); setFocus(!focused()) };
+  // A message of which the reply got lost, but that is in the conversation, is
+  // not sent again. The same words later are a new message.
+  mine.arrived = () => {
+    if (button.disabled) return; // the reply can still come
+    const all = load('unsure', []), here = all.filter(x => mine.said.has(x[1]));
+    if (!here.length) return;
+    keep('unsure', all.filter(x => !here.includes(x)));
+    if (here.some(x => mine.said.get(x[1]).text === input.value)) clear();
+  };
   const hints = suggest(input, () => skillsIn(computer(row().computer), row().folder), [['focus', () => focused() ? 'every step again' : 'steps in one line', focus]]);
   mine.hint = () => { input.placeholder = focused() ? 'Message' : 'Message · /focus is off' }; mine.hint();
   // A command is for this page; it does not go to the agent.
@@ -877,7 +889,7 @@ async function openSession(id) {
     await call('POST', `/api/sessions/${id}/messages`, {text: input.value, ...to, share: out});
     keep('pick', to); ses.who.touched = false;
     clear(); log.scrollTop = log.scrollHeight;
-  }, button);
+  }, button).then(() => mine.arrived());
   const row = () => state.sessions.find(x => x.id === id) || {};
   const fits = el('p', {class: 'fits sm', role: 'status', hidden: true});
   const showFit = ses.showFit = () => { const f = fit(row(), who.now(), input.value); fits.textContent = f?.text || ''; fits.className = 'fits sm' + (f?.stop ? ' bad' : ' dim'); fits.hidden = !f };
@@ -2106,24 +2118,29 @@ let newest = '', did = Date.now();
 const filled = new Set; // fields that somebody changed, besides the messages that this device keeps
 for (const k of ['pointerdown', 'keydown', 'input', 'wheel', 'touchmove']) addEventListener(k, e => {
   did = Date.now();
-  if (k === 'input' && !e.target.closest?.('.cmp')) filled.add(e.target);
+  if (k === 'input' && !e.target.closest?.(ses ? '.cmp, .who' : '.cmp')) filled.add(e.target);
 }, {capture: true, passive: true});
 function renew(page) { if (PAGE && page && page !== PAGE) { newest = page; setTimeout(reload, 0) } }
+// kept says whether a message that is not sent yet is there after loading again.
+const kept = t => !t.value || load('draft/' + (ses ? ses.id : view), '') === t.value;
 function calm() {
   for (const f of filled) if (!f.isConnected) filled.delete(f);
   const at = document.activeElement, field = at?.matches?.('input,textarea,select,[contenteditable]');
   return (document.hidden || Date.now() - did > QUIET) && !filled.size && !(field && (at.value || matchMedia('(pointer:coarse)').matches && !document.hidden))
-    && calls === 0 && !ses?.who?.touched && !document.querySelector('dialog[open], #log .ask') && $('pre').hidden && !String(getSelection());
+    && calls === 0 && [...document.querySelectorAll('.cmp textarea')].every(kept) && !ses?.who?.touched && !document.querySelector('dialog[open], #log .ask') && $('pre').hidden && !String(getSelection());
 }
 function reload() {
-  // Once for each new page: what stands in between can keep an old one.
-  if (!newest || sessionStorage.getItem('renewed') === newest || !calm()) return;
+  // Once for each new page: what stands in between can keep an old one. Two that
+  // take turns do not load it again and again either.
+  if (!newest || !calm()) return;
+  const [last, at] = JSON.parse(sessionStorage.getItem('renewed') || '[]');
+  if (last === newest || Date.now() - at < 300e3) return;
   const log = $('log'), back = {view: location.hash, list: $('list').scrollTop, typing: document.activeElement?.getAttribute('aria-label') === 'Message'};
   if (log && !atEnd(log)) {
     const top = log.getBoundingClientRect().top, e = [...log.children].find(e => e.at && !e.hidden && e.getBoundingClientRect().bottom > top);
     if (e) back.step = [e.at, e.getBoundingClientRect().top - top];
   } else if (!log) back.pg = $('main').querySelector('.pg')?.scrollTop;
-  try { sessionStorage.setItem('back', JSON.stringify(back)); sessionStorage.setItem('renewed', newest) } catch { return }
+  try { sessionStorage.setItem('back', JSON.stringify(back)); sessionStorage.setItem('renewed', JSON.stringify([newest, Date.now()])) } catch { return }
   location.reload();
 }
 setInterval(reload, 2000); document.addEventListener('visibilitychange', reload);

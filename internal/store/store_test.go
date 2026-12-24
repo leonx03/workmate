@@ -306,3 +306,34 @@ func TestOnlyACleanCutGoesOn(t *testing.T) {
 		}
 	}
 }
+
+// A turn that was cut off can still go on when the computer refused that once,
+// or refused what waited behind it.
+func TestARefusalKeepsTheCut(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a"}, "one", "me")
+	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}, wire.Event{Kind: wire.User, ID: "two"},
+		wire.Event{Kind: wire.Stopped, Cut: wire.CutOff})
+	refuse := func(id2 string) {
+		t.Helper()
+		s.Append(id, wire.Event{Kind: wire.Got, ID: id2}, wire.Event{Kind: wire.Stopped, Text: "not allowed"})
+		s = open(t, dir)
+		if sum, _ := s.Session(id); !sum.Cut || len(s.Pending(id)) != 0 {
+			t.Fatalf("%+v", sum)
+		}
+	}
+	refuse(wire.User + ":two")
+	for range 2 {
+		on, err := s.GoOn(id, "me")
+		if err != nil || !strings.HasSuffix(on[0].Text, "\n\none") {
+			t.Fatal(on, err)
+		}
+		refuse(CommandID(on[0]))
+	}
+	on, _ := s.GoOn(id, "me")
+	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(on[0]), OK: true}, wire.Event{Kind: wire.Text, Text: "a"}, wire.Event{Kind: wire.Stopped})
+	if sum, _ := s.Session(id); sum.Cut {
+		t.Error("what a person stopped can go on")
+	}
+}

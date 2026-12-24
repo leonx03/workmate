@@ -161,6 +161,7 @@ type run struct {
 	stale   bool                // its next message needs a new agent
 	turns   int                 // messages not answered yet
 	begun   bool                // the current turn is going on
+	ending  atomic.Bool         // Workmate ends it now
 	queue   []turn              // of those, the ones that wait for the current turn
 	now     turn                // the current or last one
 	context wire.Context        // how full the conversation is
@@ -501,6 +502,9 @@ func (r *run) startLocked(t turn) error {
 func (r *run) finish(problem string, emit func(wire.Event)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if problem != "" && r.ending.Load() {
+		return // cut off, and read says so
+	}
 	own := r.now.own
 	r.over = !r.now.compact && !r.halted && (problem == "" || strings.Contains(strings.ToLower(problem), "too long"))
 	r.turns = max(r.turns-1, 0)
@@ -720,13 +724,28 @@ func (h *Host) Stop(session string) {
 }
 
 // Close stops all agents and what they started. It says nothing of the turns
-// that this cuts off: the server marks those when the app is there again.
+// that this cuts off: the server marks those when the app is there again. Only
+// what a person stopped is told, or it would go on by itself then.
 func (h *Host) Close() {
 	h.closing.Store(true)
 	h.mu.Lock()
-	defer h.mu.Unlock()
+	halted := []*run{}
 	for _, r := range h.all {
+		r.mu.Lock()
+		if r.halted {
+			halted = append(halted, r)
+		}
+		r.mu.Unlock()
 		r.stop(closed)
+	}
+	h.mu.Unlock()
+	late := time.After(2 * time.Second)
+	for _, r := range halted {
+		select {
+		case <-r.gone:
+		case <-late:
+			return
+		}
 	}
 }
 
@@ -734,6 +753,7 @@ func (r *run) stop(why string) {
 	r.mu.Lock()
 	r.ended = why
 	r.mu.Unlock()
+	r.ending.Store(true)
 	if r.box != nil {
 		r.box.Close()
 	}
@@ -828,11 +848,17 @@ func (r *run) rest() bool {
 	return true
 }
 
-func (r *run) read(out io.Reader) {
-	emit := func(ev wire.Event) {
-		r.gauge.see(&ev)
-		r.host.Emit(r.session, ev)
+// emit tells what the agent does.
+func (r *run) emit(ev wire.Event) {
+	if ev.Kind == wire.Result && !ev.OK && r.ending.Load() {
+		return // ended together with its agent: nobody knows how far it got
 	}
+	r.gauge.see(&ev)
+	r.host.Emit(r.session, ev)
+}
+
+func (r *run) read(out io.Reader) {
+	emit := r.emit
 	in := bufio.NewReaderSize(out, 64<<10)
 	for {
 		raw, err := in.ReadBytes('\n')
@@ -868,7 +894,7 @@ func (r *run) read(out io.Reader) {
 	r.dropAsks()
 	spent, _ := r.gauge.end()
 	spent.Halted = r.halted
-	if busy && !r.host.closing.Load() { // told with the lock held, as in finish
+	if busy && (r.halted || !r.host.closing.Load()) { // told with the lock held, as in finish
 		var x *exec.ExitError
 		if why == "" && r.box != nil && errors.As(err, &x) && x.ExitCode() == 128+9 {
 			why = "Something ended the agent at once. Most likely its sandbox ran out of memory."

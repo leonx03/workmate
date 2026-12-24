@@ -15,6 +15,8 @@ type begun struct {
 	text string     // what the person asked, also when it goes on after a cut
 	seq  int64      // of that
 	said bool       // the agent did something since
+	did  bool       // the same, but not counting what it did before a cut
+	last *begun     // what was cut off before this one, to go back to if no agent gets this
 	sure bool       // each step of it was kept before it happened
 	open map[string]string
 }
@@ -25,7 +27,7 @@ func (s *session) begin(msg wire.Event, sure bool) {
 		return
 	}
 	was := s.cut
-	s.now, s.cut = &begun{msg: msg, text: msg.Text, seq: msg.Seq, sure: sure, open: map[string]string{}}, nil
+	s.now, s.cut = &begun{msg: msg, text: msg.Text, seq: msg.Seq, sure: sure, last: was, open: map[string]string{}}, nil
 	if msg.Cut != "" && was != nil {
 		s.now.text, s.now.seq, s.now.said = was.text, was.seq, was.said
 	}
@@ -39,11 +41,11 @@ func (s *session) follow(ev wire.Event) {
 	}
 	switch ev.Kind {
 	case wire.Tool:
-		s.now.said, s.now.open[ev.ID] = true, ev.Tool
+		s.now.said, s.now.did, s.now.open[ev.ID] = true, true, ev.Tool
 	case wire.Result:
 		delete(s.now.open, ev.ID)
 	default:
-		s.now.said = true
+		s.now.said, s.now.did = true, true
 	}
 }
 
@@ -51,7 +53,11 @@ func (s *session) follow(ev wire.Event) {
 func (s *session) end(ev wire.Event) {
 	if ev.Kind == wire.Stopped {
 		if ev.Cut != "" && s.now != nil && s.now.msg.Kind == wire.User {
-			s.cut = s.now
+			s.cut, s.now.last = s.now, nil
+		} else if ev.Cut == "" && s.now != nil && !s.now.sure && !s.now.did {
+			// Refused, for example because the rights changed. What was cut off
+			// before can still go on, once that is allowed again.
+			s.cut = s.now.last
 		}
 		s.now, s.behind = nil, false // with the agent went what it began
 	} else if s.turns > 1 {

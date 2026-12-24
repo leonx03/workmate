@@ -314,3 +314,63 @@ func TestAnUnknownRequestIsNotConfirmed(t *testing.T) {
 		t.Errorf("%+v", evs)
 	}
 }
+
+// Without the right to work there, a turn that was cut off does not go on, not
+// by itself and not with the button. With it back the button works.
+func TestACutTurnWaitsForTheRights(t *testing.T) {
+	for _, crash := range []bool{false, true} {
+		k := newKeeper(t)
+		k.begin("do half of it")
+		eventually(t, "it said something", func() bool { return k.count(wire.Text) == 1 })
+		k.app.works.pending.Wait()
+		direct := func(to string) {
+			t.Helper()
+			if err := k.app.Change("me", true, false, wire.Change{Folder: filepath.Join(k.dir, "work"), What: wire.Direct, To: to}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		stops := 1
+		if crash { // the rights are on disk, but the app is gone before it stops the agent
+			k.app.keep(func(c *Config) { c.Folders[0].Direct = false })
+			stops = 2
+		} else {
+			direct(wire.No)
+		}
+		eventually(t, "it stopped or goes on", func() bool { return crash || k.count(wire.Stopped) == 1 })
+		k.stopApp()
+		k.boot()
+		eventually(t, "it is marked", func() bool { return k.count(wire.Stopped) == stops })
+		if code := k.goOn(); code != http.StatusNoContent {
+			t.Fatal(code)
+		}
+		eventually(t, "that is refused", func() bool { return k.count(wire.Stopped) == stops+1 })
+		if k.times(cutText) != 0 {
+			t.Fatalf("it went on without the right: %q", k.heard())
+		}
+		direct(wire.Yes)
+		if k.goOn() != http.StatusNoContent {
+			t.Fatal("it cannot go on")
+		}
+		eventually(t, "it goes on", func() bool { return k.count(wire.Done) == 1 })
+		if k.times(cutText) != 1 {
+			t.Errorf("heard %q", k.heard())
+		}
+	}
+}
+
+// What a person stopped does not go on by itself, also if the app stops before
+// the agent did.
+func TestAStoppedTurnStaysStopped(t *testing.T) {
+	k := newKeeper(t)
+	k.begin("do half of it")
+	eventually(t, "it said something", func() bool { return k.count(wire.Text) == 1 })
+	k.app.works.pending.Wait()
+	k.app.halt(k.id)
+	k.stopApp()
+	k.boot()
+	eventually(t, "it ended", func() bool { return k.count(wire.Stopped) == 1 })
+	k.app.works.pending.Wait()
+	if s := k.last(wire.Stopped); s.Cut != "" || k.times(cutText) != 0 {
+		t.Errorf("%+v, heard %q", s, k.heard())
+	}
+}

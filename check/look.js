@@ -367,6 +367,10 @@ const states = {
     for (let i = 0; i < 3; i++) await send();
     const ids = await p.evaluate(() => window.ids);
     if (ids.length !== 3 || ids[0] !== ids[1] || ids[1] === ids[2] || !/^[a-z0-9]{10,40}$/.test(ids[0])) throw new Error('the names of the messages: ' + ids);
+    // One that is in the conversation after all leaves the field, and its name is not used again.
+    await p.getByLabel('Message', {exact: true}).fill('go on');
+    const left = await p.evaluate(() => { keep('unsure', [['key', 'itarrived1', Date.now()]]); ses.said.set('itarrived1', {text: 'go on'}); ses.arrived(); return [load('unsure', []).length, document.querySelector('.cmp textarea').value].join() });
+    if (left !== '0,') throw new Error('a message that did arrive stays: ' + left);
   }},
   'renew': {at: 's/s2', past: talk, talk: [...steps, ...talk, ...steps, ...talk], act: async p => {
     const tell = () => p.evaluate(() => { window.old = true; const real = window.fetch; window.fetch = async (url, o) => /^\/(api\/me|app\/status)$/.test(url) ? new Response(JSON.stringify({...await (await real(url, o)).json(), page: 'new'})) : real(url, o); return APP ? askApp() : whoami() });

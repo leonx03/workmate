@@ -372,10 +372,15 @@ func (a *App) connect(life, ctx context.Context) error {
 		return errNotApproved
 	}
 
-	// What happened before must be told before saying what runs now.
+	// What happened before must be told before saying what runs now. A turn can
+	// end after that, while the server did not hear of it yet. It is still named
+	// here, or the server takes it for one that was cut off and lets it go on.
+	live := append(a.preparing(), a.opt.Agent.Live()...)
 	a.outbox.drained(ctx)
+	live = append(append(live, a.preparing()...), a.opt.Agent.Live()...)
+	slices.Sort(live)
 	cfg := a.Config()
-	hello := wire.Hello{Name: cfg.Name, OS: runtime.GOOS, Version: a.opt.Version, Folders: []string{}, Live: append(a.preparing(), a.opt.Agent.Live()...), Addrs: a.addrs(), Accounts: a.accounts(), Memory: a.Memory()}
+	hello := wire.Hello{Name: cfg.Name, OS: runtime.GOOS, Version: a.opt.Version, Folders: []string{}, Live: slices.Compact(live), Addrs: a.addrs(), Accounts: a.accounts(), Memory: a.Memory()}
 	hello.Rights, hello.Cut, hello.Looks = cfg.Folders, cfg.Cut, true
 	hello.Far, hello.Doing = cfg.Far, a.fars.doing()
 	if hello.Rights == nil {
