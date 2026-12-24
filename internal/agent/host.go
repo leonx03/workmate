@@ -79,6 +79,7 @@ type Action struct {
 	Command string // for wire.Run
 	Power   bool   // that is for PowerShell
 	Dir     string // where it runs, if that is not the folder of the session
+	Now     string // where it surely runs, as the program of the agent says; nothing if that is not known
 	URL     string // for wire.Net
 
 	Conversation string // of Claude Code, as the program itself calls it

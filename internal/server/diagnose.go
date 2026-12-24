@@ -149,8 +149,9 @@ var whys = []struct {
 }{
 	{wire.WhyMemory, regexp.MustCompile(`^This computer was almost out of memory`)},
 	{wire.WhyRestart, regexp.MustCompile(`(?i)workmate (restarted|stopped)|another agent goes on`)},
-	{wire.WhyFull, regexp.MustCompile(`(?i)too long|context (window|length)|exceeds? .*context`)},
-	{wire.WhyLimit, regexp.MustCompile(`(?i)(usage|session|weekly|spend\w*|rate|hour) limit|limit reached|hit your .*limit|\b429\b|quota|credit balance`)},
+	{wire.WhyFull, regexp.MustCompile(`(?i)too long|context (window|length|limit)|exceeds? .*context`)},
+	{wire.WhyOther, regexp.MustCompile(`(?i)disk quota`)},
+	{wire.WhyLimit, regexp.MustCompile(`(?i)(usage|session|weekly|spend\w*|rate|hour) limit|limit reached|(hit|reached) your .*(limit|cap)\b|\b429\b|quota|credit balance|out of (\w+ )?credits`)},
 	{wire.WhySignIn, regexp.MustCompile(`(?i)not logged in|/login|authenticat|unauthori|\b401\b|sign(ed)? in`)},
 	{wire.WhyBusy, regexp.MustCompile(`(?i)overloaded|too busy|at capacity|\b(502|503|529)\b`)},
 	{wire.WhyNetwork, regexp.MustCompile(`(?i)connection|connect to|network|timed? ?out|ECONN|ENOTFOUND|EAI_AGAIN|no such host|stream disconnected`)},

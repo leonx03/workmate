@@ -1520,6 +1520,16 @@ function usage(a) {
     a.problem ? el('div', {class: 'bad sm'}, a.problem) : '',
     ...(rows.length || a.kind === 'own' ? rows : [el('div', {class: 'dim sm'}, 'No usage known.')])];
 }
+// uses shows the usage in the settings, where it changes in its place: the rest
+// of the page, and what somebody types there, stays as it is.
+const uses = (a, on) => el('div', {'data-uses': on + ' ' + a.id}, ...usage(a));
+function showUses() {
+  for (const box of $('main').querySelectorAll('[data-uses]')) {
+    const a = [['app', APP && app?.accounts], ...state.computers.map(c => [c.id, accounts(c)])].flatMap(([on, list]) => (list || []).filter(a => on + ' ' + a.id === box.dataset.uses))[0];
+    const now = el('div', {}, ...(a ? usage(a) : []));
+    if (a && now.innerHTML !== box.innerHTML) box.replaceChildren(...now.childNodes);
+  }
+}
 // picker lets a person choose the model: first the provider, then the model,
 // then how hard it thinks. The account only
 // shows if there are more of a kind, and then Workmate may choose it too.
@@ -2032,7 +2042,7 @@ function insideOf(path) {
     known.add(path);
     call('GET', '/app/folder?path=' + encodeURIComponent(path)).then(x => ({...x, full: true}), () => ({})).then(x => {
       const old = JSON.stringify(abouts.get(path)); abouts.set(path, x);
-      if (old !== JSON.stringify(x) && setting() && !typing()) redraw();
+      if (old !== JSON.stringify(x) && setting() && !typing()) again();
     });
   }
   return abouts.get(path) || null;
@@ -2111,6 +2121,14 @@ const sure = (text, after, go) => e => { const b = e.currentTarget; return attem
 const changeHere = (folder, account, what, to, one) => e => { const b = e.currentTarget; return attempt(async () => await mayStop(computer(me.id), folder, what, to) && act('/app/folder/change', () => ({folder, account, what, to, ...one}))({currentTarget: b}), b) };
 const changeFar = c => (folder, account, what, to, one) => e => attempt(async () => await mayStop(c, folder, what, to) && call('POST', '/api/folders', {computer: c.id, folder, account, what, to, ...one}), e.currentTarget);
 const setting = () => view === 'settings' || view.startsWith('f/'), redraw = () => view === 'settings' ? openSettings() : view.startsWith('f/') && openFolder();
+// again draws the settings again without an act of a person, so it puts back what
+// was typed. A field goes by its name and that of the block it is in.
+function again() {
+  const inputs = () => [...$('main').querySelectorAll('input')], name = f => f.getAttribute('aria-label') + '\n' + f.closest('.it')?.querySelector('b')?.textContent;
+  const was = new Map(inputs().filter(f => filled.has(f) && f.value).map(f => [name(f), f.value]));
+  redraw();
+  for (const f of was.size ? inputs() : []) if (was.has(name(f))) { f.value = was.get(name(f)); filled.add(f) }
+}
 // What a person is in the middle of is not drawn again.
 const typing = () => ['INPUT', 'SELECT'].includes(document.activeElement?.tagName) || !!$('main').querySelector('dialog[open]');
 // putPage shows a page of settings. Drawn again, it stays where it was.
@@ -2285,7 +2303,7 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
       vpnCard(act),
       changes(act), deletedFolders(),
       el('h1', {}, 'This computer'),
-      ...app.accounts.map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), ...usage(a)),
+      ...app.accounts.map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), uses(a, 'app')),
         el('div', {class: 'ops'}, runKey(a, true), a.signedIn || a.kind === 'own' ? null : el('button', {class: 'b main', onclick: act(`/app/accounts/${a.id}/login`)}, 'Sign in'),
           app.accounts.length > 1 ? el('button', {class: 'b', onclick: e => confirm(`Remove ${a.name} from Workmate?`) && act(`/app/accounts/${a.id}`, null, 'DELETE')(e)}, 'Remove') : null), sandboxStep(a, act), startStep(a), seesStep(a))),
       el('div', {class: 'it add'}, el('div', {}, el('b', {}, 'Add an account'), kind, extra, url, key, about), el('div', {class: 'ops'}, file, add, use)),
@@ -2303,7 +2321,7 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
   for (const c of state.computers) if (!APP || c.id !== me.id) {
     if (c.online && c.rights?.length) pg.append(el('h1', {}, 'Folders on ' + c.name), el('p', {class: 'dim sm'}, 'From here you can take rights away, on every computer with this folder. Giving more is only possible in the Workmate window on that computer.'),
       ...c.rights.map(f => folderCard(f, accounts(c), me.mayApprove && changeFar(c), false, nestedIn(c.rights, f))));
-    if (accounts(c).length) pg.append(el('h1', {}, 'Accounts on ' + c.name), ...accounts(c).map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), ...usage(a)), runKey(a, true) || '')));
+    if (accounts(c).length) pg.append(el('h1', {}, 'Accounts on ' + c.name), ...accounts(c).map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), uses(a, c.id)), runKey(a, true) || '')));
   }
   pg.append(...sharedFiles());
   for (const c of state.computers) pg.append(...memoryOf(c));
@@ -2450,7 +2468,7 @@ function draw() {
   else if (v.startsWith('note/')) { if (changed) { $('main').replaceChildren(); openNote(v) } }
   else if (v.startsWith('d/')) { if (changed) openDiagnostics(v.slice(2)); else if (bare && state.sessions.some(s => s.id === v.slice(2))) { bare = false; openDiagnostics(v.slice(2), true) } }
   else if (v === 'diagnostics') { if (changed || bare && state.computers.length) openFleet() }
-  else if (setting()) { if (changed || !typing()) redraw() }
+  else if (setting()) { if (changed) redraw(); else if (!typing()) again(); else showUses() }
   else if (APP && app && !app.folders?.some(f => f.root)) $('main').replaceChildren(el('div', {class: 'pg'}, firstFolder(path => e => attempt(async () => { await call('POST', path); await askApp(); view = null; draw() }, e.currentTarget))));
   else if (changed || !$('main').firstChild) $('main').replaceChildren(el('div', {class: 'pg'}, el('p', {class: 'dim'}, 'Choose a session, or start a new one.')));
 }
@@ -2491,7 +2509,7 @@ const on = {
   steps(m) { if (ses && m.session === ses.id && ses.last) add(m.events) },
   delta(m) { if (ses && m.session === ses.id) { ses.text += m.text; paint() } },
   partial(m) { if (ses && m.session === ses.id) { const log = $('log'), stick = atEnd(log); partial(m.text); if (stick) log.scrollTop = log.scrollHeight; if (ses.last) findAsk() } }, // it comes after all steps
-  memory(m) { const c = state.computers.find(c => c.id === m.computer); if (!c) return; c.memory = m.memory; drawHead(); if (view === 'settings' && !['INPUT', 'SELECT', 'BUTTON'].includes(document.activeElement?.tagName)) openSettings() },
+  memory(m) { const c = state.computers.find(c => c.id === m.computer); if (!c) return; c.memory = m.memory; drawHead(); if (view === 'settings' && !['INPUT', 'SELECT', 'BUTTON'].includes(document.activeElement?.tagName)) again() },
   tick() {},
 };
 function parser() {
@@ -2558,8 +2576,9 @@ async function whoami() {
 let appAsked = 0, appNewest = 0;
 // appSays is what the settings show. Who is at work and the time of the last try
 // are not in there, and drawing again would lose what somebody typed.
-const appSays = () => JSON.stringify({...app, problem: null, working: null});
-async function askApp() { const old = appSays(), n = ++appAsked; try { const x = await call('GET', '/app/status'); if (n > appNewest) { appNewest = n; app = x; renew(x.page) } } catch {} showLink(); if (old !== appSays() && setting() && !typing()) redraw() }
+// The usage has its own place on the page, so new numbers do not draw it again.
+const appSays = () => JSON.stringify({...app, problem: null, working: null, accounts: app?.accounts?.map(a => a.signedIn && !a.runs ? {...a, limits: null, checked: null, problem: null, plan: null} : a)});
+async function askApp() { const old = appSays(), n = ++appAsked; try { const x = await call('GET', '/app/status'); if (n > appNewest) { appNewest = n; app = x; renew(x.page) } } catch {} showLink(); if (old !== appSays() && setting() && !typing()) again(); else showUses() }
 function showLink() {
   if (APP && app && app.login) { note('', true); const n = $('note'); n.replaceChildren('Sign in to Tailscale once to reach your server. ', el('button', {class: 'b', onclick: () => call('POST', '/app/login')}, 'Sign in')); n.hidden = false; return }
   if (APP && app && app.link === 'waiting') return note(`Almost there. Open Workmate on a linked phone and choose Link for "${app.name}".`, true);
@@ -2624,7 +2643,7 @@ async function comeBack() {
   }
 }
 
-if (APP) { askApp(); setInterval(() => { if (!online || view === 'settings' && (app?.sandbox?.busy || app?.desk?.busy || app?.accounts?.some(a => a.runs === 'starting') || Object.keys(app?.sandbox?.signing || {}).length)) askApp() }, 2000) } else whoami();
+if (APP) { askApp(); setInterval(() => { if (view === 'settings' && !document.hidden) askApp() }, 30000); setInterval(() => { if (!online || view === 'settings' && (app?.sandbox?.busy || app?.desk?.busy || app?.accounts?.some(a => a.runs === 'starting') || Object.keys(app?.sandbox?.signing || {}).length)) askApp() }, 2000) } else whoami();
 draw(); comeBack();
 if (!ses) connect();
 </script>

@@ -71,12 +71,13 @@ type claude struct {
 	brief        string
 	used         *tally // by this program, up to the last turn; nothing if it is not known
 	greeted      bool
-	manual       bool        // it does not summarise by itself
-	unsized      bool        // nobody knows how much the model holds
-	summary      *wire.Event // that was just made, until its size is known
-	failed       string      // why there is no summary
-	end          func()      // what waits for the size
-	asked        time.Time   // when it was last asked for the size in this turn
+	manual       bool              // it does not summarise by itself
+	unsized      bool              // nobody knows how much the model holds
+	summary      *wire.Event       // that was just made, until its size is known
+	failed       string            // why there is no summary
+	end          func()            // what waits for the size
+	asked        time.Time         // when it was last asked for the size in this turn
+	at           map[string]string // the folder of each command that it is about to run
 
 	shown  map[string]bool // the tools of this turn that the server heard of
 	shells map[string]bool // of those, the commands without a result
@@ -108,10 +109,18 @@ func (c *claude) show(id, name string, input json.RawMessage, emit func(wire.Eve
 	emit(wire.Event{Kind: wire.Tool, ID: id, Tool: name, Text: c.r.saidOf(strings.TrimPrefix(name, "mcp__workmate__"), input), Detail: cut(pretty(input), maxOutput), Behind: in.Behind && name != subagentTool || name == "Monitor" || lingers(in.Command)})
 }
 
+// where is the hook that tells in which folder a command will run. A cd stays
+// for the next command, and the question about a command does not say it.
+const where = "where"
+
 func (c *claude) begin(t turn) error {
 	if !c.greeted {
 		c.greeted = true
-		if err := c.control(map[string]any{"subtype": "initialize", "sdkMcpServers": []string{"workmate"}, "appendSystemPrompt": c.brief}); err != nil {
+		first := map[string]any{"subtype": "initialize", "sdkMcpServers": []string{"workmate"}, "appendSystemPrompt": c.brief}
+		if c.r.box == nil {
+			first["hooks"] = map[string]any{"PreToolUse": []any{map[string]any{"matcher": "Bash|PowerShell|Monitor", "hookCallbackIds": []string{where}}}}
+		}
+		if err := c.control(first); err != nil {
 			return err
 		}
 	}
@@ -198,6 +207,7 @@ type line struct {
 		Subtype string          `json:"subtype"`
 		Tool    string          `json:"tool_name"`
 		ToolID  string          `json:"tool_use_id"`
+		Hook    string          `json:"callback_id"`
 		Input   json.RawMessage `json:"input"`
 		Message json.RawMessage `json:"message"`
 	} `json:"request"`
@@ -347,6 +357,10 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 		c.tool(l)
 		return
 	}
+	if l.Request.Subtype == "hook_callback" {
+		c.hook(l)
+		return
+	}
 	if l.Request.Subtype != "can_use_tool" {
 		r.send(map[string]any{"type": "control_response", "response": map[string]any{
 			"subtype": "error", "request_id": l.RequestID, "error": "not supported"}})
@@ -365,6 +379,11 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 	if !strings.HasPrefix(l.Request.Tool, "mcp__workmate__") { // those ask by themselves
 		act := action(l.Request.Tool, l.Request.Input, r.folder)
 		act.Conversation = c.conversation
+		act.Now = c.at[l.Request.ToolID]
+		delete(c.at, l.Request.ToolID)
+		if act.Now != "" && act.Now != r.folder {
+			detail += "\nfolder: " + act.Now
+		}
 		if may = r.decide(act); may == wire.Asks {
 			kinds = r.kinds(act)
 		}
@@ -391,6 +410,22 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 	r.asks[l.RequestID] = question{raw: l.Request.Input, kinds: kinds}
 	r.asksChanged()
 	emit(wire.Event{Kind: wire.Ask, ID: l.RequestID, Tool: l.Request.Tool, Text: r.subject(l.Request.Input), Detail: detail, Kinds: kinds})
+}
+
+// hook keeps where a command will run. It always lets the command go on to the
+// question whether it may.
+func (c *claude) hook(l line) {
+	var in struct {
+		Dir string `json:"cwd"`
+	}
+	if l.Request.Hook == where && l.Request.ToolID != "" && json.Unmarshal(l.Request.Input, &in) == nil && filepath.IsAbs(in.Dir) {
+		if c.at == nil || len(c.at) > 200 { // of commands that had no question
+			c.at = map[string]string{}
+		}
+		c.at[l.Request.ToolID] = in.Dir
+	}
+	c.r.send(map[string]any{"type": "control_response", "response": map[string]any{
+		"subtype": "success", "request_id": l.RequestID, "response": map[string]any{}}})
 }
 
 const subagentTool = "Agent"
