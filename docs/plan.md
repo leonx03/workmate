@@ -127,7 +127,7 @@ An approval can count for longer than once. A question then says in plain words 
 - **A kind is not the exact text**, because agents write each command a little differently. It is the program, with its first word if that matters (`git fetch`, `npm run build`), a site to read from, a tool of a connected service, changing the files of the session, putting files from the sandbox in the folder, or one sort of change in one repository [at GitHub](#github).
 - **All parts must be fine.** Workmate reads the command as the shell would. Each command in it needs a kind that you approved. What it cannot tell beforehand is asked each time: the output of another command as an argument, variables from elsewhere, writing to a file with `>`, another shell in it, programs that start what is in their arguments, and `curl` that sends or saves something. In PowerShell it only follows plain words and quotes.
 - Directly on the computer, all paths in the command must also be in the folder of the session or in that for temporary files, and not in a place with sign-ins. What asks first or is never in a folder below stays so.
-- Pushing with a command, everything of `gh` directly on the computer that does more than read, and merging have no kind.
+- Pushing with a command, everything of `gh` directly on the computer that does more than read, and merging have no kind. Only for [who has it all](#who-has-it-all) there is one for merging and pushing to the main branch, per project.
 - **All commands** can go without a question too: see [below](#all-commands). That also counts for [the use of this computer from a session](#another-computer-from-a-session).
 
 **This is not a wall.** It saves questions; it does not hold a program. `npm test` runs whatever the project says, and an agent can write that. Directly on the computer such a command can reach everything that you can, also the rights that Workmate keeps there. Only the sandbox is a wall.
@@ -138,7 +138,7 @@ For one account in one folder you can switch on **All commands directly on the c
 
 - Every command directly on the computer goes on, also one that merges, deletes, or names a place with sign-ins and keys. Nobody looks first.
 - The file tools of the agent, and `read_outside`, also read and write outside the folder of the session. They still refuse sign-ins and keys, and a folder where this account may never work. A linked folder where it asks first keeps asking.
-- The merge tool of a [coordinator](#coordinator-and-manager) merges without a question where pushing is on yes: for the coordinator, and in the folder of the pull request, which needs this switch too. A coordinator in the sandbox still asks.
+- The merge tool of a [coordinator](#coordinator-and-manager) merges without a question where pushing is on yes: for the coordinator, and in the folder of the pull request, which needs this switch too. A coordinator in the sandbox still asks. For [who has it all](#who-has-it-all) it goes by the project instead.
 
 What still asks:
 
@@ -151,6 +151,24 @@ What still asks:
 7. Using the [desktop](#the-desktop) with the tool of Workmate, for each task. A session that left the sandbox does not get it at all.
 
 What is on never stays never, and a folder that is [only on this computer](#only-on-this-computer) stays that. A deeper folder with rules of its own has a switch of its own. Only a person can switch it on, in the window of that computer; any device can switch it off, and that counts at once. In the sandbox nothing changes, except that a session there can ask once whether it may leave it, to [use this computer](#another-computer-from-a-session).
+
+#### Who has it all
+
+An account *has it all* in a folder if auto mode, all commands and direct work are on there, and it has yes for working there, for changing files, commands, the internet and pushing. Its sessions there go on by themselves. For everyone else nothing of this counts. A command goes in this order:
+
+1. What is never is refused. A push or a merge follows the right to push of the linked folder where it runs, also if that is another one than the folder of the session.
+2. **A release to production asks, each time.** Also in the sandbox. It cannot be approved for good.
+3. **A merge of a pull request, and a push to the main branch, ask until a person chooses Always for that project.** Workmate cannot know whether a merge goes live by itself, because a host can watch the repository from outside. So it asks that: "Does a merge in owner/name go live by itself? Then approve it once each time. If not, choose Always and it never asks here again."
+4. All else goes on: deleting, a command that names a place with sign-ins, pushing another branch, also by force, and opening a pull request. That is about commands and files; what [all commands](#all-commands) leaves asking still asks, such as each task on the [desktop](#the-desktop).
+
+- **What a release is** stands in one list, `internal/kinds/release.go`: publishing a package or an image, changing infrastructure, a deploy to a host, a script of the project that is called `deploy`, `release` or `publish`, a release or a workflow at GitHub, and pushing a tag. Not with `--dry-run`, and not if the name of the script has `preview`, `staging`, `dev` or `test` in it. It looks at each program with its own words, so a message or a `grep` with such a word does not ask.
+- **The main branch** is the one that `origin/HEAD` names, or else `main` or `master`. A merge of a pull request counts whatever branch it goes to. A push of which the branch cannot be told counts too. `HEAD`, and a question to git for the current branch such as `$(git branch --show-current)`, is the branch that the folder is on, so that asks only on the main branch.
+- **Always for a project** counts for every account and in every folder of the computer. It is kept under the empty account name in `always` of a folder. Only a person can give it, in the window of that computer, and any device can take it back. A project that is not at GitHub is named by the address that it is pushed to, without a sign-in, or by its folder. If the project cannot be told, the question can only be approved once.
+- **The merge tool** of a coordinator goes by the same Always, also from the sandbox. It still stops if the pull request changed.
+- **The folder of a session is never outside.** From the sandbox, `read_outside` in the linked folder where the session was started does not ask, and that does not count as leaving the sandbox. That includes files that git ignores, such as `.env`. Places with sign-ins stay closed, a folder in it that refuses this account stays refused, and one that asks first still asks.
+- In the sandbox there is no sign-in to merge or push with, so there only a release asks.
+
+This reads the text of a command, so it is no wall. Only the sandbox is one.
 
 ### Auto mode
 
@@ -165,7 +183,7 @@ A person still decides on:
 5. Directly on the computer, a command that looks risky: deleting folders, except [some of its own](#deleting-in-auto-mode); moving a folder that is not surely its own; throwing away work that is not committed, anywhere but in the session's copy; throwing away a stash, or a branch by force; pushing by force or from your own folder; the rights of an administrator; settings of the system; something from the internet straight into a shell; publishing; and signing in to another machine.
 6. Using the [desktop](#the-desktop), for each task.
 
-With [all commands](#all-commands) switched on as well, points 1, 2 and 5 no longer hold for a merge, for places outside the folder, and for commands.
+With [all commands](#all-commands) switched on as well, points 1, 2 and 5 no longer hold for a merge, for places outside the folder, and for commands. For [who has it all](#who-has-it-all) a merge asks per project, and a release asks.
 
 **Words are not enough to ask.** A rule looks at one command at a time, and at what that command does:
 
@@ -334,7 +352,7 @@ In a session you can say "look on the laptop", "get that file", "run this there"
 - **Without a question for each step.** If you switched on [all commands](#all-commands) for an account in a folder, that also counts for this tool, for the sessions of that account there that run on the computer it is about. Such a session runs and starts commands, looks and gets without asking.
   - A session that works directly on the computer has no wall to leave, so it asks nothing.
   - A session in the sandbox first asks one time whether it may leave the sandbox. The yes counts for the whole session and is kept with it, also through a restart, until its account or model changes. After a no, all it asks of this computer is refused; that ends when Workmate restarts there or when you switch **Use from sessions** off and on. Without the switch there is no such question, and each step asks as below.
-  - The rights are read again for each step. The switch means the same here as directly on the computer: a command that merges or names a place with sign-ins goes on, and only a push or a merge at GitHub still asks, where pushing is not on yes. A command to GitHub from a folder that stays away from it asks too.
+  - The rights are read again for each step. The switch means the same here as directly on the computer: a command that merges or names a place with sign-ins goes on, and only a push or a merge at GitHub still asks, where pushing is not on yes. For [who has it all](#who-has-it-all) it asks what asks there. A command to GitHub from a folder that stays away from it asks too.
   - A session on another computer always asks as below. The app goes by what its own sessions wait for, not by the name of a session, because a session can move.
   - The conversation shows each step that went on like this, and why.
 - **Looking and getting** ask once for each place in each session. A yes counts for that file, or that folder and all below it, until Workmate stops on that computer.
@@ -680,7 +698,7 @@ An ordinary session works for you alone. Two kinds lead other sessions. Only you
 
 **What you see.** The sessions that it started are its threads. They stand in a [column on the right](#folders-and-groups-in-the-list) of the conversation: what waits for you first, then what is at work and what is ready, each with its title, state, model and pull requests. You open one there and can write in it yourself, while the threads stay. On a phone, buttons at the top go between the conversation, the threads and, for a coordinator, the rest of its folder. In the conversation each thread has a card where it was started, which shows how it is now. In the first sidebar the threads are not repeated: the folder of the coordinator says how many it has, and how many wait for you. If it is archived or deleted, they stand under their own folder again. The other sessions in its folder stand in the second sidebar.
 
-**How work comes back.** A session that was started this way knows only the message it got. When it has finished, Workmate gives the end of its answer to the session that asked, at most 4 KB. Nothing has to wait or look in the meantime. If you write in such a session yourself, the answer to you is not passed on.
+**How work comes back.** A session that was started this way knows only the message it got. When it has finished, Workmate tells the session that asked. A manager gets the end of its answer, at most 4 KB, and you see that report in the conversation. A coordinator hears of many sessions, so it gets less: the last text only, whole up to 2,000 bytes and otherwise the first 1,500 and the last 400, and always why a turn went wrong. It can read the rest. You do not see those reports, because the card and the column show how each thread is. Nothing has to wait or look in the meantime. If you write in such a session yourself, the answer to you is not passed on.
 
 **The list of tasks.** Each task has a text, a way to see that it is finished, a state (todo, busy, done or stuck) and what came out of it. The server keeps the list with the session, you see it above the conversation, and the manager gets it again with every report. So it is still there when the conversation is shortened or another model goes on.
 
@@ -693,9 +711,11 @@ An ordinary session works for you alone. Two kinds lead other sessions. Only you
 - It cannot delete a session, approve anything, change the model of a session, or lead another coordinator or manager. A session that it starts cannot lead.
 - After 40 reports in a row without a message from you, it gets no more and can give out no more work.
 
-**Merging.** Workmate shows the pull request, its last commit and its checks, and asks you each time. Only [all commands](#all-commands), together with yes for pushing, skips that question. It only merges a pull request of a session that the coordinator can see, in a folder where its account may push, and only if nothing changed after you or Workmate looked at it. GitHub holds it to the rules of the repository.
+**Merging.** Workmate shows the pull request, its last commit and its checks, and asks you each time. Only [all commands](#all-commands), together with yes for pushing, skips that question, and for [who has it all](#who-has-it-all) only Always for that project. It only merges a pull request of a session that the coordinator can see, in a folder where its account may push, and only if nothing changed after you or Workmate looked at it. GitHub holds it to the rules of the repository.
 
-How they should work is not built in. That is a skill with the name `coordinator` or `manager`, which you write yourself. If there is one, such a session begins with it.
+**How a coordinator works** is built in. Workmate tells its agent what a coordinator is and what its tools are for, at the start of each conversation, and nothing of that shows on the page. Claude Code gets those tools with their descriptions, also when it searches for the others. So it works in a folder without instructions or skills. A skill with the name `coordinator`, which you write yourself, can add to it or change the way of working: such a session begins with it, and it wins where they differ.
+
+How a manager should work is not built in. That is a skill with the name `manager`, which you write yourself. If there is one, such a session begins with it.
 
 Still to do: work on other computers, and projects with files of their own.
 

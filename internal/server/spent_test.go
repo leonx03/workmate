@@ -315,8 +315,8 @@ func TestInWords(t *testing.T) {
 
 // ledNet has a session that leads, on Automatic, and one that it gave work. The
 // one that leads is ready.
-func ledNet(t *testing.T) (n *net, pc, boss, kid string) {
-	n, pc, boss = spentNet(t, wire.Manager)
+func ledNet(t *testing.T, role string) (n *net, pc, boss, kid string) {
+	n, pc, boss = spentNet(t, role)
 	if _, err := n.ask(wire.Lead{Session: boss, Do: "start", Folder: "/w/a", Text: "work"}); err != "" {
 		t.Fatal(err)
 	}
@@ -390,44 +390,49 @@ func TestAReportThatWaitsIsNotLost(t *testing.T) {
 			}
 		}, 0},
 	} {
-		t.Run(what, func(t *testing.T) {
-			n, pc, boss, kid := ledNet(t)
-			if what == "private" {
-				n.end(kid, "")
-				if _, err := n.srv.store.Append(kid, wire.Event{Kind: wire.User, ID: "private1", Text: "x", From: boss, Account: "o", Model: "qwen", Own: true}); err != nil {
-					t.Fatal(err)
+		for _, role := range []string{wire.Manager, wire.Coordinator} {
+			t.Run(role+" "+what, func(t *testing.T) {
+				n, pc, boss, kid := ledNet(t, role)
+				if what == "private" {
+					n.end(kid, "")
+					if _, err := n.srv.store.Append(kid, wire.Event{Kind: wire.User, ID: "private1", Text: "x", From: boss, Account: "o", Model: "qwen", Own: true}); err != nil {
+						t.Fatal(err)
+					}
+					n.end(boss, "")
 				}
-				n.end(boss, "")
-			}
-			before := n.reports(boss)
-			n.used(pc, "c", "d")
-			n.happen(kid, wire.Event{Kind: wire.Text, Text: "the result"})
-			n.end(kid, hitLimit)
-			if n.reports(boss) != before {
-				t.Fatal("it did not wait")
-			}
-			c.do(n, kid)
-			n.srv.mu.Lock()
-			clear(n.srv.spent)
-			n.srv.mu.Unlock()
-			n.news(pc)
-			n.news(pc)
-			if got := n.reports(boss) - before; got != c.want {
-				t.Fatalf("%d reports", got)
-			}
-			if c.want == 0 {
-				return
-			}
-			text := n.last(boss).Text
-			if strings.Contains(text, "the result") == (what == "private") || strings.Contains(text, "only for the person") {
-				t.Errorf("it heard: %s", text)
-			}
-		})
+				before := n.reports(boss)
+				n.used(pc, "c", "d")
+				n.happen(kid, wire.Event{Kind: wire.Text, Text: "on the way"}, wire.Event{Kind: wire.Text, Text: "the result"})
+				n.end(kid, hitLimit)
+				if n.reports(boss) != before {
+					t.Fatal("it did not wait")
+				}
+				c.do(n, kid)
+				n.srv.mu.Lock()
+				clear(n.srv.spent)
+				n.srv.mu.Unlock()
+				n.news(pc)
+				n.news(pc)
+				if got := n.reports(boss) - before; got != c.want {
+					t.Fatalf("%d reports", got)
+				}
+				if c.want == 0 {
+					return
+				}
+				text := n.last(boss).Text
+				if strings.Contains(text, "the result") == (what == "private") || strings.Contains(text, "only for the person") {
+					t.Errorf("it heard: %s", text)
+				}
+				if strings.Contains(text, "on the way") != (role == wire.Manager && what != "private") {
+					t.Errorf("what a %s heard of the way there: %s", role, text)
+				}
+			})
+		}
 	}
 }
 
 func TestAReportLeavesAnAccountThatIsUsedUp(t *testing.T) {
-	n, _, boss, kid := ledNet(t)
+	n, _, boss, kid := ledNet(t, wire.Manager)
 	n.end(kid, hitLimit)
 	if got := n.session(boss); got.Account != "d" || !got.Auto || n.reports(boss) != 1 {
 		t.Errorf("%s, %d reports", got.Account, n.reports(boss))
@@ -435,7 +440,7 @@ func TestAReportLeavesAnAccountThatIsUsedUp(t *testing.T) {
 }
 
 func TestAReportWaitsUntilAnAccountHasRoom(t *testing.T) {
-	n, pc, boss, kid := ledNet(t)
+	n, pc, boss, kid := ledNet(t, wire.Manager)
 	n.used(pc, "d")
 	n.end(kid, hitLimit)
 	news := func() { n.news(pc) }
@@ -455,7 +460,7 @@ func TestAReportWaitsUntilAnAccountHasRoom(t *testing.T) {
 
 // A report to a session at work waits there for its turn, with the same account.
 func TestAReportDoesNotMoveASessionAtWork(t *testing.T) {
-	n, pc, boss, kid := ledNet(t)
+	n, pc, boss, kid := ledNet(t, wire.Manager)
 	n.say(boss, "auto:claude", "big")
 	n.used(pc, "d")
 	n.end(kid, hitLimit)
@@ -465,7 +470,7 @@ func TestAReportDoesNotMoveASessionAtWork(t *testing.T) {
 }
 
 func TestAMessageOfASessionLeavesAnAccountThatIsUsedUp(t *testing.T) {
-	n, pc, boss, kid := ledNet(t)
+	n, pc, boss, kid := ledNet(t, wire.Manager)
 	send := func() string {
 		_, err := n.ask(wire.Lead{Session: boss, Do: "send", To: kid, Text: "again"})
 		return err

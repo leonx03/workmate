@@ -718,7 +718,7 @@ func TestNoRuleForFewerQuestionsLetsATaskStart(t *testing.T) {
 	if err := c.a.Change("me", true, true, wire.Change{Folder: c.dir, Account: "c", What: wire.Always, Allow: kinds.Any, To: wire.Yes}); err != nil {
 		t.Fatal(err)
 	}
-	if w := c.a.works.get(c.id); !c.a.free(w) || !c.a.auto(w) {
+	if w := c.a.works.get(c.id); !c.a.free(w) || !c.a.auto(w) || !c.a.hasAll(w) {
 		t.Fatal("not all commands go on by themselves")
 	}
 	for number := 1; number <= 2; number++ { // the first yes is not kept for the second

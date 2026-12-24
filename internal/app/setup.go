@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -112,6 +113,8 @@ func (a *App) begin(list []wire.Folder, path string) {
 	if up := rights.Around(others, path); up != nil {
 		like(f, up)
 		f.Repos = nil // those stay with the folder around it, which this one may use
+		f.Always = maps.Clone(f.Always)
+		delete(f.Always, "") // that counts in every folder already
 		return
 	}
 	for _, x := range a.Config().Accounts {
@@ -416,7 +419,7 @@ func (a *App) narrow(c wire.Cut) {
 			continue
 		}
 		if c.Account == "" {
-			a.Change(c.By, false, false, wire.Change{Folder: f.Path, What: c.What, To: c.To, Repo: c.Repo})
+			a.Change(c.By, false, false, wire.Change{Folder: f.Path, What: c.What, To: c.To, Repo: c.Repo, Allow: c.Allow})
 			continue
 		}
 		for _, x := range cfg.Accounts {
@@ -485,6 +488,14 @@ func (a *App) decide(session string, act agent.Action) string {
 		level := rights.Least(rule.Run, rule.Write)
 		if level == wire.No || !boxed && stays(list, w) && kinds.GitHub(act.Command) {
 			return wire.No
+		}
+		if a.hasAll(w) {
+			if !boxed && a.pushThere(w, act) == wire.No {
+				return wire.No
+			}
+			if why, _ := a.toOthers(w, act, boxed); why != "" {
+				return wire.Asks
+			}
 		}
 		if boxed && level == wire.Yes || a.free(w) && a.sendsOut(w, act) == "" {
 			return wire.Yes

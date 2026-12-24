@@ -94,6 +94,7 @@ type Tool struct {
 	Name, Description string
 	Input             map[string]any // JSON schema
 	Pictures          bool           // it can answer with one
+	Always            bool           // the model sees what it is for without a search
 
 	Say func(input json.RawMessage) string // what a person sees of a use, if not the usual
 }

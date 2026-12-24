@@ -83,6 +83,7 @@ func covers(a, b wire.Folder) bool {
 	for id := range b.Always {
 		ids[id] = wire.Rule{}
 	}
+	delete(ids, "") // what counts for a project counts in every folder
 	for id := range ids {
 		was, r := Of(&a, id), Of(&b, id)
 		if more(&a, &b, id) {
@@ -188,8 +189,19 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 			f.Repos = slices.Delete(f.Repos, i, i+1)
 		}
 	case wire.Always:
-		if c.Account == "" || !kind(c.Allow) {
+		// What is about a project, and not about a folder, is for all accounts.
+		if land := strings.HasPrefix(c.Allow, kinds.Land); (c.Account == "") != land || !kind(c.Allow) {
 			return nil, false, errors.New("this cannot be approved for good")
+		} else if land {
+			had := Lands(out, c.Allow[len(kinds.Land):])
+			if yes && !had {
+				f.Always[""], wider = append(f.Always[""], c.Allow), true
+			} else if !yes {
+				for i := range out {
+					out[i].Always[""] = slices.DeleteFunc(out[i].Always[""], func(k string) bool { return strings.EqualFold(k, c.Allow) })
+				}
+			}
+			break
 		}
 		had := slices.Contains(f.Always[c.Account], c.Allow)
 		if yes && !had {
@@ -258,6 +270,24 @@ func tidy(r wire.Rule) wire.Rule {
 	return r
 }
 
+// Lands reports whether a person said for good, in any folder, that merging and
+// pushing to the main branch of a repository do not have to ask.
+func Lands(list []wire.Folder, repo string) bool {
+	return slices.ContainsFunc(list, func(f wire.Folder) bool {
+		return slices.ContainsFunc(f.Always[""], func(k string) bool { return strings.EqualFold(k, kinds.Land+repo) })
+	})
+}
+
+// HasAll reports whether an account has it all in a folder: auto mode, all
+// commands, direct work, and a yes for working there and for each right.
+func HasAll(f *wire.Folder, account, model string) bool {
+	if f == nil || !f.Direct || Level(f, account, model) != wire.Yes || !slices.Contains(f.Always[account], kinds.Any) || !slices.Contains(f.Always[account], kinds.Auto) {
+		return false
+	}
+	r := Of(f, account)
+	return r.Write == wire.Yes && r.Run == wire.Yes && r.Net == wire.Yes && r.Push == wire.Yes
+}
+
 // Same reports whether two lists say the same.
 func Same(a, b []wire.Folder) bool {
 	return slices.EqualFunc(a, b, func(f, g wire.Folder) bool {
@@ -300,7 +330,7 @@ func kind(k string) bool {
 	if k == kinds.Any || k == kinds.Auto || k == kinds.Write || k == kinds.Search || k == kinds.Back {
 		return true
 	}
-	return slices.ContainsFunc([]string{kinds.Run, kinds.Site, kinds.Reach, kinds.Tool, kinds.Issues, kinds.Pulls, kinds.Comments, kinds.Labels, kinds.People}, func(p string) bool { return strings.HasPrefix(k, p) && len(k) > len(p) })
+	return slices.ContainsFunc([]string{kinds.Run, kinds.Site, kinds.Reach, kinds.Tool, kinds.Issues, kinds.Pulls, kinds.Comments, kinds.Labels, kinds.People, kinds.Land}, func(p string) bool { return strings.HasPrefix(k, p) && len(k) > len(p) })
 }
 
 // SayKind tells a person what a kind is.
@@ -320,15 +350,21 @@ func SayKind(k string) string {
 	what, about, _ := strings.Cut(k, " ")
 	return map[string]string{"run": "commands that begin with ", "site": "read from ", "reach": "let commands in the sandbox use ", "tool": "use ",
 		"issues": "open and change issues in ", "pulls": "open and change pull requests in ", "comments": "write comments in ",
-		"labels": "put labels on and off in ", "people": "assign people and ask for reviews in "}[what] + about
+		"labels": "put labels on and off in ", "people": "assign people and ask for reviews in ", "land": "merge, and push to the main branch, in "}[what] + about
 }
 
 var names = map[string]string{wire.Write: "change files", wire.Run: "run commands", wire.Net: "use the internet", wire.Push: "push to the repository", wire.Desk: "use the desktop"}
 
 // Describe tells what differs between two lists, one line for each thing.
 // Workmate shows this to a person instead of the words of an agent.
-func Describe(old, now []wire.Folder, account func(id string) string) []string {
+func Describe(old, now []wire.Folder, name func(id string) string) []string {
 	out := []string{}
+	account := func(id string) string {
+		if id == "" {
+			return "every account"
+		}
+		return name(id)
+	}
 	add := func(f, text string, args ...any) { out = append(out, f+": "+fmt.Sprintf(text, args...)) }
 	for _, f := range old {
 		if Find(now, f.Path) == nil {

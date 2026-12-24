@@ -562,7 +562,8 @@ type Folder struct {
 	Known  map[string][]string          `json:"known,omitempty"`
 	Repos  []string                     `json:"repos,omitempty"` // on GitHub, as owner/name; each has a clone in the folder
 
-	// Per account, the kinds of things that a person approved for good.
+	// Per account, the kinds of things that a person approved for good. Under the
+	// empty name is what counts for all accounts: merging in a project.
 	Always map[string][]string `json:"always,omitempty"`
 
 	// Per account, who switched auto mode off, for as long as it is off.

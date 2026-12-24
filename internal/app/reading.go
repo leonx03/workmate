@@ -100,6 +100,16 @@ func (a *App) mayRead(w work, real string) bool {
 	return err == nil && w.Place != wire.Sandbox && within(folder, real) && !shut(a.hidden(a.Config().Folders, w.Folder, w.Account, w.Real), real)
 }
 
+// readsHome reports whether a session in the sandbox may read a real path of the
+// linked folder where it was started without a question: its account has it all
+// there. That is not leaving the sandbox. What is closed was refused before, and
+// a folder in it keeps its own rules.
+func (a *App) readsHome(w work, real string) bool {
+	folder, err := filepath.EvalSymlinks(w.Folder)
+	f := rights.Around(a.Config().Folders, real)
+	return err == nil && w.Place == wire.Sandbox && within(folder, real) && a.hasAll(w) && f != nil && rights.Level(f, w.Account, w.Real) == wire.Yes
+}
+
 const maxRead = 256 << 10
 
 // readOutside gives a session a file, or the names in a folder, that it cannot
@@ -121,7 +131,7 @@ func (a *App) readOutside(session string, w work, input json.RawMessage) (string
 		return "the user decided that this model may never read here", false
 	}
 	// With all commands let go nothing is kept either, so that it ends with that.
-	if !a.mayRead(w, real) && !a.freeRead(w, real, false) {
+	if !a.mayRead(w, real) && !a.freeRead(w, real, false) && !a.readsHome(w, real) {
 		detail := "read: " + real + "\nsession: " + a.accountName(w.Account) + " in " + w.Folder +
 			"\n\nThis is outside what the session may read. After a yes it may read this, and all that is below it, until the session is deleted. Sign-ins and keys stay closed. The model, and who runs it, sees what it reads."
 		if why := line(q.Reason); why != "" {
