@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"testing"
 	"time"
 
@@ -99,5 +100,33 @@ func TestWhatIsEndedStaysOpen(t *testing.T) {
 	r.emit(wire.Event{Kind: wire.Result, ID: "t", OK: true})
 	if len(seen) != 2 || r.gauge.loose() {
 		t.Errorf("one that did finish counts: %q", seen)
+	}
+}
+
+// What Claude Code calls its conversation goes with each question, because a
+// session may read what was kept for that one. The tool cannot say it.
+func TestAQuestionNamesTheConversation(t *testing.T) {
+	for _, may := range []string{wire.Yes, wire.Asks} {
+		var decided, kinds []string
+		h := &Host{
+			Decide: func(_ string, a Action) string { decided = append(decided, a.Conversation); return may },
+			Kinds:  func(_ string, a Action) []string { kinds = append(kinds, a.Conversation); return nil },
+		}
+		out, in := io.Pipe()
+		go io.Copy(io.Discard, out)
+		r := &run{host: h, session: "s", folder: t.TempDir(), stdin: in, asks: map[string]question{}}
+		c := &claude{r: r}
+		for _, l := range []string{
+			`{"type":"system","subtype":"init","session_id":"one"}`,
+			`{"type":"control_request","request_id":"1","request":{"subtype":"can_use_tool","tool_name":"Read","input":{"file_path":"/x","session_id":"other","Conversation":"other"}}}`,
+			`{"type":"system","subtype":"init","session_id":"two"}`,
+			`{"type":"control_request","request_id":"2","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}}`,
+		} {
+			c.handle([]byte(l), func(wire.Event) {})
+		}
+		in.Close()
+		if !slices.Equal(decided, []string{"one", "two"}) || may == wire.Asks && !slices.Equal(kinds, decided) {
+			t.Errorf("%s: decided about %q, kinds of %q", may, decided, kinds)
+		}
 	}
 }

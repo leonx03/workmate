@@ -485,14 +485,11 @@ func (a *App) decide(session string, act agent.Action) string {
 		if level == wire.No || !boxed && stays(list, w) && kinds.GitHub(act.Command) {
 			return wire.No
 		}
-		if a.auto(w) && (boxed || !a.touchy(w, act.Command) && !a.hard(session, w, act)) {
-			return wire.Yes
-		}
-		if a.auto(w) && (boxed || !a.touchy(w, act.Command) && !a.hard(session, w, act)) {
+		if a.auto(w) && (boxed || !a.touchy(session, w, act) && !a.hard(session, w, act)) {
 			return wire.Yes
 		}
 		free := boxed || a.granted(w, []string{kinds.Any})
-		if level == wire.Yes && free && (boxed || !a.delicate(w, act.Command)) {
+		if level == wire.Yes && free && (boxed || !a.delicate(session, w, act)) {
 			return wire.Yes
 		}
 		if a.granted(w, a.kindsOf(session, act)) {
@@ -517,7 +514,7 @@ func (a *App) decide(session string, act agent.Action) string {
 		for _, p := range act.Paths {
 			// Elsewhere it goes through read_outside, so that a person is
 			// asked once, with the place it is really about.
-			if real, err := realPath(p); err != nil || !filepath.IsAbs(p) || !a.mayRead(w, real) {
+			if real, err := realPath(p); err != nil || !filepath.IsAbs(p) || !a.mayRead(w, real) && !a.ownPlace(session, w, act, p, false) {
 				return wire.No
 			}
 		}

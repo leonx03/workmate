@@ -80,6 +80,8 @@ type Action struct {
 	Power   bool   // that is for PowerShell
 	Dir     string // where it runs, if that is not the folder of the session
 	URL     string // for wire.Net
+
+	Conversation string // of Claude Code, as the program itself calls it
 }
 
 // Tool is something an agent can ask of Workmate.

@@ -364,6 +364,7 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 	var kinds []string
 	if !strings.HasPrefix(l.Request.Tool, "mcp__workmate__") { // those ask by themselves
 		act := action(l.Request.Tool, l.Request.Input, r.folder)
+		act.Conversation = c.conversation
 		if may = r.decide(act); may == wire.Asks {
 			kinds = r.kinds(act)
 		}
