@@ -324,7 +324,7 @@ A session with its own copy stands under the folder that the copy was made from.
 
 A session says at its top where it works: the real folder on the computer, in the sandbox or directly, where its own copy is, on which branch, and from which branch and commit that copy was made.
 
-**Each sidebar folds by itself**, with its button or with Alt+1 and Alt+2, and each device remembers that. Folded, the first keeps two letters for each folder and the second the name of what is open, both with how many sessions wait for a human. Under 1024 px there is room for one open sidebar, and under 1500 px too while a preview is open. That choice is kept apart, so a wide window is as you left it. On a phone they are pages after each other: the folders, what is in one, and the session, and the back button goes the same way.
+**Each sidebar folds by itself**, with its button or with Alt+1 and Alt+2, and each device remembers that. Folded, the first keeps two letters for each folder and the second the name of what is open, both with how many sessions wait for a human. Under 1080 px there is room for one open sidebar, and under 1500 px too while a preview is open. That choice is kept apart, so a wide window is as you left it. On a phone they are pages after each other: the folders, what is in one, and the session, and the back button goes the same way.
 
 News does not take away the focus, the place in a sidebar or what is unfolded. The arrow keys walk through a sidebar and to the one beside it. With 300 sessions in 40 folders, drawing both takes less than 50 ms.
 

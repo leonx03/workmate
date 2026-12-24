@@ -358,7 +358,7 @@ let at = load('at', ''), byHand = false; // what the second one shows, and wheth
 // Which are open, on this device. A narrow window has room for one, and keeps
 // its own choice, so it does not change that of a wide one.
 const bars = {a: true, b: true, narrow: 'b', ...load('bars', {})};
-const tight = () => innerWidth < (document.body.classList.contains('pre') ? 1500 : 1024);
+const tight = () => innerWidth < (document.body.classList.contains('pre') ? 1500 : 1080);
 const isOpen = id => PHONE.matches || (tight() ? bars.narrow === id : bars[id]);
 function turn(id, on = !isOpen(id)) {
   if (tight()) bars.narrow = on ? id : ''; else bars[id] = on;

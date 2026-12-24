@@ -246,7 +246,9 @@ const states = {
   }},
   'bars-folders-only': {on: 'window', at: 's/s2', width: 1200, act: p => p.keyboard.press('Alt+2')},
   'bars-sessions-only': {on: 'window', at: 's/s2', width: 1200, data: d => { d.state.devices.push({id: 'p2', name: 'tablet', owner: 'me@example.com', waiting: true}) }, act: p => p.getByRole('button', {name: 'Fold the folders'}).click()},
-  'bars-1024': {on: 'window', at: 's/s1', width: 1024},
+  'bars-1024': {on: 'window', at: 's/s1', width: 1024, act: async p => {
+    const w = (await p.locator('main').boundingBox()).width; if (w < 600 || !await p.locator('#side.thin').count()) throw new Error(`the conversation has ${w} px`);
+  }},
   // A narrow window has room for one, and forgets nothing of the wide one.
   'bars-narrow-folders': {on: 'window', at: 's/s1', act: async p => {
     if (!await p.locator('#side.thin').count() || await p.locator('#sub.thin').count()) throw new Error('not one of the two');
