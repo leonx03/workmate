@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
-	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -39,7 +38,7 @@ func setTemp(t *testing.T, temp string) string {
 func newClearing(t *testing.T) clearing {
 	t.Helper()
 	a, dir, _ := direct(t)
-	if err := a.Change("me", true, false, always(dir, kinds.Auto, wire.Yes)); err != nil {
+	if err := a.Change("me", true, false, onward(dir)...); err != nil {
 		t.Fatal(err)
 	}
 	ownTemp(t, filepath.Dir(dir))
@@ -155,7 +154,8 @@ func TestAfterAPlainDeletion(t *testing.T) {
 	folder(t, x.home, ".ssh")
 	x.goes("rm -rf build && ./x $y", "rm -rf build; npm test > log 2>&1", "rm -rf build\nfor f in *; do ./x $f; done", "rm -rf build && rm -rf dist && ./x $(y)", "rm -rf build && ln -s /opt l", "rm -rf build && ./x && rm -rf dist", "rm -rf build & ./x", "rm -rf build; mv /opt/x l", "rm -rf build && ./x && rm -rf dist/sub")
 	x.in(x.copy, wire.Yes, true, "Remove-Item -Recurse build; ./x.ps1 $y")
-	x.asks("rm -rf build && sudo x", "rm -rf build && git push --force", "rm -rf build && gh pr merge 3", "rm -rf build; cat ~/.ssh/id", "rm -rf build; rm -rf $x")
+	x.goes("rm -rf build && sudo x")
+	x.asks("rm -rf build && git push --force", "rm -rf build && gh pr merge 3", "rm -rf build; cat ~/.ssh/id", "rm -rf build; rm -rf $x")
 }
 
 // What is in a folder for temporary files goes, but not all of it at once, and

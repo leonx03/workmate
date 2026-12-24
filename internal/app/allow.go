@@ -26,6 +26,20 @@ func (a *App) kindsOf(session string, act agent.Action) []string {
 	}
 	switch act.What {
 	case wire.Write:
+		if a.free(w) {
+			folders := []*wire.Folder{}
+			for _, p := range act.Paths {
+				real, err := realPath(p)
+				if f := rights.Around(list, real); err != nil {
+					return nil
+				} else if f != nil && f != here && a.inFolder(w, f, false) == wire.Asks {
+					folders = append(folders, f)
+				}
+			}
+			if len(folders) > 0 {
+				return kindsIn(folders)
+			}
+		}
 		// Only the files of the session, and not where other rules count.
 		for _, p := range act.Paths {
 			if !a.inside(w, session, p) && !a.ownFile(session, w, p) {
@@ -42,9 +56,9 @@ func (a *App) kindsOf(session string, act agent.Action) []string {
 			return []string{kinds.Write}
 		}
 	case wire.Run:
-		if a.hasAll(w) {
-			if why, land := a.toOthers(w, act, w.Place == wire.Sandbox); why != "" {
-				return land
+		if w.Place == wire.Sandbox || a.free(w) {
+			if why, later := a.holds(session, w, act); why != "" {
+				return later
 			}
 		}
 		at := kinds.Where{Power: act.Power, Dir: act.Dir}
@@ -108,35 +122,19 @@ func (a *App) nearby(list []wire.Folder, w work, session, dir string) func(strin
 	}
 }
 
-// auto reports whether a session works in auto mode: what would ask goes on,
-// except what is hard to undo. What is never stays never.
+// auto reports whether what would ask goes on by itself for a session: putting
+// files back, remembering, and issues and comments at GitHub. A right that is on
+// ask keeps asking, and what is never stays never.
 func (a *App) auto(w work) bool {
 	f := rights.Around(a.Config().Folders, w.Folder)
-	return f != nil && slices.Contains(f.Always[w.Account], kinds.Auto)
-}
-
-// hard says why a command, directly on the computer, asks also in auto mode, or
-// nothing if it does not. In the sandbox there is a wall, so there it does not
-// matter.
-func (a *App) hard(session string, w work, act agent.Action) string {
-	c := act.Command
-	switch own := w.Dir == "" || w.Dir == w.Folder; { // the user's own files, and not a copy
-	case kinds.Hard(c, act.Power) != "":
-		return "it looks risky: " + kinds.Hard(c, act.Power)
-	case own && kinds.Loses(c):
-		return "it looks as if it throws away work that is not committed"
-	case kinds.Pushes(c, act.Power) && (own && a.mayPush(w) != wire.Yes || a.mayPush(w) == wire.No):
-		return whyPush
-	}
-	if !a.spares(session, w, act) {
-		return "it deletes or moves something, and that is not surely the session's own"
-	}
-	return ""
+	return f != nil && rights.GoesOn(f, w.Account)
 }
 
 const (
 	whyPush  = "it looks as if it pushes, and that is not on yes here"
 	whyMerge = "it looks as if it merges at GitHub"
+	whyRule  = "this folder has a rule of its own that asks: "
+	whyNever = "it looks as if it pushes or merges, and that is never allowed there"
 )
 
 // why says in a few words which rule makes that something asks, for a person to
@@ -145,21 +143,19 @@ func (a *App) why(session string, act agent.Action) string {
 	w := a.works.get(session)
 	switch act.What {
 	case wire.Run:
-		switch {
-		case w.Place == wire.Sandbox:
-			if a.hasAll(w) {
-				why, _ := a.toOthers(w, act, true)
+		if w.Place != wire.Sandbox {
+			if why := a.refused(w, act); why != "" {
 				return why
 			}
-		case a.free(w):
-			return a.sendsOut(w, act)
-		case a.auto(w):
-			if why := a.touchy(session, w, act); why != "" {
-				return why
-			}
-			return a.hard(session, w, act)
+		}
+		if w.Place == wire.Sandbox || a.free(w) {
+			why, _ := a.holds(session, w, act)
+			return why
 		}
 	case wire.Write:
+		if folders := about(a.kindsOf(session, act), kinds.Folder); len(folders) > 0 {
+			return whyRule + strings.Join(folders, ", ")
+		}
 		if slices.ContainsFunc(act.Paths, func(p string) bool { return !a.inside(w, session, p) && !a.ownFile(session, w, p) }) && !a.free(w) {
 			return "this is outside the files of the session"
 		}
@@ -182,19 +178,34 @@ func (a *App) approved(w work, list []string, auto bool) bool {
 	})
 }
 
-// free reports whether a person let everything of this session go on directly on
-// the computer: all commands, in the folder with the rules, with yes for running
-// commands and changing files. The sandbox has no such thing.
-func (a *App) free(w work) bool {
+// free reports whether commands of this session go on directly on the computer.
+// The sandbox has no such thing.
+func (a *App) free(w work) bool { return w.Place != wire.Sandbox && a.hasAll(w) }
+
+// hasAll reports whether commands directly on the computer go on for the account
+// of a session in its folder. Then nothing asks but what holds says. It is also
+// so for a session in the sandbox.
+func (a *App) hasAll(w work) bool {
 	f := rights.Around(a.Config().Folders, w.Folder)
-	return f != nil && w.Place != wire.Sandbox && freeIn(f, w.Account)
+	return f != nil && f.Direct && freeIn(f, w.Account)
 }
 
-// hasAll reports whether the account of a session has it all in its folder. Then
-// nothing asks but what goes out to others; see toOthers. It is also so for a
-// session in the sandbox.
-func (a *App) hasAll(w work) bool {
-	return rights.HasAll(rights.Around(a.Config().Folders, w.Folder), w.Account, w.Real)
+// everything reports whether a person once let all commands of the account go on,
+// so also those that delete.
+func (a *App) everything(w work) bool {
+	f := rights.Around(a.Config().Folders, w.Folder)
+	return f != nil && slices.Contains(f.Always[w.Account], kinds.Any)
+}
+
+// hasRights reports whether direct work is on in the folder of a session, and its
+// account has a yes for each right.
+func (a *App) hasRights(w work) bool {
+	f := rights.Around(a.Config().Folders, w.Folder)
+	if f == nil || !f.Direct {
+		return false
+	}
+	r := rights.Of(f, w.Account)
+	return r.Write == wire.Yes && r.Run == wire.Yes && r.Net == wire.Yes && r.Push == wire.Yes
 }
 
 const (
@@ -202,7 +213,7 @@ const (
 	whyLand    = "it merges or pushes to the main branch, and that can go live by itself"
 )
 
-// toOthers says why a command of an account that has it all asks anyway, or
+// toOthers says why a command asks that would go on by itself, or
 // nothing if it does not: it looks like a release, or it merges or pushes to the
 // main branch of a project where nobody said that this may always go on. For the
 // last it gives the kinds that a person can approve. In the sandbox there is no
@@ -329,7 +340,7 @@ func landing(ctx context.Context, g kinds.Landing, usual string) (repos []string
 
 func freeIn(f *wire.Folder, account string) bool {
 	r := rights.Of(f, account)
-	return slices.Contains(f.Always[account], kinds.Any) && r.Run == wire.Yes && r.Write == wire.Yes
+	return rights.GoesOn(f, account) && r.Run == wire.Yes && r.Write == wire.Yes
 }
 
 // freeRead reports whether the reading tools may go to a place outside the
@@ -340,40 +351,84 @@ func (a *App) freeRead(w work, real string, below bool) bool {
 	if !a.free(w) || shut(a.closed(), real) || below && len(a.closedIn(real)) > 0 {
 		return false
 	}
-	yes := func(f *wire.Folder) bool { return rights.Level(f, w.Account, w.Real) == wire.Yes }
+	yes := func(f *wire.Folder) bool {
+		level := rights.Level(f, w.Account, w.Real)
+		return level == wire.Yes || level == wire.Asks && a.letInto(w, f)
+	}
 	if f := rights.Around(list, real); f != nil && !yes(f) {
 		return false
 	}
 	return !below || !slices.ContainsFunc(list, func(f wire.Folder) bool { return under(real, f.Path) && !yes(&f) })
 }
 
-// sendsOut says why a command, directly on the computer, asks also if all others
-// do not, or nothing if it does not: it looks as if it pushes, or merges at
-// GitHub, and the account has no yes for pushing. For who has it all it is what
-// toOthers says. A command can hide that; there is no wall.
-func (a *App) sendsOut(w work, act agent.Action) string {
-	if a.hasAll(w) {
-		if why, _ := a.toOthers(w, act, false); why != "" {
-			return why
-		}
+// refused says why a command directly on the computer may never go on, or nothing
+// if it may: it pushes or merges where that is never allowed, or it names a
+// linked folder where this account may not work.
+func (a *App) refused(w work, act agent.Action) string {
+	if a.mayPush(w) == wire.No && len(kinds.Landings(act.Command, startOf(w, act))) > 0 || a.pushThere(w, act) == wire.No {
+		return whyNever
 	}
-	switch {
-	case a.mayPush(w) == wire.Yes:
-	case kinds.Pushes(act.Command, act.Power):
-		return whyPush
-	case kinds.Merges(act.Command, act.Power):
-		return whyMerge + ", and pushing is not on yes here"
+	if to, folders := a.named(w, act); to == wire.No {
+		return "this account may not do that in " + pathsOf(folders)
 	}
 	return ""
 }
 
-// touchy says why a command, directly on the computer, asks also in auto mode, or
-// nothing if it does not: it looks as if it merges or uses a place with
-// sign-ins. Some files of the session itself are in a closed place, but may be
-// used; see ownPlace. What a command only says is no use.
+// holds says why a command asks although those of the session go on by
+// themselves, or nothing if it does not ask. With later a person can approve it
+// for longer than once. In the sandbox only a release asks, and only where
+// agents go on by themselves. A command can hide all of this; there is no wall.
+func (a *App) holds(session string, w work, act agent.Action) (why string, later []string) {
+	boxed := w.Place == wire.Sandbox
+	if a.hasAll(w) || boxed && (a.mode() != wire.ModeAsk || a.everything(w) && a.hasRights(w)) {
+		if why, later = a.toOthers(w, act, boxed); why != "" && later == nil {
+			return why, nil
+		}
+	}
+	if boxed {
+		return why, later
+	}
+	if a.mayPush(w) != wire.Yes {
+		if kinds.Pushes(act.Command, act.Power) {
+			return whyPush, nil
+		} else if kinds.Merges(act.Command, act.Power) {
+			return whyMerge + ", and pushing is not on yes here", nil
+		}
+	}
+	if x := a.touchy(session, w, act); x != "" {
+		return x, nil
+	}
+	if x := a.deletes(session, w, act); x != "" {
+		return x, nil
+	}
+	if to, folders := a.named(w, act); to != wire.Yes {
+		if later = append(later, kindsIn(folders)...); why == "" {
+			why = whyRule + pathsOf(folders)
+		}
+	}
+	return why, later
+}
+
+// deletes says why a command asks because of what it deletes, or nothing if it
+// does not.
+func (a *App) deletes(session string, w work, act agent.Action) string {
+	switch {
+	case a.everything(w):
+	case w.shared() && kinds.Loses(act.Command): // the user's own files, and not a copy
+		return "it looks as if it throws away work that is not committed"
+	case !a.spares(session, w, act):
+		return "it deletes or moves something, and that is not surely the session's own"
+	}
+	return ""
+}
+
+// touchy says why a command asks because it names a place with sign-ins, or
+// nothing if it does not. That ends when a person confirms how agents work here.
+// Some files of the session itself are in a closed place, but may be used; see
+// ownPlace. What a command only says is no use.
 func (a *App) touchy(session string, w work, act agent.Action) string {
-	if kinds.Merges(act.Command, act.Power) {
-		return whyMerge
+	if a.Config().Chosen || a.everything(w) {
+		return ""
 	}
 	home, _ := os.UserHomeDir()
 	flat := func(s string) string {
@@ -392,6 +447,16 @@ func (a *App) touchy(session string, w work, act agent.Action) string {
 		}
 	}
 	return ""
+}
+
+// about gives what kinds of one sort are about.
+func about(list []string, sort string) (out []string) {
+	for _, k := range list {
+		if x, ok := strings.CutPrefix(k, sort); ok {
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 var errNoKind = errors.New("this question is not open here any more, or it can only be approved once")

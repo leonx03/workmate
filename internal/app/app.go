@@ -50,6 +50,8 @@ type Config struct {
 	VPN      *VPN            `json:"vpn,omitempty"`
 	Cut      *int64          `json:"cut,omitempty"`     // the last narrowing from the server; nothing before the first connection
 	Asking   bool            `json:"asking,omitempty"`  // the rights know of asking first; before that, who was not in them might not work
+	Mode     string          `json:"mode,omitempty"`    // how agents work here: wire.ModeAuto, ModeAsk or ModeSandbox; nothing from before there was a choice
+	Chosen   bool            `json:"chosen,omitempty"`  // a person confirmed that
 	Far      bool            `json:"far,omitempty"`     // sessions elsewhere may ask things of this computer
 	Deleted  []Deleted       `json:"deleted,omitempty"` // folders that can be put back
 	Pending  []wire.Cut      `json:"pending,omitempty"` // narrowings that the server does not know yet
@@ -151,6 +153,12 @@ func Open(opt Options) (*App, error) {
 		a.cfg.Folders = rights.Clone(a.cfg.Folders)
 		keepOut(a.cfg.Folders, a.cfg.Accounts)
 		a.cfg.Asking = true
+		if err := a.save(); err != nil {
+			return nil, err
+		}
+	}
+	if a.cfg.Mode == "" {
+		a.firstMode()
 		if err := a.save(); err != nil {
 			return nil, err
 		}

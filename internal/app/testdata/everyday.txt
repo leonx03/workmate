@@ -123,7 +123,7 @@ asks went 3 | git checkout main && git branch -D fix
 goes went | git branch --list 'fix*'
 goes went | git worktree list
 asks went 1 | git worktree remove ../two
-goes went | git push
+goes went | git push origin fix
 goes went | curl -s https://a.example.com/x.json | jq .
 goes went | cat x.log | grep a | sort | uniq | head | tail -2 | wc -l
 asks asked | sudo rm -rf build

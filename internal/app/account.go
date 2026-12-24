@@ -57,7 +57,12 @@ func (a *App) AddAccount(ctx context.Context, x agent.Account) (string, error) {
 		}
 	}
 	a.readUsage(ctx, x)
-	return x.ID, a.change(func(c *Config) { c.Accounts = append(slices.Clone(c.Accounts), x) })
+	a.setup.Lock()
+	defer a.setup.Unlock()
+	s := a.setting() // it follows that, but for folders that are only for others
+	s.Accounts[x.ID] = x.Kind == wire.Own
+	now := rights.Fill(a.Config().Folders, s)
+	return x.ID, a.change(func(c *Config) { c.Accounts, c.Folders = append(slices.Clone(c.Accounts), x), now })
 }
 
 // RemoveAccount makes Workmate forget an account. The sign-in itself stays
@@ -81,6 +86,7 @@ func (a *App) RemoveAccount(id string) error {
 			delete(f.Known, id)
 			delete(f.Always, id)
 			delete(f.Off, id)
+			delete(f.Set, id)
 		}
 	})
 }

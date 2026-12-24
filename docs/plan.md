@@ -97,17 +97,17 @@ The app also keeps `workmate.log` in its data folder: start, stop, link up and d
 
 **What a new session begins with.** For each folder you can choose the model with its account and effort, where the session works, and its kind: ordinary or manager. It is only what the page of a new session starts from, and you can still choose something else there. A folder without a choice of its own follows the nearest folder around it that has one, as a whole. The server keeps it by the [name](#linking-folders) of the folder, with accounts by kind and name, so it counts on every computer. It gives no rights: what the rules do not allow, or a model that is not there, is passed over, and another account never takes its place without a word on that page. An agent cannot change it, and a session that a coordinator starts does not use it.
 
-**A folder follows the one around it.** The rights of a folder are its own, or those of the nearest folder around it that has its own. In **Settings, Folders** you give a folder its own rules. They begin as a copy, and a later change around it does not reach them. Taking own rules away counts as giving more if the folder around it allows more. A session higher up keeps to the rules of the folders below when it changes files there directly on the computer: what is [never](#yes-ask-first-or-never) there gets a no, and what asks first there asks for each change.
+**A folder follows the one around it.** The rights of a folder are its own, or those of the nearest folder around it that has its own. In **Settings, Folders** you give a folder its own rules. From then on [what you set there](#how-agents-work-on-a-computer) counts there, and all else still follows. Taking own rules away counts as giving more if the folder around it allows more. A session higher up keeps to the rules of the folders below when it changes files there directly on the computer: what is [never](#yes-ask-first-or-never) there gets a no, and what asks first there asks for each change.
 
 **Not a way out.** The app checks the folder of a session by its real path, for each message: a link, `..`, or a folder of git or of Workmate itself does not count as a folder in the work folder.
 
-The work folder begins with the sandbox on and direct work off. Your own models may work there: files and commands in the sandbox go without a question, the internet and pushing ask. Outside accounts ask first. Rights per connector come with [Connectors](#connectors).
+What nobody set goes by [how agents work on the computer](#how-agents-work-on-a-computer). Until a person chose that, the work folder begins with the sandbox on and direct work off. Your own models may work there: files and commands in the sandbox go without a question, the internet and pushing ask. Outside accounts ask first. Rights per connector come with [Connectors](#connectors).
 
 | | In the sandbox | Directly on the computer |
 | --- | --- | --- |
 | Read files | In its own copy. Elsewhere [only after a yes](#reading) | In the folder and all that is below it. Elsewhere [only after a yes](#reading) |
-| Change files | In its own copy, nowhere else | In its own copy, and in the folder for its own loose files. Elsewhere, and in the files of git itself, it asks, unless you let [all commands](#all-commands) go |
-| Run commands | Yes means without a question: the sandbox is the wall | Asks, also with yes, because there is no wall, unless you approved [its kind](#not-asking-again). Claude Code runs a command that only reads in the folder itself without a question |
+| Change files | In its own copy, nowhere else | In its own copy, and in the folder for its own loose files. Elsewhere, and in the files of git itself, it asks, unless commands [go on by themselves](#how-agents-work-on-a-computer) |
+| Run commands | Yes means without a question: the sandbox is the wall | Asks, also with yes, because there is no wall, unless agents [go on by themselves](#how-agents-work-on-a-computer) or you approved [its kind](#not-asking-again). Claude Code runs a command that only reads in the folder itself without a question |
 | Use the internet | No means closed. Ask means once for each host and session | Only for the agent's own tools; a command that you approve can do it anyway |
 | Push | Through Workmate only. The sign-in stays outside | Through Workmate, or with a command that you approve |
 
@@ -116,6 +116,36 @@ A command can change files, so it never gets more than the right to change files
 Switching off the sandbox or direct work therefore stops the sessions that are at work there, also in the middle of a turn. The page first says how many that are, and a no changes nothing. It counts the folders inside that follow the folder, and for direct work also other computers that are on and have the folder, because that counts there too. The same session goes on with your next message once that place is allowed again.
 
 Taking own rules away and putting the setup back say the same if a place to work goes away with it. Not counted there: sessions that stop because their account or model gets less. Nowhere counted: a session whose turn has ended. Its agent goes too, and a command that it left running in the background ends with it, within some 10 seconds. The app cannot tell such a command from the helpers of the agent itself.
+
+### How agents work on a computer
+
+One choice for each computer, on top of **Settings** in its own window. It counts for all folders, accounts and models, also those that come later.
+
+| Where nobody set anything | Go on by themselves | Ask first | Only in the sandbox |
+| --- | --- | --- | --- |
+| Where sessions work | in the sandbox and directly | in the sandbox | in the sandbox, also where a folder says otherwise |
+| Starting with an account or model | goes on | asks once in each session | goes on |
+| Changing files, commands in the sandbox | go on | go on; in a home folder or on a whole disk they ask | go on |
+| The internet, pushing | go on | ask | go on |
+| Commands directly on the computer | go on, unless one of the four rights asks there | ask | not possible |
+| [Use from sessions](#another-computer-from-a-session) | on | stays as it was | off |
+
+- **Only a person in the window of that computer chooses.** No agent can propose it, and no phone and no server can change it. The first one asks once more, because there is no wall directly on the computer.
+- **What a person set in a folder counts there, under each choice.** Such a thing has a mark. All that has no mark follows the nearest folder around it that has one for it, or else the choice. A yes that says the same as that is no rule. The list on top of Settings shows each folder with a rule, with a button to take the rules away. Taking one away can give more, so it is only possible there.
+- **A folder only for some accounts** stays that: an account that is added later gets never there.
+- **From elsewhere.** A session keeps to the rules of another linked folder. What is never there is refused, without a question. What asks there asks, and a person can say yes to it for that session. So does a folder that is only in the sandbox, or where commands ask, for a session directly on the computer. This also counts for a command that names a path in that folder, as far as the text shows it. The message of a commit and a text to look for do not count. **It is no wall**, as with all that goes directly on the computer.
+- **What still asks** when they go on by themselves is under [who goes on by themselves](#who-goes-on-by-themselves).
+
+**How it is kept.** `mode` and `chosen` are in the configuration of the app. The marks are in `set` of each folder, by account, and under the empty name for the folder itself. The app fills in all the rest in the same list of folders as before. So what looks up a right, an older server and an older page have nothing to do with this.
+
+**The first start with this.** A computer that was there already gets the choice that fits it, once:
+
+- Go on by themselves, if an account had it all in the work folder: direct work, auto mode, all commands, and yes for everything. Else Ask first.
+- Nobody gets more by that. Each never stays never, and what differs from the choice gets a mark. Who asked first there, or was not set, still asks first.
+- Auto mode without all commands lets commands directly on the computer ask, because auto mode now means that they go on.
+- **It is not confirmed until a person presses Continue** or chooses something else. Until then a new account or folder begins as it did, Use from sessions stays as it was, and a command that names a place with sign-ins asks. After it, such a command goes on where commands go on, so also in another folder. The file tools never reach those places.
+
+The history of the setup keeps the choice too, and Put back puts it back. A line from before there was a choice comes back with marks under the choice of now.
 
 ### Not asking again
 
@@ -126,23 +156,22 @@ An approval can count for longer than once. A question then says in plain words 
 - **A kind is not the exact text**, because agents write each command a little differently. It is the program, with its first word if that matters (`git fetch`, `npm run build`), a site to read from, a tool of a connected service, changing the files of the session, putting files from the sandbox in the folder, or one sort of change in one repository [at GitHub](#github).
 - **All parts must be fine.** Workmate reads the command as the shell would. Each command in it needs a kind that you approved. What it cannot tell beforehand is asked each time: the output of another command as an argument, variables from elsewhere, writing to a file with `>`, another shell in it, programs that start what is in their arguments, and `curl` that sends or saves something. In PowerShell it only follows plain words and quotes.
 - Directly on the computer, all paths in the command must also be in the folder of the session or in that for temporary files, and not in a place with sign-ins. What asks first or is never in a folder below stays so.
-- Pushing with a command, everything of `gh` directly on the computer that does more than read, and merging have no kind. Only for [who has it all](#who-has-it-all) there is one for merging and pushing to the main branch, per project.
+- Pushing with a command, everything of `gh` directly on the computer that does more than read, and merging have no kind. Only [where commands go on](#who-goes-on-by-themselves) there is one for merging and pushing to the main branch, per project.
 - **All commands** can go without a question too: see [below](#all-commands). That also counts for [the use of this computer from a session](#another-computer-from-a-session).
 
 **This is not a wall.** It saves questions; it does not hold a program. `npm test` runs whatever the project says, and an agent can write that. Directly on the computer such a command can reach everything that you can, also the rights that Workmate keeps there. Only the sandbox is a wall.
 
 #### All commands
 
-For one account in one folder you can switch on **All commands directly on the computer**. It is for work that has to go on for hours while nobody is there. It means what it says, and it counts while running commands and changing files are both on yes:
+For one account in one folder you can switch on **All commands directly on the computer**. It does what [auto mode](#auto-mode) does there, and switches that on too. On top of it, a command that deletes or that names a place with sign-ins and keys goes on. Nobody looks first. It counts as long as none of the four rights asks, and running commands and changing files are both on yes.
 
-- Every command directly on the computer goes on, also one that merges, deletes, or names a place with sign-ins and keys. Nobody looks first.
 - The file tools of the agent, and `read_outside`, also read and write outside the folder of the session. They still refuse sign-ins and keys, and a folder where this account may never work. A linked folder where it asks first keeps asking.
-- The merge tool of a [coordinator](#coordinator-and-manager) merges without a question where pushing is on yes: for the coordinator, and in the folder of the pull request, which needs this switch too. A coordinator in the sandbox still asks. For [who has it all](#who-has-it-all) it goes by the project instead.
+- The merge tool of a [coordinator](#coordinator-and-manager) goes by [the project](#who-goes-on-by-themselves), where pushing is on yes: for the coordinator, and in the folder of the pull request, where commands go on too.
 
 What still asks:
 
 1. Changing rights, instructions, skills and memory. An agent never widens its own rights. Remembering things goes on by itself only in [auto mode](#auto-mode).
-2. Pushing and merging where pushing is not on yes, also with a command, as far as Workmate can see that.
+2. A release, and a merge or a push to the main branch, as [below](#who-goes-on-by-themselves).
 3. Whether an account or model may work here at all, and starting a session with less of a wall.
 4. What is about others: a tool of a connected service, another computer, a private file, and what a private session tells others.
 5. The internet, for the agent's own tools, if that is on ask.
@@ -150,14 +179,16 @@ What still asks:
 
 What is on never stays never, and a folder that is [only on this computer](#only-on-this-computer) stays that. A deeper folder with rules of its own has a switch of its own. Only a person can switch it on, in the window of that computer; any device can switch it off, and that counts at once. In the sandbox nothing changes, except that a session there can ask once whether it may leave it, to [use this computer](#another-computer-from-a-session).
 
-#### Who has it all
+#### Who goes on by themselves
 
-An account *has it all* in a folder if auto mode, all commands and direct work are on there, and it has yes for working there, for changing files, commands, the internet and pushing. Its sessions there go on by themselves. For everyone else nothing of this counts. A command goes in this order:
+Commands of an account go on in a folder if auto mode and direct work are on there, changing files and commands are on yes, and the internet and pushing do not ask. That is so everywhere with [Go on by themselves](#how-agents-work-on-a-computer), where nobody set something else. A command directly on the computer goes in this order:
 
-1. What is never is refused. A push or a merge follows the right to push of the linked folder where it runs, also if that is another one than the folder of the session.
-2. **A release to production asks, each time.** Also in the sandbox. It cannot be approved for good.
+1. What is never is refused, and the agent hears why. A push or a merge follows the right to push of the linked folder where it runs, also if that is another one than the folder of the session. So does a command that names a folder where the account may not work.
+2. **A release to production asks, each time.** Also in the sandbox, unless the choice is Ask first and the account does not go on there. It cannot be approved for good.
 3. **A merge of a pull request, and a push to the main branch, ask until a person chooses Always for that project.** Workmate cannot know whether a merge goes live by itself, because a host can watch the repository from outside. So it asks that: "Does a merge in owner/name go live by itself? Then approve it once each time. If not, choose Always and it never asks here again."
-4. All else goes on: deleting, a command that names a place with sign-ins, pushing another branch, also by force, and opening a pull request.
+4. A command that names a [folder with a rule of its own](#how-agents-work-on-a-computer) asks if that folder asks.
+5. Without all commands, [some deleting](#deleting-in-auto-mode) asks, and so does a command that names a place with sign-ins until a person confirmed the choice.
+6. All else goes on, such as pushing another branch, also by force, and opening a pull request.
 
 - **What a release is** stands in one list, `internal/kinds/release.go`: publishing a package or an image, changing infrastructure, a deploy to a host, a script of the project that is called `deploy`, `release` or `publish`, a release or a workflow at GitHub, and pushing a tag. Not with `--dry-run`, and not if the name of the script has `preview`, `staging`, `dev` or `test` in it. It looks at each program with its own words, so a message or a `grep` with such a word does not ask.
 - **The main branch** is the one that `origin/HEAD` names, or else `main` or `master`. A merge of a pull request counts whatever branch it goes to. A push of which the branch cannot be told counts too. `HEAD`, and a question to git for the current branch such as `$(git branch --show-current)`, is the branch that the folder is on, so that asks only on the main branch.
@@ -170,19 +201,17 @@ This reads the text of a command, so it is no wall. Only the sandbox is one.
 
 ### Auto mode
 
-For one account in one folder you can switch on **auto mode**. What would ask then goes on by itself, the same for Claude, ChatGPT and own models: commands, files of the session, the internet, pushing its own branch, putting files back, remembering things, and issues, pull requests, comments and labels at GitHub. What is on never stays never, and so do places with sign-ins.
+For one account in one folder you can switch on **auto mode**. It is on everywhere with [Go on by themselves](#how-agents-work-on-a-computer). What would ask then goes on by itself, the same for Claude, ChatGPT and own models: commands, also directly on the computer, files, putting files back, remembering things, and issues, pull requests, comments and labels at GitHub. **As long as changing files, commands, the internet or pushing is on ask, it does not count**, and the page says which one it is. What is on never stays never, and the file tools keep out of places with sign-ins.
 
 A person still decides on:
 
-1. Merging, deleting a branch at GitHub, and a tool of a connected service.
-2. Reading or writing outside the files of the session, in a folder below with rules of its own, and private files.
+1. What asks for [who goes on by themselves](#who-goes-on-by-themselves): a release, the main branch, and a folder with a rule of its own.
+2. Deleting a branch at GitHub with the tools of Workmate, a tool of a connected service, and private files.
 3. Rights, skills and instructions, whether an account or model may work here, and what a private session wants to tell others, also as a memory.
-4. Another computer, and starting a session with less of a wall.
-5. Directly on the computer, a command that looks risky: deleting folders, except [some of its own](#deleting-in-auto-mode); moving a folder that is not surely its own; throwing away work that is not committed, anywhere but in the session's copy; throwing away a stash, or a branch by force; pushing by force or from your own folder; the rights of an administrator; settings of the system; something from the internet straight into a shell; publishing; and signing in to another machine.
+4. Leaving the sandbox, another computer that asks, and starting a session with less of a wall.
+5. Directly on the computer, a command that deletes, except [some of its own](#deleting-in-auto-mode).
 
-With [all commands](#all-commands) switched on as well, points 1, 2 and 5 no longer hold for a merge, for places outside the folder, and for commands. For [who has it all](#who-has-it-all) a merge asks per project, and a release asks.
-
-**Words are not enough to ask.** A rule looks at one command at a time, and at what that command does:
+**Words are not enough to ask.** A rule looks at one command at a time, and at what that command does. This counts for a merge where pushing is not on yes, and for a place with sign-ins:
 
 - Only a real merge asks: `gh pr merge`, the address for merging with a method that changes something, and a question to GitHub that merges. Reading whether a pull request can be merged goes on, and so does `git merge-base`.
 - Words of two separate commands do not count together, except where a pipe is what the rule is about.
@@ -195,7 +224,7 @@ Auto mode gives more rights, so it is switched on in the window of that computer
 
 It can still be off where you expect it, and then the page says why: who switched it off and when, that it is on for another account than the one at work (also if Workmate [chose that account](#models)), or that the folder has [rules of its own](#linking-folders) in which it is off.
 
-In the sandbox there is a wall, so there every command goes on. It can then also send what is in its copy to any site; set the internet to never if it must not. Directly on the computer Workmate reads only the text of a command, so a risky one can slip through. The auto modes of the agents themselves let another model of the provider judge each step. Workmate does not use those: own models have none, and the [rights per model](#yes-ask-first-or-never) would not hold for the judge.
+In the sandbox there is a wall, so there every command goes on. It can then also send what is in its copy to any site; set the internet to never if it must not. Directly on the computer Workmate reads only the text of a command, so one that should ask can slip through. The auto modes of the agents themselves let another model of the provider judge each step. Workmate does not use those: own models have none, and the [rights per model](#yes-ask-first-or-never) would not hold for the judge.
 
 #### Deleting in auto mode
 
@@ -235,7 +264,7 @@ You set this per account, for example your Claude account. Under **Per model** y
 
 **Other folders than its own.** The question is about the folder in which the session starts. Repositories that come from a folder around it, and sessions that a coordinator leads in a folder inside it, need a yes there.
 
-**What came later asks first.** A yes for an account holds for the models that it has at that moment. A new model, a new account, and a model that Workmate does not know get no more than a question. The folder shows which models are new, with a button to say yes to those too. Short names such as "opus" mean another model after a release, so the rights go by the full name.
+**What came later asks first**, unless a person [chose that agents go on](#how-agents-work-on-a-computer), in every folder or only in the sandbox. Then a new model or account goes on, except in a folder that is only for others. Else a yes for an account holds for the models that it has at that moment. A new model, a new account, and a model that Workmate does not know get no more than a question. The folder shows which models are new, with a button to say yes to those too. Short names such as "opus" mean another model after a release, so the rights go by the full name.
 
 **Subagents get no other model.** Claude Code gives each subagent the model of the session, whatever is asked for it, and does not go to another model by itself when one refuses. Codex cannot hold its subagents to a model, so there they are off. One small thing is left: Claude Code can let the smallest model of the same account summarize a web page or make a title. If a whole provider has to stay out, set the account to never.
 
@@ -245,7 +274,7 @@ A session may read the folder in which it started, and everything below that. Fo
 
 - The agent asks with a tool of Workmate. The question shows the real path, the account and the folder of the session. A yes counts for that file, or that folder and all below it, until the session is deleted, and for no other session.
 - In the sandbox this is the only way: the container has no files of the computer, and Workmate hands over what you allowed. Directly on the computer the agent's own reading tools go by the same rule.
-- **A folder inside another one.** You can link both, with other accounts. A model that may work in the outer one and asks first in the inner one needs a yes for the inner one. With never it cannot read there at all. If both are the same repository, it does not start in the sandbox. An own model for which you set nothing in the inner one reads both, because what it reads stays with you.
+- **A folder inside another one.** You can link both, with other accounts. A model that may work in the outer one and asks first in the inner one needs a yes for the inner one. With never it cannot read there at all. If both are the same repository, it does not start in the sandbox. An own model that asks first in the inner one, while nobody set that, reads both, because what it reads stays with you.
 - **Two things outside its folder a session may use**, directly on the computer, although they are in places that are closed or not its own:
   - the files of its own skills, that Workmate put ready: reading, and starting them with a command. A folder with a link in it does not count, and neither does one that is reached through a link inside the folder of Workmate;
   - its own output, only to read: Claude Code keeps long answers of tools, and what tasks in the background say, in files of its own. The conversation that they are of may read them. Which conversation that is, the program says and not the model.
@@ -266,7 +295,7 @@ A session may read the folder in which it started, and everything below that. Fo
 
 **Widening counts on one computer, narrowing counts everywhere.** Linking a folder or giving more rights is only possible in the window of the computer that has the folder. A phone shows the rights and can take them away; that counts for every linked folder with the same name, on every computer, also on one that is off and comes back later. Accounts are matched by kind and name. Unlinking, and switching the sandbox on or off, stay on one computer. One lost phone therefore cannot open a folder.
 
-**Where it is kept.** The rights are on the computer, next to the link itself, with a history of every change that you can put back. The server only passes narrowings on, in a numbered list. It holds no rights that it could give, so whoever takes over the server cannot widen anything. The price: a new computer starts without the rules of the others.
+**Where it is kept.** The rights are on the computer, next to the link itself and [the choice for the computer](#how-agents-work-on-a-computer), with a history of every change that you can put back. The server only passes narrowings on, in a numbered list. It holds no rights that it could give, so whoever takes over the server cannot widen anything. The price: a new computer starts without the rules of the others.
 
 **Deleting a folder.** At the bottom of the page of a folder you can delete it, in the window of the computer that has it. No agent and no phone can.
 
@@ -345,11 +374,11 @@ A folder with linked repositories works with those. Loose files beside them do n
 
 In a session you can say "look on the laptop", "get that file", "run this there" or "start that". The session stays where it is; the app on the other computer does it. The same tool reaches the computer that the session runs on, outside its sandbox or folder.
 
-- **Switched on once, on that computer.** A computer is closed for this until you switch on **Use from sessions** in its Workmate window. No folder has to be linked there.
-- **Without a question for each step.** If you switched on [all commands](#all-commands) for an account in a folder, that also counts for this tool, for the sessions of that account there that run on the computer it is about. Such a session runs and starts commands, looks and gets without asking.
+- **Switched on once, on that computer.** A computer is closed for this until you switch on **Use from sessions** in its Workmate window, or choose [Go on by themselves](#how-agents-work-on-a-computer) there. No folder has to be linked there.
+- **Without a question for each step.** Where commands of an account [go on by themselves](#who-goes-on-by-themselves) in a folder, that also counts for this tool, for the sessions of that account there that run on the computer it is about. Such a session runs and starts commands, looks and gets without asking.
   - A session that works directly on the computer has no wall to leave, so it asks nothing.
-  - A session in the sandbox first asks one time whether it may leave the sandbox. The yes counts for the whole session and is kept with it, also through a restart, until its account or model changes. After a no, all it asks of this computer is refused; that ends when Workmate restarts there or when you switch **Use from sessions** off and on. Without the switch there is no such question, and each step asks as below.
-  - The rights are read again for each step. The switch means the same here as directly on the computer: a command that merges or names a place with sign-ins goes on, and only a push or a merge at GitHub still asks, where pushing is not on yes. For [who has it all](#who-has-it-all) it asks what asks there. A command to GitHub from a folder that stays away from it asks too.
+  - A session in the sandbox first asks one time whether it may leave the sandbox. The yes counts for the whole session and is kept with it, also through a restart, until its account or model changes. After a no, all it asks of this computer is refused; that ends when Workmate restarts there or when you switch **Use from sessions** off and on. Where they do not go on there is no such question, and each step asks as below.
+  - The rights are read again for each step. It means the same here as directly on the computer, so the same commands ask or are refused. A command to GitHub from a folder that stays away from it asks too.
   - A session on another computer always asks as below. The app goes by what its own sessions wait for, not by the name of a session, because a session can move.
   - The conversation shows each step that went on like this, and why.
 - **Looking and getting** ask once for each place in each session. A yes counts for that file, or that folder and all below it, until Workmate stops on that computer.
@@ -667,7 +696,7 @@ An ordinary session works for you alone. Two kinds lead other sessions. Only you
 - It cannot delete a session, approve anything, change the model of a session, or lead another coordinator or manager. A session that it starts cannot lead.
 - After 40 reports in a row without a message from you, it gets no more and can give out no more work.
 
-**Merging.** Workmate shows the pull request, its last commit and its checks, and asks you each time. Only [all commands](#all-commands), together with yes for pushing, skips that question, and for [who has it all](#who-has-it-all) only Always for that project. It only merges a pull request of a session that the coordinator can see, in a folder where its account may push, and only if nothing changed after you or Workmate looked at it. GitHub holds it to the rules of the repository.
+**Merging.** Workmate shows the pull request, its last commit and its checks, and asks you each time. Only Always for that project skips that question, [where commands go on](#who-goes-on-by-themselves) and pushing is on yes. It only merges a pull request of a session that the coordinator can see, in a folder where its account may push, and only if nothing changed after you or Workmate looked at it. GitHub holds it to the rules of the repository.
 
 **How a coordinator works** is built in. Workmate tells its agent what a coordinator is and what its tools are for, at the start of each conversation, and nothing of that shows on the page. Claude Code gets those tools with their descriptions, also when it searches for the others. So it works in a folder without instructions or skills. A skill with the name `coordinator`, which you write yourself, can add to it or change the way of working: such a session begins with it, and it wins where they differ.
 
@@ -693,12 +722,12 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 
 - The program can run commands on your computers. That makes the server and the list of linked devices the most important things to protect.
 - The wall around an agent is the [sandbox](#sandbox). `go test -tags check -run TestSandbox ./check` lets Claude Code and Codex try to get out: to files of the computer, Docker, the sign-in, the network, private addresses, a model server and other sessions. `TestVPN` does the same with a made-up VPN that breaks.
-- Work directly on the computer has no wall. That is why commands ask there, until you [choose otherwise](#not-asking-again).
+- Work directly on the computer has no wall. That is why commands ask there, until you [choose otherwise](#how-agents-work-on-a-computer).
 - An agent on a linked computer must not be able to approve its own requests. Approving is done in the app window or on a phone, and the app does not offer the page to other programs on the computer.
 - The server therefore refuses approvals from every linked computer: from the app's own connection, and from a browser on that computer. The app window gives the answer to its own agent directly, without the server. A question on one computer cannot be answered in the window of another one; a phone can answer all of them.
 - Directly on the computer, Claude Code asks before everything except reading in its folder, and changing files if the folder allows that. It does not load settings, hooks or MCP servers from files, because an agent could write those. As a result, it does not read a `CLAUDE.md` either; [notes](#instructions-skills-and-memory) take that place.
 - Codex asks before every command, also before reading, unless you approved its kind. It treats every folder as not trusted, because settings in a trusted one can start programs without a question. On Linux an approved command still runs in the sandbox of Codex: it can write only in the linked folder and in temporary folders, and has no network. On Windows Workmate does not use that sandbox yet, so there an approved command has all your rights.
-- A [coordinator](#coordinator-and-manager) reads what other agents wrote, and one of those can try to steer it. That is why the server holds it to its folder, and why a merge asks, unless you let [all commands](#all-commands) go.
+- A [coordinator](#coordinator-and-manager) reads what other agents wrote, and one of those can try to steer it. That is why the server holds it to its folder, and why a merge asks, unless you chose [Always for that project](#who-goes-on-by-themselves).
 - **What this version does not stop:**
   - Directly on the computer, a command that you approve runs with all the rights of your account. Read it before you approve it. What you approve for good, nobody reads any more.
   - Such a command could also use the app's own sign-in at the server, and with that write a [note](#instructions-skills-and-memory) without asking. The list of versions then shows it.

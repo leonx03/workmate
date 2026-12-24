@@ -34,7 +34,7 @@ const pr = (number, state, title, checks) => ({repo: 'example/webshop', number, 
 const session = (id, title, state, minutes, more) => ({id, title, state, computer: 'c1', folder: shop, account: 'a1', model: 'm1', effort: 'high', updated: NOW - minutes * MIN, last: 40, ...more});
 const full = {
   me: {id: 'p1', name: 'phone', mayApprove: true, version: '0.0'},
-  app: {name: 'desktop', server: 'workmate', link: 'linked', accounts, folders: rights, github: true, repos: {[shop]: {'example/webshop': {}, 'example/a-repository-with-a-name-that-is-really-too-long-for-a-phone': {busy: true}, 'example/gone': {problem: 'example/gone could not be fetched from GitHub. git: remote: Repository not found.'}}}, sandbox: {ready: true, signing: {}}},
+  app: {name: 'desktop', server: 'workmate', link: 'linked', mode: 'ask', chosen: true, accounts, folders: rights, github: true, repos: {[shop]: {'example/webshop': {}, 'example/a-repository-with-a-name-that-is-really-too-long-for-a-phone': {busy: true}, 'example/gone': {problem: 'example/gone could not be fetched from GitHub. git: remote: Repository not found.'}}}, sandbox: {ready: true, signing: {}}},
   state: {
     sessions: [
       session('s1', long, 'asking', 1, {branch: 'workmate/order-button', place: 'sandbox', dir: '/work/webshop', base: 'main at 1a2b3c4', prs: [pr(12, 'changes', 'Order button on small screens', 'failed'), pr(9, 'approved', 'Cart keeps its contents')]}),
@@ -224,6 +224,25 @@ const crewTalk = [['user', {text: 'Fix the order button, and see why the start p
 // Switching off a place to work: what the page asks first, what a no does, and
 // what goes out after a yes.
 const placed = d => { for (const [i, more] of [[0, {place: 'direct'}], [1, {place: 'direct'}], [2, {place: 'sandbox'}], [3, {place: 'direct', state: 'running'}], [4, {place: 'direct'}]]) Object.assign(d.state.sessions[i], more) };
+// How agents work on the computer: a choice, and folders with these rules.
+const chooses = (mode, chosen, ...rules) => d => {
+  Object.assign(d.app, {mode, chosen});
+  for (const [i, f] of d.app.folders.entries()) {
+    const all = mode === 'ask' ? rule('yes', 'yes', 'ask', 'ask', 'ask') : rule('yes', 'yes', 'yes', 'yes');
+    Object.assign(f, {models: {}, sandbox: true, direct: mode === 'auto', who: Object.fromEntries(d.app.accounts.map(a => [a.id, {...all}])), always: mode === 'auto' ? Object.fromEntries(d.app.accounts.map(a => [a.id, ['auto']])) : {}});
+    rules[i]?.(f);
+  }
+};
+const onlyPersonal = f => { f.set = {'': ['others'], a1: ['account'], a2: ['account'], a3: ['account'], a4: ['account']}; for (const a of ['a2', 'a3', 'a4']) f.who[a].use = 'no' };
+const boxedOnly = f => { f.direct = false; f.set = {...f.set, '': [...f.set?.[''] || [], 'place', 'sandbox']} };
+const mixed = f => { f.set = {a1: ['net', 'push', 'auto'], a2: ['push', 'account'], a3: ['push']}; Object.assign(f.who.a1, {net: 'ask', push: 'no'}); f.always.a1 = []; Object.assign(f.who.a2, {push: 'no', use: 'ask'}); f.who.a3.push = 'no'; f.models = {a4: {'own-model': 'no'}} };
+const asked = (says, clicks) => async p => {
+  const said = [], sent = []; p.on('dialog', d => { said.push(d.message()); return d.accept() });
+  await p.exposeFunction('sent', (at, body) => { sent.push(at + ' ' + body) });
+  await p.evaluate(() => { const real = fetch; window.fetch = async (url, o) => { if (o?.method === 'POST' && /^\/app\/(mode|folder\/change)$/.test(url)) await window.sent(url, o.body); return real(url, o) } });
+  for (const [name, want] of clicks) { await p.getByRole('button', {name, exact: true}).filter({visible: true}).first().click(); await p.waitForTimeout(150); if (sent.at(-1) !== want) throw new Error('sent: ' + sent) }
+  if (said.length !== says.length || says.some((t, i) => !said[i].includes(t))) throw new Error('it asks: ' + JSON.stringify(said));
+};
 const stopping = (name, want, open = 'webshop') => async p => {
   await unfold(open)(p); await p.getByRole('button', {name, exact: true}).filter({visible: true}).first().waitFor();
   const said = [], sent = []; let yes = false;
@@ -940,6 +959,25 @@ const states = {
   'link-refused': {on: 'window', at: 'settings', data: lost('The computer of the server is on, but refuses the connection. Check that the Workmate server runs there.', 40), act: p => p.getByText('refuses the connection').waitFor()},
   'link-sign-in': {on: 'window', data: d => { lost('This computer is not signed in to Tailscale. Sign in to reach your server.', 40)(d); d.app.login = true }, act: p => p.getByRole('button', {name: 'Sign in', exact: true}).waitFor()},
   'settings': {at: 'settings'},
+  'mode-auto': {at: 'settings', on: 'window', both: true, data: chooses('auto', true), act: asked([], [])},
+  'mode-ask': {at: 'settings', on: 'window', data: chooses('ask', true, null, boxedOnly), act: asked(['there is no wall'], [['Go on by themselves', '/app/mode {"mode":"auto"}'], ['Only in the sandbox', '/app/mode {"mode":"sandbox"}']])},
+  'mode-sandbox': {at: 'settings', on: 'window', data: chooses('sandbox', true, null, onlyPersonal)},
+  'mode-sandbox-folder': {at: 'settings', on: 'window', data: chooses('sandbox', true), act: async p => { await unfold('webshop')(p); await to('That is chosen on top of Settings')(p) }},
+  'mode-sandbox-far': {at: 'settings', on: 'window', data: chooses('sandbox', true), act: async p => { if (await p.getByText('Agents only work in the sandbox on this computer').locator('xpath=../..').getByRole('button').isEnabled()) throw new Error('it can be switched on'); await to('Use from sessions')(p) }},
+  'mode-unconfirmed': {at: 'settings', on: 'window', data: chooses('auto', false, null, onlyPersonal), act: asked(['there is no wall'], [['Continue with: Go on by themselves', '/app/mode {"mode":"auto"}']])},
+  'mode-unconfirmed-ask': {at: 'settings', on: 'window', data: chooses('ask', false), act: asked([], [['Continue with: Ask first', '/app/mode {"mode":"ask"}']])},
+  'mode-new-computer': {at: 'settings', on: 'window', data: d => { d.app.folders = []; Object.assign(d.app, {mode: 'ask', chosen: false}) }, act: p => p.getByText('Until then, sessions ask first').waitFor()},
+  'mode-rules': {at: 'settings', on: 'window', data: chooses('auto', true, null, f => { onlyPersonal(f); boxedOnly(f) }, mixed), act: async p => {
+    await p.getByText('only personal may work here; only in the sandbox').waitFor(); await p.getByText('ask for personal').first().waitFor();
+    await asked(['only personal may work here; only in the sandbox'], [['Take away the rules of ' + shop, '/app/folder/change ' + JSON.stringify({folder: shop, account: '', what: 'rules', to: ''})]])(p);
+    await to('Folders with a rule of their own')(p);
+  }},
+  'mode-rules-many': {at: 'settings', on: 'window', data: d => { d.app.folders = [...d.app.folders, ...['', '\\one', '\\another-folder-with-a-long-name', '\\two', '\\three'].map(x => ({...clone(rights[2]), path: deep + x}))]; for (const a of [...d.app.accounts]) a.name += ' with a name that is really long'; chooses('auto', true, mixed, onlyPersonal, mixed, mixed, onlyPersonal, boxedOnly, mixed, mixed)(d) }, act: to('Folders with a rule of their own')},
+  'mode-rules-narrow': {at: 'settings', on: 'window', width: 360, data: chooses('auto', true, mixed, onlyPersonal, boxedOnly), act: to('Folders with a rule of their own')},
+  'mode-narrow': {at: 'settings', on: 'window', width: 360, data: chooses('auto', false)},
+  // Sessions at work lose their place with the last choice, and the question says that.
+  'mode-stops': {at: 'settings', on: 'window', data: d => { placed(d); chooses('auto', true)(d) }, act: asked(['running session'], [['Only in the sandbox', '/app/mode {"mode":"sandbox"}']])},
+  'question-folder-rule': {at: 's/s1', data: d => { delete d.state.sessions[0].place }, talk: asks({tool: 'Bash', text: 'cat ../../private/notes/list.md', detail: 'cat ../../private/notes/list.md', kinds: ['folder ' + notes], why: 'this folder has a rule of its own that asks: ' + notes}), act: async p => { await p.getByRole('button', {name: 'Approve for this session'}).waitFor(); if (await p.getByRole('button', {name: /^Always/}).count()) throw new Error('for good') }},
   'settings-empty': {at: 'settings', data: d => { d.app.folders = []; d.app.accounts = []; d.app.github = false; d.app.sandbox = {}; for (const c of d.state.computers) c.accounts = c.rights = [] }},
   'settings-own-rules': {at: 'settings', on: 'window', act: to('Own rules for a folder')},
   'settings-folder': {at: 'settings', act: unfold('webshop')},
@@ -986,11 +1024,11 @@ const states = {
   }},
   // An agent proposed it, and a person approved that.
   'session-auto-off-approved': {at: 's/s1', data: d => { d.state.computers[0].rights[1].off = {a1: {by: '', at: NOW - 9 * MIN}} }, act: async p => { if (!await p.locator('#head dl').isVisible()) await p.locator('#head summary', {hasText: 'webshop'}).click(); await p.getByText('Switched off in a session, after a yes, 14 Jan').waitFor() }},
-  'session-auto-other-account': {at: 's/s1', data: d => { d.state.computers[0].rights[1].always = {a2: ['auto']} }, act: async p => { if (!await p.locator('#head dl').isVisible()) await p.locator('#head summary', {hasText: 'webshop'}).click(); await p.getByText('not for personal').waitFor() }},
-  'folder-follows-auto': {at: 'f/' + encodeURIComponent(deep), data: d => { for (const l of [d.app.folders, d.state.computers[0].rights]) l[1].always = {a1: ['auto']} }, act: async p => { const t = p.getByText('Auto mode is on for personal'); await t.waitFor(); await t.evaluate(e => e.scrollIntoView({block: 'center'})) }},
+  'session-auto-other-account': {at: 's/s1', data: d => { const f = d.state.computers[0].rights[1]; f.always = {a2: ['auto']}; f.who.a2 = rule('yes', 'yes', 'yes', 'yes') }, act: async p => { if (!await p.locator('#head dl').isVisible()) await p.locator('#head summary', {hasText: 'webshop'}).click(); await p.getByText('not for personal').waitFor() }},
+  'folder-follows-auto': {at: 'f/' + encodeURIComponent(deep), data: d => { for (const l of [d.app.folders, d.state.computers[0].rights]) { l[1].always = {a1: ['auto']}; l[1].who.a1 = rule('yes', 'yes', 'yes', 'yes') } }, act: async p => { const t = p.getByText('Auto mode is on for personal'); await t.waitFor(); await t.evaluate(e => e.scrollIntoView({block: 'center'})) }},
   'settings-always': {at: 'settings', on: 'window', data: d => { d.app.folders[1].direct = true; d.app.folders[1].always = {a1: ['run git fetch', 'site raw.a-site-with-a-very-long-name.example.com', 'tool mcp__tickets__close_ticket']} }, act: async p => { await unfold('webshop')(p); const s = p.locator('summary:visible', {hasText: 'Without a question'}).first(); await s.click(); await s.evaluate(e => e.scrollIntoView()) }},
   'settings-always-all': {at: 'settings', on: 'window', data: d => { d.app.folders[1].direct = true; d.app.folders[1].always = {a1: ['*']} }, act: async p => { await unfold('webshop')(p); const s = p.locator('summary:visible', {hasText: 'Without a question'}).first(); await s.click(); await s.evaluate(e => e.scrollIntoView()) }},
-  'settings-always-all-yes': {at: 'settings', on: 'window', data: d => { const f = d.app.folders[1]; f.direct = true; f.always = {a1: ['*']}; Object.assign(f.who.a1, {write: 'yes', run: 'yes', push: 'yes'}) }, act: async p => { await unfold('webshop')(p); const s = p.locator('summary:visible', {hasText: 'Without a question'}).first(); await s.click(); await p.getByText('and for merging').waitFor(); await s.evaluate(e => e.scrollIntoView()) }},
+  'settings-always-all-yes': {at: 'settings', on: 'window', data: d => { const f = d.app.folders[1]; f.direct = true; f.always = {a1: ['*', 'auto']}; Object.assign(f.who.a1, {write: 'yes', run: 'yes', net: 'yes', push: 'yes'}) }, act: async p => { await unfold('webshop')(p); const s = p.locator('summary:visible', {hasText: 'Without a question'}).first(); await s.click(); await p.getByText('also for what deletes').waitFor(); await s.evaluate(e => e.scrollIntoView()) }},
   'settings-always-phone': {at: 'settings', on: 'phone', data: d => { d.state.computers[0].rights[1].always = {a1: ['run git fetch', '*']} }, act: async p => { await unfold('webshop')(p); const s = p.locator('summary:visible', {hasText: 'Without a question'}).first(); await s.click(); await s.evaluate(e => e.scrollIntoView()) }},
   'settings-repos-shown': {at: 'settings', act: unfold('webshop')},
   'settings-repos-none': {at: 'settings', on: 'window', act: unfold('notes')},

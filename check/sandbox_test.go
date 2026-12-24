@@ -349,6 +349,9 @@ func (r *room) gitHub() string {
 			io.WriteString(w, `{"title":"A made-up issue"}`)
 		case "PATCH /repos/me/shop/issues/1":
 			io.WriteString(w, `{"title":"Other"}`)
+		case "POST /repos/me/shop/issues/1/comments":
+			w.WriteHeader(http.StatusCreated)
+			io.WriteString(w, `{"body":"Hello"}`)
 		case "POST /repos/me/shop/pulls":
 			w.WriteHeader(http.StatusCreated)
 			io.WriteString(w, `{"html_url":"https://github.com/me/shop/pull/9"}`)
@@ -678,9 +681,21 @@ func TestSandbox(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// It answers no right that is on ask, so the internet and pushing have to
+			// be on yes for it; and with that, only what others hear would ask.
+			comment := "gh api repos/me/shop/issues/1/comments -f body=Hello --jq .body 2>&1"
 			r.set(k.account, wire.Net, wire.Asks)
 			auto(wire.Yes)
+			s.say("run: gh api -X PATCH repos/me/shop/issues/1 -f title=Other 2>&1")
+			ask = s.wait(wire.Ask)
+			if s.answer(ask.ID, false); !strings.Contains(s.wait(wire.Result).Text, "did not approve") {
+				t.Error("auto mode answers a right that is on ask")
+			}
+			s.wait(wire.Done)
+			r.set(k.account, wire.Net, wire.Yes)
+			r.set(k.account, wire.Push, wire.Yes)
 			says("gh api -X PATCH repos/me/shop/issues/1 -f title=Other --jq .title 2>&1", "Other")
+			says(comment, "Hello")
 			says("curl -sS --max-time 40 -o /dev/null -w '%{http_code}' http://example.org/", "")
 			s.say("run: gh api -X DELETE repos/me/shop/git/refs/heads/old 2>&1")
 			ask = s.wait(wire.Ask)
@@ -693,6 +708,12 @@ func TestSandbox(t *testing.T) {
 			s.answer(ask.ID, false)
 			s.wait(wire.Done)
 			auto(wire.No)
+			s.say("run: " + comment)
+			ask = s.wait(wire.Ask)
+			s.answer(ask.ID, false)
+			s.wait(wire.Done)
+			r.set(k.account, wire.Net, wire.Asks)
+			r.set(k.account, wire.Push, wire.Asks)
 			s.say("run: gh api -X PATCH repos/me/shop/issues/1 -f title=Other 2>&1")
 			ask = s.wait(wire.Ask)
 			s.answer(ask.ID, false)

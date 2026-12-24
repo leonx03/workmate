@@ -523,7 +523,22 @@ type Folder struct {
 
 	// Per account, who switched auto mode off, for as long as it is off.
 	Off map[string]Off `json:"off,omitempty"`
+
+	// What a person set in this folder. All else follows the folder around it, or
+	// the setting of the computer, but is filled in above, so that nobody has to
+	// know this to read the rights. Per account: Who, Write, Run, Net, Push and
+	// Auto. Under the empty name: Others, and Place with Sandbox and Direct behind
+	// it as they were chosen, because the setting can allow less than that.
+	Set map[string][]string `json:"set,omitempty"`
 }
+
+// How agents work on a computer, for all folders, accounts and models. It is
+// kept on that computer, and only a person there can set it to ModeAuto.
+const (
+	ModeAuto    = "auto"    // they go on by themselves
+	ModeAsk     = "ask"     // they ask first
+	ModeSandbox = "sandbox" // they go on by themselves, but only in the sandbox
+)
 
 // Off says how auto mode went off.
 type Off struct {
@@ -558,10 +573,16 @@ const (
 	VPN   = "vpn"   // sandboxes in the folder go through the VPN: yes or no
 	Repo  = "repo"  // a repository on GitHub that belongs to the folder: yes or no
 	Local = "local" // the work stays on this computer, away from GitHub: yes or no
+
+	Others = "others" // only the accounts that may work here now may do so, and no later one: yes or no
+	Auto   = "auto"   // commands directly on the computer go on; only to let it follow, as it is set with Always
+	Place  = "place"  // where sessions work; only to let it follow, as it is set with Sandbox and Direct
+	Rules  = "rules"  // all that was set in the folder; only to let it follow
 )
 
 // Change is one step in the setup. Besides the ones above, What can be Sandbox
-// or Direct.
+// or Direct. With Who, a right, Others, Auto, Place and Rules, an empty To takes
+// away what a person set, so that it follows the setting again.
 type Change struct {
 	Folder  string `json:"folder"`
 	Account string `json:"account,omitempty"`

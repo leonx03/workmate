@@ -386,6 +386,8 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 		}
 		if may = r.decide(act); may == wire.Asks {
 			kinds, why = r.kinds(act), r.why(act)
+		} else if may == wire.No && act.What == wire.Run {
+			why = r.why(act)
 		}
 		if r.box == nil {
 			for _, p := range act.Paths { // a link looks like something in the folder
@@ -399,7 +401,11 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 	defer r.mu.Unlock()
 	if may != wire.Asks {
 		r.gauge.decided(may)
-		c.reply(l.RequestID, l.Request.Input, may == wire.Yes, refusal(l.Request.Tool))
+		no := refusal(l.Request.Tool)
+		if why != "" {
+			no += " It is because " + why + "."
+		}
+		c.reply(l.RequestID, l.Request.Input, may == wire.Yes, no)
 		return
 	}
 	if len(detail) > maxInput {

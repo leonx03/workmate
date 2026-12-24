@@ -1,0 +1,51 @@
+package kinds
+
+import (
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestWhatACommandNames(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the paths here are those of Linux and macOS")
+	}
+	const shut = "/home/me/work/shut"
+	at := Where{Dir: "/home/me/work/shop", Home: "/home/me"}
+	for command, want := range map[string]bool{
+		"cat " + shut + "/x.txt": true, "cat '" + shut + "/a b.txt'": true, `cat "` + shut + `/x"`: true, "cat ~/work/shut/x": true, "cat $HOME/work/shut/x": true, "cat ${HOME}/work/shut/x | head": true, "cat ../shut/x": true, "ls ../shut": true,
+		"cd ../shut && cat x": true, "cd .. && cat shut/x": true, "cd .. && ls shut": true, "(cd ../shut; ls)": true, "git -C ../shut log": true, "git -C " + shut + " status": true, "rm -rf ../shop/../shut": true, "echo x > ../shut/x": true, "npm test >> " + shut + "/log 2>&1": true, "./go < ../shut/x": true,
+		"grep -r x ../shut": true, "grep -f ../shut/x y": true, "tar --directory=" + shut + " -x": true, "tar -C../shut -x": true, "make -C ../shut": true, "X=" + shut + "; ls $X": true, "bash -c 'cat ../shut/x'": true, "python3 -c \"open('" + shut + "/x')\"": true, "cp x ../shut/": true, "ls ../shut/*": true, "cat <<E\n$(cat ../shut/x)\nE": true,
+		"cat a:" + shut + "/x": true, "cat {" + shut + "/x,y}": true, "git commit -F ../shut/x": true, "git add . && git commit -m x && ls ../shut": true, "find ../shut -name x": true, "cat file://" + shut + "/x": true,
+
+		"ls": false, "npm test": false, "cat x": false, "cat ./shut/x": false, "ls ../shutter": false, "cat ../other/shut": false, "git status": false, "./script.sh": false,
+		`git commit -m "../shut/x"`: false, `git commit -m "` + shut + `"`: false, `git commit -am "shut: ` + shut + `/x"`: false, `gh pr create --title "x" --body "in ` + shut + `/x"`: false, "echo ../shut/x": false, "echo " + shut: false, "grep -rn '" + shut + "' .": false, "rg ../shut/x src": false,
+		"git commit -F - <<'E'\n" + shut + "/x\nE": false, "curl https://x.example.com/home/me/work/shut": false, "git checkout shut": false, "cat $X/shut": false,
+	} {
+		got := Named(command, at)
+		if slices.ContainsFunc(got, func(p string) bool { return p == shut || strings.HasPrefix(p, shut+"/") }) != want {
+			t.Errorf("%s: %q", command, got)
+		}
+	}
+	power := Where{Power: true, Dir: at.Dir, Home: at.Home}
+	for command, want := range map[string]bool{"Get-Content ../shut/x": true, "Set-Location ../shut; Get-ChildItem": true, "Get-Content $HOME/work/shut/x": true, `git commit -m "` + shut + `/x"`: false, "Get-ChildItem": false} {
+		got := Named(command, power)
+		if slices.ContainsFunc(got, func(p string) bool { return p == shut || strings.HasPrefix(p, shut+"/") }) != want {
+			t.Errorf("PowerShell: %s: %q", command, got)
+		}
+	}
+}
+
+func TestALongCommandIsNamedQuickly(t *testing.T) {
+	for _, c := range []string{strings.Repeat("cat a/b; ", 20000), strings.Repeat("/", 200000), "cat " + strings.Repeat("a/", 100000), strings.Repeat("git commit -m 'a/b' && ", 5000), strings.Repeat("echo a/bcd; ", 8000), strings.Repeat("$HOME/", 30000)} {
+		start := time.Now()
+		if got := Named(c, Where{Dir: "/w", Home: "/home/me"}); len(got) > manyNamed {
+			t.Errorf("%d paths", len(got))
+		}
+		if took := time.Since(start); took > 2*time.Second {
+			t.Errorf("%.20s: %v", c, took)
+		}
+	}
+}

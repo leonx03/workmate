@@ -72,7 +72,8 @@ func leaver(t *testing.T, place string) (s *asker, dir string) {
 	a, home := newApp(t)
 	dir = folder(t, home, "work")
 	a.LinkFolder(dir)
-	let(t, a, wire.Change{Folder: dir, What: wire.Direct, To: wire.Yes}, wire.Change{Folder: dir, Account: "o", What: wire.Who, To: wire.Yes}, always(dir, kinds.Any, wire.Yes))
+	let(t, a, wire.Change{Folder: dir, What: wire.Direct, To: wire.Yes}, wire.Change{Folder: dir, Account: "o", What: wire.Who, To: wire.Yes})
+	let(t, a, onward(dir)...)
 	a.keep(func(c *Config) { c.Far, c.Name, c.Server = true, "pc", "server" })
 	a.works.change("s", func(w *work) { *w = work{Folder: dir, Account: "o", Real: "m-1", Place: place} })
 	s = &asker{a: a, yes: true}
@@ -99,6 +100,11 @@ func TestWhatGoesOnWithoutAQuestion(t *testing.T) {
 			})
 		}
 	}
+	asks := func(what string) func(*asker, string) {
+		return func(s *asker, dir string) {
+			let(t, s.a, wire.Change{Folder: dir, Account: "o", What: what, To: wire.Asks})
+		}
+	}
 	for name, x := range map[string]struct {
 		off    func(s *asker, dir string)
 		remote bool
@@ -119,16 +125,14 @@ func TestWhatGoesOnWithoutAQuestion(t *testing.T) {
 			c.Account = "c"
 			let(t, s.a, always(dir, kinds.Any, wire.No), c)
 		}},
-		"only auto mode": {off: func(s *asker, dir string) {
-			let(t, s.a, always(dir, kinds.Any, wire.No), always(dir, kinds.Auto, wire.Yes))
-		}},
-		"a merge without a yes for pushing": {run: "echo gh pr merge 1"},
-		"a push without a yes for that":     {run: "echo git push"},
-		"a merge with a yes for pushing": {run: "echo gh pr merge 1", goes: true, off: func(s *asker, dir string) {
-			let(t, s.a, wire.Change{Folder: dir, Account: "o", What: wire.Push, To: wire.Yes})
-		}},
-		"what names a sign-in":       {run: "echo .ssh/id", goes: true},
-		"GitHub from a local folder": {run: "gh pr list", off: func(s *asker, _ string) { s.a.keep(func(c *Config) { c.Folders[0].Local = true }) }},
+		"the internet asks":                 {off: asks(wire.Net)},
+		"pushing asks":                      {off: asks(wire.Push)},
+		"a merge without a yes for pushing": {run: "echo gh pr merge 1", off: asks(wire.Push)},
+		"a push without a yes for that":     {run: "echo git push", off: asks(wire.Push)},
+		"a merge with a yes for pushing":    {run: "echo gh pr merge 1", goes: true},
+		"what names a sign-in":              {run: "echo .ssh/id"},
+		"the same, with the switch":         {run: "echo .ssh/id", goes: true, off: func(s *asker, dir string) { let(t, s.a, always(dir, kinds.Any, wire.Yes)) }},
+		"GitHub from a local folder":        {run: "gh pr list", off: func(s *asker, _ string) { s.a.keep(func(c *Config) { c.Folders[0].Local = true }) }},
 	} {
 		for _, place := range []string{wire.Direct, wire.Sandbox} {
 			t.Run(name+", "+place, func(t *testing.T) {

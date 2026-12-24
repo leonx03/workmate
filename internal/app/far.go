@@ -173,8 +173,19 @@ func (f *fars) one(session string) (next func()) {
 
 // SetFar lets sessions ask things of this computer, or not any more.
 func (a *App) SetFar(on bool) error {
+	if on && a.mode() == wire.ModeSandbox {
+		return errors.New("on this computer agents only work in the sandbox; that is the first choice in Settings")
+	}
 	err := a.change(func(c *Config) { c.Far = on })
-	if err == nil && !on {
+	if err == nil {
+		a.farChanged(on)
+	}
+	return err
+}
+
+// farChanged stops what is busy when sessions may not use this computer any more.
+func (a *App) farChanged(on bool) {
+	if !on {
 		f := &a.fars
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -183,7 +194,6 @@ func (a *App) SetFar(on bool) error {
 		}
 		f.reads, f.stays = nil, nil
 	}
-	return err
 }
 
 // far takes the commands of the server about this, and reports whether it was
@@ -404,8 +414,7 @@ func (a *App) farOpen(x *far) (w work, folder string, ok bool) {
 	if !x.here || !cfg.Far || f == nil || !f.Direct || may(cfg.Folders, w) != nil {
 		return w, "", false
 	}
-	rule := rights.Of(f, w.Account)
-	return w, f.Path, rule.Run == wire.Yes && rule.Write == wire.Yes && slices.Contains(f.Always[w.Account], kinds.Any)
+	return w, f.Path, freeIn(f, w.Account)
 }
 
 // farFree reports whether a step goes on without a question of its own. A
@@ -428,9 +437,9 @@ func (a *App) farFree(ctx context.Context, x *far, what string, fits func() bool
 		return false, nil
 	}
 	if boxed && w.Out != who {
-		asks := "a command that looks as if it pushes or merges at GitHub, where pushing is not on yes"
-		if a.hasAll(w) {
-			asks = "a release to production, and for a merge or a push to the main branch until you choose Always for that project"
+		asks := "a release to production, for a folder with a rule of its own, and for a merge or a push to the main branch until you choose Always for that project"
+		if a.mayPush(w) != wire.Yes {
+			asks = "a release to production, for a folder with a rule of its own, and for pushing or merging, as pushing is not on yes"
 		}
 		err := a.farAsk(ctx, x, "Leave", "leave the sandbox", "There is no wall on this computer: this session leaves the sandbox and works there with all your rights.\n\nIt begins with\n"+what,
 			"A yes counts for the whole session: after it, this session runs and starts commands here and reads and sends files, without asking again. It reaches everything there, and nobody looks first. "+
@@ -456,7 +465,7 @@ func (a *App) farFree(ctx context.Context, x *far, what string, fits func() bool
 			return false, errOther
 		}
 	}
-	why := "“All commands directly on the computer” is on for " + a.accountName(w.Account) + " in " + folder + "."
+	why := "Commands directly on the computer go on by themselves for " + a.accountName(w.Account) + " in " + folder + "."
 	if boxed {
 		why += " A person let this session leave the sandbox."
 	}
@@ -517,13 +526,29 @@ func (a *App) farSend(ctx context.Context, x *far, path string) (string, error) 
 // farPlain reports whether a command is one that the switch is about. As in a
 // session directly on the computer, it is not if it looks as if it pushes or
 // merges without a yes for pushing, or goes to GitHub from a folder that stays
-// away from it. A command can hide that; there is no wall.
+// away from it. Nor is it if it asks for another reason; see holds. A command
+// can hide that; there is no wall.
 func (a *App) farPlain(x *far, dir string) bool {
 	w := a.works.get(x.Session)
 	real, err := realPath(dir)
 	return err == nil && !a.farNever(x, real) &&
 		!(stays(a.Config().Folders, w) && kinds.GitHub(x.Command)) &&
-		a.sendsOut(w, agent.Action{What: wire.Run, Command: x.Command, Power: runtime.GOOS == "windows", Dir: real}) == ""
+		a.plain(x, w, real)
+}
+
+func (a *App) plain(x *far, w work, dir string) bool {
+	why, _ := a.holds(x.Session, w.outside(), farAct(x, dir))
+	return why == ""
+}
+
+// outside is a session as it is where it leaves the sandbox for this computer.
+func (w work) outside() work {
+	w.Place = wire.Direct
+	return w
+}
+
+func farAct(x *far, dir string) agent.Action {
+	return agent.Action{What: wire.Run, Command: x.Command, Power: runtime.GOOS == "windows", Dir: dir}
 }
 
 func (a *App) farRun(ctx context.Context, x *far) (string, error) {
@@ -539,7 +564,16 @@ func (a *App) farRun(ctx context.Context, x *far) (string, error) {
 	}
 	never := func() bool {
 		real, err := realPath(dir)
-		return err == nil && a.farNever(x, real)
+		if err != nil {
+			return false
+		}
+		home, _ := os.UserHomeDir()
+		return a.farNever(x, real) || slices.ContainsFunc(kinds.Named(x.Command, kinds.Where{Power: runtime.GOOS == "windows", Dir: real, Home: home}), func(p string) bool {
+			if at, err := realPath(p); err == nil {
+				p = at
+			}
+			return a.farNever(x, p)
+		})
 	}
 	if never() {
 		return "", errFarNever
@@ -549,7 +583,10 @@ func (a *App) farRun(ctx context.Context, x *far) (string, error) {
 		tool, about = "Start", "This runs with all your rights on this computer and reaches everything there. It goes on when the session ends; stop it there yourself."
 	}
 	what, free := strings.ToLower(tool)+": "+x.Command+"\nin: "+dir, false
-	if _, _, open := a.farOpen(x); open {
+	if w, _, open := a.farOpen(x); open {
+		if to, _ := a.named(w.outside(), farAct(x, dir)); to == wire.No {
+			return "", errFarNever
+		}
 		next := a.fars.one(x.Session)
 		free, err = a.farFree(ctx, x, what, func() bool { return a.farPlain(x, dir) })
 		next()
