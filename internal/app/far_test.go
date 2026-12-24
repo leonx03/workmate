@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -107,15 +106,6 @@ func get(t *testing.T, c chan result) result {
 		t.Fatal("no answer")
 	}
 	return result{}
-}
-
-func atWindow(a *App, method, path string, body any) int {
-	b, _ := json.Marshal(body)
-	r := httptest.NewRequest(method, path, bytes.NewReader(b))
-	r.Header.Set("X-Workmate", "1")
-	w := httptest.NewRecorder()
-	a.Window(Desktop{LoginURL: func() string { return "" }}).ServeHTTP(w, r)
-	return w.Code
 }
 
 func TestUseAnotherComputer(t *testing.T) {

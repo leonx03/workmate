@@ -1,8 +1,10 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -370,4 +372,14 @@ func TestTheStartGivesNoMoreFromElsewhere(t *testing.T) {
 	if r := rights.Of(rights.Find(a.Config().Folders, filepath.Join(home, "x")), "a"); r.Write != wire.Asks || r.Push != wire.Asks || r.Net != wire.Yes {
 		t.Errorf("what auto mode answered: %+v", r)
 	}
+}
+
+// atWindow asks the window of the computer for something, as its page does.
+func atWindow(a *App, method, path string, body any) int {
+	b, _ := json.Marshal(body)
+	r := httptest.NewRequest(method, path, bytes.NewReader(b))
+	r.Header.Set("X-Workmate", "1")
+	w := httptest.NewRecorder()
+	a.Window(Desktop{LoginURL: func() string { return "" }}).ServeHTTP(w, r)
+	return w.Code
 }
