@@ -27,7 +27,7 @@ a.b{color:inherit;text-decoration:none}.b:hover{border-color:var(--ink)}.b.main{
 #note{background:var(--hot);color:var(--on);padding:8px var(--edge);font-weight:600;font-size:14px;flex:none}
 #body{flex:1;display:flex;min-height:0}
 #side{width:264px;flex:none;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column}
-#list,#in{flex:1;overflow-y:auto}
+#list,#in,#crew{flex:1;overflow-y:auto}
 main{flex:1;display:flex;flex-direction:column;min-height:0}
 .row{display:grid;grid-template-columns:1fr auto;gap:0 10px;align-items:baseline;align-content:center;width:100%;padding:8px var(--edge);min-height:56px;line-height:1.4}
 .row b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -90,28 +90,29 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 dialog{margin:auto;width:min(460px,calc(100vw - 24px));max-height:80vh;overflow-y:auto;background:var(--bg);color:var(--ink);border:1.5px solid var(--ink);padding:0 14px 14px;font-size:15px;white-space:normal}dialog h2{margin:14px 0 10px var(--in);overflow-wrap:anywhere}dialog p{margin:0 0 8px var(--in)}.put h2,.put p,dialog.put .ops{margin-left:0}dialog::backdrop{background:#0009}
 summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;list-style:none}summary::before{content:"▸";width:1ch}[open]>summary::before{content:"▾"}summary::-webkit-details-marker{display:none}summary>b{flex:1}
 .chat{position:relative;display:inline-block;width:17px;height:12px;border:1.5px solid;margin-bottom:4px;flex:none}.chat::after{content:"";position:absolute;left:2px;top:100%;border:solid;border-width:5px 5px 0 0;border-color:currentcolor #0000}.chat.on{background:currentcolor}
-/* Two sidebars: the folders, and what is in the one that is open. Each folds to a strip. */
+/* Two sidebars: the folders, and what is in the one that is open. The threads of a coordinator stand on the right. Each folds to a strip. */
 #sub{width:340px;flex:none;background:var(--bg);border-right:1px solid var(--line);display:flex;flex-direction:column}
+#threads{width:320px;flex:none;background:var(--side);border-left:1px solid var(--line);display:flex;flex-direction:column}#threads>.head{padding:0 4px 0 0;gap:0}#threads>.head .fold{margin:0}.row.lead{flex:1;min-height:56px}
 #side .foot{padding:10px 12px}#side .foot .b{padding:0 4px;font-size:13px}#side .foot i{font-style:normal}#side:not(.thin) .foot i{display:none}
 #side>.head{padding-right:4px}#sub>.head{padding-right:4px}#side>.head .i,#sub>.head .i:not(.back){margin:0}#sub>.head small{display:block;font-size:13px;font-weight:400;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#list,#in{scrollbar-width:thin;scrollbar-color:var(--line) #0000}#list .none,#in .none{padding:12px var(--edge);margin:0}
-#in summary{padding:0 var(--edge);min-height:44px;font-size:13px}#in summary:hover{background:var(--up)}#in details{border:0}
+#list,#in,#crew{scrollbar-width:thin;scrollbar-color:var(--line) #0000}#list .none,#in .none,#crew .none{padding:12px var(--edge);margin:0}
+#in summary,#crew summary{padding:0 var(--edge);min-height:44px;font-size:13px}#in summary:hover,#crew summary:hover{background:var(--up)}#in details{border:0}#crew .hot>summary b{color:var(--hott)}
 /* In a sidebar a title gets two lines before it is cut off. */
-#in .row b,#list .rec b{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+#in .row b,#crew .row b,#list .rec b{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
 .cap{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:36px;padding:6px var(--edge) 0;font-size:13px;font-weight:400;color:var(--dim)}button.cap:hover{color:var(--ink)}.cap span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cap button{min-height:32px;padding:0 6px;margin-right:-6px;text-decoration:underline;text-underline-offset:3px;flex:none}#in .cap{background:var(--side);padding-block:3px;min-height:32px}
 /* Where you were last, and which folder holds what is open. */
-.row.was,.row.in,#in .row[aria-current=true]{box-shadow:inset 4px 0 var(--z)}#in .row[aria-current=true]{background:var(--up);color:var(--ink)}#in .row[aria-current=true] small,#in .row[aria-current=true] .st:not(.running){color:var(--dim)}
+.row.was,.row.in,:is(#sub,#threads) .row[aria-current=true]{box-shadow:inset 4px 0 var(--z)}:is(#sub,#threads) .row[aria-current=true]{background:var(--up);color:var(--ink)}:is(#sub,#threads) .row[aria-current=true] small,:is(#sub,#threads) .row[aria-current=true] .st:not(.running){color:var(--dim)}
 .rule{border-top:1px solid var(--line);margin-top:10px}
 .fo{min-height:44px;padding-block:6px}.fo b{font-weight:600}.fo>span{display:flex;gap:1ch;align-items:center}#list .fo[aria-current=true]{background:var(--bg);color:var(--ink);outline:1px solid var(--line);outline-offset:-1px}#list .fo[aria-current=true] .dim{color:var(--dim)}#list .fo[aria-current=true] .bad{color:var(--hott)}#list .fo:focus-visible{outline:2px solid var(--ink);outline-offset:-2px}
 /* A folder with a coordinator is heavier, and does not open like the others. */
 .fo.lead{width:calc(100% - 24px);margin:6px 12px;padding:8px 10px;border:2px solid var(--ink);background:var(--bg);min-height:60px}.fo.lead b{font-weight:700}.fo.lead .chat{width:14px;height:10px;margin:0 1ch 3px 0}.fo.lead:hover,#list .fo.lead[aria-current=true]{background:var(--up)}
 .act{display:flex;border-bottom:1px solid var(--line)}.act .m{margin:0;width:auto;flex:1;min-height:44px;padding:0 var(--edge);font-size:13px;justify-content:flex-start}
 /* Folded: letters for the folders, a name on its side for the rest. */
-#side.thin{width:60px}#sub.thin{width:48px;background:var(--side)}#side.thin>.head{padding:0;justify-content:center}#side.thin h2,#side.thin .foot span:not(.st){display:none}#sub.thin>:not(#spine){display:none}
+#side.thin{width:60px}#sub.thin,#threads.thin{width:48px;background:var(--side)}#side.thin>.head{padding:0;justify-content:center}#side.thin h2,#side.thin .foot span:not(.st){display:none}#sub.thin>:not(.spine),#threads.thin>:not(.spine){display:none}
 #side.thin #list{display:flex;flex-direction:column;align-items:center;gap:10px;padding:10px 0;scrollbar-width:none}#side.thin .foot{flex-direction:column;align-items:center;padding:8px 0}#side.thin .foot .b{position:relative;flex:none;width:44px;padding:0;font-size:18px}
 .mk{position:relative;width:44px;height:44px;flex:none;display:grid;place-items:center;font-size:14px;font-weight:600;border:1px solid var(--line);background:var(--bg)}.mk:hover{background:var(--up)}.mk.lead{border:2px solid var(--ink);font-weight:700}.mk[aria-current=true]{background:var(--ink);color:var(--bg)}.mk.in::before{content:"";position:absolute;left:-9px;top:-1px;bottom:-1px;width:4px;background:var(--z)}
-#side.thin .st{position:absolute;right:-7px;top:-6px;padding:0 4px;line-height:18px}#side.thin .st::before,#spine .st.asking::before{content:none}
-#spine{flex:1;width:100%;display:flex;flex-direction:column;align-items:center;gap:12px;padding:16px 0}#spine:hover{background:var(--up)}#spine.in{box-shadow:inset 4px 0 var(--z)}#spine b{writing-mode:vertical-rl;font-weight:600;max-height:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#side.thin .st{position:absolute;right:-7px;top:-6px;padding:0 4px;line-height:18px}#side.thin .st::before,.spine .st.asking::before{content:none}
+.spine{flex:1;width:100%;display:flex;flex-direction:column;align-items:center;gap:12px;padding:16px 0}.spine:hover{background:var(--up)}.spine.in{box-shadow:inset 4px 0 var(--z)}.spine b{writing-mode:vertical-rl;font-weight:600;max-height:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .st.mine{color:var(--hott)}.st.mine::before{content:"±"}
 .tabs{display:flex;flex:none;border-bottom:1px solid var(--line)}.tabs button{flex:1;min-height:44px;display:flex;align-items:center;justify-content:center;gap:1ch;font-weight:600;color:var(--dim)}.tabs [aria-current=true]{color:var(--ink);box-shadow:inset 0 -3px var(--z)}
 .th{display:grid;min-height:44px;align-content:center;grid-template-columns:1fr auto;gap:0 10px;align-items:baseline;width:100%;padding:10px 14px;border:1.5px solid var(--line);line-height:1.4}.th b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.th small{font-size:13px;color:var(--dim);grid-column:1/-1}.th:hover:not(:disabled){border-color:var(--ink)}.th:disabled{color:var(--dim);cursor:default}
@@ -155,19 +156,20 @@ select{appearance:none;text-overflow:ellipsis;padding-right:36px;background:line
 #pre{flex:1;display:flex;flex-direction:column;min-height:0;background:var(--bg)}#pre iframe{flex:1;width:100%;border:0;background:#fff}#pre .pg{padding-top:24px}
 #pre .bar{display:flex;align-items:center;gap:10px;min-height:57px;padding:6px var(--edge);flex:none;background:var(--z);color:var(--on)}#pre .bar .i{margin:0 0 0 -14px}#pre .bar .i:hover{background:#0002}#pre .bar .b{border-color:var(--on);flex:none}#pre .bar .b.main{background:var(--hot);color:var(--on)}
 #pre .bar h2{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#pre .bar small{display:block;font-size:13px;font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-body.full #side,body.full #sub,body.full main{display:none!important}@media(max-width:1099px){body.pre main{display:none}}@media(min-width:1100px){body.pre:not(.full) #pre{border-left:1px solid var(--line)}}
+body.full #side,body.full #sub,body.full #threads,body.full main{display:none!important}@media(max-width:1099px){body.pre main{display:none}}@media(min-width:1100px){body.pre:not(.full) #pre{border-left:1px solid var(--line)}}
 .file{display:flex;flex-wrap:wrap;align-items:center;gap:10px;border:1.5px solid var(--line);padding:10px 12px}.file>div:first-child{flex:1 1 200px;overflow-wrap:anywhere}.file .ops{margin:0}
 @media(min-width:701px){.back{display:none}}
-@media(max-width:700px){#side,#sub{width:auto;flex:1;border:0}body:not(.open) main,body.open #side,body:not(.sub) #sub,body.sub #side,#side>.head,#sub>.head .fold{display:none}#side .foot{padding:10px var(--edge)}#side .foot .b{font-size:15px}.cap,#in .cap,.cap button{min-height:44px}}
+@media(max-width:700px){#side,#sub,#threads{width:auto;flex:1;border:0}body:not(.open) main,body.open #side,body:not(.sub) #sub,body.sub #side,body.crew main,body:not(.crew) #threads,#side>.head,.head .fold{display:none}#threads>.head{padding:6px var(--edge);gap:10px}#side .foot{padding:10px var(--edge)}#side .foot .b{font-size:15px}.cap,#in .cap,.cap button{min-height:44px}}
 </style>
 </head>
 <body>
 <div id="note" role="status" hidden></div><div id="told" role="status"></div>
 <div id="body">
 <nav id="side" aria-label="Folders"><div class="head"><h2>Folders</h2><button class="i fold" id="folda" aria-controls="side"></button></div><div id="list"></div><div class="foot"><button class="b main" id="new" aria-label="New session"><i aria-hidden="true">+</i><span>New session</span></button><button class="b" id="set" aria-label="Settings"><i aria-hidden="true">⚙&#xFE0E;</i><span>Settings</span></button></div></nav>
-<nav id="sub" aria-label="Sessions" hidden><div class="head"></div><div id="in"></div><button id="spine" aria-controls="sub" aria-expanded="false" hidden></button></nav>
+<nav id="sub" aria-label="Sessions" hidden><div class="head"></div><div id="in"></div><button class="spine" id="spine" aria-controls="sub" aria-expanded="false" hidden></button></nav>
 <main id="main"></main>
 <section id="pre" aria-label="Preview" hidden></section>
+<aside id="threads" aria-label="Threads" hidden><div class="head"></div><div id="tabs"></div><div id="crew"></div><button class="spine" id="spinec" aria-controls="threads" aria-expanded="false" hidden></button></aside>
 </div>
 <script>
 'use strict';
@@ -352,35 +354,63 @@ function fold(key, open, cls, head, ...kids) {
 const inside = f => [...f.sessions, ...f.kids.flatMap(inside)];
 // ---- The two sidebars ----
 // The first has the folders, the second what is in the one that is open: a
-// folder (l/ and its path), the threads of a manager (t/ and its id), what is
-// archived, or the folders without sessions. On a phone these are pages.
-const SUBS = /^([lt]\/|archived$|folders$)/, PHONE = matchMedia('(max-width:700px)');
+// folder (l/ and its path), what is archived, or the folders without sessions.
+// On a phone these are pages.
+const SUBS = /^(l\/|archived$|folders$)/, PHONE = matchMedia('(max-width:700px)');
 let at = load('at', ''), byHand = false; // what the second one shows, and whether a person chose that
-// Which are open, on this device. A narrow window has room for one, and keeps
-// its own choice, so it does not change that of a wide one.
-const bars = {a: true, b: true, narrow: 'b', ...load('bars', {})};
-const tight = () => innerWidth < (document.body.classList.contains('pre') ? 1500 : 1080);
-const isOpen = id => PHONE.matches || (tight() ? bars.narrow === id : bars[id]);
+// Which columns are open, on this device: a the folders, b what is in one, and c
+// the threads. If they do not leave the conversation enough room, the folders
+// fold first, then b, and c last. What a person opens by hand there goes before
+// that, and is kept apart, so it does not change the choice of a wide window.
+const bars = {a: true, b: true, c: true, hand: '', shut: [], ...load('bars', {})}, WIDTH = {a: [264, 60], b: [340, 48], c: [320, 48]};
+const seat = {a: true, b: false, c: false, bare: false}; // which there are now, and whether b has nothing to show
+let pulled = ''; // b, opened for the folder that was just chosen, until another page
+const can = id => seat[id] && (id !== 'b' || !seat.bare || pulled === 'b');
+function fitsIn(open) {
+  const pre = document.body.classList.contains('pre'), left = innerWidth - Object.keys(WIDTH).reduce((n, id) => n + (seat[id] ? WIDTH[id][open.includes(id) ? 0 : 1] : 0), 0);
+  return left >= (pre && innerWidth >= 1100 ? 890 : 560); // from there on the preview stands beside the conversation
+}
+const wished = () => Object.keys(WIDTH).filter(id => can(id) && (bars[id] || id === pulled));
+const tight = () => !fitsIn(wished());
+function opened() {
+  if (!tight()) return wished();
+  const out = [], hand = pulled || bars.hand;
+  for (const id of new Set([pulled, bars.hand, 'c', 'b', 'a'])) {
+    if (!id || !can(id) || id !== pulled && bars.shut.includes(id)) continue;
+    if (id === hand && !out.length || fitsIn([...out, id])) out.push(id); else break;
+  }
+  return out;
+}
+const isOpen = id => PHONE.matches || opened().includes(id);
 function turn(id, on = !isOpen(id)) {
-  const had = document.activeElement?.closest('#side, #sub');
-  if (tight()) bars.narrow = on ? id : ''; else bars[id] = on;
+  if (!seat[id]) return;
+  const was = opened(), narrow = tight();
+  pulled = on && id === 'b' ? 'b' : '';
+  if (!narrow && !(id === 'b' && seat.bare)) bars[id] = on;
+  // Folding one does not open another in its place.
+  if (on && tight()) { bars.hand = id; bars.shut = bars.shut.filter(x => x !== id) }
+  else if (!on && narrow) { bars.hand = ''; bars.shut = Object.keys(WIDTH).filter(x => x === id || (can(x) ? !was.includes(x) : bars.shut.includes(x))) }
   keep('bars', bars); drawList(); drawHead();
-  // What had the focus can be folded away: then it goes to the button that turns that sidebar.
-  if (had && !(had.contains(document.activeElement) && document.activeElement.checkVisibility())) (had === $('side') ? $('folda') : isOpen('b') ? had.querySelector('.fold') : $('spine')).focus();
+}
+// What has the focus can fold away: then it goes to the button that turns that column.
+const COLUMNS = {side: ['a', 'folda'], sub: ['b', 'spine'], threads: ['c', 'spinec']};
+function refocus(had) {
+  const now = document.activeElement;
+  if (!had || PHONE.matches || !had.checkVisibility() || had.contains(now) && now.checkVisibility()) return;
+  const [id, strip] = COLUMNS[had.id];
+  (id !== 'a' && isOpen(id) ? had.querySelector('.fold') : $(strip)).focus();
 }
 $('folda').onclick = () => turn('a');
 $('spine').onclick = () => turn('b');
+$('spinec').onclick = () => turn('c');
 const inFolder = path => 'l/' + encodeURIComponent(path), folderOf = v => { try { return decodeURIComponent(v.slice(2)) } catch { return '' } };
-const threadsAt = lead => !lead ? null : lead === coordinatorOf(lead.folder) ? inFolder(lead.folder) : 't/' + lead.id;
 // choose opens something in the second sidebar and leaves the conversation alone.
 function choose(to) {
-  const lead = to.startsWith('t/') && state.sessions.find(s => s.id === to.slice(2));
-  if (lead) to = threadsAt(lead);
   if (to.startsWith('l/')) look(folderOf(to), true);
   if (PHONE.matches) return go(to);
   at = to; byHand = true; keep('at', at);
-  if (!isOpen('b')) return turn('b');
-  drawList(); drawHead();
+  if (!tight()) { bars.b = true; keep('bars', bars) }
+  pulled = 'b'; drawList(); drawHead();
 }
 // Where the user was: the sessions that somebody opened or wrote in on this device.
 let recent = load('recent', []).sort((a, b) => b.at - a.at), longer = false;
@@ -394,6 +424,7 @@ const recentNow = () => recent.map(r => ({...r, s: state.sessions.find(s => s.id
 $('main').addEventListener('input', () => { if (view.startsWith('s/') && Date.now() - (recent.find(r => r.id === view.slice(2))?.at || 0) > 6e4) { remember(view.slice(2)); drawList() } });
 // arrive is for another page: the second sidebar goes along with it.
 function arrive() {
+  if (!SUBS.test(view) && view) pulled = '';
   if (SUBS.test(view)) { at = view; byHand = true; keep('at', at); if (at.startsWith('l/')) look(folderOf(at)) }
   else if (view.startsWith('s/')) { byHand = false; remember(view.slice(2)) }
   else if (view.startsWith('c/')) { at = 'l/' + view.slice(2); byHand = true }
@@ -440,8 +471,7 @@ const spots = s => s.groups.flatMap(g => g.rows);
 const nodeAt = (list, path) => { for (const f of list) { if (plain(f.path) === plain(path)) return f; if (holds(f.path, path)) { const k = nodeAt(f.kids, path); if (k) return k } } return null };
 // homeOf is where a session stands in the second sidebar.
 function homeOf(s, all) {
-  const lead = s.role ? s : led(s);
-  if (lead && group(lead) !== 'archived') return threadsAt(lead);
+  s = led(s) || s;
   if (lost(s)) return 'archived';
   const e = spots(all).find(e => e.all.includes(s));
   return inFolder(e ? e.f.path : s.folder);
@@ -451,26 +481,25 @@ const reach = path => state.computers.some(c => c.online && rightsOf(c, path));
 function drawList() {
   // A device that waits sees that, and nothing it cannot use yet.
   $('new').disabled = $('set').disabled = !!me.waiting;
-  if (me.waiting) { $('sub').hidden = true; $('side').classList.remove('thin'); $('folda').hidden = true; return $('list').replaceChildren(el('div', {class: 'pg'}, el('h1', {}, 'Almost there'),
+  if (me.waiting) { $('sub').hidden = $('threads').hidden = true; $('side').classList.remove('thin'); $('folda').hidden = true; return $('list').replaceChildren(el('div', {class: 'pg'}, el('h1', {}, 'Almost there'),
     el('p', {}, `This device is "${me.name}". Link it once:`),
     el('p', {}, 'On a phone that is linked already: Settings, Link.'),
     el('p', {}, 'Is this the first one? Then run on the server: workmate-server approve'))) }
   const rank = s => s.state === 'asking' ? 0 : 1;
   state.sessions.sort((a, b) => rank(a) - rank(b) || b.updated - a.updated);
-  const all = shelf(), past = strays(), open = view?.startsWith('s/') && state.sessions.find(s => s.id === view.slice(2));
+  const all = shelf(), past = strays(), open = view?.startsWith('s/') && state.sessions.find(s => s.id === view.slice(2)), had = document.activeElement?.closest('#side, #sub, #threads');
   // The computer tells what is in a folder, one level at a time.
   for (const g of all.groups) if (g.f) look(g.f.path);
   for (const e of spots(all)) look(e.f.path);
   // A folder that no computer told about yet is not gone: ask what is around it.
   const maybe = path => { const up = path.replace(/[\\/][^\\/]+$/, ''); if (!reach(path) || [...disk.values()].some(d => plain(d.path) === plain(up))) return false; look(up); return true };
-  const there = v => v === 'archived' ? past.length : v === 'folders' ? all.bare.length : v?.startsWith('t/') ? state.sessions.some(s => s.id === v.slice(2) && s.role && group(s) !== 'archived') : v?.startsWith('l/') && (nodeAt(all.tops, folderOf(v)) || maybe(folderOf(v)));
-  // The threads of a coordinator stand in its folder.
-  const chief = at.startsWith('t/') && state.sessions.find(s => s.id === at.slice(2));
-  if (chief) at = threadsAt(chief);
+  const there = v => v === 'archived' ? past.length : v === 'folders' ? all.bare.length : v?.startsWith('l/') && (nodeAt(all.tops, folderOf(v)) || maybe(folderOf(v)));
   if (open && !byHand) at = homeOf(open, all);
   // What is not there any more gives way to where the user was last.
   if (!there(at) && !SUBS.test(view)) { const s = open || recentNow()[0]?.s; at = s ? homeOf(s, all) : spots(all)[0] ? inFolder(spots(all)[0].f.path) : all.bare.length ? 'folders' : '' }
   if (open && !byHand) keep('at', at);
+  const lead = leadAt(), what = inSub(all, past, open);
+  seat.b = !!at || SUBS.test(view); seat.c = !!lead; seat.bare = what.bare;
   const wide = isOpen('a'), fold = $('folda');
   $('side').classList.toggle('thin', !wide); fold.hidden = false;
   fold.textContent = wide ? '«' : '»'; fold.setAttribute('aria-expanded', String(wide)); fold.title = (wide ? 'Fold' : 'Unfold') + ' the folders'; fold.setAttribute('aria-label', fold.title);
@@ -478,7 +507,9 @@ function drawList() {
   swap($('set'), [...$('set').querySelectorAll('i, span:not(.st)'), !wide && joining.length ? el('span', {class: 'st asking'}, String(joining.length)) : '']);
   $('set').setAttribute('aria-label', !wide && joining.length ? 'Settings, a device wants to join' : 'Settings');
   swap($('list'), wide ? folderRows(all, past, joining, open) : folderMarks(all, past, open));
-  drawSub(all, past, open);
+  drawSub(what, open);
+  drawThreads(lead);
+  refocus(had);
 }
 const nameOf = e => base(e.f.path) + (e.self ? ' itself' : '');
 const has = (e, s) => !!s && (e.all.includes(s) || !!e.lead && leadOf(s) === e.lead || e.all.includes(led(s)));
@@ -516,78 +547,75 @@ function folderMarks(all, past, open) {
     all.bare.length ? mark('folders', '…', 'Folders without sessions', 0, '', at === 'folders', () => choose('folders')) : '', past.length ? mark('archived', '▾', 'Archived', 0, '', at === 'archived', () => choose('archived')) : ''];
 }
 const ORDER = Object.fromEntries(GROUPS.map(([key], i) => [key, i])), byNeed = list => [...list].sort((a, b) => ORDER[group(a)] - ORDER[group(b)] || b.updated - a.updated);
-// drawSub fills the second sidebar: what waits for a human comes first.
-function drawSub(all, past, open) {
-  const path = at.startsWith('l/') ? folderOf(at) : '', f = path && nodeAt(all.tops, path), e = f && spots(all).find(e => e.f === f && !e.self), boss = at.startsWith('t/') ? state.sessions.find(s => s.id === at.slice(2)) : e?.lead;
+// inSub is what the second sidebar shows: what waits for a human comes first. A
+// coordinator is not in it, nor its threads: those stand on the right.
+function inSub(all, past, open) {
+  const path = at.startsWith('l/') ? folderOf(at) : '', f = path && nodeAt(all.tops, path), e = f && spots(all).find(e => e.f === f && !e.self), lead = f && coordinatorOf(f.path);
   const more = state.computers.length > 1, row = (s, ...says) => {
-    const mine = threadsOf(s).filter(led), n = mine.filter(waits).length, d = sessionRow(s, ...says, ROLES[s.role] && s !== boss && s.role, s !== boss && mine.length && many(mine.length, 'thread'), more && computer(s.computer).name);
-    if (n && s !== boss) d.querySelector('small').after(el('small', {class: 'hott'}, `! ${many(n, 'thread')} waiting for you`));
+    const mine = threadsOf(s).filter(led), n = mine.filter(waits).length, d = sessionRow(s, ...says, ROLES[s.role] && s.role, mine.length && many(mine.length, 'thread'), more && computer(s.computer).name);
+    if (n) d.querySelector('small').after(el('small', {class: 'hott'}, `! ${many(n, 'thread')} waiting for you`));
     return d;
   };
   const out = [], away = list => { const l = list.filter(s => group(s) === 'archived'); if (l.length) { const d = fold('put-away/' + at, l.includes(open), '', [el('b', {}, 'Archived'), el('span', {class: 'dim'}, String(l.length))], ...l.map(s => row(s))); d.dataset.k = 'put-away'; out.push(d) } }, now = list => byNeed(list.filter(s => group(s) !== 'archived'));
   const cap = (key, text) => el('h3', {class: 'cap', 'data-k': 'cap/' + key}, el('span', {}, text));
   const folderRow = k => { const n = withThreads(inside(k)).filter(waits).length; return el('button', {class: 'row fo', 'data-k': 'in/' + k.key, title: k.path, onclick: () => openPlace(k.path)}, el('b', {}, k.name), el('span', {}, missing(k) ? el('span', {class: 'bad sm'}, 'not found') : '', asksYou(n), el('span', {class: 'dim', 'aria-hidden': 'true'}, '›'))) };
-  let title = 'Sessions', says = '', list = [];
+  let title = 'Sessions', says = '', list = [], bare = false;
   if (at === 'archived') { title = 'Archived'; says = 'their folder is not in the list'; list = past; out.push(...past.map(s => row(s, base(s.folder)))) }
   else if (at === 'folders') { title = 'Folders without sessions'; out.push(...all.bare.map(folderRow)) }
-  else if (f || boss) {
-    title = f ? base(f.path) : boss.title;
-    const up = f && all.tops.flatMap(function find(t) { return t.kids.includes(f) ? [t] : t.kids.flatMap(find) })[0], here = f && reach(f.path), lead = f && coordinatorOf(f.path);
-    says = boss ? 'threads of the ' + boss.role : up ? 'in ' + base(up.path) : '';
+  else if (f) {
+    title = base(f.path);
+    const up = all.tops.flatMap(function find(t) { return t.kids.includes(f) ? [t] : t.kids.flatMap(find) })[0], here = reach(f.path);
+    says = up ? 'in ' + base(up.path) : '';
     if (here) out.push(el('div', {class: 'act', 'data-k': 'act/' + f.key}, el('button', {class: 'm', 'data-k': 'plus', 'aria-label': 'New session in ' + title, onclick: () => go('new/' + encodeURIComponent(f.path))}, '+ New session'),
       el('button', {class: 'i', 'data-k': 'lead', 'aria-label': 'Coordinator of ' + title, title: lead ? 'Open the coordinator' : 'Start a coordinator', onclick: () => { const lead = coordinatorOf(f.path); go(lead ? 's/' + lead.id : 'c/' + encodeURIComponent(f.path)) }}, el('span', {class: lead ? 'chat on' : 'chat'})),
       el('button', {class: 'i', 'data-k': 'gear', 'aria-label': 'Settings of ' + title, title: 'Rules and settings', onclick: () => go('f/' + encodeURIComponent(f.path))}, '⚙\uFE0E')));
-    const gone = f ? notFound(f.path) : []; out.push(...gone);
-    let held = f ? [f] : [];
-    if (boss) {
-      const mine = threadsOf(boss).filter(led), rest = e ? e.all.filter(s => s !== boss) : []; list = [...mine, ...rest]; held = e ? e.held : [];
-      out.push(row(boss, 'the ' + boss.role), cap('threads', 'Threads'), ...now(mine).map(s => row(s, plain(s.folder) === plain(boss.folder) ? '' : base(s.folder), modelName(s))));
-      if (!mine.length) out.push(el('p', {class: 'none dim sm', 'data-k': 'no-threads'}, `No threads yet. Say what has to be done, and the ${boss.role} starts a thread for it.`));
-      if (now(rest).length) out.push(cap('rest', 'Other sessions here'), ...now(rest).map(s => row(s, plain(s.folder) === plain(boss.folder) ? '' : base(s.folder))));
-    } else {
-      if (e) held = e.held; list = held.flatMap(h => h.sessions);
-      // What waits goes first, wherever it is. For the rest a folder deeper in the same place is a heading.
-      out.push(...now(list.filter(waits)).map(s => row(s, plain(s.folder) === plain(f.path) ? '' : base(s.folder))));
-      const parts = held.map(h => ({h, some: now(h.sessions).filter(s => !waits(s))})).filter(p => p.some.length);
-      parts.forEach(({h, some}, i) => out.push(h !== f ? cap(h.key, h.path.slice(f.path.length).replace(/^[\\/]+/, '')) : i ? cap(h.key, title) : '', ...some.map(s => row(s))));
-    }
+    const gone = notFound(f.path), held = e ? e.held : [f]; out.push(...gone);
+    list = held.flatMap(h => h.sessions).filter(s => s !== lead);
+    // What waits goes first, wherever it is. For the rest a folder deeper in the same place is a heading.
+    out.push(...now(list.filter(waits)).map(s => row(s, plain(s.folder) === plain(f.path) ? '' : base(s.folder))));
+    const parts = held.map(h => ({h, some: now(h.sessions).filter(s => s !== lead && !waits(s))})).filter(p => p.some.length);
+    parts.forEach(({h, some}, i) => out.push(h !== f ? cap(h.key, h.path.slice(f.path.length).replace(/^[\\/]+/, '')) : i ? cap(h.key, title) : '', ...some.map(s => row(s))));
     away(list);
-    const kids = f ? f.kids : [];
+    const kids = f.kids;
+    bare = !!lead && !list.length && !kids.length && !gone.length && !f.problem;
     if (kids.length) out.push(cap('kids', 'Folders in it'), ...kids.map(folderRow));
-    if (f && !gone.length) out.push(f.problem ? el('p', {class: 'none bad sm', 'data-k': 'problem'}, f.problem) : list.length || kids.length || boss ? '' : el('p', {class: 'none dim sm', 'data-k': 'empty'}, here ? f.known ? f.repo ? 'No sessions yet' : 'No folders in it' : 'Looking…' : 'The computer is off'));
+    if (!gone.length) out.push(f.problem ? el('p', {class: 'none bad sm', 'data-k': 'problem'}, f.problem) : list.length || kids.length ? '' : el('p', {class: 'none dim sm', 'data-k': 'empty'}, here ? f.known ? lead ? 'No other sessions here' : f.repo ? 'No sessions yet' : 'No folders in it' : 'Looking…' : 'The computer is off'));
     if (up) out.push(cap('up', 'The folder around it'), folderRow({...up, name: base(up.path)}));
   } else if (path && reach(path)) { title = base(path); out.push(el('p', {class: 'none dim sm', 'data-k': 'empty'}, 'Looking…')) }
   else if (SUBS.test(view)) out.push(el('p', {class: 'none dim sm', 'data-k': 'empty'}, 'This is not in the list any more.'));
+  return {f, lead, title, says, list, out, bare};
+}
+function drawSub({f, lead, title, says, list, out}, open) {
   const box = $('sub'), wide = isOpen('b'), spine = $('spine'), n = withThreads(list).filter((s, i, l) => l.indexOf(s) === i && waits(s)).length, busy = list.some(s => group(s) === 'busy');
-  box.hidden = !at && !SUBS.test(view); box.classList.toggle('thin', !wide); spine.hidden = wide;
-  spine.className = open && !byHand ? 'in' : ''; spine.title = 'Unfold the sessions'; spine.setAttribute('aria-label', `Unfold the sessions: ${title}` + (n ? `, ${n} waiting for human` : ''));
+  box.hidden = !seat.b; box.classList.toggle('thin', !wide); spine.hidden = wide;
+  spine.className = open && !byHand ? 'spine in' : 'spine'; spine.title = 'Unfold the sessions'; spine.setAttribute('aria-label', `Unfold the sessions: ${title}` + (n ? `, ${n} waiting for human` : ''));
   swap(spine, wide ? [] : [el('span', {'aria-hidden': 'true', 'data-k': 'x'}, '»'), n ? el('span', {class: 'st asking', 'data-k': 'n'}, String(n)) : '', el('b', {'data-k': 't'}, title), busy ? el('span', {class: 'st running', 'data-k': 'b', title: 'In progress'}) : '']);
   swap(box.querySelector('.head'), [el('button', {class: 'i back', 'data-k': 'back', 'aria-label': 'Back to the list', onclick: () => go('')}, '←'), el('h2', {'data-k': 'title', title: f ? f.path : title}, title, says ? el('small', {}, says) : ''),
     el('button', {class: 'i fold', 'data-k': 'fold', 'aria-controls': 'sub', 'aria-expanded': 'true', 'aria-label': 'Fold the sessions', title: 'Fold the sessions', onclick: () => turn('b')}, '«')]);
   // Another folder begins at its top; the same one stays where it was.
   const inn = $('in'), other = inn.dataset.at !== at; inn.dataset.at = at;
-  swap(inn, [PHONE.matches && boss ? leadTabs(boss) : '', ...out]);
+  swap(inn, [lead ? leadTabs(lead) : '', ...out]);
   if (other) inn.scrollTop = 0;
 }
-// The arrows walk through a sidebar and to the one beside it; Alt with 1 or 2 folds one.
-for (const box of [$('side'), $('sub')]) box.addEventListener('keydown', e => {
-  const by = {ArrowDown: 1, ArrowUp: -1}[e.key], next = {ArrowRight: $('sub'), ArrowLeft: $('side')}[e.key];
-  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !by && (!next || next === box || next.hidden || PHONE.matches)) return;
+// The arrows walk through a column and to the one beside it; Alt with 1, 2 or 3 folds one.
+for (const box of [$('side'), $('sub'), $('threads')]) box.addEventListener('keydown', e => {
+  const by = {ArrowDown: 1, ArrowUp: -1}[e.key], row = Object.keys(COLUMNS).map($).filter(x => x.checkVisibility()), next = row[row.indexOf(box) + {ArrowRight: 1, ArrowLeft: -1}[e.key]];
+  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !by && (!next || PHONE.matches)) return;
   const keys = b => [...b.querySelectorAll('button, summary')].filter(x => x.checkVisibility() && !x.disabled), all = keys(by ? box : next);
   const to = by ? all[all.indexOf(document.activeElement) + by] : all.find(x => x.matches('[aria-current=true]')) || all[0];
   if (to) { e.preventDefault(); to.focus() }
 });
 addEventListener('keydown', e => {
-  const id = e.altKey && !e.ctrlKey && !e.metaKey && !PHONE.matches && !me.waiting && !document.querySelector('dialog[open]') && {Digit1: 'a', Digit2: 'b'}[e.code];
+  const id = e.altKey && !e.ctrlKey && !e.metaKey && !PHONE.matches && !me.waiting && !document.querySelector('dialog[open]') && {Digit1: 'a', Digit2: 'b', Digit3: 'c'}[e.code];
   if (id) { e.preventDefault(); turn(id) }
 });
-const fits = () => [PHONE.matches, tight()].join();
+const fits = () => [PHONE.matches, ...opened()].join();
 let fitted = fits();
 addEventListener('resize', () => { if (fitted !== fits()) { fitted = fits(); draw() } });
 
 // ---- Threads ----
 // The sessions that a coordinator or manager started are its threads. They
-// stand in the second sidebar, in the place of the sessions of a folder.
+// stand beside the conversation, and on a phone on a page of their own.
 const threadsOf = s => state.sessions.filter(x => x.parent === s.id);
 const leadOf = s => !s ? null : ROLES[s.role] ? s : state.sessions.find(x => x.id === s.parent && ROLES[x.role]);
 // led is the session that a thread stands with in the list, as long as that is there.
@@ -595,14 +623,41 @@ const led = s => { const lead = s.role ? null : leadOf(s); return lead && group(
 // A folder has one coordinator: the one that is not put away.
 const coordinatorOf = path => state.sessions.filter(s => s.role === 'coordinator' && plain(s.folder) === plain(path) && group(s) !== 'archived').sort((a, b) => b.updated - a.updated)[0];
 const waits = s => group(s) === 'human';
-// leadTabs goes between the conversation and the threads, where those are not
-// beside it: on a phone, and when that sidebar is folded or shows another folder.
+// leadAt is the one of which the threads show: the open session, or what leads it.
+const leadAt = () => /^[st]\//.test(view) ? leadOf(state.sessions.find(s => s.id === view.slice(2))) : null;
+function threadList(lead) {
+  const mine = threadsOf(lead).sort((a, b) => b.updated - a.updated);
+  const row = s => sessionRow(s, plain(s.folder) === plain(lead.folder) ? '' : base(s.folder), modelName(s));
+  return mine.length ? GROUPS.map(([key, name]) => {
+    const some = mine.filter(s => group(s) === key), at = `threads/${lead.id}|${key}`;
+    if (!some.length) return '';
+    const d = fold(at, key !== 'archived', key === 'human' ? 'hot' : '', [el('b', {}, key === 'inactive' ? 'Ready' : name), el('span', {class: 'dim'}, String(some.length))], ...some.map(row));
+    d.dataset.k = at; return d;
+  }) : [el('p', {class: 'none dim sm', 'data-k': 'no-threads'}, `No threads yet. Say what has to be done, and the ${lead.role} starts a thread for it.`)];
+}
+function drawThreads(lead) {
+  const box = $('threads'), spine = $('spinec'); box.hidden = !lead;
+  if (!lead) { box.dataset.of = ''; return box.classList.remove('thin') }
+  const wide = isOpen('c'), all = threadsOf(lead), n = all.filter(waits).length, phone = PHONE.matches, other = box.dataset.of !== lead.id; box.dataset.of = lead.id;
+  box.classList.toggle('thin', !wide); spine.hidden = wide; spine.title = 'Unfold the threads'; spine.setAttribute('aria-label', `Unfold the threads: ${all.length}` + (n ? `, ${n} waiting for human` : ''));
+  swap(spine, wide ? [] : [el('span', {'aria-hidden': 'true', 'data-k': 'x'}, '«'), n ? el('span', {class: 'st asking', 'data-k': 'n'}, String(n)) : '', el('b', {'data-k': 't'}, all.length ? `Threads ${all.length}` : 'Threads'), all.some(s => group(s) === 'busy') ? el('span', {class: 'st running', 'data-k': 'b', title: 'In progress'}) : '']);
+  const mark = (e, key) => { e.dataset.k = key; return e };
+  swap(box.querySelector('.head'), phone ? [mark(back(), 'back'), el('h2', {'data-k': 'title'}, lead.title), mark(status(lead), 'state')] :
+    [el('button', {class: 'row lead', 'data-k': 'lead/' + lead.id, 'aria-current': String(view === 's/' + lead.id), onclick: () => go('s/' + lead.id)}, el('b', {}, lead.title), status(lead), el('small', {}, 'the ' + lead.role)),
+      el('button', {class: 'i fold', 'data-k': 'fold', 'aria-controls': 'threads', 'aria-expanded': 'true', 'aria-label': 'Fold the threads', title: 'Fold the threads', onclick: () => turn('c')}, '»')]);
+  swap($('tabs'), [leadTabs(lead)]);
+  swap($('crew'), threadList(lead));
+  if (other) $('crew').scrollTop = 0;
+}
+// leadTabs goes between the conversation, the threads and what else is in the
+// folder of a coordinator, on a phone.
 function leadTabs(s) {
   const lead = leadOf(s);
-  if (!lead || !PHONE.matches && isOpen('b') && at === threadsAt(lead)) return '';
-  const all = threadsOf(lead), n = all.filter(waits).length, chat = view === 's/' + lead.id, there = SUBS.test(view);
-  return el('nav', {class: 'tabs', 'data-k': 'tabs/' + lead.id, 'aria-label': 'Conversation and threads'}, el('button', {'data-k': 'tab', 'aria-current': String(chat), onclick: () => go('s/' + lead.id)}, lead.role[0].toUpperCase() + lead.role.slice(1)),
-    el('button', {'data-k': 'tabt', 'aria-current': String(there), onclick: () => choose(threadsAt(lead))}, all.length ? `Threads ${all.length}` : 'Threads', n ? el('span', {class: 'st asking', 'aria-label': n + ' waiting for human'}, String(n)) : ''));
+  if (!lead || !PHONE.matches) return '';
+  const all = threadsOf(lead), n = all.filter(waits).length, tab = (key, on, to, ...kids) => el('button', {'data-k': key, 'aria-current': String(on), onclick: () => go(to)}, ...kids);
+  return el('nav', {class: 'tabs', 'data-k': 'tabs/' + lead.id, 'aria-label': 'Conversation and threads'}, tab('tab', view === 's/' + lead.id, 's/' + lead.id, lead.role[0].toUpperCase() + lead.role.slice(1)),
+    tab('tabt', view.startsWith('t/'), 't/' + lead.id, all.length ? `Threads ${all.length}` : 'Threads', n ? el('span', {class: 'st asking', 'aria-label': n + ' waiting for human'}, String(n)) : ''),
+    lead === coordinatorOf(lead.folder) ? tab('tabf', SUBS.test(view), inFolder(lead.folder), 'Folder') : '');
 }
 const withCard = d => d.card ? [d, d.card] : [d];
 // threadCard stands in the conversation where a thread was started.
@@ -2113,18 +2168,24 @@ async function openFleet() {
 
 // ---- Which part is shown ----
 // Each page knows from which list it was opened, for the way back.
-function go(v, replace) { const from = {up: !view || SUBS.test(view) ? view || '' : history.state?.up || ''}; if (replace) history.replaceState(history.state, '', '#' + v); else history.pushState(from, '', '#' + v); draw() }
-// upTo is that list, on a phone. The threads of a session are below it, not above.
-function upTo() { const up = history.state?.up || ''; return !PHONE.matches || SUBS.test(view) || view === 's/' + up.slice(2) || up === threadsAt(leadOf(state.sessions.find(s => 's/' + s.id === view && s.role))) ? '' : up }
+// Opening what is open already brings back what stands beside it.
+function go(v, replace) { if (v === view && !replace) { byHand = false; pulled = '' } const from = {up: !view || SUBS.test(view) ? view || '' : history.state?.up || ''}; if (replace) history.replaceState(history.state, '', '#' + v); else history.pushState(from, '', '#' + v); draw() }
+// upTo is that list, on a phone. The folder of a coordinator is beside it, not above.
+function upTo() {
+  const up = history.state?.up || '', lead = /^[st]\//.test(view) && state.sessions.find(s => s.id === view.slice(2) && s.role);
+  return !PHONE.matches || SUBS.test(view) || lead && lead === coordinatorOf(lead.folder) && up === inFolder(lead.folder) ? '' : up;
+}
 addEventListener('popstate', () => draw());
 function draw() {
   const [v, over] = location.hash.slice(1).split('?'), changed = v !== view, was = ses;
   // On a wide screen the second sidebar stands beside the page.
   // A session that was open on a phone gives way, as the address does.
   if (SUBS.test(v) && !PHONE.matches) { view ??= ''; choose(v); return go('', true) }
+  // The threads are a page only on a phone, and only of what is there.
+  if (v.startsWith('t/')) { const id = v.slice(2), here = state.sessions.some(s => s.id === id && ROLES[s.role]); if (here ? !PHONE.matches : state.sessions.length) return go(here ? 's/' + id : '', true) }
   view = v; if (changed) known.clear(); drawPage(over);
   if (changed) arrive();
-  document.body.classList.toggle('open', !!v && !SUBS.test(v)); document.body.classList.toggle('sub', SUBS.test(v));
+  document.body.classList.toggle('open', !!v && !SUBS.test(v)); document.body.classList.toggle('sub', SUBS.test(v)); document.body.classList.toggle('crew', v.startsWith('t/'));
   drawList();
   if (changed && was) { refreshKept(was.id); ses = null }
   if (v.startsWith('s/')) { if (changed) openSession(v.slice(2)); else drawHead() }

@@ -48,8 +48,8 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
       await p.waitForFunction(was => location.href !== was, was);
     }
   };
-  // The folder has a coordinator, so it opens that, with what is in the folder beside it.
-  const shelf = async () => { await home(); await folderOf(p, place).first().click(); await p.getByRole('button', {name: /^Threads/}).click(); await p.locator('#in .act').waitFor() };
+  // The folder has a coordinator, so it opens that, with a tab for the rest of the folder.
+  const shelf = async () => { await home(); await folderOf(p, place).first().click(); await p.getByRole('button', {name: 'Folder', exact: true}).click(); await p.locator('#in .act').waitFor() };
   const client = () => p.locator('#in .fo', {hasText: /^client/});
   await folderOf(p, place).first().waitFor();
   await shot(p, 'list');
@@ -250,10 +250,11 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await shot(p, 'manager');
   await p.locator('.tasks summary').click();
   await p.getByRole('button', {name: 'Back to the list'}).click();
-  await p.locator('#in .row', {hasText: 'Coordinator of'}).first().click();
+  must(!await p.locator('#in .row', {has: p.getByText('The hall', {exact: true})}).count(), 'a thread is not between the other sessions of the folder');
+  await p.locator('#in .tabs').getByRole('button', {name: 'Coordinator', exact: true}).click();
   await p.locator('#log .th', {hasText: 'The hall'}).waitFor();
   await p.getByRole('button', {name: /^Threads 1/}).click();
-  await p.locator('#in .row', {has: p.getByText('The hall', {exact: true})}).click();
+  await p.locator('#crew .row', {has: p.getByText('The hall', {exact: true})}).click();
   await p.locator('.ln', {hasText: 'Task'}).waitFor();
   must(await p.locator('#log').getByText('You said: sweep the hall').isVisible(), 'a coordinator shows its threads, and each opens');
   await p.getByRole('button', {name: 'Coordinator', exact: true}).click();
@@ -321,7 +322,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   must(ms < 500, `the list is there again after ${ms} ms`);
   must(!errors.length, 'no errors in the page' + errors.map(e => '\n  ' + e).join(''));
 
-  const w = await (await browser.newContext({viewport: {width: 1100, height: 760}, colorScheme: 'dark'})).newPage();
+  const w = await (await browser.newContext({viewport: {width: 1200, height: 760}, colorScheme: 'dark'})).newPage();
   // Each sidebar folds by itself, and this device remembers it.
   await w.goto(windowURL);
   await w.getByRole('button', {name: 'Fold the folders'}).click();

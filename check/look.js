@@ -162,6 +162,8 @@ const inIt_ = text => p => p.locator('#in').getByText(text).first().waitFor();
 const balloon = async p => { await around('clients')(p); await p.getByRole('button', {name: 'Coordinator of clients', exact: true}).click(); };
 const lead = p => p.locator('#list .fo.lead', {hasText: 'clients'}).click();
 const been = (...ids) => p => p.evaluate(ids => { recent = ids.map((id, i) => ({id, at: Date.now() - i * 7e5})); keep('recent', recent); drawList() }, ids);
+// Which of the three columns are open: a the folders, b what is in one, c the threads.
+const columns = async (p, want, when) => { const now = await p.evaluate(() => [['a', 'side'], ['b', 'sub'], ['c', 'threads']].map(([k, id]) => !$(id).checkVisibility() ? '' : $(id).matches('.thin') ? k : k.toUpperCase()).join('')); if (now !== want) throw new Error(`${when}: the columns are ${now}, not ${want}`); const w = (await p.locator('main').boundingBox()).width; if (w < 560) throw new Error(`${when}: the conversation has ${w} px`) };
 const goes = async (p, want, what) => { const now = await p.evaluate(() => location.hash.slice(1)); if (now !== want) throw new Error(`${what} opens ${now}, not ${want}`) };
 const unfold = name => p => p.locator('.pg summary', {hasText: name}).first().click();
 const to = text => p => p.getByText(text).first().evaluate(e => e.scrollIntoView({block: 'center'}));
@@ -183,6 +185,8 @@ const crew = (...own) => d => {
   d.state.sessions.push(session('s0', 'Coordinator of clients', 'idle', 2, {effort: 'medium', folder: root + '\\clients', role: 'coordinator', place: 'sandbox'}));
   for (const s of d.state.sessions) if (all.includes(s.id)) s.parent = 's0';
 };
+// A coordinator of a folder with nothing in it but its thread.
+const alone = d => { d.state.sessions.push(session('n0', 'Coordinator of notes', 'idle', 3, {folder: notes, role: 'coordinator'})); d.state.sessions[4].parent = 'n0'; d.inIt = {...inIt, [notes]: []} };
 const crewTalk = [['user', {text: 'Fix the order button, and see why the start page is slow'}], ['text', {text: 'I start a thread for each.'}],
   ...[['c1', 's1'], ['c2', 's3'], ['c3', 'gone']].flatMap(([id, to]) => [['tool', {id, tool: 'mcp__workmate__start_session', text: 'a title', detail: 'task: the whole message'}], ['result', {id, ok: true, text: `Started as ${to}. You get a message when it is finished, so do not wait or look for it in this turn.`}]]),
   ['text', {text: 'Both are at work. I tell you when there is something for you to decide.'}], ['done', {ms: 21000}]];
@@ -518,20 +522,84 @@ const states = {
     const n = await p.locator('#log .th').count(); if (n !== 3) throw new Error(`${n} cards of threads, not 3`);
     await p.locator('#log .th', {hasText: 'Make the order button'}).waitFor();
   }},
-  // The threads stand in the second sidebar, in the place of the sessions of a folder.
-  'crew-wide': {at: 's/s0', on: 'window', width: 1500, data: crew(), talk: crewTalk, act: p => p.locator('#in .row', {hasText: 'Look at the slow'}).waitFor()},
-  'crew-wide-empty': {at: 's/s0', on: 'window', width: 1500, data: crew('none')},
-  'crew-wide-thread': {at: 's/s0', on: 'window', width: 1500, data: crew(), talk: crewTalk, act: async p => {
-    await p.locator('#in .row', {hasText: 'Look at the slow'}).click(); await p.locator('#in .row[aria-current=true]', {hasText: 'Look at the slow'}).waitFor(); await p.locator('.head h2', {hasText: 'Look at the slow'}).waitFor();
+  // The threads stand on the right, and the second sidebar has the rest of the folder.
+  // In a narrow window the folders fold first, then the second sidebar, and the threads last.
+  'crew-1600': {at: 's/s0', both: true, on: 'window', width: 1600, data: crew('s1', 's3', 's4', 's6'), talk: crewTalk, act: async p => {
+    await p.locator('#crew .row', {hasText: 'Look at the slow'}).waitFor(); await p.locator('#in .row', {hasText: 'Write a file'}).waitFor(); await columns(p, 'ABC', '1600 px');
+    if (await p.locator('#in .row', {hasText: /Look at the slow|Make the order|Coordinator of/}).count()) throw new Error('a thread or the coordinator is in the second sidebar');
   }},
-  'crew-folded': {at: 's/s0', on: 'window', width: 1200, data: crew(), talk: crewTalk, act: async p => { await p.keyboard.press('Alt+2'); await p.getByRole('button', {name: /^Threads/}).click(); await p.locator('#in .row', {hasText: 'Look at the slow'}).waitFor(); await p.keyboard.press('Alt+2') }},
-  'crew-threads': {at: 's/s0', data: crew(), talk: crewTalk, act: async p => { if (await p.locator('.tabs').count()) await p.getByRole('button', {name: /^Threads/}).click(); await p.locator('#in .row').first().waitFor() }},
-  'crew-threads-empty': {at: 't/s0', data: crew('none')},
-  'crew-thread': {at: 't/s0', data: crew(), act: async p => {
-    await p.locator('#in .row', {hasText: 'Make the order'}).click(); await p.locator('#log .u').first().waitFor();
-    await p.locator('#in .row, .tabs button', {hasText: /^Coordinator/}).filter({visible: true}).first().click(); await p.locator('main .head h2', {hasText: 'Coordinator of'}).waitFor(); await p.goBack(); await p.locator('main .head h2', {hasText: 'Make the order'}).waitFor();
+  'crew-1440': {at: 's/s0', both: true, on: 'window', width: 1440, data: crew('s1', 's3', 's4', 's6'), talk: crewTalk, act: p => columns(p, 'aBC', '1440 px')},
+  'crew-1024': {at: 's/s0', on: 'window', width: 1024, data: crew('s1', 's3', 's4', 's6'), talk: crewTalk, act: p => columns(p, 'abC', '1024 px')},
+  // Each opens again with its button, and then another one gives way.
+  'crew-narrow': {at: 's/s0', on: 'window', width: 1440, data: crew('s1', 's3'), talk: crewTalk, act: async p => {
+    await p.getByRole('button', {name: 'Unfold the folders'}).click(); await columns(p, 'AbC', 'the folders opened by hand');
+    await p.getByRole('button', {name: /^Unfold the sessions/}).click(); await columns(p, 'aBC', 'the sessions opened by hand');
+    await p.getByRole('button', {name: 'Fold the threads'}).click(); await columns(p, 'aBc', 'the threads folded');
+    await p.reload(); await p.locator('#log .u').first().waitFor(); await columns(p, 'aBc', 'after a reload');
+    await p.getByRole('button', {name: /^Unfold the threads: 2, 1 waiting/}).click(); await columns(p, 'aBC', 'the threads opened again');
+    await p.setViewportSize({width: 1600, height: 950}); await p.waitForFunction(() => !document.querySelector('.thin')); await columns(p, 'ABC', 'wide again');
+    await p.setViewportSize({width: 1024, height: 950}); await p.locator('#side.thin').waitFor();
+    await p.getByRole('button', {name: 'Fold the threads'}).click(); await columns(p, 'abc', 'nothing opens in the place of the threads');
+    await p.keyboard.press('Alt+3'); await columns(p, 'abC', 'with the keys');
   }},
-  'manager-threads': {at: 's/s1', on: 'window', width: 1200, data: led()},
+  'crew-folded': {at: 's/s0', on: 'window', width: 1440, data: crew(), talk: crewTalk, act: async p => {
+    await p.locator('#crew .row').first().focus(); await p.keyboard.press('Alt+3'); await p.keyboard.press('Alt+2'); await columns(p, 'abc', 'all folded');
+    await p.locator('#spinec').focus(); await p.keyboard.press('Alt+3'); if (!await p.evaluate(() => document.activeElement.matches('#threads .fold'))) throw new Error('the focus is lost by unfolding the threads');
+    await p.keyboard.press('Alt+3'); if (!await p.evaluate(() => document.activeElement.id === 'spinec')) throw new Error('the focus is lost by folding the threads');
+  }},
+  // Nothing in the folder but the coordinator and its threads: the second sidebar stays closed, and opens by hand.
+  'crew-sub-empty': {at: 's/n0', on: 'window', width: 1440, data: alone, talk: crewTalk, act: p => columns(p, 'AbC', 'an empty folder')},
+  'crew-sub-empty-opened': {at: 's/n0', on: 'window', width: 1440, data: alone, talk: crewTalk, act: async p => {
+    await p.getByRole('button', {name: /^Unfold the sessions: notes/}).click(); await inIt_('No other sessions here')(p); await columns(p, 'aBC', 'opened by hand');
+    await p.evaluate(() => go('s/s2')); await p.locator('main .head h2', {hasText: 'Write a file'}).waitFor(); await p.evaluate(() => go('s/n0')); await p.locator('#threads .lead').waitFor(); await columns(p, 'AbC', 'back at the coordinator');
+  }},
+  'crew-wide-empty': {at: 's/s0', on: 'window', width: 1600, data: crew('none')},
+  'crew-wide-thread': {at: 's/s0', on: 'window', width: 1600, data: crew(), talk: crewTalk, act: async p => {
+    await p.locator('#crew .row', {hasText: 'Look at the slow'}).click(); await p.locator('#crew .row[aria-current=true]', {hasText: 'Look at the slow'}).waitFor(); await p.locator('main .head h2', {hasText: 'Look at the slow'}).waitFor();
+    await p.locator('#threads .lead').click(); await goes(p, 's/s0', 'the top of the column'); await p.goBack(); await p.locator('main .head h2', {hasText: 'Look at the slow'}).waitFor();
+  }},
+  // Looking in another folder leaves the conversation and its threads.
+  'crew-elsewhere': {at: 's/s0', on: 'window', width: 1024, data: crew(), talk: crewTalk, act: async p => {
+    await p.getByRole('button', {name: /^notes/}).click(); await p.locator('#sub h2', {hasText: 'notes'}).waitFor(); await p.locator('main .head h2', {hasText: 'Coordinator of clients'}).waitFor();
+    if (await p.locator('#threads.thin').count() !== 1) throw new Error('the threads do not give way');
+    await p.locator('#list').getByRole('button', {name: /^Coordinator of clients/}).click(); await p.locator('#threads:not(.thin)').waitFor().catch(() => { throw new Error('the threads stay folded') });
+  }},
+  // News leaves the focus, the place and what is folded; another coordinator gets its own buttons.
+  'crew-live': {at: 's/s0', on: 'window', width: 1440, data: d => { crew()(d); for (let i = 0; i < 30; i++) d.state.sessions.push(session('x' + i, 'Another thread ' + i, 'idle', 500 + i, {parent: 's0'})); d.state.sessions.push(session('n0', 'Coordinator of clients', 'idle', 2, {folder: notes, role: 'coordinator', effort: 'medium', place: 'sandbox'})) }, talk: crewTalk, act: async p => {
+    const wrong = await p.evaluate(async () => {
+      const bad = [], box = $('crew'), one = () => box.querySelector('[data-k=x20]'), top = () => one().getBoundingClientRect().top, wait = () => new Promise(r => setTimeout(r, 50));
+      box.querySelector('.hot summary').click(); await wait(); one().focus(); one().scrollIntoView({block: 'center'}); const was = top();
+      on.session({...state.sessions.find(s => s.id === 'x3'), title: 'With another title'}); on.state(structuredClone(state)); await wait();
+      if (document.activeElement !== one()) bad.push('news takes the focus'); if (Math.abs(top() - was) > 1) bad.push('news moves the threads by ' + (top() - was));
+      if (box.querySelector('.hot').open) bad.push('news unfolds what was folded');
+      return bad;
+    });
+    if (wrong.length) throw new Error(wrong.join('; '));
+    await p.evaluate(() => go('s/n0')); await p.locator('#crew').getByText('No threads yet').waitFor(); await p.evaluate(() => go('settings')); await p.locator('#threads').waitFor({state: 'hidden'});
+    await p.evaluate(() => go('s/s0')); await p.locator('#crew .row').first().waitFor(); await p.evaluate(() => go('s/n0')); await p.locator('#crew').getByText('No threads yet').waitFor();
+    await p.locator('#threads .lead').click(); await goes(p, 's/n0', 'the top of the column');
+  }},
+  'crew-threads': {at: 's/s0', on: 'phone', both: true, data: crew(), talk: crewTalk, act: async p => {
+    await p.getByRole('button', {name: /^Threads/}).click(); await p.locator('#crew .row').first().waitFor(); await goes(p, 't/s0', 'the tab');
+    for (const x of ['side', 'sub', 'main']) if (await p.locator('#' + x).isVisible()) throw new Error(x + ' shows beside the threads');
+  }},
+  // On a phone the rest of the folder is a tab too.
+  'crew-phone-folder': {at: 's/s0', on: 'phone', data: crew('s1', 's3'), talk: crewTalk, act: async p => {
+    await p.getByRole('button', {name: 'Folder', exact: true}).click(); await p.locator('#in .row', {hasText: 'Write a file'}).waitFor();
+    if (await p.locator('#in .row', {hasText: 'Look at the slow'}).count()) throw new Error('a thread is in the folder');
+  }},
+  'crew-threads-empty': {at: 't/s0', on: 'phone', data: crew('none')},
+  'crew-thread': {at: 't/s0', on: 'phone', data: crew(), act: async p => {
+    await p.locator('#crew .row', {hasText: 'Make the order'}).click(); await p.locator('#log .u').first().waitFor();
+    await p.locator('main .tabs').getByRole('button', {name: 'Coordinator', exact: true}).click(); await p.locator('main .head h2', {hasText: 'Coordinator of'}).waitFor(); await p.goBack(); await p.locator('main .head h2', {hasText: 'Make the order'}).waitFor();
+  }},
+  // A phone that turns while it shows the threads gets the conversation with the threads beside it.
+  'crew-phone-wide': {at: 't/s0', on: 'phone', data: crew(), talk: crewTalk, act: async p => {
+    await p.locator('#crew .row').first().waitFor(); await p.setViewportSize({width: 1024, height: 700}); await p.locator('#log .u').first().waitFor(); await goes(p, 's/s0', 'turning'); await columns(p, 'abC', 'turned');
+  }},
+  'folder-1440': {on: 'window', at: 's/s2', width: 1440, act: p => columns(p, 'AB', 'a folder without a coordinator')},
+  'folders-in-folders': {width: 1440, act: async p => { await around('private')(p); await p.locator('#in .fo', {hasText: 'holiday'}).waitFor(); await p.locator('#in .fo', {hasText: 'notes'}).waitFor() }},
+  'manager-threads': {at: 's/s1', on: 'window', width: 1440, data: led(), act: async p => { await p.locator('#crew .row', {hasText: 'Write a file'}).waitFor(); await p.locator('#in .row[aria-current=true]', {hasText: 'Make the order'}).waitFor() }},
   // The balloon of a folder: a coordinator that is not there yet, and one that is.
   'lead-new': {width: 1200, act: async p => { await balloon(p); await p.getByText('Say what has to be done in clients').waitFor(); if (!/medium/.test(await p.locator('.who .mdl').innerText())) throw new Error('not on medium') }},
   'lead-new-text': {at: 'c/' + encodeURIComponent(deep), act: p => p.getByRole('textbox', {name: 'Message'}).fill(long + '\n' + long)},
@@ -733,7 +801,7 @@ const states = {
     await opened(p); await press('Full screen')(p); await press('Smaller')(p);
     if (await p.evaluate(() => document.body.classList.contains('full'))) throw new Error('it stays full');
     await press('Full screen')(p); await p.getByRole('button', {name: 'Smaller'}).waitFor();
-    if (await p.locator('#side, main').evaluateAll(l => l.some(e => e.checkVisibility()))) throw new Error('something is beside a page in full screen');
+    if (await p.locator('#side, #sub, #threads, main').evaluateAll(l => l.some(e => e.checkVisibility()))) throw new Error('something is beside a page in full screen');
   }},
   'preview-escape': {at: 's/s2', data: pages, talk: sharing, act: async p => {
     // Out of full screen first, and then out of the preview, also from in the page.
@@ -764,13 +832,13 @@ function rules(touch) {
     for (const e of c.children) if (seen.includes(e) && Math.abs(box(e).left - left) > 1) bad.push('not on the left edge: ' + name(e));
   }
   // Controls. Rows of a list may touch; other controls may not.
-  const all = seen.filter(e => e.matches('button, input, select, textarea, summary, a') && (!e.closest('.a') || e.matches('button'))), rows = '.row, .cap, #spine, summary, .m, .i, .ln > button, .pr';
+  const all = seen.filter(e => e.matches('button, input, select, textarea, summary, a') && (!e.closest('.a') || e.matches('button'))), rows = '.row, .cap, .spine, summary, .m, .i, .ln > button, .pr';
   if (touch) for (const e of all) if (box(e).height < 43.5) bad.push('too low for a finger: ' + name(e));
   const loose = all.filter(e => !e.matches(rows) && !e.closest('.cmp, .duo') && !(e.closest('dialog') && e.matches('.shut')));
   loose.forEach((a, i) => loose.slice(i + 1).forEach(b => {
     const x = box(a), y = box(b), dx = Math.max(x.left, y.left) - Math.min(x.right, y.right), dy = Math.max(x.top, y.top) - Math.min(x.bottom, y.bottom);
     if (a.closest('.tabs')) return; // halves of one bar
-    const same = ['#side', '#log'].every(q => a.closest(q) === b.closest(q)) && (e => e(a) === e(b))(e => e.closest('.it, .who, .ask, dialog, .in > div, #fill, .warn, .foot'));
+    const same = ['#side', '#sub', '#threads', '#log'].every(q => a.closest(q) === b.closest(q)) && (e => e(a) === e(b))(e => e.closest('.it, .who, .ask, dialog, .in > div, #fill, .warn, .foot'));
     if (!same) return;
     if (Math.max(dx, dy) < 5.5) bad.push(`too close: ${name(a)} and ${name(b)}`);
     if (dy < 0 && (Math.abs(x.top - y.top) > 1 || Math.abs(x.bottom - y.bottom) > 1)) bad.push(`next to each other, but not level: ${name(a)} and ${name(b)}`);
