@@ -138,7 +138,7 @@ func (a *App) mayReach(session, host string) bool {
 	s.hosts[key] = x
 	s.mu.Unlock()
 	ok := a.opt.Agent.Ask(session, wire.Event{Tool: "the internet", Text: host, At: time.Now().UnixMilli(),
-		Kinds:  reach,
+		Kinds: reach, Why: a.whyWaits(a.works.get(session), false),
 		Detail: "A command in the sandbox wants to reach:\n\n" + host + "\n\nWhat it can read in the sandbox, it can also send there. If you approve, this session may reach it until Workmate stops."})
 	s.mu.Lock()
 	x.ok, x.at = ok, time.Now()
@@ -295,12 +295,28 @@ func (a *App) bringAndTell(ctx context.Context, session string) {
 
 // mayPush says whether a session may send its work out, as the folder says now.
 func (a *App) mayPush(w work) string {
+	if w.guest() { // the folder that a command pushes from has the say, and where it runs
+		return wire.Yes
+	}
 	list := a.Config().Folders
 	if may(list, w) != nil || rights.Local(list, w.Folder) {
 		return wire.No
 	}
 	r := rights.Of(rights.Around(list, w.Folder), w.Account)
 	return rights.Least(r.Push, rights.Least(r.Write, wire.Yes))
+}
+
+// whyPushes says why sending work out from a folder asks. That can be a clone,
+// which follows the folder that it is linked to.
+func (a *App) whyPushes(w work, from string) string {
+	list := a.Config().Folders
+	if f := rights.Around(list, from); a.mayPush(w) == wire.Yes && f != nil {
+		return a.whyInto(w, f)
+	}
+	if f := rights.Around(list, w.Folder); f != nil && rights.Of(f, w.Account).Push == wire.Yes {
+		return a.whyAsks(w, wire.Write) // pushing never gets more than that
+	}
+	return a.whyAsks(w, wire.Push)
 }
 
 // push sends the branch of a session to where its repository came from. The
@@ -332,7 +348,7 @@ func (a *App) push(session string, w work, input json.RawMessage) (string, bool)
 	if origin == "" {
 		return "This repository has no origin to push to.", false
 	}
-	if p.level() == wire.Asks && !a.auto(a.works.get(session)) && !a.opt.Agent.Ask(session, wire.Event{Tool: "Push", Text: p.branch, At: time.Now().UnixMilli(),
+	if p.level() == wire.Asks && !a.auto(a.works.get(session)) && !a.opt.Agent.Ask(session, wire.Event{Tool: "Push", Text: p.branch, At: time.Now().UnixMilli(), Why: a.whyPushes(w, p.folder),
 		Detail: "branch: " + p.branch + "\ncommit: " + commit + "\nto: " + origin}) {
 		return "The user did not approve this push.", false
 	}

@@ -268,7 +268,7 @@ func TestALeadAsksBeforeItGoesOverAWall(t *testing.T) {
 	count := func() int { return len(n.srv.store.List()) }
 	was := count()
 	q := wire.Lead{Session: boss, Do: "start", Folder: "/w/a", Place: wire.Direct, Text: "all of it"}
-	if got, err := n.ask(q); err != "" || !strings.Contains(got.Ask, "all of it") || count() != was {
+	if got, err := n.ask(q); err != "" || !strings.Contains(got.Ask, "all of it") || !got.Leaves || got.Tells || count() != was {
 		t.Errorf("out of the sandbox: %+v %s", got, err)
 	}
 	q.OK = true
@@ -292,7 +292,7 @@ func TestALeadAsksBeforeItGoesOverAWall(t *testing.T) {
 		t.Errorf("%+v", ev)
 	}
 	own := n.begin(pc, "/w", "o", "qwen", wire.Coordinator)
-	if got, _ := n.ask(wire.Lead{Session: own, Do: "start", Account: "Seat", Model: "big", Text: "x"}); !strings.Contains(got.Ask, "private") {
+	if got, _ := n.ask(wire.Lead{Session: own, Do: "start", Account: "Seat", Model: "big", Text: "x"}); !strings.Contains(got.Ask, "private") || !got.Tells || got.Leaves {
 		t.Errorf("from an own model to an outside one: %+v", got)
 	}
 	if got, err := n.ask(wire.Lead{Session: own, Do: "read", To: private}); !strings.Contains(got.Text, "another secret") {

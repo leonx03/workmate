@@ -156,10 +156,12 @@ func (a *App) putBack(session string, w work, reason string) (string, bool) {
 		if err != nil {
 			return err.Error(), false
 		}
-		if why := line(reason); why != "" {
-			detail += "\n\nThe agent says: " + why
+		detail += because(reason)
+		why := a.whyWaits(w, false)
+		if a.auto(w) {
+			why = "This removes " + count(gone) + " from a folder without git"
 		}
-		if !a.opt.Agent.Ask(session, wire.Event{Tool: "Files", Text: count(len(p.list)), Detail: detail, Kinds: back, At: time.Now().UnixMilli()}) {
+		if !a.opt.Agent.Ask(session, wire.Event{Tool: "Files", Text: count(len(p.list)), Detail: detail, Kinds: back, Why: why, At: time.Now().UnixMilli()}) {
 			return "The user did not allow this. The changes are still in your copy.", false
 		}
 		var stop func() // the user could take their time

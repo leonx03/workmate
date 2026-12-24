@@ -49,7 +49,8 @@ type Host struct {
 	// Kinds says of what that is asked a person could approve the kind.
 	Kinds func(session string, a Action) []string
 
-	// Why says in a few words which rule makes that something asks, if one does.
+	// Why says in one plain sentence, without the point at its end, why something
+	// asks, or why a command is refused if there is more to say than that.
 	Why func(session string, a Action) string
 
 	Tools []Tool // of Workmate itself
@@ -646,29 +647,37 @@ func (h *Host) Answer(session, id string, ok, here bool) bool {
 // Ask puts a question of Workmate itself in a session and waits for the
 // answer. Without a turn that waits for it, the answer is no.
 func (h *Host) Ask(session string, ev wire.Event) bool {
+	ok, _ := h.Answered(session, ev)
+	return ok
+}
+
+// Answered does the same, and also says whether it was a person who answered. A
+// turn that ends takes its questions back, and that is no answer.
+func (h *Host) Answered(session string, ev wire.Event) (ok, answered bool) {
 	r := h.get(session)
 	if r == nil {
-		return false
+		return false, false
 	}
 	ev.Kind, ev.ID = wire.Ask, fmt.Sprint("workmate-", time.Now().UnixNano())
 	q := question{here: ev.Here, kinds: ev.Kinds, done: make(chan bool, 1)}
 	r.mu.Lock()
 	if r.turns == 0 || r.stdin == nil {
 		r.mu.Unlock()
-		return false
+		return false, false
 	}
 	r.asks[ev.ID] = q
 	r.asksChanged()
 	h.Emit(session, ev)
 	r.mu.Unlock()
-	return <-q.done
+	ok, answered = <-q.done
+	return ok, answered
 }
 
 // dropAsks forgets the open questions, because nobody waits for them any more.
 func (r *run) dropAsks() {
 	for _, q := range r.asks {
 		if q.done != nil {
-			q.done <- false
+			close(q.done)
 		}
 	}
 	clear(r.asks)

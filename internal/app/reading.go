@@ -130,18 +130,43 @@ func (a *App) readOutside(session string, w work, input json.RawMessage) (string
 	if never(a.Config().Folders, real, w.Account, w.Real) {
 		return "the user decided that this model may never read here", false
 	}
-	// With all commands let go nothing is kept either, so that it ends with that.
-	if !a.mayRead(w, real) && !a.freeRead(w, real, false) && !a.readsHome(w, real) {
+	folder, err := filepath.EvalSymlinks(w.Folder)
+	out := w.Place != wire.Direct && (err != nil || !within(folder, real)) // its linked folder is not outside
+	if out && a.boxedIn(w) {
+		return errBoxed.Error(), false
+	}
+	still := func() bool {
+		now, err := realPath(q.Path)
+		return err == nil && now == real && !shut(a.closed(), now)
+	}
+	const changed = "this is not there, or it is not what the user was asked about"
+	// Where commands go on nothing is kept either, so that it ends with that.
+	free := a.mayRead(w, real) || a.freeRead(w, real, false) || a.readsHome(w, real)
+	if !free && out && a.goesOut(w) {
+		if err := a.leave(session, "read: "+real, q.Reason); err != nil {
+			return err.Error(), false
+		}
+		w = a.works.get(session)
+		switch free = a.freeRead(w.outside(), real, false); {
+		case !still():
+			return changed, false
+		case never(a.Config().Folders, real, w.Account, w.Real):
+			return "the user decided that this model may never read here", false
+		case free:
+			if err := a.wentOn(session, "read", "read: "+real, ""); err != nil {
+				return err.Error(), false
+			}
+		}
+	}
+	if !free {
 		detail := "read: " + real + "\nsession: " + a.accountName(w.Account) + " in " + w.Folder +
 			"\n\nThis is outside what the session may read. After a yes it may read this, and all that is below it, until the session is deleted. Sign-ins and keys stay closed. The model, and who runs it, sees what it reads."
-		if why := line(q.Reason); why != "" {
-			detail += "\n\nThe agent says: " + why
-		}
-		if !a.opt.Agent.Ask(session, wire.Event{Tool: "Read outside the folder", Text: real, Detail: detail, At: time.Now().UnixMilli()}) {
+		detail += because(q.Reason)
+		if !a.opt.Agent.Ask(session, wire.Event{Tool: "Read outside the folder", Text: real, Detail: detail, Why: a.whyReads(w, real), At: time.Now().UnixMilli()}) {
 			return "The user did not allow this. Do not ask it again unless they say so.", false
 		}
-		if now, err := realPath(q.Path); err != nil || now != real || shut(a.closed(), now) {
-			return "this is not there, or it is not what the user was asked about", false
+		if !still() {
+			return changed, false
 		}
 		a.works.change(session, func(w *work) { w.Reads = append(slices.Clone(w.Reads), real) })
 	}
@@ -150,6 +175,14 @@ func (a *App) readOutside(session string, w work, input json.RawMessage) (string
 		return err.Error(), false
 	}
 	return text, true
+}
+
+// whyReads says why a session asks before it reads something.
+func (a *App) whyReads(w work, real string) string {
+	if f := a.ruled(w, real); f != nil {
+		return a.whyInto(w, f)
+	}
+	return a.whyWaits(w, true)
 }
 
 func peek(path string) (string, error) {

@@ -81,7 +81,7 @@ type Event struct {
 	Place    string   `json:"place,omitempty"` // where the agent works: Sandbox or Direct
 	Here     bool     `json:"here,omitempty"`  // only a person at the computer itself may approve this
 	Kinds    []string `json:"kinds,omitempty"` // of an Ask: what a person can approve with it for later, as in package kinds
-	Why      string   `json:"why,omitempty"`   // of an Ask: which rule asked, in a few words
+	Why      string   `json:"why,omitempty"`   // of an Ask: the reason that it asks, in one plain sentence
 	Keep     string   `json:"keep,omitempty"`  // of an Answer: how long the kinds are approved, if not once
 	Turn     *Turn    `json:"turn,omitempty"`
 	Role     string   `json:"role,omitempty"`   // of a session that leads others
@@ -189,6 +189,12 @@ type Led struct {
 	Text   string `json:"text"`
 	Ask    string `json:"ask,omitempty"`
 	Folder string `json:"folder,omitempty"` // of the session with the pull request
+
+	// What Ask is about: the work leaves the sandbox of the session that leads, or
+	// a private session tells an outside model something. An older server says
+	// neither.
+	Leaves bool `json:"leaves,omitempty"`
+	Tells  bool `json:"tells,omitempty"`
 }
 
 // PR is a pull request on GitHub.
@@ -408,6 +414,11 @@ type Far struct {
 	Reason  string `json:"reason,omitempty"`  // as the agent says it
 	For     string `json:"for,omitempty"`     // which session asks, as the server says it
 
+	// Free says that agents go on by themselves where the session runs, and that it
+	// works directly there or a person let it out of the sandbox. An older server or
+	// app leaves it out, and then each step asks.
+	Free bool `json:"free,omitempty"`
+
 	// Who works in that session, by name: this computer has accounts of its own.
 	Kind    string `json:"kind,omitempty"`
 	Account string `json:"account,omitempty"`
@@ -421,6 +432,7 @@ type FarStep struct {
 	Tool   string `json:"tool,omitempty"`
 	Text   string `json:"text,omitempty"`
 	Detail string `json:"detail,omitempty"`
+	Why    string `json:"why,omitempty"` // of ask: the reason, as in Event
 	OK     bool   `json:"ok,omitempty"`
 	By     string `json:"by,omitempty"`
 }

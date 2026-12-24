@@ -347,15 +347,15 @@ func (s *Server) leadStart(me wire.Session, l *link, q wire.Lead) (wire.Led, err
 	if err := s.room(me); err != nil {
 		return none, err
 	}
-	why := []string{}
-	if me.Place == wire.Sandbox && where != wire.Sandbox {
+	why, leaves, tells := []string{}, me.Place == wire.Sandbox && where != wire.Sandbox, me.Own && acc.Kind != wire.Own
+	if leaves {
 		why = append(why, "It works directly on the computer, without the wall of the sandbox that this session has.")
 	}
-	if me.Own && acc.Kind != wire.Own {
+	if tells {
 		why = append(why, "This session is private, and the message goes to an outside model.")
 	}
 	if len(why) > 0 && !q.OK {
-		return wire.Led{Ask: "Start a session in " + q.Folder + "\nwith " + strings.TrimSpace(acc.Name+" "+q.Model+" "+q.Effort) + "\n" + strings.Join(why, "\n") + "\n\nThe message:\n" + q.Text}, nil
+		return wire.Led{Leaves: leaves, Tells: tells, Ask: "Start a session in " + q.Folder + "\nwith " + strings.TrimSpace(acc.Name+" "+q.Model+" "+q.Effort) + "\n" + strings.Join(why, "\n") + "\n\nThe message:\n" + q.Text}, nil
 	}
 	title := clip(q.Title, 60)
 	if title == "" {
@@ -396,15 +396,15 @@ func (s *Server) leadSend(me wire.Session, l *link, x wire.Session, q wire.Lead)
 	if err := s.room(me); err != nil {
 		return none, err
 	}
-	why := ""
-	if me.Place == wire.Sandbox && x.Place != wire.Sandbox {
+	why, leaves, tells := "", me.Place == wire.Sandbox && x.Place != wire.Sandbox, me.Own && !x.Own
+	if leaves {
 		why += "\nThat session works directly on the computer, without the wall of the sandbox that this session has."
 	}
-	if me.Own && !x.Own {
+	if tells {
 		why += "\nThis session is private, and the message goes to an outside model."
 	}
 	if why != "" && !q.OK {
-		return wire.Led{Ask: "Send a message to the session \"" + x.Title + "\"" + why + "\n\nThe message:\n" + q.Text}, nil
+		return wire.Led{Leaves: leaves, Tells: tells, Ask: "Send a message to the session \"" + x.Title + "\"" + why + "\n\nThe message:\n" + q.Text}, nil
 	}
 	evs, err := s.store.Append(x.ID, wire.Event{Kind: wire.User, ID: store.NewID(), Text: q.Text, By: me.Role, From: me.ID,
 		Account: acc.ID, Model: x.Model, Effort: x.Effort, Auto: x.Auto, Own: x.Own})

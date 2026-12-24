@@ -178,7 +178,7 @@ func (a *App) letIn(ctx context.Context, session string, w work) error {
 	if w.Real != "" {
 		name += " with " + w.Real
 	}
-	if !a.ask(ctx, session, wire.Event{Tool: "Start", Text: name,
+	if !a.ask(ctx, session, wire.Event{Tool: "Start", Text: name, Why: a.whyAsks(w, wire.Who),
 		Detail: name + " wants to work in:\n\n" + w.Folder + "\n\nIt can then read this folder and all that is below it, and its provider sees what it reads. Yes counts for this session."}) {
 		if ctx.Err() != nil {
 			return errors.New("Workmate stopped before there was an answer")

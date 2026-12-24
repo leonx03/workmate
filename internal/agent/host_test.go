@@ -130,3 +130,28 @@ func TestAQuestionNamesTheConversation(t *testing.T) {
 		}
 	}
 }
+
+// A turn that ends takes back what Workmate asked in it. That is a no for who waits,
+// but nobody answered.
+func TestAQuestionThatNobodyAnswered(t *testing.T) {
+	_, in := io.Pipe()
+	h := &Host{}
+	r := &run{host: h, session: "s", stdin: in, turns: 1, asks: map[string]question{}}
+	h.all = map[string]*run{"s": r}
+	for _, x := range []struct {
+		end          func(id string)
+		ok, answered bool
+	}{
+		{func(id string) { h.Answer("s", id, true, false) }, true, true},
+		{func(id string) { h.Answer("s", id, false, false) }, false, true},
+		{func(string) { r.mu.Lock(); r.dropAsks(); r.mu.Unlock() }, false, false},
+	} {
+		h.Emit = func(_ string, ev wire.Event) { go x.end(ev.ID) }
+		if ok, answered := h.Answered("s", wire.Event{Tool: "Leave"}); ok != x.ok || answered != x.answered {
+			t.Errorf("yes %v, answered %v, want %v, %v", ok, answered, x.ok, x.answered)
+		}
+	}
+	if ok, answered := h.Answered("another", wire.Event{Tool: "Leave"}); ok || answered {
+		t.Error("a session without an agent answered")
+	}
+}
