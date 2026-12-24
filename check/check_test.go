@@ -798,6 +798,12 @@ func (w *world) leads(computer wire.Computer) {
 	if n := len(slices.DeleteFunc(w.events(chief), func(ev wire.Event) bool { return ev.Kind != wire.User || ev.From != shed.ID })); n != 1 {
 		w.t.Errorf("the coordinator heard %d times of its manager", n)
 	}
+	// A folder opens its newest coordinator, and the page looks for the first one.
+	for _, made := range []string{roof.ID, shed.ID, chief} {
+		if code, text := do(w.phone, "DELETE", "/api/sessions/"+made, nil, nil); code != 204 {
+			w.t.Fatal(code, text)
+		}
+	}
 
 	keeper := begin(wire.Manager, `call: keep_tasks {"tasks":[{"text":"Sweep the hall","done":"no dust","state":"done","note":"It is clean."},{"text":"Paint the door of the hall in the colour of the shop","done":"it is blue","state":"busy"},{"text":"Hang the lamp","state":"todo"}]}`)
 	w.waitEvent(keeper, wire.Done, 1)
