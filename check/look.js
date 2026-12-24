@@ -173,6 +173,12 @@ const lead = p => p.locator('#list .fo.lead', {hasText: 'clients'}).click();
 const been = (...ids) => p => p.evaluate(ids => { recent = ids.map((id, i) => ({id, at: Date.now() - i * 7e5})); keep('recent', recent); drawList() }, ids);
 // Which of the three columns are open: a the folders, b what is in one, c the threads.
 const columns = async (p, want, when) => { const now = await p.evaluate(() => [['a', 'side'], ['b', 'sub'], ['c', 'threads']].map(([k, id]) => !$(id).checkVisibility() ? '' : $(id).matches('.thin') ? k : k.toUpperCase()).join('')); if (now !== want) throw new Error(`${when}: the columns are ${now}, not ${want}`); const w = (await p.locator('main').boundingBox()).width; if (w < 560) throw new Error(`${when}: the conversation has ${w} px`) };
+// The second sidebar was folded by hand: a click in the first one opens it, and so does one in the strip.
+const unfolds = async (p, name, title) => {
+  const opens = async (what, click, want) => { await p.keyboard.press('Alt+2'); await columns(p, want.replace('B', 'b'), 'folded'); await click(); await p.locator('#sub h2', {hasText: title}).waitFor(); await columns(p, want, what + ' ' + name) };
+  await opens('the row', () => folder(name)(p), 'AB'); await p.keyboard.press('Alt+1');
+  await opens('the mark', () => p.locator(`#list .mk[title="${name}"]`).click(), 'aB'); await p.keyboard.press('Alt+1');
+};
 const goes = async (p, want, what) => { const now = await p.evaluate(() => location.hash.slice(1)); if (now !== want) throw new Error(`${what} opens ${now}, not ${want}`) };
 const unfold = name => p => p.locator('.pg summary', {hasText: name}).first().click();
 const to = text => p => p.getByText(text).first().evaluate(e => e.scrollIntoView({block: 'center'}));
@@ -685,11 +691,25 @@ const states = {
     await twice(); await p.setViewportSize({width: 1400, height: 950}); await p.locator('#sub:not(.thin)').waitFor(); await columns(p, 'aBC', '1400 px');
     await twice(); await p.setViewportSize({width: 1390, height: 950}); await p.locator('#sub:not(.thin)').waitFor(); await columns(p, 'aBC', '1390 px');
   }},
-  // A click on a folder leaves a second sidebar that was folded by hand, but an empty folder shows how to begin.
+  // A click on a folder, on its mark in the strip or on what is under the folders
+  // opens a second sidebar that was folded by hand, until it is folded again.
   'bars-folded-choose': {on: 'window', at: 's/s2', width: 1440, act: async p => {
-    await p.keyboard.press('Alt+2'); await folder('notes')(p); await p.getByRole('button', {name: /^Unfold the sessions: notes/}).waitFor(); await columns(p, 'Ab', 'a folder');
-    await p.evaluate(path => choose(inFolder(path)), root + '\\school'); await inIt_('No folders in it')(p); await columns(p, 'AB', 'an empty folder');
-    await p.evaluate(() => go('s/s5')); await p.locator('main .head h2', {hasText: 'Clean up'}).waitFor(); await columns(p, 'Ab', 'another page');
+    await unfolds(p, 'notes', 'notes'); await unfolds(p, 'Folders without sessions', 'Folders without sessions');
+    await p.evaluate(() => go('s/s5')); await p.locator('main .head h2', {hasText: 'Clean up'}).waitFor(); await columns(p, 'AB', 'another page');
+    await p.reload(); await p.locator('#log .u').first().waitFor(); await columns(p, 'AB', 'after a reload');
+    await p.keyboard.press('Alt+2'); await p.evaluate(() => go('s/s2')); await p.locator('main .head h2', {hasText: 'Write a file'}).waitFor(); await columns(p, 'Ab', 'folded again');
+    await folder('notes')(p); await columns(p, 'AB', 'a folder');
+  }},
+  'bars-folded-choose-archived': {on: 'window', at: 's/s5', width: 1440, data: unlinked, act: p => unfolds(p, 'Archived', 'Archived')},
+  'bars-folded-choose-narrow': {on: 'window', at: 's/s2', width: 1000, act: async p => {
+    await p.keyboard.press('Alt+2'); await p.locator('#list .mk[title=notes]').click(); await columns(p, 'aB', 'a mark');
+    await p.keyboard.press('Alt+2'); await p.keyboard.press('Alt+1'); await columns(p, 'Ab', 'the folders opened'); await folder('notes')(p); await columns(p, 'aB', 'a folder');
+  }},
+  // A folder with a coordinator opens that, and leaves the second sidebar folded.
+  'bars-folded-choose-lead': {on: 'window', at: 's/s5', width: 1600, data: crew('s1', 's3'), talk: crewTalk, act: async p => {
+    await p.keyboard.press('Alt+2'); await lead(p); await goes(p, 's/s0', 'the folder'); await columns(p, 'AbC', 'a coordinator');
+    await p.evaluate(() => go('s/s5')); await p.locator('main .head h2', {hasText: 'Clean up'}).waitFor(); await p.keyboard.press('Alt+1');
+    await p.locator('#list .mk.lead').click(); await goes(p, 's/s0', 'the mark'); await columns(p, 'abC', 'the mark of a coordinator');
   }},
   // The last session is deleted while a phone shows its threads.
   'crew-phone-deleted': {at: 't/s0', on: 'phone', data: d => { crew('none')(d); d.state.sessions = d.state.sessions.slice(-1) }, act: async p => {

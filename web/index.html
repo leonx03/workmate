@@ -392,10 +392,10 @@ let at = load('at', ''), byHand = false; // what the second one shows, and wheth
 // the folders fold first, then b, and c last; what was opened by hand goes
 // before that. Only what a person chose is kept.
 const bars = {a: true, b: true, c: true, hand: '', ...load('bars', {})}, WIDTH = {a: [264, 60], b: [340, 48], c: [320, 48]};
-const seat = {a: true, b: false, c: false, bare: false, start: false}; // which there are now, and whether b has nothing to show, or only its buttons to begin
+const seat = {a: true, b: false, c: false, bare: false}; // which there are now, and whether b has nothing to show
 let pulled = false; // b was asked for by choosing a folder or with its button, until another page
 let held = []; // what has no room when another one is folded, and does not open in its place at once
-const drawn = () => pulled && (bars.b || seat.start);
+const drawn = () => pulled && bars.b;
 const can = id => seat[id] && (id !== 'b' || !seat.bare || pulled);
 function fitsIn(open) {
   const pre = document.body.classList.contains('pre'), left = innerWidth - Object.keys(WIDTH).reduce((n, id) => n + (seat[id] ? WIDTH[id][open.includes(id) ? 0 : 1] : 0), 0);
@@ -438,10 +438,12 @@ $('spine').onclick = () => turn('b');
 $('spinec').onclick = () => turn('c');
 const inFolder = path => 'l/' + encodeURIComponent(path), folderOf = v => { try { return decodeURIComponent(v.slice(2)) } catch { return '' } };
 // choose opens something in the second sidebar and leaves the conversation alone.
-function choose(to) {
+// A click unfolds that sidebar, also if a person folded it; an address does not.
+function choose(to, click = true) {
   if (to.startsWith('l/')) look(folderOf(to), true);
   if (PHONE.matches) return go(to);
   at = to; byHand = true; keep('at', at);
+  if (click && !bars.b) { bars.b = true; keep('bars', bars) }
   pulled = true; drawList(); drawHead();
 }
 // Where the user was: the sessions that somebody opened or wrote in on this device.
@@ -532,7 +534,7 @@ function drawList() {
   if (!there(at) && !SUBS.test(view)) { const s = open || recentNow()[0]?.s; const e = spots(all).find(e => e.all.length) || spots(all)[0]; at = s ? homeOf(s, all) : e ? inFolder(e.f.path) : all.bare.length ? 'folders' : '' }
   if (open && !byHand) keep('at', at);
   const lead = leadAt(), what = inSub(all, past, open);
-  seat.b = !!at || SUBS.test(view); seat.c = !!lead; seat.bare = what.bare; seat.start = what.start;
+  seat.b = !!at || SUBS.test(view); seat.c = !!lead; seat.bare = what.bare;
   const wide = isOpen('a'), fold = $('folda');
   $('side').classList.toggle('thin', !wide); fold.hidden = false;
   fold.textContent = wide ? '«' : '»'; fold.setAttribute('aria-expanded', String(wide)); fold.title = (wide ? 'Fold' : 'Unfold') + ' the folders'; fold.setAttribute('aria-label', fold.title);
@@ -588,7 +590,7 @@ function inSub(all, past, open) {
   const out = [], away = list => { const l = list.filter(s => group(s) === 'archived'); if (l.length) { const d = fold('put-away/' + at, l.includes(open), '', [el('b', {}, 'Archived'), el('span', {class: 'dim'}, String(l.length))], ...l.map(s => row(s))); d.dataset.k = 'put-away'; out.push(d) } }, now = list => byNeed(list.filter(s => group(s) !== 'archived'));
   const cap = (key, text) => el('h3', {class: 'cap', 'data-k': 'cap/' + key}, el('span', {}, text));
   const folderRow = k => { const n = withThreads(inside(k)).filter(waits).length; return el('button', {class: 'row fo', 'data-k': 'in/' + k.key, title: k.path, onclick: () => openPlace(k.path)}, el('b', {}, k.name), el('span', {}, missing(k) ? el('span', {class: 'bad sm'}, 'not found') : '', asksYou(n), el('span', {class: 'dim', 'aria-hidden': 'true'}, '›'))) };
-  let title = 'Sessions', says = '', list = [], bare = false, start = false;
+  let title = 'Sessions', says = '', list = [], bare = false;
   if (at === 'archived') { title = 'Archived'; says = 'their folder is not in the list'; list = past; out.push(...past.map(s => row(s, base(s.folder)))) }
   else if (at === 'folders') { title = 'Folders without sessions'; out.push(...all.bare.map(folderRow)) }
   else if (f) {
@@ -607,13 +609,13 @@ function inSub(all, past, open) {
     away(list);
     const kids = f.kids;
     const none = !list.length && !kids.length && !gone.length && !f.problem;
-    bare = none && !!lead; start = none && !lead && here && f.known;
+    bare = none && !!lead;
     if (kids.length) out.push(cap('kids', 'Folders in it'), ...kids.map(folderRow));
     if (!gone.length) out.push(f.problem ? el('p', {class: 'none bad sm', 'data-k': 'problem'}, f.problem) : list.length || kids.length ? '' : el('p', {class: 'none dim sm', 'data-k': 'empty'}, here ? f.known ? lead ? 'No other sessions here' : f.repo ? 'No sessions yet' : 'No folders in it' : 'Looking…' : 'The computer is off'));
     if (up) out.push(cap('up', 'The folder around it'), folderRow({...up, name: base(up.path)}));
   } else if (path && reach(path)) { title = base(path); out.push(el('p', {class: 'none dim sm', 'data-k': 'empty'}, 'Looking…')) }
   else if (SUBS.test(view)) out.push(el('p', {class: 'none dim sm', 'data-k': 'empty'}, 'This is not in the list any more.'));
-  return {f, lead, title, says, list, out, bare, start};
+  return {f, lead, title, says, list, out, bare};
 }
 function drawSub({f, lead, title, says, list, out}, open) {
   const box = $('sub'), wide = isOpen('b'), spine = $('spine'), n = withThreads(list).filter((s, i, l) => l.indexOf(s) === i && waits(s)).length, busy = list.some(s => group(s) === 'busy');
@@ -2323,7 +2325,7 @@ function draw() {
   const [v, over] = location.hash.slice(1).split('?'), changed = v !== view, was = ses;
   // On a wide screen the second sidebar stands beside the page.
   // A session that was open on a phone gives way, as the address does.
-  if (SUBS.test(v) && !PHONE.matches) { view ??= ''; choose(v); return go('', true) }
+  if (SUBS.test(v) && !PHONE.matches) { view ??= ''; choose(v, false); return go('', true) }
   // The threads are a page only on a phone, and only of what is there.
   if (v.startsWith('t/')) { const id = v.slice(2), here = state.sessions.some(s => s.id === id && ROLES[s.role]); if (here ? !PHONE.matches : loaded || state.sessions.length) return go(here ? 's/' + id : '', true) }
   view = v; if (changed) known.clear(); drawPage(over);
