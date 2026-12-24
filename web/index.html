@@ -159,7 +159,7 @@ select{appearance:none;text-overflow:ellipsis;padding-right:36px;background:line
 /* Measurements: a name, how large a share, and the number. */
 .tm{display:grid;grid-template-columns:16ch 11ch 8ch 1fr;gap:0 1ch;font-size:13px}@media(max-width:700px){.tm .more{grid-column:2/-1}}.tm.two{grid-template-columns:16ch 1fr}.tm>:first-child{color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tm.bad>*{color:var(--hott)}
 .diag .in>div>h2{margin-bottom:4px}.diag>div>h2{margin-bottom:4px}.diag summary{padding:8px 0}.diag summary .sm{flex:none}.diag .ops{margin-top:0}.one{border-top:1.5px solid var(--line);padding-top:14px}
-.repo{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}.repo>div:first-child{flex:1 1 200px;overflow-wrap:anywhere}.repo .ops{margin:0}.repos{display:grid;gap:10px}.lost{margin:0 0 12px;padding:8px 12px;border-left:3px solid var(--hott);background:var(--side);font-size:14px;overflow-wrap:anywhere}.lost>div{margin-top:4px}.step>select{margin:8px 0 2px}dialog.put p{overflow-wrap:anywhere}.cut{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.repo{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}.repo>div:first-child{flex:1 1 200px;overflow-wrap:anywhere}.repo .ops{margin:0}.repo.top{align-items:flex-start}.repos{display:grid;gap:10px}.lost{margin:0 0 12px;padding:8px 12px;border-left:3px solid var(--hott);background:var(--side);font-size:14px;overflow-wrap:anywhere}.lost>div{margin-top:4px}.step>select{margin:8px 0 2px}dialog.put p{overflow-wrap:anywhere}.cut{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* A page that a session made. The bar is always there, so it never passes for Workmate. */
 #pre{flex:1;display:flex;flex-direction:column;min-height:0;background:var(--bg)}#pre iframe{flex:1;width:100%;border:0;background:#fff}#pre .pg{padding-top:24px}
 #pre .bar{display:flex;align-items:center;gap:10px;min-height:57px;padding:6px var(--edge);flex:none;background:var(--z);color:var(--on)}#pre .bar .i{margin:0 0 0 -14px}#pre .bar .i:hover{background:#0002}#pre .bar .b{border-color:var(--on);flex:none}#pre .bar .b.main{background:var(--hot);color:var(--on)}
@@ -292,9 +292,10 @@ function useOf(f, id, model) {
 // kinds of the app.
 const about = (list, k) => list.filter(x => x.startsWith(k + ' ')).map(x => x.slice(k.length + 1));
 const sayKinds = list => [
-  list.includes('auto') && 'everything, except what is hard to undo (auto mode)', list.includes('*') && 'every command directly on this computer', list.includes('write') && 'change the files of the session', list.includes('search') && 'search the web', list.includes('back') && 'put changed files from the sandbox in the folder',
+  list.includes('auto') && 'commands directly on this computer, and what else would ask (auto mode)', list.includes('*') && 'every command directly on this computer, also one that deletes', list.includes('write') && 'change the files of the session', list.includes('search') && 'search the web', list.includes('back') && 'put changed files from the sandbox in the folder',
   about(list, 'run').length && 'commands that begin with ' + about(list, 'run').join(', '), about(list, 'site').length && 'read from ' + about(list, 'site').join(', '),
   about(list, 'reach').length && 'let commands in the sandbox use ' + about(list, 'reach').join(', '), about(list, 'tool').length && 'use ' + about(list, 'tool').map(plainly).join(', '),
+  about(list, 'folder').length && 'work in ' + about(list, 'folder').join(', '),
   ...Object.entries({issues: 'open and change issues', pulls: 'open and change pull requests', comments: 'write comments', labels: 'put labels on and off', people: 'assign people and ask for reviews', land: 'merge, and push to the main branch,'}).map(([k, says]) => about(list, k).length && says + ' in ' + about(list, k).join(', ')),
 ].filter(Boolean);
 // Programs that run what is in a file or a project, so they can do anything.
@@ -1006,15 +1007,15 @@ function step(e) {
     // What the same yes can count for later. More than this session is only
     // given at the computer itself.
     const later = () => {
-      const list = e.kinds || [], s = state.sessions.find(s => s.id === ses.id) || {}, f = APP && app && rightsOf({rights: app.folders}, s.folder || ''), any = openEnded(list), land = about(list, 'land').join(' and '), free = s.place !== 'sandbox' && about(list, 'run').length;
-      const calm = f && !e.computer && !f.always?.[s.account]?.includes('auto') ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => go('f/' + encodeURIComponent(f.path))}, 'Fewer questions: auto mode')) : '';
+      const list = e.kinds || [], s = state.sessions.find(s => s.id === ses.id) || {}, f = APP && app && rightsOf({rights: app.folders}, s.folder || ''), any = openEnded(list), land = about(list, 'land').join(' and '), free = s.place !== 'sandbox' && about(list, 'run').length, ruled = about(list, 'folder').length;
+      const calm = f && !e.computer && !isAuto(f, s.account) ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => go('f/' + encodeURIComponent(f.path))}, 'Fewer questions: auto mode')) : '';
       if (!list.length) return /^(Bash|PowerShell|Monitor|Command)$/.test(e.tool) && !e.computer ? el('div', {class: 'later'}, el('p', {class: 'sm'}, e.why?.includes('release to production') ? 'A release is approved each time.' : 'This can only be approved once, because Workmate cannot tell for sure what it does.'), calm) : '';
       return el('div', {class: 'later'}, el('p', {}, 'Or do not ask again for this:'), el('ul', {}, ...sayKinds(list).map(t => el('li', {}, t))),
         land ? el('p', {}, `Does a merge in ${land} go live by itself? Then approve it once each time. If not, choose Always and it never asks here again. That counts for every account on this computer.`) : '',
         any.length ? el('p', {}, `${any.join(', ')} can run anything that is in the project.`) : '',
         free ? el('p', {}, 'This counts for commands that stay in the folder of the session, as far as Workmate can see. There is no wall around them.') : '',
-        el('div', {class: 'ops'}, el('button', {class: 'b', onclick: give(true, 'session')}, 'Approve for this session'), f ? el('button', {class: 'b', onclick: give(true, 'always')}, land ? 'Always for ' + land : 'Always in ' + base(f.path)) : ''),
-        f ? calm : el('p', {class: 'sm'}, 'You can choose always in the Workmate window on that computer.'));
+        el('div', {class: 'ops'}, el('button', {class: 'b', onclick: give(true, 'session')}, 'Approve for this session'), f && !ruled ? el('button', {class: 'b', onclick: give(true, 'always')}, land ? 'Always for ' + land : 'Always in ' + base(f.path)) : ''),
+        ruled ? el('p', {class: 'sm'}, 'Its rules are under Settings, Folders, in the Workmate window on that computer.') : f ? calm : el('p', {class: 'sm'}, 'You can choose always in the Workmate window on that computer.'));
     };
     // About a computer: on a phone, or in the window of that one.
     let drawn; d.fill = () => {
@@ -1284,13 +1285,15 @@ function tasks(s) {
 // autoOf says whether a session is in auto mode, and why not if a person could
 // expect it: somebody switched it off, it is on for another account, or only in
 // the folder around this one.
+const isAuto = (f, id) => !!f.always?.[id]?.includes('auto') && !RIGHTS.some(([what]) => ruleOf(f, id)[what] === 'ask');
+const onAsk = (f, id) => (list => `“${list.join('” and “')}” ${list.length > 1 ? 'are' : 'is'} on Ask`)(RIGHTS.filter(([what]) => ruleOf(f, id)[what] === 'ask').map(([, name]) => name));
 const offBy = x => `Switched off ${x.by ? 'by ' + x.by : 'in a session, after a yes'}, ${new Date(x.at).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'})}.`;
 function autoOf(s) {
-  const c = computer(s.computer), f = rightsOf(c, s.folder), has = (f, id) => f.always?.[id]?.includes('auto');
+  const c = computer(s.computer), f = rightsOf(c, s.folder), has = isAuto;
   if (!f) return {};
   if (has(f, s.account)) return {on: true, text: 'On, by the rules of ' + base(f.path)};
   const name = accountOf(s)?.name || 'this account', others = accounts(c).filter(a => has(f, a.id)).map(a => a.name), up = (c.rights || []).find(x => x !== f && holds(x.path, f.path) && has(x, s.account));
-  return {text: f.off?.[s.account] ? offBy(f.off[s.account]) : others.length ? `Off: in ${base(f.path)} it is on for ${others.join(', ')}, not for ${name}` : up ? `Off: ${base(f.path)} has rules of its own, and it is only on in ${base(up.path)}` : ''};
+  return {text: f.off?.[s.account] ? offBy(f.off[s.account]) : f.always?.[s.account]?.includes('auto') ? `Off: in ${base(f.path)}, ${onAsk(f, s.account)}` : others.length ? `Off: in ${base(f.path)} it is on for ${others.join(', ')}, not for ${name}` : up ? `Off: ${base(f.path)} has rules of its own, and it is only on in ${base(up.path)}` : ''};
 }
 // whereabouts says where a session works: the real folder on the computer, and
 // which copy of it the agent changes.
@@ -1791,20 +1794,20 @@ function folderCard(f, list, change, all, nested, page) {
       el('div', {class: 'in lv'}, ...some(m => !older.has(m) || own[m])), rest.length ? el('details', {}, el('summary', {}, el('b', {}, 'More models')), el('div', {class: 'in lv'}, ...rest)) : '');
     per.open = unfolded.has(key);
     // What was approved for good, to take back.
-    const kept = f.always?.[a.id] || [], list = kept.filter(k => k !== '*' && k !== 'auto'), auto = kept.includes('auto'), key2 = key + '|always', off = kept.includes('*');
+    const kept = f.always?.[a.id] || [], list = kept.filter(k => k !== '*' && k !== 'auto'), auto = kept.includes('auto'), asking = RIGHTS.some(([what]) => rule[what] === 'ask'), key2 = key + '|always', off = kept.includes('*');
     const always = el('details', {ontoggle: () => { if (always.open) unfolded.add(key2); else unfolded.delete(key2) }}, el('summary', {}, el('b', {}, 'Without a question'), el('span', {class: 'dim sm'}, off ? 'every command' : list.length ? list.length + ' approved' : 'nothing yet')),
       el('div', {class: 'in'}, ...list.map(k => el('div', {class: 'repo'}, el('div', {}, sayKinds([k])[0]), change ? el('button', {class: 'b', 'aria-label': 'Ask again: ' + sayKinds([k])[0], onclick: change(f.path, a.id, 'always', 'no', {allow: k})}, 'Ask again') : '')),
         list.length || off ? '' : el('p', {class: 'dim sm'}, 'When an agent asks something, choose "Always" there. It then shows here.'),
         f.direct ? el('div', {class: 'ops'}, el('button', {class: 'b', 'aria-pressed': String(off), disabled: !change || !all && !off, onclick: e => {
-          if (!off && !confirm(`Stop asking for commands of ${a.name} directly on the computer, in ${f.path}?\n\nThere is no wall. A command can read, change and delete everything that you can, also outside this folder, and sign-ins and keys too. The agent also reads and changes files outside this folder, but not sign-ins and keys with those tools. Where pushing is on “Yes”, it also merges pull requests. Nobody looks first.\n\nWith auto mode, and “Yes” for everything, two things ask: a release to production, and a merge or a push to the main branch until you choose Always for that project.\n\nIf “Use from sessions” is on, a session in the sandbox may also work on this computer like that, after one yes for the whole session.\n\nWhat still asks: rights, instructions, skills and memory, and pushing or merging where pushing is not on “Yes”.`)) return;
+          if (!off && !confirm(`Stop asking for commands of ${a.name} directly on the computer, in ${f.path}, also for those that delete?\n\nThere is no wall. A command can read, change and delete everything that you can, also outside this folder, and sign-ins and keys too. The agent also reads and changes files outside this folder, but not sign-ins and keys with those tools. Nobody looks first.\n\nWhat still asks: a release to production, a merge or a push to the main branch until you choose Always for that project, a folder with a rule of its own, and rights, instructions, skills and memory. As long as one right here is on “Ask”, every command asks.\n\nIf “Use from sessions” is on, a session in the sandbox may also work on this computer like that, after one yes for the whole session.`)) return;
           change(f.path, a.id, 'always', off ? 'no' : 'yes', {allow: '*'})(e);
         }}, 'All commands directly on the computer')) : '',
-        off ? el('p', {class: 'bad sm'}, rule.run === 'yes' && rule.write === 'yes' ? `There is no wall, and nobody looks first, also for files outside this folder${rule.push === 'yes' && !(auto && rule.net === 'yes') ? ' and for merging' : ''}. ${auto && RIGHTS.every(([what]) => rule[what] === 'yes') ? 'A release asks, and so does a merge or a push to the main branch until you choose Always for that project. ' : ''}A session in the sandbox may leave it after one yes, if “Use from sessions” is on.` : 'Commands still ask, because running commands or changing files is not on "Yes".') : ''));
+        off ? el('p', {class: 'bad sm'}, !auto ? 'Commands still ask, because auto mode is off.' : asking ? `Commands still ask, because ${onAsk(f, a.id)}.` : 'There is no wall, and nobody looks first, also for what deletes and for files outside this folder. A release asks, and so does a merge or a push to the main branch until you choose Always for that project. A session in the sandbox may leave it after one yes, if “Use from sessions” is on.') : ''));
     always.open = unfolded.has(key2);
     const mode = el('div', {class: 'mode'}, el('div', {class: 'ops'}, el('button', {class: 'b', 'aria-pressed': String(auto), 'aria-label': 'Auto mode for ' + a.name, disabled: !change || !all && !auto, onclick: e => {
-      if (!auto && f.direct && !confirm(`Turn on auto mode for ${a.name} in ${f.path}?\n\nSessions here can also work directly on the computer. There is no wall there: Workmate knows a risky command only by its text, so one can slip through. In the sandbox there is a wall.`)) return;
+      if (!auto && f.direct && !confirm(`Turn on auto mode for ${a.name} in ${f.path}?\n\nSessions here can also work directly on the computer. There is no wall there: a command can change and delete everything that you can, in every folder, and nobody looks first. In the sandbox there is a wall.`)) return;
       change(f.path, a.id, 'always', auto ? 'no' : 'yes', {allow: 'auto'})(e);
-    }}, 'Auto mode')), el('p', {class: 'dim sm'}, auto ? 'What says “Ask” goes on by itself. You still get a question for merging, deleting a branch at GitHub, files outside the folder, rules, skills and instructions, the use of a computer from a session, and risky commands directly on the computer. “All commands directly on the computer” stops the questions for commands, for files outside the folder and for the use of the computer that the session runs on.' : (f.off?.[a.id] ? offBy(f.off[a.id]) + ' ' : '') + 'Goes on without questions, except for what is hard to undo.'));
+    }}, 'Auto mode')), el('p', {class: 'dim sm'}, auto && asking ? `On, but it still asks, because ${onAsk(f, a.id)}.` : auto ? 'Goes on by itself, also directly on the computer. You still get a question for leaving the sandbox, a folder with a rule of its own, a release, a merge or a push to the main branch, what deletes work outside the session, and rules, skills and instructions.' : (f.off?.[a.id] ? offBy(f.off[a.id]) + ' ' : '') + 'Goes on without questions, where nothing is on “Ask”.'));
     return el('div', {class: 'who1'}, el('div', {class: 'ops nm'}, el('b', {}, a.name), use(a, a.name + ': may work here', rule.use || 'yes')),
       later.length ? el('div', {class: 'ops'}, el('span', {class: 'dim sm'}, `New, so ${later.length > 1 ? 'they ask' : 'it asks'} first: ${later.map(([, name]) => name).join(', ')}`), all ? el('button', {class: 'b', onclick: change(f.path, a.id, 'account', 'yes')}, 'Yes for new ones too') : '') : '',
       (rule.use || 'yes') === 'no' && !Object.values(own).some(l => l !== 'no') ? '' : el('div', {class: 'lv'}, ...RIGHTS.map(r => level(a, rule, r))),
@@ -1817,11 +1820,12 @@ function folderCard(f, list, change, all, nested, page) {
   const d = el('details', {ontoggle: () => { if (d.open) unfolded.add(f.path); else unfolded.delete(f.path) }},
     el('summary', {}, el('b', {}, base(f.path)), el('span', {class: 'dim sm'}, [f.root && 'work folder', f.sandbox && 'sandbox', f.direct && 'direct', f.local && 'only here', state.computers.some(c => c.online && (!all || c.id === me.id) && missingOn(c, f.path)) && 'not found'].filter(Boolean).join(' · '))),
     el('div', {class: 'in'}, el('div', {class: 'dim sm'}, f.path),
-      el('div', {class: 'ops both', role: 'group', 'aria-label': 'Where sessions work'}, press(f.sandbox, 'Sandbox', 'sandbox', !all || f.sandbox && !f.direct), press(f.direct, 'Directly on the computer', 'direct', f.direct ? !f.sandbox : !all)),
+      el('div', {class: 'ops both', role: 'group', 'aria-label': 'Where sessions work'}, press(f.sandbox, 'Sandbox', 'sandbox', !all || f.sandbox && !f.direct), press(f.direct, 'Directly on the computer', 'direct', f.direct ? !f.sandbox : !all || app.mode === 'sandbox')),
+      all && app.mode === 'sandbox' ? el('p', {class: 'dim sm'}, 'On this computer agents only work in the sandbox. That is chosen on top of Settings.') : '',
       all && app.vpn && f.sandbox ? el('div', {class: 'ops'}, press(!f.noVpn, 'Sandbox through the VPN', 'vpn')) : '',
       ...repos, ...lands,
       list.length ? el('p', {class: 'dim sm'}, 'Who may work here. "Ask first" asks you once in each session.') : '', ...list.map(who),
-      f.direct && list.length ? el('p', {class: 'dim sm'}, 'Directly on the computer every command still asks, also with "Yes", unless you chose otherwise under "Without a question".') : '',
+      f.direct && list.length ? el('p', {class: 'dim sm'}, 'Directly on the computer every command asks, also with "Yes", for an account without auto mode.') : '',
       change ? el('div', {class: 'ops'}, f.root ? '' : nested ? all ? el('button', {class: 'b', onclick: sure(`Remove the own rules of ${f.path}? Then those of the folder around it count.`, () => app.folders.filter(x => x.path !== f.path), change(f.path, '', 'link', 'no'))}, 'Remove own rules') : ''
           : el('button', {class: 'b', onclick: e => confirm(`Unlink ${f.path}? The files stay.`) && change(f.path, '', 'link', 'no')(e)}, 'Unlink')) : ''));
   d.open = unfolded.has(f.path);
@@ -2080,7 +2084,7 @@ function openFolder() {
       card.firstChild.remove(); // the path is on top already
       if (!here) pg.append(el('p', {class: 'dim sm'}, 'From here you can take rights away. Giving more is only possible in the Workmate window on that computer.'));
       pg.append(card);
-    } else pg.append(el('p', {}, `The rules of ${base(f.path)} count here. May work here: ${accounts(allowedIn(x, path)).map(a => a.name).join(', ') || 'nobody yet'}. Auto mode is ${(l => l.length ? 'on for ' + l.join(', ') : 'off')(accounts(x).filter(a => f.always?.[a.id]?.includes('auto')).map(a => a.name))}.`),
+    } else pg.append(el('p', {}, `The rules of ${base(f.path)} count here. May work here: ${accounts(allowedIn(x, path)).map(a => a.name).join(', ') || 'nobody yet'}. Auto mode is ${(l => l.length ? 'on for ' + l.join(', ') : 'off')(accounts(x).filter(a => isAuto(f, a.id)).map(a => a.name))}.`),
       el('div', {class: 'ops'}, here ? el('button', {class: 'b', onclick: e => changeHere(path, '', 'link', 'yes')(e)}, 'Give own rules') : '', el('button', {class: 'b', onclick: () => go('f/' + encodeURIComponent(f.path))}, `Open ${base(f.path)}`)),
       here ? '' : el('p', {class: 'dim sm'}, 'You give a folder its own rules in the Workmate window on that computer.'));
   }
@@ -2175,8 +2179,50 @@ function sharedFiles() {
   }
   return [el('h1', {}, 'Shared files'), el('p', {class: 'dim sm'}, 'Loose files for the sessions in a folder. They are on the server, not in the folder itself.'), ...out];
 }
+// ---- How agents work on this computer ----
+const MODES = [['auto', 'Go on by themselves', 'In the sandbox and directly on this computer, also for sessions on your other computers. You get a question only when a session wants to leave the sandbox, when a folder has a rule of its own, before a release to production, and before it deletes work that exists nowhere else.'],
+  ['ask', 'Ask first', 'Sessions work in the sandbox. Starting with an account, the internet, pushing and each command outside the sandbox ask.'],
+  ['sandbox', 'Only in the sandbox', 'Sessions go on by themselves in the sandbox and cannot leave it. A release still asks.']];
+const aroundIt = f => app.folders.filter(x => x !== f && holds(x.path, f.path)).sort((a, b) => b.path.length - a.path.length);
+// placed gives the folders with where sessions work under a choice, as Fill in
+// the package rights of the app does it. The rules of one folder can go away.
+const placed = (mode, without) => app.folders.map(f => {
+  const at = [f, ...aroundIt(f)].find(x => x !== without && x.set?.['']?.includes('place')), says = what => at.set[''].includes(what);
+  return {...f, ...(mode === 'sandbox' ? {sandbox: true, direct: false} : at ? {sandbox: says('sandbox'), direct: says('direct')} : {sandbox: true, direct: mode === 'auto'})};
+});
+// rulesOf tells in words what a person set in a folder.
+function rulesOf(f) {
+  const set = f.set || {}, has = (a, what) => set[a.id]?.includes(what), names = list => list.length > 1 && list.length === app.accounts.length ? 'everyone' : list.map(a => a.name).join(', ').replace(/, ([^,]*)$/, ' and $1'), says = l => app.accounts.filter(a => (ruleOf(f, a.id).use || 'yes') === l);
+  const only = set['']?.includes('others'), pick = (what, l) => app.accounts.filter(a => has(a, what) && (what === 'account' ? ruleOf(f, a.id).use || 'yes' : ruleOf(f, a.id)[what]) === l);
+  const part = (list, text) => list.length ? text(names(list), list.length > 1 && names(list) !== 'everyone') : '';
+  const models = JSON.stringify(f.models || {}) !== JSON.stringify(aroundIt(f)[0]?.models || {}) && Object.values(f.models || {}).some(m => Object.keys(m).length);
+  return [only && part(says('yes'), n => `only ${n} may work here`), !only && part(pick('account', 'no'), n => `not for ${n}`), part(pick('account', 'ask'), (n, more) => `${n} ${more ? 'ask' : 'asks'} before starting`), !only && part(pick('account', 'yes'), n => `${n} may work here`),
+    set['']?.includes('place') && (f.sandbox && f.direct ? 'in the sandbox and directly on the computer' : f.direct ? 'only directly on the computer' : 'only in the sandbox'),
+    ...RIGHTS.flatMap(([what, name]) => [['no', 'never'], ['ask', 'ask'], ['yes', 'yes']].map(([l, word]) => part(pick(what, l).filter(a => (ruleOf(f, a.id).use || 'yes') !== 'no'), n => `${name.toLowerCase()}: ${word} for ${n}`))),
+    ...[true, false].map(on => part(app.accounts.filter(a => has(a, 'auto') && (ruleOf(f, a.id).use || 'yes') !== 'no' && isAuto(f, a.id) === on), n => `commands directly on the computer: ${on ? 'go on' : 'ask'} for ${n}`)),
+    models && 'some models differ'].filter(Boolean);
+}
+// modeCard is the one choice for the whole computer, and what differs from it.
+function modeCard() {
+  const fresh = !app.chosen && !app.folders.length, now = fresh ? 'auto' : app.mode; // a new computer is offered the first
+  const pick = mode => e => { const b = e.currentTarget; return attempt(async () => {
+    await askApp();
+    const c = computer(me.id), hit = stopped(c, placed(mode)), text = [mode === 'auto' && 'Directly on this computer there is no wall. A command can change and delete everything that you can, in every folder, and can reach your sign-ins. Nobody looks first.', hit.length && 'A place to work goes away. ' + saysStop(hit, c)].filter(Boolean);
+    if (!text.length || confirm(text.join('\n\n') + ' Go on?')) await act('/app/mode', () => ({mode}))({currentTarget: b});
+  }, b) };
+  const ruled = app.folders.map(f => [f, rulesOf(f)]).filter(([, says]) => says.length);
+  return [el('h1', {}, 'How agents work on this computer'), el('p', {class: 'dim sm'}, 'This counts for all folders, accounts and models, also new ones.'),
+    app.chosen ? '' : el('p', {}, fresh ? 'Choose how you want it. Until then, sessions ask first.' : app.mode === 'auto' ? 'This fits what you had, and it stays so until you press Continue or choose something else.' : 'Until you press Continue or choose something else, commands directly on this computer ask, unless a folder has a rule of its own.'),
+    ...MODES.map(([mode, name, text]) => el('div', {class: 'it'}, el('div', {}, el('b', {}, name), el('div', {class: 'dim sm'}, text)),
+      mode === now && !app.chosen ? el('button', {class: 'b main', 'aria-label': 'Continue with: ' + name, onclick: pick(mode)}, 'Continue') : el('button', {class: 'b', 'aria-pressed': String(mode === now), 'aria-label': name, onclick: mode === now ? null : pick(mode)}, mode === now ? 'Chosen' : 'Choose'))),
+    el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Folders with a rule of their own'), el('div', {class: 'dim sm'}, ruled.length ? 'Here it goes by what you set, whatever you choose above. Directly on the computer, such a rule is only as good as the text of a command: a program that opens a file by itself gets past it.' : 'None. What you set for a folder, below, shows here.'))),
+    ...ruled.map(([f, says]) => el('div', {class: 'repo top'}, el('div', {}, el('b', {}, base(f.path)), el('div', {class: 'dim sm'}, f.path), el('div', {class: 'sm'}, says.join('; '))),
+      el('div', {class: 'ops'}, el('button', {class: 'b', 'aria-label': 'Open the rules of ' + f.path, onclick: () => go('f/' + encodeURIComponent(f.path))}, 'Open'),
+        el('button', {class: 'b', 'aria-label': 'Take away the rules of ' + f.path, onclick: sure(`Take away the rules of ${f.path}?\n\n${says.join('; ')}.\n\nThen it goes by the folder around it, or by the choice for this computer.`, () => placed(app.mode, app.folders.find(x => x.path === f.path)), changeHere(f.path, '', 'rules', ''))}, 'Take away'))))];
+}
 function openSettings() {
   const pg = el('div', {class: 'pg'});
+  if (APP && app?.mode) pg.append(...modeCard());
   pg.append(el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Instructions, skills and memory'), el('div', {class: 'dim sm'}, app?.changed ? (app.changed === 1 ? 'One file waits' : app.changed + ' files wait') + ' for you.' : 'What every model gets to know from you.')), el('button', {class: 'b', onclick: () => go('notes')}, 'Open')));
   if (APP && app) {
     const name = el('input', {'aria-label': 'Server name', autocapitalize: 'none', spellcheck: 'false'}); name.value = app.server;
@@ -2204,8 +2250,8 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
         el('div', {class: 'ops'}, runKey(a, true), a.signedIn || a.kind === 'own' ? null : el('button', {class: 'b main', onclick: act(`/app/accounts/${a.id}/login`)}, 'Sign in'),
           app.accounts.length > 1 ? el('button', {class: 'b', onclick: e => confirm(`Remove ${a.name} from Workmate?`) && act(`/app/accounts/${a.id}`, null, 'DELETE')(e)}, 'Remove') : null), sandboxStep(a, act), startStep(a))),
       el('div', {class: 'it add'}, el('div', {}, el('b', {}, 'Add an account'), kind, extra, url, key, about), el('div', {class: 'ops'}, file, add, use)),
-      el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Use from sessions'), el('div', {class: 'dim sm'}, app.far ? 'On. A session on any computer can ask to read here, copy a file from here, or run and start something here. You approve each place once for each session, and each command. Sign-ins and keys stay closed.' : 'Off. Switch it on to say in a session: look on this computer, get that file, run this.')),
-        el('button', {class: 'b', 'aria-pressed': String(!!app.far), onclick: act('/app/far', () => ({on: !app.far}))}, app.far ? 'On' : 'Off')),
+      el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Use from sessions'), el('div', {class: 'dim sm'}, app.mode === 'sandbox' ? 'Off. Agents only work in the sandbox on this computer.' : app.far ? 'On. A session on any computer can ask to read here, copy a file from here, or run and start something here. You approve each place once for each session, and each command. Sign-ins and keys stay closed.' : 'Off. Switch it on to say in a session: look on this computer, get that file, run this.')),
+        el('button', {class: 'b', 'aria-pressed': String(!!app.far), disabled: app.mode === 'sandbox', onclick: act('/app/far', () => ({on: !app.far}))}, app.far ? 'On' : 'Off')),
       el('div', {class: 'it'}, el('div', {}, el('b', {}, 'GitHub'), el('div', {class: 'dim sm'}, app.github ? 'Signed in. Sessions show their pull requests.' : 'Not signed in, so pull requests do not show. Sign in once with "gh auth login", or push once with git.'))),
       el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Server'), name), el('button', {class: 'b', onclick: act('/app/server', () => ({name: name.value}))}, 'Save')));
   }
