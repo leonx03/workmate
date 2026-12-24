@@ -29,6 +29,7 @@ type gauge struct {
 type running struct {
 	at    time.Time
 	asked int64 // what a person had taken by then
+	name  string
 }
 
 func (g *gauge) clock() time.Time {
@@ -88,6 +89,18 @@ func (g *gauge) asking(n int) {
 	g.tick()
 	g.t.Asks += max(n-g.asks, 0)
 	g.asks = n
+}
+
+// loose says whether something is going on that may leave a change.
+func (g *gauge) loose() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, x := range g.tools {
+		if !wire.Reads(x.name) {
+			return true
+		}
+	}
+	return g.asks > 0
 }
 
 // decided counts what the rights of the folder answered.
@@ -170,7 +183,7 @@ func (g *gauge) see(ev *wire.Event) {
 		g.awake = true
 		g.signLocked(now)
 		if g.on {
-			g.tools[ev.ID] = running{now, g.t.Asked}
+			g.tools[ev.ID] = running{now, g.t.Asked, ev.Tool}
 		}
 	case wire.Result:
 		if r, ok := g.tools[ev.ID]; ok {

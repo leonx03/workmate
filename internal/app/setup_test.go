@@ -239,6 +239,18 @@ func TestWhatTheServerSendsOnlyNarrows(t *testing.T) {
 	}
 }
 
+// The server looks for work only in the folder that was chosen.
+func TestUnlinkingFromElsewhereTakesOneFolder(t *testing.T) {
+	a, home := newApp(t)
+	one, two := folder(t, home, "a", "shop"), folder(t, home, "b", "shop")
+	a.LinkFolder(one)
+	a.LinkFolder(two)
+	a.narrow(wire.Cut{N: 5, Folder: "shop", Path: one, What: wire.Link, To: wire.No})
+	if list := a.Config().Folders; rights.Find(list, one) != nil || rights.Find(list, two) == nil {
+		t.Errorf("%+v", list)
+	}
+}
+
 func TestTheFolderDecides(t *testing.T) {
 	a, home := newApp(t)
 	dir := folder(t, home, "work")

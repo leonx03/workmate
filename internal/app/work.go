@@ -48,7 +48,8 @@ type work struct {
 	Branches []string  `json:"branches,omitempty"` // that the session committed on
 	Made     []wire.PR `json:"made,omitempty"`     // pull requests it made with gh; only the place
 	PRs      []wire.PR `json:"prs,omitempty"`
-	Active   int64     `json:"active,omitempty"` // Unix milliseconds
+	Active   int64     `json:"active,omitempty"`   // Unix milliseconds
+	Added    []string  `json:"addedIDs,omitempty"` // of the files that people added; each names a folder
 
 	Model  string            `json:"model,omitempty"`
 	Seen   map[string]string `json:"seen,omitempty"`   // files of such a folder that somebody else changed, as a hash
@@ -125,9 +126,19 @@ func (a *App) preparing() []string {
 	return slices.Collect(maps.Keys(a.works.last))
 }
 
+// working lists the sessions that would notice it if they were stopped now,
+// each once and always in the same order.
+func (a *App) working() []string {
+	all := append(a.preparing(), slices.DeleteFunc(a.opt.Agent.Live(), func(id string) bool { return !a.opt.Agent.Working(id) })...)
+	slices.Sort(all)
+	return slices.Compact(all)
+}
+
 // halting takes a message back that is on its way to an agent.
 type halting struct {
 	session string
+	message string
+	folder  string // where it will work; a new session has nothing else yet
 	cancel  context.CancelFunc
 }
 
@@ -136,7 +147,7 @@ type halting struct {
 // not wait for it. The messages of one session keep their order.
 func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 	ctx, cancel := context.WithCancel(life)
-	mine := &halting{c.Session, cancel}
+	mine := &halting{c.Session, job.Message, c.Folder, cancel}
 	a.works.mu.Lock()
 	a.works.halts = append(a.works.halts, mine)
 	a.works.mu.Unlock()
@@ -147,13 +158,14 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 			a.works.mu.Unlock()
 			cancel()
 		}()
-		// halted tells that this ended before the agent had the message.
+		// halted tells that a person stopped this before the agent had the
+		// message. If it is the app that stops, the server still has it, and
+		// sends it again.
 		halted := func() {
-			end := wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()} // a person stopped it
-			if life.Err() != nil {
-				end.Kind, end.Text = wire.Stopped, "Workmate stopped before the agent could start"
+			if life.Err() == nil {
+				a.settle(c.Session, job.Message)
+				a.record(c.Session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})
 			}
-			a.outbox.add(c.Session, end)
 		}
 		if ctx.Err() != nil {
 			halted()
@@ -162,15 +174,18 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 		// The rights follow from these two, so a session keeps them, whatever
 		// the server says.
 		if w := a.works.get(c.Session); w.Folder != "" && (w.Folder != c.Folder || w.Place != c.Place) {
-			a.outbox.add(c.Session, wire.Event{Kind: wire.Stopped, Text: "a session cannot move to another folder or place", At: time.Now().UnixMilli()})
+			a.refuse(c.Session, job.Message, "a session cannot move to another folder or place")
 			return
 		}
 		real := a.realModel(ctx, job.Account, c.Model)
 		a.works.change(c.Session, func(w *work) {
 			w.Folder, w.Account, w.Place, w.Model, w.Real = c.Folder, c.Account, c.Place, c.Model, real
 		})
-		if err := a.letIn(ctx, c.Session); err != nil {
-			a.outbox.add(c.Session, wire.Event{Kind: wire.Stopped, Text: err.Error(), At: time.Now().UnixMilli()})
+		if err := a.letIn(ctx, c.Session); err != nil && life.Err() != nil {
+			halted()
+			return
+		} else if err != nil {
+			a.refuse(c.Session, job.Message, err.Error())
 			return
 		}
 		if a.mayDesk(a.works.get(c.Session)) == nil {
@@ -181,6 +196,12 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 		var told func()
 		job.Boxed = c.Place != wire.Direct
 		c.Text, told, err = a.withNotes(ctx, c, &job)
+		letGo := func() {}
+		if err == nil && len(c.Files) > 0 && a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
+			// An idle agent stays while its files come in, and so does its sandbox.
+			letGo = a.opt.Agent.Hold(c.Session)
+			defer letGo()
+		}
 		if err == nil && !a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
 			if err := a.waitForRoom(ctx, c.Session, c.Place != wire.Direct); err != nil {
 				halted()
@@ -206,6 +227,24 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 			b, job.Folder, err = a.openBox(ctx, c, job)
 		} else if running := a.boxOf(c.Session); running != nil {
 			err = running.Give(ctx, job.Files)
+		}
+		if err == nil && job.Boxed && len(c.Files) > 0 && b == nil && a.boxOf(c.Session) == nil { // it stopped just now
+			b, job.Folder, err = a.openBox(ctx, c, job)
+		}
+		if err == nil {
+			in := b
+			if in == nil {
+				in = a.boxOf(c.Session)
+			}
+			var done func()
+			job.Added, done, err = a.bringAdded(ctx, c, in)
+			defer done()
+			letGo()
+		}
+		if err == nil && len(a.works.get(c.Session).Added) > 0 {
+			if job.Earlier = boxShared; !job.Boxed {
+				job.Earlier, err = takenAt(c.Folder, c.Session)
+			}
 		}
 		if err == nil {
 			if err = ctx.Err(); err == nil {
@@ -235,33 +274,40 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 			halted()
 			return
 		} else if err != nil {
-			a.outbox.add(c.Session, wire.Event{Kind: wire.Stopped, Text: err.Error(), At: time.Now().UnixMilli()})
+			a.refuse(c.Session, job.Message, err.Error())
 			return
 		}
 		told()
-		if ctx.Err() != nil { // stopped just as the agent got it
-			a.interrupt(c.Session)
+		if ctx.Err() != nil && life.Err() == nil { // stopped just as the agent got it
+			a.interrupt(c.Session, job.Message)
 		}
 	})
 }
 
-// halt ends what a session does, whatever that is. If nothing here knows of
+// halt ends what a session does: these messages, or without names whatever it
+// is. A later message goes on, also if the stop only comes now. If nothing here knows of
 // work, the server hears that too, so a session cannot stay at work for ever.
-func (a *App) halt(session string) {
-	a.memory.stop(session)
-	a.works.mu.Lock()
-	busy := false
-	for _, h := range a.works.halts {
-		if h.session == session {
-			h.cancel()
-			busy = true
-		}
-	}
-	a.works.mu.Unlock()
-	busy = busy || slices.Contains(a.opt.Agent.Live(), session)
-	a.interrupt(session)
+func (a *App) halt(session string, only ...string) {
+	a.takeBack(session, only...)
+	busy := slices.Contains(append(a.preparing(), a.opt.Agent.Live()...), session)
+	a.interrupt(session, only...)
 	if !busy {
-		a.outbox.add(session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})
+		a.record(session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})
+	}
+}
+
+// takeBack takes back the messages of a session that are on their way to its
+// agent, whatever they wait for: those with these names, or all.
+func (a *App) takeBack(session string, only ...string) {
+	if len(only) == 0 {
+		a.memory.stop(session)
+	}
+	a.works.mu.Lock()
+	defer a.works.mu.Unlock()
+	for _, h := range a.works.halts {
+		if h.session == session && (len(only) == 0 || slices.Contains(only, h.message)) {
+			h.cancel()
+		}
 	}
 }
 
@@ -296,14 +342,18 @@ func ownBranch(session string) (name, branch string) {
 // forget cleans up after a session that was deleted. Its copy goes too, unless
 // that holds work that is nowhere else.
 func (a *App) forget(ctx context.Context, c wire.Command) {
+	a.takeBack(c.Session) // nobody can answer or stop them any more
 	a.works.inOrder(c.Session, func() {
 		a.endDesk(c.Session, "", closedNow)
 		a.opt.Agent.Stop(c.Session)
+		a.sweepAdded()
 		w := a.works.get(c.Session)
 		name, branch := ownBranch(c.Session)
 		short, cancel := context.WithTimeout(ctx, copyTime)
 		defer cancel()
+		later := false // something stays that another try can remove
 		clean := func(err error) {
+			later = later || errors.Is(err, errLater)
 			if err != nil && !errors.Is(err, git.ErrWork) {
 				log.Printf("the copy of a deleted session stays: %v", err)
 			}
@@ -312,9 +362,13 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 		if w.Folder == "" && w.Dir != "" { // from before the folder was kept
 			w.Folder = filepath.Dir(filepath.Dir(w.Dir))
 		}
+		folder := w.Folder
 		if rights.Around(a.Config().Folders, w.Folder) != nil {
 			dir := filepath.Join(w.Folder, git.Dir, name)
-			os.RemoveAll(dir + sharedExt)
+			if err := dropTree(dir + sharedExt); err != nil {
+				log.Printf("files that a deleted session was given stay: %v", err)
+				later = true
+			}
 			if len(w.Copies) > 0 {
 				clean(a.forgetCopies(short, c.Session, w))
 			} else if w.Dir == dir {
@@ -328,13 +382,25 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 				}
 				clean(err)
 			}
+		} else if err := a.dropAdded(short, c.Session, w); err != nil {
+			log.Printf("files that were added to a deleted session stay: %v", err)
+			later = true
 		}
 		if ctx.Err() != nil {
 			return // the server asks again
 		}
 		os.RemoveAll(a.skillsAt(c.Session, wire.Direct))
+		if later {
+			// Without an answer the server asks again, and after a new start of
+			// the app that counts. A copy on this computer had its turn: what
+			// stays of it holds work.
+			if w.Box == "" {
+				a.works.change(c.Session, func(w *work) { w.Folder, w.Dir, w.Copies = folder, "", nil })
+			}
+			return
+		}
 		a.works.drop(c.Session)
-		a.outbox.add(c.Session, wire.Event{Kind: wire.Got, ID: wire.Forget + ":" + c.ID, At: time.Now().UnixMilli()})
+		a.record(c.Session, wire.Event{Kind: wire.Got, ID: wire.Forget + ":" + c.ID, At: time.Now().UnixMilli()})
 	})
 }
 
@@ -376,7 +442,7 @@ func (a *App) place(ctx context.Context, c wire.Command) (string, error) {
 // if that is news. from is what a new copy was made from.
 func (a *App) onBranch(session, now, known, dir, knownDir, from string) {
 	if now != "" && (now != known || dir != knownDir) {
-		a.outbox.add(session, wire.Event{Kind: wire.Branch, Text: now, Folder: dir, Detail: from, At: time.Now().UnixMilli()})
+		a.record(session, wire.Event{Kind: wire.Branch, Text: now, Folder: dir, Detail: from, At: time.Now().UnixMilli()})
 	}
 	a.works.change(session, func(w *work) { w.Branch = now })
 }
@@ -500,7 +566,7 @@ func (a *App) lookAtPRs(ctx context.Context) {
 			continue
 		}
 		w.change(id, func(x *work) { x.PRs = now })
-		a.outbox.add(id, wire.Event{Kind: wire.PRs, PRs: now, At: time.Now().UnixMilli()})
+		a.record(id, wire.Event{Kind: wire.PRs, PRs: now, At: time.Now().UnixMilli()})
 	}
 }
 
@@ -521,7 +587,7 @@ func (a *App) refsOf(id string) []github.Ref {
 	r := x.refs()
 	if len(r) == 0 && len(x.PRs) > 0 {
 		a.works.change(id, func(w *work) { w.PRs = nil })
-		a.outbox.add(id, wire.Event{Kind: wire.PRs, At: time.Now().UnixMilli()})
+		a.record(id, wire.Event{Kind: wire.PRs, At: time.Now().UnixMilli()})
 	}
 	return r
 }

@@ -129,7 +129,7 @@ func TestOtherWebsitesGetNothing(t *testing.T) {
 func TestOnlyLinkedDevices(t *testing.T) {
 	n := newNet(t)
 	paths := []struct{ method, path string }{{"GET", "/api/live"}, {"GET", "/api/sessions/x/events"}, {"GET", "/api/sessions/x/diagnostics"}, {"GET", "/api/diagnostics"}, {"POST", "/api/sessions"}, {"POST", "/api/sessions/x/messages"},
-		{"POST", "/api/sessions/x/answer"}, {"POST", "/api/sessions/x/stop"}, {"POST", "/api/sessions/x/archive"}, {"DELETE", "/api/sessions/x"}, {"POST", "/api/devices/x/approve"}, {"DELETE", "/api/devices/x"},
+		{"POST", "/api/sessions/x/answer"}, {"POST", "/api/sessions/x/stop"}, {"POST", "/api/sessions/x/go-on"}, {"POST", "/api/sessions/x/archive"}, {"DELETE", "/api/sessions/x"}, {"POST", "/api/devices/x/approve"}, {"DELETE", "/api/devices/x"},
 		{"GET", "/api/app/link"}, {"POST", "/api/app/events"}, {"POST", "/api/app/ping"}}
 	for _, p := range paths {
 		for _, key := range []string{"", "key"} {
@@ -428,6 +428,39 @@ func TestCompact(t *testing.T) {
 	}
 }
 
+// The page keeps the last state it hears, so an older one may never come after
+// a newer one.
+func TestThePageEndsWithTheLatestState(t *testing.T) {
+	n := newNet(t)
+	pcs := []string{}
+	for i := range 8 {
+		name := fmt.Sprintf("pc-%d", i)
+		pcs = append(pcs, n.join(name, name))
+		n.connect(name, name, wire.Hello{Folders: []string{"/x"}})
+	}
+	page := &watcher{out: make(chan []byte, 256), stop: make(chan struct{})}
+	n.srv.mu.Lock()
+	n.srv.watchers[page] = true
+	n.srv.mu.Unlock()
+	for round := range 2000 {
+		var all sync.WaitGroup
+		for _, pc := range pcs {
+			all.Go(func() {
+				body := strings.NewReader(fmt.Sprintf(`[{"id": "a%d"}]`, round))
+				n.srv.accounts(httptest.NewRecorder(), httptest.NewRequest("POST", "/", body), caller{id: pc})
+			})
+		}
+		all.Wait()
+		var last []byte
+		for len(page.out) > 0 {
+			last = <-page.out
+		}
+		if want := sse("state", n.srv.state()); !bytes.Equal(last, want) {
+			t.Fatalf("round %d: the page ends with an older state", round)
+		}
+	}
+}
+
 func TestASmallModelGetsLessHistory(t *testing.T) {
 	n := newNet(t)
 	n.connect("pc", func() string { n.join("pc", "key"); return "key" }(), wire.Hello{Accounts: []wire.Account{{ID: "a", Kind: wire.Own, Models: []wire.Model{{ID: "small", Size: 32768}, {ID: "middle", Size: 65536}, {ID: "unknown"}}}}})
@@ -439,5 +472,155 @@ func TestASmallModelGetsLessHistory(t *testing.T) {
 	n.srv.rooms.set("own/unknown", wire.Room{Size: 65536})
 	if got := n.srv.historyFor(l, "a", "unknown"); got != middle {
 		t.Error("the size that a person gave does not count: ", got)
+	}
+}
+
+// A newer app can tell something that this server does not know. It is kept, all
+// of it, and does not disturb the rest. What an app may not say is refused.
+func TestAStepOfANewerAppIsKept(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	id, _, _ := n.srv.store.Create(wire.Session{Title: "t", Computer: pc, Folder: "/x"}, "hi", "me")
+	batch := []map[string]any{}
+	for i, kind := range []string{"text", "weather", "user", "archive", "", "weather", "text"} {
+		batch = append(batch, map[string]any{"session": id, "event": map[string]any{"kind": kind, "text": fmt.Sprint(i), "ok": true, "sun": map[string]int{"hours": 7}, "src": "r", "n": i + 1}})
+	}
+	if got := n.do("pc", "key", "POST", "/api/app/events", batch); got != 204 {
+		t.Fatal(got)
+	}
+	evs, _ := n.srv.store.Events(id, 0, 0, 100)
+	got := []string{}
+	for _, ev := range evs[2:] {
+		b, _ := json.Marshal(ev)
+		got = append(got, ev.Kind+ev.Text)
+		if (ev.Kind == "weather") != strings.Contains(string(b), `"hours":7`) {
+			t.Errorf("%s", b)
+		}
+	}
+	if fmt.Sprint(got) != "[text0 weather1 weather5 text6]" {
+		t.Error(got)
+	}
+	if s, _ := n.srv.store.Session(id); s.State != wire.Running || s.Archived {
+		t.Errorf("%+v", s)
+	}
+}
+
+func (n *net) until(what string, ok func() bool) {
+	n.t.Helper()
+	for end := time.Now().Add(5 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			n.t.Fatal("waited in vain: " + what)
+		}
+	}
+}
+
+// When the reply gets lost, a person sends the message again. It is the same one.
+func TestAMessageSentAgainIsThereOnce(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("phone", "")
+	n.connect("pc", "key", wire.Hello{Accounts: []wire.Account{{ID: "a"}}, Folders: []string{"/x"}})
+	names := []string{"abcdefghij0123456789", "bbbbbbbbbb0123456789", "../../../a/bad/name"}
+	for _, name := range names {
+		for range 2 {
+			if got := n.do("phone", "", "POST", "/api/sessions", map[string]string{"id": name, "computer": pc, "folder": "/x", "account": "a", "text": "one"}); got != 200 {
+				t.Fatal(got)
+			}
+		}
+	}
+	if list := n.srv.store.List(); len(list) != 4 { // a bad name is no name
+		t.Errorf("%d sessions", len(list))
+	}
+	path := "/api/sessions/" + names[0]
+	for range 2 {
+		n.do("phone", "", "POST", path+"/messages", map[string]string{"id": names[1], "text": "two"})
+	}
+	n.do("phone", "", "POST", path+"/messages", map[string]string{"text": "two"})
+	n.do("phone", "", "POST", path+"/messages", map[string]string{"text": "two"})
+	if evs, _ := n.srv.store.Events(names[0], 0, 0, 100); len(evs) != 5 {
+		t.Errorf("%d steps", len(evs))
+	}
+	n.srv.store.Delete(names[0])
+	if got := n.do("phone", "", "POST", "/api/sessions", map[string]string{"id": names[0], "computer": pc, "folder": "/x", "account": "a", "text": "one"}); got != 404 {
+		t.Errorf("a deleted session came back: %d", got)
+	}
+}
+
+// The page compares its own name with that of the server, to load itself again.
+func TestThePageKnowsWhichOneItIs(t *testing.T) {
+	n := newNet(t)
+	n.join("phone", "")
+	resp := n.request(t.Context(), "phone", "", "GET", "/api/me", nil)
+	var me struct{ Page string }
+	json.NewDecoder(resp.Body).Decode(&me)
+	resp.Body.Close()
+	resp = n.request(t.Context(), "phone", "", "GET", "/", nil)
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	if me.Page == "" || !strings.Contains(string(b), `<html data-page="`+me.Page+`" `) {
+		t.Errorf("%q, and the page begins with %.80s", me.Page, b)
+	}
+}
+
+// The app crashes after a person got the answer that it stops. Nothing of that
+// goes on, and an app that did not hear of the stop hears it again.
+func TestAStopIsKept(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("phone", "")
+	hello := wire.Hello{Accounts: []wire.Account{{ID: "a"}}, Folders: []string{"/x"}}
+	cmds, cut := n.connect("pc", "key", hello)
+	n.do("phone", "", "POST", "/api/sessions", map[string]string{"computer": pc, "folder": "/x", "account": "a", "text": "one"})
+	c := command(t, cmds)
+	n.do("pc", "key", "POST", "/api/app/events", []wire.Posted{{Session: c.Session, Event: wire.Event{Kind: wire.Got, ID: wire.User + ":" + c.ID, OK: true, Src: "r", N: 1}}})
+	if got := n.do("phone", "", "POST", "/api/sessions/"+c.Session+"/stop", nil); got != 204 {
+		t.Fatal(got)
+	}
+	cut()
+	hello.Live = []string{c.Session}
+	cmds, cut = n.connect("pc", "key", hello)
+	if got := command(t, cmds); got.Type != "stop" {
+		t.Errorf("%+v", got)
+	}
+	cut()
+	hello.Live = nil
+	_, cut = n.connect("pc", "key", hello)
+	defer cut()
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if s, _ := n.srv.store.Session(c.Session); s.State == wire.Failed && !s.Cut {
+			break
+		} else if time.Now().After(end) {
+			t.Fatalf("%+v", s)
+		}
+	}
+}
+
+// Somebody stops a turn while the connection is dead, and writes something new.
+// The stop comes first, and says what it is about.
+func TestAStopComesBeforeWhatFollows(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("phone", "")
+	hello := wire.Hello{Accounts: []wire.Account{{ID: "a"}}, Folders: []string{"/x"}}
+	cmds, cut := n.connect("pc", "key", hello)
+	n.do("phone", "", "POST", "/api/sessions", map[string]string{"computer": pc, "folder": "/x", "account": "a", "text": "one"})
+	c := command(t, cmds)
+	one := wire.User + ":" + c.ID
+	n.do("pc", "key", "POST", "/api/app/events", []wire.Posted{{Session: c.Session, Event: wire.Event{Kind: wire.Got, ID: one, OK: true, Src: "r", N: 1}}})
+	path := "/api/sessions/" + c.Session
+	n.do("phone", "", "POST", path+"/stop", nil)
+	if got := command(t, cmds); got.Type != "stop" || len(got.Only) != 1 || got.Only[0] != one {
+		t.Errorf("%+v", got)
+	}
+	n.do("phone", "", "POST", path+"/messages", map[string]string{"text": "two"})
+	cut()
+	hello.Live = []string{c.Session}
+	cmds, cut = n.connect("pc", "key", hello)
+	defer cut()
+	if got := command(t, cmds); got.Type != "stop" || len(got.Only) != 1 || got.Only[0] != one {
+		t.Errorf("first came %+v", got)
+	}
+	if got := command(t, cmds); got.Type != wire.User || got.Text != "two" {
+		t.Errorf("then came %+v", got)
 	}
 }

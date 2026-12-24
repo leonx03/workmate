@@ -91,7 +91,7 @@ func (a *App) Window(d Desktop) http.Handler {
 			} else if !a.answeredFor(m[1], q.ID, q.OK, true, q.Minutes) {
 				http.Error(w, "this question is not open on this computer; answer it on a phone, or in the window of the computer it is about", http.StatusConflict)
 			} else {
-				a.outbox.add(m[1], wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, Keep: q.Keep, Minutes: q.Minutes, By: a.Config().Name, At: time.Now().UnixMilli()})
+				a.record(m[1], wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, Keep: q.Keep, Minutes: q.Minutes, By: a.Config().Name, At: time.Now().UnixMilli()})
 				w.WriteHeader(http.StatusNoContent)
 			}
 			return
@@ -108,8 +108,8 @@ func (a *App) Window(d Desktop) http.Handler {
 	}
 	mux.HandleFunc("GET /app/status", func(w http.ResponseWriter, r *http.Request) {
 		cfg := a.Config()
-		json.NewEncoder(w).Encode(map[string]any{"server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "desk": a.deskState(), "folders": cfg.Folders, "sandbox": a.sandboxState(), "vpn": a.vpnState(), "repos": a.repoState(), "git": a.withGit(),
-			"link": a.LinkState(), "login": d.LoginURL() != "", "accounts": a.accounts(), "starts": a.starts(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())})
+		json.NewEncoder(w).Encode(map[string]any{"page": web.Page, "server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "desk": a.deskState(), "folders": cfg.Folders, "sandbox": a.sandboxState(), "vpn": a.vpnState(), "repos": a.repoState(), "git": a.withGit(),
+			"link": a.LinkState(), "working": a.working(), "problem": a.LinkProblem(), "login": d.LoginURL() != "", "accounts": a.accounts(), "starts": a.starts(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())})
 	})
 	mux.HandleFunc("POST /app/accounts", func(w http.ResponseWriter, r *http.Request) {
 		var q struct {
@@ -242,9 +242,9 @@ func (a *App) Window(d Desktop) http.Handler {
 		fail(w, a.SetSees(r.PathValue("id"), q.Model, q.On))
 	})
 	mux.HandleFunc("POST /app/file", func(w http.ResponseWriter, r *http.Request) {
-		var q struct{ ID, Name string }
+		var q struct{ Session, ID, Name string }
 		json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q)
-		path, err := a.saveFile(r.Context(), q.ID, q.Name)
+		path, err := a.saveFile(r.Context(), q.Session, q.ID, q.Name)
 		if err != nil {
 			fail(w, err)
 			return

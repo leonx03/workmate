@@ -218,6 +218,17 @@ func sees(x agent.Account, model string) bool {
 	return x.Kind != wire.Own || model != "" && slices.Contains(x.Sees, model)
 }
 
+// blind reports whether the place that a model comes from says that it sees no
+// pictures. Then the word of a person does not help.
+func (a *App) blind(w work) bool {
+	for _, x := range a.accounts() {
+		if x.ID == w.Account {
+			return slices.ContainsFunc(x.Models, func(m wire.Model) bool { return m.Images == wire.No && rights.Real(&x, m.ID) == w.Real })
+		}
+	}
+	return false
+}
+
 // mayDesk says why a session may not use the desktop, if it may not.
 func (a *App) mayDesk(w work) error {
 	cfg := a.Config()
@@ -232,7 +243,9 @@ func (a *App) mayDesk(w work) error {
 		return errors.New("a session in the sandbox cannot use the desktop; it has to work directly on the computer")
 	case i < 0 || f == nil || may(cfg.Folders, w) != nil || rights.Of(f, w.Account).Desk != wire.Asks:
 		return errors.New("the user did not let this account use the desktop in this folder")
-	case !sees(cfg.Accounts[i], w.Real):
+	case a.outbox.broken(): // what cannot be written down does not happen
+		return errors.New("this computer cannot write down what an agent does, so it does nothing on the desktop")
+	case !sees(cfg.Accounts[i], w.Real) || a.blind(w):
 		return errors.New("this model does not read pictures, as far as Workmate knows. The user can say otherwise in Settings, or choose another model")
 	}
 	return nil
@@ -453,6 +466,16 @@ func (a *App) startDesk(session string, q deskUse) agent.Reply {
 }
 
 const closedNow = "Workmate stopped"
+
+// closeDesk ends the task when Workmate stops. No later start knows of it.
+func (a *App) closeDesk() {
+	a.desks.mu.Lock()
+	t := a.desks.task
+	a.desks.mu.Unlock()
+	if t != nil {
+		a.endTask(t, "", closedNow)
+	}
+}
 
 const timeUp = "The approved time is over. Use start to ask for more, if the task still needs the desktop."
 

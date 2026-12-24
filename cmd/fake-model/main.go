@@ -61,6 +61,9 @@ func blocks(raw json.RawMessage) []block {
 func plain(raw json.RawMessage) string {
 	var parts []string
 	for _, b := range blocks(raw) {
+		if b.Type == "image" || b.Type == "input_image" {
+			b.Text = "[" + b.Type + "]"
+		}
 		parts = append(parts, b.Text)
 	}
 	return strings.Join(parts, "\n")

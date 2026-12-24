@@ -23,7 +23,7 @@ const accounts = [
   {id: 'a4', name: 'own server', kind: 'own', signedIn: true, models: [{id: 'own-model', name: 'own-model'}], sandbox: true},
 ];
 const rule = (write, run, net, push, use) => ({write, run, net, push, ...(use && {use})});
-const root = 'D:\\work', shop = root + '\\clients\\webshop', notes = root + '\\private\\notes', deep = shop + '\\packages\\a-folder-with-a-name-that-is-really-too-long';
+const root = 'D:\\work', shop = root + '\\clients\\webshop', notes = root + '\\private\\notes', deep = shop + '\\packages\\a-folder-with-a-name-that-is-really-too-long', away = '/home/me/projects';
 const rights = [
   {path: root, root: true, sandbox: true, direct: false, who: {a1: rule('yes', 'yes', 'ask', 'ask'), a2: rule('yes', 'yes', 'ask', 'ask', 'no'), a3: rule('yes', 'yes', 'ask', 'ask', 'no'), a4: rule('yes', 'yes', 'ask', 'ask')}},
   {path: shop, repos: ['example/webshop', 'example/a-repository-with-a-name-that-is-really-too-long-for-a-phone', 'example/gone'], sandbox: true, direct: true, who: {a1: rule('yes', 'ask', 'ask', 'no'), a2: rule('ask', 'ask', 'no', 'no'), a3: rule('yes', 'yes', 'ask', 'ask', 'ask'), a4: rule('yes', 'yes', 'yes', 'yes')}, models: {a2: {m3: 'no'}}, known: {a1: ['m2', 'm3', 'm4']}},
@@ -149,9 +149,18 @@ const deskTalk = [['user', {text: 'Fill in the name of the bakery in the form'}]
 const deskAsk = [['user', {text: 'Fill in the name of the bakery in the form'}], ['ask', {id: 'd1', tool: 'Desk', text: 'Text Editor', detail: 'Program: Text Editor, C:\\Program Files\\Text Editor\\editor.exe\nTask, as the agent says it: ' + long + '\nComputer: desktop\nWho sees the screen: personal, at Anthropic'}]];
 const seen = p => p.waitForFunction(() => { const i = document.querySelector('.desk img'); return i && !i.hidden && i.complete && i.naturalWidth });
 const inFull = async p => { await seen(p); await press('Full screen')(p); await p.waitForFunction(() => document.body.classList.contains('desk')) };
-const alone = async p => { if (await p.locator('#side, .cmp, .now, .seg').evaluateAll(l => l.some(e => e.checkVisibility()))) throw new Error('something is beside the picture in full screen') };
+const onlyScreen = async p => { if (await p.locator('#side, #sub, #threads, .cmp, .now, .seg').evaluateAll(l => l.some(e => e.checkVisibility()))) throw new Error('something is beside the picture in full screen') };
 const onDesk = (x, more) => d => { d.app.desk = {here: true, on: true, ...x}; more?.(d) };
 const deskScreen = '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" font-family="sans-serif" font-size="30"><rect width="1920" height="1080" fill="#46707a"/><rect x="120" y="80" width="1200" height="800" fill="#fff"/><rect x="120" y="80" width="1200" height="60" fill="#e4e9ea"/><text x="150" y="122">Text Editor</text><text x="180" y="260">Name</text><rect x="400" y="215" width="700" height="70" fill="#fff" stroke="#999"/></svg>';
+
+// Files that a person adds to a message. The picture is a real one.
+const pixels = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+const picture = {id: 'i1', name: 'image.png', size: 48000, type: 'image/png'}, papers = [picture, {id: 'i2', name: 'the-minutes-of-the-meeting-about-the-order-button-on-small-screens.pdf', size: 2.4e6}, {id: 'i3', name: 'numbers.csv', size: 900}];
+const NEAR = 'Other sessions that work directly in this folder can read these files.';
+const choose = async (p, n) => {
+  await p.locator('main input[type=file]').setInputFiles(Array.from({length: n}, (_, i) => ({name: papers[i % 3].name, mimeType: papers[i % 3].type || 'text/plain', buffer: i % 3 ? Buffer.alloc(papers[i % 3].size) : pixels})));
+  await p.locator('.chip').nth(n - 1).waitFor();
+};
 
 // ---- The states ----
 // at: the part of the page. on: only 'phone' or only 'window'. data: changes
@@ -166,7 +175,16 @@ const focus = async p => {
   await p.locator('.run').first().waitFor();
   if (await p.getByLabel('Message').inputValue()) throw new Error('the command stays in the message box');
 };
-const balloon = p => p.getByRole('button', {name: 'Coordinator of clients', exact: true}).first().click();
+// The two sidebars. On a phone each is a page, so what a folder has is one tap away.
+const folder = name => p => p.locator('#list .fo', {hasText: name}).first().click();
+const around = name => p => p.getByRole('button', {name: 'The folder ' + name, exact: true}).click();
+const inIt_ = text => p => p.locator('#in').getByText(text).first().waitFor();
+const balloon = async p => { await around('clients')(p); await p.getByRole('button', {name: 'Coordinator of clients', exact: true}).click(); };
+const lead = p => p.locator('#list .fo.lead', {hasText: 'clients'}).click();
+const been = (...ids) => p => p.evaluate(ids => { recent = ids.map((id, i) => ({id, at: Date.now() - i * 7e5})); keep('recent', recent); drawList() }, ids);
+// Which of the three columns are open: a the folders, b what is in one, c the threads.
+const columns = async (p, want, when) => { const now = await p.evaluate(() => [['a', 'side'], ['b', 'sub'], ['c', 'threads']].map(([k, id]) => !$(id).checkVisibility() ? '' : $(id).matches('.thin') ? k : k.toUpperCase()).join('')); if (now !== want) throw new Error(`${when}: the columns are ${now}, not ${want}`); const w = (await p.locator('main').boundingBox()).width; if (w < 560) throw new Error(`${when}: the conversation has ${w} px`) };
+const goes = async (p, want, what) => { const now = await p.evaluate(() => location.hash.slice(1)); if (now !== want) throw new Error(`${what} opens ${now}, not ${want}`) };
 const unfold = name => p => p.locator('.pg summary', {hasText: name}).first().click();
 const to = text => p => p.getByText(text).first().evaluate(e => e.scrollIntoView({block: 'center'}));
 const account = name => p => p.locator('.it', {has: p.locator('b', {hasText: name})}).first().evaluate(e => e.scrollIntoView({block: 'center'}));
@@ -187,9 +205,28 @@ const crew = (...own) => d => {
   d.state.sessions.push(session('s0', 'Coordinator of clients', 'idle', 2, {effort: 'medium', folder: root + '\\clients', role: 'coordinator', place: 'sandbox'}));
   for (const s of d.state.sessions) if (all.includes(s.id)) s.parent = 's0';
 };
+// A coordinator of a folder with nothing in it but its thread.
+const alone = d => { d.state.sessions.push(session('n0', 'Coordinator of notes', 'idle', 3, {folder: notes, role: 'coordinator'})); d.state.sessions[4].parent = 'n0'; d.inIt = {...inIt, [notes]: []} };
 const crewTalk = [['user', {text: 'Fix the order button, and see why the start page is slow'}], ['text', {text: 'I start a thread for each.'}],
   ...[['c1', 's1'], ['c2', 's3'], ['c3', 'gone']].flatMap(([id, to]) => [['tool', {id, tool: 'mcp__workmate__start_session', text: 'a title', detail: 'task: the whole message'}], ['result', {id, ok: true, text: `Started as ${to}. You get a message when it is finished, so do not wait or look for it in this turn.`}]]),
   ['text', {text: 'Both are at work. I tell you when there is something for you to decide.'}], ['done', {ms: 21000}]];
+// Switching off a place to work: what the page asks first, what a no does, and
+// what goes out after a yes.
+const placed = d => { for (const [i, more] of [[0, {place: 'direct'}], [1, {place: 'direct'}], [2, {place: 'sandbox'}], [3, {place: 'direct', state: 'running'}], [4, {place: 'direct'}]]) Object.assign(d.state.sessions[i], more) };
+const stopping = (name, want, open = 'webshop') => async p => {
+  await unfold(open)(p); await p.getByRole('button', {name, exact: true}).filter({visible: true}).first().waitFor();
+  const said = [], sent = []; let yes = false;
+  p.on('dialog', d => { said.push(d.message()); return yes ? d.accept() : d.dismiss() });
+  await p.exposeFunction('sent', x => { sent.push(x) });
+  await p.evaluate(() => { const real = fetch; window.fetch = async (url, o) => { if (/^\/(app\/folder\/change|app\/setup\/restore|api\/folders)$/.test(url) && o?.method === 'POST') await window.sent(o.body); return real(url, o) } });
+  const b = p.getByRole('button', {name, exact: true}).filter({visible: true}).first(), click = async () => { await b.click(); await p.waitForTimeout(150) };
+  await click();
+  if (want ? said.length !== 1 || !said[0].includes(want) : said.length) throw new Error('it asks: ' + JSON.stringify(said));
+  if (want) { if (sent.length || await b.getAttribute('aria-pressed') === 'false') throw new Error('a no changes something'); yes = true; await click() }
+  if (sent.length !== 1 || !/"to":"no"|^{"at":\d+}$/.test(sent[0])) throw new Error('sent: ' + sent);
+};
+const silent = 'The server does not answer. Check that its computer is on and the Workmate server runs there, and that this computer has internet.';
+const lost = (text, seconds) => d => { d.lost = true; d.app.link = 'connecting'; if (text) d.app.problem = {text, at: NOW, since: NOW - seconds * 1000} };
 const other = async p => {
   await press(/ ▾$/)(p); const list = p.getByRole('dialog');
   await list.locator('summary', {hasText: 'Local'}).click(); await list.getByRole('button', {name: 'own-model'}).click();
@@ -204,14 +241,155 @@ const begins = (...want) => async p => { // what the page of a new session shows
 const bin = text => async p => { await p.getByRole('button', {name: / this folder$/}).click(); await p.getByRole('dialog').getByText(text).first().waitFor() };
 const lots = {files: 48211, bytes: 2.4e9, more: true, rules: 2, sessions: ['s1', 's2', 's3'], unsafe: [{path: shop, changed: 3, commits: 12}, {path: deep, commits: 1, alone: true}, {path: deep + '\\other', problem: 'Workmate could not see whether everything in it is on GitHub'}]};
 const toGitHub = p => p.getByRole('heading', {name: 'GitHub'}).evaluate(e => e.scrollIntoView());
+// The shop is not linked any more, and neither is the folder around it.
+const unlinked = d => {
+  const c = d.state.computers[0]; c.folders = c.linked = [notes]; c.rights = [rights[2]]; d.app.folders = c.rights;
+  for (const s of d.state.sessions) if (s.computer === 'c1' && s.folder !== notes) s.state = 'idle';
+};
+// Blocks of code as an agent writes them, and what each has to give when copied.
+const copies = ['npm run build', 'build:\n\tgo build ./...\n\n    echo "a line that is much too long for a phone, and also for most windows, so that it has to scroll inside its own block"  ', 'if (a) {\n  b();\n}', '\tone\n  two', 'quoted', 'A quote:\n> ```\n\tone', 'all:\n\ttwo', 'never closed', 'all:\n\tthree'];
+const code = 'Run `npm ci` first:\n\n```\n' + copies[0] + '\n```\n\nThen this one:\n\n```makefile\n' + copies[1] + '\n```\n\n- In a list:\n\n  ```js\n' + copies[2].replace(/^/gm, '  ') + '\n  ```\n- With a tab:\n  ```\n' + copies[3].replace(/^/gm, '  ') + '\n  ```\n\n> ```\n> ' + copies[4] + '\n> ```\n\n```md\n' + copies[5] + '\n```\n\n```makefile\n' + copies[6] + '\n```\n\n> ```\n> ' + copies[7] + '\n\n```makefile\n' + copies[8] + '\n```\n';
 const states = {
-  'list': {},
-  'list-empty': {data: d => { d.state.sessions = [] }},
-  'list-unfolded': {data: d => { d.state.sessions = d.state.sessions.slice(1, 3) }, act: async p => { await p.locator('#list summary', {hasText: /^private/}).click(); await p.locator('#list summary', {hasText: /^school/}).click(); await p.getByText('No folders in it').waitFor() }},
-  'list-project': {act: async p => { await p.locator('#list summary', {hasText: /^bakery/}).click(); await p.getByText('No sessions yet').waitFor() }},
-  'list-folder-problem': {on: 'phone', data: d => { d.state.sessions = []; d.inIt = {} }, act: p => p.getByText('cannot be read').first().waitFor()},
+  'list': {both: true, width: 1200, act: been('s1', 's3', 's5', 's2', 's4')},
+  'list-new-device': {width: 1200, act: p => p.getByText('The sessions that you open come here').waitFor()},
+  'list-empty': {width: 1200, data: d => { d.state.sessions = [] }},
+  // What is in a folder: what waits for a human first, then the folders in it.
+  'folder-open': {both: true, width: 1200, act: async p => { await folder('webshop')(p); await p.locator('#in .row', {hasText: 'Make the order button'}).waitFor(); const rows = await p.locator('#in .row').allInnerTexts(); if (!/Make the order/.test(rows[0]) || !/Update the packages/.test(rows[1])) throw new Error('what waits for a human is not first') }},
+  'folder-inside': {width: 1200, act: async p => { await around('clients')(p); await p.locator('#in .fo', {hasText: 'bakery'}).click(); await inIt_('No sessions yet')(p) }},
+  'folder-archived': {width: 1200, act: async p => { await folder('webshop')(p); await p.locator('#in summary', {hasText: 'Archived'}).click(); await inIt_('Try another font')(p) }},
+  'folders-without-sessions': {width: 1200, act: async p => { await p.locator('#list .past', {hasText: 'without sessions'}).click(); await p.locator('#in .fo', {hasText: 'school'}).waitFor() }},
+  'folder-empty': {width: 1200, act: async p => { await p.locator('#list .past', {hasText: 'without sessions'}).click(); await p.locator('#in .fo', {hasText: 'school'}).click(); await inIt_('No folders in it')(p) }},
+  'list-folder-problem': {on: 'phone', data: d => { d.state.sessions = []; d.inIt = {} }, act: async p => { await around('work')(p); await inIt_('cannot be read')(p) }},
+  // A folder that went out of Workmate leaves the list at once; its sessions are
+  // under Archived at the end, also while the computer is off.
+  'list-unlinked': {width: 1200, data: unlinked, act: async p => {
+    if (await p.locator('#list .fo:not(.past)', {hasText: /webshop/}).count()) throw new Error('an unlinked folder is still in the list');
+    await p.locator('#list .past', {hasText: 'Archived'}).click(); await inIt_('Try another font')(p);
+  }},
+  'list-unlinked-off': {width: 1200, data: d => { unlinked(d); Object.assign(d.state.computers[0], {online: false, folders: [], rights: null}) }, act: async p => {
+    if (await p.locator('#list .fo:not(.past)', {hasText: /webshop/}).count()) throw new Error('an unlinked folder is back when its computer is off');
+    await p.locator('#list .past', {hasText: 'Archived'}).waitFor();
+  }},
+  'list-deleted': {width: 1200, data: d => { d.state.computers[0].linked = [root, notes]; d.state.computers[0].missing = [shop]; d.state.computers[0].folders = [root, notes]; d.state.computers[0].rights = [rights[0], rights[2]]; for (const s of d.state.sessions) if (s.folder !== notes) { s.archived = true; s.state = 'idle' } }, act: async p => {
+    await p.locator('#list .past', {hasText: 'Archived'}).waitFor();
+    if (await p.locator('#list .fo:not(.past)', {hasText: /webshop/}).count()) throw new Error('a deleted folder is still in the list');
+  }},
+  'list-not-found': {width: 1200, data: d => { Object.assign(d.state.computers[0], {linked: [root, shop, notes], missing: [shop]}) }, act: async p => {
+    await folder('webshop')(p); await inIt_('Not found on desktop')(p); await p.locator('#in').getByRole('button', {name: 'Unlink'}).focus();
+    const now = await p.evaluate(() => { on.session({...state.sessions.find(s => s.id === 's2'), title: 'News of another session'}); on.state(structuredClone(state)); return document.activeElement.textContent });
+    if (now !== 'Unlink') throw new Error('news takes the focus off Unlink');
+  }},
+  // A second computer of which the work folder is still empty: its balloon is the way to begin there.
+  'list-second-computer': {width: 1200, data: d => { d.state.sessions = d.state.sessions.filter(s => s.computer === 'c1'); Object.assign(d.state.computers[1], {online: true, looks: true, folders: [away], rights: [{...rights[0], path: away}]}); d.inIt = {...inIt, [away]: []} }, act: async p => {
+    await around('projects')(p); await inIt_('No folders in it')(p);
+    await p.getByRole('button', {name: 'Coordinator of projects', exact: true}).click(); await p.getByText('Say what has to be done in projects').waitFor();
+  }},
+  'list-off': {width: 1200, data: d => { Object.assign(d.state.computers[0], {online: false, folders: [], linked: [root, shop, notes]}) }, act: folder('webshop')},
+  // Folded, each by itself. What waits for a human shows on both strips, and
+  // the choice is there again after a reload.
+  'bars-folded': {both: true, on: 'window', at: 's/s2', width: 1200, talk: [['user', {text: 'Make a file'}], ['text', {text: 'It is there.'}], ['done', {ms: 900}]], act: async p => {
+    await p.keyboard.press('Alt+1'); await p.getByRole('button', {name: 'Fold the sessions'}).click();
+    const folded = () => p.locator('#side.thin, #sub.thin').count();
+    if (await folded() !== 2) throw new Error('not folded');
+    if (!await p.locator('#spine').evaluate(e => e === document.activeElement)) throw new Error('the focus is lost by folding');
+    await p.reload(); await p.locator('#log .u').first().waitFor(); if (await folded() !== 2) throw new Error('unfolded after a reload');
+    await p.getByRole('button', {name: /^webshop, 2 waiting for human$/}).waitFor(); await p.getByRole('button', {name: /^Unfold the sessions: webshop, 2 waiting/}).waitFor();
+  }},
+  'bars-folders-only': {on: 'window', at: 's/s2', width: 1200, act: p => p.keyboard.press('Alt+2')},
+  'bars-sessions-only': {on: 'window', at: 's/s2', width: 1200, data: d => { d.state.devices.push({id: 'p2', name: 'tablet', owner: 'me@example.com', waiting: true}) }, act: p => p.getByRole('button', {name: 'Fold the folders'}).click()},
+  'bars-1024': {on: 'window', at: 's/s1', width: 1024, act: async p => {
+    const w = (await p.locator('main').boundingBox()).width; if (w < 600 || !await p.locator('#side.thin').count()) throw new Error(`the conversation has ${w} px`);
+  }},
+  // A narrow window has room for one, and forgets nothing of the wide one.
+  'bars-narrow-folders': {on: 'window', at: 's/s1', act: async p => {
+    if (!await p.locator('#side.thin').count() || await p.locator('#sub.thin').count()) throw new Error('not one of the two');
+    await p.keyboard.press('Alt+1'); if (await p.locator('#side.thin').count() || !await p.locator('#sub.thin').count()) throw new Error('both are open');
+    await p.setViewportSize({width: 1200, height: 780}); await p.waitForFunction(() => !document.querySelector('#side.thin, #sub.thin')); await p.setViewportSize({width: 1000, height: 780}); await p.locator('#sub.thin').waitFor();
+  }},
+  // The second sidebar goes along with the conversation. News leaves the focus,
+  // the place in the list and what is unfolded as they were.
+  'bars-live': {width: 1200, at: 's/s2', data: d => { for (let i = 0; i < 30; i++) d.state.sessions.push(session('x' + i, 'Another session ' + i, 'idle', 500 + i)) }, act: async p => {
+    if (await p.locator('#side').isHidden()) { await p.getByRole('button', {name: 'Back to the list'}).click(); await folder('webshop')(p) }
+    const wrong = await p.evaluate(async () => {
+      const bad = [], box = $('in'), one = box.querySelector('[data-k=x20]'), at = () => one.getBoundingClientRect().top;
+      const sum = box.querySelector('summary'); sum.click(); await new Promise(r => setTimeout(r, 50));
+      one.focus(); one.scrollIntoView({block: 'center'}); const was = at();
+      on.session({...state.sessions.find(s => s.id === 'x3'), title: 'With another title'}); on.state(structuredClone(state)); await new Promise(r => setTimeout(r, 50));
+      if (document.activeElement !== one) bad.push('news takes the focus'); if (Math.abs(at() - was) > 1) bad.push('news moves the list by ' + (at() - was));
+      if (!box.querySelector('details').open) bad.push('news folds what was open');
+      on.session({...state.sessions.find(s => s.id === 'x20'), title: 'The one with the focus'});
+      if (document.activeElement.dataset.k !== 'x20') bad.push('news of the row itself takes the focus');
+      return bad;
+    });
+    if (wrong.length) throw new Error(wrong.join('; '));
+  }},
+  'bars-follow': {on: 'window', at: 's/s2', width: 1200, act: async p => {
+    const title = t => p.locator('#sub h2', {hasText: t}).waitFor();
+    await title('webshop'); await p.evaluate(() => go('s/s5')); await title('notes');
+    await p.locator('#list .fo.in', {hasText: 'notes'}).waitFor(); await p.locator('#list .was', {hasText: 'hello.txt'}).getByText('you were here').waitFor();
+    await folder('webshop')(p); await title('webshop'); await p.locator('.head h2', {hasText: 'Clean up the notes'}).waitFor(); // looking elsewhere leaves the conversation
+  }},
+  // The way back on a phone: from a session to its folder, and then to the list.
+  'bars-phone-back': {on: 'phone', act: async p => {
+    const shows = async id => { for (const x of ['side', 'sub', 'main']) if (await p.locator('#' + x).isVisible() !== (x === id)) throw new Error(`${x} instead of ${id}`) };
+    await shows('side'); await folder('webshop')(p); await shows('sub'); await p.locator('#in .row', {hasText: 'hello.txt'}).click(); await p.locator('#log .u').first().waitFor(); await shows('main');
+    await p.goBack(); await shows('sub'); await p.goBack(); await shows('side'); await p.goForward(); await p.goForward(); await p.locator('#log .u').first().waitFor();
+    await p.getByRole('button', {name: 'Back to the list'}).click(); await shows('sub'); await p.getByRole('button', {name: 'Back to the list'}).click(); await shows('side');
+    await p.locator('#list .rec', {hasText: 'hello.txt'}).click(); await p.locator('#log .u').first().waitFor(); await p.getByRole('button', {name: 'Back to the list'}).click(); await shows('side');
+  }},
+  'bars-keys': {on: 'window', at: 's/s2', width: 1200, act: async p => {
+    const now = () => p.evaluate(() => document.activeElement.closest('nav')?.id + ' ' + document.activeElement.innerText.split('\n')[0]);
+    await p.locator('#list .fo', {hasText: 'webshop'}).focus(); await p.keyboard.press('ArrowRight'); if (!/^sub Write a file/.test(await now())) throw new Error('right goes to ' + await now());
+    await p.keyboard.press('ArrowDown'); await p.keyboard.press('ArrowUp'); await p.keyboard.press('ArrowLeft'); if (!/^side/.test(await now())) throw new Error('left goes to ' + await now());
+  }},
+  // Folding with the keys leaves the focus where it can be seen.
+  'bars-keys-fold': {on: 'window', at: 's/s2', width: 1200, act: async p => {
+    const is = async (want, when) => { const now = await p.evaluate(() => { const e = document.activeElement; return e.checkVisibility() && e !== document.body ? e.id || e.getAttribute('aria-label') : 'nothing' }); if (now !== want) throw new Error(`${when}: the focus is on ${now}, not on ${want}`) };
+    await been('s1', 's2')(p);
+    await p.locator('#in .row').first().focus(); await p.keyboard.press('Alt+2'); await is('spine', 'folding the sessions'); await p.keyboard.press('Alt+2'); await is('Fold the sessions', 'unfolding them');
+    await p.locator('#list .rec').first().focus(); await p.keyboard.press('Alt+1'); await is('folda', 'folding the folders'); await p.keyboard.press('Alt+1');
+    await p.setViewportSize({width: 1000, height: 950}); await p.locator('#side.thin').waitFor();
+    await p.locator('#in .row').first().focus(); await p.keyboard.press('Alt+1'); await is('spine', 'opening the folders in a narrow window');
+  }},
+  // Two folders with the same name look the same, and each button opens its own.
+  'bars-same-name': {on: 'window', width: 1200, data: d => { d.inIt = {...inIt, [root]: ['a', 'b'], [root + '\\a']: ['web'], [root + '\\b']: ['web'], [root + '\\a\\web']: [], [root + '\\b\\web']: []} }, act: async p => {
+    for (const [name, page] of [['Settings of web', 'f/'], ['Coordinator of web', 'c/'], ['New session in web', 'new/']]) {
+      for (const x of ['a', 'b', 'a']) { await p.evaluate(path => choose(inFolder(path)), `${root}\\${x}\\web`); await inIt_('No folders in it')(p); }
+      await p.getByRole('button', {name, exact: true}).click(); await goes(p, page + encodeURIComponent(root + '\\a\\web'), name);
+    }
+  }},
+  // So it is with a coordinator that took the place of another one.
+  'bars-next-coordinator': {on: 'window', width: 1200, data: d => { crew('none')(d); d.state.sessions.push({...d.state.sessions.at(-1), id: 'next', archived: true}) }, act: async p => {
+    const next = () => p.evaluate(() => { const s = structuredClone(state); for (const x of s.sessions) if (x.id === 's0' || x.id === 'next') x.archived = x.id === 's0'; on.state(s) });
+    await p.evaluate(path => choose(inFolder(path)), root + '\\clients'); await p.locator('#in .act').waitFor(); await next();
+    await p.getByRole('button', {name: 'Coordinator of clients', exact: true}).click(); await goes(p, 's/next', 'the balloon');
+    await p.waitForFunction(() => !state.sessions.find(s => s.id === 's0').archived); // the live connection began anew, with what it had
+    await p.evaluate(() => go('')); await next(); await lead(p); await goes(p, 's/next', 'the folder');
+  }},
+  'bars-two-coordinators': {on: 'phone', data: d => { crew('none')(d); d.state.sessions.push(session('n0', 'Coordinator of notes', 'idle', 3, {folder: notes, role: 'coordinator'})) }, act: async p => {
+    for (const path of [root + '\\clients', notes]) { await p.evaluate(path => go(inFolder(path)), path); await p.locator('#sub .tabs').waitFor() }
+    await p.locator('#sub .tabs').getByRole('button', {name: 'Coordinator', exact: true}).click(); await goes(p, 's/n0', 'the tab');
+  }},
+  // A phone that turns, or a window that gets wide, on the way back from a session.
+  'bars-phone-wide': {on: 'phone', act: async p => {
+    await folder('webshop')(p); await p.locator('#in .row', {hasText: 'hello.txt'}).click(); await p.locator('#log .u').first().waitFor();
+    await p.setViewportSize({width: 900, height: 700}); await p.locator('#sub').waitFor(); await p.goBack();
+    await p.getByText('Choose a session, or start a new one.').waitFor(); await goes(p, '', 'back');
+    if (await p.locator('#log').count() || !await p.locator('#sub h2', {hasText: 'webshop'}).isVisible()) throw new Error('the session stays, or its folder does not');
+  }},
+  // Many sessions and folders: drawing the lists has to stay unnoticed.
+  'bars-many': {width: 1200, data: d => {
+    const names = [...Array(40)].map((_, i) => 'project-' + String(i + 1).padStart(2, '0')); d.inIt = {...inIt, [root + '\\clients']: names}; d.state.sessions = [...Array(300)].map((_, i) => session('n' + i, `Session ${i} of many`, ['idle', 'running', 'asking', 'idle', 'idle'][i % 5], i * 9, {folder: root + '\\clients\\' + names[i % 40], ...(i % 6 ? {} : {archived: true}), ...(i > 260 && {parent: 'n1'})}));
+    Object.assign(d.state.sessions[1], {role: 'coordinator'});
+  }, act: async p => {
+    await p.locator('#list .fo').nth(30).waitFor();
+    const ms = await p.evaluate(() => { const all = [...Array(20)].map(() => { const a = performance.now(); drawList(); document.body.offsetHeight; return performance.now() - a }).sort((a, b) => a - b); return all[10] });
+    console.log(`300 sessions in 40 folders: the lists are drawn in ${ms.toFixed(1)} ms`); if (ms > 50) throw new Error('drawing the lists takes ' + ms + ' ms');
+  }},
+  'folder-not-found': {at: at(shop), data: d => { Object.assign(d.state.computers[0], {linked: [root, shop, notes], missing: [shop]}) }, act: p => p.locator('.pg').getByText('Not found on desktop').waitFor()},
+  'session-put-away-unlinked': {at: 's/s2', data: unlinked, act: async p => { await press('Diagnostics, archive or delete')(p); await p.getByText('is not linked on desktop any more').waitFor() }},
   'first-folder': {on: 'window', data: d => { d.app.folders = []; d.state.sessions = []; d.state.computers[0].folders = d.state.computers[0].rights = [] }},
-  'list-waiting-device': {data: d => { d.state.devices.push({id: 'p2', name: 'tablet', owner: 'me@example.com', waiting: true}) }},
+  'list-waiting-device': {width: 1200, data: d => { d.state.devices.push({id: 'p2', name: 'tablet', owner: 'me@example.com', waiting: true}) }},
   'list-this-device-waits': {on: 'phone', data: d => { d.me.waiting = true }},
   'session': {at: 's/s2'},
   'session-where': {at: 's/s1', act: p => p.locator('#head details').evaluate(d => { d.open = true })},
@@ -248,8 +426,46 @@ const states = {
     });
     if (wrong.length) throw new Error(wrong.join('; '));
   }},
+  // Files with a message: chosen, on their way, refused, and in the conversation.
+  'files-chosen': {at: 's/s2', act: p => choose(p, 4)},
+  'files-many': {at: 's/s2', act: p => choose(p, 10)},
+  'files-sending': {at: 's/s2', data: d => { d.adding = 'wait' }, act: async p => { await choose(p, 2); await press('Send')(p); await p.getByText('sending…').waitFor() }},
+  'files-refused': {at: 's/s2', data: d => { d.adding = 'this file is larger than 10 MB' }, act: async p => { await choose(p, 1); await press('Send')(p); await p.locator('#note', {hasText: 'larger than'}).waitFor(); if (await p.locator('.chip').count() !== 1) throw new Error('the file is lost') }},
+  'files-blind': {at: 's/s2', data: d => { for (const m of d.state.computers[0].accounts[0].models) m.images = 'no' }, act: p => choose(p, 1)},
+  'files-sent': {at: 's/s2', talk: [['user', {text: 'What is wrong here?', files: [picture, papers[1], papers[2]]}], ['text', {text: 'I look at them.'}], ['user', {files: [papers[1]]}]], act: p => p.locator('.fl img').waitFor()},
+  // A file that was added first does not stand beside the image.
+  'files-sent-beside': {at: 's/s2', talk: [['user', {files: [papers[2], picture]}]], act: async p => { await p.locator('.fl img').waitFor(); if (await p.locator('.fl .chip').evaluate(e => e.offsetHeight) > 60) throw new Error('a file is as high as the image') }},
+  'files-sent-gone': {at: 's/s2', talk: [['user', {files: [{...picture, id: 'gone'}]}]], act: p => p.locator('.fl .chip').waitFor()},
+  'files-new': {at: 'new', act: async p => { await choose(p, 3); await p.getByRole('button', {name: 'Start', exact: true}).evaluate(e => e.scrollIntoView({block: 'end'})) }},
+  // Who else can read them: where that is so, and only at the first files.
+  'files-near': {at: 's/s2', data: d => { d.state.sessions.find(s => s.id === 's2').place = 'direct' }, act: async p => { await choose(p, 1); await p.getByText(NEAR).waitFor() }},
+  'files-near-again': {at: 's/s2', data: d => { d.state.sessions.find(s => s.id === 's2').place = 'direct' }, talk: [['user', {files: [picture]}]], act: async p => { await p.locator('.fl img').waitFor(); await choose(p, 1); if (await p.getByText(NEAR).count()) throw new Error('it says so at every message') }},
+  'files-near-new': {at: 'new/' + encodeURIComponent(shop), act: async p => {
+    const spot = p.getByRole('combobox', {name: 'Where it works'});
+    await spot.selectOption('sandbox'); await choose(p, 3);
+    if (await p.getByText(NEAR).count()) throw new Error('it says so of the sandbox');
+    await spot.selectOption('direct'); await p.getByText(NEAR).waitFor(); await p.getByRole('button', {name: 'Start', exact: true}).evaluate(e => e.scrollIntoView({block: 'end'}));
+  }},
+  // Files that wait while a person looks at another session.
+  'files-near-back': {at: 'new/' + encodeURIComponent(shop), act: async p => {
+    await p.getByRole('combobox', {name: 'Where it works'}).selectOption('direct'); await choose(p, 1);
+    await p.evaluate(() => { location.hash = 's/s2' }); await p.locator('#log').waitFor();
+    await p.evaluate(at => { location.hash = at }, 'new/' + encodeURIComponent(shop)); await p.getByText(NEAR).waitFor();
+  }},
+  'files-near-lead': {at: 'c/' + encodeURIComponent(shop), act: async p => { await choose(p, 3); await p.getByRole('combobox', {name: 'Where it works'}).selectOption('direct'); await p.getByText(NEAR).waitFor() }},
+  'files-lead': {at: 'c/' + encodeURIComponent(root), act: p => choose(p, 3)},
   'session-commands': {at: 's/s2', act: p => p.getByLabel('Message').fill('/')},
   'session-asks': {at: 's/s1', talk: asks()},
+  // Older steps come in while a question is open. The ends of their turns close
+  // the old questions, not this one.
+  'session-asks-history': {at: 's/s1', past: [['user', {text: 'Is it clean?'}], ['ask', {id: 'p1', tool: 'Bash', text: 'git status'}], ['done', {ms: 4000}], ['user', {text: 'And now?'}], ['ask', {id: 'p2', tool: 'Bash', text: 'git diff'}]],
+    talk: [['stopped', {text: 'the app was closed'}], ...asks()], act: async p => {
+      await p.locator('#log').evaluate(l => { l.scrollTop = 0 }); await p.waitForFunction(() => ses.first === 1 && !ses.busy);
+      const open = await p.evaluate(() => [...ses.asks].filter(([, d]) => d.matches('.ask') && [...d.querySelectorAll('button')].some(b => b.textContent === 'Approve')).map(([id]) => id).join());
+      if (open !== 'q2') throw new Error('open after older steps came in: ' + (open || 'nothing'));
+    }},
+  // The question came before all the steps that are sent at first.
+  'session-asks-far-back': {at: 's/s1', past: asks(), talk: Array.from({length: 6}, () => ['text', {text: words}]), act: p => p.getByRole('button', {name: 'Approve', exact: true}).waitFor({state: 'attached'})},
   'session-asks-more-rights': {at: 's/s1', talk: asks({here: true, tool: 'Setup', detail: 'webshop: agents, push: no to ask'})},
   'words': {at: 's/s2', talk: [['user', {text: 'What did you find?'}], ['text', {text: words}], ['done', {ms: 9000}]], act: async p => {
     // Nothing of it runs, is fetched, or leads somewhere it does not say.
@@ -273,6 +489,39 @@ const states = {
     }, words);
     if (wrong) throw new Error(wrong);
   }},
+  'code': {at: 's/s2', talk: [['user', {text: 'How do I build it?'}], ['text', {text: code}], ['done', {ms: 9000}]], act: async p => {
+    // Each block gives exactly its code, and nothing moves or loses the focus.
+    const wrong = await p.evaluate(async want => {
+      const bad = [], must = (ok, what) => ok || bad.push(what), log = document.querySelector('#log'), all = [...log.querySelectorAll('.cp button')];
+      let got; const real = document.execCommand; document.execCommand = () => { got = document.activeElement.value; return true };
+      must(all.length === want.length && log.querySelectorAll('.a button').length === want.length, all.length + ' buttons');
+      const high = log.scrollHeight;
+      all.forEach((b, i) => {
+        const wide = b.offsetWidth; b.focus(); b.click();
+        must(got === want[i], 'copied ' + JSON.stringify(got)); must(document.activeElement === b, 'the focus is gone');
+        must(b.textContent === 'Copied' && document.querySelector('#told').textContent === 'Copied', 'it does not say that it copied');
+        must(b.offsetWidth === wide && b.scrollWidth <= b.clientWidth, 'the button changes its size');
+        must(b.previousSibling.getBoundingClientRect().right <= b.getBoundingClientRect().left, 'the button covers the code');
+      });
+      must(log.scrollHeight === high, 'the page moves');
+      // Coming in, also in a list: the same button stays and gives what is there.
+      for (const [from, more, all] of [['```js\none', '\n\ttwo', 'one\n\ttwo'], ['- a\n  ```\n  one', '\n    two\n  ```\n- b', 'one\n  two']]) {
+        partial(from); const b = ses.partial.querySelector('.cp button'); b.focus(); partial(from + more);
+        must(b.isConnected && document.activeElement === b, 'the button is drawn again'); b.click(); must(got === all, 'coming in, copied ' + JSON.stringify(got));
+      }
+      partial('```js'); must(!ses.partial.querySelector('.cp button').checkVisibility({visibilityProperty: true}), 'a button without code'); partial('');
+      document.execCommand = () => false; all[1].click(); must(all[1].textContent === 'Failed' && !document.querySelector('#note').hidden, 'it does not say that it failed');
+      document.execCommand = real; note('');
+      return bad;
+    }, copies);
+    if (wrong.length) throw new Error(wrong.join('; '));
+    // The real clipboard, with the keyboard.
+    await p.context().grantPermissions(['clipboard-read']).catch(() => {});
+    const b = p.locator('.cp button').first(); await b.focus(); await p.keyboard.press('Enter');
+    const real = await p.evaluate(() => navigator.clipboard?.readText());
+    if (real != null && real.replaceAll('\r\n', '\n') !== copies[0]) throw new Error('on the clipboard: ' + JSON.stringify(real));
+    await p.locator('#log').evaluate(l => { l.scrollTop = 0 });
+  }},
   'steps': {at: 's/s2', talk: steps},
   'steps-open': {at: 's/s2', talk: steps, act: async p => { for (const n of [0, 1, 3]) await p.locator('.ln > button').nth(n).click() }},
   'far-run': {at: 's/s1', talk: asks({computer: 'c2', tool: 'Run', text: 'npm test', detail: 'npm test -- --run order-button --reporter dot --coverage --a-flag-that-goes-on-for-a-while\nin /home/me/webshop'}), act: p => p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight })},
@@ -286,7 +535,59 @@ const states = {
   'far-answered': {at: 's/s1', talk: [...asks({computer: 'c2', tool: 'Run', text: 'npm test -- --run order-button --reporter dot', detail: 'npm test -- --run order-button --reporter dot'}), ['answer', {id: 'q2', ok: true, by: 'phone'}]]},
   'steps-ask': {at: 's/s1', talk: asks({tool: 'mcp__tickets__close_ticket', text: 'order button', detail: 'ticket: 12\nreason: the button works on small screens'})},
   'session-failed': {at: 's/s4', talk: [...talk, ['done', {text: 'Not logged in. Run /login first.'}]]},
+  'session-reply-lost': {at: 's/s2', act: async p => {
+    // The message arrives, but the answer to it does not: sent again it is the same one.
+    await p.evaluate(() => { const real = window.fetch, ids = window.ids = []; window.fetch = (url, o) => { if (!/\/messages$/.test(url)) return real(url, o); ids.push(JSON.parse(o.body).id); return ids.length === 1 ? Promise.reject(new TypeError('Failed to fetch')) : Promise.resolve(new Response(null, {status: 204})) } });
+    const send = async () => { await p.getByLabel('Message', {exact: true}).fill('go on'); await p.getByRole('button', {name: 'Send', exact: true}).click(); await p.waitForTimeout(100) };
+    for (let i = 0; i < 3; i++) await send();
+    const ids = await p.evaluate(() => window.ids);
+    if (ids.length !== 3 || ids[0] !== ids[1] || ids[1] === ids[2] || !/^[a-z0-9]{10,40}$/.test(ids[0])) throw new Error('the names of the messages: ' + ids);
+    // One that is in the conversation after all leaves the field, and its name is not used again.
+    await p.getByLabel('Message', {exact: true}).fill('go on');
+    const left = await p.evaluate(() => { keep('unsure', [[keyOf(`/api/sessions/${ses.id}/messages`, {text: 'go on'}, []), 'itarrived1', Date.now()]]); ses.said.set('itarrived1', {text: 'go on'}); ses.arrived(); return [load('unsure', []).length, document.querySelector('.cmp textarea').value].join() });
+    if (left !== '0,') throw new Error('a message that did arrive stays: ' + left);
+  }},
+  'renew': {at: 's/s2', past: talk, talk: [...steps, ...talk, ...steps, ...talk], act: async p => {
+    const tell = () => p.evaluate(() => { window.old = true; const real = window.fetch; window.fetch = async (url, o) => /^\/(api\/me|app\/status)$/.test(url) ? new Response(JSON.stringify({...await (await real(url, o)).json(), page: 'new'})) : real(url, o); return APP ? askApp() : whoami() });
+    const later = ms => p.clock.setFixedTime(NOW + ms), old = () => p.evaluate(() => { reload(); return new Promise(r => setTimeout(() => r(!!window.old), 150)) }).catch(() => false);
+    const must = (ok, why) => { if (!ok) throw new Error(why) }, box = p.getByLabel('Message', {exact: true});
+    await box.fill('half a sentence'); await tell();
+    must(await old(), 'it loads itself while somebody just typed');
+    await later(60000); must(await old(), 'it loads itself while there is text in the field');
+    await box.blur();
+    await p.evaluate(() => { const i = document.createElement('input'); i.id = 'mine'; $('main').append(i); i.value = 'x'; i.dispatchEvent(new Event('input', {bubbles: true})); did = 0 });
+    must(await old(), 'it loads itself over a field that somebody filled in');
+    await p.evaluate(() => { $('mine').remove(); const d = document.createElement('div'); d.className = 'ask'; $('log').append(d) });
+    must(await old(), 'it loads itself while a question is open');
+    await p.evaluate(() => { $('log').lastChild.remove(); $('log').append(document.createElement('i')); bags.set('other', [{}]); did = 0 });
+    must(await old(), 'it loads itself while a file is not sent yet');
+    await p.evaluate(() => { bags.delete('other'); did = 0 });
+    // Reading further up, in a part that is not there right after loading.
+    await p.evaluate(async () => { $('log').lastChild.remove(); await older(); $('log').scrollTop = 300; did = 0 });
+    await p.waitForTimeout(100);
+    const place = () => p.evaluate(() => { const top = $('log').getBoundingClientRect().top, e = [...$('log').children].find(e => e.at && !e.hidden && e.getBoundingClientRect().bottom > top); return e && [e.at, Math.round(e.getBoundingClientRect().top - top)].join() });
+    const was = await place(); must(was, 'no place');
+    await p.evaluate(() => { did = 0; reload() }).catch(() => {});
+    await p.waitForFunction(() => !window.old && typeof ses !== 'undefined' && ses?.last);
+    let now; for (let i = 0; i < 40 && (now = await place()) !== was; i++) await p.waitForTimeout(50);
+    must(now === was, `it was at ${was} and is at ${now}`);
+    must(await box.inputValue() === 'half a sentence', 'the draft is gone');
+    await tell(); must(await p.evaluate(() => { did = 0; reload(); return new Promise(r => setTimeout(() => r(!!window.old), 150)) }).catch(() => false), 'it goes on loading itself');
+  }},
+  'renew-model': {at: 'new', act: async p => {
+    await press(/ ▾$/)(p);
+    const stays = await p.evaluate(async () => {
+      document.querySelector('.pick dialog .m, .pick dialog .ops button').click();
+      window.old = true; newest = 'new'; did = 0; reload();
+      return new Promise(r => setTimeout(() => r(!!window.old), 150));
+    }).catch(() => false);
+    if (!stays) throw new Error('it loads itself while a model is chosen');
+  }},
   'session-stopped-midway': {at: 's/s4', talk: [...talk, ['stopped', {text: 'the app was closed'}]]},
+  'session-cut': {at: 's/s4', data: d => { d.state.sessions[3].cut = true }, talk: [...busy, ['stopped', {text: 'Workmate restarted on this computer', cut: 'open'}]]},
+  'session-cut-long': {at: 's/s4', data: d => { d.state.sessions[3].cut = true }, talk: [...talk, ['stopped', {text: 'This computer was almost out of memory, and this session used the most: 11.8 GB. Its files are still there. /a/path/that/is/really/too/long/for/a/phone/and/has/no/space/in/it', cut: 'cut'}]]},
+  'session-cut-off': {at: 's/s4', data: d => { d.state.sessions[3].cut = true; d.state.computers[0].online = false }, talk: [...talk, ['stopped', {text: 'Workmate restarted on this computer', cut: 'open'}]]},
+  'session-cut-goes-on': {at: 's/s2', talk: [...busy, ['stopped', {text: 'Workmate restarted on this computer', cut: 'cut'}], ['user', {by: 'Workmate', cut: 'cut', text: 'This comes from Workmate, not from the user. Your turn was cut off.'}], ['text', {text: 'I go on with the second test.'}], ['stopped', {text: 'the agent stopped: exit status 1', cut: 'open'}], ['user', {by: 'a phone with a really long name', cut: 'open', text: 'This comes from Workmate, not from the user. Your turn was cut off.'}], ...tool('z1', 'Read', 'cart.js')]},
   'session-computer-off': {at: 's/s7'},
   'session-put-away': {at: 's/s2', act: press('Archive or delete')},
   'models': {at: 's/s2', act: press(/ ▾$/)},
@@ -316,32 +617,135 @@ const states = {
   'lead-asks-merge': {at: 's/s1', data: led(), talk: asks({tool: 'Merge', text: 'example/webshop#12', detail: 'Order button on small screens\nexample/webshop#12, into main\nchecks: passed\nlast commit: 0123456789ab'})},
   'lead-asks-session': {at: 's/s1', data: led(), talk: asks({tool: 'Sessions', text: 'a session directly on the computer', detail: 'Start a session in ' + deep + '\nIt works directly on the computer, outside the sandbox.'})},
   'led': {at: 's/s2', data: led(), talk: [['user', {from: 's1', by: long, text: 'Make the button larger.'}], ...talk.slice(1, 4)]},
-  'list-lead': {data: led()},
+  'list-lead': {width: 1200, data: led(), act: folder('webshop')},
   'crew': {at: 's/s0', data: crew(), talk: crewTalk, act: async p => {
     const n = await p.locator('#log .th').count(); if (n !== 3) throw new Error(`${n} cards of threads, not 3`);
     await p.locator('#log .th', {hasText: 'Make the order button'}).waitFor();
   }},
-  'crew-wide': {at: 's/s0', on: 'window', width: 1500, data: crew(), talk: crewTalk},
-  'crew-wide-empty': {at: 's/s0', on: 'window', width: 1500, data: crew('none')},
-  'crew-wide-thread': {at: 's/s0', on: 'window', width: 1500, data: crew(), talk: crewTalk, act: async p => {
-    await p.locator('#threads .row', {hasText: 'Look at the slow'}).click(); await p.locator('#threads .row[aria-current=true]', {hasText: 'Look at the slow'}).waitFor(); await p.locator('.head h2', {hasText: 'Look at the slow'}).waitFor();
+  // The threads stand on the right, and the second sidebar has the rest of the folder.
+  // In a narrow window the folders fold first, then the second sidebar, and the threads last.
+  'crew-1600': {at: 's/s0', both: true, on: 'window', width: 1600, data: crew('s1', 's3', 's4', 's6'), talk: crewTalk, act: async p => {
+    await p.locator('#crew .row', {hasText: 'Look at the slow'}).waitFor(); await p.locator('#in .row', {hasText: 'Write a file'}).waitFor(); await columns(p, 'ABC', '1600 px');
+    if (await p.locator('#in .row', {hasText: /Look at the slow|Make the order|Coordinator of/}).count()) throw new Error('a thread or the coordinator is in the second sidebar');
   }},
-  'crew-threads': {at: 's/s0', data: crew(), talk: crewTalk, act: async p => { await p.getByRole('button', {name: /^Threads/}).click(); await p.locator('main .list .row').first().waitFor() }},
-  'crew-threads-empty': {at: 't/s0', data: crew('none')},
-  'crew-thread': {at: 't/s0', data: crew(), act: async p => {
-    await p.locator('main .row', {hasText: 'Make the order'}).click(); await p.locator('#log .u').first().waitFor();
-    await p.getByRole('button', {name: 'Coordinator', exact: true}).click(); await p.locator('.head h2', {hasText: 'Coordinator of'}).waitFor(); await p.goBack(); await p.locator('.head h2', {hasText: 'Make the order'}).waitFor();
+  'crew-1440': {at: 's/s0', both: true, on: 'window', width: 1440, data: crew('s1', 's3', 's4', 's6'), talk: crewTalk, act: p => columns(p, 'aBC', '1440 px')},
+  'crew-1024': {at: 's/s0', on: 'window', width: 1024, data: crew('s1', 's3', 's4', 's6'), talk: crewTalk, act: p => columns(p, 'abC', '1024 px')},
+  // Each opens again with its button, and then another one gives way.
+  'crew-narrow': {at: 's/s0', on: 'window', width: 1440, data: crew('s1', 's3'), talk: crewTalk, act: async p => {
+    await p.getByRole('button', {name: 'Unfold the folders'}).click(); await columns(p, 'AbC', 'the folders opened by hand');
+    await p.getByRole('button', {name: /^Unfold the sessions/}).click(); await columns(p, 'aBC', 'the sessions opened by hand');
+    await p.getByRole('button', {name: 'Fold the threads'}).click(); await columns(p, 'aBc', 'the threads folded');
+    await p.reload(); await p.locator('#log .u').first().waitFor(); await columns(p, 'ABc', 'after a reload');
+    await p.getByRole('button', {name: /^Unfold the threads: 2, 1 waiting/}).click(); await columns(p, 'aBC', 'the threads opened again');
+    await p.setViewportSize({width: 1600, height: 950}); await p.waitForFunction(() => !document.querySelector('.thin')); await columns(p, 'ABC', 'wide again');
+    await p.setViewportSize({width: 1024, height: 950}); await p.locator('#side.thin').waitFor();
+    await p.getByRole('button', {name: 'Fold the threads'}).click(); await columns(p, 'abc', 'nothing opens in the place of the threads');
+    await p.keyboard.press('Alt+3'); await columns(p, 'abC', 'with the keys');
   }},
+  // Folded by hand stays folded, in a narrow window and beside a preview too.
+  'crew-folded-then-narrow': {at: 's/s0', on: 'window', width: 1536, data: crew('s1', 's3'), talk: crewTalk, act: async p => {
+    await p.getByRole('button', {name: 'Fold the threads'}).click(); await columns(p, 'ABc', 'folded in a wide window');
+    await p.setViewportSize({width: 1211, height: 950}); await p.locator('#side.thin').waitFor(); await columns(p, 'aBc', '1211 px');
+    await p.setViewportSize({width: 1024, height: 950}); await columns(p, 'aBc', '1024 px');
+  }},
+  'crew-folded-preview': {at: 's/s0', on: 'window', width: 1536, data: d => { crew('s1', 's3')(d); pages(d) }, talk: sharing, act: async p => {
+    await p.getByRole('button', {name: 'Fold the threads'}).click(); await opened(p);
+    if (!await p.locator('#threads.thin').count() || await p.locator('#sub.thin').count()) throw new Error('a preview opens the threads, or folds the sessions');
+  }},
+  'crew-preview': {at: 's/s0', on: 'window', width: 1536, data: d => { crew('s1', 's3')(d); pages(d) }, talk: sharing, act: async p => {
+    await opened(p); if (await p.locator('#threads.thin').count() || await p.locator('.thin').count() !== 2) throw new Error('beside a preview the threads fold last');
+  }},
+  // What folded for lack of room is not a choice: it is back when there is room.
+  'crew-narrow-again': {at: 's/s0', on: 'window', width: 1100, data: crew('s1', 's3'), talk: crewTalk, act: async p => {
+    await columns(p, 'abC', '1100 px'); await p.getByRole('button', {name: 'Fold the threads'}).click(); await columns(p, 'abc', 'nothing opens in its place');
+    await p.reload(); await p.locator('#log .u').first().waitFor(); await columns(p, 'aBc', 'after a reload');
+    await p.setViewportSize({width: 1400, height: 950}); await p.locator('#side:not(.thin)').waitFor(); await columns(p, 'ABc', '1400 px');
+  }},
+  // Also when the columns that fit are those of the last time that the window changed.
+  'crew-narrow-held': {at: 's/s0', on: 'window', width: 1440, data: crew('s1', 's3'), talk: crewTalk, act: async p => {
+    const twice = async () => { await p.keyboard.press('Alt+1'); await columns(p, 'AbC', 'the folders opened'); await p.keyboard.press('Alt+1'); await columns(p, 'abC', 'and folded again') };
+    await twice(); await p.setViewportSize({width: 1400, height: 950}); await p.locator('#sub:not(.thin)').waitFor(); await columns(p, 'aBC', '1400 px');
+    await twice(); await p.setViewportSize({width: 1390, height: 950}); await p.locator('#sub:not(.thin)').waitFor(); await columns(p, 'aBC', '1390 px');
+  }},
+  // A click on a folder leaves a second sidebar that was folded by hand, but an empty folder shows how to begin.
+  'bars-folded-choose': {on: 'window', at: 's/s2', width: 1440, act: async p => {
+    await p.keyboard.press('Alt+2'); await folder('notes')(p); await p.getByRole('button', {name: /^Unfold the sessions: notes/}).waitFor(); await columns(p, 'Ab', 'a folder');
+    await p.evaluate(path => choose(inFolder(path)), root + '\\school'); await inIt_('No folders in it')(p); await columns(p, 'AB', 'an empty folder');
+    await p.evaluate(() => go('s/s5')); await p.locator('main .head h2', {hasText: 'Clean up'}).waitFor(); await columns(p, 'Ab', 'another page');
+  }},
+  // The last session is deleted while a phone shows its threads.
+  'crew-phone-deleted': {at: 't/s0', on: 'phone', data: d => { crew('none')(d); d.state.sessions = d.state.sessions.slice(-1) }, act: async p => {
+    await p.locator('#crew').getByText('No threads yet').waitFor(); await p.evaluate(() => on.state({...structuredClone(state), sessions: []}));
+    await p.locator('#list').getByText('No sessions yet').waitFor(); await goes(p, '', 'a deleted coordinator');
+  }},
+  'crew-folded': {at: 's/s0', on: 'window', width: 1440, data: crew(), talk: crewTalk, act: async p => {
+    await p.locator('#crew .row').first().focus(); await p.keyboard.press('Alt+3'); await p.keyboard.press('Alt+2'); await columns(p, 'abc', 'all folded');
+    await p.locator('#spinec').focus(); await p.keyboard.press('Alt+3'); if (!await p.evaluate(() => document.activeElement.matches('#threads .fold'))) throw new Error('the focus is lost by unfolding the threads');
+    await p.keyboard.press('Alt+3'); if (!await p.evaluate(() => document.activeElement.id === 'spinec')) throw new Error('the focus is lost by folding the threads');
+  }},
+  // Nothing in the folder but the coordinator and its threads: the second sidebar stays closed, and opens by hand.
+  'crew-sub-empty': {at: 's/n0', on: 'window', width: 1440, data: alone, talk: crewTalk, act: p => columns(p, 'AbC', 'an empty folder')},
+  'crew-sub-empty-opened': {at: 's/n0', on: 'window', width: 1440, data: alone, talk: crewTalk, act: async p => {
+    await p.getByRole('button', {name: /^Unfold the sessions: notes/}).click(); await inIt_('No other sessions here')(p); await columns(p, 'aBC', 'opened by hand');
+    await p.evaluate(() => go('s/s2')); await p.locator('main .head h2', {hasText: 'Write a file'}).waitFor(); await p.evaluate(() => go('s/n0')); await p.locator('#threads .lead').waitFor(); await columns(p, 'AbC', 'back at the coordinator');
+  }},
+  'crew-wide-empty': {at: 's/s0', on: 'window', width: 1600, data: crew('none')},
+  'crew-wide-thread': {at: 's/s0', on: 'window', width: 1600, data: crew(), talk: crewTalk, act: async p => {
+    await p.locator('#crew .row', {hasText: 'Look at the slow'}).click(); await p.locator('#crew .row[aria-current=true]', {hasText: 'Look at the slow'}).waitFor(); await p.locator('main .head h2', {hasText: 'Look at the slow'}).waitFor();
+    await p.locator('#threads .lead').click(); await goes(p, 's/s0', 'the top of the column'); await p.goBack(); await p.locator('main .head h2', {hasText: 'Look at the slow'}).waitFor();
+  }},
+  // Looking in another folder leaves the conversation and its threads.
+  'crew-elsewhere': {at: 's/s0', on: 'window', width: 1024, data: crew(), talk: crewTalk, act: async p => {
+    await p.getByRole('button', {name: /^notes/}).click(); await p.locator('#sub h2', {hasText: 'notes'}).waitFor(); await p.locator('main .head h2', {hasText: 'Coordinator of clients'}).waitFor();
+    if (await p.locator('#threads.thin').count() !== 1) throw new Error('the threads do not give way');
+    await p.locator('#list').getByRole('button', {name: /^Coordinator of clients/}).click(); await p.locator('#threads:not(.thin)').waitFor().catch(() => { throw new Error('the threads stay folded') });
+  }},
+  // News leaves the focus, the place and what is folded; another coordinator gets its own buttons.
+  'crew-live': {at: 's/s0', on: 'window', width: 1440, data: d => { crew()(d); for (let i = 0; i < 30; i++) d.state.sessions.push(session('x' + i, 'Another thread ' + i, 'idle', 500 + i, {parent: 's0'})); d.state.sessions.push(session('n0', 'Coordinator of clients', 'idle', 2, {folder: notes, role: 'coordinator', effort: 'medium', place: 'sandbox'})) }, talk: crewTalk, act: async p => {
+    const wrong = await p.evaluate(async () => {
+      const bad = [], box = $('crew'), one = () => box.querySelector('[data-k=x20]'), top = () => one().getBoundingClientRect().top, wait = () => new Promise(r => setTimeout(r, 50));
+      box.querySelector('.hot summary').click(); await wait(); one().focus(); one().scrollIntoView({block: 'center'}); const was = top();
+      on.session({...state.sessions.find(s => s.id === 'x3'), title: 'With another title'}); on.state(structuredClone(state)); await wait();
+      if (document.activeElement !== one()) bad.push('news takes the focus'); if (Math.abs(top() - was) > 1) bad.push('news moves the threads by ' + (top() - was));
+      if (box.querySelector('.hot').open) bad.push('news unfolds what was folded');
+      return bad;
+    });
+    if (wrong.length) throw new Error(wrong.join('; '));
+    await p.evaluate(() => go('s/n0')); await p.locator('#crew').getByText('No threads yet').waitFor(); await p.evaluate(() => go('settings')); await p.locator('#threads').waitFor({state: 'hidden'});
+    await p.evaluate(() => go('s/s0')); await p.locator('#crew [data-k=x20]').waitFor(); await p.evaluate(() => go('s/n0')); await p.locator('#crew').getByText('No threads yet').waitFor();
+    await p.locator('#threads .lead').click(); await goes(p, 's/n0', 'the top of the column');
+  }},
+  'crew-threads': {at: 's/s0', on: 'phone', both: true, data: crew(), talk: crewTalk, act: async p => {
+    await p.getByRole('button', {name: /^Threads/}).click(); await p.locator('#crew .row').first().waitFor(); await goes(p, 't/s0', 'the tab');
+    for (const x of ['side', 'sub', 'main']) if (await p.locator('#' + x).isVisible()) throw new Error(x + ' shows beside the threads');
+  }},
+  // On a phone the rest of the folder is a tab too.
+  'crew-phone-folder': {at: 's/s0', on: 'phone', data: crew('s1', 's3'), talk: crewTalk, act: async p => {
+    await p.getByRole('button', {name: 'Folder', exact: true}).click(); await p.locator('#in .row', {hasText: 'Write a file'}).waitFor();
+    if (await p.locator('#in .row', {hasText: 'Look at the slow'}).count()) throw new Error('a thread is in the folder');
+  }},
+  'crew-threads-empty': {at: 't/s0', on: 'phone', data: crew('none')},
+  'crew-thread': {at: 't/s0', on: 'phone', data: crew(), act: async p => {
+    await p.locator('#crew .row', {hasText: 'Make the order'}).click(); await p.locator('#log .u').first().waitFor();
+    await p.locator('main .tabs').getByRole('button', {name: 'Coordinator', exact: true}).click(); await p.locator('main .head h2', {hasText: 'Coordinator of'}).waitFor(); await p.goBack(); await p.locator('main .head h2', {hasText: 'Make the order'}).waitFor();
+  }},
+  // A phone that turns while it shows the threads gets the conversation with the threads beside it.
+  'crew-phone-wide': {at: 't/s0', on: 'phone', data: crew(), talk: crewTalk, act: async p => {
+    await p.locator('#crew .row').first().waitFor(); await p.setViewportSize({width: 1024, height: 700}); await p.locator('#log .u').first().waitFor(); await goes(p, 's/s0', 'turning'); await columns(p, 'abC', 'turned');
+  }},
+  'folder-1440': {on: 'window', at: 's/s2', width: 1440, act: p => columns(p, 'AB', 'a folder without a coordinator')},
+  'folders-in-folders': {width: 1440, act: async p => { await around('private')(p); await p.locator('#in .fo', {hasText: 'holiday'}).waitFor(); await p.locator('#in .fo', {hasText: 'notes'}).waitFor() }},
+  'manager-threads': {at: 's/s1', on: 'window', width: 1440, data: led(), act: async p => { await p.locator('#crew .row', {hasText: 'Write a file'}).waitFor(); await p.locator('#in .row[aria-current=true]', {hasText: 'Make the order'}).waitFor() }},
   // The balloon of a folder: a coordinator that is not there yet, and one that is.
-  'lead-new': {act: async p => { await balloon(p); await p.getByText('Say what has to be done in clients').waitFor(); if (!/medium/.test(await p.locator('.who .mdl').innerText())) throw new Error('not on medium') }},
+  'lead-new': {width: 1200, act: async p => { await balloon(p); await p.getByText('Say what has to be done in clients').waitFor(); if (!/medium/.test(await p.locator('.who .mdl').innerText())) throw new Error('not on medium') }},
   'lead-new-text': {at: 'c/' + encodeURIComponent(deep), act: p => p.getByRole('textbox', {name: 'Message'}).fill(long + '\n' + long)},
   'lead-new-models': {at: 'c/' + encodeURIComponent(root), act: async p => {
     await press(/ ▾$/)(p); await p.getByRole('dialog').getByRole('button', {name: /^Sonnet/}).click();
     if (!/Sonnet.*medium/.test(await p.locator('.who .mdl').innerText())) throw new Error('another model, another effort'); await press(/ ▾$/)(p);
   }},
   'lead-new-off': {at: 'c/' + encodeURIComponent(root), data: d => { for (const c of d.state.computers) c.online = false }},
-  'lead-open': {data: crew(), act: async p => { await balloon(p); await p.locator('.head h2', {hasText: 'Coordinator of clients'}).waitFor(); await p.locator('#log').waitFor() }},
-  'lead-list': {data: crew()},
+  'lead-balloon': {width: 1200, data: crew(), act: async p => { await lead(p); await p.locator('main .head h2', {hasText: 'Coordinator of clients'}).waitFor(); await p.locator('#log').waitFor() }},
+  'lead-list': {width: 1200, data: crew()},
   'new-manager': {at: 'new', act: p => p.getByRole('combobox', {name: 'Kind of session'}).selectOption('manager')},
   'message-skills': {at: 's/s2', act: p => p.getByRole('textbox', {name: 'Message'}).pressSequentially('/re')},
   'notes': {at: 'notes'},
@@ -408,6 +812,36 @@ const states = {
     if (await p.getByLabel('For which folder').inputValue() !== 'work/clients/webshop') throw new Error('the instructions are for another folder');
     await p.getByRole('button', {name: 'Back', exact: true}).click(); await p.getByRole('heading', {name: 'Settings of webshop'}).waitFor();
   }},
+  // s1 works in the folder and s4 in one inside it that follows it; s2 rests, s3
+  // is in the sandbox, and s5 is in a folder with rules of its own.
+  'stop-direct': {at: 'settings', data: placed, act: stopping('Directly on the computer', 'This stops 2 running sessions.')},
+  'stop-sandbox': {at: 'settings', on: 'window', data: placed, act: stopping('Sandbox', 'This stops 1 running session.')},
+  'stop-nobody': {at: 'settings', data: d => { placed(d); for (const s of d.state.sessions) s.state = 'idle' }, act: stopping('Directly on the computer', '')},
+  'stop-elsewhere': {at: 'settings', data: d => { placed(d); Object.assign(d.state.computers[1], {online: true, folders: ['/home/me/work'], rights: [{...d.app.folders[0], path: '/home/me/work'}, {...d.app.folders[1], path: '/home/me/work/clients/webshop'}]}); Object.assign(d.state.sessions[6], {folder: '/home/me/work/clients/webshop', place: 'direct'}) }, act: stopping('Directly on the computer', 'This stops 3 running sessions, also on another computer.')},
+  // The server is away, so only the app itself knows that s2 went to work.
+  'stop-without-server': {at: 'settings', on: 'window', data: d => { placed(d); lost(silent, 40)(d); d.app.working = ['s1', 's2', 's4'] }, act: stopping('Directly on the computer', 'This stops 3 running sessions.')},
+  'stop-own-rules': {at: 'settings', on: 'window', data: placed, act: stopping('Remove own rules', 'This stops 2 running sessions.')},
+  'stop-own-rules-nobody': {at: 'settings', on: 'window', act: stopping('Remove own rules', 'Then those of the folder around it count.')},
+  'stop-put-back': {at: 'settings', on: 'window', data: d => { placed(d); d.setup[0].before = [d.app.folders[0]] }, act: stopping('Put back', 'This stops 2 running sessions.', 'Changes of the setup')},
+  // Who is at work changes while the settings are open: what was typed stays.
+  'link-typed-stays': {at: 'settings', on: 'window', data: d => { lost(silent, 40)(d); d.app.working = ['s1', 's2'] }, act: async p => {
+    await p.getByLabel('Name of the account').fill('half a na'); await p.getByLabel('Name of the account').blur();
+    await p.evaluate(async () => {
+      const real = fetch; let n = 0;
+      window.fetch = async (url, o) => { const r = await real(url, o); if (url !== '/app/status') return r; const x = await r.json(); n++; x.problem.at += n; x.working = [['s2', 's1'], ['s1'], ['s1', 's2']][n % 3]; return new Response(JSON.stringify(x)) };
+      for (let i = 0; i < 6; i++) await askApp();
+    });
+    const got = await p.getByLabel('Name of the account').inputValue(); if (got !== 'half a na') throw new Error('what was typed became: ' + got);
+    await account('Add an account')(p);
+  }},
+  // Without a link: first only that it connects, later why not.
+  'link-connecting': {on: 'window', data: lost('', 3), act: p => p.getByText('Connecting to workmate…').waitFor()},
+  'link-silent-early': {on: 'window', data: lost(silent, 9), act: async p => { await p.getByText('Connecting to workmate…').waitFor(); if (await p.getByText('does not answer').count()) throw new Error('it gives a cause too early') }},
+  'link-silent': {on: 'window', data: lost(silent, 40), act: p => p.getByText('does not answer').waitFor()},
+  'link-silent-narrow': {on: 'window', width: 360, data: lost(silent, 40), act: p => p.getByText('does not answer').waitFor()},
+  'link-name': {on: 'window', data: lost('The name "a-server-with-a-name-that-is-really-too-long-for-a-small-window" is not found. Check the name of the server in Settings, and the internet connection of this computer.', 40), act: p => p.getByText('is not found').waitFor()},
+  'link-refused': {on: 'window', at: 'settings', data: lost('The computer of the server is on, but refuses the connection. Check that the Workmate server runs there.', 40), act: p => p.getByText('refuses the connection').waitFor()},
+  'link-sign-in': {on: 'window', data: d => { lost('This computer is not signed in to Tailscale. Sign in to reach your server.', 40)(d); d.app.login = true }, act: p => p.getByRole('button', {name: 'Sign in', exact: true}).waitFor()},
   'settings': {at: 'settings'},
   'settings-empty': {at: 'settings', data: d => { d.app.folders = []; d.app.accounts = []; d.app.github = false; d.app.sandbox = {}; for (const c of d.state.computers) c.accounts = c.rights = [] }},
   'settings-own-rules': {at: 'settings', on: 'window', act: to('Own rules for a folder')},
@@ -423,6 +857,40 @@ const states = {
   'settings-auto-off': {at: 'settings', on: 'window', act: async p => { await unfold('webshop')(p); await p.locator('button:visible', {hasText: 'Auto mode'}).first().evaluate(e => e.scrollIntoView()) }},
   'settings-auto-phone': {at: 'settings', on: 'phone', data: d => { d.state.computers[0].rights[1].always = {a1: ['auto']} }, act: async p => { await unfold('webshop')(p); await p.locator('button:visible', {hasText: 'Auto mode'}).first().evaluate(e => e.scrollIntoView()) }},
   'session-auto': {at: 's/s1', data: d => { for (const c of d.state.computers) for (const f of c.rights || []) f.always = {a1: ['auto'], a2: ['auto']} }},
+  // An answer from before the change comes in after it.
+  'settings-auto-late': {at: 'settings', on: 'window', act: async p => {
+    await unfold('webshop')(p); p.on('dialog', d => d.accept());
+    await p.evaluate(() => {
+      const real = fetch; let on = false, first = true;
+      window.fetch = async (url, opts) => {
+        if (url === '/app/folder/change') { on = true; return new Response(null, {status: 204}) }
+        const r = await real(url, opts); if (url !== '/app/status') return r;
+        const x = await r.json(), slow = first; first = false; x.folders[1].always = on ? {a1: ['auto']} : {};
+        if (slow) await new Promise(r => setTimeout(r, 600));
+        return new Response(JSON.stringify(x));
+      };
+      window.late = askApp();
+    });
+    const b = p.getByRole('button', {name: 'Auto mode for personal'}).filter({visible: true}).first();
+    await b.click(); await p.evaluate(() => window.late);
+    if (await b.getAttribute('aria-pressed') !== 'true') throw new Error('auto mode shows as off after switching it on');
+    await b.evaluate(e => e.scrollIntoView());
+  }},
+  // A phone switched it off while the window shows the settings.
+  'settings-auto-from-phone': {at: 'settings', on: 'window', data: d => { d.app.folders[1].always = {a1: ['auto']}; d.state.computers[0].rights = clone(d.app.folders) }, act: async p => {
+    await unfold('webshop')(p);
+    await p.evaluate(at => {
+      const real = fetch, off = f => { f.always = {}; f.off = {a1: {by: 'phone', at}} };
+      window.fetch = async (url, opts) => { const r = await real(url, opts); if (url !== '/app/status') return r; const x = await r.json(); off(x.folders[1]); return new Response(JSON.stringify(x)) };
+      const s = structuredClone(state); off(s.computers[0].rights[1]); on.state(s);
+    }, NOW - 9 * MIN);
+    const b = p.locator('button[aria-label="Auto mode for personal"][aria-pressed=false]:visible').nth(0);
+    await p.getByText('Switched off by phone').first().waitFor(); await b.evaluate(e => e.scrollIntoView());
+  }},
+  // An agent proposed it, and a person approved that.
+  'session-auto-off-approved': {at: 's/s1', data: d => { d.state.computers[0].rights[1].off = {a1: {by: '', at: NOW - 9 * MIN}} }, act: async p => { if (!await p.locator('#head dl').isVisible()) await p.locator('#head summary', {hasText: 'webshop'}).click(); await p.getByText('Switched off in a session, after a yes, 14 Jan').waitFor() }},
+  'session-auto-other-account': {at: 's/s1', data: d => { d.state.computers[0].rights[1].always = {a2: ['auto']} }, act: async p => { if (!await p.locator('#head dl').isVisible()) await p.locator('#head summary', {hasText: 'webshop'}).click(); await p.getByText('not for personal').waitFor() }},
+  'folder-follows-auto': {at: 'f/' + encodeURIComponent(deep), data: d => { for (const l of [d.app.folders, d.state.computers[0].rights]) l[1].always = {a1: ['auto']} }, act: async p => { const t = p.getByText('Auto mode is on for personal'); await t.waitFor(); await t.evaluate(e => e.scrollIntoView({block: 'center'})) }},
   'settings-always': {at: 'settings', on: 'window', data: d => { d.app.folders[1].direct = true; d.app.folders[1].always = {a1: ['run git fetch', 'site raw.a-site-with-a-very-long-name.example.com', 'tool mcp__tickets__close_ticket']} }, act: async p => { await unfold('webshop')(p); const s = p.locator('summary:visible', {hasText: 'Without a question'}).first(); await s.click(); await s.evaluate(e => e.scrollIntoView()) }},
   'settings-always-all': {at: 'settings', on: 'window', data: d => { d.app.folders[1].direct = true; d.app.folders[1].always = {a1: ['*']} }, act: async p => { await unfold('webshop')(p); const s = p.locator('summary:visible', {hasText: 'Without a question'}).first(); await s.click(); await s.evaluate(e => e.scrollIntoView()) }},
   'settings-always-phone': {at: 'settings', on: 'phone', data: d => { d.state.computers[0].rights[1].always = {a1: ['run git fetch', '*']} }, act: async p => { await unfold('webshop')(p); const s = p.locator('summary:visible', {hasText: 'Without a question'}).first(); await s.click(); await s.evaluate(e => e.scrollIntoView()) }},
@@ -469,7 +937,7 @@ const states = {
     await opened(p); await press('Full screen')(p); await press('Smaller')(p);
     if (await p.evaluate(() => document.body.classList.contains('full'))) throw new Error('it stays full');
     await press('Full screen')(p); await p.getByRole('button', {name: 'Smaller'}).waitFor();
-    if (await p.locator('#side, main').evaluateAll(l => l.some(e => e.checkVisibility()))) throw new Error('something is beside a page in full screen');
+    if (await p.locator('#side, #sub, #threads, main').evaluateAll(l => l.some(e => e.checkVisibility()))) throw new Error('something is beside a page in full screen');
   }},
   'preview-escape': {at: 's/s2', data: pages, talk: sharing, act: async p => {
     // Out of full screen first, and then out of the preview, also from in the page.
@@ -483,7 +951,8 @@ const states = {
   'desk-live': {at: 's/s3', data: using('live'), talk: deskTalk, act: async p => { if (await p.evaluate(() => APP)) { if (await p.locator('.desk img').isVisible() || await p.getByRole('button', {name: 'Full screen'}).count()) throw new Error('the window shows its own screen') } else await seen(p) }},
   'desk-live-far': {at: 's/s7', on: 'window', data: using('live', {}, 's7'), talk: deskTalk},
   'desk-live-long': {at: 's/s3', data: using('live', {now: long + ' ' + long, program: 'A program with a really long name for a title of a window'}), talk: deskTalk},
-  'desk-full': {at: 's/s3', on: 'phone', data: using('live'), talk: deskTalk, act: async p => { await inFull(p); await alone(p); await press('Back')(p); await p.locator('.cmp').waitFor(); await inFull(p); await p.keyboard.press('Escape'); await p.locator('.cmp').waitFor(); await inFull(p); await p.goBack(); await p.locator('.cmp').waitFor(); await inFull(p) }},
+  'desk-full': {at: 's/s3', on: 'phone', data: using('live'), talk: deskTalk, act: async p => { await inFull(p); await onlyScreen(p); await press('Back')(p); await p.locator('.cmp').waitFor(); await inFull(p); await p.keyboard.press('Escape'); await p.locator('.cmp').waitFor(); await inFull(p); await p.goBack(); await p.locator('.cmp').waitFor(); await inFull(p) }},
+  'desk-full-far': {at: 's/s7', on: 'window', width: 1600, data: using('live', {}, 's7'), talk: deskTalk, act: async p => { await p.locator('#sub').waitFor(); await inFull(p); await onlyScreen(p) }},
   'desk-full-wide': {at: 's/s3', on: 'phone', width: 844, height: 390, data: using('live'), talk: deskTalk, act: inFull},
   'desk-full-ask': {at: 's/s3', on: 'phone', data: d => { using('live')(d); d.state.sessions[2].state = 'asking' }, talk: [...deskTalk, ['ask', {id: 'q9', tool: 'Bash', text: 'npm test', detail: 'npm test -- --run order-button\nin ' + shop}]], act: async p => { await inFull(p); await p.getByRole('button', {name: 'Approve', exact: true}).waitFor() }},
   'desk-full-paused': {at: 's/s3', on: 'phone', data: using('paused'), talk: deskTalk, act: inFull},
@@ -500,7 +969,7 @@ const states = {
   'settings-desk-busy': {at: 'settings', on: 'window', data: onDesk({busy: true}), act: account('Use the desktop')},
   'settings-desk-problem': {at: 'settings', on: 'window', data: onDesk({problem: 'DeskDive could not be fetched: the file is not the one that Workmate knows, so it was thrown away. Try again later.'}), act: account('Use the desktop')},
   'settings-desk-elsewhere': {at: 'settings', on: 'window', act: account('Use the desktop')},
-  'settings-desk-models': {at: 'settings', on: 'window', data: onDesk({}, d => { d.app.accounts[3].models = [{id: 'own-model', name: 'own-model', sees: true}, {id: 'x', name: 'a-model-of-my-own-with-a-really-long-name-that-goes-on-and-on-and-on-Q4_K_M.gguf'}] }), act: to('read images')},
+  'settings-desk-models': {at: 'settings', on: 'window', data: onDesk({}, d => { d.app.accounts[3].models = [{id: 'own-model', name: 'own-model', sees: true}, {id: 'x', name: 'a-model-of-my-own-with-a-really-long-name-that-goes-on-and-on-and-on-Q4_K_M.gguf'}, {id: 'y', name: 'only-text', images: 'no'}] }), act: to('read images')},
   'settings-folder-desk': {at: 'settings', data: onDesk({}, d => { for (const l of [d.app.folders, d.state.computers[0].rights]) l[1].who.a1.desk = 'ask' }), act: async p => { await unfold(/^webshop/)(p); await p.locator('select[aria-label="personal: Use the desktop"]:visible').first().evaluate(e => e.scrollIntoView({block: 'center'})) }},
   'settings-devices': {at: 'settings', data: d => { d.state.devices.push({id: 'p2', name: 'tablet', owner: 'someone.with.a.long.name@example.com', waiting: true}) }, act: to('Wants to join')},
 };
@@ -523,13 +992,13 @@ function rules(touch) {
     for (const e of c.children) if (seen.includes(e) && Math.abs(box(e).left - left) > 1) bad.push('not on the left edge: ' + name(e));
   }
   // Controls. Rows of a list may touch; other controls may not.
-  const all = seen.filter(e => e.matches('button, input, select, textarea, summary, a') && !e.closest('.a')), rows = '.row, summary, .m, .i, .ln > button, .pr';
+  const all = seen.filter(e => e.matches('button, input, select, textarea, summary, a') && (!e.closest('.a') || e.matches('button'))), rows = '.row, .cap, .spine, summary, .m, .i, .ln > button, .pr';
   if (touch) for (const e of all) if (box(e).height < 43.5) bad.push('too low for a finger: ' + name(e));
   const loose = all.filter(e => !e.matches(rows) && !e.closest('.cmp, .duo') && !(e.closest('dialog') && e.matches('.shut')));
   loose.forEach((a, i) => loose.slice(i + 1).forEach(b => {
     const x = box(a), y = box(b), dx = Math.max(x.left, y.left) - Math.min(x.right, y.right), dy = Math.max(x.top, y.top) - Math.min(x.bottom, y.bottom);
     if (a.closest('.tabs')) return; // halves of one bar
-    const same = ['#side', '#log'].every(q => a.closest(q) === b.closest(q)) && (e => e(a) === e(b))(e => e.closest('.it, .who, .ask, dialog, .in > div, #fill, .warn, .foot'));
+    const same = ['#side', '#sub', '#threads', '#log'].every(q => a.closest(q) === b.closest(q)) && (e => e(a) === e(b))(e => e.closest('.it, .who, .ask, dialog, .in > div, #fill, .warn, .foot'));
     if (!same) return;
     if (Math.max(dx, dy) < 5.5) bad.push(`too close: ${name(a)} and ${name(b)}`);
     if (dy < 0 && (Math.abs(x.top - y.top) > 1 || Math.abs(x.bottom - y.bottom) > 1)) bad.push(`next to each other, but not level: ${name(a)} and ${name(b)}`);
@@ -550,13 +1019,17 @@ function rules(touch) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, contents}) {
+function stand({adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, contents}) {
   if (self !== top) return;
+  if (lost) for (const [k, v] of Object.entries({me, state})) localStorage.setItem(k, JSON.stringify(v)); // what the window still has from before
   const live = `event: state\ndata: ${JSON.stringify(state)}\n\n`, answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
-  let line = 0;
+  // After the steps of the open session comes what is not finished yet.
+  let line = 0, last = '';
+  const rest = url => { const id = /session=(\w+)/.exec(url)?.[1]; return id ? `event: partial\ndata: ${JSON.stringify({session: id, text: ''})}\n\n` : '' };
   const heard = new Set;
   window.fetch = async (url, opts) => {
     const at = String(url).split('?')[0];
+    if (at === '/api/added') return adding === 'wait' ? new Promise(() => {}) : adding ? new Response(adding, {status: 413}) : answer({id: 'i1'});
     if (at === '/api/me') return answer(me);
     if (at === '/app/status') return answer(app);
     if (at === '/api/diagnostics') return answer(fleet);
@@ -569,14 +1042,15 @@ function stand({drafts, versions, report, fleet, me, app, state, setup, events, 
     if (at === '/app/folder/delete' && opts?.method === 'POST' && contents?.problem) return new Response(contents.problem, {status: 400});
     if (at === '/app/notes') return answer(app.changed ? drafts : []);
     if (at === '/api/notes') return answer({notes: state.notes, versions});
-    if (at === '/app/live') return answer({id: String(++line)});
-    if (at.startsWith('/app/live/')) return heard.has(at) ? new Promise(() => {}) : (heard.add(at), new Response(live));
+    if (at === '/app/live' && lost) return new Response('the server cannot be reached', {status: 502});
+    if (at === '/app/live') { last = rest(url); return answer({id: String(++line)}) }
+    if (at.startsWith('/app/live/')) return heard.has(at) ? new Promise(() => {}) : (heard.add(at), new Response(live + last));
     if (at === '/api/folders') {
       const folder = new URL(url, location).searchParams.get('folder'), names = inIt[folder];
       return names ? answer({folders: names.map(name => ({name})), repo: /webshop|bakery/.test(folder)}) : new Response('This folder cannot be read: access is denied', {status: 502});
     }
-    if (at === '/api/live') return new Response(new ReadableStream({start: c => c.enqueue(new TextEncoder().encode(live))}));
-    if (/^\/api\/sessions\/\w+\/events$/.test(at)) return answer({first: 1, last: events.length, events, partial: ''});
+    if (at === '/api/live') return new Response(new ReadableStream({start: c => c.enqueue(new TextEncoder().encode(live + rest(url)))}));
+    if (/^\/api\/sessions\/\w+\/events$/.test(at)) return answer(/before=/.test(url) ? {first: 1, events: events.slice(0, split)} : {first: split + 1, last: events.length, events: events.slice(split), partial: ''});
     return answer({});
   };
 }
@@ -587,20 +1061,21 @@ function stand({drafts, versions, report, fleet, me, app, state, setup, events, 
   const looks = {phone: {viewport: {width: 360, height: 780}, colorScheme: 'dark', hasTouch: true, isMobile: true, deviceScaleFactor: 2}, window: {viewport: {width: 1000, height: 780}, colorScheme: 'light', deviceScaleFactor: 1.5}};
   for (const [name, s] of Object.entries(states)) for (const on of Object.keys(looks)) if ((!s.on || s.on === on) && name.includes(only)) jobs.push([name, s, on]);
   const shoot = async ([name, s, on]) => {
-    const context = await browser.newContext({...looks[on], ...(s.width ? {viewport: {width: s.width, height: s.height || 950}} : {}), reducedMotion: 'reduce', locale: 'en-GB', timezoneId: 'UTC'}), p = await context.newPage(), id = `${on}-${name}`;
+    const context = await browser.newContext({...looks[on], ...(s.width && (on === 'window' || s.on === 'phone') ? {viewport: {width: s.width, height: s.height || 950}} : {}), reducedMotion: 'reduce', locale: 'en-GB', timezoneId: 'UTC'}), p = await context.newPage(), id = `${on}-${name}`;
     p.setDefaultTimeout(8000);
     p.on('pageerror', e => wrong.push([id, e.message]));
     try {
       const d = clone(full); if (on === 'window') Object.assign(d.me, {id: 'c1', name: 'desktop', mayApprove: false});
       s.data?.(d);
       d.inIt ||= inIt;
-      d.events = (s.talk || talk).map(([kind, more], i) => ({seq: i + 1, at: NOW, kind, ...more}));
+      d.split = s.past?.length || 0;
+      d.events = [...s.past || [], ...s.talk || talk].map(([kind, more], i) => ({seq: i + 1, at: NOW, kind, ...more}));
       await p.clock.setFixedTime(NOW);
-      await p.route('**/*', r => new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: on === 'window' ? page.replace('<html ', '<html data-app ') : page}) : /\/page$/.test(r.request().url()) ? r.fulfill({contentType: 'text/html', body: drawing}) : /\/screen$/.test(new URL(r.request().url()).pathname) ? r.fulfill({contentType: 'image/svg+xml', body: deskScreen}) : r.fulfill({status: 204}));
+      await p.route('**/*', r => new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: page.replace('<html ', `<html data-page="old" ${on === 'window' ? 'data-app ' : ''}`)}) : /\/page$/.test(r.request().url()) ? r.fulfill({contentType: 'text/html', body: drawing}) : /\/files\/i1$/.test(r.request().url()) ? r.fulfill({contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500"><rect width="800" height="500" fill="#8ac"/><circle cx="400" cy="250" r="150" fill="#fff"/></svg>'}) : /\/screen$/.test(new URL(r.request().url()).pathname) ? r.fulfill({contentType: 'image/svg+xml', body: deskScreen}) : r.fulfill({status: 204}));
       await p.addInitScript(stand, d);
       await p.addInitScript(x => self === top && localStorage.setItem('pick', JSON.stringify(x)), s.pick || {account: 'auto:claude', model: 'm1', effort: 'high'});
       await p.goto('http://workmate.example/#' + (s.at || ''));
-      await p.locator('#note').waitFor({state: d.me.waiting ? 'visible' : 'hidden'});
+      await p.locator('#note').waitFor({state: d.me.waiting || d.lost ? 'visible' : 'hidden'});
       if (s.at?.startsWith('s/')) await p.locator('#log .u, #log .ln').first().waitFor();
       if (/^d(\/|iag)/.test(s.at || '')) await p.getByText('Measuring…').waitFor({state: 'detached'});
       if (s.at?.startsWith('note/')) await p.getByRole('textbox', {name: 'Text', exact: true}).waitFor();
@@ -609,6 +1084,10 @@ function stand({drafts, versions, report, fleet, me, app, state, setup, events, 
       for (const w of await p.evaluate(rules, on === 'phone')) wrong.push([id, w]);
       await p.screenshot({path: path.join(out, id + '.png')});
       took[on].push(id);
+      if (s.both) { // light on the phone and dark in the window too
+        await p.emulateMedia({colorScheme: on === 'phone' ? 'light' : 'dark'});
+        await p.screenshot({path: path.join(out, id + '-other.png')}); took[on].push(id + '-other');
+      }
     } catch (e) { wrong.push([id, e.message.split('\n')[0]]) } finally { await context.close() }
   };
   const count = jobs.length;

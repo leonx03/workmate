@@ -81,7 +81,7 @@ func run() error {
 	}
 	defer node.Close()
 	runner := &agent.Host{}
-	core, err = app.Open(app.Options{Dir: dir, Version: server.Version(), Client: node.Client(), Addrs: node.Addrs, Agent: runner})
+	core, err = app.Open(app.Options{Dir: dir, Version: server.Version(), Client: node.Client(), Addrs: node.Addrs, Network: node.State, Agent: runner})
 	if err != nil {
 		return err
 	}

@@ -18,8 +18,17 @@ type question struct {
 	done    chan bool
 }
 
-// ask puts a question of Workmate in a session and waits for the answer.
+// ask puts a question of Workmate about the next turn in a session, and waits
+// for the answer. The end of a turn closes the questions before it, so a turn
+// that is still busy, or just stopped, ends first.
 func (a *App) ask(ctx context.Context, session string, ev wire.Event) bool {
+	for a.opt.Agent.Working(session) {
+		select {
+		case <-time.After(50 * time.Millisecond):
+		case <-ctx.Done():
+			return false
+		}
+	}
 	ev.Kind, ev.ID, ev.At = wire.Ask, "workmate-"+store.NewID(), time.Now().UnixMilli()
 	q := question{session, make(chan bool, 1)}
 	a.mu.Lock()
@@ -30,7 +39,7 @@ func (a *App) ask(ctx context.Context, session string, ev wire.Event) bool {
 		delete(a.asks, ev.ID)
 		a.mu.Unlock()
 	}()
-	a.outbox.add(session, ev)
+	a.record(session, ev)
 	select {
 	case ok := <-q.done:
 		return ok
@@ -46,6 +55,7 @@ func (a *App) answered(session, id string, ok, here bool) bool {
 
 // answeredFor is answered with the time that the person chose.
 func (a *App) answeredFor(session, id string, ok, here bool, minutes int) bool {
+	ok = ok && !a.outbox.broken()
 	a.mu.Lock()
 	q, open := a.asks[id]
 	open = open && q.session == session
@@ -61,7 +71,17 @@ func (a *App) answeredFor(session, id string, ok, here bool, minutes int) bool {
 }
 
 // interrupt stops what a session does, also if that is waiting for an answer.
-func (a *App) interrupt(session string) {
+// With names, only the turns of those messages stop; a question before the turn
+// of another one stays.
+func (a *App) interrupt(session string, only ...string) {
+	a.deskTurn(session, true) // also with names: who presses Stop wants the mouse to rest
+	if len(only) > 0 {
+		for _, id := range a.opt.Agent.Interrupt(session, only...) {
+			a.settle(session, id)
+			a.record(session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})
+		}
+		return
+	}
 	a.mu.Lock()
 	for id, q := range a.asks {
 		if q.session == session {
@@ -70,7 +90,6 @@ func (a *App) interrupt(session string) {
 		}
 	}
 	a.mu.Unlock()
-	a.deskTurn(session, true)
 	a.opt.Agent.Interrupt(session)
 }
 

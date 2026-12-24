@@ -113,12 +113,33 @@ func Clone(list []wire.Folder) []wire.Folder {
 		for id, list := range f.Always {
 			out[i].Always[id] = slices.Clone(list)
 		}
+		out[i].Off = maps.Clone(f.Off)
 		out[i].Models, out[i].Known = map[string]map[string]string{}, maps.Clone(f.Known)
 		for id, m := range f.Models {
 			out[i].Models[id] = maps.Clone(m)
 		}
 	}
 	return out
+}
+
+// Mark keeps in a new list who switched auto mode off, and when, so that the
+// page can say why it is off. That gives and takes no rights.
+func Mark(old, now []wire.Folder, by string, at int64) {
+	for i := range now {
+		f := &now[i]
+		if was := Find(old, f.Path); was != nil {
+			f.Off = maps.Clone(was.Off)
+			for id, list := range was.Always {
+				if slices.Contains(list, kinds.Auto) {
+					if f.Off == nil {
+						f.Off = map[string]wire.Off{}
+					}
+					f.Off[id] = wire.Off{By: by, At: at}
+				}
+			}
+		}
+		maps.DeleteFunc(f.Off, func(id string, _ wire.Off) bool { return slices.Contains(f.Always[id], kinds.Auto) })
+	}
 }
 
 func field(r *wire.Rule, what string) *string {

@@ -134,22 +134,28 @@ func (a *App) approved(w work, list []string, auto bool) bool {
 // delicate reports whether a command, directly on the computer, is asked also
 // if all others are not: it looks as if it merges, pushes without the right to,
 // or uses a place with sign-ins. A command can hide that; there is no wall.
-func (a *App) delicate(w work, command string) bool {
-	if f := rights.Around(a.Config().Folders, w.Folder); kinds.Pushes(command) && rights.Of(f, w.Account).Push != wire.Yes {
+func (a *App) delicate(session string, w work, act agent.Action) bool {
+	if f := rights.Around(a.Config().Folders, w.Folder); kinds.Pushes(act.Command) && rights.Of(f, w.Account).Push != wire.Yes {
 		return true
 	}
-	return a.touchy(w, command)
+	return a.touchy(session, w, act)
 }
 
-func (a *App) touchy(w work, command string) bool {
-	if kinds.Merges(command) {
+// touchy reports the first and the last of those. Some files of the session
+// itself are in a closed place, but may be used; see ownPlace.
+func (a *App) touchy(session string, w work, act agent.Action) bool {
+	if kinds.Merges(act.Command) {
 		return true
 	}
 	home, _ := os.UserHomeDir()
 	flat := func(s string) string {
 		return strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(s, `\`, "/"), "//", "/"))
 	}
-	command = flat(command)
+	at := kinds.Where{Power: act.Power, Dir: act.Dir}
+	if at.Dir == "" {
+		at.Dir = w.Folder
+	}
+	command := flat(kinds.Without(act.Command, at, func(path string, run bool) bool { return a.ownPlace(session, w, act, path, run) }))
 	return slices.ContainsFunc(a.closed(), func(c string) bool {
 		rel, err := filepath.Rel(home, c)
 		return strings.Contains(command, flat(c)) || err == nil && filepath.IsLocal(rel) && strings.Contains(command, flat(rel))

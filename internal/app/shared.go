@@ -142,13 +142,11 @@ func (a *App) takeFile(ctx context.Context, session string, w work, look bool, n
 		}
 		return "It is in " + boxShared + x.Name, b.Put(ctx, boxShared, x.Name, resp.Body)
 	}
-	real, err := filepath.EvalSymlinks(w.Folder)
+	dir, err := takenAt(w.Folder, session)
 	if err != nil {
 		return "", err
 	}
-	short, _ := ownBranch(session)
-	dir := filepath.Join(real, git.Dir, short+sharedExt)
-	if err := git.Hide(ctx, real); err != nil {
+	if err := git.Hide(ctx, filepath.Dir(filepath.Dir(dir))); err != nil {
 		return "", err
 	}
 	if err := keepAt(dir, x.Name, resp.Body); err != nil {
@@ -253,10 +251,11 @@ func openFile(path string) (*os.File, error) {
 
 var goodID = regexp.MustCompile(`^[a-z0-9]+$`)
 
-// saveFile puts a shared file in the downloads of the person at this computer.
-func (a *App) saveFile(ctx context.Context, id, name string) (string, error) {
-	if !goodID.MatchString(id) || name == "" || name != filepath.Base(name) || strings.HasPrefix(name, ".") {
-		return "", errors.New("this is not a shared file")
+// saveFile puts a shared file, or one of a message in a session, in the
+// downloads of the person at this computer.
+func (a *App) saveFile(ctx context.Context, session, id, name string) (string, error) {
+	if !goodID.MatchString(id) || session != "" && !goodID.MatchString(session) || !filepath.IsLocal(name) || name == "" || name != filepath.Base(name) || strings.HasPrefix(name, ".") {
+		return "", errors.New("this file cannot be saved here")
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -268,7 +267,11 @@ func (a *App) saveFile(ctx context.Context, id, name string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, fileTime)
 	defer cancel()
-	resp, _, err := a.fetch(ctx, http.MethodGet, "/api/files/"+id, nil)
+	from := "/api/files/" + id
+	if session != "" {
+		from = "/api/sessions/" + session + "/files/" + id
+	}
+	resp, _, err := a.fetch(ctx, http.MethodGet, from, nil)
 	if err != nil {
 		return "", err
 	}
