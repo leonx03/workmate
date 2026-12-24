@@ -625,6 +625,16 @@ func (h *Host) get(session string) *run {
 // question was still open. Some questions can only be approved here, at this
 // computer; a refusal counts from everywhere.
 func (h *Host) Answer(session, id string, ok, here bool) bool {
+	return h.answer(session, id, ok, here, false)
+}
+
+// Lose takes a question back because its answer cannot be kept. That is a no for who
+// waits, but nobody gave it; see Answered.
+func (h *Host) Lose(session, id string) bool {
+	return h.answer(session, id, false, false, true)
+}
+
+func (h *Host) answer(session, id string, ok, here, lost bool) bool {
 	r := h.get(session)
 	if r == nil {
 		return false
@@ -638,7 +648,11 @@ func (h *Host) Answer(session, id string, ok, here bool) bool {
 	delete(r.asks, id)
 	r.asksChanged()
 	if asked.done != nil {
-		asked.done <- ok
+		if lost {
+			close(asked.done)
+		} else {
+			asked.done <- ok
+		}
 		return true
 	}
 	return r.p.answer(id, asked.raw, ok) == nil
@@ -652,7 +666,7 @@ func (h *Host) Ask(session string, ev wire.Event) bool {
 }
 
 // Answered does the same, and also says whether it was a person who answered. A
-// turn that ends takes its questions back, and that is no answer.
+// turn that ends takes its questions back, and one can be lost; that is no answer.
 func (h *Host) Answered(session string, ev wire.Event) (ok, answered bool) {
 	r := h.get(session)
 	if r == nil {

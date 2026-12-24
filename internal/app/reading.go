@@ -143,7 +143,7 @@ func (a *App) readOutside(session string, w work, input json.RawMessage) (string
 	// Where commands go on nothing is kept either, so that it ends with that.
 	free := a.mayRead(w, real) || a.freeRead(w, real, false) || a.readsHome(w, real)
 	if !free && out && a.goesOut(w) {
-		if err := a.leave(session, "read: "+real, q.Reason); err != nil {
+		if err := a.leave(session, "read: "+real, q.Reason, false); err != nil {
 			return err.Error(), false
 		}
 		w = a.works.get(session)

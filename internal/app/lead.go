@@ -145,7 +145,7 @@ func (a *App) letGive(session, do string, got wire.Led) error {
 			return errBoxed
 		}
 		if a.goesOut(w) {
-			if err := a.leave(session, got.Ask, ""); err != nil {
+			if err := a.leave(session, got.Ask, "", false); err != nil {
 				return err
 			}
 			if !got.Tells {

@@ -355,12 +355,12 @@ func TestUseOwnComputer(t *testing.T) {
 
 	// The yes lives through a restart.
 	var again works
-	if err := again.open(a.works.path); err != nil || again.get(s).Out != "c "+a.works.get(s).Real {
+	if err := again.open(a.works.path); err != nil || again.get(s).Wide != "c "+a.works.get(s).Real {
 		t.Errorf("after a restart: %+v %v", again.get(s), err)
 	}
 
 	// The yes ends when the session goes on with another account.
-	if a.works.get(s).Out == "" {
+	if w := a.works.get(s); w.Out == "" || w.Wide == "" {
 		t.Error("the yes is not kept")
 	}
 	a.opt.Agent.Renew(s, "another account goes on") // only one at a time is at work
@@ -368,8 +368,8 @@ func TestUseOwnComputer(t *testing.T) {
 	a.works.change(s, func(w *work) { w.Place = wire.Direct })
 	a.do(t.Context(), wire.Command{Type: wire.User, Session: s, ID: "two", Folder: shop, Place: wire.Direct, Account: "o", Text: "go on"})
 	eventually(t, "another account", func() bool { return a.works.get(s).Account == "o" })
-	if got := a.works.get(s).Out; got != "" {
-		t.Errorf("the yes counts for %q", got)
+	if w := a.works.get(s); w.Out != "" || w.Wide != "" {
+		t.Errorf("the yes counts for %q and %q", w.Out, w.Wide)
 	}
 }
 
@@ -728,7 +728,7 @@ func TestOneQuestionToLeave(t *testing.T) {
 		}()
 		return out
 	}
-	n, phone, here, there, s, work := two(t, wire.ModeAuto, wire.Sandbox)
+	n, phone, here, there, s, dir := two(t, wire.ModeAuto, wire.Sandbox)
 	for i, first := range steps {
 		t.Run("yes, first "+first, func(t *testing.T) {
 			anew(here, s)
@@ -752,11 +752,74 @@ func TestOneQuestionToLeave(t *testing.T) {
 				}
 			}
 			// Its own linked folder is not outside.
-			if r, asked := n.told(phone, s, false, use(here, s, "read_outside", map[string]any{"path": filepath.Join(work, ".env")})); r.text != "pear" || asked != nil {
+			if r, asked := n.told(phone, s, false, use(here, s, "read_outside", map[string]any{"path": filepath.Join(dir, ".env")})); r.text != "pear" || asked != nil {
 				t.Errorf("its own folder: %+v %q", r, asked)
 			}
 		})
 	}
+	// A yes from before this counts for commands on its own computer, and the rest asks
+	// once more. A no then ends it.
+	for _, first := range steps[1:] {
+		for _, yes := range []bool{true, false} {
+			t.Run(fmt.Sprintf("an older yes, first %s, then %v", first, yes), func(t *testing.T) {
+				anew(here, s)
+				here.works.change(s, func(w *work) { w.Out = w.Account + " " + w.Real })
+				if r, asked := n.told(phone, s, false, do(here, there, s, "run here")); !r.ok || asked != nil {
+					t.Errorf("its own computer: %+v, it asked %q", r, asked)
+				}
+				if r, asked := n.told(phone, s, yes, do(here, there, s, first)); r.ok != yes || !slices.Equal(asked, []string{leave}) {
+					t.Errorf("%+v, it asked %q", r, asked)
+				}
+				for _, step := range steps {
+					if r, asked := n.told(phone, s, false, do(here, there, s, step)); r.ok != yes || asked != nil {
+						t.Errorf("after that %s: %+v, it asked %q", step, r, asked)
+					}
+				}
+				if w := here.works.get(s); yes != (w.Out != "") || w.Out != w.Wide {
+					t.Errorf("kept: %q and %q", w.Out, w.Wide)
+				}
+			})
+		}
+	}
+	// Another computer with its name can only get a step while this one is closed.
+	anew(here, s)
+	here.keep(func(c *Config) { c.Far = false })
+	here.works.change(s, func(w *work) { w.Out = w.Account + " " + w.Real })
+	if _, asked := n.told(phone, s, false, do(here, there, s, "run here")); !slices.Equal(asked, []string{leave}) {
+		t.Errorf("while it is closed: it asked %q", asked)
+	}
+	here.keep(func(c *Config) { c.Far = true })
+	// A yes that cannot be written down is no answer, so it is not kept as a no.
+	anew(here, s)
+	c := do(here, there, s, "read_outside")
+	var id string
+	eventually(t, "it asks", func() bool {
+		evs := n.events(phone, s)
+		id = evs[len(evs)-1].ID
+		return evs[len(evs)-1].Kind == wire.Ask
+	})
+	here.outbox.disk.Lock()
+	here.outbox.tail = []byte("x") // as after a step that did not fit on the disk
+	here.outbox.disk.Unlock()
+	here.answered(s, id, true, false)
+	here.outbox.disk.Lock()
+	here.outbox.tail = nil
+	here.outbox.disk.Unlock()
+	if r := get(t, c); r.ok || r.text != errNoTurn.Error() {
+		t.Errorf("a yes that is lost: %+v", r)
+	}
+	here.fars.mu.Lock()
+	kept := here.fars.stays[s]
+	here.fars.mu.Unlock()
+	if w := here.works.get(s); kept != "" || w.Out != "" || w.Wide != "" {
+		t.Errorf("a yes that is lost: no for %q, yes for %q", kept, w.Wide)
+	}
+	n.answer(phone, s, id, false) // the page still has it
+	if r, asked := n.told(phone, s, true, do(here, there, s, "read_outside")); !r.ok || !slices.Equal(asked, []string{leave}) {
+		t.Errorf("after a yes that was lost: %+v %q", r, asked)
+	}
+	anew(here, s)
+	n.told(phone, s, false, do(here, there, s, "read_outside"))
 	// Switching the use of this computer off and on takes the no back.
 	here.SetFar(false)
 	here.SetFar(true)
@@ -767,7 +830,7 @@ func TestOneQuestionToLeave(t *testing.T) {
 
 // anew forgets what a person said about leaving the sandbox.
 func anew(a *App, session string) {
-	a.works.change(session, func(w *work) { w.Out, w.Reads = "", nil })
+	a.works.change(session, func(w *work) { w.Out, w.Wide, w.Reads = "", "", nil })
 	a.fars.mu.Lock()
 	a.fars.stays, a.fars.reads = nil, nil
 	a.fars.mu.Unlock()

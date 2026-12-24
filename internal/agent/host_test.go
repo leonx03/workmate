@@ -145,6 +145,7 @@ func TestAQuestionThatNobodyAnswered(t *testing.T) {
 		{func(id string) { h.Answer("s", id, true, false) }, true, true},
 		{func(id string) { h.Answer("s", id, false, false) }, false, true},
 		{func(string) { r.mu.Lock(); r.dropAsks(); r.mu.Unlock() }, false, false},
+		{func(id string) { h.Lose("s", id) }, false, false},
 	} {
 		h.Emit = func(_ string, ev wire.Event) { go x.end(ev.ID) }
 		if ok, answered := h.Answered("s", wire.Event{Tool: "Leave"}); ok != x.ok || answered != x.answered {

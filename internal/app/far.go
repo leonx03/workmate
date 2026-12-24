@@ -76,7 +76,9 @@ func (a *App) useComputer(session string, w work, input json.RawMessage) (string
 			if run && q.Path != "" {
 				what += "\nin: " + q.Path
 			}
-			if err := a.leave(session, what, q.Reason); err != nil {
+			// Two computers with one name that are both open get nothing from the server.
+			cfg := a.Config()
+			if err := a.leave(session, what, q.Reason, cfg.Far && strings.EqualFold(q.Computer, cfg.Name)); err != nil {
 				return err.Error(), false
 			}
 			// What does not go on in its own folder does not elsewhere.
@@ -152,7 +154,7 @@ var (
 	errBoxed  = errors.New("On this computer agents only work in the sandbox, and nothing leaves it. Do it in the sandbox, or tell the user what you need.")
 	errStays  = errors.New("The user did not let this session leave the sandbox. That counts for the whole session, with each tool and for each computer: do not try again, and do it in the sandbox or tell the user what you need. They can take this back by switching Use from sessions off and on again, in Workmate on this computer.")
 	errOther  = errors.New("the rights of this session changed while the user was asked; nothing was done")
-	errNoTurn = errors.New("nobody answered, because the turn ended; nothing was done")
+	errNoTurn = errors.New("there is no answer, because the turn ended or the answer could not be written down; nothing was done")
 )
 
 // boxedIn reports whether a session may never leave its sandbox.
@@ -169,8 +171,9 @@ func (a *App) goesOut(w work) bool {
 // that it does outside: on this computer and on others, with each tool. It ends with
 // the session, or when its account or model changes. A no counts as widely. A session
 // that works directly on the computer has nothing to leave. The caller looked at
-// goesOut before.
-func (a *App) leave(session, what, reason string) error {
+// goesOut before. A yes from before all this counts only for what it said then, which
+// is the use of this computer: own.
+func (a *App) leave(session, what, reason string, own bool) error {
 	f := &a.fars
 	defer f.one(session)() // so that two steps at once ask one question
 	w := a.works.get(session)
@@ -184,7 +187,7 @@ func (a *App) leave(session, what, reason string) error {
 	if stays {
 		return errStays
 	}
-	if w.Out == who {
+	if w.Wide == who || own && w.Out == who {
 		return nil
 	}
 	asks := "It still asks for a release to production, for a folder with a rule of its own, and for a merge or a push to the main branch until you choose Always for that project. "
@@ -206,14 +209,15 @@ func (a *App) leave(session, what, reason string) error {
 		}
 		f.stays[session] = who
 		f.mu.Unlock()
+		a.works.change(session, func(w2 *work) { w2.Out, w2.Wide = "", "" })
 		return errStays
 	}
 	now := a.works.change(session, func(w2 *work) {
 		if w2.Account == w.Account && w2.Real == w.Real {
-			w2.Out = who
+			w2.Out, w2.Wide = who, who
 		}
 	})
-	if now.Out != who || !a.goesOut(now) {
+	if now.Wide != who || !a.goesOut(now) {
 		return errOther
 	}
 	return nil

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -154,16 +155,16 @@ func TestAnotherComputerKeepsItsRules(t *testing.T) {
 		want          string
 	}{
 		{claude, "reading in p", p, "", ""},
-		{claude, "a command in p", p, "true", ""},
+		{claude, "a command in p", p, "echo x", ""},
 		{mine, "reading in p", p, "", refused},
-		{mine, "a command in p", p, "true", refused},
+		{mine, "a command in p", p, "echo x", refused},
 		{mine, "p by its path", elsewhere, "cat ../work/p/x.txt", refused},
 		{unknown, "reading in p", p, "", refused},
-		{unknown, "a command in p", p, "true", refused},
+		{unknown, "a command in p", p, "echo x", refused},
 		{unknown, "p by its path", elsewhere, "cat ../work/p/x.txt", refused},
 		{unknown, "reading in the folder around it", work, "", ""},
 		{claude, "reading in q", q, "", asks},
-		{claude, "a command in q", q, "true", asks},
+		{claude, "a command in q", q, "echo x", asks},
 		{claude, "q by its path", elsewhere, "cat ../work/q/x.txt", asks},
 		{claude, "elsewhere", elsewhere, "cat x.txt", ""},
 		{claude, "sign-ins", filepath.Join(home, ".ssh"), "", refused},
@@ -198,9 +199,15 @@ func TestAnotherComputerKeepsItsRules(t *testing.T) {
 
 	// Always for a project counts here too, and a push where that is never allowed is
 	// refused.
-	s.yes = true
-	let(t, s.a, wire.Change{Folder: work, What: wire.Always, Allow: kinds.Land + "me/shop", To: wire.Yes})
 	merge := wire.Far{Do: wire.FarRun, Path: elsewhere, Command: "true || gh pr merge 3 -R me/shop", Kind: wire.Claude, Account: "Claude", Free: true}
+	if runtime.GOOS == "windows" { // its PowerShell has no ||; this does not run the merge either
+		merge.Command = "if ($false) { gh pr merge 3 -R me/shop }"
+	}
+	if s.step(t, merge); len(s.asked) != 1 || s.asked[0].Why != whyLand {
+		t.Errorf("before always: %q", s.reasons())
+	}
+	s.asked, s.yes = nil, true
+	let(t, s.a, wire.Change{Folder: work, What: wire.Always, Allow: kinds.Land + "me/shop", To: wire.Yes})
 	if _, err := s.step(t, merge); err != nil || len(s.asked) > 0 {
 		t.Errorf("after always: %v %q", err, s.reasons())
 	}
@@ -229,7 +236,7 @@ func TestARuleThatComesWhileItAsks(t *testing.T) {
 	if s.a.SetFar(false); s.a.Config().Far {
 		t.Fatal("it is still on")
 	}
-	if _, err := s.step(t, wire.Far{Do: wire.FarRun, Command: "true", Kind: wire.Claude, Account: "Claude", Free: true}); err != errFarOff {
+	if _, err := s.step(t, wire.Far{Do: wire.FarRun, Command: "echo x", Kind: wire.Claude, Account: "Claude", Free: true}); err != errFarOff {
 		t.Errorf("switched off: %v", err)
 	}
 }
@@ -241,7 +248,7 @@ func TestATurnThatEndsIsNoAnswer(t *testing.T) {
 	s.a.works.change("s", func(w *work) {
 		*w = work{Folder: filepath.Join(home, "work"), Account: "c", Place: wire.Sandbox}
 	})
-	if err := s.a.leave("s", "x", ""); err != errNoTurn || len(s.a.fars.stays) > 0 || s.a.works.get("s").Out != "" {
+	if err := s.a.leave("s", "x", "", false); err != errNoTurn || len(s.a.fars.stays) > 0 || s.a.works.get("s").Out != "" {
 		t.Errorf("%v, %v", err, s.a.fars.stays)
 	}
 }
