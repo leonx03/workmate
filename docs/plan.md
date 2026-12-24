@@ -141,13 +141,30 @@ A person still decides on:
 2. Reading or writing outside the folder of the session, in a folder below with rules of its own, and private files.
 3. Rights, skills and instructions, whether an account or model may work here, and what a private session wants to tell others, also as a memory.
 4. Another computer, and starting a session with less of a wall.
-5. Directly on the computer, a command that looks risky: deleting folders, unless they surely are in the folder of the session; throwing away work that is not committed, in your own folder; pushing by force or from your own folder; the rights of an administrator; settings of the system; something from the internet straight into a shell; publishing; and signing in to another machine.
+5. Directly on the computer, a command that looks risky: deleting folders, except [some of its own](#deleting-in-auto-mode); moving a folder that is not surely its own; throwing away work that is not committed, in your own folder; pushing by force or from your own folder; the rights of an administrator; settings of the system; something from the internet straight into a shell; publishing; and signing in to another machine.
 
 Auto mode gives more rights, so it is switched on in the window of that computer only. Any device can switch it off, and that counts at once. A session shows that it is in auto mode. It stays on until a person switches it off: a restart, another rule or a message from another session does not change it.
 
 It can still be off where you expect it, and then the page says why: who switched it off and when, that it is on for another account than the one at work (also if Workmate [chose that account](#models)), or that the folder has [rules of its own](#linking-folders) in which it is off.
 
 In the sandbox there is a wall, so there every command goes on. It can then also send what is in its copy to any site; set the internet to never if it must not. Directly on the computer Workmate reads only the text of a command, so a risky one can slip through. The auto modes of the agents themselves let another model of the provider judge each step. Workmate does not use those: own models have none, and the [rights per model](#yes-ask-first-or-never) would not hold for the judge.
+
+#### Deleting in auto mode
+
+Directly on the computer, a command that looks as if it deletes folders asks. So does one that writes this in another way, such as a program that does it, and one of which Workmate cannot tell what it deletes. **Only this goes on without a question**, and all of it must hold:
+
+- **The form.** The command is `rm`, `git rm` without force, or `Remove-Item`, by that name, with a few plain options. In a Unix shell a `cd` to a full path with `&&` can stand before it, and Codex may put its own shell around it. After it only other such deletions may delete.
+- **The paths** are written out: nothing that a shell fills in, no pattern, no `..`, no escape, and quotes only around a whole path. A path that is not full counts from the folder in which the command really runs. Claude Code tells that for each command in a Unix shell, because a `cd` stays for the next one, and Codex tells it too. If it is not known, as in PowerShell with Claude Code, only a full path will do.
+- **The place** is in the session's own copy of the folder, but not all of it. A session that works in the linked folder itself has no copy, so there it asks.
+- **What is there**, looked at just before: no link on the way, each name written as it is on the disk, nothing of git or Workmate, no repository in it or around it, no folder with rules of its own, also not its place in the copy, and no place of another session. On Windows and in PowerShell also no link in it. If there is more in it than can be looked through in five seconds, it asks.
+
+A command that only reads or says something, such as `grep` or `git commit`, may have a word for deleting in its text.
+
+**Temporary folders ask**, also if the session made them. Such a name can be of another session by now, and that cannot be told for sure.
+
+**Moving** a folder asks too, unless it is in the session's own copy by the same rules, or stays inside the folder of a session without a copy. Otherwise the work of others would go with the next deletion. A single file may be moved, as it may be deleted. Workmate has to be able to tell from the command what is moved, and before it may stand only programs that make a folder, delete, move, read or say something.
+
+This reads the text of a command and then looks at the disk. It is no wall: a program can hide what it deletes, and something else can change the disk between the look and the deletion.
 
 ### Yes, ask first, or never
 

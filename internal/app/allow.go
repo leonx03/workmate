@@ -115,10 +115,10 @@ func (a *App) hard(session string, w work, act agent.Action) bool {
 	switch own := w.Dir == "" || w.Dir == w.Folder; { // the user's own files, and not a copy
 	case kinds.Hard(c), own && kinds.Loses(c):
 		return true
-	case kinds.Pushes(c):
-		return own && a.mayPush(w) != wire.Yes || a.mayPush(w) == wire.No
+	case kinds.Pushes(c) && (own && a.mayPush(w) != wire.Yes || a.mayPush(w) == wire.No):
+		return true
 	}
-	return kinds.Deletes(c) && len(a.kindsOf(session, act)) == 0 // unless it surely stays in the folder
+	return kinds.Deletes(c) && !a.clears(session, w, act) || a.takes(session, w, act)
 }
 
 // granted reports whether a person approved all of these kinds, for this

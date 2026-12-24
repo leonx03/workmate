@@ -732,9 +732,8 @@ func ByAuto(k string) bool {
 const begins = `(?:^|[\s;&|("'` + "`" + `/\\])`
 
 var (
-	deletes = regexp.MustCompile(`(?is)` + begins + `(?:rm|ri|remove-item)\b[^;&|]*\s-[a-z]*r|\brm\b[^;&|]*\s--recursive|` + begins + `(?:rmdir|rd|del|erase)\b[^;&|]*\s/s|\bfind\b.*(?:-delete|-exec\w*\s+rm)\b|\bxargs\b.*\brm\b|\brsync\b.*--del|\brobocopy\b.*/(?:mir|purge)|\brmtree\b`)
-	loses   = regexp.MustCompile(`(?is)\bgit\b[^;&|]*\s(?:reset\b[^;&|]*--(?:hard|merge)|clean\b|restore\b|checkout\b[^;&|]*\s(?:--|\.|-f|--force)(?:\s|$)|stash\s+(?:drop|clear)|branch\b[^;&|]*\s(?-i:-D)\b)`)
-	hard    = regexp.MustCompile(`(?is)` + strings.Join([]string{
+	loses = regexp.MustCompile(`(?is)\bgit\b[^;&|]*\s(?:reset\b[^;&|]*--(?:hard|merge)|clean\b|restore\b|checkout\b[^;&|]*\s(?:--|\.|-f|--force)(?:\s|$)|stash\s+(?:drop|clear)|branch\b[^;&|]*\s(?-i:-D)\b)`)
+	hard  = regexp.MustCompile(`(?is)` + strings.Join([]string{
 		// what is on a server is replaced or gone
 		`\bgit\b[^;&|]*\s(?:push|send-pack)\b[^;&|]*\s(?:-[a-z]*[fd]\b|--force|--mirror|--delete|--prune|\+\S|:\S)`,
 		// the rights of an administrator
@@ -760,13 +759,11 @@ var (
 	}, "|"))
 )
 
-// Deletes, Loses and Hard report whether a command looks as if it deletes whole
-// folders, as if it throws away work that is not committed, and as if it does
-// something else that a person should see first, also in auto mode. They read
-// the text only, so a command can hide it.
-func Deletes(command string) bool { return deletes.MatchString(command) }
-func Loses(command string) bool   { return loses.MatchString(command) }
-func Hard(command string) bool    { return hard.MatchString(command) }
+// Loses and Hard report whether a command looks as if it throws away work that
+// is not committed, and as if it does something else that a person should see
+// first, also in auto mode. They read the text only, so a command can hide it.
+func Loses(command string) bool { return loses.MatchString(command) }
+func Hard(command string) bool  { return hard.MatchString(command) }
 
 // Pushes and Merges report whether a command looks as if it does that. An
 // agent that wants to can hide it.
