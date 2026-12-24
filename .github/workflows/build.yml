@@ -13,7 +13,18 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with: {go-version-file: go.mod}
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-4-dev libwebkitgtk-6.0-dev xvfb dbus-x11
+      - name: Packages
+        # The mirror of GitHub is sometimes so slow that this took 15 minutes. It
+        # takes seconds, so after 90 the rest comes from Ubuntu itself.
+        run: |
+          list="libgtk-4-dev libwebkitgtk-6.0-dev xvfb dbus-x11"
+          fetch="apt-get update -qq && apt-get install -y -qq --download-only $list"
+          sudo timeout -k 5 90 sh -c "$fetch" || {
+            echo "::warning::The mirror is slow or fails, so another one is used"
+            grep -rl azure.archive.ubuntu.com /etc/apt | xargs -r sudo sed -i 's/azure\.archive\.ubuntu\.com/archive.ubuntu.com/g'
+            sudo sh -c "$fetch"
+          }
+          sudo apt-get install -y -qq $list
       - run: test -z "$(gofmt -l .)" && go vet ./... && go vet -tags check ./check
       # Without -count=1, Go looks up every file that a test touched, to see if
       # it may keep the result. Those are millions, and on Windows that takes
@@ -66,7 +77,7 @@ jobs:
         if: matrix.part == 'page'
         run: NODE_PATH=$(npm root -g) node check/look.js
       - name: Quick check
-        run: NODE_PATH=$(npm root -g) go test -count=1 -timeout 20m -tags check ${{ matrix.tests }} -v ./check 2>&1 | grep -vE '^20'
+        run: NODE_PATH=$(npm root -g) go test -count=1 -timeout 20m -tags check ${{ matrix.tests }} -v ./check 2>&1 | grep --line-buffered -vE '^20'
         shell: bash
       - uses: actions/upload-artifact@v4
         if: always() && matrix.part == 'page'
@@ -122,3 +133,11 @@ jobs:
           }
       - uses: actions/upload-artifact@v4
         with: {name: workmate-windows, path: bin/}
+      - name: The desktop
+        # After the upload: this runs the program of somebody else, and nothing
+        # that it could change may end up in what people download.
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          go test -count=1 -run 'TestWindows|TestConsole|TestTied|TestResident' -v ./internal/desk
+          go test -tags check -run 'TestDesk$' -v ./check

@@ -280,6 +280,8 @@ func TestOnlyACleanCutGoesOn(t *testing.T) {
 		"a file being read":   {evs: []wire.Event{tool("Read")}, cut: wire.CutOff, goes: true},
 		"a command":           {evs: []wire.Event{tool("Bash")}, cut: wire.CutOpen},
 		"a tool of Workmate":  {evs: []wire.Event{tool("mcp__workmate__push")}, cut: wire.CutOpen},
+		"a step on a desktop": {evs: []wire.Event{tool(wire.DeskUse)}, cut: wire.CutOpen},
+		"after such a step":   {evs: []wire.Event{tool(wire.DeskUse), ok}, cut: wire.CutOpen},
 		"a question":          {evs: []wire.Event{{Kind: wire.Ask, ID: "q"}}, cut: wire.CutOpen},
 		"in the background":   {evs: []wire.Event{tool("Bash"), {Kind: wire.Result, ID: "t", OK: true, Behind: true}}, cut: wire.CutOpen},
 		"an older app":        {old: true, cut: wire.CutOpen},

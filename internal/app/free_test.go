@@ -96,7 +96,8 @@ func TestAllCommandsMeansAll(t *testing.T) {
 	// It is on now. The tool of Workmate to read goes by the same.
 	reads := func(path string) (string, bool) {
 		in, _ := json.Marshal(map[string]string{"path": filepath.FromSlash(path), "reason": "x"})
-		return a.call("s", "read_outside", in)
+		got := a.call("s", "read_outside", in)
+		return got.Text, got.OK
 	}
 	if text, ok := reads(outside); !ok || text != "x" {
 		t.Errorf("read_outside: %s", text)
@@ -176,13 +177,13 @@ func TestAllCommandsGivesNoOtherRights(t *testing.T) {
 		"propose_setup": `{"reason":"x","changes":[{"what":"push","to":"no"}]}`,
 		"propose_note":  `{"kind":"instructions","text":"x","reason":"x"}`,
 	} {
-		if text, ok := a.call("s", tool, json.RawMessage(in)); ok || !strings.Contains(text, "did not approve") {
-			t.Errorf("%s: %s", tool, text)
+		if got := a.call("s", tool, json.RawMessage(in)); got.OK || !strings.Contains(got.Text, "did not approve") {
+			t.Errorf("%s: %s", tool, got.Text)
 		}
 	}
 	for _, kind := range []string{wire.Skill, wire.MemoryNote} {
-		if text, ok := a.call("s", "propose_note", json.RawMessage(`{"kind":"`+kind+`","name":"x","about":"x","text":"x","reason":"x"}`)); ok || !strings.Contains(text, "did not approve") {
-			t.Errorf("a %s: %s", kind, text)
+		if got := a.call("s", "propose_note", json.RawMessage(`{"kind":"`+kind+`","name":"x","about":"x","text":"x","reason":"x"}`)); got.OK || !strings.Contains(got.Text, "did not approve") {
+			t.Errorf("a %s: %s", kind, got.Text)
 		}
 	}
 	if len(*wrote) > 0 {

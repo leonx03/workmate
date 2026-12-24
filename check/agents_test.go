@@ -3,7 +3,12 @@
 package check
 
 import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"image"
+	"image/jpeg"
 	"image/png"
 	"net"
 	"os"
@@ -306,6 +311,66 @@ func TestAgents(t *testing.T) {
 			h.Close()
 			if runtime.GOOS == "windows" {
 				time.Sleep(time.Second) // for the files to be let go
+			}
+		})
+	}
+}
+
+// drawn is a real JPEG, because the agents look whether it is one.
+func drawn(width, height int) []byte {
+	m := image.NewGray(image.Rect(0, 0, width, height))
+	for i := range m.Pix {
+		m.Pix[i] = byte(i * i >> 7)
+	}
+	var b bytes.Buffer
+	jpeg.Encode(&b, m, nil)
+	return b.Bytes()
+}
+
+// TestPictures lets a tool of Workmate give a picture to a model, through the
+// real Claude Code and the real Codex. The picture reaches the model and
+// nothing else.
+func TestPictures(t *testing.T) {
+	folder := t.TempDir()
+	url := fakeModel(t, folder)
+	made := bytes.NewBuffer(drawn(640, 400))
+	inside := base64.StdEncoding.EncodeToString(made.Bytes())[3000:3040]
+	for _, c := range []struct {
+		account    agent.Account
+		model, ask string
+	}{{ownModels(t, url), "own-model", "call: show {}"}, {openAI(t, url), "gpt-6-sol", "look: show {}"}} {
+		t.Run(c.account.Kind, func(t *testing.T) {
+			events := make(chan wire.Event, 1000)
+			h := &agent.Host{Emit: func(_ string, ev wire.Event) { events <- ev },
+				Tools: []agent.Tool{{Name: "show", Description: "Shows a picture.", Input: map[string]any{"type": "object", "properties": map[string]any{}}, Pictures: true}},
+				Call: func(string, string, json.RawMessage) agent.Reply {
+					return agent.Reply{Text: "here it is", OK: true, Image: made.Bytes()}
+				}}
+			defer h.Close()
+			job := agent.Job{Session: "s", Folder: folder, Account: c.account, Model: c.model}
+			if err := h.Send(job, c.ask); err != nil {
+				t.Fatal(err)
+			}
+			said, late := "", time.After(40*time.Second)
+			for done := false; !done; {
+				select {
+				case ev := <-events:
+					if b, _ := json.Marshal(ev); bytes.Contains(b, []byte(inside)) || len(b) > 20<<10 {
+						t.Errorf("the picture is in an event: %.300s", b)
+					}
+					if ev.Kind == wire.Text {
+						said += ev.Text
+					}
+					if ev.Kind == wire.Stopped {
+						t.Fatal(ev.Text)
+					}
+					done = ev.Kind == wire.Done
+				case <-late:
+					t.Fatalf("no answer; so far: %.500s", said)
+				}
+			}
+			if want := fmt.Sprintf("I see a picture of %d bytes", made.Len()); !strings.Contains(said, want) {
+				t.Errorf("%.500q, without %q", said, want)
 			}
 		})
 	}

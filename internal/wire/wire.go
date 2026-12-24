@@ -84,11 +84,12 @@ type Event struct {
 	Why      string   `json:"why,omitempty"`   // of an Ask: the reason that it asks, in one plain sentence
 	Keep     string   `json:"keep,omitempty"`  // of an Answer: how long the kinds are approved, if not once
 	Turn     *Turn    `json:"turn,omitempty"`
-	Role     string   `json:"role,omitempty"`   // of a session that leads others
-	From     string   `json:"from,omitempty"`   // the session that a message comes from, if not from a person
-	About    int64    `json:"about,omitempty"`  // of a report: the Seq of the message in From that it is about
-	Cut      string   `json:"cut,omitempty"`    // of a Stopped: a turn was cut off, and how; of a User: that turn goes on with this
-	Behind   bool     `json:"behind,omitempty"` // of a Tool or Result: a command that goes on in the background
+	Minutes  int      `json:"minutes,omitempty"` // of an Answer about the desktop: how long
+	Role     string   `json:"role,omitempty"`    // of a session that leads others
+	From     string   `json:"from,omitempty"`    // the session that a message comes from, if not from a person
+	About    int64    `json:"about,omitempty"`   // of a report: the Seq of the message in From that it is about
+	Cut      string   `json:"cut,omitempty"`     // of a Stopped: a turn was cut off, and how; of a User: that turn goes on with this
+	Behind   bool     `json:"behind,omitempty"`  // of a Tool or Result: a command that goes on in the background
 	Tasks    []Task   `json:"tasks,omitempty"`
 	Files    []File   `json:"files,omitempty"` // that a person added to a message
 
@@ -376,6 +377,7 @@ type Command struct {
 	Text    string   `json:"text,omitempty"`
 	OK      bool     `json:"ok,omitempty"`
 	Keep    string   `json:"keep,omitempty"`
+	Minutes int      `json:"minutes,omitempty"`
 	Place   string   `json:"place,omitempty"`
 	Cut     *Cut     `json:"cut,omitempty"`
 	Far     *Far     `json:"far,omitempty"`
@@ -383,6 +385,49 @@ type Command struct {
 	Only    []string `json:"only,omitempty"`  // of a stop: the messages that it is about, each as in a Got; empty is all that the session does
 	Files   []File   `json:"files,omitempty"` // with a message; the app fetches what is in them
 }
+
+// UseDesk is the Command about the desktop that a session uses. Text is one of
+// the words below.
+const (
+	UseDesk    = "desk"
+	DeskStop   = "stop"
+	DeskResume = "resume" // after a person used the mouse
+	DeskSkip   = "skip"   // the step that waits for a click at the computer
+	DeskTake   = "take"   // from the session that has it now
+)
+
+// DeskTool is the Tool of the question about the desktop, and DeskUse that of
+// each use of it.
+const (
+	DeskTool = "Desk"
+	DeskUse  = "mcp__workmate__use_desktop"
+)
+
+// DeskTimes are the minutes that a person can approve.
+var DeskTimes = []int{10, 30}
+
+// Desktop is how a session uses the desktop of its computer. The server keeps
+// it in memory only, with the last picture.
+type Desktop struct {
+	Program string `json:"program"`
+	Task    string `json:"task"`
+	Now     string `json:"now,omitempty"`  // what it does
+	Until   int64  `json:"until"`          // Unix milliseconds
+	State   string `json:"state"`          // one of the states below; empty means that it is over
+	By      string `json:"by,omitempty"`   // with DeskTaken: the session that has it
+	Shot    int64  `json:"shot,omitempty"` // number of the last picture; the server gives it
+}
+
+// States of a Desktop.
+const (
+	DeskLive   = "live"
+	DeskPaused = "paused" // a person uses the mouse or keyboard
+	DeskStuck  = "stuck"  // the last steps changed nothing
+	DeskReview = "review" // DeskDive wants a click at the computer itself
+	DeskTaken  = "taken"  // by another session
+	DeskOver   = "over"   // the time
+	DeskEnded  = "ended"  // by a person
+)
 
 // What a session can do on another computer, or on its own outside its folder.
 const (
@@ -538,8 +583,8 @@ type Folder struct {
 
 	// What a person set in this folder. All else follows the folder around it, or
 	// the setting of the computer, but is filled in above, so that nobody has to
-	// know this to read the rights. Per account: Who, Write, Run, Net, Push and
-	// Auto. Under the empty name: Others, and Place with Sandbox and Direct behind
+	// know this to read the rights. Per account: Who, Write, Run, Net, Push,
+	// Desk and Auto. Under the empty name: Others, and Place with Sandbox and Direct behind
 	// it as they were chosen, because the setting can allow less than that.
 	Set map[string][]string `json:"set,omitempty"`
 }
@@ -572,6 +617,7 @@ type Rule struct {
 	Run   string `json:"run"`
 	Net   string `json:"net"`
 	Push  string `json:"push"`
+	Desk  string `json:"desk,omitempty"` // see the screen and use the mouse and keyboard: ask, or no, which empty is too
 }
 
 // What a Change can be about.
@@ -582,6 +628,7 @@ const (
 	Run   = "run"
 	Net   = "net"
 	Push  = "push"
+	Desk  = "desk"  // the desktop of the computer: ask or no
 	VPN   = "vpn"   // sandboxes in the folder go through the VPN: yes or no
 	Repo  = "repo"  // a repository on GitHub that belongs to the folder: yes or no
 	Local = "local" // the work stays on this computer, away from GitHub: yes or no
@@ -719,6 +766,7 @@ type Model struct {
 	Size    int      `json:"size,omitempty"`    // of its window in tokens, if its server says so
 	Older   bool     `json:"older,omitempty"`   // there is a newer one of its family
 	Images  string   `json:"images,omitempty"`  // Yes or No: whether it can see images; empty if nobody says so
+	Sees    bool     `json:"sees,omitempty"`    // it can read pictures; about an own model, a person said so
 }
 
 // Limit is how much of a plan is used up in one period.
@@ -766,6 +814,8 @@ type State struct {
 	Rooms     map[string]Room  `json:"rooms,omitempty"`  // by kind of account and model, as in "claude/opus"
 	Starts    map[string]Start `json:"starts,omitempty"` // by the name of the folder
 	Notes     []Note           `json:"notes"`            // without their texts
+
+	Desktops map[string]Desktop `json:"desktops,omitempty"` // by session
 }
 
 // Peer is who is at the other end of a connection. The network vouches for

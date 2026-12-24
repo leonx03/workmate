@@ -206,6 +206,44 @@ func TestTakingARuleAway(t *testing.T) {
 	}
 }
 
+// No setting gives the desktop to anybody. What a person set follows in the
+// folders in it, and taking it away takes it from all of them.
+func TestTheDesktopIsARuleOfAFolder(t *testing.T) {
+	for _, mode := range []string{wire.ModeAuto, wire.ModeAsk, wire.ModeSandbox} {
+		s := setting(mode, true)
+		list := Fill([]wire.Folder{{Path: "/w"}, {Path: "/w/in"}, {Path: "/w/own"}}, s)
+		step := func(folder, to string, more bool, want ...string) {
+			t.Helper()
+			c := wire.Change{Folder: folder, Account: "a", What: wire.Desk, To: to}
+			now, _, err := Apply(list, c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			now = Loosen(Fill(now, s), s, c)
+			if got := Wider(list, now); got != more {
+				t.Errorf("%s: %s in %s gives more: %v", mode, to, folder, got)
+			}
+			list = now
+			for i, l := range want {
+				if got := level(&list[i], "a", wire.Desk); got != l || level(&list[i], "b", wire.Desk) != wire.No {
+					t.Errorf("%s: after %q in %s: %s in %s", mode, to, folder, got, list[i].Path)
+				}
+			}
+		}
+		step("/w/own", wire.No, false, wire.No, wire.No, wire.No)
+		step("/w", wire.Asks, true, wire.Asks, wire.Asks, wire.No)
+		step("/w/in", wire.Asks, false, wire.Asks, wire.Asks, wire.No)
+		if Marked(&list[1], "a", wire.Desk) {
+			t.Errorf("%s: what is the same is a rule", mode)
+		}
+		step("/w/own", "", true, wire.Asks, wire.Asks, wire.Asks)
+		step("/w", wire.No, false, wire.No, wire.No, wire.No)
+		if _, _, err := Apply(list, wire.Change{Folder: "/w", Account: "a", What: wire.Desk, To: wire.Yes}); err == nil {
+			t.Errorf("%s: it goes on by itself", mode)
+		}
+	}
+}
+
 // A folder that is only for some accounts stays that for one that comes later.
 func TestAFolderForSomeAccounts(t *testing.T) {
 	only := func(root bool) []wire.Folder {
@@ -266,6 +304,10 @@ func made(r *rand.Rand, s Setting) []wire.Folder {
 				if r.IntN(2) == 0 {
 					f.Always[id] = append(f.Always[id], kinds.Auto)
 				}
+			}
+			if x, in := f.Who[id]; in {
+				x.Desk = some("", "", wire.Asks)
+				f.Who[id] = x
 			}
 			if r.IntN(4) == 0 {
 				f.Models[id] = map[string]string{"m": some(wire.Yes, wire.Asks, wire.No)}
@@ -345,6 +387,9 @@ func gained(was, now []wire.Folder, s Setting) string {
 					return fmt.Sprintf("%s: %s in %s: %s, was %s", id, what, f.Path, b, a)
 				}
 			}
+			if a, b := level(old, id, wire.Desk), level(f, id, wire.Desk); a != b {
+				return fmt.Sprintf("%s: the desktop in %s: %s, was %s", id, f.Path, b, a)
+			}
 			if GoesOn(f, id) && !(slices.Contains(old.Always[id], kinds.Any) && level(old, id, wire.Run) != wire.Asks && level(old, id, wire.Write) != wire.Asks) {
 				return id + " goes on in " + f.Path
 			}
@@ -369,6 +414,9 @@ func opened(was, now []wire.Folder, s Setting) string {
 				if a := level(old, id, what); a == wire.No && level(f, id, what) != wire.No {
 					return id + ": " + what + " in " + path.Base(f.Path)
 				}
+			}
+			if a, b := level(old, id, wire.Desk), level(f, id, wire.Desk); a != b {
+				return id + ": the desktop in " + f.Path + ": " + b
 			}
 			if Level(old, id, "m") == wire.No && Level(f, id, "m") != wire.No {
 				return id + ": a model in " + f.Path

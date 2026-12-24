@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,6 +28,7 @@ type Desktop struct {
 	PickFile   func(title string) (string, error) // the same
 	LoginURL   func() string                      // of the network, while it needs one
 	OpenLogin  func()
+	Shield     func(on bool)    // leaves the window out of pictures of the screen, as far as the system does that
 	Open       func(url string) // in the browser
 }
 
@@ -36,6 +39,9 @@ var answerPath = regexp.MustCompile(`^/api/sessions/([a-z0-9]+)/answer$`)
 // Window serves the page to the app's own window. It must never be put on a
 // port: whoever reaches it can approve what the agents here ask.
 func (a *App) Window(d Desktop) http.Handler {
+	a.desks.mu.Lock()
+	a.desks.shield = d.Shield
+	a.desks.mu.Unlock()
 	mux := http.NewServeMux()
 	page := web.Handler(true)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -63,9 +69,15 @@ func (a *App) Window(d Desktop) http.Handler {
 				ID   string
 				OK   bool
 				Keep string
+
+				Minutes int
 			}
 			if json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q) != nil {
 				http.Error(w, "unreadable request", http.StatusBadRequest)
+				return
+			}
+			if q.OK && a.guarded() {
+				http.Error(w, "a session uses this computer now and could press this itself; approve it on another device", http.StatusForbidden)
 				return
 			}
 			if q.OK && q.Keep != "" {
@@ -76,10 +88,10 @@ func (a *App) Window(d Desktop) http.Handler {
 			}
 			if a.farWindow(r.Context(), m[1], q.ID, q.OK) {
 				w.WriteHeader(http.StatusNoContent)
-			} else if !a.answered(m[1], q.ID, q.OK, true) {
+			} else if !a.answeredFor(m[1], q.ID, q.OK, true, q.Minutes) {
 				http.Error(w, "this question is not open on this computer; answer it on a phone, or in the window of the computer it is about", http.StatusConflict)
 			} else {
-				a.record(m[1], wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, Keep: q.Keep, By: a.Config().Name, At: time.Now().UnixMilli()})
+				a.record(m[1], wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, Keep: q.Keep, Minutes: q.Minutes, By: a.Config().Name, At: time.Now().UnixMilli()})
 				w.WriteHeader(http.StatusNoContent)
 			}
 			return
@@ -96,7 +108,7 @@ func (a *App) Window(d Desktop) http.Handler {
 	}
 	mux.HandleFunc("GET /app/status", func(w http.ResponseWriter, r *http.Request) {
 		cfg := a.Config()
-		json.NewEncoder(w).Encode(map[string]any{"page": web.Page, "server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "mode": known(cfg.Mode), "chosen": cfg.Chosen, "folders": cfg.Folders, "sandbox": a.sandboxState(), "vpn": a.vpnState(), "repos": a.repoState(), "git": a.withGit(),
+		json.NewEncoder(w).Encode(map[string]any{"page": web.Page, "server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "desk": a.deskState(), "mode": known(cfg.Mode), "chosen": cfg.Chosen, "folders": cfg.Folders, "sandbox": a.sandboxState(), "vpn": a.vpnState(), "repos": a.repoState(), "git": a.withGit(),
 			"link": a.LinkState(), "working": a.working(), "problem": a.LinkProblem(), "login": d.LoginURL() != "", "accounts": a.accounts(), "starts": a.starts(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())})
 	})
 	mux.HandleFunc("POST /app/accounts", func(w http.ResponseWriter, r *http.Request) {
@@ -204,6 +216,38 @@ func (a *App) Window(d Desktop) http.Handler {
 			return
 		}
 		fail(w, a.SetFar(q.On))
+	})
+	mux.HandleFunc("POST /app/desk", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ On bool }
+		if json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q) != nil {
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		if q.On && a.guarded() {
+			http.Error(w, "a session uses this computer now", http.StatusForbidden)
+			return
+		}
+		fail(w, a.SetDesk(q.On))
+	})
+	mux.HandleFunc("POST /app/desk/stop", func(w http.ResponseWriter, r *http.Request) {
+		a.desks.mu.Lock()
+		t := a.desks.task
+		a.desks.mu.Unlock()
+		if t != nil {
+			a.deskWord(t.session, wire.DeskStop)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /app/accounts/{id}/sees", func(w http.ResponseWriter, r *http.Request) {
+		var q struct {
+			Model string
+			On    bool
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q) != nil {
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		fail(w, a.SetSees(r.PathValue("id"), q.Model, q.On))
 	})
 	mux.HandleFunc("POST /app/file", func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ Session, ID, Name string }
@@ -374,7 +418,15 @@ func (a *App) Window(d Desktop) http.Handler {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Write(b)
 	})
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Whoever has the mouse of this computer could be an agent. Only these
+		// go on then; each of them takes something away or changes nothing.
+		if a.guarded() && strings.HasPrefix(r.URL.Path, "/app/") && r.Method != http.MethodGet && !slices.Contains([]string{"/app/desk", "/app/desk/stop", "/app/live"}, r.URL.Path) {
+			http.Error(w, "a session uses this computer now and could press this itself; stop it first, or do this on another device", http.StatusForbidden)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 // liveFeed is the stream of the server for one view of the window.

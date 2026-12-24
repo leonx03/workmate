@@ -58,6 +58,7 @@ func run() error {
 			return core.Window(app.Desktop{
 				LoginURL:  node.Login,
 				Open:      func(url string) { ui.Browser.OpenURL(url) },
+				Shield:    func(on bool) { window.SetContentProtection(on) },
 				OpenLogin: func() { ui.Browser.OpenURL(node.Login()) },
 				PickFolder: func(title string) (string, error) {
 					return ui.Dialog.OpenFile().SetTitle(title).ShowHiddenFiles(true).CanChooseDirectories(true).
@@ -99,7 +100,7 @@ func run() error {
 	})
 	menu := ui.NewMenu()
 	menu.Add("Open Workmate").OnClick(func(*application.Context) { show() })
-	menu.Add("Quit").OnClick(func(*application.Context) { quitting.Store(true); ui.Quit() })
+	menu.Add("Quit").OnClick(func(*application.Context) { quitting.Store(true); core.Quit(); ui.Quit() })
 	tray := ui.SystemTray.New()
 	tray.SetIcon(icon)
 	tray.SetTooltip("Workmate")
@@ -110,6 +111,7 @@ func run() error {
 		measure(started, ui)
 	}
 	err = ui.Run()
+	core.Quit() // it can also end without the tray
 	cancel()
 	<-done
 	return err

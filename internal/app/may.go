@@ -50,6 +50,11 @@ func (a *App) ask(ctx context.Context, session string, ev wire.Event) bool {
 
 // answered gives an answer to whoever asked: Workmate or the agent.
 func (a *App) answered(session, id string, ok, here bool) bool {
+	return a.answeredFor(session, id, ok, here, 0)
+}
+
+// answeredFor is answered with the time that the person chose.
+func (a *App) answeredFor(session, id string, ok, here bool, minutes int) bool {
 	lost := ok && a.outbox.broken()
 	ok = ok && !lost
 	a.mu.Lock()
@@ -66,13 +71,14 @@ func (a *App) answered(session, id string, ok, here bool) bool {
 	if lost {
 		return a.opt.Agent.Lose(session, id)
 	}
-	return a.opt.Agent.Answer(session, id, ok, here)
+	return a.opt.Agent.AnswerFor(session, id, ok, here, minutes)
 }
 
 // interrupt stops what a session does, also if that is waiting for an answer.
 // With names, only the turns of those messages stop; a question before the turn
 // of another one stays.
 func (a *App) interrupt(session string, only ...string) {
+	a.deskTurn(session, true) // also with names: who presses Stop wants the mouse to rest
 	if len(only) > 0 {
 		for _, id := range a.opt.Agent.Interrupt(session, only...) {
 			a.settle(session, id)

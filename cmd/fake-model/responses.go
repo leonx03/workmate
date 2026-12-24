@@ -42,6 +42,16 @@ func responses(w http.ResponseWriter, r *http.Request) {
 	}
 	var item map[string]any
 	text := strings.TrimSpace(plain(last.Content))
+	for i, results := len(req.Input)-1, 0; i >= 0 && results < 2; i-- {
+		if strings.HasSuffix(req.Input[i].Type, "_output") {
+			results++
+		} else if req.Input[i].Role == "user" {
+			if now, more := stage(strings.TrimSpace(plain(req.Input[i].Content)), results); more && (results > 0 || i == len(req.Input)-1) {
+				text = now
+			}
+			break
+		}
+	}
 	if c, ok := strings.CutPrefix(text, "run with: "); ok { // the program that a model may choose as its shell
 		shell, c, _ := strings.Cut(c, " ")
 		arg, _ := json.Marshal(map[string]any{"cmd": c, "shell": shell, "login": false})
@@ -57,6 +67,9 @@ func responses(w http.ResponseWriter, r *http.Request) {
 	} else if c, ok := strings.CutPrefix(text, "call: "); ok {
 		name, in, _ := strings.Cut(c, " ")
 		item = use("exec", "text(JSON.stringify(await tools."+name+"("+in+")))")
+	} else if c, ok := strings.CutPrefix(text, "look: "); ok { // a tool that may give a picture
+		name, in, _ := strings.Cut(c, " ")
+		item = use("exec", "const r = await tools."+name+"("+in+"); const at = r.lastIndexOf('data:image/'); text(at < 0 ? r : r.slice(0, at)); if (at >= 0) image(r.slice(at).trim())")
 	} else if c, ok := strings.CutPrefix(text, "agent with: "); ok {
 		model, prompt, _ := strings.Cut(c, " ")
 		arg, _ := json.Marshal(map[string]any{"task_name": "part", "message": prompt, "model": model, "fork_turns": "none"})
@@ -86,7 +99,7 @@ func responses(w http.ResponseWriter, r *http.Request) {
 	} else if text == "which model?" {
 		item = say(req.Model + ", effort " + req.Reasoning.Effort)
 	} else if last.Type != "message" {
-		item = say("The tool said: " + string(last.Output))
+		item = say("The tool said: " + told(last.Output))
 	} else {
 		item = say("You said: " + text)
 	}
@@ -110,4 +123,9 @@ func responses(w http.ResponseWriter, r *http.Request) {
 	send("response.output_item.done", map[string]any{"output_index": 0, "item": item})
 	send("response.completed", map[string]any{"response": map[string]any{"id": "resp_" + id,
 		"usage": map[string]any{"input_tokens": len(body) / 4, "output_tokens": said, "total_tokens": len(body)/4 + said}}})
+}
+
+// told is what a tool gave back, with a picture as a few words.
+func told(output json.RawMessage) string {
+	return pictured.ReplaceAllString(string(output), `""`) + picture(output)
 }

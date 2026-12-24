@@ -20,14 +20,22 @@ import (
 
 // computer starts an app whose agent takes a message and never answers, so that
 // its sessions stay at work.
-func (n *network) computer(name string) *App {
+func (n *network) computer(name string) *App { return n.computerWith(name, nil) }
+
+func (n *network) computerWith(name string, d Desk) *App {
 	dir, err := filepath.EvalSymlinks(n.t.TempDir())
 	if err != nil {
 		n.t.Fatal(err)
 	}
+	a, _ := n.boot(name, dir, d)
+	return a
+}
+
+// boot starts the app on its folder, also once more after a stop.
+func (n *network) boot(name, dir string, d Desk) (a *App, stop func()) {
 	quiet := filepath.Join(dir, "claude")
 	os.WriteFile(quiet, []byte("#!/bin/sh\nexec cat >/dev/null\n"), 0o700)
-	a, err := Open(Options{Dir: filepath.Join(dir, "app"), Client: &http.Client{Transport: peer{name, n.url}}, Agent: &agent.Host{Claude: quiet}})
+	a, err := Open(Options{Dir: filepath.Join(dir, "app"), Client: &http.Client{Transport: peer{name, n.url}}, Agent: &agent.Host{Claude: quiet}, Desk: d})
 	if err != nil {
 		n.t.Fatal(err)
 	}
@@ -36,8 +44,7 @@ func (n *network) computer(name string) *App {
 		c.Name = name
 		c.Accounts = []agent.Account{{ID: "c", Name: "Seat", Kind: wire.Claude, Dir: folder(n.t, dir, "seat")}, {ID: "o", Name: "Mine", Kind: wire.Own, URL: "http://127.0.0.1:1"}}
 	})
-	n.run(a)
-	return a
+	return a, n.run(a)
 }
 
 // session starts one that stays at work.
@@ -93,7 +100,7 @@ type result struct {
 func use(a *App, session, tool string, in map[string]any) chan result {
 	out := make(chan result, 1)
 	b, _ := json.Marshal(in)
-	go func() { text, ok := a.call(session, tool, b); out <- result{text, ok} }()
+	go func() { got := a.call(session, tool, b); out <- result{got.Text, got.OK} }()
 	return out
 }
 

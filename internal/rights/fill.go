@@ -25,7 +25,7 @@ type Setting struct {
 
 // marks are what can be set for an account. Auto goes by the others, so it is
 // the last.
-var marks = []string{wire.Who, wire.Write, wire.Run, wire.Net, wire.Push, wire.Auto}
+var marks = []string{wire.Who, wire.Write, wire.Run, wire.Net, wire.Push, wire.Desk, wire.Auto}
 
 // follow before a mark says that a person took it away. Fill takes that out.
 const follow = "-"
@@ -129,6 +129,8 @@ func level(f *wire.Folder, account, what string) string {
 		return use(r)
 	case wire.Auto:
 		return yesNo(slices.Contains(f.Always[account], kinds.Auto))
+	case wire.Desk:
+		return cmp.Or(r.Desk, wire.No)
 	}
 	return *field(&r, what)
 }
@@ -153,7 +155,7 @@ func set(f *wire.Folder, account, what, to string) {
 	}
 	r := Of(f, account)
 	*field(&r, what) = to
-	f.Who[account] = r
+	f.Who[account] = tidy(r)
 }
 
 // asks reports whether one of the four rights of an account is on ask.
@@ -174,6 +176,8 @@ func (s Setting) says(f *wire.Folder, what string) string {
 	switch {
 	case what == wire.Auto:
 		return yesNo(s.Mode == wire.ModeAuto)
+	case what == wire.Desk: // only a person gives it, in a folder
+		return wire.No
 	case s.Mode == wire.ModeAuto || s.Mode == wire.ModeSandbox:
 		return wire.Yes
 	case what == wire.Write || what == wire.Run:
@@ -318,7 +322,7 @@ func Keep(list []wire.Folder, s Setting) []wire.Folder {
 				switch {
 				case own && in && what == wire.Who && is == wire.Asks: // it reads there if nobody set it
 					mark(f, id, what)
-				case is == to && (is != wire.No || what == wire.Auto):
+				case is == to && (is != wire.No || what == wire.Auto || what == wire.Desk):
 				case asks && !in: // nobody set it, so it goes on as it was, and follows later
 				case asks && own && what == wire.Who && began(f, id):
 				default:
@@ -386,12 +390,12 @@ func closed(list []wire.Folder, f *wire.Folder, s Setting) bool {
 	return some && others
 }
 
-// Loosen takes the mark of a yes away again if it says the same as what would
+// Loosen takes the mark of a yes, or of the most that there is, away again if it says the same as what would
 // be there without it. Then it is no rule of the folder.
 func Loosen(list []wire.Folder, s Setting, c wire.Change) []wire.Folder {
 	what := c.What
 	switch {
-	case c.To != wire.Yes || c.Model != "":
+	case c.To != most(what) || c.Model != "":
 		return list
 	case what == wire.Always && (c.Allow == kinds.Auto || c.Allow == kinds.Any):
 		what = wire.Auto

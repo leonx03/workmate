@@ -238,6 +238,9 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 			a.refuse(c.Session, job.Message, err.Error())
 			return
 		}
+		if a.mayDesk(then()) == nil {
+			job.Tools = append(slices.Clone(job.Tools), deskTool)
+		}
 		var b *box.Box
 		var err error
 		var told func()
@@ -395,6 +398,7 @@ func ownBranch(session string) (name, branch string) {
 func (a *App) forget(ctx context.Context, c wire.Command) {
 	a.takeBack(c.Session) // nobody can answer or stop them any more
 	a.works.inOrder(c.Session, func() {
+		a.endDesk(c.Session, "", closedNow)
 		a.opt.Agent.Stop(c.Session)
 		a.sweepAdded()
 		w := a.works.get(c.Session)
@@ -539,6 +543,7 @@ func (a *App) notice(session string, ev wire.Event) {
 		w.mu.Lock()
 		w.fresh[session] = true
 		w.mu.Unlock()
+		a.deskTurn(session, false)
 		select {
 		case w.wake <- struct{}{}:
 		default:

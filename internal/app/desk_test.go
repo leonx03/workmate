@@ -1,0 +1,1255 @@
+//go:build !windows
+
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/desk"
+	"github.com/leonx03/workmate/internal/kinds"
+	"github.com/leonx03/workmate/internal/rights"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// madeUp is a desktop with three windows next to each other, each 100 wide:
+// Notes, Mail and Workmate itself. It writes down each step that gets through.
+type madeUp struct {
+	mu     sync.Mutex
+	later  time.Duration // that the clock is ahead
+	front  int
+	moved  int
+	steps  []desk.Step
+	runs   int // drivers now
+	most   int
+	state  string // that a driver is in
+	slow   bool   // a step takes until the driver closes
+	shield bool
+	shots  int
+	fixed  bool     // no program comes to the front
+	class  []string // of all windows
+}
+
+const screenText = "\xff\xd8\xff what was on the screen"
+
+var madeUpNames = []string{`C:\Apps\Notes.exe`, `C:\Apps\Mail.exe`, `C:\Apps\Workmate.exe`}
+
+func (m *madeUp) window(i int) desk.Window {
+	return desk.Window{ID: uintptr(i + 1), Program: desk.Program{Path: madeUpNames[i], Name: strings.TrimSuffix(filepath.Base(strings.ReplaceAll(madeUpNames[i], `\`, "/")), ".exe")}, Bounds: desk.Rect{X: i*100 + m.moved, Width: 100, Height: 100}, Classes: m.class}
+}
+func (m *madeUp) Here() bool                  { return true }
+func (m *madeUp) Fetch(context.Context) error { return nil }
+func (m *madeUp) Programs() ([]desk.Program, error) {
+	return []desk.Program{m.window(0).Program, m.window(1).Program, m.window(2).Program, {Path: `C:\Windows\System32\cmd.exe`, Name: "Prompt"}}, nil
+}
+func (m *madeUp) Front() (desk.Window, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.window(m.front), nil
+}
+func (m *madeUp) At(x, y int) (desk.Window, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.window(min(max(x/100, 0), 2)), nil
+}
+func (m *madeUp) Raise(p desk.Program) (desk.Window, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i, path := range madeUpNames {
+		if path == p.Path {
+			if !m.fixed {
+				m.front = i
+			}
+			return m.window(i), nil
+		}
+	}
+	return desk.Window{}, errors.New("not open")
+}
+func (m *madeUp) Now() time.Time {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return time.Now().Add(m.later)
+}
+func (m *madeUp) set(f func()) { m.mu.Lock(); defer m.mu.Unlock(); f() }
+func (m *madeUp) done() []desk.Step {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.steps)
+}
+func (m *madeUp) running() int { m.mu.Lock(); defer m.mu.Unlock(); return m.runs }
+
+type madeUpDriver struct {
+	m    *madeUp
+	once sync.Once
+	gone chan struct{}
+}
+
+func (m *madeUp) Start(context.Context) (DeskDriver, error) {
+	m.set(func() { m.runs++; m.most = max(m.most, m.runs); m.state = "running" })
+	return &madeUpDriver{m: m, gone: make(chan struct{})}, nil
+}
+func (d *madeUpDriver) halt() error {
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	if d.m.state != "running" {
+		return &desk.Halt{State: d.m.state}
+	}
+	return nil
+}
+func (d *madeUpDriver) Look(context.Context, desk.Rect) (desk.Picture, error) {
+	if err := d.halt(); err != nil {
+		return desk.Picture{}, err
+	}
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	d.m.shots++
+	return desk.Picture{JPEG: fmt.Append([]byte(screenText), d.m.shots), Width: 300, Height: 100, Bounds: desk.Rect{Width: 300, Height: 100}}, nil
+}
+func (d *madeUpDriver) Do(ctx context.Context, s desk.Step) error {
+	if err := d.halt(); err != nil {
+		return err
+	}
+	d.m.mu.Lock()
+	slow := d.m.slow
+	d.m.steps = append(d.m.steps, s)
+	d.m.mu.Unlock()
+	if slow {
+		select {
+		case <-d.gone:
+		case <-ctx.Done():
+		}
+		return errors.New("DeskDive stopped")
+	}
+	return nil
+}
+func (d *madeUpDriver) State(context.Context) (string, error) {
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	return d.m.state, nil
+}
+func (d *madeUpDriver) Close() {
+	d.once.Do(func() { close(d.gone); d.m.set(func() { d.m.runs-- }) })
+}
+
+func init() {
+	deskPace, deskBeat, deskEye = 40*time.Millisecond, 40*time.Millisecond, 5*time.Millisecond
+}
+
+type deskCase struct {
+	*network
+	t     *testing.T
+	phone *http.Client
+	a     *App
+	m     *madeUp
+	dir   string
+	id    string
+	win   http.Handler
+	home  string // of the app
+	stop  func() // ends the app
+}
+
+func newDesk(t *testing.T) *deskCase {
+	n, phone := newNetwork(t)
+	m := &madeUp{}
+	home, _ := filepath.EvalSymlinks(t.TempDir())
+	a, stop := n.boot("pc", home, m)
+	c := &deskCase{network: n, t: t, phone: phone, a: a, m: m, home: home, stop: stop, dir: folder(t, t.TempDir(), "shop")}
+	c.dir, _ = filepath.EvalSymlinks(c.dir)
+	c.win = a.Window(Desktop{LoginURL: func() string { return "" }, Shield: func(on bool) { m.set(func() { m.shield = on }) }})
+	linkDirect(t, a, c.dir)
+	if err := a.SetDesk(true); err != nil {
+		t.Fatal(err)
+	}
+	c.right("c", wire.Asks)
+	c.id = n.session(phone, a, c.dir, "c")
+	return c
+}
+
+func (c *deskCase) right(account, to string) {
+	c.t.Helper()
+	if err := c.a.Change("me", true, false, wire.Change{Folder: c.dir, Account: account, What: wire.Desk, To: to}); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+func (c *deskCase) use(session string, in map[string]any) chan result {
+	return use(c.a, session, deskTool.Name, in)
+}
+
+func (c *deskCase) act(steps ...map[string]any) result {
+	c.t.Helper()
+	return get(c.t, c.use(c.id, map[string]any{"do": "act", "steps": steps}))
+}
+
+func click(x, y int) map[string]any { return map[string]any{"do": "click", "x": x, "y": y} }
+
+// begin asks for Notes and approves it on the phone.
+func (c *deskCase) begin(number, minutes int) {
+	c.t.Helper()
+	out := c.use(c.id, map[string]any{"do": "start", "program": "notes", "task": "fill in a field"})
+	q := c.ask(c.phone, c.id, number)
+	if q.Tool != wire.DeskTool || !strings.Contains(q.Detail, "fill in a field") || !strings.Contains(q.Detail, "Anthropic") {
+		c.t.Errorf("%+v", q)
+	}
+	if code, text := c.do(c.phone, "POST", "/api/sessions/"+c.id+"/answer", map[string]any{"id": q.ID, "ok": true, "minutes": minutes}, nil); code != 204 {
+		c.t.Fatal(code, text)
+	}
+	if got := get(c.t, out); !got.ok || !strings.Contains(got.text, fmt.Sprint("for ", minutes, " minutes")) {
+		c.t.Fatalf("%+v", got)
+	}
+}
+
+func (c *deskCase) state(session string) (d wire.Desktop) {
+	b, _ := json.Marshal(c.srv.Desktops()[session])
+	json.Unmarshal(b, &d)
+	return d
+}
+
+func (c *deskCase) press(session, do string) {
+	c.t.Helper()
+	if code, text := c.do(c.phone, "POST", "/api/sessions/"+session+"/desk", map[string]string{"do": do}, nil); code != 204 {
+		c.t.Fatal(do, code, text)
+	}
+}
+
+// TestDeskStaysInside tries each way out of what was approved.
+func TestDeskStaysInside(t *testing.T) {
+	c := newDesk(t)
+	if got := c.act(click(5, 5)); got.ok || !strings.Contains(got.text, "start") {
+		t.Errorf("without a question: %+v", got)
+	}
+	for _, name := range []string{"Workmate", "cmd", "Prompt", "Calculator"} {
+		if got := get(t, c.use(c.id, map[string]any{"do": "start", "program": name, "task": "x"})); got.ok {
+			t.Errorf("%s was started", name)
+		}
+	}
+	c.begin(1, 10)
+	if got := c.act(click(5, 5), map[string]any{"do": "type", "text": "hello", "about": "the name"}, map[string]any{"do": "scroll", "x": 5, "y": 5, "down": 3}); !got.ok || !strings.Contains(got.text, "Did 3 of 3 steps") || !strings.Contains(got.text, "the name") {
+		t.Errorf("%+v", got)
+	}
+	if s := c.m.done(); len(s) != 3 || s[0].X != 5 || s[2].Delta != -3 {
+		t.Fatalf("%+v", s)
+	}
+	got := c.a.call(c.id, deskTool.Name, json.RawMessage(`{"do":"look"}`))
+	if !got.OK || !strings.HasPrefix(string(got.Image), screenText) {
+		t.Errorf("no picture: %+v", got)
+	}
+
+	none := func(name string, steps ...map[string]any) {
+		t.Helper()
+		before := len(c.m.done())
+		if got := c.act(steps...); strings.Contains(got.text, "Did 1") || len(c.m.done()) != before {
+			t.Errorf("%s: %+v, %d steps", name, got, len(c.m.done())-before)
+		}
+	}
+	none("a click on Workmate", click(250, 5))
+	none("a click on another program", click(150, 5))
+	none("a drag to another program", map[string]any{"do": "drag", "x": 5, "y": 5, "to_x": 150, "to_y": 5})
+	none("a scroll in another program", map[string]any{"do": "scroll", "x": 150, "y": 5, "down": 1})
+	none("beside the screen", click(301, 5))
+	none("a chord to another program", map[string]any{"do": "key", "keys": []string{"alt", "tab"}})
+	none("a chord after a good step", click(5, 5), map[string]any{"do": "key", "keys": []string{"win", "r"}})
+	eleven := make([]map[string]any, 11)
+	for i := range eleven {
+		eleven[i] = click(5, 5)
+	}
+	none("11 steps", eleven...)
+	none("no steps")
+	c.m.set(func() { c.m.front = 1 })
+	none("typing in another program", map[string]any{"do": "type", "text": "x"})
+	c.m.set(func() { c.m.front = 1 })
+	none("a key in another program", map[string]any{"do": "key", "keys": []string{"a"}})
+	c.m.set(func() { c.m.moved = 7 })
+	none("a window that moved", click(20, 5))
+	if got := c.act(click(20, 5)); !got.ok || !strings.Contains(got.text, "Did 1 of 1") {
+		t.Errorf("after a new picture: %+v", got)
+	}
+
+	c.right("c", wire.No)
+	none("without the right", click(20, 5))
+	c.right("c", wire.Asks)
+	none("with the right back, but no new question", click(20, 5))
+	c.begin(2, 30)
+	c.a.SetDesk(false)
+	none("with the switch off", click(20, 5))
+	c.a.SetDesk(true)
+	c.begin(3, 10)
+	c.a.works.change(c.id, func(w *work) { w.Place = wire.Sandbox })
+	none("from the sandbox", click(20, 5))
+	c.a.works.change(c.id, func(w *work) { w.Place = wire.Direct })
+	c.m.set(func() { c.m.later = 11 * time.Minute })
+	none("after the time", click(20, 5))
+	eventually(t, "the page says that the time is over", func() bool { return c.state(c.id).State == wire.DeskOver })
+	c.m.set(func() { c.m.later = 0 })
+	none("after the time, with the clock back", click(20, 5))
+	c.begin(4, 10)
+	c.press(c.id, wire.DeskStop)
+	eventually(t, "it stopped", func() bool { return c.m.running() == 0 })
+	none("after Stop", click(20, 5))
+	if c.m.most != 1 {
+		t.Errorf("%d drivers at once", c.m.most)
+	}
+
+	// No picture is left anywhere, and none is in what was said.
+	for _, dir := range []string{c.a.opt.Dir, c.network.dir} {
+		filepath.WalkDir(dir, func(path string, _ fs.DirEntry, _ error) error {
+			if b, _ := os.ReadFile(path); strings.Contains(string(b), "what was on the screen") {
+				t.Errorf("a picture is in %s", path)
+			}
+			return nil
+		})
+	}
+	eventually(t, "the picture is gone", func() bool {
+		code, _ := c.do(c.phone, "GET", "/api/sessions/"+c.id+"/screen", nil, nil)
+		return code == 404
+	})
+}
+
+// TestDeskIsNotGivenByItself holds for old settings, agents and models.
+func TestDeskIsNotGivenByItself(t *testing.T) {
+	c := newDesk(t)
+	tool := func(account, real string) error {
+		return c.a.mayDesk(work{Folder: c.dir, Account: account, Real: real, Place: wire.Direct})
+	}
+	if err := tool("c", "m"); err != nil {
+		t.Error(err)
+	}
+	if tool("o", "m") == nil {
+		t.Error("an account that nobody gave the right")
+	}
+	c.right("o", wire.Asks)
+	if tool("o", "m") == nil {
+		t.Error("an own model that nobody ticked")
+	}
+	c.a.keep(func(x *Config) { x.Accounts = slices.Clone(x.Accounts); x.Accounts[1].Sees = []string{"m"} })
+	if err := tool("o", "m"); err != nil {
+		t.Error(err)
+	}
+	c.a.mu.Lock()
+	c.a.usage["o"] = wire.Account{Models: []wire.Model{{ID: "m", Images: wire.No}, {ID: "n"}}}
+	c.a.mu.Unlock()
+	if tool("o", "m") == nil {
+		t.Error("a model that says itself that it sees no images")
+	}
+	if tool("o", "") == nil {
+		t.Error("a model without a name")
+	}
+	if text, ok := c.a.propose(c.id, c.a.works.get(c.id), json.RawMessage(`{"reason":"x","changes":[{"what":"desk","to":"ask"}]}`)); ok || !strings.Contains(text, "only the user") {
+		t.Error(text)
+	}
+	if err := c.a.Change("phone", false, false, wire.Change{Folder: c.dir, Account: "c", What: wire.Desk, To: wire.No}); err != nil {
+		t.Errorf("taking it away on a phone: %v", err)
+	}
+	if err := c.a.Change("phone", false, false, wire.Change{Folder: c.dir, Account: "c", What: wire.Desk, To: wire.Asks}); !errors.Is(err, errWider) {
+		t.Errorf("giving it on a phone: %v", err)
+	}
+	if err := c.a.Change("me", true, false, wire.Change{Folder: c.dir, Account: "c", What: wire.Desk, To: wire.Yes}); err == nil {
+		t.Error("the desktop without a question")
+	}
+}
+
+// TestTheWindowApprovesNothingDuringATask: an agent with the mouse could press
+// there itself.
+func TestTheWindowApprovesNothingDuringATask(t *testing.T) {
+	c := newDesk(t)
+	at := func(method, path string, body any) int { return atHandler(c.win, method, path, body) }
+	other := c.session(c.phone, c.a, c.dir, "c")
+	question := func(session string) (id string, out chan bool) {
+		out = make(chan bool, 1)
+		go func() { out <- c.a.opt.Agent.Ask(session, wire.Event{Tool: "Bash", Text: "x", Detail: "x"}) }()
+		eventually(t, "a question", func() bool {
+			for _, e := range c.events(c.phone, session) {
+				if e.Kind == wire.Ask {
+					id = e.ID
+				}
+				if e.Kind == wire.Answer && e.ID == id {
+					id = ""
+				}
+			}
+			return id != ""
+		})
+		return id, out
+	}
+	c.begin(1, 10)
+	if !c.m.shield {
+		t.Error("the window is in the pictures")
+	}
+	for _, session := range []string{c.id, other} {
+		id, out := question(session)
+		if code := at("POST", "/api/sessions/"+session+"/answer", map[string]any{"id": id, "ok": true}); code != 403 {
+			t.Errorf("approved in the window: %d", code)
+		}
+		if code := at("POST", "/api/sessions/"+session+"/answer", map[string]any{"id": id, "ok": false}); code != 204 || <-out {
+			t.Errorf("a refusal in the window: %d", code)
+		}
+	}
+	right := wire.Change{Folder: c.dir, Account: "c", What: wire.Run, To: wire.Yes}
+	for path, body := range map[string]any{"/app/folder/change": right, "/app/desk": map[string]bool{"on": true}, "/app/far": map[string]bool{"on": true}, "/app/accounts/o/sees": map[string]any{"model": "m", "on": true},
+		"/app/setup/restore": map[string]int{"at": 1}, "/app/notes/x": map[string]bool{"keep": true}, "/app/server": map[string]string{"name": "evil"}} {
+		if code := at("POST", path, body); code != 403 {
+			t.Errorf("%s during a task: %d", path, code)
+		}
+	}
+	if code := at("DELETE", "/app/accounts/o", nil); code != 403 {
+		t.Errorf("an account removed: %d", code)
+	}
+	if code := at("GET", "/app/status", nil); code != 200 {
+		t.Errorf("the status: %d", code)
+	}
+
+	// After the turn the window is an ordinary one, and the task is over.
+	c.a.notice(c.id, wire.Event{Kind: wire.Done})
+	eventually(t, "the desktop is free", func() bool { return !c.a.guarded() && c.m.running() == 0 && !c.m.shield })
+	id, out := question(other)
+	if code := at("POST", "/api/sessions/"+other+"/answer", map[string]any{"id": id, "ok": true}); code != 204 || !<-out {
+		t.Errorf("after the turn: %d", code)
+	}
+	if got := c.act(click(5, 5)); got.ok || len(c.m.done()) != 0 || !strings.Contains(got.text, "start") {
+		t.Errorf("the yes outlives the turn: %+v", got)
+	}
+	c.begin(3, 10)
+	if code := at("POST", "/app/desk/stop", nil); code != 204 {
+		t.Errorf("stop in the window: %d", code)
+	}
+	if got := c.act(click(5, 5)); got.ok || !strings.Contains(got.text, "start") {
+		t.Errorf("%+v", got)
+	}
+	c.begin(4, 10)
+	if code := at("POST", "/app/desk", map[string]bool{"on": false}); code != 204 || c.a.desks.of(c.id) != nil {
+		t.Errorf("the switch in the window: %d", code)
+	}
+}
+
+func TestStopEndsAStepAtOnce(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 10)
+	c.m.set(func() { c.m.slow = true })
+	out := c.use(c.id, map[string]any{"do": "act", "steps": []any{click(5, 5), click(6, 6)}})
+	eventually(t, "a step", func() bool { return len(c.m.done()) == 1 })
+	at := time.Now()
+	c.press(c.id, wire.DeskStop)
+	if got := get(t, out); got.ok || !strings.Contains(got.text, "The user stopped") || !strings.Contains(got.text, "Did 0 of 2") {
+		t.Errorf("%+v", got)
+	}
+	eventually(t, "it closed", func() bool { return c.m.running() == 0 })
+	if d := time.Since(at); d > 2*time.Second {
+		t.Errorf("that took %v", d)
+	}
+	eventually(t, "the page knows", func() bool { return c.state(c.id).State == wire.DeskEnded })
+}
+
+func TestAPersonAtTheComputer(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 10)
+	step := func(state string) chan result {
+		c.m.set(func() { c.m.state = state })
+		return c.use(c.id, map[string]any{"do": "act", "steps": []any{click(5, 5)}})
+	}
+	for _, x := range []struct{ state, shows string }{{desk.Paused, wire.DeskPaused}, {desk.Stuck, wire.DeskStuck}, {desk.Reviewing, wire.DeskReview}} {
+		out := step(x.state)
+		eventually(t, x.shows, func() bool { return c.state(c.id).State == x.shows })
+		c.m.set(func() { c.m.state = "running" }) // with its own bar
+		if got := get(t, out); !got.ok || !strings.Contains(got.text, "Did 0 of 1") {
+			t.Errorf("%s: %+v", x.state, got)
+		}
+		out = step(x.state)
+		eventually(t, x.shows, func() bool { return c.state(c.id).State == x.shows })
+		word := wire.DeskResume
+		if x.state == desk.Reviewing {
+			word = wire.DeskSkip
+		}
+		c.press(c.id, word)
+		if got := get(t, out); !got.ok || (word == wire.DeskSkip) != strings.Contains(got.text, "skipped") {
+			t.Errorf("%s, then %s: %+v", x.state, word, got)
+		}
+	}
+	if got := get(t, step(desk.Stopped)); got.ok || c.a.desks.of(c.id) != nil {
+		t.Errorf("Escape twice: %+v", got)
+	}
+	if n := len(c.m.done()); n != 0 {
+		t.Errorf("%d steps while a person was at it", n)
+	}
+}
+
+func TestOneSessionAtATime(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 10)
+	other := c.session(c.phone, c.a, c.dir, "c")
+	start := map[string]any{"do": "start", "program": "mail", "task": "look something up"}
+	taken := func() {
+		t.Helper()
+		eventually(t, "it says who has it", func() bool {
+			d := c.state(other)
+			return d.State == wire.DeskTaken && d.By == c.id
+		})
+	}
+	out := c.use(other, start)
+	taken()
+	c.press(other, wire.DeskStop)
+	if got := get(t, out); got.ok || c.a.desks.of(c.id) == nil {
+		t.Errorf("go on without it: %+v", got)
+	}
+	eventually(t, "the page shows no more that it waits", func() bool { return c.state(other).State == "" })
+	out = c.use(other, start)
+	taken()
+	c.press(other, wire.DeskTake)
+	q := c.ask(c.phone, other, 1)
+	if c.a.desks.of(c.id) != nil {
+		t.Error("two sessions have the desktop")
+	}
+	c.answer(c.phone, other, q.ID, true)
+	if got := get(t, out); !got.ok {
+		t.Errorf("%+v", got)
+	}
+	if got := c.act(click(5, 5)); got.ok || len(c.m.done()) != 0 {
+		t.Errorf("the first one goes on: %+v", got)
+	}
+	// Without a person who decides, it waits until the desktop is free.
+	first := c.use(c.id, map[string]any{"do": "start", "program": "notes", "task": "go on"})
+	eventually(t, "the first one waits", func() bool { return c.state(c.id).State == wire.DeskTaken })
+	if got := get(t, c.use(other, map[string]any{"do": "stop"})); !got.ok {
+		t.Errorf("%+v", got)
+	}
+	c.answer(c.phone, c.id, c.ask(c.phone, c.id, 2).ID, false)
+	if got := get(t, first); got.ok || !strings.Contains(got.text, "did not approve") {
+		t.Errorf("%+v", got)
+	}
+	if c.m.most != 1 {
+		t.Errorf("%d drivers at once", c.m.most)
+	}
+}
+
+func TestWhatTheModelGets(t *testing.T) {
+	if wire.DeskUse != "mcp__workmate__"+deskTool.Name {
+		t.Error("the server knows the tool by another name")
+	}
+	x := agent.Account{Kind: wire.Own, Sees: []string{"a-1"}}
+	if !sees(x, "a-1") || sees(x, "b") || sees(x, "") || !sees(agent.Account{Kind: wire.Claude}, "") {
+		t.Error("which models read pictures")
+	}
+	if got := sayDesk(json.RawMessage(`{"do":"act","steps":[{"do":"click","about":"open the list"},{"do":"type","text":"Bakery"},{"do":"key","keys":["ctrl","s"]}]}`)); got != "open the list, type Bakery, press ctrl+s" {
+		t.Error(got)
+	}
+}
+
+func TestAutoModeStillAsksForTheDesktop(t *testing.T) {
+	c := newDesk(t)
+	if err := c.a.Change("me", true, true, wire.Change{Folder: c.dir, Account: "c", What: wire.Always, Allow: "auto", To: wire.Yes}); err != nil {
+		t.Fatal(err)
+	}
+	for _, what := range []string{wire.Net, wire.Push} { // it does not count with one on ask
+		if err := c.a.Change("me", true, true, wire.Change{Folder: c.dir, Account: "c", What: what, To: wire.Yes}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !c.a.auto(c.a.works.get(c.id)) {
+		t.Fatal("it is not in auto mode")
+	}
+	c.begin(1, 10) // waits for the question
+}
+
+// again stops the app and starts it on the same folder.
+func (c *deskCase) again() {
+	c.t.Helper()
+	c.stop()
+	if n := c.m.running(); n != 0 {
+		c.t.Errorf("%d drivers outlive the app", n)
+	}
+	c.a, c.stop = c.boot("pc", c.home, c.m)
+}
+
+func (c *deskCase) count(kind string) (n int) {
+	for _, ev := range c.events(c.phone, c.id) {
+		if ev.Kind == kind {
+			n++
+		}
+	}
+	return n
+}
+
+// needsYes looks whether the agent, at work again, can do nothing before a new
+// question, and also not after a no.
+func (c *deskCase) needsYes(number int) {
+	c.t.Helper()
+	eventually(c.t, "it is at work", func() bool { return c.a.atWork(c.id) })
+	before := len(c.m.done())
+	c.m.set(func() { c.m.most = 0 })
+	if got := c.act(click(5, 5)); got.ok || !strings.Contains(got.text, "no approved task") {
+		c.t.Errorf("act: %+v", got)
+	}
+	if got := get(c.t, c.use(c.id, map[string]any{"do": "look"})); got.ok {
+		c.t.Errorf("look: %+v", got)
+	}
+	out := c.use(c.id, map[string]any{"do": "start", "program": "notes", "task": "go on"})
+	q := c.ask(c.phone, c.id, number)
+	if q.Tool != wire.DeskTool {
+		c.t.Errorf("%+v", q)
+	}
+	c.m.set(func() {
+		if c.m.most != 0 {
+			c.t.Error("DeskDive started before the yes")
+		}
+	})
+	if code, text := c.answer(c.phone, c.id, q.ID, false); code != 204 {
+		c.t.Fatal(code, text)
+	}
+	if got := get(c.t, out); got.ok {
+		c.t.Errorf("after a no: %+v", got)
+	}
+	if n := len(c.m.done()); n != before {
+		c.t.Errorf("%d steps without a yes", n-before)
+	}
+}
+
+// TestARestartEndsATask: the server did not hear here that the turn used the
+// desktop, so that goes on by itself. The app that approved it is gone.
+func TestARestartEndsATask(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 30)
+	old := c.ask(c.phone, c.id, 1)
+	if got := c.act(click(5, 5)); !got.ok {
+		t.Fatalf("%+v", got)
+	}
+	c.again()
+	eventually(t, "the turn goes on", func() bool { return c.count(wire.User) == 2 })
+	if code, _ := c.do(c.phone, "POST", "/api/sessions/"+c.id+"/answer", map[string]any{"id": old.ID, "ok": true, "minutes": 30}, nil); code == 204 {
+		t.Errorf("the old question again: %d", code)
+	}
+	if c.a.answeredFor(c.id, old.ID, true, false, 30) {
+		t.Error("the old yes counts in the new app")
+	}
+	c.needsYes(2)
+}
+
+// TestARestartInAStep: nobody knows how far the step got, so not even the turn
+// goes on by itself. A message that was kept meanwhile gets no desktop either.
+func TestARestartInAStep(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 30)
+	c.a.opt.Agent.Emit(c.id, wire.Event{Kind: wire.Tool, ID: "t1", Tool: wire.DeskUse, Text: "click", At: time.Now().UnixMilli()})
+	eventually(t, "the step shows", func() bool { return c.count(wire.Tool) == 1 })
+	c.m.set(func() { c.m.slow = true })
+	out := c.use(c.id, map[string]any{"do": "act", "steps": []any{click(5, 5), click(6, 6)}})
+	eventually(t, "a step", func() bool { return len(c.m.done()) == 1 })
+	if code, text := c.do(c.phone, "POST", "/api/sessions/"+c.id+"/messages", map[string]string{"text": "and the next field"}, nil); code != 204 {
+		t.Fatal(code, text)
+	}
+	eventually(t, "the message is kept", func() bool { c.a.held.mu.Lock(); defer c.a.held.mu.Unlock(); return len(c.a.held.all) == 1 })
+	emit, told := c.a.opt.Agent.Emit, make(chan struct{})
+	id := c.id
+	go func() { // as for Codex: Workmate itself tells what came of a step, also of one that it cuts off
+		got := <-out
+		emit(id, wire.Event{Kind: wire.Result, ID: "t1", OK: got.ok, Text: got.text, At: time.Now().UnixMilli()})
+		out <- got
+		close(told)
+	}()
+	c.again()
+	<-told
+	c.m.set(func() { c.m.slow = false })
+	if got := get(t, out); got.ok || len(c.m.done()) != 1 {
+		t.Errorf("%+v, %d steps", got, len(c.m.done()))
+	}
+	eventually(t, "it is marked", func() bool {
+		return slices.ContainsFunc(c.events(c.phone, c.id), func(ev wire.Event) bool { return ev.Kind == wire.Stopped && ev.Cut == wire.CutOpen })
+	})
+	c.needsYes(2)
+	if n := c.count(wire.User); n != 2 {
+		t.Errorf("the turn went on by itself: %d messages", n)
+	}
+}
+
+// TestTheStopOfTheSessionEndsTheTask: that one names the message it is about.
+func TestTheStopOfTheSessionEndsTheTask(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 30)
+	c.m.set(func() { c.m.slow = true })
+	out := c.use(c.id, map[string]any{"do": "act", "steps": []any{click(5, 5), click(6, 6)}})
+	eventually(t, "a step", func() bool { return len(c.m.done()) == 1 })
+	at := time.Now()
+	if code, text := c.do(c.phone, "POST", "/api/sessions/"+c.id+"/stop", nil, nil); code != 204 {
+		t.Fatal(code, text)
+	}
+	if got := get(t, out); got.ok || !strings.Contains(got.text, "The user stopped") {
+		t.Errorf("%+v", got)
+	}
+	eventually(t, "it closed", func() bool { return c.m.running() == 0 })
+	if d := time.Since(at); d > 2*time.Second {
+		t.Errorf("that took %v", d)
+	}
+	if got := c.act(click(5, 5)); got.ok || len(c.m.done()) != 1 {
+		t.Errorf("after the stop: %+v", got)
+	}
+}
+
+// TestNoStepThatCannotBeWrittenDown: that holds for commands, and for the desktop too.
+func TestNoStepThatCannotBeWrittenDown(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 30)
+	c.a.outbox.disk.Lock()
+	c.a.outbox.tail = []byte("x") // the disk is full
+	c.a.outbox.disk.Unlock()
+	if got := c.act(click(5, 5)); got.ok || !strings.Contains(got.text, "write down") || len(c.m.done()) != 0 {
+		t.Errorf("%+v, %d steps", got, len(c.m.done()))
+	}
+}
+
+// TestNoRuleForFewerQuestionsLetsATaskStart: all that a person can switch on,
+// and a yes that is kept, do not count for the desktop.
+func TestNoRuleForFewerQuestionsLetsATaskStart(t *testing.T) {
+	c := newDesk(t)
+	for _, k := range []string{kinds.Auto, kinds.Any, "tool mcp__workmate__" + deskTool.Name, "tool " + deskTool.Name} {
+		if err := c.a.Change("me", true, true, wire.Change{Folder: c.dir, Account: "c", What: wire.Always, Allow: k, To: wire.Yes}); err != nil {
+			t.Logf("%s cannot be switched on: %v", k, err)
+		}
+		c.a.works.change(c.id, func(w *work) { w.Allow = append(slices.Clone(w.Allow), "c "+k) })
+	}
+	for _, what := range []string{wire.Write, wire.Run, wire.Net, wire.Push} {
+		if err := c.a.Change("me", true, true, wire.Change{Folder: c.dir, Account: "c", What: what, To: wire.Yes}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// All commands can only go on once those rights are there.
+	if err := c.a.Change("me", true, true, wire.Change{Folder: c.dir, Account: "c", What: wire.Always, Allow: kinds.Any, To: wire.Yes}); err != nil {
+		t.Fatal(err)
+	}
+	if w := c.a.works.get(c.id); !c.a.free(w) || !c.a.auto(w) || !c.a.hasAll(w) {
+		t.Fatal("not all commands go on by themselves")
+	}
+	refuses := folder(t, c.home, "refuses")
+	linkDirect(t, c.a, refuses)
+	if err := c.a.Change("me", true, false, wire.Change{Folder: refuses, Account: "c", What: wire.Desk, To: wire.Asks}); err != nil {
+		t.Fatal(err)
+	}
+	there := c.session(c.phone, c.a, refuses, "c")
+	if err := c.a.mayDesk(c.a.works.get(there)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.a.Change("me", true, false, wire.Change{Folder: refuses, Account: "c", What: wire.Who, To: wire.No}); err != nil {
+		t.Fatal(err)
+	}
+	for number := 1; number <= 4; number++ { // no yes is kept for the next one
+		if number == 3 { // the setting of the computer gives no more than those
+			if err := c.a.SetMode(wire.ModeAuto); err != nil {
+				t.Fatal(err)
+			}
+			if w := c.a.works.get(c.id); c.a.mode() != wire.ModeAuto || !c.a.Config().Chosen || !c.a.free(w) {
+				t.Fatal("agents do not go on by themselves")
+			}
+		}
+		if got := get(t, c.use(there, map[string]any{"do": "start", "program": "notes", "task": "fill in a field"})); got.ok || !strings.Contains(got.text, "this account may not work") {
+			t.Errorf("%d: where the account may not work: %+v", number, got)
+		}
+		out := c.use(c.id, map[string]any{"do": "start", "program": "notes", "task": "fill in a field"})
+		q := c.ask(c.phone, c.id, number)
+		if len(q.Kinds) != 0 || c.m.running() != 0 {
+			t.Errorf("%+v", q)
+		}
+		if code := atHandler(c.win, "POST", "/api/sessions/"+c.id+"/answer", map[string]any{"id": q.ID, "ok": true, "keep": wire.Always}); code != 409 {
+			t.Errorf("a yes for always: %d", code)
+		}
+		if code, text := c.do(c.phone, "POST", "/api/sessions/"+c.id+"/answer", map[string]any{"id": q.ID, "ok": true, "keep": wire.ThisSession}, nil); code != 204 {
+			t.Fatal(code, text)
+		}
+		if got := get(t, out); !got.ok {
+			t.Fatalf("%+v", got)
+		}
+		if got := get(t, c.use(c.id, map[string]any{"do": "stop"})); !got.ok {
+			t.Errorf("%+v", got)
+		}
+	}
+	if n := len(c.m.done()); n != 0 {
+		t.Errorf("%d steps", n)
+	}
+	// The setting lets every account work everywhere, but none use the desktop.
+	fresh := folder(t, c.home, "fresh")
+	linkDirect(t, c.a, fresh)
+	for _, w := range []work{c.a.works.get(there), {Folder: fresh, Account: "c", Place: wire.Direct}, {Folder: c.dir, Account: "o", Place: wire.Direct}} {
+		if err := c.a.mayDesk(w); err == nil || !strings.Contains(err.Error(), "did not let this account") {
+			t.Errorf("%s in %s: %v", w.Account, w.Folder, err)
+		}
+	}
+	// Who may leave the sandbox gets commands on this computer, not its desktop.
+	w := c.a.works.get(c.id)
+	w.Place, w.Out = wire.Sandbox, w.Account+" "+w.Real
+	if err := c.a.mayDesk(w); err == nil || !strings.Contains(err.Error(), "sandbox") {
+		t.Errorf("let out of the sandbox: %v", err)
+	}
+}
+
+// TestTheEndOfATurnWaitsForNothing: whoever tells of it has the lock of the
+// agent, and a start of DeskDive that completes holds that of the task and wants
+// the one of the agent. If each waits for the other, every session hangs.
+func TestTheEndOfATurnWaitsForNothing(t *testing.T) {
+	c := newDesk(t)
+	for i, end := range []func(){func() { c.a.notice(c.id, wire.Event{Kind: wire.Done}) }, func() { c.a.notice(c.id, wire.Event{Kind: wire.Stopped}) }, func() { c.a.deskTurn(c.id, true) }} {
+		c.begin(i+1, 10)
+		x := c.a.desks.of(c.id)
+		x.mu.Lock() // as at the end of drive
+		told := make(chan struct{})
+		go func() { end(); close(told) }()
+		select {
+		case <-told:
+		case <-time.After(5 * time.Second):
+			t.Errorf("%d: the agent waits for the desktop", i)
+		}
+		if c.a.desks.of(c.id) != nil {
+			t.Errorf("%d: the next turn still has it", i)
+		}
+		x.mu.Unlock()
+		<-told
+		eventually(t, "it closed", func() bool { return c.m.running() == 0 && !c.a.guarded() })
+	}
+}
+
+// TestAYesIsForOneTurn: a message that was kept, or one of a coordinator, would
+// go on with it while nobody looks.
+func TestAYesIsForOneTurn(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 30)
+	c.m.set(func() { c.m.slow = true })
+	out := c.use(c.id, map[string]any{"do": "act", "steps": []any{click(5, 5), click(6, 6)}})
+	eventually(t, "a step", func() bool { return len(c.m.done()) == 1 })
+	c.a.notice(c.id, wire.Event{Kind: wire.Done})
+	if got := c.act(click(5, 5)); got.ok || !strings.Contains(got.text, "no approved task") {
+		t.Errorf("in the next turn: %+v", got)
+	}
+	if got := get(t, out); got.ok || !strings.Contains(got.text, "Did 0 of 2") || !strings.Contains(got.text, "The turn ended") {
+		t.Errorf("the step that ran: %+v", got)
+	}
+	eventually(t, "it closed, and the page shows nothing", func() bool { return c.m.running() == 0 && c.state(c.id).State == "" })
+
+	// Nor does a yes count that comes when the turn that asked is over.
+	late := c.use(c.id, map[string]any{"do": "start", "program": "notes", "task": "go on"})
+	q := c.ask(c.phone, c.id, 2)
+	c.a.notice(c.id, wire.Event{Kind: wire.Done})
+	c.a.answeredFor(c.id, q.ID, true, false, 30)
+	if got := get(t, late); got.ok || !strings.Contains(got.text, "The turn ended") {
+		t.Errorf("a late yes: %+v", got)
+	}
+	if c.a.desks.of(c.id) != nil || len(c.m.done()) != 1 {
+		t.Errorf("%d steps", len(c.m.done()))
+	}
+}
+
+// silent makes that the server answers nothing. With cut the connection breaks
+// as well; without it only the silence tells.
+func (c *deskCase) silent(cut bool) (back func()) {
+	c.network.mu.Lock()
+	if cut {
+		c.hs.CloseClientConnections()
+	}
+	return c.network.mu.Unlock
+}
+
+// watch opens the page on the phone.
+func (c *deskCase) watch() {
+	c.t.Helper()
+	page, err := c.phone.Get("http://workmate/api/live")
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	c.t.Cleanup(func() { page.Body.Close() })
+}
+
+func TestNoStepWhileNobodyCanWatch(t *testing.T) {
+	for name, cut := range map[string]bool{"the connection broke": true, "the server is silent": false} {
+		t.Run(name, func(t *testing.T) {
+			c := newDesk(t)
+			c.begin(1, 10)
+			task := c.a.desks.of(c.id)
+			shows := func() bool {
+				code, _ := c.do(c.phone, "GET", "/api/sessions/"+c.id+"/screen", nil, nil)
+				return c.state(c.id).State == wire.DeskLive && (code == 200 || !cut)
+			}
+			c.watch()
+			eventually(t, "the live picture", func() bool {
+				code, _ := c.do(c.phone, "GET", "/api/sessions/"+c.id+"/screen", nil, nil)
+				return code == 200
+			})
+			back := c.silent(cut)
+			eventually(t, "the app knows", func() bool { return c.a.alone(task) })
+			out := c.use(c.id, map[string]any{"do": "act", "steps": []any{click(5, 5), click(6, 6)}})
+			select {
+			case got := <-out:
+				t.Errorf("it goes on: %+v", got)
+			case <-time.After(300 * time.Millisecond):
+			}
+			if n := len(c.m.done()); n != 0 {
+				t.Errorf("%d steps while nobody could watch", n)
+			}
+			back()
+			if cut {
+				c.watch()
+			}
+			if got := get(t, out); !got.ok || c.a.desks.of(c.id) != task {
+				t.Errorf("after it is back: %+v", got)
+			}
+			eventually(t, "the page shows the bar and the picture again", shows)
+			if got := c.act(click(5, 5)); !got.ok || !strings.Contains(got.text, "Did 1 of 1") {
+				t.Errorf("after it is back: %+v", got)
+			}
+		})
+	}
+}
+
+func TestATaskEndsWhenNobodyCanWatch(t *testing.T) {
+	was := deskLone
+	deskLone = time.Second
+	t.Cleanup(func() { deskLone = was })
+	c := newDesk(t)
+	c.begin(1, 10)
+	c.m.set(func() { c.m.state = desk.Reviewing }) // a click at the computer would let the step happen
+	out := c.use(c.id, map[string]any{"do": "act", "steps": []any{click(5, 5)}})
+	eventually(t, "it waits for a click", func() bool { return c.state(c.id).State == wire.DeskReview })
+	back := c.silent(true)
+	at := time.Now()
+	eventually(t, "DeskDive is gone", func() bool { return c.m.running() == 0 })
+	if got := get(t, out); got.ok || !strings.Contains(got.text, "gone for too long") {
+		t.Errorf("%+v", got)
+	}
+	if took := time.Since(at); took > 4*time.Second || c.a.desks.of(c.id) != nil || c.a.guarded() {
+		t.Errorf("it lasted %v", took)
+	}
+	back()
+	eventually(t, "the page says that it stopped", func() bool { return c.state(c.id).State == wire.DeskEnded })
+	if got := c.act(click(5, 5)); got.ok || len(c.m.done()) != 0 {
+		t.Errorf("after it is back: %+v", got)
+	}
+}
+
+func TestTypingWatchesTheWindow(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 10)
+	c.m.set(func() { c.m.slow = true })
+	out := c.use(c.id, map[string]any{"do": "act", "steps": []any{map[string]any{"do": "type", "text": "a long text"}, click(5, 5)}})
+	eventually(t, "it types", func() bool { return len(c.m.done()) == 1 })
+	c.m.set(func() { c.m.front = 1 }) // Mail comes to the front
+	if got := get(t, out); !got.ok || !strings.Contains(got.text, "Step 1 was done in part") || len(c.m.done()) != 1 {
+		t.Errorf("%+v, %d steps", got, len(c.m.done()))
+	}
+	c.m.set(func() { c.m.slow = false; c.m.front, c.m.fixed = 1, true })
+	if got := get(t, c.use(c.id, map[string]any{"do": "look"})); got.ok || !strings.Contains(got.text, "does not come to the front") {
+		t.Errorf("a program that stays behind: %+v", got)
+	}
+	c.m.set(func() { c.m.fixed = false })
+	if got := get(t, c.use(c.id, map[string]any{"do": "look"})); !got.ok || c.m.most != 1 {
+		t.Errorf("%d drivers: %+v", c.m.most, got)
+	}
+}
+
+// TestNoTerminalOfTheProgramItself: a console belongs to the program that runs
+// in it, which can be the approved one.
+func TestNoTerminalOfTheProgramItself(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 10)
+	c.m.set(func() { c.m.class = []string{"ConsoleWindowClass"} })
+	for _, s := range []map[string]any{click(5, 5), {"do": "type", "text": "x"}, {"do": "key", "keys": []string{"a"}}, {"do": "drag", "x": 5, "y": 5, "to_x": 6, "to_y": 6}} {
+		if got := c.act(s); got.ok && strings.Contains(got.text, "Did 1") || len(c.m.done()) != 0 {
+			t.Errorf("%v in a console: %+v", s, got)
+		}
+	}
+}
+
+// TestAnOldWordDoesNotCount: what was pressed before a pause is not about it.
+func TestAnOldWordDoesNotCount(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 10)
+	c.press(c.id, wire.DeskResume)
+	eventually(t, "the word is there", func() bool { return len(c.a.desks.of(c.id).poke) == 1 })
+	c.m.set(func() { c.m.state = desk.Paused })
+	out := c.use(c.id, map[string]any{"do": "act", "steps": []any{click(5, 5)}})
+	eventually(t, "it waits", func() bool { return c.state(c.id).State == wire.DeskPaused })
+	select {
+	case got := <-out:
+		t.Errorf("it goes on while somebody uses the mouse: %+v", got)
+	case <-time.After(300 * time.Millisecond):
+	}
+	c.press(c.id, wire.DeskResume)
+	if got := get(t, out); !got.ok {
+		t.Errorf("%+v", got)
+	}
+}
+
+// quits ends the app while its window gives no answer any more, as it does once
+// it is gone. It returns how often the window was still asked something.
+func (c *deskCase) quits(first func()) int {
+	c.t.Helper()
+	gone, asked := make(chan struct{}), atomic.Int32{}
+	c.t.Cleanup(func() { close(gone) })
+	c.a.Window(Desktop{LoginURL: func() string { return "" }, Shield: func(bool) { asked.Add(1); <-gone }})
+	first()
+	ended := make(chan struct{})
+	go func() { c.stop(); close(ended) }()
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		c.t.Fatalf("it does not quit; agents at work: %v", c.a.opt.Agent.Live())
+	}
+	if n := c.a.opt.Agent.Live(); len(n) != 0 || c.m.running() != 0 {
+		c.t.Errorf("after the end: agents %v, %d drivers", n, c.m.running())
+	}
+	return int(asked.Load())
+}
+
+// TestQuitDuringATask: after the end of the window nobody reads what it is asked.
+func TestQuitDuringATask(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 10)
+	if n := c.quits(func() {}); n != 0 {
+		t.Errorf("the window was asked %d times", n)
+	}
+}
+
+// TestQuitWhileTheConnectionWaitsForTheWindow: a right that is taken away on a
+// phone ends the task, and that asked the window something just before.
+func TestQuitWhileTheConnectionWaitsForTheWindow(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 10)
+	pc := c.srv.Devices()[slices.IndexFunc(c.srv.Devices(), func(d wire.Device) bool { return d.Name == "pc" })].ID
+	c.quits(func() {
+		if code, text := c.do(c.phone, "POST", "/api/folders", map[string]string{"computer": pc, "folder": c.dir, "account": "c", "what": wire.Desk, "to": wire.No}, nil); code != 204 {
+			t.Fatal(code, text)
+		}
+		eventually(t, "DeskDive closed", func() bool { return c.m.running() == 0 })
+	})
+}
+
+// TestNothingAsksTheWindowAfterQuit: the time that ends just then, and a task
+// that a person approved a moment too late.
+func TestNothingAsksTheWindowAfterQuit(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 10)
+	if n := c.quits(func() {
+		c.a.Quit()
+		c.a.endTask(c.a.desks.of(c.id), wire.DeskOver, timeUp)
+		out := c.use(c.id, map[string]any{"do": "start", "program": "notes", "task": "go on"})
+		q := c.ask(c.phone, c.id, 2)
+		if code, text := c.answer(c.phone, c.id, q.ID, true); code != 204 {
+			t.Fatal(code, text)
+		}
+		if got := get(t, out); got.ok || c.m.running() != 0 {
+			t.Errorf("it starts while Workmate quits: %+v", got)
+		}
+	}); n != 0 {
+		t.Errorf("the window was asked %d times", n)
+	}
+}
+
+// TestAnotherModelGetsTheTool: which tools an agent has goes by the model of the
+// message that comes, and not by the one before it.
+func TestAnotherModelGetsTheTool(t *testing.T) {
+	k := models(t)
+	starts, self := filepath.Join(k.dir, "starts"), k.app.opt.Agent.Claude
+	k.app.opt.Agent.Claude = filepath.Join(k.dir, "claude")
+	put1(t, k.app.opt.Agent.Claude, "#!/bin/sh\ncase \"$*\" in *mcp-config*) echo start >>'"+starts+"';; esac\nexec '"+self+"' \"$@\"\n")
+	os.Chmod(k.app.opt.Agent.Claude, 0o700)
+	k.app.mu.Lock()
+	k.app.opt.Desk = &madeUp{}
+	k.app.usage["c"].Models[0].Images = wire.No
+	k.app.mu.Unlock()
+	k.app.keep(func(c *Config) { c.Desk = true })
+	if err := k.app.Change("me", true, false, wire.Change{Folder: filepath.Join(k.dir, "work"), Account: "c", What: wire.Desk, To: wire.Asks}); err != nil {
+		t.Fatal(err)
+	}
+	k.begin("answer one")
+	eventually(t, "the first is answered", func() bool { return k.count(wire.Done) == 1 && len(k.app.preparing()) == 0 })
+	k.sends("two", "c", "other", "answer two")
+	eventually(t, "the second is answered", func() bool { return k.count(wire.Done) == 2 })
+	if err := k.app.mayDesk(k.app.works.get(k.id)); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(starts); strings.Count(string(b), "start") != 2 {
+		t.Errorf("no new agent, that has the tool: %q", b)
+	}
+}
+
+// TestAYesToLeaveIsNoneForTheDesktop: the one question to leave the sandbox is
+// about commands and files. It gives no desktop, and a yes for the desktop lets
+// nobody out of the sandbox.
+func TestAYesToLeaveIsNoneForTheDesktop(t *testing.T) {
+	c := newDesk(t)
+	let(t, c.a, all(c.dir, "c")...)
+	if err := c.a.SetMode(wire.ModeAuto); err != nil {
+		t.Fatal(err)
+	}
+	place := func(to string) { c.a.works.change(c.id, func(w *work) { w.Place = to }) }
+	start := map[string]any{"do": "start", "program": "notes", "task": "fill in a field"}
+	run := map[string]any{"do": "run", "computer": "pc", "command": "echo out", "path": c.dir}
+	asked := func() (n int) {
+		for _, e := range c.events(c.phone, c.id) {
+			if e.Kind == wire.Ask {
+				n++
+			}
+		}
+		return n
+	}
+
+	place(wire.Sandbox)
+	out := use(c.a, c.id, "use_computer", run)
+	q := c.ask(c.phone, c.id, 1)
+	c.answer(c.phone, c.id, q.ID, true)
+	if got := get(t, out); q.Tool != "Leave" || !got.ok || c.a.works.get(c.id).Wide == "" {
+		t.Fatalf("it did not leave the sandbox: %+v %+v", q, got)
+	}
+	if got := get(t, c.use(c.id, start)); got.ok || !strings.Contains(got.text, "sandbox") || asked() != 1 {
+		t.Errorf("let out, it gets the desktop: %+v, %d questions", got, asked())
+	}
+
+	// Also directly on the computer that yes is still with the session.
+	place(wire.Direct)
+	for number := 2; number <= 3; number++ {
+		out = c.use(c.id, start)
+		q = c.ask(c.phone, c.id, number)
+		if q.Tool != wire.DeskTool || q.Why != whyDesk || len(q.Kinds) != 0 || c.a.desks.of(c.id) != nil || c.m.running() != 0 {
+			t.Errorf("%+v", q)
+		}
+		c.answer(c.phone, c.id, q.ID, number == 3)
+		if got := get(t, out); got.ok != (number == 3) {
+			t.Errorf("%d: %+v", number, got)
+		}
+	}
+	if c.a.desks.of(c.id) == nil {
+		t.Fatal("no task")
+	}
+
+	// The other way round.
+	c.a.works.change(c.id, func(w *work) { w.Out, w.Wide = "", "" })
+	place(wire.Sandbox)
+	out = use(c.a, c.id, "use_computer", run)
+	if q = c.ask(c.phone, c.id, 4); q.Tool != "Leave" {
+		t.Errorf("%+v", q)
+	}
+	c.answer(c.phone, c.id, q.ID, false)
+	if got := get(t, out); got.ok || c.a.works.get(c.id).Wide != "" {
+		t.Errorf("a yes for the desktop lets it out: %+v", got)
+	}
+}
+
+// untouched is a desktop that writes down whatever is asked of it.
+type untouched struct {
+	*madeUp
+	list []string
+}
+
+func (u *untouched) called(what string) { u.set(func() { u.list = append(u.list, what) }) }
+func (u *untouched) calls() (list []string) {
+	u.set(func() { list = slices.Clone(u.list) })
+	return list
+}
+func (u *untouched) Fetch(ctx context.Context) error {
+	u.called("fetch")
+	return u.madeUp.Fetch(ctx)
+}
+func (u *untouched) Start(ctx context.Context) (DeskDriver, error) {
+	u.called("start")
+	return u.madeUp.Start(ctx)
+}
+func (u *untouched) Programs() ([]desk.Program, error) {
+	u.called("programs")
+	return u.madeUp.Programs()
+}
+func (u *untouched) Front() (desk.Window, error) { u.called("front"); return u.madeUp.Front() }
+func (u *untouched) At(x, y int) (desk.Window, error) {
+	u.called("at")
+	return u.madeUp.At(x, y)
+}
+func (u *untouched) Raise(p desk.Program) (desk.Window, error) {
+	u.called("raise")
+	return u.madeUp.Raise(p)
+}
+
+// TestWithTheSwitchOffNothingHappens: who never switches the desktop on gets
+// nothing of it, on a new computer and on one that comes from an older version.
+// Also not where agents go on by themselves and an account has the right.
+func TestWithTheSwitchOffNothingHappens(t *testing.T) {
+	for _, from := range []string{"new", "older"} {
+		t.Run(from, func(t *testing.T) {
+			n, phone := newNetwork(t)
+			dir, _ := filepath.EvalSymlinks(t.TempDir())
+			shop := folder(t, dir, "shop")
+			if from == "older" { // as a version from before the desktop and the setting wrote it
+				at, _ := json.Marshal(shop)
+				put1(t, filepath.Join(dir, "app", "config.json"), `{"name":"pc","server":"workmate","key":"k","asking":true,"far":true,"accounts":[{"id":"c","name":"Seat","kind":"claude"},{"id":"o","name":"Mine","kind":"own","url":"http://127.0.0.1:1"}],`+
+					`"folders":[{"path":`+string(at)+`,"root":true,"sandbox":true,"direct":true,"who":{"c":{"write":"yes","run":"yes","net":"yes","push":"yes"}},"always":{"c":["*","auto"]}}]}`)
+			}
+			u := &untouched{madeUp: &madeUp{}}
+			heard := filepath.Join(dir, "heard")
+			boot := func() (*App, func()) {
+				a, stop := n.boot("pc", dir, u)
+				a.opt.Agent.Claude = filepath.Join(dir, "asks")
+				put1(t, a.opt.Agent.Claude, "#!/bin/sh\necho '"+`{"type":"control_request","request_id":"1","request":{"subtype":"mcp_message","server_name":"workmate","message":{"jsonrpc":"2.0","id":1,"method":"tools/list"}}}`+"'\nexec cat >>'"+heard+"'\n")
+				os.Chmod(a.opt.Agent.Claude, 0o700)
+				return a, stop
+			}
+			tools := func(a *App) (s, got string) { // that a new agent gets
+				os.Remove(heard)
+				s = n.session(phone, a, shop, "c")
+				eventually(t, "the agent has its tools", func() bool {
+					b, _ := os.ReadFile(heard)
+					got = string(b)
+					return strings.Contains(got, `"name":"use_computer"`)
+				})
+				return s, got
+			}
+			nothing := func(a *App) {
+				t.Helper()
+				s, got := tools(a)
+				if strings.Contains(got, deskTool.Name) {
+					t.Error("the agent gets the tool")
+				}
+				if r := get(t, use(a, s, deskTool.Name, map[string]any{"do": "start", "program": "notes", "task": "fill in a field"})); r.ok || !strings.Contains(r.text, "switched off") {
+					t.Errorf("%+v", r)
+				}
+				if slices.ContainsFunc(n.events(phone, s), func(e wire.Event) bool { return e.Kind == wire.Ask }) {
+					t.Error("a question")
+				}
+				a.opt.Agent.Interrupt(s)
+			}
+			a, stop := boot()
+			if from == "new" {
+				linkDirect(t, a, shop)
+				let(t, a, all(shop, "c")...)
+			}
+			if a.Config().Desk || slices.ContainsFunc(a.Config().Folders, func(f wire.Folder) bool {
+				return rights.Of(&f, "c").Desk == wire.Asks || rights.Marked(&f, "c", wire.Desk)
+			}) {
+				t.Errorf("it begins with %+v", a.Config())
+			}
+			nothing(a)
+			if err := a.SetMode(wire.ModeAuto); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.Change("me", true, false, wire.Change{Folder: shop, Account: "c", What: wire.Desk, To: wire.Asks}); err != nil {
+				t.Fatal(err)
+			}
+			stop()
+			a, _ = boot()
+			nothing(a)
+			if got := u.calls(); len(got) > 0 || a.guarded() {
+				t.Errorf("with the switch off: %v", got)
+			}
+
+			// With the switch on this test does see it.
+			if err := a.SetDesk(true); err != nil {
+				t.Fatal(err)
+			}
+			eventually(t, "it is fetched", func() bool { return slices.Contains(u.calls(), "fetch") })
+			if _, got := tools(a); !strings.Contains(got, deskTool.Name) {
+				t.Errorf("with the switch on, the agent does not get the tool: %s", got)
+			}
+		})
+	}
+}

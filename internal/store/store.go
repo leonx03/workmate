@@ -544,14 +544,17 @@ func (s *Store) Append(id string, evs ...wire.Event) ([]wire.Event, error) {
 
 // AskedBy says which computer put a question in a session, if that is not the
 // app that runs its agent.
-func (s *Store) AskedBy(id, ask string) string {
+func (s *Store) AskedBy(id, ask string) string { return s.Asked(id, ask).Computer }
+
+// Asked returns an open question of a session, or nothing.
+func (s *Store) Asked(id, ask string) wire.Event {
 	ses, err := s.get(id)
 	if err != nil {
-		return ""
+		return wire.Event{}
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
-	return ses.asks[ask].Computer
+	return ses.asks[ask]
 }
 
 // AnswerAsk stores an answer, but only to a question that is still open. With

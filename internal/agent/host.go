@@ -54,7 +54,7 @@ type Host struct {
 	Why func(session string, a Action) string
 
 	Tools []Tool // of Workmate itself
-	Call  func(session, tool string, input json.RawMessage) (answer string, ok bool)
+	Call  func(session, tool string, input json.RawMessage) Reply
 
 	// Begin is called when the turn of a message begins, before the agent can
 	// have it. With an error the agent does not get the message.
@@ -94,7 +94,18 @@ type Action struct {
 type Tool struct {
 	Name, Description string
 	Input             map[string]any // JSON schema
+	Pictures          bool           // it can answer with one
 	Always            bool           // the model sees what it is for without a search
+
+	Say func(input json.RawMessage) string // what a person sees of a use, if not the usual
+}
+
+// Reply is what a tool of Workmate answers. A picture only goes to the agent,
+// never into an event.
+type Reply struct {
+	Text  string
+	OK    bool
+	Image []byte // a JPEG, or nothing
 }
 
 // Place is where an agent runs, if that is not on the computer itself.
@@ -111,6 +122,8 @@ type Account struct {
 	Dir  string `json:"dir"`           // where the agent keeps its sign-in; empty is its own choice
 	URL  string `json:"url,omitempty"` // of a server with own models
 	Key  string `json:"key,omitempty"` // for that server, if it wants one
+
+	Sees []string `json:"sees,omitempty"` // own models that read pictures, by their full names
 
 	Start string `json:"start,omitempty"` // the script or program that starts that server
 	Args  string `json:"args,omitempty"`  // what it gets, with spaces between
@@ -198,7 +211,12 @@ type question struct {
 	raw   json.RawMessage // what p needs to answer
 	kinds []string        // that a person can approve with it
 	here  bool            // only at this computer it can be approved
-	done  chan bool       // for a question of Workmate itself, instead of p
+	done  chan said       // for a question of Workmate itself, instead of p
+}
+
+type said struct {
+	ok      bool
+	minutes int
 }
 
 type turn struct {
@@ -386,6 +404,10 @@ func (h *Host) give(j Job, t turn) error {
 	// Other notes need a new start. An agent at work keeps those it has, and so
 	// does one in a sandbox without a new one to start in.
 	if r != nil && r.notes != j.Notes && j.Boxed == (j.Box != nil) && r.rest() {
+		r = nil
+	}
+	// Neither does an agent hear later of a tool that came or went.
+	if r != nil && !slices.EqualFunc(r.tools, slices.Concat(h.Tools, j.Tools), func(a, b Tool) bool { return a.Name == b.Name }) && j.Boxed == (j.Box != nil) && r.rest() {
 		r = nil
 	}
 	if r != nil && j.Account.Kind == wire.Own && j.Conversation != "" && (r.size != j.Room.Size || r.model != j.Model) && r.rest() {
@@ -625,16 +647,21 @@ func (h *Host) get(session string) *run {
 // question was still open. Some questions can only be approved here, at this
 // computer; a refusal counts from everywhere.
 func (h *Host) Answer(session, id string, ok, here bool) bool {
-	return h.answer(session, id, ok, here, false)
+	return h.AnswerFor(session, id, ok, here, 0)
+}
+
+// AnswerFor is Answer for a question that a person answers with a time.
+func (h *Host) AnswerFor(session, id string, ok, here bool, minutes int) bool {
+	return h.answer(session, id, said{ok, minutes}, here, false)
 }
 
 // Lose takes a question back because its answer cannot be kept. That is a no for who
 // waits, but nobody gave it; see Answered.
 func (h *Host) Lose(session, id string) bool {
-	return h.answer(session, id, false, false, true)
+	return h.answer(session, id, said{}, false, true)
 }
 
-func (h *Host) answer(session, id string, ok, here, lost bool) bool {
+func (h *Host) answer(session, id string, got said, here, lost bool) bool {
 	r := h.get(session)
 	if r == nil {
 		return false
@@ -642,7 +669,7 @@ func (h *Host) answer(session, id string, ok, here, lost bool) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	asked, open := r.asks[id]
-	if !open || ok && asked.here && !here {
+	if !open || got.ok && asked.here && !here {
 		return false
 	}
 	delete(r.asks, id)
@@ -651,40 +678,51 @@ func (h *Host) answer(session, id string, ok, here, lost bool) bool {
 		if lost {
 			close(asked.done)
 		} else {
-			asked.done <- ok
+			asked.done <- got
 		}
 		return true
 	}
-	return r.p.answer(id, asked.raw, ok) == nil
+	return r.p.answer(id, asked.raw, got.ok) == nil
 }
 
 // Ask puts a question of Workmate itself in a session and waits for the
 // answer. Without a turn that waits for it, the answer is no.
 func (h *Host) Ask(session string, ev wire.Event) bool {
-	ok, _ := h.Answered(session, ev)
-	return ok
+	got, _ := h.asked(session, ev)
+	return got.ok
 }
 
-// Answered does the same, and also says whether it was a person who answered. A
+// AskFor is Ask, and gives the time that the person chose with it.
+func (h *Host) AskFor(session string, ev wire.Event) (ok bool, minutes int) {
+	got, _ := h.asked(session, ev)
+	return got.ok, got.minutes
+}
+
+// Answered is Ask, and also says whether it was a person who answered. A
 // turn that ends takes its questions back, and one can be lost; that is no answer.
 func (h *Host) Answered(session string, ev wire.Event) (ok, answered bool) {
+	got, answered := h.asked(session, ev)
+	return got.ok, answered
+}
+
+func (h *Host) asked(session string, ev wire.Event) (got said, answered bool) {
 	r := h.get(session)
 	if r == nil {
-		return false, false
+		return said{}, false
 	}
 	ev.Kind, ev.ID = wire.Ask, fmt.Sprint("workmate-", time.Now().UnixNano())
-	q := question{here: ev.Here, kinds: ev.Kinds, done: make(chan bool, 1)}
+	q := question{here: ev.Here, kinds: ev.Kinds, done: make(chan said, 1)}
 	r.mu.Lock()
 	if r.turns == 0 || r.stdin == nil {
 		r.mu.Unlock()
-		return false, false
+		return said{}, false
 	}
 	r.asks[ev.ID] = q
 	r.asksChanged()
 	h.Emit(session, ev)
 	r.mu.Unlock()
-	ok, answered = <-q.done
-	return ok, answered
+	got, answered = <-q.done
+	return got, answered
 }
 
 // dropAsks forgets the open questions, because nobody waits for them any more.

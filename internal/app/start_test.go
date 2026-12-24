@@ -271,8 +271,8 @@ func TestOnlyAPersonHereChooses(t *testing.T) {
 			a.narrow(wire.Cut{N: 99, By: "phone", Folder: "work/p", Kind: wire.OpenAI, Account: "B", What: what, To: to})
 			c.Account = "B"
 			in, _ := json.Marshal(map[string]any{"reason": "x", "changes": []wire.Change{c}})
-			if text, ok := a.call("s", "propose_setup", in); ok && !strings.Contains(text, "already") {
-				t.Errorf("an agent: %+v: %s", c, text)
+			if got := a.call("s", "propose_setup", in); got.OK && !strings.Contains(got.Text, "already") {
+				t.Errorf("an agent: %+v: %s", c, got.Text)
 			}
 		}
 	}
@@ -282,8 +282,8 @@ func TestOnlyAPersonHereChooses(t *testing.T) {
 	// Even one that a person approves in a session cannot name it.
 	for _, c := range []wire.Change{{Folder: p, What: wire.Rules}, {Folder: p, What: wire.Others}, {Folder: p, Account: "B", What: wire.Who}, {Folder: p, What: "mode", To: wire.ModeAuto}} {
 		in, _ := json.Marshal(map[string]any{"reason": "x", "changes": []wire.Change{c}})
-		if text, ok := a.call("s", "propose_setup", in); ok || strings.Contains(text, "did not approve") {
-			t.Errorf("it asks a person about %+v: %s", c, text)
+		if got := a.call("s", "propose_setup", in); got.OK || strings.Contains(got.Text, "did not approve") {
+			t.Errorf("it asks a person about %+v: %s", c, got.Text)
 		}
 	}
 	// Nor can the program that an agent runs.
@@ -376,10 +376,14 @@ func TestTheStartGivesNoMoreFromElsewhere(t *testing.T) {
 
 // atWindow asks the window of the computer for something, as its page does.
 func atWindow(a *App, method, path string, body any) int {
+	return atHandler(a.Window(Desktop{LoginURL: func() string { return "" }}), method, path, body)
+}
+
+func atHandler(h http.Handler, method, path string, body any) int {
 	b, _ := json.Marshal(body)
 	r := httptest.NewRequest(method, path, bytes.NewReader(b))
 	r.Header.Set("X-Workmate", "1")
 	w := httptest.NewRecorder()
-	a.Window(Desktop{LoginURL: func() string { return "" }}).ServeHTTP(w, r)
+	h.ServeHTTP(w, r)
 	return w.Code
 }

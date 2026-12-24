@@ -53,6 +53,7 @@ type Config struct {
 	Mode     string          `json:"mode,omitempty"`    // how agents work here: wire.ModeAuto, ModeAsk or ModeSandbox; nothing from before there was a choice
 	Chosen   bool            `json:"chosen,omitempty"`  // a person confirmed that
 	Far      bool            `json:"far,omitempty"`     // sessions elsewhere may ask things of this computer
+	Desk     bool            `json:"desk,omitempty"`    // sessions may ask to use the desktop of this computer
 	Deleted  []Deleted       `json:"deleted,omitempty"` // folders that can be put back
 	Pending  []wire.Cut      `json:"pending,omitempty"` // narrowings that the server does not know yet
 }
@@ -68,6 +69,7 @@ type Options struct {
 	Sandbox *box.Engine
 	GitHub  *github.Client              // empty means: with the sign-in on this computer
 	Memory  func() (memory.Room, error) // of this computer, for tests
+	Desk    Desk                        // the same
 }
 
 // App is one running app.
@@ -100,6 +102,7 @@ type App struct {
 	missing missing
 	fars    fars
 	files   noteFiles
+	desks   desks
 	runs    runs
 }
 
@@ -124,7 +127,11 @@ func Open(opt Options) (*App, error) {
 	if opt.Memory == nil {
 		opt.Memory = memory.Now
 	}
+	if opt.Desk == nil {
+		opt.Desk = realDesk{filepath.Join(opt.Dir, "deskdive")}
+	}
 	a := &App{opt: opt, link: Connecting, down: time.Now(), journal: journal{path: filepath.Join(opt.Dir, "workmate.log")}, taken: map[string]bool{}, held: held{all: map[string]func(*work){}}, lives: map[string]*liveFeed{}, asks: map[string]question{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}}
+	a.desks.waits, a.desks.views, a.desks.quit = map[string]*waiter{}, map[string]*view{}, make(chan struct{})
 	b, err := os.ReadFile(filepath.Join(opt.Dir, "config.json"))
 	if err == nil {
 		err = json.Unmarshal(b, &a.cfg)
@@ -294,6 +301,7 @@ func pause(ctx context.Context, d time.Duration) {
 
 // Run keeps the app connected until ctx ends.
 func (a *App) Run(ctx context.Context) {
+	defer context.AfterFunc(ctx, a.Quit)() // the connection itself can wait for the window
 	var wg sync.WaitGroup
 	a.journal.write("start " + a.opt.Version)
 	defer a.journal.write("stop")
@@ -316,6 +324,9 @@ func (a *App) Run(ctx context.Context) {
 	wg.Go(func() { a.watchRuns(ctx) })
 	if slices.ContainsFunc(a.Config().Folders, func(f wire.Folder) bool { return f.Sandbox }) {
 		go a.prepareSandbox()
+	}
+	if a.Config().Desk && a.opt.Desk.Here() {
+		go a.fetchDesk()
 	}
 	if a.usesVPN() {
 		go a.connectVPN()
@@ -340,8 +351,11 @@ func (a *App) Run(ctx context.Context) {
 			pause(ctx, time.Second)
 		}
 	}
+	a.Quit()
 	a.works.pending.Wait()
+	a.closeDesk() // first, because ending the agents can take a moment
 	a.opt.Agent.Close()
+	a.closeDesk() // one that a person approved just then
 	wg.Wait()
 	a.dropVPN()
 }
@@ -419,6 +433,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	}
 	go a.sendCuts(life)
 	go a.tellMissing(life, true)
+	a.deskBack()
 
 	go func() {
 		for ctx.Err() == nil {
@@ -469,6 +484,10 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		go a.lookIn(ctx, c) // a disk can be slow
 		return
 	}
+	if c.Type == wire.UseDesk {
+		go a.deskWord(c.Session, c.Text) // closing takes a moment
+		return
+	}
 	if c.Type == wire.Serve {
 		go a.RunServer(c.Account, c.OK) // what goes wrong shows with the account
 		return
@@ -503,12 +522,15 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		if c.OK && c.Keep == wire.ThisSession {
 			a.allow(c.Session, c.ID, c.Keep)
 		}
-		a.answered(c.Session, c.ID, c.OK, false)
+		a.answeredFor(c.Session, c.ID, c.OK, false, c.Minutes)
 	case wire.User, wire.Compact:
 		a.held.join(c.Session, id)
 		a.confirm(c.Session, wire.Has+id, false)
 		if c.Place == "" {
 			c.Place = wire.Direct
+		}
+		if a.desks.of(c.Session) == nil {
+			a.showDesk(c.Session, wire.Desktop{}, nil) // how the last task ended is no news any more
 		}
 		// The rules of this computer decide, whatever the server says.
 		var err error

@@ -106,7 +106,7 @@ func (c *claude) show(id, name string, input json.RawMessage, emit func(wire.Eve
 	}
 	json.Unmarshal(input, &in)
 	// Workmate lets nobody run a subagent in the background; see waited.
-	emit(wire.Event{Kind: wire.Tool, ID: id, Tool: name, Text: c.r.subject(input), Detail: cut(pretty(input), maxOutput), Behind: in.Behind && name != subagentTool || name == "Monitor" || lingers(in.Command)})
+	emit(wire.Event{Kind: wire.Tool, ID: id, Tool: name, Text: c.r.saidOf(strings.TrimPrefix(name, "mcp__workmate__"), input), Detail: cut(pretty(input), maxOutput), Behind: in.Behind && name != subagentTool || name == "Monitor" || lingers(in.Command)})
 }
 
 // where is the hook that tells in which folder a command will run. A cd stays
@@ -546,12 +546,24 @@ func (c *claude) tool(l line) {
 		reply(map[string]any{"tools": list})
 	case "tools/call":
 		go func() { // it may have to wait for a person
-			text, ok := c.r.host.Call(c.r.session, m.Params.Name, m.Params.Input)
-			reply(map[string]any{"isError": !ok, "content": []any{map[string]any{"type": "text", "text": text}}})
+			got := c.r.host.Call(c.r.session, m.Params.Name, m.Params.Input)
+			content := []any{map[string]any{"type": "text", "text": got.Text}}
+			if len(got.Image) > 0 {
+				content = append(content, map[string]any{"type": "image", "mimeType": "image/jpeg", "data": got.Image})
+			}
+			reply(map[string]any{"isError": !got.OK, "content": content})
 		}()
 	default:
 		reply(map[string]any{})
 	}
+}
+
+// saidOf is subject, unless the tool has words of its own.
+func (r *run) saidOf(tool string, input json.RawMessage) string {
+	if i := slices.IndexFunc(r.tools, func(t Tool) bool { return t.Name == tool && t.Say != nil }); i >= 0 {
+		return cut(r.tools[i].Say(input), 300)
+	}
+	return r.subject(input)
 }
 
 // subject says in a few words what a tool works on.

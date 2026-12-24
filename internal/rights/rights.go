@@ -148,7 +148,7 @@ func Mark(old, now []wire.Folder, by string, at int64) {
 }
 
 func field(r *wire.Rule, what string) *string {
-	return map[string]*string{wire.Write: &r.Write, wire.Run: &r.Run, wire.Net: &r.Net, wire.Push: &r.Push}[what]
+	return map[string]*string{wire.Write: &r.Write, wire.Run: &r.Run, wire.Net: &r.Net, wire.Push: &r.Push, wire.Desk: &r.Desk}[what]
 }
 
 // loose are the things that a person can let follow the setting again.
@@ -166,6 +166,9 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 	follows := c.To == "" && slices.Contains(loose, c.What)
 	if !yes && c.To != wire.No && (c.To != wire.Asks || !right) && !follows || !follows && slices.Contains([]string{wire.Auto, wire.Place, wire.Rules}, c.What) {
 		return nil, false, fmt.Errorf("%q cannot be set to %q", c.What, c.To)
+	}
+	if yes && c.What == wire.Desk {
+		return nil, false, errors.New("the desktop is only used after a question")
 	}
 	if c.Account == "" && (right || c.What == wire.Auto) {
 		return nil, false, errors.New("which account?")
@@ -276,7 +279,7 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 			if c.To == "" {
 				delete(f.Models[c.Account], c.Model)
 			}
-			f.Who[c.Account] = Of(f, c.Account)
+			f.Who[c.Account] = tidy(Of(f, c.Account))
 		} else {
 			r, in := f.Who[c.Account]
 			if !yes || !in || use(r) != wire.Yes {
@@ -290,7 +293,7 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 			if r.Use = c.To; yes {
 				r.Use = ""
 			}
-			f.Who[c.Account] = r
+			f.Who[c.Account] = tidy(r)
 		}
 		wider = more(&old[0], f, c.Account)
 	default:
@@ -300,16 +303,32 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 			return nil, false, fmt.Errorf("unknown right %q", c.What)
 		}
 		wider = Least(*level, c.To) != c.To
-		if !yes || *level != wire.Yes {
+		if top := most(c.What); c.To != top || *level != top {
 			mark(f, c.Account, c.What)
 		}
 		*level = c.To
-		f.Who[c.Account] = r
+		f.Who[c.Account] = tidy(r)
 	}
 	if !f.Sandbox && !f.Direct {
 		return nil, false, errors.New("a folder needs the sandbox, direct work, or both; unlink it to stop all work there")
 	}
 	return out, wider, nil
+}
+
+// most is the highest level that something can have.
+func most(what string) string {
+	if what == wire.Desk {
+		return wire.Asks
+	}
+	return wire.Yes
+}
+
+// tidy leaves out what is the same as nothing.
+func tidy(r wire.Rule) wire.Rule {
+	if r.Desk == wire.No {
+		r.Desk = ""
+	}
+	return r
 }
 
 // let takes away what a person set in a folder, and reports whether something
@@ -419,7 +438,7 @@ func SayKind(k string) string {
 		"labels": "put labels on and off in ", "people": "assign people and ask for reviews in ", "land": "merge, and push to the main branch, in "}[what] + about
 }
 
-var names = map[string]string{wire.Write: "change files", wire.Run: "run commands", wire.Net: "use the internet", wire.Push: "push to the repository"}
+var names = map[string]string{wire.Write: "change files", wire.Run: "run commands", wire.Net: "use the internet", wire.Push: "push to the repository", wire.Desk: "use the desktop"}
 
 // Describe tells what differs between two lists, one line for each thing.
 // Workmate shows this to a person instead of the words of an agent.
@@ -513,7 +532,7 @@ func Describe(old, now []wire.Folder, name func(id string) string) []string {
 			if later := slices.DeleteFunc(slices.Clone(f.Known[id]), func(m string) bool { return slices.Contains(was.Known[id], m) }); len(later) > 0 && len(was.Known[id]) > 0 {
 				add(f.Path, "%s: what counts for the account now counts for %s too", account(id), strings.Join(later, ", "))
 			}
-			for _, what := range []string{wire.Write, wire.Run, wire.Net, wire.Push} {
+			for _, what := range []string{wire.Write, wire.Run, wire.Net, wire.Push, wire.Desk} {
 				if x, y := *field(&a, what), *field(&b, what); x != y {
 					add(f.Path, "%s may %s: %s → %s", account(id), names[what], x, y)
 				}

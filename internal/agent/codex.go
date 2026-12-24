@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,8 +16,8 @@ import (
 // settings that start programs, and nobody would be asked about those.
 func codexArgs(j Job) []string {
 	list := []string{}
-	for _, f := range append([]string{j.Folder}, j.Linked) {
-		if f != "" {
+	for i, f := range []string{j.Folder, j.Linked} {
+		if f != "" && (i == 0 || f != j.Folder) { // a name that is there twice makes it stop
 			name, _ := json.Marshal(f)
 			list = append(list, string(name)+`={trust_level="untrusted"}`)
 		}
@@ -27,6 +28,11 @@ func codexArgs(j Job) []string {
 	return []string{"-c", "agents.enabled=false", "-c", "features.multi_agent_v2=false",
 		"-c", "projects={" + strings.Join(list, ",") + "}", "app-server"}
 }
+
+// codexPictures goes with a tool that answers with a picture. The newer models
+// of Codex use tools from a script, where all of an answer is one text.
+const codexPictures = " Inside a script the answer is one text, and a picture is the last line of it, beginning with data:image/. " +
+	"Give that line to image() to see it, and only the text before it to text()."
 
 // codex talks to Codex, through the server it has for other programs.
 type codex struct {
@@ -261,11 +267,15 @@ func (c *codex) handle(raw []byte, emit func(wire.Event)) {
 		if id == "" {
 			id = c.prefix + string(l.ID)
 		}
-		c.show(id, "mcp__workmate__"+p.Tool, c.r.subject(p.Arguments), pretty(p.Arguments), emit)
+		c.show(id, "mcp__workmate__"+p.Tool, c.r.saidOf(p.Tool, p.Arguments), pretty(p.Arguments), emit)
 		go func() { // it may have to wait for a person
-			text, ok := c.r.host.Call(c.r.session, p.Tool, p.Arguments)
-			emit(wire.Event{Kind: wire.Result, ID: id, OK: ok, Text: cut(text, maxOutput)})
-			c.r.send(map[string]any{"id": l.ID, "result": map[string]any{"success": ok, "contentItems": []any{map[string]any{"type": "inputText", "text": text}}}})
+			got := c.r.host.Call(c.r.session, p.Tool, p.Arguments)
+			emit(wire.Event{Kind: wire.Result, ID: id, OK: got.OK, Text: cut(got.Text, maxOutput)}) // never the picture
+			content := []any{map[string]any{"type": "inputText", "text": got.Text}}
+			if len(got.Image) > 0 {
+				content = append(content, map[string]any{"type": "inputImage", "imageUrl": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(got.Image)})
+			}
+			c.r.send(map[string]any{"id": l.ID, "result": map[string]any{"success": got.OK, "contentItems": content}})
 		}()
 	case "serverRequest/resolved":
 		c.r.withdraw(c.prefix+string(p.Request), emit)
@@ -325,7 +335,11 @@ func (c *codex) result(l codexLine, emit func(wire.Event)) error {
 		if c.job.Conversation == "" {
 			m, tools := c.where(), []any{}
 			for _, t := range c.r.tools {
-				tools = append(tools, map[string]any{"type": "function", "name": t.Name, "description": t.Description, "inputSchema": t.Input})
+				told := t.Description
+				if t.Pictures {
+					told += codexPictures
+				}
+				tools = append(tools, map[string]any{"type": "function", "name": t.Name, "description": told, "inputSchema": t.Input})
 			}
 			if len(tools) > 0 {
 				m["dynamicTools"] = tools

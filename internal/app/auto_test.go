@@ -126,7 +126,7 @@ func TestOnlyAPersonHereSwitchesAutoModeOn(t *testing.T) {
 	if _, _, wider, err := a.plan([]wire.Change{on}); err != nil || !wider {
 		t.Errorf("it does not count as more: %v", err)
 	}
-	if _, ok := a.call("s", "propose_setup", []byte(`{"reason":"x","changes":[{"what":"always","allow":"auto","to":"yes"}]}`)); ok {
+	if a.call("s", "propose_setup", []byte(`{"reason":"x","changes":[{"what":"always","allow":"auto","to":"yes"}]}`)).OK {
 		t.Error("an agent switched it on")
 	}
 	if goesOn(a, "s") {

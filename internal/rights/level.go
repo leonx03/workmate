@@ -43,12 +43,14 @@ func Ever(f *wire.Folder, account string) bool {
 }
 
 // Of returns what an account may do in a folder. If nobody set that, a person
-// decides about everything.
+// decides about everything, except the desktop: that stays closed.
 func Of(f *wire.Folder, account string) wire.Rule {
-	if r, in := f.Who[account]; in {
-		return r
+	r, in := f.Who[account]
+	if !in {
+		r = wire.Rule{Use: wire.Asks, Write: wire.Asks, Run: wire.Asks, Net: wire.Asks, Push: wire.Asks}
 	}
-	return wire.Rule{Use: wire.Asks, Write: wire.Asks, Run: wire.Asks, Net: wire.Asks, Push: wire.Asks}
+	r.Desk = Least(r.Desk, wire.Asks) // nobody has it from the start, or without a question
+	return r
 }
 
 // Real returns the full name of a model of an account. A short name, such as

@@ -22,6 +22,7 @@ type begun struct {
 	sure bool       // each step of it was kept before it happened
 	open map[string]string
 	halt bool // a person stopped it
+	desk bool // it used the desktop
 }
 
 func (s *session) begin(msg wire.Event, sure bool) {
@@ -47,6 +48,7 @@ func (s *session) follow(ev wire.Event) {
 	switch ev.Kind {
 	case wire.Tool:
 		s.now.said, s.now.did, s.now.open[ev.ID] = true, true, ev.Tool
+		s.now.desk = s.now.desk || ev.Tool == wire.DeskUse
 	case wire.Result:
 		delete(s.now.open, ev.ID)
 	default:
@@ -74,7 +76,9 @@ func (s *session) end(ev wire.Event) {
 
 // loose reports whether something was open that must not simply happen again.
 func (s *session) loose() bool {
-	if !s.now.sure || s.behind || len(s.asks) > 0 {
+	// On the desktop a step can be cut off and still have an answer. Somebody has
+	// to look first what is on that screen.
+	if !s.now.sure || s.now.desk || s.behind || len(s.asks) > 0 {
 		return true
 	}
 	for _, tool := range s.now.open {

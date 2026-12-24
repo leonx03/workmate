@@ -337,8 +337,8 @@ func TestAlwaysCountsForTheProject(t *testing.T) {
 	if err := a.Change("me", true, false, wire.Change{Folder: dir, What: wire.Always, Allow: kinds.Any, To: wire.Yes}); err == nil {
 		t.Error("all commands for all accounts")
 	}
-	if text, ok := a.call("here", "propose_setup", []byte(`{"reason":"x","changes":[{"what":"always","allow":"land me/shop","to":"yes"}]}`)); ok || rights.Lands(a.Config().Folders, "me/shop") {
-		t.Errorf("an agent did it: %s", text)
+	if got := a.call("here", "propose_setup", []byte(`{"reason":"x","changes":[{"what":"always","allow":"land me/shop","to":"yes"}]}`)); got.OK || rights.Lands(a.Config().Folders, "me/shop") {
+		t.Errorf("an agent did it: %s", got.Text)
 	}
 	let(t, a, land(wire.Yes))
 	if h := strings.Join(a.History(1)[0].Text, "\n"); !strings.Contains(h, "every account may always, without a question: merge, and push to the main branch, in me/shop") {
@@ -445,7 +445,8 @@ func TestTheFolderOfASessionIsNotOutside(t *testing.T) {
 	}
 	reads := func(session, path string) string {
 		in, _ := json.Marshal(map[string]string{"path": filepath.FromSlash(path), "reason": "x"})
-		text, ok := a.call(session, "read_outside", in)
+		got := a.call(session, "read_outside", in)
+		text, ok := got.Text, got.OK
 		switch {
 		case ok && text == "plum":
 			return "goes"
@@ -551,8 +552,8 @@ func TestWithoutOnePartItAsks(t *testing.T) {
 			t.Errorf("without %s it still has it all", name)
 		}
 		in, _ := json.Marshal(map[string]string{"path": filepath.FromSlash(secret), "reason": "x"})
-		if text, ok := a.call("box", "read_outside", in); ok {
-			t.Errorf("without %s the sandbox reads the folder: %s", name, text)
+		if got := a.call("box", "read_outside", in); got.OK {
+			t.Errorf("without %s the sandbox reads the folder: %s", name, got.Text)
 		}
 		if got := runIn(a, "box", "npm publish"); got == wire.Asks && x.off.What != wire.Run && x.off.What != wire.Write && name != "auto mode" {
 			t.Errorf("without %s the sandbox asks for a release", name)
@@ -563,8 +564,8 @@ func TestWithoutOnePartItAsks(t *testing.T) {
 	a.keep(func(c *Config) { c.Folders[0].Known = map[string][]string{"o": {"m-1"}} })
 	a.works.change("box", func(w *work) { w.Real = "m-2" })
 	in, _ := json.Marshal(map[string]string{"path": filepath.FromSlash(secret), "reason": "x"})
-	if text, ok := a.call("box", "read_outside", in); ok {
-		t.Errorf("a model that came later reads the folder: %s", text)
+	if got := a.call("box", "read_outside", in); got.OK {
+		t.Errorf("a model that came later reads the folder: %s", got.Text)
 	}
 }
 

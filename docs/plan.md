@@ -110,6 +110,7 @@ What nobody set goes by [how agents work on the computer](#how-agents-work-on-a-
 | Run commands | Yes means without a question: the sandbox is the wall | Asks, also with yes, because there is no wall, unless agents [go on by themselves](#how-agents-work-on-a-computer) or you approved [its kind](#not-asking-again). Claude Code runs a command that only reads in the folder itself without a question |
 | Use the internet | No means closed. Ask means once for each host and session | Only for the agent's own tools; a command that you approve can do it anyway |
 | Push | Through Workmate only. The sign-in stays outside | Through Workmate, or with a command that you approve |
+| [Use the desktop](#the-desktop) | Never | Never, or ask for each task |
 
 A command can change files, so it never gets more than the right to change files. The levels are looked up for each action, so a change counts at once, also in a session that is busy. Whoever loses the folder is stopped.
 
@@ -129,9 +130,11 @@ One choice for each computer, on top of **Settings** in its own window. It count
 | The internet, pushing | go on | ask | go on |
 | Commands directly on the computer | go on, unless one of the four rights asks there | ask | not possible |
 | [Use from sessions](#another-computer-from-a-session) | on | stays as it was | off |
+| [The desktop](#the-desktop) | nobody, until you let an account; then each task asks | the same | not possible |
 
 - **Only a person in the window of that computer chooses.** No agent can propose it, and no phone and no server can change it. The first one asks once more, because there is no wall directly on the computer.
 - **What a person set in a folder counts there, under each choice.** Such a thing has a mark. All that has no mark follows the nearest folder around it that has one for it, or else the choice. A yes that says the same as that is no rule. The list on top of Settings shows each folder with a rule, with a button to take the rules away. Taking one away can give more, so it is only possible there.
+- **The desktop never goes on by itself.** No choice gives it to an account. Who may ask for it is a rule of a folder like the others, with a mark, and the folders in it follow.
 - **A folder only for some accounts** stays that: an account that is added later gets never there.
 - **From elsewhere.** A session keeps to the rules of another linked folder. What is never there is refused, without a question. What asks there asks, and a person can say yes to it for that session. So does a folder that is only in the sandbox, or where commands ask, for a session directly on the computer. This also counts for a command that names a path in that folder, as far as the text shows it. The message of a commit and a text to look for do not count. **It is no wall**, as with all that goes directly on the computer.
 - **What still asks** when they go on by themselves is under [who goes on by themselves](#who-goes-on-by-themselves).
@@ -176,6 +179,7 @@ What still asks:
 4. What is about others: a tool of a connected service, another computer, a private file, and what a private session tells others.
 5. The internet, for the agent's own tools, if that is on ask.
 6. A place that cannot be told, such as a link that leads nowhere.
+7. Using the [desktop](#the-desktop) with the tool of Workmate, for each task. A session that left the sandbox does not get it at all.
 
 What is on never stays never, and a folder that is [only on this computer](#only-on-this-computer) stays that. A deeper folder with rules of its own has a switch of its own. Only a person can switch it on, in the window of that computer; any device can switch it off, and that counts at once. In the sandbox nothing changes, except that a session there can ask once whether it may [leave it](#another-computer-from-a-session).
 
@@ -188,7 +192,7 @@ Commands of an account go on in a folder if auto mode and direct work are on the
 3. **A merge of a pull request, and a push to the main branch, ask until a person chooses Always for that project.** Workmate cannot know whether a merge goes live by itself, because a host can watch the repository from outside. So it asks that: "Does a merge in owner/name go live by itself? Then approve it once each time. If not, choose Always and it never asks here again."
 4. A command that names a [folder with a rule of its own](#how-agents-work-on-a-computer) asks if that folder asks.
 5. Without all commands, [some deleting](#deleting-in-auto-mode) asks, and so does a command that names a place with sign-ins until a person confirmed the choice.
-6. All else goes on, such as pushing another branch, also by force, and opening a pull request.
+6. All else goes on, such as pushing another branch, also by force, and opening a pull request. This is about commands and files: each task on the [desktop](#the-desktop) still asks.
 
 **The tools of Workmate go by the same order.** With Go on by themselves, reading outside the folder, using a computer, starting or messaging a session, putting files back and changes at GitHub go on too. What of that leaves the sandbox first asks once whether the session may [leave it](#another-computer-from-a-session).
 
@@ -212,6 +216,7 @@ A person still decides on:
 3. Rights, skills and instructions, whether an account or model may work here, and what a private session wants to tell others, also as a memory.
 4. Leaving the sandbox, once for each session, and another computer that asks.
 5. Directly on the computer, a command that deletes, except [some of its own](#deleting-in-auto-mode).
+6. Using the [desktop](#the-desktop), for each task.
 
 **Words are not enough to ask.** A rule looks at one command at a time, and at what that command does. This counts for a merge where pushing is not on yes, and for a place with sign-ins:
 
@@ -397,6 +402,47 @@ In a session you can say "look on the laptop", "get that file", "run this there"
 - **Never stays never.** A model that may never work in a linked folder of the other computer gets no question about it, and nothing from it. The account goes by its kind and name there, because each computer has its own list. A command somewhere else on that computer has no wall and can still reach the folder.
 - **Once only.** The other computer tells the server that it begins, before it does. If it is cut off after that, the session hears that nobody knows how it ended, and nothing is done again by itself.
 
+## The desktop
+
+A model that reads pictures can see the screen of a Windows computer and use its mouse and keyboard, in one program and for a short time. You watch it live on another device. [DeskDive](https://github.com/lymvista/DeskDive) (MIT or Apache-2.0) does the work on the screen; Workmate decides what it may do.
+
+**Three times yes.** It takes all of these:
+
+1. The switch **Use the desktop** in Settings, in the window of that computer. It is off at first, and says what a picture can show before it goes on. As long as it is off nothing is fetched or started, no agent gets the tool and nothing asks. Then Workmate fetches one fixed version of DeskDive and checks its sum. A file that differs by one byte is not unpacked and not run.
+2. The right of an account in a folder: **Never** or **Ask first**. There is no yes without a question, nobody has it at first, and an agent cannot propose it. It counts only for sessions directly on the computer. A phone can take it away and not give it. The one yes to [leave the sandbox](#another-computer-from-a-session) is no yes for the desktop, and the other way round.
+3. The question for each task: one open program, for 10 or 30 minutes, and never longer than the turn that asked. It names the program with its file, the task in the words of the agent, and who gets to see the screen.
+
+For own models you say which ones read images. If the server of a model says that it does not, that counts. A conversation of ChatGPT that began before the switch was on does not get the tool.
+
+**After that yes there are no more questions in that turn.** The next turn asks again, also when a kept message or a coordinator begins it: a yes never works while nobody expects it. The model does up to ten steps in one call and gets a picture of what came of it. Workmate looks before each step, and stops the call if one of these is not so:
+
+- The task is still approved, its time is not over, and the switch and the right are still there.
+- The computer can still write down what the agent does.
+- The app has its connection with the server, so that you can watch and stop.
+- The place that is clicked belongs to the approved program, and so does the window in front when it types.
+- The window in front has not moved since the picture that the model points at.
+- The key does not switch to another program, open the start menu or the like.
+
+While a text is typed, Workmate keeps looking at the window in front, and ends DeskDive at once when another one comes there. DeskDive still gets the text in one piece, because it judges the whole of it. A program that does not come to the front is not used.
+
+The window of Workmate, the terminals that Workmate knows, the desktop of Windows itself, DeskDive and programs that show a phone or another computer can never be approved. Workmate knows terminals by the name of the program and by the class of the window. The class also gives away the console window of a program that was approved. A terminal inside the window of another program, such as an editor, is only seen if it is a window of its own to Windows.
+
+**An agent cannot approve anything with the mouse.** While a turn uses the desktop, the window of Workmate on that computer gives no approval to any session and changes no setting. Refusing and stopping still work. Approve on a phone meanwhile. The window is also left out of the pictures, as far as Windows does that.
+
+**Watching.** The conversation shows the live picture, what happens now, and a line with the program, the time left and Stop. **Full screen** gives the picture the whole phone, with an open question under it. The window of the computer itself shows no picture: you are looking at it. A device that may not approve, such as the window of another computer that runs agents, gets no picture. Pictures are only in the memory of the server, the last one of each session, and gone with the end of the turn, the task or the connection. They are not in the steps of a session. The provider of the model gets them, and the agent program can keep them with its own data of the conversation on that computer.
+
+**When a person is needed.** DeskDive pauses when somebody uses the mouse or keyboard there, and when steps change nothing. You let it go on from your phone, and it looks again first. For Enter, Delete, Backspace, keys that close something, and text that looks like a command, it wants a click on its own card at the computer itself. No setting changes that, and Workmate does not go around it. From a phone you can skip such a step.
+
+**Stopping.** Stop on the page, Escape twice at the computer, or the end of the time. It ends the step that runs and closes DeskDive. DeskDive is also closed when it does not answer in time, so that a step cannot still happen later, and Windows closes it when Workmate itself is gone. The ordinary Stop of the session ends the task too, also when it is about a message that still waits.
+
+**Without the server** nobody can watch or stop it from afar. The app asks every two seconds whether the server is there. If it is not, no step begins and typing stops; when it is back, the model looks again first. After 15 seconds without it the task ends.
+
+**After a restart** of Workmate nothing is approved any more. A turn that used the desktop never [goes on by itself](#never-lose-anything): it waits for **Go on**, also if no step was open. Then, and for a message that was kept, the desktop needs a new question.
+
+**One session at a time.** A second one waits, and its page says who has the desktop. It gets its question when the desktop is free. You can let it take over, or go on without.
+
+What this does not stop is under [Safety](#safety).
+
 ## Shared files
 
 Each folder where sessions work has a place for loose files, for you and for those sessions. It is on the server, so it is the same from every computer, and git does not see it.
@@ -534,7 +580,7 @@ A session that hits the limit of its account stops with an error, so it waits fo
 - **Steps.** The app writes each finished step to its disk before it counts, and sends it until the server has it. A tool is written down before Workmate lets it do anything. If the disk is full, the session stops, because nobody would know later what its agent did. Only pieces of an answer that is not finished can get lost.
 - **Messages.** A message stays with the server until its turn begins. That is on the disk of the computer before the agent gets the message, so after a crash a message is never carried out a second time. The page gives each message a name; sent again because the reply got lost, it is there once.
 - **Reports.** After each link the server looks whether a session that leads others still has to hear that work has ended. That is not about archived sessions, nor about work that had ended before the server had this version. Whoever goes back to the version before this one and forward again can get the reports from in between twice.
-- **A turn that was cut off** by a restart goes on by itself if nothing was open, and not twice in a row. If a command, a change or a question was open, or something ran in the background, or if only the agent died, it waits for the button **Go on**. The agent hears that it was cut off, and that it has to look before it runs something again. Reading a file is not something open. With an older app nobody knows what was open, so it waits too.
+- **A turn that was cut off** by a restart goes on by itself if nothing was open, and not twice in a row. If a command, a change or a question was open, or something ran in the background, or the turn used the [desktop](#the-desktop), or if only the agent died, it waits for the button **Go on**. The agent hears that it was cut off, and that it has to look before it runs something again. Reading a file is not something open. With an older app nobody knows what was open, so it waits too.
 - **A command counts as finished only if that is certain.** Claude Code can put a command in the background by itself, and says so in words that change. Workmate looks at what it tells besides the text, and at a `&` or a program such as `nohup` in the command. In doubt the turn waits for the button.
 - What a person stopped does not go on. The server keeps the stop before the computer hears of it, and tells it again if the connection broke, before any newer message. A stop names the messages that it is about, so one that comes late cannot stop a later turn. An app from before this version stops all that it has at that moment. A message that was stopped before its turn is not carried out either. A new message takes the place of the button, also one that waited already.
 - A turn that stopped because the rights changed waits for the button. While it is not allowed, the button gives the reason; after it is allowed again, it works.
@@ -644,7 +690,7 @@ For each session you can see what every turn took and why it was slow, dear or w
 Focus keeps the screen calm, and it is on from the start: between what you say and the answer, the work is one line. That line says how many steps there were, what they came to ("Ran 4 commands, read 3 files") and whether something failed. A tap unfolds it. `/focus` in the message box shows every step, and `/focus` again folds them.
 
 - Short remarks between the steps fold with them. The last text of a turn stays, and so does every text that is longer than one paragraph or 400 characters.
-- A question from the agent always shows, and so do errors and the end of a turn.
+- A question from the agent always shows, and so do errors and the end of a turn. A yes to use a program on the desktop stays in sight too, with the program and the minutes, because it counts for more than one step.
 - It is a choice of the device, for every session on it. It changes only what the page shows: the command does not go to the agent, costs no tokens and works the same for every model.
 - What the model says itself does not get shorter. That takes an instruction or a skill.
 
@@ -742,6 +788,10 @@ Until there are connectors, GitHub works through the sign-in that the computer h
   - In the sandbox, a host that you allow can receive everything that is in the sandbox. The provider of the model sees what the agent reads, as always.
   - Code that an agent wrote is only code until you run it outside the sandbox. Look at a branch before you do.
   - A computer that you switched on for sessions trusts the server for the answers from a phone. Whoever takes over the server can have it read and run things there.
+  - On the [desktop](#the-desktop), an approved program can do all that it can do for you. One with a terminal or a script window in it that Workmate does not recognise runs commands without a question of their own. A window to open or save a file can start programs. A browser is one program with all its sites, also those where you are signed in. Approve such a program only if you watch.
+  - Between the look at what is under a place and the click there is a moment, in which another window can come up there. A wrong click shows only afterwards.
+  - The provider of the model sees the whole screen, not only the approved program. What stands on it can try to steer the model.
+  - Another agent directly on that computer, with a command that you approved or with [all commands](#all-commands) switched on, can use the mouse without Workmate. A phone that is mirrored on that desktop by a program that Workmate does not know can be used to approve.
   - A container shares the kernel of the computer. A fault in that kernel or in Docker can be a way out; a virtual machine would be a stronger wall.
   - An agent could be talked into using its own sign-in at its provider. It cannot show that sign-in to a command.
 
@@ -872,6 +922,7 @@ Each step works on its own. After each one we decide whether to go on.
 | **0.2.9** Own model on and off | Start and stop the server of an own model with the script that you have, from the window and the phone | A made-up server starts, loads, stops with all that it started, and is known again after a restart; a changed file, a server that somebody else started, and a computer with agents are refused |
 | **0.2.10** Tidy folders | Deleting a folder and putting it back, repositories from the page of a folder, and work that stays only on this computer | A deleted folder comes back with its files, rules and sessions, and no agent reads it meanwhile; in a folder that stays here a push is refused, also in a script, after an earlier yes, and for one of two repositories |
 | **0.2.11** Never lose anything | After a crash or an update messages, steps and reports are there once, a turn goes on or gets a button, and an open page renews itself | Tests that stop the app, the agent or the server halfway: nothing comes twice, and an open command waits for a person |
+| **0.2.12** The desktop | Every model that reads pictures uses one program on Windows after a question, and you watch and stop it on a phone | Tests that try to get out: Workmate itself, another program, each terminal that Workmate knows, after the time, after the turn, after Stop, without the server, the switch or the right; the real agents do ten steps after one yes; the real DeskDive on a Windows build machine |
 | **0.3** Taking over | A second computer goes on with a session. The app can be the server too | Cut the first computer off mid-turn; the second goes on within a minute, with the files |
 | **0.4** Private models | A separate store for sessions with own models | A test fails to read a private model's sessions |
 | **0.5** Folder rights and moving | Real folders may be linked, with rights per account and model, and a sandbox (built, ahead of 0.3 and 0.4), and the server can move to an always-on computer | Tests that try to get out of the sandbox, and fail. After a move, phone and app work without linking again |
@@ -888,11 +939,13 @@ Not in 0.2: the server inside the app, taking over, automatic updates, signed in
 - Claude Code's machine-readable mode, in which it sends its permission questions to Workmate. The quick check holds it to that with every version.
 - [Wails](https://wails.io) for the window, the tray and the folder window.
 - [tsnet](https://tailscale.com/kb/1244/tsnet), Tailscale's library, for the connection.
+- [DeskDive](https://github.com/lymvista/DeskDive) (MIT or Apache-2.0) for the screen, mouse and keyboard on Windows. The app fetches one fixed version when you switch the desktop on; it is not in the download of Workmate. Each start unpacks it into a folder that was just emptied, because Windows also takes libraries from beside a program.
 - [Myco](https://github.com/myco-ai/myco) (MIT) as a source for driving Claude Code and Codex from Go. Its code was read, not run.
 - [Agent Client Protocol](https://github.com/agentclientprotocol/agent-client-protocol), which other agents speak.
 
 ## Not proven yet
 
+- The desktop on a real Windows computer: with a real model, more than one screen, scaled screens, and whether the window of Workmate is really left out of the pictures. It was tried on a made-up desktop with the real agent programs, and the real DeskDive only as far as a build machine lets it. Its programs are not signed, so Windows may warn.
 - Starting a real, large model from Workmate on Windows, and stopping it again. It was tried with a made-up server and a PowerShell script on a build machine.
 - Linking repositories with the real GitHub: private ones, and a list of them. It was tried with clones on one computer and a made-up list. Also not tried: a session of Codex with more than one repository.
 - The sandbox with a real subscription: the second sign-in was tried up to the page of Claude, and not at all for ChatGPT. Also not tried: the sandbox on a real Windows computer, with Docker inside WSL.

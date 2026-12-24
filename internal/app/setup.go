@@ -373,6 +373,7 @@ func (a *App) put(by, session string, next setup, text []string) error {
 		return err
 	}
 	a.enforce(old.Folders, now)
+	a.recheckDesk()
 	if old.Far != next.Far { // the server hears that when the app connects
 		a.farChanged(next.Far)
 		a.mu.Lock()
@@ -688,35 +689,40 @@ var tools = []agent.Tool{
 			"repo": map[string]any{"type": "string", "description": "Which repository, as owner/name. Only needed if this session has more than one; each is in a folder of its own."}}}},
 }
 
-func (a *App) call(session, tool string, input json.RawMessage) (string, bool) {
+func (a *App) call(session, tool string, input json.RawMessage) agent.Reply {
 	w := a.works.get(session)
 	if err := may(a.Config().Folders, w); err != nil {
-		return err.Error(), false
+		return agent.Reply{Text: err.Error()}
 	}
 	switch tool {
 	case "show_setup":
-		return a.showSetup(w), true
+		return agent.Reply{Text: a.showSetup(w), OK: true}
 	case "propose_setup":
-		return a.propose(session, w, input)
+		return said(a.propose(session, w, input))
 	case "read_outside":
-		return a.readOutside(session, w, input)
+		return said(a.readOutside(session, w, input))
 	case filesTool.Name:
-		return a.sharedFiles(session, w, input)
+		return said(a.sharedFiles(session, w, input))
 	case computerTool.Name:
-		return a.useComputer(session, w, input)
+		return said(a.useComputer(session, w, input))
 	case putTool.Name:
 		var q struct{ Reason string }
 		json.Unmarshal(input, &q)
-		return a.putBack(session, w, q.Reason)
+		return said(a.putBack(session, w, q.Reason))
 	case "push":
-		return a.push(session, w, input)
+		return said(a.push(session, w, input))
+	case deskTool.Name:
+		return a.useDesk(session, w, input)
 	case "read_note":
-		return a.readNote(session, w, input)
+		return said(a.readNote(session, w, input))
 	case "propose_note":
-		return a.proposeNote(session, w, input)
+		return said(a.proposeNote(session, w, input))
 	}
-	return a.lead(session, tool, input)
+	return said(a.lead(session, tool, input))
 }
+
+// said is an answer without a picture.
+func said(text string, ok bool) agent.Reply { return agent.Reply{Text: text, OK: ok} }
 
 // showSetup tells an agent about the folders in which its account may work.
 // That others exist, and what they are called, is not its business.
@@ -781,6 +787,8 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 			return "only a person takes a rule of a folder away, in the Workmate window", false
 		}
 		switch c.What {
+		case wire.Desk:
+			return "only the user can say who may use the desktop, in the Workmate window on this computer", false
 		case wire.Link, wire.Sandbox, wire.Direct, wire.VPN, wire.Repo, wire.Local, wire.Others:
 			c.Account = ""
 			continue

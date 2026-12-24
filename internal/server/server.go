@@ -49,6 +49,7 @@ type Server struct {
 	notes   *noteBook
 	rooms   *rooms
 	starts  *starts
+	desks   desktops
 	mux     *http.ServeMux
 
 	latest    sync.Mutex // held from reading what is so until it is sent; taken before mu
@@ -128,6 +129,7 @@ func New(opt Options) (*Server, error) {
 	}
 	s := &Server{opt: opt, store: st, devices: dev, cuts: cut, files: shared, added: added, rooms: room, starts: start, notes: book, mux: http.NewServeMux(),
 		watchers: map[*watcher]bool{}, computers: map[string]*link{}, partial: map[string]string{}, looking: map[string]chan wire.Looked{}}
+	s.desks.all = map[string]*desktop{}
 	s.routes()
 	return s, nil
 }
@@ -158,6 +160,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/files/{id}/page", s.viewer(s.showPage))
 	s.mux.HandleFunc("POST /api/files", s.viewer(s.upload))
 	s.mux.HandleFunc("DELETE /api/files/{id}", s.viewer(s.deleteFile))
+	s.mux.HandleFunc("GET /api/sessions/{id}/screen", s.viewer(s.showScreen))
+	s.mux.HandleFunc("POST /api/sessions/{id}/desk", s.viewer(s.deskWord))
+	s.mux.HandleFunc("POST /api/app/sessions/{id}/desk", s.computer(s.deskNow))
+	s.mux.HandleFunc("POST /api/app/sessions/{id}/screen", s.computer(s.screen))
 	s.mux.HandleFunc("GET /api/app/files", s.computer(s.appFiles))
 	s.mux.HandleFunc("GET /api/app/files/{id}", s.computer(s.appTake))
 	s.mux.HandleFunc("POST /api/app/files", s.computer(s.appShare))
@@ -307,7 +313,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 // ---- What the page asks ----
 
 func (s *Server) state() wire.State {
-	st := wire.State{Sessions: s.store.List(), Computers: []wire.Computer{}, Devices: s.devices.list(), Files: s.files.all(), Rooms: s.rooms.list(), Starts: s.starts.list(), Notes: s.notes.titles()}
+	st := wire.State{Sessions: s.store.List(), Computers: []wire.Computer{}, Devices: s.devices.list(), Files: s.files.all(), Rooms: s.rooms.list(), Starts: s.starts.list(), Notes: s.notes.titles(), Desktops: s.desks.list()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, d := range st.Devices {
@@ -666,9 +672,10 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	var q struct {
-		ID   string
-		OK   bool
-		Keep string
+		ID      string
+		OK      bool
+		Keep    string
+		Minutes int
 	}
 	if !read(w, r, 1<<10, &q) {
 		return
@@ -682,6 +689,10 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	id := r.PathValue("id")
+	if q.Minutes != 0 && (!q.OK || !slices.Contains(wire.DeskTimes, q.Minutes) || s.store.Asked(id, q.ID).Tool != wire.DeskTool) {
+		http.Error(w, "unreadable request", http.StatusBadRequest)
+		return
+	}
 	sum, err := s.store.Session(id)
 	if err != nil {
 		fail(w, err)
@@ -700,7 +711,7 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, "this question is no longer open", http.StatusConflict)
 		return
 	}
-	evs, open, here, err := s.store.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, Keep: q.Keep, By: c.name})
+	evs, open, here, err := s.store.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, Keep: q.Keep, Minutes: q.Minutes, By: c.name})
 	if err != nil {
 		fail(w, err)
 		return
@@ -809,6 +820,7 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request, c caller)
 	}
 	s.clearPartial(sum.ID)
 	s.endFars(sum.ID)
+	s.setDesk(sum.Computer, sum.ID, wire.Desktop{})
 	s.pushState()
 	if l := s.linkOf(sum.Computer); l != nil {
 		l.send(forget(sum.ID))
@@ -896,7 +908,7 @@ func (s *Server) deliver(id string, evs []wire.Event) {
 	}
 	for _, ev := range evs {
 		if store.ForAgent(ev.Kind) || ev.Kind == wire.Answer {
-			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Dir: sum.Dir, Place: sum.Place, Text: ev.Text, OK: ev.OK, Keep: ev.Keep, Role: sum.Role, Files: ev.Files}
+			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Dir: sum.Dir, Place: sum.Place, Text: ev.Text, OK: ev.OK, Keep: ev.Keep, Minutes: ev.Minutes, Role: sum.Role, Files: ev.Files}
 			if store.ForAgent(ev.Kind) {
 				c.Account, c.Model, c.Effort = ev.Account, ev.Model, ev.Effort
 				c.Room = s.roomFor(l, ev.Account, ev.Model)
@@ -933,6 +945,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	s.computers[c.id] = l
 	s.mu.Unlock()
+	s.deskOff(c.id) // the one before it may still have to notice that it is gone
 	defer func() {
 		s.mu.Lock()
 		mine := s.computers[c.id] == l
@@ -941,6 +954,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 		s.mu.Unlock()
 		if mine {
+			s.deskOff(c.id)
 			s.pushState()
 		}
 	}()

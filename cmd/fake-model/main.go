@@ -11,6 +11,9 @@
 // long answer, and a request for a summary a short one.
 // "agent with: <model> <message>" gives the message to a subagent with that model.
 // "agent: <name> <message>" gives the message to a subagent.
+// A picture in the answer of a tool gets "I see a picture of <n> bytes".
+// "twice: call: <tool> <input>" does that two times in one turn, and
+// "first: <one> then: <other>" does two things in one turn.
 // "load: <tool>" makes it ask for the tool search of Claude Code, and what that
 // gives is refused, as the templates of own models do.
 // "busy: <times>" is refused that often as too busy, and then answered.
@@ -18,6 +21,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -66,6 +70,37 @@ func plain(raw json.RawMessage) string {
 	return strings.Join(parts, "\n")
 }
 
+// pictured finds a picture in what a tool gave back, for either API.
+var pictured = regexp.MustCompile(`"(?:data"\s*:\s*"|image_url"\s*:\s*"data:image/jpeg;base64,)([A-Za-z0-9+/=]+)"`)
+
+func picture(raw json.RawMessage) string {
+	m := pictured.FindSubmatch(raw)
+	if m == nil {
+		return ""
+	}
+	b, err := base64.StdEncoding.DecodeString(string(m[1]))
+	if err != nil {
+		return " I see a broken picture"
+	}
+	return fmt.Sprintf(" I see a picture of %d bytes", len(b))
+}
+
+// stage gives what a message asks for now, after so many results of tools, and
+// whether there is anything left of it.
+func stage(text string, results int) (now string, more bool) {
+	if c, ok := strings.CutPrefix(text, "twice: "); ok {
+		return c, results < 2
+	}
+	if c, ok := strings.CutPrefix(text, "first: "); ok {
+		one, other, _ := strings.Cut(c, " then: ")
+		if results > 0 {
+			one = other
+		}
+		return one, results < 2
+	}
+	return text, results == 0
+}
+
 // answer decides what the "model" does: text, or a tool with its input.
 func answer(msgs []message, dir string) (text, tool string, input map[string]any) {
 	if len(msgs) == 0 {
@@ -73,23 +108,30 @@ func answer(msgs []message, dir string) (text, tool string, input map[string]any
 	}
 	// Claude Code adds its own notes, as system messages and as extra text, so
 	// only the last message of the user counts.
-	last := ""
+	last, results, told := "", 0, ""
 	for i := len(msgs) - 1; i >= 0 && last == ""; i-- {
 		if msgs[i].Role != "user" {
 			continue
 		}
 		for _, b := range blocks(msgs[i].Content) {
 			if b.Type == "tool_result" {
-				if b.IsError {
-					return "The tool did not run: " + plain(b.Content), "", nil
+				if results++; results > 1 {
+					continue
 				}
-				return "The tool said: " + plain(b.Content), "", nil
+				told = "The tool said: " + plain(b.Content) + picture(b.Content)
+				if b.IsError {
+					told = "The tool did not run: " + plain(b.Content)
+				}
 			}
 			t := strings.TrimSpace(b.Text)
 			if b.Type == "text" && t != "" && !strings.HasPrefix(t, "<") && !strings.HasPrefix(t, "# ") {
 				last = t
 			}
 		}
+	}
+	last, more := stage(last, results)
+	if results > 0 && !more {
+		return told, "", nil
 	}
 	if strings.Contains(last, "detailed summary") {
 		return "<summary>A made-up summary: the secret word was plum.</summary>", "", nil
