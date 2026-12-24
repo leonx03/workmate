@@ -1569,8 +1569,20 @@ function deletedFolders() {
 }
 // act does something on this computer and shows how it is after that.
 const act = (path, body, method) => e => attempt(async () => { try { await call(method || 'POST', path, body && body()) } finally { known.clear(); await askApp(); redraw() } }, e.currentTarget);
-const changeHere = (folder, account, what, to, one) => act('/app/folder/change', () => ({folder, account, what, to, ...one}));
-const changeFar = c => (folder, account, what, to, one) => e => attempt(() => call('POST', '/api/folders', {computer: c.id, folder, account, what, to, ...one}), e.currentTarget);
+// mayStop asks a person first if taking away a place to work stops sessions that
+// are at work there. No direct work counts on every computer with this folder.
+async function mayStop(c, folder, what, to) {
+  if (to !== 'no' || what !== 'direct' && what !== 'sandbox') return true;
+  const here = APP && c.id === me.id; if (here) await askApp(); // it also knows without the server who is at work
+  const rules = x => here && x.id === c.id ? app.folders : x.rights || [], name = (l, path) => folderName({folders: l.map(f => f.path)}, path), called = name(rules(c), folder);
+  const hit = state.computers.flatMap(x => {
+    const mine = x.id === c.id, l = rules(x), f = l.find(f => mine ? plain(f.path) === plain(folder) : what === 'direct' && name(l, f.path) === called);
+    return f?.direct && f.sandbox ? state.sessions.filter(s => s.computer === x.id && (s.place || 'direct') === what && rightsOf({rights: l}, s.folder) === f && (atWork(s) || here && mine && app.working?.includes(s.id))) : [];
+  });
+  return !hit.length || confirm(`Switch off ${what === 'direct' ? '“Directly on the computer”' : 'the sandbox'} for ${folder}?\n\nThis stops ${hit.length} running ${hit.length > 1 ? 'sessions' : 'session'}${hit.some(s => s.computer !== c.id) ? ', also on another computer' : ''}. What was not finished stays undone. The same ${hit.length > 1 ? 'sessions' : 'session'} can go on once this is allowed again.`);
+}
+const changeHere = (folder, account, what, to, one) => e => { const b = e.currentTarget; return attempt(async () => await mayStop(computer(me.id), folder, what, to) && act('/app/folder/change', () => ({folder, account, what, to, ...one}))({currentTarget: b}), b) };
+const changeFar = c => (folder, account, what, to, one) => e => attempt(async () => await mayStop(c, folder, what, to) && call('POST', '/api/folders', {computer: c.id, folder, account, what, to, ...one}), e.currentTarget);
 const setting = () => view === 'settings' || view.startsWith('f/'), redraw = () => view === 'settings' ? openSettings() : view.startsWith('f/') && openFolder();
 // What a person is in the middle of is not drawn again.
 const typing = () => ['INPUT', 'SELECT'].includes(document.activeElement?.tagName) || !!$('main').querySelector('dialog[open]');

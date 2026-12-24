@@ -179,6 +179,21 @@ const crew = (...own) => d => {
 const crewTalk = [['user', {text: 'Fix the order button, and see why the start page is slow'}], ['text', {text: 'I start a thread for each.'}],
   ...[['c1', 's1'], ['c2', 's3'], ['c3', 'gone']].flatMap(([id, to]) => [['tool', {id, tool: 'mcp__workmate__start_session', text: 'a title', detail: 'task: the whole message'}], ['result', {id, ok: true, text: `Started as ${to}. You get a message when it is finished, so do not wait or look for it in this turn.`}]]),
   ['text', {text: 'Both are at work. I tell you when there is something for you to decide.'}], ['done', {ms: 21000}]];
+// Switching off a place to work: what the page asks first, what a no does, and
+// what goes out after a yes.
+const placed = d => { for (const [i, more] of [[0, {place: 'direct'}], [1, {place: 'direct'}], [2, {place: 'sandbox'}], [3, {place: 'direct', state: 'running'}], [4, {place: 'direct'}]]) Object.assign(d.state.sessions[i], more) };
+const stopping = (name, want) => async p => {
+  await unfold('webshop')(p);
+  const said = [], sent = []; let yes = false;
+  p.on('dialog', d => { said.push(d.message()); return yes ? d.accept() : d.dismiss() });
+  await p.exposeFunction('sent', x => { sent.push(x) });
+  await p.evaluate(() => { const real = fetch; window.fetch = async (url, o) => { if (/^\/(app\/folder\/change|api\/folders)$/.test(url) && o?.method === 'POST') await window.sent(o.body); return real(url, o) } });
+  const b = p.getByRole('button', {name, exact: true}).filter({visible: true}).first(), click = async () => { await b.click(); await p.waitForTimeout(150) };
+  await click();
+  if (want ? said.length !== 1 || !said[0].includes(want) : said.length) throw new Error('it asks: ' + JSON.stringify(said));
+  if (want) { if (sent.length || await b.getAttribute('aria-pressed') !== 'true') throw new Error('a no changes something'); yes = true; await click() }
+  if (sent.length !== 1 || JSON.parse(sent[0]).to !== 'no') throw new Error('sent: ' + sent);
+};
 const silent = 'The server does not answer. Check that its computer is on and the Workmate server runs there, and that this computer has internet.';
 const lost = (text, seconds) => d => { d.lost = true; d.app.link = 'connecting'; if (text) d.app.problem = {text, at: NOW, since: NOW - seconds * 1000} };
 const other = async p => {
@@ -445,6 +460,14 @@ const states = {
     if (await p.getByLabel('For which folder').inputValue() !== 'work/clients/webshop') throw new Error('the instructions are for another folder');
     await p.getByRole('button', {name: 'Back', exact: true}).click(); await p.getByRole('heading', {name: 'Settings of webshop'}).waitFor();
   }},
+  // s1 works in the folder and s4 in one inside it that follows it; s2 rests, s3
+  // is in the sandbox, and s5 is in a folder with rules of its own.
+  'stop-direct': {at: 'settings', data: placed, act: stopping('Directly on the computer', 'This stops 2 running sessions.')},
+  'stop-sandbox': {at: 'settings', data: placed, act: stopping('Sandbox', 'This stops 1 running session.')},
+  'stop-nobody': {at: 'settings', data: d => { placed(d); for (const s of d.state.sessions) s.state = 'idle' }, act: stopping('Directly on the computer', '')},
+  'stop-elsewhere': {at: 'settings', data: d => { placed(d); Object.assign(d.state.computers[1], {online: true, folders: ['/home/me/work'], rights: [{...d.app.folders[0], path: '/home/me/work'}, {...d.app.folders[1], path: '/home/me/work/clients/webshop'}]}); Object.assign(d.state.sessions[6], {folder: '/home/me/work/clients/webshop', place: 'direct'}) }, act: stopping('Directly on the computer', 'This stops 3 running sessions, also on another computer.')},
+  // The server is away, so only the app itself knows that s2 went to work.
+  'stop-without-server': {at: 'settings', on: 'window', data: d => { placed(d); lost(silent, 40)(d); d.app.working = ['s1', 's2', 's4'] }, act: stopping('Directly on the computer', 'This stops 3 running sessions.')},
   // Without a link: first only that it connects, later why not.
   'link-connecting': {on: 'window', data: lost('', 3), act: p => p.getByText('Connecting to workmate…').waitFor()},
   'link-silent-early': {on: 'window', data: lost(silent, 9), act: async p => { await p.getByText('Connecting to workmate…').waitFor(); if (await p.getByText('does not answer').count()) throw new Error('it gives a cause too early') }},

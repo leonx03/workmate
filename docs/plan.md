@@ -113,6 +113,8 @@ The work folder begins with the sandbox on and direct work off. Your own models 
 
 A command can change files, so it never gets more than the right to change files. The levels are looked up for each action, so a change counts at once, also in a session that is busy. Whoever loses the folder is stopped.
 
+Switching off the sandbox or direct work therefore stops the sessions that are at work there, also in the middle of a turn. The page first says how many that are, and a no changes nothing. It counts the folders inside that follow the folder, and for direct work also other computers that are on and have the folder, because that counts there too. The same session goes on with your next message once that place is allowed again.
+
 ### Not asking again
 
 An approval can count for longer than once. A question then says in plain words what else it would allow, such as "commands that begin with git fetch" or "read from docs.example.com".
