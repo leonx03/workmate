@@ -84,6 +84,16 @@ func source(list []wire.Folder, f *wire.Folder, account, what string) *wire.Fold
 	return nil
 }
 
+// RuleOf gives the folder with the rule that counts in a folder for something: that
+// one itself, or the nearest one around it in which it is set. Without a rule it is
+// nil, and then the setting of the computer counts.
+func RuleOf(list []wire.Folder, f *wire.Folder, account, what string) *wire.Folder {
+	if Marked(f, account, what) {
+		return f
+	}
+	return source(list, f, account, what)
+}
+
 // JustAsks reports whether an account asks before it works in a folder, and
 // nobody set that, there or in one around it.
 func JustAsks(list []wire.Folder, f *wire.Folder, account string) bool {

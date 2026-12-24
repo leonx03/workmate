@@ -50,7 +50,8 @@ func (a *App) ask(ctx context.Context, session string, ev wire.Event) bool {
 
 // answered gives an answer to whoever asked: Workmate or the agent.
 func (a *App) answered(session, id string, ok, here bool) bool {
-	ok = ok && !a.outbox.broken()
+	lost := ok && a.outbox.broken()
+	ok = ok && !lost
 	a.mu.Lock()
 	q, open := a.asks[id]
 	open = open && q.session == session
@@ -61,6 +62,9 @@ func (a *App) answered(session, id string, ok, here bool) bool {
 	if open {
 		q.done <- ok
 		return true
+	}
+	if lost {
+		return a.opt.Agent.Lose(session, id)
 	}
 	return a.opt.Agent.Answer(session, id, ok, here)
 }
@@ -178,7 +182,7 @@ func (a *App) letIn(ctx context.Context, session string, w work) error {
 	if w.Real != "" {
 		name += " with " + w.Real
 	}
-	if !a.ask(ctx, session, wire.Event{Tool: "Start", Text: name,
+	if !a.ask(ctx, session, wire.Event{Tool: "Start", Text: name, Why: a.whyAsks(w, wire.Who),
 		Detail: name + " wants to work in:\n\n" + w.Folder + "\n\nIt can then read this folder and all that is below it, and its provider sees what it reads. Yes counts for this session."}) {
 		if ctx.Err() != nil {
 			return errors.New("Workmate stopped before there was an answer")

@@ -3,11 +3,34 @@ package app
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
+	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/github"
 	"github.com/leonx03/workmate/internal/wire"
 )
+
+const (
+	whySpeaks = "Others at GitHub see this as if you did it, or it cannot be undone"
+	whyMain   = "This deletes the main branch"
+)
+
+// endsMain reports whether a request deletes the main branch of a repository.
+func (a *App) endsMain(r *http.Request, w work) bool {
+	_, branch, ok := strings.Cut(r.URL.Path, "/git/refs/heads/")
+	if !ok || r.Method != http.MethodDelete {
+		return false
+	}
+	dirs := []string{w.Folder}
+	for _, x := range w.Copies {
+		dirs = append(dirs, x.Clone)
+	}
+	return slices.ContainsFunc(dirs, func(dir string) bool {
+		return slices.ContainsFunc(git.Main(r.Context(), dir), func(m string) bool { return strings.EqualFold(m, branch) })
+	})
+}
 
 // gitHub answers what a command in the sandbox asks of GitHub. The app does it
 // with the sign-in of this computer, so that never gets into the sandbox. It
@@ -38,8 +61,22 @@ func (a *App) gitHub(session string, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !q.Reads {
-		if (q.Speaks || level() != wire.Yes) && !a.granted(a.works.get(session), q.Kinds) &&
-			!a.opt.Agent.Ask(session, wire.Event{Tool: "GitHub", Text: q.Does, Detail: q.Text(), Kinds: q.Kinds, At: time.Now().UnixMilli()}) {
+		x, main := a.works.get(session), a.endsMain(r, x)
+		why := whySpeaks
+		if main {
+			why = whyMain
+		} else if level() != wire.Yes {
+			from := x.Folder
+			for _, c := range x.Copies {
+				if strings.EqualFold(c.Repo, q.Repo) {
+					from = c.Clone
+				}
+			}
+			why = a.whyPushes(x, from)
+		}
+		goes := !main && level() == wire.Yes && a.mode() == wire.ModeAuto && a.auto(x)
+		if !goes && (q.Speaks || level() != wire.Yes) && !a.granted(x, q.Kinds) &&
+			!a.opt.Agent.Ask(session, wire.Event{Tool: "GitHub", Text: q.Does, Detail: q.Text(), Kinds: q.Kinds, Why: why, At: time.Now().UnixMilli()}) {
 			refuse(http.StatusForbidden, "the user did not approve this")
 			return
 		}

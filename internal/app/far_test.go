@@ -311,12 +311,14 @@ func TestUseOwnComputer(t *testing.T) {
 		t.Errorf("%+v", r)
 	}
 
-	// With the questions switched off, a session that works directly here asks
+	// Where agents go on by themselves, a session that works directly here asks
 	// nothing, and the conversation shows each step and why it went on.
 	run := func(text string) chan result {
 		return use(a, s, "use_computer", map[string]any{"do": "run", "computer": "pc", "command": "echo " + text})
 	}
-	let(t, a, all(shop, "c")...)
+	if err := a.SetMode(wire.ModeAuto); err != nil {
+		t.Fatal(err)
+	}
 	if r := get(t, run("free")); !r.ok || r.text != "free\n" {
 		t.Errorf("%+v", r)
 	}
@@ -324,7 +326,7 @@ func TestUseOwnComputer(t *testing.T) {
 		evs := n.events(phone, s)
 		i := slices.IndexFunc(evs, func(e wire.Event) bool { return e.Tool == wire.Self && strings.Contains(e.Detail, "echo free") })
 		return i >= 0 && slices.ContainsFunc(evs, func(e wire.Event) bool {
-			return e.Kind == wire.Result && e.ID == evs[i].ID && strings.Contains(e.Text, "Commands directly on the computer go on by themselves") && strings.Contains(e.Text, shop)
+			return e.Kind == wire.Result && e.ID == evs[i].ID && strings.Contains(e.Text, "Agents go on by themselves on this computer") && strings.Contains(e.Text, shop)
 		})
 	})
 
@@ -332,7 +334,7 @@ func TestUseOwnComputer(t *testing.T) {
 	a.works.change(s, func(w *work) { w.Place = wire.Sandbox })
 	c, c2 := run("one"), run("two")
 	q = n.ask(phone, s, 2)
-	if q.Tool != "Leave" || !strings.Contains(q.Detail, "whole session") || !strings.Contains(q.Detail, "no wall") {
+	if q.Tool != "Leave" || q.Computer != "" || q.Why != whyLeave || !strings.Contains(q.Detail, "whole session") || !strings.Contains(q.Detail, "no wall") || !strings.Contains(q.Detail, "echo ") {
 		t.Errorf("%+v", q)
 	}
 	n.answer(phone, s, q.ID, true)
@@ -351,8 +353,14 @@ func TestUseOwnComputer(t *testing.T) {
 		t.Errorf("%d questions", asked)
 	}
 
+	// The yes lives through a restart.
+	var again works
+	if err := again.open(a.works.path); err != nil || again.get(s).Wide != "c "+a.works.get(s).Real {
+		t.Errorf("after a restart: %+v %v", again.get(s), err)
+	}
+
 	// The yes ends when the session goes on with another account.
-	if a.works.get(s).Out == "" {
+	if w := a.works.get(s); w.Out == "" || w.Wide == "" {
 		t.Error("the yes is not kept")
 	}
 	a.opt.Agent.Renew(s, "another account goes on") // only one at a time is at work
@@ -360,8 +368,8 @@ func TestUseOwnComputer(t *testing.T) {
 	a.works.change(s, func(w *work) { w.Place = wire.Direct })
 	a.do(t.Context(), wire.Command{Type: wire.User, Session: s, ID: "two", Folder: shop, Place: wire.Direct, Account: "o", Text: "go on"})
 	eventually(t, "another account", func() bool { return a.works.get(s).Account == "o" })
-	if got := a.works.get(s).Out; got != "" {
-		t.Errorf("the yes counts for %q", got)
+	if w := a.works.get(s); w.Out != "" || w.Wide != "" {
+		t.Errorf("the yes counts for %q and %q", w.Out, w.Wide)
 	}
 }
 
@@ -635,5 +643,325 @@ func TestSharedFiles(t *testing.T) {
 	}
 	if got := list(sLeft); strings.Contains(got, "a.txt") {
 		t.Errorf("after deleting: %q", got)
+	}
+}
+
+// two are computers where agents go on by themselves, or as far as mode says on the
+// first. The session is at work on the first, in the sandbox or directly. There is no
+// Docker, so its agent runs beside the sandbox; the rights go by what it should be.
+func two(t *testing.T, mode, place string) (n *network, phone *http.Client, here, there *App, s, dir string) {
+	n, phone = newNetwork(t)
+	here, there = n.computer("here"), n.computer("there")
+	dir = project(t, "me/shop", filepath.Dir(here.opt.Dir), "work")
+	os.WriteFile(filepath.Join(dir, ".env"), []byte("pear"), 0o600)
+	linkDirect(t, here, dir)
+	for _, a := range []*App{here, there} {
+		if err := a.SetMode(wire.ModeAuto); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s = n.session(phone, here, dir, "c")
+	here.works.change(s, func(w *work) { w.Place = place })
+	if err := here.SetMode(mode); err != nil {
+		t.Fatal(err)
+	}
+	if mode != wire.ModeSandbox {
+		eventually(t, "both can be used", func() bool {
+			list := get(t, use(here, s, "use_computer", map[string]any{"do": "list"})).text
+			return strings.Contains(list, "there (") && strings.Contains(list, "here (")
+		})
+	}
+	return n, phone, here, there, s, dir
+}
+
+// told waits for a tool, answers what is asked meanwhile, and gives those questions.
+func (n *network) told(phone *http.Client, s string, ok bool, c chan result) (r result, asked []string) {
+	n.t.Helper()
+	open := func() (ids []string) {
+		evs := n.events(phone, s)
+		for _, e := range evs {
+			if e.Kind == wire.Ask && !slices.ContainsFunc(evs, func(a wire.Event) bool { return a.Kind == wire.Answer && a.ID == e.ID }) {
+				if ids = append(ids, e.ID); !slices.Contains(asked, e.Tool+": "+e.Why) {
+					asked = append(asked, e.Tool+": "+e.Why)
+				}
+			}
+		}
+		return ids
+	}
+	for end := time.Now().Add(15 * time.Second); time.Now().Before(end); {
+		select {
+		case r = <-c:
+			return r, asked
+		case <-time.After(10 * time.Millisecond):
+		}
+		for _, id := range open() {
+			n.answer(phone, s, id, ok)
+		}
+	}
+	n.t.Fatal("no answer")
+	return
+}
+
+// The way out of the sandbox is asked once in a session, whichever tool it begins
+// with and whichever tools and computers it uses after that.
+func TestOneQuestionToLeave(t *testing.T) {
+	const leave = "Leave: " + whyLeave
+	outside := func(a *App, name string) string {
+		p := filepath.Join(filepath.Dir(a.opt.Dir), name)
+		os.WriteFile(p, []byte("plum"), 0o600)
+		return p
+	}
+	steps := []string{"run here", "run there", "look there", "read_outside", "start_session", "message_session"}
+	do := func(a, there *App, s, step string) chan result {
+		switch step {
+		case "run here", "run there":
+			return use(a, s, "use_computer", map[string]any{"do": "run", "computer": strings.TrimPrefix(step, "run "), "command": "echo plum"})
+		case "look there":
+			return use(a, s, "use_computer", map[string]any{"do": "look", "computer": "there", "path": outside(there, "a.txt")})
+		case "read_outside":
+			return use(a, s, "read_outside", map[string]any{"path": outside(a, "b.txt"), "reason": "you asked"})
+		}
+		out := make(chan result, 1) // the server says that this one asks; see TestALeadThatLeavesTheSandbox
+		go func() {
+			err := a.letGive(s, map[string]string{"start_session": "start", "message_session": "send"}[step], wire.Led{Ask: "Start a session\n\nThe message:\nx", Leaves: true})
+			out <- result{"plum", err == nil}
+		}()
+		return out
+	}
+	n, phone, here, there, s, dir := two(t, wire.ModeAuto, wire.Sandbox)
+	for i, first := range steps {
+		t.Run("yes, first "+first, func(t *testing.T) {
+			anew(here, s)
+			for j := range steps {
+				step := steps[(i+j)%len(steps)]
+				r, asked := n.told(phone, s, true, do(here, there, s, step))
+				if want := map[bool][]string{true: {leave}}[j == 0]; !r.ok || !strings.Contains(r.text, "plum") || !slices.Equal(asked, want) {
+					t.Errorf("%s: %+v, it asked %q", step, r, asked)
+				}
+			}
+		})
+	}
+	for i, first := range steps[:4] {
+		t.Run("no, first "+first, func(t *testing.T) {
+			anew(here, s)
+			for j := range steps {
+				step := steps[(i+j)%len(steps)]
+				r, asked := n.told(phone, s, false, do(here, there, s, step))
+				if want := map[bool][]string{true: {leave}}[j == 0]; r.ok || !slices.Equal(asked, want) {
+					t.Errorf("%s: %+v, it asked %q", step, r, asked)
+				}
+			}
+			// Its own linked folder is not outside.
+			if r, asked := n.told(phone, s, false, use(here, s, "read_outside", map[string]any{"path": filepath.Join(dir, ".env")})); r.text != "pear" || asked != nil {
+				t.Errorf("its own folder: %+v %q", r, asked)
+			}
+		})
+	}
+	// A yes from before this counts for commands on its own computer, and the rest asks
+	// once more. A no then ends it.
+	for _, first := range steps[1:] {
+		for _, yes := range []bool{true, false} {
+			t.Run(fmt.Sprintf("an older yes, first %s, then %v", first, yes), func(t *testing.T) {
+				anew(here, s)
+				here.works.change(s, func(w *work) { w.Out = w.Account + " " + w.Real })
+				if r, asked := n.told(phone, s, false, do(here, there, s, "run here")); !r.ok || asked != nil {
+					t.Errorf("its own computer: %+v, it asked %q", r, asked)
+				}
+				if r, asked := n.told(phone, s, yes, do(here, there, s, first)); r.ok != yes || !slices.Equal(asked, []string{leave}) {
+					t.Errorf("%+v, it asked %q", r, asked)
+				}
+				for _, step := range steps {
+					if r, asked := n.told(phone, s, false, do(here, there, s, step)); r.ok != yes || asked != nil {
+						t.Errorf("after that %s: %+v, it asked %q", step, r, asked)
+					}
+				}
+				if w := here.works.get(s); yes != (w.Out != "") || w.Out != w.Wide {
+					t.Errorf("kept: %q and %q", w.Out, w.Wide)
+				}
+			})
+		}
+	}
+	// Another computer with its name can only get a step while this one is closed.
+	anew(here, s)
+	here.keep(func(c *Config) { c.Far = false })
+	here.works.change(s, func(w *work) { w.Out = w.Account + " " + w.Real })
+	if _, asked := n.told(phone, s, false, do(here, there, s, "run here")); !slices.Equal(asked, []string{leave}) {
+		t.Errorf("while it is closed: it asked %q", asked)
+	}
+	here.keep(func(c *Config) { c.Far = true })
+	// A yes that cannot be written down is no answer, so it is not kept as a no.
+	anew(here, s)
+	c := do(here, there, s, "read_outside")
+	var id string
+	eventually(t, "it asks", func() bool {
+		evs := n.events(phone, s)
+		id = evs[len(evs)-1].ID
+		return evs[len(evs)-1].Kind == wire.Ask
+	})
+	here.outbox.disk.Lock()
+	here.outbox.tail = []byte("x") // as after a step that did not fit on the disk
+	here.outbox.disk.Unlock()
+	here.answered(s, id, true, false)
+	here.outbox.disk.Lock()
+	here.outbox.tail = nil
+	here.outbox.disk.Unlock()
+	if r := get(t, c); r.ok || r.text != errNoTurn.Error() {
+		t.Errorf("a yes that is lost: %+v", r)
+	}
+	here.fars.mu.Lock()
+	kept := here.fars.stays[s]
+	here.fars.mu.Unlock()
+	if w := here.works.get(s); kept != "" || w.Out != "" || w.Wide != "" {
+		t.Errorf("a yes that is lost: no for %q, yes for %q", kept, w.Wide)
+	}
+	n.answer(phone, s, id, false) // the page still has it
+	if r, asked := n.told(phone, s, true, do(here, there, s, "read_outside")); !r.ok || !slices.Equal(asked, []string{leave}) {
+		t.Errorf("after a yes that was lost: %+v %q", r, asked)
+	}
+	anew(here, s)
+	n.told(phone, s, false, do(here, there, s, "read_outside"))
+	// Switching the use of this computer off and on takes the no back.
+	here.SetFar(false)
+	here.SetFar(true)
+	if r, asked := n.told(phone, s, true, do(here, there, s, "read_outside")); !r.ok || !slices.Equal(asked, []string{leave}) {
+		t.Errorf("after switching it off and on: %+v %q", r, asked)
+	}
+}
+
+// anew forgets what a person said about leaving the sandbox.
+func anew(a *App, session string) {
+	a.works.change(session, func(w *work) { w.Out, w.Wide, w.Reads = "", "", nil })
+	a.fars.mu.Lock()
+	a.fars.stays, a.fars.reads = nil, nil
+	a.fars.mu.Unlock()
+}
+
+// What a session does outside its files, under each choice, as in the plan of this.
+func TestOutsideUnderEachChoice(t *testing.T) {
+	const box, direct = wire.Sandbox, wire.Direct
+	type pair struct {
+		n               *network
+		phone           *http.Client
+		here, there     *App
+		session, folder string
+	}
+	pairs := map[string]pair{}
+	for _, x := range []struct {
+		mode, place, what string
+		want              []string // what it asks; nothing: it goes on
+		refused           bool
+	}{
+		{mode: wire.ModeAuto, place: box, what: "home"},
+		{mode: wire.ModeAuto, place: box, what: "run here", want: []string{"Leave: " + whyLeave}},
+		{mode: wire.ModeAuto, place: direct, what: "run here"},
+		{mode: wire.ModeAuto, place: direct, what: "run there"},
+		{mode: wire.ModeAuto, place: direct, what: "elsewhere"},
+		{mode: wire.ModeAuto, place: direct, what: "there asks first", want: []string{"Run: " + whyFirst}},
+		{mode: wire.ModeAuto, place: box, what: "there asks first", want: []string{"Leave: " + whyLeave, "Run: " + whyFirst}},
+		{mode: wire.ModeAuto, place: direct, what: "a release", want: []string{"Run: " + whyRelease + ": npm publish"}},
+		{mode: wire.ModeAuto, place: direct, what: "a merge", want: []string{"Run: " + whyLand}},
+		{mode: wire.ModeAuto, place: direct, what: "a push of its branch"},
+
+		{mode: wire.ModeAsk, place: box, what: "home", want: []string{"Read outside the folder: " + whyFirst}},
+		{mode: wire.ModeAsk, place: box, what: "elsewhere", want: []string{"Read outside the folder: " + whyFirst}},
+		{mode: wire.ModeAsk, place: box, what: "run here", want: []string{"Run: " + whyFirst}},
+		{mode: wire.ModeAsk, place: box, what: "run there", want: []string{"Run: Where this session runs, it does not go on by itself with this"}},
+		{mode: wire.ModeAsk, place: direct, what: "run here", want: []string{"Run: " + whyFirst}},
+
+		{mode: wire.ModeSandbox, place: box, what: "home", want: []string{"Read outside the folder: " + whyBoxed}},
+		{mode: wire.ModeSandbox, place: box, what: "elsewhere", refused: true},
+		{mode: wire.ModeSandbox, place: box, what: "run here", refused: true},
+		{mode: wire.ModeSandbox, place: box, what: "run there", refused: true},
+		{mode: wire.ModeSandbox, place: box, what: "start a session", refused: true},
+	} {
+		p, known := pairs[x.mode+x.place]
+		if !known {
+			p.n, p.phone, p.here, p.there, p.session, p.folder = two(t, x.mode, x.place)
+			pairs[x.mode+x.place] = p
+		}
+		n, phone, here, there, s, work := p.n, p.phone, p.here, p.there, p.session, p.folder
+		t.Run(strings.Join([]string{x.mode, x.place, x.what}, ", "), func(t *testing.T) {
+			anew(here, s)
+			run := func(computer, command string) chan result {
+				return use(here, s, "use_computer", map[string]any{"do": "run", "computer": computer, "command": command, "path": work})
+			}
+			var c chan result
+			switch x.what {
+			case "home":
+				c = use(here, s, "read_outside", map[string]any{"path": filepath.Join(work, ".env")})
+			case "elsewhere":
+				p := filepath.Join(filepath.Dir(work), "x.txt")
+				os.WriteFile(p, []byte("plum"), 0o600)
+				c = use(here, s, "read_outside", map[string]any{"path": p})
+			case "there asks first":
+				there.keep(func(c *Config) { c.Mode = wire.ModeAsk })
+				defer there.keep(func(c *Config) { c.Mode = wire.ModeAuto })
+				c = run("there", "true")
+			case "a release":
+				c = run("here", "true || npm publish")
+			case "a merge":
+				c = run("here", "true || gh pr merge 3")
+			case "a push of its branch":
+				c = run("here", "true || git push origin workmate/x")
+			case "start a session":
+				c = make(chan result, 1)
+				c <- result{ok: here.letGive(s, "start", wire.Led{Ask: "x", Leaves: true}) == nil}
+			default:
+				c = run(strings.TrimPrefix(x.what, "run "), "true")
+			}
+			r, asked := n.told(phone, s, true, c)
+			if r.ok == x.refused || !slices.Equal(asked, x.want) {
+				t.Errorf("%+v, it asked %q, not %q", r, asked, x.want)
+			}
+		})
+	}
+}
+
+// Where pushing is never allowed, it is not through this tool either, and nobody is
+// asked about it. A folder that asks keeps asking also after a yes to leave, and one
+// that refuses the account refuses it.
+func TestTheRulesOfFoldersHoldOutside(t *testing.T) {
+	n, phone, here, _, s, work := two(t, wire.ModeAuto, wire.Sandbox)
+	for name, to := range map[string]string{"asks": wire.Asks, "never": wire.No} {
+		in := folder(t, filepath.Dir(work), name)
+		os.WriteFile(filepath.Join(in, "x.txt"), []byte("plum"), 0o600)
+		linkDirect(t, here, in)
+		let(t, here, wire.Change{Folder: in, Account: "c", What: wire.Who, To: to})
+	}
+	leave, rule := "Leave: "+whyLeave, whyRule(filepath.Join(filepath.Dir(work), "asks"))
+	for i, x := range []struct {
+		tool, folder string
+		ok           bool
+		want         []string
+	}{
+		{"read_outside", "never", false, nil},
+		{"read_outside", "asks", true, []string{leave, "Read outside the folder: " + rule}},
+		{"look", "never", false, nil},
+		{"look", "asks", true, []string{"Read: " + rule}},
+		{"run", "never", false, nil},
+		{"run", "asks", true, []string{"Run: " + rule}},
+	} {
+		in := map[string]any{"do": x.tool, "computer": "here", "command": "cat x.txt", "path": filepath.Join(filepath.Dir(work), x.folder)}
+		tool := "use_computer"
+		if x.tool == "read_outside" {
+			tool = x.tool
+		}
+		if r, asked := n.told(phone, s, true, use(here, s, tool, in)); r.ok != x.ok || !slices.Equal(asked, x.want) {
+			t.Errorf("%d: %+v %+v, it asked %q", i, x, r, asked)
+		}
+	}
+	let(t, here, wire.Change{Folder: work, Account: "c", What: wire.Push, To: wire.No})
+	for _, computer := range []string{"here", "there"} {
+		for _, command := range []string{"git push origin x", "cd /tmp && git push"} {
+			r, asked := n.told(phone, s, true, use(here, s, "use_computer", map[string]any{"do": "run", "computer": computer, "command": command}))
+			if r.ok || asked != nil || r.text != whyNever+"." {
+				t.Errorf("%s, %s: %+v, it asked %q", computer, command, r, asked)
+			}
+		}
+	}
+	// Where the folder says that each step asks, the setting does not change that.
+	let(t, here, wire.Change{Folder: work, Account: "c", What: wire.Net, To: wire.Asks})
+	if r, asked := n.told(phone, s, true, use(here, s, "read_outside", map[string]any{"path": filepath.Dir(work)})); !r.ok || !slices.Equal(asked, []string{"Read outside the folder: " + whyRule(work)}) {
+		t.Errorf("a right that asks: %+v %q", r, asked)
 	}
 }

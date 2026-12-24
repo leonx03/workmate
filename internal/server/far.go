@@ -228,7 +228,7 @@ func (s *Server) farStep(w http.ResponseWriter, r *http.Request, c caller) {
 			return
 		}
 		x.ask, x.asked = "far-"+x.ID+"-"+q.ID, true
-		ev := wire.Event{Kind: wire.Ask, ID: x.ask, Tool: q.Tool, Text: q.Text, Detail: q.Detail, Computer: c.id}
+		ev := wire.Event{Kind: wire.Ask, ID: x.ask, Tool: q.Tool, Text: q.Text, Detail: q.Detail, Why: q.Why, Computer: c.id}
 		f.mu.Unlock()
 		evs, err := s.store.Append(x.Session, ev)
 		if err != nil {

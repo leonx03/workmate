@@ -69,10 +69,10 @@ func TestWhereACommandRuns(t *testing.T) {
 // another way.
 func TestARefusedCommandSaysWhy(t *testing.T) {
 	out := &sink{}
-	r := &run{stdin: out, folder: t.TempDir(), asks: map[string]question{}, host: &Host{Decide: func(string, Action) string { return wire.No }, Why: func(_ string, a Action) string { return "pushing is never allowed there" }}}
+	r := &run{stdin: out, folder: t.TempDir(), asks: map[string]question{}, host: &Host{Decide: func(string, Action) string { return wire.No }, Why: func(_ string, a Action) string { return "Pushing is never allowed there" }}}
 	c := &claude{r: r}
 	c.handle([]byte(`{"type":"control_request","request_id":"a","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"git push"}}}`), func(e wire.Event) { t.Errorf("it asks: %+v", e) })
-	if !strings.Contains(out.String(), "This is not allowed in this folder. It is because pushing is never allowed there.") {
+	if !strings.Contains(out.String(), "This is not allowed in this folder. Pushing is never allowed there.") {
 		t.Errorf("it says %s", out)
 	}
 }

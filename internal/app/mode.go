@@ -3,7 +3,6 @@ package app
 import (
 	"errors"
 	"slices"
-	"strings"
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/kinds"
@@ -110,7 +109,7 @@ func (a *App) letInto(w work, f *wire.Folder) bool {
 // other linked folders that it names, and which of those ask. It only knows the
 // paths that stand in the text, so this is no wall.
 func (a *App) named(w work, act agent.Action) (to string, folders []*wire.Folder) {
-	list := a.Config().Folders
+	list := a.rules(w)
 	here := rights.Around(list, w.Folder)
 	to = wire.Yes
 	if !slices.ContainsFunc(list, func(f wire.Folder) bool {
@@ -142,12 +141,4 @@ func kindsIn(folders []*wire.Folder) (out []string) {
 		out = append(out, kinds.Folder+f.Path)
 	}
 	return out
-}
-
-func pathsOf(folders []*wire.Folder) string {
-	out := []string{}
-	for _, f := range folders {
-		out = append(out, f.Path)
-	}
-	return strings.Join(out, ", ")
 }

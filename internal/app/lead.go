@@ -117,9 +117,8 @@ func (a *App) lead(session, tool string, in json.RawMessage) (string, bool) {
 		Account: q.Account, Model: q.Model, Effort: q.Effort, Place: q.Place, Tasks: q.Tasks}
 	got, err := a.askLead(ask)
 	if err == nil && got.Ask != "" {
-		title, _, _ := strings.Cut(got.Ask, "\n")
-		if !a.opt.Agent.Ask(session, wire.Event{Tool: "Sessions", Text: title, Detail: got.Ask, At: time.Now().UnixMilli()}) {
-			return "The user did not approve this. Do not try it again unless they ask.", false
+		if err := a.letGive(session, do, got); err != nil {
+			return err.Error(), false
 		}
 		ask.OK = true
 		got, err = a.askLead(ask)
@@ -133,6 +132,35 @@ func (a *App) lead(session, tool string, in json.RawMessage) (string, bool) {
 		return a.foldersFor(session, got.Folder)
 	}
 	return got.Text, true
+}
+
+// letGive asks whether a session may give work to another one, for the reasons that
+// the server says. That the work leaves its sandbox is asked once for all that it does
+// outside, if agents go on by themselves here.
+func (a *App) letGive(session, do string, got wire.Led) error {
+	w := a.works.get(session)
+	why := a.whyWaits(w, true)
+	if got.Leaves {
+		if a.boxedIn(w) {
+			return errBoxed
+		}
+		if a.goesOut(w) {
+			if err := a.leave(session, got.Ask, "", false); err != nil {
+				return err
+			}
+			if !got.Tells {
+				return a.wentOn(session, map[string]string{"start": "start a session", "send": "message a session"}[do], got.Ask, "")
+			}
+		}
+	}
+	if got.Tells {
+		why = whyPrivate
+	}
+	title, _, _ := strings.Cut(got.Ask, "\n")
+	if !a.opt.Agent.Ask(session, wire.Event{Tool: "Sessions", Text: title, Detail: got.Ask, Why: why, At: time.Now().UnixMilli()}) {
+		return errors.New("The user did not approve this. Do not try it again unless they ask.")
+	}
+	return nil
 }
 
 // foldersFor lists the folders in one that the server lets a session reach,
@@ -220,7 +248,7 @@ func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 	default:
 		return "unknown way to merge", false
 	}
-	free := false
+	free, why := false, ""
 	var land []string // what a person can approve for good
 	may := func() error {
 		got, err := a.askLead(wire.Lead{Session: session, Do: "pr", Repo: q.Repo, Number: q.Number})
@@ -240,6 +268,14 @@ func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 			free = free && a.granted(w, land)
 		} else {
 			free = free && a.free(w)
+		}
+		switch here := rights.Around(list, w.Folder); {
+		case len(land) > 0:
+			why = whyLand
+		case a.mayPush(w) != wire.Yes || f == here:
+			why = a.whyWaits(w, true)
+		default: // the folder of the pull request
+			why = a.whyInto(w, f)
 		}
 		return nil
 	}
@@ -261,10 +297,6 @@ func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 	}
 	name := fmt.Sprintf("%s#%d", q.Repo, q.Number)
 	asked := !free
-	why := ""
-	if len(land) > 0 {
-		why = whyLand
-	}
 	if asked && !a.opt.Agent.Ask(session, wire.Event{Tool: "Merge", Text: name, At: time.Now().UnixMilli(), Kinds: land, Why: why,
 		Detail: fmt.Sprintf("%s: %s\nfrom: %s\ninto: %s\ncommit: %s\nchecks: %s\nhow: %s", name, was.Title, was.Head.Ref, was.Base.Ref, was.Head.SHA, checks, q.Method)}) {
 		return "The user did not approve this merge. Do not try it again unless they ask.", false
