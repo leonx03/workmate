@@ -23,6 +23,8 @@ import (
 // see them. Each is alone in a folder with its ID, because names come back:
 // every pasted image has the same one.
 
+const addedTemp = "added-*" // in the folder of the app, on the way to a sandbox
+
 // takenAt is the folder on this computer for the files that a session took.
 func takenAt(folder, session string) (string, error) {
 	real, err := filepath.EvalSymlinks(folder)
@@ -47,7 +49,8 @@ func (a *App) bringAdded(ctx context.Context, c wire.Command, in *box.Box) (list
 	defer cancel()
 	var dir string
 	if c.Place == wire.Sandbox {
-		if dir, err = os.MkdirTemp(a.opt.Dir, "added-*"); err == nil {
+		a.sweepAdded()
+		if dir, err = os.MkdirTemp(a.opt.Dir, addedTemp); err == nil {
 			dir, err = filepath.EvalSymlinks(dir)
 		}
 		if err != nil {
@@ -75,6 +78,16 @@ func (a *App) bringAdded(ctx context.Context, c wire.Command, in *box.Box) (list
 	}
 	a.works.change(c.Session, func(w *work) { w.Added = true })
 	return list, done, nil
+}
+
+// sweepAdded removes what a crash left of files on their way to a sandbox.
+func (a *App) sweepAdded() {
+	left, _ := filepath.Glob(filepath.Join(a.opt.Dir, addedTemp))
+	for _, dir := range left {
+		if st, err := os.Stat(dir); err == nil && time.Since(st.ModTime()) > time.Hour { // longer than any message takes
+			os.RemoveAll(dir)
+		}
+	}
 }
 
 // fetchAdded gets one file. What the server says of it is checked, because the

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/wire"
@@ -148,5 +149,28 @@ func TestAddedFilesStayOutOfGitAndGo(t *testing.T) {
 		if _, err := os.Stat(x); err == nil {
 			t.Errorf("%s stays with a deleted session", x)
 		}
+	}
+}
+
+// A crash can leave files on their way to a sandbox. Those of a message that is
+// on its way now stay.
+func TestAddedFilesAfterACrash(t *testing.T) {
+	a := serving(t, "hello")
+	old, now := filepath.Join(a.opt.Dir, "added-1"), filepath.Join(a.opt.Dir, "added-2")
+	for _, dir := range []string{old, now} {
+		if err := os.MkdirAll(filepath.Join(dir, addedID), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	then := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(old, then, then); err != nil {
+		t.Fatal(err)
+	}
+	a.sweepAdded()
+	if _, err := os.Stat(old); err == nil {
+		t.Error("what a crash left stays")
+	}
+	if _, err := os.Stat(now); err != nil {
+		t.Error("what is on its way went too")
 	}
 }

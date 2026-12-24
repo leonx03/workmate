@@ -220,6 +220,18 @@ func TestFilesWithoutAMessageGo(t *testing.T) {
 	if got := n.stored(); got != 1 {
 		t.Errorf("%d still wait", got)
 	}
+	// Also if nobody adds another one. What a session has stays.
+	_, sent := n.bring("tablet", "", "x", strings.NewReader("x"))
+	if err := n.srv.added.give("s", []wire.File{sent}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range n.srv.added.list {
+		n.srv.added.list[i].At -= waitTime.Milliseconds() + 1000
+	}
+	n.srv.added.old()
+	if _, ok := n.srv.added.get(sent.ID); !ok || n.stored() != 1 {
+		t.Errorf("%d left after the wait, that of the session: %v", n.stored(), ok)
+	}
 	// After a restart only the files of sessions are left, and those stay.
 	id, _, _ := n.srv.store.Create(wire.Session{Title: "t"}, "hi", "me")
 	var ids []string

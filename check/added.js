@@ -14,7 +14,8 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
     const shot = async (p, what) => { if (shots) await p.screenshot({path: `${shots}/${name}-${what}.png`}) };
     await p.goto(url + '/#new');
     await p.getByRole('button', {name: /Choose a model/}).click();
-    await p.getByRole('dialog').locator('summary', {hasText: 'Local'}).click();
+    const local = p.getByRole('dialog').locator('summary', {hasText: 'Local'}); // open already if it is the only one
+    if (!await local.evaluate(s => s.parentElement.open)) await local.click();
     await p.getByRole('dialog').getByRole('button', {name: 'own-model'}).click();
     await p.getByRole('textbox', {name: 'Message'}).fill('look at this, from the ' + name);
     const chosen = p.waitForEvent('filechooser');

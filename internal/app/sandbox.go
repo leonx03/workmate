@@ -352,6 +352,10 @@ func (a *App) emptyBox(ctx context.Context, session string, w work) error {
 		return err
 	}
 	defer b.Close()
+	// What people added is not work of the session. It goes also if that stays.
+	if err := b.Drop(ctx, strings.TrimSuffix(boxShared, "/")); err != nil {
+		return err
+	}
 	clean := true
 	if w.Put != "" {
 		var now string

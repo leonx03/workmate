@@ -321,6 +321,7 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 	a.takeBack(c.Session) // nobody can answer or stop them any more
 	a.works.inOrder(c.Session, func() {
 		a.opt.Agent.Stop(c.Session)
+		a.sweepAdded()
 		w := a.works.get(c.Session)
 		name, branch := ownBranch(c.Session)
 		short, cancel := context.WithTimeout(ctx, copyTime)

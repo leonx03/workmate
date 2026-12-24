@@ -130,6 +130,13 @@ func (f *files) wipe(ids []string) {
 	}
 }
 
+// old removes what waited too long.
+func (f *files) old() {
+	if err := f.drop(func(x wire.File) bool { return x.Session == "" && time.Since(time.UnixMilli(x.At)) > waitTime }); err != nil {
+		log.Printf("storage: %v", err) // the next file or the next start tries again
+	}
+}
+
 // waiting returns the files that a device brought for a message.
 func (f *files) waiting(device string, ids []string) ([]wire.File, error) {
 	if len(ids) > wire.MostAdded {
@@ -202,6 +209,7 @@ func (s *Server) addFile(w http.ResponseWriter, r *http.Request, c caller) {
 	case err != nil:
 		fail(w, err)
 	default:
+		time.AfterFunc(waitTime+time.Second, s.added.old) // nobody may add another one
 		reply(w, inMessage([]wire.File{x})[0])
 	}
 }

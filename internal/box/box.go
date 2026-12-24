@@ -476,6 +476,12 @@ func (b *Box) Put(ctx context.Context, dir, name string, from io.Reader) error {
 	return err
 }
 
+// Drop removes a file or folder in the sandbox, as a command of the agent could.
+func (b *Box) Drop(ctx context.Context, path string) error {
+	_, err := run(b.Command(ctx, "/", "rm", "-rf", "--", path))
+	return err
+}
+
 // Get reads a file as a command of the agent could, so never the sign-in.
 func (b *Box) Get(ctx context.Context, path string, most int64, to io.Writer) error {
 	c, err := b.Command(ctx, "/", "/bin/bash", "-c", `[ -f "$1" ] || { echo "there is no such file" >&2; exit 1; }; cat -- "$1"`, "get", path)
