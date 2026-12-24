@@ -175,12 +175,12 @@ A session may read the folder in which it started, and everything below that. Fo
   - its own output, only to read: Claude Code keeps long answers of tools, and what tasks in the background say, in files of its own. The conversation that they are of may read them. Which conversation that is, the program says and not the model.
 
   The reading tools of the agent do this without a question in every mode, not only in [auto mode](#auto-mode). A command that names such a file does not ask because of that any more, **but only if all of the command is plain**. It goes on where commands go on without a question: in auto mode, or with [all commands](#not-asking-again). Elsewhere, and if something else in it asks, it asks like before. Plain means:
-  - each part is a program that only reads, a file of a skill, started by itself or right after `bash`, `sh`, `node` or `python`, or `cd` or `echo`;
+  - each part is a program that only reads, a file of a skill, started by itself or right after `bash`, `sh`, `node`, `python` or `python3`, or `cd` or `echo`;
   - between the parts stand only `;`, `&&`, `||`, a new line, or a pipe to a program that only reads;
   - nothing goes to a file, and there is nothing that a shell fills in, such as a variable, a pattern or the output of another command, and no `..`;
-  - the own files are named with their full path.
+  - the own files are named with their full path, and only to read or to start them. So `cd` to the folder of a skill, `echo` with an own file, and an own file as an argument of a script ask.
 
-  The programs that only read are `cat`, `head`, `tail`, `ls`, `wc`, `grep` and `diff`. In PowerShell they are `head`, `tail`, `wc`, `grep` and its own `Get-Content`, `Get-ChildItem` and `Select-String`; the first two of those not after a pipe. Each has a short list of options in `internal/kinds/own.go`, and any other option asks. `jq` is not one of them, because it runs a program of its own.
+  The programs that only read are `cat`, `head`, `tail`, `ls`, `wc`, `grep` and `diff`. In PowerShell they are `head`, `tail`, `wc`, `grep` and its own `Get-Content`, `Get-ChildItem` and `Select-String`; the first two of those not after a pipe. The short names of those three count too: `gc`, `cat` and `type`, `gci`, `dir` and `ls`, and `sls`. Each has a short list of options in `internal/kinds/own.go`, and any other option asks. `jq` is not one of them, because it runs a program of its own.
 
   In every other command an own file is a closed place like the rest. A command with a word for deleting in it is never plain. Changing these files asks, and those of another session or conversation, and all else in those places, stay closed. What a skill does once it runs, Workmate does not see: a person approved its files, and directly on the computer there is no wall around them.
 - **Sign-ins and keys stay closed**, also after a yes and also for writing: those of the agents, git, clouds, password managers and browsers, and the folders of Workmate. The list is in `internal/app/reading.go`. It holds the usual places, so a key that you keep elsewhere is not on it.
