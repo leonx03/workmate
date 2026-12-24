@@ -107,6 +107,57 @@ func TestDescribe(t *testing.T) {
 	}
 }
 
+// What may always go on in a project counts for all accounts and folders, and
+// nothing else can be approved for all accounts.
+func TestAProjectForEveryAccount(t *testing.T) {
+	from := []wire.Folder{{Path: "/a", Sandbox: true, Who: map[string]wire.Rule{}}, {Path: "/a/b", Sandbox: true, Who: map[string]wire.Rule{}}, {Path: "/c", Sandbox: true, Who: map[string]wire.Rule{}}}
+	always := func(folder, account, kind, to string) wire.Change {
+		return wire.Change{Folder: folder, Account: account, What: wire.Always, Allow: kind, To: to}
+	}
+	for _, c := range []wire.Change{always("/a", "x", "land me/shop", wire.Yes), always("/a", "", "*", wire.Yes), always("/a", "", "auto", wire.Yes), always("/a", "", "land ", wire.Yes), always("/a", "", "", wire.No)} {
+		if _, _, err := Apply(from, c); err == nil {
+			t.Errorf("%+v goes", c)
+		}
+	}
+	on, wider, err := Apply(from, always("/a/b", "", "land me/shop", wire.Yes))
+	if err != nil || !wider || !Lands(on, "Me/Shop") || Lands(on, "me/shop2") || Lands(from, "me/shop") {
+		t.Errorf("%+v %v %v", on, wider, err)
+	}
+	if again, wider, _ := Apply(on, always("/c", "", "land me/shop", wire.Yes)); wider || !Same(on, again) {
+		t.Error("it is there twice")
+	}
+	if off, wider, err := Apply(on, always("/c", "", "land ME/shop", wire.No)); err != nil || wider || Lands(off, "me/shop") {
+		t.Errorf("taken back from another folder: %+v %v %v", off, wider, err)
+	}
+	// It is no more right in the folder around it, as it counts there too.
+	up, _, _ := Apply(from, always("/a", "", "land me/shop", wire.Yes))
+	if _, wider, _ := Apply(up, wire.Change{Folder: "/a/b", What: wire.Link, To: wire.No}); wider {
+		t.Error("taking own rules away gives more")
+	}
+}
+
+func TestHasAll(t *testing.T) {
+	f := func(change func(*wire.Folder, *wire.Rule)) *wire.Folder {
+		r := wire.Rule{Write: wire.Yes, Run: wire.Yes, Net: wire.Yes, Push: wire.Yes}
+		f := &wire.Folder{Path: "/a", Direct: true, Always: map[string][]string{"x": {"*", "auto"}}, Models: map[string]map[string]string{}}
+		change(f, &r)
+		f.Who = map[string]wire.Rule{"x": r}
+		return f
+	}
+	if !HasAll(f(func(*wire.Folder, *wire.Rule) {}), "x", "m") || HasAll(f(func(*wire.Folder, *wire.Rule) {}), "y", "m") || HasAll(nil, "x", "m") {
+		t.Error("all of it, another account, or no folder")
+	}
+	for what, change := range map[string]func(*wire.Folder, *wire.Rule){
+		"direct work": func(f *wire.Folder, _ *wire.Rule) { f.Direct = false }, "auto mode": func(f *wire.Folder, _ *wire.Rule) { f.Always["x"] = []string{"*"} }, "all commands": func(f *wire.Folder, _ *wire.Rule) { f.Always["x"] = []string{"auto"} },
+		"working there": func(_ *wire.Folder, r *wire.Rule) { r.Use = wire.Asks }, "files": func(_ *wire.Folder, r *wire.Rule) { r.Write = wire.Asks }, "commands": func(_ *wire.Folder, r *wire.Rule) { r.Run = wire.Asks }, "the internet": func(_ *wire.Folder, r *wire.Rule) { r.Net = wire.No }, "pushing": func(_ *wire.Folder, r *wire.Rule) { r.Push = "" },
+		"this model": func(f *wire.Folder, _ *wire.Rule) { f.Models["x"] = map[string]string{"m": wire.Asks} },
+	} {
+		if HasAll(f(change), "x", "m") {
+			t.Errorf("without %s", what)
+		}
+	}
+}
+
 func TestName(t *testing.T) {
 	list := []wire.Folder{{Path: `C:\Work`}, {Path: `C:\Work\Shop\Work`}, {Path: "/home/me/work"}, {Path: "/home/me/work/shop"}, {Path: "/home/me/workshop"}}
 	for in, want := range map[string]string{`C:\Work\Shop\Work`: "work/shop/work", "/home/me/work/shop/": "work/shop", "/home/me/work": "work", `C:\Work`: "work",

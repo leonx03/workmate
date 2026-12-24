@@ -428,9 +428,13 @@ func (a *App) farFree(ctx context.Context, x *far, what string, fits func() bool
 		return false, nil
 	}
 	if boxed && w.Out != who {
+		asks := "a command that looks as if it pushes or merges at GitHub, where pushing is not on yes"
+		if a.hasAll(w) {
+			asks = "a release to production, and for a merge or a push to the main branch until you choose Always for that project"
+		}
 		err := a.farAsk(ctx, x, "Leave", "leave the sandbox", "There is no wall on this computer: this session leaves the sandbox and works there with all your rights.\n\nIt begins with\n"+what,
 			"A yes counts for the whole session: after it, this session runs and starts commands here and reads and sends files, without asking again. It reaches everything there, and nobody looks first. "+
-				"Workmate still asks for a command that looks as if it pushes or merges at GitHub, where pushing is not on yes. The yes ends with the session, or when its account or model changes. After a no it does not ask this again.")
+				"Workmate still asks for "+asks+". The yes ends with the session, or when its account or model changes. After a no it does not ask this again.")
 		if err == errRefused {
 			f.mu.Lock()
 			if f.stays == nil {

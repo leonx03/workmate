@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -150,6 +151,49 @@ func TestGitHub(t *testing.T) {
 	slices.Sort(got)
 	if want := []string{"fourth/w", "other/x.y", "someone/thing", "third/z"}; err != nil || !slices.Equal(got, want) {
 		t.Errorf("%q %v, want %q", got, err, want)
+	}
+}
+
+func TestWhereAPushGoes(t *testing.T) {
+	ctx, r := t.Context(), repo(t)
+	in(t, r, "remote", "add", "origin", "https://github.com/me/shop.git")
+	in(t, r, "remote", "add", "fork", "git@github.com:you/shop.git")
+	in(t, r, "remote", "add", "lab", "https://gitlab.example.com/me/shop.git")
+	in(t, r, "remote", "add", "both", "https://github.com/me/shop.git")
+	in(t, r, "remote", "set-url", "--add", "--push", "both", "https://github.com/me/shop.git")
+	in(t, r, "remote", "set-url", "--add", "--push", "both", "https://github.com/me/other.git")
+	in(t, r, "remote", "add", "signed", "https://me:plum@gitlab.example.com:8443/me/shop.git/")
+	top, _ := run(ctx, r, "rev-parse", "--show-toplevel")
+	for remote, want := range map[string]string{
+		"origin": "me/shop", "fork": "you/shop", "https://github.com/me/site": "me/site", "git@github.com:me/site.git": "me/site", "both": "me/shop me/other", "nothing": "", "--all": "",
+		"lab": "https://gitlab.example.com/me/shop", "signed": "https://gitlab.example.com:8443/me/shop", "ssh://git@example.com/me/shop.git": "ssh://example.com/me/shop", "git@example.com:me/shop.git": "example.com:me/shop", "box:shop": "box:shop",
+		"/srv/git/shop.git": "/srv/git/shop", "../other": path.Join(path.Dir(top), "other"), "C:/git/shop.git": "C:/git/shop",
+		// With these a sign-in could be left, or it runs a program.
+		"https://example.com/me/shop?token=plum": "", "https://me:pl/um@example.com/me/shop": "", "https://me:pl%um@example.com/me/shop": "", "me:plum@example.com:me/shop": "", "ext::sh -c plum": "", "http::https://plum@example.com/me/shop": "", "me/shop": "",
+	} {
+		if got := strings.Join(Projects(ctx, r, remote), " "); got != want {
+			t.Errorf("%s: %q, want %q", remote, got, want)
+		}
+	}
+	if got := Main(ctx, r); !slices.Equal(got, []string{"main", "master"}) {
+		t.Errorf("%q", got)
+	}
+	if remote, branch := PushesTo(ctx, r); remote != "origin" || branch != "main" {
+		t.Errorf("%s %s", remote, branch)
+	}
+	in(t, r, "update-ref", "refs/remotes/origin/feature/next", "HEAD")
+	in(t, r, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/feature/next")
+	if got := Main(ctx, r); !slices.Equal(got, []string{"feature/next"}) {
+		t.Errorf("%q", got)
+	}
+	in(t, r, "config", "push.default", "upstream")
+	in(t, r, "checkout", "-q", "-b", "x", "--track", "origin/feature/next")
+	if remote, branch := PushesTo(ctx, r); remote != "origin" || branch != "feature/next" {
+		t.Errorf("%s %s", remote, branch)
+	}
+	in(t, r, "tag", "v1")
+	if !HasTag(ctx, r, "v1") || HasTag(ctx, r, "main") {
+		t.Error("tags")
 	}
 }
 

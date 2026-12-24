@@ -35,6 +35,10 @@ const (
 	Labels   = "labels "   // put them on and take them off
 	People   = "people "   // assign them and ask them for a review
 
+	// Merging, and pushing to the main branch, in one repository. It counts for
+	// all accounts.
+	Land = "land "
+
 	Search = "search" // searching the web
 	Write  = "write"  // changing the files of the session
 	Back   = "back"   // putting changed files from the sandbox in a folder without git
