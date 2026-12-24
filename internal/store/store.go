@@ -240,7 +240,11 @@ func (s *session) apply(ev wire.Event, size int64) {
 			} else {
 				s.sum.Alone++
 			}
+			if ev.About > 0 && s.sum.Role != "" { // who leads answers to who started it, not to what reports to it
+				s.sum.Asker = s.sum.Parent
+			}
 		}
+		s.sum.Halter = ""
 		if s.sum.State != wire.Asking {
 			s.sum.State = wire.Running
 		}
@@ -324,6 +328,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	case wire.PRs:
 		s.sum.PRs = ev.PRs
 	case wire.Halt:
+		s.sum.Halter = ev.By
 		s.stop()
 	case wire.Done, wire.Stopped:
 		s.sum.Compacting = false
