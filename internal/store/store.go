@@ -43,6 +43,7 @@ type session struct {
 	there   map[string]bool  // of those, the messages that wait on the computer
 	now     *begun           // the turn that goes on
 	cut     *begun           // the last one, if it was cut off and nothing came after it
+	last    *begun           // the last one that a message began, also after its end
 	behind  bool             // the agent began something in the background
 	seen    map[string]int64 // highest N per Src
 	gone    bool             // deleted
@@ -230,7 +231,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.heard[ev.From] = ev.About
 		}
 		if ev.Cut == "" { // else it goes on for the same one, and a newer message may wait
-			s.cut = nil
+			if !s.sum.Parked { // else that goes on first
+				s.cut = nil
+			}
 			if ev.Account != s.sum.Account {
 				s.sum.Context = nil // the other one starts anew
 			}
@@ -240,6 +243,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 			} else {
 				s.sum.Alone++
 			}
+		}
+		if ev.Cut == wire.CutUpdate {
+			s.sum.Parked = false
 		}
 		if s.sum.State != wire.Asking {
 			s.sum.State = wire.Running
@@ -253,7 +259,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.sum.State = wire.Running
 		}
 		s.sum.Compacting = true
-		s.cut = nil
+		if !s.sum.Parked {
+			s.cut = nil
+		}
 		s.pending = append(s.pending, ev)
 	case wire.Compacting:
 		s.sum.Compacting = true
@@ -343,14 +351,14 @@ func (s *session) apply(ev wire.Event, size int64) {
 			clear(s.there) // if the app stopped, it does not have them any more
 		}
 		s.sum.State = wire.Idle
-		if len(keep)+s.turns > 0 {
+		if len(keep)+s.turns > 0 || s.sum.Parked {
 			s.sum.State = wire.Running
 		} else if ev.Kind == wire.Stopped || ev.Text != "" {
 			s.sum.State = wire.Failed
 		}
 	}
 	s.sum.Cut = s.cut != nil && s.sum.State == wire.Failed
-	s.sum.Queued = s.sum.State == wire.Running && s.turns == 0 && len(s.there) == 0 && s.atWork()
+	s.sum.Queued = s.sum.State == wire.Running && !s.sum.Parked && s.turns == 0 && len(s.there) == 0 && s.atWork()
 }
 
 // atWork says whether a message waits for its end.

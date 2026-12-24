@@ -430,3 +430,95 @@ func TestAStopOfWhatNeverArrived(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+// parked makes a session whose turn was stopped for an update.
+func parked(t *testing.T, note string, before ...wire.Event) (dir, id string, s *Store) {
+	t.Helper()
+	dir = t.TempDir()
+	s = open(t, dir)
+	id, evs, err := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a"}, "one", "me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Append(id, append(append([]wire.Event{{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}}, before...),
+		wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate, Text: "Workmate is being updated", Detail: note})...)
+	return dir, id, open(t, dir) // the server is replaced too
+}
+
+func TestAParkedTurnGoesOnOnce(t *testing.T) {
+	dir, id, s := parked(t, "These did not run: x", wire.Event{Kind: wire.Text, Text: "a"})
+	sum, _ := s.Session(id)
+	if !sum.Parked || sum.State != wire.Running || sum.Queued || sum.Cut || len(s.Pending(id)) != 0 {
+		t.Fatalf("%+v, pending %d", sum, len(s.Pending(id)))
+	}
+	if got, err := s.CutOff(id, "restarted"); err != nil || len(got) != 0 {
+		t.Errorf("it is taken for a crash: %+v %v", got, err)
+	}
+	s.Append(id, wire.Event{Kind: wire.User, ID: "two", Text: "two"}) // someone writes meanwhile
+	got, err := s.GoOnParked(id)
+	if err != nil || len(got) != 1 || got[0].Cut != wire.CutUpdate || got[0].By != wire.Self || !strings.Contains(got[0].Text, "These did not run: x") || strings.Contains(got[0].Text, "Nobody knows") {
+		t.Fatalf("%+v %v", got, err)
+	}
+	s = open(t, dir)
+	if again, err := s.GoOnParked(id); err != nil || len(again) != 0 {
+		t.Errorf("it goes on twice: %+v %v", again, err)
+	}
+	if sum, _ := s.Session(id); sum.Parked || sum.State != wire.Running {
+		t.Errorf("%+v", sum)
+	}
+	if p := s.Pending(id); len(p) != 2 || p[0].Cut == "" && p[1].Cut == "" {
+		t.Errorf("%+v", p)
+	}
+}
+
+// An update is no crash, so a crash after it may still go on by itself. What the
+// agent has to know is said again until it did something.
+func TestACrashAfterAnUpdate(t *testing.T) {
+	for _, did := range []bool{false, true} {
+		_, id, s := parked(t, "These did not run: x", wire.Event{Kind: wire.Text, Text: "a"})
+		on, _ := s.GoOnParked(id)
+		s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(on[0]), OK: true})
+		if did {
+			s.Append(id, wire.Event{Kind: wire.Text, Text: "b"})
+		}
+		got, err := s.CutOff(id, "restarted")
+		if err != nil || len(got) != 2 || got[1].Cut != wire.CutOff || strings.Contains(got[1].Text, "These did not run: x") == did {
+			t.Errorf("%v: %+v %v", did, got, err)
+		}
+	}
+}
+
+func TestAPersonStopsAParkedTurn(t *testing.T) {
+	dir, id, s := parked(t, "")
+	if got, err := s.Halt(id, "me"); err != nil || len(got) != 2 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	s = open(t, dir)
+	if sum, _ := s.Session(id); sum.Parked || sum.Cut || sum.State != wire.Idle || len(s.Halting(id)) != 0 {
+		t.Errorf("%+v", sum)
+	}
+	if got, _ := s.GoOnParked(id); len(got) != 0 {
+		t.Errorf("it goes on: %+v", got)
+	}
+}
+
+// Claude Code can begin a turn by itself, and that can be parked too.
+func TestAParkedTurnWithoutAMessage(t *testing.T) {
+	_, id, s := parked(t, "note", wire.Event{Kind: wire.Text, Text: "a"}, wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.Text, Text: "by itself"})
+	if got, err := s.GoOnParked(id); err != nil || len(got) != 1 || strings.HasSuffix(got[0].Text, "\n\none") {
+		t.Errorf("%+v %v", got, err)
+	}
+}
+
+func TestWhatWasEndedForAnUpdate(t *testing.T) {
+	s := open(t, t.TempDir())
+	id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a"}, "one", "me")
+	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}, wire.Event{Kind: wire.Text, Text: "a"}, wire.Event{Kind: wire.Done})
+	got, err := s.AfterUpdate(id, "This was ended: serve")
+	if err != nil || len(got) != 1 || !strings.Contains(got[0].Text, "This was ended: serve") || strings.Contains(got[0].Text, "one") || got[0].Account != "a" {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if len(s.Pending(id)) != 1 {
+		t.Error("the agent does not get it")
+	}
+}

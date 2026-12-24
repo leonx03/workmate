@@ -4,6 +4,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -21,8 +22,9 @@ type begun struct {
 	last *begun     // what was cut off before this one, to go back to if no agent gets this
 	sure bool       // each step of it was kept before it happened
 	open map[string]string
-	halt bool // a person stopped it
-	desk bool // it used the desktop
+	note string // what the agent has to hear after an update; it did once it does something
+	halt bool   // a person stopped it
+	desk bool   // it used the desktop
 }
 
 func (s *session) begin(msg wire.Event, sure bool) {
@@ -36,6 +38,12 @@ func (s *session) begin(msg wire.Event, sure bool) {
 	s.now, s.cut = &begun{msg: msg, text: msg.Text, seq: msg.Seq, sure: sure, last: was, halt: halt, open: map[string]string{}}, nil
 	if msg.Cut != "" && was != nil {
 		s.now.text, s.now.seq, s.now.said = was.text, was.seq, was.said
+		if !was.did {
+			s.now.note = was.note
+		}
+	}
+	if msg.Kind == wire.User {
+		s.last = s.now
 	}
 }
 
@@ -58,6 +66,16 @@ func (s *session) follow(ev wire.Event) {
 
 // end comes before the count of the turns goes down.
 func (s *session) end(ev wire.Event) {
+	if s.sum.Parked { // a person ended it, or something went wrong with it
+		s.sum.Parked = false
+		if ev.Kind == wire.Done {
+			s.cut = nil
+		}
+		return
+	}
+	if ev.Kind == wire.Stopped && ev.Cut == wire.CutUpdate && s.park(ev.Detail) {
+		return
+	}
 	if ev.Kind == wire.Stopped {
 		if ev.Cut != "" && s.now != nil && s.now.msg.Kind == wire.User && !s.now.halt {
 			s.cut, s.now.last = s.now, nil
@@ -72,6 +90,26 @@ func (s *session) end(ev wire.Event) {
 	} else {
 		s.now = nil
 	}
+}
+
+// park keeps a turn that Workmate itself stopped between two steps. A turn that
+// the agent began by itself goes on as the last one of a message did.
+func (s *session) park(note string) bool {
+	b := s.now
+	if b == nil && s.last != nil {
+		own := *s.last
+		own.said, own.did, own.note, own.halt = true, true, "", false
+		b = &own
+	}
+	if b == nil || b.halt || b.msg.Kind != wire.User {
+		return false
+	}
+	if !b.did && b.note != "" { // it did not hear of the update before this one
+		note = strings.TrimSpace(b.note + "\n\n" + note)
+	}
+	b.note, b.did, b.last = note, false, nil
+	s.cut, s.now, s.behind, s.sum.Parked = b, nil, false, true
+	return true
 }
 
 // loose reports whether something was open that must not simply happen again.
@@ -98,12 +136,15 @@ func (s *Store) CutOff(id, why string) ([]wire.Event, error) {
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
+	if ses.sum.Parked {
+		return nil, nil // it was stopped at a safe point, and goes on; see GoOnParked
+	}
 	evs := []wire.Event{{Kind: wire.Stopped, Text: why}}
 	if now := ses.now; now != nil && now.msg.Kind == wire.User && !now.halt {
 		evs[0].Cut = wire.CutOff
 		if ses.loose() {
 			evs[0].Cut = wire.CutOpen
-		} else if again := now.msg.Cut != "" && now.msg.By == wire.Self; !again && !ses.sum.Archived {
+		} else if again := now.msg.Cut != "" && now.msg.Cut != wire.CutUpdate && now.msg.By == wire.Self; !again && !ses.sum.Archived {
 			evs = append(evs, now.goOn(wire.Self, wire.CutOff))
 		}
 	}
@@ -113,6 +154,9 @@ func (s *Store) CutOff(id, why string) ([]wire.Event, error) {
 // stop is about the turn that goes on, or else about the messages that no agent
 // has yet.
 func (s *session) stop() {
+	if s.sum.Parked {
+		return // Done follows
+	}
 	if s.turns > 0 && s.now != nil {
 		s.now.halt = true
 		return
@@ -136,6 +180,9 @@ func (s *Store) Halt(id, by string) ([]wire.Event, error) {
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
+	if ses.sum.Parked { // no agent has to hear of it
+		return ses.addLocked([]wire.Event{{Kind: wire.Halt, By: by}, {Kind: wire.Done}})
+	}
 	if ses.turns > 0 {
 		if ses.now == nil || ses.now.halt {
 			return nil, nil
@@ -201,6 +248,39 @@ func (s *Store) GoOn(id, by string) ([]wire.Event, error) {
 	return ses.addLocked([]wire.Event{ses.cut.goOn(by, wire.CutOpen)})
 }
 
+// GoOnParked lets a turn go on that was stopped for an update, once.
+func (s *Store) GoOnParked(id string) ([]wire.Event, error) {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil, err
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if !ses.sum.Parked || ses.cut == nil {
+		return nil, nil
+	}
+	return ses.addLocked([]wire.Event{ses.cut.goOn(wire.Self, wire.CutUpdate)})
+}
+
+// AfterUpdate tells the agent of a session without a turn what was ended for an
+// update. A turn that goes on heard it already.
+func (s *Store) AfterUpdate(id, note string) ([]wire.Event, error) {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil, err
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if ses.last == nil || ses.sum.Archived || ses.sum.Parked {
+		return nil, nil
+	}
+	own := *ses.last
+	own.said, own.note = true, note
+	ev := own.goOn(wire.Self, wire.CutUpdate)
+	ev.Text = "This comes from Workmate, not from the user. " + note
+	return ses.addLocked([]wire.Event{ev})
+}
+
 // CutAt is the number of the message whose turn was cut off, or 0.
 func (s *Store) CutAt(id string) int64 {
 	ses, err := s.get(id)
@@ -218,6 +298,13 @@ func (s *Store) CutAt(id string) int64 {
 func (b *begun) goOn(by, cut string) wire.Event {
 	text := "This comes from Workmate, not from the user. Your turn was cut off, because the agent or the computer stopped. " +
 		"Go on where you were. What was finished is done, so do not do it again. What ran in the background has ended."
+	if cut == wire.CutUpdate {
+		text = "This comes from Workmate, not from the user. Workmate was updated, so you were stopped between two steps. " +
+			"Go on where you were. What has a result is done, so do not do it again."
+	}
+	if b.note != "" && !b.did {
+		text += "\n\n" + b.note
+	}
 	if cut == wire.CutOpen {
 		text += " A command, a change or a question may have been open. Nobody knows how far that got, so look at what is there first, and do not simply run it again."
 	}

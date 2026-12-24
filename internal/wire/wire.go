@@ -44,6 +44,10 @@ const Has = "has:"
 const (
 	CutOff  = "cut"  // between two steps
 	CutOpen = "open" // while a command, a change or a question was open, or perhaps one was
+
+	// CutUpdate is between two steps, by Workmate itself, for its own update. Detail
+	// holds what the agent has to hear of that. It goes on by itself.
+	CutUpdate = "update"
 )
 
 // Reads reports whether a tool only reads, so that it does no harm to use it twice.
@@ -137,6 +141,7 @@ type Session struct {
 	Compacting bool     `json:"compacting,omitempty"`
 	Queued     bool     `json:"queued,omitempty"` // running, but no agent took the message yet
 	Cut        bool     `json:"cut,omitempty"`    // its last turn was cut off, and can go on
+	Parked     bool     `json:"parked,omitempty"` // running, but its agent was stopped for an update, and goes on after that
 	Archived   bool     `json:"archived,omitempty"`
 	Updated    int64    `json:"updated"`
 	Last       int64    `json:"last"`             // Seq of the last event
@@ -362,7 +367,7 @@ const Forget = "forget"
 
 // Command goes from the server to the app.
 type Command struct {
-	Type    string   `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make, Serve or "stop"
+	Type    string   `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make, Serve, Pausing or "stop"
 	Session string   `json:"session"`
 	ID      string   `json:"id,omitempty"`
 	Folder  string   `json:"folder,omitempty"`
@@ -384,7 +389,74 @@ type Command struct {
 	Role    string   `json:"role,omitempty"`  // of the session
 	Only    []string `json:"only,omitempty"`  // of a stop: the messages that it is about, each as in a Got; empty is all that the session does
 	Files   []File   `json:"files,omitempty"` // with a message; the app fetches what is in them
+	Pause   *Pause   `json:"pause,omitempty"`
 }
+
+// Pausing is the kind of Command about an update of Workmate, for which the app
+// brings all sessions to a safe point.
+const Pausing = "pause"
+
+// Pause says what the app has to do for an update.
+type Pause struct {
+	ID   string   `json:"id"` // of the update
+	Do   string   `json:"do"` // one of the words below
+	Only []string `json:"only,omitempty"`
+	By   string   `json:"by,omitempty"`
+}
+
+// What a Pause can ask.
+const (
+	PauseGather = "gather" // begin; or, for the same update, try holding again
+	PauseStop   = "stop"   // end the long work in Only, because By says so
+	PauseLift   = "lift"   // all goes on
+)
+
+// Paused is how far the app is with that. Older servers do not know it, and then
+// the app lets all go on.
+type Paused struct {
+	ID    string              `json:"id"`
+	Run   string              `json:"run"`
+	Phase string              `json:"phase"`           // UpdateGathering, UpdateHolding or UpdateParked
+	Tries int                 `json:"tries,omitempty"` // how often holding was in vain, since a person last looked
+	Steps []Step              `json:"steps"`           // what it waits for
+	Ended map[string][]string `json:"ended,omitempty"` // by session: the long work that was ended for this update
+}
+
+// Phases of an update.
+const (
+	UpdateGathering = "gathering" // all go on, but no new long work begins
+	UpdateHolding   = "holding"   // no new step begins
+	UpdateParked    = "parked"    // of the app: every agent was stopped at a safe point
+	UpdateReady     = "ready"     // the same, and nothing else goes through the server
+	UpdateDone      = "done"
+	UpdateOff       = "off"
+)
+
+// Step is one thing that an update waits for.
+type Step struct {
+	ID      string `json:"id"`
+	Session string `json:"session,omitempty"`
+	Kind    string `json:"kind"`
+	Tool    string `json:"tool,omitempty"`
+	Text    string `json:"text,omitempty"`
+	Since   int64  `json:"since"`          // Unix milliseconds
+	Sign    int64  `json:"sign,omitempty"` // the last sign of life
+}
+
+// Kinds of Step. The first two are long work.
+const (
+	StepHelper     = "helper"     // another agent that a session started
+	StepBackground = "background" // a command that goes on beside the conversation
+	StepRuns       = "step"       // of the agent itself
+	StepQuestion   = "question"   // in the middle of a step that runs, so it needs its answer
+	StepWriting    = "writing"    // the agent thinks or writes
+	StepSummary    = "summary"
+	StepTidying    = "tidying" // what Workmate itself does for a session
+	StepFar        = "far"     // something for a session on another computer
+)
+
+// Long reports whether a kind of step is long work.
+func Long(kind string) bool { return kind == StepHelper || kind == StepBackground }
 
 // UseDesk is the Command about the desktop that a session uses. Text is one of
 // the words below.
@@ -541,6 +613,10 @@ type Hello struct {
 	Looks    bool      `json:"looks"`  // it knows Look and Make
 	Files    bool      `json:"files"`  // it takes files with a message; an older app would drop them
 	Memory   *Memory   `json:"memory,omitempty"`
+
+	Run    string `json:"run,omitempty"`    // this start of the app, and no other
+	Pauses bool   `json:"pauses,omitempty"` // it knows Pausing
+	Paused string `json:"paused,omitempty"` // the update that it is getting ready for
 }
 
 // Memory is that of a computer with agents, in bytes.
