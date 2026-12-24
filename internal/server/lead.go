@@ -514,10 +514,17 @@ func (s *Server) said(id string, limit int) string {
 	if err != nil {
 		return ""
 	}
-	parts, size := []string{}, 0
+	parts, size, goes := []string{}, 0, false
 	for _, ev := range slices.Backward(evs) {
-		if ev.Kind == wire.User {
+		if ev.Kind == wire.User && ev.Cut != "" { // the same turn, after it was cut off
+			goes = true
+			continue
+		} else if ev.Kind == wire.User {
 			break
+		}
+		if ev.Kind == wire.Stopped && goes {
+			goes = false
+			continue
 		}
 		text := ev.Text
 		if ev.Kind == wire.Done || ev.Kind == wire.Stopped {

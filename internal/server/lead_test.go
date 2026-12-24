@@ -356,3 +356,28 @@ func TestALeadDoesNotPassAQuestion(t *testing.T) {
 		t.Error("it leads with a model that never may")
 	}
 }
+
+// A turn that goes on after a cut is one turn for who gave the work.
+func TestALeadHearsOnceOfACutTurn(t *testing.T) {
+	n, pc := leadNet(t)
+	me := n.begin(pc, "/w", "c", "big", wire.Coordinator)
+	n.finish(me, "ready")
+	n.do("phone", "", "POST", "/api/sessions/"+me+"/messages", map[string]string{"text": "go"})
+	made, why := n.ask(wire.Lead{Session: me, Do: "start", Folder: "/w/a", Text: "do it"})
+	if why != "" {
+		t.Fatal(why)
+	}
+	kid := strings.Trim(strings.Fields(made.Text)[2], ".")
+	n.happen(kid, wire.Event{Kind: wire.Got, ID: wire.User + ":" + n.srv.store.Pending(kid)[0].ID, OK: true}, wire.Event{Kind: wire.Text, Text: "The first half."})
+	if evs, err := n.srv.store.CutOff(kid, "restarted"); err != nil || len(evs) != 2 {
+		t.Fatal(evs, err)
+	}
+	if x := n.session(kid); x.Asker != me || x.State != wire.Running {
+		t.Fatalf("%+v", x)
+	}
+	n.finish(kid, "The second half.")
+	got := n.last(me)
+	if got.From != kid || !strings.Contains(got.Text, "The first half.\n\nThe second half.") || strings.Contains(got.Text, "restarted") {
+		t.Errorf("%+v", got)
+	}
+}

@@ -51,13 +51,23 @@ func TestMain(m *testing.M) {
 		if file := os.Getenv(actsAsAgent); file != "1" {
 			fmt.Println(`{"type":"system","subtype":"init","session_id":"talk"}`)
 			heard(file, text)
+			if _, err := os.Stat(file + ".hangs"); err == nil {
+				continue
+			}
 		}
 		switch {
+		case strings.Contains(text, goesOn):
+			fmt.Println(`{"type":"result"}`)
 		case strings.Contains(text, "hog"):
 			hog = make([]byte, blame+blame/4)
 			for i := 0; i < len(hog); i += 4096 {
 				hog[i] = 1
 			}
+		case strings.Contains(text, "half"):
+			fmt.Println(`{"type":"assistant","message":{"content":[{"type":"text","text":"The first part."}]}}`)
+		case strings.Contains(text, "command"):
+			fmt.Println(`{"type":"control_request","request_id":"q","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"t","input":{"command":"make install"}}}`)
+			fmt.Println(`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"make install"}}]}}`)
 		case strings.Contains(text, "think"):
 		default:
 			fmt.Println(`{"type":"result"}`)

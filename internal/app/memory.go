@@ -214,7 +214,7 @@ func (a *App) endLargest(use map[string]uint64) {
 		return
 	}
 	log.Printf("almost out of memory: a session with %s was stopped", inGB(use[most]))
-	a.opt.Agent.End(most, "This computer was almost out of memory, and this session used the most: "+inGB(use[most])+". Its files are still there. Send a message to go on.")
+	a.opt.Agent.End(most, "This computer was almost out of memory, and this session used the most: "+inGB(use[most])+". Its files are still there.")
 }
 
 // measureMemory tells how much each session with an agent uses, also to the

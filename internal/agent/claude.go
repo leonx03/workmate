@@ -77,6 +77,26 @@ type claude struct {
 	failed       string      // why there is no summary
 	end          func()      // what waits for the size
 	asked        time.Time   // when it was last asked for the size in this turn
+
+	shown map[string]bool // the tools of this turn that the server heard of
+}
+
+// show tells of a tool, once. That comes before the tool may do anything, so
+// that after a crash nobody takes it for a step that never began.
+func (c *claude) show(id, name string, input json.RawMessage, emit func(wire.Event)) {
+	if id == "" || c.shown[id] {
+		return
+	}
+	if c.shown == nil {
+		c.shown = map[string]bool{}
+	}
+	c.shown[id] = true
+	var in struct {
+		Behind bool `json:"run_in_background"`
+	}
+	json.Unmarshal(input, &in)
+	// Workmate lets nobody run a subagent in the background; see waited.
+	emit(wire.Event{Kind: wire.Tool, ID: id, Tool: name, Text: c.r.subject(input), Detail: cut(pretty(input), maxOutput), Behind: in.Behind && name != subagentTool || name == "Monitor"})
 }
 
 func (c *claude) begin(t turn) error {
@@ -164,6 +184,7 @@ type line struct {
 	Request struct {
 		Subtype string          `json:"subtype"`
 		Tool    string          `json:"tool_name"`
+		ToolID  string          `json:"tool_use_id"`
 		Input   json.RawMessage `json:"input"`
 		Message json.RawMessage `json:"message"`
 	} `json:"request"`
@@ -235,7 +256,7 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 			case b.Type == "text" && !sub && strings.TrimSpace(b.Text) != "":
 				emit(wire.Event{Kind: wire.Text, Text: b.Text})
 			case b.Type == "tool_use":
-				emit(wire.Event{Kind: wire.Tool, ID: b.ID, Tool: b.Name, Text: r.subject(b.Input), Detail: cut(pretty(b.Input), maxOutput)})
+				c.show(b.ID, b.Name, b.Input, emit)
 			}
 		}
 	case "system":
@@ -253,7 +274,9 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 		}
 		for _, b := range blocks(l.Message.Content) {
 			if b.Type == "tool_result" {
-				emit(wire.Event{Kind: wire.Result, ID: b.ToolUseID, OK: !b.IsError, Text: cut(plain(b.Content), maxOutput)})
+				text := plain(b.Content)
+				emit(wire.Event{Kind: wire.Result, ID: b.ToolUseID, OK: !b.IsError, Text: cut(text, maxOutput),
+					Behind: strings.HasPrefix(text, "Command running in background")}) // it can decide that by itself
 			}
 		}
 	case "control_request":
@@ -261,6 +284,7 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 	case "control_cancel_request":
 		r.withdraw(l.RequestID, emit)
 	case "result":
+		clear(c.shown)
 		c.count(raw)
 		problem := ""
 		if l.IsError {
@@ -311,6 +335,7 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 			"subtype": "error", "request_id": l.RequestID, "error": "not supported"}})
 		return
 	}
+	c.show(l.Request.ToolID, l.Request.Tool, l.Request.Input, emit)
 	if l.Request.Tool == subagentTool {
 		r.mu.Lock()
 		defer r.mu.Unlock()

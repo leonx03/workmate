@@ -126,6 +126,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/sessions", s.viewer(s.create))
 	s.mux.HandleFunc("POST /api/sessions/{id}/messages", s.viewer(s.message))
 	s.mux.HandleFunc("POST /api/sessions/{id}/answer", s.viewer(s.answer))
+	s.mux.HandleFunc("POST /api/sessions/{id}/go-on", s.viewer(s.goOn))
 	s.mux.HandleFunc("POST /api/sessions/{id}/compact", s.viewer(s.compact))
 	s.mux.HandleFunc("POST /api/computers/{id}/accounts/{account}/run", s.viewer(s.runServer))
 	s.mux.HandleFunc("POST /api/rooms", s.viewer(s.setRoom))
@@ -563,6 +564,31 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// goOn lets a turn that was cut off go on.
+func (s *Server) goOn(w http.ResponseWriter, r *http.Request, c caller) {
+	id := r.PathValue("id")
+	sum, err := s.store.Session(id)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if s.linkOf(sum.Computer) == nil {
+		off(w)
+		return
+	}
+	evs, err := s.store.GoOn(id, c.name)
+	if errors.Is(err, store.ErrNotCut) {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	} else if err != nil {
+		fail(w, err)
+		return
+	}
+	s.pushEvents(id, evs)
+	s.deliver(id, evs)
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
 	if !c.mayApprove {
 		http.Error(w, "a computer that runs agents cannot approve; use a phone or that computer's Workmate window", http.StatusForbidden)
@@ -786,7 +812,11 @@ func (s *Server) deliver(id string, evs []wire.Event) {
 				c.Account, c.Model, c.Effort = ev.Account, ev.Model, ev.Effort
 				c.Room = s.roomFor(l, ev.Account, ev.Model)
 				if c.Agent = s.store.Conversation(id, ev.Account); c.Agent == "" {
-					c.History = s.store.History(id, ev.Seq, s.historyFor(l, ev.Account, ev.Model))
+					before := ev.Seq
+					if at := s.store.CutAt(id); ev.Cut != "" && at > 0 {
+						before = at // the text of that message comes along
+					}
+					c.History = s.store.History(id, before, s.historyFor(l, ev.Account, ev.Model))
 					if len(sum.Tasks) > 0 && c.History != "" {
 						c.History += "\n\n" + taskList(sum.Tasks)
 					}
@@ -830,6 +860,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 	if !send([]byte(": hello\n\n")) {
 		return
 	}
+	ended := map[string][]wire.Event{}
 	for _, sum := range s.store.List() {
 		if sum.Computer == c.id && sum.State != wire.Running && sum.Compacting && !slices.Contains(hello.Live, sum.ID) {
 			if evs, err := s.store.Append(sum.ID, wire.Event{Kind: wire.Compacted, Auto: true, Text: "Workmate restarted on this computer"}); err == nil {
@@ -843,16 +874,21 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		// message that it still has to get goes on.
 		waits := slices.ContainsFunc(s.store.Pending(sum.ID), func(ev wire.Event) bool { return store.ForAgent(ev.Kind) })
 		if !slices.Contains(hello.Live, sum.ID) && (s.store.Busy(sum.ID) || !waits) {
-			evs, err := s.store.Append(sum.ID, wire.Event{Kind: wire.Stopped, Text: "Workmate restarted on this computer"})
+			evs, err := s.store.CutOff(sum.ID, "Workmate restarted on this computer")
 			if err != nil {
 				log.Printf("storage: %v", err)
 			}
 			s.clearPartial(sum.ID)
 			s.endFars(sum.ID)
 			s.pushEvents(sum.ID, evs)
-			s.report(sum.ID, evs)
+			ended[sum.ID] = evs
 		}
 		s.deliver(sum.ID, s.store.Pending(sum.ID))
+	}
+	// After all of them, because this gives work to a session that leads, and
+	// that may have to go on first with a turn of its own.
+	for id, evs := range ended {
+		s.report(id, evs)
 	}
 	if hello.Rights != nil {
 		for _, x := range s.cuts.after(c.id, hello.Cut) {

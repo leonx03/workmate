@@ -844,6 +844,13 @@ func (r *run) read(out io.Reader) {
 		}
 	}
 	r.stdin, r.turns, r.begun, r.queue = nil, 0, false, nil
+	cut := "" // for what a person stopped, or a summary, there is nothing to go on with
+	if !r.halted && !r.now.compact {
+		cut = wire.CutOff
+		if r.gauge.loose() {
+			cut = wire.CutOpen
+		}
+	}
 	r.dropAsks()
 	spent, _ := r.gauge.end()
 	spent.Halted = r.halted
@@ -863,7 +870,7 @@ func (r *run) read(out io.Reader) {
 	if busy {
 		var x *exec.ExitError
 		if why == "" && r.box != nil && errors.As(err, &x) && x.ExitCode() == 128+9 {
-			why = "Something ended the agent at once. Most likely its sandbox ran out of memory. Send a message to go on."
+			why = "Something ended the agent at once. Most likely its sandbox ran out of memory."
 		}
 		if why == "" {
 			why = r.stderr.last()
@@ -879,7 +886,7 @@ func (r *run) read(out io.Reader) {
 			emit(wire.Event{Kind: wire.Compacted, Auto: true, Text: why})
 			return
 		}
-		emit(wire.Event{Kind: wire.Stopped, Text: why})
+		emit(wire.Event{Kind: wire.Stopped, Text: why, Cut: cut})
 	}
 }
 

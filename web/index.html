@@ -82,7 +82,7 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 .ask{background:var(--hot);color:var(--on);padding:12px 14px}
 .ask pre{background:var(--on);color:#e8f2ef;padding:8px 10px;margin:8px 0;font:inherit;font-size:13px;white-space:pre-wrap;max-height:45vh;overflow-y:auto}
 .later{border-top:1.5px solid var(--on);margin-top:14px;padding-top:10px}.later p{margin:0 0 6px}.later ul{margin:0 0 6px;padding-left:20px;overflow-wrap:anywhere}.later .sm{margin-top:8px}.mode p{margin:8px 0 12px}
-.ops{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.ask .b{border-color:var(--on)}.ask .b.main{background:var(--on);color:#fff}
+.ops{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.ops[hidden]{display:none}.halt{overflow-wrap:anywhere}.halt b{font-weight:inherit}.halt p{margin:4px 0 0}.ask .b{border-color:var(--on)}.ask .b.main{background:var(--on);color:#fff}
 .odd{background:var(--hot);color:var(--on)}
 .cmp{display:flex;align-items:flex-end;margin:0 var(--edge) 14px;border:1.5px solid var(--line);flex:none}
 .cmp:focus-within{border-color:var(--ink)}
@@ -582,6 +582,10 @@ function step(e) {
   switch (e.kind) {
   case 'user': {
     if (e.seq > (ses.began?.seq || 0)) ses.began = e;
+    if (e.cut) { // the same turn, after it was cut off
+      const [b, box] = folded('Goes on', e.by === 'Workmate' ? 'by itself, where it was cut off' : 'where it was cut off · ' + e.by, '', ...honest(e.text));
+      return named(el('div', {class: 'ln by'}, b, box), () => {});
+    }
     if (!e.from) return el('div', {class: 'u'}, el('span', {}, e.text));
     // Between sessions: who it is from, and the text for who wants to see it.
     const open = el('button', {class: 'b', onclick: () => go('s/' + e.from)}, 'Open that session'), told = e.by === 'Workmate';
@@ -654,10 +658,25 @@ function step(e) {
   case 'shared': return fileCard(e);
   case 'compacted': return cutLine(e);
   case 'done': closeAsks(); return after && !e.text ? null : e.text ? el('div', {class: 'bad'}, e.text, /not logged in|\/login|authenticat/i.test(e.text) ? el('p', {}, 'On that computer, open Workmate, choose Settings and then Sign in. You can also choose another model here. Send your message again after that.') : null) : el('button', {class: 'end', title: 'Diagnostics', onclick: () => go('d/' + ses.id)}, 'Done in ' + took(e.ms || 0));
-  case 'stopped': closeAsks(); return el('div', {class: 'bad'}, 'Stopped: ' + e.text);
+  case 'stopped': closeAsks(); return e.cut ? cutCard(e) : el('div', {class: 'bad'}, 'Stopped: ' + e.text);
   case 'lost': return el('div', {class: 'bad sm'}, 'One step could not be read from disk.');
   }
   return null;
+}
+// named gives what stands in a conversation a way to follow the list of sessions.
+const named = (d, name) => { d.name = name; name(); return d };
+// cutCard says that a turn was cut off. The last one has a button, if the turn
+// did not go on by itself.
+function cutCard(e) {
+  if (e.seq > (ses.cutAt || 0)) ses.cutAt = e.seq;
+  const mine = ses, open = e.cut === 'open' ? 'A command, a change or a question was still open. ' : '', why = el('p'), ops = el('div', {class: 'ops'},
+    el('button', {class: 'b main', onclick: ev => attempt(() => call('POST', `/api/sessions/${mine.id}/go-on`), ev.currentTarget)}, 'Go on'));
+  return named(el('div', {class: 'halt by'}, el('b', {class: 'bad'}, 'Cut off: ' + e.text), why, ops), () => {
+    const s = state.sessions.find(x => x.id === mine.id), can = !!s?.cut && e.seq === mine.cutAt, on = can && computer(s.computer).online;
+    ops.hidden = !on;
+    why.textContent = open + (!can ? '' : !on ? 'It can go on when that computer is back.' : open ? 'Go on lets the agent first look how far that got.' : 'Nothing was open, so it can go on where it was.');
+    why.hidden = !why.textContent;
+  });
 }
 function redrawAsks() { if (!ses) return; const log = $('log'), stick = log && atEnd(log); ses.asks.forEach(d => d.fill()); ses.cards.forEach(d => d.fill()); if (stick) log.scrollTop = log.scrollHeight }
 // ---- Focus ----
@@ -730,10 +749,10 @@ function showNow() {
   else if (s.queued) { kind = 'waits'; head = 'Sent'; text = `Waits for ${c.name}`; time = '' }
   else if (s.compacting) { kind = 'busy'; head = 'Compacting'; text = 'Makes a summary of the conversation'; time = '' }
   else if (s.state === 'running') {
-    let does; for (const e of kids.reverse()) { if (e.matches('.u, .end')) break; if (e.says && e.ok === undefined) { does = e.says.filter(Boolean).join(': '); break } }
+    let does; for (const e of kids.reverse()) { if (e.matches('.u, .end, .halt')) break; if (e.says && e.ok === undefined) { does = e.says.filter(Boolean).join(': '); break } }
     kind = 'busy'; head = 'Working'; text = does || (ses.text ? 'Writes an answer' : 'Thinks');
     time = ses.began?.at ? took(Math.max(0, Date.now() - ses.began.at)) : '';
-  } else if (s.state === 'failed') { kind = 'wrong'; head = 'Stopped'; text = 'Something went wrong. Write again to go on' }
+  } else if (s.state === 'failed') { kind = 'wrong'; head = 'Stopped'; text = 'Something went wrong. Write again to go on'; if (s.cut) { head = 'Cut off'; text = c.online ? 'Press Go on, or write what to do' : `Can go on when ${c.name} is back` } }
   const now = [kind, head, text].join('\n');
   if (b.said !== now) { b.said = now; b.className = 'now ' + kind; b.replaceChildren(el('b', {}, head), el('span', {}, text), el('time')) }
   b.lastChild.textContent = time;
@@ -842,7 +861,9 @@ async function refreshKept(id) {
 function drawHead() {
   const s = ses && state.sessions.find(x => x.id === ses.id), h = $('head');
   if (!s || !h) return;
-  for (const d of h.parentElement.querySelectorAll('#log .by')) d.name();
+  const log = $('log'), stick = atEnd(log);
+  for (const d of log.querySelectorAll('.by')) d.name();
+  if (stick) log.scrollTop = log.scrollHeight;
   const c = computer(s.computer);
   // The choice for the next message; a list that is open stays as it is.
   if (!ses.who.contains(document.activeElement)) ses.who.fill(allowedIn(c, s.folder), ses.who.touched ? ses.who.now() : s);
@@ -1759,7 +1780,7 @@ const WHY = {
   signin: ['not signed in', 'Sign in on that computer, in Settings.'],
   full: ['the conversation was too long', 'Compact it, or choose a model that holds more.'],
   network: ['the model could not be reached', 'Look at the connection of that computer, or whether your own server runs.'],
-  restart: ['Workmate restarted', 'The app or the computer stopped halfway. Send your message again.'],
+  restart: ['Workmate restarted', 'The app or the computer stopped halfway. The conversation shows whether it went on.'],
   memory: ['out of memory', 'That computer had too little memory. Settings shows what uses it.'],
   start: ['the agent did not start', 'The conversation says why.'],
   crash: ['the agent stopped halfway', 'The conversation shows its last words.'],

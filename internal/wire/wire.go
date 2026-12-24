@@ -34,6 +34,21 @@ const (
 // to wait there. The server keeps it until its turn begins.
 const Has = "has:"
 
+// How a turn was cut off, for Event.Cut.
+const (
+	CutOff  = "cut"  // between two steps
+	CutOpen = "open" // while a command, a change or a question was open, or perhaps one was
+)
+
+// Reads reports whether a tool only reads, so that it does no harm to use it twice.
+func Reads(tool string) bool {
+	switch tool {
+	case "Read", "Glob", "Grep", "ToolSearch":
+		return true
+	}
+	return false
+}
+
 // Event is one step in a session.
 type Event struct {
 	Seq      int64    `json:"seq,omitempty"` // place in the session, from 1
@@ -62,8 +77,10 @@ type Event struct {
 	Kinds    []string `json:"kinds,omitempty"` // of an Ask: what a person can approve with it for later, as in package kinds
 	Keep     string   `json:"keep,omitempty"`  // of an Answer: how long the kinds are approved, if not once
 	Turn     *Turn    `json:"turn,omitempty"`
-	Role     string   `json:"role,omitempty"` // of a session that leads others
-	From     string   `json:"from,omitempty"` // the session that a message comes from, if not from a person
+	Role     string   `json:"role,omitempty"`   // of a session that leads others
+	From     string   `json:"from,omitempty"`   // the session that a message comes from, if not from a person
+	Cut      string   `json:"cut,omitempty"`    // of a Stopped: a turn was cut off, and how; of a User: that turn goes on with this
+	Behind   bool     `json:"behind,omitempty"` // of a Tool or Result: a command that goes on in the background
 	Tasks    []Task   `json:"tasks,omitempty"`
 
 	// Src and N number the events of one run of the app, so that sending
@@ -106,6 +123,7 @@ type Session struct {
 	Context    *Context `json:"context,omitempty"` // as last measured
 	Compacting bool     `json:"compacting,omitempty"`
 	Queued     bool     `json:"queued,omitempty"` // running, but no agent took the message yet
+	Cut        bool     `json:"cut,omitempty"`    // its last turn was cut off, and can go on
 	Archived   bool     `json:"archived,omitempty"`
 	Updated    int64    `json:"updated"`
 	Last       int64    `json:"last"`             // Seq of the last event

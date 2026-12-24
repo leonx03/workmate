@@ -264,3 +264,45 @@ func TestAMessageWaitsUntilItsTurnBegins(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyACleanCutGoesOn(t *testing.T) {
+	ok := wire.Event{Kind: wire.Result, ID: "t", OK: true}
+	tool := func(name string) wire.Event { return wire.Event{Kind: wire.Tool, ID: "t", Tool: name} }
+	for name, x := range map[string]struct {
+		evs  []wire.Event
+		old  bool // the app does not say when a turn begins
+		cut  string
+		goes bool
+	}{
+		"nothing yet":         {cut: wire.CutOff, goes: true},
+		"between two steps":   {evs: []wire.Event{tool("Bash"), ok}, cut: wire.CutOff, goes: true},
+		"a file being read":   {evs: []wire.Event{tool("Read")}, cut: wire.CutOff, goes: true},
+		"a command":           {evs: []wire.Event{tool("Bash")}, cut: wire.CutOpen},
+		"a tool of Workmate":  {evs: []wire.Event{tool("mcp__workmate__push")}, cut: wire.CutOpen},
+		"a question":          {evs: []wire.Event{{Kind: wire.Ask, ID: "q"}}, cut: wire.CutOpen},
+		"in the background":   {evs: []wire.Event{tool("Bash"), {Kind: wire.Result, ID: "t", OK: true, Behind: true}}, cut: wire.CutOpen},
+		"an older app":        {old: true, cut: wire.CutOpen},
+		"a step of Workmate":  {evs: []wire.Event{{Kind: wire.Tool, ID: "w", Tool: wire.Self}}, cut: wire.CutOff, goes: true},
+		"after the turn":      {evs: []wire.Event{{Kind: wire.Done}, {Kind: wire.Text, Text: "late"}}},
+		"put away by someone": {evs: []wire.Event{{Kind: wire.Archive, OK: true}}, cut: wire.CutOff},
+	} {
+		dir := t.TempDir()
+		s := open(t, dir)
+		id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a"}, "one", "me")
+		s.Append(id, append([]wire.Event{{Kind: wire.Got, ID: CommandID(evs[1]), OK: !x.old}}, x.evs...)...)
+		s = open(t, dir) // the server can stop too
+		got, err := s.CutOff(id, "restarted")
+		if err != nil || got[0].Kind != wire.Stopped || got[0].Cut != x.cut || len(got) == 2 != x.goes {
+			t.Errorf("%s: %+v %v", name, got, err)
+		}
+		sum, _ := open(t, dir).Session(id)
+		if sum.Cut != (x.cut != "" && !x.goes) {
+			t.Errorf("%s: %+v", name, sum)
+		}
+		if x.goes {
+			if p := s.Pending(id); len(p) != 1 || p[0].Account != "a" || p[0].Cut == "" {
+				t.Errorf("%s: %+v", name, p)
+			}
+		}
+	}
+}

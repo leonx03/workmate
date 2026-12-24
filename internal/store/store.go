@@ -40,6 +40,9 @@ type session struct {
 	asks    map[string]wire.Event
 	pending []wire.Event     // messages and answers the computer did not confirm
 	there   map[string]bool  // of those, the messages that wait on the computer
+	now     *begun           // the turn that goes on
+	cut     *begun           // the last one, if it was cut off and nothing came after it
+	behind  bool             // the agent began something in the background
 	seen    map[string]int64 // highest N per Src
 	gone    bool             // deleted
 }
@@ -165,14 +168,17 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.sum.Title, s.sum.Computer, s.sum.Folder, s.sum.Place = ev.Text, ev.Computer, ev.Folder, ev.Place
 		s.sum.Role, s.sum.Parent = ev.Role, ev.From
 	case wire.User:
-		if ev.Account != s.sum.Account {
-			s.sum.Context = nil // the other one starts anew
-		}
-		s.sum.Account, s.sum.Model, s.sum.Effort, s.sum.Auto, s.sum.Own = ev.Account, ev.Model, ev.Effort, ev.Auto, ev.Own
-		if s.sum.Asker = ev.From; ev.From == "" {
-			s.sum.Alone = 0
-		} else {
-			s.sum.Alone++
+		if ev.Cut == "" { // else it goes on for the same one, and a newer message may wait
+			s.cut = nil
+			if ev.Account != s.sum.Account {
+				s.sum.Context = nil // the other one starts anew
+			}
+			s.sum.Account, s.sum.Model, s.sum.Effort, s.sum.Auto, s.sum.Own = ev.Account, ev.Model, ev.Effort, ev.Auto, ev.Own
+			if s.sum.Asker = ev.From; ev.From == "" {
+				s.sum.Alone = 0
+			} else {
+				s.sum.Alone++
+			}
 		}
 		if s.sum.State != wire.Asking {
 			s.sum.State = wire.Running
@@ -186,6 +192,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.sum.State = wire.Running
 		}
 		s.sum.Compacting = true
+		s.cut = nil
 		s.pending = append(s.pending, ev)
 	case wire.Compacting:
 		s.sum.Compacting = true
@@ -201,12 +208,15 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.sum.Context = &now
 		}
 	case wire.Text, wire.Tool:
+		s.follow(ev)
 		if ev.Tool == wire.Self && !s.atWork() {
 			break // Workmate tidies up after a turn, and nothing follows that ends it
 		}
 		if s.sum.State != wire.Asking {
 			s.sum.State = wire.Running
 		}
+	case wire.Result:
+		s.follow(ev)
 	case wire.Ask:
 		s.asks[ev.ID] = ev
 		s.sum.State = wire.Asking
@@ -233,6 +243,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 			if CommandID(p) != ev.ID {
 				keep = append(keep, p)
 			} else if ForAgent(p.Kind) {
+				s.begin(p, ev.OK)
 				s.turns++
 			}
 		}
@@ -253,6 +264,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.sum.PRs = ev.PRs
 	case wire.Done, wire.Stopped:
 		s.sum.Compacting = false
+		s.end(ev)
 		clear(s.asks)
 		keep := s.pending[:0]
 		for _, p := range s.pending {
@@ -273,6 +285,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.sum.State = wire.Failed
 		}
 	}
+	s.sum.Cut = s.cut != nil && s.sum.State == wire.Failed
 	s.sum.Queued = s.sum.State == wire.Running && s.turns == 0 && len(s.there) == 0 && s.atWork()
 }
 
@@ -620,7 +633,8 @@ func (s *Store) History(id string, before int64, size int) string {
 	return strings.Join(parts, "\n\n")
 }
 
-// Pending returns what the computer still has to hear in this session.
+// Pending returns what the computer still has to hear in this session. What
+// goes on with a turn that was cut off comes before what waited behind it.
 func (s *Store) Pending(id string) []wire.Event {
 	ses, err := s.get(id)
 	if err != nil {
@@ -628,7 +642,16 @@ func (s *Store) Pending(id string) []wire.Event {
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
-	return append([]wire.Event(nil), ses.pending...)
+	out := append([]wire.Event(nil), ses.pending...)
+	slices.SortStableFunc(out, func(a, b wire.Event) int {
+		if (a.Cut != "") == (b.Cut != "") {
+			return 0
+		} else if a.Cut != "" {
+			return -1
+		}
+		return 1
+	})
+	return out
 }
 
 // Busy reports whether the agent took a message and did not finish it.

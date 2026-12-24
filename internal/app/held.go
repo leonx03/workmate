@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"sync"
 	"time"
 
@@ -51,10 +52,14 @@ func (a *App) settle(session, id string) {
 	}
 }
 
-// refuse ends a message that no agent gets.
+// refuse ends a message that no agent gets. A turn before it goes on.
 func (a *App) refuse(session, id, why string) {
+	end := wire.Event{Kind: wire.Stopped, Text: why, At: time.Now().UnixMilli()}
+	if slices.Contains(a.opt.Agent.Live(), session) {
+		end.Kind = wire.Done
+	}
 	a.settle(session, id)
-	a.record(session, wire.Event{Kind: wire.Stopped, Text: why, At: time.Now().UnixMilli()})
+	a.record(session, end)
 }
 
 // dropped asks the server once more for messages that waited for an agent that

@@ -198,3 +198,107 @@ func TestAWaitingMessageSurvivesARestart(t *testing.T) {
 		t.Errorf("in another order: %q", list)
 	}
 }
+
+func (k *keeper) last(kind string) (last wire.Event) {
+	for _, ev := range k.events(k.phone, k.id) {
+		if ev.Kind == kind {
+			last = ev
+		}
+	}
+	return last
+}
+
+// goOn presses the button.
+func (k *keeper) goOn() int {
+	k.t.Helper()
+	code, _ := k.do(k.phone, "POST", "/api/sessions/"+k.id+"/go-on", nil, nil)
+	return code
+}
+
+const goesOn = "Your turn was cut off"
+
+// A turn with nothing open goes on by itself after a restart, but not again and
+// again.
+func TestACutTurnGoesOn(t *testing.T) {
+	k := newKeeper(t)
+	k.begin("do half of it")
+	eventually(t, "it said something", func() bool { return k.count(wire.Text) == 1 })
+	k.say("answer two")
+	eventually(t, "the second waits", k.waits(2))
+	os.WriteFile(filepath.Join(k.dir, "heard.hangs"), nil, 0o600)
+	k.stopApp()
+	k.boot()
+	eventually(t, "it goes on", func() bool { return k.times(goesOn) == 1 })
+	if s := k.last(wire.Stopped); s.Cut != wire.CutOff {
+		t.Errorf("%+v", s)
+	}
+	if list := k.heard(); len(list) != 2 || strings.Contains(list[1], "half") {
+		t.Errorf("the agent knows the message already, and the second comes later: %q", list)
+	}
+	k.stopApp()
+	os.Remove(filepath.Join(k.dir, "heard.hangs"))
+	k.boot()
+	eventually(t, "the second is answered", func() bool { return k.times("two") == 1 && k.count(wire.Done) == 1 })
+	if k.times(goesOn) != 1 || k.count(wire.Stopped) != 2 {
+		t.Errorf("heard %q", k.heard())
+	}
+}
+
+// With a command open nobody knows how far it got, so a person decides. That
+// the command was there is known, though the agent asked before it told.
+func TestACutCommandWaitsForAPerson(t *testing.T) {
+	k := newKeeper(t)
+	k.begin("run the command")
+	eventually(t, "a command is asked", func() bool { return k.count(wire.Ask) == 1 })
+	evs := k.events(k.phone, k.id)
+	if k.count(wire.Tool) != 1 || evs[len(evs)-2].Kind != wire.Tool {
+		t.Errorf("the tool does not come once and first: %+v", evs)
+	}
+	if k.goOn() != http.StatusConflict {
+		t.Error("it goes on while it is at work")
+	}
+	k.stopApp()
+	if k.goOn() != http.StatusConflict {
+		t.Error("it goes on without its computer")
+	}
+	k.boot()
+	eventually(t, "it is marked", func() bool { return k.last(wire.Stopped).Cut == wire.CutOpen })
+	k.app.works.pending.Wait()
+	if k.times(goesOn) != 0 {
+		t.Errorf("it went on by itself: %q", k.heard())
+	}
+	if k.goOn() != http.StatusNoContent || k.goOn() != http.StatusConflict {
+		t.Error("it does not go on once")
+	}
+	eventually(t, "it goes on", func() bool { return k.count(wire.Done) == 1 })
+	if k.times(goesOn) != 1 || k.times("do not simply run it again") != 1 {
+		t.Errorf("heard %q", k.heard())
+	}
+}
+
+// When only the agent dies, its turn does not go on by itself: it may be the
+// turn that kills it. What a person stopped is not cut off.
+func TestACrashWaitsForAPerson(t *testing.T) {
+	k := newKeeper(t)
+	k.begin("think about one")
+	eventually(t, "it is at work", func() bool { return k.times("one") == 1 })
+	k.app.works.pending.Wait()
+	k.app.opt.Agent.End(k.id, "Something ended it.")
+	eventually(t, "it is marked", func() bool { return k.last(wire.Stopped).Cut == wire.CutOff })
+	if n := k.times(goesOn); n != 0 {
+		t.Error("it went on by itself")
+	}
+	os.WriteFile(filepath.Join(k.dir, "heard.hangs"), nil, 0o600)
+	k.goOn()
+	eventually(t, "it goes on", func() bool { return k.times(goesOn) == 1 })
+	if k.times("think about one") != 2 {
+		t.Errorf("it did nothing yet, so it has to get the message too: %q", k.heard())
+	}
+	k.app.works.pending.Wait()
+	k.app.halt(k.id)
+	k.app.opt.Agent.End(k.id, "Workmate ended it.")
+	eventually(t, "a person stopped it", func() bool { return k.count(wire.Stopped) == 2 })
+	if s := k.last(wire.Stopped); s.Cut != "" || k.goOn() != http.StatusConflict {
+		t.Errorf("%+v", s)
+	}
+}
