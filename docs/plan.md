@@ -297,7 +297,7 @@ You can add files to a message with **+** beside it, or **Add files** at a new s
 - PNG, JPEG, GIF and WebP show as an image, in the message box and in the conversation. The server and the app tell that from the first bytes, not from the name. All else is a file to save, also HTML and SVG.
 - The agent gets the path of each file. Claude Code opens it with its own tool; Codex gets the images themselves too. If a model cannot see images, an image is refused, and the page says so before you send. If nobody knows whether an own model can, the page warns.
 - When a session goes to another model, that one hears the names of the earlier files and where they are.
-- If the connection breaks while the app fetches a file, it tries again for about a minute. If a file still does not reach the agent whole, the agent does not start, and the session says why.
+- If the connection breaks while the app fetches a file, it tries again, at most six times with pauses of a minute together. A try also ends when nothing comes in for 20 seconds, so a slow connection has the time it needs, up to 10 minutes for all files of a message. Meanwhile the session counts as busy, and its sandbox stays. If a file still does not reach the agent whole, the agent does not start, and the session says why.
 - An app that is too old for this gets no message with files, because it would leave them out without a word.
 
 **Where they are, and for how long:**
@@ -308,7 +308,7 @@ You can add files to a message with **+** beside it, or **Add files** at a new s
 | On the server, without a message | One hour, or until the server starts again. At most 30 of one device; then the oldest goes. Only that device can use them |
 | On the server, with a message | Until the session is deleted |
 | On the computer, directly | In `.workmate`, beside the session's own copy and outside git, until the session is deleted, also if the folder is not linked any more |
-| In the sandbox | In a folder beside the copy, until the session is deleted, also if its unfinished work stays. What else is in that folder, such as files that the agent made, stays with that work. The copy that the app makes on the way there goes at once |
+| In the sandbox | In a folder beside the copy, until the session is deleted, also if its unfinished work stays. What else is in that folder, such as files that the agent made, stays with that work. If removing fails, for example because Docker does not run, the app tries again at its next start, and so it does for a whole sandbox. The copy that the app makes on the way there goes at once |
 
 **What keeps it safe:**
 
@@ -605,7 +605,7 @@ Many sessions together must not fill a computer. Agents only use memory on the c
 A long conversation takes more, and so does what an agent starts: a build or a test can take gigabytes. So the app does not count agents, it looks at the memory.
 
 - **Before an agent starts**, there must be 1 GB for it, on top of what stays free for the rest: an eighth of the computer, at least 1 and at most 4 GB. If not, idle agents go first. If that is not enough, the message waits its turn. The session says so, and Stop takes the message back. One agent may always run.
-- **Idle agents.** One that has nothing to do stops after ten minutes, and sooner if there are more than four. The next message starts it again in the same conversation.
+- **Idle agents.** One that has nothing to do stops after ten minutes, and sooner if there are more than four. While files for its next message come in, it does not count as idle. The next message starts it again in the same conversation.
 - **When it runs out anyway**, because a command grows while it runs: if less than half of what should stay free is left, all idle agents stop. If that does not help within a few seconds, the session that uses most stops, if that is more than 2 GB. It says why, and its files stay.
 - **Nothing stays behind.** When an agent stops, all that it started stops too, also a server or a watcher in the background. Claude Code by itself leaves those running. After a crash of the app, Windows does this at once, and on Linux the app does it at its next start.
 - **It shows.** Each session shows what it uses, and the settings show what is free on each computer and who uses the rest.

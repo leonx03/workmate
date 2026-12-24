@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -345,18 +346,27 @@ func (a *App) push(session string, w work, input json.RawMessage) (string, bool)
 	return "Pushed " + p.branch + ".\n" + out, true
 }
 
+// errLater says that something of a deleted session stays that has to go, and
+// that another try can help, such as when Docker runs again.
+var errLater = errors.New("Workmate tries again at its next start")
+
 // emptyBox removes the files of a session from the sandbox, unless they hold
 // work that is nowhere else.
-func (a *App) emptyBox(ctx context.Context, session string, w work) error {
+func (a *App) emptyBox(ctx context.Context, session string, w work) (err error) {
 	b, err := a.opt.Sandbox.Start(ctx, session, w.Account, a.gate("", agent.Account{}))
 	if err != nil {
-		return err
+		return fmt.Errorf("%w; %w", err, errLater)
 	}
 	defer b.Close()
 	// What people added is not work of the session. It goes also if that stays,
 	// and what else is in that folder stays with it.
-	if err := b.Drop(ctx, strings.TrimSuffix(boxShared, "/"), w.Added); err != nil {
-		log.Printf("files that were added to a deleted session stay for now: %v", err)
+	if bad := b.Drop(ctx, strings.TrimSuffix(boxShared, "/"), w.Added); bad != nil {
+		log.Printf("files that were added to a deleted session stay for now: %v", bad)
+		defer func() {
+			if err != nil { // else they went with the whole sandbox
+				err = fmt.Errorf("%w; %w", err, errLater)
+			}
+		}()
 	}
 	clean := true
 	if w.Put != "" {
@@ -390,7 +400,10 @@ func (a *App) emptyBox(ctx context.Context, session string, w work) error {
 	for !b.Over() && ctx.Err() == nil {
 		pause(ctx, 50*time.Millisecond)
 	}
-	return a.opt.Sandbox.Forget(ctx, session)
+	if err := a.opt.Sandbox.Forget(ctx, session); err != nil {
+		return fmt.Errorf("%w; %w", err, errLater)
+	}
+	return nil
 }
 
 // ---- Signing in ----

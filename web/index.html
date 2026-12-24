@@ -1311,7 +1311,7 @@ function openNew() {
   const who = picker(here(), begin(), p => { mine = p; showUsage(); showHint(); files.draw() });
   const files = bag('new', text, () => seeing(here(), who), () => spot.value === 'direct');
   where.onchange = () => { who.fill(here(), mine || begin()); if (!who.now().model) who.fill(here(), begin()); showUsage(); showSpots(); showStart(); files.draw() };
-  showUsage(); showSpots(); showStart();
+  showUsage(); showSpots(); showStart(); files.draw(); // files from before now know where it works
   const send = el('button', {class: 'b main', onclick: () => attempt(async () => {
     const p = place();
     const r = await files.send(ids => call('POST', '/api/sessions', {computer: p.c.id, folder: p.f, place: spot.value, role: role.value, ...pick(who), text: text.value, files: ids}));

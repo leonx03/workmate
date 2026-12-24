@@ -188,6 +188,12 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 		var told func()
 		job.Boxed = c.Place != wire.Direct
 		c.Text, told, err = a.withNotes(ctx, c, &job)
+		letGo := func() {}
+		if err == nil && len(c.Files) > 0 && a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
+			// An idle agent stays while its files come in, and so does its sandbox.
+			letGo = a.opt.Agent.Hold(c.Session)
+			defer letGo()
+		}
 		if err == nil && !a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
 			if err := a.waitForRoom(ctx, c.Session, c.Place != wire.Direct); err != nil {
 				halted()
@@ -225,6 +231,7 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 			var done func()
 			job.Added, done, err = a.bringAdded(ctx, c, in)
 			defer done()
+			letGo()
 		}
 		if err == nil && len(a.works.get(c.Session).Added) > 0 {
 			if job.Earlier = boxShared; !job.Boxed {
@@ -334,7 +341,9 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 		name, branch := ownBranch(c.Session)
 		short, cancel := context.WithTimeout(ctx, copyTime)
 		defer cancel()
+		later := false // something stays that another try can remove
 		clean := func(err error) {
+			later = later || errors.Is(err, errLater)
 			if err != nil && !errors.Is(err, git.ErrWork) {
 				log.Printf("the copy of a deleted session stays: %v", err)
 			}
@@ -343,9 +352,13 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 		if w.Folder == "" && w.Dir != "" { // from before the folder was kept
 			w.Folder = filepath.Dir(filepath.Dir(w.Dir))
 		}
+		folder := w.Folder
 		if rights.Around(a.Config().Folders, w.Folder) != nil {
 			dir := filepath.Join(w.Folder, git.Dir, name)
-			dropTree(dir + sharedExt)
+			if err := dropTree(dir + sharedExt); err != nil {
+				log.Printf("files that a deleted session was given stay: %v", err)
+				later = true
+			}
 			if len(w.Copies) > 0 {
 				clean(a.forgetCopies(short, c.Session, w))
 			} else if w.Dir == dir {
@@ -361,11 +374,21 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 			}
 		} else if err := a.dropAdded(short, c.Session, w); err != nil {
 			log.Printf("files that were added to a deleted session stay: %v", err)
+			later = true
 		}
 		if ctx.Err() != nil {
 			return // the server asks again
 		}
 		os.RemoveAll(a.skillsAt(c.Session, wire.Direct))
+		if later {
+			// Without an answer the server asks again, and after a new start of
+			// the app that counts. A copy on this computer had its turn: what
+			// stays of it holds work.
+			if w.Box == "" {
+				a.works.change(c.Session, func(w *work) { w.Folder, w.Dir, w.Copies = folder, "", nil })
+			}
+			return
+		}
 		a.works.drop(c.Session)
 		a.outbox.add(c.Session, wire.Event{Kind: wire.Got, ID: wire.Forget + ":" + c.ID, At: time.Now().UnixMilli()})
 	})

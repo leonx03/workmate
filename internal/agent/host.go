@@ -158,6 +158,7 @@ type run struct {
 	low     int                 // what was left after the last summary
 	over    bool                // a turn ended after which a summary may come
 	idle    *time.Timer
+	held    int       // messages that are being made ready for it
 	began   time.Time // when it last got work or finished it
 	halted  bool      // a person stopped this turn
 	halts   int       // how often that happened
@@ -273,6 +274,25 @@ func localEnv() []string {
 	refuse := strings.TrimSpace(os.Getenv("GIT_CONFIG_PARAMETERS") + " 'url.only-on-this-computer://.pushInsteadOf='")
 	return []string{"GIT_CONFIG_PARAMETERS=" + refuse, "GH_CONFIG_DIR=" + filepath.Join(os.TempDir(), "workmate-no-github"),
 		"GH_TOKEN=only-on-this-computer", "GITHUB_TOKEN=only-on-this-computer"}
+}
+
+// Hold keeps the agent of a session from being let go for want of work, until
+// letGo. That may be called more than once.
+func (h *Host) Hold(session string) (letGo func()) {
+	r := h.get(session)
+	if r == nil {
+		return func() {}
+	}
+	r.mu.Lock()
+	r.held++
+	r.mu.Unlock()
+	return sync.OnceFunc(func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.held--; r.held == 0 && r.turns == 0 && r.stdin != nil {
+			r.restLater() // the time may have passed meanwhile
+		}
+	})
 }
 
 // Live returns the sessions that are busy.
@@ -480,6 +500,15 @@ func (r *run) startLocked(t turn) error {
 	return nil
 }
 
+// restLater begins the time after which an agent without work goes.
+func (r *run) restLater() {
+	r.began = time.Now()
+	if r.idle != nil {
+		r.idle.Stop()
+	}
+	r.idle = time.AfterFunc(keepIdle, func() { r.rest() })
+}
+
 // finish ends a turn. A problem is what went wrong, if anything did.
 func (r *run) finish(problem string, emit func(wire.Event)) {
 	r.mu.Lock()
@@ -497,10 +526,7 @@ func (r *run) finish(problem string, emit func(wire.Event)) {
 	}
 	r.began = time.Now()
 	if r.turns == 0 {
-		if r.idle != nil {
-			r.idle.Stop()
-		}
-		r.idle = time.AfterFunc(keepIdle, func() { r.rest() })
+		r.restLater()
 		go r.host.Trim(mostIdle)
 	} else if len(r.queue) > 0 {
 		r.now = r.queue[0]
@@ -726,7 +752,18 @@ func (h *Host) End(session, why string) {
 
 // Idle counts the agents without work, and Busy the ones with it.
 func (h *Host) Idle() int { return len(h.idle()) }
-func (h *Host) Busy() int { return len(h.Live()) }
+func (h *Host) Busy() (n int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, r := range h.all {
+		r.mu.Lock()
+		if r.turns > 0 || r.held > 0 && r.stdin != nil {
+			n++
+		}
+		r.mu.Unlock()
+	}
+	return n
+}
 
 // idle lists the agents without work, the longest idle one first.
 func (h *Host) idle() []*run {
@@ -739,7 +776,7 @@ func (h *Host) idleLocked() []*run {
 	since := map[*run]time.Time{}
 	for _, r := range h.all {
 		r.mu.Lock()
-		if r.turns == 0 && r.stdin != nil {
+		if r.turns == 0 && r.held == 0 && r.stdin != nil {
 			since[r] = r.began
 		}
 		r.mu.Unlock()
@@ -786,6 +823,9 @@ func (h *Host) Sweep() {
 func (r *run) rest() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.held > 0 {
+		return false
+	}
 	if r.turns == 1 && r.now.own {
 		// Only its own summary is not finished, and nobody has to wait for that.
 		go r.stop("another agent goes on with this session")

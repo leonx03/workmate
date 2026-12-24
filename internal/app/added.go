@@ -150,27 +150,39 @@ func (a *App) fetchAdded(ctx context.Context, session, dir string, f wire.File) 
 // cleared the message by then, so a short break must not lose it.
 var addedWaits = []time.Duration{time.Second, 2 * time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second}
 
+// addedQuiet is how long nothing may come in before a try ends. It is not a
+// limit on the whole, because a slow connection needs long for a large file.
+var addedQuiet = 20 * time.Second
+
 // tryAdded fetches a file once. again says that the connection or the server
 // failed, so that another try can help.
 func (a *App) tryAdded(ctx context.Context, session, at string, f wire.File) (again bool, err error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	quiet := time.AfterFunc(addedQuiet, cancel)
+	defer quiet.Stop()
 	resp, code, err := a.fetch(ctx, http.MethodGet, "/api/sessions/"+session+"/files/"+f.ID, nil)
 	if err != nil {
 		return code == 0 || code >= 500 || code == http.StatusTooManyRequests, err
 	}
 	defer resp.Body.Close()
-	body := &heard{from: io.LimitReader(resp.Body, wire.MaxAdded+1)}
+	body := &heard{from: io.LimitReader(resp.Body, wire.MaxAdded+1), quiet: quiet}
 	err = keepAt(at, f.Name, body)
 	return body.broke, err
 }
 
-// heard remembers whether reading failed, and not the writing after it.
+// heard remembers whether reading failed, and not the writing after it. The
+// time in which nothing comes begins again at each part.
 type heard struct {
 	from  io.Reader
+	quiet *time.Timer
 	broke bool
 }
 
 func (h *heard) Read(p []byte) (int, error) {
+	h.quiet.Reset(addedQuiet)
 	n, err := h.from.Read(p)
+	h.quiet.Stop() // a slow disk is not a silent server
 	h.broke = h.broke || err != nil && err != io.EOF
 	return n, err
 }

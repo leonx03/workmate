@@ -308,6 +308,12 @@ const states = {
     if (await p.getByText(NEAR).count()) throw new Error('it says so of the sandbox');
     await spot.selectOption('direct'); await p.getByText(NEAR).waitFor(); await p.getByRole('button', {name: 'Start', exact: true}).evaluate(e => e.scrollIntoView({block: 'end'}));
   }},
+  // Files that wait while a person looks at another session.
+  'files-near-back': {at: 'new/' + encodeURIComponent(shop), act: async p => {
+    await p.getByRole('combobox', {name: 'Where it works'}).selectOption('direct'); await choose(p, 1);
+    await p.evaluate(() => { location.hash = 's/s2' }); await p.locator('#log').waitFor();
+    await p.evaluate(at => { location.hash = at }, 'new/' + encodeURIComponent(shop)); await p.getByText(NEAR).waitFor();
+  }},
   'files-near-lead': {at: 'c/' + encodeURIComponent(shop), act: async p => { await choose(p, 3); await p.getByRole('combobox', {name: 'Where it works'}).selectOption('direct'); await p.getByText(NEAR).waitFor() }},
   'files-lead': {at: 'c/' + encodeURIComponent(root), act: p => choose(p, 3)},
   'session-commands': {at: 's/s2', act: p => p.getByLabel('Message').fill('/')},

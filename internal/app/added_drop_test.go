@@ -9,7 +9,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,14 +21,14 @@ import (
 )
 
 // standIn is a Docker with one sandbox, whose /work is a made-up folder here.
-// Its files say how it behaves: "clean" that there is no unfinished work, and
-// "stuck" that no command can remove anything.
+// Its files say how it behaves: "clean" that there is no unfinished work,
+// "stuck" that no command can remove anything, and "off" that nothing starts.
 const standIn = `#!/bin/bash
 here=HERE
 case $1 in
 version) echo linux ;;
 image) echo there ;;
-run) printf 'H\0\0\0\0\0\0\0\0'; cat >/dev/null ;;
+run) [ ! -e "$here/off" ] || { echo "no Docker" >&2; exit 1; }; printf 'H\0\0\0\0\0\0\0\0'; cat >/dev/null ;;
 volume) rm -rf "$here/work"; echo "$*" >> "$here/forgotten" ;;
 exec)
   while [ "$1" != /opt/box/enter ]; do shift; done; shift 2
@@ -237,5 +239,194 @@ func TestAddedFilesAreFetchedAgain(t *testing.T) {
 	defer cancel()
 	if _, _, err := a.bringAdded(ctx, withAdded(t.TempDir(), wire.File{ID: addedID, Name: "x.txt", Size: 5}), nil); err == nil {
 		t.Error("it came from nowhere")
+	}
+}
+
+// answeredForget says whether the server heard that a deleted session is cleaned up.
+// If not, it asks again.
+func (a *App) answeredForget() bool {
+	a.outbox.mu.Lock()
+	defer a.outbox.mu.Unlock()
+	return slices.ContainsFunc(a.outbox.queue, func(p wire.Posted) bool { return p.Event.ID == wire.Forget+":"+addedTo })
+}
+
+// startAgain is what a new start of the app changes for a deleted session.
+func (a *App) startAgain(t *testing.T) {
+	t.Helper()
+	a.mu.Lock()
+	clear(a.taken)
+	a.mu.Unlock()
+	if err := a.works.open(a.works.path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// What cannot be removed now, for example without Docker, goes at a later start.
+func TestAddedFilesGoLater(t *testing.T) {
+	for _, k := range []struct {
+		name          string
+		linked, clean bool
+		problem       string
+	}{
+		{"without Docker", true, false, "off"},
+		{"without Docker, the whole sandbox", true, true, "off"},
+		{"without Docker, not linked any more", false, false, "off"},
+		{"beside unfinished work", true, false, "stuck"},
+	} {
+		t.Run(k.name, func(t *testing.T) {
+			a, repo := serving(t, "hello"), repository(t)
+			here := withStandIn(t, a)
+			if k.linked {
+				a.cfg.Folders = []wire.Folder{{Path: repo, Sandbox: true}}
+			}
+			a.works.change(addedTo, func(w *work) {
+				w.Folder, w.Place, w.Box, w.Added = repo, wire.Sandbox, "/work/shop", []string{addedID}
+			})
+			photo := putFile(t, filepath.Join(here, "work", ".shared", addedID, "photo.png"))
+			mine := putFile(t, filepath.Join(here, "work", "shop", "work.txt"))
+			if k.clean {
+				putFile(t, filepath.Join(here, "clean"))
+			}
+			problem := putFile(t, filepath.Join(here, k.problem))
+			a.forgetNow(t)
+			isThere(t, true, photo, mine)
+			if a.answeredForget() {
+				t.Error("the server hears that all is gone")
+			}
+			os.Remove(problem)
+			a.startAgain(t)
+			a.forgetNow(t)
+			isThere(t, false, photo)
+			isThere(t, !k.clean, mine)
+			if !a.answeredForget() || len(a.works.get(addedTo).Added) > 0 {
+				t.Error("it does not end")
+			}
+		})
+	}
+}
+
+// Another try only takes the files. The copy had its turn, and what is there
+// later is not judged again.
+func TestAddedFilesGoLaterFromAFolder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a read-only folder stops nothing there")
+	}
+	a, repo := serving(t, "hello"), repository(t)
+	a.cfg.Folders = []wire.Folder{{Path: repo, Direct: true}}
+	c := withAdded(repo, wire.File{ID: addedID, Name: "x.txt", Size: 5})
+	dir, err := a.place(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.works.change(addedTo, func(w *work) { w.Folder, w.Place, w.Dir = repo, wire.Direct, dir })
+	got, _, err := a.bringAdded(t.Context(), c, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := putFile(t, filepath.Join(dir, "work.txt"))
+	up, at := filepath.Dir(dir), filepath.Dir(filepath.Dir(got[0].Path))
+	os.Chmod(up, 0o500)
+	t.Cleanup(func() { os.Chmod(up, 0o700) })
+	a.forgetNow(t)
+	isThere(t, true, at, work)
+	if a.answeredForget() {
+		t.Error("the server hears that all is gone")
+	}
+	os.Chmod(up, 0o700)
+	os.Remove(work) // now the copy looks like one without work
+	a.startAgain(t)
+	a.forgetNow(t)
+	isThere(t, false, at)
+	isThere(t, true, dir)
+	if !a.answeredForget() {
+		t.Error("it does not end")
+	}
+}
+
+// A server that says nothing costs one try and not the message, and a slow one
+// gets the time it needs.
+func TestAddedFilesFromASilentServer(t *testing.T) {
+	waits, quiet := addedWaits, addedQuiet
+	addedWaits, addedQuiet = []time.Duration{time.Millisecond}, 400*time.Millisecond
+	t.Cleanup(func() { addedWaits, addedQuiet = waits, quiet })
+	silent := func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
+	for _, k := range []struct {
+		name  string
+		first http.HandlerFunc
+		tries int32
+	}{
+		{"no answer", silent, 2},
+		{"silent halfway", func(w http.ResponseWriter, r *http.Request) {
+			io.WriteString(w, "he")
+			w.(http.Flusher).Flush()
+			silent(w, r)
+		}, 2},
+		{"slow", func(w http.ResponseWriter, _ *http.Request) { // longer than the silence that is allowed
+			for _, c := range "hello" {
+				time.Sleep(150 * time.Millisecond)
+				io.WriteString(w, string(c))
+				w.(http.Flusher).Flush()
+			}
+		}, 1},
+	} {
+		t.Run(k.name, func(t *testing.T) {
+			var tries atomic.Int32
+			hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tries.Add(1) == 1 {
+					k.first(w, r)
+					return
+				}
+				io.WriteString(w, "hello")
+			}))
+			defer hs.Close()
+			a := serving(t, "")
+			a.cfg.Server = strings.TrimPrefix(hs.URL, "http://")
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			if _, _, err := a.bringAdded(ctx, withAdded(t.TempDir(), wire.File{ID: addedID, Name: "x.txt", Size: 5}), nil); err != nil || tries.Load() != k.tries {
+				t.Errorf("%d tries: %v", tries.Load(), err)
+			}
+		})
+	}
+}
+
+// An idle agent, and with it its sandbox, stays while files for it come in.
+func TestAnAgentWaitsForAddedFiles(t *testing.T) {
+	m := newMemoryTest(t, 15<<30)
+	coming, come := make(chan struct{}), make(chan struct{})
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/files/"+addedID) {
+			http.NotFound(w, r)
+			return
+		}
+		close(coming)
+		<-come
+		io.WriteString(w, "hello")
+	}))
+	t.Cleanup(hs.Close)
+	m.cfg.Server = strings.TrimPrefix(hs.URL, "http://")
+	host := m.opt.Agent
+	m.say(t.Context(), addedTo, "hello")
+	m.until("the agent rests", func() bool { return m.has(addedTo, wire.Done) && host.Idle() == 1 })
+	c := withAdded(m.cfg.Folders[0].Path, wire.File{ID: addedID, Name: "x.txt", Size: 5})
+	c.Account, c.Text = "default", "think"
+	m.prepare(t.Context(), c, agent.Job{Session: addedTo, Folder: c.Folder, Account: m.cfg.Accounts[0]})
+	<-coming
+	if n := host.Trim(0); n != 0 || host.Idle() != 0 || host.Busy() != 1 {
+		t.Errorf("%d agents went; %d idle, %d busy", n, host.Idle(), host.Busy())
+	}
+	close(come)
+	m.works.pending.Wait()
+	m.until("it works", func() bool { return slices.Contains(host.Live(), addedTo) })
+	host.Stop(addedTo)
+
+	// Afterwards it is idle again, also if no message came.
+	m.say(t.Context(), "resting0", "hello")
+	m.until("another rests", func() bool { return m.has("resting0", wire.Done) && host.Idle() == 1 })
+	letGo := host.Hold("resting0")
+	letGo()
+	letGo()
+	if host.Idle() != 1 || host.Trim(0) != 1 {
+		t.Error("it stays for ever")
 	}
 }
