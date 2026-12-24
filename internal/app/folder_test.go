@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -117,7 +118,7 @@ func TestAFolderWithASessionAtWorkStaysLinked(t *testing.T) {
 	m := newMemoryTest(t, 16<<30)
 	dir := m.Config().Folders[0].Path
 	m.say(t.Context(), "session1", "think")
-	m.until("it is at work", func() bool { return len(m.busyIn(m.sessionsIn(dir))) == 1 })
+	m.until("it is at work", func() bool { return len(m.opt.Agent.Live()) == 1 && len(m.preparing()) == 0 })
 	unlink := wire.Change{Folder: dir, What: wire.Link, To: wire.No}
 	if err := m.ChangeHere(unlink); err == nil || rights.Find(m.Config().Folders, dir) == nil {
 		t.Errorf("unlinked under a session at work: %v", err)
@@ -126,5 +127,126 @@ func TestAFolderWithASessionAtWorkStaysLinked(t *testing.T) {
 	m.until("it stopped", func() bool { return len(m.opt.Agent.Live()) == 0 })
 	if err := m.ChangeHere(unlink); err != nil || rights.Find(m.Config().Folders, dir) != nil {
 		t.Errorf("at rest: %v", err)
+	}
+}
+
+// A message that did not reach its agent yet is work too: it can wait for a
+// person, or for the message before it.
+func TestAMessageOnItsWayKeepsTheFolderLinked(t *testing.T) {
+	for what, begin := range map[string]func(*memoryTest) (end func()){
+		"it waits for a yes": func(m *memoryTest) func() {
+			m.cfg.Folders[0].Who["default"] = wire.Rule{Use: wire.Asks}
+			m.say(t.Context(), "session1", "think")
+			m.until("the question", func() bool { return m.has("session1", wire.Ask) })
+			return func() { m.halt("session1") }
+		},
+		"it waits for its turn": func(m *memoryTest) func() {
+			before := make(chan struct{})
+			m.works.inOrder("session1", func() { <-before })
+			m.say(t.Context(), "session1", "think")
+			return func() { m.halt("session1"); close(before) }
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			m := newMemoryTest(t, 16<<30)
+			end := begin(m)
+			dir := m.Config().Folders[0].Path
+			unlink := wire.Change{Folder: dir, What: wire.Link, To: wire.No}
+			if err := m.ChangeHere(unlink); err == nil || rights.Find(m.Config().Folders, dir) == nil {
+				t.Errorf("unlinked: %v", err)
+			}
+			if x := m.Contents(t.Context(), dir); !slices.Equal(x.Busy, []string{"session1"}) {
+				t.Errorf("the window shows as busy: %q", x.Busy)
+			}
+			end()
+			m.until("it ended", func() bool { return len(m.preparing())+len(m.opt.Agent.Live()) == 0 })
+			if err := m.ChangeHere(unlink); err != nil {
+				t.Errorf("at rest: %v", err)
+			}
+		})
+	}
+}
+
+// Putting the setup back and choosing another work folder can take a folder
+// away too.
+func TestNoOtherWayTakesAFolderFromASessionAtWork(t *testing.T) {
+	m := newMemoryTest(t, 16<<30)
+	dir := m.Config().Folders[0].Path
+	link := m.Config().Folders
+	m.keep(func(c *Config) { c.Folders = nil })
+	if err := m.replace("me", "", link, nil); err != nil {
+		t.Fatal(err)
+	}
+	m.say(t.Context(), "session1", "think")
+	m.until("it is at work", func() bool { return len(m.opt.Agent.Live()) == 1 })
+	if err := m.Restore(m.History(1)[0].At); err == nil || rights.Find(m.Config().Folders, dir) == nil {
+		t.Fatalf("put back: %v", err)
+	}
+	m.keep(func(c *Config) { c.Folders = rights.Clone(c.Folders); c.Folders[0].Root = true })
+	if err := m.SetRoot(t.TempDir()); err == nil || rights.Find(m.Config().Folders, dir) == nil {
+		t.Errorf("another work folder: %v", err)
+	}
+}
+
+func TestAProposalToUnlinkWaitsForWork(t *testing.T) {
+	m := newMemoryTest(t, 16<<30)
+	dir, other := m.Config().Folders[0].Path, t.TempDir()
+	m.cfg.Folders = append(m.cfg.Folders, wire.Folder{Path: other, Direct: true, Who: map[string]wire.Rule{"default": {}}})
+	m.prepare(t.Context(), wire.Command{Session: "asker", Folder: other, Account: "default", Place: wire.Direct, Text: "think"}, agent.Job{Session: "asker", Folder: other, Account: m.cfg.Accounts[0]})
+	m.until("the asker is at work", func() bool { return slices.Contains(m.opt.Agent.Live(), "asker") })
+	input, _ := json.Marshal(map[string]any{"changes": []wire.Change{{Folder: dir, What: wire.Link, To: wire.No}}})
+	propose := func() chan string {
+		out := make(chan string, 1)
+		go func() { text, _ := m.propose("asker", m.works.get("asker"), input); out <- text }()
+		return out
+	}
+	refused := func(what string, out chan string) {
+		t.Helper()
+		select {
+		case text := <-out:
+			if !strings.Contains(text, "still at work") || rights.Find(m.Config().Folders, dir) == nil {
+				t.Errorf("%s: %s", what, text)
+			}
+		case <-time.After(10 * time.Second):
+			t.Errorf("%s: a person is asked for what cannot be done", what)
+		}
+	}
+	out := propose()
+	m.until("the question", func() bool { return m.has("asker", wire.Ask) })
+	m.say(t.Context(), "session1", "think")
+	m.until("work began meanwhile", func() bool { return slices.Contains(m.opt.Agent.Live(), "session1") })
+	for _, ev := range m.events("asker") {
+		if ev.Kind == wire.Ask {
+			m.opt.Agent.Answer("asker", ev.ID, true, true)
+		}
+	}
+	refused("approved while a session works", out)
+	if !t.Failed() {
+		refused("proposed while a session works", propose())
+	}
+}
+
+func TestPuttingBackTheSetupKeepsAFolderWhoseDiskIsAway(t *testing.T) {
+	a, home := newApp(t)
+	disk, work := folder(t, home, "disk"), folder(t, home, "work")
+	a.LinkFolder(disk)
+	a.LinkFolder(work)
+	if err := a.Change("me", true, false, wire.Change{Folder: work, Account: "c", What: wire.Net, To: wire.No}); err != nil {
+		a.Change("me", true, false, wire.Change{Folder: work, What: wire.Direct, To: wire.Yes})
+	}
+	if err := os.Remove(disk); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Restore(a.History(1)[0].At); err != nil {
+		t.Fatal(err)
+	}
+	if rights.Find(a.Config().Folders, disk) == nil || rights.Find(a.Config().Folders, work) == nil {
+		t.Errorf("%+v", a.Config().Folders)
+	}
+	// One that was unlinked before its disk went does not come back unseen.
+	a.Change("me", true, false, wire.Change{Folder: disk, What: wire.Link, To: wire.No})
+	a.Restore(a.History(1)[0].At)
+	if rights.Find(a.Config().Folders, disk) != nil {
+		t.Error("a folder that nobody can look at was linked")
 	}
 }

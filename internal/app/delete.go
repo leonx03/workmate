@@ -85,12 +85,19 @@ func (a *App) sessionsIn(path string) []string {
 			out = append(out, id)
 		}
 	}
+	for _, h := range a.works.halts {
+		if within(path, h.folder) {
+			out = append(out, h.session)
+		}
+	}
 	slices.Sort(out)
-	return out
+	return slices.Compact(out)
 }
 
+// busyIn lists those that are at work, or have a message on its way to the
+// agent.
 func (a *App) busyIn(sessions []string) []string {
-	live := a.opt.Agent.Live()
+	live := append(a.preparing(), a.opt.Agent.Live()...) // in the order in which work goes on
 	return slices.DeleteFunc(slices.Clone(sessions), func(id string) bool { return !slices.Contains(live, id) })
 }
 
@@ -429,17 +436,6 @@ func (a *App) ChangeHere(c wire.Change) error {
 			return err
 		}
 		changes = slices.Insert(changes, 0, wire.Change{Folder: c.Folder, What: wire.Link, To: wire.Yes})
-	}
-	if c.What == wire.Link && c.To == wire.No {
-		if next, _, err := rights.Apply(list, c); err == nil {
-			leave := slices.DeleteFunc(a.sessionsIn(c.Folder), func(id string) bool {
-				folder := a.works.get(id).Folder
-				return rights.Around(list, folder) == nil || rights.Around(next, folder) != nil
-			})
-			if len(a.busyIn(leave)) > 0 {
-				return errors.New("a session is still at work in this folder; stop it first")
-			}
-		}
 	}
 	return a.Change(a.Config().Name, true, true, changes...)
 }

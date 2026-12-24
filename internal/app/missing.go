@@ -53,11 +53,16 @@ func (a *App) notFound() []string {
 		if rights.Around(cfg.Folders, path) == nil || slices.ContainsFunc(out, func(up string) bool { return within(up, path) }) {
 			continue
 		}
-		if st, err := os.Stat(path); err != nil && !errors.Is(err, fs.ErrPermission) || err == nil && !st.IsDir() {
+		if notThere(path) {
 			out = append(out, path)
 		}
 	}
 	return out
+}
+
+func notThere(path string) bool {
+	st, err := os.Stat(path)
+	return err != nil && !errors.Is(err, fs.ErrPermission) || err == nil && !st.IsDir()
 }
 
 // tellMissing tells the server which folders are not there, if that changed. An

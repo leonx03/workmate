@@ -173,12 +173,17 @@ func (d *devices) keep(id string, at func(*device) *[]string, list []string) err
 	if x == nil {
 		return errNoDevice
 	}
-	old := at(x)
-	if *old != nil && slices.Equal(*old, list) {
+	now := at(x)
+	old := *now
+	if old != nil && slices.Equal(old, list) {
 		return nil
 	}
-	*old = append([]string{}, list...)
-	return d.saveLocked()
+	*now = append([]string{}, list...)
+	if err := d.saveLocked(); err != nil {
+		*now = old // or it would count as saved the next time
+		return err
+	}
+	return nil
 }
 
 func (d *devices) places(id string) (linked, missing []string) {
