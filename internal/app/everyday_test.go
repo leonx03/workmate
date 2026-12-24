@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/leonx03/workmate/internal/agent"
-	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -35,7 +34,7 @@ func TestEverydayCommands(t *testing.T) {
 
 func testEveryday(t *testing.T, among bool) {
 	a, dir, _ := direct(t)
-	if err := a.Change("me", true, false, always(dir, kinds.Auto, wire.Yes)); err != nil {
+	if err := a.Change("me", true, false, onward(dir)...); err != nil {
 		t.Fatal(err)
 	}
 	home := filepath.Dir(dir)

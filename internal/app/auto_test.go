@@ -15,9 +15,10 @@ func deep(t *testing.T) (a *App, outer, inner string) {
 	a, home := newApp(t)
 	outer, inner = folder(t, home, "all"), folder(t, home, "all", "group", "project")
 	a.LinkFolder(outer)
-	if err := a.Change("me", true, false, wire.Change{Folder: outer, What: wire.Direct, To: wire.Yes}, wire.Change{Folder: outer, Account: "c", What: wire.Who, To: wire.Yes}, always(outer, kinds.Auto, wire.Yes)); err != nil {
+	if err := a.Change("me", true, false, wire.Change{Folder: outer, What: wire.Direct, To: wire.Yes}, wire.Change{Folder: outer, Account: "c", What: wire.Who, To: wire.Yes}); err != nil {
 		t.Fatal(err)
 	}
+	let(t, a, onward(outer)...)
 	a.works.change("s", func(w *work) { *w = work{Folder: inner, Account: "o", Real: "m-1", Place: wire.Direct} })
 	return a, outer, inner
 }

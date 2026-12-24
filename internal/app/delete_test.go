@@ -210,7 +210,7 @@ func TestOnlyOnThisComputer(t *testing.T) {
 	if got := run("git push"); got != wire.No {
 		t.Errorf("approved for good: %s", got)
 	}
-	if err := a.Change("me", true, false, always(dir, "auto", wire.Yes)); err != nil {
+	if err := a.Change("me", true, false, onward(dir)...); err != nil {
 		t.Fatal(err)
 	}
 	if run("git push") != wire.No || run("gh pr create --fill") != wire.No || run("git commit -m x") != wire.Yes {

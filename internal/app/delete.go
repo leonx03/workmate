@@ -268,6 +268,7 @@ func (a *App) DeleteFolder(ctx context.Context, path string, sessions []string) 
 	for _, id := range around {
 		a.opt.Agent.Renew(id, "")
 	}
+	now = rights.Fill(now, a.setting())
 	return a.replace(cfg.Name, "", now, append([]string{path + ": deleted, and it can be put back"}, rights.Describe(cfg.Folders, now, a.accountName)...))
 }
 
@@ -332,6 +333,7 @@ func (a *App) PutBack(id string) (Deleted, error) {
 	if f := rights.Find(now, x.Of); f != nil && !f.Local && !slices.ContainsFunc(f.Repos, func(r string) bool { return strings.EqualFold(r, x.Repo) }) {
 		f.Repos = append(f.Repos, x.Repo)
 	}
+	now = rights.Fill(now, a.setting())
 	return x, a.replace(cfg.Name, "", now, append([]string{x.Path + ": put back"}, rights.Describe(cfg.Folders, now, a.accountName)...))
 }
 
@@ -345,6 +347,7 @@ func (a *App) known(f *wire.Folder) {
 			delete(f.Known, id)
 			delete(f.Always, id)
 			delete(f.Off, id)
+			delete(f.Set, id)
 		}
 	}
 }

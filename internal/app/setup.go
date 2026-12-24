@@ -26,6 +26,18 @@ type Changed struct {
 	Text    []string      `json:"text"`
 	Before  []wire.Folder `json:"before"`
 	Asking  bool          `json:"asking"` // Before knows of asking first
+
+	// The setting of the computer before it; without a Mode it is from before there was one.
+	Mode   string `json:"mode,omitempty"`
+	Chosen bool   `json:"chosen,omitempty"`
+	Far    bool   `json:"far,omitempty"`
+}
+
+// setup is all that the history keeps.
+type setup struct {
+	Mode        string
+	Chosen, Far bool
+	Folders     []wire.Folder
 }
 
 var errWider = errors.New("this gives more rights, so it can only be approved in the Workmate window on this computer")
@@ -57,8 +69,12 @@ func (a *App) accountName(id string) string {
 // plan works out what changes would do, without doing them.
 func (a *App) plan(changes []wire.Change) (now []wire.Folder, text []string, wider bool, err error) {
 	cfg := a.Config()
+	s := a.setting()
 	now = cfg.Folders
 	for _, c := range changes {
+		if s.Mode == wire.ModeSandbox && (c.What == wire.Direct && c.To == wire.Yes || c.What == wire.Sandbox && c.To == wire.No) {
+			return nil, nil, false, errors.New("on this computer agents only work in the sandbox; that is the first choice in Settings")
+		}
 		if c.What == wire.Link && c.To == wire.Yes {
 			if c.Folder, err = a.linkable(c.Folder); err != nil {
 				return nil, nil, false, err
@@ -95,7 +111,9 @@ func (a *App) plan(changes []wire.Change) (now []wire.Folder, text []string, wid
 		if c.What == wire.Link && c.To == wire.Yes && !linked {
 			a.begin(now, c.Folder)
 		}
+		now = rights.Loosen(rights.Fill(now, s), s, c)
 	}
+	wider = wider || rights.Wider(cfg.Folders, now)
 	text = rights.Describe(cfg.Folders, now, a.accountName)
 	for _, f := range now {
 		if was := rights.Find(cfg.Folders, f.Path); a.wide(f.Path) && (was == nil || f.Direct && !was.Direct) {
@@ -112,6 +130,7 @@ func (a *App) begin(list []wire.Folder, path string) {
 	others := slices.DeleteFunc(rights.Clone(list), func(x wire.Folder) bool { return x.Path == path })
 	if up := rights.Around(others, path); up != nil {
 		like(f, up)
+		f.Set = nil   // so it follows
 		f.Repos = nil // those stay with the folder around it, which this one may use
 		f.Always = maps.Clone(f.Always)
 		delete(f.Always, "") // that counts in every folder already
@@ -170,6 +189,7 @@ func (a *App) SetRoot(path string) error {
 		}
 	}
 	rights.Find(now, path).Root = true
+	now = rights.Fill(now, a.setting())
 	if err := a.mayLeave(now); err != nil {
 		return err
 	}
@@ -189,6 +209,10 @@ func (a *App) Change(by string, here, spread bool, changes ...wire.Change) error
 		return errWider
 	}
 	old := a.Config().Folders
+	if !here {
+		now = rights.Hold(old, now)
+		text = rights.Describe(old, now, a.accountName)
+	}
 	if here { // what another device takes away goes at once
 		if err := a.mayLeave(now); err != nil {
 			return err
@@ -213,7 +237,7 @@ func (a *App) spread(list []wire.Folder, changes []wire.Change) {
 		if err != nil {
 			continue
 		}
-		if !wider && c.What != wire.Link && c.What != wire.Sandbox && c.What != wire.VPN && c.What != wire.Repo && c.What != wire.Local && !rights.Same(list, next) {
+		if !wider && c.What != wire.Link && c.What != wire.Sandbox && c.What != wire.VPN && c.What != wire.Repo && c.What != wire.Local && c.What != wire.Others && !rights.Alike(list, next) {
 			cut := wire.Cut{At: time.Now().UnixMilli(), By: cfg.Name, Folder: rights.Name(list, c.Folder), Model: c.Model, Allow: c.Allow, What: c.What, To: c.To}
 			for _, x := range cfg.Accounts {
 				if x.ID == c.Account {
@@ -267,7 +291,17 @@ func (a *App) Restore(at int64) error {
 		if err := a.mayLeave(now); err != nil {
 			return err
 		}
-		return a.replace(cfg.Name, "", now, rights.Describe(cfg.Folders, now, a.accountName))
+		s, next := a.setting(), setup{cfg.Mode, cfg.Chosen, cfg.Far, now}
+		text := []string{}
+		if c.Mode == "" { // from before there was a setting, so that stays
+			next.Folders = rights.Keep(now, s)
+		} else if c.Mode != cfg.Mode || c.Chosen != cfg.Chosen {
+			next.Mode, next.Chosen, next.Far = c.Mode, c.Chosen, c.Far
+			s.Mode, s.Chosen = known(c.Mode), c.Chosen
+			text = append(text, "how agents work on this computer: "+modeNames[known(cfg.Mode)]+" → "+modeNames[s.Mode])
+		}
+		next.Folders = rights.Fill(next.Folders, s)
+		return a.put(cfg.Name, "", next, append(text, rights.Describe(cfg.Folders, next.Folders, a.accountName)...))
 	}
 	return errors.New("this change is not in the history")
 }
@@ -299,8 +333,15 @@ func (a *App) mayLeave(now []wire.Folder) error {
 
 // replace puts a new list of folders in force. The caller holds a.setup.
 func (a *App) replace(by, session string, now []wire.Folder, text []string) error {
-	old := a.Config()
-	if rights.Same(old.Folders, now) {
+	cfg := a.Config()
+	return a.put(by, session, setup{cfg.Mode, cfg.Chosen, cfg.Far, now}, text)
+}
+
+// put does that with the setting of the computer as well.
+func (a *App) put(by, session string, next setup, text []string) error {
+	old, now := a.Config(), next.Folders
+	same := old.Mode == next.Mode && old.Chosen == next.Chosen && old.Far == next.Far
+	if same && rights.Same(old.Folders, now) {
 		return nil
 	}
 	at := time.Now().UnixMilli()
@@ -309,7 +350,7 @@ func (a *App) replace(by, session string, now []wire.Folder, text []string) erro
 		who = "" // a person approved it there; by is not a name then
 	}
 	rights.Mark(old.Folders, now, who, at)
-	line, err := json.Marshal(Changed{At: at, By: by, Session: session, Text: text, Before: old.Folders, Asking: true})
+	line, err := json.Marshal(Changed{At: at, By: by, Session: session, Text: text, Before: old.Folders, Asking: true, Mode: old.Mode, Chosen: old.Chosen, Far: old.Far})
 	if err != nil {
 		return err
 	}
@@ -322,10 +363,16 @@ func (a *App) replace(by, session string, now []wire.Folder, text []string) erro
 	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
 		return err
 	}
-	if err := a.keep(func(c *Config) { c.Folders = now }); err != nil {
+	if err := a.keep(func(c *Config) { c.Mode, c.Chosen, c.Far, c.Folders = next.Mode, next.Chosen, next.Far, now }); err != nil {
 		return err
 	}
 	a.enforce(old.Folders, now)
+	if old.Far != next.Far { // the server hears that when the app connects
+		a.farChanged(next.Far)
+		a.mu.Lock()
+		a.relink()
+		a.mu.Unlock()
+	}
 	go func() {
 		a.tellFolders(context.Background())
 		a.tellMissing(context.Background(), false)
@@ -451,7 +498,11 @@ func (a *App) decide(session string, act agent.Action) string {
 		}
 		if !boxed && slices.ContainsFunc(act.Paths, func(p string) bool {
 			real, err := realPath(p)
-			return err == nil && (shut(a.closed(), real) || never(list, real, w.Account, w.Real))
+			if err != nil {
+				return false
+			}
+			f := rights.Around(list, real)
+			return shut(a.closed(), real) || never(list, real, w.Account, w.Real) || f != nil && f != rights.Around(list, w.Folder) && a.inFolder(w, f, false) == wire.No
 		}) {
 			return wire.No
 		}
@@ -474,7 +525,7 @@ func (a *App) decide(session string, act agent.Action) string {
 					return rights.Least(rule.Write, wire.Asks)
 				}
 				if f := rights.Around(list, real); f != nil && f != here {
-					rule.Write = rights.Least(rule.Write, rights.Least(rights.Of(f, w.Account).Write, rights.Level(f, w.Account, w.Real)))
+					rule.Write = rights.Least(rule.Write, a.inFolder(w, f, false))
 				}
 			}
 		}
@@ -485,22 +536,21 @@ func (a *App) decide(session string, act agent.Action) string {
 	case wire.Run:
 		// A command can change files, so it never gets more than that.
 		level := rights.Least(rule.Run, rule.Write)
-		if level == wire.No || !boxed && stays(list, w) && kinds.GitHub(act.Command) {
+		if level == wire.No || !boxed && (stays(list, w) && kinds.GitHub(act.Command) || a.refused(w, act) != "") {
 			return wire.No
 		}
-		if a.hasAll(w) {
-			if !boxed && a.pushThere(w, act) == wire.No {
-				return wire.No
-			}
-			if why, _ := a.toOthers(w, act, boxed); why != "" {
+		if boxed {
+			if why, _ := a.holds(session, w, act); why != "" {
 				return wire.Asks
 			}
-		}
-		if boxed && level == wire.Yes || a.free(w) && a.sendsOut(w, act) == "" {
-			return wire.Yes
-		}
-		if a.auto(w) && (boxed || a.touchy(session, w, act) == "" && a.hard(session, w, act) == "") {
-			return wire.Yes
+			if level == wire.Yes {
+				return wire.Yes
+			}
+		} else if a.free(w) {
+			if why, land := a.holds(session, w, act); why == "" || a.granted(w, land) {
+				return wire.Yes
+			}
+			return wire.Asks
 		}
 		if a.granted(w, a.kindsOf(session, act)) {
 			return wire.Yes
@@ -537,7 +587,7 @@ func (a *App) decide(session string, act agent.Action) string {
 	if a.granted(w, a.kindsOf(session, act)) {
 		return wire.Yes
 	}
-	if act.What == "network" && rule.Net != wire.No && (a.auto(w) || a.free(w)) { // a command of Codex
+	if act.What == "network" && rule.Net != wire.No && a.auto(w) { // a command of Codex
 		return wire.Yes
 	}
 	return wire.Asks
@@ -721,8 +771,11 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 				c.Folder = f.Path // it has the rights that count there
 			}
 		}
+		if c.To == "" && c.Model == "" || c.What == wire.Rules || c.What == wire.Place {
+			return "only a person takes a rule of a folder away, in the Workmate window", false
+		}
 		switch c.What {
-		case wire.Link, wire.Sandbox, wire.Direct, wire.VPN, wire.Repo, wire.Local:
+		case wire.Link, wire.Sandbox, wire.Direct, wire.VPN, wire.Repo, wire.Local, wire.Others:
 			c.Account = ""
 			continue
 		}

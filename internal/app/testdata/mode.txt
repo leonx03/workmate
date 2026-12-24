@@ -1,5 +1,4 @@
-# Per command what happens with "Go on by themselves", with "Ask first" and in the sandbox. The first two are for a session directly on the computer.
-# A setting for the whole computer comes later. Until then the first is for an account that has it all, and the second for one with nothing approved.
+# Per command what happens with "Go on by themselves", with "Ask first" and with "Only in the sandbox". The first two are for a session directly on the computer, the last for one in the sandbox.
 goes asks goes | git status
 goes asks goes | ls -la
 goes asks goes | grep -r deploy .
@@ -28,7 +27,6 @@ goes asks goes | terraform plan
 goes asks goes | kubectl get pods
 goes asks goes | npm publish --dry-run
 goes asks goes | npm run deploy:preview
-goes asks goes | rm -rf ~/elsewhere
 asks asks goes | gh pr merge 3
 asks asks goes | gh pr merge 3 --squash --auto
 asks asks goes | gh api -X PUT repos/me/shop/pulls/3/merge

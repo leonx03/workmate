@@ -21,7 +21,7 @@ func TestTakingAPlaceAwayStopsATurn(t *testing.T) {
 	inner, apart := folder(t, dir, "inner"), folder(t, dir, "apart")
 	who := map[string]wire.Rule{"default": {}}
 	m.keep(func(c *Config) {
-		c.Folders = []wire.Folder{{Path: dir, Sandbox: true, Direct: true, Who: who}, {Path: apart, Sandbox: true, Direct: true, Who: who}}
+		c.Folders = []wire.Folder{{Path: dir, Sandbox: true, Direct: true, Who: who}, {Path: apart, Sandbox: true, Direct: true, Who: who, Set: map[string][]string{"": {wire.Place, wire.Sandbox, wire.Direct}}}}
 	})
 	say := func(session, in, text string) {
 		m.prepare(t.Context(), wire.Command{Session: session, Folder: in, Account: "default", Place: wire.Direct, Text: text},

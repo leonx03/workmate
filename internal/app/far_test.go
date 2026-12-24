@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
-	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -327,8 +326,7 @@ func TestUseOwnComputer(t *testing.T) {
 	run := func(text string) chan result {
 		return use(a, s, "use_computer", map[string]any{"do": "run", "computer": "pc", "command": "echo " + text})
 	}
-	on := wire.Change{Folder: shop, Account: "c", What: wire.Always, Allow: kinds.Any, To: wire.Yes}
-	let(t, a, on)
+	let(t, a, all(shop, "c")...)
 	if r := get(t, run("free")); !r.ok || r.text != "free\n" {
 		t.Errorf("%+v", r)
 	}
@@ -336,7 +334,7 @@ func TestUseOwnComputer(t *testing.T) {
 		evs := n.events(phone, s)
 		i := slices.IndexFunc(evs, func(e wire.Event) bool { return e.Tool == wire.Self && strings.Contains(e.Detail, "echo free") })
 		return i >= 0 && slices.ContainsFunc(evs, func(e wire.Event) bool {
-			return e.Kind == wire.Result && e.ID == evs[i].ID && strings.Contains(e.Text, "All commands directly on the computer") && strings.Contains(e.Text, shop)
+			return e.Kind == wire.Result && e.ID == evs[i].ID && strings.Contains(e.Text, "Commands directly on the computer go on by themselves") && strings.Contains(e.Text, shop)
 		})
 	})
 
@@ -383,7 +381,7 @@ func TestASessionThatLeftAsks(t *testing.T) {
 	work1, work2 := folder(t, filepath.Dir(here.opt.Dir), "work"), folder(t, filepath.Dir(there.opt.Dir), "work")
 	linkDirect(t, here, work1)
 	linkDirect(t, there, work2)
-	let(t, there, wire.Change{Folder: work2, Account: "c", What: wire.Always, Allow: kinds.Any, To: wire.Yes})
+	let(t, there, all(work2, "c")...)
 	if err := there.SetFar(true); err != nil {
 		t.Fatal(err)
 	}
