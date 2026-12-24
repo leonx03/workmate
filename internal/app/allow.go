@@ -47,6 +47,7 @@ func (a *App) kindsOf(session string, act agent.Action) []string {
 			}
 		} else {
 			at.Home, _ = os.UserHomeDir()
+			at.Now = act.Now
 			for _, d := range []string{w.Dir, w.Folder} {
 				if at.Dir == "" {
 					at.Dir = d
@@ -80,7 +81,7 @@ func (a *App) kindsOf(session string, act agent.Action) []string {
 func (a *App) nearby(list []wire.Folder, w work, session, dir string) func(string) bool {
 	shutHere := append(a.closed(), a.hidden(list, w.Folder, w.Account, w.Real)...)
 	roots := []string{}
-	for _, d := range []string{os.TempDir(), "/tmp"} {
+	for _, d := range []string{os.TempDir(), tmp} {
 		if real, err := filepath.EvalSymlinks(d); err == nil && filepath.IsAbs(real) {
 			roots = append(roots, real)
 		}
@@ -114,10 +115,10 @@ func (a *App) hard(session string, w work, act agent.Action) bool {
 	switch own := w.Dir == "" || w.Dir == w.Folder; { // the user's own files, and not a copy
 	case kinds.Hard(c), own && kinds.Loses(c):
 		return true
-	case kinds.Pushes(c):
-		return own && a.mayPush(w) != wire.Yes || a.mayPush(w) == wire.No
+	case kinds.Pushes(c) && (own && a.mayPush(w) != wire.Yes || a.mayPush(w) == wire.No):
+		return true
 	}
-	return kinds.Deletes(c) && len(a.kindsOf(session, act)) == 0 // unless it surely stays in the folder
+	return !a.spares(session, w, act)
 }
 
 // granted reports whether a person approved all of these kinds, for this

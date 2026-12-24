@@ -87,6 +87,27 @@ func TestNoKind(t *testing.T) {
 	}
 }
 
+// If a command runs elsewhere than where the session began, its paths have to be
+// right from both.
+func TestWhereItReallyRuns(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the paths are those of Unix")
+	}
+	w := at(t, false)
+	for _, x := range []struct {
+		now, command string
+		ok           bool
+	}{
+		{"", "cat x", true}, {w.Dir, "cat x", true}, {w.Dir + "/sub", "cat x", true},
+		{w.Dir + "/closed", "cat x", false}, {"/opt", "cat x", false}, {w.Dir + "/sub", "cat ../x", false}, {w.Dir + "/sub", "cat ../closed/x", false}, {w.Dir + "/sub", "cd deep && cat ../../closed/x", false},
+	} {
+		w.Now = x.now
+		if got := Of(x.command, w); (got != nil) != x.ok {
+			t.Errorf("%s in %q has %q", x.command, x.now, got)
+		}
+	}
+}
+
 // In the sandbox the wall holds the command, so its paths do not matter.
 func TestInASandbox(t *testing.T) {
 	if got := Of(`cat /etc/passwd ../x`, Where{Dir: "/work/x"}); !slices.Equal(got, []string{"run cat"}) {
