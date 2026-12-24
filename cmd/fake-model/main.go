@@ -2,7 +2,8 @@
 // Responses API, without a model. The checks use it to run the real Claude Code
 // and the real Codex without an account.
 //
-// A message "run: <command>" makes it ask for the Bash tool. "write: <file>"
+// A message "run: <command>" makes it ask for the Bash tool, and "behind:
+// <command>" for that in the background. "write: <file>"
 // makes it ask for the Write tool, "read: <file>" for the Read tool,
 // "search: <folder>" for Grep, "find: <pattern>" for Glob, and
 // "outside: <path>", "propose: <changes>", "push" and "call: <tool> <input>"
@@ -141,6 +142,9 @@ func answer(msgs []message, dir string) (text, tool string, input map[string]any
 	}
 	if c, ok := strings.CutPrefix(last, "run: "); ok {
 		return "I will run that.", "Bash", map[string]any{"command": c, "description": "Run the requested command"}
+	}
+	if c, ok := strings.CutPrefix(last, "behind: "); ok {
+		return "I will start that.", "Bash", map[string]any{"command": c, "description": "Run the requested command", "run_in_background": true}
 	}
 	if f, ok := strings.CutPrefix(last, "write: "); ok {
 		return "I will write that file.", "Write", map[string]any{"file_path": place(dir, f), "content": "written by the fake model\n"}

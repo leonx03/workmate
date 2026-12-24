@@ -109,17 +109,19 @@ func (c *claude) show(id, name string, input json.RawMessage, emit func(wire.Eve
 	emit(wire.Event{Kind: wire.Tool, ID: id, Tool: name, Text: c.r.saidOf(strings.TrimPrefix(name, "mcp__workmate__"), input), Detail: cut(pretty(input), maxOutput), Behind: in.Behind && name != subagentTool || name == "Monitor" || lingers(in.Command)})
 }
 
-// where is the hook that tells in which folder a command will run. A cd stays
-// for the next command, and the question about a command does not say it.
-const where = "where"
+// where is the hook that comes before each tool. It tells in which folder a command
+// will run: a cd stays for the next command, and the question about a command does
+// not say it. For an update it is the place to wait, so it gets the time for that.
+const (
+	where     = "where"
+	whereTime = 2 * 60 * 60 // seconds
+)
 
 func (c *claude) begin(t turn) error {
 	if !c.greeted {
 		c.greeted = true
-		first := map[string]any{"subtype": "initialize", "sdkMcpServers": []string{"workmate"}, "appendSystemPrompt": c.brief}
-		if c.r.box == nil {
-			first["hooks"] = map[string]any{"PreToolUse": []any{map[string]any{"matcher": "Bash|PowerShell|Monitor", "hookCallbackIds": []string{where}}}}
-		}
+		first := map[string]any{"subtype": "initialize", "sdkMcpServers": []string{"workmate"}, "appendSystemPrompt": c.brief,
+			"hooks": map[string]any{"PreToolUse": []any{map[string]any{"matcher": "", "hookCallbackIds": []string{where}, "timeout": whereTime}}}}
 		if err := c.control(first); err != nil {
 			return err
 		}
@@ -280,9 +282,20 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 				emit(wire.Event{Kind: wire.Text, Text: b.Text})
 			case b.Type == "tool_use":
 				c.show(b.ID, b.Name, b.Input, emit)
+				if sub {
+					r.mu.Lock()
+					if x := r.pause.steps[b.ID]; x != nil {
+						x.parent = *l.Parent
+					}
+					r.mu.Unlock()
+				}
 			}
 		}
 	case "system":
+		if l.Subtype == "init" && c.greeted {
+			r.itself()
+		}
+		c.tasks(l.Subtype, raw)
 		// Claude Code can put any tool in the background by itself.
 		c.behind = c.behind || l.Subtype == "task_started" && string(l.Behind) == "true" || l.Subtype == "background_tasks_changed" && len(l.Tasks) > len("[]")
 		c.system(l, raw, emit)
@@ -358,7 +371,7 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 		return
 	}
 	if l.Request.Subtype == "hook_callback" {
-		c.hook(l)
+		c.hook(l, emit)
 		return
 	}
 	if l.Request.Subtype != "can_use_tool" {
@@ -367,7 +380,11 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 		return
 	}
 	c.show(l.Request.ToolID, l.Request.Tool, l.Request.Input, emit)
+	again := func() { c.ask(l, emit) }
 	if l.Request.Tool == subagentTool {
+		if r.hold(l.RequestID, l.Request.ToolID, again) {
+			return
+		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		c.reply(l.RequestID, waited(l.Request.Input), true, "")
@@ -376,11 +393,10 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 	detail := pretty(l.Request.Input)
 	may, why := wire.Yes, ""
 	var kinds []string
-	if !strings.HasPrefix(l.Request.Tool, "mcp__workmate__") { // those ask by themselves
+	if !strings.HasPrefix(l.Request.Tool, ownTools) { // those ask by themselves
 		act := action(l.Request.Tool, l.Request.Input, r.folder)
 		act.Conversation = c.conversation
 		act.Now = c.at[l.Request.ToolID]
-		delete(c.at, l.Request.ToolID)
 		if act.Now != "" && act.Now != r.folder {
 			detail += "\nfolder: " + act.Now
 		}
@@ -397,8 +413,15 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 			}
 		}
 	}
+	if may != wire.No && r.hold(l.RequestID, l.Request.ToolID, again) {
+		return // also a question: whether it may is looked at once more
+	}
+	delete(c.at, l.Request.ToolID)
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if may != wire.Yes {
+		r.mark(l.Request.ToolID, stepShown)
+	}
 	if may != wire.Asks {
 		r.gauge.decided(may)
 		no := refusal(l.Request.Tool)
@@ -413,25 +436,10 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 		c.reply(l.RequestID, nil, false, "The input is too long to show for approval. Use smaller steps.")
 		return
 	}
-	r.asks[l.RequestID] = question{raw: l.Request.Input, kinds: kinds}
+	r.mark(l.Request.ToolID, stepAsked)
+	r.asks[l.RequestID] = question{raw: l.Request.Input, kinds: kinds, step: l.Request.ToolID}
 	r.asksChanged()
 	emit(wire.Event{Kind: wire.Ask, ID: l.RequestID, Tool: l.Request.Tool, Text: r.subject(l.Request.Input), Detail: detail, Kinds: kinds, Why: why})
-}
-
-// hook keeps where a command will run. It always lets the command go on to the
-// question whether it may.
-func (c *claude) hook(l line) {
-	var in struct {
-		Dir string `json:"cwd"`
-	}
-	if l.Request.Hook == where && l.Request.ToolID != "" && json.Unmarshal(l.Request.Input, &in) == nil && filepath.IsAbs(in.Dir) {
-		if c.at == nil || len(c.at) > 200 { // of commands that had no question
-			c.at = map[string]string{}
-		}
-		c.at[l.Request.ToolID] = in.Dir
-	}
-	c.r.send(map[string]any{"type": "control_response", "response": map[string]any{
-		"subtype": "success", "request_id": l.RequestID, "response": map[string]any{}}})
 }
 
 const subagentTool = "Agent"

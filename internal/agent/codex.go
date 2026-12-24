@@ -50,6 +50,7 @@ type codex struct {
 	summary *wire.Event         // that is being made
 	prefix  string              // makes the numbers of questions unique over restarts
 	shown   map[string]bool     // the tools of this turn that the server heard of
+	ends    map[string]bool     // the commands that have to end
 }
 
 // show tells of a tool, once and before it may do anything.
@@ -151,8 +152,9 @@ type codexLine struct {
 		Thread struct {
 			ID string `json:"id"`
 		} `json:"thread"`
-		Model  string `json:"model"`
-		Client string `json:"userAgent"`
+		Model  string         `json:"model"`
+		Client string         `json:"userAgent"`
+		Data   []codexCommand `json:"data"`
 	} `json:"result"`
 	Params struct {
 		Thread    string          `json:"threadId"`
@@ -255,19 +257,22 @@ func (c *codex) handle(raw []byte, emit func(wire.Event)) {
 			act = Action{What: "network"}
 		}
 		c.show(p.ItemID, "Command", p.Command, p.Command, emit)
-		c.ask(l.ID, act, "Command", p.Command, detail, emit)
+		c.ask(l.ID, p.ItemID, act, "Command", p.Command, detail, emit)
 	case "item/fileChange/requestApproval":
 		detail := c.edits[p.ItemID]
 		if p.Reason != "" && detail != "" {
 			detail = "reason: " + p.Reason + "\n" + detail
 		}
-		c.ask(l.ID, Action{What: wire.Write, Paths: c.paths[p.ItemID]}, "Edit", "", detail, emit)
+		c.ask(l.ID, p.ItemID, Action{What: wire.Write, Paths: c.paths[p.ItemID]}, "Edit", "", detail, emit)
 	case "item/tool/call":
 		id := p.CallID
 		if id == "" {
 			id = c.prefix + string(l.ID)
 		}
-		c.show(id, "mcp__workmate__"+p.Tool, c.r.saidOf(p.Tool, p.Arguments), pretty(p.Arguments), emit)
+		c.show(id, ownTools+p.Tool, c.r.saidOf(p.Tool, p.Arguments), pretty(p.Arguments), emit)
+		if c.r.hold(c.prefix+string(l.ID), id, func() { c.handle(raw, emit) }) {
+			return
+		}
 		go func() { // it may have to wait for a person
 			got := c.r.host.Call(c.r.session, p.Tool, p.Arguments)
 			emit(wire.Event{Kind: wire.Result, ID: id, OK: got.OK, Text: cut(got.Text, maxOutput)}) // never the picture
@@ -349,6 +354,8 @@ func (c *codex) result(l codexLine, emit func(wire.Event)) error {
 		m := c.where()
 		m["threadId"], m["excludeTurns"] = c.job.Conversation, true
 		return c.call("thread/resume", m)
+	case listCommands:
+		c.endThose(l.Result.Data)
 	case "thread/start", "thread/resume":
 		if l.Result.Thread.ID == "" || c.waiting == nil {
 			return errors.New("Codex did not start a conversation")
@@ -446,8 +453,12 @@ func (c *codex) item(i codexItem, done, main bool, emit func(wire.Event)) {
 		Behind: i.Type == "commandExecution" && i.Exit == nil && i.Status != "declined"}) // without an exit code it may still run
 }
 
-func (c *codex) ask(id json.RawMessage, act Action, tool, text, detail string, emit func(wire.Event)) {
+func (c *codex) ask(id json.RawMessage, step string, act Action, tool, text, detail string, emit func(wire.Event)) {
 	may := c.r.decide(act)
+	name := c.prefix + string(id)
+	if may != wire.No && c.r.hold(name, step, func() { c.ask(id, step, act, tool, text, detail, emit) }) {
+		return
+	}
 	var kinds []string
 	why := ""
 	if may == wire.Asks {
@@ -455,6 +466,9 @@ func (c *codex) ask(id json.RawMessage, act Action, tool, text, detail string, e
 	}
 	c.r.mu.Lock()
 	defer c.r.mu.Unlock()
+	if may != wire.Yes {
+		c.r.mark(step, stepShown)
+	}
 	if may != wire.Asks {
 		c.r.gauge.decided(may)
 		c.answer("", id, may == wire.Yes)
@@ -465,8 +479,8 @@ func (c *codex) ask(id json.RawMessage, act Action, tool, text, detail string, e
 		c.answer("", id, false)
 		return
 	}
-	name := c.prefix + string(id)
-	c.r.asks[name] = question{raw: id, kinds: kinds}
+	c.r.mark(step, stepAsked)
+	c.r.asks[name] = question{raw: id, kinds: kinds, step: step}
 	c.r.asksChanged()
 	emit(wire.Event{Kind: wire.Ask, ID: name, Tool: tool, Text: cut(text, 300), Detail: detail, Kinds: kinds, Why: why})
 }

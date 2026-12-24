@@ -35,6 +35,17 @@ func (g *group) started() {}
 
 func (g *group) kill() { killMarked(g.mark) }
 
+// programs lists all that runs in it.
+func (g *group) programs() (map[int]bool, bool) {
+	out := map[int]bool{}
+	eachMarked(func(pid int, m string) {
+		if m == g.mark {
+			out[pid] = true
+		}
+	})
+	return out, len(out) > 0
+}
+
 // killMarked looks again until nothing is left, because a program can start
 // another one in between.
 func killMarked(mark string) {

@@ -1,0 +1,737 @@
+package agent
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// For an update of Workmate every agent is stopped at a safe point, between two
+// steps, and goes on in the new version. First no new long work begins, then no
+// new step at all. What an agent asks meanwhile gets its answer later; nothing is
+// refused that would not be refused otherwise, but for that long work.
+
+// Stages of the host, in Host.stage.
+const (
+	goes    int32 = iota
+	gathers       // no new helper and no new work in the background
+	holds         // no new step and no new turn
+)
+
+const (
+	thinkTime = 2 * time.Minute  // an agent that only thinks can be stopped after this
+	behindAt  = 15 * time.Second // Codex waits less than this for a command
+	lookEvery = 5 * time.Second  // for what was left running
+	lookTime  = 5 * time.Second
+	mostTold  = 20
+	leftName  = "left-" // and the session: long work that the agent has no name for
+)
+
+// NotRun is the result of a step that was held until its agent stopped.
+const NotRun = "This did not run. Workmate was about to be updated."
+
+const notNow = "Not now: Workmate is about to be updated. Do this part yourself, or first something else that is yours. After the update it can be started again."
+
+// How far a step is.
+const (
+	stepShown = iota // the model asked for it; also one that was refused
+	stepAsked        // a person has to answer first
+	stepHeld         // it waits until the update is over
+	stepGoes
+)
+
+type step struct {
+	id, tool, text string
+	since          time.Time
+	state          int
+	parent         string // the use of the tool that started the helper it is of
+}
+
+// task is something of which Claude Code itself says that it goes on.
+type task struct {
+	id, use    string // its own name, and that of the use of the tool
+	kind, text string
+	parent     string // the helper that it is of
+	behind     bool   // nobody waits for it in the conversation
+	since      time.Time
+	sign       time.Time
+}
+
+// later is what an agent asked while it was held.
+type later struct {
+	id string
+	do func()
+}
+
+// remains is what a command may have left running, without a name.
+type remains struct {
+	text   string
+	since  time.Time
+	before map[int]bool // what ran before that; nothing if it is not known
+	looked time.Time
+	let    bool // a person said that it may end with the agent
+}
+
+// pausing is what a run keeps for all this. The lock of the run guards it.
+type pausing struct {
+	steps    map[string]*step
+	tasks    map[string]*task
+	later    []later
+	left     *remains
+	finished []string // steps since the last text, for Codex
+	parking  bool
+	ended    []string // the long work that was ended for the update
+}
+
+// ---- What the app asks ----
+
+// Gather lets no new long work begin. All else goes on, also what was held.
+func (h *Host) Gather() { h.lift(gathers) }
+
+// Lift ends all of this.
+func (h *Host) Lift() { h.lift(goes) }
+
+// Pause lets no new step and no new turn begin.
+func (h *Host) Pause() {
+	h.since.Store(time.Now().UnixNano())
+	h.stage.Store(holds)
+}
+
+func (h *Host) runs() []*run {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Collect(maps.Values(h.all))
+}
+
+func (h *Host) lift(to int32) {
+	h.stage.Store(to)
+	var wg sync.WaitGroup
+	for _, r := range h.runs() {
+		wg.Go(func() {
+			r.work.Lock() // as if the agent asked it now, one by one
+			defer r.work.Unlock()
+			r.mu.Lock()
+			list := r.pause.later
+			r.pause.later = nil
+			if to == goes && r.pause.left != nil {
+				r.pause.left.let = false
+			}
+			r.mu.Unlock()
+			for _, x := range list {
+				x.do()
+			}
+			r.mu.Lock()
+			r.next()
+			r.mu.Unlock()
+		})
+	}
+	wg.Wait()
+}
+
+// Steps lists the long work and the steps that run. While holding it is all that
+// keeps the agents from a safe point, so without any they can be parked.
+func (h *Host) Steps() []wire.Step {
+	list := h.runs()
+	var wg sync.WaitGroup
+	for _, r := range list {
+		wg.Go(r.lookLeft)
+	}
+	wg.Wait()
+	out := []wire.Step{}
+	for _, r := range list {
+		r.mu.Lock()
+		if r.stdin != nil {
+			out = append(out, r.waits()...)
+		}
+		r.mu.Unlock()
+	}
+	slices.SortFunc(out, func(a, b wire.Step) int {
+		return cmp.Or(cmp.Compare(a.Since, b.Since), strings.Compare(a.ID, b.ID))
+	})
+	return out
+}
+
+// Ended is one piece of work that EndWork ended.
+type Ended struct {
+	Session string
+	Text    string // for the agent, after the update
+	Later   bool   // it only ends together with the agent
+}
+
+// EndWork ends one piece of long work, or refuses a question in the middle of a
+// step. It says whether that was there; nothing else is ended.
+func (h *Host) EndWork(id, by string) (Ended, bool) {
+	for _, r := range h.runs() {
+		if x, ok := r.endWork(id, by); ok {
+			return x, true
+		}
+	}
+	return Ended{}, false
+}
+
+// Park stops every agent and returns when all are gone. Ended is what each session
+// has to hear of its long work.
+func (h *Host) Park(ended map[string][]string) {
+	var wg sync.WaitGroup
+	for _, r := range h.runs() {
+		r.mu.Lock()
+		r.pause.parking, r.pause.ended = true, ended[r.session]
+		r.mu.Unlock()
+		wg.Go(func() {
+			r.stop(closed)
+			<-r.gone
+		})
+	}
+	wg.Wait()
+}
+
+// AskWithin is Ask for a question in the middle of a step that runs: a command
+// that wants to reach something waits for it.
+func (h *Host) AskWithin(session string, ev wire.Event) bool {
+	got, _ := h.askedIn(session, ev, true)
+	return got.ok
+}
+
+// Within reports whether an open question is one of those.
+func (h *Host) Within(session, id string) bool {
+	r := h.get(session)
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.asks[id].within
+}
+
+// ---- What a run keeps ----
+
+// track follows the steps. It comes with each event, without the lock.
+func (r *run) track(ev *wire.Event) {
+	p := &r.pause
+	switch ev.Kind {
+	case wire.Tool:
+		var left *remains
+		r.mu.Lock()
+		look := ev.Behind && p.left == nil && r.cmd != nil
+		r.mu.Unlock()
+		if look { // before the command can begin
+			left = &remains{text: ev.Text, since: time.Now()}
+			left.before, _ = r.programs()
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if p.steps == nil {
+			p.steps = map[string]*step{}
+		}
+		x := &step{id: ev.ID, tool: ev.Tool, text: ev.Text, since: time.Now()}
+		if r.account.Kind == wire.OpenAI {
+			x.state = stepGoes // it asks for some and not for others, and only says so after this
+		}
+		p.steps[ev.ID] = x
+		if left != nil {
+			p.left = left
+		}
+	case wire.Result:
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if x := p.steps[ev.ID]; x != nil && r.account.Kind == wire.OpenAI && !wire.Reads(x.tool) {
+			p.finished = append(p.finished, named(x.tool, x.text))
+		}
+		delete(p.steps, ev.ID)
+	case wire.Text:
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		p.finished = nil
+	}
+}
+
+// mark says how far a step is. The caller holds the lock.
+func (r *run) mark(id string, state int) {
+	if x := r.pause.steps[id]; x != nil {
+		x.state = state
+	}
+}
+
+// forget drops the steps of a turn that ended. Codex lets a command go on after it.
+func (r *run) forget() {
+	p := &r.pause
+	p.later, p.finished = nil, nil
+	maps.DeleteFunc(p.steps, func(_ string, x *step) bool {
+		return r.account.Kind != wire.OpenAI || x.tool != "Command" || x.state != stepGoes
+	})
+}
+
+// hold keeps what an agent asks until the update is over, if no step may begin
+// now. Otherwise that step goes from here on.
+func (r *run) hold(id, step string, do func()) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.host.stage.Load() != holds {
+		r.mark(step, stepGoes)
+		return false
+	}
+	r.mark(step, stepHeld)
+	r.pause.later = append(r.pause.later, later{id, do})
+	return true
+}
+
+// drop forgets what an agent does not ask any more. The caller holds the lock.
+func (r *run) drop(id string) {
+	r.pause.later = slices.DeleteFunc(r.pause.later, func(x later) bool { return x.id == id })
+}
+
+// long lists the long work. The caller holds the lock.
+func (r *run) long() (out []wire.Step) {
+	p := &r.pause
+	add := func(id, kind, tool, text string, since, sign time.Time) {
+		x := wire.Step{ID: id, Session: r.session, Kind: kind, Tool: tool, Text: text, Since: since.UnixMilli()}
+		if !sign.IsZero() {
+			x.Sign = sign.UnixMilli()
+		}
+		out = append(out, x)
+	}
+	uses := map[string]bool{}
+	for _, t := range p.tasks {
+		uses[t.use] = true
+		if p.tasks[t.parent] == nil && (t.behind || t.kind == wire.StepHelper) {
+			add(t.id, t.kind, "", t.text, t.since, t.sign)
+		}
+	}
+	for _, x := range p.steps {
+		switch {
+		case x.tool == subagentTool && x.state == stepGoes && !uses[x.id]:
+			add(x.id, wire.StepHelper, x.tool, x.text, x.since, time.Time{})
+		case r.behind(x):
+			add(x.id, wire.StepBackground, x.tool, x.text, x.since, time.Time{})
+		}
+	}
+	if p.left != nil && !p.left.let && len(out) == 0 {
+		add(leftName+r.session, wire.StepBackground, "", "something that this may have left running: "+p.left.text, p.left.since, time.Time{})
+	}
+	return out
+}
+
+// behind reports whether a command of Codex goes on beside the conversation.
+func (r *run) behind(x *step) bool {
+	return r.account.Kind == wire.OpenAI && x.tool == "Command" && x.state == stepGoes &&
+		(!r.begun || time.Since(x.since) > behindAt)
+}
+
+// going lists the steps that run, and the questions in the middle of those. The
+// other tools of Workmate ask before they change anything, so one with an open
+// question did nothing yet. The caller holds the lock.
+func (r *run) going() (out []wire.Step) {
+	p, own, asking := &r.pause, []wire.Step{}, 0
+	for _, x := range p.steps {
+		if x.state != stepGoes || wire.Reads(x.tool) || x.tool == subagentTool || r.behind(x) || p.of(x.parent) {
+			continue
+		}
+		s := wire.Step{ID: x.id, Session: r.session, Kind: wire.StepRuns, Tool: x.tool, Text: x.text, Since: x.since.UnixMilli()}
+		if strings.HasPrefix(x.tool, ownTools) {
+			own = append(own, s)
+		} else {
+			out = append(out, s)
+		}
+	}
+	for id, q := range r.asks {
+		if q.within {
+			out = append(out, wire.Step{ID: id, Session: r.session, Kind: wire.StepQuestion, Text: q.text, Since: q.at.UnixMilli()})
+		} else if q.done != nil {
+			asking++
+		}
+	}
+	if len(own) > asking {
+		out = append(out, own...)
+	}
+	return out
+}
+
+// of reports whether a use of a tool started a helper that is still there.
+func (p *pausing) of(use string) bool {
+	return use != "" && (p.steps[use] != nil || slices.ContainsFunc(slices.Collect(maps.Values(p.tasks)), func(t *task) bool { return t.use == use }))
+}
+
+// waits is what keeps this agent from a safe point. The caller holds the lock.
+func (r *run) waits() []wire.Step {
+	out := append(r.long(), r.going()...)
+	if !r.begun || r.host.stage.Load() != holds {
+		return out
+	}
+	alone := func(kind string) []wire.Step {
+		return append(out, wire.Step{ID: kind + "-" + r.session, Session: r.session, Kind: kind, Since: r.began.UnixMilli()})
+	}
+	switch {
+	case r.halted:
+		return alone(wire.StepTidying)
+	case r.now.compact || r.gauge.packs():
+		return alone(wire.StepSummary)
+	case len(out) > 0 || len(r.asks) > 0 || len(r.pause.later) > 0:
+		return out
+	case time.Since(time.Unix(0, r.host.since.Load())) < cmp.Or(r.host.Thinks, thinkTime):
+		return alone(wire.StepWriting)
+	}
+	return out
+}
+
+func (r *run) endWork(id, by string) (Ended, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p, x := &r.pause, Ended{Session: r.session}
+	if r.stdin == nil || id == "" {
+		return x, false
+	}
+	told := func(what, text string) { x.Text = what + ": " + cut(text, 300) + " (ended by " + by + ")" }
+	if q, open := r.asks[id]; open && q.within {
+		delete(r.asks, id)
+		r.asksChanged()
+		q.done <- said{}
+		r.host.Emit(r.session, wire.Event{Kind: wire.Answer, ID: id, By: by, At: time.Now().UnixMilli()})
+		return x, true
+	}
+	if id == leftName+r.session {
+		if p.left == nil || p.left.let {
+			return x, false
+		}
+		p.left.let, x.Later = true, true
+		told("What this may have left running", p.left.text)
+		return x, true
+	}
+	for _, t := range p.tasks {
+		if c, ok := r.p.(*claude); ok && (t.id == id || t.use == id) {
+			what := "A command"
+			if t.kind == wire.StepHelper {
+				what = "A helper"
+			}
+			text := t.text
+			if s := p.steps[t.use]; s != nil && s.text != "" && t.kind != wire.StepHelper {
+				text = s.text
+			}
+			told(what, text)
+			return x, c.control(map[string]any{"subtype": "stop_task", "task_id": t.id}) == nil
+		}
+	}
+	if c, ok := r.p.(*codex); ok && p.steps[id] != nil && r.behind(p.steps[id]) {
+		told("A command", p.steps[id].text)
+		return x, c.endCommand(id) == nil
+	}
+	return x, false
+}
+
+// next begins the first message that waits. The caller holds the lock.
+func (r *run) next() {
+	if r.begun || len(r.queue) == 0 || r.stdin == nil || r.host.stage.Load() == holds {
+		return
+	}
+	next := r.queue[0]
+	if err := r.begin(next); err != nil {
+		go r.stop(err.Error())
+		return
+	}
+	r.now, r.begun, r.queue = next, true, r.queue[1:]
+	if r.idle != nil {
+		r.idle.Stop()
+	}
+	r.measure(r.now)
+	r.p.begin(r.now) // if this fails, the agent is gone and read says so
+	r.now.images = nil
+}
+
+// itself is told that the agent begins to answer. Without a message that is a
+// turn of its own, because something in the background ended.
+func (r *run) itself() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.turns > 0 || r.stdin == nil {
+		return
+	}
+	r.now = turn{model: r.now.model, effort: r.now.effort, room: r.now.room}
+	r.turns, r.begun, r.began = 1, true, time.Now()
+	if r.idle != nil {
+		r.idle.Stop()
+	}
+	r.measure(r.now)
+}
+
+// keeps reports whether an agent without a turn has to stay, because an update
+// waits for what it left running.
+func (r *run) keeps() bool {
+	if r.host.stage.Load() == goes {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.long()) > 0
+}
+
+// ---- Stopping at a safe point ----
+
+// parked tells how a turn stopped for the update. A step that began just before is
+// cut off as after a crash. The caller holds the lock, and the agent is gone.
+func (r *run) parked(spent *wire.Turn) {
+	if len(r.going()) > 0 {
+		r.tell(wire.Event{Kind: wire.Turned, Turn: spent})
+		r.tell(wire.Event{Kind: wire.Stopped, Text: "Workmate was updated just when a step began", Cut: wire.CutOpen})
+		return
+	}
+	steps := slices.SortedFunc(maps.Values(r.pause.steps), func(a, b *step) int { return a.since.Compare(b.since) })
+	not := []string{}
+	for _, x := range steps {
+		not = append(not, named(x.tool, x.text))
+		r.tell(wire.Event{Kind: wire.Result, ID: x.id, Text: NotRun})
+	}
+	var parts []string
+	part := func(head string, list []string) {
+		if len(list) > 0 {
+			parts = append(parts, head+"\n"+listed(list))
+		}
+	}
+	if r.account.Kind == wire.OpenAI {
+		part("These steps have a result, also if the conversation does not show it:", r.pause.finished)
+	}
+	part("These steps did not run, whatever the conversation says about them. Do them now if they are still needed:", not)
+	part(EndedText, r.pause.ended)
+	r.tell(wire.Event{Kind: wire.Turned, Turn: spent})
+	r.tell(wire.Event{Kind: wire.Stopped, Text: "Workmate is being updated", Cut: wire.CutUpdate, Detail: strings.Join(parts, "\n\n")})
+}
+
+// EndedText comes before the long work that was ended for an update.
+const EndedText = "This was ended for the update. Look how far it got, and start it again if it is still needed, only for what is left:"
+
+// EndedNote is what a session without a turn hears of that.
+func EndedNote(list []string) string { return EndedText + "\n" + listed(list) }
+
+func listed(list []string) string {
+	more := len(list) - mostTold
+	if more > 0 {
+		list = list[more:]
+	}
+	out := "- " + strings.Join(list, "\n- ")
+	if more > 0 {
+		out = fmt.Sprintf("(%d earlier ones are left out)\n", more) + out
+	}
+	return out
+}
+
+func named(tool, text string) string {
+	tool = strings.TrimPrefix(tool, ownTools)
+	if text = strings.Join(strings.Fields(text), " "); text == "" {
+		return tool
+	}
+	return tool + ": " + cut(text, 300)
+}
+
+// ---- What a command left running ----
+
+// lookLeft looks whether what a command may have left running is still there.
+func (r *run) lookLeft() {
+	r.mu.Lock()
+	x := r.pause.left
+	look := x != nil && x.before != nil && r.stdin != nil && len(r.going()) == 0 && time.Since(x.looked) > cmp.Or(r.host.Looks, lookEvery)
+	if look {
+		x.looked = time.Now()
+	}
+	r.mu.Unlock()
+	if !look {
+		return
+	}
+	now, ok := r.programs()
+	if !ok {
+		return
+	}
+	for id := range now {
+		if !x.before[id] {
+			return
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.pause.left == x && len(r.going()) == 0 {
+		r.pause.left = nil
+	}
+}
+
+// inside lists the programs in a sandbox, but not itself.
+const inside = `: workmate-left; for p in /proc/[0-9]*; do c=$(tr '\0' ' ' <"$p/cmdline") 2>/dev/null; case "$c" in ''|*workmate-left*) ;; *) echo "${p#/proc/}";; esac; done`
+
+// programs lists all that the agent started and that still runs, by number.
+func (r *run) programs() (map[int]bool, bool) {
+	if r.box == nil {
+		return r.group.programs()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), lookTime)
+	defer cancel()
+	c, err := r.box.Agent(ctx, "/", nil, "sh", "-c", inside)
+	if err != nil {
+		return nil, false
+	}
+	b, err := c.Output()
+	if err != nil {
+		return nil, false
+	}
+	out := map[int]bool{}
+	for _, f := range strings.Fields(string(b)) {
+		if n, err := strconv.Atoi(f); err == nil {
+			out[n] = true
+		}
+	}
+	return out, len(out) > 0
+}
+
+// ---- Claude Code ----
+
+const ownTools = "mcp__workmate__"
+
+// starts reports whether a tool begins long work.
+func starts(tool string, input json.RawMessage) bool {
+	var in struct {
+		Behind bool `json:"run_in_background"`
+	}
+	json.Unmarshal(input, &in)
+	return in.Behind || slices.Contains([]string{subagentTool, "Monitor", "Workflow"}, tool)
+}
+
+// hook is asked before each tool. It keeps where a command will run, and lets the
+// tool go on to the question whether it may, unless there is an update.
+func (c *claude) hook(l line, emit func(wire.Event)) {
+	r, id := c.r, l.Request.ToolID
+	var in struct {
+		Dir   string          `json:"cwd"`
+		Tool  string          `json:"tool_name"`
+		Input json.RawMessage `json:"tool_input"`
+	}
+	if l.Request.Hook == where && json.Unmarshal(l.Request.Input, &in) == nil && id != "" {
+		if r.box == nil && slices.Contains([]string{"Bash", "PowerShell", "Monitor"}, in.Tool) && filepath.IsAbs(in.Dir) {
+			if c.at == nil || len(c.at) > 200 { // of commands that had no question
+				c.at = map[string]string{}
+			}
+			c.at[id] = in.Dir
+		}
+		if in.Tool != "" {
+			c.show(id, in.Tool, in.Input, emit)
+		}
+	}
+	out := map[string]any{}
+	if r.host.stage.Load() == gathers && starts(in.Tool, in.Input) {
+		out["hookSpecificOutput"] = map[string]any{"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": notNow}
+	} else if r.hold(l.RequestID, id, func() { c.hook(l, emit) }) {
+		return
+	}
+	r.send(map[string]any{"type": "control_response", "response": map[string]any{
+		"subtype": "success", "request_id": l.RequestID, "response": out}})
+}
+
+// taskLine is what Claude Code says about something that goes on.
+type taskLine struct {
+	ID     string `json:"task_id"`
+	Use    string `json:"tool_use_id"`
+	Kind   string `json:"task_type"`
+	Text   string `json:"description"`
+	Parent string `json:"parent_task_id"`
+	Behind bool   `json:"is_backgrounded"`
+	Status string `json:"status"`
+	Patch  struct {
+		Status string `json:"status"`
+		Behind bool   `json:"is_backgrounded"`
+	} `json:"patch"`
+	Tasks []taskLine `json:"tasks"`
+}
+
+// tasks follows what goes on beside the conversation.
+func (c *claude) tasks(subtype string, raw []byte) {
+	if !strings.HasPrefix(subtype, "task_") && subtype != "background_tasks_changed" {
+		return
+	}
+	var l taskLine
+	json.Unmarshal(raw, &l)
+	r := c.r
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p, now := &r.pause, time.Now()
+	add := func(x taskLine, behind bool) {
+		t := p.tasks[x.ID]
+		if t == nil {
+			t = &task{id: x.ID, kind: wire.StepBackground, text: x.Text, since: now}
+			if strings.HasSuffix(x.Kind, "_agent") {
+				t.kind = wire.StepHelper
+			}
+			if p.tasks == nil {
+				p.tasks = map[string]*task{}
+			}
+			p.tasks[x.ID] = t
+		}
+		t.use, t.parent = cmp.Or(x.Use, t.use), cmp.Or(x.Parent, t.parent)
+		t.behind, t.sign = behind, now
+	}
+	switch subtype {
+	case "task_started":
+		add(l, l.Behind)
+	case "task_progress":
+		if t := p.tasks[l.ID]; t != nil {
+			t.sign = now
+		}
+	case "task_updated", "task_notification":
+		if slices.Contains([]string{"completed", "failed", "killed", "stopped"}, cmp.Or(l.Status, l.Patch.Status)) {
+			p.gone(l.ID)
+		} else if t := p.tasks[l.ID]; t != nil {
+			t.behind, t.sign = t.behind || l.Patch.Behind, now
+		}
+	case "background_tasks_changed": // all of them, each time
+		is := map[string]bool{}
+		for _, x := range l.Tasks {
+			is[x.ID] = true
+			add(x, true)
+		}
+		for id, t := range p.tasks {
+			if t.behind && !is[id] {
+				p.gone(id)
+			}
+		}
+	}
+}
+
+// gone forgets a task, and with a helper the steps that it had.
+func (p *pausing) gone(id string) {
+	if t := p.tasks[id]; t != nil {
+		delete(p.tasks, id)
+		maps.DeleteFunc(p.steps, func(_ string, x *step) bool { return t.use != "" && x.parent == t.use })
+	}
+}
+
+// ---- Codex ----
+
+// endCommand ends a command that goes on beside the conversation. Codex has
+// another name for it there, so it is asked first.
+func (c *codex) endCommand(item string) error {
+	if c.ends == nil {
+		c.ends = map[string]bool{}
+	}
+	c.ends[item] = true
+	return c.call(listCommands, map[string]any{"threadId": c.thread})
+}
+
+const listCommands = "thread/backgroundTerminals/list"
+
+// endThose ends the commands that were asked. The caller holds the lock.
+func (c *codex) endThose(list []codexCommand) {
+	for _, x := range list {
+		if c.ends[x.Item] {
+			c.call("thread/backgroundTerminals/terminate", map[string]any{"threadId": c.thread, "processId": x.Process})
+		}
+	}
+	clear(c.ends)
+}
+
+type codexCommand struct {
+	Item    string `json:"itemId"`
+	Process string `json:"processId"`
+}

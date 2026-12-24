@@ -64,6 +64,27 @@ func (g *group) kill() {
 	}
 }
 
+// programs lists all that runs in it.
+func (g *group) programs() (map[int]bool, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.job == 0 {
+		return nil, false
+	}
+	var list struct { // JOBOBJECT_BASIC_PROCESS_ID_LIST
+		all, here uint32
+		ids       [4096]uintptr
+	}
+	if windows.QueryInformationJobObject(g.job, windows.JobObjectBasicProcessIdList, uintptr(unsafe.Pointer(&list)), uint32(unsafe.Sizeof(list)), nil) != nil {
+		return nil, false
+	}
+	out := map[int]bool{}
+	for _, id := range list.ids[:min(int(list.here), len(list.ids))] {
+		out[int(id)] = true
+	}
+	return out, true
+}
+
 func used(groups map[string]*group) map[string]uint64 {
 	out := map[string]uint64{}
 	for id, g := range groups {
