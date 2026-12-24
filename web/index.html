@@ -363,7 +363,7 @@ function turn(id, on = !isOpen(id)) {
 $('folda').onclick = () => turn('a');
 $('spine').onclick = () => { turn('b'); document.querySelector('#sub .fold').focus() };
 const inFolder = path => 'l/' + encodeURIComponent(path), folderOf = v => { try { return decodeURIComponent(v.slice(2)) } catch { return '' } };
-const threadsAt = lead => !lead ? null : lead.role === 'coordinator' ? inFolder(lead.folder) : 't/' + lead.id;
+const threadsAt = lead => !lead ? null : lead === coordinatorOf(lead.folder) ? inFolder(lead.folder) : 't/' + lead.id;
 // choose opens something in the second sidebar and leaves the conversation alone.
 function choose(to) {
   const lead = to.startsWith('t/') && state.sessions.find(s => s.id === to.slice(2));
@@ -456,7 +456,7 @@ function drawList() {
   const there = v => v === 'archived' ? past.length : v === 'folders' ? all.bare.length : v?.startsWith('t/') ? state.sessions.some(s => s.id === v.slice(2) && s.role && group(s) !== 'archived') : v?.startsWith('l/') && (nodeAt(all.tops, folderOf(v)) || maybe(folderOf(v)));
   // The threads of a coordinator stand in its folder.
   const chief = at.startsWith('t/') && state.sessions.find(s => s.id === at.slice(2));
-  if (chief?.role === 'coordinator') at = threadsAt(chief);
+  if (chief) at = threadsAt(chief);
   if (open && !byHand) at = homeOf(open, all);
   // What is not there any more gives way to where the user was last.
   if (!there(at) && !SUBS.test(view)) { const s = open || recentNow()[0]?.s; at = s ? homeOf(s, all) : spots(all)[0] ? inFolder(spots(all)[0].f.path) : all.bare.length ? 'folders' : '' }
@@ -536,12 +536,13 @@ function drawSub(all, past, open) {
       if (now(rest).length) out.push(cap('rest', 'Other sessions here'), ...now(rest).map(s => row(s, plain(s.folder) === plain(boss.folder) ? '' : base(s.folder))));
     } else {
       if (e) held = e.held; list = held.flatMap(h => h.sessions);
-      // A folder deeper in the same place is a heading, and what waits goes first.
-      const parts = held.map(h => ({h, some: now(h.sessions)})).filter(p => p.some.length).sort((a, b) => ORDER[group(a.some[0])] - ORDER[group(b.some[0])]);
+      // What waits goes first, wherever it is. For the rest a folder deeper in the same place is a heading.
+      out.push(...now(list.filter(waits)).map(s => row(s, plain(s.folder) === plain(f.path) ? '' : base(s.folder))));
+      const parts = held.map(h => ({h, some: now(h.sessions).filter(s => !waits(s))})).filter(p => p.some.length);
       parts.forEach(({h, some}, i) => out.push(h !== f ? cap(h.key, h.path.slice(f.path.length).replace(/^[\\/]+/, '')) : i ? cap(h.key, title) : '', ...some.map(s => row(s))));
     }
     away(list);
-    const kids = f ? f.kids.filter(k => !held.includes(k) || !inside(k).length) : [];
+    const kids = f ? f.kids : [];
     if (kids.length) out.push(cap('kids', 'Folders in it'), ...kids.map(folderRow));
     if (f && !gone.length) out.push(f.problem ? el('p', {class: 'none bad sm', 'data-k': 'problem'}, f.problem) : list.length || kids.length || boss ? '' : el('p', {class: 'none dim sm', 'data-k': 'empty'}, here ? f.known ? f.repo ? 'No sessions yet' : 'No folders in it' : 'Looking…' : 'The computer is off'));
     if (up) out.push(cap('up', 'The folder around it'), folderRow({...up, name: base(up.path)}));
