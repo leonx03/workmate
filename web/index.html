@@ -580,8 +580,10 @@ function step(e) {
   }
   case 'result': { const t = ses.tools.get(e.id); if (t) t.done(e); else ses.results.set(e.id, e); return null }
   case 'ask': {
+    // An older one can be read after the end of its turn.
+    if (e.seq < ses.ended && !ses.answers.has(e.id)) ses.answers.set(e.id, {ok: false, by: 'cancelled'});
     const known = ses.answers.get(e.id);
-    const d = el('div', {class: 'ask'});
+    const d = el('div', {class: 'ask'}); d.seq = e.seq;
     const [name, text] = said(e), other = /^mcp__/.test(e.tool);
     // The step itself says what was done; this line only who allowed it.
     let where;
@@ -622,8 +624,8 @@ function step(e) {
   case 'answer': { ses.answers.set(e.id, e); const d = ses.asks.get(e.id); if (d) d.close(e); return null }
   case 'shared': return fileCard(e);
   case 'compacted': return cutLine(e);
-  case 'done': closeAsks(); return after && !e.text ? null : e.text ? el('div', {class: 'bad'}, e.text, /not logged in|\/login|authenticat/i.test(e.text) ? el('p', {}, 'On that computer, open Workmate, choose Settings and then Sign in. You can also choose another model here. Send your message again after that.') : null) : el('button', {class: 'end', title: 'Diagnostics', onclick: () => go('d/' + ses.id)}, 'Done in ' + took(e.ms || 0));
-  case 'stopped': closeAsks(); return el('div', {class: 'bad'}, 'Stopped: ' + e.text);
+  case 'done': closeAsks(e.seq); return after && !e.text ? null : e.text ? el('div', {class: 'bad'}, e.text, /not logged in|\/login|authenticat/i.test(e.text) ? el('p', {}, 'On that computer, open Workmate, choose Settings and then Sign in. You can also choose another model here. Send your message again after that.') : null) : el('button', {class: 'end', title: 'Diagnostics', onclick: () => go('d/' + ses.id)}, 'Done in ' + took(e.ms || 0));
+  case 'stopped': closeAsks(e.seq); return el('div', {class: 'bad'}, 'Stopped: ' + e.text);
   case 'lost': return el('div', {class: 'bad sm'}, 'One step could not be read from disk.');
   }
   return null;
@@ -716,7 +718,9 @@ function setFocus(on) {
   log.scrollTop = end || !seen ? log.scrollHeight : log.scrollTop + seen.getBoundingClientRect().top - from;
   ses.hint();
 }
-function closeAsks() { for (const [id, d] of ses.asks) if (!ses.answers.has(id)) { ses.answers.set(id, {ok: false, by: 'cancelled'}); d.close({ok: false, by: 'cancelled'}) } }
+// The end of a turn closes the questions before it, as on the server, and never
+// one after it: ends of older turns come in when a person scrolls up.
+function closeAsks(seq) { ses.ended = Math.max(ses.ended, seq); for (const [id, d] of ses.asks) if (d.seq < seq && !ses.answers.has(id)) { ses.answers.set(id, {ok: false, by: 'cancelled'}); d.close({ok: false, by: 'cancelled'}) } }
 const atEnd = l => l.scrollHeight - l.scrollTop - l.clientHeight < 80;
 function add(events) {
   const log = $('log'), stick = atEnd(log);
@@ -749,15 +753,19 @@ async function older() {
     const past = r.events.map(step).filter(Boolean).flatMap(withCard);
     log.prepend(...past); tidy();
     log.scrollTop = log.scrollHeight - from;
-  } catch (e) { note(e.message) } finally { mine.busy = false }
+  } catch (e) { return note(e.message) } finally { mine.busy = false }
+  findAsk();
 }
+// findAsk reads back to the question that the session waits for, if many steps
+// of others came after it.
+function findAsk() { if (ses && state.sessions.find(s => s.id === ses.id)?.state === 'asking' && ![...ses.asks.values()].some(d => d.matches('.ask'))) older() }
 async function openSession(id) {
   const log = el('div', {id: 'log', tabindex: '0', onscroll: () => { end = atEnd(log); if (log.scrollTop < 400) older() }});
   // Who reads the end keeps seeing it when the head or the keyboard takes room.
   let end = true;
   new ResizeObserver(() => { if (end) log.scrollTop = log.scrollHeight }).observe(log);
   const part = el('div', {class: 'a', hidden: true}); log.append(part);
-  const mine = ses = {id, first: 1, last: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, answers: new Map, cards: []};
+  const mine = ses = {id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, answers: new Map, cards: []};
   const input = el('textarea', {placeholder: 'Message', 'aria-label': 'Message', rows: '1', enterkeyhint: 'send',
     oninput: () => { input.style.height = '44px'; input.style.height = Math.min(input.scrollHeight, 180) + 'px'; keep('draft/' + id, input.value); hints.look(); showFit() },
     onkeydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) { e.preventDefault(); send() } }});
@@ -1862,7 +1870,7 @@ const on = {
   },
   steps(m) { if (ses && m.session === ses.id && ses.last) add(m.events) },
   delta(m) { if (ses && m.session === ses.id) { ses.text += m.text; paint() } },
-  partial(m) { if (ses && m.session === ses.id) { const log = $('log'), stick = atEnd(log); partial(m.text); if (stick) log.scrollTop = log.scrollHeight } },
+  partial(m) { if (ses && m.session === ses.id) { const log = $('log'), stick = atEnd(log); partial(m.text); if (stick) log.scrollTop = log.scrollHeight; if (ses.last) findAsk() } }, // it comes after all steps
   memory(m) { const c = state.computers.find(c => c.id === m.computer); if (!c) return; c.memory = m.memory; drawHead(); if (view === 'settings' && !['INPUT', 'SELECT', 'BUTTON'].includes(document.activeElement?.tagName)) openSettings() },
   tick() {},
 };
