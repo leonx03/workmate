@@ -2016,7 +2016,7 @@ const changeHere = (folder, account, what, to, one) => e => { const b = e.curren
 const changeFar = c => (folder, account, what, to, one) => e => attempt(async () => await mayStop(c, folder, what, to) && call('POST', '/api/folders', {computer: c.id, folder, account, what, to, ...one}), e.currentTarget);
 const setting = () => view === 'settings' || view.startsWith('f/'), redraw = () => view === 'settings' ? openSettings() : view.startsWith('f/') && openFolder();
 // What a person is in the middle of is not drawn again.
-const typing = () => ['INPUT', 'SELECT'].includes(document.activeElement?.tagName) || [...filled].some(f => f.value && $('main').contains(f)) || !!$('main').querySelector('dialog[open]');
+const typing = () => ['INPUT', 'SELECT'].includes(document.activeElement?.tagName) || [...filled].some(f => f.matches?.('input') && f.value && $('main').contains(f)) || !!$('main').querySelector('dialog[open]');
 // putPage shows a page of settings. Drawn again, it stays where it was.
 function putPage(title, pg) {
   const old = $('main').querySelector('.pg.set'), at = old?.dataset.at === view ? old.scrollTop : 0;
