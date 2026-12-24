@@ -683,7 +683,7 @@ An ordinary session works for you alone. Two kinds lead other sessions. Only you
 
 **What you see.** The sessions that it started are its threads. They stand in a [column on the right](#folders-and-groups-in-the-list) of the conversation: what waits for you first, then what is at work and what is ready, each with its title, state, model and pull requests. You open one there and can write in it yourself, while the threads stay. On a phone, buttons at the top go between the conversation, the threads and, for a coordinator, the rest of its folder. In the conversation each thread has a card where it was started, which shows how it is now. In the first sidebar the threads are not repeated: the folder of the coordinator says how many it has, and how many wait for you. If it is archived or deleted, they stand under their own folder again. The other sessions in its folder stand in the second sidebar.
 
-**How work comes back.** A session that was started this way knows only the message it got. When it has finished, Workmate gives the end of its answer to the session that asked, at most 4 KB. Nothing has to wait or look in the meantime. If you write in such a session yourself, the answer to you is not passed on.
+**How work comes back.** A session that was started this way knows only the message it got. When it has finished, Workmate tells the session that asked. A manager gets the end of its answer, at most 4 KB, and you see that report in the conversation. A coordinator hears of many sessions, so it gets less: the last text only, whole up to 2,000 bytes and otherwise the first 1,500 and the last 400, and always why a turn went wrong. It can read the rest. You do not see those reports, because the card and the column show how each thread is. Nothing has to wait or look in the meantime. If you write in such a session yourself, the answer to you is not passed on.
 
 **The list of tasks.** Each task has a text, a way to see that it is finished, a state (todo, busy, done or stuck) and what came out of it. The server keeps the list with the session, you see it above the conversation, and the manager gets it again with every report. So it is still there when the conversation is shortened or another model goes on.
 
@@ -698,7 +698,9 @@ An ordinary session works for you alone. Two kinds lead other sessions. Only you
 
 **Merging.** Workmate shows the pull request, its last commit and its checks, and asks you each time. Only Always for that project skips that question, [where commands go on](#who-goes-on-by-themselves) and pushing is on yes. It only merges a pull request of a session that the coordinator can see, in a folder where its account may push, and only if nothing changed after you or Workmate looked at it. GitHub holds it to the rules of the repository.
 
-How they should work is not built in. That is a skill with the name `coordinator` or `manager`, which you write yourself. If there is one, such a session begins with it.
+**How a coordinator works** is built in. Workmate tells its agent what a coordinator is and what its tools are for, at the start of each conversation, and nothing of that shows on the page. Claude Code gets those tools with their descriptions, also when it searches for the others. So it works in a folder without instructions or skills. A skill with the name `coordinator`, which you write yourself, can add to it or change the way of working: such a session begins with it, and it wins where they differ.
+
+How a manager should work is not built in. That is a skill with the name `manager`, which you write yourself. If there is one, such a session begins with it.
 
 Still to do: work on other computers, and projects with files of their own.
 

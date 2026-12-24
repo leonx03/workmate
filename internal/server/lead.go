@@ -17,12 +17,16 @@ import (
 const (
 	maxAlone  = 40      // messages between sessions in a row, without one from a person
 	maxLed    = 5       // sessions that one coordinator has at work
-	maxReport = 4 << 10 // of an answer, for the session that asked
+	maxReport = 4 << 10 // of an answer, for a manager that asked
 	maxRead   = 12 << 10
 	maxListed = 40
 	maxTasks  = 40
 	maxTask   = 500 // characters, for each part of a task
 )
+
+// A coordinator hears of many sessions, so it gets less of an answer: the last
+// text, and of one that is longer than maxEnding only the begin and the end.
+const maxEnding, endingHead, endingTail = 2000, 1500, 400
 
 // lead carries out what the agent of a leading session asks. This is the wall
 // around such a session: whatever its model or its skill says, it reaches the
@@ -465,7 +469,12 @@ func (s *Server) report(id string) {
 	if about == 0 || s.onlyCompacted(id) {
 		return
 	}
-	r := ending{lead: x.Asker, about: about, work: x, said: s.said(id, maxReport)}
+	r := ending{lead: x.Asker, about: about, work: x}
+	if me, err := s.store.Session(x.Asker); err == nil && me.Role == wire.Coordinator {
+		r.said = s.ending(id)
+	} else {
+		r.said = s.said(id, maxReport)
+	}
 	if s.tell(r) == errSpent && !slices.ContainsFunc(s.held, func(y ending) bool { return y.work.ID == id && y.about == about }) {
 		s.held = append(s.held, r)
 	}
@@ -517,7 +526,11 @@ func (s *Server) tell(r ending) error {
 	if acc != nil {
 		me.Account = acc.ID
 	}
-	text := "This comes from Workmate, not from the user. A session that you gave work has ended its turn:\n" + row(me, x) + "\n\n"
+	text := "This comes from Workmate, not from the user. "
+	if me.Role == wire.Coordinator {
+		text += "The user does not see this message. "
+	}
+	text += "A session that you gave work has ended its turn:\n" + row(me, x) + "\n\n"
 	if private(me, x) {
 		text += "What it said stays private: " + errPrivate.Error() + "."
 	} else {
@@ -559,49 +572,99 @@ func (s *Server) onlyCompacted(id string) bool {
 	return false
 }
 
+// spoken is one text of an agent, or how its work went wrong.
+type spoken struct {
+	text  string
+	wrong bool
+}
+
+// spoke gives what an agent said since the last message, and how that ended,
+// the newest first.
+func (s *Server) spoke(id string) (list []spoken) {
+	evs, err := s.store.Events(id, 0, 0, 2000)
+	if err != nil {
+		return nil
+	}
+	goes := false
+	for _, ev := range slices.Backward(evs) {
+		switch ev.Kind {
+		case wire.User:
+			if ev.Cut == "" {
+				return list
+			}
+			goes = true // the same turn, after it was cut off
+		case wire.Text:
+			list = append(list, spoken{text: ev.Text})
+		case wire.Done, wire.Stopped:
+			if ev.Kind == wire.Stopped && goes {
+				goes = false
+			} else if ev.Text != "" {
+				list = append(list, spoken{"It stopped: " + ev.Text, true})
+			}
+		}
+	}
+	return list
+}
+
+const nothingSaid = "(It said nothing.)"
+
 // said is what an agent said since the last message, and how that ended. Of a
 // long answer the end counts.
 func (s *Server) said(id string, limit int) string {
-	evs, err := s.store.Events(id, 0, 0, 2000)
-	if err != nil {
-		return ""
-	}
-	parts, size, goes := []string{}, 0, false
-	for _, ev := range slices.Backward(evs) {
-		if ev.Kind == wire.User && ev.Cut != "" { // the same turn, after it was cut off
-			goes = true
-			continue
-		} else if ev.Kind == wire.User {
-			break
-		}
-		if ev.Kind == wire.Stopped && goes {
-			goes = false
-			continue
-		}
-		text := ev.Text
-		if ev.Kind == wire.Done || ev.Kind == wire.Stopped {
-			if text == "" {
-				continue
-			}
-			text = "It stopped: " + text
-		} else if ev.Kind != wire.Text {
-			continue
-		}
+	parts, size := []string{}, 0
+	for _, x := range s.spoke(id) {
+		text := x.text
 		if left := limit - size; len(text) > left {
-			for text = text[len(text)-left:]; text != "" && !utf8.RuneStart(text[0]); {
-				text = text[1:]
-			}
-			parts = append(parts, "(The beginning is left out.) "+text)
+			parts = append(parts, "(The beginning is left out.) "+endOf(text, left))
 			break
 		}
 		size += len(text)
 		parts = append(parts, text)
 	}
 	if len(parts) == 0 {
-		return "(It said nothing.)"
+		return nothingSaid
 	}
 	slices.Reverse(parts)
 	return strings.Join(parts, "\n\n")
+}
+
+// ending is the last that an agent said, in short, for a session that has to
+// hear of many: what went before stays where it is.
+func (s *Server) ending(id string) string {
+	list, parts := s.spoke(id), []string{}
+	for _, wrong := range []bool{false, true} { // the reason comes last
+		if i := slices.IndexFunc(list, func(x spoken) bool { return x.wrong == wrong }); i >= 0 {
+			parts = append(parts, list[i].text)
+		}
+	}
+	more := len(list) > len(parts)
+	for i, text := range parts {
+		if len(text) > maxEnding {
+			parts[i], more = beginOf(text, endingHead)+"\n\n(A part is left out here.)\n\n"+endOf(text, endingTail), true
+		}
+	}
+	if len(parts) == 0 {
+		return nothingSaid
+	}
+	if more {
+		parts = append(parts, "read_session gives the rest.")
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// beginOf and endOf give at most n bytes of a longer text, in whole characters.
+func beginOf(text string, n int) string {
+	for n > 0 && !utf8.RuneStart(text[n]) {
+		n--
+	}
+	return text[:n]
+}
+
+func endOf(text string, n int) string {
+	for text = text[len(text)-n:]; text != "" && !utf8.RuneStart(text[0]); {
+		text = text[1:]
+	}
+	return text
 }
 
 func (s *Server) hasSkill(l *link, name, folder, kind, model string) bool {

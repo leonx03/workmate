@@ -93,6 +93,7 @@ type Action struct {
 type Tool struct {
 	Name, Description string
 	Input             map[string]any // JSON schema
+	Always            bool           // the model sees what it is for without a search
 }
 
 // Place is where an agent runs, if that is not on the computer itself.
