@@ -215,7 +215,7 @@ func (k *keeper) goOn() int {
 	return code
 }
 
-const goesOn = "Your turn was cut off"
+const cutText = "Your turn was cut off"
 
 // A turn with nothing open goes on by itself after a restart, but not again and
 // again.
@@ -228,7 +228,7 @@ func TestACutTurnGoesOn(t *testing.T) {
 	os.WriteFile(filepath.Join(k.dir, "heard.hangs"), nil, 0o600)
 	k.stopApp()
 	k.boot()
-	eventually(t, "it goes on", func() bool { return k.times(goesOn) == 1 })
+	eventually(t, "it goes on", func() bool { return k.times(cutText) == 1 })
 	if s := k.last(wire.Stopped); s.Cut != wire.CutOff {
 		t.Errorf("%+v", s)
 	}
@@ -239,7 +239,7 @@ func TestACutTurnGoesOn(t *testing.T) {
 	os.Remove(filepath.Join(k.dir, "heard.hangs"))
 	k.boot()
 	eventually(t, "the second is answered", func() bool { return k.times("two") == 1 && k.count(wire.Done) == 1 })
-	if k.times(goesOn) != 1 || k.count(wire.Stopped) != 2 {
+	if k.times(cutText) != 1 || k.count(wire.Stopped) != 2 {
 		t.Errorf("heard %q", k.heard())
 	}
 }
@@ -264,14 +264,14 @@ func TestACutCommandWaitsForAPerson(t *testing.T) {
 	k.boot()
 	eventually(t, "it is marked", func() bool { return k.last(wire.Stopped).Cut == wire.CutOpen })
 	k.app.works.pending.Wait()
-	if k.times(goesOn) != 0 {
+	if k.times(cutText) != 0 {
 		t.Errorf("it went on by itself: %q", k.heard())
 	}
 	if k.goOn() != http.StatusNoContent || k.goOn() != http.StatusConflict {
 		t.Error("it does not go on once")
 	}
 	eventually(t, "it goes on", func() bool { return k.count(wire.Done) == 1 })
-	if k.times(goesOn) != 1 || k.times("do not simply run it again") != 1 {
+	if k.times(cutText) != 1 || k.times("do not simply run it again") != 1 {
 		t.Errorf("heard %q", k.heard())
 	}
 }
@@ -285,12 +285,12 @@ func TestACrashWaitsForAPerson(t *testing.T) {
 	k.app.works.pending.Wait()
 	k.app.opt.Agent.End(k.id, "Something ended it.")
 	eventually(t, "it is marked", func() bool { return k.last(wire.Stopped).Cut == wire.CutOff })
-	if n := k.times(goesOn); n != 0 {
+	if n := k.times(cutText); n != 0 {
 		t.Error("it went on by itself")
 	}
 	os.WriteFile(filepath.Join(k.dir, "heard.hangs"), nil, 0o600)
 	k.goOn()
-	eventually(t, "it goes on", func() bool { return k.times(goesOn) == 1 })
+	eventually(t, "it goes on", func() bool { return k.times(cutText) == 1 })
 	if k.times("think about one") != 2 {
 		t.Errorf("it did nothing yet, so it has to get the message too: %q", k.heard())
 	}

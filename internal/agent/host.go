@@ -300,6 +300,17 @@ func (h *Host) Live() []string {
 	return out
 }
 
+// Working says whether a turn of a session still has to tell its end.
+func (h *Host) Working(session string) bool {
+	r := h.get(session)
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.turns > 1 || r.turns == 1 && !r.now.own
+}
+
 // Send gives a message to the agent of a session and starts it if needed.
 func (h *Host) Send(j Job, text string) error {
 	return h.give(j, turn{id: j.Message, text: text, model: j.Model, effort: j.Effort, room: j.Room, since: j.Since})
@@ -496,11 +507,14 @@ func (r *run) finish(problem string, emit func(wire.Event)) {
 	r.dropAsks()
 	spent, took := r.gauge.end()
 	spent.Halted, r.halted = r.halted, false
-	r.began, r.begun = time.Now(), false
+	r.begun = false
+	// Told before the next turn begins, and with the lock held: the end closes
+	// the questions before it, so none of the next turn may come first.
 	emit(wire.Event{Kind: wire.Turned, Turn: &spent})
 	if !own {
 		emit(wire.Event{Kind: wire.Done, MS: took, Text: problem})
 	}
+	r.began = time.Now()
 	if r.turns == 0 {
 		if r.idle != nil {
 			r.idle.Stop()
@@ -854,20 +868,7 @@ func (r *run) read(out io.Reader) {
 	r.dropAsks()
 	spent, _ := r.gauge.end()
 	spent.Halted = r.halted
-	r.mu.Unlock()
-	r.host.mu.Lock()
-	if r.host.all[r.session] == r {
-		delete(r.host.all, r.session)
-	}
-	r.host.mu.Unlock()
-	defer close(r.gone)
-	if r.host.closing.Load() {
-		return
-	}
-	if len(left) > 0 && r.host.Dropped != nil {
-		defer r.host.Dropped(r.session, left)
-	}
-	if busy {
+	if busy && !r.host.closing.Load() { // told with the lock held, as in finish
 		var x *exec.ExitError
 		if why == "" && r.box != nil && errors.As(err, &x) && x.ExitCode() == 128+9 {
 			why = "Something ended the agent at once. Most likely its sandbox ran out of memory."
@@ -884,10 +885,20 @@ func (r *run) read(out io.Reader) {
 		emit(wire.Event{Kind: wire.Turned, Turn: &spent})
 		if own {
 			emit(wire.Event{Kind: wire.Compacted, Auto: true, Text: why})
-			return
+		} else {
+			emit(wire.Event{Kind: wire.Stopped, Text: why, Cut: cut})
 		}
-		emit(wire.Event{Kind: wire.Stopped, Text: why, Cut: cut})
 	}
+	r.mu.Unlock()
+	r.host.mu.Lock()
+	if r.host.all[r.session] == r {
+		delete(r.host.all, r.session)
+	}
+	r.host.mu.Unlock()
+	if len(left) > 0 && r.host.Dropped != nil && !r.host.closing.Load() {
+		r.host.Dropped(r.session, left)
+	}
+	close(r.gone)
 }
 
 func cut(s string, n int) string {

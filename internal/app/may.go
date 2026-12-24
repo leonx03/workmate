@@ -18,8 +18,17 @@ type question struct {
 	done    chan bool
 }
 
-// ask puts a question of Workmate in a session and waits for the answer.
+// ask puts a question of Workmate about the next turn in a session, and waits
+// for the answer. The end of a turn closes the questions before it, so a turn
+// that is still busy, or just stopped, ends first.
 func (a *App) ask(ctx context.Context, session string, ev wire.Event) bool {
+	for a.opt.Agent.Working(session) {
+		select {
+		case <-time.After(50 * time.Millisecond):
+		case <-ctx.Done():
+			return false
+		}
+	}
 	ev.Kind, ev.ID, ev.At = wire.Ask, "workmate-"+store.NewID(), time.Now().UnixMilli()
 	q := question{session, make(chan bool, 1)}
 	a.mu.Lock()

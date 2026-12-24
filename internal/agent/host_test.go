@@ -2,11 +2,48 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"testing"
+	"time"
+
+	"github.com/leonx03/workmate/internal/wire"
 )
+
+type quick struct{ ask func() }
+
+func (q quick) begin(turn) error                           { go q.ask(); return nil }
+func (q quick) answer(string, json.RawMessage, bool) error { return nil }
+func (q quick) interrupt() error                           { return nil }
+func (q quick) handle([]byte, func(wire.Event))            {}
+
+// The end of a turn closes the questions before it, so it is told before the
+// next turn can ask anything.
+func TestAnEndComesBeforeTheNextTurn(t *testing.T) {
+	seen := make(chan string, 10)
+	h := &Host{Emit: func(_ string, ev wire.Event) {
+		if ev.Kind == wire.Turned {
+			time.Sleep(100 * time.Millisecond) // time enough for the next turn
+		}
+		seen <- ev.Kind
+	}}
+	_, in := io.Pipe()
+	r := &run{host: h, session: "s", stdin: in, turns: 2, queue: []turn{{text: "next"}}, asks: map[string]question{}}
+	r.p = quick{func() { h.Ask("s", wire.Event{Tool: "Push"}) }}
+	h.all = map[string]*run{"s": r}
+	r.finish("", func(ev wire.Event) { h.Emit("s", ev) })
+	for _, want := range []string{wire.Turned, wire.Done, wire.Ask} {
+		if got := <-seen; got != want {
+			t.Fatalf("%s came where %s should", got, want)
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.dropAsks()
+}
 
 type noPlace struct{ closed bool }
 

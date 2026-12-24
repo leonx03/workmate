@@ -56,7 +56,7 @@ func TestMain(m *testing.M) {
 			}
 		}
 		switch {
-		case strings.Contains(text, goesOn):
+		case strings.Contains(text, cutText):
 			fmt.Println(`{"type":"result"}`)
 		case strings.Contains(text, "hog"):
 			hog = make([]byte, blame+blame/4)
@@ -69,6 +69,10 @@ func TestMain(m *testing.M) {
 			fmt.Println(`{"type":"control_request","request_id":"q","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"t","input":{"command":"make install"}}}`)
 			fmt.Println(`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"make install"}}]}}`)
 		case strings.Contains(text, "think"):
+		case strings.Contains(text, "slow"): // to end, also when it is asked to stop
+			fmt.Println(`{"type":"control_request","request_id":"old","request":{"subtype":"can_use_tool","tool_name":"Odd","input":{}}}`)
+			time.Sleep(500 * time.Millisecond)
+			fmt.Println(`{"type":"result"}`)
 		default:
 			fmt.Println(`{"type":"result"}`)
 		}
