@@ -19,7 +19,9 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/rights"
+	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -32,7 +34,7 @@ const (
 
 // ---- The computer that runs the session ----
 
-var computerTool = agent.Tool{Name: "use_computer", Description: "Uses a computer of the user outside your own files: another one, or the one you run on. Only when the user wants something there. list: which computers can be used now. look: reads a text file or lists a folder. get: copies a file to the shared files, from where shared_files takes it. run: runs a command and gives its output, within 10 minutes. start: starts a program that goes on. The user approves each place that you look in once, and each run and start.",
+var computerTool = agent.Tool{Name: "use_computer", Description: "Uses a computer of the user outside your own files: another one, or the one you run on. Only when the user wants something there. list: which computers can be used now. look: reads a text file or lists a folder. get: copies a file to the shared files, from where shared_files takes it. run: runs a command and gives its output, within 10 minutes. start: starts a program that goes on. The user approves each place that you look in once, and each run and start, unless they chose for this folder that you go on by yourself.",
 	Input: map[string]any{"type": "object", "required": []string{"do"}, "properties": map[string]any{
 		"do":       map[string]any{"type": "string", "enum": []string{"list", wire.FarLook, wire.FarGet, wire.FarRun, wire.FarStart}},
 		"computer": str("Its name, as list gives it."),
@@ -54,10 +56,12 @@ func (a *App) useComputer(session string, w work, input json.RawMessage) (string
 			return "This account may not run commands in this folder, so it may not do that elsewhere either.", false
 		}
 	}
-	b, err := json.Marshal(wire.Far{Session: session, To: q.Computer, Do: q.Do, Path: q.Path, Command: q.Command, Reason: line(q.Reason)})
+	it := wire.Far{Session: session, To: q.Computer, Do: q.Do, Path: q.Path, Command: q.Command, Reason: line(q.Reason)}
+	b, err := json.Marshal(it)
 	if err != nil {
 		return err.Error(), false
 	}
+	defer a.fars.sent(it)()
 	var got struct {
 		ID, Text string
 		OK       bool
@@ -105,12 +109,15 @@ type fars struct {
 	mu    sync.Mutex
 	all   map[string]*far
 	reads map[string][]string // by session, where a person let it read
+	stays map[string]string   // by session, the account and model that a person did not let out of the sandbox
 	turn  map[string]*sync.Mutex
+	own   []*wire.Far // that sessions on this computer wait for, to any computer
 }
 
 type far struct {
 	wire.Far
 	stop   context.CancelFunc
+	here   bool // a session on this computer asked it
 	asks   bool
 	answer chan bool
 }
@@ -119,6 +126,49 @@ func (f *fars) doing() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string{}, slices.Collect(maps.Keys(f.all))...)
+}
+
+// sent keeps what a session here asks, for as long as it waits.
+func (f *fars) sent(q wire.Far) (over func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.own = append(f.own, &q)
+	return func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.own = slices.DeleteFunc(f.own, func(p *wire.Far) bool { return p == &q })
+	}
+}
+
+// fromHere reports whether a session on this computer asked exactly this. The
+// name of a session is not enough: it can have moved to another computer. Each
+// request counts once.
+func (f *fars) fromHere(q wire.Far) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	i := slices.IndexFunc(f.own, func(p *wire.Far) bool {
+		return p.Session == q.Session && p.To == q.To && p.Do == q.Do && p.Path == q.Path && p.Command == q.Command
+	})
+	if i >= 0 {
+		f.own = slices.Delete(f.own, i, i+1)
+	}
+	return i >= 0
+}
+
+// one lets the requests of a session go one by one, so that two at once ask
+// one question.
+func (f *fars) one(session string) (next func()) {
+	f.mu.Lock()
+	if f.turn == nil {
+		f.turn = map[string]*sync.Mutex{}
+	}
+	if f.turn[session] == nil {
+		f.turn[session] = &sync.Mutex{}
+	}
+	turn := f.turn[session]
+	f.mu.Unlock()
+	turn.Lock()
+	return turn.Unlock
 }
 
 // SetFar lets sessions ask things of this computer, or not any more.
@@ -131,7 +181,7 @@ func (a *App) SetFar(on bool) error {
 		for _, x := range f.all {
 			x.stop()
 		}
-		f.reads = nil
+		f.reads, f.stays = nil, nil
 	}
 	return err
 }
@@ -247,12 +297,15 @@ var (
 	errFarOff   = errors.New("the user does not let sessions use this computer")
 	errFarNever = errors.New("the user decided that this model may never work there")
 	errRefused  = errors.New("The user did not allow this. Do not ask it again unless they say so.")
+	errStays    = errors.New("The user did not let this session leave the sandbox, so it does not work on this computer. That counts for the whole session: do not try again, and do it in the sandbox or tell the user what you need. They can take this back by switching Use from sessions off and on again, in Workmate on this computer.")
+	errOther    = errors.New("the rights of this session changed while the user was asked; nothing was done")
 )
 
 func (a *App) farDo(ctx context.Context, x *far) (string, error) {
 	if !a.Config().Far {
 		return "", errFarOff
 	}
+	x.here = a.fars.fromHere(x.Far)
 	switch x.Do {
 	case wire.FarLook, wire.FarGet:
 		real, err := a.farRead(ctx, x)
@@ -300,29 +353,27 @@ func (a *App) farRead(ctx context.Context, x *far) (string, error) {
 	if a.farNever(x, real) {
 		return "", errFarNever
 	}
-	// Two requests at once ask one question.
 	f := &a.fars
-	f.mu.Lock()
-	if f.turn == nil {
-		f.turn = map[string]*sync.Mutex{}
+	defer f.one(x.Session)()
+	same := func() bool {
+		now, err := realPath(path)
+		return err == nil && now == real && !shut(a.closed(), now) && !a.farNever(x, now)
 	}
-	if f.turn[x.Session] == nil {
-		f.turn[x.Session] = &sync.Mutex{}
+	if free, err := a.farFree(ctx, x, "read: "+real, same); err != nil {
+		return "", err
+	} else if free {
+		return real, nil
 	}
-	turn := f.turn[x.Session]
-	f.mu.Unlock()
-	turn.Lock()
-	defer turn.Unlock()
 	f.mu.Lock()
 	known := slices.ContainsFunc(f.reads[x.Session], func(p string) bool { return within(p, real) })
 	f.mu.Unlock()
 	if known {
 		return real, nil
 	}
-	if !a.farAsk(ctx, x, "Read", real, "read: "+real, "After a yes this session may read this, and all that is below it, and copy files from it to its shared files, until Workmate stops on this computer. Sign-ins and keys stay closed. The model, and who runs it, sees what it reads.") {
-		return "", errRefused
+	if err := a.farAsk(ctx, x, "Read", real, "read: "+real, "After a yes this session may read this, and all that is below it, and copy files from it to its shared files, until Workmate stops on this computer. Sign-ins and keys stay closed. The model, and who runs it, sees what it reads."); err != nil {
+		return "", err
 	}
-	if now, err := realPath(path); err != nil || now != real || shut(a.closed(), now) || a.farNever(x, now) || !a.Config().Far {
+	if !same() || !a.Config().Far {
 		return "", errors.New("this is not there, or it is not what the user was asked about")
 	}
 	f.mu.Lock()
@@ -342,9 +393,81 @@ func (a *App) farNever(x *far, real string) bool {
 	})
 }
 
-// farAsk asks a person, in the session, and waits. All words but the reason are
-// those of this computer and the server.
-func (a *App) farAsk(ctx context.Context, x *far, tool, text, what, about string) bool {
+// farOpen returns the session that asks, if the questions about commands
+// directly on this computer are switched off for it: it runs here, and its
+// account may do everything in its folder without one. The rights are those of
+// this moment. It also returns the folder that they are of.
+func (a *App) farOpen(x *far) (w work, folder string, ok bool) {
+	cfg := a.Config()
+	w = a.works.get(x.Session)
+	f := rights.Around(cfg.Folders, w.Folder)
+	if !x.here || !cfg.Far || f == nil || !f.Direct || may(cfg.Folders, w) != nil {
+		return w, "", false
+	}
+	rule := rights.Of(f, w.Account)
+	return w, f.Path, rule.Run == wire.Yes && rule.Write == wire.Yes && slices.Contains(f.Always[w.Account], kinds.Any)
+}
+
+// farFree reports whether a step goes on without a question of its own. A
+// session in the sandbox first asks, once, whether it may leave that. fits says
+// whether this step is one that the switch is about. The caller has the turn of
+// the session.
+func (a *App) farFree(ctx context.Context, x *far, what string, fits func() bool) (bool, error) {
+	w, folder, ok := a.farOpen(x)
+	if !ok {
+		return false, nil
+	}
+	f, who, boxed := &a.fars, w.Account+" "+w.Real, w.Place != wire.Direct
+	f.mu.Lock()
+	stays := boxed && f.stays[x.Session] == who
+	f.mu.Unlock()
+	if stays {
+		return false, errStays
+	}
+	if !fits() {
+		return false, nil
+	}
+	if boxed && w.Out != who {
+		err := a.farAsk(ctx, x, "Leave", "leave the sandbox", "this session leaves the sandbox and works on this computer\n\nIt begins with\n"+what,
+			"A yes counts for the whole session: after it, this session runs and starts commands here and reads and sends files, without asking again. There is no wall on this computer. It has all your rights, reaches everything there, and nobody looks first. "+
+				"Workmate still asks for a command that looks like a merge, a push without the right to push, or a place with sign-ins. The yes ends with the session, or when its account or model changes. After a no it does not ask this again.")
+		if err == errRefused {
+			f.mu.Lock()
+			if f.stays == nil {
+				f.stays = map[string]string{}
+			}
+			f.stays[x.Session] = who
+			f.mu.Unlock()
+			return false, errStays
+		} else if err != nil {
+			return false, err
+		}
+		a.works.change(x.Session, func(w2 *work) {
+			if w2.Account == w.Account && w2.Real == w.Real {
+				w2.Out = who
+			}
+		})
+		// One request asks once, so there is no second question here.
+		if now, _, ok := a.farOpen(x); !ok || now.Out != who || now.Account != w.Account || now.Real != w.Real || !fits() {
+			return false, errOther
+		}
+	}
+	why := "“All commands directly on the computer” is on for " + a.accountName(w.Account) + " in " + folder + "."
+	if boxed {
+		why += " A person let this session leave the sandbox."
+	}
+	id, now := store.NewID(), time.Now().UnixMilli()
+	// What cannot be written down does not happen.
+	if err := a.record(x.Session, wire.Event{Kind: wire.Tool, ID: id, Tool: wire.Self, Text: "let this go on without a question: " + x.Do, Detail: what, At: now}); err != nil {
+		return false, err
+	}
+	return true, a.record(x.Session, wire.Event{Kind: wire.Result, ID: id, OK: true, Text: why, At: now})
+}
+
+// farAsk asks a person, in the session, and waits. Without a yes it returns
+// errRefused, or another error if nobody answered. All words but the reason are
+// those of this computer and the server. A request can ask only once.
+func (a *App) farAsk(ctx context.Context, x *far, tool, text, what, about string) error {
 	detail := "on: " + a.Config().Name + "\n" + what + "\n\n" + x.For + "\n\n" + about
 	if why := line(x.Reason); why != "" {
 		detail += "\n\nThe agent says: " + why
@@ -352,14 +475,17 @@ func (a *App) farAsk(ctx context.Context, x *far, tool, text, what, about string
 	a.fars.mu.Lock()
 	x.asks = true
 	a.fars.mu.Unlock()
-	if a.step(ctx, x.ID, wire.FarStep{Do: "ask", ID: "1", Tool: tool, Text: text, Detail: detail}) != nil {
-		return false
+	if err := a.step(ctx, x.ID, wire.FarStep{Do: "ask", ID: "1", Tool: tool, Text: text, Detail: detail}); err != nil {
+		return err
 	}
 	select {
 	case ok := <-x.answer:
-		return ok && ctx.Err() == nil
+		if !ok {
+			return errRefused
+		}
+		return ctx.Err()
 	case <-ctx.Done():
-		return false
+		return ctx.Err()
 	}
 }
 
@@ -384,6 +510,19 @@ func (a *App) farSend(ctx context.Context, x *far, path string) (string, error) 
 	return "It is in the shared files as " + got.Name + ".", nil
 }
 
+// farPlain reports whether a command is one that the switch is about. As in a
+// session directly on the computer, it is not if it looks as if it merges,
+// pushes without the right to, uses a place with sign-ins, or goes to GitHub
+// from a folder that stays away from it. A command can hide that; there is no
+// wall.
+func (a *App) farPlain(x *far, dir string) bool {
+	w := a.works.get(x.Session)
+	real, err := realPath(dir)
+	return err == nil && !shut(a.closed(), real) && !a.farNever(x, real) &&
+		!(stays(a.Config().Folders, w) && kinds.GitHub(x.Command)) &&
+		!a.delicate(x.Session, w, agent.Action{What: wire.Run, Command: x.Command, Power: runtime.GOOS == "windows", Dir: real})
+}
+
 func (a *App) farRun(ctx context.Context, x *far) (string, error) {
 	if strings.TrimSpace(x.Command) == "" {
 		return "", errors.New("say which command")
@@ -406,8 +545,19 @@ func (a *App) farRun(ctx context.Context, x *far) (string, error) {
 	if x.Do == wire.FarStart {
 		tool, about = "Start", "This runs with all your rights on this computer and reaches everything there. It goes on when the session ends; stop it there yourself."
 	}
-	if !a.farAsk(ctx, x, tool, x.Command, strings.ToLower(tool)+": "+x.Command+"\nin: "+dir, about) {
-		return "", errRefused
+	what, free := strings.ToLower(tool)+": "+x.Command+"\nin: "+dir, false
+	if _, _, open := a.farOpen(x); open {
+		next := a.fars.one(x.Session)
+		free, err = a.farFree(ctx, x, what, func() bool { return a.farPlain(x, dir) })
+		next()
+		if err != nil {
+			return "", err
+		}
+	}
+	if !free {
+		if err := a.farAsk(ctx, x, tool, x.Command, what, about); err != nil {
+			return "", err
+		}
 	}
 	if !a.Config().Far {
 		return "", errFarOff

@@ -127,7 +127,7 @@ An approval can count for longer than once. A question then says in plain words 
 - **All parts must be fine.** Workmate reads the command as the shell would. Each command in it needs a kind that you approved. What it cannot tell beforehand is asked each time: the output of another command as an argument, variables from elsewhere, writing to a file with `>`, another shell in it, programs that start what is in their arguments, and `curl` that sends or saves something. In PowerShell it only follows plain words and quotes.
 - Directly on the computer, all paths in the command must also be in the folder of the session or in that for temporary files, and not in a place with sign-ins. What asks first or is never in a folder below stays so.
 - Pushing with a command, everything of `gh` directly on the computer that does more than read, and merging have no kind.
-- **All commands.** For one account in one folder you can stop the questions for commands directly on the computer. It needs yes for running commands and changing files. Workmate still asks for what looks like a merge, a push without the right to push, or a place with sign-ins.
+- **All commands.** For one account in one folder you can stop the questions for commands directly on the computer. It needs yes for running commands and changing files. Workmate still asks for what looks like a merge, a push without the right to push, or a place with sign-ins. It also counts for [the use of this computer from a session](#another-computer-from-a-session): one in the sandbox then asks once whether it may leave that.
 
 **This is not a wall.** It saves questions; it does not hold a program. `npm test` runs whatever the project says, and an agent can write that. Directly on the computer such a command can reach everything that you can, also the rights that Workmate keeps there. Only the sandbox is a wall.
 
@@ -298,6 +298,12 @@ A folder with linked repositories works with those. Loose files beside them do n
 In a session you can say "look on the laptop", "get that file", "run this there" or "start that". The session stays where it is; the app on the other computer does it. The same tool reaches the computer that the session runs on, outside its sandbox or folder.
 
 - **Switched on once, on that computer.** A computer is closed for this until you switch on **Use from sessions** in its Workmate window. No folder has to be linked there.
+- **Without a question for each step.** If you switched on [all commands](#not-asking-again) for an account in a folder, that also counts for this tool, for the sessions of that account there that run on the computer it is about. Such a session runs and starts commands, looks and gets without asking.
+  - A session that works directly on the computer has no wall to leave, so it asks nothing.
+  - A session in the sandbox first asks one time whether it may leave the sandbox. The yes counts for the whole session and is kept with it, also through a restart, until its account or model changes. After a no, all it asks of this computer is refused; that ends when Workmate restarts there or when you switch **Use from sessions** off and on. Without the switch there is no such question, and each step asks as below.
+  - The rights are read again for each step. What that switch leaves as a question still asks: what looks like a merge, a push without the right to push, or a place with sign-ins. A command to GitHub from a folder that stays away from it asks too.
+  - A session on another computer always asks as below. The app goes by what its own sessions wait for, not by the name of a session, because a session can move.
+  - The conversation shows each step that went on like this, and why.
 - **Looking and getting** ask once for each place in each session. A yes counts for that file, or that folder and all below it, until Workmate stops on that computer.
 - **Running and starting** ask each time, and the question shows the whole command. It has all your rights there, because there is no wall. A command gives its output and stops after ten minutes, or when the session stops. What is started goes on, and you stop it there.
 - **Sign-ins and keys stay closed** for looking and getting: the same list as for [reading](#reading). A command that you approve can reach them.
