@@ -42,20 +42,25 @@ func pack(kind string, b []byte) file {
 	return file{kind, b, buf.Bytes(), `"` + hex.EncodeToString(sum[:8]) + `"`}
 }
 
+// Page tells one version of the page from another. It is made of what is in it,
+// so a new server with the same page changes nothing for who has it open.
+var Page = func() string { sum := sha256.Sum256(index); return hex.EncodeToString(sum[:6]) }()
+
 // Handler serves the page. With app set, the page also shows the settings of
 // the computer it runs on.
 func Handler(app bool) http.Handler {
-	html := index
+	html := bytes.Replace(index, []byte("<html "), []byte(`<html data-page="`+Page+`" `), 1)
 	if app {
 		html = bytes.Replace(html, []byte("<html "), []byte("<html data-app "), 1)
 	}
-	// Only the script and style of the page itself may run.
+	// Only the script and style of the page itself may run. A blob is an image
+	// that a person just added, before it is sent.
 	hashes := map[string]string{}
 	for _, m := range inline.FindAllSubmatch(html, -1) {
 		sum := sha256.Sum256(m[2])
 		hashes[string(m[1])] += " 'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
 	}
-	policy := "default-src 'none'; connect-src 'self'; img-src 'self'; frame-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; script-src" + hashes["script"] + "; style-src" + hashes["style"]
+	policy := "default-src 'none'; connect-src 'self'; img-src 'self' blob:; frame-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; script-src" + hashes["script"] + "; style-src" + hashes["style"]
 	files := map[string]file{
 		"/":                     pack("text/html; charset=utf-8", html),
 		"/icon.svg":             pack("image/svg+xml", iconSVG),

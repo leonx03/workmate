@@ -1,6 +1,7 @@
 package store
 
 import (
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -202,7 +203,7 @@ func TestDeletedStaysDeleted(t *testing.T) {
 		t.Error("another computer spoke for it")
 	}
 	s.Forgotten(id, "pc")
-	if files, _ := filepath.Glob(filepath.Join(dir, "*")); len(open(t, dir).Deleted("pc")) != 0 || len(files) != 0 {
+	if files, _ := filepath.Glob(filepath.Join(dir, "*")); len(open(t, dir).Deleted("pc")) != 0 || len(files) != 1 || filepath.Base(files[0]) != "reports.json" {
 		t.Errorf("left behind: %q", files)
 	}
 }
@@ -227,5 +228,205 @@ func TestHistoryBeginsAtTheSummary(t *testing.T) {
 	}
 	if h := s.History(id, 0, 500); h != "Summary of what came before: all in short\n\n(A part is left out here.)\n\nUser: third" {
 		t.Errorf("%q", h)
+	}
+}
+
+// A message that waits on the computer stays with the server until its turn
+// begins, whatever ends before it.
+func TestAMessageWaitsUntilItsTurnBegins(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x"}, "one", "me")
+	one := CommandID(evs[1])
+	s.Append(id, wire.Event{Kind: wire.User, ID: "two"})
+	two := wire.User + ":two"
+	for _, st := range []struct {
+		ev      wire.Event
+		pending int
+		queued  bool
+		busy    bool
+		state   string
+	}{
+		{wire.Event{Kind: wire.Got, ID: wire.Has + one}, 2, false, false, wire.Running},
+		{wire.Event{Kind: wire.Got, ID: one, OK: true}, 1, false, true, wire.Running},
+		{wire.Event{Kind: wire.Got, ID: wire.Has + two}, 1, false, true, wire.Running},
+		{wire.Event{Kind: wire.Stopped}, 1, true, false, wire.Running},
+		{wire.Event{Kind: wire.Got, ID: two, OK: true}, 0, false, true, wire.Running},
+		{wire.Event{Kind: wire.Done}, 0, false, false, wire.Idle},
+	} {
+		if _, err := s.Append(id, st.ev); err != nil {
+			t.Fatal(err)
+		}
+		for _, x := range []*Store{s, open(t, dir)} {
+			sum, _ := x.Session(id)
+			if len(x.Pending(id)) != st.pending || sum.Queued != st.queued || x.Busy(id) != st.busy || sum.State != st.state {
+				t.Errorf("after %s %s: %d pending, %+v", st.ev.Kind, st.ev.ID, len(x.Pending(id)), sum)
+			}
+		}
+	}
+}
+
+func TestOnlyACleanCutGoesOn(t *testing.T) {
+	ok := wire.Event{Kind: wire.Result, ID: "t", OK: true}
+	tool := func(name string) wire.Event { return wire.Event{Kind: wire.Tool, ID: "t", Tool: name} }
+	for name, x := range map[string]struct {
+		evs  []wire.Event
+		old  bool // the app does not say when a turn begins
+		cut  string
+		goes bool
+	}{
+		"nothing yet":         {cut: wire.CutOff, goes: true},
+		"between two steps":   {evs: []wire.Event{tool("Bash"), ok}, cut: wire.CutOff, goes: true},
+		"a file being read":   {evs: []wire.Event{tool("Read")}, cut: wire.CutOff, goes: true},
+		"a command":           {evs: []wire.Event{tool("Bash")}, cut: wire.CutOpen},
+		"a tool of Workmate":  {evs: []wire.Event{tool("mcp__workmate__push")}, cut: wire.CutOpen},
+		"a step on a desktop": {evs: []wire.Event{tool(wire.DeskUse)}, cut: wire.CutOpen},
+		"after such a step":   {evs: []wire.Event{tool(wire.DeskUse), ok}, cut: wire.CutOpen},
+		"a question":          {evs: []wire.Event{{Kind: wire.Ask, ID: "q"}}, cut: wire.CutOpen},
+		"in the background":   {evs: []wire.Event{tool("Bash"), {Kind: wire.Result, ID: "t", OK: true, Behind: true}}, cut: wire.CutOpen},
+		"an older app":        {old: true, cut: wire.CutOpen},
+		"a step of Workmate":  {evs: []wire.Event{{Kind: wire.Tool, ID: "w", Tool: wire.Self}}, cut: wire.CutOff, goes: true},
+		"after the turn":      {evs: []wire.Event{{Kind: wire.Done}, {Kind: wire.Text, Text: "late"}}},
+		"put away by someone": {evs: []wire.Event{{Kind: wire.Archive, OK: true}}, cut: wire.CutOff},
+	} {
+		dir := t.TempDir()
+		s := open(t, dir)
+		id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a"}, "one", "me")
+		s.Append(id, append([]wire.Event{{Kind: wire.Got, ID: CommandID(evs[1]), OK: !x.old}}, x.evs...)...)
+		s = open(t, dir) // the server can stop too
+		got, err := s.CutOff(id, "restarted")
+		if err != nil || got[0].Kind != wire.Stopped || got[0].Cut != x.cut || len(got) == 2 != x.goes {
+			t.Errorf("%s: %+v %v", name, got, err)
+		}
+		sum, _ := open(t, dir).Session(id)
+		if sum.Cut != (x.cut != "" && !x.goes) {
+			t.Errorf("%s: %+v", name, sum)
+		}
+		if x.goes {
+			if p := s.Pending(id); len(p) != 1 || p[0].Account != "a" || p[0].Cut == "" {
+				t.Errorf("%s: %+v", name, p)
+			}
+		}
+	}
+}
+
+// A turn that was cut off can still go on when the computer refused that once,
+// or refused what waited behind it.
+func TestARefusalKeepsTheCut(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a"}, "one", "me")
+	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}, wire.Event{Kind: wire.User, ID: "two"},
+		wire.Event{Kind: wire.Stopped, Cut: wire.CutOff})
+	refuse := func(id2 string) {
+		t.Helper()
+		s.Append(id, wire.Event{Kind: wire.Got, ID: id2}, wire.Event{Kind: wire.Stopped, Text: "not allowed"})
+		s = open(t, dir)
+		if sum, _ := s.Session(id); !sum.Cut || len(s.Pending(id)) != 0 {
+			t.Fatalf("%+v", sum)
+		}
+	}
+	refuse(wire.User + ":two")
+	for range 2 {
+		on, err := s.GoOn(id, "me")
+		if err != nil || !strings.HasSuffix(on[0].Text, "\n\none") {
+			t.Fatal(on, err)
+		}
+		refuse(CommandID(on[0]))
+	}
+	on, _ := s.GoOn(id, "me")
+	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(on[0]), OK: true}, wire.Event{Kind: wire.Text, Text: "a"}, wire.Event{Kind: wire.Stopped})
+	if sum, _ := s.Session(id); sum.Cut {
+		t.Error("what a person stopped can go on")
+	}
+}
+
+// A stop counts from the moment that the server has it, also when the app is
+// gone before it did anything with that.
+func TestAStopSurvivesACrash(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x"}, "one", "me")
+	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true})
+	if got, err := s.Halt(id, "me"); err != nil || len(got) != 1 {
+		t.Fatal(got, err)
+	}
+	if got, _ := s.Halt(id, "me"); got != nil {
+		t.Error("it is kept twice")
+	}
+	s = open(t, dir)
+	if len(s.Halting(id)) != 1 {
+		t.Error("the stop is gone")
+	}
+	if got, err := s.CutOff(id, "restarted"); err != nil || len(got) != 1 || got[0].Cut != "" || len(s.Halting(id)) > 0 {
+		t.Errorf("%+v %v", got, err)
+	}
+
+	// Before its turn, the message itself is stopped, and not a later one.
+	s.Append(id, wire.Event{Kind: wire.User, ID: "two"})
+	s.Halt(id, "me")
+	s.Append(id, wire.Event{Kind: wire.User, ID: "three"})
+	s = open(t, dir)
+	if _, err := s.Settle(id, false); err != nil {
+		t.Fatal(err)
+	}
+	if p := s.Pending(id); len(p) != 1 || p[0].ID != "three" || len(s.Halting(id)) > 0 {
+		t.Errorf("%+v", p)
+	}
+}
+
+// The files of a message come along when its turn goes on before the agent did
+// anything, and not after that.
+func TestACutTurnKeepsItsFiles(t *testing.T) {
+	for _, did := range []bool{false, true} {
+		s := open(t, t.TempDir())
+		id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x"}, "one", "me", wire.File{ID: "f", Name: "a.png"})
+		s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true})
+		if did {
+			s.Append(id, wire.Event{Kind: wire.Text, Text: "a"})
+		}
+		got, err := s.CutOff(id, "restarted")
+		if err != nil || len(got) != 2 || len(got[1].Files) == 1 == did {
+			t.Errorf("%v: %+v %v", did, got, err)
+		}
+	}
+}
+
+// A damaged file does not keep the server from starting.
+func TestADamagedNoteOfReports(t *testing.T) {
+	for _, bad := range []string{"", `{"a":1`} {
+		dir := t.TempDir()
+		open(t, dir)
+		path := filepath.Join(dir, "reports.json")
+		if err := os.WriteFile(path, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var said strings.Builder
+		log.SetOutput(&said)
+		s, err := Open(dir)
+		log.SetOutput(os.Stderr)
+		if err != nil || s == nil || !strings.Contains(said.String(), path) {
+			t.Fatalf("%v, log %q", err, said.String())
+		}
+		aside, err := os.ReadFile(path + ".damaged")
+		if err != nil || string(aside) != bad {
+			t.Errorf("%q %v", aside, err)
+		}
+		if b, _ := os.ReadFile(path); string(b) != "{}" {
+			t.Errorf("%q", b)
+		}
+	}
+}
+
+// What the computer did not get is settled at once, and what it told of is left to it.
+func TestAStopOfWhatNeverArrived(t *testing.T) {
+	s := open(t, t.TempDir())
+	id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x"}, "one", "me")
+	one := CommandID(evs[1])
+	s.Append(id, wire.Event{Kind: wire.Got, ID: wire.Has + one}, wire.Event{Kind: wire.User, ID: "two"})
+	s.Halt(id, "me")
+	s.Settle(id, true)
+	if got := s.Halting(id); len(got) != 1 || got[0] != one || len(s.Pending(id)) != 1 {
+		t.Errorf("%q", got)
 	}
 }

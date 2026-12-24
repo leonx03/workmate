@@ -110,7 +110,9 @@ func (a *App) lead(session, tool string, in json.RawMessage) (string, bool) {
 		ask.OK = true
 		got, err = a.askLead(ask)
 	}
-	if err != nil {
+	if errors.Is(err, errNoServer) && (do == "start" || do == "send") {
+		return "The server did not answer. It may have got this, so look with show_sessions before you do it again.", false
+	} else if err != nil {
 		return err.Error(), false
 	}
 	if do == "folders" {
@@ -145,6 +147,8 @@ func (a *App) foldersFor(session, path string) (string, bool) {
 	return strings.Join(out, "\n"), true
 }
 
+var errNoServer = errors.New("the server cannot be reached; try again later")
+
 func (a *App) askLead(q wire.Lead) (got wire.Led, err error) {
 	b, err := json.Marshal(q)
 	if err != nil {
@@ -158,7 +162,7 @@ func (a *App) askLead(q wire.Lead) (got wire.Led, err error) {
 	}
 	resp, err := a.opt.Client.Do(r)
 	if err != nil {
-		return got, errors.New("the server cannot be reached; try again later")
+		return got, errNoServer
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

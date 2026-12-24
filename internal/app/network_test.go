@@ -1,0 +1,140 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/leonx03/workmate/internal/server"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// peer sends requests as one device of a made-up network.
+type peer struct{ name, url string }
+
+func (p peer) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Host, r.URL.Host = "workmate", p.url
+	r.Header.Set("X-Peer", p.name)
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+type network struct {
+	t   *testing.T
+	srv *server.Server
+	dir string       // of the server
+	mu  sync.RWMutex // guards srv
+	hs  *httptest.Server
+	url string
+}
+
+func (n *network) do(client *http.Client, method, path string, body, out any) (int, string) {
+	n.t.Helper()
+	b, _ := json.Marshal(body)
+	r, _ := http.NewRequest(method, "http://workmate"+path, bytes.NewReader(b))
+	r.Header.Set("X-Workmate", "1")
+	resp, err := client.Do(r)
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	text, _ := io.ReadAll(resp.Body)
+	if out != nil {
+		json.Unmarshal(text, out)
+	}
+	return resp.StatusCode, string(text)
+}
+
+func (n *network) approveAll() {
+	for _, d := range n.srv.Devices() {
+		if d.Waiting {
+			n.srv.Approve(d.ID)
+		}
+	}
+}
+
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(8 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if ok() {
+			return
+		}
+	}
+	t.Fatal("waited in vain: " + what)
+}
+
+func (n *network) run(a *App) (stop func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { a.Run(ctx); close(done) }()
+	stop = func() {
+		cancel()
+		<-done
+		// Run kills the agents, but does not wait until all that they said is read.
+		eventually(n.t, "the agents are gone", func() bool { return len(a.opt.Agent.Memory()) == 0 })
+		a.outbox.file.Close()
+	}
+	n.t.Cleanup(stop)
+	eventually(n.t, "linked", func() bool { n.approveAll(); return a.LinkState() == Linked })
+	return stop
+}
+
+func newNetwork(t *testing.T) (*network, *http.Client) {
+	home, _ := filepath.EvalSymlinks(t.TempDir())
+	t.Setenv("HOME", home)
+	n := &network{t: t, dir: t.TempDir()}
+	n.open()
+	n.hs = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n.mu.RLock()
+		srv := n.srv
+		n.mu.RUnlock()
+		srv.ServeHTTP(w, r)
+	}))
+	n.url = strings.TrimPrefix(n.hs.URL, "http://")
+	t.Cleanup(n.hs.Close)
+	t.Cleanup(n.hs.CloseClientConnections)
+	phone := &http.Client{Transport: peer{"phone", n.url}}
+	n.do(phone, "GET", "/api/me", nil, nil)
+	n.approveAll()
+	return n, phone
+}
+
+// open starts the server on its folder, also once more after a stop.
+func (n *network) open() {
+	n.t.Helper()
+	srv, err := server.New(server.Options{Dir: n.dir, HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
+		id := r.Header.Get("X-Peer")
+		return wire.Peer{ID: id, Name: id, Owner: "me", Addr: "addr-of-" + id}, nil
+	}})
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	n.mu.Lock()
+	n.srv = srv
+	n.mu.Unlock()
+}
+
+func (n *network) events(phone *http.Client, id string) []wire.Event {
+	var r struct{ Events []wire.Event }
+	n.do(phone, "GET", "/api/sessions/"+id+"/events", nil, &r)
+	return r.Events
+}
+
+// linkDirect links a folder in which both accounts work directly.
+func linkDirect(t *testing.T, a *App, dir string) {
+	t.Helper()
+	if err := a.LinkFolder(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Change("me", true, false, wire.Change{Folder: dir, What: wire.Direct, To: wire.Yes}, wire.Change{Folder: dir, Account: "c", What: wire.Who, To: wire.Yes}); err != nil {
+		t.Fatal(err)
+	}
+}

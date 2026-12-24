@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 
 	"mvdan.cc/sh/v3/expand"
@@ -51,7 +52,14 @@ type Where struct {
 
 // Of returns the kinds of all parts of a command, or nothing if one of them
 // has none.
-func Of(command string, w Where) []string {
+func Of(command string, w Where) (out []string) {
+	// The parser knows more of the shell than what follows it can work out, and
+	// that can end in a panic. Then it is not understood, so it asks.
+	defer func() {
+		if recover() != nil {
+			out = nil
+		}
+	}()
 	r := &reader{Where: w, dirs: []string{w.Dir}, vars: map[string]string{}}
 	if w.Inside != nil && !w.Inside(w.Dir) || !r.read(command, w.Power) {
 		return nil
@@ -72,6 +80,7 @@ type reader struct {
 	vars       map[string]string // that have a known value
 	unknown    bool              // a word used something else
 	calls      int
+	spent      int // on filling in words; see size
 	deep       int
 	out, plain []string
 }
@@ -148,6 +157,9 @@ func (r *reader) loop(c *syntax.ForClause) bool {
 	}
 	defer delete(r.vars, it.Name.Value)
 	for _, x := range items {
+		if r.calls++; r.calls > 500 { // also if there is nothing in it but loops
+			return false
+		}
 		r.vars[it.Name.Value] = x
 		if !r.stmts(c.Do, false) {
 			return false
@@ -187,11 +199,18 @@ func (r *reader) redirect(x *syntax.Redirect) bool {
 func (r *reader) words(list []*syntax.Word) ([]string, bool) {
 	r.unknown = false
 	for _, w := range list {
+		words := fan(w)
+		if words == 0 {
+			return nil, false
+		}
+		if r.spent += words * r.size(w); r.spent > most {
+			return nil, false
+		}
 		syntax.Walk(w, func(n syntax.Node) bool {
-			if x, ok := n.(*syntax.ParamExp); ok && (x.Param == nil || x.Param.Value == "PWD") {
+			if x, ok := n.(*syntax.ParamExp); ok && (x.Param == nil || x.Param.Value == "PWD" || replaces(x)) {
 				r.unknown = true
 			}
-			return true
+			return !r.unknown
 		})
 	}
 	if r.unknown {
@@ -200,6 +219,142 @@ func (r *reader) words(list []*syntax.Word) ([]string, bool) {
 	out, err := expand.Fields(&expand.Config{Env: env{r}, ProcSubst: func(*syntax.ProcSubst) (string, error) { return "", errors.New("not known") }}, list...)
 	return out, err == nil && !r.unknown && r.calls < 500
 }
+
+// most is what filling in all words of one command may cost, in bytes. Memory
+// that is not there cannot be told in time by a panic, so it is counted before.
+const most = 256 << 10
+
+// size gives at least what it costs to fill in a part of a command, or more than
+// most. What stands inside a variable, such as a replacement or a pattern, can
+// count once for each letter of its value.
+func (r *reader) size(n syntax.Node) int {
+	all := 0
+	syntax.Walk(n, func(n syntax.Node) bool {
+		switch x := n.(type) {
+		case *syntax.Lit:
+			all += len(x.Value)
+		case *syntax.SglQuoted:
+			all += len(x.Value)
+		case *syntax.ParamExp:
+			value, inside := longest, 1
+			if x.Param != nil && !x.Excl {
+				value = len(r.vars[x.Param.Value])
+				if x.Param.Value == "HOME" {
+					value = len(r.Home)
+				}
+			}
+			for _, part := range within(x) {
+				inside += r.size(part)
+			}
+			all += (value + 1) * inside
+			return false
+		}
+		all = min(all, most+1)
+		return all <= most
+	})
+	return min(all, most+1)
+}
+
+// longest is how long the value of a variable may be.
+const longest = 4 << 10
+
+// within gives the parts of a variable that are filled in too.
+func within(x *syntax.ParamExp) (out []syntax.Node) {
+	if x.Index != nil {
+		out = append(out, x.Index)
+	}
+	if x.Slice != nil {
+		for _, a := range []syntax.ArithmExpr{x.Slice.Offset, x.Slice.Length} {
+			if a != nil {
+				out = append(out, a)
+			}
+		}
+	}
+	words := []*syntax.Word{}
+	if x.Repl != nil {
+		words = append(words, x.Repl.Orig, x.Repl.With)
+	}
+	if x.Exp != nil {
+		words = append(words, x.Exp.Word)
+	}
+	for _, w := range words {
+		if w != nil {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// replaces reports whether a variable has a replacement inside a replacement.
+func replaces(x *syntax.ParamExp) (yes bool) {
+	if x.Repl == nil {
+		return false
+	}
+	for _, part := range within(x) {
+		syntax.Walk(part, func(n syntax.Node) bool {
+			y, ok := n.(*syntax.ParamExp)
+			yes = yes || ok && y.Repl != nil
+			return !yes
+		})
+	}
+	return yes
+}
+
+// fan gives how many words the braces in a word can make of it at most, or
+// nothing if that is too many. Only braces that the shell expands count, so not
+// those in quotes, in a variable, or around one thing such as in HEAD@{1}.
+func fan(w *syntax.Word) int {
+	open, bare := 0, &syntax.Word{}
+	for _, p := range w.Parts {
+		l, ok := p.(*syntax.Lit)
+		if !ok {
+			l = &syntax.Lit{Value: "x"} // it can stand between braces
+		}
+		open += strings.Count(l.Value, "{")
+		bare.Parts = append(bare.Parts, l)
+	}
+	if open > 50 { // looking at them costs too much
+		return 0
+	}
+	syntax.SplitBraces(bare)
+	if n := times(bare); n <= 5000 {
+		return n
+	}
+	return 0
+}
+
+// times counts the words that a word with split braces makes. Above 5000 it is
+// only more than that.
+func times(w *syntax.Word) int {
+	all := 1
+	for _, p := range w.Parts {
+		b, ok := p.(*syntax.BraceExp)
+		if !ok {
+			continue
+		}
+		n := 0
+		if b.Sequence {
+			n = 100 // letters
+			from, err := strconv.Atoi(b.Elems[0].Lit())
+			to, err2 := strconv.Atoi(b.Elems[1].Lit())
+			if err == nil && err2 == nil {
+				n = max(from-to, to-from) + 1
+			}
+			if slices.ContainsFunc(b.Elems, func(e *syntax.Word) bool { return long.MatchString(e.Lit()) }) {
+				return 5001
+			}
+		} else {
+			for _, e := range b.Elems {
+				n = min(n+times(e), 5001)
+			}
+		}
+		all = min(all*n, 5001)
+	}
+	return all
+}
+
+// long is a number in a row such as {1..5000}.
+var long = regexp.MustCompile(`\d{4}`)
 
 type env struct{ r *reader }
 
@@ -239,6 +394,9 @@ func (r *reader) call(c *syntax.CallExpr, top bool) bool {
 					return false
 				}
 				v = strings.Join(list, "")
+			}
+			if len(v) > longest { // each next one could be many times as long
+				return false
 			}
 			r.vars[a.Name.Value] = v
 		}

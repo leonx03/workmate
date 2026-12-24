@@ -82,7 +82,7 @@ func (a *App) waitForRoom(ctx context.Context, session string, boxed bool) error
 	told := ""
 	say := func(ev wire.Event) {
 		ev.ID, ev.At = told, time.Now().UnixMilli()
-		a.outbox.add(session, ev)
+		a.record(session, ev)
 	}
 	defer func() {
 		w.mu.Lock()
@@ -214,7 +214,7 @@ func (a *App) endLargest(use map[string]uint64) {
 		return
 	}
 	log.Printf("almost out of memory: a session with %s was stopped", inGB(use[most]))
-	a.opt.Agent.End(most, "This computer was almost out of memory, and this session used the most: "+inGB(use[most])+". Its files are still there. Send a message to go on.")
+	a.opt.Agent.End(most, "This computer was almost out of memory, and this session used the most: "+inGB(use[most])+". Its files are still there.")
 }
 
 // measureMemory tells how much each session with an agent uses, also to the

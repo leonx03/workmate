@@ -102,7 +102,9 @@ func (s *Server) led(me wire.Session, l *link, q wire.Lead) (wire.Led, error) {
 		if !busy {
 			return wire.Led{Text: "It was not at work."}, nil
 		}
-		l.send(wire.Command{Type: "stop", Session: x.ID})
+		if s.halt(l, x.ID, me.Role) != nil {
+			return wire.Led{}, errStorage
+		}
 		return wire.Led{Text: "It is told to stop. The conversation and its files stay."}, nil
 	case "archive":
 		if busy {
@@ -447,15 +449,17 @@ func taskList(list []wire.Task) string {
 	return out
 }
 
-// report tells a leading session that work it gave out has ended. A person who
-// writes in that session in between gets the answer alone.
-func (s *Server) report(id string, evs []wire.Event) {
-	i := slices.IndexFunc(evs, func(ev wire.Event) bool { return ev.Kind == wire.Done || ev.Kind == wire.Stopped })
-	if i < 0 {
-		return
-	}
+// report tells a leading session, once, that work it gave out has ended. A
+// person who writes in that session in between gets the answer alone.
+func (s *Server) report(id string) {
 	x, err := s.store.Session(id)
 	if err != nil || x.Asker == "" || x.State == wire.Running || x.State == wire.Asking {
+		return
+	}
+	s.reports.Lock()
+	defer s.reports.Unlock()
+	about := s.store.Unheard(id)
+	if about == 0 {
 		return
 	}
 	me, err := s.store.Session(x.Asker)
@@ -475,7 +479,7 @@ func (s *Server) report(id string, evs []wire.Event) {
 	if me.Role == wire.Manager {
 		text += "\n\n" + taskList(me.Tasks)
 	}
-	out, err := s.store.Append(me.ID, wire.Event{Kind: wire.User, ID: store.NewID(), Text: text, By: "Workmate", From: x.ID,
+	out, err := s.store.Append(me.ID, wire.Event{Kind: wire.User, ID: store.NewID(), Text: text, By: "Workmate", From: x.ID, About: about,
 		Account: me.Account, Model: me.Model, Effort: me.Effort, Auto: me.Auto, Own: me.Own})
 	if err != nil {
 		return
@@ -514,10 +518,17 @@ func (s *Server) said(id string, limit int) string {
 	if err != nil {
 		return ""
 	}
-	parts, size := []string{}, 0
+	parts, size, goes := []string{}, 0, false
 	for _, ev := range slices.Backward(evs) {
-		if ev.Kind == wire.User {
+		if ev.Kind == wire.User && ev.Cut != "" { // the same turn, after it was cut off
+			goes = true
+			continue
+		} else if ev.Kind == wire.User {
 			break
+		}
+		if ev.Kind == wire.Stopped && goes {
+			goes = false
+			continue
 		}
 		text := ev.Text
 		if ev.Kind == wire.Done || ev.Kind == wire.Stopped {

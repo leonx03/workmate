@@ -85,12 +85,19 @@ func (a *App) sessionsIn(path string) []string {
 			out = append(out, id)
 		}
 	}
+	for _, h := range a.works.halts {
+		if within(path, h.folder) {
+			out = append(out, h.session)
+		}
+	}
 	slices.Sort(out)
-	return out
+	return slices.Compact(out)
 }
 
+// busyIn lists those that are at work, or have a message on its way to the
+// agent.
 func (a *App) busyIn(sessions []string) []string {
-	live := a.opt.Agent.Live()
+	live := append(a.preparing(), a.opt.Agent.Live()...) // in the order in which work goes on
 	return slices.DeleteFunc(slices.Clone(sessions), func(id string) bool { return !slices.Contains(live, id) })
 }
 
@@ -195,6 +202,7 @@ func move(from, to string) error {
 // DeleteFolder takes a folder away, after a person at this computer saw what is
 // in it. The sessions are those that the window archives with it.
 func (a *App) DeleteFolder(ctx context.Context, path string, sessions []string) error {
+	defer func() { go a.tellMissing(context.Background(), false) }()
 	a.setup.Lock()
 	defer a.setup.Unlock()
 	if err := a.deletable(path); err != nil {
@@ -292,6 +300,7 @@ func (a *App) deleted(id string) (Deleted, error) {
 
 // PutBack brings a deleted folder back, with its rules.
 func (a *App) PutBack(id string) (Deleted, error) {
+	defer func() { go a.tellMissing(context.Background(), false) }()
 	a.setup.Lock()
 	defer a.setup.Unlock()
 	x, err := a.deleted(id)
@@ -335,12 +344,14 @@ func (a *App) known(f *wire.Folder) {
 			delete(f.Models, id)
 			delete(f.Known, id)
 			delete(f.Always, id)
+			delete(f.Off, id)
 		}
 	}
 }
 
 // RemoveDeleted removes a deleted folder for good.
 func (a *App) RemoveDeleted(id string) error {
+	defer func() { go a.tellMissing(context.Background(), false) }()
 	a.setup.Lock()
 	defer a.setup.Unlock()
 	x, err := a.deleted(id)

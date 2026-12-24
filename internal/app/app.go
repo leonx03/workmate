@@ -10,8 +10,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -33,7 +33,10 @@ import (
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-const silence = 25 * time.Second
+const (
+	silence = 25 * time.Second
+	knock   = 10 * time.Second // for the first answer, so that a person soon sees that there is none
+)
 
 // Config is what the app remembers.
 type Config struct {
@@ -59,6 +62,7 @@ type Options struct {
 	Version string
 	Client  *http.Client // reaches the server by name
 	Addrs   func() []string
+	Network func() string // the state of the private network, as Tailscale calls it; empty if not known
 	Agent   *agent.Host
 	Sandbox *box.Engine
 	GitHub  *github.Client              // empty means: with the sign-in on this computer
@@ -73,9 +77,13 @@ type App struct {
 
 	mu      sync.Mutex
 	cfg     Config
-	link    string // how the connection is doing
+	link    string    // how the connection is doing
+	down    time.Time // since when, if there is none
+	problem *Problem  // why, if that is known
+	journal journal
 	relink  context.CancelFunc
 	taken   map[string]bool // commands that were carried out
+	held    held
 	lives   map[string]*liveFeed
 	asks    map[string]question     // of Workmate itself, that are open
 	usage   map[string]wire.Account // by account
@@ -89,6 +97,7 @@ type App struct {
 	setup   sync.Mutex // held while the setup changes
 	cuts    sync.Mutex
 	telling sync.Mutex // held while the server hears of folders or accounts
+	missing missing
 	fars    fars
 	files   noteFiles
 	desks   desks
@@ -119,7 +128,7 @@ func Open(opt Options) (*App, error) {
 	if opt.Desk == nil {
 		opt.Desk = realDesk{filepath.Join(opt.Dir, "deskdive")}
 	}
-	a := &App{opt: opt, link: Connecting, taken: map[string]bool{}, lives: map[string]*liveFeed{}, asks: map[string]question{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}}
+	a := &App{opt: opt, link: Connecting, down: time.Now(), journal: journal{path: filepath.Join(opt.Dir, "workmate.log")}, taken: map[string]bool{}, held: held{all: map[string]bool{}}, lives: map[string]*liveFeed{}, asks: map[string]question{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}}
 	a.desks.waits, a.desks.views = map[string]*waiter{}, map[string]*view{}
 	b, err := os.ReadFile(filepath.Join(opt.Dir, "config.json"))
 	if err == nil {
@@ -174,11 +183,12 @@ func Open(opt Options) (*App, error) {
 	sum := sha256.Sum256([]byte(opt.Dir))
 	opt.Agent.Mark = hex.EncodeToString(sum[:6])
 	opt.Agent.Decide, opt.Agent.Kinds, opt.Agent.Tools, opt.Agent.Call = a.decide, a.kindsOf, tools, a.call
+	opt.Agent.Begin, opt.Agent.Dropped = a.begins, a.dropped
 	opt.Agent.Emit = func(session string, ev wire.Event) {
 		if ev.Turn != nil {
 			ev.Turn.Memory = a.memory.peak(session)
 		}
-		a.outbox.add(session, ev)
+		a.record(session, ev)
 		a.notice(session, ev)
 		if ev.Kind == wire.Done {
 			a.lookAtUsage()
@@ -232,7 +242,11 @@ func (a *App) SetServer(name string) error {
 	if u, err := url.Parse("http://" + name + "/"); err != nil || name == "" || u.Host != name || strings.ContainsAny(name, "/@?# ") {
 		return errors.New("this is not a server name")
 	}
-	return a.change(func(c *Config) { c.Server = name })
+	err := a.change(func(c *Config) { c.Server = name })
+	if err == nil {
+		a.afresh()
+	}
+	return err
 }
 
 func (a *App) request(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
@@ -265,7 +279,7 @@ func (a *App) post(ctx context.Context, path string, body []byte) error {
 	defer resp.Body.Close()
 	io.Copy(io.Discard, resp.Body)
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("server: %s", resp.Status)
+		return badStatus(resp.StatusCode)
 	}
 	return nil
 }
@@ -280,15 +294,24 @@ func pause(ctx context.Context, d time.Duration) {
 // Run keeps the app connected until ctx ends.
 func (a *App) Run(ctx context.Context) {
 	var wg sync.WaitGroup
+	a.journal.write("start " + a.opt.Version)
+	defer a.journal.write("stop")
 	a.opt.Agent.Sweep()
 	wg.Go(func() { a.watchMemory(ctx) })
 	wg.Go(func() {
-		a.outbox.run(ctx, func(ctx context.Context, b []byte) error { return a.post(ctx, "/api/app/events", b) },
+		a.outbox.run(ctx, func(ctx context.Context, b []byte) error {
+			err := a.post(ctx, "/api/app/events", b)
+			if err != nil && ctx.Err() == nil {
+				a.failed(err) // connecting waits for this, so it would not find out itself
+			}
+			return err
+		},
 			func(ctx context.Context) { pause(ctx, time.Second) })
 	})
 	wg.Go(func() { a.watchUsage(ctx) })
 	wg.Go(func() { a.watchPRs(ctx) })
 	wg.Go(func() { a.watchFiles(ctx) })
+	wg.Go(func() { a.watchMissing(ctx) })
 	wg.Go(func() { a.watchRuns(ctx) })
 	if slices.ContainsFunc(a.Config().Folders, func(f wire.Folder) bool { return f.Sandbox }) {
 		go a.prepareSandbox()
@@ -311,34 +334,20 @@ func (a *App) Run(ctx context.Context) {
 		cancel()
 		if !errors.Is(err, errNotApproved) {
 			a.setLink(Connecting)
+			if !changed {
+				a.failed(err)
+			}
 		}
 		if !changed {
 			pause(ctx, time.Second)
 		}
 	}
 	a.works.pending.Wait()
+	a.closeDesk() // first, because ending the agents can take a moment
 	a.opt.Agent.Close()
-	a.desks.mu.Lock()
-	t := a.desks.task
-	a.desks.mu.Unlock()
-	if t != nil {
-		a.endTask(t, "", closedNow)
-	}
+	a.closeDesk() // one that a person approved just then
 	wg.Wait()
 	a.dropVPN()
-}
-
-func (a *App) setLink(s string) {
-	a.mu.Lock()
-	a.link = s
-	a.mu.Unlock()
-}
-
-// LinkState says how the connection is doing.
-func (a *App) LinkState() string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.link
 }
 
 var errNotApproved = errors.New("not approved yet")
@@ -350,7 +359,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	defer cancel()
 
 	// First ask where we stand: this also puts a new computer on the list.
-	ask, stop := context.WithTimeout(ctx, silence)
+	ask, stop := context.WithTimeout(ctx, knock)
 	defer stop()
 	r, err := a.request(ask, http.MethodGet, "/api/me", nil)
 	if err != nil {
@@ -359,6 +368,10 @@ func (a *App) connect(life, ctx context.Context) error {
 	resp, err := a.opt.Client.Do(r)
 	if err != nil {
 		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return badStatus(resp.StatusCode)
 	}
 	var me struct{ Waiting bool }
 	err = json.NewDecoder(resp.Body).Decode(&me)
@@ -371,11 +384,16 @@ func (a *App) connect(life, ctx context.Context) error {
 		return errNotApproved
 	}
 
-	// What happened before must be told before saying what runs now.
+	// What happened before must be told before saying what runs now. A turn can
+	// end after that, while the server did not hear of it yet. It is still named
+	// here, or the server takes it for one that was cut off and lets it go on.
+	live := append(a.preparing(), a.opt.Agent.Live()...)
 	a.outbox.drained(ctx)
+	live = append(append(live, a.preparing()...), a.opt.Agent.Live()...)
+	slices.Sort(live)
 	cfg := a.Config()
-	hello := wire.Hello{Name: cfg.Name, OS: runtime.GOOS, Version: a.opt.Version, Folders: []string{}, Live: append(a.preparing(), a.opt.Agent.Live()...), Addrs: a.addrs(), Accounts: a.accounts(), Memory: a.Memory()}
-	hello.Rights, hello.Cut, hello.Looks = cfg.Folders, cfg.Cut, true
+	hello := wire.Hello{Name: cfg.Name, OS: runtime.GOOS, Version: a.opt.Version, Folders: []string{}, Live: slices.Compact(live), Addrs: a.addrs(), Accounts: a.accounts(), Memory: a.Memory()}
+	hello.Rights, hello.Cut, hello.Looks, hello.Files = cfg.Folders, cfg.Cut, true, true
 	hello.Far, hello.Doing = cfg.Far, a.fars.doing()
 	if hello.Rights == nil {
 		hello.Rights = []wire.Folder{}
@@ -390,18 +408,21 @@ func (a *App) connect(life, ctx context.Context) error {
 	if r, err = a.request(ctx, http.MethodGet, "/api/app/link?hello="+url.QueryEscape(string(b)), nil); err != nil {
 		return err
 	}
+	quiet := time.AfterFunc(silence, cancel)
+	defer quiet.Stop()
 	if resp, err = a.opt.Client.Do(r); err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("server: %s", resp.Status)
+		return badStatus(resp.StatusCode)
 	}
 	a.setLink(Linked)
 	if !rights.Same(cfg.Folders, a.Config().Folders) { // changed while it connected
 		go a.tellFolders(life)
 	}
 	go a.sendCuts(life)
+	go a.tellMissing(life, true)
 
 	go func() {
 		for ctx.Err() == nil {
@@ -409,8 +430,6 @@ func (a *App) connect(life, ctx context.Context) error {
 			a.post(ctx, "/api/app/ping", nil)
 		}
 	}()
-	quiet := time.AfterFunc(silence, cancel)
-	defer quiet.Stop()
 	lines := bufio.NewReaderSize(resp.Body, 64<<10)
 	for {
 		line, err := lines.ReadBytes('\n')
@@ -463,14 +482,14 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		return
 	}
 	if c.Type == "stop" {
-		a.halt(c.Session)
+		a.halt(c.Session, c.Only...)
 		return
 	}
 	id := c.Type + ":" + c.ID
 	a.mu.Lock()
 	again := a.taken[c.Session+id]
 	a.taken[c.Session+id] = true
-	job := agent.Job{Session: c.Session, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History, Since: time.Now(), Tools: leadTools(c.Role)}
+	job := agent.Job{Session: c.Session, Message: id, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History, Since: time.Now(), Tools: leadTools(c.Role)}
 	if c.Room != nil {
 		job.Room = *c.Room
 	}
@@ -486,16 +505,16 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		a.forget(ctx, c)
 		return
 	}
-	// Confirmed first: after a crash a lost turn is shown as stopped, while a
-	// message carried out twice could do damage twice.
-	a.outbox.add(c.Session, wire.Event{Kind: wire.Got, ID: id, At: time.Now().UnixMilli()})
 	switch c.Type {
 	case wire.Answer:
+		a.confirm(c.Session, id, false)
 		if c.OK && c.Keep == wire.ThisSession {
 			a.allow(c.Session, c.ID, c.Keep)
 		}
 		a.answeredFor(c.Session, c.ID, c.OK, false, c.Minutes)
 	case wire.User, wire.Compact:
+		a.held.join(c.Session, id)
+		a.confirm(c.Session, wire.Has+id, false)
 		if c.Place == "" {
 			c.Place = wire.Direct
 		}
@@ -514,8 +533,18 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		if err == nil {
 			a.prepare(ctx, c, job)
 		} else {
-			a.outbox.add(c.Session, wire.Event{Kind: wire.Stopped, Text: err.Error(), At: time.Now().UnixMilli()})
+			go a.tellMissing(ctx, false)
+			a.refuse(c.Session, id, err.Error())
 		}
+	default:
+		// Not confirmed: this app did not do it, so nobody may think that it did.
+		log.Printf("the server asks for %q, which this app does not know", c.Type)
+		if c.Session == "" {
+			return
+		}
+		step := store.NewID()
+		a.record(c.Session, wire.Event{Kind: wire.Tool, ID: step, Tool: wire.Self, Text: "something this app does not know", Detail: "The server asked for: " + c.Type, At: time.Now().UnixMilli()})
+		a.record(c.Session, wire.Event{Kind: wire.Result, ID: step, Text: "Workmate on this computer is older than the server, so it did nothing. Update it.", At: time.Now().UnixMilli()})
 	}
 }
 

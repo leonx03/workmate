@@ -19,6 +19,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/desk"
+	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -148,13 +149,16 @@ type deskCase struct {
 	dir   string
 	id    string
 	win   http.Handler
+	home  string // of the app
+	stop  func() // ends the app
 }
 
 func newDesk(t *testing.T) *deskCase {
 	n, phone := newNetwork(t)
 	m := &madeUp{}
-	a := n.computerWith("pc", m)
-	c := &deskCase{network: n, t: t, phone: phone, a: a, m: m, dir: folder(t, t.TempDir(), "shop")}
+	home, _ := filepath.EvalSymlinks(t.TempDir())
+	a, stop := n.boot("pc", home, m)
+	c := &deskCase{network: n, t: t, phone: phone, a: a, m: m, home: home, stop: stop, dir: folder(t, t.TempDir(), "shop")}
 	c.dir, _ = filepath.EvalSymlinks(c.dir)
 	c.win = a.Window(Desktop{LoginURL: func() string { return "" }, Shield: func(on bool) { m.set(func() { m.shield = on }) }})
 	linkDirect(t, a, c.dir)
@@ -292,7 +296,7 @@ func TestDeskStaysInside(t *testing.T) {
 	}
 
 	// No picture is left anywhere, and none is in what was said.
-	for _, dir := range []string{c.a.opt.Dir, c.data} {
+	for _, dir := range []string{c.a.opt.Dir, c.network.dir} {
 		filepath.WalkDir(dir, func(path string, _ fs.DirEntry, _ error) error {
 			if b, _ := os.ReadFile(path); strings.Contains(string(b), "what was on the screen") {
 				t.Errorf("a picture is in %s", path)
@@ -325,6 +329,12 @@ func TestDeskIsNotGivenByItself(t *testing.T) {
 	c.a.keep(func(x *Config) { x.Accounts = slices.Clone(x.Accounts); x.Accounts[1].Sees = []string{"m"} })
 	if err := tool("o", "m"); err != nil {
 		t.Error(err)
+	}
+	c.a.mu.Lock()
+	c.a.usage["o"] = wire.Account{Models: []wire.Model{{ID: "m", Images: wire.No}, {ID: "n"}}}
+	c.a.mu.Unlock()
+	if tool("o", "m") == nil {
+		t.Error("a model that says itself that it sees no images")
 	}
 	if tool("o", "") == nil {
 		t.Error("a model without a name")
@@ -517,6 +527,9 @@ func TestOneSessionAtATime(t *testing.T) {
 }
 
 func TestWhatTheModelGets(t *testing.T) {
+	if wire.DeskUse != "mcp__workmate__"+deskTool.Name {
+		t.Error("the server knows the tool by another name")
+	}
 	x := agent.Account{Kind: wire.Own, Sees: []string{"a-1"}}
 	if !sees(x, "a-1") || sees(x, "b") || sees(x, "") || !sees(agent.Account{Kind: wire.Claude}, "") {
 		t.Error("which models read pictures")
@@ -535,4 +548,188 @@ func TestAutoModeStillAsksForTheDesktop(t *testing.T) {
 		t.Fatal("it is not in auto mode")
 	}
 	c.begin(1, 10) // waits for the question
+}
+
+// again stops the app and starts it on the same folder.
+func (c *deskCase) again() {
+	c.t.Helper()
+	c.stop()
+	if n := c.m.running(); n != 0 {
+		c.t.Errorf("%d drivers outlive the app", n)
+	}
+	c.a, c.stop = c.boot("pc", c.home, c.m)
+}
+
+func (c *deskCase) count(kind string) (n int) {
+	for _, ev := range c.events(c.phone, c.id) {
+		if ev.Kind == kind {
+			n++
+		}
+	}
+	return n
+}
+
+// needsYes looks whether the agent, at work again, can do nothing before a new
+// question, and also not after a no.
+func (c *deskCase) needsYes(number int) {
+	c.t.Helper()
+	eventually(c.t, "it is at work", func() bool { return c.a.atWork(c.id) })
+	before := len(c.m.done())
+	c.m.set(func() { c.m.most = 0 })
+	if got := c.act(click(5, 5)); got.ok || !strings.Contains(got.text, "no approved task") {
+		c.t.Errorf("act: %+v", got)
+	}
+	if got := get(c.t, c.use(c.id, map[string]any{"do": "look"})); got.ok {
+		c.t.Errorf("look: %+v", got)
+	}
+	out := c.use(c.id, map[string]any{"do": "start", "program": "notes", "task": "go on"})
+	q := c.ask(c.phone, c.id, number)
+	if q.Tool != wire.DeskTool {
+		c.t.Errorf("%+v", q)
+	}
+	c.m.set(func() {
+		if c.m.most != 0 {
+			c.t.Error("DeskDive started before the yes")
+		}
+	})
+	if code, text := c.answer(c.phone, c.id, q.ID, false); code != 204 {
+		c.t.Fatal(code, text)
+	}
+	if got := get(c.t, out); got.ok {
+		c.t.Errorf("after a no: %+v", got)
+	}
+	if n := len(c.m.done()); n != before {
+		c.t.Errorf("%d steps without a yes", n-before)
+	}
+}
+
+// TestARestartEndsATask: the server did not hear here that the turn used the
+// desktop, so that goes on by itself. The app that approved it is gone.
+func TestARestartEndsATask(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 30)
+	old := c.ask(c.phone, c.id, 1)
+	if got := c.act(click(5, 5)); !got.ok {
+		t.Fatalf("%+v", got)
+	}
+	c.again()
+	eventually(t, "the turn goes on", func() bool { return c.count(wire.User) == 2 })
+	if code, _ := c.do(c.phone, "POST", "/api/sessions/"+c.id+"/answer", map[string]any{"id": old.ID, "ok": true, "minutes": 30}, nil); code == 204 {
+		t.Errorf("the old question again: %d", code)
+	}
+	if c.a.answeredFor(c.id, old.ID, true, false, 30) {
+		t.Error("the old yes counts in the new app")
+	}
+	c.needsYes(2)
+}
+
+// TestARestartInAStep: nobody knows how far the step got, so not even the turn
+// goes on by itself. A message that was kept meanwhile gets no desktop either.
+func TestARestartInAStep(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 30)
+	c.a.opt.Agent.Emit(c.id, wire.Event{Kind: wire.Tool, ID: "t1", Tool: wire.DeskUse, Text: "click", At: time.Now().UnixMilli()})
+	eventually(t, "the step shows", func() bool { return c.count(wire.Tool) == 1 })
+	c.m.set(func() { c.m.slow = true })
+	out := c.use(c.id, map[string]any{"do": "act", "steps": []any{click(5, 5), click(6, 6)}})
+	eventually(t, "a step", func() bool { return len(c.m.done()) == 1 })
+	if code, text := c.do(c.phone, "POST", "/api/sessions/"+c.id+"/messages", map[string]string{"text": "and the next field"}, nil); code != 204 {
+		t.Fatal(code, text)
+	}
+	eventually(t, "the message is kept", func() bool { c.a.held.mu.Lock(); defer c.a.held.mu.Unlock(); return len(c.a.held.all) == 1 })
+	emit, told := c.a.opt.Agent.Emit, make(chan struct{})
+	id := c.id
+	go func() { // as for Codex: Workmate itself tells what came of a step, also of one that it cuts off
+		got := <-out
+		emit(id, wire.Event{Kind: wire.Result, ID: "t1", OK: got.ok, Text: got.text, At: time.Now().UnixMilli()})
+		out <- got
+		close(told)
+	}()
+	c.again()
+	<-told
+	c.m.set(func() { c.m.slow = false })
+	if got := get(t, out); got.ok || len(c.m.done()) != 1 {
+		t.Errorf("%+v, %d steps", got, len(c.m.done()))
+	}
+	eventually(t, "it is marked", func() bool {
+		return slices.ContainsFunc(c.events(c.phone, c.id), func(ev wire.Event) bool { return ev.Kind == wire.Stopped && ev.Cut == wire.CutOpen })
+	})
+	c.needsYes(2)
+	if n := c.count(wire.User); n != 2 {
+		t.Errorf("the turn went on by itself: %d messages", n)
+	}
+}
+
+// TestTheStopOfTheSessionEndsTheTask: that one names the message it is about.
+func TestTheStopOfTheSessionEndsTheTask(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 30)
+	c.m.set(func() { c.m.slow = true })
+	out := c.use(c.id, map[string]any{"do": "act", "steps": []any{click(5, 5), click(6, 6)}})
+	eventually(t, "a step", func() bool { return len(c.m.done()) == 1 })
+	at := time.Now()
+	if code, text := c.do(c.phone, "POST", "/api/sessions/"+c.id+"/stop", nil, nil); code != 204 {
+		t.Fatal(code, text)
+	}
+	if got := get(t, out); got.ok || !strings.Contains(got.text, "The user stopped") {
+		t.Errorf("%+v", got)
+	}
+	eventually(t, "it closed", func() bool { return c.m.running() == 0 })
+	if d := time.Since(at); d > 2*time.Second {
+		t.Errorf("that took %v", d)
+	}
+	if got := c.act(click(5, 5)); got.ok || len(c.m.done()) != 1 {
+		t.Errorf("after the stop: %+v", got)
+	}
+}
+
+// TestNoStepThatCannotBeWrittenDown: that holds for commands, and for the desktop too.
+func TestNoStepThatCannotBeWrittenDown(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 30)
+	c.a.outbox.disk.Lock()
+	c.a.outbox.tail = []byte("x") // the disk is full
+	c.a.outbox.disk.Unlock()
+	if got := c.act(click(5, 5)); got.ok || !strings.Contains(got.text, "write down") || len(c.m.done()) != 0 {
+		t.Errorf("%+v, %d steps", got, len(c.m.done()))
+	}
+}
+
+// TestNoRuleForFewerQuestionsLetsATaskStart: all that a person can switch on,
+// and a yes that is kept, do not count for the desktop.
+func TestNoRuleForFewerQuestionsLetsATaskStart(t *testing.T) {
+	c := newDesk(t)
+	for _, k := range []string{kinds.Auto, kinds.Any, "tool mcp__workmate__" + deskTool.Name, "tool " + deskTool.Name} {
+		if err := c.a.Change("me", true, true, wire.Change{Folder: c.dir, Account: "c", What: wire.Always, Allow: k, To: wire.Yes}); err != nil {
+			t.Logf("%s cannot be switched on: %v", k, err)
+		}
+		c.a.works.change(c.id, func(w *work) { w.Allow = append(slices.Clone(w.Allow), "c "+k) })
+	}
+	for _, what := range []string{wire.Write, wire.Run, wire.Net, wire.Push} {
+		if err := c.a.Change("me", true, true, wire.Change{Folder: c.dir, Account: "c", What: what, To: wire.Yes}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for number := 1; number <= 2; number++ { // the first yes is not kept for the second
+		out := c.use(c.id, map[string]any{"do": "start", "program": "notes", "task": "fill in a field"})
+		q := c.ask(c.phone, c.id, number)
+		if len(q.Kinds) != 0 || c.m.running() != 0 {
+			t.Errorf("%+v", q)
+		}
+		if code := atHandler(c.win, "POST", "/api/sessions/"+c.id+"/answer", map[string]any{"id": q.ID, "ok": true, "keep": wire.Always}); code != 409 {
+			t.Errorf("a yes for always: %d", code)
+		}
+		if code, text := c.do(c.phone, "POST", "/api/sessions/"+c.id+"/answer", map[string]any{"id": q.ID, "ok": true, "keep": wire.ThisSession}, nil); code != 204 {
+			t.Fatal(code, text)
+		}
+		if got := get(t, out); !got.ok {
+			t.Fatalf("%+v", got)
+		}
+		if got := get(t, c.use(c.id, map[string]any{"do": "stop"})); !got.ok {
+			t.Errorf("%+v", got)
+		}
+	}
+	if n := len(c.m.done()); n != 0 {
+		t.Errorf("%d steps", n)
+	}
 }

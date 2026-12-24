@@ -80,6 +80,7 @@ func (a *App) RemoveAccount(id string) error {
 			delete(f.Models, id)
 			delete(f.Known, id)
 			delete(f.Always, id)
+			delete(f.Off, id)
 		}
 	})
 }
@@ -107,7 +108,7 @@ func (a *App) accounts() []wire.Account {
 		u.ID, u.Name, u.Kind, u.Sandbox = x.ID, x.Name, x.Kind, x.Sandbox || x.Kind == wire.Own
 		u.Models = append([]wire.Model{}, u.Models...)
 		for i := range u.Models {
-			u.Models[i].Sees = sees(x, rights.Real(&u, u.Models[i].ID))
+			u.Models[i].Sees = u.Models[i].Images != wire.No && sees(x, rights.Real(&u, u.Models[i].ID))
 		}
 		if u.Problem == "" {
 			u.Problem = a.stale[program(x.Kind)]

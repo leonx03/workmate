@@ -2,3 +2,6 @@
 /bin/
 /look/
 /workmate-data/
+# What a program leaves when it crashes: large, and with its memory in it.
+/core
+/core.*

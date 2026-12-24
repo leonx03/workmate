@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -21,7 +22,8 @@ import (
 )
 
 // With this set, the test program is an agent: it answers each message, but
-// at "hog" it takes a lot of memory and says nothing more.
+// at "hog" it takes a lot of memory and says nothing more. If it names a file,
+// that gets what the agent hears.
 const actsAsAgent = "WORKMATE_TEST_AGENT"
 
 func TestMain(m *testing.M) {
@@ -36,20 +38,56 @@ func TestMain(m *testing.M) {
 		os.Exit(code)
 	}
 	var hog []byte
-	for in := bufio.NewScanner(os.Stdin); in.Scan(); {
+	in := bufio.NewScanner(os.Stdin)
+	in.Buffer(nil, 1<<20)
+	for in.Scan() {
+		var m struct {
+			Type    string
+			Message struct{ Content string }
+		}
+		if json.Unmarshal(in.Bytes(), &m) != nil || m.Type != "user" {
+			continue
+		}
+		text := m.Message.Content
+		if file := os.Getenv(actsAsAgent); file != "1" {
+			fmt.Println(`{"type":"system","subtype":"init","session_id":"talk"}`)
+			hears(file, text)
+			if _, err := os.Stat(file + ".hangs"); err == nil {
+				continue
+			}
+		}
 		switch {
-		case !strings.Contains(in.Text(), `"type":"user"`):
-		case strings.Contains(in.Text(), "hog"):
+		case strings.Contains(text, cutText):
+			fmt.Println(`{"type":"result"}`)
+		case strings.Contains(text, "hog"):
 			hog = make([]byte, blame+blame/4)
 			for i := 0; i < len(hog); i += 4096 {
 				hog[i] = 1
 			}
-		case strings.Contains(in.Text(), "think"):
+		case strings.Contains(text, "half"):
+			fmt.Println(`{"type":"assistant","message":{"content":[{"type":"text","text":"The first part."}]}}`)
+		case strings.Contains(text, "command"):
+			fmt.Println(`{"type":"control_request","request_id":"q","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"t","input":{"command":"make install"}}}`)
+			fmt.Println(`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"make install"}}]}}`)
+		case strings.Contains(text, "think"):
+		case strings.Contains(text, "slow"): // to end, also when it is asked to stop
+			fmt.Println(`{"type":"control_request","request_id":"old","request":{"subtype":"can_use_tool","tool_name":"Odd","input":{}}}`)
+			time.Sleep(500 * time.Millisecond)
+			fmt.Println(`{"type":"result"}`)
 		default:
 			fmt.Println(`{"type":"result"}`)
 		}
 	}
 	runtime.KeepAlive(hog)
+}
+
+// hears keeps a message to the agent of the tests, as a line of its own.
+func hears(file, text string) {
+
+	if f, err := os.OpenFile(file, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+		fmt.Fprintf(f, "%q\n", text)
+		f.Close()
+	}
 }
 
 type memoryTest struct {
@@ -75,7 +113,10 @@ func newMemoryTest(t *testing.T, free uint64) *memoryTest {
 		t.Fatal(err)
 	}
 	m.cfg.Server = strings.TrimPrefix(server.URL, "http://")
-	folder := t.TempDir()
+	folder, err := filepath.EvalSymlinks(t.TempDir()) // on GitHub it has a short name
+	if err != nil {
+		t.Fatal(err)
+	}
 	m.cfg.Folders = []wire.Folder{{Path: folder, Direct: true, Who: map[string]wire.Rule{"default": {}}}}
 	t.Cleanup(func() {
 		m.works.pending.Wait()

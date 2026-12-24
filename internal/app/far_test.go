@@ -4,10 +4,8 @@ package app
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,61 +16,8 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
-	"github.com/leonx03/workmate/internal/server"
 	"github.com/leonx03/workmate/internal/wire"
 )
-
-// peer sends requests as one device of a made-up network.
-type peer struct{ name, url string }
-
-func (p peer) RoundTrip(r *http.Request) (*http.Response, error) {
-	r = r.Clone(r.Context())
-	r.Host, r.URL.Host = "workmate", p.url
-	r.Header.Set("X-Peer", p.name)
-	return http.DefaultTransport.RoundTrip(r)
-}
-
-type network struct {
-	t    *testing.T
-	srv  *server.Server
-	url  string
-	data string // of the server
-}
-
-func (n *network) do(client *http.Client, method, path string, body, out any) (int, string) {
-	n.t.Helper()
-	b, _ := json.Marshal(body)
-	r, _ := http.NewRequest(method, "http://workmate"+path, bytes.NewReader(b))
-	r.Header.Set("X-Workmate", "1")
-	resp, err := client.Do(r)
-	if err != nil {
-		n.t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	text, _ := io.ReadAll(resp.Body)
-	if out != nil {
-		json.Unmarshal(text, out)
-	}
-	return resp.StatusCode, string(text)
-}
-
-func (n *network) approveAll() {
-	for _, d := range n.srv.Devices() {
-		if d.Waiting {
-			n.srv.Approve(d.ID)
-		}
-	}
-}
-
-func eventually(t *testing.T, what string, ok func() bool) {
-	t.Helper()
-	for end := time.Now().Add(15 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-		if ok() {
-			return
-		}
-	}
-	t.Fatal("waited in vain: " + what)
-}
 
 // computer starts an app whose agent takes a message and never answers, so that
 // its sessions stay at work.
@@ -83,6 +28,12 @@ func (n *network) computerWith(name string, d Desk) *App {
 	if err != nil {
 		n.t.Fatal(err)
 	}
+	a, _ := n.boot(name, dir, d)
+	return a
+}
+
+// boot starts the app on its folder, also once more after a stop.
+func (n *network) boot(name, dir string, d Desk) (a *App, stop func()) {
 	quiet := filepath.Join(dir, "claude")
 	os.WriteFile(quiet, []byte("#!/bin/sh\nexec cat >/dev/null\n"), 0o700)
 	a, err := Open(Options{Dir: filepath.Join(dir, "app"), Client: &http.Client{Transport: peer{name, n.url}}, Agent: &agent.Host{Claude: quiet}, Desk: d})
@@ -94,50 +45,7 @@ func (n *network) computerWith(name string, d Desk) *App {
 		c.Name = name
 		c.Accounts = []agent.Account{{ID: "c", Name: "Seat", Kind: wire.Claude, Dir: folder(n.t, dir, "seat")}, {ID: "o", Name: "Mine", Kind: wire.Own, URL: "http://127.0.0.1:1"}}
 	})
-	n.run(a)
-	return a
-}
-
-func (n *network) run(a *App) (stop func()) {
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { a.Run(ctx); close(done) }()
-	stop = func() { cancel(); <-done }
-	n.t.Cleanup(stop)
-	eventually(n.t, "linked", func() bool { n.approveAll(); return a.LinkState() == Linked })
-	return stop
-}
-
-func newNetwork(t *testing.T) (*network, *http.Client) {
-	home, _ := filepath.EvalSymlinks(t.TempDir())
-	t.Setenv("HOME", home)
-	data := t.TempDir()
-	srv, err := server.New(server.Options{Dir: data, HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
-		id := r.Header.Get("X-Peer")
-		return wire.Peer{ID: id, Name: id, Owner: "me", Addr: "addr-of-" + id}, nil
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	hs := httptest.NewServer(srv)
-	t.Cleanup(hs.Close)
-	t.Cleanup(hs.CloseClientConnections)
-	n := &network{t, srv, strings.TrimPrefix(hs.URL, "http://"), data}
-	phone := &http.Client{Transport: peer{"phone", n.url}}
-	n.do(phone, "GET", "/api/me", nil, nil)
-	n.approveAll()
-	return n, phone
-}
-
-// linkDirect links a folder in which both accounts work directly.
-func linkDirect(t *testing.T, a *App, dir string) {
-	t.Helper()
-	if err := a.LinkFolder(dir); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.Change("me", true, false, wire.Change{Folder: dir, What: wire.Direct, To: wire.Yes}, wire.Change{Folder: dir, Account: "c", What: wire.Who, To: wire.Yes}); err != nil {
-		t.Fatal(err)
-	}
+	return a, n.run(a)
 }
 
 // session starts one that stays at work.
@@ -160,12 +68,6 @@ func (n *network) session(phone *http.Client, a *App, dir, account string) strin
 		return len(a.opt.Agent.Live()) > 0 && a.works.get(made.ID).Folder != "" && a.opt.Agent.Ready(made.ID, account, "")
 	})
 	return made.ID
-}
-
-func (n *network) events(phone *http.Client, id string) []wire.Event {
-	var r struct{ Events []wire.Event }
-	n.do(phone, "GET", "/api/sessions/"+id+"/events", nil, &r)
-	return r.Events
 }
 
 // ask waits for the question with this number.
@@ -664,7 +566,7 @@ func TestSharedFiles(t *testing.T) {
 	if code, text := n.do(phone, "GET", "/api/files/"+id, nil, nil); code != 200 || text != "three" {
 		t.Errorf("%d %q", code, text)
 	}
-	path, err := a.saveFile(t.Context(), id, "a.txt")
+	path, err := a.saveFile(t.Context(), "", id, "a.txt")
 	if b, _ := os.ReadFile(path); err != nil || string(b) != "three" {
 		t.Errorf("%q %v", b, err)
 	}

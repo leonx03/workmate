@@ -23,7 +23,7 @@ func (h *Host) Compact(j Job, keep string) error {
 		}
 		return errors.New("there is no conversation to summarise yet")
 	}
-	return h.give(j, turn{text: keep, model: j.Model, effort: j.Effort, room: j.Room, compact: true, since: j.Since})
+	return h.give(j, turn{id: j.Message, text: keep, model: j.Model, effort: j.Effort, room: j.Room, compact: true, since: j.Since})
 }
 
 // measured takes the news of how full the conversation is. Small steps in the
