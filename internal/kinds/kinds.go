@@ -39,11 +39,15 @@ const (
 	// all accounts.
 	Land = "land "
 
+	// Working in a linked folder with a rule that asks, from another one. Only
+	// for a session, never for good.
+	Folder = "folder "
+
 	Search = "search" // searching the web
 	Write  = "write"  // changing the files of the session
 	Back   = "back"   // putting changed files from the sandbox in a folder without git
 	Any    = "*"      // every command directly on the computer
-	Auto   = "auto"   // all of these, but not what is hard to undo; see Hard
+	Auto   = "auto"   // commands directly on the computer, and all of these; see rights.GoesOn
 )
 
 // Where says where a command runs.
