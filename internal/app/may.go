@@ -165,8 +165,7 @@ var errNotYet = errors.New("this model asks first in this folder; send a message
 
 // letIn asks a person whether a session may work with its model, if the folder
 // says so. That counts once for each model in each session.
-func (a *App) letIn(ctx context.Context, session string) error {
-	w := a.works.get(session)
+func (a *App) letIn(ctx context.Context, session string, w work) error {
 	err := may(a.Config().Folders, w)
 	if err != errNotYet {
 		return err
@@ -182,6 +181,6 @@ func (a *App) letIn(ctx context.Context, session string) error {
 		}
 		return errors.New(name + " may not work in this folder in this session")
 	}
-	a.works.change(session, func(w2 *work) { w2.Uses = append(slices.Clone(w2.Uses), w.Account+" "+w.Real) })
-	return may(a.Config().Folders, a.works.get(session))
+	w.Uses = a.works.change(session, func(w2 *work) { w2.Uses = append(slices.Clone(w2.Uses), w.Account+" "+w.Real) }).Uses
+	return may(a.Config().Folders, w)
 }
