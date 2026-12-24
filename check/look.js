@@ -277,6 +277,8 @@ const states = {
   'files-refused': {at: 's/s2', data: d => { d.adding = 'this file is larger than 10 MB' }, act: async p => { await choose(p, 1); await press('Send')(p); await p.locator('#note', {hasText: 'larger than'}).waitFor(); if (await p.locator('.chip').count() !== 1) throw new Error('the file is lost') }},
   'files-blind': {at: 's/s2', data: d => { for (const m of d.state.computers[0].accounts[0].models) m.images = 'no' }, act: p => choose(p, 1)},
   'files-sent': {at: 's/s2', talk: [['user', {text: 'What is wrong here?', files: [picture, papers[1], papers[2]]}], ['text', {text: 'I look at them.'}], ['user', {files: [papers[1]]}]], act: p => p.locator('.fl img').waitFor()},
+  // A file that was added first does not stand beside the image.
+  'files-sent-beside': {at: 's/s2', talk: [['user', {files: [papers[2], picture]}]], act: async p => { await p.locator('.fl img').waitFor(); if (await p.locator('.fl .chip').evaluate(e => e.offsetHeight) > 60) throw new Error('a file is as high as the image') }},
   'files-sent-gone': {at: 's/s2', talk: [['user', {files: [{...picture, id: 'gone'}]}]], act: p => p.locator('.fl .chip').waitFor()},
   'files-new': {at: 'new', act: async p => { await choose(p, 3); await p.getByRole('button', {name: 'Start', exact: true}).evaluate(e => e.scrollIntoView({block: 'end'})) }},
   'files-lead': {at: 'c/' + encodeURIComponent(root), act: p => choose(p, 3)},
