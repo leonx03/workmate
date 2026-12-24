@@ -882,7 +882,10 @@ const states = {
       window.fetch = async (url, o) => { const r = await real(url, o); if (url !== '/app/status') return r; const x = await r.json(); x.accounts[0].limits[0].used = 71; return new Response(JSON.stringify(x)) };
     });
     await p.clock.runFor(31000); await row.getByText('71%').waitFor();
-    await p.evaluate(() => draw()); // as when the server has news
+    // The server has news: a device that wants to join shows up, and the text stays.
+    await p.evaluate(() => { state.devices.push({id: 'new1', name: 'a new phone', owner: 'me', waiting: true}); draw() });
+    await p.getByText('a new phone').waitFor();
+    await p.evaluate(() => on.memory({computer: state.computers[0].id, memory: state.computers[0].memory}));
     const got = await name.inputValue(); if (got !== 'half a na') throw new Error('what was typed became: ' + got);
   }},
   // Without a link: first only that it connects, later why not.
