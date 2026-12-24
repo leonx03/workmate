@@ -549,6 +549,11 @@ func TestAutoModeStillAsksForTheDesktop(t *testing.T) {
 	if err := c.a.Change("me", true, true, wire.Change{Folder: c.dir, Account: "c", What: wire.Always, Allow: "auto", To: wire.Yes}); err != nil {
 		t.Fatal(err)
 	}
+	for _, what := range []string{wire.Net, wire.Push} { // it does not count with one on ask
+		if err := c.a.Change("me", true, true, wire.Change{Folder: c.dir, Account: "c", What: what, To: wire.Yes}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if !c.a.auto(c.a.works.get(c.id)) {
 		t.Fatal("it is not in auto mode")
 	}
@@ -722,7 +727,30 @@ func TestNoRuleForFewerQuestionsLetsATaskStart(t *testing.T) {
 	if w := c.a.works.get(c.id); !c.a.free(w) || !c.a.auto(w) || !c.a.hasAll(w) {
 		t.Fatal("not all commands go on by themselves")
 	}
-	for number := 1; number <= 2; number++ { // the first yes is not kept for the second
+	refuses := folder(t, c.home, "refuses")
+	linkDirect(t, c.a, refuses)
+	if err := c.a.Change("me", true, false, wire.Change{Folder: refuses, Account: "c", What: wire.Desk, To: wire.Asks}); err != nil {
+		t.Fatal(err)
+	}
+	there := c.session(c.phone, c.a, refuses, "c")
+	if err := c.a.mayDesk(c.a.works.get(there)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.a.Change("me", true, false, wire.Change{Folder: refuses, Account: "c", What: wire.Who, To: wire.No}); err != nil {
+		t.Fatal(err)
+	}
+	for number := 1; number <= 4; number++ { // no yes is kept for the next one
+		if number == 3 { // the setting of the computer gives no more than those
+			if err := c.a.SetMode(wire.ModeAuto); err != nil {
+				t.Fatal(err)
+			}
+			if w := c.a.works.get(c.id); c.a.mode() != wire.ModeAuto || !c.a.Config().Chosen || !c.a.free(w) {
+				t.Fatal("agents do not go on by themselves")
+			}
+		}
+		if got := get(t, c.use(there, map[string]any{"do": "start", "program": "notes", "task": "fill in a field"})); got.ok || !strings.Contains(got.text, "this account may not work") {
+			t.Errorf("%d: where the account may not work: %+v", number, got)
+		}
 		out := c.use(c.id, map[string]any{"do": "start", "program": "notes", "task": "fill in a field"})
 		q := c.ask(c.phone, c.id, number)
 		if len(q.Kinds) != 0 || c.m.running() != 0 {
@@ -743,6 +771,14 @@ func TestNoRuleForFewerQuestionsLetsATaskStart(t *testing.T) {
 	}
 	if n := len(c.m.done()); n != 0 {
 		t.Errorf("%d steps", n)
+	}
+	// The setting lets every account work everywhere, but none use the desktop.
+	fresh := folder(t, c.home, "fresh")
+	linkDirect(t, c.a, fresh)
+	for _, w := range []work{c.a.works.get(there), {Folder: fresh, Account: "c", Place: wire.Direct}, {Folder: c.dir, Account: "o", Place: wire.Direct}} {
+		if err := c.a.mayDesk(w); err == nil || !strings.Contains(err.Error(), "did not let this account") {
+			t.Errorf("%s in %s: %v", w.Account, w.Folder, err)
+		}
 	}
 	// Who may leave the sandbox gets commands on this computer, not its desktop.
 	w := c.a.works.get(c.id)

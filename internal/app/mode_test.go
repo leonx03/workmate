@@ -63,6 +63,23 @@ func hasAll(t *testing.T) (a *App, dir string) {
 	return a, dir
 }
 
+type expected struct {
+	command string
+	want    []string // go on by themselves, ask first, only in the sandbox
+}
+
+func commands(t *testing.T) (out []expected) {
+	for _, line := range strings.Split(strings.ReplaceAll(modes, "\r\n", "\n"), "\n") {
+		if says, command, ok := strings.Cut(line, " | "); ok && !strings.HasPrefix(line, "#") {
+			out = append(out, expected{command, strings.Fields(says)})
+		}
+	}
+	if len(out) < 40 {
+		t.Errorf("only %d commands", len(out))
+	}
+	return out
+}
+
 func runIn(a *App, session, command string) string {
 	return a.decide(session, agent.Action{What: wire.Run, Command: command})
 }
@@ -72,14 +89,11 @@ func TestWhoHasItAllGoesOn(t *testing.T) {
 	folder(t, filepath.Dir(dir), ".ssh")
 	let(t, a, wire.Change{Folder: dir, Account: "c", What: wire.Who, To: wire.Yes})
 	a.works.change("asks", func(w *work) { *w = work{Folder: dir, Account: "c", Place: wire.Direct} })
-	n := 0
-	for _, line := range strings.Split(strings.ReplaceAll(modes, "\r\n", "\n"), "\n") {
-		says, command, ok := strings.Cut(line, " | ")
-		if !ok || strings.HasPrefix(line, "#") {
-			continue
-		}
-		n++
-		want := strings.Fields(says)
+	if got := runIn(a, "here", "rm -rf ~/elsewhere"); got != wire.Yes {
+		t.Errorf("deleting: %s", got)
+	}
+	for _, x := range commands(t) {
+		command, want := x.command, x.want
 		for session, i := range map[string]int{"here": 0, "copy": 0, "asks": 1, "box": 2} {
 			act := agent.Action{What: wire.Run, Command: command}
 			got := a.decide(session, act)
@@ -96,14 +110,195 @@ func TestWhoHasItAllGoesOn(t *testing.T) {
 			}
 		}
 	}
-	if n < 40 {
-		t.Errorf("only %d commands", n)
-	}
 	// It depends on where the session is: a push that names nothing.
 	for _, c := range []string{"git push", "git push origin HEAD", "git push -u origin HEAD", "git add . && git commit -m x && git push", `git push -u origin "$(git branch --show-current)"`, "git push origin $(git rev-parse --abbrev-ref HEAD)", `B=$(git branch --show-current) && git push -u origin "$B"`} {
 		if here, copy := runIn(a, "here", c), runIn(a, "copy", c); here != wire.Asks || copy != wire.Yes {
 			t.Errorf("%s: on main %s, in a copy %s", c, here, copy)
 		}
+	}
+}
+
+// The same under each choice, where nobody set anything for a folder or an
+// account.
+func TestTheCommandsUnderEachChoice(t *testing.T) {
+	a, home := newApp(t)
+	dir := project(t, "me/shop", home, "work")
+	folder(t, home, ".ssh")
+	copy := filepath.Join(dir, ".workmate", "one")
+	gitIn(t, dir, "worktree", "add", "-q", "-b", "workmate/abc", copy)
+	a.LinkFolder(dir)
+	sessionOf(a, "here", "c", dir, wire.Direct)
+	sessionOf(a, "copy", "c", dir, wire.Direct)
+	a.works.change("copy", func(w *work) { w.Dir, w.Branch = copy, "workmate/abc" })
+	sessionOf(a, "box", "c", dir, wire.Sandbox)
+	for i, mode := range []string{wire.ModeAuto, wire.ModeAsk, wire.ModeSandbox} {
+		if err := a.SetMode(mode); err != nil {
+			t.Fatal(err)
+		}
+		if mode == wire.ModeAsk { // a person started both
+			let(t, a, wire.Change{Folder: dir, What: wire.Direct, To: wire.Yes}, wire.Change{Folder: dir, Account: "c", What: wire.Who, To: wire.Yes})
+		}
+		for _, x := range commands(t) {
+			want := map[string]string{"here": x.want[i], "copy": x.want[i], "box": x.want[2]}
+			switch mode {
+			case wire.ModeAsk: // the sandbox is as it was before there was a setting
+				want["box"] = "goes"
+			case wire.ModeSandbox: // nothing runs directly on the computer
+				want["here"], want["copy"] = "refused", "refused"
+			}
+			for session, want := range want {
+				if got := runIn(a, session, x.command); got != answers[want] {
+					t.Errorf("%s, %s: %s, want %s: %s", mode, session, got, want, x.command)
+				}
+			}
+		}
+		if mode == wire.ModeAsk {
+			let(t, a, wire.Change{Folder: dir, What: wire.Rules})
+		}
+	}
+}
+
+// A push where that is never allowed is refused.
+func TestAPushThatIsNeverAllowed(t *testing.T) {
+	a, dir := hasAll(t)
+	let(t, a, wire.Change{Folder: dir, Account: "o", What: wire.Push, To: wire.No})
+	for _, mode := range []string{"", wire.ModeAuto, wire.ModeAsk} {
+		if mode != "" {
+			if err := a.SetMode(mode); err != nil {
+				t.Fatal(err)
+			}
+			let(t, a, wire.Change{Folder: dir, Account: "o", What: wire.Who, To: wire.Yes})
+		}
+		for _, c := range []string{"git push", "git push origin x", "git add . && git commit -m x && git push", "gh pr merge 3"} {
+			act := agent.Action{What: wire.Run, Command: c}
+			if got := a.decide("here", act); got != wire.No {
+				t.Errorf("%q: %s: %s", mode, got, c)
+			}
+			if why := a.why("here", act); why != whyNever {
+				t.Errorf("%q: it says %q: %s", mode, why, c)
+			}
+		}
+		if got := runIn(a, "here", "git commit -m x"); got != wire.Yes {
+			t.Errorf("%q: a commit: %s", mode, got)
+		}
+	}
+	if err := a.SetMode(wire.ModeSandbox); err != nil || runIn(a, "box", "git push") != wire.Yes {
+		t.Error("in the sandbox there is no sign-in to push with, so it goes", err)
+	}
+}
+
+// The question about a place with sign-ins ends when a person confirms the
+// setting, and not before.
+func TestAClosedPlaceAsksUntilTheClick(t *testing.T) {
+	a, dir, run := direct(t)
+	folder(t, filepath.Dir(dir), ".ssh")
+	a.keep(func(c *Config) { c.Mode = wire.ModeAuto })
+	let(t, a, onward(dir)...)
+	if got := []string{run("cat ~/.ssh/config"), run("cat x")}; got[0] != wire.Asks || got[1] != wire.Yes {
+		t.Errorf("before: %q", got)
+	}
+	if err := a.SetMode(wire.ModeAuto); err != nil {
+		t.Fatal(err)
+	}
+	if got := run("cat ~/.ssh/config"); got != wire.Yes {
+		t.Errorf("after: %s", got)
+	}
+	// The file tools keep out of it.
+	if got := a.decide("s", agent.Action{What: "Read", Paths: []string{filepath.Join(filepath.Dir(dir), ".ssh", "config")}}); got != wire.No {
+		t.Errorf("reading it: %s", got)
+	}
+}
+
+// Folder p is only for account a, and q asks for a and b.
+func TestAFolderWithARuleOfItsOwn(t *testing.T) {
+	a, home := closedTo(t)
+	w := filepath.Join(home, "work")
+	p, q, elsewhere := filepath.Join(w, "p"), filepath.Join(w, "q"), folder(t, home, "elsewhere")
+	for _, d := range []string{p, q, elsewhere} {
+		put1(t, filepath.Join(d, "x.txt"), "x")
+	}
+	sessionOf(a, "a in p", "a", p, wire.Direct)
+	sessionOf(a, "a", "a", w, wire.Direct)
+	sessionOf(a, "b", "b", w, wire.Direct)
+	run := func(c string) agent.Action { return agent.Action{What: wire.Run, Command: c} }
+	file := func(what, dir string) agent.Action {
+		return agent.Action{What: what, Paths: []string{filepath.Join(dir, "x.txt")}}
+	}
+	at := filepath.ToSlash(p) + "/x.txt"
+	for _, x := range []struct {
+		session, what string
+		act           agent.Action
+		want          string // go on by themselves
+		first         string // ask first
+	}{
+		{"a in p", "a command", run("./x $(y)"), "goes", "asks"},
+		{"a in p", "a file elsewhere", file(wire.Write, elsewhere), "goes", "asks"},
+		{"a in p", "a file in the folder around it", file(wire.Write, w), "goes", "asks"},
+		{"a in p", "a file in q", file(wire.Write, q), "asks", "asks"},
+		{"b", "reading in p", file("Read", p), "refused", "refused"},
+		{"b", "changing in p", file(wire.Write, p), "refused", "refused"},
+		{"b", "the path of a file in p", run("cat " + at), "refused", "refused"},
+		{"b", "a shorter path", run("cat p/x.txt"), "refused", "refused"},
+		{"b", "after a cd", run("cd p && cat x.txt"), "refused", "refused"},
+		{"b", "with another command", run("ls; git -C p status"), "refused", "refused"},
+		{"b", "a script that opens it by itself", run("./reads-p.sh"), "goes", "asks"},
+		{"b", "a message with the path", run(`git commit -m "` + at + `"`), "goes", "asks"},
+		{"b", "q by its path", run("ls q"), "asks", "asks"},
+		{"a", "reading in p", file("Read", p), "goes", "goes"},
+		{"a", "changing in p", file(wire.Write, p), "goes", "goes"},
+		{"a", "p by its path", run("cat p/x.txt"), "goes", "asks"},
+		{"a", "q by its path", run("cat q/x.txt"), "asks", "asks"},
+	} {
+		for _, mode := range []string{wire.ModeAuto, wire.ModeAsk} {
+			want := x.want
+			if mode == wire.ModeAsk {
+				want = x.first
+			}
+			a.SetMode(mode)
+			if mode == wire.ModeAsk { // a person let these sessions begin there
+				let(t, a, wire.Change{Folder: w, What: wire.Direct, To: wire.Yes}, wire.Change{Folder: w, Account: "a", What: wire.Who, To: wire.Yes}, wire.Change{Folder: w, Account: "b", What: wire.Who, To: wire.Yes})
+			}
+			if got := a.decide(x.session, x.act); got != answers[want] {
+				t.Errorf("%s: %s, %s: %s, want %s (%s)", mode, x.session, x.what, got, want, a.why(x.session, x.act))
+			}
+			if mode == wire.ModeAsk {
+				let(t, a, wire.Change{Folder: w, What: wire.Rules})
+			}
+		}
+	}
+}
+
+// A folder that asks can be let go for the session, and not for good.
+func TestAFolderThatAsksForTheSession(t *testing.T) {
+	a, home := closedTo(t)
+	w := filepath.Join(home, "work")
+	q := filepath.Join(w, "q")
+	put1(t, filepath.Join(q, "x.txt"), "x")
+	sessionOf(a, "a", "a", w, wire.Direct)
+	write := agent.Action{What: wire.Write, Paths: []string{filepath.Join(q, "x.txt")}}
+	for _, act := range []agent.Action{write, {What: wire.Run, Command: "cat q/x.txt"}} {
+		if got := a.kindsOf("a", act); !slices.Equal(got, []string{kinds.Folder + q}) {
+			t.Errorf("it offers %q", got)
+		}
+		if why := a.why("a", act); !strings.Contains(why, "a rule of its own") || !strings.Contains(why, q) {
+			t.Errorf("it says %q", why)
+		}
+	}
+	if err := a.Change("me", true, false, wire.Change{Folder: w, Account: "a", What: wire.Always, Allow: kinds.Folder + q, To: wire.Yes}); err == nil {
+		t.Error("for good")
+	}
+	a.works.change("a", func(w *work) { w.Allow = []string{"a " + kinds.Folder + q} })
+	if a.decide("a", write) != wire.Yes || runIn(a, "a", "cat q/x.txt") != wire.Yes || a.decide("a", agent.Action{What: "Read", Paths: write.Paths}) != wire.Yes {
+		t.Error("it asks after a yes for the session")
+	}
+	sessionOf(a, "other", "a", w, wire.Direct)
+	if a.decide("other", write) != wire.Asks {
+		t.Error("the yes counts for another session")
+	}
+	// A yes for the session is not more than a no that comes later.
+	let(t, a, wire.Change{Folder: q, Account: "a", What: wire.Who, To: wire.No})
+	if a.decide("a", write) != wire.No || runIn(a, "a", "cat q/x.txt") != wire.No {
+		t.Error("the yes for the session counts after a no")
 	}
 }
 
@@ -327,30 +522,30 @@ func TestAPushInAnotherFolder(t *testing.T) {
 	}
 }
 
-// Whoever lacks one part keeps what there was, and nobody gets more.
-func TestWithoutOnePartNothingChanges(t *testing.T) {
+// Whoever lacks one part does not go on.
+func TestWithoutOnePartItAsks(t *testing.T) {
 	a, dir := hasAll(t)
 	secret := put1(t, filepath.Join(dir, "x.txt"), "plum")
 	for name, x := range map[string]struct {
-		off                     wire.Change
-		status, publish, merges string
+		off  wire.Change
+		want string
 	}{
-		"auto mode":      {always(dir, kinds.Auto, wire.No), wire.Yes, wire.Yes, wire.Yes},
-		"all commands":   {always(dir, kinds.Any, wire.No), wire.Yes, wire.Asks, wire.Asks},
-		"the internet":   {wire.Change{Folder: dir, Account: "o", What: wire.Net, To: wire.Asks}, wire.Yes, wire.Yes, wire.Yes},
-		"pushing":        {wire.Change{Folder: dir, Account: "o", What: wire.Push, To: wire.Asks}, wire.Yes, wire.Yes, wire.Asks},
-		"commands":       {wire.Change{Folder: dir, Account: "o", What: wire.Run, To: wire.Asks}, wire.Yes, wire.Asks, wire.Asks},
-		"changing files": {wire.Change{Folder: dir, Account: "o", What: wire.Write, To: wire.Asks}, wire.Yes, wire.Asks, wire.Asks},
-		"direct work":    {wire.Change{Folder: dir, What: wire.Direct, To: wire.No}, wire.No, wire.No, wire.No},
+		"auto mode":      {always(dir, kinds.Auto, wire.No), wire.Asks},
+		"all commands":   {always(dir, kinds.Any, wire.No), wire.Asks},
+		"the internet":   {wire.Change{Folder: dir, Account: "o", What: wire.Net, To: wire.Asks}, wire.Asks},
+		"pushing":        {wire.Change{Folder: dir, Account: "o", What: wire.Push, To: wire.Asks}, wire.Asks},
+		"commands":       {wire.Change{Folder: dir, Account: "o", What: wire.Run, To: wire.Asks}, wire.Asks},
+		"changing files": {wire.Change{Folder: dir, Account: "o", What: wire.Write, To: wire.Asks}, wire.Asks},
+		"direct work":    {wire.Change{Folder: dir, What: wire.Direct, To: wire.No}, wire.No},
 	} {
 		let(t, a, all(dir, "o")...)
 		if !a.hasAll(a.works.get("box")) {
 			t.Fatal("it does not have it all")
 		}
 		let(t, a, x.off)
-		for c, want := range map[string]string{"git status": x.status, "npm publish": x.publish, "gh pr merge 3": x.merges} {
-			if got := runIn(a, "here", c); got != want {
-				t.Errorf("without %s: %s, want %s: %s", name, got, want, c)
+		for _, c := range []string{"git status", "npm publish", "gh pr merge 3"} {
+			if got := runIn(a, "here", c); got != x.want {
+				t.Errorf("without %s: %s, want %s: %s", name, got, x.want, c)
 			}
 		}
 		if a.hasAll(a.works.get("box")) {
@@ -360,15 +555,17 @@ func TestWithoutOnePartNothingChanges(t *testing.T) {
 		if got := a.call("box", "read_outside", in); got.OK {
 			t.Errorf("without %s the sandbox reads the folder: %s", name, got.Text)
 		}
-		if got := runIn(a, "box", "npm publish"); got == wire.Asks && x.off.What != wire.Run && x.off.What != wire.Write {
+		if got := runIn(a, "box", "npm publish"); got == wire.Asks && x.off.What != wire.Run && x.off.What != wire.Write && name != "auto mode" {
 			t.Errorf("without %s the sandbox asks for a release", name)
 		}
 	}
 	// A model that came later asks first, so it does not have it all.
 	let(t, a, all(dir, "o")...)
 	a.keep(func(c *Config) { c.Folders[0].Known = map[string][]string{"o": {"m-1"}} })
-	if a.works.change("here", func(w *work) { w.Real = "m-2" }); a.hasAll(a.works.get("here")) {
-		t.Error("a model that came later")
+	a.works.change("box", func(w *work) { w.Real = "m-2" })
+	in, _ := json.Marshal(map[string]string{"path": filepath.FromSlash(secret), "reason": "x"})
+	if got := a.call("box", "read_outside", in); got.OK {
+		t.Errorf("a model that came later reads the folder: %s", got.Text)
 	}
 }
 

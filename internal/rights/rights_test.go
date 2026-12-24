@@ -50,7 +50,8 @@ func TestWhatIsWider(t *testing.T) {
 
 func TestWhatCannotBe(t *testing.T) {
 	for _, c := range []wire.Change{
-		{Folder: "/a", What: wire.Who, Account: "x", To: ""},
+		{Folder: "/a", What: wire.Who, To: ""},
+		{Folder: "/a", What: wire.Link, To: ""},
 		{Folder: "/a", What: wire.Write, Account: "x", To: "always"},
 		{Folder: "/a", What: "everything", Account: "x", To: wire.Yes},
 		{Folder: "/a", What: wire.Direct, To: wire.Asks},
@@ -133,28 +134,6 @@ func TestAProjectForEveryAccount(t *testing.T) {
 	up, _, _ := Apply(from, always("/a", "", "land me/shop", wire.Yes))
 	if _, wider, _ := Apply(up, wire.Change{Folder: "/a/b", What: wire.Link, To: wire.No}); wider {
 		t.Error("taking own rules away gives more")
-	}
-}
-
-func TestHasAll(t *testing.T) {
-	f := func(change func(*wire.Folder, *wire.Rule)) *wire.Folder {
-		r := wire.Rule{Write: wire.Yes, Run: wire.Yes, Net: wire.Yes, Push: wire.Yes}
-		f := &wire.Folder{Path: "/a", Direct: true, Always: map[string][]string{"x": {"*", "auto"}}, Models: map[string]map[string]string{}}
-		change(f, &r)
-		f.Who = map[string]wire.Rule{"x": r}
-		return f
-	}
-	if !HasAll(f(func(*wire.Folder, *wire.Rule) {}), "x", "m") || HasAll(f(func(*wire.Folder, *wire.Rule) {}), "y", "m") || HasAll(nil, "x", "m") {
-		t.Error("all of it, another account, or no folder")
-	}
-	for what, change := range map[string]func(*wire.Folder, *wire.Rule){
-		"direct work": func(f *wire.Folder, _ *wire.Rule) { f.Direct = false }, "auto mode": func(f *wire.Folder, _ *wire.Rule) { f.Always["x"] = []string{"*"} }, "all commands": func(f *wire.Folder, _ *wire.Rule) { f.Always["x"] = []string{"auto"} },
-		"working there": func(_ *wire.Folder, r *wire.Rule) { r.Use = wire.Asks }, "files": func(_ *wire.Folder, r *wire.Rule) { r.Write = wire.Asks }, "commands": func(_ *wire.Folder, r *wire.Rule) { r.Run = wire.Asks }, "the internet": func(_ *wire.Folder, r *wire.Rule) { r.Net = wire.No }, "pushing": func(_ *wire.Folder, r *wire.Rule) { r.Push = "" },
-		"this model": func(f *wire.Folder, _ *wire.Rule) { f.Models["x"] = map[string]string{"m": wire.Asks} },
-	} {
-		if HasAll(f(change), "x", "m") {
-			t.Errorf("without %s", what)
-		}
 	}
 }
 

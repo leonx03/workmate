@@ -32,7 +32,8 @@ func levels(t *testing.T, a *App, dir string, to map[string]string) {
 func TestAllCommandsMeansAll(t *testing.T) {
 	a, dir, _ := direct(t)
 	home := filepath.Dir(dir)
-	levels(t, a, dir, map[string]string{wire.Write: wire.Yes, wire.Run: wire.Yes, wire.Push: wire.Yes})
+	levels(t, a, dir, map[string]string{wire.Write: wire.Yes, wire.Run: wire.Yes, wire.Net: wire.Yes, wire.Push: wire.Yes})
+	gitIn(t, dir, "init", "-q", "-b", "x")
 	key := put1(t, filepath.Join(home, ".ssh", "id"), "x")
 	outside := put1(t, filepath.Join(home, "elsewhere", "x.txt"), "x")
 	shutOut := put1(t, filepath.Join(home, "shut", "x.txt"), "x")
@@ -54,8 +55,8 @@ func TestAllCommandsMeansAll(t *testing.T) {
 		off, on string
 	}{
 		{"a command", run("./anything $(x)"), wire.Asks, wire.Yes},
-		{"a merge", run("gh pr merge 3"), wire.Asks, wire.Yes},
-		{"a merge in PowerShell", power("gh pr merge 3 --squash"), wire.Asks, wire.Yes},
+		{"a merge", run("gh pr merge 3"), wire.Asks, wire.Asks},
+		{"a merge in PowerShell", power("gh pr merge 3 --squash"), wire.Asks, wire.Asks},
 		{"a closed place", run("cat ~/.ssh/id"), wire.Asks, wire.Yes},
 		{"a closed place by its path", run("cat " + key), wire.Asks, wire.Yes},
 		{"a push", run("git push"), wire.Asks, wire.Yes},
@@ -122,7 +123,7 @@ func TestAllCommandsGivesNoOtherRights(t *testing.T) {
 	if err := a.Change("phone", false, false, always(dir, kinds.Any, wire.Yes)); err != errWider {
 		t.Errorf("the switch from a phone: %v", err)
 	}
-	if err := a.Change("me", true, false, always(dir, kinds.Any, wire.Yes)); err != nil {
+	if err := a.Change("me", true, false, append(onward(dir), always(dir, kinds.Any, wire.Yes))...); err != nil {
 		t.Fatal(err)
 	}
 	expect := func(what string, want map[string]string) {
@@ -133,10 +134,10 @@ func TestAllCommandsGivesNoOtherRights(t *testing.T) {
 			}
 		}
 	}
-	for _, push := range []string{wire.Asks, wire.No} {
-		levels(t, a, dir, map[string]string{wire.Push: push})
-		expect("pushing on "+push, map[string]string{"git push": wire.Asks, "gh pr merge 3": wire.Asks, "git status": wire.Yes, "git status; echo push": wire.Yes})
-	}
+	levels(t, a, dir, map[string]string{wire.Push: wire.Asks})
+	expect("pushing on ask", map[string]string{"git push": wire.Asks, "gh pr merge 3": wire.Asks, "git status": wire.Asks})
+	levels(t, a, dir, map[string]string{wire.Push: wire.No})
+	expect("pushing on no", map[string]string{"git push": wire.No, "gh pr merge 3": wire.No, "git status": wire.Yes, "git status; echo push": wire.Yes})
 	levels(t, a, dir, map[string]string{wire.Push: wire.Yes})
 	outside := filepath.Join(filepath.Dir(dir), "x")
 	writes := agent.Action{What: wire.Write, Paths: []string{outside}}
@@ -173,7 +174,7 @@ func TestAllCommandsGivesNoOtherRights(t *testing.T) {
 	wrote := notesServer(t, a, nil)
 	before, _ := json.Marshal(a.Config().Folders)
 	for tool, in := range map[string]string{
-		"propose_setup": `{"reason":"x","changes":[{"what":"net","to":"yes"}]}`,
+		"propose_setup": `{"reason":"x","changes":[{"what":"push","to":"no"}]}`,
 		"propose_note":  `{"kind":"instructions","text":"x","reason":"x"}`,
 	} {
 		if got := a.call("s", tool, json.RawMessage(in)); got.OK || !strings.Contains(got.Text, "did not approve") {
@@ -220,6 +221,8 @@ func TestMergingWithAllCommands(t *testing.T) {
 	a.opt.Client = hs.Client()
 	a.keep(func(c *Config) { c.Server = strings.TrimPrefix(hs.URL, "http://") })
 	a.opt.GitHub = &github.Client{URL: hs.URL, Token: func(context.Context) (string, error) { return "x", nil }}
+	let(t, a, wire.Change{Folder: dir, What: wire.Always, Allow: "land me/shop", To: wire.Yes})
+	levels(t, a, dir, map[string]string{wire.Net: wire.Yes})
 	for _, x := range []struct {
 		what, folder        string
 		on, onInner         bool
@@ -230,7 +233,7 @@ func TestMergingWithAllCommands(t *testing.T) {
 		{"on", dir, true, false, wire.Yes, wire.Yes, wire.Direct, true},
 		{"pushing asks", dir, true, true, wire.Asks, wire.Yes, wire.Direct, false},
 		{"pushing never", dir, true, true, wire.No, wire.Yes, wire.Direct, false},
-		{"in the sandbox", dir, true, true, wire.Yes, wire.Yes, wire.Sandbox, false},
+		{"in the sandbox", dir, true, true, wire.Yes, wire.Yes, wire.Sandbox, true},
 		{"a deeper folder without the switch", inner, true, false, wire.Yes, wire.Yes, wire.Direct, false},
 		{"a deeper folder where pushing asks", inner, true, true, wire.Yes, wire.Asks, wire.Direct, false},
 		{"a deeper folder with both", inner, true, true, wire.Yes, wire.Yes, wire.Direct, true},

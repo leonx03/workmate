@@ -16,7 +16,7 @@ import (
 // inAuto gives a session directly on the computer in auto mode, in its own copy.
 func inAuto(t *testing.T) (a *App, dir string, run func(command string) string) {
 	a, dir, run = direct(t)
-	if err := a.Change("me", true, false, always(dir, kinds.Auto, wire.Yes)); err != nil {
+	if err := a.Change("me", true, false, onward(dir)...); err != nil {
 		t.Fatal(err)
 	}
 	own := folder(t, dir, "copy")
@@ -90,7 +90,7 @@ func TestASkillOfTheSession(t *testing.T) {
 }
 
 func TestItsOwnOutput(t *testing.T) {
-	a, _, _ := inAuto(t)
+	a, work1, _ := inAuto(t)
 	home := filepath.Dir(a.opt.Dir)
 	temp := folder(t, home, "temp")
 	for _, name := range []string{"TMPDIR", "TEMP", "TMP"} {
@@ -118,6 +118,10 @@ func TestItsOwnOutput(t *testing.T) {
 	for _, p := range []string{saved, task} {
 		if got := do("Read", id, p); got != wire.Yes {
 			t.Errorf("the tool to read %s: %s", p, got)
+		}
+		let(t, a, always(work1, kinds.Auto, wire.No)) // else it reads everywhere
+		if got := do("Read", id, p); got != wire.Yes {
+			t.Errorf("the tool to read %s, without auto mode: %s", p, got)
 		}
 		for _, who := range []string{other, "", "..", "*"} {
 			if got := do("Read", who, p); got != wire.No {

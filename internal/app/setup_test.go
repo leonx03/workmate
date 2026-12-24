@@ -145,7 +145,7 @@ func TestReadingOutsideTheFolder(t *testing.T) {
 	}
 	a.LinkFolder(dir)
 	a.LinkFolder(inner)
-	a.Change("me", true, false, wire.Change{Folder: dir, Account: "c", What: wire.Who, To: wire.Yes}, wire.Change{Folder: dir, What: wire.Direct, To: wire.Yes})
+	a.Change("me", true, false, wire.Change{Folder: dir, Account: "c", What: wire.Who, To: wire.Yes}, wire.Change{Folder: inner, Account: "c", What: wire.Who, To: wire.Asks}, wire.Change{Folder: dir, What: wire.Direct, To: wire.Yes})
 	a.works.change("s", func(w *work) { *w = work{Folder: dir, Account: "c", Place: wire.Direct} })
 	a.works.change("own", func(w *work) { *w = work{Folder: dir, Account: "o", Place: wire.Direct} })
 	a.works.change("boxed", func(w *work) { *w = work{Folder: dir, Account: "c", Place: wire.Sandbox} })
@@ -301,7 +301,7 @@ func TestAFolderInsideAnother(t *testing.T) {
 	outer, inner := folder(t, home, "all"), folder(t, home, "all", "client")
 	a.LinkFolder(outer)
 	a.LinkFolder(inner)
-	a.Change("me", true, false, wire.Change{Folder: outer, Account: "c", What: wire.Who, To: wire.Yes})
+	a.Change("me", true, false, wire.Change{Folder: outer, Account: "c", What: wire.Who, To: wire.Yes}, wire.Change{Folder: inner, Account: "c", What: wire.Who, To: wire.Asks})
 	list := a.Config().Folders
 	if got := a.hidden(list, outer, "c", ""); !slices.Equal(got, []string{inner}) {
 		t.Errorf("hidden: %q", got)

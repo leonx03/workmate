@@ -126,10 +126,14 @@ func (a *App) models(account string) []string {
 }
 
 // remember keeps which models an account had when it got its yes, once that is
-// known. A model that comes later then asks first.
+// known. A model that comes later then asks first, unless a person chose that
+// agents go on by themselves.
 func (a *App) remember() {
 	a.setup.Lock()
 	defer a.setup.Unlock()
+	if cfg := a.Config(); cfg.Chosen && a.mode() != wire.ModeAsk {
+		return
+	}
 	now := rights.Clone(a.Config().Folders)
 	for i := range now {
 		a.know(&now[i], false)

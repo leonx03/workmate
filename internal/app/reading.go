@@ -213,7 +213,7 @@ func (a *App) hidden(list []wire.Folder, folder, account, model string) []string
 	own := a.own(account)
 	out := []string{}
 	for _, f := range list {
-		if _, set := f.Who[account]; own && !set || f.Path == folder || !within(folder, f.Path) {
+		if own && rights.JustAsks(list, &f, account) || f.Path == folder || !within(folder, f.Path) {
 			continue
 		}
 		if rights.Level(&f, account, model) != wire.Yes {

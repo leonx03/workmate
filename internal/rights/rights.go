@@ -86,14 +86,15 @@ func covers(a, b wire.Folder) bool {
 	delete(ids, "") // what counts for a project counts in every folder
 	for id := range ids {
 		was, r := Of(&a, id), Of(&b, id)
-		if more(&a, &b, id) {
+		if more(&a, &b, id) || GoesOn(&b, id) && !GoesOn(&a, id) {
 			return false
 		}
 		if slices.ContainsFunc(b.Always[id], func(k string) bool { return !slices.Contains(a.Always[id], k) }) {
 			return false
 		}
 		for what := range names {
-			if x := *field(&r, what); Least(*field(&was, what), x) != x {
+			x := *field(&r, what)
+			if x = Least(x, x); Least(*field(&was, what), x) != x { // what is not a level counts as no
 				return false
 			}
 		}
@@ -114,7 +115,10 @@ func Clone(list []wire.Folder) []wire.Folder {
 		for id, list := range f.Always {
 			out[i].Always[id] = slices.Clone(list)
 		}
-		out[i].Off = maps.Clone(f.Off)
+		out[i].Off, out[i].Set = maps.Clone(f.Off), maps.Clone(f.Set)
+		for id, list := range f.Set {
+			out[i].Set[id] = slices.Clone(list)
+		}
 		out[i].Models, out[i].Known = map[string]map[string]string{}, maps.Clone(f.Known)
 		for id, m := range f.Models {
 			out[i].Models[id] = maps.Clone(m)
@@ -147,17 +151,27 @@ func field(r *wire.Rule, what string) *string {
 	return map[string]*string{wire.Write: &r.Write, wire.Run: &r.Run, wire.Net: &r.Net, wire.Push: &r.Push, wire.Desk: &r.Desk}[what]
 }
 
+// loose are the things that a person can let follow the setting again.
+var loose = append([]string{wire.Others, wire.Place, wire.Rules}, marks...)
+
 // Apply returns the list after a change, and whether that gives anyone more
-// than before.
+// than before. What a person sets gets a mark. A yes that was one already does
+// not: it would stay when the setting allows less. The rest of the list is for
+// Fill.
 func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, err error) {
 	out = Clone(list)
 	f := Find(out, c.Folder)
 	yes := c.To == wire.Yes
-	if !yes && c.To != wire.No && (c.To != wire.Asks || c.What != wire.Who && field(&wire.Rule{}, c.What) == nil) && (c.To != "" || c.What != wire.Who || c.Model == "") {
+	right := c.What == wire.Who || field(&wire.Rule{}, c.What) != nil
+	follows := c.To == "" && slices.Contains(loose, c.What)
+	if !yes && c.To != wire.No && (c.To != wire.Asks || !right) && !follows || !follows && slices.Contains([]string{wire.Auto, wire.Place, wire.Rules}, c.What) {
 		return nil, false, fmt.Errorf("%q cannot be set to %q", c.What, c.To)
 	}
 	if yes && c.What == wire.Desk {
 		return nil, false, errors.New("the desktop is only used after a question")
+	}
+	if c.Account == "" && (right || c.What == wire.Auto) {
+		return nil, false, errors.New("which account?")
 	}
 	if c.What == wire.Link {
 		switch {
@@ -167,6 +181,7 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 			return append(out, wire.Folder{Path: c.Folder, Sandbox: true, Who: map[string]wire.Rule{}}), true, nil
 		case !yes && f != nil:
 			// Then the rights of the folder around it count, if there is one.
+			handDown(out, f)
 			was := *f
 			out = slices.DeleteFunc(out, func(f wire.Folder) bool { return f.Path == c.Folder })
 			up := Around(out, c.Folder)
@@ -179,7 +194,26 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 	if f == nil {
 		return nil, false, errors.New("this folder is not linked: " + c.Folder)
 	}
+	if follows && c.Model == "" {
+		wider = let(f, c)
+		if c.What == wire.Rules { // those for one model go by the folder around it, too
+			models := map[string]map[string]string{}
+			if up := outward(out, f); len(up) > 0 {
+				models = Clone([]wire.Folder{*up[0]})[0].Models
+			}
+			if !sameModels(f.Models, models) {
+				f.Models, wider = models, true
+			}
+		}
+		return out, wider, nil
+	}
 	switch c.What {
+	case wire.Others:
+		if yes {
+			reserve(f)
+		} else {
+			wider = let(f, c)
+		}
 	case wire.Repo:
 		// Agents see what is in a repository, so a new one gives them more.
 		i := slices.IndexFunc(f.Repos, func(r string) bool { return strings.EqualFold(r, c.Repo) })
@@ -209,13 +243,26 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 		} else if !yes && had {
 			f.Always[c.Account] = slices.DeleteFunc(f.Always[c.Account], func(k string) bool { return k == c.Allow })
 		}
+		// Commands directly on the computer go on with auto alone. All of them is
+		// that as well, and also deletes without a question.
+		if on := level(f, c.Account, wire.Auto) == wire.Yes; c.Allow == kinds.Any && !(yes && on) || c.Allow == kinds.Auto && !(yes && had) {
+			wider = wider || yes && !on
+			set(f, c.Account, wire.Auto, c.To)
+			mark(f, c.Account, wire.Auto)
+		}
 	case wire.Sandbox:
 		// Without the sandbox, work that had a wall would lose it.
 		wider = !yes && f.Sandbox
-		f.Sandbox = yes
+		if same := yes && f.Sandbox; !same {
+			f.Sandbox = yes
+			markPlace(f)
+		}
 	case wire.Direct:
 		wider = yes && !f.Direct
-		f.Direct = yes
+		if same := yes && f.Direct; !same {
+			f.Direct = yes
+			markPlace(f)
+		}
 	case wire.VPN:
 		wider = !yes && !f.NoVPN
 		f.NoVPN = !yes
@@ -235,6 +282,9 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 			f.Who[c.Account] = tidy(Of(f, c.Account))
 		} else {
 			r, in := f.Who[c.Account]
+			if !yes || !in || use(r) != wire.Yes {
+				mark(f, c.Account, wire.Who)
+			}
 			if !in && yes {
 				r = Default
 			} else if !in {
@@ -253,6 +303,9 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 			return nil, false, fmt.Errorf("unknown right %q", c.What)
 		}
 		wider = Least(*level, c.To) != c.To
+		if top := most(c.What); c.To != top || *level != top {
+			mark(f, c.Account, c.What)
+		}
 		*level = c.To
 		f.Who[c.Account] = tidy(r)
 	}
@@ -260,6 +313,14 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 		return nil, false, errors.New("a folder needs the sandbox, direct work, or both; unlink it to stop all work there")
 	}
 	return out, wider, nil
+}
+
+// most is the highest level that something can have.
+func most(what string) string {
+	if what == wire.Desk {
+		return wire.Asks
+	}
+	return wire.Yes
 }
 
 // tidy leaves out what is the same as nothing.
@@ -270,6 +331,35 @@ func tidy(r wire.Rule) wire.Rule {
 	return r
 }
 
+// let takes away what a person set in a folder, and reports whether something
+// was. That counts as more: the setting can give more than the rule did.
+func let(f *wire.Folder, c wire.Change) (was bool) {
+	switch c.What {
+	case wire.Rules:
+		was = len(f.Set) > 0
+		for id := range f.Set {
+			unmark(f, id, marks...)
+		}
+		unmark(f, "", wire.Others)
+		unplace(f)
+	case wire.Place:
+		was = Marked(f, "", wire.Place)
+		unplace(f)
+	case wire.Others: // and each account that it kept out
+		was = Marked(f, "", wire.Others)
+		unmark(f, "", wire.Others)
+		for id := range f.Set {
+			if was && level(f, id, wire.Who) == wire.No {
+				unmark(f, id, wire.Who)
+			}
+		}
+	default:
+		was = Marked(f, c.Account, c.What)
+		unmark(f, c.Account, c.What)
+	}
+	return was
+}
+
 // Lands reports whether a person said for good, in any folder, that merging and
 // pushing to the main branch of a repository do not have to ask.
 func Lands(list []wire.Folder, repo string) bool {
@@ -278,18 +368,13 @@ func Lands(list []wire.Folder, repo string) bool {
 	})
 }
 
-// HasAll reports whether an account has it all in a folder: auto mode, all
-// commands, direct work, and a yes for working there and for each right.
-func HasAll(f *wire.Folder, account, model string) bool {
-	if f == nil || !f.Direct || Level(f, account, model) != wire.Yes || !slices.Contains(f.Always[account], kinds.Any) || !slices.Contains(f.Always[account], kinds.Auto) {
-		return false
-	}
-	r := Of(f, account)
-	return r.Write == wire.Yes && r.Run == wire.Yes && r.Net == wire.Yes && r.Push == wire.Yes
+// Same reports whether two lists say the same, also about what a person set.
+func Same(a, b []wire.Folder) bool {
+	return Alike(a, b) && slices.EqualFunc(a, b, func(f, g wire.Folder) bool { return same(f.Set, g.Set) })
 }
 
-// Same reports whether two lists say the same.
-func Same(a, b []wire.Folder) bool {
+// Alike reports whether two lists give the same rights.
+func Alike(a, b []wire.Folder) bool {
 	return slices.EqualFunc(a, b, func(f, g wire.Folder) bool {
 		return f.Path == g.Path && f.Root == g.Root && f.Sandbox == g.Sandbox && f.Direct == g.Direct && f.NoVPN == g.NoVPN && f.Local == g.Local && maps.Equal(f.Who, g.Who) &&
 			sameModels(f.Models, g.Models) && maps.EqualFunc(f.Known, g.Known, slices.Equal) && slices.Equal(f.Repos, g.Repos) && same(f.Always, g.Always)
@@ -337,9 +422,9 @@ func kind(k string) bool {
 func SayKind(k string) string {
 	switch k {
 	case kinds.Any:
-		return "every command directly on this computer, without a wall"
+		return "every command directly on this computer, without a wall, also one that deletes"
 	case kinds.Auto:
-		return "everything that would ask, except what is hard to undo (auto mode)"
+		return "commands directly on this computer, without a wall, and what else would ask (auto mode)"
 	case kinds.Write:
 		return "change files"
 	case kinds.Back:
@@ -348,7 +433,7 @@ func SayKind(k string) string {
 		return "search the web"
 	}
 	what, about, _ := strings.Cut(k, " ")
-	return map[string]string{"run": "commands that begin with ", "site": "read from ", "reach": "let commands in the sandbox use ", "tool": "use ",
+	return map[string]string{"folder": "work in ", "run": "commands that begin with ", "site": "read from ", "reach": "let commands in the sandbox use ", "tool": "use ",
 		"issues": "open and change issues in ", "pulls": "open and change pull requests in ", "comments": "write comments in ",
 		"labels": "put labels on and off in ", "people": "assign people and ask for reviews in ", "land": "merge, and push to the main branch, in "}[what] + about
 }
@@ -452,9 +537,27 @@ func Describe(old, now []wire.Folder, name func(id string) string) []string {
 					add(f.Path, "%s may %s: %s → %s", account(id), names[what], x, y)
 				}
 			}
+			for _, what := range marks { // what is the same now, but not when the setting changes
+				if x, y := Marked(was, id, what), Marked(&f, id, what); id != "" && x != y && level(was, id, what) == level(&f, id, what) {
+					add(f.Path, "%s: %s", account(id), stays(map[string]string{wire.Who: "work here", wire.Auto: "commands directly on this computer without a question"}[what]+names[what], level(&f, id, what), y))
+				}
+			}
+		}
+		if x, y := Marked(was, "", wire.Others), Marked(&f, "", wire.Others); x != y {
+			add(f.Path, "only these accounts may work here, and no later one: %s → %s", yesNo(x), yesNo(y))
+		}
+		if x, y := Marked(was, "", wire.Place), Marked(&f, "", wire.Place); x != y && f.Sandbox == was.Sandbox && f.Direct == was.Direct {
+			add(f.Path, "%s", stays("where sessions work", "as it is", y))
 		}
 	}
 	return out
+}
+
+func stays(what, level string, set bool) string {
+	if set {
+		return what + ": stays " + level + ", also when the setting changes"
+	}
+	return what + ": follows the setting again"
 }
 
 func use(r wire.Rule) string {
