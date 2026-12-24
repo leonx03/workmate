@@ -133,7 +133,9 @@ func TestALimitHoldsUntilItStartsAgain(t *testing.T) {
 	}
 	// Then nothing holds it any more.
 	n.srv.mu.Lock()
-	n.srv.spent[key][0].until = time.Now().Add(-time.Second)
+	for i := range n.srv.spent[key] {
+		n.srv.spent[key][i].until = time.Now().Add(-time.Second)
+	}
 	n.srv.mu.Unlock()
 	if h, ok := used(); ok {
 		t.Errorf("it started again: %+v", h)
@@ -227,5 +229,141 @@ func TestInWords(t *testing.T) {
 	}
 	if want := []string{"1 minute", "1 minute", "5 minutes", "1 hour", "2 hours and 10 minutes", "2 days and 2 hours"}; !slices.Equal(got, want) {
 		t.Errorf("%q", got)
+	}
+}
+
+// ledNet has a session that leads, on Automatic, and one that it gave work. The
+// one that leads is ready.
+func ledNet(t *testing.T) (n *net, pc, boss, kid string) {
+	n, pc, boss = spentNet(t, wire.Manager)
+	if _, err := n.ask(wire.Lead{Session: boss, Do: "start", Folder: "/w/a", Text: "work"}); err != "" {
+		t.Fatal(err)
+	}
+	n.end(boss, "")
+	for _, x := range n.srv.store.List() {
+		if x.Parent == boss {
+			kid = x.ID
+		}
+	}
+	return n, pc, boss, kid
+}
+
+// reports counts what a session heard of others.
+func (n *net) reports(id string) (count int) {
+	evs, err := n.srv.store.Events(id, 0, 0, 2000)
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	for _, ev := range evs {
+		if ev.Kind == wire.User && ev.By == "Workmate" {
+			count++
+		}
+	}
+	return count
+}
+
+// used says that a turn on an account ended on its limit.
+func (n *net) used(pc string, accounts ...string) {
+	for _, id := range accounts {
+		n.srv.ended(wire.Session{Computer: pc, Account: id, Model: "big"}, wire.Event{Kind: wire.Done, Text: hitLimit, At: time.Now().UnixMilli()})
+	}
+}
+
+func TestAReportLeavesAnAccountThatIsUsedUp(t *testing.T) {
+	n, _, boss, kid := ledNet(t)
+	n.end(kid, hitLimit)
+	if got := n.session(boss); got.Account != "d" || !got.Auto || n.reports(boss) != 1 {
+		t.Errorf("%s, %d reports", got.Account, n.reports(boss))
+	}
+}
+
+func TestAReportWaitsUntilAnAccountHasRoom(t *testing.T) {
+	n, pc, boss, kid := ledNet(t)
+	n.used(pc, "d")
+	n.end(kid, hitLimit)
+	news := func() {
+		l := n.srv.linkOf(pc)
+		n.srv.mu.Lock()
+		list := slices.Clone(l.hello.Accounts)
+		n.srv.mu.Unlock()
+		if got := n.do("pc", "key", "POST", "/api/app/accounts", list); got != 204 {
+			t.Fatal(got)
+		}
+	}
+	news()
+	if got := n.session(boss); n.reports(boss) != 0 || got.State != wire.Idle {
+		t.Fatalf("%d reports, %s", n.reports(boss), got.State)
+	}
+	n.srv.mu.Lock()
+	delete(n.srv.spent, seat{pc, "d"})
+	n.srv.mu.Unlock()
+	news()
+	news()
+	if got := n.session(boss); n.reports(boss) != 1 || got.Account != "d" {
+		t.Errorf("%d reports, with %s", n.reports(boss), got.Account)
+	}
+}
+
+// A report to a session at work waits there for its turn, with the same account.
+func TestAReportDoesNotMoveASessionAtWork(t *testing.T) {
+	n, pc, boss, kid := ledNet(t)
+	n.say(boss, "auto:claude", "big")
+	n.used(pc, "d")
+	n.end(kid, hitLimit)
+	if got := n.session(boss); got.Account != "c" || n.reports(boss) != 1 {
+		t.Errorf("%s, %d reports", got.Account, n.reports(boss))
+	}
+}
+
+func TestAMessageOfASessionLeavesAnAccountThatIsUsedUp(t *testing.T) {
+	n, pc, boss, kid := ledNet(t)
+	send := func() string {
+		_, err := n.ask(wire.Lead{Session: boss, Do: "send", To: kid, Text: "again"})
+		return err
+	}
+	// The one it started has one account, and stays there.
+	n.end(kid, "")
+	n.say(boss, "c", "big") // only while it works, it can give work
+	n.used(pc, "c")
+	if err := send(); err != "" || n.session(kid).Account != "c" {
+		t.Errorf("a fixed account: %s %s", n.session(kid).Account, err)
+	}
+	n.end(kid, "")
+	// A person puts it on Automatic.
+	if code, text := n.say(kid, "auto:claude", "big"); code != 204 {
+		t.Fatal(code, text)
+	}
+	n.end(kid, "")
+	n.used(pc, n.session(kid).Account)
+	was := n.session(kid).Account
+	n.srv.mu.Lock()
+	for _, other := range []string{"c", "d"} {
+		if other != was {
+			delete(n.srv.spent, seat{pc, other})
+		}
+	}
+	n.srv.mu.Unlock()
+	if err := send(); err != "" || n.session(kid).Account == was || !n.session(kid).Auto {
+		t.Errorf("on Automatic: %s after %s, %s", n.session(kid).Account, was, err)
+	}
+	n.end(kid, "")
+	n.used(pc, "c", "d")
+	last := n.session(kid).Last
+	if err := send(); !strings.Contains(err, "used up") || n.session(kid).Last != last {
+		t.Errorf("all used up: %q", err)
+	}
+	// An account that did not sign in for the sandbox is no way out here either.
+	now := n.session(kid).Account
+	n.srv.mu.Lock()
+	clear(n.srv.spent)
+	n.srv.mu.Unlock()
+	for _, other := range []string{"c", "d"} {
+		if other != now {
+			n.look(pc, other, func(a *wire.Account) { a.Sandbox = false })
+		}
+	}
+	n.used(pc, now)
+	if err := send(); !strings.Contains(err, "used up") {
+		t.Errorf("an account that cannot work there: %q", err)
 	}
 }

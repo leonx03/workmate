@@ -382,7 +382,10 @@ func (s *Server) leadSend(me wire.Session, l *link, x wire.Session, q wire.Lead)
 		return none, errors.New("this session is still at work; wait until it is finished, or stop it first")
 	}
 	// The model stays: that is for the user to change.
-	acc, _, _ := s.account(l, x.Folder, x.Place, x.Account, x.Model, x.Account)
+	acc, err := s.next(l, x)
+	if err != nil {
+		return none, err
+	}
 	if acc == nil {
 		return none, errors.New("the account of this session may not work in its folder any more")
 	}
@@ -400,7 +403,7 @@ func (s *Server) leadSend(me wire.Session, l *link, x wire.Session, q wire.Lead)
 		return wire.Led{Ask: "Send a message to the session \"" + x.Title + "\"" + why + "\n\nThe message:\n" + q.Text}, nil
 	}
 	evs, err := s.store.Append(x.ID, wire.Event{Kind: wire.User, ID: store.NewID(), Text: q.Text, By: me.Role, From: me.ID,
-		Account: x.Account, Model: x.Model, Effort: x.Effort, Auto: x.Auto, Own: x.Own})
+		Account: acc.ID, Model: x.Model, Effort: x.Effort, Auto: x.Auto, Own: x.Own})
 	if err != nil {
 		return none, errStorage
 	}
@@ -469,6 +472,16 @@ func (s *Server) report(id string) {
 	}
 	if s.onlyCompacted(id) {
 		return
+	}
+	acc, err := s.next(l, me)
+	if err != nil { // every account is used up, so it comes when one has room again
+		s.mu.Lock()
+		l.held = true
+		s.mu.Unlock()
+		return
+	}
+	if acc != nil {
+		me.Account = acc.ID
 	}
 	text := "This comes from Workmate, not from the user. A session that you gave work has ended its turn:\n" + row(me, x) + "\n\n"
 	if private(me, x) {

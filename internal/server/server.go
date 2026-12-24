@@ -81,6 +81,7 @@ type link struct {
 	stop  chan struct{}
 	once  sync.Once
 	heard time.Time
+	held  bool // a report waits until an account has room
 }
 
 func (l *link) close() { l.once.Do(func() { close(l.stop) }) }
@@ -986,11 +987,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 	// that may have to go on first with a turn of its own. It is also about what
 	// ended while the server or the connection stopped just before the report,
 	// but not about what was put away or ended before reports were kept.
-	for _, sum := range s.store.List() {
-		if sum.Computer == c.id && !sum.Archived && !s.store.Old(sum.ID) {
-			s.report(sum.ID)
-		}
-	}
+	s.reportAll(c.id)
 	if hello.Rights != nil {
 		for _, x := range s.cuts.after(c.id, hello.Cut) {
 			if !send(sse("command", wire.Command{Type: wire.Narrow, Cut: &x})) {
@@ -1035,13 +1032,27 @@ func (s *Server) accounts(w http.ResponseWriter, r *http.Request, c caller) {
 	if !read(w, r, 64<<10, &list) {
 		return
 	}
+	held := false
 	s.mu.Lock()
 	if l := s.computers[c.id]; l != nil {
 		l.hello.Accounts = list
+		held, l.held = l.held, false
 	}
 	s.mu.Unlock()
 	s.pushState()
+	if held {
+		s.reportAll(c.id)
+	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// reportAll tells of all work on a computer that ended and that nobody heard of.
+func (s *Server) reportAll(computer string) {
+	for _, sum := range s.store.List() {
+		if sum.Computer == computer && !sum.Archived && !s.store.Old(sum.ID) {
+			s.report(sum.ID)
+		}
+	}
 }
 
 // memory takes news about the memory of a computer. It comes often, so the
