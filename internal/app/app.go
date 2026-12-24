@@ -182,7 +182,7 @@ func Open(opt Options) (*App, error) {
 	a.memory.waits, a.memory.fresh = map[string]context.CancelFunc{}, map[string]time.Time{}
 	sum := sha256.Sum256([]byte(opt.Dir))
 	opt.Agent.Mark = hex.EncodeToString(sum[:6])
-	opt.Agent.Decide, opt.Agent.Kinds, opt.Agent.Tools, opt.Agent.Call = a.decide, a.kindsOf, tools, a.call
+	opt.Agent.Decide, opt.Agent.Kinds, opt.Agent.Why, opt.Agent.Tools, opt.Agent.Call = a.decide, a.kindsOf, a.why, tools, a.call
 	opt.Agent.Begin, opt.Agent.Dropped = a.begins, a.dropped
 	opt.Agent.Emit = func(session string, ev wire.Event) {
 		if ev.Turn != nil {

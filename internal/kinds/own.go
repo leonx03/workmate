@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // starts are programs that run the file that comes right after them.
@@ -69,21 +71,27 @@ type said struct {
 //
 // That is only for a plain command: programs that read, starting an own file,
 // cd and echo, with nothing between them but pipes to a reader and the like, and
-// nothing that a shell fills in. In any other command another part could use the
+// nothing that a shell fills in but a variable that the command itself gave a
+// plain text. In any other command another part could use the
 // name again without writing it, so of that everything is left.
 func Without(command string, w Where, own func(path string, run bool) bool) string {
 	if len(command) > 16<<10 || removes.MatchString(command) || Loses(command) {
 		return command
 	}
+	was := command
+	command, ok := known(command, w)
+	if !ok {
+		return was
+	}
 	list, ok := split(command, w.Power)
 	if !ok {
-		return command
+		return was
 	}
 	cut := []said{}
 	for _, part := range list {
 		mine, ok := part.own(w, own)
 		if !ok {
-			return command
+			return was
 		}
 		cut = append(cut, mine...)
 	}
@@ -91,6 +99,204 @@ func Without(command string, w Where, own func(path string, run bool) bool) stri
 		command = command[:x.from] + "x" + command[x.to:]
 	}
 	return command
+}
+
+var (
+	// simple is a value that is one word, also without quotes.
+	simple = regexp.MustCompile(`^[A-Za-z0-9_./:+@%,-][A-Za-z0-9_./:+@%,-]*$`)
+	// inQuotes is a value that means the same in double quotes, and as a text.
+	inQuotes = regexp.MustCompile("^(?:[^\"$`\\\\\\n]|\\\\[^\"$`\\\\\\n])+$")
+	// gives is a line of PowerShell that gives a variable a plain text. The names
+	// that PowerShell uses itself are not among those.
+	gives = regexp.MustCompile(`^[ \t]*\$([A-Za-z][A-Za-z0-9]*)[ \t]*=[ \t]*(?:'([^'\n]*)'|"([^"$` + "`" + `\n]*)")[ \t]*(?:[;\n]|$)`)
+	// usual are names in capitals that mean nothing to a shell or a program.
+	usual = regexp.MustCompile(`^(?:[A-Z]|SK|SD|THIS|DIR|BASE|ROOT|SKILLS?|SKILLS?_?DIR)$`)
+	uses  = regexp.MustCompile(`\$\w+`)
+	taken = regexp.MustCompile(`(?i)^(?:args|input|home|host|pid|pwd|profile|error|event|matches|this|true|false|null|ofs|shellid|stacktrace|sender|foreach|switch|is\w+|ps\w*|\w+preference|\w*encoding|nested\w*|execution\w*|last\w*|myinvocation|maximum\w*|log\w*)$`)
+)
+
+// known writes the variables in a command as the texts that the command itself
+// gave them, one time and before their use, and leaves out where it did. All
+// that is not surely so it leaves as it is. Then the command is not plain. It is
+// not ok if the command cannot be read.
+func known(command string, w Where) (string, bool) {
+	if !strings.Contains(command, "$") {
+		return command, true
+	}
+	if w.Power {
+		return knownPower(command), true
+	}
+	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
+	if err != nil {
+		return "", false
+	}
+	times := map[string]int{}
+	syntax.Walk(f, func(n syntax.Node) bool {
+		if a, ok := n.(*syntax.Assign); ok && a.Name != nil {
+			times[a.Name.Value]++
+		}
+		return true
+	})
+	values := map[string]string{}
+	if w.Home != "" && times["HOME"] == 0 {
+		values["HOME"] = filepath.ToSlash(w.Home)
+	}
+	var out strings.Builder
+	at := 0
+	ordered := true
+	put := func(from, to syntax.Pos, text string) {
+		if ordered = ordered && int(from.Offset()) >= at; !ordered {
+			return
+		}
+		out.WriteString(command[at:from.Offset()])
+		out.WriteString(text)
+		at = int(to.Offset())
+	}
+	// value gives a variable that is written in the simplest way.
+	value := func(x *syntax.ParamExp, fits *regexp.Regexp) (string, bool) {
+		if x.Param == nil || x.Excl || x.Length || x.Width || x.Index != nil || x.Slice != nil || x.Repl != nil || x.Names != 0 || x.Exp != nil {
+			return "", false
+		}
+		v, ok := values[x.Param.Value]
+		return v, ok && fits.MatchString(v)
+	}
+	fill := func(n syntax.Node) {
+		quoted := map[syntax.Node]bool{}
+		syntax.Walk(n, func(n syntax.Node) bool {
+			switch x := n.(type) {
+			case *syntax.DblQuoted:
+				for _, p := range x.Parts {
+					quoted[p] = true
+				}
+			case *syntax.ParamExp:
+				fits := simple
+				if quoted[x] {
+					fits = inQuotes
+				}
+				if v, ok := value(x, fits); ok {
+					put(x.Pos(), x.End(), v)
+				}
+				return false
+			}
+			return true
+		})
+	}
+	// text gives a value of which each letter is known.
+	text := func(word *syntax.Word) (v string, ok bool) {
+		parts, bare := word.Parts, true
+		if len(parts) == 1 {
+			switch x := parts[0].(type) {
+			case *syntax.SglQuoted:
+				return x.Value, !x.Dollar
+			case *syntax.DblQuoted:
+				if x.Dollar {
+					return "", false
+				}
+				parts, bare = x.Parts, false
+			}
+		}
+		for i, p := range parts {
+			switch x := p.(type) {
+			case *syntax.Lit:
+				s := x.Value
+				if bare {
+					if rest, up := strings.CutPrefix(s, "~/"); up && i == 0 && w.Home != "" {
+						v, s = filepath.ToSlash(w.Home)+"/", rest
+					}
+					if s != "" && !simple.MatchString(s) {
+						return "", false
+					}
+				} else if !inQuotes.MatchString(s) {
+					return "", false
+				}
+				v += s
+			case *syntax.ParamExp:
+				s, ok := value(x, inQuotes)
+				if !ok {
+					return "", false
+				}
+				v += s
+			default:
+				return "", false
+			}
+		}
+		return v, true
+	}
+	var step func(s *syntax.Stmt)
+	step = func(s *syntax.Stmt) {
+		if b, ok := s.Cmd.(*syntax.BinaryCmd); ok && b.Op == syntax.AndStmt && len(s.Redirs) == 0 && !s.Negated && !s.Background {
+			step(b.X)
+			step(b.Y)
+			return
+		}
+		c, ok := s.Cmd.(*syntax.CallExpr)
+		if ok && len(c.Args) == 0 && len(c.Assigns) == 1 && len(s.Redirs) == 0 && !s.Negated && !s.Background && !s.Coprocess {
+			a := c.Assigns[0]
+			if a.Name != nil && a.Value != nil && !a.Append && !a.Naked && a.Array == nil && a.Index == nil && (free(a.Name.Value) || usual.MatchString(a.Name.Value)) && times[a.Name.Value] == 1 {
+				if v, ok := text(a.Value); ok {
+					values[a.Name.Value] = v
+					put(c.Pos(), c.End(), "echo")
+					return
+				}
+			}
+		}
+		fill(s)
+	}
+	for _, s := range f.Stmts {
+		step(s)
+	}
+	return out.String() + command[at:], ordered
+}
+
+// knownPower does this for PowerShell, where such lines come first.
+func knownPower(command string) string {
+	was, values := command, map[string]string{}
+	for {
+		m := gives.FindStringSubmatch(command)
+		if m == nil {
+			break
+		}
+		name := strings.ToLower(m[1])
+		if _, twice := values[name]; twice || taken.MatchString(name) || m[2]+m[3] == "" {
+			return was
+		}
+		values[name], command = m[2]+m[3], command[len(m[0]):]
+	}
+	if len(values) == 0 {
+		return was
+	}
+	var out strings.Builder
+	quote := byte(0) // that is open
+	for at := 0; at < len(command); at++ {
+		c := command[at]
+		switch {
+		case quote == 0 && (c == '\'' || c == '"'):
+			quote = c
+		case c == quote:
+			quote = 0
+		case c == '$' && quote != '\'':
+			name := uses.FindString(command[at:])
+			v, ok := values[strings.ToLower(strings.TrimPrefix(name, "$"))]
+			next := command[at+len(name):]
+			// In front of other signs it can be a part of the variable, and
+			// at the beginning of a command it can be about to change.
+			before := strings.TrimRight(command[:at], " \t")
+			fine := before != "" && strings.IndexByte(";|&\n", before[len(before)-1]) < 0 && (next == "" || strings.IndexByte("/\\ \t\n;|", next[0]) >= 0)
+			if quote == '"' {
+				fine = next != "" && strings.IndexByte("/\\ \"", next[0]) >= 0 && !strings.ContainsAny(v, "'\"")
+			} else {
+				fine = fine && barePower.FindString(v) == v
+			}
+			if !ok || !fine {
+				return was
+			}
+			out.WriteString(v)
+			at += len(name) - 1
+			continue
+		}
+		out.WriteByte(c)
+	}
+	return out.String()
 }
 
 // A part is one program with its words.

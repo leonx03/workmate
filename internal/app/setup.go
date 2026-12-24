@@ -457,7 +457,7 @@ func (a *App) decide(session string, act agent.Action) string {
 			switch in := a.inside(w, session, p); {
 			case !in && boxed:
 				return wire.No
-			case !in:
+			case !in && !a.ownFile(session, w, p) && !a.free(w):
 				return wire.Asks
 			}
 		}
@@ -486,11 +486,10 @@ func (a *App) decide(session string, act agent.Action) string {
 		if level == wire.No || !boxed && stays(list, w) && kinds.GitHub(act.Command) {
 			return wire.No
 		}
-		if a.auto(w) && (boxed || !a.touchy(session, w, act) && !a.hard(session, w, act)) {
+		if boxed && level == wire.Yes || a.free(w) && a.sendsOut(w, act) == "" {
 			return wire.Yes
 		}
-		free := boxed || a.granted(w, []string{kinds.Any})
-		if level == wire.Yes && free && (boxed || !a.delicate(session, w, act)) {
+		if a.auto(w) && (boxed || a.touchy(session, w, act) == "" && a.hard(session, w, act) == "") {
 			return wire.Yes
 		}
 		if a.granted(w, a.kindsOf(session, act)) {
@@ -509,13 +508,17 @@ func (a *App) decide(session string, act agent.Action) string {
 		if boxed { // outside its own copy; the commands can look there
 			return wire.No
 		}
-		if len(act.Paths) == 0 {
+		paths := act.Paths
+		if len(paths) == 0 && act.Far != "" && a.free(w) {
+			paths = []string{act.Far}
+		}
+		if len(paths) == 0 {
 			return wire.Asks
 		}
-		for _, p := range act.Paths {
+		for _, p := range paths {
 			// Elsewhere it goes through read_outside, so that a person is
 			// asked once, with the place it is really about.
-			if real, err := realPath(p); err != nil || !filepath.IsAbs(p) || !a.mayRead(w, real) && !a.ownPlace(session, w, act, p, false) {
+			if real, err := realPath(p); err != nil || !filepath.IsAbs(p) || !a.mayRead(w, real) && !a.ownPlace(session, w, act, p, false) && !a.freeRead(w, real, act.What != "Read") {
 				return wire.No
 			}
 		}
@@ -524,7 +527,7 @@ func (a *App) decide(session string, act agent.Action) string {
 	if a.granted(w, a.kindsOf(session, act)) {
 		return wire.Yes
 	}
-	if act.What == "network" && rule.Net != wire.No && a.auto(w) { // a command of Codex
+	if act.What == "network" && rule.Net != wire.No && (a.auto(w) || a.free(w)) { // a command of Codex
 		return wire.Yes
 	}
 	return wire.Asks

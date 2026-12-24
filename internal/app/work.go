@@ -37,6 +37,7 @@ type work struct {
 	Account  string    `json:"account,omitempty"`
 	Real     string    `json:"real,omitempty"` // the full name of its model
 	Uses     []string  `json:"uses,omitempty"` // the accounts and models that a person let in
+	Out      string    `json:"out,omitempty"`  // the account and model that a person let out of the sandbox, to work on this computer
 	Place    string    `json:"place,omitempty"`
 	Box      string    `json:"box,omitempty"`      // its own copy in the sandbox
 	Allow    []string  `json:"allow,omitempty"`    // an account and a kind of thing, that a person approved for this session
@@ -179,6 +180,9 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 		}
 		real := a.realModel(ctx, job.Account, c.Model)
 		a.works.change(c.Session, func(w *work) {
+			if w.Account != c.Account || w.Real != real {
+				w.Out = ""
+			}
 			w.Folder, w.Account, w.Place, w.Model, w.Real = c.Folder, c.Account, c.Place, c.Model, real
 		})
 		if err := a.letIn(ctx, c.Session); err != nil && life.Err() != nil {

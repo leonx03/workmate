@@ -714,6 +714,13 @@ func TestNoRuleForFewerQuestionsLetsATaskStart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// All commands can only go on once those rights are there.
+	if err := c.a.Change("me", true, true, wire.Change{Folder: c.dir, Account: "c", What: wire.Always, Allow: kinds.Any, To: wire.Yes}); err != nil {
+		t.Fatal(err)
+	}
+	if w := c.a.works.get(c.id); !c.a.free(w) || !c.a.auto(w) {
+		t.Fatal("not all commands go on by themselves")
+	}
 	for number := 1; number <= 2; number++ { // the first yes is not kept for the second
 		out := c.use(c.id, map[string]any{"do": "start", "program": "notes", "task": "fill in a field"})
 		q := c.ask(c.phone, c.id, number)
@@ -735,6 +742,12 @@ func TestNoRuleForFewerQuestionsLetsATaskStart(t *testing.T) {
 	}
 	if n := len(c.m.done()); n != 0 {
 		t.Errorf("%d steps", n)
+	}
+	// Who may leave the sandbox gets commands on this computer, not its desktop.
+	w := c.a.works.get(c.id)
+	w.Place, w.Out = wire.Sandbox, w.Account+" "+w.Real
+	if err := c.a.mayDesk(w); err == nil || !strings.Contains(err.Error(), "sandbox") {
+		t.Errorf("let out of the sandbox: %v", err)
 	}
 }
 

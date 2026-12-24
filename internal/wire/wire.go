@@ -81,6 +81,7 @@ type Event struct {
 	Place    string   `json:"place,omitempty"` // where the agent works: Sandbox or Direct
 	Here     bool     `json:"here,omitempty"`  // only a person at the computer itself may approve this
 	Kinds    []string `json:"kinds,omitempty"` // of an Ask: what a person can approve with it for later, as in package kinds
+	Why      string   `json:"why,omitempty"`   // of an Ask: which rule asked, in a few words
 	Keep     string   `json:"keep,omitempty"`  // of an Answer: how long the kinds are approved, if not once
 	Turn     *Turn    `json:"turn,omitempty"`
 	Minutes  int      `json:"minutes,omitempty"` // of an Answer about the desktop: how long
