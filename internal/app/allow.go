@@ -47,6 +47,7 @@ func (a *App) kindsOf(session string, act agent.Action) []string {
 			}
 		} else {
 			at.Home, _ = os.UserHomeDir()
+			at.Now = act.Now
 			for _, d := range []string{w.Dir, w.Folder} {
 				if at.Dir == "" {
 					at.Dir = d

@@ -230,7 +230,7 @@ func (c *codex) handle(raw []byte, emit func(wire.Event)) {
 		if len(p.Network) > 0 && string(p.Network) != "null" {
 			detail += "\nnetwork: " + string(p.Network)
 		}
-		act := Action{What: wire.Run, Command: p.Command, Dir: p.Cwd}
+		act := Action{What: wire.Run, Command: p.Command, Dir: p.Cwd, Now: p.Cwd}
 		if len(p.Network) > 0 && string(p.Network) != "null" {
 			act = Action{What: "network"}
 		}

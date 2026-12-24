@@ -255,3 +255,16 @@ func TestAutoMode(t *testing.T) {
 		t.Error("after switching off:", got)
 	}
 }
+
+// A cd stays for the next command, so what is approved counts where it runs.
+func TestAKindCountsWhereItRuns(t *testing.T) {
+	a, dir, _ := direct(t)
+	a.works.change("s", func(w *work) { w.Allow = []string{"o run cat"} })
+	folder(t, dir, "sub")
+	disk := filepath.VolumeName(dir) + string(filepath.Separator)
+	for now, want := range map[string]string{"": wire.Yes, dir: wire.Yes, filepath.Join(dir, "sub"): wire.Yes, disk: wire.Asks} {
+		if got := a.decide("s", agent.Action{What: wire.Run, Command: "cat x", Now: now}); got != want {
+			t.Errorf("in %q: %s, want %s", now, got, want)
+		}
+	}
+}

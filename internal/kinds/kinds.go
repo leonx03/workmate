@@ -45,6 +45,7 @@ const (
 type Where struct {
 	Power  bool                   // in PowerShell instead of a Unix shell
 	Dir    string                 // it starts in
+	Now    string                 // where it surely starts, if that is another folder; all has to hold for both
 	Home   string                 // of the user
 	Inside func(path string) bool // whether it may touch a full path; nothing if there is a wall around it
 }
@@ -60,7 +61,10 @@ func Of(command string, w Where) (out []string) {
 		}
 	}()
 	r := &reader{Where: w, dirs: []string{w.Dir}, vars: map[string]string{}}
-	if w.Inside != nil && !w.Inside(w.Dir) || !r.read(command, w.Power) {
+	if w.Now != "" && w.Now != w.Dir {
+		r.dirs = append(r.dirs, w.Now)
+	}
+	if w.Inside != nil && slices.ContainsFunc(r.dirs, func(d string) bool { return !w.Inside(d) }) || !r.read(command, w.Power) {
 		return nil
 	}
 	if len(r.out) == 0 { // only an echo, or the like
