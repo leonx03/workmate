@@ -42,10 +42,14 @@ func pack(kind string, b []byte) file {
 	return file{kind, b, buf.Bytes(), `"` + hex.EncodeToString(sum[:8]) + `"`}
 }
 
+// Page tells one version of the page from another. It is made of what is in it,
+// so a new server with the same page changes nothing for who has it open.
+var Page = func() string { sum := sha256.Sum256(index); return hex.EncodeToString(sum[:6]) }()
+
 // Handler serves the page. With app set, the page also shows the settings of
 // the computer it runs on.
 func Handler(app bool) http.Handler {
-	html := index
+	html := bytes.Replace(index, []byte("<html "), []byte(`<html data-page="`+Page+`" `), 1)
 	if app {
 		html = bytes.Replace(html, []byte("<html "), []byte("<html data-app "), 1)
 	}

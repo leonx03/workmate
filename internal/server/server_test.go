@@ -512,3 +512,19 @@ func TestAMessageSentAgainIsThereOnce(t *testing.T) {
 		t.Errorf("a deleted session came back: %d", got)
 	}
 }
+
+// The page compares its own name with that of the server, to load itself again.
+func TestThePageKnowsWhichOneItIs(t *testing.T) {
+	n := newNet(t)
+	n.join("phone", "")
+	resp := n.request(t.Context(), "phone", "", "GET", "/api/me", nil)
+	var me struct{ Page string }
+	json.NewDecoder(resp.Body).Decode(&me)
+	resp.Body.Close()
+	resp = n.request(t.Context(), "phone", "", "GET", "/", nil)
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	if me.Page == "" || !strings.Contains(string(b), `<html data-page="`+me.Page+`" `) {
+		t.Errorf("%q, and the page begins with %.80s", me.Page, b)
+	}
+}

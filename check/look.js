@@ -329,6 +329,30 @@ const states = {
     const ids = await p.evaluate(() => window.ids);
     if (ids.length !== 3 || ids[0] !== ids[1] || ids[1] === ids[2] || !/^[a-z0-9]{10,40}$/.test(ids[0])) throw new Error('the names of the messages: ' + ids);
   }},
+  'renew': {at: 's/s2', past: talk, talk: [...steps, ...talk, ...steps, ...talk], act: async p => {
+    const tell = () => p.evaluate(() => { window.old = true; const real = window.fetch; window.fetch = async (url, o) => /^\/(api\/me|app\/status)$/.test(url) ? new Response(JSON.stringify({...await (await real(url, o)).json(), page: 'new'})) : real(url, o); return APP ? askApp() : whoami() });
+    const later = ms => p.clock.setFixedTime(NOW + ms), old = () => p.evaluate(() => { reload(); return new Promise(r => setTimeout(() => r(!!window.old), 150)) }).catch(() => false);
+    const must = (ok, why) => { if (!ok) throw new Error(why) }, box = p.getByLabel('Message', {exact: true});
+    await box.fill('half a sentence'); await tell();
+    must(await old(), 'it loads itself while somebody just typed');
+    await later(60000); must(await old(), 'it loads itself while there is text in the field');
+    await box.blur();
+    await p.evaluate(() => { const i = document.createElement('input'); i.id = 'mine'; $('main').append(i); i.value = 'x'; i.dispatchEvent(new Event('input', {bubbles: true})); did = 0 });
+    must(await old(), 'it loads itself over a field that somebody filled in');
+    await p.evaluate(() => { $('mine').remove(); const d = document.createElement('div'); d.className = 'ask'; $('log').append(d) });
+    must(await old(), 'it loads itself while a question is open');
+    // Reading further up, in a part that is not there right after loading.
+    await p.evaluate(async () => { $('log').lastChild.remove(); await older(); $('log').scrollTop = 300; did = 0 });
+    await p.waitForTimeout(100);
+    const place = () => p.evaluate(() => { const top = $('log').getBoundingClientRect().top, e = [...$('log').children].find(e => e.at && !e.hidden && e.getBoundingClientRect().bottom > top); return e && [e.at, Math.round(e.getBoundingClientRect().top - top)].join() });
+    const was = await place(); must(was, 'no place');
+    await p.evaluate(() => { did = 0; reload() }).catch(() => {});
+    await p.waitForFunction(() => !window.old && typeof ses !== 'undefined' && ses?.last);
+    let now; for (let i = 0; i < 40 && (now = await place()) !== was; i++) await p.waitForTimeout(50);
+    must(now === was, `it was at ${was} and is at ${now}`);
+    must(await box.inputValue() === 'half a sentence', 'the draft is gone');
+    await tell(); must(await p.evaluate(() => { did = 0; reload(); return new Promise(r => setTimeout(() => r(!!window.old), 150)) }).catch(() => false), 'it goes on loading itself');
+  }},
   'session-stopped-midway': {at: 's/s4', talk: [...talk, ['stopped', {text: 'the app was closed'}]]},
   'session-cut': {at: 's/s4', data: d => { d.state.sessions[3].cut = true }, talk: [...busy, ['stopped', {text: 'Workmate restarted on this computer', cut: 'open'}]]},
   'session-cut-long': {at: 's/s4', data: d => { d.state.sessions[3].cut = true }, talk: [...talk, ['stopped', {text: 'This computer was almost out of memory, and this session used the most: 11.8 GB. Its files are still there. /a/path/that/is/really/too/long/for/a/phone/and/has/no/space/in/it', cut: 'cut'}]]},
@@ -657,7 +681,7 @@ function stand({split, drafts, versions, report, fleet, me, app, state, setup, e
       d.split = s.past?.length || 0;
       d.events = [...s.past || [], ...s.talk || talk].map(([kind, more], i) => ({seq: i + 1, at: NOW, kind, ...more}));
       await p.clock.setFixedTime(NOW);
-      await p.route('**/*', r => new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: on === 'window' ? page.replace('<html ', '<html data-app ') : page}) : /\/page$/.test(r.request().url()) ? r.fulfill({contentType: 'text/html', body: drawing}) : r.fulfill({status: 204}));
+      await p.route('**/*', r => new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: page.replace('<html ', `<html data-page="old" ${on === 'window' ? 'data-app ' : ''}`)}) : /\/page$/.test(r.request().url()) ? r.fulfill({contentType: 'text/html', body: drawing}) : r.fulfill({status: 204}));
       await p.addInitScript(stand, d);
       await p.addInitScript(x => self === top && localStorage.setItem('pick', JSON.stringify(x)), s.pick || {account: 'auto:claude', model: 'm1', effort: 'high'});
       await p.goto('http://workmate.example/#' + (s.at || ''));

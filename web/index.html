@@ -192,7 +192,12 @@ function namely(path, body) {
   keep('unsure', [...list, [key, id]]);
   return {body: {...body, id}, known: () => keep('unsure', load('unsure', []).filter(x => x[0] !== key))};
 }
+let calls = 0; // that are on their way
 async function call(method, path, body) {
+  calls++;
+  try { return await callOnce(method, path, body) } finally { calls-- }
+}
+async function callOnce(method, path, body) {
   const once = method === 'POST' && /^\/api\/sessions(\/\w+\/messages)?$/.test(path) && namely(path, body);
   if (once) body = once.body;
   const r = await fetch(path, {method, headers: method === 'GET' ? {} : {'X-Workmate': '1', 'Content-Type': 'application/json'}, body: body && JSON.stringify(body)});
@@ -645,7 +650,7 @@ function step(e) {
     // What the same yes can count for later. More than this session is only
     // given at the computer itself.
     const later = () => {
-      const list = e.kinds || [], s = state.sessions.find(s => s.id === ses.id) || {}, f = APP && rightsOf({rights: app.folders}, s.folder || ''), any = openEnded(list), free = s.place !== 'sandbox' && about(list, 'run').length;
+      const list = e.kinds || [], s = state.sessions.find(s => s.id === ses.id) || {}, f = APP && app && rightsOf({rights: app.folders}, s.folder || ''), any = openEnded(list), free = s.place !== 'sandbox' && about(list, 'run').length;
       const calm = f && !e.computer && !f.always?.[s.account]?.includes('auto') ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => go('f/' + encodeURIComponent(f.path))}, 'Fewer questions: auto mode')) : '';
       if (!list.length) return /^(Bash|PowerShell|Monitor|Command)$/.test(e.tool) && !e.computer ? el('div', {class: 'later'}, el('p', {class: 'sm'}, 'This can only be approved once, because Workmate cannot tell for sure what it does.'), calm) : '';
       return el('div', {class: 'later'}, el('p', {}, 'Or do not ask again for this:'), el('ul', {}, ...sayKinds(list).map(t => el('li', {}, t))),
@@ -659,7 +664,7 @@ function step(e) {
       if (again()) return;
       const far = e.computer && computer(e.computer).name, elsewhere = e.computer && APP && e.computer !== me.id;
       const only = e.here && !APP; // more rights are only given at the computer itself
-      const now = JSON.stringify([far, elsewhere, me.mayApprove]); if (now === drawn) return;
+      const now = JSON.stringify([far, elsewhere, me.mayApprove, !!app]); if (now === drawn) return;
       drawn = now; d.replaceChildren(el('b', {}, far ? ({Read: 'May I read this on ', Run: 'May I run this on ', Start: 'May I start this on '}[e.tool] || 'May I do this on ') + far + '?' : e.tool === 'Setup' ? 'May I change the setup?' : e.tool === 'Notes' ? 'May I keep this for later sessions?' : e.tool === 'Push' ? 'May I push this branch?' : e.tool === 'Merge' ? 'May I merge this pull request?' : e.tool === 'Sessions' ? 'May I give this work to another session?' : e.tool === 'Files' ? 'May I put these changes in the folder?' : e.tool === 'Start' ? 'May this model work here?' : other ? `May I use “${plainly(e.tool.replace(/^mcp__.+?__/, ''))}” of ${name}?` : `May I use ${e.tool}?`), other ? el('div', {class: 'sm'}, e.tool) : '', el('pre', {}, ...honest(e.detail || '')),
         only ? el('p', {}, 'This gives more rights, so it can only be approved in the Workmate window on that computer.') : '',
         only && me.mayApprove ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: give(false)}, 'Refuse')) : only ? '' : elsewhere ? el('p', {}, `Answer this on a phone, or in the Workmate window on ${far}.`) : me.mayApprove || APP ? el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: give(true)}, 'Approve'), el('button', {class: 'b', onclick: give(false)}, 'Refuse'))
@@ -783,13 +788,14 @@ function setFocus(on) {
 // one after it: ends of older turns come in when a person scrolls up.
 function closeAsks(seq) { ses.ended = Math.max(ses.ended, seq); for (const [id, d] of ses.asks) if (d.seq < seq && !ses.answers.has(id)) { ses.answers.set(id, {ok: false, by: 'cancelled'}); d.close({ok: false, by: 'cancelled'}) } }
 const atEnd = l => l.scrollHeight - l.scrollTop - l.clientHeight < 80;
+const stepAt = e => { const d = step(e); if (d) d.at = e.seq; return d };
 function add(events) {
   const log = $('log'), stick = atEnd(log);
   for (const e of events) {
     if (e.seq <= ses.last) continue;
     ses.last = e.seq;
     if (e.kind === 'text' || e.kind === 'done' || e.kind === 'stopped') partial('');
-    const d = step(e); if (d) for (const x of withCard(d)) log.insertBefore(x, ses.partial);
+    const d = stepAt(e); if (d) for (const x of withCard(d)) log.insertBefore(x, ses.partial);
   }
   tidy();
   if (stick) log.scrollTop = log.scrollHeight;
@@ -811,7 +817,7 @@ async function older() {
     ses.first = r.first;
     // Answers and results come after what they belong to.
     for (const e of r.events) if (e.kind === 'answer') ses.answers.set(e.id, e);
-    const past = r.events.map(step).filter(Boolean).flatMap(withCard);
+    const past = r.events.map(stepAt).filter(Boolean).flatMap(withCard);
     log.prepend(...past); tidy();
     log.scrollTop = log.scrollHeight - from;
   } catch (e) { return note(e.message) } finally { mine.busy = false }
@@ -2011,6 +2017,7 @@ setInterval(() => { if (!document.hidden && online && Date.now() - heard > 25000
 async function whoami() {
   const was = me.waiting, old = JSON.stringify(me);
   try { me = await call('GET', '/api/me'); keep('me', me) } catch {}
+  if (!APP) renew(me.page);
   if (/^new/.test(view || '')) showRuns();
   if ((setting() || view === 'notes') && old !== JSON.stringify(me)) draw();
   if (was !== me.waiting) { if (me.waiting) { state = {sessions: [], computers: [], devices: []}; keep('state', state); if (view) go('', true) } drawList() }
@@ -2019,7 +2026,7 @@ async function whoami() {
 }
 // An answer that was asked for earlier can come in later. It is older, so it does not count.
 let appAsked = 0, appNewest = 0;
-async function askApp() { const old = JSON.stringify(app), n = ++appAsked; try { const x = await call('GET', '/app/status'); if (n > appNewest) { appNewest = n; app = x } } catch {} showLink(); if (old !== JSON.stringify(app) && setting() && !typing()) redraw() }
+async function askApp() { const old = JSON.stringify(app), n = ++appAsked; try { const x = await call('GET', '/app/status'); if (n > appNewest) { appNewest = n; app = x; renew(x.page) } } catch {} showLink(); if (old !== JSON.stringify(app) && setting() && !typing()) redraw() }
 function showLink() {
   if (APP && app && app.login) { note('', true); const n = $('note'); n.replaceChildren('Sign in to Tailscale once to reach your server. ', el('button', {class: 'b', onclick: () => call('POST', '/app/login')}, 'Sign in')); n.hidden = false; return }
   if (APP && app && app.link === 'waiting') return note(`Almost there. Open Workmate on a linked phone and choose Link for "${app.name}".`, true);
@@ -2028,8 +2035,58 @@ function showLink() {
   note('', true);
 }
 
+// ---- A newer page ----
+// After an update the server or the app has another page than the one that is
+// open. This one then loads itself again, at a moment that takes nothing away:
+// not while somebody types, chooses, answers a question or just did something.
+const PAGE = document.documentElement.dataset.page, QUIET = 10000;
+let newest = '', did = Date.now();
+const filled = new Set; // fields that somebody changed, besides the messages that this device keeps
+for (const k of ['pointerdown', 'keydown', 'input', 'wheel', 'touchmove']) addEventListener(k, e => {
+  did = Date.now();
+  if (k === 'input' && !e.target.closest?.('.cmp')) filled.add(e.target);
+}, {capture: true, passive: true});
+function renew(page) { if (PAGE && page && page !== PAGE) { newest = page; setTimeout(reload, 0) } }
+function calm() {
+  for (const f of filled) if (!f.isConnected) filled.delete(f);
+  const at = document.activeElement, field = at?.matches?.('input,textarea,select,[contenteditable]');
+  return (document.hidden || Date.now() - did > QUIET) && !filled.size && !(field && (at.value || matchMedia('(pointer:coarse)').matches && !document.hidden))
+    && calls === 0 && !ses?.who?.touched && !document.querySelector('dialog[open], #log .ask') && $('pre').hidden && !String(getSelection());
+}
+function reload() {
+  // Once for each new page: what stands in between can keep an old one.
+  if (!newest || sessionStorage.getItem('renewed') === newest || !calm()) return;
+  const log = $('log'), back = {view: location.hash, list: $('list').scrollTop, typing: document.activeElement?.getAttribute('aria-label') === 'Message'};
+  if (log && !atEnd(log)) {
+    const top = log.getBoundingClientRect().top, e = [...log.children].find(e => e.at && !e.hidden && e.getBoundingClientRect().bottom > top);
+    if (e) back.step = [e.at, e.getBoundingClientRect().top - top];
+  } else if (!log) back.pg = $('main').querySelector('.pg')?.scrollTop;
+  try { sessionStorage.setItem('back', JSON.stringify(back)); sessionStorage.setItem('renewed', newest) } catch { return }
+  location.reload();
+}
+setInterval(reload, 2000); document.addEventListener('visibilitychange', reload);
+// comeBack puts the new page where the old one was, until somebody does something.
+async function comeBack() {
+  let back; try { back = JSON.parse(sessionStorage.getItem('back')); sessionStorage.removeItem('back') } catch {}
+  if (!back || back.view !== location.hash) return;
+  const start = did, wait = () => new Promise(r => setTimeout(r, 50));
+  $('list').scrollTop = back.list;
+  if (back.typing) $('main').querySelector('.cmp textarea')?.focus({preventScroll: true});
+  for (let i = 0; i < 100 && did === start; i++, await wait()) {
+    if (back.pg) { const pg = $('main').querySelector('.pg'); if (pg) pg.scrollTop = back.pg; if (pg?.scrollTop >= back.pg - 1) return }
+    else if (back.step) {
+      if (!ses?.last) continue;
+      const log = $('log'), [at, off] = back.step;
+      if (ses.first > at && ses.first > 1) { const was = ses.first; await older(); if (ses?.first === was) return; continue }
+      const e = [...log.children].find(e => e.at === at);
+      if (e) log.scrollTop += e.getBoundingClientRect().top - log.getBoundingClientRect().top - off;
+      return;
+    } else return;
+  }
+}
+
 if (APP) { askApp(); setInterval(() => { if (!online || view === 'settings' && (app?.sandbox?.busy || app?.accounts?.some(a => a.runs === 'starting') || Object.keys(app?.sandbox?.signing || {}).length)) askApp() }, 2000) } else whoami();
-draw();
+draw(); comeBack();
 if (!ses) connect();
 </script>
 </body>
