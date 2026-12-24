@@ -48,7 +48,7 @@ var (
 				"account": text("Name of the account. Leave out for the account of this session."),
 				"model":   text("Name of the model, as show_sessions gives it. Leave out for the model of this session."),
 				"effort":  text("How hard the model thinks, as show_sessions gives it. Leave out for its usual level."),
-				"place":   map[string]any{"type": "string", "enum": []string{wire.Sandbox, wire.Direct}, "description": "Leave out for the sandbox, if the folder has it."},
+				"place":   map[string]any{"type": "string", "enum": []string{wire.Sandbox, wire.Direct}, "description": "Where it works: in the sandbox, or directly on the computer. If the task needs one of the two, name it. If you leave it out, it is the place of this session if the folder has that; an older server takes the sandbox."},
 			})},
 		{Name: "read_session", Description: "Gives what a session said since its last message.", Input: input([]string{"session"}, oneSession)},
 		{Name: "message_session", Description: "Gives a session that is finished a next message. You get a message when it is finished again.",

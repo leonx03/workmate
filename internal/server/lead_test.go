@@ -300,6 +300,68 @@ func TestALeadAsksBeforeItGoesOverAWall(t *testing.T) {
 	}
 }
 
+// A place that is named counts. Without one a session works where the one that
+// leads it does, and in the usual place if that folder does not have it.
+func TestALeadStartsWhereItWorks(t *testing.T) {
+	const box, direct = wire.Sandbox, wire.Direct
+	for _, role := range []string{wire.Manager, wire.Coordinator} {
+		for _, x := range []struct {
+			from, folder, place, want string // no want: refused
+			asks                      bool
+		}{
+			{direct, "/w/a", "", direct, false},
+			{direct, "/w/a", direct, direct, false},
+			{direct, "/w/a", box, box, false},
+			{direct, "/w/boxed", "", box, false},
+			{direct, "/w/boxed", direct, "", false},
+			{box, "/w/a", "", box, false},
+			{box, "/w/a", box, box, false},
+			{box, "/w/a", direct, direct, true},
+			{box, "/w/open", "", direct, true},
+			{box, "/w/open", box, "", false},
+		} {
+			t.Run(strings.Join([]string{role, x.from, x.folder, x.place}, " "), func(t *testing.T) {
+				n, pc := leadNet(t)
+				who := map[string]wire.Rule{"c": {Use: wire.Yes, Write: wire.Yes, Run: wire.Yes}}
+				n.connect("pc", "key", wire.Hello{Live: []string{}, Looks: true, Folders: []string{"/w", "/w/a", "/w/boxed", "/w/open"},
+					Accounts: []wire.Account{{ID: "c", Name: "Seat", Kind: wire.Claude, SignedIn: true, Models: []wire.Model{{ID: "big"}}}},
+					Rights: []wire.Folder{{Path: "/w", Sandbox: true, Direct: true, Who: who}, {Path: "/w/a", Sandbox: true, Direct: true, Who: who},
+						{Path: "/w/boxed", Sandbox: true, Who: who}, {Path: "/w/open", Direct: true, Who: who}}})
+				resp := n.request(t.Context(), "phone", "", "POST", "/api/sessions", map[string]string{"computer": pc, "folder": "/w", "account": "c", "model": "big", "place": x.from, "role": role, "text": "begin"})
+				defer resp.Body.Close()
+				var boss struct{ ID string }
+				if err := json.NewDecoder(resp.Body).Decode(&boss); err != nil || n.session(boss.ID).Place != x.from {
+					t.Fatal(resp.Status, err)
+				}
+				q := wire.Lead{Session: boss.ID, Do: "start", Folder: x.folder, Place: x.place, Text: "x"}
+				got, err := n.ask(q)
+				if x.want == "" {
+					if err == "" {
+						t.Errorf("it is not refused: %+v", got)
+					}
+					return
+				}
+				if err != "" || got.Leaves != x.asks || (got.Ask != "") != x.asks {
+					t.Fatalf("%+v %s", got, err)
+				}
+				if x.asks {
+					if len(n.srv.store.List()) != 1 {
+						t.Error("it started before the answer")
+					}
+					q.OK = true
+					if got, err = n.ask(q); err != "" {
+						t.Fatal(err)
+					}
+				}
+				id, _, _ := strings.Cut(strings.TrimPrefix(got.Text, "Started as "), ".")
+				if at := n.session(id).Place; at != x.want {
+					t.Errorf("it works in %q, not %q", at, x.want)
+				}
+			})
+		}
+	}
+}
+
 func TestAManagerKeepsItsTasks(t *testing.T) {
 	n, pc := leadNet(t)
 	boss := n.begin(pc, "/w", "o", "qwen", wire.Manager)
