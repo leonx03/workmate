@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/store"
@@ -381,8 +382,70 @@ func TestALeadHearsOnceOfACutTurn(t *testing.T) {
 	}
 	n.finish(kid, "The second half.")
 	got := n.last(me)
-	if got.From != kid || !strings.Contains(got.Text, "The first half.\n\nThe second half.") || strings.Contains(got.Text, "restarted") {
+	if got.From != kid || !strings.HasSuffix(got.Text, "\n\nThe second half.\n\nread_session gives the rest.") || strings.Contains(got.Text, "restarted") {
 		t.Errorf("%+v", got)
+	}
+	if all, why := n.ask(wire.Lead{Session: me, Do: "read", To: kid}); why != "" || !strings.HasSuffix(all.Text, "The first half.\n\nThe second half.") {
+		t.Errorf("%q %s", all.Text, why)
+	}
+}
+
+// A coordinator hears of a turn only how it ended, and a manager hears more.
+func TestAReportToACoordinatorIsShort(t *testing.T) {
+	n, pc := leadNet(t)
+	const rest = "read_session gives the rest."
+	hear := func(role, account, model string, evs ...wire.Event) string {
+		t.Helper()
+		me := n.begin(pc, "/w", "c", "big", role)
+		if _, err := n.ask(wire.Lead{Session: me, Do: "start", Account: account, Model: model, Text: "do it"}); err != "" {
+			t.Fatal(err)
+		}
+		n.finish(me, "I wait")
+		for _, x := range n.srv.store.List() {
+			if x.Parent == me {
+				n.happen(x.ID, append([]wire.Event{{Kind: wire.Got, ID: wire.User + ":" + n.srv.store.Pending(x.ID)[0].ID}}, evs...)...)
+			}
+		}
+		ev := n.last(me)
+		if ev.From == "" || strings.Contains(ev.Text, "The user does not see this message.") != (role == wire.Coordinator) {
+			t.Errorf("%+v", ev)
+		}
+		return ev.Text
+	}
+	says := func(text string) wire.Event { return wire.Event{Kind: wire.Text, Text: text} }
+	end := wire.Event{Kind: wire.Done}
+
+	whole := strings.Repeat("w", 1998) + "é" // 2,000 bytes
+	if got := hear(wire.Coordinator, "", "", says(whole), end); !strings.HasSuffix(got, "\n\n"+whole) {
+		t.Errorf("a short one: %q", got)
+	}
+	// The cuts fall in the middle of a character.
+	long := "a" + strings.Repeat("é", 900) + strings.Repeat("m", 3000) + strings.Repeat("é", 250) + "z"
+	want := "\n\na" + strings.Repeat("é", 749) + "\n\n(A part is left out here.)\n\n" + strings.Repeat("é", 199) + "z\n\n" + rest
+	if got := hear(wire.Coordinator, "", "", says(long), end); !strings.HasSuffix(got, want) || !utf8.ValidString(got) {
+		t.Errorf("a long one: %q", got)
+	}
+	if got := hear(wire.Coordinator, "", "", says("first I look"), says("it works"), end); strings.Contains(got, "first I look") || !strings.HasSuffix(got, "\n\nit works\n\n"+rest) {
+		t.Errorf("one of more texts: %q", got)
+	}
+	if got := hear(wire.Coordinator, "", "", says(long), wire.Event{Kind: wire.Done, Text: "the limit is reached"}); !strings.Contains(got, "é\n\n(A part") || !strings.HasSuffix(got, "z\n\nIt stopped: the limit is reached\n\n"+rest) {
+		t.Errorf("one that went wrong: %q", got)
+	}
+	if got := hear(wire.Coordinator, "", "", wire.Event{Kind: wire.Stopped, Text: "no agent"}); !strings.HasSuffix(got, "\n\nIt stopped: no agent") {
+		t.Errorf("one that never began: %q", got)
+	}
+	if got := hear(wire.Coordinator, "", "", end); !strings.HasSuffix(got, "\n\n(It said nothing.)") {
+		t.Errorf("one without a word: %q", got)
+	}
+	if got := hear(wire.Coordinator, "home", "qwen", says("a secret"), says("another"), end); strings.Contains(got, "secret") || strings.Contains(got, "another") || strings.Contains(got, rest) || !strings.Contains(got, "stays private") {
+		t.Errorf("a private one: %q", got)
+	}
+	big := strings.Repeat("b", 5000)
+	if got := hear(wire.Manager, "", "", says("first I look"), says(big), end); !strings.Contains(got, "\n\n(The beginning is left out.) "+big[:maxReport]+"\n\nYour list of tasks") || strings.Contains(got, rest) {
+		t.Errorf("to a manager: %q", got)
+	}
+	if got := hear(wire.Manager, "", "", says("first I look"), says("it works"), end); !strings.Contains(got, "\n\nfirst I look\n\nit works\n\nYour list") {
+		t.Errorf("a short one to a manager: %q", got)
 	}
 }
 
