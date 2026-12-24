@@ -124,7 +124,7 @@ func Open(opt Options) (*App, error) {
 	if opt.Memory == nil {
 		opt.Memory = memory.Now
 	}
-	a := &App{opt: opt, link: Connecting, down: time.Now(), journal: journal{path: filepath.Join(opt.Dir, "workmate.log")}, taken: map[string]bool{}, held: held{all: map[string]bool{}}, lives: map[string]*liveFeed{}, asks: map[string]question{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}}
+	a := &App{opt: opt, link: Connecting, down: time.Now(), journal: journal{path: filepath.Join(opt.Dir, "workmate.log")}, taken: map[string]bool{}, held: held{all: map[string]func(*work){}}, lives: map[string]*liveFeed{}, asks: map[string]question{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}}
 	b, err := os.ReadFile(filepath.Join(opt.Dir, "config.json"))
 	if err == nil {
 		err = json.Unmarshal(b, &a.cfg)

@@ -378,7 +378,7 @@ func (h *Host) give(j Job, t turn) error {
 	}
 	if r != nil && r.account.ID != j.Account.ID {
 		if !r.rest() {
-			return errors.New("the other account is still busy with this session")
+			return ErrOther
 		}
 		r = nil
 	}
@@ -718,6 +718,34 @@ func (h *Host) Ready(session, account, notes string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.stdin != nil && !r.stale && r.account.ID == account && (r.turns > 0 || r.notes == notes)
+}
+
+// ErrOther says that a message has to wait for the agent of another account.
+var ErrOther = errors.New("the other account is still busy with this session")
+
+// Has reports whether the agent of a session is there and of this account.
+func (h *Host) Has(session, account string) bool {
+	r := h.get(session)
+	return r != nil && r.account.ID == account
+}
+
+// Leave ends the agent of a session, unless it is at work, and waits until it is
+// gone: until then, what it left running still goes by the rights of the
+// session. It reports whether no agent is left.
+func (h *Host) Leave(ctx context.Context, session string) bool {
+	r := h.get(session)
+	if r == nil {
+		return true
+	}
+	if !r.rest() {
+		return false
+	}
+	select {
+	case <-r.gone:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // Renew lets a session start a new agent at its next message, because what

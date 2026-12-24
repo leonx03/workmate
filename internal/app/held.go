@@ -13,19 +13,35 @@ import (
 // nothing of them is on this disk.
 type held struct {
 	mu  sync.Mutex
-	all map[string]bool // by session and message
+	all map[string]func(*work) // by session and message: what its turn changes in the session, if that is known
 }
 
 func (h *held) join(session, id string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.all[session+id] = true
+	h.all[session+id] = nil
+}
+
+// changes keeps what the turn of a message changes in its session. An agent at
+// work goes by the account and model in there, so that waits for the turn.
+func (h *held) changes(session, id string, turn func(*work)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, is := h.all[session+id]; is {
+		h.all[session+id] = turn
+	}
+}
+
+func (h *held) get(session, id string) func(*work) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.all[session+id]
 }
 
 func (h *held) leave(session, id string) (was bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	was = h.all[session+id]
+	_, was = h.all[session+id]
 	delete(h.all, session+id)
 	return was
 }
@@ -37,11 +53,28 @@ func (a *App) confirm(session, id string, begins bool) error {
 // begins is told that the turn of a message begins. That is on disk before the
 // agent has the message: after a crash a turn that was cut off is marked,
 // while a message that is carried out twice could do damage twice.
+//
+// From here on the session goes by the account and model of this message. The
+// rules can have changed while it waited, so they are looked at once more.
 func (a *App) begins(session, id string) error {
+	turn := a.held.get(session, id)
+	if turn != nil {
+		w := a.works.get(session)
+		turn(&w)
+		if err := may(a.Config().Folders, w); err != nil {
+			return err
+		}
+	}
 	if !a.held.leave(session, id) {
 		return nil // the agent before this one stopped just when it got it
 	}
-	return a.confirm(session, id, true)
+	if err := a.confirm(session, id, true); err != nil {
+		return err
+	}
+	if turn != nil {
+		a.works.change(session, turn)
+	}
+	return nil
 }
 
 // settle takes a message off the list of the server without a turn. The end

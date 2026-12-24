@@ -337,8 +337,8 @@ func (a *App) fillRepos(ctx context.Context, b *box.Box, c wire.Command, top, br
 
 // hiddenCopies lists what stays closed in the copies of a session, because it
 // is closed in the clones.
-func (a *App) hiddenCopies(session string) []string {
-	out, w := []string{}, a.works.get(session)
+func (a *App) hiddenCopies(w work) []string {
+	out := []string{}
 	for _, x := range w.Copies {
 		for _, h := range a.hidden(a.Config().Folders, x.Clone, w.Account, w.Real) {
 			if rel, err := filepath.Rel(x.Clone, h); err == nil {
