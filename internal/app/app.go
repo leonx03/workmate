@@ -104,6 +104,7 @@ type App struct {
 	files   noteFiles
 	desks   desks
 	runs    runs
+	update  updating
 }
 
 // States of the connection.
@@ -131,6 +132,7 @@ func Open(opt Options) (*App, error) {
 		opt.Desk = realDesk{filepath.Join(opt.Dir, "deskdive")}
 	}
 	a := &App{opt: opt, link: Connecting, down: time.Now(), journal: journal{path: filepath.Join(opt.Dir, "workmate.log")}, taken: map[string]bool{}, held: held{all: map[string]func(*work){}}, lives: map[string]*liveFeed{}, asks: map[string]question{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}}
+	a.update.open()
 	a.desks.waits, a.desks.views, a.desks.quit = map[string]*waiter{}, map[string]*view{}, make(chan struct{})
 	b, err := os.ReadFile(filepath.Join(opt.Dir, "config.json"))
 	if err == nil {
@@ -405,6 +407,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	hello := wire.Hello{Name: cfg.Name, OS: runtime.GOOS, Version: a.opt.Version, Folders: []string{}, Live: slices.Compact(live), Addrs: a.addrs(), Accounts: a.accounts(), Memory: a.Memory()}
 	hello.Rights, hello.Cut, hello.Looks, hello.Files = cfg.Folders, cfg.Cut, true, true
 	hello.Far, hello.Doing = cfg.Far, a.fars.doing()
+	hello.Run, hello.Pauses, hello.Paused = a.update.run, true, a.update.id()
 	if hello.Rights == nil {
 		hello.Rights = []wire.Folder{}
 	}
@@ -490,6 +493,10 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	}
 	if c.Type == wire.Serve {
 		go a.RunServer(c.Account, c.OK) // what goes wrong shows with the account
+		return
+	}
+	if c.Type == wire.Pausing && c.Pause != nil {
+		a.pausing(ctx, *c.Pause)
 		return
 	}
 	if c.Type == "stop" {

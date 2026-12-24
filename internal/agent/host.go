@@ -1015,8 +1015,9 @@ func (h *Host) Trim(keep int) (n int) {
 	h.mu.Lock() // so that none of them gets a message meanwhile
 	defer h.mu.Unlock()
 	list := h.idleLocked()
-	for _, r := range list[:max(len(list)-keep, 0)] {
-		if (keep == 0 || !r.keeps()) && r.rest() {
+	most := max(len(list)-keep, 0)
+	for _, r := range list {
+		if n < most && (keep == 0 || !r.keeps()) && r.rest() {
 			n++
 		}
 	}

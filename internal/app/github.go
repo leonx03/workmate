@@ -76,7 +76,7 @@ func (a *App) gitHub(session string, w http.ResponseWriter, r *http.Request) {
 		}
 		goes := !main && level() == wire.Yes && a.mode() == wire.ModeAuto && a.auto(x)
 		if !goes && (q.Speaks || level() != wire.Yes) && !a.granted(x, q.Kinds) &&
-			!a.opt.Agent.Ask(session, wire.Event{Tool: "GitHub", Text: q.Does, Detail: q.Text(), Kinds: q.Kinds, Why: why, At: time.Now().UnixMilli()}) {
+			!a.opt.Agent.AskWithin(session, wire.Event{Tool: "GitHub", Text: q.Does, Detail: q.Text(), Kinds: q.Kinds, Why: why, At: time.Now().UnixMilli()}) {
 			refuse(http.StatusForbidden, "the user did not approve this")
 			return
 		}

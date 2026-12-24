@@ -90,6 +90,7 @@ type pausing struct {
 	left     *remains
 	finished []string // steps since the last text, for Codex
 	parking  bool
+	idles    int      // tools of Workmate that wait for something else, and did nothing yet
 	ended    []string // the long work that was ended for the update
 }
 
@@ -211,6 +212,22 @@ func (h *Host) Within(session, id string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.asks[id].within
+}
+
+// Waits is told by a tool of Workmate that waits before it does anything, until it
+// calls what it gets back.
+func (h *Host) Waits(session string) (over func()) {
+	r := h.get(session)
+	if r == nil {
+		return func() {}
+	}
+	add := func(n int) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.pause.idles += n
+	}
+	add(1)
+	return func() { add(-1) }
 }
 
 // ---- What a run keeps ----
@@ -350,7 +367,7 @@ func (r *run) going() (out []wire.Step) {
 			asking++
 		}
 	}
-	if len(own) > asking {
+	if len(own) > asking+p.idles {
 		out = append(out, own...)
 	}
 	return out

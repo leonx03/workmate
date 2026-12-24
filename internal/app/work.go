@@ -85,6 +85,7 @@ type works struct {
 	path    string
 	all     map[string]*work
 	fresh   map[string]bool          // sessions to look at now
+	bring   map[string]bool          // of those, the ones whose commits still have to leave the sandbox
 	making  map[string]bool          // tools that make a pull request
 	last    map[string]chan struct{} // closed when the last message of a session is on its way
 	halts   []*halting               // messages on their way to an agent
@@ -93,7 +94,7 @@ type works struct {
 }
 
 func (w *works) open(path string) error {
-	w.path, w.all, w.fresh, w.making, w.last = path, map[string]*work{}, map[string]bool{}, map[string]bool{}, map[string]chan struct{}{}
+	w.path, w.all, w.fresh, w.bring, w.making, w.last = path, map[string]*work{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]chan struct{}{}
 	w.wake = make(chan struct{}, 1)
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -127,6 +128,7 @@ func (w *works) drop(session string) {
 	defer w.mu.Unlock()
 	delete(w.all, session)
 	delete(w.fresh, session)
+	delete(w.bring, session)
 	if b, err := json.Marshal(w.all); err == nil {
 		store.WriteFile(w.path, b)
 	}
@@ -189,7 +191,8 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 				a.record(c.Session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})
 			}
 		}
-		if ctx.Err() != nil {
+		defer a.update.leave(c.Session)
+		if a.update.enter(ctx, c.Session) != nil {
 			halted()
 			return
 		}
@@ -540,8 +543,15 @@ func (a *App) notice(session string, ev wire.Event) {
 			w.madeAt(session, ev.Text)
 		}
 	case wire.Done, wire.Stopped:
+		if ev.Cut == wire.CutUpdate { // that turn goes on
+			a.deskTurn(session, false)
+			return
+		}
 		w.mu.Lock()
 		w.fresh[session] = true
+		if x := w.all[session]; x != nil && x.Box != "" {
+			w.bring[session] = true
+		}
 		w.mu.Unlock()
 		a.deskTurn(session, false)
 		select {
@@ -576,6 +586,9 @@ func (a *App) lookAtPRs(ctx context.Context) {
 	w.mu.Unlock()
 	for _, id := range fresh {
 		a.lookAtBranches(ctx, id)
+		w.mu.Lock()
+		delete(w.bring, id)
+		w.mu.Unlock()
 	}
 
 	w.mu.Lock()

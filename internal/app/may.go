@@ -21,30 +21,49 @@ type question struct {
 // ask puts a question of Workmate about the next turn in a session, and waits
 // for the answer. The end of a turn closes the questions before it, so a turn
 // that is still busy, or just stopped, ends first.
+//
+// An update takes the question back, and it is asked again after that.
 func (a *App) ask(ctx context.Context, session string, ev wire.Event) bool {
+	a.update.leave(session)
+	defer a.update.enter(ctx, session)
+	for ctx.Err() == nil {
+		if ok, answered := a.askOnce(ctx, session, ev); answered {
+			return ok
+		}
+		a.update.enter(ctx, session)
+		a.update.leave(session)
+	}
+	return false
+}
+
+func (a *App) askOnce(ctx context.Context, session string, ev wire.Event) (ok, answered bool) {
 	for a.opt.Agent.Working(session) {
 		select {
 		case <-time.After(50 * time.Millisecond):
 		case <-ctx.Done():
-			return false
+			return false, false
 		}
 	}
 	ev.Kind, ev.ID, ev.At = wire.Ask, "workmate-"+store.NewID(), time.Now().UnixMilli()
 	q := question{session, make(chan bool, 1)}
 	a.mu.Lock()
+	if a.update.held() {
+		a.mu.Unlock()
+		return false, false
+	}
 	a.asks[ev.ID] = q
+	a.record(session, ev)
 	a.mu.Unlock()
 	defer func() {
 		a.mu.Lock()
 		delete(a.asks, ev.ID)
 		a.mu.Unlock()
 	}()
-	a.record(session, ev)
 	select {
-	case ok := <-q.done:
-		return ok
+	case ok, answered = <-q.done:
+		return ok, answered
 	case <-ctx.Done():
-		return false
+		return false, false
 	}
 }
 
@@ -94,7 +113,10 @@ func (a *App) interrupt(session string, only ...string) {
 		}
 	}
 	a.mu.Unlock()
-	a.opt.Agent.Interrupt(session)
+	for _, id := range a.opt.Agent.Interrupt(session) { // they only waited for an update
+		a.settle(session, id)
+		a.record(session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})
+	}
 }
 
 // realModel is the full name of a model. Short names can mean another model
