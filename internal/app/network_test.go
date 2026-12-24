@@ -75,7 +75,13 @@ func (n *network) run(a *App) (stop func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { a.Run(ctx); close(done) }()
-	stop = func() { cancel(); <-done; a.outbox.file.Close() }
+	stop = func() {
+		cancel()
+		<-done
+		// Run kills the agents, but does not wait until all that they said is read.
+		eventually(n.t, "the agents are gone", func() bool { return len(a.opt.Agent.Memory()) == 0 })
+		a.outbox.file.Close()
+	}
 	n.t.Cleanup(stop)
 	eventually(n.t, "linked", func() bool { n.approveAll(); return a.LinkState() == Linked })
 	return stop

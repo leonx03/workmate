@@ -450,9 +450,23 @@ func TestAStopOfAWaitingMessage(t *testing.T) {
 	k := newKeeper(t)
 	k.begin("think about one")
 	eventually(t, "it is at work", func() bool { return k.times("one") == 1 })
+	k.app.works.pending.Wait()
+
+	// The connection hands over a stop only after the message before it. This
+	// test does that itself, so it first has to see that message come by.
+	onItsWay := func(n int) func() bool {
+		return func() bool {
+			k.app.works.mu.Lock()
+			defer k.app.works.mu.Unlock()
+			return len(k.app.works.halts) == n
+		}
+	}
+	free := make(chan struct{})
+	k.app.works.inOrder(k.id, func() { <-free })
 	k.say("answer two")
-	eventually(t, "the second waits", k.waits(2))
-	eventually(t, "nothing is on its way", func() bool { return len(k.app.preparing()) == 0 })
+	eventually(t, "the second is on its way", onItsWay(1))
+	close(free)
+	eventually(t, "the agent has it for later", onItsWay(0))
 	k.app.do(t.Context(), wire.Command{Type: "stop", Session: k.id, Only: []string{wire.User + ":" + k.last(wire.User).ID}})
 	eventually(t, "it is taken back", func() bool { return k.count(wire.Done) == 1 })
 	k.app.opt.Agent.End(k.id, "Something ended it.")
