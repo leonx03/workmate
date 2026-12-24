@@ -214,9 +214,10 @@ func (s *Server) usedUp(computer string, a *wire.Account, model string, now time
 	return out, ok
 }
 
-// learn finds in a look when the limit starts again.
+// learn finds in a look when the limit starts again. If the error did not say
+// which limit, it is the first to start again of those that are almost used up:
+// too soon costs one turn that fails, and too late an account for days.
 func (h *hit) learn(a *wire.Account) {
-	var best wire.Limit
 	for _, l := range a.Limits {
 		t, err := time.Parse(time.RFC3339, l.Resets)
 		if err != nil || !t.After(h.at) {
@@ -227,8 +228,9 @@ func (h *hit) learn(a *wire.Account) {
 			continue
 		}
 		family, ok := strings.CutPrefix(l.Name, "seven_day_")
-		if l.Name == h.limit || h.limit == "" && (!ok || strings.Contains(h.model, family)) && l.Used >= best.Used {
-			best, h.until, h.sure = l, t, true
+		could := h.limit == "" && l.Used >= 90 && (!ok || strings.Contains(h.model, family))
+		if l.Name == h.limit || could && (!h.sure || t.Before(h.until)) {
+			h.until, h.sure = t, true
 		}
 	}
 }

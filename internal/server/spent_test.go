@@ -142,6 +142,31 @@ func TestALimitHoldsUntilItStartsAgain(t *testing.T) {
 	}
 }
 
+// An error that does not say which limit it is, does not cost the week.
+func TestALimitWithoutAName(t *testing.T) {
+	at := time.Now()
+	week := func(used float64) wire.Limit {
+		return wire.Limit{Name: "seven_day", Used: used, Resets: in(90 * time.Hour)}
+	}
+	for _, c := range []struct {
+		what   string
+		limits []wire.Limit
+		sure   bool
+		until  time.Duration
+	}{
+		{"both are almost used up", append(hours(91, 2*time.Hour), week(97)), true, 2 * time.Hour},
+		{"only the week is", append(hours(20, 2*time.Hour), week(97)), true, 90 * time.Hour},
+		{"none is", append(hours(20, 2*time.Hour), week(50)), false, guess},
+		{"one of other models", []wire.Limit{{Name: "seven_day_opus", Used: 100, Resets: in(90 * time.Hour)}}, false, guess},
+	} {
+		h := hit{model: "big", at: at, until: at.Add(guess)}
+		h.learn(&wire.Account{Limits: c.limits})
+		if off := h.until.Sub(at) - c.until; h.sure != c.sure || off.Abs() > 2*time.Second {
+			t.Errorf("%s: %+v", c.what, h)
+		}
+	}
+}
+
 // Somebody who bought more does not have to wait: a turn that ends well shows it.
 func TestATurnThatEndsWellFreesTheAccount(t *testing.T) {
 	n, pc, id := spentNet(t, "")
