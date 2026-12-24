@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
@@ -40,6 +42,11 @@ func (a *App) kindsOf(session string, act agent.Action) []string {
 			return []string{kinds.Write}
 		}
 	case wire.Run:
+		if a.hasAll(w) {
+			if why, land := a.toOthers(w, act, w.Place == wire.Sandbox); why != "" {
+				return land
+			}
+		}
 		at := kinds.Where{Power: act.Power, Dir: act.Dir}
 		if w.Place == wire.Sandbox {
 			if at.Dir == "" {
@@ -140,6 +147,10 @@ func (a *App) why(session string, act agent.Action) string {
 	case wire.Run:
 		switch {
 		case w.Place == wire.Sandbox:
+			if a.hasAll(w) {
+				why, _ := a.toOthers(w, act, true)
+				return why
+			}
 		case a.free(w):
 			return a.sendsOut(w, act)
 		case a.auto(w):
@@ -161,8 +172,12 @@ func (a *App) why(session string, act agent.Action) string {
 func (a *App) granted(w work, list []string) bool { return a.approved(w, list, a.auto(w)) }
 
 func (a *App) approved(w work, list []string, auto bool) bool {
-	f := rights.Around(a.Config().Folders, w.Folder)
+	folders := a.Config().Folders
+	f := rights.Around(folders, w.Folder)
 	return f != nil && len(list) > 0 && !slices.ContainsFunc(list, func(k string) bool {
+		if repo, ok := strings.CutPrefix(k, kinds.Land); ok { // capitals mean nothing in the name of a repository
+			return !rights.Lands(folders, repo) && !slices.ContainsFunc(w.Allow, func(have string) bool { return strings.EqualFold(have, w.Account+" "+k) })
+		}
 		return !(auto && kinds.ByAuto(k)) && !slices.Contains(f.Always[w.Account], k) && !slices.Contains(w.Allow, w.Account+" "+k)
 	})
 }
@@ -173,6 +188,143 @@ func (a *App) approved(w work, list []string, auto bool) bool {
 func (a *App) free(w work) bool {
 	f := rights.Around(a.Config().Folders, w.Folder)
 	return f != nil && w.Place != wire.Sandbox && freeIn(f, w.Account)
+}
+
+// hasAll reports whether the account of a session has it all in its folder. Then
+// nothing asks but what goes out to others; see toOthers. It is also so for a
+// session in the sandbox.
+func (a *App) hasAll(w work) bool {
+	return rights.HasAll(rights.Around(a.Config().Folders, w.Folder), w.Account, w.Real)
+}
+
+const (
+	whyRelease = "it looks like a release to production: "
+	whyLand    = "it merges or pushes to the main branch, and that can go live by itself"
+)
+
+// toOthers says why a command of an account that has it all asks anyway, or
+// nothing if it does not: it looks like a release, or it merges or pushes to the
+// main branch of a project where nobody said that this may always go on. For the
+// last it gives the kinds that a person can approve. In the sandbox there is no
+// sign-in to merge or push with. This reads the text of a command, so one can
+// hide it.
+func (a *App) toOthers(w work, act agent.Action, boxed bool) (why string, land []string) {
+	at := startOf(w, act)
+	if what := kinds.Release(act.Command, at); what != "" {
+		return whyRelease + what, nil
+	}
+	if boxed {
+		return "", nil
+	}
+	if a.pushThere(w, act) != wire.Yes {
+		return whyPush, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), longSeen)
+	defer cancel()
+	unknown := false
+	for _, g := range kinds.Landings(act.Command, at) {
+		repos, lands, tag := landing(ctx, g, at.Dir)
+		if tag != "" {
+			return whyRelease + "the tag " + tag, nil
+		}
+		if !lands {
+			continue
+		}
+		unknown = unknown || len(repos) == 0
+		for _, r := range repos {
+			if k := kinds.Land + r; !a.granted(w, []string{k}) && !slices.Contains(land, k) {
+				land = append(land, k)
+			}
+		}
+	}
+	switch {
+	case unknown: // a yes for good would be for nothing that can be named
+		return whyLand, nil
+	case len(land) > 0:
+		return whyLand, land
+	}
+	return "", nil
+}
+
+// startOf says where a command begins.
+func startOf(w work, act agent.Action) kinds.Where {
+	at := kinds.Where{Power: act.Power, Dir: act.Now}
+	at.Home, _ = os.UserHomeDir()
+	for _, d := range []string{act.Dir, w.Dir, w.Folder} {
+		if at.Dir == "" {
+			at.Dir = d
+		}
+	}
+	return at
+}
+
+// pushThere gives the right to push in the linked folders where a command
+// pushes or merges, if those are others than the one of the session.
+func (a *App) pushThere(w work, act agent.Action) string {
+	list, level := a.Config().Folders, wire.Yes
+	for _, g := range kinds.Landings(act.Command, startOf(w, act)) {
+		real, err := realPath(g.Dir)
+		if err != nil {
+			real = g.Dir
+		}
+		f := rights.Around(list, real)
+		if f == nil || f == rights.Around(list, w.Folder) {
+			continue
+		}
+		if level = rights.Least(level, rights.Least(rights.Of(f, w.Account).Push, rights.Level(f, w.Account, w.Real))); f.Local {
+			level = wire.No
+		}
+	}
+	return level
+}
+
+// landing looks in the repository whether something reaches the main branch, or
+// is a tag, and to which repositories on GitHub it goes. A merge of a pull
+// request counts whatever branch it goes to.
+func landing(ctx context.Context, g kinds.Landing, usual string) (repos []string, lands bool, tag string) {
+	st, err := os.Stat(g.Dir)
+	there := err == nil && st.IsDir() // else the command makes it, or it cannot be known
+	if g.Merge {
+		if g.Repo != "" && !g.Vague {
+			return []string{g.Repo}, true, ""
+		} else if there && !g.Vague {
+			repos, _ = git.GitHub(ctx, g.Dir) // gh chooses one of these
+		}
+		return repos, true, ""
+	}
+	dir := g.Dir
+	if !there {
+		dir = usual
+	}
+	main := git.Main(ctx, dir)
+	remote, now := git.PushesTo(ctx, dir)
+	if !there {
+		now = ""
+	}
+	for _, s := range g.On {
+		if s.Made || slices.Contains(main, s.Name) || git.HasBranch(ctx, dir, s.Name) {
+			now = s.Name
+		}
+	}
+	lands = g.All || g.Vague
+	for _, to := range g.To {
+		if to == kinds.Now {
+			to = now
+			lands = lands || now == "" || strings.Contains(now, "$")
+		} else if there && git.HasTag(ctx, dir, to) && !git.HasBranch(ctx, dir, to) {
+			return nil, false, to
+		}
+		lands = lands || slices.Contains(main, to)
+	}
+	if g.Remote != "" {
+		remote = g.Remote
+	}
+	if r := ""; lands && there && !strings.Contains(remote, "$") {
+		if r = git.RepoAt(ctx, dir, remote); r != "" {
+			repos = []string{r}
+		}
+	}
+	return repos, lands, ""
 }
 
 func freeIn(f *wire.Folder, account string) bool {
@@ -197,9 +349,14 @@ func (a *App) freeRead(w work, real string, below bool) bool {
 
 // sendsOut says why a command, directly on the computer, asks also if all others
 // do not, or nothing if it does not: it looks as if it pushes, or merges at
-// GitHub, and the account has no yes for pushing. A command can hide that; there
-// is no wall.
+// GitHub, and the account has no yes for pushing. For who has it all it is what
+// toOthers says. A command can hide that; there is no wall.
 func (a *App) sendsOut(w work, act agent.Action) string {
+	if a.hasAll(w) {
+		if why, _ := a.toOthers(w, act, false); why != "" {
+			return why
+		}
+	}
 	switch {
 	case a.mayPush(w) == wire.Yes:
 	case kinds.Pushes(act.Command, act.Power):
@@ -264,7 +421,11 @@ func (a *App) allow(session, id, keep string) error {
 	case wire.Always:
 		changes := []wire.Change{}
 		for _, k := range list {
-			changes = append(changes, wire.Change{Folder: f.Path, Account: w.Account, What: wire.Always, Allow: k, To: wire.Yes})
+			c := wire.Change{Folder: f.Path, Account: w.Account, What: wire.Always, Allow: k, To: wire.Yes}
+			if strings.HasPrefix(k, kinds.Land) { // about the project, for everyone
+				c.Account = ""
+			}
+			changes = append(changes, c)
 		}
 		return a.Change(a.Config().Name, true, false, changes...)
 	}

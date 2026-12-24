@@ -316,6 +316,52 @@ func GitHub(ctx context.Context, dir string) ([]string, error) {
 	return out, nil
 }
 
+// RepoAt returns the repository on GitHub, as owner/name, that a push to a
+// remote or an address goes to, or nothing if it goes elsewhere too.
+func RepoAt(ctx context.Context, dir, remote string) (repo string) {
+	list := remote
+	if !strings.ContainsAny(remote, `/\:`) {
+		var err error
+		if list, err = run(ctx, dir, "remote", "get-url", "--push", "--all", "--", remote); err != nil {
+			return ""
+		}
+	}
+	for _, l := range strings.Split(list, "\n") {
+		m := onGitHub.FindStringSubmatch(strings.TrimSpace(l))
+		if m == nil || repo != "" && !strings.EqualFold(repo, m[1]) {
+			return ""
+		}
+		repo = m[1]
+	}
+	return repo
+}
+
+// Main returns the names that the main branch can have: the one that origin
+// says, or else the two usual ones.
+func Main(ctx context.Context, dir string) []string {
+	if name, err := run(ctx, dir, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); err == nil && strings.HasPrefix(name, "origin/") {
+		return []string{strings.TrimPrefix(name, "origin/")}
+	}
+	return []string{"main", "master"}
+}
+
+// PushesTo returns where a push goes that names nothing. The branch is empty if
+// that cannot be told.
+func PushesTo(ctx context.Context, dir string) (remote, branch string) {
+	if to, err := run(ctx, dir, "rev-parse", "--abbrev-ref", "@{push}"); err == nil {
+		if remote, branch, ok := strings.Cut(to, "/"); ok {
+			return remote, branch
+		}
+	}
+	return "origin", Branch(ctx, dir)
+}
+
+// HasTag reports whether there is a tag with this name.
+func HasTag(ctx context.Context, folder, tag string) bool {
+	ok, _ := has(ctx, folder, "refs/tags/"+tag)
+	return ok
+}
+
 // GitHubToken returns a sign-in to GitHub that is on this computer already: of
 // GitHub's own program, or the one git uses to push. It never asks for one.
 func GitHubToken(ctx context.Context) (string, error) {

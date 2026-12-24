@@ -15,6 +15,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/github"
+	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -189,7 +190,8 @@ func mayMerge(list []wire.Folder, w work, folder, repo, least string) bool {
 // merge merges a pull request, after a person approved that one, with the
 // commits it had when they saw it. It does not ask where they let all commands
 // go and gave the right to push: for this session, and in the folder of the pull
-// request.
+// request. For an account that has it all it asks until a person says that this
+// may always go on in that repository, and then not in the sandbox either.
 func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 	var q struct {
 		Repo, Method string
@@ -206,6 +208,7 @@ func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 		return "unknown way to merge", false
 	}
 	free := false
+	var land []string // what a person can approve for good
 	may := func() error {
 		got, err := a.askLead(wire.Lead{Session: session, Do: "pr", Repo: q.Repo, Number: q.Number})
 		if err != nil {
@@ -216,7 +219,15 @@ func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 			return errors.New("this account may not push in that folder, so it may not merge there either")
 		}
 		f := rights.Around(list, got.Folder)
-		free = a.free(w) && a.mayPush(w) == wire.Yes && f != nil && freeIn(f, w.Account) && mayMerge(list, w, got.Folder, q.Repo, wire.Yes)
+		free = a.mayPush(w) == wire.Yes && f != nil && freeIn(f, w.Account) && mayMerge(list, w, got.Folder, q.Repo, wire.Yes)
+		if land = nil; a.hasAll(w) {
+			if free {
+				land = []string{kinds.Land + q.Repo}
+			}
+			free = free && a.granted(w, land)
+		} else {
+			free = free && a.free(w)
+		}
 		return nil
 	}
 	if err := may(); err != nil {
@@ -237,7 +248,11 @@ func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 	}
 	name := fmt.Sprintf("%s#%d", q.Repo, q.Number)
 	asked := !free
-	if asked && !a.opt.Agent.Ask(session, wire.Event{Tool: "Merge", Text: name, At: time.Now().UnixMilli(),
+	why := ""
+	if len(land) > 0 {
+		why = whyLand
+	}
+	if asked && !a.opt.Agent.Ask(session, wire.Event{Tool: "Merge", Text: name, At: time.Now().UnixMilli(), Kinds: land, Why: why,
 		Detail: fmt.Sprintf("%s: %s\nfrom: %s\ninto: %s\ncommit: %s\nchecks: %s\nhow: %s", name, was.Title, was.Head.Ref, was.Base.Ref, was.Head.SHA, checks, q.Method)}) {
 		return "The user did not approve this merge. Do not try it again unless they ask.", false
 	}

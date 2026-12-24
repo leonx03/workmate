@@ -153,6 +153,41 @@ func TestGitHub(t *testing.T) {
 	}
 }
 
+func TestWhereAPushGoes(t *testing.T) {
+	ctx, r := t.Context(), repo(t)
+	in(t, r, "remote", "add", "origin", "https://github.com/me/shop.git")
+	in(t, r, "remote", "add", "fork", "git@github.com:you/shop.git")
+	in(t, r, "remote", "add", "lab", "https://gitlab.example.com/me/shop.git")
+	in(t, r, "remote", "add", "both", "https://github.com/me/shop.git")
+	in(t, r, "remote", "set-url", "--add", "--push", "both", "https://github.com/me/shop.git")
+	in(t, r, "remote", "set-url", "--add", "--push", "both", "https://github.com/me/other.git")
+	for remote, want := range map[string]string{"origin": "me/shop", "fork": "you/shop", "lab": "", "both": "", "nothing": "", "--all": "", "https://github.com/me/site": "me/site", "git@github.com:me/site.git": "me/site", "https://example.com/me/site": "", "../other": ""} {
+		if got := RepoAt(ctx, r, remote); got != want {
+			t.Errorf("%s: %q, want %q", remote, got, want)
+		}
+	}
+	if got := Main(ctx, r); !slices.Equal(got, []string{"main", "master"}) {
+		t.Errorf("%q", got)
+	}
+	if remote, branch := PushesTo(ctx, r); remote != "origin" || branch != "main" {
+		t.Errorf("%s %s", remote, branch)
+	}
+	in(t, r, "update-ref", "refs/remotes/origin/feature/next", "HEAD")
+	in(t, r, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/feature/next")
+	if got := Main(ctx, r); !slices.Equal(got, []string{"feature/next"}) {
+		t.Errorf("%q", got)
+	}
+	in(t, r, "config", "push.default", "upstream")
+	in(t, r, "checkout", "-q", "-b", "x", "--track", "origin/feature/next")
+	if remote, branch := PushesTo(ctx, r); remote != "origin" || branch != "feature/next" {
+		t.Errorf("%s %s", remote, branch)
+	}
+	in(t, r, "tag", "v1")
+	if !HasTag(ctx, r, "v1") || HasTag(ctx, r, "main") {
+		t.Error("tags")
+	}
+}
+
 func TestTokenOfGit(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the settings of the person are elsewhere there")
