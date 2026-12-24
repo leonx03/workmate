@@ -872,6 +872,22 @@ const states = {
     const got = await p.getByLabel('Name of the account').inputValue(); if (got !== 'half a na') throw new Error('what was typed became: ' + got);
     await account('Add an account')(p);
   }},
+  // New numbers of the usage come by themselves, and what was typed stays.
+  'settings-usage-refreshes': {at: 'settings', on: 'window', act: async p => {
+    const name = p.getByLabel('Name of the account'), row = p.locator('.it', {hasText: 'personal'}).filter({hasText: 'seen'}).first();
+    await row.getByText('28%').waitFor();
+    await name.fill('half a na'); await name.blur();
+    await p.evaluate(() => {
+      const real = fetch;
+      window.fetch = async (url, o) => { const r = await real(url, o); if (url !== '/app/status') return r; const x = await r.json(); x.accounts[0].limits[0].used = 71; return new Response(JSON.stringify(x)) };
+    });
+    await p.clock.runFor(31000); await row.getByText('71%').waitFor();
+    // The server has news: a device that wants to join shows up, and the text stays.
+    await p.evaluate(() => { state.devices.push({id: 'new1', name: 'a new phone', owner: 'me', waiting: true}); draw() });
+    await p.getByText('a new phone').waitFor();
+    await p.evaluate(() => on.memory({computer: state.computers[0].id, memory: state.computers[0].memory}));
+    const got = await name.inputValue(); if (got !== 'half a na') throw new Error('what was typed became: ' + got);
+  }},
   // Without a link: first only that it connects, later why not.
   'link-connecting': {on: 'window', data: lost('', 3), act: p => p.getByText('Connecting to workmate…').waitFor()},
   'link-silent-early': {on: 'window', data: lost(silent, 9), act: async p => { await p.getByText('Connecting to workmate…').waitFor(); if (await p.getByText('does not answer').count()) throw new Error('it gives a cause too early') }},
