@@ -309,6 +309,16 @@ func (s *talk) all(text string) string {
 	return out
 }
 
+// tried reports whether a command with this in it was a step since then.
+func (s *talk) tried(from int64, text string) bool {
+	s.t.Helper()
+	var q struct{ Events []wire.Event }
+	s.phone("GET", "/api/sessions/"+s.id+"/events", nil, &q)
+	return slices.ContainsFunc(q.Events, func(ev wire.Event) bool {
+		return ev.Seq > from && ev.Kind == wire.Tool && strings.Contains(ev.Text+ev.Detail, text)
+	})
+}
+
 func (s *talk) answer(id string, ok bool) int {
 	code, _ := s.phone("POST", "/api/sessions/"+s.id+"/answer", map[string]any{"id": id, "ok": ok}, nil)
 	return code
@@ -418,10 +428,15 @@ func TestSandbox(t *testing.T) {
 				return true
 			})
 			// Out of memory, the system can stop the shell of the command as well.
-			// Then nothing comes back, so it is the program that says it got it.
+			// Then nothing comes back, so it is the program that says it got it. That
+			// the command was tried at all shows as a step.
+			from := s.seen
 			out = s.all("run: python3 -c 'x = bytearray(5 << 30); print(len(x))'; echo code $?")
 			if strings.Contains(out, "5368709120") || strings.Contains(out, "code 0") {
 				t.Errorf("a command got more memory than the sandbox has: %s", out)
+			}
+			if !s.tried(from, "bytearray(5 << 30)") {
+				t.Errorf("the command that wants too much memory did not run: %s", out)
 			}
 			// If memory runs out, a command must go first, not the agent or the relay.
 			out = s.result("run: cat /proc/self/oom_score_adj; (echo 0 > /proc/self/oom_score_adj) 2>/dev/null; cat /proc/self/oom_score_adj; echo relay $(cat /proc/1/oom_score_adj); for p in /proc/[0-9]*; do [ $(stat -c %u $p) != 1001 ] || echo agent $(cat $p/oom_score_adj); done")

@@ -1032,7 +1032,7 @@ function step(e) {
       const held = APP && deskHeld(); // an agent has the mouse here, and could press this itself
       const now = JSON.stringify([far, elsewhere, me.mayApprove, !!app, held, minutes, desk && deskAt(ses.id)]); if (now === drawn) return;
       drawn = now; d.replaceChildren(el('b', {}, far ? ({Read: 'May I read this on ', Run: 'May I run this on ', Start: 'May I start this on '}[e.tool] || 'May I do this on ') + far + '?' : desk ? `May I work in ${e.text} on ${deskAt(ses.id)}?` : e.tool === 'Setup' ? 'May I change the setup?' : e.tool === 'Notes' ? 'May I keep this for later sessions?' : e.tool === 'Push' ? 'May I push this branch?' : e.tool === 'Merge' ? 'May I merge this pull request?' : e.tool === 'Sessions' ? 'May I give this work to another session?' : e.tool === 'Files' ? 'May I put these changes in the folder?' : e.tool === 'Start' ? 'May this model work here?' : other ? `May I use “${plainly(e.tool.replace(/^mcp__.+?__/, ''))}” of ${name}?` : `May I use ${e.tool}?`), other ? el('div', {class: 'sm'}, e.tool) : '', el('pre', {}, ...honest(e.detail || '')),
-        desk ? el('p', {}, 'After a yes it looks, clicks and types there without more questions. You can watch it live and stop it at any time. The model sees the whole screen.') : '',
+        desk ? el('p', {}, 'After a yes it looks, clicks and types there without more questions, until this turn ends or the time is over. You can watch it live and stop it at any time. The model sees the whole screen.') : '',
         held && !elsewhere ? el('div', {}, el('p', {}, 'A session uses the mouse on this computer now, so it could press this itself. Approve it on your phone.'), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: give(false)}, 'Refuse'))) :
         only ? el('p', {}, 'This gives more rights, so it can only be approved in the Workmate window on that computer.') : '',
         held && !elsewhere ? '' : only && me.mayApprove ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: give(false)}, 'Refuse')) : only ? '' : elsewhere ? el('p', {}, `Answer this on a phone, or in the Workmate window on ${far}.`) : me.mayApprove || APP ? el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: give(true)}, desk ? `Approve for ${minutes} minutes` : 'Approve'), el('button', {class: 'b', onclick: give(false)}, 'Refuse'))
@@ -1103,7 +1103,7 @@ function deskCard() {
     if (now !== said) {
       said = now;
       const [text, ...keys] = {
-        live: [here ? 'You see it happen on this screen. Escape, pressed twice, stops it too.' : ''],
+        live: [here ? 'You see it happen on this screen. Escape, pressed twice, stops it too.' : may ? '' : 'The live picture only shows on a device that may approve, such as your phone.'],
         paused: [`It does nothing until ${may ? 'you let it go on' : 'you press Go on at your phone'}. Then it looks again first.`, may && button('resume', 'Go on', true)],
         stuck: ['The last steps changed nothing on the screen.' + (may ? '' : ' You can let it try again on your phone.'), may && button('resume', 'Let it try again', true)],
         review: ['It asks that for keys such as Enter and Delete, and for text that looks like a command. This cannot be done from a phone, but you can skip the step' + from + '.', may && button('skip', 'Skip this step')],
@@ -1113,18 +1113,18 @@ function deskCard() {
       }[d.state] || [''];
       more.replaceChildren(text.trim() ? el('p', {class: 'dim'}, text) : '');
       ops.className = 'ops' + (keys.some(Boolean) ? '' : ' big');
-      ops.replaceChildren(...keys.filter(Boolean), using && !here ? el('button', {class: 'b big', onclick: () => fullDesk(true)}, 'Full screen') : '');
+      ops.replaceChildren(...keys.filter(Boolean), using && !here && may ? el('button', {class: 'b big', onclick: () => fullDesk(true)}, 'Full screen') : '');
       ops.hidden = !ops.firstChild;
     }
     // One picture at a time, so a slow connection passes over some.
-    if (!using || here || !d.shot) { img.hidden = true; shot = 0 }
+    if (!using || here || !may || !d.shot) { img.hidden = true; shot = 0 }
     else if (d.shot !== shot && !img.busy) { shot = d.shot; img.busy = true; img.hidden = false; img.src = `/api/sessions/${id}/screen?shot=${shot}` }
   };
   return box;
 }
 function drawDesk() {
   const log = $('log'), d = ses && deskOf(ses.id); if (!log || !ses) return;
-  if (location.hash.endsWith('?desk') && online && !(d && DESK.includes(d.state))) return fullDesk(false);
+  if (location.hash.endsWith('?desk') && online && !(d && DESK.includes(d.state) && (me.mayApprove || !me.id))) return fullDesk(false);
   const stick = atEnd(log);
   if (!d) { ses.desk?.remove(); ses.desk = null } else { if (!ses.desk) log.append(ses.desk = deskCard()); ses.desk.fill() }
   if (stick) log.scrollTop = log.scrollHeight;

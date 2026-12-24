@@ -23,9 +23,11 @@ import (
 const (
 	maxSide   = 1280 // of a picture, in pixels
 	maxAnswer = 16 << 20
-	callTime  = 30 * time.Second
-	leaveTime = time.Second // to let go of the mouse and keyboard
+	typeTime  = 25 * time.Millisecond // for a character; DeskDive takes 15
+	leaveTime = time.Second           // to let go of the mouse and keyboard
 )
+
+var callTime = 30 * time.Second // for an answer
 
 // Rect is a part of the screen, in pixels of the whole desktop.
 type Rect struct {
@@ -108,15 +110,16 @@ type Driver struct {
 	cmd  *exec.Cmd
 	in   io.WriteCloser
 	gone chan struct{}
-	why  error // after gone
+	why  error  // after gone
+	free func() // lets go of what ties it to this program
 
 	calls sync.Mutex // one call at a time, apart from stop
+	pipe  sync.Mutex // held while one is written; a program that hangs does not read
 
 	mu     sync.Mutex
 	next   int
 	waits  map[int]chan answer
-	bounds Rect   // of the last picture
-	screen string // that it shows
+	bounds Rect // of the last picture
 	list   []monitor
 }
 
@@ -150,7 +153,9 @@ func Start(ctx context.Context, dir string) (*Driver, error) {
 	if err := replace(settings, []byte("version = 1\n"), 0o600); err != nil {
 		return nil, err
 	}
-	return start(ctx, exec.Command(path, "--config", settings, "mcp"))
+	cmd := exec.Command(path, "--config", settings, "mcp")
+	cmd.Dir = filepath.Dir(path)
+	return start(ctx, cmd)
 }
 
 // passed is all that DeskDive gets to know of the environment: no keys.
@@ -175,9 +180,15 @@ func start(ctx context.Context, cmd *exec.Cmd) (*Driver, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("DeskDive does not start: %w", err)
 	}
-	d := &Driver{cmd: cmd, in: in, gone: make(chan struct{}), waits: map[int]chan answer{}}
+	free, err := tie(cmd)
+	if err != nil { // it could stay behind with the mouse
+		cmd.Process.Kill()
+		cmd.Wait()
+		return nil, fmt.Errorf("DeskDive does not start: %w", err)
+	}
+	d := &Driver{cmd: cmd, in: in, gone: make(chan struct{}), free: free, waits: map[int]chan answer{}}
 	go d.read(out)
-	if _, err := d.call(ctx, "initialize", map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "workmate", "version": "1"}}); err != nil {
+	if _, err := d.call(ctx, callTime, "initialize", map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "workmate", "version": "1"}}); err != nil {
 		d.Close()
 		return nil, fmt.Errorf("DeskDive does not start: %w", err)
 	}
@@ -205,6 +216,7 @@ func (d *Driver) read(out io.Reader) {
 	}
 	d.cmd.Process.Kill() // it said something unreadable, or is gone already
 	d.cmd.Wait()
+	d.free()
 	d.why = errors.New("DeskDive stopped")
 	close(d.gone)
 }
@@ -214,26 +226,43 @@ func (d *Driver) write(v any) error {
 	if err != nil {
 		return err
 	}
+	d.pipe.Lock()
+	defer d.pipe.Unlock()
 	_, err = d.in.Write(append(b, '\n'))
 	return err
 }
 
-func (d *Driver) call(ctx context.Context, method string, params any) (answer, error) {
-	ctx, cancel := context.WithTimeoutCause(ctx, callTime, errors.New("DeskDive does not answer"))
+var errSilent = errors.New("DeskDive did not answer in time, so it was closed. Its last step may have happened")
+
+// call asks something and waits for the answer. Without one in time DeskDive is
+// closed, so that what was asked cannot still happen later.
+func (d *Driver) call(ctx context.Context, limit time.Duration, method string, params any) (answer, error) {
+	ctx, cancel := context.WithTimeoutCause(ctx, limit, errSilent)
 	defer cancel()
-	w := make(chan answer, 1)
+	a, err := d.ask(ctx, method, params)
+	if errors.Is(err, errSilent) {
+		d.Close()
+	}
+	return a, err
+}
+
+func (d *Driver) ask(ctx context.Context, method string, params any) (answer, error) {
+	w, failed := make(chan answer, 1), make(chan error, 1)
 	d.mu.Lock()
 	d.next++
 	id := d.next
 	d.waits[id] = w
-	err := d.write(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 	d.mu.Unlock()
-	if err != nil {
-		return answer{}, errors.New("DeskDive stopped")
-	}
+	go func() {
+		if err := d.write(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
+			failed <- errors.New("DeskDive stopped")
+		}
+	}()
 	select {
 	case a := <-w:
 		return a, a.err()
+	case err := <-failed:
+		return answer{}, err
 	case <-d.gone:
 		return answer{}, d.why
 	case <-ctx.Done():
@@ -264,14 +293,14 @@ func (a answer) text(v any) error {
 	return errors.New("DeskDive gave no answer")
 }
 
-func (d *Driver) tool(ctx context.Context, name string, args map[string]any) (answer, error) {
+func (d *Driver) tool(ctx context.Context, limit time.Duration, name string, args map[string]any) (answer, error) {
 	d.calls.Lock()
 	defer d.calls.Unlock()
-	return d.toolNow(ctx, name, args)
+	return d.toolNow(ctx, limit, name, args)
 }
 
-func (d *Driver) toolNow(ctx context.Context, name string, args map[string]any) (answer, error) {
-	a, err := d.call(ctx, "tools/call", map[string]any{"name": name, "arguments": args})
+func (d *Driver) toolNow(ctx context.Context, limit time.Duration, name string, args map[string]any) (answer, error) {
+	a, err := d.call(ctx, limit, "tools/call", map[string]any{"name": name, "arguments": args})
 	if h := (*Halt)(nil); errors.As(err, &h) && h.State == Paused && name != "session_status" {
 		if now, e := d.toolState(ctx); e == nil && now == Stuck {
 			h.State = Stuck
@@ -281,7 +310,7 @@ func (d *Driver) toolNow(ctx context.Context, name string, args map[string]any) 
 }
 
 func (d *Driver) toolState(ctx context.Context) (string, error) {
-	a, err := d.toolNow(ctx, "session_status", map[string]any{})
+	a, err := d.toolNow(ctx, callTime, "session_status", map[string]any{})
 	if err != nil {
 		return "", err
 	}
@@ -339,7 +368,7 @@ func (d *Driver) look(ctx context.Context, screen string) (p Picture, err error)
 	if screen != "" {
 		args["monitor_id"] = screen
 	}
-	a, err := d.tool(ctx, "desktop_observe", args)
+	a, err := d.tool(ctx, callTime, "desktop_observe", args)
 	if err != nil {
 		return p, err
 	}
@@ -361,13 +390,15 @@ func (d *Driver) look(ctx context.Context, screen string) (p Picture, err error)
 	}
 	p.Width, p.Height, p.Bounds = m.Width, m.Height, m.Bounds
 	d.mu.Lock()
-	d.bounds, d.screen, d.list = m.Bounds, screen, m.Monitors
+	d.bounds, d.list = m.Bounds, m.Monitors
 	d.mu.Unlock()
 	return p, nil
 }
 
 // Do carries out one step. The places must be on the screen of the last
-// picture. A Halt with Reviewing means that it waits for a click.
+// picture. A Halt with Reviewing means that it waits for a click. When ctx ends
+// while it types, DeskDive is killed: it types on by itself, and holds nothing
+// down that it would have to let go.
 func (d *Driver) Do(ctx context.Context, s Step) error {
 	d.mu.Lock()
 	b := d.bounds
@@ -401,7 +432,15 @@ func (d *Driver) Do(ctx context.Context, s Step) error {
 	if bad != nil {
 		return bad
 	}
-	a, err := d.tool(ctx, "desktop_act", map[string]any{"action": act, "post_action": "client_managed"})
+	limit := callTime
+	if s.Do == Type {
+		limit += time.Duration(len(s.Text)) * typeTime
+	}
+	a, err := d.tool(ctx, limit, "desktop_act", map[string]any{"action": act, "post_action": "client_managed"})
+	if s.Do == Type && ctx.Err() != nil {
+		d.cmd.Process.Kill()
+		<-d.gone
+	}
 	if err != nil {
 		return err
 	}
@@ -425,7 +464,7 @@ func (d *Driver) Close() {
 	defer cancel()
 	said := make(chan bool)
 	go func() { // a program that hangs may not even read
-		d.call(ctx, "tools/call", map[string]any{"name": "session_stop", "arguments": map[string]any{}})
+		d.ask(ctx, "tools/call", map[string]any{"name": "session_stop", "arguments": map[string]any{}})
 		d.in.Close()
 		close(said)
 	}()

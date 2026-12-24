@@ -12,7 +12,8 @@
 // "agent with: <model> <message>" gives the message to a subagent with that model.
 // "agent: <name> <message>" gives the message to a subagent.
 // A picture in the answer of a tool gets "I see a picture of <n> bytes".
-// "twice: call: <tool> <input>" does that two times in one turn.
+// "twice: call: <tool> <input>" does that two times in one turn, and
+// "first: <one> then: <other>" does two things in one turn.
 // "load: <tool>" makes it ask for the tool search of Claude Code, and what that
 // gives is refused, as the templates of own models do.
 // "busy: <times>" is refused that often as too busy, and then answered.
@@ -84,6 +85,22 @@ func picture(raw json.RawMessage) string {
 	return fmt.Sprintf(" I see a picture of %d bytes", len(b))
 }
 
+// stage gives what a message asks for now, after so many results of tools, and
+// whether there is anything left of it.
+func stage(text string, results int) (now string, more bool) {
+	if c, ok := strings.CutPrefix(text, "twice: "); ok {
+		return c, results < 2
+	}
+	if c, ok := strings.CutPrefix(text, "first: "); ok {
+		one, other, _ := strings.Cut(c, " then: ")
+		if results > 0 {
+			one = other
+		}
+		return one, results < 2
+	}
+	return text, results == 0
+}
+
 // answer decides what the "model" does: text, or a tool with its input.
 func answer(msgs []message, dir string) (text, tool string, input map[string]any) {
 	if len(msgs) == 0 {
@@ -112,8 +129,8 @@ func answer(msgs []message, dir string) (text, tool string, input map[string]any
 			}
 		}
 	}
-	twice := false
-	if last, twice = strings.CutPrefix(last, "twice: "); results > 1 || results == 1 && !twice {
+	last, more := stage(last, results)
+	if results > 0 && !more {
 		return told, "", nil
 	}
 	if strings.Contains(last, "detailed summary") {

@@ -37,6 +37,7 @@ const (
 	maxArchive = 20 << 20
 	maxProgram = 40 << 20
 	program    = "deskdive.exe"
+	alone      = "run" // the folder with the program and nothing else
 )
 
 var errOther = errors.New("DeskDive is not the version that Workmate knows, so it does not run. Switch the desktop off and on to fetch it again")
@@ -101,8 +102,8 @@ func (r release) read(dir string) ([]byte, error) {
 	return b, r.check(b)
 }
 
-// program returns where the program is, after a check that it is the one from
-// the archive. If it is not, it is unpacked anew.
+// program unpacks the program and returns where it is. It gets a folder that is
+// emptied each time: Windows also takes libraries from beside a program.
 func (r release) program(dir string) (string, error) {
 	b, err := r.read(dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -114,11 +115,21 @@ func (r release) program(dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	path := filepath.Join(dir, program)
-	if have, err := os.ReadFile(path); err == nil && bytes.Equal(have, want) {
-		return path, nil
+	in := filepath.Join(dir, alone)
+	for try := 0; ; try++ {
+		if err = os.RemoveAll(in); err == nil {
+			err = os.Mkdir(in, 0o700) // and not one that is there
+		}
+		if err == nil {
+			break
+		}
+		if try == 10 {
+			return "", fmt.Errorf("the folder of DeskDive cannot be emptied: %w", err)
+		}
+		time.Sleep(100 * time.Millisecond) // Windows can hold the last one for a moment
 	}
-	return path, replace(path, want, 0o700)
+	path := filepath.Join(in, program)
+	return path, os.WriteFile(path, want, 0o700)
 }
 
 // unpack takes the program out of the archive, and nothing else.

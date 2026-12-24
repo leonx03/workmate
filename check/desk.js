@@ -1,20 +1,19 @@
 // A person on a phone approves the use of the desktop, watches it live and in
 // full screen, and stops it.
 const {chromium, devices} = require('playwright');
-const [, , at, id, start, slow] = process.argv, must = (ok, what) => { if (!ok) throw new Error('not so: ' + what); console.log('✓ ' + what) };
+const [, , at, id, both] = process.argv, must = (ok, what) => { if (!ok) throw new Error('not so: ' + what); console.log('✓ ' + what) };
 (async () => {
   const browser = await chromium.launch(), context = await browser.newContext({...devices['Pixel 7'], viewport: {width: 390, height: 780}}), p = await context.newPage(), errors = [];
   p.setDefaultTimeout(15000); p.on('pageerror', e => errors.push(e.message));
   const say = async text => { await p.getByLabel('Message').fill(text); await p.getByRole('button', {name: 'Send'}).click() };
   await p.goto(at + '/#s/' + id);
   await p.locator('.now', {hasText: 'Ready'}).waitFor();
-  await say(start);
+  await say(both);
   await p.locator('.ask').getByText('May I work in Text Editor on pc?').waitFor();
   await p.getByRole('button', {name: '30 minutes', exact: true}).click();
   await p.getByRole('button', {name: 'Approve for 30 minutes'}).click();
-  await p.locator('.now', {hasText: 'Ready'}).waitFor();
+  await p.locator('.ln', {hasText: 'Text Editor, 30 minutes'}).waitFor();
   must(await p.locator('.ln', {hasText: 'Text Editor, 30 minutes'}).count() === 1, 'a person approves a program for 30 minutes');
-  await say(slow);
   await p.waitForFunction(() => { const i = document.querySelector('.desk img'); return i && !i.hidden && i.complete && i.naturalWidth === 640 });
   await p.locator('.desk > b', {hasText: 'Fill in the name'}).waitFor();
   must(await p.locator('.uses').getByText(/Works in Text Editor on pc · (29|30) minutes left/).isVisible(), 'the live picture, the program and the time show');

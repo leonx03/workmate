@@ -1,9 +1,13 @@
 package desk
 
-import "testing"
+import (
+	"slices"
+	"strings"
+	"testing"
+)
 
 func TestPick(t *testing.T) {
-	list := []Program{{`C:\Windows\System32\notepad.exe`, "Notepad"}, {`C:\Apps\Invoices\inv.exe`, "Invoices"}, {`C:\Apps\Invoices Pro\pro.exe`, "Invoices Pro"}}
+	list := []Program{{Path: `C:\Windows\System32\notepad.exe`, Name: "Notepad"}, {Path: `C:\Apps\Invoices\inv.exe`, Name: "Invoices"}, {Path: `C:\Apps\Invoices Pro\pro.exe`, Name: "Invoices Pro"}}
 	for name, want := range map[string]int{"Notepad": 1, "notepad.exe": 1, "NOTE": 1, "invoices": 1, "inv": 1, "invoice": 2, "": 0, "Mail": 0} {
 		if got := Pick(list, name); len(got) != want {
 			t.Errorf("%q: %v", name, got)
@@ -17,6 +21,58 @@ func TestAllowed(t *testing.T) {
 		`C:\x\WindowsTerminal.exe`: false, `C:\x\PowerShell.exe`: false, `C:\x\deskdive.exe`: false, `C:\x\Workmate.exe`: false, "": false} {
 		if got := Allowed(Program{Path: path}, own); got != want {
 			t.Errorf("%q: %v", path, got)
+		}
+	}
+}
+
+// TestNoTerminal walks all of both lists, so that a name with a mistake in it
+// does not stand there for nothing.
+func TestNoTerminal(t *testing.T) {
+	const own, editor = `C:\Programs\Workmate\wm.exe`, `C:\Apps\Editor.exe`
+	refused := func(name string) {
+		t.Helper()
+		for _, s := range []string{name + ".exe", strings.ToUpper(name) + ".EXE", name} {
+			for _, dir := range []string{`C:\Program Files\x\`, `c:/tools/`} {
+				if Allowed(Program{Path: dir + s}, own) {
+					t.Errorf("%s%s can be used", dir, s)
+				}
+			}
+		}
+	}
+	for _, name := range never {
+		if name != strings.ToLower(name) || strings.HasSuffix(name, ".exe") {
+			t.Errorf("%q is never the name of a program", name)
+		}
+		refused(name)
+	}
+	for _, name := range begins {
+		refused(name)
+		refused(name + "_portable-1.2")
+	}
+	for _, name := range []string{"cmd", "powershell", "pwsh", "WindowsTerminal", "wsl", "putty", "putty-64bit", "ConEmu64", "ConEmuC", "Tabby", "ssh", "mstsc", "msrdc", "MobaXterm_Personal_24.0", "alacritty", "wezterm-gui", "explorer", "Workmate", "deskdive"} {
+		refused(name)
+	}
+
+	p := Program{Path: editor}
+	if !Allowed(p, own) || !(Window{Program: p, Classes: []string{"Editor", "Edit"}}).Of(p) {
+		t.Error("an ordinary program cannot be used")
+	}
+	if Allowed(Program{Path: editor, Terminal: true}, own) {
+		t.Error("a program with only the window of a console can be used")
+	}
+	for _, c := range consoles {
+		for _, name := range []string{c, strings.ToUpper(c)} {
+			// The window itself, and a part of it.
+			for _, all := range [][]string{{name}, {"Editor", name, "Pane"}} {
+				if w := (Window{Program: p, Classes: all}); !w.Terminal() || w.Of(p) {
+					t.Errorf("a window of %v can be used", all)
+				}
+			}
+		}
+	}
+	for _, c := range []string{"ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "mintty", "PuTTY", "VirtualConsoleClass", "TscShellContainerClass"} {
+		if !slices.Contains(consoles, c) {
+			t.Errorf("%s is not in the list", c)
 		}
 	}
 }

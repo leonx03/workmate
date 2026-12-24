@@ -423,6 +423,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	}
 	go a.sendCuts(life)
 	go a.tellMissing(life, true)
+	a.deskBack()
 
 	go func() {
 		for ctx.Err() == nil {

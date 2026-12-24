@@ -13,3 +13,4 @@ func At(x, y int) (Window, error)     { return Window{}, errSystem }
 func Raise(p Program) (Window, error) { return Window{}, errSystem }
 func resident() bool                  { return false }
 func quiet(*exec.Cmd)                 {}
+func tie(*exec.Cmd) (func(), error)   { return func() {}, nil }

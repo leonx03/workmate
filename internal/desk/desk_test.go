@@ -88,6 +88,14 @@ func fake(mode string) {
 				blocked("terminated")
 			case "busy":
 				fault = map[string]any{"code": -32002, "message": "busy", "data": map[string]any{"state": "busy"}}
+			case "mute", "types":
+				if mode == "types" { // one letter after another, and it reads nothing meanwhile
+					for {
+						fmt.Fprintln(log, "typed")
+						time.Sleep(10 * time.Millisecond)
+					}
+				}
+				continue
 			case "reviewing", "nack":
 				say(map[string]any{"status": mode, "reason": "too old"})
 			default:
@@ -190,6 +198,62 @@ func TestCloseDoesNotWaitForOneThatHangs(t *testing.T) {
 	}
 }
 
+// TestNoAnswerInTimeCloses: a step without an answer could still happen later.
+func TestNoAnswerInTimeCloses(t *testing.T) {
+	for _, s := range []Step{{Do: Key, Keys: []string{"a"}}, {Do: Type, Text: "x"}} {
+		d, _ := begin(t, "mute")
+		was := callTime
+		callTime = 200 * time.Millisecond
+		err := d.Do(context.Background(), s)
+		callTime = was
+		if !errors.Is(err, errSilent) {
+			t.Errorf("%s: %v", s.Do, err)
+		}
+		select {
+		case <-d.gone:
+		default:
+			t.Errorf("%s: it still runs", s.Do)
+		}
+	}
+	// Nor may one that does not even read hold up a call: this is more than fits
+	// in a pipe.
+	d, _ := begin(t, "types")
+	go d.Do(context.Background(), Step{Do: Key, Keys: []string{"a"}})
+	time.Sleep(100 * time.Millisecond)
+	ctx, stop := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer stop()
+	out := make(chan error, 1)
+	go func() { _, err := d.ask(ctx, "x", strings.Repeat("x", 1<<20)); out <- err }()
+	select {
+	case err := <-out:
+		if err == nil {
+			t.Error("an answer of one that does not read")
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the call waits for good")
+	}
+}
+
+// TestTypingStopsAtOnce: what came to the front would get the rest.
+func TestTypingStopsAtOnce(t *testing.T) {
+	d, calls := begin(t, "types")
+	ctx, stop := context.WithCancel(t.Context())
+	out := make(chan error, 1)
+	go func() { out <- d.Do(ctx, Step{Do: Type, Text: strings.Repeat("x", 1000)}) }()
+	for end := time.Now().Add(5 * time.Second); !strings.Contains(calls(), "typed") && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+	}
+	at := time.Now()
+	stop()
+	if err := <-out; err == nil || time.Since(at) > leaveTime/2 {
+		t.Errorf("%v after %v", err, time.Since(at))
+	}
+	n := strings.Count(calls(), "typed")
+	time.Sleep(100 * time.Millisecond)
+	if now := strings.Count(calls(), "typed"); n == 0 || now != n {
+		t.Errorf("%d letters, and later %d", n, now)
+	}
+}
+
 func packed(t *testing.T, files map[string]string) ([]byte, release) {
 	t.Helper()
 	var b bytes.Buffer
@@ -240,13 +304,19 @@ func TestFetch(t *testing.T) {
 	}
 	for range 2 {
 		path, err := r.program(dir)
-		if err != nil || path != filepath.Join(dir, program) {
+		if err != nil || path != filepath.Join(dir, alone, program) {
 			t.Fatal(path, err)
+		}
+		if list, _ := os.ReadDir(filepath.Dir(path)); len(list) != 1 {
+			t.Errorf("something stands beside the program: %v", list)
 		}
 		if b, _ := os.ReadFile(path); string(b) != "the program" {
 			t.Errorf("%q", b)
 		}
-		os.WriteFile(path, []byte("something else"), 0o700) // is put right the next time
+		// All of this is gone the next time.
+		os.WriteFile(path, []byte("something else"), 0o700)
+		os.WriteFile(filepath.Join(filepath.Dir(path), "version.dll"), []byte("not ours"), 0o700)
+		os.MkdirAll(filepath.Join(filepath.Dir(path), "deskdive.exe.local"), 0o700)
 	}
 	if list, _ := os.ReadDir(up); len(list) != 1 {
 		t.Errorf("something came outside its folder: %v", list)

@@ -11,6 +11,8 @@ import (
 type Program struct {
 	Path string // of its exe, which is how it is told apart
 	Name string // for a person
+
+	Terminal bool // no window of it is anything else
 }
 
 // Window is one of a program.
@@ -18,6 +20,7 @@ type Window struct {
 	ID      uintptr
 	Program Program
 	Bounds  Rect
+	Classes []string // of the window, and of what is in it at the place that was asked for
 }
 
 var errSystem = errors.New("the desktop can only be used on Windows")
@@ -30,17 +33,45 @@ func (p Program) base() string {
 // Same reports whether two are the same program.
 func (p Program) Same(q Program) bool { return p.Path != "" && strings.EqualFold(p.Path, q.Path) }
 
+// Itself reports whether it is DeskDive, which shows a card of its own when it
+// wants a click.
+func (p Program) Itself() bool { return p.base() == strings.TrimSuffix(program, ".exe") }
+
 // never may be used: with these a click is as good as a command, or reaches
 // what guards the rest.
 var never = []string{"workmate", "workmate-server", "deskdive", "explorer", "phoneexperiencehost",
-	"cmd", "powershell", "pwsh", "powershell_ise", "windowsterminal", "conhost", "openconsole", "wsl", "bash", "mintty", "alacritty", "wezterm-gui",
-	"wslhost", "wslg", "msrdc", "consent", "credentialuibroker", "logonui", "lockapp", "searchhost", "startmenuexperiencehost", "shellexperiencehost", "taskmgr", "regedit", "mmc"}
+	"cmd", "powershell", "pwsh", "powershell_ise", "windowsterminal", "wt", "conhost", "openconsole", "wsl", "bash", "sh", "zsh", "fish", "git-bash", "git-cmd", "mintty",
+	"alacritty", "wezterm", "wezterm-gui", "conemu", "conemu64", "conemuc", "conemuc64", "cmder", "tabby", "terminus", "hyper", "warp", "fluentterminal", "fluentterminal.app",
+	"putty", "puttytel", "pterm", "plink", "kitty", "kitty_portable", "ssh", "telnet", "termius", "mobaxterm", "securecrt", "xshell", "xshellcore", "ttermpro", "bvterm", "bvssh",
+	"mstsc", "msrdc", "msrdcw", "wslhost", "wslg", "vncviewer", "tvnviewer", "teamviewer", "anydesk", "rustdesk",
+	"consent", "credentialuibroker", "logonui", "lockapp", "searchhost", "startmenuexperiencehost", "shellexperiencehost", "taskmgr", "regedit", "mmc"}
+
+// begins are the first letters of some that have a version in their name.
+var begins = []string{"putty", "kitty", "conemu", "mobaxterm", "windowsterminal"}
+
+// consoles are the classes of windows that are a terminal, or a screen of
+// another computer, whatever program they belong to: the window of a console
+// belongs to the program that runs in it.
+var consoles = []string{"ConsoleWindowClass", "PseudoConsoleWindow", "CASCADIA_HOSTING_WINDOW_CLASS", "HwndTerminalClass", "mintty", "PuTTY", "KiTTY",
+	"VirtualConsoleClass", "VirtualConsoleClassMain", "VirtualConsoleClassWork", "VirtualConsoleClassBack", "org.wezfurlong.wezterm", "VTWin32",
+	"TscShellContainerClass", "RAIL_WINDOW"}
 
 // Allowed reports whether a program may be used at all. own is the exe of
 // Workmate itself, which can have another name.
 func Allowed(p Program, own string) bool {
-	return p.Path != "" && !strings.EqualFold(p.Path, own) && !slices.Contains(never, p.base())
+	return p.Path != "" && !p.Terminal && !strings.EqualFold(p.Path, own) && !slices.Contains(never, p.base()) &&
+		!slices.ContainsFunc(begins, func(s string) bool { return strings.HasPrefix(p.base(), s) })
 }
+
+// Terminal reports whether a window, or what is in it at that place, is one.
+func (w Window) Terminal() bool {
+	return slices.ContainsFunc(w.Classes, func(c string) bool {
+		return slices.ContainsFunc(consoles, func(k string) bool { return strings.EqualFold(c, k) })
+	})
+}
+
+// Of reports whether a window is one of a program that may be used.
+func (w Window) Of(p Program) bool { return w.Program.Same(p) && !w.Terminal() }
 
 // Pick finds the program that a name means. More than one means that the name
 // is not clear.

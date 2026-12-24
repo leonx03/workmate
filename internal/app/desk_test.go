@@ -37,6 +37,8 @@ type madeUp struct {
 	slow   bool   // a step takes until the driver closes
 	shield bool
 	shots  int
+	fixed  bool     // no program comes to the front
+	class  []string // of all windows
 }
 
 const screenText = "\xff\xd8\xff what was on the screen"
@@ -44,7 +46,7 @@ const screenText = "\xff\xd8\xff what was on the screen"
 var madeUpNames = []string{`C:\Apps\Notes.exe`, `C:\Apps\Mail.exe`, `C:\Apps\Workmate.exe`}
 
 func (m *madeUp) window(i int) desk.Window {
-	return desk.Window{ID: uintptr(i + 1), Program: desk.Program{Path: madeUpNames[i], Name: strings.TrimSuffix(filepath.Base(strings.ReplaceAll(madeUpNames[i], `\`, "/")), ".exe")}, Bounds: desk.Rect{X: i*100 + m.moved, Width: 100, Height: 100}}
+	return desk.Window{ID: uintptr(i + 1), Program: desk.Program{Path: madeUpNames[i], Name: strings.TrimSuffix(filepath.Base(strings.ReplaceAll(madeUpNames[i], `\`, "/")), ".exe")}, Bounds: desk.Rect{X: i*100 + m.moved, Width: 100, Height: 100}, Classes: m.class}
 }
 func (m *madeUp) Here() bool                  { return true }
 func (m *madeUp) Fetch(context.Context) error { return nil }
@@ -66,7 +68,9 @@ func (m *madeUp) Raise(p desk.Program) (desk.Window, error) {
 	defer m.mu.Unlock()
 	for i, path := range madeUpNames {
 		if path == p.Path {
-			m.front = i
+			if !m.fixed {
+				m.front = i
+			}
 			return m.window(i), nil
 		}
 	}
@@ -138,7 +142,9 @@ func (d *madeUpDriver) Close() {
 	d.once.Do(func() { close(d.gone); d.m.set(func() { d.m.runs-- }) })
 }
 
-func init() { deskPace = 40 * time.Millisecond }
+func init() {
+	deskPace, deskBeat, deskEye = 40*time.Millisecond, 40*time.Millisecond, 5*time.Millisecond
+}
 
 type deskCase struct {
 	*network
@@ -402,26 +408,24 @@ func TestTheWindowApprovesNothingDuringATask(t *testing.T) {
 		t.Errorf("the status: %d", code)
 	}
 
-	// Between turns the window is an ordinary one, and the task goes on after it.
+	// After the turn the window is an ordinary one, and the task is over.
 	c.a.notice(c.id, wire.Event{Kind: wire.Done})
 	eventually(t, "the desktop is free", func() bool { return !c.a.guarded() && c.m.running() == 0 && !c.m.shield })
 	id, out := question(other)
 	if code := at("POST", "/api/sessions/"+other+"/answer", map[string]any{"id": id, "ok": true}); code != 204 || !<-out {
 		t.Errorf("after the turn: %d", code)
 	}
-	if got := c.act(click(5, 5)); !got.ok || len(c.m.done()) != 0 || !strings.Contains(got.text, "did not see") {
-		t.Errorf("it points at a picture of an earlier turn: %+v", got)
+	if got := c.act(click(5, 5)); got.ok || len(c.m.done()) != 0 || !strings.Contains(got.text, "start") {
+		t.Errorf("the yes outlives the turn: %+v", got)
 	}
-	if got := c.act(click(5, 5)); !got.ok || len(c.m.done()) != 1 {
-		t.Errorf("in the next turn: %+v", got)
-	}
+	c.begin(3, 10)
 	if code := at("POST", "/app/desk/stop", nil); code != 204 {
 		t.Errorf("stop in the window: %d", code)
 	}
 	if got := c.act(click(5, 5)); got.ok || !strings.Contains(got.text, "start") {
 		t.Errorf("%+v", got)
 	}
-	c.begin(3, 10)
+	c.begin(4, 10)
 	if code := at("POST", "/app/desk", map[string]bool{"on": false}); code != 204 || c.a.desks.of(c.id) != nil {
 		t.Errorf("the switch in the window: %d", code)
 	}
@@ -731,5 +735,199 @@ func TestNoRuleForFewerQuestionsLetsATaskStart(t *testing.T) {
 	}
 	if n := len(c.m.done()); n != 0 {
 		t.Errorf("%d steps", n)
+	}
+}
+
+// TestTheEndOfATurnWaitsForNothing: whoever tells of it has the lock of the
+// agent, and a start of DeskDive that completes holds that of the task and wants
+// the one of the agent. If each waits for the other, every session hangs.
+func TestTheEndOfATurnWaitsForNothing(t *testing.T) {
+	c := newDesk(t)
+	for i, end := range []func(){func() { c.a.notice(c.id, wire.Event{Kind: wire.Done}) }, func() { c.a.notice(c.id, wire.Event{Kind: wire.Stopped}) }, func() { c.a.deskTurn(c.id, true) }} {
+		c.begin(i+1, 10)
+		x := c.a.desks.of(c.id)
+		x.mu.Lock() // as at the end of drive
+		told := make(chan struct{})
+		go func() { end(); close(told) }()
+		select {
+		case <-told:
+		case <-time.After(5 * time.Second):
+			t.Errorf("%d: the agent waits for the desktop", i)
+		}
+		if c.a.desks.of(c.id) != nil {
+			t.Errorf("%d: the next turn still has it", i)
+		}
+		x.mu.Unlock()
+		<-told
+		eventually(t, "it closed", func() bool { return c.m.running() == 0 && !c.a.guarded() })
+	}
+}
+
+// TestAYesIsForOneTurn: a message that was kept, or one of a coordinator, would
+// go on with it while nobody looks.
+func TestAYesIsForOneTurn(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 30)
+	c.m.set(func() { c.m.slow = true })
+	out := c.use(c.id, map[string]any{"do": "act", "steps": []any{click(5, 5), click(6, 6)}})
+	eventually(t, "a step", func() bool { return len(c.m.done()) == 1 })
+	c.a.notice(c.id, wire.Event{Kind: wire.Done})
+	if got := c.act(click(5, 5)); got.ok || !strings.Contains(got.text, "no approved task") {
+		t.Errorf("in the next turn: %+v", got)
+	}
+	if got := get(t, out); got.ok || !strings.Contains(got.text, "Did 0 of 2") || !strings.Contains(got.text, "The turn ended") {
+		t.Errorf("the step that ran: %+v", got)
+	}
+	eventually(t, "it closed, and the page shows nothing", func() bool { return c.m.running() == 0 && c.state(c.id).State == "" })
+
+	// Nor does a yes count that comes when the turn that asked is over.
+	late := c.use(c.id, map[string]any{"do": "start", "program": "notes", "task": "go on"})
+	q := c.ask(c.phone, c.id, 2)
+	c.a.notice(c.id, wire.Event{Kind: wire.Done})
+	c.a.answeredFor(c.id, q.ID, true, false, 30)
+	if got := get(t, late); got.ok || !strings.Contains(got.text, "The turn ended") {
+		t.Errorf("a late yes: %+v", got)
+	}
+	if c.a.desks.of(c.id) != nil || len(c.m.done()) != 1 {
+		t.Errorf("%d steps", len(c.m.done()))
+	}
+}
+
+// silent makes that the server answers nothing. With cut the connection breaks
+// as well; without it only the silence tells.
+func (c *deskCase) silent(cut bool) (back func()) {
+	c.network.mu.Lock()
+	if cut {
+		c.hs.CloseClientConnections()
+	}
+	return c.network.mu.Unlock
+}
+
+// watch opens the page on the phone.
+func (c *deskCase) watch() {
+	c.t.Helper()
+	page, err := c.phone.Get("http://workmate/api/live")
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	c.t.Cleanup(func() { page.Body.Close() })
+}
+
+func TestNoStepWhileNobodyCanWatch(t *testing.T) {
+	for name, cut := range map[string]bool{"the connection broke": true, "the server is silent": false} {
+		t.Run(name, func(t *testing.T) {
+			c := newDesk(t)
+			c.begin(1, 10)
+			task := c.a.desks.of(c.id)
+			shows := func() bool {
+				code, _ := c.do(c.phone, "GET", "/api/sessions/"+c.id+"/screen", nil, nil)
+				return c.state(c.id).State == wire.DeskLive && (code == 200 || !cut)
+			}
+			c.watch()
+			eventually(t, "the live picture", func() bool {
+				code, _ := c.do(c.phone, "GET", "/api/sessions/"+c.id+"/screen", nil, nil)
+				return code == 200
+			})
+			back := c.silent(cut)
+			eventually(t, "the app knows", func() bool { return c.a.alone(task) })
+			out := c.use(c.id, map[string]any{"do": "act", "steps": []any{click(5, 5), click(6, 6)}})
+			select {
+			case got := <-out:
+				t.Errorf("it goes on: %+v", got)
+			case <-time.After(300 * time.Millisecond):
+			}
+			if n := len(c.m.done()); n != 0 {
+				t.Errorf("%d steps while nobody could watch", n)
+			}
+			back()
+			if cut {
+				c.watch()
+			}
+			if got := get(t, out); !got.ok || c.a.desks.of(c.id) != task {
+				t.Errorf("after it is back: %+v", got)
+			}
+			eventually(t, "the page shows the bar and the picture again", shows)
+			if got := c.act(click(5, 5)); !got.ok || !strings.Contains(got.text, "Did 1 of 1") {
+				t.Errorf("after it is back: %+v", got)
+			}
+		})
+	}
+}
+
+func TestATaskEndsWhenNobodyCanWatch(t *testing.T) {
+	was := deskLone
+	deskLone = time.Second
+	t.Cleanup(func() { deskLone = was })
+	c := newDesk(t)
+	c.begin(1, 10)
+	c.m.set(func() { c.m.state = desk.Reviewing }) // a click at the computer would let the step happen
+	out := c.use(c.id, map[string]any{"do": "act", "steps": []any{click(5, 5)}})
+	eventually(t, "it waits for a click", func() bool { return c.state(c.id).State == wire.DeskReview })
+	back := c.silent(true)
+	at := time.Now()
+	eventually(t, "DeskDive is gone", func() bool { return c.m.running() == 0 })
+	if got := get(t, out); got.ok || !strings.Contains(got.text, "gone for too long") {
+		t.Errorf("%+v", got)
+	}
+	if took := time.Since(at); took > 4*time.Second || c.a.desks.of(c.id) != nil || c.a.guarded() {
+		t.Errorf("it lasted %v", took)
+	}
+	back()
+	eventually(t, "the page says that it stopped", func() bool { return c.state(c.id).State == wire.DeskEnded })
+	if got := c.act(click(5, 5)); got.ok || len(c.m.done()) != 0 {
+		t.Errorf("after it is back: %+v", got)
+	}
+}
+
+func TestTypingWatchesTheWindow(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 10)
+	c.m.set(func() { c.m.slow = true })
+	out := c.use(c.id, map[string]any{"do": "act", "steps": []any{map[string]any{"do": "type", "text": "a long text"}, click(5, 5)}})
+	eventually(t, "it types", func() bool { return len(c.m.done()) == 1 })
+	c.m.set(func() { c.m.front = 1 }) // Mail comes to the front
+	if got := get(t, out); !got.ok || !strings.Contains(got.text, "Step 1 was done in part") || len(c.m.done()) != 1 {
+		t.Errorf("%+v, %d steps", got, len(c.m.done()))
+	}
+	c.m.set(func() { c.m.slow = false; c.m.front, c.m.fixed = 1, true })
+	if got := get(t, c.use(c.id, map[string]any{"do": "look"})); got.ok || !strings.Contains(got.text, "does not come to the front") {
+		t.Errorf("a program that stays behind: %+v", got)
+	}
+	c.m.set(func() { c.m.fixed = false })
+	if got := get(t, c.use(c.id, map[string]any{"do": "look"})); !got.ok || c.m.most != 1 {
+		t.Errorf("%d drivers: %+v", c.m.most, got)
+	}
+}
+
+// TestNoTerminalOfTheProgramItself: a console belongs to the program that runs
+// in it, which can be the approved one.
+func TestNoTerminalOfTheProgramItself(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 10)
+	c.m.set(func() { c.m.class = []string{"ConsoleWindowClass"} })
+	for _, s := range []map[string]any{click(5, 5), {"do": "type", "text": "x"}, {"do": "key", "keys": []string{"a"}}, {"do": "drag", "x": 5, "y": 5, "to_x": 6, "to_y": 6}} {
+		if got := c.act(s); got.ok && strings.Contains(got.text, "Did 1") || len(c.m.done()) != 0 {
+			t.Errorf("%v in a console: %+v", s, got)
+		}
+	}
+}
+
+// TestAnOldWordDoesNotCount: what was pressed before a pause is not about it.
+func TestAnOldWordDoesNotCount(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 10)
+	c.press(c.id, wire.DeskResume)
+	eventually(t, "the word is there", func() bool { return len(c.a.desks.of(c.id).poke) == 1 })
+	c.m.set(func() { c.m.state = desk.Paused })
+	out := c.use(c.id, map[string]any{"do": "act", "steps": []any{click(5, 5)}})
+	eventually(t, "it waits", func() bool { return c.state(c.id).State == wire.DeskPaused })
+	select {
+	case got := <-out:
+		t.Errorf("it goes on while somebody uses the mouse: %+v", got)
+	case <-time.After(300 * time.Millisecond):
+	}
+	c.press(c.id, wire.DeskResume)
+	if got := get(t, out); !got.ok {
+		t.Errorf("%+v", got)
 	}
 }

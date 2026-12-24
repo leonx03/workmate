@@ -46,8 +46,8 @@ func responses(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(req.Input[i].Type, "_output") {
 			results++
 		} else if req.Input[i].Role == "user" {
-			if c, ok := strings.CutPrefix(strings.TrimSpace(plain(req.Input[i].Content)), "twice: "); ok {
-				text = c
+			if now, more := stage(strings.TrimSpace(plain(req.Input[i].Content)), results); more && (results > 0 || i == len(req.Input)-1) {
+				text = now
 			}
 			break
 		}

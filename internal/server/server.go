@@ -810,7 +810,7 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request, c caller)
 	}
 	s.clearPartial(sum.ID)
 	s.endFars(sum.ID)
-	s.setDesk(sum.ID, wire.Desktop{})
+	s.setDesk(sum.Computer, sum.ID, wire.Desktop{})
 	s.pushState()
 	if l := s.linkOf(sum.Computer); l != nil {
 		l.send(forget(sum.ID))
@@ -935,6 +935,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	s.computers[c.id] = l
 	s.mu.Unlock()
+	s.deskOff(c.id) // the one before it may still have to notice that it is gone
 	defer func() {
 		s.mu.Lock()
 		mine := s.computers[c.id] == l

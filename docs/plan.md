@@ -288,27 +288,32 @@ A model that reads pictures can see the screen of a Windows computer and use its
 
 1. The switch **Use the desktop** in Settings, in the window of that computer. It is off at first, and says what a picture can show before it goes on. Then Workmate fetches one fixed version of DeskDive and checks its sum. A file that differs by one byte is not unpacked and not run.
 2. The right of an account in a folder: **Never** or **Ask first**. There is no yes without a question, nobody has it at first, and an agent cannot propose it. It counts only for sessions directly on the computer. A phone can take it away and not give it.
-3. The question for each task: one open program, for 10 or 30 minutes. It names the program with its file, the task in the words of the agent, and who gets to see the screen.
+3. The question for each task: one open program, for 10 or 30 minutes, and never longer than the turn that asked. It names the program with its file, the task in the words of the agent, and who gets to see the screen.
 
 For own models you say which ones read images. If the server of a model says that it does not, that counts. A conversation of ChatGPT that began before the switch was on does not get the tool.
 
-**After that yes there are no more questions.** The model does up to ten steps in one call and gets a picture of what came of it. Workmate looks before each step, and stops the call if one of these is not so:
+**After that yes there are no more questions in that turn.** The next turn asks again, also when a kept message or a coordinator begins it: a yes never works while nobody expects it. The model does up to ten steps in one call and gets a picture of what came of it. Workmate looks before each step, and stops the call if one of these is not so:
 
 - The task is still approved, its time is not over, and the switch and the right are still there.
 - The computer can still write down what the agent does.
+- The app has its connection with the server, so that you can watch and stop.
 - The place that is clicked belongs to the approved program, and so does the window in front when it types.
 - The window in front has not moved since the picture that the model points at.
 - The key does not switch to another program, open the start menu or the like.
 
-The window of Workmate, terminals, the desktop of Windows itself, DeskDive and programs that show a phone can never be approved.
+While a text is typed, Workmate keeps looking at the window in front, and ends DeskDive at once when another one comes there. DeskDive still gets the text in one piece, because it judges the whole of it. A program that does not come to the front is not used.
+
+The window of Workmate, the terminals that Workmate knows, the desktop of Windows itself, DeskDive and programs that show a phone or another computer can never be approved. Workmate knows terminals by the name of the program and by the class of the window. The class also gives away the console window of a program that was approved. A terminal inside the window of another program, such as an editor, is only seen if it is a window of its own to Windows.
 
 **An agent cannot approve anything with the mouse.** While a turn uses the desktop, the window of Workmate on that computer gives no approval to any session and changes no setting. Refusing and stopping still work. Approve on a phone meanwhile. The window is also left out of the pictures, as far as Windows does that.
 
-**Watching.** The conversation shows the live picture, what happens now, and a line with the program, the time left and Stop. **Full screen** gives the picture the whole phone, with an open question under it. The window of the computer itself shows no picture: you are looking at it. Pictures are only in the memory of the server, the last one of each session, and gone with the end of the turn, the task or the connection. They are not in the steps of a session. The provider of the model gets them, and the agent program can keep them with its own data of the conversation on that computer.
+**Watching.** The conversation shows the live picture, what happens now, and a line with the program, the time left and Stop. **Full screen** gives the picture the whole phone, with an open question under it. The window of the computer itself shows no picture: you are looking at it. A device that may not approve, such as the window of another computer that runs agents, gets no picture. Pictures are only in the memory of the server, the last one of each session, and gone with the end of the turn, the task or the connection. They are not in the steps of a session. The provider of the model gets them, and the agent program can keep them with its own data of the conversation on that computer.
 
 **When a person is needed.** DeskDive pauses when somebody uses the mouse or keyboard there, and when steps change nothing. You let it go on from your phone, and it looks again first. For Enter, Delete, Backspace, keys that close something, and text that looks like a command, it wants a click on its own card at the computer itself. No setting changes that, and Workmate does not go around it. From a phone you can skip such a step.
 
-**Stopping.** Stop on the page, Escape twice at the computer, or the end of the time. It ends the step that runs and closes DeskDive. The ordinary Stop of the session ends the task too, also when it is about a message that still waits.
+**Stopping.** Stop on the page, Escape twice at the computer, or the end of the time. It ends the step that runs and closes DeskDive. DeskDive is also closed when it does not answer in time, so that a step cannot still happen later, and Windows closes it when Workmate itself is gone. The ordinary Stop of the session ends the task too, also when it is about a message that still waits.
+
+**Without the server** nobody can watch or stop it from afar. The app asks every two seconds whether the server is there. If it is not, no step begins and typing stops; when it is back, the model looks again first. After 15 seconds without it the task ends.
 
 **After a restart** of Workmate nothing is approved any more. A turn that used the desktop never [goes on by itself](#never-lose-anything): it waits for **Go on**, also if no step was open. Then, and for a message that was kept, the desktop needs a new question.
 
@@ -659,7 +664,7 @@ Until there are connectors, GitHub works through the sign-in that the computer h
   - In the sandbox, a host that you allow can receive everything that is in the sandbox. The provider of the model sees what the agent reads, as always.
   - Code that an agent wrote is only code until you run it outside the sandbox. Look at a branch before you do.
   - A computer that you switched on for sessions trusts the server for the answers from a phone. Whoever takes over the server can have it read and run things there.
-  - On the [desktop](#the-desktop), an approved program can do all that it can do for you. One with a terminal or a script window in it runs commands without a question of their own. A window to open or save a file can start programs. A browser is one program with all its sites, also those where you are signed in. Approve such a program only if you watch.
+  - On the [desktop](#the-desktop), an approved program can do all that it can do for you. One with a terminal or a script window in it that Workmate does not recognise runs commands without a question of their own. A window to open or save a file can start programs. A browser is one program with all its sites, also those where you are signed in. Approve such a program only if you watch.
   - Between the look at what is under a place and the click there is a moment, in which another window can come up there. A wrong click shows only afterwards.
   - The provider of the model sees the whole screen, not only the approved program. What stands on it can try to steer the model.
   - Another agent directly on that computer, with a command that you approved, can use the mouse without Workmate. A phone that is mirrored on that desktop by a program that Workmate does not know can be used to approve.
@@ -793,7 +798,7 @@ Each step works on its own. After each one we decide whether to go on.
 | **0.2.9** Own model on and off | Start and stop the server of an own model with the script that you have, from the window and the phone | A made-up server starts, loads, stops with all that it started, and is known again after a restart; a changed file, a server that somebody else started, and a computer with agents are refused |
 | **0.2.10** Tidy folders | Deleting a folder and putting it back, repositories from the page of a folder, and work that stays only on this computer | A deleted folder comes back with its files, rules and sessions, and no agent reads it meanwhile; in a folder that stays here a push is refused, also in a script, after an earlier yes, and for one of two repositories |
 | **0.2.11** Never lose anything | After a crash or an update messages, steps and reports are there once, a turn goes on or gets a button, and an open page renews itself | Tests that stop the app, the agent or the server halfway: nothing comes twice, and an open command waits for a person |
-| **0.2.12** The desktop | Every model that reads pictures uses one program on Windows after a question, and you watch and stop it on a phone | Tests that try to get out: Workmate itself, another program, a terminal, after the time, after Stop, without the switch or the right; the real agents do ten steps after one yes; the real DeskDive on a Windows build machine |
+| **0.2.12** The desktop | Every model that reads pictures uses one program on Windows after a question, and you watch and stop it on a phone | Tests that try to get out: Workmate itself, another program, each terminal that Workmate knows, after the time, after the turn, after Stop, without the server, the switch or the right; the real agents do ten steps after one yes; the real DeskDive on a Windows build machine |
 | **0.3** Taking over | A second computer goes on with a session. The app can be the server too | Cut the first computer off mid-turn; the second goes on within a minute, with the files |
 | **0.4** Private models | A separate store for sessions with own models | A test fails to read a private model's sessions |
 | **0.5** Folder rights and moving | Real folders may be linked, with rights per account and model, and a sandbox (built, ahead of 0.3 and 0.4), and the server can move to an always-on computer | Tests that try to get out of the sandbox, and fail. After a move, phone and app work without linking again |
@@ -810,7 +815,7 @@ Not in 0.2: the server inside the app, taking over, automatic updates, signed in
 - Claude Code's machine-readable mode, in which it sends its permission questions to Workmate. The quick check holds it to that with every version.
 - [Wails](https://wails.io) for the window, the tray and the folder window.
 - [tsnet](https://tailscale.com/kb/1244/tsnet), Tailscale's library, for the connection.
-- [DeskDive](https://github.com/lymvista/DeskDive) (MIT or Apache-2.0) for the screen, mouse and keyboard on Windows. The app fetches one fixed version when you switch the desktop on; it is not in the download of Workmate.
+- [DeskDive](https://github.com/lymvista/DeskDive) (MIT or Apache-2.0) for the screen, mouse and keyboard on Windows. The app fetches one fixed version when you switch the desktop on; it is not in the download of Workmate. Each start unpacks it into a folder that was just emptied, because Windows also takes libraries from beside a program.
 - [Myco](https://github.com/myco-ai/myco) (MIT) as a source for driving Claude Code and Codex from Go. Its code was read, not run.
 - [Agent Client Protocol](https://github.com/agentclientprotocol/agent-client-protocol), which other agents speak.
 

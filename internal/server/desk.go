@@ -24,6 +24,7 @@ type desktops struct {
 type desktop struct {
 	wire.Desktop
 	jpeg []byte
+	by   *link // it came with, of the computer
 }
 
 // using are the states with a picture.
@@ -44,9 +45,16 @@ func (s *Server) pushDesk(session string, now wire.Desktop) {
 }
 
 // setDesk keeps what a session does now. What is over has no picture any more.
-func (s *Server) setDesk(session string, now wire.Desktop) {
+// Without a connection of its computer it takes nothing: that comes too late,
+// and nobody would take it away again.
+func (s *Server) setDesk(computer, session string, now wire.Desktop) bool {
 	d := &s.desks
 	d.mu.Lock()
+	by := s.linkOf(computer) // with the lock held, so that deskOff comes before or after
+	if by == nil {
+		d.mu.Unlock()
+		return false
+	}
 	old := d.all[session]
 	if now.State == "" {
 		delete(d.all, session)
@@ -54,9 +62,9 @@ func (s *Server) setDesk(session string, now wire.Desktop) {
 		if old != nil {
 			s.pushDesk(session, wire.Desktop{})
 		}
-		return
+		return true
 	}
-	x := &desktop{Desktop: now}
+	x := &desktop{Desktop: now, by: by}
 	if x.Shot = 0; old != nil && slices.Contains(using, now.State) {
 		x.Shot, x.jpeg = old.Shot, old.jpeg
 	}
@@ -64,13 +72,25 @@ func (s *Server) setDesk(session string, now wire.Desktop) {
 	now = x.Desktop
 	d.mu.Unlock()
 	s.pushDesk(session, now)
+	return true
 }
 
-// deskOff forgets what the sessions of a computer did, when it goes away.
+// deskOff forgets what came with an earlier connection of a computer, when that
+// goes away or another one takes its place.
 func (s *Server) deskOff(computer string) {
 	for id := range s.desks.list() {
-		if sum, err := s.store.Session(id); err != nil || sum.Computer == computer {
-			s.setDesk(id, wire.Desktop{})
+		if sum, err := s.store.Session(id); err == nil && sum.Computer != computer {
+			continue
+		}
+		s.desks.mu.Lock()
+		x := s.desks.all[id]
+		gone := x != nil && x.by != s.linkOf(computer)
+		if gone {
+			delete(s.desks.all, id)
+		}
+		s.desks.mu.Unlock()
+		if gone {
+			s.pushDesk(id, wire.Desktop{})
 		}
 	}
 }
@@ -113,7 +133,10 @@ func (s *Server) deskNow(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	now.Program, now.Task, now.Now = clip(now.Program, 100), clip(now.Task, 300), clip(now.Now, 300)
-	s.setDesk(id, now)
+	if !s.setDesk(c.id, id, now) {
+		off(w)
+		return
+	}
 	s.watched(w, c)
 }
 
@@ -131,6 +154,11 @@ func (s *Server) screen(w http.ResponseWriter, r *http.Request, c caller) {
 	d := &s.desks
 	d.mu.Lock()
 	x := d.all[id]
+	if l := s.linkOf(c.id); l == nil || x != nil && x.by != l {
+		d.mu.Unlock()
+		off(w)
+		return
+	}
 	if x == nil || !slices.Contains(using, x.State) {
 		d.mu.Unlock()
 		http.Error(w, "this session does not use the desktop", http.StatusConflict)
@@ -144,8 +172,13 @@ func (s *Server) screen(w http.ResponseWriter, r *http.Request, c caller) {
 	s.watched(w, c)
 }
 
-// showScreen gives the last picture to a page.
-func (s *Server) showScreen(w http.ResponseWriter, r *http.Request, _ caller) {
+// showScreen gives the last picture to a page, on a device that may approve. A
+// picture can hold anything, and a computer that runs agents has agents.
+func (s *Server) showScreen(w http.ResponseWriter, r *http.Request, c caller) {
+	if !c.mayApprove {
+		http.Error(w, "only a device that may approve sees this screen; use a phone", http.StatusForbidden)
+		return
+	}
 	s.desks.mu.Lock()
 	var b []byte
 	if x := s.desks.all[r.PathValue("id")]; x != nil {

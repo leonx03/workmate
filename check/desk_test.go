@@ -73,8 +73,8 @@ func (d *oneDriver) Do(ctx context.Context, s desk.Step) error {
 }
 
 // TestDeskTurn lets the real agents work on a made-up desktop: one question,
-// then ten steps in one call without another one. Then a person watches in a
-// real browser, and stops it.
+// then ten steps in one call without another one, and nothing in the next turn.
+// Then a person watches in a real browser, and stops it.
 func TestDeskTurn(t *testing.T) {
 	home, _ := filepath.EvalSymlinks(t.TempDir())
 	r := &room{t: t, folder: filepath.Join(home, "work")}
@@ -105,24 +105,24 @@ func TestDeskTurn(t *testing.T) {
 		why := ""
 		r.until("a session", func() bool {
 			var code int
-			code, why = r.phone("POST", "/api/sessions", map[string]string{"computer": r.pc, "folder": r.folder, "account": c.account, "model": c.model, "place": wire.Direct, "text": c.call + start}, &made)
+			code, why = r.phone("POST", "/api/sessions", map[string]string{"computer": r.pc, "folder": r.folder, "account": c.account, "model": c.model, "place": wire.Direct, "text": "first: " + c.call + start + " then: " + c.call + "use_desktop " + string(act)}, &made)
 			return code == 200
 		})
 		s := &talk{room: r, id: made.ID}
-		q := s.wait(wire.Ask)
+		q, before := s.wait(wire.Ask), pc.did()
 		if q.Tool != wire.DeskTool {
 			t.Fatalf("%s: %+v %s", c.account, q, why)
 		}
 		if code, why := r.phone("POST", "/api/sessions/"+s.id+"/answer", map[string]any{"id": q.ID, "ok": true, "minutes": 10}, nil); code != 204 {
 			t.Fatal(code, why)
 		}
-		if out := s.wait(wire.Text); !strings.Contains(s.until2(out.Text, wire.Done), "I see a picture of ") {
-			t.Errorf("%s got no picture", c.account)
-		}
-		before := pc.did()
-		out := s.all("twice: " + c.call + "use_desktop " + string(act))
+		out := s.rest()
 		if n := pc.did() - before; n != 10 || !strings.Contains(out, "I see a picture of ") {
 			t.Errorf("%s did %d steps: %.500s", c.account, n, out)
+		}
+		out = s.all(c.call + "use_desktop " + string(act))
+		if n := pc.did() - before; n != 10 || strings.Contains(out, "I see a picture of ") || !strings.Contains(out, "no approved task") {
+			t.Errorf("%s has the yes of the turn before, %d steps: %.500s", c.account, n-10, out)
 		}
 		var all struct{ Events []wire.Event }
 		r.phone("GET", "/api/sessions/"+s.id+"/events", nil, &all)
@@ -135,13 +135,11 @@ func TestDeskTurn(t *testing.T) {
 		if asked != 1 {
 			t.Errorf("%s asked %d times", c.account, asked)
 		}
-		s.say(c.call + `use_desktop {"do":"stop"}`)
-		s.wait(wire.Done)
 		last = s
-		t.Logf("✓ %s does ten steps after one yes, and sees the screen", c.account)
+		t.Logf("✓ %s does ten steps after one yes, sees the screen, and does nothing in the next turn", c.account)
 	}
 
-	out, err := exec.Command("node", "desk.js", url, last.id, "call: "+start, `twice: call: use_desktop {"do":"act","steps":[{"do":"type","text":"slow","about":"fill in the name"}]}`).CombinedOutput()
+	out, err := exec.Command("node", "desk.js", url, last.id, "first: call: "+start+` then: call: use_desktop {"do":"act","steps":[{"do":"type","text":"slow","about":"fill in the name"}]}`).CombinedOutput()
 	t.Logf("%s", out)
 	if err != nil {
 		t.Fatal(err)
@@ -153,10 +151,10 @@ func TestDeskTurn(t *testing.T) {
 	}
 }
 
-// until2 is what a session says up to an event of this kind.
-func (s *talk) until2(said, kind string) string {
+// rest is what a session says until its turn ends.
+func (s *talk) rest() (said string) {
 	from := s.seen
-	s.wait(kind)
+	s.wait(wire.Done)
 	var q struct{ Events []wire.Event }
 	s.phone("GET", "/api/sessions/"+s.id+"/events", nil, &q)
 	for _, ev := range q.Events {
@@ -165,6 +163,17 @@ func (s *talk) until2(said, kind string) string {
 		}
 	}
 	return said
+}
+
+// cannot tells what this computer cannot show. The build machine of GitHub has a
+// screen and a mouse, so there it is a fault.
+func cannot(t *testing.T, format string, args ...any) {
+	t.Helper()
+	if os.Getenv("GITHUB_ACTIONS") != "" {
+		t.Errorf(format, args...)
+		return
+	}
+	t.Logf("SKIPPED: "+format, args...)
 }
 
 // TestDesk holds the real DeskDive to what Workmate knows of it. It takes a
@@ -194,11 +203,11 @@ func TestDesk(t *testing.T) {
 	t.Logf("✓ it starts, and is %s", state)
 	p, err := d.Look(t.Context(), desk.Rect{})
 	if err != nil {
-		t.Logf("SKIPPED: no picture on this computer: %v", err)
+		cannot(t, "no picture on this computer: %v", err)
 	} else {
 		t.Logf("✓ a picture of %d bytes, %d x %d", len(p.JPEG), p.Width, p.Height)
 		if err := d.Do(t.Context(), desk.Step{Do: desk.Move, X: p.Bounds.X + 40, Y: p.Bounds.Y + 40}); err != nil {
-			t.Logf("SKIPPED: the mouse does not move on this computer: %v", err)
+			cannot(t, "the mouse does not move on this computer: %v", err)
 		} else {
 			t.Log("✓ the mouse moves")
 		}
@@ -211,7 +220,7 @@ func TestDesk(t *testing.T) {
 	}
 
 	// The names and the input of its tools, as it tells them itself.
-	exe, _ := filepath.Glob(filepath.Join(dir, "*.exe"))
+	exe, _ := filepath.Glob(filepath.Join(dir, "*", "*.exe"))
 	if len(exe) != 1 {
 		t.Fatalf("%v", exe)
 	}

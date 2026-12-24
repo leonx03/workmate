@@ -83,6 +83,11 @@ func TestTheScreenOfASession(t *testing.T) {
 	if got, _ := get("stranger"); got != 403 {
 		t.Errorf("a device that waits: %d", got)
 	}
+	for _, peer := range []string{"laptop", "pc"} { // whichever way it asks
+		if got, body := get(peer); got != 403 || strings.Contains(body, secret) {
+			t.Errorf("a computer that runs agents sees the screen: %d", got)
+		}
+	}
 	shot := n.srv.state().Desktops[id].Shot
 	send("pc", "key", picture)
 	if now := n.srv.state().Desktops[id].Shot; shot == 0 || now <= shot {
@@ -147,5 +152,28 @@ func TestTheScreenOfASession(t *testing.T) {
 			t.Fatal("the screen of a computer that is off is still there")
 		}
 		n.do("phone", "", "GET", "/api/me", nil)
+	}
+
+	// What comes too late stays out: nobody would take it away again.
+	if got := n.do("pc", "key", "POST", app+"/desk", live); got != 409 {
+		t.Errorf("a late word of a computer without a connection: %d", got)
+	}
+	if got := send("pc", "key", picture); got != 409 {
+		t.Errorf("a late picture of it: %d", got)
+	}
+	if got := n.srv.desks.list(); len(got) > 0 {
+		t.Errorf("%+v", got)
+	}
+
+	// An app that was killed connects again before its old connection is seen to
+	// be gone. It knows nothing of what it did.
+	n.connect("pc", "key", withFolder(&zero))
+	if got := n.do("pc", "key", "POST", app+"/desk", live); got != 200 {
+		t.Fatalf("after it is back: %d", got)
+	}
+	send("pc", "key", picture)
+	n.connect("pc", "key", withFolder(&zero))
+	if got := n.srv.desks.list(); len(got) > 0 {
+		t.Errorf("the screen of before still shows: %+v", got)
 	}
 }
