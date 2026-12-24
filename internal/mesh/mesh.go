@@ -26,10 +26,9 @@ type Node struct {
 	ts *tsnet.Server
 	lc *local.Client
 
-	dir    string
-	tick   time.Duration // how often HTTPS looks whether there is something to do
-	pair   func(ctx context.Context, name string) (certPEM, keyPEM []byte, err error)
-	listen func(addr string) (net.Listener, error)
+	dir  string
+	tick time.Duration // how often keepCert looks whether there is something to do
+	pair func(ctx context.Context, name string) (certPEM, keyPEM []byte, err error)
 
 	mu        sync.Mutex
 	state     string
@@ -38,7 +37,8 @@ type Node struct {
 	addrs     []string
 	certNames []string // that Tailscale gives certificates for
 	cert      *tls.Certificate
-	proven    string // the name by which a device got through on https
+	open      bool   // somebody listens on 443
+	proven    string // the name by which a linked device got through on https
 }
 
 // Start joins the network as name. The identity is kept in dir. onLogin is
@@ -48,8 +48,9 @@ func Start(ctx context.Context, dir, name string, onLogin func(url string)) (*No
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	n := &Node{dir: dir, tick: 5 * time.Second, ts: &tsnet.Server{Dir: dir, Hostname: name, ControlURL: os.Getenv("WORKMATE_CONTROL_URL"),
-		Logf: func(string, ...any) {}, UserLogf: func(string, ...any) {}}}
+	n := &Node{dir: dir, tick: 5 * time.Second}
+	n.ts = &tsnet.Server{Dir: dir, Hostname: name, ControlURL: os.Getenv("WORKMATE_CONTROL_URL"),
+		Logf: n.fromLibrary, UserLogf: func(string, ...any) {}}
 	if err := n.ts.Start(); err != nil {
 		return nil, err
 	}
@@ -59,7 +60,6 @@ func Start(ctx context.Context, dir, name string, onLogin func(url string)) (*No
 		return nil, err
 	}
 	n.lc, n.pair = lc, lc.CertPair
-	n.listen = func(addr string) (net.Listener, error) { return n.ts.Listen("tcp", addr) }
 	if b, err := os.ReadFile(n.provenFile()); err == nil {
 		n.proven = string(b)
 	}
@@ -135,7 +135,7 @@ func (n *Node) Addrs() []string {
 }
 
 // Listen waits for visitors on the private network only.
-func (n *Node) Listen() (net.Listener, error) { return n.listen(":80") }
+func (n *Node) Listen() (net.Listener, error) { return n.ts.Listen("tcp", ":80") }
 
 // Client reaches others on the private network by name.
 func (n *Node) Client() *http.Client { return n.ts.HTTPClient() }
@@ -143,12 +143,16 @@ func (n *Node) Client() *http.Client { return n.ts.HTTPClient() }
 // Close leaves the network. The identity stays.
 func (n *Node) Close() error { return n.ts.Close() }
 
-// HostOK reports whether host is a name or address of this program.
-func (n *Node) HostOK(host string) bool {
+func bareHost(host string) string {
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
-	host = strings.Trim(strings.ToLower(strings.TrimSuffix(host, ".")), "[]")
+	return strings.Trim(strings.ToLower(strings.TrimSuffix(host, ".")), "[]")
+}
+
+// HostOK reports whether host is a name or address of this program.
+func (n *Node) HostOK(host string) bool {
+	host = bareHost(host)
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	for _, list := range [][]string{n.names, n.addrs} {

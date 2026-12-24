@@ -1,6 +1,7 @@
 package server
 
 import (
+	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -36,5 +37,18 @@ func TestFoldersThatCouldNotBeSaved(t *testing.T) {
 	}
 	if got, _ := again.places(x.ID); !slices.Equal(got, []string{"/x"}) {
 		t.Errorf("after a restart: %q", got)
+	}
+}
+
+func TestLinkedIsOnlyWhoWasApproved(t *testing.T) {
+	n := newNet(t)
+	n.join("phone", "")
+	n.do("stranger", "", "GET", "/api/me", nil)
+	for peer, want := range map[string]bool{"phone": true, "stranger": false, "new": false} {
+		r := httptest.NewRequest("GET", "/api/me", nil)
+		r.Header.Set("X-Peer", peer)
+		if got := n.srv.Linked(r); got != want {
+			t.Errorf("%s: linked %v", peer, got)
+		}
 	}
 }

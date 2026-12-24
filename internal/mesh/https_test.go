@@ -77,13 +77,20 @@ func catchLog(t *testing.T) *logged {
 
 // alone is a node without a network.
 func alone(t *testing.T) *Node {
-	return &Node{dir: t.TempDir(), tick: 5 * time.Second, state: "Running", names: []string{testName, "workmate"}, addrs: []string{"100.64.0.1"},
-		listen: func(string) (net.Listener, error) { return nil, errors.New("not in this test") },
-		pair:   func(context.Context, string) ([]byte, []byte, error) { return nil, nil, errors.New("not in this test") }}
+	return &Node{dir: t.TempDir(), tick: 5 * time.Second, state: "Running", open: true, names: []string{testName, "workmate"}, addrs: []string{"100.64.0.1", "fd7a::1"},
+		pair: func(context.Context, string) ([]byte, []byte, error) { return nil, nil, errors.New("not in this test") }}
 }
 
-// deaf is a listener that nobody visits.
-type deaf struct{ net.Listener }
+const browserAccept = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+
+// goesTo is where a browser ends up that opens the page on http.
+func goesTo(n *Node, host string) string {
+	r := httptest.NewRequest("GET", "http://"+host+"/", nil)
+	r.Header.Set("Accept", browserAccept)
+	w := httptest.NewRecorder()
+	n.Front(http.NotFoundHandler(), nil).ServeHTTP(w, r)
+	return w.Result().Header.Get("Location")
+}
 
 func (n *Node) change(f func()) {
 	n.mu.Lock()
@@ -94,19 +101,18 @@ func (n *Node) change(f func()) {
 func TestCertificatesOff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		out, n := catchLog(t), alone(t)
-		asked, served := 0, 0
+		asked := 0
 		n.pair = func(context.Context, string) ([]byte, []byte, error) {
 			asked++
 			c, k := certFor(t, testName, time.Now().Add(90*24*time.Hour))
 			return c, k, nil
 		}
-		n.listen = func(string) (net.Listener, error) { return deaf{}, nil }
 		ctx, stop := context.WithCancel(t.Context())
-		go n.HTTPS(ctx, func(net.Listener) { served++ })
+		go n.keepCert(ctx)
 		time.Sleep(24 * time.Hour)
 		synctest.Wait()
-		if asked != 0 || served != 0 || n.secureName() != "" {
-			t.Errorf("asked %d times, served %d, sends to %q", asked, served, n.secureName())
+		if _, err := n.certificate(nil); asked != 0 || err == nil {
+			t.Errorf("asked %d times, and 443 lets visitors in: %v", asked, err == nil)
 		}
 		if got := out.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, "switch on MagicDNS and HTTPS Certificates") {
 			t.Errorf("the log says:\n%s", got)
@@ -115,15 +121,21 @@ func TestCertificatesOff(t *testing.T) {
 		n.change(func() { n.certNames = []string{testName} })
 		time.Sleep(time.Minute)
 		synctest.Wait()
-		n.reached(testName)
-		if asked != 1 || served != 1 || n.secureName() != testName {
-			t.Errorf("switched on: asked %d times, served %d, sends to %q", asked, served, n.secureName())
+		n.prove(testName)
+		if asked != 1 || n.secureName() != testName {
+			t.Errorf("switched on: asked %d times, sends to %q", asked, n.secureName())
 		}
 		n.change(func() { n.certNames = nil })
 		time.Sleep(time.Minute)
 		synctest.Wait()
 		if n.secureName() != "" {
 			t.Error("switched off again, and browsers still go to https")
+		}
+		n.change(func() { n.certNames = []string{testName} })
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if asked != 2 || n.secureName() != testName {
+			t.Errorf("switched on again: asked %d times, sends to %q", asked, n.secureName())
 		}
 		stop()
 		synctest.Wait()
@@ -134,7 +146,7 @@ func TestACertificateThatFails(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		out, n := catchLog(t), alone(t)
 		n.certNames = []string{testName}
-		asked, works, served := 0, false, 0
+		asked, works := 0, false
 		n.pair = func(context.Context, string) ([]byte, []byte, error) {
 			asked++
 			if !works {
@@ -143,9 +155,8 @@ func TestACertificateThatFails(t *testing.T) {
 			c, k := certFor(t, testName, time.Now().Add(90*24*time.Hour))
 			return c, k, nil
 		}
-		n.listen = func(string) (net.Listener, error) { return deaf{}, nil }
 		ctx, stop := context.WithCancel(t.Context())
-		go n.HTTPS(ctx, func(net.Listener) { served++ })
+		go n.keepCert(ctx)
 		time.Sleep(time.Hour)
 		synctest.Wait()
 		if asked < 2 || asked > 4 {
@@ -159,15 +170,15 @@ func TestACertificateThatFails(t *testing.T) {
 		if got := out.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, "the authority says no") || !strings.Contains(got, "http works as before") {
 			t.Errorf("the log says:\n%s", got)
 		}
-		if served != 0 || n.secureName() != "" {
+		if _, err := n.certificate(nil); err == nil {
 			t.Error("https without a certificate")
 		}
 		works = true
 		time.Sleep(lastPause + time.Minute)
 		synctest.Wait()
-		n.reached(testName)
-		if served != 1 || n.secureName() != testName {
-			t.Errorf("after it works: served %d, sends to %q", served, n.secureName())
+		n.prove(testName)
+		if n.secureName() != testName {
+			t.Errorf("after it works it sends to %q", n.secureName())
 		}
 		// It cannot be renewed: the old one serves until its end, and then
 		// browsers stay on http.
@@ -185,11 +196,113 @@ func TestACertificateThatFails(t *testing.T) {
 	})
 }
 
+// Whoever keeps restarting the server does not flood the authority.
+func TestAFailureHoldsOverARestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		out, dir, asked := catchLog(t), t.TempDir(), 0
+		var n *Node
+		run := func(d time.Duration, works bool) {
+			n = alone(t)
+			n.dir, n.certNames = dir, []string{testName}
+			n.pair = func(ctx context.Context, _ string) ([]byte, []byte, error) {
+				asked++
+				if at, ok := ctx.Deadline(); !ok || time.Until(at) > time.Minute {
+					t.Error("one try may take longer than a minute")
+				}
+				if !works {
+					return nil, nil, errors.New("the authority says no")
+				}
+				c, k := certFor(t, testName, time.Now().Add(90*24*time.Hour))
+				return c, k, nil
+			}
+			ctx, stop := context.WithCancel(t.Context())
+			go n.keepCert(ctx)
+			time.Sleep(d)
+			stop()
+			synctest.Wait()
+		}
+		for range 60 {
+			run(time.Minute, false)
+		}
+		if asked < 2 || asked > 3 {
+			t.Errorf("asked %d times in an hour with 60 restarts", asked)
+		}
+		if !strings.Contains(out.String(), "that failed before this start") {
+			t.Errorf("the log does not say why there is no https:\n%s", out)
+		}
+		// Off and on starts over, also when that happens around a restart.
+		before := asked
+		n = alone(t)
+		n.dir = dir
+		ctx, stop := context.WithCancel(t.Context())
+		go n.keepCert(ctx)
+		time.Sleep(time.Minute)
+		stop()
+		synctest.Wait()
+		run(time.Minute, true)
+		if asked != before+1 {
+			t.Errorf("off and on: asked %d times", asked-before)
+		}
+		// With a certificate a restart does not wait, because it is on disk.
+		run(time.Minute, true)
+		if _, err := n.certificate(nil); err != nil {
+			t.Error("after a restart: ", err)
+		}
+	})
+}
+
+// The library renews in the background, and only this line tells that it failed.
+func TestARenewalThatFailsIsInTheLog(t *testing.T) {
+	out, n := catchLog(t), alone(t)
+	n.fromLibrary("magicsock: something about %s", testName)
+	n.fromLibrary("cert(\""+testName+"\"): async renewal failed: getCertPem: %v", errors.New("too many for "+testName+" in example.ts.net"))
+	if got := out.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, "could not be renewed") || !strings.Contains(got, "too many for this server in this network") {
+		t.Errorf("the log says:\n%s", got)
+	}
+}
+
+// When nobody listens on 443 any more, browsers stay on http.
+func TestTheListenerStops(t *testing.T) {
+	catchLog(t)
+	n := alone(t)
+	n.open = false
+	c, err := testCert(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.setCert(c)
+	n.prove(testName)
+	if to := goesTo(n, testName); to != "" {
+		t.Errorf("before anybody listens, a browser goes to %q", to)
+	}
+	inner, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, ended := n.overTLS(inner), make(chan error, 1)
+	if to := goesTo(n, testName); to != "https://"+testName+"/" {
+		t.Errorf("while it listens, a browser goes to %q", to)
+	}
+	go func() { ended <- (&http.Server{}).Serve(ln) }()
+	inner.Close() // as if the network took it away
+	<-ended
+	if to := goesTo(n, testName); to != "" {
+		t.Errorf("after it stopped, a browser goes to %q", to)
+	}
+}
+
+func testCert(t *testing.T) (*tls.Certificate, error) {
+	certPEM, keyPEM := certFor(t, testName, time.Now().Add(time.Hour))
+	c, err := tls.X509KeyPair(certPEM, keyPEM)
+	return &c, err
+}
+
 func TestWhoGoesToHTTPS(t *testing.T) {
 	catchLog(t)
 	n := alone(t)
-	h := n.Front(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "page") }))
-	const browser = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+	h := n.Front(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "page") }),
+		func(r *http.Request) bool { return r.Header.Get("X-Peer") == "linked" })
+	const browser = browserAccept
 	get := func(method, host, path string, header ...string) *http.Response {
 		r := httptest.NewRequest(method, "http://"+host+path, nil)
 		for i := 0; i < len(header); i += 2 {
@@ -206,32 +319,42 @@ func TestWhoGoesToHTTPS(t *testing.T) {
 		}
 	}
 	stays("no certificate", get("GET", testName, "/", "Accept", browser))
-	certPEM, keyPEM := certFor(t, testName, time.Now().Add(time.Hour))
-	c, err := tls.X509KeyPair(certPEM, keyPEM)
+	c, err := testCert(t)
 	if err != nil {
 		t.Fatal(err)
 	}
-	n.setCert(&c)
+	n.setCert(c)
 	stays("a certificate, but nobody got through yet", get("GET", testName, "/", "Accept", browser))
 
-	r := httptest.NewRequest("GET", "https://100.64.0.1/", nil)
-	h.ServeHTTP(httptest.NewRecorder(), r)
+	secure := func(url, peer string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", url, nil)
+		r.Header.Set("Accept", browser)
+		r.Header.Set("X-Peer", peer)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	secure("https://100.64.0.1/api/me", "linked")
 	stays("reached by a name that is not in the certificate", get("GET", testName, "/", "Accept", browser))
-	r = httptest.NewRequest("GET", "https://"+testName+"/", nil)
-	r.Header.Set("Accept", browser)
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, r)
+	secure("https://"+testName+"/", "stranger")
+	secure("https://"+testName+"/api/me", "stranger")
+	stays("reached by a device that is not linked", get("GET", testName, "/", "Accept", browser))
+	secure("https://"+testName+"/api/me", "linked")
+	w := secure("https://"+testName+"/", "linked")
 	stays("https itself", w.Result())
 	if w.Header().Get("Strict-Transport-Security") != "" {
 		t.Error("HSTS cannot be undone")
 	}
 
-	for _, host := range []string{testName, "workmate", "100.64.0.1", "WORKMATE:80"} {
+	for _, host := range []string{testName, "workmate", "WORKMATE:80", testName + "."} {
 		r := get("GET", host, "/?a=b", "Accept", browser)
 		if r.StatusCode != http.StatusTemporaryRedirect || r.Header.Get("Location") != "https://"+testName+"/?a=b" || r.Header.Get("Cache-Control") != "no-store" {
 			t.Errorf("%s: %s to %q", host, r.Status, r.Header.Get("Location"))
 		}
 	}
+	stays("by address", get("GET", "100.64.0.1", "/", "Accept", browser))
+	stays("by address and port", get("GET", "100.64.0.1:80", "/", "Accept", browser))
+	stays("by the longer address", get("GET", "[fd7a::1]", "/", "Accept", browser))
 	stays("the API", get("GET", testName, "/api/me", "Accept", browser))
 	stays("a live connection", get("GET", testName, "/api/live", "Accept", "text/event-stream"))
 	stays("a shared page", get("GET", testName, "/api/files/x/page", "Accept", browser))
@@ -249,7 +372,7 @@ func TestWhoGoesToHTTPS(t *testing.T) {
 		t.Fatal(err)
 	}
 	again.proven = string(b)
-	again.setCert(&c)
+	again.setCert(c)
 	if again.secureName() != testName {
 		t.Error("forgotten after a restart")
 	}
@@ -309,10 +432,14 @@ func TestWhoIsWhoOnBothPorts(t *testing.T) {
 			return
 		}
 		io.WriteString(w, p.ID+" "+p.Name+" "+p.Owner+" "+p.Addr)
-	}))}
+	}), func(r *http.Request) bool { p, err := server.Identify(r); return err == nil && p.Name == "phone" })}
 	t.Cleanup(func() { hs.Close() })
 	go hs.Serve(ln)
-	go server.HTTPS(t.Context(), func(ln net.Listener) { hs.Serve(ln) })
+	secureLn, err := server.ListenTLS(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	go hs.Serve(secureLn)
 
 	roots := x509.NewCertPool()
 	roots.AppendCertsFromPEM(certPEM)
@@ -340,9 +467,12 @@ func TestWhoIsWhoOnBothPorts(t *testing.T) {
 	if !strings.Contains(plain, " phone ") {
 		t.Errorf("on 80 the visitor is %q", plain)
 	}
+	if code, _ := open("https://" + testName + "/"); code != 0 {
+		t.Errorf("https without a certificate: %d", code)
+	}
 	close(give)
 	var secure string
-	until("https", func() bool { code, body := open("https://" + testName + "/"); secure = body; return code == 200 })
+	until("https", func() bool { code, body := open("https://" + testName + "/api/me"); secure = body; return code == 200 })
 	if secure != plain {
 		t.Errorf("on 443 the visitor is %q, on 80 %q", secure, plain)
 	}

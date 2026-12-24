@@ -44,10 +44,10 @@ The app is not released yet. Take it from the latest [build](https://github.com/
 Chrome on Android installs the page as an app only from an https address.
 
 1. In Tailscale's admin console, under **DNS**, switch on **MagicDNS** and **HTTPS Certificates**. The name of the server and of your network then appear in the public list of certificates. What is on the server stays private.
-2. Wait until `docker compose logs` says that https works. No restart is needed.
+2. Wait until `docker compose logs` says that https works. No restart is needed. After a failure the next try waits 10 minutes, and later ones longer; switching HTTPS Certificates off for a minute and on again starts over.
 3. Open the https address on the phone, such as `https://workmate.example.ts.net/`, and choose **Install** in the menu of Chrome. Remove an old shortcut to the http address.
 
-From the first visit on https, browsers that open the page on http go to https. The browser keeps what it remembers for each address apart, so send unfinished messages first: a draft from http does not come along. Sessions, files and approved devices are on the server and stay. The apps keep using http, inside Tailscale's own encryption. If the access rules of your network name ports, allow 443 next to 80.
+Once a linked device has opened the page on https, browsers that open it by name on http go to https. If https ever fails, open the server by its address, such as `http://100.64.0.1/`: that stays on http. The address is in Tailscale's list of machines. The browser keeps what it remembers for each address apart, so send unfinished messages first: a draft from http does not come along. Sessions, files and approved devices are on the server and stay. The apps keep using http, inside Tailscale's own encryption. If the access rules of your network name ports, allow 443 next to 80.
 
 ## Test it
 
