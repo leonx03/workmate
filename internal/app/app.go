@@ -381,7 +381,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	slices.Sort(live)
 	cfg := a.Config()
 	hello := wire.Hello{Name: cfg.Name, OS: runtime.GOOS, Version: a.opt.Version, Folders: []string{}, Live: slices.Compact(live), Addrs: a.addrs(), Accounts: a.accounts(), Memory: a.Memory()}
-	hello.Rights, hello.Cut, hello.Looks = cfg.Folders, cfg.Cut, true
+	hello.Rights, hello.Cut, hello.Looks, hello.Files = cfg.Folders, cfg.Cut, true, true
 	hello.Far, hello.Doing = cfg.Far, a.fars.doing()
 	if hello.Rights == nil {
 		hello.Rights = []wire.Folder{}

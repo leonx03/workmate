@@ -126,6 +126,8 @@ type Job struct {
 	Box          Place             // that sandbox, if the agent has to start; Send takes it over
 	Room         wire.Room         // when to summarise
 	Local        bool              // the work stays on this computer: no push, no GitHub
+	Added        []File            // files that came with the message
+	Earlier      string            // the folder with those of earlier messages, if there are any
 	Hidden       []string          // files and folders inside this one that the agent may not read
 	Since        time.Time         // when the message came in, to measure from
 }
@@ -169,6 +171,7 @@ type run struct {
 	low     int                 // what was left after the last summary
 	over    bool                // a turn ended after which a summary may come
 	idle    *time.Timer
+	held    int       // messages that are being made ready for it
 	began   time.Time // when it last got work or finished it
 	halted  bool      // a person stopped this turn
 	halts   int       // how often that happened
@@ -190,6 +193,7 @@ type question struct {
 type turn struct {
 	id                  string // of the message, if Begin has to hear of it
 	text, model, effort string
+	images              []string // as data URLs, for an agent that cannot open them itself
 	room                wire.Room
 	compact             bool      // make a summary; text says what must stay
 	own                 bool      // Workmate itself wants that, so nobody waits for its end
@@ -286,6 +290,25 @@ func localEnv() []string {
 		"GH_TOKEN=only-on-this-computer", "GITHUB_TOKEN=only-on-this-computer"}
 }
 
+// Hold keeps the agent of a session from being let go for want of work, until
+// letGo. That may be called more than once.
+func (h *Host) Hold(session string) (letGo func()) {
+	r := h.get(session)
+	if r == nil {
+		return func() {}
+	}
+	r.mu.Lock()
+	r.held++
+	r.mu.Unlock()
+	return sync.OnceFunc(func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.held--; r.held == 0 && r.turns == 0 && r.stdin != nil {
+			r.restLater() // the time may have passed meanwhile
+		}
+	})
+}
+
 // Live returns the sessions that are busy.
 func (h *Host) Live() []string {
 	h.mu.Lock()
@@ -314,7 +337,14 @@ func (h *Host) Working(session string) bool {
 
 // Send gives a message to the agent of a session and starts it if needed.
 func (h *Host) Send(j Job, text string) error {
-	return h.give(j, turn{id: j.Message, text: text, model: j.Model, effort: j.Effort, room: j.Room, since: j.Since})
+	text, images, err := j.withFiles(text)
+	if err != nil {
+		if j.Box != nil {
+			j.Box.Close()
+		}
+		return err
+	}
+	return h.give(j, turn{id: j.Message, text: text, images: images, model: j.Model, effort: j.Effort, room: j.Room, since: j.Since})
 }
 
 func (h *Host) give(j Job, t turn) error {
@@ -365,7 +395,11 @@ func (h *Host) give(j Job, t turn) error {
 	}
 	h.all[j.Session] = r
 	if j.Conversation == "" && j.History != "" {
-		t.text = "This conversation began with another model. This is what was said so far:\n\n" + j.History + "\n\n---\n\nThe new message:\n\n" + t.text
+		said := j.History
+		if j.Earlier != "" {
+			said += "\n\n(The files that were added earlier are in " + j.Earlier + ", each in a folder of its own.)"
+		}
+		t.text = "This conversation began with another model. This is what was said so far:\n\n" + said + "\n\n---\n\nThe new message:\n\n" + t.text
 	}
 	return r.say(t)
 }
@@ -490,11 +524,21 @@ func (r *run) startLocked(t turn) error {
 		return err
 	}
 	r.now, r.over = t, false
+	r.now.images = nil // they are large, and an agent can rest for long
 	r.turns, r.begun, r.began = 1, true, time.Now()
 	if r.idle != nil {
 		r.idle.Stop()
 	}
 	return nil
+}
+
+// restLater begins the time after which an agent without work goes.
+func (r *run) restLater() {
+	r.began = time.Now()
+	if r.idle != nil {
+		r.idle.Stop()
+	}
+	r.idle = time.AfterFunc(keepIdle, func() { r.rest() })
 }
 
 // finish ends a turn, and begins the next one. A problem is what went wrong, if
@@ -520,10 +564,7 @@ func (r *run) finish(problem string, emit func(wire.Event)) {
 	}
 	r.began = time.Now()
 	if r.turns == 0 {
-		if r.idle != nil {
-			r.idle.Stop()
-		}
-		r.idle = time.AfterFunc(keepIdle, func() { r.rest() })
+		r.restLater()
 		go r.host.Trim(mostIdle)
 	} else if len(r.queue) > 0 {
 		next := r.queue[0]
@@ -534,6 +575,7 @@ func (r *run) finish(problem string, emit func(wire.Event)) {
 		r.now, r.begun, r.queue = next, true, r.queue[1:]
 		r.measure(r.now)
 		r.p.begin(r.now) // if this fails, the agent is gone and read says so
+		r.now.images = nil
 	}
 }
 
@@ -769,7 +811,18 @@ func (h *Host) End(session, why string) {
 
 // Idle counts the agents without work, and Busy the ones with it.
 func (h *Host) Idle() int { return len(h.idle()) }
-func (h *Host) Busy() int { return len(h.Live()) }
+func (h *Host) Busy() (n int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, r := range h.all {
+		r.mu.Lock()
+		if r.turns > 0 || r.held > 0 && r.stdin != nil {
+			n++
+		}
+		r.mu.Unlock()
+	}
+	return n
+}
 
 // idle lists the agents without work, the longest idle one first.
 func (h *Host) idle() []*run {
@@ -782,7 +835,7 @@ func (h *Host) idleLocked() []*run {
 	since := map[*run]time.Time{}
 	for _, r := range h.all {
 		r.mu.Lock()
-		if r.turns == 0 && r.stdin != nil {
+		if r.turns == 0 && r.held == 0 && r.stdin != nil {
 			since[r] = r.began
 		}
 		r.mu.Unlock()
@@ -829,6 +882,9 @@ func (h *Host) Sweep() {
 func (r *run) rest() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.held > 0 {
+		return false
+	}
 	if r.turns == 1 && r.now.own {
 		// Only its own summary is not finished, and nobody has to wait for that.
 		go r.stop("another agent goes on with this session")

@@ -43,7 +43,8 @@ type Server struct {
 	store   *store.Store
 	devices *devices
 	cuts    *cuts
-	files   *files
+	files   *files // shared
+	added   *files // to messages
 	fars    fars
 	notes   *noteBook
 	rooms   *rooms
@@ -108,11 +109,21 @@ func New(opt Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	shared, err := openFiles(filepath.Join(opt.Dir, "files"))
+	shared, err := openFiles(filepath.Join(opt.Dir, "files"), maxFile)
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{opt: opt, store: st, devices: dev, cuts: cut, files: shared, rooms: room, starts: start, notes: book, mux: http.NewServeMux(),
+	added, err := openFiles(filepath.Join(opt.Dir, "added"), wire.MaxAdded)
+	if err == nil { // what waited for a message, or lost its session
+		err = added.drop(func(x wire.File) bool {
+			_, err := st.Session(x.Session)
+			return err != nil
+		})
+	}
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{opt: opt, store: st, devices: dev, cuts: cut, files: shared, added: added, rooms: room, starts: start, notes: book, mux: http.NewServeMux(),
 		watchers: map[*watcher]bool{}, computers: map[string]*link{}, partial: map[string]string{}, looking: map[string]chan wire.Looked{}}
 	s.routes()
 	return s, nil
@@ -124,6 +135,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/live", s.viewer(s.live))
 	s.mux.HandleFunc("GET /api/sessions/{id}/events", s.viewer(s.events))
 	s.mux.HandleFunc("GET /api/sessions/{id}/diagnostics", s.viewer(s.diagnostics))
+	s.mux.HandleFunc("POST /api/added", s.viewer(s.addFile))
+	s.mux.HandleFunc("GET /api/sessions/{id}/files/{file}", s.viewer(s.addedFile))
 	s.mux.HandleFunc("GET /api/diagnostics", s.viewer(s.fleet))
 	s.mux.HandleFunc("POST /api/sessions", s.viewer(s.create))
 	s.mux.HandleFunc("POST /api/sessions/{id}/messages", s.viewer(s.message))
@@ -479,7 +492,10 @@ func clip(s string, n int) string {
 }
 
 func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
-	var q struct{ ID, Computer, Folder, Account, Model, Effort, Place, Text, Role string }
+	var q struct {
+		ID, Computer, Folder, Account, Model, Effort, Place, Text, Role string
+		Files                                                           []string // that the device brought
+	}
 	if !read(w, r, maxMessage, &q) {
 		return
 	}
@@ -489,7 +505,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	l := s.linkOf(q.Computer)
 	switch {
-	case strings.TrimSpace(q.Text) == "":
+	case strings.TrimSpace(q.Text) == "" && len(q.Files) == 0:
 		http.Error(w, "the message is empty", http.StatusBadRequest)
 		return
 	case !slices.Contains([]string{"", wire.Coordinator, wire.Manager}, q.Role):
@@ -509,7 +525,11 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, "no account that may work here can use this model", http.StatusBadRequest)
 		return
 	}
-	title := clip(q.Text, 60)
+	files, ok := s.forMessage(w, c, l, acc, q.Model, q.Files)
+	if !ok {
+		return
+	}
+	title := titleOf(q.Text, files)
 	if q.Role == wire.Coordinator {
 		// It stays, whatever the first message was about.
 		at := strings.TrimRight(q.Folder, `/\`)
@@ -518,8 +538,13 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 	if q.Role != "" {
 		q.Text = s.withRole(l, q.Role, q.Folder, acc.Kind, q.Model, q.Text)
 	}
-	id, evs, err := s.store.Create(wire.Session{ID: q.ID, Role: q.Role, Place: where, Title: title, Computer: q.Computer, Folder: q.Folder, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own}, q.Text, c.name)
+	id := store.Named(q.ID)
+	if !s.giveFiles(w, id, files) {
+		return
+	}
+	id, evs, err := s.store.Create(wire.Session{ID: id, Role: q.Role, Place: where, Title: title, Computer: q.Computer, Folder: q.Folder, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own}, q.Text, c.name, inMessage(files)...)
 	if err != nil {
+		s.dropFiles(files)
 		fail(w, err)
 		return
 	}
@@ -531,7 +556,8 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 	var q struct {
 		ID, Text, Account, Model, Effort string
-		Share                            bool // what an own model saw may go to an outside one
+		Share                            bool     // what an own model saw may go to an outside one
+		Files                            []string // that the device brought
 	}
 	if !read(w, r, maxMessage, &q) {
 		return
@@ -546,7 +572,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if strings.TrimSpace(q.Text) == "" {
+	if strings.TrimSpace(q.Text) == "" && len(q.Files) == 0 {
 		http.Error(w, "the message is empty", http.StatusBadRequest)
 		return
 	}
@@ -578,8 +604,13 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, "this session was private until now; confirm that it may go to an outside model", http.StatusConflict)
 		return
 	}
-	evs, err := s.store.Say(id, wire.Event{Kind: wire.User, ID: store.Named(q.ID), Text: q.Text, By: c.name, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own})
+	files, ok := s.forMessage(w, c, l, acc, q.Model, q.Files)
+	if !ok || !s.giveFiles(w, id, files) {
+		return
+	}
+	evs, err := s.store.Say(id, wire.Event{Kind: wire.User, ID: store.Named(q.ID), Text: q.Text, Files: inMessage(files), By: c.name, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own})
 	if err != nil {
+		s.dropFiles(files)
 		fail(w, err)
 		return
 	}
@@ -742,6 +773,9 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request, c caller)
 		fail(w, err)
 		return
 	}
+	if err := s.added.drop(func(x wire.File) bool { return x.Session == sum.ID }); err != nil {
+		log.Printf("storage: %v", err) // the next start tries again
+	}
 	s.clearPartial(sum.ID)
 	s.endFars(sum.ID)
 	s.pushState()
@@ -831,7 +865,7 @@ func (s *Server) deliver(id string, evs []wire.Event) {
 	}
 	for _, ev := range evs {
 		if store.ForAgent(ev.Kind) || ev.Kind == wire.Answer {
-			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Dir: sum.Dir, Place: sum.Place, Text: ev.Text, OK: ev.OK, Keep: ev.Keep, Role: sum.Role}
+			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Dir: sum.Dir, Place: sum.Place, Text: ev.Text, OK: ev.OK, Keep: ev.Keep, Role: sum.Role, Files: ev.Files}
 			if store.ForAgent(ev.Kind) {
 				c.Account, c.Model, c.Effort = ev.Account, ev.Model, ev.Effort
 				c.Room = s.roomFor(l, ev.Account, ev.Model)

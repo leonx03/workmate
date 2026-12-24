@@ -505,6 +505,9 @@ func (a *App) decide(session string, act agent.Action) string {
 		}
 		return rule.Net
 	case "Read", "Glob", "Grep":
+		if boxed && act.What == "Read" && len(act.Paths) == 1 && a.tookIn(session, act.Paths[0]) {
+			return wire.Yes
+		}
 		if boxed { // outside its own copy; the commands can look there
 			return wire.No
 		}

@@ -105,7 +105,11 @@ func (c *codex) begin(t turn) error {
 	if t.compact {
 		return c.call("thread/compact/start", map[string]any{"threadId": c.thread})
 	}
-	p := map[string]any{"threadId": c.thread, "input": []any{map[string]any{"type": "text", "text": t.text}}}
+	input := []any{map[string]any{"type": "text", "text": t.text}}
+	for _, url := range t.images {
+		input = append(input, map[string]any{"type": "image", "url": url})
+	}
+	p := map[string]any{"threadId": c.thread, "input": input}
 	if t.model != "" {
 		c.r.gauge.who(t.model, "")
 		p["model"] = t.model
@@ -338,7 +342,9 @@ func (c *codex) result(l codexLine, emit func(wire.Event)) error {
 		c.thread = l.Result.Thread.ID
 		c.r.gauge.who(l.Result.Model, "")
 		emit(wire.Event{Kind: wire.Agent, ID: c.thread, Account: c.r.account.ID})
-		return c.begin(*c.waiting)
+		first := *c.waiting
+		c.waiting.images = nil
+		return c.begin(first)
 	}
 	return nil
 }

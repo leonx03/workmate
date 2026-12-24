@@ -142,6 +142,15 @@ const sharing = [['user', {text: 'Show me how it would look'}], shared('a-protot
 const opened = async p => { await p.getByRole('button', {name: 'Open', exact: true}).first().click(); await p.frameLocator('#pre iframe').getByRole('heading', {name: 'Your order'}).waitFor() };
 const drawing = '<!doctype html><meta name="viewport" content="width=device-width"><body style="font:18px sans-serif;margin:24px"><h1>Your order</h1><p>Two breads, one cake.</p><button style="font:inherit;padding:14px 24px;width:100%">Order now</button>';
 
+// Files that a person adds to a message. The picture is a real one.
+const pixels = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+const picture = {id: 'i1', name: 'image.png', size: 48000, type: 'image/png'}, papers = [picture, {id: 'i2', name: 'the-minutes-of-the-meeting-about-the-order-button-on-small-screens.pdf', size: 2.4e6}, {id: 'i3', name: 'numbers.csv', size: 900}];
+const NEAR = 'Other sessions that work directly in this folder can read these files.';
+const choose = async (p, n) => {
+  await p.locator('main input[type=file]').setInputFiles(Array.from({length: n}, (_, i) => ({name: papers[i % 3].name, mimeType: papers[i % 3].type || 'text/plain', buffer: i % 3 ? Buffer.alloc(papers[i % 3].size) : pixels})));
+  await p.locator('.chip').nth(n - 1).waitFor();
+};
+
 // ---- The states ----
 // at: the part of the page. on: only 'phone' or only 'window'. data: changes
 // the made-up data. act: what a person does first. A change to the page adds
@@ -406,6 +415,34 @@ const states = {
     });
     if (wrong.length) throw new Error(wrong.join('; '));
   }},
+  // Files with a message: chosen, on their way, refused, and in the conversation.
+  'files-chosen': {at: 's/s2', act: p => choose(p, 4)},
+  'files-many': {at: 's/s2', act: p => choose(p, 10)},
+  'files-sending': {at: 's/s2', data: d => { d.adding = 'wait' }, act: async p => { await choose(p, 2); await press('Send')(p); await p.getByText('sending…').waitFor() }},
+  'files-refused': {at: 's/s2', data: d => { d.adding = 'this file is larger than 10 MB' }, act: async p => { await choose(p, 1); await press('Send')(p); await p.locator('#note', {hasText: 'larger than'}).waitFor(); if (await p.locator('.chip').count() !== 1) throw new Error('the file is lost') }},
+  'files-blind': {at: 's/s2', data: d => { for (const m of d.state.computers[0].accounts[0].models) m.images = 'no' }, act: p => choose(p, 1)},
+  'files-sent': {at: 's/s2', talk: [['user', {text: 'What is wrong here?', files: [picture, papers[1], papers[2]]}], ['text', {text: 'I look at them.'}], ['user', {files: [papers[1]]}]], act: p => p.locator('.fl img').waitFor()},
+  // A file that was added first does not stand beside the image.
+  'files-sent-beside': {at: 's/s2', talk: [['user', {files: [papers[2], picture]}]], act: async p => { await p.locator('.fl img').waitFor(); if (await p.locator('.fl .chip').evaluate(e => e.offsetHeight) > 60) throw new Error('a file is as high as the image') }},
+  'files-sent-gone': {at: 's/s2', talk: [['user', {files: [{...picture, id: 'gone'}]}]], act: p => p.locator('.fl .chip').waitFor()},
+  'files-new': {at: 'new', act: async p => { await choose(p, 3); await p.getByRole('button', {name: 'Start', exact: true}).evaluate(e => e.scrollIntoView({block: 'end'})) }},
+  // Who else can read them: where that is so, and only at the first files.
+  'files-near': {at: 's/s2', data: d => { d.state.sessions.find(s => s.id === 's2').place = 'direct' }, act: async p => { await choose(p, 1); await p.getByText(NEAR).waitFor() }},
+  'files-near-again': {at: 's/s2', data: d => { d.state.sessions.find(s => s.id === 's2').place = 'direct' }, talk: [['user', {files: [picture]}]], act: async p => { await p.locator('.fl img').waitFor(); await choose(p, 1); if (await p.getByText(NEAR).count()) throw new Error('it says so at every message') }},
+  'files-near-new': {at: 'new/' + encodeURIComponent(shop), act: async p => {
+    const spot = p.getByRole('combobox', {name: 'Where it works'});
+    await spot.selectOption('sandbox'); await choose(p, 3);
+    if (await p.getByText(NEAR).count()) throw new Error('it says so of the sandbox');
+    await spot.selectOption('direct'); await p.getByText(NEAR).waitFor(); await p.getByRole('button', {name: 'Start', exact: true}).evaluate(e => e.scrollIntoView({block: 'end'}));
+  }},
+  // Files that wait while a person looks at another session.
+  'files-near-back': {at: 'new/' + encodeURIComponent(shop), act: async p => {
+    await p.getByRole('combobox', {name: 'Where it works'}).selectOption('direct'); await choose(p, 1);
+    await p.evaluate(() => { location.hash = 's/s2' }); await p.locator('#log').waitFor();
+    await p.evaluate(at => { location.hash = at }, 'new/' + encodeURIComponent(shop)); await p.getByText(NEAR).waitFor();
+  }},
+  'files-near-lead': {at: 'c/' + encodeURIComponent(shop), act: async p => { await choose(p, 3); await p.getByRole('combobox', {name: 'Where it works'}).selectOption('direct'); await p.getByText(NEAR).waitFor() }},
+  'files-lead': {at: 'c/' + encodeURIComponent(root), act: p => choose(p, 3)},
   'session-commands': {at: 's/s2', act: p => p.getByLabel('Message').fill('/')},
   'session-asks': {at: 's/s1', talk: asks()},
   // Older steps come in while a question is open. The ends of their turns close
@@ -929,7 +966,7 @@ function rules(touch) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, contents}) {
+function stand({adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, contents}) {
   if (self !== top) return;
   if (lost) for (const [k, v] of Object.entries({me, state})) localStorage.setItem(k, JSON.stringify(v)); // what the window still has from before
   const live = `event: state\ndata: ${JSON.stringify(state)}\n\n`, answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
@@ -939,6 +976,7 @@ function stand({lost, split, drafts, versions, report, fleet, me, app, state, se
   const heard = new Set;
   window.fetch = async (url, opts) => {
     const at = String(url).split('?')[0];
+    if (at === '/api/added') return adding === 'wait' ? new Promise(() => {}) : adding ? new Response(adding, {status: 413}) : answer({id: 'i1'});
     if (at === '/api/me') return answer(me);
     if (at === '/app/status') return answer(app);
     if (at === '/api/diagnostics') return answer(fleet);
@@ -980,7 +1018,7 @@ function stand({lost, split, drafts, versions, report, fleet, me, app, state, se
       d.split = s.past?.length || 0;
       d.events = [...s.past || [], ...s.talk || talk].map(([kind, more], i) => ({seq: i + 1, at: NOW, kind, ...more}));
       await p.clock.setFixedTime(NOW);
-      await p.route('**/*', r => new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: page.replace('<html ', `<html data-page="old" ${on === 'window' ? 'data-app ' : ''}`)}) : /\/page$/.test(r.request().url()) ? r.fulfill({contentType: 'text/html', body: drawing}) : r.fulfill({status: 204}));
+      await p.route('**/*', r => new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: page.replace('<html ', `<html data-page="old" ${on === 'window' ? 'data-app ' : ''}`)}) : /\/page$/.test(r.request().url()) ? r.fulfill({contentType: 'text/html', body: drawing}) : /\/files\/i1$/.test(r.request().url()) ? r.fulfill({contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500"><rect width="800" height="500" fill="#8ac"/><circle cx="400" cy="250" r="150" fill="#fff"/></svg>'}) : r.fulfill({status: 204}));
       await p.addInitScript(stand, d);
       await p.addInitScript(x => self === top && localStorage.setItem('pick', JSON.stringify(x)), s.pick || {account: 'auto:claude', model: 'm1', effort: 'high'});
       await p.goto('http://workmate.example/#' + (s.at || ''));
