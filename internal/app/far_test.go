@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -302,12 +303,12 @@ func TestUseAnotherComputer(t *testing.T) {
 func TestUseOwnComputer(t *testing.T) {
 	n, phone := newNetwork(t)
 	a := n.computer("pc")
-	work := folder(t, filepath.Dir(a.opt.Dir), "work")
-	linkDirect(t, a, work)
+	shop := folder(t, filepath.Dir(a.opt.Dir), "work")
+	linkDirect(t, a, shop)
 	if err := a.SetFar(true); err != nil {
 		t.Fatal(err)
 	}
-	s := n.session(phone, a, work, "c")
+	s := n.session(phone, a, shop, "c")
 	var c chan result
 	eventually(t, "the switch is known", func() bool {
 		return strings.Contains(get(t, use(a, s, "use_computer", map[string]any{"do": "list"})).text, "pc (")
@@ -318,6 +319,86 @@ func TestUseOwnComputer(t *testing.T) {
 		t.Errorf("in its own window: %d", code)
 	}
 	if r := get(t, c); !r.ok || r.text != "hi\n" {
+		t.Errorf("%+v", r)
+	}
+
+	// With the questions switched off, a session that works directly here asks
+	// nothing, and the conversation shows each step and why it went on.
+	run := func(text string) chan result {
+		return use(a, s, "use_computer", map[string]any{"do": "run", "computer": "pc", "command": "echo " + text})
+	}
+	on := wire.Change{Folder: shop, Account: "c", What: wire.Always, Allow: kinds.Any, To: wire.Yes}
+	let(t, a, on)
+	if r := get(t, run("free")); !r.ok || r.text != "free\n" {
+		t.Errorf("%+v", r)
+	}
+	eventually(t, "the conversation shows it", func() bool {
+		evs := n.events(phone, s)
+		i := slices.IndexFunc(evs, func(e wire.Event) bool { return e.Tool == wire.Self && strings.Contains(e.Detail, "echo free") })
+		return i >= 0 && slices.ContainsFunc(evs, func(e wire.Event) bool {
+			return e.Kind == wire.Result && e.ID == evs[i].ID && strings.Contains(e.Text, "All commands directly on the computer") && strings.Contains(e.Text, shop)
+		})
+	})
+
+	// In the sandbox it asks once, on a phone too, also for two at once.
+	a.works.change(s, func(w *work) { w.Place = wire.Sandbox })
+	c, c2 := run("one"), run("two")
+	q = n.ask(phone, s, 2)
+	if q.Tool != "Leave" || !strings.Contains(q.Detail, "whole session") || !strings.Contains(q.Detail, "no wall") {
+		t.Errorf("%+v", q)
+	}
+	n.answer(phone, s, q.ID, true)
+	for _, c := range []chan result{c, c2, run("three")} {
+		if r := get(t, c); !r.ok {
+			t.Errorf("%+v", r)
+		}
+	}
+	asked := 0
+	for _, e := range n.events(phone, s) {
+		if e.Kind == wire.Ask {
+			asked++
+		}
+	}
+	if asked != 2 {
+		t.Errorf("%d questions", asked)
+	}
+
+	// The yes ends when the session goes on with another account.
+	if a.works.get(s).Out == "" {
+		t.Error("the yes is not kept")
+	}
+	a.works.change(s, func(w *work) { w.Place = wire.Direct })
+	a.do(t.Context(), wire.Command{Type: wire.User, Session: s, ID: "two", Folder: shop, Place: wire.Direct, Account: "o", Text: "go on"})
+	eventually(t, "another account", func() bool { return a.works.get(s).Account == "o" })
+	if got := a.works.get(s).Out; got != "" {
+		t.Errorf("the yes counts for %q", got)
+	}
+}
+
+// A session that moved to another computer is still known on the one it left.
+// What is switched on there does not count for it any more.
+func TestASessionThatLeftAsks(t *testing.T) {
+	n, phone := newNetwork(t)
+	here, there := n.computer("here"), n.computer("there")
+	work1, work2 := folder(t, filepath.Dir(here.opt.Dir), "work"), folder(t, filepath.Dir(there.opt.Dir), "work")
+	linkDirect(t, here, work1)
+	linkDirect(t, there, work2)
+	let(t, there, wire.Change{Folder: work2, Account: "c", What: wire.Always, Allow: kinds.Any, To: wire.Yes})
+	if err := there.SetFar(true); err != nil {
+		t.Fatal(err)
+	}
+	s := n.session(phone, here, work1, "c")
+	there.works.change(s, func(w *work) { *w = work{Folder: work2, Account: "c", Place: wire.Direct, Out: "c "} })
+	eventually(t, "the switch is known", func() bool {
+		return strings.Contains(get(t, use(here, s, "use_computer", map[string]any{"do": "list"})).text, "there (")
+	})
+	c := use(here, s, "use_computer", map[string]any{"do": "run", "computer": "there", "command": "echo hi"})
+	q := n.ask(phone, s, 1)
+	if q.Tool != "Run" {
+		t.Errorf("%+v", q)
+	}
+	n.answer(phone, s, q.ID, false)
+	if r := get(t, c); r.ok {
 		t.Errorf("%+v", r)
 	}
 }
