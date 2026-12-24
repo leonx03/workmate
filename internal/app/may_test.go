@@ -24,7 +24,7 @@ func TestAModelAsksOnceInASession(t *testing.T) {
 	try := func(answer func(id string)) error {
 		t.Helper()
 		done := make(chan error, 1)
-		go func() { done <- a.letIn(t.Context(), "s") }()
+		go func() { done <- a.letIn(t.Context(), "s", a.works.get("s")) }()
 		for range 500 {
 			a.mu.Lock()
 			id := ""
