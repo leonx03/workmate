@@ -92,7 +92,7 @@ summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;l
 #list summary{padding:0 var(--edge);min-height:44px;font-size:13px}#list summary:hover{background:var(--up)}#list .hot>summary b{color:var(--hott)}
 #list details details{margin:0;border-bottom:1px solid var(--line)}#list .dir>:last-child{border-bottom:0}
 #list .dir>summary{font-size:15px;background:var(--up)}#list .dir>summary b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#list .dir[open]>summary .st{display:none}
-#list .dir .dir{margin-left:var(--in);border-left:1px solid var(--line)}#list .dir>summary{padding-right:0}#list .dir>summary .st{flex:none}/* A balloon, filled if there is a coordinator to talk to. */
+#list .dir .dir{margin-left:var(--in);border-left:1px solid var(--line)}#list .dir>summary{padding-right:0}#list .past>summary{padding-right:var(--edge)}#list .dir>summary .st{flex:none}/* A balloon, filled if there is a coordinator to talk to. */
 .chat{position:relative;width:17px;height:12px;border:1.5px solid;margin-bottom:4px}.chat::after{content:"";position:absolute;left:2px;top:100%;border:solid;border-width:5px 5px 0 0;border-color:currentcolor #0000}.chat.on{background:currentcolor}
 #list .dir>summary .i+.i{margin-left:calc(-1ch - 6px)}
 /* The threads of a coordinator: beside the conversation, or on a page of their own. */
@@ -200,6 +200,14 @@ const attempt = async (f, b) => { if (b) b.disabled = true; try { return await f
 // ---- List ----
 const computer = id => state.computers.find(c => c.id === id) || {name: 'unlinked computer', online: false, folders: [], accounts: []};
 const accounts = c => c.accounts || [];
+// Which folders a computer has linked, also while it is off, and which of those
+// are not on its disk. An older server only knows the first, of one that is on.
+const linkedOn = (c, path) => { const l = c.linked || (c.online ? c.folders : null); return !l || l.some(f => holds(f, path)) };
+const ownLink = (c, path) => (c.linked || c.folders).some(f => plain(f) === plain(path));
+const missingOn = (c, path) => (c.missing || []).some(f => plain(f) === plain(path));
+// A session whose folder went out of Workmate has no place in the list of
+// folders. So it is with the archived ones, until that folder is back.
+const astray = s => { const c = computer(s.computer); return !linkedOn(c, s.folder) || !!s.archived && (c.missing || []).some(f => holds(f, s.folder) && !ownLink(c, f)) };
 const WORD = {idle: 'ready', running: 'working', asking: 'asks you', failed: 'stopped'};
 function status(s) {
   const off = !computer(s.computer).online && s.state === 'running';
@@ -212,7 +220,7 @@ const GROUPS = [['human', 'Waiting for human'], ['ci', 'Waiting for CI'], ['agen
 const atWork = s => (s.state === 'running' || s.state === 'asking') && computer(s.computer).online;
 function group(s) {
   // What works or asks something is never out of sight.
-  if (s.archived && !atWork(s)) return 'archived';
+  if ((s.archived || astray(s)) && !atWork(s)) return 'archived';
   if (s.state === 'asking' || s.state === 'failed') return 'human';
   if (s.state === 'running') return s.queued || !computer(s.computer).online ? 'agent' : 'busy';
   const open = prs(s).filter(p => p.state !== 'merged' && p.state !== 'closed');
@@ -286,10 +294,10 @@ function folders() {
   };
   for (const c of state.computers) c.folders.forEach(p => { const f = meet(p); if (rightsOf(c, p)?.root) f.root = true });
   // A thread is with the session that leads it, not in this list as well.
-  for (const s of state.sessions) if (!led(s)) meet(s.folder).sessions.push(s);
+  for (const s of state.sessions) if (!led(s) && !lost(s)) meet(s.folder).sessions.push(s);
   for (const d of disk.values()) if (all.has(plain(d.path)) || rightsOf(computer(d.on), d.path)) {
     const f = meet(d.path); f.known = true; f.repo = d.repo; f.problem = d.problem;
-    for (const x of d.folders) meet(join(d.path, x.name));
+    for (const x of d.folders) if (!missingOn(computer(d.on), join(d.path, x.name))) meet(join(d.path, x.name));
   }
   // The work folder first, whatever its name.
   const list = [...all.values()].sort((a, b) => !!b.root - !!a.root || (a.key < b.key ? -1 : 1)), top = [];
@@ -300,6 +308,23 @@ function folders() {
     (up ? up.kids : top).push(f);
   }
   return top;
+}
+const lost = s => astray(s) && group(s) === 'archived';
+// notFound says that a folder is not on the disk of a computer, with a way out.
+// Workmate never does that by itself: a disk can be away for a while.
+function notFound(path) {
+  return state.computers.filter(c => c.online && missingOn(c, path)).map(c => {
+    const f = rightsOf(c, path), own = ownLink(c, path), root = own && f?.root, here = APP && c.id === me.id, nested = (c.linked || c.folders).some(x => plain(x) !== plain(path) && holds(x, path));
+    const left = state.sessions.filter(s => s.computer === c.id && holds(path, s.folder) && !s.archived);
+    const out = el('button', {class: 'b', onclick: () => confirm(own ? `Unlink ${path}? Its sessions go to Archived.` : `Put the sessions of ${path} in Archived?`) && attempt(async () => {
+      const q = {folder: path, what: 'link', to: 'no'};
+      if (own) await (here ? call('POST', '/app/folder/change', q) : call('POST', '/api/folders', {computer: c.id, ...q}));
+      // Under another linked folder they would stay in the list.
+      if (nested) for (const s of left) await call('POST', `/api/sessions/${s.id}/archive`, {ok: true});
+      if (here) await askApp();
+    }, out)}, own ? 'Unlink' : 'Archive its sessions');
+    return el('div', {class: 'none sm'}, el('p', {class: 'bad'}, `Not found on ${c.name}. If its disk is not connected, connect it.`), !root && (own ? here || me.mayApprove : left.length) ? el('div', {class: 'ops'}, out) : '');
+  });
 }
 // sessionRow is one session in a list, with some words about it.
 const sessionRow = (s, ...says) => el('button', {class: 'row', 'aria-current': String(view === 's/' + s.id), onclick: () => go('s/' + s.id)},
@@ -320,34 +345,35 @@ function drawList() {
   const rank = s => s.state === 'asking' ? 0 : 1;
   state.sessions.sort((a, b) => rank(a) - rank(b) || b.updated - a.updated);
   const open = /^[st]\//.test(view) && state.sessions.find(x => x.id === view.slice(2));
-  const row = s => {
-    const mine = threadsOf(s).filter(led), n = mine.filter(waits).length, d = sessionRow(s, s.role === 'manager' && 'manager', mine.length && many(mine.length, 'thread'), computer(s.computer).name);
+  const row = (s, where) => {
+    const mine = threadsOf(s).filter(led), n = mine.filter(waits).length, d = sessionRow(s, where, s.role === 'manager' && 'manager', mine.length && many(mine.length, 'thread'), computer(s.computer).name);
     if (n) d.querySelector('small').after(el('small', {class: 'hott'}, `! ${many(n, 'thread')} waiting for you`));
     if (open && led(open) === s || open === s) d.setAttribute('aria-current', 'true');
     return d;
   };
   const part = (at, all) => ([key, name]) => {
     const some = all.filter(s => group(s) === key);
-    return some.length ? fold(at + '|' + key, key !== 'archived', key === 'human' ? 'hot' : '', [el('b', {}, name), el('span', {class: 'dim'}, String(some.length))], ...some.map(row)) : '';
+    return some.length ? fold(at + '|' + key, key !== 'archived', key === 'human' ? 'hot' : '', [el('b', {}, name), el('span', {class: 'dim'}, String(some.length))], ...some.map(s => row(s))) : '';
   };
   // What waits for you shows on a folder that is folded too.
   const place = f => {
-    const all = inside(f), n = all.flatMap(s => [s, ...threadsOf(s).filter(led)]).filter(waits).length, here = state.computers.some(c => c.online && rightsOf(c, f.path)), lead = coordinatorOf(f.path);
-    const d = fold(f.key, f.root || all.length > 0, all.length || f.root ? 'dir' : 'dir bare', [el('b', {title: f.path}, f.name), n ? el('span', {class: 'st asking', 'aria-label': n + ' waiting for human'}, String(n)) : '',
+    const all = inside(f), n = all.flatMap(s => [s, ...threadsOf(s).filter(led)]).filter(waits).length, here = state.computers.some(c => c.online && rightsOf(c, f.path)), lead = coordinatorOf(f.path), away = notFound(f.path);
+    const d = fold(f.key, f.root || all.length > 0, all.length || f.root ? 'dir' : 'dir bare', [el('b', {title: f.path}, f.name), n ? el('span', {class: 'st asking', 'aria-label': n + ' waiting for human'}, String(n)) : away.length ? el('span', {class: 'st off'}, 'not found') : '',
       here || lead ? el('button', {class: 'i', 'aria-label': 'Coordinator of ' + f.name, title: lead ? 'Open the coordinator' : 'Start a coordinator', onclick: e => { e.preventDefault(); e.stopPropagation(); go(lead ? 's/' + lead.id : 'c/' + encodeURIComponent(f.path)) }}, el('span', {class: lead ? 'chat on' : 'chat'})) : '',
       here ? el('button', {class: 'i', 'aria-label': 'New session in ' + f.name, title: 'New session here', onclick: e => { e.preventDefault(); e.stopPropagation(); go('new/' + encodeURIComponent(f.path)) }}, '+') : '',
       here ? el('button', {class: 'i', 'aria-label': 'Settings of ' + f.name, title: 'Rules and settings', onclick: e => { e.preventDefault(); e.stopPropagation(); go('f/' + encodeURIComponent(f.path)) }}, '⚙\uFE0E') : ''],
-      ...GROUPS.map(part(f.key, f.sessions)), ...f.kids.map(place),
-      f.problem ? el('p', {class: 'none bad sm'}, f.problem) : f.sessions.length || f.kids.length ? '' : el('p', {class: 'none dim sm'}, here ? f.known ? f.repo ? 'No sessions yet' : 'No folders in it' : 'Looking…' : 'The computer is off'));
+      ...away, ...GROUPS.map(part(f.key, f.sessions)), ...f.kids.map(place),
+      away.length ? '' : f.problem ? el('p', {class: 'none bad sm'}, f.problem) : f.sessions.length || f.kids.length ? '' : el('p', {class: 'none dim sm'}, here ? f.known ? f.repo ? 'No sessions yet' : 'No folders in it' : 'Looking…' : 'The computer is off'));
     // Unfolding looks again: something may have come or gone.
     d.firstChild.addEventListener('click', () => { if (!d.open) look(f.path, true) });
     if (d.open) look(f.path);
     return d;
   };
-  const waiting = state.devices.filter(d => d.waiting);
+  const waiting = state.devices.filter(d => d.waiting), old = state.sessions.filter(s => !led(s) && lost(s));
   $('list').replaceChildren(
     ...(waiting.length ? [el('button', {class: 'row', onclick: () => go('settings')}, el('b', {}, waiting.length === 1 ? 'A device wants to join' : waiting.length + ' devices want to join'), el('span', {class: 'st asking'}, 'asks you'), el('small', {}, waiting.map(d => d.name).join(', ')))] : []),
     ...folders().map(place),
+    old.length ? fold('archived', false, 'dir past', [el('b', {}, 'Archived'), el('span', {class: 'dim'}, String(old.length))], ...old.map(s => row(s, base(s.folder)))) : '',
   );
   if (!state.sessions.length) $('list').append(el('div', {class: 'row'}, el('b', {}, 'No sessions yet'), el('span'), el('small', {}, 'Start one with the button below')));
 }
@@ -988,7 +1014,7 @@ function gauge(id) {
 }
 // putAway asks what to do with a session: archive it, take it back or delete it.
 function putAway(id) {
-  const s = state.sessions.find(x => x.id === id), c = computer(s.computer), busy = atWork(s), away = group(s) === 'archived';
+  const s = state.sessions.find(x => x.id === id), c = computer(s.computer), busy = atWork(s), away = !!s.archived && !busy, loose = !linkedOn(c, s.folder);
   const box = el('dialog', {class: 'put', 'aria-label': 'Archive or delete', onclick: e => e.target === box && box.close(), onclose: () => box.remove()});
   const archive = el('button', {class: 'b main', disabled: busy, onclick: () => attempt(async () => {
     await call('POST', `/api/sessions/${id}/archive`, {ok: !away}); box.close(); if (!away) go('');
@@ -998,6 +1024,7 @@ function putAway(id) {
     await call('DELETE', `/api/sessions/${id}`); box.close(); if (ses?.id === id) { ses = null; go('', true) }
   }, remove)}, 'Delete');
   box.append(el('h2', {}, s.title), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { box.close(); go('d/' + id) }}, 'Diagnostics')), busy ? el('p', {}, 'This session is still at work. Stop it first.') : '',
+    loose ? el('p', {}, `${base(s.folder)} is not linked on ${c.name} any more. Link it again, and this session is back in its place.`) : '',
     el('p', {class: 'dim sm'}, away ? 'Taking it back puts it in the list again. A new message does that too.' : 'Archive puts it away. Everything stays, and you can take it back.'),
     el('p', {class: 'dim sm'}, 'Delete cannot be undone. ' + (me.mayApprove ? files : 'It only works on a phone, because an agent on this computer could otherwise wipe out what it did.')),
     el('div', {class: 'ops'}, archive, remove), el('button', {class: 'b shut', onclick: () => box.close()}, 'Close'));
@@ -1394,7 +1421,7 @@ function folderCard(f, list, change, all, nested, page) {
   };
   const repos = page ? [] : withGitHub(f, change, all, all && {git: app.git?.includes(f.path)});
   const d = el('details', {ontoggle: () => { if (d.open) unfolded.add(f.path); else unfolded.delete(f.path) }},
-    el('summary', {}, el('b', {}, base(f.path)), el('span', {class: 'dim sm'}, [f.root && 'work folder', f.sandbox && 'sandbox', f.direct && 'direct', f.local && 'only here'].filter(Boolean).join(' · '))),
+    el('summary', {}, el('b', {}, base(f.path)), el('span', {class: 'dim sm'}, [f.root && 'work folder', f.sandbox && 'sandbox', f.direct && 'direct', f.local && 'only here', state.computers.some(c => c.online && (!all || c.id === me.id) && missingOn(c, f.path)) && 'not found'].filter(Boolean).join(' · '))),
     el('div', {class: 'in'}, el('div', {class: 'dim sm'}, f.path),
       el('div', {class: 'ops both', role: 'group', 'aria-label': 'Where sessions work'}, press(f.sandbox, 'Sandbox', 'sandbox', !all || f.sandbox && !f.direct), press(f.direct, 'Directly on the computer', 'direct', f.direct ? !f.sandbox : !all)),
       all && app.vpn && f.sandbox ? el('div', {class: 'ops'}, press(!f.noVpn, 'Sandbox through the VPN', 'vpn')) : '',
@@ -1537,7 +1564,7 @@ function putBin(path, title) {
       for (const s of left) await call('POST', `/api/sessions/${s.id}/archive`, {ok: true}).catch(() => {}); // it can also be done by hand
       await gone();
     }, remove)}, x.loose ? 'Delete the files too' : 'Delete');
-    const unlink = el('button', {class: 'b main', onclick: () => attempt(async () => { await call('POST', '/app/folder/change', {folder: path, what: 'link', to: 'no'}); await gone() }, unlink)}, 'Only unlink');
+    const unlink = el('button', {class: 'b main', disabled: !!busy.length, onclick: () => attempt(async () => { await call('POST', '/app/folder/change', {folder: path, what: 'link', to: 'no'}); await gone() }, unlink)}, 'Only unlink');
     box.replaceChildren(el('h2', {}, title), el('p', {class: 'dim sm'}, path), ...(x.why ? [says(x.why[0].toUpperCase() + x.why.slice(1) + '.', true)] : [
       x.loose ? says('Unlinking takes the folder out of Workmate. Its files stay where they are.') : '',
       says(`${x.loose ? 'Deleting takes away' : 'What goes away:'} ${x.more ? 'more than ' : ''}${x.files.toLocaleString('en')} ${x.files === 1 ? 'file' : 'files'}, ${sizeOf(x.bytes)}${x.rules ? `, and the own rules of ${many(x.rules, 'folder')} in it` : ''}.`),
@@ -1599,6 +1626,7 @@ function openFolder() {
   const path = decodeURIComponent(view.slice(2)), all = state.computers.filter(c => c.online && rightsOf(c, path)), c = all.find(c => c.id === me.id) || all[0];
   const pg = el('div', {class: 'pg'}, el('p', {class: 'dim sm'}, path)), title = 'Settings of ' + base(path);
   if (!c) { pg.append(el('p', {}, 'The computer with this folder is off, or the folder is not linked any more.')); return putPage(title, pg) }
+  pg.append(...notFound(path).map(d => { d.className = 'in'; return d }));
   const name = folderName(c, path), own = Object.hasOwn(state.starts || {}, name), {from, ...now} = startOf(name), may = allowedIn(c, path);
   const save = to => attempt(async () => {
     await call('POST', '/api/starts', {folder: name, start: to});
@@ -1917,6 +1945,9 @@ let rulesSeen;
 const on = {
   state(s) {
     const known = id => s.sessions.some(x => x.id === id), lost = ses && !known(ses.id) && state.sessions.some(x => x.id === ses.id);
+    // What went from a disk or came back changes what is in the folders around it.
+    const disks = x => JSON.stringify(x.computers.map(c => [c.id, c.missing || []]));
+    if (disks(state) !== disks(s)) asked.clear();
     state = s; keep('state', s);
     // The rules can change on another device too.
     const rules = JSON.stringify(computer(me.id).rights); if (APP && rules !== rulesSeen) { rulesSeen = rules; askApp() }

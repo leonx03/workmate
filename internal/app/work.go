@@ -133,6 +133,7 @@ func (a *App) working() []string {
 // halting takes a message back that is on its way to an agent.
 type halting struct {
 	session string
+	folder  string // where it will work; a new session has nothing else yet
 	cancel  context.CancelFunc
 }
 
@@ -141,7 +142,7 @@ type halting struct {
 // not wait for it. The messages of one session keep their order.
 func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 	ctx, cancel := context.WithCancel(life)
-	mine := &halting{c.Session, cancel}
+	mine := &halting{c.Session, c.Folder, cancel}
 	a.works.mu.Lock()
 	a.works.halts = append(a.works.halts, mine)
 	a.works.mu.Unlock()
@@ -250,21 +251,27 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 // halt ends what a session does, whatever that is. If nothing here knows of
 // work, the server hears that too, so a session cannot stay at work for ever.
 func (a *App) halt(session string) {
-	a.memory.stop(session)
-	a.works.mu.Lock()
-	busy := false
-	for _, h := range a.works.halts {
-		if h.session == session {
-			h.cancel()
-			busy = true
-		}
-	}
-	a.works.mu.Unlock()
+	busy := a.takeBack(session)
 	busy = busy || slices.Contains(a.opt.Agent.Live(), session)
 	a.interrupt(session)
 	if !busy {
 		a.outbox.add(session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})
 	}
+}
+
+// takeBack takes back the messages of a session that are on their way to its
+// agent, whatever they wait for, and reports whether there were any.
+func (a *App) takeBack(session string) (any bool) {
+	a.memory.stop(session)
+	a.works.mu.Lock()
+	defer a.works.mu.Unlock()
+	for _, h := range a.works.halts {
+		if h.session == session {
+			h.cancel()
+			any = true
+		}
+	}
+	return any
 }
 
 // inOrder does something for a session beside the connection, after what was
@@ -298,6 +305,7 @@ func ownBranch(session string) (name, branch string) {
 // forget cleans up after a session that was deleted. Its copy goes too, unless
 // that holds work that is nowhere else.
 func (a *App) forget(ctx context.Context, c wire.Command) {
+	a.takeBack(c.Session) // nobody can answer or stop them any more
 	a.works.inOrder(c.Session, func() {
 		a.opt.Agent.Stop(c.Session)
 		w := a.works.get(c.Session)
