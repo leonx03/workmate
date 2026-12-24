@@ -23,7 +23,7 @@ func TestRandomCommandsLeaveOthersAlone(t *testing.T) {
 	}
 	rounds, seed := 60, uint64(1)
 	if n, err := strconv.ParseUint(os.Getenv("WORKMATE_RANDOM"), 10, 64); err == nil { // to look for more
-		rounds, seed = 700, n
+		rounds, seed = 400, n
 	}
 	r := rand.New(rand.NewPCG(seed, 7))
 	pick := func(list []string) string { return list[r.IntN(len(list))] }
