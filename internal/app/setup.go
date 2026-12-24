@@ -263,7 +263,9 @@ func (a *App) replace(by, session string, now []wire.Folder, text []string) erro
 	if rights.Same(old.Folders, now) {
 		return nil
 	}
-	line, err := json.Marshal(Changed{At: time.Now().UnixMilli(), By: by, Session: session, Text: text, Before: old.Folders, Asking: true})
+	at := time.Now().UnixMilli()
+	rights.Mark(old.Folders, now, by, at)
+	line, err := json.Marshal(Changed{At: at, By: by, Session: session, Text: text, Before: old.Folders, Asking: true})
 	if err != nil {
 		return err
 	}

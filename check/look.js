@@ -412,6 +412,38 @@ const states = {
   'settings-auto-off': {at: 'settings', on: 'window', act: async p => { await unfold('webshop')(p); await p.locator('button:visible', {hasText: 'Auto mode'}).first().evaluate(e => e.scrollIntoView()) }},
   'settings-auto-phone': {at: 'settings', on: 'phone', data: d => { d.state.computers[0].rights[1].always = {a1: ['auto']} }, act: async p => { await unfold('webshop')(p); await p.locator('button:visible', {hasText: 'Auto mode'}).first().evaluate(e => e.scrollIntoView()) }},
   'session-auto': {at: 's/s1', data: d => { for (const c of d.state.computers) for (const f of c.rights || []) f.always = {a1: ['auto'], a2: ['auto']} }},
+  // An answer from before the change comes in after it.
+  'settings-auto-late': {at: 'settings', on: 'window', act: async p => {
+    await unfold('webshop')(p); p.on('dialog', d => d.accept());
+    await p.evaluate(() => {
+      const real = fetch; let on = false, first = true;
+      window.fetch = async (url, opts) => {
+        if (url === '/app/folder/change') { on = true; return new Response(null, {status: 204}) }
+        const r = await real(url, opts); if (url !== '/app/status') return r;
+        const x = await r.json(), slow = first; first = false; x.folders[1].always = on ? {a1: ['auto']} : {};
+        if (slow) await new Promise(r => setTimeout(r, 600));
+        return new Response(JSON.stringify(x));
+      };
+      window.late = askApp();
+    });
+    const b = p.getByRole('button', {name: 'Auto mode for personal'}).filter({visible: true}).first();
+    await b.click(); await p.evaluate(() => window.late);
+    if (await b.getAttribute('aria-pressed') !== 'true') throw new Error('auto mode shows as off after switching it on');
+    await b.evaluate(e => e.scrollIntoView());
+  }},
+  // A phone switched it off while the window shows the settings.
+  'settings-auto-from-phone': {at: 'settings', on: 'window', data: d => { d.app.folders[1].always = {a1: ['auto']}; d.state.computers[0].rights = clone(d.app.folders) }, act: async p => {
+    await unfold('webshop')(p);
+    await p.evaluate(at => {
+      const real = fetch, off = f => { f.always = {}; f.off = {a1: {by: 'phone', at}} };
+      window.fetch = async (url, opts) => { const r = await real(url, opts); if (url !== '/app/status') return r; const x = await r.json(); off(x.folders[1]); return new Response(JSON.stringify(x)) };
+      const s = structuredClone(state); off(s.computers[0].rights[1]); on.state(s);
+    }, NOW - 9 * MIN);
+    const b = p.locator('button[aria-label="Auto mode for personal"][aria-pressed=false]:visible').nth(0);
+    await p.getByText('Switched off by phone').first().waitFor(); await b.evaluate(e => e.scrollIntoView());
+  }},
+  'session-auto-other-account': {at: 's/s1', data: d => { d.state.computers[0].rights[1].always = {a2: ['auto']} }, act: async p => { if (!await p.locator('#head dl').isVisible()) await p.locator('#head summary', {hasText: 'webshop'}).click(); await p.getByText('not for personal').waitFor() }},
+  'folder-follows-auto': {at: 'f/' + encodeURIComponent(deep), data: d => { for (const l of [d.app.folders, d.state.computers[0].rights]) l[1].always = {a1: ['auto']} }, act: async p => { const t = p.getByText('Auto mode is on for personal'); await t.waitFor(); await t.evaluate(e => e.scrollIntoView({block: 'center'})) }},
   'settings-always': {at: 'settings', on: 'window', data: d => { d.app.folders[1].direct = true; d.app.folders[1].always = {a1: ['run git fetch', 'site raw.a-site-with-a-very-long-name.example.com', 'tool mcp__tickets__close_ticket']} }, act: async p => { await unfold('webshop')(p); const s = p.locator('summary:visible', {hasText: 'Without a question'}).first(); await s.click(); await s.evaluate(e => e.scrollIntoView()) }},
   'settings-always-all': {at: 'settings', on: 'window', data: d => { d.app.folders[1].direct = true; d.app.folders[1].always = {a1: ['*']} }, act: async p => { await unfold('webshop')(p); const s = p.locator('summary:visible', {hasText: 'Without a question'}).first(); await s.click(); await s.evaluate(e => e.scrollIntoView()) }},
   'settings-always-phone': {at: 'settings', on: 'phone', data: d => { d.state.computers[0].rights[1].always = {a1: ['run git fetch', '*']} }, act: async p => { await unfold('webshop')(p); const s = p.locator('summary:visible', {hasText: 'Without a question'}).first(); await s.click(); await s.evaluate(e => e.scrollIntoView()) }},
