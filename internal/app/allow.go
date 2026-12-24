@@ -118,7 +118,7 @@ func (a *App) hard(session string, w work, act agent.Action) bool {
 	case kinds.Pushes(c) && (own && a.mayPush(w) != wire.Yes || a.mayPush(w) == wire.No):
 		return true
 	}
-	return a.takesOthers(session, w, act)
+	return !a.spares(session, w, act)
 }
 
 // granted reports whether a person approved all of these kinds, for this

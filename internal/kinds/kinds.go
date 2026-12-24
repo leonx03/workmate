@@ -87,6 +87,8 @@ type reader struct {
 	spent      int // on filling in words; see size
 	deep       int
 	out, plain []string
+
+	*gone // only what it deletes matters; see Spares
 }
 
 func (r *reader) read(command string, power bool) bool {
@@ -95,7 +97,14 @@ func (r *reader) read(command string, power bool) bool {
 	}
 	r.deep++
 	defer func() { r.deep-- }()
-	if power {
+	if r.gone != nil {
+		was := r.src
+		r.src = command
+		defer func() { r.src = was }()
+	}
+	if power && r.gone != nil {
+		return r.pieces(command)
+	} else if power {
 		return r.power(command)
 	}
 	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
@@ -114,6 +123,9 @@ func (r *reader) stmts(list []*syntax.Stmt, top bool) bool {
 }
 
 func (r *reader) stmt(s *syntax.Stmt, top bool) bool {
+	if r.gone != nil {
+		return r.look(s, top && !s.Background)
+	}
 	if s.Coprocess {
 		return false
 	}
@@ -147,24 +159,30 @@ func (r *reader) stmt(s *syntax.Stmt, top bool) bool {
 	return false
 }
 
-func (r *reader) loop(c *syntax.ForClause) bool {
+// items gives what a loop goes over.
+func (r *reader) items(c *syntax.ForClause) (name string, list []string, ok bool) {
 	it, ok := c.Loop.(*syntax.WordIter)
 	if !ok || c.Select || it.Name == nil || !it.InPos.IsValid() || !free(it.Name.Value) {
-		return false
+		return "", nil, false
 	}
 	if _, twice := r.vars[it.Name.Value]; twice {
+		return "", nil, false
+	}
+	list, ok = r.words(it.Items)
+	return it.Name.Value, list, ok && !slices.ContainsFunc(list, globbed)
+}
+
+func (r *reader) loop(c *syntax.ForClause) bool {
+	name, items, ok := r.items(c)
+	if !ok {
 		return false
 	}
-	items, ok := r.words(it.Items)
-	if !ok || slices.ContainsFunc(items, globbed) {
-		return false
-	}
-	defer delete(r.vars, it.Name.Value)
+	defer delete(r.vars, name)
 	for _, x := range items {
 		if r.calls++; r.calls > 500 { // also if there is nothing in it but loops
 			return false
 		}
-		r.vars[it.Name.Value] = x
+		r.vars[name] = x
 		if !r.stmts(c.Do, false) {
 			return false
 		}
@@ -220,7 +238,11 @@ func (r *reader) words(list []*syntax.Word) ([]string, bool) {
 	if r.unknown {
 		return nil, false
 	}
-	out, err := expand.Fields(&expand.Config{Env: env{r}, ProcSubst: func(*syntax.ProcSubst) (string, error) { return "", errors.New("not known") }}, list...)
+	how := &expand.Config{Env: env{r}, ProcSubst: func(*syntax.ProcSubst) (string, error) { return "", errors.New("not known") }}
+	if r.gone != nil && r.at != "" {
+		how.ReadDir2, how.GlobStar, how.NoCaseGlob = r.list, true, true
+	}
+	out, err := expand.Fields(how, list...)
 	return out, err == nil && !r.unknown && r.calls < 500
 }
 
@@ -367,6 +389,9 @@ func (e env) Get(name string) expand.Variable {
 	if name == "HOME" && e.r.Home != "" {
 		v, ok = e.r.Home, true
 	}
+	if name == "PWD" && e.r.gone != nil && e.r.at != "" { // where patterns are looked up
+		v, ok = e.r.at, true
+	}
 	if name == "IFS" { // cannot be set here, so it is the usual one
 		v, ok = " \t\n", true
 	}
@@ -440,6 +465,10 @@ var tools = strings.Fields(`git gh npm pnpm yarn bun deno go cargo docker podman
 var ghReads = strings.Fields("pr:view pr:list pr:diff pr:checks pr:status issue:view issue:list issue:status run:view run:list run:watch repo:view repo:list release:view release:list search:code search:prs search:issues search:repos search:commits")
 
 func (r *reader) command(words []string, power bool) bool {
+	if r.gone != nil {
+		r.got = words
+		return true
+	}
 	if r.calls++; r.calls > 500 {
 		return false
 	}
@@ -752,8 +781,9 @@ func ByAuto(k string) bool {
 const begins = `(?:^|[\s;&|("'` + "`" + `/\\])`
 
 var (
-	loses = regexp.MustCompile(`(?is)\bgit\b[^;&|]*\s(?:reset\b[^;&|]*--(?:hard|merge)|clean\b|restore\b|checkout\b[^;&|]*\s(?:--|\.|-f|--force)(?:\s|$)|stash\s+(?:drop|clear)|branch\b[^;&|]*\s(?-i:-D)\b)`)
-	hard  = regexp.MustCompile(`(?is)` + strings.Join([]string{
+	deletes = regexp.MustCompile(`(?is)` + begins + `(?:rm|ri|remove-item|del|erase|rd|rmdir)\b[^;&|]*\s-[a-z]*r|\brm\b[^;&|]*\s--recursive|` + begins + `(?:rmdir|rd|del|erase)\b[^;&|]*\s/s|\bfind\b.*(?:-delete|-exec\w*\s+rm)\b|\bxargs\b.*\brm\b|\brsync\b.*--del|\brobocopy\b.*/(?:mir|purge)|\brmtree\b`)
+	loses   = regexp.MustCompile(`(?is)\bgit\b[^;&|]*\s(?:reset\b[^;&|]*--(?:hard|merge)|clean\b|restore\b|checkout\b[^;&|]*\s(?:--|\.|-f|--force)(?:\s|$)|stash\s+(?:drop|clear)|branch\b[^;&|]*\s(?-i:-D)\b)`)
+	hard    = regexp.MustCompile(`(?is)` + strings.Join([]string{
 		// what is on a server is replaced or gone
 		`\bgit\b[^;&|]*\s(?:push|send-pack)\b[^;&|]*\s(?:-[a-z]*[fd]\b|--force|--mirror|--delete|--prune|\+\S|:\S)`,
 		// the rights of an administrator
@@ -779,11 +809,13 @@ var (
 	}, "|"))
 )
 
-// Loses and Hard report whether a command looks as if it throws away work that
-// is not committed, and as if it does something else that a person should see
-// first, also in auto mode. They read the text only, so a command can hide it.
-func Loses(command string) bool { return loses.MatchString(command) }
-func Hard(command string) bool  { return hard.MatchString(command) }
+// Deletes, Loses and Hard report whether a command looks as if it deletes whole
+// folders, as if it throws away work that is not committed, and as if it does
+// something else that a person should see first, also in auto mode. They read
+// the text only, so a command can hide it.
+func Deletes(command string) bool { return deletes.MatchString(command) }
+func Loses(command string) bool   { return loses.MatchString(command) }
+func Hard(command string) bool    { return hard.MatchString(command) }
 
 // Pushes and Merges report whether a command looks as if it does that. An
 // agent that wants to can hide it.
