@@ -182,17 +182,17 @@ const crewTalk = [['user', {text: 'Fix the order button, and see why the start p
 // Switching off a place to work: what the page asks first, what a no does, and
 // what goes out after a yes.
 const placed = d => { for (const [i, more] of [[0, {place: 'direct'}], [1, {place: 'direct'}], [2, {place: 'sandbox'}], [3, {place: 'direct', state: 'running'}], [4, {place: 'direct'}]]) Object.assign(d.state.sessions[i], more) };
-const stopping = (name, want) => async p => {
-  await unfold('webshop')(p);
+const stopping = (name, want, open = 'webshop') => async p => {
+  await unfold(open)(p); await p.getByRole('button', {name, exact: true}).filter({visible: true}).first().waitFor();
   const said = [], sent = []; let yes = false;
   p.on('dialog', d => { said.push(d.message()); return yes ? d.accept() : d.dismiss() });
   await p.exposeFunction('sent', x => { sent.push(x) });
-  await p.evaluate(() => { const real = fetch; window.fetch = async (url, o) => { if (/^\/(app\/folder\/change|api\/folders)$/.test(url) && o?.method === 'POST') await window.sent(o.body); return real(url, o) } });
+  await p.evaluate(() => { const real = fetch; window.fetch = async (url, o) => { if (/^\/(app\/folder\/change|app\/setup\/restore|api\/folders)$/.test(url) && o?.method === 'POST') await window.sent(o.body); return real(url, o) } });
   const b = p.getByRole('button', {name, exact: true}).filter({visible: true}).first(), click = async () => { await b.click(); await p.waitForTimeout(150) };
   await click();
   if (want ? said.length !== 1 || !said[0].includes(want) : said.length) throw new Error('it asks: ' + JSON.stringify(said));
-  if (want) { if (sent.length || await b.getAttribute('aria-pressed') !== 'true') throw new Error('a no changes something'); yes = true; await click() }
-  if (sent.length !== 1 || JSON.parse(sent[0]).to !== 'no') throw new Error('sent: ' + sent);
+  if (want) { if (sent.length || await b.getAttribute('aria-pressed') === 'false') throw new Error('a no changes something'); yes = true; await click() }
+  if (sent.length !== 1 || !/"to":"no"|^{"at":\d+}$/.test(sent[0])) throw new Error('sent: ' + sent);
 };
 const silent = 'The server does not answer. Check that its computer is on and the Workmate server runs there, and that this computer has internet.';
 const lost = (text, seconds) => d => { d.lost = true; d.app.link = 'connecting'; if (text) d.app.problem = {text, at: NOW, since: NOW - seconds * 1000} };
@@ -490,6 +490,20 @@ const states = {
   'stop-elsewhere': {at: 'settings', data: d => { placed(d); Object.assign(d.state.computers[1], {online: true, folders: ['/home/me/work'], rights: [{...d.app.folders[0], path: '/home/me/work'}, {...d.app.folders[1], path: '/home/me/work/clients/webshop'}]}); Object.assign(d.state.sessions[6], {folder: '/home/me/work/clients/webshop', place: 'direct'}) }, act: stopping('Directly on the computer', 'This stops 3 running sessions, also on another computer.')},
   // The server is away, so only the app itself knows that s2 went to work.
   'stop-without-server': {at: 'settings', on: 'window', data: d => { placed(d); lost(silent, 40)(d); d.app.working = ['s1', 's2', 's4'] }, act: stopping('Directly on the computer', 'This stops 3 running sessions.')},
+  'stop-own-rules': {at: 'settings', on: 'window', data: placed, act: stopping('Remove own rules', 'This stops 2 running sessions.')},
+  'stop-own-rules-nobody': {at: 'settings', on: 'window', act: stopping('Remove own rules', 'Then those of the folder around it count.')},
+  'stop-put-back': {at: 'settings', on: 'window', data: d => { placed(d); d.setup[0].before = [d.app.folders[0]] }, act: stopping('Put back', 'This stops 2 running sessions.', 'Changes of the setup')},
+  // Who is at work changes while the settings are open: what was typed stays.
+  'link-typed-stays': {at: 'settings', on: 'window', data: d => { lost(silent, 40)(d); d.app.working = ['s1', 's2'] }, act: async p => {
+    await p.getByLabel('Name of the account').fill('half a na'); await p.getByLabel('Name of the account').blur();
+    await p.evaluate(async () => {
+      const real = fetch; let n = 0;
+      window.fetch = async (url, o) => { const r = await real(url, o); if (url !== '/app/status') return r; const x = await r.json(); n++; x.problem.at += n; x.working = [['s2', 's1'], ['s1'], ['s1', 's2']][n % 3]; return new Response(JSON.stringify(x)) };
+      for (let i = 0; i < 6; i++) await askApp();
+    });
+    const got = await p.getByLabel('Name of the account').inputValue(); if (got !== 'half a na') throw new Error('what was typed became: ' + got);
+    await account('Add an account')(p);
+  }},
   // Without a link: first only that it connects, later why not.
   'link-connecting': {on: 'window', data: lost('', 3), act: p => p.getByText('Connecting to workmate…').waitFor()},
   'link-silent-early': {on: 'window', data: lost(silent, 9), act: async p => { await p.getByText('Connecting to workmate…').waitFor(); if (await p.getByText('does not answer').count()) throw new Error('it gives a cause too early') }},

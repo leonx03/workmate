@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -100,8 +101,12 @@ func cause(err error, network, server string) string {
 	var wait net.Error
 	var words *json.SyntaxError
 	switch {
+	case errors.As(err, &status) && status == http.StatusNotFound:
+		return fmt.Sprintf("What answers at %q does not know what Workmate asks for (404). Check the name of the server in Settings.", server)
+	case errors.As(err, &status) && status == http.StatusForbidden:
+		return fmt.Sprintf("What answers at %q refuses this computer (403). Check the name of the server in Settings, and whether this computer is still in your Tailscale network.", server)
 	case errors.As(err, &status):
-		return fmt.Sprintf("The server answers with an error (%d). Look at the log of the server, or restart it.", int(status))
+		return fmt.Sprintf("The server answers with an error (%d). Its log may say why.", int(status))
 	case errors.As(err, &words):
 		return fmt.Sprintf("Something answers as %q, but not as a Workmate server. Check the name of the server in Settings.", server)
 	case errors.As(err, &name) && name.IsNotFound:

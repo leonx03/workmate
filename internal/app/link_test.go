@@ -39,6 +39,8 @@ func TestTheCauseIsWhatTheAppKnows(t *testing.T) {
 		{context.DeadlineExceeded, "NeedsMachineAuth", "waits for approval"},
 		{context.DeadlineExceeded, "Starting", "not on your Tailscale network yet"},
 		{badStatus(502), "Running", "with an error (502)"},
+		{badStatus(404), "Running", `at "box" does not know what Workmate asks for (404)`},
+		{badStatus(403), "Running", `at "box" refuses this computer (403)`},
 		{json.Unmarshal([]byte("<html>"), &struct{}{}), "Running", "not as a Workmate server"},
 		{io.ErrUnexpectedEOF, "Running", "The connection to the server failed"},
 	} {

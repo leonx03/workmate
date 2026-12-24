@@ -32,12 +32,15 @@ func TestTakingAPlaceAwayStopsATurn(t *testing.T) {
 		say(session, in, "think")
 	}
 	m.until("all are at work", func() bool { return m.opt.Agent.Busy() == 3 && len(m.preparing()) == 0 })
-	w := httptest.NewRecorder()
-	m.Window(Desktop{LoginURL: func() string { return "" }}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/app/status", nil))
-	var status struct{ Working []string }
-	json.Unmarshal(w.Body.Bytes(), &status)
-	if slices.Sort(status.Working); !slices.Equal(status.Working, []string{"follows", "outer", "own"}) {
-		t.Errorf("at work: %q", status.Working)
+	window := m.Window(Desktop{LoginURL: func() string { return "" }})
+	for range 20 { // always in the same order, or the page thinks that something changed
+		w := httptest.NewRecorder()
+		window.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/app/status", nil))
+		var status struct{ Working []string }
+		json.Unmarshal(w.Body.Bytes(), &status)
+		if !slices.Equal(status.Working, []string{"follows", "outer", "own"}) {
+			t.Fatalf("at work: %q", status.Working)
+		}
 	}
 
 	direct := func(to string) {
