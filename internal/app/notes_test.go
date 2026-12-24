@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -104,6 +106,32 @@ func TestNotesOfASession(t *testing.T) {
 	notesServer(t, a, []wire.Note{{Kind: wire.Instructions, Text: "new rules", N: 4}})
 	if text, _, _ := a.withNotes(t.Context(), c, &job); !strings.Contains(text, "new rules") || !strings.HasSuffix(text, "go") {
 		t.Errorf("after a change: %q", text)
+	}
+	if text, _, _ := a.withNotes(t.Context(), c, &job); !strings.Contains(text, "- house rules\n") || !strings.Contains(text, "+ new rules\n") || strings.Contains(text, "propose_note") {
+		t.Errorf("it gets more than what changed: %q", text)
+	}
+	// Somebody changed what the app kept, or it is gone: all of it again.
+	kept := filepath.Join(a.toldDir(), a.works.get("s").Told["c"])
+	for _, what := range []string{"changed", "gone"} {
+		err := os.WriteFile(kept, []byte("new rules"), 0o600)
+		if what == "gone" {
+			err = os.RemoveAll(a.toldDir())
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if text, _, _ := a.withNotes(t.Context(), c, &job); !strings.Contains(text, "new rules") || !strings.Contains(text, "propose_note") {
+			t.Errorf("%s: %q", what, text)
+		}
+	}
+	// Notes that no session has any more do not stay on the disk.
+	for range 2 {
+		_, told, _ = a.withNotes(t.Context(), c, &job)
+		told()
+		notesServer(t, a, []wire.Note{{Kind: wire.Instructions, Text: "newer rules", N: 5}})
+	}
+	if list, _ := os.ReadDir(a.toldDir()); len(list) != 1 || list[0].Name() != a.works.get("s").Told["c"] {
+		t.Errorf("kept: %v", list)
 	}
 	a.keep(func(c *Config) { c.Server = "127.0.0.1:1" })
 	if _, _, err := a.withNotes(t.Context(), c, &job); err == nil {

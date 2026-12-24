@@ -141,6 +141,19 @@ func (w *works) get(session string) work {
 	return work{}
 }
 
+// told gives the hashes of all notes that a conversation has.
+func (w *works) told() map[string]bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	all := map[string]bool{}
+	for _, x := range w.all {
+		for _, hash := range x.Told {
+			all[hash] = true
+		}
+	}
+	return all
+}
+
 // preparing lists the sessions whose agent is about to start.
 func (a *App) preparing() []string {
 	a.works.mu.Lock()
