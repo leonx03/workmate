@@ -721,6 +721,9 @@ function jobOf(s) {
 }
 const sign = (cls, word) => el('span', {class: 'st ' + cls, role: 'img', 'aria-label': word});
 const line = (text, ...side) => text ? el('small', {}, el('span', {}, text), ...side) : '';
+// begins says that the computer has the next message, but waits with it, for
+// memory or its sandbox for example. What the server knows is of the turn before.
+const begins = s => s.state === 'running' && !s.queued && !s.compacting && !!s.now?.ended;
 // does is what a session does at this moment, or how it ended.
 function does(s) {
   const now = s.now, c = computer(s.computer), step = now?.tool ? said(now).filter(Boolean).join(': ') : '', n = subsAt(s), busy = threadsOf(s).filter(led).filter(atWork).length;
@@ -730,13 +733,14 @@ function does(s) {
   if (!c.online) return line(`${c.name} is off`);
   if (s.queued) return line(`Waits for ${c.name}`);
   if (s.compacting) return line('Makes a summary of the conversation');
+  if (begins(s)) return line('Still has to begin');
   return step ? line(step, clock(now.from, true)) : line(n ? many(n, 'subagent') + ' at work' : now ? 'Thinks' : '');
 }
 function jobRow(s, lead) {
-  const g = group(s), now = s.now, live = atWork(s) && !s.queued && now, mine = threadsOf(s).filter(led), n = mine.filter(waits).length, busy = mine.filter(x => group(x) === 'busy').length, list = s.tasks || [], subs = subsOf(s).length + (now?.more || 0);
+  const g = group(s), now = s.now, live = atWork(s) && !s.queued && now && !(s.state === 'running' && now.ended), mine = threadsOf(s).filter(led), n = mine.filter(waits).length, busy = mine.filter(x => group(x) === 'busy').length, list = s.tasks || [], subs = subsOf(s).length + (now?.more || 0);
   const old = ago(s.updated), off = s.state === 'running' && !computer(s.computer).online;
   return el('button', {class: 'row job', 'data-k': s.id, title: s.title, 'aria-current': String(view === 's/' + s.id), onclick: () => go('s/' + s.id)},
-    g === 'archived' ? sign('', 'archived') : s.state !== 'idle' ? off ? sign('off', 'computer off') : s.queued ? sign('', 'sent') : sign(s.state, WORD[s.state]) : g === 'human' ? sign('mine', 'waiting for you') : g === 'ci' ? sign('off', 'waiting for CI') : jobOf(s) === 'busy' ? sign('off', 'waits') : sign('idle', 'ready'),
+    g === 'archived' ? sign('', 'archived') : s.state !== 'idle' ? off ? sign('off', 'computer off') : s.queued ? sign('', 'sent') : begins(s) ? sign('off', 'waits') : sign(s.state, WORD[s.state]) : g === 'human' ? sign('mine', 'waiting for you') : g === 'ci' ? sign('off', 'waiting for CI') : jobOf(s) === 'busy' ? sign('off', 'waits') : sign('idle', 'ready'),
     el('b', {}, s.title), live && (s.state === 'running' || now.from) ? clock(s.state === 'running' ? now.since : now.from) : el('time', {}, old === 'now' ? old : old + ' ago'),
     g === 'archived' ? '' : does(s), n ? el('small', {class: 'hott'}, `! ${many(n, 'thread')} waiting for you`) : '',
     el('small', {}, el('i', {class: 'chat', 'aria-hidden': 'true'}), el('span', {}, [ROLES[s.role] ? s.role : 'session', mine.length && many(mine.length, 'thread') + (busy ? `, ${busy} at work` : ''), list.length && `tasks ${list.filter(t => t.state === 'done').length}/${list.length}`, subs && many(subs, 'subagent'), modelName(s), plain(s.folder) !== plain(lead.folder) && base(s.folder)].filter(Boolean).join(' · '), fullness(s))),

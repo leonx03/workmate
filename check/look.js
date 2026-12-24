@@ -787,6 +787,14 @@ const states = {
     if (await p.locator('#crew button', {hasText: 'Read the tests of the order'}).count()) throw new Error('a subagent looks as if it can be opened');
     await stays(p);
   }},
+  // The computer has the next message, but the turn did not begin: what is known is of the one before.
+  'works-begins': {at: 's/s0', width: 1440, data: d => { crew('s3')(d); Object.assign(d.state.sessions.find(s => s.id === 's3'), {updated: NOW - 2 * MIN, prs: [], now: {since: NOW - 190 * MIN, ended: NOW - 180 * MIN, text: 'The start page is fast again.'}}) }, talk: crewTalk, act: async p => {
+    if (!await p.locator('#crew').isVisible()) await p.getByRole('button', {name: /^Who works/}).click();
+    await says(p, '#crew', 'At work 1', 'waits Look at the slow start page 2m ago Still has to begin session');
+    // Once it begins, the time is that of its own turn.
+    await p.evaluate(() => { const s = state.sessions.find(s => s.id === 's3'); on.session({...s, now: {since: Date.now() - 5000}}) }); await says(p, '#crew', 'working Look at the slow start page 5s Thinks');
+    await p.evaluate(() => { const s = state.sessions.find(s => s.id === 's3'); on.session({...s, now: {since: Date.now() - 190 * 6e4, ended: Date.now() - 180 * 6e4}}) });
+  }},
   'works-subagents': {at: 't/s0', on: 'phone', width: 390, height: 844, data: everyone, act: async p => { const r = p.locator('#crew .job', {hasText: 'Try the button'}); await r.waitFor(); await r.evaluate(e => e.scrollIntoView({block: 'center'})) }},
   'works-grey': {at: 's/s0', width: 1440, data: everyone, talk: crewTalk, act: async p => { if (!await p.locator('#crew').isVisible()) await p.getByRole('button', {name: /^Who works/}).click(); await grey(p) }},
   'works-ten': {at: 's/s0', width: 1440, both: true, data: ten, talk: crewTalk, act: async p => {
