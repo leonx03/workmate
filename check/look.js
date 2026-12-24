@@ -166,13 +166,19 @@ const focus = async p => {
 };
 // The two sidebars. On a phone each is a page, so what a folder has is one tap away.
 const folder = name => p => p.locator('#list .fo', {hasText: name}).first().click();
-const around = name => p => p.getByRole('button', {name: 'The folder ' + name, exact: true}).click();
+const around = name => p => p.locator('#list .fo:not(.past)').filter({has: p.getByText(name, {exact: true})}).click();
 const inIt_ = text => p => p.locator('#in').getByText(text).first().waitFor();
 const balloon = async p => { await around('clients')(p); await p.getByRole('button', {name: 'Coordinator of clients', exact: true}).click(); };
 const lead = p => p.locator('#list .fo.lead', {hasText: 'clients'}).click();
 const been = (...ids) => p => p.evaluate(ids => { recent = ids.map((id, i) => ({id, at: Date.now() - i * 7e5})); keep('recent', recent); drawList() }, ids);
 // Which of the three columns are open: a the folders, b what is in one, c the threads.
 const columns = async (p, want, when) => { const now = await p.evaluate(() => [['a', 'side'], ['b', 'sub'], ['c', 'threads']].map(([k, id]) => !$(id).checkVisibility() ? '' : $(id).matches('.thin') ? k : k.toUpperCase()).join('')); if (now !== want) throw new Error(`${when}: the columns are ${now}, not ${want}`); const w = (await p.locator('main').boundingBox()).width; if (w < 560) throw new Error(`${when}: the conversation has ${w} px`) };
+// The second sidebar was folded by hand: a click in the first one opens it, and so does one in the strip.
+const unfolds = async (p, name, title) => {
+  const opens = async (what, click, want) => { await p.keyboard.press('Alt+2'); await columns(p, want.replace('B', 'b'), 'folded'); await click(); await p.locator('#sub h2', {hasText: title}).waitFor(); await columns(p, want, what + ' ' + name) };
+  await opens('the row', () => folder(name)(p), 'AB'); await p.keyboard.press('Alt+1');
+  await opens('the mark', () => p.locator(`#list .mk[title="${name}"]`).click(), 'aB'); await p.keyboard.press('Alt+1');
+};
 const goes = async (p, want, what) => { const now = await p.evaluate(() => location.hash.slice(1)); if (now !== want) throw new Error(`${what} opens ${now}, not ${want}`) };
 const unfold = name => p => p.locator('.pg summary', {hasText: name}).first().click();
 const to = text => p => p.getByText(text).first().evaluate(e => e.scrollIntoView({block: 'center'}));
@@ -193,6 +199,14 @@ const crew = (...own) => d => {
   const all = own.length ? own : ['s1', 's2', 's3', 's4', 's6'];
   d.state.sessions.push(session('s0', 'Coordinator of clients', 'idle', 2, {effort: 'medium', folder: root + '\\clients', role: 'coordinator', place: 'sandbox'}));
   for (const s of d.state.sessions) if (all.includes(s.id)) s.parent = 's0';
+};
+// Folders in folders, each with a session of its own, but for one with a long name.
+const wordy = 'everything-that-is-not-finished-yet';
+const nested = d => {
+  const old = root + '\\private\\' + wordy;
+  d.inIt = {...inIt, [root + '\\private']: ['notes', wordy], [old]: ['2025'], [old + '\\2025']: [], [notes]: []};
+  d.state.sessions = d.state.sessions.filter(s => s.computer === 'c1');
+  d.state.sessions.push(session('p0', 'Tidy up the folders', 'idle', 6, {folder: root}), session('p1', 'Plan the holiday', 'idle', 7, {folder: root + '\\private'}), session('p2', 'Write to every client', 'asking', 8, {folder: root + '\\clients'}), session('p3', 'Taxes', 'idle', 9, {folder: old + '\\2025'}));
 };
 // A coordinator of a folder with nothing in it but its thread.
 const alone = d => { d.state.sessions.push(session('n0', 'Coordinator of notes', 'idle', 3, {folder: notes, role: 'coordinator'})); d.state.sessions[4].parent = 'n0'; d.inIt = {...inIt, [notes]: []} };
@@ -244,6 +258,27 @@ const states = {
   'list-empty': {width: 1200, data: d => { d.state.sessions = [] }},
   // What is in a folder: what waits for a human first, then the folders in it.
   'folder-open': {both: true, width: 1200, act: async p => { await folder('webshop')(p); await p.locator('#in .row', {hasText: 'Make the order button'}).waitFor(); const rows = await p.locator('#in .row').allInnerTexts(); if (!/Make the order/.test(rows[0]) || !/Update the packages/.test(rows[1])) throw new Error('what waits for a human is not first') }},
+  // A folder with folders in it is a row like the others, with only its own
+  // sessions; what is in it stands under it, a step in.
+  'list-nested': {both: true, width: 1200, data: nested, act: async p => {
+    const got = await p.locator('#list .fo:not(.past)').evaluateAll(l => l.map(e => [parseInt(getComputedStyle(e).paddingLeft), e.querySelector('b').textContent, e.querySelector('.asking')?.textContent || 0, e.querySelector('[title=Sessions]').textContent].join(' ')));
+    const want = ['16 work 0 1', '33 clients 1 1', '51 webshop 2 4', '33 private 0 1', '51 notes 0 1', `51 ${wordy} 0 0`, '68 2025 0 1'];
+    if (got.join() !== want.join()) throw new Error('the folders are ' + got.join(', '));
+    if (/itself/.test(await p.locator('#list').innerText())) throw new Error('a folder has a second row');
+    await p.locator('#list .d3').scrollIntoViewIfNeeded();
+  }},
+  'list-nested-lead': {width: 1200, data: d => { nested(d); d.state.sessions.push(session('n0', 'Coordinator of notes', 'idle', 3, {folder: notes, role: 'coordinator'})) }, act: p => p.locator('#list .lead.d2', {hasText: 'notes'}).scrollIntoViewIfNeeded()},
+  'list-nested-folded': {on: 'window', at: 's/s2', width: 1200, data: nested, act: async p => {
+    await p.keyboard.press('Alt+1'); await p.getByRole('button', {name: 'clients, 1 waiting for human', exact: true}).waitFor(); await p.getByRole('button', {name: 'private', exact: true}).click(); await inIt_('Plan the holiday')(p);
+  }},
+  // One session of its own shows after a click, also when the folder was open already.
+  'folder-around': {width: 1200, data: nested, act: async p => {
+    for (const _ of [1, 2]) { if (await p.locator('#side').isHidden()) await p.goBack(); await around('private')(p); await inIt_('Plan the holiday')(p) }
+    if (await p.locator('#sub h2').evaluate(e => e.firstChild.textContent) !== 'private') throw new Error('another folder is open');
+  }},
+  'folder-around-lead': {width: 1600, data: d => { nested(d); d.state.sessions.find(s => s.id === 'p1').role = 'coordinator' }, act: async p => {
+    for (const _ of [1, 2]) { if (await p.locator('#side').isHidden()) await p.goBack(); await folder('private')(p); await p.locator('main .head h2', {hasText: 'Plan the holiday'}).waitFor(); await goes(p, 's/p1', 'the folder') }
+  }},
   'folder-inside': {width: 1200, act: async p => { await around('clients')(p); await p.locator('#in .fo', {hasText: 'bakery'}).click(); await inIt_('No sessions yet')(p) }},
   'folder-archived': {width: 1200, act: async p => { await folder('webshop')(p); await p.locator('#in summary', {hasText: 'Archived'}).click(); await inIt_('Try another font')(p) }},
   'folders-without-sessions': {width: 1200, act: async p => { await p.locator('#list .past', {hasText: 'without sessions'}).click(); await p.locator('#in .fo', {hasText: 'school'}).waitFor() }},
@@ -656,11 +691,25 @@ const states = {
     await twice(); await p.setViewportSize({width: 1400, height: 950}); await p.locator('#sub:not(.thin)').waitFor(); await columns(p, 'aBC', '1400 px');
     await twice(); await p.setViewportSize({width: 1390, height: 950}); await p.locator('#sub:not(.thin)').waitFor(); await columns(p, 'aBC', '1390 px');
   }},
-  // A click on a folder leaves a second sidebar that was folded by hand, but an empty folder shows how to begin.
+  // A click on a folder, on its mark in the strip or on what is under the folders
+  // opens a second sidebar that was folded by hand, until it is folded again.
   'bars-folded-choose': {on: 'window', at: 's/s2', width: 1440, act: async p => {
-    await p.keyboard.press('Alt+2'); await folder('notes')(p); await p.getByRole('button', {name: /^Unfold the sessions: notes/}).waitFor(); await columns(p, 'Ab', 'a folder');
-    await p.evaluate(path => choose(inFolder(path)), root + '\\school'); await inIt_('No folders in it')(p); await columns(p, 'AB', 'an empty folder');
-    await p.evaluate(() => go('s/s5')); await p.locator('main .head h2', {hasText: 'Clean up'}).waitFor(); await columns(p, 'Ab', 'another page');
+    await unfolds(p, 'notes', 'notes'); await unfolds(p, 'Folders without sessions', 'Folders without sessions');
+    await p.evaluate(() => go('s/s5')); await p.locator('main .head h2', {hasText: 'Clean up'}).waitFor(); await columns(p, 'AB', 'another page');
+    await p.reload(); await p.locator('#log .u').first().waitFor(); await columns(p, 'AB', 'after a reload');
+    await p.keyboard.press('Alt+2'); await p.evaluate(() => go('s/s2')); await p.locator('main .head h2', {hasText: 'Write a file'}).waitFor(); await columns(p, 'Ab', 'folded again');
+    await folder('notes')(p); await columns(p, 'AB', 'a folder');
+  }},
+  'bars-folded-choose-archived': {on: 'window', at: 's/s5', width: 1440, data: unlinked, act: p => unfolds(p, 'Archived', 'Archived')},
+  'bars-folded-choose-narrow': {on: 'window', at: 's/s2', width: 1000, act: async p => {
+    await p.keyboard.press('Alt+2'); await p.locator('#list .mk[title=notes]').click(); await columns(p, 'aB', 'a mark');
+    await p.keyboard.press('Alt+2'); await p.keyboard.press('Alt+1'); await columns(p, 'Ab', 'the folders opened'); await folder('notes')(p); await columns(p, 'aB', 'a folder');
+  }},
+  // A folder with a coordinator opens that, and leaves the second sidebar folded.
+  'bars-folded-choose-lead': {on: 'window', at: 's/s5', width: 1600, data: crew('s1', 's3'), talk: crewTalk, act: async p => {
+    await p.keyboard.press('Alt+2'); await lead(p); await goes(p, 's/s0', 'the folder'); await columns(p, 'AbC', 'a coordinator');
+    await p.evaluate(() => go('s/s5')); await p.locator('main .head h2', {hasText: 'Clean up'}).waitFor(); await p.keyboard.press('Alt+1');
+    await p.locator('#list .mk.lead').click(); await goes(p, 's/s0', 'the mark'); await columns(p, 'abC', 'the mark of a coordinator');
   }},
   // The last session is deleted while a phone shows its threads.
   'crew-phone-deleted': {at: 't/s0', on: 'phone', data: d => { crew('none')(d); d.state.sessions = d.state.sessions.slice(-1) }, act: async p => {

@@ -99,13 +99,14 @@ summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;l
 #in summary,#crew summary{padding:0 var(--edge);min-height:44px;font-size:13px}#in summary:hover,#crew summary:hover{background:var(--up)}#in details{border:0}#crew .hot>summary b{color:var(--hott)}
 /* In a sidebar a title gets two lines before it is cut off. */
 #in .row b,#crew .row b,#list .rec b{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
-.cap{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:36px;padding:6px var(--edge) 0;font-size:13px;font-weight:400;color:var(--dim)}button.cap:hover{color:var(--ink)}.cap span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cap button{min-height:32px;padding:0 6px;margin-right:-6px;text-decoration:underline;text-underline-offset:3px;flex:none}#in .cap{background:var(--side);padding-block:3px;min-height:32px}
+.cap{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:36px;padding:6px var(--edge) 0;font-size:13px;font-weight:400;color:var(--dim)}.cap span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cap button{min-height:32px;padding:0 6px;margin-right:-6px;text-decoration:underline;text-underline-offset:3px;flex:none}#in .cap{background:var(--side);padding-block:3px;min-height:32px}
 /* Where you were last, and which folder holds what is open. */
 .row.was,.row.in,:is(#sub,#threads) .row[aria-current=true]{box-shadow:inset 4px 0 var(--z)}:is(#sub,#threads) .row[aria-current=true]{background:var(--up);color:var(--ink)}:is(#sub,#threads) .row[aria-current=true] small,:is(#sub,#threads) .row[aria-current=true] .st:not(.running){color:var(--dim)}
 .rule{border-top:1px solid var(--line);margin-top:10px}
-.fo{min-height:44px;padding-block:6px}.fo b{font-weight:600}.fo>span{display:flex;gap:1ch;align-items:center}#list .fo[aria-current=true]{background:var(--bg);color:var(--ink);outline:1px solid var(--line);outline-offset:-1px}#list .fo[aria-current=true] .dim{color:var(--dim)}#list .fo[aria-current=true] .bad{color:var(--hott)}#list .fo:focus-visible{outline:2px solid var(--ink);outline-offset:-2px}
+/* What is in a folder stands a step in under it. */
+.fo{min-height:44px;padding-block:6px;padding-left:calc(var(--edge) + var(--deep,0rem))}.d1{--deep:var(--in)}.d2{--deep:calc(2*var(--in))}.d3{--deep:calc(3*var(--in))}.fo b{font-weight:600}.fo>span{display:flex;gap:1ch;align-items:center}#list .fo[aria-current=true]{background:var(--bg);color:var(--ink);outline:1px solid var(--line);outline-offset:-1px}#list .fo[aria-current=true] .dim{color:var(--dim)}#list .fo[aria-current=true] .bad{color:var(--hott)}#list .fo:focus-visible{outline:2px solid var(--ink);outline-offset:-2px}
 /* A folder with a coordinator is heavier, and does not open like the others. */
-.fo.lead{width:calc(100% - 24px);margin:6px 12px;padding:8px 10px;border:2px solid var(--ink);background:var(--bg);min-height:60px}.fo.lead b{font-weight:700}.fo.lead .chat{width:14px;height:10px;margin:0 1ch 3px 0}.fo.lead:hover,#list .fo.lead[aria-current=true]{background:var(--up)}
+.fo.lead{width:calc(100% - 24px - var(--deep,0rem));margin:6px 12px 6px calc(12px + var(--deep,0rem));padding:8px 10px;border:2px solid var(--ink);background:var(--bg);min-height:60px}.fo.lead b{font-weight:700}.fo.lead .chat{width:14px;height:10px;margin:0 1ch 3px 0}.fo.lead:hover,#list .fo.lead[aria-current=true]{background:var(--up)}
 .act{display:flex;border-bottom:1px solid var(--line)}.act .m{margin:0;width:auto;flex:1;min-height:44px;padding:0 var(--edge);font-size:13px;justify-content:flex-start}
 /* Folded: letters for the folders, a name on its side for the rest. */
 #side.thin{width:60px}#sub.thin,#threads.thin{width:48px;background:var(--side)}#side.thin>.head{padding:0;justify-content:center}#side.thin h2,#side.thin .foot span:not(.st){display:none}#sub.thin>:not(.spine),#threads.thin>:not(.spine){display:none}
@@ -391,10 +392,10 @@ let at = load('at', ''), byHand = false; // what the second one shows, and wheth
 // the folders fold first, then b, and c last; what was opened by hand goes
 // before that. Only what a person chose is kept.
 const bars = {a: true, b: true, c: true, hand: '', ...load('bars', {})}, WIDTH = {a: [264, 60], b: [340, 48], c: [320, 48]};
-const seat = {a: true, b: false, c: false, bare: false, start: false}; // which there are now, and whether b has nothing to show, or only its buttons to begin
+const seat = {a: true, b: false, c: false, bare: false}; // which there are now, and whether b has nothing to show
 let pulled = false; // b was asked for by choosing a folder or with its button, until another page
 let held = []; // what has no room when another one is folded, and does not open in its place at once
-const drawn = () => pulled && (bars.b || seat.start);
+const drawn = () => pulled && bars.b;
 const can = id => seat[id] && (id !== 'b' || !seat.bare || pulled);
 function fitsIn(open) {
   const pre = document.body.classList.contains('pre'), left = innerWidth - Object.keys(WIDTH).reduce((n, id) => n + (seat[id] ? WIDTH[id][open.includes(id) ? 0 : 1] : 0), 0);
@@ -437,10 +438,12 @@ $('spine').onclick = () => turn('b');
 $('spinec').onclick = () => turn('c');
 const inFolder = path => 'l/' + encodeURIComponent(path), folderOf = v => { try { return decodeURIComponent(v.slice(2)) } catch { return '' } };
 // choose opens something in the second sidebar and leaves the conversation alone.
-function choose(to) {
+// A click unfolds that sidebar, also if a person folded it; an address does not.
+function choose(to, click = true) {
   if (to.startsWith('l/')) look(folderOf(to), true);
   if (PHONE.matches) return go(to);
   at = to; byHand = true; keep('at', at);
+  if (click && !bars.b) { bars.b = true; keep('bars', bars) }
   pulled = true; drawList(); drawHead();
 }
 // Where the user was: the sessions that somebody opened or wrote in on this device.
@@ -476,28 +479,28 @@ function swap(box, kids) {
 const asksYou = n => n ? el('span', {class: 'st asking', 'aria-label': n + ' waiting for human'}, String(n)) : '';
 const withThreads = list => list.flatMap(s => [s, ...threadsOf(s).filter(led)]);
 const missing = f => state.computers.some(c => c.online && missingOn(c, f.path));
-// shelf puts the folders at one level: the places with sessions, under the name
-// of the folder around them. A repository and a folder with a coordinator are
-// one place with all that is in them; a coordinator deeper down has its own.
+// shelf puts the places with sessions under the folders around them; deep says
+// how far down. A repository and a folder with a coordinator are one place with
+// all that is in them; a coordinator deeper down has its own.
 function shelf(tops = folders()) {
-  const one = (f, held, lead) => ({f, held, lead, all: held.flatMap(h => h.sessions)});
-  const walk = (f, name) => {
+  const one = (f, held, lead) => ({f, held, lead, deep: 0, all: held.flatMap(h => h.sessions)});
+  const walk = f => {
     const lead = coordinatorOf(f.path);
     if (lead || f.repo && !f.root && inside(f).length) {
       const held = [], apart = [];
-      (function dig(k) { if (k !== f && coordinatorOf(k.path)) { const w = walk(k, name); apart.push(...w.rows) } else { held.push(k); k.kids.forEach(dig) } })(f);
-      return {rows: [one(f, held, lead), ...apart], groups: [], bare: []};
+      (function dig(k) { if (k !== f && coordinatorOf(k.path)) apart.push(...walk(k).rows); else { held.push(k); k.kids.forEach(dig) } })(f);
+      return {rows: [one(f, held, lead), ...apart], tree: [], bare: []};
     }
-    const kids = f.kids.map(k => walk(k, [...name, k.name])), rows = kids.flatMap(k => k.rows), groups = kids.flatMap(k => k.groups), bare = kids.flatMap(k => k.bare);
-    if (f.sessions.length || missing(f)) {
-      if (!rows.length && !groups.length && !f.root) return {rows: [one(f, [f])], groups, bare};
-      rows.unshift({...one(f, [f]), self: true});
-    }
-    if (rows.length || f.root) return {rows: [], groups: [{f, name: name.join(' / '), rows}, ...groups], bare};
-    return groups.length ? {rows, groups, bare} : {rows, groups, bare: [f]};
+    const kids = f.kids.map(walk), rows = kids.flatMap(k => k.rows), tree = kids.flatMap(k => k.tree), bare = kids.flatMap(k => k.bare), under = [...rows, ...tree], own = f.sessions.length || missing(f);
+    if (own && !under.length && !f.root) return {rows: [one(f, [f])], tree, bare};
+    // A work folder without sessions of its own is one tap up from the folders in it, if those show.
+    if (!own && f.root && tree.length && !rows.length) return {rows, tree, bare};
+    if (!under.length && !f.root) return {rows, tree, bare: [f]};
+    for (const e of under) e.deep++;
+    return {rows: [], tree: [one(f, [f]), ...under], bare};
   };
-  const all = tops.map(f => { const w = walk(f, []); w.groups.forEach(g => g.name ||= base(f.path)); return w }), rows = all.flatMap(w => w.rows), groups = all.flatMap(w => w.groups);
-  return {tops, groups: rows.length ? [...groups, {name: groups.length ? 'Linked by itself' : '', rows}] : groups, bare: all.flatMap(w => w.bare)};
+  const all = tops.map(walk), rows = all.flatMap(w => w.rows), tree = all.flatMap(w => w.tree);
+  return {tops, groups: [{rows: tree}, {name: tree.length && rows.length ? 'Linked by itself' : '', rows}], bare: all.flatMap(w => w.bare)};
 }
 const spots = s => s.groups.flatMap(g => g.rows);
 const nodeAt = (list, path) => { for (const f of list) { if (plain(f.path) === plain(path)) return f; if (holds(f.path, path)) { const k = nodeAt(f.kids, path); if (k) return k } } return null };
@@ -521,17 +524,17 @@ function drawList() {
   state.sessions.sort((a, b) => rank(a) - rank(b) || b.updated - a.updated);
   const all = shelf(), past = strays(), open = view?.startsWith('s/') && state.sessions.find(s => s.id === view.slice(2)), had = document.activeElement?.closest('#side, #sub, #threads');
   // The computer tells what is in a folder, one level at a time.
-  for (const g of all.groups) if (g.f) look(g.f.path);
+  for (const f of all.tops) if (f.root) look(f.path);
   for (const e of spots(all)) look(e.f.path);
   // A folder that no computer told about yet is not gone: ask what is around it.
   const maybe = path => { const up = path.replace(/[\\/][^\\/]+$/, ''); if (!reach(path) || [...disk.values()].some(d => plain(d.path) === plain(up))) return false; look(up); return true };
   const there = v => v === 'archived' ? past.length : v === 'folders' ? all.bare.length : v?.startsWith('l/') && (nodeAt(all.tops, folderOf(v)) || maybe(folderOf(v)));
   if (open && !byHand) at = homeOf(open, all);
   // What is not there any more gives way to where the user was last.
-  if (!there(at) && !SUBS.test(view)) { const s = open || recentNow()[0]?.s; at = s ? homeOf(s, all) : spots(all)[0] ? inFolder(spots(all)[0].f.path) : all.bare.length ? 'folders' : '' }
+  if (!there(at) && !SUBS.test(view)) { const s = open || recentNow()[0]?.s; const e = spots(all).find(e => e.all.length) || spots(all)[0]; at = s ? homeOf(s, all) : e ? inFolder(e.f.path) : all.bare.length ? 'folders' : '' }
   if (open && !byHand) keep('at', at);
   const lead = leadAt(), what = inSub(all, past, open);
-  seat.b = !!at || SUBS.test(view); seat.c = !!lead; seat.bare = what.bare; seat.start = what.start;
+  seat.b = !!at || SUBS.test(view); seat.c = !!lead; seat.bare = what.bare;
   const wide = isOpen('a'), fold = $('folda');
   $('side').classList.toggle('thin', !wide); fold.hidden = false;
   fold.textContent = wide ? '«' : '»'; fold.setAttribute('aria-expanded', String(wide)); fold.title = (wide ? 'Fold' : 'Unfold') + ' the folders'; fold.setAttribute('aria-label', fold.title);
@@ -543,7 +546,6 @@ function drawList() {
   drawThreads(lead);
   refocus(had);
 }
-const nameOf = e => base(e.f.path) + (e.self ? ' itself' : '');
 const has = (e, s) => !!s && (e.all.includes(s) || !!e.lead && leadOf(s) === e.lead || e.all.includes(led(s)));
 const isAt = f => at.startsWith('l/') && plain(folderOf(at)) === plain(f.path);
 const openPlace = path => { const lead = coordinatorOf(path); lead ? go('s/' + lead.id) : choose(inFolder(path)) };
@@ -556,14 +558,11 @@ function folderRows(all, past, joining, open) {
     el('div', {class: 'rule', 'data-k': 'rule'}));
   else out.push(el('div', {class: 'none', 'data-k': 'none'}, el('b', {}, 'No sessions yet'), el('p', {class: 'dim sm'}, 'Start one with the button below')));
   for (const g of all.groups) {
-    // A work folder without sessions of its own is one tap up from the folders in it, if those show.
-    if (!g.rows.length && all.groups.some(o => o !== g && o.f && holds(g.f.path, o.f.path))) continue;
-    if (g.f) out.push(el('button', {class: 'cap', 'data-k': 'group/' + g.f.key, title: g.f.path, 'aria-label': 'The folder ' + g.name, onclick: () => choose(inFolder(g.f.path))}, el('span', {}, g.name), el('span', {'aria-hidden': 'true'}, '›')));
-    else if (g.name) out.push(el('p', {class: 'cap', 'data-k': 'group/'}, el('span', {}, g.name)));
+    if (g.name) out.push(el('p', {class: 'cap', 'data-k': 'group/'}, el('span', {}, g.name)));
     for (const e of g.rows) {
       const n = withThreads(e.all).filter(waits).length, mine = e.lead ? threadsOf(e.lead) : [], busy = mine.filter(s => group(s) === 'busy').length;
-      out.push(el('button', {class: 'row fo' + (e.lead ? ' lead' : '') + (has(e, open) ? ' in' : ''), 'data-k': 'folder/' + e.f.key, title: e.f.path, 'aria-current': String(isAt(e.f)), onclick: () => openPlace(e.f.path)},
-        el('b', {}, e.lead ? el('span', {class: 'chat on', role: 'img', 'aria-label': 'Coordinator of'}) : '', nameOf(e)),
+      out.push(el('button', {class: 'row fo' + (e.lead ? ' lead' : '') + (has(e, open) ? ' in' : '') + (e.deep ? ' d' + Math.min(e.deep, 3) : ''), 'data-k': 'folder/' + e.f.key, title: e.f.path, 'aria-current': String(isAt(e.f)), onclick: () => openPlace(e.f.path)},
+        el('b', {}, e.lead ? el('span', {class: 'chat on', role: 'img', 'aria-label': 'Coordinator of'}) : '', base(e.f.path)),
         el('span', {}, missing(e.f) ? el('span', {class: 'bad sm'}, 'not found') : '', asksYou(n), e.lead ? '' : el('span', {class: 'dim sm', title: 'Sessions'}, String(e.all.filter(s => group(s) !== 'archived').length))),
         e.lead ? el('small', {}, many(mine.length, 'thread') + (busy ? `, ${busy} at work` : '')) : ''));
     }
@@ -575,14 +574,14 @@ function folderRows(all, past, joining, open) {
 function folderMarks(all, past, open) {
   const letters = name => { const w = name.split(/[^\p{L}\p{N}]+/u).filter(Boolean); return (w.length > 1 ? w[0][0] + w[1][0] : name.slice(0, 2)).toUpperCase() };
   const mark = (key, text, title, n, cls, now, onclick) => el('button', {class: 'mk' + cls, 'data-k': key, title, 'aria-label': title + (n ? `, ${n} waiting for human` : ''), 'aria-current': String(now && isOpen('b')), onclick}, text, n ? el('span', {class: 'st asking'}, String(n)) : '');
-  return [...spots(all).map(e => mark('folder/' + e.f.key, letters(base(e.f.path)), (e.lead ? 'Coordinator of ' : '') + nameOf(e), withThreads(e.all).filter(waits).length, (e.lead ? ' lead' : '') + (has(e, open) ? ' in' : ''), isAt(e.f), () => openPlace(e.f.path))),
+  return [...spots(all).map(e => mark('folder/' + e.f.key, letters(base(e.f.path)), (e.lead ? 'Coordinator of ' : '') + base(e.f.path), withThreads(e.all).filter(waits).length, (e.lead ? ' lead' : '') + (has(e, open) ? ' in' : ''), isAt(e.f), () => openPlace(e.f.path))),
     all.bare.length ? mark('folders', '…', 'Folders without sessions', 0, '', at === 'folders', () => choose('folders')) : '', past.length ? mark('archived', '▾', 'Archived', 0, '', at === 'archived', () => choose('archived')) : ''];
 }
 const ORDER = Object.fromEntries(GROUPS.map(([key], i) => [key, i])), byNeed = list => [...list].sort((a, b) => ORDER[group(a)] - ORDER[group(b)] || b.updated - a.updated);
 // inSub is what the second sidebar shows: what waits for a human comes first. A
 // coordinator is not in it, nor its threads: those stand on the right.
 function inSub(all, past, open) {
-  const path = at.startsWith('l/') ? folderOf(at) : '', f = path && nodeAt(all.tops, path), e = f && spots(all).find(e => e.f === f && !e.self), lead = f && coordinatorOf(f.path);
+  const path = at.startsWith('l/') ? folderOf(at) : '', f = path && nodeAt(all.tops, path), e = f && spots(all).find(e => e.f === f), lead = f && coordinatorOf(f.path);
   const more = state.computers.length > 1, row = (s, ...says) => {
     const mine = threadsOf(s).filter(led), n = mine.filter(waits).length, d = sessionRow(s, ...says, ROLES[s.role] && s.role, mine.length && many(mine.length, 'thread'), more && computer(s.computer).name);
     if (n) d.querySelector('small').after(el('small', {class: 'hott'}, `! ${many(n, 'thread')} waiting for you`));
@@ -591,7 +590,7 @@ function inSub(all, past, open) {
   const out = [], away = list => { const l = list.filter(s => group(s) === 'archived'); if (l.length) { const d = fold('put-away/' + at, l.includes(open), '', [el('b', {}, 'Archived'), el('span', {class: 'dim'}, String(l.length))], ...l.map(s => row(s))); d.dataset.k = 'put-away'; out.push(d) } }, now = list => byNeed(list.filter(s => group(s) !== 'archived'));
   const cap = (key, text) => el('h3', {class: 'cap', 'data-k': 'cap/' + key}, el('span', {}, text));
   const folderRow = k => { const n = withThreads(inside(k)).filter(waits).length; return el('button', {class: 'row fo', 'data-k': 'in/' + k.key, title: k.path, onclick: () => openPlace(k.path)}, el('b', {}, k.name), el('span', {}, missing(k) ? el('span', {class: 'bad sm'}, 'not found') : '', asksYou(n), el('span', {class: 'dim', 'aria-hidden': 'true'}, '›'))) };
-  let title = 'Sessions', says = '', list = [], bare = false, start = false;
+  let title = 'Sessions', says = '', list = [], bare = false;
   if (at === 'archived') { title = 'Archived'; says = 'their folder is not in the list'; list = past; out.push(...past.map(s => row(s, base(s.folder)))) }
   else if (at === 'folders') { title = 'Folders without sessions'; out.push(...all.bare.map(folderRow)) }
   else if (f) {
@@ -610,13 +609,13 @@ function inSub(all, past, open) {
     away(list);
     const kids = f.kids;
     const none = !list.length && !kids.length && !gone.length && !f.problem;
-    bare = none && !!lead; start = none && !lead && here && f.known;
+    bare = none && !!lead;
     if (kids.length) out.push(cap('kids', 'Folders in it'), ...kids.map(folderRow));
     if (!gone.length) out.push(f.problem ? el('p', {class: 'none bad sm', 'data-k': 'problem'}, f.problem) : list.length || kids.length ? '' : el('p', {class: 'none dim sm', 'data-k': 'empty'}, here ? f.known ? lead ? 'No other sessions here' : f.repo ? 'No sessions yet' : 'No folders in it' : 'Looking…' : 'The computer is off'));
     if (up) out.push(cap('up', 'The folder around it'), folderRow({...up, name: base(up.path)}));
   } else if (path && reach(path)) { title = base(path); out.push(el('p', {class: 'none dim sm', 'data-k': 'empty'}, 'Looking…')) }
   else if (SUBS.test(view)) out.push(el('p', {class: 'none dim sm', 'data-k': 'empty'}, 'This is not in the list any more.'));
-  return {f, lead, title, says, list, out, bare, start};
+  return {f, lead, title, says, list, out, bare};
 }
 function drawSub({f, lead, title, says, list, out}, open) {
   const box = $('sub'), wide = isOpen('b'), spine = $('spine'), n = withThreads(list).filter((s, i, l) => l.indexOf(s) === i && waits(s)).length, busy = list.some(s => group(s) === 'busy');
@@ -2326,7 +2325,7 @@ function draw() {
   const [v, over] = location.hash.slice(1).split('?'), changed = v !== view, was = ses;
   // On a wide screen the second sidebar stands beside the page.
   // A session that was open on a phone gives way, as the address does.
-  if (SUBS.test(v) && !PHONE.matches) { view ??= ''; choose(v); return go('', true) }
+  if (SUBS.test(v) && !PHONE.matches) { view ??= ''; choose(v, false); return go('', true) }
   // The threads are a page only on a phone, and only of what is there.
   if (v.startsWith('t/')) { const id = v.slice(2), here = state.sessions.some(s => s.id === id && ROLES[s.role]); if (here ? !PHONE.matches : loaded || state.sessions.length) return go(here ? 's/' + id : '', true) }
   view = v; if (changed) known.clear(); drawPage(over);
