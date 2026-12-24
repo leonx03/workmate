@@ -144,7 +144,7 @@ func TestLongCommandsAreReadSoon(t *testing.T) {
 			runtime.ReadMemStats(&after)
 			size := (after.TotalAlloc - before.TotalAlloc) >> 20
 			t.Logf("%s (PowerShell %v): %v, %d MB", name, power, took, size)
-			if took > time.Second || size > 100 {
+			if took > 5*time.Second || size > 100 { // it is about minutes; a busy computer can take a second
 				t.Errorf("%s (PowerShell %v): %v, %d MB", name, power, took, size)
 			}
 			// What is too much cannot be known, so it can be the main branch.
