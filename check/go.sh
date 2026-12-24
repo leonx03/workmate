@@ -14,5 +14,5 @@ exec docker run --rm --init --label workmate-go --cap-drop DAC_OVERRIDE -v "$PWD
   -v workmate-gocache:/root/.cache -v workmate-gomod:/go/pkg/mod \
   golang:1.27-alpine sh -euc '
     apk add -q --no-cache git bash
-    mkdir /work && cd /src && tar -cf - --exclude=./.git --exclude=./.workmate --exclude=./look . | tar -xf - -C /work
+    mkdir /work && cd /src && tar -cf - --exclude=./.git --exclude=./.workmate --exclude=./look . | tar -xof - -C /work
     cd /work && eval "$1"' sh "${1:-go test ./internal/...}"

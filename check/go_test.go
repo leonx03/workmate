@@ -29,15 +29,18 @@ func TestGoInAContainerLeavesNothing(t *testing.T) {
 	}
 	before := running()
 
-	out, err := run("echo x > /tmp/left && go env GOCACHE GOMODCACHE").Output()
+	c := run("echo x > /tmp/left && go env GOCACHE GOMODCACHE")
+	var said strings.Builder
+	c.Stderr = &said
+	out, err := c.Output()
 	if got := strings.Fields(string(out)); err != nil || len(got) != 2 || got[0] != "/root/.cache/go-build" || got[1] != "/go/pkg/mod" {
-		t.Fatalf("the caches are not where the volumes are: %q, %v", out, err)
+		t.Fatalf("the caches are not where the volumes are: %q, %v\n%s", out, err, said.String())
 	}
 	if err := run("echo x > /tmp/left && exit 3").Run(); err == nil || err.(*exec.ExitError).ExitCode() != 3 {
 		t.Errorf("a run that failed gave %v, not its own exit code", err)
 	}
 
-	c := run("echo started; sleep 300")
+	c = run("echo started; sleep 300")
 	r, _ := c.StdoutPipe()
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
