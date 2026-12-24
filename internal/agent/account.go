@@ -322,6 +322,7 @@ func ownModels(ctx context.Context, a Account) (map[string]int, []wire.Model, er
 	}
 	sizes, out := map[string]int{}, []wire.Model{}
 	for _, x := range m.Data {
+		sizes[x.ID] = max(x.Size, x.Meta.Size)
 		own := wire.Model{ID: x.ID, Name: x.ID, Size: sizes[x.ID]}
 		for _, y := range m.More {
 			if y.Name == x.ID {
@@ -329,8 +330,6 @@ func ownModels(ctx context.Context, a Account) (map[string]int, []wire.Model, er
 			}
 		}
 		out = append(out, own)
-		sizes[x.ID] = max(x.Size, x.Meta.Size)
-		out = append(out, wire.Model{ID: x.ID, Name: x.ID, Size: sizes[x.ID]})
 	}
 	return sizes, out, nil
 }

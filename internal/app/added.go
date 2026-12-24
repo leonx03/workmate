@@ -63,7 +63,7 @@ func (a *App) bringAdded(ctx context.Context, c wire.Command, in *box.Box) (list
 		}
 	}
 	for _, f := range c.Files {
-		x, err := a.bringOne(ctx, c.Session, dir, f)
+		x, err := a.fetchAdded(ctx, c.Session, dir, f)
 		if err == nil && c.Place == wire.Sandbox {
 			x.Path = boxShared + f.ID + "/" + f.Name
 			err = putAdded(ctx, in, x)
@@ -77,9 +77,9 @@ func (a *App) bringAdded(ctx context.Context, c wire.Command, in *box.Box) (list
 	return list, done, nil
 }
 
-// bringOne gets one file. What the server says of it is checked, because the
+// fetchAdded gets one file. What the server says of it is checked, because the
 // names become paths here.
-func (a *App) bringOne(ctx context.Context, session, dir string, f wire.File) (agent.File, error) {
+func (a *App) fetchAdded(ctx context.Context, session, dir string, f wire.File) (agent.File, error) {
 	x := agent.File{}
 	if !goodID.MatchString(f.ID) || !filepath.IsLocal(f.Name) || f.Name != filepath.Base(f.Name) || f.Name != path.Base(f.Name) || strings.HasPrefix(f.Name, ".") {
 		return x, errors.New("this name cannot be used here")
