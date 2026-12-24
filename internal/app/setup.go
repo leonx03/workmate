@@ -167,6 +167,9 @@ func (a *App) SetRoot(path string) error {
 		}
 	}
 	rights.Find(now, path).Root = true
+	if err := a.mayLeave(now); err != nil {
+		return err
+	}
 	return a.replace(cfg.Name, "", now, rights.Describe(cfg.Folders, now, a.accountName))
 }
 
@@ -183,6 +186,11 @@ func (a *App) Change(by string, here, spread bool, changes ...wire.Change) error
 		return errWider
 	}
 	old := a.Config().Folders
+	if here { // what another device takes away goes at once
+		if err := a.mayLeave(now); err != nil {
+			return err
+		}
+	}
 	if err := a.replace(by, "", now, text); err != nil {
 		return err
 	}
@@ -250,11 +258,40 @@ func (a *App) Restore(at int64) error {
 		}
 		now = slices.DeleteFunc(now, func(f wire.Folder) bool {
 			_, err := a.linkable(f.Path)
-			return err != nil
+			// A disk that is not connected is no reason to unlink.
+			return err != nil && !(notThere(f.Path) && rights.Find(cfg.Folders, f.Path) != nil)
 		})
+		if err := a.mayLeave(now); err != nil {
+			return err
+		}
 		return a.replace(cfg.Name, "", now, rights.Describe(cfg.Folders, now, a.accountName))
 	}
 	return errors.New("this change is not in the history")
+}
+
+// mayLeave refuses a new list of folders if a session that is at work would lose
+// its folder. The caller holds a.setup.
+func (a *App) mayLeave(now []wire.Folder) error {
+	old := a.Config().Folders
+	folders := map[string]string{}
+	a.works.mu.Lock()
+	for id, w := range a.works.all {
+		folders[id] = w.Folder
+	}
+	for _, h := range a.works.halts {
+		folders[h.session] = h.folder
+	}
+	a.works.mu.Unlock()
+	leave := []string{}
+	for id, folder := range folders {
+		if rights.Around(old, folder) != nil && rights.Around(now, folder) == nil {
+			leave = append(leave, id)
+		}
+	}
+	if len(a.busyIn(leave)) > 0 {
+		return errors.New("a session is still at work in a folder that would be unlinked; stop it first")
+	}
+	return nil
 }
 
 // replace puts a new list of folders in force. The caller holds a.setup.
@@ -286,7 +323,10 @@ func (a *App) replace(by, session string, now []wire.Folder, text []string) erro
 		return err
 	}
 	a.enforce(old.Folders, now)
-	go a.tellFolders(context.Background())
+	go func() {
+		a.tellFolders(context.Background())
+		a.tellMissing(context.Background(), false)
+	}()
 	a.repos.pending.Go(func() { a.getRepos(context.Background()) })
 	if slices.ContainsFunc(now, func(f wire.Folder) bool { return f.Sandbox }) {
 		go a.prepareSandbox()
@@ -351,24 +391,27 @@ func keepOut(list []wire.Folder, accounts []agent.Account) {
 }
 
 // tellFolders tells the server the folders and their rules, one message at a
-// time. Otherwise the older of two could arrive last, and stay.
+// time. Otherwise the older of two could arrive last, and stay. If one does not
+// arrive, the app connects anew, which tells them too.
 func (a *App) tellFolders(ctx context.Context) {
 	a.telling.Lock()
 	defer a.telling.Unlock()
-	if b, err := json.Marshal(a.Config().Folders); err == nil && a.LinkState() == Linked {
-		a.post(ctx, "/api/app/folders", b)
+	if b, err := json.Marshal(a.Config().Folders); err == nil && a.LinkState() == Linked && a.post(ctx, "/api/app/folders", b) != nil {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.relink()
 	}
 }
 
 // narrow carries out what was taken away on another device. It goes by name,
-// and never gives anything.
+// but unlinking by path, and never gives anything.
 func (a *App) narrow(c wire.Cut) {
 	cfg := a.Config()
 	if cfg.Cut != nil && c.N <= *cfg.Cut {
 		return
 	}
 	for _, f := range cfg.Folders {
-		if rights.Name(cfg.Folders, f.Path) != c.Folder {
+		if rights.Name(cfg.Folders, f.Path) != c.Folder || c.Path != "" && c.Path != f.Path {
 			continue
 		}
 		if c.Account == "" {
@@ -679,7 +722,10 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 		}
 		c.Account = a.Config().Accounts[j].ID
 	}
-	_, text, wider, err := a.plan(q.Changes)
+	now, text, wider, err := a.plan(q.Changes)
+	if err == nil {
+		err = a.mayLeave(now) // no question about what cannot be done
+	}
 	if err != nil {
 		return err.Error(), false
 	}
@@ -700,6 +746,9 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 	}
 	if !slices.Equal(text, again) {
 		return "the setup changed in the meantime; look at it again", false
+	}
+	if err := a.mayLeave(now); err != nil {
+		return err.Error(), false
 	}
 	old := a.Config().Folders
 	if err := a.replace("approved in a session", session, now, text); err != nil {
