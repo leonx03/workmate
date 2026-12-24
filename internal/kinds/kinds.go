@@ -860,6 +860,20 @@ func Merges(command string, power bool) bool {
 	return inOne(command, power, merges.MatchString, mergesOne)
 }
 
+// serves is about the program and the word right after it, or after the
+// -ArgumentList of Start-Process.
+var serves = regexp.MustCompile(`(?i)(?:^|[^\w.-])workmate-server(?:\.exe)?["'\\]*` + space + `(?:-a[a-z]*` + space + `)?["'\\@(]*(?:approve|remove|update)(?:$|[^\w./:-])`)
+
+// space is what stands between two words. A line can go on in the next one.
+const space = `(?:[ \t,]|[\\^` + "`" + `]\r?\n)+`
+
+// Serves reports whether a command looks as if it links or removes a device at
+// the server of Workmate, or updates that. Only a person does so. An agent that
+// wants to can hide it.
+func Serves(command string, power bool) bool {
+	return serves.MatchString(command) && serves.MatchString(Unsaid(command, Where{Power: power}))
+}
+
 var github = regexp.MustCompile(`(?i)(^|[\s;&|(/\\"'])gh(\.exe)?["']?\s+[a-z-]`)
 
 // GitHub reports whether a command could bring work to GitHub or do something
