@@ -120,7 +120,8 @@ func (a *App) readOutside(session string, w work, input json.RawMessage) (string
 	if never(a.Config().Folders, real, w.Account, w.Real) {
 		return "the user decided that this model may never read here", false
 	}
-	if !a.mayRead(w, real) {
+	// With all commands let go nothing is kept either, so that it ends with that.
+	if !a.mayRead(w, real) && !a.freeRead(w, real, false) {
 		detail := "read: " + real + "\nsession: " + a.accountName(w.Account) + " in " + w.Folder +
 			"\n\nThis is outside what the session may read. After a yes it may read this, and all that is below it, until the session is deleted. Sign-ins and keys stay closed. The model, and who runs it, sees what it reads."
 		if why := line(q.Reason); why != "" {

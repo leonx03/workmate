@@ -120,16 +120,16 @@ func TestInASandbox(t *testing.T) {
 
 func TestPushesAndMerges(t *testing.T) {
 	for _, c := range []string{"git push", "git -C x push -f", "cd a && git.exe push"} {
-		if !Pushes(c) {
+		if !Pushes(c, false) {
 			t.Error(c)
 		}
 	}
 	for _, c := range []string{"gh pr merge 3", "gh api -X PUT repos/a/b/pulls/3/merge", "curl -X PUT https://api.github.com/repos/a/b/pulls/3/merge"} {
-		if !Merges(c) {
+		if !Merges(c, false) {
 			t.Error(c)
 		}
 	}
-	if Pushes("git status") || Merges("git merge main") {
+	if Pushes("git status", false) || Merges("git merge main", false) {
 		t.Error("too much")
 	}
 }
