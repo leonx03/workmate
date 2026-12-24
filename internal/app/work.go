@@ -48,7 +48,8 @@ type work struct {
 	Branches []string  `json:"branches,omitempty"` // that the session committed on
 	Made     []wire.PR `json:"made,omitempty"`     // pull requests it made with gh; only the place
 	PRs      []wire.PR `json:"prs,omitempty"`
-	Active   int64     `json:"active,omitempty"` // Unix milliseconds
+	Active   int64     `json:"active,omitempty"`   // Unix milliseconds
+	Added    []string  `json:"addedIDs,omitempty"` // of the files that people added; each names a folder
 
 	Model  string            `json:"model,omitempty"`
 	Seen   map[string]string `json:"seen,omitempty"`   // files of such a folder that somebody else changed, as a hash
@@ -187,6 +188,12 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 		var told func()
 		job.Boxed = c.Place != wire.Direct
 		c.Text, told, err = a.withNotes(ctx, c, &job)
+		letGo := func() {}
+		if err == nil && len(c.Files) > 0 && a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
+			// An idle agent stays while its files come in, and so does its sandbox.
+			letGo = a.opt.Agent.Hold(c.Session)
+			defer letGo()
+		}
 		if err == nil && !a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
 			if err := a.waitForRoom(ctx, c.Session, c.Place != wire.Direct); err != nil {
 				halted()
@@ -212,6 +219,24 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 			b, job.Folder, err = a.openBox(ctx, c, job)
 		} else if running := a.boxOf(c.Session); running != nil {
 			err = running.Give(ctx, job.Files)
+		}
+		if err == nil && job.Boxed && len(c.Files) > 0 && b == nil && a.boxOf(c.Session) == nil { // it stopped just now
+			b, job.Folder, err = a.openBox(ctx, c, job)
+		}
+		if err == nil {
+			in := b
+			if in == nil {
+				in = a.boxOf(c.Session)
+			}
+			var done func()
+			job.Added, done, err = a.bringAdded(ctx, c, in)
+			defer done()
+			letGo()
+		}
+		if err == nil && len(a.works.get(c.Session).Added) > 0 {
+			if job.Earlier = boxShared; !job.Boxed {
+				job.Earlier, err = takenAt(c.Folder, c.Session)
+			}
 		}
 		if err == nil {
 			if err = ctx.Err(); err == nil {
@@ -311,11 +336,14 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 	a.takeBack(c.Session) // nobody can answer or stop them any more
 	a.works.inOrder(c.Session, func() {
 		a.opt.Agent.Stop(c.Session)
+		a.sweepAdded()
 		w := a.works.get(c.Session)
 		name, branch := ownBranch(c.Session)
 		short, cancel := context.WithTimeout(ctx, copyTime)
 		defer cancel()
+		later := false // something stays that another try can remove
 		clean := func(err error) {
+			later = later || errors.Is(err, errLater)
 			if err != nil && !errors.Is(err, git.ErrWork) {
 				log.Printf("the copy of a deleted session stays: %v", err)
 			}
@@ -324,9 +352,13 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 		if w.Folder == "" && w.Dir != "" { // from before the folder was kept
 			w.Folder = filepath.Dir(filepath.Dir(w.Dir))
 		}
+		folder := w.Folder
 		if rights.Around(a.Config().Folders, w.Folder) != nil {
 			dir := filepath.Join(w.Folder, git.Dir, name)
-			os.RemoveAll(dir + sharedExt)
+			if err := dropTree(dir + sharedExt); err != nil {
+				log.Printf("files that a deleted session was given stay: %v", err)
+				later = true
+			}
 			if len(w.Copies) > 0 {
 				clean(a.forgetCopies(short, c.Session, w))
 			} else if w.Dir == dir {
@@ -340,11 +372,23 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 				}
 				clean(err)
 			}
+		} else if err := a.dropAdded(short, c.Session, w); err != nil {
+			log.Printf("files that were added to a deleted session stay: %v", err)
+			later = true
 		}
 		if ctx.Err() != nil {
 			return // the server asks again
 		}
 		os.RemoveAll(a.skillsAt(c.Session, wire.Direct))
+		if later {
+			// Without an answer the server asks again, and after a new start of
+			// the app that counts. A copy on this computer had its turn: what
+			// stays of it holds work.
+			if w.Box == "" {
+				a.works.change(c.Session, func(w *work) { w.Folder, w.Dir, w.Copies = folder, "", nil })
+			}
+			return
+		}
 		a.works.drop(c.Session)
 		a.outbox.add(c.Session, wire.Event{Kind: wire.Got, ID: wire.Forget + ":" + c.ID, At: time.Now().UnixMilli()})
 	})

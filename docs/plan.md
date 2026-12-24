@@ -288,6 +288,35 @@ An agent made that page, so it is not trusted:
 - `go test -tags check -run TestPreview ./check` opens a page that tries all of this in a real browser.
 - **What this does not stop:** WebRTC. Browsers have no rule that closes it. Workmate takes it out of the page, but a page made for that can get it back, and then send away what is in it or what you type in it. So do not type a secret in a preview.
 
+## Files with a message
+
+You can add files to a message with **+** beside it, or **Add files** at a new session, and paste an image from the clipboard. A message can also be only files. This works on every device and in the app window, for every model.
+
+- At most 10 files in a message and 10 MB for one file. The files in all messages together take at most 10 GB on the server, apart from the [shared files](#shared-files). When that is full, a new file is refused; deleting sessions makes room.
+- If the clipboard holds text too, only the text is pasted: a table also comes with a picture of itself.
+- PNG, JPEG, GIF and WebP show as an image, in the message box and in the conversation. The server and the app tell that from the first bytes, not from the name. All else is a file to save, also HTML and SVG.
+- The agent gets the path of each file. Claude Code opens it with its own tool; Codex gets the images themselves too. If a model cannot see images, an image is refused, and the page says so before you send. If nobody knows whether an own model can, the page warns.
+- When a session goes to another model, that one hears the names of the earlier files and where they are.
+- If the connection breaks while the app fetches a file, it tries again, at most six times with pauses of a minute together. A try also ends when nothing comes in for 20 seconds, so a slow connection has the time it needs, up to 10 minutes for all files of a message. Meanwhile the session counts as busy, and its sandbox stays. If a file still does not reach the agent whole, the agent does not start, and the session says why.
+- An app that is too old for this gets no message with files, because it would leave them out without a word.
+
+**Where they are, and for how long:**
+
+| Place | How long |
+| --- | --- |
+| In the page | Until you send them. They are gone when the page loads again |
+| On the server, without a message | One hour, or until the server starts again. At most 30 of one device; then the oldest goes. Only that device can use them |
+| On the server, with a message | Until the session is deleted |
+| On the computer, directly | In `.workmate`, beside the session's own copy and outside git, until the session is deleted, also if the folder is not linked any more |
+| In the sandbox | In a folder beside the copy, until the session is deleted, also if its unfinished work stays. What else is in that folder, such as files that the agent made, stays with that work. If removing fails, for example because Docker does not run, the app tries again at its next start, and so it does for a whole sandbox. The copy that the app makes on the way there goes at once |
+
+**What keeps it safe:**
+
+- The server makes each name plain: no folders, no hidden files, no characters that reorder text, no names that Windows keeps for itself. The app checks that again, and does not follow a link in the place of its folder.
+- Every approved device can fetch the files of a session, as it can read the conversation. A file is found only under its own session, and never among the shared files.
+- A file never opens as a page of Workmate: it goes out as a download, with a type that is one of those four images or no type at all, and in a sandbox without scripts.
+- **What this does not stop:** directly on the computer, another session in the same linked folder can read them, as it can read everything in that folder. The page says so in one line: at a new session when you add files, and later at the first files of a session. So for a private session, use the sandbox or a folder of its own.
+
 ## How a session is kept
 
 1. **Conversation.** Every message and step goes to the server straight away. If the connection drops, the computer goes on and sends the rest later.
@@ -576,7 +605,7 @@ Many sessions together must not fill a computer. Agents only use memory on the c
 A long conversation takes more, and so does what an agent starts: a build or a test can take gigabytes. So the app does not count agents, it looks at the memory.
 
 - **Before an agent starts**, there must be 1 GB for it, on top of what stays free for the rest: an eighth of the computer, at least 1 and at most 4 GB. If not, idle agents go first. If that is not enough, the message waits its turn. The session says so, and Stop takes the message back. One agent may always run.
-- **Idle agents.** One that has nothing to do stops after ten minutes, and sooner if there are more than four. The next message starts it again in the same conversation.
+- **Idle agents.** One that has nothing to do stops after ten minutes, and sooner if there are more than four. While files for its next message come in, it does not count as idle. The next message starts it again in the same conversation.
 - **When it runs out anyway**, because a command grows while it runs: if less than half of what should stay free is left, all idle agents stop. If that does not help within a few seconds, the session that uses most stops, if that is more than 2 GB. It says why, and its files stay.
 - **Nothing stays behind.** When an agent stops, all that it started stops too, also a server or a watcher in the background. Claude Code by itself leaves those running. After a crash of the app, Windows does this at once, and on Linux the app does it at its next start.
 - **It shows.** Each session shows what it uses, and the settings show what is free on each computer and who uses the rest.

@@ -73,6 +73,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await shot(p, 'too-long');
   await p.getByRole('textbox', {name: 'Message'}).fill('');
   must(await p.locator('.fits').isHidden(), 'and says nothing when it fits');
+  await require('./files.js')(p, must, shot);
   // How full the conversation is, and compacting it.
   const meter = p.getByRole('button', {name: /^Context: \d+K of 66K$/});
   await meter.waitFor();

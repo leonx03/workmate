@@ -656,7 +656,7 @@ func TestSharedFiles(t *testing.T) {
 	if code, text := n.do(phone, "GET", "/api/files/"+id, nil, nil); code != 200 || text != "three" {
 		t.Errorf("%d %q", code, text)
 	}
-	path, err := a.saveFile(t.Context(), id, "a.txt")
+	path, err := a.saveFile(t.Context(), "", id, "a.txt")
 	if b, _ := os.ReadFile(path); err != nil || string(b) != "three" {
 		t.Errorf("%q %v", b, err)
 	}

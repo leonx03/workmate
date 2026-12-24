@@ -283,12 +283,15 @@ func NewID() string { return strings.ToLower(rand.Text()) }
 
 // Create starts a session with its first message. Of row, the title, the place
 // where it runs and the model count.
-func (s *Store) Create(row wire.Session, text, by string) (string, []wire.Event, error) {
-	id := NewID()
+func (s *Store) Create(row wire.Session, text, by string, files ...wire.File) (string, []wire.Event, error) {
+	id := row.ID
+	if id == "" {
+		id = NewID()
+	}
 	ses := fresh(filepath.Join(s.dir, id+".jsonl"), id)
 	evs, err := ses.add([]wire.Event{
 		{Kind: wire.Created, Text: row.Title, Computer: row.Computer, Folder: row.Folder, Place: row.Place, Role: row.Role, From: row.Parent},
-		{Kind: wire.User, ID: NewID(), Text: text, By: by, Account: row.Account, Model: row.Model, Effort: row.Effort, Auto: row.Auto, Own: row.Own, From: row.Parent},
+		{Kind: wire.User, ID: NewID(), Text: text, By: by, Account: row.Account, Model: row.Model, Effort: row.Effort, Auto: row.Auto, Own: row.Own, From: row.Parent, Files: files},
 	})
 	if err != nil {
 		return "", nil, err
@@ -598,11 +601,15 @@ func (s *Store) History(id string, before int64, size int) string {
 		if who == "" {
 			continue
 		}
-		if used += len(who) + len(ev.Text) + 2; used > size {
+		text := ev.Text
+		for _, f := range ev.Files {
+			text += "\n[added file: " + f.Name + "]"
+		}
+		if used += len(who) + len(text) + 2; used > size {
 			full = true
 			continue
 		}
-		parts = append(parts, who+ev.Text)
+		parts = append(parts, who+text)
 	}
 	if full {
 		parts = append(parts, "(The beginning is left out.)")
