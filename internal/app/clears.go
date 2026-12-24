@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -28,7 +29,8 @@ type glance struct {
 	w       work
 	act     agent.Action
 	until   time.Time
-	file    string // the one plain file that may go from the linked folder
+	files   map[string]bool // the plain files that go from the linked folder
+	odd     bool            // one of those has a protected name
 }
 
 // spares reports whether a command, directly on the computer, deletes nothing
@@ -42,7 +44,7 @@ func (a *App) spares(session string, w work, act agent.Action) bool {
 		}
 	}
 	at.Inside = a.nearby(a.Config().Folders, w, session, at.Dir)
-	l := &glance{App: a, session: session, w: w, act: act, until: time.Now().Add(longSeen)}
+	l := &glance{App: a, session: session, w: w, act: act, until: time.Now().Add(longSeen), files: map[string]bool{}}
 	return kinds.Spares(act.Command, at, l.may)
 }
 
@@ -51,12 +53,13 @@ func (a *App) spares(session string, w work, act agent.Action) bool {
 func (w work) shared() bool { return w.Dir == "" || w.Dir == w.Folder }
 
 func (l *glance) may(x kinds.Loss) bool {
+	small := !x.Whole && !x.Kept // so that only the .git matters
 	if x.Path == "" {
-		return !x.Whole
+		return small && !x.From
 	}
 	real, err := realPath(filepath.Dir(x.Path))
 	if err != nil {
-		return !x.Whole
+		return small && !x.From
 	}
 	real = filepath.Join(real, filepath.Base(x.Path))
 	st, err := os.Lstat(real)
@@ -66,11 +69,23 @@ func (l *glance) may(x kinds.Loss) bool {
 			return false
 		}
 	}
-	if !x.Whole && !x.From {
+	if small && !x.From {
 		return !l.isCopy(real)
 	}
-	root, made := l.scratchpad(real), false
-	if root == "" {
+	if x.All {
+		return !slices.ContainsFunc(temps(), func(d string) bool {
+			temp, err := filepath.EvalSymlinks(d)
+			return err == nil && within(real, temp)
+		})
+	}
+	root, ok := l.temporary(x.Path, real)
+	if !ok {
+		return false
+	}
+	made, stop := false, ""
+	if root != "" {
+		stop = ".workmate"
+	} else {
 		if made = l.w.shared(); !made && !noLinks(l.w.Folder, l.w.Dir) {
 			return false
 		}
@@ -84,6 +99,8 @@ func (l *glance) may(x kinds.Loss) bool {
 	switch {
 	case !within(root, real) || l.kept(l.w, root, real) || l.others(l.session, root, real):
 		return false
+	case x.Kept:
+		return true
 	case x.Below != "" && !made: // so not the .git
 		ok, err := filepath.Match(strings.ToLower(x.Below), ".git")
 		return err == nil && !ok
@@ -96,16 +113,17 @@ func (l *glance) may(x kinds.Loss) bool {
 	case !noLinks(root, filepath.Dir(real)):
 		return false
 	case st.Mode().IsRegular():
-		if made && l.file != "" && l.file != real {
-			return false
+		if made {
+			rel, _ := filepath.Rel(root, real)
+			l.files[real] = true
+			l.odd = l.odd || slices.ContainsFunc(strings.Split(filepath.ToSlash(rel), "/"), protected)
 		}
-		l.file = real
-		return true
+		return !l.odd || len(l.files) < 2
 	}
 	if made {
-		return l.built(root, real) && l.walk(real, real, true)
+		return l.built(root, real) && l.walk(real, real, ".git")
 	}
-	return l.walk(root, real, false)
+	return l.walk(root, real, stop)
 }
 
 func (l *glance) own() string {
@@ -115,25 +133,56 @@ func (l *glance) own() string {
 	return l.w.Dir
 }
 
-// scratchpad gives the folder for temporary files that something is in, if
-// Claude Code gave that to this conversation. Its path holds the name of that,
-// which the program says and not the model, so it is of no other session.
-func (l *glance) scratchpad(real string) string {
-	if !conversation.MatchString(l.act.Conversation) {
-		return ""
+// tmp is the folder for temporary files that all programs on Unix know.
+var tmp = "/tmp"
+
+// temps gives the folders for temporary files. For Git Bash on Windows, /tmp is
+// that of the user, and the reader of commands knows that.
+func temps() []string {
+	if runtime.GOOS == "windows" {
+		return []string{os.TempDir()}
 	}
-	for _, temp := range []string{os.TempDir(), "/tmp"} {
-		temp, err := filepath.EvalSymlinks(temp)
-		if err != nil || !within(temp, real) {
+	return []string{os.TempDir(), tmp}
+}
+
+// temporary gives the folder for temporary files that something is in, or
+// nothing if it has the rules of another place. It is not ok if it may not go:
+// it holds such a folder, a link leads out of it, or it is of another session.
+// Claude Code gives each conversation a folder there. Its path holds the name of
+// that, which the program says and not the model.
+func (l *glance) temporary(path, real string) (root string, ok bool) {
+	for _, written := range temps() {
+		temp, err := filepath.EvalSymlinks(written)
+		if err != nil || filepath.Dir(temp) == temp {
+			continue
+		}
+		if within(real, temp) {
+			return "", false
+		}
+		if !within(temp, real) {
+			if within(written, path) || within(temp, path) {
+				return "", false
+			}
+			continue
+		}
+		if f := rights.Around(l.Config().Folders, real); f != nil && within(temp, f.Path) {
 			continue
 		}
 		rel, _ := filepath.Rel(temp, real)
-		if n := strings.Split(filepath.ToSlash(rel), "/"); len(n) > 4 && claudeTemp.MatchString(n[0]) && n[2] == l.act.Conversation && n[3] == "scratchpad" {
-			return filepath.Join(temp, n[0], n[1], n[2], n[3])
+		names := strings.Split(filepath.ToSlash(rel), "/")
+		mine := len(names) > 2 && names[2] == l.act.Conversation && conversation.MatchString(names[2])
+		if claudeTemp.MatchString(names[0]) && !mine || slices.ContainsFunc(names, isPlace) {
+			return "", false
+		}
+		if root == "" || within(temp, root) {
+			root = temp
 		}
 	}
-	return ""
+	return root, true
 }
+
+// isPlace knows the folder where Workmate keeps the copies of sessions.
+func isPlace(name string) bool { return strings.EqualFold(name, ".workmate") }
 
 // isCopy reports whether something is or holds the .git of the folder where the
 // session works. Without that, git would work in another folder.
@@ -150,13 +199,14 @@ func (l *glance) isCopy(real string) bool {
 
 // walk looks at all that would go, until something is not good or it takes too
 // long. On some systems a program can follow a link to a folder, so that may not
-// lead out. A repository in what programs make can hold work.
-func (l *glance) walk(root, dir string, made bool) bool {
+// lead out. A repository in what programs make can hold work, and so can a copy
+// of a session among temporary files; stop is the name of those.
+func (l *glance) walk(root, dir, stop string) bool {
 	return filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		switch {
 		case err != nil:
 			return err
-		case time.Now().After(l.until), made && strings.EqualFold(d.Name(), ".git"), linked(d.Type()) && leaves(root, p):
+		case time.Now().After(l.until), strings.EqualFold(d.Name(), stop), linked(d.Type()) && leaves(root, p):
 			return fs.ErrInvalid
 		}
 		return nil

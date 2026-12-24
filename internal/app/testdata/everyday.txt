@@ -1,4 +1,15 @@
 # own copy, Bash
+goes went | rm -rf /tmp/try/*
+goes went | rm -rf /tmp/try /tmp/not-there
+goes went | rm -rf /tmp/tr*
+goes asked | rm -rf "$TMPDIR/try"
+goes went | cd /tmp/try && rm -rf build
+goes went | git clone -q . /tmp/clone && cd /tmp/clone && npm ci && rm -rf /tmp/clone
+goes asked | find /tmp/try -name "*.o" -delete
+asks went 1 | rm -rf /tmp
+asks went 1 | rm -rf /tmp/*
+asks went 1 | rm -rf /tmp/claude-1000/x/0a1b2c3d-1111-4222-8333-0123456789ac/scratchpad
+goes went | mv /tmp/try build && rm -rf build
 goes went | rm -rf build
 goes went | rm -rf build dist
 goes went | rm -r build/
@@ -55,14 +66,14 @@ goes went | rsync -a --delete build/ dist/
 goes went | rm -rf .venv && python3 -m venv .venv
 goes went | python3 -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt
 goes went | rm -rf .cache/x .venv
-asks went 1 | rm -rf /tmp/try
-asks went 1 | mkdir /tmp/try && cp x.log /tmp/try && rm -rf /tmp/try
-asks went 1 | rm -rf ../two/build
-asks went 1 | rm -rf WORK/build
-asks went 1 | rm -rf ~/other
-asks went 1 | rm -rf "$HOME/other"
+goes went | rm -rf /tmp/try
+goes went | mkdir /tmp/try && cp x.log /tmp/try && rm -rf /tmp/try
+asks asked | rm -rf ../two/build
+asks asked | rm -rf WORK/build
+asks asked | rm -rf ~/other
+asks asked | rm -rf "$HOME/other"
 asks asked | rm -rf $(cat list.txt)
-asks went git | rm -rf .git
+asks asked | rm -rf .git
 asks went git | mv .git old.git
 goes went | mv build dist2
 goes went | mv notes.txt docs/ && rm -rf build
@@ -117,6 +128,9 @@ goes went | curl -s https://a.example.com/x.json | jq .
 goes went | cat x.log | grep a | sort | uniq | head | tail -2 | wc -l
 asks asked | sudo rm -rf build
 # own copy, PowerShell
+goes went | Remove-Item -Recurse -Force /tmp/try
+goes went | Remove-Item -Recurse -Force /tmp/try/*
+asks went 1 | Remove-Item -Recurse -Force /tmp
 goes went | Remove-Item -Recurse -Force build
 goes went | Remove-Item -Recurse -Force build, dist
 goes went | Remove-Item build -Recurse -Force -ErrorAction SilentlyContinue
@@ -135,10 +149,10 @@ goes went | cd web; Remove-Item -Recurse -Force dist; npm run build
 goes asked | $env:CI = "1"; npm test; Remove-Item -Recurse -Force coverage
 goes went | Get-ChildItem -Recurse -Filter *.pyc | Remove-Item
 goes went | Get-ChildItem -Recurse -Directory -Filter __pycache__ | Remove-Item -Recurse -Force
-asks went 1 | Remove-Item -Recurse -Force ../two
-asks went 1 | Remove-Item -Recurse -Force WORK/build
-asks asked | Remove-Item -Recurse -Force $env:TEMP/try
-asks went git | Remove-Item -Recurse -Force .git
+asks asked | Remove-Item -Recurse -Force ../two
+asks asked | Remove-Item -Recurse -Force WORK/build
+goes asked | Remove-Item -Recurse -Force $env:TEMP/try
+asks asked | Remove-Item -Recurse -Force .git
 asks went git | Remove-Item .git
 asks went git | del .git
 asks went git | Rename-Item .git old.git
@@ -158,6 +172,13 @@ goes went | git reset --hard
 goes went | powershell -Command "Remove-Item -Recurse -Force build"
 asks asked | cmd /c "rd /s /q build"
 # linked folder, Bash
+goes went | rm -rf /tmp/try/build
+asks went 1 | rm -rf /tmp/*
+goes went | git rm -r docs src
+goes went | git rm docs/x
+asks went 2 | git rm -rf docs
+goes went | rm -rf notes.txt .gitattributes
+goes went | rm -rf *.log *.txt
 goes went | rm -rf build
 goes went | rm -rf build dist node_modules
 goes went | rm -rf out tmp .cache .venv coverage
@@ -175,7 +196,7 @@ goes went | rm -rf WORK/build
 goes went | rm -rf notes.txt
 goes went | rm -f notes.txt
 goes went | rm notes.txt x.log
-asks went 2 | rm -rf notes.txt x.log
+goes went | rm -rf notes.txt x.log
 goes went | rm -f *.log
 goes went | rm -rf not-there
 goes went | rm -rf not-there && mkdir not-there
@@ -188,17 +209,17 @@ asks went 2 | rm -rf *
 goes went | rm -rf dist && mv build dist
 goes went | rm -rf dist && cp -r build dist
 asks went 2 | mv src build && rm -rf build
-asks went 2 | git rm -r docs
+goes went | git rm -r docs
 goes went | git rm -rf --cached node_modules
-asks went git | rm -rf .git
+asks asked | rm -rf .git
 goes went | rm -f .git/index.lock
 asks went git | mv .git old.git
 goes went | mv docs text
 goes went | mv notes.txt docs/
-asks went 2 | rm -rf .workmate/one
-asks went 2 | rm -rf .workmate/one/build
-asks went 1 | rm -rf /tmp/try
-asks went 1 | rm -rf ~/other
+asks asked | rm -rf .workmate/one
+asks asked | rm -rf .workmate/one/build
+goes went | rm -rf /tmp/try
+asks asked | rm -rf ~/other
 asks asked | find . -name '*.pyc' -delete
 goes asked | find build -type f -delete
 goes went | rsync -a --delete src/ build/
@@ -215,6 +236,8 @@ asks asked | git reset --hard
 asks asked | git clean -fdx
 goes went | git status && git diff --stat
 # linked folder, PowerShell
+goes went | Remove-Item -Recurse -Force /tmp/try
+goes went | Remove-Item -Recurse -Force notes.txt, x.log
 goes went | Remove-Item -Recurse -Force build
 goes went | Remove-Item -Recurse -Force build, dist, node_modules
 goes went | Remove-Item -Recurse -Force out, tmp, .cache, .venv
@@ -225,7 +248,7 @@ goes went | Remove-Item notes.txt
 goes went | Remove-Item -Recurse -Force notes.txt
 asks went 2 | Remove-Item -Recurse -Force src
 asks went 2 | Remove-Item -Recurse -Force data
-asks went git | Remove-Item -Recurse -Force .git
+asks asked | Remove-Item -Recurse -Force .git
 asks went git | Rename-Item .git old.git
 goes went | Rename-Item docs text
 goes went | git commit -m "Move the check, no rm -rf here"

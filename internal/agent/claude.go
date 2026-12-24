@@ -118,7 +118,7 @@ func (c *claude) begin(t turn) error {
 		c.greeted = true
 		first := map[string]any{"subtype": "initialize", "sdkMcpServers": []string{"workmate"}, "appendSystemPrompt": c.brief}
 		if c.r.box == nil {
-			first["hooks"] = map[string]any{"PreToolUse": []any{map[string]any{"matcher": "Bash|Monitor", "hookCallbackIds": []string{where}}}}
+			first["hooks"] = map[string]any{"PreToolUse": []any{map[string]any{"matcher": "Bash|PowerShell|Monitor", "hookCallbackIds": []string{where}}}}
 		}
 		if err := c.control(first); err != nil {
 			return err

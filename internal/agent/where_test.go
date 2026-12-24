@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"io"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -31,6 +32,11 @@ func TestWhereACommandRuns(t *testing.T) {
 	if err := c.begin(turn{text: "x"}); err != nil || !strings.Contains(out.String(), `"PreToolUse"`) {
 		t.Fatalf("it is not asked where commands run: %v %s", err, out)
 	}
+	for _, tool := range []string{"Bash", "PowerShell", "Monitor"} {
+		if m := regexp.MustCompile(`"matcher":"([^"]*)"`).FindStringSubmatch(out.String()); m == nil || !regexp.MustCompile("^(?:"+m[1]+")$").MatchString(tool) {
+			t.Errorf("it is not asked where %s runs: %s", tool, out)
+		}
+	}
 	ask := func(tool, id string) string {
 		return `{"type":"control_request","request_id":"a","request":{"subtype":"can_use_tool","tool_name":"` + tool + `","tool_use_id":"` + id + `","input":{"command":"ls"}}}`
 	}
@@ -44,6 +50,7 @@ func TestWhereACommandRuns(t *testing.T) {
 		{hook("other", "3", string(sub)), ""}, {ask("Bash", "3"), ""},
 		{hook("where", "4", `"sub"`), ""}, {ask("Bash", "4"), ""},
 		{hook("where", "5", `7`), ""}, {ask("Bash", "5"), ""},
+		{hook("where", "6", string(sub)), ""}, {ask("PowerShell", "6"), dir + "/sub"},
 	} {
 		got = nil
 		out.Reset()

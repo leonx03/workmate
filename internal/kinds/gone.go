@@ -25,6 +25,8 @@ type Loss struct {
 	Below string // not the path, but what has such a name somewhere in it
 	After bool   // a step before it moved something there or made a link of it
 	From  bool   // it only goes elsewhere: is it in a place of the session?
+	All   bool   // not the path, but all that is in it
+	Kept  bool   // git keeps it
 }
 
 type gone struct {
@@ -64,6 +66,10 @@ var (
 	// follows is what makes find begin elsewhere than its words say.
 	follows = regexp.MustCompile(`^-(?:[LHPD]|O\d|follow|files0-from.*)$`)
 	quotes  = regexp.MustCompile(`\\\n|["'\\]`) // in a word or around it
+	// broad is the last name of a pattern for all that is in a folder.
+	broad   = regexp.MustCompile(`^(?:[.*?]|\[[^\]]*\])*[*?\]][.*?]*$`)
+	envTemp = regexp.MustCompile(`(?i)env:te?mp\b`)
+	inTemp  = regexp.MustCompile(`(?i)\$env:te?mp[\\/]`)
 	folded  = regexp.MustCompile("`\r?\n")
 )
 
@@ -97,6 +103,15 @@ func (r *reader) list(dir string) ([]fs.DirEntry, error) {
 }
 
 func (r *reader) forget() { r.vars, r.vague = map[string]string{}, true }
+
+// temporary gives the value of a variable for the folder for temporary files.
+// Agents have those of the app, unless the command changes them.
+func (r *reader) temporary(name string) string {
+	if r.gone == nil || r.vague || !slices.Contains([]string{"TMPDIR", "TEMP", "TMP"}, name) {
+		return ""
+	}
+	return filepath.ToSlash(os.Getenv(name))
+}
 
 // asBefore reads a step as for its kind.
 func (r *reader) asBefore(read func() bool) bool {
@@ -206,6 +221,9 @@ func (r *reader) simple(s *syntax.Stmt, c *syntax.CallExpr, text string, top boo
 			words = append(words, w.Lit())
 		}
 	}
+	if slices.ContainsFunc(c.Assigns, func(a *syntax.Assign) bool { return a.Name != nil && r.temporary(a.Name.Value) != "" }) {
+		r.forget() // the program can have another folder for temporary files
+	}
 	return r.step(step{words: words, known: known, text: text, top: top,
 		fill: func(dir string) ([]string, bool) {
 			r.at = dir
@@ -253,7 +271,10 @@ func (r *reader) step(s step) bool {
 	}
 	switch m := shell.FindStringSubmatch(s.words[0]); {
 	case m != nil:
-		return s.known && r.apart(func() bool { return r.inner(strings.ToLower(m[2]), s.words[1:]) }) || !risky(s.text)
+		was, sh := r.Power, strings.ToLower(m[2])
+		r.Power = sh == "pwsh" || sh == "powershell" // which reads some paths in another way
+		defer func() { r.Power = was }()
+		return s.known && r.apart(func() bool { return r.inner(sh, s.words[1:]) }) || !risky(s.text)
 	case cmd == "cd" || s.power && slices.Contains([]string{"set-location", "sl", "chdir"}, cmd):
 		r.goes(s)
 		return true
@@ -334,7 +355,7 @@ func (r *reader) takes(s step, cmd, sub string) bool {
 			}
 			return !risky(s.text)
 		}
-		list, whole, below := []string{}, false, ""
+		list, whole, below, keeps := []string{}, false, "", false
 		switch args := words[1:]; {
 		case cmd == "find":
 			if !Deletes(s.text) {
@@ -360,6 +381,10 @@ func (r *reader) takes(s step, cmd, sub string) bool {
 			}
 			if list, whole = options(args[1:]); sub == "worktree" {
 				list, whole = list[min(1, len(list)):], true
+			} else if !slices.ContainsFunc(args, func(a string) bool {
+				return strings.HasPrefix(a, "--f") || !strings.HasPrefix(a, "--") && strings.HasPrefix(a, "-") && strings.Contains(a, "f")
+			}) {
+				whole, keeps = false, true
 			}
 		case s.power:
 			if list, _, whole, ok = optionsPower(args); !ok {
@@ -381,6 +406,19 @@ func (r *reader) takes(s step, cmd, sub string) bool {
 				}
 			}
 		}
+		written := s.words[1:]
+		if s.power {
+			written = list
+		}
+		for _, w := range written {
+			// Each name could go, but not all of them at once.
+			full := r.place(dir, w)
+			for whole && full != "" && globbed(full) && broad.MatchString(filepath.Base(full)) {
+				if full = filepath.Dir(full); !globbed(full) && !r.may(Loss{Path: full, Whole: true, All: true}) {
+					return false
+				}
+			}
+		}
 		far, came := false, []string{}
 		for _, p := range list {
 			all := []string{r.place(dir, p)}
@@ -388,7 +426,7 @@ func (r *reader) takes(s step, cmd, sub string) bool {
 				all = r.pattern(all[0])
 			}
 			for _, full := range all {
-				if whole && touches(r.foreign, full) || !r.may(Loss{Path: full, Whole: whole, Below: below, After: touches(r.moved, full)}) {
+				if whole && touches(r.foreign, full) || !r.may(Loss{Path: full, Whole: whole, Below: below, After: touches(r.moved, full), Kept: keeps}) {
 					return false
 				}
 				far, came = far || moves && !r.may(Loss{Path: full, From: true}), append(came, full)
@@ -505,6 +543,14 @@ func found(args []string) (list []string, below string, ok bool) {
 // pieces reads the steps of a command for PowerShell.
 func (r *reader) pieces(command string) bool {
 	command = folded.ReplaceAllString(command, " ")
+	if len(envTemp.FindAllString(command, -1)) == len(inTemp.FindAllString(command, -1)) { // else it can get another value
+		command = inTemp.ReplaceAllStringFunc(command, func(s string) string {
+			if to := r.temporary(strings.ToUpper(s[5 : len(s)-1])); to != "" {
+				return to + "/"
+			}
+			return s
+		})
+	}
 	from, round, curly, last := 0, 0, 0, byte(';')
 	for i := 0; i <= len(command); i++ {
 		c := byte('\n')

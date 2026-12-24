@@ -264,7 +264,7 @@ func (r *reader) size(n syntax.Node) int {
 		case *syntax.ParamExp:
 			value, inside := longest, 1
 			if x.Param != nil && !x.Excl {
-				value = len(r.vars[x.Param.Value])
+				value = max(len(r.vars[x.Param.Value]), len(r.temporary(x.Param.Value)))
 				if x.Param.Value == "HOME" {
 					value = len(r.Home)
 				}
@@ -388,6 +388,9 @@ func (e env) Get(name string) expand.Variable {
 	v, ok := e.r.vars[name]
 	if name == "HOME" && e.r.Home != "" {
 		v, ok = e.r.Home, true
+	}
+	if t := e.r.temporary(name); t != "" {
+		v, ok = t, true
 	}
 	if name == "PWD" && e.r.gone != nil && e.r.at != "" { // where patterns are looked up
 		v, ok = e.r.at, true

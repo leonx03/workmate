@@ -81,7 +81,7 @@ func (a *App) kindsOf(session string, act agent.Action) []string {
 func (a *App) nearby(list []wire.Folder, w work, session, dir string) func(string) bool {
 	shutHere := append(a.closed(), a.hidden(list, w.Folder, w.Account, w.Real)...)
 	roots := []string{}
-	for _, d := range []string{os.TempDir(), "/tmp"} {
+	for _, d := range []string{os.TempDir(), tmp} {
 		if real, err := filepath.EvalSymlinks(d); err == nil && filepath.IsAbs(real) {
 			roots = append(roots, real)
 		}

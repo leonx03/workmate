@@ -23,12 +23,24 @@ type clearing struct {
 	home, dir, copy string // copy is where it works, dir the linked folder
 }
 
+// ownTemp gives a test a folder for temporary files that its home is not in.
+func ownTemp(t *testing.T, home string) string {
+	temp, was := folder(t, home, "temp"), tmp
+	for _, name := range []string{"TMPDIR", "TEMP", "TMP"} {
+		t.Setenv(name, temp)
+	}
+	tmp = temp
+	t.Cleanup(func() { tmp = was })
+	return temp
+}
+
 func newClearing(t *testing.T) clearing {
 	t.Helper()
 	a, dir, _ := direct(t)
 	if err := a.Change("me", true, false, always(dir, kinds.Auto, wire.Yes)); err != nil {
 		t.Fatal(err)
 	}
+	ownTemp(t, filepath.Dir(dir))
 	x := clearing{a, t, filepath.Dir(dir), dir, folder(t, dir, ".workmate", "one")}
 	a.works.change("s", func(w *work) { w.Dir = x.copy })
 	x.file(x.copy, ".git") // as in a worktree
@@ -144,33 +156,74 @@ func TestAfterAPlainDeletion(t *testing.T) {
 	x.asks("rm -rf build && sudo x", "rm -rf build && git push --force", "rm -rf build && gh pr merge 3", "rm -rf build; cat ~/.ssh/id", "rm -rf build; rm -rf $x")
 }
 
-// Claude Code gives each conversation a folder for temporary files.
-func TestItsOwnTemporaryFiles(t *testing.T) {
+// What is in a folder for temporary files goes, but not all of it at once, and
+// not what is of others.
+func TestTemporaryFiles(t *testing.T) {
 	x := newClearing(t)
-	temp := folder(t, x.home, "temp")
-	for _, name := range []string{"TMPDIR", "TEMP", "TMP"} {
-		t.Setenv(name, temp)
-	}
+	temp := os.TempDir()
 	const other = "0a1b2c3d-1111-4222-8333-0123456789ac"
-	mine, theirs := filepath.Join(temp, "claude-1000", "x-work", talk), filepath.Join(temp, "claude-1000", "x-work", other)
-	x.file(mine, "scratchpad", "a", "x")
-	x.asks("rm -rf " + slash(mine, "scratchpad")) // not all of it
+	mine, theirs := slash(temp, "claude-1000", "x-work", talk), slash(temp, "claude-1000", "x-work", other)
 	x.file(mine, "scratchpad", "clone", ".git", "HEAD")
-	x.file(mine, "tasks", "a", "x")
-	x.file(theirs, "scratchpad", "a", "x")
-	pad := slash(mine, "scratchpad")
-	x.goes("rm -rf "+pad+"/a", "cd "+pad+" && rm -rf a", "mv "+pad+"/a build", "mv "+pad+"/a build; rm -rf build", "rm -rf "+pad+"/clone")
-	x.in("", wire.Yes, true, "Remove-Item -Recurse -Force "+pad+"/a")
-	x.asks("rm -rf "+pad, "rm -rf "+pad+"/", "rm -rf "+pad+"/../tasks/a", "rm -rf "+slash(mine), "rm -rf "+slash(mine, "tasks", "a"), "rm -rf "+slash(theirs, "scratchpad", "a"), "rm -rf "+pad+"/a "+slash(theirs, "scratchpad", "a"))
+	x.file(theirs, "scratchpad", "a")
+	x.file(temp, "try", "a", "x")
+	x.file(temp, "try", "build", "x")
+	x.file(temp, "old", ".workmate", "one", "x")
+	x.file(x.dir, "build", "x")
+	at := slash(temp)
+	for _, dir := range []string{x.copy, ""} {
+		x.works.change("s", func(w *work) { w.Dir = dir })
+		for _, now := range []string{"", slash(temp, "try")} {
+			x.in(now, wire.Yes, false, "rm -rf "+at+"/try", "rm -rf "+at+"/try/*", "rm -rf "+at+"/tr*", "rm -rf "+at+"/not-there", "mkdir -p "+at+"/n && rm -rf "+at+"/n", `rm -rf "$TMPDIR/try"`, "rm -rf $TMPDIR/try ${TMP}/n", "cd "+at+"/try && rm -rf build", "find "+at+"/try -name x -delete", "find "+at+"/try -delete",
+				"rm -rf "+mine+"/scratchpad/clone", "rm -rf "+mine+"/scratchpad", "bash -c 'rm -rf "+at+"/try'")
+			x.in(now, wire.Asks, false, "rm -rf "+at, "rm -rf "+at+"/", "rm -rf "+at+"/*", "rm -rf "+at+"/?*", "rm -rf "+at+"/.*", "rm -rf "+at+"/*/*", "rm -rf "+at+"/try/..", "rm -rf "+at+"/{*,.*}", "cd "+at+" && rm -rf *", "cd "+at+"; rm -rf ./*", "find "+at+" -delete", "find "+at+" -name x -delete", "rm -rf $TMPDIR", `rm -rf "$TMPDIR"/*`,
+				"rm -rf "+theirs, "rm -rf "+theirs+"/scratchpad/a", "rm -rf "+theirs+"/not-there", "rm -rf "+at+"/claude-1000", "rm -rf "+at+"/claude*", "rm -rf "+at+"/claude-1000/x-work", "rm -rf "+at+"/try "+theirs,
+				"rm -rf "+at+"/old", "rm -rf "+at+"/old/.workmate/one", "rm -rf "+at+"/old/.workmate/not-there",
+				"TMPDIR=/opt; rm -rf $TMPDIR/x", "export TMPDIR=/opt; rm -rf $TMPDIR/x", "TMPDIR=/opt bash -c 'rm -rf $TMPDIR/x'")
+		}
+		x.in("", wire.Yes, true, "Remove-Item -Recurse -Force "+at+"/try", "Remove-Item -Recurse -Force "+at+"/try/*", `Remove-Item -Recurse -Force "$env:TEMP\try"`, "npm test; Remove-Item -Recurse $env:tmp/try")
+		x.in("", wire.Asks, true, "Remove-Item -Recurse -Force "+at, "Remove-Item -Recurse -Force "+at+"/*", "Remove-Item -Recurse -Force $env:TEMP", `Remove-Item -Recurse $env:TEMP\*`, "Remove-Item -Recurse "+theirs, "$env:TEMP = '/opt'; Remove-Item -Recurse $env:TEMP/x", "Get-ChildItem "+at+" | Remove-Item -Recurse")
+	}
+	x.works.change("s", func(w *work) { w.Dir = x.copy })
+	x.goes("mv " + at + "/try build; rm -rf build")
+	x.asks("mv " + theirs + " build; rm -rf build")
+	// Without a conversation of its own nothing there is its own.
 	for _, id := range []string{"", other, "*", ".."} {
-		if got := x.decide("s", agent.Action{What: wire.Run, Command: "rm -rf " + pad + "/a", Now: x.copy, Conversation: id}); got != wire.Asks {
+		if got := x.decide("s", agent.Action{What: wire.Run, Command: "rm -rf " + mine + "/scratchpad/clone", Now: x.copy, Conversation: id}); got != wire.Asks {
 			t.Errorf("conversation %q: %s", id, got)
 		}
 	}
-	if runtime.GOOS != "windows" {
-		os.Symlink(filepath.Join(theirs, "scratchpad"), filepath.Join(mine, "scratchpad", "l"))
-		x.asks("rm -rf "+pad+"/l/a", "rm -rf "+pad+"/l")
+	// A copy or a linked folder there has its own rules.
+	x.file(temp, "linked", "src", "x")
+	x.file(temp, "copies", "three", "x")
+	x.LinkFolder(filepath.Join(temp, "linked"))
+	x.works.change("s3", func(w *work) {
+		*w = work{Folder: x.dir, Dir: filepath.Join(temp, "copies", "three"), Account: "o", Place: wire.Direct}
+	})
+	x.asks("rm -rf "+at+"/linked", "rm -rf "+at+"/linked/src", "rm -rf "+at+"/copies", "rm -rf "+at+"/copies/three/x", "cd "+at+"/linked && rm -rf src")
+	x.goes("rm -rf " + at + "/try")
+	if runtime.GOOS == "windows" {
+		x.goes("rm -rf /tmp/try", `rm -rf "/tmp/try/a"`, "cd /tmp/try && rm -rf a")
+		x.asks("rm -rf /tmp", "rm -rf /tmp/*", "powershell -Command 'Remove-Item -Recurse /tmp/try'")
+		return
 	}
+	out := folder(t, x.home, "other", "sub")
+	for name, to := range map[string]string{"out": filepath.Dir(out), "in": filepath.Join(temp, "try"), "home": x.copy} {
+		os.Symlink(to, filepath.Join(temp, name))
+	}
+	os.Symlink(filepath.Dir(out), filepath.Join(temp, "try", "a", "l"))
+	x.goes("rm -rf " + at + "/in/build")
+	x.asks("rm -rf "+at+"/out/sub", "rm -rf "+at+"/out/not-there", "rm -rf "+at+"/home/build", "cd "+at+"/out && rm -rf sub", "rm -rf "+at+"/out", "rm -rf "+at+"/try")
+}
+
+// Also a place with sign-ins in it stays.
+func TestSignInsAmongTemporaryFilesStay(t *testing.T) {
+	x := newClearing(t)
+	tmp = x.home
+	t.Setenv("TMPDIR", x.home)
+	folder(t, x.home, ".ssh")
+	x.file(x.home, ownDir, "x")
+	x.asks("rm -rf "+slash(x.home, ".ssh"), "rm -rf "+slash(x.home, ownDir), "rm -rf "+slash(x.home), "rm -rf "+slash(x.home)+"/.s*", "rm -rf "+slash(x.dir), "rm -rf "+slash(x.dir, "src"))
+	x.goes("rm -rf build")
 }
 
 // Everything else that looks like deleting folders asks.
@@ -231,14 +284,6 @@ func TestTheWorkOfOthersIsNotDeleted(t *testing.T) {
 	x.file(x.copy, "clones", "a", "src", "x")
 	x.goes("rm -rf clones", "rm -rf clones/a/src", "rm -rf deep", "rm -rf bare", "rm -rf clones/*")
 	x.asks("rm -rf .git", "mv .git x", "cd clones && rm -rf ../.git")
-	// Temporary folders have no owner that can be told for sure.
-	temp := folder(t, x.home, "temp")
-	for _, name := range []string{"TMPDIR", "TEMP", "TMP"} {
-		t.Setenv(name, temp)
-	}
-	x.goes("mkdir " + slash(temp, "x"))
-	x.file(temp, "x", "y")
-	x.asks("rm -rf "+slash(temp, "x"), "set -e; ls /nothing; mkdir "+slash(temp, "x")+"; rm -rf "+slash(temp, "x"))
 	// The place of another session, wherever it is.
 	folder(t, x.copy, "threads", "three")
 	x.works.change("s3", func(w *work) {
@@ -362,14 +407,15 @@ func TestMadeFoldersInTheLinkedFolder(t *testing.T) {
 	x.file(x.dir, "notes", "x")
 	x.file(x.dir, "src", "x")
 	x.file(x.dir, "x.log")
+	x.file(x.dir, ".gitmodules")
 	x.file(x.dir, "lib", "build", "clone", ".git", "HEAD")
 	for _, name := range []string{"tmp", "out", ".cache", ".venv"} {
 		x.file(x.dir, name, "x")
 	}
-	in(wire.Yes, "rm -rf build", "rm -rf build/*", "rm -rf build/a", "npm run build && rm -rf build", "rm -rf web/node_modules && npm ci", "cd web && rm -rf node_modules", "rm -rf tmp out .cache .venv", "rm -rf src/x", "rm -rf not-there", "mkdir try && rm -rf try", "rm -rf dist/not-there")
+	in(wire.Yes, "rm -rf build", "rm -rf build/*", "rm -rf build/a", "npm run build && rm -rf build", "rm -rf web/node_modules && npm ci", "cd web && rm -rf node_modules", "rm -rf tmp out .cache .venv", "rm -rf src/x", "rm -rf src/x x.log", "rm -rf *.log src/*", "for f in src/x x.log; do rm -rf $f; done", "git rm -r src", "git rm -r --cached src", "git rm src/x", "rm -rf not-there", "mkdir try && rm -rf try", "rm -rf dist/not-there")
 	x.in(x.dir, wire.Yes, true, "Remove-Item -Recurse -Force build")
-	in(wire.Asks, "rm -rf dist", "rm -rf dist/held", "rm -rf notes", "rm -rf src", "rm -rf web", "rm -rf build src", "rm -rf *", "rm -rf lib/build", "rm -rf .git", "rm -rf .workmate", "rm -rf .", "git clean -fdX", "git reset --hard", "git rm -r src", "find . -name build -delete",
-		"mv src build && rm -rf build", "mv src x && rm -rf x", "rm -rf src/x x.log", "for f in src/x x.log; do rm -rf $f; done", "git branch -D x", "git stash drop")
+	in(wire.Asks, "rm -rf dist", "rm -rf dist/held", "rm -rf notes", "rm -rf src", "rm -rf web", "rm -rf build src", "rm -rf *", "rm -rf lib/build", "rm -rf .git", "rm -rf .workmate", "rm -rf .", "git clean -fdX", "git reset --hard", "git rm -rf src", "git rm -r --force src", "find . -name build -delete",
+		"mv src build && rm -rf build", "mv src x && rm -rf x", "rm -rf x.log .gitmodules", "rm -rf .gitmodules x.log", "rm -rf x.log src", "for f in .gitmodules x.log; do rm -rf $f; done", "git -C /opt/x rm -r y", "git branch -D x", "git stash drop")
 	x.LinkFolder(folder(t, x.dir, "build", "client"))
 	in(wire.Asks, "rm -rf build", "rm -rf build/client")
 	// From its own copy that folder is outside.
