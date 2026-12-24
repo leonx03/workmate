@@ -126,6 +126,14 @@ func (a *App) preparing() []string {
 	return slices.Collect(maps.Keys(a.works.last))
 }
 
+// working lists the sessions that would notice it if they were stopped now,
+// each once and always in the same order.
+func (a *App) working() []string {
+	all := append(a.preparing(), slices.DeleteFunc(a.opt.Agent.Live(), func(id string) bool { return !a.opt.Agent.Working(id) })...)
+	slices.Sort(all)
+	return slices.Compact(all)
+}
+
 // halting takes a message back that is on its way to an agent.
 type halting struct {
 	session string
