@@ -141,7 +141,7 @@ A person still decides on:
 2. Reading or writing outside the folder of the session, in a folder below with rules of its own, and private files.
 3. Rights, skills and instructions, whether an account or model may work here, and what a private session wants to tell others, also as a memory.
 4. Another computer, and starting a session with less of a wall.
-5. Directly on the computer, a command that looks risky: deleting folders, except [some of its own](#deleting-in-auto-mode); moving a folder that is not surely its own; throwing away work that is not committed, in your own folder; pushing by force or from your own folder; the rights of an administrator; settings of the system; something from the internet straight into a shell; publishing; and signing in to another machine.
+5. Directly on the computer, a command that looks risky: deleting folders, except [some of its own](#deleting-in-auto-mode); moving a folder that is not surely its own; throwing away work that is not committed, in your own folder or in another one than the session's copy, and repositories in that; pushing by force or from your own folder; the rights of an administrator; settings of the system; something from the internet straight into a shell; publishing; and signing in to another machine.
 
 Auto mode gives more rights, so it is switched on in the window of that computer only. Any device can switch it off, and that counts at once. A session shows that it is in auto mode. It stays on until a person switches it off: a restart, another rule or a message from another session does not change it.
 

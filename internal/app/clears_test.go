@@ -227,6 +227,15 @@ func TestANameIsAsOnTheDisk(t *testing.T) {
 	x.in(x.copy, wire.Asks, true, "Remove-Item -Recurse -Force BUILD")
 }
 
+// In its own copy a session may throw away what is not committed, but not that
+// of others.
+func TestThrowingAwayWorkElsewhereAsks(t *testing.T) {
+	x := newClearing(t)
+	x.goes("git reset --hard", "git clean -fd", "git checkout -- .", "git fetch; git reset --hard $x", "cd "+slash(x.copy)+" && git reset --hard", "git -C sub checkout -- .")
+	x.asks("git -C /opt/x reset --hard", "git -C/opt/x clean -fd", "cd /opt/x && git clean -fdx", "cd $x; git reset --hard", "git --git-dir=/opt/x/.git --work-tree=/opt/x checkout -- .", "GIT_DIR=/opt/x/.git git reset --hard", "git clean -ffd", "git clean -fdxf", "git clean -f -d -f", "git clean --force -d --force")
+	x.in("/opt/x", wire.Asks, false, "git reset --hard", "git clean -fd")
+}
+
 // What is moved into the copy would go with the next deletion.
 func TestMovingTheWorkOfOthersAsks(t *testing.T) {
 	x := newClearing(t)

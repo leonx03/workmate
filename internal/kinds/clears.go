@@ -22,6 +22,9 @@ var (
 		`=-[a-z]*r[a-z]*\b.*\brm\b|(?:^|[;&|({\n])\s*\$\{?\w+\}?\s+-[rf]+\b`)
 	moving = regexp.MustCompile(`(?is)` + begins + `(?:mv|move-item)(?:\.exe)?\s|(?:^|[;&|({\n])\s*(?:mi|move)\s|\bshutil\.move\b|\bos\.renames?\b|\brename(?:Sync)?\(|\bdirectory\]::move|\.moveto\(|\brobocopy\b.*/mov|--remove-source-files\b`)
 
+	away  = regexp.MustCompile(`(?i)` + begins + `(?:cd|chdir|sl|pushd|set-location|push-location)\s|\s-C|--git-dir|--work-tree|\bGIT_(?:DIR|WORK_TREE)\b`)
+	twice = regexp.MustCompile(`\bclean\b[^;&|]*\s(?:-\w*f\w*f|(?:-\w*f\w*|--force)\s[^;&|]*(?:-\w*f|--force))`)
+
 	glued = regexp.MustCompile("\\\\\r?\n|['\"\\\\`]")
 	texts = regexp.MustCompile(`'[^']*'|"[^"]*"`)
 )
@@ -37,6 +40,12 @@ func looks(r *regexp.Regexp, command string) bool {
 // only, so a command can hide it.
 func Deletes(command string) bool { return looks(deletes, command) }
 func Takes(command string) bool   { return looks(moving, command) }
+
+// Elsewhere reports whether a command that throws away work can do so in another
+// folder than where it begins, and LosesRepos whether git would delete whole
+// repositories with it.
+func Elsewhere(command string) bool  { return looks(away, command) }
+func LosesRepos(command string) bool { return looks(twice, command) }
 
 // first gives the programs up to the first thing that ends a command, with the
 // pipes between them, that sign, and what comes after it. It is not ok if there
