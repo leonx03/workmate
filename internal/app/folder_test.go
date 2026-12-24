@@ -250,3 +250,27 @@ func TestPuttingBackTheSetupKeepsAFolderWhoseDiskIsAway(t *testing.T) {
 		t.Error("a folder that nobody can look at was linked")
 	}
 }
+
+// A session can be deleted on a phone while its computer is off. What it waited
+// for then has no one to answer it, and may not hold the folder.
+func TestADeletedSessionDoesNotHoldItsFolder(t *testing.T) {
+	m := newMemoryTest(t, 16<<30)
+	m.cfg.Folders[0].Who["default"] = wire.Rule{Use: wire.Asks}
+	dir := m.Config().Folders[0].Path
+	defer m.halt("session1") // so that a failure ends too
+	m.say(t.Context(), "session1", "think")
+	m.say(t.Context(), "session1", "think again")
+	m.until("the question", func() bool { return m.has("session1", wire.Ask) })
+	m.do(t.Context(), wire.Command{Type: wire.Forget, Session: "session1", ID: "session1"})
+	for end := time.Now().Add(5 * time.Second); len(m.preparing()) > 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("cleaning up waits for an answer that cannot come")
+		}
+	}
+	if m.works.get("session1").Folder != "" || len(m.opt.Agent.Live()) != 0 {
+		t.Error("the deleted session is still there")
+	}
+	if err := m.ChangeHere(wire.Change{Folder: dir, What: wire.Link, To: wire.No}); err != nil {
+		t.Error(err)
+	}
+}
