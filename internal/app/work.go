@@ -49,6 +49,7 @@ type work struct {
 	Made     []wire.PR `json:"made,omitempty"`     // pull requests it made with gh; only the place
 	PRs      []wire.PR `json:"prs,omitempty"`
 	Active   int64     `json:"active,omitempty"` // Unix milliseconds
+	Added    bool      `json:"added,omitempty"`  // a person added files to a message
 
 	Model  string            `json:"model,omitempty"`
 	Seen   map[string]string `json:"seen,omitempty"`   // files of such a folder that somebody else changed, as a hash
@@ -203,6 +204,23 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 			b, job.Folder, err = a.openBox(ctx, c, job)
 		} else if running := a.boxOf(c.Session); running != nil {
 			err = running.Give(ctx, job.Files)
+		}
+		if err == nil && job.Boxed && len(c.Files) > 0 && b == nil && a.boxOf(c.Session) == nil { // it stopped just now
+			b, job.Folder, err = a.openBox(ctx, c, job)
+		}
+		if err == nil {
+			in := b
+			if in == nil {
+				in = a.boxOf(c.Session)
+			}
+			var done func()
+			job.Added, done, err = a.bringAdded(ctx, c, in)
+			defer done()
+		}
+		if err == nil && a.works.get(c.Session).Added {
+			if job.Earlier = boxShared; !job.Boxed {
+				job.Earlier, err = takenAt(c.Folder, c.Session)
+			}
 		}
 		if err == nil {
 			if err = ctx.Err(); err == nil {

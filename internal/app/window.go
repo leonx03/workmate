@@ -198,9 +198,9 @@ func (a *App) Window(d Desktop) http.Handler {
 		fail(w, a.SetFar(q.On))
 	})
 	mux.HandleFunc("POST /app/file", func(w http.ResponseWriter, r *http.Request) {
-		var q struct{ ID, Name string }
+		var q struct{ Session, ID, Name string }
 		json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q)
-		path, err := a.saveFile(r.Context(), q.ID, q.Name)
+		path, err := a.saveFile(r.Context(), q.Session, q.ID, q.Name)
 		if err != nil {
 			fail(w, err)
 			return

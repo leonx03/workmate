@@ -115,6 +115,8 @@ type Job struct {
 	Box          Place             // that sandbox, if the agent has to start; Send takes it over
 	Room         wire.Room         // when to summarise
 	Local        bool              // the work stays on this computer: no push, no GitHub
+	Added        []File            // files that came with the message
+	Earlier      string            // the folder with those of earlier messages, if there are any
 	Hidden       []string          // files and folders inside this one that the agent may not read
 	Since        time.Time         // when the message came in, to measure from
 }
@@ -176,6 +178,7 @@ type question struct {
 
 type turn struct {
 	text, model, effort string
+	images              []string // as data URLs, for an agent that cannot open them itself
 	room                wire.Room
 	compact             bool      // make a summary; text says what must stay
 	own                 bool      // Workmate itself wants that, so nobody waits for its end
@@ -289,7 +292,14 @@ func (h *Host) Live() []string {
 
 // Send gives a message to the agent of a session and starts it if needed.
 func (h *Host) Send(j Job, text string) error {
-	return h.give(j, turn{text: text, model: j.Model, effort: j.Effort, room: j.Room, since: j.Since})
+	text, images, err := j.withFiles(text)
+	if err != nil {
+		if j.Box != nil {
+			j.Box.Close()
+		}
+		return err
+	}
+	return h.give(j, turn{text: text, images: images, model: j.Model, effort: j.Effort, room: j.Room, since: j.Since})
 }
 
 func (h *Host) give(j Job, t turn) error {
@@ -338,7 +348,11 @@ func (h *Host) give(j Job, t turn) error {
 	}
 	h.all[j.Session] = r
 	if j.Conversation == "" && j.History != "" {
-		t.text = "This conversation began with another model. This is what was said so far:\n\n" + j.History + "\n\n---\n\nThe new message:\n\n" + t.text
+		said := j.History
+		if j.Earlier != "" {
+			said += "\n\n(The files that were added earlier are in " + j.Earlier + ", each in a folder of its own.)"
+		}
+		t.text = "This conversation began with another model. This is what was said so far:\n\n" + said + "\n\n---\n\nThe new message:\n\n" + t.text
 	}
 	return r.say(t)
 }
@@ -447,6 +461,7 @@ func (r *run) startLocked(t turn) error {
 		return err
 	}
 	r.now, r.over = t, false
+	r.now.images = nil // they are large, and an agent can rest for long
 	r.turns, r.began = 1, time.Now()
 	if r.idle != nil {
 		r.idle.Stop()
@@ -474,6 +489,7 @@ func (r *run) finish(problem string, emit func(wire.Event)) {
 		r.now = r.queue[0]
 		r.measure(r.now)
 		r.p.begin(r.now) // if this fails, the agent is gone and read says so
+		r.now.images = nil
 		r.queue = r.queue[1:]
 	}
 	r.mu.Unlock()

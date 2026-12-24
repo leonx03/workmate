@@ -6,12 +6,10 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -32,12 +30,13 @@ const (
 // name of its own.
 type files struct {
 	dir  string
+	one  int64 // the most in one file
 	mu   sync.Mutex
 	list []wire.File
 }
 
-func openFiles(dir string) (*files, error) {
-	f := &files{dir: dir}
+func openFiles(dir string, one int64) (*files, error) {
+	f := &files{dir: dir, one: one}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -106,6 +105,44 @@ func (f *files) find(folder, name string) int {
 	return slices.IndexFunc(f.list, func(x wire.File) bool { return x.Folder == folder && strings.EqualFold(x.Name, name) })
 }
 
+// write puts what is in a file on disk, or nothing of it.
+func (f *files) write(id string, from io.Reader) (int64, error) {
+	path := filepath.Join(f.dir, id)
+	out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return 0, err
+	}
+	size, err := io.Copy(out, io.LimitReader(from, f.one+1))
+	if err == nil {
+		err = out.Sync()
+	}
+	if err = errors.Join(err, out.Close()); err == nil && size > f.one {
+		err = f.tooLarge()
+	}
+	if err != nil {
+		os.Remove(path)
+	}
+	return size, err
+}
+
+func (f *files) tooLarge() error {
+	return errFile(fmt.Sprintf("this file is larger than %d MB", f.one>>20))
+}
+
+// fits says whether there is room for one more beside those in a list.
+func (f *files) fits(list []wire.File, size int64) error {
+	for _, y := range list {
+		size += y.Size
+	}
+	if size <= maxFiles {
+		return nil
+	}
+	if f.one == maxFile {
+		return errFile("the shared files take 10 GB, and that is the most; delete some first")
+	}
+	return errFile("the files in messages take 10 GB, and that is the most; delete some sessions first")
+}
+
 // put keeps a file. A session only replaces a file that it made itself. With
 // beside, a name that is taken gets a number.
 func (f *files) put(x wire.File, beside bool, from io.Reader) (wire.File, error) {
@@ -113,35 +150,20 @@ func (f *files) put(x wire.File, beside bool, from io.Reader) (wire.File, error)
 		return x, err
 	}
 	x.ID, x.At = store.NewID(), time.Now().UnixMilli()
-	path := filepath.Join(f.dir, x.ID)
-	out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
+	var err error
+	if x.Size, err = f.write(x.ID, from); err != nil {
 		return x, err
 	}
 	kept := false
 	defer func() {
 		if !kept {
-			os.Remove(path)
+			os.Remove(filepath.Join(f.dir, x.ID))
 		}
 	}()
-	x.Size, err = io.Copy(out, io.LimitReader(from, maxFile+1))
-	if err == nil {
-		err = out.Sync()
-	}
-	if err = errors.Join(err, out.Close()); err != nil {
-		return x, err
-	}
-	if x.Size > maxFile {
-		return x, errFile("this file is larger than 100 MB")
-	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	total := x.Size
-	for _, y := range f.list {
-		total += y.Size
-	}
-	if total > maxFiles {
-		return x, errFile("the shared files take 10 GB, and that is the most; delete some first")
+	if err := f.fits(f.list, x.Size); err != nil {
+		return x, err
 	}
 	list := slices.Clone(f.list)
 	old := ""
@@ -182,23 +204,7 @@ func (f *files) remove(id string) (bool, error) {
 	return true, nil
 }
 
-// send gives a file, always as a download: it may be a page that an agent made.
-func (s *Server) send(w http.ResponseWriter, x wire.File) {
-	f, err := os.Open(filepath.Join(s.files.dir, x.ID))
-	if err != nil {
-		http.Error(w, "this file is gone", http.StatusNotFound)
-		return
-	}
-	defer f.Close()
-	h := w.Header()
-	h.Set("Content-Type", "application/octet-stream")
-	h.Set("Content-Length", strconv.FormatInt(x.Size, 10))
-	h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": x.Name}))
-	h.Set("Content-Security-Policy", "sandbox")
-	h.Set("Cache-Control", "no-store")
-	http.NewResponseController(w).SetWriteDeadline(time.Now().Add(fileTime))
-	io.Copy(w, f)
-}
+func (s *Server) send(w http.ResponseWriter, x wire.File) { s.sendFrom(s.files, w, x) }
 
 func (s *Server) kept(w http.ResponseWriter, x wire.File, err error) {
 	var bad errFile
