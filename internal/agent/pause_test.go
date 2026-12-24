@@ -344,3 +344,39 @@ func TestAToolThatAsksDidNothingYet(t *testing.T) {
 	x.r.asks["workmate-1"] = question{done: make(chan said, 1)}
 	x.want("it asks")
 }
+
+// Claude Code asks for the steps of a helper inside a helper, but never says how
+// they went. The lines are as version 2.1.357 writes them.
+func TestAHelperInsideAHelper(t *testing.T) {
+	x := newHeld(t, wire.Claude, wire.Yes)
+	by := func(l, helper string) string { // the hook and the question name the helper
+		return strings.NewReplacer(`"input":{"tool_name"`, `"input":{"agent_id":"`+helper+`","tool_name"`, `"subtype":"can_use_tool"`, `"subtype":"can_use_tool","agent_id":"`+helper+`"`).Replace(l)
+	}
+	const look = `{"prompt":"look"}`
+	x.says(use("1", "Agent", look), hooked("1", "Agent", look), mayI("1", "Agent", look),
+		`{"type":"system","subtype":"task_started","task_id":"a","tool_use_id":"1","task_type":"local_agent","description":"look","is_backgrounded":false,"spawn_depth":1}`,
+		by(hooked("2", "Agent", look), "a"), by(mayI("2", "Agent", look), "a"),
+		`{"type":"system","subtype":"task_started","task_id":"b","tool_use_id":"2","task_type":"local_agent","description":"look","is_backgrounded":false,"spawn_depth":2,"parent_task_id":"a"}`,
+		by(hooked("3", "Bash", makeIt), "b"), by(mayI("3", "Bash", makeIt), "b"))
+	x.want("all of it is one piece of long work", "helper a")
+	x.h.Thinks = time.Nanosecond
+	x.h.Pause()
+	x.says(`{"type":"system","subtype":"task_updated","task_id":"b","patch":{"status":"completed"}}`, `{"type":"system","subtype":"task_notification","task_id":"b","tool_use_id":"2","status":"completed"}`)
+	x.want("the outer one goes on", "helper a")
+	x.says(result("2"))
+	if len(x.r.pause.steps) != 1 {
+		t.Errorf("steps of the inner helper are still open: %v", x.r.pause.steps)
+	}
+	ends := 0
+	for _, ev := range x.events {
+		if ev.Kind == wire.Result && ev.ID == "3" {
+			ends++
+		}
+	}
+	if ends != 1 {
+		t.Errorf("the page hears %d times that the step ended", ends)
+	}
+	x.want("the outer one goes on", "helper a")
+	x.says(`{"type":"system","subtype":"task_notification","task_id":"a","tool_use_id":"1","status":"completed"}`, result("1"))
+	x.want("a safe point")
+}

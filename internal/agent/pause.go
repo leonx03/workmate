@@ -55,6 +55,7 @@ type step struct {
 	since          time.Time
 	state          int
 	parent         string // the use of the tool that started the helper it is of
+	helper         string // that helper itself, as a task
 }
 
 // task is something of which Claude Code itself says that it goes on.
@@ -326,7 +327,7 @@ func (r *run) long() (out []wire.Step) {
 	}
 	for _, x := range p.steps {
 		switch {
-		case x.tool == subagentTool && x.state == stepGoes && !uses[x.id]:
+		case x.tool == subagentTool && x.state == stepGoes && !uses[x.id] && !p.of(x.parent) && p.tasks[x.helper] == nil:
 			add(x.id, wire.StepHelper, x.tool, x.text, x.since, time.Time{})
 		case r.behind(x):
 			add(x.id, wire.StepBackground, x.tool, x.text, x.since, time.Time{})
@@ -350,7 +351,7 @@ func (r *run) behind(x *step) bool {
 func (r *run) going() (out []wire.Step) {
 	p, own, asking := &r.pause, []wire.Step{}, 0
 	for _, x := range p.steps {
-		if x.state != stepGoes || wire.Reads(x.tool) || x.tool == subagentTool || r.behind(x) || p.of(x.parent) {
+		if x.state != stepGoes || wire.Reads(x.tool) || x.tool == subagentTool || r.behind(x) || p.of(x.parent) || p.tasks[x.helper] != nil {
 			continue
 		}
 		s := wire.Step{ID: x.id, Session: r.session, Kind: wire.StepRuns, Tool: x.tool, Text: x.text, Since: x.since.UnixMilli()}
@@ -625,6 +626,7 @@ func (c *claude) hook(l line, emit func(wire.Event)) {
 		Dir   string          `json:"cwd"`
 		Tool  string          `json:"tool_name"`
 		Input json.RawMessage `json:"tool_input"`
+		Agent string          `json:"agent_id"`
 	}
 	if l.Request.Hook == where && json.Unmarshal(l.Request.Input, &in) == nil && id != "" {
 		if r.box == nil && slices.Contains([]string{"Bash", "PowerShell", "Monitor"}, in.Tool) && filepath.IsAbs(in.Dir) {
@@ -635,6 +637,7 @@ func (c *claude) hook(l line, emit func(wire.Event)) {
 		}
 		if in.Tool != "" {
 			c.show(id, in.Tool, in.Input, emit)
+			r.of(id, in.Agent)
 		}
 	}
 	out := map[string]any{}
@@ -663,14 +666,31 @@ type taskLine struct {
 	Tasks []taskLine `json:"tasks"`
 }
 
+// of keeps which helper a step belongs to.
+func (r *run) of(id, helper string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if x := r.pause.steps[id]; x != nil && helper != "" {
+		x.helper = helper
+	}
+}
+
 // tasks follows what goes on beside the conversation.
-func (c *claude) tasks(subtype string, raw []byte) {
+func (c *claude) tasks(subtype string, raw []byte, emit func(wire.Event)) {
 	if !strings.HasPrefix(subtype, "task_") && subtype != "background_tasks_changed" {
 		return
 	}
 	var l taskLine
 	json.Unmarshal(raw, &l)
 	r := c.r
+	var over []string // steps of a helper that ended
+	good := cmp.Or(l.Status, l.Patch.Status) == "completed"
+	defer func() { // without the lock
+		for _, id := range over {
+			delete(c.shells, id)
+			emit(wire.Event{Kind: wire.Result, ID: id, OK: good, Text: "The helper that did this has ended. It did not say how this step went."})
+		}
+	}()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	p, now := &r.pause, time.Now()
@@ -698,7 +718,7 @@ func (c *claude) tasks(subtype string, raw []byte) {
 		}
 	case "task_updated", "task_notification":
 		if slices.Contains([]string{"completed", "failed", "killed", "stopped"}, cmp.Or(l.Status, l.Patch.Status)) {
-			p.gone(l.ID)
+			over = p.gone(l.ID)
 		} else if t := p.tasks[l.ID]; t != nil {
 			t.behind, t.sign = t.behind || l.Patch.Behind, now
 		}
@@ -710,18 +730,26 @@ func (c *claude) tasks(subtype string, raw []byte) {
 		}
 		for id, t := range p.tasks {
 			if t.behind && !is[id] {
-				p.gone(id)
+				over = append(over, p.gone(id)...)
 			}
 		}
 	}
 }
 
-// gone forgets a task, and with a helper the steps that it had.
-func (p *pausing) gone(id string) {
-	if t := p.tasks[id]; t != nil {
-		delete(p.tasks, id)
-		maps.DeleteFunc(p.steps, func(_ string, x *step) bool { return t.use != "" && x.parent == t.use })
+// gone forgets a task, and lists the steps of a helper that have no result. Claude
+// Code does not send those of a helper inside a helper, so they count as ended.
+func (p *pausing) gone(id string) (over []string) {
+	t := p.tasks[id]
+	if t == nil {
+		return nil
 	}
+	delete(p.tasks, id)
+	for _, x := range p.steps {
+		if x.helper == id || t.use != "" && x.parent == t.use {
+			over = append(over, x.id)
+		}
+	}
+	return over
 }
 
 // ---- Codex ----

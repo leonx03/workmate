@@ -209,6 +209,7 @@ type line struct {
 		Subtype string          `json:"subtype"`
 		Tool    string          `json:"tool_name"`
 		ToolID  string          `json:"tool_use_id"`
+		Helper  string          `json:"agent_id"` // that asks, if it is not the agent itself
 		Hook    string          `json:"callback_id"`
 		Input   json.RawMessage `json:"input"`
 		Message json.RawMessage `json:"message"`
@@ -295,7 +296,7 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 		if l.Subtype == "init" && c.greeted {
 			r.itself()
 		}
-		c.tasks(l.Subtype, raw)
+		c.tasks(l.Subtype, raw, emit)
 		// Claude Code can put any tool in the background by itself.
 		c.behind = c.behind || l.Subtype == "task_started" && string(l.Behind) == "true" || l.Subtype == "background_tasks_changed" && len(l.Tasks) > len("[]")
 		c.system(l, raw, emit)
@@ -380,6 +381,7 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 		return
 	}
 	c.show(l.Request.ToolID, l.Request.Tool, l.Request.Input, emit)
+	r.of(l.Request.ToolID, l.Request.Helper)
 	again := func() { c.ask(l, emit) }
 	if l.Request.Tool == subagentTool {
 		if r.hold(l.RequestID, l.Request.ToolID, again) {
