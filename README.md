@@ -53,6 +53,8 @@ Once a linked device has opened the page on https, browsers that open it by name
 
 `go test ./...` takes seconds. `go test -tags check -v ./check` tries everything together: the server in its container, the app, Claude Code and a phone, on a made-up network with a fake model. It also lets the agents try to get out of the sandbox.
 
+No Go on the computer? `sh check/go.sh 'go test ./internal/...'` runs it in a container. Its caches are Docker volumes on disk and nothing goes to `/tmp`, which is memory on many Linux systems.
+
 ## Read more
 
 - [The plan](docs/plan.md): how it works, what comes first and what is not proven yet
