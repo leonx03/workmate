@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -942,5 +943,70 @@ func TestAnOldWordDoesNotCount(t *testing.T) {
 	c.press(c.id, wire.DeskResume)
 	if got := get(t, out); !got.ok {
 		t.Errorf("%+v", got)
+	}
+}
+
+// quits ends the app while its window gives no answer any more, as it does once
+// it is gone. It returns how often the window was still asked something.
+func (c *deskCase) quits(first func()) int {
+	c.t.Helper()
+	gone, asked := make(chan struct{}), atomic.Int32{}
+	c.t.Cleanup(func() { close(gone) })
+	c.a.Window(Desktop{LoginURL: func() string { return "" }, Shield: func(bool) { asked.Add(1); <-gone }})
+	first()
+	ended := make(chan struct{})
+	go func() { c.stop(); close(ended) }()
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		c.t.Fatalf("it does not quit; agents at work: %v", c.a.opt.Agent.Live())
+	}
+	if n := c.a.opt.Agent.Live(); len(n) != 0 || c.m.running() != 0 {
+		c.t.Errorf("after the end: agents %v, %d drivers", n, c.m.running())
+	}
+	return int(asked.Load())
+}
+
+// TestQuitDuringATask: after the end of the window nobody reads what it is asked.
+func TestQuitDuringATask(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 10)
+	if n := c.quits(func() {}); n != 0 {
+		t.Errorf("the window was asked %d times", n)
+	}
+}
+
+// TestQuitWhileTheConnectionWaitsForTheWindow: a right that is taken away on a
+// phone ends the task, and that asked the window something just before.
+func TestQuitWhileTheConnectionWaitsForTheWindow(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 10)
+	pc := c.srv.Devices()[slices.IndexFunc(c.srv.Devices(), func(d wire.Device) bool { return d.Name == "pc" })].ID
+	c.quits(func() {
+		if code, text := c.do(c.phone, "POST", "/api/folders", map[string]string{"computer": pc, "folder": c.dir, "account": "c", "what": wire.Desk, "to": wire.No}, nil); code != 204 {
+			t.Fatal(code, text)
+		}
+		eventually(t, "DeskDive closed", func() bool { return c.m.running() == 0 })
+	})
+}
+
+// TestNothingAsksTheWindowAfterQuit: the time that ends just then, and a task
+// that a person approved a moment too late.
+func TestNothingAsksTheWindowAfterQuit(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 10)
+	if n := c.quits(func() {
+		c.a.Quit()
+		c.a.endTask(c.a.desks.of(c.id), wire.DeskOver, timeUp)
+		out := c.use(c.id, map[string]any{"do": "start", "program": "notes", "task": "go on"})
+		q := c.ask(c.phone, c.id, 2)
+		if code, text := c.answer(c.phone, c.id, q.ID, true); code != 204 {
+			t.Fatal(code, text)
+		}
+		if got := get(t, out); got.ok || c.m.running() != 0 {
+			t.Errorf("it starts while Workmate quits: %+v", got)
+		}
+	}); n != 0 {
+		t.Errorf("the window was asked %d times", n)
 	}
 }

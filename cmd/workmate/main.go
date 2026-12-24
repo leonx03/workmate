@@ -100,7 +100,7 @@ func run() error {
 	})
 	menu := ui.NewMenu()
 	menu.Add("Open Workmate").OnClick(func(*application.Context) { show() })
-	menu.Add("Quit").OnClick(func(*application.Context) { quitting.Store(true); ui.Quit() })
+	menu.Add("Quit").OnClick(func(*application.Context) { quitting.Store(true); core.Quit(); ui.Quit() })
 	tray := ui.SystemTray.New()
 	tray.SetIcon(icon)
 	tray.SetTooltip("Workmate")
@@ -111,6 +111,7 @@ func run() error {
 		measure(started, ui)
 	}
 	err = ui.Run()
+	core.Quit() // it can also end without the tray
 	cancel()
 	<-done
 	return err

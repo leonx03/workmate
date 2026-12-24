@@ -74,9 +74,11 @@ func (d realDesk) Now() time.Time                            { return time.Now()
 
 // desks keeps who uses the desktop. One session at a time does.
 type desks struct {
-	on   atomic.Int32 // drivers that run, or are about to
-	run  sync.Mutex   // held from the start of a driver until it is closed, so that there are never two
-	veil sync.Mutex   // held while the window hides itself from pictures or shows itself
+	on   atomic.Int32  // drivers that run, or are about to
+	run  sync.Mutex    // held from the start of a driver until it is closed, so that there are never two
+	veil sync.Mutex    // held while the window hides itself from pictures or shows itself
+	quit chan struct{} // closed once Workmate quits; the window gives no answer any more then
+	once sync.Once
 
 	mu     sync.Mutex
 	shield func(on bool) // of the window, once there is one
@@ -349,10 +351,36 @@ func (a *App) guard(by int32) {
 	d.mu.Lock()
 	f := d.shield
 	d.mu.Unlock()
-	if f != nil {
+	if f == nil || a.quitting() {
+		return
+	}
+	// The window can be gone before it answers. Whoever waits for it then would
+	// wait for ever, so that ends with Quit.
+	told := make(chan struct{})
+	go func() {
+		defer close(told)
 		d.veil.Lock() // one at a time, so that the last one tells how it is
-		f(d.on.Load() > 0)
-		d.veil.Unlock()
+		defer d.veil.Unlock()
+		if !a.quitting() {
+			f(d.on.Load() > 0)
+		}
+	}()
+	select {
+	case <-told:
+	case <-d.quit:
+	}
+}
+
+// Quit says that Workmate is about to end. From here on the window is asked
+// nothing, and nobody waits for what it was asked before.
+func (a *App) Quit() { a.desks.once.Do(func() { close(a.desks.quit) }) }
+
+func (a *App) quitting() bool {
+	select {
+	case <-a.desks.quit:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -744,7 +772,11 @@ func (a *App) drive(t *task) (DeskDriver, context.Context, error) {
 	t.mu.Unlock()
 	a.desks.run.Lock()
 	a.guard(1)
-	x, err := a.opt.Desk.Start(ctx)
+	var x DeskDriver
+	err := errors.New(closedNow)
+	if !a.quitting() { // else the window may still be in the pictures
+		x, err = a.opt.Desk.Start(ctx)
+	}
 	if err != nil {
 		a.desks.run.Unlock()
 		a.guard(-1)

@@ -129,7 +129,7 @@ func Open(opt Options) (*App, error) {
 		opt.Desk = realDesk{filepath.Join(opt.Dir, "deskdive")}
 	}
 	a := &App{opt: opt, link: Connecting, down: time.Now(), journal: journal{path: filepath.Join(opt.Dir, "workmate.log")}, taken: map[string]bool{}, held: held{all: map[string]bool{}}, lives: map[string]*liveFeed{}, asks: map[string]question{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}}
-	a.desks.waits, a.desks.views = map[string]*waiter{}, map[string]*view{}
+	a.desks.waits, a.desks.views, a.desks.quit = map[string]*waiter{}, map[string]*view{}, make(chan struct{})
 	b, err := os.ReadFile(filepath.Join(opt.Dir, "config.json"))
 	if err == nil {
 		err = json.Unmarshal(b, &a.cfg)
@@ -293,6 +293,7 @@ func pause(ctx context.Context, d time.Duration) {
 
 // Run keeps the app connected until ctx ends.
 func (a *App) Run(ctx context.Context) {
+	defer context.AfterFunc(ctx, a.Quit)() // the connection itself can wait for the window
 	var wg sync.WaitGroup
 	a.journal.write("start " + a.opt.Version)
 	defer a.journal.write("stop")
@@ -342,6 +343,7 @@ func (a *App) Run(ctx context.Context) {
 			pause(ctx, time.Second)
 		}
 	}
+	a.Quit()
 	a.works.pending.Wait()
 	a.closeDesk() // first, because ending the agents can take a moment
 	a.opt.Agent.Close()
