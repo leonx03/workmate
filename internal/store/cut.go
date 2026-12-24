@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"slices"
 
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -19,15 +20,18 @@ type begun struct {
 	last *begun     // what was cut off before this one, to go back to if no agent gets this
 	sure bool       // each step of it was kept before it happened
 	open map[string]string
+	halt bool // a person stopped it
 }
 
 func (s *session) begin(msg wire.Event, sure bool) {
+	halt := s.halts[CommandID(msg)]
+	delete(s.halts, CommandID(msg))
 	if s.turns > 0 { // from an older app: which step belongs to which message is not known
 		s.now.sure = false
 		return
 	}
 	was := s.cut
-	s.now, s.cut = &begun{msg: msg, text: msg.Text, seq: msg.Seq, sure: sure, last: was, open: map[string]string{}}, nil
+	s.now, s.cut = &begun{msg: msg, text: msg.Text, seq: msg.Seq, sure: sure, last: was, halt: halt, open: map[string]string{}}, nil
 	if msg.Cut != "" && was != nil {
 		s.now.text, s.now.seq, s.now.said = was.text, was.seq, was.said
 	}
@@ -52,7 +56,7 @@ func (s *session) follow(ev wire.Event) {
 // end comes before the count of the turns goes down.
 func (s *session) end(ev wire.Event) {
 	if ev.Kind == wire.Stopped {
-		if ev.Cut != "" && s.now != nil && s.now.msg.Kind == wire.User {
+		if ev.Cut != "" && s.now != nil && s.now.msg.Kind == wire.User && !s.now.halt {
 			s.cut, s.now.last = s.now, nil
 		} else if ev.Cut == "" && s.now != nil && !s.now.sure && !s.now.did {
 			// Refused, for example because the rights changed. What was cut off
@@ -61,7 +65,7 @@ func (s *session) end(ev wire.Event) {
 		}
 		s.now, s.behind = nil, false // with the agent went what it began
 	} else if s.turns > 1 {
-		s.now.sure = false
+		s.now.sure, s.now.halt = false, false
 	} else {
 		s.now = nil
 	}
@@ -90,13 +94,81 @@ func (s *Store) CutOff(id, why string) ([]wire.Event, error) {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	evs := []wire.Event{{Kind: wire.Stopped, Text: why}}
-	if now := ses.now; now != nil && now.msg.Kind == wire.User {
+	if now := ses.now; now != nil && now.msg.Kind == wire.User && !now.halt {
 		evs[0].Cut = wire.CutOff
 		if ses.loose() {
 			evs[0].Cut = wire.CutOpen
 		} else if again := now.msg.Cut != "" && now.msg.By == wire.Self; !again && !ses.sum.Archived {
 			evs = append(evs, now.goOn(wire.Self, wire.CutOff))
 		}
+	}
+	return ses.addLocked(evs)
+}
+
+// stop is about the turn that goes on, or else about the messages that no agent
+// has yet.
+func (s *session) stop() {
+	if s.turns > 0 && s.now != nil {
+		s.now.halt = true
+		return
+	}
+	for _, p := range s.pending {
+		if ForAgent(p.Kind) {
+			if s.halts == nil {
+				s.halts = map[string]bool{}
+			}
+			s.halts[CommandID(p)] = true
+		}
+	}
+}
+
+// Halt keeps that a person stopped what a session does, if it does something
+// that was not stopped yet.
+func (s *Store) Halt(id, by string) ([]wire.Event, error) {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil, err
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if ses.turns > 0 {
+		if ses.now == nil || ses.now.halt {
+			return nil, nil
+		}
+	} else if !slices.ContainsFunc(ses.pending, func(p wire.Event) bool { return ForAgent(p.Kind) && !ses.halts[CommandID(p)] }) {
+		return nil, nil
+	}
+	return ses.addLocked([]wire.Event{{Kind: wire.Halt, By: by}})
+}
+
+// Halting reports whether something was stopped of which the end did not come.
+func (s *Store) Halting(id string) bool {
+	ses, err := s.get(id)
+	if err != nil {
+		return false
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return len(ses.halts) > 0 || ses.now != nil && ses.now.halt
+}
+
+// Settle ends the messages that a person stopped, when their computer does not
+// have them any more.
+func (s *Store) Settle(id string) ([]wire.Event, error) {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil, err
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	var evs []wire.Event
+	for _, p := range ses.pending {
+		if name := CommandID(p); ses.halts[name] {
+			evs = append(evs, wire.Event{Kind: wire.Got, ID: name}, wire.Event{Kind: wire.Done})
+		}
+	}
+	if evs == nil {
+		return nil, nil
 	}
 	return ses.addLocked(evs)
 }
@@ -143,5 +215,9 @@ func (b *begun) goOn(by, cut string) wire.Event {
 		text += "\n\nYou had just got this message:\n\n" + b.text
 	}
 	m := b.msg
-	return wire.Event{Kind: wire.User, ID: NewID(), Text: text, By: by, Cut: cut, Account: m.Account, Model: m.Model, Effort: m.Effort, Auto: m.Auto, Own: m.Own}
+	ev := wire.Event{Kind: wire.User, ID: NewID(), Text: text, By: by, Cut: cut, Account: m.Account, Model: m.Model, Effort: m.Effort, Auto: m.Auto, Own: m.Own}
+	if !b.said {
+		ev.Files = m.Files // the agent did not see those either
+	}
+	return ev
 }

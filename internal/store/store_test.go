@@ -202,7 +202,7 @@ func TestDeletedStaysDeleted(t *testing.T) {
 		t.Error("another computer spoke for it")
 	}
 	s.Forgotten(id, "pc")
-	if files, _ := filepath.Glob(filepath.Join(dir, "*")); len(open(t, dir).Deleted("pc")) != 0 || len(files) != 0 {
+	if files, _ := filepath.Glob(filepath.Join(dir, "*")); len(open(t, dir).Deleted("pc")) != 0 || len(files) != 1 || filepath.Base(files[0]) != "reports.json" {
 		t.Errorf("left behind: %q", files)
 	}
 }
@@ -335,5 +335,56 @@ func TestARefusalKeepsTheCut(t *testing.T) {
 	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(on[0]), OK: true}, wire.Event{Kind: wire.Text, Text: "a"}, wire.Event{Kind: wire.Stopped})
 	if sum, _ := s.Session(id); sum.Cut {
 		t.Error("what a person stopped can go on")
+	}
+}
+
+// A stop counts from the moment that the server has it, also when the app is
+// gone before it did anything with that.
+func TestAStopSurvivesACrash(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x"}, "one", "me")
+	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true})
+	if got, err := s.Halt(id, "me"); err != nil || len(got) != 1 {
+		t.Fatal(got, err)
+	}
+	if got, _ := s.Halt(id, "me"); got != nil {
+		t.Error("it is kept twice")
+	}
+	s = open(t, dir)
+	if !s.Halting(id) {
+		t.Error("the stop is gone")
+	}
+	if got, err := s.CutOff(id, "restarted"); err != nil || len(got) != 1 || got[0].Cut != "" || s.Halting(id) {
+		t.Errorf("%+v %v", got, err)
+	}
+
+	// Before its turn, the message itself is stopped, and not a later one.
+	s.Append(id, wire.Event{Kind: wire.User, ID: "two"})
+	s.Halt(id, "me")
+	s.Append(id, wire.Event{Kind: wire.User, ID: "three"})
+	s = open(t, dir)
+	if _, err := s.Settle(id); err != nil {
+		t.Fatal(err)
+	}
+	if p := s.Pending(id); len(p) != 1 || p[0].ID != "three" || s.Halting(id) {
+		t.Errorf("%+v", p)
+	}
+}
+
+// The files of a message come along when its turn goes on before the agent did
+// anything, and not after that.
+func TestACutTurnKeepsItsFiles(t *testing.T) {
+	for _, did := range []bool{false, true} {
+		s := open(t, t.TempDir())
+		id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x"}, "one", "me", wire.File{ID: "f", Name: "a.png"})
+		s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true})
+		if did {
+			s.Append(id, wire.Event{Kind: wire.Text, Text: "a"})
+		}
+		got, err := s.CutOff(id, "restarted")
+		if err != nil || len(got) != 2 || len(got[1].Files) == 1 == did {
+			t.Errorf("%v: %+v %v", did, got, err)
+		}
 	}
 }

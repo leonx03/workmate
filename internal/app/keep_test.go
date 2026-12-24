@@ -76,9 +76,9 @@ func (k *keeper) begin(text string) {
 	k.t.Cleanup(func() {
 		if k.t.Failed() {
 			for _, ev := range k.events(k.phone, k.id) {
-				k.t.Logf("%s %s %q ok=%v", ev.Kind, ev.ID, ev.Text, ev.OK)
+				k.t.Logf("%s %s %s %q ok=%v", time.UnixMilli(ev.At).Format("05.000"), ev.Kind, ev.ID, ev.Text, ev.OK)
 			}
-			k.t.Logf("heard %q", k.heard())
+			k.t.Logf("heard %q, now %s", k.heard(), time.Now().Format("05.000"))
 		}
 	})
 }
@@ -372,5 +372,25 @@ func TestAStoppedTurnStaysStopped(t *testing.T) {
 	k.app.works.pending.Wait()
 	if s := k.last(wire.Stopped); s.Cut != "" || k.times(cutText) != 0 {
 		t.Errorf("%+v, heard %q", s, k.heard())
+	}
+}
+
+// When the app stops just as the agent gets a message, nobody stopped that turn.
+func TestAnAppThatStopsIsNoPerson(t *testing.T) {
+	k := newKeeper(t)
+	stopped := make(chan struct{})
+	begin := k.app.opt.Agent.Begin
+	k.app.opt.Agent.Begin = func(session, id string) error {
+		err := begin(session, id)
+		go func() { k.stopApp(); close(stopped) }()
+		time.Sleep(200 * time.Millisecond) // the app stops now
+		return err
+	}
+	k.begin("do half of it")
+	<-stopped
+	k.boot()
+	eventually(t, "it goes on by itself", func() bool { return k.times(cutText) == 1 })
+	if s := k.last(wire.Stopped); s.Cut != wire.CutOff {
+		t.Errorf("%+v", s)
 	}
 }

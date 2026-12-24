@@ -561,3 +561,36 @@ func TestThePageKnowsWhichOneItIs(t *testing.T) {
 		t.Errorf("%q, and the page begins with %.80s", me.Page, b)
 	}
 }
+
+// The app crashes after a person got the answer that it stops. Nothing of that
+// goes on, and an app that did not hear of the stop hears it again.
+func TestAStopIsKept(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("phone", "")
+	hello := wire.Hello{Accounts: []wire.Account{{ID: "a"}}, Folders: []string{"/x"}}
+	cmds, cut := n.connect("pc", "key", hello)
+	n.do("phone", "", "POST", "/api/sessions", map[string]string{"computer": pc, "folder": "/x", "account": "a", "text": "one"})
+	c := command(t, cmds)
+	n.do("pc", "key", "POST", "/api/app/events", []wire.Posted{{Session: c.Session, Event: wire.Event{Kind: wire.Got, ID: wire.User + ":" + c.ID, OK: true, Src: "r", N: 1}}})
+	if got := n.do("phone", "", "POST", "/api/sessions/"+c.Session+"/stop", nil); got != 204 {
+		t.Fatal(got)
+	}
+	cut()
+	hello.Live = []string{c.Session}
+	cmds, cut = n.connect("pc", "key", hello)
+	if got := command(t, cmds); got.Type != "stop" {
+		t.Errorf("%+v", got)
+	}
+	cut()
+	hello.Live = nil
+	_, cut = n.connect("pc", "key", hello)
+	defer cut()
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if s, _ := n.srv.store.Session(c.Session); s.State == wire.Failed && !s.Cut {
+			break
+		} else if time.Now().After(end) {
+			t.Fatalf("%+v", s)
+		}
+	}
+}

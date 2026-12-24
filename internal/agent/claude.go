@@ -78,7 +78,9 @@ type claude struct {
 	end          func()      // what waits for the size
 	asked        time.Time   // when it was last asked for the size in this turn
 
-	shown map[string]bool // the tools of this turn that the server heard of
+	shown  map[string]bool // the tools of this turn that the server heard of
+	shells map[string]bool // of those, the commands without a result
+	behind bool            // something went to the background since the last result
 }
 
 // show tells of a tool, once. That comes before the tool may do anything, so
@@ -91,12 +93,19 @@ func (c *claude) show(id, name string, input json.RawMessage, emit func(wire.Eve
 		c.shown = map[string]bool{}
 	}
 	c.shown[id] = true
+	if name == "Bash" || name == "PowerShell" {
+		if c.shells == nil {
+			c.shells = map[string]bool{}
+		}
+		c.shells[id] = true
+	}
 	var in struct {
-		Behind bool `json:"run_in_background"`
+		Behind  bool   `json:"run_in_background"`
+		Command string `json:"command"`
 	}
 	json.Unmarshal(input, &in)
 	// Workmate lets nobody run a subagent in the background; see waited.
-	emit(wire.Event{Kind: wire.Tool, ID: id, Tool: name, Text: c.r.subject(input), Detail: cut(pretty(input), maxOutput), Behind: in.Behind && name != subagentTool || name == "Monitor"})
+	emit(wire.Event{Kind: wire.Tool, ID: id, Tool: name, Text: c.r.subject(input), Detail: cut(pretty(input), maxOutput), Behind: in.Behind && name != subagentTool || name == "Monitor" || lingers(in.Command)})
 }
 
 func (c *claude) begin(t turn) error {
@@ -164,8 +173,12 @@ type line struct {
 	IsError   bool    `json:"is_error"`
 	Result    string  `json:"result"`
 	Errors    []string
-	Synthetic bool   `json:"isSynthetic"` // a message that Claude Code wrote itself
-	Status    string `json:"status"`
+	Outcome   json.RawMessage `json:"tool_use_result"`
+	Kept      json.RawMessage `json:"tool_result_meta"` // why a tool did not run
+	Behind    json.RawMessage `json:"is_backgrounded"`
+	Tasks     json.RawMessage `json:"tasks"`
+	Synthetic bool            `json:"isSynthetic"` // a message that Claude Code wrote itself
+	Status    string          `json:"status"`
 
 	CompactResult string `json:"compact_result"`
 	CompactError  string `json:"compact_error"`
@@ -260,6 +273,8 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 			}
 		}
 	case "system":
+		// Claude Code can put any tool in the background by itself.
+		c.behind = c.behind || l.Subtype == "task_started" && string(l.Behind) == "true" || l.Subtype == "background_tasks_changed" && len(l.Tasks) > len("[]")
 		c.system(l, raw, emit)
 	case "control_response":
 		c.usage(l, emit)
@@ -276,7 +291,9 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 			if b.Type == "tool_result" {
 				text := plain(b.Content)
 				emit(wire.Event{Kind: wire.Result, ID: b.ToolUseID, OK: !b.IsError, Text: cut(text, maxOutput),
-					Behind: strings.HasPrefix(text, "Command running in background")}) // it can decide that by itself
+					Behind: c.behind || !finished(c.shells[b.ToolUseID], b.IsError, text, l.Outcome, l.Kept)})
+				c.behind = false
+				delete(c.shells, b.ToolUseID)
 			}
 		}
 	case "control_request":

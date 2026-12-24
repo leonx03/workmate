@@ -401,13 +401,15 @@ A session that hits the limit of its account stops with an error, so it waits fo
 
 - **Steps.** The app writes each finished step to its disk before it counts, and sends it until the server has it. A tool is written down before Workmate lets it do anything. If the disk is full, the session stops, because nobody would know later what its agent did. Only pieces of an answer that is not finished can get lost.
 - **Messages.** A message stays with the server until its turn begins. That is on the disk of the computer before the agent gets the message, so after a crash a message is never carried out a second time. The page gives each message a name; sent again because the reply got lost, it is there once.
-- **Reports.** After each link the server looks whether a session that leads others still has to hear that work has ended.
+- **Reports.** After each link the server looks whether a session that leads others still has to hear that work has ended. That is not about archived sessions, nor about work that had ended before the server had this version.
 - **A turn that was cut off** by a restart goes on by itself if nothing was open, and not twice in a row. If a command, a change or a question was open, or something ran in the background, or if only the agent died, it waits for the button **Go on**. The agent hears that it was cut off, and that it has to look before it runs something again. Reading a file is not something open. With an older app nobody knows what was open, so it waits too.
-- What a person stopped does not go on. A new message takes the place of the button, also one that waited already.
+- **A command counts as finished only if that is certain.** Claude Code can put a command in the background by itself, and says so in words that change. Workmate looks at what it tells besides the text, and at a `&` or a program such as `nohup` in the command. In doubt the turn waits for the button.
+- What a person stopped does not go on. The server keeps the stop before the computer hears of it, and tells it again if the connection broke. A message that was stopped before its turn is not carried out either. A new message takes the place of the button, also one that waited already.
 - A turn that stopped because the rights changed waits for the button. While it is not allowed, the button gives the reason; after it is allowed again, it works.
+- **The update to this version** is the exception. The app before it ends its own turns when it stops: those get a plain "Stopped" without a button. It also told the server that it had the messages that waited in it, so those are never carried out. Let all sessions finish before you replace that app.
 - **Between versions.** An app does not confirm a request that it does not know, and says so in the session. The server keeps a step that it does not know.
 
-**An open page loads itself again after an update.** It waits until nobody did anything for ten seconds or the page is out of sight, and until nothing is on its way, no question is open and no field is filled in, except a message that the device keeps. Then it stands where it was. It does this once for each new page, and not twice within five minutes.
+**An open page loads itself again after an update.** It waits until nobody did anything for ten seconds or the page is out of sight, and until nothing is on its way, no question is open, no model is chosen, no file waits to be sent, and no field is filled in, except a message that the device keeps. Then it stands where it was. It does this once for each new page, and not twice within five minutes.
 
 This is about what stops halfway. It is no copy: who loses the disk of the server loses the sessions.
 

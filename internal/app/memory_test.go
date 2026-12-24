@@ -51,7 +51,7 @@ func TestMain(m *testing.M) {
 		text := m.Message.Content
 		if file := os.Getenv(actsAsAgent); file != "1" {
 			fmt.Println(`{"type":"system","subtype":"init","session_id":"talk"}`)
-			heard(file, text)
+			hears(file, text)
 			if _, err := os.Stat(file + ".hangs"); err == nil {
 				continue
 			}
@@ -81,8 +81,8 @@ func TestMain(m *testing.M) {
 	runtime.KeepAlive(hog)
 }
 
-// heard keeps a message to the agent of the tests, as a line of its own.
-func heard(file, text string) {
+// hears keeps a message to the agent of the tests, as a line of its own.
+func hears(file, text string) {
 
 	if f, err := os.OpenFile(file, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
 		fmt.Fprintf(f, "%q\n", text)

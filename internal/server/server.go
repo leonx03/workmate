@@ -548,6 +548,9 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 		fail(w, err)
 		return
 	}
+	if evs == nil { // it came twice at the same time
+		s.dropFiles(files)
+	}
 	s.pushEvents(id, evs)
 	s.deliver(id, evs)
 	reply(w, map[string]string{"id": id})
@@ -613,6 +616,9 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		s.dropFiles(files)
 		fail(w, err)
 		return
+	}
+	if evs == nil { // it came twice at the same time
+		s.dropFiles(files)
 	}
 	s.pushEvents(id, evs)
 	s.deliver(id, evs)
@@ -706,7 +712,19 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request, _ caller) {
+// halt stops what a session does. That is kept first, or a turn that was
+// stopped would go on by itself if the app crashes just then.
+func (s *Server) halt(l *link, id, by string) error {
+	evs, err := s.store.Halt(id, by)
+	if err != nil {
+		return err
+	}
+	s.pushEvents(id, evs)
+	l.send(wire.Command{Type: "stop", Session: id})
+	return nil
+}
+
+func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request, c caller) {
 	sum, err := s.store.Session(r.PathValue("id"))
 	if err != nil {
 		fail(w, err)
@@ -717,7 +735,10 @@ func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request, _ caller) {
 		off(w)
 		return
 	}
-	l.send(wire.Command{Type: "stop", Session: sum.ID})
+	if err := s.halt(l, sum.ID, c.name); err != nil {
+		fail(w, err)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -930,7 +951,8 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		// What the app does not know any more was cut off by a restart. Only a
 		// message that it still has to get goes on.
 		waits := slices.ContainsFunc(s.store.Pending(sum.ID), func(ev wire.Event) bool { return store.ForAgent(ev.Kind) })
-		if !slices.Contains(hello.Live, sum.ID) && (s.store.Busy(sum.ID) || !waits) {
+		live := slices.Contains(hello.Live, sum.ID)
+		if !live && (s.store.Busy(sum.ID) || !waits) {
 			evs, err := s.store.CutOff(sum.ID, "Workmate restarted on this computer")
 			if err != nil {
 				log.Printf("storage: %v", err)
@@ -939,13 +961,24 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 			s.endFars(sum.ID)
 			s.pushEvents(sum.ID, evs)
 		}
+		if !live {
+			evs, err := s.store.Settle(sum.ID)
+			if err != nil {
+				log.Printf("storage: %v", err)
+			}
+			s.pushEvents(sum.ID, evs)
+		}
 		s.deliver(sum.ID, s.store.Pending(sum.ID))
+		if live && s.store.Halting(sum.ID) { // perhaps it did not hear that
+			l.send(wire.Command{Type: "stop", Session: sum.ID})
+		}
 	}
 	// After all of them, because this gives work to a session that leads, and
 	// that may have to go on first with a turn of its own. It is also about what
-	// ended while the server or the connection stopped just before the report.
+	// ended while the server or the connection stopped just before the report,
+	// but not about what was put away or ended before reports were kept.
 	for _, sum := range s.store.List() {
-		if sum.Computer == c.id {
+		if sum.Computer == c.id && !sum.Archived && !s.store.Old(sum.ID) {
 			s.report(sum.ID)
 		}
 	}
@@ -1029,7 +1062,7 @@ func (s *Server) clearPartial(id string) {
 // app tells something that this server does not know yet. That is kept as it came.
 var (
 	fromApp    = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted}
-	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Lost}
+	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Lost, wire.Halt}
 )
 
 // newer reports whether this server does not know a kind of step.

@@ -203,12 +203,16 @@ let ses = null;       // the open session: {id, first, last, partial, ...}
 let online = false;
 let adding = 'claude'; // the kind of account in the form
 
+// keyOf tells one message from another. A file gets another name each time that it
+// is brought to the server, so what it is counts.
+const brought = new Map, fileKey = f => [f.name, f.size, f.lastModified].join('/');
+const keyOf = (path, body, files) => [path, body.computer, body.folder, body.text, ...files].join('\n');
 // namely gives a message a name. When the reply gets lost and the same message is
 // sent again, it has the same name, so the server knows it.
 function namely(path, body) {
   // After an hour it is more likely that somebody wants the same thing once more.
   const all = load('unsure', []).filter(x => Date.now() - x[2] < 3600e3);
-  const key = [path, body.computer, body.folder, body.text].join('\n'), list = all.filter(x => x[0] !== key).slice(-4), id = (all.find(x => x[0] === key) || [])[1]
+  const key = keyOf(path, body, (body.files || []).map(id => brought.get(id))), list = all.filter(x => x[0] !== key).slice(-4), id = (all.find(x => x[0] === key) || [])[1]
     || [...crypto.getRandomValues(new Uint8Array(26))].map(n => (n % 32).toString(32)).join('');
   keep('unsure', [...list, [key, id, Date.now()]]);
   return {body: {...body, id}, known: () => keep('unsure', load('unsure', []).filter(x => x[0] !== key))};
@@ -703,6 +707,10 @@ function threadCard(id) {
 const MOST = 10, LARGEST = 10 * 1048576, IMAGES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 const bags = new Map; // what is not sent yet, by session, until the page loads again
 async function bring(file) {
+  calls++;
+  try { const id = await bringOnce(file); brought.set(id, fileKey(file)); return id } finally { calls-- }
+}
+async function bringOnce(file) {
   let body; // not the file itself: the window of the app cannot pass that on
   try { body = await file.arrayBuffer() } catch { throw new Error(`${file.name} cannot be read any more. Remove it and add it again.`) }
   const r = await fetch('/api/added?name=' + encodeURIComponent(file.name), {method: 'POST', headers: {'X-Workmate': '1', 'Content-Type': 'application/octet-stream'}, body});
@@ -717,7 +725,7 @@ function bag(key, text, chosen, near) {
   const row = el('div', {class: 'att', role: 'group', 'aria-label': 'Added files'});
   const input = el('input', {type: 'file', multiple: true, hidden: true, 'aria-label': 'Files to add', onchange: () => { box.add([...input.files]); input.value = '' }});
   const drop = x => { const i = list.indexOf(x); if (i >= 0) list.splice(i, 1); if (x.url) URL.revokeObjectURL(x.url) };
-  const box = {list, row, input, open: () => input.click(),
+  const box = {list, row, input, open: () => input.click(), empty() { [...list].forEach(drop); box.draw() },
     add(files) {
       for (const file of files) {
         if (file.size > LARGEST) { note(`${file.name} is too large; at most 10 MB.`); continue }
@@ -1194,7 +1202,8 @@ async function openSession(id) {
     const all = load('unsure', []), here = all.filter(x => mine.said.has(x[1]));
     if (!here.length) return;
     keep('unsure', all.filter(x => !here.includes(x)));
-    if (here.some(x => mine.said.get(x[1]).text === input.value)) clear();
+    const now = keyOf(`/api/sessions/${id}/messages`, {text: input.value}, files.list.map(x => fileKey(x.file)));
+    if (here.some(x => x[0] === now)) { clear(); files.empty() }
   };
   const hints = suggest(input, () => skillsIn(computer(row().computer), row().folder), [['focus', () => focused() ? 'every step again' : 'steps in one line', focus]]);
   mine.hint = () => { input.placeholder = focused() ? 'Message' : 'Message · /focus is off' }; mine.hint();
@@ -1599,7 +1608,7 @@ function openNew() {
       ...others.filter(x => x !== a).map(x => el('div', {class: 'other'}, el('b', {class: 'sm'}, x.name), ...modelLine(x))));
   };
   let mine = null; // what the person chose here
-  const who = picker(here(), begin(), p => { mine = p; showUsage(); showHint(); files.draw() });
+  const who = picker(here(), begin(), p => { mine = p; filled.add(who); showUsage(); showHint(); files.draw() });
   const files = bag('new', text, () => seeing(here(), who), () => spot.value === 'direct');
   where.onchange = () => { who.fill(here(), mine || begin()); if (!who.now().model) who.fill(here(), begin()); showUsage(); showSpots(); showStart(); files.draw() };
   showUsage(); showSpots(); showStart(); files.draw(); // files from before now know where it works
@@ -1630,7 +1639,7 @@ function openLead() {
     const pool = accounts(here()).filter(a => a.kind === kindOf(here(), who.now().account));
     hint.textContent = spot.value === 'sandbox' && pool.length && !pool.some(a => a.sandbox) ? 'This account still has to sign in for the sandbox: on that computer, in Settings.' : '';
   };
-  const who = picker(here(), usual(here(), load('pick', {})), () => { say(); files.draw() }, STEADY);
+  const who = picker(here(), usual(here(), load('pick', {})), () => { filled.add(who); say(); files.draw() }, STEADY);
   const fill = () => {
     const c = computer(on.value), f = rightsOf(c, path);
     spot.replaceChildren(...PLACES.filter(([v]) => f[v]).map(([v, n]) => el('option', {value: v}, n)));
@@ -2452,7 +2461,7 @@ let newest = '', did = Date.now();
 const filled = new Set; // fields that somebody changed, besides the messages that this device keeps
 for (const k of ['pointerdown', 'keydown', 'input', 'wheel', 'touchmove']) addEventListener(k, e => {
   did = Date.now();
-  if (k === 'input' && !e.target.closest?.(ses ? '.cmp, .who' : '.cmp')) filled.add(e.target);
+  if (k === 'input' && e.target.type !== 'file' && !e.target.closest?.(ses ? '.cmp, .who' : '.cmp')) filled.add(e.target);
 }, {capture: true, passive: true});
 function renew(page) { if (PAGE && page && page !== PAGE) { newest = page; setTimeout(reload, 0) } }
 // kept says whether a message that is not sent yet is there after loading again.
@@ -2461,7 +2470,7 @@ function calm() {
   for (const f of filled) if (!f.isConnected) filled.delete(f);
   const at = document.activeElement, field = at?.matches?.('input,textarea,select,[contenteditable]');
   return (document.hidden || Date.now() - did > QUIET) && !filled.size && !(field && (at.value || matchMedia('(pointer:coarse)').matches && !document.hidden))
-    && calls === 0 && [...document.querySelectorAll('.cmp textarea')].every(kept) && !ses?.who?.touched && !document.querySelector('dialog[open], #log .ask') && $('pre').hidden && !String(getSelection());
+    && calls === 0 && [...bags.values()].every(l => !l.length) && [...document.querySelectorAll('.cmp textarea')].every(kept) && !ses?.who?.touched && !document.querySelector('dialog[open], #log .ask') && $('pre').hidden && !String(getSelection());
 }
 function reload() {
   // Once for each new page: what stands in between can keep an old one. Two that

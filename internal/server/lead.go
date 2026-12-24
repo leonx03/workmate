@@ -102,7 +102,9 @@ func (s *Server) led(me wire.Session, l *link, q wire.Lead) (wire.Led, error) {
 		if !busy {
 			return wire.Led{Text: "It was not at work."}, nil
 		}
-		l.send(wire.Command{Type: "stop", Session: x.ID})
+		if s.halt(l, x.ID, me.Role) != nil {
+			return wire.Led{}, errStorage
+		}
 		return wire.Led{Text: "It is told to stop. The conversation and its files stay."}, nil
 	case "archive":
 		if busy {
@@ -456,7 +458,8 @@ func (s *Server) report(id string) {
 	}
 	s.reports.Lock()
 	defer s.reports.Unlock()
-	if !s.store.Unheard(id) {
+	about := s.store.Unheard(id)
+	if about == 0 {
 		return
 	}
 	me, err := s.store.Session(x.Asker)
@@ -476,7 +479,7 @@ func (s *Server) report(id string) {
 	if me.Role == wire.Manager {
 		text += "\n\n" + taskList(me.Tasks)
 	}
-	out, err := s.store.Append(me.ID, wire.Event{Kind: wire.User, ID: store.NewID(), Text: text, By: "Workmate", From: x.ID,
+	out, err := s.store.Append(me.ID, wire.Event{Kind: wire.User, ID: store.NewID(), Text: text, By: "Workmate", From: x.ID, About: about,
 		Account: me.Account, Model: me.Model, Effort: me.Effort, Auto: me.Auto, Own: me.Own})
 	if err != nil {
 		return

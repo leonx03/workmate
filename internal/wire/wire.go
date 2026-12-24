@@ -32,6 +32,10 @@ const (
 	Compacted  = "compacted"  // Text is the summary, if the agent shows it, or why there is none; OK says which
 )
 
+// Halt is a person who stops what a session does. The server keeps it before the
+// computer hears of it, so that nothing of that goes on after a crash.
+const Halt = "halt"
+
 // Has stands before the ID of a Got when a message is on the computer, but has
 // to wait there. The server keeps it until its turn begins.
 const Has = "has:"
@@ -81,6 +85,7 @@ type Event struct {
 	Turn     *Turn    `json:"turn,omitempty"`
 	Role     string   `json:"role,omitempty"`   // of a session that leads others
 	From     string   `json:"from,omitempty"`   // the session that a message comes from, if not from a person
+	About    int64    `json:"about,omitempty"`  // of a report: the Seq of the message in From that it is about
 	Cut      string   `json:"cut,omitempty"`    // of a Stopped: a turn was cut off, and how; of a User: that turn goes on with this
 	Behind   bool     `json:"behind,omitempty"` // of a Tool or Result: a command that goes on in the background
 	Tasks    []Task   `json:"tasks,omitempty"`

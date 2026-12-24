@@ -50,7 +50,7 @@ type codex struct {
 func (c *codex) show(id, tool, text, detail string, emit func(wire.Event)) {
 	if id != "" && !c.shown[id] {
 		c.shown[id] = true
-		emit(wire.Event{Kind: wire.Tool, ID: id, Tool: tool, Text: cut(text, 300), Detail: cut(detail, maxOutput)})
+		emit(wire.Event{Kind: wire.Tool, ID: id, Tool: tool, Text: cut(text, 300), Detail: cut(detail, maxOutput), Behind: tool == "Command" && lingers(detail)})
 	}
 }
 
@@ -181,7 +181,7 @@ type codexItem struct {
 	Text    string `json:"text"`
 	Command string `json:"command"`
 	Output  string `json:"aggregatedOutput"`
-	Exit    int    `json:"exitCode"`
+	Exit    *int   `json:"exitCode"`
 	Status  string `json:"status"`
 	Server  string `json:"server"`
 	Tool    string `json:"tool"`
@@ -428,7 +428,8 @@ func (c *codex) item(i codexItem, done, main bool, emit func(wire.Event)) {
 	if output == "" {
 		output = i.Status
 	}
-	emit(wire.Event{Kind: wire.Result, ID: i.ID, OK: i.Status == "completed" && i.Exit == 0, Text: cut(output, maxOutput)})
+	emit(wire.Event{Kind: wire.Result, ID: i.ID, OK: i.Status == "completed" && (i.Exit == nil || *i.Exit == 0), Text: cut(output, maxOutput),
+		Behind: i.Type == "commandExecution" && i.Exit == nil && i.Status != "declined"}) // without an exit code it may still run
 }
 
 func (c *codex) ask(id json.RawMessage, act Action, tool, text, detail string, emit func(wire.Event)) {

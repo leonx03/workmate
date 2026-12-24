@@ -45,9 +45,11 @@ type session struct {
 	behind  bool             // the agent began something in the background
 	seen    map[string]int64 // highest N per Src
 	gone    bool             // deleted
+	halts   map[string]bool  // messages that a person stopped before their turn
+	ended   int64            // place of the last end of a turn
 	said    []string         // the names of the last messages
-	asked   int64            // when the last message came
-	heard   map[string]int64 // when the last message of another session came, by that session
+	asked   int64            // place of the last message
+	heard   map[string]int64 // which message the last report was about, by the session that it came from
 }
 
 // Store is a folder of sessions.
@@ -57,6 +59,8 @@ type Store struct {
 	all map[string]*session
 
 	creating sync.Mutex // held while a session is made
+
+	old map[string]int64 // where the work had ended when reports were not kept yet
 
 	// Deleted sessions that their computer did not hear about yet, with that
 	// computer. On disk each is a file that holds only its name.
@@ -115,7 +119,43 @@ func Open(dir string) (*Store, error) {
 		}()
 	}
 	wg.Wait()
-	return s, firstErr
+	if firstErr != nil {
+		return s, firstErr
+	}
+	return s, s.sinceWhen()
+}
+
+// sinceWhen notes, once, which work had ended before the server knew whether
+// the session that gave it had heard of that. Nobody hears of it any more.
+func (s *Store) sinceWhen() error {
+	path := filepath.Join(s.dir, "reports.json")
+	b, err := os.ReadFile(path)
+	if err == nil {
+		return json.Unmarshal(b, &s.old)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	s.old = map[string]int64{}
+	for id, ses := range s.all {
+		if ses.sum.Asker != "" && ses.ended > 0 {
+			s.old[id] = ses.ended
+		}
+	}
+	if b, err = json.Marshal(s.old); err != nil {
+		return err
+	}
+	return WriteFile(path, b)
+}
+
+// Old reports whether the last work of a session ended before that.
+func (s *Store) Old(id string) bool {
+	ses, err := s.get(id)
+	if err != nil {
+		return true
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return ses.ended <= s.old[id]
 }
 
 func fresh(path, id string) *session {
@@ -176,11 +216,11 @@ func (s *session) apply(ev wire.Event, size int64) {
 		if s.said = append(s.said, ev.ID); len(s.said) > maxSaid {
 			s.said = slices.Delete(s.said, 0, len(s.said)-maxSaid)
 		}
-		if s.asked = ev.At; ev.From != "" {
+		if s.asked = ev.Seq; ev.About > 0 {
 			if s.heard == nil {
 				s.heard = map[string]int64{}
 			}
-			s.heard[ev.From] = ev.At
+			s.heard[ev.From] = ev.About
 		}
 		if ev.Cut == "" { // else it goes on for the same one, and a newer message may wait
 			s.cut = nil
@@ -276,9 +316,12 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.sum.Tasks = ev.Tasks
 	case wire.PRs:
 		s.sum.PRs = ev.PRs
+	case wire.Halt:
+		s.stop()
 	case wire.Done, wire.Stopped:
 		s.sum.Compacting = false
 		s.end(ev)
+		s.ended = ev.Seq
 		clear(s.asks)
 		keep := s.pending[:0]
 		for _, p := range s.pending {
@@ -354,23 +397,26 @@ func (s *Store) Say(id string, ev wire.Event) ([]wire.Event, error) {
 	return ses.addLocked([]wire.Event{ev})
 }
 
-// Unheard reports whether the session that gave this one work did not hear of
-// it since.
-func (s *Store) Unheard(id string) bool {
+// Unheard returns the place of the last message of a session, if the session
+// that it came from did not hear yet how that ended. Else it returns 0.
+func (s *Store) Unheard(id string) int64 {
 	ses, err := s.get(id)
 	if err != nil {
-		return false
+		return 0
 	}
 	ses.mu.Lock()
 	asker, asked := ses.sum.Asker, ses.asked
 	ses.mu.Unlock()
 	lead, err := s.get(asker)
 	if err != nil {
-		return false
+		return 0
 	}
 	lead.mu.Lock()
 	defer lead.mu.Unlock()
-	return lead.heard[id] < asked
+	if lead.heard[id] >= asked {
+		return 0
+	}
+	return asked
 }
 
 // Create starts a session with its first message. Of row, the title, the place

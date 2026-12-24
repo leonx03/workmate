@@ -3,10 +3,14 @@ package server
 import (
 	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/leonx03/workmate/internal/rights"
+	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -412,5 +416,46 @@ func TestALeadHearsOfWorkThatEndedUnseen(t *testing.T) {
 	}
 	if got := reports(); got != 1 {
 		t.Errorf("%d reports", got)
+	}
+}
+
+// After an update a lead hears nothing of work that ended before it, and never
+// of work that was put away.
+func TestALeadHearsNothingOld(t *testing.T) {
+	n, pc := leadNet(t)
+	me := n.begin(pc, "/w", "c", "big", wire.Coordinator)
+	start := func() string {
+		made, why := n.ask(wire.Lead{Session: me, Do: "start", Folder: "/w/a", Text: "do it"})
+		if why != "" {
+			t.Fatal(why)
+		}
+		return strings.Trim(strings.Fields(made.Text)[2], ".")
+	}
+	before, away, after := start(), start(), start()
+	n.finish(me, "ready")
+	end := func(st *store.Store, kid string) {
+		st.Append(kid, wire.Event{Kind: wire.Got, ID: wire.User + ":" + st.Pending(kid)[0].ID, OK: true}, wire.Event{Kind: wire.Done})
+	}
+	hello := n.srv.linkOf(pc).hello
+	end(n.srv.store, before)
+	dir := filepath.Join(n.srv.opt.Dir, "sessions")
+	os.Remove(filepath.Join(dir, "reports.json")) // as the version before this one leaves it
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.srv.store = st
+	end(st, away)
+	st.Append(away, wire.Event{Kind: wire.Archive, OK: true})
+	end(st, after)
+	_, cut := n.connect("pc", "key", hello)
+	defer cut()
+	heard := func(kid string) bool {
+		evs, _ := st.Events(me, 0, 0, 100)
+		return slices.ContainsFunc(evs, func(ev wire.Event) bool { return ev.From == kid })
+	}
+	n.until("it hears of the last", func() bool { return heard(after) })
+	if heard(before) || heard(away) {
+		t.Errorf("before: %v, away: %v", heard(before), heard(away))
 	}
 }

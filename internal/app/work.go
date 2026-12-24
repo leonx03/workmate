@@ -274,7 +274,7 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 			return
 		}
 		told()
-		if ctx.Err() != nil { // stopped just as the agent got it
+		if ctx.Err() != nil && life.Err() == nil { // stopped just as the agent got it
 			a.interrupt(c.Session)
 		}
 	})

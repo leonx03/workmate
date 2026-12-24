@@ -533,7 +533,7 @@ const states = {
     if (ids.length !== 3 || ids[0] !== ids[1] || ids[1] === ids[2] || !/^[a-z0-9]{10,40}$/.test(ids[0])) throw new Error('the names of the messages: ' + ids);
     // One that is in the conversation after all leaves the field, and its name is not used again.
     await p.getByLabel('Message', {exact: true}).fill('go on');
-    const left = await p.evaluate(() => { keep('unsure', [['key', 'itarrived1', Date.now()]]); ses.said.set('itarrived1', {text: 'go on'}); ses.arrived(); return [load('unsure', []).length, document.querySelector('.cmp textarea').value].join() });
+    const left = await p.evaluate(() => { keep('unsure', [[keyOf(`/api/sessions/${ses.id}/messages`, {text: 'go on'}, []), 'itarrived1', Date.now()]]); ses.said.set('itarrived1', {text: 'go on'}); ses.arrived(); return [load('unsure', []).length, document.querySelector('.cmp textarea').value].join() });
     if (left !== '0,') throw new Error('a message that did arrive stays: ' + left);
   }},
   'renew': {at: 's/s2', past: talk, talk: [...steps, ...talk, ...steps, ...talk], act: async p => {
@@ -548,6 +548,9 @@ const states = {
     must(await old(), 'it loads itself over a field that somebody filled in');
     await p.evaluate(() => { $('mine').remove(); const d = document.createElement('div'); d.className = 'ask'; $('log').append(d) });
     must(await old(), 'it loads itself while a question is open');
+    await p.evaluate(() => { $('log').lastChild.remove(); $('log').append(document.createElement('i')); bags.set('other', [{}]); did = 0 });
+    must(await old(), 'it loads itself while a file is not sent yet');
+    await p.evaluate(() => { bags.delete('other'); did = 0 });
     // Reading further up, in a part that is not there right after loading.
     await p.evaluate(async () => { $('log').lastChild.remove(); await older(); $('log').scrollTop = 300; did = 0 });
     await p.waitForTimeout(100);
@@ -559,6 +562,15 @@ const states = {
     must(now === was, `it was at ${was} and is at ${now}`);
     must(await box.inputValue() === 'half a sentence', 'the draft is gone');
     await tell(); must(await p.evaluate(() => { did = 0; reload(); return new Promise(r => setTimeout(() => r(!!window.old), 150)) }).catch(() => false), 'it goes on loading itself');
+  }},
+  'renew-model': {at: 'new', act: async p => {
+    await press(/ ▾$/)(p);
+    const stays = await p.evaluate(async () => {
+      document.querySelector('.pick dialog .m, .pick dialog .ops button').click();
+      window.old = true; newest = 'new'; did = 0; reload();
+      return new Promise(r => setTimeout(() => r(!!window.old), 150));
+    }).catch(() => false);
+    if (!stays) throw new Error('it loads itself while a model is chosen');
   }},
   'session-stopped-midway': {at: 's/s4', talk: [...talk, ['stopped', {text: 'the app was closed'}]]},
   'session-cut': {at: 's/s4', data: d => { d.state.sessions[3].cut = true }, talk: [...busy, ['stopped', {text: 'Workmate restarted on this computer', cut: 'open'}]]},
