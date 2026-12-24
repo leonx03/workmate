@@ -339,6 +339,7 @@ A session that hits the limit of its account stops with an error, so it waits fo
 - A message that is still on its way to the agent is taken back.
 - If the computer knows of no work for the session, it says so, and the session is at rest.
 - After a restart of the app every session that it does not know any more has stopped. Only a message that it still had to get goes on.
+- The end of a turn closes the questions that came before it, on the server and on the page, and none that came later. A question about the next message, such as whether another model may work here, therefore waits until the turn before it has ended.
 - What Workmate does itself after a turn, such as taking the commits out of the sandbox, does not put the session back to work, also when it fails.
 
 ### Archiving and deleting
@@ -609,7 +610,7 @@ Looked at, by whoever makes the change:
 - A step of the agent is one line: what it used, on what, and how it went. The whole command, the full name of the tool and what came back are under it, folded.
 - Space sets things apart before lines do. The spaces, sizes and colours come from the names at the top of the style, not from new numbers.
 
-What an agent writes shows as markdown, also while it comes in: headings, bold, lists, tables, quotes, code and links. It is not to be trusted, so it only ever becomes those parts of the page, never HTML of its own. A picture is not fetched but shown as a link, only web addresses can be clicked, and a link with other words than its address shows where it goes. The check tries to get around this, and tries text made to be slow.
+What an agent writes shows as markdown, also while it comes in: headings, bold, lists, tables, quotes, code and links. It is not to be trusted, so it only ever becomes those parts of the page, never HTML of its own. A picture is not fetched but shown as a link, only web addresses can be clicked, and a link with other words than its address shows where it goes. The check tries to get around this, and tries text made to be slow. A block of code has a button beside it that copies exactly the code.
 
 A new part of the page brings its states to `check/look.js`, with the ones that are easy to forget: busy, wrong, empty, and with long text.
 
