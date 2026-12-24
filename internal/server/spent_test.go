@@ -72,6 +72,12 @@ func TestAMessageLeavesAnAccountThatIsUsedUp(t *testing.T) {
 		{"a look without limits", hitLimit, "big", "d", nil},
 		{"another way to say it", "You've hit your usage limit. Try again later.", "big", "d", hours(90, 2*time.Hour)},
 		{"too many requests pass by themselves", "API Error: 429 rate_limit_error: rate limit reached", "big", "c", hours(90, 2*time.Hour)},
+		{"the server is busy", "API Error: Server is temporarily limiting requests (not your usage limit) · Rate limited", "big", "c", hours(90, 2*time.Hour)},
+		{"the conversation is full", "Context limit reached · /compact or /clear to continue", "big", "c", hours(90, 2*time.Hour)},
+		{"a full disk", "write failed: Disk quota exceeded", "big", "c", hours(90, 2*time.Hour)},
+		{"no credits", "You're out of usage credits", "big", "d", hours(90, 2*time.Hour)},
+		{"a limit of this one model", "You've hit your usage limit for big. Switch to another model now, or try again later.", "big", "d", hours(90, 2*time.Hour)},
+		{"but not of another one", "You've hit your usage limit for big. Switch to another model now, or try again later.", "small", "c", hours(90, 2*time.Hour)},
 		{"something else went wrong", "the network is gone", "big", "c", hours(90, 2*time.Hour)},
 		{"a limit of these models", "You've reached your Opus weekly limit", "big", "d", nil},
 		{"but not of others", "You've reached your Opus weekly limit", "small", "c", nil},
@@ -157,6 +163,7 @@ func TestALimitWithoutAName(t *testing.T) {
 		{"both are almost used up", append(hours(91, 2*time.Hour), week(97)), true, 2 * time.Hour},
 		{"only the week is", append(hours(20, 2*time.Hour), week(97)), true, 90 * time.Hour},
 		{"none is", append(hours(20, 2*time.Hour), week(50)), false, guess},
+		{"the week of this model", []wire.Limit{{Name: "seven_day_big", Used: 100, Resets: in(90 * time.Hour)}}, true, 90 * time.Hour},
 		{"one of other models", []wire.Limit{{Name: "seven_day_opus", Used: 100, Resets: in(90 * time.Hour)}}, false, guess},
 	} {
 		h := hit{model: "big", at: at, until: at.Add(guess)}
@@ -164,6 +171,55 @@ func TestALimitWithoutAName(t *testing.T) {
 		if off := h.until.Sub(at) - c.until; h.sure != c.sure || off.Abs() > 2*time.Second {
 			t.Errorf("%s: %+v", c.what, h)
 		}
+		if family := c.limits[0].Name == "seven_day_big"; h.counts("small") == family {
+			t.Errorf("%s: for other models %v", c.what, !family)
+		}
+	}
+}
+
+// The error says more than one thing here; the 5 hours are what counts.
+func TestTheLimitThatAnErrorNames(t *testing.T) {
+	n, pc, _ := spentNet(t, "")
+	for text, want := range map[string]string{
+		"You've hit your 5-hour limit · resets 2:10pm (UTC) · out of usage credits": "five_hour",
+		"You've reached your Fable limit for this week":                             "seven_day_fable",
+		"You've hit your weekly limit":                                              "seven_day",
+		"You hit your spend cap":                                                    "",
+	} {
+		n.srv.mu.Lock()
+		clear(n.srv.spent)
+		n.srv.mu.Unlock()
+		n.srv.hitLimit(seat{pc, "c"}, "big", text, time.Now())
+		if got := n.srv.spent[seat{pc, "c"}]; len(got) != 1 || got[0].limit != want {
+			t.Errorf("%s: %+v", text, got)
+		}
+	}
+}
+
+// What was known when the turn ended counts, also if the next look is already
+// of the next time.
+func TestALimitKeepsWhatTheLookKnew(t *testing.T) {
+	n, pc, id := spentNet(t, "")
+	n.end(id, hitLimit)
+	n.look(pc, "c", func(a *wire.Account) { a.Limits, a.Checked = nil, time.Now().Add(time.Second).UnixMilli() })
+	if got := n.srv.spent[seat{pc, "c"}]; len(got) != 1 || !got[0].sure || time.Until(got[0].until) < 119*time.Minute {
+		t.Errorf("%+v", got)
+	}
+}
+
+// While a turn is at work, a message with another model can wait behind it.
+func TestALimitIsOfTheModelOfItsTurn(t *testing.T) {
+	n, pc, id := spentNet(t, "")
+	first := n.srv.store.Pending(id)
+	if code, text := n.say(id, "auto:claude", "small"); code != 204 {
+		t.Fatal(code, text)
+	}
+	for _, p := range first {
+		n.happen(id, wire.Event{Kind: wire.Got, ID: p.Kind + ":" + p.ID})
+	}
+	n.happen(id, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Out: 5}}, wire.Event{Kind: wire.Done, Text: "You've hit your usage limit for this one. Switch to another model now."})
+	if got := n.srv.spent[seat{pc, "c"}]; len(got) != 1 || got[0].model != "big" {
+		t.Errorf("%+v", got)
 	}
 }
 
@@ -237,8 +293,8 @@ func TestUsedUpGivesNoRights(t *testing.T) {
 	r.Use = wire.Asks
 	rights.Find(l.hello.Rights, "/w/a").Who["d"] = r
 	n.srv.mu.Unlock()
-	n.end(id, "")
-	if n.say(id, "auto:claude", "big"); n.session(id).Account != "c" {
+	n.look(pc, "c", func(a *wire.Account) { a.Limits = hours(80, 2*time.Hour) })
+	if got := n.session(n.begin(pc, "/w/a", "auto:claude", "big", "")).Account; got != "c" {
 		t.Error("it asks while another has room")
 	}
 	n.end(id, hitLimit)
@@ -290,7 +346,83 @@ func (n *net) reports(id string) (count int) {
 // used says that a turn on an account ended on its limit.
 func (n *net) used(pc string, accounts ...string) {
 	for _, id := range accounts {
-		n.srv.ended(wire.Session{Computer: pc, Account: id, Model: "big"}, wire.Event{Kind: wire.Done, Text: hitLimit, At: time.Now().UnixMilli()})
+		n.srv.hitLimit(seat{pc, id}, "big", hitLimit, time.Now())
+	}
+}
+
+// news is what the app tells of its accounts now and then.
+func (n *net) news(pc string) {
+	n.t.Helper()
+	l := n.srv.linkOf(pc)
+	n.srv.mu.Lock()
+	list := slices.Clone(l.hello.Accounts)
+	n.srv.mu.Unlock()
+	if got := n.do("pc", "key", "POST", "/api/app/accounts", list); got != 204 {
+		n.t.Fatal(got)
+	}
+}
+
+// What a person does with the work in between does not take the report away.
+func TestAReportThatWaitsIsNotLost(t *testing.T) {
+	for what, c := range map[string]struct {
+		do   func(n *net, kid string)
+		want int
+	}{
+		"put away": {func(n *net, kid string) {
+			if got := n.do("phone", "", "POST", "/api/sessions/"+kid+"/archive", map[string]bool{"ok": true}); got != 204 || !n.session(kid).Archived {
+				n.t.Fatalf("archive: %d", got)
+			}
+		}, 1},
+		"a person wrote in it": {func(n *net, kid string) {
+			n.say(kid, "c", "big")
+			n.happen(kid, wire.Event{Kind: wire.Text, Text: "only for the person"})
+		}, 1},
+		"private": {func(n *net, kid string) {}, 1},
+		"told already, as when the computer comes back": {func(n *net, kid string) {
+			n.srv.mu.Lock()
+			clear(n.srv.spent)
+			n.srv.mu.Unlock()
+			n.srv.report(kid)
+		}, 1},
+		"deleted": {func(n *net, kid string) {
+			if got := n.do("phone", "", "DELETE", "/api/sessions/"+kid, nil); got != 204 {
+				n.t.Fatalf("delete: %d", got)
+			}
+		}, 0},
+	} {
+		t.Run(what, func(t *testing.T) {
+			n, pc, boss, kid := ledNet(t)
+			if what == "private" {
+				n.end(kid, "")
+				if _, err := n.srv.store.Append(kid, wire.Event{Kind: wire.User, ID: "private1", Text: "x", From: boss, Account: "o", Model: "qwen", Own: true}); err != nil {
+					t.Fatal(err)
+				}
+				n.end(boss, "")
+			}
+			before := n.reports(boss)
+			n.used(pc, "c", "d")
+			n.happen(kid, wire.Event{Kind: wire.Text, Text: "the result"})
+			n.end(kid, hitLimit)
+			if n.reports(boss) != before {
+				t.Fatal("it did not wait")
+			}
+			c.do(n, kid)
+			n.srv.mu.Lock()
+			clear(n.srv.spent)
+			n.srv.mu.Unlock()
+			n.news(pc)
+			n.news(pc)
+			if got := n.reports(boss) - before; got != c.want {
+				t.Fatalf("%d reports", got)
+			}
+			if c.want == 0 {
+				return
+			}
+			text := n.last(boss).Text
+			if strings.Contains(text, "the result") == (what == "private") || strings.Contains(text, "only for the person") {
+				t.Errorf("it heard: %s", text)
+			}
+		})
 	}
 }
 
@@ -306,15 +438,7 @@ func TestAReportWaitsUntilAnAccountHasRoom(t *testing.T) {
 	n, pc, boss, kid := ledNet(t)
 	n.used(pc, "d")
 	n.end(kid, hitLimit)
-	news := func() {
-		l := n.srv.linkOf(pc)
-		n.srv.mu.Lock()
-		list := slices.Clone(l.hello.Accounts)
-		n.srv.mu.Unlock()
-		if got := n.do("pc", "key", "POST", "/api/app/accounts", list); got != 204 {
-			t.Fatal(got)
-		}
-	}
+	news := func() { n.news(pc) }
 	news()
 	if got := n.session(boss); n.reports(boss) != 0 || got.State != wire.Idle {
 		t.Fatalf("%d reports, %s", n.reports(boss), got.State)

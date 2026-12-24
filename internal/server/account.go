@@ -113,8 +113,9 @@ type seat struct{ computer, account string }
 // the usage, which can be old or have come back without limits. It is only in
 // memory: after a restart an account can end on its limit once more.
 type hit struct {
-	limit     string // as a look calls it, or nothing if the error did not say
+	limit     string // as a look calls it, or nothing if nobody said
 	model     string // that ended on it
+	only      bool   // it holds for that model and no other
 	at, until time.Time
 	sure      bool // a look told when it starts again
 }
@@ -124,70 +125,92 @@ type hit struct {
 const guess = time.Hour
 
 var (
-	passing    = regexp.MustCompile(`(?i)rate.?limit\w*|\b429\b`)
+	passing    = regexp.MustCompile(`(?i)rate.?limit\w*|\b429\b|not your usage limit`)
+	ofOne      = regexp.MustCompile(`(?i)\banother model\b`)
 	ofFamily   = regexp.MustCompile(`(?i)\b(opus|sonnet|haiku|fable)( \w+)? limit`)
 	ofTheHours = regexp.MustCompile(`(?i)\b(5|five).?hour|\bsession limit`)
 	ofTheWeek  = regexp.MustCompile(`(?i)\bweek`)
 )
 
 // ended learns from the end of a turn whether its account is used up.
-func (s *Server) ended(sum wire.Session, ev wire.Event) {
-	at := seat{sum.Computer, sum.Account}
+func (s *Server) ended(computer, id string, ev wire.Event) {
 	// Too many requests at once pass by themselves in a moment.
-	if text := passing.ReplaceAllString(ev.Text, ""); ev.Text != "" && why(wire.Event{Kind: ev.Kind, Text: text}, true) == wire.WhyLimit {
-		h := hit{model: sum.Model, at: time.UnixMilli(ev.At)}
-		h.until = h.at.Add(guess)
-		if m := ofFamily.FindStringSubmatch(text); m != nil {
-			h.limit = "seven_day_" + strings.ToLower(m[1])
-		} else if ofTheHours.MatchString(text) {
-			h.limit = "five_hour"
-		} else if ofTheWeek.MatchString(text) {
-			h.limit = "seven_day"
+	text := passing.ReplaceAllString(ev.Text, "")
+	limit := ev.Text != "" && why(wire.Event{Kind: ev.Kind, Text: text}, true) == wire.WhyLimit
+	if !limit && (ev.Kind != wire.Done || ev.Text != "" || !s.anySpent(computer)) {
+		return
+	}
+	// The session can have a newer message already, with another model.
+	var turn *wire.Diagnosis
+	d := newDiagnosis(func(x *wire.Diagnosis) {
+		if turn == nil {
+			turn = x
 		}
+	})
+	err := s.store.Walk(id, func(x wire.Event) {
+		if x.Seq <= ev.Seq {
+			turn = nil
+			d.add(x)
+		}
+	})
+	if err != nil || turn == nil {
+		return
+	}
+	at := seat{computer, turn.Account}
+	if limit {
+		s.hitLimit(at, turn.Model, text, time.UnixMilli(ev.At))
+	} else if turn.End == wire.EndOK && turn.Turn != nil && turn.Turn.Out > 0 {
 		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.spent == nil {
-			s.spent = map[seat][]hit{}
-		}
-		s.spent[at] = append(slices.DeleteFunc(s.spent[at], func(x hit) bool { return x.limit == h.limit }), h)
-		// What the last look knew counts now: a later one can be of the next time.
-		if l := s.computers[sum.Computer]; l != nil {
-			for i := range l.hello.Accounts {
-				if a := &l.hello.Accounts[i]; a.ID == sum.Account {
-					s.usedUp(sum.Computer, a, sum.Model, time.Now())
-				}
-			}
-		}
-		return
+		s.spent[at] = slices.DeleteFunc(s.spent[at], func(x hit) bool { return x.counts(turn.Model) })
+		s.mu.Unlock()
 	}
-	s.mu.Lock()
-	known := len(s.spent[at]) > 0
-	s.mu.Unlock()
-	if ev.Kind != wire.Done || ev.Text != "" || !known || !s.answered(sum.ID) {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.spent[at] = slices.DeleteFunc(s.spent[at], func(x hit) bool { return x.counts(sum.Model) })
 }
 
-// answered says that the model gave an answer in the last turn, and that nobody
-// stopped it.
-func (s *Server) answered(id string) bool {
-	evs, err := s.store.Events(id, 0, 0, 20)
-	if err != nil {
-		return false
-	}
-	for _, ev := range slices.Backward(evs) {
-		if ev.Kind == wire.Turned && ev.Turn != nil && !ev.Turn.Own {
-			return ev.Turn.Out > 0 && !ev.Turn.Halted
+func (s *Server) anySpent(computer string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for at, list := range s.spent {
+		if at.computer == computer && len(list) > 0 {
+			return true
 		}
 	}
 	return false
 }
 
+// hitLimit keeps that a turn ended on a limit.
+func (s *Server) hitLimit(at seat, model, text string, when time.Time) {
+	h := hit{model: model, at: when, until: when.Add(guess)}
+	if m := ofFamily.FindStringSubmatch(text); m != nil {
+		h.limit = "seven_day_" + strings.ToLower(m[1])
+	} else if ofTheHours.MatchString(text) {
+		h.limit = "five_hour"
+	} else if ofOne.MatchString(text) || strings.Contains(strings.ToLower(text), "limit for "+strings.ToLower(model)) {
+		h.only = true
+	} else if ofTheWeek.MatchString(text) {
+		h.limit = "seven_day"
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// What the last look knew counts now: a later one can be of the next time.
+	if l := s.computers[at.computer]; l != nil {
+		for i := range l.hello.Accounts {
+			if a := &l.hello.Accounts[i]; a.ID == at.account {
+				h.learn(a)
+			}
+		}
+	}
+	if s.spent == nil {
+		s.spent = map[seat][]hit{}
+	}
+	same := func(x hit) bool { return x.limit == h.limit && x.only == h.only && (!h.only || x.model == h.model) }
+	s.spent[at] = append(slices.DeleteFunc(s.spent[at], same), h)
+}
+
 // counts says whether a limit holds for a model.
 func (h hit) counts(model string) bool {
+	if h.only {
+		return model == h.model
+	}
 	family, ok := strings.CutPrefix(h.limit, "seven_day_")
 	return !ok || model == h.model || strings.Contains(model, family)
 }
@@ -218,6 +241,10 @@ func (s *Server) usedUp(computer string, a *wire.Account, model string, now time
 // which limit, it is the first to start again of those that are almost used up:
 // too soon costs one turn that fails, and too late an account for days.
 func (h *hit) learn(a *wire.Account) {
+	if h.only {
+		return // a look does not tell of these
+	}
+	named := h.limit
 	for _, l := range a.Limits {
 		t, err := time.Parse(time.RFC3339, l.Resets)
 		if err != nil || !t.After(h.at) {
@@ -228,9 +255,9 @@ func (h *hit) learn(a *wire.Account) {
 			continue
 		}
 		family, ok := strings.CutPrefix(l.Name, "seven_day_")
-		could := h.limit == "" && l.Used >= 90 && (!ok || strings.Contains(h.model, family))
-		if l.Name == h.limit || could && (!h.sure || t.Before(h.until)) {
-			h.until, h.sure = t, true
+		could := named == "" && l.Used >= 90 && (!ok || strings.Contains(h.model, family))
+		if l.Name == named || could && (!h.sure || t.Before(h.until)) {
+			h.limit, h.until, h.sure = l.Name, t, true
 		}
 	}
 }
