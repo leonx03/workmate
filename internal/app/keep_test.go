@@ -394,3 +394,20 @@ func TestAnAppThatStopsIsNoPerson(t *testing.T) {
 		t.Errorf("%+v", s)
 	}
 }
+
+// A message can leave the server before that knows the name of the conversation.
+// If the agent is gone by then, the next one still goes on with it.
+func TestAMessageFindsItsConversation(t *testing.T) {
+	k := newKeeper(t)
+	k.begin("think about one")
+	eventually(t, "it is at work", func() bool { return k.times("one") == 1 })
+	k.app.works.pending.Wait()
+	k.app.opt.Agent.End(k.id, "Something ended it.")
+	eventually(t, "it is gone", func() bool { return k.count(wire.Stopped) == 1 })
+	k.app.do(t.Context(), wire.Command{Type: wire.User, Session: k.id, ID: "two", Folder: filepath.Join(k.dir, "work"), Place: wire.Direct,
+		Account: "c", Text: "answer two", History: "User: think about one"})
+	eventually(t, "it is answered", func() bool { return k.count(wire.Done) == 1 })
+	if list := k.heard(); list[len(list)-1] != "answer two" {
+		t.Errorf("heard %q", list)
+	}
+}

@@ -63,10 +63,7 @@ func (n *network) approveAll() {
 
 func eventually(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	// Each step is flushed to disk on both sides, one after another. A disk that
-	// takes 0.4 seconds for that, as when other tests are being built, already
-	// needed more than 8 seconds for a few turns.
-	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(8 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 		if ok() {
 			return
 		}

@@ -67,6 +67,8 @@ type Host struct {
 	mu      sync.Mutex
 	all     map[string]*run
 	closing atomic.Bool
+
+	talks sync.Map // the last conversation of each session, as a talk
 }
 
 // Action is what an agent wants to do.
@@ -384,6 +386,11 @@ func (h *Host) give(j Job, t turn) error {
 		if err := r.say(t); err == nil || errors.As(err, &notBegun{}) {
 			return err
 		}
+	}
+	// The message can be older than the conversation: it left the server before
+	// that heard its name, and the agent before this one is gone.
+	if last, ok := h.talks.Load(j.Session); ok && j.Conversation == "" && last.(talk).account == j.Account.ID {
+		j.Conversation = last.(talk).id
 	}
 	r, err := h.start(j)
 	if err != nil {
@@ -904,10 +911,16 @@ func (r *run) rest() bool {
 	return true
 }
 
+// talk is a conversation, as the agent itself names it.
+type talk struct{ account, id string }
+
 // emit tells what the agent does.
 func (r *run) emit(ev wire.Event) {
 	if ev.Kind == wire.Result && !ev.OK && r.ending.Load() {
 		return // ended together with its agent: nobody knows how far it got
+	}
+	if ev.Kind == wire.Agent {
+		r.host.talks.Store(r.session, talk{r.account.ID, ev.ID})
 	}
 	r.gauge.see(&ev)
 	r.host.Emit(r.session, ev)
