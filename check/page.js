@@ -153,14 +153,14 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await group('Waiting for CI').getByRole('button', {name: /echo two > same.txt/}).waitFor();
   must(true, 'checks that run wait for CI');
   const wrong = await p.evaluate(() => {
-    const on = state.computers.find(c => c.online).id, pr = (state, checks) => ({state, checks, number: 1});
+    const {id: on, folders: [folder]} = state.computers.find(c => c.online), pr = (state, checks) => ({state, checks, number: 1});
     return [
       ['human', {state: 'asking'}], ['human', {state: 'failed'}], ['human', {prs: [pr('review', 'passed')]}], ['human', {prs: [pr('approved', 'failed')]}],
       ['human', {prs: [pr('changes', 'running')]}], ['ci', {prs: [pr('draft', 'running')]}], ['ci', {prs: [pr('merged'), pr('review', 'running')]}],
       ['agent', {state: 'running', queued: true}], ['agent', {state: 'running', computer: 'off'}], ['busy', {state: 'running'}],
       ['inactive', {}], ['inactive', {prs: [pr('merged'), pr('closed')]}],
       ['archived', {archived: true}], ['archived', {archived: true, state: 'failed'}], ['archived', {archived: true, state: 'running', computer: 'off'}], ['human', {archived: true, state: 'asking'}],
-    ].filter(([want, s]) => group({state: 'idle', computer: on, ...s}) !== want).map(x => JSON.stringify(x));
+    ].filter(([want, s]) => group({state: 'idle', computer: on, folder, ...s}) !== want).map(x => JSON.stringify(x));
   });
   must(!wrong.length, 'each session is in the group it belongs in' + wrong.map(x => '\n  not ' + x).join(''));
   const tree = await p.evaluate(() => {

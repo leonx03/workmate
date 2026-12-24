@@ -150,6 +150,14 @@ func (s *Server) narrow(w http.ResponseWriter, r *http.Request, c caller) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	if q.What == wire.Link {
+		for _, sum := range s.store.List() {
+			if sum.Computer == q.Computer && (sum.State == wire.Running || sum.State == wire.Asking) && rights.Around(folders, sum.Folder) != nil && rights.Around(next, sum.Folder) == nil {
+				http.Error(w, "a session is still at work in this folder; stop it first: "+sum.Title, http.StatusConflict)
+				return
+			}
+		}
+	}
 	x := cut{Cut: wire.Cut{At: time.Now().UnixMilli(), By: c.name, Folder: rights.Name(folders, q.Folder), Model: q.Model, What: q.What, To: q.To, Repo: q.Repo, Allow: q.Allow}}
 	if q.Account != "" {
 		i := slices.IndexFunc(accounts, func(a wire.Account) bool { return a.ID == q.Account })
@@ -161,6 +169,9 @@ func (s *Server) narrow(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	if q.What == wire.Link || q.What == wire.Sandbox || q.What == wire.Repo {
 		x.Only = q.Computer
+	}
+	if q.What == wire.Link {
+		x.Path = q.Folder
 	}
 	if err := s.cut(x); err != nil {
 		fail(w, err)
@@ -190,16 +201,43 @@ func (s *Server) folders(w http.ResponseWriter, r *http.Request, c caller) {
 	if !read(w, r, 1<<20, &list) {
 		return
 	}
+	paths := []string{}
+	for _, f := range list {
+		paths = append(paths, f.Path)
+	}
 	s.mu.Lock()
 	if l := s.computers[c.id]; l != nil {
-		l.hello.Rights, l.hello.Folders = list, []string{}
-		for _, f := range list {
-			l.hello.Folders = append(l.hello.Folders, f.Path)
-		}
+		l.hello.Rights, l.hello.Folders = list, paths
 	}
 	s.mu.Unlock()
+	if err := s.devices.linked(c.id, paths); err != nil {
+		fail(w, err)
+		return
+	}
 	s.pushState()
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// missing takes news about folders that are not on the disk of a computer.
+func (s *Server) missing(w http.ResponseWriter, r *http.Request, c caller) {
+	list := []string{}
+	if !read(w, r, 1<<20, &list) {
+		return
+	}
+	if err := s.devices.missing(c.id, list); err != nil {
+		fail(w, err)
+		return
+	}
+	s.pushState()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// isLinked reports whether a computer still has a folder linked. An app from
+// before the rules decides for itself.
+func (s *Server) isLinked(l *link, folder string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return l.hello.Rights == nil || rights.Around(l.hello.Rights, folder) != nil
 }
 
 // place says where a new session works: where a person chose, or else in the

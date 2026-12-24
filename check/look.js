@@ -179,6 +179,23 @@ const crew = (...own) => d => {
 const crewTalk = [['user', {text: 'Fix the order button, and see why the start page is slow'}], ['text', {text: 'I start a thread for each.'}],
   ...[['c1', 's1'], ['c2', 's3'], ['c3', 'gone']].flatMap(([id, to]) => [['tool', {id, tool: 'mcp__workmate__start_session', text: 'a title', detail: 'task: the whole message'}], ['result', {id, ok: true, text: `Started as ${to}. You get a message when it is finished, so do not wait or look for it in this turn.`}]]),
   ['text', {text: 'Both are at work. I tell you when there is something for you to decide.'}], ['done', {ms: 21000}]];
+// Switching off a place to work: what the page asks first, what a no does, and
+// what goes out after a yes.
+const placed = d => { for (const [i, more] of [[0, {place: 'direct'}], [1, {place: 'direct'}], [2, {place: 'sandbox'}], [3, {place: 'direct', state: 'running'}], [4, {place: 'direct'}]]) Object.assign(d.state.sessions[i], more) };
+const stopping = (name, want, open = 'webshop') => async p => {
+  await unfold(open)(p); await p.getByRole('button', {name, exact: true}).filter({visible: true}).first().waitFor();
+  const said = [], sent = []; let yes = false;
+  p.on('dialog', d => { said.push(d.message()); return yes ? d.accept() : d.dismiss() });
+  await p.exposeFunction('sent', x => { sent.push(x) });
+  await p.evaluate(() => { const real = fetch; window.fetch = async (url, o) => { if (/^\/(app\/folder\/change|app\/setup\/restore|api\/folders)$/.test(url) && o?.method === 'POST') await window.sent(o.body); return real(url, o) } });
+  const b = p.getByRole('button', {name, exact: true}).filter({visible: true}).first(), click = async () => { await b.click(); await p.waitForTimeout(150) };
+  await click();
+  if (want ? said.length !== 1 || !said[0].includes(want) : said.length) throw new Error('it asks: ' + JSON.stringify(said));
+  if (want) { if (sent.length || await b.getAttribute('aria-pressed') === 'false') throw new Error('a no changes something'); yes = true; await click() }
+  if (sent.length !== 1 || !/"to":"no"|^{"at":\d+}$/.test(sent[0])) throw new Error('sent: ' + sent);
+};
+const silent = 'The server does not answer. Check that its computer is on and the Workmate server runs there, and that this computer has internet.';
+const lost = (text, seconds) => d => { d.lost = true; d.app.link = 'connecting'; if (text) d.app.problem = {text, at: NOW, since: NOW - seconds * 1000} };
 const other = async p => {
   await press(/ ▾$/)(p); const list = p.getByRole('dialog');
   await list.locator('summary', {hasText: 'Local'}).click(); await list.getByRole('button', {name: 'own-model'}).click();
@@ -193,6 +210,11 @@ const begins = (...want) => async p => { // what the page of a new session shows
 const bin = text => async p => { await p.getByRole('button', {name: / this folder$/}).click(); await p.getByRole('dialog').getByText(text).first().waitFor() };
 const lots = {files: 48211, bytes: 2.4e9, more: true, rules: 2, sessions: ['s1', 's2', 's3'], unsafe: [{path: shop, changed: 3, commits: 12}, {path: deep, commits: 1, alone: true}, {path: deep + '\\other', problem: 'Workmate could not see whether everything in it is on GitHub'}]};
 const toGitHub = p => p.getByRole('heading', {name: 'GitHub'}).evaluate(e => e.scrollIntoView());
+// The shop is not linked any more, and neither is the folder around it.
+const unlinked = d => {
+  const c = d.state.computers[0]; c.folders = c.linked = [notes]; c.rights = [rights[2]]; d.app.folders = c.rights;
+  for (const s of d.state.sessions) if (s.computer === 'c1' && s.folder !== notes) s.state = 'idle';
+};
 // Blocks of code as an agent writes them, and what each has to give when copied.
 const copies = ['npm run build', 'build:\n\tgo build ./...\n\n    echo "a line that is much too long for a phone, and also for most windows, so that it has to scroll inside its own block"  ', 'if (a) {\n  b();\n}', '\tone\n  two', 'quoted', 'A quote:\n> ```\n\tone', 'all:\n\ttwo', 'never closed', 'all:\n\tthree'];
 const code = 'Run `npm ci` first:\n\n```\n' + copies[0] + '\n```\n\nThen this one:\n\n```makefile\n' + copies[1] + '\n```\n\n- In a list:\n\n  ```js\n' + copies[2].replace(/^/gm, '  ') + '\n  ```\n- With a tab:\n  ```\n' + copies[3].replace(/^/gm, '  ') + '\n  ```\n\n> ```\n> ' + copies[4] + '\n> ```\n\n```md\n' + copies[5] + '\n```\n\n```makefile\n' + copies[6] + '\n```\n\n> ```\n> ' + copies[7] + '\n\n```makefile\n' + copies[8] + '\n```\n';
@@ -202,6 +224,23 @@ const states = {
   'list-unfolded': {data: d => { d.state.sessions = d.state.sessions.slice(1, 3) }, act: async p => { await p.locator('#list summary', {hasText: /^private/}).click(); await p.locator('#list summary', {hasText: /^school/}).click(); await p.getByText('No folders in it').waitFor() }},
   'list-project': {act: async p => { await p.locator('#list summary', {hasText: /^bakery/}).click(); await p.getByText('No sessions yet').waitFor() }},
   'list-folder-problem': {on: 'phone', data: d => { d.state.sessions = []; d.inIt = {} }, act: p => p.getByText('cannot be read').first().waitFor()},
+  // A folder that went out of Workmate leaves the list at once; its sessions are
+  // under Archived at the end, also while the computer is off.
+  'list-unlinked': {data: unlinked, act: async p => {
+    if (await p.locator('#list .dir:not(.past) > summary', {hasText: /webshop/}).count()) throw new Error('an unlinked folder is still in the list');
+    await p.locator('#list > .past > summary').click(); await p.locator('#list .row', {hasText: 'Try another font'}).waitFor();
+  }},
+  'list-unlinked-off': {data: d => { unlinked(d); Object.assign(d.state.computers[0], {online: false, folders: [], rights: null}) }, act: async p => {
+    if (await p.locator('#list .dir:not(.past) > summary', {hasText: /webshop/}).count()) throw new Error('an unlinked folder is back when its computer is off');
+    await p.locator('#list > .past > summary').waitFor();
+  }},
+  'list-deleted': {data: d => { d.state.computers[0].linked = [root, notes]; d.state.computers[0].missing = [shop]; d.state.computers[0].folders = [root, notes]; d.state.computers[0].rights = [rights[0], rights[2]]; for (const s of d.state.sessions) if (s.folder !== notes) { s.archived = true; s.state = 'idle' } }, act: async p => {
+    await p.locator('#list > .past > summary').waitFor();
+    if (await p.locator('#list .dir:not(.past) > summary', {hasText: /webshop/}).count()) throw new Error('a deleted folder is still in the list');
+  }},
+  'list-not-found': {data: d => { Object.assign(d.state.computers[0], {linked: [root, shop, notes], missing: [shop]}) }, act: p => p.getByText('Not found on desktop').first().waitFor()},
+  'folder-not-found': {at: at(shop), data: d => { Object.assign(d.state.computers[0], {linked: [root, shop, notes], missing: [shop]}) }, act: p => p.locator('.pg').getByText('Not found on desktop').waitFor()},
+  'session-put-away-unlinked': {at: 's/s2', data: unlinked, act: async p => { await press('Diagnostics, archive or delete')(p); await p.getByText('is not linked on desktop any more').waitFor() }},
   'first-folder': {on: 'window', data: d => { d.app.folders = []; d.state.sessions = []; d.state.computers[0].folders = d.state.computers[0].rights = [] }},
   'list-waiting-device': {data: d => { d.state.devices.push({id: 'p2', name: 'tablet', owner: 'me@example.com', waiting: true}) }},
   'list-this-device-waits': {on: 'phone', data: d => { d.me.waiting = true }},
@@ -479,6 +518,36 @@ const states = {
     if (await p.getByLabel('For which folder').inputValue() !== 'work/clients/webshop') throw new Error('the instructions are for another folder');
     await p.getByRole('button', {name: 'Back', exact: true}).click(); await p.getByRole('heading', {name: 'Settings of webshop'}).waitFor();
   }},
+  // s1 works in the folder and s4 in one inside it that follows it; s2 rests, s3
+  // is in the sandbox, and s5 is in a folder with rules of its own.
+  'stop-direct': {at: 'settings', data: placed, act: stopping('Directly on the computer', 'This stops 2 running sessions.')},
+  'stop-sandbox': {at: 'settings', on: 'window', data: placed, act: stopping('Sandbox', 'This stops 1 running session.')},
+  'stop-nobody': {at: 'settings', data: d => { placed(d); for (const s of d.state.sessions) s.state = 'idle' }, act: stopping('Directly on the computer', '')},
+  'stop-elsewhere': {at: 'settings', data: d => { placed(d); Object.assign(d.state.computers[1], {online: true, folders: ['/home/me/work'], rights: [{...d.app.folders[0], path: '/home/me/work'}, {...d.app.folders[1], path: '/home/me/work/clients/webshop'}]}); Object.assign(d.state.sessions[6], {folder: '/home/me/work/clients/webshop', place: 'direct'}) }, act: stopping('Directly on the computer', 'This stops 3 running sessions, also on another computer.')},
+  // The server is away, so only the app itself knows that s2 went to work.
+  'stop-without-server': {at: 'settings', on: 'window', data: d => { placed(d); lost(silent, 40)(d); d.app.working = ['s1', 's2', 's4'] }, act: stopping('Directly on the computer', 'This stops 3 running sessions.')},
+  'stop-own-rules': {at: 'settings', on: 'window', data: placed, act: stopping('Remove own rules', 'This stops 2 running sessions.')},
+  'stop-own-rules-nobody': {at: 'settings', on: 'window', act: stopping('Remove own rules', 'Then those of the folder around it count.')},
+  'stop-put-back': {at: 'settings', on: 'window', data: d => { placed(d); d.setup[0].before = [d.app.folders[0]] }, act: stopping('Put back', 'This stops 2 running sessions.', 'Changes of the setup')},
+  // Who is at work changes while the settings are open: what was typed stays.
+  'link-typed-stays': {at: 'settings', on: 'window', data: d => { lost(silent, 40)(d); d.app.working = ['s1', 's2'] }, act: async p => {
+    await p.getByLabel('Name of the account').fill('half a na'); await p.getByLabel('Name of the account').blur();
+    await p.evaluate(async () => {
+      const real = fetch; let n = 0;
+      window.fetch = async (url, o) => { const r = await real(url, o); if (url !== '/app/status') return r; const x = await r.json(); n++; x.problem.at += n; x.working = [['s2', 's1'], ['s1'], ['s1', 's2']][n % 3]; return new Response(JSON.stringify(x)) };
+      for (let i = 0; i < 6; i++) await askApp();
+    });
+    const got = await p.getByLabel('Name of the account').inputValue(); if (got !== 'half a na') throw new Error('what was typed became: ' + got);
+    await account('Add an account')(p);
+  }},
+  // Without a link: first only that it connects, later why not.
+  'link-connecting': {on: 'window', data: lost('', 3), act: p => p.getByText('Connecting to workmate…').waitFor()},
+  'link-silent-early': {on: 'window', data: lost(silent, 9), act: async p => { await p.getByText('Connecting to workmate…').waitFor(); if (await p.getByText('does not answer').count()) throw new Error('it gives a cause too early') }},
+  'link-silent': {on: 'window', data: lost(silent, 40), act: p => p.getByText('does not answer').waitFor()},
+  'link-silent-narrow': {on: 'window', width: 360, data: lost(silent, 40), act: p => p.getByText('does not answer').waitFor()},
+  'link-name': {on: 'window', data: lost('The name "a-server-with-a-name-that-is-really-too-long-for-a-small-window" is not found. Check the name of the server in Settings, and the internet connection of this computer.', 40), act: p => p.getByText('is not found').waitFor()},
+  'link-refused': {on: 'window', at: 'settings', data: lost('The computer of the server is on, but refuses the connection. Check that the Workmate server runs there.', 40), act: p => p.getByText('refuses the connection').waitFor()},
+  'link-sign-in': {on: 'window', data: d => { lost('This computer is not signed in to Tailscale. Sign in to reach your server.', 40)(d); d.app.login = true }, act: p => p.getByRole('button', {name: 'Sign in', exact: true}).waitFor()},
   'settings': {at: 'settings'},
   'settings-empty': {at: 'settings', data: d => { d.app.folders = []; d.app.accounts = []; d.app.github = false; d.app.sandbox = {}; for (const c of d.state.computers) c.accounts = c.rights = [] }},
   'settings-own-rules': {at: 'settings', on: 'window', act: to('Own rules for a folder')},
@@ -632,8 +701,9 @@ function rules(touch) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, contents}) {
+function stand({lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, contents}) {
   if (self !== top) return;
+  if (lost) for (const [k, v] of Object.entries({me, state})) localStorage.setItem(k, JSON.stringify(v)); // what the window still has from before
   const live = `event: state\ndata: ${JSON.stringify(state)}\n\n`, answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
   // After the steps of the open session comes what is not finished yet.
   let line = 0, last = '';
@@ -653,6 +723,7 @@ function stand({split, drafts, versions, report, fleet, me, app, state, setup, e
     if (at === '/app/folder/delete' && opts?.method === 'POST' && contents?.problem) return new Response(contents.problem, {status: 400});
     if (at === '/app/notes') return answer(app.changed ? drafts : []);
     if (at === '/api/notes') return answer({notes: state.notes, versions});
+    if (at === '/app/live' && lost) return new Response('the server cannot be reached', {status: 502});
     if (at === '/app/live') { last = rest(url); return answer({id: String(++line)}) }
     if (at.startsWith('/app/live/')) return heard.has(at) ? new Promise(() => {}) : (heard.add(at), new Response(live + last));
     if (at === '/api/folders') {
@@ -685,7 +756,7 @@ function stand({split, drafts, versions, report, fleet, me, app, state, setup, e
       await p.addInitScript(stand, d);
       await p.addInitScript(x => self === top && localStorage.setItem('pick', JSON.stringify(x)), s.pick || {account: 'auto:claude', model: 'm1', effort: 'high'});
       await p.goto('http://workmate.example/#' + (s.at || ''));
-      await p.locator('#note').waitFor({state: d.me.waiting ? 'visible' : 'hidden'});
+      await p.locator('#note').waitFor({state: d.me.waiting || d.lost ? 'visible' : 'hidden'});
       if (s.at?.startsWith('s/')) await p.locator('#log .u, #log .ln').first().waitFor();
       if (/^d(\/|iag)/.test(s.at || '')) await p.getByText('Measuring…').waitFor({state: 'detached'});
       if (s.at?.startsWith('note/')) await p.getByRole('textbox', {name: 'Text', exact: true}).waitFor();

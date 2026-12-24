@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net"
@@ -34,7 +33,10 @@ import (
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-const silence = 25 * time.Second
+const (
+	silence = 25 * time.Second
+	knock   = 10 * time.Second // for the first answer, so that a person soon sees that there is none
+)
 
 // Config is what the app remembers.
 type Config struct {
@@ -59,6 +61,7 @@ type Options struct {
 	Version string
 	Client  *http.Client // reaches the server by name
 	Addrs   func() []string
+	Network func() string // the state of the private network, as Tailscale calls it; empty if not known
 	Agent   *agent.Host
 	Sandbox *box.Engine
 	GitHub  *github.Client              // empty means: with the sign-in on this computer
@@ -72,7 +75,10 @@ type App struct {
 
 	mu      sync.Mutex
 	cfg     Config
-	link    string // how the connection is doing
+	link    string    // how the connection is doing
+	down    time.Time // since when, if there is none
+	problem *Problem  // why, if that is known
+	journal journal
 	relink  context.CancelFunc
 	taken   map[string]bool // commands that were carried out
 	held    held
@@ -89,6 +95,7 @@ type App struct {
 	setup   sync.Mutex // held while the setup changes
 	cuts    sync.Mutex
 	telling sync.Mutex // held while the server hears of folders or accounts
+	missing missing
 	fars    fars
 	files   noteFiles
 	runs    runs
@@ -115,7 +122,7 @@ func Open(opt Options) (*App, error) {
 	if opt.Memory == nil {
 		opt.Memory = memory.Now
 	}
-	a := &App{opt: opt, link: Connecting, taken: map[string]bool{}, held: held{all: map[string]bool{}}, lives: map[string]*liveFeed{}, asks: map[string]question{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}}
+	a := &App{opt: opt, link: Connecting, down: time.Now(), journal: journal{path: filepath.Join(opt.Dir, "workmate.log")}, taken: map[string]bool{}, held: held{all: map[string]bool{}}, lives: map[string]*liveFeed{}, asks: map[string]question{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}}
 	b, err := os.ReadFile(filepath.Join(opt.Dir, "config.json"))
 	if err == nil {
 		err = json.Unmarshal(b, &a.cfg)
@@ -228,7 +235,11 @@ func (a *App) SetServer(name string) error {
 	if u, err := url.Parse("http://" + name + "/"); err != nil || name == "" || u.Host != name || strings.ContainsAny(name, "/@?# ") {
 		return errors.New("this is not a server name")
 	}
-	return a.change(func(c *Config) { c.Server = name })
+	err := a.change(func(c *Config) { c.Server = name })
+	if err == nil {
+		a.afresh()
+	}
+	return err
 }
 
 func (a *App) request(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
@@ -261,7 +272,7 @@ func (a *App) post(ctx context.Context, path string, body []byte) error {
 	defer resp.Body.Close()
 	io.Copy(io.Discard, resp.Body)
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("server: %s", resp.Status)
+		return badStatus(resp.StatusCode)
 	}
 	return nil
 }
@@ -276,15 +287,24 @@ func pause(ctx context.Context, d time.Duration) {
 // Run keeps the app connected until ctx ends.
 func (a *App) Run(ctx context.Context) {
 	var wg sync.WaitGroup
+	a.journal.write("start " + a.opt.Version)
+	defer a.journal.write("stop")
 	a.opt.Agent.Sweep()
 	wg.Go(func() { a.watchMemory(ctx) })
 	wg.Go(func() {
-		a.outbox.run(ctx, func(ctx context.Context, b []byte) error { return a.post(ctx, "/api/app/events", b) },
+		a.outbox.run(ctx, func(ctx context.Context, b []byte) error {
+			err := a.post(ctx, "/api/app/events", b)
+			if err != nil && ctx.Err() == nil {
+				a.failed(err) // connecting waits for this, so it would not find out itself
+			}
+			return err
+		},
 			func(ctx context.Context) { pause(ctx, time.Second) })
 	})
 	wg.Go(func() { a.watchUsage(ctx) })
 	wg.Go(func() { a.watchPRs(ctx) })
 	wg.Go(func() { a.watchFiles(ctx) })
+	wg.Go(func() { a.watchMissing(ctx) })
 	wg.Go(func() { a.watchRuns(ctx) })
 	if slices.ContainsFunc(a.Config().Folders, func(f wire.Folder) bool { return f.Sandbox }) {
 		go a.prepareSandbox()
@@ -304,6 +324,9 @@ func (a *App) Run(ctx context.Context) {
 		cancel()
 		if !errors.Is(err, errNotApproved) {
 			a.setLink(Connecting)
+			if !changed {
+				a.failed(err)
+			}
 		}
 		if !changed {
 			pause(ctx, time.Second)
@@ -315,19 +338,6 @@ func (a *App) Run(ctx context.Context) {
 	a.dropVPN()
 }
 
-func (a *App) setLink(s string) {
-	a.mu.Lock()
-	a.link = s
-	a.mu.Unlock()
-}
-
-// LinkState says how the connection is doing.
-func (a *App) LinkState() string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.link
-}
-
 var errNotApproved = errors.New("not approved yet")
 
 // connect holds one connection to the server and carries out what comes in. What
@@ -337,7 +347,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	defer cancel()
 
 	// First ask where we stand: this also puts a new computer on the list.
-	ask, stop := context.WithTimeout(ctx, silence)
+	ask, stop := context.WithTimeout(ctx, knock)
 	defer stop()
 	r, err := a.request(ask, http.MethodGet, "/api/me", nil)
 	if err != nil {
@@ -346,6 +356,10 @@ func (a *App) connect(life, ctx context.Context) error {
 	resp, err := a.opt.Client.Do(r)
 	if err != nil {
 		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return badStatus(resp.StatusCode)
 	}
 	var me struct{ Waiting bool }
 	err = json.NewDecoder(resp.Body).Decode(&me)
@@ -377,18 +391,21 @@ func (a *App) connect(life, ctx context.Context) error {
 	if r, err = a.request(ctx, http.MethodGet, "/api/app/link?hello="+url.QueryEscape(string(b)), nil); err != nil {
 		return err
 	}
+	quiet := time.AfterFunc(silence, cancel)
+	defer quiet.Stop()
 	if resp, err = a.opt.Client.Do(r); err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("server: %s", resp.Status)
+		return badStatus(resp.StatusCode)
 	}
 	a.setLink(Linked)
 	if !rights.Same(cfg.Folders, a.Config().Folders) { // changed while it connected
 		go a.tellFolders(life)
 	}
 	go a.sendCuts(life)
+	go a.tellMissing(life, true)
 
 	go func() {
 		for ctx.Err() == nil {
@@ -396,8 +413,6 @@ func (a *App) connect(life, ctx context.Context) error {
 			a.post(ctx, "/api/app/ping", nil)
 		}
 	}()
-	quiet := time.AfterFunc(silence, cancel)
-	defer quiet.Stop()
 	lines := bufio.NewReaderSize(resp.Body, 64<<10)
 	for {
 		line, err := lines.ReadBytes('\n')
@@ -494,6 +509,7 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		if err == nil {
 			a.prepare(ctx, c, job)
 		} else {
+			go a.tellMissing(ctx, false)
 			a.refuse(c.Session, id, err.Error())
 		}
 	default:
