@@ -19,13 +19,11 @@ import (
 // clears reports whether all that a command deletes is surely the session's
 // own, by a look at the disk just before it runs. See kinds.Clears for the form
 // that the command must have. After such a deletion only another one may delete,
-// because anything else could change what is there first.
+// because anything else could change what is there first. The rest does not
+// matter for it: that would also go on as a command of its own.
 func (a *App) clears(session string, w work, act agent.Action) bool {
-	if len(a.kindsOf(session, act)) == 0 {
-		return false
-	}
 	if !act.Power && kinds.Speaks(kinds.Bare(act.Command)) {
-		return true // the word is only in a text
+		return len(a.kindsOf(session, act)) > 0 // the word is only in a text
 	}
 	rest, now := kinds.Bare(act.Command), act.Now
 	for deep := 0; kinds.Deletes(rest); deep++ {
@@ -38,7 +36,7 @@ func (a *App) clears(session string, w work, act agent.Action) bool {
 			return false
 		}
 		for _, p := range c.Paths {
-			if (c.Deep || !isFile(p)) && !a.mine(session, w, p, act.Power) {
+			if (c.Deep || !isFile(p)) && !a.mine(session, w, p, act.Power) && !a.scratch(act, p) {
 				return false
 			}
 		}
@@ -65,7 +63,7 @@ func (a *App) takes(session string, w work, act agent.Action) bool {
 		}) {
 			return true // it can be something else by then
 		}
-		if !isFile(x.From) && !a.mine(session, w, x.From, act.Power) && !(w.shared() && a.inShared(w, x.From) && a.inShared(w, x.To)) {
+		if !isFile(x.From) && !a.mine(session, w, x.From, act.Power) && !a.scratch(act, x.From) && !(w.shared() && a.inShared(w, x.From) && a.inShared(w, x.To)) {
 			return true
 		}
 	}
@@ -89,10 +87,21 @@ func (a *App) inShared(w work, path string) bool {
 	return ok && !slices.ContainsFunc(names, protected) && !a.kept(w, w.Folder, real)
 }
 
+// scratch reports whether something is in the folder for temporary files that
+// Claude Code gives to one conversation. Its path holds the name of that, which
+// the program says and not the model, so it is of no other session.
+func (a *App) scratch(act agent.Action, path string) bool {
+	return conversation.MatchString(act.Conversation) && slices.ContainsFunc([]string{os.TempDir(), "/tmp"}, func(temp string) bool {
+		real, names, ok := onDisk(temp, path)
+		return ok && len(names) > 4 && claudeTemp.MatchString(names[0]) && names[2] == act.Conversation && names[3] == "scratchpad" &&
+			!slices.ContainsFunc(names, protected) && !slices.ContainsFunc(a.closed(), func(c string) bool { return touch(c, real) }) &&
+			rights.Around(a.Config().Folders, real) == nil && clean(real, act.Power)
+	})
+}
+
 // mine reports whether a session may delete something without a question: it is
-// in the session's own copy, or in the folder for temporary files that Claude
-// Code gives to the conversation. Never the whole of those, a repository, a
-// place with rules of its own, or one of another session.
+// in the session's own copy. Never the whole of that, a repository, a place with
+// rules of its own, or one of another session.
 func (a *App) mine(session string, w work, path string, power bool) bool {
 	if w.shared() || w.Place == wire.Sandbox {
 		return false

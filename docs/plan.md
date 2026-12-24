@@ -153,16 +153,16 @@ In the sandbox there is a wall, so there every command goes on. It can then also
 
 Directly on the computer, a command that looks as if it deletes folders asks. So does one that writes this in another way, such as a program that does it, and one of which Workmate cannot tell what it deletes. **Only this goes on without a question**, and all of it must hold:
 
-- **The form.** The command is `rm`, `git rm` without force, or `Remove-Item`, by that name, with a few plain options. In a Unix shell a `cd` to a full path with `&&` can stand before it, and Codex may put its own shell around it. After it only other such deletions may delete.
+- **The form.** The command is `rm`, `git rm` without force, or `Remove-Item`, by that name, with a few plain options. In a Unix shell a `cd` to a full path with `&&` can stand before it, and Codex may put its own shell around it. After it anything may follow that would go on by itself, but of that only other such deletions may delete.
 - **The paths** are written out: nothing that a shell fills in, no pattern, no `..`, no escape, and quotes only around a whole path. A path that is not full counts from the folder in which the command really runs. Claude Code tells that for each command in a Unix shell, because a `cd` stays for the next one, and Codex tells it too. If it is not known, as in PowerShell with Claude Code, only a full path will do.
-- **The place** is in the session's own copy of the folder, but not all of it. A session that works in the linked folder itself has no copy, so there it asks.
+- **The place** is in the session's own copy of the folder, or in the folder for temporary files that Claude Code gives to that conversation (`scratchpad`), but not all of it. A session that works in the linked folder itself has no copy, so there it asks.
 - **What is there**, looked at just before: no link on the way, each name written as it is on the disk, nothing of git or Workmate, no repository in it or around it, no folder with rules of its own, also not its place in the copy, and no place of another session. On Windows and in PowerShell also no link in it. If there is more in it than can be looked through in five seconds, it asks.
 
 A command that only reads or says something, such as `grep` or `git commit`, may have a word for deleting in its text.
 
-**Temporary folders ask**, also if the session made them. Such a name can be of another session by now, and that cannot be told for sure.
+**Other temporary folders ask**, also if the session made them. Such a name can be of another session by now, and that cannot be told for sure.
 
-**Moving** a folder asks too, unless it is in the session's own copy by the same rules, or stays inside the folder of a session without a copy. Otherwise the work of others would go with the next deletion. A single file may be moved, as it may be deleted. Workmate has to be able to tell from the command what is moved, and before it may stand only programs that make a folder, delete, move, read or say something.
+**Moving** a folder asks too, unless it is in one of those two places by the same rules, or stays inside the folder of a session without a copy. Otherwise the work of others would go with the next deletion. A single file may be moved, as it may be deleted. Workmate has to be able to tell from the command what is moved, and before it may stand only programs that make a folder, delete, move, read or say something.
 
 This reads the text of a command and then looks at the disk. It is no wall: a program can hide what it deletes, and something else can change the disk between the look and the deletion.
 

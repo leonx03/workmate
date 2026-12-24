@@ -154,7 +154,7 @@ func plainCd(words []said, power bool) (string, bool) {
 // full gives the full path of a word that is one path, exactly as it is written.
 func full(p, now string, power bool) (string, bool) {
 	windows := runtime.GOOS == "windows"
-	if p == "" || strings.ContainsAny(p[:1], "~-") || strings.ContainsAny(p, "*?[]{}") || !windows && strings.Contains(p, `\`) ||
+	if p == "" || strings.ContainsAny(p[:1], "~-") || strings.ContainsAny(p, "*?[]{}") || !windows && strings.Contains(p, `\`) || power && drive.MatchString(p) ||
 		slices.Contains(strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }), "..") {
 		return "", false
 	}

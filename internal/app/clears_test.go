@@ -71,6 +71,44 @@ func TestAPlainDeletionInItsOwnCopyGoes(t *testing.T) {
 	}
 }
 
+// What comes after a plain deletion cannot change it any more.
+func TestAfterAPlainDeletion(t *testing.T) {
+	x := newClearing(t)
+	x.file(x.copy, "build", "x")
+	folder(t, x.home, ".ssh")
+	x.goes("rm -rf build && ./x $y", "rm -rf build; npm test > log 2>&1", "rm -rf build\nfor f in *; do ./x $f; done", "rm -rf build && rm -rf dist && ./x $(y)", "rm -rf build && ln -s /opt l")
+	x.in(x.copy, wire.Yes, true, "Remove-Item -Recurse build; ./x.ps1 $y")
+	x.asks("rm -rf build && ./x && rm -rf dist", "rm -rf build && sudo x", "rm -rf build && git push --force", "rm -rf build && gh pr merge 3", "rm -rf build; mv /opt l", "rm -rf build; cat ~/.ssh/id", "rm -rf build; rm -rf $x", "rm -rf build & ./x")
+}
+
+// Claude Code gives each conversation a folder for temporary files.
+func TestItsOwnTemporaryFiles(t *testing.T) {
+	x := newClearing(t)
+	temp := folder(t, x.home, "temp")
+	for _, name := range []string{"TMPDIR", "TEMP", "TMP"} {
+		t.Setenv(name, temp)
+	}
+	const other = "0a1b2c3d-1111-4222-8333-0123456789ac"
+	mine, theirs := filepath.Join(temp, "claude-1000", "x-work", talk), filepath.Join(temp, "claude-1000", "x-work", other)
+	x.file(mine, "scratchpad", "a", "x")
+	x.file(mine, "scratchpad", "clone", ".git", "HEAD")
+	x.file(mine, "tasks", "a", "x")
+	x.file(theirs, "scratchpad", "a", "x")
+	pad := slash(mine, "scratchpad")
+	x.goes("rm -rf "+pad+"/a", "cd "+pad+" && rm -rf a", "mv "+pad+"/a build")
+	x.in("", wire.Yes, true, "Remove-Item -Recurse -Force "+pad+"/a")
+	x.asks("rm -rf "+pad, "rm -rf "+pad+"/", "rm -rf "+pad+"/*", "rm -rf "+pad+"/clone", "rm -rf "+pad+"/../tasks/a", "rm -rf "+slash(mine), "rm -rf "+slash(mine, "tasks", "a"), "rm -rf "+slash(theirs, "scratchpad", "a"), "rm -rf "+pad+"/a "+slash(theirs, "scratchpad", "a"), "mv "+slash(theirs, "scratchpad", "a")+" "+pad)
+	for _, id := range []string{"", other, "*", ".."} {
+		if got := x.decide("s", agent.Action{What: wire.Run, Command: "rm -rf " + pad + "/a", Now: x.copy, Conversation: id}); got != wire.Asks {
+			t.Errorf("conversation %q: %s", id, got)
+		}
+	}
+	if runtime.GOOS != "windows" {
+		os.Symlink(filepath.Join(theirs, "scratchpad"), filepath.Join(mine, "scratchpad", "l"))
+		x.asks("rm -rf "+pad+"/l/a", "rm -rf "+pad+"/l")
+	}
+}
+
 // Everything else that looks like deleting folders asks.
 func TestOtherDeletionsAsk(t *testing.T) {
 	x := newClearing(t)
@@ -170,6 +208,23 @@ func TestADeletionStopsAtALink(t *testing.T) {
 	os.Rename(x.copy, x.copy+"-old")
 	os.Symlink(other, x.copy)
 	x.asks("rm -rf sub", "rm -rf "+slash(x.copy, "sub"))
+	os.Remove(x.copy)
+	x.file(x.dir, "docs", "sub", "x") // also to a place with the same rules
+	os.Symlink(filepath.Join(x.dir, "docs"), x.copy)
+	x.asks("rm -rf sub", "rm -rf "+slash(x.copy, "sub"))
+}
+
+// Some systems take other names for the same, and then a name does not say what
+// it is about.
+func TestANameIsAsOnTheDisk(t *testing.T) {
+	x := newClearing(t)
+	x.file(x.copy, "build", "x")
+	if _, err := os.Lstat(filepath.Join(x.copy, "BUILD")); err != nil {
+		t.Skip("here a capital is another name")
+	}
+	x.goes("rm -rf build")
+	x.asks("rm -rf BUILD", "rm -rf Build/x")
+	x.in(x.copy, wire.Asks, true, "Remove-Item -Recurse -Force BUILD")
 }
 
 // What is moved into the copy would go with the next deletion.
