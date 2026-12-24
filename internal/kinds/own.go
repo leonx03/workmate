@@ -8,20 +8,38 @@ import (
 	"strings"
 )
 
-// What may stand in a command that names a file of the session's own. Only
-// programs that read what is named, and give it to nobody but the next reader.
-var (
-	starts = strings.Fields(`bash sh node python python3`)
-	reads  = strings.Fields(`cat head tail ls wc grep jq diff`)
+// starts are programs that run the file that comes right after them.
+var starts = strings.Fields(`bash sh node python python3`)
 
-	// In PowerShell some of these are commands of its own, that take files from a
-	// pipe as well. So those stand only at the beginning of one.
-	readsPower = strings.Fields(`head tail wc grep jq`)
-	findsPower = strings.Fields(`select-string sls`)
-	opensPower = strings.Fields(`get-content gc cat type get-childitem gci dir ls`)
-	// All they may be told. Others can keep what they read in a variable.
-	toldPower = strings.Fields(`-path -literalpath -raw -tail -totalcount -head -first -last -encoding -recurse -force -name -file -directory
-		-depth -filter -include -exclude -pattern -simplematch -casesensitive -context -list -quiet -allmatches -notmatch`)
+// reads are programs that only read what is named, and give it to nobody but
+// the next reader, each with all the options that it may have. With any other
+// option the command asks. A program that needs a long list is not here, and
+// neither is one that takes a program of its own or names of files from
+// elsewhere. For grep it is only what means the same in others by that name.
+var reads = map[string]*regexp.Regexp{
+	"cat":  regexp.MustCompile(`^-[nbsA]+$`),
+	"head": regexp.MustCompile(`^-([nc]?[0-9]+|[nc])$`),
+	"tail": regexp.MustCompile(`^-([nc]?[0-9]+|[nc])$`),
+	"wc":   regexp.MustCompile(`^-[lwcm]+$`),
+	"ls":   regexp.MustCompile(`^-[laAh1tSrRd]+$`),
+	"grep": regexp.MustCompile(`^-([nivclowhEFr]+|[ABCm][0-9]*|e)$`),
+	"diff": regexp.MustCompile(`^-[uqbwi]+$`),
+}
+
+// The same for PowerShell. Its own commands to open a file take names from a
+// pipe as well, so those stand only at the beginning of one.
+var (
+	readsPower = map[string]*regexp.Regexp{
+		"head": reads["head"], "tail": reads["tail"], "wc": reads["wc"], "grep": reads["grep"],
+		"select-string": finds, "sls": finds,
+	}
+	opensPower = map[string]*regexp.Regexp{
+		"get-content": gets, "gc": gets, "cat": gets, "type": gets,
+		"get-childitem": lists, "gci": lists, "dir": lists, "ls": lists,
+	}
+	finds = regexp.MustCompile(`(?i)^-(path|literalpath|pattern|simplematch|casesensitive|context)$`)
+	gets  = regexp.MustCompile(`(?i)^-(path|literalpath|raw|tail|totalcount|encoding)$`)
+	lists = regexp.MustCompile(`(?i)^-(path|literalpath|recurse|force|name|file|directory)$`)
 )
 
 // The pieces of a plain command. There is nothing in it that a shell fills in or
@@ -35,11 +53,6 @@ var (
 	barePower = regexp.MustCompile(`^[A-Za-z0-9_./\\:+=-][A-Za-z0-9_./\\:+=~-]*`)
 	quotedPwr = regexp.MustCompile("^(?:'[^']*'|\"[^\"$`]*\")")
 
-	// Options that make a reader take names of files, or a program, from a pipe.
-	takes = map[string]*regexp.Regexp{
-		"wc": regexp.MustCompile(`^--f`),
-		"jq": regexp.MustCompile(`^-[A-Za-z]*[fL]|^--(from|lib)`),
-	}
 	// removes is wide on purpose: it only makes that a command asks as before.
 	removes = regexp.MustCompile(`(?i)\b(rm|ri|rd|rmdir|del|erase|remove-item|unlink|shred|truncate|rmtree|rmsync|clear-content)\b|-delete|--del|/mir|/purge`)
 )
@@ -173,18 +186,17 @@ func (p part) own(w Where, own func(path string, run bool) bool) (out []said, ok
 		cmd = strings.ToLower(cmd)
 	}
 	cmd = strings.TrimSuffix(cmd, ".exe")
-	// In PowerShell, whether it is told nothing else than it may be.
-	told := !w.Power || !slices.ContainsFunc(rest, func(x said) bool {
-		return strings.HasPrefix(x.value, "-") && !slices.Contains(toldPower, strings.ToLower(x.value))
-	})
-	reading := slices.Contains(reads, cmd)
+	options := reads[cmd]
 	if w.Power {
-		reading = slices.Contains(readsPower, cmd) || told && (slices.Contains(findsPower, cmd) || !p.piped && slices.Contains(opensPower, cmd))
+		if options = readsPower[cmd]; options == nil && !p.piped {
+			options = opensPower[cmd]
+		}
 	}
+	told := slices.ContainsFunc(rest, func(x said) bool { return strings.HasPrefix(x.value, "-") })
 	switch {
-	case reading:
+	case options != nil:
 		for _, x := range rest {
-			if no := takes[cmd]; no != nil && no.MatchString(x.value) {
+			if len(x.value) > 1 && x.value[0] == '-' && !options.MatchString(x.value) {
 				return nil, false
 			}
 			if mine(x, false) {
@@ -193,9 +205,9 @@ func (p part) own(w Where, own func(path string, run bool) bool) (out []said, ok
 		}
 		return out, true
 	case cmd == "cd":
-		return nil, !p.piped && len(rest) == 1
-	case cmd == "echo":
-		return nil, !p.piped && told
+		return nil, !p.piped && len(rest) == 1 && !told
+	case cmd == "echo": // in PowerShell it can keep what it says
+		return nil, !p.piped && !(w.Power && told)
 	case p.piped: // a program could do what it reads
 		return nil, false
 	case slices.Contains(starts, cmd):
