@@ -260,8 +260,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   must(await p.locator('#log').getByText('You said: sweep the hall').isVisible(), 'a coordinator shows its threads, and each opens');
   await p.getByRole('button', {name: 'Coordinator', exact: true}).click();
   await p.locator('#log .th').waitFor();
-  await p.locator('.ln', {hasText: 'Report'}).locator('button').first().click();
-  must(await p.getByText('This comes from Workmate').first().isVisible(), 'a report from another session unfolds');
+  must(await p.locator('.ln', {hasText: 'Report'}).count() && !await p.locator('.ln', {hasText: 'Report'}).first().isVisible(), 'a coordinator does not show the reports that it gets');
   await shot(p, 'coordinator');
   await shelf();
   await client().click();

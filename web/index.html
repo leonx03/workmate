@@ -958,10 +958,12 @@ function step(e) {
     }
     if (!e.from) return el('div', {class: 'u'}, el('div', {}, e.text ? el('div', {}, e.text) : '', ...added(e.files || [])));
     // Between sessions: who it is from, and the text for who wants to see it.
-    const open = el('button', {class: 'b', onclick: () => go('s/' + e.from)}, 'Open that session'), told = e.by === 'Workmate';
+    const open = el('button', {class: 'b', onclick: () => go('s/' + e.from)}, 'Open that session'), told = e.by === 'Workmate', mine = ses.id;
     const [b, box] = folded(told ? 'Report' : 'Task', '', el('span'), ...honest(e.text), '\n\n', open), d = el('div', {class: 'ln by'}, b, box);
-    // The list of sessions may come in later than the conversation.
-    d.name = () => { const s = state.sessions.find(x => x.id === e.from); b.querySelector('.o').textContent = (told ? '' : 'from ') + (s?.title || 'a deleted session'); open.hidden = !s };
+    // The list of sessions may come in later than the conversation. A coordinator
+    // shows no reports, because the card says how the thread is. It stays in its
+    // place, so that the steps of two turns do not fold together.
+    d.name = () => { const s = state.sessions.find(x => x.id === e.from), here = state.sessions.find(x => x.id === mine); d.hidden = told && (!here || here.role === 'coordinator'); b.querySelector('.o').textContent = (told ? '' : 'from ') + (s?.title || 'a deleted session'); open.hidden = !s };
     d.name();
     return d;
   }
@@ -1162,20 +1164,36 @@ function paint() {
   requestAnimationFrame(() => { mine.painting = false; if (ses !== mine) return; const log = $('log'), stick = atEnd(log); partial(ses.text); if (stick) log.scrollTop = log.scrollHeight });
 }
 async function older() {
-  if (!ses || ses.first <= 1 || ses.busy) return; // a last scroll can come after leaving
-  const mine = ses; ses.busy = true;
+  const mine = ses;
+  if (!mine || mine.first <= 1) return; // a last scroll can come after leaving
+  if (mine.busy) return mine.busy;
+  mine.busy = readBack(mine);
+  if (await mine.busy.finally(() => { mine.busy = null })) findAsk();
+}
+// readBack goes on until something of it shows and there is something to scroll:
+// a whole page can be hidden, and then nobody could reach what is before it.
+async function readBack(mine) {
+  const log = $('log');
   try {
-    const r = await call('GET', `/api/sessions/${ses.id}/events?before=${ses.first}`);
-    if (ses !== mine) return;
-    const log = $('log'), from = log.scrollHeight - log.scrollTop;
-    ses.first = r.first;
-    // Answers and results come after what they belong to.
-    for (const e of r.events) if (e.kind === 'answer') ses.answers.set(e.id, e);
-    const past = r.events.map(stepAt).filter(Boolean).flatMap(withCard);
-    log.prepend(...past); tidy();
-    log.scrollTop = log.scrollHeight - from;
-  } catch (e) { return note(e.message) } finally { mine.busy = false }
-  findAsk();
+    for (let shows = false; mine.first > 1 && !(shows && (log.scrollHeight > log.clientHeight || !log.clientHeight));) {
+      const r = await call('GET', `/api/sessions/${mine.id}/events?before=${mine.first}`);
+      if (ses !== mine) return false;
+      const from = log.scrollHeight - log.scrollTop;
+      mine.first = r.first;
+      // Answers and results come after what they belong to.
+      for (const e of r.events) if (e.kind === 'answer') mine.answers.set(e.id, e);
+      const past = r.events.map(stepAt).filter(Boolean).flatMap(withCard);
+      log.prepend(...past); tidy();
+      log.scrollTop = log.scrollHeight - from;
+      shows ||= past.some(d => !d.hidden);
+    }
+    return true;
+  } catch (e) { note(e.message); return false }
+}
+// fill reads on in a conversation that is too short to scroll.
+function fill() {
+  const log = $('log');
+  if (ses?.last && ses.first > 1 && log?.clientHeight && log.scrollHeight <= log.clientHeight && state.sessions.some(s => s.id === ses.id)) older();
 }
 // findAsk reads back to the question that the session waits for, if many steps
 // of others came after it.
@@ -1229,14 +1247,14 @@ async function openSession(id) {
   const old = load('last/' + id, null);
   if (old) { ses.first = old.first; add(old.events); ses.last = old.last; log.scrollTop = log.scrollHeight }
   connect();
-  if (old) return;
+  if (old) return fill();
   try {
     const r = await call('GET', `/api/sessions/${id}/events`);
     if (ses !== mine) return;
     ses.first = r.first; add(r.events); ses.last = Math.max(ses.last, r.last); partial(r.partial || '');
     log.scrollTop = log.scrollHeight;
     keep('last/' + id, r); trim(id);
-    connect();
+    connect(); fill();
   } catch (e) { note(e.message) }
 }
 // Only the last ten sessions stay on this device.
@@ -1266,6 +1284,7 @@ function drawHead() {
       el('button', {class: 'i', 'aria-label': 'Diagnostics, archive or delete', title: 'Diagnostics, archive or delete', 'aria-haspopup': 'dialog', onclick: () => putAway(s.id)}, '⋯')),
     leadTabs(s), el('div', {class: 'seg'}, el('span', c.online ? {} : {class: 'off'}, (c.online ? '● ' : '○ ') + c.name), el('span', {}, base(s.folder)), el('span', {}, chosen(s) || 'no model'), memory(c)[s.id] ? el('span', {title: 'Memory in use, with all that the agent started'}, gb(memory(c)[s.id])) : null),
     whereabouts(s), el('div', {class: 'prs'}, ...prs(s).map(prLink)), tasks(s));
+  fill();
 }
 // tasks shows the list that a manager keeps.
 const TASK = {todo: '·', busy: '▸', done: '✓', stuck: '!'};
