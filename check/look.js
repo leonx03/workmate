@@ -535,12 +535,42 @@ const states = {
     await p.getByRole('button', {name: 'Unfold the folders'}).click(); await columns(p, 'AbC', 'the folders opened by hand');
     await p.getByRole('button', {name: /^Unfold the sessions/}).click(); await columns(p, 'aBC', 'the sessions opened by hand');
     await p.getByRole('button', {name: 'Fold the threads'}).click(); await columns(p, 'aBc', 'the threads folded');
-    await p.reload(); await p.locator('#log .u').first().waitFor(); await columns(p, 'aBc', 'after a reload');
+    await p.reload(); await p.locator('#log .u').first().waitFor(); await columns(p, 'ABc', 'after a reload');
     await p.getByRole('button', {name: /^Unfold the threads: 2, 1 waiting/}).click(); await columns(p, 'aBC', 'the threads opened again');
     await p.setViewportSize({width: 1600, height: 950}); await p.waitForFunction(() => !document.querySelector('.thin')); await columns(p, 'ABC', 'wide again');
     await p.setViewportSize({width: 1024, height: 950}); await p.locator('#side.thin').waitFor();
     await p.getByRole('button', {name: 'Fold the threads'}).click(); await columns(p, 'abc', 'nothing opens in the place of the threads');
     await p.keyboard.press('Alt+3'); await columns(p, 'abC', 'with the keys');
+  }},
+  // Folded by hand stays folded, in a narrow window and beside a preview too.
+  'crew-folded-then-narrow': {at: 's/s0', on: 'window', width: 1536, data: crew('s1', 's3'), talk: crewTalk, act: async p => {
+    await p.getByRole('button', {name: 'Fold the threads'}).click(); await columns(p, 'ABc', 'folded in a wide window');
+    await p.setViewportSize({width: 1211, height: 950}); await p.locator('#side.thin').waitFor(); await columns(p, 'aBc', '1211 px');
+    await p.setViewportSize({width: 1024, height: 950}); await columns(p, 'aBc', '1024 px');
+  }},
+  'crew-folded-preview': {at: 's/s0', on: 'window', width: 1536, data: d => { crew('s1', 's3')(d); pages(d) }, talk: sharing, act: async p => {
+    await p.getByRole('button', {name: 'Fold the threads'}).click(); await opened(p);
+    if (!await p.locator('#threads.thin').count() || await p.locator('#sub.thin').count()) throw new Error('a preview opens the threads, or folds the sessions');
+  }},
+  'crew-preview': {at: 's/s0', on: 'window', width: 1536, data: d => { crew('s1', 's3')(d); pages(d) }, talk: sharing, act: async p => {
+    await opened(p); if (await p.locator('#threads.thin').count() || await p.locator('.thin').count() !== 2) throw new Error('beside a preview the threads fold last');
+  }},
+  // What folded for lack of room is not a choice: it is back when there is room.
+  'crew-narrow-again': {at: 's/s0', on: 'window', width: 1100, data: crew('s1', 's3'), talk: crewTalk, act: async p => {
+    await columns(p, 'abC', '1100 px'); await p.getByRole('button', {name: 'Fold the threads'}).click(); await columns(p, 'abc', 'nothing opens in its place');
+    await p.reload(); await p.locator('#log .u').first().waitFor(); await columns(p, 'aBc', 'after a reload');
+    await p.setViewportSize({width: 1400, height: 950}); await p.locator('#side:not(.thin)').waitFor(); await columns(p, 'ABc', '1400 px');
+  }},
+  // A click on a folder leaves a second sidebar that was folded by hand, but an empty folder shows how to begin.
+  'bars-folded-choose': {on: 'window', at: 's/s2', width: 1440, act: async p => {
+    await p.keyboard.press('Alt+2'); await folder('notes')(p); await p.getByRole('button', {name: /^Unfold the sessions: notes/}).waitFor(); await columns(p, 'Ab', 'a folder');
+    await p.evaluate(path => choose(inFolder(path)), root + '\\school'); await inIt_('No folders in it')(p); await columns(p, 'AB', 'an empty folder');
+    await p.evaluate(() => go('s/s5')); await p.locator('main .head h2', {hasText: 'Clean up'}).waitFor(); await columns(p, 'Ab', 'another page');
+  }},
+  // The last session is deleted while a phone shows its threads.
+  'crew-phone-deleted': {at: 't/s0', on: 'phone', data: d => { crew('none')(d); d.state.sessions = d.state.sessions.slice(-1) }, act: async p => {
+    await p.locator('#crew').getByText('No threads yet').waitFor(); await p.evaluate(() => on.state({...structuredClone(state), sessions: []}));
+    await p.locator('#list').getByText('No sessions yet').waitFor(); await goes(p, '', 'a deleted coordinator');
   }},
   'crew-folded': {at: 's/s0', on: 'window', width: 1440, data: crew(), talk: crewTalk, act: async p => {
     await p.locator('#crew .row').first().focus(); await p.keyboard.press('Alt+3'); await p.keyboard.press('Alt+2'); await columns(p, 'abc', 'all folded');
@@ -576,7 +606,7 @@ const states = {
     });
     if (wrong.length) throw new Error(wrong.join('; '));
     await p.evaluate(() => go('s/n0')); await p.locator('#crew').getByText('No threads yet').waitFor(); await p.evaluate(() => go('settings')); await p.locator('#threads').waitFor({state: 'hidden'});
-    await p.evaluate(() => go('s/s0')); await p.locator('#crew .row').first().waitFor(); await p.evaluate(() => go('s/n0')); await p.locator('#crew').getByText('No threads yet').waitFor();
+    await p.evaluate(() => go('s/s0')); await p.locator('#crew [data-k=x20]').waitFor(); await p.evaluate(() => go('s/n0')); await p.locator('#crew').getByText('No threads yet').waitFor();
     await p.locator('#threads .lead').click(); await goes(p, 's/n0', 'the top of the column');
   }},
   'crew-threads': {at: 's/s0', on: 'phone', both: true, data: crew(), talk: crewTalk, act: async p => {
@@ -608,7 +638,7 @@ const states = {
     if (!/Sonnet.*medium/.test(await p.locator('.who .mdl').innerText())) throw new Error('another model, another effort'); await press(/ ▾$/)(p);
   }},
   'lead-new-off': {at: 'c/' + encodeURIComponent(root), data: d => { for (const c of d.state.computers) c.online = false }},
-  'lead-balloon': {width: 1200, data: crew(), act: async p => { await lead(p); await p.locator('.head h2', {hasText: 'Coordinator of clients'}).waitFor(); await p.locator('#log').waitFor() }},
+  'lead-balloon': {width: 1200, data: crew(), act: async p => { await lead(p); await p.locator('main .head h2', {hasText: 'Coordinator of clients'}).waitFor(); await p.locator('#log').waitFor() }},
   'lead-list': {width: 1200, data: crew()},
   'new-manager': {at: 'new', act: p => p.getByRole('combobox', {name: 'Kind of session'}).selectOption('manager')},
   'message-skills': {at: 's/s2', act: p => p.getByRole('textbox', {name: 'Message'}).pressSequentially('/re')},

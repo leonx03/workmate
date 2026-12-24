@@ -359,37 +359,42 @@ const inside = f => [...f.sessions, ...f.kids.flatMap(inside)];
 const SUBS = /^(l\/|archived$|folders$)/, PHONE = matchMedia('(max-width:700px)');
 let at = load('at', ''), byHand = false; // what the second one shows, and whether a person chose that
 // Which columns are open, on this device: a the folders, b what is in one, and c
-// the threads. If they do not leave the conversation enough room, the folders
-// fold first, then b, and c last. What a person opens by hand there goes before
-// that, and is kept apart, so it does not change the choice of a wide window.
-const bars = {a: true, b: true, c: true, hand: '', shut: [], ...load('bars', {})}, WIDTH = {a: [264, 60], b: [340, 48], c: [320, 48]};
-const seat = {a: true, b: false, c: false, bare: false}; // which there are now, and whether b has nothing to show
-let pulled = ''; // b, opened for the folder that was just chosen, until another page
-const can = id => seat[id] && (id !== 'b' || !seat.bare || pulled === 'b');
+// the threads. One that a person folds stays so until a person opens it, however
+// wide the window is. If the others do not leave the conversation enough room,
+// the folders fold first, then b, and c last; what was opened by hand goes
+// before that. Only what a person chose is kept.
+const bars = {a: true, b: true, c: true, hand: '', ...load('bars', {})}, WIDTH = {a: [264, 60], b: [340, 48], c: [320, 48]};
+const seat = {a: true, b: false, c: false, bare: false, start: false}; // which there are now, and whether b has nothing to show, or only its buttons to begin
+let pulled = false; // b was asked for by choosing a folder or with its button, until another page
+let held = []; // what has no room when another one is folded, and does not open in its place at once
+const drawn = () => pulled && (bars.b || seat.start);
+const can = id => seat[id] && (id !== 'b' || !seat.bare || pulled);
 function fitsIn(open) {
   const pre = document.body.classList.contains('pre'), left = innerWidth - Object.keys(WIDTH).reduce((n, id) => n + (seat[id] ? WIDTH[id][open.includes(id) ? 0 : 1] : 0), 0);
   return left >= (pre && innerWidth >= 1100 ? 890 : 560); // from there on the preview stands beside the conversation
 }
-const wished = () => Object.keys(WIDTH).filter(id => can(id) && (bars[id] || id === pulled));
-const tight = () => !fitsIn(wished());
+const wished = () => Object.keys(WIDTH).filter(id => can(id) && (id === 'b' && drawn() || bars[id] && !held.includes(id)));
 function opened() {
-  if (!tight()) return wished();
-  const out = [], hand = pulled || bars.hand;
-  for (const id of new Set([pulled, bars.hand, 'c', 'b', 'a'])) {
-    if (!id || !can(id) || id !== pulled && bars.shut.includes(id)) continue;
-    if (id === hand && !out.length || fitsIn([...out, id])) out.push(id); else break;
+  const first = drawn() ? 'b' : bars.hand, wish = wished();
+  if (fitsIn(wish)) return wish;
+  const out = [];
+  for (const id of new Set([first, bars.hand, 'c', 'b', 'a'])) {
+    if (!wish.includes(id)) continue;
+    if (id === first || fitsIn([...out, id])) out.push(id); else break;
   }
   return out;
 }
 const isOpen = id => PHONE.matches || opened().includes(id);
 function turn(id, on = !isOpen(id)) {
   if (!seat[id]) return;
-  const was = opened(), narrow = tight();
-  pulled = on && id === 'b' ? 'b' : '';
-  if (!narrow && !(id === 'b' && seat.bare)) bars[id] = on;
-  // Folding one does not open another in its place.
-  if (on && tight()) { bars.hand = id; bars.shut = bars.shut.filter(x => x !== id) }
-  else if (!on && narrow) { bars.hand = ''; bars.shut = Object.keys(WIDTH).filter(x => x === id || (can(x) ? !was.includes(x) : bars.shut.includes(x))) }
+  const was = opened(), empty = id === 'b' && seat.bare;
+  if (id === 'b' || on) pulled = on && id === 'b';
+  if (on) { bars[id] = true; held = held.filter(x => x !== id); if (!empty && !fitsIn(wished())) bars.hand = id }
+  else {
+    if (!empty) bars[id] = false;
+    if (bars.hand === id) bars.hand = '';
+    held = Object.keys(WIDTH).filter(x => x !== id && can(x) && bars[x] && !was.includes(x));
+  }
   keep('bars', bars); drawList(); drawHead();
 }
 // What has the focus can fold away: then it goes to the button that turns that column.
@@ -409,8 +414,7 @@ function choose(to) {
   if (to.startsWith('l/')) look(folderOf(to), true);
   if (PHONE.matches) return go(to);
   at = to; byHand = true; keep('at', at);
-  if (!tight()) { bars.b = true; keep('bars', bars) }
-  pulled = 'b'; drawList(); drawHead();
+  pulled = true; drawList(); drawHead();
 }
 // Where the user was: the sessions that somebody opened or wrote in on this device.
 let recent = load('recent', []).sort((a, b) => b.at - a.at), longer = false;
@@ -424,7 +428,8 @@ const recentNow = () => recent.map(r => ({...r, s: state.sessions.find(s => s.id
 $('main').addEventListener('input', () => { if (view.startsWith('s/') && Date.now() - (recent.find(r => r.id === view.slice(2))?.at || 0) > 6e4) { remember(view.slice(2)); drawList() } });
 // arrive is for another page: the second sidebar goes along with it.
 function arrive() {
-  if (!SUBS.test(view) && view) pulled = '';
+  held = [];
+  if (!SUBS.test(view) && view) pulled = false;
   if (SUBS.test(view)) { at = view; byHand = true; keep('at', at); if (at.startsWith('l/')) look(folderOf(at)) }
   else if (view.startsWith('s/')) { byHand = false; remember(view.slice(2)) }
   else if (view.startsWith('c/')) { at = 'l/' + view.slice(2); byHand = true }
@@ -499,7 +504,7 @@ function drawList() {
   if (!there(at) && !SUBS.test(view)) { const s = open || recentNow()[0]?.s; at = s ? homeOf(s, all) : spots(all)[0] ? inFolder(spots(all)[0].f.path) : all.bare.length ? 'folders' : '' }
   if (open && !byHand) keep('at', at);
   const lead = leadAt(), what = inSub(all, past, open);
-  seat.b = !!at || SUBS.test(view); seat.c = !!lead; seat.bare = what.bare;
+  seat.b = !!at || SUBS.test(view); seat.c = !!lead; seat.bare = what.bare; seat.start = what.start;
   const wide = isOpen('a'), fold = $('folda');
   $('side').classList.toggle('thin', !wide); fold.hidden = false;
   fold.textContent = wide ? '«' : '»'; fold.setAttribute('aria-expanded', String(wide)); fold.title = (wide ? 'Fold' : 'Unfold') + ' the folders'; fold.setAttribute('aria-label', fold.title);
@@ -559,7 +564,7 @@ function inSub(all, past, open) {
   const out = [], away = list => { const l = list.filter(s => group(s) === 'archived'); if (l.length) { const d = fold('put-away/' + at, l.includes(open), '', [el('b', {}, 'Archived'), el('span', {class: 'dim'}, String(l.length))], ...l.map(s => row(s))); d.dataset.k = 'put-away'; out.push(d) } }, now = list => byNeed(list.filter(s => group(s) !== 'archived'));
   const cap = (key, text) => el('h3', {class: 'cap', 'data-k': 'cap/' + key}, el('span', {}, text));
   const folderRow = k => { const n = withThreads(inside(k)).filter(waits).length; return el('button', {class: 'row fo', 'data-k': 'in/' + k.key, title: k.path, onclick: () => openPlace(k.path)}, el('b', {}, k.name), el('span', {}, missing(k) ? el('span', {class: 'bad sm'}, 'not found') : '', asksYou(n), el('span', {class: 'dim', 'aria-hidden': 'true'}, '›'))) };
-  let title = 'Sessions', says = '', list = [], bare = false;
+  let title = 'Sessions', says = '', list = [], bare = false, start = false;
   if (at === 'archived') { title = 'Archived'; says = 'their folder is not in the list'; list = past; out.push(...past.map(s => row(s, base(s.folder)))) }
   else if (at === 'folders') { title = 'Folders without sessions'; out.push(...all.bare.map(folderRow)) }
   else if (f) {
@@ -577,13 +582,14 @@ function inSub(all, past, open) {
     parts.forEach(({h, some}, i) => out.push(h !== f ? cap(h.key, h.path.slice(f.path.length).replace(/^[\\/]+/, '')) : i ? cap(h.key, title) : '', ...some.map(s => row(s))));
     away(list);
     const kids = f.kids;
-    bare = !!lead && !list.length && !kids.length && !gone.length && !f.problem;
+    const none = !list.length && !kids.length && !gone.length && !f.problem;
+    bare = none && !!lead; start = none && !lead && here && f.known;
     if (kids.length) out.push(cap('kids', 'Folders in it'), ...kids.map(folderRow));
     if (!gone.length) out.push(f.problem ? el('p', {class: 'none bad sm', 'data-k': 'problem'}, f.problem) : list.length || kids.length ? '' : el('p', {class: 'none dim sm', 'data-k': 'empty'}, here ? f.known ? lead ? 'No other sessions here' : f.repo ? 'No sessions yet' : 'No folders in it' : 'Looking…' : 'The computer is off'));
     if (up) out.push(cap('up', 'The folder around it'), folderRow({...up, name: base(up.path)}));
   } else if (path && reach(path)) { title = base(path); out.push(el('p', {class: 'none dim sm', 'data-k': 'empty'}, 'Looking…')) }
   else if (SUBS.test(view)) out.push(el('p', {class: 'none dim sm', 'data-k': 'empty'}, 'This is not in the list any more.'));
-  return {f, lead, title, says, list, out, bare};
+  return {f, lead, title, says, list, out, bare, start};
 }
 function drawSub({f, lead, title, says, list, out}, open) {
   const box = $('sub'), wide = isOpen('b'), spine = $('spine'), n = withThreads(list).filter((s, i, l) => l.indexOf(s) === i && waits(s)).length, busy = list.some(s => group(s) === 'busy');
@@ -611,7 +617,7 @@ addEventListener('keydown', e => {
 });
 const fits = () => [PHONE.matches, ...opened()].join();
 let fitted = fits();
-addEventListener('resize', () => { if (fitted !== fits()) { fitted = fits(); draw() } });
+addEventListener('resize', () => { held = []; if (fitted !== fits()) { fitted = fits(); draw() } });
 
 // ---- Threads ----
 // The sessions that a coordinator or manager started are its threads. They
@@ -2169,7 +2175,7 @@ async function openFleet() {
 // ---- Which part is shown ----
 // Each page knows from which list it was opened, for the way back.
 // Opening what is open already brings back what stands beside it.
-function go(v, replace) { if (v === view && !replace) { byHand = false; pulled = '' } const from = {up: !view || SUBS.test(view) ? view || '' : history.state?.up || ''}; if (replace) history.replaceState(history.state, '', '#' + v); else history.pushState(from, '', '#' + v); draw() }
+function go(v, replace) { if (v === view && !replace) { byHand = false; pulled = false } const from = {up: !view || SUBS.test(view) ? view || '' : history.state?.up || ''}; if (replace) history.replaceState(history.state, '', '#' + v); else history.pushState(from, '', '#' + v); draw() }
 // upTo is that list, on a phone. The folder of a coordinator is beside it, not above.
 function upTo() {
   const up = history.state?.up || '', lead = /^[st]\//.test(view) && state.sessions.find(s => s.id === view.slice(2) && s.role);
@@ -2182,7 +2188,7 @@ function draw() {
   // A session that was open on a phone gives way, as the address does.
   if (SUBS.test(v) && !PHONE.matches) { view ??= ''; choose(v); return go('', true) }
   // The threads are a page only on a phone, and only of what is there.
-  if (v.startsWith('t/')) { const id = v.slice(2), here = state.sessions.some(s => s.id === id && ROLES[s.role]); if (here ? !PHONE.matches : state.sessions.length) return go(here ? 's/' + id : '', true) }
+  if (v.startsWith('t/')) { const id = v.slice(2), here = state.sessions.some(s => s.id === id && ROLES[s.role]); if (here ? !PHONE.matches : loaded || state.sessions.length) return go(here ? 's/' + id : '', true) }
   view = v; if (changed) known.clear(); drawPage(over);
   if (changed) arrive();
   document.body.classList.toggle('open', !!v && !SUBS.test(v)); document.body.classList.toggle('sub', SUBS.test(v)); document.body.classList.toggle('crew', v.startsWith('t/'));
@@ -2203,8 +2209,10 @@ $('new').onclick = () => go('new'); $('set').onclick = () => go('settings');
 
 // ---- Live ----
 let rulesSeen;
+let loaded = false; // whether the server told what there is
 const on = {
   state(s) {
+    loaded = true;
     const known = id => s.sessions.some(x => x.id === id), lost = ses && !known(ses.id) && state.sessions.some(x => x.id === ses.id);
     // What went from a disk or came back changes what is in the folders around it.
     const disks = x => JSON.stringify(x.computers.map(c => [c.id, c.missing || []]));
