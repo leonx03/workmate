@@ -629,29 +629,3 @@ func TestTheMergeToolGoesByTheProject(t *testing.T) {
 		}
 	}
 }
-
-// What a session asks of its own computer goes by the same.
-func TestTheUseOfItsOwnComputerAsksForTheSame(t *testing.T) {
-	for _, place := range []string{wire.Direct, wire.Sandbox} {
-		s, dir := leaver(t, place)
-		gitIn(t, dir, "init", "-q", "-b", "main")
-		gitIn(t, dir, "remote", "add", "origin", "https://github.com/me/shop.git")
-		let(t, s.a, all(dir, "o")...)
-		s.a.works.change("s", func(w *work) { w.Out = "o m-1" })
-		s.yes = false // nothing runs that asks
-		asks := func(command string) bool {
-			s.asked = nil
-			s.step(t, wire.FarRun, dir, command, true)
-			return len(s.asked) > 0
-		}
-		for command, want := range map[string]bool{"echo hi": false, "true # npm publish": false, "true || npm publish": true, "true || gh pr merge 3": true, "true || git push origin main": true, "true || git push origin x": false} {
-			if got := asks(command); got != want {
-				t.Errorf("%s: %q asks: %v", place, command, got)
-			}
-		}
-		let(t, s.a, wire.Change{Folder: dir, What: wire.Always, Allow: "land me/shop", To: wire.Yes})
-		if asks("true || gh pr merge 3") {
-			t.Errorf("%s: a merge asks after always", place)
-		}
-	}
-}

@@ -37,7 +37,8 @@ type work struct {
 	Account  string    `json:"account,omitempty"`
 	Real     string    `json:"real,omitempty"` // the full name of its model
 	Uses     []string  `json:"uses,omitempty"` // the accounts and models that a person let in
-	Out      string    `json:"out,omitempty"`  // the account and model that a person let out of the sandbox, to work on this computer
+	Out      string    `json:"out,omitempty"`  // the account and model that a person let out of the sandbox, to use this computer
+	Wide     string    `json:"wide,omitempty"` // the same, for all that is outside it; a yes from before there was one question for that has none
 	Place    string    `json:"place,omitempty"`
 	Box      string    `json:"box,omitempty"`      // its own copy in the sandbox
 	Allow    []string  `json:"allow,omitempty"`    // an account and a kind of thing, that a person approved for this session
@@ -56,6 +57,26 @@ type work struct {
 	Seen   map[string]string `json:"seen,omitempty"`   // files of such a folder that somebody else changed, as a hash
 	Told   map[string]string `json:"told,omitempty"`   // the notes that the conversation of each account has, as a hash
 	Copies []repoCopy        `json:"copies,omitempty"` // of the linked repositories, if the folder has those
+
+	list []wire.Folder // of who comes from another computer: the folders here, with its rights in them
+}
+
+// guest reports whether this is not a session of this computer, but one on another
+// that asks something here; see App.visit.
+func (w work) guest() bool { return w.list != nil }
+
+// outside is a session as it is where it left its sandbox.
+func (w work) outside() work {
+	w.Place = wire.Direct
+	return w
+}
+
+// rules gives the linked folders with the rights that count for a session.
+func (a *App) rules(w work) []wire.Folder {
+	if w.guest() {
+		return w.list
+	}
+	return a.Config().Folders
 }
 
 // works keeps the work of all sessions, also on disk.
@@ -181,7 +202,7 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 		real := a.realModel(ctx, job.Account, c.Model)
 		turn := func(w *work) {
 			if w.Account != c.Account || w.Real != real {
-				w.Out = ""
+				w.Out, w.Wide = "", ""
 			}
 			w.Folder, w.Account, w.Place, w.Model, w.Real = c.Folder, c.Account, c.Place, c.Model, real
 		}

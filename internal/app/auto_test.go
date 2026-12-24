@@ -189,20 +189,25 @@ func TestAutoModeAtGitHub(t *testing.T) {
 // A no from a phone arrives for each right, also for the last one that asked in
 // auto mode. Commands do not go on by that.
 func TestANoFromAPhoneInAutoMode(t *testing.T) {
-	for _, last := range []string{wire.Write, wire.Run, wire.Net, wire.Push} {
+	for i, last := range []string{wire.Write, wire.Run, wire.Net, wire.Push, wire.Write, wire.Run, wire.Net, wire.Push} {
 		a, home := newApp(t)
 		dir := folder(t, home, "work")
 		a.LinkFolder(dir)
 		let(t, a, append(onward(dir), wire.Change{Folder: dir, What: wire.Direct, To: wire.Yes}, wire.Change{Folder: dir, Account: "o", What: last, To: wire.Asks})...)
+		if i > 3 { // the same after a person confirmed that agents go on by themselves
+			if err := a.SetMode(wire.ModeAuto); err != nil {
+				t.Fatal(err)
+			}
+		}
 		a.works.change("s", func(w *work) { *w = work{Folder: dir, Account: "o", Place: wire.Direct} })
 		a.narrow(wire.Cut{N: 5, By: "phone", Folder: "work", Kind: wire.Own, Account: "Home", What: last, To: wire.No})
 		f := rights.Find(a.Config().Folders, dir)
 		r := rights.Of(f, "o")
 		if got := map[string]string{wire.Write: r.Write, wire.Run: r.Run, wire.Net: r.Net, wire.Push: r.Push}[last]; got != wire.No {
-			t.Errorf("%s is on %s after a no", last, got)
+			t.Errorf("%d: %s is on %s after a no", i, last, got)
 		}
 		if goesOn(a, "s") {
-			t.Errorf("commands go on after a no for %s", last)
+			t.Errorf("%d: commands go on after a no for %s", i, last)
 		}
 	}
 }

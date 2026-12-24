@@ -21,6 +21,7 @@ import (
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/desk"
 	"github.com/leonx03/workmate/internal/kinds"
+	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -1072,5 +1073,183 @@ func TestAnotherModelGetsTheTool(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(starts); strings.Count(string(b), "start") != 2 {
 		t.Errorf("no new agent, that has the tool: %q", b)
+	}
+}
+
+// TestAYesToLeaveIsNoneForTheDesktop: the one question to leave the sandbox is
+// about commands and files. It gives no desktop, and a yes for the desktop lets
+// nobody out of the sandbox.
+func TestAYesToLeaveIsNoneForTheDesktop(t *testing.T) {
+	c := newDesk(t)
+	let(t, c.a, all(c.dir, "c")...)
+	if err := c.a.SetMode(wire.ModeAuto); err != nil {
+		t.Fatal(err)
+	}
+	place := func(to string) { c.a.works.change(c.id, func(w *work) { w.Place = to }) }
+	start := map[string]any{"do": "start", "program": "notes", "task": "fill in a field"}
+	run := map[string]any{"do": "run", "computer": "pc", "command": "echo out", "path": c.dir}
+	asked := func() (n int) {
+		for _, e := range c.events(c.phone, c.id) {
+			if e.Kind == wire.Ask {
+				n++
+			}
+		}
+		return n
+	}
+
+	place(wire.Sandbox)
+	out := use(c.a, c.id, "use_computer", run)
+	q := c.ask(c.phone, c.id, 1)
+	c.answer(c.phone, c.id, q.ID, true)
+	if got := get(t, out); q.Tool != "Leave" || !got.ok || c.a.works.get(c.id).Wide == "" {
+		t.Fatalf("it did not leave the sandbox: %+v %+v", q, got)
+	}
+	if got := get(t, c.use(c.id, start)); got.ok || !strings.Contains(got.text, "sandbox") || asked() != 1 {
+		t.Errorf("let out, it gets the desktop: %+v, %d questions", got, asked())
+	}
+
+	// Also directly on the computer that yes is still with the session.
+	place(wire.Direct)
+	for number := 2; number <= 3; number++ {
+		out = c.use(c.id, start)
+		q = c.ask(c.phone, c.id, number)
+		if q.Tool != wire.DeskTool || q.Why != whyDesk || len(q.Kinds) != 0 || c.a.desks.of(c.id) != nil || c.m.running() != 0 {
+			t.Errorf("%+v", q)
+		}
+		c.answer(c.phone, c.id, q.ID, number == 3)
+		if got := get(t, out); got.ok != (number == 3) {
+			t.Errorf("%d: %+v", number, got)
+		}
+	}
+	if c.a.desks.of(c.id) == nil {
+		t.Fatal("no task")
+	}
+
+	// The other way round.
+	c.a.works.change(c.id, func(w *work) { w.Out, w.Wide = "", "" })
+	place(wire.Sandbox)
+	out = use(c.a, c.id, "use_computer", run)
+	if q = c.ask(c.phone, c.id, 4); q.Tool != "Leave" {
+		t.Errorf("%+v", q)
+	}
+	c.answer(c.phone, c.id, q.ID, false)
+	if got := get(t, out); got.ok || c.a.works.get(c.id).Wide != "" {
+		t.Errorf("a yes for the desktop lets it out: %+v", got)
+	}
+}
+
+// untouched is a desktop that writes down whatever is asked of it.
+type untouched struct {
+	*madeUp
+	list []string
+}
+
+func (u *untouched) called(what string) { u.set(func() { u.list = append(u.list, what) }) }
+func (u *untouched) calls() (list []string) {
+	u.set(func() { list = slices.Clone(u.list) })
+	return list
+}
+func (u *untouched) Fetch(ctx context.Context) error {
+	u.called("fetch")
+	return u.madeUp.Fetch(ctx)
+}
+func (u *untouched) Start(ctx context.Context) (DeskDriver, error) {
+	u.called("start")
+	return u.madeUp.Start(ctx)
+}
+func (u *untouched) Programs() ([]desk.Program, error) {
+	u.called("programs")
+	return u.madeUp.Programs()
+}
+func (u *untouched) Front() (desk.Window, error) { u.called("front"); return u.madeUp.Front() }
+func (u *untouched) At(x, y int) (desk.Window, error) {
+	u.called("at")
+	return u.madeUp.At(x, y)
+}
+func (u *untouched) Raise(p desk.Program) (desk.Window, error) {
+	u.called("raise")
+	return u.madeUp.Raise(p)
+}
+
+// TestWithTheSwitchOffNothingHappens: who never switches the desktop on gets
+// nothing of it, on a new computer and on one that comes from an older version.
+// Also not where agents go on by themselves and an account has the right.
+func TestWithTheSwitchOffNothingHappens(t *testing.T) {
+	for _, from := range []string{"new", "older"} {
+		t.Run(from, func(t *testing.T) {
+			n, phone := newNetwork(t)
+			dir, _ := filepath.EvalSymlinks(t.TempDir())
+			shop := folder(t, dir, "shop")
+			if from == "older" { // as a version from before the desktop and the setting wrote it
+				at, _ := json.Marshal(shop)
+				put1(t, filepath.Join(dir, "app", "config.json"), `{"name":"pc","server":"workmate","key":"k","asking":true,"far":true,"accounts":[{"id":"c","name":"Seat","kind":"claude"},{"id":"o","name":"Mine","kind":"own","url":"http://127.0.0.1:1"}],`+
+					`"folders":[{"path":`+string(at)+`,"root":true,"sandbox":true,"direct":true,"who":{"c":{"write":"yes","run":"yes","net":"yes","push":"yes"}},"always":{"c":["*","auto"]}}]}`)
+			}
+			u := &untouched{madeUp: &madeUp{}}
+			heard := filepath.Join(dir, "heard")
+			boot := func() (*App, func()) {
+				a, stop := n.boot("pc", dir, u)
+				a.opt.Agent.Claude = filepath.Join(dir, "asks")
+				put1(t, a.opt.Agent.Claude, "#!/bin/sh\necho '"+`{"type":"control_request","request_id":"1","request":{"subtype":"mcp_message","server_name":"workmate","message":{"jsonrpc":"2.0","id":1,"method":"tools/list"}}}`+"'\nexec cat >>'"+heard+"'\n")
+				os.Chmod(a.opt.Agent.Claude, 0o700)
+				return a, stop
+			}
+			tools := func(a *App) (s, got string) { // that a new agent gets
+				os.Remove(heard)
+				s = n.session(phone, a, shop, "c")
+				eventually(t, "the agent has its tools", func() bool {
+					b, _ := os.ReadFile(heard)
+					got = string(b)
+					return strings.Contains(got, `"name":"use_computer"`)
+				})
+				return s, got
+			}
+			nothing := func(a *App) {
+				t.Helper()
+				s, got := tools(a)
+				if strings.Contains(got, deskTool.Name) {
+					t.Error("the agent gets the tool")
+				}
+				if r := get(t, use(a, s, deskTool.Name, map[string]any{"do": "start", "program": "notes", "task": "fill in a field"})); r.ok || !strings.Contains(r.text, "switched off") {
+					t.Errorf("%+v", r)
+				}
+				if slices.ContainsFunc(n.events(phone, s), func(e wire.Event) bool { return e.Kind == wire.Ask }) {
+					t.Error("a question")
+				}
+				a.opt.Agent.Interrupt(s)
+			}
+			a, stop := boot()
+			if from == "new" {
+				linkDirect(t, a, shop)
+				let(t, a, all(shop, "c")...)
+			}
+			if a.Config().Desk || slices.ContainsFunc(a.Config().Folders, func(f wire.Folder) bool {
+				return rights.Of(&f, "c").Desk == wire.Asks || rights.Marked(&f, "c", wire.Desk)
+			}) {
+				t.Errorf("it begins with %+v", a.Config())
+			}
+			nothing(a)
+			if err := a.SetMode(wire.ModeAuto); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.Change("me", true, false, wire.Change{Folder: shop, Account: "c", What: wire.Desk, To: wire.Asks}); err != nil {
+				t.Fatal(err)
+			}
+			stop()
+			a, _ = boot()
+			nothing(a)
+			if got := u.calls(); len(got) > 0 || a.guarded() {
+				t.Errorf("with the switch off: %v", got)
+			}
+
+			// With the switch on this test does see it.
+			if err := a.SetDesk(true); err != nil {
+				t.Fatal(err)
+			}
+			eventually(t, "it is fetched", func() bool { return slices.Contains(u.calls(), "fetch") })
+			if _, got := tools(a); !strings.Contains(got, deskTool.Name) {
+				t.Errorf("with the switch on, the agent does not get the tool: %s", got)
+			}
+		})
 	}
 }

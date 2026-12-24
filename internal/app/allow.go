@@ -130,37 +130,151 @@ func (a *App) auto(w work) bool {
 	return f != nil && rights.GoesOn(f, w.Account)
 }
 
+// The reasons why something asks, or why a command is refused. Each is a plain
+// sentence for a person, without the point at its end.
 const (
-	whyPush  = "it looks as if it pushes, and that is not on yes here"
-	whyMerge = "it looks as if it merges at GitHub"
-	whyRule  = "this folder has a rule of its own that asks: "
-	whyNever = "it looks as if it pushes or merges, and that is never allowed there"
+	whyFirst   = "This computer is set to ask first"
+	whyBoxed   = "On this computer agents only work in the sandbox"
+	whyNotYet  = "Nobody confirmed yet how agents work on this computer"
+	whyLeave   = "This session wants to leave the sandbox"
+	whyPush    = "This looks like a push, and pushing is not on yes here"
+	whyMerge   = "This looks like a merge at GitHub, and pushing is not on yes here"
+	whyNever   = "This looks like a push or a merge, and that is never allowed there"
+	whyRelease = "This is a release to production"
+	whyLand    = "This can go live by itself"
+	whyTool    = "This is a tool of a connected service, which can do something for others to see"
+	whyUnclear = "Workmate cannot tell what this reaches"
+	whyRights  = "Rights only change after a person approves it"
+	whyNotes   = "What later sessions are told only changes after a person approves it"
+	whyPrivate = "This session is private, and an outside model would hear of it"
+	whyDesk    = "Each task on the desktop asks, also where agents go on by themselves"
 )
 
-// why says in a few words which rule makes that something asks, for a person to
-// read. Nothing means that no rule stands out: it asks because all of that does.
+// whyRule names the folders with a rule that makes something ask.
+func whyRule(folders ...string) string {
+	if len(folders) == 1 {
+		return "The folder " + folders[0] + " has a rule of its own"
+	}
+	return "The folders " + strings.Join(folders, ", ") + " have rules of their own"
+}
+
+// whyAsks says why something is on ask for a session: a rule of its folder or of
+// one around it, or else how agents work on this computer.
+func (a *App) whyAsks(w work, what string) string {
+	list := a.rules(w)
+	f := rights.Around(list, w.Folder)
+	if f != nil && !(what == wire.Place && a.mode() == wire.ModeSandbox) { // no folder has a say in that then
+		account := w.Account
+		if what == wire.Place {
+			account = ""
+		} else if what == wire.Who && f.Models[w.Account][w.Real] != "" {
+			return whyRule(f.Path)
+		}
+		if up := rights.RuleOf(list, f, account, what); up != nil {
+			return whyRule(up.Path)
+		}
+	}
+	return a.whyMode()
+}
+
+// whyMode says it for where nobody set a rule.
+func (a *App) whyMode() string {
+	switch a.mode() {
+	case wire.ModeAsk:
+		return whyFirst
+	case wire.ModeSandbox:
+		return whyBoxed
+	}
+	return whyNotYet
+}
+
+// whyInto says why linked folders ask a session that comes in from elsewhere.
+func (a *App) whyInto(w work, folders ...*wire.Folder) string {
+	list, ruled := a.rules(w), []string{}
+	for _, f := range folders {
+		if f.Models[w.Account][w.Real] != "" || rights.RuleOf(list, f, "", wire.Place) != nil ||
+			slices.ContainsFunc([]string{wire.Who, wire.Write, wire.Run, wire.Net, wire.Push, wire.Auto}, func(what string) bool { return rights.RuleOf(list, f, w.Account, what) != nil }) {
+			ruled = append(ruled, f.Path)
+		}
+	}
+	if len(ruled) == 0 {
+		return a.whyMode()
+	}
+	return whyRule(ruled...)
+}
+
+// whyWaits says why a session does not go on by itself: one of its rights asks, or
+// all of them do. With out it is about directly on the computer.
+func (a *App) whyWaits(w work, out bool) string {
+	f := rights.Around(a.rules(w), w.Folder)
+	if f != nil {
+		r := rights.Of(f, w.Account)
+		for _, x := range [][2]string{{wire.Write, r.Write}, {wire.Run, r.Run}, {wire.Net, r.Net}, {wire.Push, r.Push}} {
+			if x[1] == wire.Asks {
+				return a.whyAsks(w, x[0])
+			}
+		}
+		if out && !f.Direct {
+			return a.whyAsks(w, wire.Place)
+		}
+	}
+	return a.whyAsks(w, wire.Auto)
+}
+
+// why says why something that an agent wants asks, or why a command is refused.
+// Nothing means that it goes on, or that there is no more to say of a refusal.
 func (a *App) why(session string, act agent.Action) string {
 	w := a.works.get(session)
+	f := rights.Around(a.Config().Folders, w.Folder)
+	if f == nil {
+		return ""
+	}
+	rule := rights.Of(f, w.Account)
+	boxed := w.Place == wire.Sandbox
 	switch act.What {
 	case wire.Run:
-		if w.Place != wire.Sandbox {
+		if !boxed {
 			if why := a.refused(w, act); why != "" {
 				return why
 			}
 		}
-		if w.Place == wire.Sandbox || a.free(w) {
-			why, _ := a.holds(session, w, act)
-			return why
+		level := rights.Least(rule.Run, rule.Write)
+		if level == wire.No {
+			return ""
 		}
+		if boxed || a.free(w) {
+			if why, _ := a.holds(session, w, act); why != "" || !boxed || level == wire.Yes {
+				return why
+			}
+		}
+		return a.whyWaits(w, !boxed)
 	case wire.Write:
-		if folders := about(a.kindsOf(session, act), kinds.Folder); len(folders) > 0 {
-			return whyRule + strings.Join(folders, ", ")
+		into := []*wire.Folder{}
+		for _, p := range about(a.kindsOf(session, act), kinds.Folder) {
+			into = append(into, rights.Find(a.Config().Folders, p))
 		}
-		if slices.ContainsFunc(act.Paths, func(p string) bool { return !a.inside(w, session, p) && !a.ownFile(session, w, p) }) && !a.free(w) {
-			return "this is outside the files of the session"
+		if len(into) > 0 && !slices.Contains(into, nil) {
+			return a.whyInto(w, into...)
 		}
+		switch {
+		case len(act.Paths) == 0:
+			return whyUnclear
+		case rule.Write == wire.Asks:
+			return a.whyAsks(w, wire.Write)
+		case !a.free(w) && slices.ContainsFunc(act.Paths, func(p string) bool { return !a.inside(w, session, p) && !a.ownFile(session, w, p) }):
+			return "This is outside the files of the session"
+		}
+		return ""
+	case wire.Net, "network": // the second is a command of Codex
+		if act.What == "network" || rule.Net == wire.Asks {
+			return a.whyWaits(w, false)
+		}
+		return ""
 	}
-	return ""
+	if strings.HasPrefix(act.What, "mcp__") {
+		return whyTool
+	}
+	return whyUnclear
 }
 
 // granted reports whether a person approved all of these kinds, for this
@@ -168,13 +282,13 @@ func (a *App) why(session string, act agent.Action) string {
 func (a *App) granted(w work, list []string) bool { return a.approved(w, list, a.auto(w)) }
 
 func (a *App) approved(w work, list []string, auto bool) bool {
-	folders := a.Config().Folders
+	folders := a.rules(w)
 	f := rights.Around(folders, w.Folder)
-	return f != nil && len(list) > 0 && !slices.ContainsFunc(list, func(k string) bool {
+	return (f != nil || w.guest()) && len(list) > 0 && !slices.ContainsFunc(list, func(k string) bool {
 		if repo, ok := strings.CutPrefix(k, kinds.Land); ok { // capitals mean nothing in the name of a repository
 			return !rights.Lands(folders, repo) && !slices.ContainsFunc(w.Allow, func(have string) bool { return strings.EqualFold(have, w.Account+" "+k) })
 		}
-		return !(auto && kinds.ByAuto(k)) && !slices.Contains(f.Always[w.Account], k) && !slices.Contains(w.Allow, w.Account+" "+k)
+		return f == nil || !(auto && kinds.ByAuto(k)) && !slices.Contains(f.Always[w.Account], k) && !slices.Contains(w.Allow, w.Account+" "+k)
 	})
 }
 
@@ -187,7 +301,7 @@ func (a *App) free(w work) bool { return w.Place != wire.Sandbox && a.hasAll(w) 
 // so for a session in the sandbox.
 func (a *App) hasAll(w work) bool {
 	f := rights.Around(a.Config().Folders, w.Folder)
-	return f != nil && f.Direct && freeIn(f, w.Account)
+	return w.guest() || f != nil && f.Direct && freeIn(f, w.Account)
 }
 
 // everything reports whether a person once let all commands of the account go on,
@@ -208,11 +322,6 @@ func (a *App) hasRights(w work) bool {
 	return r.Write == wire.Yes && r.Run == wire.Yes && r.Net == wire.Yes && r.Push == wire.Yes
 }
 
-const (
-	whyRelease = "it looks like a release to production: "
-	whyLand    = "it merges or pushes to the main branch, and that can go live by itself"
-)
-
 // toOthers says why a command asks that would go on by itself, or
 // nothing if it does not: it looks like a release, or it merges or pushes to the
 // main branch of a project where nobody said that this may always go on. For the
@@ -222,7 +331,7 @@ const (
 func (a *App) toOthers(w work, act agent.Action, boxed bool) (why string, land []string) {
 	at := startOf(w, act)
 	if what := kinds.Release(act.Command, at); what != "" {
-		return whyRelease + what, nil
+		return whyRelease + ": " + what, nil
 	}
 	if boxed {
 		return "", nil
@@ -236,7 +345,7 @@ func (a *App) toOthers(w work, act agent.Action, boxed bool) (why string, land [
 	for _, g := range kinds.Landings(act.Command, at) {
 		repos, lands, tag := landing(ctx, g, at.Dir)
 		if tag != "" {
-			return whyRelease + "the tag " + tag, nil
+			return whyRelease + ": the tag " + tag, nil
 		}
 		if !lands {
 			continue
@@ -272,7 +381,7 @@ func startOf(w work, act agent.Action) kinds.Where {
 // pushThere gives the right to push in the linked folders where a command
 // pushes or merges, if those are others than the one of the session.
 func (a *App) pushThere(w work, act agent.Action) string {
-	list, level := a.Config().Folders, wire.Yes
+	list, level := a.rules(w), wire.Yes
 	for _, g := range kinds.Landings(act.Command, startOf(w, act)) {
 		real, err := realPath(g.Dir)
 		if err != nil {
@@ -369,7 +478,7 @@ func (a *App) refused(w work, act agent.Action) string {
 		return whyNever
 	}
 	if to, folders := a.named(w, act); to == wire.No {
-		return "this account may not do that in " + pathsOf(folders)
+		return "This account may not do that in " + folders[0].Path
 	}
 	return ""
 }
@@ -392,7 +501,7 @@ func (a *App) holds(session string, w work, act agent.Action) (why string, later
 		if kinds.Pushes(act.Command, act.Power) {
 			return whyPush, nil
 		} else if kinds.Merges(act.Command, act.Power) {
-			return whyMerge + ", and pushing is not on yes here", nil
+			return whyMerge, nil
 		}
 	}
 	if x := a.touchy(session, w, act); x != "" {
@@ -403,7 +512,7 @@ func (a *App) holds(session string, w work, act agent.Action) (why string, later
 	}
 	if to, folders := a.named(w, act); to != wire.Yes {
 		if later = append(later, kindsIn(folders)...); why == "" {
-			why = whyRule + pathsOf(folders)
+			why = a.whyInto(w, folders...)
 		}
 	}
 	return why, later
@@ -415,9 +524,9 @@ func (a *App) deletes(session string, w work, act agent.Action) string {
 	switch {
 	case a.everything(w):
 	case w.shared() && kinds.Loses(act.Command): // the user's own files, and not a copy
-		return "it looks as if it throws away work that is not committed"
+		return "This looks as if it throws away work that is not committed"
 	case !a.spares(session, w, act):
-		return "it deletes or moves something, and that is not surely the session's own"
+		return "This deletes or moves something that is not surely the session's own"
 	}
 	return ""
 }
@@ -443,7 +552,7 @@ func (a *App) touchy(session string, w work, act agent.Action) string {
 	for _, c := range a.closed() {
 		rel, err := filepath.Rel(home, c)
 		if strings.Contains(command, flat(c)) || err == nil && filepath.IsLocal(rel) && strings.Contains(command, flat(rel)) {
-			return "it names a place that is closed: " + filepath.Base(c)
+			return "This names a place that is closed: " + filepath.Base(c)
 		}
 	}
 	return ""

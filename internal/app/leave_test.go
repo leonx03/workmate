@@ -3,15 +3,21 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"net/http"
-	"os"
+	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/leonx03/workmate/internal/github"
 	"github.com/leonx03/workmate/internal/kinds"
+	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -41,15 +47,11 @@ func (s *asker) RoundTrip(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: http.StatusNoContent, Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
 }
 
-// step carries out what a session asks of this computer. Sent says whether a
-// session here did ask it.
-func (s *asker) step(t *testing.T, do, path, command string, sent bool) (string, error) {
+// step carries out what a session on another computer asks of this one.
+func (s *asker) step(t *testing.T, q wire.Far) (string, error) {
 	t.Helper()
 	s.n++
-	q := wire.Far{ID: "x" + string(rune('a'+s.n)), Session: "s", To: "pc", Do: do, Path: path, Command: command, Kind: wire.Own, Account: "Home", Model: "m-1"}
-	if sent {
-		defer s.a.fars.sent(q)()
-	}
+	q.ID, q.Session, q.To = "x"+string(rune('a'+s.n%26))+string(rune('a'+s.n/26)), "s", "pc"
 	x := &far{Far: q, stop: func() {}, answer: make(chan bool, 1)}
 	s.a.fars.mu.Lock()
 	if s.a.fars.all == nil {
@@ -60,226 +62,316 @@ func (s *asker) step(t *testing.T, do, path, command string, sent bool) (string,
 	return s.a.farDo(t.Context(), x)
 }
 
-func (s *asker) tools() (out []string) {
+// reasons gives what was asked and why, and forgets it.
+func (s *asker) reasons() (out []string) {
 	for _, q := range s.asked {
-		out = append(out, q.Tool)
+		out = append(out, q.Tool+": "+q.Why)
 	}
+	s.asked = nil
 	return out
 }
 
-// leaver is a computer on which all is on that lets a session go on.
-func leaver(t *testing.T, place string) (s *asker, dir string) {
+// visited is a computer that can be used from sessions, with a folder for all, p only
+// for Claude, and q that asks.
+func visited(t *testing.T) (s *asker, home string) {
 	a, home := newApp(t)
-	dir = folder(t, home, "work")
-	a.LinkFolder(dir)
-	let(t, a, wire.Change{Folder: dir, What: wire.Direct, To: wire.Yes}, wire.Change{Folder: dir, Account: "o", What: wire.Who, To: wire.Yes})
-	let(t, a, onward(dir)...)
-	a.keep(func(c *Config) { c.Far, c.Name, c.Server = true, "pc", "server" })
-	a.works.change("s", func(w *work) { *w = work{Folder: dir, Account: "o", Real: "m-1", Place: place} })
+	for _, d := range []string{"work", "work/p", "work/q", "elsewhere"} {
+		put1(t, filepath.Join(folder(t, home, filepath.FromSlash(d)), "x.txt"), "plum")
+	}
+	work := filepath.Join(home, "work")
+	a.LinkFolder(work)
+	if err := a.SetMode(wire.ModeAuto); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"p", "q"} {
+		a.LinkFolder(filepath.Join(work, d))
+	}
+	let(t, a, wire.Change{Folder: filepath.Join(work, "p"), Account: "o", What: wire.Who, To: wire.No}, wire.Change{Folder: filepath.Join(work, "p"), What: wire.Others, To: wire.Yes},
+		wire.Change{Folder: filepath.Join(work, "q"), Account: "c", What: wire.Who, To: wire.Asks}, wire.Change{Folder: filepath.Join(work, "q"), Account: "o", What: wire.Who, To: wire.Asks})
+	a.keep(func(c *Config) { c.Name, c.Server = "pc", "server" })
 	s = &asker{a: a, yes: true}
 	a.opt.Client.Transport = s
-	return s, dir
+	return s, home
 }
 
-func TestWhatGoesOnWithoutAQuestion(t *testing.T) {
-	change := func(what, to string) func(*asker, string) {
-		return func(s *asker, dir string) {
-			s.a.keep(func(c *Config) {
-				f, r := &c.Folders[0], c.Folders[0].Who["o"]
-				switch what {
-				case wire.Direct:
-					f.Direct = false
-				case wire.Write:
-					r.Write = to
-				case wire.Run:
-					r.Run = to
-				case wire.Who:
-					r.Use = to
-				}
-				f.Who["o"] = r
-			})
-		}
-	}
-	asks := func(what string) func(*asker, string) {
-		return func(s *asker, dir string) {
-			let(t, s.a, wire.Change{Folder: dir, Account: "o", What: what, To: wire.Asks})
-		}
-	}
+// A session that goes on by itself where it runs also does here, if agents do so here
+// and a person confirmed that. Else each step asks, and says why.
+func TestStepsFromAnotherComputer(t *testing.T) {
+	const own = "Where this session runs, it does not go on by itself with this"
 	for name, x := range map[string]struct {
-		off    func(s *asker, dir string)
-		remote bool
-		run    string
-		goes   bool // also with that command
+		free bool
+		set  func(a *App)
+		why  string // nothing: it goes on
 	}{
-		"all on":                         {},
-		"from another computer":          {remote: true},
-		"a session that is not known":    {off: func(s *asker, _ string) { s.a.works.change("s", func(w *work) { *w = work{} }) }},
-		"direct work is off":             {off: change(wire.Direct, "")},
-		"commands ask":                   {off: change(wire.Run, wire.Asks)},
-		"commands never":                 {off: change(wire.Run, wire.No)},
-		"changing files asks":            {off: change(wire.Write, wire.Asks)},
-		"the account may not work there": {off: change(wire.Who, wire.No)},
-		"the switch is off":              {off: func(s *asker, dir string) { let(t, s.a, always(dir, kinds.Any, wire.No)) }},
-		"the switch of another account": {off: func(s *asker, dir string) {
-			c := always(dir, kinds.Any, wire.Yes)
-			c.Account = "c"
-			let(t, s.a, always(dir, kinds.Any, wire.No), c)
+		"both go on by themselves":       {free: true},
+		"it does not where it runs":      {why: own},
+		"an older app or server":         {why: own},
+		"this computer asks first":       {free: true, why: whyFirst, set: func(a *App) { a.SetMode(wire.ModeAsk) }},
+		"nobody confirmed this computer": {free: true, why: whyNotYet, set: func(a *App) { a.keep(func(c *Config) { c.Chosen = false }) }},
+		"a setting that is not known":    {free: true, why: whyFirst, set: func(a *App) { a.keep(func(c *Config) { c.Mode = "x" }) }},
+		"a session of that name was here earlier": {why: own, set: func(a *App) {
+			a.works.change("s", func(w *work) { *w = work{Folder: a.cfg.Folders[0].Path, Account: "c", Place: wire.Direct, Out: "c "} })
 		}},
-		"the internet asks":                 {off: asks(wire.Net)},
-		"pushing asks":                      {off: asks(wire.Push)},
-		"a merge without a yes for pushing": {run: "echo gh pr merge 1", off: asks(wire.Push)},
-		"a push without a yes for that":     {run: "echo git push", off: asks(wire.Push)},
-		"a merge with a yes for pushing":    {run: "echo gh pr merge 1", goes: true},
-		"what names a sign-in":              {run: "echo .ssh/id"},
-		"the same, with the switch":         {run: "echo .ssh/id", goes: true, off: func(s *asker, dir string) { let(t, s.a, always(dir, kinds.Any, wire.Yes)) }},
-		"GitHub from a local folder":        {run: "gh pr list", off: func(s *asker, _ string) { s.a.keep(func(c *Config) { c.Folders[0].Local = true }) }},
 	} {
-		for _, place := range []string{wire.Direct, wire.Sandbox} {
-			t.Run(name+", "+place, func(t *testing.T) {
-				s, dir := leaver(t, place)
-				folder(t, filepath.Dir(dir), ".ssh")
-				out := folder(t, filepath.Dir(dir), "elsewhere")
-				os.WriteFile(filepath.Join(out, "note.txt"), []byte("plum"), 0o600)
-				if x.off != nil {
-					x.off(s, dir)
+		t.Run(name, func(t *testing.T) {
+			s, home := visited(t)
+			if x.set != nil {
+				x.set(s.a)
+			}
+			at := filepath.Join(home, "elsewhere")
+			var want []string
+			for _, do := range []string{wire.FarRun, wire.FarStart, wire.FarLook} {
+				q := wire.Far{Do: do, Path: at, Command: "echo hi", Kind: wire.Claude, Account: "Claude", Free: x.free}
+				if do == wire.FarLook {
+					q.Path = filepath.Join(at, "x.txt")
 				}
-				free, command := x.goes || x.off == nil && !x.remote && x.run == "", x.run
-				if command == "" {
-					command = "echo hi"
+				if text, err := s.step(t, q); err != nil || do == wire.FarLook && text != "plum" {
+					t.Errorf("%s: %q %v", do, text, err)
 				}
-				if x.run != "" && !x.goes {
-					s.yes = false // it is only about the question
+				if x.why != "" {
+					want = append(want, map[string]string{wire.FarRun: "Run", wire.FarStart: "Start", wire.FarLook: "Read"}[do]+": "+x.why)
 				}
-				before := s.a.works.get("s").Out
+			}
+			if got := s.reasons(); !slices.Equal(got, want) {
+				t.Errorf("it asked %q, not %q", got, want)
+			}
+		})
+	}
+}
 
-				s.step(t, wire.FarRun, out, command, !x.remote)
-				s.step(t, wire.FarStart, out, command, !x.remote)
-				want := []string{"Run", "Start"}
-				if x.run == "" {
-					if got, err := s.step(t, wire.FarLook, filepath.Join(out, "note.txt"), "", !x.remote); err != nil || got != "plum" {
-						t.Errorf("reading: %q %v", got, err)
-					}
-					want = append(want, "Read")
-				}
-				if free && place == wire.Direct {
-					want = nil
-				} else if free {
-					want = []string{"Leave"}
-				}
-				if got := s.tools(); !slices.Equal(got, want) {
-					t.Errorf("it asked %q, not %q", got, want)
-				}
-				if got := s.a.works.get("s").Out; !free && got != before {
-					t.Errorf("a yes for one step counts for more: %q", got)
-				}
-			})
+// The computer that is asked goes by its own folders and its own list of releases,
+// also for an account that it does not know.
+func TestAnotherComputerKeepsItsRules(t *testing.T) {
+	s, home := visited(t)
+	work := filepath.Join(home, "work")
+	p, q, elsewhere := filepath.Join(work, "p"), filepath.Join(work, "q"), filepath.Join(home, "elsewhere")
+	folder(t, home, ".ssh")
+	claude, mine, unknown := wire.Far{Kind: wire.Claude, Account: "claude"}, wire.Far{Kind: wire.Own, Account: "Home", Model: "m"}, wire.Far{Kind: wire.OpenAI, Account: "Nobody here"}
+	refused, asks := "refused", whyRule(q)
+	s.yes = false // it is about the question
+	for _, x := range []struct {
+		who           wire.Far
+		what, at, run string // without a command it reads
+		want          string
+	}{
+		{claude, "reading in p", p, "", ""},
+		{claude, "a command in p", p, "echo x", ""},
+		{mine, "reading in p", p, "", refused},
+		{mine, "a command in p", p, "echo x", refused},
+		{mine, "p by its path", elsewhere, "cat ../work/p/x.txt", refused},
+		{unknown, "reading in p", p, "", refused},
+		{unknown, "a command in p", p, "echo x", refused},
+		{unknown, "p by its path", elsewhere, "cat ../work/p/x.txt", refused},
+		{unknown, "reading in the folder around it", work, "", ""},
+		{claude, "reading in q", q, "", asks},
+		{claude, "a command in q", q, "echo x", asks},
+		{claude, "q by its path", elsewhere, "cat ../work/q/x.txt", asks},
+		{claude, "elsewhere", elsewhere, "cat x.txt", ""},
+		{claude, "sign-ins", filepath.Join(home, ".ssh"), "", refused},
+		{claude, "a release", elsewhere, "npm publish", whyRelease + ": npm publish"},
+		{claude, "a merge", elsewhere, "gh pr merge 3 -R me/shop", whyLand},
+		{claude, "throwing work away", elsewhere, "git reset --hard", "This looks as if it throws away work that is not committed"},
+	} {
+		for _, free := range []bool{true, false} {
+			f := x.who
+			if f.Do, f.Path, f.Command, f.Free = wire.FarLook, x.at, x.run, free; x.run != "" {
+				f.Do = wire.FarRun
+			}
+			want := x.want
+			if !free && want != refused {
+				want = "Where this session runs, it does not go on by itself with this"
+			}
+			_, err := s.step(t, f)
+			got := ""
+			switch {
+			case len(s.asked) == 1:
+				got = s.asked[0].Why
+			case len(s.asked) > 1:
+				t.Errorf("%s: it asked %q", x.what, s.reasons())
+			case err != nil:
+				got = refused
+			}
+			if s.asked = nil; got != want {
+				t.Errorf("%s, %s, goes on where it runs %v: %q, want %q (%v)", x.who.Account, x.what, free, got, want, err)
+			}
+		}
+	}
+
+	// Always for a project counts here too, and a push where that is never allowed is
+	// refused.
+	merge := wire.Far{Do: wire.FarRun, Path: elsewhere, Command: "true || gh pr merge 3 -R me/shop", Kind: wire.Claude, Account: "Claude", Free: true}
+	if runtime.GOOS == "windows" { // its PowerShell has no ||; this does not run the merge either
+		merge.Command = "if ($false) { gh pr merge 3 -R me/shop }"
+	}
+	if s.step(t, merge); len(s.asked) != 1 || s.asked[0].Why != whyLand {
+		t.Errorf("before always: %q", s.reasons())
+	}
+	s.asked, s.yes = nil, true
+	let(t, s.a, wire.Change{Folder: work, What: wire.Always, Allow: kinds.Land + "me/shop", To: wire.Yes})
+	if _, err := s.step(t, merge); err != nil || len(s.asked) > 0 {
+		t.Errorf("after always: %v %q", err, s.reasons())
+	}
+	let(t, s.a, wire.Change{Folder: work, Account: "c", What: wire.Push, To: wire.No})
+	for _, free := range []bool{true, false} {
+		push := wire.Far{Do: wire.FarRun, Path: work, Command: "git push origin x", Kind: wire.Claude, Account: "Claude", Free: free}
+		if _, err := s.step(t, push); err == nil || err.Error() != whyNever+"." || len(s.asked) > 0 {
+			t.Errorf("a push that is never allowed: %v %q", err, s.reasons())
 		}
 	}
 }
 
-// What is refused or closed stays so, whatever is switched on, and nobody is
-// asked about it.
-func TestLeavingTheSandboxOpensNothingElse(t *testing.T) {
-	for _, place := range []string{wire.Direct, wire.Sandbox} {
-		s, dir := leaver(t, place)
-		home := filepath.Dir(dir)
-		key := filepath.Join(folder(t, home, ".ssh"), "id")
-		os.WriteFile(key, []byte("KEY"), 0o600)
-		shut := folder(t, home, "shut")
-		s.a.LinkFolder(shut)
-		let(t, s.a, wire.Change{Folder: shut, Account: "o", What: wire.Who, To: wire.No})
-		s.a.works.change("s", func(w *work) { w.Out = "o m-1" })
-		for _, do := range []string{wire.FarLook, wire.FarGet} {
-			if text, err := s.step(t, do, key, "", true); err == nil || !strings.Contains(err.Error(), "stays closed") {
-				t.Errorf("%s of a sign-in: %q %v", do, text, err)
-			}
-		}
-		for _, do := range []string{wire.FarLook, wire.FarGet, wire.FarRun, wire.FarStart} {
-			if text, err := s.step(t, do, shut, "echo hi", true); err != errFarNever {
-				t.Errorf("%s where the model may never work: %q %v", do, text, err)
-			}
-		}
-		if len(s.asked) > 0 {
-			t.Errorf("it asked %+v", s.asked)
-		}
-		// A command goes on also in a place with sign-ins, as directly on the
-		// computer: the switch means all.
-		s.yes = false
-		if _, err := s.step(t, wire.FarRun, filepath.Dir(key), "echo hi", true); err != nil || len(s.asked) > 0 {
-			t.Errorf("%v %q", err, s.tools())
-		}
-		if err := s.a.SetFar(false); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := s.step(t, wire.FarRun, dir, "echo hi", true); err != errFarOff {
-			t.Errorf("switched off: %v", err)
-		}
-	}
-}
-
-func TestLeavingTheSandboxIsAskedOnce(t *testing.T) {
-	s, dir := leaver(t, wire.Sandbox)
-	run := func() error { _, err := s.step(t, wire.FarRun, dir, "echo hi", true); return err }
-	questions := func(what string, want ...string) {
-		t.Helper()
-		if got := s.tools(); !slices.Equal(got, want) {
-			t.Errorf("%s: it asked %q, not %q", what, got, want)
+// What is taken away while a question is open counts.
+func TestARuleThatComesWhileItAsks(t *testing.T) {
+	s, home := visited(t)
+	q := filepath.Join(home, "work", "q")
+	for _, do := range []string{wire.FarRun, wire.FarLook} {
+		let(t, s.a, wire.Change{Folder: q, Account: "c", What: wire.Who, To: wire.Asks})
+		s.meanwhile = func() { let(t, s.a, wire.Change{Folder: q, Account: "c", What: wire.Who, To: wire.No}) }
+		if text, err := s.step(t, wire.Far{Do: do, Path: q, Command: "echo hi", Kind: wire.Claude, Account: "Claude", Free: true}); err == nil || len(s.asked) != 1 {
+			t.Errorf("%s: %q %v, %d questions", do, text, err, len(s.asked))
 		}
 		s.asked = nil
 	}
+	s.meanwhile = nil
+	if s.a.SetFar(false); s.a.Config().Far {
+		t.Fatal("it is still on")
+	}
+	if _, err := s.step(t, wire.Far{Do: wire.FarRun, Command: "echo x", Kind: wire.Claude, Account: "Claude", Free: true}); err != errFarOff {
+		t.Errorf("switched off: %v", err)
+	}
+}
 
-	// A no counts for all that comes after it.
-	s.yes = false
-	for range 2 {
-		if err := run(); err != errStays {
-			t.Error(err)
+// A turn that ends takes its question back. That is no answer, so the next turn asks
+// again. Here no agent is at work at all.
+func TestATurnThatEndsIsNoAnswer(t *testing.T) {
+	s, home := visited(t)
+	s.a.works.change("s", func(w *work) {
+		*w = work{Folder: filepath.Join(home, "work"), Account: "c", Place: wire.Sandbox}
+	})
+	if err := s.a.leave("s", "x", "", false); err != errNoTurn || len(s.a.fars.stays) > 0 || s.a.works.get("s").Out != "" {
+		t.Errorf("%v, %v", err, s.a.fars.stays)
+	}
+}
+
+// Each question of Workmate itself says why it asks.
+func TestEachQuestionHasAReason(t *testing.T) {
+	files, _ := filepath.Glob("*.go")
+	n := 0
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		set := token.NewFileSet()
+		f, err := parser.ParseFile(set, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(f, func(x ast.Node) bool {
+			call, ok := x.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			to, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || !slices.Contains([]string{"Ask", "AskFor", "Answered", "ask"}, to.Sel.Name) {
+				return true
+			}
+			for _, arg := range call.Args {
+				if ev, ok := arg.(*ast.CompositeLit); ok {
+					n++
+					if !slices.ContainsFunc(ev.Elts, func(e ast.Expr) bool {
+						kv, ok := e.(*ast.KeyValueExpr)
+						return ok && kv.Key.(*ast.Ident).Name == "Why"
+					}) {
+						t.Errorf("%s: a question without a reason", set.Position(ev.Pos()))
+					}
+				}
+			}
+			return true
+		})
+	}
+	if n < 10 {
+		t.Errorf("only %d questions were found", n)
+	}
+}
+
+// The reasons are true: a rule is only named where a person set one.
+func TestTheReasonIsTheRealOne(t *testing.T) {
+	a, home := newApp(t)
+	work := folder(t, home, "work")
+	in := folder(t, work, "in")
+	a.LinkFolder(work)
+	a.LinkFolder(in)
+	w := work2(work, "c")
+	check := func(when string, want map[string]string) {
+		t.Helper()
+		for what, want := range want {
+			if got := a.whyAsks(w, what); got != want {
+				t.Errorf("%s: %s: %q, want %q", when, what, got, want)
+			}
 		}
 	}
-	if _, err := s.step(t, wire.FarLook, dir, "", true); err != errStays {
-		t.Error(err)
+	a.SetMode(wire.ModeAsk)
+	check("ask first", map[string]string{wire.Who: whyFirst, wire.Net: whyFirst, wire.Auto: whyFirst, wire.Place: whyFirst})
+	if got := a.whyReads(w, filepath.Join(in, "x")); got != whyFirst {
+		t.Errorf("a folder without a rule: %q", got)
 	}
-	if q := s.asked[0].Detail; !strings.Contains(q, "whole session") || !strings.HasPrefix(q, "on: pc\nThere is no wall on this computer") || !strings.Contains(q, "echo hi") {
-		t.Errorf("the question does not say it all: %q", q)
+	let(t, a, wire.Change{Folder: work, Account: "c", What: wire.Net, To: wire.No}, wire.Change{Folder: in, Account: "c", What: wire.Who, To: wire.No})
+	let(t, a, wire.Change{Folder: in, Account: "c", What: wire.Who, To: wire.Asks})
+	check("a rule", map[string]string{wire.Net: whyRule(work), wire.Push: whyFirst})
+	a.SetMode(wire.ModeAuto)
+	if got := a.whyReads(w, filepath.Join(in, "x")); got != whyRule(in) || rights.Level(rights.Find(a.Config().Folders, in), "c", "") != wire.Asks {
+		t.Errorf("a folder with a rule: %q", got)
 	}
-	questions("a no", "Leave")
+	let(t, a, wire.Change{Folder: work, Account: "c", What: wire.Push, To: wire.Asks})
+	if got := a.whyWaits(w, true); got != whyRule(work) {
+		t.Errorf("a right that asks: %q", got)
+	}
+	a.SetMode(wire.ModeSandbox)
+	if got := a.whyWaits(work2(in, "o"), true); got != whyBoxed {
+		t.Errorf("only in the sandbox: %q", got)
+	}
+}
 
-	// Switching the use of this computer off and on takes it back.
-	s.a.SetFar(false)
-	s.a.SetFar(true)
-	s.yes = true
-	for range 2 {
-		if err := run(); err != nil {
-			t.Error(err)
+func work2(dir, account string) work { return work{Folder: dir, Account: account, Place: wire.Direct} }
+
+// From the sandbox at GitHub all goes on where agents go on by themselves, except the
+// end of the main branch.
+func TestAtGitHubAllGoesOn(t *testing.T) {
+	a, home := newApp(t)
+	dir := project(t, "me/shop", home, "work")
+	a.LinkFolder(dir)
+	sent, hub := hubFor(t, a)
+	defer hub.Close()
+	a.works.change("s", func(w *work) { *w = work{Folder: dir, Account: "c", Place: wire.Sandbox, Box: "/work/shop"} })
+	for _, x := range []struct {
+		mode, method, path string
+		goes               bool
+	}{
+		{wire.ModeAuto, "DELETE", "/git/refs/heads/old", true},
+		{wire.ModeAuto, "DELETE", "/git/refs/heads/main", false},
+		{wire.ModeAuto, "POST", "/issues/1/comments", true},
+		{wire.ModeAsk, "DELETE", "/git/refs/heads/old", false},
+		{wire.ModeAsk, "POST", "/issues/1/comments", false},
+	} {
+		if err := a.SetMode(x.mode); err != nil {
+			t.Fatal(err)
+		}
+		a.works.change("s", func(w *work) { w.Uses = []string{"c "} }) // a person let it begin
+		if goes := sent(x.method, x.path); goes != x.goes {
+			t.Errorf("%s: %s %s goes on: %v", x.mode, x.method, x.path, goes)
 		}
 	}
-	questions("a yes", "Leave")
+}
 
-	// It lives through a restart.
-	var again works
-	if err := again.open(s.a.works.path); err != nil || again.get("s").Out != "o m-1" {
-		t.Errorf("after a restart: %+v %v", again.get("s"), err)
-	}
-
-	// The rights are read again for each step.
-	let(t, s.a, always(dir, kinds.Any, wire.No))
-	run()
-	run()
-	questions("without the switch", "Run", "Run")
-	let(t, s.a, always(dir, kinds.Any, wire.Yes))
-	run()
-	questions("with it again")
-
-	// Another model or account is asked about anew.
-	s.a.works.change("s", func(w *work) { w.Real = "m-2" })
-	run()
-	run()
-	questions("another model", "Leave")
-
-	// A right that is taken back while the question is open counts.
-	s.a.works.change("s", func(w *work) { w.Out = "" })
-	s.meanwhile = func() { let(t, s.a, always(dir, kinds.Any, wire.No)) }
-	if err := run(); err != errOther {
-		t.Errorf("taken back in between: %v", err)
-	}
-	questions("taken back in between", "Leave")
+// hubFor stands for GitHub, and tells whether a request of session s got there.
+// Nobody is there to answer, so what asks is refused.
+func hubFor(t *testing.T, a *App) (goes func(method, path string) bool, hub *httptest.Server) {
+	n := 0
+	hub = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { n++; io.WriteString(w, `{}`) }))
+	a.opt.GitHub = &github.Client{URL: hub.URL, Token: func(context.Context) (string, error) { return "x", nil }}
+	return func(method, path string) bool {
+		was := n
+		a.gitHub("s", httptest.NewRecorder(), httptest.NewRequest(method, "http://api.github.com/repos/me/shop"+path, strings.NewReader(`{"body":"x"}`)))
+		return n > was
+	}, hub
 }

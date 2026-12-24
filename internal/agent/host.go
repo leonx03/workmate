@@ -49,7 +49,8 @@ type Host struct {
 	// Kinds says of what that is asked a person could approve the kind.
 	Kinds func(session string, a Action) []string
 
-	// Why says in a few words which rule makes that something asks, if one does.
+	// Why says in one plain sentence, without the point at its end, why something
+	// asks, or why a command is refused if there is more to say than that.
 	Why func(session string, a Action) string
 
 	Tools []Tool // of Workmate itself
@@ -651,6 +652,16 @@ func (h *Host) Answer(session, id string, ok, here bool) bool {
 
 // AnswerFor is Answer for a question that a person answers with a time.
 func (h *Host) AnswerFor(session, id string, ok, here bool, minutes int) bool {
+	return h.answer(session, id, said{ok, minutes}, here, false)
+}
+
+// Lose takes a question back because its answer cannot be kept. That is a no for who
+// waits, but nobody gave it; see Answered.
+func (h *Host) Lose(session, id string) bool {
+	return h.answer(session, id, said{}, false, true)
+}
+
+func (h *Host) answer(session, id string, got said, here, lost bool) bool {
 	r := h.get(session)
 	if r == nil {
 		return false
@@ -658,51 +669,67 @@ func (h *Host) AnswerFor(session, id string, ok, here bool, minutes int) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	asked, open := r.asks[id]
-	if !open || ok && asked.here && !here {
+	if !open || got.ok && asked.here && !here {
 		return false
 	}
 	delete(r.asks, id)
 	r.asksChanged()
 	if asked.done != nil {
-		asked.done <- said{ok, minutes}
+		if lost {
+			close(asked.done)
+		} else {
+			asked.done <- got
+		}
 		return true
 	}
-	return r.p.answer(id, asked.raw, ok) == nil
+	return r.p.answer(id, asked.raw, got.ok) == nil
 }
 
 // Ask puts a question of Workmate itself in a session and waits for the
 // answer. Without a turn that waits for it, the answer is no.
 func (h *Host) Ask(session string, ev wire.Event) bool {
-	ok, _ := h.AskFor(session, ev)
-	return ok
+	got, _ := h.asked(session, ev)
+	return got.ok
 }
 
 // AskFor is Ask, and gives the time that the person chose with it.
 func (h *Host) AskFor(session string, ev wire.Event) (ok bool, minutes int) {
+	got, _ := h.asked(session, ev)
+	return got.ok, got.minutes
+}
+
+// Answered is Ask, and also says whether it was a person who answered. A
+// turn that ends takes its questions back, and one can be lost; that is no answer.
+func (h *Host) Answered(session string, ev wire.Event) (ok, answered bool) {
+	got, answered := h.asked(session, ev)
+	return got.ok, answered
+}
+
+func (h *Host) asked(session string, ev wire.Event) (got said, answered bool) {
 	r := h.get(session)
 	if r == nil {
-		return false, 0
+		return said{}, false
 	}
 	ev.Kind, ev.ID = wire.Ask, fmt.Sprint("workmate-", time.Now().UnixNano())
 	q := question{here: ev.Here, kinds: ev.Kinds, done: make(chan said, 1)}
 	r.mu.Lock()
 	if r.turns == 0 || r.stdin == nil {
 		r.mu.Unlock()
-		return false, 0
+		return said{}, false
 	}
 	r.asks[ev.ID] = q
 	r.asksChanged()
 	h.Emit(session, ev)
 	r.mu.Unlock()
-	got := <-q.done
-	return got.ok, got.minutes
+	got, answered = <-q.done
+	return got, answered
 }
 
 // dropAsks forgets the open questions, because nobody waits for them any more.
 func (r *run) dropAsks() {
 	for _, q := range r.asks {
 		if q.done != nil {
-			q.done <- said{}
+			close(q.done)
 		}
 	}
 	clear(r.asks)

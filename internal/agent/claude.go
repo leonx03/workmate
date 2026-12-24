@@ -403,7 +403,7 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 		r.gauge.decided(may)
 		no := refusal(l.Request.Tool)
 		if why != "" {
-			no += " It is because " + why + "."
+			no += " " + why + "."
 		}
 		c.reply(l.RequestID, l.Request.Input, may == wire.Yes, no)
 		return
