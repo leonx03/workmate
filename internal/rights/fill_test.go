@@ -436,3 +436,64 @@ func TestANoFromElsewhereLetsNothingGo(t *testing.T) {
 		t.Errorf("%+v", held)
 	}
 }
+
+// What another device takes away always arrives: it never counts as more,
+// whatever was there.
+func TestANoFromElsewhereArrives(t *testing.T) {
+	r := rand.New(rand.NewPCG(3, 4))
+	held := 0
+	for i := range 1200 {
+		s := setting("", false)
+		mode, list := Settle(made(r, s), s)
+		s.Mode = mode
+		if i%4 > 0 {
+			s = setting([]string{wire.ModeAuto, wire.ModeAsk, wire.ModeSandbox}[i%4-1], true)
+			list = Fill(list, s)
+		}
+		if len(list) == 0 {
+			continue
+		}
+		if Wider(list, list) {
+			t.Fatalf("%d: it is more than itself:\n%s", i, shown(list))
+		}
+		f := list[r.IntN(len(list))]
+		for id := range s.Accounts {
+			changes := []wire.Change{{What: wire.Who, To: wire.No}, {What: wire.Who, Model: "m", To: wire.No}, {What: wire.Always, Allow: kinds.Auto, To: wire.No}, {What: wire.Always, Allow: kinds.Any, To: wire.No}}
+			for _, what := range []string{wire.Write, wire.Run, wire.Net, wire.Push} {
+				changes = append(changes, wire.Change{What: what, To: wire.No})
+			}
+			for _, c := range changes {
+				c.Folder, c.Account = f.Path, id
+				now, wider, err := Apply(list, c)
+				if err != nil {
+					t.Fatal(err)
+				}
+				now = Loosen(Fill(now, s), s, c)
+				if Wider(list, now) {
+					held++
+				}
+				if now = Hold(list, now); wider || Wider(list, now) {
+					t.Fatalf("%d: %+v counts as more:\n%s\n%s", i, c, shown(list), shown(now))
+				}
+				if g := Find(now, f.Path); c.What == wire.Who && Level(g, id, c.Model) != wire.No || field(&wire.Rule{}, c.What) != nil && level(g, id, c.What) != wire.No {
+					t.Fatalf("%d: %+v did not arrive:\n%s", i, c, shown(now))
+				}
+			}
+		}
+	}
+	if held < 100 {
+		t.Errorf("it tests too little: %d", held)
+	}
+}
+
+// A level that is not known counts as no, and is no more than itself.
+func TestALevelThatIsNotKnown(t *testing.T) {
+	odd := []wire.Folder{{Path: "/w", Sandbox: true, Who: map[string]wire.Rule{"a": {Net: "sometimes"}, "b": every}}}
+	no, _, err := Apply(odd, wire.Change{Folder: "/w", Account: "b", What: wire.Who, To: wire.No})
+	if err != nil || Wider(odd, odd) || Wider(odd, no) {
+		t.Errorf("a no for another account counts as more: %v", err)
+	}
+	if yes, _, _ := Apply(odd, wire.Change{Folder: "/w", Account: "a", What: wire.Net, To: wire.Yes}); !Wider(odd, yes) {
+		t.Error("a yes does not count as more")
+	}
+}

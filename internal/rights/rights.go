@@ -93,7 +93,8 @@ func covers(a, b wire.Folder) bool {
 			return false
 		}
 		for what := range names {
-			if x := *field(&r, what); Least(*field(&was, what), x) != x {
+			x := *field(&r, what)
+			if x = Least(x, x); Least(*field(&was, what), x) != x { // what is not a level counts as no
 				return false
 			}
 		}

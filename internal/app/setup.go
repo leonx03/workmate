@@ -68,6 +68,12 @@ func (a *App) accountName(id string) string {
 
 // plan works out what changes would do, without doing them.
 func (a *App) plan(changes []wire.Change) (now []wire.Folder, text []string, wider bool, err error) {
+	return a.planned(changes, true)
+}
+
+// planned does that. From elsewhere a no does not let commands go on that asked,
+// so it never counts as more and always arrives.
+func (a *App) planned(changes []wire.Change, here bool) (now []wire.Folder, text []string, wider bool, err error) {
 	cfg := a.Config()
 	s := a.setting()
 	now = cfg.Folders
@@ -112,6 +118,9 @@ func (a *App) plan(changes []wire.Change) (now []wire.Folder, text []string, wid
 			a.begin(now, c.Folder)
 		}
 		now = rights.Loosen(rights.Fill(now, s), s, c)
+	}
+	if !here {
+		now = rights.Hold(cfg.Folders, now)
 	}
 	wider = wider || rights.Wider(cfg.Folders, now)
 	text = rights.Describe(cfg.Folders, now, a.accountName)
@@ -201,18 +210,15 @@ func (a *App) SetRoot(path string) error {
 func (a *App) Change(by string, here, spread bool, changes ...wire.Change) error {
 	a.setup.Lock()
 	defer a.setup.Unlock()
-	now, text, wider, err := a.plan(changes)
+	now, text, wider, err := a.planned(changes, here)
 	if err != nil {
 		return err
 	}
-	if wider && !here {
+	// Only a person here takes a rule away, also if there is none.
+	if !here && (wider || slices.ContainsFunc(changes, func(c wire.Change) bool { return c.To == "" && c.Model == "" })) {
 		return errWider
 	}
 	old := a.Config().Folders
-	if !here {
-		now = rights.Hold(old, now)
-		text = rights.Describe(old, now, a.accountName)
-	}
 	if here { // what another device takes away goes at once
 		if err := a.mayLeave(now); err != nil {
 			return err

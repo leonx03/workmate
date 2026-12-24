@@ -1,11 +1,17 @@
 package app
 
 import (
+	"context"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/github"
 	"github.com/leonx03/workmate/internal/kinds"
+	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -135,5 +141,68 @@ func TestOnlyAPersonHereSwitchesAutoModeOn(t *testing.T) {
 	a.Change("phone", false, false, wire.Change{Folder: outer, Account: "o", What: wire.Run, To: wire.No})
 	if got := a.decide("s", agent.Action{What: wire.Run, Command: "ls"}); got != wire.No {
 		t.Errorf("never became %s", got)
+	}
+}
+
+// Auto mode answers no right that is on ask, also not for a change at GitHub
+// from the sandbox. With yes for all four it does, but not for deleting. This is
+// what TestSandbox in check does with Docker.
+func TestAutoModeAtGitHub(t *testing.T) {
+	a, home := newApp(t)
+	dir := project(t, "me/shop", home, "work")
+	a.LinkFolder(dir)
+	sent := 0
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { sent++; io.WriteString(w, `{}`) }))
+	defer hub.Close()
+	a.opt.GitHub = &github.Client{URL: hub.URL, Token: func(context.Context) (string, error) { return "x", nil }}
+	a.works.change("s", func(w *work) { *w = work{Folder: dir, Account: "o", Place: wire.Sandbox, Box: "/work/shop"} })
+	check := func(when, method, path string, want bool) { // nobody is there to answer, so what asks is refused
+		t.Helper()
+		was, w := sent, httptest.NewRecorder()
+		a.gitHub("s", w, httptest.NewRequest(method, "http://api.github.com/repos/me/shop"+path, strings.NewReader(`{"title":"Other","body":"x"}`)))
+		if goes := sent > was; goes != want || !goes && !strings.Contains(w.Body.String(), "did not approve") {
+			t.Errorf("%s: %s %s goes on: %v, %s", when, method, path, goes, w.Body)
+		}
+	}
+	set := func(what, to string) {
+		t.Helper()
+		let(t, a, wire.Change{Folder: dir, Account: "o", What: what, To: to})
+	}
+	set(wire.Net, wire.Asks)
+	let(t, a, always(dir, kinds.Auto, wire.Yes))
+	check("the internet and pushing ask", "PATCH", "/issues/1", false)
+	set(wire.Push, wire.Yes)
+	check("the internet asks", "POST", "/issues/1/comments", false)
+	set(wire.Net, wire.Yes)
+	for _, what := range []string{wire.Write, wire.Run, wire.Net, wire.Push} {
+		check("all on yes", "PATCH", "/issues/1", true)
+		check("all on yes", "POST", "/issues/1/comments", true)
+		check("all on yes", "DELETE", "/git/refs/heads/old", false)
+		set(what, wire.Asks)
+		check(what+" asks", "POST", "/issues/1/comments", false)
+		set(what, wire.Yes)
+	}
+	let(t, a, always(dir, kinds.Auto, wire.No))
+	check("without auto mode", "POST", "/issues/1/comments", false)
+}
+
+// A no from a phone arrives for each right, also for the last one that asked in
+// auto mode. Commands do not go on by that.
+func TestANoFromAPhoneInAutoMode(t *testing.T) {
+	for _, last := range []string{wire.Write, wire.Run, wire.Net, wire.Push} {
+		a, home := newApp(t)
+		dir := folder(t, home, "work")
+		a.LinkFolder(dir)
+		let(t, a, append(onward(dir), wire.Change{Folder: dir, What: wire.Direct, To: wire.Yes}, wire.Change{Folder: dir, Account: "o", What: last, To: wire.Asks})...)
+		a.works.change("s", func(w *work) { *w = work{Folder: dir, Account: "o", Place: wire.Direct} })
+		a.narrow(wire.Cut{N: 5, By: "phone", Folder: "work", Kind: wire.Own, Account: "Home", What: last, To: wire.No})
+		f := rights.Find(a.Config().Folders, dir)
+		r := rights.Of(f, "o")
+		if got := map[string]string{wire.Write: r.Write, wire.Run: r.Run, wire.Net: r.Net, wire.Push: r.Push}[last]; got != wire.No {
+			t.Errorf("%s is on %s after a no", last, got)
+		}
+		if goesOn(a, "s") {
+			t.Errorf("commands go on after a no for %s", last)
+		}
 	}
 }
