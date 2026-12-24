@@ -204,6 +204,9 @@ const unlinked = d => {
   const c = d.state.computers[0]; c.folders = c.linked = [notes]; c.rights = [rights[2]]; d.app.folders = c.rights;
   for (const s of d.state.sessions) if (s.computer === 'c1' && s.folder !== notes) s.state = 'idle';
 };
+// Blocks of code as an agent writes them, and what each has to give when copied.
+const copies = ['npm run build', 'build:\n\tgo build ./...\n\n    echo "a line that is much too long for a phone, and also for most windows, so that it has to scroll inside its own block"  ', 'if (a) {\n  b();\n}', '\tone\n  two', 'quoted', 'A quote:\n> ```\n\tone', 'all:\n\ttwo', 'never closed', 'all:\n\tthree'];
+const code = 'Run `npm ci` first:\n\n```\n' + copies[0] + '\n```\n\nThen this one:\n\n```makefile\n' + copies[1] + '\n```\n\n- In a list:\n\n  ```js\n' + copies[2].replace(/^/gm, '  ') + '\n  ```\n- With a tab:\n  ```\n' + copies[3].replace(/^/gm, '  ') + '\n  ```\n\n> ```\n> ' + copies[4] + '\n> ```\n\n```md\n' + copies[5] + '\n```\n\n```makefile\n' + copies[6] + '\n```\n\n> ```\n> ' + copies[7] + '\n\n```makefile\n' + copies[8] + '\n```\n';
 const states = {
   'list': {both: true, width: 1200, act: been('s1', 's3', 's5', 's2', 's4')},
   'list-new-device': {width: 1200, act: p => p.getByText('The sessions that you open come here').waitFor()},
@@ -337,6 +340,16 @@ const states = {
   }},
   'session-commands': {at: 's/s2', act: p => p.getByLabel('Message').fill('/')},
   'session-asks': {at: 's/s1', talk: asks()},
+  // Older steps come in while a question is open. The ends of their turns close
+  // the old questions, not this one.
+  'session-asks-history': {at: 's/s1', past: [['user', {text: 'Is it clean?'}], ['ask', {id: 'p1', tool: 'Bash', text: 'git status'}], ['done', {ms: 4000}], ['user', {text: 'And now?'}], ['ask', {id: 'p2', tool: 'Bash', text: 'git diff'}]],
+    talk: [['stopped', {text: 'the app was closed'}], ...asks()], act: async p => {
+      await p.locator('#log').evaluate(l => { l.scrollTop = 0 }); await p.waitForFunction(() => ses.first === 1 && !ses.busy);
+      const open = await p.evaluate(() => [...ses.asks].filter(([, d]) => d.matches('.ask') && [...d.querySelectorAll('button')].some(b => b.textContent === 'Approve')).map(([id]) => id).join());
+      if (open !== 'q2') throw new Error('open after older steps came in: ' + (open || 'nothing'));
+    }},
+  // The question came before all the steps that are sent at first.
+  'session-asks-far-back': {at: 's/s1', past: asks(), talk: Array.from({length: 6}, () => ['text', {text: words}]), act: p => p.getByRole('button', {name: 'Approve', exact: true}).waitFor({state: 'attached'})},
   'session-asks-more-rights': {at: 's/s1', talk: asks({here: true, tool: 'Setup', detail: 'webshop: agents, push: no to ask'})},
   'words': {at: 's/s2', talk: [['user', {text: 'What did you find?'}], ['text', {text: words}], ['done', {ms: 9000}]], act: async p => {
     // Nothing of it runs, is fetched, or leads somewhere it does not say.
@@ -359,6 +372,39 @@ const states = {
       partial(words.slice(0, words.indexOf('2. **Check') + 12)); const l = document.querySelector('#log'); l.scrollTop = l.scrollHeight;
     }, words);
     if (wrong) throw new Error(wrong);
+  }},
+  'code': {at: 's/s2', talk: [['user', {text: 'How do I build it?'}], ['text', {text: code}], ['done', {ms: 9000}]], act: async p => {
+    // Each block gives exactly its code, and nothing moves or loses the focus.
+    const wrong = await p.evaluate(async want => {
+      const bad = [], must = (ok, what) => ok || bad.push(what), log = document.querySelector('#log'), all = [...log.querySelectorAll('.cp button')];
+      let got; const real = document.execCommand; document.execCommand = () => { got = document.activeElement.value; return true };
+      must(all.length === want.length && log.querySelectorAll('.a button').length === want.length, all.length + ' buttons');
+      const high = log.scrollHeight;
+      all.forEach((b, i) => {
+        const wide = b.offsetWidth; b.focus(); b.click();
+        must(got === want[i], 'copied ' + JSON.stringify(got)); must(document.activeElement === b, 'the focus is gone');
+        must(b.textContent === 'Copied' && document.querySelector('#told').textContent === 'Copied', 'it does not say that it copied');
+        must(b.offsetWidth === wide && b.scrollWidth <= b.clientWidth, 'the button changes its size');
+        must(b.previousSibling.getBoundingClientRect().right <= b.getBoundingClientRect().left, 'the button covers the code');
+      });
+      must(log.scrollHeight === high, 'the page moves');
+      // Coming in, also in a list: the same button stays and gives what is there.
+      for (const [from, more, all] of [['```js\none', '\n\ttwo', 'one\n\ttwo'], ['- a\n  ```\n  one', '\n    two\n  ```\n- b', 'one\n  two']]) {
+        partial(from); const b = ses.partial.querySelector('.cp button'); b.focus(); partial(from + more);
+        must(b.isConnected && document.activeElement === b, 'the button is drawn again'); b.click(); must(got === all, 'coming in, copied ' + JSON.stringify(got));
+      }
+      partial('```js'); must(!ses.partial.querySelector('.cp button').checkVisibility({visibilityProperty: true}), 'a button without code'); partial('');
+      document.execCommand = () => false; all[1].click(); must(all[1].textContent === 'Failed' && !document.querySelector('#note').hidden, 'it does not say that it failed');
+      document.execCommand = real; note('');
+      return bad;
+    }, copies);
+    if (wrong.length) throw new Error(wrong.join('; '));
+    // The real clipboard, with the keyboard.
+    await p.context().grantPermissions(['clipboard-read']).catch(() => {});
+    const b = p.locator('.cp button').first(); await b.focus(); await p.keyboard.press('Enter');
+    const real = await p.evaluate(() => navigator.clipboard?.readText());
+    if (real != null && real.replaceAll('\r\n', '\n') !== copies[0]) throw new Error('on the clipboard: ' + JSON.stringify(real));
+    await p.locator('#log').evaluate(l => { l.scrollTop = 0 });
   }},
   'steps': {at: 's/s2', talk: steps},
   'steps-open': {at: 's/s2', talk: steps, act: async p => { for (const n of [0, 1, 3]) await p.locator('.ln > button').nth(n).click() }},
@@ -513,6 +559,40 @@ const states = {
   'settings-auto-off': {at: 'settings', on: 'window', act: async p => { await unfold('webshop')(p); await p.locator('button:visible', {hasText: 'Auto mode'}).first().evaluate(e => e.scrollIntoView()) }},
   'settings-auto-phone': {at: 'settings', on: 'phone', data: d => { d.state.computers[0].rights[1].always = {a1: ['auto']} }, act: async p => { await unfold('webshop')(p); await p.locator('button:visible', {hasText: 'Auto mode'}).first().evaluate(e => e.scrollIntoView()) }},
   'session-auto': {at: 's/s1', data: d => { for (const c of d.state.computers) for (const f of c.rights || []) f.always = {a1: ['auto'], a2: ['auto']} }},
+  // An answer from before the change comes in after it.
+  'settings-auto-late': {at: 'settings', on: 'window', act: async p => {
+    await unfold('webshop')(p); p.on('dialog', d => d.accept());
+    await p.evaluate(() => {
+      const real = fetch; let on = false, first = true;
+      window.fetch = async (url, opts) => {
+        if (url === '/app/folder/change') { on = true; return new Response(null, {status: 204}) }
+        const r = await real(url, opts); if (url !== '/app/status') return r;
+        const x = await r.json(), slow = first; first = false; x.folders[1].always = on ? {a1: ['auto']} : {};
+        if (slow) await new Promise(r => setTimeout(r, 600));
+        return new Response(JSON.stringify(x));
+      };
+      window.late = askApp();
+    });
+    const b = p.getByRole('button', {name: 'Auto mode for personal'}).filter({visible: true}).first();
+    await b.click(); await p.evaluate(() => window.late);
+    if (await b.getAttribute('aria-pressed') !== 'true') throw new Error('auto mode shows as off after switching it on');
+    await b.evaluate(e => e.scrollIntoView());
+  }},
+  // A phone switched it off while the window shows the settings.
+  'settings-auto-from-phone': {at: 'settings', on: 'window', data: d => { d.app.folders[1].always = {a1: ['auto']}; d.state.computers[0].rights = clone(d.app.folders) }, act: async p => {
+    await unfold('webshop')(p);
+    await p.evaluate(at => {
+      const real = fetch, off = f => { f.always = {}; f.off = {a1: {by: 'phone', at}} };
+      window.fetch = async (url, opts) => { const r = await real(url, opts); if (url !== '/app/status') return r; const x = await r.json(); off(x.folders[1]); return new Response(JSON.stringify(x)) };
+      const s = structuredClone(state); off(s.computers[0].rights[1]); on.state(s);
+    }, NOW - 9 * MIN);
+    const b = p.locator('button[aria-label="Auto mode for personal"][aria-pressed=false]:visible').nth(0);
+    await p.getByText('Switched off by phone').first().waitFor(); await b.evaluate(e => e.scrollIntoView());
+  }},
+  // An agent proposed it, and a person approved that.
+  'session-auto-off-approved': {at: 's/s1', data: d => { d.state.computers[0].rights[1].off = {a1: {by: '', at: NOW - 9 * MIN}} }, act: async p => { if (!await p.locator('#head dl').isVisible()) await p.locator('#head summary', {hasText: 'webshop'}).click(); await p.getByText('Switched off in a session, after a yes, 14 Jan').waitFor() }},
+  'session-auto-other-account': {at: 's/s1', data: d => { d.state.computers[0].rights[1].always = {a2: ['auto']} }, act: async p => { if (!await p.locator('#head dl').isVisible()) await p.locator('#head summary', {hasText: 'webshop'}).click(); await p.getByText('not for personal').waitFor() }},
+  'folder-follows-auto': {at: 'f/' + encodeURIComponent(deep), data: d => { for (const l of [d.app.folders, d.state.computers[0].rights]) l[1].always = {a1: ['auto']} }, act: async p => { const t = p.getByText('Auto mode is on for personal'); await t.waitFor(); await t.evaluate(e => e.scrollIntoView({block: 'center'})) }},
   'settings-always': {at: 'settings', on: 'window', data: d => { d.app.folders[1].direct = true; d.app.folders[1].always = {a1: ['run git fetch', 'site raw.a-site-with-a-very-long-name.example.com', 'tool mcp__tickets__close_ticket']} }, act: async p => { await unfold('webshop')(p); const s = p.locator('summary:visible', {hasText: 'Without a question'}).first(); await s.click(); await s.evaluate(e => e.scrollIntoView()) }},
   'settings-always-all': {at: 'settings', on: 'window', data: d => { d.app.folders[1].direct = true; d.app.folders[1].always = {a1: ['*']} }, act: async p => { await unfold('webshop')(p); const s = p.locator('summary:visible', {hasText: 'Without a question'}).first(); await s.click(); await s.evaluate(e => e.scrollIntoView()) }},
   'settings-always-phone': {at: 'settings', on: 'phone', data: d => { d.state.computers[0].rights[1].always = {a1: ['run git fetch', '*']} }, act: async p => { await unfold('webshop')(p); const s = p.locator('summary:visible', {hasText: 'Without a question'}).first(); await s.click(); await s.evaluate(e => e.scrollIntoView()) }},
@@ -590,7 +670,7 @@ function rules(touch) {
     for (const e of c.children) if (seen.includes(e) && Math.abs(box(e).left - left) > 1) bad.push('not on the left edge: ' + name(e));
   }
   // Controls. Rows of a list may touch; other controls may not.
-  const all = seen.filter(e => e.matches('button, input, select, textarea, summary, a') && !e.closest('.a')), rows = '.row, .cap, #spine, summary, .m, .i, .ln > button, .pr';
+  const all = seen.filter(e => e.matches('button, input, select, textarea, summary, a') && (!e.closest('.a') || e.matches('button'))), rows = '.row, .cap, #spine, summary, .m, .i, .ln > button, .pr';
   if (touch) for (const e of all) if (box(e).height < 43.5) bad.push('too low for a finger: ' + name(e));
   const loose = all.filter(e => !e.matches(rows) && !e.closest('.cmp, .duo') && !(e.closest('dialog') && e.matches('.shut')));
   loose.forEach((a, i) => loose.slice(i + 1).forEach(b => {
@@ -617,10 +697,12 @@ function rules(touch) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, contents}) {
+function stand({split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, contents}) {
   if (self !== top) return;
   const live = `event: state\ndata: ${JSON.stringify(state)}\n\n`, answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
-  let line = 0;
+  // After the steps of the open session comes what is not finished yet.
+  let line = 0, last = '';
+  const rest = url => { const id = /session=(\w+)/.exec(url)?.[1]; return id ? `event: partial\ndata: ${JSON.stringify({session: id, text: ''})}\n\n` : '' };
   const heard = new Set;
   window.fetch = async (url, opts) => {
     const at = String(url).split('?')[0];
@@ -636,14 +718,14 @@ function stand({drafts, versions, report, fleet, me, app, state, setup, events, 
     if (at === '/app/folder/delete' && opts?.method === 'POST' && contents?.problem) return new Response(contents.problem, {status: 400});
     if (at === '/app/notes') return answer(app.changed ? drafts : []);
     if (at === '/api/notes') return answer({notes: state.notes, versions});
-    if (at === '/app/live') return answer({id: String(++line)});
-    if (at.startsWith('/app/live/')) return heard.has(at) ? new Promise(() => {}) : (heard.add(at), new Response(live));
+    if (at === '/app/live') { last = rest(url); return answer({id: String(++line)}) }
+    if (at.startsWith('/app/live/')) return heard.has(at) ? new Promise(() => {}) : (heard.add(at), new Response(live + last));
     if (at === '/api/folders') {
       const folder = new URL(url, location).searchParams.get('folder'), names = inIt[folder];
       return names ? answer({folders: names.map(name => ({name})), repo: /webshop|bakery/.test(folder)}) : new Response('This folder cannot be read: access is denied', {status: 502});
     }
-    if (at === '/api/live') return new Response(new ReadableStream({start: c => c.enqueue(new TextEncoder().encode(live))}));
-    if (/^\/api\/sessions\/\w+\/events$/.test(at)) return answer({first: 1, last: events.length, events, partial: ''});
+    if (at === '/api/live') return new Response(new ReadableStream({start: c => c.enqueue(new TextEncoder().encode(live + rest(url)))}));
+    if (/^\/api\/sessions\/\w+\/events$/.test(at)) return answer(/before=/.test(url) ? {first: 1, events: events.slice(0, split)} : {first: split + 1, last: events.length, events: events.slice(split), partial: ''});
     return answer({});
   };
 }
@@ -661,7 +743,8 @@ function stand({drafts, versions, report, fleet, me, app, state, setup, events, 
       const d = clone(full); if (on === 'window') Object.assign(d.me, {id: 'c1', name: 'desktop', mayApprove: false});
       s.data?.(d);
       d.inIt ||= inIt;
-      d.events = (s.talk || talk).map(([kind, more], i) => ({seq: i + 1, at: NOW, kind, ...more}));
+      d.split = s.past?.length || 0;
+      d.events = [...s.past || [], ...s.talk || talk].map(([kind, more], i) => ({seq: i + 1, at: NOW, kind, ...more}));
       await p.clock.setFixedTime(NOW);
       await p.route('**/*', r => new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: on === 'window' ? page.replace('<html ', '<html data-app ') : page}) : /\/page$/.test(r.request().url()) ? r.fulfill({contentType: 'text/html', body: drawing}) : r.fulfill({status: 204}));
       await p.addInitScript(stand, d);

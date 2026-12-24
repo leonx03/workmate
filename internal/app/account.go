@@ -80,6 +80,7 @@ func (a *App) RemoveAccount(id string) error {
 			delete(f.Models, id)
 			delete(f.Known, id)
 			delete(f.Always, id)
+			delete(f.Off, id)
 		}
 	})
 }

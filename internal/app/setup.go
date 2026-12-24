@@ -300,7 +300,13 @@ func (a *App) replace(by, session string, now []wire.Folder, text []string) erro
 	if rights.Same(old.Folders, now) {
 		return nil
 	}
-	line, err := json.Marshal(Changed{At: time.Now().UnixMilli(), By: by, Session: session, Text: text, Before: old.Folders, Asking: true})
+	at := time.Now().UnixMilli()
+	who := by
+	if session != "" {
+		who = "" // a person approved it there; by is not a name then
+	}
+	rights.Mark(old.Folders, now, who, at)
+	line, err := json.Marshal(Changed{At: at, By: by, Session: session, Text: text, Before: old.Folders, Asking: true})
 	if err != nil {
 		return err
 	}

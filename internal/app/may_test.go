@@ -8,6 +8,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/rights"
+	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -79,6 +80,64 @@ func TestAModelAsksOnceInASession(t *testing.T) {
 	}
 	if err := try(never); err == nil {
 		t.Error("a model works that never may")
+	}
+}
+
+// After stop and a new message at once, the end of the stopped turn closes its
+// own question and not the one about the new message.
+func TestAQuestionOutlivesTheTurnBefore(t *testing.T) {
+	m := newMemoryTest(t, 16<<30)
+	m.opt.Agent.Decide = nil // so everything asks
+	asks := func(n int) func() bool {
+		return func() bool {
+			got := 0
+			for _, ev := range m.events("s") {
+				if ev.Kind == wire.Ask {
+					got++
+				}
+			}
+			return got == n
+		}
+	}
+	m.say(t.Context(), "s", "slow")
+	m.until("the first turn asks", asks(1))
+	m.mu.Lock()
+	m.cfg.Folders[0].Who = map[string]wire.Rule{"default": {Use: wire.Asks}}
+	m.mu.Unlock()
+	m.halt("s")
+	m.say(t.Context(), "s", "hello")
+	m.until("the new message asks", asks(2))
+	m.until("the first turn ends", func() bool { return m.has("s", wire.Done) })
+
+	// What the server makes of it, also after it starts again.
+	dir := t.TempDir()
+	s, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x"}, "slow", "me")
+	s.Append(id, wire.Event{Kind: wire.User, ID: "2", Text: "hello"})
+	last := ""
+	for _, ev := range m.events("s") {
+		if ev.Kind == wire.Ask {
+			last = ev.ID
+		}
+		s.Append(id, ev)
+	}
+	if s, err = store.Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	if sum, _ := s.Session(id); sum.State != wire.Asking {
+		t.Errorf("the session is %s while it waits for an answer", sum.State)
+	}
+	if _, open, _, _ := s.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: "old", OK: true}); open || m.answered("s", "old", true, true) {
+		t.Error("the question of the stopped turn can still be answered")
+	}
+	if _, open, _, _ := s.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: last, OK: true}); !open {
+		t.Error("the question of the new turn cannot be answered")
+	}
+	if !m.answered("s", last, false, true) {
+		t.Error("nobody waits for the answer any more")
 	}
 }
 
