@@ -382,8 +382,15 @@ func TestANameIsAsOnTheDisk(t *testing.T) {
 	x.in(x.copy, wire.Yes, true, "Remove-Item -Recurse -Force BUILD")
 	x.asks("rm -rf .GIT", "mv .Git x", "rm -rf SUB/Client", "rm -rf ../TWO")
 	x.in(x.copy, wire.Asks, true, "Remove-Item -Recurse -Force .GIT", "Rename-Item .Git x", "Remove-Item -Recurse Sub/CLIENT")
+	// In the linked folder itself, also for the copy of another session.
+	x.file(x.dir, ".workmate", "two", "build", "x")
 	x.works.change("s", func(w *work) { w.Dir = "" })
-	x.asks("rm -rf SRC", "rm -rf .WORKMATE/two")
+	x.in("", wire.Asks, false, "rm -rf SRC", "rm -rf .WORKMATE/two", "rm -rf .WORKMATE/two/build")
+	x.in("", wire.Asks, true, "Remove-Item -Recurse SRC", "Remove-Item -Recurse .WORKMATE/two")
+	x.works.change("s3", func(w *work) {
+		*w = work{Folder: x.dir, Dir: filepath.Join(x.dir, ".workmate", "two"), Account: "o", Place: wire.Direct}
+	})
+	x.in("", wire.Asks, false, "rm -rf .WORKMATE/two", "rm -rf .WORKMATE/Two/x")
 }
 
 // All copies of a repository share its stashes and its branches.
