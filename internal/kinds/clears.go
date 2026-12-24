@@ -268,7 +268,7 @@ func (p part) moves(now string, power bool) (out []Take, ok bool) {
 // nothing that is in them.
 func (p part) speaks() bool {
 	cmd := p.words[0].value
-	return slices.Contains(reads, cmd) || cmd == "echo" || cmd == "git" && len(p.words) > 1 && slices.Contains(strings.Fields("add commit diff grep log show status"), p.words[1].value)
+	return reads[cmd] != nil || cmd == "echo" || cmd == "git" && len(p.words) > 1 && slices.Contains(strings.Fields("add commit diff grep log show status"), p.words[1].value)
 }
 
 func speak(list []part) bool {
