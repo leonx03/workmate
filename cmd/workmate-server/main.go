@@ -3,6 +3,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -92,7 +93,16 @@ func serve(dir, name string) error {
 	if err != nil {
 		return err
 	}
-	hs := &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	hs := &http.Server{Handler: node.Front(srv, srv.Linked), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, ErrorLog: log.New(quiet{}, "", 0)}
+	if secure, err := node.ListenTLS(ctx); err != nil {
+		log.Print("only http, because nothing can listen for https: ", err)
+	} else {
+		go func() {
+			if err := hs.Serve(secure); !errors.Is(err, http.ErrServerClosed) {
+				log.Print("https stopped, and only http is left: ", err)
+			}
+		}()
+	}
 	go func() {
 		<-ctx.Done()
 		hs.Close()
@@ -101,6 +111,17 @@ func serve(dir, name string) error {
 		return err
 	}
 	return nil
+}
+
+// quiet leaves out of the log that a visitor broke off https. A browser does so
+// each time that it tries the short name, which is not in the certificate.
+type quiet struct{}
+
+func (quiet) Write(b []byte) (int, error) {
+	if !bytes.Contains(b, []byte("TLS handshake error")) {
+		log.Print(string(b))
+	}
+	return len(b), nil
 }
 
 func adminHandler(srv *server.Server) http.Handler {
