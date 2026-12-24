@@ -173,8 +173,8 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   must(true, 'checks that run wait for CI');
   const order = await p.locator('#in > .row').allInnerTexts(), nth = title => order.findIndex(t => t.includes(title));
   must(nth('echo one') < nth('echo two') && nth('echo two') < nth('hello from seat 2'), 'what waits for a human stands first');
-  const wrong = await p.evaluate(folder => {
-    const on = state.computers.find(c => c.online).id, pr = (state, checks) => ({state, checks, number: 1});
+  const wrong = await p.evaluate(() => {
+    const {id: on, folders: [folder]} = state.computers.find(c => c.online), pr = (state, checks) => ({state, checks, number: 1});
     return [
       ['human', {state: 'asking'}], ['human', {state: 'failed'}], ['human', {prs: [pr('review', 'passed')]}], ['human', {prs: [pr('approved', 'failed')]}],
       ['human', {prs: [pr('changes', 'running')]}], ['ci', {prs: [pr('draft', 'running')]}], ['ci', {prs: [pr('merged'), pr('review', 'running')]}],
@@ -182,7 +182,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
       ['inactive', {}], ['inactive', {prs: [pr('merged'), pr('closed')]}],
       ['archived', {archived: true}], ['archived', {archived: true, state: 'failed'}], ['archived', {archived: true, state: 'running', computer: 'off'}], ['human', {archived: true, state: 'asking'}],
     ].filter(([want, s]) => group({state: 'idle', computer: on, folder, ...s}) !== want).map(x => JSON.stringify(x));
-  }, linked);
+  });
   must(!wrong.length, 'each session is in the group it belongs in' + wrong.map(x => '\n  not ' + x).join(''));
   const tree = await p.evaluate(() => {
     const was = state, s = (folder, computer) => ({folder, computer, state: 'idle'});

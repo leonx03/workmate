@@ -404,14 +404,14 @@ func (a *App) tellFolders(ctx context.Context) {
 }
 
 // narrow carries out what was taken away on another device. It goes by name,
-// and never gives anything.
+// but unlinking by path, and never gives anything.
 func (a *App) narrow(c wire.Cut) {
 	cfg := a.Config()
 	if cfg.Cut != nil && c.N <= *cfg.Cut {
 		return
 	}
 	for _, f := range cfg.Folders {
-		if rights.Name(cfg.Folders, f.Path) != c.Folder {
+		if rights.Name(cfg.Folders, f.Path) != c.Folder || c.Path != "" && c.Path != f.Path {
 			continue
 		}
 		if c.Account == "" {

@@ -23,7 +23,7 @@ const accounts = [
   {id: 'a4', name: 'own server', kind: 'own', signedIn: true, models: [{id: 'own-model', name: 'own-model'}], sandbox: true},
 ];
 const rule = (write, run, net, push, use) => ({write, run, net, push, ...(use && {use})});
-const root = 'D:\\work', shop = root + '\\clients\\webshop', notes = root + '\\private\\notes', deep = shop + '\\packages\\a-folder-with-a-name-that-is-really-too-long';
+const root = 'D:\\work', shop = root + '\\clients\\webshop', notes = root + '\\private\\notes', deep = shop + '\\packages\\a-folder-with-a-name-that-is-really-too-long', away = '/home/me/projects';
 const rights = [
   {path: root, root: true, sandbox: true, direct: false, who: {a1: rule('yes', 'yes', 'ask', 'ask'), a2: rule('yes', 'yes', 'ask', 'ask', 'no'), a3: rule('yes', 'yes', 'ask', 'ask', 'no'), a4: rule('yes', 'yes', 'ask', 'ask')}},
   {path: shop, repos: ['example/webshop', 'example/a-repository-with-a-name-that-is-really-too-long-for-a-phone', 'example/gone'], sandbox: true, direct: true, who: {a1: rule('yes', 'ask', 'ask', 'no'), a2: rule('ask', 'ask', 'no', 'no'), a3: rule('yes', 'yes', 'ask', 'ask', 'ask'), a4: rule('yes', 'yes', 'yes', 'yes')}, models: {a2: {m3: 'no'}}, known: {a1: ['m2', 'm3', 'm4']}},
@@ -162,6 +162,7 @@ const inIt_ = text => p => p.locator('#in').getByText(text).first().waitFor();
 const balloon = async p => { await around('clients')(p); await p.getByRole('button', {name: 'Coordinator of clients', exact: true}).click(); };
 const lead = p => p.locator('#list .fo.lead', {hasText: 'clients'}).click();
 const been = (...ids) => p => p.evaluate(ids => { recent = ids.map((id, i) => ({id, at: Date.now() - i * 7e5})); keep('recent', recent); drawList() }, ids);
+const goes = async (p, want, what) => { const now = await p.evaluate(() => location.hash.slice(1)); if (now !== want) throw new Error(`${what} opens ${now}, not ${want}`) };
 const unfold = name => p => p.locator('.pg summary', {hasText: name}).first().click();
 const to = text => p => p.getByText(text).first().evaluate(e => e.scrollIntoView({block: 'center'}));
 const account = name => p => p.locator('.it', {has: p.locator('b', {hasText: name})}).first().evaluate(e => e.scrollIntoView({block: 'center'}));
@@ -232,7 +233,16 @@ const states = {
     await p.locator('#list .past', {hasText: 'Archived'}).waitFor();
     if (await p.locator('#list .fo:not(.past)', {hasText: /webshop/}).count()) throw new Error('a deleted folder is still in the list');
   }},
-  'list-not-found': {width: 1200, data: d => { Object.assign(d.state.computers[0], {linked: [root, shop, notes], missing: [shop]}) }, act: async p => { await folder('webshop')(p); await inIt_('Not found on desktop')(p) }},
+  'list-not-found': {width: 1200, data: d => { Object.assign(d.state.computers[0], {linked: [root, shop, notes], missing: [shop]}) }, act: async p => {
+    await folder('webshop')(p); await inIt_('Not found on desktop')(p); await p.locator('#in').getByRole('button', {name: 'Unlink'}).focus();
+    const now = await p.evaluate(() => { on.session({...state.sessions.find(s => s.id === 's2'), title: 'News of another session'}); on.state(structuredClone(state)); return document.activeElement.textContent });
+    if (now !== 'Unlink') throw new Error('news takes the focus off Unlink');
+  }},
+  // A second computer of which the work folder is still empty: its balloon is the way to begin there.
+  'list-second-computer': {width: 1200, data: d => { d.state.sessions = d.state.sessions.filter(s => s.computer === 'c1'); Object.assign(d.state.computers[1], {online: true, looks: true, folders: [away], rights: [{...rights[0], path: away}]}); d.inIt = {...inIt, [away]: []} }, act: async p => {
+    await around('projects')(p); await inIt_('No folders in it')(p);
+    await p.getByRole('button', {name: 'Coordinator of projects', exact: true}).click(); await p.getByText('Say what has to be done in projects').waitFor();
+  }},
   'list-off': {width: 1200, data: d => { Object.assign(d.state.computers[0], {online: false, folders: [], linked: [root, shop, notes]}) }, act: folder('webshop')},
   // Folded, each by itself. What waits for a human shows on both strips, and
   // the choice is there again after a reload.
@@ -290,6 +300,41 @@ const states = {
     const now = () => p.evaluate(() => document.activeElement.closest('nav')?.id + ' ' + document.activeElement.innerText.split('\n')[0]);
     await p.locator('#list .fo', {hasText: 'webshop'}).focus(); await p.keyboard.press('ArrowRight'); if (!/^sub Write a file/.test(await now())) throw new Error('right goes to ' + await now());
     await p.keyboard.press('ArrowDown'); await p.keyboard.press('ArrowUp'); await p.keyboard.press('ArrowLeft'); if (!/^side/.test(await now())) throw new Error('left goes to ' + await now());
+  }},
+  // Folding with the keys leaves the focus where it can be seen.
+  'bars-keys-fold': {on: 'window', at: 's/s2', width: 1200, act: async p => {
+    const is = async (want, when) => { const now = await p.evaluate(() => { const e = document.activeElement; return e.checkVisibility() && e !== document.body ? e.id || e.getAttribute('aria-label') : 'nothing' }); if (now !== want) throw new Error(`${when}: the focus is on ${now}, not on ${want}`) };
+    await been('s1', 's2')(p);
+    await p.locator('#in .row').first().focus(); await p.keyboard.press('Alt+2'); await is('spine', 'folding the sessions'); await p.keyboard.press('Alt+2'); await is('Fold the sessions', 'unfolding them');
+    await p.locator('#list .rec').first().focus(); await p.keyboard.press('Alt+1'); await is('folda', 'folding the folders'); await p.keyboard.press('Alt+1');
+    await p.setViewportSize({width: 1000, height: 950}); await p.locator('#side.thin').waitFor();
+    await p.locator('#in .row').first().focus(); await p.keyboard.press('Alt+1'); await is('spine', 'opening the folders in a narrow window');
+  }},
+  // Two folders with the same name look the same, and each button opens its own.
+  'bars-same-name': {on: 'window', width: 1200, data: d => { d.inIt = {...inIt, [root]: ['a', 'b'], [root + '\\a']: ['web'], [root + '\\b']: ['web'], [root + '\\a\\web']: [], [root + '\\b\\web']: []} }, act: async p => {
+    for (const [name, page] of [['Settings of web', 'f/'], ['Coordinator of web', 'c/'], ['New session in web', 'new/']]) {
+      for (const x of ['a', 'b', 'a']) { await p.evaluate(path => choose(inFolder(path)), `${root}\\${x}\\web`); await inIt_('No folders in it')(p); }
+      await p.getByRole('button', {name, exact: true}).click(); await goes(p, page + encodeURIComponent(root + '\\a\\web'), name);
+    }
+  }},
+  // So it is with a coordinator that took the place of another one.
+  'bars-next-coordinator': {on: 'window', width: 1200, data: d => { crew('none')(d); d.state.sessions.push({...d.state.sessions.at(-1), id: 'next', archived: true}) }, act: async p => {
+    const next = () => p.evaluate(() => { const s = structuredClone(state); for (const x of s.sessions) if (x.id === 's0' || x.id === 'next') x.archived = x.id === 's0'; on.state(s) });
+    await p.evaluate(path => choose(inFolder(path)), root + '\\clients'); await p.locator('#in .act').waitFor(); await next();
+    await p.getByRole('button', {name: 'Coordinator of clients', exact: true}).click(); await goes(p, 's/next', 'the balloon');
+    await p.waitForFunction(() => !state.sessions.find(s => s.id === 's0').archived); // the live connection began anew, with what it had
+    await p.evaluate(() => go('')); await next(); await lead(p); await goes(p, 's/next', 'the folder');
+  }},
+  'bars-two-coordinators': {on: 'phone', data: d => { crew('none')(d); d.state.sessions.push(session('n0', 'Coordinator of notes', 'idle', 3, {folder: notes, role: 'coordinator'})) }, act: async p => {
+    for (const path of [root + '\\clients', notes]) { await p.evaluate(path => go(inFolder(path)), path); await p.locator('#sub .tabs').waitFor() }
+    await p.locator('#sub .tabs').getByRole('button', {name: 'Coordinator', exact: true}).click(); await goes(p, 's/n0', 'the tab');
+  }},
+  // A phone that turns, or a window that gets wide, on the way back from a session.
+  'bars-phone-wide': {on: 'phone', act: async p => {
+    await folder('webshop')(p); await p.locator('#in .row', {hasText: 'hello.txt'}).click(); await p.locator('#log .u').first().waitFor();
+    await p.setViewportSize({width: 900, height: 700}); await p.locator('#sub').waitFor(); await p.goBack();
+    await p.getByText('Choose a session, or start a new one.').waitFor(); await goes(p, '', 'back');
+    if (await p.locator('#log').count() || !await p.locator('#sub h2', {hasText: 'webshop'}).isVisible()) throw new Error('the session stays, or its folder does not');
   }},
   // Many sessions and folders: drawing the lists has to stay unnoticed.
   'bars-many': {width: 1200, data: d => {
