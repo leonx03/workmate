@@ -476,6 +476,28 @@ func (b *Box) Put(ctx context.Context, dir, name string, from io.Reader) error {
 	return err
 }
 
+// drop removes folders by their names in another one. A folder in them that is
+// read-only is made writable first. No link is followed, also not in the place
+// of one of these folders, and only folders change: a file can have a second
+// name elsewhere.
+const drop = `[ -d "$1" ] && [ ! -L "$1" ] || exit 0
+chmod u+rwx "$1" 2>/dev/null; cd -P -- "$1" || exit; shift; bad=0
+for name; do
+  [ -L "$name" ] || [ ! -d "$name" ] || find -P "./$name" -type d ! -perm -700 -exec chmod u+rwx {} \; 2>/dev/null
+  rm -rf -- "./$name" || bad=1
+done
+exit $bad`
+
+// Drop removes folders in a folder of the sandbox, as a command of the agent
+// could, and leaves what else is there.
+func (b *Box) Drop(ctx context.Context, dir string, names []string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	_, err := run(b.Command(ctx, "/", append([]string{"/bin/bash", "-c", drop, "drop", dir}, names...)...))
+	return err
+}
+
 // Get reads a file as a command of the agent could, so never the sign-in.
 func (b *Box) Get(ctx context.Context, path string, most int64, to io.Writer) error {
 	c, err := b.Command(ctx, "/", "/bin/bash", "-c", `[ -f "$1" ] || { echo "there is no such file" >&2; exit 1; }; cat -- "$1"`, "get", path)
