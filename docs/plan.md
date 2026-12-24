@@ -135,7 +135,9 @@ A person still decides on:
 4. Another computer, and starting a session with less of a wall.
 5. Directly on the computer, a command that looks risky: deleting folders, unless they surely are in the folder of the session; throwing away work that is not committed, in your own folder; pushing by force or from your own folder; the rights of an administrator; settings of the system; something from the internet straight into a shell; publishing; and signing in to another machine.
 
-Auto mode gives more rights, so it is switched on in the window of that computer only. Any device can switch it off, and that counts at once. A session shows that it is in auto mode.
+Auto mode gives more rights, so it is switched on in the window of that computer only. Any device can switch it off, and that counts at once. A session shows that it is in auto mode. It stays on until a person switches it off: a restart, another rule or a message from another session does not change it.
+
+It can still be off where you expect it, and then the page says why: who switched it off and when, that it is on for another account than the one at work (also if Workmate [chose that account](#models)), or that the folder has [rules of its own](#linking-folders) in which it is off.
 
 In the sandbox there is a wall, so there every command goes on. It can then also send what is in its copy to any site; set the internet to never if it must not. Directly on the computer Workmate reads only the text of a command, so a risky one can slip through. The auto modes of the agents themselves let another model of the provider judge each step. Workmate does not use those: own models have none, and the [rights per model](#yes-ask-first-or-never) would not hold for the judge.
 
@@ -333,6 +335,7 @@ A session that hits the limit of its account stops with an error, so it waits fo
 - A message that is still on its way to the agent is taken back.
 - If the computer knows of no work for the session, it says so, and the session is at rest.
 - After a restart of the app every session that it does not know any more has stopped. Only a message that it still had to get goes on.
+- The end of a turn closes the questions that came before it, on the server and on the page, and none that came later. A question about the next message, such as whether another model may work here, therefore waits until the turn before it has ended.
 - What Workmate does itself after a turn, such as taking the commits out of the sandbox, does not put the session back to work, also when it fails.
 
 ### Archiving and deleting
@@ -603,7 +606,7 @@ Looked at, by whoever makes the change:
 - A step of the agent is one line: what it used, on what, and how it went. The whole command, the full name of the tool and what came back are under it, folded.
 - Space sets things apart before lines do. The spaces, sizes and colours come from the names at the top of the style, not from new numbers.
 
-What an agent writes shows as markdown, also while it comes in: headings, bold, lists, tables, quotes, code and links. It is not to be trusted, so it only ever becomes those parts of the page, never HTML of its own. A picture is not fetched but shown as a link, only web addresses can be clicked, and a link with other words than its address shows where it goes. The check tries to get around this, and tries text made to be slow.
+What an agent writes shows as markdown, also while it comes in: headings, bold, lists, tables, quotes, code and links. It is not to be trusted, so it only ever becomes those parts of the page, never HTML of its own. A picture is not fetched but shown as a link, only web addresses can be clicked, and a link with other words than its address shows where it goes. The check tries to get around this, and tries text made to be slow. A block of code has a button beside it that copies exactly the code.
 
 A new part of the page brings its states to `check/look.js`, with the ones that are easy to forget: busy, wrong, empty, and with long text.
 

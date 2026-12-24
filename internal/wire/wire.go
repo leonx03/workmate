@@ -485,6 +485,15 @@ type Folder struct {
 
 	// Per account, the kinds of things that a person approved for good.
 	Always map[string][]string `json:"always,omitempty"`
+
+	// Per account, who switched auto mode off, for as long as it is off.
+	Off map[string]Off `json:"off,omitempty"`
+}
+
+// Off says how auto mode went off.
+type Off struct {
+	By string `json:"by"` // a device; empty if a person approved it in a session
+	At int64  `json:"at"` // Unix milliseconds
 }
 
 // Levels of a right.

@@ -45,6 +45,10 @@ func TestMain(m *testing.M) {
 				hog[i] = 1
 			}
 		case strings.Contains(in.Text(), "think"):
+		case strings.Contains(in.Text(), "slow"): // to end, also when it is asked to stop
+			fmt.Println(`{"type":"control_request","request_id":"old","request":{"subtype":"can_use_tool","tool_name":"Odd","input":{}}}`)
+			time.Sleep(500 * time.Millisecond)
+			fmt.Println(`{"type":"result"}`)
 		default:
 			fmt.Println(`{"type":"result"}`)
 		}
