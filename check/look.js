@@ -463,7 +463,7 @@ const states = {
   // s1 works in the folder and s4 in one inside it that follows it; s2 rests, s3
   // is in the sandbox, and s5 is in a folder with rules of its own.
   'stop-direct': {at: 'settings', data: placed, act: stopping('Directly on the computer', 'This stops 2 running sessions.')},
-  'stop-sandbox': {at: 'settings', data: placed, act: stopping('Sandbox', 'This stops 1 running session.')},
+  'stop-sandbox': {at: 'settings', on: 'window', data: placed, act: stopping('Sandbox', 'This stops 1 running session.')},
   'stop-nobody': {at: 'settings', data: d => { placed(d); for (const s of d.state.sessions) s.state = 'idle' }, act: stopping('Directly on the computer', '')},
   'stop-elsewhere': {at: 'settings', data: d => { placed(d); Object.assign(d.state.computers[1], {online: true, folders: ['/home/me/work'], rights: [{...d.app.folders[0], path: '/home/me/work'}, {...d.app.folders[1], path: '/home/me/work/clients/webshop'}]}); Object.assign(d.state.sessions[6], {folder: '/home/me/work/clients/webshop', place: 'direct'}) }, act: stopping('Directly on the computer', 'This stops 3 running sessions, also on another computer.')},
   // The server is away, so only the app itself knows that s2 went to work.
@@ -631,7 +631,7 @@ function rules(touch) {
 // stand puts made-up answers in the place of the server.
 function stand({lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, contents}) {
   if (self !== top) return;
-  if (lost) localStorage.setItem('state', JSON.stringify(state)); // what the window still has from before
+  if (lost) for (const [k, v] of Object.entries({me, state})) localStorage.setItem(k, JSON.stringify(v)); // what the window still has from before
   const live = `event: state\ndata: ${JSON.stringify(state)}\n\n`, answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
   // After the steps of the open session comes what is not finished yet.
   let line = 0, last = '';
