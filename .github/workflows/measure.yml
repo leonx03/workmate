@@ -1,0 +1,32 @@
+# Only to measure; goes away before the pull request.
+name: measure
+on:
+  push:
+    branches: [workmate/nw5kjgyj]
+permissions:
+  contents: read
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        args: ["", "-count=1"]
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod}
+      - shell: bash
+        run: time go test ${{ matrix.args }} -debug-actiongraph=graph.json ./...
+      - if: always()
+        shell: bash
+        run: |
+          python - <<'P'
+          import json, re
+          from datetime import datetime
+          def at(s): return datetime.fromisoformat(re.sub(r'(\.\d{1,6})\d*', r'\1', s).replace('Z', '+00:00')).timestamp()
+          a = [x for x in json.load(open('graph.json')) if x.get('TimeDone')]
+          took = lambda x: at(x['TimeDone']) - at(x['TimeStart'])
+          for x in sorted(a, key=took, reverse=True)[:12]: print(f"{took(x):7.1f} s  {x['Mode']}  {x.get('Package')}")
+          P
