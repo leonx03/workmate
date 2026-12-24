@@ -265,6 +265,7 @@ const WORD = {idle: 'ready', running: 'working', asking: 'asks you', failed: 'st
 function status(s) {
   const off = !computer(s.computer).online && s.state === 'running';
   if (group(s) === 'archived') return el('span', {class: 'st'}, 'archived');
+  if (s.parked) return el('span', {class: 'st off'}, 'paused for an update');
   if (s.queued && !off) return el('span', {class: 'st'}, 'sent');
   return el('span', {class: 'st ' + (off ? 'off' : s.state)}, off ? 'computer off' : WORD[s.state]);
 }
@@ -275,7 +276,7 @@ function group(s) {
   // What works or asks something is never out of sight.
   if ((s.archived || astray(s)) && !atWork(s)) return 'archived';
   if (s.state === 'asking' || s.state === 'failed') return 'human';
-  if (s.state === 'running') return s.queued || !computer(s.computer).online ? 'agent' : 'busy';
+  if (s.state === 'running') return s.queued || s.parked || !computer(s.computer).online ? 'agent' : 'busy';
   const open = prs(s).filter(p => p.state !== 'merged' && p.state !== 'closed');
   if (open.some(p => p.state === 'changes' || p.checks === 'failed')) return 'human';
   if (open.some(p => p.checks === 'running')) return 'ci';
@@ -966,7 +967,7 @@ function step(e) {
     if (e.seq > (ses.began?.seq || 0)) ses.began = e;
     ses.said.set(e.id, e); ses.arrived();
     if (e.cut) { // the same turn, after it was cut off
-      const [b, box] = folded('Goes on', e.by === 'Workmate' ? 'by itself, where it was cut off' : 'where it was cut off · ' + e.by, '', ...honest(e.text));
+      const [b, box] = folded('Goes on', e.cut === 'update' ? 'by itself, after the update' : e.by === 'Workmate' ? 'by itself, where it was cut off' : 'where it was cut off · ' + e.by, '', ...honest(e.text));
       return named(el('div', {class: 'ln by'}, b, box), () => {});
     }
     if (!e.from) return el('div', {class: 'u'}, el('div', {}, e.text ? el('div', {}, e.text) : '', ...added(e.files || [])));
@@ -1053,7 +1054,7 @@ function step(e) {
   case 'shared': return fileCard(e);
   case 'compacted': return cutLine(e);
   case 'done': closeAsks(e.seq); return after && !e.text ? null : e.text ? el('div', {class: 'bad'}, e.text, /not logged in|\/login|authenticat/i.test(e.text) ? el('p', {}, 'On that computer, open Workmate, choose Settings and then Sign in. You can also choose another model here. Send your message again after that.') : null) : el('button', {class: 'end', title: 'Diagnostics', onclick: () => go('d/' + ses.id)}, 'Done in ' + took(e.ms || 0));
-  case 'stopped': closeAsks(e.seq); return e.cut ? cutCard(e) : el('div', {class: 'bad'}, 'Stopped: ' + e.text);
+  case 'stopped': closeAsks(e.seq); return e.cut === 'update' ? el('div', {class: 'halt dim sm'}, 'Paused for an update') : e.cut ? cutCard(e) : el('div', {class: 'bad'}, 'Stopped: ' + e.text);
   case 'lost': return el('div', {class: 'bad sm'}, 'One step could not be read from disk.');
   }
   return null;
@@ -1204,6 +1205,7 @@ function showNow() {
   const c = computer(s.computer), kids = [...$('log').children].filter(e => !e.matches('.run'));
   let kind = '', head = 'Ready', text = 'Your turn', time = s.updated ? ago(s.updated).replace(/^\d+\S*$/, '$& ago') : '';
   if (s.state === 'asking') { const n = [...ses.asks.values()].filter(d => d.matches('.ask')); kind = 'asks'; head = 'Waits for you'; text = n.at(-1)?.querySelector('b')?.textContent || 'A question'; time = '' }
+  else if (s.parked) { kind = 'waits'; head = 'Paused for an update'; text = c.online ? 'Goes on by itself' : `Goes on when ${c.name} is back`; time = '' }
   else if (s.state === 'running' && c.online && ['paused', 'stuck', 'review', 'taken'].includes(deskOf(s.id)?.state)) { kind = 'asks'; head = 'Waits for you'; text = ses.desk?.querySelector('b').textContent || ''; time = '' }
   else if (s.state === 'running' && !c.online) { kind = 'waits'; head = c.name + ' is off'; text = 'It goes on when that computer is back' }
   else if (s.state !== 'running' && isOff(accountOf(s))) { const a = accountOf(s); kind = 'waits'; head = a.runs === 'off' ? 'Model is off' : 'Model starts'; text = a.runs === 'off' ? a.problem || 'Start it to go on' : 'This can take some minutes'; time = '' }
@@ -1508,7 +1510,7 @@ function putAway(id) {
   const remove = el('button', {class: 'b', disabled: busy || !me.mayApprove, onclick: () => confirm(`Delete "${s.title}"?\n\nThe conversation goes from Workmate for good. ${files}`) && attempt(async () => {
     await call('DELETE', `/api/sessions/${id}`); box.close(); if (ses?.id === id) { ses = null; go('', true) }
   }, remove)}, 'Delete');
-  box.append(el('h2', {}, s.title), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { box.close(); go('d/' + id) }}, 'Diagnostics')), busy ? el('p', {}, 'This session is still at work. Stop it first.') : '',
+  box.append(el('h2', {}, s.title), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { box.close(); go('d/' + id) }}, 'Diagnostics')), busy ? el('p', {}, s.parked ? 'This session goes on after the update. Stop it first.' : 'This session is still at work. Stop it first.') : '',
     loose ? el('p', {}, `${base(s.folder)} is not linked on ${c.name} any more. Link it again, and this session is back in its place.`) : '',
     el('p', {class: 'dim sm'}, away ? 'Taking it back puts it in the list again. A new message does that too.' : 'Archive puts it away. Everything stays, and you can take it back.'),
     el('p', {class: 'dim sm'}, 'Delete cannot be undone. ' + (me.mayApprove ? files : 'It only works on a phone, because an agent on this computer could otherwise wipe out what it did.')),

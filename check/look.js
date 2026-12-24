@@ -135,6 +135,21 @@ const tool = (id, name, text, ok) => [['tool', {id, tool: name, text, detail: te
 const busy = [...talk, ['text', {text: 'I will look for the slow ones first.'}], ...tool('b1', 'Read', 'tests/order-button.test.js', true), ...tool('b2', 'Grep', 'setTimeout', true),
   ...tool('b3', 'Bash', 'npm test -- --run order-button', true), ['text', {text: 'Two tests wait longer than they need to. I will change those.'}], ...tool('b4', 'Edit', 'tests/order-button.test.js', true), ...tool('b5', 'Bash', 'npm test -- --run order-button --reporter dot --coverage')];
 
+// Workmate stopped an agent between two steps, to update itself.
+const parks = (...ids) => d => { for (const s of d.state.sessions) if (ids.includes(s.id)) Object.assign(s, {state: 'running', parked: true}) };
+const parked = [...busy, ...tool('b6', 'Read', 'cart.js'), ...['b5', 'b6'].map(id => ['result', {id, ok: false, text: 'This did not run. Workmate was about to be updated.'}]), ['stopped', {cut: 'update', text: 'Workmate is being updated', detail: 'For the agent only.'}]];
+// quiet looks at what a parked session says, and that nothing in it seems at work or wrong.
+const quiet = says => async p => {
+  const now = p.locator('.now.waits'); await now.getByText('Paused for an update', {exact: true}).waitFor(); await now.getByText(says, {exact: true}).waitFor();
+  await p.locator('#log > .halt').getByText('Paused for an update', {exact: true}).waitFor();
+  await p.locator('#head .st.off', {hasText: 'paused for an update'}).waitFor();
+  await p.getByRole('button', {name: 'Stop', exact: true}).waitFor();
+  if (await p.getByRole('button', {name: 'Go on', exact: true}).count()) throw new Error('a paused session has a button to go on');
+  if (await p.locator('#head .st.running, #log .halt .bad, .now.busy').count()) throw new Error('a paused session looks busy or wrong');
+  if (await now.locator('time').textContent()) throw new Error('a clock runs in a paused session');
+  if (await p.getByText('For the agent only.').count()) throw new Error('the page shows what is for the agent');
+};
+
 // Files that a session shared: a page, twice, and something else.
 const pages = d => { d.state.files = [{id: 'h1', folder: 'webshop', name: 'a-prototype-of-the-order-button-on-a-small-screen.html', size: 41000, at: NOW - 5 * MIN, by: 'desktop', session: 's2'}, {id: 'h2', folder: 'webshop', name: 'numbers.csv', size: 900, at: NOW - 6 * MIN, by: 'desktop', session: 's2'}] };
 const shared = (name, id) => ['shared', {id, text: name, folder: 'webshop'}];
@@ -301,6 +316,11 @@ const code = 'Run `npm ci` first:\n\n```\n' + copies[0] + '\n```\n\nThen this on
 const states = {
   'list': {both: true, width: 1200, act: been('s1', 's3', 's5', 's2', 's4')},
   'list-new-device': {width: 1200, act: p => p.getByText('The sessions that you open come here').waitFor()},
+  'list-parked': {width: 1200, data: parks('s1', 's3'), act: async p => {
+    await been('s3', 's5', 's2')(p); await p.locator('#list .rec', {hasText: 'paused for an update'}).waitFor();
+    await folder('webshop')(p); const rows = p.locator('#in .row', {hasText: 'paused for an update'}); await rows.nth(1).waitFor();
+    if (await rows.locator('.st.running').count()) throw new Error('a paused session looks busy in the list');
+  }},
   'list-empty': {width: 1200, data: d => { d.state.sessions = [] }},
   // What is in a folder: what waits for a human first, then the folders in it.
   'folder-open': {both: true, width: 1200, act: async p => { await folder('webshop')(p); await p.locator('#in .row', {hasText: 'Make the order button'}).waitFor(); const rows = await p.locator('#in .row').allInnerTexts(); if (!/Make the order/.test(rows[0]) || !/Update the packages/.test(rows[1])) throw new Error('what waits for a human is not first') }},
@@ -671,6 +691,12 @@ const states = {
   'session-cut-long': {at: 's/s4', data: d => { d.state.sessions[3].cut = true }, talk: [...talk, ['stopped', {text: 'This computer was almost out of memory, and this session used the most: 11.8 GB. Its files are still there. /a/path/that/is/really/too/long/for/a/phone/and/has/no/space/in/it', cut: 'cut'}]]},
   'session-cut-off': {at: 's/s4', data: d => { d.state.sessions[3].cut = true; d.state.computers[0].online = false }, talk: [...talk, ['stopped', {text: 'Workmate restarted on this computer', cut: 'open'}]]},
   'session-cut-goes-on': {at: 's/s2', talk: [...busy, ['stopped', {text: 'Workmate restarted on this computer', cut: 'cut'}], ['user', {by: 'Workmate', cut: 'cut', text: 'This comes from Workmate, not from the user. Your turn was cut off.'}], ['text', {text: 'I go on with the second test.'}], ['stopped', {text: 'the agent stopped: exit status 1', cut: 'open'}], ['user', {by: 'a phone with a really long name', cut: 'open', text: 'This comes from Workmate, not from the user. Your turn was cut off.'}], ...tool('z1', 'Read', 'cart.js')]},
+  'session-parked': {at: 's/s3', data: parks('s3'), talk: parked, act: quiet('Goes on by itself')},
+  'session-parked-off': {at: 's/s3', data: d => { parks('s3')(d); d.state.computers[0].online = false }, talk: parked, act: quiet('Goes on when desktop is back')},
+  'session-parked-put-away': {at: 's/s3', data: parks('s3'), talk: parked, act: async p => { await press('Archive or delete')(p); await p.getByText('goes on after the update').waitFor() }},
+  'session-parked-goes-on': {at: 's/s3', talk: [...parked, ['user', {by: 'Workmate', cut: 'update', text: 'This comes from Workmate, not from the user. Workmate was updated.'}], ...tool('z1', 'Read', 'cart.js')], act: async p => {
+    await p.locator('.ln.by', {hasText: 'by itself, after the update'}).waitFor(); await p.locator('.now.busy').getByText('Read: cart.js').waitFor();
+  }},
   'session-computer-off': {at: 's/s7'},
   'session-put-away': {at: 's/s2', act: press('Archive or delete')},
   'models': {at: 's/s2', act: press(/ ▾$/)},
@@ -707,6 +733,9 @@ const states = {
   }},
   // The threads stand on the right, and the second sidebar has the rest of the folder.
   // In a narrow window the folders fold first, then the second sidebar, and the threads last.
+  'crew-parked': {at: 't/s0', on: 'phone', data: d => { crew()(d); parks('s3')(d) }, talk: crewTalk, act: async p => {
+    const some = p.locator('#crew details', {hasText: 'Waiting for agent'}); await some.locator('.row', {hasText: 'paused for an update'}).waitFor();
+  }},
   'crew-1600': {at: 's/s0', both: true, on: 'window', width: 1600, data: crew('s1', 's3', 's4', 's6'), talk: crewTalk, act: async p => {
     await p.locator('#crew .row', {hasText: 'Look at the slow'}).waitFor(); await p.locator('#in .row', {hasText: 'Write a file'}).waitFor(); await columns(p, 'ABC', '1600 px');
     if (await p.locator('#in .row', {hasText: /Look at the slow|Make the order|Coordinator of/}).count()) throw new Error('a thread or the coordinator is in the second sidebar');
