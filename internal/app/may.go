@@ -30,7 +30,7 @@ func (a *App) ask(ctx context.Context, session string, ev wire.Event) bool {
 		delete(a.asks, ev.ID)
 		a.mu.Unlock()
 	}()
-	a.outbox.add(session, ev)
+	a.record(session, ev)
 	select {
 	case ok := <-q.done:
 		return ok
@@ -41,6 +41,7 @@ func (a *App) ask(ctx context.Context, session string, ev wire.Event) bool {
 
 // answered gives an answer to whoever asked: Workmate or the agent.
 func (a *App) answered(session, id string, ok, here bool) bool {
+	ok = ok && !a.outbox.broken()
 	a.mu.Lock()
 	q, open := a.asks[id]
 	open = open && q.session == session

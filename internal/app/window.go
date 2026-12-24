@@ -79,7 +79,7 @@ func (a *App) Window(d Desktop) http.Handler {
 			} else if !a.answered(m[1], q.ID, q.OK, true) {
 				http.Error(w, "this question is not open on this computer; answer it on a phone, or in the window of the computer it is about", http.StatusConflict)
 			} else {
-				a.outbox.add(m[1], wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, Keep: q.Keep, By: a.Config().Name, At: time.Now().UnixMilli()})
+				a.record(m[1], wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, Keep: q.Keep, By: a.Config().Name, At: time.Now().UnixMilli()})
 				w.WriteHeader(http.StatusNoContent)
 			}
 			return

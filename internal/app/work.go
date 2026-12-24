@@ -153,7 +153,7 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 			if life.Err() != nil {
 				end.Kind, end.Text = wire.Stopped, "Workmate stopped before the agent could start"
 			}
-			a.outbox.add(c.Session, end)
+			a.record(c.Session, end)
 		}
 		if ctx.Err() != nil {
 			halted()
@@ -162,7 +162,7 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 		// The rights follow from these two, so a session keeps them, whatever
 		// the server says.
 		if w := a.works.get(c.Session); w.Folder != "" && (w.Folder != c.Folder || w.Place != c.Place) {
-			a.outbox.add(c.Session, wire.Event{Kind: wire.Stopped, Text: "a session cannot move to another folder or place", At: time.Now().UnixMilli()})
+			a.record(c.Session, wire.Event{Kind: wire.Stopped, Text: "a session cannot move to another folder or place", At: time.Now().UnixMilli()})
 			return
 		}
 		real := a.realModel(ctx, job.Account, c.Model)
@@ -170,7 +170,7 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 			w.Folder, w.Account, w.Place, w.Model, w.Real = c.Folder, c.Account, c.Place, c.Model, real
 		})
 		if err := a.letIn(ctx, c.Session); err != nil {
-			a.outbox.add(c.Session, wire.Event{Kind: wire.Stopped, Text: err.Error(), At: time.Now().UnixMilli()})
+			a.record(c.Session, wire.Event{Kind: wire.Stopped, Text: err.Error(), At: time.Now().UnixMilli()})
 			return
 		}
 		var b *box.Box
@@ -232,7 +232,7 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 			halted()
 			return
 		} else if err != nil {
-			a.outbox.add(c.Session, wire.Event{Kind: wire.Stopped, Text: err.Error(), At: time.Now().UnixMilli()})
+			a.record(c.Session, wire.Event{Kind: wire.Stopped, Text: err.Error(), At: time.Now().UnixMilli()})
 			return
 		}
 		told()
@@ -258,7 +258,7 @@ func (a *App) halt(session string) {
 	busy = busy || slices.Contains(a.opt.Agent.Live(), session)
 	a.interrupt(session)
 	if !busy {
-		a.outbox.add(session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})
+		a.record(session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})
 	}
 }
 
@@ -330,7 +330,7 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 		}
 		os.RemoveAll(a.skillsAt(c.Session, wire.Direct))
 		a.works.drop(c.Session)
-		a.outbox.add(c.Session, wire.Event{Kind: wire.Got, ID: wire.Forget + ":" + c.ID, At: time.Now().UnixMilli()})
+		a.record(c.Session, wire.Event{Kind: wire.Got, ID: wire.Forget + ":" + c.ID, At: time.Now().UnixMilli()})
 	})
 }
 
@@ -372,7 +372,7 @@ func (a *App) place(ctx context.Context, c wire.Command) (string, error) {
 // if that is news. from is what a new copy was made from.
 func (a *App) onBranch(session, now, known, dir, knownDir, from string) {
 	if now != "" && (now != known || dir != knownDir) {
-		a.outbox.add(session, wire.Event{Kind: wire.Branch, Text: now, Folder: dir, Detail: from, At: time.Now().UnixMilli()})
+		a.record(session, wire.Event{Kind: wire.Branch, Text: now, Folder: dir, Detail: from, At: time.Now().UnixMilli()})
 	}
 	a.works.change(session, func(w *work) { w.Branch = now })
 }
@@ -495,7 +495,7 @@ func (a *App) lookAtPRs(ctx context.Context) {
 			continue
 		}
 		w.change(id, func(x *work) { x.PRs = now })
-		a.outbox.add(id, wire.Event{Kind: wire.PRs, PRs: now, At: time.Now().UnixMilli()})
+		a.record(id, wire.Event{Kind: wire.PRs, PRs: now, At: time.Now().UnixMilli()})
 	}
 }
 
@@ -516,7 +516,7 @@ func (a *App) refsOf(id string) []github.Ref {
 	r := x.refs()
 	if len(r) == 0 && len(x.PRs) > 0 {
 		a.works.change(id, func(w *work) { w.PRs = nil })
-		a.outbox.add(id, wire.Event{Kind: wire.PRs, At: time.Now().UnixMilli()})
+		a.record(id, wire.Event{Kind: wire.PRs, At: time.Now().UnixMilli()})
 	}
 	return r
 }

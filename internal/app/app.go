@@ -171,7 +171,7 @@ func Open(opt Options) (*App, error) {
 		if ev.Turn != nil {
 			ev.Turn.Memory = a.memory.peak(session)
 		}
-		a.outbox.add(session, ev)
+		a.record(session, ev)
 		a.notice(session, ev)
 		if ev.Kind == wire.Done {
 			a.lookAtUsage()
@@ -468,7 +468,7 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	}
 	// Confirmed first: after a crash a lost turn is shown as stopped, while a
 	// message carried out twice could do damage twice.
-	a.outbox.add(c.Session, wire.Event{Kind: wire.Got, ID: id, At: time.Now().UnixMilli()})
+	a.record(c.Session, wire.Event{Kind: wire.Got, ID: id, At: time.Now().UnixMilli()})
 	switch c.Type {
 	case wire.Answer:
 		if c.OK && c.Keep == wire.ThisSession {
@@ -491,7 +491,7 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		if err == nil {
 			a.prepare(ctx, c, job)
 		} else {
-			a.outbox.add(c.Session, wire.Event{Kind: wire.Stopped, Text: err.Error(), At: time.Now().UnixMilli()})
+			a.record(c.Session, wire.Event{Kind: wire.Stopped, Text: err.Error(), At: time.Now().UnixMilli()})
 		}
 	}
 }

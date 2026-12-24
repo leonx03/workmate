@@ -387,7 +387,7 @@ func (a *App) narrow(c wire.Cut) {
 func (a *App) decide(session string, act agent.Action) string {
 	w := a.works.get(session)
 	list := a.Config().Folders
-	if may(list, w) != nil {
+	if may(list, w) != nil || a.outbox.broken() { // what cannot be written down does not happen
 		return wire.No
 	}
 	rule := rights.Of(rights.Around(list, w.Folder), w.Account)

@@ -82,7 +82,7 @@ func (a *App) waitForRoom(ctx context.Context, session string, boxed bool) error
 	told := ""
 	say := func(ev wire.Event) {
 		ev.ID, ev.At = told, time.Now().UnixMilli()
-		a.outbox.add(session, ev)
+		a.record(session, ev)
 	}
 	defer func() {
 		w.mu.Lock()
