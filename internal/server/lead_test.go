@@ -1120,6 +1120,96 @@ func TestAManagerThatWaitsCounts(t *testing.T) {
 	m.heard(1, "I stop")
 }
 
+// A coordinator that stops a manager stops only what it reaches itself.
+func TestStoppingAManagerStaysInReach(t *testing.T) {
+	stopped := func(m managed, id string) bool { return len(m.srv.store.Halting(id)) > 0 }
+	shut := func(m managed) {
+		m.change(func(h *wire.Hello) {
+			h.Rights = append(h.Rights, wire.Folder{Path: "/w/a/deep", Sandbox: true, Who: map[string]wire.Rule{"c": {Use: wire.No}, "d": {Write: wire.Yes}}})
+		})
+	}
+	stop := func(m managed, id string) string {
+		m.t.Helper()
+		m.write(m.boss, "stop it")
+		got, why := m.ask(wire.Lead{Session: m.boss, Do: "stop", To: id})
+		if why != "" || !strings.Contains(got.Text, "told to stop") {
+			m.t.Fatalf("%+v %s", got, why)
+		}
+		m.finish(m.boss, "I told it")
+		return got.Text
+	}
+
+	// A manager of a person, that may work where the coordinator may not.
+	for _, atWork := range []bool{false, true} {
+		m := newManaged(t)
+		shut(m)
+		own := m.begin(m.pc, "/w/a", "d", "big", wire.Manager)
+		near := m.start(wire.Lead{Session: own, Do: "start", Folder: "/w/a", Text: "x"})
+		m.write(near, "and this") // so that there is room for the next one
+		far := m.start(wire.Lead{Session: own, Do: "start", Folder: "/w/a/deep", Text: "x"})
+		if !atWork {
+			m.finish(own, "I wait")
+		}
+		text := stop(m, own)
+		if stopped(m, far) || !stopped(m, near) || stopped(m, own) != atWork {
+			t.Errorf("at work %v: stopped far %v, near %v, itself %v", atWork, stopped(m, far), stopped(m, near), stopped(m, own))
+		}
+		if !strings.Contains(text, "not stopped") || !strings.Contains(text, far) || strings.Contains(text, near) {
+			t.Error(text)
+		}
+		if atWork {
+			m.finish(own, "I stop")
+		}
+		m.finish(far, "done there")
+		m.again()
+		if m.session(own).State != wire.Idle {
+			t.Errorf("at work %v: it goes on after it was told to stop", atWork)
+		}
+		// Once the person goes on with it, it hears what it missed.
+		m.write(own, "go on")
+		m.finish(own, "I do")
+		if ev := m.last(own); ev.From != far {
+			t.Errorf("at work %v: it does not hear of its session: %+v", atWork, ev)
+		}
+	}
+
+	// All of it in reach, and one session alone.
+	m := newManaged(t)
+	own := m.begin(m.pc, "/w/a", "d", "big", wire.Manager)
+	kid := m.start(wire.Lead{Session: own, Do: "start", Folder: "/w/a", Text: "x"})
+	m.finish(own, "I wait")
+	stop(m, kid)
+	m.finish(kid, "half")
+	if ev := m.last(own); ev.From != kid {
+		t.Errorf("one session alone: the manager heard %+v", ev)
+	}
+	m.finish(own, "I see")
+	m.write(own, "again")
+	kid = m.start(wire.Lead{Session: own, Do: "start", Folder: "/w/a", Text: "x"})
+	m.finish(own, "I wait")
+	if text := stop(m, own); !stopped(m, kid) || !strings.Contains(text, "with the sessions that it started") {
+		t.Error(text)
+	}
+	m.finish(kid, "half")
+	if m.session(own).State != wire.Idle {
+		t.Error("it goes on after it was told to stop")
+	}
+
+	// Its own manager, in a folder that it lost since.
+	m = newManaged(t)
+	kid = m.start(wire.Lead{Session: m.man, Do: "start", Folder: "/w/a/deep", Text: "x"})
+	m.finish(m.man, "I wait")
+	shut(m)
+	if text := stop(m, m.man); stopped(m, kid) || !strings.Contains(text, kid) {
+		t.Error(text)
+	}
+	m.heard(0)
+	m.finish(kid, "done there")
+	m.heard(1, "I wait")
+	m.again()
+	m.heard(0)
+}
+
 // After too many reports without a person the manager hears no more, and the
 // coordinator does hear that.
 func TestAManagerWithoutAPersonForLong(t *testing.T) {

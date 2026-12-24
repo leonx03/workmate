@@ -478,24 +478,52 @@ func (s *Server) leadSend(me wire.Session, l *link, x wire.Session, q wire.Lead)
 	return wire.Led{Text: "Sent. You get a message when it is finished."}, nil
 }
 
-// leadStop stops a session, and of a manager also the sessions that it started.
+// leadStop stops a session, and of a manager also the sessions that it started, as
+// far as the one that asks reaches those. That manager does not go on when they end.
 func (s *Server) leadStop(me wire.Session, l *link, x wire.Session) (wire.Led, error) {
-	list := []wire.Session{x}
+	list, left := []wire.Session{}, []string{}
 	if x.Role == wire.Manager {
-		list = append(list, slices.DeleteFunc(s.store.List(), func(y wire.Session) bool { return y.Parent != x.ID })...)
+		near := s.reached(me, l)
+		for _, y := range s.store.List() {
+			if y.Parent != x.ID || !busy(y) {
+				continue
+			}
+			if slices.ContainsFunc(near, func(z wire.Session) bool { return z.ID == y.ID }) {
+				list = append(list, y)
+			} else {
+				left = append(left, y.ID)
+			}
+		}
 	}
-	if list = slices.DeleteFunc(list, func(y wire.Session) bool { return !busy(y) }); len(list) == 0 {
+	if !busy(x) && len(list)+len(left) == 0 {
 		return wire.Led{Text: "It was not at work."}, nil
+	}
+	if busy(x) {
+		if s.halt(l, x.ID, me.Role) != nil {
+			return wire.Led{}, errStorage
+		}
+	} else { // it waits, and has to stay so
+		evs, err := s.store.Append(x.ID, wire.Event{Kind: wire.Halt, By: me.Role})
+		if err != nil {
+			return wire.Led{}, errStorage
+		}
+		s.pushEvents(x.ID, evs)
 	}
 	for _, y := range list {
 		if s.halt(l, y.ID, me.Role) != nil {
 			return wire.Led{}, errStorage
 		}
 	}
-	if x.Role == wire.Manager {
-		return wire.Led{Text: "It is told to stop, with the sessions that it started. The conversations and their files stay."}, nil
+	text := "It is told to stop"
+	if len(left) > 0 {
+		text += ". These sessions that it started are not stopped, because you do not reach them: " + strings.Join(left, ", ")
+		if len(list) > 0 {
+			text += ". The others are"
+		}
+	} else if x.Role == wire.Manager {
+		text += ", with the sessions that it started"
 	}
-	return wire.Led{Text: "It is told to stop. The conversation and its files stay."}, nil
+	return wire.Led{Text: text + ". The conversation and its files stay."}, nil
 }
 
 func (s *Server) leadTasks(me wire.Session, q wire.Lead) (wire.Led, error) {
@@ -709,6 +737,8 @@ func (s *Server) hears(me wire.Session, l *link, x wire.Session) error {
 		return deaf("it was put away")
 	case under(me) && x.Halter == wire.Coordinator:
 		return deaf("the coordinator stopped that work") // else that would make the manager go on
+	case me.Role == wire.Manager && me.Halter == wire.Coordinator:
+		return deaf("the coordinator stopped it") // until somebody writes in it
 	case me.Alone >= maxAlone:
 		return deaf("sessions have been talking to each other for a while without the user, who has to write in that session first")
 	case l == nil:
