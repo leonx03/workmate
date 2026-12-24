@@ -49,6 +49,9 @@ type Host struct {
 	// Kinds says of what that is asked a person could approve the kind.
 	Kinds func(session string, a Action) []string
 
+	// Why says in a few words which rule makes that something asks, if one does.
+	Why func(session string, a Action) string
+
 	Tools []Tool // of Workmate itself
 	Call  func(session, tool string, input json.RawMessage) (answer string, ok bool)
 
@@ -75,10 +78,12 @@ type Host struct {
 type Action struct {
 	What  string   // wire.Write, wire.Run, wire.Net, or something else that is always asked
 	Paths []string // the files, if it says which
+	Far   string   // for Glob: the folder that a pattern goes to, if that can be another one than it says
 
 	Command string // for wire.Run
 	Power   bool   // that is for PowerShell
 	Dir     string // where it runs, if that is not the folder of the session
+	Now     string // where it surely runs, as the program of the agent says; nothing if that is not known
 	URL     string // for wire.Net
 
 	Conversation string // of Claude Code, as the program itself calls it
@@ -683,6 +688,13 @@ func (r *run) kinds(a Action) []string {
 		return nil
 	}
 	return r.host.Kinds(r.session, a)
+}
+
+func (r *run) why(a Action) string {
+	if r.host.Why == nil {
+		return ""
+	}
+	return r.host.Why(r.session, a)
 }
 
 // KindsOf returns the kinds of an open question.

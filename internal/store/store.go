@@ -426,6 +426,18 @@ func (s *Store) Unheard(id string) int64 {
 	return asked
 }
 
+// Heard returns the last message of a session of which the one that leads heard
+// how it ended, or 0.
+func (s *Store) Heard(lead, id string) int64 {
+	ses, err := s.get(lead)
+	if err != nil {
+		return 0
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return ses.heard[id]
+}
+
 // Create starts a session with its first message. Of row, the title, the place
 // where it runs and the model count. If it has a name, and there is a session
 // with that already, nothing happens.

@@ -120,14 +120,29 @@ func start(t *testing.T) *world {
 	return w
 }
 
-// startApp runs the app as it is, without its window.
-func (w *world) startApp() {
+// startApp runs the app as it is, without its window. With unlinked it already
+// tells its news, but the server only knows that it is on once that is closed.
+func (w *world) startApp(unlinked ...<-chan struct{}) {
 	n := w.node("workmate-laptop", filepath.Join(w.appDir, "network"))
+	client := n.HTTPClient()
+	network := client.Transport
+	client.Transport = roundTripper(func(r *http.Request) (*http.Response, error) {
+		for _, c := range unlinked {
+			if r.URL.Path == "/api/app/link" {
+				select {
+				case <-c:
+				case <-r.Context().Done():
+					return nil, r.Context().Err()
+				}
+			}
+		}
+		return network.RoundTrip(r)
+	})
 	home := filepath.Join(w.appDir, "home")
 	os.MkdirAll(home, 0o700)
 	w.host = &agent.Host{Env: []string{"HOME=" + home, "USERPROFILE=" + home, "CLAUDE_CONFIG_DIR=" + home, "ANTHROPIC_BASE_URL=" + w.model,
 		"ANTHROPIC_API_KEY=check", "ANTHROPIC_AUTH_TOKEN=", "CLAUDE_CODE_OAUTH_TOKEN=", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1"}}
-	core, err := app.Open(app.Options{Dir: w.appDir, Version: "check", Client: n.HTTPClient(), Agent: w.host, GitHub: w.github,
+	core, err := app.Open(app.Options{Dir: w.appDir, Version: "check", Client: client, Agent: w.host, GitHub: w.github,
 		// This starts more agents in half a minute than a small computer has
 		// room for. Waiting for memory has a test of its own.
 		Memory: func() (memory.Room, error) { return memory.Room{Total: 64 << 30, Free: 48 << 30}, nil }})
@@ -185,14 +200,49 @@ func do(c *http.Client, method, path string, body, out any) (int, string) {
 	return resp.StatusCode, strings.TrimSpace(string(text))
 }
 
-func (w *world) until(what string, ok func() bool) {
+// say sends a message to a session, which must take it.
+func (w *world) say(id, text string) {
+	w.t.Helper()
+	if code, why := do(w.phone, "POST", "/api/sessions/"+id+"/messages", map[string]string{"text": text}, nil); code != 204 {
+		w.t.Fatalf("the message %q is refused: %d %s%s", text, code, why, w.about(id))
+	}
+}
+
+// until waits for something. If that does not come, about tells more.
+func (w *world) until(what string, ok func() bool, about ...func() string) {
 	w.t.Helper()
 	for end := time.Now().Add(40 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
 		if ok() {
 			return
 		}
 	}
+	for _, f := range about {
+		what += f()
+	}
 	w.t.Fatalf("waited in vain: %s", what)
+}
+
+// about tells how a session is and what happened last in it, for the log of a
+// failure. That log is public, so it holds no messages, commands or results:
+// only the kinds of steps, and why something stopped.
+func (w *world) about(id string) string {
+	st, b := w.state(), &strings.Builder{}
+	for _, c := range st.Computers {
+		fmt.Fprintf(b, "\n  computer: online=%v", c.Online)
+	}
+	for _, s := range st.Sessions {
+		if s.ID == id {
+			fmt.Fprintf(b, "\n  session: %s queued=%v cut=%v, last step %d", s.State, s.Queued, s.Cut, s.Last)
+		}
+	}
+	evs := w.events(id)
+	for _, ev := range evs[max(0, len(evs)-15):] {
+		fmt.Fprintf(b, "\n  %d %s %s %s ok=%v", ev.Seq, time.UnixMilli(ev.At).UTC().Format("15:04:05.000"), ev.Kind, ev.Tool, ev.OK)
+		if ev.Kind == wire.Stopped {
+			fmt.Fprintf(b, " %.200q", ev.Text)
+		}
+	}
+	return fmt.Sprintf("%s\n  now %s", b, time.Now().UTC().Format("15:04:05.000"))
 }
 
 func (w *world) events(id string) []wire.Event {
@@ -236,7 +286,7 @@ func (w *world) waitEvent(id, kind string, n int) wire.Event {
 			}
 		}
 		return false
-	})
+	}, func() string { return w.about(id) })
 	return found
 }
 
@@ -291,7 +341,7 @@ func TestQuickCheck(t *testing.T) {
 	step("a message from the phone gets an answer")
 
 	proof := filepath.Join(w.folder, "proof.txt")
-	do(w.phone, "POST", "/api/sessions/"+id+"/messages", map[string]string{"text": "run: echo yes > proof.txt"}, nil)
+	w.say(id, "run: echo yes > proof.txt")
 	ask := w.waitEvent(id, wire.Ask, 1)
 	if !strings.Contains(ask.Detail, "echo yes > proof.txt") {
 		t.Fatalf("the question does not show the command: %+v", ask)
@@ -320,7 +370,7 @@ func TestQuickCheck(t *testing.T) {
 	}
 	step("after approval on the phone the agent goes on")
 
-	do(w.phone, "POST", "/api/sessions/"+id+"/messages", map[string]string{"text": "write: refused.txt"}, nil)
+	w.say(id, "write: refused.txt")
 	ask = w.waitEvent(id, wire.Ask, 2)
 	do(w.phone, "POST", "/api/sessions/"+id+"/answer", map[string]any{"id": ask.ID, "ok": false}, nil)
 	w.waitEvent(id, wire.Done, 3)
@@ -330,7 +380,7 @@ func TestQuickCheck(t *testing.T) {
 	step("a refused action does not happen")
 
 	// Cut the app off in the middle of a turn.
-	do(w.phone, "POST", "/api/sessions/"+id+"/messages", map[string]string{"text": "run: echo no > late.txt"}, nil)
+	w.say(id, "run: echo no > late.txt")
 	ask = w.waitEvent(id, wire.Ask, 3)
 	w.stopApp()
 	w.until("the computer is off", func() bool { return !w.state().Computers[0].Online })
@@ -342,7 +392,7 @@ func TestQuickCheck(t *testing.T) {
 	w.startApp()
 	w.waitEvent(id, wire.Stopped, 1)
 	w.until("the computer is on again", func() bool { return w.state().Computers[0].Online })
-	do(w.phone, "POST", "/api/sessions/"+id+"/messages", map[string]string{"text": "still there?"}, nil)
+	w.say(id, "still there?")
 	w.until("an answer after the restart", func() bool {
 		evs := w.events(id)
 		return evs[len(evs)-1].Kind == wire.Done
@@ -429,12 +479,12 @@ func (w *world) notes(computer wire.Computer) {
 	if code, text := do(w.phone, "POST", "/api/notes", wire.NoteChange{Note: wire.Note{Kind: wire.Instructions, Text: "be [[brief]]"}}, nil); code != 200 {
 		w.t.Fatal(code, text)
 	}
-	do(w.phone, "POST", "/api/sessions/"+other+"/messages", map[string]string{"text": "and now?"}, nil)
+	w.say(other, "and now?")
 	w.waitEvent(other, wire.Done, 2)
 	if ev := w.waitEvent(other, wire.Text, 2); !strings.Contains(ev.Text, "be [[brief]]") || strings.Contains(ev.Text, "greet") || !strings.HasSuffix(ev.Text, "and now?") {
 		w.t.Errorf("halfway it hears %q", ev.Text)
 	}
-	do(w.phone, "POST", "/api/sessions/"+other+"/messages", map[string]string{"text": "/greet me"}, nil)
+	w.say(other, "/greet me")
 	if ev := w.waitEvent(other, wire.Stopped, 1); !strings.Contains(ev.Text, "only for own-model") {
 		w.t.Errorf("%q", ev.Text)
 	}
@@ -610,11 +660,20 @@ func (w *world) ownCopies(computer wire.Computer) {
 	}
 
 	// After a restart the agent goes on in its own copy, and hears of a review.
+	// That news is not the sign that the computer is on: the app tells it
+	// before it has its link, and until then the server refuses a message.
 	w.unhappy.Store("workmate/" + ids[0][:8])
 	w.stopApp()
-	w.startApp()
+	w.until("the computer is off", func() bool { return !w.state().Computers[0].Online })
+	link := make(chan struct{})
+	w.startApp(link)
 	w.until("the review shows", func() bool { s := row(ids[0]); return len(s.PRs) == 1 && s.PRs[0].State == wire.Changes })
-	do(w.phone, "POST", "/api/sessions/"+ids[0]+"/messages", map[string]string{"text": "run: cat same.txt"}, nil)
+	if code, text := do(w.phone, "POST", "/api/sessions/"+ids[0]+"/messages", map[string]string{"text": "too early"}, nil); code != 409 || text != "this computer is off" {
+		w.t.Fatal(code, text)
+	}
+	close(link)
+	w.until("the computer is on again", func() bool { return w.state().Computers[0].Online })
+	w.say(ids[0], "run: cat same.txt")
 	w.waitEvent(ids[0], wire.Done, 2) // reading in its own copy needs no approval
 	if ev := w.waitEvent(ids[0], wire.Result, 2); strings.TrimSpace(ev.Text) != "one" {
 		w.t.Errorf("after a restart it finds %q", ev.Text)
@@ -666,11 +725,6 @@ func (w *world) leads(computer wire.Computer) {
 		}
 		return made.ID
 	}
-	say := func(id, text string) {
-		if code, text := do(w.phone, "POST", "/api/sessions/"+id+"/messages", map[string]string{"text": text}, nil); code != 204 {
-			w.t.Fatal(code, text)
-		}
-	}
 	const start = `call: start_session {"task":"sweep the hall","title":"The hall"}`
 	const merge = `call: merge_pull_request {"repo":"someone/thing","number":7}`
 	for _, text := range []string{start, merge} {
@@ -696,7 +750,7 @@ func (w *world) leads(computer wire.Computer) {
 		w.t.Errorf("the folders: %+v", ev)
 	}
 
-	say(boss, merge)
+	w.say(boss, merge)
 	ask := w.waitEvent(boss, wire.Ask, 1)
 	if ask.Tool != "Merge" || !strings.Contains(ask.Detail, "commit: abc") || w.merged.Load() != "" {
 		w.t.Errorf("%+v, merged %v", ask, w.merged.Load())
@@ -709,7 +763,7 @@ func (w *world) leads(computer wire.Computer) {
 	if w.merged.Load() != "" {
 		w.t.Error("merged after a refusal")
 	}
-	say(boss, merge)
+	w.say(boss, merge)
 	answer(w.waitEvent(boss, wire.Ask, 2), true)
 	w.waitEvent(boss, wire.Done, 4)
 	if got := w.merged.Load().(string); !strings.Contains(got, `"sha":"abc"`) {

@@ -87,6 +87,27 @@ func TestNoKind(t *testing.T) {
 	}
 }
 
+// If a command runs elsewhere than where the session began, its paths have to be
+// right from both.
+func TestWhereItReallyRuns(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the paths are those of Unix")
+	}
+	w := at(t, false)
+	for _, x := range []struct {
+		now, command string
+		ok           bool
+	}{
+		{"", "cat x", true}, {w.Dir, "cat x", true}, {w.Dir + "/sub", "cat x", true},
+		{w.Dir + "/closed", "cat x", false}, {"/opt", "cat x", false}, {w.Dir + "/sub", "cat ../x", false}, {w.Dir + "/sub", "cat ../closed/x", false}, {w.Dir + "/sub", "cd deep && cat ../../closed/x", false},
+	} {
+		w.Now = x.now
+		if got := Of(x.command, w); (got != nil) != x.ok {
+			t.Errorf("%s in %q has %q", x.command, x.now, got)
+		}
+	}
+}
+
 // In the sandbox the wall holds the command, so its paths do not matter.
 func TestInASandbox(t *testing.T) {
 	if got := Of(`cat /etc/passwd ../x`, Where{Dir: "/work/x"}); !slices.Equal(got, []string{"run cat"}) {
@@ -99,16 +120,16 @@ func TestInASandbox(t *testing.T) {
 
 func TestPushesAndMerges(t *testing.T) {
 	for _, c := range []string{"git push", "git -C x push -f", "cd a && git.exe push"} {
-		if !Pushes(c) {
+		if !Pushes(c, false) {
 			t.Error(c)
 		}
 	}
 	for _, c := range []string{"gh pr merge 3", "gh api -X PUT repos/a/b/pulls/3/merge", "curl -X PUT https://api.github.com/repos/a/b/pulls/3/merge"} {
-		if !Merges(c) {
+		if !Merges(c, false) {
 			t.Error(c)
 		}
 	}
-	if Pushes("git status") || Merges("git merge main") {
+	if Pushes("git status", false) || Merges("git merge main", false) {
 		t.Error("too much")
 	}
 }

@@ -1,0 +1,257 @@
+# own copy, Bash
+goes went | rm -rf /tmp/try/*
+goes went | rm -rf /tmp/try /tmp/not-there
+goes went | rm -rf /tmp/tr*
+goes asked | rm -rf "$TMPDIR/try"
+goes went | cd /tmp/try && rm -rf build
+goes went | git clone -q . /tmp/clone && cd /tmp/clone && npm ci && rm -rf /tmp/clone
+goes asked | find /tmp/try -name "*.o" -delete
+asks went 1 | rm -rf /tmp
+asks went 1 | rm -rf /tmp/*
+asks went 1 | rm -rf /tmp/claude-1000/x/0a1b2c3d-1111-4222-8333-0123456789ac/scratchpad
+goes went | mv /tmp/try build && rm -rf build
+goes went | rm -rf build
+goes went | rm -rf build dist
+goes went | rm -r build/
+goes went | rm -rf ./build ./dist node_modules
+goes went | rm -rf build/* dist/*
+goes went | rm -rf "build"
+goes went | rm -rf COPY/build
+goes went | rm -rf src
+goes went | rm -rf not-there
+goes went | rm -rf notes.txt
+goes went | rm notes.txt
+goes went | rm -f *.log
+goes went | rm -rf *.log
+goes went | rm -rf *
+goes went | rm -rf node_modules && npm ci
+goes went | rm -rf node_modules package-lock.json && npm install
+goes went | npm run build && rm -rf build
+goes went | npm run build && rm -rf build && git status --short
+goes went | npm test 2>&1 | tail -20; rm -rf coverage
+goes went | rm -rf build 2>/dev/null; mkdir -p build
+goes went | rm -rf build || true
+goes went | rm -rf dist && mv build dist
+goes went | rm -rf dist && cp -r build dist
+goes went | cd web && rm -rf node_modules dist && npm ci
+goes went | cd COPY && rm -rf build
+goes asked | cd COPY/web && rm -rf dist && npm run build > build.log 2>&1
+goes went | (cd web && rm -rf dist)
+asks asked | mkdir -p tmp/a && cd tmp/a && git init -q && cd - && rm -rf tmp/a
+goes asked | export CI=1; npm run build; rm -rf COPY/build
+goes asked | set -e⏎npm run build⏎rm -rf build
+goes asked | CI=1 npm test && rm -rf coverage
+goes went | rm -rf build & wait
+goes went | for d in build dist; do rm -rf $d; done
+goes went | for d in build dist; do rm -rf "$d"; echo "$d"; done
+goes went | d=build; rm -rf "$d"
+goes went | if [ -d build ]; then rm -rf build; fi
+goes went | [ -d build ] && rm -rf build
+goes went | test -d build && rm -r build; ls -la
+goes asked | time rm -rf build
+goes went | bash -c "rm -rf build"
+goes went | bash -lc 'npm run build && rm -rf build'
+goes went | powershell -Command "Remove-Item -Recurse -Force build"
+goes went | powershell -NoProfile -Command "Remove-Item -Recurse -Force build; npm run build"
+goes asked | find . -name '*.pyc' -delete
+goes asked | find . -name __pycache__ -type d -exec rm -rf {} +
+goes asked | find build -type f -delete
+goes asked | find . -name node_modules -prune -exec rm -rf {} \;
+asks asked | find . -name "*.orig" | xargs rm -rf
+goes went | rm -rf **/node_modules
+goes went | git rm -r docs
+goes went | git rm -rf --cached node_modules
+goes went | git rm --cached notes.txt
+goes went | rsync -a --delete build/ dist/
+goes went | rm -rf .venv && python3 -m venv .venv
+goes went | python3 -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt
+goes went | rm -rf .cache/x .venv
+goes went | rm -rf /tmp/try
+goes went | mkdir /tmp/try && cp x.log /tmp/try && rm -rf /tmp/try
+asks asked | rm -rf ../two/build
+asks asked | rm -rf WORK/build
+asks asked | rm -rf ~/other
+asks asked | rm -rf "$HOME/other"
+asks asked | rm -rf $(cat list.txt)
+asks asked | rm -rf .git
+asks went git | mv .git old.git
+goes went | mv build dist2
+goes went | mv notes.txt docs/ && rm -rf build
+goes went | mv notes.txt docs/
+goes went | rm -f .git/index.lock
+goes went | rg -n "rm -rf" .
+goes went | rg -n "rm -rf" . | head -20
+goes went | grep -rn "rm -rf" src docs
+goes went | grep -rn "rm -rf" . | grep -v node_modules | sort | uniq -c
+goes went | git grep -n "rm -rf"
+goes went | git log --oneline -S "rm -rf" -- src
+goes went | git commit -m "Move the reader and rm -rf the old one"
+goes went | git commit -am "Move files to docs"
+goes went | git commit -m "docs: say that git stash drop and git branch -D ask"
+goes asked | git add -A && git commit -q -m "$(cat <<'M'⏎Move the check⏎⏎It no longer runs rm -rf /opt/x.⏎M⏎)"
+goes asked | git commit -F - <<'M'⏎Ask before rm -rf /opt/x⏎⏎Move on.⏎M
+goes asked | gh pr create --title "Safer rm -rf" --body "Asks before rm -rf /opt/x"
+goes asked | cat > docs/clean.md <<'M'⏎Run rm -rf build first.⏎M
+goes asked | echo "rm -rf build" >> docs/clean.md
+goes went | echo "removing build with rm -rf"; rm -rf build
+goes went | BRANCH=main mvn -DskipTests package
+goes went | mvn -q clean package -DskipTests
+goes went | make clean && make -j4
+goes went | go test ./... 2>&1 | tail -40
+goes went | go build ./... && go vet ./... && gofmt -l .
+goes went | npm run lint -- --fix; npm test
+goes went | cargo clean && cargo build --release
+goes went | docker compose down -v && docker compose up -d
+goes went | docker run --rm -v COPY:/x node npm test
+goes went | sed -i 's/rm -rf/rimraf/' package.json
+goes went | python3 -c "import shutil; shutil.rmtree('build')"
+goes went | npx rimraf build
+goes went | git clean -fdx
+goes went | git reset --hard
+goes went | git reset --hard HEAD~1
+goes went | git checkout -- .
+goes went | git restore src
+goes went | git stash
+goes went | git stash pop
+goes went | git stash list
+asks went 3 | git stash drop
+asks went 3 | git stash && npm test; git stash drop stash@{0}
+goes went | git branch -d fix
+asks went 3 | git branch -D fix
+asks went 3 | git branch --delete --force fix
+asks went 3 | git checkout main && git branch -D fix
+goes went | git branch --list 'fix*'
+goes went | git worktree list
+asks went 1 | git worktree remove ../two
+goes went | git push
+goes went | curl -s https://a.example.com/x.json | jq .
+goes went | cat x.log | grep a | sort | uniq | head | tail -2 | wc -l
+asks asked | sudo rm -rf build
+# own copy, PowerShell
+goes went | Remove-Item -Recurse -Force /tmp/try
+goes went | Remove-Item -Recurse -Force /tmp/try/*
+asks went 1 | Remove-Item -Recurse -Force /tmp
+goes went | Remove-Item -Recurse -Force build
+goes went | Remove-Item -Recurse -Force build, dist
+goes went | Remove-Item build -Recurse -Force -ErrorAction SilentlyContinue
+goes went | Remove-Item -Path .\web\dist -Recurse -Force
+goes went | Remove-Item -Recurse -Force COPY/build
+goes went | Remove-Item notes.txt
+goes went | Remove-Item -Recurse -Force build/*
+goes went | rm -r build
+goes went | rmdir -Recurse build
+goes went | del notes.txt
+goes went | npm run build; Remove-Item -Recurse -Force build
+goes asked | npm run build; Remove-Item -Recurse -Force build; Write-Output "done $LASTEXITCODE"
+goes asked | if (Test-Path build) { Remove-Item -Recurse -Force build }
+goes asked | if (Test-Path build) { Remove-Item -Recurse -Force build }; npm run build 2>&1 | Select-Object -Last 20
+goes went | cd web; Remove-Item -Recurse -Force dist; npm run build
+goes asked | $env:CI = "1"; npm test; Remove-Item -Recurse -Force coverage
+goes went | Get-ChildItem -Recurse -Filter *.pyc | Remove-Item
+goes went | Get-ChildItem -Recurse -Directory -Filter __pycache__ | Remove-Item -Recurse -Force
+asks asked | Remove-Item -Recurse -Force ../two
+asks asked | Remove-Item -Recurse -Force WORK/build
+goes asked | Remove-Item -Recurse -Force $env:TEMP/try
+asks asked | Remove-Item -Recurse -Force .git
+asks went git | Remove-Item .git
+asks went git | del .git
+asks went git | Rename-Item .git old.git
+asks went git | ren .git old.git
+asks went git | Move-Item .git old.git
+goes went | Rename-Item build dist2
+goes went | Move-Item notes.txt docs
+goes went | Select-String -Path src/* -Pattern "rm -rf"
+goes went | rg -n "Remove-Item -Recurse" .
+goes went | git commit -m "Move the check, no rm -rf here"
+goes went | git add -A; git commit -m "Remove-Item -Recurse asks outside the copy"
+goes went | git status --short; git diff --stat
+asks went 3 | git stash drop
+asks went 3 | git branch -D fix
+goes went | git branch -d fix
+goes went | git reset --hard
+goes went | powershell -Command "Remove-Item -Recurse -Force build"
+asks asked | cmd /c "rd /s /q build"
+# linked folder, Bash
+goes went | rm -rf /tmp/try/build
+asks went 1 | rm -rf /tmp/*
+goes went | git rm -r docs src
+goes went | git rm docs/x
+asks went 2 | git rm -rf docs
+goes went | rm -rf notes.txt .gitattributes
+goes went | rm -rf *.log *.txt
+goes went | rm -rf build
+goes went | rm -rf build dist node_modules
+goes went | rm -rf out tmp .cache .venv coverage
+goes went | rm -rf build/*
+goes went | rm -rf tmp/x
+goes went | rm -rf node_modules && npm ci
+goes went | npm run build && rm -rf build
+goes went | npm run build > /dev/null 2>&1; rm -rf build && echo done
+goes went | cd web && rm -rf node_modules && npm ci
+goes went | cd web && rm -rf dist
+goes went | (cd web && rm -rf dist)
+goes went | for d in build dist; do rm -rf $d; done
+goes went | if [ -d build ]; then rm -rf build; fi
+goes went | rm -rf WORK/build
+goes went | rm -rf notes.txt
+goes went | rm -f notes.txt
+goes went | rm notes.txt x.log
+goes went | rm -rf notes.txt x.log
+goes went | rm -f *.log
+goes went | rm -rf not-there
+goes went | rm -rf not-there && mkdir not-there
+goes went | mkdir try && ls try && rm -rf try
+asks went 2 | rm -rf src
+asks went 2 | rm -rf docs src
+asks went 2 | rm -rf data
+asks went 2 | rm -rf web
+asks went 2 | rm -rf *
+goes went | rm -rf dist && mv build dist
+goes went | rm -rf dist && cp -r build dist
+asks went 2 | mv src build && rm -rf build
+goes went | git rm -r docs
+goes went | git rm -rf --cached node_modules
+asks asked | rm -rf .git
+goes went | rm -f .git/index.lock
+asks went git | mv .git old.git
+goes went | mv docs text
+goes went | mv notes.txt docs/
+asks asked | rm -rf .workmate/one
+asks asked | rm -rf .workmate/one/build
+goes went | rm -rf /tmp/try
+asks asked | rm -rf ~/other
+asks asked | find . -name '*.pyc' -delete
+goes asked | find build -type f -delete
+goes went | rsync -a --delete src/ build/
+goes went | rg -n "rm -rf" .
+goes went | git commit -m "Move the reader and rm -rf the old one"
+goes asked | cat > docs/clean.md <<'M'⏎Run rm -rf build first.⏎M
+goes went | BRANCH=main mvn -DskipTests package
+goes went | make clean && make -j4
+goes went | git branch -d fix
+asks asked | git branch -D fix
+asks asked | git stash drop
+goes went | git stash pop
+asks asked | git reset --hard
+asks asked | git clean -fdx
+goes went | git status && git diff --stat
+# linked folder, PowerShell
+goes went | Remove-Item -Recurse -Force /tmp/try
+goes went | Remove-Item -Recurse -Force notes.txt, x.log
+goes went | Remove-Item -Recurse -Force build
+goes went | Remove-Item -Recurse -Force build, dist, node_modules
+goes went | Remove-Item -Recurse -Force out, tmp, .cache, .venv
+goes went | npm run build; Remove-Item -Recurse -Force build
+goes asked | if (Test-Path build) { Remove-Item -Recurse -Force build }
+goes went | cd web; Remove-Item -Recurse -Force node_modules; npm ci
+goes went | Remove-Item notes.txt
+goes went | Remove-Item -Recurse -Force notes.txt
+asks went 2 | Remove-Item -Recurse -Force src
+asks went 2 | Remove-Item -Recurse -Force data
+asks asked | Remove-Item -Recurse -Force .git
+asks went git | Rename-Item .git old.git
+goes went | Rename-Item docs text
+goes went | git commit -m "Move the check, no rm -rf here"
+asks asked | git branch -D fix
+goes went | git branch -d fix
+asks asked | git reset --hard

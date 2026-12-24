@@ -106,7 +106,7 @@ The work folder begins with the sandbox on and direct work off. Your own models 
 | | In the sandbox | Directly on the computer |
 | --- | --- | --- |
 | Read files | In its own copy. Elsewhere [only after a yes](#reading) | In the folder and all that is below it. Elsewhere [only after a yes](#reading) |
-| Change files | In its own copy, nowhere else | In its own copy. Elsewhere, and in the files of git itself, it always asks |
+| Change files | In its own copy, nowhere else | In its own copy, and in the folder for its own loose files. Elsewhere, and in the files of git itself, it asks, unless you let [all commands](#all-commands) go |
 | Run commands | Yes means without a question: the sandbox is the wall | Asks, also with yes, because there is no wall, unless you approved [its kind](#not-asking-again). Claude Code runs a command that only reads in the folder itself without a question |
 | Use the internet | No means closed. Ask means once for each host and session | Only for the agent's own tools; a command that you approve can do it anyway |
 | Push | Through Workmate only. The sign-in stays outside | Through Workmate, or with a command that you approve |
@@ -127,9 +127,28 @@ An approval can count for longer than once. A question then says in plain words 
 - **All parts must be fine.** Workmate reads the command as the shell would. Each command in it needs a kind that you approved. What it cannot tell beforehand is asked each time: the output of another command as an argument, variables from elsewhere, writing to a file with `>`, another shell in it, programs that start what is in their arguments, and `curl` that sends or saves something. In PowerShell it only follows plain words and quotes.
 - Directly on the computer, all paths in the command must also be in the folder of the session or in that for temporary files, and not in a place with sign-ins. What asks first or is never in a folder below stays so.
 - Pushing with a command, everything of `gh` directly on the computer that does more than read, and merging have no kind.
-- **All commands.** For one account in one folder you can stop the questions for commands directly on the computer. It needs yes for running commands and changing files. Workmate still asks for what looks like a merge, a push without the right to push, or a place with sign-ins.
+- **All commands** can go without a question too: see [below](#all-commands). That also counts for [the use of this computer from a session](#another-computer-from-a-session).
 
 **This is not a wall.** It saves questions; it does not hold a program. `npm test` runs whatever the project says, and an agent can write that. Directly on the computer such a command can reach everything that you can, also the rights that Workmate keeps there. Only the sandbox is a wall.
+
+#### All commands
+
+For one account in one folder you can switch on **All commands directly on the computer**. It is for work that has to go on for hours while nobody is there. It means what it says, and it counts while running commands and changing files are both on yes:
+
+- Every command directly on the computer goes on, also one that merges, deletes, or names a place with sign-ins and keys. Nobody looks first.
+- The file tools of the agent, and `read_outside`, also read and write outside the folder of the session. They still refuse sign-ins and keys, and a folder where this account may never work. A linked folder where it asks first keeps asking.
+- The merge tool of a [coordinator](#coordinator-and-manager) merges without a question where pushing is on yes: for the coordinator, and in the folder of the pull request, which needs this switch too. A coordinator in the sandbox still asks.
+
+What still asks:
+
+1. Changing rights, instructions, skills and memory. An agent never widens its own rights. Remembering things goes on by itself only in [auto mode](#auto-mode).
+2. Pushing and merging where pushing is not on yes, also with a command, as far as Workmate can see that.
+3. Whether an account or model may work here at all, and starting a session with less of a wall.
+4. What is about others: a tool of a connected service, another computer, a private file, and what a private session tells others.
+5. The internet, for the agent's own tools, if that is on ask.
+6. A place that cannot be told, such as a link that leads nowhere.
+
+What is on never stays never, and a folder that is [only on this computer](#only-on-this-computer) stays that. A deeper folder with rules of its own has a switch of its own. Only a person can switch it on, in the window of that computer; any device can switch it off, and that counts at once. In the sandbox nothing changes, except that a session there can ask once whether it may leave it, to [use this computer](#another-computer-from-a-session).
 
 ### Auto mode
 
@@ -138,16 +157,55 @@ For one account in one folder you can switch on **auto mode**. What would ask th
 A person still decides on:
 
 1. Merging, deleting a branch at GitHub, and a tool of a connected service.
-2. Reading or writing outside the folder of the session, in a folder below with rules of its own, and private files.
+2. Reading or writing outside the files of the session, in a folder below with rules of its own, and private files.
 3. Rights, skills and instructions, whether an account or model may work here, and what a private session wants to tell others, also as a memory.
 4. Another computer, and starting a session with less of a wall.
-5. Directly on the computer, a command that looks risky: deleting folders, unless they surely are in the folder of the session; throwing away work that is not committed, in your own folder; pushing by force or from your own folder; the rights of an administrator; settings of the system; something from the internet straight into a shell; publishing; and signing in to another machine.
+5. Directly on the computer, a command that looks risky: deleting folders, except [some of its own](#deleting-in-auto-mode); moving a folder that is not surely its own; throwing away work that is not committed, anywhere but in the session's copy; throwing away a stash, or a branch by force; pushing by force or from your own folder; the rights of an administrator; settings of the system; something from the internet straight into a shell; publishing; and signing in to another machine.
+
+With [all commands](#all-commands) switched on as well, points 1, 2 and 5 no longer hold for a merge, for places outside the folder, and for commands.
+
+**Words are not enough to ask.** A rule looks at one command at a time, and at what that command does:
+
+- Only a real merge asks: `gh pr merge`, the address for merging with a method that changes something, and a question to GitHub that merges. Reading whether a pull request can be merged goes on, and so does `git merge-base`.
+- Words of two separate commands do not count together, except where a pipe is what the rule is about.
+- What a command only says does not count as using a place: the text that `grep` looks for, the message of a commit, the title and text of a pull request or issue, and notes that go to a `.md` or `.txt` file. That is only so if the whole command is `git`, `gh`, `cd`, `echo` and programs that read, and a shell fills in nothing.
+- Where Workmate cannot tell the separate commands, such as with a function or an alias, all of the text counts, as before.
+
+**The question says why.** In a few words it names the rule that asked, and so does the line that is left after the answer.
 
 Auto mode gives more rights, so it is switched on in the window of that computer only. Any device can switch it off, and that counts at once. A session shows that it is in auto mode. It stays on until a person switches it off: a restart, another rule or a message from another session does not change it.
 
 It can still be off where you expect it, and then the page says why: who switched it off and when, that it is on for another account than the one at work (also if Workmate [chose that account](#models)), or that the folder has [rules of its own](#linking-folders) in which it is off.
 
 In the sandbox there is a wall, so there every command goes on. It can then also send what is in its copy to any site; set the internet to never if it must not. Directly on the computer Workmate reads only the text of a command, so a risky one can slip through. The auto modes of the agents themselves let another model of the provider judge each step. Workmate does not use those: own models have none, and the [rights per model](#yes-ask-first-or-never) would not hold for the judge.
+
+#### Deleting in auto mode
+
+Directly on the computer, deleting folders goes on without a question in three places, also as a part of a longer command:
+
+- **The session's own copy.** Everything in it may go, also by a pattern such as `build/*` and also a repository that the session made there. Not the whole copy, nor the `.git` that makes it one: without that, git would work in the linked folder.
+- **The folder for temporary files** that Claude Code gives to that conversation (`scratchpad`), except all of it and what holds a repository.
+- **What programs make in the linked folder**, for a session that works there itself: `build`, `dist`, `target`, `node_modules`, `coverage`, `__pycache__`, and the folders for a cache of the usual programs, such as `.next` and `.pytest_cache`. Only if git ignores such a folder and holds no file in it, and there is no repository in it. Everything else there asks.
+
+Everywhere, a folder with rules of its own, also its place in the copy, a closed place and the place of another session ask.
+
+**Workmate must be able to tell what goes.** It reads the command step by step: `rm`, `git rm`, `find`, `rimraf` and `Remove-Item`, with the folders that each step can be in, because a `cd` stays for the next one. Claude Code tells for each command in a Unix shell where it starts, and Codex tells it too. If that is not known, as in PowerShell with Claude Code, only a full path will do. It asks if:
+
+- a path is in a variable or in what another command says, or the deletion is in another program, such as a script in the command or `xargs`;
+- there is a link on the way to it, or the command makes one first. A link that is itself deleted is no problem: only the link goes. On Windows and in PowerShell it also asks for that, and for a link in the folder that leads out of the copy;
+- a program ran before it and the path goes through a folder that is not there yet: that could be a link by then;
+- a name is not written as it is on the disk;
+- there are more than 200,000 files and folders to look at, or that takes more than five seconds.
+
+**A text is no command.** What a command only says, reads or writes to a file, such as `grep`, a message for `git commit` or the text of a pull request, may have a word for deleting in it. It does count when the same command gives that text to a shell or another program. A single file is no folder: `rm` without an option for folders goes on. What a person [approved before](#not-asking-again), such as all commands or those that begin with `rm`, still goes on by the rules of that.
+
+**Other temporary folders ask**, also if the session made them. Such a name can be of another session by now, and that cannot be told for sure.
+
+**Moving** follows the same rules, for what is moved and for where it goes. Otherwise the work of others would go with the next deletion. So something may be moved inside the own copy and the folder for temporary files, and inside the linked folder by a session that works there, but not into a folder of the list above. A single file that is there may be moved from anywhere, as it may be deleted.
+
+**Throwing away work** that is not committed, such as with `git reset --hard`, goes on only where Workmate knows that it runs in the own copy. **Throwing away a stash and deleting a branch by force always ask**, also from an own copy, because all copies of a repository share these. `git branch -d` goes on: git refuses it for work that is not merged.
+
+This reads the text of a command and then looks at the disk. It is no wall: a program can hide what it deletes, and something else can change the disk between the look and the deletion.
 
 ### Yes, ask first, or never
 
@@ -177,7 +235,7 @@ A session may read the folder in which it started, and everything below that. Fo
   The reading tools of the agent do this without a question in every mode, not only in [auto mode](#auto-mode). A command that names such a file does not ask because of that any more, **but only if all of the command is plain**. It goes on where commands go on without a question: in auto mode, or with [all commands](#not-asking-again). Elsewhere, and if something else in it asks, it asks like before. Plain means:
   - each part is a program that only reads, a file of a skill, started by itself or right after `bash`, `sh`, `node`, `python` or `python3`, or `cd` or `echo`;
   - between the parts stand only `;`, `&&`, `||`, a new line, or a pipe to a program that only reads;
-  - nothing goes to a file, and there is nothing that a shell fills in, such as a variable, a pattern or the output of another command, and no `..`;
+  - nothing goes to a file, and there is nothing that a shell fills in, such as a pattern or the output of another command, and no `..`. A variable is fine if the command itself gave it a plain text, once and before its use, such as `D="<folder of the skills>"; bash "$D/plan/x.sh"`;
   - the own files are named with their full path, and only to read or to start them. So `cd` to the folder of a skill, `echo` with an own file, and an own file as an argument of a script ask.
 
   The programs that only read are `cat`, `head`, `tail`, `ls`, `wc`, `grep` and `diff`. In PowerShell they are `head`, `tail`, `wc`, `grep` and its own `Get-Content`, `Get-ChildItem` and `Select-String`; the first two of those not after a pipe. The short names of those three count too: `gc`, `cat` and `type`, `gci`, `dir` and `ls`, and `sls`. Each has a short list of options in `internal/kinds/own.go`, and any other option asks. `jq` is not one of them, because it runs a program of its own.
@@ -270,6 +328,12 @@ A folder with linked repositories works with those. Loose files beside them do n
 In a session you can say "look on the laptop", "get that file", "run this there" or "start that". The session stays where it is; the app on the other computer does it. The same tool reaches the computer that the session runs on, outside its sandbox or folder.
 
 - **Switched on once, on that computer.** A computer is closed for this until you switch on **Use from sessions** in its Workmate window. No folder has to be linked there.
+- **Without a question for each step.** If you switched on [all commands](#all-commands) for an account in a folder, that also counts for this tool, for the sessions of that account there that run on the computer it is about. Such a session runs and starts commands, looks and gets without asking.
+  - A session that works directly on the computer has no wall to leave, so it asks nothing.
+  - A session in the sandbox first asks one time whether it may leave the sandbox. The yes counts for the whole session and is kept with it, also through a restart, until its account or model changes. After a no, all it asks of this computer is refused; that ends when Workmate restarts there or when you switch **Use from sessions** off and on. Without the switch there is no such question, and each step asks as below.
+  - The rights are read again for each step. The switch means the same here as directly on the computer: a command that merges or names a place with sign-ins goes on, and only a push or a merge at GitHub still asks, where pushing is not on yes. A command to GitHub from a folder that stays away from it asks too.
+  - A session on another computer always asks as below. The app goes by what its own sessions wait for, not by the name of a session, because a session can move.
+  - The conversation shows each step that went on like this, and why.
 - **Looking and getting** ask once for each place in each session. A yes counts for that file, or that folder and all below it, until Workmate stops on that computer.
 - **Running and starting** ask each time, and the question shows the whole command. It has all your rights there, because there is no wall. A command gives its output and stops after ten minutes, or when the session stops. What is started goes on, and you stop it there.
 - **Sign-ins and keys stay closed** for looking and getting: the same list as for [reading](#reading). A command that you approve can reach them.
@@ -463,11 +527,11 @@ For an own model, Claude Code gives all its tools from the start. Otherwise it l
 
 **Accounts.** You add as many accounts as you like in the settings of the computer that does the work: a name, and one sign-in in the browser. Each account gets a folder of its own, so two seats of the same team do not get in each other's way. A Claude account that is signed in already can be used from its folder. An own server needs only its address, and Workmate can [start it](#starting-an-own-model).
 
-**You choose.** Above the message you choose the account, the model and how hard it thinks (effort), in a new session and halfway. The models are in a list that folds: first the provider (Claude, ChatGPT, Local for own models), then the model, then the effort. The lists come from the agent itself, so new models show up without a new Workmate. Of each family (Opus, Sonnet, and so on) the list shows the newest model; the others are under **More models**. Claude Code does not list its earlier models, so Workmate adds those from a short list of its own. New models often need a new version of the agent, and agents do not update themselves when a program drives them. So the app runs their own update command at the start and once a day, while no session is busy. An update that began goes on when Workmate closes, because half an update leaves an agent that does not start. Set `DISABLE_AUTOUPDATER=1` to switch that off. Effort only shows for models that know it. A new session begins with the newest Opus on medium, whatever you chose before, so a newer Opus takes over by itself, unless [the folder says otherwise](#linking-folders); without an account of Claude your last choice stands ready. Workmate only chooses an account if you ask for that: with two or more accounts of a provider you can choose one, or **Automatic**. That starts a session with the account that has the most left, counted by the limit that is nearest. The session stays there, because another account does not know the conversation, until nothing is left; then the next message goes to the account with the most left. With one account there is no choice to make. Only accounts that may work in the folder count. Keys that happen to be set in the environment are not used, so the account you see is the account that works.
+**You choose.** Above the message you choose the account, the model and how hard it thinks (effort), in a new session and halfway. The models are in a list that folds: first the provider (Claude, ChatGPT, Local for own models), then the model, then the effort. The lists come from the agent itself, so new models show up without a new Workmate. Of each family (Opus, Sonnet, and so on) the list shows the newest model; the others are under **More models**. Claude Code does not list its earlier models, so Workmate adds those from a short list of its own. New models often need a new version of the agent, and agents do not update themselves when a program drives them. So the app runs their own update command at the start and once a day, while no session is busy. An update that began goes on when Workmate closes, because half an update leaves an agent that does not start. Set `DISABLE_AUTOUPDATER=1` to switch that off. Effort only shows for models that know it. A new session begins with the newest Opus on medium, whatever you chose before, so a newer Opus takes over by itself, unless [the folder says otherwise](#linking-folders); without an account of Claude your last choice stands ready. Workmate only chooses an account if you ask for that: with two or more accounts of a provider you can choose one, or **Automatic**. That starts a session with the account that has the most left, counted by the limit that is nearest. The session stays there, because another account does not know the conversation, until nothing is left; then the next message goes to the account with the most left. A turn that ends on a usage limit counts for more than the last look: until that limit starts again, Automatic does not choose that account, unless a turn on it ends well before. When no look tells until when, that is an hour. The server only remembers this in memory. A message or report of another session makes the same choice, but a session at work does not move. If every account is used up like that, it refuses the message and says for how long. A report waits then, as it was when the work ended, and comes once when an account has room. It waits in memory too: after a restart of the server it is made again from the session, but not if that was put away or a person wrote in it since. An account that you chose yourself never changes. With one account there is no choice to make. Only accounts that may work in the folder count. Keys that happen to be set in the environment are not used, so the account you see is the account that works.
 
 **Switching.** Another model of the same account goes on in the same conversation. Another account does not know the conversation, so it gets what was said before as text: the messages, the answers and which tools were used, at most the last 60 KB, and less for a model with a small window. If the conversation was compacted, it begins with that summary. Switching waits until the current answer is finished.
 
-**Usage.** For each account you see how much of the limits is used and until when, on every device. Workmate asks the agent, which asks its provider: at the start, every ten minutes and after a turn. That costs no tokens, and Workmate does not touch the sign-in. This part of Claude Code is not documented and may change; the page then says that no usage is known.
+**Usage.** For each account you see how much of the limits is used and until when, on every device. Workmate asks the agent, which asks its provider: at the start, every ten minutes and after a turn. Open settings show new numbers by themselves, and leave what you type there alone. That costs no tokens, and Workmate does not touch the sign-in. This part of Claude Code is not documented and may change; the page then says that no usage is known.
 
 **Context.** See [How full a conversation is](#how-full-a-conversation-is).
 
@@ -585,7 +649,7 @@ An ordinary session works for you alone. Two kinds lead other sessions. Only you
 - It cannot delete a session, approve anything, change the model of a session, or lead another coordinator or manager. A session that it starts cannot lead.
 - After 40 reports in a row without a message from you, it gets no more and can give out no more work.
 
-**Merging.** Workmate shows the pull request, its last commit and its checks, and asks you each time; there is no setting that skips this. It only merges a pull request of a session that the coordinator can see, in a folder where its account may push, and only if nothing changed after you saw it. GitHub holds it to the rules of the repository.
+**Merging.** Workmate shows the pull request, its last commit and its checks, and asks you each time. Only [all commands](#all-commands), together with yes for pushing, skips that question. It only merges a pull request of a session that the coordinator can see, in a folder where its account may push, and only if nothing changed after you or Workmate looked at it. GitHub holds it to the rules of the repository.
 
 **How a coordinator works** is built in. Workmate tells its agent what a coordinator is and what its tools are for, at the start of each conversation, and nothing of that shows on the page. Claude Code gets those tools with their descriptions, also when it searches for the others. So it works in a folder without instructions or skills. A skill with the name `coordinator`, which you write yourself, can add to it or change the way of working: such a session begins with it, and it wins where they differ.
 
@@ -616,7 +680,7 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 - The server therefore refuses approvals from every linked computer: from the app's own connection, and from a browser on that computer. The app window gives the answer to its own agent directly, without the server. A question on one computer cannot be answered in the window of another one; a phone can answer all of them.
 - Directly on the computer, Claude Code asks before everything except reading in its folder, and changing files if the folder allows that. It does not load settings, hooks or MCP servers from files, because an agent could write those. As a result, it does not read a `CLAUDE.md` either; [notes](#instructions-skills-and-memory) take that place.
 - Codex asks before every command, also before reading, unless you approved its kind. It treats every folder as not trusted, because settings in a trusted one can start programs without a question. On Linux an approved command still runs in the sandbox of Codex: it can write only in the linked folder and in temporary folders, and has no network. On Windows Workmate does not use that sandbox yet, so there an approved command has all your rights.
-- A [coordinator](#coordinator-and-manager) reads what other agents wrote, and one of those can try to steer it. That is why the server holds it to its folder, and why a merge always asks.
+- A [coordinator](#coordinator-and-manager) reads what other agents wrote, and one of those can try to steer it. That is why the server holds it to its folder, and why a merge asks, unless you let [all commands](#all-commands) go.
 - **What this version does not stop:**
   - Directly on the computer, a command that you approve runs with all the rights of your account. Read it before you approve it. What you approve for good, nobody reads any more.
   - Such a command could also use the app's own sign-in at the server, and with that write a [note](#instructions-skills-and-memory) without asking. The list of versions then shows it.

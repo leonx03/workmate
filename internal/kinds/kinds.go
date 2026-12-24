@@ -46,6 +46,7 @@ const (
 type Where struct {
 	Power  bool                   // in PowerShell instead of a Unix shell
 	Dir    string                 // it starts in
+	Now    string                 // where it surely starts, if that is another folder; all has to hold for both
 	Home   string                 // of the user
 	Inside func(path string) bool // whether it may touch a full path; nothing if there is a wall around it
 }
@@ -61,7 +62,10 @@ func Of(command string, w Where) (out []string) {
 		}
 	}()
 	r := &reader{Where: w, dirs: []string{w.Dir}, vars: map[string]string{}}
-	if w.Inside != nil && !w.Inside(w.Dir) || !r.read(command, w.Power) {
+	if w.Now != "" && w.Now != w.Dir {
+		r.dirs = append(r.dirs, w.Now)
+	}
+	if w.Inside != nil && slices.ContainsFunc(r.dirs, func(d string) bool { return !w.Inside(d) }) || !r.read(command, w.Power) {
 		return nil
 	}
 	if len(r.out) == 0 { // only an echo, or the like
@@ -83,6 +87,8 @@ type reader struct {
 	spent      int // on filling in words; see size
 	deep       int
 	out, plain []string
+
+	*gone // only what it deletes matters; see Spares
 }
 
 func (r *reader) read(command string, power bool) bool {
@@ -91,7 +97,14 @@ func (r *reader) read(command string, power bool) bool {
 	}
 	r.deep++
 	defer func() { r.deep-- }()
-	if power {
+	if r.gone != nil {
+		was := r.src
+		r.src = command
+		defer func() { r.src = was }()
+	}
+	if power && r.gone != nil {
+		return r.pieces(command)
+	} else if power {
 		return r.power(command)
 	}
 	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
@@ -110,6 +123,9 @@ func (r *reader) stmts(list []*syntax.Stmt, top bool) bool {
 }
 
 func (r *reader) stmt(s *syntax.Stmt, top bool) bool {
+	if r.gone != nil {
+		return r.look(s, top && !s.Background)
+	}
 	if s.Coprocess {
 		return false
 	}
@@ -143,24 +159,30 @@ func (r *reader) stmt(s *syntax.Stmt, top bool) bool {
 	return false
 }
 
-func (r *reader) loop(c *syntax.ForClause) bool {
+// items gives what a loop goes over.
+func (r *reader) items(c *syntax.ForClause) (name string, list []string, ok bool) {
 	it, ok := c.Loop.(*syntax.WordIter)
 	if !ok || c.Select || it.Name == nil || !it.InPos.IsValid() || !free(it.Name.Value) {
-		return false
+		return "", nil, false
 	}
 	if _, twice := r.vars[it.Name.Value]; twice {
+		return "", nil, false
+	}
+	list, ok = r.words(it.Items)
+	return it.Name.Value, list, ok && !slices.ContainsFunc(list, globbed)
+}
+
+func (r *reader) loop(c *syntax.ForClause) bool {
+	name, items, ok := r.items(c)
+	if !ok {
 		return false
 	}
-	items, ok := r.words(it.Items)
-	if !ok || slices.ContainsFunc(items, globbed) {
-		return false
-	}
-	defer delete(r.vars, it.Name.Value)
+	defer delete(r.vars, name)
 	for _, x := range items {
 		if r.calls++; r.calls > 500 { // also if there is nothing in it but loops
 			return false
 		}
-		r.vars[it.Name.Value] = x
+		r.vars[name] = x
 		if !r.stmts(c.Do, false) {
 			return false
 		}
@@ -216,7 +238,11 @@ func (r *reader) words(list []*syntax.Word) ([]string, bool) {
 	if r.unknown {
 		return nil, false
 	}
-	out, err := expand.Fields(&expand.Config{Env: env{r}, ProcSubst: func(*syntax.ProcSubst) (string, error) { return "", errors.New("not known") }}, list...)
+	how := &expand.Config{Env: env{r}, ProcSubst: func(*syntax.ProcSubst) (string, error) { return "", errors.New("not known") }}
+	if r.gone != nil && r.at != "" {
+		how.ReadDir2, how.GlobStar, how.NoCaseGlob = r.list, true, true
+	}
+	out, err := expand.Fields(how, list...)
 	return out, err == nil && !r.unknown && r.calls < 500
 }
 
@@ -238,7 +264,7 @@ func (r *reader) size(n syntax.Node) int {
 		case *syntax.ParamExp:
 			value, inside := longest, 1
 			if x.Param != nil && !x.Excl {
-				value = len(r.vars[x.Param.Value])
+				value = max(len(r.vars[x.Param.Value]), len(r.temporary(x.Param.Value)))
 				if x.Param.Value == "HOME" {
 					value = len(r.Home)
 				}
@@ -363,6 +389,12 @@ func (e env) Get(name string) expand.Variable {
 	if name == "HOME" && e.r.Home != "" {
 		v, ok = e.r.Home, true
 	}
+	if t := e.r.temporary(name); t != "" {
+		v, ok = t, true
+	}
+	if name == "PWD" && e.r.gone != nil && e.r.at != "" { // where patterns are looked up
+		v, ok = e.r.at, true
+	}
 	if name == "IFS" { // cannot be set here, so it is the usual one
 		v, ok = " \t\n", true
 	}
@@ -436,6 +468,10 @@ var tools = strings.Fields(`git gh npm pnpm yarn bun deno go cargo docker podman
 var ghReads = strings.Fields("pr:view pr:list pr:diff pr:checks pr:status issue:view issue:list issue:status run:view run:list run:watch repo:view repo:list release:view release:list search:code search:prs search:issues search:repos search:commits")
 
 func (r *reader) command(words []string, power bool) bool {
+	if r.gone != nil {
+		r.got = words
+		return true
+	}
 	if r.calls++; r.calls > 500 {
 		return false
 	}
@@ -655,7 +691,7 @@ func (r *reader) full(dir, p string) string {
 		if rest, ok := strings.CutPrefix(p, "/tmp"); ok && !r.Power && (rest == "" || rest[0] == '/') {
 			return filepath.Join(os.TempDir(), rest)
 		}
-		if msys.MatchString(p) { // as Git Bash writes it
+		if !r.Power && msys.MatchString(p) { // as Git Bash writes it
 			p = msys.ReplaceAllString(p, "$1:/")
 		} else if strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`) {
 			return filepath.Clean(filepath.VolumeName(dir) + `\` + p)
@@ -748,7 +784,7 @@ func ByAuto(k string) bool {
 const begins = `(?:^|[\s;&|("'` + "`" + `/\\])`
 
 var (
-	deletes = regexp.MustCompile(`(?is)` + begins + `(?:rm|ri|remove-item)\b[^;&|]*\s-[a-z]*r|\brm\b[^;&|]*\s--recursive|` + begins + `(?:rmdir|rd|del|erase)\b[^;&|]*\s/s|\bfind\b.*(?:-delete|-exec\w*\s+rm)\b|\bxargs\b.*\brm\b|\brsync\b.*--del|\brobocopy\b.*/(?:mir|purge)|\brmtree\b`)
+	deletes = regexp.MustCompile(`(?is)` + begins + `(?:rm|ri|remove-item|del|erase|rd|rmdir)\b[^;&|]*\s-[a-z]*r|\brm\b[^;&|]*\s--recursive|` + begins + `(?:rmdir|rd|del|erase)\b[^;&|]*\s/s|\bfind\b.*(?:-delete|-exec\w*\s+rm)\b|\bxargs\b.*\brm\b|\brsync\b.*--del|\brobocopy\b.*/(?:mir|purge)|\brmtree\b`)
 	loses   = regexp.MustCompile(`(?is)\bgit\b[^;&|]*\s(?:reset\b[^;&|]*--(?:hard|merge)|clean\b|restore\b|checkout\b[^;&|]*\s(?:--|\.|-f|--force)(?:\s|$)|stash\s+(?:drop|clear)|branch\b[^;&|]*\s(?-i:-D)\b)`)
 	hard    = regexp.MustCompile(`(?is)` + strings.Join([]string{
 		// what is on a server is replaced or gone
@@ -760,11 +796,8 @@ var (
 		begins + `format(?:\.com)?\s+[a-z]:`, begins + `dd\s[^;&|]*\bof=`, begins + `reg(?:\.exe)?\s+(?:add|delete|import|restore|load)\b`, `\bhk(?:lm|cu|cr|u):`,
 		begins + `sc(?:\.exe)?\s+(?:create|delete|config|stop|start)\b`, begins + `net1?(?:\.exe)?\s+(?:user|localgroup|stop|start|share)\b`,
 		`\bwsl(?:\.exe)?\b.*--(?:unregister|shutdown)`, `\b(?:docker|podman)\b[^;&|]*\bprune\b`,
-		// from the internet straight into a program
-		`\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|downloadstring|downloadfile)\b.*\|\s*(?:\S*/)?(?:sudo\s+)?(?:ba|z|da|k)?sh\b`,
-		`\b(?:curl|wget|iwr|irm)\b.*\|\s*(?:\S*/)?(?:python[\d.]*|node|perl|ruby|php|pwsh|powershell|cmd)\b`,
+		// from the internet straight into a program; see piped too
 		begins + `(?:iex|invoke-expression)\b`, `\b(?:ba|z|da)?sh\b[^;&|]*[<$]\(\s*(?:curl|wget)\b`, "`\\s*(?:curl|wget)\\b", `\b(?:eval|source)\b.*\b(?:curl|wget)\b`,
-		`\b(?:powershell|pwsh)(?:\.exe)?\b.*\s-e(?:c|nc\w*)?\s`,
 		// for others to see or use
 		`\b(?:npm|pnpm|yarn|bun|cargo|poetry|uv|flit|hatch)\b[^;&|]*\spublish(?:\s|$)`, `\btwine\s+upload\b`, `\b(?:docker|podman|gem|nuget)\b[^;&|]*\spush\b`,
 		`\b(?:terraform|tofu|pulumi|cdk|terragrunt)\b[^;&|]*\s(?:apply|destroy|up|deploy)\b`, `\b(?:kubectl|helm)\b[^;&|]*\s(?:apply|delete|install|upgrade|uninstall|replace|scale)\b`,
@@ -774,25 +807,55 @@ var (
 		// another computer
 		begins + `(?:ssh|scp|sftp|telnet|psexec|mstsc|winrs)(?:\.exe)?\s`, `\b(?:enter|new)-pssession\b`, `-computername\b`,
 	}, "|"))
+	// piped is about what goes from one command into the next.
+	piped = regexp.MustCompile(`(?is)\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|downloadstring|downloadfile)\b.*\|\s*(?:\S*/)?(?:sudo\s+)?(?:ba|z|da|k)?sh\b|` +
+		`\b(?:curl|wget|iwr|irm)\b.*\|\s*(?:\S*/)?(?:python[\d.]*|node|perl|ruby|php|pwsh|powershell|cmd)\b`)
 )
 
-// Deletes, Loses and Hard report whether a command looks as if it deletes whole
+// Deletes, Loses and Hard tell whether a command looks as if it deletes whole
 // folders, as if it throws away work that is not committed, and as if it does
 // something else that a person should see first, also in auto mode. They read
 // the text only, so a command can hide it.
 func Deletes(command string) bool { return deletes.MatchString(command) }
 func Loses(command string) bool   { return loses.MatchString(command) }
-func Hard(command string) bool    { return hard.MatchString(command) }
+
+// Hard gives the piece of text that it is about, or nothing.
+func Hard(command string, power bool) (piece string) {
+	about := func(rule *regexp.Regexp) func(string) bool {
+		return func(s string) bool {
+			m := rule.FindString(s)
+			if m != "" {
+				piece = m
+			}
+			return m != ""
+		}
+	}
+	if about(piped)(command) || inOne(command, power, about(hard), about(hard)) {
+		words := []rune(strings.Join(strings.Fields(strings.Trim(piece, " \t\n;|&(\"'`/\\")), " "))
+		if len(words) > 60 {
+			words = append(words[:60], '…')
+		}
+		return string(words)
+	}
+	if inOne(command, power, encodes, encodes) {
+		return "PowerShell with a command that cannot be read"
+	}
+	return ""
+}
 
 // Pushes and Merges report whether a command looks as if it does that. An
 // agent that wants to can hide it.
-func Pushes(command string) bool { return pushes.MatchString(command) }
-func Merges(command string) bool { return merges.MatchString(command) }
+func Pushes(command string, power bool) bool {
+	return inOne(command, power, pushes.MatchString, pushes.MatchString)
+}
+func Merges(command string, power bool) bool {
+	return inOne(command, power, merges.MatchString, mergesOne)
+}
 
 var github = regexp.MustCompile(`(?i)(^|[\s;&|(/\\"'])gh(\.exe)?["']?\s+[a-z-]`)
 
-// GitHub reports the same for a command that brings work to GitHub or does
-// something there.
+// GitHub reports whether a command could bring work to GitHub or do something
+// there. This is for a folder where that never may, so it is wide on purpose.
 func GitHub(command string) bool {
-	return Pushes(command) || Merges(command) || github.MatchString(command)
+	return pushes.MatchString(command) || merges.MatchString(command) || github.MatchString(command)
 }

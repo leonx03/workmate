@@ -57,14 +57,22 @@ func TestDiagnosis(t *testing.T) {
 
 func TestWhy(t *testing.T) {
 	for text, want := range map[string]string{
-		"Not logged in · Please run /login":        wire.WhySignIn,
-		"You've hit your session limit":            wire.WhyLimit,
-		"Prompt is too long":                       wire.WhyFull,
-		"API Error: 529 Overloaded":                wire.WhyBusy,
-		"API Error: Unable to connect to API":      wire.WhyNetwork,
-		"Workmate restarted on this computer":      wire.WhyRestart,
-		"This computer was almost out of memory, ": wire.WhyMemory,
-		"something new":                            wire.WhyOther,
+		"Not logged in · Please run /login":             wire.WhySignIn,
+		"You've hit your session limit":                 wire.WhyLimit,
+		"Prompt is too long":                            wire.WhyFull,
+		"API Error: 529 Overloaded":                     wire.WhyBusy,
+		"API Error: Unable to connect to API":           wire.WhyNetwork,
+		"Workmate restarted on this computer":           wire.WhyRestart,
+		"This computer was almost out of memory, ":      wire.WhyMemory,
+		"something new":                                 wire.WhyOther,
+		"Context limit reached":                         wire.WhyFull,
+		"Disk quota exceeded":                           wire.WhyOther,
+		"You exceeded your current quota":               wire.WhyLimit,
+		"You've reached your Fable limit for this week": wire.WhyLimit,
+		"You're out of usage credits":                   wire.WhyLimit,
+		"Your workspace is out of credits":              wire.WhyLimit,
+		"You hit your spend cap":                        wire.WhyLimit,
+		"You've hit your 5-hour limit · resets 2:10pm (UTC) · out of usage credits": wire.WhyLimit,
 	} {
 		if got := why(wire.Event{Kind: wire.Done, Text: text}, true); got != want {
 			t.Errorf("%s: %s", text, got)

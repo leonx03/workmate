@@ -199,7 +199,7 @@ func TestRepositoriesOfTheFolderAbove(t *testing.T) {
 	a.LinkFolder(inner)
 	let(t, a, link(outer, "me/shop", wire.Yes), wire.Change{Folder: inner, Account: "c", What: wire.Who, To: wire.Yes})
 	list := a.Config().Folders
-	if !mayMerge(list, work{Folder: inner, Account: "o"}, inner, "me/shop") || !mayMerge(list, work{Folder: inner, Account: "c"}, inner, "me/site") || mayMerge(list, work{Folder: inner, Account: "c"}, inner, "me/shop") {
+	if !mayMerge(list, work{Folder: inner, Account: "o"}, inner, "me/shop", wire.Asks) || !mayMerge(list, work{Folder: inner, Account: "c"}, inner, "me/site", wire.Asks) || mayMerge(list, work{Folder: inner, Account: "c"}, inner, "me/shop", wire.Asks) {
 		t.Error("merging does not go by the right to push in both folders")
 	}
 	if f := reposFor(list, work{Folder: inner, Account: "o"}); f == nil || f.Path != outer {
