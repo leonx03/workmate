@@ -29,11 +29,20 @@ import (
 var everyday string
 
 func TestEverydayCommands(t *testing.T) {
+	t.Run("temporary files elsewhere", func(t *testing.T) { testEveryday(t, false) })
+	t.Run("all among temporary files", func(t *testing.T) { testEveryday(t, true) })
+}
+
+func testEveryday(t *testing.T, among bool) {
 	a, dir, _ := direct(t)
 	if err := a.Change("me", true, false, always(dir, kinds.Auto, wire.Yes)); err != nil {
 		t.Fatal(err)
 	}
-	temp := ownTemp(t, filepath.Dir(dir))
+	home := filepath.Dir(dir)
+	temp := ownTemp(t, home)
+	if among {
+		temp = setTemp(t, home)
+	}
 	copy := folder(t, dir, ".workmate", "one")
 	put := func(parts ...string) {
 		p := filepath.Join(parts...)
@@ -70,7 +79,7 @@ func TestEverydayCommands(t *testing.T) {
 			continue
 		}
 		result, command, ok := strings.Cut(line, " | ")
-		if !ok {
+		if !ok || among && strings.Contains(command, "/other") { // there that is a temporary file
 			continue
 		}
 		say := strings.Fields(result)

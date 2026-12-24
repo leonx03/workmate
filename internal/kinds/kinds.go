@@ -691,7 +691,7 @@ func (r *reader) full(dir, p string) string {
 		if rest, ok := strings.CutPrefix(p, "/tmp"); ok && !r.Power && (rest == "" || rest[0] == '/') {
 			return filepath.Join(os.TempDir(), rest)
 		}
-		if msys.MatchString(p) { // as Git Bash writes it
+		if !r.Power && msys.MatchString(p) { // as Git Bash writes it
 			p = msys.ReplaceAllString(p, "$1:/")
 		} else if strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`) {
 			return filepath.Clean(filepath.VolumeName(dir) + `\` + p)

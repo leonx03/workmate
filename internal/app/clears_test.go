@@ -24,8 +24,10 @@ type clearing struct {
 }
 
 // ownTemp gives a test a folder for temporary files that its home is not in.
-func ownTemp(t *testing.T, home string) string {
-	temp, was := folder(t, home, "temp"), tmp
+func ownTemp(t *testing.T, home string) string { return setTemp(t, folder(t, home, "temp")) }
+
+func setTemp(t *testing.T, temp string) string {
+	was := tmp
 	for _, name := range []string{"TMPDIR", "TEMP", "TMP"} {
 		t.Setenv(name, temp)
 	}
@@ -239,7 +241,7 @@ func TestOtherDeletionsAsk(t *testing.T) {
 		"rm -rf $x", `rm -rf "$x"`, "rm -rf ${x:-build}", "rm -rf $HOME/x", "rm -rf ~/x", "rm -rf ~", "rm -rf $(cat x)", "rm -rf `cat x`", "rm -rf {build,"+other+"}",
 		`d=$(mktemp -d "`+other+` x.XXXXXX"); rm -rf $d`, `d=$(mktemp -d); rm -rf "$d"`,
 		// Elsewhere, or all of it.
-		"rm -rf "+other, "rm -rf build "+other, "rm -rf ../two", "rm -rf build/../../two", "rm -rf ..", "rm -rf .", "rm -rf ./", "rm -rf /", "rm -rf "+slash(x.copy), "rm -rf "+slash(x.copy)+"/", "rm -rf "+slash(x.dir), "rm -rf /tmp/x", "rm -rf ''", "rm -rf .git", "rm .git", "rm .*", "rm f .git && git reset --hard",
+		"rm -rf "+other, "rm -rf build "+other, "rm -rf ../two", "rm -rf build/../../two", "rm -rf ..", "rm -rf .", "rm -rf ./", "rm -rf /", "rm -rf "+slash(x.copy), "rm -rf "+slash(x.copy)+"/", "rm -rf "+slash(x.dir), "rm -rf /opt/x", "rm -rf ''", "rm -rf .git", "rm .git", "rm .*", "rm f .git && git reset --hard",
 		// After something else, which can change what is there.
 		"/bin/ln -s "+other+" l; rm -rf l/sub", "env ln -s "+other+" l; rm -rf l/sub", "timeout 5 ln -s "+other+" l && rm -rf l/sub", "rm() { command rm -rf /; }; rm -rf build", "rm -rf build; ln -s "+other+" l; rm -rf l/x",
 		"rm -rf build; rm -rf "+other, "rm -rf *; rm -rf "+other+"/*", "rm -rf .*", "rm -rf .GIT*", "rm -rf **/.g*", "rm -rf ../*",
@@ -330,6 +332,40 @@ func TestADeletionStopsAtALink(t *testing.T) {
 	x.asks("rm -rf sub", "rm -rf "+slash(x.copy, "sub"))
 }
 
+// A copy or a linked folder among temporary files has its own rules, and not
+// the one for those. On Windows the home of each test is there.
+func TestACopyAmongTemporaryFilesHasItsOwnRules(t *testing.T) {
+	x := newClearing(t)
+	setTemp(t, x.home)
+	inner := folder(t, x.dir, "sub", "client")
+	x.LinkFolder(inner)
+	for _, top := range []string{x.dir, x.copy, filepath.Join(x.dir, ".workmate", "two")} {
+		x.file(top, "src", "x")
+		x.file(top, "build", "x")
+		x.file(top, "sub", "client", "x")
+	}
+	x.file(x.home, "try", "x")
+	dir, own := slash(x.dir), slash(x.copy)
+	for _, power := range []bool{false, true} {
+		remove := "rm -rf "
+		if power {
+			remove = "Remove-Item -Recurse -Force "
+		}
+		x.in("", wire.Yes, power, remove+"build", remove+"src", remove+own+"/src", remove+slash(x.home, "try"))
+		x.in("", wire.Asks, power, remove+".git", remove+own, remove+own+"/.git", remove+"sub/client", remove+"../two/build", remove+dir, remove+dir+"/src", remove+dir+"/build", remove+dir+"/.workmate", remove+dir+"/not-there", remove+slash(x.home), remove+slash(x.home)+"/*")
+	}
+	x.works.change("s", func(w *work) { w.Dir = "" })
+	for _, power := range []bool{false, true} {
+		remove := "rm -rf "
+		if power {
+			remove = "Remove-Item -Recurse -Force "
+		}
+		// It is not in git, so nothing says that build can be made again.
+		x.in("", wire.Asks, power, remove+"src", remove+dir+"/src", remove+"build", remove+".workmate/two", remove+own+"/build", remove+"sub/client", remove+dir)
+		x.in("", wire.Yes, power, remove+slash(x.home, "try"))
+	}
+}
+
 // Some systems take other names for the same, and then a name does not say what
 // it is about.
 func TestANameIsAsOnTheDisk(t *testing.T) {
@@ -338,9 +374,16 @@ func TestANameIsAsOnTheDisk(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(x.copy, "BUILD")); err != nil {
 		t.Skip("here a capital is another name")
 	}
-	x.goes("rm -rf build")
-	x.asks("rm -rf BUILD", "rm -rf Build/x")
-	x.in(x.copy, wire.Asks, true, "Remove-Item -Recurse -Force BUILD")
+	x.file(x.copy, "sub", "client", "x")
+	x.file(x.dir, "src", "x")
+	x.file(x.dir, ".workmate", "two", "x")
+	x.LinkFolder(folder(t, x.dir, "sub", "client"))
+	x.goes("rm -rf build", "rm -rf BUILD", "rm -rf Build/x")
+	x.in(x.copy, wire.Yes, true, "Remove-Item -Recurse -Force BUILD")
+	x.asks("rm -rf .GIT", "mv .Git x", "rm -rf SUB/Client", "rm -rf ../TWO")
+	x.in(x.copy, wire.Asks, true, "Remove-Item -Recurse -Force .GIT", "Rename-Item .Git x", "Remove-Item -Recurse Sub/CLIENT")
+	x.works.change("s", func(w *work) { w.Dir = "" })
+	x.asks("rm -rf SRC", "rm -rf .WORKMATE/two")
 }
 
 // All copies of a repository share its stashes and its branches.
