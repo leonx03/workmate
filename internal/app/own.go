@@ -24,7 +24,35 @@ func (a *App) ownPlace(session string, w work, act agent.Action, path string, ru
 	return a.ownSkill(session, path) || !run && a.ownOutput(w, act.Conversation, path)
 }
 
-// ownSkill reports whether something is in the folder of the session's skills.
+// ownFile reports whether a path, directly on the computer, is in the folder for
+// the loose files of this session, beside its copy. It does not have to be there
+// yet. Nothing on the way may be a link, and names of git are not its own. What a
+// person added to a message stays as it was given, so that is not either.
+func (a *App) ownFile(session string, w work, path string) bool {
+	if w.Place == wire.Sandbox || session == "" || filepath.Base(session) != session || !filepath.IsAbs(path) {
+		return false
+	}
+	dir, err := takenAt(w.Folder, session)
+	if err != nil {
+		return false
+	}
+	real, err := realPath(path)
+	if err != nil || real == dir || !within(dir, real) {
+		return false
+	}
+	for at := real; within(dir, at) || at == filepath.Dir(dir); at = filepath.Dir(at) {
+		if st, err := os.Lstat(at); err == nil && linked(st.Mode()) {
+			return false
+		}
+	}
+	rel, _ := filepath.Rel(dir, real)
+	names := strings.Split(filepath.ToSlash(rel), "/")
+	added := func(id string) bool { return strings.EqualFold(id, names[0]) }
+	return !slices.ContainsFunc(names, protected) && !slices.ContainsFunc(w.Added, added)
+}
+
+// ownSkill reports whether something is in the folder of the session's skills,
+// or that folder itself.
 // That folder is looked for from the one of Workmate itself, so it cannot be a
 // link to another place. In a folder with a link in it, a program could go on.
 func (a *App) ownSkill(session, path string) bool {
@@ -34,7 +62,7 @@ func (a *App) ownSkill(session, path string) bool {
 	}
 	dir := strings.Split(filepath.ToSlash(rel), "/")
 	part := below(a.opt.Dir, path)
-	if len(part) <= len(dir) || !slices.Equal(part[:len(dir)], dir) {
+	if len(part) < len(dir) || !slices.Equal(part[:len(dir)], dir) {
 		return false
 	}
 	return filepath.WalkDir(path, func(_ string, x os.DirEntry, err error) error {

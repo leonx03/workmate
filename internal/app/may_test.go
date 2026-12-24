@@ -227,7 +227,7 @@ func TestRepositoriesOfAFolderThatAsksFirst(t *testing.T) {
 	if reposFor(list, work{Folder: "/w", Account: "c"}) == nil {
 		t.Error("a session gets no repositories of its own folder")
 	}
-	if w := (work{Folder: "/w/in", Account: "c"}); reposFor(list, w) != nil || mayMerge(list, w, "/w/in", "me/shop") {
+	if w := (work{Folder: "/w/in", Account: "c"}); reposFor(list, w) != nil || mayMerge(list, w, "/w/in", "me/shop", wire.Asks) {
 		t.Error("a way around the question")
 	}
 }

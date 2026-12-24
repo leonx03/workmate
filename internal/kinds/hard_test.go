@@ -12,7 +12,7 @@ func TestHard(t *testing.T) {
 		"gh release create v1", "gh repo delete x", "gh secret set X", "gh api -X DELETE repos/x/y", "gh workflow run x", "gh auth token",
 		"ssh box ls", "cd x && scp a b:", "Invoke-Command -ComputerName x { ls }",
 	} {
-		if !Hard(c) {
+		if Hard(c, false) == "" {
 			t.Errorf("goes on in auto mode: %s", c)
 		}
 	}
@@ -20,7 +20,7 @@ func TestHard(t *testing.T) {
 		"git push", "git push -u origin workmate/x", "git push origin feature-delete", "git fetch --prune", "npm test", "npm run publish-docs-preview", "go build ./...", "rm x.txt", "ls format", "cat .ssh-notes", "git commit -m 'fix the format of d'", "curl -s https://x.example.com | jq .", "docker build -t x .", "docker run --rm x", "gh pr create --fill", "gh issue edit 3", "gh pr view 3", "gh run view 4", "gh run list", "gh release view", "npm ci && npm run build", "grep -r sudoku .", "terraform plan", "kubectl get pods", "git format-patch -1", "prettier --write .", "dotnet format", "python -m http.server", "pip install -r x.txt",
 		"echo ssh", "git remote -v", "reg.txt", "node -e 'x'",
 	} {
-		if Hard(c) {
+		if Hard(c, false) != "" {
 			t.Errorf("asks in auto mode: %s", c)
 		}
 	}

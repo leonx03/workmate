@@ -435,8 +435,9 @@ func (c *codex) item(i codexItem, done, main bool, emit func(wire.Event)) {
 func (c *codex) ask(id json.RawMessage, act Action, tool, text, detail string, emit func(wire.Event)) {
 	may := c.r.decide(act)
 	var kinds []string
+	why := ""
 	if may == wire.Asks {
-		kinds = c.r.kinds(act)
+		kinds, why = c.r.kinds(act), c.r.why(act)
 	}
 	c.r.mu.Lock()
 	defer c.r.mu.Unlock()
@@ -453,5 +454,5 @@ func (c *codex) ask(id json.RawMessage, act Action, tool, text, detail string, e
 	name := c.prefix + string(id)
 	c.r.asks[name] = question{raw: id, kinds: kinds}
 	c.r.asksChanged()
-	emit(wire.Event{Kind: wire.Ask, ID: name, Tool: tool, Text: cut(text, 300), Detail: detail, Kinds: kinds})
+	emit(wire.Event{Kind: wire.Ask, ID: name, Tool: tool, Text: cut(text, 300), Detail: detail, Kinds: kinds, Why: why})
 }

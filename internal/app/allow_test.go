@@ -92,11 +92,12 @@ func TestAllCommandsWithoutAQuestion(t *testing.T) {
 		t.Fatal(err)
 	}
 	for command, want := range map[string]string{
-		"./anything $(x)":              wire.Yes,
-		"gh pr merge 3":                wire.Asks,
-		"git push":                     wire.Asks,
-		"cat ~/.ssh/id":                wire.Asks,
-		"cat " + slash(home, ".ssh/x"): wire.Asks,
+		"./anything $(x)":               wire.Yes,
+		"gh pr merge 3":                 wire.Asks,
+		"git push":                      wire.Asks,
+		"gh pr view 3 --json mergeable": wire.Yes,
+		"cat ~/.ssh/id":                 wire.Yes,
+		"cat " + slash(home, ".ssh/x"):  wire.Yes,
 	} {
 		if got := run(command); got != want {
 			t.Errorf("%s: %s, want %s", command, got, want)

@@ -374,7 +374,7 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 		return
 	}
 	detail := pretty(l.Request.Input)
-	may := wire.Yes
+	may, why := wire.Yes, ""
 	var kinds []string
 	if !strings.HasPrefix(l.Request.Tool, "mcp__workmate__") { // those ask by themselves
 		act := action(l.Request.Tool, l.Request.Input, r.folder)
@@ -385,7 +385,7 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 			detail += "\nfolder: " + act.Now
 		}
 		if may = r.decide(act); may == wire.Asks {
-			kinds = r.kinds(act)
+			kinds, why = r.kinds(act), r.why(act)
 		}
 		if r.box == nil {
 			for _, p := range act.Paths { // a link looks like something in the folder
@@ -409,7 +409,7 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 	}
 	r.asks[l.RequestID] = question{raw: l.Request.Input, kinds: kinds}
 	r.asksChanged()
-	emit(wire.Event{Kind: wire.Ask, ID: l.RequestID, Tool: l.Request.Tool, Text: r.subject(l.Request.Input), Detail: detail, Kinds: kinds})
+	emit(wire.Event{Kind: wire.Ask, ID: l.RequestID, Tool: l.Request.Tool, Text: r.subject(l.Request.Input), Detail: detail, Kinds: kinds, Why: why})
 }
 
 // hook keeps where a command will run. It always lets the command go on to the
@@ -477,11 +477,31 @@ func action(tool string, input json.RawMessage, folder string) Action {
 			in.Path = filepath.Join(folder, in.Path)
 		}
 		if tool == "Glob" && (strings.Contains(in.Pattern, "..") || filepath.IsAbs(in.Pattern) || strings.HasPrefix(in.Pattern, "/") || strings.HasPrefix(in.Pattern, "~")) {
-			return Action{What: tool} // it can point elsewhere
+			return Action{What: tool, Far: reaches(in.Path, in.Pattern)} // it can point elsewhere
 		}
 		return Action{What: tool, Paths: []string{in.Path}}
 	}
 	return Action{What: tool}
+}
+
+// reaches gives the folder in which a pattern looks, or nothing if that cannot
+// be told.
+func reaches(dir, pattern string) string {
+	i := strings.IndexAny(pattern, "*?[{")
+	if i < 0 {
+		i = len(pattern)
+	}
+	at := pattern[:strings.LastIndexAny(pattern[:i], `/\\`)+1]
+	if strings.HasPrefix(pattern, "~") || strings.Contains(pattern[len(at):], "..") {
+		return ""
+	}
+	if !filepath.IsAbs(at) {
+		if strings.HasPrefix(at, "/") || strings.HasPrefix(at, `\`) { // on Windows: of some disk
+			return ""
+		}
+		at = filepath.Join(dir, at)
+	}
+	return filepath.Clean(at)
 }
 
 // tool answers as the MCP server with the tools of Workmate. The messages go

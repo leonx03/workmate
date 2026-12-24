@@ -47,7 +47,7 @@ func newClearing(t *testing.T) clearing {
 	a.works.change("s", func(w *work) { w.Dir = x.copy })
 	x.file(x.copy, ".git") // as in a worktree
 	// Else all commands with a full path ask, whatever the rule that is tested.
-	if a.touchy("s", a.works.get("s"), agent.Action{What: wire.Run, Command: "ls " + slash(x.home)}) {
+	if a.touchy("s", a.works.get("s"), agent.Action{What: wire.Run, Command: "ls " + slash(x.home)}) != "" {
 		t.Fatal("the folder of the tests looks like a closed place: " + x.home)
 	}
 	return x

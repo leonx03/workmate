@@ -26,7 +26,7 @@ func (a *App) kindsOf(session string, act agent.Action) []string {
 	case wire.Write:
 		// Only the files of the session, and not where other rules count.
 		for _, p := range act.Paths {
-			if !a.inside(w, session, p) {
+			if !a.inside(w, session, p) && !a.ownFile(session, w, p) {
 				return nil
 			}
 			if w.Place != wire.Sandbox {
@@ -108,17 +108,52 @@ func (a *App) auto(w work) bool {
 	return f != nil && slices.Contains(f.Always[w.Account], kinds.Auto)
 }
 
-// hard reports whether a command, directly on the computer, asks also in auto
-// mode. In the sandbox there is a wall, so there it does not matter.
-func (a *App) hard(session string, w work, act agent.Action) bool {
+// hard says why a command, directly on the computer, asks also in auto mode, or
+// nothing if it does not. In the sandbox there is a wall, so there it does not
+// matter.
+func (a *App) hard(session string, w work, act agent.Action) string {
 	c := act.Command
 	switch own := w.Dir == "" || w.Dir == w.Folder; { // the user's own files, and not a copy
-	case kinds.Hard(c), own && kinds.Loses(c):
-		return true
-	case kinds.Pushes(c) && (own && a.mayPush(w) != wire.Yes || a.mayPush(w) == wire.No):
-		return true
+	case kinds.Hard(c, act.Power) != "":
+		return "it looks risky: " + kinds.Hard(c, act.Power)
+	case own && kinds.Loses(c):
+		return "it looks as if it throws away work that is not committed"
+	case kinds.Pushes(c, act.Power) && (own && a.mayPush(w) != wire.Yes || a.mayPush(w) == wire.No):
+		return whyPush
 	}
-	return !a.spares(session, w, act)
+	if !a.spares(session, w, act) {
+		return "it deletes or moves something, and that is not surely the session's own"
+	}
+	return ""
+}
+
+const (
+	whyPush  = "it looks as if it pushes, and that is not on yes here"
+	whyMerge = "it looks as if it merges at GitHub"
+)
+
+// why says in a few words which rule makes that something asks, for a person to
+// read. Nothing means that no rule stands out: it asks because all of that does.
+func (a *App) why(session string, act agent.Action) string {
+	w := a.works.get(session)
+	switch act.What {
+	case wire.Run:
+		switch {
+		case w.Place == wire.Sandbox:
+		case a.free(w):
+			return a.sendsOut(w, act)
+		case a.auto(w):
+			if why := a.touchy(session, w, act); why != "" {
+				return why
+			}
+			return a.hard(session, w, act)
+		}
+	case wire.Write:
+		if slices.ContainsFunc(act.Paths, func(p string) bool { return !a.inside(w, session, p) && !a.ownFile(session, w, p) }) && !a.free(w) {
+			return "this is outside the files of the session"
+		}
+	}
+	return ""
 }
 
 // granted reports whether a person approved all of these kinds, for this
@@ -132,35 +167,74 @@ func (a *App) approved(w work, list []string, auto bool) bool {
 	})
 }
 
-// delicate reports whether a command, directly on the computer, is asked also
-// if all others are not: it looks as if it merges, pushes without the right to,
-// or uses a place with sign-ins. A command can hide that; there is no wall.
-func (a *App) delicate(session string, w work, act agent.Action) bool {
-	if f := rights.Around(a.Config().Folders, w.Folder); kinds.Pushes(act.Command) && rights.Of(f, w.Account).Push != wire.Yes {
-		return true
-	}
-	return a.touchy(session, w, act)
+// free reports whether a person let everything of this session go on directly on
+// the computer: all commands, in the folder with the rules, with yes for running
+// commands and changing files. The sandbox has no such thing.
+func (a *App) free(w work) bool {
+	f := rights.Around(a.Config().Folders, w.Folder)
+	return f != nil && w.Place != wire.Sandbox && freeIn(f, w.Account)
 }
 
-// touchy reports the first and the last of those. Some files of the session
-// itself are in a closed place, but may be used; see ownPlace.
-func (a *App) touchy(session string, w work, act agent.Action) bool {
-	if kinds.Merges(act.Command) {
-		return true
+func freeIn(f *wire.Folder, account string) bool {
+	r := rights.Of(f, account)
+	return slices.Contains(f.Always[account], kinds.Any) && r.Run == wire.Yes && r.Write == wire.Yes
+}
+
+// freeRead reports whether the reading tools may go to a place outside the
+// folder without a question, because of that. What is closed stays closed, and a
+// linked folder there keeps its rules. With below it is about all that is in it.
+func (a *App) freeRead(w work, real string, below bool) bool {
+	list := a.Config().Folders
+	if !a.free(w) || shut(a.closed(), real) || below && len(a.closedIn(real)) > 0 {
+		return false
+	}
+	yes := func(f *wire.Folder) bool { return rights.Level(f, w.Account, w.Real) == wire.Yes }
+	if f := rights.Around(list, real); f != nil && !yes(f) {
+		return false
+	}
+	return !below || !slices.ContainsFunc(list, func(f wire.Folder) bool { return under(real, f.Path) && !yes(&f) })
+}
+
+// sendsOut says why a command, directly on the computer, asks also if all others
+// do not, or nothing if it does not: it looks as if it pushes, or merges at
+// GitHub, and the account has no yes for pushing. A command can hide that; there
+// is no wall.
+func (a *App) sendsOut(w work, act agent.Action) string {
+	switch {
+	case a.mayPush(w) == wire.Yes:
+	case kinds.Pushes(act.Command, act.Power):
+		return whyPush
+	case kinds.Merges(act.Command, act.Power):
+		return whyMerge + ", and pushing is not on yes here"
+	}
+	return ""
+}
+
+// touchy says why a command, directly on the computer, asks also in auto mode, or
+// nothing if it does not: it looks as if it merges or uses a place with
+// sign-ins. Some files of the session itself are in a closed place, but may be
+// used; see ownPlace. What a command only says is no use.
+func (a *App) touchy(session string, w work, act agent.Action) string {
+	if kinds.Merges(act.Command, act.Power) {
+		return whyMerge
 	}
 	home, _ := os.UserHomeDir()
 	flat := func(s string) string {
 		return strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(s, `\`, "/"), "//", "/"))
 	}
-	at := kinds.Where{Power: act.Power, Dir: act.Dir}
+	at := kinds.Where{Power: act.Power, Dir: act.Dir, Home: home}
 	if at.Dir == "" {
 		at.Dir = w.Folder
 	}
-	command := flat(kinds.Without(act.Command, at, func(path string, run bool) bool { return a.ownPlace(session, w, act, path, run) }))
-	return slices.ContainsFunc(a.closed(), func(c string) bool {
+	own := func(path string, run bool) bool { return a.ownPlace(session, w, act, path, run) }
+	command := flat(kinds.Unsaid(kinds.Without(act.Command, at, own), at))
+	for _, c := range a.closed() {
 		rel, err := filepath.Rel(home, c)
-		return strings.Contains(command, flat(c)) || err == nil && filepath.IsLocal(rel) && strings.Contains(command, flat(rel))
-	})
+		if strings.Contains(command, flat(c)) || err == nil && filepath.IsLocal(rel) && strings.Contains(command, flat(rel)) {
+			return "it names a place that is closed: " + filepath.Base(c)
+		}
+	}
+	return ""
 }
 
 var errNoKind = errors.New("this question is not open here any more, or it can only be approved once")

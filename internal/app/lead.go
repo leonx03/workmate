@@ -173,10 +173,10 @@ func (a *App) askLead(q wire.Lead) (got wire.Led, err error) {
 }
 
 // mayMerge goes by the right to push: in the folder, and in the one around it
-// that the repository is linked to.
-func mayMerge(list []wire.Folder, w work, folder, repo string) bool {
+// that the repository is linked to. With least it has to be that much.
+func mayMerge(list []wire.Folder, w work, folder, repo, least string) bool {
 	may := func(f *wire.Folder) bool {
-		return f != nil && !f.Local && lets(list, f, w) && rights.Least(rights.Of(f, w.Account).Push, wire.Yes) != wire.No
+		return f != nil && !f.Local && lets(list, f, w) && rights.Least(rights.Least(rights.Of(f, w.Account).Push, wire.Yes), least) == least
 	}
 	for i, f := range list {
 		if within(f.Path, folder) && slices.ContainsFunc(f.Repos, func(r string) bool { return strings.EqualFold(r, repo) }) && (!may(&list[i]) || rights.Local(list, clonePath(f.Path, repo))) {
@@ -186,8 +186,10 @@ func mayMerge(list []wire.Folder, w work, folder, repo string) bool {
 	return may(rights.Around(list, folder))
 }
 
-// merge merges a pull request, always after a person approved that one, with
-// the commits it had when they saw it.
+// merge merges a pull request, after a person approved that one, with the
+// commits it had when they saw it. It does not ask where they let all commands
+// go and gave the right to push: for this session, and in the folder of the pull
+// request.
 func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 	var q struct {
 		Repo, Method string
@@ -203,14 +205,18 @@ func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 	default:
 		return "unknown way to merge", false
 	}
+	free := false
 	may := func() error {
 		got, err := a.askLead(wire.Lead{Session: session, Do: "pr", Repo: q.Repo, Number: q.Number})
 		if err != nil {
 			return err
 		}
-		if !mayMerge(a.Config().Folders, a.works.get(session), got.Folder, q.Repo) {
+		list, w := a.Config().Folders, a.works.get(session)
+		if !mayMerge(list, w, got.Folder, q.Repo, wire.Asks) {
 			return errors.New("this account may not push in that folder, so it may not merge there either")
 		}
+		f := rights.Around(list, got.Folder)
+		free = a.free(w) && a.mayPush(w) == wire.Yes && f != nil && freeIn(f, w.Account) && mayMerge(list, w, got.Folder, q.Repo, wire.Yes)
 		return nil
 	}
 	if err := may(); err != nil {
@@ -230,7 +236,8 @@ func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 		checks = list[0][0].Checks
 	}
 	name := fmt.Sprintf("%s#%d", q.Repo, q.Number)
-	if !a.opt.Agent.Ask(session, wire.Event{Tool: "Merge", Text: name, At: time.Now().UnixMilli(),
+	asked := !free
+	if asked && !a.opt.Agent.Ask(session, wire.Event{Tool: "Merge", Text: name, At: time.Now().UnixMilli(),
 		Detail: fmt.Sprintf("%s: %s\nfrom: %s\ninto: %s\ncommit: %s\nchecks: %s\nhow: %s", name, was.Title, was.Head.Ref, was.Base.Ref, was.Head.SHA, checks, q.Method)}) {
 		return "The user did not approve this merge. Do not try it again unless they ask.", false
 	}
@@ -239,6 +246,9 @@ func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 	defer stop()
 	if err := may(); err != nil {
 		return err.Error(), false
+	}
+	if !asked && !free {
+		return "The rights changed in the meantime. Try again.", false
 	}
 	if now, err := a.opt.GitHub.Pull(ctx, q.Repo, q.Number); err != nil {
 		return err.Error(), false

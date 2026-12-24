@@ -182,13 +182,13 @@ func TestOnlyOnThisComputer(t *testing.T) {
 		}
 	}
 	w := a.works.get("s")
-	if a.mayPush(w) != wire.Yes || !mayMerge(a.Config().Folders, w, dir, "example/webshop") {
+	if a.mayPush(w) != wire.Yes || !mayMerge(a.Config().Folders, w, dir, "example/webshop", wire.Asks) {
 		t.Fatal("the test proves nothing")
 	}
 	if err := a.Change("phone", false, false, wire.Change{Folder: dir, What: wire.Local, To: wire.Yes}); err != nil {
 		t.Fatal(err)
 	}
-	if a.mayPush(w) != wire.No || mayMerge(a.Config().Folders, w, dir, "example/webshop") {
+	if a.mayPush(w) != wire.No || mayMerge(a.Config().Folders, w, dir, "example/webshop", wire.Asks) {
 		t.Error("it can still go to GitHub")
 	}
 	w.Folder = sub
@@ -246,7 +246,7 @@ func TestOneRepositoryStaysHere(t *testing.T) {
 	if a.mayPushCopy(w, w.Copies[0]) != wire.No || a.mayPushCopy(w, w.Copies[1]) != wire.Yes {
 		t.Error("the choice is not per repository")
 	}
-	if list := a.Config().Folders; mayMerge(list, w, root, "example/one") || !mayMerge(list, w, root, "example/two") {
+	if list := a.Config().Folders; mayMerge(list, w, root, "example/one", wire.Asks) || !mayMerge(list, w, root, "example/two", wire.Asks) {
 		t.Error("merging does not go by it")
 	}
 	w.Copies[0].Branches, w.Copies[1].Branches = []string{"b"}, []string{"b"}

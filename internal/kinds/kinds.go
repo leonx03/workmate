@@ -796,11 +796,8 @@ var (
 		begins + `format(?:\.com)?\s+[a-z]:`, begins + `dd\s[^;&|]*\bof=`, begins + `reg(?:\.exe)?\s+(?:add|delete|import|restore|load)\b`, `\bhk(?:lm|cu|cr|u):`,
 		begins + `sc(?:\.exe)?\s+(?:create|delete|config|stop|start)\b`, begins + `net1?(?:\.exe)?\s+(?:user|localgroup|stop|start|share)\b`,
 		`\bwsl(?:\.exe)?\b.*--(?:unregister|shutdown)`, `\b(?:docker|podman)\b[^;&|]*\bprune\b`,
-		// from the internet straight into a program
-		`\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|downloadstring|downloadfile)\b.*\|\s*(?:\S*/)?(?:sudo\s+)?(?:ba|z|da|k)?sh\b`,
-		`\b(?:curl|wget|iwr|irm)\b.*\|\s*(?:\S*/)?(?:python[\d.]*|node|perl|ruby|php|pwsh|powershell|cmd)\b`,
+		// from the internet straight into a program; see piped too
 		begins + `(?:iex|invoke-expression)\b`, `\b(?:ba|z|da)?sh\b[^;&|]*[<$]\(\s*(?:curl|wget)\b`, "`\\s*(?:curl|wget)\\b", `\b(?:eval|source)\b.*\b(?:curl|wget)\b`,
-		`\b(?:powershell|pwsh)(?:\.exe)?\b.*\s-e(?:c|nc\w*)?\s`,
 		// for others to see or use
 		`\b(?:npm|pnpm|yarn|bun|cargo|poetry|uv|flit|hatch)\b[^;&|]*\spublish(?:\s|$)`, `\btwine\s+upload\b`, `\b(?:docker|podman|gem|nuget)\b[^;&|]*\spush\b`,
 		`\b(?:terraform|tofu|pulumi|cdk|terragrunt)\b[^;&|]*\s(?:apply|destroy|up|deploy)\b`, `\b(?:kubectl|helm)\b[^;&|]*\s(?:apply|delete|install|upgrade|uninstall|replace|scale)\b`,
@@ -810,25 +807,55 @@ var (
 		// another computer
 		begins + `(?:ssh|scp|sftp|telnet|psexec|mstsc|winrs)(?:\.exe)?\s`, `\b(?:enter|new)-pssession\b`, `-computername\b`,
 	}, "|"))
+	// piped is about what goes from one command into the next.
+	piped = regexp.MustCompile(`(?is)\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|downloadstring|downloadfile)\b.*\|\s*(?:\S*/)?(?:sudo\s+)?(?:ba|z|da|k)?sh\b|` +
+		`\b(?:curl|wget|iwr|irm)\b.*\|\s*(?:\S*/)?(?:python[\d.]*|node|perl|ruby|php|pwsh|powershell|cmd)\b`)
 )
 
-// Deletes, Loses and Hard report whether a command looks as if it deletes whole
+// Deletes, Loses and Hard tell whether a command looks as if it deletes whole
 // folders, as if it throws away work that is not committed, and as if it does
 // something else that a person should see first, also in auto mode. They read
 // the text only, so a command can hide it.
 func Deletes(command string) bool { return deletes.MatchString(command) }
 func Loses(command string) bool   { return loses.MatchString(command) }
-func Hard(command string) bool    { return hard.MatchString(command) }
+
+// Hard gives the piece of text that it is about, or nothing.
+func Hard(command string, power bool) (piece string) {
+	about := func(rule *regexp.Regexp) func(string) bool {
+		return func(s string) bool {
+			m := rule.FindString(s)
+			if m != "" {
+				piece = m
+			}
+			return m != ""
+		}
+	}
+	if about(piped)(command) || inOne(command, power, about(hard), about(hard)) {
+		words := []rune(strings.Join(strings.Fields(strings.Trim(piece, " \t\n;|&(\"'`/\\")), " "))
+		if len(words) > 60 {
+			words = append(words[:60], '…')
+		}
+		return string(words)
+	}
+	if inOne(command, power, encodes, encodes) {
+		return "PowerShell with a command that cannot be read"
+	}
+	return ""
+}
 
 // Pushes and Merges report whether a command looks as if it does that. An
 // agent that wants to can hide it.
-func Pushes(command string) bool { return pushes.MatchString(command) }
-func Merges(command string) bool { return merges.MatchString(command) }
+func Pushes(command string, power bool) bool {
+	return inOne(command, power, pushes.MatchString, pushes.MatchString)
+}
+func Merges(command string, power bool) bool {
+	return inOne(command, power, merges.MatchString, mergesOne)
+}
 
 var github = regexp.MustCompile(`(?i)(^|[\s;&|(/\\"'])gh(\.exe)?["']?\s+[a-z-]`)
 
-// GitHub reports the same for a command that brings work to GitHub or does
-// something there.
+// GitHub reports whether a command could bring work to GitHub or do something
+// there. This is for a folder where that never may, so it is wide on purpose.
 func GitHub(command string) bool {
-	return Pushes(command) || Merges(command) || github.MatchString(command)
+	return pushes.MatchString(command) || merges.MatchString(command) || github.MatchString(command)
 }

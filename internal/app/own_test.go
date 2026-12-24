@@ -154,7 +154,8 @@ func TestItsOwnOutput(t *testing.T) {
 	}
 }
 
-// Next to a file of its own, what merges or deletes asks like without it, and
+// Next to a file of its own, what merges or deletes asks like without it, unless
+// a person let all commands go, and
 // the reading tools do not depend on auto mode.
 func TestItsOwnFilesLoosenNothingElse(t *testing.T) {
 	a, dir, run := inAuto(t)
@@ -162,19 +163,23 @@ func TestItsOwnFilesLoosenNothingElse(t *testing.T) {
 		t.Fatal(err)
 	}
 	file := slash(a.skillsAt("s", wire.Direct), "ship", "go.sh")
-	check := func(mode string) {
+	check := func(mode string, all bool) {
 		t.Helper()
 		for _, c := range []string{"gh pr merge 3", "gh pr view 3 --json mergedAt", `gh pr create --title "a merge"`, "rm x", "rm -rf build", "rm -rf /opt/x", "rm -rf $x", "find . -delete", "ls | xargs rm", "git clean -fd", "git reset --hard", "Remove-Item x"} {
 			for _, whole := range []string{"cat " + file + "; " + c, c + "; bash " + file} {
 				for _, power := range []bool{false, true} {
-					if got := a.decide("s", agent.Action{What: wire.Run, Command: whole, Power: power}); got != wire.Asks {
+					want := wire.Asks
+					if all && c != "gh pr merge 3" { // pushing is on ask here
+						want = wire.Yes
+					}
+					if got := a.decide("s", agent.Action{What: wire.Run, Command: whole, Power: power}); got != want {
 						t.Errorf("%s: %s: %s", mode, whole, got)
 					}
 				}
 			}
 		}
 	}
-	check("auto mode")
+	check("auto mode", false)
 	a.Change("me", true, false, always(dir, kinds.Auto, wire.No))
 	read := agent.Action{What: "Read", Paths: []string{filepath.FromSlash(file)}}
 	if a.decide("s", read) != wire.Yes || run("cat "+file) != wire.Asks {
@@ -186,7 +191,7 @@ func TestItsOwnFilesLoosenNothingElse(t *testing.T) {
 	if run("bash "+file) != wire.Yes {
 		t.Error("it asks with all commands on")
 	}
-	check("all commands")
+	check("all commands", true)
 }
 
 // Next to a file of its own, another part of a command could use its name again
