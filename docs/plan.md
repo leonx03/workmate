@@ -735,13 +735,13 @@ An ordinary session works for you alone. Two kinds lead other sessions. Only you
 
 **What it can do.** It shows the sessions and the folders, starts a session, reads what one said, gives one a next message, stops one, and closes one by archiving it. For a new session it chooses the folder, the account, the model, the effort and a [skill](#instructions-skills-and-memory). Without a choice, the new one gets the model of the one that leads.
 
-**What you see.** The sessions that it started are its threads. They stand in a [column on the right](#folders-and-groups-in-the-list) of the conversation: what waits for you first, then what is at work and what is ready, each with its title, state, model and pull requests. You open one there and can write in it yourself, while the threads stay. On a phone, buttons at the top go between the conversation, the threads and, for a coordinator, the rest of its folder. In the conversation each thread has a card where it was started, which shows how it is now. In the first sidebar the threads are not repeated: the folder of the coordinator says how many it has, and how many wait for you. If it is archived or deleted, they stand under their own folder again. The other sessions in its folder stand in the second sidebar.
+**What you see.** The sessions that it started are its threads. They stand in a [column on the right](#folders-and-groups-in-the-list) of the conversation, together with the subagents in its own turn: see [Who works](#who-works). You open a thread there and can write in it yourself, while the threads stay. On a phone, buttons at the top go between the conversation, who works and, for a coordinator, the rest of its folder. In the conversation each thread has a card where it was started, which shows how it is now. In the first sidebar the threads are not repeated: the folder of the coordinator says how many it has, and how many wait for you. If it is archived or deleted, they stand under their own folder again. The other sessions in its folder stand in the second sidebar.
 
 **The way back.** Above a session that another one started stands "← Back to" that one, with how it is now. That button, Escape and going back in the browser bring you to the place where you were in it: the same step, or its end if you were there, with the focus on the row or card that you came from. The page keeps those places until it loads again. Escape first leaves a dialog, a preview or the desktop in full. What you typed stays.
 
 **How work comes back.** A session that was started this way knows only the message it got. When it has finished, Workmate tells the session that asked. A manager gets the end of its answer, at most 4 KB, and you see that report in the conversation. A coordinator hears of many sessions, so it gets less: the last text only, whole up to 2,000 bytes and otherwise the first 1,500 and the last 400, and always why a turn went wrong. It can read the rest. You do not see those reports, because the card and the column show how each thread is. Nothing has to wait or look in the meantime. If you write in such a session yourself, the answer to you is not passed on.
 
-**The list of tasks.** Each task has a text, a way to see that it is finished, a state (todo, busy, done or stuck) and what came out of it. The server keeps the list with the session, you see it above the conversation, and the manager gets it again with every report. So it is still there when the conversation is shortened or another model goes on.
+**The list of tasks.** Each task has a text, a way to see that it is finished, a state (todo, busy, done or stuck) and what came out of it. The server keeps the list with the session, you see it above the conversation, and the manager gets it again with every report. Without a tap you see how many are done, the task that is stuck or else busy, for how long, and a bar with one part for each task. In a window the whole list is open from the start, on a phone it is folded; what you choose stays. The server also keeps since when a task has its state and how long it was busy, by comparing with the list before. So it is still there when the conversation is shortened or another model goes on.
 
 **Its limits.** The server checks each of these, whatever the model or its skill says:
 
@@ -757,6 +757,18 @@ An ordinary session works for you alone. Two kinds lead other sessions. Only you
 **How a coordinator works** is built in. Workmate tells its agent what a coordinator is and what its tools are for, at the start of each conversation, and nothing of that shows on the page. Claude Code gets those tools with their descriptions, also when it searches for the others. So it works in a folder without instructions or skills. A skill with the name `coordinator`, which you write yourself, can add to it or change the way of working: such a session begins with it, and it wins where they differ.
 
 So it is for a manager too: it leads one goal, writes its list of tasks first and keeps it up to date, gives each larger task to a session, ends its turn instead of waiting, and tells at the end what came out. Its model sees the tool for that list from the start. A skill with the name `manager` comes on top.
+
+### Who works
+
+Each session that gives work away shows who works under it: the sessions that it started, and the subagents in its own turn.
+
+- **A row** has a sign, a title and a time, and under it what it does now, the question, why it stopped, or the beginning of what it said at the end. A session has a third line with what it is, its model, its subagents and its pull requests. A subagent has none, and cannot be opened yet.
+- **The groups** are Waiting for you, Stopped, At work and Ready. One that leads and only waits for its threads stands with those at work, or with what waits for you if one of them does. What is at work stays in its place, however many steps come in.
+- **The state** is never told by colour alone: each has a sign of its own, and a subagent that is done says "done in 4m".
+- **A subagent that ended** stays until the next turn of its session begins. If the turn ends or is cut off before the subagent does, it has stopped. A turn that goes on after a cut keeps them.
+- **A session without a role** has no column. Its subagents stand at the end of its conversation. In a coordinator or manager that is one line that goes to the column.
+
+The server makes all of this from the steps that it keeps, so it is there after a restart, for sessions from before, with an older app, and for a step that the page did not load. The row of a session goes to every page at each step, so it stays under 8 KB: at most 20 subagents, those at work first, with short texts, and a number for the rest. What is put away sends none of it. What each subagent does at this moment is still to do; until then its steps count as those of its session.
 
 ### A manager under a coordinator
 
