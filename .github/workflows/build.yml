@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 jobs:
-  linux:
+  linux-build:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -38,18 +38,47 @@ jobs:
           export WORKMATE_DIR=$RUNNER_TEMP/app WORKMATE_MEASURE=1 WORKMATE_CONTROL_URL=http://127.0.0.1:9
           for i in 1 2 3; do timeout 60 xvfb-run -a dbus-run-session bin/workmate 2>/dev/null | tee -a start.txt; done
           test $(grep -c usable start.txt) = 3
-      - name: Quick check
-        run: |
-          npm install -g @anthropic-ai/claude-code @openai/codex playwright
-          npx playwright install --with-deps chromium
-          NODE_PATH=$(npm root -g) node check/look.js
-          NODE_PATH=$(npm root -g) go test -count=1 -timeout 20m -tags check -v ./check 2>&1 | grep -vE '^20'
-        shell: bash
       - uses: actions/upload-artifact@v4
         with: {name: workmate-linux, path: bin/}
+  linux-check:
+    # Two parts beside each other. What the first one runs, the second one skips
+    # by the same name, so a new test is always in one of them.
+    name: linux-check (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {part: page, tests: "-run '^TestQuickCheck$'"}
+          - {part: rest, tests: "-skip '^TestQuickCheck$'"}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod}
+      - name: Agents and browser
+        # The sysctl is for the sandbox of the browser and the agents.
+        run: |
+          sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
+          npm install -g @anthropic-ai/claude-code @openai/codex playwright
+          npx playwright install --with-deps chromium
+      - name: Look
+        if: matrix.part == 'page'
+        run: NODE_PATH=$(npm root -g) node check/look.js
+      - name: Quick check
+        run: NODE_PATH=$(npm root -g) go test -count=1 -timeout 20m -tags check ${{ matrix.tests }} -v ./check 2>&1 | grep -vE '^20'
+        shell: bash
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && matrix.part == 'page'
         with: {name: look, path: look/, if-no-files-found: ignore}
+  # Green only when all parts are.
+  linux:
+    needs: [linux-build, linux-check]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: test "${{ needs.linux-build.result }} ${{ needs.linux-check.result }}" = "success success"
   windows:
     runs-on: windows-latest
     timeout-minutes: 30
@@ -57,7 +86,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with: {go-version-file: go.mod}
-      - run: go test -count=1 ./... # see linux
+      - run: go test -count=1 ./... # see linux-build
       - name: Build
         shell: bash
         run: |
