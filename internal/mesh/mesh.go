@@ -26,6 +26,7 @@ type Node struct {
 	lc *local.Client
 
 	mu    sync.Mutex
+	state string
 	login string
 	names []string
 	addrs []string
@@ -83,7 +84,7 @@ func (n *Node) watch(ctx context.Context, onLogin func(string)) {
 			if url == "" && len(n.names) == 0 && len(names) > 0 {
 				log.Printf("on the network as http://%s/", names[0])
 			}
-			n.login, n.names, n.addrs = url, names, addrs
+			n.state, n.login, n.names, n.addrs = state, url, names, addrs
 			n.mu.Unlock()
 			if url != "" && url != last {
 				onLogin(url)
@@ -102,6 +103,14 @@ func (n *Node) Login() string {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return n.login
+}
+
+// State is how Tailscale calls the state of the connection, such as Running or
+// NeedsLogin. It is empty until that is known.
+func (n *Node) State() string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.state
 }
 
 // Addrs returns this program's own addresses.

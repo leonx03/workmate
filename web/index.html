@@ -1428,7 +1428,7 @@ function folderCard(f, list, change, all, nested, page) {
       ...repos,
       list.length ? el('p', {class: 'dim sm'}, 'Who may work here. "Ask first" asks you once in each session.') : '', ...list.map(who),
       f.direct && list.length ? el('p', {class: 'dim sm'}, 'Directly on the computer every command still asks, also with "Yes", unless you chose otherwise under "Without a question".') : '',
-      change ? el('div', {class: 'ops'}, f.root ? '' : nested ? all ? el('button', {class: 'b', onclick: e => confirm(`Remove the own rules of ${f.path}? Then those of the folder around it count.`) && change(f.path, '', 'link', 'no')(e)}, 'Remove own rules') : ''
+      change ? el('div', {class: 'ops'}, f.root ? '' : nested ? all ? el('button', {class: 'b', onclick: sure(`Remove the own rules of ${f.path}? Then those of the folder around it count.`, () => app.folders.filter(x => x.path !== f.path), change(f.path, '', 'link', 'no'))}, 'Remove own rules') : ''
           : el('button', {class: 'b', onclick: e => confirm(`Unlink ${f.path}? The files stay.`) && change(f.path, '', 'link', 'no')(e)}, 'Unlink')) : ''));
   d.open = unfolded.has(f.path);
   return d;
@@ -1534,7 +1534,7 @@ function changes(act) {
     unfolded.add('changes');
     const list = await attempt(() => call('GET', '/app/setup')) || [];
     box.replaceChildren(...(list.length ? list.map(c => el('div', {class: 'it'}, el('div', {}, el('div', {class: 'dim sm'}, `${new Date(c.at).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'})} · ${c.by}`), ...c.text.map(t => el('div', {class: 'sm'}, ...honest(t)))),
-      el('div', {class: 'ops'}, el('button', {class: 'b', onclick: e => confirm('Put the setup back to how it was before this change?') && act('/app/setup/restore', () => ({at: c.at}))(e)}, 'Put back'))))
+      el('div', {class: 'ops'}, el('button', {class: 'b', onclick: sure('Put the setup back to how it was before this change?', () => c.before || [], act('/app/setup/restore', () => ({at: c.at})))}, 'Put back'))))
       : [el('p', {class: 'dim sm'}, 'Nothing changed yet.')]));
   }}, el('summary', {}, el('b', {}, 'Changes of the setup')), box);
   d.open = unfolded.has('changes');
@@ -1596,8 +1596,35 @@ function deletedFolders() {
 }
 // act does something on this computer and shows how it is after that.
 const act = (path, body, method) => e => attempt(async () => { try { await call(method || 'POST', path, body && body()) } finally { known.clear(); await askApp(); redraw() } }, e.currentTarget);
-const changeHere = (folder, account, what, to, one) => act('/app/folder/change', () => ({folder, account, what, to, ...one}));
-const changeFar = c => (folder, account, what, to, one) => e => attempt(() => call('POST', '/api/folders', {computer: c.id, folder, account, what, to, ...one}), e.currentTarget);
+// stopped lists the sessions at work on a computer that lose their place when
+// other rules count there. The app itself also knows without the server who is
+// at work.
+const rulesOn = c => APP && c.id === me.id ? app.folders : c.rights || [];
+function stopped(c, after) {
+  const may = (l, s) => rightsOf({rights: l}, s.folder)?.[s.place || 'direct'], now = rulesOn(c);
+  return state.sessions.filter(s => s.computer === c.id && (atWork(s) || APP && c.id === me.id && app.working?.includes(s.id)) && may(now, s) && !may(after, s));
+}
+const saysStop = (hit, c) => { const some = hit.length > 1 ? 'sessions' : 'session'; return `This stops ${hit.length} running ${some}${hit.some(s => s.computer !== c.id) ? ', also on another computer' : ''}. What was not finished stays undone. The same ${some} can go on once this is allowed again.` };
+// mayStop asks a person first if switching off a place to work stops sessions.
+// No direct work counts on every computer with this folder.
+async function mayStop(c, folder, what, to) {
+  if (to !== 'no' || what !== 'direct' && what !== 'sandbox') return true;
+  if (APP && c.id === me.id) await askApp();
+  const name = (l, path) => folderName({folders: l.map(f => f.path)}, path), called = name(rulesOn(c), folder);
+  const hit = state.computers.flatMap(x => {
+    const l = rulesOn(x), f = l.find(f => x.id === c.id ? plain(f.path) === plain(folder) : what === 'direct' && name(l, f.path) === called);
+    return f?.direct && f.sandbox ? stopped(x, l.map(r => r === f ? {...r, [what]: false} : r)) : [];
+  });
+  return !hit.length || confirm(`Switch off ${what === 'direct' ? '“Directly on the computer”' : 'the sandbox'} for ${folder}?\n\n${saysStop(hit, c)}`);
+}
+// sure asks about other rules on this computer, which can take a place away too.
+const sure = (text, after, go) => e => { const b = e.currentTarget; return attempt(async () => {
+  await askApp();
+  const c = computer(me.id), hit = stopped(c, after());
+  if (confirm(text + (hit.length ? '\n\nA place to work goes away with it. ' + saysStop(hit, c) : ''))) await go({currentTarget: b});
+}, b) };
+const changeHere = (folder, account, what, to, one) => e => { const b = e.currentTarget; return attempt(async () => await mayStop(computer(me.id), folder, what, to) && act('/app/folder/change', () => ({folder, account, what, to, ...one}))({currentTarget: b}), b) };
+const changeFar = c => (folder, account, what, to, one) => e => attempt(async () => await mayStop(c, folder, what, to) && call('POST', '/api/folders', {computer: c.id, folder, account, what, to, ...one}), e.currentTarget);
 const setting = () => view === 'settings' || view.startsWith('f/'), redraw = () => view === 'settings' ? openSettings() : view.startsWith('f/') && openFolder();
 // What a person is in the middle of is not drawn again.
 const typing = () => ['INPUT', 'SELECT'].includes(document.activeElement?.tagName) || !!$('main').querySelector('dialog[open]');
@@ -2018,11 +2045,15 @@ async function whoami() {
 }
 // An answer that was asked for earlier can come in later. It is older, so it does not count.
 let appAsked = 0, appNewest = 0;
-async function askApp() { const old = JSON.stringify(app), n = ++appAsked; try { const x = await call('GET', '/app/status'); if (n > appNewest) { appNewest = n; app = x } } catch {} showLink(); if (old !== JSON.stringify(app) && setting() && !typing()) redraw() }
+// appSays is what the settings show. Who is at work and the time of the last try
+// are not in there, and drawing again would lose what somebody typed.
+const appSays = () => JSON.stringify({...app, problem: null, working: null});
+async function askApp() { const old = appSays(), n = ++appAsked; try { const x = await call('GET', '/app/status'); if (n > appNewest) { appNewest = n; app = x } } catch {} showLink(); if (old !== appSays() && setting() && !typing()) redraw() }
 function showLink() {
   if (APP && app && app.login) { note('', true); const n = $('note'); n.replaceChildren('Sign in to Tailscale once to reach your server. ', el('button', {class: 'b', onclick: () => call('POST', '/app/login')}, 'Sign in')); n.hidden = false; return }
   if (APP && app && app.link === 'waiting') return note(`Almost there. Open Workmate on a linked phone and choose Link for "${app.name}".`, true);
   if (me.waiting) return note('Waiting for approval…', true);
+  if (!online && app?.problem && Date.now() - app.problem.since > 15000) return note(app.problem.text, true);
   if (!online) return note(APP && app ? `Connecting to ${app.server}…` : 'Connecting…', true);
   note('', true);
 }
