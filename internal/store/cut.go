@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"maps"
 	"slices"
 
 	"github.com/leonx03/workmate/internal/wire"
@@ -141,20 +142,25 @@ func (s *Store) Halt(id, by string) ([]wire.Event, error) {
 	return ses.addLocked([]wire.Event{{Kind: wire.Halt, By: by}})
 }
 
-// Halting reports whether something was stopped of which the end did not come.
-func (s *Store) Halting(id string) bool {
+// Halting names the messages that were stopped, and of which the end did not
+// come yet.
+func (s *Store) Halting(id string) []string {
 	ses, err := s.get(id)
 	if err != nil {
-		return false
+		return nil
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
-	return len(ses.halts) > 0 || ses.now != nil && ses.now.halt
+	list := slices.Sorted(maps.Keys(ses.halts))
+	if ses.now != nil && ses.now.halt {
+		list = append(list, CommandID(ses.now.msg))
+	}
+	return list
 }
 
-// Settle ends the messages that a person stopped, when their computer does not
-// have them any more.
-func (s *Store) Settle(id string) ([]wire.Event, error) {
+// Settle ends the messages that a person stopped and that their computer does
+// not have. If it knows the session, it may still have those that it told of.
+func (s *Store) Settle(id string, known bool) ([]wire.Event, error) {
 	ses, err := s.get(id)
 	if err != nil {
 		return nil, err
@@ -163,7 +169,7 @@ func (s *Store) Settle(id string) ([]wire.Event, error) {
 	defer ses.mu.Unlock()
 	var evs []wire.Event
 	for _, p := range ses.pending {
-		if name := CommandID(p); ses.halts[name] {
+		if name := CommandID(p); ses.halts[name] && !(known && ses.there[name]) {
 			evs = append(evs, wire.Event{Kind: wire.Got, ID: name}, wire.Event{Kind: wire.Done})
 		}
 	}

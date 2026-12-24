@@ -411,3 +411,54 @@ func TestAMessageFindsItsConversation(t *testing.T) {
 		t.Errorf("heard %q", list)
 	}
 }
+
+// A stop that the computer hears late is about the message that was stopped, and
+// not about one that came after it.
+func TestALateStopLeavesTheNextMessage(t *testing.T) {
+	k := newKeeper(t)
+	k.begin("think about one")
+	eventually(t, "it is at work", func() bool { return k.times("one") == 1 })
+	k.app.works.pending.Wait()
+	first := k.last(wire.User).ID
+
+	// The first stop gets lost with the connection. Then comes a new message.
+	free := make(chan struct{})
+	k.app.works.inOrder(k.id, func() { <-free })
+	k.say("answer two")
+	eventually(t, "the second is on its way", k.waits(2))
+	k.app.do(t.Context(), wire.Command{Type: "stop", Session: k.id, Only: []string{wire.User + ":" + first}})
+	close(free)
+	k.app.works.pending.Wait()
+	k.app.opt.Agent.End(k.id, "It does not listen.")
+	eventually(t, "the second is answered", func() bool { return k.times("answer two") == 1 && k.count(wire.Done) == 1 })
+
+	// It comes just as its turn ends, and the next one is at work.
+	k.say("think about three")
+	eventually(t, "the third is at work", func() bool { return k.times("three") == 1 })
+	k.app.works.pending.Wait()
+	k.app.do(t.Context(), wire.Command{Type: "stop", Session: k.id, Only: []string{wire.User + ":" + first}})
+	k.app.opt.Agent.End(k.id, "Something ended it.")
+	eventually(t, "it ended", func() bool { return k.count(wire.Stopped) == 2 })
+	if s := k.last(wire.Stopped); s.Cut != wire.CutOff || k.count(wire.Done) != 1 {
+		t.Errorf("the stop hit the next turn: %+v", s)
+	}
+}
+
+// A message that was stopped while it waits behind a turn does not begin, and
+// that turn goes on.
+func TestAStopOfAWaitingMessage(t *testing.T) {
+	k := newKeeper(t)
+	k.begin("think about one")
+	eventually(t, "it is at work", func() bool { return k.times("one") == 1 })
+	k.say("answer two")
+	eventually(t, "the second waits", k.waits(2))
+	eventually(t, "nothing is on its way", func() bool { return len(k.app.preparing()) == 0 })
+	k.app.do(t.Context(), wire.Command{Type: "stop", Session: k.id, Only: []string{wire.User + ":" + k.last(wire.User).ID}})
+	eventually(t, "it is taken back", func() bool { return k.count(wire.Done) == 1 })
+	k.app.opt.Agent.End(k.id, "Something ended it.")
+	eventually(t, "the first ended", func() bool { return k.count(wire.Stopped) == 1 })
+	k.app.works.pending.Wait()
+	if s := k.last(wire.Stopped); s.Cut != wire.CutOff || k.times("answer two") != 0 {
+		t.Errorf("%+v, heard %q", s, k.heard())
+	}
+}

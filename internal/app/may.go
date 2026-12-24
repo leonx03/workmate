@@ -66,7 +66,16 @@ func (a *App) answered(session, id string, ok, here bool) bool {
 }
 
 // interrupt stops what a session does, also if that is waiting for an answer.
-func (a *App) interrupt(session string) {
+// With names, only the turns of those messages stop; a question before the turn
+// of another one stays.
+func (a *App) interrupt(session string, only ...string) {
+	if len(only) > 0 {
+		for _, id := range a.opt.Agent.Interrupt(session, only...) {
+			a.settle(session, id)
+			a.record(session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})
+		}
+		return
+	}
 	a.mu.Lock()
 	for id, q := range a.asks {
 		if q.session == session {

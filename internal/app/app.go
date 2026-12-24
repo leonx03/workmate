@@ -466,7 +466,7 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		return
 	}
 	if c.Type == "stop" {
-		a.halt(c.Session)
+		a.halt(c.Session, c.Only...)
 		return
 	}
 	id := c.Type + ":" + c.ID

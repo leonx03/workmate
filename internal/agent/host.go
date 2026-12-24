@@ -744,10 +744,26 @@ func (r *run) withdraw(id string, emit func(wire.Event)) {
 
 // Interrupt ends the current turn. The conversation stays, also if the agent
 // does not listen and has to end itself.
-func (h *Host) Interrupt(session string) {
+//
+// With names, only the turns of those messages end. The ones that still wait for
+// their turn are given back.
+func (h *Host) Interrupt(session string, only ...string) (back []string) {
 	if r := h.get(session); r != nil {
 		r.mu.Lock()
 		defer r.mu.Unlock()
+		if len(only) > 0 {
+			r.queue = slices.DeleteFunc(r.queue, func(t turn) bool {
+				if t.id == "" || !slices.Contains(only, t.id) {
+					return false
+				}
+				back = append(back, t.id)
+				return true
+			})
+			r.turns -= len(back)
+			if r.turns == 0 || !slices.Contains(only, r.now.id) {
+				return back
+			}
+		}
 		if r.halted = r.turns > 0; r.halted {
 			r.halts++
 			n := r.halts
@@ -762,6 +778,7 @@ func (h *Host) Interrupt(session string) {
 		}
 		r.p.interrupt()
 	}
+	return back
 }
 
 // Stop ends the agent of a session, and waits until it is gone.

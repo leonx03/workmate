@@ -137,6 +137,7 @@ func (a *App) working() []string {
 // halting takes a message back that is on its way to an agent.
 type halting struct {
 	session string
+	message string
 	folder  string // where it will work; a new session has nothing else yet
 	cancel  context.CancelFunc
 }
@@ -146,7 +147,7 @@ type halting struct {
 // not wait for it. The messages of one session keep their order.
 func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 	ctx, cancel := context.WithCancel(life)
-	mine := &halting{c.Session, c.Folder, cancel}
+	mine := &halting{c.Session, job.Message, c.Folder, cancel}
 	a.works.mu.Lock()
 	a.works.halts = append(a.works.halts, mine)
 	a.works.mu.Unlock()
@@ -275,35 +276,36 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 		}
 		told()
 		if ctx.Err() != nil && life.Err() == nil { // stopped just as the agent got it
-			a.interrupt(c.Session)
+			a.interrupt(c.Session, job.Message)
 		}
 	})
 }
 
-// halt ends what a session does, whatever that is. If nothing here knows of
+// halt ends what a session does: these messages, or without names whatever it
+// is. A later message goes on, also if the stop only comes now. If nothing here knows of
 // work, the server hears that too, so a session cannot stay at work for ever.
-func (a *App) halt(session string) {
-	busy := a.takeBack(session)
-	busy = busy || slices.Contains(a.opt.Agent.Live(), session)
-	a.interrupt(session)
+func (a *App) halt(session string, only ...string) {
+	a.takeBack(session, only...)
+	busy := slices.Contains(append(a.preparing(), a.opt.Agent.Live()...), session)
+	a.interrupt(session, only...)
 	if !busy {
 		a.record(session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})
 	}
 }
 
 // takeBack takes back the messages of a session that are on their way to its
-// agent, whatever they wait for, and reports whether there were any.
-func (a *App) takeBack(session string) (any bool) {
-	a.memory.stop(session)
+// agent, whatever they wait for: those with these names, or all.
+func (a *App) takeBack(session string, only ...string) {
+	if len(only) == 0 {
+		a.memory.stop(session)
+	}
 	a.works.mu.Lock()
 	defer a.works.mu.Unlock()
 	for _, h := range a.works.halts {
-		if h.session == session {
+		if h.session == session && (len(only) == 0 || slices.Contains(only, h.message)) {
 			h.cancel()
-			any = true
 		}
 	}
-	return any
 }
 
 // inOrder does something for a session beside the connection, after what was

@@ -594,3 +594,33 @@ func TestAStopIsKept(t *testing.T) {
 		}
 	}
 }
+
+// Somebody stops a turn while the connection is dead, and writes something new.
+// The stop comes first, and says what it is about.
+func TestAStopComesBeforeWhatFollows(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("phone", "")
+	hello := wire.Hello{Accounts: []wire.Account{{ID: "a"}}, Folders: []string{"/x"}}
+	cmds, cut := n.connect("pc", "key", hello)
+	n.do("phone", "", "POST", "/api/sessions", map[string]string{"computer": pc, "folder": "/x", "account": "a", "text": "one"})
+	c := command(t, cmds)
+	one := wire.User + ":" + c.ID
+	n.do("pc", "key", "POST", "/api/app/events", []wire.Posted{{Session: c.Session, Event: wire.Event{Kind: wire.Got, ID: one, OK: true, Src: "r", N: 1}}})
+	path := "/api/sessions/" + c.Session
+	n.do("phone", "", "POST", path+"/stop", nil)
+	if got := command(t, cmds); got.Type != "stop" || len(got.Only) != 1 || got.Only[0] != one {
+		t.Errorf("%+v", got)
+	}
+	n.do("phone", "", "POST", path+"/messages", map[string]string{"text": "two"})
+	cut()
+	hello.Live = []string{c.Session}
+	cmds, cut = n.connect("pc", "key", hello)
+	defer cut()
+	if got := command(t, cmds); got.Type != "stop" || len(got.Only) != 1 || got.Only[0] != one {
+		t.Errorf("first came %+v", got)
+	}
+	if got := command(t, cmds); got.Type != wire.User || got.Text != "two" {
+		t.Errorf("then came %+v", got)
+	}
+}

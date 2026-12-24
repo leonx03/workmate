@@ -1,6 +1,7 @@
 package store
 
 import (
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -352,10 +353,10 @@ func TestAStopSurvivesACrash(t *testing.T) {
 		t.Error("it is kept twice")
 	}
 	s = open(t, dir)
-	if !s.Halting(id) {
+	if len(s.Halting(id)) != 1 {
 		t.Error("the stop is gone")
 	}
-	if got, err := s.CutOff(id, "restarted"); err != nil || len(got) != 1 || got[0].Cut != "" || s.Halting(id) {
+	if got, err := s.CutOff(id, "restarted"); err != nil || len(got) != 1 || got[0].Cut != "" || len(s.Halting(id)) > 0 {
 		t.Errorf("%+v %v", got, err)
 	}
 
@@ -364,10 +365,10 @@ func TestAStopSurvivesACrash(t *testing.T) {
 	s.Halt(id, "me")
 	s.Append(id, wire.Event{Kind: wire.User, ID: "three"})
 	s = open(t, dir)
-	if _, err := s.Settle(id); err != nil {
+	if _, err := s.Settle(id, false); err != nil {
 		t.Fatal(err)
 	}
-	if p := s.Pending(id); len(p) != 1 || p[0].ID != "three" || s.Halting(id) {
+	if p := s.Pending(id); len(p) != 1 || p[0].ID != "three" || len(s.Halting(id)) > 0 {
 		t.Errorf("%+v", p)
 	}
 }
@@ -386,5 +387,44 @@ func TestACutTurnKeepsItsFiles(t *testing.T) {
 		if err != nil || len(got) != 2 || len(got[1].Files) == 1 == did {
 			t.Errorf("%v: %+v %v", did, got, err)
 		}
+	}
+}
+
+// A damaged file does not keep the server from starting.
+func TestADamagedNoteOfReports(t *testing.T) {
+	for _, bad := range []string{"", `{"a":1`} {
+		dir := t.TempDir()
+		open(t, dir)
+		path := filepath.Join(dir, "reports.json")
+		if err := os.WriteFile(path, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var said strings.Builder
+		log.SetOutput(&said)
+		s, err := Open(dir)
+		log.SetOutput(os.Stderr)
+		if err != nil || s == nil || !strings.Contains(said.String(), path) {
+			t.Fatalf("%v, log %q", err, said.String())
+		}
+		aside, err := os.ReadFile(path + ".damaged")
+		if err != nil || string(aside) != bad {
+			t.Errorf("%q %v", aside, err)
+		}
+		if b, _ := os.ReadFile(path); string(b) != "{}" {
+			t.Errorf("%q", b)
+		}
+	}
+}
+
+// What the computer did not get is settled at once, and what it told of is left to it.
+func TestAStopOfWhatNeverArrived(t *testing.T) {
+	s := open(t, t.TempDir())
+	id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x"}, "one", "me")
+	one := CommandID(evs[1])
+	s.Append(id, wire.Event{Kind: wire.Got, ID: wire.Has + one}, wire.Event{Kind: wire.User, ID: "two"})
+	s.Halt(id, "me")
+	s.Settle(id, true)
+	if got := s.Halting(id); len(got) != 1 || got[0] != one || len(s.Pending(id)) != 1 {
+		t.Errorf("%q", got)
 	}
 }

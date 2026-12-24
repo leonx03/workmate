@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -131,7 +132,13 @@ func (s *Store) sinceWhen() error {
 	path := filepath.Join(s.dir, "reports.json")
 	b, err := os.ReadFile(path)
 	if err == nil {
-		return json.Unmarshal(b, &s.old)
+		if err = json.Unmarshal(b, &s.old); err == nil {
+			return nil
+		}
+		log.Printf("%s is damaged and was put aside: %v", path, err)
+		if err := os.Rename(path, path+".damaged"); err != nil {
+			return err
+		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

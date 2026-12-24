@@ -2144,7 +2144,8 @@ function sharedFiles() {
       const f = file.files[0]; if (!f) return;
       const [c, p] = spots[where.value];
       note('Sharing ' + f.name + '…', true);
-      const r = await fetch('/api/files?' + new URLSearchParams({computer: c.id, folder: p, name: f.name}), {method: 'POST', headers: {'X-Workmate': '1'}, body: f});
+      calls++; // the page does not load itself again meanwhile
+      const r = await fetch('/api/files?' + new URLSearchParams({computer: c.id, folder: p, name: f.name}), {method: 'POST', headers: {'X-Workmate': '1'}, body: f}).finally(() => calls--);
       if (!r.ok) throw new Error((await r.text()).trim());
       note('Shared ' + f.name + '.');
     })});

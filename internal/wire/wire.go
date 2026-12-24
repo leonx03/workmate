@@ -354,26 +354,27 @@ const Forget = "forget"
 
 // Command goes from the server to the app.
 type Command struct {
-	Type    string `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make, Serve or "stop"
-	Session string `json:"session"`
-	ID      string `json:"id,omitempty"`
-	Folder  string `json:"folder,omitempty"`
-	Branch  string `json:"branch,omitempty"`
-	Dir     string `json:"dir,omitempty"`
-	Account string `json:"account,omitempty"`
-	Model   string `json:"model,omitempty"`
-	Effort  string `json:"effort,omitempty"`
-	Agent   string `json:"agent,omitempty"`
-	Room    *Room  `json:"room,omitempty"`
-	History string `json:"history,omitempty"` // for an agent that is new in the session
-	Text    string `json:"text,omitempty"`
-	OK      bool   `json:"ok,omitempty"`
-	Keep    string `json:"keep,omitempty"`
-	Place   string `json:"place,omitempty"`
-	Cut     *Cut   `json:"cut,omitempty"`
-	Far     *Far   `json:"far,omitempty"`
-	Role    string `json:"role,omitempty"`  // of the session
-	Files   []File `json:"files,omitempty"` // with a message; the app fetches what is in them
+	Type    string   `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make, Serve or "stop"
+	Session string   `json:"session"`
+	ID      string   `json:"id,omitempty"`
+	Folder  string   `json:"folder,omitempty"`
+	Branch  string   `json:"branch,omitempty"`
+	Dir     string   `json:"dir,omitempty"`
+	Account string   `json:"account,omitempty"`
+	Model   string   `json:"model,omitempty"`
+	Effort  string   `json:"effort,omitempty"`
+	Agent   string   `json:"agent,omitempty"`
+	Room    *Room    `json:"room,omitempty"`
+	History string   `json:"history,omitempty"` // for an agent that is new in the session
+	Text    string   `json:"text,omitempty"`
+	OK      bool     `json:"ok,omitempty"`
+	Keep    string   `json:"keep,omitempty"`
+	Place   string   `json:"place,omitempty"`
+	Cut     *Cut     `json:"cut,omitempty"`
+	Far     *Far     `json:"far,omitempty"`
+	Role    string   `json:"role,omitempty"`  // of the session
+	Only    []string `json:"only,omitempty"`  // of a stop: the messages that it is about, each as in a Got; empty is all that the session does
+	Files   []File   `json:"files,omitempty"` // with a message; the app fetches what is in them
 }
 
 // What a session can do on another computer, or on its own outside its folder.

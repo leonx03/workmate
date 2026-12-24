@@ -720,7 +720,7 @@ func (s *Server) halt(l *link, id, by string) error {
 		return err
 	}
 	s.pushEvents(id, evs)
-	l.send(wire.Command{Type: "stop", Session: id})
+	l.send(wire.Command{Type: "stop", Session: id, Only: s.store.Halting(id)})
 	return nil
 }
 
@@ -961,17 +961,17 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 			s.endFars(sum.ID)
 			s.pushEvents(sum.ID, evs)
 		}
-		if !live {
-			evs, err := s.store.Settle(sum.ID)
-			if err != nil {
-				log.Printf("storage: %v", err)
-			}
-			s.pushEvents(sum.ID, evs)
+		evs, err := s.store.Settle(sum.ID, live)
+		if err != nil {
+			log.Printf("storage: %v", err)
+		}
+		s.pushEvents(sum.ID, evs)
+		// Perhaps it did not hear of a stop. That comes before the messages: an
+		// older app stops all that it has.
+		if only := s.store.Halting(sum.ID); live && len(only) > 0 {
+			l.send(wire.Command{Type: "stop", Session: sum.ID, Only: only})
 		}
 		s.deliver(sum.ID, s.store.Pending(sum.ID))
-		if live && s.store.Halting(sum.ID) { // perhaps it did not hear that
-			l.send(wire.Command{Type: "stop", Session: sum.ID})
-		}
 	}
 	// After all of them, because this gives work to a session that leads, and
 	// that may have to go on first with a turn of its own. It is also about what
