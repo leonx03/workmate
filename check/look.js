@@ -321,6 +321,14 @@ const states = {
   'far-answered': {at: 's/s1', talk: [...asks({computer: 'c2', tool: 'Run', text: 'npm test -- --run order-button --reporter dot', detail: 'npm test -- --run order-button --reporter dot'}), ['answer', {id: 'q2', ok: true, by: 'phone'}]]},
   'steps-ask': {at: 's/s1', talk: asks({tool: 'mcp__tickets__close_ticket', text: 'order button', detail: 'ticket: 12\nreason: the button works on small screens'})},
   'session-failed': {at: 's/s4', talk: [...talk, ['done', {text: 'Not logged in. Run /login first.'}]]},
+  'session-reply-lost': {at: 's/s2', act: async p => {
+    // The message arrives, but the answer to it does not: sent again it is the same one.
+    await p.evaluate(() => { const real = window.fetch, ids = window.ids = []; window.fetch = (url, o) => { if (!/\/messages$/.test(url)) return real(url, o); ids.push(JSON.parse(o.body).id); return ids.length === 1 ? Promise.reject(new TypeError('Failed to fetch')) : Promise.resolve(new Response(null, {status: 204})) } });
+    const send = async () => { await p.getByLabel('Message', {exact: true}).fill('go on'); await p.getByRole('button', {name: 'Send', exact: true}).click(); await p.waitForTimeout(100) };
+    for (let i = 0; i < 3; i++) await send();
+    const ids = await p.evaluate(() => window.ids);
+    if (ids.length !== 3 || ids[0] !== ids[1] || ids[1] === ids[2] || !/^[a-z0-9]{10,40}$/.test(ids[0])) throw new Error('the names of the messages: ' + ids);
+  }},
   'session-stopped-midway': {at: 's/s4', talk: [...talk, ['stopped', {text: 'the app was closed'}]]},
   'session-cut': {at: 's/s4', data: d => { d.state.sessions[3].cut = true }, talk: [...busy, ['stopped', {text: 'Workmate restarted on this computer', cut: 'open'}]]},
   'session-cut-long': {at: 's/s4', data: d => { d.state.sessions[3].cut = true }, talk: [...talk, ['stopped', {text: 'This computer was almost out of memory, and this session used the most: 11.8 GB. Its files are still there. /a/path/that/is/really/too/long/for/a/phone/and/has/no/space/in/it', cut: 'cut'}]]},

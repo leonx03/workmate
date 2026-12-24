@@ -381,3 +381,36 @@ func TestALeadHearsOnceOfACutTurn(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 }
+
+// A report is not lost when the server stops just before it, or when the
+// computer tells the end while it is not linked yet.
+func TestALeadHearsOfWorkThatEndedUnseen(t *testing.T) {
+	n, pc := leadNet(t)
+	me := n.begin(pc, "/w", "c", "big", wire.Coordinator)
+	made, why := n.ask(wire.Lead{Session: me, Do: "start", Folder: "/w/a", Text: "do it"})
+	if why != "" {
+		t.Fatal(why)
+	}
+	kid := strings.Trim(strings.Fields(made.Text)[2], ".")
+	n.finish(me, "ready")
+	// The end is on disk, and nothing more happened.
+	n.srv.store.Append(kid, wire.Event{Kind: wire.Got, ID: wire.User + ":" + n.srv.store.Pending(kid)[0].ID, OK: true}, wire.Event{Kind: wire.Text, Text: "All done."}, wire.Event{Kind: wire.Done})
+	hello := n.srv.linkOf(pc).hello
+	reports := func() (count int) {
+		evs, _ := n.srv.store.Events(me, 0, 0, 100)
+		for _, ev := range evs {
+			if ev.From == kid && strings.Contains(ev.Text, "All done.") {
+				count++
+			}
+		}
+		return count
+	}
+	for range 3 { // each time it is linked again
+		_, cut := n.connect("pc", "key", hello)
+		n.until("it hears", func() bool { return reports() > 0 })
+		cut()
+	}
+	if got := reports(); got != 1 {
+		t.Errorf("%d reports", got)
+	}
+}

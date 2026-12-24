@@ -471,3 +471,44 @@ func TestAStepOfANewerAppIsKept(t *testing.T) {
 		t.Errorf("%+v", s)
 	}
 }
+
+func (n *net) until(what string, ok func() bool) {
+	n.t.Helper()
+	for end := time.Now().Add(5 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			n.t.Fatal("waited in vain: " + what)
+		}
+	}
+}
+
+// When the reply gets lost, a person sends the message again. It is the same one.
+func TestAMessageSentAgainIsThereOnce(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("phone", "")
+	n.connect("pc", "key", wire.Hello{Accounts: []wire.Account{{ID: "a"}}, Folders: []string{"/x"}})
+	names := []string{"abcdefghij0123456789", "bbbbbbbbbb0123456789", "../../../a/bad/name"}
+	for _, name := range names {
+		for range 2 {
+			if got := n.do("phone", "", "POST", "/api/sessions", map[string]string{"id": name, "computer": pc, "folder": "/x", "account": "a", "text": "one"}); got != 200 {
+				t.Fatal(got)
+			}
+		}
+	}
+	if list := n.srv.store.List(); len(list) != 4 { // a bad name is no name
+		t.Errorf("%d sessions", len(list))
+	}
+	path := "/api/sessions/" + names[0]
+	for range 2 {
+		n.do("phone", "", "POST", path+"/messages", map[string]string{"id": names[1], "text": "two"})
+	}
+	n.do("phone", "", "POST", path+"/messages", map[string]string{"text": "two"})
+	n.do("phone", "", "POST", path+"/messages", map[string]string{"text": "two"})
+	if evs, _ := n.srv.store.Events(names[0], 0, 0, 100); len(evs) != 5 {
+		t.Errorf("%d steps", len(evs))
+	}
+	n.srv.store.Delete(names[0])
+	if got := n.do("phone", "", "POST", "/api/sessions", map[string]string{"id": names[0], "computer": pc, "folder": "/x", "account": "a", "text": "one"}); got != 404 {
+		t.Errorf("a deleted session came back: %d", got)
+	}
+}

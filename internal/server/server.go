@@ -56,7 +56,8 @@ type Server struct {
 	partial   map[string]string // unfinished answers, by session
 	looking   map[string]chan wire.Looked
 
-	leads sync.Mutex // held while a session gives work to another
+	leads   sync.Mutex // held while a session gives work to another
+	reports sync.Mutex // held while one hears that work has ended
 }
 
 // watcher is one open page.
@@ -467,8 +468,12 @@ func clip(s string, n int) string {
 }
 
 func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
-	var q struct{ Computer, Folder, Account, Model, Effort, Place, Text, Role string }
+	var q struct{ ID, Computer, Folder, Account, Model, Effort, Place, Text, Role string }
 	if !read(w, r, maxMessage, &q) {
+		return
+	}
+	if _, err := s.store.Session(q.ID); err == nil { // sent again, because the reply got lost
+		reply(w, map[string]string{"id": q.ID})
 		return
 	}
 	l := s.linkOf(q.Computer)
@@ -502,7 +507,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 	if q.Role != "" {
 		q.Text = s.withRole(l, q.Role, q.Folder, acc.Kind, q.Model, q.Text)
 	}
-	id, evs, err := s.store.Create(wire.Session{Role: q.Role, Place: where, Title: title, Computer: q.Computer, Folder: q.Folder, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own}, q.Text, c.name)
+	id, evs, err := s.store.Create(wire.Session{ID: q.ID, Role: q.Role, Place: where, Title: title, Computer: q.Computer, Folder: q.Folder, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own}, q.Text, c.name)
 	if err != nil {
 		fail(w, err)
 		return
@@ -514,8 +519,8 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 
 func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 	var q struct {
-		Text, Account, Model, Effort string
-		Share                        bool // what an own model saw may go to an outside one
+		ID, Text, Account, Model, Effort string
+		Share                            bool // what an own model saw may go to an outside one
 	}
 	if !read(w, r, maxMessage, &q) {
 		return
@@ -524,6 +529,10 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 	sum, err := s.store.Session(id)
 	if err != nil {
 		fail(w, err)
+		return
+	}
+	if s.store.Said(id, q.ID) { // sent again, because the reply got lost
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	if strings.TrimSpace(q.Text) == "" {
@@ -554,7 +563,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, "this session was private until now; confirm that it may go to an outside model", http.StatusConflict)
 		return
 	}
-	evs, err := s.store.Append(id, wire.Event{Kind: wire.User, ID: store.NewID(), Text: q.Text, By: c.name, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own})
+	evs, err := s.store.Say(id, wire.Event{Kind: wire.User, ID: store.Named(q.ID), Text: q.Text, By: c.name, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own})
 	if err != nil {
 		fail(w, err)
 		return
@@ -860,7 +869,6 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 	if !send([]byte(": hello\n\n")) {
 		return
 	}
-	ended := map[string][]wire.Event{}
 	for _, sum := range s.store.List() {
 		if sum.Computer == c.id && sum.State != wire.Running && sum.Compacting && !slices.Contains(hello.Live, sum.ID) {
 			if evs, err := s.store.Append(sum.ID, wire.Event{Kind: wire.Compacted, Auto: true, Text: "Workmate restarted on this computer"}); err == nil {
@@ -881,14 +889,16 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 			s.clearPartial(sum.ID)
 			s.endFars(sum.ID)
 			s.pushEvents(sum.ID, evs)
-			ended[sum.ID] = evs
 		}
 		s.deliver(sum.ID, s.store.Pending(sum.ID))
 	}
 	// After all of them, because this gives work to a session that leads, and
-	// that may have to go on first with a turn of its own.
-	for id, evs := range ended {
-		s.report(id, evs)
+	// that may have to go on first with a turn of its own. It is also about what
+	// ended while the server or the connection stopped just before the report.
+	for _, sum := range s.store.List() {
+		if sum.Computer == c.id {
+			s.report(sum.ID)
+		}
 	}
 	if hello.Rights != nil {
 		for _, x := range s.cuts.after(c.id, hello.Cut) {
@@ -1052,7 +1062,9 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 			}
 		}
 		s.pushEvents(id, kept)
-		s.report(id, kept)
+		if slices.ContainsFunc(kept, func(ev wire.Event) bool { return ev.Kind == wire.Done || ev.Kind == wire.Stopped }) {
+			s.report(id)
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

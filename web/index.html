@@ -184,8 +184,19 @@ let ses = null;       // the open session: {id, first, last, partial, ...}
 let online = false;
 let adding = 'claude'; // the kind of account in the form
 
+// namely gives a message a name. When the reply gets lost and the same message is
+// sent again, it has the same name, so the server knows it.
+function namely(path, body) {
+  const key = [path, body.computer, body.folder, body.text].join('\n'), list = load('unsure', []).filter(x => x[0] !== key).slice(-4), id = (load('unsure', []).find(x => x[0] === key) || [])[1]
+    || [...crypto.getRandomValues(new Uint8Array(26))].map(n => (n % 32).toString(32)).join('');
+  keep('unsure', [...list, [key, id]]);
+  return {body: {...body, id}, known: () => keep('unsure', load('unsure', []).filter(x => x[0] !== key))};
+}
 async function call(method, path, body) {
+  const once = method === 'POST' && /^\/api\/sessions(\/\w+\/messages)?$/.test(path) && namely(path, body);
+  if (once) body = once.body;
   const r = await fetch(path, {method, headers: method === 'GET' ? {} : {'X-Workmate': '1', 'Content-Type': 'application/json'}, body: body && JSON.stringify(body)});
+  if (once && r.status < 500) once.known();
   if (!r.ok) throw new Error((await r.text()).trim() || r.statusText);
   return r.status === 204 ? null : r.json();
 }

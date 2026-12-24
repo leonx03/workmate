@@ -45,6 +45,9 @@ type session struct {
 	behind  bool             // the agent began something in the background
 	seen    map[string]int64 // highest N per Src
 	gone    bool             // deleted
+	said    []string         // the names of the last messages
+	asked   int64            // when the last message came
+	heard   map[string]int64 // when the last message of another session came, by that session
 }
 
 // Store is a folder of sessions.
@@ -52,6 +55,8 @@ type Store struct {
 	dir string
 	mu  sync.RWMutex
 	all map[string]*session
+
+	creating sync.Mutex // held while a session is made
 
 	// Deleted sessions that their computer did not hear about yet, with that
 	// computer. On disk each is a file that holds only its name.
@@ -168,6 +173,15 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.sum.Title, s.sum.Computer, s.sum.Folder, s.sum.Place = ev.Text, ev.Computer, ev.Folder, ev.Place
 		s.sum.Role, s.sum.Parent = ev.Role, ev.From
 	case wire.User:
+		if s.said = append(s.said, ev.ID); len(s.said) > maxSaid {
+			s.said = slices.Delete(s.said, 0, len(s.said)-maxSaid)
+		}
+		if s.asked = ev.At; ev.From != "" {
+			if s.heard == nil {
+				s.heard = map[string]int64{}
+			}
+			s.heard[ev.From] = ev.At
+		}
 		if ev.Cut == "" { // else it goes on for the same one, and a newer message may wait
 			s.cut = nil
 			if ev.Account != s.sum.Account {
@@ -303,10 +317,78 @@ func CommandID(ev wire.Event) string { return ev.Kind + ":" + ev.ID }
 // NewID makes a random name.
 func NewID() string { return strings.ToLower(rand.Text()) }
 
+// Named returns a name that somebody else made, or a new one if that cannot be
+// one of a session or a message.
+func Named(id string) string {
+	if goodID.MatchString(id) {
+		return id
+	}
+	return NewID()
+}
+
+const maxSaid = 50
+
+// Said reports whether a session has a message with this name. When the reply to
+// a message gets lost, the same one can be sent once more.
+func (s *Store) Said(id, message string) bool {
+	ses, err := s.get(id)
+	if err != nil {
+		return false
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return slices.Contains(ses.said, message)
+}
+
+// Say stores a message, unless the session has it already.
+func (s *Store) Say(id string, ev wire.Event) ([]wire.Event, error) {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil, err
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if slices.Contains(ses.said, ev.ID) {
+		return nil, nil
+	}
+	return ses.addLocked([]wire.Event{ev})
+}
+
+// Unheard reports whether the session that gave this one work did not hear of
+// it since.
+func (s *Store) Unheard(id string) bool {
+	ses, err := s.get(id)
+	if err != nil {
+		return false
+	}
+	ses.mu.Lock()
+	asker, asked := ses.sum.Asker, ses.asked
+	ses.mu.Unlock()
+	lead, err := s.get(asker)
+	if err != nil {
+		return false
+	}
+	lead.mu.Lock()
+	defer lead.mu.Unlock()
+	return lead.heard[id] < asked
+}
+
 // Create starts a session with its first message. Of row, the title, the place
-// where it runs and the model count.
+// where it runs and the model count. If it has a name, and there is a session
+// with that already, nothing happens.
 func (s *Store) Create(row wire.Session, text, by string) (string, []wire.Event, error) {
-	id := NewID()
+	s.creating.Lock()
+	defer s.creating.Unlock()
+	id := Named(row.ID)
+	s.mu.RLock()
+	there := s.all[id] != nil
+	_, gone := s.gone[id]
+	s.mu.RUnlock()
+	if gone {
+		return "", nil, ErrUnknown
+	} else if there {
+		return id, nil, nil
+	}
 	ses := fresh(filepath.Join(s.dir, id+".jsonl"), id)
 	evs, err := ses.add([]wire.Event{
 		{Kind: wire.Created, Text: row.Title, Computer: row.Computer, Folder: row.Folder, Place: row.Place, Role: row.Role, From: row.Parent},

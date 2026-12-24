@@ -447,15 +447,16 @@ func taskList(list []wire.Task) string {
 	return out
 }
 
-// report tells a leading session that work it gave out has ended. A person who
-// writes in that session in between gets the answer alone.
-func (s *Server) report(id string, evs []wire.Event) {
-	i := slices.IndexFunc(evs, func(ev wire.Event) bool { return ev.Kind == wire.Done || ev.Kind == wire.Stopped })
-	if i < 0 {
-		return
-	}
+// report tells a leading session, once, that work it gave out has ended. A
+// person who writes in that session in between gets the answer alone.
+func (s *Server) report(id string) {
 	x, err := s.store.Session(id)
 	if err != nil || x.Asker == "" || x.State == wire.Running || x.State == wire.Asking {
+		return
+	}
+	s.reports.Lock()
+	defer s.reports.Unlock()
+	if !s.store.Unheard(id) {
 		return
 	}
 	me, err := s.store.Session(x.Asker)
