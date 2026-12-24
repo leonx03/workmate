@@ -520,17 +520,18 @@ function ended([kind, lines]) {
 }
 // spaced makes spaces of tabs, but not in code: there a tab can matter.
 function spaced(text) {
-  let sign = '', deep = 0;
+  let sign = '', deep = 0, quote;
   return text.split('\n').map(l => {
+    if (sign && !quote.test(l)) sign = ''; // the quote around the code is over
     if (sign) {
-      const end = l.replace(/^[ >]*/, '').trim();
+      const end = l.replace(quote, '').trim();
       if (end.startsWith(sign) && !end.replaceAll(sign[0], '')) sign = '';
       while (/^ *\t/.test(l) && l.search(/[^ ]/) < deep) l = l.replace('\t', '    ');
       return l;
     }
     l = l.replaceAll('\t', '    ');
     const f = /^((?: *(?:>|[-*+] |\d{1,9}[.)] )){0,9} *)(`{3,}|~{3,})[^`]*$/.exec(l);
-    if (f) { deep = f[1].length; sign = f[2] }
+    if (f) { deep = f[1].length; sign = f[2]; quote = new RegExp(`^(?: *>){${f[1].split('>').length - 1}}`) }
     return l;
   });
 }

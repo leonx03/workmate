@@ -194,8 +194,8 @@ const bin = text => async p => { await p.getByRole('button', {name: / this folde
 const lots = {files: 48211, bytes: 2.4e9, more: true, rules: 2, sessions: ['s1', 's2', 's3'], unsafe: [{path: shop, changed: 3, commits: 12}, {path: deep, commits: 1, alone: true}, {path: deep + '\\other', problem: 'Workmate could not see whether everything in it is on GitHub'}]};
 const toGitHub = p => p.getByRole('heading', {name: 'GitHub'}).evaluate(e => e.scrollIntoView());
 // Blocks of code as an agent writes them, and what each has to give when copied.
-const copies = ['npm run build', 'build:\n\tgo build ./...\n\n    echo "a line that is much too long for a phone, and also for most windows, so that it has to scroll inside its own block"  ', 'if (a) {\n  b();\n}', '\tone\n  two', 'quoted'];
-const code = 'Run `npm ci` first:\n\n```\n' + copies[0] + '\n```\n\nThen this one:\n\n```makefile\n' + copies[1] + '\n```\n\n- In a list:\n\n  ```js\n' + copies[2].replace(/^/gm, '  ') + '\n  ```\n- With a tab:\n  ```\n' + copies[3].replace(/^/gm, '  ') + '\n  ```\n\n> ```\n> ' + copies[4] + '\n> ```\n';
+const copies = ['npm run build', 'build:\n\tgo build ./...\n\n    echo "a line that is much too long for a phone, and also for most windows, so that it has to scroll inside its own block"  ', 'if (a) {\n  b();\n}', '\tone\n  two', 'quoted', 'A quote:\n> ```\n\tone', 'all:\n\ttwo', 'never closed', 'all:\n\tthree'];
+const code = 'Run `npm ci` first:\n\n```\n' + copies[0] + '\n```\n\nThen this one:\n\n```makefile\n' + copies[1] + '\n```\n\n- In a list:\n\n  ```js\n' + copies[2].replace(/^/gm, '  ') + '\n  ```\n- With a tab:\n  ```\n' + copies[3].replace(/^/gm, '  ') + '\n  ```\n\n> ```\n> ' + copies[4] + '\n> ```\n\n```md\n' + copies[5] + '\n```\n\n```makefile\n' + copies[6] + '\n```\n\n> ```\n> ' + copies[7] + '\n\n```makefile\n' + copies[8] + '\n```\n';
 const states = {
   'list': {},
   'list-empty': {data: d => { d.state.sessions = [] }},
