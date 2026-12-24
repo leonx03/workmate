@@ -179,20 +179,45 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 			return
 		}
 		real := a.realModel(ctx, job.Account, c.Model)
-		a.works.change(c.Session, func(w *work) {
+		turn := func(w *work) {
 			if w.Account != c.Account || w.Real != real {
 				w.Out = ""
 			}
 			w.Folder, w.Account, w.Place, w.Model, w.Real = c.Folder, c.Account, c.Place, c.Model, real
-		})
-		if err := a.letIn(ctx, c.Session); err != nil && life.Err() != nil {
+		}
+		a.held.changes(c.Session, job.Message, turn)
+		then := func() work { // the session as it is in the turn of this message
+			w := a.works.get(c.Session)
+			turn(&w)
+			return w
+		}
+		// An agent at work goes by what is in the session, so before the turn
+		// that only changes when no agent is left.
+		change := func() bool {
+			w := a.works.get(c.Session)
+			same := w.Folder == c.Folder && w.Account == c.Account && w.Place == c.Place && w.Model == c.Model && w.Real == real
+			if !same && !a.opt.Agent.Leave(ctx, c.Session) {
+				return false
+			}
+			a.works.change(c.Session, turn)
+			return true
+		}
+		if !a.opt.Agent.Has(c.Session, c.Account) && !change() {
+			if ctx.Err() != nil {
+				halted()
+			} else {
+				a.refuse(c.Session, job.Message, agent.ErrOther.Error())
+			}
+			return
+		}
+		if err := a.letIn(ctx, c.Session, then()); err != nil && life.Err() != nil {
 			halted()
 			return
 		} else if err != nil {
 			a.refuse(c.Session, job.Message, err.Error())
 			return
 		}
-		if a.mayDesk(a.works.get(c.Session)) == nil {
+		if a.mayDesk(then()) == nil {
 			job.Tools = append(slices.Clone(job.Tools), deskTool)
 		}
 		var b *box.Box
@@ -207,6 +232,7 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 			defer letGo()
 		}
 		if err == nil && !a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
+			change() // a new agent starts with it; one at work refuses the message below
 			if err := a.waitForRoom(ctx, c.Session, c.Place != wire.Direct); err != nil {
 				halted()
 				return
@@ -224,7 +250,7 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 					job.Hidden = append(job.Hidden, filepath.Join(job.Folder, rel))
 				}
 			}
-			job.Hidden = append(job.Hidden, a.hiddenCopies(c.Session)...)
+			job.Hidden = append(job.Hidden, a.hiddenCopies(then())...)
 		} else if job.Account.Kind != wire.Own && !job.Account.Sandbox {
 			err = errors.New(job.Account.Name + " did not sign in for the sandbox of this computer yet. Open Workmate there, choose Settings, and then Sign in for the sandbox")
 		} else if !a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
@@ -233,6 +259,8 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 			err = running.Give(ctx, job.Files)
 		}
 		if err == nil && job.Boxed && len(c.Files) > 0 && b == nil && a.boxOf(c.Session) == nil { // it stopped just now
+			letGo()
+			change()
 			b, job.Folder, err = a.openBox(ctx, c, job)
 		}
 		if err == nil {
@@ -252,7 +280,7 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 		}
 		if err == nil {
 			if err = ctx.Err(); err == nil {
-				err = may(a.Config().Folders, a.works.get(c.Session))
+				err = may(a.Config().Folders, then())
 			}
 		}
 		if b != nil {
@@ -268,6 +296,7 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 		if err == nil {
 			err = give(job, c.Text)
 			if errors.Is(err, agent.ErrNoBox) { // it stopped just now
+				change()
 				if b, job.Folder, err = a.openBox(ctx, c, job); err == nil {
 					job.Box = b
 					err = give(job, c.Text)

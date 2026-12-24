@@ -1046,3 +1046,31 @@ func TestNothingAsksTheWindowAfterQuit(t *testing.T) {
 		t.Errorf("the window was asked %d times", n)
 	}
 }
+
+// TestAnotherModelGetsTheTool: which tools an agent has goes by the model of the
+// message that comes, and not by the one before it.
+func TestAnotherModelGetsTheTool(t *testing.T) {
+	k := models(t)
+	starts, self := filepath.Join(k.dir, "starts"), k.app.opt.Agent.Claude
+	k.app.opt.Agent.Claude = filepath.Join(k.dir, "claude")
+	put1(t, k.app.opt.Agent.Claude, "#!/bin/sh\ncase \"$*\" in *mcp-config*) echo start >>'"+starts+"';; esac\nexec '"+self+"' \"$@\"\n")
+	os.Chmod(k.app.opt.Agent.Claude, 0o700)
+	k.app.mu.Lock()
+	k.app.opt.Desk = &madeUp{}
+	k.app.usage["c"].Models[0].Images = wire.No
+	k.app.mu.Unlock()
+	k.app.keep(func(c *Config) { c.Desk = true })
+	if err := k.app.Change("me", true, false, wire.Change{Folder: filepath.Join(k.dir, "work"), Account: "c", What: wire.Desk, To: wire.Asks}); err != nil {
+		t.Fatal(err)
+	}
+	k.begin("answer one")
+	eventually(t, "the first is answered", func() bool { return k.count(wire.Done) == 1 && len(k.app.preparing()) == 0 })
+	k.sends("two", "c", "other", "answer two")
+	eventually(t, "the second is answered", func() bool { return k.count(wire.Done) == 2 })
+	if err := k.app.mayDesk(k.app.works.get(k.id)); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(starts); strings.Count(string(b), "start") != 2 {
+		t.Errorf("no new agent, that has the tool: %q", b)
+	}
+}

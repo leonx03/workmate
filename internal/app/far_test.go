@@ -362,6 +362,8 @@ func TestUseOwnComputer(t *testing.T) {
 	if a.works.get(s).Out == "" {
 		t.Error("the yes is not kept")
 	}
+	a.opt.Agent.Renew(s, "another account goes on") // only one at a time is at work
+	eventually(t, "the first agent is gone", func() bool { return !a.opt.Agent.Working(s) })
 	a.works.change(s, func(w *work) { w.Place = wire.Direct })
 	a.do(t.Context(), wire.Command{Type: wire.User, Session: s, ID: "two", Folder: shop, Place: wire.Direct, Account: "o", Text: "go on"})
 	eventually(t, "another account", func() bool { return a.works.get(s).Account == "o" })
