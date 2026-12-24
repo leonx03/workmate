@@ -97,7 +97,7 @@ func (a *App) Window(d Desktop) http.Handler {
 	mux.HandleFunc("GET /app/status", func(w http.ResponseWriter, r *http.Request) {
 		cfg := a.Config()
 		json.NewEncoder(w).Encode(map[string]any{"server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "folders": cfg.Folders, "sandbox": a.sandboxState(), "vpn": a.vpnState(), "repos": a.repoState(), "git": a.withGit(),
-			"link": a.LinkState(), "login": d.LoginURL() != "", "accounts": a.accounts(), "starts": a.starts(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())})
+			"link": a.LinkState(), "problem": a.LinkProblem(), "login": d.LoginURL() != "", "accounts": a.accounts(), "starts": a.starts(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())})
 	})
 	mux.HandleFunc("POST /app/accounts", func(w http.ResponseWriter, r *http.Request) {
 		var q struct {

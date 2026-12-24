@@ -1,0 +1,145 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// Problem says why there is no connection to the server.
+type Problem struct {
+	Text  string `json:"text"`  // the cause and what to do, for a person
+	At    int64  `json:"at"`    // when it last went wrong
+	Since int64  `json:"since"` // how long there is no connection
+}
+
+// badStatus is an answer of the server that is not what was asked for.
+type badStatus int
+
+func (s badStatus) Error() string { return fmt.Sprint("server: status ", int(s)) }
+
+func (a *App) setLink(s string) {
+	a.mu.Lock()
+	was := a.link
+	a.link = s
+	if s != Connecting {
+		a.problem = nil
+	} else if was != Connecting {
+		a.down = time.Now()
+	}
+	a.mu.Unlock()
+	if was != s {
+		a.journal.write(map[string]string{Connecting: "link down", Waiting: "waits for approval", Linked: "link up"}[s])
+	}
+}
+
+// LinkState says how the connection is doing.
+func (a *App) LinkState() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.link
+}
+
+// LinkProblem says what went wrong last, while there is no connection.
+func (a *App) LinkProblem() *Problem {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.problem
+}
+
+// afresh forgets what went wrong, because the app now tries something else.
+func (a *App) afresh() {
+	a.mu.Lock()
+	a.problem, a.down = nil, time.Now()
+	a.mu.Unlock()
+}
+
+// failed keeps why the server could not be reached.
+func (a *App) failed(err error) {
+	state := ""
+	if a.opt.Network != nil {
+		state = a.opt.Network()
+	}
+	text := cause(err, state, a.Config().Server)
+	a.mu.Lock()
+	if a.link != Connecting {
+		a.mu.Unlock()
+		return
+	}
+	news := a.problem == nil || a.problem.Text != text
+	a.problem = &Problem{Text: text, At: time.Now().UnixMilli(), Since: a.down.UnixMilli()}
+	a.mu.Unlock()
+	if news {
+		a.journal.write("error: " + text)
+	}
+}
+
+// cause puts an error in plain words, and says no more than what is known. The
+// error itself stays out of it: it can hold the whole address that was asked
+// for, with what this computer tells the server.
+func cause(err error, network, server string) string {
+	switch network {
+	case "", "Running":
+	case "NeedsLogin":
+		return "This computer is not signed in to Tailscale. Sign in to reach your server."
+	case "NeedsMachineAuth":
+		return "This computer waits for approval in Tailscale. Approve it in the list of machines there."
+	default:
+		return "This computer is not on your Tailscale network yet. Check its internet connection."
+	}
+	var status badStatus
+	var name *net.DNSError
+	var wait net.Error
+	var words *json.SyntaxError
+	switch {
+	case errors.As(err, &status):
+		return fmt.Sprintf("The server answers with an error (%d). Look at the log of the server, or restart it.", int(status))
+	case errors.As(err, &words):
+		return fmt.Sprintf("Something answers as %q, but not as a Workmate server. Check the name of the server in Settings.", server)
+	case errors.As(err, &name) && name.IsNotFound:
+		return fmt.Sprintf("The name %q is not found. Check the name of the server in Settings, and the internet connection of this computer.", server)
+	case errors.As(err, &name):
+		return fmt.Sprintf("The name %q could not be looked up. Check the internet connection of this computer.", server)
+	// The network of Tailscale's library only has words for these two.
+	case errors.Is(err, syscall.ECONNREFUSED), strings.Contains(err.Error(), "connection was refused"):
+		return "The computer of the server is on, but refuses the connection. Check that the Workmate server runs there."
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled), errors.As(err, &wait) && wait.Timeout(), strings.Contains(err.Error(), "operation timed out"):
+		return "The server does not answer. Check that its computer is on and the Workmate server runs there, and that this computer has internet."
+	}
+	return "The connection to the server failed. Check that the Workmate server runs, and that this computer has internet."
+}
+
+// logSize is how large the log may get. The one before it stays beside it.
+const logSize = 128 << 10
+
+// journal is a small log for when something is wrong: start, stop, the
+// connection and its errors. Nothing of a conversation, and no keys.
+type journal struct {
+	mu   sync.Mutex
+	path string
+}
+
+func (j *journal) write(text string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	line := time.Now().Format(time.RFC3339) + " " + strings.ReplaceAll(text, "\n", " ") + "\n"
+	if st, err := os.Stat(j.path); err == nil && st.Size()+int64(len(line)) > logSize {
+		if os.Rename(j.path, strings.TrimSuffix(j.path, filepath.Ext(j.path))+".old.log") != nil {
+			os.Truncate(j.path, 0) // rather empty than without end
+		}
+	}
+	f, err := os.OpenFile(j.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return // the app works without it
+	}
+	defer f.Close()
+	f.WriteString(line)
+}

@@ -179,6 +179,8 @@ const crew = (...own) => d => {
 const crewTalk = [['user', {text: 'Fix the order button, and see why the start page is slow'}], ['text', {text: 'I start a thread for each.'}],
   ...[['c1', 's1'], ['c2', 's3'], ['c3', 'gone']].flatMap(([id, to]) => [['tool', {id, tool: 'mcp__workmate__start_session', text: 'a title', detail: 'task: the whole message'}], ['result', {id, ok: true, text: `Started as ${to}. You get a message when it is finished, so do not wait or look for it in this turn.`}]]),
   ['text', {text: 'Both are at work. I tell you when there is something for you to decide.'}], ['done', {ms: 21000}]];
+const silent = 'The server does not answer. Check that its computer is on and the Workmate server runs there, and that this computer has internet.';
+const lost = (text, seconds) => d => { d.lost = true; d.app.link = 'connecting'; if (text) d.app.problem = {text, at: NOW, since: NOW - seconds * 1000} };
 const other = async p => {
   await press(/ ▾$/)(p); const list = p.getByRole('dialog');
   await list.locator('summary', {hasText: 'Local'}).click(); await list.getByRole('button', {name: 'own-model'}).click();
@@ -443,6 +445,14 @@ const states = {
     if (await p.getByLabel('For which folder').inputValue() !== 'work/clients/webshop') throw new Error('the instructions are for another folder');
     await p.getByRole('button', {name: 'Back', exact: true}).click(); await p.getByRole('heading', {name: 'Settings of webshop'}).waitFor();
   }},
+  // Without a link: first only that it connects, later why not.
+  'link-connecting': {on: 'window', data: lost('', 3), act: p => p.getByText('Connecting to workmate…').waitFor()},
+  'link-silent-early': {on: 'window', data: lost(silent, 9), act: async p => { await p.getByText('Connecting to workmate…').waitFor(); if (await p.getByText('does not answer').count()) throw new Error('it gives a cause too early') }},
+  'link-silent': {on: 'window', data: lost(silent, 40), act: p => p.getByText('does not answer').waitFor()},
+  'link-silent-narrow': {on: 'window', width: 360, data: lost(silent, 40), act: p => p.getByText('does not answer').waitFor()},
+  'link-name': {on: 'window', data: lost('The name "a-server-with-a-name-that-is-really-too-long-for-a-small-window" is not found. Check the name of the server in Settings, and the internet connection of this computer.', 40), act: p => p.getByText('is not found').waitFor()},
+  'link-refused': {on: 'window', at: 'settings', data: lost('The computer of the server is on, but refuses the connection. Check that the Workmate server runs there.', 40), act: p => p.getByText('refuses the connection').waitFor()},
+  'link-sign-in': {on: 'window', data: d => { lost('This computer is not signed in to Tailscale. Sign in to reach your server.', 40)(d); d.app.login = true }, act: p => p.getByRole('button', {name: 'Sign in', exact: true}).waitFor()},
   'settings': {at: 'settings'},
   'settings-empty': {at: 'settings', data: d => { d.app.folders = []; d.app.accounts = []; d.app.github = false; d.app.sandbox = {}; for (const c of d.state.computers) c.accounts = c.rights = [] }},
   'settings-own-rules': {at: 'settings', on: 'window', act: to('Own rules for a folder')},
@@ -596,8 +606,9 @@ function rules(touch) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, contents}) {
+function stand({lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, contents}) {
   if (self !== top) return;
+  if (lost) localStorage.setItem('state', JSON.stringify(state)); // what the window still has from before
   const live = `event: state\ndata: ${JSON.stringify(state)}\n\n`, answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
   // After the steps of the open session comes what is not finished yet.
   let line = 0, last = '';
@@ -617,6 +628,7 @@ function stand({split, drafts, versions, report, fleet, me, app, state, setup, e
     if (at === '/app/folder/delete' && opts?.method === 'POST' && contents?.problem) return new Response(contents.problem, {status: 400});
     if (at === '/app/notes') return answer(app.changed ? drafts : []);
     if (at === '/api/notes') return answer({notes: state.notes, versions});
+    if (at === '/app/live' && lost) return new Response('the server cannot be reached', {status: 502});
     if (at === '/app/live') { last = rest(url); return answer({id: String(++line)}) }
     if (at.startsWith('/app/live/')) return heard.has(at) ? new Promise(() => {}) : (heard.add(at), new Response(live + last));
     if (at === '/api/folders') {
@@ -649,7 +661,7 @@ function stand({split, drafts, versions, report, fleet, me, app, state, setup, e
       await p.addInitScript(stand, d);
       await p.addInitScript(x => self === top && localStorage.setItem('pick', JSON.stringify(x)), s.pick || {account: 'auto:claude', model: 'm1', effort: 'high'});
       await p.goto('http://workmate.example/#' + (s.at || ''));
-      await p.locator('#note').waitFor({state: d.me.waiting ? 'visible' : 'hidden'});
+      await p.locator('#note').waitFor({state: d.me.waiting || d.lost ? 'visible' : 'hidden'});
       if (s.at?.startsWith('s/')) await p.locator('#log .u, #log .ln').first().waitFor();
       if (/^d(\/|iag)/.test(s.at || '')) await p.getByText('Measuring…').waitFor({state: 'detached'});
       if (s.at?.startsWith('note/')) await p.getByRole('textbox', {name: 'Text', exact: true}).waitFor();

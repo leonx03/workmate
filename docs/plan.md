@@ -79,6 +79,10 @@ There are no passwords or codes to copy. Workmate carries its own connection thr
 
 The server knows each app by its own network identity and an own key made at the first start. Removing a computer in the settings makes that key worthless.
 
+**Without a connection** the window says so, and after 15 seconds also why, as far as the app can know, and what to do: not signed in to Tailscale or not approved there, the name is not found, no answer, refused, or an error from the server. It does not guess: a computer that is off and a server that hangs both give no answer. The app keeps trying each second, and gives each try 10 seconds for the first answer. The last error and its time stay in `/app/status` until there is a link again.
+
+The app also keeps `workmate.log` in its data folder: start, stop, link up and down, and each new error. At 128 KB it becomes `workmate.old.log`, in the place of the one before, and a new one begins. It holds no text of conversations, no keys and no addresses that were asked for.
+
 ## Linking folders
 
 **One work folder.** At the first start you choose one folder for all your work, on the disk that you want. Workmate shows [the folders in it](#folders-and-groups-in-the-list), and a session can start in each of them. Workmate only knows that folder and, from before, folders that were linked one by one. Linking more of those is out of sight for now; the code for it stays, for folders on other computers. If you choose another work folder, the rights move along, and sessions in the old one stop. A whole disk or your home folder can be linked too. What holds sign-ins or keys cannot, and [stays closed](#reading) inside a larger folder.

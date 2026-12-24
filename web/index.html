@@ -1987,11 +1987,13 @@ async function whoami() {
 }
 // An answer that was asked for earlier can come in later. It is older, so it does not count.
 let appAsked = 0, appNewest = 0;
-async function askApp() { const old = JSON.stringify(app), n = ++appAsked; try { const x = await call('GET', '/app/status'); if (n > appNewest) { appNewest = n; app = x } } catch {} showLink(); if (old !== JSON.stringify(app) && setting() && !typing()) redraw() }
+const appSays = () => JSON.stringify({...app, problem: null}); // the time in it is new at each try
+async function askApp() { const old = appSays(), n = ++appAsked; try { const x = await call('GET', '/app/status'); if (n > appNewest) { appNewest = n; app = x } } catch {} showLink(); if (old !== appSays() && setting() && !typing()) redraw() }
 function showLink() {
   if (APP && app && app.login) { note('', true); const n = $('note'); n.replaceChildren('Sign in to Tailscale once to reach your server. ', el('button', {class: 'b', onclick: () => call('POST', '/app/login')}, 'Sign in')); n.hidden = false; return }
   if (APP && app && app.link === 'waiting') return note(`Almost there. Open Workmate on a linked phone and choose Link for "${app.name}".`, true);
   if (me.waiting) return note('Waiting for approval…', true);
+  if (!online && app?.problem && Date.now() - app.problem.since > 15000) return note(app.problem.text, true);
   if (!online) return note(APP && app ? `Connecting to ${app.server}…` : 'Connecting…', true);
   note('', true);
 }
