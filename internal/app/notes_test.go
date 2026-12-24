@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -133,8 +134,8 @@ func TestACoordinatorKnowsItsRole(t *testing.T) {
 	if text != "go" || !strings.HasPrefix(brief, role) || strings.Count(brief, role) != 1 {
 		t.Errorf("without notes: %q\n%s", text, brief)
 	}
-	for _, x := range []string{"", wire.Manager} {
-		if text, brief, _ := give(wire.Command{Session: "x" + x, Role: x, Text: "go"}); text != "go" || strings.Contains(brief, "coordinator") {
+	for x, says := range map[string]string{"": "", wire.Manager: "You are a manager in Workmate"} {
+		if text, brief, _ := give(wire.Command{Session: "x" + x, Role: x, Text: "go"}); text != "go" || !strings.HasPrefix(brief, says) || strings.Contains(brief, role) || (x == "") != !strings.Contains(brief, "manager") {
 			t.Errorf("a session with the role %q: %q\n%s", x, text, brief)
 		}
 	}
@@ -159,8 +160,8 @@ func TestACoordinatorKnowsItsRole(t *testing.T) {
 	}
 }
 
-// The text on the role names only tools that a coordinator has, and its model
-// sees what each of those is for from the start.
+// The text on a role names only tools that come with it. The model of a coordinator
+// sees what each of those is for from the start, and that of a manager its list.
 func TestTheToolsOfACoordinatorAlwaysShow(t *testing.T) {
 	has := map[string]bool{}
 	for _, x := range leadTools(wire.Coordinator) {
@@ -168,14 +169,39 @@ func TestTheToolsOfACoordinatorAlwaysShow(t *testing.T) {
 			t.Errorf("%s does not always show", x.Name)
 		}
 	}
-	for _, name := range regexp.MustCompile(`[a-z]+_[a-z_]+`).FindAllString(leadNote, -1) {
-		if !has[name] {
-			t.Errorf("the text on the role names %s, which is not there", name)
+	names := func(note string) {
+		t.Helper()
+		for _, name := range regexp.MustCompile(`[a-z]+_[a-z_]+`).FindAllString(note, -1) {
+			if !has[name] {
+				t.Errorf("the text on the role names %s, which is not there", name)
+			}
 		}
 	}
+	names(roleNote(wire.Coordinator))
+	clear(has)
 	for _, x := range append(leadTools(wire.Manager), tools...) {
-		if x.Always {
-			t.Errorf("%s always shows, and is not only of a coordinator", x.Name)
+		if has[x.Name] = true; x.Always != (x.Name == keeping.Name) {
+			t.Errorf("%s of a manager always shows: %v", x.Name, x.Always)
+		}
+	}
+	names(roleNote(wire.Manager))
+}
+
+// Only a coordinator can start a manager, and its tool says what does not make one:
+// a model that only names one in the task gets an ordinary session.
+func TestOnlyACoordinatorHasTheRole(t *testing.T) {
+	for role, want := range map[string]bool{wire.Coordinator: true, wire.Manager: false} {
+		for _, x := range leadTools(role) {
+			if x.Name != "start_session" {
+				continue
+			}
+			field, has := x.Input["properties"].(map[string]any)["role"].(map[string]any)
+			if has != want || strings.Contains(x.Description, "Only role makes a manager") != want {
+				t.Errorf("%s: %+v", role, x)
+			}
+			if want && !slices.Equal(field["enum"].([]string), []string{wire.Manager}) {
+				t.Errorf("the choices: %v", field)
+			}
 		}
 	}
 }
