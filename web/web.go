@@ -19,10 +19,21 @@ var index []byte
 //go:embed icon.svg
 var iconSVG []byte
 
+// For a phone, which cuts its own shape out of it.
+//
 //go:embed icon.png
 var iconPNG []byte
 
-const manifest = `{"name":"Workmate","short_name":"Workmate","start_url":"/","display":"standalone","background_color":"#0b2227","theme_color":"#0b2227","icons":[{"src":"/icon.png","sizes":"512x512","type":"image/png","purpose":"any maskable"},{"src":"/icon.svg","sizes":"any","type":"image/svg+xml"}]}`
+//go:embed icon-192.png
+var icon192 []byte
+
+//go:embed icon-512.png
+var icon512 []byte
+
+// What Chrome on Android asks before it installs the page as an app: a name, a
+// start_url, display, and icons of 192 and 512 pixels, all on https. It needs no
+// service worker.
+const manifest = `{"id":"/","name":"Workmate","short_name":"Workmate","start_url":"/","scope":"/","display":"standalone","background_color":"#0b2227","theme_color":"#0b2227","icons":[{"src":"/icon-192.png","sizes":"192x192","type":"image/png"},{"src":"/icon-512.png","sizes":"512x512","type":"image/png"},{"src":"/icon.png","sizes":"512x512","type":"image/png","purpose":"maskable"},{"src":"/icon.svg","sizes":"any","type":"image/svg+xml"}]}`
 
 var inline = regexp.MustCompile(`(?s)<(script|style)>(.*?)</(?:script|style)>`)
 
@@ -65,6 +76,8 @@ func Handler(app bool) http.Handler {
 		"/":                     pack("text/html; charset=utf-8", html),
 		"/icon.svg":             pack("image/svg+xml", iconSVG),
 		"/icon.png":             pack("image/png", iconPNG),
+		"/icon-192.png":         pack("image/png", icon192),
+		"/icon-512.png":         pack("image/png", icon512),
 		"/manifest.webmanifest": pack("application/manifest+json", []byte(manifest)),
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
