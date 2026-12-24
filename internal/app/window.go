@@ -79,7 +79,7 @@ func (a *App) Window(d Desktop) http.Handler {
 			} else if !a.answered(m[1], q.ID, q.OK, true) {
 				http.Error(w, "this question is not open on this computer; answer it on a phone, or in the window of the computer it is about", http.StatusConflict)
 			} else {
-				a.outbox.add(m[1], wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, Keep: q.Keep, By: a.Config().Name, At: time.Now().UnixMilli()})
+				a.record(m[1], wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, Keep: q.Keep, By: a.Config().Name, At: time.Now().UnixMilli()})
 				w.WriteHeader(http.StatusNoContent)
 			}
 			return
@@ -96,7 +96,7 @@ func (a *App) Window(d Desktop) http.Handler {
 	}
 	mux.HandleFunc("GET /app/status", func(w http.ResponseWriter, r *http.Request) {
 		cfg := a.Config()
-		json.NewEncoder(w).Encode(map[string]any{"server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "folders": cfg.Folders, "sandbox": a.sandboxState(), "vpn": a.vpnState(), "repos": a.repoState(), "git": a.withGit(),
+		json.NewEncoder(w).Encode(map[string]any{"page": web.Page, "server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "folders": cfg.Folders, "sandbox": a.sandboxState(), "vpn": a.vpnState(), "repos": a.repoState(), "git": a.withGit(),
 			"link": a.LinkState(), "working": a.working(), "problem": a.LinkProblem(), "login": d.LoginURL() != "", "accounts": a.accounts(), "starts": a.starts(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())})
 	})
 	mux.HandleFunc("POST /app/accounts", func(w http.ResponseWriter, r *http.Request) {

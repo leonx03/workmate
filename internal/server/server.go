@@ -58,7 +58,8 @@ type Server struct {
 	partial   map[string]string // unfinished answers, by session
 	looking   map[string]chan wire.Looked
 
-	leads sync.Mutex // held while a session gives work to another
+	leads   sync.Mutex // held while a session gives work to another
+	reports sync.Mutex // held while one hears that work has ended
 }
 
 // watcher is one open page.
@@ -140,6 +141,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/sessions", s.viewer(s.create))
 	s.mux.HandleFunc("POST /api/sessions/{id}/messages", s.viewer(s.message))
 	s.mux.HandleFunc("POST /api/sessions/{id}/answer", s.viewer(s.answer))
+	s.mux.HandleFunc("POST /api/sessions/{id}/go-on", s.viewer(s.goOn))
 	s.mux.HandleFunc("POST /api/sessions/{id}/compact", s.viewer(s.compact))
 	s.mux.HandleFunc("POST /api/computers/{id}/accounts/{account}/run", s.viewer(s.runServer))
 	s.mux.HandleFunc("POST /api/rooms", s.viewer(s.setRoom))
@@ -296,7 +298,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	reply(w, map[string]any{"id": c.id, "name": c.name, "waiting": err != nil, "mayApprove": c.mayApprove, "version": Version()})
+	reply(w, map[string]any{"id": c.id, "name": c.name, "waiting": err != nil, "mayApprove": c.mayApprove, "version": Version(), "page": web.Page})
 }
 
 // ---- What the page asks ----
@@ -491,10 +493,14 @@ func clip(s string, n int) string {
 
 func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 	var q struct {
-		Computer, Folder, Account, Model, Effort, Place, Text, Role string
-		Files                                                       []string // that the device brought
+		ID, Computer, Folder, Account, Model, Effort, Place, Text, Role string
+		Files                                                           []string // that the device brought
 	}
 	if !read(w, r, maxMessage, &q) {
+		return
+	}
+	if _, err := s.store.Session(q.ID); err == nil { // sent again, because the reply got lost
+		reply(w, map[string]string{"id": q.ID})
 		return
 	}
 	l := s.linkOf(q.Computer)
@@ -532,7 +538,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 	if q.Role != "" {
 		q.Text = s.withRole(l, q.Role, q.Folder, acc.Kind, q.Model, q.Text)
 	}
-	id := store.NewID()
+	id := store.Named(q.ID)
 	if !s.giveFiles(w, id, files) {
 		return
 	}
@@ -542,6 +548,9 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 		fail(w, err)
 		return
 	}
+	if evs == nil { // it came twice at the same time
+		s.dropFiles(files)
+	}
 	s.pushEvents(id, evs)
 	s.deliver(id, evs)
 	reply(w, map[string]string{"id": id})
@@ -549,9 +558,9 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 
 func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 	var q struct {
-		Text, Account, Model, Effort string
-		Share                        bool     // what an own model saw may go to an outside one
-		Files                        []string // that the device brought
+		ID, Text, Account, Model, Effort string
+		Share                            bool     // what an own model saw may go to an outside one
+		Files                            []string // that the device brought
 	}
 	if !read(w, r, maxMessage, &q) {
 		return
@@ -560,6 +569,10 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 	sum, err := s.store.Session(id)
 	if err != nil {
 		fail(w, err)
+		return
+	}
+	if s.store.Said(id, q.ID) { // sent again, because the reply got lost
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	if strings.TrimSpace(q.Text) == "" && len(q.Files) == 0 {
@@ -598,9 +611,37 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 	if !ok || !s.giveFiles(w, id, files) {
 		return
 	}
-	evs, err := s.store.Append(id, wire.Event{Kind: wire.User, ID: store.NewID(), Text: q.Text, Files: inMessage(files), By: c.name, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own})
+	evs, err := s.store.Say(id, wire.Event{Kind: wire.User, ID: store.Named(q.ID), Text: q.Text, Files: inMessage(files), By: c.name, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own})
 	if err != nil {
 		s.dropFiles(files)
+		fail(w, err)
+		return
+	}
+	if evs == nil { // it came twice at the same time
+		s.dropFiles(files)
+	}
+	s.pushEvents(id, evs)
+	s.deliver(id, evs)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// goOn lets a turn that was cut off go on.
+func (s *Server) goOn(w http.ResponseWriter, r *http.Request, c caller) {
+	id := r.PathValue("id")
+	sum, err := s.store.Session(id)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if s.linkOf(sum.Computer) == nil {
+		off(w)
+		return
+	}
+	evs, err := s.store.GoOn(id, c.name)
+	if errors.Is(err, store.ErrNotCut) {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	} else if err != nil {
 		fail(w, err)
 		return
 	}
@@ -671,7 +712,19 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request, _ caller) {
+// halt stops what a session does. That is kept first, or a turn that was
+// stopped would go on by itself if the app crashes just then.
+func (s *Server) halt(l *link, id, by string) error {
+	evs, err := s.store.Halt(id, by)
+	if err != nil {
+		return err
+	}
+	s.pushEvents(id, evs)
+	l.send(wire.Command{Type: "stop", Session: id, Only: s.store.Halting(id)})
+	return nil
+}
+
+func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request, c caller) {
 	sum, err := s.store.Session(r.PathValue("id"))
 	if err != nil {
 		fail(w, err)
@@ -682,7 +735,10 @@ func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request, _ caller) {
 		off(w)
 		return
 	}
-	l.send(wire.Command{Type: "stop", Session: sum.ID})
+	if err := s.halt(l, sum.ID, c.name); err != nil {
+		fail(w, err)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -835,7 +891,11 @@ func (s *Server) deliver(id string, evs []wire.Event) {
 				c.Account, c.Model, c.Effort = ev.Account, ev.Model, ev.Effort
 				c.Room = s.roomFor(l, ev.Account, ev.Model)
 				if c.Agent = s.store.Conversation(id, ev.Account); c.Agent == "" {
-					c.History = s.store.History(id, ev.Seq, s.historyFor(l, ev.Account, ev.Model))
+					before := ev.Seq
+					if at := s.store.CutAt(id); ev.Cut != "" && at > 0 {
+						before = at // the text of that message comes along
+					}
+					c.History = s.store.History(id, before, s.historyFor(l, ev.Account, ev.Model))
 					if len(sum.Tasks) > 0 && c.History != "" {
 						c.History += "\n\n" + taskList(sum.Tasks)
 					}
@@ -891,17 +951,36 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		// What the app does not know any more was cut off by a restart. Only a
 		// message that it still has to get goes on.
 		waits := slices.ContainsFunc(s.store.Pending(sum.ID), func(ev wire.Event) bool { return store.ForAgent(ev.Kind) })
-		if !slices.Contains(hello.Live, sum.ID) && (s.store.Busy(sum.ID) || !waits) {
-			evs, err := s.store.Append(sum.ID, wire.Event{Kind: wire.Stopped, Text: "Workmate restarted on this computer"})
+		live := slices.Contains(hello.Live, sum.ID)
+		if !live && (s.store.Busy(sum.ID) || !waits) {
+			evs, err := s.store.CutOff(sum.ID, "Workmate restarted on this computer")
 			if err != nil {
 				log.Printf("storage: %v", err)
 			}
 			s.clearPartial(sum.ID)
 			s.endFars(sum.ID)
 			s.pushEvents(sum.ID, evs)
-			s.report(sum.ID, evs)
+		}
+		evs, err := s.store.Settle(sum.ID, live)
+		if err != nil {
+			log.Printf("storage: %v", err)
+		}
+		s.pushEvents(sum.ID, evs)
+		// Perhaps it did not hear of a stop. That comes before the messages: an
+		// older app stops all that it has.
+		if only := s.store.Halting(sum.ID); live && len(only) > 0 {
+			l.send(wire.Command{Type: "stop", Session: sum.ID, Only: only})
 		}
 		s.deliver(sum.ID, s.store.Pending(sum.ID))
+	}
+	// After all of them, because this gives work to a session that leads, and
+	// that may have to go on first with a turn of its own. It is also about what
+	// ended while the server or the connection stopped just before the report,
+	// but not about what was put away or ended before reports were kept.
+	for _, sum := range s.store.List() {
+		if sum.Computer == c.id && !sum.Archived && !s.store.Old(sum.ID) {
+			s.report(sum.ID)
+		}
 	}
 	if hello.Rights != nil {
 		for _, x := range s.cuts.after(c.id, hello.Cut) {
@@ -978,9 +1057,37 @@ func (s *Server) clearPartial(id string) {
 	s.mu.Unlock()
 }
 
-// fromApp lists what an app may add to a session. Messages are not in it:
-// those come from people.
-var fromApp = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted}
+// fromApp lists what an app adds to a session, and notFromApp what it may not:
+// messages, for example, come from people. Of a kind that is in neither, a newer
+// app tells something that this server does not know yet. That is kept as it came.
+var (
+	fromApp    = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted}
+	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Lost, wire.Halt}
+)
+
+// newer reports whether this server does not know a kind of step.
+func newer(p wire.Posted) bool {
+	return p.Event.Kind != wire.Delta && !slices.Contains(fromApp, p.Event.Kind) && !slices.Contains(notFromApp, p.Event.Kind)
+}
+
+// keepNewer keeps all of the steps that this server does not know, also the
+// parts that have no place in an Event.
+func keepNewer(batch []wire.Posted, body []byte) {
+	for i := range batch {
+		batch[i].Event.Raw = nil // only the server says that
+	}
+	if !slices.ContainsFunc(batch, newer) {
+		return
+	}
+	var all []struct{ Event json.RawMessage }
+	if json.Unmarshal(body, &all) == nil {
+		for i, p := range batch {
+			if newer(p) {
+				batch[i].Event.Raw = all[i].Event
+			}
+		}
+	}
+}
 
 func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 	var batch []wire.Posted
@@ -989,6 +1096,7 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, "unreadable request", http.StatusBadRequest)
 		return
 	}
+	keepNewer(batch, body)
 	for i := 0; i < len(batch); {
 		id := batch[i].Session
 		sum, err := s.store.Session(id)
@@ -1016,8 +1124,10 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 			ev := batch[i].Event
 			// Only a numbered event counts as the app's own. An answer
 			// without a number would pass for one given on a phone.
-			if ev.Src != "" && ev.N > 0 && slices.Contains(fromApp, ev.Kind) {
+			if ev.Src != "" && ev.N > 0 && !slices.Contains(notFromApp, ev.Kind) {
 				evs = append(evs, ev)
+			} else {
+				log.Printf("a step of the kind %q from the app on %s is refused", clip(ev.Kind, 20), c.name)
 			}
 		}
 		kept, err := s.store.Append(id, evs...)
@@ -1034,7 +1144,9 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 			}
 		}
 		s.pushEvents(id, kept)
-		s.report(id, kept)
+		if slices.ContainsFunc(kept, func(ev wire.Event) bool { return ev.Kind == wire.Done || ev.Kind == wire.Stopped }) {
+			s.report(id)
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

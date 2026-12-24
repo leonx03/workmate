@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -80,6 +81,7 @@ type App struct {
 	journal journal
 	relink  context.CancelFunc
 	taken   map[string]bool // commands that were carried out
+	held    held
 	lives   map[string]*liveFeed
 	asks    map[string]question     // of Workmate itself, that are open
 	usage   map[string]wire.Account // by account
@@ -120,7 +122,7 @@ func Open(opt Options) (*App, error) {
 	if opt.Memory == nil {
 		opt.Memory = memory.Now
 	}
-	a := &App{opt: opt, link: Connecting, down: time.Now(), journal: journal{path: filepath.Join(opt.Dir, "workmate.log")}, taken: map[string]bool{}, lives: map[string]*liveFeed{}, asks: map[string]question{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}}
+	a := &App{opt: opt, link: Connecting, down: time.Now(), journal: journal{path: filepath.Join(opt.Dir, "workmate.log")}, taken: map[string]bool{}, held: held{all: map[string]bool{}}, lives: map[string]*liveFeed{}, asks: map[string]question{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}}
 	b, err := os.ReadFile(filepath.Join(opt.Dir, "config.json"))
 	if err == nil {
 		err = json.Unmarshal(b, &a.cfg)
@@ -174,11 +176,12 @@ func Open(opt Options) (*App, error) {
 	sum := sha256.Sum256([]byte(opt.Dir))
 	opt.Agent.Mark = hex.EncodeToString(sum[:6])
 	opt.Agent.Decide, opt.Agent.Kinds, opt.Agent.Tools, opt.Agent.Call = a.decide, a.kindsOf, tools, a.call
+	opt.Agent.Begin, opt.Agent.Dropped = a.begins, a.dropped
 	opt.Agent.Emit = func(session string, ev wire.Event) {
 		if ev.Turn != nil {
 			ev.Turn.Memory = a.memory.peak(session)
 		}
-		a.outbox.add(session, ev)
+		a.record(session, ev)
 		a.notice(session, ev)
 		if ev.Kind == wire.Done {
 			a.lookAtUsage()
@@ -369,10 +372,15 @@ func (a *App) connect(life, ctx context.Context) error {
 		return errNotApproved
 	}
 
-	// What happened before must be told before saying what runs now.
+	// What happened before must be told before saying what runs now. A turn can
+	// end after that, while the server did not hear of it yet. It is still named
+	// here, or the server takes it for one that was cut off and lets it go on.
+	live := append(a.preparing(), a.opt.Agent.Live()...)
 	a.outbox.drained(ctx)
+	live = append(append(live, a.preparing()...), a.opt.Agent.Live()...)
+	slices.Sort(live)
 	cfg := a.Config()
-	hello := wire.Hello{Name: cfg.Name, OS: runtime.GOOS, Version: a.opt.Version, Folders: []string{}, Live: append(a.preparing(), a.opt.Agent.Live()...), Addrs: a.addrs(), Accounts: a.accounts(), Memory: a.Memory()}
+	hello := wire.Hello{Name: cfg.Name, OS: runtime.GOOS, Version: a.opt.Version, Folders: []string{}, Live: slices.Compact(live), Addrs: a.addrs(), Accounts: a.accounts(), Memory: a.Memory()}
 	hello.Rights, hello.Cut, hello.Looks, hello.Files = cfg.Folders, cfg.Cut, true, true
 	hello.Far, hello.Doing = cfg.Far, a.fars.doing()
 	if hello.Rights == nil {
@@ -458,14 +466,14 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		return
 	}
 	if c.Type == "stop" {
-		a.halt(c.Session)
+		a.halt(c.Session, c.Only...)
 		return
 	}
 	id := c.Type + ":" + c.ID
 	a.mu.Lock()
 	again := a.taken[c.Session+id]
 	a.taken[c.Session+id] = true
-	job := agent.Job{Session: c.Session, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History, Since: time.Now(), Tools: leadTools(c.Role)}
+	job := agent.Job{Session: c.Session, Message: id, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History, Since: time.Now(), Tools: leadTools(c.Role)}
 	if c.Room != nil {
 		job.Room = *c.Room
 	}
@@ -481,16 +489,16 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		a.forget(ctx, c)
 		return
 	}
-	// Confirmed first: after a crash a lost turn is shown as stopped, while a
-	// message carried out twice could do damage twice.
-	a.outbox.add(c.Session, wire.Event{Kind: wire.Got, ID: id, At: time.Now().UnixMilli()})
 	switch c.Type {
 	case wire.Answer:
+		a.confirm(c.Session, id, false)
 		if c.OK && c.Keep == wire.ThisSession {
 			a.allow(c.Session, c.ID, c.Keep)
 		}
 		a.answered(c.Session, c.ID, c.OK, false)
 	case wire.User, wire.Compact:
+		a.held.join(c.Session, id)
+		a.confirm(c.Session, wire.Has+id, false)
 		if c.Place == "" {
 			c.Place = wire.Direct
 		}
@@ -507,8 +515,17 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 			a.prepare(ctx, c, job)
 		} else {
 			go a.tellMissing(ctx, false)
-			a.outbox.add(c.Session, wire.Event{Kind: wire.Stopped, Text: err.Error(), At: time.Now().UnixMilli()})
+			a.refuse(c.Session, id, err.Error())
 		}
+	default:
+		// Not confirmed: this app did not do it, so nobody may think that it did.
+		log.Printf("the server asks for %q, which this app does not know", c.Type)
+		if c.Session == "" {
+			return
+		}
+		step := store.NewID()
+		a.record(c.Session, wire.Event{Kind: wire.Tool, ID: step, Tool: wire.Self, Text: "something this app does not know", Detail: "The server asked for: " + c.Type, At: time.Now().UnixMilli()})
+		a.record(c.Session, wire.Event{Kind: wire.Result, ID: step, Text: "Workmate on this computer is older than the server, so it did nothing. Update it.", At: time.Now().UnixMilli()})
 	}
 }
 

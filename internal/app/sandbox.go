@@ -288,8 +288,8 @@ func (a *App) bringOne(ctx context.Context, b *box.Box, repo, name, base, branch
 func (a *App) bringAndTell(ctx context.Context, session string) {
 	if err := a.bring(ctx, session); err != nil && ctx.Err() == nil && a.boxOf(session) != nil {
 		id, now := store.NewID(), time.Now().UnixMilli()
-		a.outbox.add(session, wire.Event{Kind: wire.Tool, ID: id, Tool: wire.Self, Text: "take the commits out of the sandbox", At: now})
-		a.outbox.add(session, wire.Event{Kind: wire.Result, ID: id, Text: err.Error() + "\n\nThe work is still in the sandbox. Workmate tries again after the next turn.", At: now})
+		a.record(session, wire.Event{Kind: wire.Tool, ID: id, Tool: wire.Self, Text: "take the commits out of the sandbox", At: now})
+		a.record(session, wire.Event{Kind: wire.Result, ID: id, Text: err.Error() + "\n\nThe work is still in the sandbox. Workmate tries again after the next turn.", At: now})
 	}
 }
 
