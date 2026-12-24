@@ -568,7 +568,7 @@ For each session you can see what every turn took and why it was slow, dear or w
 Focus keeps the screen calm, and it is on from the start: between what you say and the answer, the work is one line. That line says how many steps there were, what they came to ("Ran 4 commands, read 3 files") and whether something failed. A tap unfolds it. `/focus` in the message box shows every step, and `/focus` again folds them.
 
 - Short remarks between the steps fold with them. The last text of a turn stays, and so does every text that is longer than one paragraph or 400 characters.
-- A question from the agent always shows, and so do errors and the end of a turn.
+- A question from the agent always shows, and so do errors and the end of a turn. A yes to use a program on the desktop stays in sight too, with the program and the minutes, because it counts for more than one step.
 - It is a choice of the device, for every session on it. It changes only what the page shows: the command does not go to the agent, costs no tokens and works the same for every model.
 - What the model says itself does not get shorter. That takes an instruction or a skill.
 

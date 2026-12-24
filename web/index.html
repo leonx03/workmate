@@ -1003,7 +1003,8 @@ function step(e) {
     let where;
     d.close = a => {
       const word = a.ok ? {session: 'Approved for this session', always: 'Approved for good'}[a.keep] || 'Approved' : a.by === 'cancelled' ? 'Not needed' : 'Refused';
-      d.className = 'ln'; d.replaceChildren(...folded(word, (e.tool === 'Desk' ? e.text + (a.minutes ? `, ${a.minutes} minutes` : '') : other ? text : e.computer ? `${where = computer(e.computer).name}: ${e.text}` : name) + (a.by && a.by !== 'cancelled' ? ' · ' + a.by : ''), '', other ? e.tool + '\n' : '', ...honest(e.detail || e.text || '')));
+      // A yes to a program gives more than one step, so it is never folded away.
+      d.className = e.tool === 'Desk' && a.ok ? 'ln given' : 'ln'; d.replaceChildren(...folded(word, (e.tool === 'Desk' ? e.text + (a.minutes ? `, ${a.minutes} minutes` : '') : other ? text : e.computer ? `${where = computer(e.computer).name}: ${e.text}` : name) + (a.by && a.by !== 'cancelled' ? ' · ' + a.by : ''), '', other ? e.tool + '\n' : '', ...honest(e.detail || e.text || '')));
     };
     // The names, and who this is, can come in after the question or its answer.
     const again = () => { const a = ses.answers.get(e.id); if (a && e.computer && where !== computer(e.computer).name) d.close(a); return a };
@@ -1134,7 +1135,7 @@ function redrawAsks() { if (!ses) return; const log = $('log'), stick = log && a
 // short remarks between them. The last remark stays, and so does a longer text.
 // It only changes what this device shows, so it is the same for every model.
 const focused = () => load('focus', true);
-const isStep = e => !!e && e.matches('.ln:not(.run, .by)');
+const isStep = e => !!e && e.matches('.ln:not(.run, .by, .given)');
 // sums says what a run of steps came to.
 const DID = [[/^(Bash|PowerShell|Command)$/, 'ran', 'command'], [/^(Read|NotebookRead)$/, 'read', 'file'], [/^(Edit|Write|MultiEdit|NotebookEdit)$/, 'changed', 'file'], [/^(Grep|Glob|ToolSearch|WebSearch)$/, 'searched', 'time']];
 function sums(tools) {
@@ -1168,7 +1169,7 @@ function tidy() {
   for (let i = all.length - 1, said = false; i >= 0; i--) {
     const e = all[i];
     if (isStep(e)) folds.add(e);
-    else if (!e.matches('.a, .ask, .file')) said = false;
+    else if (!e.matches('.a, .ask, .file, .given')) said = false;
     else if (e.matches('.a')) { if (said && e.small) folds.add(e); said = true }
   }
   for (const e of all) if (e.small) e.hidden = false;

@@ -29,6 +29,7 @@ const [, , at, id, both] = process.argv, must = (ok, what) => { if (!ok) throw n
   await p.getByText('The use of the desktop was stopped').waitFor();
   must(Date.now() - from < 2000, `Stop works from full screen, after ${Date.now() - from} ms`);
   await p.locator('.cmp').waitFor();
+  must(await p.locator('.ln', {hasText: 'Text Editor, 30 minutes'}).isVisible(), 'afterwards the page still says which program was approved, and for how long');
   must(await p.evaluate(async id => (await fetch(`/api/sessions/${id}/screen`)).status, id) === 404, 'and the picture is gone');
   must(!await p.evaluate(() => Object.values(localStorage).join().includes('data:image')), 'no picture stays on the phone');
   must(!errors.length, 'no errors in the page' + errors.join());

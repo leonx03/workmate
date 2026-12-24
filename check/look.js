@@ -144,8 +144,16 @@ const drawing = '<!doctype html><meta name="viewport" content="width=device-widt
 
 // A session on the desktop, with a made-up screen.
 const using = (state, more, id = 's3') => d => { d.app.desk = {here: true, on: true}; d.state.desktops = {[id]: {state, program: 'Text Editor', task: 'fill in the name', now: state === 'live' ? 'open the list of customers' : '', until: NOW + 8.5 * MIN, shot: 7, ...more}} };
-const deskTalk = [['user', {text: 'Fill in the name of the bakery in the form'}], ['ask', {id: 'd1', tool: 'Desk', text: 'Text Editor', detail: 'Program: Text Editor'}], ['answer', {id: 'd1', ok: true, by: 'phone', minutes: 10}],
-  ['tool', {id: 'd2', tool: 'mcp__workmate__use_desktop', text: 'start in Text Editor', detail: '{}'}], ['result', {id: 'd2', ok: true, text: 'Approved'}], ['text', {text: 'The form is open. I fill in the name.'}], ['tool', {id: 'd3', tool: 'use_desktop', text: 'open the list of customers, type Bakery', detail: '{}'}]];
+const deskTalk = [['user', {text: 'Fill in the name of the bakery in the form'}], ['tool', {id: 'd2', tool: 'mcp__workmate__use_desktop', text: 'start in Text Editor', detail: '{}'}],
+  ['ask', {id: 'd1', tool: 'Desk', text: 'Text Editor', detail: 'Program: Text Editor'}], ['answer', {id: 'd1', ok: true, by: 'phone', minutes: 10}], ['result', {id: 'd2', ok: true, text: 'Approved'}], ['text', {text: 'The form is open. I fill in the name.'}], ['tool', {id: 'd3', tool: 'use_desktop', text: 'open the list of customers, type Bakery', detail: '{}'}]];
+// The turn is over, with work on both sides of the yes: that one is not folded.
+const deskDone = [...deskTalk.slice(0, 1), ['tool', {id: 'd0', tool: 'Read', text: 'customers.csv', detail: 'customers.csv'}], ['result', {id: 'd0', ok: true, text: 'Bakery'}], ...deskTalk.slice(1), ['result', {id: 'd3', ok: true, text: 'Done'}],
+  ['tool', {id: 'd4', tool: 'mcp__workmate__use_desktop', text: 'type Bakery', detail: '{}'}], ['result', {id: 'd4', ok: true, text: 'Done'}], ['text', {text: 'The name is filled in.'}], ['done', {ms: 42000}]];
+const given = async p => {
+  await p.locator('.run').first().waitFor();
+  const line = p.locator('.ln', {hasText: 'Text Editor, 10 minutes'}), is = async when => { if (!await line.isVisible()) throw new Error('the yes to a program is folded away ' + when) };
+  await is('at first'); await focus(p); await is('after /focus');
+};
 const deskAsk = [['user', {text: 'Fill in the name of the bakery in the form'}], ['ask', {id: 'd1', tool: 'Desk', text: 'Text Editor', detail: 'Program: Text Editor, C:\\Program Files\\Text Editor\\editor.exe\nTask, as the agent says it: ' + long + '\nComputer: desktop\nWho sees the screen: personal, at Anthropic'}]];
 const seen = p => p.waitForFunction(() => { const i = document.querySelector('.desk img'); return i && !i.hidden && i.complete && i.naturalWidth });
 const inFull = async p => { await seen(p); await press('Full screen')(p); await p.waitForFunction(() => document.body.classList.contains('desk')) };
@@ -1009,8 +1017,9 @@ const states = {
   'desk-paused': {at: 's/s3', data: using('paused'), talk: deskTalk},
   'desk-stuck': {at: 's/s3', data: using('stuck'), talk: deskTalk},
   'desk-review': {at: 's/s3', data: using('review'), talk: deskTalk},
-  'desk-taken': {at: 's/s3', data: using('taken', {by: 's1', shot: 0}), talk: deskTalk.slice(0, 1).concat(deskTalk.slice(3, 4))},
+  'desk-taken': {at: 's/s3', data: using('taken', {by: 's1', shot: 0}), talk: deskTalk.slice(0, 2)},
   'desk-over': {at: 's/s3', data: using('over', {shot: 0}), talk: deskTalk},
+  'desk-given': {at: 's/s3', talk: deskDone, act: given},
   'desk-ended': {at: 's/s3', data: using('ended', {shot: 0}), talk: deskTalk},
   'settings-desk-off': {at: 'settings', on: 'window', data: onDesk({on: false}), act: account('Use the desktop')},
   'settings-desk-sure': {at: 'settings', on: 'window', data: onDesk({on: false}), act: async p => { await p.locator('.it', {hasText: 'Use the desktop'}).getByRole('button', {name: 'Off'}).click(); await to('Are you sure')(p) }},
