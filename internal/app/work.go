@@ -128,6 +128,7 @@ func (a *App) preparing() []string {
 // halting takes a message back that is on its way to an agent.
 type halting struct {
 	session string
+	folder  string // where it will work; a new session has nothing else yet
 	cancel  context.CancelFunc
 }
 
@@ -136,7 +137,7 @@ type halting struct {
 // not wait for it. The messages of one session keep their order.
 func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 	ctx, cancel := context.WithCancel(life)
-	mine := &halting{c.Session, cancel}
+	mine := &halting{c.Session, c.Folder, cancel}
 	a.works.mu.Lock()
 	a.works.halts = append(a.works.halts, mine)
 	a.works.mu.Unlock()

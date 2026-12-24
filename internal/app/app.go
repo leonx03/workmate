@@ -87,6 +87,7 @@ type App struct {
 	setup   sync.Mutex // held while the setup changes
 	cuts    sync.Mutex
 	telling sync.Mutex // held while the server hears of folders or accounts
+	missing missing
 	fars    fars
 	files   noteFiles
 	runs    runs
@@ -282,6 +283,7 @@ func (a *App) Run(ctx context.Context) {
 	wg.Go(func() { a.watchUsage(ctx) })
 	wg.Go(func() { a.watchPRs(ctx) })
 	wg.Go(func() { a.watchFiles(ctx) })
+	wg.Go(func() { a.watchMissing(ctx) })
 	wg.Go(func() { a.watchRuns(ctx) })
 	if slices.ContainsFunc(a.Config().Folders, func(f wire.Folder) bool { return f.Sandbox }) {
 		go a.prepareSandbox()
@@ -386,6 +388,7 @@ func (a *App) connect(life, ctx context.Context) error {
 		go a.tellFolders(life)
 	}
 	go a.sendCuts(life)
+	go a.tellMissing(life, true)
 
 	go func() {
 		for ctx.Err() == nil {
@@ -491,6 +494,7 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		if err == nil {
 			a.prepare(ctx, c, job)
 		} else {
+			go a.tellMissing(ctx, false)
 			a.outbox.add(c.Session, wire.Event{Kind: wire.Stopped, Text: err.Error(), At: time.Now().UnixMilli()})
 		}
 	}

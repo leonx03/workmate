@@ -28,7 +28,7 @@ func (a *App) workable(path string) error {
 	}
 	real, err := a.linkable(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return errors.New("this folder is not there any more")
+		return errors.New("this folder was not found on this computer: " + path + ". If its disk is not connected, connect it and try again")
 	} else if err != nil {
 		return err
 	}
@@ -69,6 +69,7 @@ func (a *App) lookIn(ctx context.Context, c wire.Command) {
 		out.Folders = slices.DeleteFunc(out.Folders, func(e wire.Entry) bool { return !isRepo(filepath.Join(c.Folder, e.Name)) })
 	}
 	if err != nil {
+		go a.tellMissing(ctx, false)
 		out.Problem = err.Error()
 	}
 	if b, err := json.Marshal(out); err == nil {

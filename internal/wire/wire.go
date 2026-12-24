@@ -651,6 +651,11 @@ type Computer struct {
 	Online  bool     `json:"online"`
 	Folders []string `json:"folders"`
 
+	// Also while it is off, as it was last: which folders are linked, null if
+	// that is not known, and which are not on its disk.
+	Linked  []string `json:"linked"`
+	Missing []string `json:"missing,omitempty"`
+
 	Accounts []Account `json:"accounts"`
 	Rights   []Folder  `json:"rights"`
 	Far      bool      `json:"far"`
