@@ -51,7 +51,14 @@ type Where struct {
 
 // Of returns the kinds of all parts of a command, or nothing if one of them
 // has none.
-func Of(command string, w Where) []string {
+func Of(command string, w Where) (out []string) {
+	// The parser knows more of the shell than what follows it can work out, and
+	// that can end in a panic. Then it is not understood, so it asks.
+	defer func() {
+		if recover() != nil {
+			out = nil
+		}
+	}()
 	r := &reader{Where: w, dirs: []string{w.Dir}, vars: map[string]string{}}
 	if w.Inside != nil && !w.Inside(w.Dir) || !r.read(command, w.Power) {
 		return nil
@@ -187,6 +194,9 @@ func (r *reader) redirect(x *syntax.Redirect) bool {
 func (r *reader) words(list []*syntax.Word) ([]string, bool) {
 	r.unknown = false
 	for _, w := range list {
+		if many(w) {
+			return nil, false
+		}
 		syntax.Walk(w, func(n syntax.Node) bool {
 			if x, ok := n.(*syntax.ParamExp); ok && (x.Param == nil || x.Param.Value == "PWD") {
 				r.unknown = true
@@ -199,6 +209,40 @@ func (r *reader) words(list []*syntax.Word) ([]string, bool) {
 	}
 	out, err := expand.Fields(&expand.Config{Env: env{r}, ProcSubst: func(*syntax.ProcSubst) (string, error) { return "", errors.New("not known") }}, list...)
 	return out, err == nil && !r.unknown && r.calls < 500
+}
+
+// many reports whether the braces in a word can make so many words of it that
+// the memory of this computer is not enough. No panic tells that in time.
+func many(w *syntax.Word) bool {
+	open, commas, rows := 0, 0, 0
+	syntax.Walk(w, func(n syntax.Node) bool {
+		if l, ok := n.(*syntax.Lit); ok {
+			open, commas, rows = open+strings.Count(l.Value, "{"), commas+strings.Count(l.Value, ","), rows+strings.Count(l.Value, "..")
+		}
+		return true
+	})
+	if open == 0 {
+		return false
+	}
+	if rows > 0 && long.MatchString(printed(w)) {
+		return true
+	}
+	all := 1
+	for range min(open, 20) {
+		if all *= commas/open + 2; all > 5000 {
+			return true
+		}
+	}
+	return rows > 1 || rows == 1 && open > 1
+}
+
+// long is a row such as {1..5000}.
+var long = regexp.MustCompile(`\d{4}`)
+
+func printed(w *syntax.Word) string {
+	var b strings.Builder
+	syntax.NewPrinter().Print(&b, w)
+	return b.String()
 }
 
 type env struct{ r *reader }
@@ -239,6 +283,9 @@ func (r *reader) call(c *syntax.CallExpr, top bool) bool {
 					return false
 				}
 				v = strings.Join(list, "")
+			}
+			if len(v) > 4<<10 { // each next one could be many times as long
+				return false
 			}
 			r.vars[a.Name.Value] = v
 		}
