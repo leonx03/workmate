@@ -839,7 +839,7 @@ function tasks(s) {
 // autoOf says whether a session is in auto mode, and why not if a person could
 // expect it: somebody switched it off, it is on for another account, or only in
 // the folder around this one.
-const offBy = x => `Switched off by ${x.by}, ${new Date(x.at).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'})}.`;
+const offBy = x => `Switched off ${x.by ? 'by ' + x.by : 'in a session, after a yes'}, ${new Date(x.at).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'})}.`;
 function autoOf(s) {
   const c = computer(s.computer), f = rightsOf(c, s.folder), has = (f, id) => f.always?.[id]?.includes('auto');
   if (!f) return {};

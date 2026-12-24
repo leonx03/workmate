@@ -88,6 +88,25 @@ func TestAutoModeStaysOn(t *testing.T) {
 	}
 }
 
+// What an agent proposed was approved by a person in a session. No device or
+// person has the name that the history gives to that.
+func TestAutoModeOffAfterAProposal(t *testing.T) {
+	a, outer, _ := deep(t)
+	now, text, _, err := a.plan([]wire.Change{always(outer, kinds.Auto, wire.No)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.replace("approved in a session", "s", now, text); err != nil {
+		t.Fatal(err)
+	}
+	if x := a.Config().Folders[0].Off["o"]; x.By != "" || x.At == 0 {
+		t.Errorf("%+v", x)
+	}
+	if h := a.History(1); h[0].By != "approved in a session" {
+		t.Errorf("the history says %q", h[0].By)
+	}
+}
+
 func TestOnlyAPersonHereSwitchesAutoModeOn(t *testing.T) {
 	a, outer, _ := deep(t)
 	a.Change("me", true, false, always(outer, kinds.Auto, wire.No))

@@ -264,7 +264,11 @@ func (a *App) replace(by, session string, now []wire.Folder, text []string) erro
 		return nil
 	}
 	at := time.Now().UnixMilli()
-	rights.Mark(old.Folders, now, by, at)
+	who := by
+	if session != "" {
+		who = "" // a person approved it there; by is not a name then
+	}
+	rights.Mark(old.Folders, now, who, at)
 	line, err := json.Marshal(Changed{At: at, By: by, Session: session, Text: text, Before: old.Folders, Asking: true})
 	if err != nil {
 		return err

@@ -486,7 +486,7 @@ type Folder struct {
 
 // Off says how auto mode went off.
 type Off struct {
-	By string `json:"by"`
+	By string `json:"by"` // a device; empty if a person approved it in a session
 	At int64  `json:"at"` // Unix milliseconds
 }
 
