@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -79,7 +80,10 @@ func newMemoryTest(t *testing.T, free uint64) *memoryTest {
 		t.Fatal(err)
 	}
 	m.cfg.Server = strings.TrimPrefix(server.URL, "http://")
-	folder := t.TempDir()
+	folder, err := filepath.EvalSymlinks(t.TempDir()) // on GitHub it has a short name
+	if err != nil {
+		t.Fatal(err)
+	}
 	m.cfg.Folders = []wire.Folder{{Path: folder, Direct: true, Who: map[string]wire.Rule{"default": {}}}}
 	t.Cleanup(func() {
 		m.works.pending.Wait()

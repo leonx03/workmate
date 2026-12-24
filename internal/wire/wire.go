@@ -546,7 +546,8 @@ type Cut struct {
 	N       int64  `json:"n"`
 	At      int64  `json:"at"`
 	By      string `json:"by"`
-	Folder  string `json:"folder"` // its name, as in rights.Name
+	Folder  string `json:"folder"`         // its name, as in rights.Name
+	Path    string `json:"path,omitempty"` // of the one folder to unlink; another can have the same name
 	Kind    string `json:"kind,omitempty"`
 	Account string `json:"account,omitempty"` // its name
 	Model   string `json:"model,omitempty"`
@@ -666,6 +667,11 @@ type Computer struct {
 	OS      string   `json:"os"`
 	Online  bool     `json:"online"`
 	Folders []string `json:"folders"`
+
+	// Also while it is off, as it was last: which folders are linked, null if
+	// that is not known, and which are not on its disk.
+	Linked  []string `json:"linked"`
+	Missing []string `json:"missing,omitempty"`
 
 	Accounts []Account `json:"accounts"`
 	Rights   []Folder  `json:"rights"`
