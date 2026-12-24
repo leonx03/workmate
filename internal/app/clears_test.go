@@ -91,6 +91,7 @@ func TestItsOwnTemporaryFiles(t *testing.T) {
 	const other = "0a1b2c3d-1111-4222-8333-0123456789ac"
 	mine, theirs := filepath.Join(temp, "claude-1000", "x-work", talk), filepath.Join(temp, "claude-1000", "x-work", other)
 	x.file(mine, "scratchpad", "a", "x")
+	x.asks("rm -rf " + slash(mine, "scratchpad")) // not all of it
 	x.file(mine, "scratchpad", "clone", ".git", "HEAD")
 	x.file(mine, "tasks", "a", "x")
 	x.file(theirs, "scratchpad", "a", "x")
