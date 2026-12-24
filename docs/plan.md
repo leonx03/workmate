@@ -79,6 +79,10 @@ There are no passwords or codes to copy. Workmate carries its own connection thr
 
 The server knows each app by its own network identity and an own key made at the first start. Removing a computer in the settings makes that key worthless.
 
+**Without a connection** the window says so, and after 15 seconds also why, as far as the app can know, and what to do: not signed in to Tailscale or not approved there, the name is not found, no answer, refused, or an error from the server. It does not guess: a computer that is off and a server that hangs both give no answer. The app keeps trying each second, and gives each try 10 seconds for the first answer. The last error and its time stay in `/app/status` until there is a link again.
+
+The app also keeps `workmate.log` in its data folder: start, stop, link up and down, and each new error. At 128 KB it becomes `workmate.old.log`, in the place of the one before, and a new one begins. It holds no text of conversations, no keys and no addresses that were asked for.
+
 ## Linking folders
 
 **One work folder.** At the first start you choose one folder for all your work, on the disk that you want. Workmate shows [the folders in it](#folders-and-groups-in-the-list), and a session can start in each of them. Workmate only knows that folder and, from before, folders that were linked one by one. Linking more of those is out of sight for now; the code for it stays, for folders on other computers. If you choose another work folder, the rights move along, and sessions in the old one stop. A whole disk or your home folder can be linked too. What holds sign-ins or keys cannot, and [stays closed](#reading) inside a larger folder.
@@ -108,6 +112,10 @@ The work folder begins with the sandbox on and direct work off. Your own models 
 | Push | Through Workmate only. The sign-in stays outside | Through Workmate, or with a command that you approve |
 
 A command can change files, so it never gets more than the right to change files. The levels are looked up for each action, so a change counts at once, also in a session that is busy. Whoever loses the folder is stopped.
+
+Switching off the sandbox or direct work therefore stops the sessions that are at work there, also in the middle of a turn. The page first says how many that are, and a no changes nothing. It counts the folders inside that follow the folder, and for direct work also other computers that are on and have the folder, because that counts there too. The same session goes on with your next message once that place is allowed again.
+
+Taking own rules away and putting the setup back say the same if a place to work goes away with it. Not counted there: sessions that stop because their account or model gets less. Nowhere counted: a session whose turn has ended. Its agent goes too, and a command that it left running in the background ends with it, within some 10 seconds. The app cannot tell such a command from the helpers of the agent itself.
 
 ### Not asking again
 

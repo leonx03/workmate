@@ -367,10 +367,10 @@ func allowed(list []wire.Folder, folder, account, model, place string) error {
 		return errors.New("this account may not work in this folder")
 	}
 	if place == wire.Sandbox && !f.Sandbox {
-		return errors.New("the sandbox is off for this folder; start a new session")
+		return errors.New("the sandbox is off for this folder; this session can go on once it is on again")
 	}
 	if place != wire.Sandbox && !f.Direct {
-		return errors.New("this folder only allows work in the sandbox; start a new session")
+		return errors.New("this folder only allows work in the sandbox; this session can go on once direct work is allowed again")
 	}
 	return nil
 }
