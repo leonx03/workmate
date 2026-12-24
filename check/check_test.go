@@ -23,6 +23,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -768,6 +769,34 @@ func (w *world) leads(computer wire.Computer) {
 	w.waitEvent(boss, wire.Done, 4)
 	if got := w.merged.Load().(string); !strings.Contains(got, `"sha":"abc"`) {
 		w.t.Errorf("merged %q", got)
+	}
+
+	// A coordinator starts a manager, that one starts a session, and only when that has
+	// ended the coordinator hears of it.
+	chief := begin(wire.Coordinator, `call: start_session {"role":"manager","title":"The shed","task":"call: start_session {\"title\":\"The roof\",\"task\":\"mend the roof\"}"}`)
+	may := w.waitEvent(chief, wire.Ask, 1)
+	if may.Tool != "Sessions" || !strings.HasPrefix(may.Text, "Start a manager in ") || !strings.Contains(may.Detail, "mend the roof") {
+		w.t.Errorf("the question about a manager: %+v", may)
+	}
+	do(w.phone, "POST", "/api/sessions/"+chief+"/answer", map[string]any{"id": may.ID, "ok": true}, nil)
+	if ev := w.waitEvent(chief, wire.Text, 3); !strings.Contains(ev.Text, "You said: mend the roof") {
+		w.t.Errorf("it hears %q", ev.Text)
+	}
+	w.waitEvent(chief, wire.Done, 2)
+	var shed, roof wire.Session
+	for _, s := range w.state().Sessions {
+		switch s.Title {
+		case "The shed":
+			shed = s
+		case "The roof":
+			roof = s
+		}
+	}
+	if shed.Role != wire.Manager || shed.Parent != chief || roof.Role != "" || roof.Parent != shed.ID {
+		w.t.Errorf("the manager %+v and its session %+v", shed, roof)
+	}
+	if n := len(slices.DeleteFunc(w.events(chief), func(ev wire.Event) bool { return ev.Kind != wire.User || ev.From != shed.ID })); n != 1 {
+		w.t.Errorf("the coordinator heard %d times of its manager", n)
 	}
 
 	keeper := begin(wire.Manager, `call: keep_tasks {"tasks":[{"text":"Sweep the hall","done":"no dust","state":"done","note":"It is clean."},{"text":"Paint the door of the hall in the colour of the shop","done":"it is blue","state":"busy"},{"text":"Hang the lamp","state":"todo"}]}`)

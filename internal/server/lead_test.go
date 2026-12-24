@@ -886,7 +886,13 @@ func TestACoordinatorHearsWhenAReportWaits(t *testing.T) {
 		"the manager is deleted":        {func(m managed, kid string) { remove(m, m.man) }, 1, "The user deleted this session"},
 		"its summary is made meanwhile": {func(m managed, kid string) { m.compact(m.man); m.heard(0); remove(m, kid) }, 1, "I wait"},
 		"a summary of the session":      {func(m managed, kid string) { m.compact(kid); m.heard(0); remove(m, kid) }, 1, "I wait"},
-		"the user goes on in it":        {func(m managed, kid string) { m.write(kid, "x") }, 1, "The user went on"},
+		"the manager may not lead there": {func(m managed, kid string) {
+			m.change(func(h *wire.Hello) {
+				h.Rights = append(h.Rights, wire.Folder{Path: "/w/a/deep", Sandbox: true, Who: map[string]wire.Rule{"c": {Use: wire.No}, "d": {Use: wire.No}}})
+			})
+			m.srv.tellHeld(m.pc)
+		}, 1, "It does not hear any more how one of its sessions ended."},
+		"the user goes on in it": {func(m managed, kid string) { m.write(kid, "x") }, 1, "The user went on"},
 		"the coordinator goes on in it": {func(m managed, kid string) {
 			m.write(m.boss, "do it yourself")
 			if _, why := m.ask(wire.Lead{Session: m.boss, Do: "send", To: kid, Text: "x"}); why != "" {
@@ -929,7 +935,7 @@ func TestACoordinatorHearsWhenAReportWaits(t *testing.T) {
 				t.Fatal(why)
 			}
 			m.finish(m.boss, "sent")
-			kid = m.kid()
+			kid = m.start(wire.Lead{Session: m.man, Do: "start", Folder: "/w/a/deep", Text: "a task"})
 			m.finish(m.man, "I wait")
 			for _, a := range []string{"c", "d"} {
 				m.srv.hitLimit(seat{m.pc, a}, "big", "You've hit your limit", time.Now())
