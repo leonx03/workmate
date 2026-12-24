@@ -43,10 +43,19 @@ type codex struct {
 	last    wire.Context        // how full the conversation is
 	summary *wire.Event         // that is being made
 	prefix  string              // makes the numbers of questions unique over restarts
+	shown   map[string]bool     // the tools of this turn that the server heard of
+}
+
+// show tells of a tool, once and before it may do anything.
+func (c *codex) show(id, tool, text, detail string, emit func(wire.Event)) {
+	if id != "" && !c.shown[id] {
+		c.shown[id] = true
+		emit(wire.Event{Kind: wire.Tool, ID: id, Tool: tool, Text: cut(text, 300), Detail: cut(detail, maxOutput), Behind: tool == "Command" && lingers(detail)})
+	}
 }
 
 func newCodex(r *run, j Job) *codex {
-	return &codex{r: r, job: j, calls: map[string]string{}, edits: map[string]string{}, paths: map[string][]string{}, totals: map[string]int{}, prefix: fmt.Sprintf("codex-%d-", time.Now().UnixNano())}
+	return &codex{r: r, job: j, calls: map[string]string{}, edits: map[string]string{}, paths: map[string][]string{}, totals: map[string]int{}, shown: map[string]bool{}, prefix: fmt.Sprintf("codex-%d-", time.Now().UnixNano())}
 }
 
 type rpc struct {
@@ -145,6 +154,7 @@ type codexLine struct {
 		Again     bool            `json:"willRetry"`
 		Fault     json.RawMessage `json:"error"`
 		ItemID    string          `json:"itemId"`
+		CallID    string          `json:"callId"`
 		Request   json.RawMessage `json:"requestId"`
 		Delta     string          `json:"delta"`
 		Command   string          `json:"command"`
@@ -171,7 +181,7 @@ type codexItem struct {
 	Text    string `json:"text"`
 	Command string `json:"command"`
 	Output  string `json:"aggregatedOutput"`
-	Exit    int    `json:"exitCode"`
+	Exit    *int   `json:"exitCode"`
 	Status  string `json:"status"`
 	Server  string `json:"server"`
 	Tool    string `json:"tool"`
@@ -238,6 +248,7 @@ func (c *codex) handle(raw []byte, emit func(wire.Event)) {
 		if len(p.Network) > 0 && string(p.Network) != "null" {
 			act = Action{What: "network"}
 		}
+		c.show(p.ItemID, "Command", p.Command, p.Command, emit)
 		c.ask(l.ID, act, "Command", p.Command, detail, emit)
 	case "item/fileChange/requestApproval":
 		detail := c.edits[p.ItemID]
@@ -246,8 +257,14 @@ func (c *codex) handle(raw []byte, emit func(wire.Event)) {
 		}
 		c.ask(l.ID, Action{What: wire.Write, Paths: c.paths[p.ItemID]}, "Edit", "", detail, emit)
 	case "item/tool/call":
+		id := p.CallID
+		if id == "" {
+			id = c.prefix + string(l.ID)
+		}
+		c.show(id, "mcp__workmate__"+p.Tool, c.r.subject(p.Arguments), pretty(p.Arguments), emit)
 		go func() { // it may have to wait for a person
 			text, ok := c.r.host.Call(c.r.session, p.Tool, p.Arguments)
+			emit(wire.Event{Kind: wire.Result, ID: id, OK: ok, Text: cut(text, maxOutput)})
 			c.r.send(map[string]any{"id": l.ID, "result": map[string]any{"success": ok, "contentItems": []any{map[string]any{"type": "inputText", "text": text}}}})
 		}()
 	case "serverRequest/resolved":
@@ -271,6 +288,7 @@ func (c *codex) handle(raw []byte, emit func(wire.Event)) {
 		c.r.mu.Lock()
 		c.turn = ""
 		c.r.mu.Unlock()
+		clear(c.shown)
 		clear(c.edits)
 		clear(c.paths)
 		c.summary = nil
@@ -404,13 +422,14 @@ func (c *codex) item(i codexItem, done, main bool, emit func(wire.Event)) {
 		return
 	}
 	if !done {
-		emit(wire.Event{Kind: wire.Tool, ID: i.ID, Tool: tool, Text: cut(text, 300), Detail: cut(detail, maxOutput)})
+		c.show(i.ID, tool, text, detail, emit)
 		return
 	}
 	if output == "" {
 		output = i.Status
 	}
-	emit(wire.Event{Kind: wire.Result, ID: i.ID, OK: i.Status == "completed" && i.Exit == 0, Text: cut(output, maxOutput)})
+	emit(wire.Event{Kind: wire.Result, ID: i.ID, OK: i.Status == "completed" && (i.Exit == nil || *i.Exit == 0), Text: cut(output, maxOutput),
+		Behind: i.Type == "commandExecution" && i.Exit == nil && i.Status != "declined"}) // without an exit code it may still run
 }
 
 func (c *codex) ask(id json.RawMessage, act Action, tool, text, detail string, emit func(wire.Event)) {

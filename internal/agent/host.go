@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/leonx03/workmate/internal/box"
@@ -51,12 +52,23 @@ type Host struct {
 	Tools []Tool // of Workmate itself
 	Call  func(session, tool string, input json.RawMessage) (answer string, ok bool)
 
+	// Begin is called when the turn of a message begins, before the agent can
+	// have it. With an error the agent does not get the message.
+	Begin func(session, id string) error
+
+	// Dropped gives back the messages that waited for a turn of an agent that
+	// went away.
+	Dropped func(session string, ids []string)
+
 	// Mark is the same at each start of the app, and differs from that of
 	// other apps. What an earlier one left behind is found by it.
 	Mark string
 
-	mu  sync.Mutex
-	all map[string]*run
+	mu      sync.Mutex
+	all     map[string]*run
+	closing atomic.Bool
+
+	talks sync.Map // the last conversation of each session, as a talk
 }
 
 // Action is what an agent wants to do.
@@ -104,6 +116,7 @@ type Account struct {
 // Job says where and how the agent of a session runs.
 type Job struct {
 	Session      string
+	Message      string // its own name for what the agent gets now
 	Folder       string
 	Linked       string // the folder that Folder is a copy of, if it is one
 	Account      Account
@@ -154,6 +167,8 @@ type run struct {
 	asks    map[string]question // that are open
 	stale   bool                // its next message needs a new agent
 	turns   int                 // messages not answered yet
+	begun   bool                // the current turn is going on
+	ending  atomic.Bool         // Workmate ends it now
 	queue   []turn              // of those, the ones that wait for the current turn
 	now     turn                // the current or last one
 	context wire.Context        // how full the conversation is
@@ -181,6 +196,7 @@ type question struct {
 }
 
 type turn struct {
+	id                  string // of the message, if Begin has to hear of it
 	text, model, effort string
 	images              []string // as data URLs, for an agent that cannot open them itself
 	room                wire.Room
@@ -333,7 +349,7 @@ func (h *Host) Send(j Job, text string) error {
 		}
 		return err
 	}
-	return h.give(j, turn{text: text, images: images, model: j.Model, effort: j.Effort, room: j.Room, since: j.Since})
+	return h.give(j, turn{id: j.Message, text: text, images: images, model: j.Model, effort: j.Effort, room: j.Room, since: j.Since})
 }
 
 func (h *Host) give(j Job, t turn) error {
@@ -369,8 +385,15 @@ func (h *Host) give(j Job, t turn) error {
 	if r != nil && j.Account.Kind == wire.Own && j.Conversation != "" && (r.size != j.Room.Size || r.model != j.Model) && r.rest() {
 		r = nil // it only hears at its start how much the model holds
 	}
-	if r != nil && r.say(t) == nil {
-		return nil
+	if r != nil {
+		if err := r.say(t); err == nil || errors.As(err, &notBegun{}) {
+			return err
+		}
+	}
+	// The message can be older than the conversation: it left the server before
+	// that heard its name, and the agent before this one is gone.
+	if last, ok := h.talks.Load(j.Session); ok && j.Conversation == "" && last.(talk).account == j.Account.ID {
+		j.Conversation = last.(talk).id
 	}
 	r, err := h.start(j)
 	if err != nil {
@@ -489,14 +512,30 @@ func (r *run) measure(t turn) {
 	r.gauge.begin(t.said.Sub(t.since), time.Since(t.said), t.own)
 }
 
+// notBegun says that a turn may not begin. Another agent would not help.
+type notBegun struct{ error }
+
+// begin tells that a turn begins, unless Workmate itself wanted it.
+func (r *run) begin(t turn) error {
+	if t.id != "" && r.host.Begin != nil {
+		if err := r.host.Begin(r.session, t.id); err != nil {
+			return notBegun{err}
+		}
+	}
+	return nil
+}
+
 func (r *run) startLocked(t turn) error {
+	if err := r.begin(t); err != nil {
+		return err
+	}
 	r.measure(t)
 	if err := r.p.begin(t); err != nil {
 		return err
 	}
 	r.now, r.over = t, false
 	r.now.images = nil // they are large, and an agent can rest for long
-	r.turns, r.began = 1, time.Now()
+	r.turns, r.begun, r.began = 1, true, time.Now()
 	if r.idle != nil {
 		r.idle.Stop()
 	}
@@ -512,15 +551,21 @@ func (r *run) restLater() {
 	r.idle = time.AfterFunc(keepIdle, func() { r.rest() })
 }
 
-// finish ends a turn. A problem is what went wrong, if anything did.
+// finish ends a turn, and begins the next one. A problem is what went wrong, if
+// anything did.
 func (r *run) finish(problem string, emit func(wire.Event)) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	if problem != "" && r.ending.Load() {
+		return // cut off, and read says so
+	}
 	own := r.now.own
 	r.over = !r.now.compact && !r.halted && (problem == "" || strings.Contains(strings.ToLower(problem), "too long"))
 	r.turns = max(r.turns-1, 0)
 	r.dropAsks()
 	spent, took := r.gauge.end()
 	spent.Halted, r.halted = r.halted, false
+	r.begun = false
 	// Told before the next turn begins, and with the lock held: the end closes
 	// the questions before it, so none of the next turn may come first.
 	emit(wire.Event{Kind: wire.Turned, Turn: &spent})
@@ -532,13 +577,16 @@ func (r *run) finish(problem string, emit func(wire.Event)) {
 		r.restLater()
 		go r.host.Trim(mostIdle)
 	} else if len(r.queue) > 0 {
-		r.now = r.queue[0]
+		next := r.queue[0]
+		if err := r.begin(next); err != nil {
+			go r.stop(err.Error())
+			return
+		}
+		r.now, r.begun, r.queue = next, true, r.queue[1:]
 		r.measure(r.now)
 		r.p.begin(r.now) // if this fails, the agent is gone and read says so
 		r.now.images = nil
-		r.queue = r.queue[1:]
 	}
-	r.mu.Unlock()
 }
 
 var errStopped = errors.New("the agent stopped")
@@ -699,10 +747,26 @@ func (r *run) withdraw(id string, emit func(wire.Event)) {
 
 // Interrupt ends the current turn. The conversation stays, also if the agent
 // does not listen and has to end itself.
-func (h *Host) Interrupt(session string) {
+//
+// With names, only the turns of those messages end. The ones that still wait for
+// their turn are given back.
+func (h *Host) Interrupt(session string, only ...string) (back []string) {
 	if r := h.get(session); r != nil {
 		r.mu.Lock()
 		defer r.mu.Unlock()
+		if len(only) > 0 {
+			r.queue = slices.DeleteFunc(r.queue, func(t turn) bool {
+				if t.id == "" || !slices.Contains(only, t.id) {
+					return false
+				}
+				back = append(back, t.id)
+				return true
+			})
+			r.turns -= len(back)
+			if r.turns == 0 || !slices.Contains(only, r.now.id) {
+				return back
+			}
+		}
 		if r.halted = r.turns > 0; r.halted {
 			r.halts++
 			n := r.halts
@@ -717,6 +781,7 @@ func (h *Host) Interrupt(session string) {
 		}
 		r.p.interrupt()
 	}
+	return back
 }
 
 // Stop ends the agent of a session, and waits until it is gone.
@@ -727,12 +792,29 @@ func (h *Host) Stop(session string) {
 	}
 }
 
-// Close stops all agents and what they started.
+// Close stops all agents and what they started. It says nothing of the turns
+// that this cuts off: the server marks those when the app is there again. Only
+// what a person stopped is told, or it would go on by itself then.
 func (h *Host) Close() {
+	h.closing.Store(true)
 	h.mu.Lock()
-	defer h.mu.Unlock()
+	halted := []*run{}
 	for _, r := range h.all {
+		r.mu.Lock()
+		if r.halted {
+			halted = append(halted, r)
+		}
+		r.mu.Unlock()
 		r.stop(closed)
+	}
+	h.mu.Unlock()
+	late := time.After(2 * time.Second)
+	for _, r := range halted {
+		select {
+		case <-r.gone:
+		case <-late:
+			return
+		}
 	}
 }
 
@@ -740,6 +822,7 @@ func (r *run) stop(why string) {
 	r.mu.Lock()
 	r.ended = why
 	r.mu.Unlock()
+	r.ending.Store(true)
 	if r.box != nil {
 		r.box.Close()
 	}
@@ -848,11 +931,23 @@ func (r *run) rest() bool {
 	return true
 }
 
-func (r *run) read(out io.Reader) {
-	emit := func(ev wire.Event) {
-		r.gauge.see(&ev)
-		r.host.Emit(r.session, ev)
+// talk is a conversation, as the agent itself names it.
+type talk struct{ account, id string }
+
+// emit tells what the agent does.
+func (r *run) emit(ev wire.Event) {
+	if ev.Kind == wire.Result && !ev.OK && r.ending.Load() {
+		return // ended together with its agent: nobody knows how far it got
 	}
+	if ev.Kind == wire.Agent {
+		r.host.talks.Store(r.session, talk{r.account.ID, ev.ID})
+	}
+	r.gauge.see(&ev)
+	r.host.Emit(r.session, ev)
+}
+
+func (r *run) read(out io.Reader) {
+	emit := r.emit
 	in := bufio.NewReaderSize(out, 64<<10)
 	for {
 		raw, err := in.ReadBytes('\n')
@@ -869,16 +964,29 @@ func (r *run) read(out io.Reader) {
 		r.box.Close()
 	}
 	r.mu.Lock()
-	busy, why := r.turns > 0, r.ended
-	own := r.turns == 1 && r.now.own
-	r.stdin, r.turns = nil, 0
+	busy, why := r.begun, r.ended
+	own := r.now.own
+	left := []string{}
+	for _, t := range r.queue {
+		if t.id != "" {
+			left = append(left, t.id)
+		}
+	}
+	r.stdin, r.turns, r.begun, r.queue = nil, 0, false, nil
+	cut := "" // for what a person stopped, or a summary, there is nothing to go on with
+	if !r.halted && !r.now.compact {
+		cut = wire.CutOff
+		if r.gauge.loose() {
+			cut = wire.CutOpen
+		}
+	}
 	r.dropAsks()
 	spent, _ := r.gauge.end()
 	spent.Halted = r.halted
-	if busy { // told with the lock held, as in finish
+	if busy && (r.halted || !r.host.closing.Load()) { // told with the lock held, as in finish
 		var x *exec.ExitError
 		if why == "" && r.box != nil && errors.As(err, &x) && x.ExitCode() == 128+9 {
-			why = "Something ended the agent at once. Most likely its sandbox ran out of memory. Send a message to go on."
+			why = "Something ended the agent at once. Most likely its sandbox ran out of memory."
 		}
 		if why == "" {
 			why = r.stderr.last()
@@ -893,7 +1001,7 @@ func (r *run) read(out io.Reader) {
 		if own {
 			emit(wire.Event{Kind: wire.Compacted, Auto: true, Text: why})
 		} else {
-			emit(wire.Event{Kind: wire.Stopped, Text: why})
+			emit(wire.Event{Kind: wire.Stopped, Text: why, Cut: cut})
 		}
 	}
 	r.mu.Unlock()
@@ -902,6 +1010,9 @@ func (r *run) read(out io.Reader) {
 		delete(r.host.all, r.session)
 	}
 	r.host.mu.Unlock()
+	if len(left) > 0 && r.host.Dropped != nil && !r.host.closing.Load() {
+		r.host.Dropped(r.session, left)
+	}
 	close(r.gone)
 }
 

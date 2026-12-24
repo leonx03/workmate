@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -39,8 +40,17 @@ type session struct {
 	turns   int    // messages the agent took and did not finish
 	asks    map[string]wire.Event
 	pending []wire.Event     // messages and answers the computer did not confirm
+	there   map[string]bool  // of those, the messages that wait on the computer
+	now     *begun           // the turn that goes on
+	cut     *begun           // the last one, if it was cut off and nothing came after it
+	behind  bool             // the agent began something in the background
 	seen    map[string]int64 // highest N per Src
 	gone    bool             // deleted
+	halts   map[string]bool  // messages that a person stopped before their turn
+	ended   int64            // place of the last end of a turn
+	said    []string         // the names of the last messages
+	asked   int64            // place of the last message
+	heard   map[string]int64 // which message the last report was about, by the session that it came from
 }
 
 // Store is a folder of sessions.
@@ -48,6 +58,10 @@ type Store struct {
 	dir string
 	mu  sync.RWMutex
 	all map[string]*session
+
+	creating sync.Mutex // held while a session is made
+
+	old map[string]int64 // where the work had ended when reports were not kept yet
 
 	// Deleted sessions that their computer did not hear about yet, with that
 	// computer. On disk each is a file that holds only its name.
@@ -106,11 +120,53 @@ func Open(dir string) (*Store, error) {
 		}()
 	}
 	wg.Wait()
-	return s, firstErr
+	if firstErr != nil {
+		return s, firstErr
+	}
+	return s, s.sinceWhen()
+}
+
+// sinceWhen notes, once, which work had ended before the server knew whether
+// the session that gave it had heard of that. Nobody hears of it any more.
+func (s *Store) sinceWhen() error {
+	path := filepath.Join(s.dir, "reports.json")
+	b, err := os.ReadFile(path)
+	if err == nil {
+		if err = json.Unmarshal(b, &s.old); err == nil {
+			return nil
+		}
+		log.Printf("%s is damaged and was put aside: %v", path, err)
+		if err := os.Rename(path, path+".damaged"); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	s.old = map[string]int64{}
+	for id, ses := range s.all {
+		if ses.sum.Asker != "" && ses.ended > 0 {
+			s.old[id] = ses.ended
+		}
+	}
+	if b, err = json.Marshal(s.old); err != nil {
+		return err
+	}
+	return WriteFile(path, b)
+}
+
+// Old reports whether the last work of a session ended before that.
+func (s *Store) Old(id string) bool {
+	ses, err := s.get(id)
+	if err != nil {
+		return true
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return ses.ended <= s.old[id]
 }
 
 func fresh(path, id string) *session {
-	return &session{path: path, sum: wire.Session{ID: id, State: wire.Idle}, asks: map[string]wire.Event{}, seen: map[string]int64{}}
+	return &session{path: path, sum: wire.Session{ID: id, State: wire.Idle}, asks: map[string]wire.Event{}, seen: map[string]int64{}, there: map[string]bool{}}
 }
 
 func load(path, id string) (*session, error) {
@@ -164,14 +220,26 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.sum.Title, s.sum.Computer, s.sum.Folder, s.sum.Place = ev.Text, ev.Computer, ev.Folder, ev.Place
 		s.sum.Role, s.sum.Parent = ev.Role, ev.From
 	case wire.User:
-		if ev.Account != s.sum.Account {
-			s.sum.Context = nil // the other one starts anew
+		if s.said = append(s.said, ev.ID); len(s.said) > maxSaid {
+			s.said = slices.Delete(s.said, 0, len(s.said)-maxSaid)
 		}
-		s.sum.Account, s.sum.Model, s.sum.Effort, s.sum.Auto, s.sum.Own = ev.Account, ev.Model, ev.Effort, ev.Auto, ev.Own
-		if s.sum.Asker = ev.From; ev.From == "" {
-			s.sum.Alone = 0
-		} else {
-			s.sum.Alone++
+		if s.asked = ev.Seq; ev.About > 0 {
+			if s.heard == nil {
+				s.heard = map[string]int64{}
+			}
+			s.heard[ev.From] = ev.About
+		}
+		if ev.Cut == "" { // else it goes on for the same one, and a newer message may wait
+			s.cut = nil
+			if ev.Account != s.sum.Account {
+				s.sum.Context = nil // the other one starts anew
+			}
+			s.sum.Account, s.sum.Model, s.sum.Effort, s.sum.Auto, s.sum.Own = ev.Account, ev.Model, ev.Effort, ev.Auto, ev.Own
+			if s.sum.Asker = ev.From; ev.From == "" {
+				s.sum.Alone = 0
+			} else {
+				s.sum.Alone++
+			}
 		}
 		if s.sum.State != wire.Asking {
 			s.sum.State = wire.Running
@@ -185,6 +253,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.sum.State = wire.Running
 		}
 		s.sum.Compacting = true
+		s.cut = nil
 		s.pending = append(s.pending, ev)
 	case wire.Compacting:
 		s.sum.Compacting = true
@@ -200,12 +269,15 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.sum.Context = &now
 		}
 	case wire.Text, wire.Tool:
+		s.follow(ev)
 		if ev.Tool == wire.Self && !s.atWork() {
 			break // Workmate tidies up after a turn, and nothing follows that ends it
 		}
 		if s.sum.State != wire.Asking {
 			s.sum.State = wire.Running
 		}
+	case wire.Result:
+		s.follow(ev)
 	case wire.Ask:
 		s.asks[ev.ID] = ev
 		s.sum.State = wire.Asking
@@ -220,11 +292,19 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.sum.State = wire.Running
 		}
 	case wire.Got:
+		if id, waits := strings.CutPrefix(ev.ID, wire.Has); waits {
+			if slices.ContainsFunc(s.pending, func(p wire.Event) bool { return CommandID(p) == id }) {
+				s.there[id] = true
+			}
+			break
+		}
+		delete(s.there, ev.ID)
 		keep := s.pending[:0]
 		for _, p := range s.pending {
 			if CommandID(p) != ev.ID {
 				keep = append(keep, p)
 			} else if ForAgent(p.Kind) {
+				s.begin(p, ev.OK)
 				s.turns++
 			}
 		}
@@ -243,8 +323,12 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.sum.Tasks = ev.Tasks
 	case wire.PRs:
 		s.sum.PRs = ev.PRs
+	case wire.Halt:
+		s.stop()
 	case wire.Done, wire.Stopped:
 		s.sum.Compacting = false
+		s.end(ev)
+		s.ended = ev.Seq
 		clear(s.asks)
 		keep := s.pending[:0]
 		for _, p := range s.pending {
@@ -256,6 +340,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.turns = max(s.turns-1, 0)
 		if ev.Kind == wire.Stopped {
 			s.turns = 0
+			clear(s.there) // if the app stopped, it does not have them any more
 		}
 		s.sum.State = wire.Idle
 		if len(keep)+s.turns > 0 {
@@ -264,7 +349,8 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.sum.State = wire.Failed
 		}
 	}
-	s.sum.Queued = s.sum.State == wire.Running && s.turns == 0 && s.atWork()
+	s.sum.Cut = s.cut != nil && s.sum.State == wire.Failed
+	s.sum.Queued = s.sum.State == wire.Running && s.turns == 0 && len(s.there) == 0 && s.atWork()
 }
 
 // atWork says whether a message waits for its end.
@@ -281,12 +367,80 @@ func CommandID(ev wire.Event) string { return ev.Kind + ":" + ev.ID }
 // NewID makes a random name.
 func NewID() string { return strings.ToLower(rand.Text()) }
 
+// Named returns a name that somebody else made, or a new one if that cannot be
+// one of a session or a message.
+func Named(id string) string {
+	if goodID.MatchString(id) {
+		return id
+	}
+	return NewID()
+}
+
+const maxSaid = 50
+
+// Said reports whether a session has a message with this name. When the reply to
+// a message gets lost, the same one can be sent once more.
+func (s *Store) Said(id, message string) bool {
+	ses, err := s.get(id)
+	if err != nil {
+		return false
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return slices.Contains(ses.said, message)
+}
+
+// Say stores a message, unless the session has it already.
+func (s *Store) Say(id string, ev wire.Event) ([]wire.Event, error) {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil, err
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if slices.Contains(ses.said, ev.ID) {
+		return nil, nil
+	}
+	return ses.addLocked([]wire.Event{ev})
+}
+
+// Unheard returns the place of the last message of a session, if the session
+// that it came from did not hear yet how that ended. Else it returns 0.
+func (s *Store) Unheard(id string) int64 {
+	ses, err := s.get(id)
+	if err != nil {
+		return 0
+	}
+	ses.mu.Lock()
+	asker, asked := ses.sum.Asker, ses.asked
+	ses.mu.Unlock()
+	lead, err := s.get(asker)
+	if err != nil {
+		return 0
+	}
+	lead.mu.Lock()
+	defer lead.mu.Unlock()
+	if lead.heard[id] >= asked {
+		return 0
+	}
+	return asked
+}
+
 // Create starts a session with its first message. Of row, the title, the place
-// where it runs and the model count.
+// where it runs and the model count. If it has a name, and there is a session
+// with that already, nothing happens.
 func (s *Store) Create(row wire.Session, text, by string, files ...wire.File) (string, []wire.Event, error) {
-	id := row.ID
-	if id == "" {
-		id = NewID()
+	s.creating.Lock()
+	defer s.creating.Unlock()
+	id := Named(row.ID)
+	s.mu.RLock()
+	there := s.all[id] != nil
+	_, gone := s.gone[id]
+	s.mu.RUnlock()
+	if gone {
+		return "", nil, ErrUnknown
+	} else if there {
+		return id, nil, nil
 	}
 	ses := fresh(filepath.Join(s.dir, id+".jsonl"), id)
 	evs, err := ses.add([]wire.Event{
@@ -618,7 +772,8 @@ func (s *Store) History(id string, before int64, size int) string {
 	return strings.Join(parts, "\n\n")
 }
 
-// Pending returns what the computer still has to hear in this session.
+// Pending returns what the computer still has to hear in this session. What
+// goes on with a turn that was cut off comes before what waited behind it.
 func (s *Store) Pending(id string) []wire.Event {
 	ses, err := s.get(id)
 	if err != nil {
@@ -626,7 +781,16 @@ func (s *Store) Pending(id string) []wire.Event {
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
-	return append([]wire.Event(nil), ses.pending...)
+	out := append([]wire.Event(nil), ses.pending...)
+	slices.SortStableFunc(out, func(a, b wire.Event) int {
+		if (a.Cut != "") == (b.Cut != "") {
+			return 0
+		} else if a.Cut != "" {
+			return -1
+		}
+		return 1
+	})
+	return out
 }
 
 // Busy reports whether the agent took a message and did not finish it.

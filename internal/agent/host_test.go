@@ -83,6 +83,26 @@ func TestNeverOutsideTheSandbox(t *testing.T) {
 	}
 }
 
+// A command that is ended together with its agent did not fail by itself. It
+// stays open, so that the turn does not go on by itself afterwards.
+func TestWhatIsEndedStaysOpen(t *testing.T) {
+	seen := []string{}
+	h := &Host{Emit: func(_ string, ev wire.Event) { seen = append(seen, ev.Kind) }}
+	r := &run{host: h, session: "s", turns: 1, begun: true, asks: map[string]question{}}
+	r.gauge.begin(0, 0, false)
+	r.emit(wire.Event{Kind: wire.Tool, ID: "t", Tool: "Bash"})
+	r.ending.Store(true)
+	r.emit(wire.Event{Kind: wire.Result, ID: "t", Text: "killed"})
+	r.finish("the command was killed", r.emit)
+	if len(seen) != 1 || !r.begun || !r.gauge.loose() {
+		t.Errorf("%q, begun %v, open %v", seen, r.begun, r.gauge.loose())
+	}
+	r.emit(wire.Event{Kind: wire.Result, ID: "t", OK: true})
+	if len(seen) != 2 || r.gauge.loose() {
+		t.Errorf("one that did finish counts: %q", seen)
+	}
+}
+
 // What Claude Code calls its conversation goes with each question, because a
 // session may read what was kept for that one. The tool cannot say it.
 func TestAQuestionNamesTheConversation(t *testing.T) {

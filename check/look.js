@@ -524,7 +524,59 @@ const states = {
   'far-answered': {at: 's/s1', talk: [...asks({computer: 'c2', tool: 'Run', text: 'npm test -- --run order-button --reporter dot', detail: 'npm test -- --run order-button --reporter dot'}), ['answer', {id: 'q2', ok: true, by: 'phone'}]]},
   'steps-ask': {at: 's/s1', talk: asks({tool: 'mcp__tickets__close_ticket', text: 'order button', detail: 'ticket: 12\nreason: the button works on small screens'})},
   'session-failed': {at: 's/s4', talk: [...talk, ['done', {text: 'Not logged in. Run /login first.'}]]},
+  'session-reply-lost': {at: 's/s2', act: async p => {
+    // The message arrives, but the answer to it does not: sent again it is the same one.
+    await p.evaluate(() => { const real = window.fetch, ids = window.ids = []; window.fetch = (url, o) => { if (!/\/messages$/.test(url)) return real(url, o); ids.push(JSON.parse(o.body).id); return ids.length === 1 ? Promise.reject(new TypeError('Failed to fetch')) : Promise.resolve(new Response(null, {status: 204})) } });
+    const send = async () => { await p.getByLabel('Message', {exact: true}).fill('go on'); await p.getByRole('button', {name: 'Send', exact: true}).click(); await p.waitForTimeout(100) };
+    for (let i = 0; i < 3; i++) await send();
+    const ids = await p.evaluate(() => window.ids);
+    if (ids.length !== 3 || ids[0] !== ids[1] || ids[1] === ids[2] || !/^[a-z0-9]{10,40}$/.test(ids[0])) throw new Error('the names of the messages: ' + ids);
+    // One that is in the conversation after all leaves the field, and its name is not used again.
+    await p.getByLabel('Message', {exact: true}).fill('go on');
+    const left = await p.evaluate(() => { keep('unsure', [[keyOf(`/api/sessions/${ses.id}/messages`, {text: 'go on'}, []), 'itarrived1', Date.now()]]); ses.said.set('itarrived1', {text: 'go on'}); ses.arrived(); return [load('unsure', []).length, document.querySelector('.cmp textarea').value].join() });
+    if (left !== '0,') throw new Error('a message that did arrive stays: ' + left);
+  }},
+  'renew': {at: 's/s2', past: talk, talk: [...steps, ...talk, ...steps, ...talk], act: async p => {
+    const tell = () => p.evaluate(() => { window.old = true; const real = window.fetch; window.fetch = async (url, o) => /^\/(api\/me|app\/status)$/.test(url) ? new Response(JSON.stringify({...await (await real(url, o)).json(), page: 'new'})) : real(url, o); return APP ? askApp() : whoami() });
+    const later = ms => p.clock.setFixedTime(NOW + ms), old = () => p.evaluate(() => { reload(); return new Promise(r => setTimeout(() => r(!!window.old), 150)) }).catch(() => false);
+    const must = (ok, why) => { if (!ok) throw new Error(why) }, box = p.getByLabel('Message', {exact: true});
+    await box.fill('half a sentence'); await tell();
+    must(await old(), 'it loads itself while somebody just typed');
+    await later(60000); must(await old(), 'it loads itself while there is text in the field');
+    await box.blur();
+    await p.evaluate(() => { const i = document.createElement('input'); i.id = 'mine'; $('main').append(i); i.value = 'x'; i.dispatchEvent(new Event('input', {bubbles: true})); did = 0 });
+    must(await old(), 'it loads itself over a field that somebody filled in');
+    await p.evaluate(() => { $('mine').remove(); const d = document.createElement('div'); d.className = 'ask'; $('log').append(d) });
+    must(await old(), 'it loads itself while a question is open');
+    await p.evaluate(() => { $('log').lastChild.remove(); $('log').append(document.createElement('i')); bags.set('other', [{}]); did = 0 });
+    must(await old(), 'it loads itself while a file is not sent yet');
+    await p.evaluate(() => { bags.delete('other'); did = 0 });
+    // Reading further up, in a part that is not there right after loading.
+    await p.evaluate(async () => { $('log').lastChild.remove(); await older(); $('log').scrollTop = 300; did = 0 });
+    await p.waitForTimeout(100);
+    const place = () => p.evaluate(() => { const top = $('log').getBoundingClientRect().top, e = [...$('log').children].find(e => e.at && !e.hidden && e.getBoundingClientRect().bottom > top); return e && [e.at, Math.round(e.getBoundingClientRect().top - top)].join() });
+    const was = await place(); must(was, 'no place');
+    await p.evaluate(() => { did = 0; reload() }).catch(() => {});
+    await p.waitForFunction(() => !window.old && typeof ses !== 'undefined' && ses?.last);
+    let now; for (let i = 0; i < 40 && (now = await place()) !== was; i++) await p.waitForTimeout(50);
+    must(now === was, `it was at ${was} and is at ${now}`);
+    must(await box.inputValue() === 'half a sentence', 'the draft is gone');
+    await tell(); must(await p.evaluate(() => { did = 0; reload(); return new Promise(r => setTimeout(() => r(!!window.old), 150)) }).catch(() => false), 'it goes on loading itself');
+  }},
+  'renew-model': {at: 'new', act: async p => {
+    await press(/ ▾$/)(p);
+    const stays = await p.evaluate(async () => {
+      document.querySelector('.pick dialog .m, .pick dialog .ops button').click();
+      window.old = true; newest = 'new'; did = 0; reload();
+      return new Promise(r => setTimeout(() => r(!!window.old), 150));
+    }).catch(() => false);
+    if (!stays) throw new Error('it loads itself while a model is chosen');
+  }},
   'session-stopped-midway': {at: 's/s4', talk: [...talk, ['stopped', {text: 'the app was closed'}]]},
+  'session-cut': {at: 's/s4', data: d => { d.state.sessions[3].cut = true }, talk: [...busy, ['stopped', {text: 'Workmate restarted on this computer', cut: 'open'}]]},
+  'session-cut-long': {at: 's/s4', data: d => { d.state.sessions[3].cut = true }, talk: [...talk, ['stopped', {text: 'This computer was almost out of memory, and this session used the most: 11.8 GB. Its files are still there. /a/path/that/is/really/too/long/for/a/phone/and/has/no/space/in/it', cut: 'cut'}]]},
+  'session-cut-off': {at: 's/s4', data: d => { d.state.sessions[3].cut = true; d.state.computers[0].online = false }, talk: [...talk, ['stopped', {text: 'Workmate restarted on this computer', cut: 'open'}]]},
+  'session-cut-goes-on': {at: 's/s2', talk: [...busy, ['stopped', {text: 'Workmate restarted on this computer', cut: 'cut'}], ['user', {by: 'Workmate', cut: 'cut', text: 'This comes from Workmate, not from the user. Your turn was cut off.'}], ['text', {text: 'I go on with the second test.'}], ['stopped', {text: 'the agent stopped: exit status 1', cut: 'open'}], ['user', {by: 'a phone with a really long name', cut: 'open', text: 'This comes from Workmate, not from the user. Your turn was cut off.'}], ...tool('z1', 'Read', 'cart.js')]},
   'session-computer-off': {at: 's/s7'},
   'session-put-away': {at: 's/s2', act: press('Archive or delete')},
   'models': {at: 's/s2', act: press(/ ▾$/)},
@@ -597,6 +649,12 @@ const states = {
     await columns(p, 'abC', '1100 px'); await p.getByRole('button', {name: 'Fold the threads'}).click(); await columns(p, 'abc', 'nothing opens in its place');
     await p.reload(); await p.locator('#log .u').first().waitFor(); await columns(p, 'aBc', 'after a reload');
     await p.setViewportSize({width: 1400, height: 950}); await p.locator('#side:not(.thin)').waitFor(); await columns(p, 'ABc', '1400 px');
+  }},
+  // Also when the columns that fit are those of the last time that the window changed.
+  'crew-narrow-held': {at: 's/s0', on: 'window', width: 1440, data: crew('s1', 's3'), talk: crewTalk, act: async p => {
+    const twice = async () => { await p.keyboard.press('Alt+1'); await columns(p, 'AbC', 'the folders opened'); await p.keyboard.press('Alt+1'); await columns(p, 'abC', 'and folded again') };
+    await twice(); await p.setViewportSize({width: 1400, height: 950}); await p.locator('#sub:not(.thin)').waitFor(); await columns(p, 'aBC', '1400 px');
+    await twice(); await p.setViewportSize({width: 1390, height: 950}); await p.locator('#sub:not(.thin)').waitFor(); await columns(p, 'aBC', '1390 px');
   }},
   // A click on a folder leaves a second sidebar that was folded by hand, but an empty folder shows how to begin.
   'bars-folded-choose': {on: 'window', at: 's/s2', width: 1440, act: async p => {
@@ -978,7 +1036,7 @@ function stand({adding, lost, split, drafts, versions, report, fleet, me, app, s
       d.split = s.past?.length || 0;
       d.events = [...s.past || [], ...s.talk || talk].map(([kind, more], i) => ({seq: i + 1, at: NOW, kind, ...more}));
       await p.clock.setFixedTime(NOW);
-      await p.route('**/*', r => new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: on === 'window' ? page.replace('<html ', '<html data-app ') : page}) : /\/page$/.test(r.request().url()) ? r.fulfill({contentType: 'text/html', body: drawing}) : /\/files\/i1$/.test(r.request().url()) ? r.fulfill({contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500"><rect width="800" height="500" fill="#8ac"/><circle cx="400" cy="250" r="150" fill="#fff"/></svg>'}) : r.fulfill({status: 204}));
+      await p.route('**/*', r => new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: page.replace('<html ', `<html data-page="old" ${on === 'window' ? 'data-app ' : ''}`)}) : /\/page$/.test(r.request().url()) ? r.fulfill({contentType: 'text/html', body: drawing}) : /\/files\/i1$/.test(r.request().url()) ? r.fulfill({contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500"><rect width="800" height="500" fill="#8ac"/><circle cx="400" cy="250" r="150" fill="#fff"/></svg>'}) : r.fulfill({status: 204}));
       await p.addInitScript(stand, d);
       await p.addInitScript(x => self === top && localStorage.setItem('pick', JSON.stringify(x)), s.pick || {account: 'auto:claude', model: 'm1', effort: 'high'});
       await p.goto('http://workmate.example/#' + (s.at || ''));

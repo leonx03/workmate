@@ -3,10 +3,14 @@ package server
 import (
 	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/leonx03/workmate/internal/rights"
+	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -354,5 +358,104 @@ func TestALeadDoesNotPassAQuestion(t *testing.T) {
 	set("/w", "big", wire.No)
 	if n.srv.mayLead(me, l, "/w") {
 		t.Error("it leads with a model that never may")
+	}
+}
+
+// A turn that goes on after a cut is one turn for who gave the work.
+func TestALeadHearsOnceOfACutTurn(t *testing.T) {
+	n, pc := leadNet(t)
+	me := n.begin(pc, "/w", "c", "big", wire.Coordinator)
+	n.finish(me, "ready")
+	n.do("phone", "", "POST", "/api/sessions/"+me+"/messages", map[string]string{"text": "go"})
+	made, why := n.ask(wire.Lead{Session: me, Do: "start", Folder: "/w/a", Text: "do it"})
+	if why != "" {
+		t.Fatal(why)
+	}
+	kid := strings.Trim(strings.Fields(made.Text)[2], ".")
+	n.happen(kid, wire.Event{Kind: wire.Got, ID: wire.User + ":" + n.srv.store.Pending(kid)[0].ID, OK: true}, wire.Event{Kind: wire.Text, Text: "The first half."})
+	if evs, err := n.srv.store.CutOff(kid, "restarted"); err != nil || len(evs) != 2 {
+		t.Fatal(evs, err)
+	}
+	if x := n.session(kid); x.Asker != me || x.State != wire.Running {
+		t.Fatalf("%+v", x)
+	}
+	n.finish(kid, "The second half.")
+	got := n.last(me)
+	if got.From != kid || !strings.Contains(got.Text, "The first half.\n\nThe second half.") || strings.Contains(got.Text, "restarted") {
+		t.Errorf("%+v", got)
+	}
+}
+
+// A report is not lost when the server stops just before it, or when the
+// computer tells the end while it is not linked yet.
+func TestALeadHearsOfWorkThatEndedUnseen(t *testing.T) {
+	n, pc := leadNet(t)
+	me := n.begin(pc, "/w", "c", "big", wire.Coordinator)
+	made, why := n.ask(wire.Lead{Session: me, Do: "start", Folder: "/w/a", Text: "do it"})
+	if why != "" {
+		t.Fatal(why)
+	}
+	kid := strings.Trim(strings.Fields(made.Text)[2], ".")
+	n.finish(me, "ready")
+	// The end is on disk, and nothing more happened.
+	n.srv.store.Append(kid, wire.Event{Kind: wire.Got, ID: wire.User + ":" + n.srv.store.Pending(kid)[0].ID, OK: true}, wire.Event{Kind: wire.Text, Text: "All done."}, wire.Event{Kind: wire.Done})
+	hello := n.srv.linkOf(pc).hello
+	reports := func() (count int) {
+		evs, _ := n.srv.store.Events(me, 0, 0, 100)
+		for _, ev := range evs {
+			if ev.From == kid && strings.Contains(ev.Text, "All done.") {
+				count++
+			}
+		}
+		return count
+	}
+	for range 3 { // each time it is linked again
+		_, cut := n.connect("pc", "key", hello)
+		n.until("it hears", func() bool { return reports() > 0 })
+		cut()
+	}
+	if got := reports(); got != 1 {
+		t.Errorf("%d reports", got)
+	}
+}
+
+// After an update a lead hears nothing of work that ended before it, and never
+// of work that was put away.
+func TestALeadHearsNothingOld(t *testing.T) {
+	n, pc := leadNet(t)
+	me := n.begin(pc, "/w", "c", "big", wire.Coordinator)
+	start := func() string {
+		made, why := n.ask(wire.Lead{Session: me, Do: "start", Folder: "/w/a", Text: "do it"})
+		if why != "" {
+			t.Fatal(why)
+		}
+		return strings.Trim(strings.Fields(made.Text)[2], ".")
+	}
+	before, away, after := start(), start(), start()
+	n.finish(me, "ready")
+	end := func(st *store.Store, kid string) {
+		st.Append(kid, wire.Event{Kind: wire.Got, ID: wire.User + ":" + st.Pending(kid)[0].ID, OK: true}, wire.Event{Kind: wire.Done})
+	}
+	hello := n.srv.linkOf(pc).hello
+	end(n.srv.store, before)
+	dir := filepath.Join(n.srv.opt.Dir, "sessions")
+	os.Remove(filepath.Join(dir, "reports.json")) // as the version before this one leaves it
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.srv.store = st
+	end(st, away)
+	st.Append(away, wire.Event{Kind: wire.Archive, OK: true})
+	end(st, after)
+	_, cut := n.connect("pc", "key", hello)
+	defer cut()
+	heard := func(kid string) bool {
+		evs, _ := st.Events(me, 0, 0, 100)
+		return slices.ContainsFunc(evs, func(ev wire.Event) bool { return ev.From == kid })
+	}
+	n.until("it hears of the last", func() bool { return heard(after) })
+	if heard(before) || heard(away) {
+		t.Errorf("before: %v, away: %v", heard(before), heard(away))
 	}
 }

@@ -1,6 +1,8 @@
 // Package wire holds what the app, the server and the page say to each other.
 package wire
 
+import "encoding/json"
+
 // Kinds of Event. A session is the list of its events and nothing else.
 const (
 	Created = "created" // the session itself: Text is the title
@@ -14,7 +16,7 @@ const (
 	Done    = "done"    // the turn ended; Text holds an error, if any
 	Stopped = "stopped" // the agent went away in the middle of a turn
 	Agent   = "agent"   // ID is the agent's own name for the conversation
-	Got     = "got"     // the computer took a message or answer; ID says which
+	Got     = "got"     // the computer took an answer, or begins or ends with a message; ID says which, and OK that its turn begins now
 	Branch  = "branch"  // Text is the branch the session's own copy is on, Folder where that copy is, Detail what it was made from
 	PRs     = "prs"     // the pull requests of the session, all of them each time
 	Archive = "archive" // a person put the session away, or took it back; OK says which
@@ -29,6 +31,29 @@ const (
 	Compacting = "compacting" // the agent is making one
 	Compacted  = "compacted"  // Text is the summary, if the agent shows it, or why there is none; OK says which
 )
+
+// Halt is a person who stops what a session does. The server keeps it before the
+// computer hears of it, so that nothing of that goes on after a crash.
+const Halt = "halt"
+
+// Has stands before the ID of a Got when a message is on the computer, but has
+// to wait there. The server keeps it until its turn begins.
+const Has = "has:"
+
+// How a turn was cut off, for Event.Cut.
+const (
+	CutOff  = "cut"  // between two steps
+	CutOpen = "open" // while a command, a change or a question was open, or perhaps one was
+)
+
+// Reads reports whether a tool only reads, so that it does no harm to use it twice.
+func Reads(tool string) bool {
+	switch tool {
+	case "Read", "Glob", "Grep", "ToolSearch":
+		return true
+	}
+	return false
+}
 
 // Event is one step in a session.
 type Event struct {
@@ -58,10 +83,16 @@ type Event struct {
 	Kinds    []string `json:"kinds,omitempty"` // of an Ask: what a person can approve with it for later, as in package kinds
 	Keep     string   `json:"keep,omitempty"`  // of an Answer: how long the kinds are approved, if not once
 	Turn     *Turn    `json:"turn,omitempty"`
-	Role     string   `json:"role,omitempty"` // of a session that leads others
-	From     string   `json:"from,omitempty"` // the session that a message comes from, if not from a person
+	Role     string   `json:"role,omitempty"`   // of a session that leads others
+	From     string   `json:"from,omitempty"`   // the session that a message comes from, if not from a person
+	About    int64    `json:"about,omitempty"`  // of a report: the Seq of the message in From that it is about
+	Cut      string   `json:"cut,omitempty"`    // of a Stopped: a turn was cut off, and how; of a User: that turn goes on with this
+	Behind   bool     `json:"behind,omitempty"` // of a Tool or Result: a command that goes on in the background
 	Tasks    []Task   `json:"tasks,omitempty"`
 	Files    []File   `json:"files,omitempty"` // that a person added to a message
+
+	// Raw is the whole step, if the server did not know its kind.
+	Raw json.RawMessage `json:"raw,omitempty"`
 
 	// Src and N number the events of one run of the app, so that sending
 	// them twice does no harm.
@@ -103,6 +134,7 @@ type Session struct {
 	Context    *Context `json:"context,omitempty"` // as last measured
 	Compacting bool     `json:"compacting,omitempty"`
 	Queued     bool     `json:"queued,omitempty"` // running, but no agent took the message yet
+	Cut        bool     `json:"cut,omitempty"`    // its last turn was cut off, and can go on
 	Archived   bool     `json:"archived,omitempty"`
 	Updated    int64    `json:"updated"`
 	Last       int64    `json:"last"`             // Seq of the last event
@@ -322,26 +354,27 @@ const Forget = "forget"
 
 // Command goes from the server to the app.
 type Command struct {
-	Type    string `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make, Serve or "stop"
-	Session string `json:"session"`
-	ID      string `json:"id,omitempty"`
-	Folder  string `json:"folder,omitempty"`
-	Branch  string `json:"branch,omitempty"`
-	Dir     string `json:"dir,omitempty"`
-	Account string `json:"account,omitempty"`
-	Model   string `json:"model,omitempty"`
-	Effort  string `json:"effort,omitempty"`
-	Agent   string `json:"agent,omitempty"`
-	Room    *Room  `json:"room,omitempty"`
-	History string `json:"history,omitempty"` // for an agent that is new in the session
-	Text    string `json:"text,omitempty"`
-	OK      bool   `json:"ok,omitempty"`
-	Keep    string `json:"keep,omitempty"`
-	Place   string `json:"place,omitempty"`
-	Cut     *Cut   `json:"cut,omitempty"`
-	Far     *Far   `json:"far,omitempty"`
-	Role    string `json:"role,omitempty"`  // of the session
-	Files   []File `json:"files,omitempty"` // with a message; the app fetches what is in them
+	Type    string   `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make, Serve or "stop"
+	Session string   `json:"session"`
+	ID      string   `json:"id,omitempty"`
+	Folder  string   `json:"folder,omitempty"`
+	Branch  string   `json:"branch,omitempty"`
+	Dir     string   `json:"dir,omitempty"`
+	Account string   `json:"account,omitempty"`
+	Model   string   `json:"model,omitempty"`
+	Effort  string   `json:"effort,omitempty"`
+	Agent   string   `json:"agent,omitempty"`
+	Room    *Room    `json:"room,omitempty"`
+	History string   `json:"history,omitempty"` // for an agent that is new in the session
+	Text    string   `json:"text,omitempty"`
+	OK      bool     `json:"ok,omitempty"`
+	Keep    string   `json:"keep,omitempty"`
+	Place   string   `json:"place,omitempty"`
+	Cut     *Cut     `json:"cut,omitempty"`
+	Far     *Far     `json:"far,omitempty"`
+	Role    string   `json:"role,omitempty"`  // of the session
+	Only    []string `json:"only,omitempty"`  // of a stop: the messages that it is about, each as in a Got; empty is all that the session does
+	Files   []File   `json:"files,omitempty"` // with a message; the app fetches what is in them
 }
 
 // What a session can do on another computer, or on its own outside its folder.

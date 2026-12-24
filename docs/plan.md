@@ -432,9 +432,27 @@ A session that hits the limit of its account stops with an error, so it waits fo
 - An agent gets 10 seconds to end its turn. If it does not, Workmate ends the agent; the conversation stays.
 - A message that is still on its way to the agent is taken back.
 - If the computer knows of no work for the session, it says so, and the session is at rest.
-- After a restart of the app every session that it does not know any more has stopped. Only a message that it still had to get goes on.
+- After a restart of the app every session that it does not know any more was cut off. What happens then is under [Never lose anything](#never-lose-anything).
 - The end of a turn closes the questions that came before it, on the server and on the page, and none that came later. A question about the next message, such as whether another model may work here, therefore waits until the turn before it has ended.
 - What Workmate does itself after a turn, such as taking the commits out of the sandbox, does not put the session back to work, also when it fails.
+
+### Never lose anything
+
+**When the app, the server or the computer stops, no message, step or report is lost, and none comes twice.**
+
+- **Steps.** The app writes each finished step to its disk before it counts, and sends it until the server has it. A tool is written down before Workmate lets it do anything. If the disk is full, the session stops, because nobody would know later what its agent did. Only pieces of an answer that is not finished can get lost.
+- **Messages.** A message stays with the server until its turn begins. That is on the disk of the computer before the agent gets the message, so after a crash a message is never carried out a second time. The page gives each message a name; sent again because the reply got lost, it is there once.
+- **Reports.** After each link the server looks whether a session that leads others still has to hear that work has ended. That is not about archived sessions, nor about work that had ended before the server had this version. Whoever goes back to the version before this one and forward again can get the reports from in between twice.
+- **A turn that was cut off** by a restart goes on by itself if nothing was open, and not twice in a row. If a command, a change or a question was open, or something ran in the background, or if only the agent died, it waits for the button **Go on**. The agent hears that it was cut off, and that it has to look before it runs something again. Reading a file is not something open. With an older app nobody knows what was open, so it waits too.
+- **A command counts as finished only if that is certain.** Claude Code can put a command in the background by itself, and says so in words that change. Workmate looks at what it tells besides the text, and at a `&` or a program such as `nohup` in the command. In doubt the turn waits for the button.
+- What a person stopped does not go on. The server keeps the stop before the computer hears of it, and tells it again if the connection broke, before any newer message. A stop names the messages that it is about, so one that comes late cannot stop a later turn. An app from before this version stops all that it has at that moment. A message that was stopped before its turn is not carried out either. A new message takes the place of the button, also one that waited already.
+- A turn that stopped because the rights changed waits for the button. While it is not allowed, the button gives the reason; after it is allowed again, it works.
+- **The update to this version** is the exception. The app before it ends its own turns when it stops: those get a plain "Stopped" without a button. It also told the server that it had the messages that waited in it, so those are never carried out. Let all sessions finish before you replace that app.
+- **Between versions.** An app does not confirm a request that it does not know, and says so in the session. The server keeps a step that it does not know.
+
+**An open page loads itself again after an update.** It waits until nobody did anything for ten seconds or the page is out of sight, and until nothing is on its way, no question is open, no model is chosen, no file waits to be sent, and no field is filled in, except a message that the device keeps. Then it stands where it was. It does this once for each new page, and not twice within five minutes.
+
+This is about what stops halfway. It is no copy: who loses the disk of the server loses the sessions.
 
 ### Archiving and deleting
 
@@ -760,6 +778,7 @@ Each step works on its own. After each one we decide whether to go on.
 | **0.2.8** Other computers | A session looks, gets a file, runs or starts something on another computer. Shared files for each folder | Tests that try it without the switch, without a yes, for a sign-in, from the computer that asks, and twice; and for the files of a folder beside it |
 | **0.2.9** Own model on and off | Start and stop the server of an own model with the script that you have, from the window and the phone | A made-up server starts, loads, stops with all that it started, and is known again after a restart; a changed file, a server that somebody else started, and a computer with agents are refused |
 | **0.2.10** Tidy folders | Deleting a folder and putting it back, repositories from the page of a folder, and work that stays only on this computer | A deleted folder comes back with its files, rules and sessions, and no agent reads it meanwhile; in a folder that stays here a push is refused, also in a script, after an earlier yes, and for one of two repositories |
+| **0.2.11** Never lose anything | After a crash or an update messages, steps and reports are there once, a turn goes on or gets a button, and an open page renews itself | Tests that stop the app, the agent or the server halfway: nothing comes twice, and an open command waits for a person |
 | **0.3** Taking over | A second computer goes on with a session. The app can be the server too | Cut the first computer off mid-turn; the second goes on within a minute, with the files |
 | **0.4** Private models | A separate store for sessions with own models | A test fails to read a private model's sessions |
 | **0.5** Folder rights and moving | Real folders may be linked, with rights per account and model, and a sandbox (built, ahead of 0.3 and 0.4), and the server can move to an always-on computer | Tests that try to get out of the sandbox, and fail. After a move, phone and app work without linking again |
