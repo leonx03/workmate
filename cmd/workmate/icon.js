@@ -5,7 +5,8 @@
 //	cd cmd/workmate && go run github.com/tc-hib/go-winres@v0.3.3 make --in icon.json --arch amd64,arm64 --out icon
 //
 // It writes icon.ico (Windows: the program, the window and the tray), icon.png
-// (the same on Linux), and in web/ icon.svg (a tab) and icon.png (a phone).
+// (the same on Linux), and in web/ icon.svg (a tab), icon.png (a phone, which cuts
+// its own shape) and icon-192.png and icon-512.png (shown as they are).
 const {chromium} = require('playwright');
 const fs = require('fs'), path = require('path');
 
@@ -36,5 +37,6 @@ const icon = (size, round) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="
   fs.writeFileSync(path.join(__dirname, 'icon.png'), images.at(-1));
   fs.writeFileSync(path.join(web, 'icon.svg'), icon(1.08, 11));
   fs.writeFileSync(path.join(web, 'icon.png'), await png(icon(.84, 0), 512));
+  for (const s of [192, 512]) fs.writeFileSync(path.join(web, `icon-${s}.png`), await png(icon(1, 13), s));
   await browser.close();
 })();

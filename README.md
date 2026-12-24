@@ -24,7 +24,7 @@ Start a session on one computer, follow it on your phone and go on with it on an
 You need [Tailscale](https://tailscale.com) (a free account is enough), Docker for the server, and on the computer that does the work [Claude Code](https://code.claude.com/docs), [Codex](https://developers.openai.com/codex) or both.
 
 1. **Server.** In this folder: `docker compose up --build -d`, then `docker compose logs`. Open the link you see there and sign in.
-2. **Phone.** Switch Tailscale on and open the address from the log, such as `http://workmate.example.ts.net/`. The page says that it waits. Add it to your home screen, so you type this only once. The short `http://workmate/` works on most computers, but not on every phone.
+2. **Phone.** Switch Tailscale on and open the address from the log, such as `http://workmate.example.ts.net/`. The page says that it waits. Add it to your home screen, so you type this only once. The short `http://workmate/` works on most computers, but not on every phone. As an app, without an address bar: see [Install it on a phone](#install-it-on-a-phone).
 3. **Approve the phone.** `docker compose exec server workmate-server approve`
 4. **App.** Start `workmate` on the computer and sign in once in the browser that opens. On the phone, choose **Link**.
 5. **Accounts.** In the app: **Settings**. Add the accounts of Claude and ChatGPT that you want to use, or the address of a server with own models.
@@ -38,6 +38,16 @@ The app is not released yet. Take it from the latest [build](https://github.com/
 | --- | --- |
 | Windows | `go build -tags production -ldflags="-s -w -H windowsgui" ./cmd/workmate` |
 | Linux | `go build -tags production -ldflags="-s -w" ./cmd/workmate`, with the development files of GTK 4 and WebKitGTK 6 |
+
+### Install it on a phone
+
+Chrome on Android installs the page as an app only from an https address.
+
+1. In Tailscale's admin console, under **DNS**, switch on **MagicDNS** and **HTTPS Certificates**. The name of the server and of your network then appear in the public list of certificates. What is on the server stays private.
+2. Wait until `docker compose logs` says that https works. No restart is needed. After a failure the next try waits 10 minutes, and later ones longer; switching HTTPS Certificates off for a minute and on again starts over.
+3. Open the https address on the phone, such as `https://workmate.example.ts.net/`, and choose **Install** in the menu of Chrome. Remove an old shortcut to the http address.
+
+Once a linked device has opened the page on https, browsers that open it by name on http go to https. If https ever fails, open the server by its address, such as `http://100.64.0.1/`: that stays on http. The address is in Tailscale's list of machines. The browser keeps what it remembers for each address apart, so send unfinished messages first: a draft from http does not come along. Sessions, files and approved devices are on the server and stay. The apps keep using http, inside Tailscale's own encryption. If the access rules of your network name ports, allow 443 next to 80.
 
 ## Test it
 

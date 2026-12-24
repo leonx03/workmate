@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"slices"
 	"sort"
@@ -193,6 +194,12 @@ func (d *devices) places(id string) (linked, missing []string) {
 		return x.Linked, x.Missing
 	}
 	return nil, nil
+}
+
+// Linked reports whether a request comes from a linked device.
+func (s *Server) Linked(r *http.Request) bool {
+	_, err := s.who(r)
+	return err == nil
 }
 
 // runsAgents reports whether an address belongs to a linked computer. A
