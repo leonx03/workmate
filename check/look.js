@@ -992,6 +992,11 @@ const states = {
     await to('Folders with a rule of their own')(p);
   }},
   'mode-rules-many': {at: 'settings', on: 'window', data: d => { d.app.folders = [...d.app.folders, ...['', '\\one', '\\another-folder-with-a-long-name', '\\two', '\\three'].map(x => ({...clone(rights[2]), path: deep + x}))]; for (const a of [...d.app.accounts]) a.name += ' with a name that is really long'; chooses('auto', true, mixed, onlyPersonal, mixed, mixed, onlyPersonal, boxedOnly, mixed, mixed)(d) }, act: to('Folders with a rule of their own')},
+  'mode-desk': {at: 'settings', on: 'window', data: d => { chooses('auto', true, null, f => { f.set = {a1: ['desk'], a2: ['desk']}; f.who.a1.desk = 'ask' })(d); d.app.desk = {here: true, on: true} }, act: async p => {
+    await p.getByText('The desktop asks for each task.', {exact: false}).first().waitFor(); await p.getByText(/the desktop: never for .+; the desktop: asks for each task for personal/).waitFor();
+    await to('Folders with a rule of their own')(p);
+  }},
+  'mode-desk-sandbox': {at: 'settings', on: 'window', data: d => { chooses('sandbox', true, null, onlyPersonal)(d); d.app.desk = {here: true, on: true} }, act: to('Now no session can')},
   'mode-rules-narrow': {at: 'settings', on: 'window', width: 360, data: chooses('auto', true, mixed, onlyPersonal, boxedOnly), act: to('Folders with a rule of their own')},
   'mode-narrow': {at: 'settings', on: 'window', width: 360, data: chooses('auto', false)},
   // Sessions at work lose their place with the last choice, and the question says that.
