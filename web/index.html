@@ -644,7 +644,7 @@ addEventListener('keydown', e => {
 });
 const fits = () => [PHONE.matches, ...opened()].join();
 let fitted = fits();
-addEventListener('resize', () => { held = []; if (fitted !== fits()) { fitted = fits(); draw() } });
+addEventListener('resize', () => { const again = held.length; held = []; if (again || fitted !== fits()) { fitted = fits(); draw() } });
 
 // ---- Threads ----
 // The sessions that a coordinator or manager started are its threads. They

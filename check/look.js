@@ -650,6 +650,12 @@ const states = {
     await p.reload(); await p.locator('#log .u').first().waitFor(); await columns(p, 'aBc', 'after a reload');
     await p.setViewportSize({width: 1400, height: 950}); await p.locator('#side:not(.thin)').waitFor(); await columns(p, 'ABc', '1400 px');
   }},
+  // Also when the columns that fit are those of the last time that the window changed.
+  'crew-narrow-held': {at: 's/s0', on: 'window', width: 1440, data: crew('s1', 's3'), talk: crewTalk, act: async p => {
+    const twice = async () => { await p.keyboard.press('Alt+1'); await columns(p, 'AbC', 'the folders opened'); await p.keyboard.press('Alt+1'); await columns(p, 'abC', 'and folded again') };
+    await twice(); await p.setViewportSize({width: 1400, height: 950}); await p.locator('#sub:not(.thin)').waitFor(); await columns(p, 'aBC', '1400 px');
+    await twice(); await p.setViewportSize({width: 1390, height: 950}); await p.locator('#sub:not(.thin)').waitFor(); await columns(p, 'aBC', '1390 px');
+  }},
   // A click on a folder leaves a second sidebar that was folded by hand, but an empty folder shows how to begin.
   'bars-folded-choose': {on: 'window', at: 's/s2', width: 1440, act: async p => {
     await p.keyboard.press('Alt+2'); await folder('notes')(p); await p.getByRole('button', {name: /^Unfold the sessions: notes/}).waitFor(); await columns(p, 'Ab', 'a folder');
