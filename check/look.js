@@ -256,7 +256,7 @@ const states = {
   'files-blind': {at: 's/s2', data: d => { for (const m of d.state.computers[0].accounts[0].models) m.images = 'no' }, act: p => choose(p, 1)},
   'files-sent': {at: 's/s2', talk: [['user', {text: 'What is wrong here?', files: [picture, papers[1], papers[2]]}], ['text', {text: 'I look at them.'}], ['user', {files: [papers[1]]}]], act: p => p.locator('.fl img').waitFor()},
   'files-sent-gone': {at: 's/s2', talk: [['user', {files: [{...picture, id: 'gone'}]}]], act: p => p.locator('.fl .chip').waitFor()},
-  'files-new': {at: 'new', act: p => choose(p, 3)},
+  'files-new': {at: 'new', act: async p => { await choose(p, 3); await p.getByRole('button', {name: 'Start', exact: true}).evaluate(e => e.scrollIntoView({block: 'end'})) }},
   'files-lead': {at: 'c/' + encodeURIComponent(root), act: p => choose(p, 3)},
   'session-commands': {at: 's/s2', act: p => p.getByLabel('Message').fill('/')},
   'session-asks': {at: 's/s1', talk: asks()},

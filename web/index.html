@@ -129,8 +129,8 @@ textarea,input,select{border:0;background:var(--bg);padding:10px 14px;outline:0;
 /* Files with a message: before it is sent, and in the conversation. */
 .att,.fl{display:flex;flex-wrap:wrap;gap:8px}.att p{flex:1 0 100%}.cmp .att{flex:1 0 100%;padding:8px;max-height:35vh;overflow-y:auto}
 .chip{display:flex;align-items:center;gap:10px;max-width:100%;min-height:44px;font-size:13px;background:var(--side)}.chip>:first-child:not(img){padding-left:12px}.chip img{width:44px;height:44px;object-fit:cover;flex:none}
-.chip b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.chip .dim{white-space:nowrap}
-.u>div{min-width:0}.fl{white-space:normal}.fl:not(:first-child){margin-top:8px}.fl a{color:inherit;max-width:100%}.fl a.chip{padding-right:12px}.fl a.chip:hover{background:var(--up)}.fl a>img{display:block;height:160px;max-width:100%;object-fit:contain;object-position:left}
+.chip b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.chip .dim{white-space:nowrap;flex:none}.att[inert]{opacity:.6}
+.u>div{min-width:0}.fl{white-space:normal}.fl:not(:first-child){margin-top:8px}.fl a{color:inherit;max-width:100%}.fl a.chip{padding-right:12px;text-decoration:none}.fl .chip b{text-decoration:underline;text-underline-offset:3px}.fl a.chip:hover{background:var(--up)}.fl a>img{display:block;height:160px;max-width:100%;object-fit:contain;object-position:left}
 .pg{flex:1;overflow-y:auto;padding:20px var(--edge) 40px}.pg>*{max-width:var(--w);margin-bottom:14px}.pg>*+h1{margin-top:36px}.pg>div:empty{display:none}
 /* The same sign as on the list of models. */
 select{appearance:none;text-overflow:ellipsis;padding-right:36px;background:linear-gradient(to top right,#0000 50%,currentcolor 51%) right 19px center/5px 6px no-repeat,linear-gradient(to top left,#0000 50%,currentcolor 51%) right 14px center/5px 6px no-repeat,var(--bg)}select option{background:var(--bg);color:var(--ink)}
@@ -655,7 +655,7 @@ function step(e) {
   switch (e.kind) {
   case 'user': {
     if (e.seq > (ses.began?.seq || 0)) ses.began = e;
-    if (!e.from) return el('div', {class: 'u'}, el('div', {}, e.text || '', e.files?.length ? added(e.files) : ''));
+    if (!e.from) return el('div', {class: 'u'}, el('div', {}, e.text ? el('div', {}, e.text) : '', e.files?.length ? added(e.files) : ''));
     // Between sessions: who it is from, and the text for who wants to see it.
     const open = el('button', {class: 'b', onclick: () => go('s/' + e.from)}, 'Open that session'), told = e.by === 'Workmate';
     const [b, box] = folded(told ? 'Report' : 'Task', '', el('span'), ...honest(e.text), '\n\n', open), d = el('div', {class: 'ln by'}, b, box);

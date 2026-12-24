@@ -13,6 +13,9 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
     p.on('console', m => m.type() === 'error' && errors.push(m.text()));
     const shot = async (p, what) => { if (shots) await p.screenshot({path: `${shots}/${name}-${what}.png`}) };
     await p.goto(url + '/#new');
+    await p.getByRole('button', {name: /Choose a model/}).click();
+    await p.getByRole('dialog').locator('summary', {hasText: 'Local'}).click();
+    await p.getByRole('dialog').getByRole('button', {name: 'own-model'}).click();
     await p.getByRole('textbox', {name: 'Message'}).fill('look at this, from the ' + name);
     const chosen = p.waitForEvent('filechooser');
     await p.getByRole('button', {name: 'Add files'}).click();

@@ -48,7 +48,11 @@ func TestAddedFiles(t *testing.T) {
 		r.URL.Host = strings.TrimPrefix(hs.URL, "http://")
 		return http.DefaultTransport.RoundTrip(r)
 	})}
-	dir := t.TempDir()
+	dir, err := os.MkdirTemp("", "workmate-check-*") // the app holds a file open, which Windows does not remove yet
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
 	cfg, _ := json.Marshal(app.Config{Server: "workmate", Name: "pc", Key: "key", Accounts: []agent.Account{{ID: "own", Name: "Home", Kind: wire.Own, Dir: t.TempDir(), URL: model}},
 		Folders: []wire.Folder{{Path: folder, Direct: true, Who: map[string]wire.Rule{"own": {Write: wire.Asks, Run: wire.Asks, Net: wire.Asks, Push: wire.Asks}}}}})
 	os.WriteFile(filepath.Join(dir, "config.json"), cfg, 0o600)
