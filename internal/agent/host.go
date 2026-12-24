@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/leonx03/workmate/internal/box"
@@ -51,12 +52,21 @@ type Host struct {
 	Tools []Tool // of Workmate itself
 	Call  func(session, tool string, input json.RawMessage) (answer string, ok bool)
 
+	// Begin is called when the turn of a message begins, before the agent can
+	// have it. With an error the agent does not get the message.
+	Begin func(session, id string) error
+
+	// Dropped gives back the messages that waited for a turn of an agent that
+	// went away.
+	Dropped func(session string, ids []string)
+
 	// Mark is the same at each start of the app, and differs from that of
 	// other apps. What an earlier one left behind is found by it.
 	Mark string
 
-	mu  sync.Mutex
-	all map[string]*run
+	mu      sync.Mutex
+	all     map[string]*run
+	closing atomic.Bool
 }
 
 // Action is what an agent wants to do.
@@ -101,6 +111,7 @@ type Account struct {
 // Job says where and how the agent of a session runs.
 type Job struct {
 	Session      string
+	Message      string // its own name for what the agent gets now
 	Folder       string
 	Linked       string // the folder that Folder is a copy of, if it is one
 	Account      Account
@@ -149,6 +160,7 @@ type run struct {
 	asks    map[string]question // that are open
 	stale   bool                // its next message needs a new agent
 	turns   int                 // messages not answered yet
+	begun   bool                // the current turn is going on
 	queue   []turn              // of those, the ones that wait for the current turn
 	now     turn                // the current or last one
 	context wire.Context        // how full the conversation is
@@ -175,6 +187,7 @@ type question struct {
 }
 
 type turn struct {
+	id                  string // of the message, if Begin has to hear of it
 	text, model, effort string
 	room                wire.Room
 	compact             bool      // make a summary; text says what must stay
@@ -289,7 +302,7 @@ func (h *Host) Live() []string {
 
 // Send gives a message to the agent of a session and starts it if needed.
 func (h *Host) Send(j Job, text string) error {
-	return h.give(j, turn{text: text, model: j.Model, effort: j.Effort, room: j.Room, since: j.Since})
+	return h.give(j, turn{id: j.Message, text: text, model: j.Model, effort: j.Effort, room: j.Room, since: j.Since})
 }
 
 func (h *Host) give(j Job, t turn) error {
@@ -325,8 +338,10 @@ func (h *Host) give(j Job, t turn) error {
 	if r != nil && j.Account.Kind == wire.Own && j.Conversation != "" && (r.size != j.Room.Size || r.model != j.Model) && r.rest() {
 		r = nil // it only hears at its start how much the model holds
 	}
-	if r != nil && r.say(t) == nil {
-		return nil
+	if r != nil {
+		if err := r.say(t); err == nil || errors.As(err, &notBegun{}) {
+			return err
+		}
 	}
 	r, err := h.start(j)
 	if err != nil {
@@ -441,29 +456,51 @@ func (r *run) measure(t turn) {
 	r.gauge.begin(t.said.Sub(t.since), time.Since(t.said), t.own)
 }
 
+// notBegun says that a turn may not begin. Another agent would not help.
+type notBegun struct{ error }
+
+// begin tells that a turn begins, unless Workmate itself wanted it.
+func (r *run) begin(t turn) error {
+	if t.id != "" && r.host.Begin != nil {
+		if err := r.host.Begin(r.session, t.id); err != nil {
+			return notBegun{err}
+		}
+	}
+	return nil
+}
+
 func (r *run) startLocked(t turn) error {
+	if err := r.begin(t); err != nil {
+		return err
+	}
 	r.measure(t)
 	if err := r.p.begin(t); err != nil {
 		return err
 	}
 	r.now, r.over = t, false
-	r.turns, r.began = 1, time.Now()
+	r.turns, r.begun, r.began = 1, true, time.Now()
 	if r.idle != nil {
 		r.idle.Stop()
 	}
 	return nil
 }
 
-// finish ends a turn. A problem is what went wrong, if anything did.
+// finish ends a turn, and begins the next one. A problem is what went wrong, if
+// anything did.
 func (r *run) finish(problem string, emit func(wire.Event)) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	own := r.now.own
 	r.over = !r.now.compact && !r.halted && (problem == "" || strings.Contains(strings.ToLower(problem), "too long"))
 	r.turns = max(r.turns-1, 0)
 	r.dropAsks()
 	spent, took := r.gauge.end()
 	spent.Halted, r.halted = r.halted, false
-	r.began = time.Now()
+	r.began, r.begun = time.Now(), false
+	emit(wire.Event{Kind: wire.Turned, Turn: &spent})
+	if !own {
+		emit(wire.Event{Kind: wire.Done, MS: took, Text: problem})
+	}
 	if r.turns == 0 {
 		if r.idle != nil {
 			r.idle.Stop()
@@ -471,15 +508,14 @@ func (r *run) finish(problem string, emit func(wire.Event)) {
 		r.idle = time.AfterFunc(keepIdle, func() { r.rest() })
 		go r.host.Trim(mostIdle)
 	} else if len(r.queue) > 0 {
-		r.now = r.queue[0]
+		next := r.queue[0]
+		if err := r.begin(next); err != nil {
+			go r.stop(err.Error())
+			return
+		}
+		r.now, r.begun, r.queue = next, true, r.queue[1:]
 		r.measure(r.now)
 		r.p.begin(r.now) // if this fails, the agent is gone and read says so
-		r.queue = r.queue[1:]
-	}
-	r.mu.Unlock()
-	emit(wire.Event{Kind: wire.Turned, Turn: &spent})
-	if !own {
-		emit(wire.Event{Kind: wire.Done, MS: took, Text: problem})
 	}
 }
 
@@ -669,8 +705,10 @@ func (h *Host) Stop(session string) {
 	}
 }
 
-// Close stops all agents and what they started.
+// Close stops all agents and what they started. It says nothing of the turns
+// that this cuts off: the server marks those when the app is there again.
 func (h *Host) Close() {
+	h.closing.Store(true)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, r := range h.all {
@@ -797,9 +835,15 @@ func (r *run) read(out io.Reader) {
 		r.box.Close()
 	}
 	r.mu.Lock()
-	busy, why := r.turns > 0, r.ended
-	own := r.turns == 1 && r.now.own
-	r.stdin, r.turns = nil, 0
+	busy, why := r.begun, r.ended
+	own := r.now.own
+	left := []string{}
+	for _, t := range r.queue {
+		if t.id != "" {
+			left = append(left, t.id)
+		}
+	}
+	r.stdin, r.turns, r.begun, r.queue = nil, 0, false, nil
 	r.dropAsks()
 	spent, _ := r.gauge.end()
 	spent.Halted = r.halted
@@ -810,6 +854,12 @@ func (r *run) read(out io.Reader) {
 	}
 	r.host.mu.Unlock()
 	defer close(r.gone)
+	if r.host.closing.Load() {
+		return
+	}
+	if len(left) > 0 && r.host.Dropped != nil {
+		defer r.host.Dropped(r.session, left)
+	}
 	if busy {
 		var x *exec.ExitError
 		if why == "" && r.box != nil && errors.As(err, &x) && x.ExitCode() == 128+9 {

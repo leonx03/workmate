@@ -147,13 +147,14 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 			a.works.mu.Unlock()
 			cancel()
 		}()
-		// halted tells that this ended before the agent had the message.
+		// halted tells that a person stopped this before the agent had the
+		// message. If it is the app that stops, the server still has it, and
+		// sends it again.
 		halted := func() {
-			end := wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()} // a person stopped it
-			if life.Err() != nil {
-				end.Kind, end.Text = wire.Stopped, "Workmate stopped before the agent could start"
+			if life.Err() == nil {
+				a.settle(c.Session, job.Message)
+				a.record(c.Session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})
 			}
-			a.record(c.Session, end)
 		}
 		if ctx.Err() != nil {
 			halted()
@@ -162,15 +163,18 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 		// The rights follow from these two, so a session keeps them, whatever
 		// the server says.
 		if w := a.works.get(c.Session); w.Folder != "" && (w.Folder != c.Folder || w.Place != c.Place) {
-			a.record(c.Session, wire.Event{Kind: wire.Stopped, Text: "a session cannot move to another folder or place", At: time.Now().UnixMilli()})
+			a.refuse(c.Session, job.Message, "a session cannot move to another folder or place")
 			return
 		}
 		real := a.realModel(ctx, job.Account, c.Model)
 		a.works.change(c.Session, func(w *work) {
 			w.Folder, w.Account, w.Place, w.Model, w.Real = c.Folder, c.Account, c.Place, c.Model, real
 		})
-		if err := a.letIn(ctx, c.Session); err != nil {
-			a.record(c.Session, wire.Event{Kind: wire.Stopped, Text: err.Error(), At: time.Now().UnixMilli()})
+		if err := a.letIn(ctx, c.Session); err != nil && life.Err() != nil {
+			halted()
+			return
+		} else if err != nil {
+			a.refuse(c.Session, job.Message, err.Error())
 			return
 		}
 		var b *box.Box
@@ -232,7 +236,7 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 			halted()
 			return
 		} else if err != nil {
-			a.record(c.Session, wire.Event{Kind: wire.Stopped, Text: err.Error(), At: time.Now().UnixMilli()})
+			a.refuse(c.Session, job.Message, err.Error())
 			return
 		}
 		told()

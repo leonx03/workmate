@@ -74,6 +74,7 @@ type App struct {
 	link    string // how the connection is doing
 	relink  context.CancelFunc
 	taken   map[string]bool // commands that were carried out
+	held    held
 	lives   map[string]*liveFeed
 	asks    map[string]question     // of Workmate itself, that are open
 	usage   map[string]wire.Account // by account
@@ -113,7 +114,7 @@ func Open(opt Options) (*App, error) {
 	if opt.Memory == nil {
 		opt.Memory = memory.Now
 	}
-	a := &App{opt: opt, link: Connecting, taken: map[string]bool{}, lives: map[string]*liveFeed{}, asks: map[string]question{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}}
+	a := &App{opt: opt, link: Connecting, taken: map[string]bool{}, held: held{all: map[string]bool{}}, lives: map[string]*liveFeed{}, asks: map[string]question{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}}
 	b, err := os.ReadFile(filepath.Join(opt.Dir, "config.json"))
 	if err == nil {
 		err = json.Unmarshal(b, &a.cfg)
@@ -167,6 +168,7 @@ func Open(opt Options) (*App, error) {
 	sum := sha256.Sum256([]byte(opt.Dir))
 	opt.Agent.Mark = hex.EncodeToString(sum[:6])
 	opt.Agent.Decide, opt.Agent.Kinds, opt.Agent.Tools, opt.Agent.Call = a.decide, a.kindsOf, tools, a.call
+	opt.Agent.Begin, opt.Agent.Dropped = a.begins, a.dropped
 	opt.Agent.Emit = func(session string, ev wire.Event) {
 		if ev.Turn != nil {
 			ev.Turn.Memory = a.memory.peak(session)
@@ -450,7 +452,7 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	a.mu.Lock()
 	again := a.taken[c.Session+id]
 	a.taken[c.Session+id] = true
-	job := agent.Job{Session: c.Session, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History, Since: time.Now(), Tools: leadTools(c.Role)}
+	job := agent.Job{Session: c.Session, Message: id, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History, Since: time.Now(), Tools: leadTools(c.Role)}
 	if c.Room != nil {
 		job.Room = *c.Room
 	}
@@ -466,16 +468,16 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		a.forget(ctx, c)
 		return
 	}
-	// Confirmed first: after a crash a lost turn is shown as stopped, while a
-	// message carried out twice could do damage twice.
-	a.record(c.Session, wire.Event{Kind: wire.Got, ID: id, At: time.Now().UnixMilli()})
 	switch c.Type {
 	case wire.Answer:
+		a.confirm(c.Session, id, false)
 		if c.OK && c.Keep == wire.ThisSession {
 			a.allow(c.Session, c.ID, c.Keep)
 		}
 		a.answered(c.Session, c.ID, c.OK, false)
 	case wire.User, wire.Compact:
+		a.held.join(c.Session, id)
+		a.confirm(c.Session, wire.Has+id, false)
 		if c.Place == "" {
 			c.Place = wire.Direct
 		}
@@ -491,7 +493,7 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		if err == nil {
 			a.prepare(ctx, c, job)
 		} else {
-			a.record(c.Session, wire.Event{Kind: wire.Stopped, Text: err.Error(), At: time.Now().UnixMilli()})
+			a.refuse(c.Session, id, err.Error())
 		}
 	}
 }

@@ -1,0 +1,200 @@
+package app
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/memory"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// keeper is a computer that stops and starts again, with an agent that writes
+// down what it hears.
+type keeper struct {
+	*network
+	phone   *http.Client
+	app     *App
+	dir     string
+	id      string // of the session
+	stopApp func()
+}
+
+func newKeeper(t *testing.T) *keeper {
+	n, phone := newNetwork(t)
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := &keeper{network: n, phone: phone, dir: dir}
+	os.Mkdir(filepath.Join(dir, "work"), 0o700)
+	k.boot()
+	linkDirect(t, k.app, filepath.Join(dir, "work"))
+	return k
+}
+
+// boot starts the app on its folder, and returns when the server knows it.
+func (k *keeper) boot() {
+	k.t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	a, err := Open(Options{Dir: filepath.Join(k.dir, "app"), Client: &http.Client{Transport: peer{"pc", k.url}},
+		Agent:  &agent.Host{Claude: self, Env: []string{actsAsAgent + "=" + filepath.Join(k.dir, "heard")}},
+		Memory: func() (memory.Room, error) { return memory.Room{Free: 15 << 30, Total: 16 << 30}, nil }})
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	a.boxes.ready = true // no Docker
+	a.keep(func(c *Config) {
+		c.Name, c.Accounts = "pc", []agent.Account{{ID: "c", Name: "Seat", Kind: wire.Claude, Dir: folder(k.t, k.dir, "seat")}}
+	})
+	k.app = a
+	k.stopApp = k.run(a)
+}
+
+func (k *keeper) begin(text string) {
+	k.t.Helper()
+	pc := ""
+	for _, d := range k.srv.Devices() {
+		if d.Computer {
+			pc = d.ID
+		}
+	}
+	var made struct{ ID string }
+	eventually(k.t, "a session begins", func() bool {
+		code, _ := k.do(k.phone, "POST", "/api/sessions", map[string]string{"computer": pc, "folder": filepath.Join(k.dir, "work"), "account": "c", "place": wire.Direct, "text": text}, &made)
+		return code == 200
+	})
+	k.id = made.ID
+	k.t.Cleanup(func() {
+		if k.t.Failed() {
+			for _, ev := range k.events(k.phone, k.id) {
+				k.t.Logf("%s %s %q ok=%v", ev.Kind, ev.ID, ev.Text, ev.OK)
+			}
+			k.t.Logf("heard %q", k.heard())
+		}
+	})
+}
+
+func (k *keeper) say(text string) {
+	k.t.Helper()
+	if code, why := k.do(k.phone, "POST", "/api/sessions/"+k.id+"/messages", map[string]string{"text": text}, nil); code != 204 {
+		k.t.Fatal(code, why)
+	}
+}
+
+// heard is what agents got so far.
+func (k *keeper) heard() (list []string) {
+	b, _ := os.ReadFile(filepath.Join(k.dir, "heard"))
+	for _, l := range strings.Fields(strings.ReplaceAll(string(b), " ", "_")) {
+		s, _ := strconv.Unquote(l)
+		list = append(list, strings.ReplaceAll(s, "_", " "))
+	}
+	return list
+}
+
+func (k *keeper) times(text string) (n int) {
+	for _, s := range k.heard() {
+		if strings.Contains(s, text) {
+			n++
+		}
+	}
+	return n
+}
+
+func (k *keeper) count(kind string) (n int) {
+	for _, ev := range k.events(k.phone, k.id) {
+		if ev.Kind == kind {
+			n++
+		}
+	}
+	return n
+}
+
+// waits says whether the app holds a message for later.
+func (k *keeper) waits(n int) func() bool {
+	return func() bool {
+		k.app.mu.Lock()
+		defer k.app.mu.Unlock()
+		return len(k.app.taken) == n
+	}
+}
+
+// What waits behind a turn goes on when only the agent of that turn dies.
+func TestAWaitingMessageSurvivesItsAgent(t *testing.T) {
+	k := newKeeper(t)
+	k.begin("think about one")
+	eventually(t, "the first is at work", func() bool { return k.times("one") == 1 })
+	k.say("answer two")
+	eventually(t, "the second waits", k.waits(2))
+	k.app.works.pending.Wait()
+	k.app.opt.Agent.End(k.id, "Something ended it.")
+	eventually(t, "the second is answered", func() bool { return k.count(wire.Done) == 1 })
+	if k.times("two") != 1 || k.count(wire.Stopped) != 1 {
+		t.Errorf("heard %q", k.heard())
+	}
+}
+
+// A message that no agent can get is not at work for ever, and one that a
+// person takes back does not come again.
+func TestAMessageWithoutATurnEnds(t *testing.T) {
+	k := newKeeper(t)
+	k.begin("answer one")
+	eventually(t, "the first is answered", func() bool { return k.count(wire.Done) == 1 })
+	free := make(chan struct{})
+	k.app.works.inOrder(k.id, func() { <-free })
+	k.say("answer two")
+	eventually(t, "the second is there", k.waits(2))
+	k.do(k.phone, "POST", "/api/sessions/"+k.id+"/stop", nil, nil)
+	time.Sleep(100 * time.Millisecond) // it gets to the app
+	close(free)
+	eventually(t, "that is told", func() bool { return k.count(wire.Done) == 2 })
+	k.app.keep(func(c *Config) { c.Folders = nil })
+	k.say("answer three")
+	eventually(t, "the third is refused", func() bool { return k.count(wire.Stopped) == 1 })
+	k.stopApp()
+	k.boot()
+	k.app.works.pending.Wait()
+	if k.times("two")+k.times("three") != 0 || k.count(wire.Stopped) != 1 {
+		t.Errorf("heard %q", k.heard())
+	}
+}
+
+func TestAWaitingMessageSurvivesARestart(t *testing.T) {
+	k := newKeeper(t)
+	k.begin("think about one")
+	eventually(t, "the first is at work", func() bool { return k.times("one") == 1 })
+	k.say("answer two")
+	k.say("answer three")
+	eventually(t, "the others wait", k.waits(3))
+	k.app.works.pending.Wait()
+
+	// The server stops and comes back: the same agent goes on, and nothing
+	// comes twice.
+	k.open()
+	k.hs.CloseClientConnections()
+	eventually(t, "it noticed", func() bool { return k.app.LinkState() != Linked })
+	eventually(t, "linked again", func() bool { return k.app.LinkState() == Linked })
+	if k.times("two") != 0 || k.count(wire.Stopped) != 0 {
+		t.Errorf("after a restart of the server: %q", k.heard())
+	}
+
+	k.stopApp()
+	k.boot()
+	eventually(t, "what waited is answered", func() bool { return k.times("two") > 0 && k.times("three") > 0 && k.count(wire.Done) >= 2 })
+	k.app.works.pending.Wait()
+	if k.times("two") != 1 || k.times("three") != 1 {
+		t.Errorf("heard %q", k.heard())
+	}
+	list := k.heard()
+	if list[len(list)-1] != "answer three" {
+		t.Errorf("in another order: %q", list)
+	}
+}

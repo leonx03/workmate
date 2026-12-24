@@ -21,7 +21,8 @@ import (
 )
 
 // With this set, the test program is an agent: it answers each message, but
-// at "hog" it takes a lot of memory and says nothing more.
+// at "hog" it takes a lot of memory and says nothing more. If it names a file,
+// that gets what the agent hears.
 const actsAsAgent = "WORKMATE_TEST_AGENT"
 
 func TestMain(m *testing.M) {
@@ -36,20 +37,42 @@ func TestMain(m *testing.M) {
 		os.Exit(code)
 	}
 	var hog []byte
-	for in := bufio.NewScanner(os.Stdin); in.Scan(); {
+	in := bufio.NewScanner(os.Stdin)
+	in.Buffer(nil, 1<<20)
+	for in.Scan() {
+		var m struct {
+			Type    string
+			Message struct{ Content string }
+		}
+		if json.Unmarshal(in.Bytes(), &m) != nil || m.Type != "user" {
+			continue
+		}
+		text := m.Message.Content
+		if file := os.Getenv(actsAsAgent); file != "1" {
+			fmt.Println(`{"type":"system","subtype":"init","session_id":"talk"}`)
+			heard(file, text)
+		}
 		switch {
-		case !strings.Contains(in.Text(), `"type":"user"`):
-		case strings.Contains(in.Text(), "hog"):
+		case strings.Contains(text, "hog"):
 			hog = make([]byte, blame+blame/4)
 			for i := 0; i < len(hog); i += 4096 {
 				hog[i] = 1
 			}
-		case strings.Contains(in.Text(), "think"):
+		case strings.Contains(text, "think"):
 		default:
 			fmt.Println(`{"type":"result"}`)
 		}
 	}
 	runtime.KeepAlive(hog)
+}
+
+// heard keeps a message to the agent of the tests, as a line of its own.
+func heard(file, text string) {
+
+	if f, err := os.OpenFile(file, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+		fmt.Fprintf(f, "%q\n", text)
+		f.Close()
+	}
 }
 
 type memoryTest struct {

@@ -4,10 +4,8 @@ package app
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,60 +16,8 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
-	"github.com/leonx03/workmate/internal/server"
 	"github.com/leonx03/workmate/internal/wire"
 )
-
-// peer sends requests as one device of a made-up network.
-type peer struct{ name, url string }
-
-func (p peer) RoundTrip(r *http.Request) (*http.Response, error) {
-	r = r.Clone(r.Context())
-	r.Host, r.URL.Host = "workmate", p.url
-	r.Header.Set("X-Peer", p.name)
-	return http.DefaultTransport.RoundTrip(r)
-}
-
-type network struct {
-	t   *testing.T
-	srv *server.Server
-	url string
-}
-
-func (n *network) do(client *http.Client, method, path string, body, out any) (int, string) {
-	n.t.Helper()
-	b, _ := json.Marshal(body)
-	r, _ := http.NewRequest(method, "http://workmate"+path, bytes.NewReader(b))
-	r.Header.Set("X-Workmate", "1")
-	resp, err := client.Do(r)
-	if err != nil {
-		n.t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	text, _ := io.ReadAll(resp.Body)
-	if out != nil {
-		json.Unmarshal(text, out)
-	}
-	return resp.StatusCode, string(text)
-}
-
-func (n *network) approveAll() {
-	for _, d := range n.srv.Devices() {
-		if d.Waiting {
-			n.srv.Approve(d.ID)
-		}
-	}
-}
-
-func eventually(t *testing.T, what string, ok func() bool) {
-	t.Helper()
-	for end := time.Now().Add(15 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-		if ok() {
-			return
-		}
-	}
-	t.Fatal("waited in vain: " + what)
-}
 
 // computer starts an app whose agent takes a message and never answers, so that
 // its sessions stay at work.
@@ -95,47 +41,6 @@ func (n *network) computer(name string) *App {
 	return a
 }
 
-func (n *network) run(a *App) (stop func()) {
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { a.Run(ctx); close(done) }()
-	stop = func() { cancel(); <-done }
-	n.t.Cleanup(stop)
-	eventually(n.t, "linked", func() bool { n.approveAll(); return a.LinkState() == Linked })
-	return stop
-}
-
-func newNetwork(t *testing.T) (*network, *http.Client) {
-	home, _ := filepath.EvalSymlinks(t.TempDir())
-	t.Setenv("HOME", home)
-	srv, err := server.New(server.Options{Dir: t.TempDir(), HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
-		id := r.Header.Get("X-Peer")
-		return wire.Peer{ID: id, Name: id, Owner: "me", Addr: "addr-of-" + id}, nil
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	hs := httptest.NewServer(srv)
-	t.Cleanup(hs.Close)
-	t.Cleanup(hs.CloseClientConnections)
-	n := &network{t, srv, strings.TrimPrefix(hs.URL, "http://")}
-	phone := &http.Client{Transport: peer{"phone", n.url}}
-	n.do(phone, "GET", "/api/me", nil, nil)
-	n.approveAll()
-	return n, phone
-}
-
-// linkDirect links a folder in which both accounts work directly.
-func linkDirect(t *testing.T, a *App, dir string) {
-	t.Helper()
-	if err := a.LinkFolder(dir); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.Change("me", true, false, wire.Change{Folder: dir, What: wire.Direct, To: wire.Yes}, wire.Change{Folder: dir, Account: "c", What: wire.Who, To: wire.Yes}); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // session starts one that stays at work.
 func (n *network) session(phone *http.Client, a *App, dir, account string) string {
 	n.t.Helper()
@@ -156,12 +61,6 @@ func (n *network) session(phone *http.Client, a *App, dir, account string) strin
 		return len(a.opt.Agent.Live()) > 0 && a.works.get(made.ID).Folder != "" && a.opt.Agent.Ready(made.ID, account, "")
 	})
 	return made.ID
-}
-
-func (n *network) events(phone *http.Client, id string) []wire.Event {
-	var r struct{ Events []wire.Event }
-	n.do(phone, "GET", "/api/sessions/"+id+"/events", nil, &r)
-	return r.Events
 }
 
 // ask waits for the question with this number.

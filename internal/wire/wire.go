@@ -14,7 +14,7 @@ const (
 	Done    = "done"    // the turn ended; Text holds an error, if any
 	Stopped = "stopped" // the agent went away in the middle of a turn
 	Agent   = "agent"   // ID is the agent's own name for the conversation
-	Got     = "got"     // the computer took a message or answer; ID says which
+	Got     = "got"     // the computer took an answer, or begins or ends with a message; ID says which, and OK that its turn begins now
 	Branch  = "branch"  // Text is the branch the session's own copy is on, Folder where that copy is, Detail what it was made from
 	PRs     = "prs"     // the pull requests of the session, all of them each time
 	Archive = "archive" // a person put the session away, or took it back; OK says which
@@ -29,6 +29,10 @@ const (
 	Compacting = "compacting" // the agent is making one
 	Compacted  = "compacted"  // Text is the summary, if the agent shows it, or why there is none; OK says which
 )
+
+// Has stands before the ID of a Got when a message is on the computer, but has
+// to wait there. The server keeps it until its turn begins.
+const Has = "has:"
 
 // Event is one step in a session.
 type Event struct {

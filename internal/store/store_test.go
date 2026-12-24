@@ -229,3 +229,38 @@ func TestHistoryBeginsAtTheSummary(t *testing.T) {
 		t.Errorf("%q", h)
 	}
 }
+
+// A message that waits on the computer stays with the server until its turn
+// begins, whatever ends before it.
+func TestAMessageWaitsUntilItsTurnBegins(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x"}, "one", "me")
+	one := CommandID(evs[1])
+	s.Append(id, wire.Event{Kind: wire.User, ID: "two"})
+	two := wire.User + ":two"
+	for _, st := range []struct {
+		ev      wire.Event
+		pending int
+		queued  bool
+		busy    bool
+		state   string
+	}{
+		{wire.Event{Kind: wire.Got, ID: wire.Has + one}, 2, false, false, wire.Running},
+		{wire.Event{Kind: wire.Got, ID: one, OK: true}, 1, false, true, wire.Running},
+		{wire.Event{Kind: wire.Got, ID: wire.Has + two}, 1, false, true, wire.Running},
+		{wire.Event{Kind: wire.Stopped}, 1, true, false, wire.Running},
+		{wire.Event{Kind: wire.Got, ID: two, OK: true}, 0, false, true, wire.Running},
+		{wire.Event{Kind: wire.Done}, 0, false, false, wire.Idle},
+	} {
+		if _, err := s.Append(id, st.ev); err != nil {
+			t.Fatal(err)
+		}
+		for _, x := range []*Store{s, open(t, dir)} {
+			sum, _ := x.Session(id)
+			if len(x.Pending(id)) != st.pending || sum.Queued != st.queued || x.Busy(id) != st.busy || sum.State != st.state {
+				t.Errorf("after %s %s: %d pending, %+v", st.ev.Kind, st.ev.ID, len(x.Pending(id)), sum)
+			}
+		}
+	}
+}

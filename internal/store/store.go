@@ -39,6 +39,7 @@ type session struct {
 	turns   int    // messages the agent took and did not finish
 	asks    map[string]wire.Event
 	pending []wire.Event     // messages and answers the computer did not confirm
+	there   map[string]bool  // of those, the messages that wait on the computer
 	seen    map[string]int64 // highest N per Src
 	gone    bool             // deleted
 }
@@ -110,7 +111,7 @@ func Open(dir string) (*Store, error) {
 }
 
 func fresh(path, id string) *session {
-	return &session{path: path, sum: wire.Session{ID: id, State: wire.Idle}, asks: map[string]wire.Event{}, seen: map[string]int64{}}
+	return &session{path: path, sum: wire.Session{ID: id, State: wire.Idle}, asks: map[string]wire.Event{}, seen: map[string]int64{}, there: map[string]bool{}}
 }
 
 func load(path, id string) (*session, error) {
@@ -220,6 +221,13 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.sum.State = wire.Running
 		}
 	case wire.Got:
+		if id, waits := strings.CutPrefix(ev.ID, wire.Has); waits {
+			if slices.ContainsFunc(s.pending, func(p wire.Event) bool { return CommandID(p) == id }) {
+				s.there[id] = true
+			}
+			break
+		}
+		delete(s.there, ev.ID)
 		keep := s.pending[:0]
 		for _, p := range s.pending {
 			if CommandID(p) != ev.ID {
@@ -256,6 +264,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.turns = max(s.turns-1, 0)
 		if ev.Kind == wire.Stopped {
 			s.turns = 0
+			clear(s.there) // if the app stopped, it does not have them any more
 		}
 		s.sum.State = wire.Idle
 		if len(keep)+s.turns > 0 {
@@ -264,7 +273,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.sum.State = wire.Failed
 		}
 	}
-	s.sum.Queued = s.sum.State == wire.Running && s.turns == 0 && s.atWork()
+	s.sum.Queued = s.sum.State == wire.Running && s.turns == 0 && len(s.there) == 0 && s.atWork()
 }
 
 // atWork says whether a message waits for its end.
