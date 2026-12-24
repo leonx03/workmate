@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -495,6 +496,15 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		} else {
 			a.refuse(c.Session, id, err.Error())
 		}
+	default:
+		// Not confirmed: this app did not do it, so nobody may think that it did.
+		log.Printf("the server asks for %q, which this app does not know", c.Type)
+		if c.Session == "" {
+			return
+		}
+		step := store.NewID()
+		a.record(c.Session, wire.Event{Kind: wire.Tool, ID: step, Tool: wire.Self, Text: "something this app does not know", Detail: "The server asked for: " + c.Type, At: time.Now().UnixMilli()})
+		a.record(c.Session, wire.Event{Kind: wire.Result, ID: step, Text: "Workmate on this computer is older than the server, so it did nothing. Update it.", At: time.Now().UnixMilli()})
 	}
 }
 

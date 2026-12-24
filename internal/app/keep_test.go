@@ -302,3 +302,15 @@ func TestACrashWaitsForAPerson(t *testing.T) {
 		t.Errorf("%+v", s)
 	}
 }
+
+// What a newer server asks is not confirmed, and the session says so once.
+func TestAnUnknownRequestIsNotConfirmed(t *testing.T) {
+	m := newMemoryTest(t, 15<<30)
+	for range 2 { // it comes again after each connection
+		m.do(t.Context(), wire.Command{Type: "juggle", Session: "session000", ID: "x"})
+	}
+	evs := m.events("session000")
+	if len(evs) != 2 || evs[0].Tool != wire.Self || evs[1].OK || !strings.Contains(evs[1].Text, "older than the server") {
+		t.Errorf("%+v", evs)
+	}
+}

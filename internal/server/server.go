@@ -965,9 +965,37 @@ func (s *Server) clearPartial(id string) {
 	s.mu.Unlock()
 }
 
-// fromApp lists what an app may add to a session. Messages are not in it:
-// those come from people.
-var fromApp = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted}
+// fromApp lists what an app adds to a session, and notFromApp what it may not:
+// messages, for example, come from people. Of a kind that is in neither, a newer
+// app tells something that this server does not know yet. That is kept as it came.
+var (
+	fromApp    = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted}
+	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Lost}
+)
+
+// newer reports whether this server does not know a kind of step.
+func newer(p wire.Posted) bool {
+	return p.Event.Kind != wire.Delta && !slices.Contains(fromApp, p.Event.Kind) && !slices.Contains(notFromApp, p.Event.Kind)
+}
+
+// keepNewer keeps all of the steps that this server does not know, also the
+// parts that have no place in an Event.
+func keepNewer(batch []wire.Posted, body []byte) {
+	for i := range batch {
+		batch[i].Event.Raw = nil // only the server says that
+	}
+	if !slices.ContainsFunc(batch, newer) {
+		return
+	}
+	var all []struct{ Event json.RawMessage }
+	if json.Unmarshal(body, &all) == nil {
+		for i, p := range batch {
+			if newer(p) {
+				batch[i].Event.Raw = all[i].Event
+			}
+		}
+	}
+}
 
 func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 	var batch []wire.Posted
@@ -976,6 +1004,7 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, "unreadable request", http.StatusBadRequest)
 		return
 	}
+	keepNewer(batch, body)
 	for i := 0; i < len(batch); {
 		id := batch[i].Session
 		sum, err := s.store.Session(id)
@@ -1003,8 +1032,10 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 			ev := batch[i].Event
 			// Only a numbered event counts as the app's own. An answer
 			// without a number would pass for one given on a phone.
-			if ev.Src != "" && ev.N > 0 && slices.Contains(fromApp, ev.Kind) {
+			if ev.Src != "" && ev.N > 0 && !slices.Contains(notFromApp, ev.Kind) {
 				evs = append(evs, ev)
+			} else {
+				log.Printf("a step of the kind %q from the app on %s is refused", clip(ev.Kind, 20), c.name)
 			}
 		}
 		kept, err := s.store.Append(id, evs...)

@@ -441,3 +441,33 @@ func TestASmallModelGetsLessHistory(t *testing.T) {
 		t.Error("the size that a person gave does not count: ", got)
 	}
 }
+
+// A newer app can tell something that this server does not know. It is kept, all
+// of it, and does not disturb the rest. What an app may not say is refused.
+func TestAStepOfANewerAppIsKept(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	id, _, _ := n.srv.store.Create(wire.Session{Title: "t", Computer: pc, Folder: "/x"}, "hi", "me")
+	batch := []map[string]any{}
+	for i, kind := range []string{"text", "weather", "user", "archive", "", "weather", "text"} {
+		batch = append(batch, map[string]any{"session": id, "event": map[string]any{"kind": kind, "text": fmt.Sprint(i), "ok": true, "sun": map[string]int{"hours": 7}, "src": "r", "n": i + 1}})
+	}
+	if got := n.do("pc", "key", "POST", "/api/app/events", batch); got != 204 {
+		t.Fatal(got)
+	}
+	evs, _ := n.srv.store.Events(id, 0, 0, 100)
+	got := []string{}
+	for _, ev := range evs[2:] {
+		b, _ := json.Marshal(ev)
+		got = append(got, ev.Kind+ev.Text)
+		if (ev.Kind == "weather") != strings.Contains(string(b), `"hours":7`) {
+			t.Errorf("%s", b)
+		}
+	}
+	if fmt.Sprint(got) != "[text0 weather1 weather5 text6]" {
+		t.Error(got)
+	}
+	if s, _ := n.srv.store.Session(id); s.State != wire.Running || s.Archived {
+		t.Errorf("%+v", s)
+	}
+}

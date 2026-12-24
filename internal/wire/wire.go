@@ -1,6 +1,8 @@
 // Package wire holds what the app, the server and the page say to each other.
 package wire
 
+import "encoding/json"
+
 // Kinds of Event. A session is the list of its events and nothing else.
 const (
 	Created = "created" // the session itself: Text is the title
@@ -82,6 +84,9 @@ type Event struct {
 	Cut      string   `json:"cut,omitempty"`    // of a Stopped: a turn was cut off, and how; of a User: that turn goes on with this
 	Behind   bool     `json:"behind,omitempty"` // of a Tool or Result: a command that goes on in the background
 	Tasks    []Task   `json:"tasks,omitempty"`
+
+	// Raw is the whole step, if the server did not know its kind.
+	Raw json.RawMessage `json:"raw,omitempty"`
 
 	// Src and N number the events of one run of the app, so that sending
 	// them twice does no harm.
