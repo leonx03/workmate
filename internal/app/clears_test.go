@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/leonx03/workmate/internal/agent"
@@ -28,7 +29,62 @@ func newClearing(t *testing.T) clearing {
 	}
 	x := clearing{a, t, filepath.Dir(dir), dir, folder(t, dir, ".workmate", "one")}
 	a.works.change("s", func(w *work) { w.Dir = x.copy })
+	// Else all commands with a full path ask, whatever the rule that is tested.
+	if a.touchy("s", a.works.get("s"), agent.Action{What: wire.Run, Command: "ls " + slash(x.home)}) {
+		t.Fatal("the folder of the tests looks like a closed place: " + x.home)
+	}
 	return x
+}
+
+// written gives the ways to write a full path in a shell: as it is, and on
+// Windows with each sort of slash and as Git Bash does it.
+func written(path string, power bool) []string {
+	if runtime.GOOS != "windows" {
+		return []string{path, "'" + path + "'"}
+	}
+	there := filepath.ToSlash(path)
+	list := []string{there, "'" + there + "'", "'" + path + "'", `"` + path + `"`}
+	if power {
+		return append(list, path)
+	}
+	disk := strings.ToLower(there[:1])
+	return append(list, "/"+disk+there[2:], "'/"+strings.ToUpper(disk)+there[2:]+"'")
+}
+
+// However a full path is written, it is the same place.
+func TestTheWaysToWriteAPath(t *testing.T) {
+	x := newClearing(t)
+	x.file(x.copy, "build", "deep", "x")
+	x.file(x.dir, ".workmate", "two", "build", "x")
+	other := folder(t, x.home, "other", "build")
+	for _, power := range []bool{false, true} {
+		remove := "rm -rf "
+		if power {
+			remove = "Remove-Item -Recurse -Force "
+		}
+		for _, now := range []string{x.copy, ""} {
+			for _, p := range written(filepath.Join(x.copy, "build"), power) {
+				x.in(now, wire.Yes, power, remove+p, remove+p+" && ./x $y")
+				x.in(now, wire.Asks, power, remove+p+"/../../two", remove+p+" $x")
+			}
+			for _, out := range []string{other, filepath.Dir(other), filepath.Join(x.dir, ".workmate", "two", "build"), x.dir, x.copy} {
+				for _, p := range written(out, power) {
+					x.in(now, wire.Asks, power, remove+p)
+				}
+			}
+		}
+	}
+	for _, p := range written(x.copy, false) {
+		x.goes("cd "+p+" && rm -rf build", "cd "+p+" && mv build dist", "cd "+p+" && git reset --hard")
+	}
+	for _, p := range written(filepath.Dir(other), false) {
+		x.asks("cd "+p+" && rm -rf build", "cd "+p+" && mv build dist", "mv "+p+" build")
+	}
+	if runtime.GOOS == "windows" {
+		// Without quotes a shell takes the signs out, and PowerShell has no /c.
+		x.asks("rm -rf " + filepath.Join(x.copy, "build"))
+		x.in(x.copy, wire.Asks, true, "Remove-Item -Recurse -Force /"+strings.ToLower(x.copy[:1])+slash(x.copy)[2:]+"/build")
+	}
 }
 
 func (x clearing) file(parts ...string) string {

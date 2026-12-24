@@ -33,6 +33,11 @@ func noDocker() (clean func()) {
 }
 
 // newApp makes an app with two accounts and a home folder of its own.
+// ownDir is where the app of a test keeps its own files. A command that has this
+// name in it asks, so it is one that is in no other path: "app" is in AppData,
+// where Windows keeps temporary files.
+const ownDir = "own-of-the-app"
+
 func newApp(t *testing.T) (a *App, home string) {
 	t.Helper()
 	home, err := filepath.EvalSymlinks(t.TempDir())
@@ -41,7 +46,7 @@ func newApp(t *testing.T) (a *App, home string) {
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	a, err = Open(Options{Dir: filepath.Join(home, "app"), Client: &http.Client{}, Agent: &agent.Host{}})
+	a, err = Open(Options{Dir: filepath.Join(home, ownDir), Client: &http.Client{}, Agent: &agent.Host{}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +69,7 @@ func folder(t *testing.T, parts ...string) string {
 func TestFoldersWithSignInsCannotBeLinked(t *testing.T) {
 	a, home := newApp(t)
 	dir := folder(t, home, "work")
-	bad := []string{folder(t, home, ".ssh"), folder(t, home, ".claude", "projects"), filepath.Join(home, "app"), folder(t, home, "app", "deeper"), filepath.Join(home, "nothing")}
+	bad := []string{folder(t, home, ".ssh"), folder(t, home, ".claude", "projects"), filepath.Join(home, ownDir), folder(t, home, ownDir, "deeper"), filepath.Join(home, "nothing")}
 	if link := filepath.Join(dir, "link"); os.Symlink(filepath.Join(home, ".ssh"), link) == nil {
 		bad = append(bad, link)
 	}
@@ -118,7 +123,7 @@ func TestAWholeDiskKeepsSignInsClosed(t *testing.T) {
 		check(filepath.Join(home, "work", "x.txt"), wire.Yes)
 		check(key, wire.No)
 		check(filepath.Join(home, "work", "..", ".ssh", "id"), wire.No)
-		check(filepath.Join(home, "app", "config.json"), wire.No)
+		check(filepath.Join(home, ownDir, "config.json"), wire.No)
 		if linked {
 			check(filepath.Join(link, "id"), wire.No)
 		}
