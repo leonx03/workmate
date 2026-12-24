@@ -81,6 +81,7 @@ type reader struct {
 	calls      int
 	deep       int
 	out, plain []string
+	each       func(words []string) bool // looks at the commands of PowerShell instead
 }
 
 func (r *reader) read(command string, power bool) bool {
@@ -572,7 +573,13 @@ func (r *reader) power(command string) bool {
 		word()
 		list := words
 		words = nil
-		return len(list) == 0 || !slices.Contains(list, "--%") && r.command(list, true)
+		if len(list) == 0 || slices.Contains(list, "--%") {
+			return len(list) == 0
+		}
+		if r.each != nil {
+			return r.each(list)
+		}
+		return r.command(list, true)
 	}
 	for s := strings.ReplaceAll(command, "\r\n", "\n"); s != ""; {
 		c := s[0]
