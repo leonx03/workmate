@@ -151,7 +151,7 @@ const deskDone = [...deskTalk.slice(0, 1), ['tool', {id: 'd0', tool: 'Read', tex
   ['tool', {id: 'd4', tool: 'mcp__workmate__use_desktop', text: 'type Bakery', detail: '{}'}], ['result', {id: 'd4', ok: true, text: 'Done'}], ['text', {text: 'The name is filled in.'}], ['done', {ms: 42000}]];
 const given = async p => {
   await p.locator('.run').first().waitFor();
-  const line = p.locator('.ln', {hasText: 'Text Editor, 10 minutes'}), is = async when => { if (!await line.isVisible()) throw new Error('the yes to a program is folded away ' + when) };
+  const line = p.locator('.ln .o', {hasText: ', 10 minutes'}), is = async when => { if (!await line.isVisible()) throw new Error('the yes to a program is folded away ' + when); if (await line.evaluate(e => e.scrollWidth > e.clientWidth)) throw new Error('the program or the minutes are cut off') };
   await is('at first'); await focus(p); await is('after /focus');
 };
 const deskAsk = [['user', {text: 'Fill in the name of the bakery in the form'}], ['ask', {id: 'd1', tool: 'Desk', text: 'Text Editor', detail: 'Program: Text Editor, C:\\Program Files\\Text Editor\\editor.exe\nTask, as the agent says it: ' + long + '\nComputer: desktop\nWho sees the screen: personal, at Anthropic'}]];
@@ -1020,6 +1020,7 @@ const states = {
   'desk-taken': {at: 's/s3', data: using('taken', {by: 's1', shot: 0}), talk: deskTalk.slice(0, 2)},
   'desk-over': {at: 's/s3', data: using('over', {shot: 0}), talk: deskTalk},
   'desk-given': {at: 's/s3', talk: deskDone, act: given},
+  'desk-given-long': {at: 's/s3', talk: deskDone.map(([kind, more]) => [kind, kind === 'ask' ? {...more, text: 'A program with a really long name for a title of a window'} : more]), act: given},
   'desk-ended': {at: 's/s3', data: using('ended', {shot: 0}), talk: deskTalk},
   'settings-desk-off': {at: 'settings', on: 'window', data: onDesk({on: false}), act: account('Use the desktop')},
   'settings-desk-sure': {at: 'settings', on: 'window', data: onDesk({on: false}), act: async p => { await p.locator('.it', {hasText: 'Use the desktop'}).getByRole('button', {name: 'Off'}).click(); await to('Are you sure')(p) }},
