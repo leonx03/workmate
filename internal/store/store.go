@@ -42,6 +42,7 @@ type session struct {
 	pending []wire.Event     // messages and answers the computer did not confirm
 	there   map[string]bool  // of those, the messages that wait on the computer
 	now     *begun           // the turn that goes on
+	does    doing            // the same turn, or the last one, for the page
 	cut     *begun           // the last one, if it was cut off and nothing came after it
 	last    *begun           // the last one that a message began, also after its end
 	behind  bool             // the agent began something in the background
@@ -224,7 +225,13 @@ func (s *session) apply(ev wire.Event, size int64) {
 		if s.said = append(s.said, ev.ID); len(s.said) > maxSaid {
 			s.said = slices.Delete(s.said, 0, len(s.said)-maxSaid)
 		}
-		if s.asked = ev.Seq; ev.About > 0 {
+		if ev.Cut == "" {
+			s.sum.Aside = ev.From == "" && s.sum.Role != "" && s.sum.Parent != ""
+		}
+		if !s.sum.Aside { // else the end of the work before it still has to be told
+			s.asked = ev.Seq
+		}
+		if ev.About > 0 {
 			if s.heard == nil {
 				s.heard = map[string]int64{}
 			}
@@ -243,10 +250,14 @@ func (s *session) apply(ev wire.Event, size int64) {
 			} else {
 				s.sum.Alone++
 			}
+			if s.sum.Role != "" && (ev.From == "" || ev.About > 0) { // who leads answers to who started it, not to who else writes in it
+				s.sum.Asker = s.sum.Parent
+			}
 		}
 		if ev.Cut == wire.CutUpdate {
 			s.sum.Parked = false
 		}
+		s.sum.Halter = ""
 		if s.sum.State != wire.Asking {
 			s.sum.State = wire.Running
 		}
@@ -328,10 +339,11 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.sum.Base = ev.Detail
 		}
 	case wire.Tasks:
-		s.sum.Tasks = ev.Tasks
+		s.sum.Tasks = timed(s.sum.Tasks, ev.Tasks, ev.At)
 	case wire.PRs:
 		s.sum.PRs = ev.PRs
 	case wire.Halt:
+		s.sum.Halter = ev.By
 		s.stop()
 	case wire.Done, wire.Stopped:
 		s.sum.Compacting = false
@@ -359,6 +371,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	}
 	s.sum.Cut = s.cut != nil && s.sum.State == wire.Failed
 	s.sum.Queued = s.sum.State == wire.Running && !s.sum.Parked && s.turns == 0 && len(s.there) == 0 && s.atWork()
+	s.keepNow(ev)
 }
 
 // atWork says whether a message waits for its end.

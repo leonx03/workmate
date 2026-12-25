@@ -1,0 +1,248 @@
+package store
+
+import (
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// What a session does now, for the page. It comes from the steps on disk, so it
+// is also there after a restart and for sessions from before.
+
+// The row of a session goes to every page at each step, so it has to stay small.
+const (
+	maxSubs = 20
+	maxLine = 120 // characters
+	maxName = 80
+)
+
+// doing is the turn that goes on, or the last one.
+type doing struct {
+	now   *wire.Now // without what show fills in; nil before the first turn
+	turns int       // session.turns at the step before
+	open  []opened  // steps without a result that are no subagents, the newest last
+	subs  []wire.Sub
+	more  int    // subagents that ended and that nobody has to see any more
+	batch int64  // place of the first of the subagents that run at the same time
+	said  string // the last answer
+}
+
+type opened struct {
+	id, tool, text string
+	at, seq        int64
+}
+
+// keepNow comes after all else in apply.
+func (s *session) keepNow(ev wire.Event) {
+	d := &s.does
+	began, was := d.turns == 0 && s.turns > 0, d.turns
+	d.turns = s.turns
+	switch ev.Kind {
+	case wire.Got:
+		if !began {
+			return
+		}
+		if cut := s.now != nil && s.now.msg.Cut != ""; cut && d.now != nil {
+			d.now = &wire.Now{Since: d.now.Since}
+		} else {
+			*d = doing{turns: s.turns, now: &wire.Now{Since: ev.At}}
+		}
+	case wire.Text:
+		d.said = ev.Text
+		return
+	case wire.Tool:
+		if s.turns == 0 || ev.Tool == wire.Self {
+			return
+		}
+		d.begin(ev)
+	case wire.Result:
+		d.result(ev)
+	case wire.Done, wire.Stopped:
+		d.end(ev, was > 0)
+		if s.turns > 0 { // an older app took the next message already
+			*d = doing{turns: s.turns, now: &wire.Now{Since: ev.At}}
+		}
+	case wire.Ask, wire.Answer, wire.Archive, wire.User:
+	default:
+		return
+	}
+	s.sum.Now = nil
+	// What was put away does not have to tell each page what it did.
+	if d.now != nil && !s.sum.Archived {
+		s.sum.Now = d.show(s.asks)
+	}
+}
+
+func (d *doing) begin(ev wire.Event) {
+	if ev.Tool != wire.Subagent {
+		d.drop(ev.ID)
+		d.open = append(d.open, opened{ev.ID, ev.Tool, said(ev), ev.At, ev.Seq})
+		return
+	}
+	if slices.ContainsFunc(d.subs, func(x wire.Sub) bool { return x.ID == ev.ID }) {
+		return
+	}
+	if d.running() == 0 {
+		d.batch = ev.Seq
+	}
+	d.subs = append(d.subs, wire.Sub{ID: ev.ID, Name: short(ev.Text, maxName), State: wire.SubRunning, Since: ev.At})
+}
+
+func (d *doing) result(ev wire.Event) {
+	d.drop(ev.ID)
+	i := slices.IndexFunc(d.subs, func(x wire.Sub) bool { return x.ID == ev.ID && x.State == wire.SubRunning })
+	if i < 0 {
+		return
+	}
+	x := &d.subs[i]
+	x.State, x.Ended, x.Said = wire.SubDone, ev.At, short(strings.TrimLeft(ev.Text, "#*->` \r\n\t"), maxLine)
+	if !ev.OK {
+		x.State = wire.SubFailed
+	}
+	if d.running() == 0 {
+		// A subagent can begin one of its own, of which no result comes. What
+		// began under these subagents ended with them.
+		d.open = slices.DeleteFunc(d.open, func(o opened) bool { return o.seq > d.batch })
+	}
+	d.trim()
+}
+
+// end is that of a turn, or of a message that never had one.
+func (d *doing) end(ev wire.Event, turn bool) {
+	if d.now == nil {
+		d.now = &wire.Now{Since: ev.At}
+	}
+	now := *d.now
+	if d.now = &now; turn || now.Ended == 0 {
+		now.Ended = ev.At
+	}
+	if now.Text = short(ev.Text, maxLine); now.Text == "" {
+		now.Text = short(d.said, maxLine)
+	}
+	d.open, d.said = nil, ""
+	for i := range d.subs {
+		if x := &d.subs[i]; x.State == wire.SubRunning {
+			x.State, x.Ended = wire.SubStopped, ev.At
+		}
+	}
+	d.trim()
+}
+
+func (d *doing) drop(id string) {
+	d.open = slices.DeleteFunc(d.open, func(o opened) bool { return o.id == id })
+}
+
+func (d *doing) running() (n int) {
+	for _, x := range d.subs {
+		if x.State == wire.SubRunning {
+			n++
+		}
+	}
+	return n
+}
+
+// trim forgets who ended so long ago that it can never show again.
+func (d *doing) trim() {
+	over := len(d.subs) - d.running() - maxSubs
+	if over <= 0 {
+		return
+	}
+	d.more += over
+	d.subs = slices.DeleteFunc(d.subs, func(x wire.Sub) bool {
+		if x.State == wire.SubRunning || over == 0 {
+			return false
+		}
+		over--
+		return true
+	})
+}
+
+// show makes a new one each time, because the row before it can still be on its
+// way to a page.
+func (d *doing) show(asks map[string]wire.Event) *wire.Now {
+	now := *d.now
+	if n := len(d.open); n > 0 {
+		o := d.open[n-1]
+		now.Tool, now.Text, now.From = o.tool, o.text, o.at
+	}
+	var last int64
+	for _, a := range asks {
+		if a.Seq > last {
+			last, now.Tool, now.Text, now.From = a.Seq, a.Tool, said(a), a.At
+		}
+	}
+	// All that run come first, then the newest of the others.
+	var ended []wire.Sub
+	for _, x := range d.subs {
+		if x.State == wire.SubRunning {
+			now.Subs = append(now.Subs, x)
+		} else {
+			ended = append(ended, x)
+		}
+	}
+	slices.Reverse(ended)
+	now.Subs = append(now.Subs, ended...)
+	if len(now.Subs) > maxSubs {
+		now.Subs = now.Subs[:maxSubs:maxSubs]
+	}
+	now.More = d.more + len(d.subs) - len(now.Subs)
+	return &now
+}
+
+// said is what a step works on. For a command that is what the agent says it is
+// for, as on the page.
+func said(ev wire.Event) string {
+	if ev.Tool == "Bash" || ev.Tool == "PowerShell" {
+		if _, why, ok := strings.Cut(ev.Detail, "\ndescription: "); ok {
+			if why, _, _ = strings.Cut(why, "\n"); why != "" {
+				return short(why, maxLine)
+			}
+		}
+	}
+	return short(ev.Text, maxLine)
+}
+
+// short makes one line of at most max characters, and not many more bytes than
+// that: a character can take four of them.
+func short(text string, max int) string {
+	if most := 40 * max; len(text) > most { // the rest can never show
+		text = text[:most]
+	}
+	text = strings.Join(strings.FieldsFunc(strings.ToValidUTF8(text, ""), func(r rune) bool {
+		return unicode.IsSpace(r) || !unicode.IsPrint(r)
+	}), " ")
+	n, size, cut := 0, 0, 0 // cut is where there is still room for the sign that it goes on
+	for i, r := range text {
+		if n++; n <= max && size <= max*5/4-len("…") {
+			cut = i
+		}
+		if size += utf8.RuneLen(r); n > max || size > max*5/4 {
+			return strings.TrimRight(text[:cut], " ") + "…"
+		}
+	}
+	return text
+}
+
+// timed gives each task its times, by comparing with the list before it.
+func timed(old, list []wire.Task, at int64) []wire.Task {
+	old, list = slices.Clone(old), slices.Clone(list)
+	for i := range list {
+		t := &list[i]
+		t.Since, t.MS = at, 0
+		j := slices.IndexFunc(old, func(o wire.Task) bool { return o.Text == t.Text })
+		if j < 0 {
+			continue
+		}
+		was := old[j]
+		old = slices.Delete(old, j, j+1) // two can have the same text
+		if t.MS = was.MS; was.State == t.State {
+			t.Since = was.Since
+		} else if was.State == "busy" {
+			t.MS += max(at-was.Since, 0)
+		}
+	}
+	return list
+}

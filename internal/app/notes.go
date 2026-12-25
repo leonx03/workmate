@@ -79,8 +79,8 @@ func (a *App) withNotes(ctx context.Context, c wire.Command, job *agent.Job) (te
 	if a.isLoose(ctx, c) {
 		job.Notes = strings.TrimSpace(looseNote + "\n" + job.Notes)
 	}
-	if c.Role == wire.Coordinator {
-		job.Notes = leadNote + "\n\n" + job.Notes
+	if role := roleNote(c.Role); role != "" {
+		job.Notes = role + "\n\n" + job.Notes
 	}
 	sum := sha256.Sum256([]byte(job.Notes))
 	now := hex.EncodeToString(sum[:8])
