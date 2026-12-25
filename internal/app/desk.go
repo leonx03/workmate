@@ -262,15 +262,22 @@ func (a *App) mayDesk(w work) error {
 	return nil
 }
 
-// SetDesk is the switch of this computer. With it on, DeskDive is fetched.
+// SetDesk is the switch of this computer. With it on, DeskDive is fetched, and
+// each account may ask for the desktop where no person set never.
 func (a *App) SetDesk(on bool) error {
 	if on && !a.opt.Desk.Here() {
 		return errors.New("the desktop can only be used on Windows")
 	}
-	if err := a.keep(func(c *Config) { c.Desk = on }); err != nil {
+	a.setup.Lock()
+	defer a.setup.Unlock()
+	s := a.setting()
+	s.Desk = on
+	now := rights.Fill(a.Config().Folders, s)
+	if err := a.keep(func(c *Config) { c.Desk, c.Folders = on, now }); err != nil {
 		return err
 	}
 	a.recheckDesk()
+	go a.tellFolders(context.Background())
 	if on {
 		go a.fetchDesk()
 	}

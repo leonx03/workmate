@@ -173,7 +173,6 @@ func newDesk(t *testing.T) *deskCase {
 	if err := a.SetDesk(true); err != nil {
 		t.Fatal(err)
 	}
-	c.right("c", wire.Asks)
 	c.id = n.session(phone, a, c.dir, "c")
 	return c
 }
@@ -328,10 +327,6 @@ func TestDeskIsNotGivenByItself(t *testing.T) {
 		t.Error(err)
 	}
 	if tool("o", "m") == nil {
-		t.Error("an account that nobody gave the right")
-	}
-	c.right("o", wire.Asks)
-	if tool("o", "m") == nil {
 		t.Error("an own model that nobody ticked")
 	}
 	c.a.keep(func(x *Config) { x.Accounts = slices.Clone(x.Accounts); x.Accounts[1].Sees = []string{"m"} })
@@ -358,6 +353,49 @@ func TestDeskIsNotGivenByItself(t *testing.T) {
 	}
 	if err := c.a.Change("me", true, false, wire.Change{Folder: c.dir, Account: "c", What: wire.Desk, To: wire.Yes}); err == nil {
 		t.Error("the desktop without a question")
+	}
+}
+
+// TestTheSwitchIsEnough: it gives each account the question, takes it from who is
+// at work, and never goes over a no of a person.
+func TestTheSwitchIsEnough(t *testing.T) {
+	c := newDesk(t)
+	may := func() error { return c.a.mayDesk(c.a.works.get(c.id)) }
+	c.begin(1, 30)
+	if err := c.a.SetDesk(false); err != nil {
+		t.Fatal(err)
+	}
+	if c.a.desks.of(c.id) != nil || may() == nil {
+		t.Error("it goes on with the switch off")
+	}
+	c.a.SetDesk(true)
+	if err := may(); err != nil {
+		t.Error(err)
+	}
+	c.right("c", wire.No)
+	for _, on := range []bool{false, true} {
+		c.a.SetDesk(on)
+		if may() == nil {
+			t.Errorf("on %v: it gets past a never", on)
+		}
+	}
+	c.right("c", wire.Asks)
+
+	// As a version wrote it in which the switch alone gave nothing.
+	c.a.keep(func(x *Config) {
+		x.Folders = rights.Clone(x.Folders)
+		for i := range x.Folders {
+			r := x.Folders[i].Who["c"]
+			r.Desk = ""
+			x.Folders[i].Who["c"] = r
+		}
+	})
+	if may() == nil {
+		t.Fatal("this tests nothing")
+	}
+	c.again()
+	if err := may(); err != nil {
+		t.Errorf("after an update: %v", err)
 	}
 }
 
@@ -773,13 +811,17 @@ func TestNoRuleForFewerQuestionsLetsATaskStart(t *testing.T) {
 	if n := len(c.m.done()); n != 0 {
 		t.Errorf("%d steps", n)
 	}
-	// The setting lets every account work everywhere, but none use the desktop.
+	// The switch counts for each folder and account that may work there.
 	fresh := folder(t, c.home, "fresh")
 	linkDirect(t, c.a, fresh)
-	for _, w := range []work{c.a.works.get(there), {Folder: fresh, Account: "c", Place: wire.Direct}, {Folder: c.dir, Account: "o", Place: wire.Direct}} {
-		if err := c.a.mayDesk(w); err == nil || !strings.Contains(err.Error(), "did not let this account") {
-			t.Errorf("%s in %s: %v", w.Account, w.Folder, err)
-		}
+	if err := c.a.mayDesk(work{Folder: fresh, Account: "c", Place: wire.Direct}); err != nil {
+		t.Errorf("in a new folder: %v", err)
+	}
+	if err := c.a.mayDesk(c.a.works.get(there)); err == nil || !strings.Contains(err.Error(), "did not let this account") {
+		t.Errorf("where the account may not work: %v", err)
+	}
+	if err := c.a.mayDesk(work{Folder: c.dir, Account: "o", Place: wire.Direct}); err == nil || !strings.Contains(err.Error(), "read pictures") {
+		t.Errorf("an own model that nobody ticked: %v", err)
 	}
 	// Who may leave the sandbox gets commands on this computer, not its desktop.
 	w := c.a.works.get(c.id)

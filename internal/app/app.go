@@ -170,6 +170,14 @@ func Open(opt Options) (*App, error) {
 			return nil, err
 		}
 	}
+	if a.cfg.Desk { // it can be on from a version in which it gave nobody the desktop
+		if now := rights.Fill(a.cfg.Folders, a.setting()); !rights.Same(a.cfg.Folders, now) {
+			a.cfg.Folders = now
+			if err := a.save(); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if a.cfg.Key == "" {
 		a.cfg.Key = store.NewID() + store.NewID()
 		a.cfg.Server = "workmate"

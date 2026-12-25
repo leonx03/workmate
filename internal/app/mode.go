@@ -30,7 +30,7 @@ func known(mode string) string {
 
 func (a *App) setting() rights.Setting {
 	cfg := a.Config()
-	s := rights.Setting{Mode: known(cfg.Mode), Chosen: cfg.Chosen, Accounts: map[string]bool{}, Wide: a.wide}
+	s := rights.Setting{Mode: known(cfg.Mode), Chosen: cfg.Chosen, Desk: cfg.Desk, Accounts: map[string]bool{}, Wide: a.wide}
 	for _, x := range cfg.Accounts {
 		s.Accounts[x.ID] = x.Kind == wire.Own
 	}

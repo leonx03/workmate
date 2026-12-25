@@ -49,7 +49,7 @@ func Of(f *wire.Folder, account string) wire.Rule {
 	if !in {
 		r = wire.Rule{Use: wire.Asks, Write: wire.Asks, Run: wire.Asks, Net: wire.Asks, Push: wire.Asks}
 	}
-	r.Desk = Least(r.Desk, wire.Asks) // nobody has it from the start, or without a question
+	r.Desk = Least(r.Desk, wire.Asks) // Fill gives it with the switch on, and never without a question
 	return r
 }
 

@@ -19,6 +19,7 @@ import (
 type Setting struct {
 	Mode     string
 	Chosen   bool                   // a person confirmed it
+	Desk     bool                   // the switch of the desktop, which only a person turns
 	Accounts map[string]bool        // all of them, and whether it is an own model
 	Wide     func(path string) bool // whether a folder holds a home folder or a whole disk
 }
@@ -176,7 +177,10 @@ func (s Setting) says(f *wire.Folder, what string) string {
 	switch {
 	case what == wire.Auto:
 		return yesNo(s.Mode == wire.ModeAuto)
-	case what == wire.Desk: // only a person gives it, in a folder
+	case what == wire.Desk: // never without a question; see App.startDesk
+		if s.Desk {
+			return wire.Asks
+		}
 		return wire.No
 	case s.Mode == wire.ModeAuto || s.Mode == wire.ModeSandbox:
 		return wire.Yes
@@ -210,7 +214,8 @@ func (s Setting) place(list []wire.Folder, f *wire.Folder) (sandbox, direct, aro
 
 // Fill gives a list with everything filled in that nobody set. Until a person
 // confirmed the setting, what follows nothing but the setting stays as it is:
-// an account or folder that is new begins as it always did.
+// an account or folder that is new begins as it always did. The desktop has a
+// switch of its own, so that always follows.
 func Fill(list []wire.Folder, s Setting) []wire.Folder {
 	list = Clone(list)
 	ids := slices.Sorted(maps.Keys(s.Accounts))
@@ -233,7 +238,7 @@ func Fill(list []wire.Folder, s Setting) []wire.Folder {
 				if Marked(f, id, what) {
 					continue
 				}
-				if to, around := s.follows(list, f, id, what); (around || s.Chosen || Marked(f, id, follow+what)) && to != level(f, id, what) || s.Chosen && !in && what == wire.Who {
+				if to, around := s.follows(list, f, id, what); (around || s.Chosen || what == wire.Desk || Marked(f, id, follow+what)) && to != level(f, id, what) || s.Chosen && !in && what == wire.Who {
 					set(f, id, what, to)
 				}
 			}
@@ -323,6 +328,7 @@ func Keep(list []wire.Folder, s Setting) []wire.Folder {
 				case own && in && what == wire.Who && is == wire.Asks: // it reads there if nobody set it
 					mark(f, id, what)
 				case is == to && (is != wire.No || what == wire.Auto || what == wire.Desk):
+				case what == wire.Desk && is == wire.No && !around: // it began like that, so nobody set it
 				case asks && !in: // nobody set it, so it goes on as it was, and follows later
 				case asks && own && what == wire.Who && began(f, id):
 				default:

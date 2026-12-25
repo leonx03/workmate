@@ -206,8 +206,56 @@ func TestTakingARuleAway(t *testing.T) {
 	}
 }
 
-// No setting gives the desktop to anybody. What a person set follows in the
-// folders in it, and taking it away takes it from all of them.
+// With the switch on everybody may ask for the desktop, also who comes later,
+// but not where a person set never. That stays when the switch goes off and on.
+func TestTheDesktopFollowsItsSwitch(t *testing.T) {
+	for _, mode := range []string{wire.ModeAuto, wire.ModeAsk, wire.ModeSandbox} {
+		for _, chosen := range []bool{true, false} {
+			s := setting(mode, chosen)
+			list := Fill([]wire.Folder{{Path: "/w", Sandbox: true}, {Path: "/w/never", Sandbox: true}, {Path: "/w/never/in", Sandbox: true}}, s)
+			is := func(when, account string, want ...string) {
+				t.Helper()
+				list = Fill(list, s)
+				for i, l := range want {
+					if got := level(&list[i], account, wire.Desk); got != l {
+						t.Errorf("%s, confirmed %v, %s: %s has %s in %s", mode, chosen, when, account, got, list[i].Path)
+					}
+				}
+			}
+			is("off", "a", wire.No, wire.No, wire.No)
+			now, _, err := Apply(list, wire.Change{Folder: "/w/never", Account: "a", What: wire.Desk, To: wire.No})
+			if err != nil {
+				t.Fatal(err)
+			}
+			list = now
+			for range 2 {
+				s.Desk = true
+				is("on", "a", wire.Asks, wire.No, wire.No)
+				is("on", "b", wire.Asks, wire.Asks, wire.Asks)
+				if Marked(&list[0], "a", wire.Desk) || Marked(&list[0], "b", wire.Desk) {
+					t.Errorf("%s: the switch is a rule of a folder", mode)
+				}
+				s.Desk = false
+				is("off again", "a", wire.No, wire.No, wire.No)
+				is("off again", "b", wire.No, wire.No, wire.No)
+			}
+			s.Desk, s.Accounts["later"] = true, false
+			list = append(list, wire.Folder{Path: "/w/new"})
+			is("on", "later", wire.Asks, wire.Asks, wire.Asks, wire.Asks)
+		}
+	}
+	// A list from before there were marks says no to who was never asked about.
+	s := setting("", false)
+	s.Desk = true
+	mode, list := Settle([]wire.Folder{{Path: "/w", Who: map[string]wire.Rule{"a": every}}}, s)
+	s.Mode = mode
+	if list = Fill(list, s); level(&list[0], "a", wire.Desk) != wire.Asks {
+		t.Errorf("after an update: %s", shown(list))
+	}
+}
+
+// With the switch off no setting gives the desktop to anybody. What a person set
+// follows in the folders in it, and taking it away takes it from all of them.
 func TestTheDesktopIsARuleOfAFolder(t *testing.T) {
 	for _, mode := range []string{wire.ModeAuto, wire.ModeAsk, wire.ModeSandbox} {
 		s := setting(mode, true)
