@@ -254,7 +254,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   must(!await p.locator('#in .row', {has: p.getByText('The hall', {exact: true})}).count(), 'a thread is not between the other sessions of the folder');
   await p.locator('#in .tabs').getByRole('button', {name: 'Coordinator', exact: true}).click();
   await p.locator('#log .th', {hasText: 'The hall'}).waitFor();
-  await p.getByRole('button', {name: /^Threads 1/}).click();
+  await p.getByRole('button', {name: /^Who works/}).click();
   await p.locator('#crew .row', {has: p.getByText('The hall', {exact: true})}).click();
   await p.locator('.ln', {hasText: 'Task'}).waitFor();
   must(await p.locator('#log').getByText('You said: sweep the hall').isVisible(), 'a coordinator shows its threads, and each opens');

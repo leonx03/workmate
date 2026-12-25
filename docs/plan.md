@@ -722,24 +722,26 @@ The limits: 16 KB for instructions and memory, 64 KB for a skill, 60 notes of a 
 
 ## Coordinator and manager
 
-An ordinary session works for you alone. Two kinds lead other sessions. Only you start one, and no agent can make a session into one.
+An ordinary session works for you alone. Two kinds lead other sessions. Only you start a coordinator. You start a manager, or a [coordinator does](#a-manager-under-a-coordinator). No agent can make a session that exists into one.
 
 | | Coordinator | Manager |
 | --- | --- | --- |
 | For | All work in a folder and the folders in it | One goal of several steps, mainly for own models, whose conversation is soon full |
 | Keeps | The conversation with you | A list of tasks, outside the conversation |
-| At work at the same time | At most five sessions | One |
+| At work at the same time | At most five sessions, and a manager that waits for its own counts too | One |
 | Pull requests | Sees how they are, and merges one when you ask and approve | Sees how they are |
 
 **Starting one.** A folder has one coordinator. The balloon next to **+ New session** of a folder opens it, and is filled if there is one. If there is none, you get an empty conversation, and your first message starts it. It works on the newest Opus of Claude unless you choose another model, and always on medium effort, if the model has that. It is called after its folder. When you archive it, the balloon begins a new one. A manager is a kind of session that you choose on the page of a new session.
 
-**What it can do.** It shows the sessions and the folders, starts a session, reads what one said, gives one a next message, stops one, and closes one by archiving it. For a new session it chooses the folder, the account, the model, the effort and a [skill](#instructions-skills-and-memory). Without a choice, the new one gets the model of the one that leads.
+**What it can do.** It shows the sessions and the folders, starts a session, reads what one said, gives one a next message, stops one, and closes one by archiving it. For a new session it chooses the folder, the account, the model, the effort and a [skill](#instructions-skills-and-memory). Without a choice, the new one gets the model of the one that leads, and works in the same place: in the sandbox or directly on the computer. If its folder does not have that place, it gets the usual one: the sandbox if the folder has it.
 
-**What you see.** The sessions that it started are its threads. They stand in a [column on the right](#folders-and-groups-in-the-list) of the conversation: what waits for you first, then what is at work and what is ready, each with its title, state, model and pull requests. You open one there and can write in it yourself, while the threads stay. On a phone, buttons at the top go between the conversation, the threads and, for a coordinator, the rest of its folder. In the conversation each thread has a card where it was started, which shows how it is now. In the first sidebar the threads are not repeated: the folder of the coordinator says how many it has, and how many wait for you. If it is archived or deleted, they stand under their own folder again. The other sessions in its folder stand in the second sidebar.
+**What you see.** The sessions that it started are its threads. They stand in a [column on the right](#folders-and-groups-in-the-list) of the conversation, together with the subagents in its own turn: see [Who works](#who-works). You open a thread there and can write in it yourself, while the threads stay. On a phone, buttons at the top go between the conversation, who works and, for a coordinator, the rest of its folder. In the conversation each thread has a card where it was started, which shows how it is now. In the first sidebar the threads are not repeated: the folder of the coordinator says how many it has, and how many wait for you. If it is archived or deleted, they stand under their own folder again. The other sessions in its folder stand in the second sidebar.
+
+**The way back.** Above a session that another one started stands "← Back to" that one, with how it is now. That button, Escape and going back in the browser bring you to the place where you were in it: the same step, or its end if you were there, with the focus on the row or card that you came from. The page keeps those places until it loads again. Escape first leaves a dialog, a preview or the desktop in full. What you typed stays.
 
 **How work comes back.** A session that was started this way knows only the message it got. When it has finished, Workmate tells the session that asked. A manager gets the end of its answer, at most 4 KB, and you see that report in the conversation. A coordinator hears of many sessions, so it gets less: the last text only, whole up to 2,000 bytes and otherwise the first 1,500 and the last 400, and always why a turn went wrong. It can read the rest. You do not see those reports, because the card and the column show how each thread is. Nothing has to wait or look in the meantime. If you write in such a session yourself, the answer to you is not passed on.
 
-**The list of tasks.** Each task has a text, a way to see that it is finished, a state (todo, busy, done or stuck) and what came out of it. The server keeps the list with the session, you see it above the conversation, and the manager gets it again with every report. So it is still there when the conversation is shortened or another model goes on.
+**The list of tasks.** Each task has a text, a way to see that it is finished, a state (todo, busy, done or stuck) and what came out of it. The server keeps the list with the session, you see it above the conversation, and the manager gets it again with every report. Without a tap you see how many are done, the task that is stuck or else busy, for how long, and a bar with one part for each task. In a window the whole list is open from the start, on a phone it is folded; what you choose stays. The server also keeps since when a task has its state and how long it was busy, by comparing with the list before. So it is still there when the conversation is shortened or another model goes on.
 
 **Its limits.** The server checks each of these, whatever the model or its skill says:
 
@@ -747,14 +749,38 @@ An ordinary session works for you alone. Two kinds lead other sessions. Only you
 - A new session has the rights that you gave its account in that folder, and nothing on top.
 - A session in the sandbox that wants to start or continue one directly on the computer, asks you first. Where agents go on by themselves that is the one question to [leave the sandbox](#another-computer-from-a-session). A private session that gives work to an outside model asks each time.
 - What a session with an own model says does not go to a coordinator with an outside model. It hears only that the session has finished.
-- It cannot delete a session, approve anything, change the model of a session, or lead another coordinator or manager. A session that it starts cannot lead.
+- It cannot delete a session, approve anything, change the model of a session, or lead another coordinator or manager, but for a manager that it started itself. An ordinary session that it starts cannot lead.
 - After 40 reports in a row without a message from you, it gets no more and can give out no more work.
 
 **Merging.** Workmate shows the pull request, its last commit and its checks, and asks you each time. Only Always for that project skips that question, [where commands go on](#who-goes-on-by-themselves) and pushing is on yes. It only merges a pull request of a session that the coordinator can see, in a folder where its account may push, and only if nothing changed after you or Workmate looked at it. GitHub holds it to the rules of the repository.
 
 **How a coordinator works** is built in. Workmate tells its agent what a coordinator is and what its tools are for, at the start of each conversation, and nothing of that shows on the page. Claude Code gets those tools with their descriptions, also when it searches for the others. So it works in a folder without instructions or skills. It gives all work that takes more than one step to a session, also small work: its own conversation is long, and each step there sends all of it again. A skill with the name `coordinator`, which you write yourself, can add to it or change the way of working: such a session begins with it, and it wins where they differ.
 
-How a manager should work is not built in. That is a skill with the name `manager`, which you write yourself. If there is one, such a session begins with it.
+So it is for a manager too: it leads one goal, writes its list of tasks first and keeps it up to date, gives each larger task to a session, ends its turn instead of waiting, and tells at the end what came out. Its model sees the tool for that list from the start. A skill with the name `manager` comes on top.
+
+### Who works
+
+Each session that gives work away shows who works under it: the sessions that it started, and the subagents in its own turn.
+
+- **A row** has a sign, a title and a time, and under it what it does now, the question, why it stopped, or the beginning of what it said at the end. A session has a third line with what it is, its model, its subagents and its pull requests. A subagent has none, and cannot be opened yet.
+- **The groups** are Waiting for you, Stopped, At work and Ready. One that leads and only waits for its threads stands with those at work, or with what waits for you if one of them does. What is at work stays in its place, however many steps come in.
+- **The state** is never told by colour alone: each has a sign of its own, and a subagent that is done says "done in 4m".
+- **A subagent that ended** stays until the next turn of its session begins. If the turn ends or is cut off before the subagent does, it has stopped. A turn that goes on after a cut keeps them.
+- **A session without a role** has no column. Its subagents stand at the end of its conversation. In a coordinator or manager that is one line that goes to the column.
+
+The server makes all of this from the steps that it keeps, so it is there after a restart, for sessions from before, with an older app, and for a step that the page did not load. The row of a session goes to every page at each step, so it stays under 8 KB: at most 20 subagents, those at work first, with short texts, and a number for the rest. What is put away sends none of it. What each subagent does at this moment is still to do; until then its steps count as those of its session.
+
+### A manager under a coordinator
+
+A coordinator can start a manager, for one goal of several steps that have to be done one after the other. Its tool to start a session has a role for that, and says that nothing else makes a manager: not a skill with that name, and not the word in the task or the title. So it also goes well with own models. Only a coordinator has that role to give, so it is never deeper than coordinator, manager, session.
+
+**The question.** Where agents [go on by themselves](#who-goes-on-by-themselves) that it is a manager asks nothing, and the conversation of the coordinator shows that it went on. Elsewhere, and where one of the rights is on ask, there is one question, with what a manager can do, the task, the folder, the model, the place and every other reason in it. A private session that gives work to an outside model always asks. An app or server that is older does not know the role: then nothing starts, and never an ordinary session in its place.
+
+**Its rights are never more than those of the coordinator.** The server looks at each request anew whether both may work in the folder, the manager with its account and the coordinator with its own. Of the sessions it reaches only those that it started itself, so never its coordinator or what works beside it. It merges nothing and starts no manager. If the coordinator is deleted, it can do nothing with other sessions any more.
+
+**The coordinator hears of the end of the work, once.** While a session of the manager is at work, asks something, or ended without the manager having heard it, the manager has work out, and the end of its turn is not told. If the last one can no longer be told to it, the coordinator hears that at once, with the reason and the last words of the manager. That is so when somebody deletes that session, puts it away or goes on in it, when the manager is put away, may not lead there any more or had 40 reports in a row, and when the coordinator stops the work. If you delete the manager itself while it has work out, the coordinator hears that too. All of it is looked at again when the computer connects, so also after a new start of the server. One thing is lost then: that you deleted a session while its computer was off or its coordinator had no account left. If you write in the manager, what it answers is not passed on. The coordinator still hears the end of the work, without that answer.
+
+**With its coordinator.** It can send the manager a next message, also while that waits. To stop it stops the sessions that it started too, but only those that the coordinator reaches itself; it hears which ones go on. The manager does not go on when they end, until it gets a new message. So it is for a manager that you started. It cannot be put away by the coordinator while it has work out. In the column of the coordinator the manager has a row like the others, with its number of threads and how many wait for you. When you open it, the column shows its own threads.
 
 Still to do: work on other computers, and projects with files of their own.
 

@@ -430,3 +430,43 @@ func TestAStopOfWhatNeverArrived(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+// What a manager was told by its own sessions is work for who started it, and
+// after a new start of the server too.
+func TestWhoHearsOfAManager(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	under, _, _ := s.Create(wire.Session{Role: wire.Manager, Parent: "boss"}, "go", "")
+	alone, _, _ := s.Create(wire.Session{Role: wire.Manager}, "go", "me")
+	plain, _, _ := s.Create(wire.Session{Parent: "boss"}, "go", "")
+	for i, x := range []struct {
+		ev                  wire.Event
+		under, alone, plain string
+	}{
+		{wire.Event{Kind: wire.User, By: "me"}, "boss", "", ""},
+		{wire.Event{Kind: wire.User, From: "kid", About: 2}, "boss", "", "kid"},
+		{wire.Event{Kind: wire.User, Cut: wire.CutOff, By: wire.Self}, "boss", "", "kid"},
+		{wire.Event{Kind: wire.User, From: "other"}, "other", "other", "other"},
+	} {
+		x.ev.ID = NewID()
+		for _, id := range []string{under, alone, plain} {
+			if _, err := s.Append(id, x.ev); err != nil {
+				t.Fatal(err)
+			}
+		}
+		again, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, st := range []*Store{s, again} {
+			for id, want := range map[string]string{under: x.under, alone: x.alone, plain: x.plain} {
+				if got, _ := st.Session(id); got.Asker != want {
+					t.Errorf("step %d: %q hears of it, not %q", i, got.Asker, want)
+				}
+			}
+		}
+	}
+}

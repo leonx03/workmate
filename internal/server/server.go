@@ -638,6 +638,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	s.pushEvents(id, evs)
 	s.deliver(id, evs)
+	s.lost(wire.Session{}, sum, "The user went on with one of its sessions, so it does not hear how that ends.")
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -793,6 +794,7 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request, c caller) {
 			return
 		}
 		s.pushEvents(sum.ID, evs)
+		s.moved(sum, q.OK)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -811,10 +813,12 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request, c caller)
 	if s.atWork(w, sum) {
 		return
 	}
+	tell := s.deleted(sum)
 	if err := s.store.Delete(sum.ID); err != nil {
 		fail(w, err)
 		return
 	}
+	defer tell()
 	if err := s.added.drop(func(x wire.File) bool { return x.Session == sum.ID }); err != nil {
 		log.Printf("storage: %v", err) // the next start tries again
 	}
@@ -1002,7 +1006,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 	// ended while the server or the connection stopped just before the report,
 	// but not about what was put away or ended before reports were kept.
 	for _, sum := range s.store.List() {
-		if sum.Computer == c.id && !sum.Archived && !s.store.Old(sum.ID) {
+		if sum.Computer == c.id && (!sum.Archived || under(sum)) {
 			s.report(sum.ID)
 		}
 	}
