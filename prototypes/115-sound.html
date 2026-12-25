@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Geluid als een sessie je nodig heeft (prototype)</title>
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#fbfcfa,#0b2227);--side:light-dark(#edf3f1,#0f2b31);--up:light-dark(#dfe9e6,#173a42);--line:light-dark(#bfd0cd,#28525b);
+--ink:light-dark(#0b2227,#e8f2ef);--dim:light-dark(#486467,#9dbbb9);--hot:#ff6a4d;--hott:light-dark(#b5310f,#ff927a);--on:#0b2227;--z:#7fd6cb;
+--edge:16px;--w:44rem}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.55 "Cascadia Mono",Consolas,"Ubuntu Mono","Roboto Mono",monospace;font-variant-ligatures:none;overflow:hidden;display:flex}
+h1,h2,p,ul{margin:0}h1{font-size:22px;line-height:1.2}h2{font-size:15px}
+button,select{font:inherit;color:inherit}button{cursor:pointer;background:none;border:0;padding:0;text-align:start}
+:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+[hidden]{display:none!important}
+.dim{color:var(--dim)}.sm{font-size:13px}
+.b{min-height:44px;padding:0 14px;border:1.5px solid var(--line);display:inline-flex;align-items:center;gap:1ch;font-weight:600}
+.b:hover{border-color:var(--ink)}.b[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+select{min-height:44px;padding:0 10px;border:1.5px solid var(--line);background:var(--bg);max-width:100%}
+.i{width:44px;height:44px;display:grid;place-items:center;flex:none;font-size:18px;margin:0 -14px}.i:hover{background:var(--up)}
+/* The app. It goes by the width of its frame, so a phone can be shown in a window. */
+#app{flex:1;display:flex;container:app/inline-size;background:var(--bg)}
+#app.small{flex:0 1 390px;margin:0 auto;border-inline:1px solid var(--line)}
+#in{flex:1;display:flex}
+#side{width:300px;flex:none;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column}
+.head{display:flex;align-items:center;gap:10px;padding:6px var(--edge);min-height:57px;flex:none;border-bottom:1px solid var(--line)}
+.head h2{flex:1}
+#list{flex:1;overflow-y:auto}
+.cap{font-size:13px;color:var(--dim);padding:12px var(--edge) 4px}
+.row{display:grid;grid-template-columns:1fr auto;gap:0 10px;align-items:baseline;align-content:center;padding:8px var(--edge);min-height:56px;line-height:1.4}
+.row b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row small{font-size:13px;color:var(--dim);grid-column:1/-1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.st{white-space:nowrap;font-size:13px;color:var(--dim)}.st::before{display:inline-block;width:1ch;margin-right:1ch;content:"·"}
+.st.asking{background:var(--hot);color:var(--on);padding:0 6px;font-weight:650}.st.asking::before{content:"!"}
+.st.failed,.st.quiet{color:var(--hott)}.st.failed::before{content:"✕"}.st.quiet::before{content:"?"}.st.idle::before{content:"✓"}
+.st.running{color:var(--ink);font-weight:650}.st.running::before{content:"⠋";animation:sp .9s steps(1) infinite}
+@keyframes sp{0%{content:"⠋"}16%{content:"⠙"}33%{content:"⠸"}50%{content:"⠴"}66%{content:"⠦"}83%{content:"⠇"}}
+@media(prefers-reduced-motion:reduce){.st.running::before{animation:none}}
+#main{flex:1;display:flex;flex-direction:column}
+#pg{flex:1;overflow-y:auto;padding:20px var(--edge) 90px}
+#pg>*{max-width:var(--w)}#pg h1{margin:26px 0 8px}#pg h1:first-child{margin-top:0}
+.it{padding:14px 0;border-top:1px solid var(--line);display:flex;gap:12px;align-items:flex-start;justify-content:space-between}
+.it>div:first-child{flex:1}.ops{display:flex;gap:8px;flex-wrap:wrap}
+.back{display:none}
+@container app (max-width:700px){
+ #side{width:100%;border:0}#in:not(.set) #main{display:none}#in.set #side{display:none}.back{display:grid}
+ .it.wrap{flex-direction:column}
+}
+/* The controls of the prototype, which are no part of Workmate. */
+#knob{position:fixed;right:16px;bottom:16px;z-index:3;min-height:44px;padding:0 14px;background:var(--ink);color:var(--bg);font-weight:650;border:2px solid var(--bg)}
+#panel{width:380px;flex:none;border-left:4px double var(--line);background:var(--side);overflow-y:auto;padding:16px 16px 84px}
+#panel h2{margin:18px 0 6px}#panel h2:first-child{margin-top:0}
+#panel .b{font-weight:500;font-size:14px;background:var(--bg)}#panel .b[aria-pressed=true]{background:var(--ink)}#panel .ops .b{padding:0 10px}
+#panel .acts{display:grid;gap:6px}#panel .acts .b{width:100%;padding:6px 10px;line-height:1.35}
+#log{border:1px solid var(--line);background:var(--bg);padding:8px 10px;min-height:92px;font-size:13px}
+#log p+p{margin-top:4px;color:var(--dim)}
+#panel ul{padding-left:2ch;font-size:13px;color:var(--dim)}#panel li+li{margin-top:4px}
+label.ck{display:flex;gap:1ch;align-items:center;min-height:44px;font-size:14px}label.ck input{width:20px;height:20px;flex:none;accent-color:var(--ink)}
+@media(max-width:900px){#panel{position:fixed;inset:auto 0 0;width:auto;max-height:62vh;border:0;border-top:4px double var(--line);z-index:2}}
+</style>
+</head>
+<body>
+<div id="app"><div id="in">
+  <nav id="side" aria-label="Sessions"><div class="head"><h2>Workmate</h2><button class="i" id="gear" aria-label="Settings" title="Settings">⚙&#xFE0E;</button></div><div id="list"></div></nav>
+  <main id="main"><div class="head"><button class="i back" id="back" aria-label="Back">←</button><h2>Settings</h2></div><div id="pg"></div></main>
+</div></div>
+<aside id="panel" aria-label="Bediening van het prototype" hidden></aside>
+<button id="knob" data-prototype-button aria-expanded="false" aria-controls="panel">Prototype</button>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+function el(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k === 'class') e.className = v;
+    else e.setAttribute(k, v);
+  }
+  e.append(...kids.flat().filter(x => x != null && x !== ''));
+  return e;
+}
+
+// ---- The sounds, made here ----
+// A tone: [starts at, pitch, how long, how loud, shape, pitch at the end].
+const SETS = {
+  a: {name: 'Knock', nl: 'Tikken', about: 'Kort en droog, als kloppen op hout.',
+    ask: [[0, 740, .11, .9, 'triangle', 700], [.15, 988, .16, .9, 'triangle', 940]],
+    stuck: [[0, 392, .15, 1, 'triangle', 360], [.2, 330, .15, 1, 'triangle', 300], [.4, 247, .34, 1, 'triangle', 220]],
+    done: [[0, 620, .12, .5, 'triangle', 600]]},
+  b: {name: 'Bell', nl: 'Bel', about: 'Klinkt lang na, bedoeld voor als je in een andere kamer bent.',
+    ask: [[0, 880, 1.1, .55, 'sine'], [0, 2428, .5, .16, 'sine'], [.18, 1175, 1.3, .55, 'sine'], [.18, 3243, .5, .14, 'sine']],
+    stuck: [[0, 294, 1.5, .8, 'sine'], [0, 811, .7, .28, 'sine'], [0, 588, 1, .3, 'sine'], [.55, 233, 1.8, .8, 'sine'], [.55, 643, .8, .28, 'sine'], [.55, 466, 1.1, .3, 'sine']],
+    done: [[0, 1047, .9, .3, 'sine']]},
+  c: {name: 'Soft', nl: 'Zacht', about: 'Rustig en rond, voor als er mensen in de buurt zijn.',
+    ask: [[0, 440, .3, .6, 'sine', 523], [.26, 587, .5, .6, 'sine', 659]],
+    stuck: [[0, 349, .32, .7, 'sine', 330], [.4, 349, .32, .7, 'sine', 330], [.8, 277, .7, .75, 'sine', 247]],
+    done: [[0, 523, .5, .35, 'sine', 523]]},
+};
+const LOUD = {soft: .12, normal: .32, loud: .8};
+let ctx;
+const wake = () => { try { ctx ||= new (window.AudioContext || window.webkitAudioContext)(); ctx.resume() } catch {} return ctx };
+function play(kind) {
+  if (!wake()) return;
+  const out = ctx.createGain(), limit = ctx.createDynamicsCompressor(); out.gain.value = LOUD[now.loud]; out.connect(limit); limit.connect(ctx.destination);
+  for (const [at, pitch, long, loud, shape, to] of SETS[now.set][kind]) {
+    const t = ctx.currentTime + .03 + at, o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = shape; o.frequency.setValueAtTime(pitch, t); if (to) o.frequency.exponentialRampToValueAtTime(to, t + long);
+    g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(loud, t + .008); g.gain.exponentialRampToValueAtTime(.0001, t + long);
+    o.connect(g); g.connect(out); o.start(t); o.stop(t + long + .05);
+  }
+}
+
+// ---- What there is ----
+const now = {on: true, set: 'a', loud: 'normal', done: false, wide: true, later: false};
+const START = [
+  {id: 'k', title: 'Bakery website', state: 'idle', says: 'coordinator · 1 thread, 1 at work'},
+  {id: 'p', title: 'Order button on small screens', state: 'running', says: 'Bash: Run the tests'},
+  {id: 'o', title: 'Opening hours in the footer', state: 'running', says: 'Edit: footer.html'},
+  {id: 'n', title: 'Translate the newsletter', state: 'running', says: 'Thinks'},
+  {id: 'f', title: 'Clean up old photos', state: 'running', says: 'Read: photos.csv'},
+];
+const WORD = {idle: 'ready', running: 'working', asking: 'asks you', failed: 'stopped', quiet: 'no sign'};
+let list = structuredClone(START), lines = [], last = 0, waiting = 0;
+const set = (id, state, says) => Object.assign(list.find(s => s.id === id), {state, says});
+
+// ---- When it sounds ----
+// At once, and what comes within ten seconds after that adds no sound.
+const NAMES = {ask: 'vraag', stuck: 'vastgelopen', done: 'klaar'};
+function needs(kinds, why) {
+  const kind = ['ask', 'stuck', 'done'].find(k => kinds.includes(k));
+  if (!now.on) return say('Stil', 'het geluid staat uit. ' + why);
+  if (kind === 'done' && !now.done) return say('Stil', '"Also when a session is ready" staat uit. ' + why);
+  if (Date.now() - last < 10000) return say('Stil', 'er klonk minder dan 10 seconden geleden al iets. ' + why);
+  last = Date.now(); play(kind); say('Geluid: ' + NAMES[kind], why);
+}
+function say(head, text) { lines = [[head, text], ...lines].slice(0, 3); draw() }
+const ACTS = {
+  'Dit klinkt': [
+    ['Een sessie vraagt iets', () => { set('p', 'asking', 'Bash: npm install'); needs(['ask'], 'Eén nieuwe vraag.') }],
+    ['Drie tegelijk: twee vragen en een stop', () => { set('p', 'asking', 'Bash: npm install'); set('o', 'asking', 'Which hours on Sunday?'); set('n', 'failed', 'The model could not be reached'); needs(['ask', 'ask', 'stuck'], 'Drie nieuwe, één geluid. Een vraag gaat voor.') }],
+    ['Een sessie stopt met een fout', () => { set('n', 'failed', 'The model could not be reached'); needs(['stuck'], 'Dit gaat niet vanzelf verder.') }],
+    ['Afgebroken, wacht op Go on', () => { set('o', 'failed', 'Workmate restarted · Go on'); needs(['stuck'], 'Er stond iets open, dus er moet iemand kijken.') }],
+    ['De limiet van het account is bereikt', () => { set('f', 'failed', 'Usage limit reached, resets 15:00'); needs(['stuck'], 'Nu wacht dit op jou. Gaat zoiets later vanzelf verder, dan blijft het stil.') }],
+    ['10 minuten geen teken van leven', () => { set('n', 'quiet', 'No sign of the model for 10m'); needs(['stuck'], 'Er loopt geen stap en het model zegt niets.') }],
+    ['Een sessie is klaar (alleen als je dat aanzet)',() => { set('f', 'idle', 'I sorted 214 photos. Which ones may go?'); needs(['done'], 'Ook als de vraag gewoon in het antwoord staat.') }],
+  ],
+  'Dit blijft stil': [
+    ['De pagina laadt opnieuw', () => say('Stil', 'wat er al stond toen de pagina openging, klinkt niet.')],
+    ['Verbinding weg en weer terug', () => say('Stil', 'er is niets nieuws. Kwam er intussen een vraag bij, dan klinkt die één keer.')],
+    ['Een build van 25 minuten', () => { set('p', 'running', 'Bash: Build everything  25m'); say('Stil', 'een stap mag lang duren. Workmate kan niet zien of zo’n stap vastzit.') }],
+    ['Een thread stopt, zijn coordinator hoort het', () => { set('o', 'failed', 'The tests failed'); set('k', 'running', 'Reads what the thread said'); say('Stil', 'de coordinator is aan zet. Stopt die zelf ook, dan klinkt het wel.') }],
+    ['Jij drukt zelf op Stop', () => { set('f', 'failed', 'Stopped'); say('Stil', 'dat weet je al.') }],
+    ['Een herstart, en het gaat vanzelf verder', () => { set('o', 'running', 'Goes on after the restart'); say('Stil', 'er is niets te doen voor jou.') }],
+  ],
+};
+function act(f) {
+  if (!now.later) return f();
+  wake(); // the browser allows the sound because of this click, so before the wait
+  clearInterval(waiting); say('Wacht', 'nog 10 seconden. Loop weg, of zet dit venster naar de achtergrond.');
+  const until = Date.now() + 10000;
+  waiting = setInterval(() => { if (Date.now() >= until) { clearInterval(waiting); f() } }, 250);
+}
+
+// ---- Drawing ----
+function draw() {
+  const at = document.activeElement?.dataset?.k, top = $('panel').scrollTop, down = $('pg').scrollTop;
+  const row = s => el('div', {class: 'row'}, el('b', {}, s.title), el('span', {class: 'st ' + s.state}, WORD[s.state]), el('small', {}, s.says));
+  const group = (name, ...states) => { const some = list.filter(s => states.includes(s.state)); return some.length ? [el('div', {class: 'cap'}, name), ...some.map(row)] : [] };
+  $('list').replaceChildren(...group('Waiting for human', 'asking', 'failed', 'quiet'), ...group('In progress', 'running'), ...group('Inactive', 'idle'));
+
+  const pick = (label, value, all, to) => { const s = el('select', {'aria-label': label, 'data-k': label, onchange: () => to(s.value)}, ...all.map(([v, n]) => el('option', {value: v}, n))); s.value = value; return s };
+  const flip = (label, k) => el('button', {class: 'b', 'data-k': k, 'aria-label': label, 'aria-pressed': String(now[k]), onclick: () => { now[k] = !now[k]; if (now[k]) play(k === 'done' ? 'done' : 'ask'); draw() }}, now[k] ? 'On' : 'Off');
+  const hear = (kind, text, where) => el('button', {class: 'b', 'data-k': where + kind, onclick: () => play(kind)}, '▶\uFE0E ' + text);
+  const it = (cls, name, about, ...side) => el('div', {class: 'it ' + cls}, el('div', {}, el('b', {}, name), about && el('div', {class: 'dim sm'}, about)), ...side);
+  $('pg').replaceChildren(
+    el('h1', {}, 'Sound on this device'),
+    el('p', {class: 'dim sm', style: 'margin-bottom:12px'}, 'You hear it as long as Workmate is open here. Each device has its own choice.'),
+    it('', 'Sound when a session needs you', now.on ? 'Once for a question, and once when a session is stuck.' : 'Off.', flip('Sound when a session needs you', 'on')),
+    ...(now.on ? [
+      it('wrap', 'Which sounds', 'One for a question, another for stuck.', el('div', {class: 'ops'},
+        pick('Which sounds', now.set, Object.entries(SETS).map(([k, s]) => [k, s.name]), v => { location.hash = v }),
+        pick('How loud', now.loud, [['soft', 'Quiet'], ['normal', 'Normal'], ['loud', 'Loud']], v => { now.loud = v; play('ask'); draw() }))),
+      it('wrap', 'Listen', '', el('div', {class: 'ops'}, hear('ask', 'A question', 'hear-'), hear('stuck', 'Stuck', 'hear-'))),
+      it('', 'Also when a session is ready', 'A softer sound when it is your turn. Not for a session that works for a coordinator or manager.', flip('Also when a session is ready', 'done')),
+    ] : []),
+    el('h1', {}, 'Linked devices'),
+    it('', 'desktop', 'computer with agents · this device'), it('', 'phone', 'browser'));
+
+  const tab = (k, text, on, f) => el('button', {class: 'b', 'data-k': k, ...(on != null && {'aria-pressed': String(on)}), onclick: f}, text);
+  const later = el('input', {type: 'checkbox', 'data-k': 'later', onchange: () => { now.later = later.checked }}); later.checked = now.later;
+  $('panel').replaceChildren(
+    el('h2', {}, 'Welke geluiden?'),
+    el('div', {class: 'ops'}, ...Object.entries(SETS).map(([k, s]) => tab('set-' + k, `${k.toUpperCase()} ${s.nl}`, now.set === k, () => { if (now.set === k) play('ask'); else location.hash = k }))),
+    el('p', {class: 'dim sm', style: 'margin:6px 0'}, SETS[now.set].about),
+    el('div', {class: 'ops'}, hear('ask', 'Vraag', 'play-'), hear('stuck', 'Vast', 'play-'), hear('done', 'Klaar', 'play-')),
+    el('h2', {}, 'Wat er gebeurde'),
+    el('div', {id: 'log', role: 'status'}, ...(lines.length ? lines.map(([h, t]) => el('p', {}, el('b', {}, h), ': ' + t)) : [el('p', {class: 'dim'}, 'Druk hieronder op iets.')])),
+    el('label', {class: 'ck'}, later, 'Pas na 10 seconden, om weg te lopen'),
+    ...Object.entries(ACTS).flatMap(([name, all]) => [el('h2', {}, name), el('div', {class: 'acts'}, ...all.map(([text, f]) => tab(text, text, null, () => act(f))))]),
+    el('h2', {}, 'Tonen'),
+    el('div', {class: 'ops'}, tab('wide', 'Venster', now.wide, () => { now.wide = true; draw() }), tab('small', 'Telefoon', !now.wide, () => { now.wide = false; draw() }),
+      tab('light', 'Licht', null, () => { document.documentElement.style.colorScheme = 'light' }), tab('dark', 'Donker', null, () => { document.documentElement.style.colorScheme = 'dark' }),
+      tab('anew', 'Begin opnieuw', null, () => { clearInterval(waiting); list = structuredClone(START); lines = []; last = 0; draw() })),
+    el('h2', {}, 'Goed om te weten'),
+    el('ul', {}, ...['De sessies zijn verzonnen. De tekst in de app is Engels, zoals nu.', 'In het echt begint het geluid uit. Hier staat het aan.', 'Op een telefoon klinkt het alleen als Workmate open op het scherm staat.', 'Slaapt de computer, of staat hij op stil, dan hoor je niets.', 'Na een geluid komt er 10 seconden geen tweede. In de lijst staat alles.'].map(t => el('li', {}, t))));
+  $('app').classList.toggle('small', !now.wide);
+  $('panel').scrollTop = top; $('pg').scrollTop = down;
+  if (at) document.querySelector(`[data-k="${CSS.escape(at)}"]`)?.focus({preventScroll: true});
+}
+function open(on) { $('panel').hidden = !on; $('knob').setAttribute('aria-expanded', String(on)); $('knob').textContent = on ? 'Sluit' : 'Prototype' }
+$('knob').onclick = () => open($('panel').hidden);
+$('gear').onclick = () => $('in').classList.add('set');
+$('back').onclick = () => $('in').classList.remove('set');
+const variant = first => { const v = location.hash.slice(1); now.set = SETS[v] ? v : 'a'; draw(); if (!first) play('ask') };
+addEventListener('hashchange', () => variant());
+$('in').classList.add('set');
+variant(true); open(innerWidth > 900);
+</script>
+</body>
+</html>
