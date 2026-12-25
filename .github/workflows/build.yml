@@ -29,7 +29,12 @@ jobs:
       # Without -count=1, Go looks up every file that a test touched, to see if
       # it may keep the result. Those are millions, and on Windows that takes
       # longer than the tests.
-      - run: go test -count=1 ./...
+      - name: Tests
+        shell: bash
+        run: |
+          go test -count=1 ./... > tests.log 2>&1 && ok=1 || ok=0
+          cat tests.log
+          test $ok = 1 || { echo "::error::$(grep -E '^ *--- FAIL|_test.go:[0-9]+:|^FAIL|^panic|^goroutine .*running|^ok .*[0-9]{3}s' tests.log | cut -c1-300 | head -40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"; exit 1; }
       - name: Build
         run: |
           mkdir -p bin
@@ -97,7 +102,12 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with: {go-version-file: go.mod}
-      - run: go test -count=1 ./... # see linux-build
+      - name: Tests
+        shell: bash
+        run: |
+          go test -count=1 ./... > tests.log 2>&1 && ok=1 || ok=0
+          cat tests.log
+          test $ok = 1 || { echo "::error::$(grep -E '^ *--- FAIL|_test.go:[0-9]+:|^FAIL|^panic|^goroutine .*running|^ok .*[0-9]{3}s' tests.log | cut -c1-300 | head -40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"; exit 1; }
       - name: Build
         shell: bash
         run: |
