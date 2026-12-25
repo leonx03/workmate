@@ -673,7 +673,12 @@ func TestOneYesForASession(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	goesOn("before auto mode goes off", "notes")
 	net(wire.Asks)
+	if got := c.act(click(5, 5)); got.ok || c.a.desks.of(c.id) != nil {
+		t.Errorf("a task goes on without auto mode: %+v", got)
+	}
+	over()
 	asks("without auto mode", "", true)
 	c.a.notice(c.id, wire.Event{Kind: wire.Done})
 	over()
@@ -691,6 +696,14 @@ func TestOneYesForASession(t *testing.T) {
 			c.m.set(func() { c.m.state = desk.Stopped })
 			eventually(t, "it ended", func() bool { return c.a.desks.of(c.id) == nil })
 		}},
+		{"Escape twice and the end of the turn", func() {
+			c.m.set(func() { c.m.state = desk.Stopped })
+			c.a.notice(c.id, wire.Event{Kind: wire.Done})
+		}},
+		{"Escape twice and stop", func() {
+			c.m.set(func() { c.m.state = desk.Stopped })
+			get(t, c.use(c.id, map[string]any{"do": "stop"}))
+		}},
 	} {
 		goesOn("before "+x.name, "notes")
 		x.do()
@@ -698,6 +711,15 @@ func TestOneYesForASession(t *testing.T) {
 		asks("after "+x.name, wire.ThisSession, true)
 	}
 	c.a.deskTurn(c.id, true)
+	over()
+
+	// A page from before this asks for how long, and says that it is for a task.
+	c.begin(asked+1, 10)
+	asked++
+	if c.a.desks.let(c.id, "c") {
+		t.Error("a yes for some minutes counts for the session")
+	}
+	c.a.notice(c.id, wire.Event{Kind: wire.Done})
 	over()
 
 	// A yes that comes when the turn is over is none for the session either.
@@ -731,7 +753,11 @@ func TestAutoModeAsksOnceForTheDesktop(t *testing.T) {
 	if !c.a.auto(c.a.works.get(c.id)) {
 		t.Fatal("it is not in auto mode")
 	}
-	c.begin(1, 30) // waits for the question
+	out := c.use(c.id, map[string]any{"do": "start", "program": "notes", "task": "x"})
+	c.answer(c.phone, c.id, c.ask(c.phone, c.id, 1).ID, true)
+	if got := get(t, out); !got.ok {
+		t.Fatalf("%+v", got)
+	}
 	if got := get(t, c.use(c.id, map[string]any{"do": "start", "program": "mail", "task": "x"})); !got.ok || c.count(wire.Ask) != 1 {
 		t.Errorf("it asks again: %+v", got)
 	}

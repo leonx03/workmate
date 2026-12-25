@@ -89,6 +89,18 @@ type desks struct {
 	views  map[string]*view
 	ended  map[string]int    // turns of each session, because a yes is for one
 	yes    map[string]string // sessions that a person let use it while they go on by themselves, with the account; never on disk
+	shuts  map[string]*task  // the last task of a session, while its driver closes
+}
+
+// shut waits until the driver of the last task of a session is closed. Only then
+// it is known whether a person stopped that one at the computer.
+func (d *desks) shut(session string) {
+	d.mu.Lock()
+	t := d.shuts[session]
+	d.mu.Unlock()
+	if t != nil {
+		<-t.shut
+	}
 }
 
 // let reports whether the yes of a person for a session still counts for an account.
@@ -119,7 +131,9 @@ type task struct {
 	program desk.Program
 	goal    string
 	until   time.Time
+	free    bool          // it counts only while the session goes on by itself
 	done    chan struct{} // closed at its end
+	shut    chan struct{} // closed once its driver is closed too
 	timer   *time.Timer
 	poke    chan string // from a person: wire.DeskResume or wire.DeskSkip
 	mute    atomic.Bool // the server gives no answer
@@ -363,10 +377,23 @@ func (a *App) recheckDesk() {
 		}
 	}
 	if t != nil {
-		if err := a.mayDesk(a.works.get(t.session)); err != nil {
-			a.endDesk(t.session, wire.DeskEnded, err.Error())
+		if err := a.mayTask(t); err != nil {
+			a.endTask(t, wire.DeskEnded, err.Error())
 		}
 	}
+}
+
+// mayTask is mayDesk for a task that began. One under a yes for the session ends
+// when the session does not go on by itself any more.
+func (a *App) mayTask(t *task) error {
+	w := a.works.get(t.session)
+	if err := a.mayDesk(w); err != nil {
+		return err
+	}
+	if t.free && !a.auto(w) {
+		return errors.New("this session does not go on by itself any more, so each task on the desktop asks. Use start to ask, if the task still needs the desktop")
+	}
+	return nil
 }
 
 // guarded reports whether something may use the mouse and keyboard now. The
@@ -490,6 +517,7 @@ func (a *App) startDesk(session string, q deskUse) agent.Reply {
 		if err := a.waitDesk(session, p, goal); err != nil {
 			return no("%v", err)
 		}
+		d.shut(session)
 		w := a.works.get(session)
 		once := a.auto(w)
 		let := once && d.let(session, w.Account)
@@ -504,19 +532,26 @@ func (a *App) startDesk(session string, q deskUse) agent.Reply {
 			if !ok {
 				return no("The user did not approve this. Do not ask again unless they want it. Go on without the desktop, or say what they can do themselves.")
 			}
+			if chosen != 0 { // an older page asks for how long, and says that it is for this task
+				once = false
+			}
 			if !once {
 				if minutes = chosen; !slices.Contains(wire.DeskTimes, minutes) {
 					minutes = wire.DeskTimes[0]
 				}
 			}
 		}
-		if err := a.mayDesk(a.works.get(session)); err != nil { // that was a while ago
+		now := a.works.get(session)
+		if err := a.mayDesk(now); err != nil { // that was a while ago
 			return no("%v", err)
+		}
+		if once && !a.auto(now) {
+			continue // what was asked does not count any more
 		}
 		if t := d.of(session); t != nil { // its own, in another program
 			a.endTask(t, "", "the task is now in another program")
 		}
-		t := &task{session: session, program: p, goal: goal, until: a.opt.Desk.Now().Add(time.Duration(minutes) * time.Minute), done: make(chan struct{}), poke: make(chan string, 1)}
+		t := &task{session: session, program: p, goal: goal, free: once, until: a.opt.Desk.Now().Add(time.Duration(minutes) * time.Minute), done: make(chan struct{}), shut: make(chan struct{}), poke: make(chan string, 1)}
 		d.mu.Lock()
 		if d.ended[session] != turn {
 			d.mu.Unlock()
@@ -656,6 +691,10 @@ func (d *desks) detach(t *task, why string) bool {
 		return false
 	}
 	d.task, t.why = nil, why
+	if d.shuts == nil {
+		d.shuts = map[string]*task{}
+	}
+	d.shuts[t.session] = t
 	return true
 }
 
@@ -664,11 +703,49 @@ func (a *App) finishTask(t *task, state string) {
 	t.timer.Stop()
 	close(t.done)
 	a.dropTask(t)
+	d := &a.desks
+	d.mu.Lock()
+	if d.shuts[t.session] == t {
+		delete(d.shuts, t.session)
+	}
+	d.mu.Unlock()
+	close(t.shut)
 	a.showDesk(t.session, wire.Desktop{State: state, Program: t.program.Name, Task: t.goal, Until: t.until.UnixMilli()}, nil)
 }
 
 // dropTask closes the driver of a task. The next call of its agent can start one.
-func (a *App) dropTask(t *task) { a.drop(t.take()) }
+func (a *App) dropTask(t *task) {
+	x := t.take()
+	if x != nil && a.stoppedThere(t.session, x) {
+		a.desks.forget(t.session)
+	}
+	a.drop(x)
+}
+
+// stoppedThere reports whether a person stopped a driver at the computer, just
+// before it closes. It only matters for a yes for the session. A driver that
+// gives no answer counts as stopped, so that the session asks again.
+func (a *App) stoppedThere(session string, x DeskDriver) bool {
+	a.desks.mu.Lock()
+	_, let := a.desks.yes[session]
+	a.desks.mu.Unlock()
+	if !let {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), deskPace)
+	defer cancel()
+	stopped := make(chan bool, 1)
+	go func() {
+		state, err := x.State(ctx)
+		stopped <- err != nil || state == desk.Stopped
+	}()
+	select {
+	case s := <-stopped:
+		return s
+	case <-ctx.Done():
+		return true
+	}
+}
 
 // take stops what the driver does and takes it out of the task.
 func (t *task) take() DeskDriver {
@@ -985,7 +1062,7 @@ func (a *App) stillMay(t *task) error {
 		a.endTask(t, wire.DeskOver, timeUp)
 		return errors.New(timeUp)
 	}
-	if err := a.mayDesk(a.works.get(t.session)); err != nil {
+	if err := a.mayTask(t); err != nil {
 		a.endTask(t, wire.DeskEnded, err.Error())
 		return err
 	}
