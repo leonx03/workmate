@@ -31,6 +31,10 @@ func TestMain(m *testing.M) {
 		modelServer(port)
 		return
 	}
+	if dir := os.Getenv(worksAsAgent); dir != "" {
+		workingAgent(dir)
+		return
+	}
 	if os.Getenv(actsAsAgent) == "" {
 		clean := noDocker()
 		code := m.Run()

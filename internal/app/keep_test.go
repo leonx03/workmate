@@ -23,9 +23,10 @@ type keeper struct {
 	dir     string
 	id      string // of the session
 	stopApp func()
+	before  func(*App) // to change the app before it runs
 }
 
-func newKeeper(t *testing.T) *keeper {
+func newKeeper(t *testing.T, change ...func(*keeper)) *keeper {
 	n, phone := newNetwork(t)
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -33,6 +34,9 @@ func newKeeper(t *testing.T) *keeper {
 	}
 	k := &keeper{network: n, phone: phone, dir: dir}
 	os.Mkdir(filepath.Join(dir, "work"), 0o700)
+	for _, f := range change {
+		f(k)
+	}
 	k.boot()
 	linkDirect(t, k.app, filepath.Join(dir, "work"))
 	return k
@@ -55,7 +59,9 @@ func (k *keeper) boot() {
 	a.keep(func(c *Config) {
 		c.Name, c.Accounts = "pc", []agent.Account{{ID: "c", Name: "Seat", Kind: wire.Claude, Dir: folder(k.t, k.dir, "seat")}}
 	})
-	k.app = a
+	if k.app = a; k.before != nil {
+		k.before(a)
+	}
 	k.stopApp = k.run(a)
 }
 

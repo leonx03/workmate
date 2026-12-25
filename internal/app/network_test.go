@@ -34,6 +34,8 @@ type network struct {
 	mu  sync.RWMutex // guards srv
 	hs  *httptest.Server
 	url string
+
+	times server.UpdateTimes
 }
 
 func (n *network) do(client *http.Client, method, path string, body, out any) (int, string) {
@@ -110,7 +112,7 @@ func newNetwork(t *testing.T) (*network, *http.Client) {
 // open starts the server on its folder, also once more after a stop.
 func (n *network) open() {
 	n.t.Helper()
-	srv, err := server.New(server.Options{Dir: n.dir, HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
+	srv, err := server.New(server.Options{Dir: n.dir, Update: n.times, HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
 		id := r.Header.Get("X-Peer")
 		return wire.Peer{ID: id, Name: id, Owner: "me", Addr: "addr-of-" + id}, nil
 	}})
