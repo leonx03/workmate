@@ -7,7 +7,7 @@ jobs:
   held:
     strategy:
       fail-fast: false
-      matrix: {n: [1, 2, 3, 4]}
+      matrix: {n: [1, 2, 3, 4], test: [old, new]}
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
@@ -17,9 +17,10 @@ jobs:
       - shell: bash
         run: |
           npm install -g @anthropic-ai/claude-code @openai/codex
+          if test ${{ matrix.test }} = old; then git fetch -q --depth 1 origin 84efacd3c373c2c6aa89605db3180a30689a45a3 && git checkout FETCH_HEAD -- check; fi
           bad=0
-          for i in 1 2 3; do
-            go test -count=1 -tags check -run 'TestAgents|TestClosed' -v ./check > t.log 2>&1 && continue
+          for i in 1 2 3 4 5 6; do
+            go test -count=1 -tags check -run 'TestAgentsHeld' -v ./check > t.log 2>&1 && continue
             bad=1
             echo "::error::$(grep -E '^ *--- |_test.go:[0-9]+:|^FAIL|^panic|^ok' t.log | cut -c1-2500 | head -30 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
           done
