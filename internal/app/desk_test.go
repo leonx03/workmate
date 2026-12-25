@@ -503,6 +503,8 @@ func TestAPersonAtTheComputer(t *testing.T) {
 		if got := get(t, out); !got.ok || !strings.Contains(got.text, "Did 0 of 1") {
 			t.Errorf("%s: %+v", x.state, got)
 		}
+		// Else the page can still show the last halt, and a word about that one does not count.
+		eventually(t, "it goes on", func() bool { return c.state(c.id).State == wire.DeskLive })
 		out = step(x.state)
 		eventually(t, x.shows, func() bool { return c.state(c.id).State == x.shows })
 		word := wire.DeskResume
