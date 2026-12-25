@@ -29,12 +29,7 @@ jobs:
       # Without -count=1, Go looks up every file that a test touched, to see if
       # it may keep the result. Those are millions, and on Windows that takes
       # longer than the tests.
-      - name: Tests
-        shell: bash
-        run: |
-          go test -count=1 ./... > tests.log 2>&1 && ok=1 || ok=0
-          cat tests.log
-          test $ok = 1 || { echo "::error::$(grep -E '^ *--- FAIL|_test.go:[0-9]+:|^FAIL|^panic|^goroutine .*running|^ok .*[0-9]{3}s' tests.log | cut -c1-300 | head -40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"; exit 1; }
+      - run: go test -count=1 ./...
       - name: Build
         run: |
           mkdir -p bin
@@ -80,11 +75,7 @@ jobs:
           npx playwright install --with-deps chromium
       - name: Look
         if: matrix.part == 'page'
-        shell: bash
-        run: |
-          NODE_PATH=$(npm root -g) node check/look.js > look.log 2>&1 && ok=1 || ok=0
-          cat look.log
-          test $ok = 1 || { echo "::error::$(tail -40 look.log | cut -c1-400 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"; exit 1; }
+        run: NODE_PATH=$(npm root -g) node check/look.js
       - name: Quick check
         run: NODE_PATH=$(npm root -g) go test -count=1 -timeout 20m -tags check ${{ matrix.tests }} -v ./check 2>&1 | grep --line-buffered -vE '^20'
         shell: bash
@@ -106,12 +97,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with: {go-version-file: go.mod}
-      - name: Tests
-        shell: bash
-        run: |
-          go test -count=1 ./... > tests.log 2>&1 && ok=1 || ok=0
-          cat tests.log
-          test $ok = 1 || { echo "::error::$(grep -E '^ *--- FAIL|_test.go:[0-9]+:|^FAIL|^panic|^goroutine .*running|^ok .*[0-9]{3}s' tests.log | cut -c1-300 | head -40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"; exit 1; }
+      - run: go test -count=1 ./... # see linux-build
       - name: Build
         shell: bash
         run: |
