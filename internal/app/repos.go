@@ -24,6 +24,7 @@ type repos struct {
 	lock map[string]*sync.Mutex // one at a time works on a clone
 
 	pending sync.WaitGroup
+	adding  []adding // on their way to being a project
 }
 
 type repoNow struct {
@@ -67,9 +68,8 @@ func (a *App) linkableRepo(f *wire.Folder, repo string) error {
 	if f.Local {
 		return errors.New("this folder stays on this computer; let it work with GitHub first")
 	}
-	name := repo[strings.LastIndexByte(repo, '/')+1:]
-	if !goodRepo.MatchString(repo) || strings.Trim(name, ".") == "" || strings.HasSuffix(name, ".") || slices.Contains([]string{".git", git.Dir}, strings.ToLower(name)) {
-		return errors.New("give a repository on GitHub, as owner/name")
+	if repoFolder(repo) == "" {
+		return errRepoName
 	}
 	if isClone(ctx, f.Path, repo) {
 		return errors.New("this folder is that repository already, so there is nothing to link")

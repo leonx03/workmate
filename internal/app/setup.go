@@ -157,9 +157,9 @@ func (a *App) begin(list []wire.Folder, path string) {
 
 // like gives a folder all rights of another one.
 func like(f, from *wire.Folder) {
-	path, root := f.Path, f.Root
+	path, root, repo := f.Path, f.Root, f.Repo
 	*f = *from
-	f.Path, f.Root = path, root
+	f.Path, f.Root, f.Repo = path, root, repo
 }
 
 // SetRoot makes a folder the work folder: the one that holds all work. A person
@@ -809,9 +809,4 @@ func because(reason string) string {
 		return ""
 	}
 	return "\n\nThe agent says: " + reason
-}
-
-// LinkFolder links a folder, as a person at this computer.
-func (a *App) LinkFolder(path string) error {
-	return a.Change(a.Config().Name, true, true, wire.Change{Folder: path, What: wire.Link, To: wire.Yes})
 }

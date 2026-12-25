@@ -28,7 +28,7 @@ You need [Tailscale](https://tailscale.com) (a free account is enough), Docker f
 3. **Approve the phone.** `docker compose exec server workmate-server approve`
 4. **App.** Start `workmate` on the computer and sign in once in the browser that opens. On the phone, choose **Link**.
 5. **Accounts.** In the app: **Settings**. Add the accounts of Claude and ChatGPT that you want to use, or the address of a server with own models.
-6. **Folder.** In the same place, choose a folder and who may work in it.
+6. **Project.** In the app, choose **+ Add a project**: a repository from GitHub, or a folder that is on the computer already. It then stands in the list on every device, and you start sessions in it.
 
 Tailscale signs devices out after a while. For the server, choose **Disable key expiry** in Tailscale's list of machines.
 

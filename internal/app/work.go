@@ -431,11 +431,12 @@ func (a *App) place(ctx context.Context, c wire.Command) (string, error) {
 	if c.Branch != "" {
 		branch = c.Branch
 	}
-	dir, from := filepath.Join(c.Folder, git.Dir, name), ""
+	dir, from, start := filepath.Join(c.Folder, git.Dir, name), "", "HEAD"
 	if c.Branch == "" && !git.HasBranch(ctx, c.Folder, branch) {
-		from = git.At(ctx, c.Folder)
+		start = a.startsAt(ctx, c.Folder)
+		from = git.At(ctx, c.Folder, start)
 	}
-	now, err := git.Worktree(ctx, c.Folder, dir, branch, marker) // hidden, for folders that were linked before 0.3
+	now, err := git.WorktreeFrom(ctx, c.Folder, dir, branch, start, marker) // hidden, for folders that were linked before 0.3
 	if err != nil {
 		return "", errors.New("this session could not get its own copy of the folder. " + err.Error())
 	}

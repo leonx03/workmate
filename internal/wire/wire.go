@@ -575,6 +575,7 @@ type Folder struct {
 	Root   bool            `json:"root,omitempty"`  // the one folder in which all work goes
 	Direct bool            `json:"direct"`          // agents may work here
 	Local  bool            `json:"local,omitempty"` // nothing goes to GitHub from here
+	Repo   string          `json:"repo,omitempty"`  // the folder is a clone of this repository that Workmate made, so sessions begin at its newest version
 	Who    map[string]Rule `json:"who"`             // by account; about who is not in it, a person is asked
 
 	// Per account, by the full name of a model: where one differs from its

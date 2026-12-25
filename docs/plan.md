@@ -85,7 +85,14 @@ The app also keeps `workmate.log` in its data folder: start, stop, link up and d
 
 ## Linking folders
 
-**One work folder.** At the first start you choose one folder for all your work, on the disk that you want. Workmate shows [the folders in it](#folders-and-groups-in-the-list), and a session can start in each of them. Workmate only knows that folder and, from before, folders that were linked one by one. Linking more of those is out of sight for now; the code for it stays, for folders on other computers. If you choose another work folder, the rights move along, and sessions in the old one stop. A whole disk or your home folder can be linked too. What holds sign-ins or keys cannot, and [stays closed](#reading) inside a larger folder.
+**Projects.** A project is a folder in which agents may work. You add one with **+ Add a project** under the list, on the main screen of the app, and not in Settings. Without any project the app opens on that page. There are two ways:
+
+- **A repository from GitHub.** You choose it from a list of your own ones, or type `owner/name`; a public one needs no sign-in. Workmate fetches a clone in the background, and the page and the list say how that goes. If it fails, it says why, with a button to try again. It goes in a folder by the name of the repository: in the work folder if there is one, else beside the one that you added before, else in `workmate` in your home folder. You can choose another place. If that clone is there already, it is used as it is, and if something else has that name, Workmate refuses.
+- **A folder on this computer**, with or without git. Its files stay where they are.
+
+Adding one lets agents work there, also if the folder around it is [closed](#how-agents-work-on-a-computer), so only a person in the window of that computer can do it. A phone shows the projects and says where to add one. A new session in a project that Workmate fetched begins at the newest default branch on GitHub, because nobody keeps that clone up to date by hand. In a folder that you had already, it begins at [the commit that the folder is on](#a-copy-for-each-session).
+
+**One folder with all your projects** is possible too: the work folder. Workmate shows [the folders in it](#folders-and-groups-in-the-list), and a session can start in each of them. You choose it on the same page. A whole disk or your home folder can be linked too. What holds sign-ins or keys cannot, and [stays closed](#reading) inside a larger folder.
 
 **The folder in which a session starts decides.** For each folder you set:
 
@@ -93,11 +100,11 @@ The app also keeps `workmate.log` in its data folder: start, stop, link up and d
 - whether each account may work there: [yes, ask first, or never](#yes-ask-first-or-never), and where needed for one model apart
 - for each account: change files, run commands, use the internet and push, each with yes, ask each time, or no
 
-**Behind the gear of a folder**, next to its **+ New session** in the [second sidebar](#folders-and-groups-in-the-list), is everything about that folder on one page: what new sessions begin with, the rules above, and its [notes](#instructions-skills-and-memory). The same rules are in **Settings, Folders**.
+**Behind the gear of a folder**, next to its **+ New session** in the [second sidebar](#folders-and-groups-in-the-list), is everything about that folder on one page: what new sessions begin with, the rules above, and its [notes](#instructions-skills-and-memory).
 
 **What a new session begins with.** For each folder you can choose the model with its account and effort, and its kind: ordinary or manager. It is only what the page of a new session starts from, and you can still choose something else there. A folder without a choice of its own follows the nearest folder around it that has one, as a whole. The server keeps it by the [name](#linking-folders) of the folder, with accounts by kind and name, so it counts on every computer. It gives no rights: what the rules do not allow, or a model that is not there, is passed over, and another account never takes its place without a word on that page. An agent cannot change it, and a session that a coordinator starts does not use it.
 
-**A folder follows the one around it.** The rights of a folder are its own, or those of the nearest folder around it that has its own. In **Settings, Folders** you give a folder its own rules. From then on [what you set there](#how-agents-work-on-a-computer) counts there, and all else still follows. Taking own rules away counts as giving more if the folder around it allows more. A session higher up keeps to the rules of the folders below when it changes files there: what is [never](#yes-ask-first-or-never) there gets a no, and what asks first there asks for each change.
+**A folder follows the one around it.** The rights of a folder are its own, or those of the nearest folder around it that has its own. Behind the gear of a folder you give it its own rules. From then on [what you set there](#how-agents-work-on-a-computer) counts there, and all else still follows. Taking own rules away counts as giving more if the folder around it allows more. A session higher up keeps to the rules of the folders below when it changes files there: what is [never](#yes-ask-first-or-never) there gets a no, and what asks first there asks for each change.
 
 **Not a way out.** The app checks the folder of a session by its real path, for each message: a link, `..`, or a folder of git or of Workmate itself does not count as a folder in the work folder.
 
@@ -324,7 +331,7 @@ A session may read the folder in which it started, and everything below that. Fo
 
 ### Repositories from GitHub
 
-A folder can have one or more repositories from GitHub. Behind its gear, under **GitHub**, or in **Settings, Folders**, you choose them from a list of your own ones, or type `owner/name`. Every session that starts in the folder then gets its own copy of each, on a branch of its own.
+A folder can have one or more repositories from GitHub. That is for work in several repositories at once; for one repository, [add it as a project](#linking-folders). Behind the gear of the folder, under **GitHub**, you choose them from a list of your own ones, or type `owner/name`. Every session that starts in the folder then gets its own copy of each, on a branch of its own.
 
 - **Clones.** Workmate puts a clone of each in the folder, by the name of the repository. If that clone is there already, it is used as it is. If something else has that name, Workmate refuses and writes over nothing. A clone is made elsewhere first, so half a one never shows.
 - **A session begins at the newest default branch on GitHub**, not at what the clone happens to be on. Commits that are only in the clone do not come along. Without a connection it begins at what was fetched last. Your own files and branches in the clone do not change.
@@ -336,7 +343,7 @@ A folder can have one or more repositories from GitHub. Behind its gear, under *
 - **Linking gives more**, so it is only possible in the window of that computer; an agent can propose it. Unlinking is possible on a phone too. It removes no files, and stops pushing from sessions that have a copy.
 - **In a folder that follows the one around it** you can add one as well. That folder then gets its own rules, which begin as a copy, without the repositories of the folder around it.
 - **A new folder** in the window can begin empty, with a repository from GitHub, or with git and [only on this computer](#only-on-this-computer).
-- A folder that is a repository itself, or is in one, cannot have others. A session that starts there works as in any other repository, also if it is a clone that Workmate made: it begins at the commit that the clone is on.
+- A folder that is a repository itself, or is in one, cannot have others. A session that starts there works as in any other repository, also if it is a clone that Workmate made for the folder around it: it begins at the commit that the clone is on. Only one that you [added as a project](#linking-folders) begins at the newest version.
 
 ### Only on this computer
 
@@ -481,7 +488,7 @@ You can add files to a message with **+** beside it, or **Add files** at a new s
 
 Two sessions in one folder must not get in each other's way. In a folder with git, each new session therefore gets a worktree and a branch of its own, at its first message.
 
-- The copy is in `.workmate` inside the linked folder, and git does not see it. It starts at the commit the folder is on. Changes there that are not committed yet do not come along, and neither do ignored files such as `.env` and installed packages.
+- The copy is in `.workmate` inside the linked folder, and git does not see it. It starts at the commit the folder is on, or for [a project that Workmate fetched](#linking-folders) at the newest default branch on GitHub. Changes there that are not committed yet do not come along, and neither do ignored files such as `.env` and installed packages.
 - The branch is called `workmate/` and eight characters, not the words of your message, because a branch often ends up in public. An agent may rename it or start another.
 - If the copy cannot be made, the session stops and says why. It never goes to work in the shared folder without telling.
 - A folder without git, or without a first commit, works as before: all sessions share it. The same goes for a folder deeper in a repository, because a copy would show the agent more than the linked folder. Sessions that began in the folder itself stay there.
@@ -501,9 +508,9 @@ Each session shows its pull requests on GitHub, in the list and above the conver
 
 ### Folders and groups in the list
 
-Two sidebars stand on the left of the conversation. The first has the folders, the second what is in the folder that is open. On the right stand the [threads](#coordinator-and-manager) of the coordinator or manager that is open. No folder unfolds in them, and only the folders in the first are indented.
+Two sidebars stand on the left of the conversation. The first has the projects, the second what is in the folder that is open. On the right stand the [threads](#coordinator-and-manager) of the coordinator or manager that is open. No folder unfolds in them, and only the folders in the first are indented.
 
-**The first sidebar** begins with **Recent**: the sessions that you opened or wrote in on this device, across all folders, with a mark on the last one. For a [thread](#coordinator-and-manager) you see its coordinator, unless you went into that thread yourself. The server does not know who opened what, so each device has its own. Under it stand the places with sessions, each a step in under the folder around it, at most three steps. The folder around it is a row like the others: it opens in the second sidebar, and has the number of its own sessions and how many of those wait for a human. What is in a folder below it counts only there. The work folder has a row if it has sessions of its own, or a place right in it. Without any sessions it stands there too, so work can begin on a second computer. A folder with a repository is one place with all that is in it, and so is a folder with a coordinator, which has a border and opens that coordinator. At the end are **Folders without sessions** and **Archived**. A device that wants to join stands on top.
+**The first sidebar** begins with **Recent**: the sessions that you opened or wrote in on this device, across all folders, with a mark on the last one. For a [thread](#coordinator-and-manager) you see its coordinator, unless you went into that thread yourself. The server does not know who opened what, so each device has its own. Under it stand the projects, also without sessions, and the other places with sessions, each a step in under the folder around it, at most three steps. The folder around it is a row like the others: it opens in the second sidebar, and has the number of its own sessions and how many of those wait for a human. What is in a folder below it counts only there. The work folder has a row if it has sessions of its own, or a place right in it. Without any sessions it stands there too, so work can begin on a second computer. A folder with a repository is one place with all that is in it, and so is a folder with a coordinator, which has a border and opens that coordinator. Under them is **+ Add a project**, only in the window of a computer, with what is still being fetched. At the end are **Folders without sessions** and **Archived**. A device that wants to join stands on top.
 
 **The second sidebar** has the next layer of a folder: the folders in it, and its sessions. A coordinator is not in it, and neither are threads. It goes along with the conversation. You can also open another folder there, and the conversation stays. At its top are **+ New session**, where you can also make a new folder, the balloon for the [coordinator](#coordinator-and-manager), and the gear for [its settings](#linking-folders). Then come its sessions, what waits for a human first, then what is archived, the folders in it, and the folder around it. So every folder can be reached, also without sessions.
 

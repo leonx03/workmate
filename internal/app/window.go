@@ -7,8 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httputil"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,7 +14,6 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
-	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 	"github.com/leonx03/workmate/web"
@@ -108,7 +105,7 @@ func (a *App) Window(d Desktop) http.Handler {
 	}
 	mux.HandleFunc("GET /app/status", func(w http.ResponseWriter, r *http.Request) {
 		cfg := a.Config()
-		json.NewEncoder(w).Encode(map[string]any{"page": web.Page, "server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "desk": a.deskState(), "mode": known(cfg.Mode), "chosen": cfg.Chosen, "folders": cfg.Folders, "repos": a.repoState(), "git": a.withGit(),
+		json.NewEncoder(w).Encode(map[string]any{"page": web.Page, "server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "desk": a.deskState(), "mode": known(cfg.Mode), "chosen": cfg.Chosen, "folders": cfg.Folders, "repos": a.repoState(), "adding": a.addingNow(), "git": a.withGit(),
 			"link": a.LinkState(), "working": a.working(), "problem": a.LinkProblem(), "login": d.LoginURL() != "", "accounts": a.accounts(), "starts": a.starts(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())})
 	})
 	mux.HandleFunc("POST /app/accounts", func(w http.ResponseWriter, r *http.Request) {
@@ -259,32 +256,42 @@ func (a *App) Window(d Desktop) http.Handler {
 		}
 		json.NewEncoder(w).Encode(map[string]string{"path": path})
 	})
-	mux.HandleFunc("POST /app/folder/pick", func(w http.ResponseWriter, r *http.Request) {
-		path, err := d.PickFolder("Choose a folder to link")
-		if err == nil && path != "" {
-			err = a.LinkFolder(path)
+	// A project: a folder that is here already, or a repository from GitHub.
+	at := func(w http.ResponseWriter, path string, err error) {
+		if err != nil {
+			fail(w, err)
+			return
 		}
-		fail(w, err)
+		json.NewEncoder(w).Encode(map[string]string{"path": path})
+	}
+	mux.HandleFunc("GET /app/project", func(w http.ResponseWriter, r *http.Request) { at(w, a.projectsAt(), nil) })
+	mux.HandleFunc("POST /app/project/place", func(w http.ResponseWriter, r *http.Request) {
+		path, err := d.PickFolder("Choose where the repository goes")
+		at(w, path, err)
+	})
+	mux.HandleFunc("POST /app/project/folder", func(w http.ResponseWriter, r *http.Request) {
+		path, err := d.PickFolder("Choose the folder of the project")
+		if err == nil && path != "" {
+			path, err = a.addProject(path, "")
+		}
+		at(w, path, err)
+	})
+	mux.HandleFunc("POST /app/project/repo", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Repo, In string }
+		json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q)
+		path, err := a.AddRepo(r.Context(), q.Repo, q.In)
+		at(w, path, err)
+	})
+	mux.HandleFunc("POST /app/project/drop", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Path string }
+		json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q)
+		a.dropAdding(q.Path)
+		fail(w, nil)
 	})
 	mux.HandleFunc("POST /app/folder/root", func(w http.ResponseWriter, r *http.Request) {
 		path, err := d.PickFolder("Choose your work folder")
 		if err == nil && path != "" {
 			err = a.SetRoot(path)
-		}
-		fail(w, err)
-	})
-	mux.HandleFunc("POST /app/folder/make", func(w http.ResponseWriter, r *http.Request) {
-		home, err := os.UserHomeDir()
-		if err == nil {
-			path := filepath.Join(home, "workmate-test")
-			if err = os.MkdirAll(path, 0o700); err == nil {
-				if ready, _ := git.Ready(r.Context(), path); !ready {
-					err = git.Init(r.Context(), path)
-				}
-			}
-			if err == nil {
-				err = a.LinkFolder(path)
-			}
 		}
 		fail(w, err)
 	})

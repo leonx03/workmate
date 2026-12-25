@@ -234,13 +234,18 @@ func exclude(ctx context.Context, folder string, names []string) error {
 	return errors.Join(err, f.Close())
 }
 
-// At says where a folder is now, for a person: the branch and the short commit.
-func At(ctx context.Context, dir string) string {
-	c, err := run(ctx, dir, "rev-parse", "--short", "HEAD")
+// At says where new work in a folder starts, for a person: the branch and the
+// short commit. start is HEAD, or what Newest gave.
+func At(ctx context.Context, dir, start string) string {
+	c, err := run(ctx, dir, "rev-parse", "--short", start)
 	if err != nil {
 		return ""
 	}
-	if b := Branch(ctx, dir); b != "" {
+	b := Branch(ctx, dir)
+	if start != "HEAD" {
+		b, _ = run(ctx, dir, "symbolic-ref", "--quiet", "--short", start)
+	}
+	if b != "" {
 		return b + " at " + c
 	}
 	return "commit " + c

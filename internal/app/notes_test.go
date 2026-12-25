@@ -25,7 +25,7 @@ func TestAFolderBeginsAsTheOneAroundIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	inner := folder(t, outer, "shop", "site")
-	if err := a.LinkFolder(inner); err != nil {
+	if err := a.ChangeHere(wire.Change{Folder: inner, What: wire.Link, To: wire.Yes}); err != nil {
 		t.Fatal(err)
 	}
 	f := rights.Find(a.Config().Folders, inner)

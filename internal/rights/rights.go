@@ -178,7 +178,9 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 		case c.Folder == "":
 			return nil, false, errors.New("which folder?")
 		case yes && f == nil:
-			return append(out, wire.Folder{Path: c.Folder, Direct: true, Who: map[string]wire.Rule{}}), true, nil
+			return append(out, wire.Folder{Path: c.Folder, Repo: c.Repo, Direct: true, Who: map[string]wire.Rule{}}), true, nil
+		case yes && c.Repo != "":
+			f.Repo = c.Repo
 		case !yes && f != nil:
 			// Then the rights of the folder around it count, if there is one.
 			handDown(out, f)
@@ -363,7 +365,7 @@ func Same(a, b []wire.Folder) bool {
 // Alike reports whether two lists give the same rights.
 func Alike(a, b []wire.Folder) bool {
 	return slices.EqualFunc(a, b, func(f, g wire.Folder) bool {
-		return f.Path == g.Path && f.Root == g.Root && f.Direct == g.Direct && f.Local == g.Local && maps.Equal(f.Who, g.Who) &&
+		return f.Path == g.Path && f.Root == g.Root && f.Direct == g.Direct && f.Local == g.Local && f.Repo == g.Repo && maps.Equal(f.Who, g.Who) &&
 			sameModels(f.Models, g.Models) && maps.EqualFunc(f.Known, g.Known, slices.Equal) && slices.Equal(f.Repos, g.Repos) && same(f.Always, g.Always)
 	})
 }
