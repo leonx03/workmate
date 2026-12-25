@@ -33,6 +33,7 @@ type far struct {
 	ask      string // the open question, if any
 	asked    bool   // it asks once
 	answered *bool
+	began    time.Time
 	off      time.Time // since when that computer is off
 	over     time.Time
 	text     string
@@ -95,6 +96,9 @@ func (s *Server) farAsked(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	switch {
+	case s.updates.get().holds(): // also between other computers: the server is replaced too
+		http.Error(w, tryLater, http.StatusConflict)
+		return
 	case !slices.Contains([]string{wire.FarLook, wire.FarGet, wire.FarRun, wire.FarStart}, q.Do):
 		http.Error(w, "unknown request", http.StatusBadRequest)
 		return
@@ -120,7 +124,7 @@ func (s *Server) farAsked(w http.ResponseWriter, r *http.Request, c caller) {
 	s.mu.Unlock()
 	q.ID = store.NewID()
 	q.For = fmt.Sprintf("session: %s\nof: %s, in %s on %s", sum.Title, strings.TrimSpace(q.Account+" "+q.Model), sum.Folder, c.name)
-	x := &far{Far: q, from: c.id, to: to[0], done: make(chan struct{})}
+	x := &far{Far: q, began: time.Now(), from: c.id, to: to[0], done: make(chan struct{})}
 	f := &s.fars
 	f.mu.Lock()
 	busy := 0
@@ -319,21 +323,27 @@ func (s *Server) farAnswered(session, ask string, ok bool) {
 
 // endFars stops what a session asked, because its turn is over.
 func (s *Server) endFars(session string) {
+	s.stopFars("The session stopped.", func(x *far) bool { return x.Session == session })
+}
+
+func (s *Server) stopFars(why string, which func(*far) bool) bool {
 	f := &s.fars
 	stop := []*far{}
 	f.mu.Lock()
 	for _, x := range f.all {
-		if x.Session == session && x.over.IsZero() {
-			x.finish("The session stopped.", false)
+		if x.over.IsZero() && which(x) {
+			x.finish(why, false)
 			stop = append(stop, x)
 		}
 	}
 	f.mu.Unlock()
 	for _, x := range stop {
 		if l := s.linkOf(x.to); l != nil {
-			l.send(wire.Command{Type: wire.FarStop, Session: session, ID: x.ID})
+			l.send(wire.Command{Type: wire.FarStop, Session: x.Session, ID: x.ID})
 		}
+		s.closeAsk(x)
 	}
+	return len(stop) > 0
 }
 
 // farConnected brings a computer up to date that was away for a moment. What it

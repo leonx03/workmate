@@ -517,16 +517,10 @@ func (r *run) parked(spent *wire.Turn) {
 		part("These steps have a result, also if the conversation does not show it:", r.pause.finished)
 	}
 	part("These steps did not run, whatever the conversation says about them. Do them now if they are still needed:", not)
-	part(EndedText, r.pause.ended)
+	part(wire.EndedText, r.pause.ended)
 	r.tell(wire.Event{Kind: wire.Turned, Turn: spent})
 	r.tell(wire.Event{Kind: wire.Stopped, Text: "Workmate is being updated", Cut: wire.CutUpdate, Detail: strings.Join(parts, "\n\n")})
 }
-
-// EndedText comes before the long work that was ended for an update.
-const EndedText = "This was ended for the update. Look how far it got, and start it again if it is still needed, only for what is left:"
-
-// EndedNote is what a session without a turn hears of that.
-func EndedNote(list []string) string { return EndedText + "\n" + listed(list) }
 
 func listed(list []string) string {
 	more := len(list) - mostTold

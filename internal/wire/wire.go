@@ -422,6 +422,10 @@ type Paused struct {
 	Ended map[string][]string `json:"ended,omitempty"` // by session: the long work that was ended for this update
 }
 
+// EndedText comes before the long work that was ended for an update, for the agent
+// that began it.
+const EndedText = "This was ended for the update. Look how far it got, and start it again if it is still needed, only for what is left:"
+
 // Phases of an update.
 const (
 	UpdateGathering = "gathering" // all go on, but no new long work begins
