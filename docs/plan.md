@@ -851,7 +851,7 @@ The time a model takes to think is not in these numbers. It is far larger than a
 
 ## Look
 
-The page is one style everywhere, and every change to it is checked against these rules. `node check/look.js` opens every screen and every state in between on made-up data, on a phone and in the window. It takes about ten seconds and needs no server. It measures the first list, and leaves pictures in `look/` for the second.
+The page is one style everywhere, and every change to it is checked against these rules. `node check/look.js` opens every screen and every state in between on made-up data, on a phone and in the window. All of it takes one to two minutes; with a part of a name it opens only those states. It needs no server. It measures the first list, and leaves pictures in `look/` for the second.
 
 Measured, and a mistake stops the build:
 
