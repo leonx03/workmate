@@ -583,7 +583,142 @@ func TestWhatTheModelGets(t *testing.T) {
 	}
 }
 
-func TestAutoModeStillAsksForTheDesktop(t *testing.T) {
+// alone puts the session in auto mode.
+func (c *deskCase) alone() {
+	c.t.Helper()
+	let(c.t, c.a, all(c.dir, "c")...)
+	c.goOn()
+	if !c.a.auto(c.a.works.get(c.id)) {
+		c.t.Fatal("it is not in auto mode")
+	}
+}
+
+// goOn lets agents go on by themselves. Far is on already then, because the app
+// connects again when that changes, and an answer can come in between.
+func (c *deskCase) goOn() {
+	c.t.Helper()
+	c.a.keep(func(x *Config) { x.Far = true })
+	if err := c.a.SetMode(wire.ModeAuto); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// TestOneYesForASession: where agents go on by themselves a yes counts for the
+// session, and this tries to use it where it should not count.
+func TestOneYesForASession(t *testing.T) {
+	c := newDesk(t)
+	c.alone()
+	start := func(program string) chan result {
+		return c.use(c.id, map[string]any{"do": "start", "program": program, "task": "fill in a field"})
+	}
+	asked := 0
+	asks := func(when, keep string, yes bool) {
+		t.Helper()
+		asked++
+		out := start("notes")
+		q := c.ask(c.phone, c.id, asked)
+		if q.Tool != wire.DeskTool || q.Keep != keep || (q.Why == whyDeskOnce) != (keep != "") || c.m.running() != 0 {
+			t.Errorf("%s: %+v", when, q)
+		}
+		c.answer(c.phone, c.id, q.ID, yes)
+		if got := get(t, out); got.ok != yes {
+			t.Fatalf("%s: %+v", when, got)
+		}
+	}
+	goesOn := func(when, program string) {
+		t.Helper()
+		if got := get(t, start(program)); !got.ok || c.count(wire.Ask) != asked {
+			t.Fatalf("%s: %+v, %d questions", when, got, c.count(wire.Ask))
+		}
+	}
+	over := func() { t.Helper(); eventually(t, "it closed", func() bool { return c.m.running() == 0 }) }
+
+	asks("at first", wire.ThisSession, false)
+	asks("after a no", wire.ThisSession, true)
+	goesOn("another program", "mail")
+	c.a.notice(c.id, wire.Event{Kind: wire.Done})
+	over()
+	if got := c.act(click(5, 5)); got.ok {
+		t.Errorf("a step without start: %+v", got)
+	}
+	goesOn("in a later turn", "notes")
+	c.m.set(func() { c.m.later = 31 * time.Minute })
+	if got := c.act(click(5, 5)); got.ok {
+		t.Errorf("after the time: %+v", got)
+	}
+	c.m.set(func() { c.m.later = 0 })
+	over()
+	goesOn("after the time", "notes")
+	for _, name := range []string{"Workmate", "cmd", "Prompt"} {
+		if got := get(t, start(name)); got.ok {
+			t.Errorf("%s was started", name)
+		}
+	}
+
+	// It is of this session and this account.
+	get(t, c.use(c.id, map[string]any{"do": "stop"}))
+	over()
+	other := c.session(c.phone, c.a, c.dir, "c")
+	out := c.use(other, map[string]any{"do": "start", "program": "notes", "task": "x"})
+	q := c.ask(c.phone, other, 1)
+	c.answer(c.phone, other, q.ID, false)
+	if got := get(t, out); got.ok || c.a.desks.let(c.id, "o") || c.a.desks.let(other, "c") {
+		t.Errorf("another one has it too: %+v", got)
+	}
+
+	// Without auto mode it does not count.
+	net := func(to string) {
+		t.Helper()
+		if err := c.a.Change("me", true, true, wire.Change{Folder: c.dir, Account: "c", What: wire.Net, To: to}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	net(wire.Asks)
+	asks("without auto mode", "", true)
+	c.a.notice(c.id, wire.Event{Kind: wire.Done})
+	over()
+	net(wire.Yes)
+
+	for _, x := range []struct {
+		name string
+		do   func()
+	}{
+		{"Stop on the page", func() { c.press(c.id, wire.DeskStop) }},
+		{"Stop of the session", func() { c.a.deskTurn(c.id, true) }},
+		{"the switch", func() { c.a.SetDesk(false); c.a.SetDesk(true) }},
+		{"never", func() { c.right("c", wire.No); c.right("c", wire.Asks) }},
+		{"Escape twice between two steps", func() {
+			c.m.set(func() { c.m.state = desk.Stopped })
+			eventually(t, "it ended", func() bool { return c.a.desks.of(c.id) == nil })
+		}},
+	} {
+		goesOn("before "+x.name, "notes")
+		x.do()
+		over()
+		asks("after "+x.name, wire.ThisSession, true)
+	}
+	c.a.deskTurn(c.id, true)
+	over()
+
+	// A yes that comes when the turn is over is none for the session either.
+	asked++
+	late := start("notes")
+	q = c.ask(c.phone, c.id, asked)
+	c.a.notice(c.id, wire.Event{Kind: wire.Done})
+	c.a.answeredFor(c.id, q.ID, true, false, 0)
+	if got := get(t, late); got.ok || c.a.desks.let(c.id, "c") {
+		t.Errorf("a late yes: %+v", got)
+	}
+
+	asks("before a restart", wire.ThisSession, true)
+	c.again()
+	if code, text := c.do(c.phone, "POST", "/api/sessions/"+c.id+"/messages", map[string]string{"text": "and the next field"}, nil); code != 204 {
+		t.Fatal(code, text)
+	}
+	c.needsYes(asked + 1)
+}
+
+func TestAutoModeAsksOnceForTheDesktop(t *testing.T) {
 	c := newDesk(t)
 	if err := c.a.Change("me", true, true, wire.Change{Folder: c.dir, Account: "c", What: wire.Always, Allow: "auto", To: wire.Yes}); err != nil {
 		t.Fatal(err)
@@ -596,7 +731,10 @@ func TestAutoModeStillAsksForTheDesktop(t *testing.T) {
 	if !c.a.auto(c.a.works.get(c.id)) {
 		t.Fatal("it is not in auto mode")
 	}
-	c.begin(1, 10) // waits for the question
+	c.begin(1, 30) // waits for the question
+	if got := get(t, c.use(c.id, map[string]any{"do": "start", "program": "mail", "task": "x"})); !got.ok || c.count(wire.Ask) != 1 {
+		t.Errorf("it asks again: %+v", got)
+	}
 }
 
 // again stops the app and starts it on the same folder.
@@ -745,7 +883,7 @@ func TestNoStepThatCannotBeWrittenDown(t *testing.T) {
 }
 
 // TestNoRuleForFewerQuestionsLetsATaskStart: all that a person can switch on,
-// and a yes that is kept, do not count for the desktop.
+// and a yes for a kind of thing, are no yes for the desktop.
 func TestNoRuleForFewerQuestionsLetsATaskStart(t *testing.T) {
 	c := newDesk(t)
 	for _, k := range []string{kinds.Auto, kinds.Any, "tool mcp__workmate__" + deskTool.Name, "tool " + deskTool.Name} {
@@ -778,11 +916,9 @@ func TestNoRuleForFewerQuestionsLetsATaskStart(t *testing.T) {
 	if err := c.a.Change("me", true, false, wire.Change{Folder: refuses, Account: "c", What: wire.Who, To: wire.No}); err != nil {
 		t.Fatal(err)
 	}
-	for number := 1; number <= 4; number++ { // no yes is kept for the next one
+	for number := 1; number <= 4; number++ { // a person stops it after each
 		if number == 3 { // the setting of the computer gives no more than those
-			if err := c.a.SetMode(wire.ModeAuto); err != nil {
-				t.Fatal(err)
-			}
+			c.goOn()
 			if w := c.a.works.get(c.id); c.a.mode() != wire.ModeAuto || !c.a.Config().Chosen || !c.a.free(w) {
 				t.Fatal("agents do not go on by themselves")
 			}
@@ -807,6 +943,7 @@ func TestNoRuleForFewerQuestionsLetsATaskStart(t *testing.T) {
 		if got := get(t, c.use(c.id, map[string]any{"do": "stop"})); !got.ok {
 			t.Errorf("%+v", got)
 		}
+		c.a.deskWord(c.id, wire.DeskStop)
 	}
 	if n := len(c.m.done()); n != 0 {
 		t.Errorf("%d steps", n)
@@ -1155,7 +1292,7 @@ func TestAYesToLeaveIsNoneForTheDesktop(t *testing.T) {
 	for number := 2; number <= 3; number++ {
 		out = c.use(c.id, start)
 		q = c.ask(c.phone, c.id, number)
-		if q.Tool != wire.DeskTool || q.Why != whyDesk || len(q.Kinds) != 0 || c.a.desks.of(c.id) != nil || c.m.running() != 0 {
+		if q.Tool != wire.DeskTool || q.Why != whyDeskOnce || len(q.Kinds) != 0 || c.a.desks.of(c.id) != nil || c.m.running() != 0 {
 			t.Errorf("%+v", q)
 		}
 		c.answer(c.phone, c.id, q.ID, number == 3)

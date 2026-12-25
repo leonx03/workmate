@@ -220,6 +220,9 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 			if !same && !a.opt.Agent.Leave(ctx, c.Session) {
 				return false
 			}
+			if w.Account != c.Account {
+				a.desks.forget(c.Session)
+			}
 			a.works.change(c.Session, turn)
 			return true
 		}

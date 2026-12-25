@@ -147,7 +147,9 @@ const (
 	whyRights  = "Rights only change after a person approves it"
 	whyNotes   = "What later sessions are told only changes after a person approves it"
 	whyPrivate = "This session is private, and an outside model would hear of it"
-	whyDesk    = "Each task on the desktop asks, also where agents go on by themselves"
+	whyDesk    = "Each task on the desktop asks, because this session does not go on by itself"
+
+	whyDeskOnce = "The desktop asks once for each session, also where agents go on by themselves"
 )
 
 // whyRule names the folders with a rule that makes something ask.
