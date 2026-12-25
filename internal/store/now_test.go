@@ -271,6 +271,46 @@ func TestTwoTurnsOfAnOlderApp(t *testing.T) {
 	is(t, w.now(), wire.Now{Since: end})
 }
 
+// A command in the background can end after its turn. Then the agent goes on
+// without a message.
+func TestATurnThatTheAgentBegins(t *testing.T) {
+	for _, first := range []wire.Event{{Kind: wire.Text, Text: "The build is ready."}, tool("2", "Read", "build.log")} {
+		w := atWork(t)
+		w.step(tool("1", "Bash", "make"), tool("a", "Agent", "First"), result("a", true, "ok"), wire.Event{Kind: wire.Text, Text: "It builds."}, wire.Event{Kind: wire.Done})
+		over := w.now()
+		// What comes late belongs to the turn that ended, and so does what Workmate does after it.
+		w.step(result("1", true, "built"), result("a", false, "gone"), tool("own", wire.Self, "tidies up"), result("own", true, ""))
+		is(t, w.now(), over)
+
+		began := w.step(first)
+		want := wire.Now{Since: began}
+		if first.Kind == wire.Tool {
+			want.Tool, want.Text, want.From = first.Tool, first.Text, began
+		}
+		is(t, w.now(), want)
+		read := w.step(tool("3", "Read", "a.go"))
+		is(t, w.now(), wire.Now{Since: began, Tool: "Read", Text: "a.go", From: read})
+		w.step(result("3", true, ""), result("2", true, ""))
+		is(t, w.now(), wire.Now{Since: began})
+		end := w.step(wire.Event{Kind: wire.Text, Text: "All is well."}, wire.Event{Kind: wire.Done})
+		is(t, w.now(), wire.Now{Since: began, Ended: end, Text: "All is well."})
+		if sum, _ := w.s.Session(w.id); sum.State != wire.Idle {
+			t.Errorf("after its end it is %s", sum.State)
+		}
+		next := w.next(wire.Event{Text: "And now this"})
+		is(t, w.now(), wire.Now{Since: next})
+	}
+}
+
+// With a stop everything ends, also what still sends its result.
+func TestALateResultAfterAStop(t *testing.T) {
+	w := atWork(t)
+	w.step(tool("1", "Bash", "make"), tool("a", "Agent", "First"), wire.Event{Kind: wire.Stopped, Text: "Stopped by phone"})
+	over := w.now()
+	w.step(result("1", false, "killed"), result("a", true, "ok"))
+	is(t, w.now(), over)
+}
+
 func TestTheTimesOfTasks(t *testing.T) {
 	w := atWork(t)
 	keep := func(list ...wire.Task) []wire.Task {

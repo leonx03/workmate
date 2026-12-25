@@ -50,14 +50,26 @@ func (s *session) keepNow(ev wire.Event) {
 		} else {
 			*d = doing{turns: s.turns, now: &wire.Now{Since: ev.At}}
 		}
-	case wire.Text:
-		d.said = ev.Text
-		return
-	case wire.Tool:
-		if s.turns == 0 || ev.Tool == wire.Self {
+	case wire.Text, wire.Tool:
+		if ev.Tool == wire.Self {
 			return
 		}
-		d.begin(ev)
+		// The agent can begin a turn by itself, for example when a command in the
+		// background ended. No message comes before that. A result alone still
+		// belongs to the turn that ended.
+		alone := s.turns == 0 && d.now != nil && d.now.Ended != 0
+		if alone {
+			*d = doing{now: &wire.Now{Since: ev.At}}
+		}
+		if ev.Kind == wire.Text {
+			if d.said = ev.Text; !alone {
+				return
+			}
+		} else if d.now == nil {
+			return
+		} else {
+			d.begin(ev)
+		}
 	case wire.Result:
 		d.result(ev)
 	case wire.Done, wire.Stopped:
