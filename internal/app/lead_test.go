@@ -45,7 +45,6 @@ func (n *network) asks(phone *http.Client, id string) (count int) {
 // Where agents go on by themselves a manager asks nothing of its own. Else there is
 // one question, with all the reasons in it.
 func TestTheQuestionAboutAManager(t *testing.T) {
-	const box, direct = wire.Sandbox, wire.Direct
 	type given struct {
 		what    string
 		got     wire.Led
@@ -53,44 +52,29 @@ func TestTheQuestionAboutAManager(t *testing.T) {
 		refused bool
 	}
 	leads := wire.Led{Leads: true}
-	out, tells, all := wire.Led{Leads: true, Leaves: true}, wire.Led{Leads: true, Tells: true}, wire.Led{Leads: true, Leaves: true, Tells: true}
+	tells := wire.Led{Leads: true, Tells: true}
 	for _, set := range []struct {
-		mode, place string
-		push        string // on ask in the folder
-		cases       []given
+		mode  string
+		push  string // on ask in the folder
+		cases []given
 	}{
-		{mode: wire.ModeAuto, place: box, cases: []given{
-			{"a manager", leads, nil, false},
-			{"a private session", tells, []string{"Sessions: " + whyPrivate}, false},
-			{"all reasons", all, []string{"Sessions: " + whyPrivate}, false},
-			{"out of the sandbox", out, []string{"Leave: " + whyLeave}, false},
-			{"out of the sandbox once more", out, nil, false},
-		}},
-		{mode: wire.ModeAuto, place: direct, cases: []given{
+		{mode: wire.ModeAuto, cases: []given{
 			{"a manager", leads, nil, false},
 			{"a private session", tells, []string{"Sessions: " + whyPrivate}, false},
 		}},
-		{mode: wire.ModeAuto, place: box, push: wire.Asks, cases: []given{
+		{mode: wire.ModeAuto, push: wire.Asks, cases: []given{
 			{"a manager", leads, []string{"Sessions: rule"}, false},
-			{"all reasons", all, []string{"Sessions: " + whyPrivate}, false},
-			{"out of the sandbox", out, []string{"Sessions: rule"}, false},
 		}},
-		{mode: wire.ModeAsk, place: box, cases: []given{
+		{mode: wire.ModeAsk, cases: []given{
 			{"a manager", leads, []string{"Sessions: " + whyFirst}, false},
-			{"out of the sandbox", out, []string{"Sessions: " + whyFirst}, false},
-			{"all reasons", all, []string{"Sessions: " + whyPrivate}, false},
-		}},
-		{mode: wire.ModeSandbox, place: box, cases: []given{
-			{"a manager", leads, []string{"Sessions: " + whyBoxed}, false},
-			{"out of the sandbox", out, nil, true},
 		}},
 	} {
-		n, phone, here, _, s, work := two(t, set.mode, set.place)
+		n, phone, here, _, s, work := two(t, set.mode)
 		if set.push != "" {
 			let(t, here, wire.Change{Folder: work, Account: "c", What: wire.Push, To: set.push})
 		}
 		for _, x := range set.cases {
-			t.Run(strings.Join([]string{set.mode, set.place, set.push, x.what}, ", "), func(t *testing.T) {
+			t.Run(strings.Join([]string{set.mode, set.push, x.what}, ", "), func(t *testing.T) {
 				before, c := n.asks(phone, s), make(chan result, 1)
 				got := x.got
 				got.Ask = "Start a manager in x\nand all about it"
@@ -117,25 +101,8 @@ func TestTheQuestionAboutAManager(t *testing.T) {
 				return false
 			}
 			j := slices.IndexFunc(evs, func(ev wire.Event) bool { return ev.Kind == wire.Result && ev.ID == evs[i].ID })
-			return j >= 0 && strings.Contains(evs[j].Text, "go on by themselves") && !strings.Contains(evs[j].Text, "leave the sandbox")
+			return j >= 0 && strings.Contains(evs[j].Text, "go on by themselves")
 		})
-	}
-}
-
-// A no to leaving the sandbox counts here too.
-func TestAManagerAfterANo(t *testing.T) {
-	n, phone, here, _, s, _ := two(t, wire.ModeAuto, wire.Sandbox)
-	give := func(got wire.Led) (result, []string) {
-		c := make(chan result, 1)
-		go func() { err := here.letGive(s, "manage", got); c <- result{"", err == nil} }()
-		return n.told(phone, s, false, c)
-	}
-	if r, asked := give(wire.Led{Ask: "x", Leads: true, Leaves: true}); r.ok || len(asked) != 1 {
-		t.Errorf("%+v %q", r, asked)
-	}
-	before := n.asks(phone, s)
-	if r, _ := give(wire.Led{Ask: "x", Leads: true, Leaves: true, Tells: true}); r.ok || n.asks(phone, s) != before {
-		t.Errorf("it asks again: %+v", r)
 	}
 }
 

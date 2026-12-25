@@ -991,7 +991,7 @@ func TestNoRuleForFewerQuestionsLetsATaskStart(t *testing.T) {
 	if err := c.a.Change("me", true, true, wire.Change{Folder: c.dir, Account: "c", What: wire.Always, Allow: kinds.Any, To: wire.Yes}); err != nil {
 		t.Fatal(err)
 	}
-	if w := c.a.works.get(c.id); !c.a.free(w) || !c.a.auto(w) || !c.a.hasAll(w) {
+	if w := c.a.works.get(c.id); !c.a.free(w) || !c.a.auto(w) {
 		t.Fatal("not all commands go on by themselves")
 	}
 	refuses := folder(t, c.home, "refuses")
@@ -1049,11 +1049,11 @@ func TestNoRuleForFewerQuestionsLetsATaskStart(t *testing.T) {
 	if err := c.a.mayDesk(work{Folder: c.dir, Account: "o", Place: wire.Direct}); err == nil || !strings.Contains(err.Error(), "read pictures") {
 		t.Errorf("an own model that nobody ticked: %v", err)
 	}
-	// Who may leave the sandbox gets commands on this computer, not its desktop.
+	// A session from when there was a sandbox gets nothing.
 	w := c.a.works.get(c.id)
-	w.Place, w.Out = wire.Sandbox, w.Account+" "+w.Real
-	if err := c.a.mayDesk(w); err == nil || !strings.Contains(err.Error(), "sandbox") {
-		t.Errorf("let out of the sandbox: %v", err)
+	w.Place = wire.Sandbox
+	if err := c.a.mayDesk(w); err == nil {
+		t.Error("from the sandbox")
 	}
 }
 
@@ -1341,68 +1341,6 @@ func TestAnotherModelGetsTheTool(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(starts); strings.Count(string(b), "start") != 2 {
 		t.Errorf("no new agent, that has the tool: %q", b)
-	}
-}
-
-// TestAYesToLeaveIsNoneForTheDesktop: the one question to leave the sandbox is
-// about commands and files. It gives no desktop, and a yes for the desktop lets
-// nobody out of the sandbox.
-func TestAYesToLeaveIsNoneForTheDesktop(t *testing.T) {
-	c := newDesk(t)
-	let(t, c.a, all(c.dir, "c")...)
-	if err := c.a.SetMode(wire.ModeAuto); err != nil {
-		t.Fatal(err)
-	}
-	place := func(to string) { c.a.works.change(c.id, func(w *work) { w.Place = to }) }
-	start := map[string]any{"do": "start", "program": "notes", "task": "fill in a field"}
-	run := map[string]any{"do": "run", "computer": "pc", "command": "echo out", "path": c.dir}
-	asked := func() (n int) {
-		for _, e := range c.events(c.phone, c.id) {
-			if e.Kind == wire.Ask {
-				n++
-			}
-		}
-		return n
-	}
-
-	place(wire.Sandbox)
-	out := use(c.a, c.id, "use_computer", run)
-	q := c.ask(c.phone, c.id, 1)
-	c.answer(c.phone, c.id, q.ID, true)
-	if got := get(t, out); q.Tool != "Leave" || !got.ok || c.a.works.get(c.id).Wide == "" {
-		t.Fatalf("it did not leave the sandbox: %+v %+v", q, got)
-	}
-	if got := get(t, c.use(c.id, start)); got.ok || !strings.Contains(got.text, "sandbox") || asked() != 1 {
-		t.Errorf("let out, it gets the desktop: %+v, %d questions", got, asked())
-	}
-
-	// Also directly on the computer that yes is still with the session.
-	place(wire.Direct)
-	for number := 2; number <= 3; number++ {
-		out = c.use(c.id, start)
-		q = c.ask(c.phone, c.id, number)
-		if q.Tool != wire.DeskTool || q.Why != whyDesk || len(q.Kinds) != 0 || c.a.desks.of(c.id) != nil || c.m.running() != 0 {
-			t.Errorf("%+v", q)
-		}
-		c.answer(c.phone, c.id, q.ID, number == 3)
-		if got := get(t, out); got.ok != (number == 3) {
-			t.Errorf("%d: %+v", number, got)
-		}
-	}
-	if c.a.desks.of(c.id) == nil {
-		t.Fatal("no task")
-	}
-
-	// The other way round.
-	c.a.works.change(c.id, func(w *work) { w.Out, w.Wide = "", "" })
-	place(wire.Sandbox)
-	out = use(c.a, c.id, "use_computer", run)
-	if q = c.ask(c.phone, c.id, 4); q.Tool != "Leave" {
-		t.Errorf("%+v", q)
-	}
-	c.answer(c.phone, c.id, q.ID, false)
-	if got := get(t, out); got.ok || c.a.works.get(c.id).Wide != "" {
-		t.Errorf("a yes for the desktop lets it out: %+v", got)
 	}
 }
 

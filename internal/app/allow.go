@@ -45,37 +45,22 @@ func (a *App) kindsOf(session string, act agent.Action) []string {
 			if !a.inside(w, session, p) && !a.ownFile(session, w, p) {
 				return nil
 			}
-			if w.Place != wire.Sandbox {
-				real, err := realPath(p)
-				if f := rights.Around(list, real); err != nil || f != nil && f != here {
-					return nil
-				}
+			real, err := realPath(p)
+			if f := rights.Around(list, real); err != nil || f != nil && f != here {
+				return nil
 			}
 		}
 		if len(act.Paths) > 0 {
 			return []string{kinds.Write}
 		}
 	case wire.Run:
-		if w.Place == wire.Sandbox || a.free(w) {
+		if a.free(w) {
 			if why, later := a.holds(session, w, act); why != "" {
 				return later
 			}
 		}
-		at := kinds.Where{Power: act.Power, Dir: act.Dir}
-		if w.Place == wire.Sandbox {
-			if at.Dir == "" {
-				at.Dir = w.Box
-			}
-		} else {
-			at.Home, _ = os.UserHomeDir()
-			at.Now = act.Now
-			for _, d := range []string{w.Dir, w.Folder} {
-				if at.Dir == "" {
-					at.Dir = d
-				}
-			}
-			at.Inside = a.nearby(list, w, session, at.Dir)
-		}
+		at := startOf(w, act)
+		at.Inside = a.nearby(list, w, session)
 		out := kinds.Of(act.Command, at)
 		if rights.Of(here, w.Account).Net == wire.No && slices.ContainsFunc(out, func(k string) bool { return strings.HasPrefix(k, kinds.Site) }) {
 			return nil
@@ -99,7 +84,7 @@ func (a *App) kindsOf(session string, act agent.Action) []string {
 // nearby says which paths a command directly on the computer may name to have
 // a kind: those of the session itself and the folder for temporary files, and
 // nothing with sign-ins, keys or a folder that is closed to the model in it.
-func (a *App) nearby(list []wire.Folder, w work, session, dir string) func(string) bool {
+func (a *App) nearby(list []wire.Folder, w work, session string) func(string) bool {
 	shutHere := append(a.closed(), a.hidden(list, w.Folder, w.Account, w.Real)...)
 	roots := []string{}
 	for _, d := range []string{os.TempDir(), tmp} {
@@ -134,9 +119,7 @@ func (a *App) auto(w work) bool {
 // sentence for a person, without the point at its end.
 const (
 	whyFirst   = "This computer is set to ask first"
-	whyBoxed   = "On this computer agents only work in the sandbox"
 	whyNotYet  = "Nobody confirmed yet how agents work on this computer"
-	whyLeave   = "This session wants to leave the sandbox"
 	whyPush    = "This looks like a push, and pushing is not on yes here"
 	whyMerge   = "This looks like a merge at GitHub, and pushing is not on yes here"
 	whyNever   = "This looks like a push or a merge, and that is never allowed there"
@@ -163,11 +146,9 @@ func whyRule(folders ...string) string {
 func (a *App) whyAsks(w work, what string) string {
 	list := a.rules(w)
 	f := rights.Around(list, w.Folder)
-	if f != nil && !(what == wire.Place && a.mode() == wire.ModeSandbox) { // no folder has a say in that then
+	if f != nil {
 		account := w.Account
-		if what == wire.Place {
-			account = ""
-		} else if what == wire.Who && f.Models[w.Account][w.Real] != "" {
+		if what == wire.Who && f.Models[w.Account][w.Real] != "" {
 			return whyRule(f.Path)
 		}
 		if up := rights.RuleOf(list, f, account, what); up != nil {
@@ -179,11 +160,8 @@ func (a *App) whyAsks(w work, what string) string {
 
 // whyMode says it for where nobody set a rule.
 func (a *App) whyMode() string {
-	switch a.mode() {
-	case wire.ModeAsk:
+	if a.mode() == wire.ModeAsk {
 		return whyFirst
-	case wire.ModeSandbox:
-		return whyBoxed
 	}
 	return whyNotYet
 }
@@ -204,8 +182,8 @@ func (a *App) whyInto(w work, folders ...*wire.Folder) string {
 }
 
 // whyWaits says why a session does not go on by itself: one of its rights asks, or
-// all of them do. With out it is about directly on the computer.
-func (a *App) whyWaits(w work, out bool) string {
+// all of them do.
+func (a *App) whyWaits(w work) string {
 	f := rights.Around(a.rules(w), w.Folder)
 	if f != nil {
 		r := rights.Of(f, w.Account)
@@ -213,9 +191,6 @@ func (a *App) whyWaits(w work, out bool) string {
 			if x[1] == wire.Asks {
 				return a.whyAsks(w, x[0])
 			}
-		}
-		if out && !f.Direct {
-			return a.whyAsks(w, wire.Place)
 		}
 	}
 	return a.whyAsks(w, wire.Auto)
@@ -230,24 +205,19 @@ func (a *App) why(session string, act agent.Action) string {
 		return ""
 	}
 	rule := rights.Of(f, w.Account)
-	boxed := w.Place == wire.Sandbox
 	switch act.What {
 	case wire.Run:
-		if !boxed {
-			if why := a.refused(w, act); why != "" {
-				return why
-			}
+		if why := a.refused(w, act); why != "" {
+			return why
 		}
-		level := rights.Least(rule.Run, rule.Write)
-		if level == wire.No {
+		if rights.Least(rule.Run, rule.Write) == wire.No {
 			return ""
 		}
-		if boxed || a.free(w) {
-			if why, _ := a.holds(session, w, act); why != "" || !boxed || level == wire.Yes {
-				return why
-			}
+		if a.free(w) {
+			why, _ := a.holds(session, w, act)
+			return why
 		}
-		return a.whyWaits(w, !boxed)
+		return a.whyWaits(w)
 	case wire.Write:
 		into := []*wire.Folder{}
 		for _, p := range about(a.kindsOf(session, act), kinds.Folder) {
@@ -267,7 +237,7 @@ func (a *App) why(session string, act agent.Action) string {
 		return ""
 	case wire.Net, "network": // the second is a command of Codex
 		if act.What == "network" || rule.Net == wire.Asks {
-			return a.whyWaits(w, false)
+			return a.whyWaits(w)
 		}
 		return ""
 	}
@@ -292,16 +262,11 @@ func (a *App) approved(w work, list []string, auto bool) bool {
 	})
 }
 
-// free reports whether commands of this session go on directly on the computer.
-// The sandbox has no such thing.
-func (a *App) free(w work) bool { return w.Place != wire.Sandbox && a.hasAll(w) }
-
-// hasAll reports whether commands directly on the computer go on for the account
-// of a session in its folder. Then nothing asks but what holds says. It is also
-// so for a session in the sandbox.
-func (a *App) hasAll(w work) bool {
+// free reports whether commands of this session go on. Then nothing asks but what
+// holds says.
+func (a *App) free(w work) bool {
 	f := rights.Around(a.Config().Folders, w.Folder)
-	return w.guest() || f != nil && f.Direct && freeIn(f, w.Account)
+	return w.Place != wire.Sandbox && (w.guest() || f != nil && f.Direct && freeIn(f, w.Account))
 }
 
 // everything reports whether a person once let all commands of the account go on,
@@ -311,30 +276,15 @@ func (a *App) everything(w work) bool {
 	return f != nil && slices.Contains(f.Always[w.Account], kinds.Any)
 }
 
-// hasRights reports whether direct work is on in the folder of a session, and its
-// account has a yes for each right.
-func (a *App) hasRights(w work) bool {
-	f := rights.Around(a.Config().Folders, w.Folder)
-	if f == nil || !f.Direct {
-		return false
-	}
-	r := rights.Of(f, w.Account)
-	return r.Write == wire.Yes && r.Run == wire.Yes && r.Net == wire.Yes && r.Push == wire.Yes
-}
-
 // toOthers says why a command asks that would go on by itself, or
 // nothing if it does not: it looks like a release, or it merges or pushes to the
 // main branch of a project where nobody said that this may always go on. For the
-// last it gives the kinds that a person can approve. In the sandbox there is no
-// sign-in to merge or push with. This reads the text of a command, so one can
-// hide it.
-func (a *App) toOthers(w work, act agent.Action, boxed bool) (why string, land []string) {
+// last it gives the kinds that a person can approve. This reads the text of a
+// command, so one can hide it.
+func (a *App) toOthers(w work, act agent.Action) (why string, land []string) {
 	at := startOf(w, act)
 	if what := kinds.Release(act.Command, at); what != "" {
 		return whyRelease + ": " + what, nil
-	}
-	if boxed {
-		return "", nil
 	}
 	if a.pushThere(w, act) != wire.Yes {
 		return whyPush, nil
@@ -485,17 +435,12 @@ func (a *App) refused(w work, act agent.Action) string {
 
 // holds says why a command asks although those of the session go on by
 // themselves, or nothing if it does not ask. With later a person can approve it
-// for longer than once. In the sandbox only a release asks, and only where
-// agents go on by themselves. A command can hide all of this; there is no wall.
+// for longer than once. A command can hide all of this; there is no wall.
 func (a *App) holds(session string, w work, act agent.Action) (why string, later []string) {
-	boxed := w.Place == wire.Sandbox
-	if a.hasAll(w) || boxed && (a.mode() != wire.ModeAsk || a.everything(w) && a.hasRights(w)) {
-		if why, later = a.toOthers(w, act, boxed); why != "" && later == nil {
+	if a.free(w) {
+		if why, later = a.toOthers(w, act); why != "" && later == nil {
 			return why, nil
 		}
-	}
-	if boxed {
-		return why, later
 	}
 	if a.mayPush(w) != wire.Yes {
 		if kinds.Pushes(act.Command, act.Power) {

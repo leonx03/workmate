@@ -18,9 +18,6 @@ import (
 // person can say what must stay in it. Codex cannot be told that.
 func (h *Host) Compact(j Job, keep string) error {
 	if j.Conversation == "" {
-		if j.Box != nil {
-			j.Box.Close()
-		}
 		return errors.New("there is no conversation to summarise yet")
 	}
 	return h.give(j, turn{id: j.Message, text: keep, model: j.Model, effort: j.Effort, room: j.Room, compact: true, since: j.Since})

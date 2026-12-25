@@ -165,10 +165,10 @@ func TestAllCommandsGivesNoOtherRights(t *testing.T) {
 	if got := a.decide("in", agent.Action{What: wire.Run, Command: "ls $x"}); got == wire.Yes {
 		t.Error("the switch counts in a deeper folder with rules of its own")
 	}
-	// The sandbox has no such thing.
-	a.works.change("box", func(w *work) { *w = work{Folder: dir, Account: "o", Place: wire.Sandbox, Box: "/work/x"} })
+	// A session from when there was a sandbox has no such thing.
+	a.works.change("box", func(w *work) { *w = work{Folder: dir, Account: "o", Place: wire.Sandbox} })
 	if a.free(a.works.get("box")) {
-		t.Error("the switch counts in the sandbox")
+		t.Error("the switch counts for a session from the sandbox")
 	}
 	// No agent is there to pass a question on, so what asks is refused.
 	wrote := notesServer(t, a, nil)
@@ -233,7 +233,7 @@ func TestMergingWithAllCommands(t *testing.T) {
 		{"on", dir, true, false, wire.Yes, wire.Yes, wire.Direct, true},
 		{"pushing asks", dir, true, true, wire.Asks, wire.Yes, wire.Direct, false},
 		{"pushing never", dir, true, true, wire.No, wire.Yes, wire.Direct, false},
-		{"in the sandbox", dir, true, true, wire.Yes, wire.Yes, wire.Sandbox, true},
+		{"a session from the sandbox", dir, true, true, wire.Yes, wire.Yes, wire.Sandbox, false},
 		{"a deeper folder without the switch", inner, true, false, wire.Yes, wire.Yes, wire.Direct, false},
 		{"a deeper folder where pushing asks", inner, true, true, wire.Yes, wire.Asks, wire.Direct, false},
 		{"a deeper folder with both", inner, true, true, wire.Yes, wire.Yes, wire.Direct, true},

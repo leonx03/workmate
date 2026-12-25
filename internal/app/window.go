@@ -108,7 +108,7 @@ func (a *App) Window(d Desktop) http.Handler {
 	}
 	mux.HandleFunc("GET /app/status", func(w http.ResponseWriter, r *http.Request) {
 		cfg := a.Config()
-		json.NewEncoder(w).Encode(map[string]any{"page": web.Page, "server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "desk": a.deskState(), "mode": known(cfg.Mode), "chosen": cfg.Chosen, "folders": cfg.Folders, "sandbox": a.sandboxState(), "vpn": a.vpnState(), "repos": a.repoState(), "git": a.withGit(),
+		json.NewEncoder(w).Encode(map[string]any{"page": web.Page, "server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "desk": a.deskState(), "mode": known(cfg.Mode), "chosen": cfg.Chosen, "folders": cfg.Folders, "repos": a.repoState(), "git": a.withGit(),
 			"link": a.LinkState(), "working": a.working(), "problem": a.LinkProblem(), "login": d.LoginURL() != "", "accounts": a.accounts(), "starts": a.starts(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())})
 	})
 	mux.HandleFunc("POST /app/accounts", func(w http.ResponseWriter, r *http.Request) {
@@ -361,37 +361,6 @@ func (a *App) Window(d Desktop) http.Handler {
 		json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q)
 		fail(w, a.Restore(q.At))
 	})
-	mux.HandleFunc("POST /app/vpn/pick", func(w http.ResponseWriter, r *http.Request) {
-		path, err := d.PickFile("Choose the WireGuard file of your VPN")
-		if err == nil && path != "" {
-			err = a.SetVPN(path)
-		}
-		fail(w, err)
-	})
-	mux.HandleFunc("POST /app/vpn/connect", func(w http.ResponseWriter, r *http.Request) { go a.connectVPN(); w.WriteHeader(http.StatusNoContent) })
-	mux.HandleFunc("POST /app/vpn", func(w http.ResponseWriter, r *http.Request) {
-		var q struct{ All bool }
-		json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q)
-		fail(w, a.AllVPN(q.All))
-	})
-	mux.HandleFunc("DELETE /app/vpn", func(w http.ResponseWriter, r *http.Request) { fail(w, a.RemoveVPN()) })
-	mux.HandleFunc("POST /app/sandbox", func(w http.ResponseWriter, r *http.Request) {
-		go a.prepareSandbox()
-		w.WriteHeader(http.StatusNoContent)
-	})
-	mux.HandleFunc("POST /app/accounts/{id}/sandbox", func(w http.ResponseWriter, r *http.Request) {
-		page, err := a.SignInSandbox(r.PathValue("id"))
-		if err == nil {
-			d.Open(page)
-		}
-		fail(w, err)
-	})
-	mux.HandleFunc("POST /app/accounts/{id}/sandbox/code", func(w http.ResponseWriter, r *http.Request) {
-		var q struct{ Code string }
-		json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q)
-		fail(w, a.PasteCode(r.PathValue("id"), q.Code))
-	})
-
 	// WebView2 hands a response over only when it is complete, so the window
 	// asks for the live messages piece by piece.
 	mux.HandleFunc("POST /app/live", func(w http.ResponseWriter, r *http.Request) {

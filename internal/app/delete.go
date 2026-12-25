@@ -260,7 +260,7 @@ func (a *App) DeleteFolder(ctx context.Context, path string, sessions []string) 
 	a.works.mu.Lock()
 	around := []string{}
 	for id, w := range a.works.all {
-		if w.Place == wire.Direct && w.Folder != "" && within(w.Folder, x.Dir) {
+		if w.Folder != "" && within(w.Folder, x.Dir) {
 			around = append(around, id)
 		}
 	}

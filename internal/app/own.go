@@ -18,7 +18,7 @@ import (
 // Workmate put ready for this session, or output that the agent kept for it.
 // With run it is about starting the file.
 func (a *App) ownPlace(session string, w work, act agent.Action, path string, run bool) bool {
-	if w.Place == wire.Sandbox || !filepath.IsAbs(path) {
+	if !filepath.IsAbs(path) {
 		return false
 	}
 	return a.ownSkill(session, path) || !run && a.ownOutput(w, act.Conversation, path)
@@ -29,7 +29,7 @@ func (a *App) ownPlace(session string, w work, act agent.Action, path string, ru
 // yet. Nothing on the way may be a link, and names of git are not its own. What a
 // person added to a message stays as it was given, so that is not either.
 func (a *App) ownFile(session string, w work, path string) bool {
-	if w.Place == wire.Sandbox || session == "" || filepath.Base(session) != session || !filepath.IsAbs(path) {
+	if session == "" || filepath.Base(session) != session || !filepath.IsAbs(path) {
 		return false
 	}
 	dir, err := takenAt(w.Folder, session)
@@ -56,7 +56,7 @@ func (a *App) ownFile(session string, w work, path string) bool {
 // That folder is looked for from the one of Workmate itself, so it cannot be a
 // link to another place. In a folder with a link in it, a program could go on.
 func (a *App) ownSkill(session, path string) bool {
-	rel, err := filepath.Rel(a.opt.Dir, a.skillsAt(session, wire.Direct))
+	rel, err := filepath.Rel(a.opt.Dir, a.skillsAt(session))
 	if err != nil || filepath.Base(session) != session || !filepath.IsLocal(session) || session == "." {
 		return false
 	}

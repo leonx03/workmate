@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
-	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/github"
 	"github.com/leonx03/workmate/internal/rights"
@@ -37,14 +36,9 @@ type work struct {
 	Account  string    `json:"account,omitempty"`
 	Real     string    `json:"real,omitempty"` // the full name of its model
 	Uses     []string  `json:"uses,omitempty"` // the accounts and models that a person let in
-	Out      string    `json:"out,omitempty"`  // the account and model that a person let out of the sandbox, to use this computer
-	Wide     string    `json:"wide,omitempty"` // the same, for all that is outside it; a yes from before there was one question for that has none
 	Place    string    `json:"place,omitempty"`
-	Box      string    `json:"box,omitempty"`      // its own copy in the sandbox
 	Allow    []string  `json:"allow,omitempty"`    // an account and a kind of thing, that a person approved for this session
 	Reads    []string  `json:"reads,omitempty"`    // elsewhere, that a person let it read
-	Base     string    `json:"base,omitempty"`     // the last commit that is outside the sandbox
-	Put      string    `json:"put,omitempty"`      // of a folder without git: the commit that is in the folder
 	Branch   string    `json:"branch,omitempty"`   // that the copy is on
 	Repos    []string  `json:"repos,omitempty"`    // on GitHub
 	Branches []string  `json:"branches,omitempty"` // that the session committed on
@@ -64,12 +58,6 @@ type work struct {
 // guest reports whether this is not a session of this computer, but one on another
 // that asks something here; see App.visit.
 func (w work) guest() bool { return w.list != nil }
-
-// outside is a session as it is where it left its sandbox.
-func (w work) outside() work {
-	w.Place = wire.Direct
-	return w
-}
 
 // rules gives the linked folders with the rights that count for a session.
 func (a *App) rules(w work) []wire.Folder {
@@ -214,9 +202,6 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 		}
 		real := a.realModel(ctx, job.Account, c.Model)
 		turn := func(w *work) {
-			if w.Account != c.Account || w.Real != real {
-				w.Out, w.Wide = "", ""
-			}
 			w.Folder, w.Account, w.Place, w.Model, w.Real = c.Folder, c.Account, c.Place, c.Model, real
 		}
 		a.held.changes(c.Session, job.Message, turn)
@@ -257,27 +242,22 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 		if a.mayDesk(then()) == nil {
 			job.Tools = append(slices.Clone(job.Tools), deskTool)
 		}
-		var b *box.Box
-		var err error
-		var told func()
-		job.Boxed = c.Place != wire.Direct
-		c.Text, told, err = a.withNotes(ctx, c, &job)
+		text, told, err := a.withNotes(ctx, c, &job)
+		c.Text = text
 		letGo := func() {}
 		if err == nil && len(c.Files) > 0 && a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
-			// An idle agent stays while its files come in, and so does its sandbox.
+			// An idle agent stays while its files come in.
 			letGo = a.opt.Agent.Hold(c.Session)
 			defer letGo()
 		}
 		if err == nil && !a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
 			change() // a new agent starts with it; one at work refuses the message below
-			if err := a.waitForRoom(ctx, c.Session, c.Place != wire.Direct); err != nil {
+			if err := a.waitForRoom(ctx, c.Session); err != nil {
 				halted()
 				return
 			}
 		}
-		if err != nil {
-			// What went wrong is told below.
-		} else if !job.Boxed {
+		if err == nil { // else what went wrong is told below
 			job.Hidden = append(a.hidden(a.Config().Folders, c.Folder, c.Account, real), a.closedIn(c.Folder)...)
 			job.Linked = c.Folder
 			job.Local = stays(a.Config().Folders, a.works.get(c.Session))
@@ -288,42 +268,17 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 				}
 			}
 			job.Hidden = append(job.Hidden, a.hiddenCopies(then())...)
-		} else if job.Account.Kind != wire.Own && !job.Account.Sandbox {
-			err = errors.New(job.Account.Name + " did not sign in for the sandbox of this computer yet. Open Workmate there, choose Settings, and then Sign in for the sandbox")
-		} else if !a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
-			b, job.Folder, err = a.openBox(ctx, c, job)
-		} else if running := a.boxOf(c.Session); running != nil {
-			err = running.Give(ctx, job.Files)
-		}
-		if err == nil && job.Boxed && len(c.Files) > 0 && b == nil && a.boxOf(c.Session) == nil { // it stopped just now
-			letGo()
-			change()
-			b, job.Folder, err = a.openBox(ctx, c, job)
 		}
 		if err == nil {
-			in := b
-			if in == nil {
-				in = a.boxOf(c.Session)
-			}
-			var done func()
-			job.Added, done, err = a.bringAdded(ctx, c, in)
-			defer done()
+			job.Added, err = a.bringAdded(ctx, c)
 			letGo()
 		}
 		if err == nil && len(a.works.get(c.Session).Added) > 0 {
-			if job.Earlier = boxShared; !job.Boxed {
-				job.Earlier, err = takenAt(c.Folder, c.Session)
-			}
+			job.Earlier, err = takenAt(c.Folder, c.Session)
 		}
 		if err == nil {
 			if err = ctx.Err(); err == nil {
 				err = may(a.Config().Folders, then())
-			}
-		}
-		if b != nil {
-			job.Box = b
-			if err != nil {
-				b.Close()
 			}
 		}
 		give := a.opt.Agent.Send
@@ -332,13 +287,6 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 		}
 		if err == nil {
 			err = give(job, c.Text)
-			if errors.Is(err, agent.ErrNoBox) { // it stopped just now
-				change()
-				if b, job.Folder, err = a.openBox(ctx, c, job); err == nil {
-					job.Box = b
-					err = give(job, c.Text)
-				}
-			}
 		}
 		if err != nil && ctx.Err() != nil {
 			halted()
@@ -416,14 +364,12 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 	a.works.inOrder(c.Session, func() {
 		a.endDesk(c.Session, "", closedNow)
 		a.opt.Agent.Stop(c.Session)
-		a.sweepAdded()
 		w := a.works.get(c.Session)
 		name, branch := ownBranch(c.Session)
 		short, cancel := context.WithTimeout(ctx, copyTime)
 		defer cancel()
 		later := false // something stays that another try can remove
 		clean := func(err error) {
-			later = later || errors.Is(err, errLater)
 			if err != nil && !errors.Is(err, git.ErrWork) {
 				log.Printf("the copy of a deleted session stays: %v", err)
 			}
@@ -443,30 +389,20 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 				clean(a.forgetCopies(short, c.Session, w))
 			} else if w.Dir == dir {
 				clean(git.Remove(short, w.Folder, dir, branch))
-			} else if w.Box != "" {
-				err := a.emptyBox(short, c.Session, w)
-				if err == nil && w.Put != "" {
-					err = os.RemoveAll(a.looseAt(c.Session))
-				} else if err == nil {
-					err = git.Remove(short, w.Folder, dir, branch)
-				}
-				clean(err)
 			}
-		} else if err := a.dropAdded(short, c.Session, w); err != nil {
+		} else if err := a.dropAdded(c.Session, w); err != nil {
 			log.Printf("files that were added to a deleted session stay: %v", err)
 			later = true
 		}
 		if ctx.Err() != nil {
 			return // the server asks again
 		}
-		os.RemoveAll(a.skillsAt(c.Session, wire.Direct))
+		os.RemoveAll(a.skillsAt(c.Session))
 		if later {
 			// Without an answer the server asks again, and after a new start of
 			// the app that counts. A copy on this computer had its turn: what
 			// stays of it holds work.
-			if w.Box == "" {
-				a.works.change(c.Session, func(w *work) { w.Folder, w.Dir, w.Copies = folder, "", nil })
-			}
+			a.works.change(c.Session, func(w *work) { w.Folder, w.Dir, w.Copies = folder, "", nil })
 			return
 		}
 		a.works.drop(c.Session)
@@ -664,16 +600,13 @@ func (a *App) refsOf(id string) []github.Ref {
 
 // lookAtBranches reads what a session did in its copy.
 func (a *App) lookAtBranches(ctx context.Context, id string) {
-	a.bringAndTell(ctx, id)
 	x := a.works.get(id)
 	if len(x.Copies) > 0 {
-		if x.Place != wire.Sandbox {
-			a.lookAtCopies(ctx, id, x)
-		}
+		a.lookAtCopies(ctx, id, x)
 		a.works.change(id, func(w *work) { w.Active = time.Now().UnixMilli() })
 		return
 	}
-	if x.Dir != "" && x.Place != wire.Sandbox {
+	if x.Dir != "" {
 		if now := git.Branch(ctx, x.Dir); now != x.Branch {
 			a.onBranch(id, now, x.Branch, "", "", "")
 		}
@@ -688,7 +621,7 @@ func (a *App) lookAtBranches(ctx context.Context, id string) {
 			}
 		}
 	}
-	if x.Dir == "" && x.Box == "" && len(x.Made) == 0 {
+	if x.Dir == "" && len(x.Made) == 0 {
 		return // nothing to follow
 	}
 	a.works.change(id, func(w *work) { w.Repos, w.Branches, w.Active = x.Repos, x.Branches, time.Now().UnixMilli() })

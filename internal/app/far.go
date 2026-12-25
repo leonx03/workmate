@@ -44,9 +44,8 @@ var computerTool = agent.Tool{Name: "use_computer", Description: "Uses a compute
 		"reason":   str("Why, in one sentence for the user."),
 	}}}
 
-// useComputer passes a request on and waits for how it ends. This computer says
-// whether the session may leave its sandbox, and asks that before it sends
-// anything. The computer that it is for decides about the rest, and asks.
+// useComputer passes a request on and waits for how it ends. The computer that it
+// is for decides about it, and asks.
 func (a *App) useComputer(session string, w work, input json.RawMessage) (string, bool) {
 	var q struct{ Do, Computer, Path, Command, Reason string }
 	if json.Unmarshal(input, &q) != nil {
@@ -61,9 +60,6 @@ func (a *App) useComputer(session string, w work, input json.RawMessage) (string
 	}
 	it := wire.Far{Session: session, To: q.Computer, Do: q.Do, Path: q.Path, Command: q.Command, Reason: line(q.Reason)}
 	if q.Do != "list" {
-		if a.boxedIn(w) {
-			return errBoxed.Error(), false
-		}
 		pushes, looks := false, false
 		if run {
 			pushes, looks = a.pushesFar(w, q.Computer, q.Command)
@@ -75,11 +71,6 @@ func (a *App) useComputer(session string, w work, input json.RawMessage) (string
 			what := q.Do + ": " + cmp.Or(q.Command, q.Path) + "\non: " + q.Computer
 			if run && q.Path != "" {
 				what += "\nin: " + q.Path
-			}
-			// Two computers with one name that are both open get nothing from the server.
-			cfg := a.Config()
-			if err := a.leave(session, what, q.Reason, cfg.Far && strings.EqualFold(q.Computer, cfg.Name)); err != nil {
-				return err.Error(), false
 			}
 			// What does not go on in its own folder does not elsewhere.
 			it.Free = !run || !(stays(a.Config().Folders, w) && kinds.GitHub(q.Command)) && (!looks || a.mayPush(w) == wire.Yes)
@@ -148,15 +139,7 @@ func (a *App) pushesFar(w work, computer, command string) (surely, looks bool) {
 	return surely, looks || surely
 }
 
-// ---- Leaving the sandbox ----
-
-var (
-	errBoxed   = errors.New("On this computer agents only work in the sandbox, and nothing leaves it. Do it in the sandbox, or tell the user what you need.")
-	errStays   = errors.New("The user did not let this session leave the sandbox. That counts for the whole session, with each tool and for each computer: do not try again, and do it in the sandbox or tell the user what you need. They can take this back by switching Use from sessions off and on again, in Workmate on this computer.")
-	errOther   = errors.New("the rights of this session changed while the user was asked; nothing was done")
-	errUnasked = errors.New("Nobody could be asked now, or the question was taken back, so nothing was done. That is not a no of the user. Say in your answer what you need.")
-	errNoTurn  = errors.New("there is no answer, because the turn ended or the answer could not be written down; nothing was done")
-)
+var errUnasked = errors.New("Nobody could be asked now, or the question was taken back, so nothing was done. That is not a no of the user. Say in your answer what you need.")
 
 // question asks a person something. The error is what the agent hears: no, if a
 // person refused, and something else if nobody answered.
@@ -169,74 +152,10 @@ func (a *App) question(session string, ev wire.Event, no string) error {
 	return nil
 }
 
-// boxedIn reports whether a session may never leave its sandbox.
-func (a *App) boxedIn(w work) bool { return w.Place != wire.Direct && a.mode() == wire.ModeSandbox }
-
-// goesOut reports whether a session goes on by itself outside its own files, once
-// it is out of the sandbox: agents do so on this computer, and nothing in its folder
-// says otherwise. Where they do not, each step outside asks.
+// goesOut reports whether a session goes on by itself outside its own files: agents
+// do so on this computer, and nothing in its folder says otherwise. Where they do not, each step outside asks.
 func (a *App) goesOut(w work) bool {
-	return a.mode() == wire.ModeAuto && a.hasAll(w) && may(a.Config().Folders, w) == nil
-}
-
-// leave asks once whether a session may leave its sandbox. The yes counts for all
-// that it does outside: on this computer and on others, with each tool. It ends with
-// the session, or when its account or model changes. A no counts as widely. A session
-// that works directly on the computer has nothing to leave. The caller looked at
-// goesOut before. A yes from before all this counts only for what it said then, which
-// is the use of this computer: own.
-func (a *App) leave(session, what, reason string, own bool) error {
-	f := &a.fars
-	defer f.one(session)() // so that two steps at once ask one question
-	w := a.works.get(session)
-	if w.Place == wire.Direct {
-		return nil
-	}
-	who := w.Account + " " + w.Real
-	if a.keptIn(session, w) {
-		return errStays
-	}
-	if w.Wide == who || own && w.Out == who {
-		return nil
-	}
-	asks := "It still asks for a release to production, for a folder with a rule of its own, and for a merge or a push to the main branch until you choose Always for that project. "
-	if a.mayPush(w) != wire.Yes {
-		asks = "It still asks for a release to production and for a folder with a rule of its own. Pushing and merging stay refused. "
-	}
-	cfg := a.Config()
-	ok, answered := a.opt.Agent.Answered(session, wire.Event{Tool: "Leave", Text: "leave the sandbox", Why: whyLeave, At: time.Now().UnixMilli(),
-		Detail: "on: " + cfg.Name + "\nThere is no wall outside the sandbox: this session leaves it and works with all your rights.\n\nIt begins with\n" + what +
-			"\n\nsession: " + a.accountName(w.Account) + " in " + w.Folder +
-			"\n\nA yes counts for the whole session: after it, this session runs and starts commands, reads and sends files, and gives work to sessions outside the sandbox, without asking again. That is so on this computer, and on your other computers where agents go on by themselves too. It reaches everything there, and nobody looks first. " +
-			asks + "The yes ends with the session, or when its account or model changes. After a no it does not ask this again." + because(reason)})
-	if !answered {
-		return errNoTurn
-	} else if !ok {
-		f.mu.Lock()
-		if f.stays == nil {
-			f.stays = map[string]string{}
-		}
-		f.stays[session] = who
-		f.mu.Unlock()
-		a.works.change(session, func(w2 *work) { w2.Out, w2.Wide = "", "" })
-		return errStays
-	}
-	now := a.works.change(session, func(w2 *work) {
-		if w2.Account == w.Account && w2.Real == w.Real {
-			w2.Out, w2.Wide = who, who
-		}
-	})
-	if now.Wide != who || !a.goesOut(now) {
-		return errOther
-	}
-	return nil
-}
-
-// keptIn reports whether a person said no to that.
-func (a *App) keptIn(session string, w work) bool {
-	a.fars.mu.Lock()
-	defer a.fars.mu.Unlock()
-	return a.fars.stays[session] == w.Account+" "+w.Real
+	return a.mode() == wire.ModeAuto && a.free(w) && may(a.Config().Folders, w) == nil
 }
 
 // wentOn shows in the conversation that a step outside goes on without a question of
@@ -244,9 +163,6 @@ func (a *App) keptIn(session string, w work) bool {
 func (a *App) wentOn(session, do, what, more string) error {
 	w := a.works.get(session)
 	why := "Agents go on by themselves on this computer, also " + a.accountName(w.Account) + " in " + w.Folder + "."
-	if w.Place != wire.Direct {
-		why += " A person let this session leave the sandbox."
-	}
 	if more != "" {
 		why += " " + more
 	}
@@ -268,7 +184,6 @@ type fars struct {
 	mu    sync.Mutex
 	all   map[string]*far
 	reads map[string][]string // by session, where a person let it read
-	stays map[string]string   // by session, the account and model that a person did not let out of the sandbox
 	turn  map[string]*sync.Mutex
 }
 
@@ -303,9 +218,6 @@ func (f *fars) one(session string) (next func()) {
 
 // SetFar lets sessions ask things of this computer, or not any more.
 func (a *App) SetFar(on bool) error {
-	if on && a.mode() == wire.ModeSandbox {
-		return errors.New("on this computer agents only work in the sandbox; that is the first choice in Settings")
-	}
 	err := a.change(func(c *Config) { c.Far = on })
 	if err == nil {
 		a.farChanged(on)
@@ -322,7 +234,7 @@ func (a *App) farChanged(on bool) {
 		for _, x := range f.all {
 			x.stop()
 		}
-		f.reads, f.stays = nil, nil
+		f.reads = nil
 	}
 }
 
@@ -545,7 +457,7 @@ func (a *App) visit(x *far) (w work, goes bool) {
 	cfg := a.Config()
 	free := x.Free && known(cfg.Mode) == wire.ModeAuto
 	if w = a.works.get(x.Session); w.Folder != "" && a.opt.Agent.Working(x.Session) {
-		return w.outside(), free && a.goesOut(w)
+		return w, free && a.goesOut(w)
 	}
 	w = work{Account: stranger, Real: x.Model, Place: wire.Direct}
 	for _, y := range a.accounts() {

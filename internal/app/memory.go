@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/leonx03/workmate/internal/memory"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -71,7 +70,7 @@ func (w *waiting) first(session string) bool {
 
 // waitForRoom waits until there is memory for one more agent. Idle agents go
 // first. It fails only if a person or the end of the app stops it.
-func (a *App) waitForRoom(ctx context.Context, session string, boxed bool) error {
+func (a *App) waitForRoom(ctx context.Context, session string) error {
 	w := &a.memory
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -99,7 +98,7 @@ func (a *App) waitForRoom(ctx context.Context, session string, boxed bool) error
 		}
 		why := "Other sessions wait for memory too, and were first."
 		if w.first(session) {
-			if why = a.short(ctx, boxed); why == "" {
+			if why = a.short(); why == "" {
 				w.mu.Lock()
 				w.fresh[session] = time.Now()
 				w.mu.Unlock()
@@ -124,12 +123,12 @@ func (a *App) waitForRoom(ctx context.Context, session string, boxed bool) error
 
 // short says why there is no room for one more agent, or nothing if there is.
 // One agent may always run, or a small computer could do nothing at all.
-func (a *App) short(ctx context.Context, boxed bool) string {
+func (a *App) short() string {
 	starting := a.memory.starting()
 	if starting == 0 && a.opt.Agent.Busy()+a.opt.Agent.Idle() == 0 {
 		return ""
 	}
-	for _, m := range a.rooms(ctx, boxed) {
+	if m, err := a.opt.Memory(); err == nil { // what cannot be read holds nothing up
 		if need := spare(m.Total) + (starting+1)*agentNeeds; m.Free < need {
 			return fmt.Sprintf("%s is free of %s, and one more agent needs %s to be free.", inGB(m.Free), inGB(m.Total), inGB(need))
 		}
@@ -138,38 +137,6 @@ func (a *App) short(ctx context.Context, boxed bool) string {
 }
 
 func inGB(n uint64) string { return fmt.Sprintf("%.1f GB", float64(n)/(1<<30)) }
-
-// rooms looks at the memory that an agent would use: that of this computer
-// and, for a sandbox on Windows, that of the machine in which Docker runs.
-// What cannot be read holds nothing up.
-func (a *App) rooms(ctx context.Context, boxed bool) (list []memory.Room) {
-	if m, err := a.opt.Memory(); err == nil {
-		list = append(list, m)
-	}
-	if boxed {
-		name := ""
-		for _, name = range a.boxNames() {
-			break
-		}
-		if m, other, err := a.opt.Sandbox.Room(ctx, name); err == nil && other {
-			list = append(list, m)
-		}
-	}
-	return list
-}
-
-// boxNames gives the running sandboxes by session, by the name in Docker.
-func (a *App) boxNames() map[string]string {
-	a.boxes.mu.Lock()
-	defer a.boxes.mu.Unlock()
-	out := map[string]string{}
-	for session, b := range a.boxes.all {
-		if !b.Over() {
-			out[session] = b.Name()
-		}
-	}
-	return out
-}
 
 // Memory is how the memory of this computer is doing, or nothing if it does not say.
 func (a *App) Memory() *wire.Memory {
@@ -185,7 +152,7 @@ func (a *App) watchMemory(ctx context.Context) {
 	low := 0
 	for ctx.Err() == nil {
 		use := a.measureMemory(ctx)
-		if boxes := a.boxNames(); !a.almostOut(ctx, false) && (len(boxes) == 0 || !a.almostOut(ctx, true)) {
+		if !a.almostOut() {
 			low = 0
 		} else if a.opt.Agent.Trim(0) == 0 {
 			// Twice in a row, so that a short peak does no harm.
@@ -198,8 +165,9 @@ func (a *App) watchMemory(ctx context.Context) {
 	}
 }
 
-func (a *App) almostOut(ctx context.Context, boxed bool) bool {
-	return slices.ContainsFunc(a.rooms(ctx, boxed), func(m memory.Room) bool { return m.Free < spare(m.Total)/2 })
+func (a *App) almostOut() bool {
+	m, err := a.opt.Memory()
+	return err == nil && m.Free < spare(m.Total)/2
 }
 
 func (a *App) endLargest(use map[string]uint64) {
@@ -223,15 +191,6 @@ func (a *App) measureMemory(ctx context.Context) map[string]uint64 {
 	use := a.opt.Agent.Memory()
 	if use == nil {
 		use = map[string]uint64{}
-	}
-	if boxes := a.boxNames(); len(boxes) > 0 {
-		if all, err := a.opt.Sandbox.Use(ctx, slices.Collect(maps.Values(boxes))...); err == nil {
-			for session, name := range boxes {
-				if n := all[name]; n > 0 {
-					use[session] = n
-				}
-			}
-		}
 	}
 	a.memory.mu.Lock()
 	if a.memory.most == nil {

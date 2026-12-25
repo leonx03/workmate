@@ -47,9 +47,8 @@ func project(t *testing.T, repo string, parts ...string) string {
 	return dir
 }
 
-// hasAll is a computer where the account of three sessions has it all: "here"
-// works in the linked folder, "copy" in a copy of its own, and "box" in the
-// sandbox.
+// hasAll is a computer where the account of two sessions has it all: "here"
+// works in the linked folder, and "copy" in a copy of its own.
 func hasAll(t *testing.T) (a *App, dir string) {
 	a, home := newApp(t)
 	dir = project(t, "me/shop", home, "work")
@@ -57,7 +56,7 @@ func hasAll(t *testing.T) (a *App, dir string) {
 	gitIn(t, dir, "worktree", "add", "-q", "-b", "workmate/abc", copy)
 	a.LinkFolder(dir)
 	let(t, a, all(dir, "o")...)
-	for id, w := range map[string]work{"here": {Place: wire.Direct}, "copy": {Place: wire.Direct, Dir: copy, Branch: "workmate/abc"}, "box": {Place: wire.Sandbox, Box: "/work/shop"}} {
+	for id, w := range map[string]work{"here": {Place: wire.Direct}, "copy": {Place: wire.Direct, Dir: copy, Branch: "workmate/abc"}} {
 		a.works.change(id, func(x *work) { *x = w; x.Folder, x.Account = dir, "o" })
 	}
 	return a, dir
@@ -65,13 +64,14 @@ func hasAll(t *testing.T) (a *App, dir string) {
 
 type expected struct {
 	command string
-	want    []string // go on by themselves, ask first, only in the sandbox
+	want    []string // go on by themselves, ask first
+	also    string
 }
 
 func commands(t *testing.T) (out []expected) {
 	for _, line := range strings.Split(strings.ReplaceAll(modes, "\r\n", "\n"), "\n") {
 		if says, command, ok := strings.Cut(line, " | "); ok && !strings.HasPrefix(line, "#") {
-			out = append(out, expected{command, strings.Fields(says)})
+			out = append(out, expected{command, strings.Fields(says)[:2], says})
 		}
 	}
 	if len(out) < 40 {
@@ -94,7 +94,7 @@ func TestWhoHasItAllGoesOn(t *testing.T) {
 	}
 	for _, x := range commands(t) {
 		command, want := x.command, x.want
-		for session, i := range map[string]int{"here": 0, "copy": 0, "asks": 1, "box": 2} {
+		for session, i := range map[string]int{"here": 0, "copy": 0, "asks": 1} {
 			act := agent.Action{What: wire.Run, Command: command}
 			got := a.decide(session, act)
 			if got != answers[want[i]] {
@@ -103,9 +103,9 @@ func TestWhoHasItAllGoesOn(t *testing.T) {
 			if why := a.why(session, act); session != "asks" && (why == "") != (got == wire.Yes) {
 				t.Errorf("%s: it says %q: %s", session, why, command)
 			}
-			// Only what may go live by itself can be approved for good.
+			// Only a merge or a push to the main branch can be approved for good.
 			offered := a.kindsOf(session, act)
-			if land := want[0] == "asks" && want[2] == "goes"; got == wire.Asks && session != "asks" && land != slices.Equal(offered, []string{"land me/shop"}) || !land && got == wire.Asks && session != "asks" && offered != nil {
+			if land := want[0] == "asks" && strings.Contains(x.also, "land"); got == wire.Asks && session != "asks" && land != slices.Equal(offered, []string{"land me/shop"}) || !land && got == wire.Asks && session != "asks" && offered != nil {
 				t.Errorf("%s: it offers %q: %s", session, offered, command)
 			}
 		}
@@ -130,24 +130,16 @@ func TestTheCommandsUnderEachChoice(t *testing.T) {
 	sessionOf(a, "here", "c", dir, wire.Direct)
 	sessionOf(a, "copy", "c", dir, wire.Direct)
 	a.works.change("copy", func(w *work) { w.Dir, w.Branch = copy, "workmate/abc" })
-	sessionOf(a, "box", "c", dir, wire.Sandbox)
-	for i, mode := range []string{wire.ModeAuto, wire.ModeAsk, wire.ModeSandbox} {
+	for i, mode := range []string{wire.ModeAuto, wire.ModeAsk} {
 		if err := a.SetMode(mode); err != nil {
 			t.Fatal(err)
 		}
 		if mode == wire.ModeAsk { // a person started both
-			let(t, a, wire.Change{Folder: dir, What: wire.Direct, To: wire.Yes}, wire.Change{Folder: dir, Account: "c", What: wire.Who, To: wire.Yes})
+			let(t, a, wire.Change{Folder: dir, Account: "c", What: wire.Who, To: wire.Yes})
 		}
 		for _, x := range commands(t) {
-			want := map[string]string{"here": x.want[i], "copy": x.want[i], "box": x.want[2]}
-			switch mode {
-			case wire.ModeAsk: // the sandbox is as it was before there was a setting
-				want["box"] = "goes"
-			case wire.ModeSandbox: // nothing runs directly on the computer
-				want["here"], want["copy"] = "refused", "refused"
-			}
-			for session, want := range want {
-				if got := runIn(a, session, x.command); got != answers[want] {
+			for _, session := range []string{"here", "copy"} {
+				if got, want := runIn(a, session, x.command), x.want[i]; got != answers[want] {
 					t.Errorf("%s, %s: %s, want %s: %s", mode, session, got, want, x.command)
 				}
 			}
@@ -181,9 +173,6 @@ func TestAPushThatIsNeverAllowed(t *testing.T) {
 		if got := runIn(a, "here", "git commit -m x"); got != wire.Yes {
 			t.Errorf("%q: a commit: %s", mode, got)
 		}
-	}
-	if err := a.SetMode(wire.ModeSandbox); err != nil || runIn(a, "box", "git push") != wire.Yes {
-		t.Error("in the sandbox there is no sign-in to push with, so it goes", err)
 	}
 }
 
@@ -457,34 +446,28 @@ func TestTheFolderOfASessionIsNotOutside(t *testing.T) {
 		}
 		return text
 	}
-	for name, want := range map[string][4]string{ // read_outside in the sandbox; and directly read_outside, reading and writing
-		"plain": {"goes", "goes", "goes", "goes"}, "ignored": {"goes", "goes", "goes", "goes"}, "elsewhere": {"asks", "goes", "goes", "goes"}, "beside it": {"asks", "goes", "goes", "goes"}, "through a link": {"asks", "goes", "goes", "goes"},
-		"asks": {"asks", "asks", "refused", "asks"}, "refuses": {"refused", "refused", "refused", "refused"}, "refuses elsewhere": {"refused", "refused", "refused", "refused"}, "a sign-in": {"refused", "refused", "refused", "refused"},
+	for name, want := range map[string][3]string{ // read_outside, reading and writing
+		"plain": {"goes", "goes", "goes"}, "ignored": {"goes", "goes", "goes"}, "elsewhere": {"goes", "goes", "goes"}, "beside it": {"goes", "goes", "goes"}, "through a link": {"goes", "goes", "goes"},
+		"asks": {"asks", "refused", "asks"}, "refuses": {"refused", "refused", "refused"}, "refuses elsewhere": {"refused", "refused", "refused"}, "a sign-in": {"refused", "refused", "refused"},
 	} {
 		path := files[name]
 		if path == "" {
 			continue
 		}
-		if got := reads("box", path); got != want[0] {
-			t.Errorf("the sandbox reads %s: %s, want %s", name, got, want[0])
-		}
 		for _, s := range []string{"here", "copy"} {
-			if got := reads(s, path); got != want[1] {
-				t.Errorf("%s: read_outside of %s: %s, want %s", s, name, got, want[1])
+			if got := reads(s, path); got != want[0] {
+				t.Errorf("%s: read_outside of %s: %s, want %s", s, name, got, want[0])
 			}
 			for i, what := range []string{"Read", wire.Write} {
-				if got := a.decide(s, agent.Action{What: what, Paths: []string{filepath.FromSlash(path)}}); got != answers[want[2+i]] {
-					t.Errorf("%s: %s of %s: %s, want %s", s, what, name, got, want[2+i])
+				if got := a.decide(s, agent.Action{What: what, Paths: []string{filepath.FromSlash(path)}}); got != answers[want[1+i]] {
+					t.Errorf("%s: %s of %s: %s, want %s", s, what, name, got, want[1+i])
 				}
 			}
 		}
 	}
-	if w := a.works.get("box"); w.Out != "" || len(w.Reads) > 0 {
-		t.Errorf("that counts as leaving: %+v", w)
-	}
 	// A place with sign-ins in the linked folder itself is closed too.
 	a.keep(func(c *Config) { c.Accounts[0].Dir = folder(t, dir, "seat") })
-	if got := reads("box", put1(t, filepath.Join(dir, "seat", "x.txt"), "plum")); got != "refused" {
+	if got := reads("here", put1(t, filepath.Join(dir, "seat", "x.txt"), "plum")); got != "refused" {
 		t.Errorf("a sign-in in the folder: %s", got)
 	}
 	if got := a.decide("copy", agent.Action{What: wire.Write, Paths: []string{filepath.Join(dir, "seat", "x.txt")}}); got != wire.No {
@@ -539,7 +522,7 @@ func TestWithoutOnePartItAsks(t *testing.T) {
 		"direct work":    {wire.Change{Folder: dir, What: wire.Direct, To: wire.No}, wire.No},
 	} {
 		let(t, a, all(dir, "o")...)
-		if !a.hasAll(a.works.get("box")) {
+		if !a.free(a.works.get("here")) {
 			t.Fatal("it does not have it all")
 		}
 		let(t, a, x.off)
@@ -548,23 +531,16 @@ func TestWithoutOnePartItAsks(t *testing.T) {
 				t.Errorf("without %s: %s, want %s: %s", name, got, x.want, c)
 			}
 		}
-		if a.hasAll(a.works.get("box")) {
+		if a.free(a.works.get("here")) {
 			t.Errorf("without %s it still has it all", name)
-		}
-		in, _ := json.Marshal(map[string]string{"path": filepath.FromSlash(secret), "reason": "x"})
-		if got := a.call("box", "read_outside", in); got.OK {
-			t.Errorf("without %s the sandbox reads the folder: %s", name, got.Text)
-		}
-		if got := runIn(a, "box", "npm publish"); got == wire.Asks && x.off.What != wire.Run && x.off.What != wire.Write && name != "auto mode" {
-			t.Errorf("without %s the sandbox asks for a release", name)
 		}
 	}
 	// A model that came later asks first, so it does not have it all.
 	let(t, a, all(dir, "o")...)
 	a.keep(func(c *Config) { c.Folders[0].Known = map[string][]string{"o": {"m-1"}} })
-	a.works.change("box", func(w *work) { w.Real = "m-2" })
+	a.works.change("here", func(w *work) { w.Real = "m-2" })
 	in, _ := json.Marshal(map[string]string{"path": filepath.FromSlash(secret), "reason": "x"})
-	if got := a.call("box", "read_outside", in); got.OK {
+	if got := a.call("here", "read_outside", in); got.OK {
 		t.Errorf("a model that came later reads the folder: %s", got.Text)
 	}
 }
@@ -620,12 +596,10 @@ func TestTheMergeToolGoesByTheProject(t *testing.T) {
 		if where, sha = x.in, "abc"; x.moves {
 			sha = "moves"
 		}
-		for _, s := range []string{"here", "box"} {
-			merged, looks = 0, 0
-			text, ok := a.merge(s, json.RawMessage(`{"repo":"me/shop","number":7}`))
-			if goes := x.says == "Merged"; !strings.Contains(text, x.says) || ok != goes || (merged == 1) != goes {
-				t.Errorf("%s, %s: %s, merged %d", x.what, s, text, merged)
-			}
+		merged, looks = 0, 0
+		text, ok := a.merge("here", json.RawMessage(`{"repo":"me/shop","number":7}`))
+		if goes := x.says == "Merged"; !strings.Contains(text, x.says) || ok != goes || (merged == 1) != goes {
+			t.Errorf("%s: %s, merged %d", x.what, text, merged)
 		}
 	}
 }

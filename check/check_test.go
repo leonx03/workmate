@@ -163,7 +163,7 @@ func (w *world) startApp(unlinked ...<-chan struct{}) {
 // before each change.
 func (w *world) letIn(account string) {
 	w.t.Helper()
-	list := []wire.Change{{What: wire.Direct, To: wire.Yes}, {What: wire.Sandbox, To: wire.No}, {Account: account, What: wire.Who, To: wire.Yes}, {Account: account, What: wire.Write, To: wire.Asks}}
+	list := []wire.Change{{What: wire.Direct, To: wire.Yes}, {Account: account, What: wire.Who, To: wire.Yes}, {Account: account, What: wire.Write, To: wire.Asks}}
 	for i := range list {
 		list[i].Folder = w.folder
 	}

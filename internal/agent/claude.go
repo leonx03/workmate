@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -19,12 +18,6 @@ func claudeArgs(j Job) []string {
 	conversation, model, effort := j.Conversation, j.Model, j.Effort
 	off := "AskUserQuestion,EnterPlanMode,EnterWorktree,CronCreate"
 	tools := `{"mcpServers":{"workmate":{"type":"sdk","name":"workmate"}}}`
-	if j.Box != nil {
-		// These run as the agent itself, so a link to its sign-in must not work.
-		// Pages it fetches itself would go around the wall.
-		off += ",WebFetch,Read(/" + box.Login + "/**),Edit(/" + box.Login + "/**),Read(//proc/**),Edit(//proc/**)"
-		tools = box.MCP
-	}
 	if j.Account.Kind == wire.Own {
 		// It gets all tools from the start; see accountEnv. These have no use
 		// here or need the server of Anthropic, and take thousands of tokens.
@@ -116,10 +109,8 @@ const where = "where"
 func (c *claude) begin(t turn) error {
 	if !c.greeted {
 		c.greeted = true
-		first := map[string]any{"subtype": "initialize", "sdkMcpServers": []string{"workmate"}, "appendSystemPrompt": c.brief}
-		if c.r.box == nil {
-			first["hooks"] = map[string]any{"PreToolUse": []any{map[string]any{"matcher": "Bash|PowerShell|Monitor", "hookCallbackIds": []string{where}}}}
-		}
+		first := map[string]any{"subtype": "initialize", "sdkMcpServers": []string{"workmate"}, "appendSystemPrompt": c.brief,
+			"hooks": map[string]any{"PreToolUse": []any{map[string]any{"matcher": "Bash|PowerShell|Monitor", "hookCallbackIds": []string{where}}}}}
 		if err := c.control(first); err != nil {
 			return err
 		}
@@ -400,11 +391,9 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 		} else if may == wire.No && act.What == wire.Run {
 			why = r.why(act)
 		}
-		if r.box == nil {
-			for _, p := range act.Paths { // a link looks like something in the folder
-				if real, err := filepath.EvalSymlinks(p); err == nil && real != p {
-					detail += "\nthis is really: " + real
-				}
+		for _, p := range act.Paths { // a link looks like something in the folder
+			if real, err := filepath.EvalSymlinks(p); err == nil && real != p {
+				detail += "\nthis is really: " + real
 			}
 		}
 	}

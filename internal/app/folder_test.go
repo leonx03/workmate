@@ -40,7 +40,7 @@ func linkTo(t *testing.T, a *App, dir string, folders http.HandlerFunc, missing 
 	t.Cleanup(srv.Close)
 	t.Cleanup(srv.CloseClientConnections)
 	a.keep(func(c *Config) {
-		c.Server, c.Folders = strings.TrimPrefix(srv.URL, "http://"), []wire.Folder{{Path: dir, Sandbox: true}}
+		c.Server, c.Folders = strings.TrimPrefix(srv.URL, "http://"), []wire.Folder{{Path: dir, Direct: true}}
 	})
 	done := make(chan struct{})
 	go func() { a.connect(t.Context(), t.Context()); close(done) }()

@@ -38,8 +38,8 @@ func TestASkillOfTheSession(t *testing.T) {
 	if err := a.giveFiles("s", map[string]string{"ship/go.sh": "x", "ship/SKILL.md": "x"}); err != nil {
 		t.Fatal(err)
 	}
-	at := slash(a.skillsAt("s", wire.Direct), "ship")
-	other := put1(t, filepath.Join(a.skillsAt("s2", wire.Direct), "ship", "go.sh"), "x")
+	at := slash(a.skillsAt("s"), "ship")
+	other := put1(t, filepath.Join(a.skillsAt("s2"), "ship", "go.sh"), "x")
 	key := put1(t, filepath.Join(a.opt.Dir, "key"), "x")
 	for _, c := range []string{
 		"bash " + at + "/go.sh a b", `node "` + at + `/go.sh"`, "sh " + at + "/go.sh", "python " + at + "/go.sh", "python3 " + at + "/go.sh a", at + "/go.sh", "cat '" + at + "/SKILL.md' | head -5", "ls " + at, "cd build~1 && bash " + at + "/go.sh 2>&1 | tail -5",
@@ -166,7 +166,7 @@ func TestItsOwnFilesLoosenNothingElse(t *testing.T) {
 	if err := a.giveFiles("s", map[string]string{"ship/go.sh": "x"}); err != nil {
 		t.Fatal(err)
 	}
-	file := slash(a.skillsAt("s", wire.Direct), "ship", "go.sh")
+	file := slash(a.skillsAt("s"), "ship", "go.sh")
 	check := func(mode string, all bool) {
 		t.Helper()
 		for _, c := range []string{"gh pr merge 3", "gh pr view 3 --json mergedAt", `gh pr create --title "a merge"`, "rm x", "rm -rf build", "rm -rf /opt/x", "rm -rf $x", "find . -delete", "ls | xargs rm", "git clean -fd", "git reset --hard", "Remove-Item x"} {
@@ -205,7 +205,7 @@ func TestOnlyPlainCommandsUseItsOwnFiles(t *testing.T) {
 	if err := a.giveFiles("s", map[string]string{"ship/go.sh": "x", "ship/SKILL.md": "x"}); err != nil {
 		t.Fatal(err)
 	}
-	ship := slash(a.skillsAt("s", wire.Direct), "ship")
+	ship := slash(a.skillsAt("s"), "ship")
 	file := ship + "/go.sh"
 	fill := func(c string) string {
 		return regexp.MustCompile(`\b(F|SHIP)\b`).ReplaceAllStringFunc(c, func(name string) string { return map[string]string{"F": file, "SHIP": ship}[name] })
@@ -253,7 +253,7 @@ func TestReadersHaveFewOptions(t *testing.T) {
 	if err := a.giveFiles("s", map[string]string{"ship/go.sh": "x"}); err != nil {
 		t.Fatal(err)
 	}
-	file := slash(a.skillsAt("s", wire.Direct), "ship", "go.sh")
+	file := slash(a.skillsAt("s"), "ship", "go.sh")
 	try := func(power bool, command, want string) {
 		t.Helper()
 		if got := a.decide("s", agent.Action{What: wire.Run, Command: command, Power: power}); got != want {
@@ -318,7 +318,7 @@ func TestItsOwnFilesAreNoLinks(t *testing.T) {
 	}
 	shut := folder(t, a.opt.Dir, "shut")
 	put1(t, filepath.Join(shut, "ship", "go.sh"), "x")
-	dir := a.skillsAt("s", wire.Direct)
+	dir := a.skillsAt("s")
 	asks := func(what, path string) {
 		t.Helper()
 		act := agent.Action{What: "Read", Paths: []string{path}}

@@ -1,15 +1,10 @@
 package app
 
 import (
-	"context"
-	"io"
 	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/leonx03/workmate/internal/agent"
-	"github.com/leonx03/workmate/internal/github"
 	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
@@ -63,7 +58,7 @@ func TestAutoModeStaysOn(t *testing.T) {
 	for _, c := range []wire.Change{
 		{Folder: outer, Account: "o", What: wire.Net, To: wire.Yes}, {Folder: outer, Account: "o", What: wire.Push, To: wire.No},
 		{Folder: outer, Account: "o", What: wire.Who, To: wire.Yes},
-		{Folder: outer, Account: "c", What: wire.Who, To: wire.No}, {Folder: outer, What: wire.VPN, To: wire.No},
+		{Folder: outer, Account: "c", What: wire.Who, To: wire.No},
 		always(outer, "run git fetch", wire.Yes), always(outer, "run git fetch", wire.No),
 	} {
 		if err := a.Change("me", true, true, c); err != nil {
@@ -142,48 +137,6 @@ func TestOnlyAPersonHereSwitchesAutoModeOn(t *testing.T) {
 	if got := a.decide("s", agent.Action{What: wire.Run, Command: "ls"}); got != wire.No {
 		t.Errorf("never became %s", got)
 	}
-}
-
-// Auto mode answers no right that is on ask, also not for a change at GitHub
-// from the sandbox. With yes for all four it does, but not for deleting. This is
-// what TestSandbox in check does with Docker.
-func TestAutoModeAtGitHub(t *testing.T) {
-	a, home := newApp(t)
-	dir := project(t, "me/shop", home, "work")
-	a.LinkFolder(dir)
-	sent := 0
-	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { sent++; io.WriteString(w, `{}`) }))
-	defer hub.Close()
-	a.opt.GitHub = &github.Client{URL: hub.URL, Token: func(context.Context) (string, error) { return "x", nil }}
-	a.works.change("s", func(w *work) { *w = work{Folder: dir, Account: "o", Place: wire.Sandbox, Box: "/work/shop"} })
-	check := func(when, method, path string, want bool) { // nobody is there to answer, so what asks is refused
-		t.Helper()
-		was, w := sent, httptest.NewRecorder()
-		a.gitHub("s", w, httptest.NewRequest(method, "http://api.github.com/repos/me/shop"+path, strings.NewReader(`{"title":"Other","body":"x"}`)))
-		if goes := sent > was; goes != want || !goes && !strings.Contains(w.Body.String(), "Nobody could be asked") {
-			t.Errorf("%s: %s %s goes on: %v, %s", when, method, path, goes, w.Body)
-		}
-	}
-	set := func(what, to string) {
-		t.Helper()
-		let(t, a, wire.Change{Folder: dir, Account: "o", What: what, To: to})
-	}
-	set(wire.Net, wire.Asks)
-	let(t, a, always(dir, kinds.Auto, wire.Yes))
-	check("the internet and pushing ask", "PATCH", "/issues/1", false)
-	set(wire.Push, wire.Yes)
-	check("the internet asks", "POST", "/issues/1/comments", false)
-	set(wire.Net, wire.Yes)
-	for _, what := range []string{wire.Write, wire.Run, wire.Net, wire.Push} {
-		check("all on yes", "PATCH", "/issues/1", true)
-		check("all on yes", "POST", "/issues/1/comments", true)
-		check("all on yes", "DELETE", "/git/refs/heads/old", false)
-		set(what, wire.Asks)
-		check(what+" asks", "POST", "/issues/1/comments", false)
-		set(what, wire.Yes)
-	}
-	let(t, a, always(dir, kinds.Auto, wire.No))
-	check("without auto mode", "POST", "/issues/1/comments", false)
 }
 
 // A no from a phone arrives for each right, also for the last one that asked in

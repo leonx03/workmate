@@ -50,7 +50,7 @@ func TestTheServerKeepsTheNewestRules(t *testing.T) {
 	}
 	defer a.outbox.file.Close()
 	a.setLink(Linked)
-	shop := wire.Folder{Path: filepath.Join(dir, "shop"), Sandbox: true}
+	shop := wire.Folder{Path: filepath.Join(dir, "shop"), Direct: true}
 	a.keep(func(c *Config) { c.Folders = []wire.Folder{shop} })
 	var wg sync.WaitGroup
 	wg.Go(func() { a.tellFolders(t.Context()) })

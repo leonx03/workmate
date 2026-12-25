@@ -30,7 +30,7 @@ var (
 )
 
 func work(change func(*wire.Folder)) wire.Folder {
-	f := wire.Folder{Path: "/w", Root: true, Sandbox: true, Direct: true, Who: map[string]wire.Rule{"a": every}, Always: map[string][]string{"a": {kinds.Any, kinds.Auto}}}
+	f := wire.Folder{Path: "/w", Root: true, Direct: true, Who: map[string]wire.Rule{"a": every}, Always: map[string][]string{"a": {kinds.Any, kinds.Auto}}}
 	if change != nil {
 		change(&f)
 	}
@@ -41,7 +41,7 @@ func work(change func(*wire.Folder)) wire.Folder {
 // table in the plan.
 func TestTheStart(t *testing.T) {
 	inner := func(r wire.Rule, always ...string) wire.Folder {
-		return wire.Folder{Path: "/w/in", Sandbox: true, Direct: true, Who: map[string]wire.Rule{"a": r}, Always: map[string][]string{"a": always}}
+		return wire.Folder{Path: "/w/in", Direct: true, Who: map[string]wire.Rule{"a": r}, Always: map[string][]string{"a": always}}
 	}
 	for name, x := range map[string]struct {
 		list []wire.Folder
@@ -61,13 +61,13 @@ func TestTheStart(t *testing.T) {
 		"commands ask in a folder in W": {list: []wire.Folder{work(nil), inner(rule("", wire.Yes, wire.Asks, wire.Yes, wire.Yes), kinds.Any, kinds.Auto)},
 			mode: wire.ModeAuto, set: []map[string][]string{{"b": {"account", "write", "run", "net", "push"}, "c": {"account", "write", "run", "net", "push"}, "own": {"account", "write", "run", "net", "push"}}, {"a": {"run"}}}, goes: map[string]bool{"a /w": true, "a /w/in": false}},
 		"a has auto mode without all commands": {list: []wire.Folder{work(func(f *wire.Folder) { f.Always["a"] = []string{kinds.Auto} })},
-			mode: wire.ModeAsk, set: []map[string][]string{{"": {"place", "sandbox", "direct"}, "a": {"account", "net", "push"}}}, goes: map[string]bool{"a /w": false}},
+			mode: wire.ModeAsk, set: []map[string][]string{{"a": {"account", "net", "push"}}}, goes: map[string]bool{"a /w": false}},
 		"pushing asks": {list: []wire.Folder{work(func(f *wire.Folder) { f.Who["a"] = rule("", wire.Yes, wire.Yes, wire.Yes, wire.Asks) })},
-			mode: wire.ModeAsk, set: []map[string][]string{{"": {"place", "sandbox", "direct"}, "a": {"account", "net"}}}, goes: map[string]bool{"a /w": false}},
-		"a has it all only in a folder in W": {list: []wire.Folder{{Path: "/w", Root: true, Sandbox: true}, inner(every, kinds.Any, kinds.Auto)},
-			mode: wire.ModeAsk, set: []map[string][]string{noRule, {"": {"place", "sandbox", "direct"}, "a": {"account", "net", "push", "auto"}}}, goes: map[string]bool{"a /w": false, "a /w/in": true}},
-		"nobody set anything": {list: []wire.Folder{{Path: "/w", Root: true, Sandbox: true, Who: map[string]wire.Rule{"own": first}}, {Path: "/w/in", Sandbox: true}},
-			mode: wire.ModeAsk, set: []map[string][]string{noRule, noRule}},
+			mode: wire.ModeAsk, set: []map[string][]string{{"a": {"account", "net"}}}, goes: map[string]bool{"a /w": false}},
+		"a has it all only in a folder in W": {list: []wire.Folder{{Path: "/w", Root: true}, inner(every, kinds.Any, kinds.Auto)},
+			mode: wire.ModeAsk, set: []map[string][]string{{"": {"place"}}, {"": {"place", "direct"}, "a": {"account", "net", "push", "auto"}}}, goes: map[string]bool{"a /w": false, "a /w/in": true}},
+		"nobody set anything": {list: []wire.Folder{{Path: "/w", Root: true, Who: map[string]wire.Rule{"own": first}}, {Path: "/w/in"}},
+			mode: wire.ModeAsk, set: []map[string][]string{{"": {"place"}}, {}}},
 		"without a work folder the outermost one counts": {list: []wire.Folder{work(func(f *wire.Folder) { f.Root = false })}, mode: wire.ModeAuto},
 		"nothing is linked": {mode: wire.ModeAsk},
 	} {
@@ -100,7 +100,7 @@ func TestTheStart(t *testing.T) {
 // Who asked first, or was not set, still asks before it begins.
 func TestWhoAskedStillAsks(t *testing.T) {
 	_, now := Settle([]wire.Folder{work(func(f *wire.Folder) { f.Who["b"] = rule(wire.Asks, wire.Yes, wire.Yes, wire.Yes, wire.Yes) })}, setting("", false))
-	for _, mode := range []string{wire.ModeAuto, wire.ModeAsk, wire.ModeSandbox} {
+	for _, mode := range []string{wire.ModeAuto, wire.ModeAsk} {
 		list := Fill(now, setting(mode, true))
 		for id, want := range map[string]string{"a": wire.Yes, "b": wire.Asks, "c": wire.Asks} {
 			if got := Level(&list[0], id, "m"); mode != wire.ModeAsk && got != want {
@@ -116,13 +116,13 @@ func TestWhatTheSettingGives(t *testing.T) {
 		direct, use, files, net string
 		goes                    bool
 	}{
-		wire.ModeAuto: {wire.Yes, wire.Yes, wire.Yes, wire.Yes, true}, wire.ModeAsk: {wire.No, wire.Asks, wire.Yes, wire.Asks, false}, wire.ModeSandbox: {wire.No, wire.Yes, wire.Yes, wire.Yes, false},
-		"": {wire.No, wire.Asks, wire.Yes, wire.Asks, false}, "something new": {wire.No, wire.Asks, wire.Yes, wire.Asks, false},
+		wire.ModeAuto: {wire.Yes, wire.Yes, wire.Yes, wire.Yes, true}, wire.ModeAsk: {wire.Yes, wire.Asks, wire.Yes, wire.Asks, false},
+		"": {wire.Yes, wire.Asks, wire.Yes, wire.Asks, false}, "something new": {wire.Yes, wire.Asks, wire.Yes, wire.Asks, false},
 	} {
-		list := Fill([]wire.Folder{{Path: "/w", Sandbox: true, Known: map[string][]string{"a": {"old"}}}, {Path: "/"}}, setting(mode, true))
+		list := Fill([]wire.Folder{{Path: "/w", Known: map[string][]string{"a": {"old"}}}, {Path: "/"}}, setting(mode, true))
 		f := &list[0]
 		r := Of(f, "a")
-		if !f.Sandbox || yesNo(f.Direct) != want.direct || use(r) != want.use || r.Write != want.files || r.Run != want.files || r.Net != want.net || r.Push != want.net || GoesOn(f, "a") != want.goes || len(f.Always[""]) > 0 || f.Set != nil {
+		if yesNo(f.Direct) != want.direct || use(r) != want.use || r.Write != want.files || r.Run != want.files || r.Net != want.net || r.Push != want.net || GoesOn(f, "a") != want.goes || len(f.Always[""]) > 0 || f.Set != nil {
 			t.Errorf("%q gives %+v", mode, f)
 		}
 		if got := Level(f, "a", "new"); got != want.use {
@@ -133,7 +133,7 @@ func TestWhatTheSettingGives(t *testing.T) {
 		}
 	}
 	// Before the click a folder stays as it is, and an account that is new asks.
-	was := []wire.Folder{{Path: "/w", Sandbox: true, Who: map[string]wire.Rule{"a": first}}}
+	was := []wire.Folder{{Path: "/w", Who: map[string]wire.Rule{"a": first}}}
 	if now := Fill(was, setting(wire.ModeAuto, false)); !Same(was, now) {
 		t.Errorf("before the click: %+v", now)
 	}
@@ -209,10 +209,10 @@ func TestTakingARuleAway(t *testing.T) {
 // With the switch on everybody may ask for the desktop, also who comes later,
 // but not where a person set never. That stays when the switch goes off and on.
 func TestTheDesktopFollowsItsSwitch(t *testing.T) {
-	for _, mode := range []string{wire.ModeAuto, wire.ModeAsk, wire.ModeSandbox} {
+	for _, mode := range []string{wire.ModeAuto, wire.ModeAsk} {
 		for _, chosen := range []bool{true, false} {
 			s := setting(mode, chosen)
-			list := Fill([]wire.Folder{{Path: "/w", Sandbox: true}, {Path: "/w/never", Sandbox: true}, {Path: "/w/never/in", Sandbox: true}}, s)
+			list := Fill([]wire.Folder{{Path: "/w"}, {Path: "/w/never"}, {Path: "/w/never/in"}}, s)
 			is := func(when, account string, want ...string) {
 				t.Helper()
 				list = Fill(list, s)
@@ -257,7 +257,7 @@ func TestTheDesktopFollowsItsSwitch(t *testing.T) {
 // With the switch off no setting gives the desktop to anybody. What a person set
 // follows in the folders in it, and taking it away takes it from all of them.
 func TestTheDesktopIsARuleOfAFolder(t *testing.T) {
-	for _, mode := range []string{wire.ModeAuto, wire.ModeAsk, wire.ModeSandbox} {
+	for _, mode := range []string{wire.ModeAuto, wire.ModeAsk} {
 		s := setting(mode, true)
 		list := Fill([]wire.Folder{{Path: "/w"}, {Path: "/w/in"}, {Path: "/w/own"}}, s)
 		step := func(folder, to string, more bool, want ...string) {
@@ -296,14 +296,14 @@ func TestTheDesktopIsARuleOfAFolder(t *testing.T) {
 func TestAFolderForSomeAccounts(t *testing.T) {
 	only := func(root bool) []wire.Folder {
 		w := work(func(f *wire.Folder) { f.Root = root })
-		return []wire.Folder{w, {Path: "/w/p", Sandbox: true, Direct: true, Who: map[string]wire.Rule{"a": every, "b": {Use: wire.No}, "c": {Use: wire.No}, "own": {Use: wire.No}}, Always: hasIt}}
+		return []wire.Folder{w, {Path: "/w/p", Direct: true, Who: map[string]wire.Rule{"a": every, "b": {Use: wire.No}, "c": {Use: wire.No}, "own": {Use: wire.No}}, Always: hasIt}}
 	}
 	for _, root := range []bool{true, false} {
 		_, now := Settle(only(root), setting("", false))
 		if !Marked(&now[1], "", wire.Others) || Marked(&now[0], "", wire.Others) {
 			t.Fatalf("the marks: %v and %v", now[0].Set, now[1].Set)
 		}
-		for _, mode := range []string{wire.ModeAuto, wire.ModeAsk, wire.ModeSandbox} {
+		for _, mode := range []string{wire.ModeAuto, wire.ModeAsk} {
 			for _, chosen := range []bool{false, true} {
 				s := setting(mode, chosen)
 				s.Accounts["later"] = false
@@ -337,7 +337,6 @@ func made(r *rand.Rand, s Setting) []wire.Folder {
 			continue
 		}
 		f := wire.Folder{Path: p, Direct: r.IntN(3) > 0, Local: r.IntN(8) == 0, Who: map[string]wire.Rule{}, Models: map[string]map[string]string{}, Known: map[string][]string{}, Always: map[string][]string{}}
-		f.Sandbox = !f.Direct || r.IntN(4) > 0
 		for id := range s.Accounts {
 			switch r.IntN(5) {
 			case 0:
@@ -398,7 +397,7 @@ func TestNobodyGetsMoreByTheStart(t *testing.T) {
 		if more := gained(was, now, s); more != "" {
 			t.Fatalf("%d: %s:\n%s\n%s", i, more, shown(was), shown(now))
 		}
-		for _, mode := range []string{wire.ModeAuto, wire.ModeAsk, wire.ModeSandbox, wire.ModeAuto} {
+		for _, mode := range []string{wire.ModeAuto, wire.ModeAsk, wire.ModeAuto} {
 			now = Fill(now, setting(mode, true))
 			if more := opened(was, now, s); more != "" {
 				t.Fatalf("%d: under %s: %s:\n%s\n%s", i, mode, more, shown(was), shown(now))
@@ -421,7 +420,7 @@ func before(f *wire.Folder, id, what string) bool {
 func gained(was, now []wire.Folder, s Setting) string {
 	for i := range now {
 		old, f := &was[i], &now[i]
-		if f.Direct && !old.Direct || f.Sandbox && !old.Sandbox || old.Local && !f.Local {
+		if f.Direct && !old.Direct || old.Local && !f.Local {
 			return "a place in " + f.Path
 		}
 		for id := range s.Accounts {
@@ -457,6 +456,9 @@ func opened(was, now []wire.Folder, s Setting) string {
 		if old.Local && !f.Local {
 			return "it goes to GitHub: " + f.Path
 		}
+		if f.Direct && !old.Direct {
+			return "work in " + f.Path
+		}
 		for id := range s.Accounts {
 			for _, what := range []string{wire.Who, wire.Write, wire.Run, wire.Net, wire.Push} {
 				if a := level(old, id, what); a == wire.No && level(f, id, what) != wire.No {
@@ -477,14 +479,13 @@ func opened(was, now []wire.Folder, s Setting) string {
 // An older server or app reads the list as it was, as all that counts is in it.
 func TestAnOlderReaderKnowsTheList(t *testing.T) {
 	type older struct {
-		Path    string                       `json:"path"`
-		Sandbox bool                         `json:"sandbox"`
-		Direct  bool                         `json:"direct"`
-		Who     map[string]wire.Rule         `json:"who"`
-		Models  map[string]map[string]string `json:"models"`
-		Always  map[string][]string          `json:"always"`
+		Path   string                       `json:"path"`
+		Direct bool                         `json:"direct"`
+		Who    map[string]wire.Rule         `json:"who"`
+		Models map[string]map[string]string `json:"models"`
+		Always map[string][]string          `json:"always"`
 	}
-	_, now := Settle([]wire.Folder{work(func(f *wire.Folder) { f.Who["b"] = wire.Rule{Use: wire.No} }), {Path: "/w/in", Sandbox: true}}, setting("", false))
+	_, now := Settle([]wire.Folder{work(func(f *wire.Folder) { f.Who["b"] = wire.Rule{Use: wire.No} }), {Path: "/w/in"}}, setting("", false))
 	now = Fill(now, setting(wire.ModeAuto, true))
 	b, err := json.Marshal(now)
 	if err != nil {
@@ -495,7 +496,7 @@ func TestAnOlderReaderKnowsTheList(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, x := range old {
-		f := wire.Folder{Path: x.Path, Sandbox: x.Sandbox, Direct: x.Direct, Who: x.Who, Models: x.Models, Always: x.Always}
+		f := wire.Folder{Path: x.Path, Direct: x.Direct, Who: x.Who, Models: x.Models, Always: x.Always}
 		for _, id := range []string{"a", "b", "c", "own"} {
 			for _, what := range marks {
 				if level(&f, id, what) != level(&now[i], id, what) {
@@ -506,7 +507,7 @@ func TestAnOlderReaderKnowsTheList(t *testing.T) {
 				t.Errorf("%s: %s is not in the list", x.Path, id)
 			}
 		}
-		if f.Direct != now[i].Direct || f.Sandbox != now[i].Sandbox {
+		if f.Direct != now[i].Direct {
 			t.Errorf("the places of %s", x.Path)
 		}
 	}
@@ -543,7 +544,7 @@ func TestANoFromElsewhereArrives(t *testing.T) {
 		mode, list := Settle(made(r, s), s)
 		s.Mode = mode
 		if i%4 > 0 {
-			s = setting([]string{wire.ModeAuto, wire.ModeAsk, wire.ModeSandbox}[i%4-1], true)
+			s = setting([]string{wire.ModeAuto, wire.ModeAsk}[i%2], true)
 			list = Fill(list, s)
 		}
 		if len(list) == 0 {
@@ -584,12 +585,45 @@ func TestANoFromElsewhereArrives(t *testing.T) {
 
 // A level that is not known counts as no, and is no more than itself.
 func TestALevelThatIsNotKnown(t *testing.T) {
-	odd := []wire.Folder{{Path: "/w", Sandbox: true, Who: map[string]wire.Rule{"a": {Net: "sometimes"}, "b": every}}}
+	odd := []wire.Folder{{Path: "/w", Who: map[string]wire.Rule{"a": {Net: "sometimes"}, "b": every}}}
 	no, _, err := Apply(odd, wire.Change{Folder: "/w", Account: "b", What: wire.Who, To: wire.No})
 	if err != nil || Wider(odd, odd) || Wider(odd, no) {
 		t.Errorf("a no for another account counts as more: %v", err)
 	}
 	if yes, _, _ := Apply(odd, wire.Change{Folder: "/w", Account: "a", What: wire.Net, To: wire.Yes}); !Wider(odd, yes) {
 		t.Error("a yes does not count as more")
+	}
+}
+
+// Where agents could only work in the sandbox nobody works without a wall, until a
+// person opens the folder: not under any setting, and not in a folder inside it.
+func TestWithoutTheSandboxNobodyGetsMore(t *testing.T) {
+	var list []wire.Folder // as an app from when there was a sandbox wrote it
+	if err := json.Unmarshal([]byte(`[{"path":"/w","sandbox":true,"direct":false},{"path":"/w/in","sandbox":true,"direct":false},{"path":"/w/open","sandbox":true,"direct":true},
+		{"path":"/x","sandbox":true,"direct":false,"set":{"":["place","sandbox"]}},{"path":"/only","sandbox":true,"direct":false,"set":{"":["place","sandbox","direct"]}},
+		{"path":"/y","sandbox":true,"direct":true,"set":{"":["place","sandbox","direct"]},"always":{"a":["back","reach example.com","issues me/x","site example.com"]}}]`), &list); err != nil {
+		t.Fatal(err)
+	}
+	now := Unbox(list)
+	if again := Unbox(now); !Same(now, again) {
+		t.Errorf("a second time changes it:\n%s\n%s", shown(now), shown(again))
+	}
+	for _, mode := range []string{wire.ModeAuto, wire.ModeAsk} {
+		for _, chosen := range []bool{false, true} {
+			s := setting(mode, chosen)
+			got := Fill(now, s)
+			for i, f := range got {
+				if f.Direct != list[i].Direct || slices.Contains(f.Set[""], "sandbox") {
+					t.Errorf("%s, confirmed %v: %s", mode, chosen, shown(got[i:i+1]))
+				}
+			}
+			if !slices.Equal(got[5].Always["a"], []string{"site example.com"}) && mode == wire.ModeAsk {
+				t.Errorf("what is still approved: %q", got[5].Always["a"])
+			}
+			open, wider, err := Apply(got, wire.Change{Folder: "/w", What: wire.Direct, To: wire.Yes})
+			if open = Fill(open, s); err != nil || !wider || !Find(open, "/w").Direct || Find(open, "/w/in").Direct {
+				t.Errorf("after a person opened it: %v %v\n%s", wider, err, shown(open))
+			}
+		}
 	}
 }

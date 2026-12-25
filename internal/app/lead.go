@@ -49,7 +49,6 @@ var (
 				"account": text("Name of the account. Leave out for the account of this session."),
 				"model":   text("Name of the model, as show_sessions gives it. Leave out for the model of this session."),
 				"effort":  text("How hard the model thinks, as show_sessions gives it. Leave out for the effort of this session or, if you name a model, for the usual level of that model."),
-				"place":   map[string]any{"type": "string", "enum": []string{wire.Sandbox, wire.Direct}, "description": "Where it works: in the sandbox, or directly on the computer. If the task needs one of the two, name it. If you leave it out, it is the place of this session if the folder has that; an older server takes the sandbox."},
 			})},
 		{Name: "read_session", Description: "Gives how a session is now, and what its agent said since the last message that it got, with the reason if it stopped on an error. Of a long answer you get the end.", Input: input([]string{"session"}, oneSession)},
 		{Name: "message_session", Description: "Gives a session that is finished a next message. You get a message when it is finished again.",
@@ -139,8 +138,8 @@ func (a *App) lead(session, tool string, in json.RawMessage) (string, bool) {
 		return "unknown tool", false
 	}
 	var q struct {
-		Session, Task, Text, Title, Folder, Skill, Account, Model, Effort, Place, Role string
-		Tasks                                                                          []wire.Task
+		Session, Task, Text, Title, Folder, Skill, Account, Model, Effort, Role string
+		Tasks                                                                   []wire.Task
 	}
 	if err := json.Unmarshal(in, &q); err != nil {
 		return "unreadable input", false
@@ -152,7 +151,7 @@ func (a *App) lead(session, tool string, in json.RawMessage) (string, bool) {
 		do = "manage" // an older server does not know this, and so starts nothing
 	}
 	ask := wire.Lead{Session: session, Do: do, To: q.Session, Text: q.Text + q.Task, Title: q.Title, Folder: q.Folder, Skill: q.Skill,
-		Account: q.Account, Model: q.Model, Effort: q.Effort, Place: q.Place, Tasks: q.Tasks}
+		Account: q.Account, Model: q.Model, Effort: q.Effort, Tasks: q.Tasks}
 	got, err := a.askLead(ask)
 	if err == nil && got.Ask != "" {
 		if err := a.letGive(session, do, got); err != nil {
@@ -176,32 +175,15 @@ func (a *App) lead(session, tool string, in json.RawMessage) (string, bool) {
 }
 
 // letGive asks whether a session may give work to another one, for the reasons that
-// the server says. That the work leaves its sandbox is asked once for all that it does
-// outside, if agents go on by themselves here. That it is a manager asks nothing
-// there. All reasons to ask about a manager stand in one question.
+// the server says. That it is a manager asks nothing where agents go on by
+// themselves. All reasons to ask about a manager stand in one question.
 func (a *App) letGive(session, do string, got wire.Led) error {
 	w := a.works.get(session)
-	why, does := a.whyWaits(w, got.Leaves || !got.Leads), map[string]string{"start": "start a session", "manage": "start a manager", "send": "message a session"}[do]
-	if got.Leads && !got.Leaves && !got.Tells && a.mode() == wire.ModeAuto && a.auto(w) {
+	does := map[string]string{"start": "start a session", "manage": "start a manager", "send": "message a session"}[do]
+	if got.Leads && !got.Tells && a.mode() == wire.ModeAuto && a.auto(w) {
 		return a.wentOnBecause(session, does, got.Ask, "Agents go on by themselves on this computer, also "+a.accountName(w.Account)+" in "+w.Folder+". A manager gets no more rights than this session has.")
 	}
-	if got.Leaves {
-		if a.boxedIn(w) {
-			return errBoxed
-		}
-		if a.goesOut(w) && got.Leads && got.Tells {
-			if a.keptIn(session, w) {
-				return errStays
-			}
-		} else if a.goesOut(w) {
-			if err := a.leave(session, got.Ask, "", false); err != nil {
-				return err
-			}
-			if !got.Tells {
-				return a.wentOn(session, does, got.Ask, "")
-			}
-		}
-	}
+	why := a.whyWaits(w)
 	if got.Tells {
 		why = whyPrivate
 	}
@@ -279,7 +261,7 @@ func mayMerge(list []wire.Folder, w work, folder, repo, least string) bool {
 // commits it had when they saw it. It does not ask where they let all commands
 // go and gave the right to push: for this session, and in the folder of the pull
 // request. For an account that has it all it asks until a person says that this
-// may always go on in that repository, and then not in the sandbox either.
+// may always go on in that repository.
 func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 	var q struct {
 		Repo, Method string
@@ -308,19 +290,19 @@ func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 		}
 		f := rights.Around(list, got.Folder)
 		free = a.mayPush(w) == wire.Yes && f != nil && freeIn(f, w.Account) && mayMerge(list, w, got.Folder, q.Repo, wire.Yes)
-		if land = nil; a.hasAll(w) {
+		if land = nil; a.free(w) {
 			if free {
 				land = []string{kinds.Land + q.Repo}
 			}
 			free = free && a.granted(w, land)
 		} else {
-			free = free && a.free(w)
+			free = false
 		}
 		switch here := rights.Around(list, w.Folder); {
 		case len(land) > 0:
 			why = whyLand
 		case a.mayPush(w) != wire.Yes || f == here:
-			why = a.whyWaits(w, true)
+			why = a.whyWaits(w)
 		default: // the folder of the pull request
 			why = a.whyInto(w, f)
 		}

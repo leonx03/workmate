@@ -77,8 +77,7 @@ func (s *Server) setStart(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	ok := len(q.Folder) <= 1000 // a whole disk can be without a name
 	if x := q.Start; ok && x != nil {
-		ok = slices.Contains([]string{"", wire.Sandbox, wire.Direct}, x.Place) &&
-			slices.Contains([]string{"", wire.Coordinator, wire.Manager}, x.Role) &&
+		ok = slices.Contains([]string{"", wire.Coordinator, wire.Manager}, x.Role) &&
 			slices.Contains([]string{"", wire.Claude, wire.OpenAI, wire.Own}, x.Kind) &&
 			(x.Kind == "") == (x.Model == "") && (x.Kind != "" || x.Account == "" && x.Effort == "") &&
 			len(x.Account) <= 200 && len(x.Model) <= 200 && len(x.Effort) <= 50

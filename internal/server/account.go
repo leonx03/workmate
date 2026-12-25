@@ -24,7 +24,7 @@ const auto = "auto:"
 // another one does not know the conversation, until it has nothing left. One
 // that a turn just used up is not chosen. If that leaves none, the error says
 // so and for how long; without an error there was none that may do it.
-func (s *Server) account(l *link, folder, where, id, model, atWork string) (a *wire.Account, chosen bool, err error) {
+func (s *Server) account(l *link, folder, id, model, atWork string) (a *wire.Account, chosen bool, err error) {
 	if l == nil {
 		return nil, false, nil
 	}
@@ -59,9 +59,6 @@ func (s *Server) account(l *link, folder, where, id, model, atWork string) (a *w
 		x := &list[i]
 		if x.Kind != kind || !x.SignedIn || !slices.ContainsFunc(x.Models, func(m wire.Model) bool { return m.ID == model }) {
 			continue
-		}
-		if where == wire.Sandbox && !x.Sandbox {
-			continue // it did not sign in there yet
 		}
 		if h, ok := out[x.ID]; ok {
 			if soonest == nil || h.until.Before(soonest.until) {
@@ -98,11 +95,11 @@ func (s *Server) next(l *link, x wire.Session) (*wire.Account, error) {
 			}
 		}
 		s.mu.Unlock()
-		if a, _, err := s.account(l, x.Folder, x.Place, auto+kind, x.Model, x.Account); a != nil || err != nil {
+		if a, _, err := s.account(l, x.Folder, auto+kind, x.Model, x.Account); a != nil || err != nil {
 			return a, err
 		}
 	}
-	a, _, err := s.account(l, x.Folder, x.Place, x.Account, x.Model, x.Account)
+	a, _, err := s.account(l, x.Folder, x.Account, x.Model, x.Account)
 	return a, err
 }
 

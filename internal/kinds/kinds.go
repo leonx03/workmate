@@ -2,8 +2,7 @@
 // can approve a kind once. It reads commands in the narrowest way: what it does
 // not understand has no kind, and is asked each time.
 //
-// This is not a wall. A program can do more than its name says. Only the
-// sandbox holds a program.
+// This is not a wall. A program can do more than its name says.
 package kinds
 
 import (
@@ -23,17 +22,9 @@ import (
 
 // The kinds, each followed by what it is about.
 const (
-	Run   = "run "   // commands that begin with these words
-	Site  = "site "  // reading from this site
-	Reach = "reach " // commands in the sandbox that use this site, also to send
-	Tool  = "tool "  // a tool of a connected service
-
-	// At GitHub, in one repository.
-	Issues   = "issues "   // open and change them
-	Pulls    = "pulls "    // open and change pull requests
-	Comments = "comments " // write them
-	Labels   = "labels "   // put them on and take them off
-	People   = "people "   // assign them and ask them for a review
+	Run  = "run "  // commands that begin with these words
+	Site = "site " // reading from this site
+	Tool = "tool " // a tool of a connected service
 
 	// Merging, and pushing to the main branch, in one repository. It counts for
 	// all accounts.
@@ -45,7 +36,6 @@ const (
 
 	Search = "search" // searching the web
 	Write  = "write"  // changing the files of the session
-	Back   = "back"   // putting changed files from the sandbox in a folder without git
 	Any    = "*"      // every command directly on the computer
 	Auto   = "auto"   // commands directly on the computer, and all of these; see rights.GoesOn
 )
@@ -56,7 +46,7 @@ type Where struct {
 	Dir    string                 // it starts in
 	Now    string                 // where it surely starts, if that is another folder; all has to hold for both
 	Home   string                 // of the user
-	Inside func(path string) bool // whether it may touch a full path; nothing if there is a wall around it
+	Inside func(path string) bool // whether it may touch a full path; nothing if that does not matter
 }
 
 // Of returns the kinds of all parts of a command, or nothing if one of them
@@ -785,7 +775,7 @@ var (
 // ByAuto reports whether auto mode covers a kind. A tool of a connected service
 // can speak to others, so that is not one of them.
 func ByAuto(k string) bool {
-	return k == Write || k == Back || k == Search || slices.ContainsFunc([]string{Site, Reach, Issues, Pulls, Comments, Labels, People}, func(p string) bool { return strings.HasPrefix(k, p) })
+	return k == Write || k == Search || strings.HasPrefix(k, Site)
 }
 
 // begins is where a program can stand in a command.

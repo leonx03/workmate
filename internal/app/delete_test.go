@@ -50,7 +50,7 @@ func TestDeleteAFolderAndPutItBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	rules := rights.Clone(a.Config().Folders)
-	a.works.change("s1", func(w *work) { *w = work{Folder: shop, Account: "c", Place: wire.Sandbox} })
+	a.works.change("s1", func(w *work) { *w = work{Folder: shop, Account: "c", Place: wire.Direct} })
 	a.works.change("s2", func(w *work) { *w = work{Folder: root, Account: "c", Place: wire.Direct} })
 
 	clients := filepath.Dir(shop)
@@ -242,7 +242,7 @@ func TestOneRepositoryStaysHere(t *testing.T) {
 	if err := a.ChangeHere(wire.Change{Folder: clones[0], What: wire.Local, To: wire.Yes}); err != nil {
 		t.Fatal(err)
 	}
-	w := work{Folder: root, Account: "o", Place: wire.Sandbox, Copies: []repoCopy{{Repo: "example/one", Clone: clones[0]}, {Repo: "example/two", Clone: clones[1]}}}
+	w := work{Folder: root, Account: "o", Place: wire.Direct, Copies: []repoCopy{{Repo: "example/one", Clone: clones[0]}, {Repo: "example/two", Clone: clones[1]}}}
 	if a.mayPushCopy(w, w.Copies[0]) != wire.No || a.mayPushCopy(w, w.Copies[1]) != wire.Yes {
 		t.Error("the choice is not per repository")
 	}

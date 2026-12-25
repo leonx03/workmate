@@ -68,7 +68,7 @@ jobs:
       - uses: actions/setup-go@v6
         with: {go-version-file: go.mod}
       - name: Agents and browser
-        # The sysctl is for the sandbox of the browser and the agents.
+        # The sysctl is for the sandbox of the browser and of Codex.
         run: |
           sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
           npm install -g @anthropic-ai/claude-code @openai/codex playwright

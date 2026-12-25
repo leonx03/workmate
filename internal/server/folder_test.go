@@ -14,7 +14,7 @@ import (
 func withFolder(cut *int64) wire.Hello {
 	return wire.Hello{Folders: []string{"/home/me/Shop"}, Cut: cut, Live: []string{}, Addrs: []string{},
 		Accounts: []wire.Account{{ID: "a", Name: "Claude", Kind: wire.Claude, Models: []wire.Model{{ID: "small", Real: "small-1"}}}, {ID: "b", Name: "Seat 2", Kind: wire.Claude}},
-		Rights: []wire.Folder{{Path: "/home/me/Shop", Sandbox: true, Who: map[string]wire.Rule{"a": rights.Default, "b": {Use: wire.No}},
+		Rights: []wire.Folder{{Path: "/home/me/Shop", Direct: true, Who: map[string]wire.Rule{"a": rights.Default, "b": {Use: wire.No}},
 			Models: map[string]map[string]string{"a": {"small-1": wire.No}}}}}
 }
 
@@ -33,8 +33,8 @@ func TestTheFolderSaysWhoMayWorkAndWhere(t *testing.T) {
 	if got := n.do("phone", "", "POST", "/api/sessions", map[string]string{"computer": pc, "folder": "/home/me/Shop", "account": "a", "model": "small", "text": "go"}); got != 400 {
 		t.Errorf("a model that may not work here: %d", got)
 	}
-	if got := start("/home/me/Shop", "a", wire.Direct); got != 400 {
-		t.Errorf("without the sandbox: %d", got)
+	if got := start("/home/me/Shop", "a", wire.Sandbox); got != 400 {
+		t.Errorf("in the sandbox: %d", got)
 	}
 	if got := start("/home/me", "a", ""); got != 400 {
 		t.Errorf("another folder: %d", got)
@@ -42,7 +42,7 @@ func TestTheFolderSaysWhoMayWorkAndWhere(t *testing.T) {
 	if got := start("/home/me/Shop", "a", ""); got != 200 {
 		t.Fatalf("a good one: %d", got)
 	}
-	if c := command(t, cmds); c.Place != wire.Sandbox {
+	if c := command(t, cmds); c.Place != wire.Direct {
 		t.Errorf("%+v", c)
 	}
 }
@@ -55,6 +55,7 @@ func TestFromAPhoneRightsOnlyGetNarrower(t *testing.T) {
 	n.join("browser-on-pc", "")
 	zero := int64(0)
 	h := withFolder(&zero)
+	h.Rights[0].Direct = false
 	h.Addrs = []string{"addr-of-browser-on-pc"}
 	cmds, _ := n.connect("pc", "key", h)
 	set := func(peer, key, what, to string) int {
@@ -65,7 +66,7 @@ func TestFromAPhoneRightsOnlyGetNarrower(t *testing.T) {
 		want                      int
 	}{
 		{"wider", "phone", "", wire.Net, wire.Yes, 403}, {"work without a wall", "phone", "", wire.Direct, wire.Yes, 403},
-		{"a folder without a place to work", "phone", "", wire.Sandbox, wire.No, 400},
+		{"a folder without a place to work", "phone", "", wire.Sandbox, wire.Yes, 400},
 		{"beside an agent", "browser-on-pc", "", wire.Net, wire.No, 403}, {"the app of another computer", "laptop", "key2", wire.Net, wire.No, 403},
 		{"narrower", "phone", "", wire.Net, wire.No, 204},
 	} {

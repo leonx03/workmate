@@ -108,8 +108,8 @@ func TestWhereItReallyRuns(t *testing.T) {
 	}
 }
 
-// In the sandbox the wall holds the command, so its paths do not matter.
-func TestInASandbox(t *testing.T) {
+// Without a say about paths they do not matter.
+func TestWhereverItGoes(t *testing.T) {
 	if got := Of(`cat /etc/passwd ../x`, Where{Dir: "/work/x"}); !slices.Equal(got, []string{"run cat"}) {
 		t.Error(got)
 	}

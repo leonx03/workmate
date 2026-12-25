@@ -1,7 +1,6 @@
 package server
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"net/http"
@@ -251,7 +250,7 @@ func (s *Server) leadLook(me wire.Session, l *link) (wire.Led, error) {
 	}
 	used := map[string]bool{}
 	for _, f := range folders {
-		if !s.mayLead(me, l, f.Path) {
+		if !f.Direct || !s.mayLead(me, l, f.Path) {
 			continue
 		}
 		names := []string{}
@@ -260,14 +259,7 @@ func (s *Server) leadLook(me wire.Session, l *link) (wire.Led, error) {
 				names, used[a.ID] = append(names, a.Name), true
 			}
 		}
-		places := []string{}
-		if f.Sandbox {
-			places = append(places, wire.Sandbox)
-		}
-		if f.Direct {
-			places = append(places, wire.Direct)
-		}
-		fmt.Fprintf(&b, "- %s (%s): %s\n", f.Path, strings.Join(places, ", "), strings.Join(names, ", "))
+		fmt.Fprintf(&b, "- %s: %s\n", f.Path, strings.Join(names, ", "))
 	}
 	b.WriteString("\nAccounts and their models, with the levels of effort:\n")
 	for _, a := range accounts {
@@ -345,12 +337,10 @@ func (s *Server) leadStart(me wire.Session, l *link, q wire.Lead) (wire.Led, err
 	if !s.mayLead(me, l, q.Folder) {
 		return none, errNotUnder
 	}
-	// Without a choice it works where the one that leads does, if that can be there.
-	where, err := s.place(l, q.Folder, cmp.Or(q.Place, me.Place))
-	if err != nil && q.Place == "" {
-		where, err = s.place(l, q.Folder, "")
+	if me.Place == wire.Sandbox {
+		return none, errBoxed
 	}
-	if err != nil {
+	if err := s.mayWork(l, q.Folder, q.Place); err != nil {
 		return none, err
 	}
 	// Without a choice it gets the model of the one that leads.
@@ -363,7 +353,7 @@ func (s *Server) leadStart(me wire.Session, l *link, q wire.Lead) (wire.Led, err
 			}
 		}
 		s.mu.Unlock()
-		if acc, _, _ := s.account(l, q.Folder, where, id, q.Model, ""); acc == nil || !strings.EqualFold(acc.Name, q.Account) {
+		if acc, _, _ := s.account(l, q.Folder, id, q.Model, ""); acc == nil || !strings.EqualFold(acc.Name, q.Account) {
 			return none, errors.New("this account may not work in that folder")
 		}
 	}
@@ -376,7 +366,7 @@ func (s *Server) leadStart(me wire.Session, l *link, q wire.Lead) (wire.Led, err
 			q.Effort = me.Effort
 		}
 	}
-	acc, _, _ := s.account(l, q.Folder, where, id, q.Model, "")
+	acc, _, _ := s.account(l, q.Folder, id, q.Model, "")
 	if acc == nil {
 		return none, errors.New("this account may not work in that folder")
 	}
@@ -398,25 +388,18 @@ func (s *Server) leadStart(me wire.Session, l *link, q wire.Lead) (wire.Led, err
 	if err := s.room(me, ""); err != nil {
 		return none, err
 	}
-	why, leaves, tells := []string{}, me.Place == wire.Sandbox && where != wire.Sandbox, me.Own && acc.Kind != wire.Own
-	if leaves {
-		why = append(why, "It works directly on the computer, without the wall of the sandbox that this session has.")
-	}
+	why, tells := []string{}, me.Own && acc.Kind != wire.Own
 	if tells {
 		why = append(why, "This session is private, and the message goes to an outside model.")
 	}
 	what := "a session"
 	if role != "" {
 		what = "a manager"
-		if where == wire.Sandbox {
-			why = append(why, "It works in the sandbox.")
-		} else if !leaves {
-			why = append(why, "It works directly on the computer.")
-		}
+		why = append(why, "It works directly on the computer.")
 		why = append(why, "A manager keeps a list of tasks for one goal, and starts sessions of its own for them, one at a time. It does that without the coordinator, but only where the coordinator may too. It cannot merge or start another manager.")
 	}
 	if len(why) > 0 && !q.OK {
-		return wire.Led{Leaves: leaves, Tells: tells, Leads: role != "", Ask: "Start " + what + " in " + q.Folder + "\nwith " + strings.TrimSpace(acc.Name+" "+q.Model+" "+q.Effort) + "\n" + strings.Join(why, "\n") + "\n\nThe message:\n" + q.Text}, nil
+		return wire.Led{Tells: tells, Leads: role != "", Ask: "Start " + what + " in " + q.Folder + "\nwith " + strings.TrimSpace(acc.Name+" "+q.Model+" "+q.Effort) + "\n" + strings.Join(why, "\n") + "\n\nThe message:\n" + q.Text}, nil
 	}
 	title := clip(q.Title, 60)
 	if title == "" {
@@ -427,7 +410,7 @@ func (s *Server) leadStart(me wire.Session, l *link, q wire.Lead) (wire.Led, err
 	} else if role != "" {
 		q.Text = s.withRole(l, role, q.Folder, acc.Kind, q.Model, q.Text)
 	}
-	made, evs, err := s.store.Create(wire.Session{Parent: me.ID, Role: role, Place: where, Title: title, Computer: me.Computer, Folder: q.Folder,
+	made, evs, err := s.store.Create(wire.Session{Parent: me.ID, Role: role, Place: wire.Direct, Title: title, Computer: me.Computer, Folder: q.Folder,
 		Account: acc.ID, Model: q.Model, Effort: q.Effort, Own: acc.Kind == wire.Own}, q.Text, me.Role)
 	if err != nil {
 		return none, errStorage
@@ -451,6 +434,9 @@ func (s *Server) leadSend(me wire.Session, l *link, x wire.Session, q wire.Lead)
 	if busy(x) {
 		return none, errors.New("this session is still at work; wait until it is finished, or stop it first")
 	}
+	if me.Place == wire.Sandbox || x.Place == wire.Sandbox {
+		return none, errBoxed
+	}
 	// The model stays: that is for the user to change.
 	acc, err := s.next(l, x)
 	if err != nil {
@@ -462,15 +448,12 @@ func (s *Server) leadSend(me wire.Session, l *link, x wire.Session, q wire.Lead)
 	if err := s.room(me, x.ID); err != nil {
 		return none, err
 	}
-	why, leaves, tells := "", me.Place == wire.Sandbox && x.Place != wire.Sandbox, me.Own && !x.Own
-	if leaves {
-		why += "\nThat session works directly on the computer, without the wall of the sandbox that this session has."
-	}
+	why, tells := "", me.Own && !x.Own
 	if tells {
 		why += "\nThis session is private, and the message goes to an outside model."
 	}
 	if why != "" && !q.OK {
-		return wire.Led{Leaves: leaves, Tells: tells, Ask: "Send a message to the session \"" + x.Title + "\"" + why + "\n\nThe message:\n" + q.Text}, nil
+		return wire.Led{Tells: tells, Ask: "Send a message to the session \"" + x.Title + "\"" + why + "\n\nThe message:\n" + q.Text}, nil
 	}
 	evs, err := s.store.Append(x.ID, wire.Event{Kind: wire.User, ID: store.NewID(), Text: q.Text, By: me.Role, From: me.ID,
 		Account: acc.ID, Model: x.Model, Effort: x.Effort, Auto: x.Auto, Own: x.Own})

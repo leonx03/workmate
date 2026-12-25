@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
 // linkable checks a folder and returns its real path. What holds sign-ins
@@ -52,18 +51,4 @@ func realPath(path string) (string, error) {
 		}
 		rest, path = filepath.Join(filepath.Base(path), rest), up
 	}
-}
-
-// plainName makes a name for a folder in the sandbox.
-func plainName(path string) string {
-	name := strings.Map(func(r rune) rune {
-		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' {
-			return r
-		}
-		return '-'
-	}, filepath.Base(path))
-	if name = strings.Trim(name, "-"); name == "" {
-		return "project"
-	}
-	return name
 }

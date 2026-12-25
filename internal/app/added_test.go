@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/wire"
@@ -44,8 +43,7 @@ func withAdded(folder string, files ...wire.File) wire.Command {
 func TestAddedFilesBelieveNothing(t *testing.T) {
 	a, folder := serving(t, "hello"), t.TempDir()
 	good := wire.File{ID: addedID, Name: "note.txt", Size: 5, Type: "image/png"}
-	got, done, err := a.bringAdded(t.Context(), withAdded(folder, good), nil)
-	done()
+	got, err := a.bringAdded(t.Context(), withAdded(folder, good))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,12 +66,12 @@ func TestAddedFilesBelieveNothing(t *testing.T) {
 	path.Session = "../../abcdefghij"
 	bad["a session that is a path"] = path
 	for what, c := range bad {
-		if got, _, err := a.bringAdded(t.Context(), c, nil); err == nil {
+		if got, err := a.bringAdded(t.Context(), c); err == nil {
 			t.Errorf("%s: %+v", what, got)
 		}
 	}
 	big := serving(t, strings.Repeat("x", wire.MaxAdded+1))
-	if _, _, err := big.bringAdded(t.Context(), withAdded(folder, wire.File{ID: addedID, Name: "x", Size: wire.MaxAdded + 1}), nil); err == nil {
+	if _, err := big.bringAdded(t.Context(), withAdded(folder, wire.File{ID: addedID, Name: "x", Size: wire.MaxAdded + 1})); err == nil {
 		t.Error("a file over the limit was taken")
 	}
 	// A link in the place of the folder is not followed.
@@ -81,7 +79,7 @@ func TestAddedFilesBelieveNothing(t *testing.T) {
 	real, _ := takenAt(other, addedTo)
 	os.MkdirAll(filepath.Dir(real), 0o700)
 	if os.Symlink(elsewhere, real) == nil {
-		if _, _, err := a.bringAdded(t.Context(), withAdded(other, good), nil); err == nil {
+		if _, err := a.bringAdded(t.Context(), withAdded(other, good)); err == nil {
 			t.Error("it wrote through a link")
 		}
 		if list, _ := filepath.Glob(filepath.Join(elsewhere, "*", "*")); len(list) > 0 {
@@ -94,9 +92,9 @@ func TestAddedFilesBelieveNothing(t *testing.T) {
 // it may read already, and cannot change it without one.
 func TestAddedFilesAreReadWithoutAsking(t *testing.T) {
 	a, folder := serving(t, "hello"), t.TempDir()
-	a.cfg.Folders = []wire.Folder{{Path: folder, Direct: true, Sandbox: true, Who: map[string]wire.Rule{"a": {Write: wire.Yes, Run: wire.Yes, Net: wire.Yes, Push: wire.Yes}}}}
+	a.cfg.Folders = []wire.Folder{{Path: folder, Direct: true, Who: map[string]wire.Rule{"a": {Write: wire.Yes, Run: wire.Yes, Net: wire.Yes, Push: wire.Yes}}}}
 	a.works.change(addedTo, func(w *work) { w.Folder, w.Account, w.Place = folder, "a", wire.Direct })
-	got, _, err := a.bringAdded(t.Context(), withAdded(folder, wire.File{ID: addedID, Name: "x.txt", Size: 5}), nil)
+	got, err := a.bringAdded(t.Context(), withAdded(folder, wire.File{ID: addedID, Name: "x.txt", Size: 5}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +109,7 @@ func TestAddedFilesAreReadWithoutAsking(t *testing.T) {
 	}
 	a.works.change(addedTo, func(w *work) { w.Place = wire.Sandbox })
 	if now := level("Read"); now != wire.No {
-		t.Errorf("from the sandbox: %s", now)
+		t.Errorf("in a session from when there was a sandbox: %s", now)
 	}
 	a.works.change(addedTo, func(w *work) { w.Place, w.Account = wire.Direct, "gone" })
 	if now := level("Read"); now != wire.No {
@@ -125,7 +123,7 @@ func TestAddedFilesStayOutOfGitAndGo(t *testing.T) {
 	a.cfg.Folders = []wire.Folder{{Path: repo, Direct: true}}
 	c := withAdded(repo, wire.File{ID: addedID, Name: "x.txt", Size: 5})
 	a.works.change(addedTo, func(w *work) { w.Folder, w.Place = repo, wire.Direct })
-	got, _, err := a.bringAdded(t.Context(), c, nil) // before there is a copy: it hides itself
+	got, err := a.bringAdded(t.Context(), c) // before there is a copy: it hides itself
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,28 +145,5 @@ func TestAddedFilesStayOutOfGitAndGo(t *testing.T) {
 		if _, err := os.Stat(x); err == nil {
 			t.Errorf("%s stays with a deleted session", x)
 		}
-	}
-}
-
-// A crash can leave files on their way to a sandbox. Those of a message that is
-// on its way now stay.
-func TestAddedFilesAfterACrash(t *testing.T) {
-	a := serving(t, "hello")
-	old, now := filepath.Join(a.opt.Dir, "added-1"), filepath.Join(a.opt.Dir, "added-2")
-	for _, dir := range []string{old, now} {
-		if err := os.MkdirAll(filepath.Join(dir, addedID), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	then := time.Now().Add(-2 * time.Hour)
-	if err := os.Chtimes(old, then, then); err != nil {
-		t.Fatal(err)
-	}
-	a.sweepAdded()
-	if _, err := os.Stat(old); err == nil {
-		t.Error("what a crash left stays")
-	}
-	if _, err := os.Stat(now); err != nil {
-		t.Error("what is on its way went too")
 	}
 }

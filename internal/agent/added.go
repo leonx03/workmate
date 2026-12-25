@@ -9,12 +9,11 @@ import (
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-// File is a file that a person added to a message. The agent finds it at Path,
-// which is in its sandbox if it has one. Workmate itself reads it at Local.
+// File is a file that a person added to a message.
 type File struct {
-	Path, Local string
-	Size        int64
-	Type        string // of an image, such as image/png
+	Path string // where the agent finds it
+	Size int64
+	Type string // of an image, such as image/png
 }
 
 // withFiles tells in a message which files came with it. Claude Code opens them
@@ -38,7 +37,7 @@ func (j Job) withFiles(text string) (string, []string, error) {
 			note = f.Type + ", "
 			if codex {
 				note = "image, also shown here, "
-				data, err := os.ReadFile(f.Local)
+				data, err := os.ReadFile(f.Path)
 				if err != nil {
 					return "", nil, fmt.Errorf("an added image could not be read: %w", err)
 				}

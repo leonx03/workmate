@@ -35,8 +35,8 @@ func (n *net) look(pc, id string, change func(*wire.Account)) {
 // left, and a session on Automatic that begins there.
 func spentNet(t *testing.T, role string) (n *net, pc, id string) {
 	n, pc = leadNet(t)
-	n.look(pc, "c", func(a *wire.Account) { a.Sandbox, a.Limits = true, hours(1, 2*time.Hour) })
-	n.look(pc, "d", func(a *wire.Account) { a.Sandbox, a.Limits = true, hours(5, 3*time.Hour) })
+	n.look(pc, "c", func(a *wire.Account) { a.Limits = hours(1, 2*time.Hour) })
+	n.look(pc, "d", func(a *wire.Account) { a.Limits = hours(5, 3*time.Hour) })
 	id = n.begin(pc, "/w/a", "auto:claude", "big", role)
 	if got := n.session(id); got.Account != "c" || !got.Auto {
 		t.Fatalf("it begins with %s", got.Account)
@@ -266,7 +266,6 @@ func TestEveryAccountUsedUp(t *testing.T) {
 // What an account may not do, it does not get because another one is used up.
 func TestUsedUpGivesNoRights(t *testing.T) {
 	for what, change := range map[string]func(*net, string){
-		"it did not sign in there": func(n *net, pc string) { n.look(pc, "d", func(a *wire.Account) { a.Sandbox = false }) },
 		"it may not work there": func(n *net, pc string) {
 			l := n.srv.linkOf(pc)
 			n.srv.mu.Lock()
@@ -505,19 +504,5 @@ func TestAMessageOfASessionLeavesAnAccountThatIsUsedUp(t *testing.T) {
 	last := n.session(kid).Last
 	if err := send(); !strings.Contains(err, "used up") || n.session(kid).Last != last {
 		t.Errorf("all used up: %q", err)
-	}
-	// An account that did not sign in for the sandbox is no way out here either.
-	now := n.session(kid).Account
-	n.srv.mu.Lock()
-	clear(n.srv.spent)
-	n.srv.mu.Unlock()
-	for _, other := range []string{"c", "d"} {
-		if other != now {
-			n.look(pc, other, func(a *wire.Account) { a.Sandbox = false })
-		}
-	}
-	n.used(pc, now)
-	if err := send(); !strings.Contains(err, "used up") {
-		t.Errorf("an account that cannot work there: %q", err)
 	}
 }

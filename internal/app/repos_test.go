@@ -243,18 +243,6 @@ func TestAFolderWithoutOwnRulesGetsTheRepositoriesAroundIt(t *testing.T) {
 	if err != nil || top != filepath.Join(inner, ".workmate", "abcdefgh") || !hasGit(filepath.Join(top, "shop")) {
 		t.Fatalf("%q %v", top, err)
 	}
-	w := a.works.get(c.Session)
-	if level, found := a.atGitHub(t.Context(), w, "Me/shop"); !found || level() != wire.Yes {
-		t.Errorf("its own repository: %v", found)
-	}
-	if _, found := a.atGitHub(t.Context(), w, "me/other"); found {
-		t.Error("it reaches another repository on GitHub")
-	}
-	let(t, a, link(outer, "me/shop", wire.No))
-	if level, _ := a.atGitHub(t.Context(), w, "me/shop"); level() != wire.No {
-		t.Error("it still reaches a repository that is not linked any more")
-	}
-	let(t, a, link(outer, "me/shop", wire.Yes))
 	// A folder in a clone is a part of that repository, and gets no other ones.
 	deep := folder(t, outer, "shop", "src")
 	for _, f := range []string{deep, filepath.Dir(deep)} {

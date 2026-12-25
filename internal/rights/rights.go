@@ -72,7 +72,7 @@ func Around(list []wire.Folder, path string) (found *wire.Folder) {
 
 // covers reports whether b gives nobody more than a.
 func covers(a, b wire.Folder) bool {
-	if b.Direct && !a.Direct || a.Sandbox && !b.Sandbox || b.NoVPN && !a.NoVPN || a.Local && !b.Local {
+	if b.Direct && !a.Direct || a.Local && !b.Local {
 		return false
 	}
 	ids := maps.Clone(a.Who)
@@ -178,7 +178,7 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 		case c.Folder == "":
 			return nil, false, errors.New("which folder?")
 		case yes && f == nil:
-			return append(out, wire.Folder{Path: c.Folder, Sandbox: true, Who: map[string]wire.Rule{}}), true, nil
+			return append(out, wire.Folder{Path: c.Folder, Direct: true, Who: map[string]wire.Rule{}}), true, nil
 		case !yes && f != nil:
 			// Then the rights of the folder around it count, if there is one.
 			handDown(out, f)
@@ -250,22 +250,12 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 			set(f, c.Account, wire.Auto, c.To)
 			mark(f, c.Account, wire.Auto)
 		}
-	case wire.Sandbox:
-		// Without the sandbox, work that had a wall would lose it.
-		wider = !yes && f.Sandbox
-		if same := yes && f.Sandbox; !same {
-			f.Sandbox = yes
-			markPlace(f)
-		}
 	case wire.Direct:
 		wider = yes && !f.Direct
 		if same := yes && f.Direct; !same {
 			f.Direct = yes
 			markPlace(f)
 		}
-	case wire.VPN:
-		wider = !yes && !f.NoVPN
-		f.NoVPN = !yes
 	case wire.Local:
 		wider = !yes && f.Local
 		f.Local = yes
@@ -308,9 +298,6 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 		}
 		*level = c.To
 		f.Who[c.Account] = tidy(r)
-	}
-	if !f.Sandbox && !f.Direct {
-		return nil, false, errors.New("a folder needs the sandbox, direct work, or both; unlink it to stop all work there")
 	}
 	return out, wider, nil
 }
@@ -376,7 +363,7 @@ func Same(a, b []wire.Folder) bool {
 // Alike reports whether two lists give the same rights.
 func Alike(a, b []wire.Folder) bool {
 	return slices.EqualFunc(a, b, func(f, g wire.Folder) bool {
-		return f.Path == g.Path && f.Root == g.Root && f.Sandbox == g.Sandbox && f.Direct == g.Direct && f.NoVPN == g.NoVPN && f.Local == g.Local && maps.Equal(f.Who, g.Who) &&
+		return f.Path == g.Path && f.Root == g.Root && f.Direct == g.Direct && f.Local == g.Local && maps.Equal(f.Who, g.Who) &&
 			sameModels(f.Models, g.Models) && maps.EqualFunc(f.Known, g.Known, slices.Equal) && slices.Equal(f.Repos, g.Repos) && same(f.Always, g.Always)
 	})
 }
@@ -412,10 +399,10 @@ func kind(k string) bool {
 	if len(k) > 300 || strings.ContainsFunc(k, func(r rune) bool { return !unicode.IsGraphic(r) }) {
 		return false
 	}
-	if k == kinds.Any || k == kinds.Auto || k == kinds.Write || k == kinds.Search || k == kinds.Back {
+	if k == kinds.Any || k == kinds.Auto || k == kinds.Write || k == kinds.Search {
 		return true
 	}
-	return slices.ContainsFunc([]string{kinds.Run, kinds.Site, kinds.Reach, kinds.Tool, kinds.Issues, kinds.Pulls, kinds.Comments, kinds.Labels, kinds.People, kinds.Land}, func(p string) bool { return strings.HasPrefix(k, p) && len(k) > len(p) })
+	return slices.ContainsFunc([]string{kinds.Run, kinds.Site, kinds.Tool, kinds.Land}, func(p string) bool { return strings.HasPrefix(k, p) && len(k) > len(p) })
 }
 
 // SayKind tells a person what a kind is.
@@ -427,15 +414,11 @@ func SayKind(k string) string {
 		return "commands directly on this computer, without a wall, and what else would ask (auto mode)"
 	case kinds.Write:
 		return "change files"
-	case kinds.Back:
-		return "put changed files from the sandbox in the folder"
 	case kinds.Search:
 		return "search the web"
 	}
 	what, about, _ := strings.Cut(k, " ")
-	return map[string]string{"folder": "work in ", "run": "commands that begin with ", "site": "read from ", "reach": "let commands in the sandbox use ", "tool": "use ",
-		"issues": "open and change issues in ", "pulls": "open and change pull requests in ", "comments": "write comments in ",
-		"labels": "put labels on and off in ", "people": "assign people and ask for reviews in ", "land": "merge, and push to the main branch, in "}[what] + about
+	return map[string]string{"folder": "work in ", "run": "commands that begin with ", "site": "read from ", "tool": "use ", "land": "merge, and push to the main branch, in "}[what] + about
 }
 
 var names = map[string]string{wire.Write: "change files", wire.Run: "run commands", wire.Net: "use the internet", wire.Push: "push to the repository", wire.Desk: "use the desktop"}
@@ -469,14 +452,8 @@ func Describe(old, now []wire.Folder, name func(id string) string) []string {
 		if f.Root != was.Root {
 			add(f.Path, "the work folder: %s → %s", yesNo(was.Root), yesNo(f.Root))
 		}
-		if f.Sandbox != was.Sandbox {
-			add(f.Path, "work in the sandbox: %s → %s", yesNo(was.Sandbox), yesNo(f.Sandbox))
-		}
 		if f.Direct != was.Direct {
-			add(f.Path, "work directly on this computer, without a wall: %s → %s", yesNo(was.Direct), yesNo(f.Direct))
-		}
-		if f.NoVPN != was.NoVPN {
-			add(f.Path, "the sandbox goes through the VPN: %s → %s", yesNo(!was.NoVPN), yesNo(!f.NoVPN))
+			add(f.Path, "agents may work here, directly on this computer: %s → %s", yesNo(was.Direct), yesNo(f.Direct))
 		}
 		if f.Local != was.Local {
 			add(f.Path, "only on this computer, nothing to GitHub: %s → %s", yesNo(was.Local), yesNo(f.Local))
@@ -546,8 +523,8 @@ func Describe(old, now []wire.Folder, name func(id string) string) []string {
 		if x, y := Marked(was, "", wire.Others), Marked(&f, "", wire.Others); x != y {
 			add(f.Path, "only these accounts may work here, and no later one: %s → %s", yesNo(x), yesNo(y))
 		}
-		if x, y := Marked(was, "", wire.Place), Marked(&f, "", wire.Place); x != y && f.Sandbox == was.Sandbox && f.Direct == was.Direct {
-			add(f.Path, "%s", stays("where sessions work", "as it is", y))
+		if x, y := Marked(was, "", wire.Place), Marked(&f, "", wire.Place); x != y && f.Direct == was.Direct {
+			add(f.Path, "%s", stays("agents may work here", yesNo(f.Direct), y))
 		}
 	}
 	return out

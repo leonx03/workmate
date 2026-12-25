@@ -8,14 +8,12 @@ import (
 	"go/token"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/leonx03/workmate/internal/github"
 	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
@@ -110,7 +108,7 @@ func TestStepsFromAnotherComputer(t *testing.T) {
 		"nobody confirmed this computer": {free: true, why: whyNotYet, set: func(a *App) { a.keep(func(c *Config) { c.Chosen = false }) }},
 		"a setting that is not known":    {free: true, why: whyFirst, set: func(a *App) { a.keep(func(c *Config) { c.Mode = "x" }) }},
 		"a session of that name was here earlier": {why: own, set: func(a *App) {
-			a.works.change("s", func(w *work) { *w = work{Folder: a.cfg.Folders[0].Path, Account: "c", Place: wire.Direct, Out: "c "} })
+			a.works.change("s", func(w *work) { *w = work{Folder: a.cfg.Folders[0].Path, Account: "c", Place: wire.Direct} })
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -241,18 +239,6 @@ func TestARuleThatComesWhileItAsks(t *testing.T) {
 	}
 }
 
-// A turn that ends takes its question back. That is no answer, so the next turn asks
-// again. Here no agent is at work at all.
-func TestATurnThatEndsIsNoAnswer(t *testing.T) {
-	s, home := visited(t)
-	s.a.works.change("s", func(w *work) {
-		*w = work{Folder: filepath.Join(home, "work"), Account: "c", Place: wire.Sandbox}
-	})
-	if err := s.a.leave("s", "x", "", false); err != errNoTurn || len(s.a.fars.stays) > 0 || s.a.works.get("s").Out != "" {
-		t.Errorf("%v, %v", err, s.a.fars.stays)
-	}
-}
-
 // Each question of Workmate itself says why it asks.
 func TestEachQuestionHasAReason(t *testing.T) {
 	files, _ := filepath.Glob("*.go")
@@ -289,7 +275,7 @@ func TestEachQuestionHasAReason(t *testing.T) {
 			return true
 		})
 	}
-	if n < 10 {
+	if n < 9 {
 		t.Errorf("only %d questions were found", n)
 	}
 }
@@ -323,55 +309,9 @@ func TestTheReasonIsTheRealOne(t *testing.T) {
 		t.Errorf("a folder with a rule: %q", got)
 	}
 	let(t, a, wire.Change{Folder: work, Account: "c", What: wire.Push, To: wire.Asks})
-	if got := a.whyWaits(w, true); got != whyRule(work) {
+	if got := a.whyWaits(w); got != whyRule(work) {
 		t.Errorf("a right that asks: %q", got)
-	}
-	a.SetMode(wire.ModeSandbox)
-	if got := a.whyWaits(work2(in, "o"), true); got != whyBoxed {
-		t.Errorf("only in the sandbox: %q", got)
 	}
 }
 
 func work2(dir, account string) work { return work{Folder: dir, Account: account, Place: wire.Direct} }
-
-// From the sandbox at GitHub all goes on where agents go on by themselves, except the
-// end of the main branch.
-func TestAtGitHubAllGoesOn(t *testing.T) {
-	a, home := newApp(t)
-	dir := project(t, "me/shop", home, "work")
-	a.LinkFolder(dir)
-	sent, hub := hubFor(t, a)
-	defer hub.Close()
-	a.works.change("s", func(w *work) { *w = work{Folder: dir, Account: "c", Place: wire.Sandbox, Box: "/work/shop"} })
-	for _, x := range []struct {
-		mode, method, path string
-		goes               bool
-	}{
-		{wire.ModeAuto, "DELETE", "/git/refs/heads/old", true},
-		{wire.ModeAuto, "DELETE", "/git/refs/heads/main", false},
-		{wire.ModeAuto, "POST", "/issues/1/comments", true},
-		{wire.ModeAsk, "DELETE", "/git/refs/heads/old", false},
-		{wire.ModeAsk, "POST", "/issues/1/comments", false},
-	} {
-		if err := a.SetMode(x.mode); err != nil {
-			t.Fatal(err)
-		}
-		a.works.change("s", func(w *work) { w.Uses = []string{"c "} }) // a person let it begin
-		if goes := sent(x.method, x.path); goes != x.goes {
-			t.Errorf("%s: %s %s goes on: %v", x.mode, x.method, x.path, goes)
-		}
-	}
-}
-
-// hubFor stands for GitHub, and tells whether a request of session s got there.
-// Nobody is there to answer, so what asks is refused.
-func hubFor(t *testing.T, a *App) (goes func(method, path string) bool, hub *httptest.Server) {
-	n := 0
-	hub = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { n++; io.WriteString(w, `{}`) }))
-	a.opt.GitHub = &github.Client{URL: hub.URL, Token: func(context.Context) (string, error) { return "x", nil }}
-	return func(method, path string) bool {
-		was := n
-		a.gitHub("s", httptest.NewRecorder(), httptest.NewRequest(method, "http://api.github.com/repos/me/shop"+path, strings.NewReader(`{"body":"x"}`)))
-		return n > was
-	}, hub
-}

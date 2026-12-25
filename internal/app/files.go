@@ -151,7 +151,7 @@ func (a *App) compareIn(ctx context.Context, folder, name string, approved []wir
 			return err
 		}
 	}
-	// An agent that works outside the sandbox could put links here. They do not
+	// An agent could put links here. They do not
 	// lead out of the linked folder.
 	outer, err := os.OpenRoot(folder)
 	if err != nil {

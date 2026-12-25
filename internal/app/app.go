@@ -24,7 +24,6 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
-	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/github"
 	"github.com/leonx03/workmate/internal/memory"
@@ -47,10 +46,9 @@ type Config struct {
 
 	Accounts []agent.Account `json:"accounts"`
 	Folders  []wire.Folder   `json:"folders"`
-	VPN      *VPN            `json:"vpn,omitempty"`
 	Cut      *int64          `json:"cut,omitempty"`     // the last narrowing from the server; nothing before the first connection
 	Asking   bool            `json:"asking,omitempty"`  // the rights know of asking first; before that, who was not in them might not work
-	Mode     string          `json:"mode,omitempty"`    // how agents work here: wire.ModeAuto, ModeAsk or ModeSandbox; nothing from before there was a choice
+	Mode     string          `json:"mode,omitempty"`    // how agents work here: wire.ModeAuto or ModeAsk; nothing from before there was a choice
 	Chosen   bool            `json:"chosen,omitempty"`  // a person confirmed that
 	Far      bool            `json:"far,omitempty"`     // sessions elsewhere may ask things of this computer
 	Desk     bool            `json:"desk,omitempty"`    // sessions may ask to use the desktop of this computer
@@ -66,7 +64,6 @@ type Options struct {
 	Addrs   func() []string
 	Network func() string // the state of the private network, as Tailscale calls it; empty if not known
 	Agent   *agent.Host
-	Sandbox *box.Engine
 	GitHub  *github.Client              // empty means: with the sign-in on this computer
 	Memory  func() (memory.Room, error) // of this computer, for tests
 	Desk    Desk                        // the same
@@ -92,8 +89,6 @@ type App struct {
 	stale   map[string]string       // by kind, why its agent could not be updated
 	look    chan struct{}           // asks for a fresh look at the usage
 	works   works
-	boxes   sandboxes
-	vpn     vpns
 	repos   repos
 	memory  waiting
 	toldMu  sync.Mutex // for the files of keepTold
@@ -122,9 +117,6 @@ func Open(opt Options) (*App, error) {
 	if opt.GitHub == nil {
 		opt.GitHub = &github.Client{Token: git.GitHubToken}
 	}
-	if opt.Sandbox == nil {
-		opt.Sandbox = &box.Engine{}
-	}
 	if opt.Memory == nil {
 		opt.Memory = memory.Now
 	}
@@ -145,14 +137,13 @@ func Open(opt Options) (*App, error) {
 	if len(a.cfg.Accounts) == 0 {
 		a.cfg.Accounts = []agent.Account{{ID: "default", Name: "Claude", Kind: wire.Claude}}
 	}
-	a.boxes.all, a.boxes.hosts, a.boxes.signing = map[string]*box.Box{}, map[string]*answer{}, map[string]*signing{}
 	if a.cfg.Folder != "" {
 		// The test folder goes on as it was: everything asks first.
 		who := map[string]wire.Rule{}
 		for _, x := range a.cfg.Accounts {
 			who[x.ID] = wire.Rule{Write: wire.Asks, Run: wire.Asks, Net: wire.Asks, Push: wire.Asks}
 		}
-		a.cfg.Folders, a.cfg.Folder = []wire.Folder{{Path: a.cfg.Folder, Sandbox: true, Direct: true, Who: who}}, ""
+		a.cfg.Folders, a.cfg.Folder = []wire.Folder{{Path: a.cfg.Folder, Direct: true, Who: who}}, ""
 		if err := a.save(); err != nil {
 			return nil, err
 		}
@@ -167,6 +158,11 @@ func Open(opt Options) (*App, error) {
 	}
 	if a.cfg.Mode == "" {
 		a.firstMode()
+		if err := a.save(); err != nil {
+			return nil, err
+		}
+	}
+	if a.unbox() {
 		if err := a.save(); err != nil {
 			return nil, err
 		}
@@ -331,14 +327,8 @@ func (a *App) Run(ctx context.Context) {
 	wg.Go(func() { a.watchFiles(ctx) })
 	wg.Go(func() { a.watchMissing(ctx) })
 	wg.Go(func() { a.watchRuns(ctx) })
-	if slices.ContainsFunc(a.Config().Folders, func(f wire.Folder) bool { return f.Sandbox }) {
-		go a.prepareSandbox()
-	}
 	if a.Config().Desk && a.opt.Desk.Here() {
 		go a.fetchDesk()
-	}
-	if a.usesVPN() {
-		go a.connectVPN()
 	}
 	wg.Go(func() { a.getRepos(ctx) })
 	wg.Go(func() { a.updateAgents(ctx) })
@@ -366,7 +356,6 @@ func (a *App) Run(ctx context.Context) {
 	a.opt.Agent.Close()
 	a.closeDesk() // one that a person approved just then
 	wg.Wait()
-	a.dropVPN()
 }
 
 var errNotApproved = errors.New("not approved yet")

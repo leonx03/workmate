@@ -78,7 +78,7 @@ type Event struct {
 	Before   int      `json:"before,omitempty"` // tokens, of a summary
 	After    int      `json:"after,omitempty"`
 	Context  *Context `json:"context,omitempty"`
-	Place    string   `json:"place,omitempty"` // where the agent works: Sandbox or Direct
+	Place    string   `json:"place,omitempty"` // where the agent works; see Direct
 	Here     bool     `json:"here,omitempty"`  // only a person at the computer itself may approve this
 	Kinds    []string `json:"kinds,omitempty"` // of an Ask: what a person can approve with it for later, as in package kinds
 	Why      string   `json:"why,omitempty"`   // of an Ask: the reason that it asks, in one plain sentence
@@ -128,7 +128,7 @@ type Session struct {
 	Auto       bool     `json:"auto"`
 	Own        bool     `json:"own"`
 	Branch     string   `json:"branch,omitempty"` // of its own copy of the folder
-	Dir        string   `json:"dir,omitempty"`    // where that copy is: on the computer, or in the sandbox
+	Dir        string   `json:"dir,omitempty"`    // where that copy is
 	Base       string   `json:"base,omitempty"`   // what the copy was made from, for a person
 	Place      string   `json:"place,omitempty"`  // empty is Direct, from before there was a choice
 	PRs        []PR     `json:"prs,omitempty"`
@@ -198,11 +198,9 @@ type Led struct {
 	Ask    string `json:"ask,omitempty"`
 	Folder string `json:"folder,omitempty"` // of the session with the pull request
 
-	// What Ask is about: the work leaves the sandbox of the session that leads, or
-	// a private session tells an outside model something. An older server says
-	// neither.
-	Leaves bool `json:"leaves,omitempty"`
-	Tells  bool `json:"tells,omitempty"`
+	// Tells says what Ask is about: a private session tells an outside model
+	// something. An older server does not say it.
+	Tells bool `json:"tells,omitempty"`
 
 	// Leads says that Ask is about a Manager. That alone asks nothing where agents
 	// go on by themselves.
@@ -248,7 +246,7 @@ type Context struct {
 // Times are in milliseconds. Start, Model, Tools, Asked and Compact add up to
 // the whole turn; Prep and Queue came before it.
 type Turn struct {
-	Prep    int64 `json:"prep,omitempty"`    // the copy of the folder, the sandbox and starting the program
+	Prep    int64 `json:"prep,omitempty"`    // the copy of the folder, and starting the program
 	Queue   int64 `json:"queue,omitempty"`   // waiting for the turn before it
 	Start   int64 `json:"start,omitempty"`   // the agent itself, until it is ready
 	Model   int64 `json:"model,omitempty"`   // waiting for the model, and its answer
@@ -359,7 +357,6 @@ type Room struct {
 // Start is what a new session in a folder begins with, unless a person chooses
 // something else. What is empty goes as usual. It gives no rights.
 type Start struct {
-	Place   string `json:"place,omitempty"`   // Sandbox or Direct
 	Role    string `json:"role,omitempty"`    // Coordinator or Manager
 	Kind    string `json:"kind,omitempty"`    // of the account
 	Account string `json:"account,omitempty"` // by its name, which is the same on every computer; empty is automatic
@@ -474,9 +471,8 @@ type Far struct {
 	Reason  string `json:"reason,omitempty"`  // as the agent says it
 	For     string `json:"for,omitempty"`     // which session asks, as the server says it
 
-	// Free says that agents go on by themselves where the session runs, and that it
-	// works directly there or a person let it out of the sandbox. An older server or
-	// app leaves it out, and then each step asks.
+	// Free says that agents go on by themselves where the session runs. An older
+	// server or app leaves it out, and then each step asks.
 	Free bool `json:"free,omitempty"`
 
 	// Who works in that session, by name: this computer has accounts of its own.
@@ -565,23 +561,21 @@ type Memory struct {
 	Use   map[string]uint64 `json:"use"` // by session, for those with a running agent
 }
 
-// Where an agent may work.
+// Where an agent works.
 const (
-	Sandbox = "sandbox" // in a container that only sees its own copy
-	Direct  = "direct"  // on the computer itself, without a wall
+	Direct  = "direct"  // on the computer itself, without a wall; also what a Change that opens or closes a folder is about
+	Sandbox = "sandbox" // of sessions from when there was a sandbox: they can be read, but not go on
 )
 
 // Folder is a linked folder with its rights. They live on the computer that
 // has the folder, and only that computer can widen them. They also count in the
 // folders in it, up to the next one with rights of its own.
 type Folder struct {
-	Path    string          `json:"path"`
-	Root    bool            `json:"root,omitempty"` // the one folder in which all work goes
-	Sandbox bool            `json:"sandbox"`
-	Direct  bool            `json:"direct"`
-	Local   bool            `json:"local,omitempty"` // nothing goes to GitHub from here
-	NoVPN   bool            `json:"noVpn,omitempty"` // its sandboxes go around the VPN of this computer, if it has one
-	Who     map[string]Rule `json:"who"`             // by account; about who is not in it, a person is asked
+	Path   string          `json:"path"`
+	Root   bool            `json:"root,omitempty"`  // the one folder in which all work goes
+	Direct bool            `json:"direct"`          // agents may work here
+	Local  bool            `json:"local,omitempty"` // nothing goes to GitHub from here
+	Who    map[string]Rule `json:"who"`             // by account; about who is not in it, a person is asked
 
 	// Per account, by the full name of a model: where one differs from its
 	// account, and which ones there were when the account got its yes.
@@ -599,17 +593,16 @@ type Folder struct {
 	// What a person set in this folder. All else follows the folder around it, or
 	// the setting of the computer, but is filled in above, so that nobody has to
 	// know this to read the rights. Per account: Who, Write, Run, Net, Push,
-	// Desk and Auto. Under the empty name: Others, and Place with Sandbox and Direct behind
-	// it as they were chosen, because the setting can allow less than that.
+	// Desk and Auto. Under the empty name: Others, and Place, with Direct behind it if
+	// agents may work here.
 	Set map[string][]string `json:"set,omitempty"`
 }
 
 // How agents work on a computer, for all folders, accounts and models. It is
 // kept on that computer, and only a person there can set it to ModeAuto.
 const (
-	ModeAuto    = "auto"    // they go on by themselves
-	ModeAsk     = "ask"     // they ask first
-	ModeSandbox = "sandbox" // they go on by themselves, but only in the sandbox
+	ModeAuto = "auto" // they go on by themselves
+	ModeAsk  = "ask"  // they ask first
 )
 
 // Off says how auto mode went off.
@@ -644,18 +637,17 @@ const (
 	Net   = "net"
 	Push  = "push"
 	Desk  = "desk"  // the desktop of the computer: ask or no
-	VPN   = "vpn"   // sandboxes in the folder go through the VPN: yes or no
 	Repo  = "repo"  // a repository on GitHub that belongs to the folder: yes or no
 	Local = "local" // the work stays on this computer, away from GitHub: yes or no
 
 	Others = "others" // only the accounts that may work here now may do so, and no later one: yes or no
 	Auto   = "auto"   // commands directly on the computer go on; only to let it follow, as it is set with Always
-	Place  = "place"  // where sessions work; only to let it follow, as it is set with Sandbox and Direct
+	Place  = "place"  // whether agents may work there; only to let it follow, as it is set with Direct
 	Rules  = "rules"  // all that was set in the folder; only to let it follow
 )
 
-// Change is one step in the setup. Besides the ones above, What can be Sandbox
-// or Direct. With Who, a right, Others, Auto, Place and Rules, an empty To takes
+// Change is one step in the setup. Besides the ones above, What can be Direct.
+// With Who, a right, Others, Auto, Place and Rules, an empty To takes
 // away what a person set, so that it follows the setting again.
 type Change struct {
 	Folder  string `json:"folder"`
@@ -759,7 +751,6 @@ type Account struct {
 	Plan     string  `json:"plan,omitempty"`
 	Limits   []Limit `json:"limits,omitempty"`
 	Checked  int64   `json:"checked,omitempty"` // Unix milliseconds
-	Sandbox  bool    `json:"sandbox"`           // it can work in the sandbox: it signed in there, or needs no sign-in
 	Runs     string  `json:"runs,omitempty"`    // of an own server that Workmate can start: how it is, such as RunsOn
 }
 

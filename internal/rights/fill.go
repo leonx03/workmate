@@ -55,13 +55,10 @@ func unmark(f *wire.Folder, account string, what ...string) {
 	}
 }
 
-// markPlace keeps where sessions work, as it is now.
+// markPlace keeps whether agents may work there, as it is now.
 func markPlace(f *wire.Folder) {
 	unplace(f)
 	mark(f, "", wire.Place)
-	if f.Sandbox {
-		mark(f, "", wire.Sandbox)
-	}
 	if f.Direct {
 		mark(f, "", wire.Direct)
 	}
@@ -71,7 +68,7 @@ func markPlace(f *wire.Folder) {
 func unplace(f *wire.Folder) {
 	if Marked(f, "", wire.Place) {
 		unmark(f, "", wire.Place)
-		f.Set[""] = slices.DeleteFunc(f.Set[""], func(x string) bool { return x == wire.Sandbox || x == wire.Direct })
+		f.Set[""] = slices.DeleteFunc(f.Set[""], func(x string) bool { return x == wire.Direct })
 	}
 }
 
@@ -182,7 +179,7 @@ func (s Setting) says(f *wire.Folder, what string) string {
 			return wire.Asks
 		}
 		return wire.No
-	case s.Mode == wire.ModeAuto || s.Mode == wire.ModeSandbox:
+	case s.Mode == wire.ModeAuto:
 		return wire.Yes
 	case what == wire.Write || what == wire.Run:
 		if s.Wide == nil || !s.Wide(f.Path) {
@@ -205,11 +202,38 @@ func (s Setting) follows(list []wire.Folder, f *wire.Folder, account, what strin
 	return to, around
 }
 
-func (s Setting) place(list []wire.Folder, f *wire.Folder) (sandbox, direct, around bool) {
+// open says whether agents may work in a folder without a mark for that. Without a
+// rule around it they may: a person linked it for that.
+func open(list []wire.Folder, f *wire.Folder) (direct, around bool) {
 	if up := source(list, f, "", wire.Place); up != nil {
-		return Marked(up, "", wire.Sandbox), Marked(up, "", wire.Direct), true
+		return Marked(up, "", wire.Direct), true
 	}
-	return true, s.Mode == wire.ModeAuto, false
+	return true, false
+}
+
+// Unbox marks each folder in which agents could only work in the sandbox, from when
+// there was one, as closed. So nobody works there without a wall until a person says
+// so. It also drops what a person approved for good and only the sandbox had.
+func Unbox(list []wire.Folder) []wire.Folder {
+	list = Clone(list)
+	for i := range list {
+		f := &list[i]
+		if !f.Direct {
+			markPlace(f)
+		}
+		for id, set := range f.Set {
+			f.Set[id] = slices.DeleteFunc(set, func(x string) bool { return x == wire.Sandbox })
+		}
+		for id, had := range f.Always {
+			f.Always[id] = slices.DeleteFunc(had, func(k string) bool { return !kind(k) })
+		}
+	}
+	for _, f := range inward(list) { // one inside a closed one stays open, if it was
+		if direct, _ := open(list, f); !Marked(f, "", wire.Place) && direct != f.Direct {
+			markPlace(f)
+		}
+	}
+	return list
 }
 
 // Fill gives a list with everything filled in that nobody set. Until a person
@@ -221,12 +245,9 @@ func Fill(list []wire.Folder, s Setting) []wire.Folder {
 	ids := slices.Sorted(maps.Keys(s.Accounts))
 	for _, f := range inward(list) {
 		if Marked(f, "", wire.Place) {
-			f.Sandbox, f.Direct = Marked(f, "", wire.Sandbox), Marked(f, "", wire.Direct)
-		} else if sandbox, direct, around := s.place(list, f); around || s.Chosen || Marked(f, "", follow+wire.Place) {
-			f.Sandbox, f.Direct = sandbox, direct
-		}
-		if s.Mode == wire.ModeSandbox {
-			f.Sandbox, f.Direct = true, false
+			f.Direct = Marked(f, "", wire.Direct)
+		} else if direct, around := open(list, f); around || s.Chosen || Marked(f, "", follow+wire.Place) {
+			f.Direct = direct
 		}
 		for _, id := range ids {
 			_, in := f.Who[id]
@@ -242,7 +263,7 @@ func Fill(list []wire.Folder, s Setting) []wire.Folder {
 					set(f, id, what, to)
 				}
 			}
-			if s.Chosen && (s.Mode == wire.ModeAuto || s.Mode == wire.ModeSandbox) {
+			if s.Chosen && s.Mode == wire.ModeAuto {
 				delete(f.Known, id) // so a model that comes later is not another one
 			}
 		}
@@ -315,7 +336,7 @@ func Keep(list []wire.Folder, s Setting) []wire.Folder {
 		}
 	}
 	for _, f := range inward(list) {
-		if sandbox, direct, _ := s.place(list, f); f.Sandbox != sandbox || f.Direct != direct {
+		if direct, _ := open(list, f); f.Direct != direct {
 			markPlace(f)
 		}
 		for id, own := range s.Accounts {
@@ -323,7 +344,7 @@ func Keep(list []wire.Folder, s Setting) []wire.Folder {
 			for _, what := range marks {
 				is := level(f, id, what)
 				to, around := s.follows(list, f, id, what)
-				asks := !around && s.Mode != wire.ModeAuto && s.Mode != wire.ModeSandbox
+				asks := !around && s.Mode != wire.ModeAuto
 				switch {
 				case own && in && what == wire.Who && is == wire.Asks: // it reads there if nobody set it
 					mark(f, id, what)
@@ -405,7 +426,7 @@ func Loosen(list []wire.Folder, s Setting, c wire.Change) []wire.Folder {
 		return list
 	case what == wire.Always && (c.Allow == kinds.Auto || c.Allow == kinds.Any):
 		what = wire.Auto
-	case what == wire.Sandbox || what == wire.Direct:
+	case what == wire.Direct:
 		what = wire.Place
 	case !slices.Contains(marks, what):
 		return list
@@ -416,7 +437,7 @@ func Loosen(list []wire.Folder, s Setting, c wire.Change) []wire.Folder {
 		return list
 	}
 	if what == wire.Place {
-		if sandbox, direct, _ := s.place(list, f); f.Sandbox == sandbox && f.Direct == direct {
+		if direct, _ := open(list, f); f.Direct == direct {
 			unplace(f)
 		}
 	} else if to, _ := s.follows(list, f, c.Account, what); to == level(f, c.Account, what) {

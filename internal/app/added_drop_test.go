@@ -16,42 +16,8 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
-	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/wire"
 )
-
-// standIn is a Docker with one sandbox, whose /work is a made-up folder here.
-// Its files say how it behaves: "clean" that there is no unfinished work,
-// "stuck" that no command can remove anything, and "off" that nothing starts.
-const standIn = `#!/bin/bash
-here=HERE
-case $1 in
-version) echo linux ;;
-image) echo there ;;
-run) [ ! -e "$here/off" ] || { echo "no Docker" >&2; exit 1; }; printf 'H\0\0\0\0\0\0\0\0'; cat >/dev/null ;;
-volume) rm -rf "$here/work"; echo "$*" >> "$here/forgotten" ;;
-exec)
-  while [ "$1" != /opt/box/enter ]; do shift; done; shift 2
-  if [ "$1" = /opt/box/clean ]; then echo looked >> "$here/looked"; [ ! -e "$here/clean" ] || echo clean; exit 0; fi
-  [ ! -e "$here/stuck" ] || { echo "cannot remove" >&2; exit 1; }
-  args=(); for a; do case $a in /work*) a=$here$a ;; esac; args+=("$a"); done
-  exec "${args[@]}" ;;
-esac
-`
-
-func withStandIn(t *testing.T, a *App) (here string) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the stand-in for Docker is a script of bash")
-	}
-	here, bin := t.TempDir(), t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(strings.ReplaceAll(standIn, "HERE", here)), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	a.opt.Sandbox = &box.Engine{}
-	return here
-}
 
 func putFile(t *testing.T, path string) string {
 	t.Helper()
@@ -92,49 +58,17 @@ func (a *App) forgetNow(t *testing.T) {
 	a.works.pending.Wait()
 }
 
-// Deleting a session takes what people added out of its sandbox. All else goes
-// only with the whole sandbox, and so only without unfinished work.
-func TestAddedFilesLeaveTheSandbox(t *testing.T) {
-	for _, k := range []struct {
-		name                  string
-		clean, stuck, linked  bool
-		volume, added, looked bool // what is left, and whether the work was looked at
-	}{
-		{name: "unfinished work", linked: true, volume: true, looked: true},
-		{name: "no work left", linked: true, clean: true, looked: true},
-		{name: "removing fails", linked: true, clean: true, stuck: true, looked: true},
-		{name: "removing fails beside unfinished work", linked: true, stuck: true, volume: true, added: true, looked: true},
-		{name: "not linked any more", clean: true, volume: true},
-	} {
-		t.Run(k.name, func(t *testing.T) {
-			a, repo := serving(t, "hello"), repository(t)
-			here := withStandIn(t, a)
-			if k.linked {
-				a.cfg.Folders = []wire.Folder{{Path: repo, Sandbox: true}}
-			}
-			a.works.change(addedTo, func(w *work) {
-				w.Folder, w.Place, w.Box, w.Added = repo, wire.Sandbox, "/work/shop", []string{addedID}
-			})
-			shared := filepath.Join(here, "work", ".shared")
-			photo := putFile(t, filepath.Join(shared, addedID, "closed", "photo.png"))
-			rest := []string{putFile(t, filepath.Join(shared, "made.txt")), putFile(t, filepath.Join(shared, "own", "x")), putFile(t, filepath.Join(here, "work", "shop", "work.txt"))}
-			if err := os.Chmod(filepath.Dir(photo), 0o500); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { os.Chmod(filepath.Dir(photo), 0o700) })
-			for name, on := range map[string]bool{"clean": k.clean, "stuck": k.stuck} {
-				if on {
-					putFile(t, filepath.Join(here, name))
-				}
-			}
-			a.forgetNow(t)
-			isThere(t, k.volume, rest...)
-			isThere(t, k.looked, filepath.Join(here, "looked"))
-			isThere(t, !k.volume, filepath.Join(here, "forgotten"))
-			if k.volume {
-				isThere(t, k.added, photo)
-			}
-		})
+// A session from when there was a sandbox can be deleted. What was in there is not
+// looked for: it stays, as work that nobody fetched can be in it.
+func TestASessionFromTheSandboxGoes(t *testing.T) {
+	a, repo := serving(t, "hello"), repository(t)
+	a.cfg.Folders = []wire.Folder{{Path: repo, Direct: true}}
+	a.works.change(addedTo, func(w *work) { w.Folder, w.Place, w.Added = repo, wire.Sandbox, []string{addedID} })
+	mine := putFile(t, filepath.Join(repo, "mine.txt"))
+	a.forgetNow(t)
+	isThere(t, true, mine)
+	if !a.answeredForget() {
+		t.Error("it does not end")
 	}
 }
 
@@ -143,7 +77,7 @@ func TestAddedFilesLeaveTheSandbox(t *testing.T) {
 func TestAddedFilesGoFromAnUnlinkedFolder(t *testing.T) {
 	a, repo := serving(t, "hello"), repository(t)
 	a.works.change(addedTo, func(w *work) { w.Folder, w.Place = repo, wire.Direct })
-	got, _, err := a.bringAdded(t.Context(), withAdded(repo, wire.File{ID: addedID, Name: "x.txt", Size: 5}), nil)
+	got, err := a.bringAdded(t.Context(), withAdded(repo, wire.File{ID: addedID, Name: "x.txt", Size: 5}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,8 +151,7 @@ func TestAddedFilesAreFetchedAgain(t *testing.T) {
 			}
 			t.Cleanup(func() { a.outbox.file.Close() })
 			a.cfg.Server = strings.TrimPrefix(hs.URL, "http://")
-			got, done, err := a.bringAdded(t.Context(), withAdded(t.TempDir(), wire.File{ID: addedID, Name: "x.txt", Size: 5}), nil)
-			done()
+			got, err := a.bringAdded(t.Context(), withAdded(t.TempDir(), wire.File{ID: addedID, Name: "x.txt", Size: 5}))
 			if (err == nil) != k.ok || tries != k.tries {
 				t.Fatalf("%d tries: %v", tries, err)
 			}
@@ -237,7 +170,7 @@ func TestAddedFilesAreFetchedAgain(t *testing.T) {
 	a.cfg.Server = strings.TrimPrefix(hs.URL, "http://")
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	if _, _, err := a.bringAdded(ctx, withAdded(t.TempDir(), wire.File{ID: addedID, Name: "x.txt", Size: 5}), nil); err == nil {
+	if _, err := a.bringAdded(ctx, withAdded(t.TempDir(), wire.File{ID: addedID, Name: "x.txt", Size: 5})); err == nil {
 		t.Error("it came from nowhere")
 	}
 }
@@ -261,50 +194,6 @@ func (a *App) startAgain(t *testing.T) {
 	}
 }
 
-// What cannot be removed now, for example without Docker, goes at a later start.
-func TestAddedFilesGoLater(t *testing.T) {
-	for _, k := range []struct {
-		name          string
-		linked, clean bool
-		problem       string
-	}{
-		{"without Docker", true, false, "off"},
-		{"without Docker, the whole sandbox", true, true, "off"},
-		{"without Docker, not linked any more", false, false, "off"},
-		{"beside unfinished work", true, false, "stuck"},
-	} {
-		t.Run(k.name, func(t *testing.T) {
-			a, repo := serving(t, "hello"), repository(t)
-			here := withStandIn(t, a)
-			if k.linked {
-				a.cfg.Folders = []wire.Folder{{Path: repo, Sandbox: true}}
-			}
-			a.works.change(addedTo, func(w *work) {
-				w.Folder, w.Place, w.Box, w.Added = repo, wire.Sandbox, "/work/shop", []string{addedID}
-			})
-			photo := putFile(t, filepath.Join(here, "work", ".shared", addedID, "photo.png"))
-			mine := putFile(t, filepath.Join(here, "work", "shop", "work.txt"))
-			if k.clean {
-				putFile(t, filepath.Join(here, "clean"))
-			}
-			problem := putFile(t, filepath.Join(here, k.problem))
-			a.forgetNow(t)
-			isThere(t, true, photo, mine)
-			if a.answeredForget() {
-				t.Error("the server hears that all is gone")
-			}
-			os.Remove(problem)
-			a.startAgain(t)
-			a.forgetNow(t)
-			isThere(t, false, photo)
-			isThere(t, !k.clean, mine)
-			if !a.answeredForget() || len(a.works.get(addedTo).Added) > 0 {
-				t.Error("it does not end")
-			}
-		})
-	}
-}
-
 // Another try only takes the files. The copy had its turn, and what is there
 // later is not judged again.
 func TestAddedFilesGoLaterFromAFolder(t *testing.T) {
@@ -319,7 +208,7 @@ func TestAddedFilesGoLaterFromAFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.works.change(addedTo, func(w *work) { w.Folder, w.Place, w.Dir = repo, wire.Direct, dir })
-	got, _, err := a.bringAdded(t.Context(), c, nil)
+	got, err := a.bringAdded(t.Context(), c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -383,14 +272,14 @@ func TestAddedFilesFromASilentServer(t *testing.T) {
 			a.cfg.Server = strings.TrimPrefix(hs.URL, "http://")
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
-			if _, _, err := a.bringAdded(ctx, withAdded(t.TempDir(), wire.File{ID: addedID, Name: "x.txt", Size: 5}), nil); err != nil || tries.Load() != k.tries {
+			if _, err := a.bringAdded(ctx, withAdded(t.TempDir(), wire.File{ID: addedID, Name: "x.txt", Size: 5})); err != nil || tries.Load() != k.tries {
 				t.Errorf("%d tries: %v", tries.Load(), err)
 			}
 		})
 	}
 }
 
-// An idle agent, and with it its sandbox, stays while files for it come in.
+// An idle agent stays while files for it come in.
 func TestAnAgentWaitsForAddedFiles(t *testing.T) {
 	m := newMemoryTest(t, 15<<30)
 	coming, come := make(chan struct{}), make(chan struct{})

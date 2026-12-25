@@ -26,7 +26,7 @@ func TestFalseAlarms(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	fill := strings.NewReplacer("SKILLS", slash(a.skillsAt("s", wire.Direct)), "THEIRS", slash(a.skillsAt("s2", wire.Direct)), "HOME/", filepath.ToSlash(home)+"/")
+	fill := strings.NewReplacer("SKILLS", slash(a.skillsAt("s")), "THEIRS", slash(a.skillsAt("s2")), "HOME/", filepath.ToSlash(home)+"/")
 	count := map[string]int{}
 	for _, x := range []struct {
 		want, rule string

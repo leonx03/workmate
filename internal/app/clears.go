@@ -15,7 +15,6 @@ import (
 	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/rights"
-	"github.com/leonx03/workmate/internal/wire"
 )
 
 // longSeen is how long a look at the disk may take before a command goes on. If
@@ -43,7 +42,7 @@ func (a *App) spares(session string, w work, act agent.Action) bool {
 			at.Dir = d
 		}
 	}
-	at.Inside = a.nearby(a.Config().Folders, w, session, at.Dir)
+	at.Inside = a.nearby(a.Config().Folders, w, session)
 	l := &glance{App: a, session: session, w: w, act: act, until: time.Now().Add(longSeen), files: map[string]bool{}}
 	return kinds.Spares(act.Command, at, l.may)
 }
@@ -290,7 +289,7 @@ func (a *App) others(session, top, real string) bool {
 	a.works.mu.Lock()
 	defer a.works.mu.Unlock()
 	for id, x := range a.works.all {
-		if id == session || x.Place == wire.Sandbox {
+		if id == session {
 			continue
 		}
 		places := []string{x.Dir}

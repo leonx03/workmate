@@ -21,7 +21,7 @@ func TestAFolderBeginsAsTheOneAroundIt(t *testing.T) {
 	outer := folder(t, home, "work")
 	a.LinkFolder(outer)
 	if err := a.Change("me", true, false, wire.Change{Folder: outer, Account: "c", What: wire.Who, To: wire.Yes}, wire.Change{Folder: outer, Account: "c", What: wire.Net, To: wire.No},
-		wire.Change{Folder: outer, Account: "o", What: wire.Who, To: wire.No}); err != nil {
+		wire.Change{Folder: outer, Account: "o", What: wire.Who, To: wire.No}, wire.Change{Folder: outer, What: wire.Direct, To: wire.No}); err != nil {
 		t.Fatal(err)
 	}
 	inner := folder(t, outer, "shop", "site")
@@ -66,7 +66,7 @@ func TestNotesOfASession(t *testing.T) {
 		{Kind: wire.Skill, Name: "local", About: "for qwen", Text: "secret way", Models: []string{"qwen"}, N: 2},
 		{Kind: wire.MemoryNote, Name: "colour", Folder: "work/shop", About: "the colour", Text: "it is blue", N: 3},
 	})
-	a.works.change("s", func(w *work) { w.Folder, w.Account, w.Place, w.Model = inner, "c", wire.Sandbox, "claude-opus-5-6" })
+	a.works.change("s", func(w *work) { w.Folder, w.Account, w.Place, w.Model = inner, "c", wire.Direct, "claude-opus-5-6" })
 	ask := func(tool, input string) (string, bool) {
 		w := a.works.get("s")
 		if tool == "read_note" {

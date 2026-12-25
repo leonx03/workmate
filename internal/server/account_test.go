@@ -36,7 +36,7 @@ func TestTheAccountWithTheMostLeft(t *testing.T) {
 		{"until nothing is left", "a", "b", []wire.Account{seat("a", used("five_hour", 100)), seat("b", used("five_hour", 20))}},
 		{"nobody", "", "", []wire.Account{out, other}},
 	} {
-		got, chosen, _ := (&Server{}).account(&link{hello: wire.Hello{Accounts: c.list}}, "/x", wire.Direct, "auto:claude", "opus", c.atWork)
+		got, chosen, _ := (&Server{}).account(&link{hello: wire.Hello{Accounts: c.list}}, "/x", "auto:claude", "opus", c.atWork)
 		if id := ""; !chosen || got != nil && got.ID != c.want || got == nil && c.want != id {
 			t.Errorf("%s: got %+v, want %q", c.what, got, c.want)
 		}

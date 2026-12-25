@@ -127,7 +127,7 @@ func (s *Server) narrow(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	switch q.What {
-	case wire.Link, wire.Sandbox, wire.Direct, wire.VPN, wire.Repo, wire.Local:
+	case wire.Link, wire.Direct, wire.Repo, wire.Local:
 		q.Account, q.Model = "", "" // these are about the folder
 	}
 	l := s.linkOf(q.Computer)
@@ -167,7 +167,7 @@ func (s *Server) narrow(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 		x.Kind, x.Account = accounts[i].Kind, accounts[i].Name
 	}
-	if q.What == wire.Link || q.What == wire.Sandbox || q.What == wire.Repo {
+	if q.What == wire.Link || q.What == wire.Repo {
 		x.Only = q.Computer
 	}
 	if q.What == wire.Link {
@@ -240,29 +240,27 @@ func (s *Server) isLinked(l *link, folder string) bool {
 	return l.hello.Rights == nil || rights.Around(l.hello.Rights, folder) != nil
 }
 
-// place says where a new session works: where a person chose, or else in the
-// sandbox if the folder has it.
-func (s *Server) place(l *link, folder, want string) (string, error) {
+var errBoxed = errors.New("this session worked in the sandbox, which Workmate does not have any more. You can still read it here; start a new session to go on")
+
+// mayWork says why no session can start in a folder, if none can. place is what
+// asked for it said. A page or an app from when there was a sandbox can still ask
+// for that, and does not get work without that wall instead.
+func (s *Server) mayWork(l *link, folder, place string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f := rights.Around(l.hello.Rights, folder)
 	if f != nil && f.Path != folder && !l.hello.Looks { // an older app only knows the linked ones
 		f = nil
 	}
-	if f == nil {
-		if l.hello.Rights == nil && slices.Contains(l.hello.Folders, folder) { // older still
-			return wire.Direct, nil
-		}
-		return "", errors.New("this folder is not in one that Workmate may work in")
+	switch {
+	case place != "" && place != wire.Direct:
+		return errors.New("Workmate has no such place to work in any more; update Workmate on this device")
+	case f == nil && l.hello.Rights == nil && slices.Contains(l.hello.Folders, folder): // older still
+		return nil
+	case f == nil:
+		return errors.New("this folder is not in one that Workmate may work in")
+	case !f.Direct:
+		return errors.New("agents may not work in this folder now; switch that on in the Workmate window on that computer")
 	}
-	if want == "" {
-		want = wire.Direct
-		if f.Sandbox {
-			want = wire.Sandbox
-		}
-	}
-	if want == wire.Sandbox && f.Sandbox || want == wire.Direct && f.Direct {
-		return want, nil
-	}
-	return "", errors.New("this folder does not allow work there")
+	return nil
 }

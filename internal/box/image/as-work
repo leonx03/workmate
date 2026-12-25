@@ -1,4 +1,0 @@
-#!/usr/bin/env -iS /usr/bin/setpriv --reuid=1000 --regid=1000 --clear-groups --inh-caps=-all --ambient-caps=-all -- /opt/box/run-as-work
-# Stands in the way of programs that the agent starts. The line above empties
-# the environment first, because that of the agent opens the way to its
-# provider, and then becomes "work", who cannot read the sign-in.

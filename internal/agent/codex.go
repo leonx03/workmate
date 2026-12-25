@@ -85,7 +85,7 @@ var hello = map[string]any{"clientInfo": map[string]any{"name": "workmate", "tit
 // count.
 func (c *codex) where() map[string]any {
 	sandbox := "workspace-write"
-	if runtime.GOOS == "windows" || c.job.Box != nil { // the container is the wall there
+	if runtime.GOOS == "windows" {
 		sandbox = "danger-full-access"
 	}
 	m := map[string]any{"cwd": c.job.Folder, "approvalPolicy": "untrusted", "approvalsReviewer": "user", "sandbox": sandbox,

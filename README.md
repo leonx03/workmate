@@ -4,7 +4,7 @@ One place for your AI sessions, on every device and with every model.
 
 Start a session on one computer, follow it on your phone and go on with it on another computer, with Claude, ChatGPT or a model you run yourself. You run Workmate yourself: your sessions stay on your own server.
 
-**Status: early version, for testing.** Claude, ChatGPT or your own model in the folders you link, in a sandbox or directly on the computer, followed and answered from a phone. Read [Safety](docs/plan.md#safety) before you use it for real work.
+**Status: early version, for testing.** Claude, ChatGPT or your own model in the folders you link, followed and answered from a phone. There is no wall around an agent: a command that you approve can do all that you can. Read [Safety](docs/plan.md#safety) before you use it for real work.
 
 ## What it is built around
 
@@ -28,7 +28,7 @@ You need [Tailscale](https://tailscale.com) (a free account is enough), Docker f
 3. **Approve the phone.** `docker compose exec server workmate-server approve`
 4. **App.** Start `workmate` on the computer and sign in once in the browser that opens. On the phone, choose **Link**.
 5. **Accounts.** In the app: **Settings**. Add the accounts of Claude and ChatGPT that you want to use, or the address of a server with own models.
-6. **Folder.** In the same place, choose a folder and who may work in it. Work in the sandbox needs Docker on that computer, a folder with git, and once per account a second sign-in: **Sign in for the sandbox**.
+6. **Folder.** In the same place, choose a folder and who may work in it.
 
 Tailscale signs devices out after a while. For the server, choose **Disable key expiry** in Tailscale's list of machines.
 
@@ -51,7 +51,7 @@ Once a linked device has opened the page on https, browsers that open it by name
 
 ## Test it
 
-`go test ./...` takes seconds. `go test -tags check -v ./check` tries everything together: the server in its container, the app, Claude Code and a phone, on a made-up network with a fake model. It also lets the agents try to get out of the sandbox.
+`go test ./...` takes seconds. `go test -tags check -v ./check` tries everything together: the server in its container, the app, Claude Code and a phone, on a made-up network with a fake model.
 
 No Go on the computer? `sh check/go.sh 'go test ./internal/...'` runs it in a container. Its caches are Docker volumes on disk and nothing goes to `/tmp`, which is memory on many Linux systems.
 

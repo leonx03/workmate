@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
-	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -23,8 +22,6 @@ import (
 // what the session took from the shared files, outside its copy, so git does not
 // see them. Each is alone in a folder with its ID, because names come back:
 // every pasted image has the same one.
-
-const addedTemp = "added-*" // in the folder of the app, on the way to a sandbox
 
 // takenAt is the folder on this computer for the files that a session took.
 func takenAt(folder, session string) (string, error) {
@@ -36,39 +33,26 @@ func takenAt(folder, session string) (string, error) {
 	return filepath.Join(real, git.Dir, short+sharedExt), nil
 }
 
-// bringAdded gets the files of a message for the agent. in is its sandbox, if it
-// has one. done removes what is only needed until the agent has the message.
-func (a *App) bringAdded(ctx context.Context, c wire.Command, in *box.Box) (list []agent.File, done func(), err error) {
-	done = func() {}
+// bringAdded gets the files of a message for the agent.
+func (a *App) bringAdded(ctx context.Context, c wire.Command) (list []agent.File, err error) {
 	if len(c.Files) == 0 {
-		return nil, done, nil
+		return nil, nil
 	}
 	if !goodID.MatchString(c.Session) || len(c.Files) > wire.MostAdded {
-		return nil, done, errors.New("these are not files of this session")
+		return nil, errors.New("these are not files of this session")
 	}
 	ctx, cancel := context.WithTimeout(ctx, fileTime)
 	defer cancel()
-	var dir string
-	if c.Place == wire.Sandbox {
-		a.sweepAdded()
-		if dir, err = os.MkdirTemp(a.opt.Dir, addedTemp); err == nil {
-			dir, err = filepath.EvalSymlinks(dir)
-		}
-		if err != nil {
-			return nil, done, err
-		}
-		done = func() { os.RemoveAll(dir) }
-	} else {
-		if dir, err = takenAt(c.Folder, c.Session); err != nil {
-			return nil, done, err
-		}
-		if err := git.Hide(ctx, c.Folder); err != nil {
-			return nil, done, err
-		}
+	dir, err := takenAt(c.Folder, c.Session)
+	if err != nil {
+		return nil, err
+	}
+	if err := git.Hide(ctx, c.Folder); err != nil {
+		return nil, err
 	}
 	for _, f := range c.Files {
 		if !goodID.MatchString(f.ID) {
-			return nil, done, errors.New("these are not files of this session")
+			return nil, errors.New("these are not files of this session")
 		}
 	}
 	// Before they are there, so that none is forgotten.
@@ -81,26 +65,12 @@ func (a *App) bringAdded(ctx context.Context, c wire.Command, in *box.Box) (list
 	})
 	for _, f := range c.Files {
 		x, err := a.fetchAdded(ctx, c.Session, dir, f)
-		if err == nil && c.Place == wire.Sandbox {
-			x.Path = boxShared + f.ID + "/" + f.Name
-			err = putAdded(ctx, in, x)
-		}
 		if err != nil {
-			return nil, done, fmt.Errorf("the file %q did not reach the agent, so it did not start; send this again. %w", f.Name, err)
+			return nil, fmt.Errorf("the file %q did not reach the agent, so it did not start; send this again. %w", f.Name, err)
 		}
 		list = append(list, x)
 	}
-	return list, done, nil
-}
-
-// sweepAdded removes what a crash left of files on their way to a sandbox.
-func (a *App) sweepAdded() {
-	left, _ := filepath.Glob(filepath.Join(a.opt.Dir, addedTemp))
-	for _, dir := range left {
-		if st, err := os.Stat(dir); err == nil && time.Since(st.ModTime()) > time.Hour { // longer than any message takes
-			os.RemoveAll(dir)
-		}
-	}
+	return list, nil
 }
 
 // fetchAdded gets one file. What the server says of it is checked, because the
@@ -126,7 +96,6 @@ func (a *App) fetchAdded(ctx context.Context, session, dir string, f wire.File) 
 		return x, err
 	}
 	x.Path = filepath.Join(at, f.Name)
-	x.Local = x.Path
 	in, err := os.Open(x.Path)
 	if err != nil {
 		return x, err
@@ -188,19 +157,11 @@ func (h *heard) Read(p []byte) (int, error) {
 }
 
 // dropAdded removes the files that people added to a session, and nothing else.
-// It is for a folder that is not linked any more: what else is there, also in
-// the sandbox, is no longer for Workmate to judge.
-func (a *App) dropAdded(ctx context.Context, session string, w work) error {
+// It is for a folder that is not linked any more: what else is there is no longer
+// for Workmate to judge.
+func (a *App) dropAdded(session string, w work) error {
 	if len(w.Added) == 0 {
 		return nil
-	}
-	if w.Place == wire.Sandbox {
-		b, err := a.opt.Sandbox.Start(ctx, session, w.Account, a.gate("", agent.Account{}))
-		if err != nil {
-			return err
-		}
-		defer b.Close()
-		return b.Drop(ctx, strings.TrimSuffix(boxShared, "/"), w.Added)
 	}
 	dir, err := takenAt(w.Folder, session)
 	if errors.Is(err, os.ErrNotExist) {
@@ -233,29 +194,4 @@ func dropTree(dir string) error {
 		return nil
 	})
 	return os.RemoveAll(dir)
-}
-
-func putAdded(ctx context.Context, b *box.Box, x agent.File) error {
-	if b == nil {
-		return errors.New("the sandbox of this session is gone")
-	}
-	in, err := os.Open(x.Local)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	return b.Put(ctx, path.Dir(x.Path), path.Base(x.Path), in)
-}
-
-// tookIn reports whether a path in the sandbox is a file that the session was
-// given. The agent reads those with its own tool, which also shows it images.
-func (a *App) tookIn(session, file string) bool {
-	b := a.boxOf(session)
-	if b == nil || !path.IsAbs(file) {
-		return false
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	real, err := b.Real(ctx, file)
-	return err == nil && strings.HasPrefix(real, boxShared)
 }

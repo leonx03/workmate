@@ -111,7 +111,7 @@ func (a *App) accounts() []wire.Account {
 	out := []wire.Account{}
 	for _, x := range a.cfg.Accounts {
 		u := a.usage[x.ID]
-		u.ID, u.Name, u.Kind, u.Sandbox = x.ID, x.Name, x.Kind, x.Sandbox || x.Kind == wire.Own
+		u.ID, u.Name, u.Kind = x.ID, x.Name, x.Kind
 		u.Models = append([]wire.Model{}, u.Models...)
 		for i := range u.Models {
 			u.Models[i].Sees = u.Models[i].Images != wire.No && sees(x, rights.Real(&u, u.Models[i].ID))

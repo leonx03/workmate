@@ -97,17 +97,7 @@ func (a *App) mayRead(w work, real string) bool {
 		return true
 	}
 	folder, err := filepath.EvalSymlinks(w.Folder)
-	return err == nil && w.Place != wire.Sandbox && within(folder, real) && !shut(a.hidden(a.Config().Folders, w.Folder, w.Account, w.Real), real)
-}
-
-// readsHome reports whether a session in the sandbox may read a real path of the
-// linked folder where it was started without a question: its account has it all
-// there. That is not leaving the sandbox. What is closed was refused before, and
-// a folder in it keeps its own rules.
-func (a *App) readsHome(w work, real string) bool {
-	folder, err := filepath.EvalSymlinks(w.Folder)
-	f := rights.Around(a.Config().Folders, real)
-	return err == nil && w.Place == wire.Sandbox && within(folder, real) && a.hasAll(w) && f != nil && rights.Level(f, w.Account, w.Real) == wire.Yes
+	return err == nil && within(folder, real) && !shut(a.hidden(a.Config().Folders, w.Folder, w.Account, w.Real), real)
 }
 
 const maxRead = 256 << 10
@@ -130,34 +120,12 @@ func (a *App) readOutside(session string, w work, input json.RawMessage) (string
 	if never(a.Config().Folders, real, w.Account, w.Real) {
 		return "the user decided that this model may never read here", false
 	}
-	folder, err := filepath.EvalSymlinks(w.Folder)
-	out := w.Place != wire.Direct && (err != nil || !within(folder, real)) // its linked folder is not outside
-	if out && a.boxedIn(w) {
-		return errBoxed.Error(), false
-	}
 	still := func() bool {
 		now, err := realPath(q.Path)
 		return err == nil && now == real && !shut(a.closed(), now)
 	}
-	const changed = "this is not there, or it is not what the user was asked about"
 	// Where commands go on nothing is kept either, so that it ends with that.
-	free := a.mayRead(w, real) || a.freeRead(w, real, false) || a.readsHome(w, real)
-	if !free && out && a.goesOut(w) {
-		if err := a.leave(session, "read: "+real, q.Reason, false); err != nil {
-			return err.Error(), false
-		}
-		w = a.works.get(session)
-		switch free = a.freeRead(w.outside(), real, false); {
-		case !still():
-			return changed, false
-		case never(a.Config().Folders, real, w.Account, w.Real):
-			return "the user decided that this model may never read here", false
-		case free:
-			if err := a.wentOn(session, "read", "read: "+real, ""); err != nil {
-				return err.Error(), false
-			}
-		}
-	}
+	free := a.mayRead(w, real) || a.freeRead(w, real, false)
 	if !free {
 		detail := "read: " + real + "\nsession: " + a.accountName(w.Account) + " in " + w.Folder +
 			"\n\nThis is outside what the session may read. After a yes it may read this, and all that is below it, until the session is deleted. Sign-ins and keys stay closed. The model, and who runs it, sees what it reads."
@@ -167,7 +135,7 @@ func (a *App) readOutside(session string, w work, input json.RawMessage) (string
 			return err.Error(), false
 		}
 		if !still() {
-			return changed, false
+			return "this is not there, or it is not what the user was asked about", false
 		}
 		a.works.change(session, func(w *work) { w.Reads = append(slices.Clone(w.Reads), real) })
 	}
@@ -183,7 +151,7 @@ func (a *App) whyReads(w work, real string) string {
 	if f := a.ruled(w, real); f != nil {
 		return a.whyInto(w, f)
 	}
-	return a.whyWaits(w, true)
+	return a.whyWaits(w)
 }
 
 func peek(path string) (string, error) {

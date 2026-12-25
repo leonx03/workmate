@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
-	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/notes"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/store"
@@ -67,19 +66,14 @@ func (a *App) withNotes(ctx context.Context, c wire.Command, job *agent.Job) (te
 			job.Files[n.Name+"/"+f.Path] = f.Text
 		}
 	}
-	if c.Place == wire.Direct {
-		if err := a.giveFiles(c.Session, job.Files); err != nil {
-			return "", nil, err
-		}
+	if err := a.giveFiles(c.Session, job.Files); err != nil {
+		return "", nil, err
 	}
-	all = a.withPlaces(all, c.Session, c.Place)
+	all = a.withPlaces(all, c.Session)
 	if text, err = notes.Expand(c.Text, all, job.Account.Kind, c.Model); err != nil {
 		return "", nil, err
 	}
 	job.Notes = notes.Prompt(slices.DeleteFunc(all, func(n wire.Note) bool { return !may(n) }))
-	if a.isLoose(ctx, c) {
-		job.Notes = strings.TrimSpace(looseNote + "\n" + job.Notes)
-	}
 	if role := roleNote(c.Role); role != "" {
 		job.Notes = role + "\n\n" + job.Notes
 	}
@@ -138,19 +132,16 @@ func (a *App) keepTold(hash, text string) {
 }
 
 // skillsAt is where a session finds the files of its skills.
-func (a *App) skillsAt(session, place string) string {
-	if place != wire.Direct {
-		return box.Skills
-	}
+func (a *App) skillsAt(session string) string {
 	return filepath.Join(a.opt.Dir, "skills", filepath.Base(session))
 }
 
 // withPlaces tells in each skill where its files are.
-func (a *App) withPlaces(list []wire.Note, session, place string) []wire.Note {
+func (a *App) withPlaces(list []wire.Note, session string) []wire.Note {
 	list = slices.Clone(list)
 	for i, n := range list {
 		if len(n.Files) > 0 {
-			dir := a.skillsAt(session, place)
+			dir := a.skillsAt(session)
 			list[i].Text += "\n\n---\n\nThe files of this skill are in " + filepath.ToSlash(dir) + "/" + n.Name + ", and those of other skills beside it. You can run them there, but not change them."
 		}
 	}
@@ -161,7 +152,7 @@ func (a *App) withPlaces(list []wire.Note, session, place string) []wire.Note {
 // the computer. It writes all of them each time: what was approved counts, and
 // not what is there.
 func (a *App) giveFiles(session string, all map[string]string) error {
-	dir := a.skillsAt(session, wire.Direct)
+	dir := a.skillsAt(session)
 	if err := os.RemoveAll(dir); err != nil || len(all) == 0 {
 		return err
 	}
@@ -196,7 +187,7 @@ func (a *App) readNote(session string, w work, input json.RawMessage) (string, b
 		return err.Error(), false
 	}
 	out := []string{}
-	for _, n := range a.withPlaces(list, session, w.Place) {
+	for _, n := range a.withPlaces(list, session) {
 		if n.Kind == q.Kind && n.Name == q.Name && notes.May(n, a.kindOf(w.Account), w.Model) {
 			out = append(out, n.Text)
 		}

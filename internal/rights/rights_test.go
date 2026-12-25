@@ -8,7 +8,7 @@ import (
 )
 
 func list() []wire.Folder {
-	return []wire.Folder{{Path: "/a", Sandbox: true, Who: map[string]wire.Rule{"x": {Write: wire.Asks, Run: wire.Asks, Net: wire.No, Push: wire.No}, "z": Default},
+	return []wire.Folder{{Path: "/a", Who: map[string]wire.Rule{"x": {Write: wire.Asks, Run: wire.Asks, Net: wire.No, Push: wire.No}, "z": Default},
 		Models: map[string]map[string]string{"z": {"big": wire.No}}}}
 }
 
@@ -43,8 +43,8 @@ func TestWhatIsWider(t *testing.T) {
 	}
 	both := list()
 	both[0].Direct = true
-	if _, wider, err := Apply(both, wire.Change{Folder: "/a", What: wire.Sandbox, To: wire.No}); err != nil || !wider {
-		t.Error("taking the wall away does not count as wider: ", err)
+	if off, wider, err := Apply(both, wire.Change{Folder: "/a", What: wire.Direct, To: wire.No}); err != nil || wider || off[0].Direct {
+		t.Error("closing a folder counts as wider: ", err)
 	}
 }
 
@@ -55,7 +55,7 @@ func TestWhatCannotBe(t *testing.T) {
 		{Folder: "/a", What: wire.Write, Account: "x", To: "always"},
 		{Folder: "/a", What: "everything", Account: "x", To: wire.Yes},
 		{Folder: "/a", What: wire.Direct, To: wire.Asks},
-		{Folder: "/a", What: wire.Sandbox, To: wire.No},
+		{Folder: "/a", What: wire.Sandbox, To: wire.Yes}, // from when there was one
 		{Folder: "/b", What: wire.Direct, To: wire.Yes},
 		{What: wire.Link, To: wire.Yes},
 	} {
@@ -111,7 +111,7 @@ func TestDescribe(t *testing.T) {
 // What may always go on in a project counts for all accounts and folders, and
 // nothing else can be approved for all accounts.
 func TestAProjectForEveryAccount(t *testing.T) {
-	from := []wire.Folder{{Path: "/a", Sandbox: true, Who: map[string]wire.Rule{}}, {Path: "/a/b", Sandbox: true, Who: map[string]wire.Rule{}}, {Path: "/c", Sandbox: true, Who: map[string]wire.Rule{}}}
+	from := []wire.Folder{{Path: "/a", Who: map[string]wire.Rule{}}, {Path: "/a/b", Who: map[string]wire.Rule{}}, {Path: "/c", Who: map[string]wire.Rule{}}}
 	always := func(folder, account, kind, to string) wire.Change {
 		return wire.Change{Folder: folder, Account: account, What: wire.Always, Allow: kind, To: to}
 	}
@@ -171,16 +171,15 @@ func TestTakingOwnRulesAwayCanGiveMore(t *testing.T) {
 		outer, inner wire.Folder
 		wider        bool
 	}{
-		"the same":                 {wire.Folder{Sandbox: true, Who: all}, wire.Folder{Sandbox: true, Who: all}, false},
-		"the outer has less":       {wire.Folder{Sandbox: true, Who: some}, wire.Folder{Sandbox: true, Who: all}, false},
-		"another account":          {wire.Folder{Sandbox: true, Who: all}, wire.Folder{Sandbox: true, Who: some}, true},
-		"a higher level":           {wire.Folder{Sandbox: true, Who: some}, wire.Folder{Sandbox: true, Who: strict}, true},
-		"a model that never may":   {wire.Folder{Sandbox: true, Who: some}, wire.Folder{Sandbox: true, Who: some, Models: map[string]map[string]string{"x": {"big": wire.No}}}, true},
-		"never against a question": {wire.Folder{Sandbox: true, Who: some}, wire.Folder{Sandbox: true, Who: map[string]wire.Rule{"x": Default, "y": {Use: wire.No}}}, true},
-		"past the VPN":             {wire.Folder{Sandbox: true, NoVPN: true, Who: some}, wire.Folder{Sandbox: true, Who: some}, true},
-		"work without a wall":      {wire.Folder{Sandbox: true, Direct: true, Who: some}, wire.Folder{Sandbox: true, Who: some}, true},
-		"other repositories":       {wire.Folder{Sandbox: true, Who: some, Repos: []string{"me/a"}}, wire.Folder{Sandbox: true, Who: some, Repos: []string{"me/b"}}, true},
-		"the same ones":            {wire.Folder{Sandbox: true, Who: some, Repos: []string{"me/a"}}, wire.Folder{Sandbox: true, Who: some}, false},
+		"the same":                 {wire.Folder{Who: all}, wire.Folder{Who: all}, false},
+		"the outer has less":       {wire.Folder{Who: some}, wire.Folder{Who: all}, false},
+		"another account":          {wire.Folder{Who: all}, wire.Folder{Who: some}, true},
+		"a higher level":           {wire.Folder{Who: some}, wire.Folder{Who: strict}, true},
+		"a model that never may":   {wire.Folder{Who: some}, wire.Folder{Who: some, Models: map[string]map[string]string{"x": {"big": wire.No}}}, true},
+		"never against a question": {wire.Folder{Who: some}, wire.Folder{Who: map[string]wire.Rule{"x": Default, "y": {Use: wire.No}}}, true},
+		"work without a wall":      {wire.Folder{Direct: true, Who: some}, wire.Folder{Who: some}, true},
+		"other repositories":       {wire.Folder{Who: some, Repos: []string{"me/a"}}, wire.Folder{Who: some, Repos: []string{"me/b"}}, true},
+		"the same ones":            {wire.Folder{Who: some, Repos: []string{"me/a"}}, wire.Folder{Who: some}, false},
 	} {
 		c.outer.Path, c.inner.Path = "/a", "/a/b"
 		if _, wider, err := Apply([]wire.Folder{c.outer, c.inner}, wire.Change{Folder: "/a/b", What: wire.Link, To: wire.No}); err != nil || wider != c.wider {

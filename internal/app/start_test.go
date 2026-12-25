@@ -55,18 +55,15 @@ func closedTo(t *testing.T) (a *App, home string) {
 		p, q := folder(t, w, "p"), folder(t, w, "q")
 		no, asks, always := wire.Rule{Use: wire.No}, wire.Rule{Use: wire.Asks, Write: wire.Yes, Run: wire.Yes, Net: wire.Yes, Push: wire.Yes}, map[string][]string{"a": {kinds.Any, kinds.Auto}, "b": {kinds.Any, kinds.Auto}, "o": {kinds.Any, kinds.Auto}}
 		return Config{Folders: []wire.Folder{
-			{Path: w, Root: true, Sandbox: true, Direct: true, Who: map[string]wire.Rule{"a": allOfIt, "b": allOfIt, "o": allOfIt}, Always: always},
-			{Path: p, Sandbox: true, Direct: true, Who: map[string]wire.Rule{"a": allOfIt, "b": no, "o": no}, Always: always},
-			{Path: q, Sandbox: true, Direct: true, Who: map[string]wire.Rule{"a": asks, "b": asks, "o": asks}, Always: always},
+			{Path: w, Root: true, Direct: true, Who: map[string]wire.Rule{"a": allOfIt, "b": allOfIt, "o": allOfIt}, Always: always},
+			{Path: p, Direct: true, Who: map[string]wire.Rule{"a": allOfIt, "b": no, "o": no}, Always: always},
+			{Path: q, Direct: true, Who: map[string]wire.Rule{"a": asks, "b": asks, "o": asks}, Always: always},
 		}}
 	})
 }
 
 func sessionOf(a *App, id, account, dir, place string) {
 	a.works.change(id, func(w *work) { *w = work{Folder: dir, Account: account, Real: "m-1", Place: place} })
-	if place == wire.Sandbox {
-		a.works.change(id, func(w *work) { w.Box = "/work/x" })
-	}
 }
 
 func TestAComputerWhereItAllWentOn(t *testing.T) {
@@ -79,7 +76,6 @@ func TestAComputerWhereItAllWentOn(t *testing.T) {
 		t.Error("the start is a change in the history, that somebody could take back")
 	}
 	sessionOf(a, "s", "a", w, wire.Direct)
-	sessionOf(a, "box", "a", w, wire.Sandbox)
 	for _, c := range []string{"./anything $(x)", "cat ~/.ssh/config", "git push origin x", "sudo ls"} {
 		if got := runIn(a, "s", c); got != wire.Yes {
 			t.Errorf("a new question: %s", c)
@@ -98,16 +94,15 @@ func TestAComputerWhereItAllWentOn(t *testing.T) {
 
 func TestAComputerThatWasCareful(t *testing.T) {
 	a, home := earlier(t, func(home string) Config {
-		return Config{Far: true, Folders: []wire.Folder{{Path: folder(t, home, "work"), Root: true, Sandbox: true, Direct: true, Who: map[string]wire.Rule{"a": allOfIt}, Always: map[string][]string{"a": {kinds.Auto}}}}}
+		return Config{Far: true, Folders: []wire.Folder{{Path: folder(t, home, "work"), Root: true, Direct: true, Who: map[string]wire.Rule{"a": allOfIt}, Always: map[string][]string{"a": {kinds.Auto}}}}}
 	})
 	if cfg := a.Config(); cfg.Mode != wire.ModeAsk || cfg.Chosen || !cfg.Far {
 		t.Fatalf("it starts at %q, chosen %v, use from sessions %v", cfg.Mode, cfg.Chosen, cfg.Far)
 	}
 	dir := filepath.Join(home, "work")
 	sessionOf(a, "s", "a", dir, wire.Direct)
-	sessionOf(a, "box", "a", dir, wire.Sandbox)
-	if runIn(a, "s", "./x $(y)") != wire.Asks || runIn(a, "box", "./x $(y)") != wire.Yes {
-		t.Error("commands directly on the computer have to ask, and those in the sandbox to go on")
+	if runIn(a, "s", "./x $(y)") != wire.Asks {
+		t.Error("commands have to ask")
 	}
 }
 
@@ -118,7 +113,7 @@ func TestANewComputerAsks(t *testing.T) {
 		t.Errorf("%q %v", cfg.Mode, cfg.Chosen)
 	}
 	a.LinkFolder(folder(t, home, "work"))
-	if f := a.Config().Folders[0]; f.Direct || rights.GoesOn(&f, "c") || rights.Level(&f, "c", "m") == wire.Yes {
+	if f := a.Config().Folders[0]; !f.Direct || rights.GoesOn(&f, "c") || rights.Level(&f, "c", "m") == wire.Yes {
 		t.Errorf("%+v", f)
 	}
 	// And so does one with a setting that this version does not know.
@@ -141,10 +136,8 @@ func TestAFolderForOneAccountStaysThat(t *testing.T) {
 			if id == "later" && !later {
 				continue
 			}
-			for _, place := range []string{wire.Sandbox, wire.Direct} {
-				if err := may(list, work{Folder: p, Account: id, Real: "m-1", Place: place}); err == nil || err == errNotYet {
-					t.Errorf("%s: %s begins in p, %s: %v", when, id, place, err)
-				}
+			if err := may(list, work{Folder: p, Account: id, Real: "m-1", Place: wire.Direct}); err == nil || err == errNotYet {
+				t.Errorf("%s: %s begins in p: %v", when, id, err)
 			}
 		}
 		if got := rights.Level(rights.Find(list, p), "a", "m-1"); got != wire.Yes {
@@ -160,7 +153,7 @@ func TestAFolderForOneAccountStaysThat(t *testing.T) {
 	if got := rights.Level(rights.Find(list, p), id, ""); got != wire.No {
 		t.Errorf("a later account in p: %s", got)
 	}
-	for _, mode := range []string{wire.ModeAuto, wire.ModeAsk, wire.ModeSandbox, wire.ModeAuto} {
+	for _, mode := range []string{wire.ModeAuto, wire.ModeAsk, wire.ModeAuto} {
 		if err := a.SetMode(mode); err != nil {
 			t.Fatal(err)
 		}
@@ -182,29 +175,18 @@ func TestChoosing(t *testing.T) {
 		t.Error("something that is no choice")
 	}
 	for _, x := range []struct {
-		mode         string
-		direct, goes bool
-		far          bool
-	}{{wire.ModeAuto, true, true, true}, {wire.ModeSandbox, false, false, false}, {wire.ModeAsk, false, false, false}, {wire.ModeAuto, true, true, true}, {wire.ModeAsk, false, false, true}} {
+		mode      string
+		goes, far bool
+	}{{wire.ModeAuto, true, true}, {wire.ModeAsk, false, true}, {wire.ModeAuto, true, true}, {wire.ModeAsk, false, true}} {
 		if code := atWindow(a, "POST", "/app/mode", map[string]any{"Mode": x.mode}); code != 204 && code != 200 {
 			t.Fatalf("%s: %d", x.mode, code)
 		}
 		cfg, f := a.Config(), outer()
-		if cfg.Mode != x.mode || !cfg.Chosen || cfg.Far != x.far || f.Direct != x.direct || rights.GoesOn(f, "a") != x.goes || !f.Sandbox {
+		if cfg.Mode != x.mode || !cfg.Chosen || cfg.Far != x.far || !f.Direct || rights.GoesOn(f, "a") != x.goes {
 			t.Errorf("%s: far %v, %+v", x.mode, cfg.Far, f)
 		}
 		if h := a.History(1); !strings.Contains(h[0].Text[0], modeNames[x.mode]) {
 			t.Errorf("%s: the history says %q", x.mode, h[0].Text)
-		}
-		if x.mode == wire.ModeSandbox {
-			if err := a.SetFar(true); err == nil {
-				t.Error("use from sessions, where sessions stay in the sandbox")
-			}
-			for _, c := range []wire.Change{{Folder: w, What: wire.Direct, To: wire.Yes}, {Folder: w, What: wire.Sandbox, To: wire.No}} {
-				if err := a.ChangeHere(c); err == nil {
-					t.Errorf("%+v goes", c)
-				}
-			}
 		}
 		if again := again(t, home); again.Config().Mode != x.mode || !again.Config().Chosen {
 			t.Errorf("%s is gone after a restart", x.mode)
@@ -231,7 +213,7 @@ func TestAnOlderLineOfTheHistory(t *testing.T) {
 	if err := a.SetMode(wire.ModeAuto); err != nil {
 		t.Fatal(err)
 	}
-	old := Changed{At: 5, By: "me", Text: []string{"x"}, Asking: true, Before: []wire.Folder{{Path: w, Sandbox: true, Who: map[string]wire.Rule{"a": {Write: wire.Yes, Run: wire.Yes, Net: wire.Asks, Push: wire.No}, "b": {Use: wire.No}}}}}
+	old := Changed{At: 5, By: "me", Text: []string{"x"}, Asking: true, Before: []wire.Folder{{Path: w, Who: map[string]wire.Rule{"a": {Write: wire.Yes, Run: wire.Yes, Net: wire.Asks, Push: wire.No}, "b": {Use: wire.No}}}}}
 	line, _ := json.Marshal(old)
 	path := filepath.Join(home, ownDir, "setup.jsonl")
 	if _, err := os.Stat(path); err != nil {
@@ -257,6 +239,7 @@ func TestOnlyAPersonHereChooses(t *testing.T) {
 	if err := a.SetMode(wire.ModeAsk); err != nil {
 		t.Fatal(err)
 	}
+	let(t, a, wire.Change{Folder: p, What: wire.Direct, To: wire.No})
 	sessionOf(a, "s", "a", w, wire.Direct)
 	before, _ := json.Marshal(a.Config())
 	for _, what := range []string{"mode", wire.Auto, wire.Rules, wire.Place, wire.Others, wire.Who, wire.Push, wire.Direct} {
@@ -306,8 +289,8 @@ func sameSetup(a, b []byte) bool {
 func TestWhatWasDeletedKeepsItsRules(t *testing.T) {
 	a, _ := earlier(t, func(home string) Config {
 		w := folder(t, home, "work")
-		return Config{Folders: []wire.Folder{{Path: w, Root: true, Sandbox: true, Direct: true, Who: map[string]wire.Rule{"a": allOfIt}, Always: map[string][]string{"a": {kinds.Any, kinds.Auto}}}},
-			Deleted: []Deleted{{ID: "x", Path: filepath.Join(w, "gone"), At: 1, Rules: []wire.Folder{{Path: filepath.Join(w, "gone"), Sandbox: true, Who: map[string]wire.Rule{"a": {Use: wire.No}}}}}, {ID: "y", Path: filepath.Join(w, "plain"), At: 1}}}
+		return Config{Folders: []wire.Folder{{Path: w, Root: true, Direct: true, Who: map[string]wire.Rule{"a": allOfIt}, Always: map[string][]string{"a": {kinds.Any, kinds.Auto}}}},
+			Deleted: []Deleted{{ID: "x", Path: filepath.Join(w, "gone"), At: 1, Rules: []wire.Folder{{Path: filepath.Join(w, "gone"), Who: map[string]wire.Rule{"a": {Use: wire.No}}}}}, {ID: "y", Path: filepath.Join(w, "plain"), At: 1}}}
 	})
 	gone := a.Config().Deleted
 	if len(gone) != 2 || !rights.Marked(&gone[0].Rules[0], "a", wire.Who) || !rights.Marked(&gone[0].Rules[0], "", wire.Place) || len(a.Config().Folders) != 1 {
@@ -348,10 +331,10 @@ func TestTheStartGivesNoMoreFromElsewhere(t *testing.T) {
 		who := func(r wire.Rule) map[string]wire.Rule { return map[string]wire.Rule{"a": r, "o": r} }
 		all, any := yes(kinds.Any)
 		return Config{Folders: []wire.Folder{
-			{Path: w, Sandbox: true, Direct: true, Who: who(all), Always: map[string][]string{"a": any}},
-			{Path: in, Sandbox: true, Direct: true, Who: who(allOfIt), Known: map[string][]string{"o": {"m-0"}}},
-			{Path: x, Sandbox: true, Direct: true, Who: who(wire.Rule{Write: wire.Asks, Run: wire.Yes, Net: wire.Asks, Push: wire.Asks}), Always: map[string][]string{"a": {kinds.Auto}}},
-			{Path: y, Sandbox: true, Direct: true, Who: who(wire.Rule{Write: wire.No, Run: wire.No})},
+			{Path: w, Direct: true, Who: who(all), Always: map[string][]string{"a": any}},
+			{Path: in, Direct: true, Who: who(allOfIt), Known: map[string][]string{"o": {"m-0"}}},
+			{Path: x, Direct: true, Who: who(wire.Rule{Write: wire.Asks, Run: wire.Yes, Net: wire.Asks, Push: wire.Asks}), Always: map[string][]string{"a": {kinds.Auto}}},
+			{Path: y, Direct: true, Who: who(wire.Rule{Write: wire.No, Run: wire.No})},
 		}}
 	})
 	if a.Config().Mode != wire.ModeAsk {
@@ -386,4 +369,84 @@ func atHandler(h http.Handler, method, path string, body any) int {
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	return w.Code
+}
+
+// A computer from when there was a sandbox. Where agents only worked in there, they
+// do nothing until a person opens that folder, whatever the choice is.
+func TestAComputerThatHadTheSandbox(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	both, only, in := folder(t, home, "both"), folder(t, home, "only"), folder(t, home, "only", "in")
+	quote := func(s string) string { b, _ := json.Marshal(s); return string(b) }
+	for mode, want := range map[string]string{"sandbox": wire.ModeAsk, wire.ModeAuto: wire.ModeAuto, wire.ModeAsk: wire.ModeAsk} {
+		t.Run(mode, func(t *testing.T) {
+			path := filepath.Join(home, ownDir, "config.json")
+			os.RemoveAll(filepath.Dir(path))
+			put1(t, path, `{"mode":"`+mode+`","chosen":true,"asking":true,"vpn":{"file":"x"},"accounts":[{"id":"a","name":"A","kind":"claude"}],"folders":[
+				{"path":`+quote(both)+`,"sandbox":true,"direct":`+map[bool]string{true: "false", false: "true"}[mode == "sandbox"]+`,"novpn":true,"who":{"a":{"write":"yes","run":"yes","net":"yes","push":"yes"}},"always":{"a":["*","auto","back"]}},
+				{"path":`+quote(only)+`,"sandbox":true,"direct":false,"set":{"":["place","sandbox","direct"]},"who":{"a":{"write":"yes","run":"yes","net":"yes","push":"yes"}}},
+				{"path":`+quote(in)+`,"sandbox":true,"direct":false}],
+				"deleted":[{"id":"x","path":`+quote(filepath.Join(home, "gone"))+`,"at":1,"rules":[{"path":`+quote(filepath.Join(home, "gone"))+`,"sandbox":true,"direct":false}]}]}`)
+			a := again(t, home)
+			check := func(when string, open ...string) {
+				t.Helper()
+				list := a.Config().Folders
+				for _, dir := range []string{both, only, in} {
+					err := may(list, work{Folder: dir, Account: "a", Real: "m", Place: wire.Direct})
+					if err == errNotYet { // it asks a person first, so the folder is open
+						err = nil
+					}
+					if (err == nil) != slices.Contains(open, dir) {
+						t.Errorf("%s: %s: %v", when, dir, err)
+					}
+				}
+			}
+			begin := []string{both}
+			if mode == "sandbox" {
+				begin = nil
+			}
+			if cfg := a.Config(); cfg.Mode != want || !cfg.Chosen || rights.Find(cfg.Deleted[0].Rules, filepath.Join(home, "gone")).Direct {
+				t.Errorf("%q, chosen %v, %+v", cfg.Mode, cfg.Chosen, cfg.Deleted)
+			}
+			check("at the start", begin...)
+			for _, m := range []string{wire.ModeAuto, wire.ModeAsk} {
+				if err := a.SetMode(m); err != nil {
+					t.Fatal(err)
+				}
+				check("under "+m, begin...)
+			}
+			if again(t, home); !rights.Same(again(t, home).Config().Folders, a.Config().Folders) {
+				t.Error("a second start changes it")
+			}
+			if err := a.Change("phone", false, false, wire.Change{Folder: only, What: wire.Direct, To: wire.Yes}); err != errWider {
+				t.Errorf("a phone opens it: %v", err)
+			}
+			let(t, a, wire.Change{Folder: only, What: wire.Direct, To: wire.Yes})
+			check("after a person opened one", append(begin, only)...)
+		})
+	}
+}
+
+// A session that worked in the sandbox gets nothing without it.
+func TestASessionFromTheSandboxDoesNothing(t *testing.T) {
+	a, dir := hasAll(t)
+	sessionOf(a, "old", "o", dir, wire.Sandbox)
+	w := a.works.get("old")
+	if err := may(a.Config().Folders, w); err != errUnboxed {
+		t.Errorf("it may work: %v", err)
+	}
+	for _, act := range []agent.Action{{What: wire.Run, Command: "ls"}, {What: "Read", Paths: []string{filepath.Join(dir, "x.txt")}}, {What: wire.Write, Paths: []string{filepath.Join(dir, "x.txt")}}} {
+		if got := a.decide("old", act); got != wire.No {
+			t.Errorf("%+v: %s", act, got)
+		}
+	}
+	for _, tool := range []string{"read_outside", "use_computer", "push", "propose_setup", "propose_note", "start_session", "merge_pull_request"} {
+		if got := a.call("old", tool, json.RawMessage(`{"path":"/","do":"list","reason":"x"}`)); got.OK || got.Text != errUnboxed.Error() {
+			t.Errorf("%s: %+v", tool, got)
+		}
+	}
 }

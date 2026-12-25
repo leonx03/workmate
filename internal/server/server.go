@@ -524,12 +524,11 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 		off(w)
 		return
 	}
-	where, err := s.place(l, q.Folder, q.Place)
-	if err != nil {
+	if err := s.mayWork(l, q.Folder, q.Place); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	acc, auto, err := s.account(l, q.Folder, where, q.Account, q.Model, "")
+	acc, auto, err := s.account(l, q.Folder, q.Account, q.Model, "")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
@@ -555,7 +554,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 	if !s.giveFiles(w, id, files) {
 		return
 	}
-	id, evs, err := s.store.Create(wire.Session{ID: id, Role: q.Role, Place: where, Title: title, Computer: q.Computer, Folder: q.Folder, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own}, q.Text, c.name, inMessage(files)...)
+	id, evs, err := s.store.Create(wire.Session{ID: id, Role: q.Role, Place: wire.Direct, Title: title, Computer: q.Computer, Folder: q.Folder, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own}, q.Text, c.name, inMessage(files)...)
 	if err != nil {
 		s.dropFiles(files)
 		fail(w, err)
@@ -601,13 +600,17 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, "the folder of this session is not linked on that computer any more; link it again to go on", http.StatusConflict)
 		return
 	}
+	if sum.Place == wire.Sandbox {
+		http.Error(w, errBoxed.Error(), http.StatusConflict)
+		return
+	}
 	if q.Account == "" {
 		q.Account, q.Model, q.Effort = sum.Account, sum.Model, sum.Effort
 	}
 	busy := sum.State == wire.Running || sum.State == wire.Asking
-	acc, auto, err := s.account(l, sum.Folder, sum.Place, q.Account, q.Model, sum.Account)
+	acc, auto, err := s.account(l, sum.Folder, q.Account, q.Model, sum.Account)
 	if auto && busy {
-		acc, _, err = s.account(l, sum.Folder, sum.Place, sum.Account, sum.Model, "") // it can move after this answer
+		acc, _, err = s.account(l, sum.Folder, sum.Account, sum.Model, "") // it can move after this answer
 	}
 	switch {
 	case err != nil:

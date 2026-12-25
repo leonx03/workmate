@@ -46,16 +46,8 @@ func runWith(ctx context.Context, env []string, dir string, args ...string) (str
 	return strings.TrimSpace(out.String()), err
 }
 
-func into(ctx context.Context, dir string, out io.Writer, args ...string) error {
-	return intoWith(ctx, nil, dir, out, args...)
-}
-
 func intoWith(ctx context.Context, env []string, dir string, out io.Writer, args ...string) error {
 	return feedWith(ctx, env, dir, nil, out, args...)
-}
-
-func feed(ctx context.Context, dir string, in io.Reader, args ...string) error {
-	return feedWith(ctx, nil, dir, in, nil, args...)
 }
 
 func feedWith(ctx context.Context, env []string, dir string, in io.Reader, out io.Writer, args ...string) error {
@@ -444,27 +436,6 @@ func Commit(ctx context.Context, folder, name string) (string, error) {
 func HasBranch(ctx context.Context, folder, branch string) bool {
 	ok, _ := has(ctx, folder, "refs/heads/"+branch)
 	return ok
-}
-
-// Holds reports whether a folder inside a repository is part of what is
-// committed there, now or at any time before.
-func Holds(ctx context.Context, folder, name, inside string) (bool, error) {
-	out, err := run(ctx, folder, "rev-list", "-1", name, "--", inside)
-	return out != "", err
-}
-
-// Bundle writes a branch or HEAD with its whole history.
-func Bundle(ctx context.Context, folder, name string, w io.Writer) error {
-	return into(ctx, folder, w, "bundle", "create", "--quiet", "-", name)
-}
-
-// Take reads a bundle that a session made in its sandbox, and moves branch to
-// what is in it. Everything in the bundle is checked, no hook runs, and no
-// file outside .git changes.
-func Take(ctx context.Context, folder, bundle, branch string) error {
-	_, err := run(ctx, folder, "-c", "fetch.fsckObjects=true", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch", "--quiet", "--no-tags",
-		"--no-write-fetch-head", "--no-recurse-submodules", bundle, "+HEAD:refs/heads/"+branch)
-	return err
 }
 
 // Push sends one branch to where the repository came from, with the sign-in

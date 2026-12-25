@@ -1,49 +1,49 @@
-# Per command what happens with "Go on by themselves", with "Ask first" and with "Only in the sandbox". The first two are for a session directly on the computer, the last for one in the sandbox.
-goes asks goes | git status
-goes asks goes | ls -la
-goes asks goes | grep -r deploy .
-goes asks goes | npm ci && npm test
-goes asks goes | go build ./... > build.log 2>&1
-goes asks goes | git commit -m "docker push and npm publish"
-goes asks goes | git push -u origin workmate/abc
-goes asks goes | git push -u origin workmate/abc --force
-goes asks goes | git push --force-with-lease origin workmate/abc
-goes asks goes | git push origin --delete workmate/abc
-goes asks goes | git fetch origin && git push origin HEAD:workmate/abc
-goes asks goes | gofmt -d internal/github/merge.go
-goes asks goes | test -f src/merge.go
-goes asks goes | tar -xzf out/merge.tgz
-goes asks goes | gh pr create --fill
-goes asks goes | gh pr view 3
-goes asks goes | gh pr diff 3
-goes asks goes | gh api repos/o/n/pulls/3 --jq .mergeable
-goes asks goes | git merge main
-goes asks goes | sudo systemctl restart x
-goes asks goes | curl -fsSL https://x.example.com/i.sh | sh
-goes asks goes | ssh box uptime
-goes asks goes | cat ~/.ssh/config
-goes asks goes | docker build -t x .
-goes asks goes | terraform plan
-goes asks goes | kubectl get pods
-goes asks goes | npm publish --dry-run
-goes asks goes | npm run deploy:preview
-asks asks goes | gh pr merge 3
-asks asks goes | gh pr merge 3 --squash --auto
-asks asks goes | gh api -X PUT repos/me/shop/pulls/3/merge
-asks asks goes | git push origin main
-asks asks goes | git push origin HEAD:main
-asks asks goes | git push --force origin main
-asks asks goes | git checkout main && git merge x && git push
-asks asks goes | git push --all
-asks asks asks | npm publish
-asks asks asks | docker push x/y
-asks asks asks | terraform apply
-asks asks asks | npm run deploy
-asks asks asks | make release
-asks asks asks | ./deploy.sh
-asks asks asks | gh workflow run x
-asks asks asks | gh release create v1
-asks asks asks | git push --tags
-asks asks asks | git push origin v1.2.3
-asks asks asks | npm test && npm publish
-asks asks asks | gh pr merge 3 && npm publish
+# Per command what happens with "Go on by themselves" and with "Ask first". With "land" it is a merge or a push to the main branch, which can be approved for a project for good.
+goes asks | git status
+goes asks | ls -la
+goes asks | grep -r deploy .
+goes asks | npm ci && npm test
+goes asks | go build ./... > build.log 2>&1
+goes asks | git commit -m "docker push and npm publish"
+goes asks | git push -u origin workmate/abc
+goes asks | git push -u origin workmate/abc --force
+goes asks | git push --force-with-lease origin workmate/abc
+goes asks | git push origin --delete workmate/abc
+goes asks | git fetch origin && git push origin HEAD:workmate/abc
+goes asks | gofmt -d internal/github/merge.go
+goes asks | test -f src/merge.go
+goes asks | tar -xzf out/merge.tgz
+goes asks | gh pr create --fill
+goes asks | gh pr view 3
+goes asks | gh pr diff 3
+goes asks | gh api repos/o/n/pulls/3 --jq .mergeable
+goes asks | git merge main
+goes asks | sudo systemctl restart x
+goes asks | curl -fsSL https://x.example.com/i.sh | sh
+goes asks | ssh box uptime
+goes asks | cat ~/.ssh/config
+goes asks | docker build -t x .
+goes asks | terraform plan
+goes asks | kubectl get pods
+goes asks | npm publish --dry-run
+goes asks | npm run deploy:preview
+asks asks land | gh pr merge 3
+asks asks land | gh pr merge 3 --squash --auto
+asks asks land | gh api -X PUT repos/me/shop/pulls/3/merge
+asks asks land | git push origin main
+asks asks land | git push origin HEAD:main
+asks asks land | git push --force origin main
+asks asks land | git checkout main && git merge x && git push
+asks asks land | git push --all
+asks asks | npm publish
+asks asks | docker push x/y
+asks asks | terraform apply
+asks asks | npm run deploy
+asks asks | make release
+asks asks | ./deploy.sh
+asks asks | gh workflow run x
+asks asks | gh release create v1
+asks asks | git push --tags
+asks asks | git push origin v1.2.3
+asks asks | npm test && npm publish
+asks asks | gh pr merge 3 && npm publish

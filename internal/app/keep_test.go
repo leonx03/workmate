@@ -51,7 +51,6 @@ func (k *keeper) boot() {
 	if err != nil {
 		k.t.Fatal(err)
 	}
-	a.boxes.ready = true // no Docker
 	a.keep(func(c *Config) {
 		c.Name, c.Accounts = "pc", []agent.Account{{ID: "c", Name: "Seat", Kind: wire.Claude, Dir: folder(k.t, k.dir, "seat")}}
 	})

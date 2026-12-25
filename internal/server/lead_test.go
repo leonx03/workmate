@@ -36,8 +36,8 @@ func leadNet(t *testing.T) (n *net, pc string) {
 		Folders: []string{"/w", "/w/a", "/w/secret", "/other"},
 		Accounts: []wire.Account{{ID: "c", Name: "Seat", Kind: wire.Claude, SignedIn: true, Models: models}, {ID: "d", Name: "Second", Kind: wire.Claude, SignedIn: true, Models: models},
 			{ID: "o", Name: "Home", Kind: wire.Own, SignedIn: true, Models: []wire.Model{{ID: "qwen"}}}},
-		Rights: []wire.Folder{{Path: "/w", Sandbox: true, Direct: true, Who: who("c", "o")}, {Path: "/w/a", Sandbox: true, Direct: true, Who: who("c", "d", "o")},
-			{Path: "/w/secret", Sandbox: true, Who: who("d")}, {Path: "/other", Sandbox: true, Who: who("c")}}})
+		Rights: []wire.Folder{{Path: "/w", Direct: true, Who: who("c", "o")}, {Path: "/w/a", Direct: true, Who: who("c", "d", "o")},
+			{Path: "/w/secret", Direct: true, Who: who("d")}, {Path: "/other", Direct: true, Who: who("c")}}})
 	return n, pc
 }
 
@@ -176,7 +176,7 @@ func TestALeadInAFolderThatFollows(t *testing.T) {
 	n, pc := leadNet(t)
 	boss := n.begin(pc, "/w/new", "c", "big", wire.Coordinator)
 	look, err := n.ask(wire.Lead{Session: boss, Do: "look"})
-	if err != "" || !strings.Contains(look.Text, "- /w/new (sandbox, direct): Seat, Home") || strings.Contains(look.Text, "/w/a") {
+	if err != "" || !strings.Contains(look.Text, "- /w/new: Seat, Home") || strings.Contains(look.Text, "/w/a") {
 		t.Errorf("%s %s", look.Text, err)
 	}
 	if _, err := n.ask(wire.Lead{Session: boss, Do: "start", Folder: "/w/new/deep", Text: "x"}); err != "" {
@@ -208,7 +208,7 @@ func TestALeadGivesWorkAndHearsBack(t *testing.T) {
 			kid = x
 		}
 	}
-	if kid.Title != "Hall" || kid.Account != "d" || kid.Model != "small" || kid.Role != "" || kid.Place != wire.Sandbox || n.last(kid.ID).Text != "/tidy the hall" {
+	if kid.Title != "Hall" || kid.Account != "d" || kid.Model != "small" || kid.Role != "" || kid.Place != wire.Direct || n.last(kid.ID).Text != "/tidy the hall" {
 		t.Errorf("%+v", kid)
 	}
 	if _, err := n.ask(wire.Lead{Session: boss, Do: "archive", To: kid.ID}); err == "" {
@@ -276,19 +276,9 @@ func TestALeadGivesWorkAndHearsBack(t *testing.T) {
 	}
 }
 
-func TestALeadAsksBeforeItGoesOverAWall(t *testing.T) {
+func TestALeadAsksBeforeItTellsWhatIsPrivate(t *testing.T) {
 	n, pc := leadNet(t)
 	boss := n.begin(pc, "/w", "c", "big", wire.Coordinator)
-	count := func() int { return len(n.srv.store.List()) }
-	was := count()
-	q := wire.Lead{Session: boss, Do: "start", Folder: "/w/a", Place: wire.Direct, Text: "all of it"}
-	if got, err := n.ask(q); err != "" || !strings.Contains(got.Ask, "all of it") || !got.Leaves || got.Tells || count() != was {
-		t.Errorf("out of the sandbox: %+v %s", got, err)
-	}
-	q.OK = true
-	if got, err := n.ask(q); err != "" || got.Ask != "" || count() != was+1 {
-		t.Errorf("after approval: %+v %s", got, err)
-	}
 
 	// What an own model saw stays with own models.
 	private := n.begin(pc, "/w/a", "o", "qwen", "")
@@ -306,7 +296,7 @@ func TestALeadAsksBeforeItGoesOverAWall(t *testing.T) {
 		t.Errorf("%+v", ev)
 	}
 	own := n.begin(pc, "/w", "o", "qwen", wire.Coordinator)
-	if got, _ := n.ask(wire.Lead{Session: own, Do: "start", Account: "Seat", Model: "big", Text: "x"}); !strings.Contains(got.Ask, "private") || !got.Tells || got.Leaves {
+	if got, _ := n.ask(wire.Lead{Session: own, Do: "start", Account: "Seat", Model: "big", Text: "x"}); !strings.Contains(got.Ask, "private") || !got.Tells {
 		t.Errorf("from an own model to an outside one: %+v", got)
 	}
 	if got, err := n.ask(wire.Lead{Session: own, Do: "read", To: private}); !strings.Contains(got.Text, "another secret") {
@@ -314,65 +304,37 @@ func TestALeadAsksBeforeItGoesOverAWall(t *testing.T) {
 	}
 }
 
-// A place that is named counts. Without one a session works where the one that
-// leads it does, and in the usual place if that folder does not have it.
-func TestALeadStartsWhereItWorks(t *testing.T) {
-	const box, direct = wire.Sandbox, wire.Direct
-	for _, role := range []string{wire.Manager, wire.Coordinator} {
-		for _, x := range []struct {
-			from, folder, place, want string // no want: refused
-			asks                      bool
-		}{
-			{direct, "/w/a", "", direct, false},
-			{direct, "/w/a", direct, direct, false},
-			{direct, "/w/a", box, box, false},
-			{direct, "/w/boxed", "", box, false},
-			{direct, "/w/boxed", direct, "", false},
-			{box, "/w/a", "", box, false},
-			{box, "/w/a", box, box, false},
-			{box, "/w/a", direct, direct, true},
-			{box, "/w/open", "", direct, true},
-			{box, "/w/open", box, "", false},
-		} {
-			t.Run(strings.Join([]string{role, x.from, x.folder, x.place}, " "), func(t *testing.T) {
-				n, pc := leadNet(t)
-				who := map[string]wire.Rule{"c": {Use: wire.Yes, Write: wire.Yes, Run: wire.Yes}}
-				n.connect("pc", "key", wire.Hello{Live: []string{}, Looks: true, Folders: []string{"/w", "/w/a", "/w/boxed", "/w/open"},
-					Accounts: []wire.Account{{ID: "c", Name: "Seat", Kind: wire.Claude, SignedIn: true, Models: []wire.Model{{ID: "big"}}}},
-					Rights: []wire.Folder{{Path: "/w", Sandbox: true, Direct: true, Who: who}, {Path: "/w/a", Sandbox: true, Direct: true, Who: who},
-						{Path: "/w/boxed", Sandbox: true, Who: who}, {Path: "/w/open", Direct: true, Who: who}}})
-				resp := n.request(t.Context(), "phone", "", "POST", "/api/sessions", map[string]string{"computer": pc, "folder": "/w", "account": "c", "model": "big", "place": x.from, "role": role, "text": "begin"})
-				defer resp.Body.Close()
-				var boss struct{ ID string }
-				if err := json.NewDecoder(resp.Body).Decode(&boss); err != nil || n.session(boss.ID).Place != x.from {
-					t.Fatal(resp.Status, err)
-				}
-				q := wire.Lead{Session: boss.ID, Do: "start", Folder: x.folder, Place: x.place, Text: "x"}
-				got, err := n.ask(q)
-				if x.want == "" {
-					if err == "" {
-						t.Errorf("it is not refused: %+v", got)
-					}
-					return
-				}
-				if err != "" || got.Leaves != x.asks || (got.Ask != "") != x.asks {
-					t.Fatalf("%+v %s", got, err)
-				}
-				if x.asks {
-					if len(n.srv.store.List()) != 1 {
-						t.Error("it started before the answer")
-					}
-					q.OK = true
-					if got, err = n.ask(q); err != "" {
-						t.Fatal(err)
-					}
-				}
-				id, _, _ := strings.Cut(strings.TrimPrefix(got.Text, "Started as "), ".")
-				if at := n.session(id).Place; at != x.want {
-					t.Errorf("it works in %q, not %q", at, x.want)
-				}
-			})
+// A session from when there was a sandbox starts nothing, and gets no work: that
+// would be without the wall it had. An app from then that asks for the sandbox gets
+// nothing without it either, and nothing starts in a folder that is closed.
+func TestNoWorkWithoutTheWallItHad(t *testing.T) {
+	n, pc := leadNet(t)
+	n.srv.linkOf(pc).hello.Rights = append(n.srv.linkOf(pc).hello.Rights, wire.Folder{Path: "/w/closed", Who: map[string]wire.Rule{"c": {Write: wire.Yes, Run: wire.Yes}}})
+	boss := n.begin(pc, "/w", "c", "big", wire.Coordinator)
+	old, _, err := n.srv.store.Create(wire.Session{Role: wire.Coordinator, Place: wire.Sandbox, Title: "old", Computer: pc, Folder: "/w", Account: "c", Model: "big"}, "hello", "phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.finish(old, "done")
+	was := len(n.srv.store.List())
+	for name, q := range map[string]wire.Lead{
+		"an old session starts one":   {Session: old, Do: "start", Folder: "/w/a", Text: "x", OK: true},
+		"an old session gets work":    {Session: boss, Do: "send", To: old, Text: "x", OK: true},
+		"an old app asks for a place": {Session: boss, Do: "start", Folder: "/w/a", Place: wire.Sandbox, Text: "x", OK: true},
+		"a closed folder":             {Session: boss, Do: "start", Folder: "/w/closed", Text: "x", OK: true},
+	} {
+		if got, why := n.ask(q); why == "" {
+			t.Errorf("%s: %+v", name, got)
 		}
+	}
+	if got := n.do("phone", "", "POST", "/api/sessions/"+old+"/messages", map[string]string{"text": "go on"}); got != 409 {
+		t.Errorf("a person goes on with it: %d", got)
+	}
+	if got := n.do("phone", "", "POST", "/api/sessions", map[string]string{"computer": pc, "folder": "/w", "account": "c", "model": "big", "place": wire.Sandbox, "text": "x"}); got != 400 {
+		t.Errorf("an old page asks for it: %d", got)
+	}
+	if now := len(n.srv.store.List()); now != was || n.last(old).Kind != wire.Done {
+		t.Errorf("%d sessions, not %d, and the old one ends with %+v", now, was, n.last(old))
 	}
 }
 
@@ -718,19 +680,15 @@ func TestACoordinatorStartsAManager(t *testing.T) {
 	was := len(n.srv.store.List())
 	q := wire.Lead{Session: boss, Do: "manage", Folder: "/w/a", Model: "small", Title: "The hall", Text: "all of it"}
 	got, why := n.ask(q)
-	if why != "" || !got.Leads || got.Leaves || got.Tells || len(n.srv.store.List()) != was {
+	if why != "" || !got.Leads || got.Tells || len(n.srv.store.List()) != was {
 		t.Fatalf("%+v %s", got, why)
 	}
-	for _, x := range []string{"Start a manager in /w/a\nwith Seat small\n", "sandbox", "list of tasks", "all of it"} {
+	for _, x := range []string{"Start a manager in /w/a\nwith Seat small\n", "directly on the computer", "list of tasks", "all of it"} {
 		if !strings.Contains(got.Ask, x) {
 			t.Errorf("without %q: %s", x, got.Ask)
 		}
 	}
-	q.Place = wire.Direct
-	if got, _ := n.ask(q); !got.Leads || !got.Leaves || !strings.Contains(got.Ask, "without the wall of the sandbox") || !strings.Contains(got.Ask, "list of tasks") {
-		t.Errorf("all reasons: %+v", got)
-	}
-	q.Place, q.OK = "", true
+	q.OK = true
 	made, why := n.ask(q)
 	if why != "" || !strings.HasPrefix(made.Text, "Started as ") || !strings.Contains(made.Text, "manager") {
 		t.Fatal(made, why)
@@ -887,7 +845,7 @@ func TestACoordinatorHearsWhenItsManagerCannot(t *testing.T) {
 		"the user writes in it": {func(m managed, kid string) { m.write(kid, "and for me?") }, "The user went on with one of its sessions"},
 		"the manager may not lead there any more": {func(m managed, kid string) {
 			m.change(func(h *wire.Hello) {
-				h.Rights = append(h.Rights, wire.Folder{Path: "/w/a/deep", Sandbox: true, Who: map[string]wire.Rule{"c": {Use: wire.No}}})
+				h.Rights = append(h.Rights, wire.Folder{Path: "/w/a/deep", Direct: true, Who: map[string]wire.Rule{"c": {Use: wire.No}}})
 			})
 			m.finish(kid, "done")
 		}, "may not lead in that folder"},
@@ -963,7 +921,7 @@ func TestACoordinatorHearsWhenAReportWaits(t *testing.T) {
 		"a summary of the session":      {func(m managed, kid string) { m.compact(kid); m.heard(0); remove(m, kid) }, 1, "I wait"},
 		"the manager may not lead there": {func(m managed, kid string) {
 			m.change(func(h *wire.Hello) {
-				h.Rights = append(h.Rights, wire.Folder{Path: "/w/a/deep", Sandbox: true, Who: map[string]wire.Rule{"c": {Use: wire.No}, "d": {Use: wire.No}}})
+				h.Rights = append(h.Rights, wire.Folder{Path: "/w/a/deep", Direct: true, Who: map[string]wire.Rule{"c": {Use: wire.No}, "d": {Use: wire.No}}})
 			})
 			m.srv.tellHeld(m.pc)
 		}, 1, "It does not hear any more how one of its sessions ended."},
@@ -994,7 +952,6 @@ func TestACoordinatorHearsWhenAReportWaits(t *testing.T) {
 			m := newManaged(t)
 			kid := m.kid()
 			m.finish(m.man, "I wait")
-			m.change(func(h *wire.Hello) { h.Accounts[0].Sandbox, h.Accounts[1].Sandbox = true, true })
 			// Only a person can let Workmate choose the account of a manager.
 			if got := m.do("phone", "", "POST", "/api/sessions/"+m.man+"/messages", map[string]string{"text": "hurry", "account": "auto:claude", "model": "big"}); got != 204 {
 				t.Fatal(got)
@@ -1098,7 +1055,6 @@ func TestAPersonWritesBeforeTheEnd(t *testing.T) {
 		"its session is deleted": {waits, func(m managed, kid string) { m.off(func() { gone(m, kid) }) }, "I wait"},
 		"its session is put away before it is told": {func(m managed, kid string) {
 			m.finish(m.man, "I wait")
-			m.change(func(h *wire.Hello) { h.Accounts[0].Sandbox, h.Accounts[1].Sandbox = true, true })
 			if got := m.do("phone", "", "POST", "/api/sessions/"+m.man+"/messages", map[string]string{"text": "how is it?", "account": "auto:claude", "model": "big"}); got != 204 {
 				m.t.Fatal(got)
 			}
@@ -1199,7 +1155,7 @@ func TestStoppingAManagerStaysInReach(t *testing.T) {
 	stopped := func(m managed, id string) bool { return len(m.srv.store.Halting(id)) > 0 }
 	shut := func(m managed) {
 		m.change(func(h *wire.Hello) {
-			h.Rights = append(h.Rights, wire.Folder{Path: "/w/a/deep", Sandbox: true, Who: map[string]wire.Rule{"c": {Use: wire.No}, "d": {Write: wire.Yes}}})
+			h.Rights = append(h.Rights, wire.Folder{Path: "/w/a/deep", Direct: true, Who: map[string]wire.Rule{"c": {Use: wire.No}, "d": {Write: wire.Yes}}})
 		})
 	}
 	stop := func(m managed, id string) string {

@@ -3,7 +3,7 @@
 // agent to look at, and measures the rules under "Look" in the plan.
 //
 //	node check/look.js            all of it, with the pictures in look/
-//	node check/look.js signing    only the states with this in their name
+//	node check/look.js account    only the states with this in their name
 //
 // It needs Playwright and nothing else: no server, no Docker, no agent.
 const {chromium} = require('playwright');
@@ -17,27 +17,27 @@ const model = (id, name, more) => ({id, name, efforts: ['low', 'medium', 'high',
 const models = [model('m1', 'Opus 5.6'), model('m2', 'Sonnet 5.6'), {id: 'm3', name: 'Haiku 5.5'}, model('m4', 'Opus 5.5', {older: true})];
 const limits = (a, b) => [['five_hour', a, 150], ['seven_day', b, 9000]].map(([name, used, m]) => ({name, used, resets: new Date(NOW + m * MIN).toISOString()}));
 const accounts = [
-  {id: 'a1', name: 'personal', kind: 'claude', signedIn: true, plan: 'max', models, limits: limits(28, 42), checked: NOW, sandbox: true},
-  {id: 'a2', name: 'agents', kind: 'claude', signedIn: true, plan: 'team', models, limits: limits(0, 93), checked: NOW, sandbox: false},
-  {id: 'a3', name: 'ChatGPT', kind: 'openai', signedIn: true, plan: 'plus', models: [model('g1', 'GPT-A')], limits: limits(3, 8), checked: NOW, sandbox: false},
-  {id: 'a4', name: 'own server', kind: 'own', signedIn: true, models: [{id: 'own-model', name: 'own-model'}], sandbox: true},
+  {id: 'a1', name: 'personal', kind: 'claude', signedIn: true, plan: 'max', models, limits: limits(28, 42), checked: NOW},
+  {id: 'a2', name: 'agents', kind: 'claude', signedIn: true, plan: 'team', models, limits: limits(0, 93), checked: NOW},
+  {id: 'a3', name: 'ChatGPT', kind: 'openai', signedIn: true, plan: 'plus', models: [model('g1', 'GPT-A')], limits: limits(3, 8), checked: NOW},
+  {id: 'a4', name: 'own server', kind: 'own', signedIn: true, models: [{id: 'own-model', name: 'own-model'}]},
 ];
 const rule = (write, run, net, push, use) => ({write, run, net, push, ...(use && {use})});
 const root = 'D:\\work', shop = root + '\\clients\\webshop', notes = root + '\\private\\notes', deep = shop + '\\packages\\a-folder-with-a-name-that-is-really-too-long', away = '/home/me/projects';
 const rights = [
-  {path: root, root: true, sandbox: true, direct: false, who: {a1: rule('yes', 'yes', 'ask', 'ask'), a2: rule('yes', 'yes', 'ask', 'ask', 'no'), a3: rule('yes', 'yes', 'ask', 'ask', 'no'), a4: rule('yes', 'yes', 'ask', 'ask')}},
-  {path: shop, repos: ['example/webshop', 'example/a-repository-with-a-name-that-is-really-too-long-for-a-phone', 'example/gone'], sandbox: true, direct: true, who: {a1: rule('yes', 'ask', 'ask', 'no'), a2: rule('ask', 'ask', 'no', 'no'), a3: rule('yes', 'yes', 'ask', 'ask', 'ask'), a4: rule('yes', 'yes', 'yes', 'yes')}, models: {a2: {m3: 'no'}}, known: {a1: ['m2', 'm3', 'm4']}},
-  {path: notes, sandbox: true, direct: false, who: {a1: rule('yes', 'yes', 'ask', 'ask', 'no'), a2: rule('yes', 'yes', 'ask', 'ask', 'no'), a3: rule('yes', 'yes', 'ask', 'ask', 'no'), a4: rule('yes', 'yes', 'ask', 'no')}},
+  {path: root, root: true, direct: true, who: {a1: rule('yes', 'yes', 'ask', 'ask'), a2: rule('yes', 'yes', 'ask', 'ask', 'no'), a3: rule('yes', 'yes', 'ask', 'ask', 'no'), a4: rule('yes', 'yes', 'ask', 'ask')}},
+  {path: shop, repos: ['example/webshop', 'example/a-repository-with-a-name-that-is-really-too-long-for-a-phone', 'example/gone'], direct: true, who: {a1: rule('yes', 'ask', 'ask', 'no'), a2: rule('ask', 'ask', 'no', 'no'), a3: rule('yes', 'yes', 'ask', 'ask', 'ask'), a4: rule('yes', 'yes', 'yes', 'yes')}, models: {a2: {m3: 'no'}}, known: {a1: ['m2', 'm3', 'm4']}},
+  {path: notes, direct: true, who: {a1: rule('yes', 'yes', 'ask', 'ask', 'no'), a2: rule('yes', 'yes', 'ask', 'ask', 'no'), a3: rule('yes', 'yes', 'ask', 'ask', 'no'), a4: rule('yes', 'yes', 'ask', 'no')}},
 ];
 const long = 'Make the order button work on small screens and check that the cart keeps its contents';
 const pr = (number, state, title, checks) => ({repo: 'example/webshop', number, state, title, checks});
 const session = (id, title, state, minutes, more) => ({id, title, state, computer: 'c1', folder: shop, account: 'a1', model: 'm1', effort: 'high', updated: NOW - minutes * MIN, last: 40, ...more});
 const full = {
   me: {id: 'p1', name: 'phone', mayApprove: true, version: '0.0'},
-  app: {name: 'desktop', server: 'workmate', link: 'linked', mode: 'ask', chosen: true, accounts, folders: rights, github: true, repos: {[shop]: {'example/webshop': {}, 'example/a-repository-with-a-name-that-is-really-too-long-for-a-phone': {busy: true}, 'example/gone': {problem: 'example/gone could not be fetched from GitHub. git: remote: Repository not found.'}}}, sandbox: {ready: true, signing: {}}},
+  app: {name: 'desktop', server: 'workmate', link: 'linked', mode: 'ask', chosen: true, accounts, folders: rights, github: true, repos: {[shop]: {'example/webshop': {}, 'example/a-repository-with-a-name-that-is-really-too-long-for-a-phone': {busy: true}, 'example/gone': {problem: 'example/gone could not be fetched from GitHub. git: remote: Repository not found.'}}}},
   state: {
     sessions: [
-      session('s1', long, 'asking', 1, {branch: 'workmate/order-button', place: 'sandbox', dir: '/work/webshop', base: 'main at 1a2b3c4', prs: [pr(12, 'changes', 'Order button on small screens', 'failed'), pr(9, 'approved', 'Cart keeps its contents')]}),
+      session('s1', long, 'asking', 1, {branch: 'workmate/order-button', dir: '/work/webshop', base: 'main at 1a2b3c4', prs: [pr(12, 'changes', 'Order button on small screens', 'failed'), pr(9, 'approved', 'Cart keeps its contents')]}),
       session('s2', 'Write a file hello.txt', 'idle', 4),
       session('s3', 'Look at the slow start page', 'running', 12, {prs: [pr(14, 'review', 'Faster start page', 'running')]}),
       session('s4', 'Update the packages', 'failed', 190, {folder: deep}),
@@ -166,7 +166,7 @@ const deskScreen = '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height=
 // Files that a person adds to a message. The picture is a real one.
 const pixels = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
 const picture = {id: 'i1', name: 'image.png', size: 48000, type: 'image/png'}, papers = [picture, {id: 'i2', name: 'the-minutes-of-the-meeting-about-the-order-button-on-small-screens.pdf', size: 2.4e6}, {id: 'i3', name: 'numbers.csv', size: 900}];
-const NEAR = 'Other sessions that work directly in this folder can read these files.';
+const NEAR = 'Other sessions in this folder can read these files.';
 const choose = async (p, n) => {
   await p.locator('main input[type=file]').setInputFiles(Array.from({length: n}, (_, i) => ({name: papers[i % 3].name, mimeType: papers[i % 3].type || 'text/plain', buffer: i % 3 ? Buffer.alloc(papers[i % 3].size) : pixels})));
   await p.locator('.chip').nth(n - 1).waitFor();
@@ -204,7 +204,6 @@ const goes = async (p, want, what) => { const now = await p.evaluate(() => locat
 const unfold = name => p => p.locator('.pg summary', {hasText: name}).first().click();
 const to = text => p => p.getByText(text).first().evaluate(e => e.scrollIntoView({block: 'center'}));
 const account = name => p => p.locator('.it', {has: p.locator('b', {hasText: name})}).first().evaluate(e => e.scrollIntoView({block: 'center'}));
-const signing = x => d => { d.app.sandbox.signing = x };
 const runs = (state, problem, changed) => d => {
   for (const list of [d.app.accounts, d.state.computers[0].accounts]) Object.assign(list.find(a => a.id === 'a4'), {runs: state, problem, ...(state === 'off' && problem && {models: [], signedIn: false})});
   d.app.starts = {a4: {file: 'D:\\models\\a-folder-with-a-really-long-name-for-a-model\\start-the-large-model-with-everything-it-needs.ps1', args: '-Size large', changed: !!changed}};
@@ -218,7 +217,7 @@ const leading = [['user', {text: 'Make the order button work on small screens'}]
 // A coordinator of the folder of all clients, with threads in the folders in it.
 const crew = (...own) => d => {
   const all = own.length ? own : ['s1', 's2', 's3', 's4', 's6'];
-  d.state.sessions.push(session('s0', 'Coordinator of clients', 'idle', 2, {effort: 'medium', folder: root + '\\clients', role: 'coordinator', place: 'sandbox'}));
+  d.state.sessions.push(session('s0', 'Coordinator of clients', 'idle', 2, {effort: 'medium', folder: root + '\\clients', role: 'coordinator'}));
   for (const s of d.state.sessions) if (all.includes(s.id)) s.parent = 's0';
 };
 // Folders in folders, each with a session of its own, but for one with a long name.
@@ -232,7 +231,7 @@ const nested = d => {
 // A coordinator with a manager that it started, which has two threads of its own.
 const chain = (state = 'idle', ...mine) => d => {
   crew('s4', 's6', 'm0')(d);
-  d.state.sessions.push({...session('m0', 'Lead the new checkout of the webshop, from the first sketch to the last test', state, 1, {folder: root + '\\clients\\webshop', role: 'manager', place: 'sandbox', parent: 's0'}),
+  d.state.sessions.push({...session('m0', 'Lead the new checkout of the webshop, from the first sketch to the last test', state, 1, {folder: root + '\\clients\\webshop', role: 'manager', parent: 's0'}),
     tasks: [{text: 'Find out why the button is too small', state: 'done', note: 'a fixed width in cart.css'}, {text: long, state: 'busy', done: 'the tests pass'}, {text: 'Open a pull request', state: 'todo'}]});
   for (const x of d.state.sessions) if ((mine.length ? mine : ['s1', 's3']).includes(x.id)) x.parent = 'm0';
 };
@@ -322,18 +321,19 @@ const crewTalk = [['user', {text: 'Fix the order button, and see why the start p
   ['text', {text: 'Both are at work. I tell you when there is something for you to decide.'}], ['done', {ms: 21000}]];
 // Switching off a place to work: what the page asks first, what a no does, and
 // what goes out after a yes.
-const placed = d => { for (const [i, more] of [[0, {place: 'direct'}], [1, {place: 'direct'}], [2, {place: 'sandbox'}], [3, {place: 'direct', state: 'running'}], [4, {place: 'direct'}]]) Object.assign(d.state.sessions[i], more) };
+const placed = d => { for (const [i, more] of [[2, {state: 'idle'}], [3, {state: 'running'}]]) Object.assign(d.state.sessions[i], more) };
 // How agents work on the computer: a choice, and folders with these rules.
 const chooses = (mode, chosen, ...rules) => d => {
   Object.assign(d.app, {mode, chosen});
   for (const [i, f] of d.app.folders.entries()) {
     const all = mode === 'ask' ? rule('yes', 'yes', 'ask', 'ask', 'ask') : rule('yes', 'yes', 'yes', 'yes');
-    Object.assign(f, {models: {}, sandbox: true, direct: mode === 'auto', who: Object.fromEntries(d.app.accounts.map(a => [a.id, {...all}])), always: mode === 'auto' ? Object.fromEntries(d.app.accounts.map(a => [a.id, ['auto']])) : {}});
+    Object.assign(f, {models: {}, direct: true, who: Object.fromEntries(d.app.accounts.map(a => [a.id, {...all}])), always: mode === 'auto' ? Object.fromEntries(d.app.accounts.map(a => [a.id, ['auto']])) : {}});
     rules[i]?.(f);
   }
 };
 const onlyPersonal = f => { f.set = {'': ['others'], a1: ['account'], a2: ['account'], a3: ['account'], a4: ['account']}; for (const a of ['a2', 'a3', 'a4']) f.who[a].use = 'no' };
-const boxedOnly = f => { f.direct = false; f.set = {...f.set, '': [...f.set?.[''] || [], 'place', 'sandbox']} };
+const closedTo = f => { f.direct = false; f.set = {...f.set, '': [...f.set?.[''] || [], 'place']} };
+const shutFor = d => { for (const l of [d.app.folders, d.state.computers[0].rights]) l[1].direct = false };
 const mixed = f => { f.set = {a1: ['net', 'push', 'auto'], a2: ['push', 'account'], a3: ['push']}; Object.assign(f.who.a1, {net: 'ask', push: 'no'}); f.always.a1 = []; Object.assign(f.who.a2, {push: 'no', use: 'ask'}); f.who.a3.push = 'no'; f.models = {a4: {'own-model': 'no'}} };
 const asked = (says, clicks) => async p => {
   const said = [], sent = []; p.on('dialog', d => { said.push(d.message()); return d.accept() });
@@ -361,10 +361,10 @@ const other = async p => {
   await list.locator('summary', {hasText: 'Local'}).click(); await list.getByRole('button', {name: 'own-model'}).click();
   await p.getByText('Another account gets').waitFor();
 };
-const own = {place: 'direct', role: 'manager', kind: 'claude', account: 'agents', model: 'm2', effort: 'high'}, at = path => 'f/' + encodeURIComponent(path);
+const own = {role: 'manager', kind: 'claude', account: 'agents', model: 'm2', effort: 'high'}, at = path => 'f/' + encodeURIComponent(path);
 const starts = (x, name = 'work/clients/webshop') => d => { d.state.starts = {[name]: x} };
 const begins = (...want) => async p => { // what the page of a new session shows
-  const got = [await p.locator('.pg .mdl').innerText(), await p.getByLabel('Where it works').inputValue(), await p.getByLabel('Kind of session').inputValue()];
+  const got = [await p.locator('.pg .mdl').innerText(), await p.getByLabel('Kind of session').inputValue()];
   if (want.some((w, i) => !got[i].includes(w))) throw new Error('a new session begins with ' + got.join(', '));
 };
 const bin = text => async p => { await p.getByRole('button', {name: / this folder$/}).click(); await p.getByRole('dialog').getByText(text).first().waitFor() };
@@ -648,21 +648,16 @@ const states = {
   'files-sent-gone': {at: 's/s2', talk: [['user', {files: [{...picture, id: 'gone'}]}]], act: p => p.locator('.fl .chip').waitFor()},
   'files-new': {at: 'new', act: async p => { await choose(p, 3); await p.getByRole('button', {name: 'Start', exact: true}).evaluate(e => e.scrollIntoView({block: 'end'})) }},
   // Who else can read them: where that is so, and only at the first files.
-  'files-near': {at: 's/s2', data: d => { d.state.sessions.find(s => s.id === 's2').place = 'direct' }, act: async p => { await choose(p, 1); await p.getByText(NEAR).waitFor() }},
-  'files-near-again': {at: 's/s2', data: d => { d.state.sessions.find(s => s.id === 's2').place = 'direct' }, talk: [['user', {files: [picture]}]], act: async p => { await p.locator('.fl img').waitFor(); await choose(p, 1); if (await p.getByText(NEAR).count()) throw new Error('it says so at every message') }},
-  'files-near-new': {at: 'new/' + encodeURIComponent(shop), act: async p => {
-    const spot = p.getByRole('combobox', {name: 'Where it works'});
-    await spot.selectOption('sandbox'); await choose(p, 3);
-    if (await p.getByText(NEAR).count()) throw new Error('it says so of the sandbox');
-    await spot.selectOption('direct'); await p.getByText(NEAR).waitFor(); await p.getByRole('button', {name: 'Start', exact: true}).evaluate(e => e.scrollIntoView({block: 'end'}));
-  }},
+  'files-near': {at: 's/s2', data: d => { }, act: async p => { await choose(p, 1); await p.getByText(NEAR).waitFor() }},
+  'files-near-again': {at: 's/s2', data: d => { }, talk: [['user', {files: [picture]}]], act: async p => { await p.locator('.fl img').waitFor(); await choose(p, 1); if (await p.getByText(NEAR).count()) throw new Error('it says so at every message') }},
+  'files-near-new': {at: 'new/' + encodeURIComponent(shop), act: async p => { await choose(p, 3); await p.getByText(NEAR).waitFor(); await p.getByRole('button', {name: 'Start', exact: true}).evaluate(e => e.scrollIntoView({block: 'end'})) }},
   // Files that wait while a person looks at another session.
   'files-near-back': {at: 'new/' + encodeURIComponent(shop), act: async p => {
-    await p.getByRole('combobox', {name: 'Where it works'}).selectOption('direct'); await choose(p, 1);
+    await choose(p, 1);
     await p.evaluate(() => { location.hash = 's/s2' }); await p.locator('#log').waitFor();
     await p.evaluate(at => { location.hash = at }, 'new/' + encodeURIComponent(shop)); await p.getByText(NEAR).waitFor();
   }},
-  'files-near-lead': {at: 'c/' + encodeURIComponent(shop), act: async p => { await choose(p, 3); await p.getByRole('combobox', {name: 'Where it works'}).selectOption('direct'); await p.getByText(NEAR).waitFor() }},
+  'files-near-lead': {at: 'c/' + encodeURIComponent(shop), act: async p => { await choose(p, 3); await p.getByText(NEAR).waitFor() }},
   'files-lead': {at: 'c/' + encodeURIComponent(root), act: p => choose(p, 3)},
   'session-commands': {at: 's/s2', act: p => p.getByLabel('Message').fill('/')},
   'session-asks': {at: 's/s1', talk: asks()},
@@ -737,9 +732,6 @@ const states = {
   'far-run': {at: 's/s1', talk: asks({computer: 'c2', tool: 'Run', text: 'npm test', detail: 'npm test -- --run order-button --reporter dot --coverage --a-flag-that-goes-on-for-a-while\nin /home/me/webshop', why: 'This computer is set to ask first'}), act: p => p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight })},
   'far-read': {at: 's/s1', talk: asks({computer: 'c1', tool: 'Read', text: notes, detail: notes, why: 'The folder ' + notes + ' has a rule of its own'}), act: p => p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight })},
   'far-release': {at: 's/s1', talk: asks({computer: 'c2', tool: 'Run', text: 'npm publish', detail: 'on: laptop\nrun: npm publish --access public\nin: /home/me/webshop', why: 'This is a release to production: npm publish --access public'}), act: p => p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight })},
-  'leave': {at: 's/s1', talk: [...steps, ...asks({tool: 'Leave', text: 'leave the sandbox', why: 'This session wants to leave the sandbox', detail: 'on: desktop\nThere is no wall outside the sandbox: this session leaves it and works with all your rights.\n\nIt begins with\nrun: npm test -- --run order-button --reporter dot --coverage --a-flag-that-goes-on-for-a-while\non: laptop\nin: /home/me/webshop\n\nsession: own server in ' + shop + '\n\nA yes counts for the whole session: after it, this session runs and starts commands, reads and sends files, and gives work to sessions outside the sandbox, without asking again. That is so on this computer, and on your other computers where agents go on by themselves too. It reaches everything there, and nobody looks first. It still asks for a release to production, for a folder with a rule of its own, and for a merge or a push to the main branch until you choose Always for that project. The yes ends with the session, or when its account or model changes. After a no it does not ask this again.\n\nThe agent says: The tests need a program that is not in the sandbox.'})], act: async p => { await p.getByText('May this session leave the sandbox?').first().waitFor(); await p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight }); if (!await p.locator('.ask pre').evaluate(e => e.scrollTop === 0 && e.getBoundingClientRect().top >= document.querySelector('#log').getBoundingClientRect().top)) throw new Error('the warning is out of view') }},
-  'leave-no': {at: 's/s1', talk: [...asks({tool: 'Leave', text: 'leave the sandbox', why: 'This session wants to leave the sandbox', detail: 'on: desktop'}), ['answer', {id: 'q2', by: 'phone'}]]},
-  'let-out': {at: 's/s1', talk: [...asks({tool: 'Leave', text: 'leave the sandbox', why: 'This session wants to leave the sandbox', detail: 'on: desktop'}), ['answer', {id: 'q2', ok: true, by: 'phone'}], ['tool', {id: 'w1', tool: 'Workmate', text: 'let this go on without a question: run', detail: 'run: npm test\non: laptop\nin: /home/me/webshop'}], ['result', {id: 'w1', ok: true, text: 'Agents go on by themselves on this computer, also own server in ' + shop + '. A person let this session leave the sandbox. The computer that it is for can still ask, by its own setting and folders.'}]], act: async p => { await p.locator('.ln > button:visible').last().click(); await p.locator('.ln > button').last().click(); await p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight }) }},
   'ask-kinds': {at: 's/s1', talk: asks({tool: 'Bash', text: 'mkdir', detail: 'command: mkdir -p /tmp/src && cd /tmp/src && for f in docs/a.md docs/b.md; do curl -fsSL "https://raw.example.com/x/$f"; done', kinds: ['run mkdir', 'site raw.example.com']}), act: p => p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight })},
   'ask-kinds-many': {at: 's/s2', talk: asks({tool: 'Bash', text: 'npm test', detail: 'command: npm run a-script-with-a-long-name && git fetch', kinds: ['run git fetch', 'run git log', 'run npm run a-script-with-a-long-name-that-goes-on-for-a-while', 'site raw.a-site-with-a-very-long-name.example.com', 'tool mcp__tickets__close_ticket', 'write']}), act: p => p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight })},
   'ask-files': {at: 's/s1', talk: asks({tool: 'Files', text: '2 files', detail: 'in: ' + notes + '\n\nplan.txt (changed)\nnew/tool (new, a program)\n\ndiff --git a/plan.txt b/plan.txt\n--- a/plan.txt\n+++ b/plan.txt\n@@ -1 +1,2 @@\n one\n+two\n\nThe agent says: The plan has a second step.', kinds: ['back']}), act: p => p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight })},
@@ -838,8 +830,8 @@ const states = {
   'lead-open': {at: 's/s1', data: led(), talk: leading, act: async p => { if (!await p.locator('.tasks ol').isVisible()) await p.locator('.tasks summary').click(); if (await p.evaluate(() => { const at = q => document.querySelector('.tasks ' + q).getBoundingClientRect().left; return Math.abs(at('summary') - at('li')) > 1 })) throw new Error('the title of the tasks is not above them'); await p.locator('.ln > button', {hasText: /Report.*Write a file/}).first().click() }},
   'lead-no-tasks-yet': {at: 's/s1', data: led([])},
   'lead-asks-merge': {at: 's/s1', data: led(), talk: asks({tool: 'Merge', text: 'example/webshop#12', detail: 'Order button on small screens\nexample/webshop#12, into main\nchecks: passed\nlast commit: 0123456789ab', why: 'This can go live by itself'}), act: p => p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight })},
-  'lead-asks-manager': {at: 's/s1', both: true, data: led(), talk: asks({tool: 'Sessions', text: 'Start a manager in ' + deep, detail: 'Start a manager in ' + deep + '\nwith personal m1 high\nIt works in the sandbox.\nA manager keeps a list of tasks for one goal, and starts sessions of its own for them, one at a time. It does that without the coordinator, but only where the coordinator may too. It cannot merge or start another manager.\n\nThe message:\nLead the new checkout.', why: 'This computer is set to ask first'}), act: async p => { await p.locator('.ask b', {hasText: 'May I start a manager?'}).waitFor(); await p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight }) }},
-  'lead-asks-session': {at: 's/s1', data: led(), talk: asks({tool: 'Sessions', text: 'a session directly on the computer', detail: 'Start a session in ' + deep + '\nIt works directly on the computer, outside the sandbox.', why: 'This computer is set to ask first'}), act: p => p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight })},
+  'lead-asks-manager': {at: 's/s1', both: true, data: led(), talk: asks({tool: 'Sessions', text: 'Start a manager in ' + deep, detail: 'Start a manager in ' + deep + '\nwith personal m1 high\nIt works directly on the computer.\nA manager keeps a list of tasks for one goal, and starts sessions of its own for them, one at a time. It does that without the coordinator, but only where the coordinator may too. It cannot merge or start another manager.\n\nThe message:\nLead the new checkout.', why: 'This computer is set to ask first'}), act: async p => { await p.locator('.ask b', {hasText: 'May I start a manager?'}).waitFor(); await p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight }) }},
+  'lead-asks-session': {at: 's/s1', data: led(), talk: asks({tool: 'Sessions', text: 'a session directly on the computer', detail: 'Start a session in ' + deep + '\nIt works directly on the computer.', why: 'This computer is set to ask first'}), act: p => p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight })},
   'led': {at: 's/s2', data: led(), talk: [['user', {from: 's1', by: long, text: 'Make the button larger.'}], ...talk.slice(1, 4)]},
   'list-lead': {width: 1200, data: led(), act: folder('webshop')},
   'crew': {at: 's/s0', data: crew(), talk: crewTalk, act: async p => {
@@ -1034,7 +1026,7 @@ const states = {
     await p.locator('#list').getByRole('button', {name: /^Coordinator of clients/}).click(); await p.locator('#threads:not(.thin)').waitFor().catch(() => { throw new Error('the threads stay folded') });
   }},
   // News leaves the focus, the place and what is folded; another coordinator gets its own buttons.
-  'crew-live': {at: 's/s0', on: 'window', width: 1440, data: d => { crew()(d); for (let i = 0; i < 30; i++) d.state.sessions.push(session('x' + i, 'Another thread ' + i, 'idle', 500 + i, {parent: 's0'})); d.state.sessions.push(session('n0', 'Coordinator of clients', 'idle', 2, {folder: notes, role: 'coordinator', effort: 'medium', place: 'sandbox'})) }, talk: crewTalk, act: async p => {
+  'crew-live': {at: 's/s0', on: 'window', width: 1440, data: d => { crew()(d); for (let i = 0; i < 30; i++) d.state.sessions.push(session('x' + i, 'Another thread ' + i, 'idle', 500 + i, {parent: 's0'})); d.state.sessions.push(session('n0', 'Coordinator of clients', 'idle', 2, {folder: notes, role: 'coordinator', effort: 'medium'})) }, talk: crewTalk, act: async p => {
     const wrong = await p.evaluate(async () => {
       const bad = [], box = $('crew'), one = () => box.querySelector('[data-k=x20]'), top = () => one().getBoundingClientRect().top, wait = () => new Promise(r => setTimeout(r, 50));
       box.querySelector('.hot summary').click(); await wait(); one().focus(); one().scrollIntoView({block: 'center'}); const was = top();
@@ -1122,15 +1114,20 @@ const states = {
     await press('New folder')(p); await p.getByLabel('What the new folder is for').selectOption('github'); await p.getByLabel('Name of the new folder').fill('school');
     if (await p.getByLabel('What the new folder is for').locator('option').count() !== 3) throw new Error('a choice is missing');
   }},
-  'new-needs-sign-in': {at: 'new', pick: {account: 'a2', model: 'm1', effort: 'high'}},
+  // Agents may not work there, so the page says why nothing would start.
+  'new-closed': {at: 'new/' + encodeURIComponent(shop), data: shutFor, act: p => p.getByText('Agents may not work in this folder now').waitFor()},
+  'lead-closed': {at: 'c/' + encodeURIComponent(shop), data: shutFor, act: p => p.getByText('Agents may not work in this folder now').waitFor()},
+  'settings-folder-closed': {at: 'settings', data: shutFor, act: async p => { await unfold('webshop')(p); await p.getByText(/^Closed/).filter({visible: true}).first().waitFor() }},
+  // From when there was a sandbox: it can be read, and that is all.
+  'session-old-sandbox': {at: 's/s1', both: true, data: d => { Object.assign(d.state.sessions[0], {place: 'sandbox', state: 'idle'}) }, act: async p => { await p.getByText('You can still read it here').waitFor(); if (await p.getByLabel('Message').isVisible()) throw new Error('it can be written to'); await press('New session in this folder')(p); await p.getByLabel('Kind of session').waitFor(); await p.goBack(); await p.getByText('You can still read it here').waitFor() }},
   'new-no-folder': {at: 'new', data: d => { for (const c of d.state.computers) c.folders = [] }},
-  'new-from-start': {at: 'new/' + encodeURIComponent(deep), data: starts(own), act: begins('Sonnet 5.6 · high · agents', 'direct', 'manager')},
+  'new-from-start': {at: 'new/' + encodeURIComponent(deep), data: starts(own), act: begins('Sonnet 5.6 · high · agents', 'manager')},
   // What the rules do not allow, or an account that is gone, is not taken.
-  'new-start-not-allowed': {at: 'new/' + encodeURIComponent(root), data: starts(own, 'work'), act: begins('Opus 5.6 · medium', 'sandbox', 'manager')},
+  'new-start-not-allowed': {at: 'new/' + encodeURIComponent(root), data: starts(own, 'work'), act: begins('Opus 5.6 · medium', 'manager')},
   'new-other-folder': {at: 'new/' + encodeURIComponent(root), data: starts(own), act: async p => {
-    await begins('Opus 5.6 · medium', 'sandbox', '')(p);
-    await p.getByRole('combobox', {name: 'Folder', exact: true}).selectOption({label: 'work / clients / webshop'}); await begins('Sonnet 5.6 · high · agents', 'direct', 'manager')(p);
-    await p.getByLabel('Kind of session').selectOption(''); await p.getByRole('combobox', {name: 'Folder', exact: true}).selectOption({label: 'work'}); await begins('Opus 5.6', 'sandbox', '')(p);
+    await begins('Opus 5.6 · medium', '')(p);
+    await p.getByRole('combobox', {name: 'Folder', exact: true}).selectOption({label: 'work / clients / webshop'}); await begins('Sonnet 5.6 · high · agents', 'manager')(p);
+    await p.getByLabel('Kind of session').selectOption(''); await p.getByRole('combobox', {name: 'Folder', exact: true}).selectOption({label: 'work'}); await begins('Opus 5.6', '')(p);
   }},
   'folder': {at: at(shop), data: starts(own)},
   'folder-rules': {at: at(shop), data: starts(own), act: p => p.getByRole('heading', {name: 'Rules'}).evaluate(e => e.scrollIntoView())},
@@ -1155,7 +1152,7 @@ const states = {
   'folder-usual': {at: at(root)},
   'folder-follows': {at: at(deep), data: starts(own)},
   'folder-follows-rules': {at: at(deep), data: starts(own), act: to('See all')},
-  'folder-model-gone': {at: at(notes), data: starts({...own, place: 'direct'}, 'work')},
+  'folder-model-gone': {at: at(notes), data: starts({...own}, 'work')},
   'folder-model-gone-usual': {at: at(root), data: starts(own, 'work')},
   'folder-models': {at: at(shop), act: press(/ ▾$/)},
   'folder-may-not': {at: at(shop), on: 'phone', data: d => { d.me.mayApprove = false; starts(own)(d) }},
@@ -1170,17 +1167,16 @@ const states = {
     if (await p.getByLabel('For which folder').inputValue() !== 'work/clients/webshop') throw new Error('the instructions are for another folder');
     await p.getByRole('button', {name: 'Back', exact: true}).click(); await p.getByRole('heading', {name: 'Settings of webshop'}).waitFor();
   }},
-  // s1 works in the folder and s4 in one inside it that follows it; s2 rests, s3
-  // is in the sandbox, and s5 is in a folder with rules of its own.
-  'stop-direct': {at: 'settings', data: placed, act: stopping('Directly on the computer', 'This stops 2 running sessions.')},
-  'stop-sandbox': {at: 'settings', on: 'window', data: placed, act: stopping('Sandbox', 'This stops 1 running session.')},
-  'stop-nobody': {at: 'settings', data: d => { placed(d); for (const s of d.state.sessions) s.state = 'idle' }, act: stopping('Directly on the computer', '')},
-  'stop-elsewhere': {at: 'settings', data: d => { placed(d); Object.assign(d.state.computers[1], {online: true, folders: ['/home/me/work'], rights: [{...d.app.folders[0], path: '/home/me/work'}, {...d.app.folders[1], path: '/home/me/work/clients/webshop'}]}); Object.assign(d.state.sessions[6], {folder: '/home/me/work/clients/webshop', place: 'direct'}) }, act: stopping('Directly on the computer', 'This stops 3 running sessions, also on another computer.')},
+  // s1 works in the folder and s4 in one inside it that follows it; s2 and
+  // s3 rest, and s5 is in a folder with rules of its own.
+  'stop-direct': {at: 'settings', data: placed, act: stopping('Agents may work here', 'This stops 2 running sessions.')},
+  'stop-nobody': {at: 'settings', data: d => { placed(d); for (const s of d.state.sessions) s.state = 'idle' }, act: stopping('Agents may work here', '')},
+  'stop-elsewhere': {at: 'settings', data: d => { placed(d); Object.assign(d.state.computers[1], {online: true, folders: ['/home/me/work'], rights: [{...d.app.folders[0], path: '/home/me/work'}, {...d.app.folders[1], path: '/home/me/work/clients/webshop'}]}); Object.assign(d.state.sessions[6], {folder: '/home/me/work/clients/webshop'}) }, act: stopping('Agents may work here', 'This stops 3 running sessions, also on another computer.')},
   // The server is away, so only the app itself knows that s2 went to work.
-  'stop-without-server': {at: 'settings', on: 'window', data: d => { placed(d); lost(silent, 40)(d); d.app.working = ['s1', 's2', 's4'] }, act: stopping('Directly on the computer', 'This stops 3 running sessions.')},
-  'stop-own-rules': {at: 'settings', on: 'window', data: placed, act: stopping('Remove own rules', 'This stops 2 running sessions.')},
+  'stop-without-server': {at: 'settings', on: 'window', data: d => { placed(d); lost(silent, 40)(d); d.app.working = ['s1', 's2', 's4'] }, act: stopping('Agents may work here', 'This stops 3 running sessions.')},
+  'stop-own-rules': {at: 'settings', on: 'window', data: d => { placed(d); d.app.folders[0].direct = false }, act: stopping('Remove own rules', 'This stops 2 running sessions.')},
   'stop-own-rules-nobody': {at: 'settings', on: 'window', act: stopping('Remove own rules', 'Then those of the folder around it count.')},
-  'stop-put-back': {at: 'settings', on: 'window', data: d => { placed(d); d.setup[0].before = [d.app.folders[0]] }, act: stopping('Put back', 'This stops 2 running sessions.', 'Changes of the setup')},
+  'stop-put-back': {at: 'settings', on: 'window', data: d => { placed(d); d.setup[0].before = [{...d.app.folders[0], direct: false}] }, act: stopping('Put back', 'This stops 3 running sessions.', 'Changes of the setup')},
   // Who is at work changes while the settings are open: what was typed stays.
   'link-typed-stays': {at: 'settings', on: 'window', data: d => { lost(silent, 40)(d); d.app.working = ['s1', 's2'] }, act: async p => {
     await p.getByLabel('Name of the account').fill('half a na'); await p.getByLabel('Name of the account').blur();
@@ -1218,38 +1214,29 @@ const states = {
   'link-sign-in': {on: 'window', data: d => { lost('This computer is not signed in to Tailscale. Sign in to reach your server.', 40)(d); d.app.login = true }, act: p => p.getByRole('button', {name: 'Sign in', exact: true}).waitFor()},
   'settings': {at: 'settings'},
   'mode-auto': {at: 'settings', on: 'window', both: true, data: chooses('auto', true), act: asked([], [])},
-  'mode-ask': {at: 'settings', on: 'window', data: chooses('ask', true, null, boxedOnly), act: asked(['there is no wall'], [['Go on by themselves', '/app/mode {"mode":"auto"}'], ['Only in the sandbox', '/app/mode {"mode":"sandbox"}']])},
-  'mode-sandbox': {at: 'settings', on: 'window', data: chooses('sandbox', true, null, onlyPersonal)},
-  'mode-sandbox-folder': {at: 'settings', on: 'window', data: chooses('sandbox', true), act: async p => { await unfold('webshop')(p); await to('That is chosen on top of Settings')(p) }},
-  'mode-sandbox-far': {at: 'settings', on: 'window', data: chooses('sandbox', true), act: async p => { if (await p.getByText('Agents only work in the sandbox on this computer').locator('xpath=../..').getByRole('button').isEnabled()) throw new Error('it can be switched on'); await to('Use from sessions')(p) }},
-  'mode-unconfirmed': {at: 'settings', on: 'window', data: chooses('auto', false, null, onlyPersonal), act: asked(['there is no wall'], [['Continue with: Go on by themselves', '/app/mode {"mode":"auto"}']])},
+  'mode-ask': {at: 'settings', on: 'window', data: chooses('ask', true, null, closedTo), act: asked(['There is no wall'], [['Go on by themselves', '/app/mode {"mode":"auto"}']])},
+  'mode-unconfirmed': {at: 'settings', on: 'window', data: chooses('auto', false, null, onlyPersonal), act: asked(['There is no wall'], [['Continue with: Go on by themselves', '/app/mode {"mode":"auto"}']])},
   'mode-unconfirmed-ask': {at: 'settings', on: 'window', data: chooses('ask', false), act: asked([], [['Continue with: Ask first', '/app/mode {"mode":"ask"}']])},
   'mode-new-computer': {at: 'settings', on: 'window', data: d => { d.app.folders = []; Object.assign(d.app, {mode: 'ask', chosen: false}) }, act: p => p.getByText('Until then, sessions ask first').waitFor()},
-  'mode-rules': {at: 'settings', on: 'window', data: chooses('auto', true, null, f => { onlyPersonal(f); boxedOnly(f) }, mixed), act: async p => {
-    await p.getByText('only personal may work here; only in the sandbox').waitFor(); await p.getByText('ask for personal').first().waitFor();
-    await asked(['only personal may work here; only in the sandbox'], [['Take away the rules of ' + shop, '/app/folder/change ' + JSON.stringify({folder: shop, account: '', what: 'rules', to: ''})]])(p);
+  'mode-rules': {at: 'settings', on: 'window', data: chooses('auto', true, null, f => { onlyPersonal(f); closedTo(f) }, mixed), act: async p => {
+    await p.getByText('only personal may work here; closed for agents').waitFor(); await p.getByText('ask for personal').first().waitFor();
+    await asked(['only personal may work here; closed for agents'], [['Take away the rules of ' + shop, '/app/folder/change ' + JSON.stringify({folder: shop, account: '', what: 'rules', to: ''})]])(p);
     await to('Folders with a rule of their own')(p);
   }},
-  'mode-rules-many': {at: 'settings', on: 'window', data: d => { d.app.folders = [...d.app.folders, ...['', '\\one', '\\another-folder-with-a-long-name', '\\two', '\\three'].map(x => ({...clone(rights[2]), path: deep + x}))]; for (const a of [...d.app.accounts]) a.name += ' with a name that is really long'; chooses('auto', true, mixed, onlyPersonal, mixed, mixed, onlyPersonal, boxedOnly, mixed, mixed)(d) }, act: to('Folders with a rule of their own')},
+  'mode-rules-many': {at: 'settings', on: 'window', data: d => { d.app.folders = [...d.app.folders, ...['', '\\one', '\\another-folder-with-a-long-name', '\\two', '\\three'].map(x => ({...clone(rights[2]), path: deep + x}))]; for (const a of [...d.app.accounts]) a.name += ' with a name that is really long'; chooses('auto', true, mixed, onlyPersonal, mixed, mixed, onlyPersonal, closedTo, mixed, mixed)(d) }, act: to('Folders with a rule of their own')},
   'mode-desk': {at: 'settings', on: 'window', data: d => { chooses('auto', true, null, f => { f.set = {a1: ['desk'], a2: ['desk']}; f.who.a1.desk = 'ask' })(d); d.app.desk = {here: true, on: true} }, act: async p => {
     await p.getByText('The desktop asks for each task.', {exact: false}).first().waitFor(); await p.getByText(/the desktop: never for .+; the desktop: asks first for personal/).waitFor();
     await to('Folders with a rule of their own')(p);
   }},
-  'mode-desk-sandbox': {at: 'settings', on: 'window', data: d => { chooses('sandbox', true, null, onlyPersonal)(d); d.app.desk = {here: true, on: true} }, act: to('Now no session can')},
-  'mode-rules-narrow': {at: 'settings', on: 'window', width: 360, data: chooses('auto', true, mixed, onlyPersonal, boxedOnly), act: to('Folders with a rule of their own')},
+  'mode-rules-narrow': {at: 'settings', on: 'window', width: 360, data: chooses('auto', true, mixed, onlyPersonal, closedTo), act: to('Folders with a rule of their own')},
   'mode-narrow': {at: 'settings', on: 'window', width: 360, data: chooses('auto', false)},
-  // Sessions at work lose their place with the last choice, and the question says that.
   'settings-used-by-all': {at: 'settings', on: 'window', data: d => { placed(d); chooses('auto', true)(d); d.app.far = true }, act: to('Use from sessions')},
-  'mode-stops': {at: 'settings', on: 'window', data: d => { placed(d); chooses('auto', true)(d) }, act: asked(['running session'], [['Only in the sandbox', '/app/mode {"mode":"sandbox"}']])},
   'question-folder-rule': {at: 's/s1', data: d => { delete d.state.sessions[0].place }, talk: asks({tool: 'Bash', text: 'cat ../../private/notes/list.md', detail: 'cat ../../private/notes/list.md', kinds: ['folder ' + notes], why: 'The folder ' + notes + ' has a rule of its own'}), act: async p => { await p.getByRole('button', {name: 'Approve for this session'}).waitFor(); if (await p.getByRole('button', {name: /^Always/}).count()) throw new Error('for good') }},
-  'settings-empty': {at: 'settings', data: d => { d.app.folders = []; d.app.accounts = []; d.app.github = false; d.app.sandbox = {}; for (const c of d.state.computers) c.accounts = c.rights = [] }},
+  'settings-empty': {at: 'settings', data: d => { d.app.folders = []; d.app.accounts = []; d.app.github = false; for (const c of d.state.computers) c.accounts = c.rights = [] }},
   'settings-own-rules': {at: 'settings', on: 'window', act: to('Own rules for a folder')},
   'settings-folder': {at: 'settings', act: unfold('webshop')},
   'settings-models': {at: 'settings', on: 'window', act: async p => { await unfold('webshop')(p); await p.locator('summary:visible', {hasText: 'Per model'}).nth(1).click(); await p.locator('summary:visible', {hasText: 'Per model'}).nth(1).evaluate(e => e.scrollIntoView()) }},
   'settings-models-phone': {at: 'settings', on: 'phone', act: async p => { await unfold('webshop')(p); await p.locator('summary:visible', {hasText: 'Per model'}).nth(1).click(); await p.locator('summary:visible', {hasText: 'Per model'}).nth(1).evaluate(e => e.scrollIntoView()) }},
-  'settings-vpn': {at: 'settings', on: 'window', data: d => { d.app.vpn = {name: 'a-made-up-place.conf', ready: true} }, act: to('VPN')},
-  'settings-vpn-problem': {at: 'settings', on: 'window', data: d => { d.app.vpn = {name: 'a-made-up-place.conf', all: true, problem: 'The VPN does not connect. Choose the file again, or a new one from your provider.'} }, act: to('VPN')},
-  'settings-vpn-empty': {at: 'settings', on: 'window', act: to('VPN')},
   'new-asks-first': {at: 'new/' + encodeURIComponent(shop), data: d => { const w = d.state.computers[0].rights[1].who; for (const id of ['a1', 'a2']) w[id] = {...w[id], use: 'ask'} }},
   'session-asks-to-start': {at: 's/s1', talk: asks({tool: 'Start', text: 'ChatGPT with GPT-A', detail: 'ChatGPT with GPT-A wants to work in:\n\n' + shop + '\n\nIt can then read this folder and all that is below it, and its provider sees what it reads. Yes counts for this session.', why: 'This computer is set to ask first'})},
   'settings-auto': {at: 'settings', on: 'window', data: d => { d.app.folders[1].direct = true; d.app.folders[1].always = {a1: ['auto', 'run git fetch']} }, act: async p => { await unfold('webshop')(p); await p.locator('button:visible', {hasText: 'Auto mode'}).first().evaluate(e => e.scrollIntoView()) }},
@@ -1302,17 +1289,7 @@ const states = {
   'settings-deleted': {at: 'settings', on: 'window', data: d => { d.deleted = [{id: 'x1', path: deep, at: NOW - 3 * MIN}, {id: 'x2', path: root + '\\school', at: NOW - 9000 * MIN}] }, act: async p => { await unfold('Deleted folders')(p); await p.getByText('Remove for good').first().waitFor(); await to('Deleted folders')(p) }},
   'settings-deleted-none': {at: 'settings', on: 'window', act: async p => { await unfold('Deleted folders')(p); await p.getByText('waits here until').waitFor(); await to('Deleted folders')(p) }},
   'settings-changes': {at: 'settings', on: 'window', act: async p => { await unfold('Changes of the setup')(p); await p.getByText('Put back').first().waitFor(); await to('Put back')(p) }},
-  'settings-sandbox-busy': {at: 'settings', on: 'window', data: d => { d.app.sandbox = {busy: true} }},
-  'settings-sandbox-problem': {at: 'settings', on: 'window', data: d => { d.app.sandbox = {problem: 'Docker does not answer. Start Docker Desktop, or install it from its own site, and try again.'} }},
   'settings-accounts': {at: 'settings', act: account('agents')},
-  'settings-signing-paste': {at: 'settings', on: 'window', data: signing({a2: {paste: true}}), act: async p => {
-    // Drawn again, the page keeps its place and what was typed.
-    await p.getByLabel('Code from the page').fill('a-made-up'); await account('agents')(p);
-    if (!await p.evaluate(() => { const at = document.querySelector('.pg').scrollTop; openSettings(); return at > 0 && document.querySelector('.pg').scrollTop === at && document.querySelector('.step input').value === 'a-made-up' })) throw new Error('drawn again, the page lost its place or what was typed');
-  }},
-  'settings-signing-sent': {at: 'settings', on: 'window', data: signing({a2: {paste: true}}), act: async p => { await p.getByLabel('Code from the page').fill('a-made-up-code'); await press('Continue')(p); await to('Checking the code')(p) }},
-  'settings-signing-code': {at: 'settings', on: 'window', data: signing({a3: {code: 'ABCD-EFGHI'}}), act: account('ChatGPT')},
-  'settings-signing-problem': {at: 'settings', on: 'window', data: signing({a2: {paste: true, problem: 'The sign-in did not finish. OAuth error: the code is not valid or it was used before'}}), act: account('agents')},
   'settings-signed-out': {at: 'settings', data: d => { for (const a of [d.app.accounts[1], d.state.computers[0].accounts[1]]) Object.assign(a, {signedIn: false, models: [], limits: [], problem: 'The sign-in of this account ended. Sign in again.'}) }, act: account('agents')},
   'settings-own-models': {at: 'settings', on: 'window', act: async p => { await p.getByRole('combobox', {name: 'Kind of account'}).selectOption('own'); await to('Add an account')(p) }},
   'settings-model-off': {at: 'settings', data: runs('off'), act: account('own server')},

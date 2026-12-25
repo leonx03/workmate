@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
-	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
@@ -26,8 +25,7 @@ import (
 const (
 	maxFile   = 100 << 20
 	fileTime  = 10 * time.Minute
-	sharedExt = "-files"               // behind the name of a session's copy: what it took from the shared files
-	boxShared = box.Work + "/.shared/" // the same in the sandbox
+	sharedExt = "-files" // behind the name of a session's copy: what it took from the shared files
 )
 
 func str(about string) map[string]any { return map[string]any{"type": "string", "description": about} }
@@ -117,10 +115,8 @@ func (a *App) takeFile(ctx context.Context, session string, w work, look bool, n
 	if x.Name != filepath.Base(x.Name) || x.Name != path.Base(x.Name) || strings.HasPrefix(x.Name, ".") {
 		return "", errors.New("this name cannot be used here")
 	}
-	if w.Place != wire.Sandbox {
-		if f := rights.Around(a.Config().Folders, w.Folder); f == nil || rights.Least(rights.Of(f, w.Account).Write, wire.Yes) == wire.No {
-			return "", errors.New("this account may not change files in this folder, so it cannot take a copy")
-		}
+	if f := rights.Around(a.Config().Folders, w.Folder); f == nil || rights.Least(rights.Of(f, w.Account).Write, wire.Yes) == wire.No {
+		return "", errors.New("this account may not change files in this folder, so it cannot take a copy")
 	}
 	from := "/api/app/files/" + x.ID + "?" + about
 	resp, code, err := a.fetch(ctx, http.MethodGet, from, nil)
@@ -136,13 +132,6 @@ func (a *App) takeFile(ctx context.Context, session string, w work, look bool, n
 		return "", err
 	}
 	defer resp.Body.Close()
-	if w.Place == wire.Sandbox {
-		b := a.boxOf(session)
-		if b == nil {
-			return "", errors.New("the sandbox of this session is gone")
-		}
-		return "It is in " + boxShared + x.Name, b.Put(ctx, boxShared, x.Name, resp.Body)
-	}
 	dir, err := takenAt(w.Folder, session)
 	if err != nil {
 		return "", err
@@ -181,48 +170,22 @@ func (a *App) shareFile(ctx context.Context, session string, w work, file, name,
 	if file == "" {
 		return "", errors.New("say which file")
 	}
-	var body io.Reader
-	if w.Place == wire.Sandbox {
-		if !path.IsAbs(file) {
-			file = path.Join(w.Box, file)
+	if !filepath.IsAbs(file) {
+		dir := w.Dir
+		if dir == "" {
+			dir = w.Folder
 		}
-		b := a.boxOf(session)
-		if b == nil {
-			return "", errors.New("the sandbox of this session is gone")
-		}
-		// First to a file of our own, so that a half one is never shared.
-		f, err := os.CreateTemp(a.opt.Dir, "shared-*")
-		if err != nil {
-			return "", err
-		}
-		defer os.Remove(f.Name())
-		defer f.Close()
-		if err := b.Get(ctx, file, maxFile, f); err != nil {
-			return "", err
-		}
-		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			return "", err
-		}
-		body = f
-	} else {
-		if !filepath.IsAbs(file) {
-			dir := w.Dir
-			if dir == "" {
-				dir = w.Folder
-			}
-			file = filepath.Join(dir, file)
-		}
-		real, err := realPath(file)
-		if err != nil || !a.mayRead(w, real) {
-			return "", errors.New("this file is outside what this session may read")
-		}
-		f, err := openFile(real)
-		if err != nil {
-			return "", err
-		}
-		defer f.Close()
-		body = f
+		file = filepath.Join(dir, file)
 	}
+	real, err := realPath(file)
+	if err != nil || !a.mayRead(w, real) {
+		return "", errors.New("this file is outside what this session may read")
+	}
+	body, err := openFile(real)
+	if err != nil {
+		return "", err
+	}
+	defer body.Close()
 	if name == "" {
 		name = filepath.Base(filepath.FromSlash(file))
 	}

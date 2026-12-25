@@ -1,8 +1,0 @@
-#!/bin/bash
-# Says "clean" if a session has no work that the app does not have. Runs as
-# "work". Arguments: folder, the last commit the app has.
-cd "/work/$1" 2>/dev/null || { echo clean; exit; }
-[ -z "$(git status --porcelain --untracked-files=all --ignore-submodules=none || echo fault)" ] || exit 0
-# What it fetched from or pushed to a remote is there too.
-[ -z "$(git rev-list -n 1 HEAD "--exclude=refs/remotes/*" --all --not "$2" --remotes || echo fault)" ] || exit 0
-echo clean

@@ -16,7 +16,7 @@ import (
 // person in the window of this computer makes it. Package rights fills in what
 // it means in each folder.
 
-var modeNames = map[string]string{wire.ModeAuto: "Go on by themselves", wire.ModeAsk: "Ask first", wire.ModeSandbox: "Only in the sandbox"}
+var modeNames = map[string]string{wire.ModeAuto: "Go on by themselves", wire.ModeAsk: "Ask first"}
 
 // mode is how agents work here. What is not known counts as asking first.
 func (a *App) mode() string { return known(a.Config().Mode) }
@@ -52,6 +52,29 @@ func (a *App) firstMode() {
 		gone[i].Rules = all[len(a.cfg.Folders):]
 	}
 	a.cfg.Mode, a.cfg.Folders, a.cfg.Deleted = mode, now, gone
+}
+
+// onlyBoxed was a third choice, from when there was a sandbox: only work in there.
+const onlyBoxed = "sandbox"
+
+// unbox takes the sandbox out of the setup of a computer that still knows it, and
+// reports whether it did. Nobody gets more by that: where agents only worked in the
+// sandbox they do nothing until a person opens the folder, and a computer that only
+// had the sandbox asks first.
+func (a *App) unbox() bool {
+	now, was := rights.Unbox(a.cfg.Folders), a.cfg.Mode
+	if was == onlyBoxed {
+		a.cfg.Mode = wire.ModeAsk
+		now = rights.Fill(now, a.setting())
+	}
+	news := was != a.cfg.Mode || !rights.Same(a.cfg.Folders, now)
+	a.cfg.Folders, a.cfg.Deleted = now, slices.Clone(a.cfg.Deleted)
+	for i, x := range a.cfg.Deleted {
+		rules := rights.Unbox(x.Rules)
+		news = news || !rights.Same(x.Rules, rules)
+		a.cfg.Deleted[i].Rules = rules
+	}
+	return news
 }
 
 // SetMode chooses how agents work on this computer, as a person in its window.

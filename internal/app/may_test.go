@@ -16,7 +16,7 @@ func TestAModelAsksOnceInASession(t *testing.T) {
 	a, home := newApp(t)
 	dir := folder(t, home, "work")
 	a.LinkFolder(dir)
-	a.works.change("s", func(w *work) { w.Folder, w.Account, w.Place, w.Real = dir, "c", wire.Sandbox, "big-1" })
+	a.works.change("s", func(w *work) { w.Folder, w.Account, w.Place, w.Real = dir, "c", wire.Direct, "big-1" })
 	look := agent.Action{What: wire.Run}
 	if a.decide("s", look) != wire.No {
 		t.Error("a session got something before there was an answer")

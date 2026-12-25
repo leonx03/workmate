@@ -6,14 +6,12 @@ import (
 	"errors"
 	"io"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
@@ -37,9 +35,8 @@ type repoNow struct {
 type repoCopy struct {
 	Repo     string   `json:"repo"`               // owner/name
 	Clone    string   `json:"clone"`              // in the linked folder
-	Dir      string   `json:"dir"`                // of the session, on this computer or in the sandbox
+	Dir      string   `json:"dir"`                // of the session
 	Start    string   `json:"start,omitempty"`    // the commit it began at
-	Base     string   `json:"base,omitempty"`     // the last commit that is outside the sandbox
 	Repos    []string `json:"repos,omitempty"`    // on GitHub
 	Branches []string `json:"branches,omitempty"` // that the session committed on
 }
@@ -229,7 +226,7 @@ func (a *App) withRepos(ctx context.Context, c wire.Command) bool {
 	if len(w.Copies) > 0 {
 		return true
 	}
-	return w.Dir == "" && w.Box == "" && c.Agent == "" && reposFor(a.Config().Folders, w) != nil && !git.Inside(ctx, c.Folder)
+	return w.Dir == "" && c.Agent == "" && reposFor(a.Config().Folders, w) != nil && !git.Inside(ctx, c.Folder)
 }
 
 // copyRepos gives a session its own copy of each linked repository, in dir.
@@ -281,12 +278,10 @@ func (a *App) copyRepos(ctx context.Context, c wire.Command, dir func(name strin
 		}
 		a.works.change(c.Session, func(w *work) {
 			w.Copies = slices.Clone(w.Copies)
-			if i := slices.IndexFunc(w.Copies, func(y repoCopy) bool { return y.Clone == x.Clone }); i >= 0 {
-				w.Copies[i].Base = start
-				return
+			if !slices.ContainsFunc(w.Copies, func(y repoCopy) bool { return y.Clone == x.Clone }) {
+				x.Start = start
+				w.Copies = append(w.Copies, x)
 			}
-			x.Start, x.Base = start, start
-			w.Copies = append(w.Copies, x)
 		})
 	}
 	return nil
@@ -313,26 +308,6 @@ func (a *App) placeRepos(ctx context.Context, c wire.Command) (string, error) {
 	a.works.change(c.Session, func(w *work) { w.Dir = top })
 	a.onBranch(c.Session, branch, c.Branch, top, c.Dir, "")
 	return top, nil
-}
-
-// fillRepos is fill for a folder with linked repositories.
-func (a *App) fillRepos(ctx context.Context, b *box.Box, c wire.Command, top, branch string) error {
-	if err := b.Folder(ctx, top); err != nil {
-		return err
-	}
-	inBox := func(dir string) string { return strings.TrimPrefix(dir, box.Work+"/") }
-	return a.copyRepos(ctx, c, func(name string) string { return path.Join(box.Work, top, name) },
-		func(dir string) bool { return b.Has(ctx, inBox(dir)) },
-		func(clone, dir string) (string, error) {
-			at, err := git.Newest(ctx, clone)
-			if err == nil { // a bundle needs a branch
-				err = git.Start(ctx, clone, branch, at)
-			}
-			if err != nil {
-				return "", err
-			}
-			return a.fill(ctx, b, clone, c.Account, a.works.get(c.Session).Real, inBox(dir), branch)
-		})
 }
 
 // hiddenCopies lists what stays closed in the copies of a session, because it
@@ -409,44 +384,6 @@ func stays(list []wire.Folder, w work) bool {
 	return rights.Local(list, w.Folder) || slices.ContainsFunc(w.Copies, func(x repoCopy) bool { return localCopy(list, x) })
 }
 
-// atGitHub finds a repository of a session by its name on GitHub, and returns
-// what the session may do there. It goes by the clones, not by the copies: an
-// agent can change those.
-func (a *App) atGitHub(ctx context.Context, w work, repo string) (level func() string, found bool) {
-	in := func(folder string) bool {
-		list, _ := git.GitHub(ctx, folder)
-		return slices.ContainsFunc(list, func(r string) bool { return strings.EqualFold(r, repo) })
-	}
-	for _, x := range w.Copies {
-		if in(x.Clone) {
-			return func() string { return a.mayPushCopy(w, x) }, true
-		}
-	}
-	return func() string { return a.mayPush(w) }, len(w.Copies) == 0 && in(w.Folder)
-}
-
-// bringRepos takes the new commits out of the sandbox, to the branch of the
-// session in each clone.
-func (a *App) bringRepos(ctx context.Context, b *box.Box, session, branch string, w work) error {
-	problems := []error{}
-	for _, x := range w.Copies {
-		if a.ownerLevel(x, w).Write == wire.No {
-			continue
-		}
-		now, err := a.bringOne(ctx, b, x.Clone, strings.TrimPrefix(x.Dir, box.Work+"/"), x.Base, branch)
-		if err != nil {
-			problems = append(problems, errors.New(x.Repo+": "+err.Error()))
-			continue
-		}
-		if now == "" {
-			continue
-		}
-		list, _ := git.GitHub(ctx, x.Clone)
-		a.changeCopy(session, x.Clone, func(x *repoCopy) { x.Base, x.Repos, x.Branches = now, list, []string{branch} })
-	}
-	return errors.Join(problems...)
-}
-
 func (a *App) changeCopy(session, clone string, f func(*repoCopy)) {
 	a.works.change(session, func(w *work) {
 		w.Copies = slices.Clone(w.Copies)
@@ -481,11 +418,6 @@ func (a *App) lookAtCopies(ctx context.Context, session string, w work) {
 // The clones stay.
 func (a *App) forgetCopies(ctx context.Context, session string, w work) error {
 	name, branch := ownBranch(session)
-	if w.Place == wire.Sandbox {
-		if err := a.emptyBox(ctx, session, w); err != nil {
-			return err
-		}
-	}
 	problems := []error{}
 	for _, x := range w.Copies {
 		problems = append(problems, git.Remove(ctx, x.Clone, filepath.Join(w.Folder, git.Dir, name, filepath.Base(x.Clone)), branch))
@@ -524,12 +456,7 @@ func (a *App) pushFrom(ctx context.Context, session string, w work, input json.R
 		}
 		x := w.Copies[i]
 		p.folder, p.start, p.level = x.Clone, x.Start, func() string { return a.mayPushCopy(w, x) }
-		if w.Place != wire.Sandbox {
-			p.branch = git.Branch(ctx, x.Dir)
-		}
-	}
-	if w.Place == wire.Sandbox {
-		_, p.branch = ownBranch(session)
+		p.branch = git.Branch(ctx, x.Dir)
 	}
 	return p, nil
 }

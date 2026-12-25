@@ -298,8 +298,6 @@ func (a *App) mayDesk(w work) error {
 		return errors.New("the desktop can only be used on Windows")
 	case !cfg.Desk:
 		return errors.New("the desktop is switched off on this computer. The user can switch it on in Settings, in the Workmate window there")
-	case w.Place != wire.Direct:
-		return errors.New("a session in the sandbox cannot use the desktop; it has to work directly on the computer")
 	case i < 0 || f == nil || may(cfg.Folders, w) != nil || rights.Of(f, w.Account).Desk != wire.Asks:
 		return errors.New("the user did not let this account use the desktop in this folder")
 	case a.outbox.broken(): // what cannot be written down does not happen

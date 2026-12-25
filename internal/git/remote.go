@@ -79,12 +79,3 @@ func Newest(ctx context.Context, folder string) (string, error) {
 	}
 	return "", errors.New("this repository has no commit yet")
 }
-
-// Start makes a branch for a session, if it is not there yet.
-func Start(ctx context.Context, folder, branch, at string) error {
-	if HasBranch(ctx, folder, branch) {
-		return nil
-	}
-	_, err := run(ctx, folder, "branch", "--no-track", "--", branch, at)
-	return err
-}

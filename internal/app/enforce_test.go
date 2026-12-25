@@ -23,7 +23,7 @@ func TestTakingAPlaceAwayStopsATurn(t *testing.T) {
 	inner, apart := folder(t, dir, "inner"), folder(t, dir, "apart")
 	who := map[string]wire.Rule{"default": {}}
 	m.keep(func(c *Config) {
-		c.Folders = []wire.Folder{{Path: dir, Sandbox: true, Direct: true, Who: who}, {Path: apart, Sandbox: true, Direct: true, Who: who, Set: map[string][]string{"": {wire.Place, wire.Sandbox, wire.Direct}}}}
+		c.Folders = []wire.Folder{{Path: dir, Direct: true, Who: who}, {Path: apart, Direct: true, Who: who, Set: map[string][]string{"": {wire.Place, wire.Direct}}}}
 	})
 	say := func(session, in, text string) {
 		m.prepare(t.Context(), wire.Command{Session: session, Folder: in, Account: "default", Place: wire.Direct, Text: text},
@@ -71,7 +71,7 @@ func TestTakingAPlaceAwayStopsATurn(t *testing.T) {
 		}
 		return last
 	}
-	if !strings.Contains(why("outer"), "can go on once") {
+	if !strings.Contains(why("outer"), "this session can go on") {
 		t.Errorf("it says: %s", why("outer"))
 	}
 	stops := func() (n int) {
@@ -93,7 +93,7 @@ func TestTakingAPlaceAwayStopsATurn(t *testing.T) {
 	m.until("the same session goes on", func() bool { return m.has("outer", wire.Done) })
 }
 
-// A no for an account ends its sessions in the sandbox at once, under each
+// A no for an account ends its sessions at once, under each
 // choice and whoever says it. Those of another account go on.
 func TestANoForAnAccountEndsItsSessions(t *testing.T) {
 	m := newMemoryTest(t, 64<<30)
@@ -103,7 +103,7 @@ func TestANoForAnAccountEndsItsSessions(t *testing.T) {
 	second.ID, second.Name = "second", "Second"
 	m.keep(func(c *Config) { c.Accounts = []agent.Account{first, second} })
 	n := int64(0)
-	for _, mode := range []string{"", wire.ModeAuto, wire.ModeAsk, wire.ModeSandbox} { // nothing: nobody chose yet
+	for _, mode := range []string{"", wire.ModeAuto, wire.ModeAsk} { // nothing: nobody chose yet
 		if mode != "" {
 			if err := m.SetMode(mode); err != nil {
 				t.Fatal(err)
@@ -116,18 +116,9 @@ func TestANoForAnAccountEndsItsSessions(t *testing.T) {
 			}
 			n++
 			at := map[string]agent.Account{fmt.Sprintf("%s-%d", first.ID, n): first, fmt.Sprintf("%s-%d", second.ID, n): second}
-			let(t, m.App, wire.Change{Folder: dir, What: wire.Sandbox, To: wire.Yes})
-			for session, x := range at { // there is no Docker here, so the agent itself runs beside it
-				if mode == wire.ModeSandbox {
-					m.works.change(session, func(w *work) { *w = work{Folder: dir, Account: x.ID, Place: wire.Sandbox} })
-					if err := m.opt.Agent.Send(agent.Job{Session: session, Folder: dir, Account: x}, "think"); err != nil {
-						t.Fatal(err)
-					}
-					continue
-				}
+			for session, x := range at {
 				let(t, m.App, wire.Change{Folder: dir, What: wire.Direct, To: wire.Yes})
 				m.prepare(t.Context(), wire.Command{Session: session, Folder: dir, Account: x.ID, Place: wire.Direct, Text: "think"}, agent.Job{Session: session, Folder: dir, Account: x})
-				m.works.change(session, func(w *work) { w.Place = wire.Sandbox })
 			}
 			m.until(when+": both are at work", func() bool { return m.opt.Agent.Busy() == 2 && len(m.preparing()) == 0 })
 			for i, x := range []agent.Account{first, second} {

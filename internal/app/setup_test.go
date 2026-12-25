@@ -15,23 +15,6 @@ import (
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-// noDocker puts a Docker that does nothing before the real one, for all tests.
-// The real one would build the sandbox in the background, and keep files in the
-// home folder of a test that already cleans it up.
-func noDocker() (clean func()) {
-	dir, err := os.MkdirTemp("", "no-docker")
-	if err != nil {
-		panic(err)
-	}
-	for name, text := range map[string]string{"docker": "#!/bin/sh\nexit 1\n", "docker.bat": "@exit /b 1\r\n"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o700); err != nil {
-			panic(err)
-		}
-	}
-	os.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return func() { os.RemoveAll(dir) }
-}
-
 // newApp makes an app with two accounts and a home folder of its own.
 // ownDir is where the app of a test keeps its own files. A command that has this
 // name in it asks, so it is one that is in no other path: "app" is in AppData,
@@ -82,7 +65,7 @@ func TestFoldersWithSignInsCannotBeLinked(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := a.Config().Folders[0]
-	if !f.Sandbox || f.Direct || f.Who["c"].Use != wire.Asks || f.Who["o"] != rights.Default {
+	if !f.Direct || f.Who["c"].Use != wire.Asks || f.Who["o"] != rights.Default {
 		t.Errorf("a new folder begins as %+v", f)
 	}
 }
@@ -202,8 +185,8 @@ func TestOnlyAPersonHereCanWiden(t *testing.T) {
 	if r := a.Config().Folders[0].Who["c"].Run; r != wire.No {
 		t.Error(r)
 	}
-	if err := a.Change("me", true, false, wire.Change{Folder: dir, What: wire.Sandbox, To: wire.No}); err == nil {
-		t.Error("a folder without any place to work")
+	if err := a.Change("me", true, false, wire.Change{Folder: dir, What: wire.Sandbox, To: wire.Yes}); err == nil {
+		t.Error("a sandbox that is not there")
 	}
 
 	h := a.History(10)
@@ -226,6 +209,7 @@ func TestWhatTheServerSendsOnlyNarrows(t *testing.T) {
 	one, two := folder(t, home, "a", "Project"), folder(t, home, "b", "project")
 	for _, f := range []string{one, two} {
 		a.LinkFolder(f)
+		let(t, a, wire.Change{Folder: f, What: wire.Direct, To: wire.No})
 		a.Change("me", true, false, wire.Change{Folder: f, Account: "c", What: wire.Who, To: wire.Yes})
 	}
 	a.narrow(wire.Cut{N: 5, Folder: "project", Kind: wire.Claude, Account: "claude", What: wire.Net, To: wire.No})
@@ -309,7 +293,7 @@ func TestAFolderInsideAnother(t *testing.T) {
 	if got := a.hidden(list, outer, "o", ""); len(got) != 0 {
 		t.Errorf("hidden: %q", got)
 	}
-	if may(list, work{Folder: inner, Account: "c", Place: wire.Sandbox}) != errNotYet || allowed(list, outer, "c", "", wire.Sandbox) != nil || allowed(list, outer, "c", "", wire.Direct) == nil {
+	if may(list, work{Folder: inner, Account: "c", Place: wire.Direct}) != errNotYet || allowed(list, outer, "c", "", wire.Direct) != nil || allowed(list, outer, "c", "", wire.Sandbox) == nil {
 		t.Error("the wrong places are allowed")
 	}
 }

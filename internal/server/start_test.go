@@ -21,14 +21,14 @@ func TestStart(t *testing.T) {
 		}
 	}
 	_, cut := n.connect("pc", "key", wire.Hello{Accounts: []wire.Account{{ID: "a", Kind: wire.Claude, Name: "one"}}, Folders: []string{"/work"}, Addrs: []string{"addr-of-browser-on-pc"},
-		Rights: []wire.Folder{{Path: "/work", Sandbox: true, Who: map[string]wire.Rule{"a": {Use: wire.No}}}}})
+		Rights: []wire.Folder{{Path: "/work", Direct: true, Who: map[string]wire.Rule{"a": {Use: wire.No}}}}})
 	defer cut()
 
-	full := wire.Start{Place: wire.Direct, Role: wire.Manager, Kind: wire.Claude, Account: "one", Model: "opus", Effort: "high"}
+	full := wire.Start{Role: wire.Manager, Kind: wire.Claude, Account: "one", Model: "opus", Effort: "high"}
 	set(204, "phone", "", "work", full)
 	set(204, "pc", "key", "work/shop", wire.Start{}) // as usual, whatever is around it
-	set(403, "browser-on-pc", "", "work", wire.Start{Place: wire.Sandbox})
-	for _, bad := range []wire.Start{{Place: "moon"}, {Role: "boss"}, {Kind: "x", Model: "m"}, {Model: "m"}, {Kind: wire.Own}, {Account: "one"}} {
+	set(403, "browser-on-pc", "", "work", wire.Start{Role: wire.Manager})
+	for _, bad := range []wire.Start{{Role: "boss"}, {Kind: "x", Model: "m"}, {Model: "m"}, {Kind: wire.Own}, {Account: "one"}} {
 		set(400, "phone", "", "work", bad)
 	}
 

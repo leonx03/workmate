@@ -189,7 +189,7 @@ func TestAgents(t *testing.T) {
 			for _, size := range []int{8, 2400} {
 				added := filepath.Join(t.TempDir(), "a photo.png")
 				length := writeImage(t, added, size)
-				job.Added = []agent.File{{Path: added, Local: added, Type: "image/png", Size: length}}
+				job.Added = []agent.File{{Path: added, Type: "image/png", Size: length}}
 				say("look")
 				ev := wait(wire.Text)
 				if !strings.Contains(ev.Text, added) {

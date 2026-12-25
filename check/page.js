@@ -380,11 +380,11 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await shot(w, 'window');
   await w.getByRole('button', {name: 'Settings', exact: true}).click();
   await w.getByText('Own rules for a folder').waitFor();
-  const card = w.locator('details').filter({hasText: 'direct'}).first();
+  const card = w.locator('details').filter({hasText: 'Agents may work here'}).first();
   await card.locator('summary').first().click();
   await card.getByRole('combobox', {name: 'Claude: Push'}).selectOption({label: 'No'});
   await w.waitForFunction(() => document.querySelector('select[aria-label="Claude: Push"]')?.value === 'no');
-  must(await card.getByRole('button', {name: 'Sandbox', exact: true}).getAttribute('aria-pressed') === 'false', 'the window shows a folder and changes a right');
+  must(await card.getByRole('button', {name: 'Agents may work here', exact: true}).getAttribute('aria-pressed') === 'true', 'the window shows a folder and changes a right');
   await card.locator('summary', {hasText: 'Per model'}).first().click();
   await card.locator('summary', {hasText: 'More models'}).first().click();
   await card.getByRole('combobox', {name: /^Claude, Opus 4\.6: may/}).selectOption({label: 'Never'});
@@ -393,7 +393,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await shot(w, 'window-folder');
   await home();
   await p.getByRole('button', {name: 'Settings', exact: true}).click();
-  const far = p.locator('details').filter({hasText: 'direct'}).first();
+  const far = p.locator('details').filter({hasText: 'Agents may work here'}).first();
   await far.locator('summary').first().click();
   const push = far.getByRole('combobox', {name: 'Claude: Push'});
   // The choice in the window goes to the computer and the server before it is here.

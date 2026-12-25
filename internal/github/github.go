@@ -153,7 +153,7 @@ func (c *Client) graphQL(ctx context.Context, query string, vars map[string]any,
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	url := "https://" + Host
+	url := "https://api.github.com"
 	if c.URL != "" {
 		url = c.URL
 	}

@@ -95,7 +95,7 @@ func TestOwnRulesInTheWorkFolder(t *testing.T) {
 		}
 	}
 	for _, p := range []string{client, deep} {
-		if allowed(a.Config().Folders, p, "c", "", wire.Sandbox) == nil {
+		if allowed(a.Config().Folders, p, "c", "", wire.Direct) == nil {
 			t.Errorf("an account that was kept out may work in %s", p)
 		}
 	}

@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,7 +20,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -108,12 +106,6 @@ type Reply struct {
 	Image []byte // a JPEG, or nothing
 }
 
-// Place is where an agent runs, if that is not on the computer itself.
-type Place interface {
-	Agent(ctx context.Context, dir string, env []string, args ...string) (*exec.Cmd, error)
-	Close()
-}
-
 // Account is one place where models come from, on this computer.
 type Account struct {
 	ID   string `json:"id"`
@@ -128,8 +120,6 @@ type Account struct {
 	Start string `json:"start,omitempty"` // the script or program that starts that server
 	Args  string `json:"args,omitempty"`  // what it gets, with spaces between
 	Sum   string `json:"sum,omitempty"`   // of that file, as the person chose it
-
-	Sandbox bool `json:"sandbox,omitempty"` // it signed in for the sandbox too, where the sign-in stays
 }
 
 // Job says where and how the agent of a session runs.
@@ -146,22 +136,12 @@ type Job struct {
 	Notes        string            // what the user wants it to know
 	Files        map[string]string // of its skills, by the name of the skill
 	Tools        []Tool            // of Workmate, on top of those that every session has
-	Boxed        bool              // it works in a sandbox, and never outside one
-	Box          Place             // that sandbox, if the agent has to start; Send takes it over
 	Room         wire.Room         // when to summarise
 	Local        bool              // the work stays on this computer: no push, no GitHub
 	Added        []File            // files that came with the message
 	Earlier      string            // the folder with those of earlier messages, if there are any
 	Hidden       []string          // files and folders inside this one that the agent may not read
 	Since        time.Time         // when the message came in, to measure from
-}
-
-// ErrNoBox says that the agent has to start in a sandbox, but got none.
-var ErrNoBox = errors.New("the sandbox of this session is gone")
-
-// Command makes a command of the agent in the sandbox of a job.
-func (j Job) Command(ctx context.Context, args ...string) (*exec.Cmd, error) {
-	return j.Box.Agent(ctx, j.Folder, boxEnv(j.Account), args...)
 }
 
 const closed = "Workmate stopped the agent on this computer"
@@ -177,7 +157,6 @@ type run struct {
 	group   *group // the agent and all that it started
 	stderr  *tail
 	p       protocol
-	box     Place
 	model   string // it started with
 	size    int    // of an own model, as a person gave it
 
@@ -370,9 +349,6 @@ func (h *Host) Working(session string) bool {
 func (h *Host) Send(j Job, text string) error {
 	text, images, err := j.withFiles(text)
 	if err != nil {
-		if j.Box != nil {
-			j.Box.Close()
-		}
 		return err
 	}
 	return h.give(j, turn{id: j.Message, text: text, images: images, model: j.Model, effort: j.Effort, room: j.Room, since: j.Since})
@@ -382,20 +358,11 @@ func (h *Host) give(j Job, t turn) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	r := h.all[j.Session]
-	used := false
-	defer func() {
-		if j.Box != nil && !used {
-			j.Box.Close()
-		}
-	}()
 	if r != nil && r.isStale() {
 		if !r.rest() {
 			return errors.New("the rights of this folder changed; send this again when the answer is finished")
 		}
 		r = nil
-	}
-	if r != nil && (r.box != nil) != j.Boxed {
-		return errors.New("a session cannot move into or out of the sandbox")
 	}
 	if r != nil && r.account.ID != j.Account.ID {
 		if !r.rest() {
@@ -403,13 +370,12 @@ func (h *Host) give(j Job, t turn) error {
 		}
 		r = nil
 	}
-	// Other notes need a new start. An agent at work keeps those it has, and so
-	// does one in a sandbox without a new one to start in.
-	if r != nil && r.notes != j.Notes && j.Boxed == (j.Box != nil) && r.rest() {
+	// Other notes need a new start. An agent at work keeps those it has.
+	if r != nil && r.notes != j.Notes && r.rest() {
 		r = nil
 	}
 	// Neither does an agent hear later of a tool that came or went.
-	if r != nil && !slices.EqualFunc(r.tools, slices.Concat(h.Tools, j.Tools), func(a, b Tool) bool { return a.Name == b.Name }) && j.Boxed == (j.Box != nil) && r.rest() {
+	if r != nil && !slices.EqualFunc(r.tools, slices.Concat(h.Tools, j.Tools), func(a, b Tool) bool { return a.Name == b.Name }) && r.rest() {
 		r = nil
 	}
 	if r != nil && j.Account.Kind == wire.Own && j.Conversation != "" && (r.size != j.Room.Size || r.model != j.Model) && r.rest() {
@@ -429,7 +395,6 @@ func (h *Host) give(j Job, t turn) error {
 	if err != nil {
 		return err
 	}
-	used = true
 	if h.all == nil {
 		h.all = map[string]*run{}
 	}
@@ -445,21 +410,11 @@ func (h *Host) give(j Job, t turn) error {
 }
 
 func (h *Host) start(j Job) (*run, error) {
-	// The agent can stop after Ready said that it runs. It must not start on
-	// the computer itself then, where the rights of a sandbox are too wide.
-	if j.Boxed != (j.Box != nil) {
-		return nil, ErrNoBox
-	}
-	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, model: j.Model, notes: j.Notes, tools: slices.Concat(h.Tools, j.Tools), box: j.Box, stderr: &tail{}, asks: map[string]question{}, gone: make(chan struct{})}
+	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, model: j.Model, notes: j.Notes, tools: slices.Concat(h.Tools, j.Tools), stderr: &tail{}, asks: map[string]question{}, gone: make(chan struct{})}
 	args := codexArgs(j)
-	var env []string
-	if j.Box != nil {
-		env = boxEnv(j.Account)
-	} else {
-		env = h.env(j.Account)
-		if j.Local {
-			env = append(env, localEnv()...)
-		}
+	env := h.env(j.Account)
+	if j.Local {
+		env = append(env, localEnv()...)
 	}
 	if j.Account.Kind == wire.OpenAI {
 		r.p = newCodex(r, j)
@@ -476,24 +431,12 @@ func (h *Host) start(j Job) (*run, error) {
 			r.size, c.unsized = j.Room.Size, size == 0
 		}
 	}
-	if j.Box != nil {
-		name := "claude"
-		if j.Account.Kind == wire.OpenAI {
-			name = "codex"
-		}
-		var err error
-		if r.cmd, err = j.Box.Agent(context.Background(), j.Folder, env, append([]string{name}, args...)...); err != nil {
-			return nil, err
-		}
-	} else {
-		path, err := h.program(j.Account.Kind)
-		if err != nil {
-			return nil, err
-		}
-		r.cmd = exec.Command(path, args...)
-		r.cmd.Dir = j.Folder
-		r.cmd.Env = env
+	path, err := h.program(j.Account.Kind)
+	if err != nil {
+		return nil, err
 	}
+	r.cmd = exec.Command(path, args...)
+	r.cmd.Dir, r.cmd.Env = j.Folder, env
 	r.cmd.Stderr = r.stderr
 	r.cmd.WaitDelay = 5 * time.Second
 	r.group = newGroup(r.cmd, h.Mark)
@@ -940,9 +883,6 @@ func (r *run) stop(why string) {
 	r.ended = why
 	r.mu.Unlock()
 	r.ending.Store(true)
-	if r.box != nil {
-		r.box.Close()
-	}
 	r.group.kill()
 }
 
@@ -1001,15 +941,12 @@ func (h *Host) Trim(keep int) (n int) {
 	return n
 }
 
-// Memory tells how much each agent uses, with all that it started. What works
-// in a sandbox is not in it.
+// Memory tells how much each agent uses, with all that it started.
 func (h *Host) Memory() map[string]uint64 {
 	h.mu.Lock()
 	groups := map[string]*group{}
 	for id, r := range h.all {
-		if r.box == nil {
-			groups[id] = r.group
-		}
+		groups[id] = r.group
 	}
 	h.mu.Unlock()
 	return used(groups)
@@ -1040,9 +977,6 @@ func (r *run) rest() bool {
 	if r.stdin != nil {
 		r.stdin.Close()
 		r.stdin = nil
-		if r.box != nil { // its sandbox takes memory, so that does not wait long
-			time.AfterFunc(3*time.Second, r.box.Close)
-		}
 		time.AfterFunc(leaveTime, r.group.kill)
 	}
 	return true
@@ -1077,9 +1011,6 @@ func (r *run) read(out io.Reader) {
 	}
 	err := r.cmd.Wait()
 	r.group.kill() // commands in the background can outlive their agent
-	if r.box != nil {
-		r.box.Close()
-	}
 	r.mu.Lock()
 	busy, why := r.begun, r.ended
 	own := r.now.own
@@ -1101,10 +1032,6 @@ func (r *run) read(out io.Reader) {
 	spent, _ := r.gauge.end()
 	spent.Halted = r.halted
 	if busy && (r.halted || !r.host.closing.Load()) { // told with the lock held, as in finish
-		var x *exec.ExitError
-		if why == "" && r.box != nil && errors.As(err, &x) && x.ExitCode() == 128+9 {
-			why = "Something ended the agent at once. Most likely its sandbox ran out of memory."
-		}
 		if why == "" {
 			why = r.stderr.last()
 		}
@@ -1162,33 +1089,11 @@ func (t *tail) last() string {
 	return strings.TrimSpace(strings.ToValidUTF8(string(t.buf), ""))
 }
 
-// boxNote tells an agent about the sandbox, so that it does not have to find
-// out. It is no wall.
-const boxNote = `You work in a sandbox that Workmate made: a container with its own copy of the user's repository. ` +
-	`Only commits leave it. After each turn Workmate puts the new commits of the current branch in the user's repository, so commit finished work and stay on this branch. ` +
-	`There is no sign-in here: to push, use the push tool of Workmate, not git push. For issues and pull requests of this repository use gh api; to mark a pull request as ready: gh api -X POST repos/OWNER/NAME/pulls/NUMBER/ready. ` +
-	`A command that uses the internet waits until the user allows that host, and fails if they do not. ` +
-	`A file outside the repository you can only read with read_outside, which asks the user. ` +
-	`If you need other rights, propose them with propose_setup.`
-
 // restNote says what happens to work in the background. Claude Code tells the
 // model that it wakes up when that is done, but an idle agent is stopped sooner.
 const restNote = "What still runs in the background when your turn ends is stopped after ten minutes, or sooner. Wait in this turn for a result that you need."
 
 // brief is what an agent gets to know on top of what it knows itself.
 func (j Job) brief() string {
-	if j.Box == nil {
-		return strings.TrimSpace(restNote + "\n\n" + j.Notes)
-	}
-	return strings.TrimSpace(boxNote + "\n\n" + restNote + "\n\n" + j.Notes)
-}
-
-// boxEnv is what an agent in a sandbox needs to know. Its key, if any, stays
-// outside: the way out of the sandbox adds it.
-func boxEnv(a Account) []string {
-	where := "http://" + box.OwnHost
-	if u, err := url.Parse(a.URL); err == nil {
-		where += u.Path
-	}
-	return accountEnv(a, box.Login, where, "")
+	return strings.TrimSpace(restNote + "\n\n" + j.Notes)
 }
