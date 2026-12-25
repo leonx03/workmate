@@ -146,7 +146,7 @@ const quiet = says => async p => {
   await p.getByRole('button', {name: 'Stop', exact: true}).waitFor();
   if (await p.getByRole('button', {name: 'Go on', exact: true}).count()) throw new Error('a paused session has a button to go on');
   if (await p.locator('#head .st.running, #log .halt .bad, .now.busy').count()) throw new Error('a paused session looks busy or wrong');
-  if (await now.locator('time').textContent()) throw new Error('a clock runs in a paused session');
+  if ((await now.locator('time').allTextContents()).join('')) throw new Error('a clock runs in a paused session');
   if (await p.getByText('For the agent only.').count()) throw new Error('the page shows what is for the agent');
 };
 
@@ -270,6 +270,23 @@ const ten = d => {
   crew('none')(d); const steps = [['Read', 'cart.css'], ['Bash', 'Run all tests'], ['Edit', 'order.js'], ['Grep', 'width'], ['mcp__workmate__share_file', 'report.html'], ['', '']];
   Object.assign(d.state.sessions.at(-1), {state: 'running', now: doing(9, '', '', 0, ...[...Array(3)].map((_, i) => sub('w' + i, `Read part ${i + 1} of the plan`, 'running', 3 + i)))});
   for (let i = 0; i < 7; i++) d.state.sessions.push(session('t' + i, `Build part ${i + 1} of the shop`, 'running', 0, {parent: 's0', now: doing(70 - i * 9, ...steps[i % 6], 5 + i * 11)}));
+};
+// A turn at work since so many minutes, with the step of now. The steps are of
+// the same turn, and the last one still runs.
+const turning = (minutes, ...step) => d => { d.state.sessions[2].now = doing(minutes, ...step) };
+const steady = (n, seconds, text = 'Run the tests of the order button') => [['user', {text: 'Make the order button work on small screens', at: NOW - 72 * MIN}],
+  ...[...Array(Math.max(0, n - 1))].flatMap((_, i) => tool('n' + i, 'Read', `file-${i}.js`, true)), ...(n ? [['tool', {id: 'last', tool: 'Bash', text, detail: text, at: NOW - seconds * 1000}]] : [])];
+// One that leads and is at rest, with these at work.
+const waiting = (...ids) => d => {
+  crew(...ids)(d); d.state.sessions[2].now = doing(12, 'Bash', 'Run the tests of the start page', 14);
+  d.state.sessions.push(session('s8', 'Write the text for the new page', 'running', 0, {parent: ids.includes('s8') && 's0', queued: true}));
+};
+// bar compares all that the bar above the message says: its head, what, for how long, and the whole turn.
+const bar = async (p, want) => { const is = await p.locator('.now').evaluate(b => [...b.children].map(e => e.textContent).join(' | ')); if (is !== want) throw new Error(`the bar says “${is}”, not “${want}”`) };
+// shown compares the steps that show, in the turn at the end.
+const shown = async (p, ...want) => {
+  const is = await p.locator('#log').evaluate(l => { const out = []; for (const e of [...l.children].reverse()) { if (e.matches('.end') && out.length) break; if (e.matches('.ln:not(.by)') && e.checkVisibility()) out.unshift(e.matches('.run') ? e.querySelector('button').children[1].textContent : e.querySelector('.o').textContent) } return out });
+  if (is.join() !== want.join()) throw new Error(`these steps show: ${is.join()}, not ${want.join()}`);
 };
 const grey = p => p.evaluate(() => { document.documentElement.style.filter = 'grayscale(1)' });
 const says = async (p, where, ...all) => {
@@ -569,7 +586,7 @@ const states = {
       come(['ask', {id: 'l1', tool: 'Bash', text: 'npm test'}]);
       must(log.querySelector('.ask')?.checkVisibility(), 'an open question is hidden');
       come(['answer', {id: 'l1', ok: true, by: 'phone'}], ['result', {id: 'b5', ok: false, text: 'no'}], ['tool', {id: 'l2', tool: 'Read', text: 'cart.js'}]);
-      must(runs().length === n && /3 steps.*Ran 1 command, read 1 file, changed 1 file.*1 failed/.test(last()), 'an answered question does not fold: ' + last());
+      must(runs().length === n + 1 && ses.tools.get('b5').checkVisibility() && /3 steps.*Ran 1 command, read 1 file, changed 1 file.*1 failed/.test(last()), 'an answered question does not fold: ' + last());
       must(!ses.asks.get('l1').checkVisibility(), 'an answered question still shows');
       runs().at(-1).firstChild.click();
       come(['tool', {id: 'l3', tool: 'Read', text: 'cart.css'}]);
@@ -583,6 +600,60 @@ const states = {
     });
     if (wrong.length) throw new Error(wrong.join('; '));
   }},
+  // A long turn: the bar says what it does now, for how long, and how long the
+  // whole turn lasts. Under the folded line stand the last steps.
+  'turn-long': {at: 's/s3', both: true, data: turning(72, 'Bash', 'Run the tests of the order button', 14), talk: steady(30, 14), act: async p => {
+    await bar(p, 'Working | Bash: Run the tests of the order button | 14s | 1h 12m'); await shown(p, '30 steps', 'file-27.js', 'file-28.js', 'Run the tests of the order button');
+    // Unfolded it shows all of them, and folded again only the last.
+    await p.locator('.run button').last().click(); await p.locator('.ln:visible', {hasText: 'file-3.js'}).waitFor();
+    await p.locator('.run button').last().click(); await shown(p, '30 steps', 'file-27.js', 'file-28.js', 'Run the tests of the order button');
+  }},
+  'turn-long-text': {at: 's/s3', data: turning(605, 'Bash', long + ' ' + long, 4005), talk: steady(4, 4005, long + ' ' + long), act: p => bar(p, 'Working | Bash: ' + long + ' ' + long + ' | 66m 45s | 10h 5m')},
+  // The begin of the turn is far back, so the page does not have it.
+  'turn-far-back': {at: 's/s3', page: 60, data: turning(72, 'Bash', 'Run the tests', 14), talk: steady(260, 14, 'Run the tests').toSpliced(-21, 0, ['text', {text: words + '\n\n' + words}]), act: async p => {
+    if (await p.evaluate(() => ses.first < 3)) throw new Error('all of it is there');
+    await bar(p, 'Working | Bash: Run the tests | 14s | 1h 12m'); await says(p, '#log', 'file-257.js', 'file-258.js');
+  }},
+  // A message in the middle of a turn does not begin the time anew, and takes no step away.
+  'turn-message': {at: 's/s3', data: turning(72, 'Bash', 'Run the tests', 14), talk: [...steady(30, 14, 'Run the tests'), ['user', {text: 'Look at the smallest phone too', at: NOW}]], act: async p => {
+    await bar(p, 'Working | Bash: Run the tests | 14s | 1h 12m'); await shown(p, '30 steps', 'file-27.js', 'file-28.js', 'Run the tests');
+  }},
+  // From nothing to the end, with one step, two, and two at the same time.
+  'turn-grows': {at: 's/s3', data: turning(1, '', '', 0), talk: steady(0), act: async p => {
+    const come = (now, ...events) => p.evaluate(([now, events]) => {
+      add(events.map(([kind, more], i) => ({seq: ses.last + 1 + i, at: Date.now(), kind, ...more})));
+      const s = state.sessions.find(s => s.id === 's3'); on.session({...s, ...now, now: {since: s.now.since, ...now.now}});
+    }, [now, events]);
+    const at = s => NOW - s * 1000, runs = (tool, text, s) => ({now: {tool, text, from: at(s)}}), begin = (id, text, s) => ['tool', {id, tool: 'Read', text, at: at(s)}], ends = id => ['result', {id, ok: true}];
+    await bar(p, 'Working | Thinks |  | 1m'); await shown(p);
+    await come(runs('Read', 'a.js', 9), begin('g1', 'a.js', 9)); await bar(p, 'Working | Read: a.js | 9s | 1m'); await shown(p, 'a.js');
+    await come(runs('Read', 'b.js', 8), ends('g1'), begin('g2', 'b.js', 8)); await shown(p, 'a.js', 'b.js');
+    await come({}, ends('g2')); await bar(p, 'Working | Thinks |  | 1m'); await shown(p, 'a.js', 'b.js');
+    await come(runs('Read', 'd.js', 6), begin('g3', 'c.js', 7), begin('g4', 'd.js', 6)); await shown(p, '4 steps', 'b.js', 'c.js', 'd.js');
+    await come(runs('Read', 'c.js', 7), ends('g4')); await shown(p, '4 steps', 'b.js', 'c.js', 'd.js');
+    // A remark stays between them, as long as it is the last one.
+    await come(runs('Read', 'e.js', 2), ends('g3'), ['text', {text: 'Only one is left.'}], begin('g5', 'e.js', 2)); await shown(p, '4 steps', 'c.js', 'd.js', 'e.js');
+    await p.evaluate(() => partial('It is')); await bar(p, 'Working | Read: e.js | 2s | 1m');
+    await come({}, ends('g5')); await bar(p, 'Working | Writes an answer |  | 1m');
+    await come({state: 'idle', now: {ended: NOW}}, ['text', {text: 'It is done.'}], ['done', {ms: 60000}]); await shown(p, '5 steps'); await says(p, '.now', 'Ready', 'Your turn');
+  }},
+  // The next message is there, but its turn did not begin: that of before is over.
+  'turn-begins': {at: 's/s3', data: d => { d.state.sessions[2].now = ended('All is well') }, talk: [...steady(4, 14), ['done', {ms: 9000}], ['user', {text: 'And now the next page'}]], act: async p => { await bar(p, 'Sent | Still has to begin |  | '); await shown(p, '4 steps') }},
+  'turn-subagents': {at: 's/s3', data: d => { d.state.sessions[2].now = doing(12, '', '', 0, ...helpers) }, talk: [...steady(0), ...helpers.map(x => ['tool', {id: x.id, tool: 'Agent', text: x.name}])], act: p => bar(p, 'Working | 2 subagents at work |  | 12m')},
+  // One that leads and has nothing to do itself waits for its sessions.
+  'waits-one': {at: 's/s0', both: true, on: 'window', width: 1440, data: waiting('s3'), talk: crewTalk, act: async p => {
+    await bar(p, 'Waits for 1 session | Bash: Run the tests of the start page | 14s | 12m');
+    await p.evaluate(() => { const s = state.sessions.find(s => s.id === 's3'); on.session({...s, state: 'idle', prs: []}); if (!document.querySelector('.now').textContent.startsWith('Ready') || !document.querySelector('#head .st.idle')) throw new Error('it still waits'); on.session(s) });
+  }},
+  'waits-one-phone': {at: 's/s0', both: true, on: 'phone', data: waiting('s3'), talk: crewTalk, act: p => bar(p, 'Waits for 1 session | Bash: Run the tests of the start page | 14s | 12m')},
+  'waits-many': {at: 's/s0', data: waiting('s3', 's1', 's8'), talk: crewTalk, act: p => bar(p, `Waits for 3 sessions | Asks you: ${long} |  | `)},
+  'waits-some': {at: 's/s0', data: waiting('s3', 's8'), talk: crewTalk, act: p => bar(p, 'Waits for 2 sessions | Write the text for the new page, Look at the slow start page |  | ')},
+  // Its manager is at rest too, because that waits for a session of its own.
+  'waits-manager': {at: 's/s0', data: d => { chain('idle', 's3')(d); d.state.sessions[2].now = doing(12, 'Bash', 'Run the tests', 14) }, talk: crewTalk, act: async p => {
+    await bar(p, 'Waits for 1 session | Lead the new checkout of the webshop, from the first sketch to the last test |  | '); await says(p, '#head', 'waits');
+    await p.evaluate(() => go('s/m0')); await p.locator('#head h2', {hasText: 'Lead the new checkout'}).waitFor(); await bar(p, 'Waits for 1 session | Bash: Run the tests | 14s | 12m');
+  }},
+  'waits-asks': {at: 's/m0', data: d => { chain('idle', 's1')(d); d.state.sessions[0].now = doing(12, 'Bash', 'npm test', 65) }, talk: leading, act: p => bar(p, `Waits for 1 session | Asks you: ${long} |  | `)},
   // Files with a message: chosen, on their way, refused, and in the conversation.
   'files-chosen': {at: 's/s2', act: p => choose(p, 4)},
   'files-many': {at: 's/s2', act: p => choose(p, 10)},

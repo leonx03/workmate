@@ -689,6 +689,7 @@ For each session you can see what every turn took and why it was slow, dear or w
 
 Focus keeps the screen calm, and it is on from the start: between what you say and the answer, the work is one line. That line says how many steps there were, what they came to ("Ran 4 commands, read 3 files") and whether something failed. A tap unfolds it. `/focus` in the message box shows every step, and `/focus` again folds them.
 
+- While a turn goes on, its last two steps and the one of now stay in sight under that line. They fold when the turn ends.
 - Short remarks between the steps fold with them. The last text of a turn stays, and so does every text that is longer than one paragraph or 400 characters.
 - A question from the agent always shows, and so do errors and the end of a turn. A yes to use a program on the desktop stays in sight too, with the program and the minutes, because it counts for more than one step.
 - It is a choice of the device, for every session on it. It changes only what the page shows: the command does not go to the agent, costs no tokens and works the same for every model.
@@ -696,7 +697,9 @@ Focus keeps the screen calm, and it is on from the start: between what you say a
 
 ### What a session does now
 
-A bar above the message box always says who has to act: **Working**, with the step of this moment and for how long; **Waits for you**, with the question, and a tap goes there; **Ready**; **Stopped**, when something went wrong; or that the computer is off. The conversation and the message box use the whole width of the window. What you said stands out, so you can find the start of each turn.
+A bar above the message box always says who has to act: **Working**, with the step of this moment and for how long, and at the right how long the whole turn lasts; **Waits for you**, with the question, and a tap goes there; **Ready**; **Stopped**, when something went wrong; or that the computer is off. A coordinator or manager that is at rest while its sessions work is not ready: it says **Waits for 1 session**, with what that one does and for how long, or with the names if there are more. If one of them asks you something, it says that. On a phone the bar has two lines.
+
+The times come from the server, so they are right when the begin of the turn is not loaded, and a message in the middle of a turn does not begin them anew. A step counts seconds; a turn says minutes, and then hours. The conversation and the message box use the whole width of the window. What you said stands out, so you can find the start of each turn.
 
 ## Instructions, skills and memory
 
