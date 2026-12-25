@@ -227,6 +227,30 @@ const nested = d => {
   d.state.sessions = d.state.sessions.filter(s => s.computer === 'c1');
   d.state.sessions.push(session('p0', 'Tidy up the folders', 'idle', 6, {folder: root}), session('p1', 'Plan the holiday', 'idle', 7, {folder: root + '\\private'}), session('p2', 'Write to every client', 'asking', 8, {folder: root + '\\clients'}), session('p3', 'Taxes', 'idle', 9, {folder: old + '\\2025'}));
 };
+// A coordinator with a manager that it started, which has two threads of its own.
+const chain = (state = 'idle', ...mine) => d => {
+  crew('s4', 's6', 'm0')(d);
+  d.state.sessions.push({...session('m0', 'Lead the new checkout of the webshop, from the first sketch to the last test', state, 1, {folder: root + '\\clients\\webshop', role: 'manager', place: 'sandbox', parent: 's0'}),
+    tasks: [{text: 'Find out why the button is too small', state: 'done', note: 'a fixed width in cart.css'}, {text: long, state: 'busy', done: 'the tests pass'}, {text: 'Open a pull request', state: 'todo'}]});
+  for (const x of d.state.sessions) if ((mine.length ? mine : ['s1', 's3']).includes(x.id)) x.parent = 'm0';
+};
+// A long conversation, of which the page gets some steps at a time.
+const much = [...Array(90)].flatMap((_, i) => [['user', {text: `Question ${i}`}], ...tool('q' + i, 'Read', `file-${i}.js`, true), ...tool('w' + i, 'Bash', `npm test ${i}`, true), ['text', {text: `Answer ${i}. ` + 'It says a few words more than one line has room for, so that it takes some height. '.repeat(1 + i % 3)}], ['done', {ms: 9000}]]);
+const spotOf = (p, text) => p.locator('#log .a', {hasText: text}).first().evaluate(e => e.getBoundingClientRect().top - document.querySelector('#log').getBoundingClientRect().top);
+const calm = p => p.evaluate(() => new Promise(r => setTimeout(r, 150)));
+// andBack opens a thread and comes back; what was in sight has to be there again, and the focus on the way in.
+const andBack = async (p, open, back, what, focus) => {
+  await p.locator('#log .a', {hasText: 'Answer 89.'}).waitFor();
+  while (!await p.locator('#log .a', {hasText: 'Answer 40.'}).count()) { await p.locator('#log').evaluate(l => { l.scrollTop = 0 }); await calm(p) }
+  await p.locator('#log .a', {hasText: 'Answer 40.'}).evaluate(e => { document.querySelector('#log').scrollTop += e.getBoundingClientRect().top - 200 }); await calm(p);
+  const was = await spotOf(p, 'Answer 40.');
+  await open(p); await p.locator('main .head h2', {hasText: 'Look at the slow'}).waitFor(); await calm(p);
+  await back(p); await p.locator('main .head h2', {hasText: 'Coordinator of'}).waitFor(); await p.locator('#log .a', {hasText: 'Answer 40.'}).waitFor(); await calm(p);
+  const now = await spotOf(p, 'Answer 40.'); if (Math.abs(now - was) > 2) throw new Error(`${what}: the place was ${was} and is ${now}`);
+  const on = await p.evaluate(() => document.activeElement.dataset.k || document.activeElement.id); if (focus && on !== focus) throw new Error(`${what}: the focus is on ${on || 'nothing'}`);
+};
+const upBar = p => p.locator('main .upto').click(), rowOf = p => p.locator('#crew .row', {hasText: 'Look at the slow'}).click();
+const asEnd = p => p.locator('#log').evaluate(l => l.scrollHeight - l.scrollTop - l.clientHeight < 2);
 // What two threads told a coordinator, the second one while it was at work.
 const told = [['user', {text: 'Make the order button work on small screens'}], ...tool('r1', 'Bash', 'git status', true), ...tool('r2', 'Read', 'cart.css', true), ['done', {ms: 9000}],
   ...leading.slice(3, 4), ...tool('r3', 'Bash', 'git log', true), ...tool('r4', 'Read', 'order.js', true), ...leading.slice(5), ...tool('r5', 'Bash', 'git diff', true), ...tool('r6', 'Read', 'order.css', true), ['text', {text: 'Both are done. The order button works on small screens.'}], ['done', {ms: 3000}]];
@@ -698,12 +722,59 @@ const states = {
   'lead-open': {at: 's/s1', data: led(), talk: leading, act: async p => { await p.locator('.tasks summary').click(); if (await p.evaluate(() => { const at = q => document.querySelector('.tasks ' + q).getBoundingClientRect().left; return Math.abs(at('summary') - at('li')) > 1 })) throw new Error('the title of the tasks is not above them'); await p.locator('.ln > button', {hasText: /Report.*Write a file/}).first().click() }},
   'lead-no-tasks-yet': {at: 's/s1', data: led([])},
   'lead-asks-merge': {at: 's/s1', data: led(), talk: asks({tool: 'Merge', text: 'example/webshop#12', detail: 'Order button on small screens\nexample/webshop#12, into main\nchecks: passed\nlast commit: 0123456789ab', why: 'This can go live by itself'}), act: p => p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight })},
+  'lead-asks-manager': {at: 's/s1', both: true, data: led(), talk: asks({tool: 'Sessions', text: 'Start a manager in ' + deep, detail: 'Start a manager in ' + deep + '\nwith personal m1 high\nIt works in the sandbox.\nA manager keeps a list of tasks for one goal, and starts sessions of its own for them, one at a time. It does that without the coordinator, but only where the coordinator may too. It cannot merge or start another manager.\n\nThe message:\nLead the new checkout.', why: 'This computer is set to ask first'}), act: async p => { await p.locator('.ask b', {hasText: 'May I start a manager?'}).waitFor(); await p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight }) }},
   'lead-asks-session': {at: 's/s1', data: led(), talk: asks({tool: 'Sessions', text: 'a session directly on the computer', detail: 'Start a session in ' + deep + '\nIt works directly on the computer, outside the sandbox.', why: 'This computer is set to ask first'}), act: p => p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight })},
   'led': {at: 's/s2', data: led(), talk: [['user', {from: 's1', by: long, text: 'Make the button larger.'}], ...talk.slice(1, 4)]},
   'list-lead': {width: 1200, data: led(), act: folder('webshop')},
   'crew': {at: 's/s0', data: crew(), talk: crewTalk, act: async p => {
     const n = await p.locator('#log .th').count(); if (n !== 3) throw new Error(`${n} cards of threads, not 3`);
     await p.locator('#log .th', {hasText: 'Make the order button'}).waitFor();
+  }},
+  // A manager stands with its coordinator, and has threads of its own when it is open.
+  'crew-manager': {at: 's/s0', on: 'window', both: true, width: 1440, data: chain(), talk: crewTalk, act: async p => {
+    const m = p.locator('#crew .row', {hasText: 'Lead the new checkout'}); await m.getByText('manager · 2 threads').waitFor(); await m.getByText('! 1 thread waiting for you').waitFor();
+    if (await p.locator('#crew .row', {hasText: 'Make the order'}).count()) throw new Error('a thread of the manager stands with the coordinator too');
+    if (await p.locator('#in .row', {hasText: /Lead the new|Make the order|Look at the slow/}).count()) throw new Error('a thread is in the second sidebar');
+    if (await p.locator('main .upto').isVisible()) throw new Error('a coordinator has a way back to nobody');
+  }},
+  'crew-manager-busy': {at: 's/s0', on: 'window', width: 1440, data: chain('running', 's3'), talk: crewTalk, act: async p => { await p.locator('#crew .row', {hasText: 'Lead the new checkout'}).waitFor() }},
+  'crew-manager-phone': {at: 't/s0', on: 'phone', both: true, data: chain('failed'), act: async p => { await p.locator('#crew .row', {hasText: 'Lead the new checkout'}).waitFor(); await p.locator('#tabs .st.asking').waitFor() }},
+  'crew-manager-open': {at: 's/m0', both: true, width: 1440, data: chain(), talk: leading, act: async p => { await p.locator('main .upto', {hasText: '← Back to Coordinator of clients'}).waitFor() }},
+  'crew-manager-empty': {at: 's/m0', width: 1440, data: chain('running', 'none')},
+  'crew-manager-chain': {at: 's/s0', on: 'window', width: 1440, data: chain('running'), talk: crewTalk, act: async p => {
+    await p.locator('#crew .row', {hasText: 'Lead the new checkout'}).click(); await goes(p, 's/m0', 'the row'); await p.locator('#crew .row', {hasText: 'Look at the slow'}).click(); await goes(p, 's/s3', 'its thread');
+    if (!await p.locator('#list .mk.lead.in').count()) throw new Error('the folder of the coordinator is not marked');
+    await p.locator('main .upto .st.running').waitFor(); await upBar(p); await goes(p, 's/m0', 'the bar'); await calm(p);
+    if (await p.evaluate(() => document.activeElement.dataset.k) !== 's3') throw new Error('the focus is not on the thread it came from');
+    await p.keyboard.press('Escape'); await goes(p, 's/s0', 'Escape'); await calm(p);
+    if (await p.evaluate(() => document.activeElement.dataset.k) !== 'm0') throw new Error('the focus is not on the manager');
+    await p.keyboard.press('Escape'); await calm(p); await goes(p, 's/s0', 'Escape above all');
+  }},
+  // Put away, a manager gives its threads back to their folder.
+  'crew-manager-away': {at: 's/s0', on: 'window', width: 1440, data: d => { chain()(d); d.state.sessions.at(-1).archived = true }, talk: crewTalk, act: async p => {
+    await p.evaluate(() => choose(inFolder(state.sessions.find(s => s.id === 's3').folder))); await p.locator('#in .row', {hasText: 'Look at the slow'}).waitFor();
+  }},
+  // The way back ends where the person was: in the middle, at the end, with each way to go.
+  'back-place': {at: 's/s0', on: 'window', width: 1440, page: 60, data: crew('s3', 's4'), talk: much, act: async p => {
+    await andBack(p, rowOf, upBar, 'the bar', 's3'); await andBack(p, rowOf, p => p.keyboard.press('Escape'), 'Escape', 's3'); await andBack(p, rowOf, p => p.goBack(), 'the browser', 's3');
+  }},
+  'back-place-phone': {at: 's/s0', on: 'phone', page: 60, data: crew('s3', 's4'), talk: much, act: p => andBack(p, async p => { await p.getByRole('button', {name: /^Threads/}).click(); await rowOf(p) }, upBar, 'the bar')},
+  'back-end': {at: 's/s0', page: 60, data: crew('s3', 's4'), talk: much, act: async p => {
+    await p.locator('#log .a', {hasText: 'Answer 89.'}).waitFor(); await p.evaluate(() => go('s/s3')); await p.locator('main .head h2', {hasText: 'Look at the slow'}).waitFor(); await calm(p); await upBar(p); await goes(p, 's/s0', 'the bar'); await calm(p);
+    if (!await asEnd(p)) throw new Error('it was at the end, and is not any more');
+  }},
+  // From a card in the conversation the focus comes back to that card, also with every step shown.
+  'back-card': {at: 's/s0', on: 'window', width: 1000, data: crew('s1', 's3'), talk: [...much.slice(0, 200), ...crewTalk], act: async p => {
+    await p.evaluate(() => { setFocus(false); turn('c', false) }); const card = p.locator('#log .th', {hasText: 'Look at the slow'}); await card.scrollIntoViewIfNeeded(); await card.click(); await goes(p, 's/s3', 'the card'); await calm(p); await p.keyboard.press('Escape'); await goes(p, 's/s0', 'Escape'); await calm(p);
+    if (await p.evaluate(() => document.activeElement.dataset.to) !== 's3') throw new Error('the focus is not on the card');
+  }},
+  // News leaves the bar and its focus alone. Escape leaves what is open before it leaves the session, and a draft stays.
+  'back-live': {at: 's/s3', on: 'window', width: 1440, data: crew('s1', 's3'), act: async p => {
+    const kept = await p.evaluate(() => { const b = document.querySelector('.upto'); b.focus(); on.session({...state.sessions.find(s => s.id === 's0'), state: 'running'}); on.session({...state.sessions.find(s => s.id === 's3'), state: 'failed'}); return document.activeElement === b && b.isConnected && !!b.querySelector('.running') });
+    if (!kept) throw new Error('the bar was drawn anew, or does not show the state');
+    await p.getByRole('button', {name: 'Diagnostics, archive or delete'}).click(); await p.keyboard.press('Escape'); await calm(p); await goes(p, 's/s3', 'Escape in a dialog');
+    await p.getByRole('textbox', {name: 'Message', exact: true}).fill('not sent yet'); await p.keyboard.press('Escape'); await goes(p, 's/s0', 'Escape'); await p.evaluate(() => go('s/s3'));
+    await p.waitForFunction(() => document.querySelector('textarea')?.value === 'not sent yet');
   }},
   // The threads stand on the right, and the second sidebar has the rest of the folder.
   // In a narrow window the folders fold first, then the second sidebar, and the threads last.

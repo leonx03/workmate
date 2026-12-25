@@ -57,10 +57,15 @@ func (s *Server) lead(w http.ResponseWriter, r *http.Request, c caller) {
 }
 
 func (s *Server) led(me wire.Session, l *link, q wire.Lead) (wire.Led, error) {
+	if under(me) && q.Do != "look" && q.Do != "tasks" {
+		if _, err := s.store.Session(me.Parent); err != nil {
+			return wire.Led{}, errNoLead
+		}
+	}
 	switch q.Do {
 	case "look":
 		return s.leadLook(me, l)
-	case "start":
+	case "start", "manage":
 		s.leads.Lock()
 		defer s.leads.Unlock()
 		return s.leadStart(me, l, q)
@@ -78,7 +83,7 @@ func (s *Server) led(me wire.Session, l *link, q wire.Lead) (wire.Led, error) {
 		if me.Role != wire.Coordinator {
 			return wire.Led{}, errors.New("only a coordinator works with pull requests")
 		}
-		for _, x := range s.under(me, l) {
+		for _, x := range s.reached(me, l) {
 			if slices.ContainsFunc(x.PRs, func(p wire.PR) bool { return strings.EqualFold(p.Repo, q.Repo) && p.Number == q.Number }) {
 				return wire.Led{Folder: x.Folder}, nil
 			}
@@ -86,34 +91,32 @@ func (s *Server) led(me wire.Session, l *link, q wire.Lead) (wire.Led, error) {
 		return wire.Led{}, errors.New("no session under this one has that pull request")
 	}
 	// The rest is about one session.
-	list := s.under(me, l)
+	list := s.reached(me, l)
 	i := slices.IndexFunc(list, func(x wire.Session) bool { return x.ID == q.To })
 	if i < 0 {
 		return wire.Led{}, errors.New("there is no such session under this one")
 	}
 	x := list[i]
-	busy := x.State == wire.Running || x.State == wire.Asking
 	switch q.Do {
 	case "read":
 		if private(me, x) {
 			return wire.Led{}, errPrivate
 		}
-		return wire.Led{Text: row(me, x) + "\n\n" + s.said(x.ID, maxRead)}, nil
+		return wire.Led{Text: s.row(me, x) + "\n\n" + s.said(x.ID, maxRead)}, nil
 	case "send":
 		s.leads.Lock()
 		defer s.leads.Unlock()
 		return s.leadSend(me, l, x, q)
 	case "stop":
-		if !busy {
-			return wire.Led{Text: "It was not at work."}, nil
-		}
-		if s.halt(l, x.ID, me.Role) != nil {
-			return wire.Led{}, errStorage
-		}
-		return wire.Led{Text: "It is told to stop. The conversation and its files stay."}, nil
+		s.leads.Lock() // so that a manager starts nothing in between
+		defer s.leads.Unlock()
+		return s.leadStop(me, l, x)
 	case "archive":
-		if busy {
+		if busy(x) {
 			return wire.Led{}, errors.New("this session is still at work; stop it first, or wait")
+		}
+		if s.waitsForWork(x) {
+			return wire.Led{}, errors.New("this manager still has work out; stop it first, or wait")
 		}
 		if !x.Archived {
 			evs, err := s.store.Append(x.ID, wire.Event{Kind: wire.Archive, OK: true, By: me.Role, From: me.ID})
@@ -121,11 +124,14 @@ func (s *Server) led(me wire.Session, l *link, q wire.Lead) (wire.Led, error) {
 				return wire.Led{}, errStorage
 			}
 			s.pushEvents(x.ID, evs)
+			s.lost(me, x, "One of its sessions was put away before it heard how that ended.")
 		}
 		return wire.Led{Text: "Archived. The user can take it back."}, nil
 	}
 	return wire.Led{}, errors.New("unknown request")
 }
+
+var errNoLead = errors.New("the coordinator that started this session is gone, so you cannot work with other sessions any more; tell the user how far you are")
 
 var errNotUnder = errors.New("you only reach the folder of this session and those in it, where your account may work")
 
@@ -134,8 +140,25 @@ var errPrivate = errors.New("this session is with an own model, so what is in it
 // private reports whether what is in a session may not go to the one that leads.
 func private(me, x wire.Session) bool { return x.Own && !me.Own }
 
-// mayLead reports whether a session may lead others in a folder.
+func busy(x wire.Session) bool { return x.State == wire.Running || x.State == wire.Asking }
+
+// under reports whether a session is a manager that a coordinator started.
+func under(me wire.Session) bool { return me.Role == wire.Manager && me.Parent != "" }
+
+// mayLead reports whether a session may lead others in a folder. A manager that
+// a coordinator started may that only where the coordinator may it too, now.
 func (s *Server) mayLead(me wire.Session, l *link, folder string) bool {
+	if under(me) {
+		boss, err := s.store.Session(me.Parent)
+		if err != nil || boss.Role != wire.Coordinator || boss.Computer != me.Computer || !s.leadsIn(boss, l, folder) {
+			return false
+		}
+	}
+	return s.leadsIn(me, l, folder)
+}
+
+// leadsIn is about the session alone.
+func (s *Server) leadsIn(me wire.Session, l *link, folder string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f := rights.Around(l.hello.Rights, folder)
@@ -158,11 +181,23 @@ func opens(f, own *wire.Folder, accounts []wire.Account, me wire.Session) bool {
 	return level == wire.Yes || level == wire.Asks && f.Path == own.Path
 }
 
-// under lists the sessions that a leading session may reach.
-func (s *Server) under(me wire.Session, l *link) []wire.Session {
+// reached lists the sessions that a leading session may reach. A manager that a
+// coordinator started has only those that it started itself.
+func (s *Server) reached(me wire.Session, l *link) []wire.Session {
 	return slices.DeleteFunc(s.store.List(), func(x wire.Session) bool {
-		return x.ID == me.ID || x.Computer != me.Computer || !s.mayLead(me, l, x.Folder)
+		return x.ID == me.ID || under(me) && x.Parent != me.ID || x.Computer != me.Computer || !s.mayLead(me, l, x.Folder)
 	})
+}
+
+// waiting is, for row, a manager that ended its turn while it has work out.
+const waiting = "waiting"
+
+// row is the line of a session as it is now.
+func (s *Server) row(me, x wire.Session) string {
+	if !busy(x) && s.waitsForWork(x) {
+		x.State = waiting
+	}
+	return row(me, x)
 }
 
 // row tells about a session in one line.
@@ -171,7 +206,8 @@ func row(me, x wire.Session) string {
 	if private(me, x) {
 		title = "(private)"
 	}
-	state := map[string]string{wire.Idle: "finished", wire.Running: "at work", wire.Asking: "waits for an answer of the user", wire.Failed: "stopped with an error"}[x.State]
+	state := map[string]string{wire.Idle: "finished", wire.Running: "at work", wire.Asking: "waits for an answer of the user", wire.Failed: "stopped with an error",
+		waiting: "waits for its own sessions"}[x.State]
 	if x.Queued {
 		state = "waits for its agent"
 	}
@@ -252,14 +288,14 @@ func (s *Server) leadLook(me wire.Session, l *link) (wire.Led, error) {
 			}
 		}
 	}
-	list := slices.DeleteFunc(s.under(me, l), func(x wire.Session) bool { return x.Archived && x.State == wire.Idle })
+	list := slices.DeleteFunc(s.reached(me, l), func(x wire.Session) bool { return x.Archived && x.State == wire.Idle })
 	fmt.Fprintf(&b, "\nSessions, the last used first (%d, without the archived ones):\n", len(list))
 	for i, x := range list {
 		if i == maxListed {
 			b.WriteString("The older ones are left out.\n")
 			break
 		}
-		b.WriteString("- " + row(me, x) + "\n")
+		b.WriteString("- " + s.row(me, x) + "\n")
 	}
 	if me.Role == wire.Manager {
 		b.WriteString("\n" + taskList(me.Tasks))
@@ -267,8 +303,12 @@ func (s *Server) leadLook(me wire.Session, l *link) (wire.Led, error) {
 	return wire.Led{Text: b.String()}, nil
 }
 
-// room says why a leading session has to wait before it gives out more work.
-func (s *Server) room(me wire.Session) error {
+// room says why a leading session has to wait before it gives out more work, to
+// the session with this name or to a new one.
+func (s *Server) room(me wire.Session, to string) error {
+	if len(s.store.Halting(me.ID)) > 0 {
+		return errors.New("this session was stopped, so it gives out no more work; end your turn")
+	}
 	if me.Alone >= maxAlone {
 		return errors.New("sessions have been talking to each other for a while without the user; tell the user how things are, and wait for an answer")
 	}
@@ -278,7 +318,8 @@ func (s *Server) room(me wire.Session) error {
 	}
 	n := 0
 	for _, x := range s.store.List() {
-		if x.Asker == me.ID && (x.State == wire.Running || x.State == wire.Asking) {
+		answers := x.Aside && s.store.Unheard(x.ID) == 0 // only the user
+		if x.ID != to && (x.Asker == me.ID && busy(x) && !answers || x.Parent == me.ID && s.waitsForWork(x)) {
 			n++
 		}
 	}
@@ -289,7 +330,12 @@ func (s *Server) room(me wire.Session) error {
 }
 
 func (s *Server) leadStart(me wire.Session, l *link, q wire.Lead) (wire.Led, error) {
-	none := wire.Led{}
+	none, role := wire.Led{}, ""
+	if q.Do == "manage" {
+		if role = wire.Manager; me.Role != wire.Coordinator {
+			return none, errors.New("only a coordinator starts a manager, and nothing started")
+		}
+	}
 	if strings.TrimSpace(q.Text) == "" {
 		return none, errors.New("say what the session has to do")
 	}
@@ -349,7 +395,7 @@ func (s *Server) leadStart(me wire.Session, l *link, q wire.Lead) (wire.Led, err
 			return none, errors.New("there is no such skill for this model in that folder")
 		}
 	}
-	if err := s.room(me); err != nil {
+	if err := s.room(me, ""); err != nil {
 		return none, err
 	}
 	why, leaves, tells := []string{}, me.Place == wire.Sandbox && where != wire.Sandbox, me.Own && acc.Kind != wire.Own
@@ -359,8 +405,18 @@ func (s *Server) leadStart(me wire.Session, l *link, q wire.Lead) (wire.Led, err
 	if tells {
 		why = append(why, "This session is private, and the message goes to an outside model.")
 	}
+	what := "a session"
+	if role != "" {
+		what = "a manager"
+		if where == wire.Sandbox {
+			why = append(why, "It works in the sandbox.")
+		} else if !leaves {
+			why = append(why, "It works directly on the computer.")
+		}
+		why = append(why, "A manager keeps a list of tasks for one goal, and starts sessions of its own for them, one at a time. It does that without the coordinator, but only where the coordinator may too. It cannot merge or start another manager.")
+	}
 	if len(why) > 0 && !q.OK {
-		return wire.Led{Leaves: leaves, Tells: tells, Ask: "Start a session in " + q.Folder + "\nwith " + strings.TrimSpace(acc.Name+" "+q.Model+" "+q.Effort) + "\n" + strings.Join(why, "\n") + "\n\nThe message:\n" + q.Text}, nil
+		return wire.Led{Leaves: leaves, Tells: tells, Leads: role != "", Ask: "Start " + what + " in " + q.Folder + "\nwith " + strings.TrimSpace(acc.Name+" "+q.Model+" "+q.Effort) + "\n" + strings.Join(why, "\n") + "\n\nThe message:\n" + q.Text}, nil
 	}
 	title := clip(q.Title, 60)
 	if title == "" {
@@ -368,14 +424,19 @@ func (s *Server) leadStart(me wire.Session, l *link, q wire.Lead) (wire.Led, err
 	}
 	if q.Skill != "" {
 		q.Text = "/" + q.Skill + " " + q.Text
+	} else if role != "" {
+		q.Text = s.withRole(l, role, q.Folder, acc.Kind, q.Model, q.Text)
 	}
-	made, evs, err := s.store.Create(wire.Session{Parent: me.ID, Place: where, Title: title, Computer: me.Computer, Folder: q.Folder,
+	made, evs, err := s.store.Create(wire.Session{Parent: me.ID, Role: role, Place: where, Title: title, Computer: me.Computer, Folder: q.Folder,
 		Account: acc.ID, Model: q.Model, Effort: q.Effort, Own: acc.Kind == wire.Own}, q.Text, me.Role)
 	if err != nil {
 		return none, errStorage
 	}
 	s.pushEvents(made, evs)
 	s.deliver(made, evs)
+	if role != "" {
+		return wire.Led{Text: "Started as " + made + ". It is a manager. You get a message when it is finished with its sessions, so do not wait or look for it in this turn."}, nil
+	}
 	return wire.Led{Text: "Started as " + made + ". You get a message when it is finished, so do not wait or look for it in this turn."}, nil
 }
 
@@ -384,10 +445,10 @@ func (s *Server) leadSend(me wire.Session, l *link, x wire.Session, q wire.Lead)
 	if strings.TrimSpace(q.Text) == "" {
 		return none, errors.New("the message is empty")
 	}
-	if x.Role != "" {
-		return none, errors.New("this session leads others itself; only the user gives it work")
+	if x.Role != "" && !(under(x) && x.Parent == me.ID) {
+		return none, errors.New("this session leads others itself; only the user or who started it gives it work")
 	}
-	if x.State == wire.Running || x.State == wire.Asking {
+	if busy(x) {
 		return none, errors.New("this session is still at work; wait until it is finished, or stop it first")
 	}
 	// The model stays: that is for the user to change.
@@ -398,7 +459,7 @@ func (s *Server) leadSend(me wire.Session, l *link, x wire.Session, q wire.Lead)
 	if acc == nil {
 		return none, errors.New("the account of this session may not work in its folder any more")
 	}
-	if err := s.room(me); err != nil {
+	if err := s.room(me, x.ID); err != nil {
 		return none, err
 	}
 	why, leaves, tells := "", me.Place == wire.Sandbox && x.Place != wire.Sandbox, me.Own && !x.Own
@@ -418,7 +479,56 @@ func (s *Server) leadSend(me wire.Session, l *link, x wire.Session, q wire.Lead)
 	}
 	s.pushEvents(x.ID, evs)
 	s.deliver(x.ID, evs)
+	s.lost(me, x, "The coordinator went on with one of its sessions, so it does not hear how that ends.")
 	return wire.Led{Text: "Sent. You get a message when it is finished."}, nil
+}
+
+// leadStop stops a session, and of a manager also the sessions that it started, as
+// far as the one that asks reaches those. That manager does not go on when they end.
+func (s *Server) leadStop(me wire.Session, l *link, x wire.Session) (wire.Led, error) {
+	list, left := []wire.Session{}, []string{}
+	if x.Role == wire.Manager {
+		near := s.reached(me, l)
+		for _, y := range s.store.List() {
+			if y.Parent != x.ID || !busy(y) {
+				continue
+			}
+			if slices.ContainsFunc(near, func(z wire.Session) bool { return z.ID == y.ID }) {
+				list = append(list, y)
+			} else {
+				left = append(left, y.ID)
+			}
+		}
+	}
+	if !busy(x) && len(list)+len(left) == 0 {
+		return wire.Led{Text: "It was not at work."}, nil
+	}
+	if busy(x) {
+		if s.halt(l, x.ID, me.Role) != nil {
+			return wire.Led{}, errStorage
+		}
+	} else { // it waits, and has to stay so
+		evs, err := s.store.Append(x.ID, wire.Event{Kind: wire.Halt, By: me.Role})
+		if err != nil {
+			return wire.Led{}, errStorage
+		}
+		s.pushEvents(x.ID, evs)
+	}
+	for _, y := range list {
+		if s.halt(l, y.ID, me.Role) != nil {
+			return wire.Led{}, errStorage
+		}
+	}
+	text := "It is told to stop"
+	if len(left) > 0 {
+		text += ". These sessions that it started are not stopped, because you do not reach them: " + strings.Join(left, ", ")
+		if len(list) > 0 {
+			text += ". The others are"
+		}
+	} else if x.Role == wire.Manager {
+		text += ", with the sessions that it started"
+	}
+	return wire.Led{Text: text + ". The conversation and its files stay."}, nil
 }
 
 func (s *Server) leadTasks(me wire.Session, q wire.Lead) (wire.Led, error) {
@@ -464,25 +574,142 @@ func taskList(list []wire.Task) string {
 // report tells a leading session, once, that work it gave out has ended. A
 // person who writes in that session in between gets the answer alone.
 func (s *Server) report(id string) {
+	s.reports.Lock()
+	defer s.reports.Unlock()
+	s.passOn(id, "")
+}
+
+// passOn does it with reports held. The end of a turn of a manager is no end of
+// its work while that is still out: then the coordinator hears nothing yet. Once
+// nothing can come any more it hears that at once, and why, or it would wait for
+// ever.
+func (s *Server) passOn(id, why string) {
 	x, err := s.store.Session(id)
-	if err != nil || x.Asker == "" || x.State == wire.Running || x.State == wire.Asking {
+	if err != nil || busy(x) {
 		return
+	}
+	if x.Role != "" {
+		// What it could not hear before, it perhaps can now.
+		for _, y := range s.workOf(id) {
+			if !busy(y) && !y.Archived && !(y.Role != "" && s.out(y)) {
+				s.tellOf(y, "")
+			}
+		}
+		if x, err = s.store.Session(id); err != nil || busy(x) || s.out(x) {
+			return
+		}
+	}
+	var no deaf
+	if errors.As(s.tellOf(x, why), &no) && s.managed(x.Asker) {
+		s.passOn(x.Asker, "One of its sessions ended, and it does not hear how: "+string(no)+". It does nothing more by itself.")
+	}
+}
+
+// managed reports whether a session is a manager that a coordinator started.
+func (s *Server) managed(id string) bool {
+	x, err := s.store.Session(id)
+	return err == nil && under(x)
+}
+
+// lost looks again at the manager that a session worked for, after somebody else
+// went on with it, put it away or deleted it.
+func (s *Server) lost(by, x wire.Session, why string) {
+	if x.Asker != by.ID && s.managed(x.Asker) {
+		s.reports.Lock()
+		defer s.reports.Unlock()
+		s.passOn(x.Asker, why)
+	}
+}
+
+// moved looks again at the reports after a person put a session away or took it
+// back.
+func (s *Server) moved(x wire.Session, away bool) {
+	if !away {
+		s.report(x.ID)
+		return
+	}
+	s.lost(wire.Session{}, x, "The user put one of its sessions away before it heard how that ended.")
+	if under(x) { // it hears nothing more of what is at work
+		s.reports.Lock()
+		defer s.reports.Unlock()
+		s.passOn(x.ID, "The user put it away.")
+	}
+}
+
+// workOf lists the sessions that answer to a leading session.
+func (s *Server) workOf(id string) []wire.Session {
+	return slices.DeleteFunc(s.store.List(), func(x wire.Session) bool { return x.Asker != id })
+}
+
+// out reports whether a leading session still hears of work that it gave out: that
+// is going on, or its end waits. It needs reports.
+func (s *Server) out(me wire.Session) bool {
+	l := s.linkOf(me.Computer)
+	return slices.ContainsFunc(s.workOf(me.ID), func(x wire.Session) bool {
+		if busy(x) {
+			return true
+		}
+		var no deaf
+		about := s.unheard(x.ID)
+		if about == 0 || errors.As(s.hears(me, l, x), &no) {
+			return false
+		}
+		return !x.Archived || s.isHeld(x.ID, about)
+	})
+}
+
+// waitsForWork is out for a manager, without the lock.
+func (s *Server) waitsForWork(x wire.Session) bool {
+	if x.Role != wire.Manager {
+		return false
 	}
 	s.reports.Lock()
 	defer s.reports.Unlock()
-	about := s.store.Unheard(id)
-	if about == 0 || s.onlyCompacted(id) {
-		return
+	return s.out(x)
+}
+
+// unheard is the message of which the end still has to be told, or 0.
+func (s *Server) unheard(id string) int64 {
+	if about := s.store.Unheard(id); about != 0 && !s.store.Old(id) {
+		return about
 	}
-	r := ending{lead: x.Asker, about: about, work: x}
+	return 0
+}
+
+// tellOf tells how the work of a session ended to the one that gave it, if that
+// did not hear it yet.
+func (s *Server) tellOf(x wire.Session, why string) error {
+	about := s.unheard(x.ID)
+	if about == 0 {
+		return nil
+	}
+	return s.tellOrHold(s.endingOf(x, about, why))
+}
+
+func (s *Server) endingOf(x wire.Session, about int64, why string) ending {
+	r, work := ending{lead: x.Asker, about: about, work: x, why: why}, int64(0)
+	if x.Aside {
+		work = about
+		r.why = strings.TrimSpace(why + " The user wrote in this session in the meantime, and what it said to that is left out.")
+	}
 	if me, err := s.store.Session(x.Asker); err == nil && me.Role == wire.Coordinator {
-		r.said = s.ending(id)
+		r.said = s.ending(x.ID, work)
 	} else {
-		r.said = s.said(id, maxReport)
+		r.said = s.said(x.ID, maxReport)
 	}
-	if s.tell(r) == errSpent && !slices.ContainsFunc(s.held, func(y ending) bool { return y.work.ID == id && y.about == about }) {
+	return r
+}
+
+func (s *Server) tellOrHold(r ending) error {
+	err := s.tell(r)
+	if (err == errSpent || r.gone && err == errOff) && !s.isHeld(r.work.ID, r.about) {
 		s.held = append(s.held, r)
 	}
+	return err
+}
+
+func (s *Server) isHeld(id string, about int64) bool {
+	return slices.ContainsFunc(s.held, func(y ending) bool { return y.work.ID == id && y.about == about })
 }
 
 // ending is how work that a session gave out has ended, as it was then: what
@@ -492,24 +719,87 @@ type ending struct {
 	about int64 // the message that gave the work
 	work  wire.Session
 	said  string
+	why   string // it ends here, if the session itself does not say so
+	gone  bool   // the session is deleted
 }
 
 var (
 	errSpent = errors.New("every account of the one that leads is used up")
-	errNotIt = errors.New("the one that leads cannot hear this now")
+	errOff   = errors.New("the computer is not linked now")
 )
+
+// deaf says why a leading session does not hear how work ended.
+type deaf string
+
+func (d deaf) Error() string { return string(d) }
+
+// hears says why a leading session cannot be told now of work that ended.
+func (s *Server) hears(me wire.Session, l *link, x wire.Session) error {
+	switch {
+	case me.Role == "":
+		return deaf("it does not lead others")
+	case me.Archived:
+		return deaf("it was put away")
+	case under(me) && x.Halter == wire.Coordinator:
+		return deaf("the coordinator stopped that work") // else that would make the manager go on
+	case me.Role == wire.Manager && me.Halter == wire.Coordinator:
+		return deaf("the coordinator stopped it") // until somebody writes in it
+	case me.Alone >= maxAlone:
+		return deaf("sessions have been talking to each other for a while without the user, who has to write in that session first")
+	case l == nil:
+		return errOff
+	case !s.mayLead(me, l, x.Folder):
+		return deaf("it may not lead in that folder any more")
+	}
+	return nil
+}
 
 // tellHeld tells what waited until an account had room.
 func (s *Server) tellHeld(computer string) {
 	s.reports.Lock()
 	defer s.reports.Unlock()
+	leads := []string{}
 	s.held = slices.DeleteFunc(s.held, func(r ending) bool {
 		if r.work.Computer != computer {
 			return false
 		}
-		_, err := s.store.Session(r.work.ID)
-		return err != nil || s.store.Heard(r.lead, r.work.ID) >= r.about || s.tell(r) == nil
+		if _, err := s.store.Session(r.work.ID); err != nil && !r.gone || s.store.Heard(r.lead, r.work.ID) >= r.about {
+			return true
+		}
+		leads = append(leads, r.lead)
+		return s.tell(r) == nil
 	})
+	for _, id := range leads { // one that cannot hear it now may be a manager
+		if s.managed(id) {
+			s.passOn(id, "It does not hear any more how one of its sessions ended.")
+		}
+	}
+}
+
+// deleted tells a leading session of work that ends because a person deletes the
+// session. It is called before, and what it returns after that.
+func (s *Server) deleted(x wire.Session) func() {
+	s.reports.Lock()
+	defer s.reports.Unlock()
+	lead, err := s.store.Session(x.Asker)
+	about := s.store.Unheard(x.ID)
+	if err != nil || about == 0 || lead.Role != wire.Coordinator || !busy(x) && s.store.Old(x.ID) {
+		return func() {
+			s.lost(wire.Session{}, x, "The user deleted one of its sessions before it heard how that ended.")
+		}
+	}
+	why := "The user deleted this session, so nothing more comes of it."
+	if x.Role != "" {
+		why += " Sessions that it started can still be at work: show_sessions gives them."
+	}
+	x.State = wire.Idle
+	r := s.endingOf(x, about, why)
+	r.gone = true
+	return func() {
+		s.reports.Lock()
+		defer s.reports.Unlock()
+		s.tellOrHold(r)
+	}
 }
 
 // tell gives a leading session the end of work. Without an error it is told, or
@@ -521,8 +811,8 @@ func (s *Server) tell(r ending) error {
 		return nil
 	}
 	l := s.linkOf(x.Computer)
-	if me.Role == "" || me.Archived || me.Alone >= maxAlone || l == nil || !s.mayLead(me, l, x.Folder) {
-		return errNotIt
+	if err := s.hears(me, l, x); err != nil {
+		return err
 	}
 	acc, err := s.next(l, me)
 	if err != nil {
@@ -536,6 +826,9 @@ func (s *Server) tell(r ending) error {
 		text += "The user does not see this message. "
 	}
 	text += "A session that you gave work has ended its turn:\n" + row(me, x) + "\n\n"
+	if r.why != "" {
+		text += r.why + "\n\n"
+	}
 	if private(me, x) {
 		text += "What it said stays private: " + errPrivate.Error() + "."
 	} else {
@@ -554,29 +847,6 @@ func (s *Server) tell(r ending) error {
 	return nil
 }
 
-// onlyCompacted says that a session made a summary after its work had ended, so
-// that there is nothing new to tell.
-func (s *Server) onlyCompacted(id string) bool {
-	evs, err := s.store.Events(id, 0, 0, 2000)
-	if err != nil {
-		return false
-	}
-	asked := false
-	for _, ev := range slices.Backward(evs) {
-		switch ev.Kind {
-		case wire.User:
-			return false
-		case wire.Compact:
-			asked = true
-		case wire.Done, wire.Stopped:
-			if asked {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // spoken is one text of an agent, or how its work went wrong.
 type spoken struct {
 	text  string
@@ -584,16 +854,30 @@ type spoken struct {
 }
 
 // spoke gives what an agent said since the last message, and how that ended,
-// the newest first.
-func (s *Server) spoke(id string) (list []spoken) {
+// the newest first. With work it is about that message, without the turns for a
+// person who wrote after it.
+func (s *Server) spoke(id string, work int64) (list []spoken) {
 	evs, err := s.store.Events(id, 0, 0, 2000)
 	if err != nil {
 		return nil
+	}
+	later := func(ev wire.Event) bool { return work > 0 && ev.Seq > work && ev.Kind == wire.User && ev.Cut == "" }
+	aside := map[string]bool{}
+	for i, ev := range evs {
+		if later(ev) {
+			aside[store.CommandID(ev)] = true
+		} else if ev.Kind == wire.Got && aside[ev.ID] {
+			evs = evs[:i]
+			break
+		}
 	}
 	goes := false
 	for _, ev := range slices.Backward(evs) {
 		switch ev.Kind {
 		case wire.User:
+			if later(ev) {
+				continue
+			}
 			if ev.Cut == "" {
 				return list
 			}
@@ -617,7 +901,7 @@ const nothingSaid = "(It said nothing.)"
 // long answer the end counts.
 func (s *Server) said(id string, limit int) string {
 	parts, size := []string{}, 0
-	for _, x := range s.spoke(id) {
+	for _, x := range s.spoke(id, 0) {
 		text := x.text
 		if left := limit - size; len(text) > left {
 			parts = append(parts, "(The beginning is left out.) "+endOf(text, left))
@@ -635,8 +919,8 @@ func (s *Server) said(id string, limit int) string {
 
 // ending is the last that an agent said, in short, for a session that has to
 // hear of many: what went before stays where it is.
-func (s *Server) ending(id string) string {
-	list, parts := s.spoke(id), []string{}
+func (s *Server) ending(id string, work int64) string {
+	list, parts := s.spoke(id, work), []string{}
 	for _, wrong := range []bool{false, true} { // the reason comes last
 		if i := slices.IndexFunc(list, func(x spoken) bool { return x.wrong == wrong }); i >= 0 {
 			parts = append(parts, list[i].text)

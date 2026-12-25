@@ -181,10 +181,7 @@ func (a *App) leave(session, what, reason string, own bool) error {
 		return nil
 	}
 	who := w.Account + " " + w.Real
-	f.mu.Lock()
-	stays := f.stays[session] == who
-	f.mu.Unlock()
-	if stays {
+	if a.keptIn(session, w) {
 		return errStays
 	}
 	if w.Wide == who || own && w.Out == who {
@@ -223,6 +220,13 @@ func (a *App) leave(session, what, reason string, own bool) error {
 	return nil
 }
 
+// keptIn reports whether a person said no to that.
+func (a *App) keptIn(session string, w work) bool {
+	a.fars.mu.Lock()
+	defer a.fars.mu.Unlock()
+	return a.fars.stays[session] == w.Account+" "+w.Real
+}
+
 // wentOn shows in the conversation that a step outside goes on without a question of
 // its own, and why. What cannot be written down does not happen.
 func (a *App) wentOn(session, do, what, more string) error {
@@ -234,6 +238,10 @@ func (a *App) wentOn(session, do, what, more string) error {
 	if more != "" {
 		why += " " + more
 	}
+	return a.wentOnBecause(session, do, what, why)
+}
+
+func (a *App) wentOnBecause(session, do, what, why string) error {
 	id, now := store.NewID(), time.Now().UnixMilli()
 	if err := a.record(session, wire.Event{Kind: wire.Tool, ID: id, Tool: wire.Self, Text: "let this go on without a question: " + do, Detail: what, At: now}); err != nil {
 		return err

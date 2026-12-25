@@ -140,12 +140,14 @@ type Session struct {
 	Archived   bool     `json:"archived,omitempty"`
 	Updated    int64    `json:"updated"`
 	Last       int64    `json:"last"`             // Seq of the last event
-	Role       string   `json:"role,omitempty"`   // Coordinator or Manager; only a person gives it, at the start
+	Role       string   `json:"role,omitempty"`   // Coordinator or Manager, from the start; only a person starts a Coordinator
 	Parent     string   `json:"parent,omitempty"` // the session that started this one
 	Tasks      []Task   `json:"tasks,omitempty"`
 
-	Asker string `json:"-"` // the session that the last message came from, if not from a person
-	Alone int    `json:"-"` // messages in a row that did not come from a person
+	Asker  string `json:"-"` // the session that hears how this work ends: the last message came from it, or it started this Manager
+	Aside  bool   `json:"-"` // the last message in this Manager came from a person, and is no part of that work
+	Alone  int    `json:"-"` // messages in a row that did not come from a person
+	Halter string `json:"-"` // who stopped it since the last message
 }
 
 // Roles of a session that leads others. It can start and follow sessions in its
@@ -169,7 +171,7 @@ var TaskStates = []string{"todo", "busy", "done", "stuck"}
 // Lead is what the agent of a leading session asks of the server.
 type Lead struct {
 	Session string `json:"session"` // that leads
-	Do      string `json:"do"`      // look, folders, read, start, send, stop, archive, pr or tasks
+	Do      string `json:"do"`      // look, folders, read, start, manage (start a Manager), send, stop, archive, pr or tasks
 	To      string `json:"to,omitempty"`
 	Folder  string `json:"folder,omitempty"`
 	Place   string `json:"place,omitempty"`
@@ -196,6 +198,10 @@ type Led struct {
 	// neither.
 	Leaves bool `json:"leaves,omitempty"`
 	Tells  bool `json:"tells,omitempty"`
+
+	// Leads says that Ask is about a Manager. That alone asks nothing where agents
+	// go on by themselves.
+	Leads bool `json:"leads,omitempty"`
 }
 
 // PR is a pull request on GitHub.

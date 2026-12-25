@@ -223,7 +223,13 @@ func (s *session) apply(ev wire.Event, size int64) {
 		if s.said = append(s.said, ev.ID); len(s.said) > maxSaid {
 			s.said = slices.Delete(s.said, 0, len(s.said)-maxSaid)
 		}
-		if s.asked = ev.Seq; ev.About > 0 {
+		if ev.Cut == "" {
+			s.sum.Aside = ev.From == "" && s.sum.Role != "" && s.sum.Parent != ""
+		}
+		if !s.sum.Aside { // else the end of the work before it still has to be told
+			s.asked = ev.Seq
+		}
+		if ev.About > 0 {
 			if s.heard == nil {
 				s.heard = map[string]int64{}
 			}
@@ -240,7 +246,11 @@ func (s *session) apply(ev wire.Event, size int64) {
 			} else {
 				s.sum.Alone++
 			}
+			if s.sum.Role != "" && (ev.From == "" || ev.About > 0) { // who leads answers to who started it, not to who else writes in it
+				s.sum.Asker = s.sum.Parent
+			}
 		}
+		s.sum.Halter = ""
 		if s.sum.State != wire.Asking {
 			s.sum.State = wire.Running
 		}
@@ -324,6 +334,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	case wire.PRs:
 		s.sum.PRs = ev.PRs
 	case wire.Halt:
+		s.sum.Halter = ev.By
 		s.stop()
 	case wire.Done, wire.Stopped:
 		s.sum.Compacting = false

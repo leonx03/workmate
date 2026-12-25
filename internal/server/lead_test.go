@@ -2,12 +2,14 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/leonx03/workmate/internal/rights"
@@ -583,4 +585,706 @@ func TestALeadHearsNothingOld(t *testing.T) {
 	if heard(before) || heard(away) {
 		t.Errorf("before: %v, away: %v", heard(before), heard(away))
 	}
+}
+
+// managed is a coordinator with a manager that it started.
+type managed struct {
+	*net
+	pc, boss, man string
+}
+
+func newManaged(t *testing.T) managed {
+	t.Helper()
+	n, pc := leadNet(t)
+	m := managed{net: n, pc: pc, boss: n.begin(pc, "/w", "c", "big", wire.Coordinator)}
+	m.man = m.start(wire.Lead{Session: m.boss, Do: "manage", Folder: "/w/a", Text: "the whole hall", OK: true})
+	n.finish(m.boss, "I wait")
+	return m
+}
+
+// start gives the name of what started.
+func (m managed) start(q wire.Lead) string {
+	m.t.Helper()
+	got, why := m.ask(q)
+	if why != "" || got.Ask != "" {
+		m.t.Fatalf("%+v %s", got, why)
+	}
+	return strings.Trim(strings.Fields(got.Text)[2], ".")
+}
+
+func (m managed) kid() string {
+	m.t.Helper()
+	return m.start(wire.Lead{Session: m.man, Do: "start", Text: "a task"})
+}
+
+// heard gives what the coordinator was told of the manager since the last time,
+// and ends the turn that it got.
+func (m managed) heard(want int, says ...string) {
+	m.t.Helper()
+	evs, err := m.srv.store.Events(m.boss, 0, 0, 2000)
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	var got []string
+	for _, ev := range slices.Backward(evs) {
+		if ev.Kind == wire.Done {
+			break
+		}
+		if ev.Kind == wire.User && ev.About > 0 && ev.From == m.man {
+			got = append(got, ev.Text)
+		}
+	}
+	if len(got) != want {
+		m.t.Fatalf("the coordinator heard %d times, not %d: %q", len(got), want, got)
+	}
+	for _, x := range says[:min(want*len(says), len(says))] {
+		if !strings.Contains(got[0], x) {
+			m.t.Errorf("without %q: %s", x, got[0])
+		}
+	}
+	if want > 0 {
+		m.finish(m.boss, "I heard")
+	}
+}
+
+// again is a new start of the server, and of the link after it.
+func (m managed) again() {
+	m.t.Helper()
+	m.off(func() {
+		st, err := store.Open(filepath.Join(m.srv.opt.Dir, "sessions"))
+		if err != nil {
+			m.t.Fatal(err)
+		}
+		m.srv.reports.Lock()
+		m.srv.store, m.srv.held = st, nil
+		m.srv.reports.Unlock()
+	})
+}
+
+// off does something while the computer is not linked.
+func (m managed) off(do func()) {
+	m.t.Helper()
+	old := m.srv.linkOf(m.pc)
+	hello := old.hello
+	m.srv.mu.Lock()
+	delete(m.srv.computers, m.pc)
+	m.srv.mu.Unlock()
+	do()
+	hello.Live = nil
+	for _, x := range m.srv.store.List() {
+		if x.State == wire.Running || x.State == wire.Asking {
+			hello.Live = append(hello.Live, x.ID)
+		}
+	}
+	commands, cut := m.connect("pc", "key", hello)
+	m.t.Cleanup(cut)
+	m.until("it is linked", func() bool { l := m.srv.linkOf(m.pc); return l != nil && l != old })
+	// A command goes out after all reports of the link.
+	l := m.srv.linkOf(m.pc)
+	l.send(wire.Command{Type: "here"})
+	for command(m.t.(*testing.T), commands).Type != "here" {
+	}
+}
+
+// change changes what the computer told, such as its rights.
+func (m managed) change(do func(h *wire.Hello)) {
+	m.srv.mu.Lock()
+	defer m.srv.mu.Unlock()
+	do(&m.srv.computers[m.pc].hello)
+}
+
+func (m managed) write(id, text string) {
+	m.t.Helper()
+	if got := m.do("phone", "", "POST", "/api/sessions/"+id+"/messages", map[string]string{"text": text}); got != 204 {
+		m.t.Fatal(got)
+	}
+}
+
+func TestACoordinatorStartsAManager(t *testing.T) {
+	n, pc := leadNet(t)
+	boss := n.begin(pc, "/w", "c", "big", wire.Coordinator)
+	was := len(n.srv.store.List())
+	q := wire.Lead{Session: boss, Do: "manage", Folder: "/w/a", Model: "small", Title: "The hall", Text: "all of it"}
+	got, why := n.ask(q)
+	if why != "" || !got.Leads || got.Leaves || got.Tells || len(n.srv.store.List()) != was {
+		t.Fatalf("%+v %s", got, why)
+	}
+	for _, x := range []string{"Start a manager in /w/a\nwith Seat small\n", "sandbox", "list of tasks", "all of it"} {
+		if !strings.Contains(got.Ask, x) {
+			t.Errorf("without %q: %s", x, got.Ask)
+		}
+	}
+	q.Place = wire.Direct
+	if got, _ := n.ask(q); !got.Leads || !got.Leaves || !strings.Contains(got.Ask, "without the wall of the sandbox") || !strings.Contains(got.Ask, "list of tasks") {
+		t.Errorf("all reasons: %+v", got)
+	}
+	q.Place, q.OK = "", true
+	made, why := n.ask(q)
+	if why != "" || !strings.HasPrefix(made.Text, "Started as ") || !strings.Contains(made.Text, "manager") {
+		t.Fatal(made, why)
+	}
+	man := n.session(strings.Trim(strings.Fields(made.Text)[2], "."))
+	if man.Role != wire.Manager || man.Parent != boss || man.Title != "The hall" || n.last(man.ID).Text != "all of it" {
+		t.Errorf("%+v", man)
+	}
+	// With a skill of that name it begins with that, unless another one was chosen.
+	for _, name := range []string{wire.Manager, "tidy"} {
+		n.do("phone", "", "POST", "/api/notes", wire.NoteChange{Note: wire.Note{Kind: wire.Skill, Name: name, About: "a", Text: "b"}})
+	}
+	for skill, want := range map[string]string{"": "/manager all of it", "tidy": "/tidy all of it"} {
+		q.Skill = skill
+		made, why := n.ask(q)
+		if why != "" || n.last(strings.Trim(strings.Fields(made.Text)[2], ".")).Text != want {
+			t.Errorf("with the skill %q: %+v %s", skill, made, why)
+		}
+	}
+	// A private coordinator tells an outside model something.
+	own := n.begin(pc, "/w", "o", "qwen", wire.Coordinator)
+	if got, _ := n.ask(wire.Lead{Session: own, Do: "manage", Account: "Seat", Model: "big", Text: "x"}); !got.Leads || !got.Tells || !strings.Contains(got.Ask, "This session is private") {
+		t.Errorf("%+v", got)
+	}
+	// Only a coordinator does it, and never by way of an ordinary session.
+	was = len(n.srv.store.List())
+	for name, id := range map[string]string{"a manager under a coordinator": man.ID, "a manager of a person": n.begin(pc, "/w", "c", "big", wire.Manager), "an ordinary session": n.begin(pc, "/w", "c", "big", "")} {
+		if got, why := n.ask(wire.Lead{Session: id, Do: "manage", Text: "x", OK: true}); why == "" {
+			t.Errorf("%s starts one: %+v", name, got)
+		}
+	}
+	if got := len(n.srv.store.List()); got != was+2 {
+		t.Errorf("%d sessions, not %d", got, was+2)
+	}
+}
+
+func TestAManagerHasNoMoreThanItsCoordinator(t *testing.T) {
+	m := newManaged(t)
+	mine := m.kid()
+	beside := m.begin(m.pc, "/w/a", "c", "big", "")
+	other := m.begin(m.pc, "/w/a", "c", "big", wire.Manager)
+	outside := m.begin(m.pc, "/other", "c", "big", "")
+	look, why := m.ask(wire.Lead{Session: m.man, Do: "look"})
+	if why != "" || !strings.Contains(look.Text, mine) {
+		t.Errorf("%s %s", look.Text, why)
+	}
+	for name, id := range map[string]string{"its coordinator": m.boss, "one beside it": beside, "another manager": other, "one outside": outside, "itself": m.man} {
+		if strings.Contains(look.Text, id) {
+			t.Errorf("it sees %s", name)
+		}
+		for _, do := range []string{"read", "send", "stop", "archive"} {
+			if got, why := m.ask(wire.Lead{Session: m.man, Do: do, To: id, Text: "x", OK: true}); why == "" {
+				t.Errorf("%s of %s: %+v", do, name, got)
+			}
+		}
+	}
+	for _, f := range []string{"/w", "/w/secret", "/other", "/w/a/../secret"} {
+		for _, do := range []string{"start", "folders"} {
+			if got, why := m.ask(wire.Lead{Session: m.man, Do: do, Folder: f, Text: "x", OK: true}); why == "" {
+				t.Errorf("%s in %s: %+v", do, f, got)
+			}
+		}
+	}
+	if got, why := m.ask(wire.Lead{Session: m.man, Do: "pr", Repo: "a/b", Number: 1}); why == "" {
+		t.Errorf("a merge: %+v", got)
+	}
+
+	// The account of the coordinator loses the folder, and that of the manager has it still.
+	m.finish(mine, "done")
+	m.srv.store.Append(m.boss, wire.Event{Kind: wire.User, ID: "other", Text: "x", Account: "d", Model: "big"})
+	m.finish(m.boss, "ready")
+	set := func(level string) {
+		m.change(func(h *wire.Hello) { rights.Find(h.Rights, "/w/a").Who["d"] = wire.Rule{Use: level} })
+	}
+	set(wire.No)
+	for _, q := range []wire.Lead{{Do: "start"}, {Do: "folders"}, {Do: "read", To: mine}, {Do: "send", To: mine}, {Do: "stop", To: mine}} {
+		q.Session, q.Text = m.man, "x"
+		if got, why := m.ask(q); why == "" {
+			t.Errorf("%s where the coordinator may not: %+v", q.Do, got)
+		}
+	}
+	set("")
+	if _, why := m.ask(wire.Lead{Session: m.man, Do: "read", To: mine}); why != "" {
+		t.Error("it does not get it back: ", why)
+	}
+
+	// Without its coordinator it can do nothing with others.
+	if got := m.do("phone", "", "DELETE", "/api/sessions/"+m.boss, nil); got != 204 {
+		t.Fatal(got)
+	}
+	for _, q := range []wire.Lead{{Do: "start"}, {Do: "folders"}, {Do: "read", To: mine}, {Do: "send", To: mine}, {Do: "stop", To: mine}, {Do: "archive", To: mine}, {Do: "manage"}} {
+		q.Session, q.Text = m.man, "x"
+		if got, why := m.ask(q); !strings.Contains(why, "coordinator that started this session is gone") {
+			t.Errorf("%s without its coordinator: %+v %s", q.Do, got, why)
+		}
+	}
+	if _, why := m.ask(wire.Lead{Session: m.man, Do: "tasks", Tasks: []wire.Task{{Text: "x", State: "todo"}}}); why != "" {
+		t.Error("its own list: ", why)
+	}
+}
+
+// The coordinator hears of each end of the work once, and not in between.
+func TestACoordinatorHearsOfItsManager(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		m := newManaged(t)
+		step := func() {
+			if restart {
+				m.again()
+			}
+		}
+		for turn, kids := range []int{0, 2, 0, 10} {
+			for i := range kids {
+				id := m.kid()
+				m.finish(m.man, "I wait for one")
+				step()
+				m.heard(0)
+				m.finish(id, "a part is there")
+				step()
+				m.heard(0)
+				if ev := m.last(m.man); ev.From != id {
+					t.Fatalf("turn %d, session %d: the manager heard %+v", turn, i, ev)
+				}
+			}
+			m.finish(m.man, "the hall is done")
+			step()
+			m.heard(1, "the hall is done", "manager")
+			step()
+			m.heard(0)
+			if _, why := m.ask(wire.Lead{Session: m.boss, Do: "send", To: m.man, Text: "x"}); why == "" {
+				t.Fatal("a coordinator at rest gives work")
+			}
+			m.write(m.boss, "go on")
+			if _, why := m.ask(wire.Lead{Session: m.boss, Do: "send", To: m.man, Text: "and the next"}); why != "" {
+				t.Fatal(why)
+			}
+			m.finish(m.boss, "sent")
+		}
+	}
+}
+
+// Whatever happens to the last session of a manager, the coordinator hears of it.
+func TestACoordinatorHearsWhenItsManagerCannot(t *testing.T) {
+	for name, x := range map[string]struct {
+		do   func(m managed, kid string)
+		says string
+	}{
+		"it is deleted": {func(m managed, kid string) {
+			m.off(func() {
+				if got := m.do("phone", "", "DELETE", "/api/sessions/"+kid, nil); got != 204 {
+					m.t.Fatal(got)
+				}
+			})
+		}, "I wait"},
+		"the user writes in it": {func(m managed, kid string) { m.write(kid, "and for me?") }, "The user went on with one of its sessions"},
+		"the manager may not lead there any more": {func(m managed, kid string) {
+			m.change(func(h *wire.Hello) {
+				h.Rights = append(h.Rights, wire.Folder{Path: "/w/a/deep", Sandbox: true, Who: map[string]wire.Rule{"c": {Use: wire.No}}})
+			})
+			m.finish(kid, "done")
+		}, "may not lead in that folder"},
+		"the manager is put away": {func(m managed, kid string) {
+			if got := m.do("phone", "", "POST", "/api/sessions/"+m.man+"/archive", map[string]bool{"ok": true}); got != 204 {
+				m.t.Fatal(got)
+			}
+			m.heard(0)
+			m.finish(kid, "done")
+		}, "it was put away"},
+		"the coordinator stops it": {func(m managed, kid string) {
+			m.write(m.boss, "stop it")
+			if _, why := m.ask(wire.Lead{Session: m.boss, Do: "stop", To: m.man}); why != "" {
+				m.t.Fatal(why)
+			}
+			m.finish(m.boss, "I told it")
+			if len(m.srv.store.Halting(kid)) == 0 {
+				m.t.Error("its session goes on")
+			}
+			m.finish(kid, "half of it")
+			if m.session(m.man).State != wire.Idle {
+				m.t.Error("the manager goes on")
+			}
+		}, "stopped that work"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newManaged(t)
+			kid := m.start(wire.Lead{Session: m.man, Do: "start", Folder: "/w/a/deep", Text: "a task"})
+			m.finish(m.man, "I wait")
+			m.heard(0)
+			x.do(m, kid)
+			m.heard(1, x.says)
+			m.again()
+			m.heard(0)
+		})
+	}
+}
+
+// A report that waits for an account does not keep the coordinator waiting once
+// it cannot come any more.
+func TestACoordinatorHearsWhenAReportWaits(t *testing.T) {
+	remove := func(m managed, id string) {
+		if got := m.do("phone", "", "DELETE", "/api/sessions/"+id, nil); got != 204 {
+			m.t.Fatal(got)
+		}
+	}
+	away := func(m managed, id string, on bool) {
+		if got := m.do("phone", "", "POST", "/api/sessions/"+id+"/archive", map[string]bool{"ok": on}); got != 204 {
+			m.t.Fatal(got)
+		}
+	}
+	for name, x := range map[string]struct {
+		do   func(m managed, kid string)
+		want int
+		says string
+	}{
+		"an account has room again": {func(m managed, kid string) {
+			m.srv.mu.Lock()
+			clear(m.srv.spent)
+			m.srv.mu.Unlock()
+			m.srv.tellHeld(m.pc)
+			if ev := m.last(m.man); ev.From != kid {
+				m.t.Errorf("the manager heard %+v", ev)
+			}
+			m.heard(0)
+			m.finish(m.man, "all of it")
+		}, 1, "all of it"},
+		"the server starts again":       {func(m managed, kid string) { m.again() }, 0, ""},
+		"the session is deleted":        {remove, 1, "The user deleted one of its sessions"},
+		"the manager is put away":       {func(m managed, kid string) { away(m, m.man, true) }, 1, "The user put it away."},
+		"the manager is deleted":        {func(m managed, kid string) { remove(m, m.man) }, 1, "The user deleted this session"},
+		"its summary is made meanwhile": {func(m managed, kid string) { m.compact(m.man); m.heard(0); remove(m, kid) }, 1, "I wait"},
+		"a summary of the session":      {func(m managed, kid string) { m.compact(kid); m.heard(0); remove(m, kid) }, 1, "I wait"},
+		"the manager may not lead there": {func(m managed, kid string) {
+			m.change(func(h *wire.Hello) {
+				h.Rights = append(h.Rights, wire.Folder{Path: "/w/a/deep", Sandbox: true, Who: map[string]wire.Rule{"c": {Use: wire.No}, "d": {Use: wire.No}}})
+			})
+			m.srv.tellHeld(m.pc)
+		}, 1, "It does not hear any more how one of its sessions ended."},
+		"the user goes on in it": {func(m managed, kid string) { m.write(kid, "x") }, 1, "The user went on"},
+		"the coordinator goes on in it": {func(m managed, kid string) {
+			m.write(m.boss, "do it yourself")
+			if _, why := m.ask(wire.Lead{Session: m.boss, Do: "send", To: kid, Text: "x"}); why != "" {
+				m.t.Error(why)
+			}
+		}, 1, "The coordinator went on"},
+		"it is put away and taken back": {func(m managed, kid string) {
+			m.srv.reports.Lock()
+			m.srv.held = nil // as after a new start
+			m.srv.reports.Unlock()
+			away(m, kid, true)
+			m.heard(1, "put one of its sessions away")
+			m.srv.mu.Lock()
+			clear(m.srv.spent)
+			m.srv.mu.Unlock()
+			away(m, kid, false)
+			if ev := m.last(m.man); ev.From != kid {
+				m.t.Errorf("the manager heard %+v", ev)
+			}
+			m.finish(m.man, "and now all")
+		}, 1, "and now all"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newManaged(t)
+			kid := m.kid()
+			m.finish(m.man, "I wait")
+			m.change(func(h *wire.Hello) { h.Accounts[0].Sandbox, h.Accounts[1].Sandbox = true, true })
+			// Only a person can let Workmate choose the account of a manager.
+			if got := m.do("phone", "", "POST", "/api/sessions/"+m.man+"/messages", map[string]string{"text": "hurry", "account": "auto:claude", "model": "big"}); got != 204 {
+				t.Fatal(got)
+			}
+			m.finish(m.man, "I do")
+			m.heard(0)
+			m.finish(kid, "a part")
+			m.finish(m.man, "I start the next")
+			// From here the coordinator hears it again.
+			m.heard(1, "I start the next")
+			m.write(m.boss, "go on")
+			if _, why := m.ask(wire.Lead{Session: m.boss, Do: "send", To: m.man, Text: "one more"}); why != "" {
+				t.Fatal(why)
+			}
+			m.finish(m.boss, "sent")
+			kid = m.start(wire.Lead{Session: m.man, Do: "start", Folder: "/w/a/deep", Text: "a task"})
+			m.finish(m.man, "I wait")
+			for _, a := range []string{"c", "d"} {
+				m.srv.hitLimit(seat{m.pc, a}, "big", "You've hit your limit", time.Now())
+			}
+			m.finish(kid, "a part is there")
+			if m.session(m.man).State != wire.Idle {
+				t.Fatal("the report does not wait")
+			}
+			m.heard(0)
+			x.do(m, kid)
+			m.heard(x.want, x.says)
+		})
+	}
+}
+
+// compact lets a person ask for a summary.
+func (m managed) compact(id string) {
+	m.t.Helper()
+	if _, err := m.srv.store.Append(id, wire.Event{Kind: wire.Compact, ID: "sum"}); err != nil {
+		m.t.Fatal(err)
+	}
+	m.happen(id, wire.Event{Kind: wire.Got, ID: "compact:sum"}, wire.Event{Kind: wire.Compacted, OK: true}, wire.Event{Kind: wire.Done})
+}
+
+func TestAPersonWritesInAManager(t *testing.T) {
+	m := newManaged(t)
+	kid := m.kid()
+	m.finish(m.man, "I wait")
+	m.write(m.man, "how is it?")
+	m.finish(m.man, "for the person only")
+	m.heard(0)
+	m.finish(kid, "a part")
+	m.finish(m.man, "all of it")
+	m.heard(1, "all of it")
+	m.write(m.man, "thanks")
+	m.finish(m.man, "for the person only")
+	m.heard(0)
+
+	// A manager of a person tells nobody, and leads as it did.
+	own := m.begin(m.pc, "/w", "c", "big", wire.Manager)
+	kid = m.start(wire.Lead{Session: own, Do: "start", Folder: "/w/a", Text: "x"})
+	m.finish(own, "I wait")
+	m.finish(kid, "a part")
+	if ev := m.last(own); ev.From != kid || m.session(own).Asker != "" {
+		t.Errorf("%+v", ev)
+	}
+	m.finish(own, "done")
+	if _, why := m.ask(wire.Lead{Session: m.boss, Do: "send", To: own, Text: "x"}); why == "" {
+		t.Error("a coordinator at rest gives work")
+	}
+	m.write(m.boss, "go on")
+	if _, why := m.ask(wire.Lead{Session: m.boss, Do: "send", To: own, Text: "x"}); !strings.Contains(why, "leads others itself") {
+		t.Errorf("a coordinator gives work to a manager of a person: %q", why)
+	}
+}
+
+// What a person writes in a manager does not take the end of its work away from
+// the coordinator.
+func TestAPersonWritesBeforeTheEnd(t *testing.T) {
+	const aside = "for the person only"
+	gone := func(m managed, id string) {
+		if got := m.do("phone", "", "DELETE", "/api/sessions/"+id, nil); got != 204 {
+			m.t.Fatal(got)
+		}
+	}
+	waits := func(m managed, kid string) {
+		m.finish(m.man, "I wait")
+		m.write(m.man, "how is it?")
+		m.finish(m.man, aside)
+	}
+	for name, x := range map[string]struct {
+		before, do func(m managed, kid string)
+		says       string
+	}{
+		"in its last turn": {func(m managed, kid string) {
+			m.finish(m.man, "I wait")
+			m.finish(kid, "a part")
+			m.happen(m.man, wire.Event{Kind: wire.Got, ID: "user:" + m.last(m.man).ID})
+			m.write(m.man, "how is it?")
+		}, func(m managed, kid string) {
+			m.happen(m.man, wire.Event{Kind: wire.Text, Text: "the hall is done"}, wire.Event{Kind: wire.Done})
+			m.heard(0)
+			m.finish(m.man, aside)
+		}, "the hall is done"},
+		"its session is deleted": {waits, func(m managed, kid string) { m.off(func() { gone(m, kid) }) }, "I wait"},
+		"its session is put away before it is told": {func(m managed, kid string) {
+			m.finish(m.man, "I wait")
+			m.change(func(h *wire.Hello) { h.Accounts[0].Sandbox, h.Accounts[1].Sandbox = true, true })
+			if got := m.do("phone", "", "POST", "/api/sessions/"+m.man+"/messages", map[string]string{"text": "how is it?", "account": "auto:claude", "model": "big"}); got != 204 {
+				m.t.Fatal(got)
+			}
+			m.finish(m.man, aside)
+			for _, a := range []string{"c", "d"} {
+				m.srv.hitLimit(seat{m.pc, a}, "big", "You've hit your limit", time.Now())
+			}
+			m.finish(kid, "a part")
+		}, func(m managed, kid string) {
+			m.srv.reports.Lock()
+			m.srv.held = nil // as after a new start
+			m.srv.reports.Unlock()
+			if got := m.do("phone", "", "POST", "/api/sessions/"+kid+"/archive", map[string]bool{"ok": true}); got != 204 {
+				m.t.Fatal(got)
+			}
+		}, "The user put one of its sessions away"},
+		"its session is taken over": {waits, func(m managed, kid string) { m.write(kid, "and for me?") }, "The user went on with one of its sessions"},
+		"it is deleted":             {waits, func(m managed, kid string) { gone(m, m.man) }, "The user deleted this session"},
+	} {
+		for _, restart := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, restart %v", name, restart), func(t *testing.T) {
+				m := newManaged(t)
+				kid := m.kid()
+				x.before(m, kid)
+				if restart {
+					m.again()
+				}
+				m.heard(0)
+				x.do(m, kid)
+				evs, _ := m.srv.store.Events(m.boss, 0, 0, 2000)
+				for _, ev := range evs {
+					if strings.Contains(ev.Text, aside) {
+						t.Errorf("the coordinator gets the answer to the person: %s", ev.Text)
+					}
+				}
+				m.heard(1, x.says, "The user wrote in this session")
+				m.again()
+				m.heard(0)
+			})
+		}
+	}
+
+	// Once the end is told, what a person writes there is nothing for the coordinator.
+	m := newManaged(t)
+	m.finish(m.man, "the hall is done")
+	m.heard(1, "the hall is done")
+	m.write(m.boss, "go on")
+	m.write(m.man, "thanks")
+	for i := range maxLed {
+		if _, why := m.ask(wire.Lead{Session: m.boss, Do: "start", Text: "x"}); why != "" {
+			t.Errorf("number %d while the manager answers the user: %q", i+1, why)
+		}
+	}
+	m.finish(m.boss, "I wait")
+	m.finish(m.man, aside)
+	m.again()
+	m.heard(0)
+	gone(m, m.man)
+	m.heard(0)
+}
+
+// A manager that waits is at work for its coordinator.
+func TestAManagerThatWaitsCounts(t *testing.T) {
+	m := newManaged(t)
+	kid := m.kid()
+	m.finish(m.man, "I wait")
+	m.write(m.boss, "how is it?")
+	if look, _ := m.ask(wire.Lead{Session: m.boss, Do: "look"}); !strings.Contains(look.Text, `"the whole hall": waits for its own sessions`) {
+		t.Error(look.Text)
+	}
+	if _, why := m.ask(wire.Lead{Session: m.boss, Do: "archive", To: m.man}); !strings.Contains(why, "still has work out") {
+		t.Errorf("it is put away: %q", why)
+	}
+	for i := range maxLed {
+		if _, why := m.ask(wire.Lead{Session: m.boss, Do: "start", Text: "x"}); (why == "") != (i < maxLed-1) {
+			t.Errorf("number %d beside it: %q", i+1, why)
+		}
+	}
+	// It counts already, so a message to it is no more work.
+	if _, why := m.ask(wire.Lead{Session: m.boss, Do: "send", To: m.man, Text: "hurry"}); why != "" {
+		t.Error(why)
+	}
+	if got, why := m.ask(wire.Lead{Session: m.boss, Do: "stop", To: m.man}); why != "" || !strings.Contains(got.Text, "with the sessions that it started") {
+		t.Errorf("%+v %s", got, why)
+	}
+	// Until its turn ends it starts nothing more.
+	m.finish(kid, "half")
+	if got, why := m.ask(wire.Lead{Session: m.man, Do: "start", Text: "x"}); !strings.Contains(why, "was stopped") {
+		t.Errorf("%+v %s", got, why)
+	}
+	m.finish(m.boss, "I told it")
+	m.finish(m.man, "I stop")
+	m.heard(1, "I stop")
+}
+
+// A coordinator that stops a manager stops only what it reaches itself.
+func TestStoppingAManagerStaysInReach(t *testing.T) {
+	stopped := func(m managed, id string) bool { return len(m.srv.store.Halting(id)) > 0 }
+	shut := func(m managed) {
+		m.change(func(h *wire.Hello) {
+			h.Rights = append(h.Rights, wire.Folder{Path: "/w/a/deep", Sandbox: true, Who: map[string]wire.Rule{"c": {Use: wire.No}, "d": {Write: wire.Yes}}})
+		})
+	}
+	stop := func(m managed, id string) string {
+		m.t.Helper()
+		m.write(m.boss, "stop it")
+		got, why := m.ask(wire.Lead{Session: m.boss, Do: "stop", To: id})
+		if why != "" || !strings.Contains(got.Text, "told to stop") {
+			m.t.Fatalf("%+v %s", got, why)
+		}
+		m.finish(m.boss, "I told it")
+		return got.Text
+	}
+
+	// A manager of a person, that may work where the coordinator may not.
+	for _, atWork := range []bool{false, true} {
+		m := newManaged(t)
+		shut(m)
+		own := m.begin(m.pc, "/w/a", "d", "big", wire.Manager)
+		near := m.start(wire.Lead{Session: own, Do: "start", Folder: "/w/a", Text: "x"})
+		m.write(near, "and this") // so that there is room for the next one
+		far := m.start(wire.Lead{Session: own, Do: "start", Folder: "/w/a/deep", Text: "x"})
+		if !atWork {
+			m.finish(own, "I wait")
+		}
+		text := stop(m, own)
+		if stopped(m, far) || !stopped(m, near) || stopped(m, own) != atWork {
+			t.Errorf("at work %v: stopped far %v, near %v, itself %v", atWork, stopped(m, far), stopped(m, near), stopped(m, own))
+		}
+		if !strings.Contains(text, "not stopped") || !strings.Contains(text, far) || strings.Contains(text, near) {
+			t.Error(text)
+		}
+		if atWork {
+			m.finish(own, "I stop")
+		}
+		m.finish(far, "done there")
+		m.again()
+		if m.session(own).State != wire.Idle {
+			t.Errorf("at work %v: it goes on after it was told to stop", atWork)
+		}
+		// Once the person goes on with it, it hears what it missed.
+		m.write(own, "go on")
+		m.finish(own, "I do")
+		if ev := m.last(own); ev.From != far {
+			t.Errorf("at work %v: it does not hear of its session: %+v", atWork, ev)
+		}
+	}
+
+	// All of it in reach, and one session alone.
+	m := newManaged(t)
+	own := m.begin(m.pc, "/w/a", "d", "big", wire.Manager)
+	kid := m.start(wire.Lead{Session: own, Do: "start", Folder: "/w/a", Text: "x"})
+	m.finish(own, "I wait")
+	stop(m, kid)
+	m.finish(kid, "half")
+	if ev := m.last(own); ev.From != kid {
+		t.Errorf("one session alone: the manager heard %+v", ev)
+	}
+	m.finish(own, "I see")
+	m.write(own, "again")
+	kid = m.start(wire.Lead{Session: own, Do: "start", Folder: "/w/a", Text: "x"})
+	m.finish(own, "I wait")
+	if text := stop(m, own); !stopped(m, kid) || !strings.Contains(text, "with the sessions that it started") {
+		t.Error(text)
+	}
+	m.finish(kid, "half")
+	if m.session(own).State != wire.Idle {
+		t.Error("it goes on after it was told to stop")
+	}
+
+	// Its own manager, in a folder that it lost since.
+	m = newManaged(t)
+	kid = m.start(wire.Lead{Session: m.man, Do: "start", Folder: "/w/a/deep", Text: "x"})
+	m.finish(m.man, "I wait")
+	shut(m)
+	if text := stop(m, m.man); stopped(m, kid) || !strings.Contains(text, kid) {
+		t.Error(text)
+	}
+	m.heard(0)
+	m.finish(kid, "done there")
+	m.heard(1, "I wait")
+	m.again()
+	m.heard(0)
+}
+
+// After too many reports without a person the manager hears no more, and the
+// coordinator does hear that.
+func TestAManagerWithoutAPersonForLong(t *testing.T) {
+	m := newManaged(t)
+	for m.session(m.man).Alone < maxAlone {
+		kid := m.kid()
+		m.finish(m.man, "I wait")
+		m.finish(kid, "a part")
+		m.heard(0)
+	}
+	if _, why := m.ask(wire.Lead{Session: m.man, Do: "start", Text: "x"}); !strings.Contains(why, "without the user") {
+		t.Error(why)
+	}
+	m.finish(m.man, "I tell the user")
+	m.heard(1, "I tell the user")
 }
