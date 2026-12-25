@@ -80,7 +80,11 @@ jobs:
           npx playwright install --with-deps chromium
       - name: Look
         if: matrix.part == 'page'
-        run: NODE_PATH=$(npm root -g) node check/look.js
+        shell: bash
+        run: |
+          NODE_PATH=$(npm root -g) node check/look.js > look.log 2>&1 && ok=1 || ok=0
+          cat look.log
+          test $ok = 1 || { echo "::error::$(tail -40 look.log | cut -c1-400 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"; exit 1; }
       - name: Quick check
         run: NODE_PATH=$(npm root -g) go test -count=1 -timeout 20m -tags check ${{ matrix.tests }} -v ./check 2>&1 | grep --line-buffered -vE '^20'
         shell: bash
