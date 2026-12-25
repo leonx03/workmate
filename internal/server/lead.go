@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/http"
@@ -298,7 +299,11 @@ func (s *Server) leadStart(me wire.Session, l *link, q wire.Lead) (wire.Led, err
 	if !s.mayLead(me, l, q.Folder) {
 		return none, errNotUnder
 	}
-	where, err := s.place(l, q.Folder, q.Place)
+	// Without a choice it works where the one that leads does, if that can be there.
+	where, err := s.place(l, q.Folder, cmp.Or(q.Place, me.Place))
+	if err != nil && q.Place == "" {
+		where, err = s.place(l, q.Folder, "")
+	}
 	if err != nil {
 		return none, err
 	}
