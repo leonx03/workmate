@@ -21,6 +21,7 @@ import (
 	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/notes"
 	"github.com/leonx03/workmate/internal/rights"
+	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -82,10 +83,9 @@ func (a *App) withNotes(ctx context.Context, c wire.Command, job *agent.Job) (te
 	if role := roleNote(c.Role); role != "" {
 		job.Notes = role + "\n\n" + job.Notes
 	}
-	sum := sha256.Sum256([]byte(job.Notes))
-	now := hex.EncodeToString(sum[:8])
-	if c.Agent != "" && a.works.get(c.Session).Told[c.Account] != now {
-		text = notes.News(job.Notes) + text
+	now := hashOf(job.Notes)
+	if had := a.works.get(c.Session).Told[c.Account]; c.Agent != "" && had != now {
+		text = notes.News(a.toldText(had), job.Notes) + text
 	}
 	return text, func() {
 		a.works.change(c.Session, func(w *work) {
@@ -95,7 +95,46 @@ func (a *App) withNotes(ctx context.Context, c wire.Command, job *agent.Job) (te
 			}
 			w.Told[c.Account] = now
 		})
+		a.keepTold(now, job.Notes)
 	}, nil
+}
+
+func hashOf(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:8])
+}
+
+func (a *App) toldDir() string { return filepath.Join(a.opt.Dir, "told") }
+
+// toldText gives the notes with this hash, or nothing if they are not here or
+// somebody changed the file. The agent then gets all of its notes again.
+func (a *App) toldText(hash string) string {
+	b, err := os.ReadFile(filepath.Join(a.toldDir(), filepath.Base(hash)))
+	if err != nil || hashOf(string(b)) != hash {
+		return ""
+	}
+	return string(b)
+}
+
+// keepTold keeps the notes that an agent got, to see later what changed. Sessions
+// with the same notes share one file, and it goes when no session has them any
+// more. Without the file nothing is lost, so an error is no problem.
+func (a *App) keepTold(hash, text string) {
+	a.toldMu.Lock()
+	defer a.toldMu.Unlock()
+	if a.toldText(hash) != "" {
+		return
+	}
+	if os.MkdirAll(a.toldDir(), 0o700) != nil || store.WriteFile(filepath.Join(a.toldDir(), hash), []byte(text)) != nil {
+		return
+	}
+	used := a.works.told()
+	list, _ := os.ReadDir(a.toldDir())
+	for _, f := range list {
+		if !used[f.Name()] {
+			os.Remove(filepath.Join(a.toldDir(), f.Name()))
+		}
+	}
 }
 
 // skillsAt is where a session finds the files of its skills.

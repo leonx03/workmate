@@ -130,11 +130,11 @@ One choice for each computer, on top of **Settings** in its own window. It count
 | The internet, pushing | go on | ask | go on |
 | Commands directly on the computer | go on, unless one of the four rights asks there | ask | not possible |
 | [Use from sessions](#another-computer-from-a-session) | on | stays as it was | off |
-| [The desktop](#the-desktop) | nobody, until you let an account; then each task asks | the same | not possible |
+| [The desktop](#the-desktop) | with its switch on, each task asks | the same | not possible |
 
 - **Only a person in the window of that computer chooses.** No agent can propose it, and no phone and no server can change it. The first one asks once more, because there is no wall directly on the computer.
 - **What a person set in a folder counts there, under each choice.** Such a thing has a mark. All that has no mark follows the nearest folder around it that has one for it, or else the choice. A yes that says the same as that is no rule. The list on top of Settings shows each folder with a rule, with a button to take the rules away. Taking one away can give more, so it is only possible there.
-- **The desktop never goes on by itself.** No choice gives it to an account. Who may ask for it is a rule of a folder like the others, with a mark, and the folders in it follow.
+- **The desktop has a switch of its own.** No choice gives it to an account. With the switch on every account may ask for it, also a new one and in a new folder. Never is a rule of a folder like the others, with a mark, and the folders in it follow.
 - **A folder only for some accounts** stays that: an account that is added later gets never there.
 - **From elsewhere.** A session keeps to the rules of another linked folder. What is never there is refused, without a question. What asks there asks, and a person can say yes to it for that session. So does a folder that is only in the sandbox, or where commands ask, for a session directly on the computer. This also counts for a command that names a path in that folder, as far as the text shows it. The message of a commit and a text to look for do not count. **It is no wall**, as with all that goes directly on the computer.
 - **What still asks** when they go on by themselves is under [who goes on by themselves](#who-goes-on-by-themselves).
@@ -408,13 +408,15 @@ A model that reads pictures can see the screen of a Windows computer and use its
 
 **Three times yes.** It takes all of these:
 
-1. The switch **Use the desktop** in Settings, in the window of that computer. It is off at first, and says what a picture can show before it goes on. As long as it is off nothing is fetched or started, no agent gets the tool and nothing asks. Then Workmate fetches one fixed version of DeskDive and checks its sum. A file that differs by one byte is not unpacked and not run.
-2. The right of an account in a folder: **Never** or **Ask first**. There is no yes without a question, nobody has it at first, and an agent cannot propose it. It counts only for sessions directly on the computer. A phone can take it away and not give it. The one yes to [leave the sandbox](#another-computer-from-a-session) is no yes for the desktop, and the other way round.
-3. The question for each task: one open program, for 10 or 30 minutes, and never longer than the turn that asked. It names the program with its file, the task in the words of the agent, and who gets to see the screen.
+1. The switch **Use the desktop** in Settings, in the window of that computer. It is off at first, and says what a picture can show before it goes on. As long as it is off nothing is fetched or started, no agent gets the tool and nothing asks. With it on, every account may ask in every folder where it works directly on the computer, also one that comes later. Then Workmate fetches one fixed version of DeskDive and checks its sum. A file that differs by one byte is not unpacked and not run.
+2. The right of an account in a folder: **Never** or **Ask first**. It follows the switch, unless a person set Never; that stays when the switch goes off and on. There is no yes without a question, and an agent cannot propose it. It counts only for sessions directly on the computer. A phone can take it away and not give it. The one yes to [leave the sandbox](#another-computer-from-a-session) is no yes for the desktop, and the other way round.
+3. The question for each task, also where agents go on by themselves. It names the program with its file, the task in the words of the agent, and who gets to see the screen. A yes is for that one program, for 10 or 30 minutes, and never longer than the turn that asked.
+
+**For some hours, or for the rest of the session,** are buttons of their own under that question, and never what you get by itself. You say how many hours, from 1 to 24; after that it asks again. That program then starts without a question in that session, also in a later turn; each task is still within the turn and at most 30 minutes, and another program asks. So a message that was kept, or a coordinator, can begin work in that program while nobody looks. This yes is only in memory, and for the account that asked. It is gone after Stop, Escape twice, another session that you let take over, the switch, Never, another account or a restart.
 
 For own models you say which ones read images. If the server of a model says that it does not, that counts. A conversation of ChatGPT that began before the switch was on does not get the tool.
 
-**After that yes there are no more questions in that turn.** The next turn asks again, also when a kept message or a coordinator begins it: a yes never works while nobody expects it. The model does up to ten steps in one call and gets a picture of what came of it. Workmate looks before each step, and stops the call if one of these is not so:
+**After a yes for a task there are no more questions in that turn.** The next turn asks again, also when a kept message or a coordinator begins it, unless you approved that program for some hours or for the rest of the session. The model does up to ten steps in one call and gets a picture of what came of it. Workmate looks before each step, and stops the call if one of these is not so:
 
 - The task is still approved, its time is not over, and the switch and the right are still there.
 - The computer can still write down what the agent does.
@@ -719,7 +721,7 @@ What an agent gets to know beside your message is a **note**. There are three ki
 - **A skill can bring files**, such as scripts. In the sandbox they are in `/tmp/skills`, where commands can run them and not change them, and only those of skills that the model may have. Directly on the computer each session gets a copy in the folder of the app.
 - **Every version is kept**, with who wrote it, and you can put an older one back.
 
-Agents record their instructions at the start of a conversation and use those again when it goes on. A session that is under way therefore gets a changed note with your next message.
+Agents record their instructions at the start of a conversation and use those again when it goes on. A session that is under way therefore gets a changed note with your next message. It gets only the lines that changed, because what is said stays in the conversation and is sent again with each step. If the app does not know any more what the agent has, the agent gets all of it.
 
 The limits: 16 KB for instructions and memory, 64 KB for a skill, 60 notes of a kind for each folder. A skill has at most 30 text files, of 256 KB together. Still to do: deciding about a changed file on the phone.
 
@@ -757,7 +759,7 @@ An ordinary session works for you alone. Two kinds lead other sessions. Only you
 
 **Merging.** Workmate shows the pull request, its last commit and its checks, and asks you each time. Only Always for that project skips that question, [where commands go on](#who-goes-on-by-themselves) and pushing is on yes. It only merges a pull request of a session that the coordinator can see, in a folder where its account may push, and only if nothing changed after you or Workmate looked at it. GitHub holds it to the rules of the repository.
 
-**How a coordinator works** is built in. Workmate tells its agent what a coordinator is and what its tools are for, at the start of each conversation, and nothing of that shows on the page. Claude Code gets those tools with their descriptions, also when it searches for the others. So it works in a folder without instructions or skills. A skill with the name `coordinator`, which you write yourself, can add to it or change the way of working: such a session begins with it, and it wins where they differ.
+**How a coordinator works** is built in. Workmate tells its agent what a coordinator is and what its tools are for, at the start of each conversation, and nothing of that shows on the page. Claude Code gets those tools with their descriptions, also when it searches for the others. So it works in a folder without instructions or skills. It gives all work that takes more than one step to a session, also small work: its own conversation is long, and each step there sends all of it again. A skill with the name `coordinator`, which you write yourself, can add to it or change the way of working: such a session begins with it, and it wins where they differ.
 
 So it is for a manager too: it leads one goal, writes its list of tasks first and keeps it up to date, gives each larger task to a session, ends its turn instead of waiting, and tells at the end what came out. Its model sees the tool for that list from the start. A skill with the name `manager` comes on top.
 

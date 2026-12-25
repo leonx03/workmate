@@ -214,6 +214,7 @@ type run struct {
 
 // question waits for a person.
 type question struct {
+	rest  bool            // a person can answer it for the rest of the session
 	raw   json.RawMessage // what p needs to answer
 	kinds []string        // that a person can approve with it
 	here  bool            // only at this computer it can be approved
@@ -228,6 +229,7 @@ type question struct {
 type said struct {
 	ok      bool
 	minutes int
+	rest    bool // for the rest of the session, which a person chose with a button of its own
 }
 
 type turn struct {
@@ -666,12 +668,25 @@ func (h *Host) get(session string) *run {
 // question was still open. Some questions can only be approved here, at this
 // computer; a refusal counts from everywhere.
 func (h *Host) Answer(session, id string, ok, here bool) bool {
-	return h.AnswerFor(session, id, ok, here, 0)
+	return h.AnswerFor(session, id, ok, here, 0, false)
 }
 
-// AnswerFor is Answer for a question that a person answers with a time.
-func (h *Host) AnswerFor(session, id string, ok, here bool, minutes int) bool {
-	return h.answer(session, id, said{ok, minutes}, here, false)
+// AnswerFor is Answer for a question that a person answers with a time, or for
+// the rest of the session.
+func (h *Host) AnswerFor(session, id string, ok, here bool, minutes int, rest bool) bool {
+	return h.answer(session, id, said{ok, minutes, rest && ok}, here, false)
+}
+
+// Offers reports whether an open question of Workmate itself can be answered for
+// the rest of the session.
+func (h *Host) Offers(session, id string) bool {
+	r := h.get(session)
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.asks[id].rest
 }
 
 // Lose takes a question back because its answer cannot be kept. That is a no for who
@@ -715,10 +730,11 @@ func (h *Host) Ask(session string, ev wire.Event) bool {
 	return got.ok
 }
 
-// AskFor is Ask, and gives the time that the person chose with it.
-func (h *Host) AskFor(session string, ev wire.Event) (ok bool, minutes int) {
+// AskFor is Ask, and gives the time that the person chose with it, or that it is
+// for the rest of the session.
+func (h *Host) AskFor(session string, ev wire.Event) (ok bool, minutes int, rest bool) {
 	got, _ := h.asked(session, ev)
-	return got.ok, got.minutes
+	return got.ok, got.minutes, got.rest && ev.Keep == wire.ThisSession
 }
 
 // Answered is Ask, and also says whether it was a person who answered. A
@@ -738,7 +754,7 @@ func (h *Host) askedIn(session string, ev wire.Event, within bool) (got said, an
 		return said{}, false
 	}
 	ev.Kind, ev.ID = wire.Ask, fmt.Sprint("workmate-", time.Now().UnixNano())
-	q := question{here: ev.Here, kinds: ev.Kinds, done: make(chan said, 1), within: within, text: ev.Tool + ": " + ev.Text, at: time.Now()}
+	q := question{here: ev.Here, kinds: ev.Kinds, rest: ev.Keep == wire.ThisSession, done: make(chan said, 1), within: within, text: ev.Tool + ": " + ev.Text, at: time.Now()}
 	r.mu.Lock()
 	if r.turns == 0 || r.stdin == nil {
 		r.mu.Unlock()

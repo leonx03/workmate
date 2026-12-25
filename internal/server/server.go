@@ -700,7 +700,7 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	id := r.PathValue("id")
-	if q.Minutes != 0 && (!q.OK || !slices.Contains(wire.DeskTimes, q.Minutes) || s.store.Asked(id, q.ID).Tool != wire.DeskTool) {
+	if q.Minutes != 0 && (!q.OK || q.Keep == "" && !slices.Contains(wire.DeskTimes, q.Minutes) || q.Keep != "" && !wire.DeskHours(q.Minutes) || s.store.Asked(id, q.ID).Tool != wire.DeskTool) {
 		http.Error(w, "unreadable request", http.StatusBadRequest)
 		return
 	}

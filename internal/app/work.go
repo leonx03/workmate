@@ -143,6 +143,19 @@ func (w *works) get(session string) work {
 	return work{}
 }
 
+// told gives the hashes of all notes that a conversation has.
+func (w *works) told() map[string]bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	all := map[string]bool{}
+	for _, x := range w.all {
+		for _, hash := range x.Told {
+			all[hash] = true
+		}
+	}
+	return all
+}
+
 // preparing lists the sessions whose agent is about to start.
 func (a *App) preparing() []string {
 	a.works.mu.Lock()
@@ -222,6 +235,9 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 			same := w.Folder == c.Folder && w.Account == c.Account && w.Place == c.Place && w.Model == c.Model && w.Real == real
 			if !same && !a.opt.Agent.Leave(ctx, c.Session) {
 				return false
+			}
+			if w.Account != c.Account {
+				a.desks.forget(c.Session)
 			}
 			a.works.change(c.Session, turn)
 			return true

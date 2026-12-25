@@ -86,7 +86,7 @@ type Event struct {
 	Here     bool     `json:"here,omitempty"`  // only a person at the computer itself may approve this
 	Kinds    []string `json:"kinds,omitempty"` // of an Ask: what a person can approve with it for later, as in package kinds
 	Why      string   `json:"why,omitempty"`   // of an Ask: the reason that it asks, in one plain sentence
-	Keep     string   `json:"keep,omitempty"`  // of an Answer: how long the kinds are approved, if not once
+	Keep     string   `json:"keep,omitempty"`  // of an Answer: how long the kinds are approved, if not once; of an Ask: how long a person can choose
 	Turn     *Turn    `json:"turn,omitempty"`
 	Minutes  int      `json:"minutes,omitempty"` // of an Answer about the desktop: how long
 	Role     string   `json:"role,omitempty"`    // of a session that leads others
@@ -492,6 +492,10 @@ const (
 
 // DeskTimes are the minutes that a person can approve.
 var DeskTimes = []int{10, 30}
+
+// DeskHours reports whether minutes are whole hours that a person can approve a
+// program for in a session, over its turns.
+func DeskHours(minutes int) bool { return minutes >= 60 && minutes <= 24*60 && minutes%60 == 0 }
 
 // Desktop is how a session uses the desktop of its computer. The server keeps
 // it in memory only, with the last picture.
