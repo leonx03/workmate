@@ -530,7 +530,7 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		if c.OK && c.Keep == wire.ThisSession {
 			a.allow(c.Session, c.ID, c.Keep)
 		}
-		a.answeredFor(c.Session, c.ID, c.OK, false, c.Minutes)
+		a.answeredFor(c.Session, c.ID, c.OK, false, c.Minutes, c.Keep)
 	case wire.User, wire.Compact:
 		a.held.join(c.Session, id)
 		a.confirm(c.Session, wire.Has+id, false)

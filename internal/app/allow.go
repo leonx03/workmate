@@ -147,9 +147,7 @@ const (
 	whyRights  = "Rights only change after a person approves it"
 	whyNotes   = "What later sessions are told only changes after a person approves it"
 	whyPrivate = "This session is private, and an outside model would hear of it"
-	whyDesk    = "Each task on the desktop asks, because this session does not go on by itself"
-
-	whyDeskOnce = "The desktop asks once for each session, also where agents go on by themselves"
+	whyDesk    = "Each task on the desktop asks, also where agents go on by themselves"
 )
 
 // whyRule names the folders with a rule that makes something ask.
@@ -575,7 +573,7 @@ var errNoKind = errors.New("this question is not open here any more, or it can o
 // allow keeps the kinds of an open question, for the session or for good. The
 // second is only for a person at this computer.
 func (a *App) allow(session, id, keep string) error {
-	if keep == "" {
+	if keep == "" || keep == wire.ThisSession && a.opt.Agent.Offers(session, id) { // who asked keeps that itself
 		return nil
 	}
 	list := a.opt.Agent.KindsOf(session, id)

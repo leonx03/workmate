@@ -110,7 +110,7 @@ What nobody set goes by [how agents work on the computer](#how-agents-work-on-a-
 | Run commands | Yes means without a question: the sandbox is the wall | Asks, also with yes, because there is no wall, unless agents [go on by themselves](#how-agents-work-on-a-computer) or you approved [its kind](#not-asking-again). Claude Code runs a command that only reads in the folder itself without a question |
 | Use the internet | No means closed. Ask means once for each host and session | Only for the agent's own tools; a command that you approve can do it anyway |
 | Push | Through Workmate only. The sign-in stays outside | Through Workmate, or with a command that you approve |
-| [Use the desktop](#the-desktop) | Never | Never, or ask: once for each session that goes on by itself, and otherwise for each task |
+| [Use the desktop](#the-desktop) | Never | Never, or ask for each task |
 
 A command can change files, so it never gets more than the right to change files. The levels are looked up for each action, so a change counts at once, also in a session that is busy. Whoever loses the folder is stopped.
 
@@ -130,7 +130,7 @@ One choice for each computer, on top of **Settings** in its own window. It count
 | The internet, pushing | go on | ask | go on |
 | Commands directly on the computer | go on, unless one of the four rights asks there | ask | not possible |
 | [Use from sessions](#another-computer-from-a-session) | on | stays as it was | off |
-| [The desktop](#the-desktop) | with its switch on, asks once in each session | with its switch on, each task asks | not possible |
+| [The desktop](#the-desktop) | with its switch on, each task asks | the same | not possible |
 
 - **Only a person in the window of that computer chooses.** No agent can propose it, and no phone and no server can change it. The first one asks once more, because there is no wall directly on the computer.
 - **What a person set in a folder counts there, under each choice.** Such a thing has a mark. All that has no mark follows the nearest folder around it that has one for it, or else the choice. A yes that says the same as that is no rule. The list on top of Settings shows each folder with a rule, with a button to take the rules away. Taking one away can give more, so it is only possible there.
@@ -179,7 +179,7 @@ What still asks:
 4. What is about others: a tool of a connected service, another computer, a private file, and what a private session tells others.
 5. The internet, for the agent's own tools, if that is on ask.
 6. A place that cannot be told, such as a link that leads nowhere.
-7. Using the [desktop](#the-desktop) with the tool of Workmate, once for each session. A session that left the sandbox does not get it at all.
+7. Using the [desktop](#the-desktop) with the tool of Workmate, for each task. A session that left the sandbox does not get it at all.
 
 What is on never stays never, and a folder that is [only on this computer](#only-on-this-computer) stays that. A deeper folder with rules of its own has a switch of its own. Only a person can switch it on, in the window of that computer; any device can switch it off, and that counts at once. In the sandbox nothing changes, except that a session there can ask once whether it may [leave it](#another-computer-from-a-session).
 
@@ -192,7 +192,7 @@ Commands of an account go on in a folder if auto mode and direct work are on the
 3. **A merge of a pull request, and a push to the main branch, ask until a person chooses Always for that project.** Workmate cannot know whether a merge goes live by itself, because a host can watch the repository from outside. So it asks that: "Does a merge in owner/name go live by itself? Then approve it once each time. If not, choose Always and it never asks here again."
 4. A command that names a [folder with a rule of its own](#how-agents-work-on-a-computer) asks if that folder asks.
 5. Without all commands, [some deleting](#deleting-in-auto-mode) asks, and so does a command that names a place with sign-ins until a person confirmed the choice.
-6. All else goes on, such as pushing another branch, also by force, and opening a pull request. This is about commands and files: the [desktop](#the-desktop) still asks, once for each session.
+6. All else goes on, such as pushing another branch, also by force, and opening a pull request. This is about commands and files: each task on the [desktop](#the-desktop) still asks.
 
 **The tools of Workmate go by the same order.** With Go on by themselves, reading outside the folder, using a computer, starting or messaging a session, putting files back and changes at GitHub go on too. What of that leaves the sandbox first asks once whether the session may [leave it](#another-computer-from-a-session).
 
@@ -410,13 +410,13 @@ A model that reads pictures can see the screen of a Windows computer and use its
 
 1. The switch **Use the desktop** in Settings, in the window of that computer. It is off at first, and says what a picture can show before it goes on. As long as it is off nothing is fetched or started, no agent gets the tool and nothing asks. With it on, every account may ask in every folder where it works directly on the computer, also one that comes later. Then Workmate fetches one fixed version of DeskDive and checks its sum. A file that differs by one byte is not unpacked and not run.
 2. The right of an account in a folder: **Never** or **Ask first**. It follows the switch, unless a person set Never; that stays when the switch goes off and on. There is no yes without a question, and an agent cannot propose it. It counts only for sessions directly on the computer. A phone can take it away and not give it. The one yes to [leave the sandbox](#another-computer-from-a-session) is no yes for the desktop, and the other way round.
-3. The question. It names the program with its file, the task in the words of the agent, and who gets to see the screen. What a yes counts for depends on [how the session works](#how-agents-work-on-a-computer):
-   - **It asks first:** for that task, so one open program, for 10 or 30 minutes, and never longer than the turn that asked.
-   - **It goes on by itself:** for the session. Each task is still one open program, for at most 30 minutes and within the turn, but the next one starts without a question, also in a later turn or in another program that can be approved. So a message that was kept, or a coordinator, can then begin work on the desktop while nobody looks. This yes is only in memory, and for the account that asked. It is gone after Stop, Escape twice, another session that you let take over, the switch, Never, another account or a restart. While the session does not go on by itself it does not count, and a task that began with it ends.
+3. The question for each task, also where agents go on by themselves. It names the program with its file, the task in the words of the agent, and who gets to see the screen. A yes is for that one program, for 10 or 30 minutes, and never longer than the turn that asked.
+
+**For the rest of the session** is a button of its own under that question, and never what you get by itself. That program then starts without a question in that session, also in a later turn; each task is still within the turn and at most 30 minutes, and another program asks. So a message that was kept, or a coordinator, can begin work in that program while nobody looks. This yes is only in memory, and for the account that asked. It is gone after Stop, Escape twice, another session that you let take over, the switch, Never, another account or a restart.
 
 For own models you say which ones read images. If the server of a model says that it does not, that counts. A conversation of ChatGPT that began before the switch was on does not get the tool.
 
-**After a yes for a task there are no more questions in that turn.** The next turn asks again, also when a kept message or a coordinator begins it, unless the yes was for the session. The model does up to ten steps in one call and gets a picture of what came of it. Workmate looks before each step, and stops the call if one of these is not so:
+**After a yes for a task there are no more questions in that turn.** The next turn asks again, also when a kept message or a coordinator begins it, unless you approved that program for the rest of the session. The model does up to ten steps in one call and gets a picture of what came of it. Workmate looks before each step, and stops the call if one of these is not so:
 
 - The task is still approved, its time is not over, and the switch and the right are still there.
 - The computer can still write down what the agent does.

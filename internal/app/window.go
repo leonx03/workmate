@@ -88,7 +88,7 @@ func (a *App) Window(d Desktop) http.Handler {
 			}
 			if a.farWindow(r.Context(), m[1], q.ID, q.OK) {
 				w.WriteHeader(http.StatusNoContent)
-			} else if !a.answeredFor(m[1], q.ID, q.OK, true, q.Minutes) {
+			} else if !a.answeredFor(m[1], q.ID, q.OK, true, q.Minutes, q.Keep) {
 				http.Error(w, "this question is not open on this computer; answer it on a phone, or in the window of the computer it is about", http.StatusConflict)
 			} else {
 				a.record(m[1], wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, Keep: q.Keep, Minutes: q.Minutes, By: a.Config().Name, At: time.Now().UnixMilli()})
