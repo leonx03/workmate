@@ -80,6 +80,15 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   must(await p.locator('.run').last().isVisible() && !await p.locator('.ln', {hasText: /^Approved/}).last().isVisible(), 'the steps are one line from the start, and the page says whose turn it is');
   await p.waitForFunction(() => /Done in/.test(document.querySelector('#log').lastElementChild.previousElementSibling?.textContent));
   await shot(p, 'session');
+  // A step that takes a while: the bar has its time, and that of the whole turn.
+  await p.getByRole('textbox', {name: 'Message'}).fill('run: for i in 1 2 3 4 5; do sleep 1; done; echo slow');
+  await p.getByRole('button', {name: 'Send'}).click();
+  await p.locator('.ask').getByText('May I use Bash?').waitFor();
+  await p.getByRole('button', {name: 'Approve', exact: true}).click();
+  await p.waitForFunction(() => { const [head, what, step, turn] = [...document.querySelector('.now.busy')?.children || []].map(e => e.textContent); return head === 'Working' && /^Bash: /.test(what) && /^\d+s$/.test(step) && /^\d+s$/.test(turn) });
+  must(await p.locator('.ln:visible', {has: p.locator('.spin')}).count() === 1, 'a turn says what it does now and for how long, and that step stays in sight');
+  await shot(p, 'working');
+  await p.locator('.now', {hasText: 'Ready'}).waitFor();
   // Whether it fits the model that is chosen.
   await choose(p, 'Claude', /^Opus/, 'low', 'Automatic');
   await p.getByText('Another account gets the last part').waitFor();
