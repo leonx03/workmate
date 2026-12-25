@@ -567,27 +567,37 @@ func TestThreeTimesInVain(t *testing.T) {
 	short := quick
 	short.Hold = 100 * time.Millisecond
 	u := newUpdater(t, short, server.UpdateTimes{})
-	id := u.starts("run slow a; run slow b; run slow c; run slow d; run quick e")
+	// Of these two sessions, one always runs something.
+	one := u.starts("run slow a; run slow c; run slow e; run quick q")
+	two := u.starts("run slow b; run slow d")
 	u.until("ran", "slow a")
-	u.prepare()
-	for i, x := range []string{"a", "b", "c"} {
-		eventually(t, "in vain", func() bool { return u.state().Tries == i+1 })
-		if i < 2 {
-			u.lets(x)
-		}
+	u.until("ran", "slow b")
+	vain := func(n int) {
+		t.Helper()
+		eventually(t, "in vain", func() bool { s := u.state(); return s.Tries == n && s.Phase == wire.UpdateGathering })
 	}
+	u.prepare()
+	vain(1)
+	u.lets("a")
+	u.until("ran", "slow c")
+	u.lets("b")
+	vain(2)
+	u.until("ran", "slow d")
+	u.lets("c")
+	u.until("ran", "slow e")
+	u.lets("d")
+	vain(3)
 	if got := u.state(); got.Code != server.UpdateChoose {
 		t.Fatalf("%+v", got)
 	}
-	u.lets("c")
-	u.until("ran", "slow d")
+	u.lets("e")
+	u.until("done", "quick q")
+	u.idle(one)
+	u.idle(two)
 	time.Sleep(3 * short.Hold)
 	if got := u.state(); got.Tries != 3 || got.Code != server.UpdateChoose {
 		t.Errorf("it goes on without a person: %+v", got)
 	}
-	u.lets("d")
-	u.until("done", "quick e")
-	u.idle(id)
 	u.srv.UpdateState(true)
 	u.replace()
 }
