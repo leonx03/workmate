@@ -918,7 +918,7 @@ The script uses the program of the server, on the server itself. On a computer w
 | `workmate-server update stop ID` | Ends that one thing, because a person says so. The session goes on, and hears after the update to start it again | 0, 2 unknown |
 | `workmate-server update cancel` | Calls it off | 0, 2 there is none |
 
-They give 5 if the server does not answer. **A person has to choose** when long work goes on for 10 minutes, or after three times holding in vain. Then `update wait` once more means: wait on, and ask me again in 30 minutes.
+They give 5 if the server does not answer. **A person has to choose** when long work goes on for 10 minutes, after three times holding in vain, or when the computer is off. Then `update wait` once more means: wait on, and ask me again in 30 minutes.
 
 1. `update prepare`, and `update wait` until that gives 0.
 2. Replace the server, the app or both, within 10 minutes. For only the server: `update cancel` afterwards.

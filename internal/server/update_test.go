@@ -160,6 +160,11 @@ func TestWhatWaitsDuringAnUpdate(t *testing.T) {
 	for n.srv.linkOf(pc) != nil {
 		time.Sleep(time.Millisecond)
 	}
+	n.srv.updates.change(p.ID, func(x *update) { x.Phase, x.Since = wire.UpdateHolding, 1 })
+	if x := n.srv.UpdateState(false); x.Code != UpdateChoose || x.Linked {
+		t.Errorf("a computer that stays away: %+v", x)
+	}
+	n.srv.updates.change(p.ID, func(x *update) { x.Phase = wire.UpdateReady })
 	if code := n.do("phone", "", "DELETE", "/api/sessions/"+id, nil); code != 409 {
 		t.Errorf("deleted while its computer is off: %d", code)
 	}

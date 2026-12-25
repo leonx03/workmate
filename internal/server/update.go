@@ -46,6 +46,7 @@ type update struct {
 	Run      string              `json:"run"` // the start of the app that it is about
 	Phase    string              `json:"phase"`
 	Since    int64               `json:"since"` // Unix milliseconds
+	Over     int64               `json:"over,omitempty"`
 	Why      string              `json:"why,omitempty"`
 	Tries    int                 `json:"tries,omitempty"`
 	Quiet    int64               `json:"quiet,omitempty"` // until then a person does not have to look again
@@ -193,14 +194,17 @@ func (s *Server) Prepare(name string) error {
 	}
 	u.mu.Lock()
 	u.seen = now
-	if !x.active() || x.Run != l.hello.Run {
+	fresh := !x.active() || x.Run != l.hello.Run
+	if fresh {
 		x = update{ID: store.NewID(), Computer: l.id, Run: l.hello.Run, Phase: wire.UpdateGathering, Since: now.UnixMilli(), Steps: []wire.Step{}}
 		u.now = x
 	}
 	u.mu.Unlock()
 	u.change(x.ID, func(x *update) { x.Tries, x.Quiet = 0, 0 })
 	l.send(wire.Command{Type: wire.Pausing, Pause: &wire.Pause{ID: x.ID, Do: wire.PauseGather}})
-	go s.watchUpdate(x.ID)
+	if fresh {
+		go s.watchUpdate(x.ID)
+	}
 	return nil
 }
 
@@ -306,12 +310,14 @@ func (s *Server) UpdateState(on bool) UpdateState {
 	}
 	out := UpdateState{Phase: x.Phase, Code: UpdateWaits, Since: x.Since, Why: x.Why, Tries: x.Tries, Steps: []UpdateStep{}, Apps: []UpdateApp{}, Server: Version()}
 	look := x.choose(now, u.times)
+	// Nothing happens while the app is away, and nobody knows for how long that is.
+	away := x.active() && s.linkOf(x.Computer) == nil && x.Since <= now.Add(-u.times.Long).UnixMilli()
 	switch {
 	case x.Phase == wire.UpdateReady || x.Phase == wire.UpdateDone:
 		out.Code = UpdateReadyNow
 	case !x.active():
 		out.Code = UpdateOffNow
-	case len(look) > 0:
+	case len(look) > 0 || away:
 		out.Code = UpdateChoose
 		u.mu.Lock()
 		u.told = true
@@ -343,7 +349,7 @@ func (s *Server) UpdateState(on bool) UpdateState {
 		}
 	}
 	for _, sum := range list {
-		if x.ID != "" && !x.active() && sum.Cut && sum.Computer == x.Computer && sum.Updated >= x.Since && !slices.ContainsFunc(x.Went, func(y went) bool { return y.Session == sum.ID }) {
+		if x.ID != "" && !x.active() && sum.Cut && sum.Computer == x.Computer && sum.Updated >= x.Since && sum.Updated <= x.Over+time.Minute.Milliseconds() && !slices.ContainsFunc(x.Went, func(y went) bool { return y.Session == sum.ID }) {
 			out.Went = append(out.Went, UpdateWent{sum.ID, title[sum.ID], "not", "it was cut off in the middle of a step, so somebody has to press Go on"})
 		}
 	}
@@ -540,7 +546,9 @@ func (s *Server) finishUpdate(id, phase, why string) bool {
 		s.pushEvents(id, evs)
 		on = append(on, byMessage(id, evs)...)
 	}
-	u.change(x.ID, func(x *update) { x.Phase, x.Why, x.Steps, x.Ended, x.Went = phase, why, []wire.Step{}, nil, on })
+	u.change(x.ID, func(x *update) {
+		x.Phase, x.Why, x.Steps, x.Ended, x.Went, x.Over = phase, why, []wire.Step{}, nil, on, time.Now().UnixMilli()
+	})
 	log.Printf("update: %s %s", phase, why)
 	s.pushState()
 	return true
