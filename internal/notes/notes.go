@@ -264,9 +264,41 @@ func Expand(text string, list []wire.Note, account, model string) (string, error
 }
 
 // News tells an agent halfway a conversation that its notes are others now. It
-// recorded what it got at the start, and would go on with that.
-func News(prompt string) string {
-	return "The user changed what Workmate keeps for you, or you are another model now. From here on this counts, instead of what you got before:\n\n" + prompt + "\n\n---\n\nThe message:\n\n"
+// recorded what it got at the start, and would go on with that. All of this
+// stays in the conversation and is sent again with each step, so if it is known
+// what the agent has, it only gets the lines that changed.
+func News(had, now string) string {
+	const end = "\n\n---\n\nThe message:\n\n"
+	if had != "" {
+		if lines := changed(had, now); len(lines) < len(now) {
+			return "The user changed what Workmate keeps for you. Only these lines are different: \"-\" does not count any more, \"+\" counts from here on. All the rest that you got stays as it was.\n\n" + lines + end
+		}
+	}
+	return "The user changed what Workmate keeps for you, or you are another model now. From here on this counts, instead of what you got before:\n\n" + now + end
+}
+
+// changed gives the lines that came and went, each group under the heading that
+// it stands under.
+func changed(had, now string) string {
+	out, heading := []string{}, ""
+	for _, l := range lines(Diff(had, now)) {
+		sign, text := l[:1], l[2:]
+		switch {
+		case sign == " ":
+			if strings.HasPrefix(text, "#") {
+				heading = l
+			}
+		case strings.TrimSpace(text) != "":
+			if heading != "" {
+				out, heading = append(out, heading), ""
+			}
+			out = append(out, l)
+		}
+	}
+	if len(out) == 0 {
+		return "(Only empty lines.)"
+	}
+	return strings.Join(out, "\n")
 }
 
 // Diff shows every line of both texts: "+" for a new one, "-" for one that

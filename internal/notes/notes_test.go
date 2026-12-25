@@ -91,6 +91,25 @@ func TestExpand(t *testing.T) {
 	}
 }
 
+func TestNewsIsOnlyWhatChanged(t *testing.T) {
+	had := "# Rules\n\nbe kind\n\n# Skills\n\n- fix: small work\n- plan: a plan\n\n# Memory\n\n- colour: it is blue, and this line is long enough to show that it does not come along"
+	now := strings.Replace(had, "- plan: a plan", "- plan: a better plan\n- pr: a text", 1)
+	got := News(had, now)
+	if !strings.Contains(got, "\n\n  # Skills\n- - plan: a plan\n+ - plan: a better plan\n+ - pr: a text\n\n---") {
+		t.Errorf("%q", got)
+	}
+	for _, not := range []string{"be kind", "# Memory", "colour", "- fix"} {
+		if strings.Contains(got, not) {
+			t.Errorf("%q came along: %q", not, got)
+		}
+	}
+	for what, got := range map[string]string{"unknown": News("", now), "all is new": News("something else", "short")} {
+		if !strings.Contains(got, "instead of what you got before") {
+			t.Errorf("%s: %q", what, got)
+		}
+	}
+}
+
 func TestDiff(t *testing.T) {
 	if got := Diff("a\nb\nc\nd", "a\nx\nc\ny\nd"); got != "  a\n- b\n+ x\n  c\n+ y\n  d" {
 		t.Errorf("%q", got)

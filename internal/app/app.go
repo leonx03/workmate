@@ -96,6 +96,7 @@ type App struct {
 	vpn     vpns
 	repos   repos
 	memory  waiting
+	toldMu  sync.Mutex // for the files of keepTold
 	setup   sync.Mutex // held while the setup changes
 	cuts    sync.Mutex
 	telling sync.Mutex // held while the server hears of folders or accounts
