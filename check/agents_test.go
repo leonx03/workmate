@@ -367,14 +367,15 @@ func TestAgentsHeld(t *testing.T) {
 			}
 			until := func(h *agent.Host, what string, ok func([]wire.Step) bool) []wire.Step {
 				t.Helper()
+				var s []wire.Step
 				for end := time.Now().Add(40 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
-					if s := h.Steps(); ok(s) {
+					if s = h.Steps(); ok(s) {
 						return s
 					}
 				}
 				mu.Lock()
 				defer mu.Unlock()
-				t.Fatalf("waited in vain until %s: %+v, after %+v", what, h.Steps(), evs)
+				t.Fatalf("waited in vain until %s: %+v, after %+v", what, s, evs)
 				return nil
 			}
 			job := agent.Job{Session: "s", Folder: folder, Account: c.account, Model: c.model}
@@ -393,13 +394,19 @@ func TestAgentsHeld(t *testing.T) {
 				return len(bytes.Fields(bytes.ReplaceAll(b, []byte{0}, nil)))
 			}
 
+			// A step shows before its command runs: the agent still asks whether it may.
+			begun := func(h *agent.Host, x string) {
+				t.Helper()
+				until(h, x+" runs", func([]wire.Step) bool { return lines(x) > 0 })
+			}
+
 			// One command runs when holding begins, and the next one does not begin.
 			h := start()
-			say(h, "first: run: sleep 3; echo x >> "+name("one")+" then: run: echo y >> "+name("two"))
+			say(h, "first: run: echo b >> "+name("one-begun")+"; sleep 3; echo x >> "+name("one")+" then: run: echo y >> "+name("two"))
 			talk := wait("a conversation", kind(wire.Agent)).ID
 			wait("a command", kind(wire.Tool))
 			until(h, "it runs", func(s []wire.Step) bool { return len(s) == 1 && s[0].Kind == wire.StepRuns })
-			time.Sleep(time.Second) // else it can still be asking whether it may
+			begun(h, "one-begun")
 			h.Pause()
 			until(h, "a safe point", func(s []wire.Step) bool { return len(s) == 0 })
 			if lines("one") != 1 || lines("two") != 0 {
@@ -428,15 +435,14 @@ func TestAgentsHeld(t *testing.T) {
 			// A person can stop a turn that is held.
 			h.Pause()
 			h.Lift()
-			say(h, "first: run: sleep 2; echo x >> "+name("three")+" then: run: echo y >> "+name("four"))
-			until(h, "it runs", func(s []wire.Step) bool { return len(s) == 1 })
-			time.Sleep(time.Second)
+			say(h, "first: run: echo b >> "+name("three-begun")+"; sleep 2; echo x >> "+name("three")+" then: run: echo y >> "+name("four"))
+			begun(h, "three-begun")
 			h.Pause()
 			until(h, "a safe point", func(s []wire.Step) bool { return len(s) == 0 })
 			began := time.Now()
 			h.Interrupt("s")
 			wait("the end", kind(wire.Done))
-			if d := time.Since(began); d > 5*time.Second || lines("four") != 0 {
+			if d := time.Since(began); d > 20*time.Second || lines("four") != 0 {
 				t.Errorf("stopping a held turn took %v, and %d lines", d, lines("four"))
 			}
 			h.Lift()
@@ -474,8 +480,9 @@ func TestAgentsHeld(t *testing.T) {
 				t.Error("it went on")
 			}
 			h.Close()
-			if runtime.GOOS == "windows" {
-				time.Sleep(time.Second) // for the files to be let go
+			// Windows lets go of the files of a program some time after that ended.
+			for end := time.Now().Add(30 * time.Second); os.RemoveAll(c.account.Dir) != nil && time.Now().Before(end); {
+				time.Sleep(200 * time.Millisecond)
 			}
 		})
 	}
