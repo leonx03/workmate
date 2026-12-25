@@ -126,7 +126,7 @@ func madeUpVPN(t *testing.T) (conf string, names *atomic.Int64, off func()) {
 		go http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "seen from "+r.RemoteAddr) }))
 	}
 	b64 := base64.StdEncoding.EncodeToString
-	return fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = 10.64.0.2/32\nDNS = 10.64.0.1\n\n[Peer]\nPublicKey = %s\nAllowedIPs = 0.0.0.0/0\nEndpoint = %s:%d\n",
+	return fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = 10.64.0.2/32,fc00::2/128\nDNS = 10.64.0.1\n\n[Peer]\nPublicKey = %s\nAllowedIPs = 0.0.0.0/0,::0/0\nEndpoint = %s:%d\n",
 		b64(clientKey), b64(serverPub), strings.TrimSpace(string(out)), port), names, func() { dev.Down() }
 }
 
