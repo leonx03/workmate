@@ -301,7 +301,15 @@ func TestHowAParkedTurnEnds(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 
-	// Codex can lose what it did not write down yet.
+	// Both can lose what they did not write down yet. Claude Code then says itself
+	// that nobody knows how that step went.
+	x = newHeld(t, wire.Claude, wire.Yes)
+	x.says(use("1", "Bash", makeIt), hooked("1", "Bash", makeIt), result("1"))
+	x.h.Pause()
+	x.says(use("2", "Bash", makeIt), hooked("2", "Bash", makeIt))
+	if got = park(x); len(got) != 3 || !strings.HasPrefix(got[2].Detail, "These steps have a result, also if the conversation does not show it:\n- Bash: make it\n\nThese steps did not run") {
+		t.Errorf("%+v", got)
+	}
 	x = newHeld(t, wire.OpenAI, wire.Yes)
 	x.says(`{"method":"item/started","params":{"threadId":"t","item":{"type":"commandExecution","id":"1","command":"make it"}}}`,
 		`{"method":"item/completed","params":{"threadId":"t","item":{"type":"commandExecution","id":"1","command":"make it","status":"completed","exitCode":0}}}`)

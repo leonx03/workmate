@@ -930,7 +930,7 @@ Go is mainly faster to build with, not faster to run. The network library decide
 
 - **Where an agent is held.** Claude Code asks before each tool (`PreToolUse`), and Codex before each command, change and tool of Workmate. During holding that answer waits. A no does not wait. The agent is ended, and does not get a refusal: a model takes a refusal for the wish of the user.
 - **A safe point** is: no turn; or no step that runs, while one is held or a question is open; or an agent that only thought for two minutes. A command that runs, a summary, long work, a question in the middle of a step, commits that still have to leave the sandbox, and something for another computer are not.
-- **What the agent hears** when it goes on: which steps did not run, whatever its conversation says of them, and what was ended for the update. A step that began just when its agent was stopped counts as cut off, as after a crash, and waits for the button.
+- **What the agent hears** when it goes on: which steps did not run, whatever its conversation says of them, which steps since its last words have a result, because an agent writes that down a moment after it tells of it, and what was ended for the update. A step that began just when its agent was stopped counts as cut off, as after a crash, and waits for the button.
 - **A question** closes and comes again after the update. That is never taken for a no. Only a question in the middle of a step that runs can be answered meanwhile, or that step would never end.
 - **Messages** that people send meanwhile wait at the server. The session that gave work hears nothing of all this, and one report at the real end.
 - **A person stops** a parked session as any other one; then nothing goes on. It cannot be deleted.

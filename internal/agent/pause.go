@@ -89,7 +89,7 @@ type pausing struct {
 	tasks    map[string]*task
 	later    []later
 	left     *remains
-	finished []string // steps since the last text, for Codex
+	finished []string // steps since the last text; the agent writes those down some time after it tells of them
 	parking  bool
 	idles    int      // tools of Workmate that wait for something else, and did nothing yet
 	ended    []string // the long work that was ended for the update
@@ -262,7 +262,7 @@ func (r *run) track(ev *wire.Event) {
 	case wire.Result:
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		if x := p.steps[ev.ID]; x != nil && r.account.Kind == wire.OpenAI && !wire.Reads(x.tool) {
+		if x := p.steps[ev.ID]; x != nil && !wire.Reads(x.tool) {
 			p.finished = append(p.finished, named(x.tool, x.text))
 		}
 		delete(p.steps, ev.ID)
@@ -509,9 +509,7 @@ func (r *run) parked(spent *wire.Turn) {
 			parts = append(parts, head+"\n"+listed(list))
 		}
 	}
-	if r.account.Kind == wire.OpenAI {
-		part("These steps have a result, also if the conversation does not show it:", r.pause.finished)
-	}
+	part("These steps have a result, also if the conversation does not show it:", r.pause.finished)
 	part("These steps did not run, whatever the conversation says about them. Do them now if they are still needed:", not)
 	part(wire.EndedText, r.pause.ended)
 	r.tell(wire.Event{Kind: wire.Turned, Turn: spent})
