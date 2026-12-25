@@ -40,7 +40,7 @@ var (
 			Input: input([]string{}, map[string]any{})},
 		{Name: "show_folders", Description: "Shows the folders in the folder of this session, or in one of those.",
 			Input: input([]string{}, map[string]any{"folder": text("Full path. Leave out for the folder of this session.")})},
-		{Name: "start_session", Description: "Starts a session that works on its own, in its own conversation and its own copy of the folder. It knows nothing of this conversation, so the task has to say it all: the goal, the exact files, when it is done, what to leave alone, and how long the report may be. You get a message when it is finished.",
+		{Name: "start_session", Description: "Starts a session that works on its own, in its own conversation. In a folder with git it gets its own copy, which begins at the last commit: what is not committed, or is on the branch of another session, is not in it. Sessions in a folder without git work in the same files, so do not let two of them change those at the same time. It knows nothing of this conversation, so the task has to say it all: the goal, the exact files, when it is done, what to leave alone, and how long the report may be. You get a message when it is finished. A coordinator can have five at work at the same time, and a manager one.",
 			Input: input([]string{"task", "title"}, map[string]any{
 				"task":    text("The whole message for the session."),
 				"title":   text("A few words for the list of the user."),
@@ -48,22 +48,22 @@ var (
 				"skill":   text("Name of a skill that the session begins with."),
 				"account": text("Name of the account. Leave out for the account of this session."),
 				"model":   text("Name of the model, as show_sessions gives it. Leave out for the model of this session."),
-				"effort":  text("How hard the model thinks, as show_sessions gives it. Leave out for its usual level."),
+				"effort":  text("How hard the model thinks, as show_sessions gives it. Leave out for the effort of this session or, if you name a model, for the usual level of that model."),
 				"place":   map[string]any{"type": "string", "enum": []string{wire.Sandbox, wire.Direct}, "description": "Where it works: in the sandbox, or directly on the computer. If the task needs one of the two, name it. If you leave it out, it is the place of this session if the folder has that; an older server takes the sandbox."},
 			})},
-		{Name: "read_session", Description: "Gives what a session said since its last message.", Input: input([]string{"session"}, oneSession)},
+		{Name: "read_session", Description: "Gives how a session is now, and what its agent said since the last message that it got, with the reason if it stopped on an error. Of a long answer you get the end.", Input: input([]string{"session"}, oneSession)},
 		{Name: "message_session", Description: "Gives a session that is finished a next message. You get a message when it is finished again.",
 			Input: input([]string{"session", "text"}, map[string]any{"session": oneSession["session"], "text": text("The message.")})},
 		{Name: "stop_session", Description: "Stops the work of a session. Its conversation and files stay.", Input: input([]string{"session"}, oneSession)},
 		{Name: "archive_session", Description: "Closes a session that is finished: it goes out of the list, and the user can take it back.", Input: input([]string{"session"}, oneSession)},
 	}
-	merging = agent.Tool{Name: "merge_pull_request", Description: "Merges a pull request of one of the sessions. Only use this when the user asks for it. The user sees which one and approves or refuses.",
+	merging = agent.Tool{Name: "merge_pull_request", Description: "Merges a pull request of one of the sessions. Only use this when the user asks for it. The user approves it first, unless they chose Always for that project; then it is merged at once.",
 		Input: input([]string{"repo", "number"}, map[string]any{
 			"repo":   text("owner/name"),
 			"number": map[string]any{"type": "integer"},
 			"method": map[string]any{"type": "string", "enum": []string{"merge", "squash", "rebase"}, "description": "Leave out for merge."},
 		})}
-	keeping = agent.Tool{Name: "keep_tasks", Description: "Keeps your list of tasks outside this conversation, so that it is still there when the conversation is shortened or another model goes on. The user sees it too. Always give the whole list, because it replaces the old one. show_sessions gives it back.",
+	keeping = agent.Tool{Name: "keep_tasks", Description: "Keeps your list of tasks outside this conversation, so that it is still there when the conversation is shortened or another model goes on. The user sees it too. Always give the whole list, because it replaces the old one. show_sessions gives it back. At most 40 tasks; of each text, done and note the first 500 characters are kept.",
 		Input: input([]string{"tasks"}, map[string]any{"tasks": map[string]any{"type": "array", "items": input([]string{"text", "state"}, map[string]any{
 			"text":  text("What has to be done."),
 			"done":  text("How to see that it is finished."),
@@ -206,10 +206,8 @@ func (a *App) letGive(session, do string, got wire.Led) error {
 		why = whyPrivate
 	}
 	title, _, _ := strings.Cut(got.Ask, "\n")
-	if !a.opt.Agent.Ask(session, wire.Event{Tool: "Sessions", Text: title, Detail: got.Ask, Why: why, At: time.Now().UnixMilli()}) {
-		return errors.New("The user did not approve this. Do not try it again unless they ask.")
-	}
-	return nil
+	return a.question(session, wire.Event{Tool: "Sessions", Text: title, Detail: got.Ask, Why: why, At: time.Now().UnixMilli()},
+		"The user did not approve this. Do not try it again unless they ask.")
 }
 
 // foldersFor lists the folders in one that the server lets a session reach,
@@ -346,9 +344,12 @@ func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 	}
 	name := fmt.Sprintf("%s#%d", q.Repo, q.Number)
 	asked := !free
-	if asked && !a.opt.Agent.Ask(session, wire.Event{Tool: "Merge", Text: name, At: time.Now().UnixMilli(), Kinds: land, Why: why,
-		Detail: fmt.Sprintf("%s: %s\nfrom: %s\ninto: %s\ncommit: %s\nchecks: %s\nhow: %s", name, was.Title, was.Head.Ref, was.Base.Ref, was.Head.SHA, checks, q.Method)}) {
-		return "The user did not approve this merge. Do not try it again unless they ask.", false
+	if asked {
+		if err := a.question(session, wire.Event{Tool: "Merge", Text: name, At: time.Now().UnixMilli(), Kinds: land, Why: why,
+			Detail: fmt.Sprintf("%s: %s\nfrom: %s\ninto: %s\ncommit: %s\nchecks: %s\nhow: %s", name, was.Title, was.Head.Ref, was.Base.Ref, was.Head.SHA, checks, q.Method)},
+			"The user did not approve this merge. Do not try it again unless they ask."); err != nil {
+			return err.Error(), false
+		}
 	}
 	// A person can take a while, so all of it has to hold still.
 	ctx, stop := context.WithTimeout(context.Background(), copyTime)

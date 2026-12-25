@@ -271,10 +271,10 @@ func News(had, now string) string {
 	const end = "\n\n---\n\nThe message:\n\n"
 	if had != "" {
 		if lines := changed(had, now); len(lines) < len(now) {
-			return "The user changed what Workmate keeps for you. Only these lines are different: \"-\" does not count any more, \"+\" counts from here on. All the rest that you got stays as it was.\n\n" + lines + end
+			return "What Workmate keeps for you changed. Only these lines are different: \"-\" does not count any more, \"+\" counts from here on. All the rest that you got stays as it was.\n\n" + lines + end
 		}
 	}
-	return "The user changed what Workmate keeps for you, or you are another model now. From here on this counts, instead of what you got before:\n\n" + now + end
+	return "What Workmate keeps for you changed, or you are another model now. From here on this counts, instead of what you got before:\n\n" + now + end
 }
 
 // changed gives the lines that came and went, each group under the heading that

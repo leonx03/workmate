@@ -177,12 +177,12 @@ func TestAllCommandsGivesNoOtherRights(t *testing.T) {
 		"propose_setup": `{"reason":"x","changes":[{"what":"push","to":"no"}]}`,
 		"propose_note":  `{"kind":"instructions","text":"x","reason":"x"}`,
 	} {
-		if got := a.call("s", tool, json.RawMessage(in)); got.OK || !strings.Contains(got.Text, "did not approve") {
+		if got := a.call("s", tool, json.RawMessage(in)); got.OK || !strings.Contains(got.Text, "Nobody could be asked") {
 			t.Errorf("%s: %s", tool, got.Text)
 		}
 	}
 	for _, kind := range []string{wire.Skill, wire.MemoryNote} {
-		if got := a.call("s", "propose_note", json.RawMessage(`{"kind":"`+kind+`","name":"x","about":"x","text":"x","reason":"x"}`)); got.OK || !strings.Contains(got.Text, "did not approve") {
+		if got := a.call("s", "propose_note", json.RawMessage(`{"kind":"`+kind+`","name":"x","about":"x","text":"x","reason":"x"}`)); got.OK || !strings.Contains(got.Text, "Nobody could be asked") {
 			t.Errorf("a %s: %s", kind, got.Text)
 		}
 	}

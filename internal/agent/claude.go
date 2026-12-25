@@ -189,6 +189,11 @@ type line struct {
 	Synthetic bool            `json:"isSynthetic"` // a message that Claude Code wrote itself
 	Status    string          `json:"status"`
 
+	Steps  *int `json:"num_turns"` // of a result: how many steps the model took
+	Origin struct {
+		Kind string `json:"kind"` // what began the turn, if that was no message
+	} `json:"origin"`
+
 	CompactResult string `json:"compact_result"`
 	CompactError  string `json:"compact_error"`
 	Compact       struct {
@@ -311,6 +316,12 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 	case "control_cancel_request":
 		r.withdraw(l.RequestID, emit)
 	case "result":
+		// After a resume, Claude Code first closes the background work that it
+		// had when it was stopped. That is not the end of the turn that begins now.
+		// A turn that it began itself for such work did take steps, and does end.
+		if l.Origin.Kind == "task-notification" && l.Steps != nil && *l.Steps == 0 {
+			return
+		}
 		clear(c.shown)
 		c.count(raw)
 		problem := ""

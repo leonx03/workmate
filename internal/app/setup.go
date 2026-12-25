@@ -665,7 +665,7 @@ var tools = []agent.Tool{
 			"kind": map[string]any{"type": "string", "enum": []string{wire.Skill, wire.MemoryNote, wire.Instructions}},
 			"name": map[string]any{"type": "string", "description": "Empty for instructions."},
 		}}},
-	{Name: "propose_note", Description: "Proposes to add, change or remove instructions, a skill or a memory. The user sees the whole text and approves or refuses; you get the answer. Read an existing one first, because your text replaces it.",
+	{Name: "propose_note", Description: "Proposes to add, change or remove instructions, a skill or a memory. The user sees the whole text and approves or refuses, and you get the answer. A memory is saved without a question where the user lets agents go on by themselves. Read an existing one first, because your text replaces it.",
 		Input: map[string]any{"type": "object", "required": []string{"kind", "reason"}, "properties": map[string]any{
 			"kind":   map[string]any{"type": "string", "enum": []string{wire.Instructions, wire.Skill, wire.MemoryNote}, "description": "instructions: every session gets them in full, so keep them short. skill: a way of working, read when it is needed. memory: something lasting that was learned."},
 			"name":   map[string]any{"type": "string", "description": "Small letters, digits and dashes. Leave out for instructions."},
@@ -679,7 +679,7 @@ var tools = []agent.Tool{
 			"remove": map[string]any{"type": "boolean"},
 			"reason": map[string]any{"type": "string", "description": "Why, in one sentence for the user."},
 		}}},
-	{Name: "read_outside", Description: "Reads a text file, or lists a folder, on the user's computer outside the folder of this session. The user is asked once for each place; after that the session may read all that is below it. So ask for the folder if you need more than one file in it, and only for what the task needs.",
+	{Name: "read_outside", Description: "Reads a text file, or lists a folder, on the user's computer outside the folder of this session. The user is asked once for each place, unless they let agents here go on by themselves; after that the session may read all that is below it. So ask for the folder if you need more than one file in it, and only for what the task needs.",
 		Input: map[string]any{"type": "object", "required": []string{"path", "reason"}, "properties": map[string]any{
 			"path":   map[string]any{"type": "string", "description": "Full path on the user's computer."},
 			"reason": map[string]any{"type": "string", "description": "Why, in one sentence for the user."}}}},
@@ -814,8 +814,9 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 		return "nothing would change: it is like that already", true
 	}
 	detail := strings.Join(text, "\n") + because(q.Reason)
-	if !a.opt.Agent.Ask(session, wire.Event{Tool: "Setup", Text: text[0], Detail: detail, Why: whyRights, Here: wider, At: time.Now().UnixMilli()}) {
-		return "The user did not approve this change. Do not propose it again unless they ask.", false
+	if err := a.question(session, wire.Event{Tool: "Setup", Text: text[0], Detail: detail, Why: whyRights, Here: wider, At: time.Now().UnixMilli()},
+		"The user did not approve this change. Do not propose it again unless they ask."); err != nil {
+		return err.Error(), false
 	}
 	// Meanwhile something else may have changed. Then this is another
 	// change than the one that was shown.

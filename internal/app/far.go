@@ -151,11 +151,23 @@ func (a *App) pushesFar(w work, computer, command string) (surely, looks bool) {
 // ---- Leaving the sandbox ----
 
 var (
-	errBoxed  = errors.New("On this computer agents only work in the sandbox, and nothing leaves it. Do it in the sandbox, or tell the user what you need.")
-	errStays  = errors.New("The user did not let this session leave the sandbox. That counts for the whole session, with each tool and for each computer: do not try again, and do it in the sandbox or tell the user what you need. They can take this back by switching Use from sessions off and on again, in Workmate on this computer.")
-	errOther  = errors.New("the rights of this session changed while the user was asked; nothing was done")
-	errNoTurn = errors.New("there is no answer, because the turn ended or the answer could not be written down; nothing was done")
+	errBoxed   = errors.New("On this computer agents only work in the sandbox, and nothing leaves it. Do it in the sandbox, or tell the user what you need.")
+	errStays   = errors.New("The user did not let this session leave the sandbox. That counts for the whole session, with each tool and for each computer: do not try again, and do it in the sandbox or tell the user what you need. They can take this back by switching Use from sessions off and on again, in Workmate on this computer.")
+	errOther   = errors.New("the rights of this session changed while the user was asked; nothing was done")
+	errUnasked = errors.New("Nobody could be asked now, or the question was taken back, so nothing was done. That is not a no of the user. Say in your answer what you need.")
+	errNoTurn  = errors.New("there is no answer, because the turn ended or the answer could not be written down; nothing was done")
 )
+
+// question asks a person something. The error is what the agent hears: no, if a
+// person refused, and something else if nobody answered.
+func (a *App) question(session string, ev wire.Event, no string) error {
+	if ok, answered := a.opt.Agent.Answered(session, ev); !answered {
+		return errUnasked
+	} else if !ok {
+		return errors.New(no)
+	}
+	return nil
+}
 
 // boxedIn reports whether a session may never leave its sandbox.
 func (a *App) boxedIn(w work) bool { return w.Place != wire.Direct && a.mode() == wire.ModeSandbox }

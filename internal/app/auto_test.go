@@ -160,7 +160,7 @@ func TestAutoModeAtGitHub(t *testing.T) {
 		t.Helper()
 		was, w := sent, httptest.NewRecorder()
 		a.gitHub("s", w, httptest.NewRequest(method, "http://api.github.com/repos/me/shop"+path, strings.NewReader(`{"title":"Other","body":"x"}`)))
-		if goes := sent > was; goes != want || !goes && !strings.Contains(w.Body.String(), "did not approve") {
+		if goes := sent > was; goes != want || !goes && !strings.Contains(w.Body.String(), "Nobody could be asked") {
 			t.Errorf("%s: %s %s goes on: %v, %s", when, method, path, goes, w.Body)
 		}
 	}

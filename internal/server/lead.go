@@ -837,6 +837,9 @@ func (s *Server) tell(r ending) error {
 	if me.Role == wire.Manager {
 		text += "\n\n" + taskList(me.Tasks)
 	}
+	if me.Alone+1 >= maxAlone {
+		text += "\n\nThis is the last of these messages until the user writes here, and until then you can give out no more work. Tell the user how things are, and what is still at work."
+	}
 	out, err := s.store.Append(me.ID, wire.Event{Kind: wire.User, ID: store.NewID(), Text: text, By: "Workmate", From: x.ID, About: r.about,
 		Account: me.Account, Model: me.Model, Effort: me.Effort, Auto: me.Auto, Own: me.Own})
 	if err != nil {

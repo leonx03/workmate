@@ -529,10 +529,13 @@ func (a *App) startDesk(session string, q deskUse) agent.Reply {
 		rest := false
 		minutes := slices.Max(wire.DeskTimes)
 		if !let {
-			var ok bool
+			var ok, answered bool
 			var chosen int
-			ok, chosen, rest = a.opt.Agent.AskFor(session, wire.Event{Tool: wire.DeskTool, Text: p.Name, Why: whyDesk, Keep: wire.ThisSession, At: time.Now().UnixMilli(), Detail: strings.Join([]string{
+			ok, answered, chosen, rest = a.opt.Agent.AskFor(session, wire.Event{Tool: wire.DeskTool, Text: p.Name, Why: whyDesk, Keep: wire.ThisSession, At: time.Now().UnixMilli(), Detail: strings.Join([]string{
 				"Program: " + p.Name + ", " + p.Path, "Task, as the agent says it: " + goal, "Computer: " + a.Config().Name, "Who sees the screen: " + a.watcher(session)}, "\n")})
+			if !answered {
+				return no("%s", errUnasked)
+			}
 			if !ok {
 				return no("The user did not approve this. Do not ask again unless they want it. Go on without the desktop, or say what they can do themselves.")
 			}

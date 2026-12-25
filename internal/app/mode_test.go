@@ -450,7 +450,7 @@ func TestTheFolderOfASessionIsNotOutside(t *testing.T) {
 		switch {
 		case ok && text == "plum":
 			return "goes"
-		case strings.Contains(text, "did not allow"): // there is nobody to ask
+		case strings.Contains(text, "Nobody could be asked"): // there is nobody to ask
 			return "asks"
 		case strings.Contains(text, "may never") || strings.Contains(text, "stays closed"):
 			return "refused"
@@ -607,12 +607,12 @@ func TestTheMergeToolGoesByTheProject(t *testing.T) {
 		moves  bool
 		says   string
 	}{
-		{what: "before always", in: dir, says: "did not approve"},
-		{what: "always for another project", change: []wire.Change{{Folder: dir, What: wire.Always, Allow: "land me/site", To: wire.Yes}}, in: dir, says: "did not approve"},
+		{what: "before always", in: dir, says: "Nobody could be asked"},
+		{what: "always for another project", change: []wire.Change{{Folder: dir, What: wire.Always, Allow: "land me/site", To: wire.Yes}}, in: dir, says: "Nobody could be asked"},
 		{what: "after always", change: []wire.Change{land}, in: dir, says: "Merged"},
 		{what: "it changed meanwhile", in: dir, moves: true, says: "changed in the meantime"},
 		{what: "a folder in it", in: inner, says: "Merged"},
-		{what: "where pushing asks", change: []wire.Change{{Folder: inner, Account: "o", What: wire.Push, To: wire.Asks}}, in: inner, says: "did not approve"},
+		{what: "where pushing asks", change: []wire.Change{{Folder: inner, Account: "o", What: wire.Push, To: wire.Asks}}, in: inner, says: "Nobody could be asked"},
 		{what: "where pushing is never", change: []wire.Change{{Folder: inner, Account: "o", What: wire.Push, To: wire.No}}, in: inner, says: "may not push"},
 		{what: "a folder that refuses", change: []wire.Change{{Folder: inner, Account: "o", What: wire.Push, To: wire.Yes}, {Folder: inner, Account: "o", What: wire.Who, To: wire.No}}, in: inner, says: "may not push"},
 	} {

@@ -253,6 +253,18 @@ func TestALeadGivesWorkAndHearsBack(t *testing.T) {
 		}
 		n.finish(kid.ID, "again")
 	}
+	evs, _ := n.srv.store.Events(boss, 0, 0, 1000)
+	reports := []string{}
+	for _, ev := range evs {
+		if ev.From != "" {
+			reports = append(reports, ev.Text)
+		}
+	}
+	for i, said := range reports {
+		if strings.Contains(said, "the last of these messages") != (i == len(reports)-1) {
+			t.Errorf("report %d of %d: %s", i+1, len(reports), said)
+		}
+	}
 	if _, err := n.ask(wire.Lead{Session: boss, Do: "start", Text: "more"}); n.session(boss).Alone != maxAlone || !strings.Contains(err, "without the user") {
 		t.Errorf("%d in a row: %s", n.session(boss).Alone, err)
 	}

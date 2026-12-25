@@ -282,7 +282,7 @@ func TestOnlyAPersonHereChooses(t *testing.T) {
 	// Even one that a person approves in a session cannot name it.
 	for _, c := range []wire.Change{{Folder: p, What: wire.Rules}, {Folder: p, What: wire.Others}, {Folder: p, Account: "B", What: wire.Who}, {Folder: p, What: "mode", To: wire.ModeAuto}} {
 		in, _ := json.Marshal(map[string]any{"reason": "x", "changes": []wire.Change{c}})
-		if got := a.call("s", "propose_setup", in); got.OK || strings.Contains(got.Text, "did not approve") {
+		if got := a.call("s", "propose_setup", in); got.OK || strings.Contains(got.Text, "Nobody could be asked") {
 			t.Errorf("it asks a person about %+v: %s", c, got.Text)
 		}
 	}

@@ -272,7 +272,7 @@ func TestEachQuestionHasAReason(t *testing.T) {
 				return true
 			}
 			to, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok || !slices.Contains([]string{"Ask", "AskFor", "Answered", "ask"}, to.Sel.Name) {
+			if !ok || !slices.Contains([]string{"Ask", "AskFor", "Answered", "ask", "question"}, to.Sel.Name) {
 				return true
 			}
 			for _, arg := range call.Args {

@@ -439,7 +439,7 @@ func (h *Host) give(j Job, t turn) error {
 		if j.Earlier != "" {
 			said += "\n\n(The files that were added earlier are in " + j.Earlier + ", each in a folder of its own.)"
 		}
-		t.text = "This conversation began with another model. This is what was said so far:\n\n" + said + "\n\n---\n\nThe new message:\n\n" + t.text
+		t.text = "This conversation began with another model or account. This is what was said so far:\n\n" + said + "\n\n---\n\nThe new message:\n\n" + t.text
 	}
 	return r.say(t)
 }
@@ -707,11 +707,11 @@ func (h *Host) Ask(session string, ev wire.Event) bool {
 	return got.ok
 }
 
-// AskFor is Ask, and gives the time that the person chose with it, or that it is
+// AskFor is Answered, and gives the time that the person chose with it, or that it is
 // for the rest of the session.
-func (h *Host) AskFor(session string, ev wire.Event) (ok bool, minutes int, rest bool) {
-	got, _ := h.asked(session, ev)
-	return got.ok, got.minutes, got.rest && ev.Keep == wire.ThisSession
+func (h *Host) AskFor(session string, ev wire.Event) (ok, answered bool, minutes int, rest bool) {
+	got, answered := h.asked(session, ev)
+	return got.ok, answered, got.minutes, got.rest && ev.Keep == wire.ThisSession
 }
 
 // Answered is Ask, and also says whether it was a person who answered. A
@@ -1171,12 +1171,16 @@ const boxNote = `You work in a sandbox that Workmate made: a container with its 
 	`A file outside the repository you can only read with read_outside, which asks the user. ` +
 	`If you need other rights, propose them with propose_setup.`
 
+// restNote says what happens to work in the background. Claude Code tells the
+// model that it wakes up when that is done, but an idle agent is stopped sooner.
+const restNote = "What still runs in the background when your turn ends is stopped after ten minutes, or sooner. Wait in this turn for a result that you need."
+
 // brief is what an agent gets to know on top of what it knows itself.
 func (j Job) brief() string {
 	if j.Box == nil {
-		return j.Notes
+		return strings.TrimSpace(restNote + "\n\n" + j.Notes)
 	}
-	return strings.TrimSpace(boxNote + "\n\n" + j.Notes)
+	return strings.TrimSpace(boxNote + "\n\n" + restNote + "\n\n" + j.Notes)
 }
 
 // boxEnv is what an agent in a sandbox needs to know. Its key, if any, stays
