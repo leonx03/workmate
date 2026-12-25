@@ -143,6 +143,7 @@ type Session struct {
 	Role       string   `json:"role,omitempty"`   // Coordinator or Manager, from the start; only a person starts a Coordinator
 	Parent     string   `json:"parent,omitempty"` // the session that started this one
 	Tasks      []Task   `json:"tasks,omitempty"`
+	Now        *Now     `json:"now,omitempty"` // made by the server; never changed, only replaced
 
 	Asker  string `json:"-"` // the session that hears how this work ends: the last message came from it, or it started this Manager
 	Aside  bool   `json:"-"` // the last message in this Manager came from a person, and is no part of that work
@@ -163,6 +164,10 @@ type Task struct {
 	Done  string `json:"done,omitempty"` // how to see that it is finished
 	State string `json:"state"`
 	Note  string `json:"note,omitempty"` // what came out of it
+
+	// The server keeps these. What an app sends in them does not count.
+	Since int64 `json:"since,omitempty"` // it came to its state
+	MS    int64 `json:"ms,omitempty"`    // how long it was busy, until Since
 }
 
 // TaskStates are the states of a Task.

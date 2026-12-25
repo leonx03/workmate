@@ -42,6 +42,7 @@ type session struct {
 	pending []wire.Event     // messages and answers the computer did not confirm
 	there   map[string]bool  // of those, the messages that wait on the computer
 	now     *begun           // the turn that goes on
+	does    doing            // the same turn, or the last one, for the page
 	cut     *begun           // the last one, if it was cut off and nothing came after it
 	behind  bool             // the agent began something in the background
 	seen    map[string]int64 // highest N per Src
@@ -330,7 +331,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.sum.Base = ev.Detail
 		}
 	case wire.Tasks:
-		s.sum.Tasks = ev.Tasks
+		s.sum.Tasks = timed(s.sum.Tasks, ev.Tasks, ev.At)
 	case wire.PRs:
 		s.sum.PRs = ev.PRs
 	case wire.Halt:
@@ -362,6 +363,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	}
 	s.sum.Cut = s.cut != nil && s.sum.State == wire.Failed
 	s.sum.Queued = s.sum.State == wire.Running && s.turns == 0 && len(s.there) == 0 && s.atWork()
+	s.keepNow(ev)
 }
 
 // atWork says whether a message waits for its end.
