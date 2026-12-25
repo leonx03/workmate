@@ -35,6 +35,7 @@ type Options struct {
 	Dir      string // where everything is kept
 	Identify func(*http.Request) (wire.Peer, error)
 	HostOK   func(host string) bool // whether the server goes by this name
+	Update   UpdateTimes            // for tests; empty means the usual ones
 }
 
 // Server is the whole server. It is an http.Handler.
@@ -128,7 +129,7 @@ func New(opt Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	last, err := openUpdates(filepath.Join(opt.Dir, "update.json"))
+	last, err := openUpdates(filepath.Join(opt.Dir, "update.json"), opt.Update)
 	if err != nil {
 		return nil, err
 	}

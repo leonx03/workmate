@@ -22,8 +22,8 @@ import (
 // The server keeps how far that is, holds back what would begin something, and lets
 // the sessions go on afterwards. A script leads it with workmate-server update.
 
-// updateTimes are fields, so that a test can make them short.
-type updateTimes struct {
+// UpdateTimes are fields, so that a test can make them short.
+type UpdateTimes struct {
 	Long  time.Duration // work that takes longer is for a person to look at
 	Again time.Duration // when to ask the same person once more
 	Gone  time.Duration // nobody waits any more, so it is called off
@@ -31,7 +31,7 @@ type updateTimes struct {
 	Look  time.Duration
 }
 
-var usualTimes = updateTimes{Long: 10 * time.Minute, Again: 30 * time.Minute, Gone: 30 * time.Minute, Stale: 10 * time.Minute, Look: 5 * time.Second}
+var usualTimes = UpdateTimes{Long: 10 * time.Minute, Again: 30 * time.Minute, Gone: 30 * time.Minute, Stale: 10 * time.Minute, Look: 5 * time.Second}
 
 const mostVain = 3 // how often holding may fail before a person has to look
 
@@ -71,17 +71,21 @@ func (x update) holds() bool { return x.active() && x.Phase != wire.UpdateGather
 // updates keeps the last one.
 type updates struct {
 	path  string
-	times updateTimes
+	times UpdateTimes
 
 	turn sync.Mutex // held while one begins or ends; taken before mu
 	mu   sync.Mutex
 	now  update
 	seen time.Time // when somebody last waited for it
 	done time.Time // since when it is ready, as far as this start of the server knows
+	told bool      // somebody heard that a person has to look
 }
 
-func openUpdates(path string) (*updates, error) {
-	u := &updates{path: path, times: usualTimes, seen: time.Now(), done: time.Now()}
+func openUpdates(path string, times UpdateTimes) (*updates, error) {
+	if times == (UpdateTimes{}) {
+		times = usualTimes
+	}
+	u := &updates{path: path, times: times, seen: time.Now(), done: time.Now()}
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return u, nil
@@ -246,6 +250,15 @@ type UpdateState struct {
 	Server   string       `json:"server"` // its version
 }
 
+// hearsOn reports whether a wish to wait on is an answer to something.
+func (u *updates) hearsOn() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	told := u.told
+	u.told = false
+	return told
+}
+
 // UpdateStep is one thing that it waits for.
 type UpdateStep struct {
 	wire.Step
@@ -284,7 +297,7 @@ func (s *Server) UpdateState(on bool) UpdateState {
 	u.see()
 	x := u.get()
 	now := time.Now()
-	if on && x.active() && len(x.choose(now, u.times)) > 0 {
+	if on && u.hearsOn() && len(x.choose(now, u.times)) > 0 {
 		vain := x.Tries >= mostVain
 		x, _ = u.change(x.ID, func(x *update) { x.Tries, x.Quiet = 0, now.Add(u.times.Again).UnixMilli() })
 		if l := s.linkOf(x.Computer); l != nil && vain {
@@ -300,6 +313,9 @@ func (s *Server) UpdateState(on bool) UpdateState {
 		out.Code = UpdateOffNow
 	case len(look) > 0:
 		out.Code = UpdateChoose
+		u.mu.Lock()
+		u.told = true
+		u.mu.Unlock()
 	}
 	title := map[string]string{}
 	list := s.store.List()
@@ -335,7 +351,7 @@ func (s *Server) UpdateState(on bool) UpdateState {
 }
 
 // choose names what a person has to look at, now that it takes so long.
-func (x update) choose(now time.Time, t updateTimes) map[string]bool {
+func (x update) choose(now time.Time, t UpdateTimes) map[string]bool {
 	look, long := map[string]bool{}, now.Add(-t.Long).UnixMilli()
 	if x.Phase != wire.UpdateGathering || now.UnixMilli() < x.Quiet {
 		return look
