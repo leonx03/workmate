@@ -570,6 +570,20 @@ func (s *Server) goOnParked(computer string) (on []went) {
 	return on
 }
 
+// parkedLate lets a session go on that was parked when its update had ended. The app
+// may still be at that then, or its word of it was on its way.
+func (s *Server) parkedLate(computer string) {
+	u := s.updates
+	u.turn.Lock() // else it could come between the look at what is parked and the end
+	defer u.turn.Unlock()
+	if x := u.get(); x.active() && x.Computer == computer {
+		return // it goes on at the end of that one
+	}
+	for _, x := range s.goOnParked(computer) {
+		s.deliver(x.Session, s.store.Pending(x.Session))
+	}
+}
+
 func byMessage(id string, evs []wire.Event) (out []went) {
 	for _, ev := range evs {
 		out = append(out, went{id, ev.ID, ev.Seq})

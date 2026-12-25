@@ -99,12 +99,13 @@ func TestALeadHearsNothingOfAnUpdate(t *testing.T) {
 		}
 		return count
 	}
+	n.srv.updates.now = update{ID: "u", Computer: pc, Phase: wire.UpdateHolding}
 	n.happen(work, wire.Event{Kind: wire.Got, OK: true, ID: wire.User + ":" + n.srv.store.Pending(work)[0].ID}, wire.Event{Kind: wire.Text, Text: "half"},
 		wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate, Text: "Workmate is being updated"})
 	if !n.session(work).Parked || heard() != 0 {
 		t.Fatalf("%+v, heard %d", n.session(work), heard())
 	}
-	n.srv.goOnParked(pc)
+	n.srv.finishUpdate("u", wire.UpdateOff, "")
 	if n.session(work).Parked || heard() != 0 {
 		t.Fatalf("%+v, heard %d", n.session(work), heard())
 	}
@@ -196,8 +197,13 @@ func TestAnUpdateThatIsForgotten(t *testing.T) {
 	hello := wire.Hello{Folders: []string{"/w"}, Accounts: []wire.Account{{ID: "c", Kind: wire.Claude, SignedIn: true}}}
 	_, cut := n.connect("pc", "key", hello)
 	id := n.begin(pc, "/w", "c", "", "")
+	n.srv.updates.now = update{ID: "u", Computer: pc, Phase: wire.UpdateReady}
 	n.happen(id, wire.Event{Kind: wire.Got, OK: true, ID: wire.User + ":" + n.srv.store.Pending(id)[0].ID}, wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate})
 	cut()
+	if !n.session(id).Parked {
+		t.Error("it did not wait for the end of the update")
+	}
+	n.srv.updates.now = update{}
 	r, _ := n.connect("pc", "key", hello) // an app from before all this
 	if c := command(t, r); c.Type != wire.User || !strings.Contains(c.Text, "Workmate was updated") {
 		t.Errorf("%+v", c)

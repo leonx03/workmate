@@ -2,8 +2,10 @@ package app
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -448,7 +450,7 @@ func TestAHeldCommandRunsOnceAfterTheUpdate(t *testing.T) {
 	u.idle(id)
 	u.once("slow a", "quick b", "quick c")
 	heard := u.lines("heard")
-	if len(heard) != 2 || !strings.Contains(heard[1], "Workmate was updated") || !strings.Contains(heard[1], "- Bash: quick b") || strings.Contains(heard[1], "slow a") || strings.Contains(heard[1], "quick c") {
+	if len(heard) != 2 || !strings.Contains(heard[1], "Workmate was updated") || !strings.Contains(heard[1], "show it:\n- Bash: slow a\n\n") || !strings.Contains(heard[1], "still needed:\n- Bash: quick b") || strings.Contains(heard[1], "quick c") {
 		t.Errorf("heard %q", heard)
 	}
 	went := u.state().Went
@@ -718,6 +720,87 @@ func TestTheScriptNeverComesBack(t *testing.T) {
 		u.idle(id)
 		eventually(t, "all goes on", func() bool { return u.state().Phase == wire.UpdateOff && u.app.update.id() == "" })
 		u.once("slow a", "quick c")
+	}
+}
+
+// late keeps back what the app tells of parked sessions, until go is closed.
+type late struct {
+	http.RoundTripper
+	came chan struct{}
+	once *sync.Once
+	go_  chan struct{}
+}
+
+func (l late) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Body != nil && strings.HasSuffix(r.URL.Path, "/api/app/events") {
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		r.Body = io.NopCloser(bytes.NewReader(b))
+		if bytes.Contains(b, []byte(`"cut":"update"`)) {
+			l.once.Do(func() { close(l.came) })
+			<-l.go_
+		}
+	}
+	return l.RoundTripper.RoundTrip(r)
+}
+
+// The update can end in the moments in which the app parks. The server only hears
+// after that that the sessions are parked, and they still go on, each once.
+func TestTheUpdateEndsWhileTheAppParks(t *testing.T) {
+	for _, c := range []struct {
+		name            string
+		alone, restarts bool
+	}{{"called off", false, false}, {"called off, and the server restarts", false, true}, {"nobody waits", true, false}, {"nobody waits, and the server restarts", true, true}} {
+		t.Run(c.name, func(t *testing.T) {
+			var times server.UpdateTimes
+			if c.alone {
+				times.Gone = 700 * time.Millisecond
+			}
+			u := newUpdater(t, quick, times)
+			l := late{u.app.opt.Client.Transport, make(chan struct{}), new(sync.Once), make(chan struct{})}
+			var goes sync.Once
+			release := func() { goes.Do(func() { close(l.go_) }) }
+			t.Cleanup(release)
+			u.stopApp()
+			before := u.before
+			u.before = func(a *App) { before(a); a.opt.Client = &http.Client{Transport: l} }
+			u.boot()
+
+			one := u.starts("run slow a; run quick b")
+			two := u.starts("run slow c; run quick d")
+			u.until("ran", "slow a")
+			u.until("ran", "slow c")
+			u.prepare()
+			u.lets("a")
+			u.lets("c")
+			select {
+			case <-l.came:
+			case <-time.After(20 * time.Second):
+				t.Fatal("the app does not park")
+			}
+			if !c.alone {
+				if err := u.srv.CallOff(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			eventually(t, "the app hears that it ended", func() bool { return u.app.update.id() == "" })
+			if c.restarts {
+				u.open()
+				u.hs.CloseClientConnections()
+			}
+			if s := u.state(); s.Phase != wire.UpdateOff || u.is(one).Parked || u.is(two).Parked {
+				t.Fatalf("%+v", s)
+			}
+			release()
+			u.idle(one)
+			u.idle(two)
+			u.once("slow a", "quick b", "slow c", "quick d")
+			if n := u.did("heard", "Workmate was updated"); n != 2 {
+				t.Errorf("two sessions went on %d times: %q", n, u.lines("heard"))
+			}
+		})
 	}
 }
 

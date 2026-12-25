@@ -1213,6 +1213,9 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 		if slices.ContainsFunc(kept, func(ev wire.Event) bool { return ev.Kind == wire.Done || ev.Kind == wire.Stopped }) {
 			s.report(id)
 		}
+		if slices.ContainsFunc(kept, func(ev wire.Event) bool { return ev.Kind == wire.Stopped && ev.Cut == wire.CutUpdate }) {
+			s.parkedLate(c.id)
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
