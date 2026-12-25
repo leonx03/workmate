@@ -173,7 +173,6 @@ func newDesk(t *testing.T) *deskCase {
 	if err := a.SetDesk(true); err != nil {
 		t.Fatal(err)
 	}
-	c.right("c", wire.Asks)
 	c.id = n.session(phone, a, c.dir, "c")
 	return c
 }
@@ -328,10 +327,6 @@ func TestDeskIsNotGivenByItself(t *testing.T) {
 		t.Error(err)
 	}
 	if tool("o", "m") == nil {
-		t.Error("an account that nobody gave the right")
-	}
-	c.right("o", wire.Asks)
-	if tool("o", "m") == nil {
 		t.Error("an own model that nobody ticked")
 	}
 	c.a.keep(func(x *Config) { x.Accounts = slices.Clone(x.Accounts); x.Accounts[1].Sees = []string{"m"} })
@@ -358,6 +353,49 @@ func TestDeskIsNotGivenByItself(t *testing.T) {
 	}
 	if err := c.a.Change("me", true, false, wire.Change{Folder: c.dir, Account: "c", What: wire.Desk, To: wire.Yes}); err == nil {
 		t.Error("the desktop without a question")
+	}
+}
+
+// TestTheSwitchIsEnough: it gives each account the question, takes it from who is
+// at work, and never goes over a no of a person.
+func TestTheSwitchIsEnough(t *testing.T) {
+	c := newDesk(t)
+	may := func() error { return c.a.mayDesk(c.a.works.get(c.id)) }
+	c.begin(1, 30)
+	if err := c.a.SetDesk(false); err != nil {
+		t.Fatal(err)
+	}
+	if c.a.desks.of(c.id) != nil || may() == nil {
+		t.Error("it goes on with the switch off")
+	}
+	c.a.SetDesk(true)
+	if err := may(); err != nil {
+		t.Error(err)
+	}
+	c.right("c", wire.No)
+	for _, on := range []bool{false, true} {
+		c.a.SetDesk(on)
+		if may() == nil {
+			t.Errorf("on %v: it gets past a never", on)
+		}
+	}
+	c.right("c", wire.Asks)
+
+	// As a version wrote it in which the switch alone gave nothing.
+	c.a.keep(func(x *Config) {
+		x.Folders = rights.Clone(x.Folders)
+		for i := range x.Folders {
+			r := x.Folders[i].Who["c"]
+			r.Desk = ""
+			x.Folders[i].Who["c"] = r
+		}
+	})
+	if may() == nil {
+		t.Fatal("this tests nothing")
+	}
+	c.again()
+	if err := may(); err != nil {
+		t.Errorf("after an update: %v", err)
 	}
 }
 
@@ -465,6 +503,8 @@ func TestAPersonAtTheComputer(t *testing.T) {
 		if got := get(t, out); !got.ok || !strings.Contains(got.text, "Did 0 of 1") {
 			t.Errorf("%s: %+v", x.state, got)
 		}
+		// Else the page can still show the last halt, and a word about that one does not count.
+		eventually(t, "it goes on", func() bool { return c.state(c.id).State == wire.DeskLive })
 		out = step(x.state)
 		eventually(t, x.shows, func() bool { return c.state(c.id).State == x.shows })
 		word := wire.DeskResume
@@ -545,6 +585,230 @@ func TestWhatTheModelGets(t *testing.T) {
 	}
 }
 
+// goOn lets agents go on by themselves. Far is on already then, because the app
+// connects again when that changes, and an answer can come in between.
+func (c *deskCase) goOn() {
+	c.t.Helper()
+	c.a.keep(func(x *Config) { x.Far = true })
+	if err := c.a.SetMode(wire.ModeAuto); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// deskRuns asks for programs one after the other, and counts the questions.
+type deskRuns struct {
+	*deskCase
+	asked int
+}
+
+func (r *deskRuns) start(program string) chan result {
+	return r.use(r.id, map[string]any{"do": "start", "program": program, "task": "fill in a field"})
+}
+
+func (r *deskRuns) asks(when, program string, answer map[string]any) {
+	r.t.Helper()
+	r.asked++
+	out := r.start(program)
+	q := r.ask(r.phone, r.id, r.asked)
+	if q.Tool != wire.DeskTool || q.Keep != wire.ThisSession || !strings.EqualFold(q.Text, program) {
+		r.t.Errorf("%s: %+v", when, q)
+	}
+	answer["id"] = q.ID
+	if code, text := r.do(r.phone, "POST", "/api/sessions/"+r.id+"/answer", answer, nil); code != 204 {
+		r.t.Fatal(when, code, text)
+	}
+	if got := get(r.t, out); got.ok != answer["ok"] {
+		r.t.Fatalf("%s: %+v", when, got)
+	}
+}
+
+func (r *deskRuns) goesOn(when, program string) {
+	r.t.Helper()
+	if got := get(r.t, r.start(program)); !got.ok || r.count(wire.Ask) != r.asked {
+		r.t.Fatalf("%s: %+v, %d questions", when, got, r.count(wire.Ask))
+	}
+}
+
+func (r *deskRuns) over() {
+	r.t.Helper()
+	eventually(r.t, "it closed", func() bool { return r.m.running() == 0 })
+}
+
+func (r *deskRuns) ends() {
+	r.t.Helper()
+	r.a.notice(r.id, wire.Event{Kind: wire.Done})
+	r.over()
+}
+
+func (r *deskRuns) let(session, account string, p desk.Program) bool {
+	_, ok := r.a.desks.let(session, account, p, r.m.Now())
+	return ok
+}
+
+func answerRefuse() map[string]any { return map[string]any{"ok": false} }
+func answerRun() map[string]any    { return map[string]any{"ok": true, "minutes": 10} }
+func answerRest() map[string]any   { return map[string]any{"ok": true, "keep": wire.ThisSession} }
+
+// TestHoursForAProgram: they count over the runs, for that program, and not a
+// minute longer.
+func TestHoursForAProgram(t *testing.T) {
+	c := newDesk(t)
+	notes := c.m.window(0).Program
+	r := &deskRuns{deskCase: c}
+	start, asks, goesOn, over, ends, let := r.start, r.asks, r.goesOn, r.over, r.ends, r.let
+	later := func(d time.Duration) { c.m.set(func() { c.m.later = d }) }
+
+	asks("for two hours", "notes", map[string]any{"ok": true, "keep": wire.ThisSession, "minutes": 120})
+	ends()
+	goesOn("within the hours", "notes")
+	later(31 * time.Minute)
+	if got := c.act(click(5, 5)); got.ok {
+		t.Errorf("one task goes on for more than 30 minutes: %+v", got)
+	}
+	over()
+	later(110 * time.Minute)
+	goesOn("near the end", "notes")
+	if x := c.a.desks.of(c.id); x == nil || x.until.Sub(c.m.Now()) > 10*time.Minute {
+		t.Error("the last task goes on after the hours")
+	}
+	ends()
+	asks("another program within the hours", "mail", answerRefuse())
+	later(121 * time.Minute)
+	if let(c.id, "c", notes) {
+		t.Error("it counts after the hours")
+	}
+	asks("after the hours", "notes", answerRefuse())
+	later(0)
+	c.a.desks.forget(c.id)
+	r.asked++
+	odd := start("notes")
+	id := c.ask(c.phone, c.id, r.asked).ID
+	for _, answer := range []map[string]any{{"keep": wire.ThisSession, "minutes": 90}, {"keep": wire.ThisSession, "minutes": 25 * 60}, {"keep": wire.ThisSession, "minutes": -60}, {"keep": wire.ThisSession, "minutes": 10}, {"minutes": 120}} {
+		answer["id"], answer["ok"] = id, true
+		if code, _ := c.do(c.phone, "POST", "/api/sessions/"+c.id+"/answer", answer, nil); code != 400 {
+			t.Errorf("%v: %d", answer, code)
+		}
+	}
+	// The window goes past the server, so the app looks at it too.
+	if code := atHandler(c.win, "POST", "/api/sessions/"+c.id+"/answer", map[string]any{"id": id, "ok": true, "keep": wire.ThisSession, "minutes": 25 * 60}); code != 204 {
+		t.Fatalf("in the window: %d", code)
+	}
+	if got := get(t, odd); !got.ok || let(c.id, "c", notes) {
+		t.Errorf("a time that is no choice counts for more than one run: %+v", got)
+	}
+	ends()
+}
+
+// TestAYesForTheRestOfTheSession: only a person who chooses that gives it, for
+// one program. This tries to use it where it should not count.
+func TestAYesForTheRestOfTheSession(t *testing.T) {
+	c := newDesk(t)
+	notes, mail := c.m.window(0).Program, c.m.window(1).Program
+	r := &deskRuns{deskCase: c}
+	start, asks, goesOn, over, ends, let := r.start, r.asks, r.goesOn, r.over, r.ends, r.let
+	asks("at first", "notes", answerRefuse())
+	asks("after a no", "notes", answerRun())
+	ends()
+	asks("after a yes for one run", "notes", map[string]any{"ok": true}) // without a word about how long
+	ends()
+	if let(c.id, "c", notes) {
+		t.Fatal("a yes for one run counts for the session")
+	}
+	asks("in the next run", "notes", answerRest())
+	asks("another program", "mail", answerRun())
+	ends()
+	asks("another program in the next run", "mail", answerRefuse())
+	if got := c.act(click(5, 5)); got.ok {
+		t.Errorf("a step without start: %+v", got)
+	}
+	goesOn("in a later turn", "notes")
+	c.m.set(func() { c.m.later = 31 * time.Minute })
+	if got := c.act(click(5, 5)); got.ok {
+		t.Errorf("after the time: %+v", got)
+	}
+	c.m.set(func() { c.m.later = 0 })
+	over()
+	goesOn("after the time", "notes")
+	for _, name := range []string{"Workmate", "cmd", "Prompt"} {
+		if got := get(t, start(name)); got.ok {
+			t.Errorf("%s was started", name)
+		}
+	}
+
+	// It is of this session and this account.
+	get(t, c.use(c.id, map[string]any{"do": "stop"}))
+	over()
+	other := c.session(c.phone, c.a, c.dir, "c")
+	out := c.use(other, map[string]any{"do": "start", "program": "notes", "task": "x"})
+	q := c.ask(c.phone, other, 1)
+	c.answer(c.phone, other, q.ID, false)
+	if got := get(t, out); got.ok || let(c.id, "o", notes) || let(other, "c", notes) || let(c.id, "c", mail) {
+		t.Errorf("another one has it too: %+v", got)
+	}
+
+	for _, x := range []struct {
+		name string
+		do   func()
+	}{
+		{"Stop on the page", func() { c.press(c.id, wire.DeskStop) }},
+		{"Stop of the session", func() { c.a.deskTurn(c.id, true) }},
+		{"the switch", func() { c.a.SetDesk(false); c.a.SetDesk(true) }},
+		{"never", func() { c.right("c", wire.No); c.right("c", wire.Asks) }},
+		{"Escape twice between two steps", func() {
+			c.m.set(func() { c.m.state = desk.Stopped })
+			eventually(t, "it ended", func() bool { return c.a.desks.of(c.id) == nil })
+		}},
+		{"Escape twice and the end of the turn", func() {
+			c.m.set(func() { c.m.state = desk.Stopped })
+			c.a.notice(c.id, wire.Event{Kind: wire.Done})
+		}},
+		{"Escape twice and stop", func() {
+			c.m.set(func() { c.m.state = desk.Stopped })
+			get(t, c.use(c.id, map[string]any{"do": "stop"}))
+		}},
+	} {
+		goesOn("before "+x.name, "notes")
+		x.do()
+		over()
+		asks("after "+x.name, "notes", answerRest())
+	}
+	c.a.deskTurn(c.id, true)
+	over()
+
+	// In the window of the computer it can be chosen too, but never for good.
+	r.asked++
+	out = start("notes")
+	q = c.ask(c.phone, c.id, r.asked)
+	if code := atHandler(c.win, "POST", "/api/sessions/"+c.id+"/answer", map[string]any{"id": q.ID, "ok": true, "keep": wire.Always}); code != 409 {
+		t.Errorf("for good: %d", code)
+	}
+	if code := atHandler(c.win, "POST", "/api/sessions/"+c.id+"/answer", map[string]any{"id": q.ID, "ok": true, "keep": wire.ThisSession}); code != 204 {
+		t.Fatalf("in the window: %d", code)
+	}
+	if got := get(t, out); !got.ok || !let(c.id, "c", notes) || len(c.a.works.get(c.id).Allow) != 0 {
+		t.Errorf("in the window: %+v", got)
+	}
+	c.a.deskTurn(c.id, true)
+	over()
+
+	// A yes that comes when the turn is over is none for the session either.
+	r.asked++
+	late := start("notes")
+	q = c.ask(c.phone, c.id, r.asked)
+	c.a.notice(c.id, wire.Event{Kind: wire.Done})
+	c.a.answeredFor(c.id, q.ID, true, false, 0, wire.ThisSession)
+	if got := get(t, late); got.ok || let(c.id, "c", notes) {
+		t.Errorf("a late yes: %+v", got)
+	}
+
+	asks("before a restart", "notes", answerRest())
+	c.again()
+	if code, text := c.do(c.phone, "POST", "/api/sessions/"+c.id+"/messages", map[string]string{"text": "and the next field"}, nil); code != 204 {
+		t.Fatal(code, text)
+	}
+	c.needsYes(r.asked + 1)
+}
+
 func TestAutoModeStillAsksForTheDesktop(t *testing.T) {
 	c := newDesk(t)
 	if err := c.a.Change("me", true, true, wire.Change{Folder: c.dir, Account: "c", What: wire.Always, Allow: "auto", To: wire.Yes}); err != nil {
@@ -559,6 +823,8 @@ func TestAutoModeStillAsksForTheDesktop(t *testing.T) {
 		t.Fatal("it is not in auto mode")
 	}
 	c.begin(1, 10) // waits for the question
+	c.a.notice(c.id, wire.Event{Kind: wire.Done})
+	c.begin(2, 10) // and again for the next run
 }
 
 // again stops the app and starts it on the same folder.
@@ -628,7 +894,7 @@ func TestARestartEndsATask(t *testing.T) {
 	if code, _ := c.do(c.phone, "POST", "/api/sessions/"+c.id+"/answer", map[string]any{"id": old.ID, "ok": true, "minutes": 30}, nil); code == 204 {
 		t.Errorf("the old question again: %d", code)
 	}
-	if c.a.answeredFor(c.id, old.ID, true, false, 30) {
+	if c.a.answeredFor(c.id, old.ID, true, false, 30, "") {
 		t.Error("the old yes counts in the new app")
 	}
 	c.needsYes(2)
@@ -707,7 +973,7 @@ func TestNoStepThatCannotBeWrittenDown(t *testing.T) {
 }
 
 // TestNoRuleForFewerQuestionsLetsATaskStart: all that a person can switch on,
-// and a yes that is kept, do not count for the desktop.
+// and a yes for a kind of thing, are no yes for the desktop.
 func TestNoRuleForFewerQuestionsLetsATaskStart(t *testing.T) {
 	c := newDesk(t)
 	for _, k := range []string{kinds.Auto, kinds.Any, "tool mcp__workmate__" + deskTool.Name, "tool " + deskTool.Name} {
@@ -742,9 +1008,7 @@ func TestNoRuleForFewerQuestionsLetsATaskStart(t *testing.T) {
 	}
 	for number := 1; number <= 4; number++ { // no yes is kept for the next one
 		if number == 3 { // the setting of the computer gives no more than those
-			if err := c.a.SetMode(wire.ModeAuto); err != nil {
-				t.Fatal(err)
-			}
+			c.goOn()
 			if w := c.a.works.get(c.id); c.a.mode() != wire.ModeAuto || !c.a.Config().Chosen || !c.a.free(w) {
 				t.Fatal("agents do not go on by themselves")
 			}
@@ -760,7 +1024,7 @@ func TestNoRuleForFewerQuestionsLetsATaskStart(t *testing.T) {
 		if code := atHandler(c.win, "POST", "/api/sessions/"+c.id+"/answer", map[string]any{"id": q.ID, "ok": true, "keep": wire.Always}); code != 409 {
 			t.Errorf("a yes for always: %d", code)
 		}
-		if code, text := c.do(c.phone, "POST", "/api/sessions/"+c.id+"/answer", map[string]any{"id": q.ID, "ok": true, "keep": wire.ThisSession}, nil); code != 204 {
+		if code, text := c.do(c.phone, "POST", "/api/sessions/"+c.id+"/answer", map[string]any{"id": q.ID, "ok": true}, nil); code != 204 {
 			t.Fatal(code, text)
 		}
 		if got := get(t, out); !got.ok {
@@ -773,13 +1037,17 @@ func TestNoRuleForFewerQuestionsLetsATaskStart(t *testing.T) {
 	if n := len(c.m.done()); n != 0 {
 		t.Errorf("%d steps", n)
 	}
-	// The setting lets every account work everywhere, but none use the desktop.
+	// The switch counts for each folder and account that may work there.
 	fresh := folder(t, c.home, "fresh")
 	linkDirect(t, c.a, fresh)
-	for _, w := range []work{c.a.works.get(there), {Folder: fresh, Account: "c", Place: wire.Direct}, {Folder: c.dir, Account: "o", Place: wire.Direct}} {
-		if err := c.a.mayDesk(w); err == nil || !strings.Contains(err.Error(), "did not let this account") {
-			t.Errorf("%s in %s: %v", w.Account, w.Folder, err)
-		}
+	if err := c.a.mayDesk(work{Folder: fresh, Account: "c", Place: wire.Direct}); err != nil {
+		t.Errorf("in a new folder: %v", err)
+	}
+	if err := c.a.mayDesk(c.a.works.get(there)); err == nil || !strings.Contains(err.Error(), "did not let this account") {
+		t.Errorf("where the account may not work: %v", err)
+	}
+	if err := c.a.mayDesk(work{Folder: c.dir, Account: "o", Place: wire.Direct}); err == nil || !strings.Contains(err.Error(), "read pictures") {
+		t.Errorf("an own model that nobody ticked: %v", err)
 	}
 	// Who may leave the sandbox gets commands on this computer, not its desktop.
 	w := c.a.works.get(c.id)
@@ -835,7 +1103,7 @@ func TestAYesIsForOneTurn(t *testing.T) {
 	late := c.use(c.id, map[string]any{"do": "start", "program": "notes", "task": "go on"})
 	q := c.ask(c.phone, c.id, 2)
 	c.a.notice(c.id, wire.Event{Kind: wire.Done})
-	c.a.answeredFor(c.id, q.ID, true, false, 30)
+	c.a.answeredFor(c.id, q.ID, true, false, 30, "")
 	if got := get(t, late); got.ok || !strings.Contains(got.text, "The turn ended") {
 		t.Errorf("a late yes: %+v", got)
 	}

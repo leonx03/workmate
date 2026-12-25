@@ -158,6 +158,8 @@ const deskAsk = [['user', {text: 'Fill in the name of the bakery in the form'}],
 const seen = p => p.waitForFunction(() => { const i = document.querySelector('.desk img'); return i && !i.hidden && i.complete && i.naturalWidth });
 const inFull = async p => { await seen(p); await press('Full screen')(p); await p.waitForFunction(() => document.body.classList.contains('desk')) };
 const onlyScreen = async p => { if (await p.locator('#side, #sub, #threads, .cmp, .now, .seg').evaluateAll(l => l.some(e => e.checkVisibility()))) throw new Error('something is beside the picture in full screen') };
+// The same question, with the rest of the session as a choice. An older app does not offer that.
+const deskRest = (talk, name) => talk.map(([kind, more]) => [kind, kind === 'ask' ? {...more, keep: 'session', ...(name && {text: name})} : more]);
 const onDesk = (x, more) => d => { d.app.desk = {here: true, on: true, ...x}; more?.(d) };
 const deskScreen = '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" font-family="sans-serif" font-size="30"><rect width="1920" height="1080" fill="#46707a"/><rect x="120" y="80" width="1200" height="800" fill="#fff"/><rect x="120" y="80" width="1200" height="60" fill="#e4e9ea"/><text x="150" y="122">Text Editor</text><text x="180" y="260">Name</text><rect x="400" y="215" width="700" height="70" fill="#fff" stroke="#999"/></svg>';
 
@@ -1230,7 +1232,7 @@ const states = {
   }},
   'mode-rules-many': {at: 'settings', on: 'window', data: d => { d.app.folders = [...d.app.folders, ...['', '\\one', '\\another-folder-with-a-long-name', '\\two', '\\three'].map(x => ({...clone(rights[2]), path: deep + x}))]; for (const a of [...d.app.accounts]) a.name += ' with a name that is really long'; chooses('auto', true, mixed, onlyPersonal, mixed, mixed, onlyPersonal, boxedOnly, mixed, mixed)(d) }, act: to('Folders with a rule of their own')},
   'mode-desk': {at: 'settings', on: 'window', data: d => { chooses('auto', true, null, f => { f.set = {a1: ['desk'], a2: ['desk']}; f.who.a1.desk = 'ask' })(d); d.app.desk = {here: true, on: true} }, act: async p => {
-    await p.getByText('The desktop asks for each task.', {exact: false}).first().waitFor(); await p.getByText(/the desktop: never for .+; the desktop: asks for each task for personal/).waitFor();
+    await p.getByText('The desktop asks for each task.', {exact: false}).first().waitFor(); await p.getByText(/the desktop: never for .+; the desktop: asks first for personal/).waitFor();
     await to('Folders with a rule of their own')(p);
   }},
   'mode-desk-sandbox': {at: 'settings', on: 'window', data: d => { chooses('sandbox', true, null, onlyPersonal)(d); d.app.desk = {here: true, on: true} }, act: to('Now no session can')},
@@ -1345,6 +1347,14 @@ const states = {
   'preview-asks': {at: 's/s1', data: pages, talk: [...asks(), ...sharing.slice(1)], act: opened},
   'preview-gone': {at: 's/s2', act: async p => { await p.evaluate(() => go('s/s2?page/webshop/gone.html')); await p.getByText('not there any more').waitFor() }},
   'settings-files-empty': {at: 'settings', act: to('Shared files')},
+  'desk-ask-session': {at: 's/s3', data: d => { onDesk()(d); d.state.sessions[2].state = 'asking' }, talk: deskRest(deskAsk), act: async p => { await p.getByRole('button', {name: 'Approve for 10 minutes'}).waitFor(); await p.getByRole('button', {name: 'Approve for the rest of this session'}).waitFor() }},
+  'desk-ask-hours': {at: 's/s3', data: d => { onDesk()(d); d.state.sessions[2].state = 'asking' }, talk: deskRest(deskAsk), act: async p => {
+    const n = p.getByLabel('Hours'); await n.fill('30'); if (await p.getByRole('button', {name: 'Choose 1 to 24 hours'}).isEnabled()) throw new Error('30 hours can be approved');
+    await n.fill('5'); await p.getByRole('button', {name: 'Approve for 5 hours'}).waitFor();
+  }},
+  'desk-given-hours': {at: 's/s3', talk: deskRest(deskDone).map(([kind, more]) => [kind, kind === 'answer' ? {...more, minutes: 120, keep: 'session'} : more]), act: async p => { await p.getByText('Text Editor, for 2 hours').waitFor() }},
+  'desk-ask-session-long': {at: 's/s3', data: d => { onDesk()(d); d.state.sessions[2].state = 'asking' }, talk: deskRest(deskAsk, 'A program with a really long name for a title of a window')},
+  'desk-given-session': {at: 's/s3', talk: deskRest(deskDone).map(([kind, more]) => [kind, kind === 'answer' ? {...more, minutes: undefined, keep: 'session'} : more]), act: async p => { await p.getByText('Text Editor, for the rest of this session').waitFor() }},
   'desk-ask': {at: 's/s3', data: d => { onDesk()(d); d.state.sessions[2].state = 'asking' }, talk: deskAsk, act: press('30 minutes')},
   'desk-live': {at: 's/s3', data: using('live'), talk: deskTalk, act: async p => { if (await p.evaluate(() => APP)) { if (await p.locator('.desk img').isVisible() || await p.getByRole('button', {name: 'Full screen'}).count()) throw new Error('the window shows its own screen') } else await seen(p) }},
   'desk-live-far': {at: 's/s7', on: 'window', data: using('live', {}, 's7'), talk: deskTalk, act: async p => { await p.getByText('only shows on a device that may approve').waitFor(); if (await p.locator('.desk img').isVisible() || await p.getByRole('button', {name: 'Full screen'}).count()) throw new Error('a computer that runs agents shows the screen of another') }},

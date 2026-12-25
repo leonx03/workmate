@@ -171,6 +171,14 @@ func Open(opt Options) (*App, error) {
 			return nil, err
 		}
 	}
+	if a.cfg.Desk { // it can be on from a version in which it gave nobody the desktop
+		if now := rights.Fill(a.cfg.Folders, a.setting()); !rights.Same(a.cfg.Folders, now) {
+			a.cfg.Folders = now
+			if err := a.save(); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if a.cfg.Key == "" {
 		a.cfg.Key = store.NewID() + store.NewID()
 		a.cfg.Server = "workmate"
@@ -523,7 +531,7 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		if c.OK && c.Keep == wire.ThisSession {
 			a.allow(c.Session, c.ID, c.Keep)
 		}
-		a.answeredFor(c.Session, c.ID, c.OK, false, c.Minutes)
+		a.answeredFor(c.Session, c.ID, c.OK, false, c.Minutes, c.Keep)
 	case wire.User, wire.Compact:
 		a.held.join(c.Session, id)
 		a.confirm(c.Session, wire.Has+id, false)

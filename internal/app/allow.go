@@ -573,7 +573,7 @@ var errNoKind = errors.New("this question is not open here any more, or it can o
 // allow keeps the kinds of an open question, for the session or for good. The
 // second is only for a person at this computer.
 func (a *App) allow(session, id, keep string) error {
-	if keep == "" {
+	if keep == "" || keep == wire.ThisSession && a.opt.Agent.Offers(session, id) { // who asked keeps that itself
 		return nil
 	}
 	list := a.opt.Agent.KindsOf(session, id)
