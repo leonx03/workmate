@@ -739,7 +739,7 @@ function does(s) {
   return step ? line(step, clock(now.from, true)) : line(n ? many(n, 'subagent') + ' at work' : now ? 'Thinks' : '');
 }
 function jobRow(s, lead) {
-  const g = group(s), now = s.now, live = atWork(s) && !s.queued && now && !(s.state === 'running' && now.ended), mine = threadsOf(s).filter(led), n = mine.filter(waits).length, busy = mine.filter(x => group(x) === 'busy').length, list = s.tasks || [], subs = subsOf(s).length + (now?.more || 0);
+  const g = group(s), now = s.now, live = atWork(s) && !s.queued && !s.parked && now && !(s.state === 'running' && now.ended), mine = threadsOf(s).filter(led), n = mine.filter(waits).length, busy = mine.filter(x => group(x) === 'busy').length, list = s.tasks || [], subs = subsOf(s).length + (now?.more || 0);
   const old = ago(s.updated), off = s.state === 'running' && !computer(s.computer).online;
   return el('button', {class: 'row job', 'data-k': s.id, title: s.title, 'aria-current': String(view === 's/' + s.id), onclick: () => go('s/' + s.id)},
     g === 'archived' ? sign('', 'archived') : s.state !== 'idle' ? s.parked ? sign('off', 'paused for an update') : off ? sign('off', 'computer off') : s.queued ? sign('', 'sent') : begins(s) ? sign('off', 'waits') : sign(s.state, WORD[s.state]) : g === 'human' ? sign('mine', 'waiting for you') : g === 'ci' ? sign('off', 'waiting for CI') : jobOf(s) === 'busy' ? sign('off', 'waits') : sign('idle', 'ready'),

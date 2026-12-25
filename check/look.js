@@ -896,8 +896,9 @@ const states = {
   }},
   // The threads stand on the right, and the second sidebar has the rest of the folder.
   // In a narrow window the folders fold first, then the second sidebar, and the threads last.
-  'crew-parked': {at: 't/s0', on: 'phone', data: d => { crew()(d); parks('s3')(d) }, talk: crewTalk, act: async p => {
-    const some = p.locator('#crew details', {hasText: 'Waiting for agent'}); await some.locator('.row', {hasText: 'paused for an update'}).waitFor();
+  'crew-parked': {at: 't/s0', on: 'phone', data: d => { crew()(d); parks('s3')(d); d.state.sessions.find(s => s.id === 's3').now = ended('Workmate is being updated') }, talk: crewTalk, act: async p => {
+    const row = p.locator('#crew .job', {hasText: 'Paused for an update'}); await row.waitFor();
+    if (await row.locator('.st.running').count()) throw new Error('a paused thread looks busy');
   }},
   'crew-1600': {at: 's/s0', both: true, on: 'window', width: 1600, data: crew('s1', 's3', 's4', 's6'), talk: crewTalk, act: async p => {
     await p.locator('#crew .row', {hasText: 'Look at the slow'}).waitFor(); await p.locator('#in .row', {hasText: 'Write a file'}).waitFor(); await columns(p, 'ABC', '1600 px');
