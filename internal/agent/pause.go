@@ -430,11 +430,7 @@ func (r *run) endWork(id, by string) (Ended, bool) {
 			if t.kind == wire.StepHelper {
 				what = "A helper"
 			}
-			text := t.text
-			if s := p.steps[t.use]; s != nil && s.text != "" && t.kind != wire.StepHelper {
-				text = s.text
-			}
-			told(what, text)
+			told(what, t.text)
 			return x, c.control(map[string]any{"subtype": "stop_task", "task_id": t.id}) == nil
 		}
 	}
@@ -701,6 +697,9 @@ func (c *claude) tasks(subtype string, raw []byte, emit func(wire.Event)) {
 			p.tasks[x.ID] = t
 		}
 		t.use, t.parent = cmp.Or(x.Use, t.use), cmp.Or(x.Parent, t.parent)
+		if s := p.steps[t.use]; s != nil && s.text != "" && t.kind != wire.StepHelper {
+			t.text = s.text // the command says more than what the model calls it
+		}
 		t.behind, t.sign = behind, now
 	}
 	switch subtype {

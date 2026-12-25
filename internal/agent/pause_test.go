@@ -151,7 +151,7 @@ func TestThinkingIsAStepForAWhile(t *testing.T) {
 	x.want("before")
 	x.h.Pause()
 	x.want("it writes", "writing writing-s")
-	x.h.Thinks = time.Nanosecond
+	x.h.Thinks = -1 // also on a coarse clock
 	x.want("it only thinks")
 	x.h.Thinks = time.Hour
 	x.r.now.compact = true
@@ -359,7 +359,7 @@ func TestAHelperInsideAHelper(t *testing.T) {
 		`{"type":"system","subtype":"task_started","task_id":"b","tool_use_id":"2","task_type":"local_agent","description":"look","is_backgrounded":false,"spawn_depth":2,"parent_task_id":"a"}`,
 		by(hooked("3", "Bash", makeIt), "b"), by(mayI("3", "Bash", makeIt), "b"))
 	x.want("all of it is one piece of long work", "helper a")
-	x.h.Thinks = time.Nanosecond
+	x.h.Thinks = -1 // also on a coarse clock
 	x.h.Pause()
 	x.says(`{"type":"system","subtype":"task_updated","task_id":"b","patch":{"status":"completed"}}`, `{"type":"system","subtype":"task_notification","task_id":"b","tool_use_id":"2","status":"completed"}`)
 	x.want("the outer one goes on", "helper a")
