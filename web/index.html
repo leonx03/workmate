@@ -88,7 +88,7 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 .ask .because{margin:6px 0 0;overflow-wrap:anywhere}
 .ask pre{background:var(--on);color:#e8f2ef;padding:8px 10px;margin:8px 0;font:inherit;font-size:13px;white-space:pre-wrap;max-height:45vh;overflow-y:auto}
 .ask pre.first{max-height:30vh}
-.later{border-top:1.5px solid var(--on);margin-top:14px;padding-top:10px}.later p{margin:0 0 6px}.later ul{margin:0 0 6px;padding-left:20px;overflow-wrap:anywhere}.later .sm{margin-top:8px}.later .b{overflow-wrap:anywhere}.mode p{margin:8px 0 12px}
+.later{border-top:1.5px solid var(--on);margin-top:14px;padding-top:10px}.later p{margin:0 0 6px}.later ul{margin:0 0 6px;padding-left:20px;overflow-wrap:anywhere}.later .sm{margin-top:8px}.later .b{overflow-wrap:anywhere}.hours{display:inline-flex;align-items:center;gap:8px}.ask .hours input{width:5em;height:44px;margin:0;padding:0 10px;background:none;color:inherit;border:1.5px solid var(--on)}.mode p{margin:8px 0 12px}
 .ops{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.ops[hidden]{display:none}.halt{overflow-wrap:anywhere}.halt b{font-weight:inherit}.halt p{margin:4px 0 0}.ask .b{border-color:var(--on)}.ask .b.main{background:var(--on);color:#fff}
 .odd{background:var(--hot);color:var(--on)}
 .cmp{display:flex;flex-wrap:wrap;align-items:flex-end;margin:0 var(--edge) 14px;border:1.5px solid var(--line);flex:none}
@@ -1172,14 +1172,14 @@ function step(e) {
     d.close = a => {
       const word = a.ok ? rest ? 'Approved' : {session: 'Approved for this session', always: 'Approved for good'}[a.keep] || 'Approved' : a.by === 'cancelled' ? 'Not needed' : 'Refused';
       // A yes to a program gives more than one step, so it is never folded away.
-      d.className = e.tool === 'Desk' && a.ok ? 'ln given' : 'ln'; d.replaceChildren(...folded(word, (e.tool === 'Desk' ? e.text + (rest && a.ok && a.keep === 'session' ? ', for the rest of this session' : a.minutes ? `, ${a.minutes} minutes` : '') : other ? text : e.computer ? `${where = computer(e.computer).name}: ${e.text}` : name) + (a.by && a.by !== 'cancelled' ? ' · ' + a.by : ''), '', other ? e.tool + '\n' : '', ...honest((e.why ? 'Why it asked: ' + e.why + '\n\n' : '') + (e.detail || e.text || ''))));
+      d.className = e.tool === 'Desk' && a.ok ? 'ln given' : 'ln'; d.replaceChildren(...folded(word, (e.tool === 'Desk' ? e.text + (rest && a.ok && a.keep === 'session' ? a.minutes ? `, for ${many(a.minutes / 60, 'hour')}` : ', for the rest of this session' : a.minutes ? `, ${a.minutes} minutes` : '') : other ? text : e.computer ? `${where = computer(e.computer).name}: ${e.text}` : name) + (a.by && a.by !== 'cancelled' ? ' · ' + a.by : ''), '', other ? e.tool + '\n' : '', ...honest((e.why ? 'Why it asked: ' + e.why + '\n\n' : '') + (e.detail || e.text || ''))));
     };
     // The names, and who this is, can come in after the question or its answer.
     const again = () => { const a = ses.answers.get(e.id); if (a && e.computer && where !== computer(e.computer).name) d.close(a); return a };
     ses.asks.set(e.id, d);
     if (known) { d.close(known); d.fill = again; return d }
-    const desk = e.tool === 'Desk'; let minutes = 10;
-    const give = (ok, keep) => ev => attempt(() => call('POST', `/api/sessions/${ses.id}/answer`, {id: e.id, ok, keep, ...(desk && ok && !keep && {minutes})}), ev.currentTarget);
+    const desk = e.tool === 'Desk'; let minutes = 10, hours = 2;
+    const give = (ok, keep, long) => ev => attempt(() => call('POST', `/api/sessions/${ses.id}/answer`, {id: e.id, ok, keep, ...(desk && ok && !keep && {minutes}), ...(long && {minutes: hours * 60})}), ev.currentTarget);
     // What the same yes can count for later. More than this session is only
     // given at the computer itself.
     const later = () => {
@@ -1208,7 +1208,12 @@ function step(e) {
         only ? el('p', {}, 'This gives more rights, so it can only be approved in the Workmate window on that computer.') : '',
         held && !elsewhere ? '' : only && me.mayApprove ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: give(false)}, 'Refuse')) : only ? '' : elsewhere ? el('p', {}, `Answer this on a phone, or in the Workmate window on ${far}.`) : me.mayApprove || APP ? el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: give(true)}, desk ? `Approve for ${minutes} minutes` : 'Approve'), el('button', {class: 'b', onclick: give(false)}, 'Refuse'))
           : el('p', {}, 'Answer this on a phone or in the Workmate window of that computer.'), !only && !elsewhere && !held && (me.mayApprove || APP) ? desk ? el('div', {class: 'ops', role: 'group', 'aria-label': 'For how long'}, ...[10, 30].map(m => el('button', {class: 'b', 'aria-pressed': String(m === minutes), onclick: () => { minutes = m; d.fill() }}, m + ' minutes'))) : later() : '',
-          rest && !only && !elsewhere && !held && (me.mayApprove || APP) ? el('div', {class: 'later'}, el('p', {}, `Or do not ask again for ${e.text} in this session. That also counts in later turns, when you do not look, until you stop it or Workmate restarts.`), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: give(true, 'session')}, 'Approve for the rest of this session'))) : '');
+          rest && !only && !elsewhere && !held && (me.mayApprove || APP) ? el('div', {class: 'later'}, el('p', {}, `Or do not ask again for ${e.text} in this session. That also counts in later turns, when you do not look, until you stop it or Workmate restarts.`),
+            el('div', {class: 'ops'}, el('label', {class: 'hours'}, 'Hours ', el('input', {type: 'number', min: 1, max: 24, step: 1, value: hours, inputmode: 'numeric', oninput: x => {
+              const n = Number(x.target.value), ok = Number.isInteger(n) && n >= 1 && n <= 24, b = d.querySelector('.long'); if (ok) hours = n;
+              b.disabled = !ok; b.textContent = ok ? `Approve for ${many(n, 'hour')}` : 'Choose 1 to 24 hours' }})),
+              el('button', {class: 'b long', onclick: give(true, 'session', true)}, `Approve for ${many(hours, 'hour')}`)),
+            el('div', {class: 'ops'}, el('button', {class: 'b', onclick: give(true, 'session')}, 'Approve for the rest of this session'))) : '');
     }; d.fill();
     return d;
   }
@@ -2132,7 +2137,7 @@ function folderCard(f, list, change, all, nested, page) {
       ...repos, ...lands,
       list.length ? el('p', {class: 'dim sm'}, 'Who may work here. "Ask first" asks you once in each session.') : '', ...list.map(who),
       f.direct && list.length ? el('p', {class: 'dim sm'}, 'Directly on the computer every command asks, also with "Yes", for an account without auto mode.') : '',
-      all && app.desk?.here && list.length ? el('p', {class: 'dim sm'}, !f.direct ? 'The desktop can only be used by sessions directly on the computer.' : app.desk.on ? 'The desktop asks for each task: one program, for 10 or 30 minutes, or for the rest of the session if you choose that. Never keeps an account from it.' : 'The desktop is switched off for now, under This computer.') : '',
+      all && app.desk?.here && list.length ? el('p', {class: 'dim sm'}, !f.direct ? 'The desktop can only be used by sessions directly on the computer.' : app.desk.on ? 'The desktop asks for each task: one program, for 10 or 30 minutes, or for some hours or the rest of the session if you choose that. Never keeps an account from it.' : 'The desktop is switched off for now, under This computer.') : '',
       change ? el('div', {class: 'ops'}, f.root ? '' : nested ? all ? el('button', {class: 'b', onclick: sure(`Remove the own rules of ${f.path}? Then those of the folder around it count.`, () => app.folders.filter(x => x.path !== f.path), change(f.path, '', 'link', 'no'))}, 'Remove own rules') : ''
           : el('button', {class: 'b', onclick: e => confirm(`Unlink ${f.path}? The files stay.`) && change(f.path, '', 'link', 'no')(e)}, 'Unlink')) : ''));
   d.open = unfolded.has(f.path);

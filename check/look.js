@@ -1348,6 +1348,11 @@ const states = {
   'preview-gone': {at: 's/s2', act: async p => { await p.evaluate(() => go('s/s2?page/webshop/gone.html')); await p.getByText('not there any more').waitFor() }},
   'settings-files-empty': {at: 'settings', act: to('Shared files')},
   'desk-ask-session': {at: 's/s3', data: d => { onDesk()(d); d.state.sessions[2].state = 'asking' }, talk: deskRest(deskAsk), act: async p => { await p.getByRole('button', {name: 'Approve for 10 minutes'}).waitFor(); await p.getByRole('button', {name: 'Approve for the rest of this session'}).waitFor() }},
+  'desk-ask-hours': {at: 's/s3', data: d => { onDesk()(d); d.state.sessions[2].state = 'asking' }, talk: deskRest(deskAsk), act: async p => {
+    const n = p.getByLabel('Hours'); await n.fill('30'); if (await p.getByRole('button', {name: 'Choose 1 to 24 hours'}).isEnabled()) throw new Error('30 hours can be approved');
+    await n.fill('5'); await p.getByRole('button', {name: 'Approve for 5 hours'}).waitFor();
+  }},
+  'desk-given-hours': {at: 's/s3', talk: deskRest(deskDone).map(([kind, more]) => [kind, kind === 'answer' ? {...more, minutes: 120, keep: 'session'} : more]), act: async p => { await p.getByText('Text Editor, for 2 hours').waitFor() }},
   'desk-ask-session-long': {at: 's/s3', data: d => { onDesk()(d); d.state.sessions[2].state = 'asking' }, talk: deskRest(deskAsk, 'A program with a really long name for a title of a window')},
   'desk-given-session': {at: 's/s3', talk: deskRest(deskDone).map(([kind, more]) => [kind, kind === 'answer' ? {...more, minutes: undefined, keep: 'session'} : more]), act: async p => { await p.getByText('Text Editor, for the rest of this session').waitFor() }},
   'desk-ask': {at: 's/s3', data: d => { onDesk()(d); d.state.sessions[2].state = 'asking' }, talk: deskAsk, act: press('30 minutes')},

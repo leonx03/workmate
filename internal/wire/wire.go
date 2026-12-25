@@ -417,6 +417,10 @@ const (
 // DeskTimes are the minutes that a person can approve.
 var DeskTimes = []int{10, 30}
 
+// DeskHours reports whether minutes are whole hours that a person can approve a
+// program for in a session, over its turns.
+func DeskHours(minutes int) bool { return minutes >= 60 && minutes <= 24*60 && minutes%60 == 0 }
+
 // Desktop is how a session uses the desktop of its computer. The server keeps
 // it in memory only, with the last picture.
 type Desktop struct {
