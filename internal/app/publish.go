@@ -22,6 +22,8 @@ type sends struct {
 	mu    sync.Mutex
 	all   map[string]sending
 	inner map[string][]string // the folders in it that were not unlinked before
+	was   map[string][]string // all that was unlinked when it began
+	late  map[string]string   // what somebody unlinked since then
 
 	pending sync.WaitGroup
 }
@@ -104,10 +106,16 @@ func (a *App) claim(path string, s sending) error {
 		}
 	}
 	if a.sends.all == nil {
-		a.sends.all, a.sends.inner = map[string]sending{}, map[string][]string{}
+		a.sends.all, a.sends.inner, a.sends.was, a.sends.late = map[string]sending{}, map[string][]string{}, map[string][]string{}, map[string]string{}
 	}
 	s.Busy = true
-	a.sends.all[path] = s
+	a.sends.all[path], a.sends.was[path] = s, nil
+	for _, f := range a.Config().Folders {
+		if f.Local {
+			a.sends.was[path] = append(a.sends.was[path], f.Path)
+		}
+	}
+	delete(a.sends.late, path)
 	return nil
 }
 
@@ -208,10 +216,63 @@ func (a *App) pointTo(ctx context.Context, path, repo, url string, heads map[str
 	return git.Point(ctx, path, url, heads, head)
 }
 
+// unlinks hears what somebody unlinks, also if that changes nothing because it
+// is closed for the sending already. The caller holds a.setup.
+func (a *App) unlinks(changes []wire.Change) {
+	a.sends.mu.Lock()
+	defer a.sends.mu.Unlock()
+	for _, c := range changes {
+		if c.What != wire.Local || c.To != wire.Yes {
+			continue
+		}
+		for p, s := range a.sends.all {
+			if s.Busy && (within(p, c.Folder) || within(c.Folder, p)) {
+				a.sends.late[p] = c.Folder
+			}
+		}
+		for p, in := range a.sends.inner {
+			a.sends.inner[p] = slices.DeleteFunc(slices.Clone(in), func(x string) bool { return within(c.Folder, x) })
+		}
+	}
+}
+
+// stillOpen says so if somebody unlinked a folder that is on its way, or one in
+// or around it, since that began. That counts, and all of it stays closed. The
+// caller holds a.setup.
+func (a *App) stillOpen(path string) error {
+	list := a.Config().Folders
+	a.sends.mu.Lock()
+	defer a.sends.mu.Unlock()
+	which := a.sends.late[path]
+	for _, f := range list {
+		if which == "" && f.Local && f.Path != path && (within(f.Path, path) || within(path, f.Path)) && !slices.Contains(a.sends.was[path], f.Path) && !slices.Contains(a.sends.inner[path], f.Path) {
+			which = f.Path
+		}
+	}
+	if which == "" {
+		return nil
+	}
+	delete(a.sends.inner, path)
+	return errors.New(which + " was unlinked in the meantime, so this folder stays unlinked too")
+}
+
+// maySend is stillOpen for before something goes.
+func (a *App) maySend(path string) error {
+	a.setup.Lock()
+	defer a.setup.Unlock()
+	if err := a.stillOpen(path); err != nil {
+		return errors.New(err.Error() + ". Nothing was sent.")
+	}
+	return nil
+}
+
 // closeFor gives a folder rules of its own that keep it away from GitHub, and all
 // that is in it. Whatever breaks off after this, no session can push from there.
 func (a *App) closeFor(path string) error {
-	list, open := a.Config().Folders, []string{}
+	a.setup.Lock()
+	defer a.setup.Unlock()
+	cfg := a.Config()
+	list, open := cfg.Folders, []string{}
 	for _, f := range list {
 		if f.Path != path && within(path, f.Path) && !f.Local {
 			open = append(open, f.Path)
@@ -224,20 +285,37 @@ func (a *App) closeFor(path string) error {
 		}
 	}
 	a.sends.mu.Unlock()
-	if f := rights.Find(list, path); f != nil && f.Local && len(open) == 0 {
+	f, changes := rights.Find(list, path), []wire.Change{}
+	if f != nil && f.Local && len(open) == 0 {
 		return nil
+	} else if f == nil {
+		if err := a.workable(path); err != nil {
+			return err
+		}
+		changes = append(changes, wire.Change{Folder: path, What: wire.Link, To: wire.Yes})
 	}
-	return a.ChangeHere(wire.Change{Folder: path, What: wire.Local, To: wire.Yes})
+	now, text, _, err := a.planned(append(changes, wire.Change{Folder: path, What: wire.Local, To: wire.Yes}), true)
+	if err == nil {
+		err = a.mayLeave(now)
+	}
+	if err != nil {
+		return err
+	}
+	return a.replace(cfg.Name, "", now, text)
 }
 
 // openFor is the last step: the folder is linked, and the ones in it that were
-// closed for this are as they were.
+// closed for this are as they were. It looks and opens in one go, so nobody can
+// unlink something in between.
 func (a *App) openFor(path, text string) error {
+	a.setup.Lock()
+	defer a.setup.Unlock()
+	if err := a.stillOpen(path); err != nil {
+		return errors.New(text + ". But " + err.Error() + ". If it may be linked, link it again.")
+	}
 	a.sends.mu.Lock()
 	inner := slices.Clone(a.sends.inner[path])
 	a.sends.mu.Unlock()
-	a.setup.Lock()
-	defer a.setup.Unlock()
 	cfg := a.Config()
 	changes := []wire.Change{}
 	if rights.Find(cfg.Folders, path) == nil {
@@ -424,6 +502,9 @@ func (a *App) sendIt(ctx context.Context, q Publish, repo string, there bool, g 
 		}
 	}
 	a.sendSays(q.Path, func(s *sending) { s.Step, s.Mark = stepCreate, git.MarkOf(branch, commit) })
+	if err := a.maySend(q.Path); err != nil {
+		return err
+	}
 	if !there {
 		_, err := a.opt.GitHub.Create(ctx, q.Owner, q.Name, !q.Public)
 		switch {
@@ -444,6 +525,9 @@ func (a *App) sendIt(ctx context.Context, q Publish, repo string, there bool, g 
 	}
 	// Without a branch of it that is known here, it counts as not sent.
 	if err := point(nil, ""); err != nil {
+		return err
+	}
+	if err := a.maySend(q.Path); err != nil {
 		return err
 	}
 	a.sendSays(q.Path, func(s *sending) { s.Step = stepSend })

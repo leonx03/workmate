@@ -266,6 +266,7 @@ func (a *App) Change(by string, here, spread bool, changes ...wire.Change) error
 			return err
 		}
 	}
+	a.unlinks(changes)
 	if err := a.replace(by, "", now, text); err != nil {
 		return err
 	}
@@ -892,6 +893,7 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 		return err.Error(), false
 	}
 	old := a.Config().Folders
+	a.unlinks(q.Changes)
 	if err := a.replace("approved in a session", session, now, text); err != nil {
 		return err.Error(), false
 	}

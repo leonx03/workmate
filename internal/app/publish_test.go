@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/github"
@@ -383,6 +384,86 @@ func TestWhatIsUnlinkedInARepositoryStays(t *testing.T) {
 	}
 	if err := a.sendAll(t, q); err != nil || pushes(a, inner) != wire.Yes {
 		t.Error(err)
+	}
+}
+
+// Whoever unlinks something while it is on its way is heard, also after the
+// commits are there: the last step opens nothing then.
+func TestUnlinkedWhileItIsOnItsWay(t *testing.T) {
+	for what, x := range map[string]struct {
+		here  bool
+		which func(root, dir, inner string) string
+	}{
+		"the folder around it, on a phone":         {false, func(root, dir, inner string) string { return root }},
+		"the folder around it, here":               {true, func(root, dir, inner string) string { return root }},
+		"itself, which is closed already":          {false, func(root, dir, inner string) string { return dir }},
+		"a folder in it, which is closed already":  {true, func(root, dir, inner string) string { return inner }},
+		"another folder, so it is linked as usual": {true, func(root, dir, inner string) string { return filepath.Join(root, "other") }},
+	} {
+		for _, when := range []string{"before it is sent", "after that"} {
+			t.Run(what+", "+when, func(t *testing.T) {
+				a, home := newApp(t)
+				m := withMadeUp(t, a, home)
+				root, dir := open(t, a, home)
+				inner := folder(t, dir, "notes")
+				for _, d := range []string{inner, folder(t, root, "other")} {
+					let(t, a, wire.Change{Folder: d, What: wire.Link, To: wire.Yes})
+				}
+				write(t, "x", inner, "x.txt")
+				no := func() {
+					if err := a.Change("phone", x.here, false, wire.Change{Folder: x.which(root, dir, inner), What: wire.Local, To: wire.Yes}); err != nil {
+						t.Error(err)
+					}
+				}
+				into, done := "", make(chan bool)
+				if when == "after that" {
+					// GitHub waits with the commits until the test has the lock that the step
+					// after the sending needs.
+					into = "me/recipes"
+					bare := folder(t, m.web, into+".git")
+					gitIn(t, bare, "init", "-q", "--bare", "-b", "main")
+					write(t, "#!/bin/sh\nwhile [ ! -e go ]; do sleep 0.1; done\n", folder(t, bare, "hooks"), "pre-receive")
+					os.Chmod(filepath.Join(bare, "hooks", "pre-receive"), 0o700)
+					go func() {
+						defer close(done)
+						for end := time.Now().Add(20 * time.Second); a.sendState()[dir].Step != stepSend && time.Now().Before(end); {
+							time.Sleep(time.Millisecond)
+						}
+						defer a.holdClone(dir)()
+						write(t, "", bare, "go")
+						for end := time.Now().Add(20 * time.Second); m.holds(into) == "" && time.Now().Before(end); {
+							time.Sleep(20 * time.Millisecond)
+						}
+						no()
+					}()
+				} else {
+					close(done)
+					m.before = func(what string) {
+						if strings.HasPrefix(what, "POST") {
+							no()
+						}
+					}
+				}
+				s := see(t, a, dir, into)
+				err := a.sendAll(t, Publish{Path: dir, Owner: "me", Name: "recipes", Into: into, Mark: s.Mark, Take: ticks(s)})
+				<-done
+				if strings.HasPrefix(what, "another") {
+					if err != nil || pushes(a, dir) != wire.Yes || pushes(a, inner) != wire.Yes {
+						t.Error(err)
+					}
+					return
+				}
+				if err == nil || !strings.Contains(err.Error(), "was unlinked in the meantime") || !shutFor(a, dir, inner) {
+					t.Errorf("it opened: %v", err)
+				}
+				if sent := m.holds("me/recipes") != ""; sent != (when == "after that") {
+					t.Errorf("sent: %v", sent)
+				}
+				if len(a.sends.inner[dir]) > 0 {
+					t.Error("the next time would open a folder that somebody unlinked")
+				}
+			})
+		}
 	}
 }
 
