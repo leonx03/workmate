@@ -3,6 +3,7 @@ package rights
 import (
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/leonx03/workmate/internal/wire"
@@ -190,8 +191,8 @@ func TestTakingOwnRulesAwayCanGiveMore(t *testing.T) {
 	}
 }
 
-// Whatever the rules are: unlinking gives nobody more, changes no other folder,
-// and can be turned around.
+// Whatever the rules are: unlinking gives nobody more, changes no other folder
+// but that those in it are unlinked too, and can be turned around.
 func TestUnlinkingGivesNobodyMore(t *testing.T) {
 	r := rand.New(rand.NewPCG(3, 4))
 	fresh, had := 0, 0
@@ -210,17 +211,21 @@ func TestUnlinkingGivesNobodyMore(t *testing.T) {
 		path := []string{"/w/new", "/w/a", "/w/a/b/new", "/y"}[r.IntN(4)]
 		now := Shut(was, path, s)
 		if Around(was, path) == nil {
+			shutIn(was, path)
 			if !Same(was, now) {
 				t.Fatalf("%d: a folder that is not linked got rules", i)
 			}
 			continue
 		}
 		old, f := Find(was, path), Find(now, path)
-		if f == nil || !Local(now, path) || Wider(was, now) || !Same(Fill(now, s), now) {
+		open := func(f wire.Folder) bool { return within(path, f.Path) && !f.Local }
+		if f == nil || slices.ContainsFunc(now, open) || Wider(was, now) || !Same(Fill(now, s), now) {
 			t.Fatalf("%d: %s\n%s\n%s", i, path, shown(was), shown(now))
 		}
 		others := func(list []wire.Folder) []wire.Folder {
-			return slices.DeleteFunc(Clone(list), func(f wire.Folder) bool { return f.Path == path })
+			list = slices.DeleteFunc(Clone(list), func(f wire.Folder) bool { return f.Path == path })
+			shutIn(list, path)
+			return list
 		}
 		// A right that it keeps on ask counts for the folders in it too.
 		if !Same(others(was), others(now)) && (old != nil || f.Set == nil) || !Same(now, Shut(now, path, s)) {
@@ -228,7 +233,8 @@ func TestUnlinkingGivesNobodyMore(t *testing.T) {
 		}
 		if old == nil {
 			fresh++
-			if back := Open(now, path, s); !Same(back, was) {
+			// What is in it stays unlinked.
+			if back := Open(now, path, s); !Same(back, others(was)) {
 				t.Fatalf("%d: linked again it is not as it was\n%s\n%s", i, shown(was), shown(back))
 			}
 		} else if back := Find(Open(now, path, s), path); !old.Local {
@@ -256,3 +262,5 @@ func TestDescribeUnlinking(t *testing.T) {
 		}
 	}
 }
+
+func within(up, path string) bool { return path == up || strings.HasPrefix(path, up+"/") }

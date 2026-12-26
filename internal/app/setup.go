@@ -122,6 +122,15 @@ func (a *App) planned(changes []wire.Change, here bool) (now []wire.Folder, text
 			now = rights.Open(now, a.cloneOf(c.Folder, c.Repo), s)
 		}
 	}
+	// One that is linked again keeps no rules that only unlinking gave it, unless
+	// the folder around it is unlinked too.
+	for _, c := range changes {
+		if was := rights.Find(cfg.Folders, c.Folder); c.What == wire.Local && was != nil && was.Local && !rights.Local(now, c.Folder) {
+			if x := rights.Follow(now, c.Folder, s); !rights.Local(x, c.Folder) {
+				now = x
+			}
+		}
+	}
 	if !here {
 		now = rights.Hold(cfg.Folders, now)
 	}
@@ -679,7 +688,7 @@ var tools = []agent.Tool{
 				"model":   map[string]any{"type": "string", "description": "Only with account: the full name of one model that differs from its account."},
 				"repo":    map[string]any{"type": "string", "description": "Only for repo: the repository on GitHub, as owner/name."},
 				"what": map[string]any{"type": "string", "enum": []string{wire.Link, wire.Sandbox, wire.Direct, wire.VPN, wire.Who, wire.Write, wire.Run, wire.Net, wire.Push, wire.Repo, wire.Local},
-					"description": "link: the folder is linked. sandbox: sessions may work in the sandbox. direct: sessions may work on the computer itself, without a wall. vpn: what commands in the sandbox do on the internet goes through the VPN, if the user has one. account: the account may work in the folder; with ask the user is asked once in each session. write: change files. run: run commands. net: use the internet. push: push to the repository. repo: a repository on GitHub is linked to the folder, and each session there gets its own copy of it; no unlinks it, and its clone stays but cannot push. local: yes unlinks the folder from GitHub; git works, but nothing is pushed and nothing happens on GitHub."},
+					"description": "link: the folder is linked. sandbox: sessions may work in the sandbox. direct: sessions may work on the computer itself, without a wall. vpn: what commands in the sandbox do on the internet goes through the VPN, if the user has one. account: the account may work in the folder; with ask the user is asked once in each session. write: change files. run: run commands. net: use the internet. push: push to the repository. repo: a repository on GitHub is linked to the folder, and each session there gets its own copy of it; no unlinks it, and its clone stays but cannot push. local: yes unlinks the folder from GitHub, and those in it with rules of their own; git works, but nothing is pushed and nothing happens on GitHub. No links only that folder again."},
 				"to": map[string]any{"type": "string", "enum": []string{wire.Yes, wire.Asks, wire.No}, "description": "ask is only for account, write, run, net and push. For the last four the user is asked each time."},
 			}}},
 		}}},

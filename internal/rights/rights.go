@@ -268,7 +268,9 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 		f.NoVPN = !yes
 	case wire.Local:
 		wider = !yes && f.Local
-		f.Local = yes
+		if f.Local = yes; yes {
+			shutIn(out, f.Path)
+		}
 	case wire.Who:
 		old := Clone([]wire.Folder{*f})
 		if c.Model != "" {
@@ -590,13 +592,23 @@ func Local(list []wire.Folder, path string) bool {
 	return f != nil && f.Local
 }
 
+// shutIn keeps the folders in a folder away from GitHub as well. Their own rules
+// would let them go on, and whoever unlinks a folder means all that is in it.
+func shutIn(list []wire.Folder, path string) {
+	for i, f := range list {
+		if Around([]wire.Folder{{Path: path}}, f.Path) != nil {
+			list[i].Local = true
+		}
+	}
+}
+
 // Shut keeps a folder away from GitHub, with rules of its own. If those are new,
 // all else is as in the folder around it: nobody gets more, also not where the
 // setting gives more in this folder than in that one.
 func Shut(list []wire.Folder, path string, s Setting) []wire.Folder {
 	list = Clone(list)
-	if f := Find(list, path); f != nil {
-		f.Local = true
+	shutIn(list, path)
+	if Find(list, path) != nil {
 		return list
 	}
 	up := Around(list, path)
@@ -621,8 +633,8 @@ func Shut(list []wire.Folder, path string, s Setting) []wire.Folder {
 	return Fill(list, s)
 }
 
-// Open lets the work in a folder go to GitHub again. Rules that are only what
-// Shut gave it go away, so that it follows the folder around it as before.
+// Open lets the work in a folder go to GitHub again, but not in the ones inside
+// it with rules of their own. Those of its own go away if Shut gave them.
 func Open(list []wire.Folder, path string, s Setting) []wire.Folder {
 	list = Clone(list)
 	f := Find(list, path)
@@ -630,9 +642,19 @@ func Open(list []wire.Folder, path string, s Setting) []wire.Folder {
 		return list
 	}
 	f.Local = false
+	return Follow(list, path, s)
+}
+
+// Follow takes the rules of a folder away if they say nothing else than those of
+// the folder around it, so that it follows that one.
+func Follow(list []wire.Folder, path string, s Setting) []wire.Folder {
+	f := Find(list, path)
+	if f == nil {
+		return list
+	}
 	without := slices.DeleteFunc(Clone(list), func(x wire.Folder) bool { return x.Path == path })
 	if fresh := Find(Shut(without, path, s), path); fresh != nil {
-		if fresh.Local = false; Same([]wire.Folder{*fresh}, []wire.Folder{*f}) {
+		if fresh.Local = f.Local; Same([]wire.Folder{*fresh}, []wire.Folder{*f}) {
 			return Fill(without, s)
 		}
 	}

@@ -357,7 +357,7 @@ The page of a folder says whether it is linked to GitHub and to what, with only 
 
 A phone or another computer shows the same lines. It can unlink a folder that has rules of its own; the rest says that it goes in the Workmate window on that computer. An older app does not tell a phone what is in a folder, and then the page says so.
 
-**Before unlinking** the page shows what is not on GitHub yet: for each branch the commits that no remote has, and the files that are in no commit. It also shows open pull requests, which stay open there, and the sessions at work. This goes by what the computer knows, so it works without a connection. It warns, and does not refuse.
+**Before unlinking** the page names the folders inside that have rules of their own, because those are unlinked with it. It shows what is not on GitHub yet: for each branch the commits that no remote has, and the files that are in no commit. It also shows open pull requests, which stay open there, and the sessions at work. This goes by what the computer knows, so it works without a connection. It warns, and does not refuse.
 
 **Unlinking deletes nothing**, here or on GitHub. The remote stays too, and is blocked, so linking again is one button. What is blocked:
 
@@ -365,7 +365,7 @@ A phone or another computer shows the same lines. It can unlink a folder that ha
 - The app pushes nothing, looks for no pull requests, merges nothing, fetches nothing and links no repository. The sandbox cannot use GitHub there. For the sandbox this is a wall, because the sign-in is only with the app.
 - Directly on the computer, Workmate refuses each command that it recognises as a push or as `gh`, before it looks at anything that was approved: no question, and an earlier "always" or "all commands" does not count. That holds for a session in another folder that goes there as well. Git in such a session also refuses every push, and `gh` has no sign-in, so a script does not do it by accident. **It is not a wall**: a program that wants to can get around it, as with everything directly on the computer. If it has to be one, let the folder only work in the sandbox.
 - It is about GitHub and pushing, not about the internet or the model: what a provider sees does not change.
-- It goes by the nearest folder with own rules, like all rules. A copy of a repository keeps away from GitHub if the folder of the session, the one that it is linked to, or its own folder says so.
+- It goes by the nearest folder with own rules, like all rules. So unlinking also unlinks every folder inside that has them. Linking again is only for the folder itself: those inside stay unlinked, and each has its own **Link again**. Rules that a folder only got from being unlinked go away again. A copy of a repository keeps away from GitHub if the folder of the session, the one that it is linked to, or its own folder says so.
 - A session directly on the computer that is at work stops, and goes on with your next message. One in the sandbox goes on, and GitHub refuses it at once.
 - Unlinking in the window counts on that computer. From a phone it counts on every computer with this folder, but for one of several repositories only on that computer. Linking again is only possible in the window. An agent can propose both.
 

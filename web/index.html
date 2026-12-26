@@ -2243,11 +2243,13 @@ function startUnlink(x, o) {
 }
 function unlinkStep(x) {
   const u = unlinking, here = APP && x.id === me.id, knows = here ? 'this computer' : x.name, got = u.got, list = rulesOn(x), rule = p => rightsOf({rights: list}, p)?.path, shut = () => { unlinking = null; redraw() };
-  const block = (title, rows, text) => rows.length ? el('div', {}, el('b', {}, title), el('ul', {class: 'what'}, ...rows.slice(0, 6).map(([t, n]) => el('li', {}, el('span', {}, t), el('span', {}, n)))), el('div', {class: 'dim sm'}, rows.length > 6 ? `And ${rows.length - 6} more. ` : '', text)) : '';
+  const block = (title, rows, text, most = 6) => rows.length ? el('div', {}, el('b', {}, title), el('ul', {class: 'what'}, ...rows.slice(0, most).map(([t, n]) => el('li', {}, el('span', {}, t), el('span', {}, n)))), el('div', {class: 'dim sm'}, rows.length > most ? `And ${rows.length - most} more. ` : '', text)) : '';
   // The sessions that it is about: under the same rules, and for one repository
   // of a folder those that have a copy of it, so not in another clone.
   const f = list.find(y => plain(y.path) === plain(u.path)), clones = (f?.repos || []).map(r => join(u.path, r.slice(r.indexOf('/') + 1))).filter(p => plain(p) !== plain(u.look));
-  const about = state.sessions.filter(s => s.computer === x.id && holds(u.path, s.folder) && (u.repo ? !clones.some(p => holds(p, s.folder)) : rule(s.folder) === rule(u.path)));
+  // Folders in it with rules of their own go along.
+  const top = u.repo ? u.look : u.path, inner = list.filter(y => !y.local && plain(y.path) !== plain(top) && holds(top, y.path)).map(y => y.path);
+  const about = state.sessions.filter(s => s.computer === x.id && holds(u.path, s.folder) && (u.repo ? !clones.some(p => holds(p, s.folder)) : rule(s.folder) === rule(u.path) || inner.includes(rule(s.folder))));
   const same = r => u.names.some(n => n.toLowerCase() === r.toLowerCase()), pulls = new Map(about.flatMap(prs).filter(p => same(p.repo) && p.state !== 'merged' && p.state !== 'closed').map(p => [p.repo + p.number, [p.title, '#' + p.number]]));
   const busy = about.filter(s => atWork(s) || here && app.working?.includes(s.id)).map(s => [s.title, s.place === 'sandbox' ? 'goes on' : 'stops']);
   const only = got && [...(got.branches || []).map(b => [b.name || 'On no branch', many(b.commits, 'commit')]), ...(got.files ? [['Files that are in no commit', String(got.files)]] : [])], rest = got?.more ? `And ${many(got.more, 'branch', 'branches')} more. ` : '';
@@ -2259,6 +2261,7 @@ function unlinkStep(x) {
   return el('div', {class: 'step gh', role: 'group', 'aria-label': 'Unlink'},
     el('div', {}, el('b', {}, u.only ? `Unlink only ${base(u.path)}?` : `Unlink ${u.repo || (u.names.length === 1 ? u.names[0] : base(u.path))}?`), el('div', {}, 'Nothing is deleted, not here and not on GitHub. After this nothing goes from here to GitHub, also not by an earlier yes.'),
       u.only ? el('div', {class: 'dim sm'}, 'The rest stays linked. This folder gets rules of its own.') : u.repo ? el('div', {class: 'dim sm'}, 'Its folder stays, and new sessions here do not get a copy of it any more.') : ''),
+    block('Unlinked with it', inner.map(p => [p.slice(top.length + 1), '']), 'These folders in it have rules of their own. If you link this one again, they stay unlinked: each has its own Link again.', inner.length),
     !got ? el('div', {class: 'dim sm'}, 'Looking what is not on GitHub yet…') : got.problem ? el('div', {class: 'bad sm'}, got.problem[0].toUpperCase() + got.problem.slice(1) + '.') : only.length ? block('Not on GitHub yet', only, rest + `As far as ${knows} knows. It stays here. If it has to be on GitHub, cancel and push it first.`) : u.look ? el('div', {class: 'dim sm'}, `All of it is on GitHub, as far as ${knows} knows.`) : '',
     block('Open pull requests', [...pulls.values()], 'They stay open on GitHub. Workmate does not show them any more.'),
     block('At work now', busy, 'What works directly on the computer stops, and goes on with your next message. The sandbox goes on, without GitHub.'),

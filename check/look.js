@@ -446,6 +446,12 @@ const unsent = d => {
   s5.place = 'sandbox'; s5.prs = [{repo: LONG, number: 12, state: 'draft', title: 'Sort the notes by the day on which they were written'}, {repo: LONG, number: 8, state: 'merged', title: 'Done'}];
   d.state.sessions.push({...s5, id: 's8', place: 'direct', title: s1.title, prs: s5.prs});
 };
+// Folders inside with rules of their own, one of them unlinked already.
+const inside = d => {
+  about(itself)(d);
+  for (const l of lists(d)) l.push({...l[2], path: notes + '\\drafts'}, {...l[2], path: notes + '\\a-folder-with-a-name-that-is-really-too-long\\and-one-in-it'}, {...l[2], path: notes + '\\closed-already', local: true});
+  d.state.sessions.push({...d.state.sessions[0], id: 's8', place: 'direct', folder: notes + '\\drafts', title: 'Sort the drafts'});
+};
 // The shop is not linked any more, and neither is the folder around it.
 const unlinked = d => {
   const c = d.state.computers[0]; c.folders = c.linked = [notes]; c.rights = [rights[2]]; d.app.folders = c.rights;
@@ -1286,6 +1292,8 @@ const states = {
   'folder-unlink-full': {both: true, at: at(notes), width: 1100, height: 950, data: unsent, act: stepOf('Unlink', ['Not on GitHub yet', 'And 47 branches more.', 'Files that are in no commit', 'Open pull requests', '#12', 'At work now', 'goes on', 'stops'])},
   'folder-unlink-one': {at: at(shop), data: d => { d.only = {branches: [{name: 'main', commits: 1}]} }, act: async p => { await stepOf('Unlink example/webshop', ['Unlink example/webshop?', 'Its folder stays', '1 commit', '#14', 'Look at the slow start page'])(p); await sends(p, {folder: shop, what: 'repo', to: 'no', repo: 'example/webshop'}) }},
   'folder-unlink-only-this': {at: at(deep), on: 'window', data: d => { for (const s of d.state.sessions) if (s.id === 's4') s.state = 'running' }, act: async p => { await stepOf('Unlink only this folder', ['Unlink only a-folder-with', 'This folder gets rules of its own.', 'Update the packages'])(p); await sends(p, {folder: deep, what: 'local', to: 'yes'}) }},
+  'folder-unlink-inside': {both: true, at: at(notes), width: 1100, height: 950, data: inside, act: async p => { await stepOf('Unlink', ['Unlinked with it', 'drafts', 'they stay unlinked', 'Sort the drafts'])(p); if (await p.locator('.step.gh').getByText('closed-already').count()) throw new Error('it names one that is unlinked already') }},
+  'folder-unlink-one-inside': {at: at(shop), data: d => { d.only = {}; for (const l of lists(d)) for (let i = 1; i < 9; i++) l.push({...l[2], path: shop + '\\webshop\\docs-' + i}) }, act: stepOf('Unlink example/webshop', ['Unlinked with it', 'docs-1', 'docs-8'])},
   'folder-unlink-lost': {at: at(notes), on: 'window', data: d => { lost()(d); about(itself)(d) }, act: async p => { await stepOf('Unlink', ['All of it is on GitHub'])(p); await sends(p, {folder: notes, what: 'local', to: 'yes'}) }},
   'folder-delete-place': {at: at(deep), act: to('Delete')},
   'folder-delete': {at: at(root + '\\school'), on: 'window', data: d => { d.contents = {files: 12, bytes: 34000} }, act: bin('What goes away')},

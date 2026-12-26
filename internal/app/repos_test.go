@@ -456,6 +456,91 @@ func TestUnlinkingAskedInASession(t *testing.T) {
 	}
 }
 
+// TestUnlinkingWhatIsInside: a folder in a repository can have rules of its own.
+// Those do not let it go on when the repository is unlinked, in no way.
+func TestUnlinkingWhatIsInside(t *testing.T) {
+	a, home := newApp(t)
+	root := folder(t, home, "work")
+	dir := project(t, "me/shop", root, "shop")
+	docs, api := folder(t, dir, "docs"), folder(t, dir, "api")
+	a.LinkFolder(root)
+	let(t, a, all(root, "o")...)
+	here := func(folder, what, to string) {
+		t.Helper()
+		if err := a.ChangeHere(wire.Change{Folder: folder, What: what, To: to}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, f := range map[string]string{"dir": dir, "docs": docs, "api": api} {
+		a.works.change(id, func(w *work) { w.Folder, w.Account, w.Place = f, "o", wire.Direct })
+	}
+	pushes := func(want string) {
+		t.Helper()
+		got := ""
+		for _, id := range []string{"dir", "docs", "api"} {
+			if runIn(a, id, "git push origin x") != wire.No && a.mayPush(a.works.get(id)) != wire.No {
+				got += id + " "
+			}
+		}
+		if got != want {
+			t.Errorf("these push: %q, not %q\n%+v", got, want, a.Config().Folders)
+		}
+	}
+	a.LinkFolder(docs)
+	let(t, a, append(all(docs, "o"), wire.Change{Folder: docs, Account: "c", What: wire.Net, To: wire.No})...)
+	pushes("dir docs api ")
+
+	// Unlinked by itself and linked again, a folder follows the one around it.
+	here(api, wire.Local, wire.Yes)
+	pushes("dir docs ")
+	here(api, wire.Local, wire.No)
+	pushes("dir docs api ")
+	if rights.Find(a.Config().Folders, api) != nil {
+		t.Error("rules are left that only unlinking gave")
+	}
+
+	own := rights.Find(a.Config().Folders, docs).Who["c"]
+	here(dir, wire.Local, wire.Yes)
+	pushes("")
+	if h := a.History(1); !strings.Contains(strings.Join(h[0].Text, "\n"), docs+": unlinked from GitHub") {
+		t.Errorf("the history does not name it: %q", h[0].Text)
+	}
+	here(dir, wire.Local, wire.No)
+	pushes("dir api ")
+	if f := rights.Find(a.Config().Folders, docs); f == nil || f.Who["c"] != own {
+		t.Errorf("its own rules changed: %+v", f)
+	}
+	here(docs, wire.Local, wire.No)
+	pushes("dir docs api ")
+
+	// The same from a phone.
+	a.narrow(wire.Cut{N: 1, By: "phone", Folder: "work", What: wire.Local, To: wire.Yes})
+	pushes("")
+	// While the one around it is unlinked, a person can link one alone.
+	here(api, wire.Local, wire.No)
+	pushes("api ")
+}
+
+// The same for one of several repositories.
+func TestUnlinkingOneRepositoryWithFoldersInside(t *testing.T) {
+	a, home := newApp(t)
+	withGitHub(t, a, home, "me/shop")
+	dir := folder(t, home, "work")
+	a.LinkFolder(dir)
+	let(t, a, link(dir, "me/shop", wire.Yes))
+	a.repos.pending.Wait()
+	src := folder(t, dir, "shop", "src")
+	let(t, a, wire.Change{Folder: src, What: wire.Link, To: wire.Yes}, wire.Change{Folder: src, Account: "c", What: wire.Write, To: wire.No})
+	let(t, a, link(dir, "me/shop", wire.No))
+	if !rights.Local(a.Config().Folders, src) {
+		t.Errorf("%+v", a.Config().Folders)
+	}
+	let(t, a, link(dir, "me/shop", wire.Yes))
+	if list := a.Config().Folders; !rights.Local(list, src) || rights.Local(list, filepath.Join(dir, "shop")) {
+		t.Errorf("linked again: %+v", list)
+	}
+}
+
 // In a whole home folder an account asks before it writes, and in a folder in it
 // not. Unlinking from a phone would then give more, and that is refused.
 func TestUnlinkingInAHomeFolder(t *testing.T) {
