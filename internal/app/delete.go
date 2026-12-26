@@ -322,10 +322,11 @@ func (a *App) PutBack(id string) (Deleted, error) {
 		return x, err
 	}
 	cfg := a.Config()
-	now := rights.Clone(cfg.Folders)
+	now, s := rights.Clone(cfg.Folders), a.setting()
+	local := rights.Local(now, x.Path) // unlinked in the meantime, so what is in it too
 	for _, f := range rights.Clone(x.Rules) {
 		if rights.Find(now, f.Path) == nil {
-			f.Root = false
+			f.Root, f.Local = false, f.Local || local
 			a.known(&f)
 			now = append(now, f)
 		}
@@ -333,7 +334,10 @@ func (a *App) PutBack(id string) (Deleted, error) {
 	if f := rights.Find(now, x.Of); f != nil && !f.Local && !slices.ContainsFunc(f.Repos, func(r string) bool { return strings.EqualFold(r, x.Repo) }) {
 		f.Repos = append(f.Repos, x.Repo)
 	}
-	now = rights.Fill(now, a.setting())
+	now = rights.Fill(now, s)
+	if f := rights.Find(now, x.Of); x.Repo != "" && (f == nil || !hasRepo(f, x.Repo)) {
+		now = rights.Shut(now, x.Path, s) // a clone that is not linked any more
+	}
 	return x, a.replace(cfg.Name, "", now, append([]string{x.Path + ": put back"}, rights.Describe(cfg.Folders, now, a.accountName)...))
 }
 

@@ -147,18 +147,25 @@ func (a *App) planned(changes []wire.Change, here bool) (now []wire.Folder, text
 
 // shutClones keeps the clone of each repository that a folder does not have any
 // more away from GitHub. It follows the folder around it otherwise, and could
-// still push. A clone that is not there gets no rules.
+// still push. One that is not there can still come: it is being fetched, or its
+// disk is away. So it gets its rules too, and settleClones looks at it later.
 func (a *App) shutClones(old, now []wire.Folder, s rights.Setting) []wire.Folder {
 	for _, was := range old {
 		f := rights.Find(now, was.Path)
-		if f == nil {
-			continue
-		}
-		left := slices.DeleteFunc(slices.Clone(was.Repos), func(r string) bool { return hasRepo(f, r) })
-		for _, r := range left {
-			if clone := a.cloneOf(was.Path, r); hasGit(clone) {
-				now = rights.Shut(now, clone, s)
+		for _, r := range was.Repos {
+			if f != nil && hasRepo(f, r) {
+				continue
 			}
+			clone := a.cloneOf(was.Path, r)
+			if in, err := os.ReadDir(clone); err == nil && len(in) > 0 && !hasGit(clone) {
+				continue // something else is there, so it never comes
+			}
+			// Without the disk nobody knows in which capitals its rules name it.
+			if own := rights.Around(now, clone); own != nil && len(own.Path) == len(clone) {
+				clone = own.Path
+			}
+			now = rights.Shut(now, clone, s)
+			f = rights.Find(now, was.Path)
 		}
 	}
 	return now
@@ -338,7 +345,7 @@ func (a *App) Restore(at int64) error {
 			s.Mode, s.Chosen = known(c.Mode), c.Chosen
 			text = append(text, "how agents work on this computer: "+modeNames[known(cfg.Mode)]+" → "+modeNames[s.Mode])
 		}
-		next.Folders = rights.Fill(next.Folders, s)
+		next.Folders = a.shutClones(cfg.Folders, rights.Fill(next.Folders, s), s)
 		return a.put(cfg.Name, "", next, append(text, rights.Describe(cfg.Folders, next.Folders, a.accountName)...))
 	}
 	return errors.New("this change is not in the history")
@@ -401,7 +408,9 @@ func (a *App) put(by, session string, next setup, text []string) error {
 	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
 		return err
 	}
-	if err := a.keep(func(c *Config) { c.Mode, c.Chosen, c.Far, c.Folders = next.Mode, next.Chosen, next.Far, now }); err != nil {
+	if err := a.keep(func(c *Config) {
+		c.Mode, c.Chosen, c.Far, c.Folders, c.Closing = next.Mode, next.Chosen, next.Far, now, closing(old, now)
+	}); err != nil {
 		return err
 	}
 	a.enforce(old.Folders, now)
@@ -421,6 +430,20 @@ func (a *App) put(by, session string, next setup, text []string) error {
 		go a.prepareSandbox()
 	}
 	return nil
+}
+
+// closing lists the clones that have rules because they were unlinked, and that
+// are not there yet.
+func closing(old Config, now []wire.Folder) []string {
+	list := slices.Clone(old.Closing)
+	for _, f := range old.Folders {
+		for _, r := range f.Repos {
+			if clone := clonePath(f.Path, r); rights.Find(old.Folders, clone) == nil && !slices.Contains(list, clone) && !hasGit(clone) {
+				list = append(list, clone)
+			}
+		}
+	}
+	return slices.DeleteFunc(list, func(clone string) bool { f := rights.Find(now, clone); return f == nil || !f.Local })
 }
 
 // enforce stops what may not go on. The levels need nothing here: those are

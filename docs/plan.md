@@ -367,6 +367,8 @@ A phone or another computer shows the same lines. It can unlink a folder that ha
 - It is about GitHub and pushing, not about the internet or the model: what a provider sees does not change.
 - It goes by the nearest folder with own rules, like all rules. So unlinking also unlinks every folder inside that has them. Linking again is only for the folder itself: those inside stay unlinked, and each has its own **Link again**. Rules that a folder only got from being unlinked go away again. A copy of a repository keeps away from GitHub if the folder of the session, the one that it is linked to, or its own folder says so.
 - A session directly on the computer that is at work stops, and goes on with your next message. One in the sandbox goes on, and GitHub refuses it at once.
+- A repository can be unlinked while it is being fetched, or while its disk is away. The place of its clone is closed at once, so what comes there later is closed too. If it surely never comes, those rules go away.
+- Putting back an earlier setup, or a deleted folder, leaves no clone open whose repository is not linked.
 - Unlinking in the window counts on that computer. From a phone it counts on every computer with this folder, but for one of several repositories only on that computer. Linking again is only possible in the window. An agent can propose both.
 
 A folder that was "only on this computer" before there was linking and unlinking has the same block, and shows as unlinked.

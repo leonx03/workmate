@@ -123,19 +123,8 @@ func usable(ctx context.Context, dir, repo string) error {
 // getRepo makes sure that the clone is there, and with newest that it knows
 // the newest commits. Without a connection an older clone does as well.
 func (a *App) getRepo(ctx context.Context, folder, repo string, newest bool) error {
-	dir, s := clonePath(folder, repo), &a.repos
-	s.mu.Lock()
-	if s.all == nil {
-		s.all, s.lock = map[string]repoNow{}, map[string]*sync.Mutex{}
-	}
-	if s.lock[dir] == nil {
-		s.lock[dir] = &sync.Mutex{}
-	}
-	one := s.lock[dir]
-	s.mu.Unlock()
-	one.Lock()
-	defer one.Unlock()
-
+	dir := clonePath(folder, repo)
+	defer a.holdClone(dir)()
 	if err := usable(ctx, dir, repo); err != nil {
 		return a.repoSays(dir, false, err)
 	}
@@ -146,6 +135,9 @@ func (a *App) getRepo(ctx context.Context, folder, repo string, newest bool) err
 		return a.repoSays(dir, false, nil)
 	} else if local {
 		return a.repoSays(dir, false, errors.New("this folder stays on this computer, so "+repo+" is not fetched from GitHub"))
+	}
+	if err := a.linkedStill(folder, repo); !there && err != nil {
+		return a.repoSays(dir, false, err)
 	}
 	url, token := a.opt.GitHub.Access(ctx, repo)
 	if there {
@@ -160,8 +152,67 @@ func (a *App) getRepo(ctx context.Context, folder, repo string, newest bool) err
 	err := git.Clone(ctx, url, filepath.Join(folder, git.Dir, "clone-"+filepath.Base(dir)), dir, token)
 	if err != nil {
 		err = errors.New(repo + " could not be fetched from GitHub. " + err.Error())
+	} else {
+		err = a.linkedStill(folder, repo)
 	}
 	return a.repoSays(dir, false, err)
+}
+
+// linkedStill says so if a repository was unlinked while something waited for it.
+func (a *App) linkedStill(folder, repo string) error {
+	if f := rights.Find(a.Config().Folders, folder); f == nil || !hasRepo(f, repo) {
+		return errors.New(repo + " is not linked any more")
+	}
+	return nil
+}
+
+// holdClone waits until nobody else works on a clone. The function lets go of it.
+func (a *App) holdClone(dir string) func() {
+	s := &a.repos
+	s.mu.Lock()
+	if s.all == nil {
+		s.all, s.lock = map[string]repoNow{}, map[string]*sync.Mutex{}
+	}
+	if s.lock[dir] == nil {
+		s.lock[dir] = &sync.Mutex{}
+	}
+	one := s.lock[dir]
+	s.mu.Unlock()
+	one.Lock()
+	return one.Unlock
+}
+
+// settleClones looks at the clones that were unlinked while they were not there.
+// One that came keeps the rules it has. If it surely never comes, those go: they
+// would be about a folder that does not exist.
+func (a *App) settleClones() {
+	for _, clone := range a.Config().Closing {
+		a.settleClone(clone)
+	}
+}
+
+func (a *App) settleClone(clone string) {
+	defer a.holdClone(clone)()
+	a.setup.Lock()
+	defer a.setup.Unlock()
+	cfg := a.Config()
+	if !slices.Contains(cfg.Closing, clone) {
+		return
+	}
+	if !hasGit(clone) {
+		// A disk that is away can leave an empty folder, so that says nothing.
+		_, err := os.Lstat(clone)
+		if in, _ := os.ReadDir(filepath.Dir(clone)); !errors.Is(err, os.ErrNotExist) || len(in) == 0 {
+			return
+		}
+		if now := rights.Follow(rights.Clone(cfg.Folders), clone, a.setting()); rights.Find(now, clone) == nil {
+			a.replace(cfg.Name, "", now, []string{clone + ": is not there, so it has no rules any more"})
+			return
+		}
+	}
+	a.keep(func(c *Config) {
+		c.Closing = slices.DeleteFunc(slices.Clone(c.Closing), func(x string) bool { return x == clone })
+	})
 }
 
 func (a *App) repoSays(dir string, busy bool, err error) error {
@@ -182,6 +233,7 @@ func (a *App) getRepos(ctx context.Context) {
 			a.getRepo(ctx, f.Path, r, false) // the settings show what went wrong
 		}
 	}
+	a.settleClones()
 }
 
 // repoState tells the window how the clones are doing, by folder and name.
@@ -278,7 +330,12 @@ func (a *App) copyRepos(ctx context.Context, c wire.Command, dir func(name strin
 	problems := make([]error, len(want))
 	var all sync.WaitGroup
 	for i, x := range want {
-		all.Go(func() { problems[i] = a.getRepo(ctx, filepath.Dir(x.Clone), x.Repo, true) })
+		all.Go(func() {
+			folder := filepath.Dir(x.Clone)
+			if problems[i] = a.getRepo(ctx, folder, x.Repo, true); problems[i] == nil && !has(x) {
+				problems[i] = a.linkedStill(folder, x.Repo)
+			}
+		})
 	}
 	all.Wait()
 	for i, x := range want {

@@ -445,14 +445,188 @@ func TestUnlinkingAskedInASession(t *testing.T) {
 	if f := rights.Find(a.Config().Folders, shop); f == nil || !rights.Same([]wire.Folder{*f}, []wire.Folder{own}) {
 		t.Errorf("its own rules are gone: %+v", f)
 	}
-	// A clone that somebody took away gets no rules.
+	// A clone that somebody took away has no rules in the end.
 	let(t, a, wire.Change{Folder: shop, What: wire.Link, To: wire.No})
 	if err := os.RemoveAll(shop); err != nil {
 		t.Fatal(err)
 	}
 	let(t, a, link(dir, "me/shop", wire.No))
+	a.repos.pending.Wait()
 	if list := a.Config().Folders; len(list) != 1 || list[0].Local {
 		t.Errorf("%+v", list)
+	}
+}
+
+// TestUnlinkingWhileItIsFetched unlinks a repository before its clone is there.
+// The clone that comes after it may not go to GitHub, not for a moment.
+func TestUnlinkingWhileItIsFetched(t *testing.T) {
+	for _, unlink := range []string{"window", "phone"} {
+		t.Run(unlink, func(t *testing.T) {
+			a, home := newApp(t)
+			withGitHub(t, a, home, "me/shop")
+			began, goOn := make(chan bool, 9), make(chan bool)
+			a.opt.GitHub.Token = func(context.Context) (string, error) { began <- true; <-goOn; return "", github.ErrNoSignIn }
+			dir := folder(t, home, "work")
+			shop := filepath.Join(dir, "shop")
+			a.LinkFolder(dir)
+			let(t, a, all(dir, "o")...)
+			a.works.change("around", func(w *work) { w.Folder, w.Account, w.Place = dir, "o", wire.Direct })
+			let(t, a, link(dir, "me/shop", wire.Yes))
+			<-began
+			// A session that waits for it does not get it either.
+			got := make(chan error, 1)
+			go func() {
+				_, err := a.place(t.Context(), wire.Command{Session: "around", Folder: dir, Account: "o", Place: wire.Direct})
+				got <- err
+			}()
+			if unlink == "window" {
+				if err := a.ChangeHere(link(dir, "me/shop", wire.No)); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				a.narrow(wire.Cut{N: 1, By: "phone", Folder: "work", What: wire.Repo, Repo: "me/shop", To: wire.No})
+			}
+			shut := func(when string) {
+				t.Helper()
+				if !rights.Local(a.Config().Folders, shop) || runIn(a, "around", "git -C shop push origin x") != wire.No {
+					t.Errorf("%s it can go to GitHub: %+v", when, a.Config().Folders)
+				}
+			}
+			if hasGit(shop) {
+				t.Fatal("the test proves nothing")
+			}
+			shut("before it is there")
+			close(goOn)
+			<-got
+			a.repos.pending.Wait()
+			if !hasGit(shop) {
+				t.Fatal("the test proves nothing: it was not fetched")
+			}
+			shut("once it is there")
+			if len(a.works.get("around").Copies) != 0 {
+				t.Error("a session got a copy of it")
+			}
+			if len(a.Config().Closing) != 0 {
+				t.Errorf("it still waits for %q", a.Config().Closing)
+			}
+		})
+	}
+}
+
+// The disk with the clone can be away when a phone unlinks it, and the app can
+// stop before it is back.
+func TestUnlinkingWhileTheDiskIsAway(t *testing.T) {
+	a, home := newApp(t)
+	withGitHub(t, a, home, "me/shop")
+	disk := folder(t, home, "disk")
+	dir := folder(t, disk, "work")
+	shop := filepath.Join(dir, "shop")
+	a.LinkFolder(dir)
+	let(t, a, append(all(dir, "o"), link(dir, "me/shop", wire.Yes))...)
+	a.repos.pending.Wait()
+	if err := os.Rename(disk, disk+"-away"); err != nil {
+		t.Fatal(err)
+	}
+	a.narrow(wire.Cut{N: 1, By: "phone", Folder: "work", What: wire.Repo, Repo: "me/shop", To: wire.No})
+	a.repos.pending.Wait()
+	if !slices.Equal(a.Config().Closing, []string{shop}) {
+		t.Errorf("after the restart nobody knows of it: %q", a.Config().Closing)
+	}
+
+	a.outbox.file.Close()
+	b, err := Open(a.opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { b.repos.pending.Wait(); b.outbox.file.Close() })
+	b.getRepos(t.Context()) // as at the start
+	if err := os.Rename(disk+"-away", disk); err != nil {
+		t.Fatal(err)
+	}
+	b.works.change("around", func(w *work) { w.Folder, w.Account, w.Place = dir, "o", wire.Direct })
+	for range 2 {
+		if !hasGit(shop) || !rights.Local(b.Config().Folders, shop) || runIn(b, "around", "git -C shop push origin x") != wire.No {
+			t.Errorf("it can go to GitHub: %+v", b.Config().Folders)
+		}
+		b.getRepos(t.Context())
+	}
+	if len(b.Config().Closing) != 0 {
+		t.Errorf("it still waits for %q", b.Config().Closing)
+	}
+}
+
+// A repository that never came leaves no rules for a folder that does not exist.
+func TestUnlinkingWhatNeverCame(t *testing.T) {
+	a, home := newApp(t)
+	withGitHub(t, a, home)
+	dir := folder(t, home, "work")
+	a.LinkFolder(dir)
+	let(t, a, link(dir, "me/gone", wire.Yes))
+	a.repos.pending.Wait()
+	let(t, a, link(dir, "me/gone", wire.No))
+	a.repos.pending.Wait()
+	if cfg := a.Config(); len(cfg.Folders) != 1 || cfg.Folders[0].Local || len(cfg.Closing) != 0 {
+		t.Errorf("%+v %q", cfg.Folders, cfg.Closing)
+	}
+}
+
+// Putting back the setup from before a repository was linked unlinks it too.
+func TestPuttingBackClosesTheClone(t *testing.T) {
+	for _, own := range []bool{true, false} {
+		a, home := newApp(t)
+		withGitHub(t, a, home, "me/shop")
+		root := folder(t, home, "work")
+		dir := folder(t, root, "plan")
+		shop := filepath.Join(dir, "shop")
+		a.LinkFolder(root)
+		let(t, a, all(root, "o")...)
+		if own { // or else those come and go with the repository
+			a.LinkFolder(dir)
+		}
+		if err := a.ChangeHere(link(dir, "me/shop", wire.Yes)); err != nil {
+			t.Fatal(err)
+		}
+		a.repos.pending.Wait()
+		at := a.History(1)[0].At
+		if rights.Local(a.Config().Folders, shop) || !hasGit(shop) {
+			t.Fatal("the test proves nothing")
+		}
+		if err := a.Restore(at); err != nil {
+			t.Fatal(err)
+		}
+		if list := a.Config().Folders; !rights.Local(list, shop) || rights.Local(list, dir) || (rights.Find(list, dir) != nil) != own {
+			t.Errorf("own rules %v: %+v", own, list)
+		}
+	}
+}
+
+// The folder that a clone was linked to can have changed while it was deleted.
+func TestADeletedCloneComesBackClosed(t *testing.T) {
+	for name, meanwhile := range map[string]wire.Change{
+		"unlinked":     {What: wire.Local, To: wire.Yes},
+		"no own rules": {What: wire.Link, To: wire.No},
+	} {
+		a, home := newApp(t)
+		withGitHub(t, a, home, "me/shop")
+		root := folder(t, home, "work")
+		dir := folder(t, root, "plan")
+		shop := filepath.Join(dir, "shop")
+		a.LinkFolder(root)
+		a.LinkFolder(dir)
+		let(t, a, link(dir, "me/shop", wire.Yes))
+		a.repos.pending.Wait()
+		let(t, a, wire.Change{Folder: shop, What: wire.Link, To: wire.Yes}, wire.Change{Folder: shop, Account: "c", What: wire.Write, To: wire.No})
+		if err := a.DeleteFolder(t.Context(), shop, nil); err != nil {
+			t.Fatal(err)
+		}
+		meanwhile.Folder = dir
+		let(t, a, meanwhile)
+		if _, err := a.PutBack(a.DeletedFolders()[0].ID); err != nil {
+			t.Fatal(err)
+		}
+		if f := rights.Find(a.Config().Folders, shop); f == nil || !f.Local || f.Who["c"].Write != wire.No {
+			t.Errorf("%s: %+v", name, f)
+		}
 	}
 }
 
