@@ -46,10 +46,6 @@ func (c *Client) Merge(ctx context.Context, repo string, number int, sha, method
 }
 
 func (c *Client) rest(ctx context.Context, method, path string, in, out any) error {
-	token, err := c.signIn(ctx)
-	if err != nil {
-		return err
-	}
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -68,18 +64,13 @@ func (c *Client) rest(ctx context.Context, method, path string, in, out any) err
 	if err != nil {
 		return err
 	}
-	r.Header.Set("Authorization", "Bearer "+token)
 	r.Header.Set("Accept", "application/vnd.github+json")
 	r.Header.Set("User-Agent", "workmate")
-	resp, err := http.DefaultClient.Do(r)
+	resp, err := c.do(http.DefaultClient, r)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized {
-		c.refused(token)
-		return ErrNoSignIn
-	}
 	if resp.StatusCode != http.StatusOK {
 		var why struct{ Message string }
 		json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&why)

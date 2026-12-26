@@ -25,6 +25,16 @@ const (
 // ErrNoSignIn says that this computer has no working sign-in to GitHub.
 var ErrNoSignIn = errors.New("no sign-in to GitHub was found on this computer")
 
+// errRefused is the ErrNoSignIn of a sign-in that is there, but does not work.
+var errRefused error = refusal{}
+
+type refusal struct{}
+
+func (refusal) Error() string {
+	return "GitHub refused the sign-in of this computer: it may have expired"
+}
+func (refusal) Is(other error) bool { return other == ErrNoSignIn }
+
 // Client asks GitHub. The sign-in stays in its memory.
 type Client struct {
 	URL   string // of the API; empty is GitHub itself
@@ -33,7 +43,8 @@ type Client struct {
 
 	mu    sync.Mutex
 	token string
-	tried time.Time // when there was none
+	tried time.Time // when there was none that works
+	why   error     // what was wrong then
 }
 
 // Ref is a question: the pull requests of a branch, or the one with a number.
@@ -51,25 +62,81 @@ func (c *Client) signIn(ctx context.Context) (string, error) {
 		return c.token, nil
 	}
 	if time.Since(c.tried) < tryAgain {
-		return "", ErrNoSignIn
+		return "", c.why
 	}
-	t, err := c.Token(ctx)
+	return c.find(ctx, "")
+}
+
+// find looks on this computer for a sign-in other than the refused one. It goes
+// on when who asked has left, which says nothing about the sign-in. c.mu is held.
+func (c *Client) find(ctx context.Context, refused string) (string, error) {
+	t, err := c.Token(context.WithoutCancel(ctx))
 	if err != nil || t == "" {
-		c.tried = time.Now()
-		return "", ErrNoSignIn
+		return "", c.wait(ErrNoSignIn)
+	}
+	if t == refused {
+		return "", c.wait(errRefused)
 	}
 	c.token = t
 	return t, nil
 }
 
-// refused forgets a sign-in that GitHub did not take. The next one is looked
-// for later, not at once.
-func (c *Client) refused(token string) {
+// wait forgets the sign-in, and looks for no other one for a while. c.mu is held.
+func (c *Client) wait(why error) error {
+	c.token, c.tried, c.why = "", time.Now(), why
+	return why
+}
+
+// another returns the sign-in to use after GitHub refused one. Who comes second
+// with the same one gets what the first one found.
+func (c *Client) another(ctx context.Context, refused string) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch c.token {
+	case refused:
+		return c.find(ctx, refused)
+	case "":
+		return "", c.why
+	}
+	return c.token, nil
+}
+
+// do sends a request with the sign-in. GitHub's own program refreshes that one
+// from time to time, and then GitHub refuses the old one. So after a 401 the app
+// looks for another one, once, and sends the request again with it. After
+// anything else it does not: GitHub could have done it already.
+func (c *Client) do(client *http.Client, req *http.Request) (*http.Response, error) {
+	token, err := c.signIn(req.Context())
+	if err != nil {
+		return nil, err
+	}
+	again := req.Clone(req.Context())
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := client.Do(req)
+	if err != nil || resp.StatusCode != http.StatusUnauthorized {
+		return resp, err
+	}
+	resp.Body.Close()
+	if token, err = c.another(req.Context(), token); err != nil {
+		return nil, err
+	}
+	if req.GetBody != nil {
+		if again.Body, err = req.GetBody(); err != nil {
+			return nil, err
+		}
+	}
+	again.Header.Set("Authorization", "Bearer "+token)
+	resp, err = client.Do(again)
+	if err != nil || resp.StatusCode != http.StatusUnauthorized {
+		return resp, err
+	}
+	resp.Body.Close()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.token == token {
-		c.token, c.tried = "", time.Now()
+		c.wait(errRefused)
 	}
+	return nil, errRefused
 }
 
 // SignedIn reports whether there is a sign-in to use.
@@ -143,10 +210,6 @@ type pull struct {
 
 // graphQL asks a question in GitHub's own language, and reads the answer.
 func (c *Client) graphQL(ctx context.Context, query string, vars map[string]any, answer any) error {
-	token, err := c.signIn(ctx)
-	if err != nil {
-		return err
-	}
 	b, err := json.Marshal(map[string]any{"query": query, "variables": vars})
 	if err != nil {
 		return err
@@ -161,18 +224,13 @@ func (c *Client) graphQL(ctx context.Context, query string, vars map[string]any,
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "workmate")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := c.do(http.DefaultClient, req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized {
-		c.refused(token)
-		return ErrNoSignIn
-	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("GitHub: %s", resp.Status)
 	}
