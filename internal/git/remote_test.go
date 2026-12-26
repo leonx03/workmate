@@ -63,7 +63,7 @@ func TestCloneAndFetch(t *testing.T) {
 func state(t *testing.T, dir string) string {
 	t.Helper()
 	g := gitFor(t)
-	return g(dir, "status", "--porcelain", "--untracked-files=all") + "\n" + g(dir, "for-each-ref", "refs/heads", "refs/tags", "refs/workmate/link") + "\n" + g(dir, "rev-parse", "HEAD") + Branch(t.Context(), dir)
+	return g(dir, "status", "--porcelain", "--untracked-files=all") + "\n" + g(dir, "for-each-ref", "refs/heads", "refs/tags") + "\n" + g(dir, "rev-parse", "HEAD") + Branch(t.Context(), dir)
 }
 
 func TestHowARepositoryGoesWithAFolder(t *testing.T) {
@@ -89,15 +89,15 @@ func TestHowARepositoryGoesWithAFolder(t *testing.T) {
 		url           string
 		empty, shared bool
 	}{"shared": {same, false, true}, "other history": {other, false, false}, "empty": {empty, true, false}, "only a tag": {tags, false, false}} {
-		fit, err := Compare(ctx, dir, fileURL(x.url), "")
+		fit, err := Compare(ctx, dir, t.TempDir(), fileURL(x.url), "")
 		if err != nil || fit.Empty != x.empty || fit.Shared != x.shared {
 			t.Errorf("%s: %+v %v", name, fit, err)
 		}
 	}
-	if fit, err := Compare(ctx, begin(), fileURL(same), ""); err != nil || fit.Shared {
+	if fit, err := Compare(ctx, begin(), t.TempDir(), fileURL(same), ""); err != nil || fit.Shared {
 		t.Errorf("a folder without a commit: %+v %v", fit, err)
 	}
-	if _, err := Compare(ctx, dir, fileURL(filepath.Join(same, "gone")), ""); err == nil {
+	if _, err := Compare(ctx, dir, t.TempDir(), fileURL(filepath.Join(same, "gone")), ""); err == nil {
 		t.Error("it compared with nothing")
 	}
 	if after := state(t, dir); after != before || g(dir, "remote") != "" {
@@ -105,7 +105,7 @@ func TestHowARepositoryGoesWithAFolder(t *testing.T) {
 	}
 
 	// Linked, and then to another one. What only the first one had stays.
-	fit, _ := Compare(ctx, dir, fileURL(same), "")
+	fit, _ := Compare(ctx, dir, t.TempDir(), fileURL(same), "")
 	if err := Point(ctx, dir, "https://github.com/me/one.git", fit.Heads, fit.Head); err != nil {
 		t.Fatal(err)
 	}

@@ -338,6 +338,64 @@ func TestWhatIsClosedStaysOutOfTheHistory(t *testing.T) {
 	}
 }
 
+// What somebody wrote in the settings of a folder does not count for the question
+// whether a repository goes with it.
+func TestComparingGoesByNothingInTheFolder(t *testing.T) {
+	g := gitFor(t)
+	dir, to, other, temp := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	g(to, "init", "-q", "--bare")
+	g(other, "init", "-q", "--bare")
+	g(dir, "init", "-q", "-b", "main")
+	put(t, dir, map[string]string{"a": "a"})
+	g(dir, "add", ".")
+	g(dir, "commit", "-q", "-m", "one")
+	url := fileURL(to)
+	g(dir, "push", "-q", url, "main")
+	there := g(dir, "commit-tree", "-p", "HEAD", "-m", "only there", "HEAD^{tree}")
+	g(dir, "push", "-q", url, there+":refs/heads/next")
+	before := state(t, dir)
+	g(dir, "config", "url."+fileURL(other)+".insteadOf", url)
+	for _, k := range []string{"tagOpt", "prune"} {
+		g(dir, "config", "remote."+url+"."+k, "true")
+	}
+	fit, err := Compare(t.Context(), dir, temp, url, "secret")
+	if err != nil || fit.Empty || !fit.Shared || fit.Heads["next"] != there {
+		t.Errorf("it asked elsewhere: %+v %v", fit, err)
+	}
+	if after := state(t, dir); after != before {
+		t.Errorf("it changed something: %s\n%s", before, after)
+	}
+	if left, _ := os.ReadDir(temp); len(left) > 0 {
+		t.Errorf("it left %v", left)
+	}
+}
+
+// What a person wrote for themselves counts, also only for folders in a place.
+func TestTheSettingsOfThePersonCount(t *testing.T) {
+	g := gitFor(t)
+	home, dir, to := t.TempDir(), t.TempDir(), t.TempDir()
+	g(to, "init", "-q", "--bare", "-b", "main")
+	g(dir, "init", "-q", "-b", "main")
+	g(dir, "commit", "-q", "--allow-empty", "-m", "one")
+	for name, where := range map[string]string{"for all": "[include]\n\tpath = more\n", "for this place": "[includeIf \"gitdir/i:" + filepath.ToSlash(dir) + "/\"]\n\tpath = more\n"} {
+		put(t, home, map[string]string{"global": "[http]\n\tproxy = http://one.example\n" + where, "more": "[http]\n\tsslCAInfo = /a file\n[url \"" + fileURL(to) + "\"]\n\tinsteadOf = mine:\n"})
+		t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, "global"))
+		g(dir, "config", "http.sslVerify", "false")
+		a, done, err := besides(t.Context(), dir, t.TempDir(), "mine:", "secret")
+		if err != nil {
+			t.Fatal(err)
+		}
+		list, err := a.run(t.Context(), "config", "--list")
+		if err != nil || strings.Count(list, "http.proxy=http://one.example") != 1 || strings.Count(list, "http.sslcainfo=/a file") != 1 || strings.Contains(list, "sslverify") || !strings.Contains(list, "extraheader=Authorization") {
+			t.Errorf("%s: %s %v", name, list, err)
+		}
+		done()
+		if err := Send(t.Context(), dir, t.TempDir(), "mine:", g(dir, "rev-parse", "HEAD"), strings.ReplaceAll(name, " ", "-"), "secret"); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 // What somebody wrote in the settings of the folder sends nothing elsewhere, and
 // nothing else along.
 func TestSendGoesByNothingInTheFolder(t *testing.T) {

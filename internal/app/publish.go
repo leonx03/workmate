@@ -182,7 +182,7 @@ func (a *App) LinkGit(ctx context.Context, path, repo string) (fit string, err e
 	ctx, cancel := context.WithTimeout(ctx, copyTime)
 	defer cancel()
 	url, token := a.opt.GitHub.Access(ctx, repo)
-	got, err := git.Compare(ctx, path, url, token)
+	got, err := git.Compare(ctx, path, a.opt.Dir, url, token)
 	if err != nil {
 		return "", errors.New(plainGit(ctx, repo, err) + " Nothing changed.")
 	}

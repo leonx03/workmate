@@ -708,29 +708,16 @@ func everIn(ctx context.Context, folder string, commits []byte) ([]held, error) 
 }
 
 // Send pushes one commit to one branch at an address, and nothing else. It goes
-// from a repository of its own in temp, which only reads the commits of the
-// folder. So no setting that somebody wrote in the folder sends it elsewhere,
-// adds a tag or starts a program.
+// from a repository aside, which only reads the commits of the folder. So no
+// setting that somebody wrote in the folder sends it elsewhere, adds a tag or
+// starts a program.
 func Send(ctx context.Context, folder, temp, url, commit, branch, token string) error {
-	objects, err := run(ctx, folder, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+	a, done, err := besides(ctx, folder, temp, url, token)
 	if err != nil {
 		return err
 	}
-	dir, err := os.MkdirTemp(temp, "send-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(dir)
-	if _, err := run(ctx, dir, "init", "--quiet", "--bare", "--template="); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Join(dir, "objects", "info"), 0o700); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(dir, "objects", "info", "alternates"), []byte(filepath.ToSlash(objects)+"\n"), 0o600); err != nil {
-		return err
-	}
-	out, err := runWith(ctx, append(signedIn(token), untouched...), dir, "push", "--porcelain", "--no-follow-tags", "--no-signed", "--no-verify", "--recurse-submodules=no",
+	defer done()
+	out, err := runWith(ctx, append(a.env, untouched...), a.dir, "push", "--porcelain", "--no-follow-tags", "--no-signed", "--no-verify", "--recurse-submodules=no",
 		"--", url, commit+":refs/heads/"+branch)
 	if err != nil && out != "" {
 		err = errors.New(err.Error() + "\n" + out) // why GitHub refused it is there

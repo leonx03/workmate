@@ -3,25 +3,13 @@ package git
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 )
-
-// signedIn lets git sign in to GitHub for one command. The token goes along in
-// the environment, so it is not in the list of programs and in no file.
-func signedIn(token string) []string {
-	if token == "" {
-		return nil
-	}
-	return []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.https://github.com/.extraHeader",
-		"GIT_CONFIG_VALUE_0=Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token))}
-}
 
 // Inside reports whether a folder is a repository or somewhere in one.
 func Inside(ctx context.Context, folder string) bool {
@@ -93,18 +81,20 @@ func Start(ctx context.Context, folder, branch, at string) error {
 	return err
 }
 
-// linkRefs is where the branches of a repository are while Workmate looks whether
-// it goes with a folder. wasRefs keeps what no other name leads to any more.
+// wasRefs keeps what no other name leads to any more.
 const (
-	linkRefs = "refs/workmate/link/"
-	wasRefs  = "refs/workmate/was/"
-	origins  = "refs/remotes/origin/"
+	wasRefs = "refs/workmate/was/"
+	origins = "refs/remotes/origin/"
 )
 
 // Refs lists the branches and tags of a repository at an address, without
 // getting it.
 func Refs(ctx context.Context, dir, url, token string) (map[string]string, error) {
-	list, err := runWith(ctx, signedIn(token), dir, "ls-remote", "--", url)
+	return refsAt(ctx, dir, signedIn(token), url)
+}
+
+func refsAt(ctx context.Context, dir string, env []string, url string) (map[string]string, error) {
+	list, err := runWith(ctx, env, dir, "ls-remote", "--", url)
 	if err != nil {
 		return nil, err
 	}
@@ -126,44 +116,26 @@ type Fit struct {
 }
 
 // Compare gets a repository, and looks how it goes with the one in a folder. No
-// file, branch or setting of the folder changes. The commits come along, and
-// their names go away again.
-func Compare(ctx context.Context, folder, url, token string) (out Fit, err error) {
-	if err := dropRefs(ctx, folder, linkRefs); err != nil { // of a time that broke off
+// file, branch or setting of the folder changes, and its settings do not count.
+// Only the commits come along.
+func Compare(ctx context.Context, folder, temp, url, token string) (out Fit, err error) {
+	a, done, err := besides(ctx, folder, temp, url, token)
+	if err != nil {
 		return out, err
 	}
-	refs, err := Refs(ctx, folder, url, token)
+	defer done()
+	refs, err := refsAt(ctx, a.dir, a.env, url)
 	if err != nil {
 		return out, err
 	}
 	if len(refs) == 0 {
 		return Fit{Empty: true}, nil
 	}
-	defer func() {
-		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
-		defer cancel()
-		if e := dropRefs(clean, folder, linkRefs); err == nil {
-			err = e
-		}
-	}()
-	if _, err := runWith(ctx, signedIn(token), folder, "-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch", "--quiet", "--no-tags",
-		"--no-write-fetch-head", "--no-recurse-submodules", "--", url, "+refs/heads/*:"+linkRefs+"*"); err != nil {
+	if out.Heads, out.Head, err = a.fetch(ctx, folder, url); err != nil {
 		return out, err
-	}
-	if out.Heads, err = refsIn(ctx, folder, linkRefs); err != nil {
-		return out, err
-	}
-	head, err := runWith(ctx, signedIn(token), folder, "ls-remote", "--symref", "--", url, "HEAD")
-	if err != nil {
-		return out, err
-	}
-	for _, l := range strings.Split(head, "\n") {
-		if ref, ok := strings.CutPrefix(l, "ref: refs/heads/"); ok {
-			out.Head, _, _ = strings.Cut(ref, "\t")
-		}
 	}
 	// Who has a commit in common also has the first one before it in common.
-	theirs, err := run(ctx, folder, "rev-list", "--max-parents=0", "--glob="+linkRefs+"*")
+	theirs, err := a.run(ctx, "rev-list", "--max-parents=0", "--glob="+newRefs+"*")
 	if err != nil {
 		return out, err
 	}
@@ -192,14 +164,6 @@ func refsIn(ctx context.Context, dir, prefix string) (map[string]string, error) 
 		}
 	}
 	return out, nil
-}
-
-func dropRefs(ctx context.Context, dir, prefix string) error {
-	old, err := refsIn(ctx, dir, prefix)
-	if err != nil || len(old) == 0 {
-		return err
-	}
-	return changeRefs(ctx, dir, prefix, old, nil)
 }
 
 // changeRefs puts other names under a prefix, all at once.
