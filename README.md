@@ -58,6 +58,7 @@ No Go on the computer? `sh check/go.sh 'go test ./internal/...'` runs it in a co
 ## Read more
 
 - [The plan](docs/plan.md): how it works, what comes first and what is not proven yet
+- [The brandbook](design/): what Workmate looks and sounds like; open `design/brandbook.html` in a browser
 - [The prototype](prototype/): open `prototype/index.html` in a browser. Its text is in Dutch
 
 ## Licence

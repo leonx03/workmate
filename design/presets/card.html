@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<!-- A card of 80 by 40 rem, which is 1280 by 640 pixels. Copy it for a piece, and change only the text. -->
+<head>
+<meta charset="utf-8">
+<title>Workmate card</title>
+<link rel="stylesheet" href="../tokens.css">
+<style>
+* { box-sizing: border-box; margin: 0; }
+html { width: 80rem; height: 40rem; font-size: 100%; }
+body { width: 80rem; height: 40rem; padding: 5rem; display: flex; flex-direction: column; justify-content: center; gap: 2rem; overflow: hidden; background: var(--bg); color: var(--ink); font-family: var(--font); }
+img { width: 8rem; height: 8rem; }
+h1 { font-size: 5rem; line-height: 1.1; }
+p { font-size: 2rem; line-height: 1.4; color: var(--dim); }
+</style>
+</head>
+<body>
+<img src="../../web/icon-512.png" alt="">
+<h1 data-slot="title">Workmate</h1>
+<p data-slot="text">One place for your AI sessions, on every device and with every model.</p>
+</body>
+</html>

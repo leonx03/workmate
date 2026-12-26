@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Workmate brandbook</title>
+<link rel="icon" href="../web/icon.svg">
+<link rel="stylesheet" href="tokens.css">
+<style>
+/* The page itself. Sizes come from tokens.css or are in rem and ch, so the page looks like what it is about. */
+* { box-sizing: border-box; min-width: 0; }
+body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--font); font-size: var(--text); line-height: var(--high); font-variant-ligatures: none; }
+h1, h2, h3, p, ul, dl, dd, figure, table, pre { margin: 0; }
+h1, h2 { font-size: var(--title); line-height: 1.2; }
+h3 { font-size: var(--text); }
+button { font: inherit; color: inherit; cursor: pointer; background: none; border: 0; padding: 0; text-align: start; }
+:focus-visible { outline: var(--thick) solid var(--ink); outline-offset: var(--thick); }
+code { background: var(--up); padding: 0 .3rem; overflow-wrap: anywhere; }
+ul { padding-left: var(--in); }
+li + li { margin-top: .3rem; }
+::marker { color: var(--dim); }
+.top { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: var(--edge); padding: 0 var(--edge); background: var(--side); border-bottom: var(--hair) solid var(--line); font-size: var(--small); }
+.top nav { flex: 1; display: flex; gap: 2ch; overflow-x: auto; white-space: nowrap; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.top a, .top button { flex: none; display: inline-flex; align-items: center; min-height: var(--control); color: inherit; font-weight: var(--semi); text-decoration: none; }
+.top a:hover, .top button:hover { text-decoration: underline; text-underline-offset: .2rem; }
+main { max-width: 64rem; margin: 0 auto; padding: 2rem var(--edge) 4rem; }
+header { display: flex; flex-wrap: wrap; gap: 1.2rem; align-items: center; }
+header > div { flex: 1 1 18rem; }
+section { padding-top: 3.4rem; scroll-margin-top: 1rem; }
+section > * + * { margin-top: 1.1rem; }
+section > * + h3 { margin-top: 2rem; }
+section > p, section > ul { max-width: var(--w); }
+.dim { color: var(--dim); }
+.small { font-size: var(--small); }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: 1.4rem var(--edge); }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr)); gap: 1.6rem var(--edge); }
+.pairs { grid-template-columns: repeat(auto-fit, minmax(max(17rem, 40%), 1fr)); }
+.two > * > * + * { margin-top: .6rem; }
+.swatch i { display: block; height: 4rem; margin-bottom: .4rem; border: var(--hair) solid var(--line); }
+.swatch b, .swatch span { display: block; }
+.swatch code { background: none; padding: 0; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: var(--middle); line-height: 1.45; }
+th, td { padding: .5rem 1.2rem .5rem 0; text-align: left; vertical-align: top; border-bottom: var(--hair) solid var(--line); }
+th { border-color: var(--ink); }
+td code { white-space: nowrap; }
+.scroll td:last-child { min-width: 9rem; }
+@media (max-width: 40rem) { th, td { padding-right: .7rem; } .sample { padding: .1rem .3rem; } }
+.sample { display: inline-block; padding: .1rem .6rem; white-space: nowrap; font-weight: var(--semi); }
+.show { padding: 1.1rem; border: var(--stroke) solid var(--line); }
+.icons { display: flex; flex-wrap: wrap; gap: 1.4rem; align-items: flex-end; }
+.icons figure { text-align: center; font-size: var(--small); color: var(--dim); }
+.icons img { display: block; margin: 0 auto .4rem; }
+.light { color-scheme: light; }
+.dark { color-scheme: dark; }
+.light, .dark { background: var(--bg); color: var(--ink); }
+/* What follows is the page of Workmate: the same names, with the values from tokens.css. */
+.b { min-height: var(--control); padding: 0 var(--pad); border: var(--stroke) solid var(--line); display: inline-flex; align-items: center; font-weight: var(--semi); }
+.b:hover { border-color: var(--ink); }
+.b.main { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.b:disabled { opacity: .45; cursor: not-allowed; }
+.ops { display: flex; flex-wrap: wrap; gap: var(--gap); }
+.st { white-space: nowrap; font-size: var(--small); color: var(--dim); }
+.st::before { display: inline-block; width: 1ch; margin-right: 1ch; content: "·"; }
+.st.asking { background: var(--hot); color: var(--on); padding: 0 .4rem; font-weight: var(--bold); }
+.st.asking::before { content: "!"; }
+.st.failed, .st.mine { color: var(--hott); }
+.st.failed::before { content: "✕"; }
+.st.mine::before { content: "±"; }
+.st.off::before { content: "○"; }
+.st.idle::before { content: "✓"; }
+.st.running { color: var(--ink); font-weight: var(--bold); }
+.st.running::before, .now.busy::before { content: "⠋"; animation: sp .9s steps(1) infinite; }
+@keyframes sp { 0% { content: "⠋"; } 16% { content: "⠙"; } 33% { content: "⠸"; } 50% { content: "⠴"; } 66% { content: "⠦"; } 83% { content: "⠇"; } }
+@media (prefers-reduced-motion: reduce) { .st.running::before, .now.busy::before { animation: none; } }
+.now { display: flex; align-items: center; gap: 1.2ch; min-height: var(--control); padding: 0 .75rem; font-size: var(--middle); white-space: nowrap; border: var(--stroke) solid var(--line); color: var(--dim); }
+.now + .now { margin-top: var(--gap); }
+.now b { flex: none; color: var(--ink); }
+.now span { overflow: hidden; text-overflow: ellipsis; }
+.now time { margin-left: auto; }
+.now::before { width: 1ch; flex: none; content: "✓"; color: var(--ink); }
+.now.busy { background: var(--z); border-color: var(--z); color: var(--on); }
+.now.asks { background: var(--hot); border-color: var(--hot); color: var(--on); }
+.now.asks::before { content: "!"; font-weight: var(--heavy); }
+.now.busy b, .now.busy::before, .now.asks b, .now.asks::before { color: inherit; }
+.now.wrong { border-color: var(--hott); }
+.now.wrong b, .now.wrong::before { color: var(--hott); }
+.now.wrong::before { content: "✕"; }
+.now.waits::before { content: "○"; }
+.ask { background: var(--hot); color: var(--on); padding: .75rem var(--pad); }
+.ask pre { background: var(--on); color: var(--on-pre); padding: .5rem .6rem; margin: .5rem 0; font: inherit; font-size: var(--small); white-space: pre-wrap; }
+.ask .b { border-color: var(--on); }
+.ask .b.main { background: var(--on); color: var(--on-main); }
+.seg { display: flex; font-size: var(--small); font-weight: var(--bold); background: var(--side); overflow: hidden; }
+.seg span { line-height: 2.1rem; padding: 0 1.5rem; margin-right: -.8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: var(--up); clip-path: polygon(0 0, calc(100% - .8rem) 0, 100% 50%, calc(100% - .8rem) 100%, 0 100%, .8rem 50%); }
+.seg span:first-child { flex: none; background: var(--ink); color: var(--bg); padding-left: var(--edge); clip-path: polygon(0 0, calc(100% - .8rem) 0, 100% 50%, calc(100% - .8rem) 100%, 0 100%); }
+.seg span:nth-child(2) { flex: none; background: var(--z); color: var(--on); }
+.row { display: grid; grid-template-columns: 1fr auto; gap: 0 .6rem; align-items: baseline; padding: .5rem var(--edge); line-height: 1.4; }
+.row small { font-size: var(--small); color: var(--dim); grid-column: 1 / -1; }
+.row.here { background: var(--up); box-shadow: inset .25rem 0 var(--z); }
+.u { display: flex; font-weight: var(--bold); background: var(--up); padding: .55rem .75rem .55rem 0; }
+.u::before { content: "❯"; color: var(--on); background: var(--z); width: 1.4rem; height: 1.4rem; line-height: 1.4rem; text-align: center; flex: none; margin-right: .7rem; }
+.cp { background: var(--side); border-left: var(--bar) solid var(--line); padding: .5rem .75rem; font: inherit; font-size: var(--small); overflow-x: auto; }
+.field { display: block; }
+.field span { display: block; font-size: var(--small); color: var(--dim); margin-bottom: .25rem; }
+.field input { width: 100%; min-height: 3rem; border: var(--stroke) solid var(--line); background: var(--bg); color: var(--ink); padding: .6rem var(--pad); font: inherit; font-size: var(--field); border-radius: 0; }
+.stack > * + * { margin-top: .8rem; }
+.soft { border-radius: .8rem; }
+@media print { .top { display: none; } }
+</style>
+</head>
+<body>
+<div class="top"><nav aria-label="Parts"></nav><button type="button" id="scheme" aria-pressed="false">Light or dark</button></div>
+<main>
+<header>
+<img src="../web/icon-192.png" alt="" width="96" height="96">
+<div>
+<h1>Workmate</h1>
+<p>One place for your AI sessions, on every device and with every model.</p>
+<p class="dim small">This describes what Workmate looks and sounds like now, taken from the program on 26 December 2026. It is no plan for another look.</p>
+</div>
+</header>
+
+<section id="mark" data-part="Icon">
+<h2>Name and icon</h2>
+<p><b>Workmate</b>: one word, with a capital only at the start. The two programs are written small and as code: <code>workmate</code>, the app, and <code>workmate-server</code>, only the server. In the program the name is plain text, so there is no logo with letters.</p>
+<p>The icon is two prompt signs side by side that make a W. The same sign <code>❯</code> stands before each message that you write.</p>
+<div class="two">
+<div class="show light"><div class="icons">
+<figure><img src="../web/icon-192.png" alt="" width="128" height="128">128</figure><figure><img src="../web/icon-192.png" alt="" width="64" height="64">64</figure><figure><img src="../web/icon.svg" alt="" width="32" height="32">32</figure><figure><img src="../web/icon.svg" alt="" width="16" height="16">16</figure>
+</div></div>
+<div class="show dark"><div class="icons">
+<figure><img src="../web/icon-192.png" alt="" width="128" height="128">128</figure><figure><img src="../web/icon-192.png" alt="" width="64" height="64">64</figure><figure><img src="../web/icon.svg" alt="" width="32" height="32">32</figure><figure><img src="../web/icon.svg" alt="" width="16" height="16">16</figure>
+</div></div>
+</div>
+<div class="scroll"><table><thead><tr><th>File</th><th>Where it shows</th></tr></thead><tbody>
+<tr><td><code>web/icon.svg</code></td><td>A tab in the browser. For anything that has to be enlarged</td></tr>
+<tr><td><code>web/icon-192.png</code><br><code>web/icon-512.png</code></td><td>An installed page, shown as it is</td></tr>
+<tr><td><code>web/icon.png</code></td><td>A phone that cuts its own shape: no round corners, and a smaller W</td></tr>
+<tr><td><code>cmd/workmate/icon.ico</code><br><code>cmd/workmate/icon.png</code></td><td>The program, its window and its place beside the clock, on Windows and Linux</td></tr>
+</tbody></table></div>
+<ul>
+<li>Never draw or recolour it by hand. <code>cmd/workmate/icon.js</code> draws every size.</li>
+<li>Small sizes have a larger W and less round corners, so it stays readable. So take the file for the size that you need.</li>
+<li>The icon keeps its own ground, also on a dark page.</li>
+</ul>
+<div class="grid">
+<div data-token="--icon-ground">Ground</div>
+<div data-token="--icon-left">Left sign, the same as --z</div>
+<div data-token="--icon-right">Right sign, the same as --ink in the dark</div>
+</div>
+</section>
+
+<section id="colour" data-part="Colour">
+<h2>Colour</h2>
+<p>Dark green-blue ink on almost white, or the other way around. It follows the device; there is no switch for it. Two colours stand out: <b>teal is where you are, what is chosen and what is at work; orange is what waits for you or warns you.</b> Orange is for nothing else, so it is seen at once.</p>
+<h3>Ground and text</h3>
+<div class="grid">
+<div data-token="--bg">The page</div>
+<div data-token="--side">Sidebars, blocks of code, a step that is still to do</div>
+<div data-token="--up">A message of yours, code in a line, what you point at</div>
+<div data-token="--line">Edges and lines</div>
+<div data-token="--ink">Text, the main button, focus</div>
+<div data-token="--dim">Text that matters less</div>
+</div>
+<h3>What stands out</h3>
+<div class="grid">
+<div data-token="--z">Where you are, what is chosen, what is at work, and the bar above a page that a session made</div>
+<div data-token="--hot">A question to you, a warning, a computer that is off, and a conversation that is almost full</div>
+<div data-token="--on">Text on teal and orange, light and dark</div>
+<div data-token="--hott">What went wrong, as text</div>
+</div>
+<h3>Only in the bar that shows how full a conversation is</h3>
+<div class="grid">
+<div data-token="--fix">Instructions and tools</div>
+<div data-token="--out">Output of tools</div>
+<div data-token="--hoto">Output of tools, when it is almost full</div>
+</div>
+<h3>What goes on what</h3>
+<p class="small dim">Counted by this page, for light or dark as you see it now. Text needs 4.5, a sign or an edge that means something 3.</p>
+<div class="scroll"><table><thead><tr><th>Pair</th><th>Contrast</th><th>Used for</th></tr></thead><tbody>
+<tr data-pair="--ink --bg"><td>Normal text</td></tr>
+<tr data-pair="--ink --up"><td>Your message, the open session</td></tr>
+<tr data-pair="--dim --bg"><td>Less important text</td></tr>
+<tr data-pair="--dim --up"><td>The same in the open session</td></tr>
+<tr data-pair="--hott --bg"><td>What went wrong</td></tr>
+<tr data-pair="--hott --up"><td>The same in the open session</td></tr>
+<tr data-pair="--on --z"><td>At work, chosen</td></tr>
+<tr data-pair="--on --hot"><td>A question</td></tr>
+<tr data-pair="--bg --ink"><td>The main button</td></tr>
+<tr data-pair="--on-main --on"><td>The main button in a question</td></tr>
+<tr data-pair="--z --bg"><td>Only a stripe beside text, never a sign or text by itself</td></tr>
+<tr data-pair="--line --bg"><td>The edge of a button or field. See Open</td></tr>
+</tbody></table></div>
+</section>
+
+<section id="type" data-part="Type">
+<h2>Type</h2>
+<p>One kind of letter for everything, where each sign is equally wide. Nothing is fetched, so each device shows the first of these that it has: Cascadia Mono or Consolas on Windows, Ubuntu Mono on Ubuntu, Roboto Mono, or else its own.</p>
+<div class="scroll"><table><thead><tr><th>Example</th><th>Size</th><th>Used for</th></tr></thead><tbody>
+<tr><td style="font-size:var(--title)"><b>Settings</b></td><td data-value="--title"></td><td>The title of a page, and the code to sign in with</td></tr>
+<tr><td style="font-size:var(--head)"><b>A heading</b></td><td data-value="--head"></td><td>A heading in an answer, and the signs on a button</td></tr>
+<tr><td style="font-size:var(--field)">Message</td><td data-value="--field"></td><td>What you type</td></tr>
+<tr><td style="font-size:var(--text)">Is there anything else?</td><td data-value="--text"></td><td>Normal text, and the titles of parts</td></tr>
+<tr><td style="font-size:var(--middle)">Working</td><td data-value="--middle"></td><td>The bar above the message, tables, steps of the agent</td></tr>
+<tr><td style="font-size:var(--small)">5 hours 28%</td><td data-value="--small"></td><td>Second lines, states and code</td></tr>
+</tbody></table></div>
+<p>Weights: <span style="font-weight:var(--semi)">600 for buttons and names</span>, <span style="font-weight:var(--bold)">650 for what is yours or at work</span>, <span style="font-weight:var(--heavy)">700 for a coordinator and what is most urgent</span>. No capitals only, no slanted text.</p>
+</section>
+
+<section id="shape" data-part="Shape">
+<h2>Space and shape</h2>
+<p>Straight corners, flat, no shadows. Only the icon has round corners. Space sets things apart before lines do.</p>
+<div class="scroll"><table><thead><tr><th>What</th><th>Value</th><th>Used for</th></tr></thead><tbody>
+<tr><td>Side</td><td data-value="--edge"></td><td>One left edge for all that is under each other</td></tr>
+<tr><td>Reading width</td><td data-value="--w"></td><td>Text gets no wider than this</td></tr>
+<tr><td>One step in</td><td data-value="--in"></td><td>What belongs to the thing above it</td></tr>
+<tr><td>Room in a button</td><td data-value="--pad"></td><td>Left and right, and between blocks</td></tr>
+<tr><td>Between buttons</td><td data-value="--gap"></td><td>Never less than 6 pixels</td></tr>
+<tr><td>Least height to tap</td><td data-value="--control"></td><td>On a phone everything that you tap</td></tr>
+<tr><td>Edge</td><td data-value="--stroke"></td><td>Buttons, fields, questions</td></tr>
+<tr><td>Line</td><td data-value="--hair"></td><td>Between parts of the page</td></tr>
+<tr><td>Heavy edge</td><td data-value="--thick"></td><td>Focus, and a folder with a coordinator</td></tr>
+<tr><td>Stripe at the side</td><td data-value="--bar"></td><td>Code, a quote, a step that is still to do</td></tr>
+</tbody></table></div>
+<h3>The line at the top</h3>
+<p>Where a session runs, as one pointed line: the computer, the folder, the model.</p>
+<div class="seg"><span>● desktop</span><span>webshop</span><span>model · high</span></div>
+</section>
+
+<section id="states" data-part="Signs">
+<h2>Signs and states</h2>
+<p>Each state has a sign and a word, so colour is never the only difference. The signs are letters, not pictures.</p>
+<div class="two">
+<div>
+<h3>A session in the list</h3>
+<table><tbody>
+<tr><td><span class="st asking">asks you</span></td><td>It cannot go on without you</td></tr>
+<tr><td><span class="st running">working</span></td><td>The sign turns, unless the device asks for less movement</td></tr>
+<tr><td><span class="st idle">ready</span></td><td>Your turn</td></tr>
+<tr><td><span class="st mine">waiting for you</span></td><td>Its pull request needs you</td></tr>
+<tr><td><span class="st off">waits</span></td><td>For a session under it. “computer off” has the same sign</td></tr>
+<tr><td><span class="st failed">stopped</span></td><td>Something went wrong</td></tr>
+<tr><td><span class="st ">archived</span></td><td>Put away</td></tr>
+</tbody></table>
+</div>
+<div>
+<h3>The bar above the message</h3>
+<div class="now busy"><b>Working</b><span>Runs the tests</span><time>2m</time></div>
+<div class="now asks"><b>Waits for you</b><span>May I use Bash?</span></div>
+<div class="now"><b>Ready</b><span>Your turn</span><time>4m ago</time></div>
+<div class="now waits"><b>Sent</b><span>Still has to begin</span></div>
+<div class="now wrong"><b>Stopped</b><span>Something went wrong</span></div>
+</div>
+</div>
+<div class="scroll"><table><thead><tr><th>Sign</th><th>Means</th></tr></thead><tbody>
+<tr><td>◌ ✓ ± ● ✕</td><td>A pull request: open, approved, changes requested, merged, closed</td></tr>
+<tr><td>❯</td><td>You wrote this</td></tr>
+<tr><td>▸ ▾</td><td>Folded, and open</td></tr>
+<tr><td>+ ■ ⋯ ⚙&#xFE0E;</td><td>New, stop, more, settings</td></tr>
+<tr><td>← « »</td><td>Back, and fold a sidebar</td></tr>
+</tbody></table></div>
+</section>
+
+<section id="parts" data-part="Parts">
+<h2>Buttons and other parts</h2>
+<div class="two">
+<div>
+<h3>Buttons</h3>
+<div class="ops"><button type="button" class="b main">New session</button><button type="button" class="b">Settings</button><button type="button" class="b" disabled>Send</button></div>
+<p class="small dim">At most one main button in a row, a question or a dialog. The rest has only an edge. Pointed at, the edge becomes ink.</p>
+</div>
+<div>
+<h3>A field</h3>
+<label class="field"><span>Name</span><input value="webshop"></label>
+<p class="small dim">What it is stands above it, small. The text in it is larger than normal text.</p>
+</div>
+<div>
+<h3>A question</h3>
+<div class="ask"><b>May I use Bash?</b><pre>command: npm test</pre><div class="ops"><button type="button" class="b main">Approve</button><button type="button" class="b">Refuse</button></div></div>
+<p class="small dim">The largest orange block there is. It shows exactly what will happen, and both answers.</p>
+</div>
+<div>
+<h3>In a conversation</h3>
+<div class="stack"><div class="u">Run the tests as well</div><p>I made <code>hello.txt</code>. It holds one line.</p><pre class="cp">$ cat hello.txt
+hello</pre></div>
+<p class="small dim">Yours has a ground and the sign. The answer is plain text on the page.</p>
+</div>
+<div>
+<h3>The list</h3>
+<div class="row here"><b>Order button on small screens</b><span class="st asking">asks you</span><small>desktop · 1m</small></div>
+<div class="row"><b>Write a file hello.txt</b><span class="st idle">ready</span><small>desktop · 4m</small></div>
+<p class="small dim">What is open has a ground and a teal stripe.</p>
+</div>
+</div>
+</section>
+
+<section id="words" data-part="Words">
+<h2>Words</h2>
+<p>Simple English that somebody understands who learned it at school. It is calm and exact, and says what happens, also when that is bad news.</p>
+<ul>
+<li>Short sentences. What is so comes first, then what you can do.</li>
+<li>To you, about Workmate or the agent by name. The agent asks in the first person: “May I push this branch?”</li>
+<li>A button is a verb or a thing: <b>Approve</b>, <b>Sign in</b>, <b>New session</b>. Never “OK”.</li>
+<li>Written out: “cannot” and “do not”. No exclamation marks, no “please”, “sorry” or “oops”, no pictures of faces.</li>
+<li>British spelling: “cancelled”, “licence”.</li>
+<li>No praise for itself. What does not work yet or is not safe is said in the same calm words.</li>
+</ul>
+<h3>From the program</h3>
+<ul>
+<li>“Something went wrong. Write again to go on”</li>
+<li>“No sessions yet. Start one with the button below”</li>
+<li>“Archive puts it away. Everything stays, and you can take it back.”</li>
+<li>“This counts for commands that stay in the folder of the session, as far as Workmate can see. There is no wall around them.”</li>
+</ul>
+</section>
+
+<section id="examples" data-part="Good and bad">
+<h2>Good and bad</h2>
+<div class="two pairs">
+<figure><h3>Good</h3><div class="show"><div class="ops"><button type="button" class="b main">Approve</button><button type="button" class="b">Refuse</button></div></div><figcaption class="small dim">One main button, straight, equally high.</figcaption></figure>
+<figure><h3>Not so</h3><div class="show"><div class="ops"><button type="button" class="b main soft">Approve</button><button type="button" class="b main soft">Refuse</button></div></div><figcaption class="small dim">Two main buttons, and round corners.</figcaption></figure>
+<figure><h3>Good</h3><div class="show"><span class="st failed">stopped</span></div><figcaption class="small dim">A sign, a word, and the red that is made for text.</figcaption></figure>
+<figure><h3>Not so</h3><div class="show"><span style="color:var(--hot)">stopped</span> <span style="color:var(--z)">ready</span></div><figcaption class="small dim">Orange and teal as text: too weak on a light page, and only colour tells them apart.</figcaption></figure>
+<figure><h3>Good</h3><div class="show">The computer with this folder is off, or Workmate is not running there.</div><figcaption class="small dim">Says what is so.</figcaption></figure>
+<figure><h3>Not so</h3><div class="show">Oops! Connection error. Please try again later.</div><figcaption class="small dim">Does not say what is wrong or what to do.</figcaption></figure>
+<figure><h3>Good</h3><div class="show"><img src="../web/icon.svg" alt="The icon" width="64" height="64"></div><figcaption class="small dim">The file as it is.</figcaption></figure>
+<figure><h3>Not so</h3><div class="show"><img src="../web/icon-192.png" alt="The icon, stretched and faded" width="112" height="64" style="object-fit:fill;opacity:.5"></div><figcaption class="small dim">Stretched and faded.</figcaption></figure>
+</div>
+</section>
+
+<section id="open" data-part="Open">
+<h2>Open</h2>
+<p>What contradicts itself in the program now, and what is missing. This page takes what is used most and changes nothing.</p>
+<h3>Contradicts itself</h3>
+<ul>
+<li><b>One state, several words.</b> At work is “working”, “At work” and “In progress”. Waiting for you is “asks you”, “Waits for you”, “Waiting for you” and “Waiting for human”.</li>
+<li><b>Sizes have no name.</b> The plan says that spaces, sizes and colours come from the names at the top of the style. For colours that is nearly so; the six sizes, three weights and most spaces are written out at each place.</li>
+<li><b>13 and 14 pixels</b> are both used for less important text, without a rule for which one.</li>
+<li><b>600, 650 and 700</b> are three weights that look almost the same, and a letter that only has normal and bold cannot show the difference.</li>
+<li><b>Light text on a dark block</b> is white on the main button in a question, and <code>#e8f2ef</code> in the block of code just above it.</li>
+<li><b>The ground of the icon</b> is a colour that the page does not have. The nearest is --up in the dark.</li>
+<li><b>The prototype</b> is older: it has yellow and pink as well, and it is in Dutch. This page follows the program.</li>
+</ul>
+<h3>Hard to see</h3>
+<ul>
+<li>The edge of a button or field that has nothing else is 1.6 on light and 1.9 on dark, where 3 is the rule for an edge that means something.</li>
+<li>In the bar that shows how full a conversation is, the parts beside each other differ less than 3. A list below it gives each part with its number.</li>
+</ul>
+<h3>Missing</h3>
+<ul>
+<li>[[A logo with the name in letters]]</li>
+<li>[[How much room there has to be around the icon, and its smallest size]]</li>
+<li>[[Examples for print, mail and posts, besides one card]]</li>
+<li>[[How it looks on an iPhone, which has none of the named letters]]</li>
+</ul>
+</section>
+</main>
+<script>
+"use strict";
+const root = document.documentElement, all = (s) => [...document.querySelectorAll(s)];
+const add = (to, tag, text, props) => to.appendChild(Object.assign(document.createElement(tag), { textContent: text }, props));
+for (const s of all("[data-part]")) {
+  // Not a real jump: a page in a preview may not leave its own address.
+  add(document.querySelector("nav"), "a", s.dataset.part, { href: "#" + s.id }).addEventListener("click", (e) => { e.preventDefault(); s.scrollIntoView(); });
+}
+for (const el of all("[data-token]")) {
+  const use = el.textContent; el.textContent = ""; el.className = "swatch";
+  add(el, "i", "").style.background = `var(${el.dataset.token})`;
+  add(el, "b", el.dataset.token); add(el, "code", "", { className: "small" }); add(el, "span", use, { className: "small dim" });
+}
+for (const row of all("[data-pair]")) {
+  const [fg, bg] = row.dataset.pair.split(" "), sample = document.createElement("td");
+  add(sample, "span", `${fg.slice(2)} on ${bg.slice(2)}`, { className: "sample" }).style.cssText = `color:var(${fg});background:var(${bg})`;
+  row.prepend(sample, document.createElement("td"));
+}
+const parts = (c) => (c.match(/[\d.]+/g) || []).slice(0, 3).map(Number);
+const light = (c) => parts(c).map((v) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+function fill() {
+  for (const el of all("[data-token]")) el.querySelector("code").textContent = "#" + parts(getComputedStyle(el.querySelector("i")).backgroundColor).map((n) => Math.round(n).toString(16).padStart(2, "0")).join("");
+  for (const row of all("[data-pair]")) {
+    const s = getComputedStyle(row.querySelector(".sample")), [a, b] = [light(s.color), light(s.backgroundColor)].sort((x, y) => y - x), n = (a + 0.05) / (b + 0.05);
+    row.children[1].textContent = `${n.toFixed(1)}, ${n >= 4.5 ? "text" : n >= 3 ? "large text and signs" : "only decoration"}`;
+  }
+  for (const el of all("[data-value]")) el.textContent = el.dataset.value.split(" ").map((n) => getComputedStyle(root).getPropertyValue(n).trim()).join(", ");
+}
+const system = matchMedia("(prefers-color-scheme: dark)");
+let dark = system.matches;
+// A project with a class or attribute for dark sets that here too.
+function scheme(on) { dark = on; root.style.colorScheme = on ? "dark" : "light"; document.getElementById("scheme").setAttribute("aria-pressed", on); fill(); }
+document.getElementById("scheme").addEventListener("click", () => scheme(!dark));
+system.addEventListener("change", (e) => scheme(e.matches));
+scheme(dark);
+</script>
+</body>
+</html>

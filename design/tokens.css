@@ -1,0 +1,59 @@
+/* The values of Workmate. One on a line, and behind it where it came from:
+     from FILE NAME            the value that NAME has in FILE
+     from FILE "text"          this text is in FILE, and holds the value
+     from FILE                 the value is somewhere in FILE
+     own: why                  only the brandbook has it
+   design/check.mjs fails when a value is not the same there any more. */
+:root {
+  color-scheme: light dark;
+
+  /* Colours, light and dark. The names are those of the page. */
+  --bg: light-dark(#fbfcfa,#0b2227); /* from web/index.html --bg */
+  --side: light-dark(#edf3f1,#0f2b31); /* from web/index.html --side */
+  --up: light-dark(#dfe9e6,#173a42); /* from web/index.html --up */
+  --line: light-dark(#bfd0cd,#28525b); /* from web/index.html --line */
+  --ink: light-dark(#0b2227,#e8f2ef); /* from web/index.html --ink */
+  --dim: light-dark(#486467,#9dbbb9); /* from web/index.html --dim */
+  --z: #7fd6cb; /* from web/index.html --z */
+  --hot: #ff6a4d; /* from web/index.html --hot */
+  --on: #0b2227; /* from web/index.html --on */
+  --hott: light-dark(#b5310f,#ff927a); /* from web/index.html --hott */
+  --fix: light-dark(#5d7f82,#5f8a8c); /* from web/index.html --fix */
+  --out: light-dark(#2f9c90,#3f9c93); /* from web/index.html --out */
+  --hoto: light-dark(#d9492c,#d9583e); /* from web/index.html --hoto */
+
+  /* Written out where they are used, without a name there. */
+  --on-pre: #e8f2ef; /* from web/index.html ".ask pre{background:var(--on);color:#e8f2ef" */
+  --on-main: #fff; /* from web/index.html ".ask .b.main{background:var(--on);color:#fff" */
+  --first: #0b2227; /* from web/web.go ""theme_color":"#0b2227"" */
+
+  /* The icon. */
+  --icon-ground: #14414a; /* from web/icon.svg */
+  --icon-left: #7fd6cb; /* from web/icon.svg */
+  --icon-right: #e8f2ef; /* from web/icon.svg */
+
+  /* Type. */
+  --font: "Cascadia Mono",Consolas,"Ubuntu Mono","Roboto Mono",monospace; /* from web/index.html "font:15px/1.55 "Cascadia Mono",Consolas,"Ubuntu Mono","Roboto Mono",monospace" */
+  --title: 22px; /* from web/index.html "h1{font-size:22px" */
+  --head: 18px; /* from web/index.html ".a h3{font-size:18px}" */
+  --field: 16px; /* from web/index.html "resize:none;font-size:16px" */
+  --text: 15px; /* from web/index.html "font:15px/1.55" */
+  --middle: 14px; /* from web/index.html ".tb table{border-collapse:collapse;font-size:14px" */
+  --small: 13px; /* from web/index.html ".sm{font-size:13px}" */
+  --high: 1.55; /* from web/index.html "font:15px/1.55" */
+  --semi: 600; /* from web/index.html ".row b{font-weight:600" */
+  --bold: 650; /* from web/index.html ".st.running{color:var(--ink);font-weight:650}" */
+  --heavy: 700; /* from web/index.html ".fo.lead b{font-weight:700}" */
+
+  /* Space and shape. */
+  --edge: 16px; /* from web/index.html --edge */
+  --w: 44rem; /* from web/index.html --w */
+  --in: 1.1rem; /* from web/index.html --in */
+  --pad: 14px; /* from web/index.html ".b{min-height:44px;padding:0 14px" */
+  --gap: 8px; /* from web/index.html ".ops{display:flex;flex-wrap:wrap;gap:8px" */
+  --control: 44px; /* from web/index.html ".b{min-height:44px" */
+  --stroke: 1.5px; /* from web/index.html "padding:0 14px;border:1.5px solid var(--line)" */
+  --hair: 1px; /* from web/index.html "border-top:1px solid var(--line)" */
+  --thick: 2px; /* from web/index.html ":focus-visible{outline:2px solid var(--ink)" */
+  --bar: 3px; /* from web/index.html ".a blockquote{border-left:3px solid var(--line)" */
+}
