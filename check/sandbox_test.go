@@ -241,7 +241,7 @@ func (r *room) begin(account, model, text string) *talk {
 	r.t.Helper()
 	var made struct{ ID string }
 	r.until("a session", func() bool { // the server hears of a change a moment later
-		code, _ := r.phone("POST", "/api/sessions", map[string]string{"computer": r.pc, "folder": r.folder, "account": account, "model": model, "text": text}, &made)
+		code, _ := r.phone("POST", "/api/sessions", map[string]string{"computer": r.pc, "folder": r.folder, "account": account, "model": model, "place": wire.Sandbox, "text": text}, &made)
 		return code == 200
 	})
 	return &talk{room: r, id: made.ID}

@@ -2,6 +2,7 @@ package server
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -240,8 +241,14 @@ func (s *Server) isLinked(l *link, folder string) bool {
 	return l.hello.Rights == nil || rights.Around(l.hello.Rights, folder) != nil
 }
 
-// place says where a new session works: where a person chose, or else in the
-// sandbox if the folder has it.
+var (
+	errOnlySandbox = errors.New("this folder only allows work in the sandbox")
+	errNoSandbox   = errors.New("this folder does not allow the sandbox")
+)
+
+// place says where a new session works: the place that was named, or else
+// directly on the computer. What the folder does not have is refused, and the
+// other place never comes instead of it.
 func (s *Server) place(l *link, folder, want string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -251,18 +258,20 @@ func (s *Server) place(l *link, folder, want string) (string, error) {
 	}
 	if f == nil {
 		if l.hello.Rights == nil && slices.Contains(l.hello.Folders, folder) { // older still
+			if want == wire.Sandbox {
+				return "", errNoSandbox
+			}
 			return wire.Direct, nil
 		}
 		return "", errors.New("this folder is not in one that Workmate may work in")
 	}
-	if want == "" {
-		want = wire.Direct
-		if f.Sandbox {
-			want = wire.Sandbox
-		}
-	}
-	if want == wire.Sandbox && f.Sandbox || want == wire.Direct && f.Direct {
+	switch want = cmp.Or(want, wire.Direct); {
+	case want == wire.Sandbox && f.Sandbox || want == wire.Direct && f.Direct:
 		return want, nil
+	case want == wire.Sandbox:
+		return "", errNoSandbox
+	case want == wire.Direct && f.Sandbox:
+		return "", errOnlySandbox
 	}
 	return "", errors.New("this folder does not allow work there")
 }

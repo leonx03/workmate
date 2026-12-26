@@ -27,23 +27,53 @@ func TestTheFolderSaysWhoMayWorkAndWhere(t *testing.T) {
 	start := func(folder, account, place string) int {
 		return n.do("phone", "", "POST", "/api/sessions", map[string]string{"computer": pc, "folder": folder, "account": account, "place": place, "text": "go"})
 	}
-	if got := start("/home/me/Shop", "b", ""); got != 400 {
+	if got := start("/home/me/Shop", "b", wire.Sandbox); got != 400 {
 		t.Errorf("an account that may not work here: %d", got)
 	}
-	if got := n.do("phone", "", "POST", "/api/sessions", map[string]string{"computer": pc, "folder": "/home/me/Shop", "account": "a", "model": "small", "text": "go"}); got != 400 {
+	if got := n.do("phone", "", "POST", "/api/sessions", map[string]string{"computer": pc, "folder": "/home/me/Shop", "account": "a", "model": "small", "place": wire.Sandbox, "text": "go"}); got != 400 {
 		t.Errorf("a model that may not work here: %d", got)
-	}
-	if got := start("/home/me/Shop", "a", wire.Direct); got != 400 {
-		t.Errorf("without the sandbox: %d", got)
 	}
 	if got := start("/home/me", "a", ""); got != 400 {
 		t.Errorf("another folder: %d", got)
 	}
-	if got := start("/home/me/Shop", "a", ""); got != 200 {
+	if got := start("/home/me/Shop", "a", wire.Sandbox); got != 200 {
 		t.Fatalf("a good one: %d", got)
 	}
 	if c := command(t, cmds); c.Place != wire.Sandbox {
 		t.Errorf("%+v", c)
+	}
+}
+
+// A session gets the place that was named, else directly on the computer, and
+// never the other one instead.
+func TestANewSessionNeverGetsAnotherPlace(t *testing.T) {
+	const box, direct = wire.Sandbox, wire.Direct
+	const onlyBox, noBox = "this folder only allows work in the sandbox", "this folder does not allow the sandbox"
+	who := map[string]wire.Rule{"a": rights.Default}
+	both, boxed, open := wire.Folder{Sandbox: true, Direct: true}, wire.Folder{Sandbox: true}, wire.Folder{Direct: true}
+	for _, x := range []struct {
+		folder           *wire.Folder // none: an app from before the rules
+		named, want, why string
+	}{
+		{&both, "", direct, ""}, {&both, direct, direct, ""}, {&both, box, box, ""},
+		{&boxed, "", "", onlyBox}, {&boxed, direct, "", onlyBox}, {&boxed, box, box, ""},
+		{&open, "", direct, ""}, {&open, direct, direct, ""}, {&open, box, "", noBox},
+		{&both, "elsewhere", "", "this folder does not allow work there"},
+		{nil, "", direct, ""}, {nil, direct, direct, ""}, {nil, box, "", noBox},
+	} {
+		l := &link{hello: wire.Hello{Folders: []string{"/w"}}}
+		if x.folder != nil {
+			x.folder.Path, x.folder.Who = "/w", who
+			l.hello.Rights = []wire.Folder{*x.folder}
+		}
+		got, err := new(Server).place(l, "/w", x.named)
+		why := ""
+		if err != nil {
+			why = err.Error()
+		}
+		if got != x.want || why != x.why {
+			t.Errorf("%+v, named %q: %q %q", x.folder, x.named, got, why)
+		}
 	}
 }
 
@@ -160,7 +190,7 @@ func TestUnlinkingAFolder(t *testing.T) {
 	if c := at(n.srv); !slices.Equal(c.Linked, []string{shop}) {
 		t.Fatalf("%+v", c)
 	}
-	n.do("phone", "", "POST", "/api/sessions", map[string]string{"computer": pc, "folder": shop, "account": "a", "text": "go"})
+	n.do("phone", "", "POST", "/api/sessions", map[string]string{"computer": pc, "folder": shop, "account": "a", "place": wire.Sandbox, "text": "go"})
 	c := command(t, cmds)
 	unlink := func() int {
 		return n.do("phone", "", "POST", "/api/folders", map[string]string{"computer": pc, "folder": shop, "what": wire.Link, "to": wire.No})
