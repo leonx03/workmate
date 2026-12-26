@@ -34,6 +34,8 @@ func turn(folder string) (done func()) {
 	return m.(*sync.Mutex).Unlock
 }
 
+var errNoGit = errors.New("git is not installed on this computer")
+
 // run starts git in dir. What an agent may have written in the repository does
 // not get a chance to start programs here: no hooks and no file monitor.
 func run(ctx context.Context, dir string, args ...string) (string, error) {
@@ -59,9 +61,17 @@ func feed(ctx context.Context, dir string, in io.Reader, args ...string) error {
 }
 
 func feedWith(ctx context.Context, env []string, dir string, in io.Reader, out io.Writer, args ...string) error {
+	var problem bytes.Buffer
+	if err := start(ctx, env, dir, in, out, &problem, args...); err != nil {
+		return failed(problem.String(), err)
+	}
+	return nil
+}
+
+func start(ctx context.Context, env []string, dir string, in io.Reader, out, problem io.Writer, args ...string) error {
 	path, err := exec.LookPath("git")
 	if err != nil {
-		return errors.New("git is not installed on this computer")
+		return errNoGit
 	}
 	c := exec.CommandContext(ctx, path, append([]string{"-C", dir, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.longpaths=true"}, args...)...)
 	c.Env = append(slices.DeleteFunc(os.Environ(), func(e string) bool {
@@ -71,12 +81,16 @@ func feedWith(ctx context.Context, env []string, dir string, in io.Reader, out i
 	c.Env = append(c.Env, env...)
 	c.WaitDelay = 5 * time.Second
 	quiet(c)
-	var problem bytes.Buffer
-	c.Stdin, c.Stdout, c.Stderr = in, out, &problem
-	if err := c.Run(); err != nil {
-		return &failure{strings.TrimSpace(problem.String()), err}
+	c.Stdin, c.Stdout, c.Stderr = in, out, problem
+	return c.Run()
+}
+
+// failed keeps the problem of a git that is not there as it is.
+func failed(text string, err error) error {
+	if errors.Is(err, errNoGit) {
+		return err
 	}
-	return nil
+	return &failure{strings.TrimSpace(text), err}
 }
 
 type failure struct {
@@ -468,9 +482,58 @@ func Take(ctx context.Context, folder, bundle, branch string) error {
 }
 
 // Push sends one branch to where the repository came from, with the sign-in
-// on this computer. The token, if any, only goes to GitHub.
+// on this computer. The token, if any, only goes to GitHub. The address is the
+// one in the repository; its other settings do not count.
 func Push(ctx context.Context, folder, branch, token string) (string, error) {
-	return runWith(ctx, signedIn(token), folder, "push", "--porcelain", "--no-recurse-submodules", "origin", "refs/heads/"+branch+":refs/heads/"+branch)
+	commit, err := Commit(ctx, folder, "refs/heads/"+branch)
+	if err != nil {
+		return "", err
+	}
+	list, _ := run(ctx, folder, "config", "--get-all", "remote.origin.pushurl")
+	if list == "" {
+		if list, err = run(ctx, folder, "config", "--get-all", "remote.origin.url"); err != nil || list == "" {
+			return "", errors.New("this repository has no origin to push to")
+		}
+	}
+	said := []string{}
+	for _, url := range strings.Split(list, "\n") {
+		if url, err = fromTop(ctx, folder, strings.TrimSpace(url)); err != nil {
+			return "", err
+		}
+		a, done, err := besides(ctx, folder, "", url, token)
+		if err != nil {
+			return "", err
+		}
+		out, err := a.run(ctx, "push", "--porcelain", "--no-recurse-submodules", "--", url, commit+":refs/heads/"+branch)
+		done()
+		if err != nil {
+			return out, err
+		}
+		said = append(said, out)
+	}
+	// Git does this by itself for a push by the name of a remote.
+	run(ctx, folder, "update-ref", "--no-deref", origins+branch, commit)
+	return strings.Join(said, "\n"), nil
+}
+
+// fromTop makes an address that goes on from the top of a repository a whole one.
+func fromTop(ctx context.Context, folder, url string) (string, error) {
+	if strings.Contains(url, "://") || filepath.IsAbs(url) || strings.HasPrefix(url, "/") {
+		return url, nil
+	}
+	top, err := run(ctx, folder, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", err
+	}
+	if p := filepath.Join(top, filepath.FromSlash(url)); !strings.Contains(url, ":") && isDir(p) {
+		return filepath.ToSlash(p), nil
+	}
+	return url, nil // such as host:path, or a short name of the person
+}
+
+func isDir(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.IsDir()
 }
 
 // About returns who commits here, and where the repository came from, without

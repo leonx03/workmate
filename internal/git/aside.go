@@ -1,0 +1,167 @@
+package git
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// setting is one line of the settings of git.
+type setting struct{ scope, key, value string }
+
+// with gives settings to one command. They go along in the environment, so they
+// are not in the list of programs and in no file.
+func with(list []setting) (env []string) {
+	if len(list) == 0 {
+		return nil
+	}
+	env = []string{fmt.Sprintf("GIT_CONFIG_COUNT=%d", len(list))}
+	for i, s := range list {
+		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, s.key), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, s.value))
+	}
+	return env
+}
+
+// signIn lets git sign in to GitHub.
+func signIn(token string) []setting {
+	if token == "" {
+		return nil
+	}
+	return []setting{{key: "http.https://github.com/.extraHeader", value: "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token))}}
+}
+
+func signedIn(token string) []string { return with(signIn(token)) }
+
+// aside is an empty repository of Workmate itself, that uses the commits of the
+// one in a folder. What needs the sign-in happens there. So the settings of the
+// person count, such as a proxy or a certificate, and those in the folder do not.
+type aside struct {
+	dir string
+	env []string
+}
+
+// besides makes one for one address. In temp it is there until done.
+func besides(ctx context.Context, folder, temp, url, token string) (a aside, done func(), err error) {
+	where, err := run(ctx, folder, "rev-parse", "--path-format=absolute", "--git-path", "objects", "--git-path", "shallow", "--show-object-format")
+	if err != nil {
+		return a, nil, err
+	}
+	at := strings.Split(strings.ReplaceAll(where, "\r\n", "\n"), "\n")
+	if len(at) != 3 {
+		return a, nil, errors.New("git gave an unknown answer")
+	}
+	if a.dir, err = os.MkdirTemp(temp, "git-"); err != nil {
+		return a, nil, err
+	}
+	done = func() { os.RemoveAll(a.dir) }
+	defer func() {
+		if err != nil {
+			done()
+		}
+	}()
+	if _, err = runWith(ctx, []string{"GIT_DEFAULT_REF_FORMAT=files"}, a.dir, "init", "--quiet", "--bare", "--template=", "--object-format="+at[2]); err != nil {
+		return a, nil, err
+	}
+	// Only a part of the history can be on this computer.
+	if part, err := os.ReadFile(at[1]); err == nil {
+		if err := os.WriteFile(filepath.Join(a.dir, "shallow"), part, 0o600); err != nil {
+			return a, nil, err
+		}
+	}
+	a.env = append(with(append(personal(ctx, folder, a.dir, url), signIn(token)...)), "GIT_OBJECT_DIRECTORY="+at[0])
+	return a, done, nil
+}
+
+// settings lists what counts in a repository, and where that comes from.
+func settings(ctx context.Context, dir string) (out []setting) {
+	var b bytes.Buffer
+	if into(ctx, dir, &b, "config", "--null", "--show-scope", "--list") != nil {
+		return nil // an older git
+	}
+	parts := strings.Split(b.String(), "\x00")
+	for i := 0; i+1 < len(parts); i += 2 {
+		key, value, ok := strings.Cut(parts[i+1], "\n")
+		if !ok {
+			value = "true"
+		}
+		out = append(out, setting{parts[i], key, value})
+	}
+	return out
+}
+
+// personal gives what a person wrote for folders in this place, in settings of
+// their own: git reads those by itself only for a repository that is there. Of
+// the folder it takes only that some of its files are still at the address.
+func personal(ctx context.Context, folder, dir, url string) (out []setting) {
+	theirs := func(s setting) bool { return s.scope == "global" || s.scope == "system" }
+	list, places, part := settings(ctx, folder), false, false
+	for _, s := range list {
+		places = places || theirs(s) && strings.HasPrefix(s.key, "includeif.")
+		part = part || s.scope == "local" && strings.HasPrefix(s.key, "remote.") && strings.HasSuffix(s.key, ".promisor") && s.value == "true"
+	}
+	if places {
+		known := map[setting]int{}
+		for _, s := range settings(ctx, dir) {
+			known[s]++
+		}
+		for _, s := range list {
+			if known[s]--; known[s] < 0 && theirs(s) && !strings.HasPrefix(s.key, "include") {
+				out = append(out, s)
+			}
+		}
+	}
+	if part {
+		out = append(out, setting{key: "remote.origin.url", value: url}, setting{key: "remote.origin.promisor", value: "true"})
+	}
+	return out
+}
+
+func (a aside) run(ctx context.Context, args ...string) (string, error) {
+	return runWith(ctx, a.env, a.dir, args...)
+}
+
+// newRefs is where the branches are that aside got.
+const newRefs = "refs/new/"
+
+// fetch gets the branches at an address, and which one is the default. Only the
+// commits land in the folder, and no name leads to them there yet.
+func (a aside) fetch(ctx context.Context, folder, url string) (heads map[string]string, head string, err error) {
+	// What is here already does not come again.
+	have, err := run(ctx, folder, "for-each-ref", "--format=%(objectname)", "refs/heads", "refs/remotes", "refs/tags", "refs/workmate")
+	if err != nil {
+		return nil, "", err
+	}
+	var list strings.Builder
+	seen := map[string]bool{}
+	for _, id := range strings.Fields(have) {
+		if !seen[id] {
+			seen[id] = true
+			fmt.Fprintf(&list, "%s refs/have/%08d\n", id, len(seen))
+		}
+	}
+	if err := os.WriteFile(filepath.Join(a.dir, "packed-refs"), []byte(list.String()), 0o600); err != nil {
+		return nil, "", err
+	}
+	if _, err := a.run(ctx, "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "fetch.writeCommitGraph=false", "fetch", "--quiet", "--no-tags",
+		"--no-write-fetch-head", "--no-recurse-submodules", "--", url, "+refs/heads/*:"+newRefs+"*"); err != nil {
+		return nil, "", err
+	}
+	if heads, err = refsIn(ctx, a.dir, newRefs); err != nil {
+		return nil, "", err
+	}
+	out, err := a.run(ctx, "ls-remote", "--symref", "--", url, "HEAD")
+	if err != nil {
+		return nil, "", err
+	}
+	for _, l := range strings.Split(out, "\n") {
+		if ref, ok := strings.CutPrefix(l, "ref: refs/heads/"); ok {
+			head, _, _ = strings.Cut(ref, "\t")
+		}
+	}
+	return heads, strings.TrimSpace(head), nil
+}

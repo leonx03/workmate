@@ -30,7 +30,7 @@ func (c *Client) Repos(ctx context.Context) ([]Repo, error) {
 			Archived    bool
 		}
 		if err := c.rest(ctx, http.MethodGet, fmt.Sprintf("/user/repos?sort=pushed&per_page=%d&page=%d", perPage, page), nil, &got); err != nil {
-			return nil, err
+			return nil, plainly(err)
 		}
 		for _, r := range got {
 			out = append(out, Repo{r.FullName, r.Description, r.Private, r.Archived})

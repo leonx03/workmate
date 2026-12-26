@@ -507,6 +507,25 @@ const hub = (says, not = []) => async p => {
   for (const name of not) if (await part.getByRole('button', {name, exact: true}).count()) throw new Error('it has a button ' + name);
   await toGitHub(p);
 };
+// What would go to GitHub from a folder without git, from an empty one, and from one with git.
+const owners = [{name: 'example'}, {name: 'an-organisation-with-a-name-that-is-really-too-long', org: true}], thing = (name, files, bytes, why, more) => ({name, files, bytes, ...(why && {why}), ...more});
+const plenty = {mark: 'files 1', name: 'notes', owners, things: [thing('.env', 1, 900, 'Looks like a sign-in or a key.', {off: true}), thing('.gitignore', 1, 40), thing('a-file-with-a-name-that-is-really-too-long-for-a-phone-and-goes-on-and-on.md', 1, 2100), thing('empty', 0, 0, 'Empty, and git keeps no empty folder.', {dir: true, off: true, never: true}),
+  thing('holiday.mp4', 1, 146e6, 'Too large: GitHub takes no file above 100 MB.', {off: true, never: true}), thing('node_modules', 23418, 310e6, 'Made by a program, which can make it again.', {dir: true, off: true, rest: 12}), thing('photos', 210, 96e6, '', {dir: true}), thing('src', 38, 412e3, '', {dir: true}), thing('src/deploy/server.pem', 1, 1700, 'Looks like a sign-in or a key.', {off: true}), thing('src/old-shop', 0, 0, 'A repository of its own.', {dir: true, off: true, never: true})]};
+const empties = {mark: 'files 0', name: 'notes', owners, things: []}, branch = {git: true, mark: 'branch main 1', name: 'notes', owners, branch: 'main', commits: 57, bytes: 3e6, others: 3, loose: 4};
+const keyed = {...branch, secrets: ['.env', 'deploy/a-folder-with-a-name-that-is-really-too-long/server.pem'], more: 3, big: ['photos/holiday.psd']};
+const wants = (goes, more) => d => { d.folder = {git: !!goes?.git, empty: goes === empties}; d.goes = goes; Object.assign(d, more) };
+const ghStep = p => p.locator('.step.gh'), creates = (says = [], then) => async p => {
+  await p.locator('h1:text-is("GitHub") + .in').getByRole('button', {name: 'Create on GitHub', exact: true}).click();
+  for (const t of says) await ghStep(p).getByText(t).first().waitFor();
+  await then?.(p); await toGitHub(p);
+};
+// went presses the button that sends, and looks what the app was asked.
+const went = async (p, name, want) => {
+  await ghStep(p).getByRole('button', {name, exact: true}).click(); await p.waitForFunction(() => window.went);
+  const got = await p.evaluate(() => window.went);
+  if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error('sent: ' + JSON.stringify(got));
+};
+const sendsNow = (step, more) => d => { d.folder = {git: true, ...(step === 'send' && {repos: [LONG], unsent: true})}; if (step === 'send') shut(2)(d); d.app.sends = {[notes]: {repo: LONG, step, ...more}} };
 const stoppedOpen = async p => { await p.locator('summary', {hasText: 'What is stopped'}).click(); await p.getByText('that is no wall').waitFor(); await toGitHub(p) };
 const sureOf = p => p.locator('.step.gh').getByRole('button', {name: 'Unlink', exact: true});
 const stepOf = (name, says) => async p => {
@@ -1311,7 +1330,12 @@ const states = {
   'new-folder': {at: 'new/' + encodeURIComponent(shop), act: async p => { await press('New folder')(p); await p.getByLabel('Name of the new folder').fill('a-new-one') }},
   'new-folder-github': {at: 'new/' + encodeURIComponent(shop), on: 'window', act: async p => {
     await press('New folder')(p); await p.getByLabel('GitHub', {exact: true}).selectOption('github'); await p.getByLabel('Name of the new folder').fill('school');
-    if (await p.getByLabel('GitHub', {exact: true}).locator('option').count() !== 2) throw new Error('a choice is missing');
+    if (await p.getByLabel('GitHub', {exact: true}).locator('option').count() !== 3) throw new Error('a choice is missing');
+  }},
+  'new-folder-create': {at: 'new/' + encodeURIComponent(shop), on: 'window', data: d => { d.goes = empties; d.folder = {git: false, empty: true} }, act: async p => {
+    await p.evaluate(() => { const real = fetch; window.fetch = (url, o) => url === '/api/folders/new' ? Promise.resolve(new Response(JSON.stringify({path: 'D:\\work\\private\\notes'}))) : real(url, o) });
+    await press('New folder')(p); await p.getByLabel('GitHub', {exact: true}).selectOption('create'); await p.getByLabel('Name of the new folder').fill('school'); await press('Make')(p);
+    await p.getByText('The folder is empty, so the repository begins empty too').waitFor(); await toGitHub(p);
   }},
   'new-automatic': {at: 'new/' + encodeURIComponent(shop), act: async p => { await press(/ ▾$/)(p); await p.getByRole('dialog').getByText('Takes the account with the most of its week left.').waitFor() }},
   'new-no-folder': {at: 'new', data: d => { for (const c of d.state.computers) c.folders = [] }},
@@ -1439,7 +1463,7 @@ const states = {
   'folder-github': {both: true, at: at(shop), data: d => { for (const l of lists(d)) l[1] = {...l[1], repos: [...l[1].repos, 'example/florist']}; heldBack('florist')(d) }, act: toGitHub},
   'folder-github-none': {both: true, at: at(notes), act: hub(['Not linked to GitHub', 'The work is only on '])},
   'folder-github-empty': {at: at(notes), data: about({git: false, empty: true}), on: 'window', act: async p => { await hub(['With git each gets a copy'])(p); await asked([], [['Begin with git here', '/app/folder/git ' + JSON.stringify({path: notes})]])(p); await toGitHub(p) }},
-  'folder-github-no-remote': {at: at(notes), data: about({git: true}), act: hub(['Not linked to GitHub', 'The work is only on '], ['Link a repository', 'Unlink', 'Link again'])},
+  'folder-github-no-remote': {at: at(notes), data: about({git: true}), act: async p => { await hub(['Not linked to GitHub', 'The work is only on '], ['Unlink', 'Link again'])(p) }},
   'folder-github-itself': {both: true, at: at(notes), data: about(itself), act: hub([LONG, 'Sessions can push and make pull requests'], ['Link again', 'Link a repository'])},
   'folder-github-elsewhere': {at: at(notes), data: about({git: true, elsewhere: 'https://git.example.com/a-team-with-a-long-name/a-repository-with-a-name-that-is-really-too-long'}), act: hub(['Linked, but not to GitHub.'], ['Open on GitHub'])},
   'folder-github-elsewhere-unlinked': {at: at(notes), data: d => { about({git: true, elsewhere: 'git.example.com:example/web'})(d); shut(2)(d) }, act: hub(['Not linked to GitHub', 'Was linked to git.example.com:example/web.'])},
@@ -1459,6 +1483,42 @@ const states = {
   'folder-github-may-not': {at: at(notes), on: 'phone', data: d => { d.me.mayApprove = false; about(itself)(d) }, act: hub([LONG, 'You unlink it in the Workmate window'], ['Unlink', 'Open on GitHub'].slice(0, 1))},
   'folder-github-choose': {at: at(root + '\\school'), on: 'window', act: async p => { await press('Link a repository')(p); await p.locator('.repos input').waitFor(); await toGitHub(p) }},
   'folder-github-choose-unlinked': {at: at(notes), on: 'window', data: shut(2), act: async p => { await press('Link a repository')(p); await p.getByText('The folder itself is linked again too').waitFor(); await toGitHub(p) }},
+  // Linking a folder that has git.
+  'folder-link-git': {at: at(notes), on: 'window', both: true, data: about({git: true}), act: async p => { await press('Link a repository')(p); await p.getByText('No file and no branch here changes').waitFor(); await toGitHub(p) }},
+  'folder-link-other': {at: at(notes), on: 'window', both: true, data: d => { about({git: true})(d); d.fit = 'other' }, act: async p => { await press('Link a repository')(p); await press('Link example/webshop')(p); await p.getByText('example/webshop holds other work').waitFor(); await toGitHub(p) }},
+  'folder-link-empty': {at: at(notes), on: 'window', data: wants(branch, {fit: 'empty'}), act: async p => { await press('Link a repository')(p); await press('Link example/webshop')(p); await ghStep(p).getByText('Goes there: branch main').waitFor(); await toGitHub(p) }},
+  'folder-link-empty-sent': {at: at(notes), on: 'window', data: wants({...branch, public: true}, {fit: 'empty'}), act: async p => { await press('Link a repository')(p); await press('Link example/webshop')(p); await ghStep(p).getByText('Everybody on the internet can see it').waitFor(); await went(p, 'Send', {path: notes, mark: 'branch main 1', take: [], anyway: false, into: 'example/webshop', public: true}); await p.getByText('It goes on.').waitFor(); await toGitHub(p) }},
+  'folder-link-done': {at: at(notes), on: 'window', data: d => { about(itself)(d); shut(2)(d); d.fit = 'linked' }, act: async p => { await press('Link another')(p); await press('Link example/webshop')(p); await p.locator('.repos').waitFor({state: 'detached'}); await toGitHub(p) }},
+  'folder-link-offline': {at: at(notes), on: 'window', data: about({git: true}), act: async p => { await press('Link a repository')(p); await press('Link example/webshop')(p); await p.locator('#note').getByText('Nothing changed').waitFor(); await toGitHub(p) }},
+  'folder-link-ways': {at: at(notes), on: 'window', both: true, data: d => { about(itself)(d); shut(2)(d) }, act: async p => { await hub(['Was linked to'])(p); for (const name of ['Link again', 'Link another', 'Create on GitHub']) await p.getByRole('button', {name, exact: true}).waitFor() }},
+  // Creating: what goes, what stays, and who can see it.
+  'folder-create': {at: at(notes), on: 'window', both: true, width: 1100, height: 1500, data: wants(plenty), act: creates(['Goes there: 250 files, 96.4 MB, as one commit.', 'Only you and who you invite can see it.'])},
+  'folder-create-narrow': {at: at(notes), on: 'window', both: true, width: 390, height: 1900, data: wants(plenty), act: creates(['Goes there: 250 files'])},
+  'folder-create-choose': {at: at(notes), on: 'window', height: 1500, width: 1000, data: wants(plenty), act: creates(['Goes there: 250 files'], async p => {
+    await ghStep(p).getByLabel('src/', {exact: false}).first().uncheck(); await ghStep(p).getByText('src/deploy/server.pem').waitFor({state: 'hidden'}); await ghStep(p).getByRole('checkbox', {name: /^\.env/}).check();
+    await ghStep(p).getByLabel('Name', {exact: true}).fill('My recipes'); await ghStep(p).getByText('Will be github.com/example/My-recipes.').waitFor();
+    await went(p, 'Create and send', {path: notes, mark: 'files 1', take: ['.env', '.gitignore', plenty.things[2].name, 'photos'], anyway: false, owner: 'example', name: 'My-recipes', public: false}); await p.getByText('Commit on this computer').waitFor();
+  })},
+  'folder-create-git': {at: at(notes), on: 'window', both: true, height: 1000, width: 1000, data: wants(keyed), act: creates(['57 commits', 'Other branches', 'looks like a sign-in or a key'], async p => { if (await ghStep(p).getByRole('button', {name: 'Create and send'}).isEnabled()) throw new Error('a key goes without a yes') })},
+  'folder-create-git-narrow': {at: at(notes), on: 'window', width: 390, height: 1400, data: wants(keyed), act: creates(['57 commits'], async p => { await ghStep(p).getByLabel('Send it anyway').check(); if (!await ghStep(p).getByRole('button', {name: 'Create and send'}).isEnabled()) throw new Error('it cannot be sent') })},
+  'folder-create-public': {at: at(notes), on: 'window', both: true, data: wants(empties), act: creates(['begins empty too'], async p => { await ghStep(p).getByRole('button', {name: 'Public'}).click(); await ghStep(p).getByText('with the name and email address in the commits').waitFor() })},
+  'folder-create-owner': {at: at(notes), on: 'window', data: wants(branch), act: creates(['57 commits'], async p => { await ghStep(p).getByLabel('Owner', {exact: true}).selectOption(''); if (await ghStep(p).getByRole('button', {name: 'Create and send'}).isEnabled()) throw new Error('it needs an owner'); await ghStep(p).getByLabel('Name of the owner').fill('studio'); await ghStep(p).getByText('Will be github.com/studio/notes.').waitFor() })},
+  'folder-create-organisation': {at: at(notes), on: 'window', width: 390, data: wants(branch), act: creates(['57 commits'], async p => { await ghStep(p).getByLabel('Owner', {exact: true}).selectOption(owners[1].name); await ghStep(p).getByText('Only who the organisation lets in').waitFor() })},
+  'folder-create-looking': {at: at(notes), on: 'window', data: wants('wait'), act: creates(['Looking what would go…'])},
+  'folder-create-offline': {at: at(notes), on: 'window', data: wants('GitHub cannot be reached now. Nothing changed.'), act: creates(['GitHub cannot be reached now.'])},
+  'folder-create-cannot': {at: at(notes), on: 'window', data: wants({git: true, problem: 'GitHub takes no file above 100 MB, and this is in a commit here: photos/a-film-with-a-name-that-is-really-too-long.mp4. It counts also if it was deleted later.', owners}), act: creates(['It counts also if it was deleted later.'], async p => { if (await ghStep(p).getByRole('button', {name: 'Create and send'}).count()) throw new Error('it can be sent') })},
+  'folder-create-exists': {at: at(notes), on: 'window', data: wants(branch, {refuses: [400, 'example/notes exists already, and there is work in it. Choose another name, or link it.']}), act: creates(['57 commits'], async p => { await ghStep(p).getByRole('button', {name: 'Create and send'}).click(); await ghStep(p).getByText('Choose another name').waitFor() })},
+  'folder-create-changed': {at: at(notes), on: 'window', data: wants(branch, {refuses: [409, 'something changed here since this was shown, so nothing is sent. Look at it again']}), act: creates(['57 commits'], async p => { await ghStep(p).getByRole('button', {name: 'Create and send'}).click(); await ghStep(p).getByText('Something changed here').waitFor() })},
+  'folder-create-no-sign-in': {at: at(notes), on: 'window', data: d => { d.app.github = false }, act: async p => { await hub(['gh auth login'])(p); if (await p.getByRole('button', {name: 'Create on GitHub'}).isEnabled()) throw new Error('it can create without a sign-in') }},
+  'folder-create-not-here': {at: at(root), on: 'window', data: about({git: false, holds: true}), act: hub(['make a new folder in this one'], ['Create on GitHub'])},
+  // On its way, and what is left when it breaks off.
+  'folder-send-commit': {at: at(notes), on: 'window', data: sendsNow('commit', {busy: true}), act: hub(['Commit on this computer', 'It goes on.'], ['Create on GitHub', 'Link a repository'])},
+  'folder-send': {at: at(notes), on: 'window', both: true, data: sendsNow('send', {busy: true}), act: hub([LONG, 'Sending', 'It goes on.'], ['Send again', 'Link again'])},
+  'folder-send-broke': {at: at(notes), on: 'window', both: true, data: sendsNow('send', {problem: LONG + ' is made, but the work did not get there. GitHub takes no workflow files from this sign-in. Run gh auth refresh -s workflow on this computer once, and send it again.'}), act: hub(['Not linked yet', 'gh auth refresh -s workflow'], ['Link again', 'Create on GitHub', 'Unlink'])},
+  'folder-send-later': {at: at(notes), data: d => { sendsNow('send')(d); delete d.app.sends }, act: hub(['Not linked yet', 'Nothing is lost here.'], ['Link again', 'Unlink'])},
+  'folder-send-again': {at: at(notes), on: 'window', data: d => { sendsNow('send')(d); delete d.app.sends; d.goes = branch }, act: async p => { await press('Send again')(p); await ghStep(p).getByText('Goes there: branch main').waitFor(); if (await p.evaluate(() => window.went)) throw new Error('it sends what nobody saw'); await toGitHub(p) }},
+  'folder-send-again-seen': {at: at(notes), on: 'window', data: d => { sendsNow('send', {mark: branch.mark, problem: 'It took too long.'})(d); d.goes = branch }, act: async p => { await press('Send again')(p); await p.getByText('It goes on.').waitFor(); await toGitHub(p) }},
+  'folder-send-refused': {at: at(notes), on: 'window', data: sendsNow('create', {problem: 'GitHub refuses: you may not make a repository for studio. Choose another owner, or ask who manages it. Nothing was sent.'}), act: hub(['you may not make a repository for studio', 'Not linked to GitHub'])},
   // The step that unlinks: what is only here, open pull requests, and who is at work.
   'folder-unlink-looking': {at: at(notes), data: d => { about(itself)(d); d.only = 'wait' }, act: async p => { await stepOf('Unlink', ['Looking what is not on GitHub yet…'])(p); if (await sureOf(p).isEnabled()) throw new Error('it unlinks before it shows what is only here') }},
   'folder-unlink-clean': {at: at(notes), data: about(itself), act: async p => { await stepOf('Unlink', ['All of it is on GitHub'])(p); await sends(p, {folder: notes, what: 'local', to: 'yes'}) }},
@@ -1844,7 +1904,7 @@ function rules(touch) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents}) {
+function stand({page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses}) {
   if (self !== top) return;
   if (lost) for (const [k, v] of Object.entries({me, state})) localStorage.setItem(k, JSON.stringify(v)); // what the window still has from before
   const live = `event: state\ndata: ${JSON.stringify(state)}\n\n`, answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
@@ -1865,6 +1925,13 @@ function stand({page, adding, lost, split, drafts, versions, report, fleet, me, 
     if (at === '/app/setup') return answer(setup);
     if (at === '/app/deleted') return answer(deleted || []);
     if (at === '/app/folder') return tells(/unsent/.test(url)) || new Promise(() => {});
+    if (at === '/app/folder/publish' && opts?.method === 'POST') {
+      const q = JSON.parse(opts.body); window.went = q;
+      if (refuses) { const code = refuses[0]; const text = refuses[1]; refuses = null; return new Response(text, {status: code}) }
+      app.sends = {[q.path]: {repo: q.into || q.owner + '/' + q.name, step: 'commit', busy: true}}; return new Response(null, {status: 204});
+    }
+    if (at === '/app/folder/publish') return goes === 'wait' ? new Promise(() => {}) : typeof goes === 'string' ? new Response(goes, {status: 400}) : answer({...goes, ...(/into=/.test(url) && {into: new URL(url, location).searchParams.get('into')})});
+    if (at === '/app/folder/link') return fit ? answer({fit}) : new Response('GitHub cannot be reached now. Nothing changed.', {status: 400});
     if (at === '/app/folder/contents') return contents === 'busy' ? new Promise(() => {}) : answer({path: new URL(url, location).searchParams.get('path'), ...contents});
     if (at === '/app/folder/delete' && opts?.method === 'POST' && contents?.problem) return new Response(contents.problem, {status: 400});
     if (at === '/app/notes') return answer(app.changed ? drafts : []);

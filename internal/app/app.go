@@ -98,6 +98,7 @@ type App struct {
 	boxes   sandboxes
 	vpn     vpns
 	repos   repos
+	sends   sends
 	memory  waiting
 	toldMu  sync.Mutex // for the files of keepTold
 	setup   sync.Mutex // held while the setup changes

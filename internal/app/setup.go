@@ -266,6 +266,7 @@ func (a *App) Change(by string, here, spread bool, changes ...wire.Change) error
 			return err
 		}
 	}
+	a.unlinks(changes)
 	if err := a.replace(by, "", now, text); err != nil {
 		return err
 	}
@@ -398,17 +399,7 @@ func (a *App) put(by, session string, next setup, text []string) error {
 		who = "" // a person approved it there; by is not a name then
 	}
 	rights.Mark(old.Folders, now, who, at)
-	line, err := json.Marshal(Changed{At: at, By: by, Session: session, Text: text, Before: old.Folders, Asking: true, Mode: old.Mode, Chosen: old.Chosen, Direct: old.Direct, Far: old.Far})
-	if err != nil {
-		return err
-	}
-	// The history first: without it nothing changes.
-	f, err := os.OpenFile(a.historyFile(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(append(line, '\n'))
-	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
+	if err := a.writeHistory(at, old, by, session, text); err != nil { // the history first: without it nothing changes
 		return err
 	}
 	if err := a.keep(func(c *Config) {
@@ -431,6 +422,20 @@ func (a *App) put(by, session string, next setup, text []string) error {
 	a.repos.pending.Go(func() { a.getRepos(context.Background()) })
 	a.readyAhead()
 	return nil
+}
+
+// writeHistory adds a line to the history of the setup. The caller holds a.setup.
+func (a *App) writeHistory(at int64, old Config, by, session string, text []string) error {
+	line, err := json.Marshal(Changed{At: at, By: by, Session: session, Text: text, Before: old.Folders, Asking: true, Mode: old.Mode, Chosen: old.Chosen, Direct: old.Direct, Far: old.Far})
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(a.historyFile(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(append(line, '\n'))
+	return errors.Join(err, f.Sync(), f.Close())
 }
 
 // closing lists the clones that have rules because they were unlinked, and that
@@ -888,6 +893,7 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 		return err.Error(), false
 	}
 	old := a.Config().Folders
+	a.unlinks(q.Changes)
 	if err := a.replace("approved in a session", session, now, text); err != nil {
 		return err.Error(), false
 	}
