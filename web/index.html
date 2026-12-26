@@ -2837,7 +2837,7 @@ function openSettings() {
   pg.append(el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Instructions, skills and memory'), el('div', {class: 'dim sm'}, app?.changed ? (app.changed === 1 ? 'One file waits' : app.changed + ' files wait') + ' for you.' : 'What every model gets to know from you.')), el('button', {class: 'b', onclick: () => go('notes')}, 'Open')));
   const look = el('select', {'aria-label': 'Light or dark', onchange: () => { keep('scheme', look.value); scheme(look.value) }}, ...[['', 'Automatic'], ['light', 'Light'], ['dark', 'Dark']].map(([v, n]) => el('option', {value: v}, n)));
   look.value = document.documentElement.style.colorScheme;
-  pg.append(el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Light or dark'), el('div', {class: 'dim sm'}, 'Only on this device. Automatic does as the device does.')), look));
+  pg.append(el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Light or dark'), el('div', {class: 'dim sm'}, 'Only on this device. Automatic does as the device does.')), look), ...soundCard());
   if (APP && app) {
     const name = el('input', {'aria-label': 'Server name', autocapitalize: 'none', spellcheck: 'false'}); name.value = app.server;
 const field = (label, placeholder, type) => el('input', {'aria-label': label, placeholder, type: type || 'text', autocapitalize: 'none', spellcheck: 'false'});
@@ -3035,6 +3035,88 @@ function draw() {
 }
 $('new').onclick = () => go('new'); $('set').onclick = () => go('settings');
 
+// ---- Sound ----
+// The server says which session needs a person, and since which step. Only what is
+// new sounds, once, and only on a device where somebody switched it on.
+// A tone: [starts at, pitch, how long, how loud, pitch at the end, shape].
+const SOUNDS = {
+  knock: ['Knock', {ask: [[0, 740, .11, .9, 700, 'triangle'], [.15, 988, .16, .9, 940, 'triangle']],
+    stuck: [[0, 392, .15, 1, 360, 'triangle'], [.2, 330, .15, 1, 300, 'triangle'], [.4, 247, .34, 1, 220, 'triangle']], ready: [[0, 620, .12, .5, 600, 'triangle']]}],
+  bell: ['Bell', {ask: [[0, 880, 1.1, .55], [0, 2428, .5, .16], [.18, 1175, 1.3, .55], [.18, 3243, .5, .14]],
+    stuck: [[0, 294, 1.5, .8], [0, 811, .7, .28], [0, 588, 1, .3], [.55, 233, 1.8, .8], [.55, 643, .8, .28], [.55, 466, 1.1, .3]], ready: [[0, 1047, .9, .3]]}],
+  soft: ['Soft', {ask: [[0, 440, .3, .6, 523], [.26, 587, .5, .6, 659]], stuck: [[0, 349, .32, .7, 330], [.4, 349, .32, .7, 330], [.8, 277, .7, .75, 247]], ready: [[0, 523, .5, .35]]}],
+};
+const LOUD = {quiet: .12, normal: .32, loud: .8};
+const sound = () => ({set: 'bell', loud: 'normal', ...load('sound', {})}); // {on, ready, set, loud}, the same for every tab
+let speaker = null; // may only sound after a click or key, which the browser decides
+const allowed = () => speaker?.state === 'running';
+function allow() {
+  if (!speaker) try { speaker = new AudioContext(); speaker.onstatechange = soundIs } catch { return }
+  if (!allowed()) speaker.resume().catch(() => {});
+}
+function play(kind) {
+  if (!speaker) return;
+  const {set, loud} = sound(), all = speaker.createGain(), limit = speaker.createDynamicsCompressor();
+  all.gain.value = LOUD[loud] || LOUD.normal; all.connect(limit); limit.connect(speaker.destination);
+  for (const [at, pitch, long, strong, end, shape] of (SOUNDS[set] || SOUNDS.bell)[1][kind]) {
+    const t = speaker.currentTime + .03 + at, tone = speaker.createOscillator(), g = speaker.createGain();
+    tone.type = shape || 'sine'; tone.frequency.setValueAtTime(pitch, t); if (end) tone.frequency.exponentialRampToValueAtTime(end, t + long);
+    g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(strong, t + .008); g.gain.exponentialRampToValueAtTime(.0001, t + long);
+    tone.connect(g); g.connect(all); tone.start(t); tone.stop(t + long + .05);
+  }
+}
+// Of several tabs only the one that holds the lock sounds. When that one closes,
+// the next one gets it. Without https there are no locks.
+let voice = null; // {mine, stop, done} of this tab, once it may sound
+function soundIs() {
+  const may = !!sound().on && allowed();
+  if (may && !voice) {
+    const me = voice = {mine: !navigator.locks, stop: new AbortController()};
+    navigator.locks?.request('sound', {signal: me.stop.signal}, () => { me.mine = true; return new Promise(r => { me.done = r; if (voice !== me) r() }) }).catch(() => {});
+  } else if (!may && voice) { const was = voice; voice = null; was.stop.abort(); was.done?.() }
+  const says = $('sounds'); if (says) { says.textContent = soundSays(); says.className = soundLook() }
+}
+const soundSays = () => !sound().on ? 'Off. Once on, it sounds for a question and for a session that is stuck.' : allowed() ? 'Once for a question, and once when a session is stuck. A pull request that needs you makes no sound.' : 'Click once on this page to allow the sound.';
+const soundLook = () => (sound().on && !allowed() ? 'bad' : 'dim') + ' sm';
+// needs gets each list and row that comes in, and decides whether to sound. That
+// starts from the message itself: timers of a hidden page can wait a minute.
+const knew = new Map; // the step of the last need of each session
+let listed = false, sounded = 0;
+function needs(rows) {
+  const old = !listed || Date.now() - woke < 2000, fresh = []; listed ||= rows === state.sessions;
+  for (const s of rows) {
+    if (s.need && !(s.need.seq <= knew.get(s.id))) { knew.set(s.id, s.need.seq); if (!(ses?.id === s.id && atHand())) fresh.push(s.need.kind) }
+    // Of a session at work the last step can still turn out to need somebody.
+    else if (old && !knew.has(s.id)) knew.set(s.id, s.last - (s.state === 'running'));
+  }
+  const {on, ready} = sound(), kind = ['ask', 'stuck', ready && 'ready'].find(k => fresh.includes(k));
+  if (old || !on || !kind || !voice?.mine || Date.now() - sounded < 10000) return;
+  sounded = Date.now(); play(kind);
+}
+// atHand says whether somebody is at this page now.
+const atHand = () => document.hasFocus() && did > began && Date.now() - did < 60000;
+function soundCard() {
+  const now = sound(), set = more => { keep('sound', {...sound(), ...more}); allow(); soundIs() };
+  const flip = (name, k, kind) => el('button', {class: 'b', 'aria-label': name, 'aria-pressed': String(!!now[k]), onclick: () => {
+    set({[k]: !now[k]}); if (!now[k]) play(kind);
+    again(); $('main').querySelector(`[aria-label="${name}"]`).focus({preventScroll: true});
+  }}, now[k] ? 'On' : 'Off');
+  const pick = (name, k, all) => { const s = el('select', {'aria-label': name, onchange: () => { set({[k]: s.value}); play('ask') }}, ...all.map(([v, n]) => el('option', {value: v}, n))); s.value = now[k]; return s };
+  const hear = (kind, name) => el('button', {class: 'b', onclick: () => { allow(); play(kind) }}, '▶\uFE0E ' + name);
+  const it = (name, about, side) => el('div', {class: 'it'}, el('div', {}, el('b', {}, name), about), side);
+  return [el('h1', {}, 'Sound on this device'), el('p', {class: 'dim sm'}, 'You hear it as long as Workmate is open here, and on a phone as long as it is on the screen. Each device has its own choice.'),
+    it('Sound when a session needs you', el('div', {class: soundLook(), id: 'sounds', role: 'status'}, soundSays()), flip('Sound when a session needs you', 'on', 'ask')),
+    ...now.on ? [
+      it('Which sounds', el('div', {class: 'dim sm'}, 'One for a question, another for stuck.'), el('div', {class: 'ops'}, pick('Which sounds', 'set', Object.entries(SOUNDS).map(([k, [name]]) => [k, name])), pick('How loud', 'loud', [['quiet', 'Quiet'], ['normal', 'Normal'], ['loud', 'Loud']]))),
+      it('Listen', null, el('div', {class: 'ops'}, hear('ask', 'A question'), hear('stuck', 'Stuck'))),
+      it('Also when a session is ready', el('div', {class: 'dim sm'}, 'A softer sound when it is your turn. Not for a session that works for a coordinator or manager.'), flip('Also when a session is ready', 'ready', 'ready')),
+    ] : []];
+}
+const soundOn = () => { if (sound().on && !allowed()) allow() };
+for (const k of ['pointerup', 'touchend', 'click', 'keydown']) addEventListener(k, soundOn, {capture: true, passive: true});
+document.addEventListener('visibilitychange', soundOn); // a phone can take the sound away in between
+addEventListener('storage', e => { if (e.key === 'sound') { soundOn(); soundIs(); if (view === 'settings' && !typing()) again() } });
+
 // ---- Live ----
 let rulesSeen;
 let loaded = false; // whether the server told what there is
@@ -3045,7 +3127,7 @@ const on = {
     // What went from a disk or came back changes what is in the folders around it.
     const disks = x => JSON.stringify(x.computers.map(c => [c.id, c.missing || []]));
     if (disks(state) !== disks(s)) asked.clear();
-    state = s; keep('state', s);
+    state = s; keep('state', s); needs(s.sessions);
     // The rules can change on another device too.
     const rules = JSON.stringify(computer(me.id).rights); if (APP && rules !== rulesSeen) { rulesSeen = rules; askApp() }
     // What was deleted does not stay on this device either.
@@ -3058,6 +3140,7 @@ const on = {
     const i = state.sessions.findIndex(x => x.id === s.id);
     if (view === 'd/' + s.id && state.sessions[i]?.state !== s.state) openDiagnostics(s.id, true);
     if (i < 0) state.sessions.push(s); else state.sessions[i] = s;
+    needs([s]);
     drawList(); drawHead(); keep('state', state);
   },
   desk(m) {
@@ -3083,7 +3166,10 @@ function parser() {
     }
   };
 }
-let current = null, heard = 0;
+let current = null, heard = 0, woke = 0;
+// hears keeps when something came in. After two minutes of nothing the computer
+// slept, so what comes then is no news.
+function hears() { if (heard && Date.now() - heard > 120000) woke = Date.now(); heard = Date.now() }
 // connect opens the live connection anew, for the session that is open.
 async function connect() {
   if (current) current.abort();
@@ -3096,7 +3182,7 @@ async function connect() {
         for (;;) {
           const r = await fetch('/app/live/' + id, {signal: mine.signal, cache: 'no-store'});
           if (!r.ok) throw new Error('closed');
-          const t = await r.text(); heard = Date.now();
+          const t = await r.text(); hears();
           if (current !== mine) return;
           if (t) { setOnline(true); feed(t) }
         }
@@ -3109,7 +3195,7 @@ async function connect() {
         const {done, value} = await reader.read();
         if (current !== mine) return;
         if (done) break;
-        heard = Date.now(); setOnline(true); feed(value);
+        hears(); setOnline(true); feed(value);
       }
     } catch (e) { if (current !== mine) return }
     setOnline(false);
@@ -3119,9 +3205,11 @@ async function connect() {
 }
 function setOnline(v) { if (online !== v) { online = v; if (v) whoami().then(showLink); showLink() } }
 // A phone that slept keeps a dead connection: look again on waking up.
-const wake = () => { if (!document.hidden && (!online || Date.now() - heard > 12000)) connect() };
+// One that is hidden does it too while its sound is on.
+const looks = () => !document.hidden || sound().on;
+const wake = () => { if (looks() && (!online || Date.now() - heard > 12000)) connect() };
 document.addEventListener('visibilitychange', wake); addEventListener('online', wake); addEventListener('pageshow', e => e.persisted && connect());
-setInterval(() => { if (!document.hidden && online && Date.now() - heard > 25000) { setOnline(false); connect() } }, 5000);
+setInterval(() => { if (looks() && online && Date.now() - heard > 25000) { setOnline(false); connect() } }, 5000);
 
 async function whoami() {
   const was = me.waiting, old = JSON.stringify(me);
@@ -3155,6 +3243,7 @@ function showLink() {
 // not while somebody types, chooses, answers a question or just did something.
 const PAGE = document.documentElement.dataset.page, QUIET = 10000;
 let newest = '', did = Date.now();
+const began = did;
 const filled = new Set; // fields that somebody changed, besides the messages that this device keeps
 for (const k of ['pointerdown', 'keydown', 'input', 'wheel', 'touchmove']) addEventListener(k, e => {
   did = Date.now();
@@ -3205,7 +3294,7 @@ async function comeBack() {
 }
 
 if (APP) { askApp(); setInterval(() => { if (view === 'settings' && !document.hidden) askApp() }, 30000); setInterval(() => { if (!online || view === 'settings' && (app?.sandbox?.busy || app?.desk?.busy || app?.accounts?.some(a => a.runs === 'starting') || Object.keys(app?.sandbox?.signing || {}).length)) askApp() }, 2000) } else whoami();
-draw(); comeBack();
+draw(); comeBack(); soundOn();
 if (!ses) connect();
 </script>
 </body>

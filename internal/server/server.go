@@ -60,13 +60,15 @@ type Server struct {
 	computers map[string]*link  // by device
 	partial   map[string]string // unfinished answers, by session
 	looking   map[string]chan wire.Looked
-	spent     map[seat][]hit // limits that a turn ended on
+	spent     map[seat][]hit   // limits that a turn ended on
+	untold    map[string]int64 // sessions that ended without one that leads and hears it, with Ended
 
 	leads    sync.Mutex      // held while a session gives work to another
 	unsaid   map[string]bool // private sessions whose last question did not say that an outside model hears it; needs leads
 	reports  sync.Mutex      // held while one hears that work has ended
 	choosing sync.Mutex      // held from the choice of an account until the store has the message; taken after leads and reports, never before
 	held     []ending        // that wait until an account has room; needs reports
+	again    []string        // sessions whose row goes to the pages once more; needs reports
 }
 
 // watcher is one open page.
@@ -136,7 +138,7 @@ func New(opt Options) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{updates: last, opt: opt, store: st, devices: dev, cuts: cut, files: shared, added: added, rooms: room, starts: start, notes: book, mux: http.NewServeMux(),
-		watchers: map[*watcher]bool{}, computers: map[string]*link{}, partial: map[string]string{}, looking: map[string]chan wire.Looked{}}
+		watchers: map[*watcher]bool{}, computers: map[string]*link{}, partial: map[string]string{}, looking: map[string]chan wire.Looked{}, untold: map[string]int64{}}
 	s.desks.all = map[string]*desktop{}
 	s.routes()
 	if x := last.get(); x.active() {
@@ -326,7 +328,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 // ---- What the page asks ----
 
 func (s *Server) state() wire.State {
-	st := wire.State{Sessions: s.store.List(), Computers: []wire.Computer{}, Devices: s.devices.list(), Files: s.files.all(), Rooms: s.rooms.list(), Starts: s.starts.list(), Notes: s.notes.titles(), Desktops: s.desks.list()}
+	st := wire.State{Sessions: s.allWithNeeds(), Computers: []wire.Computer{}, Devices: s.devices.list(), Files: s.files.all(), Rooms: s.rooms.list(), Starts: s.starts.list(), Notes: s.notes.titles(), Desktops: s.desks.list()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, d := range st.Devices {
@@ -382,12 +384,9 @@ func (s *Server) pushEvents(id string, evs []wire.Event) {
 	if len(evs) == 0 {
 		return
 	}
+	s.noLead(id, evs)
 	s.push(sse("steps", stepMsg{id, visible(evs)}))
-	s.latest.Lock()
-	defer s.latest.Unlock()
-	if sum, err := s.store.Session(id); err == nil {
-		s.push(sse("session", sum))
-	}
+	s.pushRow(id)
 }
 
 // visible leaves out what is only for Workmate itself. The page still learns

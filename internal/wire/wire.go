@@ -149,13 +149,29 @@ type Session struct {
 	Role       string   `json:"role,omitempty"`   // Coordinator or Manager, from the start; only a person starts a Coordinator
 	Parent     string   `json:"parent,omitempty"` // the session that started this one
 	Tasks      []Task   `json:"tasks,omitempty"`
-	Now        *Now     `json:"now,omitempty"` // made by the server; never changed, only replaced
+	Now        *Now     `json:"now,omitempty"`  // made by the server; never changed, only replaced
+	Need       *Need    `json:"need,omitempty"` // made by the server for a page; nil from an older one
 
 	Asker  string `json:"-"` // the session that hears how this work ends: the last message came from it, or it started this Manager
 	Aside  bool   `json:"-"` // the last message in this Manager came from a person, and is no part of that work
 	Alone  int    `json:"-"` // messages in a row that did not come from a person
 	Halter string `json:"-"` // who stopped it since the last message
+	Asks   int64  `json:"-"` // Seq of its newest open question, or 0
+	Ended  int64  `json:"-"` // Seq of the step with which it came to rest
 }
+
+// Need says that a session needs a person.
+type Need struct {
+	Kind string `json:"kind"`
+	Seq  int64  `json:"seq"` // of the step that began it, so the same thing is never new twice
+}
+
+// Kinds of Need.
+const (
+	NeedAsk   = "ask"   // it asks something
+	NeedStuck = "stuck" // it stopped, and nobody else goes on with it
+	NeedReady = "ready" // it has finished
+)
 
 // Roles of a session that leads others. It can start and follow sessions in its
 // own folder and the folders in it.

@@ -598,6 +598,33 @@ A session is in one group, by who or what has to do something now, and that give
 
 A session that hits the limit of its account stops with an error, so it waits for a human: nothing sends the message again by itself.
 
+### Who needs a person
+
+The server decides in one place whether a session needs a person, and sends that with its row: what for, and the number of the step with which it began. The same thing keeps its number, so a page can tell what is new. The page has no rule of its own for it.
+
+| | When | Not when |
+| --- | --- | --- |
+| **It asks** | A question is open, the newest one counts. Or its desktop does not get further, or waits for a click at the computer. So it is for a thread too: only a person can answer | |
+| **It is stuck** | It stopped with an error or on a limit, or was cut off and waits for Go on | A person or the one that leads stopped it, or the one that leads heard how it ended |
+| **It is ready** | It finished | Somebody leads it, or work that it gave out itself is still going on |
+
+One that leads cannot always hear it: it is put away or deleted, had 40 reports in a row, or all its accounts are used up. Then its thread needs a person, unless the coordinator above it hears of that. The page first gets the row without a need, and once more if the report could not be told, so it never sees a need that is taken back at once. What is put away, waits for an update or is on a computer that is off needs nobody.
+
+This is less than the group Waiting for human, which also has threads whose coordinator goes on with them, and pull requests.
+
+### A sound
+
+A device can sound when a session newly [needs a person](#who-needs-a-person): one sound for a question, another one when it is stuck, and if you want a softer one when it is ready. It is off at first, and each device has its own choice, in Settings: which of three sets, how loud, and buttons to listen. The page makes the tones itself, so there is no file.
+
+- **Only what is new**, once: a need that began at a later step than the page knew of that session. What was there when the page loaded is known. After a broken connection the page compares, so a question that came meanwhile sounds. But after two minutes of nothing the computer slept, and then what came is no news.
+- **One at a time.** Several at once give one sound, a question before stuck, and for ten seconds after it there is no other. The list shows them all.
+- **Not for who is there:** the session that is open, in a page with the focus where somebody did something less than a minute ago.
+- **Of several tabs** one sounds, and when that closes the next one does. Browsers only have that lock with https; without it each tab sounds.
+- **A browser wants a click first**, after each time that the page loads. Until then Settings says so, and any click or key on the page does it. The window on Windows starts its browser part with a flag that takes that away. Microsoft advises against such flags, so if it stops working the click is needed there too.
+- **What it cannot do.** A computer that sleeps or is muted makes no sound, a phone only does with the page on the screen, and a browser can put a tab in the background to sleep.
+
+The sound starts from the message of the server and not from a timer, because timers of a hidden page can wait a minute. While its sound is on, a hidden page also looks whether its connection still lives. `node check/sound.js` opens the page in a muted browser and counts the sounds in every case above, also in those that have to stay silent.
+
 ### Stopping
 
 **Stop always gives an end.** A session that stays at work without an agent could never be archived or deleted.
@@ -1066,6 +1093,7 @@ Not in 0.2: the server inside the app, taking over, automatic updates, signed in
 - The tray icon on every Linux desktop. Some need an extension for it.
 - The app on Ubuntu 24.04 and later as it comes. Ubuntu blocks the sandbox that WebKitGTK puts around the page, and the app then stops at once. The package for Ubuntu has to bring an AppArmor profile; switching the sandbox off is not an option.
 - Notifications on a phone. They need HTTPS.
+- The sound on a real Windows computer: with the window minimised, in the tray, with the screen locked, and after half an hour in the background.
 - The memory of agents with real, long conversations, and on a real Windows computer with Docker inside WSL.
 
 ## Open questions

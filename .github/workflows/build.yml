@@ -76,6 +76,9 @@ jobs:
       - name: Look
         if: matrix.part == 'page'
         run: NODE_PATH=$(npm root -g) node check/look.js
+      - name: Sound
+        if: matrix.part == 'page'
+        run: NODE_PATH=$(npm root -g) node check/sound.js
       - name: Quick check
         run: NODE_PATH=$(npm root -g) go test -count=1 -timeout 20m -tags check ${{ matrix.tests }} -v ./check 2>&1 | grep --line-buffered -vE '^20'
         shell: bash
