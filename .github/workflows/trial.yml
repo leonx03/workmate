@@ -7,25 +7,18 @@ jobs:
   race:
     strategy:
       fail-fast: false
-      matrix:
-        n: [1, 2]
-        part:
-          - {dir: server, run: "TestStressLink", count: 12}
-          - {dir: server, run: "TestWhatWaits|TestALead|TestAnUpdateThat|TestWhoCan|TestWhatIsWritten", count: 250}
-          - {dir: app, run: "WhileTheAppParks|TestAHeld|TestOfTwo|TestOnlyTheServer|TestTheAppGoes", count: 12}
-          - {dir: app, run: "TestLongWork|TestAPersonEnds|Outlasts|InVain|TestWhatElse|TestAQuestionDuring|TestASummary|CalledOff|NeverComesBack|TestMemoryRunsOut|TestAnOlder", count: 8}
-          - {dir: agent, run: ".", count: 30}
+      matrix: {n: [1, 2, 3], test: [old, new]}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with: {go-version-file: go.mod}
       - shell: bash
         run: |
-          go test -race -c -o t.test ./internal/${{ matrix.part.dir }}
-          for k in 1 2 3; do timeout 1000 sh -c 'while :; do :; done' & done
-          cd internal/${{ matrix.part.dir }}
-          timeout 600 ../../t.test -test.v -test.count=${{ matrix.part.count }} -test.run '${{ matrix.part.run }}' > t.log 2>&1 && ok=1 || ok=0
-          echo "::notice::ok=$ok passed=$(grep -c '^--- PASS' t.log) failed=$(grep -c '^--- FAIL' t.log) races=$(grep -c 'DATA RACE' t.log) $(grep -h 'looked while' t.log | sort | uniq | tail -4 | tr '\n' ' ')"
-          test $ok = 1 || { echo "::error::$(grep -aE '^ *--- FAIL|_test.go:[0-9]+:|^panic|DATA RACE|^      /home.*internal' t.log | cut -c1-300 | head -40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"; exit 1; }
+          if test ${{ matrix.test }} = old; then git fetch -q --depth 1 origin a1817d4c55fc0099c450b8f49f7375a289dc0193 && git checkout FETCH_HEAD -- internal/server/update_test.go; fi
+          go test -race -c -o t.test ./internal/server
+          for k in 1 2 3; do timeout 600 sh -c 'while :; do :; done' & done
+          cd internal/server
+          timeout 400 ../../t.test -test.v -test.count=1000 -test.run '^(TestWhatWaitsDuringAnUpdate|TestAnUpdateThatIsForgotten|TestALeadHearsNothingOfAnUpdate)$' > t.log 2>&1 || true
+          echo "::notice::${{ matrix.test }} passed=$(grep -c '^--- PASS' t.log) failed=$(grep -c '^--- FAIL' t.log) races=$(grep -c 'DATA RACE' t.log) $(grep -h 'update_test.go:' t.log | cut -c1-60 | sort | uniq -c | head -5 | tr '\n' ' ')"
