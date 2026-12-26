@@ -727,8 +727,13 @@ func TestPlainWords(t *testing.T) {
 		"git: remote: Repository not found.\nfatal: repository 'https://github.com/a/b.git/' not found":                                                            "not found on GitHub",
 		"git: error: failed\n! [remote rejected] (refusing to allow an OAuth App to create or update workflow `.github/workflows/x.yml` without `workflow` scope)": "gh auth refresh -s workflow",
 		"git: something else": "Git says: something else",
+		git.ErrStill.Error():  "stood still",
 	} {
-		if got := plainGit(t.Context(), "a/b", errors.New(text)); !strings.Contains(got, want) {
+		err := errors.New(text)
+		if text == git.ErrStill.Error() {
+			err = git.ErrStill
+		}
+		if got := plainGit(t.Context(), "a/b", err); !strings.Contains(got, want) {
 			t.Errorf("%s: %s", text, got)
 		}
 	}

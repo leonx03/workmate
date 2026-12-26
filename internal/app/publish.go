@@ -449,9 +449,7 @@ func (a *App) Publish(ctx context.Context, q Publish) error {
 		return err
 	}
 	a.sends.pending.Go(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), copyTime)
-		defer cancel()
-		a.letGoOf(q.Path, a.sendIt(ctx, q, repo, there, g))
+		a.letGoOf(q.Path, a.sendIt(context.Background(), q, repo, there, g))
 	})
 	return nil
 }
@@ -489,8 +487,11 @@ func (a *App) checked(ctx context.Context, q Publish, repo string) (there bool, 
 }
 
 // sendIt does it, in an order in which each break leaves the folder closed and
-// all work where it was. Trying again goes on from there.
-func (a *App) sendIt(ctx context.Context, q Publish, repo string, there bool, g git.Goes) error {
+// all work where it was. Trying again goes on from there. The sending itself
+// takes as long as something moves; what is before and after it has a limit.
+func (a *App) sendIt(all context.Context, q Publish, repo string, there bool, g git.Goes) error {
+	ctx, cancel := context.WithTimeout(all, copyTime)
+	defer cancel()
 	if err := a.closeFor(q.Path); err != nil {
 		return err
 	}
@@ -519,22 +520,24 @@ func (a *App) sendIt(ctx context.Context, q Publish, repo string, there bool, g 
 		}
 	}
 	url, token := a.opt.GitHub.Access(ctx, repo)
-	point := func(heads map[string]string, head string) error {
+	point := func(ctx context.Context, heads map[string]string, head string) error {
 		defer a.holdClone(q.Path)()
 		return a.pointTo(ctx, q.Path, repo, url, heads, head)
 	}
 	// Without a branch of it that is known here, it counts as not sent.
-	if err := point(nil, ""); err != nil {
+	if err := point(ctx, nil, ""); err != nil {
 		return err
 	}
 	if err := a.maySend(q.Path); err != nil {
 		return err
 	}
 	a.sendSays(q.Path, func(s *sending) { s.Step = stepSend })
-	if err := git.Send(ctx, q.Path, a.opt.Dir, url, commit, branch, token); err != nil {
-		return errors.New(repo + " is made, but the work did not get there. " + plainGit(ctx, repo, err))
+	if err := git.Send(all, q.Path, a.opt.Dir, url, commit, branch, token); err != nil {
+		return errors.New(repo + " is made, but the work did not get there. " + plainGit(all, repo, err))
 	}
-	if err := point(map[string]string{branch: commit}, branch); err != nil {
+	last, end := context.WithTimeout(all, copyTime)
+	defer end()
+	if err := point(last, map[string]string{branch: commit}, branch); err != nil {
 		return err
 	}
 	who := "private"
@@ -573,6 +576,8 @@ func plainGit(ctx context.Context, repo string, err error) string {
 	switch {
 	case ctx.Err() != nil:
 		return "It took too long."
+	case errors.Is(err, git.ErrStill):
+		return "The connection stood still, so it was ended."
 	case workflow.MatchString(text):
 		return "GitHub takes no workflow files from this sign-in. Run gh auth refresh -s workflow on this computer once, and send it again."
 	case noNet.MatchString(text):

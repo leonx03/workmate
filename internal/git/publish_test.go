@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 var sorts = Sorts{Built: func(n string) bool { return n == "node_modules" }, Closed: func(p string) string {
@@ -429,5 +430,46 @@ func TestSendGoesByNothingInTheFolder(t *testing.T) {
 	}
 	if err := Send(t.Context(), dir, temp, fileURL(filepath.Join(to, "gone")), at, "main", ""); err == nil {
 		t.Error("it went to nowhere")
+	}
+}
+
+// A large repository takes as long as it needs, and a connection that stands
+// still comes to an end.
+func TestSendTakesAsLongAsSomethingMoves(t *testing.T) {
+	old := still
+	still = 2 * time.Second
+	t.Cleanup(func() { still = old })
+	g := gitFor(t)
+	dir := t.TempDir()
+	g(dir, "init", "-q", "-b", "main")
+	g(dir, "commit", "-q", "--allow-empty", "-m", "one")
+	for name, x := range map[string]struct {
+		hook, want string
+	}{
+		"it goes on":      {"for i in 1 2 3 4 5 6 7 8; do echo busy >&2; sleep 0.5; done", ""},
+		"it stands still": {"while [ ! -e go ]; do sleep 0.2; done; echo x > ended", ErrStill.Error()},
+		"it is refused":   {"echo 'Not here: this is why' >&2; exit 1", "Not here: this is why"},
+	} {
+		to, temp := t.TempDir(), t.TempDir()
+		g(to, "init", "-q", "--bare", "-b", "main")
+		put(t, to, map[string]string{"hooks/pre-receive": "#!/bin/sh\n" + x.hook + "\n"})
+		os.Chmod(filepath.Join(to, "hooks", "pre-receive"), 0o700)
+		begin := time.Now()
+		err := Send(t.Context(), dir, temp, fileURL(to), g(dir, "rev-parse", "HEAD"), "main", "")
+		if took := time.Since(begin); x.want == "" && (err != nil || took < still) || x.want != "" && (err == nil || !strings.Contains(err.Error(), x.want)) {
+			t.Errorf("%s: %v after %v", name, err, took)
+		}
+		if err != nil && strings.Contains(err.Error(), "%") {
+			t.Errorf("%s: it tells how far it was: %v", name, err)
+		}
+		if name == "it stands still" { // the other side is still there
+			put(t, to, map[string]string{"go": ""})
+			for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+				if _, err := os.Stat(filepath.Join(to, "ended")); err == nil {
+					break
+				}
+			}
+			time.Sleep(300 * time.Millisecond)
+		}
 	}
 }

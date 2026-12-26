@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -707,20 +708,65 @@ func everIn(ctx context.Context, folder string, commits []byte) ([]held, error) 
 	return out, nil
 }
 
+// still is how long a sending may stand still. How long it takes as a whole
+// depends on the connection. A test makes it shorter.
+var still = 5 * time.Minute
+
+// ErrStill says that nothing moved any more.
+var ErrStill = errors.New("nothing moved for a while")
+
+// moving sees that git goes on, by what it tells of that, and keeps the rest.
+type moving struct {
+	timer *time.Timer
+	line  []byte
+	text  strings.Builder
+}
+
+var progress = regexp.MustCompile(`^(?:remote: )?(?:[A-Z][a-z]+(?: [a-z]+)*: +\d+(?:%|,|$)|Total \d+ \(delta|Delta compression using )`)
+
+func (m *moving) Write(b []byte) (int, error) {
+	m.timer.Reset(still)
+	for _, c := range b {
+		if c != '\r' && c != '\n' {
+			m.line = append(m.line, c)
+			continue
+		}
+		m.end()
+	}
+	return len(b), nil
+}
+
+func (m *moving) end() {
+	if len(m.line) > 0 && !progress.Match(m.line) {
+		m.text.Write(append(m.line, '\n'))
+	}
+	m.line = m.line[:0]
+}
+
 // Send pushes one commit to one branch at an address, and nothing else. It goes
 // from a repository aside, which only reads the commits of the folder. So no
 // setting that somebody wrote in the folder sends it elsewhere, adds a tag or
-// starts a program.
+// starts a program. It takes as long as something moves.
 func Send(ctx context.Context, folder, temp, url, commit, branch, token string) error {
 	a, done, err := besides(ctx, folder, temp, url, token)
 	if err != nil {
 		return err
 	}
 	defer done()
-	out, err := runWith(ctx, append(a.env, untouched...), a.dir, "push", "--porcelain", "--no-follow-tags", "--no-signed", "--no-verify", "--recurse-submodules=no",
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	told, out := &moving{timer: time.AfterFunc(still, func() { stop(ErrStill) })}, &strings.Builder{}
+	defer told.timer.Stop()
+	err = start(ctx, append(a.env, "GIT_NO_LAZY_FETCH=1"), a.dir, nil, out, told, "push", "--progress", "--porcelain", "--no-follow-tags", "--no-signed", "--no-verify", "--recurse-submodules=no",
 		"--", url, commit+":refs/heads/"+branch)
-	if err != nil && out != "" {
-		err = errors.New(err.Error() + "\n" + out) // why GitHub refused it is there
+	if err == nil {
+		return nil
+	} else if context.Cause(ctx) == ErrStill {
+		return ErrStill
+	}
+	told.end()
+	if err = failed(told.text.String(), err); out.Len() > 0 {
+		err = errors.New(err.Error() + "\n" + strings.TrimSpace(out.String())) // why GitHub refused it is there
 	}
 	return err
 }

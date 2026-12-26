@@ -34,6 +34,8 @@ func turn(folder string) (done func()) {
 	return m.(*sync.Mutex).Unlock
 }
 
+var errNoGit = errors.New("git is not installed on this computer")
+
 // run starts git in dir. What an agent may have written in the repository does
 // not get a chance to start programs here: no hooks and no file monitor.
 func run(ctx context.Context, dir string, args ...string) (string, error) {
@@ -59,9 +61,17 @@ func feed(ctx context.Context, dir string, in io.Reader, args ...string) error {
 }
 
 func feedWith(ctx context.Context, env []string, dir string, in io.Reader, out io.Writer, args ...string) error {
+	var problem bytes.Buffer
+	if err := start(ctx, env, dir, in, out, &problem, args...); err != nil {
+		return failed(problem.String(), err)
+	}
+	return nil
+}
+
+func start(ctx context.Context, env []string, dir string, in io.Reader, out, problem io.Writer, args ...string) error {
 	path, err := exec.LookPath("git")
 	if err != nil {
-		return errors.New("git is not installed on this computer")
+		return errNoGit
 	}
 	c := exec.CommandContext(ctx, path, append([]string{"-C", dir, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.longpaths=true"}, args...)...)
 	c.Env = append(slices.DeleteFunc(os.Environ(), func(e string) bool {
@@ -71,12 +81,16 @@ func feedWith(ctx context.Context, env []string, dir string, in io.Reader, out i
 	c.Env = append(c.Env, env...)
 	c.WaitDelay = 5 * time.Second
 	quiet(c)
-	var problem bytes.Buffer
-	c.Stdin, c.Stdout, c.Stderr = in, out, &problem
-	if err := c.Run(); err != nil {
-		return &failure{strings.TrimSpace(problem.String()), err}
+	c.Stdin, c.Stdout, c.Stderr = in, out, problem
+	return c.Run()
+}
+
+// failed keeps the problem of a git that is not there as it is.
+func failed(text string, err error) error {
+	if errors.Is(err, errNoGit) {
+		return err
 	}
-	return nil
+	return &failure{strings.TrimSpace(text), err}
 }
 
 type failure struct {
