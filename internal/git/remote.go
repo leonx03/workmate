@@ -250,10 +250,11 @@ func Point(ctx context.Context, folder, url string, heads map[string]string, hea
 	if err != nil {
 		return err
 	}
+	// Also with the same address: that can be another repository by now.
+	if err := keepOnly(ctx, folder, old, heads); err != nil {
+		return err
+	}
 	if now, _ := run(ctx, folder, "config", "--local", "--get-all", "remote.origin.url"); now != url {
-		if err := keepOnly(ctx, folder, old, heads); err != nil {
-			return err
-		}
 		if err := Unpoint(ctx, folder); err != nil {
 			return err
 		}

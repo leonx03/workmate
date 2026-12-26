@@ -130,6 +130,15 @@ func TestHowARepositoryGoesWithAFolder(t *testing.T) {
 	if g(dir, "for-each-ref", "--format=%(refname)", "--contains", only) == "" {
 		t.Error("a commit of the one before gets lost")
 	}
+	// Another repository can have the same address, after the first was deleted.
+	again := g(dir, "commit-tree", "-m", "only in the one before", "HEAD^{tree}")
+	g(dir, "update-ref", "refs/remotes/origin/again", again)
+	if err := Point(ctx, dir, "https://github.com/me/two.git", nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if g(dir, "for-each-ref", "refs/remotes") != "" || g(dir, "for-each-ref", "--format=%(refname)", "--contains", again) != wasRefs+again {
+		t.Errorf("a commit of the one with the same address gets lost: %s", g(dir, "for-each-ref"))
+	}
 	if after := state(t, dir); after != before {
 		t.Errorf("linking changed something: %s\n%s", before, after)
 	}
