@@ -25,6 +25,7 @@ type desktop struct {
 	wire.Desktop
 	jpeg []byte
 	by   *link // it came with, of the computer
+	seq  int64 // the last step of the session when this began to wait for a person, or 0
 }
 
 // using are the states with a picture.
@@ -36,6 +37,19 @@ func (d *desktops) list() map[string]wire.Desktop {
 	out := map[string]wire.Desktop{}
 	for id, x := range d.all {
 		out[id] = x.Desktop
+	}
+	return out
+}
+
+// waits gives the desktops that wait for a person, each with the step at which that began.
+func (d *desktops) waits() map[string]int64 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := map[string]int64{}
+	for id, x := range d.all {
+		if x.seq > 0 {
+			out[id] = x.seq
+		}
 	}
 	return out
 }
@@ -61,6 +75,9 @@ func (s *Server) setDesk(computer, session string, now wire.Desktop) bool {
 		d.mu.Unlock()
 		if old != nil {
 			s.pushDesk(session, wire.Desktop{})
+			if old.seq > 0 {
+				s.pushRow(session)
+			}
 		}
 		return true
 	}
@@ -68,10 +85,21 @@ func (s *Server) setDesk(computer, session string, now wire.Desktop) bool {
 	if x.Shot = 0; old != nil && slices.Contains(using, now.State) {
 		x.Shot, x.jpeg = old.Shot, old.jpeg
 	}
+	if now.State == wire.DeskStuck || now.State == wire.DeskReview {
+		if sum, err := s.store.Session(session); err == nil {
+			x.seq = sum.Last
+		}
+		if old != nil && old.State == now.State {
+			x.seq = old.seq
+		}
+	}
 	d.all[session] = x
 	now = x.Desktop
 	d.mu.Unlock()
 	s.pushDesk(session, now)
+	if x.seq > 0 || old != nil && old.seq > 0 {
+		s.pushRow(session)
+	}
 	return true
 }
 
