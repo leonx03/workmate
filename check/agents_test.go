@@ -501,7 +501,7 @@ func TestAgentsHeld(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 				got, err := h.AskBeside(ctx, "s", "beside: 1: works - quokka")
 				cancel()
-				if x := agent.Judge(got, 1)[0]; err != nil || x.Said != wire.LookWorks || x.Why != "quokka" || lines(w.file) != 0 {
+				if x := agent.Judge(got, 1, 1)[0]; err != nil || x.Said != wire.LookWorks || x.Why != "quokka" || lines(w.file) != 0 {
 					t.Errorf("beside %s it said %q, %v, after %d lines", w.file, got, err, lines(w.file))
 				}
 				wait("the end", kind(wire.Done))

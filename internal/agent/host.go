@@ -75,6 +75,7 @@ type Host struct {
 	closing atomic.Bool
 	stage   atomic.Int32 // for an update; see pause.go
 	since   atomic.Int64 // when it began to hold
+	beside  atomic.Int64 // how many questions there were beside the work; see look.go
 
 	talks sync.Map // the last conversation of each session, as a talk
 }

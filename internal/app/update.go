@@ -60,6 +60,7 @@ type updating struct {
 	telling sync.Mutex          // held while the server is told, so that it hears it in order; taken before mu
 	looks   map[string]*finding // what was found of long work, by session and work
 	asking  map[string]struct{} // the sessions whose long work is looked at now
+	numbers int                 // how many pieces of long work were asked about; each question has its own
 }
 
 // finding is what a session found of one piece of long work.
@@ -505,13 +506,18 @@ func (a *App) judge(ctx context.Context, session string, steps []wire.Step) {
 		for _, s := range steps {
 			ids = append(ids, s.ID)
 		}
-		one, cancel := context.WithTimeout(ctx, a.update.times.Answer)
+		u := &a.update
+		u.mu.Lock()
+		first := u.numbers + 1
+		u.numbers += len(steps)
+		u.mu.Unlock()
+		one, cancel := context.WithTimeout(ctx, u.times.Answer)
 		defer cancel()
-		text, err := answer(one, agent.Question(a.opt.Agent.Facts(session, ids), of))
+		text, err := answer(one, agent.Question(a.opt.Agent.Facts(session, ids), of, first))
 		if err != nil && ctx.Err() == nil {
 			log.Printf("an update of Workmate: a session did not say how its long work goes: %v", err)
 		}
-		return agent.Judge(text, len(steps))
+		return agent.Judge(text, first, len(steps))
 	}
 	// open leaves the steps of which this one knows nothing clear.
 	open := func(whom, by string, found []agent.Judged, last bool) {

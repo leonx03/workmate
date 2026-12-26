@@ -33,7 +33,8 @@ func (h *Host) AskBeside(ctx context.Context, session, question string) (string,
 	if r == nil {
 		return "", errStopped
 	}
-	id, got := fmt.Sprint("look-", time.Now().UnixNano()), make(chan string, 1)
+	// Counted, because two questions can come in the same tick of the clock.
+	id, got := fmt.Sprint("look-", h.beside.Add(1)), make(chan string, 1)
 	r.mu.Lock()
 	if r.stdin == nil {
 		r.mu.Unlock()
@@ -93,27 +94,29 @@ func (r *run) looked(id, text string) {
 // ---- The question ----
 
 // Question asks about long work, of which facts says what is known. Of is the title
-// of the session that started it, if that is another one than who is asked.
-func Question(facts []string, of string) string {
+// of the session that started it, if that is another one than who is asked. The first
+// piece gets the number first, and the caller never uses a number twice: so an answer
+// can only count for the work that it is about.
+func Question(facts []string, of string, first int) string {
 	who := "that you started"
 	if of != "" {
 		who = fmt.Sprintf("of the session %q, to which you gave work. That session could not tell", of)
 	}
 	list := ""
 	for i, x := range facts {
-		list += fmt.Sprintf("%d. %s\n", i+1, x)
+		list += fmt.Sprintf("%d. %s\n", first+i, x)
 	}
 	return "This comes from Workmate, not from the user. Workmate waits with its update for long work " + who + ". " +
-		"Judge from what you know whether each of these runs well. Only answer: use no tool, and begin nothing.\n\n" + list + `
+		"Judge from what you know whether each of these runs well. Only answer: use no tool, and begin nothing.\n\n" + list + fmt.Sprintf(`
 Answer with one line for each: its number, one word, and why in one short sentence, like this:
-1: works - it is halfway through the tests
+%d: works - it is halfway through the tests
 
 The words:
 works: it runs well and will end by itself. Workmate waits for it, however long that takes.
 stuck: it gets nowhere. Workmate ends it, and after the update it can be started again.
 endless: it runs well but never ends by itself, like a server, and it can be started again. Workmate ends it, and after the update it can be started again.
 keep: it never ends by itself, and something is lost if it is ended.
-unsure: you cannot tell. Then somebody else is asked.`
+unsure: you cannot tell. Then somebody else is asked.`, first)
 }
 
 // Judged is what a session found of one piece of long work. Said is empty if there
@@ -122,10 +125,11 @@ type Judged struct{ Said, Why string }
 
 // verdict is one line of an answer. After the word comes its end or a sign: "stuck?"
 // or "works on it" is no clear word, and work must not end because of it.
-var verdict = regexp.MustCompile(`(?i)^[\s>*_#-]*(?:(\d+)[\s*_.:)-]+)?(works|stuck|endless|keep|unsure)[*_]*\s*(?:$|[-:.,;(–—]+\s*(.*)$)`)
+var verdict = regexp.MustCompile(`(?i)^[\s>*_#-]*(\d+)[\s*_.:)-]+(works|stuck|endless|keep|unsure)[*_]*\s*(?:$|[-:.,;(–—]+\s*(.*)$)`)
 
-// Judge reads the answer to a question about so many pieces of work.
-func Judge(answer string, count int) []Judged {
+// Judge reads the answer to a question about so many pieces of work, of which the first
+// has the number first. A word without its number does not count.
+func Judge(answer string, first, count int) []Judged {
 	out := make([]Judged, count)
 	twice := make([]bool, count)
 	for l := range strings.Lines(answer) {
@@ -134,17 +138,14 @@ func Judge(answer string, count int) []Judged {
 			continue
 		}
 		n, err := strconv.Atoi(m[1])
-		if m[1] == "" && count == 1 {
-			n, err = 1, nil
-		}
-		if err != nil || n < 1 || n > count {
+		if n -= first; err != nil || n < 0 || n >= count {
 			continue
 		}
 		said := strings.ToLower(m[2])
-		if was := out[n-1].Said; was != "" && was != said {
-			twice[n-1] = true
+		if was := out[n].Said; was != "" && was != said {
+			twice[n] = true
 		}
-		out[n-1] = Judged{said, cut(strings.Join(strings.Fields(m[3]), " "), mostWhy)}
+		out[n] = Judged{said, cut(strings.Join(strings.Fields(m[3]), " "), mostWhy)}
 	}
 	for i := range out {
 		if twice[i] {

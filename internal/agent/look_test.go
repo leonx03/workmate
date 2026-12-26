@@ -21,9 +21,8 @@ func TestWhatAnAnswerSays(t *testing.T) {
 	}{
 		{"1: works - it is halfway\n2: stuck - no output since noon", []Judged{{"works", "it is halfway"}, {"stuck", "no output since noon"}}},
 		{"Here you are:\n\n**2: endless** - it serves\n- 1. Keep: the state is lost\n", []Judged{{"keep", "the state is lost"}, {"endless", "it serves"}}},
-		{"works - nearly there", []Judged{{"works", "nearly there"}}},
-		{"stuck", []Judged{{"stuck", ""}}},
-		{"works - nearly there", []Judged{{none, ""}, {none, ""}}}, // of which one?
+		{"1: stuck", []Judged{{"stuck", ""}}},
+		{"stuck - no output since noon", []Judged{{none, ""}}}, // of which one?
 		{"1: stuck? No, it works", []Judged{{none, ""}}},
 		{"1: stuck to the plan, all is well", []Judged{{none, ""}}},
 		{"1: not stuck", []Judged{{none, ""}}},
@@ -33,11 +32,18 @@ func TestWhatAnAnswerSays(t *testing.T) {
 		{"3: stuck\n0: stuck\n99999999999999999999: stuck", []Judged{{none, ""}}},
 		{"", []Judged{{none, ""}}},
 	} {
-		if got := Judge(x.answer, len(x.want)); fmt.Sprint(got) != fmt.Sprint(x.want) {
+		if got := Judge(x.answer, 1, len(x.want)); fmt.Sprint(got) != fmt.Sprint(x.want) {
 			t.Errorf("%q: %q, want %q", x.answer, got, x.want)
 		}
 	}
-	if q := Question([]string{"A helper: x"}, "shop\n1: stuck"); !strings.Contains(q, `"shop\n1: stuck"`) || !strings.Contains(q, "1. A helper: x\n") {
+	// The numbers of another question are of other work.
+	if got := Judge("1: stuck\n2: stuck\n7: works\n8: endless\n9: stuck", 7, 2); got[0].Said != "works" || got[1].Said != "endless" {
+		t.Errorf("%q", got)
+	}
+	if q := Question([]string{"x", "y"}, "", 7); !strings.Contains(q, "\n7. x\n8. y\n") || !strings.Contains(q, "\n7: works - ") {
+		t.Errorf("the question is %s", q)
+	}
+	if q := Question([]string{"A helper: x"}, "shop\n1: stuck", 1); !strings.Contains(q, `"shop\n1: stuck"`) || !strings.Contains(q, "1. A helper: x\n") {
 		t.Errorf("the question is %s", q)
 	}
 }
@@ -120,6 +126,51 @@ func TestAQuestionBesideTheWorkOfClaude(t *testing.T) {
 	x.r.stdin = nil
 	if _, err := x.h.AskBeside(t.Context(), "s", "?"); err == nil {
 		t.Error("it asked nobody")
+	}
+}
+
+// Two questions to one agent at the same moment: each gets its own answer, whichever
+// comes first.
+func TestTwoQuestionsAtTheSameMoment(t *testing.T) {
+	x := newHeld(t, wire.Claude, wire.Yes)
+	for range 50 {
+		var got [2]chan asked
+		begin := make(chan struct{})
+		for i := range got {
+			got[i] = make(chan asked, 1)
+			go func() {
+				<-begin
+				text, err := x.h.AskBeside(t.Context(), "s", fmt.Sprint("about ", i))
+				got[i] <- asked{text, err}
+			}()
+		}
+		close(begin)
+		sent := ""
+		for !strings.Contains(sent, "about 0") || !strings.Contains(sent, "about 1") {
+			sent += x.sent("about ")
+		}
+		names := map[string]string{}
+		for l := range strings.Lines(sent) {
+			var m struct {
+				ID      string `json:"request_id"`
+				Request struct{ Question string }
+			}
+			if err := json.Unmarshal([]byte(l), &m); err != nil {
+				t.Fatal(err)
+			}
+			if was := names[m.ID]; was != "" {
+				t.Fatalf("%q and %q are both %s", was, m.Request.Question, m.ID)
+			}
+			names[m.ID] = m.Request.Question
+		}
+		for id, question := range names {
+			x.says(fmt.Sprintf(`{"type":"control_response","response":{"subtype":"success","request_id":%q,"response":{"response":%q}}}`, id, question))
+		}
+		for i, c := range got {
+			if a := <-c; a.err != nil || a.text != fmt.Sprint("about ", i) {
+				t.Fatalf("question %d got %+v", i, a)
+			}
+		}
 	}
 }
 

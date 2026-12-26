@@ -3,6 +3,7 @@ package app
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -39,7 +40,9 @@ import (
 //
 // A question beside its work gets what is in the file "look-own", or in "look-lead"
 // if it is about work of another session. Without that file there is no answer. A line
-// "a: stuck" in it is about what is called a, whatever its number is.
+// "a: stuck" in it is about what is called a, whatever its number is, and "1: stuck"
+// about the first in the question. With a file "pair" the answers to "look-lead" wait
+// for a second question, and if that file says "crossed", each goes to the other one.
 //
 // After an update it first does what did not run, and then the rest.
 const worksAsAgent = "WORKMATE_TEST_WORKER"
@@ -52,6 +55,7 @@ type worker struct {
 	stops     map[string]chan struct{}
 	turn      sync.Mutex
 	behind    []string // what goes on in the background, as Claude Code lists it
+	pair      []string // the request and the answer that wait for a second question
 }
 
 func workingAgent(dir string) {
@@ -108,10 +112,29 @@ func (w *worker) judges(id, question string) {
 	}
 	w.note("asked-"+name, question)
 	if b, err := os.ReadFile(filepath.Join(w.dir, "look-"+name)); err == nil {
-		for _, m := range asksOf.FindAllStringSubmatch(question, -1) {
-			b = regexp.MustCompile(`(?m)^`+regexp.QuoteMeta(m[2])+`: `).ReplaceAll(b, []byte(m[1]+": "))
+		numbers := map[string]string{}
+		for i, m := range asksOf.FindAllStringSubmatch(question, -1) {
+			numbers[m[2]], numbers[fmt.Sprint(i+1)] = m[1], m[1]
 		}
-		w.says(`{"type":"control_response","response":{"subtype":"success","request_id":%q,"response":{"response":%q,"synthetic":false}}}`, id, string(b))
+		text := regexp.MustCompile(`(?m)^[^:\n]+`).ReplaceAllStringFunc(string(b), func(x string) string { return cmp.Or(numbers[x], x) })
+		answers := []string{id, text}
+		if how, err := os.ReadFile(filepath.Join(w.dir, "pair")); err == nil && name == "lead" {
+			w.mu.Lock()
+			first := w.pair
+			if w.pair = answers; first != nil {
+				w.pair = nil
+			}
+			w.mu.Unlock()
+			if first == nil {
+				return
+			}
+			if answers = append(first, answers...); string(how) == "crossed" {
+				answers[1], answers[3] = answers[3], answers[1]
+			}
+		}
+		for x := range slices.Chunk(answers, 2) {
+			w.says(`{"type":"control_response","response":{"subtype":"success","request_id":%q,"response":{"response":%q,"synthetic":false}}}`, x[0], x[1])
+		}
 	}
 }
 
@@ -754,6 +777,50 @@ func TestTheOneThatLeadsLooks(t *testing.T) {
 			u.lets("a")
 			u.replace()
 			u.once("a", "quick b")
+		}
+	}
+}
+
+// The one that leads can be asked about two sessions at once. An answer only counts for
+// the work that it is about, also if it comes to the wrong question.
+func TestTwoQuestionsToTheOneThatLeads(t *testing.T) {
+	for _, how := range []string{"straight", "crossed"} {
+		app := looking()
+		app.Again = time.Hour
+		u := newUpdater(t, app, server.UpdateTimes{Long: time.Millisecond})
+		boss := u.leads()
+		u.answers("own", "1: unsure")
+		u.answers("lead", "a: stuck - it gets nowhere\nb: works - nearly there")
+		if err := os.WriteFile(filepath.Join(u.work, "pair"), []byte(how), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, x := range []string{"a", "b"} {
+			if got, ok := u.app.lead(boss, "start_session", json.RawMessage(fmt.Sprintf(`{"title":"The %s","task":"do: helper %[1]s; run quick %[1]s"}`, x))); !ok {
+				t.Fatal(got)
+			}
+			u.until("ran", x)
+		}
+		u.lets("boss")
+		u.idle(boss)
+		time.Sleep(100 * time.Millisecond) // so that both are long enough
+		u.prepare()
+		if how == "straight" {
+			eventually(t, "only a ended", func() bool {
+				s := slices.DeleteFunc(u.state().Steps, func(s server.UpdateStep) bool { return !wire.Long(s.Kind) })
+				return len(s) == 1 && s[0].Text == "b" && s[0].Said == wire.LookWorks
+			})
+		} else {
+			eventually(t, "a person has to choose for both", func() bool {
+				s := u.state()
+				return len(s.Steps) == 2 && s.Steps[0].Long && s.Steps[1].Long
+			})
+			u.lets("a")
+		}
+		u.lets("b")
+		u.replace()
+		u.once("b", "quick a", "quick b")
+		if ended := u.did("done", "a") == 0; ended != (how == "straight") {
+			t.Errorf("%s: a ended: %v", how, ended)
 		}
 	}
 }
