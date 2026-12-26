@@ -338,8 +338,8 @@ A folder can have one or more repositories from GitHub. Behind its gear, under *
 - **The sign-in** is the one that is on the computer already. Git gets it for one command, only for GitHub, and it is written nowhere. It does not go to the server or into the sandbox.
 - **Linking gives more**, so it is only possible in the window of that computer; an agent can propose it. [Unlinking](#linked-to-github-or-not) is possible on a phone too. It removes no files, stops pushing from sessions that have a copy, and closes the clone as well: that gets rules of its own that keep it away from GitHub. Otherwise it would follow the folder around it, and a session in the clone could still push. Linking it again takes that off.
 - **In a folder that follows the one around it** you can add one as well. That folder then gets its own rules, which begin as a copy, without the repositories of the folder around it.
-- **A new folder** in the window is not linked, unless you choose **Link a repository** there. **Begin with git here**, on the page of an empty folder, gives each session a copy of its own.
-- A folder that is a repository itself, or is in one, cannot have others. A session that starts there works as in any other repository, also if it is a clone that Workmate made: it begins at the commit that the clone is on.
+- **A new folder** in the window is not linked, unless you choose **Link a repository** or [Create on GitHub](#creating-a-repository) there. **Begin with git here**, on the page of an empty folder, gives each session a copy of its own.
+- A folder that is a repository itself can be linked to [one repository that it goes with](#linking-a-folder-that-has-git). One that is a repository, or is in one, cannot have others beside it. A session that starts there works as in any other repository, also if it is a clone that Workmate made: it begins at the commit that the clone is on.
 
 ### Linked to GitHub or not
 
@@ -347,14 +347,17 @@ The page of a folder says whether it is linked to GitHub and to what, with only 
 
 | Folder | Says | Actions in the window |
 | --- | --- | --- |
-| No git | Not linked | Link a repository; if it is empty also Begin with git here |
-| Git, without a remote | Not linked | None yet |
+| No git | Not linked | Link a repository, Create on GitHub; if it is empty also Begin with git here |
+| Git, without a remote | Not linked | Link a repository, Create on GitHub |
 | Git, with a remote on GitHub | `owner/name` | Open on GitHub, Unlink |
 | Git, with a remote elsewhere | Its address, without a sign-in | Unlink |
 | Part of a repository | That of the top folder | Open the top folder, Unlink only this folder |
-| Holds linked repositories | Each one, with busy or what went wrong | Unlink for each, Link a repository |
+| Holds linked repositories | Each one, with busy or what went wrong | Unlink for each, Link a repository. For a new one, make a new folder in it |
 | Gets those of a folder around it | Those, and where they are linked | Link a repository, Unlink only this folder |
-| Unlinked | Not linked, and what it was linked to | Link again |
+| Unlinked | Not linked, and what it was linked to | Link again; for a repository itself also Link another, Create on GitHub |
+| On its way to GitHub | The steps, and which one is busy | None |
+| Created, not sent | Not linked yet, and what went wrong | Send again, Leave it unlinked |
+| The computer is not signed in to GitHub | Not linked, and how to sign in | Look again |
 
 A phone or another computer shows the same lines. It can unlink a folder that has rules of its own; the rest says that it goes in the Workmate window on that computer. An older app does not tell a phone what is in a folder, and then the page says so.
 
@@ -373,6 +376,36 @@ A phone or another computer shows the same lines. It can unlink a folder that ha
 - Unlinking in the window counts on that computer. From a phone it counts on every computer with this folder, but for one of several repositories only on that computer. Linking again is only possible in the window. An agent can propose both.
 
 A folder that was "only on this computer" before there was linking and unlinking has the same block, and shows as unlinked.
+
+#### Linking a folder that has git
+
+Workmate gets the repository first, under names of its own, and compares. Only if it goes with the folder the remote `origin` leads there. No file and no branch in the folder changes.
+
+- **They have a commit in common:** it is linked, also if both went on since. Workmate does not mix them; that is for you or a session.
+- **The repository is empty:** the screen shows what would go, as when [creating one](#creating-a-repository).
+- **They have nothing in common:** it refuses, and nothing changed.
+- **It was linked to another one:** the new address takes the place of the old one, which goes in the history of the setup first. Commits that only that repository had stay under `refs/workmate/was/`.
+- A remote that is not on GitHub stays as it is: Workmate refuses there.
+
+#### Creating a repository
+
+**Create on GitHub** makes a new repository and sends the folder there. Only a person can do this, in the window of that computer: not a phone, not an agent, and not the sandbox. What is on GitHub cannot be taken back for sure, so everything is on the screen first.
+
+- **Owner, name, and who can see it.** It is private, unless you choose public. Public says that everybody can see it, with the name and email address in the commits.
+- **A folder without git** goes as one commit. You see each file and folder in it, with its size, and choose with ticks. Without a tick are: what looks like a sign-in or a key, what a program made, and what is too large. What stays gets its name in `.gitignore`. What `.gitignore` names already, links, empty folders, other repositories, folders with a sign-in, and folders inside that are unlinked themselves cannot go.
+- **A folder with git** sends the branch that it is on, with its history. You see how many commits, and what stays: other branches, and files in no commit. If a name in the history looks like a sign-in or a key, or a file there is large, it says so. What looks like a key goes only if you say so.
+- Workmate goes by names and sizes. It does not read the files, so a key in an ordinary file does not show.
+- **What was on the screen goes, and nothing else.** If something changed in between, nothing is sent and the screen shows it anew. Tags, other branches and Git LFS do not go, and settings or hooks in the folder do not count.
+- **Not possible** for the work folder without git, a folder that holds repositories, one that holds a sign-in, a history that is not whole or uses Git LFS, or more than the 2 GiB that GitHub takes at once.
+
+**The order makes a break safe.** The folder is unlinked first, so no session can push from there. Then come the commit on this computer, the repository on GitHub, its address in the folder, and the sending. Only when all of that is done is the folder linked. If it breaks off, all work is still there, and so is the block:
+
+- Before the repository is made, the folder shows as not linked, and you can begin again.
+- After that it says **Not linked yet**. **Send again** goes on; after a restart of the app it shows first what goes. **Leave it unlinked** forgets the address. The empty repository stays on GitHub, because Workmate deletes nothing there.
+- A name that exists already is refused, unless that repository is empty and seen by the same people, or holds exactly this already.
+- A folder that is on its way cannot be deleted in Workmate until that is done.
+
+**Not proven yet:** this was only tried with a made-up GitHub. An organisation with rules of its own about new repositories or signing in can refuse in words that Workmate does not know; those then show as GitHub gave them.
 
 ## Sandbox
 
