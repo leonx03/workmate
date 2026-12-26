@@ -366,3 +366,122 @@ func TestTheVPNConnectsForTheSandbox(t *testing.T) {
 		t.Errorf("the window hears %q", p)
 	}
 }
+
+// The room that a session gets is kept for only a moment, so it asks for that
+// after the minutes in which the sandbox is made.
+func TestTheSandboxIsMadeBeforeThereIsRoom(t *testing.T) {
+	d := newDockerTest(t)
+	d.free.Store(7 << 29) // for one, and not for two
+	d.opt.Memory = func() (memory.Room, error) { return memory.Room{Free: d.free.Load(), Total: 16 << 30}, nil }
+	d.put("slow")
+	both := []string{"one", "two"}
+	for _, session := range both {
+		d.say(session, wire.Sandbox)
+	}
+	for _, session := range both {
+		d.until(session+" waits for the sandbox", func() bool { began, _ := d.step(session); return began != nil })
+	}
+	if n := d.memory.starting(); n != 0 {
+		t.Errorf("%d have room, and wait for the sandbox", n)
+	}
+	d.take("slow")
+	count := func(ok func(session string) bool) (n int) {
+		for _, session := range both {
+			if ok(session) {
+				n++
+			}
+		}
+		return n
+	}
+	in := func(session string) bool { return d.works.get(session).Box != "" }
+	d.until("one is in the sandbox", func() bool { return count(in) == 1 })
+	d.until("the other waits for memory", func() bool {
+		return count(func(session string) bool {
+			return slices.ContainsFunc(d.events(session), func(ev wire.Event) bool { return ev.Text == "wait for free memory" })
+		}) == 1
+	})
+	if count(in) != 1 {
+		t.Error("both started, with room for one")
+	}
+	d.free.Store(16 << 30)
+	d.until("the other goes on", func() bool { return count(in) == 2 })
+}
+
+// An account that did not sign in there hears that, and nothing is made for it.
+func TestNoSandboxForAnAccountThatCannotUseIt(t *testing.T) {
+	d := newDockerTest(t)
+	in := d.cfg.Folders[0].Path
+	d.prepare(t.Context(), wire.Command{Session: "s", Folder: in, Account: "c", Place: wire.Sandbox, Text: "think"},
+		agent.Job{Session: "s", Folder: in, Account: d.cfg.Accounts[0]})
+	if why := d.stopped("s"); !strings.Contains(why, "did not sign in for the sandbox") {
+		t.Errorf("it says: %s", why)
+	}
+	if d.calls() != "" {
+		t.Errorf("it called:\n%s", d.calls())
+	}
+}
+
+// An update of Workmate does not wait for the minutes in which the sandbox is made.
+func TestAnUpdateDoesNotWaitForTheSandbox(t *testing.T) {
+	d := newDockerTest(t)
+	d.put("slow")
+	d.say("s", wire.Sandbox)
+	steps := func() (began, ended int) {
+		for _, ev := range d.events("s") {
+			if ev.Kind == wire.Tool && ev.Text == "make the sandbox" {
+				began++
+			} else if ev.Kind == wire.Result && ev.OK {
+				ended++
+			}
+		}
+		return began, ended
+	}
+	d.until("it waits", func() bool { began, _ := steps(); return began == 1 })
+	d.update.close()
+	if list := d.waitsFor(); len(list) != 0 {
+		t.Errorf("the update waits for %+v", list)
+	}
+	d.until("its step says so", func() bool { _, ended := steps(); return ended == 1 })
+	d.update.reopen()
+	d.until("it waits again", func() bool { began, _ := steps(); return began == 2 })
+	d.update.close()
+	d.until("its step says so again", func() bool { _, ended := steps(); return ended == 2 })
+	d.take("slow")
+	d.until("the sandbox is made", func() bool { return d.sandboxState()["ready"] == true })
+	time.Sleep(300 * time.Millisecond)
+	if d.works.get("s").Box != "" {
+		t.Error("a session begins during the update")
+	}
+	d.update.reopen()
+	d.until("it goes on", func() bool { return d.works.get("s").Box != "" })
+}
+
+// Cleaning up can need the sandbox when its image is gone. The window sees that
+// it is made, and a session that comes meanwhile waits for the same.
+func TestCleaningUpMakesTheSandboxForAll(t *testing.T) {
+	d := newDockerTest(t)
+	d.say("gone", wire.Sandbox)
+	d.until("it is in the sandbox", func() bool { return d.works.get("gone").Box != "" })
+	d.until("earlier ones are removed", func() bool { return d.called("docker builder prune") == 2 })
+	d.opt.Agent.Stop("gone")
+	d.until("its sandbox has ended", func() bool { return len(d.boxNames()) == 0 && len(d.opt.Agent.Memory()) == 0 })
+
+	// As after a start of a version with another image.
+	d.take("image")
+	d.take("calls")
+	d.opt.Sandbox = &box.Engine{}
+	d.boxes.mu.Lock()
+	d.boxes.ready = false
+	d.boxes.mu.Unlock()
+	d.put("slow")
+	d.do(t.Context(), wire.Command{Type: wire.Forget, Session: "gone", ID: "gone"})
+	d.until("the window hears that it is made", func() bool { return d.sandboxState()["busy"] == true && d.called("docker build ") == 1 })
+	d.say("new", wire.Sandbox)
+	d.until("a new session shows that it waits", func() bool { began, _ := d.step("new"); return began != nil })
+	d.take("slow")
+	d.until("the deleted one is cleaned up", func() bool { return d.has("gone", wire.Got) })
+	d.until("the new one is in the sandbox", func() bool { return d.works.get("new").Box != "" })
+	if n := d.called("docker build "); n != 1 {
+		t.Errorf("it was made %d times", n)
+	}
+}

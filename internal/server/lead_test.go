@@ -523,7 +523,7 @@ func TestAYesIsNotForAnOutsideModel(t *testing.T) {
 }
 
 // A place that is named counts. Without one a session works where the one that
-// leads it does, and in the usual place if that folder does not have it.
+// leads it does, and is refused if that folder does not have it.
 func TestALeadStartsWhereItWorks(t *testing.T) {
 	const box, direct = wire.Sandbox, wire.Direct
 	for _, role := range []string{wire.Manager, wire.Coordinator} {

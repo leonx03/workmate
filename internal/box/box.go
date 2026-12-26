@@ -33,6 +33,10 @@ const (
 	buildTime = 20 * time.Minute
 )
 
+// answerTime is how long Docker and WSL may take for a question that needs no
+// work. Only a test changes it.
+var answerTime = 20 * time.Second
+
 // Login is the folder that only the agent itself can read, and MCP the file
 // that tells Claude Code about the tools of Workmate.
 const (
@@ -84,7 +88,7 @@ func (e *Engine) find(ctx context.Context) ([]string, error) {
 		return cmd, nil
 	}
 	works := func(cmd ...string) bool {
-		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, answerTime)
 		defer cancel()
 		c := exec.CommandContext(ctx, cmd[0], append(cmd[1:len(cmd):len(cmd)], "version", "--format", "{{.Server.Os}}")...)
 		c.WaitDelay = time.Second
@@ -97,9 +101,12 @@ func (e *Engine) find(ctx context.Context) ([]string, error) {
 	}
 	if runtime.GOOS == "windows" {
 		if wsl, err := exec.LookPath("wsl.exe"); err == nil {
-			c := exec.CommandContext(ctx, wsl, "--list", "--quiet")
+			short, cancel := context.WithTimeout(ctx, answerTime)
+			c := exec.CommandContext(short, wsl, "--list", "--quiet")
+			c.WaitDelay = time.Second
 			quiet(c)
 			list, _ := c.Output()
+			cancel()
 			for _, d := range strings.Fields(strings.ReplaceAll(string(list), "\x00", "")) {
 				if cmd := []string{wsl, "-d", d, "-u", "root", "--exec", "docker"}; !strings.HasPrefix(d, "docker-desktop") && works(cmd...) {
 					return found(cmd...)
@@ -184,7 +191,14 @@ func (e *Engine) Prepare(ctx context.Context, begins func()) error {
 	if _, there := e.known(); there == image {
 		return nil
 	}
-	if _, err := run(e.command(ctx, "image", "inspect", "--format", "{{.Id}}", image)); err != nil {
+	short, cancel := context.WithTimeout(ctx, answerTime)
+	defer cancel()
+	if _, err := run(e.command(short, "image", "inspect", "--format", "{{.Id}}", image)); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		} else if short.Err() != nil {
+			return ErrNone // it hangs, so it would not make the image either
+		}
 		if begins != nil {
 			begins()
 		}

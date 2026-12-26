@@ -421,6 +421,21 @@ const other = async p => {
 };
 const seat = (name, kind = 'claude') => name ? {kind, name} : {};
 const own = {place: 'direct', role: 'manager', kind: 'claude', model: 'm2', effort: 'high', seat: seat('agents')}, at = path => 'f/' + encodeURIComponent(path);
+// midway presses Start or Send with a file, does something else while the file is
+// on its way, and gives what is sent after that. The server says no to it.
+const midway = async (p, act) => {
+  await p.exposeFunction('sent', x => { p.sent = JSON.parse(x) });
+  await p.evaluate(() => { const real = fetch; window.fetch = async (url, o) => {
+    if (String(url).startsWith('/api/added')) await new Promise(r => { window.arrives = r });
+    if (url === '/api/sessions' && o?.method === 'POST') { await window.sent(o.body); return new Response('not now', {status: 409}) }
+    return real(url, o);
+  } });
+  await choose(p, 1); await p.getByRole('textbox', {name: 'Message'}).fill('go'); await begin(p).click(); await p.waitForFunction(() => window.arrives);
+  await act(); await p.evaluate(() => arrives()); await p.locator('#note', {hasText: 'not now'}).waitFor(); await p.locator('#note').evaluate(e => { e.hidden = true });
+  return p.sent;
+};
+const toFolder = (p, label) => p.getByRole('combobox', {name: 'Folder', exact: true}).selectOption({label});
+const sentAs = (got, want) => { for (const [k, v] of Object.entries(want)) if (got[k] !== v) throw new Error(`sent with ${k}: ${got[k]}`) };
 const starts = (x, name = 'work/clients/webshop') => d => { d.state.starts = {[name]: x} };
 // The account for new sessions: of the computer, and of folders by name.
 const set = (computer, folders = {}, ...more) => d => { d.state.computers[0].seat = computer; d.state.starts = Object.fromEntries(Object.entries(folders).map(([name, seat]) => [name, {seat}])); for (const f of more) f(d) };
@@ -1327,13 +1342,31 @@ const states = {
   'new-place-start-gone': {at: newIn(shop), data: d => { starts({...own, place: 'sandbox'})(d); unboxed(1)(d) }, act: async p => { await spot('none', ['The sandbox is not allowed here.', 'New sessions in this folder begin in the sandbox.', 'not in the sandbox'])(p); await press('Work directly this time')(p); await spot('direct')(p) }},
   'new-place-no-sandbox': {at: newIn(shop), data: unboxed(1), act: spot('direct', ['Not here: this folder has a rule of its own.'])},
   'new-place-no-sign-in': {at: newIn(shop), data: change('a1', {sandbox: false}), act: spot('sandbox', ['This account still has to sign in for the sandbox'], [], ticks)},
+  // What was chosen when Start was pressed is what starts, and a failure leaves no Start without a place.
+  'new-place-while-sending': {at: newIn(shop), act: async p => {
+    await ticks(p); await p.getByLabel('Kind of session').selectOption('manager');
+    sentAs(await midway(p, async () => { await toFolder(p, 'work / private / notes'); await p.getByLabel('Kind of session').selectOption('') }), {folder: shop, place: 'sandbox', role: 'manager', model: 'm1'});
+  }},
+  'new-place-gone-while-sending': {at: newIn(shop), act: async p => {
+    sentAs(await midway(p, () => toFolder(p, 'work')), {folder: shop, place: 'direct'});
+    if (await placeOf(p) !== 'none') throw new Error('Start is on without a place');
+  }},
+  'new-again-in-another-folder': {at: newIn(shop), on: 'window', width: 1200, act: async p => {
+    const now = () => p.getByRole('combobox', {name: 'Folder', exact: true}).evaluate(e => e.selectedOptions[0].textContent);
+    await folder('webshop')(p); await toFolder(p, 'work / private / notes'); await box(p).click();
+    await p.getByRole('button', {name: 'New session in webshop'}).click();
+    if (await now() !== 'work / clients / webshop' || await placeOf(p) !== 'direct') throw new Error(`it stays in ${await now()}, ${await placeOf(p)}`);
+  }},
+  'lead-place-while-sending': {at: leadOf(shop), data: d => { const [c] = d.state.computers; d.state.computers.push({...c, id: 'c3', name: 'attic', rights: clone(c.rights)}) }, act: async p => {
+    await ticks(p); sentAs(await midway(p, () => p.getByRole('combobox', {name: 'Computer'}).selectOption('c3')), {computer: 'c1', place: 'sandbox'});
+  }},
   // Only the window of that computer knows whether the sandbox is there.
-  'new-place-never-made': {at: newIn(shop), data: sandboxed({made: false}), act: async p => { await spot('direct', [], ['has to be made'])(p); await ticks(p); if (await p.getByText('The sandbox still has to be made.').count() !== +await p.evaluate(() => APP)) throw new Error('whether it has to be made') }},
-  'new-place-no-docker': {at: newIn(shop), on: 'window', data: sandboxed({made: true, noDocker: true, problem: 'the sandbox needs Docker, which does not answer on this computer'}), act: spot('sandbox', ['Docker did not answer the last time'], ['has to be made'], ticks)},
-  'new-place-making': {at: newIn(shop), on: 'window', data: sandboxed({made: false, busy: true}), act: spot('sandbox', ['The sandbox is being made.'], ['has to be made'], ticks)},
+  'new-place-never-made': {at: newIn(shop), data: sandboxed({made: false}), act: async p => { await spot('direct', [], ['have to be made'])(p); await ticks(p); if (await p.getByText('The sandbox may still have to be made.').count() !== +await p.evaluate(() => APP)) throw new Error('whether it has to be made') }},
+  'new-place-no-docker': {at: newIn(shop), on: 'window', data: sandboxed({made: true, noDocker: true, problem: 'the sandbox needs Docker, which does not answer on this computer'}), act: spot('sandbox', ['Docker did not answer the last time'], ['have to be made'], ticks)},
+  'new-place-making': {at: newIn(shop), on: 'window', data: sandboxed({made: false, busy: true}), act: spot('sandbox', ['The sandbox is being made.'], ['have to be made'], ticks)},
   'new-place-not-made': {at: newIn(shop), on: 'window', data: sandboxed({made: false, problem: 'the sandbox could not be built: no space left'}), act: spot('sandbox', ['could not be made the last time'], ['Docker'], ticks)},
   // It was made since this window asked for the last time.
-  'new-place-made-since': {at: newIn(shop), on: 'window', data: sandboxed({made: true}), act: async p => { await p.evaluate(() => { app.sandbox = {made: false, signing: {}}; go('settings') }); await p.evaluate(at => go(at), newIn(shop)); await spot('sandbox', [], ['has to be made'], ticks)(p) }},
+  'new-place-made-since': {at: newIn(shop), on: 'window', data: sandboxed({made: true}), act: async p => { await p.evaluate(() => { app.sandbox = {made: false, signing: {}}; go('settings') }); await p.evaluate(at => go(at), newIn(shop)); await spot('sandbox', [], ['have to be made'], ticks)(p) }},
   // The account that a person set for new sessions.
   'new-seat': {at: newIn(shop), both: true, data: set(seat('agents')), act: async p => {
     await modelNow(p, 'Opus 5.6 · medium · agents');
@@ -1671,7 +1704,7 @@ const states = {
     if (await p.getByText('Sign in for the sandbox').filter({visible: true}).count()) throw new Error('an account asks to sign in for it');
     await boxCard(p).evaluate(e => e.scrollIntoView({block: 'center'}));
   }},
-  'settings-sandbox-never': {at: 'settings', on: 'window', both: true, data: sandboxed({made: false}), act: boxSays(false, ['Sandbox: an option for a session', 'not made yet', 'Needs Docker. It is made when a session first uses it, and that takes some minutes.', 'Make it now', 'Signed in for the sandbox.', 'Sign in for the sandbox'], ['own server'])},
+  'settings-sandbox-never': {at: 'settings', on: 'window', both: true, data: sandboxed({made: false}), act: boxSays(false, ['Sandbox: an option for a session', 'made when it is needed', 'Needs Docker. If it is not there yet, it is made when a session first uses it, and that takes some minutes.', 'Make it now', 'Signed in for the sandbox.', 'Sign in for the sandbox'], ['own server'])},
   'settings-sandbox-narrow': {at: 'settings', on: 'window', width: 360, data: d => { sandboxed({made: false})(d); d.app.vpn = {name: 'a-made-up-place.conf', ready: true} }, act: boxSays(false)},
   'settings-sandbox-made': {at: 'settings', on: 'window', data: sandboxed({made: true, ready: false}), act: boxSays(false, ['Ready. Needs Docker.'], ['Make it now'])},
   'settings-sandbox-busy': {at: 'settings', on: 'window', data: sandboxed({made: false, busy: true}), act: boxSays(true, ['Is being made.', 'once that is made'], ['Make it now', 'signs in once more'])},
