@@ -3,6 +3,9 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +15,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/github"
+	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -285,5 +289,185 @@ func TestARepositoryThatCannotBeFetched(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "gone")); err == nil {
 		t.Error("half a clone")
+	}
+}
+
+// TestUnlinkingOneRepository takes one of two repositories off a folder, from the
+// window and from a phone. After it nothing goes from its clone to GitHub, by no
+// way that there is.
+func TestUnlinkingOneRepository(t *testing.T) {
+	for way, unlink := range map[string]func(a *App, dir string) error{
+		"window": func(a *App, dir string) error { return a.ChangeHere(link(dir, "me/shop", wire.No)) },
+		"phone": func(a *App, dir string) error {
+			a.narrow(wire.Cut{N: 1, By: "phone", Folder: "work", What: wire.Repo, Repo: "me/shop", To: wire.No})
+			return nil
+		},
+	} {
+		t.Run(way, func(t *testing.T) {
+			a, home := newApp(t)
+			web := withGitHub(t, a, home, "me/shop", "me/site")
+			dir := folder(t, home, "work")
+			shop, site := filepath.Join(dir, "shop"), filepath.Join(dir, "site")
+			a.LinkFolder(dir)
+			let(t, a, append(all(dir, "o"), link(dir, "me/shop", wire.Yes), link(dir, "me/site", wire.Yes))...)
+			a.getRepos(t.Context())
+			copies := []repoCopy{{Repo: "me/shop", Clone: shop, Dir: "/work/x/shop"}, {Repo: "me/site", Clone: site, Dir: "/work/x/site"}}
+			for id, w := range map[string]work{
+				"around": {Folder: dir, Place: wire.Direct}, "in": {Folder: shop, Place: wire.Direct}, "deep": {Folder: folder(t, shop, "src"), Place: wire.Direct},
+				"box": {Folder: dir, Place: wire.Sandbox, Copies: copies}, "boxed": {Folder: shop, Place: wire.Sandbox, Box: "/work/shop"},
+			} {
+				a.works.change(id, func(x *work) { *x = w; x.Account = "o" })
+			}
+			const at = "abcdefghij" // a session with copies of both
+			a.works.change(at, func(w *work) { w.Folder, w.Account, w.Place = dir, "o", wire.Direct })
+			top, err := a.place(t.Context(), wire.Command{Session: at, Folder: dir, Account: "o", Place: wire.Direct})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, n := range []string{"shop", "site"} {
+				gitIn(t, filepath.Join(top, n), "commit", "-q", "--allow-empty", "-m", "mine")
+			}
+			push := func(repo string) bool {
+				in, _ := json.Marshal(map[string]string{"repo": repo})
+				_, ok := a.push(at, a.works.get(at), in)
+				return ok
+			}
+			gate := func(session, repo string) bool {
+				level, found := a.atGitHub(t.Context(), a.works.get(session), repo)
+				return found && level() != wire.No
+			}
+			refuses := func(session string) bool {
+				w := httptest.NewRecorder()
+				a.gitHub(session, w, httptest.NewRequest("GET", "http://api.github.com/repos/me/shop/pulls", nil))
+				return w.Code == http.StatusForbidden
+			}
+			merges := func(session, folder, repo string) bool {
+				return mayMerge(a.Config().Folders, a.works.get(session), folder, repo, wire.Asks)
+			}
+			from := map[string][]string{
+				"in":     {"git push origin x", "gh pr create --fill", "gh api repos/me/shop", "gh pr merge 3"},
+				"deep":   {"git push origin x", "gh pr list"},
+				"around": {"cd shop && git push origin x", "git -C shop push origin x", "cd shop && gh pr create --fill", "cd shop/src && gh pr list", "cd shop && gh pr merge 3"},
+			}
+			for id, list := range from {
+				for _, c := range list {
+					if got := runIn(a, id, c); got == wire.No {
+						t.Fatalf("the test proves nothing: %s", c)
+					}
+				}
+			}
+			if !gate("box", "me/shop") || !gate("boxed", "me/shop") || !merges("in", shop, "me/shop") || !merges("around", dir, "me/shop") || a.mayPush(a.works.get("in")) != wire.Yes {
+				t.Fatal("the test proves nothing")
+			}
+			see := func() string {
+				return gitIn(t, shop, "for-each-ref") + gitIn(t, shop, "remote", "-v") + gitIn(t, shop, "status", "--porcelain") + gitIn(t, shop, "rev-parse", "HEAD") +
+					gitIn(t, filepath.Join(web, "me", "shop.git"), "for-each-ref")
+			}
+			was := see()
+
+			if err := unlink(a, dir); err != nil {
+				t.Fatal(err)
+			}
+			list := a.Config().Folders
+			if f := rights.Find(list, dir); f.Local || !slices.Equal(f.Repos, []string{"me/site"}) {
+				t.Errorf("the folder: %+v", f)
+			}
+			if f := rights.Find(list, shop); f == nil || !f.Local || rights.Find(list, site) != nil {
+				t.Errorf("the clones: %+v", list)
+			}
+			for id, list := range from {
+				for _, c := range list {
+					if got := runIn(a, id, c); got != wire.No {
+						t.Errorf("%s: %s: %s", id, c, got)
+					}
+				}
+			}
+			for _, c := range []string{"cd site && git push origin x", "git -C site push origin x", "cd site && gh pr create --fill", "cd shop && git commit -m x"} {
+				if got := runIn(a, "around", c); got == wire.No {
+					t.Errorf("%s: %s", c, got)
+				}
+			}
+			if push("me/shop") || gate("box", "me/shop") || gate("boxed", "me/shop") || !refuses("box") || !refuses("boxed") || a.mayPush(a.works.get("in")) != wire.No {
+				t.Error("it still goes to GitHub")
+			}
+			if merges("in", shop, "me/shop") || merges("around", dir, "me/shop") || merges("around", shop, "me/shop") {
+				t.Error("it still merges")
+			}
+			if !gate("box", "me/site") || !merges("around", dir, "me/site") || !push("me/site") {
+				t.Error("the other repository does not go to GitHub any more")
+			}
+			if now := see(); now != was {
+				t.Errorf("unlinking changed the repository:\n%s\n%s", was, now)
+			}
+			if h := a.History(1); !strings.Contains(strings.Join(h[0].Text, "\n"), shop+": unlinked from GitHub") {
+				t.Errorf("%q", h[0].Text)
+			}
+			for _, c := range [][]wire.Change{{link(dir, "me/shop", wire.Yes)}, {{Folder: shop, What: wire.Local, To: wire.No}}, {{Folder: shop, What: wire.Link, To: wire.No}}} {
+				if err := a.Change("phone", false, false, c...); err != errWider {
+					t.Errorf("a phone links it again: %v", err)
+				}
+			}
+
+			// A person here links it again, and then it is as it was.
+			let(t, a, link(dir, "me/shop", wire.Yes))
+			if rights.Find(a.Config().Folders, shop) != nil || !push("me/shop") || !gate("box", "me/shop") || !merges("in", shop, "me/shop") {
+				t.Errorf("linked again: %+v", a.Config().Folders)
+			}
+		})
+	}
+}
+
+func TestUnlinkingAskedInASession(t *testing.T) {
+	a, home := newApp(t)
+	withGitHub(t, a, home, "me/shop")
+	dir := folder(t, home, "work")
+	shop := filepath.Join(dir, "shop")
+	a.LinkFolder(dir)
+	let(t, a, link(dir, "me/shop", wire.Yes))
+	a.getRepos(t.Context())
+	// Rules of its own stay what they are, but for GitHub.
+	let(t, a, wire.Change{Folder: shop, What: wire.Link, To: wire.Yes}, wire.Change{Folder: shop, Account: "c", What: wire.Write, To: wire.No})
+	own := *rights.Find(a.Config().Folders, shop)
+	let(t, a, link(dir, "me/shop", wire.No))
+	if f := *rights.Find(a.Config().Folders, shop); !f.Local || !maps.Equal(f.Who, own.Who) {
+		t.Errorf("%+v", f)
+	}
+	// What an agent proposes says that it goes to GitHub again, and only a person
+	// here can approve it.
+	now, text, wider, err := a.plan([]wire.Change{link(dir, "me/shop", wire.Yes)})
+	if err != nil || !wider || rights.Local(now, shop) || !strings.Contains(strings.Join(text, "\n"), shop+": linked to GitHub again") {
+		t.Errorf("%q %v %v", text, wider, err)
+	}
+	if !rights.Local(a.Config().Folders, shop) {
+		t.Error("asking alone linked it")
+	}
+	let(t, a, link(dir, "me/shop", wire.Yes))
+	if f := rights.Find(a.Config().Folders, shop); f == nil || !rights.Same([]wire.Folder{*f}, []wire.Folder{own}) {
+		t.Errorf("its own rules are gone: %+v", f)
+	}
+	// A clone that somebody took away gets no rules.
+	let(t, a, wire.Change{Folder: shop, What: wire.Link, To: wire.No})
+	if err := os.RemoveAll(shop); err != nil {
+		t.Fatal(err)
+	}
+	let(t, a, link(dir, "me/shop", wire.No))
+	if list := a.Config().Folders; len(list) != 1 || list[0].Local {
+		t.Errorf("%+v", list)
+	}
+}
+
+// In a whole home folder an account asks before it writes, and in a folder in it
+// not. Unlinking from a phone would then give more, and that is refused.
+func TestUnlinkingInAHomeFolder(t *testing.T) {
+	a, home := newApp(t)
+	withGitHub(t, a, home, "me/shop")
+	a.keep(func(c *Config) { c.Mode, c.Chosen = wire.ModeAsk, true })
+	if err := a.LinkFolder(home); err != nil {
+		t.Skip(err)
+	}
+	let(t, a, link(home, "me/shop", wire.Yes))
+	a.getRepos(t.Context())
+	if err := a.Change("phone", false, false, link(home, "me/shop", wire.No)); err != nil || !rights.Local(a.Config().Folders, filepath.Join(home, "shop")) {
+		t.Errorf("%v %+v", err, a.Config().Folders)
 	}
 }

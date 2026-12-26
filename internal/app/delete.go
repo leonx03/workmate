@@ -445,5 +445,9 @@ func (a *App) ChangeHere(c wire.Change) error {
 		}
 		changes = slices.Insert(changes, 0, wire.Change{Folder: c.Folder, What: wire.Link, To: wire.Yes})
 	}
+	// Whoever links a repository to an unlinked folder without any, links that.
+	if f := rights.Around(list, c.Folder); c.What == wire.Repo && c.To == wire.Yes && f != nil && f.Local && (f.Path != c.Folder || len(f.Repos) == 0) {
+		changes = slices.Insert(changes, len(changes)-1, wire.Change{Folder: c.Folder, What: wire.Local, To: wire.No})
+	}
 	return a.Change(a.Config().Name, true, true, changes...)
 }

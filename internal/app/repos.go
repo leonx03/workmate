@@ -54,6 +54,19 @@ func clonePath(folder, repo string) string {
 	return filepath.Join(folder, repo[strings.LastIndexByte(repo, '/')+1:])
 }
 
+// cloneOf is clonePath as the disk writes it, which is how rules name a folder.
+func (a *App) cloneOf(folder, repo string) string {
+	path := clonePath(folder, repo)
+	if real, err := a.linkable(path); err == nil {
+		return real
+	}
+	return path
+}
+
+func hasRepo(f *wire.Folder, repo string) bool {
+	return slices.ContainsFunc(f.Repos, func(r string) bool { return strings.EqualFold(r, repo) })
+}
+
 // isClone reports whether a folder is a clone of a repository on GitHub.
 func isClone(ctx context.Context, dir, repo string) bool {
 	if !hasGit(dir) {
@@ -68,7 +81,7 @@ func (a *App) linkableRepo(f *wire.Folder, repo string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	if f.Local {
-		return errors.New("this folder stays on this computer; let it work with GitHub first")
+		return errors.New("this folder is unlinked from GitHub; link it again first")
 	}
 	name := repo[strings.LastIndexByte(repo, '/')+1:]
 	if !goodRepo.MatchString(repo) || strings.Trim(name, ".") == "" || strings.HasSuffix(name, ".") || slices.Contains([]string{".git", git.Dir}, strings.ToLower(name)) {

@@ -313,3 +313,37 @@ func TestAFolderInsideAnother(t *testing.T) {
 		t.Error("the wrong places are allowed")
 	}
 }
+
+// A folder that was only on this computer before there was linking and
+// unlinking keeps that, word for word, and the others do not get it.
+func TestWhatStayedHereStaysHere(t *testing.T) {
+	a, home := newApp(t)
+	root := folder(t, home, "work")
+	clone, diary := project(t, "me/shop", root, "shop"), project(t, "me/diary", root, "diary")
+	a.SetRoot(root)
+	let(t, a, link(root, "me/shop", wire.Yes), wire.Change{Folder: clone, What: wire.Link, To: wire.Yes}, wire.Change{Folder: diary, What: wire.Link, To: wire.Yes})
+	a.keep(func(c *Config) {
+		c.Folders = rights.Clone(c.Folders)
+		for i := range c.Folders {
+			c.Folders[i].Local = c.Folders[i].Path != root // as an older version kept it
+		}
+	})
+	was, lines := a.Config().Folders, len(a.History(1000))
+	b, err := Open(Options{Dir: a.opt.Dir, Client: &http.Client{}, Agent: &agent.Host{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { b.repos.pending.Wait(); b.outbox.file.Close() })
+	if now := b.Config().Folders; !rights.Same(now, was) || len(b.History(1000)) != lines {
+		t.Errorf("it changed at the start:\n%+v\n%+v", was, now)
+	}
+	// Another change leaves it alone too.
+	let(t, b, wire.Change{Folder: root, Account: "o", What: wire.Net, To: wire.Yes})
+	if list := b.Config().Folders; !rights.Local(list, clone) || !rights.Local(list, diary) || rights.Local(list, root) {
+		t.Errorf("%+v", list)
+	}
+	w := work{Folder: root, Account: "o", Copies: []repoCopy{{Repo: "me/shop", Clone: clone}}}
+	if b.mayPushCopy(w, w.Copies[0]) != wire.No || mayMerge(b.Config().Folders, w, root, "me/shop", wire.Asks) {
+		t.Error("it can go to GitHub")
+	}
+}

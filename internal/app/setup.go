@@ -118,10 +118,14 @@ func (a *App) planned(changes []wire.Change, here bool) (now []wire.Folder, text
 			a.begin(now, c.Folder)
 		}
 		now = rights.Loosen(rights.Fill(now, s), s, c)
+		if f := rights.Find(before, c.Folder); c.What == wire.Repo && c.To == wire.Yes && f != nil && !hasRepo(f, c.Repo) {
+			now = rights.Open(now, a.cloneOf(c.Folder, c.Repo), s)
+		}
 	}
 	if !here {
 		now = rights.Hold(cfg.Folders, now)
 	}
+	now = a.shutClones(cfg.Folders, now, s)
 	wider = wider || rights.Wider(cfg.Folders, now)
 	text = rights.Describe(cfg.Folders, now, a.accountName)
 	for _, f := range now {
@@ -130,6 +134,25 @@ func (a *App) planned(changes []wire.Change, here bool) (now []wire.Folder, text
 		}
 	}
 	return now, text, wider, nil
+}
+
+// shutClones keeps the clone of each repository that a folder does not have any
+// more away from GitHub. It follows the folder around it otherwise, and could
+// still push. A clone that is not there gets no rules.
+func (a *App) shutClones(old, now []wire.Folder, s rights.Setting) []wire.Folder {
+	for _, was := range old {
+		f := rights.Find(now, was.Path)
+		if f == nil {
+			continue
+		}
+		left := slices.DeleteFunc(slices.Clone(was.Repos), func(r string) bool { return hasRepo(f, r) })
+		for _, r := range left {
+			if clone := a.cloneOf(was.Path, r); hasGit(clone) {
+				now = rights.Shut(now, clone, s)
+			}
+		}
+	}
+	return now
 }
 
 // begin gives a folder that is new in the list its first rights: those of the
@@ -656,7 +679,7 @@ var tools = []agent.Tool{
 				"model":   map[string]any{"type": "string", "description": "Only with account: the full name of one model that differs from its account."},
 				"repo":    map[string]any{"type": "string", "description": "Only for repo: the repository on GitHub, as owner/name."},
 				"what": map[string]any{"type": "string", "enum": []string{wire.Link, wire.Sandbox, wire.Direct, wire.VPN, wire.Who, wire.Write, wire.Run, wire.Net, wire.Push, wire.Repo, wire.Local},
-					"description": "link: the folder is linked. sandbox: sessions may work in the sandbox. direct: sessions may work on the computer itself, without a wall. vpn: what commands in the sandbox do on the internet goes through the VPN, if the user has one. account: the account may work in the folder; with ask the user is asked once in each session. write: change files. run: run commands. net: use the internet. push: push to the repository. repo: a repository on GitHub belongs to the folder, and each session there gets its own copy of it. local: the work stays on this computer; git works, but nothing is pushed and nothing happens on GitHub."},
+					"description": "link: the folder is linked. sandbox: sessions may work in the sandbox. direct: sessions may work on the computer itself, without a wall. vpn: what commands in the sandbox do on the internet goes through the VPN, if the user has one. account: the account may work in the folder; with ask the user is asked once in each session. write: change files. run: run commands. net: use the internet. push: push to the repository. repo: a repository on GitHub is linked to the folder, and each session there gets its own copy of it; no unlinks it, and its clone stays but cannot push. local: yes unlinks the folder from GitHub; git works, but nothing is pushed and nothing happens on GitHub."},
 				"to": map[string]any{"type": "string", "enum": []string{wire.Yes, wire.Asks, wire.No}, "description": "ask is only for account, write, run, net and push. For the last four the user is asked each time."},
 			}}},
 		}}},

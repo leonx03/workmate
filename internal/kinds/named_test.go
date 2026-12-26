@@ -1,6 +1,7 @@
 package kinds
 
 import (
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -46,6 +47,23 @@ func TestALongCommandIsNamedQuickly(t *testing.T) {
 		}
 		if took := time.Since(start); took > 2*time.Second {
 			t.Errorf("%.20s: %v", c, took)
+		}
+	}
+}
+
+func TestWhereACommandUsesGh(t *testing.T) {
+	top := t.TempDir()
+	at, in := Where{Dir: top}, filepath.Join(top, "shop")
+	for command, want := range map[string][]string{
+		"gh pr list":                                {top},
+		"cd shop && gh pr create --fill":            {in},
+		"gh pr ls; (cd shop && gh.exe api repos/a)": {top, in},
+		"cd shop && git push && cd .. && gh pr ls":  {top},
+		"git push origin shop/x":                    nil,
+		"echo gh pr list in shop":                   nil,
+	} {
+		if got := AtGitHub(command, at); !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", command, got, want)
 		}
 	}
 }

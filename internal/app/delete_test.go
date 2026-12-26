@@ -257,6 +257,34 @@ func TestOneRepositoryStaysHere(t *testing.T) {
 	}
 }
 
+// Linking a repository in the window also links the folder that was unlinked, all
+// at once: if the repository cannot be linked, nothing changes.
+func TestLinkingToAnUnlinkedFolder(t *testing.T) {
+	a, home := newApp(t)
+	withGitHub(t, a, home, "me/shop")
+	root := folder(t, home, "work")
+	a.SetRoot(root)
+	let(t, a, wire.Change{Folder: root, What: wire.Local, To: wire.Yes})
+	plan := folder(t, root, "plan")
+	write(t, "x", folder(t, plan, "shop"), "x")
+	if a.ChangeHere(link(plan, "me/shop", wire.Yes)) == nil || !rights.Local(a.Config().Folders, plan) {
+		t.Error("half of it went through")
+	}
+	if err := os.RemoveAll(filepath.Join(plan, "shop")); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.ChangeHere(link(plan, "me/shop", wire.Yes)); err != nil {
+		t.Fatal(err)
+	}
+	if list := a.Config().Folders; rights.Local(list, plan) || !rights.Local(list, root) || len(rights.Find(list, plan).Repos) != 1 {
+		t.Errorf("%+v", list)
+	}
+	let(t, a, wire.Change{Folder: plan, What: wire.Local, To: wire.Yes})
+	if a.ChangeHere(link(plan, "me/site", wire.Yes)) == nil {
+		t.Error("one that had a repository is linked again by linking another one")
+	}
+}
+
 func TestNewFolderThatStaysHere(t *testing.T) {
 	a, home := newApp(t)
 	root := folder(t, home, "work")
