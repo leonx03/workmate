@@ -106,7 +106,7 @@ func TestStepsFromAnotherComputer(t *testing.T) {
 		"both go on by themselves":       {free: true},
 		"it does not where it runs":      {why: own},
 		"an older app or server":         {why: own},
-		"this computer asks first":       {free: true, why: whyFirst, set: func(a *App) { a.SetMode(wire.ModeAsk, false) }},
+		"this computer asks first":       {free: true, why: whyFirst, set: func(a *App) { a.SetMode(wire.ModeAsk, true) }},
 		"nobody confirmed this computer": {free: true, why: whyNotYet, set: func(a *App) { a.keep(func(c *Config) { c.Chosen = false }) }},
 		"a setting that is not known":    {free: true, why: whyFirst, set: func(a *App) { a.keep(func(c *Config) { c.Mode = "x" }) }},
 		"a session of that name was here earlier": {why: own, set: func(a *App) {
@@ -310,7 +310,7 @@ func TestTheReasonIsTheRealOne(t *testing.T) {
 			}
 		}
 	}
-	a.SetMode(wire.ModeAsk, false)
+	a.SetMode(wire.ModeAsk, true)
 	check("ask first", map[string]string{wire.Who: whyFirst, wire.Net: whyFirst, wire.Auto: whyFirst, wire.Place: whyFirst})
 	if got := a.whyReads(w, filepath.Join(in, "x")); got != whyFirst {
 		t.Errorf("a folder without a rule: %q", got)
@@ -353,7 +353,7 @@ func TestAtGitHubAllGoesOn(t *testing.T) {
 		{wire.ModeAsk, "DELETE", "/git/refs/heads/old", false},
 		{wire.ModeAsk, "POST", "/issues/1/comments", false},
 	} {
-		if err := a.SetMode(x.mode, false); err != nil {
+		if err := a.SetMode(x.mode, x.mode == wire.ModeAsk); err != nil {
 			t.Fatal(err)
 		}
 		a.works.change("s", func(w *work) { w.Uses = []string{"c "} }) // a person let it begin

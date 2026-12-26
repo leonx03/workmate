@@ -198,7 +198,7 @@ func TestNobodyLooksForDockerWithoutTheSandbox(t *testing.T) {
 		if err := d.Change("me", true, false, wire.Change{Folder: work, Account: "c", What: wire.Push, To: wire.Asks}); err != nil {
 			t.Error(err)
 		}
-		if err := d.SetMode(wire.ModeAsk, false); err != nil {
+		if err := d.SetMode(wire.ModeAsk, true); err != nil {
 			t.Error(err)
 		}
 		time.Sleep(700 * time.Millisecond) // what it would do beside this has begun by then

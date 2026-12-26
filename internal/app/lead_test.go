@@ -145,7 +145,7 @@ func TestStartAManager(t *testing.T) {
 	a := n.computer("pc")
 	work := folder(t, filepath.Dir(a.opt.Dir), "work")
 	linkDirect(t, a, work)
-	if err := a.SetMode(wire.ModeAsk, false); err != nil {
+	if err := a.SetMode(wire.ModeAsk, true); err != nil {
 		t.Fatal(err)
 	}
 	// The agent of the test does not say which models there are.

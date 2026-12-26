@@ -669,7 +669,7 @@ func two(t *testing.T, mode, place string) (n *network, phone *http.Client, here
 	}
 	s = n.session(phone, here, dir, "c")
 	here.works.change(s, func(w *work) { w.Place = place })
-	if err := here.SetMode(mode, false); err != nil {
+	if err := here.SetMode(mode, mode == wire.ModeAsk); err != nil {
 		t.Fatal(err)
 	}
 	if mode != wire.ModeSandbox {
