@@ -586,6 +586,20 @@ A session is in one group, by who or what has to do something now, and that give
 
 A session that hits the limit of its account stops with an error, so it waits for a human: nothing sends the message again by itself.
 
+### Who needs a person
+
+The server decides in one place whether a session needs a person, and sends that with its row: what for, and the number of the step with which it began. The same thing keeps its number, so a page can tell what is new. The page has no rule of its own for it.
+
+| | When | Not when |
+| --- | --- | --- |
+| **It asks** | A question is open, the newest one counts. Or its desktop does not get further, or waits for a click at the computer. So it is for a thread too: only a person can answer | |
+| **It is stuck** | It stopped with an error or on a limit, or was cut off and waits for Go on | A person or the one that leads stopped it, or the one that leads heard how it ended |
+| **It is ready** | It finished | Somebody leads it, or work that it gave out itself is still going on |
+
+One that leads cannot always hear it: it is put away or deleted, had 40 reports in a row, or all its accounts are used up. Then its thread needs a person, unless the coordinator above it hears of that. The page first gets the row without a need, and once more if the report could not be told, so it never sees a need that is taken back at once. What is put away, waits for an update or is on a computer that is off needs nobody.
+
+This is less than the group Waiting for human, which also has threads whose coordinator goes on with them, and pull requests.
+
 ### Stopping
 
 **Stop always gives an end.** A session that stays at work without an agent could never be archived or deleted.

@@ -668,6 +668,7 @@ func taskList(list []wire.Task) string {
 func (s *Server) report(id string) {
 	s.reports.Lock()
 	defer s.reports.Unlock()
+	defer s.pushHeard()
 	s.passOn(id, "")
 }
 
@@ -694,6 +695,9 @@ func (s *Server) passOn(id, why string) {
 	var no deaf
 	if errors.As(s.tellOf(x, why), &no) && s.managed(x.Asker) {
 		s.passOn(x.Asker, "One of its sessions ended, and it does not hear how: "+string(no)+". It does nothing more by itself.")
+		if man, err := s.store.Session(x.Asker); err == nil && (s.unheard(man.ID) == 0 || s.out(man)) { // the coordinator hears of it
+			s.heard(x, true)
+		}
 	}
 }
 
@@ -709,6 +713,7 @@ func (s *Server) lost(by, x wire.Session, why string) {
 	if x.Asker != by.ID && s.managed(x.Asker) {
 		s.reports.Lock()
 		defer s.reports.Unlock()
+		defer s.pushHeard()
 		s.passOn(x.Asker, why)
 	}
 }
@@ -724,6 +729,7 @@ func (s *Server) moved(x wire.Session, away bool) {
 	if under(x) { // it hears nothing more of what is at work
 		s.reports.Lock()
 		defer s.reports.Unlock()
+		defer s.pushHeard()
 		s.passOn(x.ID, "The user put it away.")
 	}
 }
@@ -775,7 +781,11 @@ func (s *Server) tellOf(x wire.Session, why string) error {
 	if about == 0 {
 		return nil
 	}
-	return s.tellOrHold(s.endingOf(x, about, why))
+	err := s.tellOrHold(s.endingOf(x, about, why))
+	if err != nil && err != errOff { // else it is told, or once the computer is back
+		s.heard(x, false)
+	}
+	return err
 }
 
 func (s *Server) endingOf(x wire.Session, about int64, why string) ending {
@@ -850,6 +860,7 @@ func (s *Server) hears(me wire.Session, l *link, x wire.Session) error {
 func (s *Server) tellHeld(computer string) {
 	s.reports.Lock()
 	defer s.reports.Unlock()
+	defer s.pushHeard()
 	leads := []string{}
 	s.held = slices.DeleteFunc(s.held, func(r ending) bool {
 		if r.work.Computer != computer {
@@ -890,6 +901,7 @@ func (s *Server) deleted(x wire.Session) func() {
 	return func() {
 		s.reports.Lock()
 		defer s.reports.Unlock()
+		defer s.pushHeard()
 		s.tellOrHold(r)
 	}
 }
@@ -910,6 +922,7 @@ func (s *Server) tell(r ending) error {
 	if err != nil {
 		return err
 	}
+	s.heard(x, true)
 	s.pushEvents(r.lead, out)
 	s.deliver(r.lead, out)
 	return nil
