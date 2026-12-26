@@ -32,7 +32,7 @@ type updateTimes struct {
 
 	Long   time.Duration // long work that takes longer is looked at; also when it gives no sign of life for this long
 	Again  time.Duration // when it is looked at once more
-	Answer time.Duration // how long a session may think about it
+	Answer time.Duration // how long a session may think about it, and how long what was ended may take to be gone
 }
 
 var usualTimes = updateTimes{Look: 500 * time.Millisecond, Tell: 5 * time.Second, Hold: 10 * time.Minute, Alone: 30 * time.Minute,
@@ -67,7 +67,10 @@ type updating struct {
 type finding struct {
 	at               time.Time // when it was last asked
 	asked, said, why string
-	person           bool // nobody in charge knows
+	person           bool // nobody in charge knows, or it cannot be ended
+
+	ended time.Time // when Workmate first ended it, or tried to
+	since int64     // which work that was: another one can come under the same name
 }
 
 // mostVain is how often holding may fail before a person has to look.
@@ -464,6 +467,9 @@ func (a *App) lookAt(ctx context.Context, wg *sync.WaitGroup, began time.Time, s
 		if x == nil {
 			x = &finding{}
 		}
+		if !x.ended.IsZero() && x.since == s.Since && now.Sub(x.ended) >= u.times.Answer {
+			x.person = true // it cannot be ended
+		}
 		steps[i].Asked, steps[i].Said, steps[i].Why, steps[i].Person = x.asked, x.said, x.why, x.person
 		// A command that made holding fail counts too.
 		if s.Session == "" || !wire.Long(s.Kind) && !(s.Kind == wire.StepRuns && slices.Contains(u.vain, s.ID)) {
@@ -554,7 +560,12 @@ func (a *App) decided(ctx context.Context, s wire.Step, whom, by string, found a
 	u := &a.update
 	u.mu.Lock()
 	if x := u.looks[lookKey(s)]; x != nil {
-		x.asked, x.said, x.why, x.person = whom, found.Said, found.Why, !clear && last
+		if why == "" {
+			x.ended = time.Time{}
+		}
+		// What could not be ended stays for a person while it is tried again.
+		still := x.person && !x.ended.IsZero() && x.since == s.Since
+		x.asked, x.said, x.why, x.person = whom, found.Said, found.Why, !clear && last || still
 	}
 	u.mu.Unlock()
 	if why != "" {
@@ -562,6 +573,11 @@ func (a *App) decided(ctx context.Context, s wire.Step, whom, by string, found a
 			why += ", " + found.Why
 		}
 		a.endLooked(ctx, s, by+": "+why)
+		u.mu.Lock()
+		if x := u.looks[lookKey(s)]; x != nil && (x.ended.IsZero() || x.since != s.Since) {
+			x.ended, x.since = time.Now(), s.Since
+		}
+		u.mu.Unlock()
 	}
 	return clear
 }

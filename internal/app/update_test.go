@@ -43,6 +43,7 @@ import (
 // "a: stuck" in it is about what is called a, whatever its number is, and "1: stuck"
 // about the first in the question. With a file "pair" the answers to "look-lead" wait
 // for a second question, and if that file says "crossed", each goes to the other one.
+// With a file "deaf" nothing can be ended.
 //
 // After an update it first does what did not run, and then the rest.
 const worksAsAgent = "WORKMATE_TEST_WORKER"
@@ -90,8 +91,10 @@ func workingAgent(dir string) {
 		case m.Type == "control_response" && w.waits[m.Response.ID] != nil:
 			w.waits[m.Response.ID] <- m.Response.Response
 		case m.Request.Subtype == "stop_task" && w.stops[m.Request.Task] != nil:
-			close(w.stops[m.Request.Task])
-			delete(w.stops, m.Request.Task)
+			if _, err := os.Stat(filepath.Join(w.dir, "deaf")); err != nil {
+				close(w.stops[m.Request.Task])
+				delete(w.stops, m.Request.Task)
+			}
 		case m.Request.Subtype == "side_question":
 			go w.judges(m.ID, m.Request.Question)
 		case m.Request.Subtype == "get_task_output":
@@ -779,6 +782,36 @@ func TestTheOneThatLeadsLooks(t *testing.T) {
 			u.once("a", "quick b")
 		}
 	}
+}
+
+// Work that is stuck and cannot be ended would hold up the update for ever, so it is
+// for a person. That stays so while it is tried again, until it is said to run well.
+func TestWorkThatCannotBeEnded(t *testing.T) {
+	app := looking()
+	app.Answer, app.Again = 2*time.Second, 3*time.Second
+	u := newUpdater(t, app, server.UpdateTimes{Long: time.Millisecond})
+	if err := os.WriteFile(filepath.Join(u.work, "deaf"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	u.answers("own", "1: stuck - it gets nowhere")
+	id := u.starts("helper a; run quick b")
+	u.until("ran", "a")
+	u.prepare()
+	eventually(t, "a person has to choose", func() bool { return u.state().Code == server.UpdateChoose })
+	if s := u.step(wire.StepHelper); !s.Long || s.Asked != id || s.Said != wire.LookStuck || s.Why != "it gets nowhere" {
+		t.Errorf("%+v", s)
+	}
+	for end := time.Now().Add(20 * time.Second); len(u.lines("asked-own")) < 3; time.Sleep(5 * time.Millisecond) {
+		if s := u.state(); s.Code != server.UpdateChoose || time.Now().After(end) {
+			t.Fatalf("after %d questions: %+v", len(u.lines("asked-own")), s)
+		}
+	}
+	u.answers("own", "1: works - it goes on again")
+	eventually(t, "it is waited for", func() bool { return u.state().Code == server.UpdateWaits })
+	u.lets("a")
+	u.replace()
+	u.idle(id)
+	u.once("a", "quick b")
 }
 
 // The one that leads can be asked about two sessions at once. An answer only counts for
