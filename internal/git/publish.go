@@ -93,7 +93,7 @@ type entry struct {
 }
 
 var (
-	secretName = regexp.MustCompile(`(?i)^(?:\.env(?:\..+)?|.+\.env|.+\.(?:pem|key|p8|p12|pfx|jks|keystore|kdbx?|ppk|ovpn|tfstate)|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|` +
+	secretName = regexp.MustCompile(`(?is)^(?:\.env(?:\..+)?|.+\.env|.+\.(?:pem|key|p8|p12|pfx|jks|keystore|kdbx?|ppk|ovpn|tfstate)|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|` +
 		`[._]netrc|\.(?:npmrc|pypirc|pgpass|git-credentials|htpasswd|dockercfg|boto|s3cfg)|(?:credentials?|secrets?|tokens?|passwords?)(?:\.(?:json|ya?ml|toml|ini|txt|xml|properties|csv|cfg|conf))?|` +
 		`.*service[-_]?account.*\.json|client_secret.*\.json|wg\d+\.conf|\.(?:ssh|aws|gnupg|kube|azure))$`).MatchString
 	anExample = regexp.MustCompile(`(?i)\.(?:example|sample|template|dist|defaults?)$`).MatchString

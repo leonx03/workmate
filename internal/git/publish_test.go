@@ -284,6 +284,9 @@ func TestWhatWouldGoFromARepository(t *testing.T) {
 }
 
 func TestANameWithALineBreak(t *testing.T) {
+	if !looksSecret("c\n.pem") || !looksSecret("a/x\ny.env") {
+		t.Error("a key with a line break in its name goes along")
+	}
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows has no such names")
 	}
