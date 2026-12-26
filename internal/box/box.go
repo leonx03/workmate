@@ -46,9 +46,11 @@ type Engine struct {
 	Name  string // in front of what it makes; empty is "workmate"
 	Image string // what its images are called; empty is "workmate-sandbox"
 
-	mu    sync.Mutex
-	path  []string // the command, with what comes before the arguments
-	image string
+	finding sync.Mutex // held while it looks for Docker
+	making  sync.Mutex // held while it makes the image, which can take minutes
+	mu      sync.Mutex // for these two, so that nobody waits long for them
+	path    []string   // the command, with what comes before the arguments
+	image   string
 }
 
 // ErrNone says that this computer cannot run a sandbox.
@@ -70,8 +72,17 @@ func (e *Engine) images() string {
 
 // find looks for a Docker that answers. On Windows it can also be inside WSL.
 func (e *Engine) find(ctx context.Context) ([]string, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.finding.Lock()
+	defer e.finding.Unlock()
+	if path, _ := e.known(); path != nil {
+		return path, nil
+	}
+	found := func(cmd ...string) ([]string, error) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.path = cmd
+		return cmd, nil
+	}
 	works := func(cmd ...string) bool {
 		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
@@ -81,12 +92,8 @@ func (e *Engine) find(ctx context.Context) ([]string, error) {
 		out, err := c.Output()
 		return err == nil && strings.TrimSpace(string(out)) == "linux"
 	}
-	if e.path != nil {
-		return e.path, nil
-	}
 	if p, err := exec.LookPath("docker"); err == nil && works(p) {
-		e.path = []string{p}
-		return e.path, nil
+		return found(p)
 	}
 	if runtime.GOOS == "windows" {
 		if wsl, err := exec.LookPath("wsl.exe"); err == nil {
@@ -95,13 +102,20 @@ func (e *Engine) find(ctx context.Context) ([]string, error) {
 			list, _ := c.Output()
 			for _, d := range strings.Fields(strings.ReplaceAll(string(list), "\x00", "")) {
 				if cmd := []string{wsl, "-d", d, "-u", "root", "--exec", "docker"}; !strings.HasPrefix(d, "docker-desktop") && works(cmd...) {
-					e.path = cmd
-					return e.path, nil
+					return found(cmd...)
 				}
 			}
 		}
 	}
 	return nil, ErrNone
+}
+
+// known gives the Docker that was found and the image that is there, or nothing
+// as long as nobody looked.
+func (e *Engine) known() (path []string, image string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.path, e.image
 }
 
 func (e *Engine) command(ctx context.Context, args ...string) (*exec.Cmd, error) {
@@ -150,34 +164,43 @@ func pack() ([]byte, string) {
 	return b.Bytes(), hex.EncodeToString(sum[:6])
 }
 
+// Latest is what the image of this version is called. It asks Docker nothing.
+func (e *Engine) Latest() string {
+	_, version := pack()
+	return e.images() + ":" + version
+}
+
 // Prepare makes sure that the image is there. The first time that takes some
-// minutes, because it downloads the agents.
-func (e *Engine) Prepare(ctx context.Context) error {
+// minutes, because it downloads the agents. It calls begins, if there is one,
+// once it knows that the image has to be made.
+func (e *Engine) Prepare(ctx context.Context, begins func()) error {
 	data, version := pack()
 	image := e.images() + ":" + version
 	if _, err := e.find(ctx); err != nil {
 		return err
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.image == image {
+	e.making.Lock()
+	defer e.making.Unlock()
+	if _, there := e.known(); there == image {
 		return nil
 	}
-	cmd := func(ctx context.Context, args ...string) *exec.Cmd {
-		c := exec.CommandContext(ctx, e.path[0], append(e.path[1:len(e.path):len(e.path)], args...)...)
-		c.WaitDelay = 5 * time.Second
-		quiet(c)
-		return c
-	}
-	if _, err := run(cmd(ctx, "image", "inspect", "--format", "{{.Id}}", image), nil); err != nil {
+	if _, err := run(e.command(ctx, "image", "inspect", "--format", "{{.Id}}", image)); err != nil {
+		if begins != nil {
+			begins()
+		}
 		ctx, cancel := context.WithTimeout(ctx, buildTime)
 		defer cancel()
-		c := cmd(ctx, "build", "--quiet", "--tag", image, "-")
+		c, err := e.command(ctx, "build", "--quiet", "--tag", image, "-")
+		if err != nil {
+			return err
+		}
 		c.Stdin = bytes.NewReader(data)
 		if _, err := run(c, nil); err != nil {
 			return fmt.Errorf("the sandbox could not be built: %w", err)
 		}
 	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	e.image = image
 	return nil
 }
@@ -233,9 +256,10 @@ type Box struct {
 // Start starts a sandbox for a session, with the sign-in of an account. Both
 // keep their files from one time to the next.
 func (e *Engine) Start(ctx context.Context, session, account string, gate *Gate) (*Box, error) {
-	if err := e.Prepare(ctx); err != nil {
+	if err := e.Prepare(ctx, nil); err != nil {
 		return nil, err
 	}
+	_, image := e.known()
 	b := &Box{engine: e, name: e.name() + "-" + strings.ToLower(rand.Text()[:12]), over: make(chan struct{}), secret: rand.Text()}
 	gate.Secret = b.secret
 	args := []string{"run", "--rm", "--interactive", "--name", b.name, "--pull", "never", "--log-driver", "none",
@@ -247,7 +271,7 @@ func (e *Engine) Start(ctx context.Context, session, account string, gate *Gate)
 		args = append(args, "--volume", e.volume(session)+":"+Work)
 	}
 	// Not with ctx: the sandbox lives as long as its agent.
-	c, err := e.command(context.WithoutCancel(ctx), append(args, e.image)...)
+	c, err := e.command(context.WithoutCancel(ctx), append(args, image)...)
 	if err != nil {
 		return nil, err
 	}

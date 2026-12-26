@@ -177,6 +177,33 @@ func kindFor(list []wire.Account, own, model string) string {
 	return ""
 }
 
+// setFor is what does the work of a new session if nobody chooses for that
+// session: the account that a person set for the folder, or else for the
+// computer, and otherwise Automatic. A set account only counts where it can do
+// this work without a question: the setting never brings in one that the folder
+// refuses, or one that asks first there.
+func (s *Server) setFor(l *link, folder, where, kind, model string) string {
+	s.mu.Lock()
+	list, folders := slices.Clone(l.hello.Accounts), l.hello.Rights
+	s.mu.Unlock()
+	set, ok := s.starts.seat(rights.Name(folders, folder))
+	if !ok {
+		set = s.devices.seat(l.id)
+	}
+	i := slices.IndexFunc(list, func(a wire.Account) bool { return a.Kind == set.Kind && a.Name == set.Name })
+	if i < 0 || set.Kind != kind {
+		return auto + kind
+	}
+	a := &list[i]
+	if !a.SignedIn || !has(a, model) || where == wire.Sandbox && !a.Sandbox {
+		return auto + kind
+	}
+	if f := rights.Around(folders, folder); f != nil && rights.Level(f, a.ID, rights.Real(a, model)) != wire.Yes {
+		return auto + kind
+	}
+	return a.ID
+}
+
 // several reports whether there is a choice between accounts of a kind.
 func several(list []wire.Account, kind string) bool {
 	n := 0

@@ -432,6 +432,69 @@ func TestTheModelDecidesTheKind(t *testing.T) {
 	}
 }
 
+// A session that another one starts goes to the account that a person set for
+// the folder, or else for the computer. Where that one cannot do the work
+// without a question it is Automatic, so the one with the most left: d.
+func TestAStartedSessionGoesToTheSetAccount(t *testing.T) {
+	yes := wire.Rule{Write: wire.Yes, Run: wire.Yes}
+	seat, third, outside := wire.Seat{Kind: wire.Claude, Name: "Seat"}, wire.Seat{Kind: wire.Claude, Name: "Third"}, wire.Seat{Kind: wire.Claude, Name: "Outside"}
+	for _, x := range []struct {
+		name     string
+		computer wire.Seat
+		folders  map[string]wire.Start
+		q        wire.Lead
+		do       func(n *net, pc string)
+		want     string
+	}{
+		{name: "nothing set", want: "d"},
+		{name: "the computer", computer: seat, want: "c"},
+		{name: "whatever the agent names", computer: seat, q: wire.Lead{Account: "Second"}, want: "c"},
+		{name: "the folder first", computer: outside, folders: map[string]wire.Start{"w/a": {Seat: &seat}}, want: "c"},
+		{name: "the folder around it", folders: map[string]wire.Start{"w": {Seat: &seat}, "w/a": {Place: wire.Sandbox}}, want: "c"},
+		{name: "automatic in a set one", computer: seat, folders: map[string]wire.Start{"w": {Seat: &seat}, "w/a": {Seat: &wire.Seat{}}}, want: "d"},
+		{name: "may not work there", computer: third, want: "d"},
+		{name: "asks first there", computer: third, do: func(n *net, pc string) { n.rule(pc, "/w/a", "e", wire.Rule{Use: wire.Asks}) }, want: "d"},
+		{name: "not signed in for the sandbox", computer: outside, want: "d"},
+		{name: "directly it can", computer: outside, q: wire.Lead{Place: wire.Direct}, want: "f"},
+		{name: "signed out", computer: seat, do: func(n *net, pc string) { n.look(pc, "c", func(a *wire.Account) { a.SignedIn = false }) }, want: "d"},
+		{name: "gone", computer: wire.Seat{Kind: wire.Claude, Name: "Old"}, want: "d"},
+		{name: "without the model", computer: third, do: func(n *net, pc string) {
+			n.rule(pc, "/w/a", "e", yes)
+			n.look(pc, "e", func(a *wire.Account) { a.Models = []wire.Model{{ID: "big"}} })
+		}, want: "d"},
+		{name: "another kind", computer: wire.Seat{Kind: wire.OpenAI, Name: "Else"}, want: "d"},
+		{name: "used up", computer: seat, do: func(n *net, pc string) { n.look(pc, "c", func(a *wire.Account) { a.Limits = week(100) }) }, want: "c"},
+	} {
+		t.Run(x.name, func(t *testing.T) {
+			n, pc := manySeats(t)
+			boss := n.begin(pc, "/w/a", "g", "other", wire.Coordinator)
+			if got := n.do("pc", "key", "POST", "/api/app/seat", x.computer); got != 204 {
+				t.Fatal(got)
+			}
+			for name, to := range x.folders {
+				if got := n.do("phone", "", "POST", "/api/starts", map[string]any{"folder": name, "start": to}); got != 204 {
+					t.Fatal(got)
+				}
+			}
+			if x.do != nil {
+				x.do(n, pc)
+			}
+			x.q.Session, x.q.Do, x.q.Text, x.q.Model = boss, "start", "x", "small"
+			got, why := n.ask(x.q)
+			if got.Ask != "" && got.Leaves {
+				x.q.OK = true
+				got, why = n.ask(x.q)
+			}
+			if why != "" || got.Ask != "" {
+				t.Fatalf("%+v %s", got, why)
+			}
+			if y := n.started(got); y.Account != x.want || y.Auto != (x.want == "d") {
+				t.Errorf("on %s, automatic %v; want %s", y.Account, y.Auto, x.want)
+			}
+		})
+	}
+}
+
 // What a person said yes to is what happens: a yes to leave the sandbox is none
 // to tell an outside model something private.
 func TestAYesIsNotForAnOutsideModel(t *testing.T) {

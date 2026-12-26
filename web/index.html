@@ -167,7 +167,7 @@ textarea,input,select{border:0;background:var(--bg);padding:10px 14px;outline:0;
 select{appearance:none;text-overflow:ellipsis;padding-right:36px;background:linear-gradient(to top right,#0000 50%,currentcolor 51%) right 19px center/5px 6px no-repeat,linear-gradient(to top left,#0000 50%,currentcolor 51%) right 14px center/5px 6px no-repeat,var(--bg)}select option{background:var(--bg);color:var(--ink)}
 .pg .mdl{width:100%;min-height:48px;justify-content:space-between;font-size:16px}
 .pg input,.pg select,.pg textarea{border:1.5px solid var(--line);min-height:48px}.pg textarea{min-height:120px;resize:vertical}.pg .long{min-height:45vh;font-size:14px}.notes .row{padding-inline:0}.changed{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;overflow-wrap:anywhere}.changed pre{max-height:30vh}pre.in{white-space:pre-wrap;overflow-wrap:anywhere;max-height:45vh;overflow-y:auto}.pg .who{margin-inline:0}
-.pg label{display:block}.pg .lb{display:block;font-size:13px;color:var(--dim);margin-bottom:4px}
+.pg label{display:block}.wds{line-height:1.9}.wds button{line-height:1.3;margin:3px 0;text-decoration:underline;text-underline-offset:3px}.pg .lb{display:block;font-size:13px;color:var(--dim);margin-bottom:4px}
 .it{border-top:1.5px solid var(--line);padding:14px 0 0;display:flex;gap:10px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap}
 /* A step that is still to do: it gets the whole width, under what it belongs to. */
 .step{flex:1 0 100%;background:var(--side);border-left:3px solid var(--line);padding:12px 14px;font-size:14px}.it .step .ops{margin-top:10px}.it .step input{flex:1 1 220px;margin:0;width:auto}.step .b{min-height:48px;background:var(--bg)}.step .b.main{background:var(--ink)}.step .code{display:block;font-size:22px;letter-spacing:.08em;margin-top:6px}.it input,.add select,.add .sm{margin-top:8px}.it .ops{margin:0}.it:has(>div>input){align-items:flex-end}.it:has(>div>input)>.b{min-height:48px}.it.add{display:block}.add .ops{margin-top:12px}.it>div:first-child{flex:1 1 220px;overflow-wrap:anywhere}
@@ -1537,7 +1537,7 @@ async function openSession(id, back, from) {
     if (big?.stop && !confirm(big.text + '\n\nSend it anyway?')) return;
     if (out && !confirm('This session was private until now. May all of it go to an outside model?')) return;
     await files.send(ids => call('POST', `/api/sessions/${id}/messages`, {text: input.value, ...to, share: out, files: ids}));
-    keep('pick', to); ses.who.touched = false;
+    keepPick(to); ses.who.touched = false;
     clear(); log.scrollTop = log.scrollHeight;
   }, button).then(() => mine.arrived());
   const row = () => state.sessions.find(x => x.id === id) || {};
@@ -1545,7 +1545,7 @@ async function openSession(id, back, from) {
   const showFit = ses.showFit = () => { const f = fit(row(), who.now(), input.value); fits.textContent = f?.text || ''; fits.className = 'fits sm' + (f?.stop ? ' bad' : ' dim'); fits.hidden = !f };
   // A tap goes to the question, or to the end.
   ses.now = el('button', {class: 'now', onclick: () => { const q = [...log.querySelectorAll('.ask')].at(-1); if (q) q.scrollIntoView({block: 'nearest'}); else log.scrollTop = log.scrollHeight }});
-  const who = ses.who = picker(allowedIn(computer(row().computer), row().folder), row(), () => { who.touched = true; files.draw(); drawHead() }, row().role === 'coordinator' && STEADY);
+  const who = ses.who = picker(allowedIn(computer(row().computer), row().folder), row(), () => { who.touched = true; files.draw(); drawHead() }, (kind, model) => seatFor(computer(row().computer), row().folder, row().place, kind, model), {held: true, fixed: row().role === 'coordinator' && STEADY});
   const files = bag(id, input, () => seeing(computer(row().computer), who), () => row().place !== 'sandbox' && !log.querySelector('.fl')); // only at its first files
   ses.up = el('button', {class: 'row upto', hidden: true, onclick: goUp});
   $('main').replaceChildren(ses.up, el('div', {id: 'head'}), log, ses.now, ses.gauge = gauge(id), el('div', {class: 'who'}, who, ses.gauge.button, ses.known = el('span', {class: 'dim'})), hints, fits, ses.start = el('div', {class: 'starts'}), el('div', {class: 'cmp'}, files.row, files.input, plus(files), input, button));
@@ -1795,16 +1795,80 @@ function modelsOf(c, id) {
   for (const a of from) for (const m of a.models || []) if (!out.has(m.id)) out.set(m.id, m);
   return [...out.values()];
 }
-// usual is what a new session begins with: the newest Opus on medium, with the
-// account of Claude that was used last. Without Claude it is the last choice.
-function usual(c, last) {
-  const all = ofKind(c, 'claude').filter(a => a.signedIn), many = ofKind(c, 'claude').length > 1;
-  const account = [last.account, load('seat/claude', '')].find(id => all.some(a => a.id === id) || many && all.length && id === auto('claude')) || (many ? auto('claude') : all[0]?.id);
-  const m = all.length && modelsOf(c, account).find(m => !m.older && /^opus\b/i.test(m.name));
-  return m ? {account, model: m.id, effort: 'medium'} : last;
+// usual is what a new session begins with: the newest Opus on medium. Without
+// Claude it is the last model. first gives the account.
+function usual(c, last, first) {
+  const m = modelsOf(c, auto('claude')).find(m => !m.older && /^opus\b/i.test(m.name));
+  if (m) return {account: first('claude', m.id), model: m.id, effort: 'medium'};
+  const kind = providers.map(([k]) => k).find(k => modelsOf(c, auto(k)).some(m => m.id === last.model));
+  return kind ? {account: first(kind, last.model), model: last.model, effort: last.effort} : {account: '', model: '', effort: ''};
 }
-// With an effort that is fixed, only the model is there to choose.
-function picker(c, now, changed, fixed) {
+const keepPick = ({model, effort}) => keep('pick', {model, effort}); // and not the account: that counts for one session
+
+// ---- The account for new sessions ----
+// seats lists the accounts between which there is something to choose.
+const seats = c => ['claude', 'openai'].flatMap(k => (l => l.length > 1 ? l : [])(ofKind(c, k)));
+// seatSet finds the account that a person set for new sessions: that of the
+// nearest folder with a choice for it, or else that of the computer. Without a
+// name it is Automatic.
+function seatSet(c, name) {
+  for (let at = name; at != null;) {
+    if (Object.hasOwn(state.starts || {}, at) && state.starts[at].seat) return {...state.starts[at].seat, from: at};
+    const i = at.lastIndexOf('/');
+    at = i < 0 ? null : at.slice(0, i);
+  }
+  return {...c.seat};
+}
+const seatOf = (c, set) => accounts(c).find(a => a.kind === set.kind && a.name === set.name);
+// barred says why the account that is set does not do the work somewhere, so
+// that it is Automatic. The server looks at the same things, in setFor.
+function barred(c, path, place, set, model) {
+  const a = set.name && seatOf(c, set), f = rightsOf(c, path), m = a?.models?.find(m => m.id === model), so = why => `${set.name} ${why}, so it is Automatic.`;
+  if (!set.name) return '';
+  if (!a?.signedIn) return so('cannot be used now');
+  const use = f ? model ? useOf(f, a.id, m ? realOf(m) : model) : (a.models || []).some(m => useOf(f, a.id, realOf(m)) === 'yes') ? 'yes' : useOf(f, a.id, '') : 'yes';
+  if (use === 'no') return so('may not work here');
+  if (model && !m) return so('does not have this model');
+  if (use === 'ask') return so('asks first here');
+  return place === 'sandbox' && !a.sandbox ? so('did not sign in for the sandbox') : '';
+}
+// seatFor is the account that a new session begins with, for a model or for all
+// of a kind: the one that is set if it can do the work, or else Automatic.
+function seatFor(c, path, place, kind, model) {
+  const all = ofKind(allowedIn(c, path), kind), set = seatSet(c, folderName(c, path));
+  if (kind === 'own') return all.find(a => a.models?.some(m => m.id === model))?.id;
+  if (set.name && set.kind === kind && !barred(c, path, place, set, model)) return seatOf(c, set).id;
+  return all.length > 1 ? auto(kind) : all[0]?.id;
+}
+// spentLine tells of an account that is set and has nothing left. It stays the
+// chosen one, so a person has to know.
+function spentLine(a, model) {
+  const out = (a?.limits || []).filter(l => l.used >= 100 && !(new Date(l.resets) < Date.now()) && (!l.name.startsWith('seven_day_') || model?.includes(l.name.slice(10)))).sort((x, y) => new Date(y.resets || 0) - new Date(x.resets || 0))[0];
+  return out ? `${a.name} has used up its limit${out.resets ? ' until ' + when(out.resets) : ''}. It stays the chosen one, so new work stops at that limit.` : '';
+}
+// seatLine is what to say of the account that is set, on the page of a new
+// session: only if it is not the one that does the work, or cannot now.
+function seatLine(c, path, place, who) {
+  const {account, model} = who.now(), set = seatSet(c, folderName(c, path)), a = seatOf(c, set);
+  if (!set.name || set.kind !== kindOf(c, account) || who.byHand()) return '';
+  const why = barred(c, path, place, set, model), out = !why && spentLine(a, model);
+  return why || out ? el('div', {class: out ? 'bad sm' : 'dim sm'}, why || out) : '';
+}
+// seatList is the list to choose that account from. What is set stays in it, also if it is gone.
+const seatKey = x => x?.name ? x.kind + '/' + x.name : '';
+function seatList(c, now, first, set) {
+  const all = seats(c), two = new Set(all.map(a => a.kind)).size > 1, gone = now?.name && !all.some(a => seatKey(a) === seatKey(now));
+  const s = el('select', {'aria-label': first ? 'Account' : 'Account for new sessions', onchange: () => set(s.value === 'up' ? null : s.value ? {kind: s.value.slice(0, s.value.indexOf('/')), name: s.value.slice(s.value.indexOf('/') + 1)} : {})},
+    first && el('option', {value: 'up'}, first), el('option', {value: ''}, 'Automatic'), ...[...all, ...(gone ? [now] : [])].map(a => el('option', {value: seatKey(a)}, a.name + (two ? ` (${providers.find(([k]) => k === a.kind)[1]})` : ''))));
+  s.value = now ? seatKey(now) : 'up';
+  return s;
+}
+// first(kind, model) gives the account to begin with, until the person presses
+// one. With an effort that is fixed, only the model is there to choose. Without
+// seats no account shows. Held is for a session that has its account already, and
+// picked is what the person chose before the page was drawn again.
+function picker(c, now, changed, first, {fixed, noSeats, held, picked} = {}) {
+  let hand = !!held, mine = picked || null; // whether a person chose the account, and what they chose here
   let cur = {account: '', model: '', effort: ''};
   const open = el('button', {class: 'b mdl', 'aria-haspopup': 'dialog', onclick: () => show()});
   const list = el('dialog', {'aria-label': 'Choose a model', onclick: e => e.target === list && list.close()});
@@ -1812,34 +1876,37 @@ function picker(c, now, changed, fixed) {
   const set = to => {
     const m = modelsOf(c, to.account).find(m => m.id === to.model), kind = kindOf(c, to.account), levels = m?.efforts || [];
     cur = m ? {account: to.account, model: m.id, effort: [fixed, to.effort].find(x => x && levels.includes(x)) || m.effort || ''} : {account: '', model: '', effort: ''};
-    const seat = kind !== 'own' && ofKind(c, kind).length > 1 ? to.account === auto(kind) ? 'automatic' : accounts(c).find(a => a.id === to.account).name : '';
+    const seat = !noSeats && kind !== 'own' && ofKind(c, kind).length > 1 ? to.account === auto(kind) ? 'automatic' : accounts(c).find(a => a.id === to.account).name : '';
     open.replaceChildren(el('span', {}, m ? [m.name, cur.effort, seat].filter(Boolean).join(' · ') : 'Choose a model'), ' ▾');
   };
-  const choose = to => { set(to); list.close(); changed(box.now()) };
+  const take = (to, by) => { set(to); hand = by; mine = {...cur, by, kind: kindOf(c, to.account)}; changed(box.now()) };
   const fold = (name, side, isOpen, ...kids) => { const d = el('details', {}, el('summary', {}, el('b', {}, name), el('span', {class: 'dim sm'}, side)), ...kids); d.open = isOpen; return d };
   const left = a => !a.signedIn ? (a.kind === 'own' ? 'does not answer' : 'not signed in') : (a.limits || []).filter(l => period[l.name]).map(l => `${limitName(l.name)} ${Math.round(l.used)}%`).join(' · ');
-  const model = (m, account, side) => {
-    const isNow = cur.account === account && cur.model === m.id;
-    if (fixed || !m.efforts?.length) return el('button', {class: 'm', 'aria-pressed': String(isNow), onclick: () => choose({account, model: m.id})}, m.name, side ? el('span', {class: 'sm'}, side) : '');
+  // at(model) is the account that it goes to.
+  const model = (m, at, by, side) => {
+    const account = at(m.id), kind = kindOf(c, account), isNow = cur.model === m.id && (kind === 'own' ? cur.account === account : kindOf(c, cur.account) === kind);
+    const choose = effort => { list.close(); take({account, model: m.id, effort}, by) };
+    if (fixed || !m.efforts?.length) return el('button', {class: 'm', 'aria-pressed': String(isNow), onclick: () => choose()}, m.name, side ? el('span', {class: 'sm'}, side) : '');
     return fold(m.name, isNow ? cur.effort || 'usual' : '', isNow, el('div', {class: 'ops', role: 'group', 'aria-label': 'Effort'},
-      ...[...(m.effort ? [] : ['']), ...m.efforts].map(x => el('button', {class: 'b', 'aria-pressed': String(isNow && cur.effort === x), onclick: () => choose({account, model: m.id, effort: x})}, x || 'usual'))));
+      ...[...(m.effort ? [] : ['']), ...m.efforts].map(x => el('button', {class: 'b', 'aria-pressed': String(isNow && cur.effort === x), onclick: () => choose(x)}, x || 'usual'))));
   };
   // older models stand apart, so the list stays as short as it can be.
-  const rows = (models, account) => {
-    const old = models.filter(m => m.older), has = cur.account === account && old.some(m => m.id === cur.model);
-    return [...models.filter(m => !m.older).map(m => model(m, account)), old.length ? fold('More models', '', has, ...old.map(m => model(m, account))) : ''];
+  const rows = (models, kind, at, by) => {
+    const old = models.filter(m => m.older), has = kindOf(c, cur.account) === kind && old.some(m => m.id === cur.model);
+    return [...models.filter(m => !m.older).map(m => model(m, at, by)), old.length ? fold('More models', '', has, ...old.map(m => model(m, at, by))) : ''];
   };
   const provider = (kind, name, only) => {
     const all = ofKind(c, kind), d = fold(name, all.length > 1 ? '' : left(all[0]), only || kindOf(c, cur.account) === kind), kids = el('div', {});
-    let id = kindOf(c, cur.account) === kind ? cur.account : load('seat/' + kind, '');
+    // Until the person chose the account, each model goes to the one that is set for it.
+    let id = kindOf(c, cur.account) === kind ? cur.account : first(kind), by = hand && kindOf(c, cur.account) === kind;
     if (!all.some(a => a.id === id) && !(id === auto(kind) && all.length > 1)) id = (all.find(a => a.signedIn) || all[0]).id;
     const fill = () => {
-      if (kind === 'own') return kids.replaceChildren(...all.flatMap(a => a.signedIn ? a.models.map(m => model(m, a.id, all.length > 1 ? a.name : '')) : [el('p', {class: 'dim sm'}, a.name + ' does not answer.')]));
-      const seat = (value, text, off, side) => el('button', {class: 'b', disabled: !!off, 'aria-pressed': String(id === value), onclick: () => { id = value; keep('seat/' + kind, id); if (kindOf(c, cur.account) === kind) { set({...cur, account: id}); changed(box.now()) } fill() }}, text, side ? el('span', {class: 'sm'}, side) : '');
-      const models = modelsOf(c, id);
-      kids.replaceChildren(...(all.length > 1 ? [el('div', {class: 'ops seats', role: 'group', 'aria-label': 'Account'}, seat(auto(kind), 'Automatic'), ...all.map(a => seat(a.id, a.name, !a.signedIn, left(a)))),
+      if (kind === 'own') return kids.replaceChildren(...all.flatMap(a => a.signedIn ? a.models.map(m => model(m, () => a.id, true, all.length > 1 ? a.name : '')) : [el('p', {class: 'dim sm'}, a.name + ' does not answer.')]));
+      const seat = (value, text, off, side) => el('button', {class: 'b', disabled: !!off, 'aria-pressed': String(id === value), onclick: () => { id = value; by = true; if (kindOf(c, cur.account) === kind) take({...cur, account: id}, true); fill() }}, text, side ? el('span', {class: 'sm'}, side) : '');
+      const models = modelsOf(c, by || all.length < 2 ? id : auto(kind));
+      kids.replaceChildren(...(all.length > 1 && !noSeats ? [el('div', {class: 'ops seats', role: 'group', 'aria-label': 'Account'}, seat(auto(kind), 'Automatic'), ...all.map(a => seat(a.id, a.name, !a.signedIn, left(a)))),
         id === auto(kind) ? el('p', {class: 'dim sm'}, 'Takes the account with the most of its week left. A session stays there until that is used up.') : ''] : []),
-        ...rows(models, id), models.length ? '' : el('p', {class: 'dim sm'}, all[0].problem || 'Sign in on that computer, in Settings.'));
+        ...rows(models, kind, model => by ? id : first(kind, model) || id, by), models.length ? '' : el('p', {class: 'dim sm'}, all[0].problem || 'Sign in on that computer, in Settings.'));
     };
     fill(); d.append(kids);
     return d;
@@ -1851,8 +1918,22 @@ function picker(c, now, changed, fixed) {
     list.showModal();
   };
   box.now = () => ({...cur});
-  box.fill = (to, now) => { c = to; if (!list.open) set(now.auto ? {...now, account: auto(kindOf(c, now.account))} : now) };
-  box.fill(c, now);
+  box.byHand = () => hand;
+  box.picked = () => mine;
+  // again looks once more which account it is, when the place changed.
+  box.again = () => {
+    const was = cur.account, kind = kindOf(c, was);
+    if (!hand && kind && kind !== 'own') set({...cur, account: first(kind, cur.model) || was});
+    return cur.account !== was;
+  };
+  // move goes to another folder. What the person chose goes along if it is there.
+  box.move = (to, begin) => {
+    c = to; hand = !!mine?.by;
+    if (mine) set(hand ? mine : {...mine, account: first(mine.kind, mine.model)});
+    if (!mine || !cur.model) { hand = false; set(begin) }
+  };
+  box.fill = (to, now) => { c = to; if (held && !box.touched) hand = true; if (!list.open) set(now.auto ? {...now, account: auto(kindOf(c, now.account))} : now) };
+  if (mine) box.move(c, now); else box.fill(c, now);
   return box;
 }
 function pick(box) { const p = box.now(); if (!p.model) throw new Error('Choose a model first.'); return p }
@@ -1887,14 +1968,14 @@ function startOf(name) {
     at = at.slice(0, i);
   }
 }
-// modelOf turns a start into a choice in the list of models, if it is there. It
-// never takes another account than the one that was chosen.
-function modelOf(c, x) {
-  const all = ofKind(c, x.kind), a = x.account ? all.find(a => a.name === x.account) : all.length > 1 ? {id: auto(x.kind)} : all[0];
-  return a && modelsOf(c, a.id).some(m => m.id === x.model) ? {account: a.id, model: x.model, effort: x.effort || ''} : null;
+// modelOf turns a start into a choice in the list of models, if it is there.
+// first gives the account; only an own model stands with the server it is on.
+function modelOf(c, x, first) {
+  const account = !x.kind ? '' : x.kind === 'own' && x.account ? ofKind(c, 'own').find(a => a.name === x.account)?.id : first(x.kind, x.model);
+  return account && modelsOf(c, account).some(m => m.id === x.model) ? {account, model: x.model, effort: x.effort || ''} : null;
 }
-// What the person chose on the page of a new session: the computer, the folder and
-// the place. It stays while that page is open and counts for one session.
+// What the person chose on the page of a new session: the computer, the folder,
+// the place, and the model with its account. It stays while that page is open and counts for one session.
 let fresh = {};
 // spotOf says where a new session works: where the person chose, where the folder
 // begins, or else directly on the computer. A place that is not allowed is told,
@@ -1915,13 +1996,22 @@ function spotOf(c, path, account) {
   }
   const pool = accounts(allowedIn(c, path)).filter(a => account.startsWith('auto:') ? a.kind === account.slice(5) : a.id === account);
   return {place: want, no, lines: want === 'direct' ? [vpn && line('Not through the VPN: that only works in the sandbox.', 'sm')] : [
-    starts && line(starts + `You chose that in the settings of ${begin.from === folderName(c, path) ? 'the folder' : begin.from}.`), vpn && line('What its commands do on the internet goes through the VPN.'),
-    pool.length && !pool.some(a => a.sandbox) && line('This account still has to sign in for the sandbox: on that computer, in Settings.', 'bad sm')]};
+    starts && line(starts + `You chose that in the settings of ${begin.from === folderName(c, path) ? 'the folder' : begin.from}.`), here && sandboxAhead(line), vpn && line('What its commands do on the internet goes through the VPN.'),
+    pool.length && !pool.some(a => a.sandbox) && line('This account still has to sign in for the sandbox: on that computer, in Settings, under Sandbox.', 'bad sm')]};
+}
+// sandboxAhead says what the first message for the sandbox meets, as far as this
+// computer knows that without looking for Docker.
+function sandboxAhead(line) {
+  const s = app?.sandbox || {};
+  return s.busy ? line('The sandbox is being made. The session begins once that is ready.')
+    : s.noDocker ? line('Docker did not answer the last time, and the sandbox needs it. Start Docker first. The session looks for it again.', 'bad sm')
+    : s.problem ? line('The sandbox could not be made the last time. The session tries it again. Settings says what went wrong.', 'bad sm')
+    : s.made === false && line('The sandbox still has to be made. The first message waits for that, some minutes.');
 }
 // spotBox is that on the page: one box, normally off, and what there is to say.
 function spotBox(at, account, changed) {
   const mark = el('i', {'aria-hidden': 'true'}), small = el('small'), says = el('div', {class: 'spot'});
-  const take = to => { const [c, f] = at(); fresh = {c: c.id, f, to}; box.show(); opt.focus() };
+  const take = to => { const [c, f] = at(); fresh = {...fresh, c: c.id, f, to}; box.show(); opt.focus() };
   const opt = el('button', {class: 'opt', onclick: () => take(box.place === 'sandbox' ? 'direct' : 'sandbox')}, mark, el('b', {}, 'Work in the sandbox'), small);
   const box = el('div', {class: 'spot'}, opt, says);
   box.show = () => {
@@ -1932,6 +2022,7 @@ function spotBox(at, account, changed) {
       s.other ? el('button', {class: 'b', onclick: () => take(s.other)}, s.other === 'sandbox' ? 'Use the sandbox this time' : 'Work directly this time') : '', s.open ? el('button', {class: 'b', onclick: s.open[1]}, s.open[0]) : '')) : '');
     changed();
   };
+  if (APP) askApp().then(() => box.isConnected && box.show()); // the sandbox can be made since this window asked
   return box;
 }
 function openNew() {
@@ -1944,7 +2035,8 @@ function openNew() {
   const known = el('div', {}), last = load('pick', {});
   const hint = el('div', {class: 'dim sm'});
   const place = () => list[where.value], here = () => { const p = place(); return p ? allowedIn(p.c, p.f) : {} };
-  const start = () => { const p = place(); return p ? startOf(folderName(p.c, p.f)) : {} }, begin = () => modelOf(here(), start()) || usual(here(), last);
+  const start = () => { const p = place(); return p ? startOf(folderName(p.c, p.f)) : {} }, begin = () => modelOf(here(), start(), first) || usual(here(), last, first);
+  const first = (kind, model) => { const p = place(); return p && seatFor(p.c, p.f, spot.place, kind, model) };
   let cast = false; // the person chose it here
   const showSpots = () => { spot.show(); showHint(); showRules() };
   const showHint = () => {
@@ -1981,18 +2073,17 @@ function openNew() {
     const p = place(), {account, model} = who.now(), a = p && accounts(p.c).find(a => a.id === account);
     // A model that is off since the computer started is not in the list yet.
     const others = p ? accounts(p.c).filter(x => isOff(x) && !x.models?.length && useOf(rightsOf(p.c, p.f), x.id, '') !== 'no') : [];
-    known.replaceChildren(...(a && model ? modelLine(a) : account.startsWith('auto:') ? [el('div', {class: 'dim sm'}, 'The account with the most of its week left does the work.')] : []),
+    known.replaceChildren(...(a && model ? modelLine(a) : account.startsWith('auto:') ? [el('div', {class: 'dim sm'}, 'The account with the most of its week left does the work.')] : []), p ? seatLine(p.c, p.f, spot.place, who) : '',
       ...others.filter(x => x !== a).map(x => el('div', {class: 'other'}, el('b', {class: 'sm'}, x.name), ...modelLine(x))));
   };
-  let mine = null; // what the person chose here
-  const spot = spotBox(() => [place()?.c, place()?.f], () => who.now().account, () => { send.disabled = !spot.place; files.draw() });
-  const who = picker(here(), begin(), p => { mine = p; filled.add(who); showUsage(); showHint(); spot.show() });
+  const spot = spotBox(() => [place()?.c, place()?.f], () => who.now().account, () => { if (who.again()) return spot.show(); showUsage(); send.disabled = !spot.place; files.draw() });
+  const who = picker(here(), begin(), () => { fresh.picked = who.picked(); filled.add(who); showUsage(); showHint(); spot.show() }, first, {picked: fresh.picked});
   const files = bag('new', text, () => seeing(here(), who), () => spot.place === 'direct');
-  where.onchange = () => { fresh = {c: place().c.id, f: place().f}; who.fill(here(), mine || begin()); if (!who.now().model) who.fill(here(), begin()); showUsage(); showSpots(); showStart() };
+  where.onchange = () => { fresh = {c: place().c.id, f: place().f, picked: fresh.picked}; who.move(here(), begin()); showUsage(); showSpots(); showStart() };
   const send = el('button', {class: 'b main', onclick: () => attempt(async () => {
     const p = place();
     const r = await files.send(ids => call('POST', '/api/sessions', {computer: p.c.id, folder: p.f, place: spot.place, role: role.value, ...pick(who), text: text.value, files: ids}));
-    keep('pick', pick(who));
+    keepPick(pick(who));
     localStorage.removeItem('draft/new'); go('s/' + r.id, true);
   }, send)}, 'Start');
   showUsage(); showSpots(); showStart();
@@ -2014,9 +2105,10 @@ function openLead() {
   const on = el('select', {'aria-label': 'Computer'}, ...all.map(c => el('option', {value: c.id}, c.name)));
   const here = () => allowedIn(computer(on.value), path);
   if (fresh.f === path && all.some(c => c.id === fresh.c)) on.value = fresh.c;
-  const spot = spotBox(() => [computer(on.value), path], () => who.now().account, () => { send.disabled = !spot.place; files.draw() });
-  const who = picker(here(), usual(here(), load('pick', {})), () => { filled.add(who); spot.show() }, STEADY);
-  on.onchange = () => { fresh = {c: on.value, f: path}; who.fill(here(), usual(here(), load('pick', {}))); spot.show() };
+  const first = (kind, model) => seatFor(computer(on.value), path, spot.place, kind, model), begin = () => usual(here(), load('pick', {}), first), known = el('div', {});
+  const spot = spotBox(() => [computer(on.value), path], () => who.now().account, () => { if (who.again()) return spot.show(); known.replaceChildren(seatLine(computer(on.value), path, spot.place, who)); send.disabled = !spot.place; files.draw() });
+  const who = picker(here(), begin(), () => { fresh.picked = who.picked(); filled.add(who); spot.show() }, first, {fixed: STEADY, picked: fresh.picked});
+  on.onchange = () => { fresh = {c: on.value, f: path, picked: fresh.picked}; who.move(here(), begin()); spot.show() };
   on.hidden = all.length < 2;
   const text = el('textarea', {rows: 1, placeholder: 'Message', 'aria-label': 'Message'}), hints = suggest(text, () => skillsIn(computer(on.value), path));
   const grow = () => { text.style.height = '44px'; text.style.height = Math.min(text.scrollHeight, 200) + 'px' };
@@ -2028,7 +2120,7 @@ function openLead() {
   }, send)}, 'Send');
   spot.show();
   $('main').replaceChildren(...head, el('div', {class: 'pg'}, el('p', {}, `Say what has to be done in ${name}.`),
-    el('p', {class: 'dim'}, 'The coordinator starts a thread for each piece of work, in this folder and the folders in it, and tells you what comes out. It merges a pull request only after your approval.'), spot),
+    el('p', {class: 'dim'}, 'The coordinator starts a thread for each piece of work, in this folder and the folders in it, and tells you what comes out. It merges a pull request only after your approval.'), spot, known),
     el('div', {class: 'who'}, who, on), hints, el('div', {class: 'cmp'}, files.row, files.input, plus(files), text, send));
   grow();
 }
@@ -2197,13 +2289,14 @@ function folderCard(f, list, change, all, nested, page, c) {
 }
 // vpnCard is about the VPN of this computer, and says what goes through it.
 function vpnCard(act) {
-  const v = app.vpn, pick = text => el('button', {class: v ? 'b' : 'b main', onclick: act('/app/vpn/pick')}, text);
-  if (!v) return el('div', {class: 'it'}, el('div', {}, el('b', {}, 'VPN'), el('div', {class: 'dim sm'}, 'Not set. Choose the WireGuard file that your VPN provider gives you. Commands in the sandbox then only reach the internet through it.')), el('div', {class: 'ops'}, pick('Choose file')));
+  const v = app.vpn, pick = text => el('button', {class: 'b', onclick: act('/app/vpn/pick')}, text);
+  const only = el('div', {class: 'dim sm'}, 'Only for sessions in the sandbox. Sessions directly on the computer use your ordinary connection.');
+  if (!v) return el('div', {class: 'it'}, el('div', {}, el('b', {}, 'VPN'), only, el('div', {class: 'dim sm'}, 'Not set. Choose the WireGuard file that your VPN provider gives you.')), el('div', {class: 'ops'}, pick('Choose file')));
   const all = el('button', {class: 'b', 'aria-pressed': String(v.all), onclick: act('/app/vpn', () => ({all: !v.all}))}, 'Also Claude and ChatGPT themselves');
   return el('div', {class: 'it'}, el('div', {}, el('b', {}, 'VPN'),
-    v.problem ? el('div', {class: 'bad sm'}, v.problem) : el('div', {class: 'dim sm'}, `${v.name} · ${v.busy ? 'connecting' : v.ready ? 'connected' : 'connects when it is needed'}`),
+    v.problem ? el('div', {class: 'bad sm'}, v.problem) : el('div', {class: 'dim sm'}, `${v.name} · ${v.busy ? 'connecting' : v.ready ? 'connected' : 'connects when it is needed'}`), only,
     el('div', {class: 'dim sm'}, 'Through the VPN: what commands in the sandbox do on the internet. If the VPN is down, they have no internet.'),
-    el('div', {class: 'dim sm'}, `${v.all ? 'Also through it: the talk with Claude and ChatGPT. They see changing, shared addresses.' : 'Not through it: the talk with Claude and ChatGPT.'} Never through it: your own models, pushing and GitHub, and work directly on the computer.`)),
+    el('div', {class: 'dim sm'}, `${v.all ? 'Also through it: the talk with Claude and ChatGPT. They see changing, shared addresses.' : 'Not through it: the talk with Claude and ChatGPT.'} Never through it: your own models, pushing and GitHub.`)),
     el('div', {class: 'ops'}, all, v.problem ? el('button', {class: 'b', onclick: act('/app/vpn/connect')}, 'Try again') : '', pick('Another file'), el('button', {class: 'b', onclick: e => confirm('Remove the VPN? Sandboxes then use your ordinary connection.') && act('/app/vpn', null, 'DELETE')(e)}, 'Remove')));
 }
 // withGitHub says what a folder is linked to at GitHub, with only what is
@@ -2309,9 +2402,26 @@ function chooser(f, change, ...more) {
   show();
   return el('div', {class: 'repos'}, el('div', {class: 'dim sm'}, 'It comes in a folder of its own in this one. The files that are here stay as they are, and do not go to GitHub.' + (f.local ? ' The folder itself is linked again too, so other work in it can go to GitHub as its rules allow.' : '')), text, found, el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { choosing = null; redraw() }}, 'Cancel')));
 }
-function sandboxLine() {
-  const s = app.sandbox || {};
-  return s.problem ? el('div', {class: 'bad sm'}, s.problem) : el('div', {class: 'dim sm'}, s.busy ? 'Is being made. The first time that takes some minutes.' : s.ready ? 'Ready. Commands in it only see the copy of their session.' : 'Is made when a folder needs it.');
+// sandboxCard is about the sandbox of this computer, with the sign-in of each
+// account there and the VPN. It is folded, because the sandbox is an option, and
+// opens by itself while something in it is busy or went wrong.
+let shut = ''; // what was so when a person folded it anyway
+function sandboxCard(act) {
+  const s = app.sandbox || {}, v = app.vpn, signs = Object.entries(s.signing || {}), all = app.mode === 'sandbox', there = s.ready || s.made;
+  const rows = app.accounts.filter(a => a.kind !== 'own' && (s.signing?.[a.id] || app.folders.some(f => f.sandbox && (useOf(f, a.id, '') !== 'no' || a.models?.some(m => useOf(f, a.id, realOf(m)) !== 'no')))));
+  // Where every session works there, an account that did not sign in for it can do nothing.
+  const calls = [s.busy && 'busy', s.problem, v?.problem, ...signs.map(([id, x]) => id + (x.problem || '')), ...all ? rows.filter(a => a.signedIn && !a.sandbox).map(a => a.id) : []].filter(Boolean).join('\n');
+  const how = s.busy ? 'being made' : s.problem ? 'not ready' : signs.length ? signs.some(([, x]) => x.problem) ? 'sign-in went wrong' : 'signing in' : there ? 'ready' : 'not made yet';
+  const make = text => el('button', {class: 'b', onclick: act('/app/sandbox')}, text);
+  const d = el('details', {class: 'box'}, el('summary', {onclick: () => { if (d.open) { shut = calls; unfolded.delete('sandbox') } else unfolded.add('sandbox') }}, el('b', {}, all ? 'Sandbox' : 'Sandbox: an option for a session'), el('span', {class: 'dim sm'}, [how, v && (v.problem ? 'VPN does not work' : 'VPN')].filter(Boolean).join(' · '))),
+    el('div', {class: 'in'},
+      el('div', {class: 'it'}, el('div', {}, el('b', {}, 'On this computer'), s.problem ? el('div', {class: 'bad sm'}, s.noDocker ? 'The sandbox needs Docker, and that does not answer on this computer. Start Docker or install it, and try again.' : s.problem[0].toUpperCase() + s.problem.slice(1)) : el('div', {class: 'dim sm'}, s.busy ? 'Is being made. That takes some minutes. You can go on meanwhile.' : there ? 'Ready. Needs Docker. Commands in it only see the copy of their session.' : 'Needs Docker. It is made when a session first uses it, and that takes some minutes.')),
+        s.busy || there && !s.problem ? '' : make(s.problem ? 'Try again' : 'Make it now')),
+      ...rows.map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), a.sandbox && !s.signing?.[a.id] ? el('div', {class: 'dim sm'}, 'Signed in for the sandbox.') : a.signedIn || s.signing?.[a.id] ? '' : el('div', {class: 'dim sm'}, 'Sign in to the account itself first, under This computer.')), sandboxStep(a))),
+      vpnCard(act)));
+  if (calls && calls !== shut) unfolded.add('sandbox'); // and it stays so once that is over
+  d.open = unfolded.has('sandbox');
+  return d;
 }
 // startStep is where a person chooses what starts an own server. Only here: it
 // runs with all their rights.
@@ -2332,13 +2442,14 @@ function startStep(a) {
 // sandboxStep shows what an account still has to do before it can work in the
 // sandbox: begin, use the page that opened, wait, or begin again.
 const pasted = new Map; // the code that was typed, and whether it is sent, by account
-function sandboxStep(a, act) {
+function sandboxStep(a) {
   const s = app.sandbox?.signing?.[a.id];
-  if (!s && (a.kind === 'own' || !a.signedIn || a.sandbox || !app.folders?.some(f => f.sandbox && (useOf(f, a.id, '') !== 'no' || a.models?.some(m => useOf(f, a.id, realOf(m)) !== 'no'))))) { pasted.delete(a.id); return '' }
+  if (!s && (!a.signedIn || a.sandbox)) { pasted.delete(a.id); return '' }
   if (s?.problem) pasted.delete(a.id);
   const now = pasted.get(a.id) || {text: ''};
   const begin = (text, main) => el('button', {class: main ? 'b main' : 'b', onclick: e => { pasted.delete(a.id); act(`/app/accounts/${a.id}/sandbox`)(e) }}, text);
   const step = (...kids) => el('div', {class: 'step'}, ...kids), ops = (...kids) => el('div', {class: 'ops'}, ...kids);
+  if (!s && app.sandbox?.busy) return el('div', {class: 'dim sm'}, 'It can sign in for the sandbox once that is made.');
   if (!s) return step(el('div', {}, 'To work in the sandbox, this account signs in once more.'), ops(begin('Sign in for the sandbox')));
   if (s.problem) return step(el('div', {class: 'bad'}, s.problem), ops(begin('Try again', true)));
   if (now.sent) return step(el('div', {class: 'st running'}, 'Checking the code…'), ops(begin('Start again')));
@@ -2496,24 +2607,35 @@ function openFolder() {
   const pg = el('div', {class: 'pg'}, el('p', {class: 'dim sm'}, path)), title = 'Settings of ' + base(path);
   if (!c) { pg.append(el('p', {}, 'The computer with this folder is off, or the folder is not linked any more.')); return putPage(title, pg) }
   pg.append(...notFound(path).map(d => { d.className = 'in'; return d }));
-  const name = folderName(c, path), own = Object.hasOwn(state.starts || {}, name), {from, ...now} = startOf(name), may = allowedIn(c, path);
-  const save = to => attempt(async () => {
+  const name = folderName(c, path), own = Object.hasOwn(state.starts || {}, name), {from, seat: _, ...now} = startOf(name), may = allowedIn(c, path);
+  const mySeat = own ? state.starts[name].seat : undefined, above = name.includes('/') ? seatSet(c, name.slice(0, name.lastIndexOf('/'))) : {...c.seat}; // the account goes by itself
+  const save = (rest, seat = mySeat) => attempt(async () => {
+    const to = rest && {...rest, ...(seat && {seat})};
     await call('POST', '/api/starts', {folder: name, start: to});
     state.starts = {...state.starts, [name]: to}; if (!to) delete state.starts[name];
     redraw();
   });
   const called = now.model && (accounts(c).flatMap(a => a.models || []).find(m => m.id === now.model)?.name || now.model);
-  const model = now.model && modelOf(may, now), who = picker(may, model || usual(may, load('pick', {})), p => {
-    const kind = kindOf(may, p.account), many = ofKind(may, kind).length > 1 && p.account !== auto(kind);
+  const first = (kind, model) => kind === 'own' ? seatFor(c, path, '', kind, model) : ofKind(may, kind).length > 1 ? auto(kind) : ofKind(may, kind)[0]?.id;
+  const model = now.model && modelOf(may, now, first), who = picker(may, model || usual(may, load('pick', {}), first), p => {
+    const kind = kindOf(may, p.account), many = kind === 'own' && ofKind(may, kind).length > 1;
     save({...now, kind, model: p.model, effort: p.effort, account: many ? accounts(may).find(a => a.id === p.account).name : ''});
-  });
+  }, first, {noSeats: true});
   if (!mayWrite()) who.querySelector('button').disabled = true;
   const choice = (label, value, options, set) => { const s = el('select', {'aria-label': label, disabled: !mayWrite(), onchange: () => save({...now, ...set(s.value)})}, ...options.map(([v, n]) => el('option', {value: v}, n))); s.value = value || ''; return el('label', {}, el('span', {class: 'lb'}, label), s) };
+  const seatChoice = () => {
+    if (!c.seat || !seats(c).length) return [];
+    const set = mySeat || above, id = who.now().model, why = barred(c, path, now.place, set, id), out = !why && spentLine(seatOf(c, set), id);
+    const list = seatList(c, mySeat, `As ${above.from ? 'in ' + base(above.from) : 'on ' + (c.id === me.id ? 'this computer' : c.name)}: ${above.name || 'Automatic'}`, to => save(to || up !== undefined || Object.values(now).some(Boolean) ? now : null, to));
+    list.disabled = !mayWrite();
+    return [el('label', {}, el('span', {class: 'lb'}, 'Account'), list), why || out ? el('p', {class: out ? 'bad sm' : 'dim sm'}, why || out) : ''];
+  };
   const f = rightsOf(c, path), closed = !f[now.place || 'direct'], up = own && name.includes('/') ? startOf(name.slice(0, name.lastIndexOf('/'))).from : undefined;
   pg.append(el('h1', {}, 'New sessions'),
     el('p', {class: 'dim sm'}, 'What a session here begins with. You can still choose something else each time. ' + (own ? 'It also counts in the folders in it.' : from != null ? `This comes from ${from}. If you change something, this folder gets its own.` : 'Nothing is chosen yet, so it goes as usual.')),
-    el('div', {}, el('span', {class: 'lb'}, 'Model and account'), who),
+    el('div', {}, el('span', {class: 'lb'}, 'Model'), who),
     model ? '' : el('p', {class: now.model ? 'bad sm' : 'dim sm'}, now.model ? `${[called, now.account].filter(Boolean).join(' of ')} cannot be used here now. ` + (who.now().model ? 'Until it can, a session begins with the model above.' : 'Choose another one.') : who.now().model ? 'As usual: the newest Opus on medium, or else what you used last.' : 'No account that may work here has a model yet.'),
+    ...seatChoice(),
     choice('Where it works', now.place, [['', 'As usual: directly on the computer'], ...PLACES.filter(([v]) => f[v] || v === now.place)], place => ({place})),
     closed ? el('p', {class: now.place ? 'bad sm' : 'dim sm'}, 'That is not allowed here now, so a new session asks you where it works.') : '',
     choice('Kind of session', now.role, [['', 'Ordinary'], ['manager', 'Manager']], role => ({role})),
@@ -2631,7 +2753,7 @@ function sharedFiles() {
   return [el('h1', {}, 'Shared files'), el('p', {class: 'dim sm'}, 'Loose files for the sessions in a folder. They are on the server, not in the folder itself.'), ...out];
 }
 // ---- How agents work on this computer ----
-const MODES = [['auto', 'Go on by themselves', 'In the sandbox and directly on this computer, also for sessions on your other computers. You get a question only when a session wants to leave the sandbox, when a folder has a rule of its own, before a release to production, and before it deletes work that exists nowhere else.'],
+const MODES = [['auto', 'Go on by themselves', 'Directly on this computer. The sandbox is only for a session for which you choose it. Sessions on your other computers also go on here. You get a question only when a session wants to leave the sandbox, when a folder has a rule of its own, before a release to production, and before it deletes work that exists nowhere else.'],
   ['ask', 'Ask first', 'Sessions work in the sandbox. Starting with an account, the internet, pushing and each command outside the sandbox ask.'],
   ['sandbox', 'Only in the sandbox', 'Sessions go on by themselves in the sandbox and cannot leave it. A release still asks.']];
 const aroundIt = f => app.folders.filter(x => x !== f && holds(x.path, f.path)).sort((a, b) => b.path.length - a.path.length);
@@ -2671,7 +2793,34 @@ function modeCard() {
     el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Folders with a rule of their own'), el('div', {class: 'dim sm'}, ruled.length ? 'Here it goes by what you set, whatever you choose above. Directly on the computer, such a rule is only as good as the text of a command: a program that opens a file by itself gets past it.' : 'None. What you set for a folder, below, shows here.'))),
     ...ruled.map(([f, says]) => el('div', {class: 'repo top'}, el('div', {}, el('b', {}, base(f.path)), el('div', {class: 'dim sm'}, f.path), el('div', {class: 'sm'}, says.join('; '))),
       el('div', {class: 'ops'}, el('button', {class: 'b', 'aria-label': 'Open the rules of ' + f.path, onclick: () => go('f/' + encodeURIComponent(f.path))}, 'Open'),
-        el('button', {class: 'b', 'aria-label': 'Take away the rules of ' + f.path, onclick: sure(`Take away the rules of ${f.path}?\n\n${says.join('; ')}.\n\nThen it goes by the folder around it, or by the choice for this computer.`, () => placed(app.mode, app.folders.find(x => x.path === f.path)), changeHere(f.path, '', 'rules', ''))}, 'Take away'))))];
+        el('button', {class: 'b', 'aria-label': 'Take away the rules of ' + f.path, onclick: sure(`Take away the rules of ${f.path}?\n\n${says.join('; ')}.\n\nThen it goes by the folder around it, or by the choice for this computer.`, () => placed(app.mode, app.folders.find(x => x.path === f.path)), changeHere(f.path, '', 'rules', ''))}, 'Take away')))), seatCard()];
+}
+// seatCard is the account for new sessions on this computer, and the folders
+// that have another one.
+function seatCard() {
+  const c = computer(me.id), set = c.seat, a = set && seatOf(c, set), out = a?.signedIn && spentLine(a);
+  if (!set || !seats(c).length) return '';
+  const others = Object.entries(state.starts || {}).filter(([name, x]) => x.seat && seatKey(x.seat) !== seatKey(set) && c.folders.some(f => base(f).toLowerCase() === name.split('/')[0])).sort(([a], [b]) => a < b ? -1 : 1);
+  const short = name => others.filter(([n]) => base(n) === base(name)).length > 1 ? name : base(name);
+  const open = name => e => attempt(async () => go('f/' + encodeURIComponent(await pathOf(c, name))), e.currentTarget);
+  return el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Account for new sessions'),
+    el('div', {class: 'dim sm'}, !set.name ? 'The account with the most of its week left does the work.' : a?.signedIn ? 'Used where it may work without a question and has the model. Else Automatic.' : `${set.name} cannot be used now, so it is Automatic.`),
+    out ? el('div', {class: 'bad sm'}, out) : '',
+    others.length ? el('div', {class: 'dim sm wds'}, 'Another choice: ', ...others.flatMap(([name, x], i) => [i ? ', ' : '', el('button', {title: name, 'aria-label': 'Open the settings of ' + name, onclick: open(name)}, short(name)), ` (${x.seat.name || 'Automatic'})`]), '.') : ''),
+    seatList(c, set, '', to => attempt(async () => { await call('POST', '/api/app/seat', to); c.seat = to; redraw() })));
+}
+// pathOf finds a folder by its name. One that nobody unfolded yet is looked up
+// on the way to it, because the name has no capitals.
+async function pathOf(c, name) {
+  const find = name => [...c.folders, ...(c.rights || []).map(f => f.path), ...places().filter(p => p.c.id === c.id).map(p => p.f)].find(p => folderName(c, p) === name);
+  const way = name.split('/');
+  let path = find(way[0]);
+  for (let i = 2; i <= way.length && path; i++) {
+    const next = way.slice(0, i).join('/');
+    if (!find(next)) await look(path);
+    path = find(next) || join(path, way[i - 1]);
+  }
+  return path;
 }
 function openSettings() {
   const pg = el('div', {class: 'pg'});
@@ -2698,13 +2847,12 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
       ...app.folders.map(f => folderCard(f, app.accounts, change, true, nestedIn(app.folders, f), false, computer(me.id))),
       root ? el('div', {class: 'it add'}, el('div', {}, el('b', {}, 'Own rules for a folder'), el('div', {class: 'dim sm'}, 'They begin as those of the folder around it. After that you change them here.'), free.length ? which : ''),
           free.length ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: e => change(which.value, '', 'link', 'yes')(e)}, 'Give own rules')) : el('div', {class: 'dim sm'}, 'There is no folder without own rules in what you unfolded in the list.')) : firstFolder(act),
-      el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Sandbox'), sandboxLine()), app.sandbox?.problem ? el('button', {class: 'b', onclick: act('/app/sandbox')}, 'Try again') : ''),
-      vpnCard(act),
+      sandboxCard(act),
       changes(act), deletedFolders(),
       el('h1', {}, 'This computer'),
       ...app.accounts.map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), uses(a, 'app')),
         el('div', {class: 'ops'}, runKey(a, true), a.signedIn || a.kind === 'own' ? null : el('button', {class: 'b main', onclick: act(`/app/accounts/${a.id}/login`)}, 'Sign in'),
-          app.accounts.length > 1 ? el('button', {class: 'b', onclick: e => confirm(`Remove ${a.name} from Workmate?`) && act(`/app/accounts/${a.id}`, null, 'DELETE')(e)}, 'Remove') : null), sandboxStep(a, act), startStep(a), seesStep(a))),
+          app.accounts.length > 1 ? el('button', {class: 'b', onclick: e => confirm(`Remove ${a.name} from Workmate?`) && act(`/app/accounts/${a.id}`, null, 'DELETE')(e)}, 'Remove') : null), startStep(a), seesStep(a))),
       el('div', {class: 'it add'}, el('div', {}, el('b', {}, 'Add an account'), kind, extra, url, key, about), el('div', {class: 'ops'}, file, add, use)),
       el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Use from sessions'), el('div', {class: 'dim sm'}, app.mode === 'sandbox' ? 'Off. Agents only work in the sandbox on this computer.' : app.far && app.mode === 'auto' && app.chosen ? 'On. A session on any computer can read here, copy a file from here, and run or start something here. If it goes on by itself where it runs, it also does here, and only asks for a release, a folder with a rule of its own, the main branch and some deleting. Another one asks for each place and each command. Sign-ins and keys stay closed for reading and copying.' : app.far ? 'On. A session on any computer can ask to read here, copy a file from here, or run and start something here. You approve each place once for each session, and each command. Sign-ins and keys stay closed.' : 'Off. Switch it on to say in a session: look on this computer, get that file, run this.')),
         el('button', {class: 'b', 'aria-pressed': String(!!app.far), disabled: app.mode === 'sandbox', onclick: act('/app/far', () => ({on: !app.far}))}, app.far ? 'On' : 'Off')),

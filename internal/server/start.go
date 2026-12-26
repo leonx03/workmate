@@ -7,14 +7,16 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-// starts is what a new session begins with in each folder. It only fills in
-// the page: who may work where is up to the rights, for every session again.
+// starts is what a new session begins with in each folder. It fills in the page,
+// and its account also counts for a session that another one starts. Who may
+// work where is up to the rights, for every session again.
 type starts struct {
 	path string
 	mu   sync.Mutex
@@ -31,7 +33,42 @@ func openStarts(path string) (*starts, error) {
 	} else if err != nil {
 		return nil, err
 	}
-	return s, json.Unmarshal(b, &s.all)
+	if err := json.Unmarshal(b, &s.all); err != nil {
+		return nil, err
+	}
+	for name, x := range s.all {
+		s.all[name] = apart(x)
+	}
+	return s, nil
+}
+
+// apart takes the account out of a start from before it went by itself. An own
+// model keeps it: that is the server it is on.
+func apart(x wire.Start) wire.Start {
+	if x.Account != "" && x.Kind != wire.Own {
+		if x.Seat == nil {
+			x.Seat = &wire.Seat{Kind: x.Kind, Name: x.Account}
+		}
+		x.Account = ""
+	}
+	return x
+}
+
+// seat is the account of the nearest folder that has a choice for it: this one,
+// or one around it. Automatic is a choice too.
+func (s *starts) seat(folder string) (wire.Seat, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for {
+		if x := s.all[folder].Seat; x != nil {
+			return *x, true
+		}
+		i := strings.LastIndexByte(folder, '/')
+		if i < 0 {
+			return wire.Seat{}, false
+		}
+		folder = folder[:i]
+	}
 }
 
 func (s *starts) list() map[string]wire.Start {
@@ -81,17 +118,46 @@ func (s *Server) setStart(w http.ResponseWriter, r *http.Request, c caller) {
 			slices.Contains([]string{"", wire.Coordinator, wire.Manager}, x.Role) &&
 			slices.Contains([]string{"", wire.Claude, wire.OpenAI, wire.Own}, x.Kind) &&
 			(x.Kind == "") == (x.Model == "") && (x.Kind != "" || x.Account == "" && x.Effort == "") &&
-			len(x.Account) <= 200 && len(x.Model) <= 200 && len(x.Effort) <= 50
+			len(x.Account) <= 200 && len(x.Model) <= 200 && len(x.Effort) <= 50 &&
+			(x.Seat == nil || known(*x.Seat))
 	}
 	if !ok {
 		http.Error(w, "unreadable request", http.StatusBadRequest)
 		return
+	}
+	if q.Start != nil {
+		*q.Start = apart(*q.Start) // a page from before
 	}
 	switch err := s.starts.set(q.Folder, q.Start); {
 	case errors.Is(err, errManyStarts):
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	case err != nil:
+		fail(w, err)
+		return
+	}
+	s.pushState()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// known reports whether a choice of account can be one. Whether that account is
+// there, and may do the work, is looked up for each session.
+func known(x wire.Seat) bool {
+	return x == wire.Seat{} || (x.Kind == wire.Claude || x.Kind == wire.OpenAI) && x.Name != "" && len(x.Name) <= 200
+}
+
+// setSeat sets the account for new sessions on the computer that asks. Only its
+// own app can: nobody else, also not a phone, has a way to name a computer here.
+func (s *Server) setSeat(w http.ResponseWriter, r *http.Request, c caller) {
+	var q wire.Seat
+	if !read(w, r, 4<<10, &q) {
+		return
+	}
+	if !known(q) {
+		http.Error(w, "unreadable request", http.StatusBadRequest)
+		return
+	}
+	if err := s.devices.setSeat(c.id, q); err != nil {
 		fail(w, err)
 		return
 	}

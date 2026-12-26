@@ -50,11 +50,7 @@ func (a *App) tunnel() (*box.VPN, error) {
 // connection, so a change counts at once. Without a working VPN there is no
 // other way for what has to go through it.
 func (a *App) routeFor(session string, agent bool) (*box.Route, error) {
-	cfg := a.Config()
-	if cfg.VPN == nil || agent && !cfg.VPN.All {
-		return box.Plain, nil
-	}
-	if f := rights.Around(cfg.Folders, a.works.get(session).Folder); f != nil && f.NoVPN {
+	if cfg := a.Config(); !throughVPN(cfg, a.works.get(session).Folder) || agent && !cfg.VPN.All {
 		return box.Plain, nil
 	}
 	v, err := a.tunnel()
@@ -64,8 +60,24 @@ func (a *App) routeFor(session string, agent bool) (*box.Route, error) {
 	return v.Route(), nil
 }
 
-// connectVPN connects before it is needed, and keeps how that went for the
-// window.
+func throughVPN(cfg Config, folder string) bool {
+	f := rights.Around(cfg.Folders, folder)
+	return cfg.VPN != nil && (f == nil || !f.NoVPN)
+}
+
+// needVPN connects for a session in the sandbox of a folder, if it goes through
+// the VPN. Nothing waits for that here: a command that is sooner waits for the
+// same start, and goes around it never.
+func (a *App) needVPN(folder string) {
+	a.vpn.mu.Lock()
+	defer a.vpn.mu.Unlock()
+	if !a.vpn.busy && !a.vpn.ready && throughVPN(a.Config(), folder) {
+		go a.connectVPN()
+	}
+}
+
+// connectVPN connects before a command needs it, and keeps how that went for
+// the window.
 func (a *App) connectVPN() {
 	v, err := a.tunnel()
 	s := &a.vpn
