@@ -42,9 +42,14 @@ func leadNet(t *testing.T) (n *net, pc string) {
 	return n, pc
 }
 
+// begin starts a session of a person, in the sandbox if the app knows of places.
 func (n *net) begin(pc, folder, account, model, role string) string {
 	n.t.Helper()
-	resp := n.request(n.t.Context(), "phone", "", "POST", "/api/sessions", map[string]string{"computer": pc, "folder": folder, "account": account, "model": model, "role": role, "text": "begin in " + folder})
+	place := wire.Sandbox
+	if n.srv.linkOf(pc).hello.Rights == nil {
+		place = ""
+	}
+	resp := n.request(n.t.Context(), "phone", "", "POST", "/api/sessions", map[string]string{"computer": pc, "folder": folder, "account": account, "model": model, "place": place, "role": role, "text": "begin in " + folder})
 	defer resp.Body.Close()
 	var r struct{ ID string }
 	if b, _ := io.ReadAll(resp.Body); resp.StatusCode != 200 || json.Unmarshal(b, &r) != nil {
@@ -175,7 +180,7 @@ func TestALeadInAFolderThatFollows(t *testing.T) {
 	n, pc := leadNet(t)
 	boss := n.begin(pc, "/w/new", "c", "big", wire.Coordinator)
 	look, err := n.ask(wire.Lead{Session: boss, Do: "look"})
-	if err != "" || !strings.Contains(look.Text, "- /w/new (sandbox, direct): Seat, Home") || strings.Contains(look.Text, "/w/a") {
+	if err != "" || !strings.Contains(look.Text, "- /w/new (direct, sandbox): Seat, Home") || strings.Contains(look.Text, "/w/a") {
 		t.Errorf("%s %s", look.Text, err)
 	}
 	if _, err := n.ask(wire.Lead{Session: boss, Do: "start", Folder: "/w/new/deep", Text: "x"}); err != "" {
@@ -461,18 +466,24 @@ func TestALeadStartsWhereItWorks(t *testing.T) {
 	for _, role := range []string{wire.Manager, wire.Coordinator} {
 		for _, x := range []struct {
 			from, folder, place, want string // no want: refused
+			why                       string
 			asks                      bool
 		}{
-			{direct, "/w/a", "", direct, false},
-			{direct, "/w/a", direct, direct, false},
-			{direct, "/w/a", box, box, false},
-			{direct, "/w/boxed", "", box, false},
-			{direct, "/w/boxed", direct, "", false},
-			{box, "/w/a", "", box, false},
-			{box, "/w/a", box, box, false},
-			{box, "/w/a", direct, direct, true},
-			{box, "/w/open", "", direct, true},
-			{box, "/w/open", box, "", false},
+			{direct, "/w/a", "", direct, "", false},
+			{direct, "/w/a", direct, direct, "", false},
+			{direct, "/w/a", box, box, "", false},
+			{direct, "/w/boxed", "", "", "only allows work in the sandbox", false},
+			{direct, "/w/boxed", direct, "", "only allows work in the sandbox", false},
+			{direct, "/w/boxed", box, box, "", false},
+			{direct, "/w/open", box, "", "does not allow the sandbox", false},
+			{box, "/w/a", "", box, "", false},
+			{box, "/w/a", box, box, "", false},
+			{box, "/w/a", direct, direct, "", true},
+			{box, "/w/boxed", "", box, "", false},
+			{box, "/w/boxed", direct, "", "only allows work in the sandbox", false},
+			{box, "/w/open", "", "", "does not allow the sandbox", false},
+			{box, "/w/open", box, "", "does not allow the sandbox", false},
+			{box, "/w/open", direct, direct, "", true},
 		} {
 			t.Run(strings.Join([]string{role, x.from, x.folder, x.place}, " "), func(t *testing.T) {
 				n, pc := leadNet(t)
@@ -490,8 +501,8 @@ func TestALeadStartsWhereItWorks(t *testing.T) {
 				q := wire.Lead{Session: boss.ID, Do: "start", Folder: x.folder, Place: x.place, Text: "x"}
 				got, err := n.ask(q)
 				if x.want == "" {
-					if err == "" {
-						t.Errorf("it is not refused: %+v", got)
+					if !strings.Contains(err, x.why) || !strings.Contains(err, "Do not take the other place by yourself") || got.Ask != "" || len(n.srv.store.List()) != 1 {
+						t.Errorf("it is not refused, or not why: %+v %q", got, err)
 					}
 					return
 				}

@@ -1,9 +1,11 @@
 package app
 
 import (
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/leonx03/workmate/internal/box"
@@ -57,4 +59,43 @@ func TestWhatGoesThroughTheVPN(t *testing.T) {
 		t.Error("the key stays behind")
 	}
 	plain("removed", false, true)
+}
+
+// The page of a new session says for each place whether it goes through the VPN,
+// also on a phone. So the server hears that there is one, and nothing else of it.
+func TestTheServerHearsThatThereIsAVPN(t *testing.T) {
+	n, _ := newNetwork(t)
+	a, _ := newApp(t)
+	t.Setenv("PATH", t.TempDir()) // so that nothing finds a real Docker or agent
+	a.opt.Sandbox = &box.Engine{}
+	a.keep(func(c *Config) { c.Server, c.Name, c.Accounts = "workmate", "pc", nil })
+	var hello atomic.Value
+	real := peer{"pc", n.url}
+	a.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/api/app/link" {
+			hello.Store(r.URL.Query().Get("hello"))
+		}
+		return real.RoundTrip(r)
+	})
+	says := func(what string, want bool) {
+		t.Helper()
+		eventually(t, what, func() bool {
+			h, _ := hello.Load().(string)
+			if strings.Contains(h, "a-made-up-place") || strings.Contains(h, "203.0.113.1") {
+				t.Fatal("it tells more than that there is one: " + h)
+			}
+			return h != "" && strings.Contains(h, `"vpn":true`) == want
+		})
+	}
+	n.run(a)
+	file, key := filepath.Join(t.TempDir(), "a-made-up-place.conf"), strings.Repeat("A", 43)+"="
+	os.WriteFile(file, []byte("[Interface]\nPrivateKey = "+key+"\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = "+key+"\nEndpoint = 203.0.113.1:51820\n"), 0o600)
+	if err := a.SetVPN(file); err != nil {
+		t.Fatal(err)
+	}
+	says("the server hears of the VPN", true)
+	if err := a.RemoveVPN(); err != nil {
+		t.Fatal(err)
+	}
+	says("the server hears that it is gone", false)
 }

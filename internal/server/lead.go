@@ -263,11 +263,11 @@ func (s *Server) leadLook(me wire.Session, l *link) (wire.Led, error) {
 			}
 		}
 		places := []string{}
-		if f.Sandbox {
-			places = append(places, wire.Sandbox)
-		}
 		if f.Direct {
 			places = append(places, wire.Direct)
+		}
+		if f.Sandbox {
+			places = append(places, wire.Sandbox)
 		}
 		fmt.Fprintf(&b, "- %s (%s): %s\n", f.Path, strings.Join(places, ", "), strings.Join(names, ", "))
 	}
@@ -347,12 +347,11 @@ func (s *Server) leadStart(me wire.Session, l *link, q wire.Lead) (wire.Led, err
 	if !s.mayLead(me, l, q.Folder) {
 		return none, errNotUnder
 	}
-	// Without a choice it works where the one that leads does, if that can be there.
+	// Without a place it works where the one that leads does, or not at all.
 	where, err := s.place(l, q.Folder, cmp.Or(q.Place, me.Place))
-	if err != nil && q.Place == "" {
-		where, err = s.place(l, q.Folder, "")
-	}
-	if err != nil {
+	if errors.Is(err, errOnlySandbox) || errors.Is(err, errNoSandbox) {
+		return none, fmt.Errorf("%w, and nothing started. Do not take the other place by yourself: tell the user, and name it only if they want it", err)
+	} else if err != nil {
 		return none, err
 	}
 	// The model decides of which kind the account is. Without one it is the model
