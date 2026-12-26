@@ -20,6 +20,9 @@
 // "load: <tool>" makes it ask for the tool search of Claude Code, and what that
 // gives is refused, as the templates of own models do.
 // "busy: <times>" is refused that often as too busy, and then answered.
+// "beside: <answer>" gives that answer, also if the agent puts words of its own
+// around the question, and "count: <word>" tells how often that word is in all that
+// the model gets. Spaces in the word do not count, so the question itself does not.
 // Anything else is echoed.
 package main
 
@@ -117,6 +120,9 @@ func answer(msgs []message, dir string) (text, tool string, input map[string]any
 			continue
 		}
 		for _, b := range blocks(msgs[i].Content) {
+			if m := beside.FindStringSubmatch(b.Text); m != nil {
+				return m[1], "", nil
+			}
 			if b.Type == "tool_result" {
 				if results++; results > 1 {
 					continue
@@ -197,6 +203,13 @@ func answer(msgs []message, dir string) (text, tool string, input map[string]any
 		return "I will push that.", "mcp__workmate__push", map[string]any{}
 	}
 	return "You said: " + last, "", nil
+}
+
+var beside = regexp.MustCompile(`(?m)^beside: (.*)$`)
+
+// counted answers "count: <word>".
+func counted(word string, body []byte) string {
+	return fmt.Sprintf("That is there %d times.", strings.Count(string(body), strings.ReplaceAll(word, " ", "")))
 }
 
 var marked = regexp.MustCompile(`\[\[.*?\]\]`)
@@ -293,6 +306,9 @@ func main() {
 		text, tool, input := answer(req.Messages, *dir)
 		if strings.HasSuffix(text, "which model?") {
 			text = req.Model + ", effort " + req.Output.Effort
+		}
+		if word, ok := strings.CutPrefix(text, "You said: count: "); ok {
+			text = counted(word, body)
 		}
 		if strings.HasSuffix(text, "which notes?") {
 			text = known(req.System)
