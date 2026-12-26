@@ -125,6 +125,58 @@ func TestNotesOfASession(t *testing.T) {
 			t.Errorf("%s: %q", what, text)
 		}
 	}
+	// After a summary the agent has what it got at its start, and not the news
+	// since; after a message that did not arrive nobody knows.
+	summary := func() {
+		a.opt.Agent.Emit("s", wire.Event{Kind: wire.Compacted, OK: true})
+	}
+	next := func(kind string) string {
+		t.Helper()
+		c := c
+		c.Type = kind
+		text, told, err := a.withNotes(t.Context(), c, &job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		told()
+		return text
+	}
+	notesServer(t, a, []wire.Note{{Kind: wire.Instructions, Text: "house rules", N: 1}})
+	c.Agent = ""
+	next(wire.User)
+	c.Agent = "talk"
+	notesServer(t, a, []wire.Note{{Kind: wire.Instructions, Text: "new rules", N: 4}})
+	next(wire.User)
+	a.opt.Agent.Emit("s", wire.Event{Kind: wire.Compacted, Text: "too little to summarise"})
+	if text := next(wire.User); text != "go" {
+		t.Errorf("no summary: %q", text)
+	}
+	for range 2 { // each summary takes the news away
+		summary()
+		if text := next(wire.Compact); text != "go" { // what a person says about a summary is no place for news
+			t.Errorf("asking for a summary: %q", text)
+		}
+		if text := next(wire.User); !strings.Contains(text, "- house rules\n") || !strings.Contains(text, "+ new rules\n") || strings.Contains(text, "propose_note") {
+			t.Errorf("after a summary: %q", text)
+		}
+	}
+	a.dropped("s", []string{"m"})
+	if text := next(wire.User); !strings.Contains(text, "new rules") || !strings.Contains(text, "propose_note") {
+		t.Errorf("after a message that waited: %q", text)
+	}
+	a.works.change("s", func(w *work) { w.First = nil }) // from before the app kept this
+	summary()
+	if text := next(wire.User); !strings.Contains(text, "new rules") || !strings.Contains(text, "propose_note") {
+		t.Errorf("after a summary, with an unknown start: %q", text)
+	}
+	c.Agent = "" // a conversation that begins has all of it, and keeps that
+	next(wire.User)
+	c.Agent = "talk"
+	summary()
+	if text := next(wire.User); text != "go" {
+		t.Errorf("nothing changed since the start: %q", text)
+	}
+	a.works.change("s", func(w *work) { w.First = nil })
 	// Notes that no session has any more do not stay on the disk.
 	for range 2 {
 		_, told, _ = a.withNotes(t.Context(), c, &job)

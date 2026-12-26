@@ -56,7 +56,12 @@ func (a *App) confirm(session, id string, begins bool) error {
 //
 // From here on the session goes by the account and model of this message. The
 // rules can have changed while it waited, so they are looked at once more.
-func (a *App) begins(session, id string) error {
+func (a *App) begins(session, id string) (err error) {
+	defer func() {
+		if err != nil {
+			a.untold(session)
+		}
+	}()
 	turn := a.held.get(session, id)
 	if turn != nil {
 		w := a.works.get(session)
@@ -98,6 +103,7 @@ func (a *App) refuse(session, id, why string) {
 // dropped asks the server once more for messages that waited for an agent that
 // went away. They come with the conversation as it is by then.
 func (a *App) dropped(session string, ids []string) {
+	a.untold(session)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, id := range ids {
