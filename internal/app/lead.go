@@ -320,7 +320,7 @@ func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 			return errors.New("this account may not push in that folder, so it may not merge there either")
 		}
 		f := rights.Around(list, got.Folder)
-		free = a.mayPush(w) == wire.Yes && f != nil && freeIn(f, w.Account) && mayMerge(list, w, got.Folder, q.Repo, wire.Yes)
+		free = a.mayPush(w) == wire.Yes && f != nil && rights.Free(f, w.Account) && mayMerge(list, w, got.Folder, q.Repo, wire.Yes)
 		if land = nil; a.hasAll(w) {
 			if free {
 				land = []string{kinds.Land + q.Repo}

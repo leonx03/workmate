@@ -113,7 +113,7 @@ func (a *App) Window(d Desktop) http.Handler {
 	}
 	mux.HandleFunc("GET /app/status", func(w http.ResponseWriter, r *http.Request) {
 		cfg := a.Config()
-		json.NewEncoder(w).Encode(map[string]any{"page": web.Page, "server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "desk": a.deskState(), "mode": known(cfg.Mode), "chosen": cfg.Chosen, "folders": cfg.Folders, "sandbox": a.sandboxState(), "vpn": a.vpnState(), "repos": a.repoState(), "sends": a.sendState(), "git": a.withGit(),
+		json.NewEncoder(w).Encode(map[string]any{"page": web.Page, "server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "desk": a.deskState(), "mode": known(cfg.Mode), "chosen": cfg.Chosen, "direct": opens(cfg.Mode, cfg.Direct), "opening": a.opening(), "folders": cfg.Folders, "sandbox": a.sandboxState(), "vpn": a.vpnState(), "repos": a.repoState(), "sends": a.sendState(), "git": a.withGit(),
 			"link": a.LinkState(), "working": a.working(), "problem": a.LinkProblem(), "login": d.LoginURL() != "", "accounts": a.accounts(), "starts": a.starts(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())})
 	})
 	mux.HandleFunc("POST /app/accounts", func(w http.ResponseWriter, r *http.Request) {
@@ -207,12 +207,15 @@ func (a *App) Window(d Desktop) http.Handler {
 		fail(w, a.SetServer(q.Name))
 	})
 	mux.HandleFunc("POST /app/mode", func(w http.ResponseWriter, r *http.Request) {
-		var q struct{ Mode string }
-		if json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q) != nil {
+		var q struct {
+			Mode   string
+			Direct *Opening // Ask first gives direct work too, and what the person saw of that
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&q) != nil {
 			http.Error(w, "unreadable request", http.StatusBadRequest)
 			return
 		}
-		fail(w, a.SetMode(q.Mode))
+		fail(w, a.SetMode(q.Mode, q.Direct))
 	})
 	mux.HandleFunc("POST /app/far", func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ On bool }

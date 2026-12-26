@@ -19,6 +19,7 @@ import (
 type Setting struct {
 	Mode     string
 	Chosen   bool                   // a person confirmed it
+	Direct   bool                   // under Ask first also directly on the computer, which only a person turns on where it was not so
 	Desk     bool                   // the switch of the desktop, which only a person turns
 	Accounts map[string]bool        // all of them, and whether it is an own model
 	Wide     func(path string) bool // whether a folder holds a home folder or a whole disk
@@ -171,6 +172,50 @@ func GoesOn(f *wire.Folder, account string) bool {
 	return slices.Contains(f.Always[account], kinds.Auto) && !asks(f, account)
 }
 
+// Free reports whether commands of an account go on in a folder without a question:
+// auto mode, and a yes for each right. Directly on the computer that only counts
+// where direct work is on.
+func Free(f *wire.Folder, account string) bool {
+	r := Of(f, account)
+	return GoesOn(f, account) && r.Run == wire.Yes && r.Write == wire.Yes
+}
+
+// Onward is a folder with the accounts whose commands directly on the computer go
+// on there without a question.
+type Onward struct {
+	Folder   string   `json:"folder"`
+	Accounts []string `json:"accounts"`
+}
+
+// Goes gives all of those in a list, for a person to see before they choose.
+func Goes(list []wire.Folder, accounts []string) []Onward {
+	out := []Onward{}
+	for i := range list {
+		f, x := &list[i], Onward{Folder: list[i].Path}
+		for _, id := range accounts {
+			if f.Direct && Ever(f, id) && Free(f, id) {
+				x.Accounts = append(x.Accounts, id)
+			}
+		}
+		if len(x.Accounts) > 0 {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// Unopened gives a list without direct work where only a setting that is
+// gone gave it: an older app does not keep that one. Nobody gets more by that.
+func Unopened(list []wire.Folder) []wire.Folder {
+	list = Clone(list)
+	for i := range list {
+		if f := &list[i]; f.Direct && RuleOf(list, f, "", wire.Place) == nil {
+			f.Sandbox, f.Direct = true, false
+		}
+	}
+	return list
+}
+
 // says is what the setting gives where nobody set anything. A setting that is
 // not known counts as asking first.
 func (s Setting) says(f *wire.Folder, what string) string {
@@ -209,7 +254,7 @@ func (s Setting) place(list []wire.Folder, f *wire.Folder) (sandbox, direct, aro
 	if up := source(list, f, "", wire.Place); up != nil {
 		return Marked(up, "", wire.Sandbox), Marked(up, "", wire.Direct), true
 	}
-	return true, s.Mode == wire.ModeAuto, false
+	return true, s.Mode == wire.ModeAuto || s.Mode == wire.ModeAsk && s.Direct, false
 }
 
 // Fill gives a list with everything filled in that nobody set. Until a person
