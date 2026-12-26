@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -71,10 +72,16 @@ func (c *Client) rest(ctx context.Context, method, path string, in, out any) err
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		var why struct{ Message string }
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+		var why struct {
+			Message string
+			Errors  []struct{ Message string }
+		}
 		json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&why)
-		return fmt.Errorf("GitHub: %s %s", resp.Status, why.Message)
+		for _, e := range why.Errors {
+			why.Message = strings.TrimSpace(why.Message + " " + e.Message)
+		}
+		return &Refused{resp.StatusCode, resp.Status, why.Message}
 	}
 	return json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(out)
 }
