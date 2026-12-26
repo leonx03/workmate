@@ -452,7 +452,7 @@ func (s *Server) forStarted(me wire.Session, l *link, folder, where, kind, model
 			}
 		}
 	default:
-		acc, chosen, err = s.account(l, folder, where, auto+kind, model, "")
+		acc, chosen, err = s.account(l, folder, where, s.setFor(l, folder, where, kind, model), model, "")
 	}
 	if acc == nil && err == nil {
 		err = errors.New("no account that may work in that folder can use this model there now")
