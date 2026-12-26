@@ -414,6 +414,8 @@ const posts = async (p, url, act, no) => {
   const [r] = await Promise.all([p.evaluate(([url, no]) => new Promise(done => { const real = fetch; window.fetch = async (u, o) => { if (u === url && o?.method === 'POST') { window.fetch = real; done(o.body); if (no) return new Response('not now', {status: 409}) } return real(u, o) } }), [url, no]), act()]);
   return JSON.parse(r);
 };
+// picks presses an account in the list of models, as a person does for one session.
+const picks = async (p, name) => { await press(/ ▾$/)(p); const d = p.getByRole('dialog'); await d.getByRole('button', {name: new RegExp('^' + name)}).click(); await d.getByRole('button', {name: 'Close'}).click(); await modelNow(p, name) };
 const modelNow = async (p, want) => { const got = await p.locator('.pick .mdl').first().innerText(); if (!got.includes(want)) throw new Error(`it begins with ${got}, not with ${want}`) };
 const newIn = path => 'new/' + encodeURIComponent(path), leadOf = path => 'c/' + encodeURIComponent(path);
 // Where a new session works: the one box, and nothing if the page waits for a choice.
@@ -1337,6 +1339,14 @@ const states = {
     await p.evaluate(at => { location.hash = '#' + at }, newIn(shop)); await begin(p).waitFor(); await modelNow(p, 'agents');
     if (await p.evaluate(() => Object.keys(localStorage).some(k => k.startsWith('seat/')) || 'account' in JSON.parse(localStorage.getItem('pick')))) throw new Error('the page keeps the account');
   }},
+  // News draws the page again, and what the person picked stays: for this page, and not for the next one.
+  'new-seat-redrawn': {at: newIn(shop), data: set(seat('agents')), act: async p => {
+    await picks(p, 'personal'); await drawn(p); await modelNow(p, 'Opus 5.6 · medium · personal'); await ticks(p); await drawn(p); await modelNow(p, 'personal'); await ticks(p);
+    const to = label => p.getByRole('combobox', {name: 'Folder', exact: true}).selectOption({label}); await to('work / private / notes'); await drawn(p); await to('work / clients / webshop'); await drawn(p); await modelNow(p, 'personal');
+    await p.evaluate(() => go('settings')); await p.getByRole('heading', {name: 'Linked devices'}).waitFor(); await p.evaluate(at => go(at), newIn(shop)); await begin(p).waitFor(); await modelNow(p, 'agents');
+    await picks(p, 'personal'); await drawn(p); await modelNow(p, 'personal');
+  }},
+  'lead-seat-redrawn': {at: leadOf(shop), data: set(seat('agents')), act: async p => { await picks(p, 'personal'); await drawn(p); await modelNow(p, 'personal'); await ticks(p); await drawn(p); await modelNow(p, 'personal') }},
   'lead-seat': {at: leadOf(shop), data: set(seat('agents'), {}, change('a2', {limits: limits(0, 100)})), act: async p => { await modelNow(p, 'Opus 5.6 · medium · agents'); await p.getByText('It stays the chosen one').waitFor() }},
   'new-place-vpn': {at: newIn(shop), data: vpn, act: spot('direct', [VPNNOT], [VPNIN])},
   'new-place-vpn-sandbox': {at: newIn(shop), data: vpn, act: spot('sandbox', [VPNIN], [VPNNOT], ticks)},

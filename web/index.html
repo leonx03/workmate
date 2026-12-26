@@ -1865,9 +1865,10 @@ function seatList(c, now, first, set) {
 }
 // first(kind, model) gives the account to begin with, until the person presses
 // one. With an effort that is fixed, only the model is there to choose. Without
-// seats no account shows. Held is for a session that has its account already.
-function picker(c, now, changed, first, {fixed, noSeats, held} = {}) {
-  let hand = !!held, mine = null; // whether a person chose the account, and what they chose here
+// seats no account shows. Held is for a session that has its account already, and
+// picked is what the person chose before the page was drawn again.
+function picker(c, now, changed, first, {fixed, noSeats, held, picked} = {}) {
+  let hand = !!held, mine = picked || null; // whether a person chose the account, and what they chose here
   let cur = {account: '', model: '', effort: ''};
   const open = el('button', {class: 'b mdl', 'aria-haspopup': 'dialog', onclick: () => show()});
   const list = el('dialog', {'aria-label': 'Choose a model', onclick: e => e.target === list && list.close()});
@@ -1918,6 +1919,7 @@ function picker(c, now, changed, first, {fixed, noSeats, held} = {}) {
   };
   box.now = () => ({...cur});
   box.byHand = () => hand;
+  box.picked = () => mine;
   // again looks once more which account it is, when the place changed.
   box.again = () => {
     const was = cur.account, kind = kindOf(c, was);
@@ -1931,7 +1933,7 @@ function picker(c, now, changed, first, {fixed, noSeats, held} = {}) {
     if (!mine || !cur.model) { hand = false; set(begin) }
   };
   box.fill = (to, now) => { c = to; if (held && !box.touched) hand = true; if (!list.open) set(now.auto ? {...now, account: auto(kindOf(c, now.account))} : now) };
-  box.fill(c, now);
+  if (mine) box.move(c, now); else box.fill(c, now);
   return box;
 }
 function pick(box) { const p = box.now(); if (!p.model) throw new Error('Choose a model first.'); return p }
@@ -1972,8 +1974,8 @@ function modelOf(c, x, first) {
   const account = !x.kind ? '' : x.kind === 'own' && x.account ? ofKind(c, 'own').find(a => a.name === x.account)?.id : first(x.kind, x.model);
   return account && modelsOf(c, account).some(m => m.id === x.model) ? {account, model: x.model, effort: x.effort || ''} : null;
 }
-// What the person chose on the page of a new session: the computer, the folder and
-// the place. It stays while that page is open and counts for one session.
+// What the person chose on the page of a new session: the computer, the folder,
+// the place, and the model with its account. It stays while that page is open and counts for one session.
 let fresh = {};
 // spotOf says where a new session works: where the person chose, where the folder
 // begins, or else directly on the computer. A place that is not allowed is told,
@@ -2009,7 +2011,7 @@ function sandboxAhead(line) {
 // spotBox is that on the page: one box, normally off, and what there is to say.
 function spotBox(at, account, changed) {
   const mark = el('i', {'aria-hidden': 'true'}), small = el('small'), says = el('div', {class: 'spot'});
-  const take = to => { const [c, f] = at(); fresh = {c: c.id, f, to}; box.show(); opt.focus() };
+  const take = to => { const [c, f] = at(); fresh = {...fresh, c: c.id, f, to}; box.show(); opt.focus() };
   const opt = el('button', {class: 'opt', onclick: () => take(box.place === 'sandbox' ? 'direct' : 'sandbox')}, mark, el('b', {}, 'Work in the sandbox'), small);
   const box = el('div', {class: 'spot'}, opt, says);
   box.show = () => {
@@ -2075,9 +2077,9 @@ function openNew() {
       ...others.filter(x => x !== a).map(x => el('div', {class: 'other'}, el('b', {class: 'sm'}, x.name), ...modelLine(x))));
   };
   const spot = spotBox(() => [place()?.c, place()?.f], () => who.now().account, () => { if (who.again()) return spot.show(); showUsage(); send.disabled = !spot.place; files.draw() });
-  const who = picker(here(), begin(), () => { filled.add(who); showUsage(); showHint(); spot.show() }, first);
+  const who = picker(here(), begin(), () => { fresh.picked = who.picked(); filled.add(who); showUsage(); showHint(); spot.show() }, first, {picked: fresh.picked});
   const files = bag('new', text, () => seeing(here(), who), () => spot.place === 'direct');
-  where.onchange = () => { fresh = {c: place().c.id, f: place().f}; who.move(here(), begin()); showUsage(); showSpots(); showStart() };
+  where.onchange = () => { fresh = {c: place().c.id, f: place().f, picked: fresh.picked}; who.move(here(), begin()); showUsage(); showSpots(); showStart() };
   const send = el('button', {class: 'b main', onclick: () => attempt(async () => {
     const p = place();
     const r = await files.send(ids => call('POST', '/api/sessions', {computer: p.c.id, folder: p.f, place: spot.place, role: role.value, ...pick(who), text: text.value, files: ids}));
@@ -2105,8 +2107,8 @@ function openLead() {
   if (fresh.f === path && all.some(c => c.id === fresh.c)) on.value = fresh.c;
   const first = (kind, model) => seatFor(computer(on.value), path, spot.place, kind, model), begin = () => usual(here(), load('pick', {}), first), known = el('div', {});
   const spot = spotBox(() => [computer(on.value), path], () => who.now().account, () => { if (who.again()) return spot.show(); known.replaceChildren(seatLine(computer(on.value), path, spot.place, who)); send.disabled = !spot.place; files.draw() });
-  const who = picker(here(), begin(), () => { filled.add(who); spot.show() }, first, {fixed: STEADY});
-  on.onchange = () => { fresh = {c: on.value, f: path}; who.move(here(), begin()); spot.show() };
+  const who = picker(here(), begin(), () => { fresh.picked = who.picked(); filled.add(who); spot.show() }, first, {fixed: STEADY, picked: fresh.picked});
+  on.onchange = () => { fresh = {c: on.value, f: path, picked: fresh.picked}; who.move(here(), begin()); spot.show() };
   on.hidden = all.length < 2;
   const text = el('textarea', {rows: 1, placeholder: 'Message', 'aria-label': 'Message'}), hints = suggest(text, () => skillsIn(computer(on.value), path));
   const grow = () => { text.style.height = '44px'; text.style.height = Math.min(text.scrollHeight, 200) + 'px' };
