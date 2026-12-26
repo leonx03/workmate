@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"net/url"
+	"reflect"
 	"testing"
 
 	"github.com/leonx03/workmate/internal/rights"
@@ -62,6 +63,31 @@ func TestLookingOnTheDiskOfAComputer(t *testing.T) {
 		t.Errorf("a problem on the disk: %d", got)
 	}
 	<-answered
+
+	// What a folder has to do with GitHub goes along if the page asks for it, and
+	// nothing else that somebody puts there. An older app does not tell it.
+	for _, c := range []struct {
+		ask, text string
+		about     *wire.About
+	}{{"", "", nil}, {"&about=github", wire.AskGitHub, &wire.About{Git: true, Repos: []string{"example/site"}}}, {"&about=unsent", wire.AskUnsent, &wire.About{Git: true, Only: &wire.Only{Files: 2}}}, {"&about=else", "", nil}, {"&about=github", wire.AskGitHub, nil}} {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			x := command(t, cmds)
+			if x.Type != wire.Look || x.Text != c.text {
+				t.Errorf("%q: %+v", c.ask, x)
+			}
+			n.do("pc", "key", "POST", "/api/app/looked", wire.Looked{ID: x.ID, Folders: []wire.Entry{}, About: c.about})
+		}()
+		resp := n.request(t.Context(), "phone", "", "GET", at(`D:\Work`)+c.ask, nil)
+		var got wire.Looked
+		json.NewDecoder(resp.Body).Decode(&got)
+		resp.Body.Close()
+		<-done
+		if resp.StatusCode != 200 || !reflect.DeepEqual(got.About, c.about) {
+			t.Errorf("%q: %s %+v", c.ask, resp.Status, got.About)
+		}
+	}
 
 	// A session starts with the rules of the nearest folder around it.
 	start := func(folder, account string) int {

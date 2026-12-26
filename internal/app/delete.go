@@ -322,10 +322,11 @@ func (a *App) PutBack(id string) (Deleted, error) {
 		return x, err
 	}
 	cfg := a.Config()
-	now := rights.Clone(cfg.Folders)
+	now, s := rights.Clone(cfg.Folders), a.setting()
+	local := rights.Local(now, x.Path) // unlinked in the meantime, so what is in it too
 	for _, f := range rights.Clone(x.Rules) {
 		if rights.Find(now, f.Path) == nil {
-			f.Root = false
+			f.Root, f.Local = false, f.Local || local
 			a.known(&f)
 			now = append(now, f)
 		}
@@ -333,7 +334,10 @@ func (a *App) PutBack(id string) (Deleted, error) {
 	if f := rights.Find(now, x.Of); f != nil && !f.Local && !slices.ContainsFunc(f.Repos, func(r string) bool { return strings.EqualFold(r, x.Repo) }) {
 		f.Repos = append(f.Repos, x.Repo)
 	}
-	now = rights.Fill(now, a.setting())
+	now = rights.Fill(now, s)
+	if f := rights.Find(now, x.Of); x.Repo != "" && (f == nil || !hasRepo(f, x.Repo)) {
+		now = rights.Shut(now, x.Path, s) // a clone that is not linked any more
+	}
 	return x, a.replace(cfg.Name, "", now, append([]string{x.Path + ": put back"}, rights.Describe(cfg.Folders, now, a.accountName)...))
 }
 
@@ -367,25 +371,29 @@ func (a *App) RemoveDeleted(id string) error {
 	return a.letGo(x)
 }
 
-// About is what the page of a folder shows of it.
-type About struct {
-	Git   bool     `json:"git"`             // a repository itself
-	In    bool     `json:"in,omitempty"`    // a part of one
-	Repos []string `json:"repos,omitempty"` // where that is on GitHub
-	Empty bool     `json:"empty,omitempty"`
-}
-
-func (a *App) About(ctx context.Context, path string) (out About, err error) {
+// About tells the page of a folder what that has to do with GitHub, and with
+// only also which work is nowhere else.
+func (a *App) About(ctx context.Context, path string, only bool) (out wire.About, err error) {
 	if err = a.workable(path); err != nil {
 		return out, err
 	}
 	out.Git = hasGit(path)
-	out.In = !out.Git && a.inRepo(path)
+	if top := a.repoAround(path); top != "" && !out.Git {
+		out.In, out.Top = true, top
+	}
 	if out.Git || out.In {
-		out.Repos, _ = git.GitHub(ctx, path)
+		out.Repos, out.Elsewhere, out.Unsent = git.Linked(ctx, path)
+		if only {
+			x, err := git.OnlyHere(ctx, path)
+			if err != nil {
+				x = wire.Only{Problem: "Workmate could not see whether everything in it is on GitHub"}
+			}
+			out.Only = &x
+		}
 	}
 	list, err := os.ReadDir(path)
 	out.Empty = err == nil && !slices.ContainsFunc(list, func(e os.DirEntry) bool { return e.Name() != git.Dir })
+	out.Holds = !out.Git && !out.In && slices.ContainsFunc(list, func(e os.DirEntry) bool { return e.IsDir() && isRepo(filepath.Join(path, e.Name())) })
 	return out, nil
 }
 
@@ -409,7 +417,7 @@ func (a *App) NewFolder(ctx context.Context, in, name string) (string, error) {
 
 // BeginGit does the same for an empty folder that is there already.
 func (a *App) BeginGit(ctx context.Context, path string) error {
-	x, err := a.About(ctx, path)
+	x, err := a.About(ctx, path, false)
 	if err != nil {
 		return err
 	}
@@ -440,6 +448,10 @@ func (a *App) ChangeHere(c wire.Change) error {
 			return err
 		}
 		changes = slices.Insert(changes, 0, wire.Change{Folder: c.Folder, What: wire.Link, To: wire.Yes})
+	}
+	// Whoever links a repository to an unlinked folder without any, links that.
+	if f := rights.Around(list, c.Folder); c.What == wire.Repo && c.To == wire.Yes && f != nil && f.Local && (f.Path != c.Folder || len(f.Repos) == 0) {
+		changes = slices.Insert(changes, len(changes)-1, wire.Change{Folder: c.Folder, What: wire.Local, To: wire.No})
 	}
 	return a.Change(a.Config().Name, true, true, changes...)
 }

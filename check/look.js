@@ -355,7 +355,7 @@ const mixed = f => { f.set = {a1: ['net', 'push', 'auto'], a2: ['push', 'account
 const asked = (says, clicks) => async p => {
   const said = [], sent = []; p.on('dialog', d => { said.push(d.message()); return d.accept() });
   await p.exposeFunction('sent', (at, body) => { sent.push(at + ' ' + body) });
-  await p.evaluate(() => { const real = fetch; window.fetch = async (url, o) => { if (o?.method === 'POST' && /^\/app\/(mode|folder\/change)$/.test(url)) await window.sent(url, o.body); return real(url, o) } });
+  await p.evaluate(() => { const real = fetch; window.fetch = async (url, o) => { if (o?.method === 'POST' && /^\/(app\/(mode|folder\/change|folder\/git)|api\/folders)$/.test(url)) await window.sent(url, o.body); return real(url, o) } });
   for (const [name, want] of clicks) { await p.getByRole('button', {name, exact: true}).filter({visible: true}).first().click(); await p.waitForTimeout(150); if (sent.at(-1) !== want) throw new Error('sent: ' + sent) }
   if (said.length !== says.length || says.some((t, i) => !said[i].includes(t))) throw new Error('it asks: ' + JSON.stringify(said));
 };
@@ -417,6 +417,43 @@ const vpn = d => { d.state.computers[0].vpn = true };
 const bin = text => async p => { await p.getByRole('button', {name: / this folder$/}).click(); await p.getByRole('dialog').getByText(text).first().waitFor() };
 const lots = {files: 48211, bytes: 2.4e9, more: true, rules: 2, sessions: ['s1', 's2', 's3'], unsafe: [{path: shop, changed: 3, commits: 12}, {path: deep, commits: 1, alone: true}, {path: deep + '\\other', problem: 'Workmate could not see whether everything in it is on GitHub'}]};
 const toGitHub = p => p.getByRole('heading', {name: 'GitHub'}).evaluate(e => e.scrollIntoView());
+const LONG = 'example/a-repository-with-a-name-that-is-really-too-long-for-a-phone', itself = {git: true, repos: [LONG]};
+const about = x => d => { d.folder = x }, lists = d => new Set([d.app.folders, d.state.computers[0].rights]), shut = i => d => { for (const l of lists(d)) l[i] = {...l[i], local: true} };
+const heldBack = name => d => { for (const l of lists(d)) l.push({...l[1], path: shop + '\\' + name, repos: undefined, local: true}) };
+// hub waits for what the part GitHub says, and looks for buttons that may not be there.
+const hub = (says, not = []) => async p => {
+  for (const t of says) await p.getByText(t).first().waitFor();
+  const part = p.locator('h1:text-is("GitHub") + .in');
+  for (const name of not) if (await part.getByRole('button', {name, exact: true}).count()) throw new Error('it has a button ' + name);
+  await toGitHub(p);
+};
+const stoppedOpen = async p => { await p.locator('summary', {hasText: 'What is stopped'}).click(); await p.getByText('that is no wall').waitFor(); await toGitHub(p) };
+const sureOf = p => p.locator('.step.gh').getByRole('button', {name: 'Unlink', exact: true});
+const stepOf = (name, says) => async p => {
+  await p.locator('h1:text-is("GitHub") + .in').getByRole('button', {name, exact: true}).click();
+  for (const t of says) await p.locator('.step.gh').getByText(t).first().waitFor();
+  await p.locator('.step.gh').evaluate(e => e.scrollIntoView({block: 'center'}));
+};
+// sends presses Unlink, after the picture is as it has to be: the step stays if the answer is no.
+const sends = async (p, want) => {
+  await p.evaluate(() => { const real = fetch; window.fetch = async (url, o) => /^\/(app\/folder\/change|api\/folders)$/.test(url) && o?.method === 'POST' ? (window.sentOne = o.body, new Response('not now', {status: 409})) : real(url, o) });
+  await sureOf(p).click(); await p.waitForFunction(() => window.sentOne);
+  const {computer, ...got} = JSON.parse(await p.evaluate(() => window.sentOne));
+  if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error('sent: ' + JSON.stringify(got));
+};
+const unsent = d => {
+  about(itself)(d);
+  d.only = {files: 4, more: 47, branches: [['workmate/a-branch-with-a-name-that-is-really-too-long-for-one-line', 31], ['main', 2], ['workmate/order-button', 1]].map(([name, commits]) => ({name, commits}))};
+  const [s1, , , , s5] = d.state.sessions;
+  s5.place = 'sandbox'; s5.prs = [{repo: LONG, number: 12, state: 'draft', title: 'Sort the notes by the day on which they were written'}, {repo: LONG, number: 8, state: 'merged', title: 'Done'}];
+  d.state.sessions.push({...s5, id: 's8', place: 'direct', title: s1.title, prs: s5.prs});
+};
+// Folders inside with rules of their own, one of them unlinked already.
+const inside = d => {
+  about(itself)(d);
+  for (const l of lists(d)) l.push({...l[2], path: notes + '\\drafts'}, {...l[2], path: notes + '\\a-folder-with-a-name-that-is-really-too-long\\and-one-in-it'}, {...l[2], path: notes + '\\closed-already', local: true});
+  d.state.sessions.push({...d.state.sessions[0], id: 's8', place: 'direct', folder: notes + '\\drafts', title: 'Sort the drafts'});
+};
 // The shop is not linked any more, and neither is the folder around it.
 const unlinked = d => {
   const c = d.state.computers[0]; c.folders = c.linked = [notes]; c.rights = [rights[2]]; d.app.folders = c.rights;
@@ -1193,8 +1230,8 @@ const states = {
   'new-in-folder': {at: 'new/' + encodeURIComponent(root + '\\school')},
   'new-folder': {at: 'new/' + encodeURIComponent(shop), act: async p => { await press('New folder')(p); await p.getByLabel('Name of the new folder').fill('a-new-one') }},
   'new-folder-github': {at: 'new/' + encodeURIComponent(shop), on: 'window', act: async p => {
-    await press('New folder')(p); await p.getByLabel('What the new folder is for').selectOption('github'); await p.getByLabel('Name of the new folder').fill('school');
-    if (await p.getByLabel('What the new folder is for').locator('option').count() !== 3) throw new Error('a choice is missing');
+    await press('New folder')(p); await p.getByLabel('GitHub', {exact: true}).selectOption('github'); await p.getByLabel('Name of the new folder').fill('school');
+    if (await p.getByLabel('GitHub', {exact: true}).locator('option').count() !== 2) throw new Error('a choice is missing');
   }},
   'new-automatic': {at: 'new/' + encodeURIComponent(shop), act: async p => { await press(/ ▾$/)(p); await p.getByRole('dialog').getByText('Takes the account with the most of its week left.').waitFor() }},
   'new-needs-sign-in': {at: 'new', pick: {account: 'a2', model: 'm1', effort: 'high'}},
@@ -1238,16 +1275,41 @@ const states = {
   'folder': {at: at(shop), data: starts(own)},
   'folder-rules': {at: at(shop), data: starts(own), act: p => p.getByRole('heading', {name: 'Rules'}).evaluate(e => e.scrollIntoView())},
   'folder-notes': {at: at(shop), data: d => { starts(own)(d); d.state.notes[2].folder = 'work/clients/webshop' }, act: to('See all')},
-  // GitHub or not, and deleting a folder.
-  'folder-github': {at: at(shop), act: toGitHub},
-  'folder-github-follows': {at: at(root + '\\school'), data: d => { d.folder = {git: false, empty: true} }, act: toGitHub},
-  'folder-github-from-above': {at: at(deep), data: d => { d.folder = {git: false} }, act: toGitHub},
-  'folder-github-looking': {at: at(root + '\\school'), on: 'window', data: d => { d.folder = 'wait' }, act: toGitHub},
-  'folder-github-choose': {at: at(root + '\\school'), on: 'window', act: async p => { await press('Add a repository')(p); await p.locator('.repos input').waitFor(); await toGitHub(p) }},
-  'folder-github-itself': {at: at(notes), on: 'window', data: d => { d.folder = {git: true, repos: ['example/a-repository-with-a-name-that-is-really-too-long-for-a-phone']} }, act: async p => { await p.getByText('On GitHub: ').waitFor(); await toGitHub(p) }},
-  'folder-local': {at: at(notes), data: d => { d.app.folders[2].local = d.state.computers[0].rights[2].local = true; d.folder = {git: true} }, act: toGitHub},
-  'folder-local-empty': {at: at(notes), on: 'window', data: d => { d.app.folders[2].local = true; d.folder = {git: false, empty: true} }, act: async p => { await p.getByRole('button', {name: 'Begin with git here'}).waitFor(); await toGitHub(p) }},
-  'folder-local-repo': {at: at(shop), data: d => { for (const l of [d.app.folders, d.state.computers[0].rights]) l.push({...l[1], path: shop + '\\webshop', repos: undefined, local: true}) }, act: toGitHub},
+  // What a folder is linked to at GitHub: each row of the table in the plan.
+  'folder-github': {both: true, at: at(shop), data: d => { for (const l of lists(d)) l[1] = {...l[1], repos: [...l[1].repos, 'example/florist']}; heldBack('florist')(d) }, act: toGitHub},
+  'folder-github-none': {both: true, at: at(notes), act: hub(['Not linked to GitHub', 'The work is only on '])},
+  'folder-github-empty': {at: at(notes), data: about({git: false, empty: true}), on: 'window', act: async p => { await hub(['With git each gets a copy'])(p); await asked([], [['Begin with git here', '/app/folder/git ' + JSON.stringify({path: notes})]])(p); await toGitHub(p) }},
+  'folder-github-no-remote': {at: at(notes), data: about({git: true}), act: hub(['Not linked to GitHub', 'The work is only on '], ['Link a repository', 'Unlink', 'Link again'])},
+  'folder-github-itself': {both: true, at: at(notes), data: about(itself), act: hub([LONG, 'Sessions can push and make pull requests'], ['Link again', 'Link a repository'])},
+  'folder-github-elsewhere': {at: at(notes), data: about({git: true, elsewhere: 'https://git.example.com/a-team-with-a-long-name/a-repository-with-a-name-that-is-really-too-long'}), act: hub(['Linked, but not to GitHub.'], ['Open on GitHub'])},
+  'folder-github-elsewhere-unlinked': {at: at(notes), data: d => { about({git: true, elsewhere: 'git.example.com:example/web'})(d); shut(2)(d) }, act: hub(['Not linked to GitHub', 'Was linked to git.example.com:example/web.'])},
+  'folder-github-unlinked': {both: true, at: at(notes), data: d => { about(itself)(d); shut(2)(d) }, act: async p => { await hub(['Nothing can be pushed from here, also not by an earlier yes.', 'Was linked to ' + LONG], ['Unlink'])(p); await stoppedOpen(p) }},
+  'folder-github-again': {at: at(notes), on: 'window', data: d => { about(itself)(d); shut(2)(d) }, act: async p => { await hub(['Was linked to'])(p); await asked([], [['Link again', '/app/folder/change ' + JSON.stringify({folder: notes, account: '', what: 'local', to: 'no'})]])(p); await toGitHub(p) }},
+  'folder-github-all-unlinked': {at: at(shop), data: shut(1), act: hub(['Not linked to GitHub', 'Was linked to example/webshop, '], ['Link a repository'])},
+  'folder-github-unlinked-empty': {at: at(notes), data: d => { about({git: false, empty: true})(d); shut(2)(d) }, act: hub(['Not linked to GitHub'], ['Link again'])},
+  'folder-github-unlinked-holds': {at: at(notes), on: 'window', data: d => { about({git: false, holds: true})(d); shut(2)(d) }, act: async p => { await hub(['Not linked to GitHub'], ['Link a repository'])(p); await p.getByRole('button', {name: 'Link again'}).waitFor() }},
+  'folder-github-unlinked-above': {at: at(root + '\\school'), data: shut(0), act: hub(['Not linked to GitHub', 'This comes from work.'])},
+  'folder-github-holds': {at: at(root), data: about({git: false, holds: true}), act: hub(['each say on their own page'])},
+  'folder-github-from-above': {both: true, at: at(deep), act: hub(['Linked in webshop. Sessions here get those too.'], ['Link again'])},
+  'folder-github-part': {at: at(deep), data: about({git: false, in: true, top: shop + '\\webshop', repos: ['example/webshop']}), act: hub(['example/webshop', 'This folder is a part of webshop, which is linked.'], ['Link a repository'])},
+  'folder-github-part-none': {at: at(deep), data: about({git: false, in: true, top: shop + '\\book'}), act: hub(['Not linked to GitHub', 'a part of the repository book.'], ['Link a repository', 'Unlink only this folder'])},
+  'folder-github-looking': {at: at(root + '\\school'), data: about('wait'), act: hub(['Looking…'])},
+  'folder-github-no-sign-in': {at: at(notes), on: 'window', data: d => { d.app.github = false }, act: async p => { await hub(['gh auth login'])(p); if (await p.getByRole('button', {name: 'Link a repository'}).isEnabled()) throw new Error('it can link without a sign-in'); await press('Look again')(p); await toGitHub(p) }},
+  'folder-github-older-app': {at: at(notes), on: 'phone', data: about('old'), act: hub(['desktop does not tell whether the folder is one itself.', 'You link one in the Workmate window on desktop.'])},
+  'folder-github-may-not': {at: at(notes), on: 'phone', data: d => { d.me.mayApprove = false; about(itself)(d) }, act: hub([LONG, 'You unlink it in the Workmate window'], ['Unlink', 'Open on GitHub'].slice(0, 1))},
+  'folder-github-choose': {at: at(root + '\\school'), on: 'window', act: async p => { await press('Link a repository')(p); await p.locator('.repos input').waitFor(); await toGitHub(p) }},
+  'folder-github-choose-unlinked': {at: at(notes), on: 'window', data: shut(2), act: async p => { await press('Link a repository')(p); await p.getByText('The folder itself is linked again too').waitFor(); await toGitHub(p) }},
+  // The step that unlinks: what is only here, open pull requests, and who is at work.
+  'folder-unlink-looking': {at: at(notes), data: d => { about(itself)(d); d.only = 'wait' }, act: async p => { await stepOf('Unlink', ['Looking what is not on GitHub yet…'])(p); if (await sureOf(p).isEnabled()) throw new Error('it unlinks before it shows what is only here') }},
+  'folder-unlink-clean': {at: at(notes), data: about(itself), act: async p => { await stepOf('Unlink', ['All of it is on GitHub'])(p); await sends(p, {folder: notes, what: 'local', to: 'yes'}) }},
+  'folder-unlink-cancel': {at: at(notes), data: about(itself), act: async p => { await stepOf('Unlink', ['All of it is on GitHub'])(p); await press('Cancel')(p); await p.locator('.step.gh').waitFor({state: 'detached'}); await toGitHub(p) }},
+  'folder-unlink-problem': {at: at(notes), data: d => { about(itself)(d); d.only = {problem: 'Workmate could not see whether everything in it is on GitHub'} }, act: async p => { await stepOf('Unlink', ['Workmate could not see whether'])(p); if (!await sureOf(p).isEnabled()) throw new Error('it cannot be unlinked any more') }},
+  'folder-unlink-full': {both: true, at: at(notes), width: 1100, height: 950, data: unsent, act: stepOf('Unlink', ['Not on GitHub yet', 'And 47 branches more.', 'Files that are in no commit', 'Open pull requests', '#12', 'At work now', 'goes on', 'stops'])},
+  'folder-unlink-one': {at: at(shop), data: d => { d.only = {branches: [{name: 'main', commits: 1}]} }, act: async p => { await stepOf('Unlink example/webshop', ['Unlink example/webshop?', 'Its folder stays', '1 commit', '#14', 'Look at the slow start page'])(p); await sends(p, {folder: shop, what: 'repo', to: 'no', repo: 'example/webshop'}) }},
+  'folder-unlink-only-this': {at: at(deep), on: 'window', data: d => { for (const s of d.state.sessions) if (s.id === 's4') s.state = 'running' }, act: async p => { await stepOf('Unlink only this folder', ['Unlink only a-folder-with', 'This folder gets rules of its own.', 'Update the packages'])(p); await sends(p, {folder: deep, what: 'local', to: 'yes'}) }},
+  'folder-unlink-inside': {both: true, at: at(notes), width: 1100, height: 950, data: inside, act: async p => { await stepOf('Unlink', ['Unlinked with it', 'drafts', 'they stay unlinked', 'Sort the drafts'])(p); if (await p.locator('.step.gh').getByText('closed-already').count()) throw new Error('it names one that is unlinked already') }},
+  'folder-unlink-one-inside': {at: at(shop), data: d => { d.only = {}; for (const l of lists(d)) for (let i = 1; i < 9; i++) l.push({...l[2], path: shop + '\\webshop\\docs-' + i}) }, act: stepOf('Unlink example/webshop', ['Unlinked with it', 'docs-1', 'docs-8'])},
+  'folder-unlink-lost': {at: at(notes), on: 'window', data: d => { lost()(d); about(itself)(d) }, act: async p => { await stepOf('Unlink', ['All of it is on GitHub'])(p); await sends(p, {folder: notes, what: 'local', to: 'yes'}) }},
   'folder-delete-place': {at: at(deep), act: to('Delete')},
   'folder-delete': {at: at(root + '\\school'), on: 'window', data: d => { d.contents = {files: 12, bytes: 34000} }, act: bin('What goes away')},
   'folder-delete-looking': {at: at(root + '\\school'), on: 'window', data: d => { d.contents = 'busy' }, act: bin('Looking at')},
@@ -1422,8 +1484,8 @@ const states = {
   'settings-always-phone': {at: 'settings', on: 'phone', data: d => { d.state.computers[0].rights[1].always = {a1: ['run git fetch', '*']} }, act: async p => { await unfold('webshop')(p); const s = p.locator('summary:visible', {hasText: 'Without a question'}).first(); await s.click(); await s.evaluate(e => e.scrollIntoView()) }},
   'settings-repos-shown': {at: 'settings', act: unfold('webshop')},
   'settings-repos-none': {at: 'settings', on: 'window', act: unfold('notes')},
-  'settings-repos-choose': {at: 'settings', on: 'window', act: async p => { await unfold('webshop')(p); await press('Add a repository')(p); await p.locator('.repos input').waitFor() }},
-  'settings-repos-typed': {at: 'settings', on: 'window', act: async p => { await unfold('notes')(p); await press('Add a repository')(p); await p.locator('.repos input').fill('other/thing') }},
+  'settings-repos-choose': {at: 'settings', on: 'window', act: async p => { await unfold('webshop')(p); await press('Link a repository')(p); await p.locator('.repos input').waitFor() }},
+  'settings-repos-typed': {at: 'settings', on: 'window', act: async p => { await unfold('notes')(p); await press('Link a repository')(p); await p.locator('.repos input').fill('other/thing') }},
   'settings-repos-no-github': {at: 'settings', on: 'window', data: d => { d.app.github = false }, act: unfold('notes')},
   'settings-deleted': {at: 'settings', on: 'window', data: d => { d.deleted = [{id: 'x1', path: deep, at: NOW - 3 * MIN}, {id: 'x2', path: root + '\\school', at: NOW - 9000 * MIN}] }, act: async p => { await unfold('Deleted folders')(p); await p.getByText('Remove for good').first().waitFor(); await to('Deleted folders')(p) }},
   'settings-deleted-none': {at: 'settings', on: 'window', act: async p => { await unfold('Deleted folders')(p); await p.getByText('waits here until').waitFor(); await to('Deleted folders')(p) }},
@@ -1555,7 +1617,7 @@ function rules(touch) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, contents}) {
+function stand({page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents}) {
   if (self !== top) return;
   if (lost) for (const [k, v] of Object.entries({me, state})) localStorage.setItem(k, JSON.stringify(v)); // what the window still has from before
   const live = `event: state\ndata: ${JSON.stringify(state)}\n\n`, answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
@@ -1563,6 +1625,8 @@ function stand({page, adding, lost, split, drafts, versions, report, fleet, me, 
   let line = 0, last = '';
   const rest = url => { const id = /session=(\w+)/.exec(url)?.[1]; return id ? `event: partial\ndata: ${JSON.stringify({session: id, text: ''})}\n\n` : '' };
   const heard = new Set;
+  // What a folder has to do with GitHub. An older app does not tell a phone.
+  const tells = (all, as = x => x) => (all ? only : folder) === 'wait' ? null : folder === 'old' ? answer({folders: []}) : answer(as({...folder || {git: false}, ...(all && {only: only || {}})}));
   window.fetch = async (url, opts) => {
     const at = String(url).split('?')[0];
     if (at === '/api/added') return adding === 'wait' ? new Promise(() => {}) : adding ? new Response(adding, {status: 413}) : answer({id: 'i1'});
@@ -1573,7 +1637,7 @@ function stand({page, adding, lost, split, drafts, versions, report, fleet, me, 
     if (at === '/app/repos') return answer([...Array(12)].map((_, i) => ({name: 'example/' + ['webshop','notes','website','handbook','a-very-long-name-of-a-repository-that-does-not-fit'][i%5] + (i > 4 ? i : ''), private: i % 2 === 0, old: i === 3, about: i === 1 ? 'Notes about everything that has to be done this year and the next, in one place' : ''})));
     if (at === '/app/setup') return answer(setup);
     if (at === '/app/deleted') return answer(deleted || []);
-    if (at === '/app/folder') return folder === 'wait' ? new Promise(() => {}) : answer(folder || {git: false});
+    if (at === '/app/folder') return tells(/unsent/.test(url)) || new Promise(() => {});
     if (at === '/app/folder/contents') return contents === 'busy' ? new Promise(() => {}) : answer({path: new URL(url, location).searchParams.get('path'), ...contents});
     if (at === '/app/folder/delete' && opts?.method === 'POST' && contents?.problem) return new Response(contents.problem, {status: 400});
     if (at === '/app/notes') return answer(app.changed ? drafts : []);
@@ -1581,6 +1645,7 @@ function stand({page, adding, lost, split, drafts, versions, report, fleet, me, 
     if (at === '/app/live' && lost) return new Response('the server cannot be reached', {status: 502});
     if (at === '/app/live') { last = rest(url); return answer({id: String(++line)}) }
     if (at.startsWith('/app/live/')) return heard.has(at) ? new Promise(() => {}) : (heard.add(at), new Response(live + last));
+    if (at === '/api/folders' && /about=/.test(url)) return tells(/=unsent/.test(url), folder => ({folders: [], about: folder})) || new Promise(() => {});
     if (at === '/api/folders') {
       const folder = new URL(url, location).searchParams.get('folder'), names = inIt[folder];
       return names ? answer({folders: names.map(name => ({name})), repo: /webshop|bakery/.test(folder)}) : new Response('This folder cannot be read: access is denied', {status: 502});

@@ -9,14 +9,19 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-// maxFolders is how many folders in one folder show.
-const maxFolders = 1000
+// maxFolders is how many folders in one folder show, and aboutTime how long git
+// may take to tell a phone about one.
+const (
+	maxFolders = 1000
+	aboutTime  = 12 * time.Second
+)
 
 // workable says why a session may not start in a folder, if it may not. The
 // folder is a linked one or somewhere in it, and by its real path: a link could
@@ -68,6 +73,14 @@ func (a *App) lookIn(ctx context.Context, c wire.Command) {
 	if out.Repo = err == nil && a.inRepo(c.Folder); out.Repo {
 		out.Folders = slices.DeleteFunc(out.Folders, func(e wire.Entry) bool { return !isRepo(filepath.Join(c.Folder, e.Name)) })
 	}
+	if err == nil && c.Type == wire.Look && (c.Text == wire.AskGitHub || c.Text == wire.AskUnsent) {
+		short, cancel := context.WithTimeout(ctx, aboutTime) // the server does not wait longer
+		x, why := a.About(short, c.Folder, c.Text == wire.AskUnsent)
+		cancel()
+		if err = why; err == nil {
+			out.About = &x
+		}
+	}
 	if err != nil {
 		go a.tellMissing(ctx, false)
 		out.Problem = err.Error()
@@ -86,18 +99,21 @@ func isRepo(path string) bool {
 
 // inRepo reports whether a folder is a repository or somewhere in one. The work
 // folder never counts: it holds the projects, also when git keeps it.
-func (a *App) inRepo(path string) bool {
+func (a *App) inRepo(path string) bool { return a.repoAround(path) != "" }
+
+// repoAround gives the folder of that repository, or nothing.
+func (a *App) repoAround(path string) string {
 	list := a.Config().Folders
 	for {
 		if f := rights.Around(list, path); f == nil || f.Root && f.Path == path {
-			return false
+			return ""
 		}
 		if _, err := os.Lstat(filepath.Join(path, ".git")); err == nil {
-			return true
+			return path
 		}
 		up := filepath.Dir(path)
 		if up == path {
-			return false
+			return ""
 		}
 		path = up
 	}

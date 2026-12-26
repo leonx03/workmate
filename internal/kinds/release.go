@@ -212,6 +212,16 @@ func Landings(command string, w Where) (list []Landing) {
 	return list
 }
 
+// AtGitHub gives the folders in which a command uses gh.
+func AtGitHub(command string, w Where) (dirs []string) {
+	for _, p := range out(command, w).all {
+		if len(p.words) > 1 && p.name() == "gh" && !slices.Contains(dirs, p.dir) {
+			dirs = append(dirs, p.dir)
+		}
+	}
+	return dirs
+}
+
 // git gives the command of git, its words, and the folder it is about.
 func (p program) git() (does string, args []string, dir string) {
 	dir = p.dir

@@ -268,7 +268,9 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 		f.NoVPN = !yes
 	case wire.Local:
 		wider = !yes && f.Local
-		f.Local = yes
+		if f.Local = yes; yes {
+			shutIn(out, f.Path)
+		}
 	case wire.Who:
 		old := Clone([]wire.Folder{*f})
 		if c.Model != "" {
@@ -440,6 +442,9 @@ func SayKind(k string) string {
 
 var names = map[string]string{wire.Write: "change files", wire.Run: "run commands", wire.Net: "use the internet", wire.Push: "push to the repository", wire.Desk: "use the desktop"}
 
+// again is what Describe says of a folder that is not kept away any more.
+const again = "linked to GitHub again: work from here can go there"
+
 // Describe tells what differs between two lists, one line for each thing.
 // Workmate shows this to a person instead of the words of an agent.
 func Describe(old, now []wire.Folder, name func(id string) string) []string {
@@ -455,6 +460,9 @@ func Describe(old, now []wire.Folder, name func(id string) string) []string {
 		if Find(now, f.Path) == nil {
 			if up := Around(now, f.Path); up != nil {
 				add(f.Path, "no own rules any more; those of %s count", up.Path)
+				if f.Local && !up.Local {
+					add(f.Path, "%s", again)
+				}
 			} else {
 				add(f.Path, "not linked any more")
 			}
@@ -479,7 +487,11 @@ func Describe(old, now []wire.Folder, name func(id string) string) []string {
 			add(f.Path, "the sandbox goes through the VPN: %s → %s", yesNo(!was.NoVPN), yesNo(!f.NoVPN))
 		}
 		if f.Local != was.Local {
-			add(f.Path, "only on this computer, nothing to GitHub: %s → %s", yesNo(was.Local), yesNo(f.Local))
+			if f.Local {
+				add(f.Path, "unlinked from GitHub: nothing goes there from here, also not after an earlier yes")
+			} else {
+				add(f.Path, "%s", again)
+			}
 		}
 		for _, r := range was.Repos {
 			if !slices.Contains(f.Repos, r) {
@@ -578,6 +590,75 @@ func yesNo(b bool) string {
 func Local(list []wire.Folder, path string) bool {
 	f := Around(list, path)
 	return f != nil && f.Local
+}
+
+// shutIn keeps the folders in a folder away from GitHub as well. Their own rules
+// would let them go on, and whoever unlinks a folder means all that is in it.
+func shutIn(list []wire.Folder, path string) {
+	for i, f := range list {
+		if Around([]wire.Folder{{Path: path}}, f.Path) != nil {
+			list[i].Local = true
+		}
+	}
+}
+
+// Shut keeps a folder away from GitHub, with rules of its own. If those are new,
+// all else is as in the folder around it: nobody gets more, also not where the
+// setting gives more in this folder than in that one.
+func Shut(list []wire.Folder, path string, s Setting) []wire.Folder {
+	list = Clone(list)
+	shutIn(list, path)
+	if Find(list, path) != nil {
+		return list
+	}
+	up := Around(list, path)
+	if up == nil {
+		return list
+	}
+	f := Clone([]wire.Folder{*up})[0]
+	f.Path, f.Root, f.Local, f.Repos, f.Set = path, false, true, nil, nil
+	delete(f.Always, "") // that counts in every folder already
+	around := up.Path
+	list = append(list, f)
+	filled := Fill(list, s)
+	was, now, own := Find(filled, around), Find(filled, path), Find(list, path)
+	for id := range s.Accounts {
+		for _, what := range marks {
+			if to := level(was, id, what); Least(level(now, id, what), to) != level(now, id, what) {
+				set(own, id, what, to)
+				mark(own, id, what)
+			}
+		}
+	}
+	return Fill(list, s)
+}
+
+// Open lets the work in a folder go to GitHub again, but not in the ones inside
+// it with rules of their own. Those of its own go away if Shut gave them.
+func Open(list []wire.Folder, path string, s Setting) []wire.Folder {
+	list = Clone(list)
+	f := Find(list, path)
+	if f == nil || !f.Local {
+		return list
+	}
+	f.Local = false
+	return Follow(list, path, s)
+}
+
+// Follow takes the rules of a folder away if they say nothing else than those of
+// the folder around it, so that it follows that one.
+func Follow(list []wire.Folder, path string, s Setting) []wire.Folder {
+	f := Find(list, path)
+	if f == nil {
+		return list
+	}
+	without := slices.DeleteFunc(Clone(list), func(x wire.Folder) bool { return x.Path == path })
+	if fresh := Find(Shut(without, path, s), path); fresh != nil {
+		if fresh.Local = f.Local; Same([]wire.Folder{*fresh}, []wire.Folder{*f}) {
+			return Fill(without, s)
+		}
+	}
+	return list
 }
 
 // Name is what a linked folder is called on every computer: the way to it from
