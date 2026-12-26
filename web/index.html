@@ -656,7 +656,7 @@ function inSub(all, past, open) {
     title = base(f.path);
     const up = all.tops.flatMap(function find(t) { return t.kids.includes(f) ? [t] : t.kids.flatMap(find) })[0], here = reach(f.path);
     says = up ? 'in ' + base(up.path) : '';
-    if (here) out.push(el('div', {class: 'act', 'data-k': 'act/' + f.key}, el('button', {class: 'm', 'data-k': 'plus', 'aria-label': 'New session in ' + title, onclick: () => go('new/' + encodeURIComponent(f.path))}, '+ New session'),
+    if (here) out.push(el('div', {class: 'act', 'data-k': 'act/' + f.key}, el('button', {class: 'm', 'data-k': 'plus', 'aria-label': 'New session in ' + title, onclick: () => anew('new/' + encodeURIComponent(f.path))}, '+ New session'),
       el('button', {class: 'i', 'data-k': 'lead', 'aria-label': 'Coordinator of ' + title, title: lead ? 'Open the coordinator' : 'Start a coordinator', onclick: () => { const lead = coordinatorOf(f.path); go(lead ? 's/' + lead.id : 'c/' + encodeURIComponent(f.path)) }}, el('span', {class: lead ? 'chat on' : 'chat'})),
       el('button', {class: 'i', 'data-k': 'gear', 'aria-label': 'Settings of ' + title, title: 'Rules and settings', onclick: () => go('f/' + encodeURIComponent(f.path))}, '⚙\uFE0E')));
     const gone = notFound(f.path), held = e ? e.held : [f]; out.push(...gone);
@@ -2081,11 +2081,13 @@ function openNew() {
   const files = bag('new', text, () => seeing(here(), who), () => spot.place === 'direct');
   where.onchange = () => { fresh = {c: place().c.id, f: place().f, picked: fresh.picked}; who.move(here(), begin()); showUsage(); showSpots(); showStart() };
   const send = el('button', {class: 'b main', onclick: () => attempt(async () => {
-    const p = place();
-    const r = await files.send(ids => call('POST', '/api/sessions', {computer: p.c.id, folder: p.f, place: spot.place, role: role.value, ...pick(who), text: text.value, files: ids}));
-    keepPick(pick(who));
+    if (!spot.place) return;
+    // Read together, because somebody can choose something else while the files go.
+    const p = place(), to = pick(who), all = {computer: p.c.id, folder: p.f, place: spot.place, role: role.value, ...to};
+    const r = await files.send(ids => call('POST', '/api/sessions', {...all, text: text.value, files: ids}));
+    keepPick(to);
     localStorage.removeItem('draft/new'); go('s/' + r.id, true);
-  }, send)}, 'Start');
+  }, send).then(() => send.isConnected && spot.show())}, 'Start');
   showUsage(); showSpots(); showStart();
   const none = state.computers.some(c => c.online) ? 'There is no work folder yet. On your computer, open Workmate and choose one. This page follows by itself.' : state.computers.length ? 'Your computer is off, or Workmate is not running there.' : 'No computer is linked yet. Install the Workmate app on a computer.';
   $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'New session')),
@@ -2115,9 +2117,11 @@ function openLead() {
   text.value = load(draft, ''); text.oninput = () => { keep(draft, text.value); grow(); hints.look() };
   const files = bag(view, text, () => seeing(here(), who), () => spot.place === 'direct');
   const send = el('button', {onclick: () => attempt(async () => {
-    const r = await files.send(ids => call('POST', '/api/sessions', {computer: on.value, folder: path, place: spot.place, role: 'coordinator', ...pick(who), text: text.value, files: ids}));
+    if (!spot.place) return;
+    const all = {computer: on.value, folder: path, place: spot.place, role: 'coordinator', ...pick(who)}; // together, as for any new session
+    const r = await files.send(ids => call('POST', '/api/sessions', {...all, text: text.value, files: ids}));
     localStorage.removeItem(draft); go('s/' + r.id, true);
-  }, send)}, 'Send');
+  }, send).then(() => send.isConnected && spot.show())}, 'Send');
   spot.show();
   $('main').replaceChildren(...head, el('div', {class: 'pg'}, el('p', {}, `Say what has to be done in ${name}.`),
     el('p', {class: 'dim'}, 'The coordinator starts a thread for each piece of work, in this folder and the folders in it, and tells you what comes out. It merges a pull request only after your approval.'), spot, known),
@@ -3024,7 +3028,9 @@ function draw() {
   else if (APP && app && !app.folders?.some(f => f.root)) $('main').replaceChildren(el('div', {class: 'pg'}, firstFolder(path => e => attempt(async () => { await call('POST', path); await askApp(); view = null; draw() }, e.currentTarget))));
   else if (changed || !$('main').firstChild) $('main').replaceChildren(el('div', {class: 'pg'}, el('p', {class: 'dim'}, 'Choose a session, or start a new one.')));
 }
-$('new').onclick = () => go('new'); $('set').onclick = () => go('settings');
+// anew begins with nothing chosen, also if that page is open already.
+const anew = v => { fresh = {}; go(v) };
+$('new').onclick = () => anew('new'); $('set').onclick = () => go('settings');
 
 // ---- Sound ----
 // The server says which session needs a person, and since which step. Only what is
