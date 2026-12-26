@@ -181,7 +181,7 @@ What still asks:
 6. A place that cannot be told, such as a link that leads nowhere.
 7. Using the [desktop](#the-desktop) with the tool of Workmate, for each task. A session that left the sandbox does not get it at all.
 
-What is on never stays never, and a folder that is [only on this computer](#only-on-this-computer) stays that. A deeper folder with rules of its own has a switch of its own. Only a person can switch it on, in the window of that computer; any device can switch it off, and that counts at once. In the sandbox nothing changes, except that a session there can ask once whether it may [leave it](#another-computer-from-a-session).
+What is on never stays never, and a folder that is [unlinked from GitHub](#linked-to-github-or-not) stays that. A deeper folder with rules of its own has a switch of its own. Only a person can switch it on, in the window of that computer; any device can switch it off, and that counts at once. In the sandbox nothing changes, except that a session there can ask once whether it may [leave it](#another-computer-from-a-session).
 
 #### Who goes on by themselves
 
@@ -326,7 +326,7 @@ A session may read the folder in which it started, and everything below that. Fo
 
 ### Repositories from GitHub
 
-A folder can have one or more repositories from GitHub. Behind its gear, under **GitHub**, or in **Settings, Folders**, you choose them from a list of your own ones, or type `owner/name`. Every session that starts in the folder then gets its own copy of each, on a branch of its own.
+A folder can have one or more repositories from GitHub. Behind its gear, under **GitHub**, or in **Settings, Folders**, you see what it is [linked to](#linked-to-github-or-not), and **Link a repository** gives a list of your own ones, or takes an `owner/name`. Every session that starts in the folder then gets its own copy of each, on a branch of its own.
 
 - **Clones.** Workmate puts a clone of each in the folder, by the name of the repository. If that clone is there already, it is used as it is. If something else has that name, Workmate refuses and writes over nothing. A clone is made elsewhere first, so half a one never shows.
 - **A session begins at the newest default branch on GitHub**, not at what the clone happens to be on. Commits that are only in the clone do not come along. Without a connection it begins at what was fetched last. Your own files and branches in the clone do not change.
@@ -335,21 +335,41 @@ A folder can have one or more repositories from GitHub. Behind its gear, under *
 - **Pushing** goes for each repository apart, by the right of the folder. So does what the sandbox may [ask of GitHub](#github). Pull requests are found for each repository, only on the branches that the session committed on there.
 - **Folders inside.** A linked folder without repositories of its own gets those of the nearest linked folder around it, if the account may work in that one too. Pushing then needs the right in both. If a clone is a linked folder itself, its own rules decide who gets a copy.
 - **The sign-in** is the one that is on the computer already. Git gets it for one command, only for GitHub, and it is written nowhere. It does not go to the server or into the sandbox.
-- **Linking gives more**, so it is only possible in the window of that computer; an agent can propose it. Unlinking is possible on a phone too. It removes no files, and stops pushing from sessions that have a copy.
+- **Linking gives more**, so it is only possible in the window of that computer; an agent can propose it. [Unlinking](#linked-to-github-or-not) is possible on a phone too. It removes no files, stops pushing from sessions that have a copy, and closes the clone as well: that gets rules of its own that keep it away from GitHub. Otherwise it would follow the folder around it, and a session in the clone could still push. Linking it again takes that off.
 - **In a folder that follows the one around it** you can add one as well. That folder then gets its own rules, which begin as a copy, without the repositories of the folder around it.
-- **A new folder** in the window can begin empty, with a repository from GitHub, or with git and [only on this computer](#only-on-this-computer).
+- **A new folder** in the window is not linked, unless you choose **Link a repository** there. **Begin with git here**, on the page of an empty folder, gives each session a copy of its own.
 - A folder that is a repository itself, or is in one, cannot have others. A session that starts there works as in any other repository, also if it is a clone that Workmate made: it begins at the commit that the clone is on.
 
-### Only on this computer
+### Linked to GitHub or not
 
-For each folder you choose: **with GitHub**, or **only on this computer**. The second keeps the work away from GitHub, also if the repository has a remote there.
+The page of a folder says whether it is linked to GitHub and to what, with only the actions that are possible there. Not linked is the ordinary state, so that is one line and never a button.
+
+| Folder | Says | Actions in the window |
+| --- | --- | --- |
+| No git | Not linked | Link a repository; if it is empty also Begin with git here |
+| Git, without a remote | Not linked | None yet |
+| Git, with a remote on GitHub | `owner/name` | Open on GitHub, Unlink |
+| Git, with a remote elsewhere | Its address, without a sign-in | Unlink |
+| Part of a repository | That of the top folder | Open the top folder, Unlink only this folder |
+| Holds linked repositories | Each one, with busy or what went wrong | Unlink for each, Link a repository |
+| Gets those of a folder around it | Those, and where they are linked | Link a repository, Unlink only this folder |
+| Unlinked | Not linked, and what it was linked to | Link again |
+
+A phone or another computer shows the same lines. It can unlink a folder that has rules of its own; the rest says that it goes in the Workmate window on that computer. An older app does not tell a phone what is in a folder, and then the page says so.
+
+**Before unlinking** the page shows what is not on GitHub yet: for each branch the commits that no remote has, and the files that are in no commit. It also shows open pull requests, which stay open there, and the sessions at work. This goes by what the computer knows, so it works without a connection. It warns, and does not refuse.
+
+**Unlinking deletes nothing**, here or on GitHub. The remote stays too, and is blocked, so linking again is one button. What is blocked:
 
 - Git goes on as usual: commits, branches, and a copy for each session.
 - The app pushes nothing, looks for no pull requests, merges nothing, fetches nothing and links no repository. The sandbox cannot use GitHub there. For the sandbox this is a wall, because the sign-in is only with the app.
-- Directly on the computer, Workmate refuses each command that it recognises as a push or as `gh`, before it looks at anything that was approved: no question, and an earlier "always" or "all commands" does not count. Git in such a session also refuses every push, and `gh` has no sign-in, so a script does not do it by accident. **It is not a wall**: a program that wants to can get around it, as with everything directly on the computer. If it has to be one, let the folder only work in the sandbox.
+- Directly on the computer, Workmate refuses each command that it recognises as a push or as `gh`, before it looks at anything that was approved: no question, and an earlier "always" or "all commands" does not count. That holds for a session in another folder that goes there as well. Git in such a session also refuses every push, and `gh` has no sign-in, so a script does not do it by accident. **It is not a wall**: a program that wants to can get around it, as with everything directly on the computer. If it has to be one, let the folder only work in the sandbox.
 - It is about GitHub and pushing, not about the internet or the model: what a provider sees does not change.
-- It goes by the nearest folder with own rules, like all rules. For one repository of a folder, open the folder of its clone and choose it there. A copy of a repository keeps away from GitHub if the folder of the session, the one that it is linked to, or its own folder says so.
-- Switching it on takes something away, so a phone can do that for a folder with its own rules. Back to GitHub is only possible in the window of that computer. An agent can propose both.
+- It goes by the nearest folder with own rules, like all rules. A copy of a repository keeps away from GitHub if the folder of the session, the one that it is linked to, or its own folder says so.
+- A session directly on the computer that is at work stops, and goes on with your next message. One in the sandbox goes on, and GitHub refuses it at once.
+- Unlinking in the window counts on that computer. From a phone it counts on every computer with this folder, but for one of several repositories only on that computer. Linking again is only possible in the window. An agent can propose both.
+
+A folder that was "only on this computer" before there was linking and unlinking has the same block, and shows as unlinked.
 
 ## Sandbox
 

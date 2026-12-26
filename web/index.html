@@ -173,7 +173,7 @@ select{appearance:none;text-overflow:ellipsis;padding-right:36px;background:line
 /* Measurements: a name, how large a share, and the number. */
 .tm{display:grid;grid-template-columns:16ch 11ch 8ch 1fr;gap:0 1ch;font-size:13px}@media(max-width:700px){.tm .more{grid-column:2/-1}}.tm.two{grid-template-columns:16ch 1fr}.tm>:first-child{color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tm.bad>*{color:var(--hott)}
 .diag .in>div>h2{margin-bottom:4px}.diag>div>h2{margin-bottom:4px}.diag summary{padding:8px 0}.diag summary .sm{flex:none}.diag .ops{margin-top:0}.one{border-top:1.5px solid var(--line);padding-top:14px}
-.repo{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}.repo>div:first-child{flex:1 1 200px;overflow-wrap:anywhere}.repo .ops{margin:0}.repo.top{align-items:flex-start}.repos{display:grid;gap:10px}.lost{margin:0 0 12px;padding:8px 12px;border-left:3px solid var(--hott);background:var(--side);font-size:14px;overflow-wrap:anywhere}.lost>div{margin-top:4px}.step>select{margin:8px 0 2px}dialog.put p{overflow-wrap:anywhere}.cut{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.repo{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}.repo>div:first-child{flex:1 1 200px;overflow-wrap:anywhere}.repo .ops{margin:0}.repo.top{align-items:flex-start}.repos{display:grid;gap:10px}.lost{margin:0 0 12px;padding:8px 12px;border-left:3px solid var(--hott);background:var(--side);font-size:14px;overflow-wrap:anywhere}.lost>div{margin-top:4px}.step>select{margin:8px 0 2px}.what{list-style:none;margin:4px 0 0;padding:0}.what li{display:flex;justify-content:space-between;gap:12px;padding:2px 0}.what li>:first-child{overflow-wrap:anywhere;min-width:0}.what li>:last-child{flex:none}.step.gh{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}.step.gh .ops{margin:0}.step.nosign{margin-top:12px}dialog.put p{overflow-wrap:anywhere}.cut{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* A page that a session made. The bar is always there, so it never passes for Workmate. */
 #pre{flex:1;display:flex;flex-direction:column;min-height:0;background:var(--bg)}#pre iframe{flex:1;width:100%;border:0;background:#fff}#pre .pg{padding-top:24px}
 #pre .bar{display:flex;align-items:center;gap:10px;min-height:57px;padding:6px var(--edge);flex:none;background:var(--z);color:var(--on)}#pre .bar .i{margin:0 0 0 -14px}#pre .bar .i:hover{background:#0002}#pre .bar .b{border-color:var(--on);flex:none}#pre .bar .b.main{background:var(--hot);color:var(--on)}
@@ -1936,21 +1936,21 @@ function openNew() {
   // Who may work there, and a new folder in the one that is chosen.
   const rules = el('div', {class: 'dim sm'}), name = el('input', {'aria-label': 'Name of the new folder', placeholder: 'Name', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false', onkeydown: e => e.key === 'Enter' && make.click()});
   const make = el('button', {class: 'b main', onclick: () => name.value.trim() ? attempt(async () => {
-    const {c, f} = place(), kind = withWhat.hidden ? '' : withWhat.value, called = name.value.trim();
-    const {path} = kind === 'local' ? await call('POST', '/app/folder/new', {in: f, name: called}) : await call('POST', '/api/folders/new', {computer: c.id, folder: f, name: called});
+    const {c, f} = place(), kind = gitHub.hidden ? '' : withWhat.value, called = name.value.trim();
+    const {path} = await call('POST', '/api/folders/new', {computer: c.id, folder: f, name: called});
     if (kind) await askApp();
     if (kind === 'github') choosing = {path, text: '', list: await call('GET', '/app/repos').catch(() => [])};
     await look(f, true); go((kind === 'github' ? 'f/' : 'new/') + encodeURIComponent(path), true);
     if (kind === 'github') document.querySelector('.repos')?.scrollIntoView({block: 'center'});
   }, make) : name.focus()}, 'Make');
-  const withWhat = el('select', {'aria-label': 'What the new folder is for'}, el('option', {value: ''}, 'An empty folder'), el('option', {value: 'github'}, 'With a repository from GitHub'), el('option', {value: 'local'}, 'With git, only on this computer'));
-  const making = el('div', {class: 'step', hidden: true}, el('div', {}), withWhat, el('div', {class: 'ops'}, name, make, el('button', {class: 'b', onclick: () => { making.hidden = true; more.hidden = false }}, 'Cancel')));
+  const withWhat = el('select', {'aria-label': 'GitHub'}, el('option', {value: ''}, 'Not linked'), el('option', {value: 'github'}, 'Link a repository')), gitHub = el('label', {}, el('span', {class: 'lb'}, 'GitHub'), withWhat);
+  const making = el('div', {class: 'step', hidden: true}, el('div', {}), gitHub, el('div', {class: 'ops'}, name, make, el('button', {class: 'b', onclick: () => { making.hidden = true; more.hidden = false }}, 'Cancel')));
   const more = el('button', {class: 'b', onclick: () => { making.hidden = false; more.hidden = true; showRules(); name.focus() }}, 'New folder');
   const showRules = () => {
     const p = place(), f = p && rightsOf(p.c, p.f);
     rules.replaceChildren(!f ? '' : (plain(f.path) === plain(p.f) ? 'This folder has its own rules. ' : `The rules of ${base(f.path)} count here. `) + 'May work here: ' + (accounts(allowedIn(p.c, p.f)).map(a => a.name).join(', ') || 'nobody yet') + '.');
     making.firstChild.textContent = p ? 'A new folder in ' + p.f : '';
-    withWhat.hidden = !(APP && app && p?.c.id === me.id); withWhat.options[1].disabled = !app?.github;
+    gitHub.hidden = !(APP && app && p?.c.id === me.id); withWhat.options[1].disabled = !app?.github;
     if (!p?.c.looks || !p.c.online) more.hidden = making.hidden = true; else if (making.hidden) more.hidden = false;
   };
   const role = el('select', {'aria-label': 'Kind of session'}, el('option', {value: ''}, 'Ordinary'), el('option', {value: 'manager'}, 'Manager'));
@@ -2100,7 +2100,7 @@ const RIGHTS = [['write', 'Change files'], ['run', 'Run commands'], ['net', 'Use
 const unfolded = new Set;
 // folderCard shows one folder and who may do what in it. Without "all" it only
 // offers what takes rights away, and without "change" nothing.
-function folderCard(f, list, change, all, nested, page) {
+function folderCard(f, list, change, all, nested, page, c) {
   const press = (on, text, what, off) => el('button', {class: 'b', 'aria-pressed': String(on), disabled: !change || off, onclick: e => {
     if (what === 'vpn' && on && !confirm('Commands in the sandbox then use your ordinary connection. Do this for ' + f.path + '?')) return;
     if (what === 'direct' && !on && !confirm('Directly on the computer there is no wall: a command that you approve can reach everything that you can. Allow this in ' + f.path + '?')) return;
@@ -2159,9 +2159,10 @@ function folderCard(f, list, change, all, nested, page) {
   };
   // Where a merge may always go on, for every account.
   const lands = (f.always?.[''] || []).map(k => el('div', {class: 'repo'}, el('div', {}, `Without a question, for every account: ${sayKinds([k])[0]}`), change ? el('button', {class: 'b', 'aria-label': 'Ask again: ' + sayKinds([k])[0], onclick: change(f.path, '', 'always', 'no', {allow: k})}, 'Ask again') : ''));
-  const repos = page ? [] : withGitHub(f, change, all, all && {git: app.git?.includes(f.path)});
-  const d = el('details', {ontoggle: () => { if (d.open) unfolded.add(f.path); else unfolded.delete(f.path) }},
-    el('summary', {}, el('b', {}, base(f.path)), el('span', {class: 'dim sm'}, [f.root && 'work folder', f.sandbox && 'sandbox', f.direct && 'direct', f.local && 'only here', state.computers.some(c => c.online && (!all || c.id === me.id) && missingOn(c, f.path)) && 'not found'].filter(Boolean).join(' · '))),
+  // What is in the folder is only looked up when somebody unfolds it.
+  const repos = page ? [] : withGitHub(c, f, change, unfolded.has(f.path) ? insideOf(c, f.path) : null);
+  const d = el('details', {ontoggle: () => { if (!d.open) return unfolded.delete(f.path); unfolded.add(f.path); if (!page && !abouts.has(aboutKey(c, f.path))) insideOf(c, f.path) }},
+    el('summary', {}, el('b', {}, base(f.path)), el('span', {class: 'dim sm'}, [f.root && 'work folder', f.sandbox && 'sandbox', f.direct && 'direct', f.local && 'not linked', state.computers.some(c => c.online && (!all || c.id === me.id) && missingOn(c, f.path)) && 'not found'].filter(Boolean).join(' · '))),
     el('div', {class: 'in'}, el('div', {class: 'dim sm'}, f.path),
       el('div', {class: 'ops both', role: 'group', 'aria-label': 'Where sessions work'}, press(f.sandbox, 'Sandbox', 'sandbox', !all || f.sandbox && !f.direct), press(f.direct, 'Directly on the computer', 'direct', f.direct ? !f.sandbox : !all || app.mode === 'sandbox')),
       all && app.mode === 'sandbox' ? el('p', {class: 'dim sm'}, 'On this computer agents only work in the sandbox. That is chosen on top of Settings.') : '',
@@ -2186,31 +2187,91 @@ function vpnCard(act) {
     el('div', {class: 'dim sm'}, `${v.all ? 'Also through it: the talk with Claude and ChatGPT. They see changing, shared addresses.' : 'Not through it: the talk with Claude and ChatGPT.'} Never through it: your own models, pushing and GitHub, and work directly on the computer.`)),
     el('div', {class: 'ops'}, all, v.problem ? el('button', {class: 'b', onclick: act('/app/vpn/connect')}, 'Try again') : '', pick('Another file'), el('button', {class: 'b', onclick: e => confirm('Remove the VPN? Sandboxes then use your ordinary connection.') && act('/app/vpn', null, 'DELETE')(e)}, 'Remove')));
 }
-// withGitHub says whether the work in a folder goes to GitHub, and which
-// repositories belong to it. A folder that follows another one gets its own
-// rules as soon as something changes here. What is in the folder comes in is.
-function withGitHub(f, change, all, is, from) {
-  const now = all && app.repos?.[f.path] || {}, far = change && !all, dim = (...t) => el('div', {class: 'dim sm'}, ...t);
-  const to = (local, text) => el('button', {class: 'b', 'aria-pressed': String(!!f.local === local), disabled: !change || far && (!local || !!from), onclick: e => !!f.local !== local && change(f.path, '', 'local', local ? 'yes' : 'no')(e)}, text);
-  const inside = r => join(f.path, r.slice(r.indexOf('/') + 1)), rules = r => (all ? app.folders : state.computers.flatMap(c => c.rights || [])).find(x => plain(x.path) === plain(inside(r)));
-  return [el('div', {class: 'ops both', role: 'group', 'aria-label': 'Where the work goes'}, to(false, 'With GitHub'), to(true, all ? 'Only on this computer' : 'Only on that computer')),
-    f.local ? dim('Nothing from here goes to GitHub: no pushing, no pull requests, also not in auto mode or after an earlier yes. Git goes on as usual, with a branch for each session.', all ? ' Directly on the computer this is no wall: Workmate refuses what it sees, and git refuses to push.' : '') : '',
-    from ? dim(`This comes from ${base(from.path)}.${all ? ' If you change something here, this folder gets its own rules.' : ''}`) : '',
-    is === null ? dim('Looking…') : is?.git || is?.in ? dim(is.git ? 'This folder is a repository itself. ' : 'This folder is part of a repository. ', is.repos?.length ? 'On GitHub: ' + is.repos.join(', ') + '.' : is.full ? 'It is not on GitHub.' : '', ' Each session gets its own copy of it.')
-      : dim(f.repos?.length ? 'Repositories. Each session gets its own copy of them.' : f.local ? 'No repository is linked here.' : 'No repository from GitHub is linked here yet.'),
-    ...(f.repos || []).map(r => el('div', {class: 'repo'}, el('div', {}, el('b', {}, r), now[r]?.problem ? el('div', {class: 'bad sm'}, now[r].problem) : now[r]?.busy ? dim('Is being fetched. A large one takes some minutes.') : f.local || rules(r)?.local ? dim('only on this computer') : ''),
-      change ? el('div', {class: 'ops'}, now[r]?.problem ? el('button', {class: 'b', onclick: e => attempt(async () => { await call('POST', '/app/repos'); await askApp() }, e.currentTarget)}, 'Try again') : all && !now[r]?.busy ? el('button', {class: 'b', 'aria-label': 'Open the folder of ' + r, onclick: () => go('f/' + encodeURIComponent(inside(r)))}, 'Open') : null,
-        el('button', {class: 'b', 'aria-label': 'Unlink ' + r, onclick: e => confirm(`Unlink ${r} from ${base(f.path)}? The files stay.`) && change(f.path, '', 'repo', 'no', {repo: r})(e)}, 'Unlink')) : '')),
-    all && change && f.local && is?.empty && !is.git && !is.in ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: act('/app/folder/git', () => ({path: f.path}))}, 'Begin with git here')) : '',
-    all && change && !f.local && is !== null && !is?.git && !is?.in ? chooser(f, change) : ''];
+// withGitHub says what a folder is linked to at GitHub, with only what is
+// possible there. Not linked is the ordinary state, so that is a line and never a
+// button. What is in the folder comes in is, the folder around it whose rules
+// count in from, and the one whose repositories it gets in up.
+function withGitHub(x, f, change, is, from, up) {
+  const here = APP && app && x.id === me.id, now = here && app.repos?.[f.path] || {}, repos = f.repos || [], list = rulesOn(x), names = l => l.length > 1 ? l.slice(0, -1).join(', ') + ' and ' + l.at(-1) : l[0];
+  const dim = t => el('div', {class: 'dim sm'}, t), line = (title, ...t) => el('div', {}, el('b', {}, title), ...t.filter(Boolean).map(dim)), ops = (...b) => b.some(Boolean) ? el('div', {class: 'ops'}, ...b.filter(Boolean)) : '';
+  const button = (text, onclick, more) => el('button', {class: 'b', onclick, ...more}, text), open = path => button('Open ' + base(path), () => go('f/' + encodeURIComponent(path)));
+  const elsewhere = what => !here ? dim(`You ${what} in the Workmate window on ${x.name}.`) : '', comes = from && f.local && `This comes from ${base(from.path)}.`;
+  const again = path => here && change && button('Link again', e => change(path, '', 'local', 'no')(e)), there = here ? 'this computer' : x.name, STAYS = `The work stays on ${there}. Nothing can be pushed from here, also not by an earlier yes.`, ONLY = `The work is only on ${there}.`;
+  const key = `stopped/${x.id}/${f.path}`, stopped = el('details', {ontoggle: e => e.target.open ? unfolded.add(key) : unfolded.delete(key)}, el('summary', {}, el('b', {}, 'What is stopped')),
+    el('div', {class: 'in'}, dim('Workmate pushes nothing and shows no pull requests. The sandbox cannot reach GitHub. Directly on the computer Workmate refuses what it sees and git refuses to push, but that is no wall.')));
+  stopped.open = unfolded.has(key);
+  const unlink = (o, text) => ({ask: change && (here || !from) && button(text || 'Unlink', () => startUnlink(x, {path: f.path, look: f.path, ...o}), o.repo && {'aria-label': 'Unlink ' + o.repo}), step: unlinking?.at === view && unlinking.key === unlinkKey(x, {path: f.path, ...o}) && unlinkStep(x)});
+  // Repositories that belong to it, each with a clone in it.
+  const inside = r => join(f.path, r.slice(r.indexOf('/') + 1));
+  if (repos.length && f.local) return [line('Not linked to GitHub', STAYS), dim(`Was linked to ${names(repos)}.`), ops(again(f.path)) || elsewhere('link it again'), stopped];
+  if (repos.length) return [...repos.flatMap(r => {
+    const bad = now[r]?.problem, held = list.find(y => plain(y.path) === plain(inside(r)))?.local, {ask, step} = unlink({repo: r, look: inside(r), names: [r]});
+    return [el('div', {class: 'repo'}, el('div', {}, el('b', {}, r), bad ? el('div', {class: 'bad sm'}, bad) : dim(now[r]?.busy ? 'Is being fetched. A large one takes some minutes.' : held ? 'Unlinked in its own folder. Sessions get a copy, but nothing goes to GitHub.' : 'Linked. Each session gets its own copy.')),
+      change && !step ? ops(here && bad && button('Try again', e => attempt(async () => { await call('POST', '/app/repos'); await askApp() }, e.currentTarget)), here && !bad && !now[r]?.busy && button('Open', () => go('f/' + encodeURIComponent(inside(r))), {'aria-label': 'Open the folder of ' + r}), held ? again(inside(r)) : ask) : ''), step || ''];
+  }), here && change ? chooser(f, change) : elsewhere('link another one')];
+  if (!is) return [dim('Looking…')];
+  // A repository itself, or a part of one.
+  if (is.git || is.in) {
+    const name = is.repos?.length ? names(is.repos) : is.elsewhere, top = is.in && is.top, {ask, step} = unlink({names: is.repos || [], only: is.in}, is.in && 'Unlink only this folder');
+    if (!name) return [line('Not linked to GitHub', f.local ? STAYS : ONLY, comes, top && `This folder is a part of the repository ${base(top)}.`), top ? ops(open(top)) : '', f.local ? stopped : ''];
+    if (f.local) return [line('Not linked to GitHub', STAYS, comes), dim(`Was linked to ${name}.`), ops(top && open(top), again(f.path)) || '', here ? '' : elsewhere('link it again'), stopped];
+    return [line(name, is.in ? `This folder is a part of ${base(top)}${rightsOf({rights: list}, top)?.local ? '' : ', which is linked'}.` : is.repos?.length ? 'Linked. Sessions can push and make pull requests, as the rules below allow.' : 'Linked, but not to GitHub. Sessions can push there, as the rules below allow. Workmate shows no pull requests.'),
+      step || ops(top && open(top), !top && is.repos?.length === 1 && el('a', {class: 'b', href: 'https://github.com/' + is.repos[0], target: '_blank', rel: 'noopener noreferrer'}, 'Open on GitHub'), ask), step || ask ? '' : elsewhere(is.in ? 'unlink only this folder' : 'unlink it')];
+  }
+  // Those of the folder around it, but for the ones that are unlinked themselves.
+  const theirs = up && !up.local && !f.local ? up.repos.filter(r => !list.find(y => plain(y.path) === plain(join(up.path, r.slice(r.indexOf('/') + 1))))?.local) : [];
+  if (theirs.length) {
+    const {ask, step} = unlink({names: theirs, only: true, look: ''}, 'Unlink only this folder');
+    return [line(names(theirs), `Linked in ${base(up.path)}. Sessions here get ${theirs.length > 1 ? 'those' : 'it'} too. If you link one here, they get that instead.`), step || (here && change ? chooser(f, change, ask || '') : ops(ask)), here ? '' : elsewhere(ask ? 'link one' : 'change this')];
+  }
+  const sure = is.full, holding = is.holds && !f.local;
+  return [line('Not linked to GitHub', f.local ? STAYS : !sure ? `No repository is linked here. ${here ? 'Workmate cannot see' : x.name + ' does not tell'} whether the folder is one itself.` : holding ? 'The repositories in this folder each say on their own page where they are linked.' : ONLY, comes),
+    !here || !change ? elsewhere('link one') : f.local && is.holds ? ops(again(f.path)) : chooser(f, change),
+    here && change && is.empty ? el('div', {}, dim('There is no git here yet, so sessions share this folder. With git each gets a copy of its own.'), ops(button('Begin with git here', act('/app/folder/git', () => ({path: f.path}))))) : '',
+    f.local ? stopped : ''];
+}
+// The step that asks before a folder, or one of its repositories, is unlinked. It
+// shows first what is not on GitHub yet, and needs no connection for that.
+let unlinking = null; // {key, at, path, look, repo, names, only, got}
+const unlinkKey = (x, o) => [x.id, plain(o.path), o.repo || ''].join('|');
+function startUnlink(x, o) {
+  const mine = unlinking = {...o, at: view, key: unlinkKey(x, o), got: o.look ? null : {}};
+  redraw(); document.querySelector('.step.gh')?.scrollIntoView({block: 'nearest'});
+  if (!o.look) return;
+  const asked = APP && x.id === me.id ? call('GET', '/app/folder?unsent&path=' + encodeURIComponent(o.look)) : call('GET', `/api/folders?computer=${encodeURIComponent(x.id)}&folder=${encodeURIComponent(o.look)}&about=unsent`).then(l => l.about);
+  asked.then(a => a?.only || (a && !a.git && !a.in ? {} : null), () => null).then(only => { mine.got = only || {problem: `${x.name} does not tell what is not on GitHub yet`}; if (unlinking === mine && setting()) again() });
+}
+function unlinkStep(x) {
+  const u = unlinking, here = APP && x.id === me.id, knows = here ? 'this computer' : x.name, got = u.got, list = rulesOn(x), rule = p => rightsOf({rights: list}, p)?.path, shut = () => { unlinking = null; redraw() };
+  const block = (title, rows, text) => rows.length ? el('div', {}, el('b', {}, title), el('ul', {class: 'what'}, ...rows.slice(0, 6).map(([t, n]) => el('li', {}, el('span', {}, t), el('span', {}, n)))), el('div', {class: 'dim sm'}, rows.length > 6 ? `And ${rows.length - 6} more. ` : '', text)) : '';
+  // The sessions that it is about: under the same rules, and for one repository
+  // of a folder those that have a copy of it, so not in another clone.
+  const f = list.find(y => plain(y.path) === plain(u.path)), clones = (f?.repos || []).map(r => join(u.path, r.slice(r.indexOf('/') + 1))).filter(p => plain(p) !== plain(u.look));
+  const about = state.sessions.filter(s => s.computer === x.id && holds(u.path, s.folder) && (u.repo ? !clones.some(p => holds(p, s.folder)) : rule(s.folder) === rule(u.path)));
+  const same = r => u.names.some(n => n.toLowerCase() === r.toLowerCase()), pulls = new Map(about.flatMap(prs).filter(p => same(p.repo) && p.state !== 'merged' && p.state !== 'closed').map(p => [p.repo + p.number, [p.title, '#' + p.number]]));
+  const busy = about.filter(s => atWork(s) || here && app.working?.includes(s.id)).map(s => [s.title, s.place === 'sandbox' ? 'goes on' : 'stops']);
+  const only = got && [...(got.branches || []).map(b => [b.name || 'On no branch', many(b.commits, 'commit')]), ...(got.files ? [['Files that are in no commit', String(got.files)]] : [])], rest = got?.more ? `And ${many(got.more, 'branch', 'branches')} more. ` : '';
+  const sure = el('button', {class: 'b main', disabled: !got, onclick: () => attempt(async () => {
+    const q = u.repo ? {folder: u.path, what: 'repo', to: 'no', repo: u.repo} : {folder: u.path, what: 'local', to: 'yes'};
+    await (here ? call('POST', '/app/folder/change', q) : call('POST', '/api/folders', {computer: x.id, ...q}));
+    unlinking = null; known.clear(); if (here) await askApp(); redraw();
+  }, sure)}, 'Unlink');
+  return el('div', {class: 'step gh', role: 'group', 'aria-label': 'Unlink'},
+    el('div', {}, el('b', {}, u.only ? `Unlink only ${base(u.path)}?` : `Unlink ${u.repo || (u.names.length === 1 ? u.names[0] : base(u.path))}?`), el('div', {}, 'Nothing is deleted, not here and not on GitHub. After this nothing goes from here to GitHub, also not by an earlier yes.'),
+      u.only ? el('div', {class: 'dim sm'}, 'The rest stays linked. This folder gets rules of its own.') : u.repo ? el('div', {class: 'dim sm'}, 'Its folder stays, and new sessions here do not get a copy of it any more.') : ''),
+    !got ? el('div', {class: 'dim sm'}, 'Looking what is not on GitHub yet…') : got.problem ? el('div', {class: 'bad sm'}, got.problem[0].toUpperCase() + got.problem.slice(1) + '.') : only.length ? block('Not on GitHub yet', only, rest + `As far as ${knows} knows. It stays here. If it has to be on GitHub, cancel and push it first.`) : u.look ? el('div', {class: 'dim sm'}, `All of it is on GitHub, as far as ${knows} knows.`) : '',
+    block('Open pull requests', [...pulls.values()], 'They stay open on GitHub. Workmate does not show them any more.'),
+    block('At work now', busy, 'What works directly on the computer stops, and goes on with your next message. The sandbox goes on, without GitHub.'),
+    here ? '' : el('div', {class: 'dim sm'}, u.repo ? `This counts only on ${x.name}. You link it again in the Workmate window there.` : 'This counts on every computer with this folder. You link it again in the Workmate window of each.'),
+    el('div', {class: 'ops'}, sure, el('button', {class: 'b', onclick: shut}, 'Cancel')));
 }
 // chooser lists the repositories of the person on GitHub, to link one.
 let choosing = null; // {path, text, list}
-function chooser(f, change) {
-  if (choosing?.path !== f.path) return el('div', {class: 'ops'}, el('button', {class: 'b', disabled: !app.github, onclick: e => attempt(async () => {
+function chooser(f, change, ...more) {
+  if (choosing?.path !== f.path) return el('div', {}, el('div', {class: 'ops'}, el('button', {class: 'b', disabled: !app.github, onclick: e => attempt(async () => {
     const list = await call('GET', '/app/repos');
     choosing = {path: f.path, text: '', list}; redraw(); document.querySelector('.repos input')?.focus();
-  }, e.currentTarget)}, 'Add a repository'), app.github ? null : el('span', {class: 'dim sm'}, 'Sign in to GitHub first: see GitHub below.'));
+  }, e.currentTarget)}, 'Link a repository'), ...more), app.github ? null : el('div', {class: 'step gh nosign'}, el('div', {}, 'Sign in to GitHub on this computer first: run "gh auth login" once, or push once with git. Workmate notices it within 5 minutes.'), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: e => attempt(async () => { await askApp(); redraw() }, e.currentTarget)}, 'Look again'))));
   const mine = choosing, found = el('div', {class: 'in'});
   const text = el('input', {type: 'search', 'aria-label': 'Repository', placeholder: 'Search, or type owner/name', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false', oninput: () => { mine.text = text.value; show() }});
   text.value = mine.text;
@@ -2224,7 +2285,7 @@ function chooser(f, change) {
       hits.length > 8 ? el('p', {class: 'dim sm'}, `And ${hits.length - 8} more. Type a part of the name.`) : hits.length || other ? '' : el('p', {class: 'dim sm'}, 'Nothing found.'));
   };
   show();
-  return el('div', {class: 'repos'}, text, found, el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { choosing = null; redraw() }}, 'Cancel')));
+  return el('div', {class: 'repos'}, el('div', {class: 'dim sm'}, 'It comes in a folder of its own in this one. The files that are here stay as they are, and do not go to GitHub.' + (f.local ? ' The folder itself is linked again too, so other work in it can go to GitHub as its rules allow.' : '')), text, found, el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { choosing = null; redraw() }}, 'Cancel')));
 }
 function sandboxLine() {
   const s = app.sandbox || {};
@@ -2299,17 +2360,21 @@ function changes(act) {
   d.open = unfolded.has('changes');
   return d;
 }
-// insideOf is what is in a folder of this computer, as far as its page needs it.
-const abouts = new Map, known = new Set;
-function insideOf(path) {
-  if (!known.has(path)) {
-    known.add(path);
-    call('GET', '/app/folder?path=' + encodeURIComponent(path)).then(x => ({...x, full: true}), () => ({})).then(x => {
-      const old = JSON.stringify(abouts.get(path)); abouts.set(path, x);
-      if (old !== JSON.stringify(x) && setting() && !typing()) again();
+// insideOf is what a folder on a computer has to do with GitHub, as far as its
+// page needs it. It is nothing yet while that is looked up, and without full if
+// it cannot be told, as by an older app.
+const abouts = new Map, known = new Set, aboutKey = (x, path) => x.id + '|' + path;
+function insideOf(x, path) {
+  const key = aboutKey(x, path), at = encodeURIComponent(path);
+  if (!known.has(key)) {
+    known.add(key);
+    const asked = APP && x.id === me.id ? call('GET', '/app/folder?path=' + at) : x.looks ? call('GET', `/api/folders?computer=${encodeURIComponent(x.id)}&folder=${at}&about=github`).then(l => l.about) : Promise.resolve();
+    asked.then(a => a ? {...a, full: true} : {}, () => ({})).then(a => {
+      const old = JSON.stringify(abouts.get(key)); abouts.set(key, a);
+      if (old !== JSON.stringify(a) && setting() && !typing()) again();
     });
   }
-  return abouts.get(path) || null;
+  return abouts.get(key) || null;
 }
 // putBin asks before a folder goes, and shows what goes with it.
 function putBin(path, title) {
@@ -2358,7 +2423,7 @@ const act = (path, body, method) => e => attempt(async () => { try { await call(
 // stopped lists the sessions at work on a computer that lose their place when
 // other rules count there. The app itself also knows without the server who is
 // at work.
-const rulesOn = c => APP && c.id === me.id ? app.folders : c.rights || [];
+const rulesOn = c => APP && app && c.id === me.id ? app.folders : c.rights || [];
 function stopped(c, after) {
   const may = (l, s) => rightsOf({rights: l}, s.folder)?.[s.place || 'direct'], now = rulesOn(c);
   return state.sessions.filter(s => s.computer === c.id && (atWork(s) || APP && c.id === me.id && app.working?.includes(s.id)) && may(now, s) && !may(after, s));
@@ -2435,10 +2500,9 @@ function openFolder() {
   for (const x of all) {
     const here = APP && app && x.id === me.id, f = rightsOf(here ? {rights: app.folders} : x, path);
     if (!f) continue;
-    const mine = plain(f.path) === plain(path), up = (here ? app.folders : x.rights).filter(r => r.repos?.length && holds(r.path, path)).sort((a, b) => b.path.length - a.path.length)[0], is = here && insideOf(path);
-    pg.append(el('h1', {}, 'GitHub' + (all.length > 1 ? ' on ' + x.name : '')), el('div', {class: 'in'}, ...withGitHub(mine ? f : {path, local: f.local}, here ? changeHere : me.mayApprove && changeFar(x), here, is, mine ? null : f),
-      up && !(mine && f.repos?.length) && plain(up.path) !== plain(path) && !is?.git && !is?.in ? el('p', {class: 'dim sm'}, `Sessions here get those of ${base(up.path)}: ${up.repos.join(', ')}.${here && !f.local ? ' If you add one here, they get that instead.' : ''}`) : '',
-      here || mine && !f.local ? '' : el('p', {class: 'dim sm'}, 'You change this in the Workmate window on that computer.')));
+    const mine = plain(f.path) === plain(path), change = here ? changeHere : me.mayApprove && changeFar(x);
+    const up = rulesOn(x).filter(r => r.repos?.length && plain(r.path) !== plain(path) && holds(r.path, path)).sort((a, b) => b.path.length - a.path.length)[0];
+    pg.append(el('h1', {}, 'GitHub' + (all.length > 1 ? ' on ' + x.name : '')), el('div', {class: 'in'}, ...withGitHub(x, mine ? f : {path, local: f.local}, change, insideOf(x, path), mine ? null : f, up)));
     pg.append(el('h1', {}, 'Rules' + (all.length > 1 ? ' on ' + x.name : '')));
     if (plain(f.path) === plain(path)) {
       const card = folderCard(f, here ? app.accounts : accounts(x), here ? changeHere : me.mayApprove && changeFar(x), here, nestedIn(here ? app.folders : x.rights, f), true).lastChild;
@@ -2606,7 +2670,7 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
     const which = el('select', {'aria-label': 'Folder'}, ...free.map(p => el('option', {value: p.f}, p.name)));
     const change = changeHere;
     pg.append(el('h1', {}, 'Folders'), el('p', {class: 'dim sm'}, 'The folder in which a session starts decides who may work there, and what they may do. A folder without own rules follows the one around it.'),
-      ...app.folders.map(f => folderCard(f, app.accounts, change, true, nestedIn(app.folders, f))),
+      ...app.folders.map(f => folderCard(f, app.accounts, change, true, nestedIn(app.folders, f), false, computer(me.id))),
       root ? el('div', {class: 'it add'}, el('div', {}, el('b', {}, 'Own rules for a folder'), el('div', {class: 'dim sm'}, 'They begin as those of the folder around it. After that you change them here.'), free.length ? which : ''),
           free.length ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: e => change(which.value, '', 'link', 'yes')(e)}, 'Give own rules')) : el('div', {class: 'dim sm'}, 'There is no folder without own rules in what you unfolded in the list.')) : firstFolder(act),
       el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Sandbox'), sandboxLine()), app.sandbox?.problem ? el('button', {class: 'b', onclick: act('/app/sandbox')}, 'Try again') : ''),
@@ -2630,7 +2694,7 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
   if (waiting.length) pg.append(el('h1', {}, 'Wants to join'), ...waiting.map(line), me.mayApprove ? '' : el('p', {class: 'dim'}, 'Link it on a phone, or on the server with "workmate-server approve".'));
   for (const c of state.computers) if (!APP || c.id !== me.id) {
     if (c.online && c.rights?.length) pg.append(el('h1', {}, 'Folders on ' + c.name), el('p', {class: 'dim sm'}, 'From here you can take rights away, on every computer with this folder. Giving more is only possible in the Workmate window on that computer.'),
-      ...c.rights.map(f => folderCard(f, accounts(c), me.mayApprove && changeFar(c), false, nestedIn(c.rights, f))));
+      ...c.rights.map(f => folderCard(f, accounts(c), me.mayApprove && changeFar(c), false, nestedIn(c.rights, f), false, c)));
     if (accounts(c).length) pg.append(el('h1', {}, 'Accounts on ' + c.name), ...accounts(c).map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), uses(a, c.id)), runKey(a, true) || '')));
   }
   pg.append(...sharedFiles());
