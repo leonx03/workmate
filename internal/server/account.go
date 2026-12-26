@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/http"
@@ -24,6 +25,9 @@ const auto = "auto:"
 // another one does not know the conversation, until it has nothing left. One
 // that a turn just used up is not chosen. If that leaves none, the error says
 // so and for how long; without an error there was none that may do it.
+//
+// Who chooses for a new message holds choosing until the store has it, because
+// only then the next choice counts it.
 func (s *Server) account(l *link, folder, where, id, model, atWork string) (a *wire.Account, chosen bool, err error) {
 	if l == nil {
 		return nil, false, nil
@@ -53,11 +57,12 @@ func (s *Server) account(l *link, folder, where, id, model, atWork string) (a *w
 		}
 		return nil, false, nil
 	}
-	most := -1000.0
+	work := s.busyOn(l.id)
+	var best standing
 	var soonest *hit
 	for i := range list {
 		x := &list[i]
-		if x.Kind != kind || !x.SignedIn || !slices.ContainsFunc(x.Models, func(m wire.Model) bool { return m.ID == model }) {
+		if x.Kind != kind || !x.SignedIn || !has(x, model) {
 			continue
 		}
 		if where == wire.Sandbox && !x.Sandbox {
@@ -69,21 +74,76 @@ func (s *Server) account(l *link, folder, where, id, model, atWork string) (a *w
 			}
 			continue
 		}
-		left, known := left(x, model, now)
-		if x.ID == atWork && (left > 0 || !known) {
+		week, hours, known := left(x, model, now)
+		if x.ID == atWork && (min(week, hours) > 0 || !known) {
 			return x, true, nil
 		}
-		if asks[x.ID] {
-			left -= 200 // only if there is no other
-		}
-		if left > most {
-			a, most = x, left
+		if y := stands(week, hours, known, asks[x.ID], work[x.ID]); a == nil || y.before(best) {
+			a, best = x, y
 		}
 	}
 	if a == nil && soonest != nil {
 		return nil, true, soonest.says(now)
 	}
 	return a, true, nil
+}
+
+// perSession is how much more of an account counts as used, in percent, for each
+// session at work on it: a look at the usage comes too late for sessions that
+// start together. From nearlyFull of the five hours, an account comes after all
+// that have room there.
+const (
+	perSession = 5
+	nearlyFull = 90
+)
+
+// standing is the place of an account in the order for new work.
+type standing struct {
+	asks        bool // it needs a yes of a person first
+	room        int  // the least goes first
+	week, hours float64
+}
+
+// The room of an account now.
+const (
+	hasRoom = iota
+	almostNone
+	notKnown
+	nothing
+)
+
+// stands gives that place. The sessions at work only change the order: whether
+// something is left goes by what a look saw.
+func stands(week, hours float64, known, asks bool, work int) standing {
+	busy := float64(work * perSession)
+	x := standing{asks: asks, week: week - busy, hours: hours - busy}
+	switch {
+	case !known:
+		x.room = notKnown
+	case min(week, hours) <= 0:
+		x.room = nothing
+	case x.hours <= 100-nearlyFull:
+		x.room = almostNone
+	}
+	return x
+}
+
+func (x standing) before(y standing) bool {
+	if x.asks != y.asks {
+		return y.asks
+	}
+	return cmp.Or(cmp.Compare(x.room, y.room), cmp.Compare(y.week, x.week), cmp.Compare(y.hours, x.hours)) < 0
+}
+
+// busyOn counts the sessions at work on each account of a computer.
+func (s *Server) busyOn(computer string) map[string]int {
+	n := map[string]int{}
+	for _, x := range s.store.List() {
+		if x.Computer == computer && busy(x) {
+			n[x.Account]++
+		}
+	}
+	return n
 }
 
 // next is the account for a message that no person sends. It is chosen as for
@@ -104,6 +164,32 @@ func (s *Server) next(l *link, x wire.Session) (*wire.Account, error) {
 	}
 	a, _, err := s.account(l, x.Folder, x.Place, x.Account, x.Model, x.Account)
 	return a, err
+}
+
+// kindFor says which kind of account works with a model that a session named:
+// its own kind if that has it, and else the first that does.
+func kindFor(list []wire.Account, own, model string) string {
+	for _, kind := range []string{own, wire.Claude, wire.OpenAI, wire.Own} {
+		if kind != "" && slices.ContainsFunc(list, func(a wire.Account) bool { return a.Kind == kind && has(&a, model) }) {
+			return kind
+		}
+	}
+	return ""
+}
+
+// several reports whether there is a choice between accounts of a kind.
+func several(list []wire.Account, kind string) bool {
+	n := 0
+	for _, a := range list {
+		if a.Kind == kind {
+			n++
+		}
+	}
+	return n > 1
+}
+
+func has(a *wire.Account, model string) bool {
+	return slices.ContainsFunc(a.Models, func(m wire.Model) bool { return m.ID == model })
 }
 
 // seat is an account on a computer.
@@ -262,13 +348,14 @@ func (h *hit) learn(a *wire.Account) {
 	}
 }
 
-// says tells a person, or a session that leads, that nothing is left.
+// says tells a person, or a session that leads, that nothing is left. Only a
+// person can choose an account, so that is not in it.
 func (h hit) says(now time.Time) error {
 	left := inWords(h.until.Sub(now))
 	if !h.sure {
-		return errors.New("every account that may do this has used up its limit, and it is not known until when; try again in " + left + ", or choose an account instead of Automatic")
+		return errors.New("every account that may do this has used up its limit, and it is not known until when; try again in " + left)
 	}
-	return errors.New("every account that may do this has used up its limit; there is room again in " + left + ". Wait until then, or choose an account instead of Automatic")
+	return errors.New("every account that may do this has used up its limit; there is room again in " + left)
 }
 
 // inWords is a time to wait. It is not the time of the clock, because the
@@ -294,11 +381,11 @@ func inWords(d time.Duration) string {
 	return some(big, a) + " and " + some(small, b)
 }
 
-// left tells how much of an account can still be used, in percent: that of
-// the limit that is nearest. Without known limits it counts as nothing, so an
-// account with known room goes first.
-func left(a *wire.Account, model string, now time.Time) (percent float64, known bool) {
-	percent = 100
+// left tells how much of an account can still be used with a model, in percent:
+// of the five hours, and of the week, which is every other limit. Of several the
+// fullest counts, and what has no limit is empty.
+func left(a *wire.Account, model string, now time.Time) (week, hours float64, known bool) {
+	week, hours = 100, 100
 	for _, l := range a.Limits {
 		// A limit of one family of models only counts for those.
 		if family, ok := strings.CutPrefix(l.Name, "seven_day_"); ok && !strings.Contains(model, family) {
@@ -308,12 +395,13 @@ func left(a *wire.Account, model string, now time.Time) (percent float64, known 
 		if t, err := time.Parse(time.RFC3339, l.Resets); err == nil && t.Before(now) {
 			continue // it started again since the last look
 		}
-		percent = min(percent, max(0, 100-l.Used))
+		which := &week
+		if l.Name == "five_hour" {
+			which = &hours
+		}
+		*which = min(*which, max(0, 100-l.Used))
 	}
-	if !known {
-		return 0, false
-	}
-	return percent, true
+	return week, hours, known
 }
 
 // runServer starts or stops the own server of an account. The computer decides

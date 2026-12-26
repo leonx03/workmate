@@ -62,9 +62,11 @@ type Server struct {
 	looking   map[string]chan wire.Looked
 	spent     map[seat][]hit // limits that a turn ended on
 
-	leads   sync.Mutex // held while a session gives work to another
-	reports sync.Mutex // held while one hears that work has ended
-	held    []ending   // that wait until an account has room; needs reports
+	leads    sync.Mutex      // held while a session gives work to another
+	unsaid   map[string]bool // private sessions whose last question did not say that an outside model hears it; needs leads
+	reports  sync.Mutex      // held while one hears that work has ended
+	choosing sync.Mutex      // held from the choice of an account until the store has the message; taken after leads and reports, never before
+	held     []ending        // that wait until an account has room; needs reports
 }
 
 // watcher is one open page.
@@ -539,13 +541,9 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	acc, auto, err := s.account(l, q.Folder, where, q.Account, q.Model, "")
+	acc, _, err := s.forNew(l, q.Folder, where, q.Account, q.Model)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
-		return
-	}
-	if acc == nil {
-		http.Error(w, "no account that may work here can use this model", http.StatusBadRequest)
+		refuse(w, err)
 		return
 	}
 	files, ok := s.forMessage(w, c, l, acc, q.Model, q.Files)
@@ -565,10 +563,19 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 	if !s.giveFiles(w, id, files) {
 		return
 	}
-	id, evs, err := s.store.Create(wire.Session{ID: id, Role: q.Role, Place: where, Title: title, Computer: q.Computer, Folder: q.Folder, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own}, q.Text, c.name, inMessage(files)...)
+	id, evs, err := func() (string, []wire.Event, error) {
+		s.choosing.Lock()
+		defer s.choosing.Unlock()
+		// Another message can have gone first, so this is the choice that counts.
+		acc, auto, err := s.forNew(l, q.Folder, where, q.Account, q.Model)
+		if err != nil {
+			return "", nil, err
+		}
+		return s.store.Create(wire.Session{ID: id, Role: q.Role, Place: where, Title: title, Computer: q.Computer, Folder: q.Folder, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own}, q.Text, c.name, inMessage(files)...)
+	}()
 	if err != nil {
 		s.dropFiles(files)
-		fail(w, err)
+		refuse(w, err)
 		return
 	}
 	if evs == nil { // it came twice at the same time
@@ -577,6 +584,60 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 	s.pushEvents(id, evs)
 	s.deliver(id, evs)
 	reply(w, map[string]string{"id": id})
+}
+
+// refusal is why a message is not taken, for the person who sent it.
+type refusal struct {
+	code int
+	why  string
+}
+
+func (r refusal) Error() string { return r.why }
+
+func refuse(w http.ResponseWriter, err error) {
+	var r refusal
+	if errors.As(err, &r) {
+		http.Error(w, r.why, r.code)
+		return
+	}
+	fail(w, err)
+}
+
+// spentFor tells a person that nothing is left. Only a person can choose.
+func spentFor(err error) error {
+	return refusal{http.StatusConflict, err.Error() + ". You can also choose an account instead of Automatic."}
+}
+
+// forNew is the account for a new session of a person.
+func (s *Server) forNew(l *link, folder, where, account, model string) (*wire.Account, bool, error) {
+	acc, auto, err := s.account(l, folder, where, account, model, "")
+	if err != nil {
+		return nil, false, spentFor(err)
+	}
+	if acc == nil {
+		return nil, false, refusal{http.StatusBadRequest, "no account that may work here can use this model"}
+	}
+	return acc, auto, nil
+}
+
+// forNext is the account for the next message of a person. With share, what an
+// own model saw may go to an outside one.
+func (s *Server) forNext(l *link, x wire.Session, account, model string, share bool) (*wire.Account, bool, error) {
+	acc, auto, err := s.account(l, x.Folder, x.Place, account, model, x.Account)
+	if auto && busy(x) {
+		acc, _, err = s.account(l, x.Folder, x.Place, x.Account, x.Model, "") // it can move after this answer
+	}
+	switch {
+	case err != nil:
+		return nil, false, spentFor(err)
+	case acc == nil:
+		return nil, false, refusal{http.StatusBadRequest, "choose a model that may work in this folder"}
+	case acc.ID != x.Account && busy(x):
+		return nil, false, refusal{http.StatusConflict, "wait until this answer is finished, then switch"}
+	case x.Own && acc.Kind != wire.Own && !share:
+		return nil, false, refusal{http.StatusConflict, "this session was private until now; confirm that it may go to an outside model"}
+	}
+	return acc, auto, nil
 }
 
 func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
@@ -611,36 +672,38 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, "the folder of this session is not linked on that computer any more; link it again to go on", http.StatusConflict)
 		return
 	}
-	if q.Account == "" {
+	same := q.Account == ""
+	if same {
 		q.Account, q.Model, q.Effort = sum.Account, sum.Model, sum.Effort
 	}
-	busy := sum.State == wire.Running || sum.State == wire.Asking
-	acc, auto, err := s.account(l, sum.Folder, sum.Place, q.Account, q.Model, sum.Account)
-	if auto && busy {
-		acc, _, err = s.account(l, sum.Folder, sum.Place, sum.Account, sum.Model, "") // it can move after this answer
-	}
-	switch {
-	case err != nil:
-		http.Error(w, err.Error(), http.StatusConflict)
-		return
-	case acc == nil:
-		http.Error(w, "choose a model that may work in this folder", http.StatusBadRequest)
-		return
-	case acc.ID != sum.Account && busy:
-		http.Error(w, "wait until this answer is finished, then switch", http.StatusConflict)
-		return
-	case sum.Own && acc.Kind != wire.Own && !q.Share:
-		http.Error(w, "this session was private until now; confirm that it may go to an outside model", http.StatusConflict)
+	acc, _, err := s.forNext(l, sum, q.Account, q.Model, q.Share)
+	if err != nil {
+		refuse(w, err)
 		return
 	}
 	files, ok := s.forMessage(w, c, l, acc, q.Model, q.Files)
 	if !ok || !s.giveFiles(w, id, files) {
 		return
 	}
-	evs, err := s.store.Say(id, wire.Event{Kind: wire.User, ID: store.Named(q.ID), Text: q.Text, Files: inMessage(files), By: c.name, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own})
+	evs, err := func() ([]wire.Event, error) {
+		s.choosing.Lock()
+		defer s.choosing.Unlock()
+		// It can have moved, or be at work, since the first look.
+		if sum, err = s.store.Session(id); err != nil {
+			return nil, err
+		}
+		if same {
+			q.Account, q.Model, q.Effort = sum.Account, sum.Model, sum.Effort
+		}
+		acc, auto, err := s.forNext(l, sum, q.Account, q.Model, q.Share)
+		if err != nil {
+			return nil, err
+		}
+		return s.store.Say(id, wire.Event{Kind: wire.User, ID: store.Named(q.ID), Text: q.Text, Files: inMessage(files), By: c.name, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own})
+	}()
 	if err != nil {
 		s.dropFiles(files)
-		fail(w, err)
+		refuse(w, err)
 		return
 	}
 	if evs == nil { // it came twice at the same time
@@ -664,7 +727,9 @@ func (s *Server) goOn(w http.ResponseWriter, r *http.Request, c caller) {
 		off(w)
 		return
 	}
+	s.choosing.Lock() // so that no message moves it to another account in between
 	evs, err := s.store.GoOn(id, c.name)
+	s.choosing.Unlock()
 	if errors.Is(err, store.ErrNotCut) {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return

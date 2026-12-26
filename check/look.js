@@ -1152,6 +1152,7 @@ const states = {
     await press('New folder')(p); await p.getByLabel('What the new folder is for').selectOption('github'); await p.getByLabel('Name of the new folder').fill('school');
     if (await p.getByLabel('What the new folder is for').locator('option').count() !== 3) throw new Error('a choice is missing');
   }},
+  'new-automatic': {at: 'new/' + encodeURIComponent(shop), act: async p => { await press(/ ▾$/)(p); await p.getByRole('dialog').getByText('Takes the account with the most of its week left.').waitFor() }},
   'new-needs-sign-in': {at: 'new', pick: {account: 'a2', model: 'm1', effort: 'high'}},
   'new-no-folder': {at: 'new', data: d => { for (const c of d.state.computers) c.folders = [] }},
   'new-from-start': {at: 'new/' + encodeURIComponent(deep), data: starts(own), act: begins('Sonnet 5.6 · high · agents', 'direct', 'manager')},

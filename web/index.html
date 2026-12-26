@@ -1817,7 +1817,7 @@ function picker(c, now, changed, fixed) {
       const seat = (value, text, off, side) => el('button', {class: 'b', disabled: !!off, 'aria-pressed': String(id === value), onclick: () => { id = value; keep('seat/' + kind, id); if (kindOf(c, cur.account) === kind) { set({...cur, account: id}); changed(box.now()) } fill() }}, text, side ? el('span', {class: 'sm'}, side) : '');
       const models = modelsOf(c, id);
       kids.replaceChildren(...(all.length > 1 ? [el('div', {class: 'ops seats', role: 'group', 'aria-label': 'Account'}, seat(auto(kind), 'Automatic'), ...all.map(a => seat(a.id, a.name, !a.signedIn, left(a)))),
-        id === auto(kind) ? el('p', {class: 'dim sm'}, 'Takes the account with the most left. A session stays there until that is used up.') : ''] : []),
+        id === auto(kind) ? el('p', {class: 'dim sm'}, 'Takes the account with the most of its week left. A session stays there until that is used up.') : ''] : []),
         ...rows(models, id), models.length ? '' : el('p', {class: 'dim sm'}, all[0].problem || 'Sign in on that computer, in Settings.'));
     };
     fill(); d.append(kids);
@@ -1926,7 +1926,7 @@ function openNew() {
     const p = place(), {account, model} = who.now(), a = p && accounts(p.c).find(a => a.id === account);
     // A model that is off since the computer started is not in the list yet.
     const others = p ? accounts(p.c).filter(x => isOff(x) && !x.models?.length && useOf(rightsOf(p.c, p.f), x.id, '') !== 'no') : [];
-    known.replaceChildren(...(a && model ? modelLine(a) : account.startsWith('auto:') ? [el('div', {class: 'dim sm'}, 'The account with the most left does the work.')] : []),
+    known.replaceChildren(...(a && model ? modelLine(a) : account.startsWith('auto:') ? [el('div', {class: 'dim sm'}, 'The account with the most of its week left does the work.')] : []),
       ...others.filter(x => x !== a).map(x => el('div', {class: 'other'}, el('b', {class: 'sm'}, x.name), ...modelLine(x))));
   };
   let mine = null; // what the person chose here

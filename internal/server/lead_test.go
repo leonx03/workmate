@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -34,8 +35,8 @@ func leadNet(t *testing.T) (n *net, pc string) {
 	models := []wire.Model{{ID: "big", Efforts: []string{"low", "high"}}, {ID: "small"}}
 	n.connect("pc", "key", wire.Hello{Live: []string{}, Looks: true, Addrs: []string{"addr-of-browser"},
 		Folders: []string{"/w", "/w/a", "/w/secret", "/other"},
-		Accounts: []wire.Account{{ID: "c", Name: "Seat", Kind: wire.Claude, SignedIn: true, Models: models}, {ID: "d", Name: "Second", Kind: wire.Claude, SignedIn: true, Models: models},
-			{ID: "o", Name: "Home", Kind: wire.Own, SignedIn: true, Models: []wire.Model{{ID: "qwen"}}}},
+		Accounts: []wire.Account{{ID: "c", Name: "Seat", Kind: wire.Claude, SignedIn: true, Sandbox: true, Models: models}, {ID: "d", Name: "Second", Kind: wire.Claude, SignedIn: true, Sandbox: true, Models: models},
+			{ID: "o", Name: "Home", Kind: wire.Own, SignedIn: true, Sandbox: true, Models: []wire.Model{{ID: "qwen"}}}},
 		Rights: []wire.Folder{{Path: "/w", Sandbox: true, Direct: true, Who: who("c", "o")}, {Path: "/w/a", Sandbox: true, Direct: true, Who: who("c", "d", "o")},
 			{Path: "/w/secret", Sandbox: true, Who: who("d")}, {Path: "/other", Sandbox: true, Who: who("c")}}})
 	return n, pc
@@ -144,10 +145,8 @@ func TestALeadStaysInItsFolder(t *testing.T) {
 	for what, q := range map[string]wire.Lead{
 		"in a folder that follows a closed one": {Folder: "/w/secret/deep"},
 		"next to it":                            {Folder: "/other"},
-		"where its account may not":             {Folder: "/w/secret", Account: "Second", Model: "big"},
+		"where its account may not":             {Folder: "/w/secret", Model: "big"},
 		"up and down again":                     {Folder: "/w/../other"},
-		"an account that may not there":         {Account: "Second", Model: "big"},
-		"a made-up account":                     {Account: "Nobody", Model: "big"},
 		"a made-up model":                       {Model: "huge"},
 		"a made-up effort":                      {Model: "big", Effort: "max"},
 		"a made-up skill":                       {Skill: "nothing"},
@@ -302,6 +301,159 @@ func TestALeadAsksBeforeItGoesOverAWall(t *testing.T) {
 	}
 }
 
+// Workmate chooses the account of a session that another one starts, whatever
+// that one names. It gets no error and no question for it.
+func TestALeadDoesNotChooseTheAccount(t *testing.T) {
+	const chose = " Workmate chose the account."
+	for _, role := range []string{wire.Coordinator, wire.Manager} {
+		for what, q := range map[string]wire.Lead{
+			"none is named":              {},
+			"one that may work there":    {Account: "Seat", Model: "big"},
+			"without a model":            {Account: "Seat"},
+			"one that may not":           {Account: "Third", Model: "big"},
+			"a made-up one":              {Account: "Nobody", Model: "big"},
+			"one of another provider":    {Account: "Else", Model: "big"},
+			"in a folder of that folder": {Account: "Seat", Folder: "/w/a/deep"},
+		} {
+			t.Run(role+" "+what, func(t *testing.T) {
+				n, pc := manySeats(t)
+				boss := n.begin(pc, "/w/a", "c", "big", role)
+				q.Session, q.Do, q.Text = boss, "start", "x"
+				got, why := n.ask(q)
+				if why != "" || got.Ask != "" || strings.HasSuffix(got.Text, chose) != (q.Account != "") {
+					t.Fatalf("%+v %s", got, why)
+				}
+				if x := n.started(got); x.Account != "d" || !x.Auto || x.Model != "big" {
+					t.Errorf("it is on %s, %+v", x.Account, x)
+				}
+			})
+		}
+	}
+	// A manager that a coordinator starts too, after the question about it.
+	n, pc := manySeats(t)
+	boss := n.begin(pc, "/w/a", "c", "big", wire.Coordinator)
+	got, why := n.ask(wire.Lead{Session: boss, Do: "manage", Account: "Third", Text: "x", OK: true})
+	if x := n.started(got); why != "" || x.Account != "d" || !x.Auto || x.Role != wire.Manager || !strings.HasSuffix(got.Text, chose) {
+		t.Errorf("%+v %s %+v", got, why, x)
+	}
+	if look, _ := n.ask(wire.Lead{Session: boss, Do: "look"}); !strings.Contains(look.Text, "Workmate chooses the account") {
+		t.Error(look.Text)
+	}
+}
+
+// manySeats has four accounts of Claude and one of ChatGPT. The second has the
+// most left of those that may work in the folder.
+func manySeats(t *testing.T) (n *net, pc string) {
+	n, pc = leadNet(t)
+	n.look(pc, "c", func(a *wire.Account) { a.Limits = week(60) })
+	n.look(pc, "d", func(a *wire.Account) { a.Limits = week(20) })
+	l := n.srv.linkOf(pc)
+	n.srv.mu.Lock()
+	models := l.hello.Accounts[0].Models
+	l.hello.Accounts = append(slices.Clone(l.hello.Accounts), wire.Account{ID: "e", Name: "Third", Kind: wire.Claude, SignedIn: true, Sandbox: true, Models: models, Limits: week(0)},
+		wire.Account{ID: "f", Name: "Outside", Kind: wire.Claude, SignedIn: true, Models: models, Limits: week(0)},
+		wire.Account{ID: "g", Name: "Else", Kind: wire.OpenAI, SignedIn: true, Sandbox: true, Models: []wire.Model{{ID: "other", Efforts: []string{"low"}}}, Limits: week(90)},
+		wire.Account{ID: "p", Name: "Shed", Kind: wire.Own, SignedIn: true, Sandbox: true, Models: []wire.Model{{ID: "qwen"}, {ID: "tiny"}}})
+	n.srv.mu.Unlock()
+	n.rule(pc, "/w/a", "e", wire.Rule{Use: wire.No})
+	for _, id := range []string{"f", "g", "p"} {
+		n.rule(pc, "/w/a", id, wire.Rule{Write: wire.Yes, Run: wire.Yes})
+	}
+	return n, pc
+}
+
+// rule changes what an account may in a folder. A page can be reading the old
+// rules, so they stay as they are.
+func (n *net) rule(pc, folder, account string, to wire.Rule) {
+	l := n.srv.linkOf(pc)
+	n.srv.mu.Lock()
+	defer n.srv.mu.Unlock()
+	list := slices.Clone(l.hello.Rights)
+	f := rights.Find(list, folder)
+	f.Who = maps.Clone(f.Who)
+	f.Who[account] = to
+	l.hello.Rights = list
+}
+
+func (n *net) started(got wire.Led) wire.Session {
+	n.t.Helper()
+	id, _, _ := strings.Cut(strings.TrimPrefix(got.Text, "Started as "), ".")
+	return n.session(id)
+}
+
+// The model that a session names decides of which kind the account is.
+func TestTheModelDecidesTheKind(t *testing.T) {
+	for _, x := range []struct {
+		boss, model string // of the one that leads
+		q           wire.Lead
+		want        string // or why not
+		tells       bool
+	}{
+		{"c", "big", wire.Lead{Model: "small"}, "d", false},
+		{"c", "big", wire.Lead{Model: "other", Effort: "low"}, "g", false},
+		{"c", "big", wire.Lead{Model: "qwen"}, "o", false},
+		{"c", "big", wire.Lead{Model: "tiny"}, "p", false},
+		{"c", "big", wire.Lead{Model: "huge"}, "no account on this computer", false},
+		{"g", "other", wire.Lead{}, "g", false},
+		{"g", "other", wire.Lead{Model: "big", Account: "Else"}, "d", false},
+		{"o", "qwen", wire.Lead{}, "o", false},
+		{"o", "qwen", wire.Lead{Account: "Seat"}, "o", false},
+		{"p", "qwen", wire.Lead{Model: "qwen"}, "p", false},
+		{"o", "qwen", wire.Lead{Model: "tiny"}, "p", false},
+		{"o", "qwen", wire.Lead{Model: "big"}, "d", true},
+	} {
+		t.Run(strings.Join([]string{x.boss, x.q.Account, x.q.Model}, " "), func(t *testing.T) {
+			n, pc := manySeats(t)
+			x.q.Session, x.q.Do, x.q.Text = n.begin(pc, "/w/a", x.boss, x.model, wire.Coordinator), "start", "x"
+			got, why := n.ask(x.q)
+			if got.Tells != x.tells || (got.Ask != "") != x.tells {
+				t.Fatalf("%+v %s", got, why)
+			}
+			if x.tells {
+				x.q.OK = true
+				got, why = n.ask(x.q)
+			}
+			if why != "" {
+				if !strings.Contains(why, x.want) {
+					t.Error(why)
+				}
+				return
+			}
+			own := x.want == "o" || x.want == "p"
+			if y := n.started(got); y.Account != x.want || y.Own != own || y.Auto == own {
+				t.Errorf("%+v", y)
+			}
+		})
+	}
+}
+
+// What a person said yes to is what happens: a yes to leave the sandbox is none
+// to tell an outside model something private.
+func TestAYesIsNotForAnOutsideModel(t *testing.T) {
+	n, pc := manySeats(t)
+	boss := n.begin(pc, "/w/a", "o", "qwen", wire.Coordinator)
+	q := wire.Lead{Session: boss, Do: "start", Place: wire.Direct, Model: "qwen", Text: "secret"}
+	if got, why := n.ask(q); !got.Leaves || got.Tells || why != "" {
+		t.Fatalf("%+v %s", got, why)
+	}
+	for _, id := range []string{"o", "p"} { // while the user reads it
+		n.look(pc, id, func(a *wire.Account) { a.Models = nil })
+	}
+	n.look(pc, "g", func(a *wire.Account) { a.Models = []wire.Model{{ID: "qwen"}} })
+	q.OK = true
+	if got, why := n.ask(q); !strings.Contains(why, "did not see that") || len(n.srv.store.List()) != 1 {
+		t.Fatalf("%+v %q", got, why)
+	}
+	q.OK = false
+	if got, _ := n.ask(q); !got.Tells {
+		t.Fatalf("%+v", got)
+	}
+	q.OK = true
+	if got, why := n.ask(q); why != "" || n.started(got).Account != "g" {
+		t.Errorf("%+v %s", got, why)
+	}
+}
+
 // A place that is named counts. Without one a session works where the one that
 // leads it does, and in the usual place if that folder does not have it.
 func TestALeadStartsWhereItWorks(t *testing.T) {
@@ -326,7 +478,7 @@ func TestALeadStartsWhereItWorks(t *testing.T) {
 				n, pc := leadNet(t)
 				who := map[string]wire.Rule{"c": {Use: wire.Yes, Write: wire.Yes, Run: wire.Yes}}
 				n.connect("pc", "key", wire.Hello{Live: []string{}, Looks: true, Folders: []string{"/w", "/w/a", "/w/boxed", "/w/open"},
-					Accounts: []wire.Account{{ID: "c", Name: "Seat", Kind: wire.Claude, SignedIn: true, Models: []wire.Model{{ID: "big"}}}},
+					Accounts: []wire.Account{{ID: "c", Name: "Seat", Kind: wire.Claude, SignedIn: true, Sandbox: true, Models: []wire.Model{{ID: "big"}}}},
 					Rights: []wire.Folder{{Path: "/w", Sandbox: true, Direct: true, Who: who}, {Path: "/w/a", Sandbox: true, Direct: true, Who: who},
 						{Path: "/w/boxed", Sandbox: true, Who: who}, {Path: "/w/open", Direct: true, Who: who}}})
 				resp := n.request(t.Context(), "phone", "", "POST", "/api/sessions", map[string]string{"computer": pc, "folder": "/w", "account": "c", "model": "big", "place": x.from, "role": role, "text": "begin"})
@@ -703,13 +855,15 @@ func (m managed) write(id, text string) {
 func TestACoordinatorStartsAManager(t *testing.T) {
 	n, pc := leadNet(t)
 	boss := n.begin(pc, "/w", "c", "big", wire.Coordinator)
+	n.look(pc, "d", func(a *wire.Account) { a.Limits = week(80) })
+	n.look(pc, "c", func(a *wire.Account) { a.Limits = week(0) })
 	was := len(n.srv.store.List())
 	q := wire.Lead{Session: boss, Do: "manage", Folder: "/w/a", Model: "small", Title: "The hall", Text: "all of it"}
 	got, why := n.ask(q)
 	if why != "" || !got.Leads || got.Leaves || got.Tells || len(n.srv.store.List()) != was {
 		t.Fatalf("%+v %s", got, why)
 	}
-	for _, x := range []string{"Start a manager in /w/a\nwith Seat small\n", "sandbox", "list of tasks", "all of it"} {
+	for _, x := range []string{"Start a manager in /w/a\nwith Seat small\n", "sandbox", "list of tasks", "another account of the same provider", "all of it"} {
 		if !strings.Contains(got.Ask, x) {
 			t.Errorf("without %q: %s", x, got.Ask)
 		}
@@ -983,7 +1137,6 @@ func TestACoordinatorHearsWhenAReportWaits(t *testing.T) {
 			kid := m.kid()
 			m.finish(m.man, "I wait")
 			m.change(func(h *wire.Hello) { h.Accounts[0].Sandbox, h.Accounts[1].Sandbox = true, true })
-			// Only a person can let Workmate choose the account of a manager.
 			if got := m.do("phone", "", "POST", "/api/sessions/"+m.man+"/messages", map[string]string{"text": "hurry", "account": "auto:claude", "model": "big"}); got != 204 {
 				t.Fatal(got)
 			}
@@ -998,10 +1151,10 @@ func TestACoordinatorHearsWhenAReportWaits(t *testing.T) {
 				t.Fatal(why)
 			}
 			m.finish(m.boss, "sent")
-			kid = m.start(wire.Lead{Session: m.man, Do: "start", Folder: "/w/a/deep", Text: "a task"})
+			kid = m.start(wire.Lead{Session: m.man, Do: "start", Folder: "/w/a/deep", Model: "small", Text: "a task"})
 			m.finish(m.man, "I wait")
 			for _, a := range []string{"c", "d"} {
-				m.srv.hitLimit(seat{m.pc, a}, "big", "You've hit your limit", time.Now())
+				m.srv.hitLimit(seat{m.pc, a}, "big", "You've hit your usage limit for big", time.Now())
 			}
 			m.finish(kid, "a part is there")
 			if m.session(m.man).State != wire.Idle {

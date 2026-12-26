@@ -217,3 +217,38 @@ func TestAnOlderServerStartsNoManager(t *testing.T) {
 		t.Errorf("%v %q, it asked %q", ok, text, asked)
 	}
 }
+
+// Workmate chooses the account, so no tool has it. What a model names anyway goes
+// to the server, which says in its answer that it chose itself.
+func TestNoToolHasAnAccount(t *testing.T) {
+	for _, role := range []string{wire.Coordinator, wire.Manager} {
+		for _, x := range leadTools(role) {
+			fields := x.Input["properties"].(map[string]any)
+			if _, ok := fields["account"]; ok {
+				t.Errorf("%s of a %s has one", x.Name, role)
+			}
+			if x.Name == "start_session" && !strings.Contains(x.Description, "Workmate chooses the account") {
+				t.Errorf("it does not say who chooses: %s", x.Description)
+			}
+		}
+	}
+	a, _ := newApp(t)
+	var asked []wire.Lead
+	answer, code := `{"text":"Started as x. Workmate chose the account."}`, http.StatusOK
+	a.keep(func(c *Config) { c.Server = "server" })
+	a.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
+		var q wire.Lead
+		json.NewDecoder(r.Body).Decode(&q)
+		asked = append(asked, q)
+		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(answer)), Request: r}, nil
+	})
+	in := json.RawMessage(`{"task":"x","title":"x","account":"Seat 2","model":"m"}`)
+	if text, ok := a.lead("s", "start_session", in); !ok || !strings.HasSuffix(text, "Workmate chose the account.") || len(asked) != 1 || asked[0].Account != "Seat 2" {
+		t.Errorf("%v %q, it asked %+v", ok, text, asked)
+	}
+	// An older server only starts sessions with the account of this one.
+	answer, code = "Seat does not have this model; show_sessions gives the names\n", http.StatusBadRequest
+	if text, ok := a.lead("s", "start_session", json.RawMessage(`{"task":"x","title":"x","model":"m"}`)); ok || !strings.Contains(text, "server is older") {
+		t.Errorf("%v %q", ok, text)
+	}
+}
