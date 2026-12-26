@@ -3,10 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta name="theme-color">
 <title>Workmate</title>
 <link rel="icon" href="/icon.svg"><link rel="apple-touch-icon" href="/icon.png"><link rel="manifest" href="/manifest.webmanifest">
 <style>
-:root{color-scheme:light dark;
+:root{color-scheme:light dark;background:var(--bg);
 --bg:light-dark(#fbfcfa,#0b2227);--side:light-dark(#edf3f1,#0f2b31);--up:light-dark(#dfe9e6,#173a42);--line:light-dark(#bfd0cd,#28525b);
 --ink:light-dark(#0b2227,#e8f2ef);--dim:light-dark(#486467,#9dbbb9);--hot:#ff6a4d;--hott:light-dark(#b5310f,#ff927a);--on:#0b2227;--z:#7fd6cb;--fix:light-dark(#5d7f82,#5f8a8c);--out:light-dark(#2f9c90,#3f9c93);--hoto:light-dark(#d9492c,#d9583e);
 /* One left edge, one width for what you read, one step in. In rem, so small text lines up with the rest. */
@@ -190,6 +191,21 @@ body.desk #log{scrollbar-gutter:auto;display:flex;flex-direction:column;padding:
 @media(min-width:701px){.back{display:none}}
 @media(max-width:700px){#side,#sub,#threads{width:auto;flex:1;border:0}body:not(.open) main,body.open #side,body:not(.sub) #sub,body.sub #side,body.crew main,body:not(.crew) #threads,#side>.head,.head .fold{display:none}#threads>.head{padding:6px var(--edge);gap:10px}#side .foot{padding:10px var(--edge)}#side .foot .b{font-size:15px}.cap,#in .cap,.cap button{min-height:44px}}
 </style>
+<script>
+// Light or dark is a choice of this device. It is here, and not with the rest, so
+// that it holds before the first drawing. Every colour above has both values, and
+// the bar of the browser takes that of the page.
+function scheme(pick) {
+  const root = document.documentElement;
+  root.style.colorScheme = pick === 'light' || pick === 'dark' ? pick : '';
+  document.querySelector('meta[name=theme-color]').content = getComputedStyle(root).backgroundColor;
+}
+{
+  const kept = () => { try { return JSON.parse(localStorage.getItem('scheme')) } catch {} };
+  scheme(kept());
+  matchMedia('(prefers-color-scheme:dark)').addEventListener('change', () => scheme(document.documentElement.style.colorScheme));
+}
+</script>
 </head>
 <body>
 <div id="note" role="status" hidden></div><div id="told" role="status"></div>
@@ -2591,6 +2607,9 @@ function openSettings() {
   const pg = el('div', {class: 'pg'});
   if (APP && app?.mode) pg.append(...modeCard());
   pg.append(el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Instructions, skills and memory'), el('div', {class: 'dim sm'}, app?.changed ? (app.changed === 1 ? 'One file waits' : app.changed + ' files wait') + ' for you.' : 'What every model gets to know from you.')), el('button', {class: 'b', onclick: () => go('notes')}, 'Open')));
+  const look = el('select', {'aria-label': 'Light or dark', onchange: () => { keep('scheme', look.value); scheme(look.value) }}, ...[['', 'Automatic'], ['light', 'Light'], ['dark', 'Dark']].map(([v, n]) => el('option', {value: v}, n)));
+  look.value = document.documentElement.style.colorScheme;
+  pg.append(el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Light or dark'), el('div', {class: 'dim sm'}, 'Only on this device. Automatic does as the device does.')), look));
   if (APP && app) {
     const name = el('input', {'aria-label': 'Server name', autocapitalize: 'none', spellcheck: 'false'}); name.value = app.server;
 const field = (label, placeholder, type) => el('input', {'aria-label': label, placeholder, type: type || 'text', autocapitalize: 'none', spellcheck: 'false'});
