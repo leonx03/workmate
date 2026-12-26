@@ -295,6 +295,11 @@ func TestTheUpdateGivesNoDirectWork(t *testing.T) {
 		pressed := placesOf(a)
 		fromBefore(t, home)
 		a = again(t, home)
+		for _, f := range a.Config().Folders { // the start already takes away what the page says is not there
+			if f.Direct && rights.RuleOf(a.Config().Folders, &f, "", wire.Place) == nil {
+				t.Fatalf("%d: after an older app, direct in %s", i, f.Path)
+			}
+		}
 		for p, direct := range placesOf(a) {
 			if direct && !pressed[p] {
 				t.Fatalf("%d: back to an older app: direct in %s", i, p)

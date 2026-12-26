@@ -176,6 +176,14 @@ func Open(opt Options) (*App, error) {
 			return nil, err
 		}
 	}
+	if a.cfg.Mode == wire.ModeAsk && !a.cfg.Direct { // an older app does not keep that Ask first gave direct work
+		if now := rights.Unopened(a.cfg.Folders); !rights.Same(a.cfg.Folders, now) {
+			a.cfg.Folders = now
+			if err := a.save(); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if a.cfg.Desk { // it can be on from a version in which it gave nobody the desktop
 		if now := rights.Fill(a.cfg.Folders, a.setting()); !rights.Same(a.cfg.Folders, now) {
 			a.cfg.Folders = now

@@ -204,6 +204,18 @@ func Goes(list []wire.Folder, accounts []string) []Onward {
 	return out
 }
 
+// Unopened gives a list without direct work where only a setting that is
+// gone gave it: an older app does not keep that one. Nobody gets more by that.
+func Unopened(list []wire.Folder) []wire.Folder {
+	list = Clone(list)
+	for i := range list {
+		if f := &list[i]; f.Direct && RuleOf(list, f, "", wire.Place) == nil {
+			f.Sandbox, f.Direct = true, false
+		}
+	}
+	return list
+}
+
 // says is what the setting gives where nobody set anything. A setting that is
 // not known counts as asking first.
 func (s Setting) says(f *wire.Folder, what string) string {
