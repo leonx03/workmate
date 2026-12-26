@@ -366,10 +366,21 @@ type Room struct {
 type Start struct {
 	Place   string `json:"place,omitempty"`   // Sandbox or Direct
 	Role    string `json:"role,omitempty"`    // Coordinator or Manager
-	Kind    string `json:"kind,omitempty"`    // of the account
-	Account string `json:"account,omitempty"` // by its name, which is the same on every computer; empty is automatic
+	Kind    string `json:"kind,omitempty"`    // of the account that has the model
+	Account string `json:"account,omitempty"` // only of an own model: its server, by name
 	Model   string `json:"model,omitempty"`
 	Effort  string `json:"effort,omitempty"`
+	// Seat goes by itself, apart from the rest: without one, that of the nearest
+	// folder around it that has one counts, or else that of the computer. It
+	// also counts for a session that another one starts.
+	Seat *Seat `json:"seat,omitempty"`
+}
+
+// Seat is the account that a person set for new sessions. It goes by kind and
+// name, which are the same on every computer. Empty is Automatic.
+type Seat struct {
+	Kind string `json:"kind,omitempty"` // Claude or OpenAI
+	Name string `json:"name,omitempty"`
 }
 
 // Forget is the Command to clean up after a session that was deleted. The app
@@ -891,6 +902,7 @@ type Computer struct {
 	Looks    bool      `json:"looks,omitempty"` // it can tell which folders are on its disk
 	VPN      bool      `json:"vpn,omitempty"`   // it has one for its sandboxes
 	Memory   *Memory   `json:"memory,omitempty"`
+	Seat     Seat      `json:"seat"` // for new sessions, where no folder has its own
 }
 
 // Device is anything that was, or wants to be, linked.
