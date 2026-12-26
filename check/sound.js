@@ -25,9 +25,14 @@ function stand({sessions, sound}) {
     if (sound) localStorage.setItem('sound', JSON.stringify(sound));
   }
   const make = AudioContext.prototype.createDynamicsCompressor, tune = AudioParam.prototype.setValueAtTime;
-  window.sounds = [];
-  AudioContext.prototype.createDynamicsCompressor = function () { sounds.push([]); return make.call(this) };
-  AudioParam.prototype.setValueAtTime = function (to, at) { if (to > 1) sounds.at(-1).push(to); return tune.call(this, to, at) }; // the pitch of each tone, not how loud
+  // What the page played before it loaded again counts too, and so does a sound
+  // that this cut off: the longest one takes two and a half seconds.
+  window.sounds = JSON.parse(sessionStorage.getItem('sounds') || '[]');
+  let began = -Infinity;
+  const note = () => sessionStorage.setItem('sounds', JSON.stringify(sounds));
+  AudioContext.prototype.createDynamicsCompressor = function () { sounds.push([]); began = Date.now(); return make.call(this) };
+  AudioParam.prototype.setValueAtTime = function (to, at) { if (to > 1) { sounds.at(-1).push(to); note() } return tune.call(this, to, at) }; // the pitch of each tone, not how loud
+  addEventListener('pagehide', () => { if (Date.now() - began < 2500) { sounds.at(-1)[0] = 'cut off'; note() } });
   Object.defineProperty(document, 'hidden', {get: () => !!window.away});
   const json = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}}), text = new TextEncoder;
   window.lines = 0;
@@ -96,7 +101,7 @@ class Tab {
 const cases = {
   // Silent.
   'loading with questions open': [[], async t => { await t.later(20 * SECOND); await t.list() }, {sessions: [session('a', 'asking', 10, 'ask'), session('b', 'failed', 10, 'stuck'), session('d', 'idle', 10, 'ready')]}],
-  'loading again by itself after an update': [[], async t => {
+  'loading again by itself after an update': [['ask'], async t => { // the old page sounds to its end, and the new one knows it
     await t.p.evaluate(() => { window.before = true; localStorage.setItem('newer', 'new'); gone() }); // the server is replaced
     await t.row(session('a', 'asking', 11, 'ask'));
     await t.later(15 * SECOND);
@@ -150,6 +155,12 @@ const cases = {
     await t.p.evaluate(s => localStorage.setItem('server', JSON.stringify([s])), session('a', 'asking', 11, 'ask'));
     await t.p.clock.runFor(35 * SECOND); await t.p.waitForFunction(was => lines > was, was); await t.settled();
   }],
+  'a question soon after one that is ready': [['ready', 'ask'], async t => {
+    await t.row(session('a', 'idle', 11, 'ready')); await t.later(5 * SECOND); await t.row(session('b', 'asking', 11, 'ask'));
+    await t.later(5 * SECOND); await t.row(session('c', 'failed', 11, 'stuck')); // but that one starts the silence
+  }, {sound: {...ON, ready: true}}],
+  'stuck soon after one that is ready': [['ready', 'stuck'], async t => { await t.row(session('a', 'idle', 11, 'ready')); await t.later(5 * SECOND); await t.row(session('b', 'failed', 11, 'stuck')) }, {sound: {...ON, ready: true}}],
+  'two that are ready': [['ready'], async t => { await t.row(session('a', 'idle', 11, 'ready')); await t.later(5 * SECOND); await t.row(session('b', 'idle', 11, 'ready')) }, {sound: {...ON, ready: true}}],
   // Several tabs, and the setting.
   'a second tab': [['ask', 'stuck'], async (t, more) => {
     const other = await more(), both = f => Promise.all([t, other].map(f));
