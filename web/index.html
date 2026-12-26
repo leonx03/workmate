@@ -2777,28 +2777,54 @@ function rulesOf(f) {
     part(desk('no'), n => `the desktop: never for ${n}`), part(desk('ask'), n => `the desktop: asks first for ${n}`),
     models && 'some models differ'].filter(Boolean);
 }
+// agreed asks in a box of its own what does not fit in a question of the browser,
+// which cuts a long text off.
+const agreed = (title, text) => new Promise(done => {
+  const head = el('h2', {tabindex: '-1', style: 'outline:none'}, title); // it gets the focus, or a long text begins at its end
+  const box = el('dialog', {class: 'put', 'aria-label': title, onclick: e => e.target === box && box.close(), onclose: () => { box.remove(); done(box.returnValue === 'yes') }}, head, ...text.map(t => typeof t === 'string' ? el('p', {}, t) : t),
+    el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: () => box.close('yes')}, 'Go on'), el('button', {class: 'b shut', onclick: () => box.close()}, 'Cancel')));
+  document.body.append(box); box.showModal(); head.focus();
+});
 // modeCard is the one choice for the whole computer, and what differs from it.
 function modeCard() {
   const fresh = !app.chosen && !app.folders.length, now = fresh ? 'auto' : app.mode; // a new computer is offered the first
   // On a computer from before Ask first gave direct work, that opens only with a
   // press of its own. An app that does not know it cannot open it.
   const boxed = app.direct == null || now === 'ask' && !app.direct;
+  // What it opens, and where commands go on all the same, comes from the app. It
+  // goes back with the press, which only counts as long as that is still so.
+  const goes = app.opening?.goes || [], names = ids => ids.map(id => app.accounts.find(a => a.id === id)?.name || id).join(', ');
   const pick = (mode, direct) => e => { const b = e.currentTarget; return attempt(async () => {
     await askApp();
-    const c = computer(me.id), after = placed(mode, null, direct), hit = stopped(c, after);
-    const more = mode === 'ask' && direct && !app.direct, opens = app.folders.filter((f, i) => more && after[i].direct && !f.direct).map(f => base(f.path)), wide = more && (opens.length || mode === now);
+    for (let again = false; ; again = true) {
+      const more = mode === 'ask' && direct && !app.direct, shown = app.opening, c = computer(me.id), hit = stopped(c, placed(mode, null, direct));
+      if (!await agrees(mode, more, shown, hit, c, again)) return;
+      try { await call('POST', '/app/mode', more ? {mode, direct: shown} : {mode}); break } catch (e) {
+        await askApp();
+        if (!more || JSON.stringify(app.opening) === JSON.stringify(shown)) throw e;
+      }
+    }
+    known.clear(); await askApp(); redraw();
+  }, b) };
+  const agrees = (mode, more, shown, hit, c, again) => {
+    const opens = more ? shown.opens.map(base) : [], free = more ? shown.goes : [];
+    const wide = more && (opens.length || app.mode !== 'auto' || !app.chosen); // who chose to go on by themselves has it in new folders already
     const text = [mode === 'auto' && 'Directly on this computer there is no wall. A command can change and delete everything that you can, in every folder, and can reach your sign-ins. Nobody looks first.',
-      wide && 'Directly on this computer there is no wall. A session changes files in its folder without a question. Each command asks first, but one that you approve can change and delete everything that you can, in every folder, and can reach your sign-ins.',
+      (wide || free.length) && `Directly on this computer there is no wall. A session changes files in its folder without a question. ${free.length ? 'Each other command' : 'Each command'} asks first, but one that you approve can change and delete everything that you can, in every folder, and can reach your sign-ins.`,
       wide && `It opens for ${opens.length > 5 ? opens.length + ' folders' : opens.join(', ') || 'no folder that is there now'}, and for each folder that you link later. A folder with a rule of its own keeps that.`,
       hit.length && 'A place to work goes away. ' + saysStop(hit, c)].filter(Boolean);
-    if (!text.length || confirm(text.join('\n\n') + ' Go on?')) await act('/app/mode', () => mode === 'ask' ? {mode, direct: !!direct} : {mode})({currentTarget: b});
-  }, b) };
+    if (again) text.unshift('This changed since you looked, so nothing is opened yet.');
+    if (!free.length) return !text.length || confirm(text.join('\n\n') + ' Go on?');
+    text.splice(again ? 1 : 0, 0, el('div', {class: 'lost'}, el('b', {class: 'bad'}, 'Here commands go on without a question, because you turned on auto mode'), ...free.map(x => el('div', {}, el('b', {}, x.folder), ': ', names(x.accounts))),
+      el('div', {}, 'Nobody looks first. Such a command can change and delete everything that you can, in every folder, and can reach your sign-ins.')));
+    return agreed(MODES.find(([m]) => m === mode)[1], text);
+  };
   const ruled = app.folders.map(f => [f, rulesOf(f)]).filter(([, says]) => says.length);
   return [el('h1', {}, 'How agents work on this computer'), el('p', {class: 'dim sm'}, 'This counts for all folders, accounts and models, also new ones.'),
     app.chosen ? '' : el('p', {}, fresh ? 'Choose how you want it. Until then, sessions ask first.' : app.mode === 'auto' ? 'This fits what you had, and it stays so until you press Continue or choose something else.' : 'Until you press Continue or choose something else, commands directly on this computer ask, unless a folder has a rule of its own.'),
-    ...MODES.map(([mode, name, text]) => el('div', {class: 'it'}, el('div', {}, el('b', {}, name), el('div', {class: 'dim sm'}, mode === 'ask' && boxed ? (now === 'ask' ? 'Sessions here still only work in the sandbox, as before.' : 'Sessions work in the sandbox.') + ' Starting with an account, the internet and pushing ask.' : text, mode === 'auto' && app.desk?.on ? ' The desktop asks for each task.' : ''),
+    ...MODES.map(([mode, name, text]) => el('div', {class: 'it'}, el('div', {}, el('b', {}, name), el('div', {class: 'dim sm'}, mode === 'ask' && boxed ? (now === 'ask' ? 'Sessions here still only work in the sandbox, as before.' : 'Sessions work in the sandbox.') + ' Starting with an account, the internet and pushing ask.' : mode === 'ask' && goes.length ? text.replace('each command asks', 'each command asks, except where you turned on auto mode for an account') : text, mode === 'auto' && app.desk?.on ? ' The desktop asks for each task.' : ''),
         mode === 'ask' && now === 'ask' && app.direct === false ? el('div', {class: 'ops low'}, el('button', {class: 'b', onclick: pick('ask', true)}, 'Also allow direct work')) : ''),
-      mode === now && !app.chosen ? el('button', {class: 'b main', 'aria-label': 'Continue with: ' + name, onclick: pick(mode, !!app.direct)}, 'Continue') : el('button', {class: 'b', 'aria-pressed': String(mode === now), 'aria-label': name, onclick: mode === now ? null : pick(mode, !boxed)}, mode === now ? 'Chosen' : 'Choose'))),
+      mode === now && !app.chosen ? el('button', {class: 'b main', 'aria-label': 'Continue with: ' + name, onclick: pick(mode)}, 'Continue') : el('button', {class: 'b', 'aria-pressed': String(mode === now), 'aria-label': name, onclick: mode === now ? null : pick(mode, !boxed)}, mode === now ? 'Chosen' : 'Choose'))),
     el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Folders with a rule of their own'), el('div', {class: 'dim sm'}, ruled.length ? 'Here it goes by what you set, whatever you choose above. Directly on the computer, such a rule is only as good as the text of a command: a program that opens a file by itself gets past it.' : 'None. What you set for a folder, below, shows here.'))),
     ...ruled.map(([f, says]) => el('div', {class: 'repo top'}, el('div', {}, el('b', {}, base(f.path)), el('div', {class: 'dim sm'}, f.path), el('div', {class: 'sm'}, says.join('; '))),
       el('div', {class: 'ops'}, el('button', {class: 'b', 'aria-label': 'Open the rules of ' + f.path, onclick: () => go('f/' + encodeURIComponent(f.path))}, 'Open'),

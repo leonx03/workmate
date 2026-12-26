@@ -137,6 +137,15 @@ func TestANewComputerAsks(t *testing.T) {
 	}
 }
 
+// seen is what the page shows and sends with Ask first, and nothing with the others.
+func seen(a *App, mode string) *Opening {
+	if mode != wire.ModeAsk {
+		return nil
+	}
+	o := a.opening()
+	return &o
+}
+
 // What the version before this kept: it did not know direct work under Ask first.
 func fromBefore(t *testing.T, home string) {
 	t.Helper()
@@ -164,8 +173,8 @@ func placesOf(a *App) map[string]bool {
 // folder without a rule has it, and an older app does not give it.
 func TestTheUpdateGivesNoDirectWork(t *testing.T) {
 	r := rand.New(rand.NewPCG(7, 8))
-	opened, ruled := 0, 0
-	for i := range 24 {
+	opened, ruled, onward := 0, 0, 0
+	for i := range 16 {
 		a, home := earlier(t, func(home string) Config {
 			c := Config{Far: r.IntN(2) == 0}
 			for _, p := range []string{"work", "work/a", "work/a/b", "x", "x/y"} {
@@ -186,7 +195,7 @@ func TestTheUpdateGivesNoDirectWork(t *testing.T) {
 			t.Fatal("it opens by the first start with a setting")
 		}
 		if mode := []string{"", wire.ModeAuto, wire.ModeAsk, wire.ModeSandbox}[i%4]; mode != "" {
-			if err := a.SetMode(mode, false); err != nil {
+			if err := a.SetMode(mode, nil); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -231,7 +240,24 @@ func TestTheUpdateGivesNoDirectWork(t *testing.T) {
 			t.Fatalf("%d: %d, direct %v", i, code, a.Config().Direct)
 		}
 		same("it is confirmed")
-		if code := atWindow(a, "POST", "/app/mode", map[string]any{"Mode": wire.ModeAsk, "Direct": true}); code >= 300 || !a.Config().Direct {
+		// The press counts for what the page showed, and not once that changed.
+		shown := seen(a, wire.ModeAsk)
+		if i%8 == 2 {
+			root := filepath.Join(home, "work")
+			late := agent.Account{Name: "Later still", Kind: wire.Own, URL: "http://127.0.0.1:1"}
+			if _, err := a.AddAccount(t.Context(), late); err != nil {
+				t.Fatal(err)
+			}
+			for _, x := range a.Config().Accounts {
+				let(t, a, wire.Change{Folder: root, Account: x.ID, What: wire.Net, To: wire.Yes}, wire.Change{Folder: root, Account: x.ID, What: wire.Push, To: wire.Yes}, wire.Change{Folder: root, Account: x.ID, What: wire.Always, Allow: kinds.Auto, To: wire.Yes})
+			}
+			was = placesOf(a)
+			if code := atWindow(a, "POST", "/app/mode", map[string]any{"Mode": wire.ModeAsk, "Direct": shown}); code < 400 || a.Config().Direct {
+				t.Fatalf("%d: it opens more than was shown: %d", i, code)
+			}
+			shown = seen(a, wire.ModeAsk)
+		}
+		if code := atWindow(a, "POST", "/app/mode", map[string]any{"Mode": wire.ModeAsk, "Direct": shown}); code >= 300 || !a.Config().Direct {
 			t.Fatalf("%d: the press: %d", i, code)
 		}
 		list := a.Config().Folders
@@ -245,6 +271,21 @@ func TestTheUpdateGivesNoDirectWork(t *testing.T) {
 			}
 			if f.Direct != want {
 				t.Fatalf("%d: after the press, direct in %s: %v", i, f.Path, f.Direct)
+			}
+		}
+		// What was shown is what really goes on, in each folder and for each account.
+		for _, f := range list {
+			at := slices.IndexFunc(shown.Goes, func(x rights.Onward) bool { return x.Folder == f.Path })
+			for _, x := range a.Config().Accounts {
+				sessionOf(a, "try", x.ID, f.Path, wire.Direct)
+				a.works.change("try", func(w *work) { w.Uses = []string{x.ID + " m-1"} }) // a person let it start
+				says, goes := at >= 0 && slices.Contains(shown.Goes[at].Accounts, x.ID), runIn(a, "try", "./x $(y)") == wire.Yes
+				if says != goes {
+					t.Fatalf("%d: %s in %s: it shows %v, and commands go on: %v", i, x.Name, f.Path, says, goes)
+				}
+				if goes {
+					onward++
+				}
 			}
 		}
 		if h := a.History(1)[0]; h.Text[0] != "how agents work on this computer: Ask first, only in the sandbox → Ask first" {
@@ -272,8 +313,8 @@ func TestTheUpdateGivesNoDirectWork(t *testing.T) {
 			t.Fatalf("%d: a folder linked in an older app", i)
 		}
 	}
-	if opened < 5 || ruled < 5 {
-		t.Errorf("it tests too little: %d opened, %d with a rule", opened, ruled)
+	if opened < 5 || ruled < 5 || onward < 5 {
+		t.Errorf("it tests too little: %d opened, %d with a rule, %d go on", opened, ruled, onward)
 	}
 }
 
@@ -297,7 +338,11 @@ func TestThePressIsPutBack(t *testing.T) {
 	})
 	direct := func() bool { return a.Config().Folders[0].Direct }
 	for _, on := range []bool{false, true} {
-		if err := a.SetMode(wire.ModeAsk, on); err != nil || direct() != on || again(t, home).Config().Direct != on {
+		var shown *Opening
+		if on {
+			shown = seen(a, wire.ModeAsk)
+		}
+		if err := a.SetMode(wire.ModeAsk, shown); err != nil || direct() != on || again(t, home).Config().Direct != on {
 			t.Fatalf("%v: %v %v", on, direct(), err)
 		}
 	}
@@ -316,7 +361,11 @@ func TestThePressIsPutBack(t *testing.T) {
 		send bool
 		want bool
 	}{{wire.ModeSandbox, true, false}, {wire.ModeAsk, false, false}, {wire.ModeAuto, true, true}, {wire.ModeAsk, false, false}, {wire.ModeAsk, true, true}, {wire.ModeAsk, false, true}} {
-		if err := a.SetMode(x.mode, x.send); err != nil || direct() != x.want {
+		var shown *Opening
+		if x.send {
+			shown = seen(a, wire.ModeAsk)
+		}
+		if err := a.SetMode(x.mode, shown); err != nil || direct() != x.want {
 			t.Errorf("%+v: %v %v", x, direct(), err)
 		}
 	}
@@ -355,7 +404,7 @@ func TestAFolderForOneAccountStaysThat(t *testing.T) {
 		t.Errorf("a later account in p: %s", got)
 	}
 	for _, mode := range []string{wire.ModeAuto, wire.ModeAsk, wire.ModeSandbox, wire.ModeAuto} {
-		if err := a.SetMode(mode, false); err != nil {
+		if err := a.SetMode(mode, nil); err != nil {
 			t.Fatal(err)
 		}
 		check(mode, false)
@@ -372,7 +421,7 @@ func TestChoosing(t *testing.T) {
 	a, home := closedTo(t)
 	w := filepath.Join(home, "work")
 	outer := func() *wire.Folder { return rights.Find(a.Config().Folders, w) }
-	if err := a.SetMode("everything", false); err == nil || a.Config().Chosen {
+	if err := a.SetMode("everything", nil); err == nil || a.Config().Chosen {
 		t.Error("something that is no choice")
 	}
 	for _, x := range []struct {
@@ -380,7 +429,7 @@ func TestChoosing(t *testing.T) {
 		direct, goes bool
 		far          bool
 	}{{wire.ModeAuto, true, true, true}, {wire.ModeSandbox, false, false, false}, {wire.ModeAsk, true, false, false}, {wire.ModeAuto, true, true, true}, {wire.ModeAsk, true, false, true}} {
-		if code := atWindow(a, "POST", "/app/mode", map[string]any{"Mode": x.mode, "Direct": x.mode == wire.ModeAsk}); code != 204 && code != 200 {
+		if code := atWindow(a, "POST", "/app/mode", map[string]any{"Mode": x.mode, "Direct": seen(a, x.mode)}); code != 204 && code != 200 {
 			t.Fatalf("%s: %d", x.mode, code)
 		}
 		cfg, f := a.Config(), outer()
@@ -422,7 +471,7 @@ func TestChoosing(t *testing.T) {
 func TestAnOlderLineOfTheHistory(t *testing.T) {
 	a, home := closedTo(t)
 	w := filepath.Join(home, "work")
-	if err := a.SetMode(wire.ModeAuto, false); err != nil {
+	if err := a.SetMode(wire.ModeAuto, nil); err != nil {
 		t.Fatal(err)
 	}
 	old := Changed{At: 5, By: "me", Text: []string{"x"}, Asking: true, Before: []wire.Folder{{Path: w, Sandbox: true, Who: map[string]wire.Rule{"a": {Write: wire.Yes, Run: wire.Yes, Net: wire.Asks, Push: wire.No}, "b": {Use: wire.No}}}}}
@@ -448,7 +497,7 @@ func TestOnlyAPersonHereChooses(t *testing.T) {
 	a, home := closedTo(t)
 	w := filepath.Join(home, "work")
 	p := filepath.Join(w, "p")
-	if err := a.SetMode(wire.ModeAsk, false); err != nil {
+	if err := a.SetMode(wire.ModeAsk, nil); err != nil {
 		t.Fatal(err)
 	}
 	sessionOf(a, "s", "a", w, wire.Direct)
@@ -512,7 +561,7 @@ func TestWhatWasDeletedKeepsItsRules(t *testing.T) {
 func TestTakingRulesAwayInTheWindow(t *testing.T) {
 	a, home := closedTo(t)
 	p := filepath.Join(home, "work", "p")
-	if err := a.SetMode(wire.ModeAuto, false); err != nil {
+	if err := a.SetMode(wire.ModeAuto, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.ChangeHere(wire.Change{Folder: p, What: wire.Rules}); err != nil {

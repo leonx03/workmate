@@ -486,13 +486,38 @@ func TestAskFirstGivesDirectWorkOnlyAfterThePress(t *testing.T) {
 		}
 		return out
 	}
-	opened, ruled := 0, 0
+	opened, ruled, onward, inner := 0, 0, 0, 0
 	for i := range 2000 {
 		s := setting("", false)
 		mode, list := Settle(made(r, s), s)
 		if s.Mode = mode; i%4 > 0 {
 			s = setting([]string{wire.ModeAuto, wire.ModeAsk, wire.ModeSandbox}[i%4-1], true)
 			list = Fill(list, s)
+		}
+		// Rules that a person made since, also where only the sandbox was allowed.
+		for range r.IntN(4) {
+			if len(list) == 0 {
+				break
+			}
+			in, id := list[r.IntN(len(list))].Path, []string{"a", "b", "own"}[r.IntN(3)]
+			changes := []wire.Change{{What: wire.Always, Allow: kinds.Auto, To: wire.Yes}}
+			for _, what := range []string{wire.Write, wire.Run, wire.Net, wire.Push} {
+				changes = append(changes, wire.Change{What: what, To: wire.Yes})
+			}
+			if r.IntN(3) == 0 {
+				changes = append(changes, wire.Change{What: wire.Who, To: wire.No})
+			}
+			if r.IntN(3) == 0 {
+				changes = append(changes, wire.Change{What: wire.Who, Model: "m", To: wire.Yes})
+			}
+			for _, c := range changes {
+				c.Folder, c.Account = in, id
+				now, _, err := Apply(list, c)
+				if err != nil {
+					t.Fatal(err)
+				}
+				list = Loosen(Fill(now, s), s, c)
+			}
 		}
 		for _, p := range []string{"/w/a/b/c/later", "/later"} { // linked later, with less than the setting could give
 			f := wire.Folder{Path: p, Sandbox: true, Who: map[string]wire.Rule{}}
@@ -512,6 +537,7 @@ func TestAskFirstGivesDirectWorkOnlyAfterThePress(t *testing.T) {
 		press, before := setting(wire.ModeAsk, true), Fill(list, setting(wire.ModeAsk, true))
 		press.Direct = true
 		now := Fill(list, press)
+		shows := Goes(now, []string{"a", "b", "c", "own"})
 		for j := range now {
 			f, was := &now[j], &before[j]
 			if up := RuleOf(now, f, "", wire.Place); up != nil {
@@ -527,8 +553,20 @@ func TestAskFirstGivesDirectWorkOnlyAfterThePress(t *testing.T) {
 						t.Fatalf("%d: the press gives more than a place: %s, %s in %s: %s, was %s", i, id, what, f.Path, b, a)
 					}
 				}
-				if RuleOf(now, f, id, wire.Auto) == nil && GoesOn(f, id) {
-					t.Fatalf("%d: commands of %s go on in %s", i, id, f.Path)
+				// The list that a person sees has all whose commands go on, and nobody else.
+				r, in := f.Who[id]
+				goes := in && f.Direct && slices.Contains(f.Always[id], kinds.Auto) && r.Write == wire.Yes && r.Run == wire.Yes && r.Net != wire.Asks && r.Push != wire.Asks // a no there is no question
+				goes = goes && (r.Use != wire.No || f.Models[id]["m"] == wire.Yes || f.Models[id]["m"] == wire.Asks)
+				if at := slices.IndexFunc(shows, func(x Onward) bool { return x.Folder == f.Path }); goes != (at >= 0 && slices.Contains(shows[at].Accounts, id)) {
+					t.Fatalf("%d: commands of %s go on in %s: %v, and it shows %+v", i, id, f.Path, goes, shows)
+				}
+				if goes {
+					if onward++; RuleOf(now, f, id, wire.Auto) == nil {
+						t.Fatalf("%d: commands of %s go on in %s without a rule", i, id, f.Path)
+					}
+					if !Marked(f, id, wire.Auto) {
+						inner++
+					}
 				}
 			}
 		}
@@ -536,8 +574,8 @@ func TestAskFirstGivesDirectWorkOnlyAfterThePress(t *testing.T) {
 			t.Fatalf("%d: back to an older app:\n%q\n%q", i, places(before), places(older))
 		}
 	}
-	if opened < 200 || ruled < 200 {
-		t.Errorf("it tests too little: %d opened, %d with a rule", opened, ruled)
+	if opened < 200 || ruled < 200 || onward < 200 || inner < 50 {
+		t.Errorf("it tests too little: %d opened, %d with a rule, %d go on, %d of those by the folder around it", opened, ruled, onward, inner)
 	}
 }
 

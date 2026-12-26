@@ -80,7 +80,7 @@ func visited(t *testing.T) (s *asker, home string) {
 	}
 	work := filepath.Join(home, "work")
 	a.LinkFolder(work)
-	if err := a.SetMode(wire.ModeAuto, false); err != nil {
+	if err := a.SetMode(wire.ModeAuto, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, d := range []string{"p", "q"} {
@@ -106,7 +106,7 @@ func TestStepsFromAnotherComputer(t *testing.T) {
 		"both go on by themselves":       {free: true},
 		"it does not where it runs":      {why: own},
 		"an older app or server":         {why: own},
-		"this computer asks first":       {free: true, why: whyFirst, set: func(a *App) { a.SetMode(wire.ModeAsk, true) }},
+		"this computer asks first":       {free: true, why: whyFirst, set: func(a *App) { a.SetMode(wire.ModeAsk, seen(a, wire.ModeAsk)) }},
 		"nobody confirmed this computer": {free: true, why: whyNotYet, set: func(a *App) { a.keep(func(c *Config) { c.Chosen = false }) }},
 		"a setting that is not known":    {free: true, why: whyFirst, set: func(a *App) { a.keep(func(c *Config) { c.Mode = "x" }) }},
 		"a session of that name was here earlier": {why: own, set: func(a *App) {
@@ -310,7 +310,7 @@ func TestTheReasonIsTheRealOne(t *testing.T) {
 			}
 		}
 	}
-	a.SetMode(wire.ModeAsk, true)
+	a.SetMode(wire.ModeAsk, seen(a, wire.ModeAsk))
 	check("ask first", map[string]string{wire.Who: whyFirst, wire.Net: whyFirst, wire.Auto: whyFirst, wire.Place: whyFirst})
 	if got := a.whyReads(w, filepath.Join(in, "x")); got != whyFirst {
 		t.Errorf("a folder without a rule: %q", got)
@@ -318,7 +318,7 @@ func TestTheReasonIsTheRealOne(t *testing.T) {
 	let(t, a, wire.Change{Folder: work, Account: "c", What: wire.Net, To: wire.No}, wire.Change{Folder: in, Account: "c", What: wire.Who, To: wire.No})
 	let(t, a, wire.Change{Folder: in, Account: "c", What: wire.Who, To: wire.Asks})
 	check("a rule", map[string]string{wire.Net: whyRule(work), wire.Push: whyFirst})
-	a.SetMode(wire.ModeAuto, false)
+	a.SetMode(wire.ModeAuto, nil)
 	if got := a.whyReads(w, filepath.Join(in, "x")); got != whyRule(in) || rights.Level(rights.Find(a.Config().Folders, in), "c", "") != wire.Asks {
 		t.Errorf("a folder with a rule: %q", got)
 	}
@@ -326,7 +326,7 @@ func TestTheReasonIsTheRealOne(t *testing.T) {
 	if got := a.whyWaits(w, true); got != whyRule(work) {
 		t.Errorf("a right that asks: %q", got)
 	}
-	a.SetMode(wire.ModeSandbox, false)
+	a.SetMode(wire.ModeSandbox, nil)
 	if got := a.whyWaits(work2(in, "o"), true); got != whyBoxed {
 		t.Errorf("only in the sandbox: %q", got)
 	}
@@ -353,7 +353,7 @@ func TestAtGitHubAllGoesOn(t *testing.T) {
 		{wire.ModeAsk, "DELETE", "/git/refs/heads/old", false},
 		{wire.ModeAsk, "POST", "/issues/1/comments", false},
 	} {
-		if err := a.SetMode(x.mode, x.mode == wire.ModeAsk); err != nil {
+		if err := a.SetMode(x.mode, seen(a, x.mode)); err != nil {
 			t.Fatal(err)
 		}
 		a.works.change("s", func(w *work) { w.Uses = []string{"c "} }) // a person let it begin

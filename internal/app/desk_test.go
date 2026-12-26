@@ -590,7 +590,7 @@ func TestWhatTheModelGets(t *testing.T) {
 func (c *deskCase) goOn() {
 	c.t.Helper()
 	c.a.keep(func(x *Config) { x.Far = true })
-	if err := c.a.SetMode(wire.ModeAuto, false); err != nil {
+	if err := c.a.SetMode(wire.ModeAuto, nil); err != nil {
 		c.t.Fatal(err)
 	}
 }
@@ -1350,7 +1350,7 @@ func TestAnotherModelGetsTheTool(t *testing.T) {
 func TestAYesToLeaveIsNoneForTheDesktop(t *testing.T) {
 	c := newDesk(t)
 	let(t, c.a, all(c.dir, "c")...)
-	if err := c.a.SetMode(wire.ModeAuto, false); err != nil {
+	if err := c.a.SetMode(wire.ModeAuto, nil); err != nil {
 		t.Fatal(err)
 	}
 	place := func(to string) { c.a.works.change(c.id, func(w *work) { w.Place = to }) }
@@ -1497,7 +1497,7 @@ func TestWithTheSwitchOffNothingHappens(t *testing.T) {
 				t.Errorf("it begins with %+v", a.Config())
 			}
 			nothing(a)
-			if err := a.SetMode(wire.ModeAuto, false); err != nil {
+			if err := a.SetMode(wire.ModeAuto, nil); err != nil {
 				t.Fatal(err)
 			}
 			if err := a.Change("me", true, false, wire.Change{Folder: shop, Account: "c", What: wire.Desk, To: wire.Asks}); err != nil {

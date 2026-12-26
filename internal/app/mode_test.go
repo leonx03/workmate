@@ -132,7 +132,7 @@ func TestTheCommandsUnderEachChoice(t *testing.T) {
 	a.works.change("copy", func(w *work) { w.Dir, w.Branch = copy, "workmate/abc" })
 	sessionOf(a, "box", "c", dir, wire.Sandbox)
 	for i, mode := range []string{wire.ModeAuto, wire.ModeAsk, wire.ModeSandbox} {
-		if err := a.SetMode(mode, false); err != nil {
+		if err := a.SetMode(mode, nil); err != nil {
 			t.Fatal(err)
 		}
 		if mode == wire.ModeAsk { // a person started both
@@ -164,7 +164,7 @@ func TestAPushThatIsNeverAllowed(t *testing.T) {
 	let(t, a, wire.Change{Folder: dir, Account: "o", What: wire.Push, To: wire.No})
 	for _, mode := range []string{"", wire.ModeAuto, wire.ModeAsk} {
 		if mode != "" {
-			if err := a.SetMode(mode, mode == wire.ModeAsk); err != nil {
+			if err := a.SetMode(mode, seen(a, mode)); err != nil {
 				t.Fatal(err)
 			}
 			let(t, a, wire.Change{Folder: dir, Account: "o", What: wire.Who, To: wire.Yes})
@@ -182,7 +182,7 @@ func TestAPushThatIsNeverAllowed(t *testing.T) {
 			t.Errorf("%q: a commit: %s", mode, got)
 		}
 	}
-	if err := a.SetMode(wire.ModeSandbox, false); err != nil || runIn(a, "box", "git push") != wire.Yes {
+	if err := a.SetMode(wire.ModeSandbox, nil); err != nil || runIn(a, "box", "git push") != wire.Yes {
 		t.Error("in the sandbox there is no sign-in to push with, so it goes", err)
 	}
 }
@@ -197,7 +197,7 @@ func TestAClosedPlaceAsksUntilTheClick(t *testing.T) {
 	if got := []string{run("cat ~/.ssh/config"), run("cat x")}; got[0] != wire.Asks || got[1] != wire.Yes {
 		t.Errorf("before: %q", got)
 	}
-	if err := a.SetMode(wire.ModeAuto, false); err != nil {
+	if err := a.SetMode(wire.ModeAuto, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := run("cat ~/.ssh/config"); got != wire.Yes {
@@ -254,7 +254,7 @@ func TestAFolderWithARuleOfItsOwn(t *testing.T) {
 			if mode == wire.ModeAsk {
 				want = x.first
 			}
-			a.SetMode(mode, false)
+			a.SetMode(mode, nil)
 			if mode == wire.ModeAsk { // a person let these sessions begin there
 				let(t, a, wire.Change{Folder: w, What: wire.Direct, To: wire.Yes}, wire.Change{Folder: w, Account: "a", What: wire.Who, To: wire.Yes}, wire.Change{Folder: w, Account: "b", What: wire.Who, To: wire.Yes})
 			}

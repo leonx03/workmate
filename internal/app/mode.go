@@ -69,11 +69,42 @@ func (a *App) firstMode() {
 	a.cfg.Mode, a.cfg.Folders, a.cfg.Deleted = mode, now, gone
 }
 
+// Opening is what Ask first with direct work gives: the folders that get direct
+// work by it, and where commands go on without a question all the same, because a
+// person gave an account auto mode there.
+type Opening struct {
+	Opens []string        `json:"opens"`
+	Goes  []rights.Onward `json:"goes"`
+}
+
+func (o Opening) same(x Opening) bool {
+	return slices.Equal(o.Opens, x.Opens) && slices.EqualFunc(o.Goes, x.Goes, func(p, q rights.Onward) bool {
+		return p.Folder == q.Folder && slices.Equal(p.Accounts, q.Accounts)
+	})
+}
+
+// opening works that out from the rules of now, as SetMode will.
+func (a *App) opening() Opening {
+	cfg, s := a.Config(), a.setting()
+	s.Mode, s.Chosen, s.Direct = wire.ModeAsk, true, true
+	now, ids, opens := rights.Fill(cfg.Folders, s), []string{}, []string{}
+	for i, f := range now {
+		if f.Direct && !cfg.Folders[i].Direct {
+			opens = append(opens, f.Path)
+		}
+	}
+	for _, x := range cfg.Accounts {
+		ids = append(ids, x.ID)
+	}
+	return Opening{opens, rights.Goes(now, ids)}
+}
+
 // SetMode chooses how agents work on this computer, as a person in its window.
-// What was set in a folder stays. direct says that Ask first gives direct work
-// too. The page sends it once it told the person; without it that only stays as
-// it is, so a page from before opens nothing.
-func (a *App) SetMode(mode string, direct bool) error {
+// What was set in a folder stays. With shown, Ask first gives direct work too: it is
+// what the person saw that this opens, and it only counts as long as that is so.
+// Without it nothing opens, and what is open stays, so a page from before opens
+// nothing.
+func (a *App) SetMode(mode string, shown *Opening) error {
 	if modeNames[mode] == "" {
 		return errors.New("this is not one of the choices")
 	}
@@ -81,7 +112,10 @@ func (a *App) SetMode(mode string, direct bool) error {
 	defer a.setup.Unlock()
 	cfg := a.Config()
 	s := a.setting()
-	direct = opens(mode, direct || s.Direct)
+	if mode == wire.ModeAsk && shown != nil && !s.Direct && !shown.same(a.opening()) {
+		return errors.New("what this opens changed since you looked; look again")
+	}
+	direct := opens(mode, shown != nil || s.Direct)
 	was, is := called(cfg.Mode, cfg.Direct), called(mode, direct)
 	text := "how agents work on this computer: " + was + " → " + is
 	if was == is {

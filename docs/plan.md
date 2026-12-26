@@ -101,7 +101,7 @@ The app also keeps `workmate.log` in its data folder: start, stop, link up and d
 
 **Not a way out.** The app checks the folder of a session by its real path, for each message: a link, `..`, or a folder of git or of Workmate itself does not count as a folder in the work folder.
 
-What nobody set goes by [how agents work on the computer](#how-agents-work-on-a-computer). Until a person chose that, the work folder of a new computer begins with both places on, and [one from before](#how-agents-work-on-a-computer) with only the sandbox. Your own models may work there: files, and commands in the sandbox, go without a question. The internet, pushing and each command directly on the computer ask. Outside accounts ask first. Rights per connector come with [Connectors](#connectors).
+What nobody set goes by [how agents work on the computer](#how-agents-work-on-a-computer). Until a person chose that, the work folder of a new computer begins with both places on, and [one from before](#how-agents-work-on-a-computer) with only the sandbox. Your own models may work there: files, and commands in the sandbox, go without a question. The internet, pushing and each command directly on the computer ask, the last one [unless a person turned on auto mode](#how-agents-work-on-a-computer) for that account. Outside accounts ask first. Rights per connector come with [Connectors](#connectors).
 
 | | In the sandbox | Directly on the computer |
 | --- | --- | --- |
@@ -128,11 +128,11 @@ One choice for each computer, on top of **Settings** in its own window. It count
 | Starting with an account or model | goes on | asks once in each session | goes on |
 | Changing files, commands in the sandbox | go on | go on; in a home folder or on a whole disk they ask | go on |
 | The internet, pushing | go on | ask | go on |
-| Commands directly on the computer | go on, unless one of the four rights asks there | ask | not possible |
+| Commands directly on the computer | go on, unless one of the four rights asks there | ask; where a person turned on auto mode for an account they go on | not possible |
 | [Use from sessions](#another-computer-from-a-session) | on | stays as it was | off |
 | [The desktop](#the-desktop) | with its switch on, each task asks | the same | not possible |
 
-- **Only a person in the window of that computer chooses.** No agent can propose it, and no phone and no server can change it. What opens direct work asks once more, because there is no wall directly on the computer: Go on by themselves, and Ask first where it was not possible yet.
+- **Only a person in the window of that computer chooses.** No agent can propose it, and no phone and no server can change it. What opens direct work asks once more, because there is no wall directly on the computer: Go on by themselves, and Ask first where it was not possible yet. Ask first also asks where a rule for auto mode lets commands go on.
 - **What a person set in a folder counts there, under each choice.** Such a thing has a mark. All that has no mark follows the nearest folder around it that has one for it, or else the choice. A yes that says the same as that is no rule. The list on top of Settings shows each folder with a rule, with a button to take the rules away. Taking one away can give more, so it is only possible there.
 - **The desktop has a switch of its own.** No choice gives it to an account. With the switch on every account may ask for it, also a new one and in a new folder. Never is a rule of a folder like the others, with a mark, and the folders in it follow.
 - **A folder only for some accounts** stays that: an account that is added later gets never there.
@@ -153,6 +153,7 @@ One choice for each computer, on top of **Settings** in its own window. It count
 
 - On a new computer, from its very first start: nobody had less there. A folder that is linked before a person chose has both places too.
 - On a computer from before, after a person presses **Also allow direct work** on top of Settings, or changes from another choice to Ask first. The page says first what that opens, and in which folders. Pressing Continue does not open it. A folder with a rule for the place keeps that.
+- **A rule for auto mode stays too**, also one from when the folder was only in the sandbox. Then commands of that account go on directly on the computer, and nobody looks first. So the question names each folder and account for which that is so, apart from where each command asks. The app works that list out from the rights as they will be, and the page sends back what it showed. If it is not the same any more, nothing opens and the page shows the new one.
 - It is in `direct`. Without it, or with a choice that the app does not know, sessions stay in the sandbox. An older app does not know it, and fills in only the sandbox. An older page does not send it, so it opens nothing.
 - Under Go on by themselves a folder that is linked before a person confirmed that still begins with only the sandbox.
 

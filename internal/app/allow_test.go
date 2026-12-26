@@ -331,7 +331,7 @@ func TestTheServerIsForAPerson(t *testing.T) {
 	}
 
 	// A session elsewhere asks it of this computer.
-	a.SetMode(wire.ModeAuto, false)
+	a.SetMode(wire.ModeAuto, nil)
 	x := &far{Far: wire.Far{Session: "elsewhere", Kind: "claude", Account: "Someone", Free: true}}
 	for c, want := range map[string]string{"docker exec workmate ls": "", command: whyServer} {
 		if why, err := a.farHolds(x, agent.Action{What: wire.Run, Command: c, Dir: t.TempDir()}); err != nil || why != want {

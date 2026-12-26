@@ -172,6 +172,38 @@ func GoesOn(f *wire.Folder, account string) bool {
 	return slices.Contains(f.Always[account], kinds.Auto) && !asks(f, account)
 }
 
+// Free reports whether commands of an account go on in a folder without a question:
+// auto mode, and a yes for each right. Directly on the computer that only counts
+// where direct work is on.
+func Free(f *wire.Folder, account string) bool {
+	r := Of(f, account)
+	return GoesOn(f, account) && r.Run == wire.Yes && r.Write == wire.Yes
+}
+
+// Onward is a folder with the accounts whose commands directly on the computer go
+// on there without a question.
+type Onward struct {
+	Folder   string   `json:"folder"`
+	Accounts []string `json:"accounts"`
+}
+
+// Goes gives all of those in a list, for a person to see before they choose.
+func Goes(list []wire.Folder, accounts []string) []Onward {
+	out := []Onward{}
+	for i := range list {
+		f, x := &list[i], Onward{Folder: list[i].Path}
+		for _, id := range accounts {
+			if f.Direct && Ever(f, id) && Free(f, id) {
+				x.Accounts = append(x.Accounts, id)
+			}
+		}
+		if len(x.Accounts) > 0 {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
 // says is what the setting gives where nobody set anything. A setting that is
 // not known counts as asking first.
 func (s Setting) says(f *wire.Folder, what string) string {

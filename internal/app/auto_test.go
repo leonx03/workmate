@@ -195,7 +195,7 @@ func TestANoFromAPhoneInAutoMode(t *testing.T) {
 		a.LinkFolder(dir)
 		let(t, a, append(onward(dir), wire.Change{Folder: dir, What: wire.Direct, To: wire.Yes}, wire.Change{Folder: dir, Account: "o", What: last, To: wire.Asks})...)
 		if i > 3 { // the same after a person confirmed that agents go on by themselves
-			if err := a.SetMode(wire.ModeAuto, false); err != nil {
+			if err := a.SetMode(wire.ModeAuto, nil); err != nil {
 				t.Fatal(err)
 			}
 		}
