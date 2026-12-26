@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -27,9 +29,14 @@ type updateTimes struct {
 	Tell  time.Duration // how often the server hears of it, also without news
 	Hold  time.Duration // how long agents may be held in vain
 	Alone time.Duration // without a server that knows of the update, all goes on after this
+
+	Long   time.Duration // long work that takes longer is looked at; also when it gives no sign of life for this long
+	Again  time.Duration // when it is looked at once more
+	Answer time.Duration // how long a session may think about it
 }
 
-var usualTimes = updateTimes{Look: 500 * time.Millisecond, Tell: 5 * time.Second, Hold: 10 * time.Minute, Alone: 30 * time.Minute}
+var usualTimes = updateTimes{Look: 500 * time.Millisecond, Tell: 5 * time.Second, Hold: 10 * time.Minute, Alone: 30 * time.Minute,
+	Long: 10 * time.Minute, Again: 30 * time.Minute, Answer: 2 * time.Minute}
 
 var (
 	errUpdating = errors.New("Workmate is being updated; this question comes back in a moment")
@@ -49,6 +56,17 @@ type updating struct {
 	again  chan struct{} // the server asks to try holding once more
 	vain   []string      // what made holding fail; not again before it is gone
 	order  sync.Mutex    // held while all agents begin to gather or go on
+
+	telling sync.Mutex          // held while the server is told, so that it hears it in order; taken before mu
+	looks   map[string]*finding // what was found of long work, by session and work
+	asking  map[string]struct{} // the sessions whose long work is looked at now
+}
+
+// finding is what a session found of one piece of long work.
+type finding struct {
+	at               time.Time // when it was last asked
+	asked, said, why string
+	person           bool // nobody in charge knows
 }
 
 // mostVain is how often holding may fail before a person has to look.
@@ -141,8 +159,9 @@ func (a *App) pausing(life context.Context, p wire.Pause) {
 		before := u.end
 		ctx, cancel := context.WithCancel(life)
 		done := make(chan struct{})
-		u.now = &wire.Paused{ID: p.ID, Run: u.run, Phase: wire.UpdateGathering, Steps: []wire.Step{}, Ended: map[string][]string{}}
+		u.now = &wire.Paused{ID: p.ID, Run: u.run, Phase: wire.UpdateGathering, Steps: []wire.Step{}, Ended: map[string][]string{}, Looks: true}
 		u.vain = nil
+		u.looks, u.asking = map[string]*finding{}, map[string]struct{}{}
 		u.end = func() { cancel(); <-done }
 		u.mu.Unlock()
 		go func() {
@@ -193,11 +212,16 @@ func (a *App) getReady(ctx context.Context) {
 	}
 	u.order.Unlock()
 	log.Print("an update of Workmate: gathering")
-	var rest time.Time // when holding may be tried again
+	began := time.Now()
+	var looking sync.WaitGroup
+	defer looking.Wait() // so that nothing ends once all goes on
+	var rest time.Time   // when holding may be tried again
 	told, heard := time.Time{}, time.Now()
 	last := []byte(nil)
 	// tell says how far it is, and hears what else goes on through the server.
 	tell := func(always bool) (far []wire.Step, ok bool) {
+		u.telling.Lock()
+		defer u.telling.Unlock()
 		u.mu.Lock()
 		b, _ := json.Marshal(u.now)
 		u.mu.Unlock()
@@ -224,6 +248,7 @@ func (a *App) getReady(ctx context.Context) {
 	}
 	for ctx.Err() == nil {
 		steps := a.waitsFor()
+		a.lookAt(ctx, &looking, began, steps)
 		set(wire.UpdateGathering, steps)
 		tell(false)
 		if time.Since(heard) > u.times.Alone {
@@ -419,6 +444,252 @@ func (a *App) endWork(id, by string) {
 			u.now.Ended = ended
 		}
 		u.mu.Unlock()
+	}
+}
+
+// ---- Looking at long work ----
+
+func lookKey(s wire.Step) string { return s.Session + " " + s.ID }
+
+// lookAt adds to the steps what was found of them, and lets the sessions look at
+// long work that goes on for long: all that a session has in one question.
+func (a *App) lookAt(ctx context.Context, wg *sync.WaitGroup, began time.Time, steps []wire.Step) {
+	u, now := &a.update, time.Now()
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	long, due := map[string][]wire.Step{}, map[string]bool{}
+	for i, s := range steps {
+		x := u.looks[lookKey(s)]
+		if x == nil {
+			x = &finding{}
+		}
+		steps[i].Asked, steps[i].Said, steps[i].Why, steps[i].Person = x.asked, x.said, x.why, x.person
+		// A command that made holding fail counts too.
+		if s.Session == "" || !wire.Long(s.Kind) && !(s.Kind == wire.StepRuns && slices.Contains(u.vain, s.ID)) {
+			continue
+		}
+		if now.Sub(began) < u.times.Long || now.Sub(time.UnixMilli(s.Since)) < u.times.Long {
+			continue
+		}
+		long[s.Session] = append(long[s.Session], s)
+		quiet := s.Sign > 0 && now.Sub(time.UnixMilli(s.Sign)) >= u.times.Long && now.Sub(x.at) >= u.times.Long
+		if x.at.IsZero() || now.Sub(x.at) >= u.times.Again || quiet {
+			due[s.Session] = true
+		}
+	}
+	for session := range due {
+		if _, busy := u.asking[session]; busy {
+			continue
+		}
+		u.asking[session] = struct{}{}
+		for _, s := range long[session] {
+			if u.looks[lookKey(s)] == nil {
+				u.looks[lookKey(s)] = &finding{}
+			}
+			u.looks[lookKey(s)].at = now
+		}
+		wg.Go(func() {
+			a.judge(ctx, session, long[session])
+			u.mu.Lock()
+			defer u.mu.Unlock()
+			delete(u.asking, session)
+		})
+	}
+}
+
+// judge asks the session that started this long work about it, then the one that
+// leads that session, and else leaves it to a person.
+func (a *App) judge(ctx context.Context, session string, steps []wire.Step) {
+	ask := func(of string, answer func(ctx context.Context, question string) (string, error)) []agent.Judged {
+		ids := []string{}
+		for _, s := range steps {
+			ids = append(ids, s.ID)
+		}
+		one, cancel := context.WithTimeout(ctx, a.update.times.Answer)
+		defer cancel()
+		text, err := answer(one, agent.Question(a.opt.Agent.Facts(session, ids), of))
+		if err != nil && ctx.Err() == nil {
+			log.Printf("an update of Workmate: a session did not say how its long work goes: %v", err)
+		}
+		return agent.Judge(text, len(steps))
+	}
+	// open leaves the steps of which this one knows nothing clear.
+	open := func(whom, by string, found []agent.Judged, last bool) {
+		left := []wire.Step{}
+		for i, s := range steps {
+			if ctx.Err() != nil {
+				return
+			}
+			if !a.decided(ctx, s, whom, by, found[i], last) {
+				left = append(left, s)
+			}
+		}
+		steps = left
+	}
+	found := ask("", func(ctx context.Context, q string) (string, error) { return a.opt.Agent.AskBeside(ctx, session, q) })
+	open(session, "you", found, false)
+	if len(steps) == 0 || ctx.Err() != nil {
+		return
+	}
+	lead, err := a.leadOf(ctx, session)
+	if err != nil || lead == nil {
+		a.forPerson(steps)
+		return
+	}
+	found = ask(lead.Text, func(ctx context.Context, q string) (string, error) { return a.askLeading(ctx, *lead, q) })
+	open(lead.Session, "the session that gave you this work", found, true)
+}
+
+// decided does what a session decided about one piece of long work, and only that.
+// It reports false if there was no clear word. After the last one that is for a person.
+func (a *App) decided(ctx context.Context, s wire.Step, whom, by string, found agent.Judged, last bool) bool {
+	why := map[string]string{wire.LookStuck: "it was stuck", wire.LookEndless: "it never ends by itself"}[found.Said]
+	clear := why != "" || found.Said == wire.LookWorks
+	u := &a.update
+	u.mu.Lock()
+	if x := u.looks[lookKey(s)]; x != nil {
+		x.asked, x.said, x.why, x.person = whom, found.Said, found.Why, !clear && last
+	}
+	u.mu.Unlock()
+	if why != "" {
+		if found.Why != "" {
+			why += ", " + found.Why
+		}
+		a.endLooked(ctx, s, by+": "+why)
+	}
+	return clear
+}
+
+func (a *App) forPerson(steps []wire.Step) {
+	u := &a.update
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for _, s := range steps {
+		if x := u.looks[lookKey(s)]; x != nil {
+			x.person = true
+		}
+	}
+}
+
+// endLooked ends one piece of long work because a session says so. The server hears
+// it first: if the update is over just then, the session still hears to start it
+// again, and what the server cannot hear does not end.
+func (a *App) endLooked(ctx context.Context, s wire.Step, by string) {
+	u, h := &a.update, a.opt.Agent
+	got, ok := h.EndIn(s.Session, s.ID, by, false)
+	if !ok {
+		return // it ended by itself
+	}
+	keep := func(on bool) {
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		if u.now == nil {
+			return
+		}
+		ended := maps.Clone(u.now.Ended) // the old one can be on its way to the server
+		list := slices.DeleteFunc(slices.Clone(ended[got.Session]), func(x string) bool { return x == got.Text })
+		if on {
+			list = append(list, got.Text)
+		}
+		if ended[got.Session] = list; len(list) == 0 {
+			delete(ended, got.Session)
+		}
+		u.now.Ended = ended
+	}
+	keep(true)
+	for {
+		err := a.tellNow(ctx)
+		if err == nil {
+			break
+		}
+		if errors.Is(err, errOldHost) || ctx.Err() != nil {
+			keep(false)
+			return
+		}
+		pause(ctx, u.times.Look)
+	}
+	if _, ok := h.EndIn(s.Session, s.ID, by, true); !ok {
+		keep(false)
+		return
+	}
+	log.Print("an update of Workmate: a session ended long work of its own or of a session under it")
+}
+
+// tellNow tells the server at once how far it is.
+func (a *App) tellNow(ctx context.Context) error {
+	u := &a.update
+	u.telling.Lock()
+	defer u.telling.Unlock()
+	u.mu.Lock()
+	if u.now == nil {
+		u.mu.Unlock()
+		return errOldHost
+	}
+	b, _ := json.Marshal(u.now)
+	u.mu.Unlock()
+	_, err := a.tellPause(ctx, b)
+	return err
+}
+
+// leadOf asks the server who leads a session, or gets nothing if there is nobody
+// that may know of its work.
+func (a *App) leadOf(ctx context.Context, session string) (*wire.Command, error) {
+	ctx, cancel := context.WithTimeout(ctx, silence)
+	defer cancel()
+	u := &a.update
+	u.mu.Lock()
+	q := *u.now0()
+	u.mu.Unlock()
+	q.Ask = session // the rest is for an older server, which takes it as it always does
+	b, _ := json.Marshal(q)
+	resp, _, err := a.fetch(ctx, http.MethodPost, "/api/app/pause", bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var got struct{ Lead *wire.Command }
+	err = json.NewDecoder(resp.Body).Decode(&got)
+	return got.Lead, err
+}
+
+// askLeading asks a leading session something beside its work. If that rests, its
+// agent starts for it in the usual way.
+func (a *App) askLeading(ctx context.Context, c wire.Command, question string) (string, error) {
+	if !a.opt.Agent.Has(c.Session, c.Account) {
+		if err := a.wake(ctx, c); err != nil {
+			return "", err
+		}
+	}
+	return a.opt.Agent.AskBeside(ctx, c.Session, question)
+}
+
+// wake starts the agent of a session without a message. Nothing of it is in the
+// session, and nobody is asked anything: what may not start by itself does not.
+func (a *App) wake(ctx context.Context, c wire.Command) error {
+	job := agent.Job{Session: c.Session, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, Since: time.Now(), Tools: leadTools(c.Role)}
+	if c.Room != nil {
+		job.Room = *c.Room
+	}
+	c.Text = "" // that was who it is about
+	if c.Place == "" {
+		c.Place = wire.Direct
+	}
+	list := a.Config().Accounts
+	i := slices.IndexFunc(list, func(x agent.Account) bool { return x.ID == c.Account })
+	if i < 0 {
+		return errors.New("this account is not on this computer any more")
+	}
+	job.Account = list[i]
+	if err := errors.Join(a.workable(c.Folder), a.answers(job.Account)); err != nil {
+		return err
+	}
+	woke := make(chan error, 1)
+	a.prepareFor(ctx, c, job, func(err error) { woke <- err })
+	select {
+	case err := <-woke:
+		return err
+	case <-ctx.Done(): // an earlier message of that session can still wait for something
+		return ctx.Err()
 	}
 }
 

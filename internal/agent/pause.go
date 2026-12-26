@@ -57,6 +57,7 @@ type step struct {
 	parent         string // the use of the tool that started the helper it is of
 	helper         string // that helper itself, as a task
 	outer          string // the use of the tool that started the outermost helper around it
+	output
 }
 
 // task is something of which Claude Code itself says that it goes on.
@@ -66,7 +67,8 @@ type task struct {
 	parent     string // the helper that it is of
 	behind     bool   // nobody waits for it in the conversation
 	since      time.Time
-	sign       time.Time
+	output
+	recent []string // the last steps of a helper, with their times
 }
 
 // later is what an agent asked while it was held.
@@ -92,8 +94,10 @@ type pausing struct {
 	left     *remains
 	finished []string // steps since the last text; the agent writes those down some time after it tells of them
 	parking  bool
-	idles    int      // tools of Workmate that wait for something else, and did nothing yet
-	ended    []string // the long work that was ended for the update
+	idles    int                    // tools of Workmate that wait for something else, and did nothing yet
+	ended    []string               // the long work that was ended for the update
+	notes    []string               // of that, what the agent still has to hear in its turn
+	looks    map[string]chan string // what was asked beside the work, by its name
 }
 
 // ---- What the app asks ----
@@ -126,8 +130,11 @@ func (h *Host) lift(to int32) {
 			r.mu.Lock()
 			list := r.pause.later
 			r.pause.later = nil
-			if to == goes && r.pause.left != nil {
-				r.pause.left.let = false
+			if to == goes {
+				r.pause.notes = nil // it hears that in a message
+				if r.pause.left != nil {
+					r.pause.left.let = false
+				}
 			}
 			r.mu.Unlock()
 			for _, x := range list {
@@ -147,7 +154,7 @@ func (h *Host) Steps() []wire.Step {
 	list := h.runs()
 	var wg sync.WaitGroup
 	for _, r := range list {
-		wg.Go(r.lookLeft)
+		wg.Go(func() { r.lookLeft(); r.askOutput() })
 	}
 	wg.Wait()
 	out := []wire.Step{}
@@ -175,9 +182,18 @@ type Ended struct {
 // step. It says whether that was there; nothing else is ended.
 func (h *Host) EndWork(id, by string) (Ended, bool) {
 	for _, r := range h.runs() {
-		if x, ok := r.endWork(id, by); ok {
+		if x, ok := r.endWork(id, by, true); ok {
 			return x, true
 		}
+	}
+	return Ended{}, false
+}
+
+// EndIn is EndWork for one session. Without really it only looks whether that is
+// there, and how it would be told.
+func (h *Host) EndIn(session, id, by string, really bool) (Ended, bool) {
+	if r := h.get(session); r != nil {
+		return r.endWork(id, by, really)
 	}
 	return Ended{}, false
 }
@@ -257,6 +273,11 @@ func (r *run) track(ev *wire.Event) {
 			x.state = stepGoes // it asks for some and not for others, and only says so after this
 		}
 		p.steps[ev.ID] = x
+		for _, t := range p.tasks {
+			if ev.Parent != "" && t.use == ev.Parent {
+				t.did(named(ev.Tool, ev.Text))
+			}
+		}
 		if left != nil {
 			p.left = left
 		}
@@ -333,7 +354,7 @@ func (r *run) long() (out []wire.Step) {
 		case x.tool == subagentTool && x.state == stepGoes && !uses[x.id] && !p.of(x.parent) && p.tasks[x.helper] == nil:
 			add(x.id, wire.StepHelper, x.tool, x.text, x.since, time.Time{})
 		case r.behind(x):
-			add(x.id, wire.StepBackground, x.tool, x.text, x.since, time.Time{})
+			add(x.id, wire.StepBackground, x.tool, x.text, x.since, x.sign)
 		}
 	}
 	if p.left != nil && !p.left.let && len(out) == 0 {
@@ -404,15 +425,24 @@ func (r *run) waits() []wire.Step {
 	return out
 }
 
-func (r *run) endWork(id, by string) (Ended, bool) {
+func (r *run) endWork(id, by string, really bool) (x Ended, ok bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	p, x := &r.pause, Ended{Session: r.session}
+	p := &r.pause
+	x.Session = r.session
+	defer func() {
+		if ok && really && x.Text != "" && !x.Later && r.begun {
+			r.p.note(x.Text)
+		}
+	}()
 	if r.stdin == nil || id == "" {
 		return x, false
 	}
 	told := func(what, text string) { x.Text = what + ": " + cut(text, 300) + " (ended by " + by + ")" }
 	if q, open := r.asks[id]; open && q.within {
+		if !really {
+			return x, true
+		}
 		delete(r.asks, id)
 		r.asksChanged()
 		q.done <- said{}
@@ -423,7 +453,7 @@ func (r *run) endWork(id, by string) (Ended, bool) {
 		if p.left == nil || p.left.let {
 			return x, false
 		}
-		p.left.let, x.Later = true, true
+		p.left.let, x.Later = really, true
 		told("What this may have left running", p.left.text)
 		return x, true
 	}
@@ -434,12 +464,12 @@ func (r *run) endWork(id, by string) (Ended, bool) {
 				what = "A helper"
 			}
 			told(what, t.text)
-			return x, c.control(map[string]any{"subtype": "stop_task", "task_id": t.id}) == nil
+			return x, !really || c.control(map[string]any{"subtype": "stop_task", "task_id": t.id}) == nil
 		}
 	}
 	if c, ok := r.p.(*codex); ok && p.steps[id] != nil && r.behind(p.steps[id]) {
 		told("A command", p.steps[id].text)
-		return x, c.endCommand(id) == nil
+		return x, !really || c.endCommand(id) == nil
 	}
 	return x, false
 }
@@ -480,14 +510,11 @@ func (r *run) itself() {
 }
 
 // keeps reports whether an agent without a turn has to stay, because an update
-// waits for what it left running.
+// waits for what it left running or for its answer.
 func (r *run) keeps() bool {
-	if r.host.stage.Load() == goes {
-		return false
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return len(r.long()) > 0
+	return len(r.pause.looks) > 0 || r.host.stage.Load() != goes && len(r.long()) > 0
 }
 
 // ---- Stopping at a safe point ----
@@ -631,11 +658,19 @@ func (c *claude) hook(l line, emit func(wire.Event)) {
 			r.of(id, in.Agent)
 		}
 	}
-	out := map[string]any{}
+	out, says := map[string]any{}, map[string]any{"hookEventName": "PreToolUse"}
 	if r.host.stage.Load() == gathers && starts(in.Tool, in.Input) {
-		out["hookSpecificOutput"] = map[string]any{"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": notNow}
+		says["permissionDecision"], says["permissionDecisionReason"] = "deny", notNow
 	} else if r.hold(l.RequestID, id, func() { c.hook(l, emit) }) {
 		return
+	}
+	if in.Agent == "" { // else a helper would hear it
+		if text := r.news(); text != "" {
+			says["additionalContext"] = text
+		}
+	}
+	if len(says) > 1 {
+		out["hookSpecificOutput"] = says
 	}
 	r.send(map[string]any{"type": "control_response", "response": map[string]any{
 		"subtype": "success", "request_id": l.RequestID, "response": out}})
@@ -709,7 +744,7 @@ func (c *claude) tasks(subtype string, raw []byte, emit func(wire.Event)) {
 	add := func(x taskLine, behind bool) {
 		t := p.tasks[x.ID]
 		if t == nil {
-			t = &task{id: x.ID, kind: wire.StepBackground, text: x.Text, since: now}
+			t = &task{id: x.ID, kind: wire.StepBackground, text: x.Text, since: now, output: output{sign: now}}
 			if strings.HasSuffix(x.Kind, "_agent") {
 				t.kind = wire.StepHelper
 			}
@@ -722,7 +757,7 @@ func (c *claude) tasks(subtype string, raw []byte, emit func(wire.Event)) {
 		if s := p.steps[t.use]; s != nil && s.text != "" && t.kind != wire.StepHelper {
 			t.text = s.text // the command says more than what the model calls it
 		}
-		t.behind, t.sign = behind, now
+		t.behind = behind // that it is still on the list is no sign of life
 	}
 	switch subtype {
 	case "task_started":

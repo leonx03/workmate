@@ -432,6 +432,8 @@ type Paused struct {
 	Tries int                 `json:"tries,omitempty"` // how often holding was in vain, since a person last looked
 	Steps []Step              `json:"steps"`           // what it waits for
 	Ended map[string][]string `json:"ended,omitempty"` // by session: the long work that was ended for this update
+	Looks bool                `json:"looks,omitempty"` // the sessions look at their long work, so a person only has to where Step.Person says so
+	Ask   string              `json:"ask,omitempty"`   // a session that does not know: who leads it? Then nothing else in here counts
 }
 
 // EndedText comes before the long work that was ended for an update, for the agent
@@ -457,7 +459,21 @@ type Step struct {
 	Text    string `json:"text,omitempty"`
 	Since   int64  `json:"since"`          // Unix milliseconds
 	Sign    int64  `json:"sign,omitempty"` // the last sign of life
+
+	Asked  string `json:"asked,omitempty"`  // the session that last looked at this long work
+	Said   string `json:"said,omitempty"`   // what it found: one of the words below, or nothing clear
+	Why    string `json:"why,omitempty"`    // in its own words
+	Person bool   `json:"person,omitempty"` // no session in charge knows, so a person has to choose
 }
+
+// What a session can find of long work.
+const (
+	LookWorks   = "works"   // it goes on well, and ends by itself
+	LookStuck   = "stuck"   // it gets nowhere
+	LookEndless = "endless" // it goes on well, never ends by itself, and can be started again
+	LookKeep    = "keep"    // the same, but it cannot be started again
+	LookUnsure  = "unsure"
+)
 
 // Kinds of Step. The first two are long work.
 const (

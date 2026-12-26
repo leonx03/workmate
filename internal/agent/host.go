@@ -239,6 +239,7 @@ type turn struct {
 	room                wire.Room
 	compact             bool      // make a summary; text says what must stay
 	own                 bool      // Workmate itself wants that, so nobody waits for its end
+	wakes               bool      // no turn at all: the agent only has to be there
 	since, said         time.Time // when the message came in, and when the agent could have it
 }
 
@@ -248,6 +249,10 @@ type protocol interface {
 	begin(t turn) error
 	answer(id string, asked json.RawMessage, ok bool) error
 	interrupt() error
+	wake() error                               // begins without a turn
+	look(id, question string) error            // asks something beside the work; the answer goes to looked
+	unlook(id string)                          // nobody waits for that answer any more
+	note(text string)                          // tells the agent in its turn what was ended for an update
 	handle(line []byte, emit func(wire.Event)) // without the lock
 }
 
@@ -399,6 +404,9 @@ func (h *Host) give(j Job, t turn) error {
 			j.Box.Close()
 		}
 	}()
+	if t.wakes && r != nil && r.say(t) == nil {
+		return nil
+	}
 	if r != nil && r.isStale() {
 		if !r.rest() {
 			return errors.New("the rights of this folder changed; send this again when the answer is finished")
@@ -445,6 +453,9 @@ func (h *Host) give(j Job, t turn) error {
 		h.all = map[string]*run{}
 	}
 	h.all[j.Session] = r
+	if t.wakes {
+		return r.wake()
+	}
 	if j.Conversation == "" && j.History != "" {
 		said := j.History
 		if j.Earlier != "" {
@@ -532,6 +543,9 @@ func (r *run) say(t turn) error {
 	defer r.mu.Unlock()
 	if r.stdin == nil {
 		return errStopped
+	}
+	if t.wakes {
+		return nil
 	}
 	t.said = time.Now()
 	if t.since.IsZero() {
