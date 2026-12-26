@@ -2006,7 +2006,7 @@ function sandboxAhead(line) {
   return s.busy ? line('The sandbox is being made. The session begins once that is ready.')
     : s.noDocker ? line('Docker did not answer the last time, and the sandbox needs it. Start Docker first. The session looks for it again.', 'bad sm')
     : s.problem ? line('The sandbox could not be made the last time. The session tries it again. Settings says what went wrong.', 'bad sm')
-    : s.made === false && line('The sandbox still has to be made. The first message waits for that, some minutes.');
+    : s.made === false && line('The sandbox may still have to be made. Then the first message waits for that, some minutes.');
 }
 // spotBox is that on the page: one box, normally off, and what there is to say.
 function spotBox(at, account, changed) {
@@ -2415,11 +2415,11 @@ function sandboxCard(act) {
   const rows = app.accounts.filter(a => a.kind !== 'own' && (s.signing?.[a.id] || app.folders.some(f => f.sandbox && (useOf(f, a.id, '') !== 'no' || a.models?.some(m => useOf(f, a.id, realOf(m)) !== 'no')))));
   // Where every session works there, an account that did not sign in for it can do nothing.
   const calls = [s.busy && 'busy', s.problem, v?.problem, ...signs.map(([id, x]) => id + (x.problem || '')), ...all ? rows.filter(a => a.signedIn && !a.sandbox).map(a => a.id) : []].filter(Boolean).join('\n');
-  const how = s.busy ? 'being made' : s.problem ? 'not ready' : signs.length ? signs.some(([, x]) => x.problem) ? 'sign-in went wrong' : 'signing in' : there ? 'ready' : 'not made yet';
+  const how = s.busy ? 'being made' : s.problem ? 'not ready' : signs.length ? signs.some(([, x]) => x.problem) ? 'sign-in went wrong' : 'signing in' : there ? 'ready' : 'made when it is needed';
   const make = text => el('button', {class: 'b', onclick: act('/app/sandbox')}, text);
   const d = el('details', {class: 'box'}, el('summary', {onclick: () => { if (d.open) { shut = calls; unfolded.delete('sandbox') } else unfolded.add('sandbox') }}, el('b', {}, all ? 'Sandbox' : 'Sandbox: an option for a session'), el('span', {class: 'dim sm'}, [how, v && (v.problem ? 'VPN does not work' : 'VPN')].filter(Boolean).join(' · '))),
     el('div', {class: 'in'},
-      el('div', {class: 'it'}, el('div', {}, el('b', {}, 'On this computer'), s.problem ? el('div', {class: 'bad sm'}, s.noDocker ? 'The sandbox needs Docker, and that does not answer on this computer. Start Docker or install it, and try again.' : s.problem[0].toUpperCase() + s.problem.slice(1)) : el('div', {class: 'dim sm'}, s.busy ? 'Is being made. That takes some minutes. You can go on meanwhile.' : there ? 'Ready. Needs Docker. Commands in it only see the copy of their session.' : 'Needs Docker. It is made when a session first uses it, and that takes some minutes.')),
+      el('div', {class: 'it'}, el('div', {}, el('b', {}, 'On this computer'), s.problem ? el('div', {class: 'bad sm'}, s.noDocker ? 'The sandbox needs Docker, and that does not answer on this computer. Start Docker or install it, and try again.' : s.problem[0].toUpperCase() + s.problem.slice(1)) : el('div', {class: 'dim sm'}, s.busy ? 'Is being made. That takes some minutes. You can go on meanwhile.' : there ? 'Ready. Needs Docker. Commands in it only see the copy of their session.' : 'Needs Docker. If it is not there yet, it is made when a session first uses it, and that takes some minutes.')),
         s.busy || there && !s.problem ? '' : make(s.problem ? 'Try again' : 'Make it now')),
       ...rows.map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), a.sandbox && !s.signing?.[a.id] ? el('div', {class: 'dim sm'}, 'Signed in for the sandbox.') : a.signedIn || s.signing?.[a.id] ? '' : el('div', {class: 'dim sm'}, 'Sign in to the account itself first, under This computer.')), sandboxStep(a))),
       vpnCard(act)));

@@ -1333,12 +1333,12 @@ const states = {
     await ticks(p); sentAs(await midway(p, () => p.getByRole('combobox', {name: 'Computer'}).selectOption('c3')), {computer: 'c1', place: 'sandbox'});
   }},
   // Only the window of that computer knows whether the sandbox is there.
-  'new-place-never-made': {at: newIn(shop), data: sandboxed({made: false}), act: async p => { await spot('direct', [], ['has to be made'])(p); await ticks(p); if (await p.getByText('The sandbox still has to be made.').count() !== +await p.evaluate(() => APP)) throw new Error('whether it has to be made') }},
-  'new-place-no-docker': {at: newIn(shop), on: 'window', data: sandboxed({made: true, noDocker: true, problem: 'the sandbox needs Docker, which does not answer on this computer'}), act: spot('sandbox', ['Docker did not answer the last time'], ['has to be made'], ticks)},
-  'new-place-making': {at: newIn(shop), on: 'window', data: sandboxed({made: false, busy: true}), act: spot('sandbox', ['The sandbox is being made.'], ['has to be made'], ticks)},
+  'new-place-never-made': {at: newIn(shop), data: sandboxed({made: false}), act: async p => { await spot('direct', [], ['have to be made'])(p); await ticks(p); if (await p.getByText('The sandbox may still have to be made.').count() !== +await p.evaluate(() => APP)) throw new Error('whether it has to be made') }},
+  'new-place-no-docker': {at: newIn(shop), on: 'window', data: sandboxed({made: true, noDocker: true, problem: 'the sandbox needs Docker, which does not answer on this computer'}), act: spot('sandbox', ['Docker did not answer the last time'], ['have to be made'], ticks)},
+  'new-place-making': {at: newIn(shop), on: 'window', data: sandboxed({made: false, busy: true}), act: spot('sandbox', ['The sandbox is being made.'], ['have to be made'], ticks)},
   'new-place-not-made': {at: newIn(shop), on: 'window', data: sandboxed({made: false, problem: 'the sandbox could not be built: no space left'}), act: spot('sandbox', ['could not be made the last time'], ['Docker'], ticks)},
   // It was made since this window asked for the last time.
-  'new-place-made-since': {at: newIn(shop), on: 'window', data: sandboxed({made: true}), act: async p => { await p.evaluate(() => { app.sandbox = {made: false, signing: {}}; go('settings') }); await p.evaluate(at => go(at), newIn(shop)); await spot('sandbox', [], ['has to be made'], ticks)(p) }},
+  'new-place-made-since': {at: newIn(shop), on: 'window', data: sandboxed({made: true}), act: async p => { await p.evaluate(() => { app.sandbox = {made: false, signing: {}}; go('settings') }); await p.evaluate(at => go(at), newIn(shop)); await spot('sandbox', [], ['have to be made'], ticks)(p) }},
   // The account that a person set for new sessions.
   'new-seat': {at: newIn(shop), both: true, data: set(seat('agents')), act: async p => {
     await modelNow(p, 'Opus 5.6 · medium · agents');
@@ -1651,7 +1651,7 @@ const states = {
     if (await p.getByText('Sign in for the sandbox').filter({visible: true}).count()) throw new Error('an account asks to sign in for it');
     await boxCard(p).evaluate(e => e.scrollIntoView({block: 'center'}));
   }},
-  'settings-sandbox-never': {at: 'settings', on: 'window', both: true, data: sandboxed({made: false}), act: boxSays(false, ['Sandbox: an option for a session', 'not made yet', 'Needs Docker. It is made when a session first uses it, and that takes some minutes.', 'Make it now', 'Signed in for the sandbox.', 'Sign in for the sandbox'], ['own server'])},
+  'settings-sandbox-never': {at: 'settings', on: 'window', both: true, data: sandboxed({made: false}), act: boxSays(false, ['Sandbox: an option for a session', 'made when it is needed', 'Needs Docker. If it is not there yet, it is made when a session first uses it, and that takes some minutes.', 'Make it now', 'Signed in for the sandbox.', 'Sign in for the sandbox'], ['own server'])},
   'settings-sandbox-narrow': {at: 'settings', on: 'window', width: 360, data: d => { sandboxed({made: false})(d); d.app.vpn = {name: 'a-made-up-place.conf', ready: true} }, act: boxSays(false)},
   'settings-sandbox-made': {at: 'settings', on: 'window', data: sandboxed({made: true, ready: false}), act: boxSays(false, ['Ready. Needs Docker.'], ['Make it now'])},
   'settings-sandbox-busy': {at: 'settings', on: 'window', data: sandboxed({made: false, busy: true}), act: boxSays(true, ['Is being made.', 'once that is made'], ['Make it now', 'signs in once more'])},
