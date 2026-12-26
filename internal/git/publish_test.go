@@ -378,7 +378,11 @@ func TestTheSettingsOfThePersonCount(t *testing.T) {
 	g(to, "init", "-q", "--bare", "-b", "main")
 	g(dir, "init", "-q", "-b", "main")
 	g(dir, "commit", "-q", "--allow-empty", "-m", "one")
-	for name, where := range map[string]string{"for all": "[include]\n\tpath = more\n", "for this place": "[includeIf \"gitdir/i:" + filepath.ToSlash(dir) + "/\"]\n\tpath = more\n"} {
+	real, err := filepath.EvalSymlinks(dir) // git compares whole names, and Windows also has short ones
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, where := range map[string]string{"for all": "[include]\n\tpath = more\n", "for this place": "[includeIf \"gitdir/i:" + filepath.ToSlash(real) + "/\"]\n\tpath = more\n"} {
 		put(t, home, map[string]string{"global": "[http]\n\tproxy = http://one.example\n" + where, "more": "[http]\n\tsslCAInfo = /a file\n[url \"" + fileURL(to) + "\"]\n\tinsteadOf = mine:\n"})
 		t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, "global"))
 		g(dir, "config", "http.sslVerify", "false")
