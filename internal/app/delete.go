@@ -367,25 +367,29 @@ func (a *App) RemoveDeleted(id string) error {
 	return a.letGo(x)
 }
 
-// About is what the page of a folder shows of it.
-type About struct {
-	Git   bool     `json:"git"`             // a repository itself
-	In    bool     `json:"in,omitempty"`    // a part of one
-	Repos []string `json:"repos,omitempty"` // where that is on GitHub
-	Empty bool     `json:"empty,omitempty"`
-}
-
-func (a *App) About(ctx context.Context, path string) (out About, err error) {
+// About tells the page of a folder what that has to do with GitHub, and with
+// only also which work is nowhere else.
+func (a *App) About(ctx context.Context, path string, only bool) (out wire.About, err error) {
 	if err = a.workable(path); err != nil {
 		return out, err
 	}
 	out.Git = hasGit(path)
-	out.In = !out.Git && a.inRepo(path)
+	if top := a.repoAround(path); top != "" && !out.Git {
+		out.In, out.Top = true, top
+	}
 	if out.Git || out.In {
-		out.Repos, _ = git.GitHub(ctx, path)
+		out.Repos, out.Elsewhere, out.Unsent = git.Linked(ctx, path)
+		if only {
+			x, err := git.OnlyHere(ctx, path)
+			if err != nil {
+				x = wire.Only{Problem: "Workmate could not see whether everything in it is on GitHub"}
+			}
+			out.Only = &x
+		}
 	}
 	list, err := os.ReadDir(path)
 	out.Empty = err == nil && !slices.ContainsFunc(list, func(e os.DirEntry) bool { return e.Name() != git.Dir })
+	out.Holds = !out.Git && !out.In && slices.ContainsFunc(list, func(e os.DirEntry) bool { return e.IsDir() && isRepo(filepath.Join(path, e.Name())) })
 	return out, nil
 }
 
@@ -409,7 +413,7 @@ func (a *App) NewFolder(ctx context.Context, in, name string) (string, error) {
 
 // BeginGit does the same for an empty folder that is there already.
 func (a *App) BeginGit(ctx context.Context, path string) error {
-	x, err := a.About(ctx, path)
+	x, err := a.About(ctx, path, false)
 	if err != nil {
 		return err
 	}

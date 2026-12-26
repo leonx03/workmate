@@ -301,7 +301,7 @@ func (a *App) Window(d Desktop) http.Handler {
 		fail(w, a.ChangeHere(q))
 	})
 	mux.HandleFunc("GET /app/folder", func(w http.ResponseWriter, r *http.Request) {
-		x, err := a.About(r.Context(), r.URL.Query().Get("path"))
+		x, err := a.About(r.Context(), r.URL.Query().Get("path"), r.URL.Query().Has(wire.AskUnsent))
 		if err != nil {
 			fail(w, err)
 			return

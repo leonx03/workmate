@@ -273,7 +273,7 @@ func TestNewFolderThatStaysHere(t *testing.T) {
 			t.Errorf("made %q", name)
 		}
 	}
-	x, err := a.About(t.Context(), path)
+	x, err := a.About(t.Context(), path, false)
 	if err != nil || !x.Git || a.BeginGit(t.Context(), path) == nil {
 		t.Errorf("%+v %v", x, err)
 	}
