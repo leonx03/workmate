@@ -279,3 +279,63 @@ func TestAKindCountsWhereItRuns(t *testing.T) {
 		}
 	}
 }
+
+// What a person does with the server of Workmate asks each time, whatever was
+// approved.
+func TestTheServerIsForAPerson(t *testing.T) {
+	const command = "docker exec workmate workmate-server update prepare"
+	act := agent.Action{What: wire.Run, Command: command}
+	check := func(a *App, when, session string) {
+		t.Helper()
+		if got := a.decide(session, act); got != wire.Asks {
+			t.Errorf("%s: %s", when, got)
+		}
+		if got := a.kindsOf(session, act); got != nil {
+			t.Errorf("%s: it offers %q", when, got)
+		}
+		if got := a.why(session, act); got != whyServer {
+			t.Errorf("%s: it says %q", when, got)
+		}
+	}
+	a, dir, run := direct(t)
+	check(a, "ask first", "s")
+	// What was approved before for commands that begin like this.
+	const kind = "run docker exec workmate"
+	a.works.change("s", func(w *work) { w.Allow = []string{"o " + kind} })
+	if got := run("docker exec workmate ls"); got != wire.Yes {
+		t.Fatal("another command of an approved kind:", got)
+	}
+	check(a, "approved for the session", "s")
+	a.works.change("s", func(w *work) { w.Allow = nil })
+	let(t, a, always(dir, kind, wire.Yes))
+	check(a, "approved for good", "s")
+	let(t, a, wire.Change{Folder: dir, Account: "o", What: wire.Run, To: wire.Yes})
+	check(a, "commands on yes", "s")
+	let(t, a, onward(dir)...)
+	if got := run("docker exec workmate ls"); got != wire.Yes {
+		t.Fatal("another command in auto mode:", got)
+	}
+	check(a, "auto mode", "s")
+	let(t, a, always(dir, kinds.Any, wire.Yes))
+	check(a, "everything", "s")
+	let(t, a, wire.Change{Folder: dir, Account: "o", What: wire.Run, To: wire.No})
+	if got := run(command); got != wire.No {
+		t.Error("a no stays a no:", got)
+	}
+
+	// In the sandbox it does not reach the server, so nothing changes there.
+	a, _ = hasAll(t)
+	check(a, "a copy", "copy")
+	if got := a.decide("box", act); got != wire.Yes || a.why("box", act) != "" {
+		t.Errorf("in the sandbox: %s, %q", got, a.why("box", act))
+	}
+
+	// A session elsewhere asks it of this computer.
+	a.SetMode(wire.ModeAuto)
+	x := &far{Far: wire.Far{Session: "elsewhere", Kind: "claude", Account: "Someone", Free: true}}
+	for c, want := range map[string]string{"docker exec workmate ls": "", command: whyServer} {
+		if why, err := a.farHolds(x, agent.Action{What: wire.Run, Command: c, Dir: t.TempDir()}); err != nil || why != want {
+			t.Errorf("from elsewhere: %q, %v, want %q: %s", why, err, want, c)
+		}
+	}
+}

@@ -582,7 +582,7 @@ A session that hits the limit of its account stops with an error, so it waits fo
 - **Steps.** The app writes each finished step to its disk before it counts, and sends it until the server has it. A tool is written down before Workmate lets it do anything. If the disk is full, the session stops, because nobody would know later what its agent did. Only pieces of an answer that is not finished can get lost.
 - **Messages.** A message stays with the server until its turn begins. That is on the disk of the computer before the agent gets the message, so after a crash a message is never carried out a second time. The page gives each message a name; sent again because the reply got lost, it is there once.
 - **Reports.** After each link the server looks whether a session that leads others still has to hear that work has ended. That is not about archived sessions, nor about work that had ended before the server had this version. Whoever goes back to the version before this one and forward again can get the reports from in between twice.
-- **A turn that was cut off** by a restart goes on by itself if nothing was open, and not twice in a row. If a command, a change or a question was open, or something ran in the background, or the turn used the [desktop](#the-desktop), or if only the agent died, it waits for the button **Go on**. The agent hears that it was cut off, and that it has to look before it runs something again. Reading a file is not something open. With an older app nobody knows what was open, so it waits too.
+- **A turn that was cut off** by a restart, other than for [an update](#with-sessions-at-work), goes on by itself if nothing was open, and not twice in a row. If a command, a change or a question was open, or something ran in the background, or the turn used the [desktop](#the-desktop), or if only the agent died, it waits for the button **Go on**. The agent hears that it was cut off, and that it has to look before it runs something again. Reading a file is not something open. With an older app nobody knows what was open, so it waits too.
 - **A command counts as finished only if that is certain.** Claude Code can put a command in the background by itself, and says so in words that change. Workmate looks at what it tells besides the text, and at a `&` or a program such as `nohup` in the command. In doubt the turn waits for the button.
 - What a person stopped does not go on. The server keeps the stop before the computer hears of it, and tells it again if the connection broke, before any newer message. A stop names the messages that it is about, so one that comes late cannot stop a later turn. An app from before this version stops all that it has at that moment. A message that was stopped before its turn is not carried out either. A new message takes the place of the button, also one that waited already.
 - A turn that stopped because the rights changed waits for the button. While it is not allowed, the button gives the reason; after it is allowed again, it works.
@@ -918,6 +918,44 @@ Go is mainly faster to build with, not faster to run. The network library decide
 ## Updates and signing
 
 **Updates.** The app checks the releases on GitHub, shows that there is a new version and installs it when you agree and no session is busy. Every release is signed with a key of the project, and the app refuses anything else. A container is updated by pulling the new image. App and server accept each other's previous version, so they need not be updated at the same moment.
+
+### With sessions at work
+
+**A script can replace the server, the app or both while sessions are at work.** Each session is stopped between two steps and goes on by itself in the new version. Nothing runs twice, and nothing is ended because a time ran out.
+
+| Phase | What happens |
+| --- | --- |
+| gathering | All go on. No new helper and no new work in the background begins; the agent hears why. What runs already may take as long as it needs |
+| holding | Once no long work is left: no new step begins. What runs may end, for at most 10 minutes. After that all go on, and it is tried again when what was in the way has ended |
+| ready | Every agent was stopped at a safe point, the server has all that they did, and nothing goes on between computers. Now the script replaces |
+| done, off | Another start of the app linked, or it was called off. Each parked session goes on, once |
+
+- **Where an agent is held.** Claude Code asks before each tool (`PreToolUse`), and Codex before each command, change and tool of Workmate. During holding that answer waits. A no does not wait. The agent is ended, and does not get a refusal: a model takes a refusal for the wish of the user.
+- **A safe point** is: no turn; or no step that runs, while one is held or a question is open; or an agent that only thought for two minutes. A command that runs, a summary, long work, a question in the middle of a step, commits that still have to leave the sandbox, and something for another computer are not.
+- **What the agent hears** when it goes on: which steps did not run, whatever its conversation says of them, which steps since its last words have a result, because an agent writes that down a moment after it tells of it, and what was ended for the update. A step that began just when its agent was stopped counts as cut off, as after a crash, and waits for the button.
+- **A question** closes and comes again after the update. That is never taken for a no. Only a question in the middle of a step that runs can be answered meanwhile, or that step would never end.
+- **Messages** that people send meanwhile wait at the server. The session that gave work hears nothing of all this, and one report at the real end.
+- **A person stops** a parked session as any other one; then nothing goes on. It cannot be deleted.
+- **Helpers** count as one piece of long work with all that is in them. Claude Code never tells how the steps of a helper inside a helper went, so those end with that helper.
+- **If things go wrong.** The app that goes too early, the connection that breaks, or a server that starts again: what was parked goes on when the app links, and the rest is as after a crash. If the script does not ask anything for 30 minutes, or replaces nothing within 10 minutes after all was ready, the update is called off and all goes on. An agent that Workmate ends for want of memory is not waited for.
+
+The script uses the program of the server, on the server itself. On a computer where agents work, a command with `workmate-server` and `approve`, `remove` or `update` always asks a person. That reads text, so it is no wall.
+
+| Command | Does | Exit code |
+| --- | --- | --- |
+| `workmate-server update prepare [NAME]` | Begins. The name of the computer, if more than one is linked | 0 begun, 2 not possible |
+| `workmate-server update wait` | Shows what it waits for at each change, until there is an end | 0 ready, 1 called off, 4 a person has to choose |
+| `workmate-server update status` | Shows it once, as JSON, also which sessions went on and which did not, and why | 0 ready or done, 1 off or none, 3 waiting, 4 a person has to choose |
+| `workmate-server update stop ID` | Ends that one thing, because a person says so. The session goes on, and hears after the update to start it again | 0, 2 unknown |
+| `workmate-server update cancel` | Calls it off | 0, 2 there is none |
+
+They give 5 if the server does not answer. **A person has to choose** when long work goes on for 10 minutes, after three times holding in vain, or when the computer is off. Then `update wait` once more means: wait on, and ask me again in 30 minutes.
+
+1. `update prepare`, and `update wait` until that gives 0.
+2. Replace the server, the app or both, within 10 minutes. For only the server: `update cancel` afterwards.
+3. After replacing the app, ask `update status` until the phase is `done`. The code alone does not say it: `ready` gives 0 too, and for a moment that is still the phase while the new app already counts as linked.
+
+The app from before this version cannot do this, so that one is replaced once with all sessions quiet.
 
 The versions of Claude Code and Codex that work are listed per release, because an update of those can break the link.
 

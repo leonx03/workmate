@@ -33,7 +33,8 @@ func TestWhereACommandRuns(t *testing.T) {
 		t.Fatalf("it is not asked where commands run: %v %s", err, out)
 	}
 	for _, tool := range []string{"Bash", "PowerShell", "Monitor"} {
-		if m := regexp.MustCompile(`"matcher":"([^"]*)"`).FindStringSubmatch(out.String()); m == nil || !regexp.MustCompile("^(?:"+m[1]+")$").MatchString(tool) {
+		// without a matcher it is asked before every tool
+		if m := regexp.MustCompile(`"matcher":"([^"]*)"`).FindStringSubmatch(out.String()); m == nil || m[1] != "" && !regexp.MustCompile("^(?:"+m[1]+")$").MatchString(tool) {
 			t.Errorf("it is not asked where %s runs: %s", tool, out)
 		}
 	}

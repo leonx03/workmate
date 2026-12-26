@@ -265,6 +265,7 @@ type far struct {
 	stop   context.CancelFunc
 	asks   bool
 	answer chan bool
+	began  time.Time
 }
 
 func (f *fars) doing() []string {
@@ -327,7 +328,7 @@ func (a *App) far(life context.Context, c wire.Command) bool {
 			return true
 		}
 		ctx, stop := context.WithCancel(life)
-		x = &far{Far: *c.Far, stop: stop, answer: make(chan bool, 1)}
+		x = &far{Far: *c.Far, stop: stop, answer: make(chan bool, 1), began: time.Now()}
 		if f.all == nil {
 			f.all = map[string]*far{}
 		}

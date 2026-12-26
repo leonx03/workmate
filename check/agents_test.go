@@ -4,6 +4,7 @@ package check
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -311,6 +312,177 @@ func TestAgents(t *testing.T) {
 			h.Close()
 			if runtime.GOOS == "windows" {
 				time.Sleep(time.Second) // for the files to be let go
+			}
+		})
+	}
+}
+
+// unwalled runs an agent without the sandbox of Codex, which cannot begin inside a
+// container. It is no wall: the commands of this test are made up.
+type unwalled struct{ env []string }
+
+func (u unwalled) Agent(ctx context.Context, dir string, _ []string, args ...string) (*exec.Cmd, error) {
+	c := exec.CommandContext(ctx, args[0], args[1:]...)
+	c.Dir, c.Env = dir, append(os.Environ(), u.env...)
+	return c, nil
+}
+func (unwalled) Close() {}
+
+// TestAgentsHeld holds, stops and resumes the real agents as an update of Workmate
+// does. It fails when a new version of those no longer goes along with that.
+func TestAgentsHeld(t *testing.T) {
+	folder := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", folder).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	url := fakeModel(t, folder)
+	for _, c := range []struct {
+		account agent.Account
+		model   string
+	}{{ownModels(t, url), "own-model"}, {openAI(t, url), "gpt-6-sol"}} {
+		t.Run(c.account.Kind, func(t *testing.T) {
+			var mu sync.Mutex
+			var evs []wire.Event
+			emit := func(_ string, ev wire.Event) { mu.Lock(); evs = append(evs, ev); mu.Unlock() }
+			wait := func(what string, ok func(wire.Event) bool) wire.Event {
+				t.Helper()
+				for end := time.Now().Add(40 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+					mu.Lock()
+					if i := slices.IndexFunc(evs, ok); i >= 0 {
+						ev := evs[i]
+						evs = evs[i+1:]
+						mu.Unlock()
+						return ev
+					}
+					mu.Unlock()
+				}
+				t.Fatalf("waited in vain for %s: %+v", what, evs)
+				return wire.Event{}
+			}
+			kind := func(k string) func(wire.Event) bool { return func(ev wire.Event) bool { return ev.Kind == k } }
+			start := func() *agent.Host {
+				h := &agent.Host{Emit: emit, Thinks: time.Hour, Decide: func(string, agent.Action) string { return wire.Yes }}
+				t.Cleanup(h.Close)
+				return h
+			}
+			until := func(h *agent.Host, what string, ok func([]wire.Step) bool) []wire.Step {
+				t.Helper()
+				var s []wire.Step
+				for end := time.Now().Add(40 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+					if s = h.Steps(); ok(s) {
+						return s
+					}
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				t.Fatalf("waited in vain until %s: %+v, after %+v", what, s, evs)
+				return nil
+			}
+			job := agent.Job{Session: "s", Folder: folder, Account: c.account, Model: c.model}
+			say := func(h *agent.Host, text string) {
+				t.Helper()
+				if c.account.Kind == wire.OpenAI && runtime.GOOS == "linux" {
+					job.Boxed, job.Box = true, unwalled{[]string{"CODEX_HOME=" + c.account.Dir}}
+				}
+				if err := h.Send(job, text); err != nil {
+					t.Fatal(err)
+				}
+			}
+			name := func(x string) string { return c.account.Kind + "-" + x + ".txt" }
+			lines := func(x string) int {
+				b, _ := os.ReadFile(filepath.Join(folder, name(x)))
+				return len(bytes.Fields(bytes.ReplaceAll(b, []byte{0}, nil)))
+			}
+
+			// A step shows before its command runs: the agent still asks whether it may.
+			begun := func(h *agent.Host, x string) {
+				t.Helper()
+				until(h, x+" runs", func([]wire.Step) bool { return lines(x) > 0 })
+			}
+
+			// One command runs when holding begins, and the next one does not begin.
+			h := start()
+			say(h, "first: run: echo b >> "+name("one-begun")+"; sleep 3; echo x >> "+name("one")+" then: run: echo y >> "+name("two"))
+			talk := wait("a conversation", kind(wire.Agent)).ID
+			wait("a command", kind(wire.Tool))
+			until(h, "it runs", func(s []wire.Step) bool { return len(s) == 1 && s[0].Kind == wire.StepRuns })
+			begun(h, "one-begun")
+			h.Pause()
+			until(h, "a safe point", func(s []wire.Step) bool { return len(s) == 0 })
+			if lines("one") != 1 || lines("two") != 0 {
+				t.Fatalf("%d and %d lines while it is held", lines("one"), lines("two"))
+			}
+			time.Sleep(3 * time.Second) // nor later
+			h.Park(nil)
+			held := wait("the held step", func(ev wire.Event) bool { return ev.Kind == wire.Result && ev.Text == agent.NotRun })
+			end := wait("the end", kind(wire.Stopped))
+			if end.Cut != wire.CutUpdate || !strings.Contains(end.Detail, "did not run") || !strings.Contains(end.Detail, "echo y") || held.ID == "" {
+				t.Fatalf("%+v", end)
+			}
+
+			// It goes on in the same conversation, and only what did not run is done.
+			h = start()
+			job.Conversation = talk
+			say(h, "run: echo y >> "+name("two"))
+			if got := wait("the conversation", kind(wire.Agent)).ID; got != talk {
+				t.Errorf("another conversation: %s, was %s", got, talk)
+			}
+			wait("the end", kind(wire.Done))
+			if lines("one") != 1 || lines("two") != 1 {
+				t.Errorf("%d and %d lines after the update", lines("one"), lines("two"))
+			}
+
+			// A person can stop a turn that is held.
+			h.Pause()
+			h.Lift()
+			say(h, "first: run: echo b >> "+name("three-begun")+"; sleep 2; echo x >> "+name("three")+" then: run: echo y >> "+name("four"))
+			begun(h, "three-begun")
+			h.Pause()
+			until(h, "a safe point", func(s []wire.Step) bool { return len(s) == 0 })
+			began := time.Now()
+			h.Interrupt("s")
+			wait("the end", kind(wire.Done))
+			if d := time.Since(began); d > 20*time.Second || lines("four") != 0 {
+				t.Errorf("stopping a held turn took %v, and %d lines", d, lines("four"))
+			}
+			h.Lift()
+
+			say(h, "hello") // the made-up model says something of the stopped step first
+			wait("the end", kind(wire.Done))
+
+			// Long work is listed, and ends by its name without the rest.
+			more := ""
+			if c.account.Kind != wire.OpenAI {
+				more = "behind: "
+			} else {
+				more = "run: " // Codex itself lets it go on after some seconds
+			}
+			say(h, more+"sleep 60; echo x >> "+name("five"))
+			s := until(h, "long work", func(s []wire.Step) bool { return len(s) == 1 && s[0].Kind == wire.StepBackground })
+			wait("the end", kind(wire.Done))
+			h.Gather()
+			if got, ok := h.EndWork(s[0].ID, "a test"); !ok || got.Session != "s" || !strings.Contains(got.Text, "sleep 60") {
+				t.Errorf("%v %+v", ok, got)
+			}
+			until(h, "it ended", func(s []wire.Step) bool { return len(s) == 0 })
+			if c.account.Kind != wire.OpenAI {
+				say(h, "behind: echo x >> "+name("six"))
+				if r := wait("a refusal", kind(wire.Result)); r.OK || !strings.Contains(r.Text, "Not now") || lines("six") != 0 {
+					t.Errorf("%+v", r)
+				}
+				wait("the end", kind(wire.Done))
+			}
+			say(h, "still there?")
+			if ev := wait("an answer", kind(wire.Text)); !strings.Contains(ev.Text, "still there?") {
+				t.Errorf("%q", ev.Text)
+			}
+			if lines("five") != 0 {
+				t.Error("it went on")
+			}
+			h.Close()
+			// Windows lets go of the files of a program some time after that ended.
+			for end := time.Now().Add(30 * time.Second); os.RemoveAll(c.account.Dir) != nil && time.Now().Before(end); {
+				time.Sleep(200 * time.Millisecond)
 			}
 		})
 	}

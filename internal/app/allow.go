@@ -56,7 +56,7 @@ func (a *App) kindsOf(session string, act agent.Action) []string {
 			return []string{kinds.Write}
 		}
 	case wire.Run:
-		if w.Place == wire.Sandbox || a.free(w) {
+		if w.Place == wire.Sandbox || a.free(w) || kinds.Serves(act.Command, act.Power) {
 			if why, later := a.holds(session, w, act); why != "" {
 				return later
 			}
@@ -148,6 +148,7 @@ const (
 	whyNotes   = "What later sessions are told only changes after a person approves it"
 	whyPrivate = "This session is private, and an outside model would hear of it"
 	whyDesk    = "Each task on the desktop asks, also where agents go on by themselves"
+	whyServer  = "This gives a command to the Workmate server, which only a person does"
 )
 
 // whyRule names the folders with a rule that makes something ask.
@@ -242,7 +243,7 @@ func (a *App) why(session string, act agent.Action) string {
 		if level == wire.No {
 			return ""
 		}
-		if boxed || a.free(w) {
+		if boxed || a.free(w) || kinds.Serves(act.Command, act.Power) {
 			if why, _ := a.holds(session, w, act); why != "" || !boxed || level == wire.Yes {
 				return why
 			}
@@ -496,6 +497,9 @@ func (a *App) holds(session string, w work, act agent.Action) (why string, later
 	}
 	if boxed {
 		return why, later
+	}
+	if kinds.Serves(act.Command, act.Power) {
+		return whyServer, nil
 	}
 	if a.mayPush(w) != wire.Yes {
 		if kinds.Pushes(act.Command, act.Power) {

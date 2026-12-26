@@ -1,0 +1,59 @@
+package main
+
+import (
+	"bytes"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/leonx03/workmate/internal/server"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// A script goes by the exit codes, so they stay as they are.
+func TestExitCodesOfAnUpdate(t *testing.T) {
+	dir, err := os.MkdirTemp("", "wm") // the path of a socket may not be long
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	run := func(want int, says string, args ...string) {
+		t.Helper()
+		var out bytes.Buffer
+		if got := update(dir, args, &out); got != want || !strings.Contains(out.String(), says) {
+			t.Errorf("%q: %d %q, want %d %q", args, got, &out, want, says)
+		}
+	}
+	run(5, "does not answer", "prepare")
+	srv, err := server.New(server.Options{Dir: t.TempDir(), HostOK: func(string) bool { return true }, Identify: func(*http.Request) (wire.Peer, error) { return wire.Peer{}, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", socket(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go http.Serve(ln, adminHandler(srv))
+	run(2, "no such computer", "prepare")
+	run(2, "no such computer", "prepare", "pc")
+	run(2, "no update", "cancel")
+	run(2, "waits for", "stop", "x")
+	run(1, `"phase": ""`, "status")
+	run(1, "No update", "wait")
+	run(2, "update prepare", "nonsense")
+}
+
+func TestWhatAnUpdateShows(t *testing.T) {
+	x := server.UpdateState{Phase: wire.UpdateGathering, Code: server.UpdateChoose, Computer: "pc", Steps: []server.UpdateStep{
+		{Step: wire.Step{ID: "a1", Kind: wire.StepBackground, Text: "make\nserve", Since: 1}, Title: "The \x1b[31mshop", Long: true}},
+		Went: []server.UpdateWent{{Title: "One", State: "not", Why: "stopped"}}}
+	got := tellUpdate(x)
+	for _, want := range []string{"update stop ID", `"pc" is off`, `a1  background in "The \x1b[31mshop": "make\nserve"`, `"One": does not go on: stopped`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q is not in %q", want, got)
+		}
+	}
+}

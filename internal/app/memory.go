@@ -73,6 +73,8 @@ func (w *waiting) first(session string) bool {
 // first. It fails only if a person or the end of the app stops it.
 func (a *App) waitForRoom(ctx context.Context, session string, boxed bool) error {
 	w := &a.memory
+	a.update.leave(session)
+	defer a.update.enter(ctx, session)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	w.mu.Lock()
@@ -96,6 +98,15 @@ func (a *App) waitForRoom(ctx context.Context, session string, boxed bool) error
 				say(wire.Event{Kind: wire.Result, Text: "Stopped before there was room."})
 			}
 			return err
+		}
+		if a.update.held() { // the same message comes again if this app is replaced
+			if told != "" {
+				say(wire.Event{Kind: wire.Result, OK: true, Text: "Workmate is being updated. This goes on after that."})
+				told = ""
+			}
+			a.update.enter(ctx, session)
+			a.update.leave(session)
+			continue
 		}
 		why := "Other sessions wait for memory too, and were first."
 		if w.first(session) {

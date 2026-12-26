@@ -68,9 +68,13 @@ type Host struct {
 	// other apps. What an earlier one left behind is found by it.
 	Mark string
 
+	Thinks, Looks time.Duration // for tests: instead of thinkTime and lookEvery
+
 	mu      sync.Mutex
 	all     map[string]*run
 	closing atomic.Bool
+	stage   atomic.Int32 // for an update; see pause.go
+	since   atomic.Int64 // when it began to hold
 
 	talks sync.Map // the last conversation of each session, as a talk
 }
@@ -202,6 +206,8 @@ type run struct {
 	ended   string    // why Workmate stopped it, if it did
 
 	gauge gauge
+	pause pausing
+	work  sync.Mutex // held while something that the agent asks is handled; taken before mu
 
 	gone chan struct{} // closed when the program has ended
 }
@@ -213,6 +219,11 @@ type question struct {
 	kinds []string        // that a person can approve with it
 	here  bool            // only at this computer it can be approved
 	done  chan said       // for a question of Workmate itself, instead of p
+
+	step   string // of the agent that waits for it, if it is not one of Workmate itself
+	within bool   // it is in the middle of a step that runs
+	text   string
+	at     time.Time
 }
 
 type said struct {
@@ -556,6 +567,11 @@ func (r *run) begin(t turn) error {
 }
 
 func (r *run) startLocked(t turn) error {
+	if r.host.stage.Load() == holds {
+		r.queue = append(r.queue, t)
+		r.turns++
+		return nil
+	}
 	if err := r.begin(t); err != nil {
 		return err
 	}
@@ -578,7 +594,17 @@ func (r *run) restLater() {
 	if r.idle != nil {
 		r.idle.Stop()
 	}
-	r.idle = time.AfterFunc(keepIdle, func() { r.rest() })
+	r.idle = time.AfterFunc(keepIdle, func() {
+		if !r.keeps() {
+			r.rest()
+			return
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.turns == 0 && r.stdin != nil {
+			r.restLater()
+		}
+	})
 }
 
 // finish ends a turn, and begins the next one. A problem is what went wrong, if
@@ -593,6 +619,7 @@ func (r *run) finish(problem string, emit func(wire.Event)) {
 	r.over = !r.now.compact && !r.halted && (problem == "" || strings.Contains(strings.ToLower(problem), "too long"))
 	r.turns = max(r.turns-1, 0)
 	r.dropAsks()
+	r.forget()
 	spent, took := r.gauge.end()
 	spent.Halted, r.halted = r.halted, false
 	r.begun = false
@@ -606,16 +633,8 @@ func (r *run) finish(problem string, emit func(wire.Event)) {
 	if r.turns == 0 {
 		r.restLater()
 		go r.host.Trim(mostIdle)
-	} else if len(r.queue) > 0 {
-		next := r.queue[0]
-		if err := r.begin(next); err != nil {
-			go r.stop(err.Error())
-			return
-		}
-		r.now, r.begun, r.queue = next, true, r.queue[1:]
-		r.measure(r.now)
-		r.p.begin(r.now) // if this fails, the agent is gone and read says so
-		r.now.images = nil
+	} else {
+		r.next()
 	}
 }
 
@@ -697,6 +716,10 @@ func (h *Host) answer(session, id string, got said, here, lost bool) bool {
 		}
 		return true
 	}
+	r.mark(asked.step, stepShown)
+	if got.ok {
+		r.mark(asked.step, stepGoes)
+	}
 	return r.p.answer(id, asked.raw, got.ok) == nil
 }
 
@@ -722,12 +745,16 @@ func (h *Host) Answered(session string, ev wire.Event) (ok, answered bool) {
 }
 
 func (h *Host) asked(session string, ev wire.Event) (got said, answered bool) {
+	return h.askedIn(session, ev, false)
+}
+
+func (h *Host) askedIn(session string, ev wire.Event, within bool) (got said, answered bool) {
 	r := h.get(session)
 	if r == nil {
 		return said{}, false
 	}
 	ev.Kind, ev.ID = wire.Ask, fmt.Sprint("workmate-", time.Now().UnixNano())
-	q := question{here: ev.Here, kinds: ev.Kinds, rest: ev.Keep == wire.ThisSession, done: make(chan said, 1)}
+	q := question{here: ev.Here, kinds: ev.Kinds, rest: ev.Keep == wire.ThisSession, done: make(chan said, 1), within: within, text: ev.Tool + ": " + ev.Text, at: time.Now()}
 	r.mu.Lock()
 	if r.turns == 0 || r.stdin == nil {
 		r.mu.Unlock()
@@ -851,6 +878,7 @@ func (r *run) asksChanged() { r.gauge.asking(len(r.asks)) }
 // withdraw closes a question that the agent does not need any more.
 func (r *run) withdraw(id string, emit func(wire.Event)) {
 	r.mu.Lock()
+	r.drop(id)
 	_, open := r.asks[id]
 	delete(r.asks, id)
 	if open {
@@ -883,6 +911,15 @@ func (h *Host) Interrupt(session string, only ...string) (back []string) {
 			if r.turns == 0 || !slices.Contains(only, r.now.id) {
 				return back
 			}
+		}
+		if !r.begun { // what waits only waits for an update
+			for _, t := range r.queue {
+				if t.id != "" {
+					back = append(back, t.id)
+				}
+			}
+			r.queue, r.turns = nil, 0
+			return back
 		}
 		if r.halted = r.turns > 0; r.halted {
 			r.halts++
@@ -988,13 +1025,15 @@ func (h *Host) idleLocked() []*run {
 }
 
 // Trim lets idle agents go until at most keep are left, the longest idle one
-// first. It returns how many went.
+// first. It returns how many went. With an update coming, one with long work only
+// goes if none may stay.
 func (h *Host) Trim(keep int) (n int) {
 	h.mu.Lock() // so that none of them gets a message meanwhile
 	defer h.mu.Unlock()
 	list := h.idleLocked()
-	for _, r := range list[:max(len(list)-keep, 0)] {
-		if r.rest() {
+	most := max(len(list)-keep, 0)
+	for _, r := range list {
+		if n < most && (keep == 0 || !r.keeps()) && r.rest() {
 			n++
 		}
 	}
@@ -1029,7 +1068,7 @@ func (r *run) rest() bool {
 	if r.held > 0 {
 		return false
 	}
-	if r.turns == 1 && r.now.own {
+	if r.turns == 1 && r.begun && r.now.own {
 		// Only its own summary is not finished, and nobody has to wait for that.
 		go r.stop("another agent goes on with this session")
 		return true
@@ -1056,6 +1095,11 @@ func (r *run) emit(ev wire.Event) {
 	if ev.Kind == wire.Result && !ev.OK && r.ending.Load() {
 		return // ended together with its agent: nobody knows how far it got
 	}
+	r.track(&ev)
+	r.tell(ev)
+}
+
+func (r *run) tell(ev wire.Event) {
 	if ev.Kind == wire.Agent {
 		r.host.talks.Store(r.session, talk{r.account.ID, ev.ID})
 	}
@@ -1069,7 +1113,9 @@ func (r *run) read(out io.Reader) {
 	for {
 		raw, err := in.ReadBytes('\n')
 		if raw = bytes.TrimSpace(raw); len(raw) > 0 {
+			r.work.Lock()
 			r.p.handle(raw, emit)
+			r.work.Unlock()
 		}
 		if err != nil {
 			break
@@ -1097,9 +1143,13 @@ func (r *run) read(out io.Reader) {
 			cut = wire.CutOpen
 		}
 	}
-	r.dropAsks()
 	spent, _ := r.gauge.end()
 	spent.Halted = r.halted
+	if busy && r.pause.parking && !r.halted && !r.now.compact {
+		r.parked(&spent)
+		busy = false
+	}
+	r.dropAsks()
 	if busy && (r.halted || !r.host.closing.Load()) { // told with the lock held, as in finish
 		var x *exec.ExitError
 		if why == "" && r.box != nil && errors.As(err, &x) && x.ExitCode() == 128+9 {

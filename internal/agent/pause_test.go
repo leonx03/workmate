@@ -1,0 +1,390 @@
+package agent
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// held is an agent without a program: the test says its lines.
+type held struct {
+	t      *testing.T
+	h      *Host
+	r      *run
+	out    *sink
+	events []wire.Event
+}
+
+func newHeld(t *testing.T, kind, may string) *held {
+	x := &held{t: t, out: &sink{}, h: &Host{Thinks: time.Hour, Decide: func(string, Action) string { return may }}}
+	x.h.Emit = func(_ string, ev wire.Event) { x.events = append(x.events, ev) }
+	x.r = &run{host: x.h, session: "s", folder: t.TempDir(), account: Account{Kind: kind}, stdin: x.out, asks: map[string]question{}, turns: 1, begun: true, began: time.Now()}
+	if kind == wire.OpenAI {
+		x.r.p = &codex{r: x.r, thread: "t", calls: map[string]string{}, shown: map[string]bool{}, edits: map[string]string{}, paths: map[string][]string{}}
+	} else {
+		x.r.p = &claude{r: x.r, greeted: true}
+	}
+	x.h.all = map[string]*run{"s": x.r}
+	t.Cleanup(func() {
+		if x.r.idle != nil {
+			x.r.idle.Stop()
+		}
+	})
+	return x
+}
+
+func (x *held) says(lines ...string) {
+	for _, l := range lines {
+		x.r.work.Lock()
+		x.r.p.handle([]byte(l), x.r.emit)
+		x.r.work.Unlock()
+	}
+}
+
+// answered returns what the agent got since the last time.
+func (x *held) answered() string {
+	defer x.out.Reset()
+	return x.out.String()
+}
+
+func (x *held) steps() (out []string) {
+	for _, s := range x.h.Steps() {
+		out = append(out, s.Kind+" "+s.ID)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func (x *held) want(what string, want ...string) {
+	x.t.Helper()
+	if got := x.steps(); !slices.Equal(got, want) {
+		x.t.Errorf("%s: %q, want %q", what, got, want)
+	}
+}
+
+func use(id, tool, input string) string {
+	return fmt.Sprintf(`{"type":"assistant","message":{"content":[{"type":"tool_use","id":%q,"name":%q,"input":%s}]}}`, id, tool, input)
+}
+
+func hooked(id, tool, input string) string {
+	return fmt.Sprintf(`{"type":"control_request","request_id":"h-%s","request":{"subtype":"hook_callback","callback_id":"where","tool_use_id":%q,"input":{"tool_name":%q,"tool_input":%s}}}`, id, id, tool, input)
+}
+
+func mayI(id, tool, input string) string {
+	return fmt.Sprintf(`{"type":"control_request","request_id":"q-%s","request":{"subtype":"can_use_tool","tool_name":%q,"tool_use_id":%q,"input":%s}}`, id, tool, id, input)
+}
+
+func result(id string) string {
+	return fmt.Sprintf(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":%q,"content":"ok"}]},"tool_use_result":{"stdout":"ok"}}`, id)
+}
+
+const makeIt = `{"command":"make it"}`
+
+func TestNoStepBeginsWhileItIsHeld(t *testing.T) {
+	x := newHeld(t, wire.Claude, wire.Yes)
+	x.says(use("1", "Bash", makeIt), hooked("1", "Bash", makeIt))
+	if got := x.answered(); !strings.Contains(got, `"h-1"`) || strings.Contains(got, "deny") {
+		t.Fatalf("a step does not begin: %s", got)
+	}
+	x.h.Pause()
+	x.says(mayI("1", "Bash", makeIt)) // it did not run yet, so it can still wait
+	x.want("held at the question")
+	if got := x.answered(); got != "" {
+		t.Errorf("a held step got %s", got)
+	}
+	x.h.Lift()
+	if got := x.answered(); !strings.Contains(got, `"q-1"`) || !strings.Contains(got, "allow") {
+		t.Errorf("after the update was called off it got %s", got)
+	}
+	x.want("it runs", "step 1")
+	x.h.Pause()
+	x.says(use("2", "Bash", makeIt), hooked("2", "Bash", makeIt))
+	x.want("one runs and one waits", "step 1")
+	x.says(result("1"))
+	x.want("the first one is done")
+	x.says(`{"type":"control_cancel_request","request_id":"h-2"}`)
+	x.h.Lift()
+	if got := x.answered(); strings.Contains(got, `"h-2"`) {
+		t.Errorf("what was taken back got an answer: %s", got)
+	}
+}
+
+// What is never allowed gets its no at once: that is no step.
+func TestANoDoesNotWait(t *testing.T) {
+	x := newHeld(t, wire.Claude, wire.No)
+	x.h.Pause()
+	x.says(mayI("1", "Bash", makeIt))
+	if got := x.answered(); !strings.Contains(got, "deny") {
+		t.Errorf("it got %s", got)
+	}
+}
+
+func TestAQuestionWaitsToo(t *testing.T) {
+	x := newHeld(t, wire.Claude, wire.Asks)
+	x.says(use("1", "Bash", makeIt), hooked("1", "Bash", makeIt), mayI("1", "Bash", makeIt))
+	x.h.Pause()
+	x.want("an open question is a safe point")
+	x.says(use("2", "Bash", makeIt), hooked("2", "Bash", makeIt))
+	asked := func() (n int) {
+		for _, ev := range x.events {
+			if ev.Kind == wire.Ask {
+				n++
+			}
+		}
+		return n
+	}
+	if asked() != 1 {
+		t.Errorf("%d questions", asked())
+	}
+	if !x.h.Answer("s", "q-1", true, true) {
+		t.Fatal("the question is gone")
+	}
+	x.want("a yes lets it run", "step 1")
+}
+
+func TestThinkingIsAStepForAWhile(t *testing.T) {
+	x := newHeld(t, wire.Claude, wire.Yes)
+	x.want("before")
+	x.h.Pause()
+	x.want("it writes", "writing writing-s")
+	x.h.Thinks = -1 // also on a coarse clock
+	x.want("it only thinks")
+	x.h.Thinks = time.Hour
+	x.r.now.compact = true
+	x.want("a summary", "summary summary-s")
+	x.r.halted = true
+	x.want("a person stopped it", "tidying tidying-s")
+}
+
+func TestNoNewLongWork(t *testing.T) {
+	x := newHeld(t, wire.Claude, wire.Yes)
+	x.h.Gather()
+	for n, l := range []string{hooked("1", "Agent", `{"prompt":"look"}`), hooked("2", "Bash", `{"command":"make it","run_in_background":true}`), hooked("3", "Monitor", makeIt)} {
+		x.says(l)
+		if got := x.answered(); !strings.Contains(got, `"permissionDecision":"deny"`) || !strings.Contains(got, "Not now") {
+			t.Errorf("%d got %s", n, got)
+		}
+	}
+	x.says(hooked("4", "Bash", makeIt))
+	if got := x.answered(); strings.Contains(got, "deny") {
+		t.Errorf("an ordinary step got %s", got)
+	}
+	x.want("only that one runs", "step 4")
+}
+
+func TestLongWorkOfClaude(t *testing.T) {
+	x := newHeld(t, wire.Claude, wire.Yes)
+	x.says(use("1", "Agent", `{"prompt":"look"}`), hooked("1", "Agent", `{"prompt":"look"}`), mayI("1", "Agent", `{"prompt":"look"}`))
+	x.want("before Claude Code says so", "helper 1")
+	x.says(`{"type":"system","subtype":"task_started","task_id":"a","tool_use_id":"1","task_type":"local_agent","description":"look","is_backgrounded":false}`,
+		`{"type":"assistant","parent_tool_use_id":"1","message":{"content":[{"type":"tool_use","id":"2","name":"Bash","input":{"command":"ls"}}]}}`, hooked("2", "Bash", `{"command":"ls"}`))
+	x.want("with its own step", "helper a")
+	x.answered()
+	got, ok := x.h.EndWork("a", "you")
+	if sent := x.answered(); !ok || got.Session != "s" || !strings.Contains(got.Text, "A helper: look (ended by you)") || !strings.Contains(sent, `"stop_task"`) || !strings.Contains(sent, `"a"`) {
+		t.Errorf("%v %+v, sent %s", ok, got, sent)
+	}
+	x.says(`{"type":"system","subtype":"task_notification","task_id":"a","status":"stopped"}`, result("1"))
+	x.want("ended")
+	x.says(`{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b","task_type":"local_bash","description":"serve"}]}`, `{"type":"result"}`)
+	x.want("it goes on after the turn", "background b")
+	if _, ok := x.h.EndWork("nothing", "you"); ok {
+		t.Error("it ended what is not there")
+	}
+	x.says(`{"type":"system","subtype":"background_tasks_changed","tasks":[]}`)
+	x.want("it ended by itself")
+}
+
+// Claude Code begins a turn by itself when something in the background ended.
+func TestATurnOfItsOwn(t *testing.T) {
+	x := newHeld(t, wire.Claude, wire.Yes)
+	x.says(`{"type":"result"}`)
+	if len(x.h.Live()) != 0 {
+		t.Fatal("still busy")
+	}
+	x.says(`{"type":"system","subtype":"init"}`)
+	x.h.Pause()
+	if len(x.h.Live()) != 1 {
+		t.Error("nobody knows that it is at work")
+	}
+	x.want("it is no safe point", "writing writing-s")
+	x.says(`{"type":"result"}`)
+	x.want("and then it is")
+}
+
+func TestAMessageWaitsWhileItIsHeld(t *testing.T) {
+	x := newHeld(t, wire.Claude, wire.Yes)
+	x.says(`{"type":"result"}`)
+	x.answered()
+	x.h.Pause()
+	if err := x.r.say(turn{id: "m", text: "hello"}); err != nil || x.answered() != "" {
+		t.Fatalf("it began: %v", err)
+	}
+	x.h.Lift()
+	if got := x.answered(); !strings.Contains(got, "hello") || !x.r.begun {
+		t.Errorf("it did not begin: %s", got)
+	}
+	x.says(`{"type":"result"}`)
+	x.h.Pause()
+	x.r.say(turn{id: "n", text: "more"})
+	if back := x.h.Interrupt("s"); !slices.Equal(back, []string{"n"}) || x.r.turns != 0 {
+		t.Errorf("given back: %q", back)
+	}
+}
+
+func TestLongWorkOfCodex(t *testing.T) {
+	x := newHeld(t, wire.OpenAI, wire.Yes)
+	began := func(id string) string {
+		return fmt.Sprintf(`{"method":"item/started","params":{"threadId":"t","item":{"type":"commandExecution","id":%q,"command":"make it"}}}`, id)
+	}
+	ask := func(id string) string {
+		return fmt.Sprintf(`{"id":7,"method":"item/commandExecution/requestApproval","params":{"threadId":"t","itemId":%q,"command":"make it"}}`, id)
+	}
+	x.says(began("1"))
+	x.want("one that asks nothing", "step 1")
+	x.h.Pause()
+	x.says(ask("1"))
+	x.want("it is held")
+	if got := x.answered(); got != "" {
+		t.Errorf("it got %s", got)
+	}
+	x.h.Lift()
+	if got := x.answered(); !strings.Contains(got, `"accept"`) {
+		t.Errorf("it got %s", got)
+	}
+	x.says(`{"method":"turn/completed","params":{"threadId":"t","turn":{"status":"completed"}}}`)
+	x.want("it goes on after the turn", "background 1")
+	if _, ok := x.h.EndWork("1", "you"); !ok {
+		t.Fatal("it cannot be ended")
+	}
+	c := x.r.p.(*codex)
+	for id, method := range c.calls {
+		if method == listCommands {
+			x.says(fmt.Sprintf(`{"id":%s,"result":{"data":[{"itemId":"0","processId":"8"},{"itemId":"1","processId":"9"}]}}`, id))
+		}
+	}
+	if got := x.answered(); !strings.Contains(got, `terminate`) || !strings.Contains(got, `"9"`) || strings.Contains(got, `"8"`) {
+		t.Errorf("it sent %s", got)
+	}
+	x.says(`{"method":"item/completed","params":{"threadId":"t","item":{"type":"commandExecution","id":"1","command":"make it","status":"failed","exitCode":-1}}}`)
+	x.want("ended")
+}
+
+func TestHowAParkedTurnEnds(t *testing.T) {
+	park := func(x *held) []wire.Event {
+		x.events = nil
+		x.r.mu.Lock()
+		defer x.r.mu.Unlock()
+		x.r.pause.parking, x.r.pause.ended = true, []string{"A command: serve (ended by you)"}
+		x.r.parked(&wire.Turn{})
+		return x.events
+	}
+	x := newHeld(t, wire.Claude, wire.Yes)
+	x.h.Pause()
+	x.says(use("1", "Bash", makeIt), hooked("1", "Bash", makeIt))
+	got := park(x)
+	if len(got) != 3 || got[0].Kind != wire.Result || got[0].ID != "1" || got[0].OK || got[0].Text != NotRun || got[1].Kind != wire.Turned {
+		t.Fatalf("%+v", got)
+	}
+	if end := got[2]; end.Kind != wire.Stopped || end.Cut != wire.CutUpdate || !strings.Contains(end.Detail, "did not run") || !strings.Contains(end.Detail, "- Bash: make it") || !strings.Contains(end.Detail, "- A command: serve (ended by you)") {
+		t.Errorf("%+v", end)
+	}
+
+	// A step that began at the last moment is as open as after a crash.
+	x = newHeld(t, wire.Claude, wire.Yes)
+	x.says(use("1", "Bash", makeIt), hooked("1", "Bash", makeIt))
+	if got = park(x); len(got) != 2 || got[1].Kind != wire.Stopped || got[1].Cut != wire.CutOpen {
+		t.Errorf("%+v", got)
+	}
+
+	// Both can lose what they did not write down yet. Claude Code then says itself
+	// that nobody knows how that step went.
+	x = newHeld(t, wire.Claude, wire.Yes)
+	x.says(use("1", "Bash", makeIt), hooked("1", "Bash", makeIt), result("1"))
+	x.h.Pause()
+	x.says(use("2", "Bash", makeIt), hooked("2", "Bash", makeIt))
+	if got = park(x); len(got) != 3 || !strings.HasPrefix(got[2].Detail, "These steps have a result, also if the conversation does not show it:\n- Bash: make it\n\nThese steps did not run") {
+		t.Errorf("%+v", got)
+	}
+	x = newHeld(t, wire.OpenAI, wire.Yes)
+	x.says(`{"method":"item/started","params":{"threadId":"t","item":{"type":"commandExecution","id":"1","command":"make it"}}}`,
+		`{"method":"item/completed","params":{"threadId":"t","item":{"type":"commandExecution","id":"1","command":"make it","status":"completed","exitCode":0}}}`)
+	if got = park(x); len(got) != 2 || !strings.Contains(got[1].Detail, "have a result") || !strings.Contains(got[1].Detail, "- Command: make it") {
+		t.Errorf("%+v", got)
+	}
+}
+
+func TestAQuestionInTheMiddleOfAStep(t *testing.T) {
+	x := newHeld(t, wire.Claude, wire.Yes)
+	x.says(use("1", "Bash", makeIt), hooked("1", "Bash", makeIt))
+	no := make(chan bool)
+	go func() { no <- x.h.AskWithin("s", wire.Event{Tool: "the internet", Text: "example.com"}) }()
+	var id string
+	for id == "" {
+		x.r.mu.Lock()
+		for k := range x.r.asks {
+			id = k
+		}
+		x.r.mu.Unlock()
+		time.Sleep(time.Millisecond)
+	}
+	x.h.Pause()
+	x.want("the step and its question", "question "+id, "step 1")
+	if !x.h.Within("s", id) {
+		t.Error("not known as such")
+	}
+	if _, ok := x.h.EndWork(id, "you"); !ok || <-no {
+		t.Error("ending it is not a no")
+	}
+	x.want("only the step", "step 1")
+}
+
+// The tools of Workmate ask before they do anything.
+func TestAToolThatAsksDidNothingYet(t *testing.T) {
+	x := newHeld(t, wire.Claude, wire.Yes)
+	x.says(use("1", "mcp__workmate__push", `{}`), hooked("1", "mcp__workmate__push", `{}`))
+	x.h.Pause()
+	x.want("it runs", "step 1")
+	x.r.asks["workmate-1"] = question{done: make(chan said, 1)}
+	x.want("it asks")
+}
+
+// Claude Code asks for the steps of a helper inside a helper, but never says how
+// they went. The lines are as version 2.1.357 writes them.
+func TestAHelperInsideAHelper(t *testing.T) {
+	x := newHeld(t, wire.Claude, wire.Yes)
+	by := func(l, helper string) string { // the hook and the question name the helper
+		return strings.NewReplacer(`"input":{"tool_name"`, `"input":{"agent_id":"`+helper+`","tool_name"`, `"subtype":"can_use_tool"`, `"subtype":"can_use_tool","agent_id":"`+helper+`"`).Replace(l)
+	}
+	const look = `{"prompt":"look"}`
+	x.says(use("1", "Agent", look), hooked("1", "Agent", look), mayI("1", "Agent", look),
+		`{"type":"system","subtype":"task_started","task_id":"a","tool_use_id":"1","task_type":"local_agent","description":"look","is_backgrounded":false,"spawn_depth":1}`,
+		by(hooked("2", "Agent", look), "a"), by(mayI("2", "Agent", look), "a"),
+		`{"type":"system","subtype":"task_started","task_id":"b","tool_use_id":"2","task_type":"local_agent","description":"look","is_backgrounded":false,"spawn_depth":2,"parent_task_id":"a"}`,
+		by(hooked("3", "Bash", makeIt), "b"), by(mayI("3", "Bash", makeIt), "b"))
+	x.want("all of it is one piece of long work", "helper a")
+	x.h.Thinks = -1 // also on a coarse clock
+	x.h.Pause()
+	x.says(`{"type":"system","subtype":"task_updated","task_id":"b","patch":{"status":"completed"}}`, `{"type":"system","subtype":"task_notification","task_id":"b","tool_use_id":"2","status":"completed"}`)
+	x.want("the outer one goes on", "helper a")
+	x.says(result("2"))
+	if len(x.r.pause.steps) != 1 {
+		t.Errorf("steps of the inner helper are still open: %v", x.r.pause.steps)
+	}
+	ends := 0
+	for _, ev := range x.events {
+		if ev.Kind == wire.Result && ev.ID == "3" {
+			ends++
+		}
+	}
+	if ends != 1 {
+		t.Errorf("the page hears %d times that the step ended", ends)
+	}
+	x.want("the outer one goes on", "helper a")
+	x.says(`{"type":"system","subtype":"task_notification","task_id":"a","tool_use_id":"1","status":"completed"}`, result("1"))
+	x.want("a safe point")
+}

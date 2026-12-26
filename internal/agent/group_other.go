@@ -17,5 +17,7 @@ func newGroup(c *exec.Cmd, _ string) *group {
 func (g *group) started() {}
 func (g *group) kill()    { syscall.Kill(-g.cmd.Process.Pid, syscall.SIGKILL) }
 
+func (g *group) programs() (map[int]bool, bool) { return nil, false }
+
 func used(map[string]*group) map[string]uint64 { return nil }
 func sweep(string)                             {}

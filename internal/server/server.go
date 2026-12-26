@@ -35,6 +35,7 @@ type Options struct {
 	Dir      string // where everything is kept
 	Identify func(*http.Request) (wire.Peer, error)
 	HostOK   func(host string) bool // whether the server goes by this name
+	Update   UpdateTimes            // for tests; empty means the usual ones
 }
 
 // Server is the whole server. It is an http.Handler.
@@ -50,6 +51,7 @@ type Server struct {
 	rooms   *rooms
 	starts  *starts
 	desks   desktops
+	updates *updates
 	mux     *http.ServeMux
 
 	latest    sync.Mutex // held from reading what is so until it is sent; taken before mu
@@ -127,10 +129,17 @@ func New(opt Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{opt: opt, store: st, devices: dev, cuts: cut, files: shared, added: added, rooms: room, starts: start, notes: book, mux: http.NewServeMux(),
+	last, err := openUpdates(filepath.Join(opt.Dir, "update.json"), opt.Update)
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{updates: last, opt: opt, store: st, devices: dev, cuts: cut, files: shared, added: added, rooms: room, starts: start, notes: book, mux: http.NewServeMux(),
 		watchers: map[*watcher]bool{}, computers: map[string]*link{}, partial: map[string]string{}, looking: map[string]chan wire.Looked{}}
 	s.desks.all = map[string]*desktop{}
 	s.routes()
+	if x := last.get(); x.active() {
+		go s.watchUpdate(x.ID)
+	}
 	return s, nil
 }
 
@@ -178,6 +187,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/app/link", s.computer(s.link))
 	s.mux.HandleFunc("POST /api/app/events", s.computer(s.posted))
 	s.mux.HandleFunc("POST /api/app/accounts", s.computer(s.accounts))
+	s.mux.HandleFunc("POST /api/app/pause", s.computer(s.paused))
 	s.mux.HandleFunc("GET /api/folders", s.viewer(s.look))
 	s.mux.HandleFunc("POST /api/folders/new", s.viewer(s.makeFolder))
 	s.mux.HandleFunc("POST /api/app/looked", s.computer(s.looked))
@@ -712,6 +722,10 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, "this question is no longer open", http.StatusConflict)
 		return
 	}
+	if far == "" && s.heldFor(sum.Computer) && !s.updates.get().asksWithin(q.ID) {
+		http.Error(w, errUpdating.Error(), http.StatusConflict)
+		return
+	}
 	evs, open, here, err := s.store.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, Keep: q.Keep, Minutes: q.Minutes, By: c.name})
 	if err != nil {
 		fail(w, err)
@@ -753,9 +767,27 @@ func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	l := s.linkOf(sum.Computer)
-	if l == nil {
+	if l == nil && !sum.Parked {
 		off(w)
 		return
+	}
+	if sum.Parked { // it has no agent that has to hear of it
+		evs, err := s.store.Halt(sum.ID, c.name)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		if len(evs) > 1 {
+			s.pushEvents(sum.ID, evs)
+			s.report(sum.ID)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		s.pushEvents(sum.ID, evs) // it went on just now
+		if l == nil {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 	}
 	if err := s.halt(l, sum.ID, c.name); err != nil {
 		fail(w, err)
@@ -767,7 +799,7 @@ func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request, c caller) {
 // atWork refuses what cannot be done to a session while its agent works. A
 // computer that is off does not count: it may never come back.
 func (s *Server) atWork(w http.ResponseWriter, sum wire.Session) bool {
-	if (sum.State == wire.Running || sum.State == wire.Asking) && s.linkOf(sum.Computer) != nil {
+	if (sum.State == wire.Running || sum.State == wire.Asking) && (s.linkOf(sum.Computer) != nil || sum.Parked && s.heldFor(sum.Computer)) {
 		http.Error(w, "this session is still at work; stop it first", http.StatusConflict)
 		return true
 	}
@@ -911,7 +943,7 @@ func (s *Server) deliver(id string, evs []wire.Event) {
 		return
 	}
 	for _, ev := range evs {
-		if store.ForAgent(ev.Kind) || ev.Kind == wire.Answer {
+		if (store.ForAgent(ev.Kind) || ev.Kind == wire.Answer) && s.maySend(sum, ev) {
 			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Dir: sum.Dir, Place: sum.Place, Text: ev.Text, OK: ev.OK, Keep: ev.Keep, Minutes: ev.Minutes, Role: sum.Role, Files: ev.Files}
 			if store.ForAgent(ev.Kind) {
 				c.Account, c.Model, c.Effort = ev.Account, ev.Model, ev.Effort
@@ -967,6 +999,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 	if !send([]byte(": hello\n\n")) {
 		return
 	}
+	s.linkedFor(l)
 	for _, sum := range s.store.List() {
 		if sum.Computer == c.id && sum.State != wire.Running && sum.Compacting && !slices.Contains(hello.Live, sum.ID) {
 			if evs, err := s.store.Append(sum.ID, wire.Event{Kind: wire.Compacted, Auto: true, Text: "Workmate restarted on this computer"}); err == nil {
@@ -1170,13 +1203,18 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 				s.clearPartial(id)
 			}
 			if ev.Kind == wire.Done || ev.Kind == wire.Stopped {
-				s.ended(c.id, id, ev)
+				if ev.Cut != wire.CutUpdate {
+					s.ended(c.id, id, ev)
+				}
 				s.endFars(id)
 			}
 		}
 		s.pushEvents(id, kept)
 		if slices.ContainsFunc(kept, func(ev wire.Event) bool { return ev.Kind == wire.Done || ev.Kind == wire.Stopped }) {
 			s.report(id)
+		}
+		if slices.ContainsFunc(kept, func(ev wire.Event) bool { return ev.Kind == wire.Stopped && ev.Cut == wire.CutUpdate }) {
+			s.parkedLate(c.id)
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)

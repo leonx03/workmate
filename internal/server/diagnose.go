@@ -91,12 +91,12 @@ func (d *diagnosis) add(ev wire.Event) {
 		}
 		if now.Turn != nil && now.Turn.Halted {
 			now.End = wire.EndHalted
-		} else if ev.Kind == wire.Stopped || ev.Text != "" {
+		} else if ev.Cut != wire.CutUpdate && (ev.Kind == wire.Stopped || ev.Text != "") {
 			now.End, now.Why = wire.EndBad, why(ev, now.Turn != nil)
 		}
 		// When the agent stops, so do the messages that it already had.
 		n := 1
-		for ev.Kind == wire.Stopped && now.Turn != nil && n < len(d.open) && d.took[d.ids[d.open[n]]] {
+		for ev.Kind == wire.Stopped && ev.Cut != wire.CutUpdate && now.Turn != nil && n < len(d.open) && d.took[d.ids[d.open[n]]] {
 			d.open[n].End, d.open[n].Why = now.End, now.Why
 			n++
 		}

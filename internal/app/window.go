@@ -76,6 +76,10 @@ func (a *App) Window(d Desktop) http.Handler {
 				http.Error(w, "unreadable request", http.StatusBadRequest)
 				return
 			}
+			if a.refusesAnswer(m[1], q.ID) {
+				http.Error(w, errUpdating.Error(), http.StatusConflict)
+				return
+			}
 			if q.OK && a.guarded() {
 				http.Error(w, "a session uses this computer now and could press this itself; approve it on another device", http.StatusForbidden)
 				return

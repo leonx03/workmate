@@ -103,6 +103,13 @@ func (g *gauge) loose() bool {
 	return g.asks > 0
 }
 
+// packs says whether a summary is being made.
+func (g *gauge) packs() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.on && g.packing
+}
+
 // decided counts what the rights of the folder answered.
 func (g *gauge) decided(may string) {
 	g.mu.Lock()

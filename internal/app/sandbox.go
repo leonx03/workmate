@@ -137,7 +137,7 @@ func (a *App) mayReach(session, host string) bool {
 	x = &answer{done: make(chan struct{})}
 	s.hosts[key] = x
 	s.mu.Unlock()
-	ok := a.opt.Agent.Ask(session, wire.Event{Tool: "the internet", Text: host, At: time.Now().UnixMilli(),
+	ok := a.opt.Agent.AskWithin(session, wire.Event{Tool: "the internet", Text: host, At: time.Now().UnixMilli(),
 		Kinds: reach, Why: a.whyWaits(a.works.get(session), false),
 		Detail: "A command in the sandbox wants to reach:\n\n" + host + "\n\nWhat it can read in the sandbox, it can also send there. If you approve, this session may reach it until Workmate stops."})
 	s.mu.Lock()

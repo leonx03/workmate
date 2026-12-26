@@ -649,6 +649,7 @@ func (a *App) waitDesk(session string, p desk.Program, goal string) error {
 	}
 	d.waits[session] = mine
 	d.mu.Unlock()
+	defer a.opt.Agent.Waits(session)()
 	defer func() {
 		d.mu.Lock()
 		delete(d.waits, session)
