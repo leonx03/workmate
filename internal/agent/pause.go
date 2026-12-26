@@ -56,6 +56,7 @@ type step struct {
 	state          int
 	parent         string // the use of the tool that started the helper it is of
 	helper         string // that helper itself, as a task
+	outer          string // the use of the tool that started the outermost helper around it
 }
 
 // task is something of which Claude Code itself says that it goes on.
@@ -251,7 +252,7 @@ func (r *run) track(ev *wire.Event) {
 		if p.steps == nil {
 			p.steps = map[string]*step{}
 		}
-		x := &step{id: ev.ID, tool: ev.Tool, text: ev.Text, since: time.Now()}
+		x := &step{id: ev.ID, tool: ev.Tool, text: ev.Text, outer: ev.Parent, since: time.Now()}
 		if r.account.Kind == wire.OpenAI {
 			x.state = stepGoes // it asks for some and not for others, and only says so after this
 		}
@@ -262,8 +263,10 @@ func (r *run) track(ev *wire.Event) {
 	case wire.Result:
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		if x := p.steps[ev.ID]; x != nil && !wire.Reads(x.tool) {
-			p.finished = append(p.finished, named(x.tool, x.text))
+		if x := p.steps[ev.ID]; x != nil {
+			if ev.Parent = x.outer; !wire.Reads(x.tool) {
+				p.finished = append(p.finished, named(x.tool, x.text))
+			}
 		}
 		delete(p.steps, ev.ID)
 	case wire.Text:
@@ -501,7 +504,7 @@ func (r *run) parked(spent *wire.Turn) {
 	not := []string{}
 	for _, x := range steps {
 		not = append(not, named(x.tool, x.text))
-		r.tell(wire.Event{Kind: wire.Result, ID: x.id, Text: NotRun})
+		r.tell(wire.Event{Kind: wire.Result, ID: x.id, Text: NotRun, Parent: x.outer})
 	}
 	var parts []string
 	part := func(head string, list []string) {
@@ -624,7 +627,7 @@ func (c *claude) hook(l line, emit func(wire.Event)) {
 			c.at[id] = in.Dir
 		}
 		if in.Tool != "" {
-			c.show(id, in.Tool, in.Input, emit)
+			c.show(id, in.Tool, in.Input, r.outer(in.Agent, ""), emit)
 			r.of(id, in.Agent)
 		}
 	}
@@ -661,6 +664,27 @@ func (r *run) of(id, helper string) {
 	if x := r.pause.steps[id]; x != nil && helper != "" {
 		x.helper = helper
 	}
+}
+
+// outer finds the step that began a helper, or the outermost one around it. The
+// helper is known by its own name, or by the use of the tool that started it.
+func (r *run) outer(helper, use string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p := &r.pause
+	t := p.tasks[helper]
+	for _, x := range p.tasks {
+		if t == nil && use != "" && x.use == use {
+			t = x
+		}
+	}
+	for n := 0; t != nil && n < 20; n++ { // what the agent says could go round
+		use, t = t.use, p.tasks[t.parent]
+	}
+	if x := p.steps[use]; x != nil && x.outer != "" {
+		return x.outer
+	}
+	return use
 }
 
 // tasks follows what goes on beside the conversation.

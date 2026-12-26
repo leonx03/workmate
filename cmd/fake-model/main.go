@@ -12,6 +12,8 @@
 // long answer, and a request for a summary a short one.
 // "agent with: <model> <message>" gives the message to a subagent with that model.
 // "agent: <name> <message>" gives the message to a subagent.
+// "together: <one> also: <other>" gives each of them to a subagent of its own, at
+// the same time. "part 1" is what the first one is for.
 // A picture in the answer of a tool gets "I see a picture of <n> bytes".
 // "twice: call: <tool> <input>" does that two times in one turn, and
 // "first: <one> then: <other>" does two things in one turn.
@@ -180,6 +182,13 @@ func answer(msgs []message, dir string) (text, tool string, input map[string]any
 		model, prompt, _ := strings.Cut(c, " ")
 		return "I will ask a subagent.", "Agent", map[string]any{"subagent_type": "general-purpose", "description": "do a part", "prompt": prompt, "model": model, "run_in_background": false}
 	}
+	if c, ok := strings.CutPrefix(last, "together: "); ok {
+		var all []any
+		for i, prompt := range strings.Split(c, " also: ") {
+			all = append(all, map[string]any{"subagent_type": "general-purpose", "description": fmt.Sprint("part ", i+1), "prompt": prompt})
+		}
+		return "I will ask some subagents.", "Agent", map[string]any{"together": all}
+	}
 	if c, ok := strings.CutPrefix(last, "agent: "); ok {
 		name, prompt, _ := strings.Cut(c, " ")
 		return "I will ask a subagent.", "Agent", map[string]any{"subagent_type": name, "description": "do a part", "prompt": prompt}
@@ -292,7 +301,13 @@ func main() {
 		content := []any{map[string]any{"type": "text", "text": text}}
 		if tool != "" {
 			stop = "tool_use"
-			content = append(content, map[string]any{"type": "tool_use", "id": fmt.Sprintf("toolu_fake%d_%d", time.Now().UnixNano(), n), "name": tool, "input": input})
+			all, ok := input["together"].([]any)
+			if !ok {
+				all = []any{input}
+			}
+			for i, in := range all {
+				content = append(content, map[string]any{"type": "tool_use", "id": fmt.Sprintf("toolu_fake%d_%d_%d", time.Now().UnixNano(), n, i), "name": tool, "input": in})
+			}
 		}
 		msg := map[string]any{
 			"id": fmt.Sprintf("msg_fake%d", n), "type": "message", "role": "assistant", "model": req.Model,
@@ -319,12 +334,12 @@ func main() {
 			time.Sleep(*pause)
 		}
 		send("content_block_stop", map[string]any{"index": 0})
-		if tool != "" {
-			use := content[1].(map[string]any)
-			in, _ := json.Marshal(input)
-			send("content_block_start", map[string]any{"index": 1, "content_block": map[string]any{"type": "tool_use", "id": use["id"], "name": tool, "input": map[string]any{}}})
-			send("content_block_delta", map[string]any{"index": 1, "delta": map[string]any{"type": "input_json_delta", "partial_json": string(in)}})
-			send("content_block_stop", map[string]any{"index": 1})
+		for i, c := range content[1:] {
+			use := c.(map[string]any)
+			in, _ := json.Marshal(use["input"])
+			send("content_block_start", map[string]any{"index": i + 1, "content_block": map[string]any{"type": "tool_use", "id": use["id"], "name": tool, "input": map[string]any{}}})
+			send("content_block_delta", map[string]any{"index": i + 1, "delta": map[string]any{"type": "input_json_delta", "partial_json": string(in)}})
+			send("content_block_stop", map[string]any{"index": i + 1})
 		}
 		send("message_delta", map[string]any{"delta": map[string]any{"stop_reason": stop, "stop_sequence": nil}, "usage": map[string]any{"output_tokens": len(text)/4 + 1}})
 		send("message_stop", map[string]any{})
