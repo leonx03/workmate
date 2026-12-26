@@ -104,7 +104,7 @@ func (a *App) SetVPN(path string) error {
 	if err := store.WriteFile(a.vpnFile(), conf); err != nil {
 		return err
 	}
-	if err := a.keep(func(c *Config) {
+	if err := a.change(func(c *Config) {
 		v := VPN{Name: filepath.Base(path)}
 		if c.VPN != nil {
 			v.All = c.VPN.All
@@ -129,7 +129,7 @@ func (a *App) AllVPN(all bool) error {
 
 // RemoveVPN forgets the VPN. Sandboxes then use the ordinary connection.
 func (a *App) RemoveVPN() error {
-	if err := a.keep(func(c *Config) { c.VPN = nil }); err != nil {
+	if err := a.change(func(c *Config) { c.VPN = nil }); err != nil {
 		return err
 	}
 	a.dropVPN()

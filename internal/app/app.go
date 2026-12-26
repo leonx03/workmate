@@ -415,7 +415,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	cfg := a.Config()
 	hello := wire.Hello{Name: cfg.Name, OS: runtime.GOOS, Version: a.opt.Version, Folders: []string{}, Live: slices.Compact(live), Addrs: a.addrs(), Accounts: a.accounts(), Memory: a.Memory()}
 	hello.Rights, hello.Cut, hello.Looks, hello.Files = cfg.Folders, cfg.Cut, true, true
-	hello.Far, hello.Doing = cfg.Far, a.fars.doing()
+	hello.Far, hello.Doing, hello.VPN = cfg.Far, a.fars.doing(), cfg.VPN != nil
 	hello.Run, hello.Pauses, hello.Paused = a.update.run, true, a.update.id()
 	if hello.Rights == nil {
 		hello.Rights = []wire.Folder{}

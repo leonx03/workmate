@@ -335,7 +335,7 @@ func (s *Server) state() wire.State {
 		c := wire.Computer{ID: d.ID, Name: d.Name, Folders: []string{}, Accounts: []wire.Account{}}
 		c.Linked, c.Missing = s.devices.places(d.ID)
 		if l := s.computers[d.ID]; l != nil {
-			c.OS, c.Online, c.Folders, c.Accounts, c.Rights, c.Memory, c.Looks, c.Far = l.hello.OS, true, l.hello.Folders, l.hello.Accounts, l.hello.Rights, l.hello.Memory, l.hello.Looks, l.hello.Far
+			c.OS, c.Online, c.Folders, c.Accounts, c.Rights, c.Memory, c.Looks, c.Far, c.VPN = l.hello.OS, true, l.hello.Folders, l.hello.Accounts, l.hello.Rights, l.hello.Memory, l.hello.Looks, l.hello.Far, l.hello.VPN
 		}
 		st.Computers = append(st.Computers, c)
 	}

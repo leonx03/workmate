@@ -380,10 +380,40 @@ const other = async p => {
 };
 const own = {place: 'direct', role: 'manager', kind: 'claude', account: 'agents', model: 'm2', effort: 'high'}, at = path => 'f/' + encodeURIComponent(path);
 const starts = (x, name = 'work/clients/webshop') => d => { d.state.starts = {[name]: x} };
+const newIn = path => 'new/' + encodeURIComponent(path), leadOf = path => 'c/' + encodeURIComponent(path);
+// Where a new session works: the one box, and nothing if the page waits for a choice.
+const box = p => p.getByRole('button', {name: 'Work in the sandbox'}), begin = p => p.getByRole('button', {name: /^(Start|Send)$/});
+const placeOf = async p => !await begin(p).isEnabled() ? 'none' : await box(p).getAttribute('aria-pressed') === 'true' ? 'sandbox' : 'direct';
 const begins = (...want) => async p => { // what the page of a new session shows
-  const got = [await p.locator('.pg .mdl').innerText(), await p.getByLabel('Where it works').inputValue(), await p.getByLabel('Kind of session').inputValue()];
+  const got = [await p.locator('.pg .mdl').innerText(), await placeOf(p), await p.getByLabel('Kind of session').inputValue()];
   if (want.some((w, i) => !got[i].includes(w))) throw new Error('a new session begins with ' + got.join(', '));
 };
+// spot looks where a new session works and what the page says about it, and that it goes out so.
+const spot = (want, says = [], not = [], act) => async p => {
+  await act?.(p); await drawn(p);
+  const got = await placeOf(p), text = await p.locator('.pg').innerText();
+  if (got !== want) throw new Error(`it works in ${got}, not in ${want}`);
+  for (const t of says) if (!text.includes(t)) throw new Error('it does not say: ' + t);
+  for (const t of [...not, 'with your rights', ...(want === 'none' ? [] : ['not allowed here'])]) if (text.includes(t)) throw new Error('it says: ' + t);
+  await box(p).evaluate(e => e.scrollIntoView({block: 'center'}));
+  if (want === 'none') { // only the window of that computer opens what forbids it
+    if (await p.getByRole('button', {name: /^Open (the rules|Settings)$/}).count() !== +await p.evaluate(() => APP)) throw new Error('the button to the rule or the setting');
+    return;
+  }
+  await p.exposeFunction('sent', x => { p.sent = JSON.parse(x) });
+  await p.evaluate(() => { const real = fetch; window.fetch = async (url, o) => { if (url === '/api/sessions' && o?.method === 'POST') { await window.sent(o.body); return new Response('not now', {status: 409}) } return real(url, o) } });
+  await p.getByRole('textbox', {name: 'Message'}).fill('go'); await begin(p).click(); await p.locator('#note', {hasText: 'not now'}).waitFor();
+  if (p.sent.place !== want) throw new Error('sent: ' + p.sent.place);
+  await p.getByRole('textbox', {name: 'Message'}).fill(''); await p.locator('#note').evaluate(e => { e.hidden = true });
+  await box(p).evaluate(e => e.scrollIntoView({block: 'center'}));
+};
+const ticks = async p => { await box(p).click(); if (!await box(p).evaluate(e => e === document.activeElement)) throw new Error('the focus is lost') };
+const old = async p => { await p.evaluate(() => { localStorage.setItem('place', '"sandbox"') }); await p.reload(); await box(p).waitFor() };
+const drawn = async p => { await p.evaluate(() => { document.activeElement.blur(); draw() }) }; // news draws the page again
+const NONE = 'Working directly on the computer is not allowed here.', VPNNOT = 'Not through the VPN: that only works in the sandbox.', VPNIN = 'What its commands do on the internet goes through the VPN.', USUAL = ['VPN', 'sign in for the sandbox', 'begin in the sandbox'];
+const all = d => d.app.folders, boxed = (i, ...more) => d => { boxedOnly(all(d)[i]); for (const f of more) f(d) };
+const unboxed = i => d => { const f = all(d)[i]; f.sandbox = false; f.direct = true; f.set = {'': ['place', 'direct']} };
+const vpn = d => { d.state.computers[0].vpn = true };
 const bin = text => async p => { await p.getByRole('button', {name: / this folder$/}).click(); await p.getByRole('dialog').getByText(text).first().waitFor() };
 const lots = {files: 48211, bytes: 2.4e9, more: true, rules: 2, sessions: ['s1', 's2', 's3'], unsafe: [{path: shop, changed: 3, commits: 12}, {path: deep, commits: 1, alone: true}, {path: deep + '\\other', problem: 'Workmate could not see whether everything in it is on GitHub'}]};
 const toGitHub = p => p.getByRole('heading', {name: 'GitHub'}).evaluate(e => e.scrollIntoView());
@@ -685,19 +715,18 @@ const states = {
   // Who else can read them: where that is so, and only at the first files.
   'files-near': {at: 's/s2', data: d => { d.state.sessions.find(s => s.id === 's2').place = 'direct' }, act: async p => { await choose(p, 1); await p.getByText(NEAR).waitFor() }},
   'files-near-again': {at: 's/s2', data: d => { d.state.sessions.find(s => s.id === 's2').place = 'direct' }, talk: [['user', {files: [picture]}]], act: async p => { await p.locator('.fl img').waitFor(); await choose(p, 1); if (await p.getByText(NEAR).count()) throw new Error('it says so at every message') }},
-  'files-near-new': {at: 'new/' + encodeURIComponent(shop), act: async p => {
-    const spot = p.getByRole('combobox', {name: 'Where it works'});
-    await spot.selectOption('sandbox'); await choose(p, 3);
+  'files-near-new': {at: newIn(shop), act: async p => {
+    await box(p).click(); await choose(p, 3);
     if (await p.getByText(NEAR).count()) throw new Error('it says so of the sandbox');
-    await spot.selectOption('direct'); await p.getByText(NEAR).waitFor(); await p.getByRole('button', {name: 'Start', exact: true}).evaluate(e => e.scrollIntoView({block: 'end'}));
+    await box(p).click(); await p.getByText(NEAR).waitFor(); await p.getByRole('button', {name: 'Start', exact: true}).evaluate(e => e.scrollIntoView({block: 'end'}));
   }},
   // Files that wait while a person looks at another session.
-  'files-near-back': {at: 'new/' + encodeURIComponent(shop), act: async p => {
-    await p.getByRole('combobox', {name: 'Where it works'}).selectOption('direct'); await choose(p, 1);
+  'files-near-back': {at: newIn(shop), act: async p => {
+    await choose(p, 1);
     await p.evaluate(() => { location.hash = 's/s2' }); await p.locator('#log').waitFor();
-    await p.evaluate(at => { location.hash = at }, 'new/' + encodeURIComponent(shop)); await p.getByText(NEAR).waitFor();
+    await p.evaluate(at => { location.hash = at }, newIn(shop)); await p.getByText(NEAR).waitFor();
   }},
-  'files-near-lead': {at: 'c/' + encodeURIComponent(shop), act: async p => { await choose(p, 3); await p.getByRole('combobox', {name: 'Where it works'}).selectOption('direct'); await p.getByText(NEAR).waitFor() }},
+  'files-near-lead': {at: leadOf(shop), act: async p => { await choose(p, 3); await p.getByText(NEAR).waitFor() }},
   'files-lead': {at: 'c/' + encodeURIComponent(root), act: p => choose(p, 3)},
   'session-commands': {at: 's/s2', act: p => p.getByLabel('Message').fill('/')},
   'session-asks': {at: 's/s1', talk: asks()},
@@ -1171,13 +1200,41 @@ const states = {
   'new-needs-sign-in': {at: 'new', pick: {account: 'a2', model: 'm1', effort: 'high'}},
   'new-no-folder': {at: 'new', data: d => { for (const c of d.state.computers) c.folders = [] }},
   'new-from-start': {at: 'new/' + encodeURIComponent(deep), data: starts(own), act: begins('Sonnet 5.6 · high · agents', 'direct', 'manager')},
-  // What the rules do not allow, or an account that is gone, is not taken.
-  'new-start-not-allowed': {at: 'new/' + encodeURIComponent(root), data: starts(own, 'work'), act: begins('Opus 5.6 · medium', 'sandbox', 'manager')},
+  // An account that is gone is not taken. A place that is not allowed is said, and the page waits for a choice.
+  'new-start-not-allowed': {at: newIn(root), data: starts(own, 'work'), act: async p => { await begins('Opus 5.6 · medium', 'none', 'manager')(p); await spot('none', [NONE])(p) }},
   'new-other-folder': {at: 'new/' + encodeURIComponent(root), data: starts(own), act: async p => {
-    await begins('Opus 5.6 · medium', 'sandbox', '')(p);
+    await begins('Opus 5.6 · medium', 'none', '')(p);
     await p.getByRole('combobox', {name: 'Folder', exact: true}).selectOption({label: 'work / clients / webshop'}); await begins('Sonnet 5.6 · high · agents', 'direct', 'manager')(p);
-    await p.getByLabel('Kind of session').selectOption(''); await p.getByRole('combobox', {name: 'Folder', exact: true}).selectOption({label: 'work'}); await begins('Opus 5.6', 'sandbox', '')(p);
+    await p.getByLabel('Kind of session').selectOption(''); await p.getByRole('combobox', {name: 'Folder', exact: true}).selectOption({label: 'work'}); await begins('Opus 5.6', 'none', '')(p);
   }},
+  // Where a new session works.
+  'new-place-usual': {at: newIn(shop), act: spot('direct', ['Only for this session.'], USUAL)},
+  'new-place-sandbox': {at: newIn(shop), pick: {account: 'a1', model: 'm1', effort: 'high'}, act: spot('sandbox', [], USUAL, async p => { await ticks(p); await drawn(p) })},
+  'new-place-other-folder': {at: newIn(shop), act: spot('direct', [], USUAL, async p => {
+    const to = label => p.getByRole('combobox', {name: 'Folder', exact: true}).selectOption({label});
+    await ticks(p); await to('work'); await spot('none', [NONE])(p); await drawn(p); await spot('none', [NONE])(p); await to('work / clients / webshop');
+  })},
+  'new-place-remembered': {at: newIn(shop), act: spot('direct', [], USUAL, old)},
+  'new-place-rule': {at: newIn(notes), data: boxed(2), act: spot('none', [NONE, 'This folder has a rule of its own: only in the sandbox.', 'take another folder'])},
+  'new-place-rule-above': {at: newIn(root + '\\school'), data: boxed(0), act: spot('none', [NONE, 'The folder work has a rule of its own: only in the sandbox.'])},
+  'new-place-rule-open': {at: newIn(root + '\\school'), on: 'window', data: boxed(0), act: async p => { await drawn(p); await press('Open the rules')(p); await p.locator('.pg h1', {hasText: 'Rules'}).waitFor(); if (await p.evaluate(() => location.hash) !== '#' + at(root)) throw new Error('another folder') }},
+  'new-place-rule-once': {at: newIn(notes), data: boxed(2), pick: {account: 'a4', model: 'own-model', effort: ''}, act: spot('sandbox', [], [], async p => { await press('Use the sandbox this time')(p) })},
+  'new-place-only-sandbox': {at: newIn(shop), data: chooses('sandbox', true), act: spot('none', [NONE, 'computer agents only work in the sandbox. That is chosen in Settings'], ['rule of its own'])},
+  'new-place-only-sandbox-rule': {at: newIn(shop), on: 'window', data: d => { chooses('sandbox', true)(d); all(d)[1].set = {'': ['place', 'sandbox', 'direct']} }, act: async p => { await spot('none', [NONE], ['rule of its own'])(p); await drawn(p); await press('Open Settings')(p); await p.getByText('Only in the sandbox', {exact: true}).waitFor() }},
+  'new-place-start-sandbox': {at: newIn(deep), data: starts({...own, place: 'sandbox', account: 'personal'}), act: spot('sandbox', ['New sessions in this folder begin in the sandbox. You chose that in the settings of work/clients/webshop.'])},
+  'new-place-start-sandbox-off': {at: newIn(shop), data: starts({...own, place: 'sandbox'}), act: spot('direct', [], ['begin in the sandbox'], ticks)},
+  'new-place-start-gone': {at: newIn(shop), data: d => { starts({...own, place: 'sandbox'})(d); unboxed(1)(d) }, act: async p => { await spot('none', ['The sandbox is not allowed here.', 'New sessions in this folder begin in the sandbox.', 'not in the sandbox'])(p); await press('Work directly this time')(p); await spot('direct')(p) }},
+  'new-place-no-sandbox': {at: newIn(shop), data: unboxed(1), act: spot('direct', ['Not here: this folder has a rule of its own.'])},
+  'new-place-no-sign-in': {at: newIn(shop), pick: {account: 'a2', model: 'm1', effort: 'high'}, act: spot('sandbox', ['This account still has to sign in for the sandbox'], [], ticks)},
+  'new-place-vpn': {at: newIn(shop), data: vpn, act: spot('direct', [VPNNOT], [VPNIN])},
+  'new-place-vpn-sandbox': {at: newIn(shop), data: vpn, act: spot('sandbox', [VPNIN], [VPNNOT], ticks)},
+  'new-place-vpn-off': {at: newIn(shop), data: d => { vpn(d); all(d)[1].noVpn = true }, act: async p => { await spot('direct', [], ['VPN'])(p); await ticks(p); if (await p.getByText(VPNIN).count()) throw new Error('it says so of a folder without it') }},
+  'new-place-older-app': {at: newIn(shop), data: d => { d.state.computers[0].rights = null; d.app.folders = [] }, on: 'phone', act: async p => { if (!await begin(p).isEnabled() || await box(p).isVisible()) throw new Error('an older app cannot start') }},
+  'lead-place-usual': {at: leadOf(shop), act: spot('direct', [], USUAL)},
+  'lead-place-sandbox': {at: leadOf(shop), act: spot('sandbox', [], ['begin in the sandbox'], async p => { await ticks(p); await drawn(p) })},
+  'lead-place-other-computer': {at: leadOf(shop), data: d => { const [c] = d.state.computers; d.state.computers.push({...c, id: 'c3', name: 'attic', rights: clone(c.rights)}) }, act: spot('direct', [], USUAL, async p => { await ticks(p); await p.getByRole('combobox', {name: 'Computer'}).selectOption('c3'); await drawn(p); if (await p.getByRole('combobox', {name: 'Computer'}).inputValue() !== 'c3') throw new Error('another computer') })},
+  'lead-place-remembered': {at: leadOf(shop), act: spot('direct', [], USUAL, old)},
+  'lead-place-rule': {at: leadOf(notes), data: boxed(2), act: spot('none', [NONE, 'This folder has a rule of its own'])},
   'folder': {at: at(shop), data: starts(own)},
   'folder-rules': {at: at(shop), data: starts(own), act: p => p.getByRole('heading', {name: 'Rules'}).evaluate(e => e.scrollIntoView())},
   'folder-notes': {at: at(shop), data: d => { starts(own)(d); d.state.notes[2].folder = 'work/clients/webshop' }, act: to('See all')},
@@ -1263,6 +1320,29 @@ const states = {
   'link-refused': {on: 'window', at: 'settings', data: lost('The computer of the server is on, but refuses the connection. Check that the Workmate server runs there.', 40), act: p => p.getByText('refuses the connection').waitFor()},
   'link-sign-in': {on: 'window', data: d => { lost('This computer is not signed in to Tailscale. Sign in to reach your server.', 40)(d); d.app.login = true }, act: p => p.getByRole('button', {name: 'Sign in', exact: true}).waitFor()},
   'settings': {at: 'settings'},
+  // The choice wins from the device, also after loading again and before the rest
+  // of the page runs. Automatic goes with the device.
+  'settings-scheme': {at: 'settings', both: true, act: async p => {
+    const device = await p.evaluate(() => matchMedia('(prefers-color-scheme:dark)').matches ? 'Dark' : 'Light'), other = {Dark: 'Light', Light: 'Dark'}, ground = {Light: 'rgb(251, 252, 250)', Dark: 'rgb(11, 34, 39)'};
+    const list = p.getByRole('combobox', {name: 'Light or dark'});
+    const is = async (want, when) => {
+      const got = await p.evaluate(() => ({page: getComputedStyle(document.body).backgroundColor, bar: document.querySelector('meta[name=theme-color]')?.content}));
+      for (const [what, is] of Object.entries(got)) if (is !== ground[want]) throw new Error(`${when}: ${what} is ${is}, not ${want}`);
+    };
+    const turn = async to => { // and wait until the page heard of it
+      await p.evaluate(() => { const q = matchMedia('(prefers-color-scheme:dark)'); window.turned = new Promise(r => q.addEventListener('change', () => r(), {once: true})) });
+      await p.emulateMedia({colorScheme: to.toLowerCase()}); await p.evaluate(() => window.turned);
+    };
+    await is(device, 'from the start'); await turn(other[device]); await is(other[device], 'automatic, the device changes'); await turn(device);
+    await list.selectOption(other[device]); await is(other[device], 'chosen');
+    await p.addInitScript(() => { if (self === top) new MutationObserver((_, o) => { if (document.body) { window.first = getComputedStyle(document.body).backgroundColor; o.disconnect() } }).observe(document, {childList: true, subtree: true}) });
+    await p.reload(); await list.waitFor();
+    const first = await p.evaluate(() => window.first); if (first !== ground[other[device]]) throw new Error('before the rest of the page runs it is ' + first);
+    await is(other[device], 'loaded again'); await turn(other[device]); await turn(device); await is(other[device], 'the device changes');
+    if (await list.inputValue() !== other[device].toLowerCase()) throw new Error('Settings does not show the choice');
+    await list.selectOption('Automatic'); await is(device, 'automatic again'); await list.selectOption(other[device]);
+    await p.evaluate(() => document.activeElement.blur()); await to('Light or dark')(p);
+  }},
   'mode-auto': {at: 'settings', on: 'window', both: true, data: chooses('auto', true), act: asked([], [])},
   'mode-ask': {at: 'settings', on: 'window', data: chooses('ask', true, null, boxedOnly), act: asked(['there is no wall'], [['Go on by themselves', '/app/mode {"mode":"auto"}'], ['Only in the sandbox', '/app/mode {"mode":"sandbox"}']])},
   'mode-sandbox': {at: 'settings', on: 'window', data: chooses('sandbox', true, null, onlyPersonal)},

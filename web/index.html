@@ -3,10 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta name="theme-color">
 <title>Workmate</title>
 <link rel="icon" href="/icon.svg"><link rel="apple-touch-icon" href="/icon.png"><link rel="manifest" href="/manifest.webmanifest">
 <style>
-:root{color-scheme:light dark;
+:root{color-scheme:light dark;background:var(--bg);
 --bg:light-dark(#fbfcfa,#0b2227);--side:light-dark(#edf3f1,#0f2b31);--up:light-dark(#dfe9e6,#173a42);--line:light-dark(#bfd0cd,#28525b);
 --ink:light-dark(#0b2227,#e8f2ef);--dim:light-dark(#486467,#9dbbb9);--hot:#ff6a4d;--hott:light-dark(#b5310f,#ff927a);--on:#0b2227;--z:#7fd6cb;--fix:light-dark(#5d7f82,#5f8a8c);--out:light-dark(#2f9c90,#3f9c93);--hoto:light-dark(#d9492c,#d9583e);
 /* One left edge, one width for what you read, one step in. In rem, so small text lines up with the rest. */
@@ -146,6 +147,8 @@ details{border-bottom:1px solid var(--line)}.pg details{border:0;border-top:1.5p
 #fill{border:1.5px solid var(--ink);margin:0 var(--edge) 8px;padding:14px;max-width:var(--w);max-height:min(62vh,560px);overflow-y:auto;font-size:14px;flex:0 1 auto}
 #fill .top{display:flex;flex-wrap:wrap;gap:0 12px;align-items:baseline;justify-content:space-between;margin-bottom:14px}#fill .top b{font-size:22px;line-height:1.2}#fill .mt{height:30px}#fill p{margin-top:12px}
 #fill dl{display:grid;grid-template-columns:2ch 1fr auto;gap:2px 1ch;margin:14px 0 0}#fill dt,#fill dd{margin:0}#fill dd{text-align:right}#fill dl i{width:12px;height:12px;align-self:center}
+.spot{display:grid;gap:10px}.spot>:empty{display:none}.opt{display:grid;grid-template-columns:22px minmax(0,1fr);gap:0 11px;width:100%;min-height:56px;align-items:center;border:1.5px solid var(--line);padding:9px 12px}.opt:hover:not(:disabled){border-color:var(--ink)}.opt:disabled{cursor:not-allowed;color:var(--dim)}
+.opt i{width:20px;height:20px;border:1.5px solid;display:grid;place-items:center;font-style:normal;font-weight:700;line-height:1}.opt:disabled i{border-color:var(--line)}.opt small{grid-column:2;font-size:13px;color:var(--dim)}.opt[aria-pressed=true] small{color:inherit}.spot .step{border-color:var(--hot)}.spot .step .ops{margin-top:10px}
 .duo{display:grid;grid-template-columns:1fr 1fr;margin-top:16px}.duo button{border:1.5px solid var(--line);padding:8px 12px;min-height:56px;font-weight:700}.duo button+button{border-left:0}.duo small{display:block;font-weight:400;font-size:13px}.duo [aria-pressed=true]{background:var(--z);color:var(--on);border-color:var(--z)}.duo button:hover:not([aria-pressed=true]){background:var(--up)}
 #fill label{display:block;margin-top:14px}#fill label span{display:flex;justify-content:space-between;gap:12px}.kp{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}.kp input{flex:1 1 220px;min-height:44px;border:1.5px solid var(--line)}
 input[type=range]{appearance:none;height:44px;background:none;padding:0;cursor:pointer}input[type=range]::-webkit-slider-runnable-track{height:4px;background:var(--line)}input[type=range]::-moz-range-track{height:4px;background:var(--line)}input[type=range]::-webkit-slider-thumb{appearance:none;width:14px;height:28px;margin-top:-12px;background:var(--ink)}input[type=range]::-moz-range-thumb{width:14px;height:28px;background:var(--ink);border:0;border-radius:0}
@@ -153,7 +156,7 @@ input[type=range]{appearance:none;height:44px;background:none;padding:0;cursor:p
 .cutoff{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cut>button{display:flex;width:100%;min-height:44px;align-items:center;gap:1.5ch;font-size:13px;color:var(--dim)}.cut>button::after{content:"";flex:1;border-top:1px solid var(--line)}.cut>button:not(:disabled):hover{color:var(--ink)}.cut>button:disabled{cursor:default}.cut b{color:var(--on);background:var(--z);padding:0 8px}
 textarea,input,select{border:0;background:var(--bg);padding:10px 14px;outline:0;resize:none;font-size:16px;line-height:1.4;width:100%}
-.cmp textarea{height:44px;flex:1;outline:0}.cmp button{min-height:44px;padding:0 14px;font-weight:700;background:var(--up)}.cmp button:hover{background:var(--ink);color:var(--bg)}
+.cmp textarea{height:44px;flex:1;outline:0}.cmp button{min-height:44px;padding:0 14px;font-weight:700;background:var(--up)}.cmp button:hover{background:var(--ink);color:var(--bg)}.cmp button:disabled{opacity:.45;cursor:not-allowed}
 /* Files with a message: before it is sent, and in the conversation. */
 .att,.fl{display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px}.att p{flex:1 0 100%}.cmp .att{flex:1 0 100%;padding:8px;max-height:35vh;overflow-y:auto}
 .chip{display:flex;align-items:center;gap:10px;max-width:100%;min-height:44px;font-size:13px;background:var(--side)}.chip>:first-child:not(img){padding-left:12px}.chip img{width:44px;height:44px;object-fit:cover;flex:none}
@@ -188,6 +191,21 @@ body.desk #log{scrollbar-gutter:auto;display:flex;flex-direction:column;padding:
 @media(min-width:701px){.back{display:none}}
 @media(max-width:700px){#side,#sub,#threads{width:auto;flex:1;border:0}body:not(.open) main,body.open #side,body:not(.sub) #sub,body.sub #side,body.crew main,body:not(.crew) #threads,#side>.head,.head .fold{display:none}#threads>.head{padding:6px var(--edge);gap:10px}#side .foot{padding:10px var(--edge)}#side .foot .b{font-size:15px}.cap,#in .cap,.cap button{min-height:44px}}
 </style>
+<script>
+// Light or dark is a choice of this device. It is here, and not with the rest, so
+// that it holds before the first drawing. Every colour above has both values, and
+// the bar of the browser takes that of the page.
+function scheme(pick) {
+  const root = document.documentElement;
+  root.style.colorScheme = pick === 'light' || pick === 'dark' ? pick : '';
+  document.querySelector('meta[name=theme-color]').content = getComputedStyle(root).backgroundColor;
+}
+{
+  const kept = () => { try { return JSON.parse(localStorage.getItem('scheme')) } catch {} };
+  scheme(kept());
+  matchMedia('(prefers-color-scheme:dark)').addEventListener('change', () => scheme(document.documentElement.style.colorScheme));
+}
+</script>
 </head>
 <body>
 <div id="note" role="status" hidden></div><div id="told" role="status"></div>
@@ -1856,7 +1874,7 @@ function places(want) {
   }
   return list;
 }
-const PLACES = [['sandbox', 'In the sandbox'], ['direct', 'Directly on the computer']];
+const PLACES = [['direct', 'Directly on the computer'], ['sandbox', 'In the sandbox']];
 // startOf finds what new sessions in a folder begin with: what was chosen for
 // it, or for the nearest folder around it. It goes by the name of the folder,
 // so it counts on every computer.
@@ -1875,31 +1893,65 @@ function modelOf(c, x) {
   const all = ofKind(c, x.kind), a = x.account ? all.find(a => a.name === x.account) : all.length > 1 ? {id: auto(x.kind)} : all[0];
   return a && modelsOf(c, a.id).some(m => m.id === x.model) ? {account: a.id, model: x.model, effort: x.effort || ''} : null;
 }
+// What the person chose on the page of a new session: the computer, the folder and
+// the place. It stays while that page is open and counts for one session.
+let fresh = {};
+// spotOf says where a new session works: where the person chose, where the folder
+// begins, or else directly on the computer. A place that is not allowed is told,
+// and never becomes the other one. With it goes what else there is to say.
+function spotOf(c, path, account) {
+  const f = rightsOf(c, path), begin = startOf(folderName(c, path)), chosen = fresh.c === c.id && fresh.f === path && fresh.to, want = chosen || begin.place || 'direct';
+  if (!f) return {place: 'direct', lines: []}; // an app from before the rules
+  const here = APP && c.id === me.id, other = want === 'direct' ? 'sandbox' : 'direct', vpn = c.vpn && !f.noVpn, line = (text, how) => el('div', {class: how || 'dim sm'}, text);
+  // The nearest folder with a rule about this, or else how agents work on that computer.
+  const by = c.rights.filter(r => holds(r.path, path) && r.set?.['']?.includes('place')).sort((a, b) => b.path.length - a.path.length)[0];
+  const rule = what => !(what === 'direct' && here && app?.mode === 'sandbox') && by && !by.set[''].includes(what) && by, whose = r => plain(r.path) === plain(path) ? 'this folder' : 'the folder ' + base(r.path);
+  const no = f.sandbox ? '' : `Not here: ${whose(rule('sandbox') || f)} has a rule of its own.`, starts = !chosen && begin.place === 'sandbox' ? 'New sessions in this folder begin in the sandbox. ' : '';
+  if (!f[want]) {
+    const r = rule(want) || want === 'sandbox' && f, text = r ? `${whose(r).replace(/^t/, 'T')} has a rule of its own: ${want === 'direct' ? 'only in the sandbox' : 'not in the sandbox'}. ` : `On ${here ? 'this' : 'that'} computer agents only work in the sandbox. That is chosen in Settings${here ? '' : ', on that computer'}. `;
+    return {place: '', no, other: f[other] && other, lines: [], bar: want === 'direct' ? 'Working directly on the computer is not allowed here.' : 'The sandbox is not allowed here.',
+      why: starts + text + `Workmate does not choose for you: ${want === 'direct' ? 'use the sandbox' : 'work directly on the computer'} for this session, or ${r ? 'take another folder' : 'change that setting'}.`,
+      open: here && (r ? ['Open the rules', () => { go('f/' + encodeURIComponent(r.path)); [...document.querySelectorAll('.pg h1')].find(h => h.textContent.startsWith('Rules'))?.scrollIntoView() }] : ['Open Settings', () => go('settings')])};
+  }
+  const pool = accounts(allowedIn(c, path)).filter(a => account.startsWith('auto:') ? a.kind === account.slice(5) : a.id === account);
+  return {place: want, no, lines: want === 'direct' ? [vpn && line('Not through the VPN: that only works in the sandbox.', 'sm')] : [
+    starts && line(starts + `You chose that in the settings of ${begin.from === folderName(c, path) ? 'the folder' : begin.from}.`), vpn && line('What its commands do on the internet goes through the VPN.'),
+    pool.length && !pool.some(a => a.sandbox) && line('This account still has to sign in for the sandbox: on that computer, in Settings.', 'bad sm')]};
+}
+// spotBox is that on the page: one box, normally off, and what there is to say.
+function spotBox(at, account, changed) {
+  const mark = el('i', {'aria-hidden': 'true'}), small = el('small'), says = el('div', {class: 'spot'});
+  const take = to => { const [c, f] = at(); fresh = {c: c.id, f, to}; box.show(); opt.focus() };
+  const opt = el('button', {class: 'opt', onclick: () => take(box.place === 'sandbox' ? 'direct' : 'sandbox')}, mark, el('b', {}, 'Work in the sandbox'), small);
+  const box = el('div', {class: 'spot'}, opt, says);
+  box.show = () => {
+    const [c, f] = at(), s = c ? spotOf(c, f, account()) : {place: '', lines: []}, on = s.place === 'sandbox';
+    box.place = s.place; box.hidden = !c || !rightsOf(c, f);
+    opt.setAttribute('aria-pressed', String(on)); opt.disabled = !!s.no; mark.textContent = on ? '✓' : ''; small.textContent = s.no || 'Only for this session. Behind a wall, on a copy of the folder.';
+    says.replaceChildren(...s.lines.filter(Boolean), s.bar ? el('div', {class: 'step', role: 'status'}, el('b', {}, s.bar), el('div', {}, s.why), el('div', {class: 'ops'},
+      s.other ? el('button', {class: 'b', onclick: () => take(s.other)}, s.other === 'sandbox' ? 'Use the sandbox this time' : 'Work directly this time') : '', s.open ? el('button', {class: 'b', onclick: s.open[1]}, s.open[0]) : '')) : '');
+    changed();
+  };
+  return box;
+}
 function openNew() {
   const want = decodeURIComponent(view.split('/')[1] || ''), list = places(want);
   const text = el('textarea', {placeholder: 'What should be done?', 'aria-label': 'Message'});
   text.value = load('draft/new', ''); text.oninput = () => { keep('draft/new', text.value); hints.look() };
   const hints = suggest(text, () => skillsIn(place()?.c, place()?.f));
   const where = el('select', {'aria-label': 'Folder'}, ...list.map((p, i) => el('option', {value: String(i)}, p.name)));
-  where.value = String(Math.max(0, list.findIndex(p => p.f === want)));
+  where.value = String(Math.max(0, [list.findIndex(p => p.c.id === fresh.c && p.f === fresh.f), list.findIndex(p => p.f === want)].find(i => i >= 0) ?? 0));
   const known = el('div', {}), last = load('pick', {});
-  const spot = el('select', {'aria-label': 'Where it works'}), spots = el('label', {}, el('span', {class: 'lb'}, 'Where it works'), spot), hint = el('div', {class: 'dim sm'});
+  const hint = el('div', {class: 'dim sm'});
   const place = () => list[where.value], here = () => { const p = place(); return p ? allowedIn(p.c, p.f) : {} };
   const start = () => { const p = place(); return p ? startOf(folderName(p.c, p.f)) : {} }, begin = () => modelOf(here(), start()) || usual(here(), last);
-  let spotted = false, cast = false; // the person chose these here
-  const showSpots = () => {
-    const f = place() && rightsOf(place().c, place().f), ways = f ? PLACES.filter(([v]) => f[v]) : [];
-    spot.replaceChildren(...ways.map(([v, n]) => el('option', {value: v}, n)));
-    const want = [!spotted && start().place, load('place', '')].find(v => ways.some(([w]) => w === v));
-    if (want) spot.value = want;
-    spots.hidden = !ways.length; showHint(); showRules();
-  };
+  let cast = false; // the person chose it here
+  const showSpots = () => { spot.show(); showHint(); showRules() };
   const showHint = () => {
     const now = who.now(), pool = accounts(here()).filter(a => now.account.startsWith('auto:') ? a.kind === now.account.slice(5) : a.id === now.account);
     const f = place() && rightsOf(place().c, place().f), asks = f && now.model && pool.length && pool.every(a => { const m = a.models?.find(m => m.id === now.model); return useOf(f, a.id, m ? realOf(m) : '') === 'ask' });
-    hint.replaceChildren(asks ? el('div', {}, 'This model asks you first in this folder, once in each session.') : '', spot.value !== 'sandbox' || !pool.length || pool.some(a => a.sandbox) ? '' : 'This account still has to sign in for the sandbox: on that computer, in Settings.');
+    hint.textContent = asks ? 'This model asks you first in this folder, once in each session.' : '';
   };
-  spot.onchange = () => { spotted = true; keep('place', spot.value); showHint(); files.draw() };
   // Who may work there, and a new folder in the one that is chosen.
   const rules = el('div', {class: 'dim sm'}), name = el('input', {'aria-label': 'Name of the new folder', placeholder: 'Name', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false', onkeydown: e => e.key === 'Enter' && make.click()});
   const make = el('button', {class: 'b main', onclick: () => name.value.trim() ? attempt(async () => {
@@ -1933,19 +1985,20 @@ function openNew() {
       ...others.filter(x => x !== a).map(x => el('div', {class: 'other'}, el('b', {class: 'sm'}, x.name), ...modelLine(x))));
   };
   let mine = null; // what the person chose here
-  const who = picker(here(), begin(), p => { mine = p; filled.add(who); showUsage(); showHint(); files.draw() });
-  const files = bag('new', text, () => seeing(here(), who), () => spot.value === 'direct');
-  where.onchange = () => { who.fill(here(), mine || begin()); if (!who.now().model) who.fill(here(), begin()); showUsage(); showSpots(); showStart(); files.draw() };
-  showUsage(); showSpots(); showStart(); files.draw(); // files from before now know where it works
+  const spot = spotBox(() => [place()?.c, place()?.f], () => who.now().account, () => { send.disabled = !spot.place; files.draw() });
+  const who = picker(here(), begin(), p => { mine = p; filled.add(who); showUsage(); showHint(); spot.show() });
+  const files = bag('new', text, () => seeing(here(), who), () => spot.place === 'direct');
+  where.onchange = () => { fresh = {c: place().c.id, f: place().f}; who.fill(here(), mine || begin()); if (!who.now().model) who.fill(here(), begin()); showUsage(); showSpots(); showStart() };
   const send = el('button', {class: 'b main', onclick: () => attempt(async () => {
     const p = place();
-    const r = await files.send(ids => call('POST', '/api/sessions', {computer: p.c.id, folder: p.f, place: spot.value, role: role.value, ...pick(who), text: text.value, files: ids}));
+    const r = await files.send(ids => call('POST', '/api/sessions', {computer: p.c.id, folder: p.f, place: spot.place, role: role.value, ...pick(who), text: text.value, files: ids}));
     keep('pick', pick(who));
     localStorage.removeItem('draft/new'); go('s/' + r.id, true);
   }, send)}, 'Start');
+  showUsage(); showSpots(); showStart();
   const none = state.computers.some(c => c.online) ? 'There is no work folder yet. On your computer, open Workmate and choose one. This page follows by itself.' : state.computers.length ? 'Your computer is off, or Workmate is not running there.' : 'No computer is linked yet. Install the Workmate app on a computer.';
   $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'New session')),
-    el('div', {class: 'pg'}, ...(list.length ? [el('label', {}, el('span', {class: 'lb'}, 'Folder'), where), rules, more, making, el('div', {}, el('span', {class: 'lb'}, 'Model'), who), known, spots, hint, el('label', {}, el('span', {class: 'lb'}, 'Kind of session'), role), roleHint, text, hints, files.row, files.input, el('div', {class: 'ops'}, el('button', {class: 'b', onclick: files.open}, 'Add files'), send)] : [el('p', {}, none)])));
+    el('div', {class: 'pg'}, ...(list.length ? [el('label', {}, el('span', {class: 'lb'}, 'Folder'), where), rules, more, making, el('div', {}, el('span', {class: 'lb'}, 'Model'), who), known, hint, el('label', {}, el('span', {class: 'lb'}, 'Kind of session'), role), roleHint, spot, text, hints, files.row, files.input, el('div', {class: 'ops'}, el('button', {class: 'b', onclick: files.open}, 'Add files'), send)] : [el('p', {}, none)])));
 }
 
 // ---- A new coordinator ----
@@ -1958,33 +2011,25 @@ function openLead() {
   if (there) return go('s/' + there.id, true);
   const all = state.computers.filter(c => c.online && rightsOf(c, path)), name = base(path), head = [el('div', {class: 'head'}, back(), el('h2', {}, 'Coordinator of ' + name))];
   if (!all.length) return $('main').replaceChildren(...head, el('div', {class: 'pg'}, el('p', {}, 'The computer with this folder is off, or Workmate is not running there.')));
-  const on = el('select', {'aria-label': 'Computer'}, ...all.map(c => el('option', {value: c.id}, c.name))), spot = el('select', {'aria-label': 'Where it works'});
-  const here = () => allowedIn(computer(on.value), path), hint = el('p', {class: 'dim sm'});
-  const say = () => {
-    const pool = accounts(here()).filter(a => a.kind === kindOf(here(), who.now().account));
-    hint.textContent = spot.value === 'sandbox' && pool.length && !pool.some(a => a.sandbox) ? 'This account still has to sign in for the sandbox: on that computer, in Settings.' : '';
-  };
-  const who = picker(here(), usual(here(), load('pick', {})), () => { filled.add(who); say(); files.draw() }, STEADY);
-  const fill = () => {
-    const c = computer(on.value), f = rightsOf(c, path);
-    spot.replaceChildren(...PLACES.filter(([v]) => f[v]).map(([v, n]) => el('option', {value: v}, n)));
-    const want = [startOf(folderName(c, path)).place, load('place', '')].find(v => v && f[v]);
-    if (want) spot.value = want;
-    spot.hidden = spot.options.length < 2; say();
-  };
-  on.onchange = () => { who.fill(here(), usual(here(), load('pick', {}))); fill(); files.draw() }; spot.onchange = () => { say(); files.draw() };
-  on.hidden = all.length < 2; fill();
+  const on = el('select', {'aria-label': 'Computer'}, ...all.map(c => el('option', {value: c.id}, c.name)));
+  const here = () => allowedIn(computer(on.value), path);
+  if (fresh.f === path && all.some(c => c.id === fresh.c)) on.value = fresh.c;
+  const spot = spotBox(() => [computer(on.value), path], () => who.now().account, () => { send.disabled = !spot.place; files.draw() });
+  const who = picker(here(), usual(here(), load('pick', {})), () => { filled.add(who); spot.show() }, STEADY);
+  on.onchange = () => { fresh = {c: on.value, f: path}; who.fill(here(), usual(here(), load('pick', {}))); spot.show() };
+  on.hidden = all.length < 2;
   const text = el('textarea', {rows: 1, placeholder: 'Message', 'aria-label': 'Message'}), hints = suggest(text, () => skillsIn(computer(on.value), path));
   const grow = () => { text.style.height = '44px'; text.style.height = Math.min(text.scrollHeight, 200) + 'px' };
   text.value = load(draft, ''); text.oninput = () => { keep(draft, text.value); grow(); hints.look() };
-  const files = bag(view, text, () => seeing(here(), who), () => spot.value === 'direct');
+  const files = bag(view, text, () => seeing(here(), who), () => spot.place === 'direct');
   const send = el('button', {onclick: () => attempt(async () => {
-    const r = await files.send(ids => call('POST', '/api/sessions', {computer: on.value, folder: path, place: spot.value, role: 'coordinator', ...pick(who), text: text.value, files: ids}));
+    const r = await files.send(ids => call('POST', '/api/sessions', {computer: on.value, folder: path, place: spot.place, role: 'coordinator', ...pick(who), text: text.value, files: ids}));
     localStorage.removeItem(draft); go('s/' + r.id, true);
   }, send)}, 'Send');
+  spot.show();
   $('main').replaceChildren(...head, el('div', {class: 'pg'}, el('p', {}, `Say what has to be done in ${name}.`),
-    el('p', {class: 'dim'}, 'The coordinator starts a thread for each piece of work, in this folder and the folders in it, and tells you what comes out. It merges a pull request only after your approval.'), hint),
-    el('div', {class: 'who'}, who, on, spot), hints, el('div', {class: 'cmp'}, files.row, files.input, plus(files), text, send));
+    el('p', {class: 'dim'}, 'The coordinator starts a thread for each piece of work, in this folder and the folders in it, and tells you what comes out. It merges a pull request only after your approval.'), spot),
+    el('div', {class: 'who'}, who, on), hints, el('div', {class: 'cmp'}, files.row, files.input, plus(files), text, send));
   grow();
 }
 
@@ -2396,13 +2441,13 @@ function openFolder() {
   });
   if (!mayWrite()) who.querySelector('button').disabled = true;
   const choice = (label, value, options, set) => { const s = el('select', {'aria-label': label, disabled: !mayWrite(), onchange: () => save({...now, ...set(s.value)})}, ...options.map(([v, n]) => el('option', {value: v}, n))); s.value = value || ''; return el('label', {}, el('span', {class: 'lb'}, label), s) };
-  const f = rightsOf(c, path), closed = now.place && !f[now.place], up = own && name.includes('/') ? startOf(name.slice(0, name.lastIndexOf('/'))).from : undefined;
+  const f = rightsOf(c, path), closed = !f[now.place || 'direct'], up = own && name.includes('/') ? startOf(name.slice(0, name.lastIndexOf('/'))).from : undefined;
   pg.append(el('h1', {}, 'New sessions'),
     el('p', {class: 'dim sm'}, 'What a session here begins with. You can still choose something else each time. ' + (own ? 'It also counts in the folders in it.' : from != null ? `This comes from ${from}. If you change something, this folder gets its own.` : 'Nothing is chosen yet, so it goes as usual.')),
     el('div', {}, el('span', {class: 'lb'}, 'Model and account'), who),
     model ? '' : el('p', {class: now.model ? 'bad sm' : 'dim sm'}, now.model ? `${[called, now.account].filter(Boolean).join(' of ')} cannot be used here now. ` + (who.now().model ? 'Until it can, a session begins with the model above.' : 'Choose another one.') : who.now().model ? 'As usual: the newest Opus on medium, or else what you used last.' : 'No account that may work here has a model yet.'),
-    choice('Where it works', now.place, [['', 'What you chose last'], ...PLACES.filter(([v]) => f[v] || v === now.place)], place => ({place})),
-    closed ? el('p', {class: 'bad sm'}, 'The rules of this folder do not allow that now, so a session works where they do.') : '',
+    choice('Where it works', now.place, [['', 'As usual: directly on the computer'], ...PLACES.filter(([v]) => f[v] || v === now.place)], place => ({place})),
+    closed ? el('p', {class: now.place ? 'bad sm' : 'dim sm'}, 'That is not allowed here now, so a new session asks you where it works.') : '',
     choice('Kind of session', now.role, [['', 'Ordinary'], ['manager', 'Manager']], role => ({role})),
     own && mayWrite() ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => save(null)}, up != null ? `Follow ${up} again` : 'Back to usual')) : '',
     mayWrite() ? '' : el('p', {class: 'dim sm'}, 'You can change this on a phone, or in the Workmate window of a computer.'));
@@ -2565,6 +2610,9 @@ function openSettings() {
   const pg = el('div', {class: 'pg'});
   if (APP && app?.mode) pg.append(...modeCard());
   pg.append(el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Instructions, skills and memory'), el('div', {class: 'dim sm'}, app?.changed ? (app.changed === 1 ? 'One file waits' : app.changed + ' files wait') + ' for you.' : 'What every model gets to know from you.')), el('button', {class: 'b', onclick: () => go('notes')}, 'Open')));
+  const look = el('select', {'aria-label': 'Light or dark', onchange: () => { keep('scheme', look.value); scheme(look.value) }}, ...[['', 'Automatic'], ['light', 'Light'], ['dark', 'Dark']].map(([v, n]) => el('option', {value: v}, n)));
+  look.value = document.documentElement.style.colorScheme;
+  pg.append(el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Light or dark'), el('div', {class: 'dim sm'}, 'Only on this device. Automatic does as the device does.')), look));
   if (APP && app) {
     const name = el('input', {'aria-label': 'Server name', autocapitalize: 'none', spellcheck: 'false'}); name.value = app.server;
 const field = (label, placeholder, type) => el('input', {'aria-label': label, placeholder, type: type || 'text', autocapitalize: 'none', spellcheck: 'false'});
@@ -2741,7 +2789,7 @@ function draw() {
   if (v.startsWith('t/')) { const id = v.slice(2), here = state.sessions.some(s => s.id === id && ROLES[s.role]); if (here ? !PHONE.matches : loaded || state.sessions.length) return go(here ? 's/' + id : '', true) }
   if (changed && was) leaving(was.id);
   if (changed && $('threads').dataset.of) crewAt.set($('threads').dataset.of, $('crew').scrollTop);
-  view = v; if (changed) known.clear(); drawPage(over);
+  view = v; if (changed) { known.clear(); fresh = {} } drawPage(over);
   if (changed) arrive();
   document.body.classList.toggle('desk', over === 'desk' && v.startsWith('s/') && DESK.includes(deskOf(v.slice(2))?.state));
   document.body.classList.toggle('open', !!v && !SUBS.test(v)); document.body.classList.toggle('sub', SUBS.test(v)); document.body.classList.toggle('crew', v.startsWith('t/'));

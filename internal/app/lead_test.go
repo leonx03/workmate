@@ -218,6 +218,22 @@ func TestAnOlderServerStartsNoManager(t *testing.T) {
 	}
 }
 
+// A session that leads names a place only for the user, never by its own idea.
+func TestTheToolDoesNotInviteAPlace(t *testing.T) {
+	for _, role := range []string{wire.Coordinator, wire.Manager} {
+		for _, x := range leadTools(role) {
+			if x.Name != "start_session" {
+				continue
+			}
+			p := x.Input["properties"].(map[string]any)["place"].(map[string]any)
+			says := p["description"].(string)
+			if !strings.Contains(says, "Leave it out unless the user asked for a place") || strings.Contains(says, "If the task needs") || p["enum"].([]string)[0] != wire.Direct {
+				t.Errorf("%s of a %s: %v", x.Name, role, p)
+			}
+		}
+	}
+}
+
 // Workmate chooses the account, so no tool has it. What a model names anyway goes
 // to the server, which says in its answer that it chose itself.
 func TestNoToolHasAnAccount(t *testing.T) {
