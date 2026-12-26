@@ -468,9 +468,58 @@ func Take(ctx context.Context, folder, bundle, branch string) error {
 }
 
 // Push sends one branch to where the repository came from, with the sign-in
-// on this computer. The token, if any, only goes to GitHub.
+// on this computer. The token, if any, only goes to GitHub. The address is the
+// one in the repository; its other settings do not count.
 func Push(ctx context.Context, folder, branch, token string) (string, error) {
-	return runWith(ctx, signedIn(token), folder, "push", "--porcelain", "--no-recurse-submodules", "origin", "refs/heads/"+branch+":refs/heads/"+branch)
+	commit, err := Commit(ctx, folder, "refs/heads/"+branch)
+	if err != nil {
+		return "", err
+	}
+	list, _ := run(ctx, folder, "config", "--get-all", "remote.origin.pushurl")
+	if list == "" {
+		if list, err = run(ctx, folder, "config", "--get-all", "remote.origin.url"); err != nil || list == "" {
+			return "", errors.New("this repository has no origin to push to")
+		}
+	}
+	said := []string{}
+	for _, url := range strings.Split(list, "\n") {
+		if url, err = fromTop(ctx, folder, strings.TrimSpace(url)); err != nil {
+			return "", err
+		}
+		a, done, err := besides(ctx, folder, "", url, token)
+		if err != nil {
+			return "", err
+		}
+		out, err := a.run(ctx, "push", "--porcelain", "--no-recurse-submodules", "--", url, commit+":refs/heads/"+branch)
+		done()
+		if err != nil {
+			return out, err
+		}
+		said = append(said, out)
+	}
+	// Git does this by itself for a push by the name of a remote.
+	run(ctx, folder, "update-ref", "--no-deref", origins+branch, commit)
+	return strings.Join(said, "\n"), nil
+}
+
+// fromTop makes an address that goes on from the top of a repository a whole one.
+func fromTop(ctx context.Context, folder, url string) (string, error) {
+	if strings.Contains(url, "://") || filepath.IsAbs(url) || strings.HasPrefix(url, "/") {
+		return url, nil
+	}
+	top, err := run(ctx, folder, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", err
+	}
+	if p := filepath.Join(top, filepath.FromSlash(url)); !strings.Contains(url, ":") && isDir(p) {
+		return filepath.ToSlash(p), nil
+	}
+	return url, nil // such as host:path, or a short name of the person
+}
+
+func isDir(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.IsDir()
 }
 
 // About returns who commits here, and where the repository came from, without

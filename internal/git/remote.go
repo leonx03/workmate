@@ -37,26 +37,61 @@ func Clone(ctx context.Context, url, temp, path, token string) error {
 }
 
 // Fetch gets the newest branches of a repository. No file and no branch of
-// the person changes. The address is not taken from the settings in the
-// repository.
-func Fetch(ctx context.Context, folder, url, token string) error {
-	env := signedIn(token)
-	if _, err := runWith(ctx, env, folder, "-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch", "--quiet", "--no-tags",
-		"--no-write-fetch-head", "--no-recurse-submodules", "--", url, "+refs/heads/*:refs/remotes/origin/*"); err != nil {
-		return err
-	}
-	out, err := runWith(ctx, env, folder, "ls-remote", "--symref", "--", url, "HEAD")
+// the person changes. Neither the address nor anything else is taken from the
+// settings in the repository.
+func Fetch(ctx context.Context, folder, temp, url, token string) error {
+	a, done, err := besides(ctx, folder, temp, url, token)
 	if err != nil {
 		return err
 	}
-	for _, l := range strings.Split(out, "\n") {
-		if ref, ok := strings.CutPrefix(l, "ref: refs/heads/"); ok {
-			name, _, _ := strings.Cut(ref, "\t")
-			_, err = run(ctx, folder, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/"+name)
+	defer done()
+	heads, head, err := a.fetch(ctx, folder, url)
+	if err != nil {
+		return err
+	}
+	old, err := refsIn(ctx, folder, origins)
+	if err != nil {
+		return err
+	}
+	// A branch that is gone there stays known, unless its name is in the way: git
+	// cannot have both a and a/b.
+	above := func(n string) (out []string) {
+		for i, c := range n {
+			if c == '/' {
+				out = append(out, n[:i])
+			}
+		}
+		return out
+	}
+	taken := map[string]bool{}
+	for n := range heads {
+		for _, up := range above(n) {
+			taken[up] = true
+		}
+	}
+	gone, now := map[string]string{}, map[string]string{}
+	for n, id := range old {
+		if taken[n] || slices.ContainsFunc(above(n), func(up string) bool { return heads[up] != "" }) {
+			gone[n] = id
+		}
+	}
+	for n, id := range heads {
+		if old[n] != id {
+			now[n] = id
+		}
+	}
+	if err := keepOnly(ctx, folder, gone, heads); err != nil {
+		return err
+	}
+	if len(gone)+len(now) > 0 {
+		if err := changeRefs(ctx, folder, origins, gone, now); err != nil {
 			return err
 		}
 	}
-	return nil
+	if head != "" {
+		_, err = run(ctx, folder, "symbolic-ref", origins+"HEAD", origins+head)
+	}
+	return err
 }
 
 // Newest names the commit at which new work starts: the default branch as it

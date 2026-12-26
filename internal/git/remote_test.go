@@ -1,6 +1,7 @@
 package git
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,7 +44,7 @@ func TestCloneAndFetch(t *testing.T) {
 	g(from, "commit", "-q", "--allow-empty", "-m", "two")
 	g(from, "branch", "-m", "main")
 	before := g(to, "rev-parse", "HEAD")
-	if err := Fetch(ctx, to, url, ""); err != nil {
+	if err := Fetch(ctx, to, top, url, ""); err != nil {
 		t.Fatal(err)
 	}
 	at, err := Newest(ctx, to)
@@ -145,5 +146,125 @@ func TestHowARepositoryGoesWithAFolder(t *testing.T) {
 	g(dir, "config", "--add", "remote.origin.pushurl", "https://git.example/me/one.git")
 	if _, elsewhere := Origin(ctx, dir); !elsewhere {
 		t.Error("it does not see that a push goes elsewhere")
+	}
+}
+
+// started gives a repository with two commits, and its address.
+func started(t *testing.T) (dir, url string) {
+	g := gitFor(t)
+	dir = t.TempDir()
+	g(dir, "init", "-q", "--bare", "-b", "main")
+	from := t.TempDir()
+	g(from, "init", "-q", "-b", "main")
+	for _, n := range []string{"one", "two"} {
+		put(t, from, map[string]string{"is.txt": n})
+		g(from, "add", ".")
+		g(from, "commit", "-q", "-m", n)
+	}
+	url = fileURL(dir)
+	g(from, "push", "-q", url, "main", "main:gone", "main:side")
+	g(dir, "repack", "-q", "-a", "-d", "-b") // so it sends nothing that a clone should have
+	g(dir, "config", "uploadpack.allowFilter", "true")
+	g(dir, "config", "uploadpack.allowAnySHA1InWant", "true")
+	return dir, url
+}
+
+// Fetching and pushing go by the settings of the person. In the repository only
+// the address counts, and each sort of clone works as before.
+func TestFetchAndPushGoByNothingInTheFolder(t *testing.T) {
+	ctx, g := t.Context(), gitFor(t)
+	for name, how := range map[string][]string{"whole": nil, "a part of the history": {"--depth=1", "--no-single-branch"}, "without the files": {"--filter=blob:none"}} {
+		to, url := started(t)
+		dir, temp, other := filepath.Join(t.TempDir(), "clone"), t.TempDir(), t.TempDir()
+		g(temp, append(append([]string{"clone", "-q"}, how...), url, dir)...)
+		g(other, "init", "-q", "--bare")
+		// Something new there: main goes back to what was in its first commit, a name is
+		// now a folder, and one is gone.
+		main := g(to, "commit-tree", "-p", "main", "-m", "three", "main~1^{tree}")
+		g(to, "update-ref", "refs/heads/main", main)
+		g(to, "update-ref", "-d", "refs/heads/side")
+		g(to, "update-ref", "refs/heads/side/new", main)
+		g(to, "update-ref", "-d", "refs/heads/gone")
+		only := g(dir, "commit-tree", "-m", "only in side", "HEAD^{tree}")
+		g(dir, "update-ref", "refs/remotes/origin/side", only)
+		loose := func() (n int) { fmt.Sscan(g(dir, "count-objects"), &n); return n }
+		g(dir, "config", "url."+fileURL(other)+".insteadOf", url)
+		g(dir, "config", "push.followTags", "true")
+		g(dir, "config", "fetch.prune", "true")
+		g(dir, "tag", "-a", "v1", "-m", "a tag")
+		before := loose()
+		if err := Fetch(ctx, dir, temp, url, "secret"); err != nil {
+			t.Fatal(name, err)
+		}
+		if got := g(dir, "for-each-ref", "--format=%(refname:strip=3) %(objectname)", "refs/remotes"); !strings.Contains(got, "main "+main) || !strings.Contains(got, "side/new "+main) || !strings.Contains(got, "gone ") || strings.Contains(got, "side "+only) {
+			t.Errorf("%s: it knows %s", name, got)
+		}
+		if g(dir, "for-each-ref", "--contains", only) == "" {
+			t.Errorf("%s: a commit gets lost", name)
+		}
+		if n := loose() - before; n != map[string]int{"a part of the history": 3}[name] && n != 1 { // with the files of that commit
+			t.Errorf("%s: %d things came", name, n)
+		}
+		if at, _ := Newest(ctx, dir); g(dir, "rev-parse", at) != main {
+			t.Errorf("%s: the default branch is %s", name, at)
+		}
+		if fit, err := Compare(ctx, dir, temp, url, ""); err != nil || !fit.Shared || fit.Head != "main" {
+			t.Errorf("%s: %+v %v", name, fit, err)
+		}
+		if name != "without the files" {
+			g(dir, "fsck", "--connectivity-only")
+		}
+
+		// A session works in a copy of its own.
+		work := filepath.Join(t.TempDir(), "work")
+		g(dir, "config", "--unset", "url."+fileURL(other)+".insteadOf")
+		g(dir, "worktree", "add", "-q", "-b", "mine", work, main) // which can get files from there
+		g(dir, "config", "url."+fileURL(other)+".insteadOf", url)
+		put(t, work, map[string]string{"new": "x"})
+		g(work, "add", ".")
+		g(work, "commit", "-q", "-m", "mine")
+		said, err := Push(ctx, work, "mine", "secret")
+		if err != nil || !strings.Contains(said, "refs/heads/mine") {
+			t.Fatal(name, said, err)
+		}
+		if got := g(to, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/mine", "refs/tags"); got != "refs/heads/mine "+g(work, "rev-parse", "HEAD") || g(other, "for-each-ref") != "" {
+			t.Errorf("%s: it holds %q, and the other one %q", name, got, g(other, "for-each-ref"))
+		}
+		if g(dir, "rev-parse", "refs/remotes/origin/mine") != g(dir, "rev-parse", "mine") {
+			t.Errorf("%s: it does not know what was pushed", name)
+		}
+
+		// Another history does not go over it.
+		g(dir, "update-ref", "refs/heads/mine", only)
+		if _, err := Push(ctx, dir, "mine", ""); err == nil {
+			t.Errorf("%s: it went over what is there", name)
+		}
+	}
+}
+
+// Where a push goes is in the repository: more than one place, or one beside it.
+func TestPushGoesToEachAddress(t *testing.T) {
+	ctx, g, top := t.Context(), gitFor(t), t.TempDir()
+	dir, one, two := filepath.Join(top, "dir"), filepath.Join(top, "one"), filepath.Join(top, "two")
+	for _, d := range []string{dir, one, two} {
+		os.Mkdir(d, 0o755)
+	}
+	g(one, "init", "-q", "--bare")
+	g(two, "init", "-q", "--bare")
+	g(dir, "init", "-q", "-b", "main")
+	g(dir, "commit", "-q", "--allow-empty", "-m", "one")
+	if _, err := Push(ctx, dir, "main", ""); err == nil {
+		t.Error("there is no address")
+	}
+	g(dir, "remote", "add", "origin", "../one")
+	if _, err := Push(ctx, dir, "main", ""); err != nil || g(one, "for-each-ref") == "" {
+		t.Error(err)
+	}
+	g(dir, "branch", "next")
+	for _, u := range []string{fileURL(one), two} {
+		g(dir, "config", "--add", "remote.origin.pushurl", u)
+	}
+	if _, err := Push(ctx, dir, "next", ""); err != nil || !strings.Contains(g(one, "for-each-ref"), "next") || !strings.Contains(g(two, "for-each-ref"), "next") {
+		t.Error(err)
 	}
 }

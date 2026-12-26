@@ -150,7 +150,7 @@ func (a *App) getRepo(ctx context.Context, folder, repo string, newest bool) err
 	if there {
 		short, cancel := context.WithTimeout(ctx, time.Minute)
 		defer cancel()
-		git.Fetch(short, dir, url, token)
+		git.Fetch(short, dir, a.opt.Dir, url, token)
 		return a.repoSays(dir, false, nil)
 	}
 	a.repoSays(dir, true, nil)
