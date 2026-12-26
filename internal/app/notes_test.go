@@ -125,6 +125,29 @@ func TestNotesOfASession(t *testing.T) {
 			t.Errorf("%s: %q", what, text)
 		}
 	}
+	// What the agent had can be gone, so it gets all of it again, once.
+	for what, lose := range map[string]func(){
+		"a summary":             func() { a.opt.Agent.Emit("s", wire.Event{Kind: wire.Compacted, OK: true}) },
+		"a message that waited": func() { a.dropped("s", []string{"m"}) },
+	} {
+		_, told, _ = a.withNotes(t.Context(), c, &job)
+		told()
+		a.opt.Agent.Emit("s", wire.Event{Kind: wire.Compacted, Text: "too little to summarise"})
+		if text, _, _ := a.withNotes(t.Context(), c, &job); text != "go" {
+			t.Errorf("before %s: %q", what, text)
+		}
+		lose()
+		if text, _, _ := a.withNotes(t.Context(), c, &job); !strings.Contains(text, "new rules") || !strings.Contains(text, "propose_note") {
+			t.Errorf("after %s: %q", what, text)
+		}
+		// What a person says about a summary is no place for news.
+		ask := c
+		ask.Type = wire.Compact
+		text, told, _ := a.withNotes(t.Context(), ask, &job)
+		if told(); text != "go" || len(a.works.get("s").Told) > 0 {
+			t.Errorf("asking for a summary after %s: %q", what, text)
+		}
+	}
 	// Notes that no session has any more do not stay on the disk.
 	for range 2 {
 		_, told, _ = a.withNotes(t.Context(), c, &job)

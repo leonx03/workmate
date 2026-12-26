@@ -331,6 +331,7 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 			give = a.opt.Agent.Compact
 		}
 		if err == nil {
+			told() // before the agent has it, as it can be taken back at once
 			err = give(job, c.Text)
 			if errors.Is(err, agent.ErrNoBox) { // it stopped just now
 				change()
@@ -338,6 +339,9 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 					job.Box = b
 					err = give(job, c.Text)
 				}
+			}
+			if err != nil {
+				a.untold(c.Session)
 			}
 		}
 		if err != nil && ctx.Err() != nil {
@@ -347,7 +351,6 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 			a.refuse(c.Session, job.Message, err.Error())
 			return
 		}
-		told()
 		if ctx.Err() != nil && life.Err() == nil { // stopped just as the agent got it
 			a.interrupt(c.Session, job.Message)
 		}

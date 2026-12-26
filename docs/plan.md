@@ -721,7 +721,7 @@ What an agent gets to know beside your message is a **note**. There are three ki
 - **A skill can bring files**, such as scripts. In the sandbox they are in `/tmp/skills`, where commands can run them and not change them, and only those of skills that the model may have. Directly on the computer each session gets a copy in the folder of the app.
 - **Every version is kept**, with who wrote it, and you can put an older one back.
 
-Agents record their instructions at the start of a conversation and use those again when it goes on. A session that is under way therefore gets a changed note with your next message. It gets only the lines that changed, because what is said stays in the conversation and is sent again with each step. If the app does not know any more what the agent has, the agent gets all of it.
+Agents record their instructions at the start of a conversation and use those again when it goes on. A session that is under way therefore gets a changed note with your next message. It gets only the lines that changed, because what is said stays in the conversation and is sent again with each step. If the app does not know any more what the agent has, the agent gets all of it. That is also so after a summary, and when a message did not reach the agent.
 
 The limits: 16 KB for instructions and memory, 64 KB for a skill, 60 notes of a kind for each folder. A skill has at most 30 text files, of 256 KB together. Still to do: deciding about a changed file on the phone.
 

@@ -81,6 +81,7 @@ func (a *App) interrupt(session string, only ...string) {
 	a.deskTurn(session, true) // also with names: who presses Stop wants the mouse to rest
 	if len(only) > 0 {
 		for _, id := range a.opt.Agent.Interrupt(session, only...) {
+			a.untold(session)
 			a.settle(session, id)
 			a.record(session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})
 		}

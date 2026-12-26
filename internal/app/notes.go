@@ -83,6 +83,9 @@ func (a *App) withNotes(ctx context.Context, c wire.Command, job *agent.Job) (te
 	if role := roleNote(c.Role); role != "" {
 		job.Notes = role + "\n\n" + job.Notes
 	}
+	if c.Type == wire.Compact { // its text is for the summary, so news in it would be lost
+		return text, func() {}, nil
+	}
 	now := hashOf(job.Notes)
 	if had := a.works.get(c.Session).Told[c.Account]; c.Agent != "" && had != now {
 		text = notes.News(a.toldText(had), job.Notes) + text
@@ -97,6 +100,15 @@ func (a *App) withNotes(ctx context.Context, c wire.Command, job *agent.Job) (te
 		})
 		a.keepTold(now, job.Notes)
 	}, nil
+}
+
+// untold forgets what the agent of a session knows, because a summary took the
+// place of it or a message with news did not reach the agent. With its next
+// message it gets all of its notes again.
+func (a *App) untold(session string) {
+	if len(a.works.get(session).Told) > 0 {
+		a.works.change(session, func(w *work) { w.Told = nil })
+	}
 }
 
 func hashOf(text string) string {
