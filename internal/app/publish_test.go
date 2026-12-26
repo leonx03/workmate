@@ -20,9 +20,9 @@ import (
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-// madeUp stands in for GitHub: the repositories are in a folder, and the rest is
+// madeUpGitHub stands in for GitHub: the repositories are in a folder, and the rest is
 // answered here, without a port.
-type madeUp struct {
+type madeUpGitHub struct {
 	t      *testing.T
 	web    string
 	public map[string]bool
@@ -32,7 +32,7 @@ type madeUp struct {
 	before func(what string) // sees each question first
 }
 
-func (m *madeUp) RoundTrip(r *http.Request) (*http.Response, error) {
+func (m *madeUpGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 	what := r.Method + " " + r.URL.Path
 	if m.before != nil {
 		m.before(what)
@@ -80,8 +80,8 @@ func (m *madeUp) RoundTrip(r *http.Request) (*http.Response, error) {
 	return answer(500, nil)
 }
 
-func withMadeUp(t *testing.T, a *App, home string, names ...string) *madeUp {
-	m := &madeUp{t: t, web: withGitHub(t, a, home, names...), public: map[string]bool{}}
+func withMadeUp(t *testing.T, a *App, home string, names ...string) *madeUpGitHub {
+	m := &madeUpGitHub{t: t, web: withGitHub(t, a, home, names...), public: map[string]bool{}}
 	a.opt.GitHub = &github.Client{Web: a.opt.GitHub.Web, URL: "https://github.example", Token: func(context.Context) (string, error) { return "made-up", nil }}
 	old := http.DefaultClient.Transport
 	http.DefaultClient.Transport = m
@@ -89,7 +89,7 @@ func withMadeUp(t *testing.T, a *App, home string, names ...string) *madeUp {
 	return m
 }
 
-func (m *madeUp) holds(repo string) string {
+func (m *madeUpGitHub) holds(repo string) string {
 	m.t.Helper()
 	dir := filepath.Join(m.web, repo+".git")
 	if !there(dir) {
@@ -364,14 +364,14 @@ func TestCreateFromARepository(t *testing.T) {
 // same again brings it to its end.
 func TestEachBreakLeavesAClosedFolder(t *testing.T) {
 	for name, x := range map[string]struct {
-		breaks func(m *madeUp, dir string) (mend func())
+		breaks func(m *madeUpGitHub, dir string) (mend func())
 		unsent bool // the repository is there
 	}{
-		"the connection, before the repository": {func(m *madeUp, dir string) func() {
+		"the connection, before the repository": {func(m *madeUpGitHub, dir string) func() {
 			m.before = func(what string) { m.off = strings.HasPrefix(what, "POST") }
 			return func() { m.before = nil; m.off = false }
 		}, false},
-		"the answer to making it does not arrive": {func(m *madeUp, dir string) func() {
+		"the answer to making it does not arrive": {func(m *madeUpGitHub, dir string) func() {
 			m.before = func(what string) {
 				if m.off = strings.HasPrefix(what, "POST"); m.off {
 					gitIn(m.t, folder(m.t, m.web, "me/recipes.git"), "init", "-q", "--bare", "-b", "main")
@@ -379,8 +379,8 @@ func TestEachBreakLeavesAClosedFolder(t *testing.T) {
 			}
 			return func() { m.before = nil; m.off = false }
 		}, false},
-		"GitHub refuses": {func(m *madeUp, dir string) func() { m.refuse = 403; return func() { m.refuse = 0 } }, false},
-		"the address cannot be written": {func(m *madeUp, dir string) func() {
+		"GitHub refuses": {func(m *madeUpGitHub, dir string) func() { m.refuse = 403; return func() { m.refuse = 0 } }, false},
+		"the address cannot be written": {func(m *madeUpGitHub, dir string) func() {
 			lock := filepath.Join(dir, ".git", "config.lock")
 			m.before = func(what string) {
 				if strings.HasPrefix(what, "POST") {
@@ -389,7 +389,7 @@ func TestEachBreakLeavesAClosedFolder(t *testing.T) {
 			}
 			return func() { m.before = nil; os.Remove(lock) }
 		}, false},
-		"the sending": {func(m *madeUp, dir string) func() {
+		"the sending": {func(m *madeUpGitHub, dir string) func() {
 			// The repository is away when git comes with the commits.
 			from, to := filepath.Join(m.web, "me/recipes.git", "HEAD"), filepath.Join(m.web, "away")
 			old := http.DefaultClient.Transport
@@ -404,7 +404,7 @@ func TestEachBreakLeavesAClosedFolder(t *testing.T) {
 			})
 			return func() { http.DefaultClient.Transport = old; os.Rename(to, from) }
 		}, true},
-		"the last step": {func(m *madeUp, dir string) func() { return func() {} }, true},
+		"the last step": {func(m *madeUpGitHub, dir string) func() { return func() {} }, true},
 	} {
 		for _, withGit := range []bool{false, true} {
 			t.Run(name+map[bool]string{true: ", with git"}[withGit], func(t *testing.T) {
@@ -531,9 +531,14 @@ func TestFoldersThatGetNoRepository(t *testing.T) {
 	}
 	loose := folder(t, root, "loose")
 	gitIn(t, folder(t, loose, "one"), "init", "-q")
-	for _, p := range []string{root, loose, folder(t, dir, "deeper"), filepath.Join(root, "copy"), holder, home, filepath.Join(root, "gone")} {
-		if _, err := a.WouldGo(t.Context(), p, ""); err == nil {
-			t.Errorf("%s can be sent", p)
+	signIns := folder(t, root, "sign-ins")
+	a.keep(func(c *Config) { c.Accounts[0].Dir = folder(t, signIns, "claude") })
+	for p, why := range map[string]string{
+		root: "your work folder", loose: "holds repositories", holder: "holds repositories", signIns: "holds sign-ins", home: "", filepath.Join(root, "gone"): "",
+		folder(t, dir, "deeper"): "part of the repository", filepath.Join(root, "copy"): "copy of a repository",
+	} {
+		if _, err := a.WouldGo(t.Context(), p, ""); err == nil || !strings.Contains(err.Error(), why) {
+			t.Errorf("%s: %v", p, err)
 		}
 	}
 	if len(m.made) > 0 {
