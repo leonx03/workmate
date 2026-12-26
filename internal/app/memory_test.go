@@ -23,10 +23,13 @@ import (
 
 // With this set, the test program is an agent: it answers each message, but
 // at "hog" it takes a lot of memory and says nothing more. If it names a file,
-// that gets what the agent hears.
+// that gets what the agent hears. Under the name docker or wsl it is that one.
 const actsAsAgent = "WORKMATE_TEST_AGENT"
 
 func TestMain(m *testing.M) {
+	if name := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe"); name == "docker" || name == "wsl" {
+		os.Exit(actsAsDocker(name, filepath.Dir(os.Args[0]), os.Args[1:]))
+	}
 	if port := os.Getenv("WORKMATE_TEST_SERVER"); port != "" {
 		modelServer(port)
 		return

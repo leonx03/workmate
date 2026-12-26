@@ -17,9 +17,8 @@ import (
 // another one than this computer: on Windows it is a virtual machine. The name
 // of a running sandbox is needed for Docker Desktop, and may be empty.
 func (e *Engine) Room(ctx context.Context, name string) (m mem.Room, other bool, err error) {
-	e.mu.Lock()
-	path := slices.Clone(e.path)
-	e.mu.Unlock()
+	path, _ := e.known()
+	path = slices.Clone(path)
 	if runtime.GOOS == "linux" || path == nil {
 		return m, false, nil
 	}

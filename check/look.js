@@ -220,6 +220,19 @@ const unfold = name => p => p.locator('.pg summary', {hasText: name}).first().cl
 const to = text => p => p.getByText(text).first().evaluate(e => e.scrollIntoView({block: 'center'}));
 const account = name => p => p.locator('.it', {has: p.locator('b', {hasText: name})}).first().evaluate(e => e.scrollIntoView({block: 'center'}));
 const signing = x => d => { d.app.sandbox.signing = x };
+// The block of the sandbox in Settings: open or not, and what it says and offers.
+const boxCard = p => p.locator('.pg details', {has: p.locator('summary', {hasText: /^Sandbox/})}).last();
+const boxSays = (open, says = [], not = [], act) => async p => {
+  const card = boxCard(p); await card.waitFor(); await act?.(p);
+  if (await card.evaluate(e => e.open) !== open) throw new Error(open ? 'it does not open by itself' : 'it opens by itself');
+  if (!open) await card.locator('summary').click();
+  for (const text of says) await card.getByText(text).first().waitFor();
+  for (const text of not) if (await card.getByText(text).filter({visible: true}).count()) throw new Error('it says: ' + text);
+  await p.evaluate(() => openSettings()); // news draws it again
+  if (!await boxCard(p).evaluate(e => e.open)) throw new Error('drawn again it is folded');
+  await boxCard(p).evaluate(e => e.scrollIntoView());
+};
+const sandboxed = x => d => { d.app.sandbox = {signing: {}, ...x} };
 const runs = (state, problem, changed) => d => {
   for (const list of [d.app.accounts, d.state.computers[0].accounts]) Object.assign(list.find(a => a.id === 'a4'), {runs: state, problem, ...(state === 'off' && problem && {models: [], signedIn: false})});
   d.app.starts = {a4: {file: 'D:\\models\\a-folder-with-a-really-long-name-for-a-model\\start-the-large-model-with-everything-it-needs.ps1', args: '-Size large', changed: !!changed}};
@@ -410,7 +423,7 @@ const spot = (want, says = [], not = [], act) => async p => {
 const ticks = async p => { await box(p).click(); if (!await box(p).evaluate(e => e === document.activeElement)) throw new Error('the focus is lost') };
 const old = async p => { await p.evaluate(() => { localStorage.setItem('place', '"sandbox"') }); await p.reload(); await box(p).waitFor() };
 const drawn = async p => { await p.evaluate(() => { document.activeElement.blur(); draw() }) }; // news draws the page again
-const NONE = 'Working directly on the computer is not allowed here.', VPNNOT = 'Not through the VPN: that only works in the sandbox.', VPNIN = 'What its commands do on the internet goes through the VPN.', USUAL = ['VPN', 'sign in for the sandbox', 'begin in the sandbox'];
+const NONE = 'Working directly on the computer is not allowed here.', VPNNOT = 'Not through the VPN: that only works in the sandbox.', VPNIN = 'What its commands do on the internet goes through the VPN.', ONLYVPN = 'Only for sessions in the sandbox. Sessions directly on the computer use your ordinary connection.', USUAL = ['VPN', 'sign in for the sandbox', 'begin in the sandbox'];
 const all = d => d.app.folders, boxed = (i, ...more) => d => { boxedOnly(all(d)[i]); for (const f of more) f(d) };
 const unboxed = i => d => { const f = all(d)[i]; f.sandbox = false; f.direct = true; f.set = {'': ['place', 'direct']} };
 const vpn = d => { d.state.computers[0].vpn = true };
@@ -1263,6 +1276,13 @@ const states = {
   'new-place-start-gone': {at: newIn(shop), data: d => { starts({...own, place: 'sandbox'})(d); unboxed(1)(d) }, act: async p => { await spot('none', ['The sandbox is not allowed here.', 'New sessions in this folder begin in the sandbox.', 'not in the sandbox'])(p); await press('Work directly this time')(p); await spot('direct')(p) }},
   'new-place-no-sandbox': {at: newIn(shop), data: unboxed(1), act: spot('direct', ['Not here: this folder has a rule of its own.'])},
   'new-place-no-sign-in': {at: newIn(shop), pick: {account: 'a2', model: 'm1', effort: 'high'}, act: spot('sandbox', ['This account still has to sign in for the sandbox'], [], ticks)},
+  // Only the window of that computer knows whether the sandbox is there.
+  'new-place-never-made': {at: newIn(shop), data: sandboxed({made: false}), act: async p => { await spot('direct', [], ['has to be made'])(p); await ticks(p); if (await p.getByText('The sandbox still has to be made.').count() !== +await p.evaluate(() => APP)) throw new Error('whether it has to be made') }},
+  'new-place-no-docker': {at: newIn(shop), on: 'window', data: sandboxed({made: true, noDocker: true, problem: 'the sandbox needs Docker, which does not answer on this computer'}), act: spot('sandbox', ['Docker did not answer the last time'], ['has to be made'], ticks)},
+  'new-place-making': {at: newIn(shop), on: 'window', data: sandboxed({made: false, busy: true}), act: spot('sandbox', ['The sandbox is being made.'], ['has to be made'], ticks)},
+  'new-place-not-made': {at: newIn(shop), on: 'window', data: sandboxed({made: false, problem: 'the sandbox could not be built: no space left'}), act: spot('sandbox', ['could not be made the last time'], ['Docker'], ticks)},
+  // It was made since this window asked for the last time.
+  'new-place-made-since': {at: newIn(shop), on: 'window', data: sandboxed({made: true}), act: async p => { await p.evaluate(() => { app.sandbox = {made: false, signing: {}}; go('settings') }); await p.evaluate(at => go(at), newIn(shop)); await spot('sandbox', [], ['has to be made'], ticks)(p) }},
   'new-place-vpn': {at: newIn(shop), data: vpn, act: spot('direct', [VPNNOT], [VPNIN])},
   'new-place-vpn-sandbox': {at: newIn(shop), data: vpn, act: spot('sandbox', [VPNIN], [VPNNOT], ticks)},
   'new-place-vpn-off': {at: newIn(shop), data: d => { vpn(d); all(d)[1].noVpn = true }, act: async p => { await spot('direct', [], ['VPN'])(p); await ticks(p); if (await p.getByText(VPNIN).count()) throw new Error('it says so of a folder without it') }},
@@ -1405,7 +1425,7 @@ const states = {
     await list.selectOption('Automatic'); await is(device, 'automatic again'); await list.selectOption(other[device]);
     await p.evaluate(() => document.activeElement.blur()); await to('Light or dark')(p);
   }},
-  'mode-auto': {at: 'settings', on: 'window', both: true, data: chooses('auto', true), act: asked([], [])},
+  'mode-auto': {at: 'settings', on: 'window', both: true, data: chooses('auto', true), act: async p => { await p.getByText('Directly on this computer. The sandbox is only for a session for which you choose it.').waitFor(); await asked([], [])(p) }},
   'mode-ask': {at: 'settings', on: 'window', data: chooses('ask', true, null, boxedOnly), act: asked(['there is no wall'], [['Go on by themselves', '/app/mode {"mode":"auto"}'], ['Only in the sandbox', '/app/mode {"mode":"sandbox"}']])},
   'mode-sandbox': {at: 'settings', on: 'window', data: chooses('sandbox', true, null, onlyPersonal)},
   'mode-sandbox-folder': {at: 'settings', on: 'window', data: chooses('sandbox', true), act: async p => { await unfold('webshop')(p); await to('That is chosen on top of Settings')(p) }},
@@ -1435,9 +1455,9 @@ const states = {
   'settings-folder': {at: 'settings', act: unfold('webshop')},
   'settings-models': {at: 'settings', on: 'window', act: async p => { await unfold('webshop')(p); await p.locator('summary:visible', {hasText: 'Per model'}).nth(1).click(); await p.locator('summary:visible', {hasText: 'Per model'}).nth(1).evaluate(e => e.scrollIntoView()) }},
   'settings-models-phone': {at: 'settings', on: 'phone', act: async p => { await unfold('webshop')(p); await p.locator('summary:visible', {hasText: 'Per model'}).nth(1).click(); await p.locator('summary:visible', {hasText: 'Per model'}).nth(1).evaluate(e => e.scrollIntoView()) }},
-  'settings-vpn': {at: 'settings', on: 'window', data: d => { d.app.vpn = {name: 'a-made-up-place.conf', ready: true} }, act: to('VPN')},
-  'settings-vpn-problem': {at: 'settings', on: 'window', data: d => { d.app.vpn = {name: 'a-made-up-place.conf', all: true, problem: 'The VPN does not connect. Choose the file again, or a new one from your provider.'} }, act: to('VPN')},
-  'settings-vpn-empty': {at: 'settings', on: 'window', act: to('VPN')},
+  'settings-vpn': {at: 'settings', on: 'window', data: d => { d.app.vpn = {name: 'a-made-up-place.conf', ready: true} }, act: boxSays(false, [ONLYVPN, 'connected'])},
+  'settings-vpn-problem': {at: 'settings', on: 'window', data: d => { d.app.vpn = {name: 'a-made-up-place.conf', all: true, problem: 'The VPN does not connect. Choose the file again, or a new one from your provider.'} }, act: boxSays(true, [ONLYVPN, 'VPN does not work'])},
+  'settings-vpn-empty': {at: 'settings', on: 'window', act: boxSays(false, [ONLYVPN, 'Not set.'])},
   'new-asks-first': {at: 'new/' + encodeURIComponent(shop), data: d => { const w = d.state.computers[0].rights[1].who; for (const id of ['a1', 'a2']) w[id] = {...w[id], use: 'ask'} }},
   'session-asks-to-start': {at: 's/s1', talk: asks({tool: 'Start', text: 'ChatGPT with GPT-A', detail: 'ChatGPT with GPT-A wants to work in:\n\n' + shop + '\n\nIt can then read this folder and all that is below it, and its provider sees what it reads. Yes counts for this session.', why: 'This computer is set to ask first'})},
   'settings-auto': {at: 'settings', on: 'window', data: d => { d.app.folders[1].direct = true; d.app.folders[1].always = {a1: ['auto', 'run git fetch']} }, act: async p => { await unfold('webshop')(p); await p.locator('button:visible', {hasText: 'Auto mode'}).first().evaluate(e => e.scrollIntoView()) }},
@@ -1490,17 +1510,35 @@ const states = {
   'settings-deleted': {at: 'settings', on: 'window', data: d => { d.deleted = [{id: 'x1', path: deep, at: NOW - 3 * MIN}, {id: 'x2', path: root + '\\school', at: NOW - 9000 * MIN}] }, act: async p => { await unfold('Deleted folders')(p); await p.getByText('Remove for good').first().waitFor(); await to('Deleted folders')(p) }},
   'settings-deleted-none': {at: 'settings', on: 'window', act: async p => { await unfold('Deleted folders')(p); await p.getByText('waits here until').waitFor(); await to('Deleted folders')(p) }},
   'settings-changes': {at: 'settings', on: 'window', act: async p => { await unfold('Changes of the setup')(p); await p.getByText('Put back').first().waitFor(); await to('Put back')(p) }},
-  'settings-sandbox-busy': {at: 'settings', on: 'window', data: d => { d.app.sandbox = {busy: true} }},
-  'settings-sandbox-problem': {at: 'settings', on: 'window', data: d => { d.app.sandbox = {problem: 'Docker does not answer. Start Docker Desktop, or install it from its own site, and try again.'} }},
+  'settings-sandbox-folded': {at: 'settings', on: 'window', data: sandboxed({made: false}), act: async p => {
+    if (await boxCard(p).evaluate(e => e.open)) throw new Error('it opens by itself');
+    if (await p.getByText('Sign in for the sandbox').filter({visible: true}).count()) throw new Error('an account asks to sign in for it');
+    await boxCard(p).evaluate(e => e.scrollIntoView({block: 'center'}));
+  }},
+  'settings-sandbox-never': {at: 'settings', on: 'window', both: true, data: sandboxed({made: false}), act: boxSays(false, ['Sandbox: an option for a session', 'not made yet', 'Needs Docker. It is made when a session first uses it, and that takes some minutes.', 'Make it now', 'Signed in for the sandbox.', 'Sign in for the sandbox'], ['own server'])},
+  'settings-sandbox-narrow': {at: 'settings', on: 'window', width: 360, data: d => { sandboxed({made: false})(d); d.app.vpn = {name: 'a-made-up-place.conf', ready: true} }, act: boxSays(false)},
+  'settings-sandbox-made': {at: 'settings', on: 'window', data: sandboxed({made: true, ready: false}), act: boxSays(false, ['Ready. Needs Docker.'], ['Make it now'])},
+  'settings-sandbox-busy': {at: 'settings', on: 'window', data: sandboxed({made: false, busy: true}), act: boxSays(true, ['Is being made.', 'once that is made'], ['Make it now', 'signs in once more'])},
+  // Who folds it while it is being made, finds it folded until something else calls.
+  'settings-sandbox-busy-folded': {at: 'settings', on: 'window', data: sandboxed({made: false, busy: true}), act: async p => {
+    const open = () => boxCard(p).evaluate(e => e.open);
+    await boxCard(p).locator('summary').click(); await p.evaluate(() => openSettings()); if (await open()) throw new Error('drawn again it opens');
+    await p.evaluate(() => { Object.assign(app.sandbox, {busy: false, problem: 'the sandbox could not be built'}); openSettings() }); if (!await open()) throw new Error('what goes wrong stays folded');
+    await boxCard(p).locator('summary').click(); await boxCard(p).evaluate(e => e.scrollIntoView({block: 'center'}));
+  }},
+  'settings-sandbox-problem': {at: 'settings', on: 'window', data: sandboxed({made: false, noDocker: true, problem: 'the sandbox needs Docker, which does not answer on this computer'}), act: boxSays(true, ['not ready', 'Start Docker or install it', 'Try again'], ['Make it now'])},
+  'settings-sandbox-problem-long': {at: 'settings', on: 'window', data: sandboxed({made: false, problem: 'the sandbox could not be built: ' + 'ERROR: failed to solve: process "/bin/sh -c npm install --global a-package-with-a-long-name" did not complete successfully. '.repeat(4)}), act: boxSays(true)},
+  // Where every session is in the sandbox, it is no option, and who did not sign in there can do nothing.
+  'settings-sandbox-only': {at: 'settings', on: 'window', data: chooses('sandbox', true), act: boxSays(true, ['Sign in for the sandbox'], ['an option'])},
   'settings-accounts': {at: 'settings', act: account('agents')},
   'settings-signing-paste': {at: 'settings', on: 'window', data: signing({a2: {paste: true}}), act: async p => {
     // Drawn again, the page keeps its place and what was typed.
-    await p.getByLabel('Code from the page').fill('a-made-up'); await account('agents')(p);
+    await p.getByLabel('Code from the page').fill('a-made-up'); await boxCard(p).evaluate(e => e.scrollIntoView());
     if (!await p.evaluate(() => { const at = document.querySelector('.pg').scrollTop; openSettings(); return at > 0 && document.querySelector('.pg').scrollTop === at && document.querySelector('.step input').value === 'a-made-up' })) throw new Error('drawn again, the page lost its place or what was typed');
   }},
-  'settings-signing-sent': {at: 'settings', on: 'window', data: signing({a2: {paste: true}}), act: async p => { await p.getByLabel('Code from the page').fill('a-made-up-code'); await press('Continue')(p); await to('Checking the code')(p) }},
-  'settings-signing-code': {at: 'settings', on: 'window', data: signing({a3: {code: 'ABCD-EFGHI'}}), act: account('ChatGPT')},
-  'settings-signing-problem': {at: 'settings', on: 'window', data: signing({a2: {paste: true, problem: 'The sign-in did not finish. OAuth error: the code is not valid or it was used before'}}), act: account('agents')},
+  'settings-signing-sent': {at: 'settings', on: 'window', data: signing({a2: {paste: true}}), act: async p => { await p.getByLabel('Code from the page').fill('a-made-up-code'); await press('Continue')(p); await to('Checking the code')(p); if (!await boxCard(p).evaluate(e => e.open)) throw new Error('it is folded') }},
+  'settings-signing-code': {at: 'settings', on: 'window', data: signing({a3: {code: 'ABCD-EFGHI'}}), act: boxSays(true, ['signing in', 'Type this code'])},
+  'settings-signing-problem': {at: 'settings', on: 'window', data: signing({a2: {paste: true, problem: 'The sign-in did not finish. OAuth error: the code is not valid or it was used before'}}), act: boxSays(true, ['sign-in went wrong', 'Try again'])},
   'settings-signed-out': {at: 'settings', data: d => { for (const a of [d.app.accounts[1], d.state.computers[0].accounts[1]]) Object.assign(a, {signedIn: false, models: [], limits: [], problem: 'The sign-in of this account ended. Sign in again.'}) }, act: account('agents')},
   'settings-own-models': {at: 'settings', on: 'window', act: async p => { await p.getByRole('combobox', {name: 'Kind of account'}).selectOption('own'); await to('Add an account')(p) }},
   'settings-model-off': {at: 'settings', data: runs('off'), act: account('own server')},

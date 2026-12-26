@@ -426,9 +426,7 @@ func (a *App) put(by, session string, next setup, text []string) error {
 		a.tellMissing(context.Background(), false)
 	}()
 	a.repos.pending.Go(func() { a.getRepos(context.Background()) })
-	if slices.ContainsFunc(now, func(f wire.Folder) bool { return f.Sandbox }) {
-		go a.prepareSandbox()
-	}
+	a.readyAhead()
 	return nil
 }
 

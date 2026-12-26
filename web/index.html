@@ -1915,8 +1915,17 @@ function spotOf(c, path, account) {
   }
   const pool = accounts(allowedIn(c, path)).filter(a => account.startsWith('auto:') ? a.kind === account.slice(5) : a.id === account);
   return {place: want, no, lines: want === 'direct' ? [vpn && line('Not through the VPN: that only works in the sandbox.', 'sm')] : [
-    starts && line(starts + `You chose that in the settings of ${begin.from === folderName(c, path) ? 'the folder' : begin.from}.`), vpn && line('What its commands do on the internet goes through the VPN.'),
-    pool.length && !pool.some(a => a.sandbox) && line('This account still has to sign in for the sandbox: on that computer, in Settings.', 'bad sm')]};
+    starts && line(starts + `You chose that in the settings of ${begin.from === folderName(c, path) ? 'the folder' : begin.from}.`), here && sandboxAhead(line), vpn && line('What its commands do on the internet goes through the VPN.'),
+    pool.length && !pool.some(a => a.sandbox) && line('This account still has to sign in for the sandbox: on that computer, in Settings, under Sandbox.', 'bad sm')]};
+}
+// sandboxAhead says what the first message for the sandbox meets, as far as this
+// computer knows that without looking for Docker.
+function sandboxAhead(line) {
+  const s = app?.sandbox || {};
+  return s.busy ? line('The sandbox is being made. The session begins once that is ready.')
+    : s.noDocker ? line('Docker did not answer the last time, and the sandbox needs it. Start Docker first. The session looks for it again.', 'bad sm')
+    : s.problem ? line('The sandbox could not be made the last time. The session tries it again. Settings says what went wrong.', 'bad sm')
+    : s.made === false && line('The sandbox still has to be made. The first message waits for that, some minutes.');
 }
 // spotBox is that on the page: one box, normally off, and what there is to say.
 function spotBox(at, account, changed) {
@@ -1932,6 +1941,7 @@ function spotBox(at, account, changed) {
       s.other ? el('button', {class: 'b', onclick: () => take(s.other)}, s.other === 'sandbox' ? 'Use the sandbox this time' : 'Work directly this time') : '', s.open ? el('button', {class: 'b', onclick: s.open[1]}, s.open[0]) : '')) : '');
     changed();
   };
+  if (APP) askApp().then(() => box.isConnected && box.show()); // the sandbox can be made since this window asked
   return box;
 }
 function openNew() {
@@ -2197,13 +2207,14 @@ function folderCard(f, list, change, all, nested, page, c) {
 }
 // vpnCard is about the VPN of this computer, and says what goes through it.
 function vpnCard(act) {
-  const v = app.vpn, pick = text => el('button', {class: v ? 'b' : 'b main', onclick: act('/app/vpn/pick')}, text);
-  if (!v) return el('div', {class: 'it'}, el('div', {}, el('b', {}, 'VPN'), el('div', {class: 'dim sm'}, 'Not set. Choose the WireGuard file that your VPN provider gives you. Commands in the sandbox then only reach the internet through it.')), el('div', {class: 'ops'}, pick('Choose file')));
+  const v = app.vpn, pick = text => el('button', {class: 'b', onclick: act('/app/vpn/pick')}, text);
+  const only = el('div', {class: 'dim sm'}, 'Only for sessions in the sandbox. Sessions directly on the computer use your ordinary connection.');
+  if (!v) return el('div', {class: 'it'}, el('div', {}, el('b', {}, 'VPN'), only, el('div', {class: 'dim sm'}, 'Not set. Choose the WireGuard file that your VPN provider gives you.')), el('div', {class: 'ops'}, pick('Choose file')));
   const all = el('button', {class: 'b', 'aria-pressed': String(v.all), onclick: act('/app/vpn', () => ({all: !v.all}))}, 'Also Claude and ChatGPT themselves');
   return el('div', {class: 'it'}, el('div', {}, el('b', {}, 'VPN'),
-    v.problem ? el('div', {class: 'bad sm'}, v.problem) : el('div', {class: 'dim sm'}, `${v.name} · ${v.busy ? 'connecting' : v.ready ? 'connected' : 'connects when it is needed'}`),
+    v.problem ? el('div', {class: 'bad sm'}, v.problem) : el('div', {class: 'dim sm'}, `${v.name} · ${v.busy ? 'connecting' : v.ready ? 'connected' : 'connects when it is needed'}`), only,
     el('div', {class: 'dim sm'}, 'Through the VPN: what commands in the sandbox do on the internet. If the VPN is down, they have no internet.'),
-    el('div', {class: 'dim sm'}, `${v.all ? 'Also through it: the talk with Claude and ChatGPT. They see changing, shared addresses.' : 'Not through it: the talk with Claude and ChatGPT.'} Never through it: your own models, pushing and GitHub, and work directly on the computer.`)),
+    el('div', {class: 'dim sm'}, `${v.all ? 'Also through it: the talk with Claude and ChatGPT. They see changing, shared addresses.' : 'Not through it: the talk with Claude and ChatGPT.'} Never through it: your own models, pushing and GitHub.`)),
     el('div', {class: 'ops'}, all, v.problem ? el('button', {class: 'b', onclick: act('/app/vpn/connect')}, 'Try again') : '', pick('Another file'), el('button', {class: 'b', onclick: e => confirm('Remove the VPN? Sandboxes then use your ordinary connection.') && act('/app/vpn', null, 'DELETE')(e)}, 'Remove')));
 }
 // withGitHub says what a folder is linked to at GitHub, with only what is
@@ -2309,9 +2320,26 @@ function chooser(f, change, ...more) {
   show();
   return el('div', {class: 'repos'}, el('div', {class: 'dim sm'}, 'It comes in a folder of its own in this one. The files that are here stay as they are, and do not go to GitHub.' + (f.local ? ' The folder itself is linked again too, so other work in it can go to GitHub as its rules allow.' : '')), text, found, el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { choosing = null; redraw() }}, 'Cancel')));
 }
-function sandboxLine() {
-  const s = app.sandbox || {};
-  return s.problem ? el('div', {class: 'bad sm'}, s.problem) : el('div', {class: 'dim sm'}, s.busy ? 'Is being made. The first time that takes some minutes.' : s.ready ? 'Ready. Commands in it only see the copy of their session.' : 'Is made when a folder needs it.');
+// sandboxCard is about the sandbox of this computer, with the sign-in of each
+// account there and the VPN. It is folded, because the sandbox is an option, and
+// opens by itself while something in it is busy or went wrong.
+let shut = ''; // what was so when a person folded it anyway
+function sandboxCard(act) {
+  const s = app.sandbox || {}, v = app.vpn, signs = Object.entries(s.signing || {}), all = app.mode === 'sandbox', there = s.ready || s.made;
+  const rows = app.accounts.filter(a => a.kind !== 'own' && (s.signing?.[a.id] || app.folders.some(f => f.sandbox && (useOf(f, a.id, '') !== 'no' || a.models?.some(m => useOf(f, a.id, realOf(m)) !== 'no')))));
+  // Where every session works there, an account that did not sign in for it can do nothing.
+  const calls = [s.busy && 'busy', s.problem, v?.problem, ...signs.map(([id, x]) => id + (x.problem || '')), ...all ? rows.filter(a => a.signedIn && !a.sandbox).map(a => a.id) : []].filter(Boolean).join('\n');
+  const how = s.busy ? 'being made' : s.problem ? 'not ready' : signs.length ? signs.some(([, x]) => x.problem) ? 'sign-in went wrong' : 'signing in' : there ? 'ready' : 'not made yet';
+  const make = text => el('button', {class: 'b', onclick: act('/app/sandbox')}, text);
+  const d = el('details', {class: 'box'}, el('summary', {onclick: () => { if (d.open) { shut = calls; unfolded.delete('sandbox') } else unfolded.add('sandbox') }}, el('b', {}, all ? 'Sandbox' : 'Sandbox: an option for a session'), el('span', {class: 'dim sm'}, [how, v && (v.problem ? 'VPN does not work' : 'VPN')].filter(Boolean).join(' · '))),
+    el('div', {class: 'in'},
+      el('div', {class: 'it'}, el('div', {}, el('b', {}, 'On this computer'), s.problem ? el('div', {class: 'bad sm'}, s.noDocker ? 'The sandbox needs Docker, and that does not answer on this computer. Start Docker or install it, and try again.' : s.problem[0].toUpperCase() + s.problem.slice(1)) : el('div', {class: 'dim sm'}, s.busy ? 'Is being made. That takes some minutes. You can go on meanwhile.' : there ? 'Ready. Needs Docker. Commands in it only see the copy of their session.' : 'Needs Docker. It is made when a session first uses it, and that takes some minutes.')),
+        s.busy || there && !s.problem ? '' : make(s.problem ? 'Try again' : 'Make it now')),
+      ...rows.map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), a.sandbox && !s.signing?.[a.id] ? el('div', {class: 'dim sm'}, 'Signed in for the sandbox.') : a.signedIn || s.signing?.[a.id] ? '' : el('div', {class: 'dim sm'}, 'Sign in to the account itself first, under This computer.')), sandboxStep(a))),
+      vpnCard(act)));
+  if (calls && calls !== shut) unfolded.add('sandbox'); // and it stays so once that is over
+  d.open = unfolded.has('sandbox');
+  return d;
 }
 // startStep is where a person chooses what starts an own server. Only here: it
 // runs with all their rights.
@@ -2332,13 +2360,14 @@ function startStep(a) {
 // sandboxStep shows what an account still has to do before it can work in the
 // sandbox: begin, use the page that opened, wait, or begin again.
 const pasted = new Map; // the code that was typed, and whether it is sent, by account
-function sandboxStep(a, act) {
+function sandboxStep(a) {
   const s = app.sandbox?.signing?.[a.id];
-  if (!s && (a.kind === 'own' || !a.signedIn || a.sandbox || !app.folders?.some(f => f.sandbox && (useOf(f, a.id, '') !== 'no' || a.models?.some(m => useOf(f, a.id, realOf(m)) !== 'no'))))) { pasted.delete(a.id); return '' }
+  if (!s && (!a.signedIn || a.sandbox)) { pasted.delete(a.id); return '' }
   if (s?.problem) pasted.delete(a.id);
   const now = pasted.get(a.id) || {text: ''};
   const begin = (text, main) => el('button', {class: main ? 'b main' : 'b', onclick: e => { pasted.delete(a.id); act(`/app/accounts/${a.id}/sandbox`)(e) }}, text);
   const step = (...kids) => el('div', {class: 'step'}, ...kids), ops = (...kids) => el('div', {class: 'ops'}, ...kids);
+  if (!s && app.sandbox?.busy) return el('div', {class: 'dim sm'}, 'It can sign in for the sandbox once that is made.');
   if (!s) return step(el('div', {}, 'To work in the sandbox, this account signs in once more.'), ops(begin('Sign in for the sandbox')));
   if (s.problem) return step(el('div', {class: 'bad'}, s.problem), ops(begin('Try again', true)));
   if (now.sent) return step(el('div', {class: 'st running'}, 'Checking the code…'), ops(begin('Start again')));
@@ -2631,7 +2660,7 @@ function sharedFiles() {
   return [el('h1', {}, 'Shared files'), el('p', {class: 'dim sm'}, 'Loose files for the sessions in a folder. They are on the server, not in the folder itself.'), ...out];
 }
 // ---- How agents work on this computer ----
-const MODES = [['auto', 'Go on by themselves', 'In the sandbox and directly on this computer, also for sessions on your other computers. You get a question only when a session wants to leave the sandbox, when a folder has a rule of its own, before a release to production, and before it deletes work that exists nowhere else.'],
+const MODES = [['auto', 'Go on by themselves', 'Directly on this computer. The sandbox is only for a session for which you choose it. Sessions on your other computers also go on here. You get a question only when a session wants to leave the sandbox, when a folder has a rule of its own, before a release to production, and before it deletes work that exists nowhere else.'],
   ['ask', 'Ask first', 'Sessions work in the sandbox. Starting with an account, the internet, pushing and each command outside the sandbox ask.'],
   ['sandbox', 'Only in the sandbox', 'Sessions go on by themselves in the sandbox and cannot leave it. A release still asks.']];
 const aroundIt = f => app.folders.filter(x => x !== f && holds(x.path, f.path)).sort((a, b) => b.path.length - a.path.length);
@@ -2698,13 +2727,12 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
       ...app.folders.map(f => folderCard(f, app.accounts, change, true, nestedIn(app.folders, f), false, computer(me.id))),
       root ? el('div', {class: 'it add'}, el('div', {}, el('b', {}, 'Own rules for a folder'), el('div', {class: 'dim sm'}, 'They begin as those of the folder around it. After that you change them here.'), free.length ? which : ''),
           free.length ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: e => change(which.value, '', 'link', 'yes')(e)}, 'Give own rules')) : el('div', {class: 'dim sm'}, 'There is no folder without own rules in what you unfolded in the list.')) : firstFolder(act),
-      el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Sandbox'), sandboxLine()), app.sandbox?.problem ? el('button', {class: 'b', onclick: act('/app/sandbox')}, 'Try again') : ''),
-      vpnCard(act),
+      sandboxCard(act),
       changes(act), deletedFolders(),
       el('h1', {}, 'This computer'),
       ...app.accounts.map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), uses(a, 'app')),
         el('div', {class: 'ops'}, runKey(a, true), a.signedIn || a.kind === 'own' ? null : el('button', {class: 'b main', onclick: act(`/app/accounts/${a.id}/login`)}, 'Sign in'),
-          app.accounts.length > 1 ? el('button', {class: 'b', onclick: e => confirm(`Remove ${a.name} from Workmate?`) && act(`/app/accounts/${a.id}`, null, 'DELETE')(e)}, 'Remove') : null), sandboxStep(a, act), startStep(a), seesStep(a))),
+          app.accounts.length > 1 ? el('button', {class: 'b', onclick: e => confirm(`Remove ${a.name} from Workmate?`) && act(`/app/accounts/${a.id}`, null, 'DELETE')(e)}, 'Remove') : null), startStep(a), seesStep(a))),
       el('div', {class: 'it add'}, el('div', {}, el('b', {}, 'Add an account'), kind, extra, url, key, about), el('div', {class: 'ops'}, file, add, use)),
       el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Use from sessions'), el('div', {class: 'dim sm'}, app.mode === 'sandbox' ? 'Off. Agents only work in the sandbox on this computer.' : app.far && app.mode === 'auto' && app.chosen ? 'On. A session on any computer can read here, copy a file from here, and run or start something here. If it goes on by itself where it runs, it also does here, and only asks for a release, a folder with a rule of its own, the main branch and some deleting. Another one asks for each place and each command. Sign-ins and keys stay closed for reading and copying.' : app.far ? 'On. A session on any computer can ask to read here, copy a file from here, or run and start something here. You approve each place once for each session, and each command. Sign-ins and keys stay closed.' : 'Off. Switch it on to say in a session: look on this computer, get that file, run this.')),
         el('button', {class: 'b', 'aria-pressed': String(!!app.far), disabled: app.mode === 'sandbox', onclick: act('/app/far', () => ({on: !app.far}))}, app.far ? 'On' : 'Off')),

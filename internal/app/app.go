@@ -57,6 +57,7 @@ type Config struct {
 	Deleted  []Deleted       `json:"deleted,omitempty"` // folders that can be put back
 	Pending  []wire.Cut      `json:"pending,omitempty"` // narrowings that the server does not know yet
 	Closing  []string        `json:"closing,omitempty"` // clones that were unlinked while they were not there, and so have rules already
+	Made     string          `json:"made,omitempty"`    // the image of the sandbox that was there last, so that the window knows without asking Docker
 }
 
 // Options of the app.
@@ -334,13 +335,11 @@ func (a *App) Run(ctx context.Context) {
 	wg.Go(func() { a.watchFiles(ctx) })
 	wg.Go(func() { a.watchMissing(ctx) })
 	wg.Go(func() { a.watchRuns(ctx) })
-	if slices.ContainsFunc(a.Config().Folders, func(f wire.Folder) bool { return f.Sandbox }) {
-		go a.prepareSandbox()
-	}
+	a.readyAhead()
 	if a.Config().Desk && a.opt.Desk.Here() {
 		go a.fetchDesk()
 	}
-	if a.usesVPN() {
+	if a.mode() == wire.ModeSandbox && a.usesVPN() {
 		go a.connectVPN()
 	}
 	wg.Go(func() { a.getRepos(ctx) })
