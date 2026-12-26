@@ -1402,6 +1402,15 @@ const states = {
   'link-refused': {on: 'window', at: 'settings', data: lost('The computer of the server is on, but refuses the connection. Check that the Workmate server runs there.', 40), act: p => p.getByText('refuses the connection').waitFor()},
   'link-sign-in': {on: 'window', data: d => { lost('This computer is not signed in to Tailscale. Sign in to reach your server.', 40)(d); d.app.login = true }, act: p => p.getByRole('button', {name: 'Sign in', exact: true}).waitFor()},
   'settings': {at: 'settings'},
+  'settings-sound-off': {at: 'settings', act: to('Sound on this device')},
+  'settings-sound-on': {at: 'settings', both: true, act: async p => {
+    for (const name of ['Sound when a session needs you', 'Also when a session is ready']) await p.getByRole('button', {name}).click();
+    await p.getByText('Once for a question').waitFor(); await p.evaluate(() => document.activeElement.blur()); await to('Which sounds')(p);
+  }},
+  'settings-sound-not-allowed': {at: 'settings', act: async p => { // it was switched on before, and nobody clicked yet
+    await p.evaluate(() => localStorage.setItem('sound', '{"on":true}')); await p.reload();
+    await p.getByText('Click once on this page to allow the sound').waitFor(); await to('Which sounds')(p);
+  }},
   // The choice wins from the device, also after loading again and before the rest
   // of the page runs. Automatic goes with the device.
   'settings-scheme': {at: 'settings', both: true, act: async p => {
@@ -1700,7 +1709,7 @@ function stand({page, adding, lost, split, drafts, versions, report, fleet, me, 
 
 (async () => {
   fs.rmSync(out, {recursive: true, force: true}); fs.mkdirSync(out, {recursive: true});
-  const browser = await chromium.launch(), wrong = [], jobs = [], took = {phone: [], window: []};
+  const browser = await chromium.launch({args: ['--mute-audio', '--autoplay-policy=document-user-activation-required']}), wrong = [], jobs = [], took = {phone: [], window: []};
   const looks = {phone: {viewport: {width: 360, height: 780}, colorScheme: 'dark', hasTouch: true, isMobile: true, deviceScaleFactor: 2}, window: {viewport: {width: 1000, height: 780}, colorScheme: 'light', deviceScaleFactor: 1.5}};
   for (const [name, s] of Object.entries(states)) for (const on of Object.keys(looks)) if ((!s.on || s.on === on) && name.includes(only)) jobs.push([name, s, on]);
   const shoot = async ([name, s, on]) => {
