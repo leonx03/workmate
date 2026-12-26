@@ -208,6 +208,9 @@ func (a *App) DeleteFolder(ctx context.Context, path string, sessions []string) 
 	if err := a.deletable(path); err != nil {
 		return err
 	}
+	if a.isSending(path) {
+		return errSending
+	}
 	in := a.sessionsIn(path)
 	if len(a.busyIn(in)) > 0 {
 		return errors.New("a session is still at work in this folder; stop it first")

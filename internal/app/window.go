@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -112,7 +113,7 @@ func (a *App) Window(d Desktop) http.Handler {
 	}
 	mux.HandleFunc("GET /app/status", func(w http.ResponseWriter, r *http.Request) {
 		cfg := a.Config()
-		json.NewEncoder(w).Encode(map[string]any{"page": web.Page, "server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "desk": a.deskState(), "mode": known(cfg.Mode), "chosen": cfg.Chosen, "folders": cfg.Folders, "sandbox": a.sandboxState(), "vpn": a.vpnState(), "repos": a.repoState(), "git": a.withGit(),
+		json.NewEncoder(w).Encode(map[string]any{"page": web.Page, "server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "desk": a.deskState(), "mode": known(cfg.Mode), "chosen": cfg.Chosen, "folders": cfg.Folders, "sandbox": a.sandboxState(), "vpn": a.vpnState(), "repos": a.repoState(), "sends": a.sendState(), "git": a.withGit(),
 			"link": a.LinkState(), "working": a.working(), "problem": a.LinkProblem(), "login": d.LoginURL() != "", "accounts": a.accounts(), "starts": a.starts(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())})
 	})
 	mux.HandleFunc("POST /app/accounts", func(w http.ResponseWriter, r *http.Request) {
@@ -336,6 +337,46 @@ func (a *App) Window(d Desktop) http.Handler {
 		var q struct{ Path string }
 		json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q)
 		fail(w, a.BeginGit(r.Context(), q.Path))
+	})
+	mux.HandleFunc("POST /app/folder/link", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Path, Repo string }
+		json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q)
+		fit, err := a.LinkGit(context.WithoutCancel(r.Context()), q.Path, q.Repo)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]string{"fit": fit})
+	})
+	mux.HandleFunc("GET /app/folder/publish", func(w http.ResponseWriter, r *http.Request) {
+		x, err := a.WouldGo(r.Context(), r.URL.Query().Get("path"), r.URL.Query().Get("into"))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		json.NewEncoder(w).Encode(x)
+	})
+	mux.HandleFunc("POST /app/folder/publish", func(w http.ResponseWriter, r *http.Request) {
+		var q Publish
+		if json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&q) != nil {
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		err := a.Publish(r.Context(), q)
+		if errors.Is(err, git.ErrChanged) { // the page shows it anew
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		fail(w, err)
+	})
+	mux.HandleFunc("POST /app/folder/leave", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Path string }
+		json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q)
+		fail(w, a.LeaveUnsent(r.Context(), q.Path))
+	})
+	mux.HandleFunc("POST /app/github/again", func(w http.ResponseWriter, r *http.Request) {
+		a.opt.GitHub.Again()
+		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /app/deleted", func(w http.ResponseWriter, r *http.Request) { json.NewEncoder(w).Encode(a.DeletedFolders()) })
 	mux.HandleFunc("POST /app/deleted/{id}", func(w http.ResponseWriter, r *http.Request) {

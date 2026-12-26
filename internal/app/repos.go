@@ -76,6 +76,14 @@ func isClone(ctx context.Context, dir, repo string) bool {
 	return slices.ContainsFunc(list, func(r string) bool { return strings.EqualFold(r, repo) })
 }
 
+func goodRepoName(repo string) error {
+	name := repo[strings.LastIndexByte(repo, '/')+1:]
+	if !goodRepo.MatchString(repo) || strings.Trim(name, ".") == "" || strings.HasSuffix(name, ".") || slices.Contains([]string{".git", git.Dir}, strings.ToLower(name)) {
+		return errors.New("give a repository on GitHub, as owner/name")
+	}
+	return nil
+}
+
 // linkableRepo says why a repository cannot belong to a folder, if it cannot.
 func (a *App) linkableRepo(f *wire.Folder, repo string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -83,9 +91,8 @@ func (a *App) linkableRepo(f *wire.Folder, repo string) error {
 	if f.Local {
 		return errors.New("this folder is unlinked from GitHub; link it again first")
 	}
-	name := repo[strings.LastIndexByte(repo, '/')+1:]
-	if !goodRepo.MatchString(repo) || strings.Trim(name, ".") == "" || strings.HasSuffix(name, ".") || slices.Contains([]string{".git", git.Dir}, strings.ToLower(name)) {
-		return errors.New("give a repository on GitHub, as owner/name")
+	if err := goodRepoName(repo); err != nil {
+		return err
 	}
 	if isClone(ctx, f.Path, repo) {
 		return errors.New("this folder is that repository already, so there is nothing to link")
