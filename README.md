@@ -28,7 +28,7 @@ You need [Tailscale](https://tailscale.com) (a free account is enough), Docker f
 3. **Approve the phone.** `docker compose exec server workmate-server approve`
 4. **App.** Start `workmate` on the computer and sign in once in the browser that opens. On the phone, choose **Link**.
 5. **Accounts.** In the app: **Settings**. Add the accounts of Claude and ChatGPT that you want to use, or the address of a server with own models.
-6. **Folder.** In the same place, choose a folder and who may work in it. Sessions work directly on that computer.
+6. **Folder.** In the same place, choose a folder and who may work in it. Sessions work directly on that computer. Until you choose otherwise on top of **Settings**, each command there asks you first, except for an account for which you turn on auto mode in a folder.
 7. **Sandbox**, only if you want it. It is an option for a session, or for all new sessions in a folder. It needs Docker on that computer, and once per account a second sign-in: in **Settings**, under **Sandbox**, choose **Sign in for the sandbox**. Making it takes some minutes, the first time that you use it.
 
 Tailscale signs devices out after a while. For the server, choose **Disable key expiry** in Tailscale's list of machines.

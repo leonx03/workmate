@@ -302,7 +302,7 @@ func (a *App) free(w work) bool { return w.Place != wire.Sandbox && a.hasAll(w) 
 // so for a session in the sandbox.
 func (a *App) hasAll(w work) bool {
 	f := rights.Around(a.Config().Folders, w.Folder)
-	return w.guest() || f != nil && f.Direct && freeIn(f, w.Account)
+	return w.guest() || f != nil && f.Direct && rights.Free(f, w.Account)
 }
 
 // everything reports whether a person once let all commands of the account go on,
@@ -452,11 +452,6 @@ func landing(ctx context.Context, g kinds.Landing, usual string) (repos []string
 		repos = git.Projects(ctx, dir, remote)
 	}
 	return repos, lands, ""
-}
-
-func freeIn(f *wire.Folder, account string) bool {
-	r := rights.Of(f, account)
-	return rights.GoesOn(f, account) && r.Run == wire.Yes && r.Write == wire.Yes
 }
 
 // freeRead reports whether the reading tools may go to a place outside the

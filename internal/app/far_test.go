@@ -323,7 +323,7 @@ func TestUseOwnComputer(t *testing.T) {
 	run := func(text string) chan result {
 		return use(a, s, "use_computer", map[string]any{"do": "run", "computer": "pc", "command": "echo " + text})
 	}
-	if err := a.SetMode(wire.ModeAuto); err != nil {
+	if err := a.SetMode(wire.ModeAuto, nil); err != nil {
 		t.Fatal(err)
 	}
 	if r := get(t, run("free")); !r.ok || r.text != "free\n" {
@@ -663,13 +663,13 @@ func two(t *testing.T, mode, place string) (n *network, phone *http.Client, here
 	os.WriteFile(filepath.Join(dir, ".env"), []byte("pear"), 0o600)
 	linkDirect(t, here, dir)
 	for _, a := range []*App{here, there} {
-		if err := a.SetMode(wire.ModeAuto); err != nil {
+		if err := a.SetMode(wire.ModeAuto, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
 	s = n.session(phone, here, dir, "c")
 	here.works.change(s, func(w *work) { w.Place = place })
-	if err := here.SetMode(mode); err != nil {
+	if err := here.SetMode(mode, seen(here, mode)); err != nil {
 		t.Fatal(err)
 	}
 	if mode != wire.ModeSandbox {

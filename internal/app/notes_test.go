@@ -18,6 +18,7 @@ import (
 
 func TestAFolderBeginsAsTheOneAroundIt(t *testing.T) {
 	a, home := newApp(t)
+	a.keep(func(c *Config) { c.Direct = false }) // from before Ask first gave direct work
 	outer := folder(t, home, "work")
 	a.LinkFolder(outer)
 	if err := a.Change("me", true, false, wire.Change{Folder: outer, Account: "c", What: wire.Who, To: wire.Yes}, wire.Change{Folder: outer, Account: "c", What: wire.Net, To: wire.No},

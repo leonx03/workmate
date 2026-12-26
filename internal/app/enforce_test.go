@@ -105,7 +105,7 @@ func TestANoForAnAccountEndsItsSessions(t *testing.T) {
 	n := int64(0)
 	for _, mode := range []string{"", wire.ModeAuto, wire.ModeAsk, wire.ModeSandbox} { // nothing: nobody chose yet
 		if mode != "" {
-			if err := m.SetMode(mode); err != nil {
+			if err := m.SetMode(mode, seen(m.App, mode)); err != nil {
 				t.Fatal(err)
 			}
 		}

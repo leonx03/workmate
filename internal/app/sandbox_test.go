@@ -198,7 +198,7 @@ func TestNobodyLooksForDockerWithoutTheSandbox(t *testing.T) {
 		if err := d.Change("me", true, false, wire.Change{Folder: work, Account: "c", What: wire.Push, To: wire.Asks}); err != nil {
 			t.Error(err)
 		}
-		if err := d.SetMode(wire.ModeAsk); err != nil {
+		if err := d.SetMode(wire.ModeAsk, seen(d.App, wire.ModeAsk)); err != nil {
 			t.Error(err)
 		}
 		time.Sleep(700 * time.Millisecond) // what it would do beside this has begun by then
@@ -223,7 +223,7 @@ func TestOnlyInTheSandboxMakesItAhead(t *testing.T) {
 	})
 	t.Run("once it is chosen", func(t *testing.T) {
 		d := newDockerTest(t)
-		if err := d.SetMode(wire.ModeSandbox); err != nil {
+		if err := d.SetMode(wire.ModeSandbox, nil); err != nil {
 			t.Fatal(err)
 		}
 		d.until("the sandbox", func() bool { return d.called("docker build ") == 1 })
