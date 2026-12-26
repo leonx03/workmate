@@ -34,7 +34,7 @@ const pr = (number, state, title, checks) => ({repo: 'example/webshop', number, 
 const session = (id, title, state, minutes, more) => ({id, title, state, computer: 'c1', folder: shop, account: 'a1', model: 'm1', effort: 'high', updated: NOW - minutes * MIN, last: 40, ...more});
 const full = {
   me: {id: 'p1', name: 'phone', mayApprove: true, version: '0.0'},
-  app: {name: 'desktop', server: 'workmate', link: 'linked', mode: 'ask', chosen: true, accounts, folders: rights, github: true, repos: {[shop]: {'example/webshop': {}, 'example/a-repository-with-a-name-that-is-really-too-long-for-a-phone': {busy: true}, 'example/gone': {problem: 'example/gone could not be fetched from GitHub. git: remote: Repository not found.'}}}, sandbox: {ready: true, signing: {}}},
+  app: {name: 'desktop', server: 'workmate', link: 'linked', mode: 'ask', chosen: true, direct: true, accounts, folders: rights, github: true, repos: {[shop]: {'example/webshop': {}, 'example/a-repository-with-a-name-that-is-really-too-long-for-a-phone': {busy: true}, 'example/gone': {problem: 'example/gone could not be fetched from GitHub. git: remote: Repository not found.'}}}, sandbox: {ready: true, signing: {}}},
   state: {
     sessions: [
       session('s1', long, 'asking', 1, {branch: 'workmate/order-button', place: 'sandbox', dir: '/work/webshop', base: 'main at 1a2b3c4', prs: [pr(12, 'changes', 'Order button on small screens', 'failed'), pr(9, 'approved', 'Cart keeps its contents')]}),
@@ -355,13 +355,15 @@ const crewTalk = [['user', {text: 'Fix the order button, and see why the start p
 const placed = d => { for (const [i, more] of [[0, {place: 'direct'}], [1, {place: 'direct'}], [2, {place: 'sandbox'}], [3, {place: 'direct', state: 'running'}], [4, {place: 'direct'}]]) Object.assign(d.state.sessions[i], more) };
 // How agents work on the computer: a choice, and folders with these rules.
 const chooses = (mode, chosen, ...rules) => d => {
-  Object.assign(d.app, {mode, chosen});
+  Object.assign(d.app, {mode, chosen, direct: mode === 'ask'});
   for (const [i, f] of d.app.folders.entries()) {
     const all = mode === 'ask' ? rule('yes', 'yes', 'ask', 'ask', 'ask') : rule('yes', 'yes', 'yes', 'yes');
-    Object.assign(f, {models: {}, sandbox: true, direct: mode === 'auto', who: Object.fromEntries(d.app.accounts.map(a => [a.id, {...all}])), always: mode === 'auto' ? Object.fromEntries(d.app.accounts.map(a => [a.id, ['auto']])) : {}});
+    Object.assign(f, {models: {}, sandbox: true, direct: mode !== 'sandbox', who: Object.fromEntries(d.app.accounts.map(a => [a.id, {...all}])), always: mode === 'auto' ? Object.fromEntries(d.app.accounts.map(a => [a.id, ['auto']])) : {}});
     rules[i]?.(f);
   }
 };
+// before is a computer where Ask first does not give direct work yet.
+const before = (chosen, ...rules) => d => { chooses('ask', chosen, ...rules)(d); d.app.direct = false; for (const f of d.app.folders) f.direct = !!f.set?.['']?.includes('direct') };
 const onlyPersonal = f => { f.set = {'': ['others'], a1: ['account'], a2: ['account'], a3: ['account'], a4: ['account']}; for (const a of ['a2', 'a3', 'a4']) f.who[a].use = 'no' };
 const boxedOnly = f => { f.direct = false; f.set = {...f.set, '': [...f.set?.[''] || [], 'place', 'sandbox']} };
 const mixed = f => { f.set = {a1: ['net', 'push', 'auto'], a2: ['push', 'account'], a3: ['push']}; Object.assign(f.who.a1, {net: 'ask', push: 'no'}); f.always.a1 = []; Object.assign(f.who.a2, {push: 'no', use: 'ask'}); f.who.a3.push = 'no'; f.models = {a4: {'own-model': 'no'}} };
@@ -1505,13 +1507,26 @@ const states = {
     await p.evaluate(() => document.activeElement.blur()); await to('Light or dark')(p);
   }},
   'mode-auto': {at: 'settings', on: 'window', both: true, data: chooses('auto', true), act: async p => { await p.getByText('Directly on this computer. The sandbox is only for a session for which you choose it.').waitFor(); await asked([], [])(p) }},
-  'mode-ask': {at: 'settings', on: 'window', data: chooses('ask', true, null, boxedOnly), act: asked(['there is no wall'], [['Go on by themselves', '/app/mode {"mode":"auto"}'], ['Only in the sandbox', '/app/mode {"mode":"sandbox"}']])},
+  'mode-ask': {at: 'settings', on: 'window', data: chooses('ask', true, null, boxedOnly), act: async p => { await p.getByText('Directly on this computer, where each command asks.').waitFor(); if (await p.getByRole('button', {name: 'Also allow direct work'}).count()) throw new Error('it is allowed already'); await asked(['there is no wall', 'This stops 1 running session'], [['Go on by themselves', '/app/mode {"mode":"auto"}'], ['Only in the sandbox', '/app/mode {"mode":"sandbox"}']])(p) }},
+  'mode-ask-before': {at: 'settings', on: 'window', both: true, data: before(true, null, boxedOnly), act: async p => {
+    await p.getByText('Sessions here still only work in the sandbox, as before.').waitFor();
+    await asked(['It opens for work, notes, and for each folder that you link later. A folder with a rule of its own keeps that.'], [['Also allow direct work', '/app/mode {"mode":"ask","direct":true}'], ['Only in the sandbox', '/app/mode {"mode":"sandbox"}']])(p);
+  }},
+  'mode-ask-before-narrow': {at: 'settings', on: 'window', width: 360, data: before(true), act: p => p.getByRole('button', {name: 'Also allow direct work'}).waitFor()},
+  'mode-ask-before-many': {at: 'settings', on: 'window', data: d => { d.app.folders = [...d.app.folders, ...['', '\\one', '\\two', '\\three'].map(x => ({...clone(rights[2]), path: deep + x}))]; before(true)(d) }, act: asked(['It opens for 7 folders, and'], [['Also allow direct work', '/app/mode {"mode":"ask","direct":true}']])},
+  'mode-ask-before-ruled': {at: 'settings', on: 'window', data: before(true, boxedOnly), act: asked(['It opens for no folder that is there now, and'], [['Also allow direct work', '/app/mode {"mode":"ask","direct":true}']])},
+  'mode-ask-older-app': {at: 'settings', on: 'window', data: d => { before(true)(d); delete d.app.direct }, act: async p => {
+    await p.getByText('Sessions here still only work in the sandbox, as before.').waitFor(); if (await p.getByRole('button', {name: 'Also allow direct work'}).count()) throw new Error('this app cannot do that');
+  }},
+  'mode-ask-after-sandbox': {at: 'settings', on: 'window', data: chooses('sandbox', true), act: asked(['It opens for work, webshop, notes, and'], [['Ask first', '/app/mode {"mode":"ask","direct":true}']])},
+  'mode-ask-after-auto': {at: 'settings', on: 'window', data: chooses('auto', true), act: asked([], [['Ask first', '/app/mode {"mode":"ask","direct":true}']])},
   'mode-sandbox': {at: 'settings', on: 'window', data: chooses('sandbox', true, null, onlyPersonal)},
   'mode-sandbox-folder': {at: 'settings', on: 'window', data: chooses('sandbox', true), act: async p => { await unfold('webshop')(p); await to('That is chosen on top of Settings')(p) }},
   'mode-sandbox-far': {at: 'settings', on: 'window', data: chooses('sandbox', true), act: async p => { if (await p.getByText('Agents only work in the sandbox on this computer').locator('xpath=../..').getByRole('button').isEnabled()) throw new Error('it can be switched on'); await to('Use from sessions')(p) }},
   'mode-unconfirmed': {at: 'settings', on: 'window', data: chooses('auto', false, null, onlyPersonal), act: asked(['there is no wall'], [['Continue with: Go on by themselves', '/app/mode {"mode":"auto"}']])},
-  'mode-unconfirmed-ask': {at: 'settings', on: 'window', data: chooses('ask', false), act: asked([], [['Continue with: Ask first', '/app/mode {"mode":"ask"}']])},
-  'mode-new-computer': {at: 'settings', on: 'window', data: d => { d.app.folders = []; Object.assign(d.app, {mode: 'ask', chosen: false}) }, act: p => p.getByText('Until then, sessions ask first').waitFor()},
+  'mode-unconfirmed-ask': {at: 'settings', on: 'window', data: chooses('ask', false), act: asked([], [['Continue with: Ask first', '/app/mode {"mode":"ask","direct":true}']])},
+  'mode-unconfirmed-ask-before': {at: 'settings', on: 'window', data: before(false), act: asked(['It opens for'], [['Continue with: Ask first', '/app/mode {"mode":"ask","direct":false}'], ['Also allow direct work', '/app/mode {"mode":"ask","direct":true}']])},
+  'mode-new-computer': {at: 'settings', on: 'window', data: d => { d.app.folders = []; Object.assign(d.app, {mode: 'ask', chosen: false, direct: true}) }, act: p => p.getByText('Until then, sessions ask first').waitFor()},
   'mode-rules': {at: 'settings', on: 'window', data: chooses('auto', true, null, f => { onlyPersonal(f); boxedOnly(f) }, mixed), act: async p => {
     await p.getByText('only personal may work here; only in the sandbox').waitFor(); await p.getByText('ask for personal').first().waitFor();
     await asked(['only personal may work here; only in the sandbox'], [['Take away the rules of ' + shop, '/app/folder/change ' + JSON.stringify({folder: shop, account: '', what: 'rules', to: ''})]])(p);

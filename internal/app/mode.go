@@ -28,9 +28,21 @@ func known(mode string) string {
 	return mode
 }
 
+// opens reports whether Ask first gives direct work too. A setting that is not
+// known counts as asking first, but does not get that.
+func opens(mode string, direct bool) bool { return mode == wire.ModeAsk && direct }
+
+// called is the name of a setting in the history.
+func called(mode string, direct bool) string {
+	if known(mode) == wire.ModeAsk && !opens(mode, direct) {
+		return modeNames[wire.ModeAsk] + ", only in the sandbox"
+	}
+	return modeNames[known(mode)]
+}
+
 func (a *App) setting() rights.Setting {
 	cfg := a.Config()
-	s := rights.Setting{Mode: known(cfg.Mode), Chosen: cfg.Chosen, Desk: cfg.Desk, Accounts: map[string]bool{}, Wide: a.wide}
+	s := rights.Setting{Mode: known(cfg.Mode), Chosen: cfg.Chosen, Direct: opens(cfg.Mode, cfg.Direct), Desk: cfg.Desk, Accounts: map[string]bool{}, Wide: a.wide}
 	for _, x := range cfg.Accounts {
 		s.Accounts[x.ID] = x.Kind == wire.Own
 	}
@@ -39,7 +51,10 @@ func (a *App) setting() rights.Setting {
 
 // firstMode gives a computer from before there was a choice the one that fits what
 // it had, and marks the rules of its folders, also of those that can be put back.
+// Only at the very first start does Ask first give direct work by itself: nobody
+// had less there before.
 func (a *App) firstMode() {
+	a.cfg.Direct = a.cfg.Key == "" && len(a.cfg.Folders) == 0
 	s := a.setting()
 	mode, now := rights.Settle(a.cfg.Folders, s)
 	s.Mode = mode
@@ -55,8 +70,10 @@ func (a *App) firstMode() {
 }
 
 // SetMode chooses how agents work on this computer, as a person in its window.
-// What was set in a folder stays.
-func (a *App) SetMode(mode string) error {
+// What was set in a folder stays. direct says that Ask first gives direct work
+// too. The page sends it once it told the person; without it that only stays as
+// it is, so a page from before opens nothing.
+func (a *App) SetMode(mode string, direct bool) error {
 	if modeNames[mode] == "" {
 		return errors.New("this is not one of the choices")
 	}
@@ -64,12 +81,14 @@ func (a *App) SetMode(mode string) error {
 	defer a.setup.Unlock()
 	cfg := a.Config()
 	s := a.setting()
-	text := "how agents work on this computer: " + modeNames[s.Mode] + " → " + modeNames[mode]
-	if s.Mode == mode {
-		text = "how agents work on this computer: " + modeNames[mode] + ", confirmed"
+	direct = opens(mode, direct || s.Direct)
+	was, is := called(cfg.Mode, cfg.Direct), called(mode, direct)
+	text := "how agents work on this computer: " + was + " → " + is
+	if was == is {
+		text = "how agents work on this computer: " + is + ", confirmed"
 	}
-	s.Mode, s.Chosen = mode, true
-	next := setup{Mode: mode, Chosen: true, Far: mode == wire.ModeAuto || mode == wire.ModeAsk && cfg.Far, Folders: rights.Fill(cfg.Folders, s)}
+	s.Mode, s.Chosen, s.Direct = mode, true, direct
+	next := setup{Mode: mode, Chosen: true, Direct: direct, Far: mode == wire.ModeAuto || mode == wire.ModeAsk && cfg.Far, Folders: rights.Fill(cfg.Folders, s)}
 	if mode == wire.ModeAsk { // from here a model that comes later asks
 		for i := range next.Folders {
 			a.know(&next.Folders[i], false)

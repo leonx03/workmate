@@ -30,14 +30,15 @@ type Changed struct {
 	// The setting of the computer before it; without a Mode it is from before there was one.
 	Mode   string `json:"mode,omitempty"`
 	Chosen bool   `json:"chosen,omitempty"`
+	Direct bool   `json:"direct,omitempty"`
 	Far    bool   `json:"far,omitempty"`
 }
 
 // setup is all that the history keeps.
 type setup struct {
-	Mode        string
-	Chosen, Far bool
-	Folders     []wire.Folder
+	Mode                string
+	Chosen, Direct, Far bool
+	Folders             []wire.Folder
 }
 
 var errWider = errors.New("this gives more rights, so it can only be approved in the Workmate window on this computer")
@@ -172,7 +173,8 @@ func (a *App) shutClones(old, now []wire.Folder, s rights.Setting) []wire.Folder
 }
 
 // begin gives a folder that is new in the list its first rights: those of the
-// folder around it, or else own models may work there and others ask first.
+// folder around it, or else own models may work there and others ask first. Where
+// it works goes by the setting, also before a person confirmed that.
 func (a *App) begin(list []wire.Folder, path string) {
 	f := rights.Find(list, path)
 	others := slices.DeleteFunc(rights.Clone(list), func(x wire.Folder) bool { return x.Path == path })
@@ -184,6 +186,7 @@ func (a *App) begin(list []wire.Folder, path string) {
 		delete(f.Always, "") // that counts in every folder already
 		return
 	}
+	f.Direct = a.setting().Direct
 	for _, x := range a.Config().Accounts {
 		r := rights.Default
 		if x.Kind != wire.Own {
@@ -336,14 +339,14 @@ func (a *App) Restore(at int64) error {
 		if err := a.mayLeave(now); err != nil {
 			return err
 		}
-		s, next := a.setting(), setup{cfg.Mode, cfg.Chosen, cfg.Far, now}
+		s, next := a.setting(), setup{cfg.Mode, cfg.Chosen, cfg.Direct, cfg.Far, now}
 		text := []string{}
 		if c.Mode == "" { // from before there was a setting, so that stays
 			next.Folders = rights.Keep(now, s)
-		} else if c.Mode != cfg.Mode || c.Chosen != cfg.Chosen {
-			next.Mode, next.Chosen, next.Far = c.Mode, c.Chosen, c.Far
-			s.Mode, s.Chosen = known(c.Mode), c.Chosen
-			text = append(text, "how agents work on this computer: "+modeNames[known(cfg.Mode)]+" → "+modeNames[s.Mode])
+		} else if c.Mode != cfg.Mode || c.Chosen != cfg.Chosen || c.Direct != cfg.Direct {
+			next.Mode, next.Chosen, next.Direct, next.Far = c.Mode, c.Chosen, c.Direct, c.Far
+			s.Mode, s.Chosen, s.Direct = known(c.Mode), c.Chosen, opens(c.Mode, c.Direct)
+			text = append(text, "how agents work on this computer: "+called(cfg.Mode, cfg.Direct)+" → "+called(c.Mode, c.Direct))
 		}
 		next.Folders = a.shutClones(cfg.Folders, rights.Fill(next.Folders, s), s)
 		return a.put(cfg.Name, "", next, append(text, rights.Describe(cfg.Folders, next.Folders, a.accountName)...))
@@ -379,13 +382,13 @@ func (a *App) mayLeave(now []wire.Folder) error {
 // replace puts a new list of folders in force. The caller holds a.setup.
 func (a *App) replace(by, session string, now []wire.Folder, text []string) error {
 	cfg := a.Config()
-	return a.put(by, session, setup{cfg.Mode, cfg.Chosen, cfg.Far, now}, text)
+	return a.put(by, session, setup{cfg.Mode, cfg.Chosen, cfg.Direct, cfg.Far, now}, text)
 }
 
 // put does that with the setting of the computer as well.
 func (a *App) put(by, session string, next setup, text []string) error {
 	old, now := a.Config(), next.Folders
-	same := old.Mode == next.Mode && old.Chosen == next.Chosen && old.Far == next.Far
+	same := old.Mode == next.Mode && old.Chosen == next.Chosen && old.Direct == next.Direct && old.Far == next.Far
 	if same && rights.Same(old.Folders, now) {
 		return nil
 	}
@@ -395,7 +398,7 @@ func (a *App) put(by, session string, next setup, text []string) error {
 		who = "" // a person approved it there; by is not a name then
 	}
 	rights.Mark(old.Folders, now, who, at)
-	line, err := json.Marshal(Changed{At: at, By: by, Session: session, Text: text, Before: old.Folders, Asking: true, Mode: old.Mode, Chosen: old.Chosen, Far: old.Far})
+	line, err := json.Marshal(Changed{At: at, By: by, Session: session, Text: text, Before: old.Folders, Asking: true, Mode: old.Mode, Chosen: old.Chosen, Direct: old.Direct, Far: old.Far})
 	if err != nil {
 		return err
 	}
@@ -409,7 +412,7 @@ func (a *App) put(by, session string, next setup, text []string) error {
 		return err
 	}
 	if err := a.keep(func(c *Config) {
-		c.Mode, c.Chosen, c.Far, c.Folders, c.Closing = next.Mode, next.Chosen, next.Far, now, closing(old, now)
+		c.Mode, c.Chosen, c.Direct, c.Far, c.Folders, c.Closing = next.Mode, next.Chosen, next.Direct, next.Far, now, closing(old, now)
 	}); err != nil {
 		return err
 	}

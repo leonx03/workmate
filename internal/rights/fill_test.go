@@ -474,6 +474,73 @@ func opened(was, now []wire.Folder, s Setting) string {
 	return ""
 }
 
+// Where sessions work, in lists from before Ask first gave direct work: an app
+// that comes later changes nothing, whether the setting was confirmed or not.
+// Only the press does, and never where a folder has a rule. An app from before
+// that starts on what is there then gives no more than it did.
+func TestAskFirstGivesDirectWorkOnlyAfterThePress(t *testing.T) {
+	r := rand.New(rand.NewPCG(5, 6))
+	places := func(list []wire.Folder) (out []string) {
+		for _, f := range list {
+			out = append(out, fmt.Sprint(f.Path, " ", f.Sandbox, " ", f.Direct))
+		}
+		return out
+	}
+	opened, ruled := 0, 0
+	for i := range 2000 {
+		s := setting("", false)
+		mode, list := Settle(made(r, s), s)
+		if s.Mode = mode; i%4 > 0 {
+			s = setting([]string{wire.ModeAuto, wire.ModeAsk, wire.ModeSandbox}[i%4-1], true)
+			list = Fill(list, s)
+		}
+		for _, p := range []string{"/w/a/b/c/later", "/later"} { // linked later, with less than the setting could give
+			f := wire.Folder{Path: p, Sandbox: true, Who: map[string]wire.Rule{}}
+			now := Fill(append(Clone(list), f), s)
+			got, up := Find(now, p), source(now, &f, "", wire.Place)
+			want := s.Chosen && s.Mode == wire.ModeAuto
+			if up != nil && s.Mode != wire.ModeSandbox {
+				want = Marked(up, "", wire.Direct)
+			}
+			if got.Direct != want {
+				t.Fatalf("%d: %s in %+v: direct %v\n%s", i, p, s.Mode, got.Direct, shown(now))
+			}
+		}
+		if again := Fill(list, s); !Same(again, list) {
+			t.Fatalf("%d: the update changes it:\n%s\n%s", i, shown(list), shown(again))
+		}
+		press, before := setting(wire.ModeAsk, true), Fill(list, setting(wire.ModeAsk, true))
+		press.Direct = true
+		now := Fill(list, press)
+		for j := range now {
+			f, was := &now[j], &before[j]
+			if up := RuleOf(now, f, "", wire.Place); up != nil {
+				if ruled++; f.Direct != Marked(up, "", wire.Direct) || f.Sandbox != Marked(up, "", wire.Sandbox) {
+					t.Fatalf("%d: the rule of %s is gone in %s:\n%s", i, up.Path, f.Path, shown(now))
+				}
+			} else if opened++; !f.Direct || !f.Sandbox || was.Direct {
+				t.Fatalf("%d: %s: direct %v, was %v", i, f.Path, f.Direct, was.Direct)
+			}
+			for id := range press.Accounts {
+				for _, what := range marks {
+					if a, b := level(was, id, what), level(f, id, what); a != b {
+						t.Fatalf("%d: the press gives more than a place: %s, %s in %s: %s, was %s", i, id, what, f.Path, b, a)
+					}
+				}
+				if RuleOf(now, f, id, wire.Auto) == nil && GoesOn(f, id) {
+					t.Fatalf("%d: commands of %s go on in %s", i, id, f.Path)
+				}
+			}
+		}
+		if older := Fill(now, setting(wire.ModeAsk, true)); !slices.Equal(places(older), places(before)) {
+			t.Fatalf("%d: back to an older app:\n%q\n%q", i, places(before), places(older))
+		}
+	}
+	if opened < 200 || ruled < 200 {
+		t.Errorf("it tests too little: %d opened, %d with a rule", opened, ruled)
+	}
+}
+
 // An older server or app reads the list as it was, as all that counts is in it.
 func TestAnOlderReaderKnowsTheList(t *testing.T) {
 	type older struct {

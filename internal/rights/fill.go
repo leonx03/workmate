@@ -19,6 +19,7 @@ import (
 type Setting struct {
 	Mode     string
 	Chosen   bool                   // a person confirmed it
+	Direct   bool                   // under Ask first also directly on the computer, which only a person turns on where it was not so
 	Desk     bool                   // the switch of the desktop, which only a person turns
 	Accounts map[string]bool        // all of them, and whether it is an own model
 	Wide     func(path string) bool // whether a folder holds a home folder or a whole disk
@@ -209,7 +210,7 @@ func (s Setting) place(list []wire.Folder, f *wire.Folder) (sandbox, direct, aro
 	if up := source(list, f, "", wire.Place); up != nil {
 		return Marked(up, "", wire.Sandbox), Marked(up, "", wire.Direct), true
 	}
-	return true, s.Mode == wire.ModeAuto, false
+	return true, s.Mode == wire.ModeAuto || s.Mode == wire.ModeAsk && s.Direct, false
 }
 
 // Fill gives a list with everything filled in that nobody set. Until a person

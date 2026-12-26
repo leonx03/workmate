@@ -52,6 +52,7 @@ type Config struct {
 	Asking   bool            `json:"asking,omitempty"`  // the rights know of asking first; before that, who was not in them might not work
 	Mode     string          `json:"mode,omitempty"`    // how agents work here: wire.ModeAuto, ModeAsk or ModeSandbox; nothing from before there was a choice
 	Chosen   bool            `json:"chosen,omitempty"`  // a person confirmed that
+	Direct   bool            `json:"direct,omitempty"`  // Ask first gives direct work too; a computer from before that has it only after a person says so
 	Far      bool            `json:"far,omitempty"`     // sessions elsewhere may ask things of this computer
 	Desk     bool            `json:"desk,omitempty"`    // sessions may ask to use the desktop of this computer
 	Deleted  []Deleted       `json:"deleted,omitempty"` // folders that can be put back
