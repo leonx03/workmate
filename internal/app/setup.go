@@ -118,10 +118,23 @@ func (a *App) planned(changes []wire.Change, here bool) (now []wire.Folder, text
 			a.begin(now, c.Folder)
 		}
 		now = rights.Loosen(rights.Fill(now, s), s, c)
+		if f := rights.Find(before, c.Folder); c.What == wire.Repo && c.To == wire.Yes && f != nil && !hasRepo(f, c.Repo) {
+			now = rights.Open(now, a.cloneOf(c.Folder, c.Repo), s)
+		}
+	}
+	// One that is linked again keeps no rules that only unlinking gave it, unless
+	// the folder around it is unlinked too.
+	for _, c := range changes {
+		if was := rights.Find(cfg.Folders, c.Folder); c.What == wire.Local && was != nil && was.Local && !rights.Local(now, c.Folder) {
+			if x := rights.Follow(now, c.Folder, s); !rights.Local(x, c.Folder) {
+				now = x
+			}
+		}
 	}
 	if !here {
 		now = rights.Hold(cfg.Folders, now)
 	}
+	now = a.shutClones(cfg.Folders, now, s)
 	wider = wider || rights.Wider(cfg.Folders, now)
 	text = rights.Describe(cfg.Folders, now, a.accountName)
 	for _, f := range now {
@@ -130,6 +143,32 @@ func (a *App) planned(changes []wire.Change, here bool) (now []wire.Folder, text
 		}
 	}
 	return now, text, wider, nil
+}
+
+// shutClones keeps the clone of each repository that a folder does not have any
+// more away from GitHub. It follows the folder around it otherwise, and could
+// still push. One that is not there can still come: it is being fetched, or its
+// disk is away. So it gets its rules too, and settleClones looks at it later.
+func (a *App) shutClones(old, now []wire.Folder, s rights.Setting) []wire.Folder {
+	for _, was := range old {
+		f := rights.Find(now, was.Path)
+		for _, r := range was.Repos {
+			if f != nil && hasRepo(f, r) {
+				continue
+			}
+			clone := a.cloneOf(was.Path, r)
+			if in, err := os.ReadDir(clone); err == nil && len(in) > 0 && !hasGit(clone) {
+				continue // something else is there, so it never comes
+			}
+			// Without the disk nobody knows in which capitals its rules name it.
+			if own := rights.Around(now, clone); own != nil && len(own.Path) == len(clone) {
+				clone = own.Path
+			}
+			now = rights.Shut(now, clone, s)
+			f = rights.Find(now, was.Path)
+		}
+	}
+	return now
 }
 
 // begin gives a folder that is new in the list its first rights: those of the
@@ -306,7 +345,7 @@ func (a *App) Restore(at int64) error {
 			s.Mode, s.Chosen = known(c.Mode), c.Chosen
 			text = append(text, "how agents work on this computer: "+modeNames[known(cfg.Mode)]+" → "+modeNames[s.Mode])
 		}
-		next.Folders = rights.Fill(next.Folders, s)
+		next.Folders = a.shutClones(cfg.Folders, rights.Fill(next.Folders, s), s)
 		return a.put(cfg.Name, "", next, append(text, rights.Describe(cfg.Folders, next.Folders, a.accountName)...))
 	}
 	return errors.New("this change is not in the history")
@@ -369,7 +408,9 @@ func (a *App) put(by, session string, next setup, text []string) error {
 	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
 		return err
 	}
-	if err := a.keep(func(c *Config) { c.Mode, c.Chosen, c.Far, c.Folders = next.Mode, next.Chosen, next.Far, now }); err != nil {
+	if err := a.keep(func(c *Config) {
+		c.Mode, c.Chosen, c.Far, c.Folders, c.Closing = next.Mode, next.Chosen, next.Far, now, closing(old, now)
+	}); err != nil {
 		return err
 	}
 	a.enforce(old.Folders, now)
@@ -385,10 +426,22 @@ func (a *App) put(by, session string, next setup, text []string) error {
 		a.tellMissing(context.Background(), false)
 	}()
 	a.repos.pending.Go(func() { a.getRepos(context.Background()) })
-	if slices.ContainsFunc(now, func(f wire.Folder) bool { return f.Sandbox }) {
-		go a.prepareSandbox()
-	}
+	a.readyAhead()
 	return nil
+}
+
+// closing lists the clones that have rules because they were unlinked, and that
+// are not there yet.
+func closing(old Config, now []wire.Folder) []string {
+	list := slices.Clone(old.Closing)
+	for _, f := range old.Folders {
+		for _, r := range f.Repos {
+			if clone := clonePath(f.Path, r); rights.Find(old.Folders, clone) == nil && !slices.Contains(list, clone) && !hasGit(clone) {
+				list = append(list, clone)
+			}
+		}
+	}
+	return slices.DeleteFunc(list, func(clone string) bool { f := rights.Find(now, clone); return f == nil || !f.Local })
 }
 
 // enforce stops what may not go on. The levels need nothing here: those are
@@ -656,7 +709,7 @@ var tools = []agent.Tool{
 				"model":   map[string]any{"type": "string", "description": "Only with account: the full name of one model that differs from its account."},
 				"repo":    map[string]any{"type": "string", "description": "Only for repo: the repository on GitHub, as owner/name."},
 				"what": map[string]any{"type": "string", "enum": []string{wire.Link, wire.Sandbox, wire.Direct, wire.VPN, wire.Who, wire.Write, wire.Run, wire.Net, wire.Push, wire.Repo, wire.Local},
-					"description": "link: the folder is linked. sandbox: sessions may work in the sandbox. direct: sessions may work on the computer itself, without a wall. vpn: what commands in the sandbox do on the internet goes through the VPN, if the user has one. account: the account may work in the folder; with ask the user is asked once in each session. write: change files. run: run commands. net: use the internet. push: push to the repository. repo: a repository on GitHub belongs to the folder, and each session there gets its own copy of it. local: the work stays on this computer; git works, but nothing is pushed and nothing happens on GitHub."},
+					"description": "link: the folder is linked. sandbox: sessions may work in the sandbox. direct: sessions may work on the computer itself, without a wall. vpn: what commands in the sandbox do on the internet goes through the VPN, if the user has one. account: the account may work in the folder; with ask the user is asked once in each session. write: change files. run: run commands. net: use the internet. push: push to the repository. repo: a repository on GitHub is linked to the folder, and each session there gets its own copy of it; no unlinks it, and its clone stays but cannot push. local: yes unlinks the folder from GitHub, and those in it with rules of their own; git works, but nothing is pushed and nothing happens on GitHub. No links only that folder again."},
 				"to": map[string]any{"type": "string", "enum": []string{wire.Yes, wire.Asks, wire.No}, "description": "ask is only for account, write, run, net and push. For the last four the user is asked each time."},
 			}}},
 		}}},

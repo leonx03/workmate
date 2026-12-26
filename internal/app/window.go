@@ -301,7 +301,7 @@ func (a *App) Window(d Desktop) http.Handler {
 		fail(w, a.ChangeHere(q))
 	})
 	mux.HandleFunc("GET /app/folder", func(w http.ResponseWriter, r *http.Request) {
-		x, err := a.About(r.Context(), r.URL.Query().Get("path"))
+		x, err := a.About(r.Context(), r.URL.Query().Get("path"), r.URL.Query().Has(wire.AskUnsent))
 		if err != nil {
 			fail(w, err)
 			return
@@ -380,7 +380,7 @@ func (a *App) Window(d Desktop) http.Handler {
 	})
 	mux.HandleFunc("DELETE /app/vpn", func(w http.ResponseWriter, r *http.Request) { fail(w, a.RemoveVPN()) })
 	mux.HandleFunc("POST /app/sandbox", func(w http.ResponseWriter, r *http.Request) {
-		go a.prepareSandbox()
+		go a.haveImage(context.Background(), nil)
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST /app/accounts/{id}/sandbox", func(w http.ResponseWriter, r *http.Request) {

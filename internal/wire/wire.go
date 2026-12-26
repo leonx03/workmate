@@ -94,6 +94,7 @@ type Event struct {
 	About    int64    `json:"about,omitempty"`   // of a report: the Seq of the message in From that it is about
 	Cut      string   `json:"cut,omitempty"`     // of a Stopped: a turn was cut off, and how; of a User: that turn goes on with this
 	Behind   bool     `json:"behind,omitempty"`  // of a Tool or Result: a command that goes on in the background
+	Parent   string   `json:"parent,omitempty"`  // of a Tool, Result or Ask: the step that began the subagent it is of, always the outermost one
 	Tasks    []Task   `json:"tasks,omitempty"`
 	Files    []File   `json:"files,omitempty"` // that a person added to a message
 
@@ -612,7 +613,44 @@ type Looked struct {
 	Path    string  `json:"path,omitempty"` // of the folder that was made
 	Folders []Entry `json:"folders"`
 	Repo    bool    `json:"repo,omitempty"` // the folder is in a repository, so what is in it does not show
+	About   *About  `json:"about,omitempty"`
 	Problem string  `json:"problem,omitempty"`
+}
+
+// The Text of a Look that also asks what the folder has to do with GitHub. An
+// app from before that gives an answer without About.
+const (
+	AskGitHub = "github"
+	AskUnsent = "unsent" // the same, and what is only on that computer
+)
+
+// About is what a folder has to do with git and GitHub, for the page of it.
+type About struct {
+	Git       bool     `json:"git"`                 // a repository itself
+	In        bool     `json:"in,omitempty"`        // a part of one
+	Top       string   `json:"top,omitempty"`       // the folder of that one
+	Repos     []string `json:"repos,omitempty"`     // where it is on GitHub
+	Elsewhere string   `json:"elsewhere,omitempty"` // if it is only at another place: the address, without a sign-in
+	Unsent    bool     `json:"unsent,omitempty"`    // no branch of the one on GitHub is known here
+	Holds     bool     `json:"holds,omitempty"`     // there are repositories in it, and it is none itself
+	Empty     bool     `json:"empty,omitempty"`
+	Only      *Only    `json:"only,omitempty"` // if that was asked
+}
+
+// Only is the work in a repository that no remote has, by what is known on the
+// computer. No server is asked.
+type Only struct {
+	Files    int     `json:"files,omitempty"`    // that are in no commit
+	Branches []Ahead `json:"branches,omitempty"` // the one with the most first
+	More     int     `json:"more,omitempty"`     // branches that are not in the list
+	Problem  string  `json:"problem,omitempty"`  // it could not be seen
+}
+
+// Ahead is a branch with the number of its commits that no remote has. Without
+// a name those are on no branch.
+type Ahead struct {
+	Name    string `json:"name"`
+	Commits int    `json:"commits"`
 }
 
 // Entry is one folder in another one.

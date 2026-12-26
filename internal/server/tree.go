@@ -14,10 +14,15 @@ import (
 // has to wake up.
 const lookTime = 15 * time.Second
 
-// look tells which folders are in a folder on a computer.
+// look tells which folders are in a folder on a computer, and what else the page
+// of it asks.
 func (s *Server) look(w http.ResponseWriter, r *http.Request, _ caller) {
 	q := r.URL.Query()
-	s.askDisk(w, r, q.Get("computer"), wire.Command{Type: wire.Look, Folder: q.Get("folder")})
+	c := wire.Command{Type: wire.Look, Folder: q.Get("folder")}
+	if about := q.Get("about"); about == wire.AskGitHub || about == wire.AskUnsent {
+		c.Text = about
+	}
+	s.askDisk(w, r, q.Get("computer"), c)
 }
 
 // makeFolder makes a folder in another one.

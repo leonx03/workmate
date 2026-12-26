@@ -4,12 +4,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -153,6 +156,74 @@ func TestTheListEndsAtARepository(t *testing.T) {
 		if have := strings.Join(names, " "); have != want || got.Problem != "" {
 			t.Errorf("%s: %q, want %q %s", path, have, want, got.Problem)
 		}
+	}
+}
+
+// TestWhatAFolderHasToDoWithGitHub asks it as the window and as a phone do.
+func TestWhatAFolderHasToDoWithGitHub(t *testing.T) {
+	a, home := newApp(t)
+	var got wire.Looked
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { json.NewDecoder(r.Body).Decode(&got) }))
+	defer s.Close()
+	a.keep(func(c *Config) { c.Server = strings.TrimPrefix(s.URL, "http://") })
+	root := folder(t, home, "work")
+	a.SetRoot(root)
+	with := func(name, remote string) string {
+		p := folder(t, root, name)
+		if err := git.Init(t.Context(), p); err != nil {
+			t.Fatal(err)
+		}
+		if remote != "" {
+			gitIn(t, p, "remote", "add", "origin", remote)
+		}
+		return p
+	}
+	shop := with("shop", "https://me:secret@github.com/example/shop.git")
+	src := folder(t, shop, "src")
+	write(t, "x", src, "x")
+	sent := with("sent", "git@github.com:example/sent.git")
+	gitIn(t, sent, "update-ref", "refs/remotes/origin/main", "HEAD")
+	diary, other := with("diary", ""), with("other", "https://me:secret@git.example.com/other.git")
+	with(filepath.Join("all", "in"), "")
+	full := folder(t, root, "full")
+	write(t, "x", full, "x")
+	one := gitIn(t, shop, "symbolic-ref", "--short", "HEAD")
+	only := &wire.Only{Files: 1, Branches: []wire.Ahead{{Name: one, Commits: 1}}}
+	h := a.Window(Desktop{})
+	for path, want := range map[string]wire.About{
+		folder(t, root, "empty"):   {Empty: true},
+		full:                       {},
+		diary:                      {Git: true, Empty: false, Only: &wire.Only{Branches: only.Branches}},
+		shop:                       {Git: true, Repos: []string{"example/shop"}, Unsent: true, Only: only},
+		sent:                       {Git: true, Repos: []string{"example/sent"}, Only: &wire.Only{}},
+		other:                      {Git: true, Elsewhere: "https://git.example.com/other", Only: &wire.Only{Branches: only.Branches}},
+		src:                        {In: true, Top: shop, Repos: []string{"example/shop"}, Unsent: true, Only: only},
+		filepath.Join(root, "all"): {Holds: true},
+		root:                       {Holds: true},
+	} {
+		for ask, more := range map[string]string{wire.AskGitHub: "", wire.AskUnsent: "&unsent"} {
+			want := want
+			if more == "" {
+				want.Only = nil
+			}
+			got = wire.Looked{}
+			a.lookIn(t.Context(), wire.Command{Type: wire.Look, Folder: path, Text: ask})
+			if got.About == nil || !reflect.DeepEqual(*got.About, want) {
+				t.Errorf("a phone, %s of %s: %+v %s", ask, path, got.About, got.Problem)
+			}
+			w, x := httptest.NewRecorder(), wire.About{}
+			h.ServeHTTP(w, httptest.NewRequest("GET", "/app/folder?path="+url.QueryEscape(path)+more, nil))
+			if json.Unmarshal(w.Body.Bytes(), &x); !reflect.DeepEqual(x, want) || strings.Contains(w.Body.String(), "secret") {
+				t.Errorf("the window, %s of %s: %d %s", ask, path, w.Code, w.Body)
+			}
+		}
+	}
+	got = wire.Looked{}
+	if a.lookIn(t.Context(), wire.Command{Type: wire.Look, Folder: shop}); got.About != nil {
+		t.Error("it tells what nobody asked")
+	}
+	if a.lookIn(t.Context(), wire.Command{Type: wire.Look, Folder: home, Text: wire.AskGitHub}); got.About != nil || got.Problem == "" {
+		t.Error("it tells about a folder that is not linked")
 	}
 }
 

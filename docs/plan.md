@@ -182,7 +182,7 @@ What still asks:
 6. A place that cannot be told, such as a link that leads nowhere.
 7. Using the [desktop](#the-desktop) with the tool of Workmate, for each task. A session that left the sandbox does not get it at all.
 
-What is on never stays never, and a folder that is [only on this computer](#only-on-this-computer) stays that. A deeper folder with rules of its own has a switch of its own. Only a person can switch it on, in the window of that computer; any device can switch it off, and that counts at once. In the sandbox nothing changes, except that a session there can ask once whether it may [leave it](#another-computer-from-a-session).
+What is on never stays never, and a folder that is [unlinked from GitHub](#linked-to-github-or-not) stays that. A deeper folder with rules of its own has a switch of its own. Only a person can switch it on, in the window of that computer; any device can switch it off, and that counts at once. In the sandbox nothing changes, except that a session there can ask once whether it may [leave it](#another-computer-from-a-session).
 
 #### Who goes on by themselves
 
@@ -327,7 +327,7 @@ A session may read the folder in which it started, and everything below that. Fo
 
 ### Repositories from GitHub
 
-A folder can have one or more repositories from GitHub. Behind its gear, under **GitHub**, or in **Settings, Folders**, you choose them from a list of your own ones, or type `owner/name`. Every session that starts in the folder then gets its own copy of each, on a branch of its own.
+A folder can have one or more repositories from GitHub. Behind its gear, under **GitHub**, or in **Settings, Folders**, you see what it is [linked to](#linked-to-github-or-not), and **Link a repository** gives a list of your own ones, or takes an `owner/name`. Every session that starts in the folder then gets its own copy of each, on a branch of its own.
 
 - **Clones.** Workmate puts a clone of each in the folder, by the name of the repository. If that clone is there already, it is used as it is. If something else has that name, Workmate refuses and writes over nothing. A clone is made elsewhere first, so half a one never shows.
 - **A session begins at the newest default branch on GitHub**, not at what the clone happens to be on. Commits that are only in the clone do not come along. Without a connection it begins at what was fetched last. Your own files and branches in the clone do not change.
@@ -336,21 +336,43 @@ A folder can have one or more repositories from GitHub. Behind its gear, under *
 - **Pushing** goes for each repository apart, by the right of the folder. So does what the sandbox may [ask of GitHub](#github). Pull requests are found for each repository, only on the branches that the session committed on there.
 - **Folders inside.** A linked folder without repositories of its own gets those of the nearest linked folder around it, if the account may work in that one too. Pushing then needs the right in both. If a clone is a linked folder itself, its own rules decide who gets a copy.
 - **The sign-in** is the one that is on the computer already. Git gets it for one command, only for GitHub, and it is written nowhere. It does not go to the server or into the sandbox.
-- **Linking gives more**, so it is only possible in the window of that computer; an agent can propose it. Unlinking is possible on a phone too. It removes no files, and stops pushing from sessions that have a copy.
+- **Linking gives more**, so it is only possible in the window of that computer; an agent can propose it. [Unlinking](#linked-to-github-or-not) is possible on a phone too. It removes no files, stops pushing from sessions that have a copy, and closes the clone as well: that gets rules of its own that keep it away from GitHub. Otherwise it would follow the folder around it, and a session in the clone could still push. Linking it again takes that off.
 - **In a folder that follows the one around it** you can add one as well. That folder then gets its own rules, which begin as a copy, without the repositories of the folder around it.
-- **A new folder** in the window can begin empty, with a repository from GitHub, or with git and [only on this computer](#only-on-this-computer).
+- **A new folder** in the window is not linked, unless you choose **Link a repository** there. **Begin with git here**, on the page of an empty folder, gives each session a copy of its own.
 - A folder that is a repository itself, or is in one, cannot have others. A session that starts there works as in any other repository, also if it is a clone that Workmate made: it begins at the commit that the clone is on.
 
-### Only on this computer
+### Linked to GitHub or not
 
-For each folder you choose: **with GitHub**, or **only on this computer**. The second keeps the work away from GitHub, also if the repository has a remote there.
+The page of a folder says whether it is linked to GitHub and to what, with only the actions that are possible there. Not linked is the ordinary state, so that is one line and never a button.
+
+| Folder | Says | Actions in the window |
+| --- | --- | --- |
+| No git | Not linked | Link a repository; if it is empty also Begin with git here |
+| Git, without a remote | Not linked | None yet |
+| Git, with a remote on GitHub | `owner/name` | Open on GitHub, Unlink |
+| Git, with a remote elsewhere | Its address, without a sign-in | Unlink |
+| Part of a repository | That of the top folder | Open the top folder, Unlink only this folder |
+| Holds linked repositories | Each one, with busy or what went wrong | Unlink for each, Link a repository |
+| Gets those of a folder around it | Those, and where they are linked | Link a repository, Unlink only this folder |
+| Unlinked | Not linked, and what it was linked to | Link again |
+
+A phone or another computer shows the same lines. It can unlink a folder that has rules of its own; the rest says that it goes in the Workmate window on that computer. An older app does not tell a phone what is in a folder, and then the page says so.
+
+**Before unlinking** the page names the folders inside that have rules of their own, because those are unlinked with it. It shows what is not on GitHub yet: for each branch the commits that no remote has, and the files that are in no commit. It also shows open pull requests, which stay open there, and the sessions at work. This goes by what the computer knows, so it works without a connection. It warns, and does not refuse.
+
+**Unlinking deletes nothing**, here or on GitHub. The remote stays too, and is blocked, so linking again is one button. What is blocked:
 
 - Git goes on as usual: commits, branches, and a copy for each session.
 - The app pushes nothing, looks for no pull requests, merges nothing, fetches nothing and links no repository. The sandbox cannot use GitHub there. For the sandbox this is a wall, because the sign-in is only with the app.
-- Directly on the computer, Workmate refuses each command that it recognises as a push or as `gh`, before it looks at anything that was approved: no question, and an earlier "always" or "all commands" does not count. Git in such a session also refuses every push, and `gh` has no sign-in, so a script does not do it by accident. **It is not a wall**: a program that wants to can get around it, as with everything directly on the computer. If it has to be one, let the folder only work in the sandbox.
+- Directly on the computer, Workmate refuses each command that it recognises as a push or as `gh`, before it looks at anything that was approved: no question, and an earlier "always" or "all commands" does not count. That holds for a session in another folder that goes there as well. Git in such a session also refuses every push, and `gh` has no sign-in, so a script does not do it by accident. **It is not a wall**: a program that wants to can get around it, as with everything directly on the computer. If it has to be one, let the folder only work in the sandbox.
 - It is about GitHub and pushing, not about the internet or the model: what a provider sees does not change.
-- It goes by the nearest folder with own rules, like all rules. For one repository of a folder, open the folder of its clone and choose it there. A copy of a repository keeps away from GitHub if the folder of the session, the one that it is linked to, or its own folder says so.
-- Switching it on takes something away, so a phone can do that for a folder with its own rules. Back to GitHub is only possible in the window of that computer. An agent can propose both.
+- It goes by the nearest folder with own rules, like all rules. So unlinking also unlinks every folder inside that has them. Linking again is only for the folder itself: those inside stay unlinked, and each has its own **Link again**. Rules that a folder only got from being unlinked go away again. A copy of a repository keeps away from GitHub if the folder of the session, the one that it is linked to, or its own folder says so.
+- A session directly on the computer that is at work stops, and goes on with your next message. One in the sandbox goes on, and GitHub refuses it at once.
+- A repository can be unlinked while it is being fetched, or while its disk is away. The place of its clone is closed at once, so what comes there later is closed too. If it surely never comes, those rules go away.
+- Putting back an earlier setup, or a deleted folder, leaves no clone open whose repository is not linked.
+- Unlinking in the window counts on that computer. From a phone it counts on every computer with this folder, but for one of several repositories only on that computer. Linking again is only possible in the window. An agent can propose both.
+
+A folder that was "only on this computer" before there was linking and unlinking has the same block, and shows as unlinked.
 
 ## Sandbox
 
@@ -358,7 +380,7 @@ The sandbox is an option: a session works in it if you chose that for the sessio
 
 - **Files.** The container has no folder of the computer. It gets the commits of the repository and makes its own copy, on a branch of its own. After each turn Workmate takes the new commits out, checks them and puts them on that branch in your repository. Git on your computer never runs in files that an agent can write, so hooks and settings in there do nothing. What is not committed stays in the sandbox and is there again at the next message.
 - **Network.** The container has none. One connection, over the standard input and output of the container, leads to the app, and the app decides for each host. The agent itself reaches only its provider. A command reaches a host after your answer, and never this computer, its network or an own model server.
-- **VPN.** Choose a WireGuard file in Settings, and what commands do on the internet goes through it, in every folder where you do not switch that off. The VPN runs in a container of its own, [gluetun](https://github.com/qdm12/gluetun), with a firewall that lets nothing out but the tunnel. Names are looked up in the tunnel too. If the VPN is down, there is no internet; nothing goes around it. The talk of the agent with its own provider goes over the ordinary connection, because providers can take shared and changing addresses for misuse. You can put that through the VPN as well. Own models, pushing, GitHub through the app, and work directly on the computer never use it. The page of a new session says for each place whether it goes through the VPN, also on a phone: the server knows that a computer has one, and nothing else about it. The file stays on the computer, and WireGuard wants a file for each device: one that is also in use elsewhere makes both drop out.
+- **VPN.** Only for sessions in the sandbox. Choose a WireGuard file in Settings, under Sandbox, and what commands do on the internet goes through it, in every folder where you do not switch that off. The VPN runs in a container of its own, [gluetun](https://github.com/qdm12/gluetun), with a firewall that lets nothing out but the tunnel. Names are looked up in the tunnel too. It connects when you choose the file, and after a start of the app at the first session in the sandbox that goes through it. If the VPN is down, there is no internet; nothing goes around it. The talk of the agent with its own provider goes over the ordinary connection, because providers can take shared and changing addresses for misuse. You can put that through the VPN as well. Own models, pushing, GitHub through the app, and work directly on the computer never use it. The page of a new session says for each place whether it goes through the VPN, also on a phone: the server knows that a computer has one, and nothing else about it. The file stays on the computer, and WireGuard wants a file for each device: one that is also in use elsewhere makes both drop out.
 - **Sign-in.** The agent signs in once more for the sandbox, with its own sign-in page. That sign-in is in a volume that only the user of the agent can read. Commands run as another user, with an empty environment. The key of an own model server stays outside; the app adds it on the way. Workmate does not put a subscription in between, because [Anthropic does not allow that](https://code.claude.com/docs/en/legal-and-compliance).
 - **Limits.** No rights of the system, a read-only system, 4 GB of memory and 1,000 processes.
 
@@ -366,7 +388,11 @@ Codex lets the model choose with which program a command starts, so there a seco
 
 The versions of Claude Code and Codex in the sandbox are fixed, because the tests that try to get out hold for those versions. A new model can therefore reach the sandbox later than the rest.
 
-It needs Docker. On Windows, Docker inside WSL is found as well. Making the image takes some minutes, once for each version of it. The app then removes the images of earlier versions, more than 1 GB each, and what Docker kept of making them. An image that a sandbox still uses goes at a later start. Without Docker a session in the sandbox does not start and says why. It never goes on without the sandbox by itself.
+It needs Docker, and who never uses the sandbox does not. Workmate looks for Docker only when somebody uses the sandbox: at a message for a session in it, at **Sign in for the sandbox**, at **Make it now** in Settings, and when you choose a VPN file or let the VPN try again. At its start it does so only where agents work [only in the sandbox](#how-agents-work-on-a-computer), or to clean up after a deleted session that was in it. On Windows, Docker inside WSL is found as well.
+
+Making the image takes some minutes, once for each version of it. The first session that needs it waits for that, and its conversation says so. Sessions that come meanwhile wait for the same image. Stop ends the waiting of that session, and the image is still made, for the next time. The app then removes the images of earlier versions, more than 1 GB each, and what Docker kept of making them. An image that a sandbox still uses goes a later time. Without Docker a session in the sandbox does not start and says why. It never goes on without the sandbox by itself.
+
+**In Settings** the sandbox is one folded block, in the window of that computer: whether it is made, the sign-in of each account for it, and the VPN. It opens by itself while it is being made or an account signs in, when something went wrong, and where agents work only in the sandbox and an account still has to sign in for it. No account asks for that sign-in elsewhere on the page. The app remembers which image it made last, so the window can say without Docker that the sandbox still has to be made. The page of a new session says that too, and that Docker did not answer the last time. A phone sees it in the conversation, because the server does not know it.
 
 ### A folder without git, in the sandbox
 
@@ -776,10 +802,11 @@ Each session that gives work away shows who works under it: the sessions that it
 - **A row** has a sign, a title and a time, and under it what it does now, the question, why it stopped, or the beginning of what it said at the end. A session has a third line with what it is, its model, its subagents and its pull requests. A subagent has none, and cannot be opened yet.
 - **The groups** are Waiting for you, Stopped, At work and Ready. One that leads and only waits for its threads stands with those at work, or with what waits for you if one of them does. What is at work stays in its place, however many steps come in.
 - **The state** is never told by colour alone: each has a sign of its own, and a subagent that is done says "done in 4m".
+- **What a subagent does.** The app says with each step and question of which subagent it is, by the step that began that one. What a session does itself stands apart, so one that only waits says "Waits for 3 subagents". A question says which subagent asks. A subagent inside a subagent counts as a step of the outermost one. Claude Code does not say how its steps went, so they end when it does. With an older app all steps count as those of the session.
 - **A subagent that ended** stays until the next turn of its session begins. If the turn ends or is cut off before the subagent does, it has stopped. A turn that goes on after a cut keeps them.
 - **A session without a role** has no column. Its subagents stand at the end of its conversation. In a coordinator or manager that is one line that goes to the column.
 
-The server makes all of this from the steps that it keeps, so it is there after a restart, for sessions from before, with an older app, and for a step that the page did not load. The row of a session goes to every page at each step, so it stays under 8 KB: at most 20 subagents, those at work first, with short texts, and a number for the rest. What is put away sends none of it. What each subagent does at this moment is still to do; until then its steps count as those of its session.
+The server makes all of this from the steps that it keeps, so it is there after a restart, for sessions from before, with an older app, and for a step that the page did not load. The row of a session goes to every page at each step, so it stays under 8 KB: at most 20 subagents, those at work first, with short texts, and a number for the rest. What is put away sends none of it.
 
 ### A manager under a coordinator
 

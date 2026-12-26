@@ -85,8 +85,9 @@ type claude struct {
 }
 
 // show tells of a tool, once. That comes before the tool may do anything, so
-// that after a crash nobody takes it for a step that never began.
-func (c *claude) show(id, name string, input json.RawMessage, emit func(wire.Event)) {
+// that after a crash nobody takes it for a step that never began. Outer is the
+// step that began the helper that uses it.
+func (c *claude) show(id, name string, input json.RawMessage, outer string, emit func(wire.Event)) {
 	if id == "" || c.shown[id] {
 		return
 	}
@@ -106,7 +107,7 @@ func (c *claude) show(id, name string, input json.RawMessage, emit func(wire.Eve
 	}
 	json.Unmarshal(input, &in)
 	// Workmate lets nobody run a subagent in the background; see waited.
-	emit(wire.Event{Kind: wire.Tool, ID: id, Tool: name, Text: c.r.saidOf(strings.TrimPrefix(name, "mcp__workmate__"), input), Detail: cut(pretty(input), maxOutput), Behind: in.Behind && name != subagentTool || name == "Monitor" || lingers(in.Command)})
+	emit(wire.Event{Kind: wire.Tool, ID: id, Parent: outer, Tool: name, Text: c.r.saidOf(strings.TrimPrefix(name, "mcp__workmate__"), input), Detail: cut(pretty(input), maxOutput), Behind: in.Behind && name != subagentTool || name == "Monitor" || lingers(in.Command)})
 }
 
 // where is the hook that comes before each tool. It tells in which folder a command
@@ -282,7 +283,11 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 			case b.Type == "text" && !sub && strings.TrimSpace(b.Text) != "":
 				emit(wire.Event{Kind: wire.Text, Text: b.Text})
 			case b.Type == "tool_use":
-				c.show(b.ID, b.Name, b.Input, emit)
+				outer := ""
+				if sub {
+					outer = r.outer("", *l.Parent)
+				}
+				c.show(b.ID, b.Name, b.Input, outer, emit)
 				if sub {
 					r.mu.Lock()
 					if x := r.pause.steps[b.ID]; x != nil {
@@ -380,7 +385,8 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 			"subtype": "error", "request_id": l.RequestID, "error": "not supported"}})
 		return
 	}
-	c.show(l.Request.ToolID, l.Request.Tool, l.Request.Input, emit)
+	outer := r.outer(l.Request.Helper, "")
+	c.show(l.Request.ToolID, l.Request.Tool, l.Request.Input, outer, emit)
 	r.of(l.Request.ToolID, l.Request.Helper)
 	again := func() { c.ask(l, emit) }
 	if l.Request.Tool == subagentTool {
@@ -441,7 +447,7 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 	r.mark(l.Request.ToolID, stepAsked)
 	r.asks[l.RequestID] = question{raw: l.Request.Input, kinds: kinds, step: l.Request.ToolID}
 	r.asksChanged()
-	emit(wire.Event{Kind: wire.Ask, ID: l.RequestID, Tool: l.Request.Tool, Text: r.subject(l.Request.Input), Detail: detail, Kinds: kinds, Why: why})
+	emit(wire.Event{Kind: wire.Ask, ID: l.RequestID, Parent: outer, Tool: l.Request.Tool, Text: r.subject(l.Request.Input), Detail: detail, Kinds: kinds, Why: why})
 }
 
 const subagentTool = "Agent"

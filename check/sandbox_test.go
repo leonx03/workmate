@@ -84,7 +84,7 @@ func newRoom(t *testing.T) *room {
 	})
 	engine := &box.Engine{Name: name, Image: "workmate-check"} // not the images of an app on this computer
 	start := time.Now()
-	if err := engine.Prepare(t.Context()); err != nil {
+	if err := engine.Prepare(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("the sandbox is ready after %v", time.Since(start).Round(time.Second))
