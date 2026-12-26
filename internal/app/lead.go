@@ -274,7 +274,14 @@ func mayMerge(list []wire.Folder, w work, folder, repo, least string) bool {
 		return f != nil && !f.Local && lets(list, f, w) && rights.Least(rights.Least(rights.Of(f, w.Account).Push, wire.Yes), least) == least
 	}
 	for i, f := range list {
-		if within(f.Path, folder) && slices.ContainsFunc(f.Repos, func(r string) bool { return strings.EqualFold(r, repo) }) && (!may(&list[i]) || rights.Local(list, clonePath(f.Path, repo))) {
+		if !within(f.Path, folder) {
+			continue
+		}
+		if hasRepo(&f, repo) && (!may(&list[i]) || rights.Local(list, clonePath(f.Path, repo))) {
+			return false
+		}
+		// One that was unlinked is not in the list of the folder any more.
+		if clone := rights.Around(list, clonePath(f.Path, repo)); clone != &list[i] && clone != nil && clone.Local {
 			return false
 		}
 	}

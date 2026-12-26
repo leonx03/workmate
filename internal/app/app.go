@@ -56,6 +56,7 @@ type Config struct {
 	Desk     bool            `json:"desk,omitempty"`    // sessions may ask to use the desktop of this computer
 	Deleted  []Deleted       `json:"deleted,omitempty"` // folders that can be put back
 	Pending  []wire.Cut      `json:"pending,omitempty"` // narrowings that the server does not know yet
+	Closing  []string        `json:"closing,omitempty"` // clones that were unlinked while they were not there, and so have rules already
 }
 
 // Options of the app.

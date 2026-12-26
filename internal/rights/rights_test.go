@@ -1,7 +1,9 @@
 package rights
 
 import (
+	"math/rand/v2"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/leonx03/workmate/internal/wire"
@@ -188,3 +190,77 @@ func TestTakingOwnRulesAwayCanGiveMore(t *testing.T) {
 		}
 	}
 }
+
+// Whatever the rules are: unlinking gives nobody more, changes no other folder
+// but that those in it are unlinked too, and can be turned around.
+func TestUnlinkingGivesNobodyMore(t *testing.T) {
+	r := rand.New(rand.NewPCG(3, 4))
+	fresh, had := 0, 0
+	for i := range 2500 {
+		s := setting("", false)
+		mode, was := Settle(made(r, s), s)
+		if s = setting(mode, i%2 == 0); i%3 == 0 {
+			s = setting([]string{wire.ModeAsk, wire.ModeAuto, wire.ModeSandbox}[r.IntN(3)], true)
+		}
+		was = Fill(was, s)
+		for _, f := range was {
+			for id, x := range f.Who {
+				f.Who[id] = tidy(x) // the same, but written in one way
+			}
+		}
+		path := []string{"/w/new", "/w/a", "/w/a/b/new", "/y"}[r.IntN(4)]
+		now := Shut(was, path, s)
+		if Around(was, path) == nil {
+			shutIn(was, path)
+			if !Same(was, now) {
+				t.Fatalf("%d: a folder that is not linked got rules", i)
+			}
+			continue
+		}
+		old, f := Find(was, path), Find(now, path)
+		open := func(f wire.Folder) bool { return within(path, f.Path) && !f.Local }
+		if f == nil || slices.ContainsFunc(now, open) || Wider(was, now) || !Same(Fill(now, s), now) {
+			t.Fatalf("%d: %s\n%s\n%s", i, path, shown(was), shown(now))
+		}
+		others := func(list []wire.Folder) []wire.Folder {
+			list = slices.DeleteFunc(Clone(list), func(f wire.Folder) bool { return f.Path == path })
+			shutIn(list, path)
+			return list
+		}
+		// A right that it keeps on ask counts for the folders in it too.
+		if !Same(others(was), others(now)) && (old != nil || f.Set == nil) || !Same(now, Shut(now, path, s)) {
+			t.Fatalf("%d: more than %s changed\n%s\n%s", i, path, shown(was), shown(now))
+		}
+		if old == nil {
+			fresh++
+			// What is in it stays unlinked.
+			if back := Open(now, path, s); !Same(back, others(was)) {
+				t.Fatalf("%d: linked again it is not as it was\n%s\n%s", i, shown(was), shown(back))
+			}
+		} else if back := Find(Open(now, path, s), path); !old.Local {
+			had++ // rules that say nothing of their own may go
+			if back != nil && !Same([]wire.Folder{*old}, []wire.Folder{*back}) {
+				t.Fatalf("%d: its own rules changed\n%s\n%s", i, shown(was), shown([]wire.Folder{*back}))
+			}
+		}
+	}
+	if fresh < 500 || had < 200 {
+		t.Errorf("it tests too little: %d and %d", fresh, had)
+	}
+}
+
+func TestDescribeUnlinking(t *testing.T) {
+	name := func(id string) string { return id }
+	shut := Shut(list(), "/a/b", Setting{})
+	if got := Describe(list(), shut, name); !slices.Contains(got, "/a/b: unlinked from GitHub: nothing goes there from here, also not after an earlier yes") {
+		t.Errorf("%q", got)
+	}
+	// Without the rules of its own it can go there again, so that has to be said.
+	for _, now := range [][]wire.Folder{list(), Open(shut, "/a/b", Setting{})} {
+		if got := Describe(shut, now, name); !slices.Contains(got, "/a/b: "+again) {
+			t.Errorf("%q", got)
+		}
+	}
+}
+
+func within(up, path string) bool { return path == up || strings.HasPrefix(path, up+"/") }
