@@ -56,6 +56,7 @@ type work struct {
 	Model  string            `json:"model,omitempty"`
 	Seen   map[string]string `json:"seen,omitempty"`   // files of such a folder that somebody else changed, as a hash
 	Told   map[string]string `json:"told,omitempty"`   // the notes that the conversation of each account has, as a hash
+	First  map[string]string `json:"first,omitempty"`  // the same, of what it got at its start; that outlives a summary
 	Copies []repoCopy        `json:"copies,omitempty"` // of the linked repositories, if the folder has those
 
 	list []wire.Folder // of who comes from another computer: the folders here, with its rights in them
@@ -141,14 +142,16 @@ func (w *works) get(session string) work {
 	return work{}
 }
 
-// told gives the hashes of all notes that a conversation has.
+// told gives the hashes of all notes that a conversation has, or began with.
 func (w *works) told() map[string]bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	all := map[string]bool{}
 	for _, x := range w.all {
-		for _, hash := range x.Told {
-			all[hash] = true
+		for _, list := range []map[string]string{x.Told, x.First} {
+			for _, hash := range list {
+				all[hash] = true
+			}
 		}
 	}
 	return all

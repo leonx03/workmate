@@ -92,19 +92,37 @@ func (a *App) withNotes(ctx context.Context, c wire.Command, job *agent.Job) (te
 	}
 	return text, func() {
 		a.works.change(c.Session, func(w *work) {
-			w.Told = maps.Clone(w.Told)
-			if w.Told == nil {
-				w.Told = map[string]string{}
+			w.Told = with(w.Told, c.Account, now)
+			if c.Agent == "" {
+				w.First = with(w.First, c.Account, now)
 			}
-			w.Told[c.Account] = now
 		})
 		a.keepTold(now, job.Notes)
 	}, nil
 }
 
-// untold forgets what the agent of a session knows, because a summary took the
-// place of it or a message with news did not reach the agent. With its next
-// message it gets all of its notes again.
+// with gives a copy of a list that has this too.
+func with(list map[string]string, key, value string) map[string]string {
+	if list = maps.Clone(list); list == nil {
+		list = map[string]string{}
+	}
+	list[key] = value
+	return list
+}
+
+// summarised remembers that a summary took the place of the conversation. The
+// agent still has the notes that it got at its start, but not what changed since,
+// so that comes again with its next message. If the app does not know what it
+// began with, all of its notes come.
+func (a *App) summarised(session string) {
+	if w := a.works.get(session); w.Told[w.Account] != w.First[w.Account] {
+		a.works.change(session, func(w *work) { w.Told = with(w.Told, w.Account, w.First[w.Account]) })
+	}
+}
+
+// untold forgets what the agent of a session knows, because a message, maybe
+// with news, did not reach it. With its next message it gets all of its notes
+// again.
 func (a *App) untold(session string) {
 	if len(a.works.get(session).Told) > 0 {
 		a.works.change(session, func(w *work) { w.Told = nil })

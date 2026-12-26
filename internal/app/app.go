@@ -206,7 +206,7 @@ func Open(opt Options) (*App, error) {
 			ev.Turn.Memory = a.memory.peak(session)
 		}
 		if ev.Kind == wire.Compacted && ev.OK {
-			a.untold(session)
+			a.summarised(session)
 		}
 		a.record(session, ev)
 		a.notice(session, ev)
