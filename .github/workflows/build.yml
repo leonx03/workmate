@@ -100,7 +100,9 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with: {go-version-file: go.mod}
-      - run: go test -count=1 ./... # see linux-build
+      # Git starts slowly on Windows, and the tests of the app start it often. They
+      # take 9 minutes there, and Go stops a package at 10.
+      - run: go test -count=1 -timeout 20m ./... # see linux-build
       - name: Build
         shell: bash
         run: |
