@@ -118,14 +118,19 @@ const (
 	whereTime = 2 * 60 * 60 // seconds
 )
 
+// wake greets it, once.
+func (c *claude) wake() error {
+	if c.greeted {
+		return nil
+	}
+	c.greeted = true
+	return c.control(map[string]any{"subtype": "initialize", "sdkMcpServers": []string{"workmate"}, "appendSystemPrompt": c.brief,
+		"hooks": map[string]any{"PreToolUse": []any{map[string]any{"matcher": "", "hookCallbackIds": []string{where}, "timeout": whereTime}}}})
+}
+
 func (c *claude) begin(t turn) error {
-	if !c.greeted {
-		c.greeted = true
-		first := map[string]any{"subtype": "initialize", "sdkMcpServers": []string{"workmate"}, "appendSystemPrompt": c.brief,
-			"hooks": map[string]any{"PreToolUse": []any{map[string]any{"matcher": "", "hookCallbackIds": []string{where}, "timeout": whereTime}}}}
-		if err := c.control(first); err != nil {
-			return err
-		}
+	if err := c.wake(); err != nil {
+		return err
 	}
 	if t.model != "" && t.model != c.model {
 		if err := c.control(map[string]any{"subtype": "set_model", "model": t.model}); err != nil {
@@ -199,6 +204,7 @@ type line struct {
 		Before  int    `json:"pre_tokens"`
 	} `json:"compact_metadata"`
 	Response struct {
+		Subtype  string          `json:"subtype"`
 		ID       string          `json:"request_id"`
 		Response json.RawMessage `json:"response"`
 	} `json:"response"`
@@ -307,6 +313,7 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 		c.system(l, raw, emit)
 	case "control_response":
 		c.usage(l, emit)
+		c.heard(l)
 	case "user":
 		if l.Synthetic && !sub && c.summary != nil && c.summary.Text == "" {
 			c.summary.Text = summaryText(l.Message.Content)

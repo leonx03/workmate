@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/leonx03/workmate/internal/notes"
@@ -854,6 +855,42 @@ func (s *Server) hears(me wire.Session, l *link, x wire.Session) error {
 		return deaf("it may not lead in that folder any more")
 	}
 	return nil
+}
+
+// asksLead is all that the app needs to ask a leading session about work of a
+// session under it: who that is, and how its agent starts. The question shows what
+// that work wrote, so the walls are those around what a lead may read.
+func (s *Server) asksLead(id string, l *link) (wire.Command, error) {
+	no := func(err error) (wire.Command, error) { return wire.Command{}, err }
+	x, err := s.store.Session(id)
+	if err != nil || l == nil || x.Computer != l.id {
+		return no(errNoLead)
+	}
+	me, err := s.store.Session(cmp.Or(x.Asker, x.Parent))
+	if err != nil || me.Computer != x.Computer {
+		return no(errNoLead)
+	}
+	if private(me, x) {
+		return no(errPrivate)
+	}
+	me.Alone = 0 // this is no message, and nothing goes on because of it
+	if err := s.hears(me, l, x); err != nil {
+		return no(err)
+	}
+	// Another account does not know the conversation, so it could not tell.
+	talk := s.store.Conversation(me.ID, me.Account)
+	s.mu.Lock()
+	i := slices.IndexFunc(l.hello.Accounts, func(a wire.Account) bool { return a.ID == me.Account })
+	spent := true
+	if i >= 0 {
+		_, spent = s.usedUp(l.id, &l.hello.Accounts[i], me.Model, time.Now())
+	}
+	s.mu.Unlock()
+	if talk == "" || spent {
+		return no(errSpent)
+	}
+	return wire.Command{Session: me.ID, Folder: me.Folder, Branch: me.Branch, Dir: me.Dir, Place: me.Place, Role: me.Role, Text: x.Title,
+		Account: me.Account, Model: me.Model, Effort: me.Effort, Room: s.roomFor(l, me.Account, me.Model), Agent: talk}, nil
 }
 
 // tellHeld tells what waited until an account had room.

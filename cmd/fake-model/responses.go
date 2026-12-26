@@ -96,6 +96,10 @@ func responses(w http.ResponseWriter, r *http.Request) {
 		item = map[string]any{"type": "compaction", "id": "cmp_" + id, "encrypted_content": "made up"}
 	} else if n, ok := strings.CutPrefix(text, "fill: "); ok {
 		item = say(fill(n))
+	} else if m := beside.FindStringSubmatch(text); m != nil {
+		item = say(m[1])
+	} else if word, ok := strings.CutPrefix(text, "count: "); ok {
+		item = say(counted(word, body))
 	} else if text == "which model?" {
 		item = say(req.Model + ", effort " + req.Reasoning.Effort)
 	} else if last.Type != "message" {

@@ -19,6 +19,10 @@ type quick struct{ ask func() }
 func (q quick) begin(turn) error                           { go q.ask(); return nil }
 func (q quick) answer(string, json.RawMessage, bool) error { return nil }
 func (q quick) interrupt() error                           { return nil }
+func (q quick) wake() error                                { return nil }
+func (q quick) look(string, string) error                  { return nil }
+func (q quick) unlook(string)                              {}
+func (q quick) note(string)                                {}
 func (q quick) handle([]byte, func(wire.Event))            {}
 
 // The end of a turn closes the questions before it, so it is told before the

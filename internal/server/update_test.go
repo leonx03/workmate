@@ -239,3 +239,101 @@ func TestWhatIsWrittenOfAnUpdate(t *testing.T) {
 		t.Errorf("%s %v", b, err)
 	}
 }
+
+// Who leads a session is asked about its long work, unless what that session wrote
+// is not for the one that leads.
+func TestWhoIsAskedForASession(t *testing.T) {
+	n, pc := leadNet(t)
+	me := n.begin(pc, "/w", "c", "big", wire.Coordinator)
+	starts := func(q wire.Lead) string {
+		t.Helper()
+		before := map[string]bool{}
+		for _, x := range n.srv.store.List() {
+			before[x.ID] = true
+		}
+		q.Session, q.Do, q.Text, q.Title = me, "start", "do it", "The shop"
+		got, err := n.ask(q)
+		if got.Ask != "" { // that it leaves the outside models
+			q.OK = true
+			_, err = n.ask(q)
+		}
+		if err != "" {
+			t.Fatal(err)
+		}
+		for _, x := range n.srv.store.List() {
+			if !before[x.ID] {
+				return x.ID
+			}
+		}
+		t.Fatal("nothing started")
+		return ""
+	}
+	work, own := starts(wire.Lead{}), starts(wire.Lead{Model: "qwen"})
+	if !n.session(own).Own {
+		t.Fatalf("%+v", n.session(own))
+	}
+	n.sets(update{ID: "u", Computer: pc, Phase: wire.UpdateGathering})
+	who := func(id string) *wire.Command {
+		t.Helper()
+		code, body := n.asks("/api/app/pause", wire.Paused{ID: "u", Phase: "none", Ask: id})
+		var got struct{ Lead *wire.Command }
+		if code != 200 || json.Unmarshal([]byte(body), &got) != nil {
+			t.Fatal(code, body)
+		}
+		return got.Lead
+	}
+	if c := who(work); c != nil {
+		t.Errorf("one without a conversation knows nothing: %+v", c)
+	}
+	n.happen(me, wire.Event{Kind: wire.Agent, ID: "talk", Account: "c"})
+	if c := who(work); c == nil || c.Session != me || c.Agent != "talk" || c.Account != "c" || c.Folder != "/w" || c.Role != wire.Coordinator || c.Text != "The shop" {
+		t.Errorf("%+v", c)
+	}
+	if c := who(own); c != nil {
+		t.Errorf("what a private session wrote goes to an outside model: %+v", c)
+	}
+	for what, id := range map[string]string{"nobody": me, "no session": "x"} {
+		if c := who(id); c != nil {
+			t.Errorf("%s leads it, but %+v is asked", what, c)
+		}
+	}
+	if x := n.srv.updates.get(); x.Phase != wire.UpdateGathering || x.Steps != nil {
+		t.Errorf("a question is taken for how far it is: %+v", x)
+	}
+	if code, _ := n.asks("/api/app/pause", wire.Paused{ID: "other", Ask: work}); code != 410 {
+		t.Errorf("for another update: %d", code)
+	}
+	n.finish(me, "I wait")
+	if c := who(work); c == nil || c.Session != me {
+		t.Errorf("one that rests is not asked: %+v", c)
+	}
+	if code := n.do("phone", "", "POST", "/api/sessions/"+me+"/archive", map[string]bool{"ok": true}); code >= 300 {
+		t.Fatal(code)
+	}
+	if c := who(work); c != nil {
+		t.Errorf("one that was put away is asked: %+v", c)
+	}
+}
+
+// With sessions that look themselves, a person only chooses where none of them knows.
+func TestWhenAPersonChooses(t *testing.T) {
+	now := time.Now()
+	old := now.Add(-time.Hour).UnixMilli()
+	times := UpdateTimes{Long: time.Minute}
+	x := update{Phase: wire.UpdateGathering, Since: old, Steps: []wire.Step{{ID: "a", Kind: wire.StepHelper, Since: old, Said: wire.LookWorks}, {ID: "b", Kind: wire.StepRuns, Since: old}}}
+	if got := x.choose(now, times); len(got) != 1 || !got["a"] {
+		t.Errorf("with an app that cannot let them look: %v", got)
+	}
+	x.Looks = true
+	if got := x.choose(now, times); len(got) != 0 {
+		t.Errorf("it runs well: %v", got)
+	}
+	x.Steps[1].Person = true
+	if got := x.choose(now, times); len(got) != 1 || !got["b"] {
+		t.Errorf("nobody knows: %v", got)
+	}
+	x.Quiet = now.Add(time.Minute).UnixMilli()
+	if got := x.choose(now, times); len(got) != 0 {
+		t.Errorf("the person wants to wait on: %v", got)
+	}
+}

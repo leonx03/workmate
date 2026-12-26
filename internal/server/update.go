@@ -52,6 +52,7 @@ type update struct {
 	Quiet    int64               `json:"quiet,omitempty"` // until then a person does not have to look again
 	Steps    []wire.Step         `json:"steps"`
 	Ended    map[string][]string `json:"ended,omitempty"`
+	Looks    bool                `json:"looks,omitempty"` // the sessions look at their long work themselves
 	Went     []went              `json:"went,omitempty"`
 }
 
@@ -363,7 +364,11 @@ func (x update) choose(now time.Time, t UpdateTimes) map[string]bool {
 		return look
 	}
 	for _, y := range x.Steps {
-		if x.Tries >= mostVain || wire.Long(y.Kind) && x.Since <= long && y.Since <= long {
+		late := wire.Long(y.Kind) && x.Since <= long && y.Since <= long
+		if x.Looks { // then only where none of them knows
+			late = y.Person
+		}
+		if x.Tries >= mostVain || late {
 			look[y.ID] = true
 		}
 	}
@@ -398,6 +403,10 @@ func (s *Server) paused(w http.ResponseWriter, r *http.Request, c caller) {
 	if !read(w, r, 1<<20, &q) {
 		return
 	}
+	if q.Ask != "" {
+		s.leadFor(w, q, c)
+		return
+	}
 	far := s.farSteps()
 	// Any word but these is of a newer app: it does something, but is not ready.
 	phase := wire.UpdateGathering
@@ -414,7 +423,7 @@ func (s *Server) paused(w http.ResponseWriter, r *http.Request, c caller) {
 		if ok = x.active() && x.Computer == c.id && x.Run == q.Run; !ok {
 			return
 		}
-		x.Phase, x.Tries, x.Ended, x.Steps = phase, q.Tries, q.Ended, q.Steps
+		x.Phase, x.Tries, x.Ended, x.Steps, x.Looks = phase, q.Tries, q.Ended, q.Steps, q.Looks
 		if x.Steps == nil {
 			x.Steps = []wire.Step{}
 		}
@@ -437,6 +446,23 @@ func (s *Server) paused(w http.ResponseWriter, r *http.Request, c caller) {
 		s.deliverAll(c.id)
 	}
 	reply(w, map[string]any{"far": far})
+}
+
+// leadFor answers who leads a session that cannot tell of its long work, with all
+// that the app needs to ask that one. Without a lead that may know, it is for a
+// person.
+func (s *Server) leadFor(w http.ResponseWriter, q wire.Paused, c caller) {
+	if x := s.updates.get(); !x.active() || x.ID != q.ID || x.Computer != c.id || x.Run != q.Run {
+		http.Error(w, "this update does not go on any more", http.StatusGone)
+		return
+	}
+	var out struct {
+		Lead *wire.Command `json:"lead"`
+	}
+	if lead, err := s.asksLead(q.Ask, s.linkOf(c.id)); err == nil {
+		out.Lead = &lead
+	}
+	reply(w, out)
 }
 
 // farSteps lists what goes on between computers. It ends if this server is replaced.

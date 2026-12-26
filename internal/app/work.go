@@ -183,6 +183,12 @@ type halting struct {
 // its agent. A copy of a large repository takes a while, so the connection does
 // not wait for it. The messages of one session keep their order.
 func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
+	a.prepareFor(life, c, job, nil)
+}
+
+// prepareFor is prepare. With woke there is no message: the agent only has to be
+// there, woke hears once whether it is, and the session shows nothing of it.
+func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, woke func(error)) {
 	ctx, cancel := context.WithCancel(life)
 	mine := &halting{c.Session, job.Message, c.Folder, cancel}
 	a.works.mu.Lock()
@@ -199,10 +205,19 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 		// message. If it is the app that stops, the server still has it, and
 		// sends it again.
 		halted := func() {
-			if life.Err() == nil {
+			if woke != nil {
+				woke(context.Canceled)
+			} else if life.Err() == nil {
 				a.settle(c.Session, job.Message)
 				a.record(c.Session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})
 			}
+		}
+		refuse := func(why string) {
+			if woke != nil {
+				woke(errors.New(why))
+				return
+			}
+			a.refuse(c.Session, job.Message, why)
 		}
 		defer a.update.leave(c.Session)
 		if a.update.enter(ctx, c.Session) != nil {
@@ -212,7 +227,7 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 		// The rights follow from these two, so a session keeps them, whatever
 		// the server says.
 		if w := a.works.get(c.Session); w.Folder != "" && (w.Folder != c.Folder || w.Place != c.Place) {
-			a.refuse(c.Session, job.Message, "a session cannot move to another folder or place")
+			refuse("a session cannot move to another folder or place")
 			return
 		}
 		real := a.realModel(ctx, job.Account, c.Model)
@@ -246,15 +261,19 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 			if ctx.Err() != nil {
 				halted()
 			} else {
-				a.refuse(c.Session, job.Message, agent.ErrOther.Error())
+				refuse(agent.ErrOther.Error())
 			}
 			return
 		}
-		if err := a.letIn(ctx, c.Session, then()); err != nil && life.Err() != nil {
+		letIn := a.letIn
+		if woke != nil { // a person is not asked for this
+			letIn = func(_ context.Context, _ string, w work) error { return may(a.Config().Folders, w) }
+		}
+		if err := letIn(ctx, c.Session, then()); err != nil && life.Err() != nil {
 			halted()
 			return
 		} else if err != nil {
-			a.refuse(c.Session, job.Message, err.Error())
+			refuse(err.Error())
 			return
 		}
 		if a.mayDesk(then()) == nil {
@@ -274,9 +293,18 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 		}
 		if err == nil && !a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
 			change() // a new agent starts with it; one at work refuses the message below
+			if woke != nil {
+				// Memory is not worth waiting for here.
+				if why := a.short(ctx, job.Boxed); why != "" {
+					refuse(why)
+					return
+				}
+			}
 			// First, because it can take minutes, and the room that it gets now is
 			// kept for only a moment.
-			if job.Boxed && signed {
+			if job.Boxed && signed && woke != nil {
+				err = a.haveImage(ctx) // the conversation does not show it
+			} else if job.Boxed && signed {
 				err = a.imageFor(ctx, c.Session)
 			}
 			if err == nil && a.waitForRoom(ctx, c.Session, job.Boxed) != nil {
@@ -338,6 +366,8 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 		give := a.opt.Agent.Send
 		if c.Type == wire.Compact {
 			give = a.opt.Agent.Compact
+		} else if woke != nil {
+			give = a.opt.Agent.Wake
 		}
 		if err == nil {
 			err = give(job, c.Text)
@@ -353,7 +383,11 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 			halted()
 			return
 		} else if err != nil {
-			a.refuse(c.Session, job.Message, err.Error())
+			refuse(err.Error())
+			return
+		}
+		if woke != nil {
+			woke(nil)
 			return
 		}
 		told()
