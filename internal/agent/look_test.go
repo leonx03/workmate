@@ -381,7 +381,7 @@ func TestAnAgentThatOnlyWakes(t *testing.T) {
 	}
 
 	x = newHeld(t, wire.OpenAI, wire.Yes)
-	x.r.turns, x.r.begun = 0, false
+	x.r.turns, x.r.begun, x.r.gone = 0, false, make(chan struct{})
 	c := x.r.p.(*codex)
 	c.thread, c.job = "", Job{Conversation: "t"}
 	x.r.wake()
@@ -404,6 +404,11 @@ func TestAnAgentThatOnlyWakes(t *testing.T) {
 	if s := x.answered(); !strings.Contains(s, "turn/start") || strings.Contains(s, "initialize") {
 		t.Errorf("it sent %s", s)
 	}
+	x.r.mu.Lock()
 	x.r.stdin = nil
-	close(func() chan struct{} { x.r.gone = make(chan struct{}); return x.r.gone }())
+	x.r.mu.Unlock()
+	close(x.r.gone)
+	if a := <-got; a.err == nil {
+		t.Errorf("%+v", a)
+	}
 }
