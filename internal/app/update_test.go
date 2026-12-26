@@ -161,7 +161,9 @@ func (w *worker) id(what string) string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.n++
-	return fmt.Sprintf("%s-%d-%d", what, os.Getpid(), w.n)
+	// As wide as each other, so that they also sort in this order: what begins in the
+	// same millisecond is listed by its ID.
+	return fmt.Sprintf("%s-%d-%04d", what, os.Getpid(), w.n)
 }
 
 func (w *worker) note(file, text string) { hears(filepath.Join(w.dir, file), text) }
