@@ -36,7 +36,9 @@ func (n *net) look(pc, id string, change func(*wire.Account)) {
 func spentNet(t *testing.T, role string) (n *net, pc, id string) {
 	n, pc = leadNet(t)
 	n.look(pc, "c", func(a *wire.Account) { a.Sandbox, a.Limits = true, hours(1, 2*time.Hour) })
-	n.look(pc, "d", func(a *wire.Account) { a.Sandbox, a.Limits = true, hours(5, 3*time.Hour) })
+	n.look(pc, "d", func(a *wire.Account) {
+		a.Sandbox, a.Limits = true, append(hours(5, 3*time.Hour), wire.Limit{Name: "seven_day", Used: 50, Resets: in(90 * time.Hour)})
+	})
 	id = n.begin(pc, "/w/a", "auto:claude", "big", role)
 	if got := n.session(id); got.Account != "c" || !got.Auto {
 		t.Fatalf("it begins with %s", got.Account)
@@ -249,7 +251,7 @@ func TestEveryAccountUsedUp(t *testing.T) {
 	n.end(id, hitLimit)
 	last := n.session(id).Last
 	code, text := n.say(id, "auto:claude", "big")
-	if code != 409 || !strings.Contains(text, "room again in 2 hours") {
+	if code != 409 || !strings.Contains(text, "room again in 2 hours. You can also choose an account") {
 		t.Errorf("%d %s", code, text)
 	}
 	if n.session(id).Last != last {
@@ -475,15 +477,28 @@ func TestAMessageOfASessionLeavesAnAccountThatIsUsedUp(t *testing.T) {
 		_, err := n.ask(wire.Lead{Session: boss, Do: "send", To: kid, Text: "again"})
 		return err
 	}
-	// The one it started has one account, and stays there.
+	// It stays while something is left, however little.
 	n.end(kid, "")
 	n.say(boss, "c", "big") // only while it works, it can give work
-	n.used(pc, "c")
+	n.look(pc, "c", func(a *wire.Account) { a.Limits = hours(99, 2*time.Hour) })
+	if err := send(); err != "" || n.session(kid).Account != "c" {
+		t.Errorf("with something left: %s %s", n.session(kid).Account, err)
+	}
+	n.end(kid, hitLimit)
+	if err := send(); err != "" || n.session(kid).Account != "d" || !n.session(kid).Auto {
+		t.Errorf("used up: %s %s", n.session(kid).Account, err)
+	}
+	// One that a person put on an account stays there.
+	n.end(kid, "")
+	if code, text := n.say(kid, "c", "big"); code != 204 {
+		t.Fatal(code, text)
+	}
+	n.end(kid, "a turn that failed")
 	if err := send(); err != "" || n.session(kid).Account != "c" {
 		t.Errorf("a fixed account: %s %s", n.session(kid).Account, err)
 	}
 	n.end(kid, "")
-	// A person puts it on Automatic.
+	n.used(pc, "c")
 	if code, text := n.say(kid, "auto:claude", "big"); code != 204 {
 		t.Fatal(code, text)
 	}
@@ -505,6 +520,9 @@ func TestAMessageOfASessionLeavesAnAccountThatIsUsedUp(t *testing.T) {
 	last := n.session(kid).Last
 	if err := send(); !strings.Contains(err, "used up") || n.session(kid).Last != last {
 		t.Errorf("all used up: %q", err)
+	}
+	if _, err := n.ask(wire.Lead{Session: boss, Do: "start", Text: "more"}); !strings.Contains(err, "room again in") || strings.Contains(err, "choose") {
+		t.Errorf("a new one with all used up: %q", err)
 	}
 	// An account that did not sign in for the sandbox is no way out here either.
 	now := n.session(kid).Account

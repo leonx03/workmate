@@ -135,6 +135,8 @@ var errNoLead = errors.New("the coordinator that started this session is gone, s
 
 var errNotUnder = errors.New("you only reach the folder of this session and those in it, where your account may work")
 
+var errAtWork = errors.New("this session is still at work; wait until it is finished, or stop it first")
+
 var errPrivate = errors.New("this session is with an own model, so what is in it does not go to an outside model; the user can look at it")
 
 // private reports whether what is in a session may not go to the one that leads.
@@ -269,7 +271,7 @@ func (s *Server) leadLook(me wire.Session, l *link) (wire.Led, error) {
 		}
 		fmt.Fprintf(&b, "- %s (%s): %s\n", f.Path, strings.Join(places, ", "), strings.Join(names, ", "))
 	}
-	b.WriteString("\nAccounts and their models, with the levels of effort:\n")
+	b.WriteString("\nAccounts and their models, with the levels of effort. You only choose the model: Workmate chooses the account, the one with the most of its week left.\n")
 	for _, a := range accounts {
 		if !used[a.ID] {
 			continue
@@ -353,51 +355,136 @@ func (s *Server) leadStart(me wire.Session, l *link, q wire.Lead) (wire.Led, err
 	if err != nil {
 		return none, err
 	}
-	// Without a choice it gets the model of the one that leads.
-	id := me.Account
-	if q.Account != "" {
-		s.mu.Lock()
-		for _, a := range l.hello.Accounts {
-			if strings.EqualFold(a.Name, q.Account) {
-				id = a.ID
-			}
-		}
-		s.mu.Unlock()
-		if acc, _, _ := s.account(l, q.Folder, where, id, q.Model, ""); acc == nil || !strings.EqualFold(acc.Name, q.Account) {
-			return none, errors.New("this account may not work in that folder")
-		}
-	}
-	if q.Model == "" {
-		if id != me.Account {
-			return none, errors.New("choose a model of that account")
-		}
-		q.Model = me.Model
-		if q.Effort == "" {
-			q.Effort = me.Effort
-		}
-	}
-	acc, _, _ := s.account(l, q.Folder, where, id, q.Model, "")
-	if acc == nil {
-		return none, errors.New("this account may not work in that folder")
+	// The model decides of which kind the account is. Without one it is the model
+	// of the one that leads.
+	s.mu.Lock()
+	accounts := slices.Clone(l.hello.Accounts)
+	s.mu.Unlock()
+	kind, effort := "", q.Effort != ""
+	if me.Own {
+		kind = wire.Own // also if its account is gone
+	} else if i := slices.IndexFunc(accounts, func(a wire.Account) bool { return a.ID == me.Account }); i >= 0 {
+		kind = accounts[i].Kind
 	}
 	if q.Model != "" {
-		i := slices.IndexFunc(acc.Models, func(m wire.Model) bool { return m.ID == q.Model })
-		if i < 0 {
-			return none, errors.New(acc.Name + " does not have this model; show_sessions gives the names")
+		if kind = kindFor(accounts, kind, q.Model); kind == "" {
+			return none, errors.New("no account on this computer has this model; show_sessions gives the names")
 		}
-		if q.Effort != "" && !slices.Contains(acc.Models[i].Efforts, q.Effort) {
-			return none, errors.New("this model does not know that effort; show_sessions gives the levels")
-		}
+	} else if q.Model = me.Model; !effort {
+		q.Effort = me.Effort
 	}
 	if q.Skill != "" {
 		q.Skill = strings.TrimPrefix(q.Skill, "/")
-		if !s.hasSkill(l, q.Skill, q.Folder, acc.Kind, q.Model) {
+		if !s.hasSkill(l, q.Skill, q.Folder, kind, q.Model) {
 			return none, errors.New("there is no such skill for this model in that folder")
 		}
 	}
-	if err := s.room(me, ""); err != nil {
+	if err := s.room(me, ""); err != nil { // it takes reports, so not while choosing
 		return none, err
 	}
+	title := clip(q.Title, 60)
+	if title == "" {
+		title = clip(q.Text, 60)
+	}
+	text := q.Text
+	if q.Skill != "" {
+		text = "/" + q.Skill + " " + text
+	} else if role != "" {
+		text = s.withRole(l, role, q.Folder, kind, q.Model, text)
+	}
+	made, evs, ask, err := func() (made string, evs []wire.Event, ask wire.Led, err error) {
+		s.choosing.Lock()
+		defer s.choosing.Unlock()
+		acc, chosen, err := s.forStarted(me, l, q.Folder, where, kind, q.Model)
+		if err != nil {
+			return "", nil, none, err
+		}
+		if i := slices.IndexFunc(acc.Models, func(m wire.Model) bool { return m.ID == q.Model }); q.Model != "" && q.Effort != "" && !slices.Contains(acc.Models[i].Efforts, q.Effort) {
+			if effort {
+				return "", nil, none, errors.New("this model does not know that effort; show_sessions gives the levels")
+			}
+			q.Effort = "" // that of the one that leads was only a beginning
+		}
+		ask = asksFor(me, q, acc, where, role, chosen && several(accounts, kind))
+		if wait, err := s.waitsForYes(me, ask, q.OK); wait || err != nil {
+			return "", nil, ask, err
+		}
+		made, evs, err = s.store.Create(wire.Session{Parent: me.ID, Role: role, Place: where, Title: title, Computer: me.Computer, Folder: q.Folder,
+			Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: chosen, Own: acc.Kind == wire.Own}, text, me.Role)
+		if err != nil {
+			err = errStorage
+		}
+		return made, evs, ask, err
+	}()
+	if err != nil {
+		return none, err
+	} else if made == "" {
+		return ask, nil
+	}
+	s.pushEvents(made, evs)
+	s.deliver(made, evs)
+	out := "Started as " + made + ". You get a message when it is finished, so do not wait or look for it in this turn."
+	if role != "" {
+		out = "Started as " + made + ". It is a manager. You get a message when it is finished with its sessions, so do not wait or look for it in this turn."
+	}
+	if q.Account != "" { // from an older app or conversation, or made up
+		out += " Workmate chose the account."
+	}
+	return wire.Led{Text: out}, nil
+}
+
+// forStarted chooses the account of a session that another one starts. It needs
+// choosing. Without a name for a model there is nothing to choose by, and an own
+// model is not divided: those stay with the account of the one that leads.
+func (s *Server) forStarted(me wire.Session, l *link, folder, where, kind, model string) (acc *wire.Account, chosen bool, err error) {
+	switch {
+	case model == "":
+		acc, _, err = s.account(l, folder, where, me.Account, "", "")
+	case kind == wire.Own:
+		s.mu.Lock()
+		list := slices.Clone(l.hello.Accounts)
+		s.mu.Unlock()
+		if i := slices.IndexFunc(list, func(a wire.Account) bool { return a.ID == me.Account }); i > 0 {
+			list[0], list[i] = list[i], list[0] // its own one first
+		}
+		for _, a := range list {
+			if a.Kind == wire.Own && has(&a, model) && (a.SignedIn || a.ID == me.Account) && acc == nil {
+				acc, _, err = s.account(l, folder, where, a.ID, model, "")
+			}
+		}
+	default:
+		acc, chosen, err = s.account(l, folder, where, auto+kind, model, "")
+	}
+	if acc == nil && err == nil {
+		err = errors.New("no account that may work in that folder can use this model there now")
+	}
+	return acc, chosen, err
+}
+
+// waitsForYes reports whether a person still has to approve what a session gives
+// out. Between the question and the yes it can change where that goes. A yes that
+// did not say that an outside model hears something private is none to that. It
+// needs leads.
+func (s *Server) waitsForYes(me wire.Session, ask wire.Led, ok bool) (bool, error) {
+	switch {
+	case ask.Ask == "":
+		return false, nil
+	case !ok:
+		if s.unsaid == nil {
+			s.unsaid = map[string]bool{}
+		}
+		s.unsaid[me.ID] = me.Own && !ask.Tells
+		return true, nil
+	case ask.Tells && s.unsaid[me.ID]:
+		return false, errors.New("this would go to an outside model now, and the user did not see that; nothing was sent, so do it again")
+	}
+	delete(s.unsaid, me.ID)
+	return false, nil
+}
+
+// asksFor is what a person has to approve before a session starts another one,
+// or nothing. With more accounts the choice is made again after that answer.
+func asksFor(me wire.Session, q wire.Lead, acc *wire.Account, where, role string, more bool) wire.Led {
 	why, leaves, tells := []string{}, me.Place == wire.Sandbox && where != wire.Sandbox, me.Own && acc.Kind != wire.Own
 	if leaves {
 		why = append(why, "It works directly on the computer, without the wall of the sandbox that this session has.")
@@ -415,29 +502,13 @@ func (s *Server) leadStart(me wire.Session, l *link, q wire.Lead) (wire.Led, err
 		}
 		why = append(why, "A manager keeps a list of tasks for one goal, and starts sessions of its own for them, one at a time. It does that without the coordinator, but only where the coordinator may too. It cannot merge or start another manager.")
 	}
-	if len(why) > 0 && !q.OK {
-		return wire.Led{Leaves: leaves, Tells: tells, Leads: role != "", Ask: "Start " + what + " in " + q.Folder + "\nwith " + strings.TrimSpace(acc.Name+" "+q.Model+" "+q.Effort) + "\n" + strings.Join(why, "\n") + "\n\nThe message:\n" + q.Text}, nil
+	if len(why) == 0 {
+		return wire.Led{}
 	}
-	title := clip(q.Title, 60)
-	if title == "" {
-		title = clip(q.Text, 60)
+	if more {
+		why = append(why, "When it starts, Workmate can choose another account of the same provider.")
 	}
-	if q.Skill != "" {
-		q.Text = "/" + q.Skill + " " + q.Text
-	} else if role != "" {
-		q.Text = s.withRole(l, role, q.Folder, acc.Kind, q.Model, q.Text)
-	}
-	made, evs, err := s.store.Create(wire.Session{Parent: me.ID, Role: role, Place: where, Title: title, Computer: me.Computer, Folder: q.Folder,
-		Account: acc.ID, Model: q.Model, Effort: q.Effort, Own: acc.Kind == wire.Own}, q.Text, me.Role)
-	if err != nil {
-		return none, errStorage
-	}
-	s.pushEvents(made, evs)
-	s.deliver(made, evs)
-	if role != "" {
-		return wire.Led{Text: "Started as " + made + ". It is a manager. You get a message when it is finished with its sessions, so do not wait or look for it in this turn."}, nil
-	}
-	return wire.Led{Text: "Started as " + made + ". You get a message when it is finished, so do not wait or look for it in this turn."}, nil
+	return wire.Led{Leaves: leaves, Tells: tells, Leads: role != "", Ask: "Start " + what + " in " + q.Folder + "\nwith " + strings.TrimSpace(acc.Name+" "+q.Model+" "+q.Effort) + "\n" + strings.Join(why, "\n") + "\n\nThe message:\n" + q.Text}
 }
 
 func (s *Server) leadSend(me wire.Session, l *link, x wire.Session, q wire.Lead) (wire.Led, error) {
@@ -449,33 +520,55 @@ func (s *Server) leadSend(me wire.Session, l *link, x wire.Session, q wire.Lead)
 		return none, errors.New("this session leads others itself; only the user or who started it gives it work")
 	}
 	if busy(x) {
-		return none, errors.New("this session is still at work; wait until it is finished, or stop it first")
+		return none, errAtWork
 	}
-	// The model stays: that is for the user to change.
-	acc, err := s.next(l, x)
-	if err != nil {
+	if err := s.room(me, x.ID); err != nil { // it takes reports, so not while choosing
 		return none, err
 	}
-	if acc == nil {
-		return none, errors.New("the account of this session may not work in its folder any more")
-	}
-	if err := s.room(me, x.ID); err != nil {
-		return none, err
-	}
-	why, leaves, tells := "", me.Place == wire.Sandbox && x.Place != wire.Sandbox, me.Own && !x.Own
-	if leaves {
-		why += "\nThat session works directly on the computer, without the wall of the sandbox that this session has."
-	}
-	if tells {
-		why += "\nThis session is private, and the message goes to an outside model."
-	}
-	if why != "" && !q.OK {
-		return wire.Led{Leaves: leaves, Tells: tells, Ask: "Send a message to the session \"" + x.Title + "\"" + why + "\n\nThe message:\n" + q.Text}, nil
-	}
-	evs, err := s.store.Append(x.ID, wire.Event{Kind: wire.User, ID: store.NewID(), Text: q.Text, By: me.Role, From: me.ID,
-		Account: acc.ID, Model: x.Model, Effort: x.Effort, Auto: x.Auto, Own: x.Own})
+	evs, ask, err := func() ([]wire.Event, wire.Led, error) {
+		s.choosing.Lock()
+		defer s.choosing.Unlock()
+		// A person can have written in it since.
+		var err error
+		if x, err = s.store.Session(x.ID); err != nil {
+			return nil, none, errors.New("there is no such session under this one")
+		}
+		if busy(x) {
+			return nil, none, errAtWork
+		}
+		// The model stays: that is for the user to change.
+		acc, err := s.next(l, x)
+		if err != nil {
+			return nil, none, err
+		}
+		if acc == nil {
+			return nil, none, errors.New("the account of this session may not work in its folder any more")
+		}
+		ask := wire.Led{Leaves: me.Place == wire.Sandbox && x.Place != wire.Sandbox, Tells: me.Own && !x.Own}
+		why := ""
+		if ask.Leaves {
+			why += "\nThat session works directly on the computer, without the wall of the sandbox that this session has."
+		}
+		if ask.Tells {
+			why += "\nThis session is private, and the message goes to an outside model."
+		}
+		if why != "" {
+			ask.Ask = "Send a message to the session \"" + x.Title + "\"" + why + "\n\nThe message:\n" + q.Text
+		}
+		if wait, err := s.waitsForYes(me, ask, q.OK); wait || err != nil {
+			return nil, ask, err
+		}
+		evs, err := s.store.Append(x.ID, wire.Event{Kind: wire.User, ID: store.NewID(), Text: q.Text, By: me.Role, From: me.ID,
+			Account: acc.ID, Model: x.Model, Effort: x.Effort, Auto: x.Auto, Own: x.Own})
+		if err != nil {
+			return nil, none, errStorage
+		}
+		return evs, none, nil
+	}()
 	if err != nil {
-		return none, errStorage
+		return none, err
+	} else if evs == nil {
+		return ask, nil
 	}
 	s.pushEvents(x.ID, evs)
 	s.deliver(x.ID, evs)
@@ -814,9 +907,27 @@ func (s *Server) tell(r ending) error {
 	if err := s.hears(me, l, x); err != nil {
 		return err
 	}
+	out, err := s.tellNow(r, l)
+	if err != nil {
+		return err
+	}
+	s.pushEvents(r.lead, out)
+	s.deliver(r.lead, out)
+	return nil
+}
+
+// tellNow chooses the account of the one that hears it, and stores the report.
+func (s *Server) tellNow(r ending, l *link) ([]wire.Event, error) {
+	s.choosing.Lock()
+	defer s.choosing.Unlock()
+	x := r.work
+	me, err := s.store.Session(r.lead) // it can have moved since the first look
+	if err != nil {
+		return nil, nil
+	}
 	acc, err := s.next(l, me)
 	if err != nil {
-		return errSpent
+		return nil, errSpent
 	}
 	if acc != nil {
 		me.Account = acc.ID
@@ -837,14 +948,8 @@ func (s *Server) tell(r ending) error {
 	if me.Role == wire.Manager {
 		text += "\n\n" + taskList(me.Tasks)
 	}
-	out, err := s.store.Append(me.ID, wire.Event{Kind: wire.User, ID: store.NewID(), Text: text, By: "Workmate", From: x.ID, About: r.about,
+	return s.store.Append(me.ID, wire.Event{Kind: wire.User, ID: store.NewID(), Text: text, By: "Workmate", From: x.ID, About: r.about,
 		Account: me.Account, Model: me.Model, Effort: me.Effort, Auto: me.Auto, Own: me.Own})
-	if err != nil {
-		return err
-	}
-	s.pushEvents(me.ID, out)
-	s.deliver(me.ID, out)
-	return nil
 }
 
 // spoken is one text of an agent, or how its work went wrong.

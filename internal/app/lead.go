@@ -36,20 +36,19 @@ var (
 	oneSession = map[string]any{"session": text("The name of the session, as show_sessions gives it.")}
 
 	leading = []agent.Tool{
-		{Name: "show_sessions", Description: "Shows the sessions in this folder and the folders in it, with their state and pull requests, and with which accounts, models and levels of effort you can start new ones.",
+		{Name: "show_sessions", Description: "Shows the sessions in this folder and the folders in it, with their state and pull requests, and with which models and levels of effort you can start new ones. Workmate chooses the account.",
 			Input: input([]string{}, map[string]any{})},
 		{Name: "show_folders", Description: "Shows the folders in the folder of this session, or in one of those.",
 			Input: input([]string{}, map[string]any{"folder": text("Full path. Leave out for the folder of this session.")})},
-		{Name: "start_session", Description: "Starts a session that works on its own, in its own conversation and its own copy of the folder. It knows nothing of this conversation, so the task has to say it all: the goal, the exact files, when it is done, what to leave alone, and how long the report may be. You get a message when it is finished.",
+		{Name: "start_session", Description: "Starts a session that works on its own, in its own conversation and its own copy of the folder. It knows nothing of this conversation, so the task has to say it all: the goal, the exact files, when it is done, what to leave alone, and how long the report may be. You get a message when it is finished. Workmate chooses the account, so you only choose the model.",
 			Input: input([]string{"task", "title"}, map[string]any{
-				"task":    text("The whole message for the session."),
-				"title":   text("A few words for the list of the user."),
-				"folder":  text("Full path of the folder of this session or one in it. Leave out for the folder of this session."),
-				"skill":   text("Name of a skill that the session begins with."),
-				"account": text("Name of the account. Leave out for the account of this session."),
-				"model":   text("Name of the model, as show_sessions gives it. Leave out for the model of this session."),
-				"effort":  text("How hard the model thinks, as show_sessions gives it. Leave out for its usual level."),
-				"place":   map[string]any{"type": "string", "enum": []string{wire.Sandbox, wire.Direct}, "description": "Where it works: in the sandbox, or directly on the computer. If the task needs one of the two, name it. If you leave it out, it is the place of this session if the folder has that; an older server takes the sandbox."},
+				"task":   text("The whole message for the session."),
+				"title":  text("A few words for the list of the user."),
+				"folder": text("Full path of the folder of this session or one in it. Leave out for the folder of this session."),
+				"skill":  text("Name of a skill that the session begins with."),
+				"model":  text("Name of the model, as show_sessions gives it. Leave out for the model of this session."),
+				"effort": text("How hard the model thinks, as show_sessions gives it. Leave out for its usual level."),
+				"place":  map[string]any{"type": "string", "enum": []string{wire.Sandbox, wire.Direct}, "description": "Where it works: in the sandbox, or directly on the computer. If the task needs one of the two, name it. If you leave it out, it is the place of this session if the folder has that; an older server takes the sandbox."},
 			})},
 		{Name: "read_session", Description: "Gives what a session said since its last message.", Input: input([]string{"session"}, oneSession)},
 		{Name: "message_session", Description: "Gives a session that is finished a next message. You get a message when it is finished again.",
@@ -142,6 +141,8 @@ func (a *App) lead(session, tool string, in json.RawMessage) (string, bool) {
 		Session, Task, Text, Title, Folder, Skill, Account, Model, Effort, Place, Role string
 		Tasks                                                                          []wire.Task
 	}
+	// No tool has an account any more. A model that names one still hears from the
+	// server that Workmate chose it.
 	if err := json.Unmarshal(in, &q); err != nil {
 		return "unreadable input", false
 	}
@@ -163,6 +164,9 @@ func (a *App) lead(session, tool string, in json.RawMessage) (string, bool) {
 	}
 	if do == "manage" && err != nil && err.Error() == "there is no such session under this one" { // so an older one says it
 		return "The server is older than Workmate on this computer and cannot start a manager yet, so nothing started. Tell the user to update the server.", false
+	}
+	if do == "start" && q.Account == "" && err != nil && strings.HasSuffix(err.Error(), " does not have this model; show_sessions gives the names") {
+		return "The server is older than Workmate on this computer and only starts sessions with the account of this one, which does not have this model. Nothing started. Leave the model out, or tell the user to update the server.", false
 	}
 	if errors.Is(err, errNoServer) && slices.Contains([]string{"start", "manage", "send"}, do) {
 		return "The server did not answer. It may have got this, so look with show_sessions before you do it again.", false
