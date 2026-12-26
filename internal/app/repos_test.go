@@ -447,6 +447,7 @@ func TestUnlinkingAskedInASession(t *testing.T) {
 	}
 	// A clone that somebody took away has no rules in the end.
 	let(t, a, wire.Change{Folder: shop, What: wire.Link, To: wire.No})
+	a.repos.pending.Wait() // it looks for the clone, and would get it again
 	if err := os.RemoveAll(shop); err != nil {
 		t.Fatal(err)
 	}
