@@ -4,7 +4,7 @@ One place for your AI sessions, on every device and with every model.
 
 Start a session on one computer, follow it on your phone and go on with it on another computer, with Claude, ChatGPT or a model you run yourself. You run Workmate yourself: your sessions stay on your own server.
 
-**Status: early version, for testing.** Claude, ChatGPT or your own model in the folders you link, in a sandbox or directly on the computer, followed and answered from a phone. Read [Safety](docs/plan.md#safety) before you use it for real work.
+**Status: early version, for testing.** Claude, ChatGPT or your own model in the folders you link, directly on the computer or, if you choose that for a session, in a sandbox, followed and answered from a phone. Read [Safety](docs/plan.md#safety) before you use it for real work.
 
 ## What it is built around
 
@@ -28,7 +28,8 @@ You need [Tailscale](https://tailscale.com) (a free account is enough), Docker f
 3. **Approve the phone.** `docker compose exec server workmate-server approve`
 4. **App.** Start `workmate` on the computer and sign in once in the browser that opens. On the phone, choose **Link**.
 5. **Accounts.** In the app: **Settings**. Add the accounts of Claude and ChatGPT that you want to use, or the address of a server with own models.
-6. **Folder.** In the same place, choose a folder and who may work in it. Work in the sandbox needs Docker on that computer, a folder with git, and once per account a second sign-in: **Sign in for the sandbox**.
+6. **Folder.** In the same place, choose a folder and who may work in it. Sessions work directly on that computer.
+7. **Sandbox**, only if you want it. It is an option for a session, or for all new sessions in a folder. It needs Docker on that computer, and once per account a second sign-in: in **Settings**, under **Sandbox**, choose **Sign in for the sandbox**. Making it takes some minutes, the first time that you use it.
 
 Tailscale signs devices out after a while. For the server, choose **Disable key expiry** in Tailscale's list of machines.
 

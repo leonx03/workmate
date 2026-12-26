@@ -1,0 +1,368 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/box"
+	"github.com/leonx03/workmate/internal/memory"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// actsAsDocker is a Docker, or the WSL of Windows without any machine, that
+// notes each call. Files beside it say how it behaves: "off" that Docker does
+// not run, "slow" that the image is not ready as long as that is there, and
+// "broken" that it cannot be made. "image" is there once it was.
+func actsAsDocker(name, here string, args []string) int {
+	there := func(file string) bool { _, err := os.Stat(filepath.Join(here, file)); return err == nil }
+	if f, err := os.OpenFile(filepath.Join(here, "calls"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+		fmt.Fprintf(f, "%s %s\n", name, strings.ReplaceAll(strings.Join(args, " "), "\n", " "))
+		f.Close()
+	}
+	all := strings.Join(args, " ")
+	starts := func(s string) bool { return strings.HasPrefix(all, s) }
+	switch {
+	case name == "wsl" || there("off"):
+		return 1
+	case starts("version"):
+		fmt.Println("linux")
+	case starts("image inspect"):
+		if !there("image") {
+			return 1
+		}
+	case starts("image ls"):
+		fmt.Println("workmate-sandbox:before")
+	case starts("build "):
+		io.Copy(io.Discard, os.Stdin)
+		for there("slow") {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if there("broken") {
+			fmt.Fprintln(os.Stderr, "no space left")
+			return 1
+		}
+		os.WriteFile(filepath.Join(here, "image"), nil, 0o600)
+	case starts("run "):
+		fmt.Print("H\x00\x00\x00\x00\x00\x00\x00\x00")
+		io.Copy(io.Discard, os.Stdin)
+	case starts("create "):
+		fmt.Fprintln(os.Stderr, "no tunnel here")
+		return 1
+	case strings.HasSuffix(all, "claude auth login"):
+		fmt.Println("Open https://claude.ai/made-up to sign in")
+	}
+	return 0
+}
+
+type dockerTest struct {
+	*memoryTest
+	here string
+}
+
+// newDockerTest makes an app with a folder where sessions may work in both
+// places, and a Docker that notes each call. It opens no port.
+func newDockerTest(t *testing.T) *dockerTest {
+	a, home := newApp(t)
+	d := &dockerTest{&memoryTest{App: a, t: t}, t.TempDir()}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	program, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"docker", "wsl"} {
+		if runtime.GOOS == "windows" {
+			name += ".exe"
+		}
+		if err := os.WriteFile(filepath.Join(d.here, name), program, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", d.here+string(os.PathListSeparator)+os.Getenv("PATH"))
+	a.opt.Sandbox = &box.Engine{}
+	a.opt.Agent.Claude, a.opt.Agent.Env = self, []string{actsAsAgent + "=1"}
+	a.opt.Memory = func() (memory.Room, error) { return memory.Room{Free: 64 << 30, Total: 64 << 30}, nil }
+	a.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) { // a server without notes
+		return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody, Request: r}, nil
+	})
+	who := map[string]wire.Rule{"c": {}, "o": {}}
+	a.keep(func(c *Config) {
+		c.Mode, c.Chosen = wire.ModeAuto, true
+		c.Folders = []wire.Folder{{Path: folder(t, home, "work"), Sandbox: true, Direct: true, Who: who}}
+	})
+	t.Cleanup(func() {
+		a.works.pending.Wait()
+		a.opt.Agent.Close()
+		d.until("all has ended", func() bool {
+			s := a.sandboxState()
+			return len(a.opt.Agent.Memory()) == 0 && len(a.boxNames()) == 0 && s["busy"] == false && (s["ready"] == false || d.called("docker builder prune") == 2)
+		})
+	})
+	return d
+}
+
+func (d *dockerTest) put(file string) { putFile(d.t, filepath.Join(d.here, file)) }
+func (d *dockerTest) take(file string) {
+	if err := os.Remove(filepath.Join(d.here, file)); err != nil {
+		d.t.Fatal(err)
+	}
+}
+
+func (d *dockerTest) calls() string {
+	b, _ := os.ReadFile(filepath.Join(d.here, "calls"))
+	return string(b)
+}
+
+func (d *dockerTest) called(what string) (n int) {
+	for line := range strings.Lines(d.calls()) {
+		if strings.HasPrefix(line, what) {
+			n++
+		}
+	}
+	return n
+}
+
+func (d *dockerTest) say(session, place string) {
+	in := d.cfg.Folders[0].Path
+	d.prepare(d.t.Context(), wire.Command{Session: session, Folder: in, Account: "o", Place: place, Text: "think"},
+		agent.Job{Session: session, Folder: in, Account: d.cfg.Accounts[1]})
+}
+
+// step gives the step that shows how the sandbox is made, and how it ended.
+func (d *dockerTest) step(session string) (began, ended *wire.Event) {
+	for _, ev := range d.events(session) {
+		if ev.Kind == wire.Tool && ev.Text == "make the sandbox" {
+			began = &ev
+		} else if ev.Kind == wire.Result && began != nil && ev.ID == began.ID {
+			ended = &ev
+		}
+	}
+	return began, ended
+}
+
+func (d *dockerTest) stopped(session string) (why string) {
+	d.t.Helper()
+	d.until(session+" stops", func() bool { return d.has(session, wire.Stopped) })
+	for _, ev := range d.events(session) {
+		if ev.Kind == wire.Stopped {
+			why = ev.Text
+		}
+	}
+	return why
+}
+
+// starts runs the app for a moment, without agents that it could look after.
+func (d *dockerTest) starts(f func()) {
+	d.keep(func(c *Config) { c.Accounts = nil })
+	ctx, stop := context.WithCancel(d.t.Context())
+	done := make(chan struct{})
+	go func() { d.Run(ctx); close(done) }()
+	f()
+	stop()
+	<-done
+}
+
+const aVPN = "[Interface]\nPrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nEndpoint = 203.0.113.1:51820\n"
+
+func (d *dockerTest) withVPN() {
+	if err := os.WriteFile(d.vpnFile(), []byte(aVPN), 0o600); err != nil {
+		d.t.Fatal(err)
+	}
+	d.keep(func(c *Config) { c.VPN = &VPN{Name: "vpn.conf"} })
+}
+
+// Who never uses the sandbox needs no Docker, and nothing starts it or a machine
+// of WSL. That also goes for a computer with a VPN.
+func TestNobodyLooksForDockerWithoutTheSandbox(t *testing.T) {
+	d := newDockerTest(t)
+	d.withVPN()
+	d.say("direct", wire.Direct)
+	d.until("the direct session has its agent", func() bool { return d.opt.Agent.Busy() == 1 })
+	work := d.cfg.Folders[0].Path
+	d.starts(func() {
+		if err := d.LinkFolder(folder(t, filepath.Dir(work), "other")); err != nil {
+			t.Error(err)
+		}
+		if err := d.Change("me", true, false, wire.Change{Folder: work, Account: "c", What: wire.Push, To: wire.Asks}); err != nil {
+			t.Error(err)
+		}
+		if err := d.SetMode(wire.ModeAsk); err != nil {
+			t.Error(err)
+		}
+		time.Sleep(700 * time.Millisecond) // what it would do beside this has begun by then
+	})
+	if d.calls() != "" {
+		t.Errorf("it called:\n%s", d.calls())
+	}
+	if s := d.sandboxState(); s["made"] != false || s["busy"] != false || s["problem"] != "" {
+		t.Errorf("the window hears %v", s)
+	}
+}
+
+// Where every session needs the sandbox, it is made before that.
+func TestOnlyInTheSandboxMakesItAhead(t *testing.T) {
+	t.Run("at the start", func(t *testing.T) {
+		d := newDockerTest(t)
+		d.withVPN()
+		d.keep(func(c *Config) { c.Mode = wire.ModeSandbox })
+		d.starts(func() {
+			d.until("the sandbox and the VPN", func() bool { return d.called("docker build ") == 1 && d.called("docker create ") == 1 })
+		})
+	})
+	t.Run("once it is chosen", func(t *testing.T) {
+		d := newDockerTest(t)
+		if err := d.SetMode(wire.ModeSandbox); err != nil {
+			t.Fatal(err)
+		}
+		d.until("the sandbox", func() bool { return d.called("docker build ") == 1 })
+	})
+}
+
+// The first session in the sandbox makes it, and its conversation says so. Who
+// comes meanwhile waits for the same, and a stop ends only the own waiting.
+func TestTheFirstSessionsMakeOneSandbox(t *testing.T) {
+	d := newDockerTest(t)
+	d.put("slow")
+	d.say("one", wire.Sandbox)
+	d.say("two", wire.Sandbox)
+	for _, session := range []string{"one", "two"} {
+		d.until(session+" shows that it waits", func() bool { began, _ := d.step(session); return began != nil && began.Tool == wire.Self })
+	}
+	if s := d.sandboxState(); s["busy"] != true || s["made"] != false {
+		t.Errorf("the window hears %v", s)
+	}
+	looked := make(chan struct{})
+	go func() { d.rooms(t.Context(), true); close(looked) }() // a session that waits for memory holds up all others
+	select {
+	case <-looked:
+	case <-time.After(5 * time.Second):
+		t.Error("who looks for memory waits for the sandbox")
+	}
+	d.takeBack("one")
+	d.until("one stops", func() bool { return d.has("one", wire.Done) })
+	if _, ended := d.step("one"); ended == nil || ended.OK || !strings.Contains(ended.Text, "Stopped") {
+		t.Errorf("after a stop the step says %+v", ended)
+	}
+	if _, ended := d.step("two"); ended != nil {
+		t.Errorf("a stop of one ends the other: %+v", ended)
+	}
+	d.take("slow")
+	d.until("two goes on", func() bool { _, ended := d.step("two"); return ended != nil && ended.OK })
+	d.until("two is in the sandbox", func() bool { return d.works.get("two").Box != "" })
+	d.until("earlier ones are removed", func() bool { return d.called("docker builder prune") == 2 })
+	if n := d.called("docker build "); n != 1 {
+		t.Errorf("it was made %d times", n)
+	}
+	if calls := d.calls(); strings.Index(calls, "docker image rm workmate-sandbox:before") < strings.Index(calls, "docker build ") {
+		t.Errorf("an earlier one goes before there is another:\n%s", calls)
+	}
+	d.say("three", wire.Sandbox)
+	d.until("three is in the sandbox", func() bool { return d.works.get("three").Box != "" })
+	if began, _ := d.step("three"); began != nil {
+		t.Error("a session that waits for nothing says that the sandbox is made")
+	}
+	if d.works.get("one").Box != "" {
+		t.Error("the session that was stopped went on")
+	}
+
+	// After another start the window knows it, and Docker is not asked.
+	before := d.called("docker version") // which is how another app begins to look
+	again, err := Open(Options{Dir: d.opt.Dir, Client: d.opt.Client, Agent: &agent.Host{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.outbox.file.Close()
+	if s := again.sandboxState(); s["made"] != true || s["ready"] != false {
+		t.Errorf("after a start the window hears %v", s)
+	}
+	if d.called("docker version") != before {
+		t.Error("the window asks Docker")
+	}
+}
+
+func TestSigningInMakesTheSandbox(t *testing.T) {
+	d := newDockerTest(t)
+	page, err := d.SignInSandbox("c")
+	if err != nil || page != "https://claude.ai/made-up" {
+		t.Fatalf("%q, %v", page, err)
+	}
+	d.until("the account is signed in", func() bool { return d.Config().Accounts[0].Sandbox })
+	if d.called("docker build ") != 1 {
+		t.Errorf("it called:\n%s", d.calls())
+	}
+	if s := d.sandboxState(); s["ready"] != true || s["made"] != true {
+		t.Errorf("the window hears %v", s)
+	}
+}
+
+// A session never goes on elsewhere by itself, and a next message tries again.
+func TestWithoutDockerASessionStops(t *testing.T) {
+	d := newDockerTest(t)
+	d.put("off")
+	d.say("s", wire.Sandbox)
+	if why := d.stopped("s"); !strings.Contains(why, box.ErrNone.Error()) {
+		t.Errorf("it says: %s", why)
+	}
+	if began, _ := d.step("s"); began != nil {
+		t.Error("it says that it makes the sandbox, without Docker")
+	}
+	if s := d.sandboxState(); s["noDocker"] != true || s["problem"] != box.ErrNone.Error() || s["busy"] != false {
+		t.Errorf("the window hears %v", s)
+	}
+
+	d.take("off")
+	d.put("broken")
+	d.say("other", wire.Sandbox)
+	if why := d.stopped("other"); !strings.Contains(why, "no space left") {
+		t.Errorf("it says: %s", why)
+	}
+	if _, ended := d.step("other"); ended == nil || ended.OK || !strings.Contains(ended.Text, "no space left") {
+		t.Errorf("the step ends with %+v", ended)
+	}
+	if s := d.sandboxState(); s["noDocker"] != false || s["made"] != false {
+		t.Errorf("the window hears %v", s)
+	}
+	for _, session := range []string{"s", "other"} {
+		if w := d.works.get(session); w.Place != wire.Sandbox || w.Box != "" || w.Dir != "" {
+			t.Errorf("%s works in %+v", session, w)
+		}
+	}
+	if d.opt.Agent.Busy()+d.opt.Agent.Idle() != 0 {
+		t.Error("an agent runs, without a sandbox")
+	}
+
+	d.take("broken")
+	d.say("s", wire.Sandbox)
+	d.until("the next message goes on", func() bool { return d.works.get("s").Box != "" })
+}
+
+// The VPN connects for the first session that goes through it.
+func TestTheVPNConnectsForTheSandbox(t *testing.T) {
+	d := newDockerTest(t)
+	d.withVPN()
+	d.keep(func(c *Config) { c.Folders = slices.Clone(c.Folders); c.Folders[0].NoVPN = true })
+	d.say("around", wire.Sandbox)
+	d.until("it is in the sandbox", func() bool { return d.works.get("around").Box != "" })
+	time.Sleep(300 * time.Millisecond)
+	if d.called("docker create ") != 0 {
+		t.Error("the VPN connects for a folder that does not use it")
+	}
+	d.keep(func(c *Config) { c.Folders = slices.Clone(c.Folders); c.Folders[0].NoVPN = false })
+	d.say("through", wire.Sandbox)
+	d.until("the VPN is tried", func() bool { return d.called("docker create ") == 1 && d.vpnState()["busy"] == false })
+	if p, _ := d.vpnState()["problem"].(string); !strings.Contains(p, "no tunnel here") {
+		t.Errorf("the window hears %q", p)
+	}
+}

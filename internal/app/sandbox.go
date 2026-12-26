@@ -34,10 +34,17 @@ type sandboxes struct {
 	all     map[string]*box.Box // by session
 	hosts   map[string]*answer  // by session and host
 	signing map[string]*signing // by account
-	busy    bool                // the image is being made
-	problem string
+	making  *making             // of the image, while that goes on
+	problem error
 	ready   bool
 	give    sync.Mutex // one at a time takes commits out
+}
+
+// making is one time that the image is looked for, and made if it is not there.
+type making struct {
+	begins chan struct{} // closed once it really has to be made
+	done   chan struct{}
+	err    error
 }
 
 // answer is what a person said about a host. Whoever asks for the same one
@@ -61,27 +68,93 @@ func (a *App) boxOf(session string) *box.Box {
 	return nil
 }
 
-// prepareSandbox makes the image before it is needed, because that takes some
-// minutes the first time.
-func (a *App) prepareSandbox() {
+// readyAhead makes the image before it is needed, where every session needs it.
+// Elsewhere the sandbox is an option, and Workmate looks for Docker only when
+// somebody uses it.
+func (a *App) readyAhead() {
+	if a.mode() == wire.ModeSandbox && slices.ContainsFunc(a.Config().Folders, func(f wire.Folder) bool { return f.Sandbox }) {
+		go a.haveImage(context.Background(), nil)
+	}
+}
+
+// haveImage makes sure that the image of the sandbox is there. Whoever comes
+// while that goes on, waits for the same. It also goes on when nobody waits any
+// more, so that it is there the next time. It calls begins, if there is one, once
+// it is clear that the image has to be made, which takes some minutes.
+func (a *App) haveImage(ctx context.Context, begins func()) error {
 	s := &a.boxes
 	s.mu.Lock()
-	if s.busy || s.ready {
+	if s.ready {
 		s.mu.Unlock()
-		return
+		return nil
 	}
-	s.busy = true
+	m := s.making
+	if m == nil {
+		m = &making{begins: make(chan struct{}), done: make(chan struct{})}
+		s.making = m
+		go a.makeImage(m)
+	}
 	s.mu.Unlock()
-	err := a.opt.Sandbox.Prepare(context.Background())
-	if err == nil {
-		go a.opt.Sandbox.Clean(context.Background()) // what stays now is tried again at the next start
+	if begins == nil {
+		begins = func() {}
+	}
+	select {
+	case <-m.begins:
+		begins()
+	case <-m.done:
+		select {
+		case <-m.begins: // it was over before anybody looked
+			begins()
+		default:
+		}
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case <-m.done:
+		return m.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (a *App) makeImage(m *making) {
+	ctx, s := context.Background(), &a.boxes
+	m.err = a.opt.Sandbox.Prepare(ctx, func() { close(m.begins) })
+	if image := a.opt.Sandbox.Latest(); m.err == nil && a.Config().Made != image {
+		if err := a.keep(func(c *Config) { c.Made = image }); err != nil {
+			log.Printf("the window may say that the sandbox still has to be made: %v", err)
+		}
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.busy, s.ready, s.problem = false, err == nil, ""
-	if err != nil {
-		s.problem = err.Error()
+	s.making, s.ready, s.problem = nil, m.err == nil, m.err
+	s.mu.Unlock()
+	close(m.done)
+	if m.err == nil {
+		a.opt.Sandbox.Clean(ctx) // what stays now is tried again after the next start
 	}
+}
+
+// imageFor does that for a session. Its conversation shows it, if the image has
+// to be made. A stop ends the waiting, and not the making.
+func (a *App) imageFor(ctx context.Context, session string) error {
+	step := ""
+	err := a.haveImage(ctx, func() {
+		step = store.NewID()
+		a.record(session, wire.Event{Kind: wire.Tool, ID: step, Tool: wire.Self, Text: "make the sandbox", At: time.Now().UnixMilli(),
+			Detail: "This takes some minutes, only the first time and after some updates of Workmate. The session goes on by itself after that. Stop takes the message back."})
+	})
+	if step == "" {
+		return err
+	}
+	end := wire.Event{Kind: wire.Result, ID: step, OK: err == nil, Text: "The sandbox is ready.", At: time.Now().UnixMilli()}
+	if ctx.Err() != nil && err != nil {
+		end.Text = "Stopped before the sandbox was ready."
+	} else if err != nil {
+		end.Text = err.Error()
+	}
+	a.record(session, end)
+	return err
 }
 
 // provider lists the hosts that the agent itself needs, to work and to sign in.
@@ -158,9 +231,10 @@ func (a *App) openBox(ctx context.Context, c wire.Command, job agent.Job) (*box.
 	if known := a.works.get(c.Session).Box; known != "" {
 		name = filepath.Base(known)
 	}
-	if err := a.opt.Sandbox.Prepare(ctx); err != nil {
+	if err := a.imageFor(ctx, c.Session); err != nil {
 		return nil, "", err
 	}
+	a.needVPN(c.Folder)
 	b, err := a.opt.Sandbox.Start(ctx, c.Session, x.ID, a.gate(c.Session, x))
 	if err != nil {
 		return nil, "", err
@@ -450,6 +524,9 @@ func (a *App) SignInSandbox(id string) (string, error) {
 	if i < 0 {
 		return "", errors.New("this account needs no sign-in for the sandbox")
 	}
+	if err := a.haveImage(context.Background(), nil); err != nil {
+		return "", err
+	}
 	x, s := cfg.Accounts[i], &a.boxes
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	b, err := a.opt.Sandbox.Start(ctx, "", id, a.gate("", x))
@@ -582,9 +659,14 @@ func (a *App) sandboxState() map[string]any {
 	for id, x := range s.signing {
 		sign[id] = signing{URL: x.URL, Code: x.Code, Paste: x.Paste, Problem: x.Problem}
 	}
-	done := map[string]bool{}
-	for _, x := range a.Config().Accounts {
+	done, cfg, problem := map[string]bool{}, a.Config(), ""
+	for _, x := range cfg.Accounts {
 		done[x.ID] = x.Sandbox || x.Kind == wire.Own
 	}
-	return map[string]any{"ready": s.ready, "busy": s.busy, "problem": s.problem, "signing": sign, "signedIn": done}
+	if s.problem != nil {
+		problem = s.problem.Error()
+	}
+	// made is what the app remembers, and ready what Docker said since it started.
+	return map[string]any{"ready": s.ready, "made": s.ready || cfg.Made == a.opt.Sandbox.Latest(), "busy": s.making != nil, "problem": problem,
+		"noDocker": errors.Is(s.problem, box.ErrNone), "signing": sign, "signedIn": done}
 }

@@ -380,7 +380,7 @@ func (a *App) Window(d Desktop) http.Handler {
 	})
 	mux.HandleFunc("DELETE /app/vpn", func(w http.ResponseWriter, r *http.Request) { fail(w, a.RemoveVPN()) })
 	mux.HandleFunc("POST /app/sandbox", func(w http.ResponseWriter, r *http.Request) {
-		go a.prepareSandbox()
+		go a.haveImage(context.Background(), nil)
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST /app/accounts/{id}/sandbox", func(w http.ResponseWriter, r *http.Request) {

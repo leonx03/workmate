@@ -292,7 +292,7 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 			}
 			job.Hidden = append(job.Hidden, a.hiddenCopies(then())...)
 		} else if job.Account.Kind != wire.Own && !job.Account.Sandbox {
-			err = errors.New(job.Account.Name + " did not sign in for the sandbox of this computer yet. Open Workmate there, choose Settings, and then Sign in for the sandbox")
+			err = errors.New(job.Account.Name + " did not sign in for the sandbox of this computer yet. Open Workmate there, choose Settings, Sandbox, and then Sign in for the sandbox")
 		} else if !a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
 			b, job.Folder, err = a.openBox(ctx, c, job)
 		} else if running := a.boxOf(c.Session); running != nil {
