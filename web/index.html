@@ -3072,7 +3072,7 @@ const soundLook = () => (sound().on && !allowed() ? 'bad' : 'dim') + ' sm';
 // needs gets each list and row that comes in, and decides whether to sound. That
 // starts from the message itself: timers of a hidden page can wait a minute.
 const knew = new Map; // the step of the last need of each session
-let listed = false, sounded = 0;
+let listed = false, sounded = 0, soft = false; // when the last sound began, and whether that was only for ready
 function needs(rows) {
   const old = !listed || Date.now() - woke < 2000, fresh = []; listed ||= rows === state.sessions;
   for (const s of rows) {
@@ -3081,8 +3081,8 @@ function needs(rows) {
     else if (old && !knew.has(s.id)) knew.set(s.id, s.last - (s.state === 'running'));
   }
   const {on, ready} = sound(), kind = ['ask', 'stuck', ready && 'ready'].find(k => fresh.includes(k));
-  if (old || !on || !kind || !voice?.mine || Date.now() - sounded < 10000) return;
-  sounded = Date.now(); play(kind);
+  if (old || !on || !kind || !voice?.mine || Date.now() - sounded < 10000 && !(soft && kind !== 'ready')) return;
+  sounded = Date.now(); soft = kind === 'ready'; play(kind);
 }
 // atHand says whether somebody is at this page now.
 const atHand = () => document.hasFocus() && did > began && Date.now() - did < 60000;
@@ -3252,7 +3252,8 @@ function calm() {
 function reload() {
   // Once for each new page: what stands in between can keep an old one. Two that
   // take turns do not load it again and again either.
-  if (!newest || !calm()) return;
+  // A sound comes to its end first: the new page takes what it was for as known.
+  if (!newest || !calm() || Date.now() - sounded < 5000) return;
   const [last, at] = JSON.parse(sessionStorage.getItem('renewed') || '[]');
   if (last === newest || Date.now() - at < 300e3) return;
   const log = $('log'), back = {view: location.hash, list: $('list').scrollTop, typing: document.activeElement?.getAttribute('aria-label') === 'Message'};

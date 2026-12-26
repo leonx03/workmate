@@ -599,7 +599,7 @@ The server decides in one place whether a session needs a person, and sends that
 | --- | --- | --- |
 | **It asks** | A question is open, the newest one counts. Or its desktop does not get further, or waits for a click at the computer. So it is for a thread too: only a person can answer | |
 | **It is stuck** | It stopped with an error or on a limit, or was cut off and waits for Go on | A person or the one that leads stopped it, or the one that leads heard how it ended |
-| **It is ready** | It finished | Somebody leads it, or work that it gave out itself is still going on |
+| **It is ready** | It finished | A person or the one that leads stopped it, somebody leads it, or work that it gave out itself is still going on |
 
 One that leads cannot always hear it: it is put away or deleted, had 40 reports in a row, or all its accounts are used up. Then its thread needs a person, unless the coordinator above it hears of that. The page first gets the row without a need, and once more if the report could not be told, so it never sees a need that is taken back at once. What is put away, waits for an update or is on a computer that is off needs nobody.
 
@@ -610,10 +610,10 @@ This is less than the group Waiting for human, which also has threads whose coor
 A device can sound when a session newly [needs a person](#who-needs-a-person): one sound for a question, another one when it is stuck, and if you want a softer one when it is ready. It is off at first, and each device has its own choice, in Settings: which of three sets, how loud, and buttons to listen. The page makes the tones itself, so there is no file.
 
 - **Only what is new**, once: a need that began at a later step than the page knew of that session. What was there when the page loaded is known. After a broken connection the page compares, so a question that came meanwhile sounds. But after two minutes of nothing the computer slept, and then what came is no news.
-- **One at a time.** Several at once give one sound, a question before stuck, and for ten seconds after it there is no other. The list shows them all.
+- **One at a time.** Several at once give one sound, a question before stuck, and for ten seconds after it there is no other. Only the soft one for ready does not hold up a question or stuck. The list shows them all.
 - **Not for who is there:** the session that is open, in a page with the focus where somebody did something less than a minute ago.
 - **Of several tabs** one sounds, and when that closes the next one does. Browsers only have that lock with https; without it each tab sounds.
-- **A browser wants a click first**, after each time that the page loads. Until then Settings says so, and any click or key on the page does it. The window on Windows starts its browser part with a flag that takes that away. Microsoft advises against such flags, so if it stops working the click is needed there too.
+- **A browser wants a click first**, after each time that the page loads. Until then Settings says so, and any click or key on the page does it. The window on Windows starts its browser part with a flag that takes that away. Microsoft advises against such flags, so if it stops working the click is needed there too. The flag counts for all that the window shows, so also for a [page that a session made](#a-page-that-a-session-made) and that is open there: its frame can start sound, or a video with sound, without a click. It opens nothing besides playing: no microphone, network, files or rights.
 - **What it cannot do.** A computer that sleeps or is muted makes no sound, a phone only does with the page on the screen, and a browser can put a tab in the background to sleep.
 
 The sound starts from the message of the server and not from a timer, because timers of a hidden page can wait a minute. While its sound is on, a hidden page also looks whether its connection still lives. `node check/sound.js` opens the page in a muted browser and counts the sounds in every case above, also in those that have to stay silent.
@@ -643,7 +643,7 @@ The sound starts from the message of the server and not from a timer, because ti
 - **The update to this version** is the exception. The app before it ends its own turns when it stops: those get a plain "Stopped" without a button. It also told the server that it had the messages that waited in it, so those are never carried out. Let all sessions finish before you replace that app.
 - **Between versions.** An app does not confirm a request that it does not know, and says so in the session. The server keeps a step that it does not know.
 
-**An open page loads itself again after an update.** It waits until nobody did anything for ten seconds or the page is out of sight, and until nothing is on its way, no question is open, no model is chosen, no file waits to be sent, and no field is filled in, except a message that the device keeps. Then it stands where it was. It does this once for each new page, and not twice within five minutes.
+**An open page loads itself again after an update.** It waits until nobody did anything for ten seconds or the page is out of sight, and until nothing is on its way, no question is open, no model is chosen, no file waits to be sent, and no field is filled in, except a message that the device keeps. A [sound](#a-sound) that just began comes to its end first. Then it stands where it was. It does this once for each new page, and not twice within five minutes.
 
 This is about what stops halfway. It is no copy: who loses the disk of the server loses the sessions.
 
