@@ -33,6 +33,14 @@ func until(t *testing.T, r *bufio.Reader, do string) *wire.Pause {
 	}
 }
 
+// sets puts an update in place, as if it got this far. An app that just linked can
+// still be looking at it.
+func (n *net) sets(x update) {
+	n.srv.updates.mu.Lock()
+	defer n.srv.updates.mu.Unlock()
+	n.srv.updates.now = x
+}
+
 func TestWhoCanBeUpdated(t *testing.T) {
 	n := newNet(t)
 	if err := n.srv.Prepare(""); err != ErrNoComputer {
@@ -99,7 +107,7 @@ func TestALeadHearsNothingOfAnUpdate(t *testing.T) {
 		}
 		return count
 	}
-	n.srv.updates.now = update{ID: "u", Computer: pc, Phase: wire.UpdateHolding}
+	n.sets(update{ID: "u", Computer: pc, Phase: wire.UpdateHolding})
 	n.happen(work, wire.Event{Kind: wire.Got, OK: true, ID: wire.User + ":" + n.srv.store.Pending(work)[0].ID}, wire.Event{Kind: wire.Text, Text: "half"},
 		wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate, Text: "Workmate is being updated"})
 	if !n.session(work).Parked || heard() != 0 {
@@ -178,6 +186,10 @@ func TestWhatWaitsDuringAnUpdate(t *testing.T) {
 	}
 	hello.Run = "r2"
 	n.connect("pc", "key", hello)
+	// The app counts as linked a moment before its update is done.
+	for end := time.Now().Add(20 * time.Second); n.srv.UpdateState(false).Phase == wire.UpdateReady && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+	}
 	if x := n.srv.UpdateState(false); x.Phase != wire.UpdateDone || len(x.Went) != 0 || len(n.srv.store.Pending(id)) != 0 {
 		t.Errorf("%+v", x)
 	}
@@ -197,13 +209,13 @@ func TestAnUpdateThatIsForgotten(t *testing.T) {
 	hello := wire.Hello{Folders: []string{"/w"}, Accounts: []wire.Account{{ID: "c", Kind: wire.Claude, SignedIn: true}}}
 	_, cut := n.connect("pc", "key", hello)
 	id := n.begin(pc, "/w", "c", "", "")
-	n.srv.updates.now = update{ID: "u", Computer: pc, Phase: wire.UpdateReady}
+	n.sets(update{ID: "u", Computer: pc, Phase: wire.UpdateReady})
 	n.happen(id, wire.Event{Kind: wire.Got, OK: true, ID: wire.User + ":" + n.srv.store.Pending(id)[0].ID}, wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate})
 	cut()
 	if !n.session(id).Parked {
 		t.Error("it did not wait for the end of the update")
 	}
-	n.srv.updates.now = update{}
+	n.sets(update{})
 	r, _ := n.connect("pc", "key", hello) // an app from before all this
 	if c := command(t, r); c.Type != wire.User || !strings.Contains(c.Text, "Workmate was updated") {
 		t.Errorf("%+v", c)

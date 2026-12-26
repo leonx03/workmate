@@ -953,7 +953,7 @@ They give 5 if the server does not answer. **A person has to choose** when long 
 
 1. `update prepare`, and `update wait` until that gives 0.
 2. Replace the server, the app or both, within 10 minutes. For only the server: `update cancel` afterwards.
-3. `update status` gives 0 with the phase `done` once the new app is linked.
+3. After replacing the app, ask `update status` until the phase is `done`. The code alone does not say it: `ready` gives 0 too, and for a moment that is still the phase while the new app already counts as linked.
 
 The app from before this version cannot do this, so that one is replaced once with all sessions quiet.
 

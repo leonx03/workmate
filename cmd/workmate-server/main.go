@@ -43,6 +43,7 @@ workmate-server update cancel          let all go on
 They end with 0 if it is ready or done, 1 if it was called off or never began, 2 if
 that is not possible, 3 if it still waits (only status), 4 if a person has to choose
 between waiting on, stop and cancel, and 5 if the server does not answer.
+After replacing the app, ask status until its phase is "done": a 0 can still be "ready".
 
 WORKMATE_DIR   where everything is kept (default: workmate-data)
 WORKMATE_NAME  name on the network (default: workmate)
