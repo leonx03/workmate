@@ -754,12 +754,14 @@ function nowOf(s) {
   if (s.queued) return [`Waits for ${c.name}`];
   if (s.compacting) return ['Makes a summary of the conversation'];
   if (begins(s)) return ['Still has to begin'];
-  return step ? [step, s.now.from] : [n ? many(n, 'subagent') + ' at work' : s.now ? 'Thinks' : ''];
+  return step ? [step, s.now.from] : [n ? 'Waits for ' + many(n, 'subagent') : s.now ? 'Thinks' : ''];
 }
+// asksOf is what a session asks, or the subagent in it that does.
+const asksOf = s => subsOf(s).find(x => x.state === 'asking') || s.now;
 // does is what a session does at this moment, or how it ended.
 function does(s) {
   const busy = threadsOf(s).filter(led).filter(atWork).length;
-  if (s.state === 'asking') return line(stepOf(s) || 'A question');
+  if (s.state === 'asking') return line(stepOf({now: asksOf(s)}) || 'A question');
   if (s.state === 'failed') return line(s.now?.text || 'Something went wrong');
   if (s.state !== 'running') return line(busy ? `Waits for ${many(busy, 'thread')}` : s.now?.text);
   const [text, from] = nowOf(s);
@@ -775,7 +777,7 @@ function jobRow(s, lead) {
   const old = ago(s.updated), off = s.state === 'running' && !computer(s.computer).online;
   return el('button', {class: 'row job', 'data-k': s.id, title: s.title, 'aria-current': String(view === 's/' + s.id), onclick: () => go('s/' + s.id)},
     g === 'archived' ? sign('', 'archived') : s.state !== 'idle' ? s.parked ? sign('off', 'paused for an update') : off ? sign('off', 'computer off') : s.queued ? sign('', 'sent') : begins(s) ? sign('off', 'waits') : sign(s.state, WORD[s.state]) : g === 'human' ? sign('mine', 'waiting for you') : g === 'ci' ? sign('off', 'waiting for CI') : jobOf(s) === 'busy' ? sign('off', 'waits') : sign('idle', 'ready'),
-    el('b', {}, s.title), live && (s.state === 'running' || now.from) ? clock(s.state === 'running' ? now.since : now.from) : el('time', {}, old === 'now' ? old : old + ' ago'),
+    el('b', {}, s.title), live && (s.state === 'running' || asksOf(s).from) ? clock(s.state === 'running' ? now.since : asksOf(s).from) : el('time', {}, old === 'now' ? old : old + ' ago'),
     g === 'archived' ? '' : does(s), n ? el('small', {class: 'hott'}, `! ${many(n, 'thread')} waiting for you`) : '',
     el('small', {}, el('i', {class: 'chat', 'aria-hidden': 'true'}), el('span', {}, [ROLES[s.role] ? s.role : 'session', mine.length && many(mine.length, 'thread') + (busy ? `, ${busy} at work` : ''), list.length && `tasks ${list.filter(t => t.state === 'done').length}/${list.length}`, subs && many(subs, 'subagent'), modelName(s), plain(s.folder) !== plain(lead.folder) && base(s.folder)].filter(Boolean).join(' · '), fullness(s))),
     el('div', {class: 'prs'}, ...prs(s).map(prRow)));
@@ -1219,10 +1221,11 @@ function step(e) {
       const far = e.computer && computer(e.computer).name, elsewhere = e.computer && APP && e.computer !== me.id;
       const only = e.here && !APP; // more rights are only given at the computer itself
       const held = APP && deskHeld(); // an agent has the mouse here, and could press this itself
-      const now = JSON.stringify([far, elsewhere, me.mayApprove, !!app, held, minutes, desk && deskAt(ses.id)]); if (now === drawn) return;
+      const who = e.parent && (ses.tools.get(e.parent)?.says[1] || subsOf(state.sessions.find(s => s.id === ses.id) || {}).find(x => x.id === e.parent)?.name); // the subagent that asks
+      const now = JSON.stringify([far, elsewhere, me.mayApprove, !!app, held, minutes, desk && deskAt(ses.id), who]); if (now === drawn) return;
       // An older app gives a few words instead of a sentence.
       const because = w => /^[a-z]/.test(w) ? 'Why it asks: ' + w : /[.…]$/.test(w) ? w : w + '.';
-      drawn = now; d.replaceChildren(el('b', {}, far ? ({Read: 'May I read this on ', Run: 'May I run this on ', Start: 'May I start this on ', Leave: 'May this session leave the sandbox and work on '}[e.tool] || 'May I do this on ') + far + '?' : desk ? `May I work in ${e.text} on ${deskAt(ses.id)}?` : e.tool === 'Leave' ? 'May this session leave the sandbox?' : e.tool === 'Setup' ? 'May I change the setup?' : e.tool === 'Notes' ? 'May I keep this for later sessions?' : e.tool === 'Push' ? 'May I push this branch?' : e.tool === 'Merge' ? 'May I merge this pull request?' : e.tool === 'Sessions' ? /^Start a manager /.test(e.text) ? 'May I start a manager?' : 'May I give this work to another session?' : e.tool === 'Files' ? 'May I put these changes in the folder?' : e.tool === 'Start' ? 'May this model work here?' : other ? `May I use “${plainly(e.tool.replace(/^mcp__.+?__/, ''))}” of ${name}?` : `May I use ${e.tool}?`), other ? el('div', {class: 'sm'}, e.tool) : '', e.why ? el('p', {class: 'because'}, ...honest(because(e.why))) : '', el('pre', {class: e.tool === 'Leave' ? 'first' : ''}, ...honest(e.detail || '')), // its first lines are the warning, so they stay in view
+      drawn = now; d.replaceChildren(el('b', {}, far ? ({Read: 'May I read this on ', Run: 'May I run this on ', Start: 'May I start this on ', Leave: 'May this session leave the sandbox and work on '}[e.tool] || 'May I do this on ') + far + '?' : desk ? `May I work in ${e.text} on ${deskAt(ses.id)}?` : e.tool === 'Leave' ? 'May this session leave the sandbox?' : e.tool === 'Setup' ? 'May I change the setup?' : e.tool === 'Notes' ? 'May I keep this for later sessions?' : e.tool === 'Push' ? 'May I push this branch?' : e.tool === 'Merge' ? 'May I merge this pull request?' : e.tool === 'Sessions' ? /^Start a manager /.test(e.text) ? 'May I start a manager?' : 'May I give this work to another session?' : e.tool === 'Files' ? 'May I put these changes in the folder?' : e.tool === 'Start' ? 'May this model work here?' : other ? `May I use “${plainly(e.tool.replace(/^mcp__.+?__/, ''))}” of ${name}?` : `May I use ${e.tool}?`), other ? el('div', {class: 'sm'}, e.tool) : '', e.parent ? el('p', {class: 'because'}, who ? `The subagent “${who}” asks this.` : 'A subagent asks this.') : '', e.why ? el('p', {class: 'because'}, ...honest(because(e.why))) : '', el('pre', {class: e.tool === 'Leave' ? 'first' : ''}, ...honest(e.detail || '')), // its first lines are the warning, so they stay in view
         desk ? el('p', {}, 'After a yes it looks, clicks and types there without more questions, until this turn ends or the time is over. You can watch it live and stop it at any time. The model sees the whole screen.') : '',
         held && !elsewhere ? el('div', {}, el('p', {}, 'A session uses the mouse on this computer now, so it could press this itself. Approve it on your phone.'), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: give(false)}, 'Refuse'))) :
         only ? el('p', {}, 'This gives more rights, so it can only be approved in the Workmate window on that computer.') : '',

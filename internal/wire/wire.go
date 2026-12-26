@@ -94,6 +94,7 @@ type Event struct {
 	About    int64    `json:"about,omitempty"`   // of a report: the Seq of the message in From that it is about
 	Cut      string   `json:"cut,omitempty"`     // of a Stopped: a turn was cut off, and how; of a User: that turn goes on with this
 	Behind   bool     `json:"behind,omitempty"`  // of a Tool or Result: a command that goes on in the background
+	Parent   string   `json:"parent,omitempty"`  // of a Tool, Result or Ask: the step that began the subagent it is of, always the outermost one
 	Tasks    []Task   `json:"tasks,omitempty"`
 	Files    []File   `json:"files,omitempty"` // that a person added to a message
 

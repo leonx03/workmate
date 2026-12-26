@@ -23,7 +23,7 @@ const (
 type doing struct {
 	now   *wire.Now // without what show fills in; nil before the first turn
 	turns int       // session.turns at the step before
-	open  []opened  // steps without a result that are no subagents, the newest last
+	open  []opened  // steps without a result that began no subagent of the session, the newest last
 	subs  []wire.Sub
 	more  int    // subagents that ended and that nobody has to see any more
 	batch int64  // place of the first of the subagents that run at the same time
@@ -32,6 +32,7 @@ type doing struct {
 
 type opened struct {
 	id, tool, text string
+	parent         string // the subagent that it is of
 	at, seq        int64
 }
 
@@ -89,9 +90,9 @@ func (s *session) keepNow(ev wire.Event) {
 }
 
 func (d *doing) begin(ev wire.Event) {
-	if ev.Tool != wire.Subagent {
+	if ev.Tool != wire.Subagent || ev.Parent != "" { // one inside a subagent is a step of that
 		d.drop(ev.ID)
-		d.open = append(d.open, opened{ev.ID, ev.Tool, said(ev), ev.At, ev.Seq})
+		d.open = append(d.open, opened{ev.ID, ev.Tool, said(ev), ev.Parent, ev.At, ev.Seq})
 		return
 	}
 	if slices.ContainsFunc(d.subs, func(x wire.Sub) bool { return x.ID == ev.ID }) {
@@ -114,11 +115,10 @@ func (d *doing) result(ev wire.Event) {
 	if !ev.OK {
 		x.State = wire.SubFailed
 	}
-	if d.running() == 0 {
-		// A subagent can begin one of its own, of which no result comes. What
-		// began under these subagents ended with them.
-		d.open = slices.DeleteFunc(d.open, func(o opened) bool { return o.seq > d.batch })
-	}
+	// What it still had open ended with it. An older app does not say of whom a
+	// step is, so there all that began under these subagents ends with the last.
+	last := d.running() == 0
+	d.open = slices.DeleteFunc(d.open, func(o opened) bool { return o.parent == ev.ID || last && o.seq > d.batch })
 	d.trim()
 }
 
@@ -176,20 +176,40 @@ func (d *doing) trim() {
 // way to a page.
 func (d *doing) show(asks map[string]wire.Event) *wire.Now {
 	now := *d.now
-	if n := len(d.open); n > 0 {
-		o := d.open[n-1]
-		now.Tool, now.Text, now.From = o.tool, o.text, o.at
-	}
-	var last int64
-	for _, a := range asks {
-		if a.Seq > last {
-			last, now.Tool, now.Text, now.From = a.Seq, a.Tool, said(a), a.At
+	// The newest step of each, and before that its newest question. What is of no
+	// subagent at work counts as of the session itself, so a question always shows.
+	steps, questions := map[string]opened{}, map[string]opened{}
+	put := func(to map[string]opened, o opened) {
+		if !slices.ContainsFunc(d.subs, func(x wire.Sub) bool { return x.ID == o.parent && x.State == wire.SubRunning }) {
+			o.parent = ""
 		}
+		if o.seq >= to[o.parent].seq {
+			to[o.parent] = o
+		}
+	}
+	for _, o := range d.open {
+		put(steps, o)
+	}
+	for _, a := range asks {
+		put(questions, opened{a.ID, a.Tool, said(a), a.Parent, a.At, a.Seq})
+	}
+	does := func(of string) (o opened, asks bool) {
+		if o, asks = questions[of]; !asks {
+			o = steps[of]
+		}
+		return o, asks
+	}
+	if o, _ := does(""); o.at != 0 { // else it keeps what it said at the end
+		now.Tool, now.Text, now.From = o.tool, o.text, o.at
 	}
 	// All that run come first, then the newest of the others.
 	var ended []wire.Sub
 	for _, x := range d.subs {
 		if x.State == wire.SubRunning {
+			o, asks := does(x.ID)
+			if x.Tool, x.Text, x.From = o.tool, short(o.text, maxName), o.at; asks {
+				x.State = wire.SubAsking
+			}
 			now.Subs = append(now.Subs, x)
 		} else {
 			ended = append(ended, x)

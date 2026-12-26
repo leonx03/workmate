@@ -176,6 +176,58 @@ func TestAStepWithoutAResult(t *testing.T) {
 	is(t, w.now().Tool, "")
 }
 
+// of makes a step or a question that of a subagent.
+func of(sub string, ev wire.Event) wire.Event {
+	ev.Parent = sub
+	return ev
+}
+
+func TestWhatEachSubagentDoes(t *testing.T) {
+	w := atWork(t)
+	began := w.at
+	first := w.step(tool("a", "Agent", "First"))
+	second := w.step(tool("b", "Agent", "Second"))
+	reads := w.step(of("a", tool("a1", "Read", "a.go")))
+	runs := w.step(of("b", wire.Event{Kind: wire.Tool, ID: "b1", Tool: "Bash", Text: "go test ./...", Detail: "command: go test ./...\ndescription: Run the tests"}))
+	is(t, w.now(), wire.Now{Since: began, Subs: []wire.Sub{
+		{ID: "a", Name: "First", State: wire.SubRunning, Since: first, Tool: "Read", Text: "a.go", From: reads},
+		{ID: "b", Name: "Second", State: wire.SubRunning, Since: second, Tool: "Bash", Text: "Run the tests", From: runs},
+	}})
+	// Each asks something, and the answer to one leaves the other.
+	asksA := w.step(of("a", wire.Event{Kind: wire.Ask, ID: "qa", Tool: "Write", Text: "a.txt"}))
+	asksB := w.step(of("b", wire.Event{Kind: wire.Ask, ID: "qb", Tool: "Bash", Text: "go test ./..."}))
+	now := w.now()
+	is(t, now.Tool, "")
+	is(t, now.Subs[0], wire.Sub{ID: "a", Name: "First", State: wire.SubAsking, Since: first, Tool: "Write", Text: "a.txt", From: asksA})
+	is(t, now.Subs[1], wire.Sub{ID: "b", Name: "Second", State: wire.SubAsking, Since: second, Tool: "Bash", Text: "go test ./...", From: asksB})
+	w.step(wire.Event{Kind: wire.Answer, ID: "qa", OK: true}, of("a", result("a1", true, "")))
+	now = w.now()
+	is(t, []any{now.Subs[0].State, now.Subs[0].Tool, now.Subs[1].State}, []any{wire.SubRunning, "", wire.SubAsking})
+	// What the session does itself stands apart. One inside a subagent is a step of it.
+	own := w.step(tool("own", "Grep", "width"))
+	inner := w.step(of("a", tool("a2", "Agent", "Look deeper")))
+	now = w.now()
+	is(t, []any{now.Tool, now.From, len(now.Subs)}, []any{"Grep", own, 2})
+	is(t, []any{now.Subs[0].Tool, now.Subs[0].Text, now.Subs[0].From}, []any{"Agent", "Look deeper", inner})
+	// What was still open of one that ended is over, also when it is not the last one.
+	ended := w.step(result("a", true, "Done"))
+	now = w.now()
+	is(t, now.Tool, "Grep")
+	is(t, now.Subs[1], wire.Sub{ID: "a", Name: "First", State: wire.SubDone, Since: first, Ended: ended, Said: "Done"})
+	w.step(result("own", true, ""))
+	is(t, w.now().Tool, "")
+	end := w.step(wire.Event{Kind: wire.Stopped, Text: "The computer stopped"})
+	is(t, w.now().Subs[0], wire.Sub{ID: "b", Name: "Second", State: wire.SubStopped, Since: second, Ended: end})
+}
+
+// A question always shows, also one of a subagent that is not in the list.
+func TestAQuestionOfAnUnknownSubagent(t *testing.T) {
+	w := atWork(t)
+	asked := w.step(of("gone", wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash", Text: "ls"}))
+	now := w.now()
+	is(t, []any{now.Tool, now.Text, now.From}, []any{"Bash", "ls", asked})
+}
+
 func TestManySubagents(t *testing.T) {
 	w := atWork(t)
 	name := func(i int) string { return fmt.Sprint("s", i) }
@@ -205,6 +257,22 @@ func TestManySubagents(t *testing.T) {
 	}
 }
 
+// small looks at the row, and at the texts in it.
+func (w *work) small(text string) {
+	w.Helper()
+	w.now()
+	sum, _ := w.s.Session(w.id)
+	b, err := json.Marshal(sum)
+	if err != nil || len(b) >= 8<<10 {
+		w.Errorf("the row with %q takes %d bytes, %v", text, len(b), err)
+	}
+	for _, x := range sum.Now.Subs {
+		if all := x.Name + x.Said + x.Text; utf8.RuneCountInString(x.Name) > maxName || utf8.RuneCountInString(x.Said) > maxLine || utf8.RuneCountInString(x.Text) > maxName || !utf8.ValidString(all) || strings.ContainsAny(all, "\n\x00\u202e") {
+			w.Fatalf("%q, %q, %q", x.Name, x.Said, x.Text)
+		}
+	}
+}
+
 func TestTheRowStaysSmall(t *testing.T) {
 	for _, text := range []string{"a long name of what it does ", "een héél lange naam ", "検索してから確認する", "🙂👍", "\x00\u202e\n"} {
 		w := atWork(t)
@@ -212,19 +280,13 @@ func TestTheRowStaysSmall(t *testing.T) {
 			w.step(tool(fmt.Sprintf("toolu_01AbCdEfGhIjKlMnOpQrStU%d", i), "Agent", strings.Repeat(text, 40)))
 		}
 		for i := range 20 {
+			w.step(of(fmt.Sprintf("toolu_01AbCdEfGhIjKlMnOpQrStU%d", i), wire.Event{Kind: wire.Ask, ID: fmt.Sprint("q", i), Tool: "mcp__workmate__" + strings.Repeat("propose_", 6), Text: strings.Repeat(text, 40)}))
+		}
+		w.small(text)
+		for i := range 20 {
 			w.step(result(fmt.Sprintf("toolu_01AbCdEfGhIjKlMnOpQrStU%d", i), true, strings.Repeat(text, 4000)))
 		}
-		w.now()
-		sum, _ := w.s.Session(w.id)
-		b, err := json.Marshal(sum)
-		if err != nil || len(b) >= 8<<10 {
-			t.Errorf("the row with %q takes %d bytes, %v", text, len(b), err)
-		}
-		for _, x := range sum.Now.Subs {
-			if utf8.RuneCountInString(x.Name) > maxName || utf8.RuneCountInString(x.Said) > maxLine || !utf8.ValidString(x.Name+x.Said) || strings.ContainsAny(x.Name+x.Said, "\n\x00\u202e") {
-				t.Fatalf("%q, %q", x.Name, x.Said)
-			}
-		}
+		w.small(text)
 	}
 	if got := short(strings.Repeat("a", 81), 80); got != strings.Repeat("a", 79)+"…" {
 		t.Error(got)

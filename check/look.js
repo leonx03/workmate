@@ -255,7 +255,9 @@ const chain = (state = 'idle', ...mine) => d => {
 const doing = (minutes, tool, text, seconds, ...subs) => ({since: NOW - minutes * MIN, ...(tool && {tool, text, from: NOW - seconds * 1000}), ...(subs.length && {subs})});
 const ended = (text, ...subs) => ({since: NOW - 30 * MIN, ended: NOW - 9 * MIN, text, ...(subs.length && {subs})});
 const sub = (id, name, state, minutes, took, said) => ({id, name, state, since: NOW - minutes * MIN, ...(took && {ended: NOW - minutes * MIN + took * 1000}), ...(said && {said})});
-const helpers = [sub('b1', 'Read the tests of the order button', 'running', 4), sub('b2', 'Try the button on a small screen', 'running', 3), sub('b3', 'Find every place that sets the width', 'done', 4, 72, 'The width is set in cart.css and in two more places')];
+// step is what a subagent does now.
+const step = (x, tool, text, seconds, state = x.state) => ({...x, state, tool, text, from: NOW - seconds * 1000});
+const helpers = [step(sub('b1', 'Read the tests of the order button', 'running', 4), 'Read', 'tests/order-button.test.js', 3), sub('b2', 'Try the button on a small screen', 'running', 3), sub('b3', 'Find every place that sets the width', 'done', 4, 72, 'The width is set in cart.css and in two more places')];
 // All that can work under a coordinator, at the same time: in each state, and one that nothing is known of.
 const everyone = d => {
   crew('s1', 's2', 's3', 's4', 's6', 's7')(d);
@@ -671,7 +673,20 @@ const states = {
   }},
   // The next message is there, but its turn did not begin: that of before is over.
   'turn-begins': {at: 's/s3', data: d => { d.state.sessions[2].now = ended('All is well') }, talk: [...steady(4, 14), ['done', {ms: 9000}], ['user', {text: 'And now the next page'}]], act: async p => { await bar(p, 'Sent | Still has to begin |  | '); await shown(p, '4 steps') }},
-  'turn-subagents': {at: 's/s3', data: d => { d.state.sessions[2].now = doing(12, '', '', 0, ...helpers) }, talk: [...steady(0), ...helpers.map(x => ['tool', {id: x.id, tool: 'Agent', text: x.name}])], act: p => bar(p, 'Working | 2 subagents at work |  | 12m')},
+  'turn-subagents': {at: 's/s3', data: d => { d.state.sessions[2].now = doing(12, '', '', 0, ...helpers) }, talk: [...steady(0), ...helpers.map(x => ['tool', {id: x.id, tool: 'Agent', text: x.name}])], act: p => bar(p, 'Working | Waits for 2 subagents |  | 12m')},
+  // Two subagents ask something at the same time: each question says which one, and so do the rows.
+  'subagents-ask': {at: 's/s3', both: true, data: d => { crew('s3')(d); Object.assign(d.state.sessions[2], {state: 'asking', now: doing(12, '', '', 0, step(helpers[0], 'Bash', 'npm test', 65, 'asking'), step({...helpers[1], name: long}, 'mcp__workmate__propose_setup', '', 9, 'asking'), helpers[2])}) },
+    talk: [...steady(0), ['tool', {id: 'b1', tool: 'Agent', text: helpers[0].name}], ['tool', {id: 'b2', tool: 'Agent', text: long}], ['ask', {id: 'q8', parent: 'b1', tool: 'Bash', text: 'npm test', detail: 'npm test'}], ['ask', {id: 'q9', parent: 'b2', tool: 'Write', text: 'cart.css', detail: 'cart.css', why: 'This computer is set to ask first'}]], act: async p => {
+      await says(p, '#log', `The subagent “${helpers[0].name}” asks this.`, `The subagent “${long}” asks this.`, 'asks you Read the tests of the order button 4m Bash: npm test 1m 5s', 'Workmate: propose setup 9s');
+      await p.locator('#log .ask').first().evaluate(e => e.scrollIntoView({block: 'start'}));
+    }},
+  // The page has only the last steps, so the name comes from the list of the server; and one that nobody knows.
+  'subagents-ask-row': {at: 's/s0', width: 1440, data: d => { crew('s3')(d); Object.assign(d.state.sessions[2], {state: 'asking', now: doing(12, 'Read', 'cart.css', 80, step(helpers[0], 'Bash', 'npm test', 65, 'asking'))}); Object.assign(d.state.sessions.at(-1), {state: 'asking', now: doing(5, '', '', 0, step(helpers[1], 'Write', 'cart.css', 7, 'asking'))}) },
+    talk: [...crewTalk, ['ask', {id: 'q8', parent: 'b2', tool: 'Write', text: 'cart.css', detail: 'cart.css'}], ['ask', {id: 'q9', parent: 'gone', tool: 'Bash', text: 'ls', detail: 'ls'}]], act: async p => {
+      await says(p, '#log', `The subagent “${helpers[1].name}” asks this.`, 'A subagent asks this.');
+      if (!await p.locator('#crew').isVisible()) await p.getByRole('button', {name: /^Who works/}).click();
+      await says(p, '#crew', 'Waiting for you 2', 'asks you Look at the slow start page 1m Bash: npm test', 'asks you Try the button on a small screen 3m Write: cart.css 7s');
+    }},
   // One that leads and has nothing to do itself waits for its sessions.
   'waits-one': {at: 's/s0', both: true, on: 'window', width: 1440, data: waiting('s3'), talk: crewTalk, act: async p => {
     await bar(p, 'Waits for 1 session | Bash: Run the tests of the start page | 14s | 12m');
@@ -937,7 +952,7 @@ const states = {
   }},
   // A session without a role has no column, so they stand in its conversation.
   'works-session': {at: 's/s3', both: true, data: everyone, talk: [...busy.slice(0, 1), ...helpers.map(x => ['tool', {id: x.id, tool: 'Agent', text: x.name, detail: 'prompt: Look'}]), ['result', {id: 'b3', ok: true, text: 'The width is set in cart.css'}]], act: async p => {
-    await says(p, '#log .subs', 'Subagents: 2 at work, 1 done', 'working Read the tests of the order button 4m', 'done Find every place that sets the width done in 1m The width is set');
+    await says(p, '#log .subs', 'Subagents: 2 at work, 1 done', 'working Read the tests of the order button 4m Read: tests/order-button.test.js 3s', 'working Try the button on a small screen 3m', 'done Find every place that sets the width done in 1m The width is set');
     await p.evaluate(() => { const s = state.sessions.find(s => s.id === 's3'), head = document.querySelector('#log .subs summary'); head.focus(); on.session({...s, now: {...s.now, subs: s.now.subs.map(x => ({...x, state: 'done', ended: x.since + 9000}))}}); if (document.activeElement !== head) throw new Error('the focus is gone'); if (!head.textContent.includes('3 done')) throw new Error('it says ' + head.textContent); on.session(s) });
   }},
   // Their begin is far back in a long turn, and the page has only its last steps.

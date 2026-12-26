@@ -5,7 +5,7 @@ package wire
 type Now struct {
 	Since int64  `json:"since"`           // the turn began
 	Ended int64  `json:"ended,omitempty"` // 0 while it goes on
-	Tool  string `json:"tool,omitempty"`  // the newest step without a result that is no subagent, or what the open question is about
+	Tool  string `json:"tool,omitempty"`  // the newest step of the session itself without a result, or what its open question is about
 	Text  string `json:"text,omitempty"`  // of that step; after the end why it stopped, or the beginning of its last answer
 	From  int64  `json:"from,omitempty"`  // since when; of an open question, since that was asked
 	Subs  []Sub  `json:"subs,omitempty"`
@@ -20,11 +20,15 @@ type Sub struct {
 	Since int64  `json:"since"`
 	Ended int64  `json:"ended,omitempty"`
 	Said  string `json:"said,omitempty"` // the beginning of its report, or why it failed
+	Tool  string `json:"tool,omitempty"` // what it does now, as in Now
+	Text  string `json:"text,omitempty"`
+	From  int64  `json:"from,omitempty"`
 }
 
 // States of a Sub.
 const (
 	SubRunning = "running"
+	SubAsking  = "asking"
 	SubDone    = "done"
 	SubFailed  = "failed"
 	SubStopped = "stopped" // its session ended before it did
