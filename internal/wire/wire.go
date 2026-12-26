@@ -631,6 +631,7 @@ type Hello struct {
 	Cut      *int64    `json:"cut"`    // the last narrowing this computer knows of
 	Looks    bool      `json:"looks"`  // it knows Look and Make
 	Files    bool      `json:"files"`  // it takes files with a message; an older app would drop them
+	VPN      bool      `json:"vpn"`    // sandboxes go through a VPN, except in folders where that is off
 	Memory   *Memory   `json:"memory,omitempty"`
 
 	Run    string `json:"run,omitempty"`    // this start of the app, and no other
@@ -888,6 +889,7 @@ type Computer struct {
 	Rights   []Folder  `json:"rights"`
 	Far      bool      `json:"far"`
 	Looks    bool      `json:"looks,omitempty"` // it can tell which folders are on its disk
+	VPN      bool      `json:"vpn,omitempty"`   // it has one for its sandboxes
 	Memory   *Memory   `json:"memory,omitempty"`
 }
 

@@ -624,3 +624,19 @@ func TestAStopComesBeforeWhatFollows(t *testing.T) {
 		t.Errorf("then came %+v", got)
 	}
 }
+
+// An app that does not say whether there is a VPN counts as one without.
+func TestTheStateSaysWhetherAComputerHasAVPN(t *testing.T) {
+	n := newNet(t)
+	n.join("pc", "key")
+	for _, x := range []struct {
+		hello wire.Hello
+		want  bool
+	}{{wire.Hello{VPN: true}, true}, {wire.Hello{}, false}} {
+		_, cut := n.connect("pc", "key", x.hello)
+		if got := n.srv.state().Computers[0].VPN; got != x.want {
+			t.Errorf("%v, want %v", got, x.want)
+		}
+		cut()
+	}
+}

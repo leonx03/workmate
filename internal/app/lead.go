@@ -48,7 +48,7 @@ var (
 				"skill":  text("Name of a skill that the session begins with."),
 				"model":  text("Name of the model, as show_sessions gives it. Leave out for the model of this session."),
 				"effort": text("How hard the model thinks, as show_sessions gives it. Leave out for its usual level."),
-				"place":  map[string]any{"type": "string", "enum": []string{wire.Sandbox, wire.Direct}, "description": "Where it works: in the sandbox, or directly on the computer. If the task needs one of the two, name it. If you leave it out, it is the place of this session if the folder has that; an older server takes the sandbox."},
+				"place":  map[string]any{"type": "string", "enum": []string{wire.Direct, wire.Sandbox}, "description": "Where it works: directly on the computer, or in the sandbox. Leave it out unless the user asked for a place: it is then the place of this session. Name the sandbox only if the user wants that session in it."},
 			})},
 		{Name: "read_session", Description: "Gives what a session said since its last message.", Input: input([]string{"session"}, oneSession)},
 		{Name: "message_session", Description: "Gives a session that is finished a next message. You get a message when it is finished again.",
