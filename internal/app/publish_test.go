@@ -360,6 +360,32 @@ func TestCreateFromARepository(t *testing.T) {
 	}
 }
 
+// A folder that a person unlinked does not go along with the repository that it
+// is in, as long as they did not link it again.
+func TestWhatIsUnlinkedInARepositoryStays(t *testing.T) {
+	a, home := newApp(t)
+	m := withMadeUp(t, a, home)
+	_, dir := open(t, a, home)
+	gitIn(t, dir, "init", "-q", "-b", "main")
+	inner := folder(t, dir, "private")
+	write(t, "x", inner, "x.txt")
+	gitIn(t, dir, "add", ".")
+	gitIn(t, dir, "commit", "-q", "-m", "one")
+	let(t, a, wire.Change{Folder: inner, What: wire.Link, To: wire.Yes}, wire.Change{Folder: inner, What: wire.Local, To: wire.Yes})
+	x := see(t, a, dir, "")
+	q := Publish{Path: dir, Owner: "me", Name: "recipes", Mark: x.Mark, Anyway: true}
+	if !strings.Contains(x.Problem, "private. Unlinked from GitHub") || a.Publish(t.Context(), q) == nil || len(m.made) > 0 {
+		t.Fatalf("%+v %v", x, m.made)
+	}
+	let(t, a, wire.Change{Folder: inner, What: wire.Local, To: wire.No})
+	if x := see(t, a, dir, ""); x.Problem != "" {
+		t.Fatal(x.Problem)
+	}
+	if err := a.sendAll(t, q); err != nil || pushes(a, inner) != wire.Yes {
+		t.Error(err)
+	}
+}
+
 // Each step breaks off once. The folder stays closed, nothing is lost, and the
 // same again brings it to its end.
 func TestEachBreakLeavesAClosedFolder(t *testing.T) {

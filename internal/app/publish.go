@@ -272,7 +272,8 @@ func (a *App) sorts(path string) git.Sorts {
 		if shut(closed, p) {
 			return "It holds sign-ins or keys, so it stays closed."
 		}
-		if f := rights.Find(list, p); f != nil && f.Local && !slices.Contains(inner, p) {
+		// The rules that count there, in whatever capitals the history names it.
+		if f := rights.Around(list, p); f != nil && f.Local && f.Path != path && within(path, f.Path) && !slices.Contains(inner, f.Path) {
 			return "Unlinked from GitHub by rules of its own."
 		}
 		return ""

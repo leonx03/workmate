@@ -116,7 +116,7 @@ func real(ctx context.Context, dir string, args ...string) (string, error) {
 // nothing. In temp, which has to be there, it keeps something for a moment.
 func Look(ctx context.Context, folder, temp string, s Sorts) (Goes, error) {
 	if _, err := os.Lstat(filepath.Join(folder, ".git")); err == nil {
-		return lookAtBranch(ctx, folder)
+		return lookAtBranch(ctx, folder, s)
 	}
 	return lookAtFiles(ctx, folder, temp, s)
 }
@@ -539,7 +539,7 @@ func Whole(ctx context.Context, dir string) (bool, error) {
 	return shallow == "false" && partial == "", nil
 }
 
-func lookAtBranch(ctx context.Context, folder string) (out Goes, err error) {
+func lookAtBranch(ctx context.Context, folder string, s Sorts) (out Goes, err error) {
 	out.Git = true
 	if out.Loose, err = changed(ctx, folder); err != nil {
 		return out, err
@@ -585,14 +585,33 @@ func lookAtBranch(ctx context.Context, folder string) (out Goes, err error) {
 	if err != nil {
 		return out, err
 	}
-	large, attributes := []string{}, map[string]bool{}
-	seen := map[string]bool{}
+	large, attributes, closed := []string{}, map[string]bool{}, []string{}
+	seen, asked := map[string]bool{}, map[string]string{}
+	why := func(name string) string {
+		if _, ok := asked[name]; !ok {
+			asked[name] = s.Closed(filepath.Join(folder, filepath.FromSlash(name)))
+		}
+		return asked[name]
+	}
+	named := map[string]bool{}
 	for _, f := range files {
 		if path.Base(f.name) == ".gitattributes" {
 			attributes[f.id] = true
 		}
 		if seen[f.name] {
 			continue
+		}
+		if !named[f.name] {
+			named[f.name] = true
+			for i, c := range f.name + "/" { // each folder on the way, and then the file
+				if c != '/' || why(f.name[:i]) == "" {
+					continue
+				}
+				if !slices.Contains(closed, f.name[:i]) {
+					closed = append(closed, f.name[:i])
+				}
+				break
+			}
 		}
 		switch {
 		case f.size > tooLarge:
@@ -620,12 +639,16 @@ func lookAtBranch(ctx context.Context, folder string) (out Goes, err error) {
 			return out, nil
 		}
 	}
-	if len(large) > 0 {
-		more := ""
-		if n := len(large) - 5; n > 0 {
-			large, more = large[:5], fmt.Sprintf(" and %d more", n)
+	some := func(list []string) string {
+		if n := len(list) - 5; n > 0 {
+			return strings.Join(list[:5], ", ") + fmt.Sprintf(" and %d more", n)
 		}
-		out.Problem = "GitHub takes no file above " + inMB(tooLarge) + ", and this is in a commit here: " + strings.Join(large, ", ") + more + ". It counts also if it was deleted later."
+		return strings.Join(list, ", ")
+	}
+	if len(closed) > 0 {
+		out.Problem = "This has to stay here, and it is in a commit, so it would go along: " + some(closed) + ". " + why(closed[0]) + " If a folder that is unlinked may go too, link it again on its own page first."
+	} else if len(large) > 0 {
+		out.Problem = "GitHub takes no file above " + inMB(tooLarge) + ", and this is in a commit here: " + some(large) + ". It counts also if it was deleted later."
 	} else if out.Bytes > mostAtOne {
 		out.Problem = "This is more than the " + inMB(mostAtOne) + " that GitHub takes at once. Push it yourself in parts, and link it here after that."
 	}

@@ -313,6 +313,31 @@ func TestANameWithALineBreak(t *testing.T) {
 	}
 }
 
+// What has to stay here counts in each commit, also in one before.
+func TestWhatIsClosedStaysOutOfTheHistory(t *testing.T) {
+	g := gitFor(t)
+	for name, x := range map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		"a folder":        {map[string]string{"a.txt": "x", "deep/closed/b/c.txt": "x"}, "deep/closed. Closed."},
+		"a file":          {map[string]string{"deep/closed": "x"}, "deep/closed. Closed."},
+		"nothing":         {map[string]string{"closed.txt": "x", "not closed/x": "x"}, ""},
+		"more than a few": {map[string]string{"1/closed/x": "", "2/closed/x": "", "3/closed/x": "", "4/closed/x": "", "5/closed/x": "", "6/closed/x": "", "6/closed/y": ""}, "5/closed and 1 more."},
+	} {
+		dir := t.TempDir()
+		g(dir, "init", "-q", "-b", "main")
+		put(t, dir, x.files)
+		g(dir, "add", ".")
+		g(dir, "commit", "-q", "-m", "one")
+		g(dir, "rm", "-q", "-r", ".")
+		g(dir, "commit", "-q", "-m", "gone again")
+		if got, err := Look(t.Context(), dir, t.TempDir(), sorts); err != nil || !strings.Contains(got.Problem, x.want) || x.want == "" && got.Problem != "" {
+			t.Errorf("%s: %q %v", name, got.Problem, err)
+		}
+	}
+}
+
 // What somebody wrote in the settings of the folder sends nothing elsewhere, and
 // nothing else along.
 func TestSendGoesByNothingInTheFolder(t *testing.T) {
