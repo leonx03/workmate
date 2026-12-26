@@ -28,9 +28,21 @@ func known(mode string) string {
 	return mode
 }
 
+// opens reports whether Ask first gives direct work too. A setting that is not
+// known counts as asking first, but does not get that.
+func opens(mode string, direct bool) bool { return mode == wire.ModeAsk && direct }
+
+// called is the name of a setting in the history.
+func called(mode string, direct bool) string {
+	if known(mode) == wire.ModeAsk && !opens(mode, direct) {
+		return modeNames[wire.ModeAsk] + ", only in the sandbox"
+	}
+	return modeNames[known(mode)]
+}
+
 func (a *App) setting() rights.Setting {
 	cfg := a.Config()
-	s := rights.Setting{Mode: known(cfg.Mode), Chosen: cfg.Chosen, Desk: cfg.Desk, Accounts: map[string]bool{}, Wide: a.wide}
+	s := rights.Setting{Mode: known(cfg.Mode), Chosen: cfg.Chosen, Direct: opens(cfg.Mode, cfg.Direct), Desk: cfg.Desk, Accounts: map[string]bool{}, Wide: a.wide}
 	for _, x := range cfg.Accounts {
 		s.Accounts[x.ID] = x.Kind == wire.Own
 	}
@@ -39,7 +51,10 @@ func (a *App) setting() rights.Setting {
 
 // firstMode gives a computer from before there was a choice the one that fits what
 // it had, and marks the rules of its folders, also of those that can be put back.
+// Only at the very first start does Ask first give direct work by itself: nobody
+// had less there before.
 func (a *App) firstMode() {
+	a.cfg.Direct = a.cfg.Key == "" && len(a.cfg.Folders) == 0
 	s := a.setting()
 	mode, now := rights.Settle(a.cfg.Folders, s)
 	s.Mode = mode
@@ -54,9 +69,42 @@ func (a *App) firstMode() {
 	a.cfg.Mode, a.cfg.Folders, a.cfg.Deleted = mode, now, gone
 }
 
+// Opening is what Ask first with direct work gives: the folders that get direct
+// work by it, and where commands go on without a question all the same, because a
+// person gave an account auto mode there.
+type Opening struct {
+	Opens []string        `json:"opens"`
+	Goes  []rights.Onward `json:"goes"`
+}
+
+func (o Opening) same(x Opening) bool {
+	return slices.Equal(o.Opens, x.Opens) && slices.EqualFunc(o.Goes, x.Goes, func(p, q rights.Onward) bool {
+		return p.Folder == q.Folder && slices.Equal(p.Accounts, q.Accounts)
+	})
+}
+
+// opening works that out from the rules of now, as SetMode will.
+func (a *App) opening() Opening {
+	cfg, s := a.Config(), a.setting()
+	s.Mode, s.Chosen, s.Direct = wire.ModeAsk, true, true
+	now, ids, opens := rights.Fill(cfg.Folders, s), []string{}, []string{}
+	for i, f := range now {
+		if f.Direct && !cfg.Folders[i].Direct {
+			opens = append(opens, f.Path)
+		}
+	}
+	for _, x := range cfg.Accounts {
+		ids = append(ids, x.ID)
+	}
+	return Opening{opens, rights.Goes(now, ids)}
+}
+
 // SetMode chooses how agents work on this computer, as a person in its window.
-// What was set in a folder stays.
-func (a *App) SetMode(mode string) error {
+// What was set in a folder stays. With shown, Ask first gives direct work too: it is
+// what the person saw that this opens, and it only counts as long as that is so.
+// Without it nothing opens, and what is open stays, so a page from before opens
+// nothing.
+func (a *App) SetMode(mode string, shown *Opening) error {
 	if modeNames[mode] == "" {
 		return errors.New("this is not one of the choices")
 	}
@@ -64,12 +112,17 @@ func (a *App) SetMode(mode string) error {
 	defer a.setup.Unlock()
 	cfg := a.Config()
 	s := a.setting()
-	text := "how agents work on this computer: " + modeNames[s.Mode] + " → " + modeNames[mode]
-	if s.Mode == mode {
-		text = "how agents work on this computer: " + modeNames[mode] + ", confirmed"
+	if mode == wire.ModeAsk && shown != nil && !s.Direct && !shown.same(a.opening()) {
+		return errors.New("what this opens changed since you looked; look again")
 	}
-	s.Mode, s.Chosen = mode, true
-	next := setup{Mode: mode, Chosen: true, Far: mode == wire.ModeAuto || mode == wire.ModeAsk && cfg.Far, Folders: rights.Fill(cfg.Folders, s)}
+	direct := opens(mode, shown != nil || s.Direct)
+	was, is := called(cfg.Mode, cfg.Direct), called(mode, direct)
+	text := "how agents work on this computer: " + was + " → " + is
+	if was == is {
+		text = "how agents work on this computer: " + is + ", confirmed"
+	}
+	s.Mode, s.Chosen, s.Direct = mode, true, direct
+	next := setup{Mode: mode, Chosen: true, Direct: direct, Far: mode == wire.ModeAuto || mode == wire.ModeAsk && cfg.Far, Folders: rights.Fill(cfg.Folders, s)}
 	if mode == wire.ModeAsk { // from here a model that comes later asks
 		for i := range next.Folders {
 			a.know(&next.Folders[i], false)

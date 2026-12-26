@@ -145,7 +145,7 @@ func TestStartAManager(t *testing.T) {
 	a := n.computer("pc")
 	work := folder(t, filepath.Dir(a.opt.Dir), "work")
 	linkDirect(t, a, work)
-	if err := a.SetMode(wire.ModeAsk); err != nil {
+	if err := a.SetMode(wire.ModeAsk, seen(a, wire.ModeAsk)); err != nil {
 		t.Fatal(err)
 	}
 	// The agent of the test does not say which models there are.
@@ -191,7 +191,7 @@ func TestStartAManager(t *testing.T) {
 	if m, o := has(); m != 1 || o != 0 {
 		t.Errorf("%d managers and %d others", m, o)
 	}
-	if err := a.SetMode(wire.ModeAuto); err != nil {
+	if err := a.SetMode(wire.ModeAuto, nil); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "it is linked again", func() bool { know(); return get(t, use(a, boss, "show_sessions", map[string]any{})).ok })

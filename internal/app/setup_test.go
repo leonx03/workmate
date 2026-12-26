@@ -82,7 +82,7 @@ func TestFoldersWithSignInsCannotBeLinked(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := a.Config().Folders[0]
-	if !f.Sandbox || f.Direct || f.Who["c"].Use != wire.Asks || f.Who["o"] != rights.Default {
+	if !f.Sandbox || !f.Direct || f.Who["c"].Use != wire.Asks || f.Who["o"] != rights.Default {
 		t.Errorf("a new folder begins as %+v", f)
 	}
 }
@@ -183,6 +183,7 @@ func TestReadingOutsideTheFolder(t *testing.T) {
 
 func TestOnlyAPersonHereCanWiden(t *testing.T) {
 	a, home := newApp(t)
+	a.keep(func(c *Config) { c.Direct = false }) // from before Ask first gave direct work
 	dir := folder(t, home, "work")
 	a.LinkFolder(dir)
 	in := wire.Change{Folder: dir, Account: "c", What: wire.Who, To: wire.Yes}
@@ -223,6 +224,7 @@ func TestOnlyAPersonHereCanWiden(t *testing.T) {
 
 func TestWhatTheServerSendsOnlyNarrows(t *testing.T) {
 	a, home := newApp(t)
+	a.keep(func(c *Config) { c.Direct = false }) // from before Ask first gave direct work
 	one, two := folder(t, home, "a", "Project"), folder(t, home, "b", "project")
 	for _, f := range []string{one, two} {
 		a.LinkFolder(f)
@@ -298,6 +300,7 @@ func TestTheFolderDecides(t *testing.T) {
 
 func TestAFolderInsideAnother(t *testing.T) {
 	a, home := newApp(t)
+	a.keep(func(c *Config) { c.Direct = false }) // from before Ask first gave direct work
 	outer, inner := folder(t, home, "all"), folder(t, home, "all", "client")
 	a.LinkFolder(outer)
 	a.LinkFolder(inner)
