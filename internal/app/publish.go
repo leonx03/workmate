@@ -358,8 +358,8 @@ func (a *App) sorts(path string) git.Sorts {
 	}}
 }
 
-// lookAt sees what would go from a folder.
-func (a *App) lookAt(ctx context.Context, path string) (git.Goes, error) {
+// goesFrom sees what would go from a folder.
+func (a *App) goesFrom(ctx context.Context, path string) (git.Goes, error) {
 	x, err := a.canGet(ctx, path)
 	if err != nil {
 		return git.Goes{}, err
@@ -384,7 +384,7 @@ var unfit = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
 func (a *App) WouldGo(ctx context.Context, path, into string) (out Shown, err error) {
 	ctx, cancel := context.WithTimeout(ctx, copyTime)
 	defer cancel()
-	if out.Goes, err = a.lookAt(ctx, path); err != nil {
+	if out.Goes, err = a.goesFrom(ctx, path); err != nil {
 		return out, err
 	}
 	if into != "" {
@@ -458,7 +458,7 @@ func (a *App) Publish(ctx context.Context, q Publish) error {
 func (a *App) checked(ctx context.Context, q Publish, repo string) (there bool, g git.Goes, err error) {
 	ctx, cancel := context.WithTimeout(ctx, copyTime)
 	defer cancel()
-	if g, err = a.lookAt(ctx, q.Path); err != nil {
+	if g, err = a.goesFrom(ctx, q.Path); err != nil {
 		return false, g, err
 	}
 	switch {
