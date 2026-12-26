@@ -46,8 +46,8 @@ const full = {
       session('s7', 'Sort the photos', 'running', 40, {computer: 'c2', account: 'b1', model: '', effort: '', folder: '/home/me/photos'}),
     ],
     computers: [
-      {id: 'c1', name: 'desktop', os: 'windows', online: true, folders: [root, shop, notes], looks: true, accounts, rights},
-      {id: 'c2', name: 'laptop', os: 'linux', online: false, folders: [], accounts: [{id: 'b1', name: 'Claude', kind: 'claude', signedIn: false, models: []}], rights: []},
+      {id: 'c1', name: 'desktop', os: 'windows', online: true, folders: [root, shop, notes], looks: true, accounts, rights, seat: {}},
+      {id: 'c2', name: 'laptop', os: 'linux', online: false, folders: [], accounts: [{id: 'b1', name: 'Claude', kind: 'claude', signedIn: false, models: []}], rights: [], seat: {}},
     ],
     devices: [{id: 'c1', name: 'desktop', owner: 'me@example.com', computer: true}, {id: 'p1', name: 'phone', owner: 'me@example.com'}],
   },
@@ -391,8 +391,32 @@ const other = async p => {
   await list.locator('summary', {hasText: 'Local'}).click(); await list.getByRole('button', {name: 'own-model'}).click();
   await p.getByText('Another account gets').waitFor();
 };
-const own = {place: 'direct', role: 'manager', kind: 'claude', account: 'agents', model: 'm2', effort: 'high'}, at = path => 'f/' + encodeURIComponent(path);
+const seat = (name, kind = 'claude') => name ? {kind, name} : {};
+const own = {place: 'direct', role: 'manager', kind: 'claude', model: 'm2', effort: 'high', seat: seat('agents')}, at = path => 'f/' + encodeURIComponent(path);
 const starts = (x, name = 'work/clients/webshop') => d => { d.state.starts = {[name]: x} };
+// The account for new sessions: of the computer, and of folders by name.
+const set = (computer, folders = {}, ...more) => d => { d.state.computers[0].seat = computer; d.state.starts = Object.fromEntries(Object.entries(folders).map(([name, seat]) => [name, {seat}])); for (const f of more) f(d) };
+const change = (id, to) => d => { for (const l of [d.app.accounts, d.state.computers[0].accounts]) Object.assign(l.find(a => a.id === id), to) };
+const second = d => d.state.computers[0].accounts.push({id: 'a5', name: 'agents', kind: 'openai', signedIn: true, plan: 'plus', models: [model('g1', 'GPT-A')], limits: limits(3, 8), checked: NOW, sandbox: false});
+// seatIn looks what the list of accounts has chosen, and what the page says.
+const seatIn = (label, want, says = [], not = []) => async p => {
+  const s = p.getByLabel(label, {exact: true}), got = await s.evaluate(e => e.selectedOptions[0].textContent), text = await p.locator('.pg').innerText();
+  if (got !== want) throw new Error(`the account is ${got}, not ${want}`);
+  for (const t of says) if (!text.includes(t)) throw new Error('it does not say: ' + t);
+  for (const t of not) if (text.includes(t)) throw new Error('it says: ' + t);
+  await s.evaluate(e => e.scrollIntoView({block: 'center'}));
+};
+const FOR = 'Account for new sessions', MOST = 'The account with the most of its week left does the work.';
+const noSeat = label => async p => { await p.locator('.pg h1').first().waitFor(); if (await p.getByLabel(label, {exact: true}).count()) throw new Error('there is nothing to choose, and it shows') };
+// posts catches what goes to the server when something is chosen or started.
+// With no, the server refuses it, so that the page stays.
+const posts = async (p, url, act, no) => {
+  const [r] = await Promise.all([p.evaluate(([url, no]) => new Promise(done => { const real = fetch; window.fetch = async (u, o) => { if (u === url && o?.method === 'POST') { window.fetch = real; done(o.body); if (no) return new Response('not now', {status: 409}) } return real(u, o) } }), [url, no]), act()]);
+  return JSON.parse(r);
+};
+// picks presses an account in the list of models, as a person does for one session.
+const picks = async (p, name) => { await press(/ ▾$/)(p); const d = p.getByRole('dialog'); await d.getByRole('button', {name: new RegExp('^' + name)}).click(); await d.getByRole('button', {name: 'Close'}).click(); await modelNow(p, name) };
+const modelNow = async (p, want) => { const got = await p.locator('.pick .mdl').first().innerText(); if (!got.includes(want)) throw new Error(`it begins with ${got}, not with ${want}`) };
 const newIn = path => 'new/' + encodeURIComponent(path), leadOf = path => 'c/' + encodeURIComponent(path);
 // Where a new session works: the one box, and nothing if the page waits for a choice.
 const box = p => p.getByRole('button', {name: 'Work in the sandbox'}), begin = p => p.getByRole('button', {name: /^(Start|Send)$/});
@@ -1247,11 +1271,10 @@ const states = {
     if (await p.getByLabel('GitHub', {exact: true}).locator('option').count() !== 2) throw new Error('a choice is missing');
   }},
   'new-automatic': {at: 'new/' + encodeURIComponent(shop), act: async p => { await press(/ ▾$/)(p); await p.getByRole('dialog').getByText('Takes the account with the most of its week left.').waitFor() }},
-  'new-needs-sign-in': {at: 'new', pick: {account: 'a2', model: 'm1', effort: 'high'}},
   'new-no-folder': {at: 'new', data: d => { for (const c of d.state.computers) c.folders = [] }},
   'new-from-start': {at: 'new/' + encodeURIComponent(deep), data: starts(own), act: begins('Sonnet 5.6 · high · agents', 'direct', 'manager')},
-  // An account that is gone is not taken. A place that is not allowed is said, and the page waits for a choice.
-  'new-start-not-allowed': {at: newIn(root), data: starts(own, 'work'), act: async p => { await begins('Opus 5.6 · medium', 'none', 'manager')(p); await spot('none', [NONE])(p) }},
+  // Where the account may not work, the model stays and it is Automatic. A place that is not allowed is said, and the page waits for a choice.
+  'new-start-not-allowed': {at: newIn(root), data: starts(own, 'work'), act: async p => { await begins('Sonnet 5.6 · high', 'none', 'manager')(p); await spot('none', [NONE, 'agents may not work here, so it is Automatic.'])(p) }},
   'new-other-folder': {at: 'new/' + encodeURIComponent(root), data: starts(own), act: async p => {
     await begins('Opus 5.6 · medium', 'none', '')(p);
     await p.getByRole('combobox', {name: 'Folder', exact: true}).selectOption({label: 'work / clients / webshop'}); await begins('Sonnet 5.6 · high · agents', 'direct', 'manager')(p);
@@ -1259,7 +1282,7 @@ const states = {
   }},
   // Where a new session works.
   'new-place-usual': {at: newIn(shop), act: spot('direct', ['Only for this session.'], USUAL)},
-  'new-place-sandbox': {at: newIn(shop), pick: {account: 'a1', model: 'm1', effort: 'high'}, act: spot('sandbox', [], USUAL, async p => { await ticks(p); await drawn(p) })},
+  'new-place-sandbox': {at: newIn(shop), act: spot('sandbox', [], USUAL, async p => { await ticks(p); await drawn(p) })},
   'new-place-other-folder': {at: newIn(shop), act: spot('direct', [], USUAL, async p => {
     const to = label => p.getByRole('combobox', {name: 'Folder', exact: true}).selectOption({label});
     await ticks(p); await to('work'); await spot('none', [NONE])(p); await drawn(p); await spot('none', [NONE])(p); await to('work / clients / webshop');
@@ -1268,14 +1291,14 @@ const states = {
   'new-place-rule': {at: newIn(notes), data: boxed(2), act: spot('none', [NONE, 'This folder has a rule of its own: only in the sandbox.', 'take another folder'])},
   'new-place-rule-above': {at: newIn(root + '\\school'), data: boxed(0), act: spot('none', [NONE, 'The folder work has a rule of its own: only in the sandbox.'])},
   'new-place-rule-open': {at: newIn(root + '\\school'), on: 'window', data: boxed(0), act: async p => { await drawn(p); await press('Open the rules')(p); await p.locator('.pg h1', {hasText: 'Rules'}).waitFor(); if (await p.evaluate(() => location.hash) !== '#' + at(root)) throw new Error('another folder') }},
-  'new-place-rule-once': {at: newIn(notes), data: boxed(2), pick: {account: 'a4', model: 'own-model', effort: ''}, act: spot('sandbox', [], [], async p => { await press('Use the sandbox this time')(p) })},
+  'new-place-rule-once': {at: newIn(notes), data: boxed(2), pick: {model: 'own-model', effort: ''}, act: spot('sandbox', [], [], async p => { await press('Use the sandbox this time')(p) })},
   'new-place-only-sandbox': {at: newIn(shop), data: chooses('sandbox', true), act: spot('none', [NONE, 'computer agents only work in the sandbox. That is chosen in Settings'], ['rule of its own'])},
   'new-place-only-sandbox-rule': {at: newIn(shop), on: 'window', data: d => { chooses('sandbox', true)(d); all(d)[1].set = {'': ['place', 'sandbox', 'direct']} }, act: async p => { await spot('none', [NONE], ['rule of its own'])(p); await drawn(p); await press('Open Settings')(p); await p.getByText('Only in the sandbox', {exact: true}).waitFor() }},
-  'new-place-start-sandbox': {at: newIn(deep), data: starts({...own, place: 'sandbox', account: 'personal'}), act: spot('sandbox', ['New sessions in this folder begin in the sandbox. You chose that in the settings of work/clients/webshop.'])},
+  'new-place-start-sandbox': {at: newIn(deep), data: starts({...own, place: 'sandbox', seat: seat('personal')}), act: spot('sandbox', ['New sessions in this folder begin in the sandbox. You chose that in the settings of work/clients/webshop.'])},
   'new-place-start-sandbox-off': {at: newIn(shop), data: starts({...own, place: 'sandbox'}), act: spot('direct', [], ['begin in the sandbox'], ticks)},
   'new-place-start-gone': {at: newIn(shop), data: d => { starts({...own, place: 'sandbox'})(d); unboxed(1)(d) }, act: async p => { await spot('none', ['The sandbox is not allowed here.', 'New sessions in this folder begin in the sandbox.', 'not in the sandbox'])(p); await press('Work directly this time')(p); await spot('direct')(p) }},
   'new-place-no-sandbox': {at: newIn(shop), data: unboxed(1), act: spot('direct', ['Not here: this folder has a rule of its own.'])},
-  'new-place-no-sign-in': {at: newIn(shop), pick: {account: 'a2', model: 'm1', effort: 'high'}, act: spot('sandbox', ['This account still has to sign in for the sandbox'], [], ticks)},
+  'new-place-no-sign-in': {at: newIn(shop), data: change('a1', {sandbox: false}), act: spot('sandbox', ['This account still has to sign in for the sandbox'], [], ticks)},
   // Only the window of that computer knows whether the sandbox is there.
   'new-place-never-made': {at: newIn(shop), data: sandboxed({made: false}), act: async p => { await spot('direct', [], ['has to be made'])(p); await ticks(p); if (await p.getByText('The sandbox still has to be made.').count() !== +await p.evaluate(() => APP)) throw new Error('whether it has to be made') }},
   'new-place-no-docker': {at: newIn(shop), on: 'window', data: sandboxed({made: true, noDocker: true, problem: 'the sandbox needs Docker, which does not answer on this computer'}), act: spot('sandbox', ['Docker did not answer the last time'], ['has to be made'], ticks)},
@@ -1283,6 +1306,48 @@ const states = {
   'new-place-not-made': {at: newIn(shop), on: 'window', data: sandboxed({made: false, problem: 'the sandbox could not be built: no space left'}), act: spot('sandbox', ['could not be made the last time'], ['Docker'], ticks)},
   // It was made since this window asked for the last time.
   'new-place-made-since': {at: newIn(shop), on: 'window', data: sandboxed({made: true}), act: async p => { await p.evaluate(() => { app.sandbox = {made: false, signing: {}}; go('settings') }); await p.evaluate(at => go(at), newIn(shop)); await spot('sandbox', [], ['has to be made'], ticks)(p) }},
+  // The account that a person set for new sessions.
+  'new-seat': {at: newIn(shop), both: true, data: set(seat('agents')), act: async p => {
+    await modelNow(p, 'Opus 5.6 · medium · agents');
+    const q = await posts(p, '/api/sessions', async () => { await p.getByRole('textbox', {name: 'Message'}).fill('go'); await begin(p).click() }, true);
+    if (q.account !== 'a2') throw new Error('sent: ' + q.account);
+    await p.locator('#note', {hasText: 'not now'}).waitFor(); await p.getByRole('textbox', {name: 'Message'}).fill(''); await p.locator('#note').evaluate(e => { e.hidden = true });
+  }},
+  'new-seat-folder': {at: newIn(shop), data: set(seat('personal'), {work: {}, 'work/clients/webshop': seat('agents')}), act: async p => {
+    const to = label => p.getByRole('combobox', {name: 'Folder', exact: true}).selectOption({label});
+    await modelNow(p, 'agents'); await to('work / private / notes'); await modelNow(p, 'Choose a model'); await to('work / clients / webshop'); await modelNow(p, 'agents');
+    // It did not sign in for the sandbox, so there it is Automatic, and back again.
+    await ticks(p); await modelNow(p, 'automatic'); await p.getByText('agents did not sign in for the sandbox, so it is Automatic.').waitFor(); await ticks(p); await modelNow(p, 'agents'); await ticks(p);
+  }},
+  'new-seat-asks': {at: newIn(shop), data: set(seat('agents'), {}, d => { for (const l of [d.app.folders, d.state.computers[0].rights]) l[1].who.a2.use = 'ask' }), act: async p => { await modelNow(p, 'automatic'); await p.getByText('agents asks first here, so it is Automatic.').waitFor() }},
+  'new-seat-used-up': {at: newIn(shop), both: true, data: set(seat('agents'), {}, change('a2', {limits: limits(0, 100)})), act: async p => { await modelNow(p, 'agents'); await p.getByText('It stays the chosen one, so new work stops at that limit.').waitFor() }},
+  // Each model goes to the account that is set for it: this one may not use the third.
+  'new-seat-other-model': {at: newIn(shop), data: set(seat('agents')), act: async p => {
+    await modelNow(p, 'agents'); await press(/ ▾$/)(p); await p.getByRole('dialog').getByRole('button', {name: 'Haiku 5.5'}).click(); await modelNow(p, 'Haiku 5.5 · automatic');
+    await press(/ ▾$/)(p); const d = p.getByRole('dialog'); await d.locator('summary', {hasText: 'Sonnet 5.6'}).click(); await d.getByRole('button', {name: 'low', exact: true}).filter({visible: true}).click(); await modelNow(p, 'Sonnet 5.6 · low · agents');
+  }},
+  'new-seat-other-provider': {at: newIn(shop), data: set(seat('agents', 'openai'), {}, second, d => { d.state.computers[0].rights = clone(d.state.computers[0].rights); d.state.computers[0].rights[1].who.a5 = rule('yes', 'yes', 'yes', 'yes') }), act: async p => {
+    await modelNow(p, 'Opus 5.6 · medium · automatic'); await press(/ ▾$/)(p); const d = p.getByRole('dialog'); await d.locator('summary', {hasText: 'ChatGPT'}).first().click(); await d.locator('summary', {hasText: 'GPT-A'}).click();
+    await d.locator('details:has(> summary:has-text("GPT-A"))').last().getByRole('button', {name: 'low', exact: true}).click(); await modelNow(p, 'GPT-A · low · agents');
+  }},
+  // Another account counts for one session: the next begins with what is set.
+  'new-seat-after-another': {at: newIn(shop), data: set(seat('agents')), act: async p => {
+    await press(/ ▾$/)(p); const d = p.getByRole('dialog'); await d.getByRole('button', {name: /^personal/}).click(); await d.getByRole('button', {name: 'Close'}).click(); await modelNow(p, 'personal');
+    const q = await posts(p, '/api/sessions', async () => { await p.getByRole('textbox', {name: 'Message'}).fill('go'); await begin(p).click() });
+    if (q.account !== 'a1') throw new Error('sent: ' + q.account);
+    await p.waitForTimeout(100); await p.evaluate(() => { document.activeElement.blur(); location.hash = '#settings' }); await p.getByRole('heading', {name: 'Linked devices'}).waitFor();
+    await p.evaluate(at => { location.hash = '#' + at }, newIn(shop)); await begin(p).waitFor(); await modelNow(p, 'agents');
+    if (await p.evaluate(() => Object.keys(localStorage).some(k => k.startsWith('seat/')) || 'account' in JSON.parse(localStorage.getItem('pick')))) throw new Error('the page keeps the account');
+  }},
+  // News draws the page again, and what the person picked stays: for this page, and not for the next one.
+  'new-seat-redrawn': {at: newIn(shop), data: set(seat('agents')), act: async p => {
+    await picks(p, 'personal'); await drawn(p); await modelNow(p, 'Opus 5.6 · medium · personal'); await ticks(p); await drawn(p); await modelNow(p, 'personal'); await ticks(p);
+    const to = label => p.getByRole('combobox', {name: 'Folder', exact: true}).selectOption({label}); await to('work / private / notes'); await drawn(p); await to('work / clients / webshop'); await drawn(p); await modelNow(p, 'personal');
+    await p.evaluate(() => go('settings')); await p.getByRole('heading', {name: 'Linked devices'}).waitFor(); await p.evaluate(at => go(at), newIn(shop)); await begin(p).waitFor(); await modelNow(p, 'agents');
+    await picks(p, 'personal'); await drawn(p); await modelNow(p, 'personal');
+  }},
+  'lead-seat-redrawn': {at: leadOf(shop), data: set(seat('agents')), act: async p => { await picks(p, 'personal'); await drawn(p); await modelNow(p, 'personal'); await ticks(p); await drawn(p); await modelNow(p, 'personal') }},
+  'lead-seat': {at: leadOf(shop), data: set(seat('agents'), {}, change('a2', {limits: limits(0, 100)})), act: async p => { await modelNow(p, 'Opus 5.6 · medium · agents'); await p.getByText('It stays the chosen one').waitFor() }},
   'new-place-vpn': {at: newIn(shop), data: vpn, act: spot('direct', [VPNNOT], [VPNIN])},
   'new-place-vpn-sandbox': {at: newIn(shop), data: vpn, act: spot('sandbox', [VPNIN], [VPNNOT], ticks)},
   'new-place-vpn-off': {at: newIn(shop), data: d => { vpn(d); all(d)[1].noVpn = true }, act: async p => { await spot('direct', [], ['VPN'])(p); await ticks(p); if (await p.getByText(VPNIN).count()) throw new Error('it says so of a folder without it') }},
@@ -1293,6 +1358,20 @@ const states = {
   'lead-place-remembered': {at: leadOf(shop), act: spot('direct', [], USUAL, old)},
   'lead-place-rule': {at: leadOf(notes), data: boxed(2), act: spot('none', [NONE, 'This folder has a rule of its own'])},
   'folder': {at: at(shop), data: starts(own)},
+  'folder-seat': {at: at(shop), both: true, data: set(seat('personal'), {'work/clients/webshop': seat('agents')}), act: seatIn('Account', 'agents', [], ['so it is Automatic'])},
+  'folder-seat-follows': {at: at(shop), data: set(seat('agents')), act: async p => {
+    await seatIn('Account', /window/.test(await p.evaluate(() => APP ? 'window' : '')) ? 'As on this computer: agents' : 'As on desktop: agents')(p);
+    const list = p.getByLabel('Account', {exact: true}), q = await posts(p, '/api/starts', () => list.selectOption({label: 'personal'}));
+    if (JSON.stringify(q) !== '{"folder":"work/clients/webshop","start":{"seat":{"kind":"claude","name":"personal"}}}') throw new Error('sent: ' + JSON.stringify(q));
+    await seatIn('Account', 'personal')(p);
+    const r = await posts(p, '/api/starts', () => list.selectOption('up')); if (r.start !== null) throw new Error('sent: ' + JSON.stringify(r));
+    await seatIn('Account', 'As on ' + (await p.evaluate(() => APP) ? 'this computer' : 'desktop') + ': agents')(p);
+  }},
+  'folder-seat-around': {at: at(deep), data: set({}, {'work/clients/webshop': seat('agents')}), act: seatIn('Account', 'As in webshop: agents')},
+  'folder-seat-automatic': {at: at(shop), data: set(seat('agents'), {'work/clients/webshop': {}}), act: seatIn('Account', 'Automatic', [], ['so it is Automatic'])},
+  'folder-seat-may-not': {at: at(notes), data: set({}, {'work/private/notes': seat('agents')}), act: seatIn('Account', 'agents', ['agents may not work here, so it is Automatic.'])},
+  'folder-seat-used-up': {at: at(shop), data: set(seat('agents'), {}, change('a2', {limits: limits(0, 100)})), act: async p => { await p.getByText('agents has used up its limit until').waitFor(); await p.getByLabel('Account', {exact: true}).evaluate(e => e.scrollIntoView({block: 'center'})) }},
+  'folder-seat-one': {at: at(shop), data: d => { for (const o of [d.app, ...d.state.computers]) o.accounts = o.accounts.filter(a => a.id !== 'a2') }, act: noSeat('Account')},
   'folder-rules': {at: at(shop), data: starts(own), act: p => p.getByRole('heading', {name: 'Rules'}).evaluate(e => e.scrollIntoView())},
   'folder-notes': {at: at(shop), data: d => { starts(own)(d); d.state.notes[2].folder = 'work/clients/webshop' }, act: to('See all')},
   // What a folder is linked to at GitHub: each row of the table in the plan.
@@ -1445,6 +1524,21 @@ const states = {
   }},
   'mode-desk-sandbox': {at: 'settings', on: 'window', data: d => { chooses('sandbox', true, null, onlyPersonal)(d); d.app.desk = {here: true, on: true} }, act: to('Now no session can')},
   'mode-rules-narrow': {at: 'settings', on: 'window', width: 360, data: chooses('auto', true, mixed, onlyPersonal, boxedOnly), act: to('Folders with a rule of their own')},
+  'settings-seat': {at: 'settings', on: 'window', both: true, act: async p => {
+    await seatIn(FOR, 'Automatic', [MOST], ['Another choice'])(p);
+    const q = await posts(p, '/api/app/seat', () => p.getByLabel(FOR).selectOption({label: 'agents'}));
+    if (JSON.stringify(q) !== '{"kind":"claude","name":"agents"}') throw new Error('sent: ' + JSON.stringify(q));
+    await seatIn(FOR, 'agents', ['Used where it may work without a question and has the model. Else Automatic.'])(p);
+  }},
+  'settings-seat-folders': {at: 'settings', on: 'window', both: true, data: set(seat('personal'), {'work/clients/webshop': seat('agents'), 'work/private/notes': {}, 'work/school': seat('personal'), 'elsewhere/shop': {}}), act: async p => {
+    await seatIn(FOR, 'personal', ['Another choice: webshop (agents), notes (Automatic).'])(p);
+    await p.getByRole('button', {name: 'Open the settings of work/private/notes'}).click(); await p.getByRole('heading', {name: 'Settings of notes'}).waitFor(); await p.evaluate(() => { location.hash = '#settings' }); await p.getByLabel(FOR).evaluate(e => e.scrollIntoView({block: 'center'}));
+  }},
+  'settings-seat-gone': {at: 'settings', on: 'window', data: set(seat('an-old-one')), act: seatIn(FOR, 'an-old-one', ['an-old-one cannot be used now, so it is Automatic.'])},
+  'settings-seat-signed-out': {at: 'settings', on: 'window', data: set(seat('agents'), {}, change('a2', {signedIn: false, limits: null})), act: seatIn(FOR, 'agents', ['agents cannot be used now, so it is Automatic.'])},
+  'settings-seat-used-up': {at: 'settings', on: 'window', both: true, data: set(seat('agents'), {}, change('a2', {limits: limits(0, 100)})), act: seatIn(FOR, 'agents', ['agents has used up its limit until', 'It stays the chosen one'])},
+  'settings-seat-many': {at: 'settings', on: 'window', width: 360, data: set(seat('agents'), Object.fromEntries(['', '/one', '/another-folder-with-a-long-name', '/packages/a-folder-with-a-name-that-is-really-too-long', '/two', '/packages/two', '/three', '/a-name-without-any-room-to-break-it-anywhere-at-all'].map((x, i) => ['work/clients/webshop' + x, i % 2 ? {} : seat('personal')])), second), act: seatIn(FOR, 'agents (Claude)', ['webshop/two (personal)', 'packages/two (Automatic)'])},
+  'settings-seat-one': {at: 'settings', on: 'window', data: d => { for (const o of [d.app, ...d.state.computers]) o.accounts = o.accounts.filter(a => a.id !== 'a2') }, act: noSeat(FOR)},
   'mode-narrow': {at: 'settings', on: 'window', width: 360, data: chooses('auto', false)},
   // Sessions at work lose their place with the last choice, and the question says that.
   'settings-used-by-all': {at: 'settings', on: 'window', data: d => { placed(d); chooses('auto', true)(d); d.app.far = true }, act: to('Use from sessions')},
@@ -1549,7 +1643,7 @@ const states = {
   'settings-model-changed': {at: 'settings', on: 'window', data: runs('off', '', true), act: account('own server')},
   'session-model-off': {at: 's/s5', data: runs('off')},
   'session-model-starting': {at: 's/s5', data: runs('starting')},
-  'new-model-off': {at: 'new/' + encodeURIComponent(notes), data: runs('off'), pick: {account: 'a4', model: 'own-model', effort: ''}},
+  'new-model-off': {at: 'new/' + encodeURIComponent(notes), data: runs('off'), pick: {model: 'own-model', effort: ''}},
   'new-model-not-listed': {at: 'new/' + encodeURIComponent(root), data: runs('off', 'It stopped by itself. Start its file by hand once to see why.')},
   'settings-far': {at: 'settings', on: 'window', data: d => { d.app.far = d.state.computers[0].far = true }, act: to('Use from sessions')},
   'settings-far-off': {at: 'settings', on: 'window', act: to('Use from sessions')},
@@ -1716,7 +1810,7 @@ function stand({page, adding, lost, split, drafts, versions, report, fleet, me, 
       await p.clock.setFixedTime(NOW);
       await p.route('**/*', r => new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: page.replace('<html ', `<html data-page="old" ${on === 'window' ? 'data-app ' : ''}`)}) : /\/page$/.test(r.request().url()) ? r.fulfill({contentType: 'text/html', body: drawing}) : /\/files\/i1$/.test(r.request().url()) ? r.fulfill({contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500"><rect width="800" height="500" fill="#8ac"/><circle cx="400" cy="250" r="150" fill="#fff"/></svg>'}) : /\/screen$/.test(new URL(r.request().url()).pathname) ? r.fulfill({contentType: 'image/svg+xml', body: deskScreen}) : r.fulfill({status: 204}));
       await p.addInitScript(stand, d);
-      await p.addInitScript(x => self === top && localStorage.setItem('pick', JSON.stringify(x)), s.pick || {account: 'auto:claude', model: 'm1', effort: 'high'});
+      await p.addInitScript(x => self === top && localStorage.setItem('pick', JSON.stringify(x)), s.pick || {model: 'm1', effort: 'high'});
       await p.goto('http://workmate.example/#' + (s.at || ''));
       await p.locator('#note').waitFor({state: d.me.waiting || d.lost ? 'visible' : 'hidden'});
       if (s.at?.startsWith('s/')) await p.locator('#log .u, #log .ln').first().waitFor();

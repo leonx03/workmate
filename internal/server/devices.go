@@ -29,6 +29,7 @@ type device struct {
 	Added    time.Time `json:"added"`
 	Linked   []string  `json:"linked,omitzero"`   // its folders, also while it is off
 	Missing  []string  `json:"missing,omitempty"` // those that are not on its disk
+	Seat     wire.Seat `json:"seat,omitzero"`     // the account for new sessions on it
 	Waiting  bool      `json:"-"`
 }
 
@@ -194,6 +195,32 @@ func (d *devices) places(id string) (linked, missing []string) {
 		return x.Linked, x.Missing
 	}
 	return nil, nil
+}
+
+// seat is the account that a person set for new sessions on a computer.
+func (d *devices) seat(id string) wire.Seat {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if x := d.all[id]; x != nil {
+		return x.Seat
+	}
+	return wire.Seat{}
+}
+
+func (d *devices) setSeat(id string, to wire.Seat) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	x := d.all[id]
+	if x == nil {
+		return errNoDevice
+	}
+	old := x.Seat
+	x.Seat = to
+	if err := d.saveLocked(); err != nil {
+		x.Seat = old
+		return err
+	}
+	return nil
 }
 
 // Linked reports whether a request comes from a linked device.
