@@ -241,7 +241,8 @@ func (t *task) did(what string) {
 	}
 }
 
-// wrote adds what a command of Codex writes.
+// wrote adds what a command of Codex writes. Codex does not pass on what comes in the
+// first instant of a command, so that stays unknown until it writes more.
 func (r *run) wrote(id, text string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

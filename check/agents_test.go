@@ -476,14 +476,17 @@ func TestAgentsHeld(t *testing.T) {
 			if ev := wait("an answer", kind(wire.Text)); !strings.Contains(ev.Text, "still there?") {
 				t.Errorf("%q", ev.Text)
 			}
+			wait("the end", kind(wire.Done))
 			if lines("five") != 0 {
 				t.Error("it went on")
 			}
 
 			// A question beside the work is answered while a command or a helper goes
 			// on, with what is known of it, and nothing of it stays in the conversation.
+			// The command waits before it writes: Codex does not pass on what comes in the
+			// first instant.
 			type work struct{ say, file, known string }
-			works := []work{{`run: echo wal"la"by; sleep 15; echo x >> ` + name("seven"), "seven", "wallaby"}}
+			works := []work{{`run: sleep 2; echo wal"la"by; sleep 15; echo x >> ` + name("seven"), "seven", "wallaby"}}
 			if c.account.Kind != wire.OpenAI {
 				works = append(works, work{"agent: general-purpose run: sleep 15; echo x >> " + name("eight"), "eight", "Bash: sleep 15"})
 			}
@@ -508,7 +511,8 @@ func TestAgentsHeld(t *testing.T) {
 			evs = nil
 			mu.Unlock()
 			say(h, "count: quok ka")
-			if ev := wait("an answer", kind(wire.Text)); ev.Text != "That is there 0 times." {
+			counted := func(ev wire.Event) bool { return ev.Kind == wire.Text && strings.HasPrefix(ev.Text, "That is there ") }
+			if ev := wait("the count", counted); ev.Text != "That is there 0 times." {
 				t.Errorf("the conversation holds the question: %q", ev.Text)
 			}
 			h.Close()
