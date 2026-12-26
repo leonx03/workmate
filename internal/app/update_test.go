@@ -773,13 +773,18 @@ func TestTheUpdateEndsWhileTheAppParks(t *testing.T) {
 			u.until("ran", "slow a")
 			u.until("ran", "slow c")
 			u.prepare()
+			u.phase(wire.UpdateHolding) // else one can be finished before anything is held
 			u.lets("a")
 			u.lets("c")
-			select {
-			case <-l.came:
-			case <-time.After(20 * time.Second):
-				t.Fatal("the app does not park")
-			}
+			eventually(t, "the app parks", func() bool {
+				u.state() // somebody still waits for it
+				select {
+				case <-l.came:
+					return true
+				default:
+					return false
+				}
+			})
 			if !c.alone {
 				if err := u.srv.CallOff(); err != nil {
 					t.Fatal(err)
