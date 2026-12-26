@@ -2,6 +2,7 @@ package github
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"testing"
@@ -27,7 +28,7 @@ func TestRepos(t *testing.T) {
 		t.Errorf("%d %v", len(got), err)
 	}
 	c = client(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusUnauthorized) })
-	if _, err := c.Repos(t.Context()); err != ErrNoSignIn {
+	if _, err := c.Repos(t.Context()); !errors.Is(err, ErrNoSignIn) {
 		t.Error(err)
 	}
 }
