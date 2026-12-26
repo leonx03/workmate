@@ -1248,6 +1248,29 @@ const states = {
   'link-refused': {on: 'window', at: 'settings', data: lost('The computer of the server is on, but refuses the connection. Check that the Workmate server runs there.', 40), act: p => p.getByText('refuses the connection').waitFor()},
   'link-sign-in': {on: 'window', data: d => { lost('This computer is not signed in to Tailscale. Sign in to reach your server.', 40)(d); d.app.login = true }, act: p => p.getByRole('button', {name: 'Sign in', exact: true}).waitFor()},
   'settings': {at: 'settings'},
+  // The choice wins from the device, also after loading again and before the rest
+  // of the page runs. Automatic goes with the device.
+  'settings-scheme': {at: 'settings', both: true, act: async p => {
+    const device = await p.evaluate(() => matchMedia('(prefers-color-scheme:dark)').matches ? 'Dark' : 'Light'), other = {Dark: 'Light', Light: 'Dark'}, ground = {Light: 'rgb(251, 252, 250)', Dark: 'rgb(11, 34, 39)'};
+    const list = p.getByRole('combobox', {name: 'Light or dark'});
+    const is = async (want, when) => {
+      const got = await p.evaluate(() => ({page: getComputedStyle(document.body).backgroundColor, bar: document.querySelector('meta[name=theme-color]')?.content}));
+      for (const [what, is] of Object.entries(got)) if (is !== ground[want]) throw new Error(`${when}: ${what} is ${is}, not ${want}`);
+    };
+    const turn = async to => { // and wait until the page heard of it
+      await p.evaluate(() => { const q = matchMedia('(prefers-color-scheme:dark)'); window.turned = new Promise(r => q.addEventListener('change', () => r(), {once: true})) });
+      await p.emulateMedia({colorScheme: to.toLowerCase()}); await p.evaluate(() => window.turned);
+    };
+    await is(device, 'from the start'); await turn(other[device]); await is(other[device], 'automatic, the device changes'); await turn(device);
+    await list.selectOption(other[device]); await is(other[device], 'chosen');
+    await p.addInitScript(() => { if (self === top) new MutationObserver((_, o) => { if (document.body) { window.first = getComputedStyle(document.body).backgroundColor; o.disconnect() } }).observe(document, {childList: true, subtree: true}) });
+    await p.reload(); await list.waitFor();
+    const first = await p.evaluate(() => window.first); if (first !== ground[other[device]]) throw new Error('before the rest of the page runs it is ' + first);
+    await is(other[device], 'loaded again'); await turn(other[device]); await turn(device); await is(other[device], 'the device changes');
+    if (await list.inputValue() !== other[device].toLowerCase()) throw new Error('Settings does not show the choice');
+    await list.selectOption('Automatic'); await is(device, 'automatic again'); await list.selectOption(other[device]);
+    await p.evaluate(() => document.activeElement.blur()); await to('Light or dark')(p);
+  }},
   'mode-auto': {at: 'settings', on: 'window', both: true, data: chooses('auto', true), act: asked([], [])},
   'mode-ask': {at: 'settings', on: 'window', data: chooses('ask', true, null, boxedOnly), act: asked(['there is no wall'], [['Go on by themselves', '/app/mode {"mode":"auto"}'], ['Only in the sandbox', '/app/mode {"mode":"sandbox"}']])},
   'mode-sandbox': {at: 'settings', on: 'window', data: chooses('sandbox', true, null, onlyPersonal)},
