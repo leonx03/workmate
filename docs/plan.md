@@ -771,10 +771,11 @@ Each session that gives work away shows who works under it: the sessions that it
 - **A row** has a sign, a title and a time, and under it what it does now, the question, why it stopped, or the beginning of what it said at the end. A session has a third line with what it is, its model, its subagents and its pull requests. A subagent has none, and cannot be opened yet.
 - **The groups** are Waiting for you, Stopped, At work and Ready. One that leads and only waits for its threads stands with those at work, or with what waits for you if one of them does. What is at work stays in its place, however many steps come in.
 - **The state** is never told by colour alone: each has a sign of its own, and a subagent that is done says "done in 4m".
+- **What a subagent does.** The app says with each step and question of which subagent it is, by the step that began that one. What a session does itself stands apart, so one that only waits says "Waits for 3 subagents". A question says which subagent asks. A subagent inside a subagent counts as a step of the outermost one. Claude Code does not say how its steps went, so they end when it does. With an older app all steps count as those of the session.
 - **A subagent that ended** stays until the next turn of its session begins. If the turn ends or is cut off before the subagent does, it has stopped. A turn that goes on after a cut keeps them.
 - **A session without a role** has no column. Its subagents stand at the end of its conversation. In a coordinator or manager that is one line that goes to the column.
 
-The server makes all of this from the steps that it keeps, so it is there after a restart, for sessions from before, with an older app, and for a step that the page did not load. The row of a session goes to every page at each step, so it stays under 8 KB: at most 20 subagents, those at work first, with short texts, and a number for the rest. What is put away sends none of it. What each subagent does at this moment is still to do; until then its steps count as those of its session.
+The server makes all of this from the steps that it keeps, so it is there after a restart, for sessions from before, with an older app, and for a step that the page did not load. The row of a session goes to every page at each step, so it stays under 8 KB: at most 20 subagents, those at work first, with short texts, and a number for the rest. What is put away sends none of it.
 
 ### A manager under a coordinator
 
