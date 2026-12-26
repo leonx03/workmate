@@ -51,6 +51,8 @@ type codex struct {
 	prefix  string              // makes the numbers of questions unique over restarts
 	shown   map[string]bool     // the tools of this turn that the server heard of
 	ends    map[string]bool     // the commands that have to end
+	woken   bool                // it began without a message
+	asides  []*aside            // what was asked beside the work
 }
 
 // show tells of a tool, once and before it may do anything.
@@ -102,7 +104,7 @@ func (c *codex) where() map[string]any {
 
 func (c *codex) begin(t turn) error {
 	if c.thread == "" {
-		first := c.waiting == nil
+		first := c.waiting == nil && !c.woken
 		c.waiting = &t
 		if !first {
 			return nil
@@ -214,9 +216,16 @@ func (c *codex) handle(raw []byte, emit func(wire.Event)) {
 		}
 		return
 	}
+	if c.beside(l) {
+		return
+	}
 	p := l.Params
 	main := p.Thread == c.thread // and not that of a helper it started
 	switch l.Method {
+	case "item/commandExecution/outputDelta":
+		if main {
+			c.r.wrote(p.ItemID, p.Delta)
+		}
 	case "item/agentMessage/delta":
 		if main {
 			emit(wire.Event{Kind: wire.Delta, Text: p.Delta})
@@ -321,6 +330,9 @@ func (c *codex) result(l codexLine, emit func(wire.Event)) error {
 	method := c.calls[string(l.ID)]
 	delete(c.calls, string(l.ID))
 	if l.Error != nil {
+		if method == forkThread || method == askFork {
+			c.forked(method, string(l.ID), "")
+		}
 		c.r.mu.Unlock()
 		switch method {
 		case "initialize", "thread/start", "thread/resume":
@@ -356,13 +368,21 @@ func (c *codex) result(l codexLine, emit func(wire.Event)) error {
 		return c.call("thread/resume", m)
 	case listCommands:
 		c.endThose(l.Result.Data)
+	case forkThread:
+		c.forked(method, string(l.ID), l.Result.Thread.ID)
 	case "thread/start", "thread/resume":
-		if l.Result.Thread.ID == "" || c.waiting == nil {
+		if l.Result.Thread.ID == "" || c.waiting == nil && !c.woken {
 			return errors.New("Codex did not start a conversation")
 		}
 		c.thread = l.Result.Thread.ID
 		c.r.gauge.who(l.Result.Model, "")
 		emit(wire.Event{Kind: wire.Agent, ID: c.thread, Account: c.r.account.ID})
+		for _, x := range c.asides {
+			c.fork(x)
+		}
+		if c.waiting == nil {
+			return nil
+		}
 		first := *c.waiting
 		c.waiting.images = nil
 		return c.begin(first)

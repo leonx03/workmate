@@ -4,6 +4,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -301,6 +302,13 @@ func tellUpdate(x server.UpdateState) string {
 		}
 		if y.Sign > 0 && y.Long { // else each sign would be news
 			fmt.Fprintf(b, ", last sign of life %s", at(y.Sign))
+		}
+		if y.Asked != "" {
+			who := "its session"
+			if y.Asked != y.Session {
+				who = "the session that leads it"
+			}
+			fmt.Fprintf(b, ", %s says %s: %q", who, cmp.Or(y.Said, "nothing clear"), y.Why)
 		}
 		fmt.Fprintln(b)
 	}

@@ -100,7 +100,8 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with: {go-version-file: go.mod}
-      - run: go test -count=1 ./... # see linux-build
+      # internal/app starts many programs, which is slow here: it takes 7 to 10 minutes.
+      - run: go test -count=1 -timeout 15m ./... # see linux-build
       - name: Build
         shell: bash
         run: |

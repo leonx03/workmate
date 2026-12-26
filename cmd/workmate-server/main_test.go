@@ -48,10 +48,13 @@ func TestExitCodesOfAnUpdate(t *testing.T) {
 
 func TestWhatAnUpdateShows(t *testing.T) {
 	x := server.UpdateState{Phase: wire.UpdateGathering, Code: server.UpdateChoose, Computer: "pc", Steps: []server.UpdateStep{
-		{Step: wire.Step{ID: "a1", Kind: wire.StepBackground, Text: "make\nserve", Since: 1}, Title: "The \x1b[31mshop", Long: true}},
+		{Step: wire.Step{ID: "a1", Kind: wire.StepBackground, Text: "make\nserve", Since: 1}, Title: "The \x1b[31mshop", Long: true},
+		{Step: wire.Step{ID: "b2", Kind: wire.StepHelper, Session: "s", Asked: "s", Said: wire.LookWorks, Why: "half\nway"}},
+		{Step: wire.Step{ID: "c3", Kind: wire.StepHelper, Session: "s", Asked: "boss"}}},
 		Went: []server.UpdateWent{{Title: "One", State: "not", Why: "stopped"}}}
 	got := tellUpdate(x)
-	for _, want := range []string{"update stop ID", `"pc" is off`, `a1  background in "The \x1b[31mshop": "make\nserve"`, `"One": does not go on: stopped`} {
+	for _, want := range []string{"update stop ID", `"pc" is off`, `a1  background in "The \x1b[31mshop": "make\nserve"`, `"One": does not go on: stopped`,
+		`its session says works: "half\nway"`, `the session that leads it says nothing clear: ""`} {
 		if !strings.Contains(got, want) {
 			t.Errorf("%q is not in %q", want, got)
 		}

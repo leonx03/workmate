@@ -361,7 +361,7 @@ func TestAgentsHeld(t *testing.T) {
 			}
 			kind := func(k string) func(wire.Event) bool { return func(ev wire.Event) bool { return ev.Kind == k } }
 			start := func() *agent.Host {
-				h := &agent.Host{Emit: emit, Thinks: time.Hour, Decide: func(string, agent.Action) string { return wire.Yes }}
+				h := &agent.Host{Emit: emit, Thinks: time.Hour, Looks: time.Second, Decide: func(string, agent.Action) string { return wire.Yes }}
 				t.Cleanup(h.Close)
 				return h
 			}
@@ -476,8 +476,44 @@ func TestAgentsHeld(t *testing.T) {
 			if ev := wait("an answer", kind(wire.Text)); !strings.Contains(ev.Text, "still there?") {
 				t.Errorf("%q", ev.Text)
 			}
+			wait("the end", kind(wire.Done))
 			if lines("five") != 0 {
 				t.Error("it went on")
+			}
+
+			// A question beside the work is answered while a command or a helper goes
+			// on, with what is known of it, and nothing of it stays in the conversation.
+			// The command waits before it writes: Codex does not pass on what comes in the
+			// first instant.
+			type work struct{ say, file, known string }
+			works := []work{{`run: sleep 2; echo wal"la"by; sleep 15; echo x >> ` + name("seven"), "seven", "wallaby"}}
+			if c.account.Kind != wire.OpenAI {
+				works = append(works, work{"agent: general-purpose run: sleep 15; echo x >> " + name("eight"), "eight", "Bash: sleep 15"})
+			}
+			for _, w := range works {
+				h.Lift() // so that a helper may begin
+				say(h, w.say)
+				until(h, w.file+" goes on", func(s []wire.Step) bool { return len(s) == 1 })
+				h.Gather()
+				until(h, "something is known of "+w.file, func(s []wire.Step) bool {
+					return len(s) == 1 && strings.Contains(h.Facts("s", []string{s[0].ID})[0], w.known)
+				})
+				ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+				got, err := h.AskBeside(ctx, "s", "beside: 1: works - quokka")
+				cancel()
+				if x := agent.Judge(got, 1, 1)[0]; err != nil || x.Said != wire.LookWorks || x.Why != "quokka" || lines(w.file) != 0 {
+					t.Errorf("beside %s it said %q, %v, after %d lines", w.file, got, err, lines(w.file))
+				}
+				wait("the end", kind(wire.Done))
+				until(h, w.file+" ended by itself", func(s []wire.Step) bool { return len(s) == 0 && lines(w.file) == 1 })
+			}
+			mu.Lock()
+			evs = nil
+			mu.Unlock()
+			say(h, "count: quok ka")
+			counted := func(ev wire.Event) bool { return ev.Kind == wire.Text && strings.HasPrefix(ev.Text, "That is there ") }
+			if ev := wait("the count", counted); ev.Text != "That is there 0 times." {
+				t.Errorf("the conversation holds the question: %q", ev.Text)
 			}
 			h.Close()
 			// Windows lets go of the files of a program some time after that ended.

@@ -3,7 +3,10 @@ package app
 import (
 	"bufio"
 	"bytes"
+	"cmp"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,6 +38,13 @@ import (
 //	behind a        the same, as a command in the background
 //	write a         thinks until "go-a" and then says it
 //
+// A question beside its work gets what is in the file "look-own", or in "look-lead"
+// if it is about work of another session. Without that file there is no answer. A line
+// "a: stuck" in it is about what is called a, whatever its number is, and "1: stuck"
+// about the first in the question. With a file "pair" the answers to "look-lead" wait
+// for a second question, and if that file says "crossed", each goes to the other one.
+// With a file "deaf" nothing can be ended.
+//
 // After an update it first does what did not run, and then the rest.
 const worksAsAgent = "WORKMATE_TEST_WORKER"
 
@@ -44,6 +55,8 @@ type worker struct {
 	waits     map[string]chan json.RawMessage
 	stops     map[string]chan struct{}
 	turn      sync.Mutex
+	behind    []string // what goes on in the background, as Claude Code lists it
+	pair      []string // the request and the answer that wait for a second question
 }
 
 func workingAgent(dir string) {
@@ -60,9 +73,11 @@ func workingAgent(dir string) {
 			Type    string
 			Message struct{ Content string }
 			Request struct {
-				Subtype string
-				Task    string `json:"task_id"`
+				Subtype  string
+				Question string
+				Task     string `json:"task_id"`
 			}
+			ID       string `json:"request_id"`
 			Response struct {
 				ID       string `json:"request_id"`
 				Response json.RawMessage
@@ -76,13 +91,64 @@ func workingAgent(dir string) {
 		case m.Type == "control_response" && w.waits[m.Response.ID] != nil:
 			w.waits[m.Response.ID] <- m.Response.Response
 		case m.Request.Subtype == "stop_task" && w.stops[m.Request.Task] != nil:
-			close(w.stops[m.Request.Task])
-			delete(w.stops, m.Request.Task)
+			if _, err := os.Stat(filepath.Join(w.dir, "deaf")); err != nil {
+				close(w.stops[m.Request.Task])
+				delete(w.stops, m.Request.Task)
+			}
+		case m.Request.Subtype == "side_question":
+			go w.judges(m.ID, m.Request.Question)
+		case m.Request.Subtype == "get_task_output":
+			go w.says(`{"type":"control_response","response":{"subtype":"success","request_id":%q,"response":{"output":%q,"total_bytes":9}}}`, m.ID, "output of "+m.Request.Task)
 		case m.Type == "user":
 			go w.answer(m.Message.Content)
 		}
 		w.mu.Unlock()
 	}
+}
+
+var asksOf = regexp.MustCompile(`(?m)^(\d+)\. A \w+: (.+)$`)
+
+func (w *worker) judges(id, question string) {
+	name := "own"
+	if strings.Contains(question, "to which you gave work") {
+		name = "lead"
+	}
+	w.note("asked-"+name, question)
+	if b, err := os.ReadFile(filepath.Join(w.dir, "look-"+name)); err == nil {
+		numbers := map[string]string{}
+		for i, m := range asksOf.FindAllStringSubmatch(question, -1) {
+			numbers[m[2]], numbers[fmt.Sprint(i+1)] = m[1], m[1]
+		}
+		text := regexp.MustCompile(`(?m)^[^:\n]+`).ReplaceAllStringFunc(string(b), func(x string) string { return cmp.Or(numbers[x], x) })
+		answers := []string{id, text}
+		if how, err := os.ReadFile(filepath.Join(w.dir, "pair")); err == nil && name == "lead" {
+			w.mu.Lock()
+			first := w.pair
+			if w.pair = answers; first != nil {
+				w.pair = nil
+			}
+			w.mu.Unlock()
+			if first == nil {
+				return
+			}
+			if answers = append(first, answers...); string(how) == "crossed" {
+				answers[1], answers[3] = answers[3], answers[1]
+			}
+		}
+		for x := range slices.Chunk(answers, 2) {
+			w.says(`{"type":"control_response","response":{"subtype":"success","request_id":%q,"response":{"response":%q,"synthetic":false}}}`, x[0], x[1])
+		}
+	}
+}
+
+// inBackground adds something to what goes on there, or takes it away.
+func (w *worker) inBackground(task string, on bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.behind = slices.DeleteFunc(w.behind, func(x string) bool { return x == task }); on {
+		w.behind = append(w.behind, task)
+	}
+	fmt.Printf(`{"type":"system","subtype":"background_tasks_changed","tasks":[%s]}`+"\n", strings.Join(w.behind, ","))
 }
 
 func (w *worker) says(format string, args ...any) {
@@ -95,7 +161,9 @@ func (w *worker) id(what string) string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.n++
-	return fmt.Sprintf("%s-%d-%d", what, os.Getpid(), w.n)
+	// As wide as each other, so that they also sort in this order: what begins in the
+	// same millisecond is listed by its ID.
+	return fmt.Sprintf("%s-%d-%04d", what, os.Getpid(), w.n)
 }
 
 func (w *worker) note(file, text string) { hears(filepath.Join(w.dir, file), text) }
@@ -204,7 +272,11 @@ func (w *worker) goes(tool, what, more, id string) {
 	ends := func(ok bool, text string) {
 		w.says(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":%q,"is_error":%v,"content":%q}]},"tool_use_result":{"stdout":""}}`, id, !ok, text)
 	}
-	if got := w.asks(fmt.Sprintf(`{"subtype":"hook_callback","callback_id":"where","tool_use_id":%q,"input":{"cwd":%q,"tool_name":%q,"tool_input":%s}}`, id, w.dir, tool, toolInput(tool, what, more))); strings.Contains(got, `"deny"`) {
+	got := w.asks(fmt.Sprintf(`{"subtype":"hook_callback","callback_id":"where","tool_use_id":%q,"input":{"cwd":%q,"tool_name":%q,"tool_input":%s}}`, id, w.dir, tool, toolInput(tool, what, more)))
+	if strings.Contains(got, "additionalContext") {
+		w.note("told", got)
+	}
+	if strings.Contains(got, `"deny"`) {
 		w.note("refused", what)
 		ends(false, got)
 		return
@@ -224,11 +296,12 @@ func (w *worker) goes(tool, what, more, id string) {
 		kind = "local_agent"
 	}
 	if more != "" {
-		w.says(`{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":%q,"task_type":%q,"description":%q}]}`, task, kind, what)
+		listed := fmt.Sprintf(`{"task_id":%q,"task_type":%q,"description":%q}`, task, kind, what)
+		w.inBackground(listed, true)
 		ends(true, "it runs in the background")
 		go func() {
 			stopped := w.until(name, stop)
-			w.says(`{"type":"system","subtype":"background_tasks_changed","tasks":[]}`)
+			w.inBackground(listed, false)
 			if stopped {
 				return
 			}
@@ -264,7 +337,15 @@ type updater struct {
 	work string // where the agents write
 }
 
-var quick = updateTimes{Look: 10 * time.Millisecond, Tell: 50 * time.Millisecond, Hold: 20 * time.Second, Alone: time.Minute}
+var quick = updateTimes{Look: 10 * time.Millisecond, Tell: 50 * time.Millisecond, Hold: 20 * time.Second, Alone: time.Minute,
+	Long: time.Hour, Again: time.Hour, Answer: 100 * time.Millisecond}
+
+// looking is quick, with sessions that look at their long work.
+func looking() updateTimes {
+	x := quick
+	x.Long, x.Again, x.Answer = 50*time.Millisecond, 300*time.Millisecond, 5*time.Second
+	return x
+}
 
 func newUpdater(t *testing.T, app updateTimes, srv server.UpdateTimes) *updater {
 	hour := time.Hour
@@ -474,7 +555,9 @@ func TestOfTwoStepsOneRan(t *testing.T) {
 }
 
 func TestLongWorkIsForAPerson(t *testing.T) {
-	u := newUpdater(t, quick, server.UpdateTimes{Long: 300 * time.Millisecond, Again: 700 * time.Millisecond})
+	app := quick // no session answers
+	app.Long = 200 * time.Millisecond
+	u := newUpdater(t, app, server.UpdateTimes{Long: 300 * time.Millisecond, Again: 700 * time.Millisecond})
 	other := u.starts("run slow x; helper no; run quick y; run slow z")
 	one := u.starts("helper a; run quick b")
 	two := u.starts("behind c")
@@ -538,6 +621,333 @@ func TestAPersonEndsOnePiece(t *testing.T) {
 	if slices.Contains(u.lines("done"), "a") || slices.Contains(u.lines("done"), "c") || u.did("heard", "- A command: c (ended by the user)") != 1 || u.did("heard", "- A helper: a (ended by the user)") != 1 {
 		t.Errorf("heard %q", u.lines("heard"))
 	}
+}
+
+// answers is what sessions say of long work: their own, or that of a session under them.
+func (u *updater) answers(who, text string) {
+	u.t.Helper()
+	at := filepath.Join(u.work, "look-"+who) // the agents never see half of it
+	if err := os.WriteFile(at+".new", []byte(text), 0o600); err != nil {
+		u.t.Fatal(err)
+	}
+	eventually(u.t, "the answer is there", func() bool { return os.Rename(at+".new", at) == nil })
+}
+
+// Work that runs well is waited for, without a person and however long it takes.
+func TestLongWorkThatRunsWell(t *testing.T) {
+	u := newUpdater(t, looking(), server.UpdateTimes{Long: time.Millisecond})
+	u.answers("own", "1: works - it is halfway")
+	id := u.starts("helper a; run quick b") // it waits for its helper, and answers meanwhile
+	u.until("ran", "a")
+	u.prepare()
+	for end := time.Now().Add(20 * time.Second); len(u.lines("asked-own")) < 3; time.Sleep(5 * time.Millisecond) {
+		if s := u.state(); s.Code != server.UpdateWaits || s.Phase != wire.UpdateGathering || time.Now().After(end) {
+			t.Fatalf("after %d questions: %+v", len(u.lines("asked-own")), s)
+		}
+	}
+	if s := u.step(wire.StepHelper); s.Asked != id || s.Said != wire.LookWorks || s.Why != "it is halfway" || s.Person {
+		t.Errorf("%+v", s)
+	}
+	if q := u.lines("asked-own")[0]; !strings.Contains(q, "1. A helper: a") || strings.Contains(q, "2. ") {
+		t.Errorf("the question is %s", q)
+	}
+	u.lets("a")
+	u.replace()
+	u.idle(id)
+	u.once("a", "quick b")
+	if len(u.lines("heard")) > 2 || u.did("heard", "halfway") != 0 || len(u.lines("told")) != 0 {
+		t.Errorf("heard %q", u.lines("heard"))
+	}
+}
+
+// What a session finds stuck or endless ends, and only that. It hears so in its turn,
+// and afterwards that it can start it again, also if the update is called off.
+func TestASessionEndsItsOwnLongWork(t *testing.T) {
+	for _, off := range []bool{false, true} {
+		u := newUpdater(t, looking(), server.UpdateTimes{Long: time.Millisecond})
+		u.answers("own", "c: endless - it serves the page\nk: works - nearly there\na: stuck - the same step for an hour")
+		id := u.starts("behind c; behind k; helper a; run quick b; run slow z; run quick d")
+		u.until("ran", "a")
+		time.Sleep(100 * time.Millisecond) // so that all of them are in the first question
+		u.prepare()
+		u.until("ran", "slow z")
+		eventually(t, "only one is left", func() bool {
+			s := slices.DeleteFunc(u.state().Steps, func(s server.UpdateStep) bool { return !wire.Long(s.Kind) })
+			return len(s) == 1 && s[0].Said == wire.LookWorks
+		})
+		if told := u.lines("told"); len(told) == 0 || !strings.Contains(strings.Join(told, ""), "A helper: a (ended by you: it was stuck, the same step for an hour)") || !strings.Contains(told[0], "you will hear when") {
+			t.Errorf("in its turn it heard %q", told)
+		}
+		if q := u.lines("asked-own")[0]; !strings.Contains(q, "1. A command: c") || !strings.Contains(q, "2. A command: k") || !strings.Contains(q, "3. A helper: a") || !strings.Contains(q, "output of task-") {
+			t.Errorf("the questions are %s", q)
+		}
+		if off {
+			u.srv.CallOff()
+			u.lets("k")
+			u.lets("z")
+		} else {
+			u.lets("k")
+			u.phase(wire.UpdateHolding)
+			u.lets("z")
+			u.replace()
+		}
+		u.until("heard", wire.EndedText)
+		u.idle(id)
+		u.once("k", "quick b", "slow z", "quick d")
+		heard := strings.Join(u.lines("heard"), "")
+		for _, want := range []string{"- A command: c (ended by you: it never ends by itself, it serves the page)", "- A helper: a (ended by you: it was stuck, the same step for an hour)"} {
+			if strings.Count(heard, want) != 1 {
+				t.Errorf("called off %v: no single %q in %s", off, want, heard)
+			}
+		}
+		if slices.Contains(u.lines("done"), "a") || slices.Contains(u.lines("done"), "c") || strings.Contains(heard, "nearly there") {
+			t.Errorf("done %q, heard %s", u.lines("done"), heard)
+		}
+	}
+}
+
+// A command that made holding fail is looked at too, and ends by the same word.
+func TestAStuckCommandThatOutlastsHolding(t *testing.T) {
+	app := looking()
+	app.Hold = 100 * time.Millisecond
+	u := newUpdater(t, app, server.UpdateTimes{})
+	u.answers("own", "1: stuck - it asks for a password")
+	id := u.starts("run slow a; run quick b")
+	u.until("ran", "slow a")
+	u.prepare()
+	u.replace()
+	u.idle(id)
+	u.once("quick b")
+	if slices.Contains(u.lines("done"), "slow a") || u.did("heard", "- A command: slow a (ended by you: it was stuck, it asks for a password)") != 1 {
+		t.Errorf("done %q, heard %q", u.lines("done"), u.lines("heard"))
+	}
+}
+
+// If a session cannot tell, the one that leads it is asked, also if that rests. If
+// that cannot tell either, it is for a person, and nothing ends.
+func TestTheOneThatLeadsLooks(t *testing.T) {
+	for _, x := range []struct{ own, lead string }{
+		{"1: unsure - I cannot see it", "1: stuck - it only takes a minute"},
+		{"1: keep - the state is lost", "1: works - that is right"},
+		{"I will look at it. It may be stuck.", "1: keep - do not end it"},
+		{"", ""}, // neither answers
+	} {
+		app := looking()
+		if app.Again = time.Hour; x.own == "" {
+			app.Answer = 200 * time.Millisecond
+		}
+		u := newUpdater(t, app, server.UpdateTimes{Long: time.Millisecond})
+		boss := u.leads()
+		if x.own != "" {
+			u.answers("own", x.own)
+			u.answers("lead", x.lead)
+		}
+		got, ok := u.app.lead(boss, "start_session", json.RawMessage(`{"title":"The shop","task":"do: helper a; run quick b"}`))
+		if !ok {
+			t.Fatal(got)
+		}
+		u.until("ran", "a")
+		u.lets("boss")
+		u.idle(boss)
+		if !u.app.opt.Agent.Leave(t.Context(), boss) {
+			t.Fatal("the one that leads does not rest")
+		}
+		events := len(u.events(u.phone, boss))
+		u.prepare()
+		u.until("asked-lead", "The shop")
+		switch x.lead {
+		case "1: stuck - it only takes a minute":
+			u.replace()
+			u.until("heard", "- A helper: a (ended by the session that gave you this work: it was stuck, it only takes a minute)")
+			u.once("quick b")
+		case "1: works - that is right":
+			eventually(t, "it is waited for", func() bool { s := u.step(wire.StepHelper); return s.Said == wire.LookWorks && s.Asked == boss })
+			if s := u.state(); s.Code != server.UpdateWaits {
+				t.Errorf("%+v", s)
+			}
+		default:
+			eventually(t, "a person has to choose", func() bool { return u.state().Code == server.UpdateChoose })
+			if s := u.step(wire.StepHelper); !s.Long || s.Asked != boss {
+				t.Errorf("%+v", s)
+			}
+			time.Sleep(100 * time.Millisecond)
+			if s := u.state(); len(s.Steps) != 1 || s.Phase != wire.UpdateGathering || u.did("ran", "quick b") != 0 {
+				t.Errorf("something ended: %+v", s)
+			}
+		}
+		if x.lead != "1: stuck - it only takes a minute" { // else it heard the end of the work
+			if n := len(u.events(u.phone, boss)); n != events {
+				t.Errorf("the session of the one that leads shows it: %d events, was %d", n, events)
+			}
+			u.lets("a")
+			u.replace()
+			u.once("a", "quick b")
+		}
+	}
+}
+
+// Work that is stuck and cannot be ended would hold up the update for ever, so it is
+// for a person. That stays so while it is tried again, until it is said to run well.
+func TestWorkThatCannotBeEnded(t *testing.T) {
+	app := looking()
+	app.Answer, app.Again = 2*time.Second, 3*time.Second
+	u := newUpdater(t, app, server.UpdateTimes{Long: time.Millisecond})
+	if err := os.WriteFile(filepath.Join(u.work, "deaf"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	u.answers("own", "1: stuck - it gets nowhere")
+	id := u.starts("helper a; run quick b")
+	u.until("ran", "a")
+	u.prepare()
+	eventually(t, "a person has to choose", func() bool { return u.state().Code == server.UpdateChoose })
+	if s := u.step(wire.StepHelper); !s.Long || s.Asked != id || s.Said != wire.LookStuck || s.Why != "it gets nowhere" {
+		t.Errorf("%+v", s)
+	}
+	for end := time.Now().Add(20 * time.Second); len(u.lines("asked-own")) < 3; time.Sleep(5 * time.Millisecond) {
+		if s := u.state(); s.Code != server.UpdateChoose || time.Now().After(end) {
+			t.Fatalf("after %d questions: %+v", len(u.lines("asked-own")), s)
+		}
+	}
+	u.answers("own", "1: works - it goes on again")
+	eventually(t, "it is waited for", func() bool { return u.state().Code == server.UpdateWaits })
+	u.lets("a")
+	u.replace()
+	u.idle(id)
+	u.once("a", "quick b")
+}
+
+// The one that leads can be asked about two sessions at once. An answer only counts for
+// the work that it is about, also if it comes to the wrong question.
+func TestTwoQuestionsToTheOneThatLeads(t *testing.T) {
+	for _, how := range []string{"straight", "crossed"} {
+		app := looking()
+		app.Again = time.Hour
+		u := newUpdater(t, app, server.UpdateTimes{Long: time.Millisecond})
+		boss := u.leads()
+		u.answers("own", "1: unsure")
+		u.answers("lead", "a: stuck - it gets nowhere\nb: works - nearly there")
+		if err := os.WriteFile(filepath.Join(u.work, "pair"), []byte(how), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, x := range []string{"a", "b"} {
+			if got, ok := u.app.lead(boss, "start_session", json.RawMessage(fmt.Sprintf(`{"title":"The %s","task":"do: helper %[1]s; run quick %[1]s"}`, x))); !ok {
+				t.Fatal(got)
+			}
+			u.until("ran", x)
+		}
+		u.lets("boss")
+		u.idle(boss)
+		time.Sleep(100 * time.Millisecond) // so that both are long enough
+		u.prepare()
+		if how == "straight" {
+			eventually(t, "only a ended", func() bool {
+				s := slices.DeleteFunc(u.state().Steps, func(s server.UpdateStep) bool { return !wire.Long(s.Kind) })
+				return len(s) == 1 && s[0].Text == "b" && s[0].Said == wire.LookWorks
+			})
+		} else {
+			eventually(t, "a person has to choose for both", func() bool {
+				s := u.state()
+				return len(s.Steps) == 2 && s.Steps[0].Long && s.Steps[1].Long
+			})
+			u.lets("a")
+		}
+		u.lets("b")
+		u.replace()
+		u.once("b", "quick a", "quick b")
+		if ended := u.did("done", "a") == 0; ended != (how == "straight") {
+			t.Errorf("%s: a ended: %v", how, ended)
+		}
+	}
+}
+
+// An earlier message of the one that leads can wait for long, for memory for example.
+// The question does not wait for that, so an update can still be called off.
+func TestWakingDoesNotWaitForEver(t *testing.T) {
+	u := newUpdater(t, looking(), server.UpdateTimes{})
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
+	u.app.works.inOrder("boss", func() { <-done })
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	woke := make(chan error, 1)
+	go func() {
+		woke <- u.app.wake(ctx, wire.Command{Session: "boss", Folder: filepath.Join(u.keeper.dir, "work"), Account: "c"})
+	}()
+	select {
+	case err := <-woke:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Error(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("it still waits")
+	}
+}
+
+// deaf loses all that names something that was ended, as long as shut is set.
+type deaf struct {
+	http.RoundTripper
+	shut  *atomic.Bool
+	tried *atomic.Int32
+}
+
+func (d deaf) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Body != nil && strings.HasSuffix(r.URL.Path, "/api/app/pause") {
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		if d.shut.Load() && bytes.Contains(b, []byte("ended by you")) {
+			d.tried.Add(1)
+			return nil, errors.New("the connection broke")
+		}
+		r.Body = io.NopCloser(bytes.NewReader(b))
+	}
+	return d.RoundTripper.RoundTrip(r)
+}
+
+// If the server does not know that something is ended, nobody would tell the session
+// to start it again. So it does not end before that.
+func TestTheServerHearsOfItBeforeAnythingEnds(t *testing.T) {
+	u := newUpdater(t, looking(), server.UpdateTimes{})
+	d := deaf{u.app.opt.Client.Transport, new(atomic.Bool), new(atomic.Int32)}
+	d.shut.Store(true)
+	u.stopApp()
+	before := u.before
+	u.before = func(a *App) { before(a); a.opt.Client = &http.Client{Transport: d} }
+	u.boot()
+	u.answers("own", "1: stuck - it gets nowhere")
+	id := u.starts("helper a; run quick b")
+	u.until("ran", "a")
+	u.prepare()
+	eventually(t, "the app tries to tell it", func() bool { return d.tried.Load() > 2 })
+	if u.did("ran", "quick b") != 0 {
+		t.Fatal("it ended, and the server does not know")
+	}
+	d.shut.Store(false)
+	u.replace()
+	u.idle(id)
+	u.once("quick b")
+	if u.did("heard", "- A helper: a (ended by you: it was stuck, it gets nowhere)") != 1 {
+		t.Errorf("heard %q", u.lines("heard"))
+	}
+}
+
+// leads starts a coordinator that is at work until "go-boss".
+func (u *updater) leads() string {
+	u.t.Helper()
+	pc := ""
+	for _, d := range u.srv.Devices() {
+		if d.Computer {
+			pc = d.ID
+		}
+	}
+	var made struct{ ID string }
+	eventually(u.t, "a session begins", func() bool {
+		code, _ := u.do(u.phone, "POST", "/api/sessions", map[string]string{"computer": pc, "folder": filepath.Join(u.keeper.dir, "work"), "account": "c", "place": wire.Direct, "role": wire.Coordinator, "text": "do: run slow boss"}, &made)
+		return code == 200
+	})
+	u.until("ran", "slow boss")
+	return made.ID
 }
 
 func TestACommandThatOutlastsHolding(t *testing.T) {
