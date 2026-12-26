@@ -522,7 +522,7 @@ Each session shows its pull requests on GitHub, in the list and above the conver
 
 - They are found by the branches on which the session committed, and by `gh pr create`. A branch that a session only looked at does not count, nor does one with the same name from a stranger's fork.
 - The app asks GitHub after each turn and every minute while a pull request is open.
-- It uses the sign-in that is on the computer already: that of `gh`, or the one git pushes with. There is nothing to add, and the sign-in does not go to the server. Once [Connectors](#connectors) exist, that sign-in takes over.
+- It uses the sign-in that is on the computer already: that of `gh`, or the one git pushes with. There is nothing to add, and the sign-in does not go to the server. `gh` refreshes it from time to time. So when GitHub refuses it, the app looks once for a newer one and asks again with that. Once [Connectors](#connectors) exist, that sign-in takes over.
 - If a repository has no rule that asks for reviews, GitHub draws no conclusion. Workmate then takes the last word of each reviewer who may write.
 
 ### Folders and groups in the list

@@ -162,10 +162,6 @@ func (c *Client) Send(w http.ResponseWriter, r *http.Request, q Request) (string
 	if strings.HasSuffix(q.path, "/ready") && !q.Reads {
 		return "", c.ready(w, r, q)
 	}
-	token, err := c.signIn(r.Context())
-	if err != nil {
-		return "", err
-	}
 	base := "https://" + Host
 	if c.URL != "" {
 		base = c.URL
@@ -186,7 +182,6 @@ func (c *Client) Send(w http.ResponseWriter, r *http.Request, q Request) (string
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("User-Agent", "workmate")
 	req.Header.Set("Accept", "application/vnd.github+json")
 	if a := r.Header.Get("Accept"); strings.HasPrefix(a, "application/vnd.github") {
@@ -197,16 +192,12 @@ func (c *Client) Send(w http.ResponseWriter, r *http.Request, q Request) (string
 	}
 	// Not further than GitHub itself: a repository that moved could be one that
 	// this session may not see.
-	client := http.Client{Timeout: 2 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := client.Do(req)
+	client := &http.Client{Timeout: 2 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := c.do(client, req)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized {
-		c.refused(token)
-		return "", ErrNoSignIn
-	}
 	for _, h := range passed {
 		if v := resp.Header.Values(h); len(v) > 0 {
 			w.Header()[h] = v
