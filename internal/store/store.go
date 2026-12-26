@@ -346,6 +346,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.sum.Halter = ev.By
 		s.stop()
 	case wire.Done, wire.Stopped:
+		was := s.sum.State
 		s.sum.Compacting = false
 		s.end(ev)
 		s.ended = ev.Seq
@@ -368,6 +369,13 @@ func (s *session) apply(ev wire.Event, size int64) {
 		} else if ev.Kind == wire.Stopped || ev.Text != "" {
 			s.sum.State = wire.Failed
 		}
+		if s.sum.State != was { // else it was at rest already
+			s.sum.Ended = ev.Seq
+		}
+	}
+	s.sum.Asks = 0
+	for _, ask := range s.asks {
+		s.sum.Asks = max(s.sum.Asks, ask.Seq)
 	}
 	s.sum.Cut = s.cut != nil && s.sum.State == wire.Failed
 	s.sum.Queued = s.sum.State == wire.Running && !s.sum.Parked && s.turns == 0 && len(s.there) == 0 && s.atWork()

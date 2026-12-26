@@ -283,6 +283,7 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 		var err error
 		var told func()
 		job.Boxed = c.Place != wire.Direct
+		signed := job.Account.Kind == wire.Own || job.Account.Sandbox // for the sandbox
 		c.Text, told, err = a.withNotes(ctx, c, &job)
 		letGo := func() {}
 		if err == nil && len(c.Files) > 0 && a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
@@ -294,12 +295,19 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 			change() // a new agent starts with it; one at work refuses the message below
 			if woke != nil {
 				// Memory is not worth waiting for here.
-				if why := a.short(ctx, c.Place != wire.Direct); why != "" {
+				if why := a.short(ctx, job.Boxed); why != "" {
 					refuse(why)
 					return
 				}
 			}
-			if err := a.waitForRoom(ctx, c.Session, c.Place != wire.Direct); err != nil {
+			// First, because it can take minutes, and the room that it gets now is
+			// kept for only a moment.
+			if job.Boxed && signed && woke != nil {
+				err = a.haveImage(ctx) // the conversation does not show it
+			} else if job.Boxed && signed {
+				err = a.imageFor(ctx, c.Session)
+			}
+			if err == nil && a.waitForRoom(ctx, c.Session, job.Boxed) != nil {
 				halted()
 				return
 			}
@@ -317,7 +325,7 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 				}
 			}
 			job.Hidden = append(job.Hidden, a.hiddenCopies(then())...)
-		} else if job.Account.Kind != wire.Own && !job.Account.Sandbox {
+		} else if !signed {
 			err = errors.New(job.Account.Name + " did not sign in for the sandbox of this computer yet. Open Workmate there, choose Settings, Sandbox, and then Sign in for the sandbox")
 		} else if !a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
 			b, job.Folder, err = a.openBox(ctx, c, job)
@@ -453,6 +461,18 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 		a.opt.Agent.Stop(c.Session)
 		a.sweepAdded()
 		w := a.works.get(c.Session)
+		// Only in a linked folder, and only what Workmate made there.
+		if w.Folder == "" && w.Dir != "" { // from before the folder was kept
+			w.Folder = filepath.Dir(filepath.Dir(w.Dir))
+		}
+		folder, linked := w.Folder, rights.Around(a.Config().Folders, w.Folder) != nil
+		// The image can be gone by now. Making it takes longer than all below may.
+		if boxed := w.Place == wire.Sandbox; linked && (w.Box != "" || boxed && len(w.Copies) > 0) || !linked && boxed && len(w.Added) > 0 {
+			if err := a.haveImage(ctx); err != nil {
+				log.Printf("the files of a deleted session stay in the sandbox: %v; %v", err, errLater)
+				return // the server asks again
+			}
+		}
 		name, branch := ownBranch(c.Session)
 		short, cancel := context.WithTimeout(ctx, copyTime)
 		defer cancel()
@@ -463,12 +483,7 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 				log.Printf("the copy of a deleted session stays: %v", err)
 			}
 		}
-		// Only in a linked folder, and only what Workmate made there.
-		if w.Folder == "" && w.Dir != "" { // from before the folder was kept
-			w.Folder = filepath.Dir(filepath.Dir(w.Dir))
-		}
-		folder := w.Folder
-		if rights.Around(a.Config().Folders, w.Folder) != nil {
+		if linked {
 			dir := filepath.Join(w.Folder, git.Dir, name)
 			if err := dropTree(dir + sharedExt); err != nil {
 				log.Printf("files that a deleted session was given stay: %v", err)

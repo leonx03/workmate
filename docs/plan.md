@@ -95,7 +95,7 @@ The app also keeps `workmate.log` in its data folder: start, stop, link up and d
 
 **Behind the gear of a folder**, next to its **+ New session** in the [second sidebar](#folders-and-groups-in-the-list), is everything about that folder on one page: what new sessions begin with, the rules above, and its [notes](#instructions-skills-and-memory). The same rules are in **Settings, Folders**.
 
-**What a new session begins with.** For each folder you can choose the model with its effort, the account, where the session works, and its kind: ordinary or manager. You can still choose something else on the page of a new session, and that counts for that session only: the page remembers the last model and effort, but not the account. A folder without a choice of its own follows the nearest folder around it that has one, as a whole. The server keeps it by the [name](#linking-folders) of the folder, with accounts by kind and name, so it counts on every computer. It gives no rights. A model that is not there is passed over. **The account** goes by itself: without a choice for it, a folder follows the nearest folder around it that has one, and else [the computer](#how-agents-work-on-a-computer), also if it chose its own model or place. Automatic is such a choice too. It is the only part that also counts for a session that a [coordinator or manager](#coordinator-and-manager) starts. [You choose](#models) says when a set account does not count; the page then says why. **The place** is directly on the computer, unless the folder begins in the sandbox or you tick **Work in the sandbox** on that page. That choice counts for one session, and another folder begins again. A place that the rules do not allow is not replaced: the page says which rule or setting that is, and nothing starts before you choose what is allowed or take another folder. An agent cannot change it, and a session that a coordinator starts does not use the model, the place or the kind.
+**What a new session begins with.** For each folder you can choose the model with its effort, the account, where the session works, and its kind: ordinary or manager. You can still choose something else on the page of a new session, and that counts for that session only: the page remembers the last model and effort, but not the account. A folder without a choice of its own follows the nearest folder around it that has one, as a whole. The server keeps it by the [name](#linking-folders) of the folder, with accounts by kind and name, so it counts on every computer. It gives no rights. A model that is not there is passed over. **The account** goes by itself: without a choice for it, a folder follows the nearest folder around it that has one, and else [the computer](#how-agents-work-on-a-computer), also if it chose its own model or place. Automatic is such a choice too. It is the only part that also counts for a session that a [coordinator or manager](#coordinator-and-manager) starts. [You choose](#models) says when a set account does not count; the page then says why. **The place** is directly on the computer, unless the folder begins in the sandbox or you tick **Work in the sandbox** on that page. That choice counts for one session, and another folder begins again. A place that the rules do not allow is not replaced: the page says which rule or setting that is, and nothing starts before you choose what is allowed or take another folder. An agent cannot change it. This is only for that page: a session that a coordinator or manager starts does not use the model, the place or the kind, and works where the one that starts it does. So a folder where every session has to be in the sandbox, or has to use the VPN, needs the rule **Only in the sandbox**; a start in the sandbox is not enough.
 
 **A folder follows the one around it.** The rights of a folder are its own, or those of the nearest folder around it that has its own. In **Settings, Folders** you give a folder its own rules. From then on [what you set there](#how-agents-work-on-a-computer) counts there, and all else still follows. Taking own rules away counts as giving more if the folder around it allows more. A session higher up keeps to the rules of the folders below when it changes files there directly on the computer: what is [never](#yes-ask-first-or-never) there gets a no, and what asks first there asks for each change.
 
@@ -390,9 +390,9 @@ The versions of Claude Code and Codex in the sandbox are fixed, because the test
 
 It needs Docker, and who never uses the sandbox does not. Workmate looks for Docker only when somebody uses the sandbox: at a message for a session in it, at **Sign in for the sandbox**, at **Make it now** in Settings, and when you choose a VPN file or let the VPN try again. At its start it does so only where agents work [only in the sandbox](#how-agents-work-on-a-computer), or to clean up after a deleted session that was in it. On Windows, Docker inside WSL is found as well.
 
-Making the image takes some minutes, once for each version of it. The first session that needs it waits for that, and its conversation says so. Sessions that come meanwhile wait for the same image. Stop ends the waiting of that session, and the image is still made, for the next time. The app then removes the images of earlier versions, more than 1 GB each, and what Docker kept of making them. An image that a sandbox still uses goes a later time. Without Docker a session in the sandbox does not start and says why. It never goes on without the sandbox by itself.
+Making the image takes some minutes, once for each version of it. The first session that needs it waits for that, and its conversation says so. Sessions that come meanwhile wait for the same image. Stop ends the waiting of that session, and the image is still made, for the next time. The app then removes the images of earlier versions, more than 1 GB each, and what Docker kept of making them. An image that a sandbox still uses goes a later time. A session gets in line for [free memory](#memory) only after this, and an update of Workmate does not wait for it: the making then begins again after the update. Cleaning up after a deleted session waits for the image too, without a limit of its own. Docker and WSL get 20 seconds for a question that needs no work; after that Docker counts as not there. Without Docker a session in the sandbox does not start and says why. It never goes on without the sandbox by itself.
 
-**In Settings** the sandbox is one folded block, in the window of that computer: whether it is made, the sign-in of each account for it, and the VPN. It opens by itself while it is being made or an account signs in, when something went wrong, and where agents work only in the sandbox and an account still has to sign in for it. No account asks for that sign-in elsewhere on the page. The app remembers which image it made last, so the window can say without Docker that the sandbox still has to be made. The page of a new session says that too, and that Docker did not answer the last time. A phone sees it in the conversation, because the server does not know it.
+**In Settings** the sandbox is one folded block, in the window of that computer: whether it is made, the sign-in of each account for it, and the VPN. It opens by itself while it is being made or an account signs in, when something went wrong, and where agents work only in the sandbox and an account still has to sign in for it. No account asks for that sign-in elsewhere on the page. The app remembers which image it made last, so the window can say without Docker that the sandbox may still have to be made. It says may, because an image from before the app remembered that can be there. The page of a new session says that too, and that Docker did not answer the last time. A phone sees it in the conversation, because the server does not know it.
 
 ### A folder without git, in the sandbox
 
@@ -591,6 +591,33 @@ A session is in one group, by who or what has to do something now, and that give
 
 A session that hits the limit of its account stops with an error, so it waits for a human: nothing sends the message again by itself.
 
+### Who needs a person
+
+The server decides in one place whether a session needs a person, and sends that with its row: what for, and the number of the step with which it began. The same thing keeps its number, so a page can tell what is new. The page has no rule of its own for it.
+
+| | When | Not when |
+| --- | --- | --- |
+| **It asks** | A question is open, the newest one counts. Or its desktop does not get further, or waits for a click at the computer. So it is for a thread too: only a person can answer | |
+| **It is stuck** | It stopped with an error or on a limit, or was cut off and waits for Go on | A person or the one that leads stopped it, or the one that leads heard how it ended |
+| **It is ready** | It finished | A person or the one that leads stopped it, somebody leads it, or work that it gave out itself is still going on |
+
+One that leads cannot always hear it: it is put away or deleted, had 40 reports in a row, or all its accounts are used up. Then its thread needs a person, unless the coordinator above it hears of that. The page first gets the row without a need, and once more if the report could not be told, so it never sees a need that is taken back at once. What is put away, waits for an update or is on a computer that is off needs nobody.
+
+This is less than the group Waiting for human, which also has threads whose coordinator goes on with them, and pull requests.
+
+### A sound
+
+A device can sound when a session newly [needs a person](#who-needs-a-person): one sound for a question, another one when it is stuck, and if you want a softer one when it is ready. It is off at first, and each device has its own choice, in Settings: which of three sets, how loud, and buttons to listen. The page makes the tones itself, so there is no file.
+
+- **Only what is new**, once: a need that began at a later step than the page knew of that session. What was there when the page loaded is known. After a broken connection the page compares, so a question that came meanwhile sounds. But after two minutes of nothing the computer slept, and then what came is no news.
+- **One at a time.** Several at once give one sound, a question before stuck, and for ten seconds after it there is no other. Only the soft one for ready does not hold up a question or stuck. The list shows them all.
+- **Not for who is there:** the session that is open, in a page with the focus where somebody did something less than a minute ago.
+- **Of several tabs** one sounds, and when that closes the next one does. Browsers only have that lock with https; without it each tab sounds.
+- **A browser wants a click first**, after each time that the page loads. Until then Settings says so, and any click or key on the page does it. The window on Windows starts its browser part with a flag that takes that away. Microsoft advises against such flags, so if it stops working the click is needed there too. The flag counts for all that the window shows, so also for a [page that a session made](#a-page-that-a-session-made) and that is open there: its frame can start sound, or a video with sound, without a click. It opens nothing besides playing: no microphone, network, files or rights.
+- **What it cannot do.** A computer that sleeps or is muted makes no sound, a phone only does with the page on the screen, and a browser can put a tab in the background to sleep.
+
+The sound starts from the message of the server and not from a timer, because timers of a hidden page can wait a minute. While its sound is on, a hidden page also looks whether its connection still lives. `node check/sound.js` opens the page in a muted browser and counts the sounds in every case above, also in those that have to stay silent.
+
 ### Stopping
 
 **Stop always gives an end.** A session that stays at work without an agent could never be archived or deleted.
@@ -616,7 +643,7 @@ A session that hits the limit of its account stops with an error, so it waits fo
 - **The update to this version** is the exception. The app before it ends its own turns when it stops: those get a plain "Stopped" without a button. It also told the server that it had the messages that waited in it, so those are never carried out. Let all sessions finish before you replace that app.
 - **Between versions.** An app does not confirm a request that it does not know, and says so in the session. The server keeps a step that it does not know.
 
-**An open page loads itself again after an update.** It waits until nobody did anything for ten seconds or the page is out of sight, and until nothing is on its way, no question is open, no model is chosen, no file waits to be sent, and no field is filled in, except a message that the device keeps. Then it stands where it was. It does this once for each new page, and not twice within five minutes.
+**An open page loads itself again after an update.** It waits until nobody did anything for ten seconds or the page is out of sight, and until nothing is on its way, no question is open, no model is chosen, no file waits to be sent, and no field is filled in, except a message that the device keeps. A [sound](#a-sound) that just began comes to its end first. Then it stands where it was. It does this once for each new page, and not twice within five minutes.
 
 This is about what stops halfway. It is no copy: who loses the disk of the server loses the sessions.
 
@@ -1062,6 +1089,7 @@ Not in 0.2: the server inside the app, taking over, automatic updates, signed in
 - The tray icon on every Linux desktop. Some need an extension for it.
 - The app on Ubuntu 24.04 and later as it comes. Ubuntu blocks the sandbox that WebKitGTK puts around the page, and the app then stops at once. The package for Ubuntu has to bring an AppArmor profile; switching the sandbox off is not an option.
 - Notifications on a phone. They need HTTPS.
+- The sound on a real Windows computer: with the window minimised, in the tray, with the screen locked, and after half an hour in the background.
 - The memory of agents with real, long conversations, and on a real Windows computer with Docker inside WSL.
 
 ## Open questions

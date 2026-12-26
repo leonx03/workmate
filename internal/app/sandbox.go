@@ -73,42 +73,32 @@ func (a *App) boxOf(session string) *box.Box {
 // somebody uses it.
 func (a *App) readyAhead() {
 	if a.mode() == wire.ModeSandbox && slices.ContainsFunc(a.Config().Folders, func(f wire.Folder) bool { return f.Sandbox }) {
-		go a.haveImage(context.Background(), nil)
+		go a.haveImage(context.Background())
 	}
 }
 
-// haveImage makes sure that the image of the sandbox is there. Whoever comes
-// while that goes on, waits for the same. It also goes on when nobody waits any
-// more, so that it is there the next time. It calls begins, if there is one, once
-// it is clear that the image has to be made, which takes some minutes.
-func (a *App) haveImage(ctx context.Context, begins func()) error {
+// image gives the making of the image of the sandbox, or nothing if the image is
+// there. Whoever comes while that goes on, gets the same. It also goes on when
+// nobody waits any more, so that it is there the next time.
+func (a *App) image() *making {
 	s := &a.boxes
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.ready {
-		s.mu.Unlock()
 		return nil
 	}
-	m := s.making
+	if s.making == nil {
+		s.making = &making{begins: make(chan struct{}), done: make(chan struct{})}
+		go a.makeImage(s.making)
+	}
+	return s.making
+}
+
+// haveImage makes sure that the image of the sandbox is there.
+func (a *App) haveImage(ctx context.Context) error {
+	m := a.image()
 	if m == nil {
-		m = &making{begins: make(chan struct{}), done: make(chan struct{})}
-		s.making = m
-		go a.makeImage(m)
-	}
-	s.mu.Unlock()
-	if begins == nil {
-		begins = func() {}
-	}
-	select {
-	case <-m.begins:
-		begins()
-	case <-m.done:
-		select {
-		case <-m.begins: // it was over before anybody looked
-			begins()
-		default:
-		}
-	case <-ctx.Done():
-		return ctx.Err()
+		return nil
 	}
 	select {
 	case <-m.done:
@@ -136,25 +126,56 @@ func (a *App) makeImage(m *making) {
 }
 
 // imageFor does that for a session. Its conversation shows it, if the image has
-// to be made. A stop ends the waiting, and not the making.
+// to be made, which takes some minutes. A stop ends the waiting, and not the
+// making. An update of Workmate does not wait for it.
 func (a *App) imageFor(ctx context.Context, session string) error {
-	step := ""
-	err := a.haveImage(ctx, func() {
-		step = store.NewID()
+	m := a.image()
+	if m == nil {
+		return nil
+	}
+	a.update.leave(session)
+	defer a.update.enter(ctx, session)
+	step, begins, look := "", m.begins, time.NewTicker(time.Second)
+	defer look.Stop()
+	begin := func() {
+		step, begins = store.NewID(), nil
 		a.record(session, wire.Event{Kind: wire.Tool, ID: step, Tool: wire.Self, Text: "make the sandbox", At: time.Now().UnixMilli(),
 			Detail: "This takes some minutes, only the first time and after some updates of Workmate. The session goes on by itself after that. Stop takes the message back."})
-	})
-	if step == "" {
-		return err
 	}
-	end := wire.Event{Kind: wire.Result, ID: step, OK: err == nil, Text: "The sandbox is ready.", At: time.Now().UnixMilli()}
-	if ctx.Err() != nil && err != nil {
-		end.Text = "Stopped before the sandbox was ready."
-	} else if err != nil {
-		end.Text = err.Error()
+	end := func(ok bool, text string) {
+		if step != "" {
+			a.record(session, wire.Event{Kind: wire.Result, ID: step, OK: ok, Text: text, At: time.Now().UnixMilli()})
+			step = ""
+		}
 	}
-	a.record(session, end)
-	return err
+	for {
+		select {
+		case <-begins:
+			begin()
+		case <-m.done:
+			select {
+			case <-begins: // it was over before anybody looked
+				begin()
+			default:
+			}
+			if m.err != nil {
+				end(false, m.err.Error())
+			} else {
+				end(true, "The sandbox is ready.")
+			}
+			return m.err
+		case <-ctx.Done():
+			end(false, "Stopped before the sandbox was ready.")
+			return ctx.Err()
+		case <-look.C:
+			if a.update.held() { // the same message comes again if this app is replaced
+				end(true, "Workmate is being updated. This goes on after that.")
+				a.update.enter(ctx, session)
+				a.update.leave(session)
+				begins = m.begins
+			}
+		}
+	}
 }
 
 // provider lists the hosts that the agent itself needs, to work and to sign in.
@@ -524,7 +545,7 @@ func (a *App) SignInSandbox(id string) (string, error) {
 	if i < 0 {
 		return "", errors.New("this account needs no sign-in for the sandbox")
 	}
-	if err := a.haveImage(context.Background(), nil); err != nil {
+	if err := a.haveImage(context.Background()); err != nil {
 		return "", err
 	}
 	x, s := cfg.Accounts[i], &a.boxes

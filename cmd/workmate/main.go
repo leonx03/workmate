@@ -69,6 +69,9 @@ func run() error {
 				},
 			})
 		})},
+		// Else the page may only sound after a click, so not after a new start in the
+		// tray. If this flag stops working, Settings says that it needs that click.
+		Windows: application.WindowsOptions{AdditionalBrowserArgs: []string{"--autoplay-policy=no-user-gesture-required"}},
 		// A second start shows the first one, and never runs beside it.
 		SingleInstance: &application.SingleInstanceOptions{UniqueID: "io.github.leonx03.workmate",
 			OnSecondInstanceLaunch: func(application.SecondInstanceData) { show() }},

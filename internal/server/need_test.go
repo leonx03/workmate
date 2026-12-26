@@ -1,0 +1,402 @@
+package server
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// open is a page that somebody has open.
+type open struct {
+	*net
+	w *watcher
+}
+
+func (n *net) open() open {
+	w := &watcher{out: make(chan []byte, 4096), stop: make(chan struct{})}
+	n.srv.mu.Lock()
+	n.srv.watchers[w] = true
+	n.srv.mu.Unlock()
+	return open{n, w}
+}
+
+// got gives what each row of a session said that came since the last time.
+func (p open) got(id string) (list []*wire.Need) {
+	p.t.Helper()
+	for len(p.w.out) > 0 {
+		kind, data, _ := strings.Cut(strings.TrimPrefix(string(<-p.w.out), "event: "), "\ndata: ")
+		var rows []wire.Session
+		if kind == "session" {
+			rows = make([]wire.Session, 1)
+			if err := json.Unmarshal([]byte(data), &rows[0]); err != nil {
+				p.t.Fatal(err)
+			}
+		} else if kind == "state" {
+			var st wire.State
+			if err := json.Unmarshal([]byte(data), &st); err != nil {
+				p.t.Fatal(err)
+			}
+			rows = st.Sessions
+		}
+		for _, x := range rows {
+			if x.ID == id {
+				list = append(list, x.Need)
+			}
+		}
+	}
+	return list
+}
+
+// says holds the page to what a session needs now: its last row says it, the
+// whole list says the same, and no row before it said something else than nothing.
+func (p open) says(id, kind string, seq int64) {
+	p.t.Helper()
+	list := p.got(id)
+	if len(list) == 0 {
+		p.t.Fatal("no row came")
+	}
+	for i, x := range append(list, p.now(id)) {
+		if end := i >= len(list)-1; kind == "" && x != nil || end && kind != "" && x == nil || x != nil && (x.Kind != kind || x.Seq != seq) {
+			p.t.Errorf("row %d of %d says %+v, not %q since %d", i+1, len(list), x, kind, seq)
+		}
+	}
+}
+
+func (n *net) now(id string) *wire.Need {
+	n.t.Helper()
+	for _, x := range n.srv.state().Sessions {
+		if x.ID == id {
+			return x.Need
+		}
+	}
+	n.t.Fatal("no such session")
+	return nil
+}
+
+// takes lets the agent of a session begin with what it has to do.
+func (n *net) takes(id string) {
+	n.t.Helper()
+	for _, p := range n.srv.store.Pending(id) {
+		n.happen(id, wire.Event{Kind: wire.Got, OK: true, ID: p.Kind + ":" + p.ID})
+	}
+}
+
+func alone(t *testing.T) (p open, id string) {
+	n, pc := leadNet(t)
+	id = n.begin(pc, "/w", "c", "big", "")
+	n.takes(id)
+	p = n.open()
+	return p, id
+}
+
+func TestAQuestionNeedsAPerson(t *testing.T) {
+	p, id := alone(t)
+	p.happen(id, wire.Event{Kind: wire.Text, Text: "I look"})
+	p.says(id, "", 0)
+	p.happen(id, wire.Event{Kind: wire.Ask, ID: "one", Tool: "Bash"})
+	first := p.session(id).Last
+	p.says(id, wire.NeedAsk, first)
+	p.happen(id, wire.Event{Kind: wire.Text, Text: "a word in between"})
+	p.says(id, wire.NeedAsk, first) // the same thing, so the same number
+
+	p.happen(id, wire.Event{Kind: wire.Ask, ID: "two", Tool: "Bash"})
+	second := p.session(id).Last
+	p.says(id, wire.NeedAsk, second)
+	if got := p.do("phone", "", "POST", "/api/sessions/"+id+"/answer", map[string]any{"id": "two", "ok": true}); got != 204 {
+		t.Fatal(got)
+	}
+	p.says(id, wire.NeedAsk, first) // lower than what the page knows
+	if got := p.do("phone", "", "POST", "/api/sessions/"+id+"/answer", map[string]any{"id": "one", "ok": true}); got != 204 {
+		t.Fatal(got)
+	}
+	p.says(id, "", 0)
+}
+
+func TestAnErrorNeedsAPerson(t *testing.T) {
+	p, id := alone(t)
+	p.happen(id, wire.Event{Kind: wire.Text, Text: "half"}, wire.Event{Kind: wire.Done, Text: "the model is gone"})
+	end := p.session(id).Last
+	p.says(id, wire.NeedStuck, end)
+	p.happen(id, wire.Event{Kind: wire.Stopped, Text: "and its program too"})
+	p.says(id, wire.NeedStuck, end) // it stood still already
+	p.write(id, "again")
+	p.says(id, "", 0)
+	p.takes(id)
+	p.got(id)
+	p.happen(id, wire.Event{Kind: wire.Stopped, Text: "gone again"})
+	p.says(id, wire.NeedStuck, p.session(id).Last)
+}
+
+func (n *net) write(id, text string) {
+	n.t.Helper()
+	if got := n.do("phone", "", "POST", "/api/sessions/"+id+"/messages", map[string]string{"text": text}); got != 204 {
+		n.t.Fatal(got)
+	}
+}
+
+func TestAStopNeedsNobody(t *testing.T) {
+	for _, end := range []wire.Event{{Kind: wire.Stopped, Text: "stopped"}, {Kind: wire.Done}} {
+		p, id := alone(t)
+		if got := p.do("phone", "", "POST", "/api/sessions/"+id+"/stop", nil); got != 204 {
+			t.Fatal(got)
+		}
+		p.happen(id, end)
+		p.says(id, "", 0)
+	}
+}
+
+func TestAReadySession(t *testing.T) {
+	p, id := alone(t)
+	p.happen(id, wire.Event{Kind: wire.Text, Text: "done"}, wire.Event{Kind: wire.Done})
+	p.says(id, wire.NeedReady, p.session(id).Last)
+}
+
+func (n *net) putAway(id string, away bool) {
+	n.t.Helper()
+	if got := n.do("phone", "", "POST", "/api/sessions/"+id+"/archive", map[string]bool{"ok": away}); got != 204 {
+		n.t.Fatal(got)
+	}
+}
+
+func TestPutAwayNeedsNobody(t *testing.T) {
+	p, id := alone(t)
+	p.happen(id, wire.Event{Kind: wire.Stopped, Text: "an error"})
+	end := p.session(id).Last
+	p.got(id)
+	p.putAway(id, true)
+	p.says(id, "", 0)
+	p.putAway(id, false)
+	p.says(id, wire.NeedStuck, end) // no higher than before
+}
+
+func TestATurnThatWasCutOff(t *testing.T) {
+	for name, open := range map[string]bool{"it goes on by itself": false, "it waits for Go on": true} {
+		t.Run(name, func(t *testing.T) {
+			p, id := alone(t)
+			if open {
+				p.happen(id, wire.Event{Kind: wire.Tool, ID: "x", Tool: "Bash"})
+			}
+			evs, err := p.srv.store.CutOff(id, "the app restarted")
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.got(id)
+			p.srv.pushEvents(id, evs)
+			if !open {
+				p.says(id, "", 0)
+				return
+			}
+			if !p.session(id).Cut {
+				t.Fatal("it does not wait")
+			}
+			p.says(id, wire.NeedStuck, p.session(id).Last)
+		})
+	}
+}
+
+func TestParkedNeedsNobody(t *testing.T) {
+	p, id := alone(t)
+	p.sets(update{ID: "u", Computer: p.session(id).Computer, Phase: wire.UpdateHolding})
+	p.happen(id, wire.Event{Kind: wire.Text, Text: "half"}, wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate, Text: "an update"})
+	if !p.session(id).Parked {
+		t.Fatal("it is not parked")
+	}
+	p.srv.setDesk(p.session(id).Computer, id, wire.Desktop{State: wire.DeskStuck}) // whatever is left on its screen
+	p.says(id, "", 0)
+	p.srv.setDesk(p.session(id).Computer, id, wire.Desktop{})
+	p.got(id)
+	p.srv.finishUpdate("u", wire.UpdateOff, "")
+	p.says(id, "", 0)
+}
+
+func TestAComputerThatIsOffNeedsNobody(t *testing.T) {
+	p, id := alone(t)
+	p.happen(id, wire.Event{Kind: wire.Ask, ID: "one", Tool: "Bash"})
+	asked := p.session(id).Last
+	p.says(id, wire.NeedAsk, asked)
+	pc := p.session(id).Computer
+	l := p.srv.linkOf(pc)
+	p.srv.mu.Lock()
+	delete(p.srv.computers, pc)
+	p.srv.mu.Unlock()
+	p.srv.pushState()
+	p.says(id, "", 0)
+	p.srv.mu.Lock()
+	p.srv.computers[pc] = l
+	p.srv.mu.Unlock()
+	p.srv.pushState()
+	p.says(id, wire.NeedAsk, asked)
+}
+
+func TestADesktopThatWaits(t *testing.T) {
+	p, id := alone(t)
+	desk := func(state, now string) {
+		t.Helper()
+		if got := p.do("pc", "key", "POST", "/api/app/sessions/"+id+"/desk", wire.Desktop{State: state, Now: now}); got != 200 {
+			t.Fatal(got)
+		}
+	}
+	desk(wire.DeskLive, "clicks")
+	if p.now(id) != nil {
+		t.Error("a desktop at work needs a person")
+	}
+	p.got(id)
+	at := p.session(id).Last
+	desk(wire.DeskStuck, "")
+	p.says(id, wire.NeedAsk, at)
+	p.happen(id, wire.Event{Kind: wire.Text, Text: "I look at it"})
+	desk(wire.DeskStuck, "still")
+	p.says(id, wire.NeedAsk, at)
+	desk(wire.DeskLive, "clicks")
+	if p.now(id) != nil {
+		t.Error("it still needs a person")
+	}
+	p.got(id)
+	desk(wire.DeskReview, "")
+	p.says(id, wire.NeedAsk, p.session(id).Last)
+	desk("", "")
+	p.says(id, "", 0)
+}
+
+// The one that leads hears how work ended, so nobody else has to. Only a person
+// can answer a question.
+func TestWorkThatIsLed(t *testing.T) {
+	for _, role := range []string{wire.Coordinator, wire.Manager} {
+		t.Run(role, func(t *testing.T) {
+			n, _, boss, kid := ledNet(t, role)
+			p := n.open()
+			n.takes(kid)
+			n.happen(kid, wire.Event{Kind: wire.Ask, ID: "one", Tool: "Bash"})
+			p.says(kid, wire.NeedAsk, n.session(kid).Last)
+			if n.now(boss) != nil {
+				t.Error("one that only waits for its work is ready")
+			}
+			n.happen(kid, wire.Event{Kind: wire.Stopped, Text: "an error"})
+			end := n.session(kid).Last
+			for _, x := range p.got(kid) {
+				if x != nil {
+					t.Errorf("a page got %+v", x)
+				}
+			}
+			if n.reports(boss) != 1 || n.now(kid) != nil {
+				t.Fatalf("%d reports, %+v", n.reports(boss), n.now(kid))
+			}
+			n.putAway(kid, true) // and what is later does not change what was heard
+			n.putAway(kid, false)
+			p.says(kid, "", 0)
+			// If the one that leads stops too, that one needs a person.
+			n.end(boss, "an error")
+			p.says(boss, wire.NeedStuck, n.session(boss).Last)
+			if n.now(kid) != nil || end == 0 {
+				t.Error("and so does its work")
+			}
+		})
+	}
+}
+
+func TestWorkOfAnOwnModel(t *testing.T) {
+	n, pc := leadNet(t)
+	p := n.open()
+	boss := n.begin(pc, "/w", "c", "big", wire.Coordinator)
+	kid, evs, err := n.srv.store.Create(wire.Session{Title: "t", Computer: pc, Folder: "/w", Account: "o", Model: "qwen", Own: true, Parent: boss, Asker: boss, Place: wire.Sandbox}, "work", "Workmate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.srv.pushEvents(kid, evs)
+	if x := n.session(kid); !x.Own || x.Asker != boss {
+		t.Fatalf("%+v", x)
+	}
+	n.end(kid, "the server of the model is off") // it hears that, but not what was said
+	p.says(kid, "", 0)
+	mine := n.begin(pc, "/w", "o", "qwen", "")
+	p.got(mine)
+	n.end(mine, "the server of the model is off")
+	p.says(mine, wire.NeedStuck, n.session(mine).Last)
+}
+
+func TestWorkOfOneThatCannotHear(t *testing.T) {
+	for name, deafen := range map[string]func(n *net, pc, boss string){
+		"put away": func(n *net, pc, boss string) { n.putAway(boss, true) },
+		"used up":  func(n *net, pc, boss string) { n.used(pc, "c", "d") },
+		"too many reports": func(n *net, pc, boss string) {
+			for range maxAlone {
+				n.srv.store.Append(boss, wire.Event{Kind: wire.User, Text: "x", From: "someone", Account: "c", Model: "big"}, wire.Event{Kind: wire.Done})
+			}
+		},
+		"deleted": func(n *net, pc, boss string) {
+			if got := n.do("phone", "", "DELETE", "/api/sessions/"+boss, nil); got != 204 {
+				n.t.Fatal(got)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n, pc, boss, kid := ledNet(t, wire.Coordinator)
+			n.takes(kid)
+			deafen(n, pc, boss)
+			p := n.open()
+			n.happen(kid, wire.Event{Kind: wire.Stopped, Text: "an error"})
+			p.says(kid, wire.NeedStuck, n.session(kid).Last)
+		})
+	}
+}
+
+// What an account had no room for is told later. Then it needs nobody any more.
+func TestWorkThatIsToldLater(t *testing.T) {
+	n, pc, boss, kid := ledNet(t, wire.Manager)
+	n.used(pc, "c", "d")
+	n.end(kid, "an error")
+	if x := n.now(kid); x == nil || x.Kind != wire.NeedStuck {
+		t.Fatalf("%+v", x)
+	}
+	p := n.open()
+	n.srv.mu.Lock()
+	n.srv.spent = nil
+	n.srv.mu.Unlock()
+	n.news(pc)
+	if n.reports(boss) != 1 {
+		t.Fatal("it was not told")
+	}
+	if list := p.got(kid); len(list) == 0 || list[len(list)-1] != nil || n.now(kid) != nil {
+		t.Errorf("the page still says that it needs a person: %+v", list)
+	}
+}
+
+func TestAStopByTheOneThatLeads(t *testing.T) {
+	n, _, boss, kid := ledNet(t, wire.Coordinator)
+	n.takes(kid)
+	n.write(boss, "stop it")
+	if _, why := n.ask(wire.Lead{Session: boss, Do: "stop", To: kid}); why != "" {
+		t.Fatal(why)
+	}
+	n.putAway(boss, false)
+	p := n.open()
+	n.happen(kid, wire.Event{Kind: wire.Stopped, Text: "stopped"})
+	p.says(kid, "", 0)
+}
+
+// Nobody hears of the work of a manager that is put away, but its coordinator
+// hears that, and why.
+func TestAManagerThatCannotHear(t *testing.T) {
+	m := newManaged(t)
+	kid := m.kid()
+	m.finish(m.man, "I wait")
+	m.takes(kid)
+	m.putAway(m.man, true)
+	p := m.open()
+	m.happen(kid, wire.Event{Kind: wire.Stopped, Text: "an error"})
+	m.heard(1, "it was put away")
+	p.says(kid, "", 0)
+}
+
+// What a person said to a manager in between is no work of its coordinator.
+func TestAPersonInAManagerThatIsLed(t *testing.T) {
+	m := newManaged(t)
+	m.finish(m.man, "done")
+	m.heard(1)
+	m.write(m.man, "and for me?")
+	p := m.open()
+	m.end(m.man, "an error")
+	p.says(m.man, wire.NeedStuck, m.session(m.man).Last)
+}
