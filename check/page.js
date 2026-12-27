@@ -41,6 +41,28 @@ const byComputer = () => {
   } finally { state = was }
   return bad;
 };
+// The rows of the first column stay where they are, and what waits counts on one of them.
+const rowsStay = () => {
+  const was = {state, disk: new Map(disk)}, bad = [], must = (ok, what) => ok || bad.push(what);
+  const c = (id, name) => ({id, name, online: true, folders: ['/work', '/tools'], linked: ['/work', '/tools'], rights: [{path: '/work', root: true}, {path: '/tools'}], accounts: [], seat: {}});
+  const s = (id, computer, folder, more) => ({id, title: id, computer, folder, state: 'idle', updated: 1, ...more});
+  const names = () => rowsOf(folders()).rows.map(e => e.says || (e.f ? e.f.key : e.c.name)).join(), counts = () => rowsOf(folders()).rows.reduce((n, e) => n + (e.f ? needing(e.all) : 0), 0);
+  try {
+    state = {...was.state, computers: [c('a', 'one'), c('b', 'two')], sessions: [s('1', 'a', '/work/shop'), s('2', 'a', '/work/shop/a/b/c', {state: 'asking'}), s('3', 'b', '/tools/x/y', {state: 'failed'}), s('4', 'b', '/work', {state: 'asking'}),
+      s('5', 'b', '/work/shop/deep/er', {role: 'coordinator'}), s('6', 'a', '/work/elsewhere', {parent: '5', state: 'asking'})]};
+    for (const id of ['a', 'b']) disk.set(id + '|/work', {on: id, path: '/work', folders: ['shop', 'notes', 'Bakery', 'part 10', 'part 9'].map(name => ({name}))});
+    const first = names(), waiting = state.sessions.filter(waits).length;
+    must(first === 'one,a|/work,a|/work/Bakery,a|/work/notes,a|/work/part 9,a|/work/part 10,a|/work/shop,Other folders,a|/tools,two,b|/work,b|/work/Bakery,b|/work/notes,b|/work/part 9,b|/work/part 10,b|/work/shop,b|/work/shop/deep/er,Other folders,b|/tools', 'the rows are ' + first);
+    must(counts() === waiting && waiting === 4, `${counts()} on the rows of the ${waiting} that wait`);
+    const same = (what, change) => { const old = state; state = structuredClone(state); change(state); must(names() === first, what + ' moves a row: ' + names()); must(counts() === state.sessions.filter(waits).length, what + ': the numbers are not all that waits'); state = old };
+    same('a session that starts', x => x.sessions.push(s('7', 'a', '/work/notes', {state: 'running', updated: 9}), s('8', 'a', '/work/notes/deep/er', {state: 'asking', updated: 10})));
+    same('a session that ends', x => { x.sessions[1].state = 'idle' });
+    same('a session that is archived', x => { x.sessions[0].archived = x.sessions[2].archived = true });
+    same('a computer that goes away', x => Object.assign(x.computers[0], {online: false, seen: 1, folders: [], rights: null}));
+    same('both away', x => { for (const y of x.computers) Object.assign(y, {online: false, folders: [], rights: null}) });
+  } finally { state = was.state; disk.clear(); for (const [k, v] of was.disk) disk.set(k, v); delete roots.a; delete roots.b; keep('roots', roots) }
+  return bad;
+};
 const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' + what) };
 
 (async () => {
@@ -248,6 +270,8 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   });
   must(!wrong.length, 'each session is in the group it belongs in' + wrong.map(x => '\n  not ' + x).join(''));
   const mixed = await p.evaluate(byComputer);
+  const moved = await p.evaluate(rowsStay);
+  must(!moved.length, 'the rows of the folders stay where they are, and all that waits counts once' + moved.map(x => '\n  not: ' + x).join(''));
   must(!mixed.length, 'the same path on two computers is two folders' + mixed.map(x => '\n  not: ' + x).join(''));
   // One line for each piece of work: the first row of the table in the plan that fits. Of the
   // track, + is done, ! is now, ? is not known, - is none, and * rests on what the coordinator said.
