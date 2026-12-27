@@ -340,9 +340,10 @@ type remembered struct {
 	decided map[int64][]wire.Decision
 	waits   map[int64]bool // messages that still come by themselves
 	stops   map[int64]bool
-	before  int64 // the message for which this is
-	along   int64 // a message of which the text comes with that one
-	full    int64 // hold whole texts from this number on, for reading; or 0
+	before  int64   // the message for which this is
+	along   int64   // a message of which the text comes with that one
+	hide    []int64 // the same, and texts that only say that there was a limit
+	full    int64   // hold whole texts from this number on, for reading; or 0
 	who     func(me wire.Session, ev wire.Event) (who, text string)
 
 	list   []unkept
@@ -360,11 +361,12 @@ type remembered struct {
 	turn   int64            // the message that the agent works on
 	anew   bool             // that turn did nothing yet, and the one before it ended well
 	well   bool             // the last turn ended well
+	ended  string           // or else its error
 	broken map[int64]bool   // messages of which the turn ended with an error
 }
 
-func (s *Server) remember(me wire.Session, before, along, full int64, skip int) (*remembered, error) {
-	r := &remembered{me: me, decided: map[int64][]wire.Decision{}, waits: s.waits(me.ID), stops: s.store.Stops(me.ID), before: before, along: along, full: full, held: -skip, who: s.backMessage,
+func (s *Server) remember(me wire.Session, before, along, full int64, skip int, hide ...int64) (*remembered, error) {
+	r := &remembered{me: me, decided: map[int64][]wire.Decision{}, waits: s.waits(me.ID), stops: s.store.Stops(me.ID), before: before, along: along, full: full, hide: hide, held: -skip, who: s.backMessage,
 		asks: map[string]wire.Event{}, merged: s.merged(), names: map[string]int64{}, broken: map[int64]bool{}}
 	for _, d := range s.store.Kept(me.ID).Decisions {
 		r.decided[d.Seq] = append(r.decided[d.Seq], d)
@@ -399,7 +401,7 @@ func (r *remembered) add(ev wire.Event) {
 	if ev.Kind == wire.User {
 		r.own = ev.Own
 	}
-	if r.waits[ev.Seq] || r.along != 0 && ev.Seq == r.along {
+	if r.waits[ev.Seq] || r.along != 0 && ev.Seq == r.along || slices.Contains(r.hide, ev.Seq) {
 		return
 	}
 	switch ev.Kind {
@@ -448,6 +450,13 @@ func (r *remembered) add(ev wire.Event) {
 			r.broken[r.turn] = true
 		} else if r.well {
 			r.turn = 0
+		}
+		r.ended = ev.Text
+	case wire.Limited: // the agent can have said that error as a text too
+		if n := len(r.spoken) - 1; n >= 0 && r.spoken[n].who == "you" && r.ended != "" && store.SameError(r.spoken[n].text, r.ended) {
+			r.talk.text = strings.TrimSuffix(r.talk.text, "\n\n"+r.spoken[n].text)
+			r.size -= len(r.spoken[n].text)
+			r.spoken = r.spoken[:n]
 		}
 	}
 }
@@ -866,7 +875,11 @@ func (s *Server) recall(l *link, me wire.Session, ev wire.Event) recalled {
 	if at := s.store.CutAt(me.ID); ev.Cut != "" && at > 0 && strings.Contains(ev.Text, store.AskedText) {
 		along = at
 	}
-	r, err := s.remember(me, ev.Seq, along, 0, 0)
+	_, hide := s.store.CutFrom(me.ID, ev)
+	r, err := s.remember(me, ev.Seq, along, 0, 0, hide...)
+	if ev.Cut == wire.CutLimit { // the turn that ended with that error is the one that goes on
+		delete(r.broken, r.turn)
+	}
 	kept := s.store.Kept(me.ID)
 	head := recallHead
 	if err != nil {

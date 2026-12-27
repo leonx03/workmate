@@ -615,3 +615,392 @@ func TestAPageSeesALimit(t *testing.T) {
 		t.Errorf("%s has no %s", row, want)
 	}
 }
+
+// gives begins a session for one that leads, on an account that stays.
+func (p *tide) gives(parent, role, account string) string {
+	p.t.Helper()
+	id := p.begin(parent, role, "/w", account)
+	p.happen(id, wire.Event{Kind: wire.Text, Text: "said before it"})
+	return id
+}
+
+// heard gives what a session heard since a step: the reports about an end, and those
+// about a wait.
+func (p *tide) heard(id string, since int64) (ends, waits []string) {
+	p.t.Helper()
+	evs, err := p.s.store.Events(id, 0, 0, 2000)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	for _, ev := range evs {
+		if ev.Seq > since && ev.About > 0 {
+			ends = append(ends, ev.Text)
+		} else if ev.Seq > since && ev.Waits > 0 {
+			waits = append(waits, ev.Text)
+		}
+	}
+	return ends, waits
+}
+
+// hears holds that to a number of each.
+func (p *tide) hears(what, id string, ends, waits int) (e, w []string) {
+	p.t.Helper()
+	if e, w = p.heard(id, 0); len(e) != ends || len(w) != waits {
+		p.t.Errorf("%s: %d ends and %d waits, not %d and %d: %q %q", what, len(e), len(w), ends, waits, e, w)
+	}
+	return e, w
+}
+
+// newLed gives the one that leads an account with room, so that only the other waits.
+func newLed(t *testing.T, role string) (p *tide, boss, kid string) {
+	p = newTide(t)
+	boss = p.gives("", role, "d")
+	kid = p.gives(boss, "", "c")
+	p.ends(boss)
+	p.got()
+	return p, boss, kid
+}
+
+// A wait is no end of the work.
+func TestALimitIsNoEnd(t *testing.T) {
+	for _, role := range []string{wire.Coordinator, wire.Manager} {
+		t.Run(role, func(t *testing.T) {
+			p, boss, kid := newLed(t, role)
+			p.happen(kid, wire.Event{Kind: wire.Text, Text: hitLimit})
+			p.limit(kid)
+			p.hears("a short wait", boss, 0, 0)
+			if x := p.row(boss); x.Need != nil {
+				t.Errorf("the one that leads still has work out: %+v", x.Need)
+			}
+			if line := p.s.row(p.session(boss), p.session(kid)); !strings.Contains(line, "reached the usage limit of its account and goes on by itself in 2 hours and 2 minutes") {
+				t.Error(line)
+			}
+			p.later(twoHours)
+			p.links()
+			p.hears("it goes on", boss, 0, 0)
+			p.takes(kid)
+			p.happen(kid, wire.Event{Kind: wire.Text, Text: "said after it"}, wire.Event{Kind: wire.Done})
+			ends, _ := p.hears("the real end", boss, 1, 0)
+			if strings.Contains(ends[0], hitLimit) || strings.Contains(ends[0], "It stopped") || !strings.Contains(ends[0], "said after it") {
+				t.Errorf("it heard: %s", ends[0])
+			}
+			if role == wire.Manager && !strings.Contains(ends[0], "said before it") {
+				t.Errorf("without what came before: %s", ends[0])
+			}
+
+			// A long one, and one of which nobody knows the time, is told at once.
+			for what, x := range map[string]struct {
+				do   func(p *tide)
+				says string
+				on   func(p *tide, kid string)
+			}{
+				"long": {func(p *tide) { p.used("c", "seven_day", 100, 50*time.Hour) }, "goes on by itself in 2 days and 2 hours", func(p *tide, kid string) { p.later(51 * time.Hour) }},
+				"unknown": {func(p *tide) { p.account("c", func(a *wire.Account) { a.Limits = nil }) }, "it is not known when", func(p *tide, kid string) {
+					p.must("phone", "POST", "/api/sessions/"+kid+"/go-on", nil)
+				}},
+			} {
+				p, boss, kid := newLed(t, role)
+				x.do(p)
+				p.limit(kid)
+				_, waits := p.hears(what, boss, 0, 1)
+				if !strings.Contains(waits[0], x.says) || !strings.Contains(waits[0], "another model") {
+					t.Errorf("%s: %s", what, waits[0])
+				}
+				p.news()
+				p.links()
+				p.ends(boss)
+				p.restart()
+				p.links()
+				p.hears(what+", once", boss, 0, 1)
+				x.on(p, kid)
+				p.ends(kid)
+				p.hears(what+", the real end", boss, 1, 1)
+			}
+		})
+	}
+}
+
+// row is that of the list on a page.
+func (p *tide) row(id string) wire.Session {
+	p.t.Helper()
+	for _, x := range p.s.allWithNeeds() {
+		if x.ID == id {
+			return x
+		}
+	}
+	p.t.Fatal("no such row")
+	return wire.Session{}
+}
+
+func TestALimitUnderAManager(t *testing.T) {
+	for _, long := range []bool{false, true} {
+		p := newTide(t)
+		boss := p.gives("", wire.Coordinator, "d")
+		man := p.gives(boss, wire.Manager, "d")
+		kid := p.gives(man, "", "c")
+		p.ends(boss)
+		p.ends(man)
+		p.hears("it waits for its session", boss, 0, 0)
+		if long {
+			p.used("c", "seven_day", 100, 50*time.Hour)
+		}
+		p.limit(kid)
+		n := 0
+		if long {
+			n = 1
+		}
+		p.hears("the manager", man, 0, n)
+		p.ends(man)
+		p.hears("the coordinator, while a session under the manager goes on later", boss, 0, 0)
+		p.later(51 * time.Hour)
+		p.ends(kid)
+		p.hears("the manager at the end", man, 1, n)
+		p.ends(man)
+		p.hears("the coordinator at the end", boss, 1, 0)
+	}
+
+	// The manager itself waits. What it has to hear comes once, and after that.
+	for _, long := range []bool{false, true} {
+		p := newTide(t)
+		boss := p.gives("", wire.Coordinator, "d")
+		man := p.gives(boss, wire.Manager, "c")
+		kid := p.gives(man, "", "d")
+		other := p.gives(man, "", "d")
+		p.ends(boss)
+		n := 0
+		if long {
+			p.used("c", "seven_day", 100, 50*time.Hour)
+			n = 1
+		}
+		p.limit(man)
+		p.hears("the manager waits", boss, 0, n)
+		p.ends(kid)
+		p.news()
+		p.links()
+		p.later(time.Minute)
+		p.hears("nothing goes to an account that is used up", man, 0, 0)
+		p.ends(other)
+		if x := p.session(man); x.Limit == nil {
+			t.Fatal("a report took its wait away")
+		}
+		p.later(51 * time.Hour)
+		p.hears("after its wait", man, 2, 0)
+		p.ends(man)
+		p.links()
+		p.hears("and once", man, 2, 0)
+		p.hears("the coordinator", boss, 1, n)
+	}
+}
+
+// What was held back about a wait is dropped once that is over.
+func TestAHeldReportOfALimit(t *testing.T) {
+	p := newTide(t)
+	boss := p.gives("", wire.Manager, "c")
+	kid := p.gives(boss, "", "c")
+	p.used("c", "seven_day", 100, 50*time.Hour)
+	p.limit(boss)
+	p.at = p.at.Add(time.Second) // the one that leads waits longer, so it goes on first
+	p.limit(kid)
+	p.hears("both wait", boss, 0, 0)
+	p.later(51 * time.Hour)
+	p.ends(kid)
+	p.hears("only the end", boss, 1, 0)
+
+	// One that leads with a fixed account that is used up, but does not wait itself.
+	p = newTide(t)
+	boss = p.gives("", wire.Coordinator, "c")
+	kid = p.gives(boss, "", "d")
+	p.ends(boss)
+	p.s.hitLimit(seat{p.pc, "c"}, "m", hitLimit, p.at)
+	p.got()
+	p.ends(kid)
+	p.hears("held", boss, 0, 0)
+	p.to("held")
+	p.later(twoHours)
+	p.hears("told", boss, 1, 0)
+	p.to("told", "c")
+
+	// A wait that was held and then told another way is not told again.
+	p = newTide(t)
+	boss = p.gives("", wire.Coordinator, "c")
+	kid = p.gives(boss, "", "d")
+	p.ends(boss)
+	p.s.hitLimit(seat{p.pc, "c"}, "m", hitLimit, p.at)
+	p.used("d", "seven_day", 100, 50*time.Hour)
+	p.limit(kid)
+	p.hears("a held wait", boss, 0, 0)
+	p.s.mu.Lock()
+	delete(p.s.spent, seat{p.pc, "c"})
+	p.s.mu.Unlock()
+	p.s.report(kid)
+	p.hears("told another way", boss, 0, 1)
+	p.ends(boss)
+	p.s.tellHeld(p.pc)
+	p.hears("not twice", boss, 0, 1)
+}
+
+// What the one that leads can do with a wait, and what the user can.
+func TestWhoLeadsAndALimit(t *testing.T) {
+	ask := func(p *tide, boss, do, kid string) string {
+		p.t.Helper()
+		if !busy(p.session(boss)) {
+			p.write(boss, "go on")
+			p.takes(boss)
+		}
+		p.got()
+		code, text := p.do("pc", "POST", "/api/app/lead", wire.Lead{Session: boss, Do: do, To: kid, Text: "other work"})
+		if code != http.StatusOK {
+			return text
+		}
+		return ""
+	}
+	p, boss, kid := newLed(t, wire.Coordinator)
+	p.limit(kid)
+	if why := ask(p, boss, "send", kid); !strings.Contains(why, "goes on by itself in") || !strings.Contains(why, "push away") {
+		t.Errorf("a message: %q", why)
+	}
+	p.waits("the message was refused", kid, twoHours, "")
+	if err := p.s.room(p.session(boss), ""); err != nil {
+		t.Error(err)
+	}
+	if why := ask(p, boss, "stop", kid); why != "" {
+		t.Error(why)
+	}
+	if x := p.session(kid); x.Limit != nil || x.State != wire.Idle || x.Halter != wire.Coordinator {
+		t.Errorf("stopped: %+v", x)
+	}
+	p.hears("the stop is the end", boss, 1, 0)
+	p.later(100 * time.Hour)
+	for _, c := range p.got() {
+		if c.Session == kid {
+			t.Errorf("it went on after the stop: %+v", c)
+		}
+	}
+	if why := ask(p, boss, "send", kid); why != "" {
+		t.Error(why)
+	}
+
+	// Of a manager also those under it.
+	p = newTide(t)
+	boss = p.gives("", wire.Coordinator, "d")
+	man := p.gives(boss, wire.Manager, "d")
+	kid = p.gives(man, "", "c")
+	p.ends(man)
+	p.limit(kid)
+	if why := ask(p, boss, "stop", man); why != "" {
+		t.Error(why)
+	}
+	if x := p.session(kid); x.Limit != nil {
+		t.Errorf("a session of a manager that was stopped: %+v", x)
+	}
+
+	// The user puts it away, stops it or deletes it: then it has ended, and that is told.
+	for what, do := range map[string]func(p *tide, kid string){
+		"put it away": func(p *tide, kid string) {
+			p.must("phone", "POST", "/api/sessions/"+kid+"/archive", map[string]bool{"ok": true})
+		},
+		"stop":         func(p *tide, kid string) { p.must("phone", "POST", "/api/sessions/"+kid+"/stop", nil) },
+		"deleted this": func(p *tide, kid string) { p.must("phone", "DELETE", "/api/sessions/"+kid, nil) },
+	} {
+		p, boss, kid := newLed(t, wire.Coordinator)
+		p.limit(kid)
+		do(p, kid)
+		if ends, _ := p.hears(what, boss, 1, 0); len(ends) == 1 && !strings.Contains(ends[0], what) {
+			t.Errorf("%s: %s", what, ends[0])
+		}
+	}
+}
+
+// What nobody answered before the wait and after it is in the one report at the end.
+func TestALimitBetweenQuestions(t *testing.T) {
+	p, boss, kid := newLed(t, wire.Coordinator)
+	p.l.hello.Nobody = true
+	left := func(name string) {
+		p.happen(kid, wire.Event{Kind: wire.Ask, ID: name, Tool: "Bash", Text: "step " + name})
+		p.s.leaveOut(kid, name)
+	}
+	left("one")
+	was := p.session(kid)
+	p.limit(kid)
+	if x := p.session(kid); len(p.s.until(x)) > 0 || len(p.s.store.Asks(kid)) > 0 || x.Led() != was.Led() {
+		t.Errorf("a question runs out while it waits: %+v", x)
+	}
+	p.later(twoHours)
+	p.takes(kid)
+	left("two")
+	if x := p.session(kid); !x.Led() || x.Wrote != was.Wrote || x.Asker != was.Asker {
+		t.Errorf("going on changed who leads: %+v", x)
+	}
+	p.ends(kid)
+	ends, _ := p.hears("the end", boss, 1, 0)
+	if !strings.Contains(ends[0], "step one") || !strings.Contains(ends[0], "step two") {
+		t.Errorf("it heard: %s", ends[0])
+	}
+}
+
+// A session that waits hears of failed checks and of merges after that, each once, and
+// what it still does holds a merge up.
+func TestALimitAndAMerge(t *testing.T) {
+	p := newTide(t)
+	boss := p.begin("", wire.Coordinator, "/w", "c")
+	kid := p.begin(boss, "", "/w", "d", 7)
+	p.ends(kid)
+	p.ends(boss)
+	p.write(boss, "merge it")
+	p.takes(boss)
+	x := p.lands(boss, 7)
+	p.limit(boss)
+	p.got()
+	p.over(boss, x, wire.LandMerged, "")
+	p.news()
+	p.links()
+	p.later(time.Hour)
+	p.to("it waits")
+	if p.session(boss).Limit == nil {
+		t.Fatal("the end of a merge took its wait away")
+	}
+	p.later(time.Hour + 3*time.Minute)
+	p.takes(boss)
+	lands := 0
+	evs, _ := p.s.store.Events(boss, 0, 0, 1000)
+	for _, ev := range evs {
+		lands += len(ev.Lands)
+	}
+	if lands != 1 {
+		t.Errorf("it heard %d times of the merge", lands)
+	}
+
+	p = newTide(t)
+	boss = p.begin("", wire.Coordinator, "/w", "d")
+	kid = p.begin(boss, "", "/w", "c", 7)
+	p.ends(kid)
+	x = p.lands(boss, 7)
+	p.write(kid, "one more thing")
+	p.limit(kid)
+	p.says("it goes on with it later", p.mayNow(x, boss), wire.LandHold, "usage limit")
+	p.must("phone", "POST", "/api/sessions/"+kid+"/stop", nil)
+	p.says("it was stopped", p.mayNow(x, boss), wire.LandGo, "")
+}
+
+func (p *tide) lands(id string, number int) wire.Land { return p.pier.waits(id, number) }
+func (p *tide) mayNow(x wire.Land, id string) wire.Landable {
+	return p.pier.may(x, id, x.ID)
+}
+
+// A coordinator goes on with another account: that gets the turn as one, without the
+// error, and not as a turn that broke off.
+func TestALimitOfACoordinator(t *testing.T) {
+	p := newTide(t)
+	id, _, err := p.s.store.Create(wire.Session{Role: wire.Coordinator, Title: "C", Computer: p.pc, Place: wire.Direct, Folder: "/w", Account: "c", Model: "m", Auto: true}, "build the hall", "me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.takes(id)
+	p.happen(id, wire.Event{Kind: wire.Agent, ID: "talk", Account: "c"}, wire.Event{Kind: wire.Text, Text: "the walls stand"}, wire.Event{Kind: wire.Text, Text: hitLimit})
+	p.got()
+	p.limit(id)
+	c := p.to("it goes on", "d")[0]
+	if !strings.Contains(c.History, "build the hall") || !strings.Contains(c.History, "the walls stand") || strings.Contains(c.History, hitLimit) || strings.Contains(c.History, "(your turn on this ended with an error") {
+		t.Errorf("it gets: %s", c.History)
+	}
+}

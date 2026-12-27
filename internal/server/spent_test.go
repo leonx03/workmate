@@ -405,7 +405,7 @@ func TestAReportThatWaitsIsNotLost(t *testing.T) {
 				before := n.reports(boss)
 				n.used(pc, "c", "d")
 				n.happen(kid, wire.Event{Kind: wire.Text, Text: "on the way"}, wire.Event{Kind: wire.Text, Text: "the result"})
-				n.end(kid, hitLimit)
+				n.end(kid, "a turn that failed") // a limit is no end
 				if n.reports(boss) != before {
 					t.Fatal("it did not wait")
 				}
@@ -434,8 +434,9 @@ func TestAReportThatWaitsIsNotLost(t *testing.T) {
 }
 
 func TestAReportLeavesAnAccountThatIsUsedUp(t *testing.T) {
-	n, _, boss, kid := ledNet(t, wire.Manager)
-	n.end(kid, hitLimit)
+	n, pc, boss, kid := ledNet(t, wire.Manager)
+	n.used(pc, "c")
+	n.end(kid, "a turn that failed")
 	if got := n.session(boss); got.Account != "d" || !got.Auto || n.reports(boss) != 1 {
 		t.Errorf("%s, %d reports", got.Account, n.reports(boss))
 	}
@@ -443,8 +444,8 @@ func TestAReportLeavesAnAccountThatIsUsedUp(t *testing.T) {
 
 func TestAReportWaitsUntilAnAccountHasRoom(t *testing.T) {
 	n, pc, boss, kid := ledNet(t, wire.Manager)
-	n.used(pc, "d")
-	n.end(kid, hitLimit)
+	n.used(pc, "c", "d")
+	n.end(kid, "a turn that failed")
 	news := func() { n.news(pc) }
 	news()
 	if got := n.session(boss); n.reports(boss) != 0 || got.State != wire.Idle {
@@ -464,8 +465,8 @@ func TestAReportWaitsUntilAnAccountHasRoom(t *testing.T) {
 func TestAReportDoesNotMoveASessionAtWork(t *testing.T) {
 	n, pc, boss, kid := ledNet(t, wire.Manager)
 	n.say(boss, "auto:claude", "big")
-	n.used(pc, "d")
-	n.end(kid, hitLimit)
+	n.used(pc, "c", "d")
+	n.end(kid, "a turn that failed")
 	if got := n.session(boss); got.Account != "c" || n.reports(boss) != 1 {
 		t.Errorf("%s, %d reports", got.Account, n.reports(boss))
 	}
@@ -484,7 +485,8 @@ func TestAMessageOfASessionLeavesAnAccountThatIsUsedUp(t *testing.T) {
 	if err := send(); err != "" || n.session(kid).Account != "c" {
 		t.Errorf("with something left: %s %s", n.session(kid).Account, err)
 	}
-	n.end(kid, hitLimit)
+	n.used(pc, "c")
+	n.end(kid, "a turn that failed")
 	if err := send(); err != "" || n.session(kid).Account != "d" || !n.session(kid).Auto {
 		t.Errorf("used up: %s %s", n.session(kid).Account, err)
 	}

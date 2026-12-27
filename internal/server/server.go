@@ -901,12 +901,19 @@ func (s *Server) passAnswer(id, far string, evs []wire.Event) {
 
 // halt stops what a session does. That is kept first, or a turn that was
 // stopped would go on by itself if the app crashes just then.
+// A turn that waits for a usage limit has no agent that has to hear of it, so there it
+// is the end at once.
 func (s *Server) halt(l *link, id, by string) error {
+	was, _ := s.store.Session(id)
 	evs, err := s.store.Halt(id, by)
 	if err != nil {
 		return err
 	}
 	s.pushEvents(id, evs)
+	if was.Limit != nil && len(evs) > 1 {
+		s.report(id)
+		return nil
+	}
 	if l != nil { // else it hears of it once it is linked
 		l.send(wire.Command{Type: "stop", Session: id, Only: s.store.Halting(id)})
 	}
@@ -1446,7 +1453,9 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 		s.pushEvents(id, kept)
 		if slices.ContainsFunc(kept, func(ev wire.Event) bool { return ev.Kind == wire.Limited }) {
-			s.lookLimit(id) // before a report, because it can go on at once
+			if s.lookLimit(id) && sum.Role != "" { // before a report, because it can go on at once
+				s.tellHeld(c.id)
+			}
 		} else if freed {
 			s.lookLimits(c.id)
 		}

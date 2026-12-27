@@ -192,12 +192,13 @@ func (s *Server) pullOf(me wire.Session, l *link, q wire.Lead) (x wire.Session, 
 }
 
 // stillAt refuses to merge what another session is at work on, whoever gave it that:
-// what it still commits would not be in it. One of a computer that is off does
+// what it still commits would not be in it. That counts too for one that waits for a
+// usage limit and then goes on. One of a computer that is off does
 // nothing now, and one that waits for the user can do so for days. With self the one
 // that merges counts too, because it does not ask this itself.
 func (s *Server) stillAt(me wire.Session, l *link, q wire.Lead, self bool) error {
 	list := slices.DeleteFunc(s.store.List(), func(x wire.Session) bool {
-		return x.ID == me.ID && !self || !busy(x) || !hasPR(x, q) || s.away(x.Computer) || x.State == wire.Asking && s.onlyWaits(x.ID, q)
+		return x.ID == me.ID && !self || !busy(x) && !mayGo(x.Limit) || !hasPR(x, q) || s.away(x.Computer) || x.State == wire.Asking && s.onlyWaits(x.ID, q)
 	})
 	if len(list) == 0 {
 		return nil
@@ -211,6 +212,8 @@ func (s *Server) stillAt(me wire.Session, l *link, q wire.Lead, self bool) error
 			waits := ""
 			if x.State == wire.Asking {
 				waits = " (it waits for an answer of the user)"
+			} else if x.Limit != nil {
+				waits = " (it waits for the usage limit of its account)"
 			}
 			return fmt.Errorf("the session %s %q is still at work on that pull request%s, so nothing was merged; wait until it is finished, or stop it first", x.ID, x.Title, waits)
 		}
@@ -400,6 +403,9 @@ const waiting = "waiting"
 
 // row is the line of a session as it is now.
 func (s *Server) row(me, x wire.Session) string {
+	if x.Limit != nil {
+		return rowAs(me, x, s.limitSays(x.Limit))
+	}
 	if !busy(x) && s.waitsForWork(x) {
 		x.State = waiting
 	}
@@ -413,7 +419,10 @@ func (s *Server) timed(x wire.Session) wire.Session {
 }
 
 // row tells about a session in one line.
-func row(me, x wire.Session) string {
+func row(me, x wire.Session) string { return rowAs(me, x, "") }
+
+// rowAs is row, with other words for the state if there are any.
+func rowAs(me, x wire.Session, says string) string {
 	title := x.Title
 	if private(me, x) {
 		title = "(private)"
@@ -429,6 +438,9 @@ func row(me, x wire.Session) string {
 	}
 	if x.Queued {
 		state = "waits for its agent"
+	}
+	if says != "" {
+		state = says
 	}
 	model := x.Model
 	if model == "" {
@@ -802,6 +814,8 @@ func (s *Server) leadSend(me wire.Session, l *link, x wire.Session, q wire.Lead)
 	}
 	if busy(x) {
 		return none, errAtWork
+	} else if x.Limit != nil {
+		return none, s.waitsForLimit(x)
 	}
 	if err := s.room(me, x.ID); err != nil { // it takes reports, so not while choosing
 		return none, err
@@ -816,6 +830,8 @@ func (s *Server) leadSend(me wire.Session, l *link, x wire.Session, q wire.Lead)
 		}
 		if busy(x) {
 			return nil, none, errAtWork
+		} else if x.Limit != nil {
+			return nil, none, s.waitsForLimit(x)
 		}
 		// The model stays: that is for the user to change.
 		acc, err := s.next(l, x, false)
@@ -864,7 +880,7 @@ func (s *Server) leadStop(me wire.Session, l *link, x wire.Session) (wire.Led, e
 	if x.Role == wire.Manager {
 		near := s.reached(me, l)
 		for _, y := range s.store.List() {
-			if y.Parent != x.ID || !busy(y) {
+			if y.Parent != x.ID || !busy(y) && y.Limit == nil {
 				continue
 			}
 			if slices.ContainsFunc(near, func(z wire.Session) bool { return z.ID == y.ID }) {
@@ -874,10 +890,10 @@ func (s *Server) leadStop(me wire.Session, l *link, x wire.Session) (wire.Led, e
 			}
 		}
 	}
-	if !busy(x) && len(list)+len(left)+len(x.Landings) == 0 {
+	if !busy(x) && x.Limit == nil && len(list)+len(left)+len(x.Landings) == 0 {
 		return wire.Led{Text: "It was not at work."}, nil
 	}
-	if busy(x) {
+	if busy(x) || x.Limit != nil {
 		if s.halt(l, x.ID, me.Role) != nil {
 			return wire.Led{}, errStorage
 		}
@@ -1068,13 +1084,17 @@ func (s *Server) passOn(id, why string) {
 	if x.Role != "" {
 		// What it could not hear before, it perhaps can now.
 		for _, y := range s.workOf(id) {
-			if !busy(y) && !y.Archived && !(y.Role != "" && s.out(y)) {
+			if !busy(y) && !y.Archived && !(y.Limit == nil && y.Role != "" && s.out(y)) {
 				s.tellOf(y, "")
 			}
 		}
-		if x, err = s.store.Session(id); err != nil || busy(x) || s.out(x) {
+		if x, err = s.store.Session(id); err != nil || busy(x) || x.Limit == nil && s.out(x) {
 			return
 		}
+	}
+	if x.Limit != nil { // its work has not ended
+		s.tellOf(x, "")
+		return
 	}
 	var no deaf
 	if errors.As(s.tellOf(x, why), &no) && s.managed(x.Asker) {
@@ -1106,16 +1126,23 @@ func (s *Server) lost(by, x wire.Session, why string) {
 // back.
 func (s *Server) moved(x wire.Session, away bool) {
 	defer s.newFaults(x.Computer) // after the reports, which can say the same
+	why := ""
+	if under(x) { // it hears nothing more of what is at work
+		why = "The user put it away."
+	}
+	if x.Limit != nil { // nobody heard of that end, because it was none
+		why = "The user put it away while it waited for the usage limit of its account, so it does not go on."
+	}
 	if !away {
 		s.report(x.ID)
 		return
 	}
 	s.lost(wire.Session{}, x, "The user put one of its sessions away before it heard how that ended.")
-	if under(x) { // it hears nothing more of what is at work
+	if why != "" {
 		s.reports.Lock()
 		defer s.reports.Unlock()
 		defer s.pushHeard()
-		s.passOn(x.ID, "The user put it away.")
+		s.passOn(x.ID, why)
 	}
 }
 
@@ -1133,10 +1160,13 @@ func (s *Server) out(me wire.Session) bool {
 	}
 	l := s.linkOf(me.Computer)
 	return slices.ContainsFunc(s.workOf(me.ID), func(x wire.Session) bool {
-		if busy(x) {
+		if busy(x) || x.Limit.ByItself() {
 			return true
 		}
 		var no deaf
+		if x.Limit != nil { // only a person can let it go on, and this one hears that once
+			return s.store.HeardWait(me.ID, x.ID) < x.Limit.Seq && !errors.As(s.hears(me, l, x), &no)
+		}
 		about := s.unheard(x.ID)
 		if about == 0 || errors.As(s.hears(me, l, x), &no) {
 			return false
@@ -1164,8 +1194,15 @@ func (s *Server) unheard(id string) int64 {
 }
 
 // tellOf tells how the work of a session ended to the one that gave it, if that
-// did not hear it yet.
+// did not hear it yet. While its turn waits for a usage limit that work has not ended:
+// then it only tells of the wait, if that is a long one.
 func (s *Server) tellOf(x wire.Session, why string) error {
+	if w := x.Limit; w != nil {
+		if !w.Long() || x.Asker == "" || s.store.HeardWait(x.Asker, x.ID) >= w.Seq {
+			return nil
+		}
+		return s.tellOrHold(ending{lead: x.Asker, work: x, wait: w.Seq})
+	}
 	about := s.unheard(x.ID)
 	if about == 0 {
 		return nil
@@ -1255,7 +1292,7 @@ func leftText(me wire.Session, list []leftStep) string {
 
 func (s *Server) tellOrHold(r ending) error {
 	err := s.tell(r)
-	if (err == errSpent || r.gone && err == errOff) && !s.isHeld(r.work.ID, r.about) {
+	if (err == errSpent || r.gone && err == errOff) && !slices.ContainsFunc(s.held, func(y ending) bool { return y.work.ID == r.work.ID && y.about == r.about && y.wait == r.wait }) {
 		s.held = append(s.held, r)
 	}
 	return err
@@ -1275,6 +1312,7 @@ type ending struct {
 	left  []leftStep
 	why   string // it ends here, if the session itself does not say so
 	gone  bool   // the session is deleted
+	wait  int64  // it did not end, but waits for a usage limit: the Seq of that, and no about
 }
 
 var (
@@ -1353,6 +1391,14 @@ func (s *Server) tellHeld(computer string) {
 	s.held = slices.DeleteFunc(s.held, func(r ending) bool {
 		if r.work.Computer != computer {
 			return false
+		}
+		if r.wait > 0 {
+			x, err := s.store.Session(r.work.ID)
+			if err != nil || x.Limit == nil || x.Limit.Seq != r.wait || !x.Limit.Long() || s.store.HeardWait(r.lead, x.ID) >= r.wait {
+				return true // it went on meanwhile, or that was told
+			}
+			r.work = x
+			return s.tell(r) == nil
 		}
 		if _, err := s.store.Session(r.work.ID); err != nil && !r.gone || s.store.Heard(r.lead, r.work.ID) >= r.about {
 			return true
@@ -1493,7 +1539,7 @@ func (s *Server) deleted(x wire.Session) func() {
 	if x.Role != "" {
 		why += " Sessions that it started can still be at work: show_sessions gives them."
 	}
-	x.State = wire.Idle
+	x.State, x.Limit = wire.Idle, nil
 	r := s.endingOf(x, about, why)
 	r.gone = true
 	return func() {
@@ -1514,6 +1560,14 @@ func (s *Server) tell(r ending) error {
 	}
 	l := s.linkOf(x.Computer)
 	if err := s.hears(me, l, x); err != nil {
+		return err
+	}
+	if r.wait > 0 {
+		out, err := s.write(r.lead, l, func(me wire.Session) wire.Event { return s.waitOf(me, x) })
+		if err == nil {
+			s.pushEvents(r.lead, out)
+			s.deliver(r.lead, out)
+		}
 		return err
 	}
 	out, err := s.write(r.lead, l, func(me wire.Session) wire.Event {
@@ -1600,7 +1654,8 @@ type spoken struct {
 
 // spoke gives what an agent said since the last message, and how that ended,
 // the newest first. With work it is about that message, without the turns for a
-// person who wrote after it.
+// person who wrote after it. A limit that ended a turn which went on after that is no
+// end, so it is not in it.
 func (s *Server) spoke(id string, work int64) (list []spoken) {
 	evs, err := s.store.Events(id, 0, 0, 2000)
 	if err != nil {
@@ -1616,9 +1671,14 @@ func (s *Server) spoke(id string, work int64) (list []spoken) {
 			break
 		}
 	}
-	goes := false
+	goes, limited, more := false, false, false // more: a turn began after this
+	limit := ""                                // what the agent can have said as a text too
 	for _, ev := range slices.Backward(evs) {
 		switch ev.Kind {
+		case wire.Got:
+			more = more || strings.HasPrefix(ev.ID, wire.User+":")
+		case wire.Limited:
+			limited = true
 		case wire.User:
 			if later(ev) {
 				continue
@@ -1626,11 +1686,19 @@ func (s *Server) spoke(id string, work int64) (list []spoken) {
 			if ev.Cut == "" {
 				return list
 			}
-			goes = true // the same turn, after it was cut off
+			goes, more = true, true // the same turn, after it was cut off
 		case wire.Text:
+			if limit != "" && store.SameError(ev.Text, limit) {
+				continue
+			}
+			limit = ""
 			list = append(list, spoken{text: ev.Text})
 		case wire.Done, wire.Stopped:
-			if ev.Kind == wire.Stopped && goes {
+			was := limited && ev.Kind == wire.Done
+			if limited, limit = false, ""; was {
+				limit = ev.Text
+			}
+			if ev.Kind == wire.Stopped && goes || was && more {
 				goes = false
 			} else if ev.Text != "" {
 				list = append(list, spoken{"It stopped: " + ev.Text, true})
