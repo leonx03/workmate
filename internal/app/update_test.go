@@ -45,8 +45,8 @@ import (
 // for a second question, and if that file says "crossed", each goes to the other one.
 // With a file "deaf" nothing can be ended.
 //
-// After an update it first does what did not run and what nobody refused, and then the
-// rest. With a file "instead" it does what that says in place of what did not run.
+// After an update it first does what did not run, also if a person refused that, and
+// then the rest. With a file "instead" it does that in place of what did not run.
 const worksAsAgent = "WORKMATE_TEST_WORKER"
 
 type worker struct {
@@ -208,12 +208,9 @@ func (w *worker) answer(text string) {
 	case strings.Contains(text, "This comes from Workmate"):
 		if _, list, ok := strings.Cut(text, "These steps did not run"); ok {
 			list, _, _ = strings.Cut(list, "\n\n")
-			_, no, _ := strings.Cut(text, "The user refused this")
 			other, _ := os.ReadFile(filepath.Join(w.dir, "instead"))
 			for _, m := range notRun.FindAllStringSubmatch(list, -1) {
-				if !strings.Contains(no, m[0]) {
-					steps = append(steps, "run "+cmp.Or(string(other), m[1]))
-				}
+				steps = append(steps, "run "+cmp.Or(string(other), m[1]))
 			}
 		}
 		b, _ := os.ReadFile(rest)
@@ -1132,8 +1129,8 @@ func TestAQuestionStaysTheSameOverAnUpdate(t *testing.T) {
 					if ok {
 						want, says = 1, "Do exactly the same step now. Anything else is asked again:\n- Bash: quick a"
 					}
-					if n := u.did("ran", "quick a"); n != want {
-						t.Errorf("it ran %d times, and not %d", n, want)
+					if n, no := u.did("ran", "quick a"), u.did("refused", "quick a"); n != want || no != 1-want {
+						t.Errorf("it ran %d times and was refused %d times", n, no)
 					}
 					if u.did("heard", says) != 1 {
 						t.Errorf("heard %q", u.lines("heard"))
@@ -1210,6 +1207,8 @@ func TestAQuestionBeforeATurnStaysTheSame(t *testing.T) {
 			u.phase(wire.UpdateReady)
 			if when == "when all is ready" {
 				u.replies("window", id, first.ID, true)
+				// Both servers of this test have the same folder, so the first has to be done.
+				eventually(t, "the server has it", func() bool { return len(u.all(id, wire.Answer)) == 1 })
 			}
 			if when == "after it is called off" {
 				u.srv.CallOff()
