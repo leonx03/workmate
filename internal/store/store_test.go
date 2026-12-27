@@ -663,6 +663,144 @@ func TestAQuestionOutlivesAnUpdate(t *testing.T) {
 	}
 }
 
+// What nobody answered in time is kept as that, also over a restart, and an agent that
+// was stopped meanwhile never hears that the user refused it.
+func TestNobodyAnswered(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	n := int64(0)
+	ask := func(id, text string) wire.Event {
+		n++
+		return wire.Event{Kind: wire.Ask, ID: id, Tool: "Bash", Text: text, Src: "app", N: n}
+	}
+	names := func(list []LeftOut) (out []string) {
+		for _, x := range list {
+			out = append(out, x.ID)
+		}
+		return out
+	}
+	row := func(id string) wire.Session { sum, _ := s.Session(id); return sum }
+	lead, _, _ := s.Create(wire.Session{Title: "L", Computer: "pc", Folder: "/x", Role: wire.Coordinator}, "lead", "me")
+	id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a", Parent: lead}, "one", "me")
+	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true})
+	put := func(id string, ev wire.Event, refused bool) {
+		t.Helper()
+		got, err := s.AppendAsk(id, ev, true)
+		if err != nil || len(got) == 0 || (len(got) == 2) != refused || refused && (!got[1].Nobody || got[1].OK || got[1].ID != ev.ID) {
+			t.Fatalf("%s: %+v %v", ev.ID, got, err)
+		}
+	}
+	leave := func(id, ask string, want bool) {
+		t.Helper()
+		if _, is, _, err := s.AnswerAsk(id, Nobody(ask)); is != want || err != nil {
+			t.Fatalf("%s: %v %v", ask, is, err)
+		}
+	}
+
+	// The same question is refused at once, and so is each one after three others.
+	put(id, ask("a", "make a"), false)
+	if sum := row(id); !sum.Led() || sum.State != wire.Asking || len(s.Asks(id)) != 1 {
+		t.Fatalf("%+v", sum)
+	}
+	leave(id, "a", true)
+	leave(id, "a", false)
+	put(id, ask("a2", "make a"), true)
+	put(id, ask("b", "make b"), false)
+	leave(id, "b", true)
+	s = open(t, dir)
+	put(id, ask("c", "make c"), false)
+	leave(id, "c", true)
+	s = open(t, dir)
+	put(id, ask("d", "make d"), true)
+	if sum := row(id); sum.LeftOut != 5 || sum.State != wire.Running || sum.Asks != 0 || !s.WasLeft(id, "d") || s.WasLeft(id, "x") {
+		t.Errorf("%+v", sum)
+	}
+	if p := s.Pending(id); len(p) != 5 || !p[0].Nobody || p[0].OK {
+		t.Errorf("the computer does not hear it: %+v", p)
+	}
+	// Without an app that knows it, every question waits.
+	if got, _ := s.AppendAsk(id, ask("old", "make a"), false); len(got) != 1 {
+		t.Errorf("%+v", got)
+	}
+	// An answer of a person begins it anew; one that was taken back does not.
+	s.Append(id, wire.Event{Kind: wire.Answer, ID: "old", By: "cancelled", Src: "app", N: n + 1})
+	n++
+	put(id, ask("e", "make e"), true)
+	s.AppendAsk(id, ask("f", "make f"), false)
+	s.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: "f", By: "me"})
+	put(id, ask("a3", "make a"), false)
+
+	// Approved in the window of the computer just before the refusal got there.
+	leave(id, "a3", true)
+	n++
+	s.Append(id, wire.Event{Kind: wire.Answer, ID: "a3", OK: true, By: "pc", Src: "app", N: n})
+	for range 2 {
+		if list, _ := s.LeftOut(id, 0); !slices.Equal(names(list), []string{"a", "a2", "b", "c", "d", "e"}) || row(id).LeftOut != 6 || s.WasLeft(id, "a3") {
+			t.Errorf("%q, %+v", names(list), row(id))
+		}
+		s = open(t, dir)
+	}
+	put(id, ask("a4", "make a"), false)
+
+	// Whoever hears of the work gets what was left out since the last report. A report
+	// that this session gets is no work.
+	leave(id, "a4", true)
+	first := row(id).Last
+	s.Append(id, wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.User, ID: "m2", From: lead, Text: "two"})
+	put(id, ask("g", "make a"), false) // new work
+	leave(id, "g", true)
+	if list, since := s.LeftOut(id, 0); len(list) != 8 || since == 0 {
+		t.Errorf("%q since %d", names(list), since)
+	}
+	if list, _ := s.LeftOut(id, first); !slices.Equal(names(list), []string{"g"}) {
+		t.Errorf("%q", names(list))
+	}
+	s.Append(id, wire.Event{Kind: wire.User, ID: "m3", From: "other", About: 3, Text: "a report"})
+	put(id, ask("g2", "make a"), true)
+
+	// From the moment that a person writes in it, it waits, also with what is open.
+	s.AppendAsk(id, ask("h", "make h"), false)
+	s.Append(id, wire.Event{Kind: wire.User, ID: "m4", Text: "I am here", By: "me"})
+	leave(id, "h", false)
+	if sum := row(id); sum.LeftOut != 0 || sum.Led() || s.Asked(id, "h").ID == "" {
+		t.Errorf("%+v", sum)
+	}
+	put(id, ask("a5", "make a"), false)
+
+	// What is put away does not show it any more.
+	s.Append(id, wire.Event{Kind: wire.User, ID: "m5", From: lead, Text: "go on"})
+	leave(id, "h", true)
+	if n := row(id).LeftOut; n != 1 {
+		t.Errorf("%d left out", n)
+	}
+	s.Append(id, wire.Event{Kind: wire.Archive, OK: true})
+	if n := row(id).LeftOut; n != 0 {
+		t.Errorf("%d left out", n)
+	}
+
+	// Stopped for an update: nobody answered, and that is what the agent hears then.
+	id, evs, _ = s.Create(wire.Session{Title: "P", Computer: "pc", Folder: "/x", Account: "a", Parent: lead}, "one", "me")
+	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true})
+	for _, x := range []string{"p1", "p2", "p3"} {
+		s.AppendAsk(id, wire.Event{Kind: wire.Ask, ID: x, Tool: "Bash", Text: "make " + x}, true)
+	}
+	s.Append(id, wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate, Asks: []string{"p1", "p2", "p3"}})
+	leave(id, "p1", true)
+	leave(id, "p2", true)
+	s.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: "p3", By: "me"})
+	s.Append(id, wire.Event{Kind: wire.Answer, ID: "p2", OK: true, By: "pc", Src: "app", N: 1}) // the window was first
+	s = open(t, dir)
+	on, err := s.GoOnParked(id)
+	if err != nil || len(on) != 1 {
+		t.Fatalf("%+v %v", on, err)
+	}
+	yes, rest, _ := strings.Cut(on[0].Text, "The user refused this.")
+	no, nobody, _ := strings.Cut(rest, wire.NobodyText)
+	if !strings.Contains(yes, "- Bash: make p2") || strings.Contains(yes, "p1") || !strings.Contains(no, "- Bash: make p3") || strings.Contains(no, "p1") || !strings.Contains(nobody, "- Bash: make p1") {
+		t.Errorf("%q", on[0].Text)
+	}
+}
+
 func TestAPersonStopsAParkedQuestion(t *testing.T) {
 	s := open(t, t.TempDir())
 	id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a"}, "one", "me")

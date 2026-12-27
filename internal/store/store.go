@@ -64,8 +64,12 @@ type session struct {
 	told    map[wire.Fault]bool
 	parts   parts // which steps are of a subagent
 	kept    Kept
-	lands   []landed // in the order in which they came
-	still   bool     // a person stopped it or put it away, and nobody wrote to it since
+	left    []LeftOut // the steps that nobody answered in time
+	anew    int64     // place since which those count for vain
+	looked  int64     // place since which those count in the row
+	works   []place   // of the messages that give work, so not of reports
+	lands   []landed  // in the order in which they came
+	still   bool      // a person stopped it or put it away, and nobody wrote to it since
 }
 
 // landed is a pull request that waited for its checks, or still does.
@@ -250,6 +254,12 @@ func (s *session) apply(ev wire.Event, size int64) {
 		if ev.Cut == "" {
 			s.sum.Aside = ev.From == "" && s.sum.Role != "" && s.sum.Parent != ""
 		}
+		if ev.Cut == "" && ev.About == 0 && len(ev.Faults)+len(ev.Lands) == 0 {
+			s.works, s.anew = append(s.works, place{ev.Seq, ev.At}), ev.Seq
+			if ev.From == "" {
+				s.looked = ev.Seq
+			}
+		}
 		if !s.sum.Aside { // else the end of the work before it still has to be told
 			s.asked = ev.Seq
 		}
@@ -302,6 +312,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.pending = append(s.pending, ev)
 	case wire.Archive:
 		if s.sum.Archived = ev.OK; ev.OK {
+			s.looked = ev.Seq
 			s.landNone("this session was put away")
 		}
 	case wire.Compact:
@@ -348,6 +359,13 @@ func (s *session) apply(ev wire.Event, size int64) {
 			if ev.Src == "" && ask.Computer == "" { // given on a phone, so the computer must hear it
 				s.pending = append(s.pending, ev)
 			}
+			if ev.Nobody && !ev.OK {
+				s.left = append(s.left, LeftOut{ID: ev.ID, Step: stepOf(ask), Seq: ev.Seq, At: ev.At, same: sameStep(ask)})
+			} else if !ev.Unanswered() {
+				s.anew = ev.Seq
+			}
+		} else if ev.OK && ev.Src != "" {
+			s.ranAfterAll(ev)
 		}
 		if len(s.asks) == 0 && s.sum.State == wire.Asking {
 			s.sum.State = wire.Running
@@ -450,6 +468,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	for _, ask := range s.asks {
 		s.sum.Asks = max(s.sum.Asks, ask.Seq)
 	}
+	s.sum.LeftOut = len(s.leftSince(s.looked))
 	s.sum.Cut = s.cut != nil && s.sum.State == wire.Failed
 	s.sum.Queued = s.sum.State == wire.Running && !s.sum.Parked && s.turns == 0 && len(s.there) == 0 && s.atWork()
 	s.keepNow(ev)
@@ -827,6 +846,9 @@ func (s *Store) AnswerAsk(id string, ev wire.Event) (evs []wire.Event, open, her
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	ask, open := ses.asks[ev.ID]
+	if ev.Nobody && !ses.sum.Led() { // a person wrote just now, so it waits
+		return nil, false, false, nil
+	}
 	if !open || ask.Here && ev.OK {
 		return nil, false, open, nil
 	}
