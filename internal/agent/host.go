@@ -722,6 +722,19 @@ func (h *Host) get(session string) *run {
 	return h.all[session]
 }
 
+// locked is get with the lock of the run held, for what ends an agent or its turn. An
+// agent that ended gives its message to a new one with both locks held, so this comes
+// before that and is seen there, or it finds the new one.
+func (h *Host) locked(session string) *run {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	r := h.all[session]
+	if r != nil {
+		r.mu.Lock()
+	}
+	return r
+}
+
 // Answer approves or refuses an open question. It reports whether the
 // question was still open. Some questions can only be approved here, at this
 // computer; a refusal counts from everywhere.
@@ -932,11 +945,13 @@ func (h *Host) Has(session, account string) bool {
 // gone: until then, what it left running still goes by the rights of the
 // session. It reports whether no agent is left.
 func (h *Host) Leave(ctx context.Context, session string) bool {
-	r := h.get(session)
+	r := h.locked(session)
 	if r == nil {
 		return true
 	}
-	if !r.rest() {
+	rests := r.restLocked()
+	r.mu.Unlock()
+	if !rests {
 		return false
 	}
 	select {
@@ -950,12 +965,15 @@ func (h *Host) Leave(ctx context.Context, session string) bool {
 // Renew lets a session start a new agent at its next message, because what
 // holds for the current one changed. With a reason it also stops at once.
 func (h *Host) Renew(session, why string) {
-	if r := h.get(session); r != nil {
-		r.mu.Lock()
+	if r := h.locked(session); r != nil {
 		r.stale = true
+		stops := why != "" && !r.restLocked()
+		if stops {
+			r.endLocked(why)
+		}
 		r.mu.Unlock()
-		if why != "" && !r.rest() {
-			r.stop(why)
+		if stops {
+			r.kill()
 		}
 	}
 }
@@ -1000,8 +1018,7 @@ func (r *run) withdraw(id string, emit func(wire.Event)) {
 // With names, only the turns of those messages end. The ones that still wait for
 // their turn are given back.
 func (h *Host) Interrupt(session string, only ...string) (back []string) {
-	if r := h.get(session); r != nil {
-		r.mu.Lock()
+	if r := h.locked(session); r != nil {
 		defer r.mu.Unlock()
 		if len(only) > 0 {
 			r.queue = slices.DeleteFunc(r.queue, func(t turn) bool {
@@ -1044,8 +1061,7 @@ func (h *Host) Interrupt(session string, only ...string) (back []string) {
 
 // Stop ends the agent of a session, and waits until it is gone.
 func (h *Host) Stop(session string) {
-	if r := h.get(session); r != nil {
-		r.stop(closed)
+	if r := h.end(session, closed); r != nil {
 		<-r.gone
 	}
 }
@@ -1078,9 +1094,18 @@ func (h *Host) Close() {
 
 func (r *run) stop(why string) {
 	r.mu.Lock()
-	r.ended = why
+	r.endLocked(why)
 	r.mu.Unlock()
+	r.kill()
+}
+
+// endLocked says that the agent ends now, and why.
+func (r *run) endLocked(why string) {
+	r.ended = why
 	r.ending.Store(true)
+}
+
+func (r *run) kill() {
 	if r.box != nil {
 		r.box.Close()
 	}
@@ -1088,10 +1113,16 @@ func (r *run) stop(why string) {
 }
 
 // End stops the agent of a session at once, and tells why.
-func (h *Host) End(session, why string) {
-	if r := h.get(session); r != nil {
-		r.stop(why)
+func (h *Host) End(session, why string) { h.end(session, why) }
+
+func (h *Host) end(session, why string) *run {
+	r := h.locked(session)
+	if r != nil {
+		r.endLocked(why)
+		r.mu.Unlock()
+		r.kill()
 	}
+	return r
 }
 
 // Idle counts the agents without work, and Busy the ones with it.
@@ -1169,6 +1200,10 @@ func (h *Host) Sweep() {
 func (r *run) rest() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.restLocked()
+}
+
+func (r *run) restLocked() bool {
 	if r.held > 0 {
 		return false
 	}
@@ -1235,12 +1270,18 @@ func (r *run) read(out io.Reader) {
 	upto := r.upto
 	r.mu.Unlock()
 	lacks := r.feed.lacks(upto) // without the lock, because it can take a moment
+	// Both locks from here until a new agent has the message: see locked. A newer message
+	// waits for that too, so it cannot come first.
+	r.host.mu.Lock()
 	r.mu.Lock()
 	busy, why := r.begun, r.ended
 	own := r.now.own
 	again := r.again
 	if !busy || !lacks || r.upto != upto || r.halted || r.ending.Load() || r.host.stage.Load() == holds || r.stale {
 		again = nil // stale: what a new agent has to know changed since its job was made
+	}
+	if again == nil {
+		r.host.mu.Unlock() // what is told now holds up no other session
 	}
 	left := []string{}
 	for _, t := range r.queue {
@@ -1288,7 +1329,9 @@ func (r *run) read(out io.Reader) {
 		tell()
 	}
 	r.mu.Unlock()
-	r.host.mu.Lock()
+	if again == nil {
+		r.host.mu.Lock()
+	}
 	if r.host.all[r.session] == r {
 		delete(r.host.all, r.session)
 	}

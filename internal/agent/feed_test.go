@@ -185,6 +185,97 @@ func TestNoNewAgentWithAnOldJob(t *testing.T) {
 	}
 }
 
+// between does something just when an agent ended and its message can go to a new one: that
+// waits for the lock of the host here, and what is done comes in before it.
+func between(t *testing.T, h *Host, leave, do func()) {
+	t.Helper()
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1)) // who lets go of the lock is the first to take it again
+	h.mu.Lock()
+	leave()
+	waits := func() bool {
+		all := make([]byte, 4<<20)
+		for _, g := range strings.Split(string(all[:runtime.Stack(all, true)]), "\n\n") {
+			if strings.Contains(g, "sync.(*Mutex).Lock(") && strings.Contains(g, "(*run).read(") {
+				return true
+			}
+		}
+		return false
+	}
+	for end := time.Now().Add(20 * time.Second); !waits(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			h.mu.Unlock()
+			t.Fatal("the end of the agent does not wait")
+		}
+	}
+	h.mu.Unlock()
+	do()
+}
+
+// A stop that comes just when an agent ended is not lost: no new one goes on after it.
+func TestAStopJustWhenAnAgentEnded(t *testing.T) {
+	cut := wire.Stopped + " " + wire.CutOff
+	for name, x := range map[string]struct {
+		do   func(h *Host)
+		want string
+	}{
+		"stop":      {func(h *Host) { h.Stop("s") }, cut},
+		"end":       {func(h *Host) { h.End("s", "why") }, cut},
+		"interrupt": {func(h *Host) { h.Interrupt("s", "two") }, wire.Stopped},
+		"renew":     {func(h *Host) { h.Renew("s", "why") }, cut},
+		"old job":   {func(h *Host) { h.Renew("s", "") }, cut},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, end, heard, _, leave := halfway(t)
+			r := h.get("s")
+			between(t, h, leave, func() { x.do(h) })
+			if got := end(); got != x.want {
+				t.Errorf("the turn ended with %q, want %q", got, x.want)
+			}
+			<-r.gone
+			if h.get("s") != nil || heard() != "one" {
+				t.Errorf("a new agent went on, and the agents got %q", heard())
+			}
+		})
+	}
+}
+
+// Who wants an agent gone does not hear that it is, while a new one goes on.
+func TestNobodyLeavesWhileAMessageGoesOn(t *testing.T) {
+	h, end, _, _, leave := halfway(t)
+	between(t, h, leave, func() {
+		if h.Leave(t.Context(), "s") {
+			t.Error("no agent is left, it says")
+		}
+	})
+	if got := end(); got != wire.Done {
+		t.Errorf("the turn ended with %q", got)
+	}
+}
+
+// A message that comes just when an agent ended waits for the one before it.
+func TestANewerMessageWaitsForTheOlder(t *testing.T) {
+	h, end, heard, say, leave := halfway(t)
+	h.Dropped = func(_ string, ids []string) { // the server sends those again
+		for _, id := range ids {
+			say(id)
+		}
+	}
+	three := Job{Session: "s", Message: "three", Folder: os.TempDir(), Account: Account{ID: "x", Kind: wire.Claude}}
+	between(t, h, leave, func() { // a short one, or making it takes so long that the older one goes first
+		if err := h.Send(three, "three now"); err != nil {
+			t.Error(err)
+		}
+	})
+	for range 2 {
+		if got := end(); got != wire.Done {
+			t.Errorf("a turn ended with %q", got)
+		}
+	}
+	if got := heard(); got != "one two three" {
+		t.Errorf("the agents got %q", got)
+	}
+}
+
 // An agent that reads nothing can be stopped, its turn ends, and nothing of the
 // writing stays behind.
 func TestStoppingAnAgentThatDoesNotRead(t *testing.T) {
