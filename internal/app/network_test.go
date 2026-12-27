@@ -159,20 +159,20 @@ func (n *network) full(a *App, session string) (room func()) {
 	good := a.outbox.file
 	a.outbox.file = bad
 	a.outbox.disk.Unlock()
-	room = sync.OnceFunc(func() {
+	again := sync.OnceFunc(func() {
 		a.outbox.disk.Lock()
 		a.outbox.file = good
 		a.outbox.disk.Unlock()
 		bad.Close()
 		n.deaf.Unlock()
 	})
-	n.t.Cleanup(room) // before the server closes, which waits for its requests
+	n.t.Cleanup(again) // before the server closes, which waits for its requests
 	if err := a.outbox.add(session, wire.Event{Kind: wire.Text, Text: "does not fit"}); err == nil || !a.outbox.broken() {
 		n.t.Fatal("the disk is not full")
 	}
 	return func() {
 		n.t.Helper()
-		room()
+		again()
 		eventually(n.t, "the server has the step", func() bool { return !a.outbox.broken() })
 	}
 }
