@@ -272,15 +272,17 @@ func (s *session) apply(ev wire.Event, size int64) {
 		if s.sum.State != wire.Asking {
 			s.sum.State = wire.Running
 		}
-		s.sum.Compacting = true
+		s.sum.Compacting, s.sum.Packing = true, ev.At
 		if !s.sum.Parked {
 			s.cut = nil
 		}
 		s.pending = append(s.pending, ev)
 	case wire.Compacting:
-		s.sum.Compacting = true
+		if !s.sum.Compacting { // else a person asked for it, and it counts from there
+			s.sum.Compacting, s.sum.Packing = true, ev.At
+		}
 	case wire.Compacted:
-		s.sum.Compacting = false
+		s.sum.Compacting, s.sum.Packing = false, 0
 	case wire.Measured:
 		if c := ev.Context; c != nil {
 			now := *c
@@ -352,7 +354,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.stop()
 	case wire.Done, wire.Stopped:
 		was := s.sum.State
-		s.sum.Compacting = false
+		s.sum.Compacting, s.sum.Packing = false, 0
 		s.end(ev)
 		s.ended = ev.Seq
 		clear(s.asks)

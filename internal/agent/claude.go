@@ -287,6 +287,12 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 		for _, b := range blocks(l.Message.Content) {
 			switch {
 			case b.Type == "text" && !sub && strings.TrimSpace(b.Text) != "":
+				if r.summarises() { // these are words of Claude Code, about the summary
+					if c.failed == "" {
+						c.failed = b.Text
+					}
+					continue
+				}
 				emit(wire.Event{Kind: wire.Text, Text: b.Text})
 			case b.Type == "tool_use":
 				outer := ""
@@ -316,9 +322,10 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 		c.heard(l)
 	case "user":
 		if l.Synthetic && !sub && c.summary != nil && c.summary.Text == "" {
-			c.summary.Text = summaryText(l.Message.Content)
-			c.measure()
-			return
+			if c.summary.Text = summaryText(l.Message.Content); c.summary.Text != "" {
+				c.measure()
+				return
+			}
 		}
 		if !sub {
 			c.measureNowAndThen()
