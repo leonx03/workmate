@@ -1,0 +1,156 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/kinds"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// opensNothing puts a made-up network in place and gives what was opened on another
+// computer since the last time it was asked.
+func opensNothing(t *testing.T) (opened func() []string) {
+	madeUpNetwork(t, nil, nil)
+	list, name, follow := []string{}, nameOf, follows
+	theirs := func(path string) bool {
+		s, ok := shareOf(path)
+		return ok && s.host == "files" || strings.EqualFold(path[:2], "P:")
+	}
+	nameOf = func(path string) string {
+		if theirs(path) {
+			list = append(list, path)
+			return path
+		}
+		return name(path)
+	}
+	follows = func(path string) (string, error) {
+		if theirs(path) {
+			list = append(list, path)
+			return filepath.Clean(path), nil
+		}
+		return follow(path)
+	}
+	t.Cleanup(func() { follows = follow })
+	return func() []string {
+		out := list
+		list = nil
+		return out
+	}
+}
+
+// linkedAs puts a folder on the network on the list, as if a person linked it.
+func linkedAs(a *App, path string, r wire.Rule) {
+	a.keep(func(c *Config) {
+		c.Folders = slices.DeleteFunc(slices.Clone(c.Folders), func(f wire.Folder) bool { return f.Path == path })
+		c.Folders = append(c.Folders, wire.Folder{Path: path, Direct: true, Who: map[string]wire.Rule{"o": r}, Always: map[string][]string{"o": {kinds.Any, kinds.Auto}}})
+	})
+}
+
+// TestAPathOnTheNetworkIsOnlyOpenedWhenAllowed: what is not free is judged without a
+// look at the other computer. What a person linked works as ever.
+func TestAPathOnTheNetworkIsOnlyOpenedWhenAllowed(t *testing.T) {
+	a, home := newApp(t)
+	dir := folder(t, home, "work")
+	if err := a.LinkFolder(dir); err != nil {
+		t.Fatal(err)
+	}
+	atWork(a, dir, false)
+	opened := opensNothing(t)
+	places := []string{`P:\shop\x.txt`, `P:/shop/x.txt`, `\\files\team\shop\x.txt`, `//files/team/shop/x.txt`, `\\?\UNC\files\team\shop\x.txt`, `\\?\P:\shop\x.txt`, `\\.\Global\UNC\files\team\shop\x.txt`}
+	link := filepath.Join(dir, "link")
+	if exec.Command("cmd", "/c", "mklink", "/D", link, `P:\shop`).Run() == nil { // needs a right that not each user has
+		places = append(places, filepath.Join(link, "x.txt"))
+	}
+	answers := func(what string, want [4]string, looks bool) {
+		t.Helper()
+		for _, p := range places {
+			got := ruleAnswers(a, p)
+			write := agent.Action{What: wire.Write, Paths: []string{p}}
+			kind := a.kindsOf("s", write)
+			a.why("s", write)
+			a.why("s", agent.Action{What: wire.Run, Command: "Get-Content '" + p + "'", Power: true})
+			if got != want {
+				t.Errorf("%s: %s: %q, not %q", what, p, got, want)
+			}
+			if list := opened(); !looks && len(list) > 0 {
+				t.Errorf("%s: %s: opened %q", what, p, list)
+			}
+			if asks := []string{kinds.Folder + `P:\shop`}; what == "a folder that asks" && !slices.Equal(kind, asks) {
+				t.Errorf("%s: %s: a person can approve %q, not %q", what, p, kind, asks)
+			}
+		}
+	}
+	yes := wire.Rule{Use: wire.Yes, Write: wire.Yes, Run: wire.Yes, Net: wire.Yes, Push: wire.Yes}
+	never, asks := yes, yes
+	never.Use, asks.Use = wire.No, wire.Asks
+
+	answers("where commands ask", [4]string{wire.No, wire.No, wire.Asks, wire.Asks}, false)
+	in, _ := json.Marshal(map[string]string{"path": `P:\shop\x.txt`})
+	a.call("s", "read_outside", in) // nobody answers, so that is a no
+	in, _ = json.Marshal(map[string]any{"reason": "x", "changes": []any{map[string]string{"what": wire.Link, "to": wire.Yes, "folder": `P:\shop`}}})
+	a.call("s", "propose_setup", in)
+	a.farRead(context.Background(), &far{Far: wire.Far{Path: `P:\shop\x.txt`}})
+	if list := opened(); len(list) > 0 {
+		t.Errorf("before an answer: opened %q", list)
+	}
+
+	atWork(a, dir, true)
+	answers("where commands go on", [4]string{wire.Yes, wire.Yes, wire.Yes, wire.Yes}, true)
+	linkedAs(a, `P:\shop`, never)
+	answers("a folder that is never", [4]string{wire.No, wire.No, wire.No, wire.No}, false)
+	linkedAs(a, `P:\shop`, asks)
+	answers("a folder that asks", [4]string{wire.No, wire.No, wire.Asks, wire.Asks}, false)
+	a.works.change("s", func(w *work) { w.Allow = []string{"o " + kinds.Folder + `P:\shop`} })
+	answers("after a yes", [4]string{wire.Yes, wire.Yes, wire.Yes, wire.Yes}, true)
+	a.works.change("s", func(w *work) { w.Allow = nil })
+	linkedAs(a, `P:\shop`, yes)
+	answers("a linked folder", [4]string{wire.Yes, wire.Yes, wire.Yes, wire.Yes}, true)
+}
+
+// TestWhatIsLookedAtAfterAYes: only then it is known what is there, and what is
+// closed or never stays so.
+func TestWhatIsLookedAtAfterAYes(t *testing.T) {
+	a, home := newApp(t)
+	dir := folder(t, home, "work")
+	made(t, home, ".aws", "id")
+	if err := a.LinkFolder(dir); err != nil {
+		t.Fatal(err)
+	}
+	w := atWork(a, dir, false)
+	opened := opensNothing(t)
+	write := func(p string) agent.Action { return agent.Action{What: wire.Write, Paths: []string{p}} }
+	if a.after("s", write(filepath.Join(home, "x.txt"))) != nil {
+		t.Error("something on this disk is looked at once more")
+	}
+	after := a.after("s", write(`P:\shop\x.txt`))
+	if got := a.really("s", `P:\shop\x.txt`); got != `P:\shop\x.txt` || after == nil || len(opened()) > 0 {
+		t.Fatalf("before a yes: %q", got)
+	}
+	if !after() || len(opened()) == 0 {
+		t.Error("an ordinary file does not go on after a yes")
+	}
+	ask := nameOf
+	nameOf = func(path string) string {
+		if s, ok := shareOf(path); ok && s.host == "files" || path[:2] == "P:" {
+			return filepath.Join(home, ".aws", "id")
+		}
+		return ask(path)
+	}
+	if after() {
+		t.Error("a closed place goes on after a yes")
+	}
+	if real, err := a.opened(w, `P:\shop\x.txt`); err != nil || !shuts(a.closed(), real) {
+		t.Errorf("it is not known as closed: %s, %v", real, err)
+	}
+	a.works.change("s", func(w *work) { w.Reads = []string{`P:\shop`} })
+	if got := a.decide("s", agent.Action{What: "Read", Paths: []string{`P:\shop\x.txt`}}); got != wire.No {
+		t.Errorf("reading it after a yes for the folder: %s", got)
+	}
+}

@@ -71,6 +71,7 @@ func TestTheRulesOfAFolderHoldByEveryName(t *testing.T) {
 				"share around it":     `\\localhost\all\ruled folder`,
 				"share of the moved":  `\\localhost\moved`,
 				"mapped":              `Q:\ruled folder`,
+				"share in full":       `\\?\UNC\localhost\ruled`,
 				"device":              `\\?\` + ruled,
 				"device 2":            `\\.\` + ruled,
 				"volume":              byVolume(t, ruled),

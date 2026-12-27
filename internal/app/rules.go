@@ -32,7 +32,7 @@ func with(list []string, more ...string) []string {
 func rulerOf(list []wire.Folder) (r ruler) {
 	r.list = list
 	for i, f := range list {
-		for _, name := range with([]string{f.Path}, allNames(f.Path)...) {
+		for _, name := range with([]string{f.Path}, ownNames(f.Path)...) {
 			r.names, r.of = append(r.names, wire.Folder{Path: name}), append(r.of, i)
 		}
 	}
@@ -80,7 +80,7 @@ func never(list []wire.Folder, path, account, model string) bool {
 // has more names itself.
 func in(folder string, f wire.Folder) (out []string) {
 	for _, at := range with([]string{folder}, allNames(folder)...) {
-		for _, name := range with([]string{f.Path}, allNames(f.Path)...) {
+		for _, name := range with([]string{f.Path}, ownNames(f.Path)...) {
 			if rel, err := filepath.Rel(at, name); err == nil && filepath.IsLocal(rel) && rel != "." {
 				out = with(out, filepath.Join(folder, rel))
 			}

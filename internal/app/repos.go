@@ -433,7 +433,7 @@ func (a *App) loose(w work, file string) bool {
 	if err != nil || !filepath.IsAbs(file) {
 		return false
 	}
-	real, err := realPath(file)
+	real, err := a.realOf(w, file)
 	if err != nil || !within(folder, real) || real == folder {
 		return false
 	}

@@ -57,6 +57,7 @@ type Where struct {
 	Now    string                 // where it surely starts, if that is another folder; all has to hold for both
 	Home   string                 // of the user
 	Inside func(path string) bool // whether it may touch a full path; nothing if there is a wall around it
+	Look   func(path string) bool // whether there may be a look at what is there; without it always
 }
 
 // Of returns the kinds of all parts of a command, or nothing if one of them

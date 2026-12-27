@@ -56,6 +56,14 @@ type Host struct {
 	// asks, or why a command is refused if there is more to say than that.
 	Why func(session string, a Action) string
 
+	// Real says where a path leads, for the question about it. It opens nothing on
+	// another computer that this session may not open.
+	Real func(session, path string) string
+
+	// After gives what has to be looked at once a person said yes, or nothing. If
+	// that says no, the agent gets a no.
+	After func(session string, a Action) func() bool
+
 	// Keeper writes down what is asked, for an update. Without it such questions close.
 	Keeper Keeper
 
@@ -229,6 +237,7 @@ type question struct {
 	kinds []string        // that a person can approve with it
 	here  bool            // only at this computer it can be approved
 	done  chan Said       // for a question of Workmate itself, instead of p
+	after func() bool     // what is only looked at after a yes; see Host.After
 	hash  string          // of all that was shown; see Same
 	got   *Said           // the answer, if that waits until the update is over
 	ev    wire.Event      // the question itself, to ask it anew
@@ -826,7 +835,37 @@ func (r *run) give(id string, asked question, got Said, lost bool) bool {
 	if got.OK {
 		r.mark(asked.step, stepGoes)
 	}
-	return r.p.answer(cmp.Or(asked.name, id), asked.raw, got.OK) == nil
+	return r.settle(cmp.Or(asked.name, id), asked.raw, got.OK, asked.after) == nil
+}
+
+// settle gives the agent its answer, a yes only after what is still to be looked at.
+// That can take long, so nobody waits for it. The caller holds the lock.
+func (r *run) settle(id string, raw json.RawMessage, ok bool, after func() bool) error {
+	if !ok || after == nil {
+		return r.p.answer(id, raw, ok)
+	}
+	go func() {
+		ok := after()
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.p.answer(id, raw, ok)
+	}()
+	return nil
+}
+
+func (r *run) after(a Action) func() bool {
+	if r.host.After == nil {
+		return nil
+	}
+	return r.host.After(r.session, a)
+}
+
+func (r *run) real(path string) string {
+	if r.host.Real != nil {
+		return r.host.Real(r.session, path)
+	}
+	real, _ := filepath.EvalSymlinks(path)
+	return real
 }
 
 // Ask puts a question of Workmate itself in a session and waits for the

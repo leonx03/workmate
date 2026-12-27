@@ -30,8 +30,8 @@ func (a *App) kindsOf(session string, act agent.Action) []string {
 		if a.free(w) {
 			folders := []*wire.Folder{}
 			for _, p := range act.Paths {
-				real, err := realPath(p)
-				if err != nil {
+				real, err := a.realOf(w, p)
+				if err != nil && err != errUnopened {
 					return nil
 				}
 				for _, f := range rules.others(w, real) {
@@ -50,7 +50,7 @@ func (a *App) kindsOf(session string, act agent.Action) []string {
 				return nil
 			}
 			if w.Place != wire.Sandbox {
-				real, err := realPath(p)
+				real, err := a.realOf(w, p)
 				if err != nil || len(rules.others(w, real)) > 0 {
 					return nil
 				}
@@ -118,7 +118,7 @@ func (a *App) nearby(list []wire.Folder, w work, session, dir string) func(strin
 	own, _ = filepath.EvalSymlinks(own)
 	rules := rulerOf(list)
 	return func(path string) bool {
-		real, err := realPath(path)
+		real, err := a.realOf(w, path)
 		if err != nil {
 			return false
 		}
@@ -348,6 +348,7 @@ func (a *App) hasRights(w work) bool {
 // hide it.
 func (a *App) toOthers(w work, act agent.Action, boxed bool) (why string, land []string) {
 	at := startOf(w, act)
+	at.Look = a.looks(w)
 	if what := kinds.Release(act.Command, at); what != "" {
 		return whyRelease + ": " + what, nil
 	}
@@ -361,7 +362,7 @@ func (a *App) toOthers(w work, act agent.Action, boxed bool) (why string, land [
 	defer cancel()
 	unknown := false
 	for _, g := range kinds.Landings(act.Command, at) {
-		repos, lands, tag := landing(ctx, g, at.Dir)
+		repos, lands, tag := landing(ctx, g, at.Dir, at.Look)
 		if tag != "" {
 			return whyRelease + ": the tag " + tag, nil
 		}
@@ -396,21 +397,30 @@ func startOf(w work, act agent.Action) kinds.Where {
 	return at
 }
 
+// looks says at which paths there may be a look because a command names them.
+func (a *App) looks(w work) func(string) bool {
+	return func(path string) bool { _, yes := a.unopened(w, path); return !yes }
+}
+
 // pushThere gives the right to push in the linked folders where a command
 // pushes or merges, if those are others than the one of the session. It is no
 // where a command uses gh in one that stays away from GitHub.
 func (a *App) pushThere(w work, act agent.Action) string {
-	list, level := a.rules(w), wire.Yes
-	rules := rulerOf(list)
+	level, at := wire.Yes, startOf(w, act)
+	dirs, lands := kinds.AtGitHub(act.Command, at), kinds.Landings(act.Command, at)
+	if len(dirs) == 0 && len(lands) == 0 {
+		return level
+	}
+	rules := rulerOf(a.rules(w))
 	local := func(f *wire.Folder) bool { return f.Local }
-	for _, dir := range kinds.AtGitHub(act.Command, startOf(w, act)) {
-		if real, err := realPath(dir); err == nil && slices.ContainsFunc(rules.around(real), local) {
+	for _, dir := range dirs {
+		if real, err := a.realOf(w, dir); (err == nil || err == errUnopened) && slices.ContainsFunc(rules.around(real), local) {
 			return wire.No
 		}
 	}
-	for _, g := range kinds.Landings(act.Command, startOf(w, act)) {
-		real, err := realPath(g.Dir)
-		if err != nil {
+	for _, g := range lands {
+		real, err := a.realOf(w, g.Dir)
+		if err != nil && err != errUnopened {
 			real = g.Dir
 		}
 		for _, f := range rules.others(w, real) {
@@ -425,9 +435,12 @@ func (a *App) pushThere(w work, act agent.Action) string {
 // landing looks in the repository whether something reaches the main branch, or
 // is a tag, and to which projects it goes. A merge of a pull
 // request counts whatever branch it goes to.
-func landing(ctx context.Context, g kinds.Landing, usual string) (repos []string, lands bool, tag string) {
-	st, err := os.Stat(g.Dir)
-	there := err == nil && st.IsDir() // else the command makes it, or it cannot be known
+func landing(ctx context.Context, g kinds.Landing, usual string, look func(string) bool) (repos []string, lands bool, tag string) {
+	there := false // else the command makes it, or it cannot be known
+	if look(g.Dir) {
+		st, err := os.Stat(g.Dir)
+		there = err == nil && st.IsDir()
+	}
 	if g.Merge {
 		if g.Repo != "" && !g.Vague {
 			return []string{g.Repo}, true, ""

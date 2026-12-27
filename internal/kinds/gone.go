@@ -99,8 +99,13 @@ func (r *reader) list(dir string) ([]fs.DirEntry, error) {
 	if time.Now().After(r.until) {
 		panic("this takes too long")
 	}
+	if !r.looks(dir) {
+		return nil, fs.ErrPermission
+	}
 	return os.ReadDir(dir)
 }
+
+func (r *reader) looks(path string) bool { return r.Look == nil || r.Look(path) }
 
 func (r *reader) forget() { r.vars, r.vague = map[string]string{}, true }
 
@@ -317,7 +322,9 @@ func (r *reader) goes(s step) {
 			to = r.place(d, args[0])
 		}
 		at = append(at, to)
-		if st, err := os.Stat(to); !s.top || err != nil || !st.IsDir() {
+		if !s.top || !r.looks(to) {
+			at = append(at, d)
+		} else if st, err := os.Stat(to); err != nil || !st.IsDir() {
 			at = append(at, d)
 		}
 	}
@@ -333,7 +340,9 @@ func (r *reader) place(dir, p string) string {
 	flat := filepath.ToSlash(p)
 	for i := range flat {
 		if strings.HasPrefix(flat[i:], "..") && (i == 0 || flat[i-1] == '/') {
-			if st, err := os.Lstat(r.full(dir, p[:i])); err == nil && st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			if up := r.full(dir, p[:i]); !r.looks(up) {
+				return ""
+			} else if st, err := os.Lstat(up); err == nil && st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 				return ""
 			}
 		}

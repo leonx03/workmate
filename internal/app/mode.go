@@ -172,8 +172,8 @@ func (a *App) named(w work, act agent.Action) (to string, folders []*wire.Folder
 	}
 	rules := rulerOf(list)
 	for _, p := range kinds.Named(act.Command, startOf(w, act)) {
-		real, err := realPath(p)
-		if err != nil {
+		real, err := a.realOf(w, p)
+		if err != nil && err != errUnopened {
 			real = p
 		}
 		for _, f := range rules.others(w, real) {

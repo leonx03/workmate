@@ -481,8 +481,10 @@ func (a *App) farRead(ctx context.Context, x *far) (string, error) {
 		return "", err
 	}
 	// Before the answer the session hears nothing about what is there.
-	real, err := realPath(path)
-	if err != nil {
+	w, goes := a.visit(x)
+	real, err := a.realOf(w, path)
+	held := err == errUnopened
+	if err != nil && !held {
 		real = filepath.Clean(path)
 	}
 	if shuts(a.closed(), real) {
@@ -492,7 +494,7 @@ func (a *App) farRead(ctx context.Context, x *far) (string, error) {
 		return "", errFarNever
 	}
 	why := ""
-	if w, goes := a.visit(x); !goes {
+	if !goes {
 		why = a.whyFar(x)
 	} else if f := a.ruled(w, real); f != nil {
 		why = a.whyInto(w, f)
@@ -504,7 +506,10 @@ func (a *App) farRead(ctx context.Context, x *far) (string, error) {
 	f := &a.fars
 	defer f.one(x.Session)()
 	same := func() bool {
-		now, err := realPath(path)
+		now, err := a.opened(w, path)
+		if held && err == nil && sameName(now, real) {
+			real = now
+		}
 		return err == nil && now == real && !shuts(a.closed(), now) && !a.farNever(x, now)
 	}
 	if slices.ContainsFunc(a.works.get(x.Session).Places, func(p string) bool { return within(p, real) }) {
@@ -543,7 +548,10 @@ func (a *App) visit(x *far) (w work, goes bool) {
 	cfg := a.Config()
 	free := x.Free && known(cfg.Mode) == wire.ModeAuto
 	if w = a.works.get(x.Session); w.Folder != "" && a.opt.Agent.Working(x.Session) {
-		return w.outside(), free && a.goesOut(w)
+		goes = free && a.goesOut(w)
+		w = w.outside()
+		w.waits = !goes
+		return w, goes
 	}
 	w = work{Account: stranger, Real: x.Model, Place: wire.Direct}
 	for _, y := range a.accounts() {
@@ -558,7 +566,8 @@ func (a *App) visit(x *far) (w work, goes bool) {
 		w.list = rights.Fill(w.list, s)
 	}
 	// Until a person confirms how agents work here, sessions elsewhere ask as they did.
-	return w, free && cfg.Chosen
+	w.waits = !free || !cfg.Chosen
+	return w, !w.waits
 }
 
 // ruled gives the linked folder that a path is in, if that is not the one of the
@@ -670,8 +679,9 @@ func (a *App) farRun(ctx context.Context, x *far) (string, error) {
 		return "", err
 	}
 	holds := func() (string, error) {
-		real, err := realPath(dir)
-		if err != nil {
+		w, _ := a.visit(x)
+		real, err := a.realOf(w, dir)
+		if err != nil && err != errUnopened {
 			real = filepath.Clean(dir)
 		}
 		return a.farHolds(x, agent.Action{What: wire.Run, Command: x.Command, Power: runtime.GOOS == "windows", Dir: real})

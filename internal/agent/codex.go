@@ -491,8 +491,9 @@ func (c *codex) ask(id json.RawMessage, step string, act Action, tool, text, det
 	}
 	var kinds []string
 	why := ""
+	var after func() bool
 	if may == wire.Asks {
-		kinds, why = c.r.kinds(act), c.r.why(act)
+		kinds, why, after = c.r.kinds(act), c.r.why(act), c.r.after(act)
 	}
 	hash := c.r.same(append([]string{tool, why}, shown...)...)
 	c.r.mu.Lock()
@@ -502,7 +503,7 @@ func (c *codex) ask(id json.RawMessage, step string, act Action, tool, text, det
 			if !got.OK {
 				c.r.mark(step, stepShown)
 			}
-			c.answer("", id, got.OK)
+			c.r.settle("", id, got.OK, after)
 			return
 		}
 	}
@@ -521,7 +522,7 @@ func (c *codex) ask(id json.RawMessage, step string, act Action, tool, text, det
 	}
 	c.r.mark(step, stepAsked)
 	ev := wire.Event{Kind: wire.Ask, ID: name, Tool: tool, Text: cut(text, 300), Detail: detail, Kinds: kinds, Why: why}
-	c.r.asks[name] = question{raw: id, kinds: kinds, step: step, hash: hash, ev: ev}
+	c.r.asks[name] = question{raw: id, kinds: kinds, step: step, hash: hash, after: after, ev: ev}
 	c.r.asksChanged()
 	emit(ev)
 }
