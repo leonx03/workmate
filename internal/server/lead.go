@@ -93,7 +93,7 @@ func (s *Server) led(me wire.Session, l *link, q wire.Lead) (wire.Led, error) {
 		}
 		for _, x := range s.reached(me, l) {
 			if hasPR(x, q) {
-				return wire.Led{Folder: x.Folder}, nil
+				return wire.Led{Folder: x.Folder}, s.stillAt(me, q)
 			}
 		}
 		return wire.Led{}, errNoPR
@@ -161,7 +161,16 @@ func (s *Server) leadMerge(me wire.Session, l *link, q wire.Lead) (wire.Led, err
 	if slices.ContainsFunc(s.store.List(), func(x wire.Session) bool { return x.ID != me.ID && x.Parent != me.ID && hasPR(x, q) }) {
 		return wire.Led{}, errors.New("a session that you did not start works on that pull request too, so it is not yours to merge; say so in your report")
 	}
-	return wire.Led{Folder: list[i].Folder, Over: me.Parent}, nil
+	return wire.Led{Folder: list[i].Folder, Over: me.Parent}, s.stillAt(me, q)
+}
+
+// stillAt refuses to merge what another session is at work on, whoever gave it that:
+// what it still commits would not be in it.
+func (s *Server) stillAt(me wire.Session, q wire.Lead) error {
+	if slices.ContainsFunc(s.store.List(), func(x wire.Session) bool { return x.ID != me.ID && busy(x) && hasPR(x, q) }) {
+		return errors.New("a session is still at work on that pull request, so nothing was merged; wait until it is finished, or stop it first")
+	}
+	return nil
 }
 
 var errNoPR = errors.New("no session under this one has that pull request")
@@ -1091,6 +1100,7 @@ func (s *Server) tellHeld(computer string) {
 func (s *Server) newFaults(computer string) {
 	s.reports.Lock()
 	defer s.reports.Unlock()
+	defer s.pushHeard()
 	s.faults(computer)
 }
 
@@ -1098,9 +1108,9 @@ func (s *Server) newFaults(computer string) {
 // out: once for each commit, and not if a report said it. A piece of work is a
 // session with those that help with it, without what was put away. While one of
 // them is at work or stopped, or a person went on with the first, somebody else
-// sees to it. While a report about one of them waits, that will say it. This looks
-// at all the work on a computer, so what cannot be told now is told later, if it is
-// still so. It needs reports.
+// sees to it. While a report to this coordinator about one of them waits, that will
+// say it. This looks at all the work on a computer, so what cannot be told now is told
+// later, if it is still so. It needs reports.
 func (s *Server) faults(computer string) {
 	l, list := s.linkOf(computer), s.store.List()
 	if l == nil {
@@ -1128,12 +1138,30 @@ func (s *Server) faults(computer string) {
 			}
 		}
 		piece = slices.DeleteFunc(piece, func(y wire.Session) bool { return y.Archived })
-		if !slices.ContainsFunc(piece, func(y wire.Session) bool {
-			return busy(y) || y.State == wire.Failed || y.Halter != "" || y.Role != "" && s.out(y) || s.unheard(y.ID) != 0
+		if slices.ContainsFunc(piece, func(y wire.Session) bool {
+			return busy(y) || y.State == wire.Failed || y.Halter != "" || y.Role != "" && s.out(y)
 		}) {
+			continue
+		}
+		waits := false
+		for _, y := range piece {
+			waits = y.Asker == x.Parent && s.reportWaits(y) || waits
+		}
+		if !waits {
 			s.tellFaults(x.Parent, l, piece)
 		}
 	}
+}
+
+// reportWaits reports whether the end of the work of a session is still told later. If
+// it only waited for rights that are back, it is told now. It needs reports.
+func (s *Server) reportWaits(x wire.Session) bool {
+	about := s.unheard(x.ID)
+	if about == 0 {
+		return false
+	}
+	var no deaf
+	return s.isHeld(x.ID, about) || !errors.As(s.tellOf(x, ""), &no) && s.unheard(x.ID) != 0
 }
 
 // tellFaults gives a coordinator one message about all that is new in a piece of

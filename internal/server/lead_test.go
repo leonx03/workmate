@@ -2037,6 +2037,60 @@ func TestAFaultWaitsForTheReport(t *testing.T) {
 	}
 }
 
+// A helper can have got its last message from another coordinator than the one that
+// leads the piece of work. The report on that goes to the other one, so it says nothing
+// here, whether that one can still hear it or not.
+func TestAFaultDoesNotWaitForAReportToAnother(t *testing.T) {
+	m, one := newPiece(t)
+	m.write(m.boss, "go on")
+	helper := m.start(wire.Lead{Session: m.boss, Do: "start", Folder: "/w/a", Text: "a review"})
+	if _, why := m.ask(wire.Lead{Session: m.boss, Do: "step", To: one, Step: wire.WorkReview, With: []string{helper}}); why != "" {
+		t.Fatal(why)
+	}
+	m.finish(m.boss, "I wait")
+	m.finish(helper, "looks good")
+	m.finish(m.boss, "I heard")
+
+	other := m.begin(m.pc, "/w", "c", "big", wire.Coordinator)
+	if _, why := m.ask(wire.Lead{Session: other, Do: "send", To: helper, Text: "and this"}); why != "" {
+		t.Fatal(why)
+	}
+	m.finish(other, "sent")
+	if got := m.do("phone", "", "POST", "/api/sessions/"+other+"/archive", map[string]bool{"ok": true}); got != 204 {
+		t.Fatal(got)
+	}
+	m.finish(helper, "that too")
+	if x := m.session(helper); x.Asker != other || m.srv.unheard(helper) == 0 {
+		t.Fatalf("no report waits: %+v", x)
+	}
+	m.pulls(one, faulty("a1", "lint"))
+	if got := m.faults(m.boss); len(got) != 1 {
+		t.Errorf("told %d times: %+v", len(got), got)
+	}
+}
+
+// A report that could not be heard because rights were taken away is told as soon as
+// they are back, and that says the fault.
+func TestAReportComesOnceTheRightsAreBack(t *testing.T) {
+	m, one := newPiece(t)
+	m.send(one)
+	var was []wire.Folder
+	m.change(func(h *wire.Hello) { was, h.Rights = h.Rights, nil })
+	m.finish(one, "ready")
+	m.change(func(h *wire.Hello) { h.Rights = was })
+	if m.srv.unheard(one) == 0 {
+		t.Fatal("no report waits")
+	}
+	m.pulls(one, faulty("a1", "lint"))
+	if ev := m.last(m.boss); ev.About == 0 || ev.From != one || !strings.Contains(ev.Text, "checks failed") {
+		t.Errorf("%+v", ev)
+	}
+	m.pulls(one, faulty("a1", "lint", "test"))
+	if got := m.faults(m.boss); len(got) != 0 {
+		t.Errorf("told beside the report: %+v", got)
+	}
+}
+
 // It is on disk, and nothing more happened before the computer went off.
 func TestAFaultWaitsForTheComputer(t *testing.T) {
 	m, one := newPiece(t)
