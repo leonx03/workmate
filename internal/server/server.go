@@ -55,6 +55,7 @@ type Server struct {
 	desks   desktops
 	updates *updates
 	nobody  nobodies
+	limits  limits
 	mux     *http.ServeMux
 
 	latest    sync.Mutex // held from reading what is so until it is sent; taken before mu
@@ -155,6 +156,7 @@ func New(opt Options) (*Server, error) {
 	for _, x := range st.List() { // what was asked before this start
 		s.until(x)
 	}
+	s.knownLimits()
 	if x := last.get(); x.active() {
 		go s.watchUpdate(x.ID)
 	}
@@ -669,7 +671,7 @@ func (s *Server) forNext(l *link, x wire.Session, account, model string, share b
 	}
 	switch {
 	case err != nil:
-		return nil, false, spentFor(err)
+		return nil, false, s.stillWaits(x, spentFor(err))
 	case acc == nil:
 		return nil, false, refusal{http.StatusBadRequest, "choose a model that may work in this folder"}
 	case acc.ID != x.Account && busy(x):
@@ -755,8 +757,13 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// goOn lets a turn that was cut off go on.
+// goOn lets a turn that was cut off go on. If it waits for a usage limit, a person can
+// choose another account of the same kind for it.
 func (s *Server) goOn(w http.ResponseWriter, r *http.Request, c caller) {
+	var q struct{ Account string }
+	if r.ContentLength != 0 && !read(w, r, 1<<10, &q) {
+		return
+	}
 	id := r.PathValue("id")
 	sum, err := s.store.Session(id)
 	if err != nil {
@@ -765,6 +772,20 @@ func (s *Server) goOn(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	if s.linkOf(sum.Computer) == nil {
 		off(w)
+		return
+	}
+	if sum.Limit != nil || q.Account != "" {
+		x, evs, err := s.goOnNow(id, q.Account, c)
+		if errors.Is(err, store.ErrNotCut) {
+			err = refusal{http.StatusConflict, err.Error()}
+		}
+		if err != nil {
+			refuse(w, err)
+			return
+		}
+		s.pushEvents(id, evs)
+		s.wentOnAfterLimit(x, evs)
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	s.choosing.Lock() // so that no message moves it to another account in between
@@ -899,12 +920,12 @@ func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	l := s.linkOf(sum.Computer)
-	if l == nil && !sum.Parked && len(sum.Landings) == 0 {
+	if l == nil && !sum.Parked && sum.Limit == nil && len(sum.Landings) == 0 {
 		off(w)
 		return
 	}
 	defer s.unland(sum)
-	if sum.Parked { // it has no agent that has to hear of it
+	if sum.Parked || sum.Limit != nil { // it has no agent that has to hear of it
 		evs, err := s.store.Halt(sum.ID, c.name)
 		if err != nil {
 			fail(w, err)
@@ -913,6 +934,9 @@ func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request, c caller) {
 		if len(evs) > 1 {
 			s.pushEvents(sum.ID, evs)
 			s.report(sum.ID)
+			if sum.Role != "" { // what waited for it can be told now
+				s.tellHeld(sum.Computer)
+			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -1089,11 +1113,8 @@ func (s *Server) deliver(id string, evs []wire.Event) {
 				if c.Agent = s.store.Conversation(id, ev.Account); c.Agent == "" && sum.Role == wire.Coordinator {
 					c.History = s.recall(l, sum, ev).text
 				} else if c.Agent == "" {
-					before := ev.Seq
-					if at := s.store.CutAt(id); ev.Cut != "" && at > 0 {
-						before = at // the text of that message comes along
-					}
-					c.History = s.store.History(id, before, s.historyFor(l, ev.Account, ev.Model, 0))
+					before, skip := s.store.CutFrom(id, ev) // the text of that message comes along
+					c.History = s.store.History(id, before, s.historyFor(l, ev.Account, ev.Model, 0), skip...)
 					if len(sum.Tasks) > 0 && c.History != "" {
 						c.History += "\n\n" + taskList(sum.Tasks)
 					}
@@ -1214,6 +1235,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 		s.deliver(sum.ID, s.store.Pending(sum.ID))
 	}
+	s.lookLimits(c.id)
 	// After all of them, because this gives work to a session that leads, and
 	// that may have to go on first with a turn of its own. It is also about what
 	// ended while the server or the connection stopped just before the report,
@@ -1274,6 +1296,7 @@ func (s *Server) accounts(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	s.mu.Unlock()
 	s.pushState()
+	s.lookLimits(c.id)
 	s.tellHeld(c.id)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1305,7 +1328,7 @@ func (s *Server) clearPartial(id string) {
 // app tells something that this server does not know yet. That is kept as it came.
 var (
 	fromApp    = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted, wire.Landing}
-	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Lost, wire.Halt}
+	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Lost, wire.Halt, wire.Limited}
 )
 
 // newer reports whether this server does not know a kind of step.
@@ -1371,6 +1394,9 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 			if ev.Kind == wire.Ask && len(evs) > 0 {
 				break // whether it waits in vain hangs on what came before it
 			}
+			if endsAtLimit(ev) && len(evs) > 0 {
+				break // the same for what becomes of a turn that ends on a limit
+			}
 			if ev.Src != "" && ev.N > 0 && !slices.Contains(notFromApp, ev.Kind) && (ev.Kind != wire.Landing || landStep(sum, &ev)) {
 				if ev.Kind == wire.Answer && !ev.OK {
 					if len(evs) > 0 { // it counts for what came before it, so that is kept first
@@ -1382,7 +1408,7 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 					}
 				}
 				evs = append(evs, ev)
-				if ev.Kind == wire.Ask {
+				if ev.Kind == wire.Ask || endsAtLimit(ev) {
 					i++
 					break
 				}
@@ -1397,6 +1423,8 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 		if len(evs) == 1 && evs[0].Kind == wire.Ask {
 			_, leaves := s.leaves(sum, "")
 			kept, err = s.store.AppendAsk(id, evs[0], leaves)
+		} else if len(evs) == 1 && endsAtLimit(evs[0]) {
+			kept, err = s.endAtLimit(sum, evs[0])
 		} else {
 			kept, err = s.store.Append(id, evs...)
 		}
@@ -1404,18 +1432,24 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 			fail(w, err)
 			return
 		}
+		freed := false
 		for _, ev := range kept {
 			if ev.Kind == wire.Text || ev.Kind == wire.Done || ev.Kind == wire.Stopped {
 				s.clearPartial(id)
 			}
 			if ev.Kind == wire.Done || ev.Kind == wire.Stopped {
-				if ev.Cut != wire.CutUpdate {
-					s.ended(c.id, id, ev)
+				if ev.Cut != wire.CutUpdate && s.ended(c.id, id, ev) {
+					freed = true
 				}
 				s.endFars(id)
 			}
 		}
 		s.pushEvents(id, kept)
+		if slices.ContainsFunc(kept, func(ev wire.Event) bool { return ev.Kind == wire.Limited }) {
+			s.lookLimit(id) // before a report, because it can go on at once
+		} else if freed {
+			s.lookLimits(c.id)
+		}
 		if slices.ContainsFunc(kept, func(ev wire.Event) bool { return ev.Kind == wire.Done || ev.Kind == wire.Stopped }) {
 			s.report(id)
 		}

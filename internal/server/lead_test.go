@@ -1382,7 +1382,7 @@ func TestACoordinatorHearsWhenAReportWaits(t *testing.T) {
 			m.finish(m.man, "I start the next")
 			// From here the coordinator hears it again.
 			m.heard(1, "I start the next")
-			m.write(m.boss, "go on")
+			m.small(m.boss)
 			if _, why := m.ask(wire.Lead{Session: m.boss, Do: "send", To: m.man, Text: "one more"}); why != "" {
 				t.Fatal(why)
 			}
@@ -1400,6 +1400,15 @@ func TestACoordinatorHearsWhenAReportWaits(t *testing.T) {
 			x.do(m, kid)
 			m.heard(x.want, x.says)
 		})
+	}
+}
+
+// small gives a session another model, of which no limit is reached: nothing goes to an
+// account that is used up.
+func (m managed) small(id string) {
+	m.t.Helper()
+	if got := m.do("phone", "", "POST", "/api/sessions/"+id+"/messages", map[string]string{"text": "go on", "account": "c", "model": "small"}); got != 204 {
+		m.t.Fatal(got)
 	}
 }
 
@@ -1480,8 +1489,10 @@ func TestAPersonWritesBeforeTheEnd(t *testing.T) {
 				m.t.Fatal(got)
 			}
 			m.finish(m.man, aside)
+			m.small(m.boss)
+			m.finish(m.boss, "I wait")
 			for _, a := range []string{"c", "d"} {
-				m.srv.hitLimit(seat{m.pc, a}, "big", "You've hit your limit", time.Now())
+				m.srv.hitLimit(seat{m.pc, a}, "big", "You've hit your usage limit for big", time.Now())
 			}
 			m.finish(kid, "a part")
 		}, func(m managed, kid string) {

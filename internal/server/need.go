@@ -34,6 +34,11 @@ func need(x wire.Session, screen int64, quiet hush, untold, leads bool) *wire.Ne
 		return &wire.Need{Kind: wire.NeedStuck, Seq: quiet.seq, Since: quiet.since}
 	case x.Ended == 0:
 		return nil
+	case x.Limit != nil: // also of one that is led, if it takes long: work that stands still should not go unseen
+		if x.Limit.Long() {
+			return &wire.Need{Kind: wire.NeedStuck, Seq: x.Ended}
+		}
+		return nil
 	case x.State == wire.Failed && (!led || untold):
 		return &wire.Need{Kind: wire.NeedStuck, Seq: x.Ended}
 	case x.State == wire.Idle && !led && !leads:
@@ -82,7 +87,7 @@ func (s *Server) allWithNeeds() []wire.Session {
 // going on, or its end waits to be told. It is out for one session, but does not
 // need reports: of what was put away it does not know whether that end waits.
 func (s *Server) comes(x wire.Session) bool {
-	if busy(x) {
+	if busy(x) || x.Limit.ByItself() {
 		return true
 	}
 	if x.Archived || s.unheard(x.ID) == 0 {

@@ -818,7 +818,7 @@ func (s *Server) leadSend(me wire.Session, l *link, x wire.Session, q wire.Lead)
 			return nil, none, errAtWork
 		}
 		// The model stays: that is for the user to change.
-		acc, err := s.next(l, x)
+		acc, err := s.next(l, x, false)
 		if err != nil {
 			return nil, none, err
 		}
@@ -1334,7 +1334,7 @@ func (s *Server) asksLead(id string, l *link) (wire.Command, error) {
 	i := slices.IndexFunc(l.hello.Accounts, func(a wire.Account) bool { return a.ID == me.Account })
 	spent := true
 	if i >= 0 {
-		_, spent = s.usedUp(l.id, &l.hello.Accounts[i], me.Model, time.Now())
+		_, spent = s.usedUp(l.id, &l.hello.Accounts[i], me.Model, s.now())
 	}
 	s.mu.Unlock()
 	if talk == "" || spent {
@@ -1546,8 +1546,12 @@ func (s *Server) write(lead string, l *link, message func(me wire.Session) wire.
 	if err != nil {
 		return nil, nil
 	}
-	acc, err := s.next(l, me)
-	if err != nil {
+	if me.Limit != nil { // this would push away what goes on there
+		return nil, errSpent
+	}
+	acc, err := s.next(l, me, true)
+	if err != nil || acc != nil && !busy(me) && !s.hasRoomFor(l, acc.ID, me.Model) {
+		s.watchLimits(true)
 		return nil, errSpent
 	}
 	if acc != nil {

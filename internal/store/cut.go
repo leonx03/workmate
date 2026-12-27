@@ -550,6 +550,18 @@ func (s *Store) Turn(id string) wire.Event {
 	return wire.Event{}
 }
 
+// EndedWell returns the message of the turn that ended well with this step, if an agent
+// did something in it.
+func (s *Store) EndedWell(id string, end wire.Event) (msg wire.Event, is bool) {
+	ses, err := s.get(id)
+	if err != nil {
+		return msg, false
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return ses.well.msg, ses.well.at == end.Seq && end.Seq > 0
+}
+
 // Used is what the steps of a session say of the accounts that it had.
 type Used struct {
 	Computer string

@@ -56,27 +56,31 @@ type session struct {
 	turned  *wire.Turn      // what the turn that ends now took
 	hits    []wire.AtLimit  // limits that its turns ended on; see Used
 	fine    map[[2]string]int64
-	last    *begun           // the last one that a message began, also after its end
-	behind  bool             // the agent began something in the background
-	seen    map[string]int64 // highest N per Src
-	gone    bool             // deleted
-	halts   map[string]bool  // messages that a person stopped before their turn
-	stops   map[int64]bool   // by place: messages of which a person stopped the turn, true if nothing was done yet
-	ended   int64            // place of the last end of a turn
-	said    []string         // the names of the last messages
-	asked   int64            // place of the last message
-	heard   map[string]int64 // which message the last report was about, by the session that it came from
-	waited  map[string]int64 // of which wait for a usage limit it heard last, by the session that waits
-	under   map[string]int64 // which end of a turn a report was for too, by the session that ended; see wire.Event.Under
-	told    map[wire.Fault]bool
-	parts   parts // which steps are of a subagent
-	kept    Kept
-	left    []LeftOut // the steps that nobody answered in time
-	anew    int64     // place since which those count for vain
-	looked  int64     // place since which those count in the row
-	begins  []place   // of the messages with which something begins, also of reports
-	lands   []landed  // in the order in which they came
-	still   bool      // a person stopped it or put it away, and nobody wrote to it since
+	well    struct { // the last turn that ended well, and the step with which it did
+		msg wire.Event
+		at  int64
+	}
+	last   *begun           // the last one that a message began, also after its end
+	behind bool             // the agent began something in the background
+	seen   map[string]int64 // highest N per Src
+	gone   bool             // deleted
+	halts  map[string]bool  // messages that a person stopped before their turn
+	stops  map[int64]bool   // by place: messages of which a person stopped the turn, true if nothing was done yet
+	ended  int64            // place of the last end of a turn
+	said   []string         // the names of the last messages
+	asked  int64            // place of the last message
+	heard  map[string]int64 // which message the last report was about, by the session that it came from
+	waited map[string]int64 // of which wait for a usage limit it heard last, by the session that waits
+	under  map[string]int64 // which end of a turn a report was for too, by the session that ended; see wire.Event.Under
+	told   map[wire.Fault]bool
+	parts  parts // which steps are of a subagent
+	kept   Kept
+	left   []LeftOut // the steps that nobody answered in time
+	anew   int64     // place since which those count for vain
+	looked int64     // place since which those count in the row
+	begins []place   // of the messages with which something begins, also of reports
+	lands  []landed  // in the order in which they came
+	still  bool      // a person stopped it or put it away, and nobody wrote to it since
 }
 
 // landed is a pull request that waited for its checks, or still does.
@@ -535,6 +539,7 @@ func (s *session) wentWell(ev wire.Event) {
 		s.fine = map[[2]string]int64{}
 	}
 	s.fine[[2]string{b.msg.Account, b.msg.Model}] = ev.At
+	s.well.msg, s.well.at = b.msg, ev.Seq
 }
 
 const stoppedLand = "this session was stopped"
