@@ -271,6 +271,11 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
       one('15, merged', pr('merged'), 'merged, done: build? review? PR+ checks? merge+');
       one('15, merged with checks that passed', pr('merged', {checks: 'passed'}), 'merged, done: build? review? PR+ checks+ merge+');
       one('15, merged, and of one nobody told how its checks went', {prs: [...pr('merged', {checks: 'passed'}).prs, ...pr('merged', {number: 2}).prs]}, 'merged, done: build? review? PR+ checks? merge+');
+      one('15, merged after it said ready', {...pr('merged'), ...said('ready')}, 'merged, done: build+* review- PR+ checks? merge+');
+      one('15, closed after it said ready', {...pr('closed'), ...said('ready')}, 'closed, done: build+* review- PR+ checks merge');
+      one('15, merged after it stopped and the coordinator said ready', {...fail, ...pr('merged'), ...said('ready'), at: 30}, 'merged, done: build+* review- PR+ checks? merge+');
+      one('3, stopped after its pull request was merged', {...fail, ...pr('merged'), ...said('ready')}, 'stopped, you: build+* review!* PR checks merge');
+      one('12, one of two is merged', {prs: [...pr('merged').prs, ...pr('review', {number: 2}).prs], ...said('ready')}, 'ready for review, rest: build+* review!* PR checks merge');
       one('15, closed', pr('closed'), 'closed, done: build? review? PR+ checks merge');
       one('16', {}, 'ready, rest: ' + none);
       one('16, after a word', said('building'), 'ready, rest: build!* review PR checks merge');

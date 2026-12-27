@@ -822,14 +822,14 @@ function how(lead, first, who) {
   const {step, at, with: others = []} = first.work || {}, all = who.flatMap(w => [w.s, ...w.under]), on = w => [w.s, ...w.under].some(atWork), builds = step === 'building' || step === 'fixing';
   // The same pull request can be of two sessions. What is at its end stays so; else the newest word counts.
   const by = new Map; for (const s of [...all].sort((a, b) => a.updated - b.updated)) for (const p of prs(s)) { const k = p.repo + '#' + p.number; if (!ENDED(by.get(k))) by.set(k, p) }
-  const list = [...by.values()], open = list.filter(p => !ENDED(p)), turn = atWork(lead) ? 'go' : 'you', find = f => open.find(f);
+  const list = [...by.values()], open = list.filter(p => !ENDED(p)), ended = list.length && !open.length, turn = atWork(lead) ? 'go' : 'you', find = f => open.find(f);
   // A thread that stopped is for its manager, as long as that one goes on.
   const stopped = s => s.state === 'failed' && !(s.at <= at), stuck = who.some(w => stopped(w.s) || !on(w) && w.under.some(stopped));
   // What GitHub says of the pull requests, or the word that it waits for a review.
   const [p, ...says] = [
     [find(p => p.merge === 'conflicts'), 'conflicts', turn, 4], [find(p => p.state === 'changes'), 'changes requested', 'you', 1], [find(p => p.checks === 'failed'), 'checks failed', turn, 3],
     [find(p => p.checks === 'running'), 'checks running', 'go', 3], [find(p => p.merge === 'ready' && p.checks === 'passed'), 'ready to merge', 'you', 4], [find(p => p.state === 'approved'), 'approved', 'you', 4],
-    [step === 'ready' && {}, 'ready for review', 'rest', 1], [open.length && (find(p => p.state !== 'draft') || open[0]), open.some(p => p.state !== 'draft') ? 'pull request open' : 'draft', 'rest', 2],
+    [step === 'ready' && !ended && {}, 'ready for review', 'rest', 1], [open.length && (find(p => p.state !== 'draft') || open[0]), open.some(p => p.state !== 'draft') ? 'pull request open' : 'draft', 'rest', 2],
   ].find(x => x[0]) || [];
   const said = step && (builds ? step === 'building' ? 0 : open.some(p => p.merge === 'conflicts') ? 4 : open.some(p => p.checks === 'failed') ? 3 : 1 : 1);
   const doing = f => builds ? who.some(w => !w.reviews && f(w)) : step === 'review' && who.some(w => w.reviews && f(w));
@@ -841,8 +841,8 @@ function how(lead, first, who) {
   else if (doing(on)) [word, kind] = [step === 'review' ? 'in review' : step, 'go'];
   else if (all.some(atWork)) [word, kind] = ['working', 'go'];
   else if (p) [word, kind] = says;
-  else if (first.state === 'failed' && who[0].s === first) [word, kind] = ['stopped', 'you'];
-  else if (list.length) [word, kind] = [list.some(p => p.state === 'merged') ? 'merged' : 'closed', 'done'];
+  else if (first.state === 'failed' && who[0].s === first && !ended) [word, kind] = ['stopped', 'you'];
+  else if (ended) [word, kind] = [list.some(p => p.state === 'merged') ? 'merged' : 'closed', 'done'];
   else [word, kind] = ['ready', 'rest'];
   // Who still has to do what was said shows where it is. Else it is as far as anything says.
   if (step && (now === undefined || doing(w => on(w) || w.s.state !== 'idle'))) { now = said; told = true }

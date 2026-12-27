@@ -917,9 +917,9 @@ The column of a coordinator has one line for each piece of work: a thread, with 
 | 9 | Checks are running | checks running | On its way |
 | 10 | GitHub says that it can be merged, and its checks passed | ready to merge | Waiting for you |
 | 11 | It is approved | approved | Waiting for you |
-| 12 | The coordinator said that it is ready for a review | ready for review | At rest |
+| 12 | The coordinator said that it is ready for a review, and not all of its pull requests are at their end | ready for review | At rest |
 | 13 | There is an open pull request | draft, or pull request open | At rest |
-| 14 | The first session stopped | stopped | Waiting for you |
+| 14 | The first session stopped before the last word of the coordinator, and not all of its pull requests are at their end | stopped | Waiting for you |
 | 15 | All pull requests are at their end | merged, or closed | Done |
 | 16 | Anything else | ready | At rest |
 
