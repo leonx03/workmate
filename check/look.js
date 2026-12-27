@@ -682,7 +682,7 @@ const drawn = async p => { await p.evaluate(() => { document.activeElement.blur(
 const NONE = 'Working directly on the computer is not allowed here.', VPNNOT = 'Not through the VPN: that only works in the sandbox.', VPNIN = 'What its commands do on the internet goes through the VPN.', ONLYVPN = 'Only for sessions in the sandbox. Sessions directly on the computer use your ordinary connection.', USUAL = ['VPN', 'sign in for the sandbox', 'begin in the sandbox'];
 const all = d => d.app.folders, boxed = (i, ...more) => d => { boxedOnly(all(d)[i]); for (const f of more) f(d) };
 // Sessions without a folder: who may on this computer, under which choice for all of it.
-const apart = (ids, mode = 'auto', chosen = true) => function switched(d) { chooses(mode, chosen)(d); d.app.apart = ids; d.state.computers[0].apart = {in: 'C:\\Users\\me\\workmate-sessions', accounts: ids} };
+const apart = (ids, mode = 'auto', chosen = true) => function switched(d) { chooses(mode, chosen)(d); d.app.apart = ids; d.app.apartHow = Object.fromEntries(d.app.accounts.map(a => [a.id, mode === 'sandbox' ? 'no' : mode === 'auto' && chosen ? 'yes' : 'ask'])); d.state.computers[0].apart = {in: 'C:\\Users\\me\\workmate-sessions', accounts: ids} };
 const apartRow = p => p.locator('.it', {has: p.locator('b', {hasText: 'Sessions without a folder'})}).first(), apartKey = (p, name) => apartRow(p).getByRole('button', {name, exact: true}), OPENS = 'Sessions without a folder';
 // apartIs looks what the switch says, which accounts are ticked, and that each word is there.
 const apartIs = async (p, {on = false, ticked, says: all = [], not = []}) => {
@@ -767,6 +767,9 @@ const laptop = x => d => { const c = d.state.computers[1]; delete c.seen; Object
 const bareOnly = d => { d.app.folders = []; Object.assign(d.state.computers[0], {folders: [], linked: [], rights: []}); d.state.sessions = [] };
 // The home folder is linked, so it lies around the place of these sessions.
 const homeLinked = d => { const f = {...clone(rights[2]), path: 'C:\\Users\\me', direct: true}; d.app.folders.push(f); const c = d.state.computers[0]; c.rights = [...c.rights, f]; c.folders = [...c.folders, f.path] };
+// homeAuto is Ask first for the computer, with auto mode for one account in the home folder; homeAsks is the other way round.
+const homeAll = (use, ...more) => d => { homeLinked(d); const f = d.app.folders.at(-1); f.who = Object.fromEntries(d.app.accounts.map(a => [a.id, rule('yes', 'yes', use, use, use)])); f.always = use === 'yes' ? Object.fromEntries(d.app.accounts.map(a => [a.id, ['auto']])) : {}; for (const g of more) g(f, d.app.apartHow) };
+const homeAuto = homeAll('ask', (f, how) => { autoFor('a1')(f); how.a1 = 'yes' }), homeAsks = homeAll('yes', (f, how) => { f.who.a2.net = 'ask'; f.who.a3 = rule('no', 'no', 'no', 'no', 'no'); how.a2 = 'ask'; how.a3 = 'no' });
 const homeShut = d => { homeLinked(d); const c = d.state.computers[0]; for (const f of [c.rights.at(-1), d.app.folders.at(-1)]) for (const id of ['a1', 'a4']) f.who = {...f.who, [id]: rule('no', 'no', 'no', 'no', 'no')} };
 const noBoxes = async p => { for (const q of [box(p), p.getByLabel('Kind of session'), p.getByRole('button', {name: 'New folder'})]) if (await q.isVisible()) throw new Error('the form offers what is only for a folder') };
 const nothingNew = async p => { if (await p.locator('#in').getByText('New session').count()) throw new Error('a session can begin on a computer that is not reachable') };
@@ -2381,6 +2384,8 @@ const states = {
   }},
   'new-bare-sandbox': {on: 'window', at: 'new/c1', data: apart([], 'sandbox'), act: async p => { await says(p, 'main', 'On this computer agents only work in the sandbox', 'That is the first choice in Settings.'); await press('Open Settings')(p); await apartIs(p, {says: ['Off. Agents only work in the sandbox on this computer.'], not: ['Which accounts']}); await p.goBack(); await calm(p) }},
   'new-bare-older': {both: true, at: 'new/c2', data: withBare(laptop(undefined)), act: async p => { await fills(p); await waitsFor(p, 'No folder, on laptop', 'Update Workmate on laptop first.') }},
+  // Such a folder has a say about asking too, and the form names it.
+  'new-bare-around-rules': {both: true, at: 'new/c1', data: withBare(apart(['a1', 'a4'], 'ask'), homeAuto), act: p => says(p, 'main', 'It gets a new, empty folder on', 'The choice in Settings for how agents work there counts here too, and so do the rules of C:\\Users\\me, the folder around it, also where those let commands go on without a question.')},
   // A linked folder lies around the place of these sessions, and refuses the accounts that were chosen.
   'new-bare-around': {both: true, at: 'new/c1', data: withBare(homeShut), act: async p => { await fills(p); await waitsFor(p, 'No folder, on desktop', 'No account can do this now The accounts that were chosen for it may not work directly in C:\\Users\\me, and that folder lies around the place of these sessions.') }},
   'new-bare-browser': {on: 'phone', at: 'new/c1', data: withBare(d => { d.me.mayApprove = false }), act: async p => { await fills(p); await waitsFor(p, 'No folder, on desktop', 'On a computer that runs agents, a session without a folder only goes from the Workmate window.') }},
@@ -2986,6 +2991,15 @@ const states = {
   'settings-apart-sandbox': {at: 'settings', on: 'window', data: apart([], 'sandbox'), act: async p => { await apartIs(p, {says: ['Off. Agents only work in the sandbox on this computer.']}); if (await apartKey(p, OPENS).isEnabled()) throw new Error('it can go on') }},
   'settings-apart-ask': {at: 'settings', on: 'window', data: apart([], 'ask'), act: async p => { await apartKey(p, OPENS).click(); await apartIs(p, {says: [WORDS, 'Agents here ask first, ' + ASKED, AROUND], not: [FIRST]}) }},
   'settings-apart-not-chosen': {at: 'settings', on: 'window', data: apart([], 'auto', false), act: async p => { await apartKey(p, OPENS).click(); await apartIs(p, {says: ['Agents here ask first until you choose on top of this page how they work, ' + ASKED], not: [FIRST]}) }},
+  // A linked folder around these sessions, such as the home folder, says something else than the choice for the computer. The app tells for whom.
+  'settings-apart-around': {at: 'settings', on: 'window', both: true, data: d => { apart([], 'ask')(d); homeAuto(d) }, act: async p => {
+    const tick = name => apartRow(p).locator('.opt', {hasText: name}).click(), ASK = 'Agents here ask first';
+    await apartKey(p, OPENS).click(); await apartIs(p, {says: ['Agents here go on by themselves for personal, so nobody looks first. For the others they ask first, ' + ASKED], not: [ASK, FIRST]});
+    await tick('personal'); await apartIs(p, {ticked: ['agents', 'ChatGPT', 'own server'], says: [ASK + ', ' + ASKED], not: ['go on by themselves']});
+    for (const x of ['agents', 'ChatGPT', 'own server']) await tick(x); await tick('personal'); await apartIs(p, {ticked: ['personal'], says: [FIRST], not: ['ask first']});
+    await tick('agents'); await apartIs(p, {ticked: ['personal', 'agents'], says: ['go on by themselves for personal, so nobody looks first. For agents they ask first, ' + ASKED], not: [ASK, FIRST]});
+  }},
+  'settings-apart-around-asks': {at: 'settings', on: 'window', data: d => { apart([])(d); homeAsks(d) }, act: async p => { await apartKey(p, OPENS).click(); await apartIs(p, {ticked: ['personal', 'agents', 'own server'], says: ['go on by themselves for personal and own server, so nobody looks first. For agents they ask first, ' + ASKED], not: [FIRST]}) }},
   'settings-apart-one': {at: 'settings', on: 'window', data: d => { d.app.accounts = d.app.accounts.slice(0, 1); apart([])(d) }, act: async p => { await apartKey(p, OPENS).click(); await apartIs(p, {ticked: ['personal']}) }},
   'settings-apart-ten': {at: 'settings', on: 'window', data: d => { d.app.accounts.push(...['the account of the bakery with a name that is really too long', 'Seat 3', 'Seat 4', 'Seat 5', 'Seat 6', 'Seat 7'].map((name, i) => ({...d.app.accounts[0], id: 'b' + i, name, ...(i === 3 && {signedIn: false})}))); apart([])(d) }, act: async p => { await apartKey(p, OPENS).click(); await apartIs(p, {says: ['not signed in']}) }},
   'settings-apart-ten-on': {at: 'settings', on: 'window', data: d => { d.app.accounts.push(...['the account of the bakery with a name that is really too long', 'Seat 3', 'Seat 4', 'Seat 5', 'Seat 6', 'Seat 7'].map((name, i) => ({...d.app.accounts[0], id: 'b' + i, name}))); apart(d.app.accounts.map(a => a.id))(d) }, act: p => apartIs(p, {on: true})},

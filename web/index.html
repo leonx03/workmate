@@ -2009,7 +2009,7 @@ const isAuto = (f, id) => !!f.always?.[id]?.includes('auto') && !RIGHTS.some(([w
 const onAsk = (f, id) => (list => `“${list.join('” and “')}” ${list.length > 1 ? 'are' : 'is'} on Ask`)(RIGHTS.filter(([what]) => ruleOf(f, id)[what] === 'ask').map(([, name]) => name));
 const offBy = x => `Switched off ${x.by ? 'by ' + x.by : 'in a session, after a yes'}, ${new Date(x.at).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'})}.`;
 function autoOf(s) {
-  const c = computer(s.computer), f = !s.apart && rightsOf(c, s.folder), has = isAuto; // without a folder the setting of the computer counts
+  const c = computer(s.computer), f = !s.apart && rightsOf(c, s.folder), has = isAuto; // without a folder this line says nothing of it
   if (!f) return {};
   if (has(f, s.account)) return {on: true, text: 'On, by the rules of ' + base(f.path)};
   const name = accountOf(s)?.name || 'this account', others = accounts(c).filter(a => has(f, a.id)).map(a => a.name), up = (c.rights || []).find(x => x !== f && holds(x.path, f.path) && has(x, s.account));
@@ -2568,8 +2568,8 @@ function openNew() {
     localStorage.removeItem('draft/new'); localStorage.removeItem('bare'); go('s/' + r.id, true);
   }, send)}, 'Start');
   showUsage(); showSpots(); showStart();
-  const stop = bare && why && bareStop(computer(place().c.id), THEN), n = bare && nameOf(place().c);
-  const about = bare && !why ? el('p', {class: 'dim sm'}, `It gets a new, empty folder on ${n} and can also use the rest of ${lone() ? 'it' : 'that computer'}. The choice in Settings for how agents work there counts here too. Folders that you closed to an account stay closed, but a command can get around that.`) : '';
+  const stop = bare && why && bareStop(computer(place().c.id), THEN), n = bare && nameOf(place().c), round = bare && roundBare(place().c);
+  const about = bare && !why ? el('p', {class: 'dim sm'}, `It gets a new, empty folder on ${n} and can also use the rest of ${lone() ? 'it' : 'that computer'}. The choice in Settings for how agents work there counts here too${round ? `, and so do the rules of ${round.path}, the folder around it, also where those let commands go on without a question` : ''}. Folders that you closed to an account stay closed, but a command can get around that.`) : '';
   const none = state.computers.some(c => c.online) ? 'There is no work folder yet. On your computer, open Workmate and choose one. This page follows by itself.' : state.computers.length ? state.computers.map(c => `${c.name} is ${notThere(c)}.`).join(' ') + ' Check that the computer is on, has a connection and runs Workmate.' : 'No computer is linked yet. Install the Workmate app on a computer.';
   $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'New session')),
     el('div', {class: 'pg'}, ...(list.length && (loaded || state.computers.length) ? [el('label', {}, el('span', {class: 'lb'}, 'Folder'), folder), ...(why ? [el('div', {class: 'step', role: 'status'}, ...stop ? [stop.title ? el('b', {}, stop.title) : '', el('p', {}, stop.text), stop.open ? el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: stop.open}, 'Open Settings')) : ''] : [why])] :
@@ -3094,6 +3094,15 @@ const apartOff = () => app.mode === 'sandbox' || app.mode === 'ask' && !app.dire
 const shutIn = a => app.folders.filter(f => ruleOf(f, a.id).use === 'no');
 const andAll = names => names.join(', ').replace(/, ([^,]*)$/, ' and $1');
 const ticks = () => { ticked = new Set(app.apart?.length ? app.apart : app.accounts.filter(a => !shutIn(a).length).map(a => a.id)) };
+// asksHere says whether anybody looks first, for the accounts that are ticked. The app tells
+// it, because the rules of a folder around these sessions count too: see apartHow there.
+function asksHere() {
+  const how = a => app.apartHow?.[a.id], some = app.accounts.filter(a => ticked.has(a.id)), all = (some.length ? some : app.accounts).filter(a => how(a) !== 'no');
+  const ask = all.filter(a => how(a) === 'ask'), go = all.filter(a => how(a) !== 'ask'), names = l => andAll(l.map(a => a.name)), can = ', but a command that you allow can reach everything.';
+  if (!all.length) return '';
+  if (!go.length) return `Agents here ask first${app.mode === 'auto' && !app.chosen ? ' until you choose on top of this page how they work' : ''}${can}`;
+  return ask.length ? `Agents here go on by themselves for ${names(go)}, so nobody looks first. For ${ask.length > 1 ? 'the others' : names(ask)} they ask first${can}` : 'Agents here go on by themselves, so nobody looks first.';
+}
 // apartHit are the sessions at work here that lose this, if only these accounts keep it.
 const apartHit = keep => state.sessions.filter(s => s.apart && s.computer === me.id && (atWork(s) || app.working?.includes(s.id)) && !keep.includes(s.account));
 function apartSwitch() {
@@ -3106,12 +3115,12 @@ function apartSwitch() {
     const from = history.state?.from; if (ids.length && from && view === 'settings') go(from.to, true, {fresh: from.fresh});
   }, b) };
   if (off) ticked = null;
-  const now = ticked && app.accounts.filter(a => ticked.has(a.id)).map(a => a.id), asks = app.mode !== 'auto' || !app.chosen;
+  const now = ticked && app.accounts.filter(a => ticked.has(a.id)).map(a => a.id);
   return el('div', {class: 'it'}, el('div', {}, el('b', {}, title), el('div', {class: 'dim sm'}, on.length ? `On, for ${names}. To start one, choose “No folder” at New session.` : off ? 'Off. Agents only work in the sandbox on this computer.' : 'Off. A session always starts in a folder.')),
     el('div', {class: 'ops'}, on.length && !ticked ? el('button', {class: 'b', 'data-k': 'apart-who', 'aria-label': 'Change which accounts may work without a folder', onclick: () => { ticks(); again('apart-title') }}, 'Change') : '',
       el('button', {class: 'b', 'data-k': 'apart', 'aria-label': title, 'aria-pressed': String(!!on.length), disabled: off, onclick: on.length ? set([]) : () => { ticked ? ticked = null : ticks(); again(ticked ? 'apart-title' : 'apart') }}, on.length ? 'On' : 'Off')),
     now ? el('div', {class: 'step'}, el('b', {tabindex: '-1', 'data-k': 'apart-title', style: 'outline:none'}, 'Which accounts may do this?'),
-      el('p', {}, 'Such a session can change and delete everything on this computer that you can. ' + (asks ? `Agents here ask first${app.mode === 'auto' ? ' until you choose on top of this page how they work' : ''}, but a command that you allow can reach everything.` : 'Agents here go on by themselves, so nobody looks first.') + ' Folders that you closed to an account stay closed, but a command can get around that.'),
+      el('p', {}, 'Such a session can change and delete everything on this computer that you can. ' + asksHere() + ' Folders that you closed to an account stay closed, but a command can get around that.'),
       el('div', {class: 'may', role: 'group', 'aria-label': 'Which accounts may do this?'}, ...app.accounts.map(a => { const shut = shutIn(a), has = ticked.has(a.id); return el('button', {class: 'opt', 'data-k': 'may/' + a.id, 'aria-pressed': String(has), onclick: () => { has ? ticked.delete(a.id) : ticked.add(a.id); again('may/' + a.id) }},
         el('i', {'aria-hidden': 'true'}, has ? '✓' : ''), el('b', {}, a.name), el('small', {}, [providers.find(([k]) => k === a.kind)?.[1], shut.length && `may not work in ${shut.length > 1 ? shut.length + ' of your folders' : base(shut[0].path)}`, !a.signedIn && (a.kind === 'own' ? 'does not answer' : 'not signed in')].filter(Boolean).join(' · '))) })),
       now.length ? '' : el('p', {class: 'sm', role: 'status'}, on.length ? 'Choose at least one account, or switch it off.' : 'Choose at least one account.'),

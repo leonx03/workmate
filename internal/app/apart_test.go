@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -527,6 +528,77 @@ func TestWhatASessionWithoutAFolderMayDo(t *testing.T) {
 		}
 		if now, _ := json.Marshal(a.Config().Folders); string(now) != string(before) {
 			t.Errorf("%s: the linked folders changed: %s", how, now)
+		}
+	}
+}
+
+// What the window and the question before the start say of who goes on by itself is what
+// really happens: also where a linked folder around these sessions says something else
+// than the choice for the computer.
+func TestTheWindowSaysWhoGoesOnWithoutAFolder(t *testing.T) {
+	all := []string{"c", "g", "o"}
+	for _, x := range []struct {
+		name, mode string
+		around     func(t *testing.T, a *App, home string)
+		want       map[string]string
+	}{
+		{"go on by themselves", wire.ModeAuto, nil, map[string]string{"c": wire.Yes, "g": wire.Yes, "o": wire.Yes}},
+		{"ask first", wire.ModeAsk, nil, map[string]string{"c": wire.Asks, "g": wire.Asks, "o": wire.Asks}},
+		{"nobody confirmed it", "", nil, map[string]string{"c": wire.Asks, "g": wire.Asks, "o": wire.Asks}},
+		{"ask first, and auto mode in the home folder", wire.ModeAsk, func(t *testing.T, a *App, home string) {
+			for _, what := range []string{wire.Write, wire.Run, wire.Net, wire.Push} {
+				let(t, a, wire.Change{Folder: home, Account: "c", What: what, To: wire.Yes})
+			}
+			let(t, a, always1(home, kinds.Auto))
+		}, map[string]string{"c": wire.Yes, "g": wire.Asks, "o": wire.Asks}},
+		{"go on by themselves, and the home folder asks or refuses", wire.ModeAuto, func(t *testing.T, a *App, home string) {
+			let(t, a, wire.Change{Folder: home, Account: "g", What: wire.Net, To: wire.Asks}, wire.Change{Folder: home, Account: "o", What: wire.Who, To: wire.No})
+		}, map[string]string{"c": wire.Yes, "g": wire.Asks, "o": wire.No}},
+		{"go on by themselves, and the home folder has only the sandbox", wire.ModeAuto, func(t *testing.T, a *App, home string) {
+			let(t, a, wire.Change{Folder: home, What: wire.Direct, To: wire.No})
+		}, map[string]string{"c": wire.No, "g": wire.No, "o": wire.No}},
+		{"only the sandbox", wire.ModeSandbox, nil, map[string]string{"c": wire.No, "g": wire.No, "o": wire.No}},
+	} {
+		a, home := newApp(t)
+		a.keep(func(c *Config) { c.Accounts = kindsOfAccount })
+		if x.mode != "" {
+			mode(t, a, x.mode)
+		} else {
+			a.keep(func(c *Config) { c.Mode, c.Chosen = wire.ModeAuto, false })
+		}
+		if x.around != nil {
+			if err := a.LinkFolder(home); err != nil {
+				t.Fatal(err)
+			}
+			x.around(t, a, home)
+		}
+		says := func() map[string]string {
+			_, text := press(a, http.MethodGet, "/app/status", nil)
+			var status struct{ ApartHow map[string]string }
+			if err := json.Unmarshal([]byte(text), &status); err != nil {
+				t.Fatal(err)
+			}
+			return status.ApartHow
+		}
+		before := says() // a person reads it before they choose
+		if !maps.Equal(before, x.want) {
+			t.Errorf("%s: the window says %v, want %v", x.name, before, x.want)
+		}
+		if x.mode != wire.ModeSandbox {
+			choose(t, a, all...)
+		}
+		if now := says(); !maps.Equal(now, before) {
+			t.Errorf("%s: the choice changes what it says: %v", x.name, now)
+		}
+		for _, id := range all {
+			apart(t, a, apartID, id)
+			if got := a.decide(apartID, agent.Action{What: wire.Run, Command: "npm test"}); got != before[id] {
+				t.Errorf("%s, %s: the window says %q, and a command gets %q", x.name, id, before[id], got)
+			}
+			detail, alone := a.startDetail(a.works.get(apartID), "Claude"), "nobody looks first"
+			if before[id] != wire.No && strings.Contains(detail, alone) != (before[id] == wire.Yes) {
+				t.Errorf("%s, %s: the question before the start says: %s", x.name, id, detail)
+			}
 		}
 	}
 }

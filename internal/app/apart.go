@@ -114,7 +114,12 @@ func (a *App) withOwn(list []wire.Folder, w work) []wire.Folder {
 	if !w.Apart {
 		return list
 	}
-	cfg, rules, own := a.Config(), rulerOf(list), wire.Folder{}
+	return a.ownBy(a.Config(), list, w)
+}
+
+// ownBy is that by a configuration that need not be the one of now.
+func (a *App) ownBy(cfg Config, list []wire.Folder, w work) []wire.Folder {
+	rules, own := rulerOf(list), wire.Folder{}
 	// A person can link the folder itself too, also by another name.
 	mine, linked := with([]string{w.Folder}, allNames(w.Folder)...), map[string]bool{}
 	for i, x := range rules.names {
@@ -183,6 +188,35 @@ func (a *App) withOwn(list []wire.Folder, w work) []wire.Folder {
 		}
 	}
 	return append(slices.DeleteFunc(slices.Clone(list), same), own)
+}
+
+// apartHow says for each account what an ordinary command directly on this computer gets
+// in a session without a linked folder, if a person chooses that account: it goes on, it
+// asks, or the account does not work there at all. A person reads it before they choose,
+// so it goes by the same rights as such a session and has none of its own.
+func (a *App) apartHow() map[string]string {
+	cfg, in, out := a.Config(), apartIn(), map[string]string{}
+	cfg.Apart = nil
+	for _, x := range cfg.Accounts {
+		cfg.Apart, out[x.ID] = append(cfg.Apart, x.ID), wire.No
+	}
+	if in == "" || len(cfg.Accounts) == 0 {
+		return out
+	}
+	w := work{Folder: filepath.Join(in, "new"), Account: cfg.Accounts[0].ID, Place: wire.Direct, Apart: true}
+	w.now = a.ownBy(cfg, cfg.Folders, w)
+	f := rights.Around(w.now, w.Folder)
+	for id := range out {
+		w.Account = id
+		switch {
+		case !f.Direct || !rights.Ever(f, id): // it stays at no
+		case a.free(w):
+			out[id] = wire.Yes
+		default:
+			out[id] = wire.Asks
+		}
+	}
+	return out
 }
 
 // staysHere reports whether something that a session works on stays away from GitHub.
