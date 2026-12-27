@@ -609,6 +609,7 @@ func (r *run) itself() {
 	}
 	r.now = turn{model: r.now.model, effort: r.now.effort, room: r.now.room}
 	r.turns, r.begun, r.began = 1, true, time.Now()
+	r.again = nil // no message belongs to this turn
 	if r.idle != nil {
 		r.idle.Stop()
 	}

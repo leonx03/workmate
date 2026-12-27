@@ -46,6 +46,7 @@ func busyAgent() {
 //
 //	leaves  it ends a while after that message began to come, and reads nothing of it
 //	waits   the same, but it ends once there is a file with .go after the name
+//	speaks  as waits, but its last line says that it begins a turn by itself
 //	reads   it reads that message, and then ends without a word
 //	deaf    it never reads anything
 func leavingAgent(in *bufio.Reader, how, file string) {
@@ -60,9 +61,12 @@ func leavingAgent(in *bufio.Reader, how, file string) {
 			time.Sleep(4 * feedTime)
 			return
 		}
-		if first && n == 1 && how == "waits" {
+		if first && n == 1 && (how == "waits" || how == "speaks") {
 			for err := error(os.ErrNotExist); err != nil; _, err = os.Stat(file + ".go") {
 				time.Sleep(10 * time.Millisecond)
+			}
+			if how == "speaks" {
+				fmt.Println(`{"type":"system","subtype":"init"}`)
 			}
 			return
 		}
@@ -81,6 +85,9 @@ func leavingAgent(in *bufio.Reader, how, file string) {
 		f.Close()
 		if first && n == 2 {
 			return
+		}
+		if how == "speaks" {
+			fmt.Println(`{"type":"system","subtype":"init"}`)
 		}
 		fmt.Println(`{"type":"result","subtype":"success"}`)
 	}
@@ -146,8 +153,16 @@ func TestAMessageThatAnAgentDidNotGet(t *testing.T) {
 // ends when leave is called. More goes to the agents as say does it.
 func halfway(t *testing.T) (h *Host, end, heard func() string, say func(string), leave func()) {
 	t.Helper()
+	h, end, heard, say, leave = afterOne(t, "waits")
+	say("two")
+	return h, end, heard, say, leave
+}
+
+// afterOne is halfway before the second message.
+func afterOne(t *testing.T, how string) (h *Host, end, heard func() string, say func(string), leave func()) {
+	t.Helper()
 	file := filepath.Join(t.TempDir(), "heard")
-	h, end = ends(t, "waits", file)
+	h, end = ends(t, how, file)
 	say = func(text string) {
 		if err := h.Send(Job{Session: "s", Message: text, Folder: os.TempDir(), Account: Account{ID: "x", Kind: wire.Claude}}, text+strings.Repeat(" long", 200<<10)); err != nil {
 			t.Errorf("%s: %v", text, err)
@@ -161,7 +176,6 @@ func halfway(t *testing.T) (h *Host, end, heard func() string, say func(string),
 	if got := end(); got != wire.Done {
 		t.Fatalf("the first message ended with %q", got)
 	}
-	say("two")
 	return h, end, heard, say, func() {
 		t.Helper()
 		if err := os.WriteFile(file+".go", nil, 0o600); err != nil {
@@ -272,6 +286,36 @@ func TestANewerMessageWaitsForTheOlder(t *testing.T) {
 		}
 	}
 	if got := heard(); got != "one two three" {
+		t.Errorf("the agents got %q", got)
+	}
+}
+
+// A new agent gets the message that an agent at rest could not take, because that just
+// ended. A last line of the old one, that it began by itself, does not send it again.
+func TestAMessageDoesNotGoOutTwice(t *testing.T) {
+	h, end, heard, say, leave := afterOne(t, "speaks")
+	r := h.get("s")
+	r.work.Lock() // that line waits here until the new agent has the message
+	leave()
+	for late := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := r.feed.to.Write([]byte("\n")); err != nil {
+			break // it is gone
+		}
+		if time.Now().After(late) {
+			r.work.Unlock()
+			t.Fatal("the agent does not end")
+		}
+	}
+	say("two")
+	if got := end(); got != wire.Done {
+		t.Errorf("the message ended with %q", got)
+	}
+	r.work.Unlock()
+	if got := end(); got != wire.Stopped+" "+wire.CutOff {
+		t.Errorf("the turn that began by itself ended with %q", got)
+	}
+	<-r.gone
+	if got := heard(); got != "one two" {
 		t.Errorf("the agents got %q", got)
 	}
 }

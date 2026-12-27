@@ -618,6 +618,7 @@ func (r *run) startLocked(t turn) error {
 	r.measure(t)
 	r.gives(t)
 	if err := r.p.begin(t); err != nil {
+		r.again = nil // who gave it gives it to a new agent
 		return err
 	}
 	r.now, r.over = t, false
