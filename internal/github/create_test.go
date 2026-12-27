@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/leonx03/workmate/internal/wire"
 )
 
 // answers stands in for GitHub, without a port: a text for each question.
@@ -134,5 +136,37 @@ func TestLookAgainForASignIn(t *testing.T) {
 	c.Again()
 	if !c.SignedIn(t.Context()) {
 		t.Error("it did not look again")
+	}
+}
+
+// GitHub can leave something out and say that beside the rest. What a merge goes by is
+// then no answer. What only shows it keeps the rest, but not that it is ready.
+func TestAnAnswerWithErrors(t *testing.T) {
+	const pull = `{"pullRequest":{"number":7,"state":"OPEN","mergeable":"MERGEABLE","commits":{"nodes":[{"commit":{"oid":"abc","statusCheckRollup":{"state":"SUCCESS"}}}]}}}`
+	for _, x := range []struct {
+		what, errors string
+		hit          bool // the first question; the second is never whole
+	}{
+		{"none", ``, false},
+		{"an empty list", `"errors":[],`, false},
+		{"about the other one", `"errors":[{"message":"no reviews","path":["r1","pullRequest"]}],`, false},
+		{"about this one", `"errors":[{"message":"no reviews","path":["r0","pullRequest","commits","nodes",0]}],`, true},
+		{"about nothing by name", `"errors":[{"message":"no reviews"}],`, true},
+	} {
+		c, _ := pretend(t, map[string]string{"POST /graphql": `200 {` + x.errors + `"data":{"r0":` + pull + `,"r1":` + pull + `}}`})
+		refs := []Ref{{Repo: "me/thing", Number: 7}, {Repo: "me/other", Number: 7}}
+		got, failed, err := c.Look(t.Context(), refs)
+		want := wire.MergeReady
+		if x.hit {
+			want = MergeUnsure
+		}
+		if err != nil || failed[0] || len(got[0]) != 1 || got[0][0].Merge != want || got[0][0].Checks != wire.ChecksPassed {
+			t.Errorf("%s: %+v %v", x.what, got, err)
+		}
+		refs[0].Whole = true
+		_, _, err = c.Look(t.Context(), refs)
+		if part := (*Partial)(nil); errors.As(err, &part) != x.hit || x.hit && part.Text != "no reviews" {
+			t.Errorf("%s, for a merge: %v", x.what, err)
+		}
 	}
 }
