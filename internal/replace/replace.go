@@ -9,7 +9,9 @@ package replace
 
 import (
 	"bufio"
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -39,7 +41,8 @@ new version does not work. Start it in a window of your own, never from a sessio
   -back "..."     the command that puts the old server back
   -server "..."   the command that reaches workmate-server, for example
                   "docker compose exec -T server workmate-server"
-  -computer NAME  this computer, if more than one is linked to the server
+  -computer NAME  the computer whose sessions have to rest, if that is not this one,
+                  or its ID if two have the same name
   -settings DIR   the settings of the app, if they are not in the usual place
   -apart          go on without this window and without questions
 
@@ -91,8 +94,9 @@ type options struct {
 	reach, renew, back []string // commands, as words
 	app, fresh         string   // full names
 	settings           string
-	moved              bool // the settings are not where the app looks by itself
-	computer           string
+	moved              bool   // the settings are not where the app looks by itself
+	computer           string // by its name or ID, if the person gave that
+	name               string // of this computer, as its app calls it
 	apart              bool
 }
 
@@ -227,9 +231,13 @@ func parse(args []string, out io.Writer) (o options, err error) {
 	if o.settings, err = filepath.Abs(o.settings); err != nil {
 		return o, err
 	}
-	if _, err := os.Stat(filepath.Join(o.settings, "config.json")); err != nil {
+	var cfg struct{ Name string }
+	if b, err := os.ReadFile(filepath.Join(o.settings, "config.json")); err != nil {
 		return o, fmt.Errorf("no app has its settings there: %w", err)
+	} else if json.Unmarshal(b, &cfg) != nil || cfg.Name == "" {
+		return o, errors.New("the settings of the app do not say what this computer is called")
 	}
+	o.name = cfg.Name
 	for _, p := range []*string{&o.app, &o.fresh} {
 		if *p == "" {
 			continue
@@ -447,16 +455,12 @@ func (e errOff) Error() string { return e.why }
 func (r *runner) ready(ctx context.Context) error {
 	for range 5 {
 		x, err := r.status(ctx)
-		if err == nil && x.Phase == wire.UpdateReady {
+		if err == nil && r.st.mine(x) && x.Phase == wire.UpdateReady {
 			r.leads = true
 			r.st.know(x)
 			return nil
 		}
-		args := []string{"prepare"}
-		if r.o.computer != "" {
-			args = append(args, r.o.computer)
-		}
-		if err := r.act(args...); err != nil {
+		if err := r.act("prepare", cmp.Or(r.st.ComputerID, r.st.Computer)); err != nil {
 			return err
 		}
 		r.leads = true
@@ -465,7 +469,9 @@ func (r *runner) ready(ctx context.Context) error {
 		case server.UpdateReadyNow: // or the app started anew meanwhile, and then once more
 		case server.UpdateOffNow:
 			why := "it was called off"
-			if x, err := r.status(ctx); err == nil && x.Why != "" {
+			if x, err := r.status(ctx); err == nil && !r.st.mine(x) {
+				why = errNotOurs.Error()
+			} else if err == nil && x.Why != "" {
 				why = x.Why
 			}
 			return errOff{why}
@@ -478,6 +484,8 @@ func (r *runner) ready(ctx context.Context) error {
 	}
 	return errOff{"the app starts anew again and again"}
 }
+
+var errNotOurs = errors.New("the update of another computer goes on there now")
 
 // wait gives the code of the end. Without a person here it only looks: then the
 // choice of what takes long is for the page, and nothing here may say to wait on.
@@ -502,13 +510,18 @@ func (r *runner) wait(ctx context.Context) int {
 			continue
 		}
 		heard = time.Now()
+		if x, err := r.status(ctx); err == nil && !r.st.mine(x) {
+			return server.UpdateOffNow // that choice is not for here
+		}
 		r.choose(ctx)
 	}
 	for heard := time.Now(); ctx.Err() == nil; pause(ctx, r.t.Look) {
 		x, err := r.status(ctx)
 		if err == nil {
 			heard = time.Now()
-			if x.Code == server.UpdateReadyNow || x.Code == server.UpdateOffNow {
+			if !r.st.mine(x) {
+				return server.UpdateOffNow
+			} else if x.Code == server.UpdateReadyNow || x.Code == server.UpdateOffNow {
 				return x.Code
 			}
 		} else if time.Since(heard) > lost {
@@ -536,7 +549,7 @@ func (r *runner) choose(ctx context.Context) {
 		case "w":
 			return
 		case "c":
-			if err := r.act("cancel"); err != nil {
+			if err := r.callOff(); err != nil {
 				r.say("That did not work: %v", err)
 			}
 			return
@@ -651,7 +664,17 @@ func (r *runner) halfway(err error) int {
 
 // letGo lets the sessions go on in the app that runs.
 func (r *runner) letGo() {
-	r.until(r.t.Answer, func() bool { return !errors.Is(r.act("cancel"), errSilent) })
+	r.until(r.t.Answer, func() bool { return !errors.Is(r.callOff(), errSilent) })
+}
+
+// callOff ends the update of this computer, and never that of another one.
+func (r *runner) callOff() error {
+	if x, err := r.status(context.Background()); err != nil {
+		return err
+	} else if !r.st.mine(x) {
+		return nil
+	}
+	return r.act("cancel")
 }
 
 // begin looks whether all is there, and lays the new app and a copy of the old one
@@ -665,6 +688,9 @@ func (r *runner) begin(ctx context.Context) error {
 		return fmt.Errorf("%w to the command of -server", err)
 	}
 	r.st.OldServer = x.Server
+	if err := r.whose(x); err != nil {
+		return err
+	}
 	if r.o.app == "" {
 		return r.save()
 	}
@@ -684,6 +710,33 @@ func (r *runner) begin(ctx context.Context) error {
 		return err
 	}
 	return r.save()
+}
+
+// whose finds out which computer it is about. That is this one, by the name in the
+// settings of its app: another one can be on the same server, with sessions and an
+// update of its own. Only where no app is replaced a person can name another one.
+func (r *runner) whose(x server.UpdateState) error {
+	var all []server.UpdateApp
+	for _, a := range x.Apps {
+		if want := cmp.Or(r.o.computer, r.o.name); a.Name == want || a.ID != "" && a.ID == want {
+			all = append(all, a)
+		}
+	}
+	if r.o.app != "" && r.o.computer != "" && r.o.computer != r.o.name && !slices.ContainsFunc(all, func(a server.UpdateApp) bool { return a.Name == r.o.name }) {
+		return fmt.Errorf("the app is replaced on this computer, which is called %q, and -computer names another one", r.o.name)
+	}
+	switch len(all) {
+	case 0:
+		return fmt.Errorf("no app of the computer %q is linked to that server now", cmp.Or(r.o.computer, r.o.name))
+	case 1:
+		r.st.Computer, r.st.ComputerID = all[0].Name, all[0].ID
+		return nil
+	}
+	ids := []string{}
+	for _, a := range all {
+		ids = append(ids, a.ID)
+	}
+	return fmt.Errorf("more than one computer is called %q; give the ID of this one with -computer: %s", all[0].Name, strings.Join(ids, ", "))
 }
 
 // renewed carries out a command for the server, and waits until the server that is
@@ -708,7 +761,7 @@ func (r *runner) renewed(command []string, links bool) error {
 	for began := time.Now(); ; pause(context.Background(), r.t.Look) {
 		x, err := r.status(context.Background())
 		if err == nil {
-			if heard = true; x.Linked || !links {
+			if heard = true; !links || slices.ContainsFunc(x.Apps, r.st.ours) {
 				r.st.NewServer = x.Server
 				return nil
 			}
@@ -743,10 +796,13 @@ func (r *runner) renewApp() error {
 // sessions are at work.
 func (r *runner) closeApp() error {
 	rests := func() error {
-		if x, err := r.status(context.Background()); err == nil && x.Phase != wire.UpdateReady {
+		if x, err := r.status(context.Background()); err == nil && !(r.st.mine(x) && x.Phase == wire.UpdateReady) {
 			return errOff{"the sessions are at work again, so the old app was left alone"}
 		}
 		return nil
+	}
+	if err := rests(); err != nil {
+		return err
 	}
 	if err := r.act("quit"); err != nil { // an older server does not know it
 		if err := rests(); err != nil {
@@ -810,10 +866,11 @@ func (r *runner) start() (gone chan struct{}, err error) {
 }
 
 // linkedAnew reports whether another start of the app than before is linked. The
-// server ends the update at that moment.
+// server ends the update at that moment, and that of another computer can begin.
 func (r *runner) linkedAnew(x server.UpdateState) bool {
-	return (x.Phase == wire.UpdateDone || x.Phase == wire.UpdateOff) && slices.ContainsFunc(x.Apps, func(a server.UpdateApp) bool {
-		return a.Name == r.st.Computer && a.Run != "" && !slices.Contains(r.st.Runs, a.Run)
+	over := x.Phase == wire.UpdateDone || x.Phase == wire.UpdateOff || !r.st.mine(x)
+	return over && slices.ContainsFunc(x.Apps, func(a server.UpdateApp) bool {
+		return r.st.ours(a) && a.Run != "" && !slices.Contains(r.st.Runs, a.Run)
 	})
 }
 
@@ -945,7 +1002,7 @@ func (r *runner) goBack(why string) int {
 // never ends it before anything was replaced.
 func (r *runner) never(ctx context.Context, err error) int {
 	if r.leads {
-		r.act("cancel")
+		r.callOff()
 	}
 	code := exitCannot
 	if off := (errOff{}); errors.As(err, &off) || ctx.Err() != nil {

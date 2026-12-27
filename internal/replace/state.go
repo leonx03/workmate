@@ -39,12 +39,13 @@ type state struct {
 	OldServer string `json:"oldServer,omitempty"`
 	NewServer string `json:"newServer,omitempty"`
 
-	Alone    bool     `json:"alone,omitempty"`    // the app is its own server
-	Place    string   `json:"place,omitempty"`    // of the app
-	OldSum   string   `json:"oldSum,omitempty"`   // of its file
-	NewSum   string   `json:"newSum,omitempty"`   // of the one that comes there
-	Computer string   `json:"computer,omitempty"` // as the server calls it
-	Runs     []string `json:"runs,omitempty"`     // the starts of apps from before the new one
+	Alone      bool     `json:"alone,omitempty"`      // the app is its own server
+	Place      string   `json:"place,omitempty"`      // of the app
+	OldSum     string   `json:"oldSum,omitempty"`     // of its file
+	NewSum     string   `json:"newSum,omitempty"`     // of the one that comes there
+	Computer   string   `json:"computer,omitempty"`   // as the server calls it
+	ComputerID string   `json:"computerID,omitempty"` // if the server says so
+	Runs       []string `json:"runs,omitempty"`       // the starts of apps from before the new one
 
 	// Of the settings that can be put back, by name: as the old app left them, and as
 	// the new one did. Failed is only there once it is sure that they may go back.
@@ -127,18 +128,32 @@ func (r *runner) save() error {
 	return err
 }
 
-// know keeps which computer it is about, and which apps were there before.
+// mine reports whether an update is that of the computer that it is about. An older
+// server gives only the name.
+func (s *state) mine(x server.UpdateState) bool {
+	return x.Computer == s.Computer && (x.ComputerID == "" || s.ComputerID == "" || x.ComputerID == s.ComputerID)
+}
+
+// ours reports the same of an app that is linked.
+func (s *state) ours(a server.UpdateApp) bool {
+	return a.Name == s.Computer && (a.ID == "" || s.ComputerID == "" || a.ID == s.ComputerID)
+}
+
+// know keeps which starts of its app were there before.
 func (s *state) know(x server.UpdateState) {
-	if s.Computer == "" {
-		s.Computer = x.Computer
-	}
 	for _, a := range x.Apps {
-		if a.Name == s.Computer && s.OldApp == "" {
+		if !s.ours(a) {
+			continue
+		}
+		if s.OldApp == "" {
 			s.OldApp = a.Version
 		}
 		if a.Run != "" && !slices.Contains(s.Runs, a.Run) {
 			s.Runs = append(s.Runs, a.Run)
 		}
+	}
+	if !s.mine(x) {
+		return
 	}
 	if x.Run != "" && !slices.Contains(s.Runs, x.Run) {
 		s.Runs = append(s.Runs, x.Run)
@@ -147,7 +162,7 @@ func (s *state) know(x server.UpdateState) {
 
 func (s *state) learn(x server.UpdateState) {
 	for _, a := range x.Apps {
-		if a.Name == s.Computer && !slices.Contains(s.Runs, a.Run) {
+		if s.ours(a) && !slices.Contains(s.Runs, a.Run) {
 			s.NewApp = a.Version
 		}
 	}
@@ -353,11 +368,11 @@ func (r *runner) history() int64 {
 func (r *runner) neverLinked() bool {
 	if !r.alone() {
 		x, err := r.status(context.Background())
-		return err == nil && x.Phase == wire.UpdateReady
+		return err == nil && r.st.mine(x) && x.Phase == wire.UpdateReady
 	}
-	var x struct{ Phase string }
+	var x struct{ Phase, Computer string }
 	b, err := os.ReadFile(filepath.Join(r.dir, "server", "update.json"))
-	return err == nil && json.Unmarshal(b, &x) == nil && x.Phase == wire.UpdateReady
+	return err == nil && json.Unmarshal(b, &x) == nil && x.Computer == r.st.ComputerID && x.Phase == wire.UpdateReady
 }
 
 // oldApp puts the old app back, and the settings if they may.

@@ -95,6 +95,10 @@ func TestAsksTheAppToCloseOnlyWhenReady(t *testing.T) {
 	if got := until(t, r, wire.PauseQuit); got.ID != p.ID {
 		t.Errorf("another update: %+v", got)
 	}
+	// Whoever asks can tell two computers apart, also with one name.
+	if s := n.srv.UpdateState(false); s.ComputerID == "" || s.ComputerID != x.Computer || len(s.Apps) != 1 || s.Apps[0].ID != x.Computer {
+		t.Errorf("%+v", s)
+	}
 	x.Run = "r0"
 	n.sets(x)
 	if err := n.srv.QuitApp(); err != ErrNoComputer {

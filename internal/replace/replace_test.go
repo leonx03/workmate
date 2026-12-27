@@ -101,7 +101,16 @@ type fake struct {
 	Phase, Run, Version string
 	Silent, Far         bool // it does not answer; no app can link to it
 	Asked               []string
+
+	Whose  string   // by ID, the computer that the update is about
+	Others []string // more computers that are linked, by ID: the name is before the point
+	Next   string   // whose update begins as soon as this one is over
 }
+
+// here is the ID of the computer with the app of the test. Its name is "pc".
+const here = "pc.1"
+
+func nameOf(id string) string { name, _, _ := strings.Cut(id, "."); return name }
 
 func (f *fake) read(dir string) {
 	b, _ := os.ReadFile(filepath.Join(dir, "server.json"))
@@ -147,21 +156,40 @@ func reaches(dir string, args []string) int {
 	if f.Far {
 		run = ""
 	}
-	if f.Phase == wire.UpdateReady && run != "" && run != f.Run {
-		f.Phase = wire.UpdateDone
+	if f.Whose == "" {
+		f.Whose = here
+	}
+	if f.Phase == wire.UpdateReady && f.Whose == here && run != "" && run != f.Run {
+		if f.Phase = wire.UpdateDone; f.Next != "" {
+			f.Phase, f.Whose, f.Run = wire.UpdateReady, f.Next, "run of "+f.Next
+		}
 	}
 	defer func() { f.write(dir) }()
-	x := server.UpdateState{Computer: "pc", Linked: run != "", Server: f.Version, Apps: []server.UpdateApp{}}
+	x := server.UpdateState{Computer: nameOf(f.Whose), ComputerID: f.Whose, Run: f.Run, Linked: run != "" || f.Whose != here, Server: f.Version, Apps: []server.UpdateApp{}}
+	for _, id := range f.Others {
+		x.Apps = append(x.Apps, server.UpdateApp{Name: nameOf(id), ID: id, Run: "run of " + id, Version: "old", Pauses: true})
+	}
 	if run != "" {
-		x.Apps = append(x.Apps, server.UpdateApp{Name: "pc", Run: run, Version: strings.Split(run, "-")[0], Pauses: true})
+		x.Apps = append(x.Apps, server.UpdateApp{Name: "pc", ID: here, Run: run, Version: strings.Split(run, "-")[0], Pauses: true})
 	}
 	switch args[1] {
 	case "prepare":
-		if run == "" {
+		on := slices.Clone(x.Apps)
+		if len(args) > 2 {
+			on = slices.DeleteFunc(on, func(a server.UpdateApp) bool { return a.Name != args[2] && a.ID != args[2] })
+		}
+		switch active := f.Phase == wire.UpdateReady || f.Phase == wire.UpdateGathering; {
+		case len(on) == 0:
 			fmt.Println("no such computer is linked now")
 			return 2
+		case len(on) > 1:
+			fmt.Println("more than one computer is linked; say which one")
+			return 2
+		case active && f.Whose != on[0].ID:
+			fmt.Println("an update of another computer goes on; call that off first")
+			return 2
 		}
-		f.Phase, f.Run = wire.UpdateReady, run
+		f.Phase, f.Whose, f.Run = wire.UpdateReady, on[0].ID, on[0].Run
 		if is(dir, "choose") {
 			f.Phase = wire.UpdateGathering
 		}
@@ -196,6 +224,10 @@ func reaches(dir string, args []string) int {
 		f.Phase = wire.UpdateReady
 		return 0
 	case "quit":
+		if f.Whose != here { // the app there closes, and nobody starts it again
+			f.Others = slices.DeleteFunc(f.Others, func(id string) bool { return id == f.Whose })
+			return 0
+		}
 		if is(dir, "deaf") {
 			return 2
 		}
@@ -229,7 +261,7 @@ func standIn(role string) int {
 	os.Remove(filepath.Join(far, "quit"))
 	if role != "old" && role != "new" {
 		// It wrote something before it failed: its settings, and what sessions did.
-		os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"name":"changed"}`), 0o600)
+		os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"name":"pc","home":"server","made":"changed"}`), 0o600)
 		for _, name := range newer {
 			f, err := os.OpenFile(filepath.Join(dir, name), os.O_APPEND|os.O_WRONLY, 0o600)
 			if err != nil {
@@ -301,7 +333,7 @@ func newPlace(t *testing.T, fresh string) *place {
 	p.app, p.fresh = filepath.Join(dir, "my apps", "work mate.exe"), filepath.Join(dir, "a build", "work mate.exe")
 	stand(t, p.app, "old")
 	stand(t, p.fresh, fresh)
-	p.put("config.json", `{"name":"mine","home":"server"}`)
+	p.put("config.json", `{"name":"pc","home":"server","made":"mine"}`)
 	p.put("vpn.conf", "a key")
 	p.put("setup.jsonl", "{}\n")
 	for _, name := range newer {
@@ -458,7 +490,7 @@ func TestReplacesAppAndServer(t *testing.T) {
 	if s := p.state(); s.App != partNew || s.Server != partNew || s.OldApp != "old" || s.NewApp != "new" || s.OldServer != "old" || s.NewServer != "newer" {
 		t.Errorf("%+v", s)
 	}
-	if roleOf(p.app+keptExt) != "old" || p.has("config.json") != `{"name":"mine","home":"server"}` {
+	if roleOf(p.app+keptExt) != "old" || p.has("config.json") != `{"name":"pc","home":"server","made":"mine"}` {
 		t.Error("the old app or the settings are not there")
 	}
 	// Once more with the same app: only the server is replaced then.
@@ -700,6 +732,7 @@ func TestApart(t *testing.T) {
 func TestWhatItRefuses(t *testing.T) {
 	t.Parallel()
 	p := newPlace(t, "new")
+	p.open()
 	secret := "hunter2"
 	for says, args := range map[string][]string{
 		"belong together":     {"-app", p.app},
@@ -730,7 +763,6 @@ func TestWhatItRefuses(t *testing.T) {
 		t.Error("it began")
 	}
 	// Commands do not come into what it leaves behind.
-	p.open()
 	args := append(p.appArgs(), "-replace", p.quoted(p.self, "renew", p.at, "fails")+" "+secret, "-back", p.quoted(p.self, "renew", p.at, "old"))
 	if out := p.update(exitBack, args...); strings.Contains(out+p.has("replace.json"), secret) {
 		t.Errorf("%s %s", out, p.has("replace.json"))
@@ -840,5 +872,128 @@ func TestItsOwnFilesAreNoVersion(t *testing.T) {
 	}
 	if _, err := copyFile(p.fresh, p.fresh, 0o700); err == nil || roleOf(p.fresh) != "new" {
 		t.Errorf("%v, and it is %q", err, roleOf(p.fresh))
+	}
+}
+
+// beside puts more computers on the server.
+func (p *place) beside(f func(*fake), ids ...string) {
+	x := p.server()
+	x.Others = ids
+	if f != nil {
+		f(&x)
+	}
+	x.write(p.at)
+}
+
+// Another computer on the same server has sessions and an update of its own.
+func TestTwoComputers(t *testing.T) {
+	theirs := func(f *fake) { f.Phase, f.Whose, f.Run = wire.UpdateReady, "there.1", "run of there.1" }
+	untouched := func(t *testing.T, p *place, phase string) {
+		t.Helper()
+		f := p.server()
+		if !slices.Contains(f.Others, "there.1") || phase != "" && (f.Whose != "there.1" || f.Phase != phase) || phase == "" && f.Whose == "there.1" {
+			t.Errorf("the other computer was touched: %+v", f)
+		}
+		if roleOf(p.app) != "old" {
+			t.Errorf("the app is %q", roleOf(p.app))
+		}
+	}
+	t.Run("the other one is being updated", func(t *testing.T) {
+		t.Parallel()
+		for _, more := range [][]string{nil, {"-computer", "pc"}} {
+			p := newPlace(t, "new")
+			p.open()
+			was := linked(p.at)
+			p.beside(theirs, "there.1")
+			for _, args := range [][]string{p.appArgs(), p.serverArgs("newer"), append(p.appArgs(), p.serverArgs("newer")...)} {
+				if out := p.update(exitCannot, append(args, more...)...); !strings.Contains(out, "another computer") {
+					t.Error(out)
+				}
+				untouched(t, p, wire.UpdateReady)
+				if linked(p.at) != was || p.server().Version != "old" {
+					t.Error("it replaced something, with its sessions at work")
+				}
+			}
+		}
+	})
+	t.Run("the app here does not run", func(t *testing.T) {
+		t.Parallel()
+		p := newPlace(t, "new")
+		p.beside(nil, "there.1")
+		p.update(exitCannot, p.appArgs()...)
+		untouched(t, p, "")
+	})
+	t.Run("the name of the other one", func(t *testing.T) {
+		t.Parallel()
+		p := newPlace(t, "new")
+		p.open()
+		p.beside(nil, "there.1")
+		for _, name := range []string{"there", "there.1"} {
+			if out := p.update(exitCannot, append(p.appArgs(), "-computer", name)...); !strings.Contains(out, "this computer") {
+				t.Error(out)
+			}
+			untouched(t, p, "")
+		}
+	})
+	t.Run("both at rest", func(t *testing.T) {
+		t.Parallel()
+		p := newPlace(t, "new")
+		p.open()
+		p.beside(nil, "there.1")
+		p.update(exitDone, append(p.appArgs(), p.serverArgs("newer")...)...)
+		p.check("new", outcomeNew)
+		if f := p.server(); len(f.Others) != 1 || f.Whose != here {
+			t.Errorf("%+v", f)
+		}
+	})
+	t.Run("the other one is next", func(t *testing.T) {
+		t.Parallel()
+		p := newPlace(t, "new")
+		p.open()
+		p.beside(func(f *fake) { f.Next = "there.1" }, "there.1")
+		p.update(exitDone, p.appArgs()...)
+		if f := p.server(); roleOf(p.app) != "new" || p.state().Outcome != outcomeNew || f.Whose != "there.1" || f.Phase != wire.UpdateReady || len(f.Others) != 1 {
+			t.Errorf("%q %+v %+v", roleOf(p.app), p.state(), f)
+		}
+	})
+	t.Run("one name for both", func(t *testing.T) {
+		t.Parallel()
+		p := newPlace(t, "new")
+		p.open()
+		p.beside(nil, "pc.2")
+		if out := p.update(exitCannot, p.appArgs()...); !strings.Contains(out, here) || !strings.Contains(out, "pc.2") {
+			t.Error(out)
+		}
+		p.update(exitDone, append(p.appArgs(), "-computer", here)...)
+		p.check("new", outcomeNew)
+		if f := p.server(); len(f.Others) != 1 {
+			t.Errorf("%+v", f)
+		}
+	})
+}
+
+// What counts is the update of this computer, also for whether the settings go back.
+func TestOnlyItsOwnUpdateCounts(t *testing.T) {
+	t.Parallel()
+	x := server.UpdateState{Phase: wire.UpdateReady, Server: "x", Computer: "pc", ComputerID: "pc.2"}
+	r := &runner{t: quick, dir: t.TempDir(), out: io.Discard, st: state{Computer: "pc", ComputerID: here}}
+	r.o.reach = []string{"x"}
+	asked := []string{}
+	r.ask = func(_ context.Context, out io.Writer, args ...string) int {
+		asked = append(asked, args[0])
+		json.NewEncoder(out).Encode(x)
+		return 0
+	}
+	if r.neverLinked() || r.closeApp() == nil {
+		t.Error("the update of another computer counts")
+	}
+	if r.letGo(); slices.Contains(asked, "cancel") || slices.Contains(asked, "quit") {
+		t.Errorf("asked %q", asked)
+	}
+	if x.ComputerID = here; !r.neverLinked() {
+		t.Error("its own does not count")
+	}
+	if r.letGo(); !slices.Contains(asked, "cancel") {
+		t.Errorf("asked %q", asked)
 	}
 }

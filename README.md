@@ -85,7 +85,7 @@ Do this in a window of your own on the computer with the app, never from a sessi
    - **Only the app:** leave out `-replace` and `-back`.
    - **Only the server:** leave out `-app` and `-new`.
    - **The app is its own server:** give only `-app` and `-new`.
-   - **More than one computer:** add `-computer` with the name of this one.
+   - **More than one computer:** nothing to add. Only the sessions of this one come to rest, and an update of another one is left alone. Only if two have the same name it asks for `-computer` with the ID, and shows both.
 5. **Wait.** It says what it waits for. If something takes very long, it asks you to choose. With `-apart` it goes on without the window, and you choose on the page of Workmate.
 6. **Look how it went**: in the window, or in `replace.json` in the settings, `%AppData%\workmate` on Windows and `~/.config/workmate` on Linux. `outcome` is `replaced`, `back` (the old version is there again, and `why` says the reason), `server` (only the server is new) or `nothing`.
 

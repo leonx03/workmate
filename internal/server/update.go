@@ -330,18 +330,19 @@ func (u *updates) see() {
 
 // UpdateState is what a script and a person see of an update.
 type UpdateState struct {
-	Phase    string       `json:"phase"` // of the last update; empty if there was none
-	Code     int          `json:"code"`  // UpdateReadyNow and the others
-	Computer string       `json:"computer,omitempty"`
-	Run      string       `json:"run,omitempty"` // the start of the app that it is about
-	Linked   bool         `json:"linked"`
-	Since    int64        `json:"since,omitempty"`
-	Why      string       `json:"why,omitempty"`
-	Tries    int          `json:"tries,omitempty"`
-	Steps    []UpdateStep `json:"steps"`
-	Went     []UpdateWent `json:"went,omitempty"`
-	Apps     []UpdateApp  `json:"apps"`
-	Server   string       `json:"server"` // its version
+	Phase      string       `json:"phase"` // of the last update; empty if there was none
+	Code       int          `json:"code"`  // UpdateReadyNow and the others
+	Computer   string       `json:"computer,omitempty"`
+	ComputerID string       `json:"computerID,omitempty"` // two can have the same name
+	Run        string       `json:"run,omitempty"`        // the start of the app that it is about
+	Linked     bool         `json:"linked"`
+	Since      int64        `json:"since,omitempty"`
+	Why        string       `json:"why,omitempty"`
+	Tries      int          `json:"tries,omitempty"`
+	Steps      []UpdateStep `json:"steps"`
+	Went       []UpdateWent `json:"went,omitempty"`
+	Apps       []UpdateApp  `json:"apps"`
+	Server     string       `json:"server"` // its version
 }
 
 // hearsOn reports whether a wish to wait on is an answer to something.
@@ -371,6 +372,7 @@ type UpdateWent struct {
 // UpdateApp is one linked app.
 type UpdateApp struct {
 	Name    string `json:"name"`
+	ID      string `json:"id,omitempty"`
 	Version string `json:"version"`
 	Run     string `json:"run"`
 	Pauses  bool   `json:"pauses"` // it can be updated like this
@@ -395,7 +397,7 @@ func (s *Server) UpdateState(on bool) UpdateState {
 		s.waitOn(u.get().ID)
 	}
 	x, now := u.get(), time.Now()
-	out := UpdateState{Phase: x.Phase, Run: x.Run, Code: UpdateWaits, Since: x.Since, Why: x.Why, Tries: x.Tries, Steps: []UpdateStep{}, Apps: []UpdateApp{}, Server: Version()}
+	out := UpdateState{Phase: x.Phase, Run: x.Run, ComputerID: x.Computer, Code: UpdateWaits, Since: x.Since, Why: x.Why, Tries: x.Tries, Steps: []UpdateStep{}, Apps: []UpdateApp{}, Server: Version()}
 	look := x.choose(now, u.times)
 	away := s.awayFor(x, now)
 	switch {
@@ -435,7 +437,7 @@ func (s *Server) UpdateState(on bool) UpdateState {
 			out.Computer, out.Linked = d.Name, l != nil
 		}
 		if l != nil {
-			out.Apps = append(out.Apps, UpdateApp{d.Name, l.hello.Version, l.hello.Run, l.hello.Pauses})
+			out.Apps = append(out.Apps, UpdateApp{d.Name, d.ID, l.hello.Version, l.hello.Run, l.hello.Pauses})
 		}
 	}
 	out.Went = s.howWent(x, list, title)
