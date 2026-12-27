@@ -135,8 +135,11 @@ const here = "pc.1"
 
 func nameOf(id string) string { name, _, _ := strings.Cut(id, "."); return name }
 
+// read tries again, because on Windows it fails for a moment while somebody puts a new
+// file there. Else the server would be one without a version, which is no answer.
 func (f *fake) read(dir string) {
-	b, _ := os.ReadFile(filepath.Join(dir, "server.json"))
+	var b []byte
+	patient(time.Second, func() (err error) { b, err = os.ReadFile(filepath.Join(dir, "server.json")); return err })
 	json.Unmarshal(b, f)
 }
 
@@ -180,7 +183,7 @@ func reaches(dir string, args []string) int {
 	}
 	f.Asked = append(f.Asked, args[1])
 	run := linked(dir)
-	if f.Far {
+	if f.Far || os.Remove(filepath.Join(dir, "away")) == nil { // away is for one answer only
 		run = ""
 	}
 	if f.Whose == "" {
@@ -1267,10 +1270,13 @@ func TestNothingIsPutReadyThatCannotBegin(t *testing.T) {
 		puts(exitCannot, "-computer names another one", append(slices.Clone(reach), "-computer", "laptop")...)
 		puts(exitDone, "is ready", reach...)
 	}
-	// An app that is away for a moment is waited for.
-	change(func(x *fake) { x.Far = true })
-	time.AfterFunc(300*time.Millisecond, func() { change(func(x *fake) { x.Far = false }) })
+	// An app that is away for a moment is waited for. The server itself knows when that is
+	// over: it writes its file at each answer, so a change of the test then can get lost.
+	os.WriteFile(filepath.Join(p.at, "away"), nil, 0o600)
 	puts(exitDone, "is ready", reach...)
+	if is(p.at, "away") {
+		t.Error("nobody asked while it was away")
+	}
 	// With the app and the server that are there already nothing is left to do, and what
 	// was put ready before is older. With another server there still is.
 	b, _ := os.ReadFile(p.app)
@@ -1284,6 +1290,55 @@ func TestNothingIsPutReadyThatCannotBegin(t *testing.T) {
 	}
 	if f := p.server(); slices.Contains(f.Asked, "prepare") || p.has("replace.json") != "" {
 		t.Errorf("it began: %+v", f)
+	}
+}
+
+// A server that needs longer for one answer than an app may be away still gets a second
+// question. One that stays away has an end.
+func TestASlowServerAndAnAppThatIsAway(t *testing.T) {
+	t.Parallel()
+	for _, back := range []bool{true, false} {
+		asked := 0
+		r := &runner{o: options{name: "pc"}, t: times{Look: time.Millisecond, Ask: time.Minute, Relink: 20 * time.Millisecond}, out: io.Discard}
+		r.ask = func(_ context.Context, out io.Writer, _ ...string) int {
+			time.Sleep(2 * r.t.Relink)
+			x := server.UpdateState{Server: "old"}
+			if asked++; back && asked > 1 {
+				x.Apps = []server.UpdateApp{{Name: "pc", ID: here}}
+			}
+			json.NewEncoder(out).Encode(x)
+			return 0
+		}
+		if err := r.knowsSoon(t.Context()); (err == nil) != back || !back && !errors.Is(err, errNotLinked) || asked != 2 {
+			t.Errorf("back %v: %v after %d questions", back, err, asked)
+		}
+	}
+}
+
+// Who reads the stand-in for the server while another one writes it, gets all of it.
+func TestTheStandInIsReadWhole(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	fake{Version: "old"}.write(dir)
+	done := make(chan bool)
+	go func() {
+		for range 300 {
+			fake{Version: "old"}.write(dir)
+		}
+		close(done)
+	}()
+	for n := 1; ; n++ {
+		select {
+		case <-done:
+			return
+		default:
+		}
+		var f fake
+		if f.read(dir); f.Version != "old" {
+			t.Errorf("read %d gives %+v", n, f)
+			<-done
+			return
+		}
 	}
 }
 
