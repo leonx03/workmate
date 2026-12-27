@@ -53,6 +53,7 @@ type work struct {
 	Active   int64     `json:"active,omitempty"`   // Unix milliseconds
 	Added    []string  `json:"addedIDs,omitempty"` // of the files that people added; each names a folder
 
+	Role   string            `json:"role,omitempty"` // of a session that leads others
 	Model  string            `json:"model,omitempty"`
 	Seen   map[string]string `json:"seen,omitempty"`   // files of such a folder that somebody else changed, as a hash
 	Told   map[string]string `json:"told,omitempty"`   // the notes that the conversation of each account has, as a hash
@@ -286,7 +287,7 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 			if w.Account != c.Account || w.Real != real {
 				w.Out, w.Wide = "", ""
 			}
-			w.Folder, w.Account, w.Place, w.Model, w.Real = c.Folder, c.Account, c.Place, c.Model, real
+			w.Folder, w.Account, w.Place, w.Model, w.Real, w.Role = c.Folder, c.Account, c.Place, c.Model, real, c.Role
 		}
 		a.held.changes(c.Session, job.Message, turn)
 		then := func() work { // the session as it is in the turn of this message

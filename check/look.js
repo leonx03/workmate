@@ -1144,6 +1144,10 @@ const states = {
     await says(p, '#log', 'May I use Write?'); if (await p.locator('#log .ask').count() !== 1 || (await p.locator('#log').innerText()).includes('Approved')) throw new Error('the answered question of a subagent stays in the conversation');
     await p.evaluate(() => go('s/s3/b1')); await p.locator('#log .ask').waitFor();
   }},
+  // An update keeps a question open here too, and closes the others.
+  'subagent-parked-asks': {...atB1({state: 'asking', parked: true, now: ended('', sub('b1', helpers[0].name, 'stopped', 4, 60))}, ['ask', {id: 'gone', parent: 'b1', tool: 'Bash', text: 'npm run old', detail: 'npm run old'}], ['ask', {id: 'q8', parent: 'b1', tool: 'Bash', text: 'npm test', detail: 'npm test'}], ['stopped', {cut: 'update', text: 'Workmate is being updated', asks: ['q8']}]), act: async p => {
+    await says(p, '#log', 'May I use Bash?', 'npm test'); if (await p.locator('#log .ask').count() !== 1) throw new Error('not one question is open');
+  }},
   // Its turn is over and the next one runs, so all that is known comes from the steps.
   'subagent-done': {...atB1({now: doing(1, 'Read', 'next.js', 5)}, ['result', {id: 'b1', ok: true, text: report, at: NOW - MIN}], ['done', {ms: 9000}], ['user', {text: 'And the next page'}]), both: true, act: async p => {
     await says(p, 'main', 'Read the tests of the order button done 3m', 'The others are fine. I changed nothing.'); if (await p.locator('.spin').count()) throw new Error('a step still turns');
