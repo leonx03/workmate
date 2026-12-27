@@ -11,6 +11,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,7 +22,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // test is one test of one package.
@@ -117,9 +117,10 @@ func pick(all []test, part, of int) (mine []test) {
 }
 
 // follow reads go test -json, and shows what go test shows without it: a line
-// for each package, and all of a test that failed. It gives the tests that ran.
+// for each package, and all of a test that failed. After that it names all that
+// ran, the slowest first; GitHub folds that. It gives the tests that ran.
 func follow(r io.Reader, w io.Writer) (ran []test, err error) {
-	said, took := map[test]*bytes.Buffer{}, map[test]float64{}
+	said, took, how := map[test]*bytes.Buffer{}, map[test]float64{}, map[test]string{}
 	in := bufio.NewReader(r)
 	for {
 		line, err := in.ReadBytes('\n')
@@ -148,7 +149,7 @@ func follow(r io.Reader, w io.Writer) (ran []test, err error) {
 			said[t].WriteString(ev.Output)
 		case "pass", "skip", "fail":
 			if name != "" && !sub {
-				ran, took[t] = append(ran, t), ev.Elapsed
+				ran, took[t], how[t] = append(ran, t), ev.Elapsed, ev.Action
 			}
 			if ev.Action == "fail" && !sub {
 				for x, text := range said { // of a package: also what had no end
@@ -169,11 +170,12 @@ func follow(r io.Reader, w io.Writer) (ran []test, err error) {
 		}
 	}
 	slow := slices.Clone(ran)
-	slices.SortFunc(slow, func(a, b test) int { return int(1000 * (took[b] - took[a])) })
-	fmt.Fprintln(w, "the slowest:")
-	for _, t := range slow[:min(10, len(slow))] {
-		fmt.Fprintf(w, "%8v  %v\n", time.Duration(took[t]*float64(time.Second)).Round(10*time.Millisecond), t)
+	slices.SortStableFunc(slow, func(a, b test) int { return cmp.Compare(took[b], took[a]) })
+	fmt.Fprintln(w, "::group::What ran, the slowest first")
+	for _, t := range slow {
+		fmt.Fprintf(w, "%s %7.2fs %v\n", how[t], took[t], t)
 	}
+	fmt.Fprintln(w, "::endgroup::")
 	return ran, nil
 }
 

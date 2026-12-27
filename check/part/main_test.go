@@ -81,7 +81,7 @@ not JSON
 	if err != nil || fmt.Sprint(ran) != "[p TestGood p TestBad]" {
 		t.Errorf("%v %v", ran, err)
 	}
-	for _, want := range []string{"what went wrong\n", "panic: test timed out\n", "FAIL\tp\t3s\n", "does not compile\n", "not JSON\n", "2s  p TestBad\n"} {
+	for _, want := range []string{"what went wrong\n", "panic: test timed out\n", "FAIL\tp\t3s\n", "does not compile\n", "not JSON\n", "fail    2.00s p TestBad\npass    1.00s p TestGood\n"} {
 		if strings.Count(out.String(), want) != 1 {
 			t.Errorf("not once: %q in\n%s", want, &out)
 		}
