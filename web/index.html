@@ -315,8 +315,9 @@ const GROUPS = [['human', 'Waiting for human'], ['ci', 'Waiting for CI'], ['agen
 const hushed = s => s.state === 'running' && s.need?.since;
 const atWork = s => (s.state === 'running' || s.state === 'asking') && computer(s.computer).online;
 function group(s) {
-  // What works or asks something is never out of sight.
-  if ((s.archived || astray(s)) && !atWork(s)) return 'archived';
+  // What works or asks something is never out of sight. A thread has its place with
+  // the one that leads it, so also when its folder is not linked any more.
+  if (!atWork(s) && (s.archived || astray(s) && !led(s))) return 'archived';
   if (s.state === 'asking' || s.state === 'failed' || hushed(s)) return 'human';
   if (s.state === 'running') return s.queued || s.parked || !computer(s.computer).online ? 'agent' : 'busy';
   const open = prs(s).filter(p => p.state !== 'merged' && p.state !== 'closed');
@@ -1957,7 +1958,7 @@ function putAway(id) {
     await call('DELETE', `/api/sessions/${id}`); box.close(); if (ses?.id === id) { ses = null; go('', true) }
   }, remove)}, 'Delete');
   box.append(el('h2', {}, s.title), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { box.close(); go('d/' + id) }}, 'Diagnostics')), busy ? el('p', {}, s.parked ? 'This session goes on after the update. Stop it first.' : 'This session is still at work. Stop it first.') : '',
-    loose ? el('p', {}, `${base(s.folder)} is not linked on ${c.name} any more. Link it again, and this session is back in its place.`) : '',
+    loose ? el('p', {}, `${base(s.folder)} is not linked on ${c.name} any more. ${led(s) ? 'Link it again to go on there.' : 'Link it again, and this session is back in its place.'}`) : '',
     el('p', {class: 'dim sm'}, away ? 'Taking it back puts it in the list again. A new message does that too.' : 'Archive puts it away. Everything stays, and you can take it back.'),
     el('p', {class: 'dim sm'}, 'Delete cannot be undone. ' + (me.mayApprove ? files : 'It only works on a phone, because an agent on this computer could otherwise wipe out what it did.')),
     el('div', {class: 'ops'}, archive, remove), el('button', {class: 'b shut', onclick: () => box.close()}, 'Close'));

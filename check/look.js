@@ -1457,6 +1457,18 @@ const states = {
   'pieces-all-archived': {at: 's/s0', width: 1440, data: crew('s6'), talk: crewTalk, act: async p => {
     if (!await p.locator('#crew').isVisible()) await p.getByRole('button', {name: 'Who works', exact: true}).click(); await says(p, '#crew', 'All its threads are archived.'); if (await p.locator('#threads').getByText('Try another font').count()) throw new Error('an archived thread is in the column');
   }},
+  // Threads of which the folder is not linked any more: nobody put them away, so they stand where they belong. The last one was put away.
+  'pieces-not-linked': {at: 's/s0', width: 1440, both: true, data: d => {
+    crew('none')(d); const [on, off] = d.state.computers, add = (id, title, state, minutes, more) => d.state.sessions.push(session(id, title, state, minutes, {parent: 's0', folder: 'D:\\old\\bakery', ...more})); on.linked = on.folders; off.linked = [away];
+    add('g1', 'Bake the bread', 'asking', 6, {computer: 'c2', folder: '/home/me/bakery', account: 'b1', model: ''}); add('g2', 'Paint the door', 'failed', 20); add('g3', 'Hang the lamp', 'idle', 30); add('g4', 'Sweep the hall', 'idle', 40, {archived: true});
+    add('g5', 'Clean the shed', 'idle', 50, {role: 'manager'}); add('g6', 'Mend the roof', 'asking', 8, {parent: 'g5', computer: 'c2', folder: '/home/me/bakery', account: 'b1', model: ''});
+  }, talk: crewTalk, act: async p => {
+    const phone = p.viewportSize().width < 700; if (phone) { const n = await p.locator('main .tabs .asking').getAttribute('aria-label'); if (n !== '3 waiting for human') throw new Error('the tab says ' + n); await p.getByRole('button', {name: /^Who works/}).click() }
+    await says(p, '#crew', 'Waiting for you 3', 'Bake the bread asks you', 'Clean the shed asks you', 'Paint the door stopped', 'At rest 1', 'Hang the lamp ready');
+    const more = await p.evaluate(() => [$('crew').textContent.includes('Sweep the hall') && 'what is put away is in the column', /archived/i.test($('crew').textContent) && 'the column says archived', strays().some(s => s.parent) && 'a thread is in the list Archived too', status(rowOf('g1')).textContent === 'archived' && 'one that asks is called archived'].filter(Boolean)); if (more.length) throw new Error(more.join('; '));
+    await p.evaluate(() => go('s/g5')); await p.locator('main .head h2', {hasText: 'Clean the shed'}).waitFor(); if (phone) await p.evaluate(() => go('t/g5')); await says(p, '#crew', 'Waiting for you 1', 'Mend the roof'); await p.evaluate(phone => go(phone ? 't/s0' : 's/s0'), phone); await p.locator('#crew .pc').first().waitFor();
+    await p.evaluate(() => putAway('g3')); await p.getByText('Link it again to go on there.').waitFor(); await p.getByRole('button', {name: 'Close', exact: true}).click();
+  }},
   // The same numbers in the column, its strip, the tab, and the first sidebar and its strip.
   'pieces-numbers': {at: 's/s0', width: 1600, data: d => { pieces(d); d.state.sessions = d.state.sessions.filter(s => s.parent === 's0' || s.parent === 'w7' || s.id === 's0') }, talk: crewTalk, act: async p => {
     const row = () => p.locator('#list .fo.lead', {hasText: 'clients'}).evaluate(e => [e.querySelector('.asking').textContent, e.querySelector('small').textContent].join('; ')), of = q => p.locator(q).evaluate(e => e.ariaLabel || e.textContent), want = (is, x) => { if (is !== x) throw new Error(`it says “${is}”, not “${x}”`) };

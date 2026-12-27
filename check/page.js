@@ -284,6 +284,11 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
       is('the first session is deleted', [s('h', run)], 'H (h) working, go: ' + none);
       is('the first session is put away', [s('a', {archived: true, ...said('review', ['h', 'review']), ...pr('review', {checks: 'failed'})}), s('h', asks)], 'A (h) asks you, you: build+* review!* PR checks merge');
       is('all of it is put away', [s('a', {archived: true, ...said('review', ['h', 'review'])}), s('h', {archived: true}), s('b', {archived: true, ...fail})]);
+      const gone = {folder: '/not/linked/any/more'};
+      one('its folder is not linked any more', {...gone, ...said('ready'), ...pr('review')}, 'ready for review, rest: build+* review!* PR checks merge');
+      one('its folder is not linked, and it stopped', {...gone, ...fail}, 'stopped, you: ' + none);
+      is('its folder is not linked, and it is put away', [s('a', {...gone, archived: true, ...fail})]);
+      is('a thread of a manager of which the folder is not linked', [s('m', {role: 'manager', ...gone}), s('x', {...led, ...gone, ...pr('changes')})], 'M (m) changes requested, you: build? review! PR checks merge');
       is('put away, and at work after all', [s('a', {archived: true, ...run})], 'A (a) working, go: ' + none);
       is('a helper in two pieces', [s('a', said('review', ['h', 'review', 40])), s('b', {...said('review', ['h', 'review', 45]), updated: 40}), s('h', run)], 'A (a) ready, rest: build+* review!* PR checks merge', 'B (b,h) in review, go: build+* review!* PR checks merge');
       is('a helper of a helper', [s('a', said('review', ['b', 'review'])), s('b', said('review', ['h', 'review'])), s('h', {...asks, updated: 40})], 'A (a,b) ready, rest: build+* review!* PR checks merge', 'H (h) asks you, you: ' + none);
