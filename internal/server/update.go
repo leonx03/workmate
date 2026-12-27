@@ -56,6 +56,8 @@ type update struct {
 	Ended    map[string][]string `json:"ended,omitempty"`
 	Looks    bool                `json:"looks,omitempty"` // the sessions look at their long work themselves
 	Went     []went              `json:"went,omitempty"`
+	Now      bool                `json:"now,omitempty"`    // a person updates at once, so what runs is cut off
+	Back     string              `json:"back,omitempty"`   // the new version did not work, and why; the old one is there again
 	Closed   bool                `json:"closed,omitempty"` // somebody saw how it went, so the pages show it no more
 }
 
@@ -322,6 +324,18 @@ func (s *Server) QuitApp() error {
 	return nil
 }
 
+// WentBack is told by the program that replaces: the new version did not work, so the
+// old one comes back.
+func (s *Server) WentBack(why string) error {
+	x := s.updates.get()
+	if x.ID == "" {
+		return ErrNoUpdate
+	}
+	s.updates.change(x.ID, func(x *update) { x.Back, x.Closed = cmp.Or(clip(why, 600), "nobody said why"), false })
+	s.pushUpdate()
+	return nil
+}
+
 func (u *updates) see() {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -546,6 +560,9 @@ func (s *Server) paused(w http.ResponseWriter, r *http.Request, c caller) {
 		s.leadFor(w, q, c)
 		return
 	}
+	if x := s.updates.get(); q.Now && x.active() && x.ID == q.ID && x.Computer == c.id && x.Run == q.Run {
+		s.stopFars("The user updated Workmate at once. "+unsure, func(*far) bool { return true })
+	}
 	far := s.farSteps()
 	// Any word but these is of a newer app: it does something, but is not ready.
 	phase := wire.UpdateGathering
@@ -562,7 +579,7 @@ func (s *Server) paused(w http.ResponseWriter, r *http.Request, c caller) {
 		if ok = x.active() && x.Computer == c.id && x.Run == q.Run; !ok {
 			return
 		}
-		x.Phase, x.Tries, x.Ended, x.Steps, x.Looks = phase, q.Tries, q.Ended, q.Steps, q.Looks
+		x.Phase, x.Tries, x.Ended, x.Steps, x.Looks, x.Now = phase, q.Tries, q.Ended, q.Steps, q.Looks, x.Now || q.Now
 		if x.Steps == nil {
 			x.Steps = []wire.Step{}
 		}
@@ -668,6 +685,8 @@ type shownUpdate struct {
 	Over     int64        `json:"over,omitempty"`
 	Quiet    int64        `json:"quiet,omitempty"` // nobody is asked before then
 	Why      string       `json:"why,omitempty"`
+	Now      bool         `json:"now,omitempty"`
+	Back     string       `json:"back,omitempty"`
 	Steps    []shownStep  `json:"steps"`
 	Went     []UpdateWent `json:"went"`
 }
@@ -688,7 +707,7 @@ func (s *Server) updateShown() *shownUpdate {
 	look, list := x.choose(now, u.times), s.store.List()
 	title := titles(list)
 	out := &shownUpdate{ID: x.ID, Computer: x.Computer, Phase: x.Phase, Choose: len(look) > 0, Vain: look[""], Away: s.awayFor(x, now),
-		Since: x.Since, Over: x.Over, Why: x.Why, Steps: []shownStep{}, Went: []UpdateWent{}}
+		Since: x.Since, Over: x.Over, Why: x.Why, Now: x.Now, Back: x.Back, Steps: []shownStep{}, Went: []UpdateWent{}}
 	if x.active() && now.UnixMilli() < x.Quiet {
 		out.Quiet = x.Quiet
 	}
@@ -766,6 +785,11 @@ func (s *Server) updateHere(w http.ResponseWriter, r *http.Request, c caller) { 
 func (s *Server) pressed(w http.ResponseWriter, r *http.Request, computer string) {
 	var q struct{ ID, Do, Step string }
 	if !read(w, r, 4<<10, &q) {
+		return
+	}
+	if q.Do == wire.UpdateStart || q.Do == wire.UpdateNow {
+		// The app does that itself, for who sits at its window, and asks nothing here.
+		http.Error(w, "only the Workmate window on the computer that is updated can begin an update", http.StatusForbidden)
 		return
 	}
 	if q.ID == "" {

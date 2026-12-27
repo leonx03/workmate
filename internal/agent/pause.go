@@ -43,6 +43,12 @@ const (
 // NotRun is the result of a step that was held until its agent stopped.
 const NotRun = "This did not run. Workmate was about to be updated."
 
+// CutNow is the result of a step that ran when a person updated at once.
+const CutNow = "This was cut off, because the user updated Workmate at once. Nobody knows how far it came."
+
+// cutText comes before what was cut off then, for the agent.
+const cutText = "The user updated Workmate at once, so this was cut off while it ran. Nobody knows how far it came. Look first at what was done, and only then go on. Do not simply run it again:"
+
 const notNow = "Not now: Workmate is about to be updated. Do this part yourself, or first something else that is yours. After the update it can be started again."
 
 // How far a step is.
@@ -98,6 +104,8 @@ type pausing struct {
 	left     *remains
 	finished []string // steps since the last text; the agent writes those down some time after it tells of them
 	parking  bool
+	atOnce   bool                   // a person does not want to wait, so what runs is cut off
+	lose     []string               // what was cut off so of an agent without a turn
 	idles    int                    // tools of Workmate that wait for something else, and did nothing yet
 	ended    []string               // the long work that was ended for the update
 	notes    []string               // of that, what the agent still has to hear in its turn
@@ -235,11 +243,42 @@ func (h *Host) EndIn(session, id, by string, really bool) (Ended, bool) {
 
 // Park stops every agent and returns when all are gone. Ended is what each session
 // has to hear of its long work.
-func (h *Host) Park(ended map[string][]string) {
-	var wg sync.WaitGroup
+func (h *Host) Park(ended map[string][]string) { h.park(ended, false) }
+
+// CutOff is Park for a person who does not want to wait: what runs is cut off, also
+// long work. An agent with a turn hears that when it goes on. What the others lose
+// is what it returns, by session.
+func (h *Host) CutOff(ended map[string][]string) map[string][]string {
+	lost := map[string][]string{}
+	for _, r := range h.park(ended, true) {
+		r.mu.Lock()
+		if len(r.pause.lose) > 0 {
+			lost[r.session] = r.pause.lose
+		}
+		r.mu.Unlock()
+	}
+	return lost
+}
+
+// AtWork names the sessions of which something would be cut off now. One that only
+// waits for an answer is not among them.
+func (h *Host) AtWork() (out []string) {
 	for _, r := range h.runs() {
 		r.mu.Lock()
-		r.pause.parking, r.pause.ended = true, ended[r.session]
+		if r.stdin != nil && (len(r.long()) > 0 || r.begun && (len(r.asks) == 0 || len(r.going()) > 0)) {
+			out = append(out, r.session)
+		}
+		r.mu.Unlock()
+	}
+	return out
+}
+
+func (h *Host) park(ended map[string][]string, atOnce bool) []*run {
+	list := h.runs()
+	var wg sync.WaitGroup
+	for _, r := range list {
+		r.mu.Lock()
+		r.pause.parking, r.pause.atOnce, r.pause.ended = true, atOnce, ended[r.session]
 		r.mu.Unlock()
 		wg.Go(func() {
 			r.stop(closed)
@@ -247,6 +286,7 @@ func (h *Host) Park(ended map[string][]string) {
 		})
 	}
 	wg.Wait()
+	return list
 }
 
 // AskWithin is Ask for a question in the middle of a step that runs: a command
@@ -650,18 +690,27 @@ func (r *run) loses(why string) {
 // ---- Stopping at a safe point ----
 
 // parked tells how a turn stopped for the update. A step that began just before is
-// cut off as after a crash. The caller holds the lock, and the agent is gone.
+// cut off as after a crash, unless a person wanted that. The caller holds the lock,
+// and the agent is gone.
 func (r *run) parked(spent *wire.Turn) {
-	if len(r.going()) > 0 {
+	if !r.pause.atOnce && len(r.going()) > 0 {
 		r.tell(wire.Event{Kind: wire.Turned, Turn: spent})
 		r.tell(wire.Event{Kind: wire.Stopped, Text: "Workmate was updated just when a step began", Cut: wire.CutOpen})
 		return
 	}
 	steps := slices.SortedFunc(maps.Values(r.pause.steps), func(a, b *step) int { return a.since.Compare(b.since) })
-	not := []string{}
+	not, off := []string{}, []string{}
+	if r.pause.atOnce {
+		off = r.cutOff()
+	}
 	for _, x := range steps {
-		not = append(not, named(x.tool, x.text))
-		r.tell(wire.Event{Kind: wire.Result, ID: x.id, Text: NotRun, Parent: x.outer})
+		text := NotRun
+		if r.pause.atOnce && r.ran(x) {
+			text = CutNow
+		} else if !r.pause.atOnce || x.outer == "" { // a helper that was cut off is named as a whole
+			not = append(not, named(x.tool, x.text))
+		}
+		r.tell(wire.Event{Kind: wire.Result, ID: x.id, Text: text, Parent: x.outer})
 	}
 	var parts []string
 	part := func(head string, list []string) {
@@ -669,11 +718,39 @@ func (r *run) parked(spent *wire.Turn) {
 			parts = append(parts, head+"\n"+listed(list))
 		}
 	}
+	part(cutText, off)
 	part("These steps have a result, also if the conversation does not show it:", r.pause.finished)
 	part("These steps did not run, whatever the conversation says about them. Do them now if they are still needed:", not)
 	part(wire.EndedText, r.pause.ended)
 	r.tell(wire.Event{Kind: wire.Turned, Turn: spent})
 	r.tell(wire.Event{Kind: wire.Stopped, Text: "Workmate is being updated", Cut: wire.CutUpdate, Detail: strings.Join(parts, "\n\n"), Asks: r.keepAsks()})
+}
+
+// cutOff names all that runs when it is cut off. The caller holds the lock.
+func (r *run) cutOff() (out []string) {
+	list := append(r.long(), r.going()...)
+	slices.SortStableFunc(list, func(a, b wire.Step) int { return cmp.Compare(a.Since, b.Since) })
+	for _, x := range list {
+		switch x.Kind {
+		case wire.StepQuestion: // of a step that is in the list itself
+		case wire.StepHelper:
+			out = append(out, named("A helper", x.Text))
+		case wire.StepBackground:
+			out = append(out, named("In the background", x.Text))
+		default:
+			out = append(out, named(x.Tool, x.Text))
+		}
+	}
+	return out
+}
+
+// ran reports whether a step may have done something. What only reads did not, and a
+// tool of Workmate that still asks did not either. The caller holds the lock.
+func (r *run) ran(x *step) bool {
+	if x.state != stepGoes || wire.Reads(x.tool) {
+		return false
+	}
+	return !strings.HasPrefix(x.tool, ownTools) || slices.ContainsFunc(r.going(), func(y wire.Step) bool { return y.ID == x.id })
 }
 
 func listed(list []string) string {

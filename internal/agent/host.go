@@ -1434,6 +1434,13 @@ func (r *run) read(out io.Reader) {
 	if busy && r.pause.parking && !r.halted && !r.now.compact {
 		r.parked(&spent)
 		busy = false
+	} else if r.pause.atOnce && !r.halted {
+		for _, x := range r.cutOff() {
+			r.pause.lose = append(r.pause.lose, x+" (cut off, because the user updated Workmate at once; nobody knows how far it came)")
+		}
+		if busy {
+			why = "Workmate was updated at once, so this summary was not made. Ask for it again if you still want it."
+		}
 	}
 	r.dropAsks()
 	tell := func() {

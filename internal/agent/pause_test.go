@@ -915,3 +915,65 @@ func TestAskedAnewItIsOfTheSameSubagent(t *testing.T) {
 		t.Errorf("first %+v, then %+v", first, last)
 	}
 }
+
+// A person who does not want to wait cuts off what runs. The agent hears what that was,
+// and none of it is among the steps that it has to do now.
+func TestATurnThatIsCutOffAtOnce(t *testing.T) {
+	cut := func(x *held) []wire.Event {
+		x.events = nil
+		x.r.mu.Lock()
+		defer x.r.mu.Unlock()
+		x.r.pause.parking, x.r.pause.atOnce = true, true
+		x.r.parked(&wire.Turn{})
+		return x.events
+	}
+	result := func(all []wire.Event, id string) string {
+		for _, ev := range all {
+			if ev.Kind == wire.Result && ev.ID == id {
+				return ev.Text
+			}
+		}
+		return ""
+	}
+	x := newHeld(t, wire.Claude, wire.Yes)
+	x.says(use("1", "Bash", makeIt), hooked("1", "Bash", makeIt), mayI("1", "Bash", makeIt))
+	if got := x.h.AtWork(); !slices.Equal(got, []string{"s"}) {
+		t.Errorf("at work: %q", got)
+	}
+	x.h.Pause()
+	other := `{"command":"later","description":"later"}`
+	x.says(use("2", "Bash", other), hooked("2", "Bash", other))
+	got := cut(x)
+	end := got[len(got)-1]
+	ran, held, _ := strings.Cut(end.Detail, "These steps did not run")
+	if result(got, "1") != CutNow || result(got, "2") != NotRun || end.Kind != wire.Stopped || end.Cut != wire.CutUpdate || !strings.HasPrefix(ran, cutText) || !strings.Contains(ran, "- Bash: make it") || strings.Contains(ran, "later") || !strings.Contains(held, "- Bash: later") || strings.Contains(held, "make it") {
+		t.Errorf("%+v", got)
+	}
+
+	// A helper counts as a whole, and what goes on in the background too.
+	x = newHeld(t, wire.Claude, wire.Yes)
+	x.says(use("1", "Agent", `{"prompt":"look"}`), hooked("1", "Agent", `{"prompt":"look"}`), mayI("1", "Agent", `{"prompt":"look"}`),
+		`{"type":"system","subtype":"task_started","task_id":"a","tool_use_id":"1","task_type":"local_agent","description":"look","is_backgrounded":false}`,
+		`{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b","task_type":"local_bash","description":"serve"}]}`)
+	got = cut(x)
+	if end := got[len(got)-1]; !strings.Contains(end.Detail, "- A helper: look") || !strings.Contains(end.Detail, "- In the background: serve") || strings.Contains(end.Detail, "did not run") {
+		t.Errorf("%+v", end)
+	}
+
+	// A turn that only thinks loses nothing, and a question stays as it is.
+	x = newHeld(t, wire.Claude, wire.Yes)
+	got = cut(x)
+	if end := got[len(got)-1]; end.Cut != wire.CutUpdate || strings.Contains(end.Detail, "cut off") {
+		t.Errorf("%+v", end)
+	}
+	x = newHeld(t, wire.Claude, wire.Asks)
+	x.r.pause = pausing{}
+	x.says(use("1", "Bash", makeIt), hooked("1", "Bash", makeIt), mayI("1", "Bash", makeIt))
+	if x.asked() != 1 || len(x.h.AtWork()) != 0 {
+		t.Errorf("asked %d, at work %q", x.asked(), x.h.AtWork())
+	}
+	got = cut(x)
+	if end := got[len(got)-1]; result(got, "1") == CutNow || strings.Contains(end.Detail, "cut off") {
+		t.Errorf("%+v", got)
+	}
+}
