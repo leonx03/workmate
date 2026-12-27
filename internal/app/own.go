@@ -36,7 +36,7 @@ func (a *App) ownFile(session string, w work, path string) bool {
 	if err != nil {
 		return false
 	}
-	real, err := realPath(path)
+	real, err := a.realOf(w, path)
 	if err != nil || real == dir || !within(dir, real) {
 		return false
 	}
@@ -110,6 +110,11 @@ func below(dir, path string) []string {
 	dir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return nil
+	}
+	if _, out := elsewhere(path); out {
+		if _, all := elsewhere(dir); !all {
+			return nil
+		}
 	}
 	real, err := realPath(path)
 	if err != nil || real == dir || !within(dir, real) {

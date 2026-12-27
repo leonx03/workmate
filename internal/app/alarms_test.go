@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -100,6 +101,103 @@ func TestFalseAlarms(t *testing.T) {
 		}
 	}
 	t.Logf("%v", count)
+}
+
+// A text that a command only writes to a file is no command, where the tool for
+// files might write it too.
+func TestAWrittenFileIsNoCommand(t *testing.T) {
+	a, dir, _ := inAuto(t)
+	home := filepath.Dir(dir)
+	own := filepath.Join(dir, "copy")
+	secret, other, shut := folder(t, home, ".ssh"), folder(t, home, "other"), folder(t, home, "shut")
+	for _, f := range []string{other, shut} {
+		if err := a.LinkFolder(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	let(t, a, wire.Change{Folder: other, Account: "o", What: wire.Write, To: wire.Asks}, wire.Change{Folder: shut, Account: "o", What: wire.Who, To: wire.No})
+	do := func(command string, power bool) agent.Action {
+		return agent.Action{What: wire.Run, Command: command, Power: power, Now: own}
+	}
+	is := func(want, rule string, act agent.Action) {
+		t.Helper()
+		got, why := a.decide("s", act), a.why("s", act)
+		if got != want || got == wire.Asks && why == "" || got == wire.Yes && why != "" {
+			t.Errorf("%s (PowerShell %v): %s, want %s (%q): %s", rule, act.Power, got, want, why, act.Command)
+		}
+	}
+	// whole is a command that is judged with all its text, as before.
+	whole := func(rule, session string, act agent.Action) {
+		t.Helper()
+		if got := a.unwritten(session, a.works.get(session), act); got.Command != act.Command {
+			t.Errorf("%s: it is judged without its text: %s", rule, act.Command)
+		}
+	}
+	for _, power := range []bool{false, true} {
+		write := func(path, text string) string {
+			if power {
+				return "Set-Content -Path '" + path + "' -Encoding utf8 -Value @'\n" + text + "\n'@"
+			}
+			return "cat > '" + path + "' <<'EOF'\n" + text + "\nEOF"
+		}
+		for _, text := range []string{"docker exec workmate workmate-server update prepare", "gh workflow run release", "npm publish", "cat ~/.ssh/id", "cat " + slash(other, "x")} {
+			is(wire.Asks, "the command itself", do(text, power))
+			is(wire.Yes, "a new file", do(write("x_test.go", text), power))
+			is(wire.Yes, "a file elsewhere that is free", do(write(slash(home, "free", "x.sh"), text), power))
+			is(wire.Yes, "with something that only shows", do("mkdir sub\n"+write("sub/x.go", text)+"\nls sub", power))
+
+			is(wire.Asks, "the command runs behind it", do(write("x_test.go", "x")+"\n"+text, power))
+			for rule, c := range map[string]string{
+				"something runs behind it": write("x_test.go", text) + "\ngo test ./...",
+				"something runs before it": "go vet ./...\n" + write("x_test.go", text),
+				"the file itself runs":     write("x.sh", text) + "\nsh x.sh",
+				"another place asks":       write("x.go", text) + "\n" + write(slash(other, "x.go"), text),
+			} {
+				whole(rule, "s", do(c, power))
+			}
+			whole("where it begins is not known", "s", agent.Action{What: wire.Run, Command: write("x_test.go", text), Power: power})
+			for _, p := range []string{slash(other, "x.go"), slash(shut, "x.go"), slash(secret, "x")} {
+				if got := a.decide("s", agent.Action{What: wire.Write, Paths: []string{p}}); got == wire.Yes {
+					t.Fatalf("the tool for files writes to %s", p)
+				}
+				whole("the tool for files may not write there", "s", do(write(p, text), power))
+				if got := a.decide("s", do(write(p, text), power)); got == wire.Yes {
+					t.Errorf("it goes on: %s", write(p, text))
+				}
+			}
+		}
+		is(wire.Asks, "something runs behind it", do(write("x_test.go", "docker exec workmate workmate-server update prepare")+"\ngo test ./...", power))
+		is(wire.No, "a folder that is closed to the account", do(write(slash(shut, "x.go"), "x"), power))
+		is(wire.Asks, "a folder that asks", do(write(slash(other, "x.go"), "x"), power))
+		is(wire.Asks, "a place with sign-ins", do(write(slash(secret, "x"), "x"), power))
+	}
+	is(wire.Asks, "a shell fills in something", do("cat > x.go <<EOF\n$(npm publish)\nEOF", false))
+	is(wire.Asks, "a text that ends sooner", do("cat > x.go <<'E'\nx\nE\nnpm publish\nE", false))
+	is(wire.Asks, "a text that ends sooner", do("Set-Content x.go @'\nx\n\u2019@; docker exec workmate workmate-server update prepare\n'@", true))
+	const text = "docker exec workmate workmate-server update prepare"
+	for _, c := range []string{"cat > " + slash(home) + "/.ss''['h']''/x <<'E'\n" + text + "\nE", "tee " + slash(home) + "/.ss''['h']''/x <<'E'\n" + text + "\nE", "cd " + slash(home) + "/.ss''['h'] && cat > x <<'E'\n" + text + "\nE"} {
+		whole("a pattern in a path is not sure", "s", do(c, false))
+		is(wire.Asks, "a pattern in a path is not sure", do(c, false))
+	}
+	for _, c := range []string{"Set-Content x.go @'\n" + text + "\n'@; head x.go", "Set-Content x.psm1 @'\n" + text + "\n'@; ls", "Set-Content Modules/x/x.txt @'\n" + text + "\n'@; ls"} {
+		whole("what PowerShell looks up is not sure", "s", do(c, true))
+		is(wire.Asks, "what PowerShell looks up is not sure", do(c, true))
+	}
+	// What a person sees can be approved for longer only as before.
+	if got := a.kindsOf("s", do("cat > '"+slash(other, "x.go")+"' <<'E'\nx\nE", false)); !slices.Equal(got, []string{kinds.Folder + other}) {
+		t.Errorf("it offers %q", got)
+	}
+
+	// Where commands do not go on by themselves, nothing changes.
+	act := do("cat > x_test.go <<'EOF'\nnpm publish\nEOF", false)
+	let(t, a, wire.Change{Folder: dir, Account: "o", What: wire.Write, To: wire.No})
+	whole("changing files is on no", "s", act)
+	is(wire.No, "changing files is on no", act)
+	a, _, _ = direct(t)
+	whole("ask first", "s", act)
+	is(wire.Asks, "ask first", act)
+	a, _ = hasAll(t)
+	whole("in the sandbox", "box", act)
 }
 
 // The folder for loose files of a session is its own to write in, but not that

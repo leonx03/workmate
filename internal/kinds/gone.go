@@ -99,8 +99,13 @@ func (r *reader) list(dir string) ([]fs.DirEntry, error) {
 	if time.Now().After(r.until) {
 		panic("this takes too long")
 	}
+	if !r.looks(dir) {
+		return nil, fs.ErrPermission
+	}
 	return os.ReadDir(dir)
 }
+
+func (r *reader) looks(path string) bool { return r.Look == nil || r.Look(path) }
 
 func (r *reader) forget() { r.vars, r.vague = map[string]string{}, true }
 
@@ -317,7 +322,9 @@ func (r *reader) goes(s step) {
 			to = r.place(d, args[0])
 		}
 		at = append(at, to)
-		if st, err := os.Stat(to); !s.top || err != nil || !st.IsDir() {
+		if !s.top || !r.looks(to) {
+			at = append(at, d)
+		} else if st, err := os.Stat(to); err != nil || !st.IsDir() {
 			at = append(at, d)
 		}
 	}
@@ -333,7 +340,9 @@ func (r *reader) place(dir, p string) string {
 	flat := filepath.ToSlash(p)
 	for i := range flat {
 		if strings.HasPrefix(flat[i:], "..") && (i == 0 || flat[i-1] == '/') {
-			if st, err := os.Lstat(r.full(dir, p[:i])); err == nil && st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			if up := r.full(dir, p[:i]); !r.looks(up) {
+				return ""
+			} else if st, err := os.Lstat(up); err == nil && st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 				return ""
 			}
 		}
@@ -492,8 +501,12 @@ func (r *reader) pattern(full string) []string {
 		return []string{full}
 	}
 	i = strings.LastIndexAny(full[:i], `/\`) + 1
-	list, err := fs.Glob(os.DirFS(full[:i]), filepath.ToSlash(full[i:]))
-	if err != nil {
+	if !r.looks(full[:i]) {
+		return []string{""}
+	}
+	at := &listing{FS: os.DirFS(full[:i]), top: full[:i], looks: r.looks}
+	list, err := fs.Glob(at, filepath.ToSlash(full[i:]))
+	if err != nil || at.held {
 		return []string{""}
 	}
 	for j := range list {
@@ -503,6 +516,23 @@ func (r *reader) pattern(full string) []string {
 		list = append(list, filepath.Join(filepath.Dir(full), ".git"))
 	}
 	return append(list, full)
+}
+
+// listing lists the folders for a pattern, but not by a link to where no look may be.
+type listing struct {
+	fs.FS
+	top   string
+	looks func(string) bool
+	held  bool // there was such a link, so not all is known
+}
+
+func (l *listing) ReadDir(name string) ([]fs.DirEntry, error) {
+	at := filepath.Join(l.top, filepath.FromSlash(name))
+	if st, err := os.Lstat(at); err == nil && st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 && !l.looks(at) {
+		l.held = true
+		return nil, fs.ErrPermission
+	}
+	return fs.ReadDir(l.FS, name)
 }
 
 // found gives where find deletes, and the name of it if there is just one.

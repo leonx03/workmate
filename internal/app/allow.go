@@ -19,6 +19,7 @@ import (
 // approve once. Nothing means that it is asked each time.
 func (a *App) kindsOf(session string, act agent.Action) []string {
 	w := a.works.get(session)
+	act = a.unwritten(session, w, act)
 	list := a.Config().Folders
 	here := rights.Around(list, w.Folder)
 	if here == nil {
@@ -26,14 +27,18 @@ func (a *App) kindsOf(session string, act agent.Action) []string {
 	}
 	switch act.What {
 	case wire.Write:
+		rules := rulerOf(list)
 		if a.free(w) {
 			folders := []*wire.Folder{}
 			for _, p := range act.Paths {
-				real, err := realPath(p)
-				if f := rights.Around(list, real); err != nil {
+				real, err := a.realOf(w, p)
+				if err != nil && err != errUnopened {
 					return nil
-				} else if f != nil && f != here && a.inFolder(w, f, false) == wire.Asks {
-					folders = append(folders, f)
+				}
+				for _, f := range rules.others(w, real) {
+					if a.inFolder(w, f, false) == wire.Asks && !slices.Contains(folders, f) {
+						folders = append(folders, f)
+					}
 				}
 			}
 			if len(folders) > 0 {
@@ -46,8 +51,8 @@ func (a *App) kindsOf(session string, act agent.Action) []string {
 				return nil
 			}
 			if w.Place != wire.Sandbox {
-				real, err := realPath(p)
-				if f := rights.Around(list, real); err != nil || f != nil && f != here {
+				real, err := a.realOf(w, p)
+				if err != nil || len(rules.others(w, real)) > 0 {
 					return nil
 				}
 			}
@@ -96,6 +101,23 @@ func (a *App) kindsOf(session string, act agent.Action) []string {
 	return nil
 }
 
+// unwritten gives a command as the rules read it: without the texts that it only
+// writes to files. That is only so where commands directly on the computer go on
+// by themselves, if it is sure that the command does nothing else, and if the
+// tool for files might write to each of those places without a question. Every
+// other command is judged with all its text.
+func (a *App) unwritten(session string, w work, act agent.Action) agent.Action {
+	if act.What != wire.Run || !a.free(w) {
+		return act
+	}
+	// Only a folder that is surely the one where it begins.
+	rest, files, ok := kinds.Written(act.Command, kinds.Where{Power: act.Power, Dir: act.Now})
+	if ok && a.decide(session, agent.Action{What: wire.Write, Paths: files}) == wire.Yes {
+		act.Command = rest
+	}
+	return act
+}
+
 // nearby says which paths a command directly on the computer may name to have
 // a kind: those of the session itself and the folder for temporary files, and
 // nothing with sign-ins, keys or a folder that is closed to the model in it.
@@ -112,13 +134,14 @@ func (a *App) nearby(list []wire.Folder, w work, session, dir string) func(strin
 		own = w.Folder
 	}
 	own, _ = filepath.EvalSymlinks(own)
+	rules := rulerOf(list)
 	return func(path string) bool {
-		real, err := realPath(path)
+		real, err := a.realOf(w, path)
 		if err != nil {
 			return false
 		}
 		at := allNames(real)
-		if shuts(shutHere, real) || never(list, real, w.Account, w.Real) ||
+		if shuts(shutHere, real) || rules.never(real, w.Account, w.Real) ||
 			slices.ContainsFunc(shutHere, func(c string) bool {
 				return slices.ContainsFunc(at, func(name string) bool { return under(name, c) })
 			}) {
@@ -237,6 +260,7 @@ func (a *App) why(session string, act agent.Action) string {
 	if f == nil {
 		return ""
 	}
+	act = a.unwritten(session, w, act)
 	rule := rights.Of(f, w.Account)
 	boxed := w.Place == wire.Sandbox
 	switch act.What {
@@ -343,6 +367,7 @@ func (a *App) hasRights(w work) bool {
 // hide it.
 func (a *App) toOthers(w work, act agent.Action, boxed bool) (why string, land []string) {
 	at := startOf(w, act)
+	at.Look = a.looks(w)
 	if what := kinds.Release(act.Command, at); what != "" {
 		return whyRelease + ": " + what, nil
 	}
@@ -356,7 +381,7 @@ func (a *App) toOthers(w work, act agent.Action, boxed bool) (why string, land [
 	defer cancel()
 	unknown := false
 	for _, g := range kinds.Landings(act.Command, at) {
-		repos, lands, tag := landing(ctx, g, at.Dir)
+		repos, lands, tag := landing(ctx, g, at.Dir, at.Look)
 		if tag != "" {
 			return whyRelease + ": the tag " + tag, nil
 		}
@@ -391,27 +416,36 @@ func startOf(w work, act agent.Action) kinds.Where {
 	return at
 }
 
+// looks says at which paths there may be a look because a command names them.
+func (a *App) looks(w work) func(string) bool {
+	return func(path string) bool { _, yes := a.unopened(w, path); return !yes }
+}
+
 // pushThere gives the right to push in the linked folders where a command
 // pushes or merges, if those are others than the one of the session. It is no
 // where a command uses gh in one that stays away from GitHub.
 func (a *App) pushThere(w work, act agent.Action) string {
-	list, level := a.rules(w), wire.Yes
-	for _, dir := range kinds.AtGitHub(act.Command, startOf(w, act)) {
-		if real, err := realPath(dir); err == nil && rights.Local(list, real) {
+	level, at := wire.Yes, startOf(w, act)
+	dirs, lands := kinds.AtGitHub(act.Command, at), kinds.Landings(act.Command, at)
+	if len(dirs) == 0 && len(lands) == 0 {
+		return level
+	}
+	rules := rulerOf(a.rules(w))
+	local := func(f *wire.Folder) bool { return f.Local }
+	for _, dir := range dirs {
+		if real, err := a.realOf(w, dir); (err == nil || err == errUnopened) && slices.ContainsFunc(rules.around(real), local) {
 			return wire.No
 		}
 	}
-	for _, g := range kinds.Landings(act.Command, startOf(w, act)) {
-		real, err := realPath(g.Dir)
-		if err != nil {
+	for _, g := range lands {
+		real, err := a.realOf(w, g.Dir)
+		if err != nil && err != errUnopened {
 			real = g.Dir
 		}
-		f := rights.Around(list, real)
-		if f == nil || f == rights.Around(list, w.Folder) {
-			continue
-		}
-		if level = rights.Least(level, rights.Least(rights.Of(f, w.Account).Push, rights.Level(f, w.Account, w.Real))); f.Local {
-			level = wire.No
+		for _, f := range rules.others(w, real) {
+			if level = rights.Least(level, rights.Least(rights.Of(f, w.Account).Push, rights.Level(f, w.Account, w.Real))); f.Local {
+				level = wire.No
+			}
 		}
 	}
 	return level
@@ -420,9 +454,12 @@ func (a *App) pushThere(w work, act agent.Action) string {
 // landing looks in the repository whether something reaches the main branch, or
 // is a tag, and to which projects it goes. A merge of a pull
 // request counts whatever branch it goes to.
-func landing(ctx context.Context, g kinds.Landing, usual string) (repos []string, lands bool, tag string) {
-	st, err := os.Stat(g.Dir)
-	there := err == nil && st.IsDir() // else the command makes it, or it cannot be known
+func landing(ctx context.Context, g kinds.Landing, usual string, look func(string) bool) (repos []string, lands bool, tag string) {
+	there := false // else the command makes it, or it cannot be known
+	if look(g.Dir) {
+		st, err := os.Stat(g.Dir)
+		there = err == nil && st.IsDir()
+	}
 	if g.Merge {
 		if g.Repo != "" && !g.Vague {
 			return []string{g.Repo}, true, ""
@@ -475,14 +512,14 @@ func (a *App) freeRead(w work, real string, below bool) bool {
 	if !a.free(w) || shuts(a.closed(), real) || below && len(a.closedIn(real)) > 0 || unsure(real, below) {
 		return false
 	}
-	yes := func(f *wire.Folder) bool {
+	no := func(f *wire.Folder) bool {
 		level := rights.Level(f, w.Account, w.Real)
-		return level == wire.Yes || level == wire.Asks && a.letInto(w, f)
+		return level != wire.Yes && !(level == wire.Asks && a.letInto(w, f))
 	}
-	if f := rights.Around(list, real); f != nil && !yes(f) {
+	if slices.ContainsFunc(rulerOf(list).around(real), no) {
 		return false
 	}
-	return !below || !slices.ContainsFunc(list, func(f wire.Folder) bool { return under(real, f.Path) && !yes(&f) })
+	return !below || !slices.ContainsFunc(list, func(f wire.Folder) bool { return no(&f) && len(in(real, f)) > 0 })
 }
 
 // refused says why a command directly on the computer may never go on, or nothing
