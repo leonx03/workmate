@@ -82,14 +82,16 @@ func TestAWebAddressIsNoPath(t *testing.T) {
 			}
 			return false
 		}}
-		for _, command := range []string{"curl -O https://files/team/x.txt", "git clone ssh://git@files/team/x", "git clone https://files/team/x y", `curl "HTTPS://files/team/x"`, "curl https://proxy/https://files/team/x", "curl --url=https://files/team/x", "tool -uhttp://files/team/x", "tool see:https://files/team/x"} {
+		for _, command := range []string{"curl -O https://files/team/x.txt", "git clone ssh://git@files/team/x", "git clone https://files/team/x y", `curl "HTTPS://files/team/x"`, "curl https://proxy/https://files/team/x", "curl --url=https://files/team/x", "tool -uhttp://files/team/x", "tool see:https://files/team/x", "git clone git+ssh://files/team/x", "curl sftp://files/team/x", "git clone git://files/team/x"} {
 			if got := Named(command, w); slices.ContainsFunc(got, func(p string) bool { return strings.HasPrefix(p, `\\`) }) {
 				t.Errorf("%s: %q", command, got)
 			}
 			Of(command, w)
 		}
-		if got := Named("tool file://files/team/x.txt", w); !slices.Contains(got, `\\files\team\x.txt`) {
-			t.Errorf("a file on the network: %q", got)
+		for _, command := range []string{"tool file://files/team/x.txt", "tool to://files/team/x.txt", "tool -xto://files/team/x.txt", "tool xhttps://files/team/x.txt", "curl https://web/a -o to://files/team/x.txt"} {
+			if got := Named(command, w); !slices.Contains(got, `\\files\team\x.txt`) {
+				t.Errorf("a path on the network: %s: %q", command, got)
+			}
 		}
 	}
 }
