@@ -1384,7 +1384,9 @@ func TestAYesToLeaveIsNoneForTheDesktop(t *testing.T) {
 	place(wire.Sandbox)
 	out := use(c.a, c.id, "use_computer", run)
 	q := c.ask(c.phone, c.id, 1)
-	c.answer(c.phone, c.id, q.ID, true)
+	if code, text := c.answer(c.phone, c.id, q.ID, true); code != 204 {
+		t.Fatal(code, text)
+	}
 	if got := get(t, out); q.Tool != "Leave" || !got.ok || c.a.works.get(c.id).Wide == "" {
 		t.Fatalf("it did not leave the sandbox: %+v %+v", q, got)
 	}
