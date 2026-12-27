@@ -108,6 +108,7 @@ This replaces nothing yet. The window of Workmate on this computer then has a bu
 Good to know:
 
 - Put a version ready again after each build. If the new app, `workmate-update` or a script that a command names changes afterwards, nothing of it is used, and the button goes away.
+- Workmate has to be open on this computer, and its server has to answer. Else nothing is put ready, and it says why. What was ready before stays.
 - The commands for the server run in the folder where you put the version ready.
 - Give `-commit` with the commit if you build without Git beside it. The button shows it.
 - Only the window on this computer can start it. A phone only shows that there is a new version.

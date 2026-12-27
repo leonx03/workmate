@@ -67,7 +67,7 @@ func roleOf(path string) string {
 	return role
 }
 
-var quick = times{Look: 20 * time.Millisecond, Ask: 20 * time.Second, Lost: 3 * time.Second, Answer: 2 * time.Second, Link: 6 * time.Second, Silent: 9 * time.Second,
+var quick = times{Look: 20 * time.Millisecond, Ask: 20 * time.Second, Lost: 3 * time.Second, Answer: 2 * time.Second, Link: 6 * time.Second, Relink: time.Second, Silent: 9 * time.Second,
 	Settle: 300 * time.Millisecond, Close: time.Second, End: 10 * time.Second, InUse: 2 * time.Second, Command: 20 * time.Second}
 
 // cutAt makes the program end hard at that point: its name, or counted from 1.
@@ -1134,7 +1134,7 @@ func TestASessionCannotStartIt(t *testing.T) {
 	was := linked(p.at)
 	words, _ := json.Marshal(p.command(nil, p.appArgs()...).Args[1:])
 	p.update(exitDone, append(p.appArgs(), "-ready")...) // a person did
-	offer := p.has("offer.json")
+	offer, asked := p.has("offer.json"), len(p.server().Asked)
 	button, _ := json.Marshal([]string{"update", "-go", p.offer().ID, "-settings", p.set, "-apart"})
 	for _, kind := range []string{wire.Claude, wire.OpenAI, wire.Own} {
 		dir := t.TempDir()
@@ -1151,7 +1151,7 @@ func TestASessionCannotStartIt(t *testing.T) {
 			}
 		}
 	}
-	if linked(p.at) != was || len(p.server().Asked) > 0 || p.has("replace.json") != "" || p.has("offer.json") != offer {
+	if linked(p.at) != was || len(p.server().Asked) > asked || p.has("replace.json") != "" || p.has("offer.json") != offer {
 		t.Fatalf("it began: %q", p.server().Asked)
 	}
 	if ofSession {
@@ -1228,6 +1228,62 @@ func TestTheButtonReplacesWhatAPersonPutReady(t *testing.T) {
 		if out := p.update(exitCannot, args...); !strings.Contains(out, says) {
 			t.Errorf("%q: %s", says, out)
 		}
+	}
+}
+
+// A button that can only fail is none, so -ready asks what the start of an update asks.
+func TestNothingIsPutReadyThatCannotBegin(t *testing.T) {
+	t.Parallel()
+	p := newPlace(t, "new")
+	p.open()
+	puts := func(want int, says string, args ...string) {
+		t.Helper()
+		was := p.has("offer.json")
+		c := exec.Command(p.self, append(append([]string{"update"}, args...), append(p.appArgs(), "-ready")...)...)
+		c.Env = p.env()
+		out, err := c.CombinedOutput()
+		if code(err) != want || !strings.Contains(string(out), says) {
+			t.Errorf("want %d and %q, got %v: %s", want, says, err, out)
+		}
+		if now := p.has("offer.json"); want != exitDone && now != was {
+			t.Errorf("%q: it was %q, and now ready is %q", says, was, now)
+		} else if want == exitDone && now == was {
+			t.Errorf("nothing was put ready: %s", out)
+		} else if want != exitDone && strings.Contains(string(out), "before was not touched") != (was != "") {
+			t.Errorf("what it says of an earlier one: %s", out)
+		}
+	}
+	reach := []string{"-server", p.quoted(p.self, "reach", p.at)}
+	change := func(f func(*fake)) { x := p.server(); f(&x); x.write(p.at) }
+	for range 2 { // without a version that was put ready before, and with one
+		puts(exitCannot, "Give -server")
+		change(func(x *fake) { x.Silent = true })
+		puts(exitCannot, "to the command of -server", reach...)
+		change(func(x *fake) { x.Silent, x.Far, x.Others = false, true, []string{"laptop.1"} })
+		puts(exitCannot, `no app of the computer "pc" is linked`, reach...)
+		change(func(x *fake) { x.Far, x.Others = false, []string{"pc.2"} })
+		puts(exitCannot, "more than one computer", reach...)
+		change(func(x *fake) { x.Others = nil })
+		puts(exitCannot, "-computer names another one", append(slices.Clone(reach), "-computer", "laptop")...)
+		puts(exitDone, "is ready", reach...)
+	}
+	// An app that is away for a moment is waited for.
+	change(func(x *fake) { x.Far = true })
+	time.AfterFunc(300*time.Millisecond, func() { change(func(x *fake) { x.Far = false }) })
+	puts(exitDone, "is ready", reach...)
+	// With the app and the server that are there already nothing is left to do, and what
+	// was put ready before is older. With another server there still is.
+	b, _ := os.ReadFile(p.app)
+	os.WriteFile(p.fresh, b, 0o700)
+	both := append(append(p.appArgs(), p.serverArgs("newer")...), "-ready", "-commit")
+	if out := p.update(exitDone, append(slices.Clone(both), "newer")...); !strings.Contains(out, "is ready") {
+		t.Error(out)
+	}
+	if out := p.update(exitDone, append(slices.Clone(both), "old")...); !strings.Contains(out, "there already") || p.has("offer.json") != "" {
+		t.Errorf("%s, ready is %s", out, p.has("offer.json"))
+	}
+	if f := p.server(); slices.Contains(f.Asked, "prepare") || p.has("replace.json") != "" {
+		t.Errorf("it began: %+v", f)
 	}
 }
 

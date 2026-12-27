@@ -42,7 +42,7 @@ const (
 	isReal   = "WORKMATE_TEST_REAL"
 )
 
-var slower = times{Look: 200 * time.Millisecond, Ask: 20 * time.Second, Lost: 30 * time.Second, Answer: 15 * time.Second, Link: 25 * time.Second, Silent: 30 * time.Second,
+var slower = times{Look: 200 * time.Millisecond, Ask: 20 * time.Second, Lost: 30 * time.Second, Answer: 15 * time.Second, Link: 25 * time.Second, Relink: 15 * time.Second, Silent: 30 * time.Second,
 	Settle: time.Second, Close: 15 * time.Second, End: 15 * time.Second, InUse: 10 * time.Second, Command: time.Minute}
 
 // realRole does what a process of these tests has to do, and reports false if this

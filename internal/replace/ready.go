@@ -64,10 +64,26 @@ func (o *options) offers(commit, reach, renew, back string) (*ready.Offer, error
 	return x, nil
 }
 
-// putReady writes it down, unless that version is there already.
+// putReady writes it down, unless that version is there already, or the server says
+// that an update cannot begin with these words. Then the window would have a button that
+// only fails. What was put ready before stays in that case.
 func (o options) putReady(out io.Writer, t times) int {
 	x := o.ready
-	if now, err := sumOf(o.app); err == nil && now == x.New.Sum && o.serverIs(x.Version, t) {
+	now, err := sumOf(o.app)
+	there := err == nil && now == x.New.Sum
+	if !there || len(o.renew) > 0 { // else there is nothing to ask for
+		r := &runner{o: o, t: t, dir: o.settings, out: io.Discard}
+		r.reaches()
+		if err := r.knowsSoon(context.Background()); err != nil {
+			fmt.Fprintf(out, "Nothing was put ready, because an update could not begin: %v.\n", err)
+			if old, err := ready.Read(o.settings); err == nil && old != nil {
+				fmt.Fprintln(out, "What was put ready before was not touched.")
+			}
+			return exitCannot
+		}
+		there = there && x.Version != "" && r.st.OldServer == x.Version
+	}
+	if there {
 		// What was ready before is older than what the person has now.
 		if err := ready.Drop(o.settings, func(ready.Offer) bool { return true }); err != nil {
 			fmt.Fprintln(out, err)
@@ -84,14 +100,12 @@ func (o options) putReady(out io.Writer, t times) int {
 	return exitDone
 }
 
-// serverIs reports whether the server needs nothing: it is not replaced here, or it
-// is that version already.
-func (o options) serverIs(version string, t times) bool {
-	if len(o.renew) == 0 {
-		return true
+// knowsSoon is knows for an app that can be away for a moment: it links anew to tell the
+// server of the version that was put ready before.
+func (r *runner) knowsSoon(ctx context.Context) error {
+	for began := time.Now(); ; pause(ctx, r.t.Look) {
+		if err := r.knows(ctx); err == nil || !errors.Is(err, errNotLinked) || time.Since(began) > r.t.Relink {
+			return err
+		}
 	}
-	r := &runner{o: o, t: t, dir: o.settings, out: io.Discard}
-	r.reaches()
-	s, err := r.status(context.Background())
-	return err == nil && version != "" && s.Server == version
 }

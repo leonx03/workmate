@@ -86,6 +86,7 @@ type times struct {
 	Answer  time.Duration // for a server that was replaced
 	Link    time.Duration // for an app to link
 	Silent  time.Duration // the same for an app that is its own server, as long as nothing answers there
+	Relink  time.Duration // for an app that is away for a moment only, when a version is put ready
 	Settle  time.Duration // a new app has to stay that long
 	Close   time.Duration // for an app to close by itself
 	End     time.Duration // for a program to be gone after it was ended
@@ -93,7 +94,7 @@ type times struct {
 	Command time.Duration // for a command that replaces the server
 }
 
-var usual = times{Look: 2 * time.Second, Ask: 30 * time.Second, Lost: time.Minute, Answer: time.Minute, Link: 2 * time.Minute, Silent: 5 * time.Minute,
+var usual = times{Look: 2 * time.Second, Ask: 30 * time.Second, Lost: time.Minute, Answer: time.Minute, Link: 2 * time.Minute, Relink: 15 * time.Second, Silent: 5 * time.Minute,
 	Settle: 5 * time.Second, Close: 20 * time.Second, End: 10 * time.Second, InUse: 30 * time.Second, Command: 15 * time.Minute}
 
 type options struct {
@@ -773,15 +774,7 @@ func (r *runner) callOff() error {
 // begin looks whether all is there, and lays the new app and a copy of the old one
 // beside its place. A disk that is full shows here, when nothing was touched yet.
 func (r *runner) begin(ctx context.Context) error {
-	x, err := r.status(ctx)
-	if err != nil && r.alone() {
-		return errors.New("no server can be asked to bring the sessions to rest. Give -server, with the command that reaches workmate-server. " +
-			"Without it only an app that is its own server can be replaced, and nothing answers at " + server.AdminSocket(filepath.Join(r.dir, "server")) + ": that app does not run, or it is a version that cannot do this yet")
-	} else if err != nil {
-		return fmt.Errorf("%w to the command of -server", err)
-	}
-	r.st.OldServer = x.Server
-	if err := r.whose(x); err != nil {
+	if err := r.knows(ctx); err != nil {
 		return err
 	}
 	if r.o.app == "" {
@@ -810,6 +803,23 @@ func (r *runner) begin(ctx context.Context) error {
 	return r.save()
 }
 
+// knows asks the server how it is, and finds this computer there. Without that no
+// update can begin.
+func (r *runner) knows(ctx context.Context) error {
+	x, err := r.status(ctx)
+	if err != nil && r.alone() {
+		return errors.New("no server can be asked to bring the sessions to rest. Give -server, with the command that reaches workmate-server. " +
+			"Without it only an app that is its own server can be replaced, and nothing answers at " + server.AdminSocket(filepath.Join(r.dir, "server")) + ": that app does not run, or it is a version that cannot do this yet")
+	} else if err != nil {
+		return fmt.Errorf("%w to the command of -server", err)
+	}
+	r.st.OldServer = x.Server
+	return r.whose(x)
+}
+
+// errNotLinked comes behind the name of a computer.
+var errNotLinked = errors.New("is linked to that server now")
+
 // whose finds out which computer it is about. That is this one, by the name in the
 // settings of its app: another one can be on the same server, with sessions and an
 // update of its own. Only where no app is replaced a person can name another one.
@@ -828,7 +838,7 @@ func (r *runner) whose(x server.UpdateState) error {
 	}
 	switch len(all) {
 	case 0:
-		return fmt.Errorf("no app of the computer %q is linked to that server now", cmp.Or(r.o.computer, r.o.name))
+		return fmt.Errorf("no app of the computer %q %w", cmp.Or(r.o.computer, r.o.name), errNotLinked)
 	case 1:
 		r.st.Computer, r.st.ComputerID = all[0].Name, all[0].ID
 		return nil
