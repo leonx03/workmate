@@ -94,7 +94,7 @@ func (s *Server) led(me wire.Session, l *link, q wire.Lead) (wire.Led, error) {
 		}
 		for _, x := range s.reached(me, l) {
 			if hasPR(x, q) {
-				return wire.Led{Folder: x.Folder}, s.stillAt(me, q)
+				return wire.Led{Folder: x.Folder}, s.stillAt(me, l, q)
 			}
 		}
 		return wire.Led{}, errNoPR
@@ -162,19 +162,31 @@ func (s *Server) leadMerge(me wire.Session, l *link, q wire.Lead) (wire.Led, err
 	if slices.ContainsFunc(s.store.List(), func(x wire.Session) bool { return x.ID != me.ID && x.Parent != me.ID && hasPR(x, q) }) {
 		return wire.Led{}, errors.New("a session that you did not start works on that pull request too, so it is not yours to merge; say so in your report")
 	}
-	return wire.Led{Folder: list[i].Folder, Over: me.Parent}, s.stillAt(me, q)
+	return wire.Led{Folder: list[i].Folder, Over: me.Parent}, s.stillAt(me, l, q)
 }
 
 // stillAt refuses to merge what another session is at work on, whoever gave it that:
 // what it still commits would not be in it. One of a computer that is off does
 // nothing now, and one that waits for the user can do so for days.
-func (s *Server) stillAt(me wire.Session, q wire.Lead) error {
-	if slices.ContainsFunc(s.store.List(), func(x wire.Session) bool {
-		return x.ID != me.ID && busy(x) && hasPR(x, q) && !s.away(x.Computer) && !(x.State == wire.Asking && s.onlyWaits(x.ID, q))
-	}) {
-		return errors.New("a session is still at work on that pull request, so nothing was merged; wait until it is finished, or stop it first")
+func (s *Server) stillAt(me wire.Session, l *link, q wire.Lead) error {
+	list := slices.DeleteFunc(s.store.List(), func(x wire.Session) bool {
+		return x.ID == me.ID || !busy(x) || !hasPR(x, q) || s.away(x.Computer) || x.State == wire.Asking && s.onlyWaits(x.ID, q)
+	})
+	if len(list) == 0 {
+		return nil
 	}
-	return nil
+	// Which one it is, but only of one that this session may read.
+	seen := s.reached(me, l)
+	for _, x := range list {
+		if !private(me, x) && slices.ContainsFunc(seen, func(y wire.Session) bool { return y.ID == x.ID }) {
+			waits := ""
+			if x.State == wire.Asking {
+				waits = " (it waits for an answer of the user)"
+			}
+			return fmt.Errorf("the session %s %q is still at work on that pull request%s, so nothing was merged; wait until it is finished, or stop it first", x.ID, x.Title, waits)
+		}
+	}
+	return errors.New("a session that you may not see is still at work on that pull request, so nothing was merged; wait until it is finished, or tell the user, who can look at it and stop it")
 }
 
 // awayFor is how long a computer has to be gone before what it was doing holds

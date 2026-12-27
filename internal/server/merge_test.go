@@ -259,3 +259,73 @@ func TestAMergeDoesNotWaitForOneThatDoesNothing(t *testing.T) {
 	s.computers["off"] = &link{id: "off"}
 	merges("its computer is back", "new", false)
 }
+
+// Who hears that a session is in the way can only do something about it if it
+// knows which one. What it may not see keeps its name.
+func TestARefusedMergeSaysWhichSessionIsInTheWay(t *testing.T) {
+	s, err := New(Options{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	who := map[string]wire.Rule{"c": {Use: wire.Yes, Push: wire.Yes}}
+	l := &link{id: "pc", hello: wire.Hello{Accounts: []wire.Account{{ID: "c"}}, Rights: []wire.Folder{{Path: "/w", Direct: true, Who: who}, {Path: "/other", Direct: true, Who: who}}}}
+	s.computers["pc"] = l
+	begin := func(x wire.Session, evs ...wire.Event) wire.Session {
+		t.Helper()
+		x.ID, x.Computer, x.Place, x.Account, x.Model = store.NewID(), "pc", wire.Direct, "c", "m"
+		id, _, err := s.store.Create(x, "go", "me")
+		if err == nil {
+			_, err = s.store.Append(id, append([]wire.Event{{Kind: wire.PRs, PRs: []wire.PR{{Repo: "me/shop", Number: 3, State: wire.Review}}}}, evs...)...)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if x, err = s.store.Session(id); err != nil {
+			t.Fatal(err)
+		}
+		return x
+	}
+	boss := begin(wire.Session{Title: "boss", Role: wire.Coordinator, Folder: "/w"})
+	own := begin(wire.Session{Title: "boss with an own model", Role: wire.Coordinator, Folder: "/w", Own: true})
+	for _, x := range []wire.Session{boss, own} { // these are at work, but not on that one
+		if _, err := s.store.Append(x.ID, wire.Event{Kind: wire.PRs}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, x := range []struct {
+		what   string
+		me     wire.Session
+		in     wire.Session
+		evs    []wire.Event
+		named  bool
+		asking bool
+	}{
+		{"one in its folder", boss, wire.Session{Title: "the hall", Folder: "/w"}, nil, true, false},
+		{"one that asks", boss, wire.Session{Title: "the hall", Folder: "/w"}, []wire.Event{{Kind: wire.Ask, ID: "q", Tool: "Bash"}}, true, true},
+		{"one in another folder", boss, wire.Session{Title: "the hall", Folder: "/other"}, nil, false, false},
+		{"a private one, for an outside model", boss, wire.Session{Title: "the hall", Folder: "/w", Own: true}, nil, false, false},
+		{"a private one, for an own model", own, wire.Session{Title: "the hall", Folder: "/w", Own: true}, nil, true, false},
+	} {
+		done := begin(wire.Session{Title: "ready", Folder: "/w"})
+		if _, err := s.store.Append(done.ID, wire.Event{Kind: wire.Got, ID: store.CommandID(s.store.Pending(done.ID)[0]), OK: true}, wire.Event{Kind: wire.Done}); err != nil {
+			t.Fatal(err)
+		}
+		in := begin(x.in, x.evs...)
+		_, err := s.led(x.me, l, wire.Lead{Session: x.me.ID, Do: "pr", Repo: "me/shop", Number: 3})
+		if err == nil {
+			t.Fatalf("%s: it goes on", x.what)
+		}
+		why := err.Error()
+		if !strings.Contains(why, "still at work on that pull request") || strings.Contains(why, x.in.Title) != x.named || strings.Contains(why, in.ID) != x.named || strings.Contains(why, "may not see") == x.named {
+			t.Errorf("%s: %s", x.what, why)
+		}
+		if strings.Contains(why, "waits for an answer") != x.asking {
+			t.Errorf("%s, does it ask: %s", x.what, why)
+		}
+		for _, id := range []string{in.ID, done.ID} {
+			if err := s.store.Delete(id); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
