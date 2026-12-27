@@ -262,14 +262,34 @@ func leadsAway(path string, deep int) (to string, yes bool) {
 
 // onNet reports whether something without an ordinary name is on the network.
 func onNet(path string) bool {
-	p := path
+	p := strings.ReplaceAll(path, "/", `\`)
 	for _, device := range []string{`\\?\`, `\\.\`, `\??\`} {
 		p = strings.TrimPrefix(p, device)
 	}
-	return netDevice.MatchString(p) || len(p) > 1 && p[1] == ':' && letter(p[:1]) && (driveOf(p[:2]+`\`) == windows.DRIVE_REMOTE || strings.HasPrefix(deviceOf(p[:2]), `\??\`))
+	p = allOf.ReplaceAllLiteralString(p, "")
+	return strings.HasPrefix(p, `\\`) || netDevice.MatchString(p) || oddDevice.MatchString(p) && !diskDevice.MatchString(filepath.Clean(p)) || len(p) > 1 && p[1] == ':' && letter(p[:1]) && (driveOf(p[:2]+`\`) == windows.DRIVE_REMOTE || strings.HasPrefix(deviceOf(p[:2]), `\??\`))
 }
 
 var netDevice = regexp.MustCompile(`(?i)(?:^|\\)(?:mup|unc|[^\\]*redirector|webdav[^\\]*)\\`)
+
+// oddDevice is something of which Windows does not say here where it leads, unless it is
+// a disk of this computer. So that counts as another computer.
+var (
+	oddDevice  = regexp.MustCompile(`(?i)^(?:global\\)*globalroot(?:\\|$)`)
+	diskDevice = regexp.MustCompile(`(?i)^(?:global\\)*globalroot\\device\\(?:harddisk|cdrom)[^\\]*(?:\\|$)`)
+)
+
+// samePlace reports whether two paths are the same one, by what is known here.
+func samePlace(a, b string) bool {
+	all := func(path string) []string {
+		to, _ := elsewhere(path)
+		return with([]string{filepath.Clean(path), to}, ordinary(to)...)
+	}
+	names := all(b)
+	return slices.ContainsFunc(all(a), func(x string) bool {
+		return slices.ContainsFunc(names, func(y string) bool { return strings.EqualFold(x, y) })
+	})
+}
 
 // saidName is the name that another computer gives something, if that is another one.
 func saidName(path string) string {

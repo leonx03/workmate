@@ -27,3 +27,5 @@ func unsure(path string, below bool) bool { return false }
 func elsewhere(path string) (to string, yes bool) { return path, false }
 
 func saidName(path string) string { return "" }
+
+func samePlace(a, b string) bool { return a == b }

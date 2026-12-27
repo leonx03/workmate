@@ -144,17 +144,33 @@ func TestWhatIsLookedAtAfterAYes(t *testing.T) {
 	if got := a.really("s", `P:\shop\x.txt`); got != `P:\shop\x.txt` || after == nil || len(opened()) > 0 {
 		t.Fatalf("before a yes: %q", got)
 	}
-	if !after() || len(opened()) == 0 {
-		t.Error("an ordinary file does not go on after a yes")
+	if really, ok := after(); !ok || len(really) > 0 || len(opened()) == 0 {
+		t.Errorf("an ordinary file does not go on after a yes: %q", really)
 	}
-	ask := nameOf
+	ask, at := nameOf, ""
 	nameOf = func(path string) string {
 		if s, ok := shareOf(path); ok && s.host == "files" || path[:2] == "P:" {
-			return filepath.Join(home, ".aws", "id")
+			return at
 		}
 		return ask(path)
 	}
-	if after() {
+	// By another name of the same place it goes on. Another place is asked, once each.
+	for _, x := range []struct {
+		at     string
+		really []string
+	}{{at: `\\files\team\shop\x.txt`}, {`\\files\team\other\x.txt`, []string{`\\files\team\other\x.txt`}}, {at: `\\files\team\other\x.txt`}, {`\\files\team\third\x.txt`, []string{`\\files\team\third\x.txt`}}} {
+		at = x.at
+		if really, ok := after(); !ok || !slices.Equal(really, x.really) {
+			t.Errorf("it is really %s: %q, %v", at, really, ok)
+		}
+	}
+	linkedAs(a, `P:\never`, wire.Rule{Use: wire.No, Write: wire.Yes, Run: wire.Yes, Net: wire.Yes, Push: wire.Yes})
+	at = `\\files\team\never\x.txt`
+	if _, ok := after(); ok {
+		t.Error("a folder that is never goes on after a yes")
+	}
+	at = filepath.Join(home, ".aws", "id")
+	if _, ok := after(); ok {
 		t.Error("a closed place goes on after a yes")
 	}
 	if real, err := a.opened(w, `P:\shop\x.txt`); err != nil || !shuts(a.closed(), real) {

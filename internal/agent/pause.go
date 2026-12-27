@@ -347,7 +347,7 @@ func (q question) kept(id string) Kept {
 // holds the lock, and the agent is gone.
 func (r *run) keepAsks() (list []string) {
 	for _, id := range slices.Sorted(maps.Keys(r.asks)) {
-		if q := r.asks[id]; q.keeps(r.host) && r.host.Keeper.Keep(r.session, q.kept(id)) == nil {
+		if q := r.asks[id]; !q.looks && q.keeps(r.host) && r.host.Keeper.Keep(r.session, q.kept(id)) == nil {
 			list = append(list, id)
 		}
 	}

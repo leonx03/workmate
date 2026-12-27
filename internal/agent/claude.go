@@ -428,7 +428,7 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 	shown := []string{l.Request.Tool, exactly(l.Request.Tool, l.Request.Input)}
 	may, why := wire.Yes, ""
 	var kinds []string
-	var after func() bool
+	var after Afterwards
 	if !strings.HasPrefix(l.Request.Tool, ownTools) { // those ask by themselves
 		act := action(l.Request.Tool, l.Request.Input, r.folder)
 		act.Conversation = c.conversation
@@ -458,12 +458,14 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 	hash := r.same(append(shown, why)...)
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	ev := wire.Event{Kind: wire.Ask, ID: l.RequestID, Parent: outer, Tool: l.Request.Tool, Text: r.subject(l.Request.Input), Detail: detail, Kinds: kinds, Why: why}
+	q := question{raw: l.Request.Input, kinds: kinds, step: l.Request.ToolID, hash: hash, after: after, ev: ev}
 	if may == wire.Asks {
 		if got, ok := r.answered(hash); ok {
 			if !got.OK {
 				r.mark(l.Request.ToolID, stepShown)
 			}
-			r.settle(l.RequestID, l.Request.Input, got.OK, after)
+			r.settle(l.RequestID, q, got.OK)
 			return
 		}
 	}
@@ -485,8 +487,7 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 		return
 	}
 	r.mark(l.Request.ToolID, stepAsked)
-	ev := wire.Event{Kind: wire.Ask, ID: l.RequestID, Parent: outer, Tool: l.Request.Tool, Text: r.subject(l.Request.Input), Detail: detail, Kinds: kinds, Why: why}
-	r.asks[l.RequestID] = question{raw: l.Request.Input, kinds: kinds, step: l.Request.ToolID, hash: hash, after: after, ev: ev}
+	r.asks[l.RequestID] = q
 	r.asksChanged()
 	emit(ev)
 }

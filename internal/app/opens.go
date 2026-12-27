@@ -25,16 +25,19 @@ func (a *App) unopened(w work, path string) (to string, yes bool) {
 	if !out {
 		return "", false
 	}
+	list := a.rules(w)
+	rules := rulerOf(list).around(to)
+	if shuts(a.closed(), to) || slices.ContainsFunc(rules, func(f *wire.Folder) bool { return rights.Level(f, w.Account, w.Real) == wire.No }) {
+		return to, true
+	}
 	if slices.ContainsFunc(append(slices.Clone(w.Reads), w.Places...), func(p string) bool { return within(p, to) }) {
 		return to, false
 	}
-	list := a.rules(w)
-	rules := rulerOf(list).around(to)
 	if len(rules) == 0 {
-		return to, !a.free(w) || w.waits || shuts(a.closed(), to)
+		return to, !a.free(w) || w.waits
 	}
 	here, own := rights.Around(list, w.Folder), a.own(w.Account)
-	return to, shuts(a.closed(), to) || slices.ContainsFunc(rules, func(f *wire.Folder) bool {
+	return to, slices.ContainsFunc(rules, func(f *wire.Folder) bool {
 		return f != here && !a.letInto(w, f) && hides(list, w.Folder, own, f, w.Account, w.Real)
 	})
 }
@@ -74,21 +77,44 @@ func (a *App) really(session, path string) string {
 }
 
 // after gives what is still to be looked at when a person said yes to a change of
-// something that was not opened, or nothing.
-func (a *App) after(session string, act agent.Action) func() bool {
-	w := a.works.get(session)
-	if act.What != wire.Write || w.Place == wire.Sandbox || !slices.ContainsFunc(act.Paths, func(p string) bool { _, yes := a.unopened(w, p); return yes }) {
+// something that was not opened, or nothing. What is really in another place than
+// the person saw needs a yes for that place: it gives those, each time that they are
+// others than before.
+func (a *App) after(session string, act agent.Action) agent.Afterwards {
+	w, shown := a.works.get(session), map[string]string{}
+	if act.What != wire.Write || w.Place == wire.Sandbox {
 		return nil
 	}
-	return func() bool {
+	for _, p := range act.Paths {
+		if to, yes := a.unopened(w, p); yes {
+			shown[p] = to
+		}
+	}
+	if len(shown) == 0 {
+		return nil
+	}
+	return func() (really []string, ok bool) {
+		w := a.works.get(session)
 		rules := rulerOf(a.Config().Folders)
-		return !slices.ContainsFunc(act.Paths, func(p string) bool {
+		for _, p := range act.Paths {
+			to := shown[p]
 			real, err := a.opened(w, p)
-			if err != nil {
+			if err != nil && to != "" {
+				return nil, false
+			} else if err != nil {
 				real = filepath.Clean(p)
 			}
-			return shuts(a.closed(), real) || slices.ContainsFunc(rules.others(w, real), func(f *wire.Folder) bool { return a.inFolder(w, f, false) == wire.No })
-		})
+			if name := saidName(real); to != "" && name != "" {
+				real = name
+			}
+			if shuts(a.closed(), real) || rules.never(real, w.Account, w.Real) || slices.ContainsFunc(rules.others(w, real), func(f *wire.Folder) bool { return a.inFolder(w, f, false) == wire.No }) {
+				return nil, false
+			}
+			if to != "" && !samePlace(to, real) {
+				shown[p], really = real, append(really, real)
+			}
+		}
+		return really, true
 	}
 }
 
