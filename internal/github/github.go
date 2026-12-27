@@ -60,7 +60,15 @@ type Ref struct {
 	Branch string   // that it comes from
 	Owners []string // whose branch that may be; a stranger can use the same name
 	Number int
+	Whole  bool // an answer with something missing is none, but a Partial error
 }
+
+// Partial is the error of an answer that GitHub gave with errors in it. What is
+// missing there looks the same as what is not so, such as a review that asks for
+// changes.
+type Partial struct{ Text string }
+
+func (p *Partial) Error() string { return "GitHub gave no full answer: " + p.Text }
 
 func (c *Client) signIn(ctx context.Context) (string, error) {
 	c.mu.Lock()
@@ -181,7 +189,8 @@ func (c *Client) SignedIn(ctx context.Context) bool {
 // Look answers each question with its pull requests. An answer is nil where
 // GitHub could not tell, such as for a repository that this sign-in cannot see. A
 // request that fails does the same for its own questions, and failed says of which
-// questions that is so. There is only an error if there is no answer at all.
+// questions that is so. There is only an error if there is no answer at all. With
+// something missing in its answer, a pull request is never said to be ready to merge.
 func (c *Client) Look(ctx context.Context, refs []Ref) (out [][]wire.PR, failed []bool, err error) {
 	out, failed = make([][]wire.PR, len(refs)), slices.Repeat([]bool{true}, len(refs))
 	var wrong error
@@ -349,13 +358,24 @@ func (c *Client) graphQL(ctx context.Context, query string, vars map[string]any,
 	return late(json.NewDecoder(io.LimitReader(resp.Body, maxAnswer)).Decode(answer))
 }
 
+// trouble is an error that GitHub gives beside its answer. The path begins with the
+// name of the question that it is about.
+type trouble struct {
+	Message string
+	Path    []any
+}
+
+// about reports whether the answer to a question can miss something by this. One that
+// does not say where it is can be about each of them.
+func (t trouble) about(name string) bool { return len(t.Path) == 0 || t.Path[0] == name }
+
 func (c *Client) look(ctx context.Context, refs []Ref) ([][]wire.PR, error) {
 	var a struct {
 		Data map[string]*struct {
 			PullRequest  *pull
 			PullRequests *struct{ Nodes []pull }
 		}
-		Errors []struct{ Message string }
+		Errors []trouble
 	}
 	query, vars := question(refs)
 	if err := c.graphQL(ctx, query, vars, &a); err != nil {
@@ -369,7 +389,12 @@ func (c *Client) look(ctx context.Context, refs []Ref) ([][]wire.PR, error) {
 	}
 	out := make([][]wire.PR, len(refs))
 	for i, r := range refs {
-		d := a.Data[fmt.Sprint("r", i)]
+		name := fmt.Sprint("r", i)
+		part := slices.IndexFunc(a.Errors, func(t trouble) bool { return t.about(name) })
+		if part >= 0 && r.Whole {
+			return nil, &Partial{a.Errors[part].Message}
+		}
+		d := a.Data[name]
 		switch {
 		case d == nil:
 		case r.Number > 0 && d.PullRequest != nil:
@@ -380,6 +405,11 @@ func (c *Client) look(ctx context.Context, refs []Ref) ([][]wire.PR, error) {
 				if slices.ContainsFunc(r.Owners, func(o string) bool { return strings.EqualFold(o, p.Head.Login) }) {
 					out[i] = append(out[i], p.row())
 				}
+			}
+		}
+		for j := range out[i] {
+			if part >= 0 && out[i][j].Merge == wire.MergeReady {
+				out[i][j].Merge = MergeUnsure
 			}
 		}
 	}
