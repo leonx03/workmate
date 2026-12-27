@@ -369,6 +369,7 @@ func (s *Server) state() wire.State {
 		c.Seat = s.devices.seat(d.ID)
 		if l := s.computers[d.ID]; l != nil {
 			c.OS, c.Online, c.Folders, c.Accounts, c.Rights, c.Memory, c.Looks, c.Far, c.VPN = l.hello.OS, true, l.hello.Folders, l.hello.Accounts, l.hello.Rights, l.hello.Memory, l.hello.Looks, l.hello.Far, l.hello.VPN
+			c.Offer = l.hello.Offer
 		} else if at := s.devices.seen(d.ID); !at.IsZero() {
 			c.Seen = at.UnixMilli()
 		}

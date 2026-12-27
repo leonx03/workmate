@@ -153,6 +153,18 @@ const upd = (says, has, not = [], open = true) => async p => {
   for (const name of not) if (await p.locator('#updin').getByRole('button', {name}).count()) throw new Error('it has the button ' + name);
 };
 const worded = async (p, want) => { const got = await p.evaluate(() => window.words.join(' ')); if (got !== want) throw new Error(`the server heard “${got}”, not “${want}”`) };
+// A version is ready on the computer of the window. A phone hears that from the server.
+const offer = {id: 'o1', version: '4f2a9c1d7e', at: NOW - 40 * MIN};
+const ready = more => d => { d.here = {offer, starting: false, work: 3, ...more}; d.state.computers[0].offer = offer };
+// chosen opens the choices in the window. A phone reads there where it can be started.
+const chosen = (has, not = []) => async p => {
+  await p.getByRole('button', {name: 'Update', exact: true}).last().click();
+  const box = p.getByRole('dialog', {name: 'Update Workmate'}); await box.waitFor();
+  const app = await p.evaluate(() => APP), names = ['Update when the steps are done', 'Update now'];
+  for (const name of names) if (await box.getByRole('button', {name, exact: true}).count() !== (app && !not.includes(name) ? 1 : 0)) throw new Error('wrong about the button ' + name);
+  for (const text of app ? [has].flat() : ['on desktop. Start it there']) await box.getByText(text).waitFor();
+  return box;
+};
 const after = (id, state, why) => ({session: id, title: 'an older title', state, why});
 // quiet looks at what a parked session says, and that nothing in it seems at work or wrong.
 const quiet = says => async p => {
@@ -1481,6 +1493,45 @@ const states = {
   'session-parked-put-away': {at: 's/s3', data: parks('s3'), talk: parked, act: async p => { await press('Archive or delete')(p); await p.getByText('goes on after the update').waitFor() }},
   'session-parked-goes-on': {at: 's/s3', talk: [...parked, ['user', {by: 'Workmate', cut: 'update', text: 'This comes from Workmate, not from the user. Workmate was updated.'}], ...tool('z1', 'Read', 'cart.js')], act: async p => {
     await p.locator('.ln.by', {hasText: 'by itself, after the update'}).waitFor(); await p.locator('.now.busy').getByText('Read: cart.js').waitFor();
+  }},
+  'update-none': {width: 1360, act: async p => { if (await p.locator('#up').isVisible()) throw new Error('there is a button without an update') }},
+  'update-older-app': {on: 'window', data: d => { d.here = 'old' }, act: async p => { if (await p.locator('#up').isVisible()) throw new Error('there is a button that an older app does not know') }},
+  'update-there': {width: 1360, both: true, data: ready(), act: p => p.locator('#up').getByText('Update', {exact: true}).waitFor()},
+  'update-there-session': {at: 's/s3', on: 'window', data: ready(), act: p => p.locator('#up').waitFor()},
+  'update-there-thin': {on: 'window', data: ready(), act: async p => { await p.getByRole('button', {name: 'Update', exact: true}).waitFor(); if (!await p.locator('#side.thin').count()) throw new Error('the column is not folded') }},
+  'update-there-elsewhere': {on: 'window', data: d => { d.state.computers[1].online = true; d.state.computers[1].offer = offer }, act: async p => {
+    await p.locator('#up').click(); const box = p.getByRole('dialog', {name: 'Update Workmate'}); await box.getByText('on laptop. Start it there').waitFor();
+    if (await box.getByRole('button').count() !== 1) throw new Error('it can be started from another computer');
+  }},
+  'update-choices': {width: 1360, both: true, data: ready(), act: async p => {
+    const box = await chosen('3 sessions are at work: “Update now” cuts off the step that each of them runs.')(p); if (!await p.evaluate(() => APP)) return;
+    await box.getByRole('button', {name: 'Update now'}).click(); await p.waitForFunction(() => window.words?.length); await worded(p, '/app/update:now:o1');
+    await box.waitFor({state: 'detached'}); await p.evaluate(() => { window.words = []; note('') });
+    await (await chosen('Version 4f2a9c1 was put ready today at')(p)).getByRole('button', {name: 'Update when the steps are done'}).click(); await p.waitForFunction(() => window.words?.length); await worded(p, '/app/update:start:o1');
+    await box.waitFor({state: 'detached'}); await p.evaluate(() => note('')); await chosen([])(p);
+  }},
+  'update-choices-one': {on: 'window', data: ready({work: 1}), act: chosen('1 session is at work: “Update now” cuts off the step that it runs.')},
+  'update-choices-failed': {data: ready({work: 0, failed: 'the new version did not start, so the old one is there again'}), act: chosen(['The last try did not work: the new version did not start', 'No session is at work now.'])},
+  'update-choices-late': {on: 'window', data: ready({refuses: 'no new version is ready here any more'}), act: async p => {
+    const box = await chosen([])(p); await box.getByRole('button', {name: 'Update now'}).click(); await box.getByRole('alert').getByText('no new version is ready here any more').waitFor();
+  }},
+  'update-starts': {width: 1360, on: 'window', data: ready({starting: true}), act: async p => {
+    await p.getByRole('button', {name: 'Update starts…'}).click(); const box = p.getByRole('dialog', {name: 'Update Workmate'}); await box.getByText('The update is being started.').waitFor();
+    if (await box.getByRole('button', {name: 'Update when'}).count()) throw new Error('it can be started twice');
+    await box.getByRole('button', {name: 'Update now'}).waitFor();
+  }},
+  // While one goes on the same button leads to the line that says how far it is.
+  'update-runs': {width: 1360, both: true, data: d => { ready()(d); updating('gathering', {steps: longWork})(d) }, act: async p => {
+    if (await p.locator('#updin').isVisible()) throw new Error('it was open already');
+    await p.getByRole('button', {name: 'Updating…'}).click(); await p.locator('#updin').getByText('All sessions go on working.').waitFor();
+    if (!await p.evaluate(() => document.activeElement === $('upd').firstChild)) throw new Error('it does not lead to the line');
+    const now = p.locator('#updin').getByRole('button', {name: 'Update now'}); if (!await p.evaluate(() => APP)) { if (await now.count()) throw new Error('a phone can update at once'); return }
+    let said; p.once('dialog', d => { said = d.message(); d.accept() }); await now.click(); await p.waitForFunction(() => window.words?.length); await worded(p, '/app/update:u1:now');
+    if (!said.includes('3 sessions are at work')) throw new Error('it does not say what is cut off: ' + said);
+  }},
+  'update-at-once': {at: 's/s3', data: d => { ready()(d); updating('holding', {now: true, steps: longWork})(d) }, act: upd('Updates now', 'what runs is cut off', [/Update now|Wait on/])},
+  'update-went-back': {data: d => { ready({failed: 'the new version did not start'})(d); updating('done', {over: NOW - MIN, back: 'the new version did not start', went: [after('s3', 'on')]})(d) }, act: async p => {
+    await upd('The old version is back', 'The new version did not work: the new version did not start. All sessions go on in the old one.')(p); await p.locator('#up[aria-label="Update"]').waitFor();
   }},
   'update-gathering': {at: 's/s3', both: true, data: updating('gathering', {steps: longWork}), act: async p => {
     await upd('Waits for 2 sessions', ['Its session: it goes on well. “It measured 14 of the 20 pages.”', '26m'], [/Wait on/])(p);
@@ -2867,7 +2918,7 @@ function rules(touch) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({update, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses}) {
+function stand({update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses}) {
   if (self !== top) return;
   if (lost) for (const [k, v] of Object.entries({me, state})) localStorage.setItem(k, JSON.stringify(v)); // what the window still has from before
   const live = `event: state\ndata: ${JSON.stringify(state)}\n\n` + (update ? `event: update\ndata: ${JSON.stringify(update)}\n\n` : ''), answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
@@ -2881,7 +2932,8 @@ function stand({update, keeps, fails, fault, older, page, adding, lost, split, d
     const at = String(url).split('?')[0];
     if (at === '/api/added') return adding === 'wait' ? new Promise(() => {}) : adding ? new Response(adding, {status: 413}) : answer({id: 'i1'});
     if (at === '/api/me') return answer(me);
-    if (/^\/(api|app)\/update$/.test(at)) { const q = JSON.parse(opts.body); (window.words ||= []).push([at, q.id, q.do, q.step].filter(Boolean).join(':')); return update.refuses ? new Response(update.refuses, {status: 409}) : new Response(null, {status: 204}) }
+    if (at === '/app/update' && !opts?.body) { const x = self.here || here; return x === 'old' ? new Response('not found', {status: 404}) : answer(x || {offer: null, starting: false, work: 0}) }
+    if (/^\/(api|app)\/update$/.test(at)) { const q = JSON.parse(opts.body); (window.words ||= []).push([at, q.id, q.do, q.step, q.offer].filter(Boolean).join(':')); return update?.refuses || here?.refuses ? new Response(update?.refuses || here.refuses, {status: 409}) : new Response(null, {status: 204}) }
     if (at === '/app/status') return answer(app);
     if (at === '/api/diagnostics') return answer(fleet);
     if (/\/diagnostics$/.test(at)) return answer(report);

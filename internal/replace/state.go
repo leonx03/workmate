@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/leonx03/workmate/internal/ready"
 	"github.com/leonx03/workmate/internal/server"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
@@ -29,6 +30,8 @@ type state struct {
 	Outcome string `json:"outcome,omitempty"` // one of the outcomes below, once Step is over
 	Why     string `json:"why,omitempty"`     // it went back, or did not begin
 	Left    string `json:"left,omitempty"`    // what could not be put back yet
+	Code    int    `json:"code,omitempty"`    // with which it ended
+	Offer   string `json:"offer,omitempty"`   // the ID of what a person had put ready; see internal/ready
 
 	// What was touched, and how far that is. Empty if it was not.
 	App    string `json:"app,omitempty"`
@@ -204,18 +207,7 @@ func readState(text string) (x server.UpdateState, err error) {
 
 // ---- The app on disk ----
 
-func sumOf(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
+func sumOf(path string) (string, error) { return ready.Sum(path) }
 
 // lay puts the new app and a copy of the old one beside the place of the app. From
 // there each comes in place in one step, which needs no room on the disk. The version
