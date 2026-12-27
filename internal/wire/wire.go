@@ -670,6 +670,7 @@ const (
 	PauseGather = "gather" // begin; or, for the same update, try holding again
 	PauseStop   = "stop"   // end the long work in Only, because By says so
 	PauseLift   = "lift"   // all goes on
+	PauseQuit   = "quit"   // close, now that all is parked, to be replaced
 )
 
 // Paused is how far the app is with that. Older servers do not know it, and then

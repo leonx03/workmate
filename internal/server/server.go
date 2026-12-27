@@ -215,8 +215,15 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/app/ping", s.computer(s.ping))
 }
 
+// Commit is set at a build that does not see the repository, such as that of the
+// container: -ldflags "-X github.com/leonx03/workmate/internal/server.Commit=..."
+var Commit string
+
 // Version says which build this is.
 func Version() string {
+	if Commit != "" {
+		return Commit[:min(len(Commit), 7)]
+	}
 	if bi, ok := debug.ReadBuildInfo(); ok {
 		for _, kv := range bi.Settings {
 			if kv.Key == "vcs.revision" && len(kv.Value) >= 7 {

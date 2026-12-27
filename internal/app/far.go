@@ -746,11 +746,18 @@ func (a *App) farRun(ctx context.Context, x *far) (string, error) {
 	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
 		return "", errors.New("there is no folder " + dir + " on that computer")
 	}
-	if x.Do == wire.FarStart {
-		c := shell(context.WithoutCancel(ctx), x.Command)
+	return carry(ctx, x.Do, x.Command, dir)
+}
+
+// carry carries out a command that nothing holds.
+func carry(ctx context.Context, do, command, dir string) (string, error) {
+	if do == wire.FarStart {
+		c := shell(context.WithoutCancel(ctx), command)
 		c.Dir = dir
 		alone(c)
-		if err := c.Start(); err != nil {
+		started := agent.Elsewhere(c)
+		err := c.Start()
+		if started(); err != nil {
 			return "", err
 		}
 		end := make(chan error, 1)
@@ -767,14 +774,18 @@ func (a *App) farRun(ctx context.Context, x *far) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, runTime)
 	defer cancel()
-	c := shell(ctx, x.Command)
+	c := shell(ctx, command)
 	c.Dir = dir
 	alone(c)
 	c.Cancel = func() error { stopAll(c); return nil }
 	c.WaitDelay = 5 * time.Second
 	out := &lastOf{most: runOutput}
 	c.Stdout, c.Stderr = out, out
-	err = c.Run()
+	started := agent.Elsewhere(c)
+	err := c.Start()
+	if started(); err == nil {
+		err = c.Wait()
+	}
 	text := out.String()
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):

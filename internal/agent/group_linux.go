@@ -12,10 +12,6 @@ import (
 	"time"
 )
 
-// marker is in the environment of an agent, and so of all that it starts. A
-// process group is not enough: Claude Code gives each command its own.
-const marker = "WORKMATE_AGENT="
-
 type group struct {
 	cmd  *exec.Cmd
 	mark string
@@ -23,12 +19,9 @@ type group struct {
 
 func newGroup(c *exec.Cmd, mark string) *group {
 	ownGroup(c)
-	g := &group{c, marker + mark + "-" + rand.Text()}
-	if c.Env == nil {
-		c.Env = os.Environ()
-	}
-	c.Env = append(c.Env, g.mark)
-	return g
+	id := mark + "-" + rand.Text()
+	sign(c, id)
+	return &group{c, marker + id}
 }
 
 func (g *group) started() {}
