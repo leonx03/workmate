@@ -110,6 +110,8 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.locator('main .upto').click();
   await p.locator('#log .ask', {hasText: 'two.txt'}).waitFor();
   await p.waitForFunction(() => document.activeElement?.matches('.subs button.job') && document.activeElement.textContent.includes('part 1'));
+  // The page begins with the steps that it kept; the answer comes right after them.
+  await p.locator('#log .ask', {hasText: 'one.txt'}).waitFor({state: 'detached'});
   must(await p.locator('#log .ask').count() === 1, 'the bar goes back to its row, and its answered question is gone there');
   await p.getByRole('button', {name: 'Approve', exact: true}).click();
   await p.locator('.now', {hasText: 'Ready'}).waitFor();
