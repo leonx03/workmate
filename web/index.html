@@ -1632,7 +1632,10 @@ function showNow() {
   if (b.said !== now) { b.said = now; b.className = 'now ' + kind; b.replaceChildren(el('b', {}, head), el('span', {}, text), el('time', {class: 'dur', title: 'This step'}), el('time', {title: kind === 'busy' ? 'The whole turn' : ''})) }
   b.children[2].textContent = from ? took(Math.max(0, Date.now() - from)) : ''; b.lastChild.textContent = time;
 }
-setInterval(() => { if (document.hidden) return; tick(); if (ses) { showNow(); document.querySelector('.uses span')?.tick() } }, 1000);
+// A time without a date is of today, so all is drawn again when the day changes.
+let day = new Date().toDateString();
+function newDay() { const now = new Date().toDateString(); if (now === day) return; day = now; if (view !== null) { drawUpdate(); draw() } }
+setInterval(() => { if (document.hidden) return; newDay(); tick(); if (ses) { showNow(); document.querySelector('.uses span')?.tick() } }, 1000);
 function setFocus(on) {
   keep('focus', on);
   // What you were reading stays where it was.

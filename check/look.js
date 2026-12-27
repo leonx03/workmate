@@ -849,6 +849,12 @@ const states = {
     const now = (online, seen) => p.evaluate(x => { const s = structuredClone(state); Object.assign(s.computers[0], x); on.state(s) }, {online, seen}), note = p.locator('#head .awaynote');
     await now(false, NOW - MIN); await note.getByText('how it was at 11:59').waitFor(); await now(true, 0); await note.waitFor({state: 'detached'}); await now(false, NOW); await note.getByText('how it was at 12:00').waitFor();
   }},
+  // The page stays open past midnight without other news: then the time gets its date.
+  'away-midnight': {width: 1200, at: 's/s2', data: gone(NOW - 100 * MIN), act: async p => {
+    await says(p, 'main', 'You see how it was at 10:20.'); await p.clock.setFixedTime(NOW + 13 * 60 * MIN);
+    await p.locator('#head').getByText('how it was on 14 Jan, 10:20').waitFor(); await show(shop)(p); await says(p, '#in', 'You see how it was on 14 Jan, 10:20.', 'as it was on 14 Jan, 10:20');
+  }},
+  'away-midnight-list': {width: 1200, data: gone(NOW - 100 * MIN), act: async p => { await show(shop)(p); await says(p, '#in', 'as it was at 10:20'); await p.clock.setFixedTime(NOW + 13 * 60 * MIN); await p.locator('#in').getByText('as it was on 14 Jan, 10:20').first().waitFor() }},
   'away-session': {both: true, at: 's/s2', width: 1200, data: gone(NOW - 100 * MIN), act: p => says(p, 'main', 'desktop is not reachable. You see how it was at 10:20.')},
   'away-session-busy': {both: true, at: 's/s3', width: 1200, data: gone(NOW - 25 * 60 * MIN), act: p => says(p, 'main', 'not reachable', 'You see how it was on 13 Jan, 11:00.', 'Not reachable', 'Goes on when desktop is back')},
   'away-session-unknown': {at: 's/s2', data: gone(), act: p => says(p, 'main', 'desktop is not reachable. You see how it was when it was last there.')},
