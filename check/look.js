@@ -740,6 +740,10 @@ const states = {
   'archived-taken-back': {at: 'archived', width: 1200, data: putBy, act: async p => {
     await p.getByRole('button', {name: 'Take back Paint the door'}).focus(); await p.keyboard.press('Enter'); await p.evaluate(() => on.session({...state.sessions.find(s => s.id === 'z4'), archived: false, parent: ''}));
     await putRows(p).nth(4).waitFor({state: 'detached'}); await p.waitForFunction(() => document.activeElement !== document.body); const now = await p.evaluate(() => document.activeElement.getAttribute('aria-label')); if (now !== 'Open Name the photos') throw new Error('the focus is on ' + now);
+    // The same for the next one, of which the row moved up.
+    await p.getByRole('button', {name: 'Take back Name the photos'}).focus(); await p.keyboard.press('Enter'); await p.evaluate(() => { const s = state.sessions.find(s => s.id === 'z3'); on.session({...s, archived: false}) });
+    await putRows(p).nth(3).waitFor({state: 'detached'}); await p.waitForFunction(() => document.activeElement !== document.body); const next = await p.evaluate(() => document.activeElement.getAttribute('aria-label')); if (next !== 'Open Bake the bread') throw new Error('then the focus is on ' + next);
+    await p.evaluate(() => on.session({...state.sessions.find(s => s.id === 'z3'), archived: true}));
     await p.evaluate(path => choose(inFolder(path)), shop); await inIt_('Paint the door')(p); if (p.viewportSize().width < 700) await p.goBack();
     await putIs(p, long + ', also when somebody turns the phone', 'Name the photos', 'Bake the bread', 'Try another font');
   }},
