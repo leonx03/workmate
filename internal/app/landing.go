@@ -453,6 +453,28 @@ func (a *App) askLanding(ctx context.Context, q wire.MayLand) (got wire.Landable
 	return got, badStatus(resp.StatusCode)
 }
 
+// stillWaits asks the server whether a wait goes on that the session asks for once more.
+// A person can have ended it while this computer had no link, and that is then not known
+// here. If so it ends here too, and makes room for a new one.
+func (a *App) stillWaits(ctx context.Context, session string, x toLand) (bool, error) {
+	got, err := a.askLanding(ctx, wire.MayLand{Session: session, ID: x.ID, Kept: x.Kept, Repo: x.Repo, Number: x.Number, Commit: x.Commit, Base: x.Base})
+	switch {
+	case errors.Is(err, errOldLand):
+		return false, err
+	case err == nil && (got.Do == wire.LandGo || got.Do == wire.LandHold):
+		return true, nil
+	case err != nil || got.Do != wire.LandOver:
+		return false, errors.New("The server did not answer whether this still waits, so nothing changed: what you asked for before stays as it was. Try again later.")
+	}
+	a.stopLandings(func(y landingOf) (string, string) {
+		if y.session != session || y.ID != x.ID {
+			return "", ""
+		}
+		return wire.LandCancelled, "the session asked for it anew"
+	})
+	return false, nil
+}
+
 // mayBegin asks the server whether a session may begin to wait. It says why not in the
 // words for its tool.
 func (a *App) mayBegin(ctx context.Context, session, repo string, number int, was github.Pull) (got wire.Landable, err error) {

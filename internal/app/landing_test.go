@@ -576,6 +576,73 @@ func TestAskedOnceMore(t *testing.T) {
 	}
 }
 
+// A person stopped it while this computer had no link, so the app did not hear that. Then
+// they want it after all: a new wait begins, and the old one does not stand in its way.
+func TestAskedAgainAfterAStopThatWasLost(t *testing.T) {
+	for _, asks := range []bool{false, true} {
+		d := newDock(t)
+		d.begin("s", greenAsk)
+		if asks {
+			let(t, d.a, landsBy(d.dir, wire.No))
+			d.person = func(wire.Event) (bool, bool) { return true, true }
+		}
+		d.may = func(q wire.MayLand) (int, wire.Landable) {
+			if q.ID == "l1" {
+				return 200, wire.Landable{Do: wire.LandOver, Why: "the user stopped it"}
+			}
+			return 200, wire.Landable{} // as usual
+		}
+		text, ok := d.use("s", greenAsk)
+		if !ok || strings.Contains(text, "already") || (len(d.asks) == 1) != asks {
+			t.Errorf("with a question %v: %v %q, asked %+v", asks, ok, text, d.asks)
+		}
+		id := "l2"
+		if asks {
+			id = "l3" // the server was asked before the question too
+		}
+		if got := d.a.works.get("s").Lands; len(got) != 1 || got[0].ID != id {
+			t.Errorf("with a question %v it waits for %+v", asks, got)
+		}
+		d.green(7)
+		d.later(0)
+		d.later(30 * time.Second)
+		d.later(30 * time.Second)
+		d.is2("s", "l1", wire.LandCancelled)
+		d.is2("s", id, wire.LandMerged)
+		if !slices.Equal(d.puts, []string{"7:abc:merge"}) {
+			t.Errorf("with a question %v merged %q", asks, d.puts)
+		}
+	}
+}
+
+// Whether it waits already is for the server to say. Without a clear answer nothing changes.
+func TestAskedAgainWithoutAnAnswer(t *testing.T) {
+	for what, x := range map[string]struct {
+		code int
+		got  wire.Landable
+		says string
+		ok   bool
+	}{
+		"no answer":     {0, wire.Landable{}, "did not answer", false},
+		"a wrong one":   {500, wire.Landable{}, "did not answer", false},
+		"something new": {200, wire.Landable{Do: "perhaps"}, "did not answer", false},
+		"hold":          {200, wire.Landable{Do: wire.LandHold}, "waits already", true},
+	} {
+		d := newDock(t)
+		d.begin("s", greenAsk)
+		d.may = func(wire.MayLand) (int, wire.Landable) { return x.code, x.got }
+		if text, ok := d.use("s", greenAsk); ok != x.ok || !strings.Contains(text, x.says) {
+			t.Errorf("%s: %v %q", what, ok, text)
+		}
+		d.is("s", wire.LandWaits, "")
+		d.may = nil
+		d.green(7)
+		d.later(0)
+		d.later(30 * time.Second)
+		d.is("s", wire.LandMerged, "", "7:abc:merge")
+	}
+}
+
 // is2 checks how one wait of a session ended.
 func (d *dock) is2(session, id, state string) {
 	d.t.Helper()

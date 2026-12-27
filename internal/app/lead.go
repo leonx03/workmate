@@ -458,10 +458,15 @@ func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 	name := fmt.Sprintf("%s#%d", q.Repo, q.Number)
 	asked, how := !free, q.Method
 	if green {
-		if slices.ContainsFunc(a.works.get(session).Lands, func(x toLand) bool {
+		lands := a.works.get(session).Lands
+		if i := slices.IndexFunc(lands, func(x toLand) bool {
 			return x.of(q.Repo, q.Number) && x.State == wire.LandWaits && x.Commit == was.Head.SHA && x.Base == was.Base.Ref && x.Method == q.Method
-		}) {
-			return name + " waits already, for this commit. End your turn: you get a message when that ended.", true
+		}); i >= 0 {
+			if waits, err := a.stillWaits(ctx, session, lands[i]); err != nil {
+				return err.Error(), false
+			} else if waits {
+				return name + " waits already, for this commit. End your turn: you get a message when that ended.", true
+			}
 		}
 		if err := a.fitToWait(ctx, q.Repo, q.Number, was); err != nil {
 			return err.Error(), false
