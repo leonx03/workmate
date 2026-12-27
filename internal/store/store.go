@@ -42,34 +42,48 @@ type session struct {
 		was, src string // the name before this one, and the step that brought this one
 		n        int64
 	}
-	turns   int // messages the agent took and did not finish
-	asks    map[string]wire.Event
-	once    map[string]bool  // the questions since the last end, also with an answer: the app can tell of one again after an update
-	pending []wire.Event     // messages and answers the computer did not confirm
-	there   map[string]bool  // of those, the messages that wait on the computer
-	now     *begun           // the turn that goes on
-	does    doing            // the same turn, or the last one, for the page
-	cut     *begun           // the last one, if it was cut off and nothing came after it
-	last    *begun           // the last one that a message began, also after its end
-	behind  bool             // the agent began something in the background
-	seen    map[string]int64 // highest N per Src
-	gone    bool             // deleted
-	halts   map[string]bool  // messages that a person stopped before their turn
-	stops   map[int64]bool   // by place: messages of which a person stopped the turn, true if nothing was done yet
-	ended   int64            // place of the last end of a turn
-	said    []string         // the names of the last messages
-	asked   int64            // place of the last message
-	heard   map[string]int64 // which message the last report was about, by the session that it came from
-	under   map[string]int64 // which end of a turn a report was for too, by the session that ended; see wire.Event.Under
-	told    map[wire.Fault]bool
-	parts   parts // which steps are of a subagent
-	kept    Kept
-	left    []LeftOut // the steps that nobody answered in time
-	anew    int64     // place since which those count for vain
-	looked  int64     // place since which those count in the row
-	begins  []place   // of the messages with which something begins, also of reports
-	lands   []landed  // in the order in which they came
-	still   bool      // a person stopped it or put it away, and nobody wrote to it since
+	turns    int // messages the agent took and did not finish
+	asks     map[string]wire.Event
+	once     map[string]bool // the questions since the last end, also with an answer: the app can tell of one again after an update
+	pending  []wire.Event    // messages and answers the computer did not confirm
+	there    map[string]bool // of those, the messages that wait on the computer
+	now      *begun          // the turn that goes on
+	does     doing           // the same turn, or the last one, for the page
+	cut      *begun          // the last one, if it was cut off and nothing came after it
+	wait     *wire.AtLimit   // that one waits for a usage limit; replaced, never changed
+	taken    bool            // somebody wrote instead of letting a turn go on after a limit that had something open
+	later    *begun          // what the agent still has to hear after an update, once the turn that goes on has ended
+	behindIt bool            // the turn that ends now leaves one that waits again
+	over     *begun          // the turn that ended with an error in the step before, as it would go on
+	alone    *begun          // the turn that the agent began by itself, while there is no other
+	turned   *wire.Turn      // what the turn that ends now took
+	hits     []wire.AtLimit  // limits that its turns ended on; see Used
+	fine     map[[2]string]int64
+	well     struct { // the last turn that ended well, and the step with which it did
+		msg wire.Event
+		at  int64
+	}
+	last   *begun           // the last one that a message began, also after its end
+	behind bool             // the agent began something in the background
+	seen   map[string]int64 // highest N per Src
+	gone   bool             // deleted
+	halts  map[string]bool  // messages that a person stopped before their turn
+	stops  map[int64]bool   // by place: messages of which a person stopped the turn, true if nothing was done yet
+	ended  int64            // place of the last end of a turn
+	said   []string         // the names of the last messages
+	asked  int64            // place of the last message
+	heard  map[string]int64 // which message the last report was about, by the session that it came from
+	waited map[string]int64 // of which wait for a usage limit it heard last, by the session that waits
+	under  map[string]int64 // which end of a turn a report was for too, by the session that ended; see wire.Event.Under
+	told   map[wire.Fault]bool
+	parts  parts // which steps are of a subagent
+	kept   Kept
+	left   []LeftOut // the steps that nobody answered in time
+	anew   int64     // place since which those count for vain
+	looked int64     // place since which those count in the row
+	begins []place   // of the messages with which something begins, also of reports
+	lands  []landed  // in the order in which they came
+	still  bool      // a person stopped it or put it away, and nobody wrote to it since
 }
 
 // landed is a pull request that waited for its checks, or still does.
@@ -233,7 +247,7 @@ func decode(line []byte) wire.Event {
 // that Workmate writes by itself never is: a report, checks that failed, a merge that
 // ended. Only the one that started a manager leads it.
 func (s *session) givesWork(ev wire.Event) bool {
-	return ev.From != "" && ev.By != wire.Self && ev.About == 0 && len(ev.Faults)+len(ev.Lands) == 0 && (s.sum.Role == "" || ev.From == s.sum.Parent)
+	return ev.From != "" && ev.By != wire.Self && !ev.ByWorkmate() && (s.sum.Role == "" || ev.From == s.sum.Parent)
 }
 
 // apply moves the session on by one event that is on disk.
@@ -242,7 +256,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	s.size += size
 	ev.Seq = int64(len(s.starts))
 	s.sum.Last = ev.Seq
-	if ev.At > s.sum.Updated && ev.Kind != wire.Archive && ev.Kind != wire.Stands && ev.Kind != wire.PRs && ev.Kind != wire.Landing {
+	if ev.At > s.sum.Updated && ev.Kind != wire.Archive && ev.Kind != wire.Stands && ev.Kind != wire.PRs && ev.Kind != wire.Landing && ev.Kind != wire.Limited {
 		s.sum.Updated = ev.At
 	}
 	if ev.Src != "" && ev.N > s.seen[ev.Src] {
@@ -262,7 +276,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.sum.Aside = ev.From == "" && s.sum.Role != "" && s.sum.Parent != ""
 			s.sum.Wrote = ev.From == "" || s.sum.Wrote && !s.givesWork(ev)
 		}
-		if ev.Cut == "" && ev.About == 0 && len(ev.Faults)+len(ev.Lands) == 0 {
+		if ev.Cut == "" && !ev.ByWorkmate() {
 			if s.anew = ev.Seq; ev.From == "" {
 				s.looked = ev.Seq
 			}
@@ -278,6 +292,12 @@ func (s *session) apply(ev wire.Event, size int64) {
 				s.heard = map[string]int64{}
 			}
 			s.heard[ev.From] = ev.About
+		}
+		if ev.Waits > 0 {
+			if s.waited == nil {
+				s.waited = map[string]int64{}
+			}
+			s.waited[ev.From] = ev.Waits
 		}
 		for _, x := range ev.Under {
 			if s.under == nil {
@@ -295,7 +315,15 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.lands[i].told = s.lands[i].told || slices.Contains(ev.Lands, s.lands[i].ID)
 		}
 		if ev.Cut == "" { // else it goes on for the same one, and a newer message may wait
-			if !s.sum.Parked { // else that goes on first
+			// Parked goes on first. And if this waits behind a turn that ended on a limit,
+			// both have to be finished.
+			if behind := s.cut != nil && s.cut.atLimit && s.wait == nil && s.atWork(); !s.sum.Parked && !behind {
+				if b := s.cut; b != nil && b.atLimit {
+					s.taken = s.taken || b.held
+					if note := b.heard(); note != "" && !b.did {
+						s.later = b.tell(note)
+					}
+				}
 				s.cut = nil
 			}
 			if ev.Account != s.sum.Account {
@@ -307,13 +335,20 @@ func (s *session) apply(ev wire.Event, size int64) {
 			} else {
 				s.sum.Alone++
 			}
-			if s.sum.Role != "" && (ev.From == "" || ev.About > 0 || len(ev.Faults) > 0 || len(ev.Lands) > 0) { // who leads answers to who started it, not to who else writes in it
+			if s.sum.Role != "" && (ev.From == "" || ev.ByWorkmate()) { // who leads answers to who started it, not to who else writes in it
 				s.sum.Asker = s.sum.Parent
 			}
 		}
 		if ev.Cut == wire.CutUpdate {
 			s.sum.Parked = false
 		}
+		if ev.Cut == wire.CutLimit { // it can go on with another account, that stays from now on
+			if ev.Account != s.sum.Account {
+				s.sum.Context = nil
+			}
+			s.sum.Account, s.sum.Auto = ev.Account, ev.Auto
+		}
+		s.wait = nil
 		s.sum.Halter, s.still = "", false
 		if s.sum.State != wire.Asking {
 			s.sum.State = wire.Running
@@ -322,7 +357,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.pending = append(s.pending, ev)
 	case wire.Archive:
 		if s.sum.Archived = ev.OK; ev.OK {
-			s.looked = ev.Seq
+			s.looked, s.wait = ev.Seq, nil
 			s.landNone("this session was put away")
 		}
 	case wire.Compact:
@@ -331,7 +366,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		}
 		s.sum.Compacting, s.sum.Packing = true, ev.At
 		if !s.sum.Parked {
-			s.cut = nil
+			s.cut, s.wait = nil, nil
 		}
 		s.pending = append(s.pending, ev)
 	case wire.Compacting:
@@ -434,14 +469,26 @@ func (s *session) apply(ev wire.Event, size int64) {
 		if ev.Landing != nil {
 			s.land(*ev.Landing)
 		}
+	case wire.Turned:
+		if ev.Turn != nil && !ev.Turn.Own {
+			s.turned = ev.Turn
+		}
+	case wire.Limited:
+		s.limit(ev)
 	case wire.Halt:
 		s.sum.Halter = ev.By
+		if s.wait != nil {
+			s.stopped(s.cut)
+			s.cut, s.wait, s.later = nil, nil, nil
+		}
 		s.stop()
 		s.landNone(stoppedLand)
 	case wire.Done, wire.Stopped:
 		was := s.sum.State
 		s.sum.Compacting, s.sum.Packing = false, 0
+		s.wentWell(ev)
 		s.end(ev)
+		s.turned = nil
 		s.ended = ev.Seq
 		stays := func(id string) bool { return s.sum.Parked && slices.Contains(ev.Asks, id) }
 		maps.DeleteFunc(s.asks, func(id string, _ wire.Event) bool { return !stays(id) })
@@ -458,10 +505,14 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.turns = 0
 			clear(s.there) // if the app stopped, it does not have them any more
 		}
+		if s.behindIt && len(keep)+s.turns == 0 && !s.sum.Archived {
+			s.wait = s.cut.at
+		}
+		s.behindIt = false
 		s.sum.State = wire.Idle
 		if len(keep)+s.turns > 0 || s.sum.Parked {
 			s.sum.State = wire.Running
-		} else if ev.Kind == wire.Stopped || ev.Text != "" {
+		} else if ev.Kind == wire.Stopped || ev.Text != "" || s.wait != nil {
 			s.sum.State = wire.Failed
 		}
 		if len(s.asks) > 0 {
@@ -479,9 +530,29 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.sum.Asks = max(s.sum.Asks, ask.Seq)
 	}
 	s.sum.LeftOut = len(s.leftSince(s.looked))
-	s.sum.Cut = s.cut != nil && s.sum.State == wire.Failed
+	s.sum.Cut = s.cut != nil && s.wait == nil && s.sum.State == wire.Failed
+	if s.sum.Limit = nil; s.sum.State == wire.Failed {
+		s.sum.Limit = s.wait
+	}
 	s.sum.Queued = s.sum.State == wire.Running && !s.sum.Parked && s.turns == 0 && len(s.there) == 0 && s.atWork()
 	s.keepNow(ev)
+}
+
+// wentWell keeps for which account and model a turn ended well, before that turn is
+// forgotten: then no limit holds there any more.
+func (s *session) wentWell(ev wire.Event) {
+	b := s.now
+	if b == nil {
+		b = s.alone
+	}
+	if b == nil || ev.Kind != wire.Done || ev.Text != "" || s.turned == nil || s.turned.Halted || s.turned.Out == 0 {
+		return
+	}
+	if s.fine == nil {
+		s.fine = map[[2]string]int64{}
+	}
+	s.fine[[2]string{b.msg.Account, b.msg.Model}] = ev.At
+	s.well.msg, s.well.at = b.msg, ev.Seq
 }
 
 const stoppedLand = "this session was stopped"
@@ -702,6 +773,18 @@ func (s *Store) Heard(lead, id string) int64 {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	return ses.heard[id]
+}
+
+// HeardWait returns the last wait for a usage limit of a session of which the one that
+// leads heard, or 0.
+func (s *Store) HeardWait(lead, id string) int64 {
+	ses, err := s.get(lead)
+	if err != nil {
+		return 0
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return ses.waited[id]
 }
 
 // HeardUnder returns the last end of a turn of a session of which a lead heard with
@@ -1222,8 +1305,8 @@ const MaxHistory = 60 << 10
 
 // History tells what was said before a step, for a model that was not there.
 // It begins at the last summary, if there is one. Of a long session only the
-// end comes along, at most size bytes besides that summary.
-func (s *Store) History(id string, before int64, size int) string {
+// end comes along, at most size bytes besides that summary. Skip are steps to leave out.
+func (s *Store) History(id string, before int64, size int, skip ...int64) string {
 	evs, err := s.Events(id, 0, before, 2000)
 	if err != nil {
 		return ""
@@ -1238,8 +1321,8 @@ func (s *Store) History(id string, before int64, size int) string {
 			parts, full = append(parts, "Summary of what came before: "+ev.Text), false
 			break
 		}
-		if full {
-			continue // still looking for a summary
+		if full || slices.Contains(skip, ev.Seq) {
+			continue // when full it still looks for a summary
 		}
 		who := map[string]string{wire.User: "User: ", wire.Text: "Assistant: ", wire.Tool: "Assistant used " + ev.Tool + ": "}[ev.Kind]
 		if who == "" {

@@ -337,7 +337,7 @@ func TestAutomaticStaysWithWhoMayWorkWithoutAFolder(t *testing.T) {
 		t.Errorf("for the next message it chose %s: %d %s", d.session(x.ID).Account, code, text)
 	}
 	d.rests(x.ID)
-	if a, err := d.srv.next(d.srv.linkOf(d.pc), d.session(x.ID)); err != nil || a == nil || a.ID != "c" {
+	if a, err := d.srv.next(d.srv.linkOf(d.pc), d.session(x.ID), false); err != nil || a == nil || a.ID != "c" {
 		t.Errorf("for what no person sends it chose %+v: %v", a, err)
 	}
 
@@ -352,7 +352,7 @@ func TestAutomaticStaysWithWhoMayWorkWithoutAFolder(t *testing.T) {
 	if code, text := d.start("phone", ask{"account": "auto:claude"}); code != http.StatusConflict {
 		t.Errorf("with none of that kind chosen: %d %s", code, text)
 	}
-	if a, err := d.srv.next(d.srv.linkOf(d.pc), d.session(x.ID)); a != nil {
+	if a, err := d.srv.next(d.srv.linkOf(d.pc), d.session(x.ID), false); a != nil {
 		t.Errorf("its account was taken out, and it goes on with %s: %v", a.ID, err)
 	}
 }

@@ -33,10 +33,17 @@ const auto = "auto:"
 // Who chooses for a new message holds choosing until the store has it, because
 // only then the next choice counts it.
 func (s *Server) account(l *link, folder, where, id, model, atWork string, apart bool) (a *wire.Account, chosen bool, err error) {
+	return s.accountFor(l, folder, where, id, model, atWork, apart, false)
+}
+
+// accountFor is account. With self Workmate sends the message, and no person or agent.
+// Then an account of which nobody knows until when it is used up counts as such for as
+// long as that is so.
+func (s *Server) accountFor(l *link, folder, where, id, model, atWork string, apart, self bool) (a *wire.Account, chosen bool, err error) {
 	if l == nil {
 		return nil, false, nil
 	}
-	now := time.Now()
+	now := s.now()
 	s.mu.Lock()
 	list := slices.Clone(l.hello.Accounts)
 	if apart {
@@ -56,6 +63,10 @@ func (s *Server) account(l *link, folder, where, id, model, atWork string, apart
 	for i := range list {
 		if h, ok := s.usedUp(l.id, &list[i], model, now); ok {
 			out[list[i].ID] = h
+		} else if self {
+			if at, known := s.roomAt(l.id, &list[i], model, now); !known || !at.IsZero() {
+				out[list[i].ID] = hit{until: at, sure: known}
+			}
 		}
 	}
 	s.mu.Unlock()
@@ -156,8 +167,9 @@ func (s *Server) busyOn(computer string) map[string]int {
 }
 
 // next is the account for a message that no person sends. It is chosen as for
-// one that a person sends: only on Automatic, and not while the agent works.
-func (s *Server) next(l *link, x wire.Session) (*wire.Account, error) {
+// one that a person sends: only on Automatic, and not while the agent works. With self
+// it is a message of Workmate, and not of a session that leads.
+func (s *Server) next(l *link, x wire.Session, self bool) (*wire.Account, error) {
 	if x.Auto && l != nil && x.State != wire.Running && x.State != wire.Asking {
 		kind := ""
 		s.mu.Lock()
@@ -167,11 +179,11 @@ func (s *Server) next(l *link, x wire.Session) (*wire.Account, error) {
 			}
 		}
 		s.mu.Unlock()
-		if a, _, err := s.account(l, x.Folder, x.Place, auto+kind, x.Model, x.Account, x.Apart); a != nil || err != nil {
+		if a, _, err := s.accountFor(l, x.Folder, x.Place, auto+kind, x.Model, x.Account, x.Apart, self); a != nil || err != nil {
 			return a, err
 		}
 	}
-	a, _, err := s.account(l, x.Folder, x.Place, x.Account, x.Model, x.Account, x.Apart)
+	a, _, err := s.accountFor(l, x.Folder, x.Place, x.Account, x.Model, x.Account, x.Apart, self)
 	return a, err
 }
 
@@ -232,8 +244,8 @@ func has(a *wire.Account, model string) bool {
 type seat struct{ computer, account string }
 
 // hit is a usage limit that a turn ended on. It says more than the last look at
-// the usage, which can be old or have come back without limits. It is only in
-// memory: after a restart an account can end on its limit once more.
+// the usage, which can be old or have come back without limits. It is in memory, and
+// comes back from the steps on disk after a restart; see knownLimits.
 type hit struct {
 	limit     string // as a look calls it, or nothing if nobody said
 	model     string // that ended on it
@@ -254,13 +266,27 @@ var (
 	ofTheWeek  = regexp.MustCompile(`(?i)\bweek`)
 )
 
-// ended learns from the end of a turn whether its account is used up.
-func (s *Server) ended(computer, id string, ev wire.Event) {
-	// Too many requests at once pass by themselves in a moment.
-	text := passing.ReplaceAllString(ev.Text, "")
-	limit := ev.Text != "" && why(wire.Event{Kind: ev.Kind, Text: text}, true) == wire.WhyLimit
-	if !limit && (ev.Kind != wire.Done || ev.Text != "" || !s.anySpent(computer)) {
-		return
+// ended learns from the end of a turn whether its account is used up. It reports
+// whether one is so no more. An ordinary end on a limit is for endAtLimit.
+func (s *Server) ended(computer, id string, ev wire.Event) (freed bool) {
+	if ev.Kind == wire.Done {
+		if ev.Text != "" || !s.anySpent(computer) {
+			return false
+		}
+		well, is := s.store.EndedWell(id, ev)
+		if !is {
+			return false
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		at := seat{computer, well.Account}
+		n := len(s.spent[at])
+		s.spent[at] = slices.DeleteFunc(s.spent[at], func(x hit) bool { return x.counts(well.Model) })
+		return len(s.spent[at]) < n
+	}
+	text, limit := isLimit(ev)
+	if !limit {
+		return false
 	}
 	// The session can have a newer message already, with another model.
 	var turn *wire.Diagnosis
@@ -275,17 +301,10 @@ func (s *Server) ended(computer, id string, ev wire.Event) {
 			d.add(x)
 		}
 	})
-	if err != nil || turn == nil {
-		return
+	if err == nil && turn != nil {
+		s.hitLimit(seat{computer, turn.Account}, turn.Model, text, time.UnixMilli(ev.At))
 	}
-	at := seat{computer, turn.Account}
-	if limit {
-		s.hitLimit(at, turn.Model, text, time.UnixMilli(ev.At))
-	} else if turn.End == wire.EndOK && turn.Turn != nil && turn.Turn.Out > 0 {
-		s.mu.Lock()
-		s.spent[at] = slices.DeleteFunc(s.spent[at], func(x hit) bool { return x.counts(turn.Model) })
-		s.mu.Unlock()
-	}
+	return false
 }
 
 func (s *Server) anySpent(computer string) bool {
@@ -300,7 +319,7 @@ func (s *Server) anySpent(computer string) bool {
 }
 
 // hitLimit keeps that a turn ended on a limit.
-func (s *Server) hitLimit(at seat, model, text string, when time.Time) {
+func (s *Server) hitLimit(at seat, model, text string, when time.Time) hit {
 	h := hit{model: model, at: when, until: when.Add(guess)}
 	if m := ofFamily.FindStringSubmatch(text); m != nil {
 		h.limit = "seven_day_" + strings.ToLower(m[1])
@@ -321,11 +340,21 @@ func (s *Server) hitLimit(at seat, model, text string, when time.Time) {
 			}
 		}
 	}
+	s.keepHit(at, h)
+	return h
+}
+
+// keepHit needs the lock.
+func (s *Server) keepHit(at seat, h hit) {
 	if s.spent == nil {
 		s.spent = map[seat][]hit{}
 	}
-	same := func(x hit) bool { return x.limit == h.limit && x.only == h.only && (!h.only || x.model == h.model) }
-	s.spent[at] = append(slices.DeleteFunc(s.spent[at], same), h)
+	s.spent[at] = append(slices.DeleteFunc(s.spent[at], h.same), h)
+}
+
+// same reports whether two hits are of the same limit.
+func (h hit) same(x hit) bool {
+	return x.limit == h.limit && x.only == h.only && (!h.only || x.model == h.model)
 }
 
 // counts says whether a limit holds for a model.
@@ -338,16 +367,17 @@ func (h hit) counts(model string) bool {
 }
 
 // usedUp looks up the limit that keeps an account from working with a model:
-// of several, the one that holds the longest. It needs the lock.
+// of several, the one that holds the longest. One that is over stays in the list for as
+// long as roomAt needs it. It needs the lock.
 func (s *Server) usedUp(computer string, a *wire.Account, model string, now time.Time) (out hit, ok bool) {
 	at := seat{computer, a.ID}
-	list := slices.DeleteFunc(s.spent[at], func(h hit) bool { return !h.until.After(now) })
+	list := slices.DeleteFunc(s.spent[at], func(h hit) bool { return h.sure && !h.until.Add(limitGrace).After(now) })
 	for i := range list {
 		h := &list[i]
 		if !h.sure {
 			h.learn(a)
 		}
-		if h.counts(model) && h.until.After(out.until) {
+		if h.counts(model) && h.until.After(now) && h.until.After(out.until) {
 			out, ok = *h, true
 		}
 	}
@@ -417,14 +447,20 @@ func inWords(d time.Duration) string {
 	return some(big, a) + " and " + some(small, b)
 }
 
+// counts says whether a limit in a look holds for a model: one of a family of models only
+// does for those.
+func counts(l wire.Limit, model string) bool {
+	family, ok := strings.CutPrefix(l.Name, "seven_day_")
+	return !ok || strings.Contains(model, family)
+}
+
 // left tells how much of an account can still be used with a model, in percent:
 // of the five hours, and of the week, which is every other limit. Of several the
 // fullest counts, and what has no limit is empty.
 func left(a *wire.Account, model string, now time.Time) (week, hours float64, known bool) {
 	week, hours = 100, 100
 	for _, l := range a.Limits {
-		// A limit of one family of models only counts for those.
-		if family, ok := strings.CutPrefix(l.Name, "seven_day_"); ok && !strings.Contains(model, family) {
+		if !counts(l, model) {
 			continue
 		}
 		known = true

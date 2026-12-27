@@ -217,6 +217,7 @@ func (s *Server) folders(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	s.pushState()
+	s.lookLimits(c.id) // an account may work there again
 	w.WriteHeader(http.StatusNoContent)
 }
 
