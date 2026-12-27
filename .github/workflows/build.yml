@@ -29,7 +29,7 @@ jobs:
       # Without -count=1, Go looks up every file that a test touched, to see if
       # it may keep the result. Those are millions, and on Windows that takes
       # longer than the tests.
-      - run: go test -count=1 ./...
+      - run: go test -v -count=1 ./...
       - name: Build
         run: |
           mkdir -p bin
@@ -95,13 +95,27 @@ jobs:
       - run: test "${{ needs.linux-build.result }} ${{ needs.linux-check.result }}" = "success success"
   windows:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with: {go-version-file: go.mod}
       # internal/app starts many programs, which is slow here: it takes about 10 minutes.
-      - run: go test -count=1 -timeout 20m ./... # see linux-build
+      - name: Measure the machine
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          "cores $env:NUMBER_OF_PROCESSORS temp $env:TEMP"
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
+          Get-MpComputerStatus | Format-List RealTimeProtectionEnabled, AMRunningMode
+          Get-MpPreference | Format-List DisableRealtimeMonitoring, ExclusionPath
+          git config --list --show-origin
+          foreach ($t in @($env:TEMP, "D:\t", "$env:RUNNER_TEMP\t")) {
+            New-Item -ItemType Directory -Force $t | Out-Null
+            $env:TEMP = $t; $env:TMP = $t
+            foreach ($i in 1..2) { "in $t"; go test -count=1 ./internal/git ./internal/rights }
+          }
+      - run: go test -v -count=1 -timeout 25m ./... # see linux-build
       - name: Build
         shell: bash
         run: |
