@@ -174,6 +174,15 @@ func TestAWrittenFileIsNoCommand(t *testing.T) {
 	is(wire.Asks, "a shell fills in something", do("cat > x.go <<EOF\n$(npm publish)\nEOF", false))
 	is(wire.Asks, "a text that ends sooner", do("cat > x.go <<'E'\nx\nE\nnpm publish\nE", false))
 	is(wire.Asks, "a text that ends sooner", do("Set-Content x.go @'\nx\n\u2019@; docker exec workmate workmate-server update prepare\n'@", true))
+	const text = "docker exec workmate workmate-server update prepare"
+	for _, c := range []string{"cat > " + slash(home) + "/.ss''['h']''/x <<'E'\n" + text + "\nE", "tee " + slash(home) + "/.ss''['h']''/x <<'E'\n" + text + "\nE", "cd " + slash(home) + "/.ss''['h'] && cat > x <<'E'\n" + text + "\nE"} {
+		whole("a pattern in a path is not sure", "s", do(c, false))
+		is(wire.Asks, "a pattern in a path is not sure", do(c, false))
+	}
+	for _, c := range []string{"Set-Content x.go @'\n" + text + "\n'@; head x.go", "Set-Content x.psm1 @'\n" + text + "\n'@; ls", "Set-Content Modules/x/x.txt @'\n" + text + "\n'@; ls"} {
+		whole("what PowerShell looks up is not sure", "s", do(c, true))
+		is(wire.Asks, "what PowerShell looks up is not sure", do(c, true))
+	}
 	// What a person sees can be approved for longer only as before.
 	if got := a.kindsOf("s", do("cat > '"+slash(other, "x.go")+"' <<'E'\nx\nE", false)); !slices.Equal(got, []string{kinds.Folder + other}) {
 		t.Errorf("it offers %q", got)

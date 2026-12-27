@@ -74,7 +74,8 @@ var surelyPower = []written{
 	{aText + " |\n  Out-File -FilePath a.go -Append -Encoding utf8", "'x' |\n  Out-File -FilePath a.go -Append -Encoding utf8", "a.go"},
 	{aText + " | Out-File a.go", "'x' | Out-File a.go", "a.go"},
 	{"Out-File -InputObject " + aText + " -LiteralPath a.go -NoNewline", "Out-File -InputObject 'x' -LiteralPath a.go -NoNewline", "a.go"},
-	{"mkdir -Force sub\nSet-Content sub/a.go " + aText + "\nAdd-Content b.go " + aText + "\ncat sub/a.go; echo 'gh done'; ls sub -Recurse; wc -l b.go", "mkdir -Force sub\nSet-Content sub/a.go 'x'\nAdd-Content b.go 'x'\ncat sub/a.go; echo 'gh done'; ls sub -Recurse; wc -l b.go", "sub/a.go b.go"},
+	{"mkdir -Force sub\nSet-Content sub/a.go " + aText + "\nAdd-Content b.go " + aText + "\ncat sub/a.go; echo 'gh done'; ls sub -Recurse", "mkdir -Force sub\nSet-Content sub/a.go 'x'\nAdd-Content b.go 'x'\ncat sub/a.go; echo 'gh done'; ls sub -Recurse", "sub/a.go b.go"},
+	{"ls; Set-Content a.ps1 " + aText + "\n", "ls; Set-Content a.ps1 'x'\n", "a.ps1"}, // nothing comes behind it
 	{"cd sub && Set-Content a.go " + aText, "cd sub && Set-Content a.go 'x'", "sub/a.go"},
 	{"cd sub && ls; Set-Content a.go " + aText, "cd sub && ls; Set-Content a.go 'x'", "a.go sub/a.go"},
 	{"Set-Content a.go @'\r\ngh pr merge 3\r\n'@\r\nls\r\n", "Set-Content a.go 'x'\r\nls\r\n", "a.go"},
@@ -100,13 +101,13 @@ var neverUnix = []string{
 	"echo x > /dev/null", "echo x > /dev/tcp/example.com/80", "echo x > /dev/fd/3", "echo x > /dev/sda", "echo x > /dev", "echo x > /./dev/sda", "echo x > //dev/sda", "echo x > /proc/self/mem", "echo x > /sys/x", "echo x > //server/share/a", "echo x > '\\\\.\\pipe\\x'", "echo x > nul", "echo x > NUL.txt", "echo x > sub/con", "echo x > com1", "echo x > 'aux .c'", "echo x > lpt9.go", "cd /dev && echo x > sda", "cd /proc && echo x > a.go",
 	"cd sub; echo x > a.go", "cd sub\necho x > a.go", "cd && echo x > a.go", "cd - && echo x > a.go", "cd -P sub && echo x > a.go", "cd ~ && echo x > a.go", "cd $X && echo x > a.go", "cd \"$(id)\" && echo x > a.go", "cd .. && echo x > a.go", "cd sub/.. && echo x > a.go", "cd '' && echo x > a.go", "cd a b && echo x > a.go", "cd s* && echo x > a.go", "cd sub > a.go && echo x > b.go", "pushd sub && echo x > a.go", "echo x > a.go && cd sub", "cd c: && echo x > a.go",
 	"mkdir && echo x > a.go", "mkdir -m 777 x && echo x > a.go", "mkdir $X && echo x > a.go", "mkdir ../x && echo x > a.go", "mkdir -p && echo x > a.go", "mkdir -- x && echo x > a.go", "ls -Q; echo x > a.go", "ls *; echo x > a.go", "ls $X; echo x > a.go", "cat < x; echo x > a.go", "tail -f x; echo x > a.go", "tail --follow x; echo x > a.go", "head --bytes=1 x; echo x > a.go", "wc --files0-from=x; echo x > a.go", "cat \"$X\"; echo x > a.go", "echo $X; echo x > a.go",
-	"echo x > ls; ls", "echo x > sub/head; head -5 a.go", "echo x > cat.exe; cat a.go", "cd sub && echo x > ls && ls", // the next command could be that file
 	// A pattern, wherever the quotes stand.
 	"echo x > .ss''['h']''/x", "echo x > a[\"b\"]", "echo x > ''[b]", "echo x > 'a'[b]'c'", "echo x > a'['b]", "echo x > a[b']'", "echo x > 'a'[", "echo x > ]'a'", "echo x > 'a'*", "echo x > \"a\"?", "echo x > a?'b'", "echo x > {'a',b}", "echo x > 'a'{b,c}", "echo x > 'a'}", "echo x > ''~/a", "echo x > ~'/a'", "echo x > 'a'~b",
 	"echo x > @(a|b)", "echo x > 'a'!(b)", "echo x > +('a')", "echo x > 'a'^b", "echo x > ^a", "echo x > 'a'#", "echo x > a#b", "echo x > ''=ls", "echo x > 'a'$", "echo x > 'a'(b)", "echo x > 'a'<1-9>",
 	"cat > .ss''['h']''/x <<'E'\nx\nE", "tee .ss''['h']''/x <<'E'\nx\nE", "tee -a 'a'* <<'E'\nx\nE", "tee a?'b' <<'E'\nx\nE", "tee 'a'^b <<'E'\nx\nE", "tee 'a'#b <<'E'\nx\nE", "tee =ls <<'E'\nx\nE", "printf x > .ss''['h']''/x",
 	"cd .ss''['h'] && echo x > a.go", "cd 'a'* && echo x > a.go", "cd a?'b' && echo x > a.go", "cd 'a'^b && echo x > a.go", "cd {'a',b} && echo x > a.go", "cd ''~ && echo x > a.go", "cd =ls && echo x > a.go",
 	"mkdir .ss''['h'] && echo x > a.go", "mkdir -p 'a'* && echo x > a.go", "mkdir 'a'#b && echo x > a.go", "ls ''[a]; echo x > a.go", "cat 'a'[b]; echo x > a.go", "echo ''[a]; echo x > a.go", "echo ''[a] > a.go", "echo [ > a.go", "echo =ls > a.go", "printf %s ''[a] > a.go",
+	"echo x > ls; ls", "echo x > sub/head; head -5 a.go", "echo x > cat.exe; cat a.go", "cd sub && echo x > ls && ls", // the next command could be that file
 	"echo x > a.go; (", "echo 'x > a.go", "cat > a.go <<'E'\nx\nE\n)", "echo x > a.go;; ls", "echo x > a.go; ; ls",
 	"cat <<'E' > a.go && echo 'a\nb'\nE\ngh pr merge 3\nE", "cat <<'E' \\\n > a.go\nx\nE", "echo x > a.go <<'E'\nx\nE", "cat > a.go <<'E'\nE",
 	"echo '" + strings.Repeat("x", 16<<10) + "' > a.go", strings.Repeat("(", 5000) + "echo x > a.go",
@@ -124,7 +125,13 @@ var neverPower = []string{
 	"Set-Content Env:PATH " + aText, "Set-Content Function:ls " + aText, "Set-Content Alias:ls " + aText, "Set-Content Variable:x " + aText, "Set-Content 'HKCU:\\x' " + aText, "Set-Content Temp:a.go " + aText, "Set-Content FileSystem::a.go " + aText, "Set-Content a.go:x " + aText, "Set-Content a.go::$DATA " + aText, "Set-Content C:a.go " + aText, "Set-Content '\\\\server\\share\\a' " + aText, "Set-Content '\\\\.\\pipe\\x' " + aText, "Set-Content //server/a " + aText, "Set-Content nul " + aText, "Set-Content 'a[b]' " + aText, "Set-Content 'a*' " + aText, "Set-Content 'a?' " + aText, "Set-Content '~/a.go' " + aText, "Set-Content ~/a.go " + aText, "Set-Content ../a.go " + aText, "Set-Content sub/../a.go " + aText, "Set-Content a.go. " + aText, "Set-Content 'a ' " + aText, "Set-Content a,b " + aText, "Set-Content '' " + aText, "Set-Content sub/ " + aText, "Set-Content é.go " + aText, "Set-Content –Path a.go " + aText, "Set-Content '-Path' " + aText,
 	"cd sub; Set-Content a.go " + aText, "cd sub\nSet-Content a.go " + aText, "cd $x && Set-Content a.go " + aText, "cd .. && Set-Content a.go " + aText, "cd ~ && Set-Content a.go " + aText, "cd Env: && Set-Content PATH " + aText, "cd HKCU:\\ && Set-Content a.go " + aText, "cd - && Set-Content a.go " + aText, "cd && Set-Content a.go " + aText, "cd a b && Set-Content a.go " + aText, "Set-Location sub && Set-Content a.go " + aText, "Set-Content a.go " + aText + " && cd sub",
 	"echo x -OutVariable ls; Set-Content a.go " + aText, "echo -ov ls; Set-Content a.go " + aText, "echo $x; Set-Content a.go " + aText, "ls -OutVariable x; Set-Content a.go " + aText, "ls $x; Set-Content a.go " + aText, "ls Env:; Set-Content a.go " + aText, "cat Env::x; Set-Content a.go " + aText, "cat -Wait a.go; Set-Content a.go " + aText, "mkdir -Value x y; Set-Content a.go " + aText, "mkdir Env:x; Set-Content a.go " + aText, "mkdir; Set-Content a.go " + aText, "Write-Output x; Set-Content a.go " + aText, "tail -f x; Set-Content a.go " + aText,
+	"Set-Content -Path '.ss[h]/x' -Value " + aText, "Set-Content -Path \".ss[h]/x\" -Value " + aText, "Add-Content 'a[b]' " + aText, "Add-Content -Path 'a*' -Value " + aText, "Out-File -FilePath 'a?' -InputObject " + aText, aText + " | Set-Content -Path 'a[b]'", aText + " | Out-File 'a[b]'", "Set-Content .ss''['h']''/x " + aText, "Set-Content 'a'* " + aText, "Set-Content 'a'[b] " + aText, "Set-Content a[b] " + aText, "Set-Content {a} " + aText, "cd '.ss[h]' && Set-Content a.go " + aText, "cd 'a*' && Set-Content a.go " + aText, "cd a[b] && Set-Content a.go " + aText, "mkdir 'a[b]'; Set-Content a.go " + aText, "mkdir 'a*'; Set-Content a.go " + aText,
+	// Names that are not of PowerShell itself.
 	"Set-Content head.exe " + aText + "; head -5 a.go", "Set-Content sub/WC.ps1 " + aText + "; wc -l a.go",
+	"Set-Content a.go " + aText + "; head a.go", "Set-Content a.go " + aText + "\ntail -5 a.go", "Set-Content a.go " + aText + "; WC -l a.go", "head -5 b.go; Set-Content a.go " + aText, "tail b.go\nSet-Content a.go " + aText, "wc b.go && Set-Content a.go " + aText,
+	// Something behind a file that PowerShell can load by itself.
+	"Set-Content a.psm1 " + aText + "; ls", "Set-Content a.PSM1 " + aText + "\ncat b.go", "Set-Content sub/a.psd1 " + aText + "; echo x", "Set-Content a.Ps1 " + aText + "; mkdir sub", "Set-Content a.ps1xml " + aText + " && cd sub && ls", "Add-Content a.cdxml " + aText + "; ls", "Set-Content a.b.dll " + aText + "; ls", "Out-File a.psm1 -InputObject " + aText + "; ls", aText + " | Set-Content 'a.psm1'\nls", "Set-Content a.psm1 " + aText + "; Set-Content b.go " + aText, "Set-Content a.psm1 " + aText + "\n" + aText + " | Out-File b.go", "Set-Content a.go " + aText + "; Set-Content a.psm1 " + aText + "; ls",
+	"Set-Content Modules/x/a.go " + aText + "; ls", "Set-Content sub/mODULES/a.txt " + aText + "; ls", "cd modules && Set-Content a.txt " + aText + "; ls", "cd sub/Modules/x && ls; Set-Content a.txt " + aText + "; cat b.go",
 	"Set-Content a.go @'\n" + strings.Repeat("x", 16<<10) + "\n'@",
 }
 
@@ -206,7 +213,7 @@ func TestWrittenPlaces(t *testing.T) {
 
 var (
 	textPower = regexp.MustCompile(`@'\r?\n(?s:.*?\n)??'@`)
-	partPower = regexp.MustCompile(`(?i)^\s*(?:'x'|(?:set-content|add-content|out-file|cd|mkdir|echo|ls|cat|head|tail|wc)(?:\s+(?:[\w./\\:+=~-]+|'[^']*'|"[^"$` + "`" + `]*"))*)?\s*$`)
+	partPower = regexp.MustCompile(`(?i)^\s*(?:'x'|(?:set-content|add-content|out-file|cd|mkdir|echo|ls|cat)(?:\s+(?:[\w./\\:+=~-]+|'[^']*'|"[^"$` + "`" + `]*"))*)?\s*$`)
 	joinPower = regexp.MustCompile(`&&|[;|\n]`)
 	quotesPwr = regexp.MustCompile(`'[^']*'|"[^"]*"`)
 )

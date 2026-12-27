@@ -439,7 +439,7 @@ func (x *writing) power() bool {
 // one before it.
 func (x *writing) command(words []wordPwr, piped *wordPwr, more bool) bool {
 	first, rest := words[0], words[1:]
-	if first.text || first.quoted {
+	if first.text || first.quoted || slices.ContainsFunc(x.files, loads) {
 		return false
 	}
 	cmd := strings.ToLower(first.value)
@@ -456,12 +456,19 @@ func (x *writing) command(words []wordPwr, piped *wordPwr, more bool) bool {
 		}
 		args = append(args, w.value)
 	}
-	options := opensPower[cmd]
-	if options == nil {
-		options = readsPower[cmd]
-	}
-	return piped == nil && x.beside(cmd, args, more, options)
+	// Without options here, a name is not one of PowerShell itself. Then it is not
+	// sure what it stands for.
+	return piped == nil && x.beside(cmd, args, more, opensPower[cmd])
 }
+
+// loads reports whether PowerShell can load a file by itself. What stands behind
+// the writing of such a file is not sure.
+func loads(file string) bool {
+	names := strings.Split(strings.ToLower(filepath.ToSlash(file)), "/")
+	return slices.Contains(loaded, filepath.Ext(names[len(names)-1])) || slices.Contains(names[:len(names)-1], "modules")
+}
+
+var loaded = strings.Fields(".psm1 .psd1 .ps1 .ps1xml .cdxml .xaml .dll .exe")
 
 // puts reads what stands behind Set-Content, Add-Content or Out-File.
 func (x *writing) puts(out bool, words []wordPwr, text bool) bool {
