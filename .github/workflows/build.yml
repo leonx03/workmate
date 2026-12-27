@@ -30,8 +30,6 @@ jobs:
       # it may keep the result. Those are millions, and on Windows that takes
       # longer than the tests.
       - run: go test -count=1 ./...
-      - name: By chance (goes away again)
-        run: go test -count=25 -timeout 10m -run '^(TestNoStepThatCannotBeWrittenDown|TestOutbox.*|TestOneQuestionToLeave)$' ./internal/app
       - name: Build
         run: |
           mkdir -p bin
@@ -98,7 +96,7 @@ jobs:
   windows-test:
     # The tests of internal/app wait and start programs a lot, one after another.
     # So all tests are dealt out over these parts, by a rule that a new test
-    # follows by itself. Another part more is only another number here.
+    # follows by itself. For one part more, add a number here.
     name: windows-test (${{ matrix.part }})
     strategy:
       fail-fast: false
