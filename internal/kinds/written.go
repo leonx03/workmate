@@ -222,7 +222,7 @@ func (x *writing) stmt(s *syntax.Stmt, more bool) bool {
 			}
 			x.cut = append(x.cut, said{from: int(w.Pos().Offset()), to: int(w.End().Offset())})
 		}
-		return here == nil && (cmd == "echo" || len(c.Args) > 1) && x.writes(asWritten(to.Word))
+		return here == nil && (cmd == "echo" || len(c.Args) > 1) && x.writes(place(to.Word))
 	}
 	for _, w := range c.Args[1:] {
 		a := asWritten(w)
@@ -235,7 +235,7 @@ func (x *writing) stmt(s *syntax.Stmt, more bool) bool {
 	}
 	switch {
 	case here != nil && cmd == "cat":
-		return to != nil && len(args) == 0 && x.between(here) && x.writes(asWritten(to.Word))
+		return to != nil && len(args) == 0 && x.between(here) && x.writes(place(to.Word))
 	case here != nil && cmd == "tee":
 		if len(args) == 2 && args[0] == "-a" {
 			args = args[1:]
@@ -247,11 +247,28 @@ func (x *writing) stmt(s *syntax.Stmt, more bool) bool {
 	return x.beside(cmd, args, more, reads[cmd])
 }
 
-// still gives a word in which a shell fills in nothing. What stands behind a \
-// between quotes is left as it is.
+// patterns are the signs that a shell can read as a part of a pattern, or fill in,
+// also if only some shells do that, or only when they are set to.
+const patterns = `\{}*?[]~^#$`
+
+// place gives a word that surely names one place, without its quotes. For any
+// other it gives what is no path: a pattern in a path is not sure.
+func place(w *syntax.Word) string {
+	if _, ok := still(w); !ok {
+		return filled
+	}
+	return asWritten(w)
+}
+
+// still gives a word in which a shell fills in nothing. A sign of a pattern that
+// is not between quotes counts for the whole word, wherever the quotes stand.
+// What stands behind a \ between quotes is left as it is.
 func still(w *syntax.Word) (string, bool) {
 	var b strings.Builder
-	for _, p := range w.Parts {
+	for i, p := range w.Parts {
+		if l, ok := p.(*syntax.Lit); ok && (strings.ContainsAny(l.Value, patterns) || i == 0 && strings.HasPrefix(l.Value, "=")) {
+			return "", false
+		}
 		text := asWritten(&syntax.Word{Parts: []syntax.WordPart{p}})
 		if q, ok := p.(*syntax.DblQuoted); ok && !q.Dollar {
 			text = ""
