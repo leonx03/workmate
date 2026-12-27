@@ -873,7 +873,45 @@ func TestTheFolderOfASessionWithoutOne(t *testing.T) {
 	if err := a.ownFolder(good); err == nil {
 		t.Error("two sessions share a folder")
 	}
+	// A conversation that the server names changes none of that: this computer does
+	// not know the session.
+	named := good
+	named.Agent = "0a1b2c3d-1111-4222-8333-0123456789ab"
+	if err := a.ownFolder(named); err == nil || !strings.Contains(err.Error(), "another session has this folder") {
+		t.Errorf("with a conversation, two sessions share a folder: %v", err)
+	}
 	a.works.drop("abcdefgh99999999")
+	if err := a.ownFolder(named); err != nil {
+		t.Error(err)
+	}
+	put1(t, filepath.Join(own, "theirs.txt"), "x")
+	if err := a.ownFolder(named); err == nil || !strings.Contains(err.Error(), "something in the folder") {
+		t.Errorf("with a conversation, a new session got a folder with something in it: %v", err)
+	}
+	os.RemoveAll(in)
+	if err := a.ownFolder(named); err == nil || !strings.Contains(err.Error(), "not there any more") {
+		t.Errorf("its folder is gone, and this computer does not know it: %v", err)
+	}
+	if _, err := os.Stat(own); err == nil {
+		t.Error("it got a new one")
+	}
+	if err := a.ownFolder(good); err != nil {
+		t.Fatal(err)
+	}
+
+	// Of two first messages at the same time only the one that came first gets it.
+	first, second := &halting{session: apartID, folder: own, apart: true}, &halting{session: "abcdefgh99999999", folder: own, apart: true}
+	for _, x := range []struct {
+		list []*halting
+		ok   bool
+	}{{[]*halting{first, second}, true}, {[]*halting{second, first}, false}} {
+		a.works.halts = x.list
+		if err := a.ownFolder(good); (err == nil) != x.ok {
+			t.Errorf("two at the same time, %v: %v", x.ok, err)
+		}
+	}
+	a.works.halts = nil
+
 	apart(t, a, apartID, "c")
 	os.RemoveAll(own)
 	if err := a.ownFolder(good); err == nil || !strings.Contains(err.Error(), "not there any more") {

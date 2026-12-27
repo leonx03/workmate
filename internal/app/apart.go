@@ -302,21 +302,18 @@ func (a *App) ownFolder(c wire.Command) error {
 	if err := a.apartable(c); err != nil { // it can have waited
 		return err
 	}
-	if a.works.get(c.Session).Folder != "" || c.Agent != "" {
-		if notThere(c.Folder) {
-			go a.tellMissing(context.Background(), false)
-			return errors.New("the folder of this session is not there any more: " + c.Folder)
-		}
-		return nil
+	if a.works.get(c.Session).Folder != "" {
+		return a.ownThere(c.Folder)
 	}
-	a.works.mu.Lock()
-	taken := false
-	for id, w := range a.works.all {
-		taken = taken || id != c.Session && w.Apart && strings.EqualFold(w.Folder, c.Folder)
-	}
-	a.works.mu.Unlock()
-	if taken {
+	// That it had a conversation is only what the server says: this computer does not
+	// know the session, so it is looked at as a new one.
+	if a.ownTaken(c) {
 		return errors.New("another session has this folder already: " + c.Folder)
+	}
+	if c.Agent != "" {
+		if err := a.ownThere(c.Folder); err != nil {
+			return err
+		}
 	}
 	for _, at := range []string{filepath.Dir(c.Folder), c.Folder} {
 		if err := os.Mkdir(at, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
@@ -333,6 +330,36 @@ func (a *App) ownFolder(c wire.Command) error {
 		return err
 	}
 	return a.plainOwn(c.Folder)
+}
+
+// ownThere says so if the folder of a session is gone, or is not a plain one any more.
+func (a *App) ownThere(folder string) error {
+	if notThere(folder) {
+		go a.tellMissing(context.Background(), false)
+		return errors.New("the folder of this session is not there any more: " + folder)
+	}
+	return a.plainOwn(folder)
+}
+
+// ownTaken reports whether another session has the folder of a new one, or gets it by a
+// message that came in before this one and is still on its way.
+func (a *App) ownTaken(c wire.Command) bool {
+	a.works.mu.Lock()
+	defer a.works.mu.Unlock()
+	for id, w := range a.works.all {
+		if id != c.Session && strings.EqualFold(w.Folder, c.Folder) {
+			return true
+		}
+	}
+	for _, h := range a.works.halts {
+		if h.session == c.Session {
+			break // what comes after it waits for this one
+		}
+		if strings.EqualFold(h.folder, c.Folder) {
+			return true
+		}
+	}
+	return false
 }
 
 // dropOwn takes the folder of a deleted session away if nothing is left in it.
