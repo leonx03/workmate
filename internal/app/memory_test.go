@@ -295,6 +295,15 @@ func TestWorkInTheBackgroundMakesRoomLast(t *testing.T) {
 	for i := range 5 {
 		m.say(t.Context(), fmt.Sprintf("session%03d", i), "hello")
 	}
+	// Six are also there while the last one still has to start, and that one would pass for the newcomer.
+	m.until("all five answered", func() bool {
+		for i := range 5 {
+			if !m.has(fmt.Sprintf("session%03d", i), wire.Done) {
+				return false
+			}
+		}
+		return true
+	})
 	m.until("at most four stay beside those", func() bool { return host.Busy() == 0 && len(host.Memory()) == 6 })
 	if ends("serving001") || ends("serving002") {
 		t.Fatal("the limit ended what ran in the background")

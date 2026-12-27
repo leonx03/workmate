@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"path/filepath"
 	"runtime/debug"
@@ -59,6 +60,7 @@ type Server struct {
 	watchers  map[*watcher]bool
 	computers map[string]*link     // by device
 	left      map[string]time.Time // when each computer that is off went away
+	seeing    sync.Mutex           // held while the time that a computer went away is kept; taken before mu
 	began     time.Time            // when this server did
 	partial   map[string]string    // unfinished answers, by session
 	looking   map[string]chan wire.Looked
@@ -192,6 +194,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/notes", s.viewer(s.writeNote))
 	s.mux.HandleFunc("GET /api/app/notes", s.computer(s.appNotes))
 	s.mux.HandleFunc("POST /api/app/lead", s.computer(s.lead))
+	s.mux.HandleFunc("POST /api/app/landing", s.computer(s.mayLand))
+	s.mux.HandleFunc("POST /api/landings/stop", s.viewer(s.stopLanding))
 	s.mux.HandleFunc("GET /api/app/link", s.computer(s.link))
 	s.mux.HandleFunc("POST /api/app/events", s.computer(s.posted))
 	s.mux.HandleFunc("POST /api/app/accounts", s.computer(s.accounts))
@@ -346,6 +350,8 @@ func (s *Server) state() wire.State {
 		c.Seat = s.devices.seat(d.ID)
 		if l := s.computers[d.ID]; l != nil {
 			c.OS, c.Online, c.Folders, c.Accounts, c.Rights, c.Memory, c.Looks, c.Far, c.VPN = l.hello.OS, true, l.hello.Folders, l.hello.Accounts, l.hello.Rights, l.hello.Memory, l.hello.Looks, l.hello.Far, l.hello.VPN
+		} else if at := s.devices.seen(d.ID); !at.IsZero() {
+			c.Seen = at.UnixMilli()
 		}
 		st.Computers = append(st.Computers, c)
 	}
@@ -401,7 +407,7 @@ func (s *Server) pushEvents(id string, evs []wire.Event) {
 func visible(evs []wire.Event) []wire.Event {
 	out := make([]wire.Event, 0, len(evs))
 	for _, ev := range evs {
-		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Turned, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided}, ev.Kind) {
+		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Turned, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Landing}, ev.Kind) {
 			ev.Src, ev.N = "", 0
 			out = append(out, ev)
 		}
@@ -513,7 +519,7 @@ func fail(w http.ResponseWriter, err error) {
 	http.Error(w, "the server could not store or read this", http.StatusInternalServerError)
 }
 
-func off(w http.ResponseWriter) { http.Error(w, "this computer is off", http.StatusConflict) }
+func off(w http.ResponseWriter) { http.Error(w, "this computer is not reachable", http.StatusConflict) }
 
 func (s *Server) linkOf(computer string) *link {
 	s.mu.Lock()
@@ -808,6 +814,12 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, errUpdating.Error(), http.StatusConflict)
 		return
 	}
+	if far == "" && !q.OK {
+		if err := s.refused(sum, s.store.Asked(id, q.ID), wire.Event{By: c.name}); err != nil {
+			fail(w, err)
+			return
+		}
+	}
 	evs, open, here, err := s.store.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, Keep: q.Keep, Minutes: q.Minutes, By: c.name})
 	if err != nil {
 		fail(w, err)
@@ -839,7 +851,9 @@ func (s *Server) halt(l *link, id, by string) error {
 		return err
 	}
 	s.pushEvents(id, evs)
-	l.send(wire.Command{Type: "stop", Session: id, Only: s.store.Halting(id)})
+	if l != nil { // else it hears of it once it is linked
+		l.send(wire.Command{Type: "stop", Session: id, Only: s.store.Halting(id)})
+	}
 	return nil
 }
 
@@ -850,10 +864,11 @@ func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	l := s.linkOf(sum.Computer)
-	if l == nil && !sum.Parked {
+	if l == nil && !sum.Parked && len(sum.Landings) == 0 {
 		off(w)
 		return
 	}
+	defer s.unland(sum)
 	if sum.Parked { // it has no agent that has to hear of it
 		evs, err := s.store.Halt(sum.ID, c.name)
 		if err != nil {
@@ -910,6 +925,7 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 		s.pushEvents(sum.ID, evs)
 		s.moved(sum, q.OK)
+		s.unland(sum)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1046,10 +1062,47 @@ func (s *Server) deliver(id string, evs []wire.Event) {
 					if len(sum.Tasks) > 0 && c.History != "" {
 						c.History += "\n\n" + taskList(sum.Tasks)
 					}
+					if len(sum.Landings) > 0 && c.History != "" {
+						c.History += "\n\n" + landText(sum.Landings, math.MaxInt)
+					}
 				}
 			}
 			l.send(c)
 		}
+	}
+}
+
+// keepSeen keeps when a computer went away, or takes that away if it is there.
+// It looks how things are now, so it does not matter if the end of an old
+// connection comes after the start of the next one.
+func (s *Server) keepSeen(id string) {
+	s.seeing.Lock()
+	defer s.seeing.Unlock()
+	var at time.Time
+	s.mu.Lock()
+	if s.computers[id] == nil {
+		at = s.left[id]
+	}
+	s.mu.Unlock()
+	if err := s.devices.setSeen(id, at); err != nil && !errors.Is(err, errNoDevice) {
+		log.Printf("storage: %v", err)
+	}
+}
+
+// Close ends the connections of the computers and keeps when that was. It is for
+// a stop in order: the program can be gone before those connections notice.
+func (s *Server) Close() {
+	s.mu.Lock()
+	gone := []string{}
+	for id, l := range s.computers {
+		delete(s.computers, id)
+		s.left[id] = time.Now()
+		l.close()
+		gone = append(gone, id)
+	}
+	s.mu.Unlock()
+	for _, id := range gone {
+		s.keepSeen(id)
 	}
 }
 
@@ -1070,6 +1123,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	s.computers[c.id] = l
 	s.mu.Unlock()
+	s.keepSeen(c.id)
 	s.deskOff(c.id) // the one before it may still have to notice that it is gone
 	defer func() {
 		s.mu.Lock()
@@ -1080,6 +1134,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 		s.mu.Unlock()
 		if mine {
+			s.keepSeen(c.id)
 			s.deskOff(c.id)
 			s.pushState()
 		}
@@ -1214,7 +1269,7 @@ func (s *Server) clearPartial(id string) {
 // messages, for example, come from people. Of a kind that is in neither, a newer
 // app tells something that this server does not know yet. That is kept as it came.
 var (
-	fromApp    = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted}
+	fromApp    = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted, wire.Landing}
 	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Lost, wire.Halt}
 )
 
@@ -1278,7 +1333,16 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 			ev := batch[i].Event
 			// Only a numbered event counts as the app's own. An answer
 			// without a number would pass for one given on a phone.
-			if ev.Src != "" && ev.N > 0 && !slices.Contains(notFromApp, ev.Kind) {
+			if ev.Src != "" && ev.N > 0 && !slices.Contains(notFromApp, ev.Kind) && (ev.Kind != wire.Landing || landStep(sum, &ev)) {
+				if ev.Kind == wire.Answer && !ev.OK {
+					if len(evs) > 0 { // it counts for what came before it, so that is kept first
+						break
+					}
+					if err := s.refused(sum, s.store.Asked(id, ev.ID), ev); err != nil {
+						fail(w, err)
+						return
+					}
+				}
 				evs = append(evs, ev)
 				if ev.Kind == wire.Agent && sum.Role == wire.Coordinator && s.store.Anew(id, ev) {
 					evs = append(evs, s.anewRow(sum, evs, ev))
@@ -1308,7 +1372,7 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 			s.report(id)
 		}
 		if slices.ContainsFunc(kept, func(ev wire.Event) bool {
-			return ev.Kind == wire.PRs || ev.Kind == wire.Done || ev.Kind == wire.Stopped
+			return ev.Kind == wire.PRs || ev.Kind == wire.Landing || ev.Kind == wire.Done || ev.Kind == wire.Stopped
 		}) {
 			s.newFaults(c.id)
 		}

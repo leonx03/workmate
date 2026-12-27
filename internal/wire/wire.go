@@ -41,6 +41,11 @@ const (
 // computer hears of it, so that nothing of that goes on after a crash.
 const Halt = "halt"
 
+// Landing is a pull request that a session wants merged once its checks are green, or
+// how that ended: Event.Landing says it, all of it each time. The app waits and merges;
+// the server can refuse. As a Command it says that the one named ID waits no more.
+const Landing = "landing"
+
 // Has stands before the ID of a Got when a message is on the computer, but has
 // to wait there. The server keeps it until its turn begins.
 const Has = "has:"
@@ -145,7 +150,9 @@ type Event struct {
 	Files    []File   `json:"files,omitempty"` // that a person added to a message
 	Asks     []string `json:"asks,omitempty"`  // of a Stopped for an update: the questions that this does not close
 	Under    []Ending `json:"under,omitempty"` // of a report: what From could not hear itself, so this is for that too
+	Lands    []string `json:"lands,omitempty"` // of a message about a Land that ended: the ID of each that it tells of
 
+	Landing  *Land     `json:"landing,omitempty"`
 	Decision *Decision `json:"decision,omitempty"`
 
 	// Raw is the whole step, if the server did not know its kind.
@@ -207,9 +214,10 @@ type Session struct {
 	Role       string   `json:"role,omitempty"`   // Coordinator or Manager, from the start; only a person starts a Coordinator
 	Parent     string   `json:"parent,omitempty"` // the session that started this one
 	Tasks      []Task   `json:"tasks,omitempty"`
-	Work       *Work    `json:"work,omitempty"` // of a session with which a piece of work began; never changed, only replaced
-	Now        *Now     `json:"now,omitempty"`  // made by the server; never changed, only replaced
-	Need       *Need    `json:"need,omitempty"` // made by the server for a page; nil from an older one
+	Work       *Work    `json:"work,omitempty"`     // of a session with which a piece of work began; never changed, only replaced
+	Landings   []Land   `json:"landings,omitempty"` // that it asked for and that still wait; never changed, only replaced
+	Now        *Now     `json:"now,omitempty"`      // made by the server; never changed, only replaced
+	Need       *Need    `json:"need,omitempty"`     // made by the server for a page; nil from an older one
 
 	Asker  string `json:"-"` // the session that hears how this work ends: the last message came from it, or it started this Manager
 	Aside  bool   `json:"-"` // the last message in this Manager came from a person, and is no part of that work
@@ -376,6 +384,64 @@ type Fault struct {
 func (p PR) Fault() (f Fault, is bool) {
 	return Fault{p.Repo, p.Number, p.Commit}, p.Commit != "" && (p.Checks == ChecksFailed || p.Merge == MergeConflicts)
 }
+
+// Land is a pull request that goes in by itself once the checks of one commit are
+// green. Another commit is another Land.
+type Land struct {
+	ID     string   `json:"id"`
+	Repo   string   `json:"repo"` // owner/name
+	Number int      `json:"number"`
+	Commit string   `json:"commit"`           // the only one that may go in
+	Base   string   `json:"base"`             // the branch that it goes into
+	Since  int64    `json:"since"`            // when the server let it begin, in Unix milliseconds
+	State  string   `json:"state"`            // one of the states below
+	Why    string   `json:"why,omitempty"`    // it ended, in one sentence
+	With   string   `json:"with,omitempty"`   // the session that has the pull request, as the server said
+	Fault  bool     `json:"fault,omitempty"`  // it ended because the checks of Commit failed, or it has conflicts
+	Failed []string `json:"failed,omitempty"` // names of failed checks; they come from the repository
+}
+
+// States of a Land. Only the first two are open. The app says all but the first.
+const (
+	LandAsked     = "asked" // the server let it begin, and does not know yet that it waits; in no row
+	LandWaits     = "waiting"
+	LandMerged    = "merged"
+	LandEnded     = "ended"     // nothing was merged, and the session that asked hears why
+	LandCancelled = "cancelled" // the same, but that session knows it already
+)
+
+// MaxLands is how many can wait for one session.
+const MaxLands = 20
+
+// MayLand is what the app asks the server just before it merges, with the ID of the
+// Land. Without an ID it asks whether one may begin to wait.
+type MayLand struct {
+	Session string `json:"session"` // that asked for it
+	ID      string `json:"id,omitempty"`
+	Kept    bool   `json:"kept,omitempty"` // the server took the step with which it began to wait
+	Repo    string `json:"repo"`
+	Number  int    `json:"number"`
+	Commit  string `json:"commit"` // the last one, as GitHub says now
+	Base    string `json:"base"`   // the same
+}
+
+// Landable is the answer. Anything else than LandGo is no.
+type Landable struct {
+	Do     string `json:"do"`
+	Why    string `json:"why,omitempty"`
+	ID     string `json:"id,omitempty"`     // of the Land that may begin; the server knows no others
+	Since  int64  `json:"since,omitempty"`  // of that Land, by the clock of the server
+	Folder string `json:"folder,omitempty"` // of the session with the pull request
+	With   string `json:"with,omitempty"`   // that session
+	Over   string `json:"over,omitempty"`   // as in Led
+}
+
+// What a Landable says.
+const (
+	LandGo   = "go"
+	LandHold = "hold" // not now: ask again later, or do not begin
+	LandOver = "over" // never
+)
 
 // Check is one of the checks (CI) of a PR.
 type Check struct {
@@ -558,7 +624,7 @@ const Forget = "forget"
 
 // Command goes from the server to the app.
 type Command struct {
-	Type    string   `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make, Serve, Pausing or "stop"
+	Type    string   `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make, Serve, Pausing, Landing or "stop"
 	Session string   `json:"session"`
 	ID      string   `json:"id,omitempty"`
 	Folder  string   `json:"folder,omitempty"`
@@ -1128,6 +1194,7 @@ type Computer struct {
 	Name    string   `json:"name"`
 	OS      string   `json:"os"`
 	Online  bool     `json:"online"`
+	Seen    int64    `json:"seen,omitempty"` // when it was last there, in milliseconds; 0 while it is, or if that is not known
 	Folders []string `json:"folders"`
 
 	// Also while it is off, as it was last: which folders are linked, null if

@@ -97,6 +97,7 @@ func serve(dir, name string) error {
 	if err != nil {
 		return err
 	}
+	defer srv.Close()
 
 	// The first device is approved by whoever can run a command on the server.
 	os.Remove(socket(dir))

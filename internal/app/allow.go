@@ -135,9 +135,11 @@ func (a *App) nearby(list []wire.Folder, w work, session, dir string) func(strin
 		if err != nil {
 			return false
 		}
-		at := final(real)
+		at := allNames(real)
 		if shuts(shutHere, real) || never(list, real, w.Account, w.Real) ||
-			slices.ContainsFunc(shutHere, func(c string) bool { return under(real, c) || under(at, c) }) {
+			slices.ContainsFunc(shutHere, func(c string) bool {
+				return slices.ContainsFunc(at, func(name string) bool { return under(name, c) })
+			}) {
 			return false
 		}
 		return real == own || a.inside(w, session, path) || slices.ContainsFunc(roots, func(d string) bool { return within(d, real) })
@@ -485,10 +487,11 @@ func landing(ctx context.Context, g kinds.Landing, usual string) (repos []string
 
 // freeRead reports whether the reading tools may go to a place outside the
 // folder without a question, because of that. What is closed stays closed, and a
-// linked folder there keeps its rules. With below it is about all that is in it.
+// linked folder there keeps its rules. Where it cannot be told whether it is closed,
+// it is not free. With below it is about all that is in it.
 func (a *App) freeRead(w work, real string, below bool) bool {
 	list := a.Config().Folders
-	if !a.free(w) || shuts(a.closed(), real) || below && len(a.closedIn(real)) > 0 {
+	if !a.free(w) || shuts(a.closed(), real) || below && len(a.closedIn(real)) > 0 || unsure(real, below) {
 		return false
 	}
 	yes := func(f *wire.Folder) bool {

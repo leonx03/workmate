@@ -67,6 +67,9 @@ func (s *Server) allWithNeeds() []wire.Session {
 		if x.Asker != "" && !leads[x.Asker] && s.comes(x) {
 			leads[x.Asker] = true
 		}
+		if s.landsOut(x) {
+			leads[x.ID] = true
+		}
 	}
 	s.withNeeds(list, leads)
 	return list
@@ -96,7 +99,7 @@ func (s *Server) pushRow(id string) {
 		return
 	}
 	list := []wire.Session{x}
-	s.withNeeds(list, map[string]bool{id: x.Role != "" && x.State == wire.Idle && slices.ContainsFunc(s.workOf(id), s.comes)})
+	s.withNeeds(list, map[string]bool{id: x.Role != "" && x.State == wire.Idle && (s.landsOut(x) || slices.ContainsFunc(s.workOf(id), s.comes))})
 	s.push(sse("session", list[0]))
 }
 
