@@ -370,6 +370,25 @@ const pieces = d => {
   add('w18', 'The header on a phone', 'idle', 300, {work: word('review', ['r18', 'review']), ...open(218, 'merged', '')}); by('r18');
   add('w19', 'An older idea', 'idle', 400, open(219, 'closed', ''));
 };
+// Pull requests that go in by themselves once their checks are green, because the coordinator wants that.
+const landing = number => ({id: 'l' + number, repo: 'example/webshop', number, commit: 'a1b2c3d', base: 'main', since: NOW - 5 * MIN, state: 'waiting'});
+const lands = (...more) => d => {
+  crew('none')(d); const add = (id, title, minutes, x) => d.state.sessions.push(session(id, title, 'idle', minutes, {parent: 's0', at: NOW - minutes * MIN, ...x}));
+  d.state.sessions.find(s => s.id === 's0').landings = [212, ...more].map(landing);
+  add('l1', 'Smaller pictures', 5, {work: word('review', ['l2', 'review']), prs: [checked(212, 'review', 'running', ...checks(3, 'passed', 'passed', 'running').map((c, i) => ({...c, name: ['test', 'build', 'windows'][i]})))]}); add('l2', 'Review the pictures', 9);
+  add('l3', 'Prices with tax', 20, {work: word('building'), prs: [checked(205, 'review', 'running', ...checks(4, 'running'))]});
+};
+// Two in one piece, with names that are too long, and one of an older app that gives no names of checks.
+const landsLong = d => {
+  lands(1204, 1205)(d); Object.assign(d.state.sessions.find(s => s.id === 'l1'), {title: long + ' ' + long, prs: [pr(1203, 'draft', 'Not yet', 'running'), {...checked(1204, 'review', 'running', {name: 'windows (a check with a name that is really too long, 1)', state: 'running'}, ...checks(29)), title: long, more: 2}, {...pr(1205, 'changes', long, 'running'), state: 'review'}, checked(212, 'review', 'passed', ...checks(3))]});
+};
+const seeWork = async p => { if (!await p.locator('#crew').isVisible()) await p.getByRole('button', {name: /^Who works/}).click() };
+// The button is a button of its own, large enough, beside what it is about.
+const stopsAt = async (p, where, n) => {
+  const all = p.locator(where + ' .land'); if (await all.count() !== n) throw new Error(`${await all.count()} wait in ${where}, not ${n}`);
+  const bad = await all.evaluateAll((l, phone) => l.flatMap(e => { const [a, b] = [...e.children].map(x => x.getBoundingClientRect()); return [e.closest('button') && 'it is in another button', a.right > b.left + 1 && 'it stands over the text', b.right > innerWidth && 'it is out of sight', phone && b.height < 44 && `it is ${b.height} high`].filter(Boolean) }), await p.evaluate(() => matchMedia('(pointer:coarse)').matches));
+  if (bad.length) throw new Error('the button that stops a merge: ' + bad[0]);
+};
 const everyWord = async p => {
   const now = await p.locator('#crew details').evaluateAll(l => l.map(d => d.querySelector('b').textContent + ': ' + [...d.querySelectorAll('.pc > .row:first-child > .st')].map(e => e.textContent).sort().join(', ')).join('\n'));
   const want = 'Waiting for you: approved, asks you, changes requested, checks failed, conflicts, no sign, ready to merge, stopped\nOn its way: building, checks running, fixing, in review, working\nAt rest: draft, not reachable, pull request open, ready, ready for review\nDone: closed, merged';
@@ -1905,6 +1924,27 @@ const states = {
     if (await p.locator('#crew .runs').evaluateAll(l => l.some(r => { const all = [...r.children].map(e => e.getBoundingClientRect()); return all.some((e, i) => i && e.left < all[i - 1].right) || [...r.children].slice(0, -1).some(e => !e.matches('.st') && e.scrollWidth > e.clientWidth + 1) }))) throw new Error('a number, a mark and a name stand over each other');
     const n = await p.locator('#crew .pc').nth(1).locator('.runs .st').count(); if (n !== 10) throw new Error(`${n} marks, not 5 for each of two pull requests`);
   }},
+  // A pull request that goes in by itself: in the piece of work, with one tap to stop it.
+  'lands': {at: 's/s0', both: true, width: 1440, data: lands(), talk: crewTalk, act: async p => {
+    await says(p, '#log ~ *, main', 'Waits to merge', '#212, once its checks are green'); await seeWork(p); await stopsAt(p, '#crew', 1);
+    await says(p, '#crew', 'On its way 2', 'Smaller pictures merges when green', 'windows Do not merge', 'Prices with tax checks running');
+    await p.evaluate(() => { const was = fetch; window.sentTo = []; window.fetch = (u, o) => { sentTo.push(String(u) + ' ' + o?.body); return was(u, o) } });
+    await p.getByRole('button', {name: 'Do not merge example/webshop #212'}).click();
+    const sent = await p.evaluate(() => sentTo.join()); if (!/\/api\/landings\/stop \{"repo":"example\/webshop","number":212\}$/.test(sent)) throw new Error('the button sent ' + sent);
+    await p.evaluate(() => { const s = state.sessions.find(s => s.id === 's0'); on.session({...s, landings: undefined}); }); await stopsAt(p, '#crew', 0); await says(p, '#crew', 'Smaller pictures checks running');
+    await p.evaluate(x => { const s = state.sessions.find(s => s.id === 's0'); on.session({...s, landings: [x]}); document.activeElement?.blur() }, landing(212)); await stopsAt(p, '#crew', 1); await p.mouse.move(0, 0);
+  }},
+  'lands-off': {at: 's/s0', width: 1440, data: d => { lands()(d); d.state.computers[0].online = false }, talk: crewTalk, act: async p => { await seeWork(p); await stopsAt(p, '#crew', 1); await says(p, '#crew', 'merges when green', '#212', 'waits for its computer Do not merge') }},
+  'lands-long': {at: 's/s0', both: true, width: 1024, data: landsLong, talk: crewTalk, act: async p => { await says(p, 'main', 'once their checks are green'); await seeWork(p); await stopsAt(p, '#crew', 3); await says(p, '#crew', 'merges when green', '#1204', '#1205 waiting for review · checks running · merges when green Do not merge', 'and 1 more pull request') }},
+  'lands-grey': {at: 's/s0', width: 1440, data: lands(), talk: crewTalk, act: async p => { await seeWork(p); await grey(p) }},
+  // Above its own conversation, also with two at once and long titles.
+  'lands-session': {at: 's/l1', both: true, data: lands(), act: async p => { await stopsAt(p, '#head', 1); await says(p, '#head', '#212 waiting for review · checks running · merges when green', 'Do not merge') }},
+  'lands-session-off': {at: 's/l1', data: d => { lands()(d); d.state.computers[0].online = false }, act: async p => { await stopsAt(p, '#head', 1); await says(p, '#head', '#212 waiting for review · checks running · waits for its computer', 'Do not merge') }},
+  'lands-session-long': {at: 's/l1', data: landsLong, act: p => stopsAt(p, '#head', 3)},
+  // In the list there is no room for a button, so it only says it.
+  'lands-list': {width: 1200, data: d => { led()(d); const [a, , c] = d.state.sessions; Object.assign(a, {state: 'idle', prs: [], landings: [landing(14)]}); Object.assign(c, {state: 'idle', prs: [pr(14, 'review', 'Faster start page', 'passed')]}) }, act: async p => { await folder('webshop')(p); await says(p, '#in', '#14 waiting for review · merges when green', 'waiting for CI'); await stopsAt(p, '#in', 0) }},
+  // The session with the pull request was put away, so who asked for it shows it.
+  'lands-alone': {at: 's/s0', data: d => { lands()(d); d.state.sessions.find(s => s.id === 'l1').archived = true }, talk: crewTalk, act: async p => { await stopsAt(p, '#head', 1); await says(p, '#head', 'example/webshop #212 merges when green', 'Do not merge') }},
   // An older server and app: no words, no times, no names of checks. What is not known says so.
   'pieces-older': {at: 's/s0', width: 1440, data: d => { crew('s1', 's2', 's3', 's4')(d); d.older = true; d.state.notes = [] }, talk: crewTalk, act: async p => {
     if (!await p.locator('#crew').isVisible()) await p.getByRole('button', {name: /^Who works/}).click();
