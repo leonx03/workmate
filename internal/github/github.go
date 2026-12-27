@@ -21,6 +21,7 @@ import (
 
 const (
 	perAsk   = 40 // questions in one request
+	fewer    = 10 // the same, after GitHub could not do so many in time
 	tryAgain = 5 * time.Minute
 
 	maxAnswer = 32 << 20 // bytes; 40 questions about branches with ten pull requests and 100 checks each take 10 MB
@@ -152,17 +153,50 @@ func (c *Client) SignedIn(ctx context.Context) bool {
 }
 
 // Look answers each question with its pull requests. An answer is nil where
-// GitHub could not tell, such as for a repository that this sign-in cannot see.
+// GitHub could not tell, such as for a repository that this sign-in cannot see. A
+// request that fails does the same for its own questions. There is only an error if
+// there is no answer at all.
 func (c *Client) Look(ctx context.Context, refs []Ref) ([][]wire.PR, error) {
-	out := make([][]wire.PR, 0, len(refs))
-	for part := range slices.Chunk(refs, perAsk) {
-		got, err := c.look(ctx, part)
-		if err != nil {
-			return nil, err
+	out := make([][]wire.PR, len(refs))
+	var wrong error
+	answered, failed := false, 0
+	// ask says whether it helps to ask more.
+	var ask func(from, to, size int) bool
+	ask = func(from, to, size int) bool {
+		for ; from < to; from += size {
+			end := min(from+size, to)
+			got, err := c.look(ctx, refs[from:end])
+			if err == nil {
+				answered = true
+				copy(out[from:end], got)
+				continue
+			}
+			wrong, failed = err, failed+1
+			if !errors.As(err, new(tooLate)) || !answered && failed > perAsk/fewer {
+				return false
+			}
+			if end-from > fewer && !ask(from, end, fewer) {
+				return false
+			}
 		}
-		out = append(out, got...)
+		return true
+	}
+	ask(0, len(refs), perAsk)
+	if !answered && wrong != nil {
+		return nil, wrong
 	}
 	return out, nil
+}
+
+// tooLate is the error of a question that takes GitHub too long. That it is down
+// looks the same.
+type tooLate struct{ error }
+
+func late(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return tooLate{err}
+	}
+	return err
 }
 
 const fields = `
@@ -272,13 +306,15 @@ func (c *Client) graphQL(ctx context.Context, query string, vars map[string]any,
 	req.Header.Set("User-Agent", "workmate")
 	resp, err := c.do(http.DefaultClient, req)
 	if err != nil {
-		return err
+		return late(err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode >= http.StatusInternalServerError {
+		return tooLate{fmt.Errorf("GitHub: %s", resp.Status)}
+	} else if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("GitHub: %s", resp.Status)
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, maxAnswer)).Decode(answer)
+	return late(json.NewDecoder(io.LimitReader(resp.Body, maxAnswer)).Decode(answer))
 }
 
 func (c *Client) look(ctx context.Context, refs []Ref) ([][]wire.PR, error) {
