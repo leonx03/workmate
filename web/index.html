@@ -2250,12 +2250,20 @@ function sandboxAhead(line) {
     : s.problem ? line('The sandbox could not be made the last time. The session tries it again. Settings says what went wrong.', 'bad sm')
     : s.made === false && line('The sandbox may still have to be made. Then the first message waits for that, some minutes.');
 }
+// A start can take a while, with files. The page can be drawn again meanwhile,
+// and a second press may not start another session.
+const starting = new Set; // by page
+let spotNow = null;
+const startOnce = (f, b, at = view) => {
+  starting.add(at);
+  return attempt(f, b).then(() => { starting.delete(at); if (spotNow?.isConnected) spotNow.show(); else if (b.isConnected) b.disabled = false });
+};
 // spotBox is that on the page: one box, normally off, and what there is to say.
 function spotBox(at, account, changed) {
   const mark = el('i', {'aria-hidden': 'true'}), small = el('small'), says = el('div', {class: 'spot'});
   const take = to => { const [c, f] = at(); fresh = {...fresh, c: c.id, f, to}; box.show(); opt.focus() };
   const opt = el('button', {class: 'opt', onclick: () => take(box.place === 'sandbox' ? 'direct' : 'sandbox')}, mark, el('b', {}, 'Work in the sandbox'), small);
-  const box = el('div', {class: 'spot'}, opt, says);
+  const box = spotNow = el('div', {class: 'spot'}, opt, says);
   box.show = () => {
     const [c, f] = at(), s = c ? spotOf(c, f, account()) : {place: '', lines: []}, on = s.place === 'sandbox';
     box.place = s.place; box.hidden = !c || !rightsOf(c, f);
@@ -2319,18 +2327,18 @@ function openNew() {
     known.replaceChildren(...(a && model ? modelLine(a) : account.startsWith('auto:') ? [el('div', {class: 'dim sm'}, 'The account with the most of its week left does the work.')] : []), p ? seatLine(p.c, p.f, spot.place, who) : '',
       ...others.filter(x => x !== a).map(x => el('div', {class: 'other'}, el('b', {class: 'sm'}, x.name), ...modelLine(x))));
   };
-  const spot = spotBox(() => [place()?.c, place()?.f], () => who.now().account, () => { if (who.again()) return spot.show(); showUsage(); send.disabled = !spot.place; files.draw() });
+  const spot = spotBox(() => [place()?.c, place()?.f], () => who.now().account, () => { if (who.again()) return spot.show(); showUsage(); send.disabled = !spot.place || starting.has(view); files.draw() });
   const who = picker(here(), begin(), () => { fresh.picked = who.picked(); filled.add(who); showUsage(); showHint(); spot.show() }, first, {picked: fresh.picked});
   const files = bag('new', text, () => seeing(here(), who), () => spot.place === 'direct');
   where.onchange = () => { fresh = {c: place().c.id, f: place().f, picked: fresh.picked}; who.move(here(), begin()); showUsage(); showSpots(); showStart() };
-  const send = el('button', {class: 'b main', onclick: () => attempt(async () => {
+  const send = el('button', {class: 'b main', onclick: () => startOnce(async () => {
     if (!spot.place) return;
     // Read together, because somebody can choose something else while the files go.
     const p = place(), to = pick(who), all = {computer: p.c.id, folder: p.f, place: spot.place, role: role.value, ...to};
     const r = await files.send(ids => call('POST', '/api/sessions', {...all, text: text.value, files: ids}));
     keepPick(to);
     localStorage.removeItem('draft/new'); go('s/' + r.id, true);
-  }, send).then(() => send.isConnected && spot.show())}, 'Start');
+  }, send)}, 'Start');
   showUsage(); showSpots(); showStart();
   const none = state.computers.some(c => c.online) ? 'There is no work folder yet. On your computer, open Workmate and choose one. This page follows by itself.' : state.computers.length ? 'Your computer is off, or Workmate is not running there.' : 'No computer is linked yet. Install the Workmate app on a computer.';
   $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'New session')),
@@ -2351,7 +2359,7 @@ function openLead() {
   const here = () => allowedIn(computer(on.value), path);
   if (fresh.f === path && all.some(c => c.id === fresh.c)) on.value = fresh.c;
   const first = (kind, model) => seatFor(computer(on.value), path, spot.place, kind, model), begin = () => usual(here(), load('pick', {}), first), known = el('div', {});
-  const spot = spotBox(() => [computer(on.value), path], () => who.now().account, () => { if (who.again()) return spot.show(); known.replaceChildren(seatLine(computer(on.value), path, spot.place, who)); send.disabled = !spot.place; files.draw() });
+  const spot = spotBox(() => [computer(on.value), path], () => who.now().account, () => { if (who.again()) return spot.show(); known.replaceChildren(seatLine(computer(on.value), path, spot.place, who)); send.disabled = !spot.place || starting.has(view); files.draw() });
   const who = picker(here(), begin(), () => { fresh.picked = who.picked(); filled.add(who); spot.show() }, first, {fixed: STEADY, picked: fresh.picked});
   on.onchange = () => { fresh = {c: on.value, f: path, picked: fresh.picked}; who.move(here(), begin()); spot.show() };
   on.hidden = all.length < 2;
@@ -2359,12 +2367,12 @@ function openLead() {
   const grow = () => { text.style.height = '44px'; text.style.height = Math.min(text.scrollHeight, 200) + 'px' };
   text.value = load(draft, ''); text.oninput = () => { keep(draft, text.value); grow(); hints.look() };
   const files = bag(view, text, () => seeing(here(), who), () => spot.place === 'direct');
-  const send = el('button', {onclick: () => attempt(async () => {
+  const send = el('button', {onclick: () => startOnce(async () => {
     if (!spot.place) return;
     const all = {computer: on.value, folder: path, place: spot.place, role: 'coordinator', ...pick(who)}; // together, as for any new session
     const r = await files.send(ids => call('POST', '/api/sessions', {...all, text: text.value, files: ids}));
     localStorage.removeItem(draft); go('s/' + r.id, true);
-  }, send).then(() => send.isConnected && spot.show())}, 'Send');
+  }, send)}, 'Send');
   spot.show();
   $('main').replaceChildren(...head, el('div', {class: 'pg'}, el('p', {}, `Say what has to be done in ${name}.`),
     el('p', {class: 'dim'}, 'The coordinator starts a thread for each piece of work, in this folder and the folders in it, and tells you what comes out. It merges a pull request only after your approval.'), spot, known),

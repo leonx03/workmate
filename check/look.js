@@ -488,7 +488,8 @@ const midway = async (p, act) => {
     return real(url, o);
   } });
   await choose(p, 1); await p.getByRole('textbox', {name: 'Message'}).fill('go'); await begin(p).click(); await p.waitForFunction(() => window.arrives);
-  await act(); await p.evaluate(() => arrives()); await p.locator('#note', {hasText: 'not now'}).waitFor(); await p.locator('#note').evaluate(e => { e.hidden = true });
+  await act(); if (await begin(p).isEnabled()) throw new Error('Start is on while the files are on their way');
+  await p.evaluate(() => arrives()); await p.locator('#note', {hasText: 'not now'}).waitFor(); await p.locator('#note').evaluate(e => { e.hidden = true });
   return p.sent;
 };
 const toFolder = (p, label) => p.getByRole('combobox', {name: 'Folder', exact: true}).selectOption({label});
@@ -1669,6 +1670,14 @@ const states = {
   'new-place-while-sending': {at: newIn(shop), act: async p => {
     await ticks(p); await p.getByLabel('Kind of session').selectOption('manager');
     sentAs(await midway(p, async () => { await toFolder(p, 'work / private / notes'); await p.getByLabel('Kind of session').selectOption('') }), {folder: shop, place: 'sandbox', role: 'manager', model: 'm1'});
+  }},
+  'new-redrawn-while-sending': {at: newIn(shop), act: async p => {
+    sentAs(await midway(p, () => drawn(p)), {folder: shop, place: 'direct'});
+    if (!await begin(p).isEnabled()) throw new Error('Start stays off after a no');
+  }},
+  'lead-redrawn-while-sending': {at: leadOf(shop), act: async p => {
+    sentAs(await midway(p, () => drawn(p)), {folder: shop, role: 'coordinator'});
+    if (!await begin(p).isEnabled()) throw new Error('Send stays off after a no');
   }},
   'new-place-gone-while-sending': {at: newIn(shop), act: async p => {
     sentAs(await midway(p, () => toFolder(p, 'work')), {folder: shop, place: 'direct'});
