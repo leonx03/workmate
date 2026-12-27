@@ -3,6 +3,7 @@ package server
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
@@ -132,4 +133,98 @@ func TestNoMergeWhileASessionWorksOnIt(t *testing.T) {
 	merges("while the user has it work", false)
 	m.finish(kid, "done")
 	merges("after that", true)
+}
+
+// Who waits can do so for days, and a computer that is off does nothing. Neither
+// holds up a merge that has all of their work.
+func TestAMergeDoesNotWaitForOneThatDoesNothing(t *testing.T) {
+	s, err := New(Options{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := &link{id: "pc", hello: wire.Hello{Accounts: []wire.Account{{ID: "c"}}, Rights: []wire.Folder{{Path: "/w", Direct: true, Who: map[string]wire.Rule{"c": {Use: wire.Yes, Push: wire.Yes}}}}}}
+	s.computers["pc"] = l
+	begin := func(parent, role, computer string) string {
+		t.Helper()
+		id, _, err := s.store.Create(wire.Session{ID: store.NewID(), Parent: parent, Role: role, Computer: computer, Place: wire.Direct, Folder: "/w", Account: "c", Model: "m"}, "go", "me")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	told := func(id string, evs ...wire.Event) {
+		t.Helper()
+		for _, ev := range s.store.Pending(id) {
+			evs = append([]wire.Event{{Kind: wire.Got, ID: store.CommandID(ev), OK: true}}, evs...)
+		}
+		if _, err := s.store.Append(id, evs...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := func(commit string) wire.Event {
+		return wire.Event{Kind: wire.PRs, PRs: []wire.PR{{Repo: "me/shop", Number: 3, State: wire.Review, Commit: commit}}}
+	}
+	done, asks := wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash", Text: "which one?"}
+	next := wire.Event{Kind: wire.User, ID: "next", Text: "and now this"}
+
+	man := begin("", wire.Manager, "pc")
+	told(begin(man, "", "pc"), at("new"), done)
+	merges := func(when, commit string, goes bool) {
+		t.Helper()
+		me, err := s.store.Session(man)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = s.led(me, l, wire.Lead{Session: man, Do: "merge", Repo: "Me/Shop", Number: 3, Commit: commit})
+		if (err == nil) != goes || !goes && !strings.Contains(err.Error(), "still at work on that pull request") {
+			t.Errorf("%s: %v", when, err)
+		}
+	}
+	merges("nobody is at work", "new", true)
+
+	for _, x := range []struct {
+		what   string
+		turn   []wire.Event // after a turn in which it made the pull request
+		commit string       // as GitHub says
+		goes   bool
+	}{
+		{"it is at work", []wire.Event{next}, "new", false},
+		{"it asks, and changed nothing since it began", []wire.Event{next, asks}, "new", true},
+		{"an older app does not say which commit it is", []wire.Event{next, asks}, "", false},
+		{"it asks, and GitHub has something newer", []wire.Event{next, asks}, "newer", false},
+		{"it asks after it sent something", []wire.Event{next, at("newer"), asks}, "newer", false},
+		{"it had its answer", []wire.Event{next, asks, {Kind: wire.Answer, ID: "q", OK: true}}, "new", false},
+		{"a message comes while it works", []wire.Event{next, at("newer"), {Kind: wire.User, ID: "more", Text: "more"}, asks}, "newer", false},
+		{"an update cut it off after it sent something", []wire.Event{next, at("newer"), {Kind: wire.Stopped, Cut: wire.CutUpdate}, {Kind: wire.User, ID: "on", Text: "go on", Cut: wire.CutUpdate}, asks}, "newer", false},
+		{"it goes on with a turn that broke off after it sent something", []wire.Event{next, at("newer"), {Kind: wire.Stopped, Cut: wire.CutOff}, {Kind: wire.User, ID: "on", Text: "go on", Cut: wire.CutOff}, asks}, "newer", false},
+		{"a turn after that one", []wire.Event{next, at("newer"), done, {Kind: wire.User, ID: "third", Text: "again"}, asks}, "newer", true},
+	} {
+		kid := begin(man, "", "pc")
+		told(kid, at("new"), done)
+		if _, err := s.store.Append(kid, x.turn...); err != nil {
+			t.Fatal(err)
+		}
+		merges(x.what, x.commit, x.goes)
+		if err := s.store.Delete(kid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := begin(man, "", "pc")
+	told(first, at("new"), asks)
+	merges("it asks in the turn that made the pull request", "new", false)
+	if err := s.store.Delete(first); err != nil {
+		t.Fatal(err)
+	}
+
+	told(begin(man, "", "off"), at("new"))
+	merges("this server has just started, so its computer can come yet", "new", false)
+	s.began = time.Now().Add(-time.Hour)
+	merges("its computer is off", "new", true)
+	merges("its computer is off, for an older app", "", true)
+	s.left = map[string]time.Time{"off": time.Now().Add(-time.Second)}
+	merges("its computer was there a moment ago", "new", false)
+	s.left["off"] = time.Now().Add(-awayFor)
+	merges("its computer is off since a while", "new", true)
+	s.computers["off"] = &link{id: "off"}
+	merges("its computer is back", "new", false)
 }

@@ -108,7 +108,7 @@ func TestAManagerMergesWithTheLimitsOfACoordinator(t *testing.T) {
 				t.Errorf("%s, a session with the role %q: %s, merged %d", x.what, role, text, merged)
 			}
 			want := map[string]string{wire.Coordinator: "pr", wire.Manager: "merge"}[role]
-			if (len(asked) == 0) != (want == "") || slices.ContainsFunc(asked, func(q wire.Lead) bool { return q.Do != want || q.Session != "s" }) {
+			if (len(asked) == 0) != (want == "") || slices.ContainsFunc(asked, func(q wire.Lead) bool { return q.Do != want || q.Session != "s" || q.Commit != "abc" }) {
 				t.Errorf("%s, a session with the role %q asked the server %+v", x.what, role, asked)
 			}
 		}

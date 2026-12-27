@@ -165,12 +165,59 @@ func (s *Server) leadMerge(me wire.Session, l *link, q wire.Lead) (wire.Led, err
 }
 
 // stillAt refuses to merge what another session is at work on, whoever gave it that:
-// what it still commits would not be in it.
+// what it still commits would not be in it. One of a computer that is off does
+// nothing now, and one that waits for the user can do so for days.
 func (s *Server) stillAt(me wire.Session, q wire.Lead) error {
-	if slices.ContainsFunc(s.store.List(), func(x wire.Session) bool { return x.ID != me.ID && busy(x) && hasPR(x, q) }) {
+	if slices.ContainsFunc(s.store.List(), func(x wire.Session) bool {
+		return x.ID != me.ID && busy(x) && hasPR(x, q) && !s.away(x.Computer) && !(x.State == wire.Asking && s.untouched(x.ID, q))
+	}) {
 		return errors.New("a session is still at work on that pull request, so nothing was merged; wait until it is finished, or stop it first")
 	}
 	return nil
+}
+
+// awayFor is how long a computer has to be gone before what it was doing holds
+// nothing up any more. A connection that breaks comes back sooner than that, and
+// meanwhile its sessions go on.
+const awayFor = 2 * time.Minute
+
+// away reports whether a computer is off. The server itself can have just started.
+func (s *Server) away(computer string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	since := s.began
+	if at := s.left[computer]; at.After(since) {
+		since = at
+	}
+	return s.computers[computer] == nil && time.Since(since) >= awayFor
+}
+
+// untouched reports whether a pull request is still at the commit that it had
+// before the turn of a session began. The app of the one that merges says which
+// commit it has now, as only GitHub knows that. An older one does not, and then
+// nobody can say so.
+func (s *Server) untouched(id string, q wire.Lead) bool {
+	var known, began, before string // the commit: as last heard, and at the start of this turn and of the one before
+	open := false
+	err := s.store.Walk(id, func(ev wire.Event) {
+		switch {
+		case ev.Kind == wire.PRs:
+			known = ""
+			for _, p := range ev.PRs {
+				if strings.EqualFold(p.Repo, q.Repo) && p.Number == q.Number {
+					known = p.Commit
+				}
+			}
+		case store.ForAgent(ev.Kind) && !open:
+			if open, began = true, known; ev.Cut != "" { // the turn before goes on
+				began = before
+			}
+		case (ev.Kind == wire.Done || ev.Kind == wire.Stopped) && ev.Cut != wire.CutUpdate:
+			// A message that waited goes on from here.
+			open, before, began = false, began, known
+		}
+	})
+	return err == nil && q.Commit != "" && began == q.Commit
 }
 
 var errNoPR = errors.New("no session under this one has that pull request")

@@ -251,6 +251,7 @@ type Lead struct {
 	Text    string `json:"text,omitempty"`
 	Repo    string `json:"repo,omitempty"`
 	Number  int    `json:"number,omitempty"`
+	Commit  string `json:"commit,omitempty"` // for pr and merge: the last one of the pull request, as GitHub says now
 	Tasks   []Task `json:"tasks,omitempty"`
 
 	Step string   `json:"step,omitempty"` // one of the WorkSteps
