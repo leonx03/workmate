@@ -75,21 +75,30 @@ func (a *App) plan(changes []wire.Change) (now []wire.Folder, text []string, wid
 // planned does that. From elsewhere a no does not let commands go on that asked,
 // so it never counts as more and always arrives.
 func (a *App) planned(changes []wire.Change, here bool) (now []wire.Folder, text []string, wider bool, err error) {
+	return a.plannedBy(changes, here, func(string) (string, bool) { return "", false })
+}
+
+// plannedBy is planned. What held gives another name is a folder that is not opened
+// now, so that is only looked at when the change is made.
+func (a *App) plannedBy(changes []wire.Change, here bool, held func(path string) (to string, yes bool)) (now []wire.Folder, text []string, wider bool, err error) {
 	cfg := a.Config()
 	s := a.setting()
 	now = cfg.Folders
 	for _, c := range changes {
+		to, shut := held(c.Folder)
 		if s.Mode == wire.ModeSandbox && (c.What == wire.Direct && c.To == wire.Yes || c.What == wire.Sandbox && c.To == wire.No) {
 			return nil, nil, false, errors.New("on this computer agents only work in the sandbox; that is the first choice in Settings")
 		}
 		if c.What == wire.Link && c.To == wire.Yes {
-			if c.Folder, err = a.linkable(c.Folder); err != nil {
+			if shut {
+				c.Folder = to
+			} else if c.Folder, err = a.linkable(c.Folder); err != nil {
 				return nil, nil, false, err
 			}
 		}
 		linked := rights.Find(now, c.Folder) != nil
 		if c.What == wire.Repo && c.To == wire.Yes && linked {
-			if err = a.linkableRepo(rights.Find(now, c.Folder), c.Repo); err != nil {
+			if err = a.linkableRepo(rights.Find(now, c.Folder), c.Repo, shut); err != nil {
 				return nil, nil, false, err
 			}
 		}
@@ -120,7 +129,11 @@ func (a *App) planned(changes []wire.Change, here bool) (now []wire.Folder, text
 		}
 		now = rights.Loosen(rights.Fill(now, s), s, c)
 		if f := rights.Find(before, c.Folder); c.What == wire.Repo && c.To == wire.Yes && f != nil && !hasRepo(f, c.Repo) {
-			now = rights.Open(now, a.cloneOf(c.Folder, c.Repo), s)
+			clone := clonePath(c.Folder, c.Repo)
+			if !shut {
+				clone = a.cloneOf(c.Folder, c.Repo)
+			}
+			now = rights.Open(now, clone, s)
 		}
 	}
 	// One that is linked again keeps no rules that only unlinking gave it, unless
@@ -562,13 +575,14 @@ func (a *App) decide(session string, act agent.Action) string {
 		if rule.Write == wire.No {
 			return wire.No
 		}
+		rules := rulerOf(list)
 		if !boxed && slices.ContainsFunc(act.Paths, func(p string) bool {
-			real, err := realPath(p)
-			if err != nil {
-				return shuts(a.closed(), filepath.Clean(p))
+			real, err := a.realOf(w, p)
+			if err != nil && err != errUnopened {
+				real = filepath.Clean(p)
 			}
-			f := rights.Around(list, real)
-			return shuts(a.closed(), real) || never(list, real, w.Account, w.Real) || f != nil && f != rights.Around(list, w.Folder) && a.inFolder(w, f, false) == wire.No
+			return shuts(a.closed(), real) || rules.never(real, w.Account, w.Real) ||
+				slices.ContainsFunc(rules.others(w, real), func(f *wire.Folder) bool { return a.inFolder(w, f, false) == wire.No })
 		}) {
 			return wire.No
 		}
@@ -586,13 +600,12 @@ func (a *App) decide(session string, act agent.Action) string {
 			return wire.Asks
 		}
 		if !boxed { // a folder deeper can have stricter rules
-			here := rights.Around(list, w.Folder)
 			for _, p := range act.Paths {
-				real, err := realPath(p)
+				real, err := a.realOf(w, p)
 				if err != nil {
 					return rights.Least(rule.Write, wire.Asks)
 				}
-				if f := rights.Around(list, real); f != nil && f != here {
+				for _, f := range rules.others(w, real) {
 					rule.Write = rights.Least(rule.Write, a.inFolder(w, f, false))
 				}
 			}
@@ -646,7 +659,7 @@ func (a *App) decide(session string, act agent.Action) string {
 		for _, p := range paths {
 			// Elsewhere it goes through read_outside, so that a person is
 			// asked once, with the place it is really about.
-			if real, err := realPath(p); err != nil || !filepath.IsAbs(p) || !a.mayRead(w, real) && !a.ownPlace(session, w, act, p, false) && !a.freeRead(w, real, act.What != "Read") ||
+			if real, err := a.realOf(w, p); err != nil || !filepath.IsAbs(p) || !a.mayRead(w, real) && !a.ownPlace(session, w, act, p, false) && !a.freeRead(w, real, act.What != "Read") ||
 				act.What != "Read" && a.untold(w, real) {
 				return wire.No
 			}
@@ -686,7 +699,7 @@ func (a *App) inside(w work, session, path string) bool {
 	if err != nil || !filepath.IsAbs(path) {
 		return false
 	}
-	real, err := realPath(path)
+	real, err := a.realOf(w, path)
 	if err != nil {
 		return false
 	}
@@ -865,7 +878,16 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 		}
 		c.Account = a.Config().Accounts[j].ID
 	}
-	now, text, wider, err := a.plan(q.Changes)
+	held := map[string]string{} // folders on another computer, only opened after a yes
+	for _, c := range q.Changes {
+		if to, yes := a.unopened(w, c.Folder); yes {
+			if !filepath.IsAbs(c.Folder) || shuts(a.closed(), to) {
+				return "this folder cannot be linked", false
+			}
+			held[c.Folder] = filepath.Clean(to)
+		}
+	}
+	now, text, wider, err := a.plannedBy(q.Changes, true, func(path string) (string, bool) { to, yes := held[path]; return to, yes })
 	if err == nil {
 		err = a.mayLeave(now) // no question about what cannot be done
 	}
@@ -887,6 +909,9 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 	now, again, _, err := a.plan(q.Changes)
 	if err != nil {
 		return err.Error(), false
+	}
+	if len(held) > 0 && !slices.Equal(text, again) {
+		return "this folder has another name than the user saw; propose it by that name: " + strings.Join(again, "\n"), false
 	}
 	if !slices.Equal(text, again) {
 		return "the setup changed in the meantime; look at it again", false

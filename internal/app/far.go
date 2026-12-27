@@ -444,6 +444,8 @@ var (
 	errFarOff   = errors.New("the user does not let sessions use this computer")
 	errFarNever = errors.New("the user decided that this model may never work there")
 	errMissed   = errors.New(wire.NobodyText)
+	errNotThat  = errors.New("this is not there, or it is not what the user was asked about")
+	errClosed   = errors.New("this holds sign-ins or keys, and stays closed")
 	errRefused  = errors.New("The user did not allow this. Do not ask it again unless they say so.")
 )
 
@@ -488,33 +490,55 @@ func (a *App) farRead(ctx context.Context, x *far) (string, error) {
 		return "", err
 	}
 	// Before the answer the session hears nothing about what is there.
-	real, err := realPath(path)
-	if err != nil {
-		real = filepath.Clean(path)
+	var w work
+	real, held := "", false
+	asks := func() (why string, err error) {
+		goes := false
+		w, goes = a.visit(x)
+		real, err = a.realOf(w, path)
+		held = err == errUnopened
+		if err != nil && !held {
+			real = filepath.Clean(path)
+		}
+		switch {
+		case shuts(a.closed(), real):
+			return "", errClosed
+		case a.farNever(x, real):
+			return "", errFarNever
+		case !goes:
+			return a.whyFar(x), nil
+		}
+		if f := a.ruled(w, real); f != nil {
+			return a.whyInto(w, f), nil
+		} else if unsure(real, false) {
+			return whyUnclear, nil
+		}
+		return "", nil
 	}
-	if shuts(a.closed(), real) {
-		return "", errors.New("this holds sign-ins or keys, and stays closed")
-	}
-	if a.farNever(x, real) {
-		return "", errFarNever
-	}
-	why := ""
-	if w, goes := a.visit(x); !goes {
-		why = a.whyFar(x)
-	} else if f := a.ruled(w, real); f != nil {
-		why = a.whyInto(w, f)
-	} else if unsure(real, false) {
-		why = whyUnclear
-	} else {
-		return real, nil
+	if why, err := asks(); err != nil || why == "" {
+		return real, err
 	}
 	f := &a.fars
 	defer f.one(x.Session)()
+	// Meanwhile a person can have said yes to the same, or taken it all back.
+	if !a.Config().Far {
+		return "", errFarOff
+	}
+	why, err := asks()
+	if err != nil || why == "" {
+		return real, err
+	}
 	same := func() bool {
-		now, err := realPath(path)
+		now, err := a.opened(w, path)
+		if held && err == nil && sameName(now, real) {
+			real = now
+		}
 		return err == nil && now == real && !shuts(a.closed(), now) && !a.farNever(x, now)
 	}
-	if slices.ContainsFunc(a.works.get(x.Session).Places, func(p string) bool { return within(p, real) }) {
+	if slices.ContainsFunc(w.Places, func(p string) bool { return within(p, real) }) {
+		if !same() { // also what is below a place counts by where it really is
+			return "", errNotThat
+		}
 		return real, nil
 	}
 	if err := a.farAsk(ctx, x, why, "Read", real, "read: "+real, "After a yes this session may read this, and all that is below it, and copy files from it to its shared files, until you switch Use from sessions off on this computer. Sign-ins and keys stay closed. The model, and who runs it, sees what it reads."); err != nil {
@@ -524,7 +548,7 @@ func (a *App) farRead(ctx context.Context, x *far) (string, error) {
 	f.mu.Lock() // so that it is not switched off just between these two
 	defer f.mu.Unlock()
 	if !there || !a.Config().Far {
-		return "", errors.New("this is not there, or it is not what the user was asked about")
+		return "", errNotThat
 	}
 	a.works.change(x.Session, func(w *work) { w.Places = append(slices.Clone(w.Places), real) })
 	return real, nil
@@ -550,9 +574,12 @@ func (a *App) visit(x *far) (w work, goes bool) {
 	cfg := a.Config()
 	free := x.Free && known(cfg.Mode) == wire.ModeAuto
 	if w = a.works.get(x.Session); w.Folder != "" && a.opt.Agent.Working(x.Session) {
-		return w.outside(), free && a.goesOut(w)
+		goes = free && a.goesOut(w)
+		w = w.outside()
+		w.waits = !goes
+		return w, goes
 	}
-	w = work{Account: stranger, Real: x.Model, Place: wire.Direct}
+	w = work{Account: stranger, Real: x.Model, Place: wire.Direct, Places: w.Places}
 	for _, y := range a.accounts() {
 		if y.Kind == x.Kind && strings.EqualFold(y.Name, x.Account) {
 			w.Account, w.Real = y.ID, rights.Real(&y, x.Model)
@@ -565,18 +592,19 @@ func (a *App) visit(x *far) (w work, goes bool) {
 		w.list = rights.Fill(w.list, s)
 	}
 	// Until a person confirms how agents work here, sessions elsewhere ask as they did.
-	return w, free && cfg.Chosen
+	w.waits = !free || !cfg.Chosen
+	return w, !w.waits
 }
 
 // ruled gives the linked folder that a path is in, if that is not the one of the
 // session and it asks who comes in from elsewhere.
 func (a *App) ruled(w work, real string) *wire.Folder {
-	list := a.rules(w)
-	f := rights.Around(list, real)
-	if f == nil || f == rights.Around(list, w.Folder) || rights.Level(f, w.Account, w.Real) != wire.Asks || a.letInto(w, f) {
-		return nil
+	for _, f := range rulerOf(a.rules(w)).others(w, real) {
+		if rights.Level(f, w.Account, w.Real) == wire.Asks && !a.letInto(w, f) {
+			return f
+		}
 	}
-	return f
+	return nil
 }
 
 // whyFar says why each step of a session asks here.
@@ -645,10 +673,9 @@ func (a *App) farHolds(x *far, act agent.Action) (why string, err error) {
 		return "", errFarNever
 	}
 	w, goes := a.visit(x)
-	list := a.rules(w)
 	to, folders := a.named(w, act)
-	if f := rights.Around(list, act.Dir); f != nil && f != rights.Around(list, w.Folder) && to != wire.No {
-		if in := a.inFolder(w, f, true); in != wire.Yes {
+	for _, f := range rulerOf(a.rules(w)).others(w, act.Dir) {
+		if in := a.inFolder(w, f, true); to != wire.No && in != wire.Yes {
 			to, folders = rights.Least(to, in), []*wire.Folder{f}
 		}
 	}
@@ -679,12 +706,18 @@ func (a *App) farRun(ctx context.Context, x *far) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	real := "" // where it runs, as far as that is known
 	holds := func() (string, error) {
-		real, err := realPath(dir)
-		if err != nil {
-			real = filepath.Clean(dir)
+		if shuts(a.closed(), real) {
+			return "", errClosed
 		}
 		return a.farHolds(x, agent.Action{What: wire.Run, Command: x.Command, Power: runtime.GOOS == "windows", Dir: real})
+	}
+	w, _ := a.visit(x)
+	real, err = a.realOf(w, dir)
+	held := err == errUnopened
+	if err != nil && !held {
+		real = filepath.Clean(dir)
 	}
 	why, err := holds()
 	if err != nil {
@@ -698,9 +731,23 @@ func (a *App) farRun(ctx context.Context, x *far) (string, error) {
 		if err := a.farAsk(ctx, x, why, tool, x.Command, strings.ToLower(tool)+": "+x.Command+"\nin: "+dir, about); err != nil {
 			return "", err
 		}
+		shown := real
+		if now, err := a.opened(w, dir); err == nil {
+			if name := saidName(now); held && name != "" {
+				now = name
+			}
+			real = now
+		} else if held {
+			return "", errNotThat
+		}
 		if _, err := holds(); err != nil { // the rights can have changed meanwhile
 			return "", err
 		}
+		if held && !samePlace(shown, real) {
+			return "", errors.New("this folder is really " + real + ", and that is not what the user was asked about; ask for that one")
+		}
+	} else if held { // nothing is opened by itself that way
+		return "", errNotThat
 	}
 	if !a.Config().Far {
 		return "", errFarOff

@@ -63,7 +63,8 @@ type work struct {
 	Kept   []agent.Kept      `json:"kept,omitempty"`   // what it asked when it was stopped for an update
 	Lands  []toLand          `json:"lands,omitempty"`  // pull requests that it wants merged once their checks are green; never changed, only replaced
 
-	list []wire.Folder // of who comes from another computer: the folders here, with its rights in them
+	list  []wire.Folder // of who comes from another computer: the folders here, with its rights in them
+	waits bool          // for one that asks before each thing it does here
 }
 
 // guest reports whether this is not a session of this computer, but one on another

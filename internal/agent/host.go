@@ -56,6 +56,15 @@ type Host struct {
 	// asks, or why a command is refused if there is more to say than that.
 	Why func(session string, a Action) string
 
+	// Real says where a path leads, for the question about it. It opens nothing on
+	// another computer that this session may not open.
+	Real func(session, path string) string
+
+	// After gives what has to be looked at once a person said yes, or nothing. If
+	// that says no, the agent gets a no. If it gives places, the action is really
+	// about those, and the person is asked once more.
+	After func(session string, a Action) Afterwards
+
 	// Keeper writes down what is asked, for an update. Without it such questions close.
 	Keeper Keeper
 
@@ -222,6 +231,9 @@ type run struct {
 	gone chan struct{} // closed when the program has ended
 }
 
+// Afterwards is what is only looked at after a yes; see Host.After.
+type Afterwards func() (really []string, ok bool)
+
 // question waits for a person.
 type question struct {
 	rest  bool            // a person can answer it for the rest of the session
@@ -229,6 +241,8 @@ type question struct {
 	kinds []string        // that a person can approve with it
 	here  bool            // only at this computer it can be approved
 	done  chan Said       // for a question of Workmate itself, instead of p
+	after Afterwards      // it gives the last word on a yes
+	looks bool            // that is going on now, after a yes
 	hash  string          // of all that was shown; see Same
 	got   *Said           // the answer, if that waits until the update is over
 	ev    wire.Event      // the question itself, to ask it anew
@@ -794,7 +808,7 @@ func (h *Host) answer(session, id string, got Said, here, lost bool) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	asked, open := r.asks[id]
-	if !open || asked.got != nil || got.OK && asked.here && !here {
+	if !open || asked.looks || asked.got != nil || got.OK && asked.here && !here {
 		return false
 	}
 	if h.stage.Load() == holds && !lost && asked.keeps(h) {
@@ -841,20 +855,66 @@ func (r *run) give(id string, asked question, got Said, lost bool) bool {
 	if got.OK && !got.Nobody {
 		r.mark(asked.step, stepGoes)
 	}
-	return r.replies(cmp.Or(asked.name, id), asked.raw, got, aboutAsk(asked.ev)) == nil
-}
-
-// replies gives an agent the answer to its own question. The caller holds the lock.
-func (r *run) replies(id string, raw json.RawMessage, got Said, about string) error {
-	if got.Nobody {
-		return r.p.leave(id, raw, about)
-	}
-	return r.p.answer(id, raw, got.OK)
+	return r.settle(id, asked, got) == nil
 }
 
 // aboutAsk says in one line what a question is about.
 func aboutAsk(ev wire.Event) string {
 	return cut(strings.TrimSuffix(ev.Tool+": "+strings.Join(strings.Fields(cmp.Or(ev.Text, ev.Detail)), " "), ": "), 300)
+}
+
+// settle gives the agent its answer, a yes only after what is still to be looked at.
+// That can take long, so nobody waits for it. The caller holds the lock.
+func (r *run) settle(id string, q question, got Said) error {
+	name := cmp.Or(q.name, id)
+	if got.Nobody {
+		return r.p.leave(name, q.raw, aboutAsk(q.ev))
+	}
+	if !got.OK || q.after == nil {
+		return r.p.answer(name, q.raw, got.OK)
+	}
+	q.looks = true
+	r.asks[id] = q // so that it is known when the agent does not need it any more
+	go func() {
+		really, ok := q.after()
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if now, open := r.asks[id]; !open || !now.looks {
+			return
+		}
+		if ok && len(really) > 0 {
+			q.looks, q.kinds, q.ev.Kinds = false, nil, nil // a yes is only for this time
+			for _, p := range really {
+				q.ev.Detail += "\nthis is really: " + p
+			}
+			if q.hash != "" {
+				q.hash = r.same(append([]string{q.hash}, really...)...)
+			}
+			r.mark(q.step, stepAsked)
+			r.askAnew(id, q)
+			r.asksChanged()
+			return
+		}
+		delete(r.asks, id)
+		r.asksChanged()
+		r.p.answer(name, q.raw, ok)
+	}()
+	return nil
+}
+
+func (r *run) after(a Action) Afterwards {
+	if r.host.After == nil {
+		return nil
+	}
+	return r.host.After(r.session, a)
+}
+
+func (r *run) real(path string) string {
+	if r.host.Real != nil {
+		return r.host.Real(r.session, path)
+	}
+	real, _ := filepath.EvalSymlinks(path)
+	return real
 }
 
 // Ask puts a question of Workmate itself in a session and waits for the
@@ -1013,7 +1073,15 @@ func (r *run) isStale() bool {
 
 // asksChanged keeps the time that the agent waits for a person out of the
 // time that a turn took.
-func (r *run) asksChanged() { r.gauge.asking(len(r.asks)) }
+func (r *run) asksChanged() {
+	n := 0
+	for _, q := range r.asks {
+		if !q.looks {
+			n++
+		}
+	}
+	r.gauge.asking(n)
+}
 
 // withdraw closes a question that the agent does not need any more.
 func (r *run) withdraw(id string, emit func(wire.Event)) {
@@ -1034,7 +1102,7 @@ func (r *run) withdraw(id string, emit func(wire.Event)) {
 		r.asksChanged()
 	}
 	r.mu.Unlock()
-	if open {
+	if open && !q.looks { // that one has its answer
 		emit(wire.Event{Kind: wire.Answer, ID: id, By: "cancelled"})
 	}
 }
