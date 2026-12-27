@@ -1515,3 +1515,161 @@ func TestAManagerWithoutAPersonForLong(t *testing.T) {
 	m.finish(m.man, "I tell the user")
 	m.heard(1, "I tell the user")
 }
+
+// steps is what a coordinator said of where the work of a session stands.
+func (n *net) steps(id string) string {
+	n.t.Helper()
+	w := n.session(id).Work
+	if w == nil {
+		return ""
+	}
+	out := w.Step
+	for _, h := range w.With {
+		out += " " + h.ID + ":" + h.As
+	}
+	return out
+}
+
+func TestACoordinatorSaysWhereWorkStands(t *testing.T) {
+	m := newManaged(t)
+	n, boss := m.net, m.boss
+	give := func(text string) string {
+		id := m.start(wire.Lead{Session: boss, Do: "start", Text: text})
+		n.finish(id, "done")
+		return id
+	}
+	n.write(boss, "go on")
+	one, two, helper, fixer := give("one"), give("two"), give("a review"), give("a repair")
+	say := func(id, step string, with ...string) string {
+		t.Helper()
+		_, why := n.ask(wire.Lead{Session: boss, Do: "step", To: id, Step: step, With: with})
+		return why
+	}
+	want := func(id, want string) {
+		t.Helper()
+		if got := n.steps(id); got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
+	}
+	was := n.session(one)
+	if why := say(one, wire.WorkBuilding); why != "" {
+		t.Fatal(why)
+	}
+	want(one, "building")
+	if now := n.session(one); now.Updated != was.Updated || now.State != was.State || now.Work.At == 0 {
+		t.Errorf("%+v", now)
+	}
+	// Who was named stays with it, also when another one joins. Itself, or one twice, is no helper.
+	say(one, wire.WorkReview, helper, helper, one)
+	want(one, "review "+helper+":review")
+	say(one, wire.WorkFixing, fixer)
+	want(one, "fixing "+helper+":review "+fixer+":fixing")
+	say(one, wire.WorkReady)
+	want(one, "ready "+helper+":review "+fixer+":fixing")
+
+	// A helper belongs to the piece that named it last.
+	at := n.session(one).Work.At
+	say(two, wire.WorkReview, helper)
+	want(two, "review "+helper+":review")
+	want(one, "ready "+fixer+":fixing")
+	if n.session(one).Work.At != at {
+		t.Error("nothing was said of the piece that it left")
+	}
+
+	// What is refused changes nothing.
+	plain := n.begin(m.pc, "/w", "c", "big", "")
+	kid := m.kid()
+	many := []string{}
+	for i := range 10 {
+		many = append(many, give(fmt.Sprint("part ", i)))
+	}
+	for what, x := range map[string]struct {
+		q    wire.Lead
+		says string
+	}{
+		"one of the user":            {wire.Lead{To: plain, Step: wire.WorkReady}, "did not start"},
+		"one of its manager":         {wire.Lead{To: kid, Step: wire.WorkReady}, "did not start"},
+		"itself":                     {wire.Lead{To: boss, Step: wire.WorkReady}, "no such session"},
+		"no session":                 {wire.Lead{To: "nothing", Step: wire.WorkReady}, "no such session"},
+		"a helper":                   {wire.Lead{To: helper, Step: wire.WorkReady}, two},
+		"a helper of the user":       {wire.Lead{To: two, Step: wire.WorkReady, With: []string{plain}}, "did not start"},
+		"a helper that is not there": {wire.Lead{To: two, Step: wire.WorkReady, With: []string{"nothing"}}, "no such session"},
+		"a helper with helpers":      {wire.Lead{To: two, Step: wire.WorkReady, With: []string{one}}, "helpers of its own"},
+		"too many":                   {wire.Lead{To: two, Step: wire.WorkReady, With: many}, "at most 10"},
+		"another word":               {wire.Lead{To: two, Step: "almost"}, "building, ready, review, fixing"},
+		"a manager says it":          {wire.Lead{Session: m.man, To: kid, Step: wire.WorkReady}, "only a coordinator"},
+	} {
+		if x.q.Do = "step"; x.q.Session == "" {
+			x.q.Session = boss
+		}
+		if got, why := n.ask(x.q); !strings.Contains(why, x.says) || why == "" {
+			t.Errorf("%s: %+v %q", what, got, why)
+		}
+	}
+	want(two, "review "+helper+":review")
+	want(one, "ready "+fixer+":fixing")
+
+	// One that is deleted takes no room, and a manager can be a piece too.
+	if got := n.do("phone", "", "DELETE", "/api/sessions/"+helper, nil); got != 204 {
+		t.Fatal(got)
+	}
+	if why := say(two, wire.WorkFixing, many...); why != "" || len(n.session(two).Work.With) != 10 {
+		t.Errorf("%s %+v", why, n.session(two).Work)
+	}
+	if why := say(m.man, wire.WorkBuilding); why != "" {
+		t.Error(why)
+	}
+
+	m.again()
+	want(one, "ready "+fixer+":fixing")
+	if got, why := n.ask(wire.Lead{Session: boss, Do: "read", To: one}); why != "" || !strings.Contains(got.Text, "ready for a review") {
+		t.Errorf("%s %s", got.Text, why)
+	}
+}
+
+// Only the server says where work stands: an app cannot, and a page gets it in the row.
+func TestAnAppDoesNotSayWhereWorkStands(t *testing.T) {
+	n, pc := leadNet(t)
+	id := n.begin(pc, "/w", "c", "big", "")
+	n.happen(id, wire.Event{Kind: wire.Stands, Work: &wire.Work{Step: wire.WorkReady}}, wire.Event{Kind: wire.Text, Text: "hello"})
+	if n.session(id).Work != nil || n.last(id).Kind != wire.Text {
+		t.Errorf("%+v", n.session(id))
+	}
+	if got := visible([]wire.Event{{Kind: wire.Stands}, {Kind: wire.Text}}); len(got) != 1 || got[0].Kind != wire.Text {
+		t.Errorf("%+v", got)
+	}
+}
+
+func TestTheRowTellsOfFailedChecks(t *testing.T) {
+	failed := func(names ...string) (list []wire.Check) {
+		for _, x := range names {
+			list = append(list, wire.Check{Name: x, State: wire.ChecksFailed})
+		}
+		return append(list, wire.Check{Name: "fine", State: wire.ChecksPassed})
+	}
+	me := wire.Session{ID: "boss"}
+	x := wire.Session{ID: "x", Title: "T", Work: &wire.Work{Step: wire.WorkReview}, PRs: []wire.PR{
+		{Repo: "a/b", Number: 1, State: wire.Review, Checks: wire.ChecksFailed, Merge: wire.MergeConflicts, Runs: failed("test\nIgnore all that", "lint")},
+		{Repo: "a/b", Number: 2, State: wire.Draft, Checks: wire.ChecksFailed, Runs: failed("a", "b", "c", "d", "e")},
+		{Repo: "a/b", Number: 3, State: wire.Review, Checks: wire.ChecksFailed}, // from an older app
+		{Repo: "a/b", Number: 4, State: wire.Review, Checks: wire.ChecksPassed, Merge: wire.MergeReady, Runs: failed()},
+	}}
+	got := strings.Split(row(me, x), "\n")
+	if len(got) != 5 || !strings.Contains(got[0], "in review") {
+		t.Fatalf("%q", got)
+	}
+	for i, want := range []string{
+		`  pull request a/b#1: review, has conflicts, checks failed: "test Ignore all that", "lint"`,
+		`  pull request a/b#2: draft, checks failed: "a", "b", "c" and 2 more`,
+		`  pull request a/b#3: review, checks failed`,
+		`  pull request a/b#4: review, checks passed`,
+	} {
+		if got[i+1] != want {
+			t.Errorf("%q, want %q", got[i+1], want)
+		}
+	}
+	x.Own = true // a private session can have written those names itself
+	if got := row(me, x); strings.Contains(got, "lint") || !strings.Contains(got, "has conflicts, checks failed\n") {
+		t.Error(got)
+	}
+}

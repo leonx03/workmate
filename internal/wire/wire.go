@@ -26,6 +26,7 @@ const (
 	Archive = "archive" // a person put the session away, or took it back; OK says which
 	Shared  = "shared"  // the session shared the file Text in Folder; ID is that of the file
 	Tasks   = "tasks"   // the task list of a manager, all of it each time
+	Stands  = "stands"  // how far a piece of work is, as its coordinator says: Work, all of it each time
 	Lost    = "lost"    // a line on disk that could not be read
 	Turned  = "turn"    // Turn says what the turn that ends now took; Done or Stopped follows
 
@@ -100,6 +101,7 @@ type Event struct {
 	Behind   bool     `json:"behind,omitempty"`  // of a Tool or Result: a command that goes on in the background
 	Parent   string   `json:"parent,omitempty"`  // of a Tool, Result or Ask: the step that began the subagent it is of, always the outermost one
 	Tasks    []Task   `json:"tasks,omitempty"`
+	Work     *Work    `json:"work,omitempty"`
 	Files    []File   `json:"files,omitempty"` // that a person added to a message
 
 	// Raw is the whole step, if the server did not know its kind.
@@ -142,6 +144,7 @@ type Session struct {
 	Place      string   `json:"place,omitempty"`  // empty is Direct, from before there was a choice
 	PRs        []PR     `json:"prs,omitempty"`
 	State      string   `json:"state"`
+	At         int64    `json:"at,omitempty"`      // it came to its state
 	Context    *Context `json:"context,omitempty"` // as last measured
 	Compacting bool     `json:"compacting,omitempty"`
 	Queued     bool     `json:"queued,omitempty"` // running, but no agent took the message yet
@@ -153,6 +156,7 @@ type Session struct {
 	Role       string   `json:"role,omitempty"`   // Coordinator or Manager, from the start; only a person starts a Coordinator
 	Parent     string   `json:"parent,omitempty"` // the session that started this one
 	Tasks      []Task   `json:"tasks,omitempty"`
+	Work       *Work    `json:"work,omitempty"` // of a session with which a piece of work began; never changed, only replaced
 	Now        *Now     `json:"now,omitempty"`  // made by the server; never changed, only replaced
 	Need       *Need    `json:"need,omitempty"` // made by the server for a page; nil from an older one
 
@@ -199,10 +203,36 @@ type Task struct {
 // TaskStates are the states of a Task.
 var TaskStates = []string{"todo", "busy", "done", "stuck"}
 
+// Work is how far a piece of work is, as its coordinator said. That a session of it
+// works, asks or stopped, and how its pull request is, Workmate sees by itself.
+type Work struct {
+	Step string   `json:"step"` // one of the WorkSteps
+	At   int64    `json:"at"`   // when that was said
+	With []Helper `json:"with,omitempty"`
+}
+
+// Helper is another session on the same piece of work.
+type Helper struct {
+	ID string `json:"id"`
+	As string `json:"as"` // the step that it was named with last: with WorkReview it is a reviewer
+	At int64  `json:"at"` // when it was
+}
+
+// Steps of a piece of work.
+const (
+	WorkBuilding = "building"
+	WorkReady    = "ready" // for a review
+	WorkReview   = "review"
+	WorkFixing   = "fixing"
+)
+
+// WorkSteps are all of them.
+var WorkSteps = []string{WorkBuilding, WorkReady, WorkReview, WorkFixing}
+
 // Lead is what the agent of a leading session asks of the server.
 type Lead struct {
 	Session string `json:"session"` // that leads
-	Do      string `json:"do"`      // look, folders, read, start, manage (start a Manager), send, stop, archive, pr or tasks
+	Do      string `json:"do"`      // look, folders, read, start, manage (start a Manager), send, stop, archive, pr, tasks or step
 	To      string `json:"to,omitempty"`
 	Folder  string `json:"folder,omitempty"`
 	Place   string `json:"place,omitempty"`
@@ -215,7 +245,11 @@ type Lead struct {
 	Repo    string `json:"repo,omitempty"`
 	Number  int    `json:"number,omitempty"`
 	Tasks   []Task `json:"tasks,omitempty"`
-	OK      bool   `json:"ok,omitempty"` // a person approved what Led.Ask said
+
+	Step string   `json:"step,omitempty"` // one of the WorkSteps
+	With []string `json:"with,omitempty"` // other sessions that do it
+
+	OK bool `json:"ok,omitempty"` // a person approved what Led.Ask said
 }
 
 // Led is the answer. With Ask nothing happened yet: a person has to approve.
