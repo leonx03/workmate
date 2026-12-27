@@ -880,6 +880,7 @@ func (s *Server) endUpdate(id, phase, why string) bool {
 	if l := s.linkOf(x.Computer); l != nil {
 		l.send(wire.Command{Type: wire.Pausing, Pause: &wire.Pause{ID: id, Do: wire.PauseLift}})
 		s.deliverAll(x.Computer)
+		s.lookHeld(x.Computer)
 	}
 	return true
 }
@@ -899,10 +900,13 @@ func (s *Server) finishUpdate(id, phase, why string) bool {
 	}
 	on := s.goOnParked(x.Computer)
 	for _, id := range slices.Sorted(maps.Keys(x.Ended)) {
-		if sum, err := s.store.Session(id); err != nil || parked[id] || sum.Computer != x.Computer || sum.State == wire.Failed || len(x.Ended[id]) == 0 {
+		sum, err := s.store.Session(id)
+		if err != nil || parked[id] || sum.Computer != x.Computer || sum.State == wire.Failed || len(x.Ended[id]) == 0 {
 			continue // it hears that with its turn, or it has a button
 		}
-		evs, err := s.store.AfterUpdate(id, wire.EndedText+"\n- "+strings.Join(x.Ended[id], "\n- "))
+		s.choosing.Lock()
+		evs, err := s.store.AfterUpdate(id, wire.EndedText+"\n- "+strings.Join(x.Ended[id], "\n- "), s.full(sum, s.store.Going(id))...)
+		s.choosing.Unlock()
 		if err != nil {
 			log.Printf("storage: %v", err)
 		}
@@ -918,13 +922,16 @@ func (s *Server) finishUpdate(id, phase, why string) bool {
 	return true
 }
 
-// goOnParked lets the parked sessions of a computer go on, each once.
+// goOnParked lets the parked sessions of a computer go on, each once. For the update that
+// is the end of it, also for one that waits then because its account is used up.
 func (s *Server) goOnParked(computer string) (on []went) {
 	for _, sum := range s.store.List() {
 		if sum.Computer != computer || !sum.Parked {
 			continue
 		}
-		evs, err := s.store.GoOnParked(sum.ID)
+		s.choosing.Lock()
+		evs, err := s.store.GoOnParked(sum.ID, s.full(sum, s.store.Going(sum.ID))...)
+		s.choosing.Unlock()
 		if err != nil {
 			log.Printf("storage: %v", err)
 		}
@@ -946,6 +953,7 @@ func (s *Server) parkedLate(computer string) {
 	for _, x := range s.goOnParked(computer) {
 		s.deliver(x.Session, s.store.Pending(x.Session))
 	}
+	s.lookHeld(computer)
 }
 
 // answeredParked lets a parked session go on once it has the last answer that it
@@ -958,18 +966,24 @@ func (s *Server) answeredParked(id string) {
 	if err != nil || !sum.Parked || s.heldFor(sum.Computer) {
 		return
 	}
-	evs, err := s.store.GoOnParked(id)
+	s.choosing.Lock()
+	evs, err := s.store.GoOnParked(id, s.full(sum, s.store.Going(id))...)
+	s.choosing.Unlock()
 	if err != nil {
 		log.Printf("storage: %v", err)
 	}
 	if len(evs) > 0 {
 		s.pushEvents(id, evs)
 		s.deliver(id, s.store.Pending(id))
+		s.lookHeld(sum.Computer)
 	}
 }
 
 func byMessage(id string, evs []wire.Event) (out []went) {
 	for _, ev := range evs {
+		if !store.ForAgent(ev.Kind) {
+			continue // it waits for a usage limit
+		}
 		out = append(out, went{id, ev.ID, ev.Seq})
 	}
 	return out

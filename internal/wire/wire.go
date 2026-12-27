@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
+	"time"
 )
 
 // Kinds of Event. A session is the list of its events and nothing else.
@@ -59,7 +60,60 @@ const (
 	// middle of one if a person updates at once, and then the text says which. Detail
 	// holds what the agent has to hear of that. It goes on by itself.
 	CutUpdate = "update"
+
+	// CutLimit is of a User alone: the turn before it ended on the usage limit of its
+	// account, and goes on with this.
+	CutLimit = "limit"
 )
+
+// Limited says that the turn that ended just before it did so on the usage limit of its
+// account: Event.Limited, all of it each time. A later one says what changed since. Only
+// the server makes these steps.
+const Limited = "limited"
+
+// AtLimit is a turn that ended on a usage limit, and what becomes of it.
+type AtLimit struct {
+	Account string `json:"account"` // that reached it
+	Kind    string `json:"kind"`    // of that account
+	Model   string `json:"model"`
+	Name    string `json:"name,omitempty"`  // of the limit, as in Limit; empty if nobody said
+	Only    bool   `json:"only,omitempty"`  // it holds for this model and no other
+	At      int64  `json:"at"`              // when the turn ended, in Unix milliseconds
+	Until   int64  `json:"until,omitempty"` // when the limit starts again, or nothing if nobody knows
+	Goes    int64  `json:"goes,omitempty"`  // when the turn goes on by itself, or nothing if that is not known
+	Why     string `json:"why,omitempty"`   // it does not go on by itself: one of the words below
+	Seq     int64  `json:"seq,omitempty"`   // in a row: place of the step that began this wait
+
+	// Held says that no turn ended on the limit: Workmate itself had a message for this
+	// session, after an update or a restart of the app, while the account was used up.
+	Held bool `json:"held,omitempty"`
+}
+
+// Why a turn does not go on by itself after a limit.
+const (
+	LimitUnknown = "unknown" // nobody knows when the limit starts again; once that is known, it does
+	LimitOpen    = "open"    // a command, a change or a question may have been open
+	LimitAgain   = "again"   // it did so before, and ended on a limit again before it did anything
+	LimitBarred  = "barred"  // no account may do this work there now; once one may again, it does
+)
+
+// LongWait is how long a turn waits at most without a person who has to know.
+const LongWait = 6 * time.Hour
+
+// ByItself reports whether the turn goes on without a person.
+func (x *AtLimit) ByItself() bool { return x != nil && x.Why == "" }
+
+// MayGo reports whether the turn can still go on without a person: now, or once it is
+// known when, or once an account may do this work again.
+func (x *AtLimit) MayGo() bool {
+	return x != nil && (x.Why == "" || x.Why == LimitUnknown || x.Why == LimitBarred)
+}
+
+// Long reports whether a person has to know of the wait: it is a long one, or the turn
+// does not go on by itself.
+func (x *AtLimit) Long() bool {
+	return x != nil && (x.Why != "" || x.Goes-x.At > LongWait.Milliseconds())
+}
 
 // Reads reports whether a tool only reads, so that it does no harm to use it twice.
 func Reads(tool string) bool {
@@ -153,7 +207,9 @@ type Event struct {
 	Asks     []string `json:"asks,omitempty"`  // of a Stopped for an update: the questions that this does not close
 	Under    []Ending `json:"under,omitempty"` // of a report: what From could not hear itself, so this is for that too
 	Lands    []string `json:"lands,omitempty"` // of a message about a Land that ended: the ID of each that it tells of
+	Waits    int64    `json:"waits,omitempty"` // of a message that From waits for a usage limit: the Seq of that wait
 
+	Limited  *AtLimit  `json:"limited,omitempty"`
 	Landing  *Land     `json:"landing,omitempty"`
 	Decision *Decision `json:"decision,omitempty"`
 
@@ -164,6 +220,12 @@ type Event struct {
 	// them twice does no harm.
 	Src string `json:"src,omitempty"`
 	N   int64  `json:"n,omitempty"`
+}
+
+// ByWorkmate reports whether a message tells a session that leads others of something
+// that happened. It is no work.
+func (ev Event) ByWorkmate() bool {
+	return ev.About > 0 || ev.Waits > 0 || len(ev.Faults)+len(ev.Lands) > 0
 }
 
 // Unanswered reports whether an Answer is none of a person: nobody was there in time,
@@ -237,6 +299,10 @@ type Session struct {
 	Need       *Need    `json:"need,omitempty"`     // made by the server for a page; nil from an older one
 	LeftOut    int      `json:"leftOut,omitempty"`  // steps that did not run because nobody answered, since a person wrote in it or put it away
 
+	// Limit is there while the last turn waits for a usage limit. Its state is Failed
+	// then, so an older page shows it as stopped. Never changed, only replaced.
+	Limit *AtLimit `json:"limit,omitempty"`
+
 	// Until says of each open question that does not wait without end when it is
 	// refused, by its ID and in Unix milliseconds. The server makes it for a page.
 	Until map[string]int64 `json:"until,omitempty"`
@@ -263,6 +329,10 @@ type Need struct {
 	// Since is for one that is stuck but did not stop: its agent gave no sign of
 	// life since then. In Unix milliseconds.
 	Since int64 `json:"since,omitempty"`
+
+	// Held is for one that leads: reports for it wait until its account has room, and that
+	// takes long or nobody knows how long. It says how, as for a turn that waits.
+	Held *AtLimit `json:"held,omitempty"`
 }
 
 // Kinds of Need.

@@ -1146,3 +1146,476 @@ func TestAStopOfWhatWaits(t *testing.T) {
 		}
 	}
 }
+
+// ---- A turn that ended on the usage limit of its account ----
+
+const atLimit = "You've hit your 5-hour limit"
+
+// ended ends the turn of a session on a limit, as the server stores that.
+func ended(t *testing.T, s *Store, id string) wire.Session {
+	t.Helper()
+	at := time.Now().UnixMilli()
+	if evs, err := s.EndAtLimit(id, wire.Event{Kind: wire.Done, Text: atLimit}, wire.AtLimit{Account: "a", Kind: wire.Claude, Model: "m", Name: "five_hour", At: at, Until: at + 1000, Goes: at + 2000}); err != nil || len(evs) != 2 {
+		t.Fatal(evs, err)
+	}
+	sum, err := s.Session(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sum
+}
+
+func TestATurnGoesOnAfterALimit(t *testing.T) {
+	tool := func(name string) wire.Event { return wire.Event{Kind: wire.Tool, ID: "t", Tool: name} }
+	ok := wire.Event{Kind: wire.Result, ID: "t", OK: true}
+	said := wire.Event{Kind: wire.Text, Text: "half of it"}
+	got := func(s *Store, id string) { // the computer takes what waits, and its turn begins
+		for _, p := range s.Pending(id) {
+			s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(p), OK: true})
+		}
+	}
+	itself := func(s *Store, id string) {
+		sum, _ := s.Session(id)
+		if on, err := s.GoOnLimited(id, sum.Limit.Seq, wire.Self, "a", true); err != nil || len(on) != 1 {
+			t.Fatal(on, err)
+		}
+		got(s, id)
+	}
+	for name, x := range map[string]struct {
+		old    bool // the app does not say when a turn begins
+		evs    []wire.Event
+		more   func(s *Store, id string) // before the turn ends on the limit
+		why    string
+		along  bool // the message comes along
+		none   bool // nothing waits
+		looks  bool // the agent has to look first
+		before string
+	}{
+		"nothing done yet":          {along: true},
+		"the error as a text too":   {evs: []wire.Event{{Kind: wire.Text, Text: atLimit}}, along: true},
+		"that error twice":          {evs: []wire.Event{{Kind: wire.Text, Text: atLimit}, {Kind: wire.Text, Text: atLimit}}, along: true},
+		"something done":            {evs: []wire.Event{said}},
+		"that and the error":        {evs: []wire.Event{said, {Kind: wire.Text, Text: atLimit}}},
+		"a step that ended":         {evs: []wire.Event{tool("Bash"), ok}},
+		"an open command":           {evs: []wire.Event{tool("Bash")}, why: wire.LimitOpen, looks: true},
+		"an open change":            {evs: []wire.Event{tool("Edit")}, why: wire.LimitOpen, looks: true},
+		"only reading open":         {evs: []wire.Event{tool("Read")}},
+		"an open question":          {evs: []wire.Event{{Kind: wire.Ask, ID: "q"}}, why: wire.LimitOpen, along: true, looks: true},
+		"the desktop":               {evs: []wire.Event{tool(wire.DeskUse), ok}, why: wire.LimitOpen, looks: true},
+		"an older app":              {old: true, why: wire.LimitOpen, along: true, looks: true},
+		"in the background":         {evs: []wire.Event{tool("Bash"), {Kind: wire.Result, ID: "t", OK: true, Behind: true}}},
+		"a second limit, no work":   {more: func(s *Store, id string) { ended(t, s, id); itself(s, id) }, why: wire.LimitAgain, along: true},
+		"a second limit after work": {more: func(s *Store, id string) { ended(t, s, id); itself(s, id); s.Append(id, said) }},
+		"a crash in between": {more: func(s *Store, id string) {
+			ended(t, s, id)
+			itself(s, id)
+			if evs, err := s.CutOff(id, "restarted"); err != nil || len(evs) != 2 {
+				t.Fatal(evs, err)
+			}
+			got(s, id)
+		}, why: wire.LimitAgain, along: true},
+		"a person let it go on": {more: func(s *Store, id string) {
+			sum := ended(t, s, id)
+			s.GoOnLimited(id, sum.Limit.Seq, "me", "a", true)
+			got(s, id)
+		}, along: true},
+		"a turn that the agent began": {evs: []wire.Event{said, {Kind: wire.Done}, {Kind: wire.Text, Text: "the command is ready"}}},
+		"and with an open command":    {evs: []wire.Event{said, {Kind: wire.Done}, tool("Bash")}, why: wire.LimitOpen, looks: true},
+		"a stop":                      {evs: []wire.Event{said, {Kind: wire.Halt, By: "me"}}, none: true},
+		"a stop that the app tells":   {evs: []wire.Event{said, {Kind: wire.Turned, Turn: &wire.Turn{Halted: true}}}, none: true},
+		"put away meanwhile":          {evs: []wire.Event{said, {Kind: wire.Archive, OK: true}}, none: true},
+		"a message behind it": {more: func(s *Store, id string) {
+			s.Append(id, wire.Event{Kind: wire.User, ID: "two", Text: "second", Account: "a", Model: "m"})
+			if sum := ended(t, s, id); sum.Limit != nil || sum.State != wire.Running {
+				t.Errorf("it waits while a message is there: %+v", sum)
+			}
+			s.Append(id, wire.Event{Kind: wire.User, ID: "three", Text: "third", Account: "a", Model: "m"})
+			s.Append(id, wire.Event{Kind: wire.Got, ID: wire.User + ":two", OK: true})
+			ended(t, s, id)
+			got(s, id)
+		}, along: true, before: AskedText + "one" + AskedText + "second" + AskedText + "third"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			s := open(t, dir)
+			id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a", Model: "m", Auto: true}, "one", "me", wire.File{ID: "f", Name: "a.png"})
+			s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: !x.old})
+			s.Append(id, x.evs...)
+			if x.more != nil {
+				x.more(s, id)
+			}
+			s = open(t, dir)
+			sum := ended(t, s, id)
+			for range 2 { // also after reading the steps from disk again
+				if sum.State != wire.Failed || (sum.Limit == nil) != x.none {
+					t.Fatalf("%+v", sum)
+				}
+				if !x.none && (sum.Limit.Why != x.why || (sum.Limit.Goes == 0) != (x.why != "") || sum.Cut) {
+					t.Fatalf("%+v", sum.Limit)
+				}
+				s = open(t, dir)
+				sum, _ = s.Session(id)
+			}
+			if x.none {
+				if on, err := s.GoOnLimited(id, sum.Last, wire.Self, "a", true); err == nil {
+					t.Errorf("it goes on: %+v", on)
+				}
+				return
+			}
+			wait := sum.Limit.Seq
+			if on, err := s.GoOnLimited(id, wait, wire.Self, "a", true); (err == nil) != (x.why == "") {
+				t.Fatalf("by itself: %+v %v", on, err)
+			}
+			if x.why != "" {
+				if _, err := s.GoOnLimited(id, wait, "me", "a", true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s = open(t, dir)
+			for _, by := range []string{wire.Self, "me"} {
+				if on, err := s.GoOnLimited(id, wait, by, "a", true); err == nil {
+					t.Errorf("twice: %+v", on)
+				}
+			}
+			p := s.Pending(id)
+			if len(p) != 1 || p[0].Cut != wire.CutLimit || p[0].Account != "a" {
+				t.Fatalf("%+v", p)
+			}
+			end := AskedText + "one"
+			if x.before != "" {
+				end = x.before
+			}
+			if text := p[0].Text; strings.HasSuffix(text, end) != x.along || strings.Contains(text, "do not simply run it again") != x.looks ||
+				!strings.Contains(text, "usage limit") || strings.Contains(text, "another account") {
+				t.Errorf("the agent hears: %s", text)
+			}
+			if (len(p[0].Files) == 1) != x.along {
+				t.Errorf("files: %+v", p[0].Files)
+			}
+			if sum, _ = s.Session(id); sum.State != wire.Running || sum.Limit != nil || !sum.Auto {
+				t.Errorf("%+v", sum)
+			}
+		})
+	}
+}
+
+// What was open stays so until an agent went on after it heard that, whatever ended on the
+// limit after it.
+func TestWhatWasOpenBeforeALimit(t *testing.T) {
+	const looks = "do not simply run it again"
+	work := wire.Event{Kind: wire.Text, Text: "some work"}
+	for name, x := range map[string]struct {
+		closed bool // nothing was open
+		more   func(w *limited)
+		why    string
+		has    []string
+		quiet  bool // the agent does not have to look
+	}{
+		"a message behind it": {more: func(w *limited) { w.says("two"); w.limit(); w.got(); w.limit() }, why: wire.LimitOpen, has: []string{"Finish that as well", AskedText + "two"}},
+		"two behind it, and work in them": {more: func(w *limited) {
+			w.says("two")
+			w.says("three")
+			w.limit()
+			for range 2 {
+				w.got()
+				w.add(work)
+				w.limit()
+			}
+		}, why: wire.LimitOpen, has: []string{"Finish that as well"}},
+		"Go on into the limit at once": {more: func(w *limited) { w.limit(); w.on("me"); w.limit() }, why: wire.LimitOpen},
+		"and once more":                {more: func(w *limited) { w.limit(); w.on("me"); w.limit(); w.on("me"); w.limit() }, why: wire.LimitOpen},
+		"with a message behind it": {more: func(w *limited) {
+			w.says("two")
+			w.limit()
+			w.got()
+			w.limit()
+			w.on("me")
+			w.limit()
+		}, why: wire.LimitOpen, has: []string{"Finish that as well", AskedText + "two"}},
+		"Go on and work": {more: func(w *limited) { w.limit(); w.on("me"); w.add(work); w.limit() }, quiet: true},
+		"Go on, work, and a message behind": {more: func(w *limited) {
+			w.limit()
+			w.on("me")
+			w.add(work)
+			w.says("two")
+			w.limit()
+			w.got()
+			w.limit()
+		}, quiet: true, has: []string{AskedText + "two"}},
+		"a person writes instead":            {more: func(w *limited) { w.limit(); w.says("two"); w.got(); w.limit() }, why: wire.LimitOpen, has: []string{AskedText + "two"}},
+		"a person writes, and it works":      {more: func(w *limited) { w.limit(); w.says("two"); w.got(); w.add(work); w.limit() }, quiet: true},
+		"a crash, and Go on into the limit":  {more: func(w *limited) { w.crash(1); w.button(); w.limit() }, why: wire.LimitOpen},
+		"Go on, and a crash before any work": {more: func(w *limited) { w.limit(); w.on("me"); w.crash(1); w.button(); w.limit() }, why: wire.LimitOpen},
+		"the message behind it ends well":    {more: func(w *limited) { w.says("two"); w.limit(); w.got(); w.add(work); w.add(wire.Event{Kind: wire.Done}) }, why: wire.LimitOpen},
+		"and one more behind that": {more: func(w *limited) {
+			w.says("two")
+			w.says("three")
+			w.limit()
+			for range 2 {
+				w.got()
+				w.add(work, wire.Event{Kind: wire.Done})
+			}
+		}, why: wire.LimitOpen},
+		"nothing open, and the one behind it ends well": {closed: true, more: func(w *limited) { w.says("two"); w.limit(); w.got(); w.add(work); w.add(wire.Event{Kind: wire.Done}) }, quiet: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := &limited{t: t, dir: t.TempDir()}
+			w.s = open(t, w.dir)
+			w.id, _, _ = w.s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a", Model: "m"}, "one", "me")
+			w.got()
+			w.add(work)
+			if !x.closed {
+				w.add(wire.Event{Kind: wire.Tool, ID: "t", Tool: "Bash"})
+			}
+			x.more(w)
+			sum := w.sum()
+			if sum.State != wire.Failed || sum.Limit == nil || sum.Limit.Why != x.why {
+				t.Fatalf("%+v %+v", sum, sum.Limit)
+			}
+			if on, err := w.s.GoOnLimited(w.id, sum.Limit.Seq, wire.Self, "a", false); (err == nil) != (x.why == "") {
+				t.Fatalf("by itself: %+v %v", on, err)
+			}
+			if x.why != "" {
+				if _, err := w.s.GoOnLimited(w.id, sum.Limit.Seq, "me", "a", false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p := w.s.Pending(w.id)
+			if len(p) != 1 || strings.Contains(p[0].Text, looks) == x.quiet {
+				t.Fatalf("%+v", p)
+			}
+			for _, has := range x.has {
+				if !strings.Contains(p[0].Text, has) {
+					t.Errorf("without %q: %s", has, p[0].Text)
+				}
+			}
+			// It is finished with that, and nothing comes back.
+			w.got()
+			w.add(work, wire.Event{Kind: wire.Done})
+			if sum = w.sum(); sum.Limit != nil || sum.State != wire.Idle {
+				t.Errorf("%+v %+v", sum, sum.Limit)
+			}
+		})
+	}
+}
+
+// limited is a session of a test about limits. It reads the steps from disk again after
+// each of them.
+type limited struct {
+	t   *testing.T
+	dir string
+	s   *Store
+	id  string
+}
+
+func (w *limited) add(evs ...wire.Event) {
+	w.t.Helper()
+	if _, err := w.s.Append(w.id, evs...); err != nil {
+		w.t.Fatal(err)
+	}
+	w.s = open(w.t, w.dir)
+}
+
+func (w *limited) sum() wire.Session {
+	sum, err := w.s.Session(w.id)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return sum
+}
+
+func (w *limited) says(text string) {
+	w.add(wire.Event{Kind: wire.User, ID: text, Text: text, Account: "a", Model: "m"})
+}
+
+// got begins the turn of the next message.
+func (w *limited) got() {
+	w.t.Helper()
+	for _, p := range w.s.Pending(w.id) {
+		if ForAgent(p.Kind) {
+			w.add(wire.Event{Kind: wire.Got, ID: CommandID(p), OK: true})
+			return
+		}
+	}
+	w.t.Fatal("it has no message")
+}
+
+func (w *limited) limit() {
+	w.t.Helper()
+	ended(w.t, w.s, w.id)
+	w.s = open(w.t, w.dir)
+}
+
+// on lets it go on, and begins that turn.
+func (w *limited) on(by string) {
+	w.t.Helper()
+	if _, err := w.s.GoOnLimited(w.id, w.sum().Limit.Seq, by, "a", false); err != nil {
+		w.t.Fatal(err)
+	}
+	w.got()
+}
+
+// crash is an app that is gone, with how many steps that gives: a second one lets the turn
+// go on by itself.
+func (w *limited) crash(steps int) {
+	w.t.Helper()
+	if evs, err := w.s.CutOff(w.id, "restarted"); err != nil || len(evs) != steps {
+		w.t.Fatalf("%+v %v", evs, err)
+	}
+	w.s = open(w.t, w.dir)
+}
+
+func (w *limited) button() {
+	w.t.Helper()
+	if _, err := w.s.GoOn(w.id, "me"); err != nil {
+		w.t.Fatal(err)
+	}
+	w.got()
+}
+
+// Whoever ends the wait, ends it once and for good, also over a restart.
+func TestWhoEndsAWaitForALimit(t *testing.T) {
+	for name, x := range map[string]struct {
+		do  func(s *Store, id string) error
+		cut bool // it can still go on by a button
+	}{
+		"a message": {do: func(s *Store, id string) error {
+			_, err := s.Say(id, wire.Event{Kind: wire.User, ID: "two", Text: "second", Account: "b"})
+			return err
+		}},
+		"a stop": {do: func(s *Store, id string) error {
+			evs, err := s.Halt(id, "me")
+			if len(evs) != 2 || evs[1].Kind != wire.Done {
+				t.Errorf("%+v", evs)
+			}
+			if sum, _ := s.Session(id); sum.State != wire.Idle || sum.Halter != "me" {
+				t.Errorf("%+v", sum)
+			}
+			if stops := s.Stops(id); len(stops) != 1 {
+				t.Errorf("who stopped it is not known: %v", stops)
+			}
+			return err
+		}},
+		"putting it away": {cut: true, do: func(s *Store, id string) error {
+			_, err := s.Append(id, wire.Event{Kind: wire.Archive, OK: true})
+			return err
+		}},
+		"taking it back": {cut: true, do: func(s *Store, id string) error {
+			_, err := s.Append(id, wire.Event{Kind: wire.Archive, OK: true}, wire.Event{Kind: wire.Archive})
+			return err
+		}},
+	} {
+		dir := t.TempDir()
+		s := open(t, dir)
+		id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a", Model: "m"}, "one", "me")
+		s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}, wire.Event{Kind: wire.Text, Text: "a"})
+		wait := ended(t, s, id).Limit.Seq
+		if err := x.do(s, id); err != nil {
+			t.Fatal(err)
+		}
+		s = open(t, dir)
+		sum, _ := s.Session(id)
+		if sum.Limit != nil || sum.Cut != x.cut {
+			t.Errorf("%s: %+v", name, sum)
+		}
+		for _, by := range []string{wire.Self, "me"} {
+			if on, err := s.GoOnLimited(id, wait, by, "a", false); err == nil {
+				t.Errorf("%s: it goes on after all: %+v", name, on)
+			}
+		}
+		if x.cut {
+			if on, err := s.GoOn(id, "me"); err != nil || on[0].Cut != wire.CutLimit {
+				t.Errorf("%s: %+v %v", name, on, err)
+			}
+		}
+	}
+}
+
+// What another account has to hear: all that was done, also after the message itself.
+func TestAnotherAccountGoesOnAfterALimit(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a", Model: "m", Auto: true}, "one", "me")
+	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}, wire.Event{Kind: wire.Agent, ID: "talk", Account: "a"},
+		wire.Event{Kind: wire.Text, Text: "half of it"}, wire.Event{Kind: wire.Text, Text: atLimit})
+	sum := ended(t, s, id)
+	on, err := s.GoOnLimited(id, sum.Limit.Seq, wire.Self, "b", true)
+	if err != nil || !strings.Contains(on[0].Text, "another account") {
+		t.Fatal(on, err)
+	}
+	s = open(t, dir)
+	if sum, _ = s.Session(id); sum.Account != "b" || !sum.Auto {
+		t.Errorf("%+v", sum)
+	}
+	tells := func(ev wire.Event) string {
+		before, skip := s.CutFrom(id, ev)
+		return s.History(id, before, MaxHistory, skip...)
+	}
+	if text := tells(on[0]); !strings.Contains(text, "User: one") || !strings.Contains(text, "half of it") || strings.Contains(text, atLimit) {
+		t.Errorf("it gets: %s", text)
+	}
+	// It crashes before it did anything, so the next one still has to hear of the first.
+	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(on[0]), OK: true})
+	again, err := s.CutOff(id, "restarted")
+	if err != nil || len(again) != 2 {
+		t.Fatal(again, err)
+	}
+	if text := tells(again[1]); !strings.Contains(text, "half of it") {
+		t.Errorf("after a crash it gets: %s", text)
+	}
+}
+
+// The agent can begin to work by itself while its turn waits, for example when a command
+// ends. The turn still waits after that, and an open step of it counts too.
+func TestTheAgentWorksWhileItsTurnWaits(t *testing.T) {
+	for _, left := range []bool{false, true} {
+		dir := t.TempDir()
+		s := open(t, dir)
+		id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a", Model: "m"}, "one", "me")
+		s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true})
+		ended(t, s, id)
+		s.Append(id, wire.Event{Kind: wire.Tool, ID: "t", Tool: "Bash"})
+		if sum, _ := s.Session(id); sum.Limit != nil || sum.State != wire.Running {
+			t.Errorf("it works: %+v", sum)
+		}
+		if !left {
+			s.Append(id, wire.Event{Kind: wire.Result, ID: "t", OK: true})
+		}
+		s.Append(id, wire.Event{Kind: wire.Done})
+		s = open(t, dir)
+		sum, _ := s.Session(id)
+		if sum.Limit == nil || (sum.Limit.Why == wire.LimitOpen) != left || sum.State != wire.Failed {
+			t.Errorf("open %v: %+v", left, sum)
+		}
+	}
+}
+
+// What Workmate sends after a limit is no new work.
+func TestGoingOnAfterALimitIsNoWork(t *testing.T) {
+	s := open(t, t.TempDir())
+	boss, _, _ := s.Create(wire.Session{Title: "B", Computer: "pc", Folder: "/x", Role: wire.Manager}, "lead", "me")
+	for _, wrote := range []bool{false, true} {
+		id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a", Model: "m", Parent: boss}, "one", "me")
+		s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true})
+		if wrote {
+			s.Append(id, wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.User, ID: "two", Text: "x", Account: "a", Model: "m"}, wire.Event{Kind: wire.Got, ID: "user:two", OK: true})
+		}
+		for _, q := range []string{"q1", "q2", "q3"} {
+			s.Append(id, wire.Event{Kind: wire.Ask, ID: q, Tool: "Bash", Text: q}, Nobody(q))
+		}
+		was, _ := s.Session(id)
+		sum := ended(t, s, id)
+		if _, err := s.GoOnLimited(id, sum.Limit.Seq, wire.Self, "a", false); err != nil {
+			t.Fatal(err)
+		}
+		sum, _ = s.Session(id)
+		if sum.Led() != was.Led() || sum.Wrote != wrote || sum.Asker != was.Asker || sum.Alone != was.Alone || sum.LeftOut != was.LeftOut {
+			t.Errorf("%+v\n%+v", was, sum)
+		}
+		// Three went by without an answer, so a next one does not wait, as before the limit.
+		got, _ := s.AppendAsk(id, wire.Event{Kind: wire.Ask, ID: "q4", Tool: "Bash", Text: "q4"}, true)
+		if (len(got) == 2) != !wrote {
+			t.Errorf("wrote %v: the count began anew: %+v", wrote, got)
+		}
+	}
+}

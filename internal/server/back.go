@@ -7,6 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -165,8 +166,20 @@ func backPage(with string, from int64, skip int, steps func(each func(told)) err
 // no summary, which only repeats what stands here already. The uses of look_back stay
 // out too, or a search would find the searches before it, and so do those of what is
 // kept, which stands here itself. What was stored after me was
-// read is left out: whether that still comes by itself is not known here.
-func (s *Server) back(me wire.Session, each func(told)) error {
+// read is left out: whether that still comes by itself is not known here. Neither is the
+// error of a usage limit in it, that an agent can give as an ordinary text just before the
+// end of its turn: those are no words of it.
+func (s *Server) back(me wire.Session, every func(told)) error {
+	var last []told // the same text, perhaps more than once, until it is known what it was
+	flush := func() {
+		for _, t := range last {
+			every(t)
+		}
+		last = nil
+	}
+	each := func(t told) { flush(); every(t) }
+	defer flush()
+	var end wire.Event
 	waits, stops := s.waits(me.ID), s.store.Stops(me.ID)
 	asks, own := map[string]wire.Event{}, false // own: the model was an own one at that step
 	return s.store.Walk(me.ID, func(ev wire.Event) {
@@ -175,6 +188,14 @@ func (s *Server) back(me wire.Session, each func(told)) error {
 		}
 		t := told{seq: ev.Seq, at: ev.At}
 		switch ev.Kind {
+		case wire.Done:
+			end = ev
+			return
+		case wire.Limited:
+			if n := len(last); n > 0 && ev.Seq == end.Seq+1 && ev.Limited != nil && !ev.Limited.Held && store.SameError(last[n-1].text, end.Text) {
+				last = nil
+			}
+			return
 		case wire.User:
 			own = ev.Own
 			t.who, t.text = s.backMessage(me, ev)
@@ -229,6 +250,13 @@ func (s *Server) back(me wire.Session, each func(told)) error {
 			t.who += halt
 		} else if waits[ev.Seq] {
 			t.who += " (if you did not get this yet, it still comes to you by itself, so do nothing with it now)"
+		}
+		if ev.Kind == wire.Text && t.who == "you" {
+			if n := len(last); n > 0 && last[n-1].text != t.text {
+				flush()
+			}
+			last = append(last, t)
+			return
 		}
 		each(t)
 	})

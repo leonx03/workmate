@@ -140,6 +140,9 @@ func (s *Server) compact(w http.ResponseWriter, r *http.Request, c caller) {
 	case sum.State == wire.Running || sum.State == wire.Asking || sum.Compacting:
 		http.Error(w, "wait until this answer is finished", http.StatusConflict)
 		return
+	case sum.Limit != nil:
+		http.Error(w, "this session waits for the usage limit of its account; it can be summarised after that", http.StatusConflict)
+		return
 	case sum.Context == nil || s.store.Conversation(sum.ID, sum.Account) == "":
 		http.Error(w, "there is nothing to summarise yet", http.StatusConflict)
 		return
