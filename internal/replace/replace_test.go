@@ -490,7 +490,7 @@ func TestGoesBackToTheOldApp(t *testing.T) {
 			if got := strings.Contains(p.has("config.json"), "mine"); got != back {
 				t.Errorf("the settings went back: %v, want %v", got, back)
 			}
-			if s := p.state(); s.Why == "" || p.server().Version != "old" {
+			if s := p.state(); s.Why == "" || s.NewApp == "old" || p.server().Version != "old" {
 				t.Errorf("%+v", s)
 			}
 		})

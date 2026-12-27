@@ -182,13 +182,15 @@ func realApp(role string) int {
 	if alone {
 		realServer(far, role)
 	}
-	if how == "ends" { // a person writes something before it fails, and that is kept
-		id, _ := os.ReadFile(filepath.Join(far, "session"))
+	if id, _ := os.ReadFile(filepath.Join(far, "late")); how == "ends" && len(id) > 0 {
+		// A person changes a conversation before it fails, and that is kept.
 		if err := patient(10*time.Second, func() error {
-			return post(far, "/api/sessions/"+string(id)+"/messages", map[string]string{"text": "do: run quick late"}, nil)
+			return post(far, "/api/sessions/"+string(id)+"/archive", map[string]bool{"ok": true}, nil)
 		}); err != nil {
 			log.Print(err)
 		}
+	}
+	if how == "ends" {
 		return 1
 	}
 	client := "pc"
@@ -355,7 +357,8 @@ type office struct {
 	*testing.T
 	dir, set, far, work, app, fresh, self string
 	alone                                 bool
-	session                               string
+	late                                  bool   // a person changes a conversation while the new version is there
+	other                                 string // that one
 }
 
 func newOffice(t *testing.T, old, fresh string) *office {
@@ -489,14 +492,26 @@ func (o *office) works() {
 		computer = string(b)
 		return computer != ""
 	})
-	var made struct{ ID string }
-	o.soon("a session begins", func() bool {
-		err := post(o.far, "/api/sessions", map[string]string{"computer": computer, "folder": o.work, "account": "c", "place": wire.Direct, "text": "do: run slow a; run quick b; run quick c"}, &made)
-		return err == nil
-	})
-	o.session = made.ID
-	os.WriteFile(filepath.Join(o.far, "session"), []byte(made.ID), 0o600)
+	begins := func(text string) string {
+		var made struct{ ID string }
+		o.soon("a session begins", func() bool {
+			return post(o.far, "/api/sessions", map[string]string{"computer": computer, "folder": o.work, "account": "c", "place": wire.Direct, "text": text}, &made) == nil
+		})
+		return made.ID
+	}
+	if o.late {
+		o.other = begins("do: run quick other")
+		o.soon("the other session ends", func() bool { return strings.Contains(o.conversation(), `"kind":"done"`) })
+		os.WriteFile(filepath.Join(o.far, "late"), []byte(o.other), 0o600)
+	}
+	begins("do: run slow a; run quick b; run quick c")
 	o.soon("its first step runs", func() bool { return o.count("ran", "slow a") == 1 })
+}
+
+// conversation is that of the session that rests meanwhile, as it is on disk.
+func (o *office) conversation() string {
+	b, _ := os.ReadFile(filepath.Join(o.far, "sessions", o.other+".jsonl"))
+	return string(b)
 }
 
 func (o *office) count(file, what string) (n int) {
@@ -596,7 +611,7 @@ func TestRealUpdate(t *testing.T) {
 		name, old, fresh, server string
 		code                     int
 		outcome, app             string
-		late                     bool // somebody wrote while the new version was there
+		late                     bool // a person changed a conversation while the new version was there
 	}{
 		{"app and server", "old", "new", "newer", exitDone, outcomeNew, "new", false},
 		{"only the app", "old", "new", "", exitDone, outcomeNew, "new", false},
@@ -609,14 +624,14 @@ func TestRealUpdate(t *testing.T) {
 		t.Run(x.name, func(t *testing.T) {
 			t.Parallel()
 			o := newOffice(t, x.old, x.fresh)
+			o.late = x.late
 			o.works()
 			was := o.run()
 			o.update(x.code, "", append(o.args(x.server), o.apps()...))
-			steps := []string{"slow a", "quick b", "quick c"}
-			if x.late {
-				steps = append(steps, "quick late")
+			o.once("slow a", "quick b", "quick c")
+			if n := strings.Count(o.conversation(), `"kind":"archive"`); x.late && n != 1 {
+				t.Errorf("what a person changed meanwhile is there %d times", n)
 			}
-			o.once(steps...)
 			o.is(x.app, x.outcome)
 			if o.run() == was {
 				t.Error("the same start of the app is still there")

@@ -835,7 +835,9 @@ func (r *runner) works(gone <-chan struct{}) error {
 				since = time.Now()
 			}
 			if time.Since(since) >= r.t.Settle {
-				r.st.learn(x)
+				if r.st.Step != stepBack {
+					r.st.learn(x)
+				}
 				return nil
 			}
 			continue
