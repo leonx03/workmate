@@ -17,6 +17,7 @@ type LeftOut struct {
 	Step string // what it was about, in one line
 	Seq  int64  // of the answer that nobody gave
 	At   int64
+	Own  bool // it was with an own model, so what it is about stays private
 
 	same string // equal for the same tool with the same text
 }
@@ -116,9 +117,9 @@ func (s *Store) WasLeft(id, ask string) bool {
 	return slices.ContainsFunc(ses.left, func(x LeftOut) bool { return x.ID == ask })
 }
 
-// LeftOut gives the steps that were left out in the work since the last report about
-// a session, and since when that work goes on in Unix milliseconds. Heard is the
-// message that this report was about, or 0; see Heard.
+// LeftOut gives the steps that a session left out since the last report about it, and
+// since when that is in Unix milliseconds. Heard is the message that this report was
+// about, or 0; see Heard. What came with a later message was not in it.
 func (s *Store) LeftOut(id string, heard int64) (list []LeftOut, since int64) {
 	ses, err := s.get(id)
 	if err != nil {
@@ -126,9 +127,20 @@ func (s *Store) LeftOut(id string, heard int64) (list []LeftOut, since int64) {
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
-	i, _ := slices.BinarySearchFunc(ses.works, heard+1, func(x place, seq int64) int { return cmp.Compare(x.seq, seq) })
-	if i == len(ses.works) {
+	i, _ := slices.BinarySearchFunc(ses.begins, heard+1, func(x place, seq int64) int { return cmp.Compare(x.seq, seq) })
+	if i == len(ses.begins) {
 		return nil, 0
 	}
-	return slices.Clone(ses.leftSince(ses.works[i].seq)), ses.works[i].at
+	return slices.Clone(ses.leftSince(ses.begins[i].seq)), ses.begins[i].at
+}
+
+// LeftSince gives the steps that a session left out since a moment.
+func (s *Store) LeftSince(id string, at int64) []LeftOut {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return slices.DeleteFunc(slices.Clone(ses.left), func(x LeftOut) bool { return x.At < at })
 }

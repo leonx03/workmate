@@ -816,7 +816,7 @@ func (s *Server) threadsText(me wire.Session, l *link, most int) string {
 		if x.Role == wire.Manager && !busy(x) && (len(x.Landings) > 0 || slices.ContainsFunc(s.workOf(x.ID), busy)) {
 			x.State = waiting
 		}
-		line := "- " + row(me, x) + "\n"
+		line := "- " + row(me, s.timed(x)) + "\n"
 		if len(text)+len(line) > most {
 			break
 		}

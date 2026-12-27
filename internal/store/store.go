@@ -67,7 +67,7 @@ type session struct {
 	left    []LeftOut // the steps that nobody answered in time
 	anew    int64     // place since which those count for vain
 	looked  int64     // place since which those count in the row
-	works   []place   // of the messages that give work, so not of reports
+	begins  []place   // of the messages with which something begins, also of reports
 	lands   []landed  // in the order in which they came
 	still   bool      // a person stopped it or put it away, and nobody wrote to it since
 }
@@ -255,10 +255,12 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.sum.Aside = ev.From == "" && s.sum.Role != "" && s.sum.Parent != ""
 		}
 		if ev.Cut == "" && ev.About == 0 && len(ev.Faults)+len(ev.Lands) == 0 {
-			s.works, s.anew = append(s.works, place{ev.Seq, ev.At}), ev.Seq
-			if ev.From == "" {
+			if s.anew = ev.Seq; ev.From == "" {
 				s.looked = ev.Seq
 			}
+		}
+		if ev.Cut == "" {
+			s.begins = append(s.begins, place{ev.Seq, ev.At})
 		}
 		if !s.sum.Aside { // else the end of the work before it still has to be told
 			s.asked = ev.Seq
@@ -360,7 +362,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 				s.pending = append(s.pending, ev)
 			}
 			if ev.Nobody && !ev.OK {
-				s.left = append(s.left, LeftOut{ID: ev.ID, Step: stepOf(ask), Seq: ev.Seq, At: ev.At, same: sameStep(ask)})
+				s.left = append(s.left, LeftOut{Own: s.sum.Own, ID: ev.ID, Step: stepOf(ask), Seq: ev.Seq, At: ev.At, same: sameStep(ask)})
 			} else if !ev.Unanswered() {
 				s.anew = ev.Seq
 			}
