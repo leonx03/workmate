@@ -508,6 +508,7 @@ const seatIn = (label, want, says = [], not = []) => async p => {
 };
 const FOR = 'Account for new sessions', MOST = 'The account with the most of its week left does the work.';
 const noSeat = label => async p => { await p.locator('.pg h1').first().waitFor(); if (await p.getByLabel(label, {exact: true}).count()) throw new Error('there is nothing to choose, and it shows') };
+const UNSEEN = 'Workmate cannot see where this folder is linked to: git cannot read it, or not in time';
 // posts catches what goes to the server when something is chosen or started.
 // With no, the server refuses it, so that the page stays.
 const posts = async (p, url, act, no) => {
@@ -1777,6 +1778,8 @@ const states = {
   'folder-github-no-remote': {at: at(notes), data: about({git: true}), act: async p => { await hub(['Not linked to GitHub', 'The work is only on '], ['Unlink', 'Link again'])(p) }},
   'folder-github-itself': {both: true, at: at(notes), data: about(itself), act: hub([LONG, 'Sessions can push and make pull requests'], ['Link again', 'Link a repository'])},
   'folder-github-elsewhere': {at: at(notes), data: about({git: true, elsewhere: 'https://git.example.com/a-team-with-a-long-name/a-repository-with-a-name-that-is-really-too-long'}), act: hub(['Linked, but not to GitHub.'], ['Open on GitHub'])},
+  'folder-github-unseen': {both: true, at: at(notes), data: about({git: true, problem: UNSEEN}), act: async p => { await hub(['Not known where it is linked to', 'git cannot read it'], ['Link a repository', 'Create on GitHub', 'Link again'])(p); await stepOf('Unlink', ['Unlink notes?', 'git cannot read it'])(p); await toGitHub(p) }},
+  'folder-github-unseen-unlinked': {at: at(notes), data: d => { about({git: true, problem: UNSEEN})(d); shut(2)(d) }, act: hub(['Nothing can be pushed from here', 'git cannot read it'], ['Unlink'])},
   'folder-github-elsewhere-unlinked': {at: at(notes), data: d => { about({git: true, elsewhere: 'git.example.com:example/web'})(d); shut(2)(d) }, act: hub(['Not linked to GitHub', 'Was linked to git.example.com:example/web.'])},
   'folder-github-unlinked': {both: true, at: at(notes), data: d => { about(itself)(d); shut(2)(d) }, act: async p => { await hub(['Nothing can be pushed from here, also not by an earlier yes.', 'Was linked to ' + LONG], ['Unlink'])(p); await stoppedOpen(p) }},
   'folder-github-again': {at: at(notes), on: 'window', data: d => { about(itself)(d); shut(2)(d) }, act: async p => { await hub(['Was linked to'])(p); await asked([], [['Link again', '/app/folder/change ' + JSON.stringify({folder: notes, account: '', what: 'local', to: 'no'})]])(p); await toGitHub(p) }},
@@ -1793,6 +1796,11 @@ const states = {
   'folder-github-older-app': {at: at(notes), on: 'phone', data: about('old'), act: hub(['desktop does not tell whether the folder is one itself.', 'You link one in the Workmate window on desktop.'])},
   'folder-github-may-not': {at: at(notes), on: 'phone', data: d => { d.me.mayApprove = false; about(itself)(d) }, act: hub([LONG, 'You unlink it in the Workmate window'], ['Unlink', 'Open on GitHub'].slice(0, 1))},
   'folder-github-choose': {at: at(root + '\\school'), on: 'window', act: async p => { await press('Link a repository')(p); await p.locator('.repos input').waitFor(); await toGitHub(p) }},
+  'folder-github-choose-held': {at: at(shop), on: 'window', both: true, data: heldBack('notes'), act: async p => {
+    await press('Link a repository')(p); const said = p.getByText('This links that again too.'); await said.waitFor();
+    if (await said.count() !== 1) throw new Error('it says so of another one too');
+    await p.getByLabel('Repository', {exact: true}).fill('somebody/notes'); await p.locator('.repo', {hasText: 'not in your list'}).getByText('This links that again too.').waitFor(); await toGitHub(p);
+  }},
   'folder-github-choose-unlinked': {at: at(notes), on: 'window', data: shut(2), act: async p => { await press('Link a repository')(p); await p.getByText('The folder itself is linked again too').waitFor(); await toGitHub(p) }},
   // Linking a folder that has git.
   'folder-link-git': {at: at(notes), on: 'window', both: true, data: about({git: true}), act: async p => { await press('Link a repository')(p); await p.getByText('No file and no branch here changes').waitFor(); await toGitHub(p) }},
@@ -1837,6 +1845,15 @@ const states = {
   'folder-unlink-problem': {at: at(notes), data: d => { about(itself)(d); d.only = {problem: 'Workmate could not see whether everything in it is on GitHub'} }, act: async p => { await stepOf('Unlink', ['Workmate could not see whether'])(p); if (!await sureOf(p).isEnabled()) throw new Error('it cannot be unlinked any more') }},
   'folder-unlink-full': {both: true, at: at(notes), width: 1100, height: 950, data: unsent, act: stepOf('Unlink', ['Not on GitHub yet', 'And 47 branches more.', 'Files that are in no commit', 'Open pull requests', '#12', 'At work now', 'goes on', 'stops'])},
   'folder-unlink-one': {at: at(shop), data: d => { d.only = {branches: [{name: 'main', commits: 1}]} }, act: async p => { await stepOf('Unlink example/webshop', ['Unlink example/webshop?', 'Its folder stays', '1 commit', '#14', 'Look at the slow start page'])(p); await sends(p, {folder: shop, what: 'repo', to: 'no', repo: 'example/webshop'}) }},
+  'folder-unlink-one-no-clone': {at: at(shop), data: d => { d.only = 'none' }, act: async p => { await stepOf('Unlink example/webshop', ['There is no clone of it on '])(p); if (await ghStep(p).getByText('All of it is').count()) throw new Error('it says where it is') }},
+  // An older app unlinks nothing then, and says nothing of that.
+  'folder-unlink-one-older-app': {at: at(shop), on: 'phone', both: true, data: about('old'), act: async p => { await stepOf('Unlink example/webshop', ['Workmate on desktop has to be updated before you can unlink one repository from here.'])(p); if (await sureOf(p).isEnabled()) throw new Error('it unlinks') }},
+  'folder-unlink-one-copies': {at: at(shop), both: true, data: d => {
+    d.state.sessions.push({...d.state.sessions[0], id: 's8', state: 'running', place: 'direct', folder: shop, title: 'With a copy of it'}, {...d.state.sessions[0], id: 's9', state: 'running', place: 'direct', folder: shop, title: 'Only of the other one'});
+    d.only = {sessions: ['s8']};
+  }, act: async p => { await stepOf('Unlink example/webshop', ['At work now', 'With a copy of it'])(p); if (await ghStep(p).getByText('Only of the other one').count()) throw new Error('it says that this one stops') }},
+  'folder-unlink-elsewhere': {at: at(notes), both: true, data: about({git: true, elsewhere: 'https://git.example.com/a-team/web'}), act: async p => { await stepOf('Unlink', ['All of it is at https://git.example.com/a-team/web, as far as'])(p) }},
+  'folder-unlink-elsewhere-unsent': {at: at(notes), data: d => { about({git: true, elsewhere: 'https://git.example.com/a-team/web'})(d); d.only = {branches: [{name: 'main', commits: 2}]} }, act: stepOf('Unlink', ['Not at https://git.example.com/a-team/web yet', 'If it has to be there, cancel'])},
   'folder-unlink-only-this': {at: at(deep), on: 'window', data: d => { for (const s of d.state.sessions) if (s.id === 's4') s.state = 'running' }, act: async p => { await stepOf('Unlink only this folder', ['Unlink only a-folder-with', 'This folder gets rules of its own.', 'Update the packages'])(p); await sends(p, {folder: deep, what: 'local', to: 'yes'}) }},
   'folder-unlink-inside': {both: true, at: at(notes), width: 1100, height: 950, data: inside, act: async p => { await stepOf('Unlink', ['Unlinked with it', 'drafts', 'they stay unlinked', 'Sort the drafts'])(p); if (await p.locator('.step.gh').getByText('closed-already').count()) throw new Error('it names one that is unlinked already') }},
   'folder-unlink-one-inside': {at: at(shop), data: d => { d.only = {}; for (const l of lists(d)) for (let i = 1; i < 9; i++) l.push({...l[2], path: shop + '\\webshop\\docs-' + i}) }, act: stepOf('Unlink example/webshop', ['Unlinked with it', 'docs-1', 'docs-8'])},
@@ -2247,7 +2264,7 @@ function stand({fails, fault, older, page, adding, lost, split, drafts, versions
   const rest = url => { const id = /session=(\w+)/.exec(url)?.[1]; return id ? `event: partial\ndata: ${JSON.stringify({session: id, text: ''})}\n\n` : '' };
   const heard = new Set;
   // What a folder has to do with GitHub. An older app does not tell a phone.
-  const tells = (all, as = x => x) => (all ? only : folder) === 'wait' ? null : folder === 'old' ? answer({folders: []}) : answer(as({...folder || {git: false}, ...(all && {only: only || {}})}));
+  const tells = (all, as = x => x) => (all ? only : folder) === 'wait' ? null : folder === 'old' ? answer({folders: []}) : answer(as({...folder || {git: false}, ...(all && only !== 'none' && {only: only || {}})}));
   window.fetch = async (url, opts) => {
     const at = String(url).split('?')[0];
     if (at === '/api/added') return adding === 'wait' ? new Promise(() => {}) : adding ? new Response(adding, {status: 413}) : answer({id: 'i1'});

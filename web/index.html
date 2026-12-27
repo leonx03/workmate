@@ -2578,6 +2578,8 @@ function withGitHub(x, f, change, is, from, up) {
   // A repository itself, or a part of one.
   if (is.git || is.in) {
     const name = is.repos?.length ? names(is.repos) : is.elsewhere, top = is.in && is.top, {ask, step} = unlink({names: is.repos || [], only: is.in}, is.in && 'Unlink only this folder');
+    if (is.problem && !name) return [f.local ? line('Not linked to GitHub', STAYS, comes) : el('b', {}, 'Not known where it is linked to'), el('div', {class: 'bad sm'}, sentence(is.problem)), wrong,
+      f.local ? ops(top && open(top), !top && again(f.path)) : step || ops(top && open(top), ask), f.local ? stopped : step || ask ? '' : elsewhere('unlink it')];
     if (!name) return [line('Not linked to GitHub', f.local ? STAYS : ONLY, comes, top && `This folder is a part of the repository ${base(top)}.`), wrong, top ? ops(open(top)) : mine ? ways(true, {git: true}) : elsewhere('link or create one'), f.local ? stopped : ''];
     // Made on GitHub, and nothing of it got there yet.
     if (f.local && !top && is.unsent && is.repos.length === 1) return [el('div', {}, el('b', {}, 'Not linked yet'), el('div', {class: 'bad sm'}, sent?.problem || `${name} is made, but the work did not get there.`), dim('Nothing is lost here. Nothing else goes there until this is done.')),
@@ -2608,22 +2610,25 @@ function startUnlink(x, o) {
   const mine = unlinking = {...o, at: view, key: unlinkKey(x, o), got: o.look ? null : {}};
   redraw(); document.querySelector('.step.gh')?.scrollIntoView({block: 'nearest'});
   if (!o.look) return;
-  const asked = APP && x.id === me.id ? call('GET', '/app/folder?unsent&path=' + encodeURIComponent(o.look)) : call('GET', `/api/folders?computer=${encodeURIComponent(x.id)}&folder=${encodeURIComponent(o.look)}&about=unsent`).then(l => l.about);
-  asked.then(a => a?.only || (a && !a.git && !a.in ? {} : null), () => null).then(only => { mine.got = only || {problem: `${x.name} does not tell what is not on GitHub yet`}; if (unlinking === mine && setting()) again() });
+  const asked = APP && x.id === me.id ? call('GET', '/app/folder?unsent&path=' + encodeURIComponent(o.look)) : call('GET', `/api/folders?computer=${encodeURIComponent(x.id)}&folder=${encodeURIComponent(o.look)}&about=unsent`).then(l => l.about || {old: true});
+  // An older app does not know of one repository of a folder, and would do nothing.
+  const tells = a => a.old && o.repo ? {old: true, problem: `Workmate on ${x.name} has to be updated before you can unlink one repository from here`} : a.only ? {...a.only, problem: a.only.problem || a.problem, at: a.repos?.length ? '' : a.elsewhere} : a.old || a.git || a.in ? null : {none: true};
+  asked.then(tells).catch(() => null).then(got => { mine.got = got || {problem: `${x.name} does not tell what is not on GitHub yet`}; if (unlinking === mine && setting()) again() });
 }
 function unlinkStep(x) {
-  const u = unlinking, here = APP && x.id === me.id, knows = here ? 'this computer' : x.name, got = u.got, list = rulesOn(x), rule = p => rightsOf({rights: list}, p)?.path, shut = () => { unlinking = null; redraw() };
+  const u = unlinking, away = u.got?.at ? 'at ' + u.got.at : 'on GitHub', here = APP && x.id === me.id, knows = here ? 'this computer' : x.name, got = u.got, list = rulesOn(x), rule = p => rightsOf({rights: list}, p)?.path, shut = () => { unlinking = null; redraw() };
   const block = (title, rows, text, most = 6) => rows.length ? el('div', {}, el('b', {}, title), el('ul', {class: 'what'}, ...rows.slice(0, most).map(([t, n]) => el('li', {}, el('span', {}, t), el('span', {}, n)))), el('div', {class: 'dim sm'}, rows.length > most ? `And ${rows.length - most} more. ` : '', text)) : '';
   // The sessions that it is about: under the same rules, and for one repository
-  // of a folder those that have a copy of it, so not in another clone.
+  // of a folder those that have a copy of it. An older app does not tell which,
+  // and then those that are not in another clone.
   const f = list.find(y => plain(y.path) === plain(u.path)), clones = (f?.repos || []).map(r => join(u.path, r.slice(r.indexOf('/') + 1))).filter(p => plain(p) !== plain(u.look));
   // Folders in it with rules of their own go along.
   const top = u.repo ? u.look : u.path, inner = list.filter(y => !y.local && plain(y.path) !== plain(top) && holds(top, y.path)).map(y => y.path);
-  const about = state.sessions.filter(s => s.computer === x.id && holds(u.path, s.folder) && (u.repo ? !clones.some(p => holds(p, s.folder)) : rule(s.folder) === rule(u.path) || inner.includes(rule(s.folder))));
+  const about = state.sessions.filter(s => s.computer === x.id && holds(u.path, s.folder) && (u.repo ? got?.sessions ? got.sessions.includes(s.id) : !clones.some(p => holds(p, s.folder)) : rule(s.folder) === rule(u.path) || inner.includes(rule(s.folder))));
   const same = r => u.names.some(n => n.toLowerCase() === r.toLowerCase()), pulls = new Map(about.flatMap(prs).filter(p => same(p.repo) && p.state !== 'merged' && p.state !== 'closed').map(p => [p.repo + p.number, [p.title, '#' + p.number]]));
   const busy = about.filter(s => atWork(s) || here && app.working?.includes(s.id)).map(s => [s.title, s.place === 'sandbox' ? 'goes on' : 'stops']);
   const only = got && [...(got.branches || []).map(b => [b.name || 'On no branch', many(b.commits, 'commit')]), ...(got.files ? [['Files that are in no commit', String(got.files)]] : [])], rest = got?.more ? `And ${many(got.more, 'branch', 'branches')} more. ` : '';
-  const sure = el('button', {class: 'b main', disabled: !got, onclick: () => attempt(async () => {
+  const sure = el('button', {class: 'b main', disabled: !got || !!got.old, onclick: () => attempt(async () => {
     const q = u.repo ? {folder: u.path, what: 'repo', to: 'no', repo: u.repo} : {folder: u.path, what: 'local', to: 'yes'};
     await (here ? call('POST', '/app/folder/change', q) : call('POST', '/api/folders', {computer: x.id, ...q}));
     unlinking = null; known.clear(); if (here) await askApp(); redraw();
@@ -2632,7 +2637,7 @@ function unlinkStep(x) {
     el('div', {}, el('b', {}, u.only ? `Unlink only ${base(u.path)}?` : `Unlink ${u.repo || (u.names.length === 1 ? u.names[0] : base(u.path))}?`), el('div', {}, 'Nothing is deleted, not here and not on GitHub. After this nothing goes from here to GitHub, also not by an earlier yes.'),
       u.only ? el('div', {class: 'dim sm'}, 'The rest stays linked. This folder gets rules of its own.') : u.repo ? el('div', {class: 'dim sm'}, 'Its folder stays, and new sessions here do not get a copy of it any more.') : ''),
     block('Unlinked with it', inner.map(p => [p.slice(top.length + 1), '']), 'These folders in it have rules of their own. If you link this one again, they stay unlinked: each has its own Link again.', inner.length),
-    !got ? el('div', {class: 'dim sm'}, 'Looking what is not on GitHub yet…') : got.problem ? el('div', {class: 'bad sm'}, got.problem[0].toUpperCase() + got.problem.slice(1) + '.') : only.length ? block('Not on GitHub yet', only, rest + `As far as ${knows} knows. It stays here. If it has to be on GitHub, cancel and push it first.`) : u.look ? el('div', {class: 'dim sm'}, `All of it is on GitHub, as far as ${knows} knows.`) : '',
+    !got ? el('div', {class: 'dim sm'}, 'Looking what is not on GitHub yet…') : got.problem ? el('div', {class: 'bad sm'}, got.problem[0].toUpperCase() + got.problem.slice(1) + '.') : only.length ? block(`Not ${away} yet`, only, rest + `As far as ${knows} knows. It stays here. If it has to be ${got.at ? 'there' : 'on GitHub'}, cancel and push it first.`) : u.look ? el('div', {class: 'dim sm'}, got.none ? `There is no clone of it on ${knows}.` : `All of it is ${away}, as far as ${knows} knows.`) : '',
     block('Open pull requests', [...pulls.values()], 'They stay open on GitHub. Workmate does not show them any more.'),
     block('At work now', busy, 'What works directly on the computer stops, and goes on with your next message. The sandbox goes on, without GitHub.'),
     here ? '' : el('div', {class: 'dim sm'}, u.repo ? `This counts only on ${x.name}. You link it again in the Workmate window there.` : 'This counts on every computer with this folder. You link it again in the Workmate window of each.'),
@@ -2743,12 +2748,14 @@ function chooser(f, change, {git, create, text: called = 'Link a repository', fi
     choosing = null; nowLinked = {path: f.path, text: 'Linked. No file here changed.', at: Date.now()}; known.clear(); await askApp(); redraw();
   }, e.currentTarget);
   const add = name => git ? goes(name) : e => { choosing = null; change(f.path, '', 'repo', 'yes', {repo: name})(e) }, link = name => el('button', {class: 'b', onclick: add(name), 'aria-label': 'Link ' + name}, 'Link');
+  // Its clone can be there from before, unlinked by itself. Linking takes that off.
+  const shutHere = name => !git && app.folders.some(y => y.local && plain(y.path) === plain(join(f.path, name.slice(name.indexOf('/') + 1)))) ? el('div', {class: 'dim sm'}, 'Its folder here was unlinked by itself. This links that again too.') : '';
   const show = () => {
     const q = text.value.trim().toLowerCase(), left = mine.list.filter(r => !f.repos?.some(x => x.toLowerCase() === r.name.toLowerCase()));
     const hits = left.filter(r => !q || r.name.toLowerCase().includes(q) || (r.about || '').toLowerCase().includes(q)), typed = text.value.trim();
     const other = /^[\w.-]+\/[\w.-]+$/.test(typed) && !mine.list.some(r => r.name.toLowerCase() === q);
-    found.replaceChildren(...hits.slice(0, 8).map(r => el('div', {class: 'repo'}, el('div', {}, el('b', {}, r.name), el('div', {class: 'dim sm'}, [r.private ? 'private' : 'public', r.old && 'archived', r.about].filter(Boolean).join(' · '))), link(r.name))),
-      other ? el('div', {class: 'repo'}, el('div', {}, el('b', {}, typed), el('div', {class: 'dim sm'}, 'not in your list')), link(typed)) : '',
+    found.replaceChildren(...hits.slice(0, 8).map(r => el('div', {class: 'repo'}, el('div', {}, el('b', {}, r.name), el('div', {class: 'dim sm'}, [r.private ? 'private' : 'public', r.old && 'archived', r.about].filter(Boolean).join(' · ')), shutHere(r.name)), link(r.name))),
+      other ? el('div', {class: 'repo'}, el('div', {}, el('b', {}, typed), el('div', {class: 'dim sm'}, 'not in your list'), shutHere(typed)), link(typed)) : '',
       hits.length > 8 ? el('p', {class: 'dim sm'}, `And ${hits.length - 8} more. Type a part of the name.`) : hits.length || other ? '' : el('p', {class: 'dim sm'}, 'Nothing found.'));
   };
   show();

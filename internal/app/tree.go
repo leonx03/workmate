@@ -16,12 +16,11 @@ import (
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-// maxFolders is how many folders in one folder show, and aboutTime how long git
-// may take to tell a phone about one.
-const (
-	maxFolders = 1000
-	aboutTime  = 12 * time.Second
-)
+// maxFolders is how many folders in one folder show.
+const maxFolders = 1000
+
+// aboutTime is how long git may take to tell about one. A test makes it shorter.
+var aboutTime = 12 * time.Second
 
 // workable says why a session may not start in a folder, if it may not. The
 // folder is a linked one or somewhere in it, and by its real path: a link could

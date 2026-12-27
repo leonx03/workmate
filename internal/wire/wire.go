@@ -758,7 +758,8 @@ type About struct {
 	Unsent    bool     `json:"unsent,omitempty"`    // no branch of the one on GitHub is known here
 	Holds     bool     `json:"holds,omitempty"`     // there are repositories in it, and it is none itself
 	Empty     bool     `json:"empty,omitempty"`
-	Only      *Only    `json:"only,omitempty"` // if that was asked
+	Problem   string   `json:"problem,omitempty"` // it could not be seen where it is linked to
+	Only      *Only    `json:"only,omitempty"`    // if that was asked
 }
 
 // Only is the work in a repository that no remote has, by what is known on the
@@ -768,6 +769,10 @@ type Only struct {
 	Branches []Ahead `json:"branches,omitempty"` // the one with the most first
 	More     int     `json:"more,omitempty"`     // branches that are not in the list
 	Problem  string  `json:"problem,omitempty"`  // it could not be seen
+
+	// Sessions are those with a copy of it, or at work in it. An older app does
+	// not say, and that is not the same as none.
+	Sessions []string `json:"sessions"`
 }
 
 // Ahead is a branch with the number of its commits that no remote has. Without

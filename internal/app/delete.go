@@ -400,12 +400,15 @@ func (a *App) About(ctx context.Context, path string, only bool) (out wire.About
 		out.In, out.Top = true, top
 	}
 	if out.Git || out.In {
-		out.Repos, out.Elsewhere, out.Unsent = git.Linked(ctx, path)
+		if out.Repos, out.Elsewhere, out.Unsent, err = git.Linked(ctx, path); err != nil {
+			out.Problem = "Workmate cannot see where this folder is linked to: git cannot read it, or not in time"
+		}
 		if only {
 			x, err := git.OnlyHere(ctx, path)
 			if err != nil {
 				x = wire.Only{Problem: "Workmate could not see whether everything in it is on GitHub"}
 			}
+			x.Sessions = a.withCopy(path)
 			out.Only = &x
 		}
 	}
@@ -415,25 +418,22 @@ func (a *App) About(ctx context.Context, path string, only bool) (out wire.About
 	return out, nil
 }
 
-// NewFolder makes a folder in another one, for work that stays on this
-// computer: with git, and away from GitHub.
-func (a *App) NewFolder(ctx context.Context, in, name string) (string, error) {
-	if err := a.workable(in); err != nil {
-		return "", err
+// withCopy lists the sessions that have a copy of a repository, or work in it.
+func (a *App) withCopy(repo string) []string {
+	a.works.mu.Lock()
+	defer a.works.mu.Unlock()
+	out := []string{}
+	for id, w := range a.works.all {
+		if w.Folder != "" && within(repo, w.Folder) || slices.ContainsFunc(w.Copies, func(x repoCopy) bool { return within(repo, x.Clone) }) {
+			out = append(out, id)
+		}
 	}
-	if err := goodName(name); err != nil {
-		return "", err
-	}
-	path := filepath.Join(in, name)
-	if err := os.Mkdir(path, 0o755); errors.Is(err, fs.ErrExist) {
-		return "", errors.New("there is something with this name already")
-	} else if err != nil {
-		return "", err
-	}
-	return path, a.beginLocal(ctx, path)
+	slices.Sort(out)
+	return out
 }
 
-// BeginGit does the same for an empty folder that is there already.
+// BeginGit begins git in an empty folder, for work that stays on this computer
+// and away from GitHub.
 func (a *App) BeginGit(ctx context.Context, path string) error {
 	x, err := a.About(ctx, path, false)
 	if err != nil {
@@ -442,10 +442,6 @@ func (a *App) BeginGit(ctx context.Context, path string) error {
 	if !x.Empty || x.Git || x.In {
 		return errors.New("this folder is not empty, or it is in git already")
 	}
-	return a.beginLocal(ctx, path)
-}
-
-func (a *App) beginLocal(ctx context.Context, path string) error {
 	if err := git.Init(ctx, path); err != nil {
 		return err
 	}

@@ -149,6 +149,8 @@ func (a *App) canGet(ctx context.Context, path string) (wire.About, error) {
 		_, elsewhere = git.Origin(ctx, path)
 	}
 	switch {
+	case x.Problem != "":
+		return x, errors.New(x.Problem)
 	case x.In:
 		return x, errors.New("this folder is a part of the repository in " + x.Top + "; link that one")
 	case x.Git && !isRepo(path):
