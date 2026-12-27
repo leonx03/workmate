@@ -1,6 +1,7 @@
 package app
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,17 +14,113 @@ import (
 // disks and shares do not say the real one. Then it is what following the links
 // gives, as that is how a path there is found too.
 func names(place string) []string {
-	out := []string{nameOf(place)}
-	if out[0] == "" {
-		out[0] = final(place)
+	out := allNames(place)
+	if nameOf(place) == "" {
 		if real, err := filepath.EvalSymlinks(place); err == nil {
-			out = append(out, real)
+			out = with(out, real)
 		}
 	}
-	if !slices.ContainsFunc(out, func(name string) bool { return strings.EqualFold(name, place) }) {
-		out = append(out, place)
+	return out
+}
+
+// allNames gives the names of a path to compare with what is closed, the best one
+// first: that of Windows, what its links say if Windows gives none, the path
+// itself, and where each of these is on a disk of this computer.
+func allNames(path string) []string { return namesTo(path, 3) }
+
+func namesTo(path string, deep int) (out []string) {
+	if name := nameOf(path); name != "" {
+		out = append(out, name)
+	} else {
+		out = with(out, final(path))
+		if nameless(path) {
+			out = with(out, followed(path))
+		}
+	}
+	out = with(out, path)
+	if deep == 0 { // links and shares that lead to each other
+		return out
+	}
+	for _, name := range slices.Clone(out) {
+		if s, ok := shareOf(name); ok {
+			places, _ := s.here()
+			for _, p := range places {
+				out = with(out, namesTo(p, deep-1)...)
+			}
+		}
 	}
 	return out
+}
+
+func with(list []string, more ...string) []string {
+	for _, name := range more {
+		if !slices.ContainsFunc(list, func(x string) bool { return strings.EqualFold(x, name) }) {
+			list = append(list, name)
+		}
+	}
+	return list
+}
+
+// away reports whether a path is on the network, by its text or by its drive.
+func away(path string) bool {
+	_, ok := shareOf(path)
+	return ok || driveOf(filepath.VolumeName(path)+`\`) == windows.DRIVE_REMOTE
+}
+
+// nameless reports whether something on the way is there, but Windows gives no name
+// for it. What is still to be made has none either, and that says nothing.
+func nameless(path string) bool {
+	for at := path; !away(at) && nameOf(at) == ""; at = filepath.Dir(at) {
+		if _, err := os.Lstat(at); err == nil {
+			return true
+		}
+		if at == filepath.Dir(at) {
+			break
+		}
+	}
+	return false
+}
+
+// followed reads the links on the way of a path itself, junctions too. It does not
+// look at what is on the network.
+func followed(path string) string {
+	for range 64 { // links can go round
+		next := ""
+		at := filepath.VolumeName(path) + `\`
+		if len(at) < 2 || away(path) {
+			return path
+		}
+		parts := strings.FieldsFunc(path[len(at)-1:], func(r rune) bool { return r == '\\' || r == '/' })
+		for i, part := range parts {
+			at = filepath.Join(at, part)
+			st, err := os.Lstat(at)
+			if err != nil {
+				break // the rest is still to be made
+			}
+			if !linked(st.Mode()) {
+				continue
+			}
+			to, err := os.Readlink(at)
+			if err != nil {
+				continue // not a link after all
+			}
+			if strings.HasPrefix(to, `\`) && !strings.HasPrefix(to, `\\`) {
+				to = filepath.VolumeName(at) + to
+			} else if !filepath.IsAbs(to) {
+				to = filepath.Join(filepath.Dir(at), to)
+			}
+			next = filepath.Join(append([]string{to}, parts[i+1:]...)...)
+			break
+		}
+		if next == "" {
+			if real, err := filepath.EvalSymlinks(path); err == nil { // the names on the disk
+				return real
+			}
+			return path
+		}
+		path = next
+	}
+	return path
 }
 
 // final is the name that Windows itself gives a path: through each junction and
