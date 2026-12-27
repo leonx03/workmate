@@ -786,6 +786,8 @@ Each model holds a different amount of text, its window. Above the message a bar
 - The model that knows the conversation makes the summary, so a private session stays private. The server keeps the summary as a step of the session, at most 8 KB of it, and only who may read the conversation sees it. What Claude Code puts around it for the model, such as reminders and the place of its own files, stays out. What the summary itself says about such words stays.
 - An own server says how much its model holds. If it does not, you can fill that in; until then the page shows no share, because Claude Code would take it for a very large model. Of a window of 65,536 tokens, 8,192 are kept free for an answer, and Claude Code compacts at about 44,000.
 
+**A coordinator that begins a new conversation** shows the same row, from the server: the decisions and the state that it kept, how many of your messages came along, and how many older ones did not fit. It stands right behind the step that began the conversation, and both are written at once, so it is there once. No model made it, so it has no sizes and is not counted in the diagnosis. All that stood above it stays. See [Coordinator and manager](#coordinator-and-manager).
+
 **Before you send** the page says so when a message is larger than the chosen model holds, when another model of the account has to compact the conversation first, and when another account gets only a part of it.
 
 ### Diagnostics
@@ -886,6 +888,15 @@ No other session has this: not a manager, and nobody reads the conversation of a
 - **Decisions, in your own words.** The coordinator names the words and says what they are about, because "1a" says nothing later. The server looks the words up in the newest message of a person in that conversation that has them, and takes them from there. Words that no person wrote there are refused: also those of a report, of the coordinator itself, or of a message that it did not get yet. If they stand in more than one sentence of that message, it has to copy more of them.
 
 The server makes the words as long as the sentences they are in, and says what it kept, so that no "not" falls away. A line that ends halfway a sentence goes on in the next one. The number or letter of a list belongs to what follows it. If that becomes longer than 1,200 characters, it keeps the words as they were given. At most 60 decisions and 16 KB fit. If it is full the tool says so and names the oldest ones, and nothing goes by itself. A decision that is carried out or replaced is put away, with the reason. `look_back` still finds it, and gives all that is kept if it gets no words and no number.
+
+**A new conversation of a coordinator.** It begins one when it goes on with another account. The model there gets this, put together by the server from its own steps, so it does not depend on what a model kept:
+
+1. The decisions that were not put away, the oldest first, and the state with its date.
+2. How the sessions that it started are now, with their pull requests, whatever the state says. So nothing is started or merged once more.
+3. What you wrote that no decision covers: the newest 8 KB whole, the begin of older messages, and how many there are besides. The server decides that by comparing words, and no model can mark a message as unimportant. Of a message from which a part was kept the rest comes along. A short answer has what the coordinator said just before it. What you refused when Workmate asked is there too, until you approve the same thing.
+4. The last messages, and which tools the last turn used.
+
+A message that still waits for the agent is not in it, because that comes by itself. A message that you stopped, and one of which the turn ended with an error, says so. A cut is never within a character, and what is left out is counted, with the way to read it. Together it is at most 60 KB, or less for a small window: then decisions go before the state, and the newest ones first. With `open`, `look_back` reads all that no decision covers from the oldest on. The app puts your skill `coordinator` before it, if you wrote one. What stays private after a move to an outside model is the same as with looking back, and a question that you refused is then only named if it was about merging. A manager and an ordinary session get the plain history, as before.
 
 **Its limits.** The server checks each of these, whatever the model or its skill says:
 

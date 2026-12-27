@@ -49,6 +49,10 @@ func (t told) head(more string) string {
 func (s *Server) leadBack(me wire.Session, q wire.Lead) (wire.Led, error) {
 	words := strings.Fields(strings.ToLower(q.Find))
 	switch {
+	case me.Role == wire.Coordinator && q.Open && q.Find == "" && q.From >= 0 && q.Skip >= 0 && (q.From > 0 || q.Skip == 0):
+		return s.backOpen(me, q.From, q.Skip)
+	case me.Role == wire.Coordinator && q.Open:
+		return wire.Led{}, errors.New("open goes alone, or with from and skip to read on; without open, find searches all of the conversation")
 	case me.Role != wire.Coordinator:
 		return wire.Led{}, errors.New("only a coordinator looks back this way")
 	case q.From < 0 || q.Skip < 0 || q.From == 0 && (q.Skip > 0 || q.Find != "" && len(words) == 0):
@@ -112,9 +116,14 @@ func (s *Server) backFind(me wire.Session, words []string, before int64) (wire.L
 // comes next, whole. Only what is too long for any answer is cut: skip says how many
 // bytes of the first one were given already.
 func (s *Server) backRead(me wire.Session, from int64, skip int) (wire.Led, error) {
+	return backPage("", from, skip, func(each func(told)) error { return s.back(me, each) })
+}
+
+// backPage gives a page of steps. With is what to give besides the number, to go on.
+func backPage(with string, from int64, skip int, steps func(each func(told)) error) (wire.Led, error) {
 	var b strings.Builder
 	last, end := int64(0), ""
-	err := s.back(me, func(t told) {
+	err := steps(func(t told) {
 		last = t.seq
 		if t.seq < from || end != "" {
 			return
@@ -130,11 +139,11 @@ func (s *Server) backRead(me wire.Session, from int64, skip int) (wire.Led, erro
 		head := t.head(more)
 		if room := maxRead - backRoom - b.Len() - len(head); len(text) > room {
 			if b.Len() > 0 {
-				end = fmt.Sprintf("Go on with from %d.", t.seq)
+				end = fmt.Sprintf("Go on with %sfrom %d.", with, t.seq)
 				return
 			}
 			text = beginOf(text, room)
-			end = fmt.Sprintf("Number %d is longer, %d bytes in all: go on with from %d and skip %d.", t.seq, len(t.text), t.seq, at+len(text))
+			end = fmt.Sprintf("Number %d is longer, %d bytes in all: go on with %sfrom %d and skip %d.", t.seq, len(t.text), with, t.seq, at+len(text))
 		}
 		b.WriteString(head + text + "\n\n")
 	})
@@ -184,11 +193,7 @@ func (s *Server) back(me wire.Session, each func(told)) error {
 			if ev.Parent != "" || ownUse(name) {
 				return
 			}
-			what := ev.Text
-			if what == "" && (me.Own || !own) { // it can name what is private
-				what = ev.Detail
-			}
-			t.line, t.who, t.text = true, "you used "+clip(name, 80), clip(what, maxUsed)
+			t.line, t.who, t.text = true, "you used "+clip(name, 80), usedFor(me, ev, own, maxUsed)
 			if ev.Tool == wire.Self {
 				t.who = "Workmate"
 			}
@@ -226,6 +231,15 @@ func (s *Server) back(me wire.Session, each func(told)) error {
 		}
 		each(t)
 	})
+}
+
+// usedFor says for what a tool was used. Own says that the model was an own one then.
+func usedFor(me wire.Session, ev wire.Event, own bool, most int) string {
+	what := ev.Text
+	if what == "" && (me.Own || !own) { // it can name what is private
+		what = ev.Detail
+	}
+	return clip(what, most)
 }
 
 // stopNote says of a message that a person stopped the work on it, so that it does not

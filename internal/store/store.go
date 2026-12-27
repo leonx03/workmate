@@ -38,7 +38,11 @@ type session struct {
 	size    int64
 	agent   string
 	agentOf string // the account it belongs to
-	turns   int    // messages the agent took and did not finish
+	agentIs struct {
+		was, src string // the name before this one, and the step that brought this one
+		n        int64
+	}
+	turns   int // messages the agent took and did not finish
 	asks    map[string]wire.Event
 	once    map[string]bool  // the questions since the last end, also with an answer: the app can tell of one again after an update
 	pending []wire.Event     // messages and answers the computer did not confirm
@@ -346,6 +350,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 		}
 		s.pending = keep
 	case wire.Agent:
+		if ev.ID != s.agent {
+			s.agentIs.was, s.agentIs.src, s.agentIs.n = s.agent, ev.Src, ev.N
+		}
 		s.agent, s.agentOf = ev.ID, ev.Account
 	case wire.Branch:
 		s.sum.Branch = ev.Text
@@ -966,6 +973,40 @@ func (s *Store) Conversation(id, account string) string {
 		return ""
 	}
 	return ses.agent
+}
+
+// RowOf is the Src of the step that the server puts behind one of the app.
+func RowOf(src string) string { return src + ":row" }
+
+// Anew reports whether a step of the kind Agent begins another conversation than the
+// last one, with any account, and has no row about that yet. The very first one is not
+// anew. A write that was cut off behind the step itself left it without its row.
+func (s *Store) Anew(id string, ev wire.Event) bool {
+	ses, err := s.get(id)
+	if err != nil {
+		return false
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if ev.ID != ses.agent {
+		return ses.agent != "" && ev.N > ses.seen[ev.Src]
+	}
+	is := ses.agentIs
+	return is.was != "" && is.src == ev.Src && is.n == ev.N && ses.seen[RowOf(ev.Src)] < ev.N
+}
+
+// Begun returns the message of the turn that goes on, or nothing.
+func (s *Store) Begun(id string) wire.Event {
+	ses, err := s.get(id)
+	if err != nil {
+		return wire.Event{}
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if ses.now == nil {
+		return wire.Event{}
+	}
+	return ses.now.msg
 }
 
 // MaxHistory is the most that comes along to another model, in bytes.

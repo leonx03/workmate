@@ -283,7 +283,8 @@ type Lead struct {
 	Why   string `json:"why,omitempty"`
 
 	// For back: a Coordinator reads its own conversation. Without Find and From it gets
-	// what is kept.
+	// what is kept, and with Open what a person wrote that no Decision covers.
+	Open bool   `json:"open,omitempty"`
 	Find string `json:"find,omitempty"` // words
 	From int64  `json:"from,omitempty"` // the Seq to read on from; with Find, the one to look before
 	Skip int    `json:"skip,omitempty"` // bytes of the step From that it has already

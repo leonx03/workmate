@@ -378,6 +378,9 @@ func (s *Store) CutAt(id string) int64 {
 	return ses.cut.seq
 }
 
+// AskedText comes before the message of a turn that was cut off before it did anything.
+const AskedText = "\n\nYou had just got this message:\n\n"
+
 func (b *begun) goOn(by, cut string) wire.Event {
 	text := "This comes from Workmate, not from the user. Your turn was cut off, because the agent or the computer stopped. " +
 		"Go on where you were. What was finished is done, so do not do it again. What ran in the background has ended."
@@ -392,7 +395,7 @@ func (b *begun) goOn(by, cut string) wire.Event {
 		text += " A command, a change or a question may have been open. Nobody knows how far that got, so look at what is there first, and do not simply run it again."
 	}
 	if !b.said {
-		text += "\n\nYou had just got this message:\n\n" + b.text
+		text += AskedText + b.text
 	}
 	m := b.msg
 	ev := wire.Event{Kind: wire.User, ID: NewID(), Text: text, By: by, Cut: cut, Account: m.Account, Model: m.Model, Effort: m.Effort, Auto: m.Auto, Own: m.Own}

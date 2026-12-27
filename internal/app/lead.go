@@ -68,11 +68,12 @@ var (
 			"step":    map[string]any{"type": "string", "enum": wire.WorkSteps, "description": "building: it is being made. ready: it waits for a review. review: a session reviews it. fixing: what was found is being repaired."},
 			"with":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "The names of other sessions that do this step, such as the one that reviews. Who you named before stays with the piece of work. Leave out if there are none."},
 		})}
-	recalling = agent.Tool{Name: "look_back", Description: "Searches and reads this conversation from its very beginning, also what you do not have any more. With find you get the places with those words and their numbers; with from you read on from a number; with both you get the places before that number. A long message that was cut goes on with the same number and skip. Without either you get what is kept: decisions and state. Use it before you tell the user that you do not know something from before, and before you ask them something again.",
+	recalling = agent.Tool{Name: "look_back", Description: "Searches and reads this conversation from its very beginning, also what you do not have any more. With find you get the places with those words and their numbers; with from you read on from a number; with both you get the places before that number. A long message that was cut goes on with the same number and skip. Without either you get what is kept: decisions, state, and what the user wrote that no decision covers. With open you read all of the last, from the oldest on. Use it before you tell the user that you do not know something from before, and before you ask them something again.",
 		Input: input([]string{}, map[string]any{
 			"find": text("Words that stand in it, all of them. Capitals do not count."),
 			"from": map[string]any{"type": "integer", "description": "The number to read on from. 1 is the beginning."},
 			"skip": map[string]any{"type": "integer", "description": "How many bytes of the message with that number you have already, as the answer before said. Leave out otherwise."},
+			"open": map[string]any{"type": "boolean", "description": "Read what the user wrote that no decision covers. With from and skip you read on."},
 		})}
 	placing = agent.Tool{Name: "keep_state", Description: "Keeps where you are, outside this conversation: what is at work and why, what waits for what, and what comes next. You get it back when this conversation begins anew or another model goes on, and look_back gives it at any time, also after this conversation was shortened. Use it at the end of each turn that changed one of these. Always give the whole text, at most 6,000 characters, because it replaces the old one. How each session is doing need not be in it: Workmate knows that.",
 		Input: input([]string{"state"}, map[string]any{"state": text("The whole text.")})}
@@ -180,6 +181,7 @@ func (a *App) lead(session, tool string, in json.RawMessage) (string, bool) {
 		From                                                                           int64
 		Skip                                                                           int
 		State, About, Words, Done, Why                                                 string
+		Open                                                                           bool
 	}
 	// No tool has an account any more. A model that names one still hears from the
 	// server that Workmate chose it.
@@ -193,7 +195,7 @@ func (a *App) lead(session, tool string, in json.RawMessage) (string, bool) {
 		do = "manage" // an older server does not know this, and so starts nothing
 	}
 	ask := wire.Lead{Session: session, Do: do, To: q.Session, Text: q.Text + q.Task + q.State, Title: q.Title, Folder: q.Folder, Skill: q.Skill,
-		Account: q.Account, Model: q.Model, Effort: q.Effort, Place: q.Place, Tasks: q.Tasks, Step: q.Step, With: q.With, Find: q.Find, From: q.From, Skip: q.Skip,
+		Account: q.Account, Model: q.Model, Effort: q.Effort, Place: q.Place, Tasks: q.Tasks, Step: q.Step, With: q.With, Find: q.Find, From: q.From, Skip: q.Skip, Open: q.Open,
 		About: q.About, Words: q.Words, Done: q.Done, Why: q.Why}
 	got, err := a.askLead(ask)
 	if err == nil && got.Ask != "" {

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -191,6 +192,49 @@ func TestACoordinatorKnowsItsRole(t *testing.T) {
 	}
 }
 
+// A new conversation has the text on the role, what was kept, and the skill of the user if
+// there is one, each once.
+func TestANewConversationOfACoordinator(t *testing.T) {
+	a, home := newApp(t)
+	in := folder(t, home, "work")
+	a.LinkFolder(in)
+	a.keep(func(c *Config) { c.Server = "server" })
+	list := []wire.Note{}
+	a.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
+		b, _ := json.Marshal(list)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(b)), Request: r}, nil
+	})
+	const kept, role = "This comes from Workmate. KEPT", "You are the coordinator of this folder"
+	skill := wire.Note{Kind: wire.Skill, Name: wire.Coordinator, About: "leads", Text: "my own way", N: 2}
+	only := skill
+	only.Models = []string{"qwen"}
+	for _, x := range []struct {
+		what, role, text, talk string
+		list                   []wire.Note
+		skill, bare            int // how often the skill is there, and whether what was kept is as the server gave it
+	}{
+		{"without notes", wire.Coordinator, "go", "", nil, 0, 1},
+		{"with a skill", wire.Coordinator, "go", "", []wire.Note{skill}, 1, 0},
+		{"the message begins with it", wire.Coordinator, "/coordinator go", "", []wire.Note{skill}, 1, 1},
+		{"a skill for another model", wire.Coordinator, "go", "", []wire.Note{only}, 0, 1},
+		{"it goes on", wire.Coordinator, "go", "talk", []wire.Note{skill}, 0, 1},
+		{"a manager", wire.Manager, "go", "", []wire.Note{skill}, 0, 1},
+	} {
+		list = append([]wire.Note{}, x.list...)
+		job := agent.Job{Account: a.Config().Accounts[0], History: kept}
+		text, _, err := a.withNotes(t.Context(), wire.Command{Session: "s", Folder: in, Account: "c", Model: "claude-opus-5-6", Place: wire.Direct, Role: x.role, Agent: x.talk, Text: x.text}, &job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(text+job.History, "my own way"); n != x.skill || strings.Count(job.History, kept) != 1 || (job.History == kept) != (x.bare == 1) || strings.Contains(job.History, role) || strings.Contains(job.History, "/coordinator") {
+			t.Errorf("%s: %q before %q", x.what, job.History, text)
+		}
+		if x.role == wire.Coordinator && strings.Count(job.Notes, role) != 1 {
+			t.Errorf("%s: the role is not there once", x.what)
+		}
+	}
+}
+
 // The text on a role names only tools that come with it. The model of a coordinator
 // sees what each of those is for from the start, and that of a manager its list.
 func TestTheToolsOfACoordinatorAlwaysShow(t *testing.T) {
@@ -326,6 +370,9 @@ func TestACoordinatorLooksBack(t *testing.T) {
 		json.NewDecoder(r.Body).Decode(&asked)
 		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(says)), Request: r}, nil
 	})
+	if a.lead("s", "look_back", json.RawMessage(`{"open":true,"from":3}`)); !asked.Open || asked.From != 3 || asked.Find != "" {
+		t.Errorf("%+v", asked)
+	}
 	const in = `{"find":"plum","from":7,"skip":12}`
 	if text, ok := a.lead("s", "look_back", json.RawMessage(in)); !ok || text != "#7, the user: plum" || asked.Session != "s" || asked.Do != "back" || asked.Find != "plum" || asked.From != 7 || asked.Skip != 12 {
 		t.Errorf("%v %q %+v", ok, text, asked)

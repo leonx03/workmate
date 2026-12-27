@@ -1031,12 +1031,14 @@ func (s *Server) deliver(id string, evs []wire.Event) {
 			if store.ForAgent(ev.Kind) {
 				c.Account, c.Model, c.Effort = ev.Account, ev.Model, ev.Effort
 				c.Room = s.roomFor(l, ev.Account, ev.Model)
-				if c.Agent = s.store.Conversation(id, ev.Account); c.Agent == "" {
+				if c.Agent = s.store.Conversation(id, ev.Account); c.Agent == "" && sum.Role == wire.Coordinator {
+					c.History = s.recall(l, sum, ev).text
+				} else if c.Agent == "" {
 					before := ev.Seq
 					if at := s.store.CutAt(id); ev.Cut != "" && at > 0 {
 						before = at // the text of that message comes along
 					}
-					c.History = s.store.History(id, before, s.historyFor(l, ev.Account, ev.Model))
+					c.History = s.store.History(id, before, s.historyFor(l, ev.Account, ev.Model, 0))
 					if len(sum.Tasks) > 0 && c.History != "" {
 						c.History += "\n\n" + taskList(sum.Tasks)
 					}
@@ -1274,6 +1276,9 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 			// without a number would pass for one given on a phone.
 			if ev.Src != "" && ev.N > 0 && !slices.Contains(notFromApp, ev.Kind) {
 				evs = append(evs, ev)
+				if ev.Kind == wire.Agent && sum.Role == wire.Coordinator && s.store.Anew(id, ev) {
+					evs = append(evs, s.anewRow(sum, evs, ev))
+				}
 			} else {
 				log.Printf("a step of the kind %q from the app on %s is refused", clip(ev.Kind, 20), c.name)
 			}

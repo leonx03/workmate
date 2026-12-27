@@ -76,6 +76,13 @@ func (a *App) withNotes(ctx context.Context, c wire.Command, job *agent.Job) (te
 	if text, err = notes.Expand(c.Text, all, job.Account.Kind, c.Model); err != nil {
 		return "", nil, err
 	}
+	// A coordinator begins with the skill of that name, if the user wrote one. That was in
+	// the first message, so a new conversation gets it before what was kept.
+	if lead := "/" + wire.Coordinator; c.Role == wire.Coordinator && c.Agent == "" && job.History != "" && !slices.Contains(strings.Fields(c.Text + " .")[:1], lead) {
+		if with, err := notes.Expand(lead+" "+job.History, all, job.Account.Kind, c.Model); err == nil && !strings.HasPrefix(with, lead) {
+			job.History = with
+		}
+	}
 	job.Notes = notes.Prompt(slices.DeleteFunc(all, func(n wire.Note) bool { return !may(n) }))
 	if a.isLoose(ctx, c) {
 		job.Notes = strings.TrimSpace(looseNote + "\n" + job.Notes)
