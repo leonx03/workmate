@@ -1127,6 +1127,8 @@ const states = {
   'context-manual': {at: 's/s2', data: full_(150000, {manual: true}), act: press(/^Context/)},
   'context-near': {at: 's/s2', data: full_(150000, {manual: true})},
   'context-compacting': {at: 's/s2', both: true, data: d => { full_(150000)(d); Object.assign(d.state.sessions[1], {compacting: true, packing: NOW - 42e3}) }, act: async p => { await p.locator('.now', {hasText: 'Compacting'}).getByText('42s').waitFor() }},
+  // A session that just began was not measured yet, also if its model has a limit.
+  'context-not-yet': {at: 's/s2', both: true, data: d => { delete d.state.sessions[1].context; d.state.rooms = {'claude/m1': {limit: 120000}} }, act: async p => { await p.getByText('Write a file hello.txt').last().waitFor(); await p.locator('#log .u').first().waitFor(); if (await p.getByText('Connecting').count()) throw new Error('it says that it connects') }},
   'context-size-unknown': {at: 's/s5', data: d => { d.state.sessions[4].context = {used: 23000} }, act: press(/^Context/)},
   'fits-not': {at: 's/s2', data: full_(48000), act: p => p.getByLabel('Message').fill('word '.repeat(160000))},
   'fits-in-part': {at: 's/s2', data: full_(48000), act: other},
