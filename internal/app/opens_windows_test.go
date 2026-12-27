@@ -68,6 +68,13 @@ func TestAPathOnTheNetworkIsOnlyOpenedWhenAllowed(t *testing.T) {
 	if exec.Command("cmd", "/c", "mklink", "/D", link, `P:\shop`).Run() == nil { // needs a right that not each user has
 		places = append(places, filepath.Join(link, "x.txt"))
 	}
+	follow := follows
+	follows = func(path string) (string, error) { // the real disk does not have what this link leads to
+		if rest, ok := strings.CutPrefix(path, link); ok {
+			path = `P:\shop` + rest
+		}
+		return follow(path)
+	}
 	answers := func(what string, want [4]string, looks bool) {
 		t.Helper()
 		for _, p := range places {
