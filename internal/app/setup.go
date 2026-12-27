@@ -564,10 +564,10 @@ func (a *App) decide(session string, act agent.Action) string {
 		if !boxed && slices.ContainsFunc(act.Paths, func(p string) bool {
 			real, err := realPath(p)
 			if err != nil {
-				return false
+				return shuts(a.closed(), filepath.Clean(p))
 			}
 			f := rights.Around(list, real)
-			return shut(a.closed(), real) || never(list, real, w.Account, w.Real) || f != nil && f != rights.Around(list, w.Folder) && a.inFolder(w, f, false) == wire.No
+			return shuts(a.closed(), real) || never(list, real, w.Account, w.Real) || f != nil && f != rights.Around(list, w.Folder) && a.inFolder(w, f, false) == wire.No
 		}) {
 			return wire.No
 		}
@@ -643,7 +643,8 @@ func (a *App) decide(session string, act agent.Action) string {
 		for _, p := range paths {
 			// Elsewhere it goes through read_outside, so that a person is
 			// asked once, with the place it is really about.
-			if real, err := realPath(p); err != nil || !filepath.IsAbs(p) || !a.mayRead(w, real) && !a.ownPlace(session, w, act, p, false) && !a.freeRead(w, real, act.What != "Read") {
+			if real, err := realPath(p); err != nil || !filepath.IsAbs(p) || !a.mayRead(w, real) && !a.ownPlace(session, w, act, p, false) && !a.freeRead(w, real, act.What != "Read") ||
+				act.What != "Read" && a.untold(w, real) {
 				return wire.No
 			}
 		}

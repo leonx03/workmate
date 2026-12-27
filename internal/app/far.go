@@ -485,7 +485,7 @@ func (a *App) farRead(ctx context.Context, x *far) (string, error) {
 	if err != nil {
 		real = filepath.Clean(path)
 	}
-	if shut(a.closed(), real) {
+	if shuts(a.closed(), real) {
 		return "", errors.New("this holds sign-ins or keys, and stays closed")
 	}
 	if a.farNever(x, real) {
@@ -503,7 +503,7 @@ func (a *App) farRead(ctx context.Context, x *far) (string, error) {
 	defer f.one(x.Session)()
 	same := func() bool {
 		now, err := realPath(path)
-		return err == nil && now == real && !shut(a.closed(), now) && !a.farNever(x, now)
+		return err == nil && now == real && !shuts(a.closed(), now) && !a.farNever(x, now)
 	}
 	if slices.ContainsFunc(a.works.get(x.Session).Places, func(p string) bool { return within(p, real) }) {
 		return real, nil
