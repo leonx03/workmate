@@ -194,8 +194,9 @@ func (s *Server) away(computer string) bool {
 }
 
 // onlyWaits reports whether the server knows for certain that nothing in a session
-// runs while it waits for an answer, and that the last commit of the pull request is
-// still the one from before its turn began. The app of the one that merges says which
+// runs while it waits for an answer, that its question is only about reading,
+// changing a file or the web, and that the last commit of the pull request is still
+// the one from before its turn began. In doubt the merge is refused. The app of the one that merges says which
 // commit it has now, as only GitHub knows that. An older one does not, and then
 // nobody can say so.
 func (s *Server) onlyWaits(id string, q wire.Lead) bool {
@@ -247,8 +248,9 @@ func (s *Server) onlyWaits(id string, q wire.Lead) bool {
 	return err == nil && q.Commit != "" && began == q.Commit && !behind && allAsk(steps, asks)
 }
 
-// allAsk reports whether each step that is open waits for an answer: each question
-// has a step of its own from before it, and what is left are subagents that ask.
+// allAsk reports whether each step that is open waits for an answer that sends
+// nothing: each question has a step of its own from before it, and what is left are
+// subagents that ask.
 func allAsk(steps, asks map[string]wire.Event) bool {
 	of := map[string]bool{} // the subagents with a question
 	for _, ask := range slices.SortedFunc(maps.Values(asks), func(a, b wire.Event) int { return cmp.Compare(a.Seq, b.Seq) }) {
@@ -258,7 +260,7 @@ func allAsk(steps, asks map[string]wire.Event) bool {
 				id = x.ID
 			}
 		}
-		if id == "" {
+		if id == "" || !sendsNothing(ask.Tool) {
 			return false
 		}
 		delete(steps, id)
@@ -270,6 +272,17 @@ func allAsk(steps, asks map[string]wire.Event) bool {
 		}
 	}
 	return len(asks) > 0
+}
+
+// sendsNothing reports whether a yes to a tool can change no pull request. Any
+// command can push, also one that does not say so, and so can a tool that is not
+// known here.
+func sendsNothing(tool string) bool {
+	switch tool {
+	case "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch":
+		return true
+	}
+	return wire.Reads(tool)
 }
 
 var errNoPR = errors.New("no session under this one has that pull request")

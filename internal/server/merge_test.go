@@ -222,6 +222,12 @@ func TestAMergeDoesNotWaitForOneThatDoesNothing(t *testing.T) {
 		{"a subagent asks, and the other one has ended", []wire.Event{next, tool("a", wire.Subagent, ""), tool("b", wire.Subagent, ""), tool("t", "Edit", "a"), ask("tq", "Edit", "a"), tool("u", "Bash", "b"), result("b")}, "new", true},
 		{"a command of the turn before still runs in the background", []wire.Event{next, {Kind: wire.Tool, ID: "t", Tool: "Bash", Behind: true}, result("t"), done, third, step, asks}, "new", false},
 		{"that command went with its agent", []wire.Event{next, {Kind: wire.Tool, ID: "t", Tool: "Bash", Behind: true}, result("t"), {Kind: wire.Stopped}, third, step, asks}, "new", true},
+		{"it asks to push", []wire.Event{next, {Kind: wire.Tool, ID: "t", Tool: "Bash", Text: "git push"}, {Kind: wire.Ask, ID: "tq", Tool: "Bash", Text: "git push"}}, "new", false},
+		{"it asks for a command that can push without saying so", []wire.Event{next, tool("t", "Command", ""), ask("tq", "Command", "")}, "new", false},
+		{"it asks for a tool that the server does not know", []wire.Event{next, tool("t", "github", ""), ask("tq", "github", "")}, "new", false},
+		{"its subagent asks to push", []wire.Event{next, tool("a", wire.Subagent, ""), tool("t", "PowerShell", "a"), ask("tq", "PowerShell", "a")}, "new", false},
+		{"it asks to change a file and to push", []wire.Event{next, step, asks, tool("t", "Bash", ""), ask("tq", "Bash", "")}, "new", false},
+		{"it asks to read a page on the web", []wire.Event{next, tool("t", "WebFetch", ""), ask("tq", "WebFetch", "")}, "new", true},
 		{"a question of which the step is not known", []wire.Event{next, asks}, "new", false},
 	} {
 		kid := begin(man, "", "pc")
