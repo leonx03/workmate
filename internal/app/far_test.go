@@ -87,8 +87,15 @@ func (n *network) ask(phone *http.Client, id string, number int) (ev wire.Event)
 	return ev
 }
 
-func (n *network) answer(phone *http.Client, id, ask string, ok bool) (int, string) {
-	return n.do(phone, "POST", "/api/sessions/"+id+"/answer", map[string]any{"id": ask, "ok": ok}, nil)
+// answer answers a question. After a change of the setup the app connects anew, and just
+// then the server takes no answer for it.
+func (n *network) answer(phone *http.Client, id, ask string, ok bool) (code int, text string) {
+	for end := time.Now().Add(8 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		code, text = n.do(phone, "POST", "/api/sessions/"+id+"/answer", map[string]any{"id": ask, "ok": ok}, nil)
+		if !strings.HasPrefix(text, "this computer is not reachable") || time.Now().After(end) {
+			return code, text
+		}
+	}
 }
 
 type result struct {
