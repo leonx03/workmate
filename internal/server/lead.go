@@ -208,9 +208,10 @@ func (s *Server) away(computer string) bool {
 // onlyWaits reports whether the server knows for certain that nothing in a session
 // runs while it waits for an answer, that its question is only about reading,
 // changing a file or the web, and that the last commit of the pull request is still
-// the one from before its turn began. In doubt the merge is refused. The app of the one that merges says which
-// commit it has now, as only GitHub knows that. An older one does not, and then
-// nobody can say so.
+// the one from before its turn began. In doubt the merge is refused.
+//
+// The app of the one that merges says which commit it has now, as only GitHub knows
+// that. An older one does not, and then nobody can say so.
 func (s *Server) onlyWaits(id string, q wire.Lead) bool {
 	var known, began, before string // the commit: as last heard, and at the start of this turn and of the one before
 	open, behind := false, false    // a turn goes on; something may run in the background
