@@ -26,6 +26,11 @@ a.b{color:inherit;text-decoration:none}.b:hover{border-color:var(--ink)}.b.main{
 .cmd{gap:1.5ch;max-width:100%}.cmd .sm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .i{width:44px;height:44px;display:grid;place-items:center;flex:none;font-size:18px}.i:hover{background:var(--up)}
 #note{background:var(--hot);color:var(--on);padding:8px var(--edge);font-weight:600;font-size:14px;flex:none}
+/* An update of Workmate: one line above everything, and what it waits for under that. The conversation keeps at least half of the screen. */
+#upd{flex:none;font-size:14px;border-bottom:1px solid var(--line)}#upd>button{display:flex;align-items:center;gap:1.2ch;width:100%;min-height:44px;padding:0 var(--edge);white-space:nowrap;background:var(--up)}#upd>button::before{content:"▸"}#upd>[aria-expanded=true]::before{content:"▾"}
+#upd>button b,#upd>button time{flex:none}#upd>button span{overflow:hidden;text-overflow:ellipsis}#upd>button time{margin-left:auto}#upd.asks>button{background:var(--hot);color:var(--on)}#upd.wrong>button b{color:var(--hott)}
+#updin{display:flex;flex-direction:column;max-height:min(46vh,460px);padding:10px 0}#updin>p,#updin>.ops{flex:none;padding:0 var(--edge)}#updin>p{max-width:calc(var(--w) + 2*var(--edge))}#updwho{overflow-y:auto;margin-top:6px;border:solid var(--line);border-width:1px 0}#updwho:empty{display:none}
+#updwho .row{min-height:44px}#updwho .row:not(:first-child){border-top:1px solid var(--line)}#updwho .row small{white-space:normal;overflow-wrap:anywhere}.waited{padding:0 var(--edge) 10px calc(var(--edge) + var(--in));max-width:calc(var(--w) + 2*var(--edge));overflow-wrap:anywhere}.waited>:first-child{display:flex;gap:1.2ch}.waited time{color:var(--dim)}.waited .most{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 #body{flex:1;display:flex;min-height:0}
 #side{width:264px;flex:none;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column}
 #list,#in,#crew{flex:1;overflow-y:auto}
@@ -196,7 +201,7 @@ body.full #side,body.full #sub,body.full #threads,body.full main{display:none!im
 .uses{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;padding:6px var(--edge);background:var(--up);border-bottom:1px solid var(--line);font-size:13px}.uses>span{flex:1 1 170px;overflow-wrap:anywhere}
 .desk>b::before{content:"● ";color:var(--hot)}.desk.waits>b::before{content:none}.desk p{margin-top:4px}.desk img{display:block;width:100%;height:auto;aspect-ratio:auto 16/9;margin-top:10px;background:#000;border:1px solid var(--line)}
 /* In full it is the same picture, with only what belongs to it: the line above it, and an open question under it. */
-body.desk #side,body.desk #sub,body.desk #threads,body.desk main>:not(#head,#log),body.desk #head>:not(.uses),body.desk #log>:not(.desk,.ask){display:none!important}
+body.desk #upd,body.desk #side,body.desk #sub,body.desk #threads,body.desk main>:not(#head,#log),body.desk #head>:not(.uses),body.desk #log>:not(.desk,.ask){display:none!important}
 body.desk #log{scrollbar-gutter:auto;display:flex;flex-direction:column;padding:0;background:var(--bg)}body.desk #log>.desk{flex:1 0 50%;min-height:0;display:flex;flex-direction:column;margin:0;padding:0;border:0;max-width:none}body.desk #log>.desk>:not(img){margin:0;padding:8px var(--edge)}body.desk .desk .big{display:none}body.desk #log>.desk>img{flex:1 1 0;min-height:0;height:0;margin:0;border:0;object-fit:contain}body.desk #log>.ask{order:1;margin:0;flex:none}body.desk .desk p{margin:0}
 .ask [aria-pressed=true],.step .b[aria-pressed=true]{background:var(--z);color:var(--on)}
 .file{display:flex;flex-wrap:wrap;align-items:center;gap:10px;border:1.5px solid var(--line);padding:10px 12px}.file>div:first-child{flex:1 1 200px;overflow-wrap:anywhere}.file .ops{margin:0}
@@ -221,6 +226,7 @@ function scheme(pick) {
 </head>
 <body>
 <div id="note" role="status" hidden></div><div id="told" role="status"></div>
+<section id="upd" aria-label="Update of Workmate" hidden><button aria-expanded="false" aria-controls="updin"></button><div id="updin" hidden><p></p><div id="updwho"></div><div class="ops"></div></div></section>
 <div id="body">
 <nav id="side" aria-label="Folders"><div class="head"><h2>Folders</h2><button class="i fold" id="folda" aria-controls="side"></button></div><div id="list"></div><div class="foot"><button class="b main" id="new" aria-label="New session"><i aria-hidden="true">+</i><span>New session</span></button><button class="b" id="set" aria-label="Settings"><i aria-hidden="true">⚙&#xFE0E;</i><span>Settings</span></button></div></nav>
 <nav id="sub" aria-label="Sessions" hidden><div class="head"></div><div id="in"></div><button class="spine" id="spine" aria-controls="sub" aria-expanded="false" hidden></button></nav>
@@ -1880,7 +1886,7 @@ function memoryOf(c) {
 const K = n => n < 1000 ? String(n) : n >= 999500 ? +(n / 1e6).toFixed(1) + 'M' : Math.round(n / 1000) + 'K';
 function room(s) {
   const c = s.context, kind = accountOf(s)?.kind, set = (state.rooms || {})[`${kind}/${s.model}`] || {}, most = c?.stop || c?.size || 0;
-  const limit = set.limit && !set.manual ? Math.min(set.limit, most || set.limit) : most;
+  const limit = !c ? 0 : set.limit && !set.manual ? Math.min(set.limit, most || set.limit) : most;
   return {c, kind, set, most, limit, near: !!limit && c.used >= limit * .8, full: limit ? Math.min(100, Math.round(c.used / limit * 100)) : 0};
 }
 // fit says what happens to the conversation with the model that is chosen, if
@@ -3445,6 +3451,7 @@ function draw() {
   // The threads are a page only on a phone, and only of what is there.
   if (v.startsWith('t/')) { const id = v.slice(2), here = state.sessions.some(s => s.id === id && ROLES[s.role]); if (here ? !PHONE.matches : loaded || state.sessions.length) return go(here ? 's/' + id : '', true) }
   if (changed && was) leaving(was.key);
+  if (changed && PHONE.matches && !$('updin').hidden) { $('updin').hidden = true; drawUpdate() }
   if (changed && $('threads').dataset.of) crewAt.set($('threads').dataset.of, $('crew').scrollTop);
   view = v; if (changed) { known.clear(); fresh = {} } drawPage(over);
   if (changed) arrive();
@@ -3553,6 +3560,56 @@ for (const k of ['pointerup', 'touchend', 'click', 'keydown']) addEventListener(
 document.addEventListener('visibilitychange', soundOn); // a phone can take the sound away in between
 addEventListener('storage', e => { if (e.key === 'sound') { soundOn(); soundIs(); if (view === 'settings' && !typing()) again() } });
 
+// ---- An update of Workmate ----
+// The server says how far it is. What it waits for comes from sessions, so all of
+// it goes in as text.
+let update = null;
+const FOUND = {works: 'it goes on well', stuck: 'it is stuck', endless: 'it never ends by itself', keep: 'it never ends by itself, and cannot be started again', unsure: 'cannot tell'};
+const WAITED = {helper: 'Helper', background: 'In the background', question: 'An open question', writing: 'Thinks or writes', summary: 'Makes a summary', tidying: 'Workmate itself', far: 'For another computer'};
+// What can be stopped apart. Another step only once it was in the way too often.
+const canStop = y => y.id && (['helper', 'background', 'question', 'far'].includes(y.kind) || y.kind === 'step' && y.choose);
+const goesOn = u => u.phase !== 'done' && u.phase !== 'off';
+const wentOf = u => u.went.filter(x => state.sessions.some(s => s.id === x.session)); // a deleted one did not go anywhere
+function updateSays(u) {
+  const c = computer(u.computer), n = new Set(u.steps.map(y => y.session)).size, [bad, on] = ['not', 'on'].map(is => wentOf(u).filter(x => x.state === is).length);
+  if (!goesOn(u)) return [bad ? 'wrong' : '', (u.phase === 'done' ? 'Done' : 'Called off') + (bad ? `, but ${many(bad, 'session')} did not go on` : on ? `, ${many(on, 'session')} went on` : ''),
+    u.phase === 'done' ? 'Workmate was replaced.' : `It was called off: ${u.why || 'nobody said why'}.`];
+  if (u.phase === 'ready') return ['', 'All sessions are paused', 'Workmate can be replaced now. After that all sessions go on by themselves.'];
+  if (!c.online) return [u.away ? 'asks' : '', `${c.name} is off`, `The update goes on when ${c.name} is back. You can also call it off.`];
+  if (u.choose) return ['asks', 'You have to choose', (u.vain ? 'Three times the sessions could not be paused, because something did not end in time.' : 'No session can tell how long this still takes.') + ' Stop it, wait on and be asked again in 30 minutes, or call off the update.'];
+  if (u.phase === 'holding') return ['', n ? `Pauses all, ${many(n, 'session')} to go` : 'Pauses all sessions', 'No new step begins. What runs may end, for at most 10 minutes. After that all sessions go on by themselves.'];
+  return ['', n ? `Waits for ${many(n, 'session')}` : 'Looks for a moment to pause', (u.quiet ? `You wait on, and are asked again at ${new Date(u.quiet).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})} if it still lasts. ` : '') + 'All sessions go on working. Once no long work is left, they pause for a moment.'];
+}
+function drawUpdate() {
+  const box = $('upd'), u = update; box.hidden = !u;
+  if (!u) return;
+  const [kind, short, says] = updateSays(u), [top, all] = box.children, may = me.mayApprove || APP && u.computer === me.id, open = !all.hidden;
+  if (box.said !== short) { if (box.said) $('told').textContent = 'Update: ' + short; box.said = short }
+  box.className = kind; top.setAttribute('aria-expanded', String(open));
+  top.replaceChildren(el('b', {}, 'Update'), el('span', {}, short), goesOn(u) ? clock(u.since) : '');
+  if (!open) return;
+  const word = (what, sure, step) => e => { const id = u.id; if (!sure || confirm(sure)) attempt(() => call('POST', APP ? '/app/update' : '/api/update', {id, do: what, step}), e.currentTarget) };
+  const b = (k, text, main, on) => el('button', {class: main ? 'b main' : 'b', 'data-k': k, onclick: on}, text);
+  all.children[0].textContent = says + (!may && u.choose ? ` Do that on a phone, or in the Workmate window of ${computer(u.computer).name}.` : '');
+  const named = id => state.sessions.find(s => s.id === id), head = (id, title, side, small) => el('button', {class: 'row', 'data-k': 'u/' + id, disabled: !named(id), onclick: () => go('s/' + id)}, el('b', {}, named(id)?.title || title || 'Workmate itself'), side, small ? el('small', {}, small) : '');
+  const step = y => {
+    const text = [y.kind !== 'step' && y.tool ? plainly(y.tool) : '', y.text].filter(Boolean).join(': '), what = WAITED[y.kind] || plainly(y.tool || 'A step');
+    const who = y.asked && (y.asked === y.session ? 'Its session' : named(y.asked)?.title || 'The session that leads it');
+    return el('div', {class: 'waited', 'data-k': 'w/' + y.session + '/' + y.id}, el('div', {}, el('b', {}, what), y.since ? clock(y.since) : ''), text ? el('div', {class: 'most'}, text) : '',
+      who ? el('div', {class: 'dim most'}, `${who}: ${FOUND[y.said] || 'no clear answer'}${y.why ? '. “' + y.why + '”' : ''}`) : '',
+      y.choose && y.sign ? el('div', {class: 'dim'}, 'Last sign of life ' + ago(y.sign).replace(/[mhd]$/, '$& ago')) : '',
+      y.stopping ? el('div', {class: 'dim spin'}, 'Is being stopped') : may && canStop(y) ? el('div', {class: 'ops'}, b('stop/' + y.id, 'Stop this', false, word('stop',
+        `Stop this?\n\n${what}: ${(text || y.title || '').slice(0, 200)}\n\n` + (y.kind === 'question' ? 'The step that asks it gets no yes.' : 'Its session goes on, and hears after the update that it can start this again.'), y.id))) : '');
+  };
+  const by = [...new Set(u.steps.map(y => y.session || ''))].map(id => [id, u.steps.filter(y => (y.session || '') === id)]), HOW = {not: ['failed', 'did not go on'], asks: ['asking', 'asks you'], waiting: ['off', computer(u.computer).online ? 'still has to begin' : 'waits for its computer'], on: ['idle', 'went on']}, order = Object.keys(HOW);
+  mend(all.children[1], goesOn(u) ? by.map(([id, list]) => [head(id, list[0].title, ''), list.map(step)])
+    : wentOf(u).sort((x, y) => order.indexOf(x.state) - order.indexOf(y.state)).map(x => { const [is, says] = HOW[x.state] || HOW.waiting; return head(x.session, x.title, el('span', {class: 'st ' + is}, says), x.why) }));
+  mend(all.children[2], !may ? [] : goesOn(u) ? [u.choose && computer(u.computer).online ? b('wait', 'Wait on', true, word('wait')) : '',
+    b('cancel', 'Call off', false, word('cancel', 'Call off the update?\n\nAll sessions go on in the version that is there now.'))] : [b('close', 'Close', false, word('close'))]);
+  all.children[2].hidden = !may;
+}
+$('upd').firstChild.onclick = () => { $('updin').hidden = !$('updin').hidden; drawUpdate() };
+
 // ---- Live ----
 let rulesSeen;
 let loaded = false; // whether the server told what there is
@@ -3570,6 +3627,7 @@ const on = {
     const ids = load('kept', []);
     for (const id of ids) if (!known(id)) { localStorage.removeItem('last/' + id); localStorage.removeItem('draft/' + id); bags.delete(id) }
     keep('kept', ids.filter(known));
+    drawUpdate();
     if (lost) { ses = null; go('', true); note('This session was deleted.') } else { draw(); redrawAsks() }
   },
   session(s) {
@@ -3580,6 +3638,7 @@ const on = {
     needs([s]);
     drawList(); drawHead(); keep('state', state);
   },
+  update(u) { update = u; drawUpdate() },
   desk(m) {
     state.desktops ||= {};
     const was = state.desktops[m.session];
@@ -3599,7 +3658,8 @@ function parser() {
     const parts = (rest + text).split('\n\n'); rest = parts.pop();
     for (const p of parts) {
       const m = /^event: (\w+)\ndata: (.*)$/s.exec(p);
-      if (m && on[m[1]]) on[m[1]](JSON.parse(m[2]));
+      // What cannot be drawn is no lost connection: a new one brings the same again.
+      if (m && on[m[1]]) try { on[m[1]](JSON.parse(m[2])) } catch (e) { reportError(e) }
     }
   };
 }
@@ -3654,8 +3714,8 @@ async function whoami() {
   if (!APP) renew(me.page);
   if (/^new/.test(view || '')) showRuns();
   if ((setting() || view === 'notes') && old !== JSON.stringify(me)) draw();
-  if (was !== me.waiting) { if (me.waiting) { state = {sessions: [], computers: [], devices: []}; keep('state', state); if (view) go('', true) } drawList() }
-  redrawAsks();
+  if (was !== me.waiting) { if (me.waiting) { update = null; state = {sessions: [], computers: [], devices: []}; keep('state', state); if (view) go('', true) } drawList() }
+  redrawAsks(); drawUpdate();
   showLink();
 }
 // An answer that was asked for earlier can come in later. It is older, so it does not count.

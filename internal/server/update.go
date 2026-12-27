@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -54,6 +56,7 @@ type update struct {
 	Ended    map[string][]string `json:"ended,omitempty"`
 	Looks    bool                `json:"looks,omitempty"` // the sessions look at their long work themselves
 	Went     []went              `json:"went,omitempty"`
+	Closed   bool                `json:"closed,omitempty"` // somebody saw how it went, so the pages show it no more
 }
 
 // went is a session that goes on after an update, with the message for that.
@@ -81,7 +84,16 @@ type updates struct {
 	seen time.Time // when somebody last waited for it
 	done time.Time // since when it is ready, as far as this start of the server knows
 	told bool      // somebody heard that a person has to look
+
+	stopped map[string]time.Time // when a person stopped a step, by stepKey
+	settled map[string][2]string // state and why of the sessions of which wentOn knows the end, by message
+	sent    []byte               // what the pages have of it; needs latest of the server
 }
+
+// stopTakes is how long a step may take to end before it can be stopped once more.
+const stopTakes = 30 * time.Second
+
+func stepKey(y wire.Step) string { return y.ID + " " + strconv.FormatInt(y.Since, 10) }
 
 func openUpdates(path string, times UpdateTimes) (*updates, error) {
 	if times == (UpdateTimes{}) {
@@ -168,6 +180,9 @@ var (
 	ErrNoUpdate   = errors.New("no update goes on")
 	ErrNoStep     = errors.New("nothing that an update waits for has this ID")
 	ErrOther      = errors.New("an update of another computer goes on; call that off first")
+	ErrStopping   = errors.New("this is being stopped already")
+	ErrNoChoice   = errors.New("nobody has to choose now; somebody may have done that already")
+	ErrGoesOn     = errors.New("this update still goes on")
 )
 
 // Prepare begins an update of a computer, by its name if there is more than one. If
@@ -206,7 +221,7 @@ func (s *Server) Prepare(name string) error {
 	fresh := !x.active() || x.Run != l.hello.Run
 	if fresh {
 		x = update{ID: store.NewID(), Computer: l.id, Run: l.hello.Run, Phase: wire.UpdateGathering, Since: now.UnixMilli(), Steps: []wire.Step{}}
-		u.now = x
+		u.now, u.stopped, u.settled = x, nil, nil
 	}
 	u.mu.Unlock()
 	u.change(x.ID, func(x *update) { x.Tries, x.Quiet = 0, 0 })
@@ -214,17 +229,26 @@ func (s *Server) Prepare(name string) error {
 	if fresh {
 		go s.watchUpdate(x.ID)
 	}
+	s.pushUpdate()
 	return nil
 }
 
 // StopStep ends one piece of long work, because a person says so.
-func (s *Server) StopStep(id string) error {
+func (s *Server) StopStep(id string) error { return s.stopStep(s.updates.get().ID, id) }
+
+// stopStep does it for the update that the person saw.
+func (s *Server) stopStep(update, id string) error {
 	x := s.updates.get()
 	l := s.linkOf(x.Computer)
-	if !x.active() || l == nil || !slices.ContainsFunc(x.Steps, func(y wire.Step) bool { return y.ID == id }) {
+	i := slices.IndexFunc(x.Steps, func(y wire.Step) bool { return y.ID == id })
+	if x.ID != update || !x.active() || l == nil || i < 0 {
 		return ErrNoStep
 	}
 	s.updates.see()
+	if !s.updates.stops(stepKey(x.Steps[i])) {
+		return ErrStopping // the session would hear of it twice
+	}
+	defer s.pushUpdate()
 	if s.stopFars("The user stopped this for an update of Workmate. "+unsure, func(y *far) bool { return y.ID == id }) {
 		return nil
 	}
@@ -232,13 +256,52 @@ func (s *Server) StopStep(id string) error {
 	return nil
 }
 
+// stops notes that a person stops a step, and reports whether nobody just did.
+func (u *updates) stops(key string) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if time.Since(u.stopped[key]) < stopTakes {
+		return false
+	}
+	if u.stopped == nil {
+		u.stopped = map[string]time.Time{}
+	}
+	u.stopped[key] = time.Now()
+	return true
+}
+
 // CallOff lets all go on.
-func (s *Server) CallOff() error {
-	x := s.updates.get()
-	if !x.active() {
+func (s *Server) CallOff() error { return s.callOff(s.updates.get().ID) }
+
+func (s *Server) callOff(id string) error {
+	if !s.endUpdate(id, wire.UpdateOff, "a person called it off") {
 		return ErrNoUpdate
 	}
-	s.endUpdate(x.ID, wire.UpdateOff, "a person called it off")
+	return nil
+}
+
+// waitOn is the wish of a person to wait on, and to be asked again later.
+func (s *Server) waitOn(id string) error {
+	u, now := s.updates, time.Now()
+	asked, vain := false, false
+	x, _ := u.change(id, func(x *update) {
+		if asked = x.active() && len(x.choose(now, u.times)) > 0; asked {
+			vain = x.Tries >= mostVain
+			x.Tries, x.Quiet = 0, now.Add(u.times.Again).UnixMilli()
+		}
+	})
+	switch {
+	case x.ID != id || !x.active():
+		return ErrNoUpdate
+	case !asked:
+		return ErrNoChoice
+	}
+	u.see()
+	u.hearsOn() // what somebody heard before has its answer now
+	if l := s.linkOf(x.Computer); l != nil && vain {
+		l.send(wire.Command{Type: wire.Pausing, Pause: &wire.Pause{ID: x.ID, Do: wire.PauseGather}})
+	}
+	s.pushUpdate()
 	return nil
 }
 
@@ -308,19 +371,13 @@ const (
 func (s *Server) UpdateState(on bool) UpdateState {
 	u := s.updates
 	u.see()
-	x := u.get()
-	now := time.Now()
-	if on && u.hearsOn() && len(x.choose(now, u.times)) > 0 {
-		vain := x.Tries >= mostVain
-		x, _ = u.change(x.ID, func(x *update) { x.Tries, x.Quiet = 0, now.Add(u.times.Again).UnixMilli() })
-		if l := s.linkOf(x.Computer); l != nil && vain {
-			l.send(wire.Command{Type: wire.Pausing, Pause: &wire.Pause{ID: x.ID, Do: wire.PauseGather}})
-		}
+	if on && u.hearsOn() {
+		s.waitOn(u.get().ID)
 	}
+	x, now := u.get(), time.Now()
 	out := UpdateState{Phase: x.Phase, Code: UpdateWaits, Since: x.Since, Why: x.Why, Tries: x.Tries, Steps: []UpdateStep{}, Apps: []UpdateApp{}, Server: Version()}
 	look := x.choose(now, u.times)
-	// Nothing happens while the app is away, and nobody knows for how long that is.
-	away := x.active() && s.linkOf(x.Computer) == nil && x.Since <= now.Add(-u.times.Long).UnixMilli()
+	away := s.awayFor(x, now)
 	switch {
 	case x.Phase == wire.UpdateReady || x.Phase == wire.UpdateDone:
 		out.Code = UpdateReadyNow
@@ -332,11 +389,8 @@ func (s *Server) UpdateState(on bool) UpdateState {
 		u.told = true
 		u.mu.Unlock()
 	}
-	title := map[string]string{}
 	list := s.store.List()
-	for _, sum := range list {
-		title[sum.ID] = sum.Title
-	}
+	title := titles(list)
 	for _, y := range x.Steps {
 		out.Steps = append(out.Steps, UpdateStep{y, title[y.Session], look[y.ID]})
 	}
@@ -351,15 +405,35 @@ func (s *Server) UpdateState(on bool) UpdateState {
 			out.Apps = append(out.Apps, UpdateApp{d.Name, l.hello.Version, l.hello.Run, l.hello.Pauses})
 		}
 	}
+	out.Went = s.howWent(x, list, title)
+	return out
+}
+
+func titles(list []wire.Session) map[string]string {
+	title := map[string]string{}
+	for _, sum := range list {
+		title[sum.ID] = sum.Title
+	}
+	return title
+}
+
+// awayFor reports whether the app is away for long. Nothing happens then, and nobody
+// knows for how long that is.
+func (s *Server) awayFor(x update, now time.Time) bool {
+	return x.active() && s.linkOf(x.Computer) == nil && x.Since <= now.Add(-s.updates.times.Long).UnixMilli()
+}
+
+// howWent tells of each session how it went on after an update.
+func (s *Server) howWent(x update, list []wire.Session, title map[string]string) (out []UpdateWent) {
 	for _, y := range x.Went {
 		if title[y.Session] != "" {
 			state, why := s.wentOn(y)
-			out.Went = append(out.Went, UpdateWent{y.Session, title[y.Session], state, why})
+			out = append(out, UpdateWent{y.Session, title[y.Session], state, why})
 		}
 	}
 	for _, sum := range list {
 		if x.ID != "" && !x.active() && sum.Cut && sum.Computer == x.Computer && sum.Updated >= x.Since && sum.Updated <= x.Over+time.Minute.Milliseconds() && !slices.ContainsFunc(x.Went, func(y went) bool { return y.Session == sum.ID }) {
-			out.Went = append(out.Went, UpdateWent{sum.ID, title[sum.ID], "not", "it was cut off in the middle of a step, so somebody has to press Go on"})
+			out = append(out, UpdateWent{sum.ID, title[sum.ID], "not", "it was cut off in the middle of a step, so somebody has to press Go on"})
 		}
 	}
 	return out
@@ -388,10 +462,27 @@ func (x update) choose(now time.Time, t UpdateTimes) map[string]bool {
 
 // wentOn looks whether a session got the message to go on, and what came of that.
 func (s *Server) wentOn(x went) (state, why string) {
+	u := s.updates
+	u.mu.Lock()
+	known, is := u.settled[x.Message]
+	u.mu.Unlock()
+	if is {
+		return known[0], known[1]
+	}
 	evs, err := s.store.Events(x.Session, x.Seq, 0, 2000)
 	if err != nil {
 		return "not", err.Error()
 	}
+	defer func() {
+		if state != "waiting" {
+			u.mu.Lock()
+			defer u.mu.Unlock()
+			if u.settled == nil {
+				u.settled = map[string][2]string{}
+			}
+			u.settled[x.Message] = [2]string{state, why}
+		}
+	}()
 	for _, ev := range evs {
 		switch {
 		case ev.Kind == wire.Got && ev.ID == wire.User+":"+x.Message && ev.OK:
@@ -453,6 +544,7 @@ func (s *Server) paused(w http.ResponseWriter, r *http.Request, c caller) {
 	if was.holds() && !x.holds() { // in vain, so what was held back goes on its way
 		s.deliverAll(c.id)
 	}
+	s.pushUpdate()
 	reply(w, map[string]any{"far": far})
 }
 
@@ -522,6 +614,172 @@ func (s *Server) linkedFor(l *link) {
 	s.goOnParked(l.id) // also without a word of an update on disk
 }
 
+// ---- What the pages show ----
+
+// shownUpdate is what a page shows of an update. Steps are in the order to show them.
+type shownUpdate struct {
+	ID       string       `json:"id"`
+	Computer string       `json:"computer"` // its ID
+	Phase    string       `json:"phase"`
+	Choose   bool         `json:"choose"` // a person has to
+	Vain     bool         `json:"vain"`   // because holding failed too often
+	Away     bool         `json:"away"`   // the app is, for long
+	Since    int64        `json:"since"`
+	Over     int64        `json:"over,omitempty"`
+	Quiet    int64        `json:"quiet,omitempty"` // nobody is asked before then
+	Why      string       `json:"why,omitempty"`
+	Steps    []shownStep  `json:"steps"`
+	Went     []UpdateWent `json:"went"`
+}
+
+type shownStep struct {
+	UpdateStep
+	Stopping bool `json:"stopping,omitempty"`
+}
+
+// updateShown gives nothing if there is nothing to show. Unlike UpdateState it does
+// not count as somebody who waits: a page can be open for days.
+func (s *Server) updateShown() *shownUpdate {
+	u, now := s.updates, time.Now()
+	x := u.get()
+	if x.ID == "" || x.Closed {
+		return nil
+	}
+	look, list := x.choose(now, u.times), s.store.List()
+	title := titles(list)
+	out := &shownUpdate{ID: x.ID, Computer: x.Computer, Phase: x.Phase, Choose: len(look) > 0, Vain: look[""], Away: s.awayFor(x, now),
+		Since: x.Since, Over: x.Over, Why: x.Why, Steps: []shownStep{}, Went: []UpdateWent{}}
+	if x.active() && now.UnixMilli() < x.Quiet {
+		out.Quiet = x.Quiet
+	}
+	for _, y := range x.Steps {
+		u.mu.Lock()
+		stopping := time.Since(u.stopped[stepKey(y)]) < stopTakes
+		u.mu.Unlock()
+		y.Tool, y.Text, y.Why = clip(y.Tool, 100), clip(y.Text, 300), clip(y.Why, 600)
+		if y.Kind == wire.StepTidying {
+			y.Since = 0 // it is another one each time
+		}
+		if !look[y.ID] {
+			y.Sign = 0 // each sign would be news
+		}
+		out.Steps = append(out.Steps, shownStep{UpdateStep{y, title[y.Session], look[y.ID]}, stopping})
+	}
+	slices.SortStableFunc(out.Steps, func(a, b shownStep) int {
+		first := func(x bool) int {
+			if x {
+				return 0
+			}
+			return 1
+		}
+		return cmp.Or(first(a.Long)-first(b.Long), first(a.Since > 0)-first(b.Since > 0), cmp.Compare(a.Since, b.Since), cmp.Compare(a.ID, b.ID))
+	})
+	if !x.active() {
+		out.Went = append(out.Went, s.howWent(x, list, title)...)
+		for _, sum := range list {
+			if sum.Parked && sum.State == wire.Asking && sum.Computer == x.Computer {
+				out.Went = append(out.Went, UpdateWent{sum.ID, sum.Title, "asks", ""})
+			}
+		}
+	}
+	return out
+}
+
+// pushUpdate tells every page how the update is, if that is news.
+func (s *Server) pushUpdate() {
+	s.latest.Lock()
+	defer s.latest.Unlock()
+	if b := sse("update", s.updateShown()); !bytes.Equal(b, s.updates.sent) {
+		s.updates.sent = b
+		s.push(b)
+	}
+}
+
+// updateMoved looks at new steps of a session: one of them can say how it went on
+// after an update.
+func (s *Server) updateMoved(evs []wire.Event) {
+	x := s.updates.get()
+	if x.ID == "" || x.Closed || x.active() || !slices.ContainsFunc(evs, func(ev wire.Event) bool {
+		return slices.Contains([]string{wire.Got, wire.Done, wire.Stopped, wire.User}, ev.Kind)
+	}) {
+		return
+	}
+	s.pushUpdate()
+}
+
+// updateWord carries out a button of a person. A computer that runs agents has none,
+// because an agent there could press it.
+func (s *Server) updateWord(w http.ResponseWriter, r *http.Request, c caller) {
+	if !c.mayApprove {
+		http.Error(w, "a computer that runs agents cannot do this; use a phone, or the Workmate window of the computer that is updated", http.StatusForbidden)
+		return
+	}
+	s.pressed(w, r, "")
+}
+
+// updateHere takes the same from the window of the computer that is updated. The app
+// signs with its key, and the window is on no port.
+func (s *Server) updateHere(w http.ResponseWriter, r *http.Request, c caller) { s.pressed(w, r, c.id) }
+
+// pressed does what the commands of the same name do, for the update that the person
+// saw. With a computer it only does that for an update of that one.
+func (s *Server) pressed(w http.ResponseWriter, r *http.Request, computer string) {
+	var q struct{ ID, Do, Step string }
+	if !read(w, r, 4<<10, &q) {
+		return
+	}
+	if q.ID == "" {
+		http.Error(w, "unreadable request", http.StatusBadRequest)
+		return
+	}
+	if x := s.updates.get(); computer != "" && x.ID == q.ID && x.Computer != computer {
+		http.Error(w, "this is an update of another computer; use a phone, or the Workmate window there", http.StatusForbidden)
+		return
+	}
+	var err error
+	switch q.Do {
+	case "stop":
+		err = s.stopStep(q.ID, q.Step)
+	case "wait":
+		err = s.waitOn(q.ID)
+	case "cancel":
+		err = s.callOff(q.ID)
+	case "close":
+		err = s.closeUpdate(q.ID)
+	default:
+		http.Error(w, "unreadable request", http.StatusBadRequest)
+		return
+	}
+	switch err {
+	case nil:
+		w.WriteHeader(http.StatusNoContent)
+		return
+	case ErrNoUpdate:
+		err = errors.New("this update is over already")
+	case ErrNoStep:
+		err = errors.New("the update does not wait for this any more, or its computer is off")
+	}
+	http.Error(w, err.Error(), http.StatusConflict)
+}
+
+// closeUpdate is for a person who saw how an update went.
+func (s *Server) closeUpdate(id string) error {
+	goes := false
+	x, _ := s.updates.change(id, func(x *update) {
+		if goes = x.active(); !goes {
+			x.Closed = true
+		}
+	})
+	switch {
+	case x.ID != id:
+		return ErrNoUpdate
+	case goes:
+		return ErrGoesOn
+	}
+	s.pushUpdate()
+	return nil
+}
+
 // ---- Its end ----
 
 // watchUpdate calls an update off that nobody waits for any more.
@@ -532,6 +790,10 @@ func (s *Server) watchUpdate(id string) {
 		u.mu.Lock()
 		x, seen, done := u.now, u.seen, u.done
 		u.mu.Unlock()
+		// Who waits on without a script is asked again first, and then has as long to choose.
+		if asks := time.UnixMilli(x.Quiet); asks.After(seen) {
+			seen = asks
+		}
 		switch {
 		case x.ID != id || !x.active():
 			return
@@ -540,19 +802,22 @@ func (s *Server) watchUpdate(id string) {
 		case x.Phase != wire.UpdateReady && time.Since(seen) > u.times.Gone:
 			s.endUpdate(id, wire.UpdateOff, "nobody waited for it any more")
 		}
+		s.pushUpdate() // a person can have to choose because of the time alone
 	}
 }
 
-// endUpdate ends an update while the same app is there, or is away.
-func (s *Server) endUpdate(id, phase, why string) {
+// endUpdate ends an update while the same app is there, or is away. It reports
+// whether that was still to do.
+func (s *Server) endUpdate(id, phase, why string) bool {
 	x := s.updates.get()
 	if !s.finishUpdate(id, phase, why) {
-		return
+		return false
 	}
 	if l := s.linkOf(x.Computer); l != nil {
 		l.send(wire.Command{Type: wire.Pausing, Pause: &wire.Pause{ID: id, Do: wire.PauseLift}})
 		s.deliverAll(x.Computer)
 	}
+	return true
 }
 
 // finishUpdate lets each session go on, on paper: sending that is for the caller.
@@ -585,6 +850,7 @@ func (s *Server) finishUpdate(id, phase, why string) bool {
 	})
 	log.Printf("update: %s %s", phase, why)
 	s.pushState()
+	s.pushUpdate()
 	return true
 }
 

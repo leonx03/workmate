@@ -1409,7 +1409,11 @@ func (s *Server) tell(r ending) error {
 	if err := s.hears(me, l, x); err != nil {
 		return err
 	}
-	out, err := s.write(r.lead, l, func(me wire.Session) wire.Event { return reportOf(me, r) })
+	out, err := s.write(r.lead, l, func(me wire.Session) wire.Event {
+		ev := reportOf(me, r)
+		ev.Under = s.deafTo(x.ID)
+		return ev
+	})
 	if err != nil {
 		return err
 	}
