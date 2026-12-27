@@ -61,6 +61,7 @@ type work struct {
 	Hosts  []string          `json:"hosts,omitempty"`  // that a person let its sandbox reach
 	Places []string          `json:"places,omitempty"` // here, that a person let it read with use_computer; also of a session on another computer
 	Kept   []agent.Kept      `json:"kept,omitempty"`   // what it asked when it was stopped for an update
+	Lands  []toLand          `json:"lands,omitempty"`  // pull requests that it wants merged once their checks are green; never changed, only replaced
 
 	list []wire.Folder // of who comes from another computer: the folders here, with its rights in them
 }
@@ -148,7 +149,15 @@ func (w *works) open(path string) error {
 	} else if err != nil {
 		return err
 	}
-	return json.Unmarshal(b, &w.all)
+	if err := json.Unmarshal(b, &w.all); err != nil {
+		return err
+	}
+	for _, x := range w.all {
+		if x != nil { // the server cannot refuse a merge without a name
+			x.Lands = slices.DeleteFunc(x.Lands, func(y toLand) bool { return y.ID == "" })
+		}
+	}
+	return nil
 }
 
 // change alters what is known of a session, and returns a copy of it.
@@ -567,6 +576,9 @@ func ownBranch(session string) (name, branch string) {
 // that holds work that is nowhere else.
 func (a *App) forget(ctx context.Context, c wire.Command) {
 	a.takeBack(c.Session) // nobody can answer or stop them any more
+	if len(a.works.get(c.Session).Lands) > 0 {
+		a.works.gone(c.Session, func(w *work) { w.Lands = nil }) // nor hear how these end
+	}
 	a.works.leaves(c.Session, true)
 	a.works.inOrder(c.Session, func() {
 		defer a.works.leaves(c.Session, false)
@@ -749,6 +761,14 @@ func (a *App) watchPRs(ctx context.Context) {
 		case <-tick.C:
 		case <-ctx.Done():
 		}
+	}
+}
+
+// lookSoon lets the list show soon what just changed at GitHub.
+func (a *App) lookSoon() {
+	select {
+	case a.works.wake <- struct{}{}:
+	default:
 	}
 }
 

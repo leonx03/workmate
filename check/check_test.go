@@ -57,6 +57,7 @@ type world struct {
 	checks  atomic.Value // how the made-up GitHub says that checks are doing
 	unhappy atomic.Value // the branch on which its reviewer asks for changes
 	merged  atomic.Value // what it was asked to merge
+	merges  atomic.Int32 // how often
 }
 
 func (w *world) compose(stdin string, args ...string) string {
@@ -429,7 +430,7 @@ func TestQuickCheck(t *testing.T) {
 	step("a session proposes a memory; after approval on the phone a new session knows it, and an open one hears of it")
 
 	w.leads(computer)
-	step("a coordinator starts a session and hears what came out; it merges a pull request only after approval; an ordinary session can do neither")
+	step("a coordinator starts a session and hears what came out; it merges a pull request only after approval, also by itself once its checks are green; an ordinary session can do neither")
 
 	stats, _ := exec.Command("docker", "stats", "--no-stream", "--format", "{{.MemUsage}}", "workmate-check-server-1").Output()
 	t.Logf("server memory: %s", strings.TrimSpace(string(stats)))
@@ -590,6 +591,7 @@ func (w *world) fakeGitHub() *github.Client {
 		if r.URL.Path == "/repos/someone/thing/pulls/7/merge" && r.Method == http.MethodPut {
 			b, _ := io.ReadAll(r.Body)
 			w.merged.Store(string(b))
+			w.merges.Add(1)
 			io.WriteString(rw, `{"merged":true}`)
 			return
 		}
@@ -600,7 +602,13 @@ func (w *world) fakeGitHub() *github.Client {
 		var q struct{ Variables map[string]any }
 		json.NewDecoder(r.Body).Decode(&q)
 		data := map[string]any{}
-		for i := 0; q.Variables[fmt.Sprint("b", i)] != nil; i++ {
+		for i := 0; q.Variables[fmt.Sprint("o", i)] != nil; i++ {
+			if number := q.Variables[fmt.Sprint("k", i)]; number != nil { // without a rule that asks for a review
+				data[fmt.Sprint("r", i)] = map[string]any{"pullRequest": map[string]any{"number": number, "title": "Work", "state": "OPEN", "mergeable": "MERGEABLE",
+					"commits":    map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"oid": "abc", "statusCheckRollup": map[string]any{"state": w.checks.Load()}}}}},
+					"repository": map[string]any{"nameWithOwner": "someone/thing"}}}
+				continue
+			}
 			review := "REVIEW_REQUIRED"
 			if q.Variables[fmt.Sprint("b", i)] == w.unhappy.Load() {
 				review = "CHANGES_REQUESTED"
@@ -811,6 +819,8 @@ func (w *world) leads(computer wire.Computer) {
 		w.t.Errorf("merged %q", got)
 	}
 
+	w.mergesWhenGreen(boss, answer)
+
 	// A coordinator starts a manager, that one starts a session, and only when that has
 	// ended the coordinator hears of it.
 	chief := begin(wire.Coordinator, `call: start_session {"role":"manager","title":"The shed","task":"call: start_session {\"title\":\"The roof\",\"task\":\"mend the roof\"}"}`)
@@ -859,6 +869,53 @@ func (w *world) leads(computer wire.Computer) {
 		if s.ID == keeper && len(s.Tasks) != 3 {
 			w.t.Errorf("%+v", s)
 		}
+	}
+}
+
+// mergesWhenGreen lets a coordinator that had two questions and four turns ask to merge
+// once the checks are green, while they run.
+func (w *world) mergesWhenGreen(boss string, answer func(wire.Event, bool)) {
+	w.t.Helper()
+	was, before := w.checks.Load(), w.merges.Load()
+	defer w.checks.Store(was)
+	w.checks.Store("PENDING")
+	w.merged.Store("")
+	waits := func() (n int) {
+		for _, s := range w.state().Sessions {
+			if s.ID == boss {
+				n = len(s.Landings)
+			}
+		}
+		return n
+	}
+	w.say(boss, `call: merge_pull_request {"repo":"someone/thing","number":7,"when":"green"}`)
+	ask := w.waitEvent(boss, wire.Ask, 3)
+	if ask.Tool != "Merge" || !strings.Contains(ask.Detail, "by itself, once its checks are green") || waits() != 0 {
+		w.t.Errorf("%+v", ask)
+	}
+	answer(ask, true)
+	w.waitEvent(boss, wire.Done, 5) // it ended its turn
+	w.until("the pull request waits", func() bool { return waits() == 1 })
+	if w.merges.Load() != before {
+		w.t.Errorf("merged while the checks run: %v", w.merged.Load())
+	}
+	w.checks.Store("SUCCESS")
+	// Two looks, half a minute apart, after the one that saw them run.
+	for end := time.Now().Add(2 * time.Minute); w.merges.Load() == before && time.Now().Before(end); {
+		time.Sleep(200 * time.Millisecond)
+	}
+	if got := w.merged.Load().(string); !strings.Contains(got, `"sha":"abc"`) {
+		w.t.Fatalf("merged %q%s", got, w.about(boss))
+	}
+	w.waitEvent(boss, wire.Done, 6) // of the turn in which it hears it
+	heard := 0
+	for _, ev := range w.events(boss) {
+		if ev.Kind == wire.User && strings.Contains(ev.Text, "someone/thing#7 was merged, at commit abc") {
+			heard++
+		}
+	}
+	if heard != 1 || w.merges.Load() != before+1 || waits() != 0 {
+		w.t.Errorf("it heard it %d times, merged %d times, and %d wait", heard, w.merges.Load()-before, waits())
 	}
 }
 
