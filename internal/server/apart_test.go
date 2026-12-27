@@ -243,7 +243,7 @@ func TestWhyNoSessionStartsWithoutAFolder(t *testing.T) {
 		return hello(func(h *wire.Hello) { h.Rights = []wire.Folder{f} })
 	}
 	yes := map[string]wire.Rule{"c": rights.Default, "d": rights.Default, "o": rights.Default}
-	for name, on := range map[string]string{"one computer": "this computer", "two computers": "pc"} {
+	for _, on := range []string{"this computer", "pc"} { // first it is the only one, and has no name
 		if on == "pc" {
 			d.join("laptop", "key")
 		}
@@ -273,7 +273,7 @@ func TestWhyNoSessionStartsWithoutAFolder(t *testing.T) {
 			"that, and automatic":     {around(wire.Folder{Direct: true, Who: map[string]wire.Rule{"c": {Use: wire.No}, "d": rights.Default}}), ask{"account": "auto:claude"}, 409, none, true},
 			"the home in the sandbox": {around(wire.Folder{Sandbox: true, Who: yes}), nil, 409, none, true},
 		} {
-			t.Run(name+", "+what, func(t *testing.T) {
+			t.Run(on+", "+what, func(t *testing.T) {
 				var l *link
 				if y.hello != nil {
 					l = d.on(d.pc, *y.hello)
