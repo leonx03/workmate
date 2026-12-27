@@ -1203,6 +1203,106 @@ func TestASessionStaysWithOrWithoutAFolder(t *testing.T) {
 
 func (m *memoryTest) count1(session, kind string) int { n, _ := m.count(session, kind); return n }
 
+// Between the message and the start of the agent it can wait long, here for a person.
+// What is in the place of its folder by then does not count as its own.
+func TestTheFolderIsLookedAtOnceMoreBeforeTheStart(t *testing.T) {
+	for name, link := range links() {
+		t.Run(name, func(t *testing.T) {
+			m, home := apartLive(t, wire.ModeAsk)
+			const id = "aaaaaaaa1111"
+			c := wire.Command{Type: wire.User, Session: id, ID: "1", Account: "c", Place: wire.Direct, Text: "hello", Apart: true}
+			c.Folder, _ = apartAt(id)
+			elsewhere := folder(t, home, "elsewhere")
+			m.do(t.Context(), c)
+			ask := ""
+			m.until("it asks", func() bool {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				for q := range m.asks {
+					ask = q
+				}
+				return ask != ""
+			})
+			if at, err := m.place(t.Context(), c); err != nil || at != c.Folder {
+				t.Errorf("it works in %s: %v", at, err)
+			}
+			if err := os.Remove(c.Folder); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.place(t.Context(), c); err == nil {
+				t.Error("files would come in a folder that is gone")
+			}
+			link(t, elsewhere, c.Folder)
+			if _, err := m.place(t.Context(), c); err == nil {
+				t.Error("files would come where the link leads")
+			}
+			m.answered(id, ask, true, true)
+			m.until("it does not start", func() bool { return m.has(id, wire.Stopped) || m.has(id, wire.Done) })
+			if m.has(id, wire.Done) || m.opt.Agent.Working(id) {
+				t.Error("it started where the link leads")
+			}
+			if list, _ := os.ReadDir(elsewhere); len(list) > 0 {
+				t.Error("something came where the link leads")
+			}
+			os.Remove(c.Folder)
+		})
+	}
+}
+
+// swaps is a server that does something once a file was fetched and written.
+type swaps struct {
+	pretend
+	do func()
+}
+
+type closing1 struct {
+	io.Reader
+	do func()
+}
+
+func (c closing1) Close() error { c.do(); return nil }
+
+func (s *swaps) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := s.pretend.RoundTrip(r)
+	if err == nil && strings.Contains(r.URL.Path, "/files/") {
+		resp.Body = closing1{resp.Body, sync.OnceFunc(s.do)}
+	}
+	return resp, err
+}
+
+// Getting the files of a message takes a while too, and that is the last wait.
+func TestTheFolderIsLookedAtOnceMoreAfterTheFiles(t *testing.T) {
+	for name, link := range links() {
+		t.Run(name, func(t *testing.T) {
+			m, home := apartLive(t, wire.ModeAuto)
+			const id = "aaaaaaaa1111"
+			own, _ := apartAt(id)
+			elsewhere, did := filepath.Join(home, "elsewhere"), false
+			s := &swaps{do: func() {}}
+			if name != "symbolic link" || runtime.GOOS != "windows" { // that skips, which only the test itself may
+				s.do = func() {
+					if err := os.Rename(own, elsewhere); err != nil {
+						t.Error(err)
+						return
+					}
+					link(t, elsewhere, own)
+					did = true
+				}
+			}
+			m.opt.Client = &http.Client{Transport: s}
+			m.sayApart(id, "c", "hello", func(c *wire.Command) { c.Files = []wire.File{{ID: "f1", Name: "x.txt", Size: 2}} })
+			m.until("it ends", func() bool { return m.has(id, wire.Stopped) || m.has(id, wire.Done) })
+			if !did {
+				t.Skip("no link was made")
+			}
+			if _, why := m.count(id, wire.Stopped); m.has(id, wire.Done) || !strings.Contains(why, "is a link") {
+				t.Errorf("it started where the link leads: %q", why)
+			}
+			os.Remove(own)
+		})
+	}
+}
+
 // Under Ask first it asks before it starts, as elsewhere, and says what it is about.
 // While it waits, the switch still counts.
 func TestASessionWithoutAFolderAsksFirst(t *testing.T) {

@@ -501,6 +501,9 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 			if err = ctx.Err(); err == nil {
 				err = may(a.rules(then()), then())
 			}
+			if err == nil && c.Apart { // it can have waited long since that was looked at
+				err = a.ownThere(c.Folder)
+			}
 		}
 		if b != nil {
 			job.Box = b
@@ -680,7 +683,7 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 // linked folder itself if that has no git.
 func (a *App) place(ctx context.Context, c wire.Command) (string, error) {
 	if c.Apart { // whatever git there is around it
-		return c.Folder, nil
+		return c.Folder, a.ownThere(c.Folder) // files that people added come in it next
 	}
 	if a.withRepos(ctx, c) {
 		return a.placeRepos(ctx, c)
