@@ -1044,6 +1044,80 @@ func TestDeletingASessionWithoutAFolder(t *testing.T) {
 	}
 }
 
+// tellsLeft is a server that keeps what it is told about folders that stay.
+type tellsLeft struct {
+	pretend
+	left chan []string
+}
+
+func (h *tellsLeft) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Path == "/api/app/left" {
+		list := []string{}
+		json.NewDecoder(r.Body).Decode(&list)
+		h.left <- list
+	}
+	return h.pretend.RoundTrip(r)
+}
+
+// Where the folder of a deleted session stays, the person hears that, and no more than
+// that: not of the folders of sessions that are there, nor of what is not from Workmate.
+func TestAPersonHearsWhichFoldersStay(t *testing.T) {
+	a, home := apartApp(t, wire.ModeAuto)
+	h := &tellsLeft{left: make(chan []string, 10)}
+	a.opt.Client = &http.Client{Transport: h}
+	a.setLink(Linked)
+	told := func(what string, want ...string) {
+		t.Helper()
+		select {
+		case got := <-h.left:
+			if !slices.Equal(got, want) {
+				t.Errorf("%s: it tells %q, want %q", what, got, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: nothing was told", what)
+		}
+	}
+	a.tellMissing(t.Context(), false)
+	told("at first")
+	forget := func(id string) {
+		a.forget(t.Context(), wire.Command{Type: wire.Forget, Session: id, ID: "f"})
+		a.works.pending.Wait()
+	}
+	in := filepath.Join(home, "workmate-sessions")
+	const full, empty, there = "aaaaaaaa1111", "bbbbbbbb2222", "cccccccc3333"
+	for _, id := range []string{full, empty, there} {
+		apart(t, a, id, "c")
+	}
+	mine := put1(t, filepath.Join(in, "aaaaaaaa", "mine.txt"), "x")
+	put1(t, filepath.Join(in, "cccccccc", "x.txt"), "x")
+	put1(t, filepath.Join(in, "of the person", "x.txt"), "x")
+	put1(t, filepath.Join(in, "somefile"), "x")
+	linked := put1(t, filepath.Join(in, "dddddddd", "x.txt"), "x")
+	a.LinkFolder(filepath.Join(in, "dddddddd"))
+	folder(t, in, "eeeeeeee") // of a start that was cut off
+	put1(t, filepath.Join(in, "ffffffff", "x.txt"), "x")
+	a.works.mu.Lock()
+	a.works.halts = []*halting{{session: "ffffffff4444", folder: filepath.Join(in, "ffffffff"), apart: true, cancel: func() {}}}
+	a.works.mu.Unlock()
+
+	forget(empty)
+	if got := a.leftOwn(); len(got) > 0 {
+		t.Errorf("before anything stays: %q", got)
+	}
+	forget(full)
+	told("one stays", filepath.Join(in, "aaaaaaaa"))
+	if _, err := os.Stat(filepath.FromSlash(mine)); err != nil {
+		t.Errorf("work is gone: %v", err)
+	}
+	a.tellMissing(t.Context(), false)
+	os.RemoveAll(filepath.Join(in, "aaaaaaaa"))
+	a.tellMissing(t.Context(), false)
+	told("a person cleared it away")
+	if _, err := os.Stat(filepath.FromSlash(linked)); err != nil {
+		t.Error(err)
+	}
+}
+
 // ---- With an agent that works ----
 
 // apartLive is that with a stand-in for the agent, and without a port.

@@ -161,7 +161,7 @@ The history of the setup keeps the choice too, and Put back puts it back. A line
 
 ### Sessions without a folder
 
-A session can also work directly on a computer without a linked folder, for work that belongs to the computer and not to a project. This is being built in three parts ([#133](https://github.com/leonx03/workmate/issues/133)): the app knows the switch and the rights, and nothing starts such a session or shows the switch yet.
+A session can also work directly on a computer without a linked folder, for work that belongs to the computer and not to a project. This is being built in three parts ([#133](https://github.com/leonx03/workmate/issues/133)): the app knows the switch and the rights, and the server starts such a session, but the page does not offer one or show the switch yet.
 
 - **Off, until a person chooses accounts.** That is so for every computer, also a new one. An empty list is off. An account that comes later is not in it.
 - **Only in the window of that computer.** It is no change of the setup like the others, so no agent can propose it, and no phone and no server can carry it. While a session uses the desktop, the window does not take it either. The server hears which accounts may, and where the folders of these sessions are.
@@ -172,18 +172,26 @@ It is in `apart` of the configuration of the app and of its history. An older ap
 
 **Where it works.** Each has a new, empty folder of its own: `workmate-sessions` in your home folder, and in it the first 8 characters of the name of the session. The app makes that name itself and refuses a message with any other folder, a link in its place, a folder with something in it already, a role, a branch or the sandbox. It never works in the home folder itself, because then all your files would count as its own. A session never changes between with and without a linked folder. If its folder is gone, it says so and does not get a new one.
 
+**Who starts one.** Only a person: from the Workmate window of a linked computer, or from a device that may approve. A browser on a computer with agents may not, because an agent could be using it. That goes for each thing that gives its agent work: starting, a message, going on and summarising.
+
+- The request says so with `apart`, and names no folder, role or sandbox. The server makes the name of the folder from what the computer tells and the name of the session, and marks the session. That mark is in its first step, goes along with each message, and never changes.
+- **Only a chosen account.** The server refuses another one. Automatic only chooses among those that may, also if another one has more left. If a linked folder around it refuses an account, or only allows the sandbox, that counts here too.
+- **It says what is wrong**: that the computer is not reachable, that Workmate has to be updated there first, or that a person has to switch it on there, and where. The app looks at all of this once more by itself, so the server cannot let anybody in.
+- **No session starts or reaches one.** A coordinator or manager cannot start work in its folder, and does not see, read, write to, stop or archive it, also not with the home folder linked.
+- An app from before this never gets a message of such a session, because it would take it for one in a linked folder. The message waits until that app is updated.
+
 **What it may do.** The app makes the rights of that folder anew each time it judges something, and they are nowhere to set or to see as those of a folder:
 
 - An account that was not chosen may do nothing, also if a linked folder around it says yes.
 - For all else it goes as in a linked folder without rules of its own: by [the setting of the computer](#how-agents-work-on-a-computer). Until a person confirmed that setting, everything asks. A yes can count once or for the session. **Always** is not possible: there is no folder to keep it with.
 - If a linked folder lies around it, such as the home folder, its rules count too: never, ask first, only the sandbox, and staying away from GitHub. What you approved for good there does not count here. That goes by [every name](#reading) of those folders: if its folder is, by another name, also in a linked folder with stricter rules, no session works there.
 - Outside its folder it goes by the same rules as each session directly on the computer: a linked folder that is never for its account gets a no, one that asks gets a question, and [sign-ins and keys](#reading) stay closed. Its agent hears at its start of all those closed places, and not only of what is in its own folder. Two of them hold [files of its own](#reading): the folder of Workmate and that of its account. Of those two it hears only the files right in them, such as a sign-in, and all else there goes by the app, which refuses what is not its own. Only Claude Code takes such a list; for Codex the app decides.
-- It has no shared files, no coordinator or manager, and no repositories, and it cannot propose a change of the setup or a note, or put work back. It gets the [notes](#instructions-skills-and-memory) that count everywhere, and none of a folder. Another computer and the desktop go as for other direct sessions.
+- It has no shared files, no coordinator or manager, and no repositories, and it cannot propose a change of the setup or a note, or put work back. You can add files to a message. It gets the [notes](#instructions-skills-and-memory) that count everywhere, and none of a folder. Another computer and the desktop go as for other direct sessions.
 - Another session cannot start in its folder by any name, unless you linked that yourself, and deleting something in it asks.
 
 **What stops it.** Switching it off, taking its account out, or going to only the sandbox stops it at once, also in the middle of a turn. Its next message says why, until it may again.
 
-**Deleting it** takes its folder away if that is empty. With something in it, it stays. Git around its folder is never touched, and git that it makes in there gets no [copy](#a-copy-for-each-session).
+**Deleting it** takes its folder away if that is empty. With something in it, it stays, and the app tells the server where that is (`left` of a computer): each folder there with something in it whose session is gone. It looks again each minute, so a folder that you clear away is no longer told. Git around its folder is never touched, and git that it makes in there gets no [copy](#a-copy-for-each-session).
 
 **What is a wall here, and what is not.** That nobody but a person at that computer can switch it on, that an account that was not chosen gets nothing, and in which folder it starts: the app holds those, whatever a model says. That it stays out of a folder that is closed to its account is **not a wall**. The reading and writing tools of the agent refuse it, and so does a command that names the folder. A command that hides the path, or a program that opens files by itself, gets past that, as for [each session directly on the computer](#reading). Such a session is only more likely to work outside its own folder. So choose only accounts that you would trust with the whole computer.
 
