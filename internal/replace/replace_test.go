@@ -125,6 +125,10 @@ func linked(dir string) string {
 		return ""
 	}
 	b, _ := os.ReadFile(filepath.Join(dir, "run"))
+	for n := 0; len(b) == 0 && n < 20; n++ { // just when the app writes it anew
+		time.Sleep(time.Millisecond)
+		b, _ = os.ReadFile(filepath.Join(dir, "run"))
+	}
 	return string(b)
 }
 
@@ -424,8 +428,11 @@ func (p *place) check(role, outcome string) {
 	if f := p.server(); f.Phase == wire.UpdateReady || f.Phase == wire.UpdateGathering {
 		p.t.Errorf("the sessions are still held: %+v", f)
 	}
-	if is(p.set, "before") || is(p.app+newExt, "") || is(p.app+oldExt, "") != (role == "new") {
-		p.t.Errorf("something is left, or the old app is not kept")
+	if is(p.set, "before") || is(p.app+newExt, "") || is(p.app+oldExt, "") {
+		p.t.Errorf("something is left")
+	}
+	if role == "new" && !is(p.app+keptExt, "") {
+		p.t.Errorf("the old app is not kept")
 	}
 	if b, _ := filepath.Glob(filepath.Join(p.set, ".new-*")); len(b) > 0 {
 		p.t.Errorf("left: %q", b)
@@ -451,7 +458,7 @@ func TestReplacesAppAndServer(t *testing.T) {
 	if s := p.state(); s.App != partNew || s.Server != partNew || s.OldApp != "old" || s.NewApp != "new" || s.OldServer != "old" || s.NewServer != "newer" {
 		t.Errorf("%+v", s)
 	}
-	if roleOf(p.app+oldExt) != "old" || p.has("config.json") != `{"name":"mine","home":"server"}` {
+	if roleOf(p.app+keptExt) != "old" || p.has("config.json") != `{"name":"mine","home":"server"}` {
 		t.Error("the old app or the settings are not there")
 	}
 	// Once more with the same app: only the server is replaced then.
@@ -556,7 +563,7 @@ func (p *place) cut(point int, role string) {
 			end(list[0])
 			time.Sleep(20 * time.Millisecond)
 		}
-		if err := patient(5*time.Second, func() error { return os.Rename(p.app+oldExt, p.app) }); err != nil {
+		if err := patient(5*time.Second, func() error { return os.Rename(p.app+keptExt, p.app) }); err != nil {
 			p.t.Fatal(err)
 		}
 		p.open()
@@ -738,5 +745,100 @@ func TestWords(t *testing.T) {
 		if got, err := words(in); !slices.Equal(got, want) || (err == nil) != (want != nil) {
 			t.Errorf("%q: %q %v", in, got, err)
 		}
+	}
+}
+
+// handed gives the program to a person who keeps versions beside each other, and
+// goes on from an update that worked: "old" is kept, and "new" is in use.
+func handed(t *testing.T) *place {
+	t.Helper()
+	p := newPlace(t, "new")
+	p.open()
+	p.update(exitDone, p.appArgs()...)
+	p.check("new", outcomeNew)
+	return p
+}
+
+// A person who wants the earlier version back gives the one that was kept.
+func TestGoesBackByHand(t *testing.T) {
+	t.Parallel()
+	p := handed(t)
+	kept := p.app + keptExt
+	back := []string{"-app", p.app, "-new", kept}
+	// It does not go through at first. What was kept is still there each time.
+	for name, begin := range map[string]func() (args []string, code int){
+		"the app is away": func() ([]string, int) {
+			f := p.server()
+			f.Silent = true
+			f.write(p.at)
+			return back, exitCannot
+		},
+		"called off": func() ([]string, int) {
+			os.WriteFile(filepath.Join(p.at, "choose"), nil, 0o600)
+			return back, exitOff
+		},
+		"another one fails": func() ([]string, int) {
+			ends := filepath.Join(p.dir, "a build", "ends.exe")
+			stand(t, ends, "ends")
+			return []string{"-app", p.app, "-new", ends}, exitBack
+		},
+	} {
+		args, want := begin()
+		c := p.command(nil, args...)
+		c.Stdin = strings.NewReader("c\n")
+		if out, err := c.CombinedOutput(); code(err) != want {
+			t.Errorf("%s: %v\n%s", name, err, out)
+		}
+		if a, b := roleOf(p.app), roleOf(kept); a != "new" || b != "old" {
+			t.Fatalf("%s: %q is in use and %q is kept", name, a, b)
+		}
+		os.Remove(filepath.Join(p.at, "choose"))
+		f := p.server()
+		f.Silent, f.Phase = false, ""
+		f.write(p.at)
+		p.soon("the app is linked", func() bool { return strings.HasPrefix(linked(p.at), "new-") })
+	}
+	for _, x := range [][2]string{{"old", "new"}, {"new", "old"}} { // and forward again
+		p.update(exitDone, back...)
+		p.check(x[0], outcomeNew)
+		if got := roleOf(kept); got != x[1] {
+			t.Errorf("%q is kept, want %q", got, x[1])
+		}
+	}
+}
+
+// Any name beside the app can be the new version. It is only read.
+func TestTheNewVersionBesideTheApp(t *testing.T) {
+	t.Parallel()
+	for _, ext := range []string{".new", ".old", keptExt} {
+		p := newPlace(t, "new")
+		p.open()
+		beside := p.app + ext
+		stand(t, beside, "new")
+		p.update(exitDone, "-app", p.app, "-new", beside)
+		p.check("new", outcomeNew)
+		if want := map[bool]string{true: "old", false: "new"}[ext == keptExt]; roleOf(beside) != want {
+			t.Errorf("%s is %q now", ext, roleOf(beside))
+		}
+	}
+}
+
+// Its own files beside the app are no version, and no file is copied over itself.
+func TestItsOwnFilesAreNoVersion(t *testing.T) {
+	t.Parallel()
+	p := newPlace(t, "new")
+	p.open()
+	for _, ext := range []string{newExt, oldExt} {
+		stand(t, p.app+ext, "new")
+		if out := p.update(exitCannot, "-app", p.app, "-new", p.app+ext); !strings.Contains(out, "of this program itself") {
+			t.Error(out)
+		}
+		if roleOf(p.app+ext) != "new" || roleOf(p.app) != "old" {
+			t.Errorf("%s: %q, and the app is %q", ext, roleOf(p.app+ext), roleOf(p.app))
+		}
+		os.Remove(p.app + ext)
+	}
+	if _, err := copyFile(p.fresh, p.fresh, 0o700); err == nil || roleOf(p.fresh) != "new" {
+		t.Errorf("%v, and it is %q", err, roleOf(p.fresh))
 	}
 }

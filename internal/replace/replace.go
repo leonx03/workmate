@@ -241,6 +241,11 @@ func parse(args []string, out io.Writer) (o options, err error) {
 			*p = real // what stands there is replaced, and not a link to it
 		}
 	}
+	for _, ext := range []string{newExt, oldExt} { // before anything is tidied
+		if o.app != "" && sameFile(o.fresh, o.app+ext) {
+			return o, fmt.Errorf("%s is a file of this program itself; give the new version another name", o.fresh)
+		}
+	}
 	if runtime.GOOS != "windows" && runtime.GOOS != "linux" {
 		return o, errors.New("this works on Windows and Linux only")
 	}
@@ -577,6 +582,10 @@ func (r *runner) do(ctx context.Context) int {
 	switch r.st.Step {
 	case stepServer, stepApp, stepBack:
 		return r.repair()
+	case stepOver:
+		if _, err := os.Stat(r.st.Place + oldExt); r.st.Place != "" && err == nil {
+			r.tidy() // it was cut off just before that
+		}
 	}
 	r.st = state{Began: time.Now().UnixMilli(), Step: stepWait, Alone: r.alone()}
 	if err := r.begin(ctx); err != nil {
@@ -660,7 +669,6 @@ func (r *runner) begin(ctx context.Context) error {
 		return r.save()
 	}
 	r.st.Place = r.o.app
-	// First, so that the version from before this one stays beside it.
 	if now, err := sumOf(r.o.app); err != nil {
 		return fmt.Errorf("the app is not there: %w", err)
 	} else if fresh, err := sumOf(r.o.fresh); err == nil && fresh == now {

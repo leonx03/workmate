@@ -92,9 +92,13 @@ const (
 //   - server: all conversations, of an app that is its own server.
 var settings = []string{"config.json", "vpn.conf"}
 
+// Beside the app are two files of this program, as long as an update goes on: the new
+// version, and a copy of the old one. The version from before the last update that
+// worked stays there for a person, who can give it as the new one.
 const (
-	newExt = ".new"
-	oldExt = ".before"
+	newExt  = ".update-new"
+	oldExt  = ".update-old"
+	keptExt = ".before"
 )
 
 func (r *runner) file() string { return filepath.Join(r.dir, "replace.json") }
@@ -173,11 +177,11 @@ func sumOf(path string) (string, error) {
 }
 
 // lay puts the new app and a copy of the old one beside the place of the app. From
-// there each comes in place in one step, which needs no room on the disk.
+// there each comes in place in one step, which needs no room on the disk. The version
+// that was kept is not touched: the new one can be exactly that.
 func (r *runner) lay(fresh string) (err error) {
 	defer func() {
 		if err != nil {
-			os.Remove(r.st.Place + oldExt)
 			r.tidy()
 		}
 	}()
@@ -199,8 +203,20 @@ func (r *runner) lay(fresh string) (err error) {
 // room is where a copy is written to; a test makes it a disk that is full.
 var room = func(f *os.File) io.Writer { return f }
 
+func sameFile(a, b string) bool {
+	x, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	y, err := os.Stat(b)
+	return err == nil && os.SameFile(x, y)
+}
+
 // copyFile gives the hash of what is on disk after it.
 func copyFile(to, from string, mode os.FileMode) (string, error) {
+	if sameFile(to, from) { // it would be emptied before it is read
+		return "", fmt.Errorf("%s would be copied over itself", from)
+	}
 	in, err := os.Open(from)
 	if err != nil {
 		return "", err
@@ -276,13 +292,18 @@ func (r *runner) isNew() bool {
 	return err == nil && sum == r.st.NewSum
 }
 
-// tidy takes away what only this start needed. The old app stays beside a new one,
-// so that a person can still take it.
+// tidy takes away what only this start needed. Only once the new app works, the old
+// one takes the place of the version that was kept before.
 func (r *runner) tidy() {
 	if r.st.Place != "" {
 		os.Remove(r.st.Place + newExt)
-		if r.st.OldSum != "" && r.st.App != partNew { // else it is not of this start
-			os.Remove(r.st.Place + oldExt)
+		old := r.st.Place + oldExt
+		if sum, err := sumOf(old); err == nil && r.st.App == partNew && sum == r.st.OldSum {
+			if err := patient(r.t.InUse, func() error { return os.Rename(old, r.st.Place+keptExt) }); err != nil {
+				r.say("The version from before this one stays in %s: %v", old, err)
+			}
+		} else {
+			os.Remove(old)
 		}
 	}
 	for _, name := range settings {

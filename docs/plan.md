@@ -1238,7 +1238,7 @@ The app from before this version cannot do this, so that one is replaced once wi
 
 - **The app, the server or both.** What is left out is neither replaced nor put back. For the server it carries out the commands that the person gave, so it knows nothing of Docker. No command comes from the page or the server.
 - **It works when** the new server answers and the app links to it within 2 minutes, and when the new app links and stays for 5 seconds. A new app that ends or does not link in that time does not work.
-- **Never without an app.** The new one and a copy of the old one are laid beside its place before anything is touched, so a full disk shows then. Each comes in place in one step of the file system.
+- **Never without an app.** The new one and a copy of the old one are laid beside its place before anything is touched, so a full disk shows then. Each comes in place in one step of the file system. Once the new one works, the old one is kept beside it as `.before`, and a person can give that file as the new version. Until then what was kept earlier is only read, so an update that is called off or fails takes nothing away.
 - **Cut off at any moment**, it goes on after a next start: each step is in `replace.json` in the settings before it is done. That file also says afterwards how it went. No command and no output of one is in it. Only one runs at a time.
 - **Without a person** it goes on too, with `-apart` also without its window. What takes long is then for the page: it never says to wait on in the name of a person.
 - **Never from a session.** It refuses that, and a command that names it asks a person, also where commands [go on by themselves](#who-goes-on-by-themselves).

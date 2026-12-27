@@ -89,7 +89,8 @@ Do this in a window of your own on the computer with the app, never from a sessi
 5. **Wait.** It says what it waits for. If something takes very long, it asks you to choose. With `-apart` it goes on without the window, and you choose on the page of Workmate.
 6. **Look how it went**: in the window, or in `replace.json` in the settings, `%AppData%\workmate` on Windows and `~/.config/workmate` on Linux. `outcome` is `replaced`, `back` (the old version is there again, and `why` says the reason), `server` (only the server is new) or `nothing`.
 
-Was it cut off, for example because the power failed? Start it again with the same words. It first repairs what was half done. The old app stays beside the new one as `workmate.exe.before` or `workmate.before`, until the next update.
+Was it cut off, for example because the power failed? Start it again with the same words. It first repairs what was half done. 
+The old app stays beside the new one as `workmate.exe.before` or `workmate.before`, until the next update that works. To go back to it by hand, close nothing and do the same with that file as the new app: `-new C:\Workmate\workmate.exe.before`. The version that you leave is then the one that is kept.
 
 Your conversations are never put back to an older state. Only the settings of the app are, and only if the new app never linked.
 
