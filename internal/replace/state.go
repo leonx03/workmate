@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -78,10 +79,12 @@ const (
 	partOld   = "old"
 )
 
-// settings are the files in the settings folder that go back with the old app, and
-// only if the new one never linked. The others hold work or tell what is so now, and
-// an older copy of those would take something away or bring it back:
+// settings are the files in the settings folder that go back with the old app. They do
+// so only if the new one never linked, and only if surely no right was taken away since;
+// see sameRights. The others hold work or tell what is so now, and an older copy of those
+// would take something away or bring it back:
 //
+//   - vpn.conf: the way out of the sandboxes. If it changed, a person did that.
 //   - outbox.jsonl: steps of sessions that the server does not have yet.
 //   - work.json: what each session has open. An answer is taken off it when it is
 //     used, so an older one would let a yes count twice. It would also lose copies,
@@ -91,7 +94,30 @@ const (
 //     wrote for a change by a person.
 //   - setup.jsonl: the history of the rights, which only grows.
 //   - server: all conversations, of an app that is its own server.
-var settings = []string{"config.json", "vpn.conf"}
+var settings = []string{"config.json"}
+
+// noRight are the settings in config.json that surely give nobody a right: what the
+// computer is called, and which image of the sandbox was there last. All others can be
+// one that a person took away while the new app was there: use from sessions, the
+// desktop, how agents work, the accounts and what their models see, the folders, the
+// VPN, the server. One that this version does not know counts as such too.
+var noRight = []string{"name", "made"}
+
+func readSettings(b []byte) (x map[string]any, ok bool) {
+	return x, json.Unmarshal(b, &x) == nil && x != nil
+}
+
+// sameRights reports whether it is sure that nothing but those differs. The history of
+// the rights is not enough for that: not each switch is in there.
+func sameRights(kept, now []byte) bool {
+	a, ok := readSettings(kept)
+	b, sure := readSettings(now)
+	for _, name := range noRight {
+		delete(a, name)
+		delete(b, name)
+	}
+	return ok && sure && reflect.DeepEqual(a, b)
+}
 
 // Beside the app are two files of this program, as long as an update goes on: the new
 // version, and a copy of the old one. The version from before the last update that
@@ -218,6 +244,11 @@ func (r *runner) lay(fresh string) (err error) {
 // room is where a copy is written to; a test makes it a disk that is full.
 var room = func(f *os.File) io.Writer { return f }
 
+func is(dir, name string) bool {
+	_, err := os.Stat(filepath.Join(dir, name))
+	return err == nil
+}
+
 func sameFile(a, b string) bool {
 	x, err := os.Stat(a)
 	if err != nil {
@@ -321,6 +352,12 @@ func (r *runner) tidy() {
 			os.Remove(old)
 		}
 	}
+	if b, err := os.ReadFile(filepath.Join(r.dir, "config.json")); err == nil && is(r.before(), "config.json") {
+		if _, ok := readSettings(b); !ok {
+			r.say("The settings cannot be read any more. Those of the old app are in %s.", r.before())
+			return
+		}
+	}
 	for _, name := range settings {
 		os.Remove(filepath.Join(r.before(), name)) // there is a key in it
 	}
@@ -401,8 +438,8 @@ func (r *runner) oldApp() error {
 
 // judge writes down whether the settings may go back, and how the new app left them.
 // If in doubt they stay: an older version can open them, and drops what it does not
-// know. They also stay if a person changed the rights meanwhile, or what was taken
-// away would be given again.
+// know. They also stay if a person can have changed a right meanwhile, or what was
+// taken away would be given again.
 func (r *runner) judge() {
 	if r.st.Judged {
 		return
@@ -411,12 +448,18 @@ func (r *runner) judge() {
 	if len(r.st.Kept) == 0 || r.history() != r.st.History || !r.neverLinked() {
 		return
 	}
-	r.st.Failed = map[string]string{}
+	failed := map[string]string{}
 	for name := range r.st.Kept {
-		if sum, err := sumOf(filepath.Join(r.dir, name)); err == nil {
-			r.st.Failed[name] = sum
+		kept, err := os.ReadFile(filepath.Join(r.before(), name))
+		now, err2 := os.ReadFile(filepath.Join(r.dir, name))
+		if err != nil || err2 != nil || !sameRights(kept, now) {
+			r.say("The settings differ in more than a name, so they stay as they are now.")
+			return
 		}
+		sum := sha256.Sum256(now)
+		failed[name] = hex.EncodeToString(sum[:])
 	}
+	r.st.Failed = failed
 	if r.save() != nil {
 		r.st.Failed = nil // else a next start could put them over newer ones
 	}

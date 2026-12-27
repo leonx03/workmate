@@ -92,7 +92,7 @@ Do this in a window of your own on the computer with the app, never from a sessi
 Was it cut off, for example because the power failed? Start it again with the same words. It first repairs what was half done. 
 The old app stays beside the new one as `workmate.exe.before` or `workmate.before`, until the next update that works. To go back to it by hand, close nothing and do the same with that file as the new app: `-new C:\Workmate\workmate.exe.before`. The version that you leave is then the one that is kept.
 
-Your conversations are never put back to an older state. Only the settings of the app are, and only if the new app never linked.
+Your conversations are never put back to an older state. The settings of the app only are if the new app never linked, and if nothing in them changed that could be a right: what you switched off meanwhile stays off.
 
 ## Test it
 

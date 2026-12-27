@@ -234,10 +234,9 @@ func parse(args []string, out io.Writer) (o options, err error) {
 	var cfg struct{ Name string }
 	if b, err := os.ReadFile(filepath.Join(o.settings, "config.json")); err != nil {
 		return o, fmt.Errorf("no app has its settings there: %w", err)
-	} else if json.Unmarshal(b, &cfg) != nil || cfg.Name == "" {
-		return o, errors.New("the settings of the app do not say what this computer is called")
+	} else if json.Unmarshal(b, &cfg) == nil {
+		o.name = cfg.Name // else whose says so; what was cut off can still be repaired
 	}
-	o.name = cfg.Name
 	for _, p := range []*string{&o.app, &o.fresh} {
 		if *p == "" {
 			continue
@@ -716,6 +715,9 @@ func (r *runner) begin(ctx context.Context) error {
 // settings of its app: another one can be on the same server, with sessions and an
 // update of its own. Only where no app is replaced a person can name another one.
 func (r *runner) whose(x server.UpdateState) error {
+	if r.o.name == "" {
+		return errors.New("the settings of the app do not say what this computer is called")
+	}
 	var all []server.UpdateApp
 	for _, a := range x.Apps {
 		if want := cmp.Or(r.o.computer, r.o.name); a.Name == want || a.ID != "" && a.ID == want {

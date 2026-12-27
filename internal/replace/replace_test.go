@@ -7,15 +7,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/leonx03/workmate/internal/app"
 	"github.com/leonx03/workmate/internal/server"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -120,11 +123,6 @@ func (f *fake) read(dir string) {
 func (f fake) write(dir string) {
 	b, _ := json.Marshal(f)
 	os.WriteFile(filepath.Join(dir, "server.json"), b, 0o600)
-}
-
-func is(dir, name string) bool {
-	_, err := os.Stat(filepath.Join(dir, name))
-	return err == nil
 }
 
 // linked gives the run of the app that is there now.
@@ -261,7 +259,7 @@ func standIn(role string) int {
 	os.Remove(filepath.Join(far, "quit"))
 	if role != "old" && role != "new" {
 		// It wrote something before it failed: its settings, and what sessions did.
-		os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"name":"pc","home":"server","made":"changed"}`), 0o600)
+		os.WriteFile(filepath.Join(dir, "config.json"), []byte(strings.Replace(mySettings, "mine", "changed", 1)), 0o600)
 		for _, name := range newer {
 			f, err := os.OpenFile(filepath.Join(dir, name), os.O_APPEND|os.O_WRONLY, 0o600)
 			if err != nil {
@@ -282,6 +280,9 @@ func standIn(role string) int {
 		return 1
 	case "mute":
 		links = false
+	case "far", "desk": // a person switches that off in its window, and nothing is in the history
+		links = false
+		os.WriteFile(filepath.Join(dir, "config.json"), []byte(strings.Replace(mySettings, `"`+role+`":true,`, "", 1)), 0o600)
 	case "flash": // it links, and does not stay
 		time.AfterFunc(2*quick.Look, func() { os.Exit(1) })
 	}
@@ -304,6 +305,9 @@ func standIn(role string) int {
 	}
 	return 0
 }
+
+// mySettings are those of the old app. What a person switches off is not in the file any more.
+const mySettings = `{"name":"pc","home":"server","far":true,"desk":true,"made":"mine"}`
 
 // newer are the files that never go back.
 var newer = []string{"work.json", "outbox.jsonl", "servers.json", "files.json", filepath.Join("server", "sessions", "a.jsonl")}
@@ -333,7 +337,7 @@ func newPlace(t *testing.T, fresh string) *place {
 	p.app, p.fresh = filepath.Join(dir, "my apps", "work mate.exe"), filepath.Join(dir, "a build", "work mate.exe")
 	stand(t, p.app, "old")
 	stand(t, p.fresh, fresh)
-	p.put("config.json", `{"name":"pc","home":"server","made":"mine"}`)
+	p.put("config.json", mySettings)
 	p.put("vpn.conf", "a key")
 	p.put("setup.jsonl", "{}\n")
 	for _, name := range newer {
@@ -490,7 +494,7 @@ func TestReplacesAppAndServer(t *testing.T) {
 	if s := p.state(); s.App != partNew || s.Server != partNew || s.OldApp != "old" || s.NewApp != "new" || s.OldServer != "old" || s.NewServer != "newer" {
 		t.Errorf("%+v", s)
 	}
-	if roleOf(p.app+keptExt) != "old" || p.has("config.json") != `{"name":"pc","home":"server","made":"mine"}` {
+	if roleOf(p.app+keptExt) != "old" || p.has("config.json") != mySettings {
 		t.Error("the old app or the settings are not there")
 	}
 	// Once more with the same app: only the server is replaced then.
@@ -518,7 +522,7 @@ func TestReplacesOnlyTheServer(t *testing.T) {
 }
 
 func TestGoesBackToTheOldApp(t *testing.T) {
-	for role, back := range map[string]bool{"ends": true, "mute": true, "rights": false, "flash": false} {
+	for role, back := range map[string]bool{"ends": true, "mute": true, "rights": false, "flash": false, "far": false, "desk": false} {
 		t.Run(role, func(t *testing.T) {
 			t.Parallel()
 			p := newPlace(t, role)
@@ -526,8 +530,8 @@ func TestGoesBackToTheOldApp(t *testing.T) {
 			p.update(exitBack, append(p.appArgs(), p.serverArgs("newer")...)...)
 			p.check("old", outcomeBack)
 			p.keeps()
-			if got := strings.Contains(p.has("config.json"), "mine"); got != back {
-				t.Errorf("the settings went back: %v, want %v", got, back)
+			if got := p.has("config.json") == mySettings; got != back {
+				t.Errorf("the settings went back: %v, want %v: %s", got, back, p.has("config.json"))
 			}
 			if s := p.state(); s.Why == "" || s.NewApp == "old" || p.server().Version != "old" {
 				t.Errorf("%+v", s)
@@ -618,14 +622,14 @@ func TestSettingsOnlyGoBackAtOnce(t *testing.T) {
 	if err := r.keepSettings(); err != nil {
 		t.Fatal(err)
 	}
-	p.put("config.json", "of the new one")
+	p.put("config.json", strings.Replace(mySettings, "mine", "changed", 1))
 	r.judge()
 	p.put("config.json", "of the old one, later")
 	r.settingsBack()
 	if got := p.has("config.json"); got != "of the old one, later" {
 		t.Errorf("%q", got)
 	}
-	p.put("config.json", "of the new one")
+	p.put("config.json", strings.Replace(mySettings, "mine", "changed", 1))
 	r.settingsBack()
 	if got := p.has("config.json"); !strings.Contains(got, "mine") {
 		t.Errorf("%q", got)
@@ -995,5 +999,72 @@ func TestOnlyItsOwnUpdateCounts(t *testing.T) {
 	}
 	if r.letGo(); !slices.Contains(asked, "cancel") {
 		t.Errorf("asked %q", asked)
+	}
+}
+
+// Each setting of the app can be a right that a person took away meanwhile, so only
+// what surely gives none may differ. A new setting has to be thought of: it stays.
+func TestARightThatWasTakenAwayStaysAway(t *testing.T) {
+	t.Parallel()
+	p := newPlace(t, "ends")
+	was := map[string]any{"later": map[string]any{"x": 1}}
+	config := reflect.TypeFor[app.Config]()
+	for i := range config.NumField() {
+		name, _, _ := strings.Cut(config.Field(i).Tag.Get("json"), ",")
+		was[name] = "was"
+	}
+	if len(was) < 18 {
+		t.Fatalf("%d settings", len(was))
+	}
+	text := func(change func(map[string]any)) string {
+		now := maps.Clone(was)
+		change(now)
+		b, _ := json.Marshal(now)
+		return string(b)
+	}
+	goesBack := func(now string) bool {
+		t.Helper()
+		r := &runner{t: quick, dir: p.set, out: io.Discard, st: state{Place: p.app, Computer: "pc"}}
+		r.ask = func(_ context.Context, out io.Writer, _ ...string) int {
+			json.NewEncoder(out).Encode(server.UpdateState{Phase: wire.UpdateReady, Server: "x", Computer: "pc"})
+			return 0
+		}
+		r.o.reach = []string{"x"}
+		kept := text(func(map[string]any) {})
+		p.put("config.json", kept)
+		p.put("vpn.conf", "the old way out")
+		if err := r.keepSettings(); err != nil {
+			t.Fatal(err)
+		}
+		p.put("config.json", now)
+		p.put("vpn.conf", "the new way out")
+		r.judge()
+		r.settingsBack()
+		if p.has("vpn.conf") != "the new way out" {
+			t.Error("the VPN went back")
+		}
+		got := p.has("config.json")
+		if got != kept && got != now {
+			t.Errorf("neither the old nor the new settings: %s", got)
+		}
+		return got == kept
+	}
+	for name := range was {
+		for how, now := range map[string]string{"gone": text(func(m map[string]any) { delete(m, name) }), "other": text(func(m map[string]any) { m[name] = "now" })} {
+			if got := goesBack(now); got != (name == "made" || name == "name") {
+				t.Errorf("%s is %s: the settings go back: %v", name, how, got)
+			}
+		}
+	}
+	for _, now := range []string{text(func(m map[string]any) { m["new"] = true }), "", "{", "null", "[]"} {
+		if goesBack(now) {
+			t.Errorf("%q goes back", now)
+		}
+		// The old app may not be able to open these, so what it had is not thrown away.
+		r := &runner{t: quick, dir: p.set, out: io.Discard}
+		r.tidy()
+		if _, ok := readSettings([]byte(now)); is(r.before(), "config.json") == ok {
+			t.Errorf("%q: the copy is there: %v", now, !ok)
+		}
 	}
 }
