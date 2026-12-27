@@ -1002,6 +1002,27 @@ func TestAPartWithAQuestionThatIsKept(t *testing.T) {
 	check("answered", []int64{1, 2, 3, 4, 7}, []int64{4, 5, 6, 7, 8})
 }
 
+// What a subagent left out, because nobody answered, is with the session too, until
+// the app says that a person approved it after all.
+func TestAPartWithAQuestionThatNobodyAnswered(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Parent: "lead", Asker: "Lead"}, "hi", "me") // 1 and 2
+	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}, tool("a", "Agent", "First"),                    // 3, 4
+		of("a", wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash", Text: "one"})) // 5
+	s.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: "q", Nobody: true}) // 6
+	s.Append(id, wire.Event{Kind: wire.Text, Text: "I go on"})            // 7
+	for range 2 {
+		own, _, _, _ := s.Part(id, "", 0, 60)
+		its, _, _, _ := s.Part(id, "a", 0, 60)
+		is(t, []any{numbers(own), numbers(its)}, []any{[]int64{1, 2, 3, 4, 5, 6, 7}, []int64{4, 5, 6}})
+		s = open(t, dir)
+	}
+	s.Append(id, wire.Event{Kind: wire.Answer, ID: "q", OK: true, By: "window", Src: "run", N: 1}) // 8
+	own, _, _, _ := s.Part(id, "", 0, 60)
+	is(t, numbers(own), []int64{1, 2, 3, 4, 7, 8})
+}
+
 // land is the step about a pull request that waits, or how that ended.
 func land(id, state string, more ...string) wire.Event {
 	return wire.Event{Kind: wire.Landing, Landing: &wire.Land{ID: id, Repo: "a/b", Number: 1, Commit: "c1", Base: "main", Since: 5, State: state, Why: strings.Join(more, "")}}

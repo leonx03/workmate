@@ -19,7 +19,8 @@ type LeftOut struct {
 	At   int64
 	Own  bool // it was with an own model, so what it is about stays private
 
-	same string // equal for the same tool with the same text
+	asked int64  // the step with the question
+	same  string // equal for the same tool with the same text
 }
 
 // place is one of a step.

@@ -362,7 +362,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 				s.pending = append(s.pending, ev)
 			}
 			if ev.Nobody && !ev.OK {
-				s.left = append(s.left, LeftOut{Own: s.sum.Own, ID: ev.ID, Step: stepOf(ask), Seq: ev.Seq, At: ev.At, same: sameStep(ask)})
+				s.left = append(s.left, LeftOut{Own: s.sum.Own, ID: ev.ID, Step: stepOf(ask), Seq: ev.Seq, At: ev.At, asked: ask.Seq, same: sameStep(ask)})
 			} else if !ev.Unanswered() {
 				s.anew = ev.Seq
 			}
@@ -1024,8 +1024,8 @@ func (s *session) parted(ev wire.Event) {
 
 // Part returns the last steps before a number, at most limit, of one subagent or
 // without one of the session itself. A question of a subagent that is still open
-// is with both, because a person answers it in the session. The step that began a
-// subagent always comes with its newest ones. Since first all were looked at, and
+// is with both, because a person answers it in the session, and so is one that nobody
+// answered. The step that began a subagent always comes with its newest ones. Since first all were looked at, and
 // last is the newest step of the whole session.
 func (s *Store) Part(id, of string, before int64, limit int) (evs []wire.Event, first, last int64, err error) {
 	ses, err := s.get(id)
@@ -1059,6 +1059,9 @@ func (s *Store) Part(id, of string, before int64, limit int) (evs []wire.Event, 
 		asked := map[int64]bool{}
 		for _, ask := range ses.asks {
 			asked[ask.Seq] = true
+		}
+		for _, x := range ses.left {
+			asked[x.asked], asked[x.Seq] = true, true
 		}
 		inner := ses.parts.inner
 		n, _ := slices.BinarySearch(inner, to+1)
