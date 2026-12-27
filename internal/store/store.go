@@ -52,6 +52,7 @@ type session struct {
 	cut      *begun          // the last one, if it was cut off and nothing came after it
 	wait     *wire.AtLimit   // that one waits for a usage limit; replaced, never changed
 	taken    bool            // somebody wrote instead of letting a turn go on after a limit that had something open
+	later    *begun          // what the agent still has to hear after an update, once the turn that goes on has ended
 	behindIt bool            // the turn that ends now leaves one that waits again
 	over     *begun          // the turn that ended with an error in the step before, as it would go on
 	alone    *begun          // the turn that the agent began by itself, while there is no other
@@ -317,7 +318,12 @@ func (s *session) apply(ev wire.Event, size int64) {
 			// Parked goes on first. And if this waits behind a turn that ended on a limit,
 			// both have to be finished.
 			if behind := s.cut != nil && s.cut.atLimit && s.wait == nil && s.atWork(); !s.sum.Parked && !behind {
-				s.taken = s.taken || s.cut != nil && s.cut.atLimit && s.cut.held
+				if b := s.cut; b != nil && b.atLimit {
+					s.taken = s.taken || b.held
+					if note := b.heard(); note != "" && !b.did {
+						s.later = b.tell(note)
+					}
+				}
 				s.cut = nil
 			}
 			if ev.Account != s.sum.Account {
@@ -473,7 +479,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.sum.Halter = ev.By
 		if s.wait != nil {
 			s.stopped(s.cut)
-			s.cut, s.wait = nil, nil
+			s.cut, s.wait, s.later = nil, nil, nil
 		}
 		s.stop()
 		s.landNone(stoppedLand)

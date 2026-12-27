@@ -426,6 +426,250 @@ func TestALimitWithAMessageBehindIt(t *testing.T) {
 	}
 }
 
+// spends says that a turn of somebody else on an account ended on its limit.
+func (p *tide) spends(id string) { p.s.hitLimit(seat{p.pc, id}, "m", hitLimit, p.at) }
+
+// updating puts an update in place that holds the computer.
+func (p *tide) updating(ended map[string][]string) {
+	p.s.updates.mu.Lock()
+	defer p.s.updates.mu.Unlock()
+	p.s.updates.now = update{ID: "u", Computer: p.pc, Phase: wire.UpdateHolding, Ended: ended}
+}
+
+// updated ends that. No session holds it up.
+func (p *tide) updated() {
+	p.t.Helper()
+	if !p.s.endUpdate("u", wire.UpdateOff, "a test") || p.s.updates.get().active() {
+		p.t.Fatal("the update does not end")
+	}
+}
+
+// Where Workmate itself lets something go on, it looks at the account too. What cannot go
+// waits as after a limit, with all that the agent has to hear.
+func TestWorkmateWaitsForALimitToo(t *testing.T) {
+	const note = "These did not run: x"
+	parked := wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate, Detail: note}
+	for name, x := range map[string]struct {
+		do   func(p *tide, id string)
+		has  string
+		more func(p *tide, id string) // after the update
+	}{
+		"parked after the update was over": {do: func(p *tide, id string) { p.happen(id, parked) }, has: note},
+		"the end of an update": {do: func(p *tide, id string) {
+			p.updating(nil)
+			p.happen(id, parked)
+			p.updated()
+		}, has: note},
+		"the last answer": {do: func(p *tide, id string) {
+			p.happen(id, wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash", Text: "make it"}, wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate, Asks: []string{"q"}})
+			p.to("while it asks")
+			p.must("phone", "POST", "/api/sessions/"+id+"/answer", map[string]any{"id": "q", "ok": true})
+		}, has: "- Bash: make it"},
+		"what was ended for it, at rest": {do: func(p *tide, id string) {
+			p.happen(id, wire.Event{Kind: wire.Done})
+			p.updating(map[string][]string{id: {"serve"}})
+			p.updated()
+		}, has: "- serve"},
+	} {
+		for how, y := range map[string]struct {
+			auto bool
+			look func(p *tide)
+			in   time.Duration
+			why  string
+			on   func(p *tide)
+			to   string
+		}{
+			"another has room": {auto: true, to: "d"},
+			"a fixed account":  {in: twoHours, on: func(p *tide) { p.later(twoHours) }, to: "c"},
+			"for long":         {look: func(p *tide) { p.used("c", "seven_day", 100, 50*time.Hour) }, in: 50*time.Hour + limitGrace, on: func(p *tide) { p.later(51 * time.Hour) }, to: "c"},
+			"nobody knows for how": {look: func(p *tide) { p.account("c", func(a *wire.Account) { a.Limits = nil }) }, why: wire.LimitUnknown, on: func(p *tide) {
+				p.later(2 * time.Hour)
+				p.used("c", "five_hour", 1, 5*time.Hour)
+				p.news()
+			}, to: "c"},
+		} {
+			t.Run(name+", "+how, func(t *testing.T) {
+				p := newTide(t)
+				if y.look != nil {
+					y.look(p)
+				}
+				id := p.works("c", y.auto)
+				p.spends("c")
+				x.do(p, id)
+				what := how
+				if y.on != nil {
+					p.to(what)
+					p.waits(what, id, y.in, y.why)
+					if z := p.session(id); !z.Limit.Held || z.Parked || z.Cut {
+						t.Errorf("%+v", z)
+					}
+					if z := p.row(id); (z.Need != nil) != (y.why != "" || y.in > wire.LongWait) {
+						t.Errorf("it needs %+v", z.Need)
+					}
+					p.news()
+					p.restart()
+					p.links()
+					p.to(what + ", after a restart")
+					p.waits(what, id, y.in, y.why)
+					y.on(p)
+				}
+				list := p.to(what+", with room", y.to)
+				if len(list) == 1 && (!strings.Contains(list[0].Text, x.has) || strings.Contains(list[0].Text, "another account") != y.auto || list[0].Text == "") {
+					t.Errorf("it hears: %s", list[0].Text)
+				}
+				p.news()
+				p.s.minute()
+				p.links()
+				p.to(what + ", once")
+				p.ends(id)
+				p.news()
+				p.to(what + ", at the end")
+				if z := p.session(id); z.State != wire.Idle || z.Limit != nil {
+					t.Errorf("%+v", z)
+				}
+			})
+		}
+	}
+}
+
+// A message of a person goes also to an account that is used up. What Workmate had to say
+// comes after that, and is not lost.
+func TestAPersonWritesDuringAnUpdateAndALimit(t *testing.T) {
+	for _, well := range []bool{false, true} {
+		for what, do := range map[string]func(p *tide, id string){
+			"it was parked": func(p *tide, id string) {
+				p.updating(nil)
+				p.happen(id, wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate, Detail: "note: serve"})
+				p.write(id, "second")
+				p.to("during the update")
+				p.updated()
+			},
+			"it waited already": func(p *tide, id string) {
+				p.happen(id, wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate, Detail: "note: serve"})
+				p.write(id, "second")
+			},
+			"it went on with its work": func(p *tide, id string) {
+				p.updating(map[string][]string{id: {"note: serve"}})
+				p.updated()
+				p.to("while it works")
+				p.happen(id, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{}}, wire.Event{Kind: wire.Done})
+				p.to("at the end of its turn")
+				p.waits("at the end of its turn", id, twoHours, "")
+				p.write(id, "second")
+			},
+		} {
+			p := newTide(t)
+			id := p.works("c", false)
+			p.spends("c")
+			do(p, id)
+			if list := p.to(what, "c"); len(list) == 1 && !strings.HasSuffix(list[0].Text, "second") {
+				t.Errorf("%s: %s", what, list[0].Text)
+			}
+			if well { // a person can have bought more
+				p.takes(id)
+				p.happen(id, wire.Event{Kind: wire.Text, Text: "ok"}, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Out: 5}}, wire.Event{Kind: wire.Done, At: p.at.Add(time.Second).UnixMilli()})
+			} else {
+				p.limit(id)
+				p.to(what + ", on the limit")
+				p.waits(what, id, twoHours, "")
+				p.later(twoHours)
+			}
+			list := p.to(what+", after it", "c")
+			if well && len(list) == 1 && !strings.Contains(list[0].Text, "note: serve") {
+				t.Errorf("%s: it does not hear of the update: %s", what, list[0].Text)
+			}
+			p.takes(id)
+			p.happen(id, wire.Event{Kind: wire.Text, Text: "ok"}, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Out: 5}}, wire.Event{Kind: wire.Done, At: p.at.Add(time.Second).UnixMilli()})
+			if !well && what != "it was parked" {
+				if list = p.to(what+", at last", "c"); len(list) == 1 && !strings.Contains(list[0].Text, "note: serve") {
+					t.Errorf("%s: it does not hear of the update: %s", what, list[0].Text)
+				}
+				p.takes(id)
+				p.happen(id, wire.Event{Kind: wire.Text, Text: "ok"}, wire.Event{Kind: wire.Done})
+			}
+			p.news()
+			p.to(what + ", at the end")
+			if z := p.session(id); z.State != wire.Idle || z.Limit != nil {
+				t.Errorf("%s: %+v", what, z)
+			}
+		}
+	}
+}
+
+// An update between the Go on of a person and the first step of the agent: something was
+// open, and no agent looked at it yet. So a person has to do that again.
+func TestAnUpdateAfterALimitWithSomethingOpen(t *testing.T) {
+	p := newTide(t)
+	id := p.works("c", false)
+	p.happen(id, wire.Event{Kind: wire.Tool, ID: "t", Tool: "Bash", Text: "make"})
+	p.limit(id)
+	p.later(3 * time.Hour)
+	p.must("phone", "POST", "/api/sessions/"+id+"/go-on", nil)
+	p.takes(id)
+	p.to("a person lets it go on", "c")
+	p.happen(id, wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate, Detail: "note"})
+	p.to("after the update")
+	p.waits("after the update", id, 0, wire.LimitOpen)
+	p.must("phone", "POST", "/api/sessions/"+id+"/go-on", nil)
+	if list := p.to("once more", "c"); len(list) == 1 && (!strings.Contains(list[0].Text, "do not simply run it again") || !strings.Contains(list[0].Text, "note")) {
+		t.Errorf("it hears: %s", list[0].Text)
+	}
+	p.ends(id)
+	p.to("at the end")
+}
+
+// An app that started anew does not know its turns any more. What goes on by itself then
+// waits too if the account is used up.
+func TestAStartOfTheAppWithALimit(t *testing.T) {
+	for _, used := range []bool{false, true} {
+		n := newNet(t)
+		pc := n.join("pc", "key")
+		n.join("phone", "")
+		hello := wire.Hello{Run: "r1", Folders: []string{"/w"}, Accounts: []wire.Account{{ID: "c", Kind: wire.Claude, SignedIn: true, Models: []wire.Model{{ID: "big"}}, Limits: hours(95, 2*time.Hour)}}}
+		_, cut := n.connect("pc", "key", hello)
+		id := n.begin(pc, "/w", "c", "big", "")
+		n.happen(id, wire.Event{Kind: wire.Got, OK: true, ID: wire.User + ":" + n.srv.store.Pending(id)[0].ID}, wire.Event{Kind: wire.Text, Text: "half of it"})
+		if used {
+			n.used(pc, "c")
+		}
+		was := n.srv.linkOf(pc)
+		cut()
+		n.connect("pc", "key", hello)
+		sent := func() (list []wire.Event) {
+			evs, err := n.srv.store.Events(id, 0, 0, 2000)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, ev := range evs {
+				if ev.Kind == wire.User && ev.By == wire.Self {
+					list = append(list, ev)
+				}
+			}
+			return list
+		}
+		for n.srv.linkOf(pc) == nil || n.srv.linkOf(pc) == was || n.session(id).Limit == nil && len(sent()) == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		if !used {
+			if list := sent(); len(list) != 1 || list[0].Cut != wire.CutOff {
+				t.Errorf("with room: %+v", list)
+			}
+			continue
+		}
+		if x := n.session(id); x.State != wire.Failed || !x.Limit.ByItself() || !x.Limit.Held || x.Limit.Name != "five_hour" || len(sent()) != 0 {
+			t.Fatalf("%+v %+v, sent %d", x, x.Limit, len(sent()))
+		}
+		n.srv.mu.Lock()
+		clear(n.srv.spent)
+		n.srv.mu.Unlock()
+		n.news(pc)
+		n.news(pc)
+		if list := sent(); len(list) != 1 || list[0].Cut != wire.CutLimit || list[0].Account != "c" {
+			t.Errorf("with room again: %+v", list)
+		}
+	}
+}
+
 // rights are those of the folder of these tests, without the accounts that may do nothing.
 func (p *tide) rights(without ...string) []wire.Folder {
 	who := map[string]wire.Rule{}
@@ -558,20 +802,27 @@ func TestALimitOverARestart(t *testing.T) {
 
 // A wait holds no update up, and what goes on during one waits for the end of it.
 func TestALimitDuringAnUpdate(t *testing.T) {
-	p := newTide(t)
-	id := p.works("c", false)
-	p.limit(id)
-	p.s.updates.mu.Lock()
-	p.s.updates.now = update{ID: "u", Computer: p.pc, Phase: wire.UpdateHolding}
-	p.s.updates.mu.Unlock()
-	p.later(3 * time.Hour)
-	p.s.minute()
-	p.to("during the update")
-	p.s.updates.mu.Lock()
-	p.s.updates.now = update{}
-	p.s.updates.mu.Unlock()
-	p.s.deliverAll(p.pc)
-	p.to("after it", "c")
+	for _, used := range []bool{false, true} {
+		p := newTide(t)
+		id := p.works("c", false)
+		p.limit(id)
+		p.updating(nil)
+		p.later(3 * time.Hour)
+		p.s.minute()
+		p.to("during the update")
+		if used { // meanwhile somebody else used it up again
+			p.used("c", "five_hour", 100, time.Hour)
+			p.updated()
+			p.to("used up again")
+			p.waits("used up again", id, time.Hour+limitGrace, "")
+			p.later(time.Hour + limitGrace)
+		} else {
+			p.updated()
+		}
+		p.to("after it", "c")
+		p.news()
+		p.to("once")
+	}
 }
 
 func TestAPersonAndALimit(t *testing.T) {

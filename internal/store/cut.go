@@ -34,6 +34,7 @@ type begun struct {
 	atLimit bool          // it is why the turn was cut off last
 	held    bool          // something may have been open before this, and no agent went on since it heard that; of a turn that ended: also in it
 	at      *wire.AtLimit // the last limit that it ended on
+	tells   bool          // it has nothing to go on with: the agent only has to hear the note
 	idle    bool          // Workmate let it go on after a limit by itself, and the agent did nothing before that
 	moves   bool          // the account that goes on does not know the conversation
 	words   words         // the last text, if nothing came after it
@@ -79,6 +80,7 @@ func (s *session) begin(msg wire.Event, sure bool) {
 		s.now.text, s.now.seq, s.now.said, s.now.limited = was.text, was.seq, was.said, was.limited
 		s.now.idle = msg.By == wire.Self && (msg.Cut == wire.CutLimit || was.idle && !was.did)
 		if !was.did {
+			s.now.tells = was.tells
 			s.now.note = was.heard()
 		}
 	}
@@ -197,13 +199,25 @@ func (s *session) end(ev wire.Event) {
 // has to do that, so that one waits again.
 func (s *session) leaves(ev wire.Event) {
 	b := s.now
-	if b == nil || ev.Text != "" || b.halt || b.msg.Cut != "" || len(b.prior) == 0 || s.turned != nil && s.turned.Halted {
+	if b == nil || ev.Text != "" || b.halt || s.turned != nil && s.turned.Halted {
 		return
 	}
-	list := b.earlier()
-	s.cut = list[len(list)-1]
-	s.cut.prior = list[:len(list)-1]
-	s.behindIt = true
+	if n := len(b.prior); n > 0 && b.msg.Cut == "" {
+		list := b.earlier()
+		s.cut = list[n-1]
+		s.cut.prior = list[:n-1]
+		s.behindIt = true
+	} else if s.later != nil {
+		s.cut, s.later, s.behindIt = s.later, nil, true
+	}
+}
+
+// tell is a turn that only gives the agent this note.
+func (b *begun) tell(note string) *begun {
+	own := *b
+	own.said, own.did, own.tells, own.note = true, false, true, note
+	own.told, own.prior, own.held, own.halt, own.idle = nil, nil, false, false, false
+	return &own
 }
 
 func (s *session) stopped(b *begun) {
@@ -330,7 +344,8 @@ func (s *session) loose(b *begun) bool {
 
 // CutOff marks that the agent of a session is gone in the middle of its turn.
 // That turn goes on by itself if nothing was open, but not twice in a row.
-func (s *Store) CutOff(id, why string) ([]wire.Event, error) {
+// It waits instead if its account is used up: full says how.
+func (s *Store) CutOff(id, why string, full ...wire.AtLimit) ([]wire.Event, error) {
 	ses, err := s.get(id)
 	if err != nil {
 		return nil, err
@@ -346,7 +361,9 @@ func (s *Store) CutOff(id, why string) ([]wire.Event, error) {
 		if ses.behind || ses.loose(now) || now.reached() != nil && now.unlooked() {
 			evs[0].Cut = wire.CutOpen
 		} else if again := now.msg.Cut != "" && now.msg.Cut != wire.CutUpdate && now.msg.Cut != wire.CutLimit && now.msg.By == wire.Self; !again && !ses.sum.Archived {
-			evs = append(evs, now.goOn(wire.Self, wire.CutOff))
+			b := *now
+			b.held = now.unlooked()
+			evs = append(evs, b.onOrWaits(wire.CutOff, full))
 		}
 	}
 	return ses.addLocked(evs)
@@ -496,6 +513,10 @@ func (s *session) limit(ev wire.Event) {
 	s.hits = append(slices.DeleteFunc(slices.Clone(s.hits), func(y wire.AtLimit) bool {
 		return y.Account == x.Account && (y.At == x.At || y.Name == x.Name && y.Only == x.Only && (!x.Only || y.Model == x.Model))
 	}), x)
+	if x.Held {
+		s.holds(ev, x)
+		return
+	}
 	x.Seq = ev.Seq
 	switch {
 	case over != nil && s.ended == ev.Seq-1:
@@ -516,6 +537,79 @@ func (s *session) limit(ev wire.Event) {
 			s.cut.at = &x
 		}
 	}
+}
+
+// holds takes that Workmate did not let a turn go on, because its account is used up: one
+// that was parked, one that was cut off just before, or with a note only that.
+func (s *session) holds(ev wire.Event, x wire.AtLimit) {
+	b := s.cut
+	switch {
+	case s.wait != nil: // news
+		x.Seq = s.wait.Seq
+		s.wait, b.at = &x, &x
+		return
+	case ev.Detail != "":
+		if s.last == nil {
+			return
+		}
+		b = s.last.tell(ev.Detail)
+	case b == nil || !s.sum.Parked && s.ended != ev.Seq-1:
+		return
+	}
+	x.Seq = ev.Seq
+	b.limited, b.atLimit, b.last, b.at = true, true, nil, &x
+	if ev.Detail != "" && (s.turns > 0 || s.cut != nil) {
+		s.later = b
+		return
+	}
+	s.cut, s.sum.Parked, s.sum.Archived, s.sum.Halter = b, false, false, ""
+	if s.atWork() { // a message waits behind it
+		s.sum.State = wire.Running
+		return
+	}
+	s.wait = &x
+	if s.sum.State != wire.Failed {
+		s.sum.State, s.sum.Ended = wire.Failed, ev.Seq
+	}
+}
+
+// onOrWaits lets a turn go on by Workmate itself, or gives the step with which it waits:
+// because its account is used up, or because something was open when it ended on a limit
+// before, and no agent looked at that since.
+func (b *begun) onOrWaits(cut string, full []wire.AtLimit) wire.Event {
+	var x wire.AtLimit
+	if at := b.reached(); len(full) > 0 {
+		x = full[0]
+	} else if b.held && at != nil {
+		x = *at
+	} else {
+		return b.goOn(wire.Self, cut)
+	}
+	if b.held {
+		x.Why, x.Goes = wire.LimitOpen, 0
+	}
+	x.Held, x.Seq = true, 0
+	return wire.Event{Kind: wire.Limited, Limited: &x}
+}
+
+// Going returns the message of the turn that Workmate itself lets go on, if it does that
+// now: of one that is parked, or that is cut off now, or else of the last one.
+func (s *Store) Going(id string) wire.Event {
+	ses, err := s.get(id)
+	if err != nil {
+		return wire.Event{}
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	for _, b := range []*begun{ses.now, ses.last} {
+		if ses.sum.Parked {
+			b = ses.cut
+		}
+		if b != nil {
+			return b.msg
+		}
+	}
+	return wire.Event{}
 }
 
 // EndAtLimit stores the end of a turn on a usage limit, and in the same write what
@@ -657,8 +751,9 @@ func (s *Store) CutFrom(id string, ev wire.Event) (before int64, skip []int64) {
 }
 
 // GoOnParked lets a turn go on that was stopped for an update, once. With a
-// question that is still open it waits for the answer.
-func (s *Store) GoOnParked(id string) ([]wire.Event, error) {
+// question that is still open it waits for the answer. If its account is used up, it waits
+// for that: full says how.
+func (s *Store) GoOnParked(id string, full ...wire.AtLimit) ([]wire.Event, error) {
 	ses, err := s.get(id)
 	if err != nil {
 		return nil, err
@@ -668,12 +763,13 @@ func (s *Store) GoOnParked(id string) ([]wire.Event, error) {
 	if !ses.sum.Parked || ses.cut == nil || len(ses.asks) > 0 {
 		return nil, nil
 	}
-	return ses.addLocked([]wire.Event{ses.cut.goOn(wire.Self, wire.CutUpdate)})
+	return ses.addLocked([]wire.Event{ses.cut.onOrWaits(wire.CutUpdate, full)})
 }
 
 // AfterUpdate tells the agent of a session without a turn what was ended for an
-// update. A turn that goes on heard it already.
-func (s *Store) AfterUpdate(id, note string) ([]wire.Event, error) {
+// update. A turn that goes on heard it already. If its account is used up, that waits:
+// full says how.
+func (s *Store) AfterUpdate(id, note string, full ...wire.AtLimit) ([]wire.Event, error) {
 	ses, err := s.get(id)
 	if err != nil {
 		return nil, err
@@ -683,11 +779,12 @@ func (s *Store) AfterUpdate(id, note string) ([]wire.Event, error) {
 	if ses.last == nil || ses.sum.Archived || ses.sum.Parked {
 		return nil, nil
 	}
-	own := *ses.last
-	own.said, own.note, own.told = true, note, nil
-	ev := own.goOn(wire.Self, wire.CutUpdate)
-	ev.Text = "This comes from Workmate, not from the user. " + note
-	return ses.addLocked([]wire.Event{ev})
+	if len(full) > 0 {
+		x := full[0]
+		x.Held, x.Seq = true, 0
+		return ses.addLocked([]wire.Event{{Kind: wire.Limited, Detail: note, Limited: &x}})
+	}
+	return ses.addLocked([]wire.Event{ses.last.tell(note).goOn(wire.Self, wire.CutUpdate)})
 }
 
 // CutAt is the number of the message whose turn was cut off, or 0.
@@ -719,6 +816,12 @@ func (b *begun) goOn(by, cut string) wire.Event {
 			"Go on where you were. What has a result is done, so do not do it again. What ran in the background may have ended, so look at that first."
 		if b.moves {
 			text += " You go on with another account now. You get what was said and which tools were used, but not what those gave, so look at the files first."
+		}
+	}
+	if b.tells && !b.did {
+		text = "This comes from Workmate, not from the user."
+		if b.moves {
+			text += " You go on with another account now, and get what was said before."
 		}
 	}
 	if len(b.prior) > 0 {

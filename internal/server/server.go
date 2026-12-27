@@ -1224,7 +1224,9 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		waits := slices.ContainsFunc(s.store.Pending(sum.ID), func(ev wire.Event) bool { return store.ForAgent(ev.Kind) })
 		live := slices.Contains(hello.Live, sum.ID)
 		if !live && (s.store.Busy(sum.ID, hello.Open...) || !waits) {
-			evs, err := s.store.CutOff(sum.ID, "Workmate restarted on this computer")
+			s.choosing.Lock()
+			evs, err := s.store.CutOff(sum.ID, "Workmate restarted on this computer", s.full(sum, s.store.Going(sum.ID))...)
+			s.choosing.Unlock()
 			if err != nil {
 				log.Printf("storage: %v", err)
 			}

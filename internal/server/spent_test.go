@@ -461,14 +461,29 @@ func TestAReportWaitsUntilAnAccountHasRoom(t *testing.T) {
 	}
 }
 
-// A report to a session at work waits there for its turn, with the same account.
+// A report to a session at work waits there for its turn, with the same account. If that is
+// used up, the report comes after it, and once.
 func TestAReportDoesNotMoveASessionAtWork(t *testing.T) {
+	n, _, boss, kid := ledNet(t, wire.Manager)
+	n.say(boss, "auto:claude", "big")
+	n.end(kid, "a turn that failed")
+	if got := n.session(boss); got.Account != "c" || n.reports(boss) != 1 {
+		t.Errorf("with room: %s, %d reports", got.Account, n.reports(boss))
+	}
+
 	n, pc, boss, kid := ledNet(t, wire.Manager)
 	n.say(boss, "auto:claude", "big")
 	n.used(pc, "c", "d")
 	n.end(kid, "a turn that failed")
+	n.news(pc)
+	if got := n.session(boss); got.Account != "c" || n.reports(boss) != 0 {
+		t.Errorf("used up: %s, %d reports", got.Account, n.reports(boss))
+	}
+	n.end(boss, "") // it ends well, so there is room after all
+	n.news(pc)
+	n.news(pc)
 	if got := n.session(boss); got.Account != "c" || n.reports(boss) != 1 {
-		t.Errorf("%s, %d reports", got.Account, n.reports(boss))
+		t.Errorf("after its turn: %s, %d reports", got.Account, n.reports(boss))
 	}
 }
 

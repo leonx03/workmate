@@ -83,6 +83,10 @@ type AtLimit struct {
 	Goes    int64  `json:"goes,omitempty"`  // when the turn goes on by itself, or nothing if that is not known
 	Why     string `json:"why,omitempty"`   // it does not go on by itself: one of the words below
 	Seq     int64  `json:"seq,omitempty"`   // in a row: place of the step that began this wait
+
+	// Held says that no turn ended on the limit: Workmate itself had a message for this
+	// session, after an update or a restart of the app, while the account was used up.
+	Held bool `json:"held,omitempty"`
 }
 
 // Why a turn does not go on by itself after a limit.

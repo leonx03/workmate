@@ -453,7 +453,7 @@ func (r *remembered) add(ev wire.Event) {
 		}
 		r.ended = ev.Text
 	case wire.Limited: // the agent can have said that error as a text too
-		if n := len(r.spoken) - 1; n >= 0 && r.spoken[n].who == "you" && r.ended != "" && store.SameError(r.spoken[n].text, r.ended) {
+		if n := len(r.spoken) - 1; n >= 0 && r.spoken[n].who == "you" && r.ended != "" && !ev.Limited.Held && store.SameError(r.spoken[n].text, r.ended) {
 			r.talk.text = strings.TrimSuffix(r.talk.text, "\n\n"+r.spoken[n].text)
 			r.size -= len(r.spoken[n].text)
 			r.spoken = r.spoken[:n]

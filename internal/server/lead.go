@@ -1369,13 +1369,9 @@ func (s *Server) asksLead(id string, l *link) (wire.Command, error) {
 	// Another account does not know the conversation, so it could not tell.
 	talk := s.store.Conversation(me.ID, me.Account)
 	s.mu.Lock()
-	i := slices.IndexFunc(l.hello.Accounts, func(a wire.Account) bool { return a.ID == me.Account })
-	spent := true
-	if i >= 0 {
-		_, spent = s.usedUp(l.id, &l.hello.Accounts[i], me.Model, s.now())
-	}
+	there := slices.ContainsFunc(l.hello.Accounts, func(a wire.Account) bool { return a.ID == me.Account })
 	s.mu.Unlock()
-	if talk == "" || spent {
+	if talk == "" || !there || me.Limit != nil || !s.hasRoomFor(l, me.Account, me.Model) {
 		return no(errSpent)
 	}
 	return wire.Command{Session: me.ID, Folder: me.Folder, Branch: me.Branch, Dir: me.Dir, Place: me.Place, Role: me.Role, Text: x.Title,
@@ -1604,7 +1600,7 @@ func (s *Server) write(lead string, l *link, message func(me wire.Session) wire.
 		return nil, errSpent
 	}
 	acc, err := s.next(l, me, true)
-	if err != nil || acc != nil && !busy(me) && !s.hasRoomFor(l, acc.ID, me.Model) {
+	if err != nil || acc != nil && !s.hasRoomFor(l, acc.ID, me.Model) {
 		s.watchLimits(true)
 		return nil, errSpent
 	}
@@ -1678,7 +1674,7 @@ func (s *Server) spoke(id string, work int64) (list []spoken) {
 		case wire.Got:
 			more = more || strings.HasPrefix(ev.ID, wire.User+":")
 		case wire.Limited:
-			limited = true
+			limited = !ev.Limited.Held
 		case wire.User:
 			if later(ev) {
 				continue

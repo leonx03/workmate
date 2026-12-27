@@ -303,12 +303,56 @@ func (s *Server) hasRoomFor(l *link, account, model string) bool {
 	return true
 }
 
+// full says how a turn waits that Workmate itself would let go on now with this message,
+// if its account is used up: as one that ended on that limit. If it is not, there is
+// nothing in it. It needs choosing, until the store has what comes of it.
+func (s *Server) full(x wire.Session, ev wire.Event) []wire.AtLimit {
+	if ev.Seq == 0 || ev.Own {
+		return nil
+	}
+	l, now, a := s.linkOf(x.Computer), s.now(), wire.Account{ID: ev.Account}
+	s.mu.Lock()
+	if l != nil {
+		for _, y := range l.hello.Accounts {
+			if y.ID == a.ID {
+				a = y
+			}
+		}
+	}
+	at, known := s.roomAt(x.Computer, &a, ev.Model, now)
+	h, _ := s.usedUp(x.Computer, &a, ev.Model, now)
+	s.mu.Unlock()
+	if known && at.IsZero() {
+		return nil
+	}
+	out := wire.AtLimit{Account: a.ID, Kind: a.Kind, Model: ev.Model, Name: h.limit, Only: h.only, At: now.UnixMilli(), Why: wire.LimitUnknown, Held: true}
+	if known {
+		out.Until, out.Goes, out.Why = at.Add(-limitGrace).UnixMilli(), at.UnixMilli(), ""
+	}
+	x.Account, x.Model, x.Auto, x.Own = ev.Account, ev.Model, ev.Auto, false
+	return []wire.AtLimit{s.goesOn(l, x, a.Kind).in(out, now)}
+}
+
+// lookHeld is for turns that began to wait without an end: what can go on does that at
+// once, and of the others the one that leads hears if it takes long.
+func (s *Server) lookHeld(computer string) {
+	s.lookLimits(computer)
+	for _, x := range s.store.List() {
+		if x.Computer == computer && x.Limit.Long() {
+			s.report(x.ID)
+		}
+	}
+}
+
 // lookLimits looks at each session that waits for a limit, on one computer or on all.
 // Who waits the longest goes first.
 func (s *Server) lookLimits(computer string) {
 	list := slices.DeleteFunc(s.store.List(), func(x wire.Session) bool {
 		return !x.Limit.MayGo() || computer != "" && x.Computer != computer
 	})
+	if len(list) > 0 {
+		s.watchLimits(false)
+	}
 	slices.SortStableFunc(list, func(a, b wire.Session) int { return int(a.Limit.At - b.Limit.At) })
 	lead := map[string]bool{}
 	for _, x := range list {
@@ -351,7 +395,7 @@ func (s *Server) chooseAfterLimit(id string) (evs []wire.Event, err error) {
 		return nil, err
 	}
 	l, now, was := s.linkOf(x.Computer), s.now(), *x.Limit
-	if l == nil {
+	if l == nil || s.heldFor(x.Computer) { // it is looked at once that is over, because this can change meanwhile
 		return nil, nil
 	}
 	if was.Kind == "" { // the computer was gone just then
