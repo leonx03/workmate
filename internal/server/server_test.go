@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -638,6 +640,71 @@ func TestTheStateSaysWhetherAComputerHasAVPN(t *testing.T) {
 			t.Errorf("%v, want %v", got, x.want)
 		}
 		cut()
+	}
+}
+
+// While a computer is away the page knows since when, also after the server
+// stopped in order. After a hard stop nobody knows it.
+func TestWhenAComputerWasLastThere(t *testing.T) {
+	n := newNet(t)
+	n.join("pc", "key")
+	now := func(s *Server) wire.Computer { return s.state().Computers[0] }
+	// again is what a server that starts now finds.
+	again := func() wire.Computer {
+		b, err := os.ReadFile(filepath.Join(n.srv.opt.Dir, "devices.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "devices.json"), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s, err := New(Options{Dir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return now(s)
+	}
+	if c := now(n.srv); c.Online || c.Seen != 0 {
+		t.Errorf("never there: %+v", c)
+	}
+	began := time.Now().UnixMilli()
+	_, cut := n.connect("pc", "key", wire.Hello{})
+	if c := now(n.srv); !c.Online || c.Seen != 0 {
+		t.Errorf("while it is there: %+v", c)
+	}
+	cut()
+	n.until("the time that it went away", func() bool { return now(n.srv).Seen >= began })
+	was := now(n.srv).Seen
+	if c := again(); c.Online || c.Seen != was {
+		t.Errorf("after the server starts again: %+v, want %d", c, was)
+	}
+	_, cut = n.connect("pc", "key", wire.Hello{})
+	defer cut()
+	if c := now(n.srv); !c.Online || c.Seen != 0 {
+		t.Errorf("back again: %+v", c)
+	}
+	if c := again(); c.Seen != 0 {
+		t.Errorf("after a hard stop: %+v", c)
+	}
+	n.srv.Close()
+	if c := again(); c.Seen < was {
+		t.Errorf("after a stop in order: %+v", c)
+	}
+}
+
+// The end of an old connection that comes late does not count for the new one.
+func TestAComputerThatConnectsAgainIsThere(t *testing.T) {
+	n := newNet(t)
+	n.join("pc", "key")
+	old, _ := n.connect("pc", "key", wire.Hello{})
+	_, cut := n.connect("pc", "key", wire.Hello{})
+	defer cut()
+	if _, err := io.Copy(io.Discard, old); err != nil {
+		t.Fatal(err)
+	}
+	if got := n.srv.devices.seen(n.srv.state().Computers[0].ID); !got.IsZero() {
+		t.Errorf("it is there, and was last there at %v", got)
 	}
 }
 

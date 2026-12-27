@@ -59,6 +59,7 @@ type Server struct {
 	watchers  map[*watcher]bool
 	computers map[string]*link     // by device
 	left      map[string]time.Time // when each computer that is off went away
+	seeing    sync.Mutex           // held while the time that a computer went away is kept; taken before mu
 	began     time.Time            // when this server did
 	partial   map[string]string    // unfinished answers, by session
 	looking   map[string]chan wire.Looked
@@ -346,6 +347,8 @@ func (s *Server) state() wire.State {
 		c.Seat = s.devices.seat(d.ID)
 		if l := s.computers[d.ID]; l != nil {
 			c.OS, c.Online, c.Folders, c.Accounts, c.Rights, c.Memory, c.Looks, c.Far, c.VPN = l.hello.OS, true, l.hello.Folders, l.hello.Accounts, l.hello.Rights, l.hello.Memory, l.hello.Looks, l.hello.Far, l.hello.VPN
+		} else if at := s.devices.seen(d.ID); !at.IsZero() {
+			c.Seen = at.UnixMilli()
 		}
 		st.Computers = append(st.Computers, c)
 	}
@@ -513,7 +516,7 @@ func fail(w http.ResponseWriter, err error) {
 	http.Error(w, "the server could not store or read this", http.StatusInternalServerError)
 }
 
-func off(w http.ResponseWriter) { http.Error(w, "this computer is off", http.StatusConflict) }
+func off(w http.ResponseWriter) { http.Error(w, "this computer is not reachable", http.StatusConflict) }
 
 func (s *Server) linkOf(computer string) *link {
 	s.mu.Lock()
@@ -1053,6 +1056,40 @@ func (s *Server) deliver(id string, evs []wire.Event) {
 	}
 }
 
+// keepSeen keeps when a computer went away, or takes that away if it is there.
+// It looks how things are now, so it does not matter if the end of an old
+// connection comes after the start of the next one.
+func (s *Server) keepSeen(id string) {
+	s.seeing.Lock()
+	defer s.seeing.Unlock()
+	var at time.Time
+	s.mu.Lock()
+	if s.computers[id] == nil {
+		at = s.left[id]
+	}
+	s.mu.Unlock()
+	if err := s.devices.setSeen(id, at); err != nil && !errors.Is(err, errNoDevice) {
+		log.Printf("storage: %v", err)
+	}
+}
+
+// Close ends the connections of the computers and keeps when that was. It is for
+// a stop in order: the program can be gone before those connections notice.
+func (s *Server) Close() {
+	s.mu.Lock()
+	gone := []string{}
+	for id, l := range s.computers {
+		delete(s.computers, id)
+		s.left[id] = time.Now()
+		l.close()
+		gone = append(gone, id)
+	}
+	s.mu.Unlock()
+	for _, id := range gone {
+		s.keepSeen(id)
+	}
+}
+
 func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 	var hello wire.Hello
 	if json.Unmarshal([]byte(r.URL.Query().Get("hello")), &hello) != nil {
@@ -1070,6 +1107,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	s.computers[c.id] = l
 	s.mu.Unlock()
+	s.keepSeen(c.id)
 	s.deskOff(c.id) // the one before it may still have to notice that it is gone
 	defer func() {
 		s.mu.Lock()
@@ -1080,6 +1118,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 		s.mu.Unlock()
 		if mine {
+			s.keepSeen(c.id)
 			s.deskOff(c.id)
 			s.pushState()
 		}

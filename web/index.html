@@ -37,6 +37,7 @@ a.b{color:inherit;text-decoration:none}.b:hover{border-color:var(--ink)}.b.main{
 main{flex:1;display:flex;flex-direction:column;min-height:0}
 .row{display:grid;grid-template-columns:1fr auto;gap:0 10px;align-items:baseline;align-content:center;width:100%;padding:8px var(--edge);min-height:56px;line-height:1.4}
 .row b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row.gone b{color:var(--dim)}.awaynote{flex:none;margin:12px var(--edge) 8px;padding:10px 14px;border-left:3px solid var(--line);background:var(--up);font-size:13px;overflow-wrap:anywhere}
 .row small{font-size:13px;color:var(--dim);grid-column:1/-1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .row .hott{color:var(--hott)}.row:hover{background:var(--up)}.row[aria-current=true]{background:var(--z);color:var(--on)}.row[aria-current=true] *{color:inherit}
 .prs{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:2px 1.5ch;font-size:13px}.prs:empty{display:none}.pr{color:var(--dim);text-decoration:none}.pr::before{content:"◌ "}
@@ -121,7 +122,7 @@ summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;l
 .job>small,.job>.prs{grid-column:2/-1}.job>small{display:flex;gap:1ch;align-items:baseline}.job>small>span{overflow:hidden;text-overflow:ellipsis}.job>small>time{flex:none;margin-left:auto}.job .chat{width:12px;height:9px;border-width:1px;margin:0 0 3px}.job .chat::after{border-width:3px 3px 0 0}
 .job.past b{color:var(--dim);font-weight:400}.only{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:8px var(--edge) 14px;flex:none}.only p{flex:1 1 24ch;margin:0}
 .subs .row{padding-inline:0}.subs .rows{max-height:38vh;overflow-y:auto}.subs summary{min-height:44px;font-size:14px}.subs summary>b{font-weight:650}
-.row.job>.is{grid-column:2}
+.row.job>.is{grid-column:2}.job>.whole{white-space:normal;overflow-wrap:anywhere}
 /* One piece of work: what it is, how far it is, its pull requests, and who works on it. */
 .pc{padding:4px 0}.pc+.pc{border-top:1px solid var(--line)}.pc>.row{padding-block:3px}@media(pointer:fine){.pc>.row{min-height:0}}@media(pointer:coarse){.pc>.row{min-height:44px}}
 .track{display:flex;gap:3px;padding:2px var(--edge) 3px}.track span{flex:1 1 auto;text-align:center;font-size:13px;border:1px solid var(--line);color:var(--dim);white-space:nowrap}
@@ -299,7 +300,17 @@ const attempt = async (f, b) => { if (b) b.disabled = true; try { return await f
 // ---- List ----
 const computer = id => state.computers.find(c => c.id === id) || {name: 'unlinked computer', online: false, folders: [], accounts: []};
 const accounts = c => c.accounts || [];
-// Which folders a computer has linked, also while it is off, and which of those
+// A computer that is not reachable can be off, asleep or without a connection.
+// The server says when it was last there, if it knows: today the time alone.
+const today = ms => new Date(ms).toDateString() === new Date().toDateString();
+const seenAt = c => (today(c.seen) ? '' : new Date(c.seen).toLocaleDateString('en-GB', {day: 'numeric', month: 'short', ...(Date.now() - c.seen > 330 * 864e5 && {year: 'numeric'})}) + ', ') + new Date(c.seen).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+const notThere = c => 'not reachable' + (c.seen ? ', last seen ' + seenAt(c) : '');
+const howItWas = c => c.seen ? `as it was ${today(c.seen) ? 'at' : 'on'} ${seenAt(c)}` : '';
+const awayNote = c => c.online || !c.id ? '' : el('div', {class: 'awaynote', role: 'note', 'data-k': 'away/' + c.id}, el('b', {}, `${c.name} is not reachable.`), ` You see ${howItWas(c).replace('as', 'how') || 'how it was when it was last there'}. Work that was busy there may go on.`);
+// awayWith gives the computers that are not reachable and have a folder, if no other one has it.
+const awayWith = path => reach(path) ? [] : state.computers.filter(c => !c.online && (c.linked?.some(f => holds(f, path)) || state.sessions.some(s => s.computer === c.id && holds(path, s.folder))));
+const awaySays = (path, then) => { const all = awayWith(path); return all.length ? all.map(c => `${c.name} is ${notThere(c)}.`).join(' ') + ` ${then} when ${all.length > 1 ? 'one of them' : 'it'} is back.` : 'The computer with this folder is not reachable, or the folder is not linked any more.' };
+// Which folders a computer has linked, also while it is not reachable, and which of those
 // are not on its disk. An older server only knows the first, of one that is on.
 const linkedOn = (c, path) => { const l = c.linked || (c.online ? c.folders : null); return !l || l.some(f => holds(f, path)) };
 const ownLink = (c, path) => (c.linked || c.folders).some(f => plain(f) === plain(path));
@@ -314,7 +325,7 @@ function status(s) {
   if (s.queued && !off) return el('span', {class: 'st'}, 'sent');
   if (hushed(s)) return el('span', {class: 'st mine'}, 'no sign ', clock(s.need.since));
   if (ROLES[s.role] && s.state === 'idle' && out(s).length) return el('span', {class: 'st off'}, 'waits');
-  return el('span', {class: 'st ' + (off ? 'off' : s.state)}, off ? 'computer off' : WORD[s.state]);
+  return el('span', {class: 'st ' + (off ? 'off' : s.state)}, off ? 'not reachable' : WORD[s.state]);
 }
 // The list is in groups, by who or what has to do something now.
 const GROUPS = [['human', 'Waiting for human'], ['ci', 'Waiting for CI'], ['agent', 'Waiting for agent'], ['busy', 'In progress'], ['inactive', 'Inactive']];
@@ -323,7 +334,7 @@ const hushed = s => s.state === 'running' && s.need?.since;
 const atWork = s => (s.state === 'running' || s.state === 'asking') && computer(s.computer).online;
 function group(s) {
   // What works or asks something is never out of sight, but for what a person put
-  // away on a computer that is off: that one may never come back. A thread has its place
+  // away on a computer that is not reachable: that one may never come back. A thread has its place
   // with the one that leads it, so also when its folder is not linked any more.
   if (s.archived ? !atWork(s) : astray(s) && !led(s) && s.state !== 'running' && s.state !== 'asking') return 'archived';
   if (s.state === 'asking' || s.state === 'failed' || hushed(s)) return 'human';
@@ -441,9 +452,11 @@ function notFound(path) {
 }
 // standing is the state of a session, or who has to do something about its pull requests.
 const standing = s => { const g = s.state === 'idle' && group(s); return g === 'human' ? el('span', {class: 'st mine'}, 'waiting for you') : g === 'ci' ? el('span', {class: 'st off'}, 'waiting for CI') : status(s) };
+// agoOf is the age of a session. Of a computer that is not reachable it says how old what you see is.
+const agoOf = s => { const c = computer(s.computer), was = !c.online && howItWas(c); return was ? [was] : [!c.online && s.state === 'asking' && 'not reachable', ago(s.updated)] };
 // sessionRow is one session in a list, with some words about it.
-const sessionRow = (s, ...says) => el('button', {class: 'row', 'data-k': s.id, 'aria-current': String(isIn(s.id)), onclick: () => go('s/' + s.id)},
-  el('b', {}, s.title), standing(s), el('small', {}, [...says, s.state === 'asking' && !computer(s.computer).online && 'computer off', ago(s.updated)].filter(Boolean).join(' · '), fullness(s)), el('div', {class: 'prs'}, ...prs(s).map(prRow)));
+const sessionRow = (s, ...says) => el('button', {class: computer(s.computer).online ? 'row' : 'row gone', 'data-k': s.id, 'aria-current': String(isIn(s.id)), onclick: () => go('s/' + s.id)},
+  el('b', {}, s.title), standing(s), el('small', {}, [...says, ...agoOf(s)].filter(Boolean).join(' · '), fullness(s)), el('div', {class: 'prs'}, ...prs(s).map(prRow)));
 function fold(key, open, cls, head, ...kids) {
   const d = el('details', {class: cls}, el('summary', {'data-k': 'fold/' + key, onclick: () => keep('fold/' + key, !d.open)}, ...head), ...kids);
   d.open = load('fold/' + key, open);
@@ -681,7 +694,7 @@ function inSub(all) {
     if (here) out.push(el('div', {class: 'act', 'data-k': 'act/' + f.key}, el('button', {class: 'm', 'data-k': 'plus', 'aria-label': 'New session in ' + title, onclick: () => anew('new/' + encodeURIComponent(f.path))}, '+ New session'),
       el('button', {class: 'i', 'data-k': 'lead', 'aria-label': 'Coordinator of ' + title, title: lead ? 'Open the coordinator' : 'Start a coordinator', onclick: () => { const lead = coordinatorOf(f.path); go(lead ? 's/' + lead.id : 'c/' + encodeURIComponent(f.path)) }}, el('span', {class: lead ? 'chat on' : 'chat'})),
       el('button', {class: 'i', 'data-k': 'gear', 'aria-label': 'Settings of ' + title, title: 'Rules and settings', onclick: () => go('f/' + encodeURIComponent(f.path))}, '⚙\uFE0E')));
-    const gone = notFound(f.path), held = e ? e.held : [f]; out.push(...gone);
+    const gone = notFound(f.path), held = e ? e.held : [f]; out.push(...awayWith(f.path).map(awayNote), ...gone);
     list = held.flatMap(h => h.sessions).filter(s => s !== lead);
     // What waits goes first, wherever it is. For the rest a folder deeper in the same place is a heading.
     out.push(...byNeed(list.filter(waits)).map(s => row(s, plain(s.folder) === plain(f.path) ? '' : base(s.folder))));
@@ -691,9 +704,10 @@ function inSub(all) {
     const none = !list.length && !kids.length && !gone.length && !f.problem;
     bare = none && !!lead;
     if (kids.length) out.push(cap('kids', 'Folders in it'), ...kids.map(folderRow));
-    if (!gone.length) out.push(f.problem ? el('p', {class: 'none bad sm', 'data-k': 'problem'}, f.problem) : list.length || kids.length ? '' : el('p', {class: 'none dim sm', 'data-k': 'empty'}, here ? f.known ? lead ? 'No other sessions here' : 'No sessions here' : 'Looking…' : 'The computer is off'));
+    if (!gone.length) out.push(f.problem ? el('p', {class: 'none bad sm', 'data-k': 'problem'}, f.problem) : list.length || kids.length ? '' : el('p', {class: 'none dim sm', 'data-k': 'empty'}, here && !f.known ? 'Looking…' : here && lead ? 'No other sessions here' : 'No sessions here'));
     if (up) out.push(cap('up', 'The folder around it'), folderRow({...up, name: base(up.path)}));
   } else if (path && reach(path)) { title = base(path); out.push(el('p', {class: 'none dim sm', 'data-k': 'empty'}, 'Looking…')) }
+  else if (path && awayWith(path).length) { title = base(path); out.push(...awayWith(path).map(awayNote), el('p', {class: 'none dim sm', 'data-k': 'empty'}, 'No sessions here')) }
   else if (SUBS.test(view)) out.push(el('p', {class: 'none dim sm', 'data-k': 'empty'}, 'This is not in the list any more.'));
   return {f, lead, title, says, list, out, bare};
 }
@@ -765,6 +779,8 @@ function jobOf(s) {
 }
 const sign = (cls, word) => el('span', {class: 'st ' + cls, role: 'img', 'aria-label': word});
 const line = (text, ...side) => text ? el('small', {}, el('span', {}, text), ...side) : '';
+// whole is such a line that may take more room, because its end counts too.
+const whole = text => el('small', {class: 'whole'}, el('span', {}, text));
 // begins says that the computer has the next message, but waits with it, for
 // memory or its sandbox for example. What the server knows is of the turn before.
 const begins = s => s.state === 'running' && !s.queued && !s.compacting && !!s.now?.ended;
@@ -773,7 +789,7 @@ const stepOf = s => s.now?.tool ? said(s.now).filter(Boolean).join(': ') : '';
 function nowOf(s) {
   const c = computer(s.computer), step = stepOf(s), n = subsAt(s);
   if (s.parked) return [c.online ? 'Paused for an update' : `Goes on when ${c.name} is back`];
-  if (!c.online) return [`${c.name} is off`];
+  if (!c.online) return [`${c.name} is ${notThere(c)}`];
   if (s.queued) return [`Waits for ${c.name}`];
   if (s.compacting) return ['Makes a summary of the conversation', s.packing];
   if (hushed(s)) return ['No sign of life', s.need.since];
@@ -789,6 +805,7 @@ function does(s) {
   if (s.state === 'failed') return line(s.now?.text || 'Something went wrong');
   if (s.state !== 'running') return line(busy ? `Waits for ${many(busy, 'thread')}` : s.now?.text);
   const [text, from] = nowOf(s);
+  if (!s.parked && !computer(s.computer).online) return whole(text);
   return line(text, from ? clock(from, !hushed(s)) : '');
 }
 // inTurn says that a turn goes on, of which the server knows the times.
@@ -835,7 +852,7 @@ function how(lead, first, who) {
   const doing = f => builds ? who.some(w => !w.reviews && f(w)) : step === 'review' && who.some(w => w.reviews && f(w));
   let word, kind, now = says[2], told = says[0] === 'ready for review';
   if (all.some(s => s.state === 'asking')) [word, kind] = ['asks you', 'you'];
-  else if (all.some(s => s.state === 'running' && !computer(s.computer).online)) [word, kind] = ['computer off', 'rest'];
+  else if (all.some(s => s.state === 'running' && !computer(s.computer).online)) [word, kind] = ['not reachable', 'rest'];
   else if (stuck) [word, kind] = ['stopped', 'you'];
   else if (all.some(hushed)) [word, kind] = ['no sign', 'you']; // who leads only hears of an end
   else if (doing(on)) [word, kind] = [step === 'review' ? 'in review' : step, 'go'];
@@ -864,7 +881,7 @@ function tally(s) {
   if (s.role === 'coordinator') { const all = piecesOf(s); return {all: all.length, you: all.filter(p => p.group === 'you').length, busy: all.filter(p => p.busy).length} }
   const all = threadsOf(s); return {all: all.length, you: all.filter(waits).length, busy: all.filter(atWork).length};
 }
-const MARK = {'asks you': 'asking', stopped: 'failed', 'computer off': 'off', 'no sign': 'mine', building: 'running', fixing: 'running', 'in review': 'running', working: 'running', conflicts: 'failed', 'changes requested': 'mine', 'checks failed': 'failed', 'checks running': 'off', 'ready to merge': 'idle', approved: 'idle', merged: 'idle', ready: 'idle'};
+const MARK = {'asks you': 'asking', stopped: 'failed', 'not reachable': 'off', 'no sign': 'mine', building: 'running', fixing: 'running', 'in review': 'running', working: 'running', conflicts: 'failed', 'changes requested': 'mine', 'checks failed': 'failed', 'checks running': 'off', 'ready to merge': 'idle', approved: 'idle', merged: 'idle', ready: 'idle'};
 const RUN = {passed: 'idle', failed: 'failed', running: 'running', waiting: 'off'};
 // prLine is a pull request of a piece of work: a mark for each check, and the
 // name of the one that failed or else runs. An older app does not give those.
@@ -876,7 +893,7 @@ function pieceRow(p, lead) {
   const to = p.who[0].s, list = p.who.find(w => w.s.role === 'manager' && w.s.tasks?.length)?.s.tasks, WAY = {done: 'done', now: 'now', unknown: 'not known', none: 'none'}, BOX = {unknown: ' ?', none: ' none'}, by = 'The coordinator said this';
   return el('div', {class: 'pc', 'data-k': 'piece/' + p.id},
     // Its key says what it opens: another session, once the first one is archived.
-    el('button', {class: 'row', 'data-k': 'open/' + to.id, title: p.title, 'aria-current': String(isIn(to.id)), onclick: () => go('s/' + to.id)}, el('b', {}, p.title), el('span', {class: 'st ' + (MARK[p.word] || '')}, p.word), list ? el('small', {}, `Tasks ${list.filter(t => t.state === 'done').length}/${list.length}`) : ''),
+    el('button', {class: p.who.some(w => computer(w.s.computer).online) ? 'row' : 'row gone', 'data-k': 'open/' + to.id, title: p.title, 'aria-current': String(isIn(to.id)), onclick: () => go('s/' + to.id)}, el('b', {}, p.title), el('span', {class: 'st ' + (MARK[p.word] || '')}, p.word), list ? el('small', {}, `Tasks ${list.filter(t => t.state === 'done').length}/${list.length}`) : ''),
     el('div', {class: 'track', 'data-k': 'track', role: 'img', 'aria-label': p.track.map(t => t.name + (t.is ? ' ' + WAY[t.is] : '') + (t.said ? ', as the coordinator said' : '')).join('; ')},
       ...p.track.map(t => el('span', {class: [t.is === 'now' ? 'at ' + p.group : t.is === 'done' ? 'done' : '', t.said && 'said'].filter(Boolean).join(' '), ...(t.said && {title: by})}, t.name + (BOX[t.is] || '')))),
     ...p.prs.slice(0, 3).map(prLine), p.prs.length > 3 ? el('div', {class: 'runs', 'data-k': 'more-prs'}, el('span', {}, `and ${many(p.prs.length - 3, 'more pull request')}`)) : '',
@@ -895,21 +912,21 @@ function jobRow(s, lead, piece) {
   const now = s.now, live = inTurn(s), mine = threadsOf(s).filter(led), n = !piece || piece.group === 'you' ? mine.filter(waits).length : 0, busy = mine.filter(x => group(x) === 'busy').length, list = !piece && s.tasks || [], subs = subsOf(s).length + (now?.more || 0);
   // Of a piece the pull requests stand with the piece, so who made them is just ready.
   const g = piece && s.state === 'idle' ? '' : group(s), waiting = s.state === 'idle' && (piece ? out(s).length : jobOf(s) === 'busy'), own = piece?.id === s.id, short = piece && s.state === 'idle' && !waiting && !n;
-  const old = ago(s.updated), off = s.state === 'running' && !computer(s.computer).online;
+  const old = ago(s.updated), c = computer(s.computer), was = !c.online && howItWas(c), off = s.state === 'running' && !c.online;
   const about = cls => el('small', {class: cls}, el('i', {class: 'chat', 'aria-hidden': 'true'}), el('span', {}, [ROLES[s.role] ? s.role : 'session', mine.length && many(mine.length, 'thread') + (busy ? `, ${busy} at work` : ''), list.length && `tasks ${list.filter(t => t.state === 'done').length}/${list.length}`, subs && many(subs, 'subagent'), modelName(s), plain(s.folder) !== plain(lead.folder) && base(s.folder)].filter(Boolean).join(' · '), fullness(s)));
-  return el('button', {class: 'row job', 'data-k': s.id, title: s.title, 'aria-current': String(isIn(s.id)), onclick: () => go('s/' + s.id)},
-    s.state !== 'idle' ? s.parked && s.state !== 'asking' ? sign('off', 'paused for an update') : off ? sign('off', 'computer off') : s.queued ? sign('', 'sent') : hushed(s) ? sign('mine', 'no sign of life') : begins(s) ? sign('off', 'waits') : sign(s.state, WORD[s.state]) : g === 'human' ? sign('mine', 'waiting for you') : g === 'ci' ? sign('off', 'waiting for CI') : waiting ? sign('off', 'waits') : sign('idle', 'ready'),
-    own ? about('is') : el('b', {}, s.title), live && (s.state === 'running' || asksOf(s).from) ? clock(s.state === 'running' ? now.since : asksOf(s).from) : el('time', {}, old === 'now' ? old : old + ' ago'),
-    short ? '' : does(s), n ? el('small', {class: 'hott'}, `! ${many(n, 'thread')} waiting for you`) : '',
+  return el('button', {class: c.online ? 'row job' : 'row job gone', 'data-k': s.id, title: s.title, 'aria-current': String(isIn(s.id)), onclick: () => go('s/' + s.id)},
+    s.state !== 'idle' ? s.parked && s.state !== 'asking' ? sign('off', 'paused for an update') : off ? sign('off', 'not reachable') : s.queued ? sign('', 'sent') : hushed(s) ? sign('mine', 'no sign of life') : begins(s) ? sign('off', 'waits') : sign(s.state, WORD[s.state]) : g === 'human' ? sign('mine', 'waiting for you') : g === 'ci' ? sign('off', 'waiting for CI') : waiting ? sign('off', 'waits') : sign('idle', 'ready'),
+    own ? about('is') : el('b', {}, s.title), live && (s.state === 'running' || asksOf(s).from) ? clock(s.state === 'running' ? now.since : asksOf(s).from) : el('time', {}, was ? '' : old === 'now' ? old : old + ' ago'),
+    was && !off ? line(was) : '', short ? '' : does(s), n ? el('small', {class: 'hott'}, `! ${many(n, 'thread')} waiting for you`) : '',
     own || short ? '' : about(''), piece ? '' : el('div', {class: 'prs'}, ...prs(s).map(prRow)));
 }
 // subRow is one subagent. It opens its steps.
 function subRow(s, x, word) {
   const on = x.state === 'running' || x.state === 'asking', off = on && !computer(s.computer).online, took = lasted(x.ended - x.since), step = x.tool && said(x).filter(Boolean).join(': ');
   return el('button', {class: 'row job' + (x.state === 'done' ? ' past' : ''), 'data-k': 'sub/' + x.id, 'aria-current': String(view === subAt(s.id, x.id)), onclick: () => go(subAt(s.id, x.id))},
-    off ? sign('off', 'computer off') : on ? sign(x.state, WORD[x.state]) : x.state === 'done' ? sign('idle', 'done') : sign('failed', x.state),
+    off ? sign('off', 'not reachable') : on ? sign(x.state, WORD[x.state]) : x.state === 'done' ? sign('idle', 'done') : sign('failed', x.state),
     el('b', {title: x.name}, x.name || 'Subagent'), on ? clock(x.since) : el('time', {}, x.state === 'done' ? 'done in ' + took : took),
-    off ? line(`${computer(s.computer).name} is off`) : on ? step ? line(step, clock(x.from, true)) : line(word) : line(x.state === 'done' ? x.said || word : x.state === 'failed' ? 'Failed' + (x.said ? ': ' + x.said : '') : 'Stopped, because the turn ended'));
+    off ? whole(`${computer(s.computer).name} is ${notThere(computer(s.computer))}`) : on ? step ? line(step, clock(x.from, true)) : line(word) : line(x.state === 'done' ? x.said || word : x.state === 'failed' ? 'Failed' + (x.said ? ': ' + x.said : '') : 'Stopped, because the turn ended'));
 }
 const sumOf = s => { const n = k => subsOf(s).filter(x => k.includes(x.state)).length; return [[n(['running', 'asking']), 'at work'], [n(['failed']), 'failed'], [n(['stopped']), 'stopped'], [n(['done']), 'done'], [s.now?.more, 'more']].filter(([n]) => n).map(x => x.join(' ')).join(', ') };
 const moreSubs = s => s.now?.more ? el('p', {class: 'none dim sm', 'data-k': 'more-subs'}, `and ${many(s.now.more, 'more subagent')}`) : '';
@@ -1544,7 +1561,7 @@ function showNow() {
   if (s.state === 'asking') { const n = [...ses.asks.values()].filter(d => d.matches('.ask')); kind = 'asks'; head = 'Waits for you'; text = n.at(-1)?.querySelector('b')?.textContent || 'A question'; time = '' }
   else if (s.parked) { kind = 'waits'; head = 'Paused for an update'; text = c.online ? 'Goes on by itself' : `Goes on when ${c.name} is back`; time = '' }
   else if (s.state === 'running' && c.online && ['paused', 'stuck', 'review', 'taken'].includes(deskOf(s.id)?.state)) { kind = 'asks'; head = 'Waits for you'; text = ses.desk?.querySelector('b').textContent || ''; time = '' }
-  else if (s.state === 'running' && !c.online) { kind = 'waits'; head = c.name + ' is off'; text = 'It goes on when that computer is back' }
+  else if (s.state === 'running' && !c.online) { kind = 'waits'; head = 'Not reachable'; text = `Goes on when ${c.name} is back`; time = '' }
   else if (s.state !== 'running' && isOff(accountOf(s))) { const a = accountOf(s); kind = 'waits'; head = a.runs === 'off' ? 'Model is off' : 'Model starts'; text = a.runs === 'off' ? a.problem || 'Start it to go on' : 'This can take some minutes'; time = '' }
   else if (s.queued) { kind = 'waits'; head = 'Sent'; text = `Waits for ${c.name}`; time = '' }
   else if (s.compacting) { kind = 'busy'; head = 'Compacting'; text = 'Makes a summary of the conversation'; from = s.packing; time = '' }
@@ -1771,8 +1788,8 @@ function drawHelper() {
   const works = x?.state === 'running' || x?.state === 'asking', off = works && !c.online, on = works && !off, name = honest(brief(x?.name || ses.began?.text || 'Subagent')), took = x?.since && x.ended ? lasted(x.ended - x.since) : '';
   const to = back(); to.dataset.k = 'back';
   mend(h, [el('div', {class: 'head'}, to, el('h2', {title: x?.name || ''}, ...name),
-    !x ? '' : el('span', {class: 'st ' + (off ? 'off' : works ? x.state : x.state === 'done' ? 'idle' : 'failed')}, off ? 'computer off' : works ? WORD[x.state] : x.state),
-    !x ? '' : el('span', {class: 'sm'}, !works ? took : x.since ? clock(x.since) : ''))]);
+    !x ? '' : el('span', {class: 'st ' + (off ? 'off' : works ? x.state : x.state === 'done' ? 'idle' : 'failed')}, off ? 'not reachable' : works ? WORD[x.state] : x.state),
+    !x ? '' : el('span', {class: 'sm'}, !works ? took : x.since ? clock(x.since) : '')), awayNote(c)]);
   if (ses.began && !ses.task.children.length) {
     // The agent gives it more than the task alone; those lines come after it.
     const given = ses.began.detail || '', task = /(?:^|\n)prompt: \n?([^]*?)(?:\n(?:run_in_background|subagent_type|resume|team_name): [^\n]*)*$/.exec(given)?.[1] || given || ses.began.text || '';
@@ -1819,7 +1836,7 @@ function drawHead() {
       s.state === 'running' || s.state === 'asking' || s.compacting ? el('button', {class: 'i', 'aria-label': 'Stop', title: 'Stop', onclick: e => attempt(() => call('POST', `/api/sessions/${s.id}/stop`), e.currentTarget)}, '■') : null,
       el('button', {class: 'i', 'aria-label': 'Diagnostics, archive or delete', title: 'Diagnostics, archive or delete', 'aria-haspopup': 'dialog', onclick: () => putAway(s.id)}, '⋯')),
     leadTabs(s), el('div', {class: 'seg'}, el('span', c.online ? {} : {class: 'off'}, (c.online ? '● ' : '○ ') + c.name), el('span', {}, base(s.folder)), el('span', {}, chosen(s) || 'no model'), memory(c)[s.id] ? el('span', {title: 'Memory in use, with all that the agent started'}, gb(memory(c)[s.id])) : null),
-    whereabouts(s), el('div', {class: 'prs'}, ...prs(s).map(prLink)), tasks(s), deskBar(s)]);
+    whereabouts(s), el('div', {class: 'prs'}, ...prs(s).map(prLink)), awayNote(c), tasks(s), deskBar(s)]);
   drawDesk(); showNow(); fill(); // what waits on the desktop is known only now
 }
 // tasks shows the list that a manager keeps.
@@ -1959,23 +1976,25 @@ function gauge(id) {
   return box;
 }
 // looseSays is for a session of which the folder is not linked any more.
-const looseSays = s => `${base(s.folder)} is not linked on ${computer(s.computer).name} any more. ` + (led(s) ? 'Link it again to go on there.' : s.archived ? 'Link it again, and you can take this session back.' : 'Link it again, and this session is back in its place.');
+const looseSays = s => `${base(s.folder)} is not linked on ${computer(s.computer).name} any more. ` + (s.archived ? 'Link it again, then take this session back to go on there.' : led(s) ? 'Link it again to go on there.' : 'Link it again, and this session is back in its place.');
 // putAway asks what to do with a session: archive it, take it back or delete it.
+// One that is stuck would be in no list when it is taken back: its folder is not
+// linked, and nothing that leads it is in the list.
 function putAway(id) {
-  const s = state.sessions.find(x => x.id === id), c = computer(s.computer), busy = atWork(s), away = !!s.archived && !busy, loose = !linkedOn(c, s.folder);
+  const s = state.sessions.find(x => x.id === id), c = computer(s.computer), busy = atWork(s), away = !!s.archived && !busy, loose = !linkedOn(c, s.folder), stuck = away && loose && !led(s);
   const box = el('dialog', {class: 'put', 'aria-label': 'Archive or delete', onclick: e => e.target === box && box.close(), onclose: () => box.remove()});
   const archive = el('button', {class: 'b main', disabled: busy, onclick: () => attempt(async () => {
     await call('POST', `/api/sessions/${id}/archive`, {ok: !away}); box.close(); if (!away) go(upTo());
   }, archive)}, away ? 'Take back' : 'Archive');
-  const files = !s.branch ? 'The files in the folder stay.' : `Its copy of the folder on ${c.name} goes too${c.online ? '' : ', once that computer is on again'}. If work in it is not committed and pushed, the copy stays there, in .workmate/${id.slice(0, 8)}.`;
+  const files = !s.branch ? 'The files in the folder stay.' : `Its copy of the folder on ${c.name} goes too${c.online ? '' : ', once that computer is back'}. If work in it is not committed and pushed, the copy stays there, in .workmate/${id.slice(0, 8)}.`;
   const remove = el('button', {class: 'b', disabled: busy || !me.mayApprove, onclick: () => confirm(`Delete "${s.title}"?\n\nThe conversation goes from Workmate for good. ${files}`) && attempt(async () => {
     await call('DELETE', `/api/sessions/${id}`); box.close(); if (ses?.id === id) { ses = null; go('', true) }
   }, remove)}, 'Delete');
   box.append(el('h2', {}, s.title), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { box.close(); go('d/' + id) }}, 'Diagnostics'), s.role === 'coordinator' ? el('button', {class: 'b', onclick: () => { box.close(); go('m/' + id) }}, 'What it remembers') : ''), busy ? el('p', {}, s.parked ? 'This session goes on after the update. Stop it first.' : 'This session is still at work. Stop it first.') : '',
     loose ? el('p', {}, looseSays(s)) : '',
-    el('p', {class: 'dim sm'}, away ? 'Taking it back puts it in the list again. A new message does that too.' : 'Archive takes it out of the lists. Everything stays, and you can take it back in Settings, under Archived sessions.'),
+    stuck ? '' : el('p', {class: 'dim sm'}, away ? loose ? 'Taking it back puts it with the one that leads it again.' : 'Taking it back puts it in the list again. A new message does that too.' : 'Archive takes it out of the lists. Everything stays, and you can take it back in Settings, under Archived sessions.'),
     el('p', {class: 'dim sm'}, 'Delete cannot be undone. ' + (me.mayApprove ? files : 'It only works on a phone, because an agent on this computer could otherwise wipe out what it did.')),
-    el('div', {class: 'ops'}, archive, remove), el('button', {class: 'b shut', onclick: () => box.close()}, 'Close'));
+    el('div', {class: 'ops'}, stuck ? '' : archive, remove), el('button', {class: 'b shut', onclick: () => box.close()}, 'Close'));
   document.body.append(box); box.showModal();
 }
 const back = () => el('button', {class: 'i back', 'aria-label': 'Back to the list', onclick: () => go(upTo())}, '←');
@@ -2337,7 +2356,7 @@ function openNew() {
     localStorage.removeItem('draft/new'); go('s/' + r.id, true);
   }, send)}, 'Start');
   showUsage(); showSpots(); showStart();
-  const none = state.computers.some(c => c.online) ? 'There is no work folder yet. On your computer, open Workmate and choose one. This page follows by itself.' : state.computers.length ? 'Your computer is off, or Workmate is not running there.' : 'No computer is linked yet. Install the Workmate app on a computer.';
+  const none = state.computers.some(c => c.online) ? 'There is no work folder yet. On your computer, open Workmate and choose one. This page follows by itself.' : state.computers.length ? state.computers.map(c => `${c.name} is ${notThere(c)}.`).join(' ') + ' Check that the computer is on, has a connection and runs Workmate.' : 'No computer is linked yet. Install the Workmate app on a computer.';
   $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'New session')),
     el('div', {class: 'pg'}, ...(list.length ? [el('label', {}, el('span', {class: 'lb'}, 'Folder'), where), rules, more, making, el('div', {}, el('span', {class: 'lb'}, 'Model'), who), known, hint, el('label', {}, el('span', {class: 'lb'}, 'Kind of session'), role), roleHint, spot, text, hints, files.row, files.input, el('div', {class: 'ops'}, el('button', {class: 'b', onclick: files.open}, 'Add files'), send)] : [el('p', {}, none)])));
 }
@@ -2351,7 +2370,7 @@ function openLead() {
   const path = decodeURIComponent(view.slice(2)), there = coordinatorOf(path), draft = 'draft/' + view;
   if (there) return go('s/' + there.id, true);
   const all = state.computers.filter(c => c.online && rightsOf(c, path)), name = base(path), head = [el('div', {class: 'head'}, back(), el('h2', {}, 'Coordinator of ' + name))];
-  if (!all.length) return $('main').replaceChildren(...head, el('div', {class: 'pg'}, el('p', {}, 'The computer with this folder is off, or Workmate is not running there.')));
+  if (!all.length) return $('main').replaceChildren(...head, el('div', {class: 'pg'}, el('p', {}, awaySays(path, 'A coordinator can begin'))));
   const on = el('select', {'aria-label': 'Computer'}, ...all.map(c => el('option', {value: c.id}, c.name)));
   const here = () => allowedIn(computer(on.value), path);
   if (fresh.f === path && all.some(c => c.id === fresh.c)) on.value = fresh.c;
@@ -2975,7 +2994,7 @@ function putPage(title, pg, up) {
 function openFolder() {
   const path = decodeURIComponent(view.slice(2)), all = state.computers.filter(c => c.online && rightsOf(c, path)), c = all.find(c => c.id === me.id) || all[0];
   const pg = el('div', {class: 'pg'}, el('p', {class: 'dim sm'}, path)), title = 'Settings of ' + base(path);
-  if (!c) { pg.append(el('p', {}, 'The computer with this folder is off, or the folder is not linked any more.')); return putPage(title, pg) }
+  if (!c) { pg.append(el('p', {}, awaySays(path, 'Its settings show'))); return putPage(title, pg) }
   pg.append(...notFound(path).map(d => { d.className = 'in'; return d }));
   const name = folderName(c, path), own = Object.hasOwn(state.starts || {}, name), {from, seat: _, ...now} = startOf(name), may = allowedIn(c, path);
   const mySeat = own ? state.starts[name].seat : undefined, above = name.includes('/') ? seatSet(c, name.slice(0, name.lastIndexOf('/'))) : {...c.seat}; // the account goes by itself
@@ -3590,7 +3609,7 @@ function updateSays(u) {
   if (!goesOn(u)) return [bad ? 'wrong' : '', (u.phase === 'done' ? 'Done' : 'Called off') + (bad ? `, but ${many(bad, 'session')} did not go on` : on ? `, ${many(on, 'session')} went on` : ''),
     u.phase === 'done' ? 'Workmate was replaced.' : `It was called off: ${u.why || 'nobody said why'}.`];
   if (u.phase === 'ready') return ['', 'All sessions are paused', 'Workmate can be replaced now. After that all sessions go on by themselves.'];
-  if (!c.online) return [u.away ? 'asks' : '', `${c.name} is off`, `The update goes on when ${c.name} is back. You can also call it off.`];
+  if (!c.online) return [u.away ? 'asks' : '', `${c.name} is not reachable`, (c.seen ? `Last seen ${seenAt(c)}. ` : '') + `The update goes on when ${c.name} is back. You can also call it off.`];
   if (u.choose) return ['asks', 'You have to choose', (u.vain ? 'Three times the sessions could not be paused, because something did not end in time.' : 'No session can tell how long this still takes.') + ' Stop it, wait on and be asked again in 30 minutes, or call off the update.'];
   if (u.phase === 'holding') return ['', n ? `Pauses all, ${many(n, 'session')} to go` : 'Pauses all sessions', 'No new step begins. What runs may end, for at most 10 minutes. After that all sessions go on by themselves.'];
   return ['', n ? `Waits for ${many(n, 'session')}` : 'Looks for a moment to pause', (u.quiet ? `You wait on, and are asked again at ${new Date(u.quiet).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})} if it still lasts. ` : '') + 'All sessions go on working. Once no long work is left, they pause for a moment.'];
