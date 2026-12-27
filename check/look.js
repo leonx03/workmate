@@ -1613,9 +1613,15 @@ const states = {
     await groupOf(p, 's3', 'human');
   }},
   'limit-unknown': {at: 's/s3', both: true, data: limited(noTime('unknown', {name: ''}), true, spent('a2', 100)), talk: upTo(noTime('unknown', {name: ''})), act: async p => {
-    await waitsSo(['“personal” reached a usage limit', 'It is not known until when', 'once a look at the usage shows that there is room'], ['Go on now', 'Stop waiting'], 'Limit reached | Go on now, or write what to do')(p);
+    await waitsSo(['“personal” reached a usage limit', 'It is not known until when', 'once a look at the usage, or other work there, shows that there is room'], ['Go on now', 'Stop waiting'], 'Limit reached | Go on now, or write what to do')(p);
     await groupOf(p, 's3', 'human');
   }},
+  // No look at the usage tells when a limit of one model is over, so the page promises nothing of that.
+  'limit-model': {at: 's/s3', both: true, data: limited(noTime('unknown', {name: '', only: true}), true), talk: upTo(noTime('unknown', {name: '', only: true})), act: async p => {
+    await waitsSo(['“personal” reached a usage limit for Opus 5.6', 'a look at the usage does not tell that for a limit of one model. So it needs you. By itself this only goes on once other work with that model ends well on that account.'], ['Go on now', 'Go on with “agents”', 'Stop waiting'], 'Limit reached | Go on now, or write what to do')(p);
+    if (/shows that there is room/.test(await p.locator(inCard).innerText())) throw new Error('it promises something of a look at the usage');
+  }},
+  'limit-model-auto': {at: 's/s3', data: limited(noTime('unknown', {name: '', only: true}), true, onAuto, spent('a2', 100)), talk: upTo(noTime('unknown', {name: '', only: true})), act: waitsSo(['ends well on that account, or another account has room.'], ['Go on now', 'Stop waiting'])},
   // A limit that is over later than this week has a date, or its day could be the wrong one.
   'limit-far': {at: 's/s3', data: limited(atLimit({name: 'seven_day', until: NOW + 9 * 1440 * MIN, goes: NOW + 9 * 1440 * MIN + 2 * MIN}), true), talk: upTo(atLimit({name: 'seven_day'})), act: p => bar(p, 'Waits for its limit | Goes on by itself on 23 Jan, 12:02 |  | ')},
   // The time is that of who reads it: in Tokyo it is evening, and 14:20 there is another day.
@@ -1650,8 +1656,12 @@ const states = {
     if (await p.locator(inCard).count()) throw new Error('there is a card of a turn that waits');
   }},
   'limit-reports-unknown': {at: 's/s3', data: heldReports(noTime('unknown', {name: '', held: true})), act: async p => {
-    await says(p, '.awaynote', '“personal” has reached a usage limit.', 'It is not known until when. They come once a look at the usage shows that there is room.'); await bar(p, 'Reports wait | Write with another account |  | ');
+    await says(p, '.awaynote', '“personal” has reached a usage limit.', 'It is not known until when. They come once a look at the usage, or other work there, shows that there is room.'); await bar(p, 'Reports wait | Write with another account |  | ');
   }},
+  'limit-reports-model': {at: 's/s3', both: true, data: heldReports(noTime('unknown', {name: '', only: true, held: true})), act: async p => {
+    await says(p, '.awaynote', '“personal” has reached a usage limit for Opus 5.6.', 'a look at the usage does not tell that for a limit of one model. They only come once other work with that model ends well on that account. To get them sooner, write with another account or model.');
+  }},
+  'limit-reports-model-auto': {at: 's/s3', data: heldReports(noTime('unknown', {name: '', only: true, held: true}), {auto: true}), act: p => says(p, '.awaynote', 'ends well on that account, or another account has room. To get them sooner')},
   // At work it still says what it does, and the line above the bar says that reports wait.
   'limit-reports-busy': {at: 's/s3', data: heldReports(atLimit({...nextDay, held: true}), {state: 'running', now: doing(12, 'Read', 'cart.js', 3)}), act: async p => { await says(p, '.awaynote', 'Reports wait for room.'); await says(p, '.now', 'Working', 'Read: cart.js'); await groupOf(p, 's3', 'human') }},
   'limit-reports-over': {at: 's/s3', data: heldReports(atLimit({...nextDay, held: true})), act: async p => { await p.locator('.awaynote').waitFor(); await tells(p, {}); await p.locator('.awaynote').waitFor({state: 'hidden'}); await says(p, '.now', 'Ready') }},

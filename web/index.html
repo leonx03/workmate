@@ -1623,11 +1623,14 @@ function limitOf(x, c) {
   const what = x.name === 'five_hour' ? 'its 5-hour limit' : x.name === 'seven_day' ? 'its weekly limit' : family ? 'its weekly limit for ' + family[0].toUpperCase() + family.slice(1) : 'a usage limit';
   return `${a ? `“${a.name}”` : 'Its account'} ${!x.held ? 'reached' : /^its/.test(what) ? 'has used up' : 'has reached'} ${what}${x.only && !family ? ' for ' + model : ''}`;
 }
+// The server takes no look at the usage as proof for a limit of one model. Only a turn that ends well is.
+const oneModel = 'It is not known until when, and a look at the usage does not tell that for a limit of one model.';
 const openSays = key => `A command or a change may have been open, so this does not go on by itself. ${key} lets the agent look first how far that got.`;
 function limitText(x, c, s, others) {
   const again = x.until > Date.now() ? `The limit starts again ${atTime(x.until)}.` : '', soon = x.goes > Date.now();
   return [x.held && 'It was to go on after an update or a restart, and now waits for room.', ...{
-    unknown: ['It is not known until when, so this does not go on by itself yet. It does once a look at the usage shows that there is room.'],
+    unknown: x.only ? [oneModel, `So it needs you. By itself this only goes on once other work with that model ends well on that account${s.auto ? ', or another account has room' : ''}.`]
+      : ['It is not known until when, so this does not go on by itself yet. It does once a look at the usage, or other work there, shows that there is room.'],
     open: [openSays('Go on now'), again],
     again: ['It had just gone on by itself, and reached a limit again before it did anything. So it does not go on by itself any more.', again],
     barred: barredSays(s, c, others),
@@ -1864,7 +1867,7 @@ function showNow() {
 // showHeld says above the bar that reports for this one wait for room, also while it works.
 function showHeld(s) {
   const x = reportsWait(s), d = ses.held; if (!d) return;
-  const text = !x ? '' : ` ${limitOf(x, computer(s.computer))}. ${{unknown: 'It is not known until when. They come once a look at the usage shows that there is room.', barred: 'No account may do this work now. They come once one may again.'}[x.why] || (x.goes ? `They come by themselves ${atTime(x.goes)}.` : 'They come once there is room.')} To get them sooner, write with another account or model.`;
+  const text = !x ? '' : ` ${limitOf(x, computer(s.computer))}. ${{unknown: x.only ? `${oneModel} They only come once other work with that model ends well on that account${s.auto ? ', or another account has room' : ''}.` : 'It is not known until when. They come once a look at the usage, or other work there, shows that there is room.', barred: 'No account may do this work now. They come once one may again.'}[x.why] || (x.goes ? `They come by themselves ${atTime(x.goes)}.` : 'They come once there is room.')} To get them sooner, write with another account or model.`;
   d.hidden = !x; if (d.said !== text) { d.said = text; d.replaceChildren(el('b', {}, 'Reports wait for room.'), text) }
 }
 // A time without a date is of today, so all is drawn again when the day changes.
