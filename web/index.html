@@ -3398,7 +3398,7 @@ async function openKept(id, again, back) {
   const row = (x, head, before, text) => el('button', {class: 'kept', onclick: () => {
     keptAt.set(id, $('main').querySelector('.pg').scrollTop);
     leftAt.set(id, {end: false, seq: x.seq, top: 8}); returns = true; go(up);
-  }}, head ? el('b', {class: 'said'}, ...honest(head)) : '', before ? el('small', {class: 'said'}, ...honest('It said: ' + before)) : '', el('span', {class: 'said'}, ...honest(text)), x.part ? el('small', {class: 'half'}, 'Only a part of what you wrote there, so a “not” can be missing. Tap to see all of it.') : '', el('small', {}, [x.id, time(x.at)].filter(Boolean).join(' · ')));
+  }}, head ? el('b', {class: 'said'}, ...honest(head)) : '', before ? el('small', {class: 'said'}, ...honest('It said: ' + before)) : '', el('span', {class: 'said'}, ...honest(text)), x.part ? el('small', {class: 'half'}, 'Only a part of what you wrote there, so a “not” can be missing. Tap to see all of it.') : x.more ? el('small', {}, 'You wrote more in that message. Tap to see all of it.') : '', el('small', {}, [x.id, time(x.at)].filter(Boolean).join(' · ')));
   const words = r.open.filter(x => !x.refused).length + (r.left || 0), more = [r.left && many(r.left, 'older message'), r.noes && many(r.noes, 'older refusal')].filter(Boolean).join(' and ');
   const none = !r.decisions.length && !r.at && !r.open.length && !more;
   show(at, title, up, el('h1', {}, s?.title || 'Session'),
