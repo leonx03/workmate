@@ -1157,7 +1157,11 @@ Go is mainly faster to build with, not faster to run. The network library decide
 - **Two people at once.** Each press names the update that was seen. If that is over, or somebody chose already, or that step is being stopped, it is refused with that reason. What does not end can be stopped again after 30 seconds.
 - **An open page is nobody who waits.** Only the script, and pressing Stop this or Wait on, count for the 30 minutes. After Wait on they begin when the person is asked again, so that this one can still choose without a script. Pressing it once more before that puts nothing off. Once all is ready, the 10 minutes stay 10 minutes.
 
-The script uses the program of the server, on the server itself. On a computer where agents work, a command with `workmate-server` and `approve`, `remove` or `update` always asks a person. That reads text, so it is no wall.
+The script uses the program of the server, on the server itself. On a computer where agents work, a command with `workmate-server` and `approve`, `remove` or `update` asks a person. That reads text, so it is no wall. Only where commands [go on by themselves](#who-goes-on-by-themselves), what just reads goes on:
+
+- That is a fixed list in `internal/kinds/server.go`: `devices` and `update status`. They show the linked devices with their owners, and how an update is doing: what it waits for, with the title of the session and the command or question itself. Nothing in it is to sign in with. Of a [private session](#models) `status` and `wait` only say that one is at work, waits for an answer or went on, because an outside model can read it: no title, tool, command, question or reason. A session that is gone counts as private. Asking for the status counts as somebody who follows the update, so that is not called off meanwhile. `update wait` is not in the list, because it can say in the name of a person that it may wait on.
+- It counts only if it is known in full: these words and no others, also through `docker exec` and `docker compose exec` with options for the screen, the project or its file, and in `bash -lc` or `wsl -e`. The rest of the line goes by its own rules.
+- The whole line asks if it names the program in any other way, gives a word another meaning, such as with a function or an alias, or has a shell carry out what it reads.
 
 | Command | Does | Exit code |
 | --- | --- | --- |

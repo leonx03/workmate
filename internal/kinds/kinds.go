@@ -869,7 +869,7 @@ const space = `(?:[ \t,]|[\\^` + "`" + `]\r?\n)+`
 
 // Serves reports whether a command looks as if it links or removes a device at
 // the server of Workmate, or updates that. Only a person does so. An agent that
-// wants to can hide it.
+// wants to can hide it. OnlyLooks tells which of these just read.
 func Serves(command string, power bool) bool {
 	return serves.MatchString(command) && serves.MatchString(Unsaid(command, Where{Power: power}))
 }
