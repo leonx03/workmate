@@ -1335,11 +1335,10 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 			// without a number would pass for one given on a phone.
 			if ev.Src != "" && ev.N > 0 && !slices.Contains(notFromApp, ev.Kind) && (ev.Kind != wire.Landing || landStep(sum, &ev)) {
 				if ev.Kind == wire.Answer && !ev.OK {
-					ask := s.store.Asked(id, ev.ID)
-					if i := slices.IndexFunc(evs, func(x wire.Event) bool { return x.Kind == wire.Ask && x.ID == ev.ID }); i >= 0 {
-						ask = evs[i]
+					if len(evs) > 0 { // it counts for what came before it, so that is kept first
+						break
 					}
-					if err := s.refused(sum, ask, ev); err != nil {
+					if err := s.refused(sum, s.store.Asked(id, ev.ID), ev); err != nil {
 						fail(w, err)
 						return
 					}

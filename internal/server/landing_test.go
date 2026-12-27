@@ -178,13 +178,21 @@ func landing(number int) wire.Land {
 	return wire.Land{ID: store.NewID(), Repo: "me/shop", Number: number, Commit: "c1", Base: "main", Since: time.Now().UnixMilli(), State: wire.LandWaits}
 }
 
-// waits lets a session wait for the checks of a pull request, as the app does it.
-func (p *pier) waits(id string, number int) wire.Land {
+// starts asks whether a session may begin to wait for the checks of a pull request, as
+// the app does it. The step with which it waits is still on its way.
+func (p *pier) starts(id string, number int) wire.Land {
 	p.t.Helper()
 	x := landing(number)
 	if got := p.may(x, id, ""); got.Do != wire.LandGo {
 		p.t.Fatalf("it may not begin: %+v", got)
 	}
+	return x
+}
+
+// waits lets a session wait for the checks of a pull request.
+func (p *pier) waits(id string, number int) wire.Land {
+	p.t.Helper()
+	x := p.starts(id, number)
 	p.happen(id, wire.Event{Kind: wire.Landing, Landing: &x})
 	if got := p.may(x, id, x.ID); got.Do != wire.LandGo && got.Do != wire.LandHold {
 		p.t.Fatalf("it does not wait: %+v", got)
@@ -496,6 +504,33 @@ func TestANoEndsWhatWaits(t *testing.T) {
 		p.says(x.what, p.may(two, man, two.ID), want, "")
 		p.says(x.what+", of who asked", p.may(one, boss, one.ID), want, "")
 	}
+}
+
+// A no given at the computer can come together with the wait that it is about. It ends
+// what waited before it, and not what began after it, also if all of it comes twice.
+func TestANoInTheSameBatchEndsAWait(t *testing.T) {
+	p := newPier(t)
+	boss := p.begin("", wire.Coordinator, "/w", "c")
+	p.ends(p.begin(boss, "", "/w", "c", 3))
+	x := p.starts(boss, 3)
+	p.happen(boss, wire.Event{Kind: wire.Landing, Landing: &x}, wire.Event{Kind: wire.Ask, ID: "q", Tool: "Merge", Text: "me/shop#3"}, wire.Event{Kind: wire.Answer, ID: "q", By: "desktop"})
+	p.says("at once", p.may(x, boss, x.ID), wire.LandOver, "refused")
+	p.again()
+	p.says("after a new start", p.may(x, boss, x.ID), wire.LandOver, "refused")
+	if x := p.session(boss); len(x.Landings) != 0 {
+		t.Errorf("it is still in the row: %+v", x.Landings)
+	}
+
+	list := []wire.Posted{}
+	for i, ev := range []wire.Event{{Kind: wire.Ask, ID: "r", Tool: "Merge", Text: "me/shop#3"}, {Kind: wire.Answer, ID: "r", By: "desktop"}} {
+		ev.Src, ev.N = "run", p.n+int64(i)+1
+		list = append(list, wire.Posted{Session: boss, Event: ev})
+	}
+	p.n += 2
+	p.must("pc", "POST", "/api/app/events", list)
+	y := p.waits(boss, 3)
+	p.must("pc", "POST", "/api/app/events", list)
+	p.says("it began after the no, which came twice", p.may(y, boss, y.ID), wire.LandGo, "")
 }
 
 // What an app says of a wait has to make sense, and be about one that leads. The page
