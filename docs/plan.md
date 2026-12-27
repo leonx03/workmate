@@ -773,14 +773,14 @@ What is set on the computer outside the script, such as in the firmware or the d
 
 ### How full a conversation is
 
-Each model holds a different amount of text, its window. Above the message a bar shows how much of it is in use, with a notch where the conversation is compacted: a summary then takes its place, for the model. Your own conversation stays on the page, with a line that says what it went from and to, and the summary behind it.
+Each model holds a different amount of text, its window. Above the message a bar shows how much of it is in use, with a notch where the conversation is compacted: a summary then takes its place, for the model. Your own conversation stays on the page, with one row at that place: **Compacted**, what it went from and to, and the first lines of the summary. **Show all** gives the rest. While it is made, the bar under the conversation says **Compacting** and for how long. If it fails, the row says **Not compacted** and why.
 
-- **The numbers come from the agent**, after each turn and now and then in a long one. That costs no tokens. Claude Code also says what takes the room: instructions and tools, the conversation, and the output of tools. Codex only gives the total, and does not show its summary.
+- **The numbers come from the agent**, after each turn and now and then in a long one. That costs no tokens. Claude Code also says what takes the room: instructions and tools, the conversation, and the output of tools. Codex only gives the total, and keeps its summary to itself, so there the row has no text.
 - **Automatic**, the usual choice, leaves it to the agent, or to a lower limit that you set. Workmate then asks for the summary itself, right after the answer. The limit cannot be higher than that of the agent.
 - **Manual** switches it off in Claude Code. Workmate warns you from 80 percent. If you do nothing, the model refuses the next message once it is full, and compacting still works then. Codex cannot be switched off: it always steps in at 90 percent, and the page says so.
 - **Compact now** works in both, when the agent is at rest. You can say what must stay, but not to Codex.
 - The choice counts for one model, in every session and with every account, and is kept on the server.
-- The model that knows the conversation makes the summary, so a private session stays private.
+- The model that knows the conversation makes the summary, so a private session stays private. The server keeps the summary as a step of the session, at most 8 KB of it, and only who may read the conversation sees it. What Claude Code puts around it for the model, such as reminders and the place of its own files, stays out.
 - An own server says how much its model holds. If it does not, you can fill that in; until then the page shows no share, because Claude Code would take it for a very large model. Of a window of 65,536 tokens, 8,192 are kept free for an answer, and Claude Code compacts at about 44,000.
 
 **Before you send** the page says so when a message is larger than the chosen model holds, when another model of the account has to compact the conversation first, and when another account gets only a part of it.

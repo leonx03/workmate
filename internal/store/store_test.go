@@ -233,6 +233,26 @@ func TestHistoryBeginsAtTheSummary(t *testing.T) {
 	}
 }
 
+// The page counts how long a summary takes from when it was asked for.
+func TestSinceWhenItCompacts(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	id, _, _ := s.Create(wire.Session{Title: "t"}, "one", "me")
+	since := func(want int64, evs ...wire.Event) {
+		t.Helper()
+		if _, err := s.Append(id, evs...); err != nil {
+			t.Fatal(err)
+		}
+		if sum, _ := s.Session(id); sum.Packing != want || sum.Compacting != (want > 0) {
+			t.Errorf("since %d, want %d", sum.Packing, want)
+		}
+	}
+	since(5000, wire.Event{Kind: wire.Compact, ID: "c", At: 5000}, wire.Event{Kind: wire.Compacting, At: 6000})
+	since(0, wire.Event{Kind: wire.Compacted, OK: true, Text: "all in short", At: 7000})
+	since(8000, wire.Event{Kind: wire.Compacting, At: 8000}) // the agent by itself
+	since(0, wire.Event{Kind: wire.Done, At: 9000})
+}
+
 // A message that waits on the computer stays with the server until its turn
 // begins, whatever ends before it.
 func TestAMessageWaitsUntilItsTurnBegins(t *testing.T) {

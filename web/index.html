@@ -154,7 +154,8 @@ details{border-bottom:1px solid var(--line)}.pg details{border:0;border-top:1.5p
 input[type=range]{appearance:none;height:44px;background:none;padding:0;cursor:pointer}input[type=range]::-webkit-slider-runnable-track{height:4px;background:var(--line)}input[type=range]::-moz-range-track{height:4px;background:var(--line)}input[type=range]::-webkit-slider-thumb{appearance:none;width:14px;height:28px;margin-top:-12px;background:var(--ink)}input[type=range]::-moz-range-thumb{width:14px;height:28px;background:var(--ink);border:0;border-radius:0}
 .warn{background:var(--hot);color:var(--on);margin:0 var(--edge) 8px;padding:10px 14px;font-size:14px;flex:none}.warn .b{border-color:var(--on)}.warn .b.main{background:var(--on);color:#fff}
 .cutoff{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.cut>button{display:flex;width:100%;min-height:44px;align-items:center;gap:1.5ch;font-size:13px;color:var(--dim)}.cut>button::after{content:"";flex:1;border-top:1px solid var(--line)}.cut>button:not(:disabled):hover{color:var(--ink)}.cut>button:disabled{cursor:default}.cut b{color:var(--on);background:var(--z);padding:0 8px}
+.packed>div:first-child{display:flex;flex-wrap:wrap;align-items:center;gap:4px 1.5ch;font-size:13px;color:var(--dim);overflow-wrap:anywhere}.packed>div:first-child::after{content:"";flex:1;border-top:1px solid var(--line)}.packed b.is{color:var(--on);background:var(--z);padding:0 8px}
+.packed .a{margin-top:8px;padding-left:12px;border-left:3px solid var(--line);font-size:13px;color:var(--dim)}.packed .a :is(h3,h4){font-size:inherit}.packed .a.short{max-height:6.4em;line-height:1.6;overflow:hidden}.packed .more{min-height:36px;margin-top:6px;padding-left:15px;font-size:13px;color:var(--dim);text-decoration:underline;text-underline-offset:3px}.packed .more:hover{color:var(--ink)}@media(pointer:coarse){.packed .more{min-height:44px}}
 textarea,input,select{border:0;background:var(--bg);padding:10px 14px;outline:0;resize:none;font-size:16px;line-height:1.4;width:100%}
 .cmp textarea{height:44px;flex:1;outline:0}.cmp button{min-height:44px;padding:0 14px;font-weight:700;background:var(--up)}.cmp button:hover{background:var(--ink);color:var(--bg)}.cmp button:disabled{opacity:.45;cursor:not-allowed}
 /* Files with a message: before it is sent, and in the conversation. */
@@ -759,7 +760,7 @@ function nowOf(s) {
   if (s.parked) return [c.online ? 'Paused for an update' : `Goes on when ${c.name} is back`];
   if (!c.online) return [`${c.name} is off`];
   if (s.queued) return [`Waits for ${c.name}`];
-  if (s.compacting) return ['Makes a summary of the conversation'];
+  if (s.compacting) return ['Makes a summary of the conversation', s.packing];
   if (hushed(s)) return ['No sign of life', s.need.since];
   if (begins(s)) return ['Still has to begin'];
   return step ? [step, s.now.from] : [n ? 'Waits for ' + many(n, 'subagent') : s.now ? 'Thinks' : ''];
@@ -1429,7 +1430,7 @@ function showNow() {
   else if (s.state === 'running' && !c.online) { kind = 'waits'; head = c.name + ' is off'; text = 'It goes on when that computer is back' }
   else if (s.state !== 'running' && isOff(accountOf(s))) { const a = accountOf(s); kind = 'waits'; head = a.runs === 'off' ? 'Model is off' : 'Model starts'; text = a.runs === 'off' ? a.problem || 'Start it to go on' : 'This can take some minutes'; time = '' }
   else if (s.queued) { kind = 'waits'; head = 'Sent'; text = `Waits for ${c.name}`; time = '' }
-  else if (s.compacting) { kind = 'busy'; head = 'Compacting'; text = 'Makes a summary of the conversation'; time = '' }
+  else if (s.compacting) { kind = 'busy'; head = 'Compacting'; text = 'Makes a summary of the conversation'; from = s.packing; time = '' }
   else if (hushed(s)) { kind = 'asks'; head = 'No sign'; text = 'Wait for the agent, or stop it'; time = lasted(Date.now() - s.need.since) }
   else if (begins(s)) { kind = 'waits'; head = 'Sent'; text = 'Still has to begin'; time = '' }
   else if (s.state === 'running' && s.now) {
@@ -1762,12 +1763,20 @@ function bar({c, limit, near}) {
   const fixed = Math.min(c.fixed || 0, c.used), tools = c.tools || 0;
   return el('span', {class: near ? 'mt near' : 'mt', 'aria-hidden': 'true'}, part(fixed, 0), part(c.used - fixed - tools, 1), part(tools, 2), limit ? at(el('u'), 'left', limit) : '');
 }
-// cutLine shows where a summary took the place of what came before.
+// cutLine shows where a summary took the place of what came before: its first
+// lines, and the rest with one press. Codex does not give the text of it.
 function cutLine(e) {
-  if (!e.ok) return el('div', {class: 'dim sm'}, 'Not compacted: ' + e.text);
-  const box = el('div', {class: 'bx', hidden: true}, e.text ? prose(e.text) : '', el('p', {class: 'dim'}, 'Your conversation stays here. Only the model reads the summary from now on.'));
-  const b = el('button', {disabled: !e.text, 'aria-expanded': 'false', onclick: () => { box.hidden = !box.hidden; b.setAttribute('aria-expanded', String(!box.hidden)) }}, el('b', {}, e.after < e.before ? `${K(e.before)} to ${K(e.after)}` : K(e.after || e.before || 0)), (e.auto ? 'compacted automatically' : 'compacted by you') + (e.after < e.before ? '' : ', no smaller'));
-  return el('div', {class: 'cut'}, b, box);
+  const head = (word, ...rest) => el('div', {}, el('b', {class: e.ok ? 'is' : ''}, word), ...rest);
+  if (!e.ok) return el('div', {class: 'packed'}, head('Not compacted', el('span', {}, e.text || 'the agent gave no reason')));
+  const less = e.after < e.before, size = less ? `${K(e.before)} to ${K(e.after)}` : e.after || e.before ? K(e.after || e.before) + ', no smaller' : '';
+  const d = el('div', {class: 'packed'}, head('Compacted', el('span', {}, [size, e.auto ? 'by itself' : 'by you'].filter(Boolean).join(' · '))));
+  if (!e.text) return d;
+  const text = prose(e.text), more = el('button', {class: 'more', 'aria-expanded': 'false', onclick: () => show(text.classList.contains('short'))}, 'Show all');
+  const show = all => { text.classList.toggle('short', !all); more.textContent = all ? 'Show less' : 'Show all'; more.setAttribute('aria-expanded', String(all)) };
+  show(false); text.addEventListener('focusin', () => show(true)); // a link further on
+  new ResizeObserver(() => { if (text.classList.contains('short')) more.hidden = text.scrollHeight <= text.clientHeight + 1 }).observe(text);
+  d.append(text, more);
+  return d;
 }
 function gauge(id) {
   let s = {}, open = false, said = '';
