@@ -40,6 +40,9 @@ func TestMain(m *testing.M) {
 	if name := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe"); name == "docker" || name == "wsl" {
 		os.Exit(actsAsDocker(name, filepath.Dir(os.Args[0]), os.Args[1:]))
 	}
+	if len(os.Args) == 3 && os.Args[1] == "look" {
+		os.Exit(looksAtItself(os.Args[2]))
+	}
 	if port := os.Getenv("WORKMATE_TEST_SERVER"); port != "" {
 		modelServer(port)
 		return

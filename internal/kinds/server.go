@@ -11,8 +11,8 @@ import (
 // looks are the commands of cmd/workmate-server that only read, and show nothing
 // that gives access. A new one there is not in here, so it asks:
 //
-//   - approve and remove change which devices are linked, and update prepare, stop
-//     and cancel change an update.
+//   - approve and remove change which devices are linked, and update prepare, stop,
+//     quit and cancel change an update.
 //   - update wait can say in the name of a person that it may wait on.
 //   - Without words the server starts, and it shows a link to sign in.
 var looks = [][]string{{"devices"}, {"update", "status"}}
@@ -50,7 +50,7 @@ func OnlyLooks(command string, power bool) (ok bool) {
 		}
 	}()
 	found, ok := onlyLooks(command, power, 0)
-	return found && ok
+	return found && ok && !startsUpdater(command)
 }
 
 // onlyLooks also tells whether there is such a reading in it.

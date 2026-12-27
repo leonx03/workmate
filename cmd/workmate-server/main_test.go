@@ -22,7 +22,7 @@ func TestExitCodesOfAnUpdate(t *testing.T) {
 	run := func(want int, says string, args ...string) {
 		t.Helper()
 		var out bytes.Buffer
-		if got := update(dir, args, &out); got != want || !strings.Contains(out.String(), says) {
+		if got := server.UpdateCommand(socket(dir), args, &out); got != want || !strings.Contains(out.String(), says) {
 			t.Errorf("%q: %d %q, want %d %q", args, got, &out, want, says)
 		}
 	}
@@ -41,6 +41,7 @@ func TestExitCodesOfAnUpdate(t *testing.T) {
 	run(2, "no such computer", "prepare", "pc")
 	run(2, "no update", "cancel")
 	run(2, "waits for", "stop", "x")
+	run(2, "not ready", "quit")
 	run(1, `"phase": ""`, "status")
 	run(1, "No update", "wait")
 	run(2, "update prepare", "nonsense")
@@ -52,7 +53,7 @@ func TestWhatAnUpdateShows(t *testing.T) {
 		{Step: wire.Step{ID: "b2", Kind: wire.StepHelper, Session: "s", Asked: "s", Said: wire.LookWorks, Why: "half\nway"}},
 		{Step: wire.Step{ID: "c3", Kind: wire.StepHelper, Session: "s", Asked: "boss"}}},
 		Went: []server.UpdateWent{{Title: "One", State: "not", Why: "stopped"}}}
-	got := tellUpdate(x)
+	got := x.Text()
 	for _, want := range []string{"update stop ID", `"pc" is off`, `a1  background in "The \x1b[31mshop": "make\nserve"`, `"One": does not go on: stopped`,
 		`its session says works: "half\nway"`, `the session that leads it says nothing clear: ""`} {
 		if !strings.Contains(got, want) {

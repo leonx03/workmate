@@ -20,12 +20,14 @@ type group struct {
 
 func newGroup(c *exec.Cmd, _ string) *group {
 	ownGroup(c)
+	sign(c, "agent")
 	return &group{cmd: c}
 }
 
 func (g *group) started() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	join(g.cmd) // first, because its own job comes inside that one
 	if err := g.limit(); err != nil {
 		log.Printf("an agent runs without a limit: %v", err)
 	}

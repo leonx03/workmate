@@ -84,7 +84,8 @@ func run() error {
 	}
 	defer node.Close()
 	runner := &agent.Host{}
-	core, err = app.Open(app.Options{Dir: dir, Version: server.Version(), Client: node.Client(), Addrs: node.Addrs, Network: node.State, Agent: runner})
+	leave := func() { quitting.Store(true); core.Quit(); ui.Quit() }
+	core, err = app.Open(app.Options{Dir: dir, Version: server.Version(), Client: node.Client(), Addrs: node.Addrs, Network: node.State, Agent: runner, Close: leave})
 	if err != nil {
 		return err
 	}
@@ -103,7 +104,7 @@ func run() error {
 	})
 	menu := ui.NewMenu()
 	menu.Add("Open Workmate").OnClick(func(*application.Context) { show() })
-	menu.Add("Quit").OnClick(func(*application.Context) { quitting.Store(true); core.Quit(); ui.Quit() })
+	menu.Add("Quit").OnClick(func(*application.Context) { leave() })
 	tray := ui.SystemTray.New()
 	tray.SetIcon(icon)
 	tray.SetTooltip("Workmate")
