@@ -430,6 +430,9 @@ func rowAs(me, x wire.Session, says string) string {
 	}
 	state := map[string]string{wire.Idle: "finished", wire.Running: "at work", wire.Asking: "waits for an answer of the user", wire.Failed: "stopped with an error",
 		waiting: "waits for its own sessions"}[x.State]
+	if x.State == wire.Idle && x.Halter != "" { // the end of its turn does not say so
+		state = "stopped before it was finished"
+	}
 	if x.State == waiting && len(x.Landings) > 0 {
 		state = "waits for its own sessions, or for a merge"
 	}
