@@ -701,6 +701,9 @@ func (r *run) finish(problem string, emit func(wire.Event)) {
 	if problem != "" && r.ending.Load() {
 		return // cut off, and read says so
 	}
+	if r.halted {
+		problem = "" // who stopped it knows why it ended
+	}
 	own := r.now.own
 	r.over = !r.now.compact && !r.halted && (problem == "" || strings.Contains(strings.ToLower(problem), "too long"))
 	r.turns, r.again = max(r.turns-1, 0), nil

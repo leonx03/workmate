@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 	"testing"
@@ -71,5 +72,46 @@ func TestAHelperInsideAHelperIsItsStep(t *testing.T) {
 	x.told("the inner ones ended", "result 4 1", "result 3 1", "result 2 1")
 	if n := len(x.r.pause.steps); n != 1 {
 		t.Errorf("%d steps are open, not only the outer helper", n)
+	}
+}
+
+// What Claude Code notes for itself about the end of a turn is not for a person.
+func TestHowABrokenTurnIsTold(t *testing.T) {
+	const (
+		inner = `"[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use"`
+		broke = `{"type":"result","subtype":"error_during_execution","is_error":true,"errors":[%s]}`
+	)
+	for name, c := range map[string]struct {
+		kind, line, want string
+		halted           bool
+	}{
+		"after Stop":               {line: fmt.Sprintf(broke, inner), halted: true},
+		"after Stop, with more":    {line: fmt.Sprintf(broke, inner+`,"Error: Request was aborted."`), halted: true},
+		"after Stop, of Codex":     {kind: wire.OpenAI, line: `{"method":"turn/completed","params":{"threadId":"t","turn":{"status":"interrupted"}}}`, halted: true},
+		"by itself":                {line: fmt.Sprintf(broke, inner), want: brokeOff},
+		"by itself, without a why": {line: fmt.Sprintf(broke, ""), want: brokeOff},
+		"with a reason beside it":  {line: fmt.Sprintf(broke, inner+`,"No conversation found"`), want: "No conversation found"},
+		"a limit":                  {line: `{"type":"result","subtype":"success","is_error":true,"result":"You have hit your usage limit"}`, want: "You have hit your usage limit"},
+		"a good end":               {line: turned},
+	} {
+		x := newHeld(t, cmp.Or(c.kind, wire.Claude), wire.Yes)
+		x.r.halted = c.halted
+		x.says(c.line)
+		n := 0
+		for _, ev := range x.events {
+			switch ev.Kind {
+			case wire.Done:
+				if n++; ev.Text != c.want {
+					t.Errorf("%s: %q, want %q", name, ev.Text, c.want)
+				}
+			case wire.Turned:
+				if ev.Turn.Halted != c.halted {
+					t.Errorf("%s: stopped by a person: %v", name, ev.Turn.Halted)
+				}
+			}
+		}
+		if n != 1 {
+			t.Errorf("%s: told %d times", name, n)
+		}
 	}
 }
