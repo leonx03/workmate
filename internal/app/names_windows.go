@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -68,10 +69,11 @@ func away(path string) bool {
 }
 
 // nameless reports whether something on the way is there, but Windows gives no name
-// for it. What is still to be made has none either, and that says nothing.
+// for it. What is still to be made has none either, nor has a link that leads
+// nowhere, and that says nothing.
 func nameless(path string) bool {
 	for at := path; !away(at) && nameOf(at) == ""; at = filepath.Dir(at) {
-		if _, err := os.Lstat(at); err == nil {
+		if _, err := os.Stat(at); !errors.Is(err, os.ErrNotExist) {
 			return true
 		}
 		if at == filepath.Dir(at) {

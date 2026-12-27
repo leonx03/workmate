@@ -3,7 +3,6 @@ package app
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -102,6 +101,11 @@ func TestClosedByEachNameWhenMoved(t *testing.T) {
 	junction(t, filepath.Join(other, "step"), filepath.Join(home, ".ssh"))
 	junction(t, filepath.Join(other, "config"), filepath.Join(home, ".config"))
 	junction(t, filepath.Join(other, "plain"), filepath.Join(home, "plain"))
+	gone := folder(t, other, "gone")
+	junction(t, gone, filepath.Join(home, ".kube"))
+	if err := os.Remove(gone); err != nil {
+		t.Fatal(err)
+	}
 	if err := a.LinkFolder(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +134,9 @@ func TestClosedByEachNameWhenMoved(t *testing.T) {
 			t.Errorf("ordinary %s: %q", p, got)
 		}
 	}
-	if slices.ContainsFunc(a.closed(), func(c string) bool { return under(c, filepath.Join(other, "plain")) }) {
-		t.Errorf("an ordinary folder is on the list: %q", a.closed())
+	for _, p := range []string{filepath.Join(other, "plain"), gone} { // the second is not there
+		if shut(a.closed(), p) {
+			t.Errorf("%s is on the list: %q", p, a.closed())
+		}
 	}
 }
