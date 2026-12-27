@@ -64,8 +64,12 @@ type session struct {
 	told    map[wire.Fault]bool
 	parts   parts // which steps are of a subagent
 	kept    Kept
-	lands   []landed // in the order in which they came
-	still   bool     // a person stopped it or put it away, and nobody wrote to it since
+	left    []LeftOut // the steps that nobody answered in time
+	anew    int64     // place since which those count for vain
+	looked  int64     // place since which those count in the row
+	begins  []place   // of the messages with which something begins, also of reports
+	lands   []landed  // in the order in which they came
+	still   bool      // a person stopped it or put it away, and nobody wrote to it since
 }
 
 // landed is a pull request that waited for its checks, or still does.
@@ -225,6 +229,13 @@ func decode(line []byte) wire.Event {
 	return ev
 }
 
+// givesWork reports whether a message is work from the one that leads this session. One
+// that Workmate writes by itself never is: a report, checks that failed, a merge that
+// ended. Only the one that started a manager leads it.
+func (s *session) givesWork(ev wire.Event) bool {
+	return ev.From != "" && ev.By != wire.Self && ev.About == 0 && len(ev.Faults)+len(ev.Lands) == 0 && (s.sum.Role == "" || ev.From == s.sum.Parent)
+}
+
 // apply moves the session on by one event that is on disk.
 func (s *session) apply(ev wire.Event, size int64) {
 	s.starts = append(s.starts, s.size)
@@ -249,6 +260,15 @@ func (s *session) apply(ev wire.Event, size int64) {
 		}
 		if ev.Cut == "" {
 			s.sum.Aside = ev.From == "" && s.sum.Role != "" && s.sum.Parent != ""
+			s.sum.Wrote = ev.From == "" || s.sum.Wrote && !s.givesWork(ev)
+		}
+		if ev.Cut == "" && ev.About == 0 && len(ev.Faults)+len(ev.Lands) == 0 {
+			if s.anew = ev.Seq; ev.From == "" {
+				s.looked = ev.Seq
+			}
+		}
+		if ev.Cut == "" {
+			s.begins = append(s.begins, place{ev.Seq, ev.At})
 		}
 		if !s.sum.Aside { // else the end of the work before it still has to be told
 			s.asked = ev.Seq
@@ -302,6 +322,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.pending = append(s.pending, ev)
 	case wire.Archive:
 		if s.sum.Archived = ev.OK; ev.OK {
+			s.looked = ev.Seq
 			s.landNone("this session was put away")
 		}
 	case wire.Compact:
@@ -348,6 +369,13 @@ func (s *session) apply(ev wire.Event, size int64) {
 			if ev.Src == "" && ask.Computer == "" { // given on a phone, so the computer must hear it
 				s.pending = append(s.pending, ev)
 			}
+			if ev.Nobody && !ev.OK {
+				s.left = append(s.left, LeftOut{Own: s.sum.Own, ID: ev.ID, Step: stepOf(ask), Seq: ev.Seq, At: ev.At, asked: ask.Seq, same: sameStep(ask)})
+			} else if !ev.Unanswered() {
+				s.anew = ev.Seq
+			}
+		} else if ev.OK && ev.Src != "" {
+			s.ranAfterAll(ev)
 		}
 		if len(s.asks) == 0 && s.sum.State == wire.Asking {
 			s.sum.State = wire.Running
@@ -450,6 +478,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	for _, ask := range s.asks {
 		s.sum.Asks = max(s.sum.Asks, ask.Seq)
 	}
+	s.sum.LeftOut = len(s.leftSince(s.looked))
 	s.sum.Cut = s.cut != nil && s.sum.State == wire.Failed
 	s.sum.Queued = s.sum.State == wire.Running && !s.sum.Parked && s.turns == 0 && len(s.there) == 0 && s.atWork()
 	s.keepNow(ev)
@@ -827,6 +856,9 @@ func (s *Store) AnswerAsk(id string, ev wire.Event) (evs []wire.Event, open, her
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	ask, open := ses.asks[ev.ID]
+	if ev.Nobody && !ses.sum.Led() { // a person wrote just now, so it waits
+		return nil, false, false, nil
+	}
 	if !open || ask.Here && ev.OK {
 		return nil, false, open, nil
 	}
@@ -1000,8 +1032,8 @@ func (s *session) parted(ev wire.Event) {
 
 // Part returns the last steps before a number, at most limit, of one subagent or
 // without one of the session itself. A question of a subagent that is still open
-// is with both, because a person answers it in the session. The step that began a
-// subagent always comes with its newest ones. Since first all were looked at, and
+// is with both, because a person answers it in the session, and so is one that nobody
+// answered. The step that began a subagent always comes with its newest ones. Since first all were looked at, and
 // last is the newest step of the whole session.
 func (s *Store) Part(id, of string, before int64, limit int) (evs []wire.Event, first, last int64, err error) {
 	ses, err := s.get(id)
@@ -1035,6 +1067,9 @@ func (s *Store) Part(id, of string, before int64, limit int) (evs []wire.Event, 
 		asked := map[int64]bool{}
 		for _, ask := range ses.asks {
 			asked[ask.Seq] = true
+		}
+		for _, x := range ses.left {
+			asked[x.asked], asked[x.Seq] = true, true
 		}
 		inner := ses.parts.inner
 		n, _ := slices.BinarySearch(inner, to+1)

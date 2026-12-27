@@ -282,8 +282,11 @@ func (a *App) proposeNote(session string, w work, input json.RawMessage) (string
 	// instructions tell others what to do, and a private session tells outside
 	// models something, so those ask.
 	free := n.Kind == wire.MemoryNote && (was.N == 0 || was.Kind == wire.MemoryNote) && a.kindOf(w.Account) != wire.Own && a.auto(w)
-	if !free && !a.opt.Agent.Ask(session, wire.Event{Tool: "Notes", Text: title, Detail: detail + because(q.Reason), Why: whyNotes, At: time.Now().UnixMilli()}) {
-		return "The user did not approve this. Do not propose it again unless they ask.", false
+	if !free {
+		if _, no := a.asksOr(session, wire.Event{Tool: "Notes", Text: title, Detail: detail + because(q.Reason), Why: whyNotes, At: time.Now().UnixMilli()},
+			"The user did not approve this. Do not propose it again unless they ask."); no != "" {
+			return no, false
+		}
 	}
 	n.Session = session
 	if err := a.sendNote(wire.NoteChange{Note: n, Was: was.N}); err != nil {

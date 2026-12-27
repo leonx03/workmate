@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
@@ -16,7 +17,7 @@ import (
 type question struct {
 	session string
 	hash    string // of all that is shown
-	done    chan bool
+	done    chan agent.Said
 }
 
 // ask puts a question of Workmate about the next turn in a session, and waits
@@ -24,38 +25,38 @@ type question struct {
 // that is still busy, or just stopped, ends first.
 //
 // An update takes the question back, and after that it is still the same one.
-func (a *App) ask(ctx context.Context, session string, ev wire.Event) bool {
+func (a *App) ask(ctx context.Context, session string, ev wire.Event) agent.Said {
 	a.update.leave(session)
 	defer a.update.enter(ctx, session)
 	for ctx.Err() == nil {
-		if ok, answered := a.askOnce(ctx, session, ev); answered {
-			return ok
+		if got, answered := a.askOnce(ctx, session, ev); answered {
+			return got
 		}
 		a.update.enter(ctx, session)
 		a.update.leave(session)
 	}
-	return false
+	return agent.Said{}
 }
 
-func (a *App) askOnce(ctx context.Context, session string, ev wire.Event) (ok, answered bool) {
+func (a *App) askOnce(ctx context.Context, session string, ev wire.Event) (got agent.Said, answered bool) {
 	for a.opt.Agent.Working(session) {
 		select {
 		case <-time.After(50 * time.Millisecond):
 		case <-ctx.Done():
-			return false, false
+			return got, false
 		}
 	}
 	ev.Kind, ev.ID, ev.At = wire.Ask, "workmate-"+store.NewID(), time.Now().UnixMilli()
-	q := question{session, agent.Same("before a turn", ev.Tool, ev.Text, ev.Detail, ev.Why), make(chan bool, 1)}
+	q := question{session, agent.Same("before a turn", ev.Tool, ev.Text, ev.Detail, ev.Why), make(chan agent.Said, 1)}
 	a.mu.Lock()
 	if a.update.held() {
 		a.mu.Unlock()
-		return false, false
+		return got, false
 	}
 	k := keeps{&a.works}
 	if got, there := k.Answer(session, q.hash, nil); there {
 		a.mu.Unlock()
-		return got.OK, true
+		return got, true
 	}
 	for _, x := range a.works.get(session).Kept {
 		if x.First && x.Hash == q.hash && x.Got == nil {
@@ -73,10 +74,10 @@ func (a *App) askOnce(ctx context.Context, session string, ev wire.Event) (ok, a
 		a.mu.Unlock()
 	}()
 	select {
-	case ok, answered = <-q.done:
-		return ok, answered
+	case got, answered = <-q.done:
+		return got, answered
 	case <-ctx.Done():
-		return false, false
+		return got, false
 	}
 }
 
@@ -87,20 +88,67 @@ func (a *App) answered(session, id string, ok, here bool) bool {
 
 // answeredFor is answered with the time that the person chose.
 func (a *App) answeredFor(session, id string, ok, here bool, minutes int, keep string) bool {
-	lost := ok && a.outbox.broken()
-	ok = ok && !lost
+	return a.give(session, id, agent.Said{OK: ok, Minutes: minutes, Rest: ok && keep == wire.ThisSession}, here)
+}
+
+// leaveOut refuses a question because nobody answered it in time. If a person did
+// that just before, their answer stands.
+func (a *App) leaveOut(session, id string) {
+	if a.give(session, id, agent.Said{Nobody: true}, false) {
+		a.late(id)
+	}
+}
+
+// missed are the questions that nobody answered in time.
+type missed struct {
+	mu  sync.Mutex
+	ids map[string]bool
+}
+
+// late keeps that a question ended without an answer, for who still answers it in the
+// window. After a start of the app the page knows it from the steps.
+func (a *App) late(id string) {
+	a.missed.mu.Lock()
+	defer a.missed.mu.Unlock()
+	if a.missed.ids == nil || len(a.missed.ids) > 200 {
+		a.missed.ids = map[string]bool{}
+	}
+	a.missed.ids[id] = true
+}
+
+func (a *App) wasLate(id string) bool {
+	a.missed.mu.Lock()
+	defer a.missed.mu.Unlock()
+	return a.missed.ids[id]
+}
+
+// asksOr puts a question of a tool in a session, and gives the answer. Without a yes,
+// why is what the agent hears: no if a person refused it, else that nobody answered.
+func (a *App) asksOr(session string, ev wire.Event, no string) (got agent.Said, why string) {
+	if got, _ = a.opt.Agent.Answered(session, ev); got.OK {
+		return got, ""
+	} else if got.Nobody {
+		return got, wire.NobodyText
+	}
+	return got, no
+}
+
+func (a *App) give(session, id string, got agent.Said, here bool) bool {
+	lost := got.OK && a.outbox.broken()
+	if lost {
+		got.OK, got.Rest = false, false
+	}
 	a.mu.Lock()
 	q, open := a.asks[id]
 	open = open && q.session == session
-	got := agent.Said{OK: ok, Minutes: minutes, Rest: ok && keep == wire.ThisSession}
 	if open {
 		delete(a.asks, id)
 		if a.update.held() && (keeps{&a.works}).Keep(session, agent.Kept{ID: id, Hash: q.hash, First: true, Got: &got}) == nil {
 			close(q.done) // who asked looks there once all goes on
-		} else if (keeps{&a.works}).Clean(session) != nil && ok {
+		} else if (keeps{&a.works}).Clean(session) != nil && got.OK {
 			close(q.done) // asked anew, or an earlier yes for the same could count too
 		} else {
-			q.done <- ok
+			q.done <- got
 		}
 	} else if !lost {
 		open = a.answerKept(session, id, got, here, true) // with the lock, or it could be asked again just now
@@ -112,7 +160,10 @@ func (a *App) answeredFor(session, id string, ok, here bool, minutes int, keep s
 	if lost {
 		return a.opt.Agent.Lose(session, id)
 	}
-	return a.opt.Agent.AnswerFor(session, id, ok, here, minutes, got.Rest) || a.answerKept(session, id, got, here, false)
+	if got.Nobody {
+		return a.opt.Agent.LeaveOut(session, id) || a.answerKept(session, id, got, here, false)
+	}
+	return a.opt.Agent.AnswerFor(session, id, got.OK, here, got.Minutes, got.Rest) || a.answerKept(session, id, got, here, false)
 }
 
 // ---- Questions that outlive an update ----
@@ -170,10 +221,11 @@ func (a *App) keptAsk(session, id string) (agent.Kept, bool) {
 
 // answerKept answers one of those: with first one from before a turn, else one of an
 // agent. The same answer can come twice, if the app stopped before the server heard
-// of the first. A no stays a no.
+// of the first. A no stays a no. What nobody answered in time stays that, and it takes
+// the place of no answer of a person.
 func (a *App) answerKept(session, id string, got agent.Said, here, first bool) (done bool) {
 	may := func(x agent.Kept) bool {
-		return x.ID == id && x.First == first && !(got.OK && (x.Here && !here || x.Got != nil && !x.Got.OK))
+		return x.ID == id && x.First == first && !(got.OK && x.Here && !here) && (x.Got == nil || !got.Nobody && !x.Got.Nobody && (x.Got.OK || !got.OK))
 	}
 	if x, _ := a.keptAsk(session, id); !may(x) {
 		return false
@@ -226,7 +278,7 @@ func (a *App) interrupt(session string, only ...string) {
 	for id, q := range a.asks {
 		if q.session == session {
 			delete(a.asks, id)
-			q.done <- false
+			q.done <- agent.Said{}
 		}
 	}
 	a.mu.Unlock()
@@ -334,9 +386,12 @@ func (a *App) letIn(ctx context.Context, session string, w work) error {
 	if w.Apart {
 		detail = name + " wants to work on this computer without a linked folder. It gets a folder of its own:\n\n" + w.Folder + "\n\nIt can also use the rest of the computer, by the choice in Settings for how agents work here. Its provider sees what it reads. Yes counts for this session."
 	}
-	if !a.ask(ctx, session, wire.Event{Tool: "Start", Text: name, Why: a.whyAsks(w, wire.Who), Detail: detail}) {
+	got := a.ask(ctx, session, wire.Event{Tool: "Start", Text: name, Why: a.whyAsks(w, wire.Who), Detail: detail})
+	if !got.OK {
 		if ctx.Err() != nil {
 			return errors.New("Workmate stopped before there was an answer")
+		} else if got.Nobody {
+			return errors.New("Nobody answered within 10 minutes whether " + name + " may work in this folder, so this did not begin. The user did not refuse it, and did not approve it")
 		}
 		return errors.New(name + " may not work in this folder in this session")
 	}

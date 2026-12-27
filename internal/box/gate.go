@@ -1,6 +1,7 @@
 package box
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"encoding/base64"
@@ -31,8 +32,9 @@ type Gate struct {
 	OwnKey string   // for that server; it does not go into the sandbox
 
 	// Allow says whether a command may reach a host on the internet. It may
-	// take as long as a person needs to answer.
-	Allow func(ctx context.Context, host string) bool
+	// take as long as a person needs to answer. If it may not, why is what the
+	// command hears, or empty.
+	Allow func(ctx context.Context, host string) (ok bool, why string)
 
 	// Route says which way out a connection takes: that of the agent itself,
 	// or that of a command. An error means none. Without it all go plain.
@@ -105,6 +107,16 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		host, port = target, "80"
 	}
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	allowed := func() bool {
+		ok, why := false, ""
+		if g.Allow != nil {
+			ok, why = g.Allow(r.Context(), host)
+		}
+		if !ok {
+			http.Error(w, "Workmate: "+cmp.Or(why, host+" is not allowed in this folder"), http.StatusForbidden)
+		}
+		return ok
+	}
 	switch {
 	case host == "" && !agent && r.Host == gitHub && g.GitHub != nil:
 		g.GitHub.ServeHTTP(w, r)
@@ -124,8 +136,7 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		http.Error(w, "the agent itself only reaches its provider", http.StatusForbidden)
-	case g.Allow == nil || !g.Allow(r.Context(), host):
-		http.Error(w, "Workmate: "+host+" is not allowed in this folder", http.StatusForbidden)
+	case !allowed():
 	case r.Method == http.MethodConnect:
 		g.tunnel(w, r, false, net.JoinHostPort(host, port))
 	case r.URL.Scheme != "http":

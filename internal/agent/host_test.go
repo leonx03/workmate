@@ -16,14 +16,16 @@ import (
 
 type quick struct{ ask func() }
 
-func (q quick) begin(turn) error                           { go q.ask(); return nil }
-func (q quick) answer(string, json.RawMessage, bool) error { return nil }
-func (q quick) interrupt() error                           { return nil }
-func (q quick) wake() error                                { return nil }
-func (q quick) look(string, string) error                  { return nil }
-func (q quick) unlook(string)                              {}
-func (q quick) note(string)                                {}
-func (q quick) handle([]byte, func(wire.Event))            {}
+func (q quick) begin(turn) error                            { go q.ask(); return nil }
+func (q quick) answer(string, json.RawMessage, bool) error  { return nil }
+func (q quick) interrupt() error                            { return nil }
+func (q quick) wake() error                                 { return nil }
+func (q quick) look(string, string) error                   { return nil }
+func (q quick) unlook(string)                               {}
+func (q quick) note(string)                                 {}
+func (q quick) leave(string, json.RawMessage, string) error { return nil }
+func (q quick) missed(string)                               {}
+func (q quick) handle([]byte, func(wire.Event))             {}
 
 // The end of a turn closes the questions before it, so it is told before the
 // next turn can ask anything.
@@ -152,11 +154,11 @@ func TestAQuestionThatNobodyAnswered(t *testing.T) {
 		{func(id string) { h.Lose("s", id) }, false, false},
 	} {
 		h.Emit = func(_ string, ev wire.Event) { go x.end(ev.ID) }
-		if ok, answered := h.Answered("s", wire.Event{Tool: "Leave"}); ok != x.ok || answered != x.answered {
-			t.Errorf("yes %v, answered %v, want %v, %v", ok, answered, x.ok, x.answered)
+		if got, answered := h.Answered("s", wire.Event{Tool: "Leave"}); got.OK != x.ok || answered != x.answered {
+			t.Errorf("yes %v, answered %v, want %v, %v", got.OK, answered, x.ok, x.answered)
 		}
 	}
-	if ok, answered := h.Answered("another", wire.Event{Tool: "Leave"}); ok || answered {
+	if got, answered := h.Answered("another", wire.Event{Tool: "Leave"}); got.OK || answered {
 		t.Error("a session without an agent answered")
 	}
 }

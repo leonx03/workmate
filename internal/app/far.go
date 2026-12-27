@@ -192,14 +192,16 @@ func (a *App) leave(session, what, reason string, own bool) error {
 		asks = "It still asks for a release to production and for a folder with a rule of its own. Pushing and merging stay refused. "
 	}
 	cfg := a.Config()
-	ok, answered := a.opt.Agent.Answered(session, wire.Event{Tool: "Leave", Text: "leave the sandbox", Why: whyLeave, At: time.Now().UnixMilli(),
+	got, answered := a.opt.Agent.Answered(session, wire.Event{Tool: "Leave", Text: "leave the sandbox", Why: whyLeave, At: time.Now().UnixMilli(),
 		Detail: "on: " + cfg.Name + "\nThere is no wall outside the sandbox: this session leaves it and works with all your rights.\n\nIt begins with\n" + what +
 			"\n\nsession: " + a.accountName(w.Account) + " in " + w.Folder +
 			"\n\nA yes counts for the whole session: after it, this session runs and starts commands, reads and sends files, and gives work to sessions outside the sandbox, without asking again. That is so on this computer, and on your other computers where agents go on by themselves too. It reaches everything there, and nobody looks first. " +
 			asks + "The yes ends with the session, or when its account or model changes. After a no it does not ask this again." + because(reason)})
 	if !answered {
 		return errNoTurn
-	} else if !ok {
+	} else if got.Nobody { // no answer for the whole session, as a no is
+		return errMissed
+	} else if !got.OK {
 		f.mu.Lock()
 		if f.stays == nil {
 			f.stays = map[string]string{}
@@ -264,6 +266,7 @@ type far struct {
 	stop   context.CancelFunc
 	asks   bool
 	answer chan bool
+	nobody bool // it was refused because nobody answered; set before that
 	began  time.Time
 }
 
@@ -348,7 +351,10 @@ func (a *App) far(life context.Context, c wire.Command) bool {
 		go a.carryOut(ctx, x)
 	case wire.FarAnswer:
 		if x != nil {
-			x.give(c.OK)
+			if x.nobody = x.asks && c.Nobody; x.nobody {
+				a.late("far-" + x.ID + "-1")
+			}
+			x.give(c.OK && !c.Nobody)
 		}
 	case wire.FarStop:
 		if x != nil {
@@ -437,6 +443,7 @@ func (a *App) carryOut(ctx context.Context, x *far) {
 var (
 	errFarOff   = errors.New("the user does not let sessions use this computer")
 	errFarNever = errors.New("the user decided that this model may never work there")
+	errMissed   = errors.New(wire.NobodyText)
 	errNotThat  = errors.New("this is not there, or it is not what the user was asked about")
 	errClosed   = errors.New("this holds sign-ins or keys, and stays closed")
 	errRefused  = errors.New("The user did not allow this. Do not ask it again unless they say so.")
@@ -626,7 +633,9 @@ func (a *App) farAsk(ctx context.Context, x *far, why, tool, text, what, about s
 	}
 	select {
 	case ok := <-x.answer:
-		if !ok {
+		if !ok && x.nobody {
+			return errMissed
+		} else if !ok {
 			return errRefused
 		}
 		return ctx.Err()

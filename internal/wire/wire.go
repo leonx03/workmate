@@ -131,12 +131,13 @@ type Event struct {
 	Before   int      `json:"before,omitempty"` // tokens, of a summary
 	After    int      `json:"after,omitempty"`
 	Context  *Context `json:"context,omitempty"`
-	Place    string   `json:"place,omitempty"` // where the agent works: Sandbox or Direct
-	Apart    bool     `json:"apart,omitempty"` // of a Created: the session has no linked folder
-	Here     bool     `json:"here,omitempty"`  // only a person at the computer itself may approve this
-	Kinds    []string `json:"kinds,omitempty"` // of an Ask: what a person can approve with it for later, as in package kinds
-	Why      string   `json:"why,omitempty"`   // of an Ask: the reason that it asks, in one plain sentence
-	Keep     string   `json:"keep,omitempty"`  // of an Answer: how long the kinds are approved, if not once; of an Ask: how long a person can choose
+	Place    string   `json:"place,omitempty"`  // where the agent works: Sandbox or Direct
+	Apart    bool     `json:"apart,omitempty"`  // of a Created: the session has no linked folder
+	Here     bool     `json:"here,omitempty"`   // only a person at the computer itself may approve this
+	Kinds    []string `json:"kinds,omitempty"`  // of an Ask: what a person can approve with it for later, as in package kinds
+	Why      string   `json:"why,omitempty"`    // of an Ask: the reason that it asks, in one plain sentence
+	Keep     string   `json:"keep,omitempty"`   // of an Answer: how long the kinds are approved, if not once; of an Ask: how long a person can choose
+	Nobody   bool     `json:"nobody,omitempty"` // of an Answer: the time was over before a person said anything, so the step was left out
 	Turn     *Turn    `json:"turn,omitempty"`
 	Minutes  int      `json:"minutes,omitempty"` // of an Answer about the desktop: how long
 	Role     string   `json:"role,omitempty"`    // of a session that leads others
@@ -164,6 +165,21 @@ type Event struct {
 	Src string `json:"src,omitempty"`
 	N   int64  `json:"n,omitempty"`
 }
+
+// Unanswered reports whether an Answer is none of a person: nobody was there in time,
+// it was taken back, or it ended with long work.
+func (ev Event) Unanswered() bool {
+	return !ev.OK && (ev.Nobody || ev.By == "cancelled" || ev.By == "the user")
+}
+
+// NobodyText is what an agent hears of a step that was left out because nobody
+// answered. It must never read as a word of the user.
+const NobodyText = "Nobody answered within 10 minutes, so this did not run. The user did not refuse it, and did not approve it. " +
+	"Do not ask for the same again and do not reach the same in a way that avoids the question. " +
+	"Do another part, or leave this out, and say in your last message what you left out."
+
+// LateText is what a person reads who answers after that.
+const LateText = "Nobody answered in time, so this step was left out. Write in the session if it still has to happen."
 
 // Ending is one end of a turn of a session.
 type Ending struct {
@@ -220,14 +236,25 @@ type Session struct {
 	Landings   []Land   `json:"landings,omitempty"` // that it asked for and that still wait; never changed, only replaced
 	Now        *Now     `json:"now,omitempty"`      // made by the server; never changed, only replaced
 	Need       *Need    `json:"need,omitempty"`     // made by the server for a page; nil from an older one
+	LeftOut    int      `json:"leftOut,omitempty"`  // steps that did not run because nobody answered, since a person wrote in it or put it away
+
+	// Until says of each open question that does not wait without end when it is
+	// refused, by its ID and in Unix milliseconds. The server makes it for a page.
+	Until map[string]int64 `json:"until,omitempty"`
 
 	Asker  string `json:"-"` // the session that hears how this work ends: the last message came from it, or it started this Manager
 	Aside  bool   `json:"-"` // the last message in this Manager came from a person, and is no part of that work
+	Wrote  bool   `json:"-"` // a person wrote in it, and the one that leads gave it no work since
 	Alone  int    `json:"-"` // messages in a row that did not come from a person
 	Halter string `json:"-"` // who stopped it since the last message
 	Asks   int64  `json:"-"` // Seq of its newest open question, or 0
 	Ended  int64  `json:"-"` // Seq of the step with which it came to rest
 }
+
+// Led reports whether a session does work that another session gave it, and no person
+// wrote in it since. Only then its questions do not wait without end. That is not what
+// Aside says: a report of a session of its own ends that, and is no new work.
+func (x Session) Led() bool { return x.Parent != "" && x.Asker != "" && !x.Wrote }
 
 // Need says that a session needs a person.
 type Need struct {
@@ -642,6 +669,7 @@ type Command struct {
 	OK      bool     `json:"ok,omitempty"`
 	Keep    string   `json:"keep,omitempty"`
 	Minutes int      `json:"minutes,omitempty"`
+	Nobody  bool     `json:"nobody,omitempty"` // of an Answer or FarAnswer: nobody gave it in time; never with OK
 	Place   string   `json:"place,omitempty"`
 	Cut     *Cut     `json:"cut,omitempty"`
 	Far     *Far     `json:"far,omitempty"`
@@ -951,6 +979,8 @@ type Hello struct {
 	Open  []string `json:"open,omitempty"`  // of those, the questions before a turn
 
 	Apart *Apart `json:"apart,omitempty"` // sessions without a linked folder; nothing from an app that does not know them
+
+	Nobody bool `json:"nobody,omitempty"` // it knows an answer that nobody gave; an older app would tell its agent that the user refused
 }
 
 // Apart says who may work directly on a computer without a linked folder. Only a

@@ -62,7 +62,7 @@ func (d *diagnosis) add(ev wire.Event) {
 	case wire.Ask:
 		d.asks[ev.ID] = true
 	case wire.Answer:
-		if d.asks[ev.ID] && !ev.OK && ev.By != "cancelled" && now != nil {
+		if d.asks[ev.ID] && !ev.OK && !ev.Nobody && ev.By != "cancelled" && now != nil {
 			now.Refused++
 		}
 		delete(d.asks, ev.ID)
