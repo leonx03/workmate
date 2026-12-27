@@ -20,6 +20,84 @@ const choose = async (page, provider, model, effort, account) => {
 // On a phone the folders, what is in one, and a session are pages after each other.
 const folderOf = (page, name) => page.locator('#list .fo:not(.past)', {hasText: name});
 const inIt = (page, title) => page.locator('#in .row', {hasText: title});
+// In the page, on made-up data: folders go by their computer, and what is kept of them does not.
+const byComputer = () => {
+  const was = state, bad = [], must = (ok, what) => ok || bad.push(what), path = '/work/shop', old = kind => kind + '/' + encodeURIComponent(path);
+  const c = (id, name) => ({id, name, online: true, folders: ['/work', path], linked: ['/work', path], rights: [{path: '/work', root: true}, {path}], accounts: [], seat: {}});
+  const s = (id, computer, more) => ({id, title: id, computer, folder: path, state: 'idle', updated: 1, ...more}), two = [c('b', 'beta'), c('a', 'Alpha')];
+  const sessions = [s('a1', 'a', {state: 'asking'}), s('b1', 'b'), s('b2', 'b'), s('b0', 'b', {role: 'coordinator'})];
+  try {
+    state = {...was, computers: two, sessions, starts: {'work/shop': {role: 'manager'}}};
+    const all = folders(), [x, y] = ['a', 'b'].map(id => nodeAt(all, id, path));
+    must(x !== y && x.sessions.map(s => s.id).join() === 'a1' && y.sessions.map(s => s.id).sort().join() === 'b0,b1,b2', 'each place has its own sessions');
+    must(!x.lead && y.lead.id === 'b0' && !coordinatorOf('a', path) && coordinatorOf('b', path).id === 'b0', 'each place has its own coordinator');
+    must(needing(inside(x)) === 1 && needing(inside(y)) === 0, 'what waits counts at its own computer');
+    must(['l', 'new', 'c', 'f'].every(kind => settle(old(kind)) === spotAt(kind, 'a', path)), 'an address without a computer opens the first one that has the folder');
+    must(settle('l/' + encodeURIComponent('/nowhere')) === 'l/' + encodeURIComponent('/nowhere') && !nodeAt(all, 'gone', path), 'what is nowhere is not found');
+    must(startOf(folderName(two[0], path)).role === 'manager' && startOf(folderName(two[1], path)).role === 'manager', 'what a new session begins with is the same from both');
+    must(all.map(x => x.c.name).join() === 'Alpha,beta', 'the computers stand by name');
+    state = {...state, computers: two.slice(1), sessions: sessions.slice(0, 1)}; must(folders().length === 1, 'one computer is one place');
+    state = {...state, sessions}; must(folders().at(-1).c.removed, 'a computer that was removed keeps its sessions in sight');
+  } finally { state = was }
+  return bad;
+};
+// The rows of the first column stay where they are, and what waits counts on one of them.
+const underOther = () => {
+  const was = state, s = (folder, computer) => ({folder, computer, state: 'idle'}), show = f => `${f.name}=${f.sessions.length}(${f.kids.map(show)})`;
+  state = {computers: [{id: 'a', name: 'a', folders: ['C:\\', 'C:\\unused']}, {id: 'b', name: 'b', folders: ['c:/work', '/home/me/work']}], devices: [],
+    sessions: [s('C:\\work', 'a'), s('c:/work/', 'b'), s('C:\\work\\shop', 'a'), s('C:\\work\\shop2', 'a'), s('/home/me/work', 'b')]};
+  try {
+    const now = folders().map(x => x.c.id + ': ' + x.tops.map(show).join(' ')).join('; '), want = 'a: C:=0(unused=0(),work=1(shop=1(),shop2=1())); b: work=1() work=1()';
+    return now === want ? [] : [now];
+  } finally { state = was }
+};
+const rowsStay = () => {
+  const was = {state, disk: new Map(disk)}, bad = [], must = (ok, what) => ok || bad.push(what);
+  const c = (id, name) => ({id, name, online: true, folders: ['/work', '/tools'], linked: ['/work', '/tools'], rights: [{path: '/work', root: true}, {path: '/tools'}], accounts: [], seat: {}});
+  const s = (id, computer, folder, more) => ({id, title: id, computer, folder, state: 'idle', updated: 1, ...more});
+  const names = () => rowsOf(folders()).rows.map(e => e.says || (e.f ? e.f.key : e.c.name)).join(), counts = () => rowsOf(folders()).rows.reduce((n, e) => n + (e.f ? needing(e.all) : 0), 0);
+  try {
+    state = {...was.state, computers: [c('a', 'one'), c('b', 'two')], sessions: [s('1', 'a', '/work/shop'), s('2', 'a', '/work/shop/a/b/c', {state: 'asking'}), s('3', 'b', '/tools/x/y', {state: 'failed'}), s('4', 'b', '/work', {state: 'asking'}),
+      s('5', 'b', '/work/shop/deep/er', {role: 'coordinator'}), s('6', 'a', '/work/elsewhere', {parent: '5', state: 'asking'})]};
+    for (const id of ['a', 'b']) disk.set(id + '|/work', {on: id, path: '/work', folders: ['shop', 'notes', 'Bakery', 'part 10', 'part 9'].map(name => ({name}))});
+    const first = names(), waiting = state.sessions.filter(waits).length;
+    must(first === 'one,a|/work,a|/work/Bakery,a|/work/notes,a|/work/part 9,a|/work/part 10,a|/work/shop,Other folders,a|/tools,two,b|/work,b|/work/Bakery,b|/work/notes,b|/work/part 9,b|/work/part 10,b|/work/shop,b|/work/shop/deep/er,Other folders,b|/tools', 'the rows are ' + first);
+    must(counts() === waiting && waiting === 4, `${counts()} on the rows of the ${waiting} that wait`);
+    const same = (what, change) => { const old = state; state = structuredClone(state); change(state); must(names() === first, what + ' moves a row: ' + names()); must(counts() === state.sessions.filter(waits).length, what + ': the numbers are not all that waits'); state = old };
+    same('a session that starts', x => x.sessions.push(s('7', 'a', '/work/notes', {state: 'running', updated: 9}), s('8', 'a', '/work/notes/deep/er', {state: 'asking', updated: 10})));
+    same('a session that ends', x => { x.sessions[1].state = 'idle' });
+    same('a session that is archived', x => { x.sessions[0].archived = x.sessions[2].archived = true });
+    same('a computer that goes away', x => Object.assign(x.computers[0], {online: false, seen: 1, folders: [], rights: null}));
+    same('both away', x => { for (const y of x.computers) Object.assign(y, {online: false, folders: [], rights: null}) });
+  } finally { state = was.state; disk.clear(); for (const [k, v] of was.disk) disk.set(k, v); delete roots.a; delete roots.b; keep('roots', roots) }
+  return bad;
+};
+// climbs goes down through five folders in each other as a person does, two up in one
+// press, and then back and forward through all of it. Each opens at the place where it
+// was left. In the window the conversation stays, with what was typed.
+const LAYERS = ['z-one', 'z-two', 'z-three', 'z-four', 'z-five'];
+const climbs = async (page, top, wide) => {
+  const open = name => page.evaluate(name => { const f = folders().flatMap(x => [...x.all.values()]).find(f => f.name === name); choose(inFolder(f.c.id, f.path)) }, name), name = () => page.locator('#sub h2').textContent();
+  const place = () => page.evaluate(() => Math.round(document.getElementById('in').scrollTop)), left = {}, hash = () => page.evaluate(() => location.hash);
+  const is = async (want, how, at = left[want] || 0) => {
+    await page.waitForFunction(([want, at]) => document.querySelector('#sub h2')?.textContent === want && Math.abs(document.getElementById('in').scrollTop - at) < 3, [want, at], {timeout: 5000}).catch(async () => { throw new Error(`${how}: it is ${await name()} at ${await place()}, not ${want} at ${at}`) });
+  };
+  if (wide) await page.getByRole('textbox', {name: 'Message'}).fill('half a sentence');
+  await open(top); await is(top, 'the first folder'); const was = await hash(), way = [top, ...LAYERS];
+  for (const [i, next] of LAYERS.entries()) {
+    const row = page.locator('#in .fo').filter({has: page.getByText(next, {exact: true})}); await row.scrollIntoViewIfNeeded(); left[way[i]] = await place(); await row.click(); await is(next, 'down', 0);
+  }
+  if (!left[top] || !left['z-two']) throw new Error('nothing had to scroll, so no place is looked at');
+  await page.locator('#sub .path button').nth(-2).click(); await is('z-three', 'two up in one press');
+  for (const x of ['z-five', 'z-four', 'z-three', 'z-two', 'z-one', top]) { await page.goBack(); await is(x, 'back') }
+  for (const x of [...LAYERS, 'z-three']) { await page.goForward(); await is(x, 'forward') }
+  const stays = async when => { if (wide && (await hash() !== was || await page.getByRole('textbox', {name: 'Message'}).inputValue() !== 'half a sentence')) throw new Error(when + ': the conversation or what was typed is gone') };
+  await stays('after all of it'); await page.reload(); await is('z-three', 'loaded again', await page.locator('#sub h2').waitFor().then(place)); await page.goBack(); await is('z-five', 'back after loading again', 0); await page.goBack(); await is('z-four', 'and once more', 0); await stays('loaded again');
+  if (wide) return page.getByRole('textbox', {name: 'Message'}).fill('');
+  // On a phone the arrow goes up one by one, and at the top to the list.
+  for (let i = 0; await page.locator('#sub').isVisible(); i++) { if (i > 9) throw new Error('the arrow never comes at the list'); const from = await page.locator('#sub .up').getAttribute('aria-label') + await name(); await page.locator('#sub .up').click(); await page.waitForFunction(from => !document.getElementById('sub').checkVisibility() || document.querySelector('#sub .up').getAttribute('aria-label') + document.querySelector('#sub h2').textContent !== from, from) }
+  if (!await page.locator('#side').isVisible()) throw new Error('the arrow at the top does not go to the list');
+};
 const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' + what) };
 
 (async () => {
@@ -44,12 +122,12 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   const home = async () => {
     while (await p.locator('#side').isHidden()) {
       const was = p.url();
-      await p.locator('.back:visible').first().click();
+      await p.locator('.back:visible, .up:visible').first().click();
       await p.waitForFunction(was => location.href !== was, was);
     }
   };
   // The folder has a coordinator, so it opens that, with a tab for the rest of the folder.
-  const shelf = async () => { await home(); await folderOf(p, place).first().click(); await p.getByRole('button', {name: 'Folder', exact: true}).click(); await p.locator('#in .act').waitFor() };
+  const shelf = async () => { await home(); await folderOf(p, place).first().click(); await p.getByRole('button', {name: 'Folder', exact: true}).click(); await p.locator('#in .boss').waitFor() };
   const client = () => p.locator('#in .fo', {hasText: /^client/});
   await folderOf(p, place).first().waitFor();
   await shot(p, 'list');
@@ -210,7 +288,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   must(await row.getByText('waiting for you').isVisible(), 'a review that asks for changes waits for a human');
   await inIt(p, 'echo two > same.txt').getByText('waiting for CI').waitFor();
   must(true, 'checks that run wait for CI');
-  const order = await p.locator('#in > .row').allInnerTexts(), nth = title => order.findIndex(t => t.includes(title));
+  const order = await p.locator('#in .part .row').allInnerTexts(), nth = title => order.findIndex(t => t.includes(title));
   must(nth('echo one') < nth('echo two') && nth('echo two') < nth('hello from seat 2'), 'what waits for a human stands first');
   const wrong = await p.evaluate(() => {
     const was = state, {id: on, folders: [folder]} = state.computers.find(c => c.online), pr = (state, checks) => ({state, checks, number: 1, repo: 'a/b'}), there = {folder: '/not/linked/any/more'}, away = {...there, computer: 'away'};
@@ -227,6 +305,10 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
     ].filter(([want, s]) => group({state: 'idle', computer: on, folder, ...s}) !== want).map(x => JSON.stringify(x)) } finally { state = was }
   });
   must(!wrong.length, 'each session is in the group it belongs in' + wrong.map(x => '\n  not ' + x).join(''));
+  const mixed = await p.evaluate(byComputer);
+  const moved = await p.evaluate(rowsStay);
+  must(!moved.length, 'the rows of the folders stay where they are, and all that waits counts once' + moved.map(x => '\n  not: ' + x).join(''));
+  must(!mixed.length, 'the same path on two computers is two folders' + mixed.map(x => '\n  not: ' + x).join(''));
   // One line for each piece of work: the first row of the table in the plan that fits. Of the
   // track, + is done, ! is now, ? is not known, - is none, and * rests on what the coordinator said.
   const lines = await p.evaluate(() => {
@@ -315,13 +397,8 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
     return wrong;
   });
   must(!lines.length, 'each piece of work has the word, the group and the track it should have' + lines.map(x => '\n  ' + x).join(''));
-  const tree = await p.evaluate(() => {
-    const was = state, s = (folder, computer) => ({folder, computer, state: 'idle'});
-    state = {computers: [{id: 'a', folders: ['C:\\', 'C:\\unused']}, {id: 'b', folders: []}], devices: [],
-      sessions: [s('C:\\work', 'a'), s('c:/work/', 'b'), s('C:\\work\\shop', 'a'), s('C:\\work\\shop2', 'a'), s('/home/me/work', 'b')]};
-    try { const show = f => `${f.name}=${f.sessions.length}(${f.kids.map(show)})`; return folders().map(show).join(' ') } finally { state = was }
-  });
-  must(tree === '/home/me/work=1() C:\\=0(unused=0(),work=2(shop=1(),shop2=1()))', 'each folder is under the one it is in, once for all computers: ' + tree);
+  const tree = await p.evaluate(underOther);
+  must(!tree.length, 'each folder is under the one it is in, on its own computer' + tree.map(x => '\n  not: ' + x).join(''));
   await home();
   must(await folderOf(p, place).first().getByLabel('waiting for human').isVisible(), 'a folder says that something in it waits');
   await shot(p, 'folders-first');
@@ -372,11 +449,12 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   must(/[\\/]client$/.test(await p.locator('#head dd').first().textContent()) && await p.getByText('the folder itself').isVisible(), 'a session in a new folder says where it works');
   await shot(p, 'where');
   await shelf();
-  await client().waitFor();
+  await client().click();
   await inIt(p, 'hello from a new folder').waitFor();
   must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'the folders fit on the phone');
   await shot(p, 'folders');
 
+  await shelf();
   await inIt(p, 'keep_tasks').click();
   await p.locator('.tasks summary').click();
   must(await p.getByText('Tasks 1/3').isVisible() && await p.locator('.tasks').getByText('It is clean.').isVisible(), 'the list of tasks of a manager shows');
@@ -385,7 +463,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.locator('.tasks summary').click();
   await p.getByRole('button', {name: 'Back to the list'}).click();
   must(!await p.locator('#in .row', {has: p.getByText('The hall', {exact: true})}).count(), 'a thread is not between the other sessions of the folder');
-  await p.locator('#in .tabs').getByRole('button', {name: 'Coordinator', exact: true}).click();
+  await p.locator('#in .boss').click();
   await p.locator('#log .th', {hasText: 'The hall'}).waitFor();
   await p.getByRole('button', {name: /^Who works/}).click();
   await p.locator('#crew .row', {has: p.getByText('The hall', {exact: true})}).click();
@@ -593,5 +671,19 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.getByText('wc -l').waitFor();
   must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'the phone shows a kept skill with its script');
   await shot(p, 'note-files');
+
+  // Five folders in each other, with enough beside them that the column scrolls.
+  let deep = linked;
+  for (const name of LAYERS) {
+    for (let i = 10; i < 40; i++) fs.mkdirSync(`${deep}/a-${i}`, {recursive: true});
+    deep += '/' + name; fs.mkdirSync(deep);
+  }
+  await p.goto(phoneURL); await folderOf(p, place).first().waitFor();
+  await climbs(p, place, false);
+  must(true, 'on a phone back and forward follow the folders, each at its place, and the arrow goes up to the list');
+  await w.setViewportSize({width: 1200, height: 760}); await w.goto(windowURL + '/#s/' + id); await w.locator('#log .u').last().waitFor();
+  await climbs(w, place, true);
+  must(true, 'in the window too, and the conversation stays with what was typed');
+  await shot(w, 'window-layers');
   await browser.close();
 })().catch(e => { console.error('✗ ' + e.message); process.exit(1) });
