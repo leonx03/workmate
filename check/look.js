@@ -1308,6 +1308,19 @@ const states = {
     await p.locator('#log .a', {hasText: 'Answer 89.'}).waitFor(); await p.evaluate(() => go('s/s3')); await p.locator('main .head h2', {hasText: 'Look at the slow'}).waitFor(); await calm(p); await upBar(p); await goes(p, 's/s0', 'the bar'); await calm(p);
     if (!await asEnd(p)) throw new Error('it was at the end, and is not any more');
   }},
+  // A place among the last steps, that are there at once: the page goes there before it knows how high the conversation is.
+  'back-near': {at: 's/s0', page: 60, data: crew('s3', 's4'), talk: much, act: async p => {
+    const near = p.locator('#log .a', {hasText: 'Answer 85.'}); await near.waitFor(); await calm(p); await near.evaluate(e => { document.querySelector('#log').scrollTop += e.getBoundingClientRect().top - 200 }); await calm(p);
+    const was = await spotOf(p, 'Answer 85.'); await p.evaluate(() => go('s/s3')); await p.locator('main .head h2', {hasText: 'Look at the slow'}).waitFor(); await calm(p); await upBar(p); await goes(p, 's/s0', 'the bar'); await near.waitFor(); await calm(p);
+    const now = await spotOf(p, 'Answer 85.'); if (await asEnd(p) || Math.abs(now - was) > 2) throw new Error(`the place was ${was} and is ${now}`);
+  }},
+  // The conversation gets less room in the moment it goes to its end: that is not somebody who reads back.
+  'end-stays': {at: 's/s0', page: 60, data: crew('s3', 's4'), talk: much, act: async p => {
+    await p.locator('#log .a', {hasText: 'Answer 89.'}).waitFor(); await calm(p); const box = p.locator('main .cmp'), room = high => box.evaluate((e, high) => { const l = document.querySelector('#log'); l.scrollTop = l.scrollHeight; l.scrollTop -= 9; e.style.paddingTop = high }, high);
+    await p.evaluate(() => { const l = document.querySelector('#log'); l.scrollTop = l.scrollHeight }); await calm(p); await room('200px'); await calm(p); if (!await asEnd(p)) throw new Error('the end went out of sight when the conversation got less room');
+    await p.locator('#log').evaluate(l => { l.scrollTop -= 300 }); await calm(p); const was = await p.locator('#log').evaluate(l => l.scrollTop); await box.evaluate(e => { e.style.paddingTop = '' }); await calm(p);
+    if (await p.locator('#log').evaluate(l => l.scrollTop) !== was) throw new Error('who reads back loses the place');
+  }},
   // From a card in the conversation the focus comes back to that card, also with every step shown.
   'back-card': {at: 's/s0', on: 'window', width: 1000, data: crew('s1', 's3'), talk: [...much.slice(0, 200), ...crewTalk], act: async p => {
     await p.evaluate(() => { setFocus(false); turn('c', false) }); const card = p.locator('#log .th', {hasText: 'Look at the slow'}); await card.scrollIntoViewIfNeeded(); await card.click(); await goes(p, 's/s3', 'the card'); await calm(p); await p.keyboard.press('Escape'); await goes(p, 's/s0', 'Escape'); await calm(p);

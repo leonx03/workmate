@@ -990,7 +990,7 @@ async function land(mine, from) {
     let e = [...log.children].find(x => x.at >= p.seq);
     if (e?.hidden && e.run && !e.run.hidden) e = e.run;
     while (e?.hidden) e = e.nextSibling;
-    if (e) log.scrollTop += at(e) - at(log) - p.top;
+    if (e) { log.scrollTop += at(e) - at(log) - p.top; mine.reads() }
   }
   if (from) focusOn(from, p?.card);
 }
@@ -1645,12 +1645,14 @@ function fill() {
 function findAsk() { const s = ses && rowOf(ses.id); if ((ses?.of ? s && subNow(s)?.state : s?.state) === 'asking' && ![...ses.asks.values()].some(d => d.matches('.ask'))) older() }
 // openLog makes the place for the steps of a session, or of one subagent in it.
 function openLog(id, of = '') {
-  const log = el('div', {id: 'log', tabindex: '0', onscroll: () => { end = atEnd(log); if (log.scrollTop < 400) older() }});
+  const log = el('div', {id: 'log', tabindex: '0', onscroll: () => { if (high) end = log.scrollHeight - log.scrollTop - Math.max(high, log.clientHeight) < 80; if (log.scrollTop < 400) older() }});
   // Who reads the end keeps seeing it when the head or the keyboard takes room.
-  let end = true;
-  new ResizeObserver(() => { if (end) log.scrollTop = log.scrollHeight }).observe(log);
+  // The event of a scroll can come after that room was taken: so it counts with the
+  // height from before, and not at all until there is one.
+  let end = true, high = 0;
+  new ResizeObserver(() => { high = log.clientHeight; if (end) log.scrollTop = log.scrollHeight }).observe(log);
   const part = el('div', {class: 'a', hidden: true}); log.append(part);
-  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, arrived() {}, cards: [], up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
+  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, arrived() {}, cards: [], reads() { end = atEnd(log) }, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
   return log;
 }
 // firstSteps asks for the steps to begin with until they come. Without those the
