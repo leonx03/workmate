@@ -122,7 +122,7 @@ summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;l
 .job>small,.job>.prs{grid-column:2/-1}.job>small{display:flex;gap:1ch;align-items:baseline}.job>small>span{overflow:hidden;text-overflow:ellipsis}.job>small>time{flex:none;margin-left:auto}.job .chat{width:12px;height:9px;border-width:1px;margin:0 0 3px}.job .chat::after{border-width:3px 3px 0 0}
 .job.past b{color:var(--dim);font-weight:400}.only{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:8px var(--edge) 14px;flex:none}.only p{flex:1 1 24ch;margin:0}
 .subs .row{padding-inline:0}.subs .rows{max-height:38vh;overflow-y:auto}.subs summary{min-height:44px;font-size:14px}.subs summary>b{font-weight:650}
-.row.job>.is{grid-column:2}
+.row.job>.is{grid-column:2}.job>.whole{white-space:normal;overflow-wrap:anywhere}
 /* One piece of work: what it is, how far it is, its pull requests, and who works on it. */
 .pc{padding:4px 0}.pc+.pc{border-top:1px solid var(--line)}.pc>.row{padding-block:3px}@media(pointer:fine){.pc>.row{min-height:0}}@media(pointer:coarse){.pc>.row{min-height:44px}}
 .track{display:flex;gap:3px;padding:2px var(--edge) 3px}.track span{flex:1 1 auto;text-align:center;font-size:13px;border:1px solid var(--line);color:var(--dim);white-space:nowrap}
@@ -779,6 +779,8 @@ function jobOf(s) {
 }
 const sign = (cls, word) => el('span', {class: 'st ' + cls, role: 'img', 'aria-label': word});
 const line = (text, ...side) => text ? el('small', {}, el('span', {}, text), ...side) : '';
+// whole is such a line that may take more room, because its end counts too.
+const whole = text => el('small', {class: 'whole'}, el('span', {}, text));
 // begins says that the computer has the next message, but waits with it, for
 // memory or its sandbox for example. What the server knows is of the turn before.
 const begins = s => s.state === 'running' && !s.queued && !s.compacting && !!s.now?.ended;
@@ -787,7 +789,7 @@ const stepOf = s => s.now?.tool ? said(s.now).filter(Boolean).join(': ') : '';
 function nowOf(s) {
   const c = computer(s.computer), step = stepOf(s), n = subsAt(s);
   if (s.parked) return [c.online ? 'Paused for an update' : `Goes on when ${c.name} is back`];
-  if (!c.online) return ['N' + notThere(c).slice(1)];
+  if (!c.online) return [`${c.name} is ${notThere(c)}`];
   if (s.queued) return [`Waits for ${c.name}`];
   if (s.compacting) return ['Makes a summary of the conversation', s.packing];
   if (hushed(s)) return ['No sign of life', s.need.since];
@@ -803,6 +805,7 @@ function does(s) {
   if (s.state === 'failed') return line(s.now?.text || 'Something went wrong');
   if (s.state !== 'running') return line(busy ? `Waits for ${many(busy, 'thread')}` : s.now?.text);
   const [text, from] = nowOf(s);
+  if (!s.parked && !computer(s.computer).online) return whole(text);
   return line(text, from ? clock(from, !hushed(s)) : '');
 }
 // inTurn says that a turn goes on, of which the server knows the times.
@@ -923,7 +926,7 @@ function subRow(s, x, word) {
   return el('button', {class: 'row job' + (x.state === 'done' ? ' past' : ''), 'data-k': 'sub/' + x.id, 'aria-current': String(view === subAt(s.id, x.id)), onclick: () => go(subAt(s.id, x.id))},
     off ? sign('off', 'not reachable') : on ? sign(x.state, WORD[x.state]) : x.state === 'done' ? sign('idle', 'done') : sign('failed', x.state),
     el('b', {title: x.name}, x.name || 'Subagent'), on ? clock(x.since) : el('time', {}, x.state === 'done' ? 'done in ' + took : took),
-    off ? line('N' + notThere(computer(s.computer)).slice(1)) : on ? step ? line(step, clock(x.from, true)) : line(word) : line(x.state === 'done' ? x.said || word : x.state === 'failed' ? 'Failed' + (x.said ? ': ' + x.said : '') : 'Stopped, because the turn ended'));
+    off ? whole(`${computer(s.computer).name} is ${notThere(computer(s.computer))}`) : on ? step ? line(step, clock(x.from, true)) : line(word) : line(x.state === 'done' ? x.said || word : x.state === 'failed' ? 'Failed' + (x.said ? ': ' + x.said : '') : 'Stopped, because the turn ended'));
 }
 const sumOf = s => { const n = k => subsOf(s).filter(x => k.includes(x.state)).length; return [[n(['running', 'asking']), 'at work'], [n(['failed']), 'failed'], [n(['stopped']), 'stopped'], [n(['done']), 'done'], [s.now?.more, 'more']].filter(([n]) => n).map(x => x.join(' ')).join(', ') };
 const moreSubs = s => s.now?.more ? el('p', {class: 'none dim sm', 'data-k': 'more-subs'}, `and ${many(s.now.more, 'more subagent')}`) : '';
