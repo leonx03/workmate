@@ -78,6 +78,14 @@ func eventually(t *testing.T, what string, ok func() bool) {
 
 func (n *network) run(a *App) (stop func()) {
 	ctx, cancel := context.WithCancel(context.Background())
+	// The app asks once a second whether it is approved. Known and approved
+	// before it starts, no test waits for that.
+	if r, err := a.request(ctx, http.MethodGet, "/api/me", nil); err == nil {
+		if resp, err := a.opt.Client.Do(r); err == nil {
+			resp.Body.Close()
+			n.approveAll()
+		}
+	}
 	done := make(chan struct{})
 	go func() { a.Run(ctx); close(done) }()
 	stop = func() {
