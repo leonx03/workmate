@@ -55,6 +55,7 @@ During development the server runs in a container on a computer you work on. Tha
 - **The same everywhere.** One image and one compose file for both places. Only a small settings file differs: the name on the network and where the data goes. The always-on server runs an image that passed the test, not a new build of it.
 - **Its own name and data.** Once there is a real server, the test server uses another name, such as `workmate-test`, and its own volume. A test can then never touch real sessions.
 - **A quick check after starting.** A script opens the page, links a test app, sends a message through a fake model, restarts the container and checks that the session is still there. It needs no account and no tokens. It is `go test -tags check -v ./check`, and it runs the real Claude Code and the real Codex.
+- **No window of the firewall.** Windows asks a person about each new program that listens on more than the computer itself, and each test program is new. So tests listen on 127.0.0.1. What cannot, such as the network library, first calls `internal/madeup`: on Windows that skips the test, unless `WORKMATE_TEST_LISTEN=1`. GitHub has that setting and runs them all. A test that goes around it fails the checks.
 
 What a container on a work computer does not show honestly:
 

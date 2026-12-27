@@ -93,6 +93,28 @@ not JSON
 	}
 }
 
+func TestWhatWasSkippedAndWhy(t *testing.T) {
+	const other = `{"Action":"output","Package":"p","Test":"TestUnix","Output":"=== RUN   TestUnix\n"}
+{"Action":"output","Package":"p","Test":"TestUnix","Output":"    a_test.go:1: not on this system\n"}
+{"Action":"output","Package":"p","Test":"TestUnix","Output":"--- SKIP: TestUnix (0.00s)\n"}
+{"Action":"skip","Package":"p","Test":"TestUnix"}
+`
+	var out strings.Builder
+	ran, err := follow(strings.NewReader(other), &out)
+	if err != nil || len(ran) != 1 || !strings.Contains(out.String(), "skipped: 1, of which for want of WORKMATE_TEST_LISTEN: 0\n  p TestUnix: a_test.go:1: not on this system\n") {
+		t.Errorf("%v %v\n%s", ran, err, &out)
+	}
+	for _, name := range []string{"TestNet", "TestNet/deeper"} {
+		_, err := follow(strings.NewReader(other+`{"Action":"output","Package":"p","Test":"`+name+`","Output":"    b_test.go:1: to run it: WORKMATE_TEST_LISTEN=1\n"}
+{"Action":"output","Package":"p","Test":"`+name+`","Output":"    b_test.go:9: cleaned up\n"}
+{"Action":"skip","Package":"p","Test":"`+name+`"}
+`), &out)
+		if err == nil || err.Error() != "p "+name+" was skipped, because WORKMATE_TEST_LISTEN is not 1" {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 func TestAPartThatIsNotThere(t *testing.T) {
 	for _, args := range [][]string{nil, {"1"}, {"0", "3"}, {"4", "3"}, {"x", "3"}, {"1", ""}} {
 		if run(args) == nil {
