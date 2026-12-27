@@ -447,9 +447,8 @@ function fold(key, open, cls, head, ...kids) {
 const inside = f => [...f.sessions, ...f.kids.flatMap(inside)];
 // ---- The two sidebars ----
 // The first has the folders, the second what is in the one that is open: a
-// folder (l/ and its path), what is archived, or the folders without sessions.
-// On a phone these are pages.
-const SUBS = /^(l\/|archived$|folders$)/, PHONE = matchMedia('(max-width:700px)');
+// folder (l/ and its path), or the folders without sessions. On a phone these are pages.
+const SUBS = /^(l\/|folders$)/, PHONE = matchMedia('(max-width:700px)');
 let at = load('at', ''), byHand = false; // what the second one shows, and whether a person chose that
 // Which columns are open, on this device: a the folders, b what is in one, and c
 // the threads. One that a person folds stays so until a person opens it, however
@@ -595,10 +594,10 @@ function shelf(tops = folders()) {
 }
 const spots = s => s.groups.flatMap(g => g.rows);
 const nodeAt = (list, path) => { for (const f of list) { if (plain(f.path) === plain(path)) return f; if (holds(f.path, path)) { const k = nodeAt(f.kids, path); if (k) return k } } return null };
-// homeOf is where a session stands in the second sidebar.
+// homeOf is where a session stands in the second sidebar. One without a place gives nothing.
 function homeOf(s, all) {
   s = topOf(s);
-  if (lost(s)) return 'archived';
+  if (lost(s)) return '';
   const e = spots(all).find(e => e.all.includes(s));
   return inFolder(e ? e.f.path : s.folder);
 }
@@ -619,10 +618,10 @@ function drawList() {
   for (const e of spots(all)) look(e.f.path);
   // A folder that no computer told about yet is not gone: ask what is around it.
   const maybe = path => { const up = path.replace(/[\\/][^\\/]+$/, ''); if (!reach(path) || [...disk.values()].some(d => plain(d.path) === plain(up))) return false; look(up); return true };
-  const there = v => v === 'archived' ? past.length : v === 'folders' ? all.bare.length : v?.startsWith('l/') && (nodeAt(all.tops, folderOf(v)) || maybe(folderOf(v)));
-  if (open && !byHand) at = homeOf(open, all);
+  const there = v => v === 'folders' ? all.bare.length : v?.startsWith('l/') && (nodeAt(all.tops, folderOf(v)) || maybe(folderOf(v)));
+  if (open && !byHand) at = homeOf(open, all) || at;
   // What is not there any more gives way to where the user was last.
-  if (!there(at) && !SUBS.test(view)) { const s = open || recentNow()[0]?.s; const e = spots(all).find(e => e.all.length) || spots(all)[0]; at = s ? homeOf(s, all) : e ? inFolder(e.f.path) : all.bare.length ? 'folders' : '' }
+  if (!there(at) && !SUBS.test(view)) { const s = open || recentNow()[0]?.s; const e = spots(all).find(e => e.all.length) || spots(all)[0]; at = s && homeOf(s, all) || (e ? inFolder(e.f.path) : all.bare.length ? 'folders' : '') }
   if (open && !byHand) keep('at', at);
   const lead = leadAt(), what = inSub(all, past, open);
   seat.b = !!at || SUBS.test(view); seat.c = !!lead; seat.bare = what.bare;
@@ -635,6 +634,7 @@ function drawList() {
   swap($('list'), wide ? folderRows(all, past, joining, open) : folderMarks(all, past, open));
   drawSub(what, open);
   drawThreads(lead);
+  if ($('pasts')) $('pasts').textContent = pastSays();
   refocus(had);
 }
 const has = (e, s) => !!s && (e.all.includes(topOf(s)) || !!e.lead && topOf(s) === e.lead);
@@ -658,7 +658,7 @@ function folderRows(all, past, joining, open) {
         mine ? el('small', {}, many(mine.all, 'thread') + (mine.busy ? `, ${mine.busy} at work` : '')) : ''));
     }
   }
-  const more = (key, name, n) => n ? el('button', {class: 'row fo past', 'data-k': key, 'aria-current': String(at === key), onclick: () => choose(key)}, el('b', {}, name), el('span', {class: 'dim sm'}, String(n))) : '';
+  const more = (key, name, n) => n ? el('button', {class: 'row fo past', 'data-k': key, 'aria-current': String((SUBS.test(key) ? at : view) === key), onclick: () => SUBS.test(key) ? choose(key) : go(key)}, el('b', {}, name), el('span', {class: 'dim sm'}, String(n))) : '';
   return [...out, all.bare.length || past.length ? el('div', {class: 'rule', 'data-k': 'rule2'}) : '', more('folders', 'Folders without sessions', all.bare.length), more('archived', 'Archived', past.length)];
 }
 // The same places in a strip: two letters each, with what waits for you.
@@ -666,7 +666,7 @@ function folderMarks(all, past, open) {
   const letters = name => { const w = name.split(/[^\p{L}\p{N}]+/u).filter(Boolean); return (w.length > 1 ? w[0][0] + w[1][0] : name.slice(0, 2)).toUpperCase() };
   const mark = (key, text, title, n, cls, now, onclick) => el('button', {class: 'mk' + cls, 'data-k': key, title, 'aria-label': title + (n ? `, ${n} waiting for human` : ''), 'aria-current': String(now && isOpen('b')), onclick}, text, n ? el('span', {class: 'st asking'}, String(n)) : '');
   return [...spots(all).map(e => mark('folder/' + e.f.key, letters(base(e.f.path)), (e.lead ? 'Coordinator of ' : '') + base(e.f.path), needing(e.all), (e.lead ? ' lead' : '') + (has(e, open) ? ' in' : ''), isAt(e.f), () => openPlace(e.f.path))),
-    all.bare.length ? mark('folders', '…', 'Folders without sessions', 0, '', at === 'folders', () => choose('folders')) : '', past.length ? mark('archived', '▾', 'Archived', 0, '', at === 'archived', () => choose('archived')) : ''];
+    all.bare.length ? mark('folders', '…', 'Folders without sessions', 0, '', at === 'folders', () => choose('folders')) : '', past.length ? mark('archived', '▾', 'Archived', 0, '', view === 'archived', () => go('archived')) : ''];
 }
 const ORDER = Object.fromEntries(GROUPS.map(([key], i) => [key, i])), byNeed = list => [...list].sort((a, b) => ORDER[group(a)] - ORDER[group(b)] || b.updated - a.updated);
 // inSub is what the second sidebar shows: what waits for a human comes first. A
@@ -678,8 +678,7 @@ function inSub(all, past, open) {
   const cap = (key, text) => el('h3', {class: 'cap', 'data-k': 'cap/' + key}, el('span', {}, text));
   const folderRow = k => { const n = needing(inside(k)); return el('button', {class: 'row fo', 'data-k': 'in/' + k.key, title: k.path, onclick: () => openPlace(k.path)}, el('b', {}, k.name), el('span', {}, missing(k) ? el('span', {class: 'bad sm'}, 'not found') : '', asksYou(n), el('span', {class: 'dim', 'aria-hidden': 'true'}, '›'))) };
   let title = 'Sessions', says = '', list = [], bare = false;
-  if (at === 'archived') { title = 'Archived'; says = 'their folder is not in the list'; list = past; out.push(...past.map(s => row(s, base(s.folder)))) }
-  else if (at === 'folders') { title = 'Folders without sessions'; out.push(...all.bare.map(folderRow)) }
+  if (at === 'folders') { title = 'Folders without sessions'; out.push(...all.bare.map(folderRow)) }
   else if (f) {
     title = base(f.path);
     const up = all.tops.flatMap(function find(t) { return t.kids.includes(f) ? [t] : t.kids.flatMap(find) })[0], here = reach(f.path);
@@ -1965,6 +1964,8 @@ function gauge(id) {
   box.hidden = true;
   return box;
 }
+// looseSays is for a session of which the folder is not linked any more.
+const looseSays = s => `${base(s.folder)} is not linked on ${computer(s.computer).name} any more. ` + (led(s) ? 'Link it again to go on there.' : s.archived ? 'Link it again, and you can take this session back.' : 'Link it again, and this session is back in its place.');
 // putAway asks what to do with a session: archive it, take it back or delete it.
 function putAway(id) {
   const s = state.sessions.find(x => x.id === id), c = computer(s.computer), busy = atWork(s), away = !!s.archived && !busy, loose = !linkedOn(c, s.folder);
@@ -1977,7 +1978,7 @@ function putAway(id) {
     await call('DELETE', `/api/sessions/${id}`); box.close(); if (ses?.id === id) { ses = null; go('', true) }
   }, remove)}, 'Delete');
   box.append(el('h2', {}, s.title), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { box.close(); go('d/' + id) }}, 'Diagnostics'), s.role === 'coordinator' ? el('button', {class: 'b', onclick: () => { box.close(); go('m/' + id) }}, 'What it remembers') : ''), busy ? el('p', {}, s.parked ? 'This session goes on after the update. Stop it first.' : 'This session is still at work. Stop it first.') : '',
-    loose ? el('p', {}, `${base(s.folder)} is not linked on ${c.name} any more. ${led(s) ? 'Link it again to go on there.' : 'Link it again, and this session is back in its place.'}`) : '',
+    loose ? el('p', {}, looseSays(s)) : '',
     el('p', {class: 'dim sm'}, away ? 'Taking it back puts it in the list again. A new message does that too.' : 'Archive puts it away. Everything stays, and you can take it back.'),
     el('p', {class: 'dim sm'}, 'Delete cannot be undone. ' + (me.mayApprove ? files : 'It only works on a phone, because an agent on this computer could otherwise wipe out what it did.')),
     el('div', {class: 'ops'}, archive, remove), el('button', {class: 'b shut', onclick: () => box.close()}, 'Close'));
@@ -2967,11 +2968,12 @@ function again() {
 }
 // What a person is in the middle of is not drawn again.
 const typing = () => ['INPUT', 'SELECT'].includes(document.activeElement?.tagName) || !!$('main').querySelector('dialog[open]');
-// putPage shows a page of settings. Drawn again, it stays where it was.
-function putPage(title, pg) {
+// putPage shows a page of settings. Drawn again, it stays where it was. With up it
+// stands under another page, and goes back to that one.
+function putPage(title, pg, up) {
   const old = $('main').querySelector('.pg.set'), at = old?.dataset.at === view ? old.scrollTop : 0;
   pg.classList.add('set'); pg.dataset.at = view;
-  $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, title)), pg);
+  $('main').replaceChildren(el('div', {class: 'head'}, up ? el('button', {class: 'i', 'aria-label': 'Back', onclick: () => go(up)}, '←') : back(), el('h2', {}, title)), pg);
   pg.scrollTop = at;
 }
 // openFolder shows one folder: what new sessions in it begin with, who may do
@@ -3241,6 +3243,7 @@ function openSettings() {
   const pg = el('div', {class: 'pg'});
   if (APP && app?.mode) pg.append(...modeCard());
   pg.append(el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Instructions, skills and memory'), el('div', {class: 'dim sm'}, app?.changed ? (app.changed === 1 ? 'One file waits' : app.changed + ' files wait') + ' for you.' : 'What every model gets to know from you.')), el('button', {class: 'b', onclick: () => go('notes')}, 'Open')));
+  pg.append(el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Archived sessions'), el('div', {class: 'dim sm', id: 'pasts'}, pastSays())), el('button', {class: 'b', onclick: () => { past.most = 50; past.top = 0; go('archived') }}, 'Open')));
   const look = el('select', {'aria-label': 'Light or dark', onchange: () => { keep('scheme', look.value); scheme(look.value) }}, ...[['', 'Automatic'], ['light', 'Light'], ['dark', 'Dark']].map(([v, n]) => el('option', {value: v}, n)));
   look.value = document.documentElement.style.colorScheme;
   pg.append(el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Light or dark'), el('div', {class: 'dim sm'}, 'Only on this device. Automatic does as the device does.')), look), ...soundCard());
@@ -3290,6 +3293,28 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
   pg.append(el('h1', {}, 'Diagnostics'), el('div', {class: 'it'}, el('div', {}, el('b', {}, 'All models'), el('div', {class: 'dim sm'}, 'How fast they are, what they use and what goes wrong.')), el('button', {class: 'b', onclick: () => go('diagnostics')}, 'Open')));
   pg.append(el('h1', {}, 'Linked devices'), ...linked.map(line), el('p', {class: 'dim sm'}, 'Workmate ' + (me.version || '')));
   putPage('Settings', pg);
+}
+
+// ---- Archived sessions ----
+// All that is out of the lists stands on this page, the last used first.
+const past = {most: 50, top: 0, gone: null}; // how many show, where a person was, and which one went back
+const pastList = () => state.sessions.filter(s => !inSight(s)).sort((a, b) => b.updated - a.updated);
+const pastSays = () => { const n = pastList().length; return n ? `${n}. They are out of the lists. A coordinator can find those that it reaches.` : 'None.' };
+function openPast(anew) {
+  const list = pastList(), more = list.length - past.most, old = !anew && $('main').querySelector('.pg.past');
+  const row = (s, i) => el('div', {class: 'it', 'data-k': 'past/' + s.id}, el('div', {}, el('b', {}, s.title), el('div', {class: 'dim sm'}, [base(s.folder), state.computers.length > 1 && computer(s.computer).name, ago(s.updated)].filter(Boolean).join(' · ')), linkedOn(computer(s.computer), s.folder) ? '' : el('div', {class: 'sm'}, looseSays(s))),
+    el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'open/' + s.id, 'aria-label': 'Open ' + s.title, onclick: () => { past.top = $('main').querySelector('.pg.past').scrollTop; go('s/' + s.id) }}, 'Open'),
+      linkedOn(computer(s.computer), s.folder) ? el('button', {class: 'b', 'data-k': 'back/' + s.id, 'aria-label': 'Take back ' + s.title, onclick: e => { past.gone = {id: s.id, i}; attempt(() => call('POST', `/api/sessions/${s.id}/archive`, {ok: false}), e.currentTarget) }}, 'Take back') : ''));
+  const kids = [el('p', {class: 'dim sm', 'data-k': 'says'}, 'Nothing is deleted: the conversations and files stay. A new message takes a session back too.'),
+    ...list.slice(0, past.most).map(row), list.length ? '' : el('p', {'data-k': 'none'}, loaded || state.computers.length ? 'No archived sessions.' : 'Loading…'),
+    more > 0 ? el('div', {class: 'ops', 'data-k': 'more'}, el('button', {class: 'b', 'data-k': 'more50', onclick: () => { past.most += 50; openPast() }}, `Show ${Math.min(50, more)} more of ${more}`)) : ''];
+  if (old) swap(old, kids);
+  else { const pg = el('div', {class: 'pg past'}); swap(pg, kids); putPage('Archived sessions', pg, 'settings'); pg.scrollTop = past.top }
+  // The button that was pressed went with its row: the next one gets the focus.
+  if (!past.gone || list.some(s => s.id === past.gone.id)) return;
+  const all = $('main').querySelectorAll('.pg.past > .it'), next = all[Math.min(past.gone.i, all.length - 1)];
+  if (document.activeElement === document.body) (next || $('main')).querySelector('button').focus({preventScroll: true});
+  past.gone = null;
 }
 
 // ---- Diagnostics ----
@@ -3430,7 +3455,8 @@ async function openFleet() {
 // ---- Which part is shown ----
 // Each page knows from which list it was opened, for the way back.
 // Opening what is open already brings back what stands beside it.
-function go(v, replace) { if (v === view && !replace) { byHand = false; pulled = false } const from = {up: !view || SUBS.test(view) ? view || '' : history.state?.up || ''}; if (replace) history.replaceState(history.state, '', '#' + v); else history.pushState(from, '', '#' + v); draw() }
+// From the archived sessions a session is opened too, but Settings are above those.
+function go(v, replace) { if (v === view && !replace) { byHand = false; pulled = false } const last = !view || SUBS.test(view) || view === 'archived' ? view || '' : history.state?.up || '', from = {up: last === 'archived' && /^(settings|archived)$/.test(v) ? '' : last}; if (replace) history.replaceState(history.state, '', '#' + v); else history.pushState(from, '', '#' + v); draw() }
 // upTo is that list, on a phone. The folder of a coordinator is beside it, not above.
 function upTo() {
   const up = history.state?.up || '', lead = /^[st]\//.test(view) && state.sessions.find(s => s.id === idIn(view) && s.role);
@@ -3458,6 +3484,7 @@ function draw() {
   if (v.startsWith('s/')) { if (!changed) drawHead(); else if (subIn(v)) openSub(idIn(v), subIn(v), back); else openSession(idIn(v), back, from) }
   else if (v === 'new' || v.startsWith('new/')) { if (changed || !document.activeElement?.closest?.('main')) openNew(); else showRuns() }
   else if (v.startsWith('c/')) { if (changed || !document.activeElement?.closest?.('main')) openLead() }
+  else if (v === 'archived') openPast(changed);
   else if (v === 'notes') openNotes();
   else if (v.startsWith('note/')) { if (changed) { $('main').replaceChildren(); openNote(v) } }
   else if (v.startsWith('d/')) { if (changed) openDiagnostics(v.slice(2)); else if (bare && state.sessions.some(s => s.id === v.slice(2))) { bare = false; openDiagnostics(v.slice(2), true) } }
@@ -3578,7 +3605,7 @@ const on = {
     if (view === 'm/' + s.id && state.sessions[i]?.state !== s.state) openKept(s.id, true);
     if (i < 0) state.sessions.push(s); else state.sessions[i] = s;
     needs([s]);
-    drawList(); drawHead(); keep('state', state);
+    drawList(); drawHead(); if (view === 'archived') openPast(); keep('state', state);
   },
   desk(m) {
     state.desktops ||= {};

@@ -613,7 +613,7 @@ The computer tells what is in a folder one level at a time, and nothing keeps th
 
 A session with its own copy stands under the folder that the copy was made from. The same path on two computers is one folder; with more than one computer, each session says on which it is.
 
-**Archived at the end of the list** holds the sessions that have no folder in the list any more: their folder is not linked on their computer, or they are archived and it is not on the disk. Each says which folder it was, and with more than one computer also which computer. If the same folder is still linked on another computer, it stays in the list with the sessions of that computer. A thread is not here as long as the one that leads it is in the list: it stands in the column of that one.
+**Archived at the end of the list** opens [the page of those](#archiving-and-deleting). It says how many sessions have no folder in the list any more: their folder is not linked on their computer, or they are archived and it is not on the disk. If the same folder is still linked on another computer, it stays in the list with the sessions of that computer. A thread is not here as long as the one that leads it is in the list: it stands in the column of that one.
 
 A session says at its top where it works: the real folder on the computer, in the sandbox or directly, where its own copy is, on which branch, and from which branch and commit that copy was made.
 
@@ -710,6 +710,8 @@ This is about what stops halfway. It is no copy: who loses the disk of the serve
 ### Archiving and deleting
 
 **Archiving** puts a session out of sight and changes nothing else. You can take it back, and a new message does that too. An archived session that is at work after all shows in its ordinary group. A [coordinator or manager](#coordinator-and-manager) can find the archived sessions that it reaches.
+
+**Settings, Archived sessions** says how many there are and opens a page with all of them, the last used first and 50 at a time: what you archived, also threads, and what is at rest in a folder that is not linked any more. Each has its title, its folder, its age and, with more than one computer, which one it is on, with **Open** and **Take back**. If its folder is not linked, it says so and has no Take back: link the folder again first. The page follows the news and stays where it was, also when you come back from a session that you opened there. On a phone, back goes to it from such a session, and from it to Settings.
 
 **Deleting** cannot be undone. Neither works while the agent is at work; a computer that is off does not hold it up.
 
