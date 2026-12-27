@@ -288,6 +288,48 @@ func TestLookingBackReadsAllOfIt(t *testing.T) {
 	check("after the server started again")
 }
 
+// The error of a usage limit is no text of the coordinator, also if its agent gives it as
+// one, and twice. The same words in a turn that went on are.
+func TestLookingBackLeavesOutALimit(t *testing.T) {
+	limit := func(p *past) {
+		p.add(wire.Event{Kind: wire.Turned, Turn: &wire.Turn{}}, wire.Event{Kind: wire.Done, Text: hitLimit}, wire.Event{Kind: wire.Limited, Limited: &wire.AtLimit{Account: "c", Kind: wire.Claude, At: 1, Goes: 2}})
+	}
+	said := func(text string) wire.Event { return wire.Event{Kind: wire.Text, Text: text} }
+	for name, x := range map[string]struct {
+		do   func(p *past)
+		want int // how often it stands there
+	}{
+		"once":          {do: func(p *past) { p.add(said(hitLimit)); limit(p) }},
+		"twice":         {do: func(p *past) { p.add(said(hitLimit), said(hitLimit)); limit(p) }},
+		"not as a text": {do: limit},
+		"and it went on": {do: func(p *past) {
+			p.add(said(hitLimit))
+			limit(p)
+			p.add(wire.Event{Kind: wire.User, Text: "go on", Cut: wire.CutLimit, By: wire.Self})
+		}},
+		"news about it": {do: func(p *past) {
+			p.add(said(hitLimit))
+			limit(p)
+			p.add(wire.Event{Kind: wire.Limited, Limited: &wire.AtLimit{Account: "c", At: 1, Goes: 3}})
+		}},
+		"in its own words": {do: func(p *past) { p.add(said(hitLimit), said("and on"), wire.Event{Kind: wire.Done}) }, want: 1},
+		"at the end":       {do: func(p *past) { p.add(said(hitLimit), wire.Event{Kind: wire.Done}) }, want: 1},
+	} {
+		p := newPast(t, false)
+		p.back(wire.Lead{From: 1})
+		p.add(said("the walls stand"))
+		x.do(p)
+		p.waits = true
+		_, _, raw := p.all()
+		if n := strings.Count(raw, hitLimit); n != x.want || !strings.Contains(raw, "the first message") || !strings.Contains(raw, "the walls stand") {
+			t.Errorf("%s: %d times in %s", name, n, raw)
+		}
+		if found := p.back(wire.Lead{Find: "5-hour limit"}); strings.Contains(found, hitLimit) != (x.want > 0) {
+			t.Errorf("%s: a search gives %s", name, found)
+		}
+	}
+}
+
 func TestLookingBackNumbers(t *testing.T) {
 	p := newPast(t, false)
 	text := strings.Repeat("é", maxRead)
