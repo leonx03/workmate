@@ -2,19 +2,28 @@ package app
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"golang.org/x/sys/windows"
 )
 
 // names are those of a place that stays closed: the real one, and the one it is
-// looked for, which can be a link that a person put there after moving it.
+// looked for, which can be a link that a person put there after moving it. Some
+// disks and shares do not say the real one. Then it is what following the links
+// gives, as that is how a path there is found too.
 func names(place string) []string {
-	real := final(place)
-	if strings.EqualFold(real, place) {
-		return []string{real}
+	out := []string{nameOf(place)}
+	if out[0] == "" {
+		out[0] = final(place)
+		if real, err := filepath.EvalSymlinks(place); err == nil {
+			out = append(out, real)
+		}
 	}
-	return []string{real, place}
+	if !slices.ContainsFunc(out, func(name string) bool { return strings.EqualFold(name, place) }) {
+		out = append(out, place)
+	}
+	return out
 }
 
 // final is the name that Windows itself gives a path: through each junction and
@@ -37,8 +46,8 @@ func final(path string) string {
 }
 
 // nameOf asks Windows for the name of something, or gives nothing. It opens it
-// without the right to read what is in it.
-func nameOf(path string) string {
+// without the right to read what is in it. A test puts another one in its place.
+var nameOf = func(path string) string {
 	in, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return ""
