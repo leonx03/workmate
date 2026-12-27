@@ -159,6 +159,7 @@ func (s *session) end(ev wire.Event) {
 		s.cut.held = true
 		w := *s.wait
 		w.Why, w.Goes = wire.LimitOpen, 0
+		w.Seq = s.waitSeq(ev, w)
 		s.wait = &w
 	}
 	s.alone = nil
@@ -531,12 +532,22 @@ func (s *session) limit(ev wire.Event) {
 			s.wait = &x
 		}
 	case s.wait != nil:
-		x.Seq = s.wait.Seq
+		x.Seq = s.waitSeq(ev, x)
 		s.wait = &x
 		if s.cut != nil {
 			s.cut.at = &x
 		}
 	}
+}
+
+// waitSeq is the number of the wait after news about it. That stays the same, unless the
+// wait would end by itself until now and needs a person from this step on: who heard of it
+// has to hear that too.
+func (s *session) waitSeq(ev wire.Event, x wire.AtLimit) int64 {
+	if s.wait.ByItself() && !x.ByItself() {
+		return ev.Seq
+	}
+	return s.wait.Seq
 }
 
 // holds takes that Workmate did not let a turn go on, because its account is used up: one
@@ -545,7 +556,7 @@ func (s *session) holds(ev wire.Event, x wire.AtLimit) {
 	b := s.cut
 	switch {
 	case s.wait != nil: // news
-		x.Seq = s.wait.Seq
+		x.Seq = s.waitSeq(ev, x)
 		s.wait, b.at = &x, &x
 		return
 	case ev.Detail != "":
@@ -638,7 +649,8 @@ func (s *Store) EndAtLimit(id string, end wire.Event, x wire.AtLimit) ([]wire.Ev
 	return ses.addLocked([]wire.Event{end, {Kind: wire.Limited, At: end.At, Limited: &x}})
 }
 
-// LimitNews stores what changed about a wait, if that is still the same one.
+// LimitNews stores what changed about a wait, if that is still the same one. A wait that
+// begins to need a person gets a new Seq with it.
 func (s *Store) LimitNews(id string, x wire.AtLimit) ([]wire.Event, error) {
 	ses, err := s.get(id)
 	if err != nil {
@@ -649,7 +661,7 @@ func (s *Store) LimitNews(id string, x wire.AtLimit) ([]wire.Event, error) {
 	if ses.sum.Limit == nil || ses.wait.Seq != x.Seq {
 		return nil, nil
 	}
-	x.Seq = 0 // the first step of the wait says that
+	x.Seq = 0 // the steps say that
 	return ses.addLocked([]wire.Event{{Kind: wire.Limited, Limited: &x}})
 }
 

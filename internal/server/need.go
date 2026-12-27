@@ -35,8 +35,8 @@ func need(x wire.Session, screen int64, quiet hush, untold, leads bool) *wire.Ne
 	case x.Ended == 0:
 		return nil
 	case x.Limit != nil: // also of one that is led, if it takes long: work that stands still should not go unseen
-		if x.Limit.Long() {
-			return &wire.Need{Kind: wire.NeedStuck, Seq: x.Ended}
+		if x.Limit.Long() { // a wait that only now needs a person has a newer step
+			return &wire.Need{Kind: wire.NeedStuck, Seq: max(x.Ended, x.Limit.Seq)}
 		}
 		return nil
 	case x.State == wire.Failed && (!led || untold):
