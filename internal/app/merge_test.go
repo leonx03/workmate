@@ -129,6 +129,9 @@ func TestAManagerHearsWhenItMayMerge(t *testing.T) {
 	if !strings.Contains(roleNote(wire.Manager), "only when your task says that you may merge") {
 		t.Error("the text on the role does not say it")
 	}
+	if !strings.Contains(roleNote(wire.Coordinator), "Say in its task that it may merge only if the user said so") {
+		t.Error("a coordinator does not hear when it may pass that on")
+	}
 }
 
 // The role comes with a message, because the tool to merge goes by it.
