@@ -22,7 +22,9 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/kinds"
+	"github.com/leonx03/workmate/internal/ready"
 	"github.com/leonx03/workmate/internal/server"
+	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -341,7 +343,7 @@ type updater struct {
 }
 
 var quick = updateTimes{Look: 10 * time.Millisecond, Tell: 50 * time.Millisecond, Hold: 20 * time.Second, Alone: time.Minute,
-	Long: time.Hour, Again: time.Hour, Answer: 100 * time.Millisecond}
+	Long: time.Hour, Again: time.Hour, Answer: 100 * time.Millisecond, Tidy: 5 * time.Second, Offer: 20 * time.Millisecond, Start: time.Minute}
 
 // looking is quick, with sessions that look at their long work.
 func looking() updateTimes {
@@ -1504,7 +1506,273 @@ func TestTheWindowPassesOnAWordAboutAnUpdate(t *testing.T) {
 	got = ""
 	a.guard(1)
 	defer a.guard(-1)
+	for _, do := range []string{wire.UpdateStart, wire.UpdateNow} {
+		if now := atWindow(a, "POST", "/app/update", map[string]string{"do": do, "offer": "o"}); now != 403 {
+			t.Errorf("a session that has the mouse can %s: %d", do, now)
+		}
+	}
 	if now := atWindow(a, "POST", "/app/update", word); now != 403 || got != "" {
 		t.Errorf("a session that has the mouse: %d %s", now, got)
+	}
+}
+
+// ---- The button ----
+
+// puts makes a version ready, as the program that updates does it. That program itself
+// is made up here: it only begins the update.
+func (u *updater) puts() ready.Offer {
+	u.t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		u.t.Fatal(err)
+	}
+	fresh := filepath.Join(u.work, "a new version")
+	if err := os.WriteFile(fresh, []byte("new"), 0o700); err != nil {
+		u.t.Fatal(err)
+	}
+	f, err := ready.Of(fresh)
+	if err != nil {
+		u.t.Fatal(err)
+	}
+	x := ready.Offer{ID: store.NewID(), Version: "1234567", At: 5, App: ready.File{Path: self}, New: f, Program: f, Dir: u.work}
+	if err := x.Write(u.app.opt.Dir); err != nil {
+		u.t.Fatal(err)
+	}
+	u.app.update.start = func(got ready.Offer, _ string) error {
+		if got.ID != x.ID {
+			return errors.New("it is another version")
+		}
+		return u.srv.Prepare("")
+	}
+	return x
+}
+
+// shows is what the window hears of a new version.
+func (u *updater) shows() (x struct {
+	Offer    *wire.Offer
+	Starting bool
+	Work     int
+	Failed   string
+}) {
+	u.t.Helper()
+	b, _ := json.Marshal(u.app.updateHere())
+	if err := json.Unmarshal(b, &x); err != nil {
+		u.t.Fatal(err)
+	}
+	return x
+}
+
+// hears gives the first news of that kind that a phone gets.
+func (u *updater) hears(kind string, out any) {
+	u.t.Helper()
+	r, _ := http.NewRequest("GET", "http://workmate/api/live", nil)
+	r.Header.Set("X-Workmate", "1")
+	resp, err := u.phone.Do(r)
+	if err != nil {
+		u.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	in := bufio.NewReader(resp.Body)
+	for now := ""; ; {
+		l, err := in.ReadString('\n')
+		if err != nil {
+			u.t.Fatal(err)
+		}
+		if v, ok := strings.CutPrefix(l, "event: "); ok {
+			now = strings.TrimSpace(v)
+		} else if v, ok := strings.CutPrefix(l, "data: "); ok && now == kind {
+			json.Unmarshal([]byte(v), out)
+			return
+		}
+	}
+}
+
+func (u *updater) presses(want int, do, id, offer string) {
+	u.t.Helper()
+	if code := atWindow(u.app, "POST", "/app/update", map[string]string{"do": do, "id": id, "offer": offer}); code != want {
+		u.t.Fatalf("%s: %d, want %d", do, code, want)
+	}
+}
+
+// Without a version there is no button, and with one only as long as it can be put
+// there.
+func TestTheWindowKnowsWhatIsReady(t *testing.T) {
+	u := newUpdater(t, quick, server.UpdateTimes{})
+	told := func() *wire.Offer {
+		var s wire.State
+		u.hears("state", &s)
+		return s.Computers[0].Offer
+	}
+	if u.shows().Offer != nil || told() != nil {
+		t.Fatal("there is a version that nobody put ready")
+	}
+	u.presses(409, wire.UpdateStart, "", "something")
+	x := u.puts()
+	if got := u.shows().Offer; got == nil || got.ID != x.ID || got.Version != "1234567" {
+		t.Fatalf("%+v", got)
+	}
+	// Each other device only hears that it is there.
+	eventually(t, "the phone hears of it", func() bool { o := told(); return o != nil && o.ID == x.ID })
+	u.presses(409, wire.UpdateStart, "", "another one")
+	if code, _ := u.do(u.phone, "POST", "/api/update", map[string]string{"do": wire.UpdateStart, "offer": x.ID}, nil); code != 403 {
+		t.Errorf("a phone can begin it: %d", code)
+	}
+
+	os.WriteFile(x.New.Path, []byte("changed"), 0o700)
+	if got := u.shows().Offer; got != nil {
+		t.Errorf("it changed after it was put ready: %+v", got)
+	}
+	u.presses(409, wire.UpdateNow, "", x.ID)
+	eventually(t, "the phone hears that it is gone", func() bool { return told() == nil })
+
+	x = u.puts()
+	x.App.Path = x.New.Path
+	x.Write(u.app.opt.Dir)
+	if got := u.shows().Offer; got != nil {
+		t.Errorf("it is for another app: %+v", got)
+	}
+	x = u.puts()
+	x.New, _ = ready.Of(x.App.Path)
+	x.Write(u.app.opt.Dir)
+	if got := u.shows().Offer; got != nil {
+		t.Errorf("it is the version that runs: %+v", got)
+	}
+	if s := u.state(); s.Phase != "" {
+		t.Errorf("an update began: %+v", s)
+	}
+}
+
+func TestAPersonBeginsAnUpdate(t *testing.T) {
+	u := newUpdater(t, quick, server.UpdateTimes{})
+	id := u.starts("run slow a; run quick b")
+	u.until("ran", "slow a")
+	x := u.puts()
+	if got := u.shows(); got.Work != 1 || got.Starting {
+		t.Errorf("%+v", got)
+	}
+	u.presses(204, wire.UpdateStart, "", x.ID)
+	u.phase(wire.UpdateHolding)
+	u.presses(409, wire.UpdateStart, "", x.ID) // twice
+	time.Sleep(50 * time.Millisecond)
+	if u.state().Phase != wire.UpdateHolding {
+		t.Fatal("it did not wait for the step")
+	}
+	u.lets("a")
+	u.replace()
+	u.idle(id)
+	u.once("slow a", "quick b")
+}
+
+// What runs is cut off, and never done once more by Workmate. Each session goes on by
+// itself and hears it.
+func TestAPersonUpdatesAtOnce(t *testing.T) {
+	for _, when := range []string{"from the start", "while it waits"} {
+		t.Run(when, func(t *testing.T) {
+			u := newUpdater(t, quick, server.UpdateTimes{})
+			one := u.starts("run slow a; run quick b")
+			two := u.starts("helper h; run quick c")
+			three := u.starts("behind g") // it has no turn then
+			u.until("ran", "slow a")
+			u.until("ran", "h")
+			u.until("ran", "g")
+			u.idle(three)
+			x := u.puts()
+			if when == "from the start" {
+				if got := u.shows().Work; got != 3 {
+					t.Errorf("%d sessions are at work", got)
+				}
+				u.presses(204, wire.UpdateNow, "", x.ID)
+			} else {
+				u.prepare() // as a script does
+				u.phase(wire.UpdateGathering)
+				u.presses(409, wire.UpdateNow, "another", "")
+				u.presses(204, wire.UpdateNow, u.app.update.id(), "")
+			}
+			u.phase(wire.UpdateReady)
+			var page struct{ Now bool }
+			if u.hears("update", &page); !page.Now {
+				t.Error("the pages do not hear that nothing is waited for")
+			}
+			u.replace()
+			for _, id := range []string{one, two, three} {
+				u.idle(id)
+			}
+			u.once("quick b", "quick c")
+			for _, cut := range []string{"slow a", "h", "g"} {
+				if a, b := u.did("ran", cut), slices.Contains(u.lines("done"), cut); a != 1 || b {
+					t.Errorf("%q began %d times, done %v", cut, a, b)
+				}
+			}
+			for what, n := range map[string]int{"Look first at what was done": 2, "- Bash: slow a": 1, "- A helper: h": 1, "g (cut off, because the user updated Workmate at once": 1} {
+				if got := u.did("heard", what); got != n {
+					t.Errorf("%d heard %q, want %d: %q", got, what, n, u.lines("heard"))
+				}
+			}
+			for _, w := range u.state().Went {
+				if w.State != "on" {
+					t.Errorf("%+v", w)
+				}
+			}
+			for _, id := range []string{one, two} {
+				if s := u.all(id, wire.Stopped); len(s) != 1 || s[0].Cut != wire.CutUpdate {
+					t.Errorf("it looks like a crash: %+v", s)
+				}
+			}
+		})
+	}
+}
+
+func TestAQuestionStaysOpenWhenAPersonUpdatesAtOnce(t *testing.T) {
+	u := newAsker(t)
+	id := u.starts("run quick a")
+	first := u.asked(id, 1)
+	x := u.puts()
+	if got := u.shows().Work; got != 0 {
+		t.Errorf("%d sessions lose something", got)
+	}
+	u.presses(204, wire.UpdateNow, "", x.ID)
+	u.replace()
+	u.stands(id, wire.Asking, false)
+	if n := len(u.all(id, wire.Answer)); n != 0 {
+		t.Errorf("%d answers", n)
+	}
+	last := u.all(id, wire.Ask)
+	u.replies("phone", id, last[len(last)-1].ID, true)
+	u.idle(id)
+	u.once("quick a")
+	if last[len(last)-1].ID != first.ID {
+		t.Errorf("it is another question: %+v", last)
+	}
+}
+
+// What the program says of how it went is there to read, until that version works.
+func TestTheWindowSaysWhyItFailed(t *testing.T) {
+	u := newUpdater(t, quick, server.UpdateTimes{})
+	x := u.puts()
+	says := func(code int, offer string) string {
+		b, _ := json.Marshal(ready.Went{Step: ready.Over, Outcome: "back", Offer: offer, Code: code, Why: "the new version did not start", Ended: time.Now().UnixMilli() + 1000})
+		os.WriteFile(filepath.Join(u.app.opt.Dir, "replace.json"), b, 0o600)
+		return u.shows().Failed
+	}
+	if got := says(3, x.ID); got != "the new version did not start" {
+		t.Errorf("%q", got)
+	}
+	if got := says(ready.Off, x.ID) + says(3, "another one") + says(0, x.ID); got != "" {
+		t.Errorf("%q", got)
+	}
+	u.app.update.start = func(ready.Offer, string) error { return errors.New("not now") }
+	u.presses(409, wire.UpdateStart, "", x.ID)
+	if u.shows().Starting {
+		t.Error("it still starts")
+	}
+	u.app.update.start = func(ready.Offer, string) error { return nil } // it goes on, and ends before the update began
+	u.presses(204, wire.UpdateStart, "", x.ID)
+	if !u.shows().Starting {
+		t.Error("it does not start")
+	}
+	u.presses(409, wire.UpdateStart, "", x.ID)
+	u.presses(204, wire.UpdateNow, "", x.ID)
+	if got := says(2, x.ID); got == "" || u.shows().Starting {
+		t.Errorf("%q, starting %v", got, u.shows().Starting)
 	}
 }
