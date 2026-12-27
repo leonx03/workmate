@@ -1,7 +1,9 @@
 package server
 
 import (
+	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -194,6 +196,158 @@ func TestALeadInAFolderThatFollows(t *testing.T) {
 	if got, err := n.ask(wire.Lead{Session: boss, Do: "start", Folder: "/w", Text: "x"}); err == "" {
 		t.Errorf("it works above its folder: %+v", got)
 	}
+}
+
+// shelf is a coordinator in /w with sessions around it. It opens no port.
+type shelf struct{ *past }
+
+func newShelf(t *testing.T, own bool) shelf {
+	p := newPast(t, own)
+	all := wire.Rule{Write: wire.Yes, Run: wire.Yes, Net: wire.Asks, Push: wire.Asks}
+	yes, no := map[string]wire.Rule{"c": all}, map[string]wire.Rule{"c": {Use: wire.No}}
+	p.srv.linkOf("pc").hello = wire.Hello{Accounts: []wire.Account{{ID: "c", Name: "Seat", Kind: wire.Claude, SignedIn: true, Models: []wire.Model{{ID: "big"}}}},
+		Rights: []wire.Folder{{Path: "/w", Direct: true, Who: yes}, {Path: "/w/secret", Direct: true, Who: no}, {Path: "/other", Direct: true, Who: yes}}}
+	return shelf{p}
+}
+
+// put makes a session that a person archived, after these steps of its turn. Without
+// a folder and a computer it is in one that the coordinator reaches.
+func (p shelf) put(row wire.Session, evs ...wire.Event) string {
+	p.t.Helper()
+	row.Computer, row.Folder, row.Account = cmp.Or(row.Computer, "pc"), cmp.Or(row.Folder, "/w/a"), "c"
+	id, _, err := p.srv.store.Create(row, "a task", "phone")
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	list := []wire.Event{}
+	for _, ev := range p.srv.store.Pending(id) {
+		list = append(list, wire.Event{Kind: wire.Got, ID: store.CommandID(ev), OK: true})
+	}
+	if _, err := p.srv.store.Append(id, append(append(list, evs...), wire.Event{Kind: wire.Archive, OK: true})...); err != nil {
+		p.t.Fatal(err)
+	}
+	return id
+}
+
+func (p shelf) asks(id, do, text string) (string, error) {
+	p.t.Helper()
+	me, err := p.srv.store.Session(id)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	got, err := p.srv.led(me, p.srv.linkOf("pc"), wire.Lead{Session: id, Do: do, To: text, Text: text})
+	return got.Text, err
+}
+
+// finds is what a session gets to see of the archived ones.
+func (p shelf) finds(id, search string) string {
+	p.t.Helper()
+	got, err := p.asks(id, "archived", search)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	return got
+}
+
+func TestALeadFindsWhatIsArchived(t *testing.T) {
+	p := newShelf(t, false)
+	if got := p.finds(p.id, ""); got != "No archived session in reach." {
+		t.Errorf("none: %q", got)
+	}
+	ended := wire.Event{Kind: wire.Done}
+	cart := p.put(wire.Session{Title: "The Cart keeps its contents", Parent: p.id}, said("the total was counted twice"), ended)
+	cafe := p.put(wire.Session{Title: "CAFÉ opens"}, ended)
+	broken := p.put(wire.Session{Title: "Broken cart"}, wire.Event{Kind: wire.Done, Text: "no network"})
+	works := p.put(wire.Session{Title: "Cart at work"})
+	asking := p.put(wire.Session{Title: "Cart asks"}, wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash"})
+	open := p.session(wire.Session{Title: "Cart is open", Account: "c"}, "x")
+
+	got := p.finds(p.id, "")
+	with(t, "all of them", got, "Archived sessions in reach, the last used first (3):\n", "- "+cart+` "The Cart keeps its contents": finished, in /w/a, model of its account's choice, started by you, archived`+"\n", cafe, broken, "stopped with an error")
+	lacks(t, "all of them", got, works, asking, open, p.id, "left out")
+	for _, search := range []string{"cart", "CART", " cart  "} {
+		got := p.finds(p.id, search)
+		with(t, search, got, `Archived sessions in reach with "`+strings.TrimSpace(search)+`" in the title, the last used first (2):`+"\n", cart, broken)
+		lacks(t, search, got, cafe, works, asking, open)
+	}
+	with(t, "another capital", p.finds(p.id, "café"), cafe)
+	if got := p.finds(p.id, "bicycle"); got != "No archived session in reach has that in its title." {
+		t.Errorf("no hit: %q", got)
+	}
+
+	// The ordinary list has just the others.
+	look, err := p.asks(p.id, "look", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	with(t, "the ordinary list", look, "(3, without the archived ones)", works, asking, open)
+	lacks(t, "the ordinary list", look, cart, cafe, broken)
+
+	read, err := p.asks(p.id, "read", cart)
+	if err != nil {
+		t.Fatal(err)
+	}
+	with(t, "reading what was found", read, "the total was counted twice")
+}
+
+func TestALeadGetsSomeOfTheArchived(t *testing.T) {
+	p := newShelf(t, false)
+	for i := range maxListed + 1 {
+		p.put(wire.Session{Title: fmt.Sprintf("Cart %d", i)}, wire.Event{Kind: wire.Done})
+		if i == maxListed-1 {
+			lacks(t, "all that fit", p.finds(p.id, "cart"), "left out")
+		}
+	}
+	for _, search := range []string{"", "cart"} {
+		got := p.finds(p.id, search)
+		with(t, "one too many", got, "(41):\n", "\n1 more are left out. Give a part of the title in search.")
+		if n := strings.Count(got, "\n- "); n != maxListed {
+			t.Errorf("%d of them with %q", n, search)
+		}
+	}
+}
+
+// Asking for archived ones is no way around the wall.
+func TestArchivedSessionsOutOfReach(t *testing.T) {
+	p := newShelf(t, false)
+	ended := wire.Event{Kind: wire.Done}
+	in := p.put(wire.Session{Title: "Cart in reach"}, ended)
+	out := []string{p.put(wire.Session{Title: "Cart beside", Folder: "/other"}, ended), p.put(wire.Session{Title: "Cart far", Computer: "pc2", Folder: "/w"}, ended),
+		p.put(wire.Session{Title: "Cart closed", Folder: "/w/secret"}, ended), p.put(wire.Session{Title: "Cart unlinked", Folder: "/gone"}, ended)}
+	man := p.session(wire.Session{Title: "goal", Role: wire.Manager, Account: "c", Parent: p.id}, "the goal")
+	mine := p.put(wire.Session{Title: "Cart of the manager", Parent: man}, ended)
+	for _, search := range []string{"", "cart"} {
+		got := p.finds(p.id, search)
+		with(t, "the coordinator", got, "(2):\n", in, mine)
+		lacks(t, "the coordinator", got, out...)
+		got = p.finds(man, search)
+		with(t, "the manager", got, "(1):\n", mine)
+		lacks(t, "the manager", got, append(out, in)...)
+	}
+	if err := p.srv.store.Delete(p.id); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := p.asks(man, "archived", ""); !errors.Is(err, errNoLead) {
+		t.Errorf("a manager without its coordinator: %q %v", got, err)
+	}
+}
+
+// A hit would tell what is in the title.
+func TestAPrivateSessionIsNotFoundByItsTitle(t *testing.T) {
+	ended := wire.Event{Kind: wire.Done}
+	p := newShelf(t, false)
+	id := p.put(wire.Session{Title: "Plum cart", Own: true}, ended)
+	got := p.finds(p.id, "")
+	with(t, "without a search", got, "(1):\n", id+` "(private)"`)
+	lacks(t, "without a search", got, "Plum")
+	for _, search := range []string{"plum", "cart", "private", "(private)", "p"} {
+		if got := p.finds(p.id, search); got != "No archived session in reach has that in its title." {
+			t.Errorf("%s: %q", search, got)
+		}
+	}
+	p = newShelf(t, true)
+	id = p.put(wire.Session{Title: "Plum cart", Own: true}, ended)
+	with(t, "for an own model", p.finds(p.id, "plum"), id, "Plum cart")
 }
 
 func TestALeadGivesWorkAndHearsBack(t *testing.T) {

@@ -77,6 +77,7 @@ type Decision struct {
 	Words string   `json:"words"`           // of the person, exactly, with the lines that they hang on
 	Place [][2]int `json:"place,omitempty"` // where those are in the message: first the words, then what they hang on
 	Part  bool     `json:"part,omitempty"`  // not all that they lean on fits, so they can mean something else
+	More  bool     `json:"more,omitempty"`  // the message says more than these words, which can change what they mean
 	Seq   int64    `json:"seq"`             // of the message they are in
 	At    int64    `json:"at"`              // of that message
 	Done  int64    `json:"done,omitempty"`  // when it was put away
@@ -279,7 +280,7 @@ var WorkSteps = []string{WorkBuilding, WorkReady, WorkReview, WorkFixing}
 // Lead is what the agent of a leading session asks of the server.
 type Lead struct {
 	Session string `json:"session"` // that leads
-	Do      string `json:"do"`      // look, folders, read, start, manage (start a Manager), send, stop, archive, pr, merge (pr, for a Manager), tasks, step, back, state or decide
+	Do      string `json:"do"`      // look, archived (with Text: a part of the title), folders, read, start, manage (start a Manager), send, stop, archive, pr, merge (pr, for a Manager), tasks, step, back, state or decide
 	To      string `json:"to,omitempty"`
 	Folder  string `json:"folder,omitempty"`
 	Place   string `json:"place,omitempty"`
