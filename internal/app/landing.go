@@ -205,7 +205,7 @@ const tooLong = "it waited for 24 hours"
 
 // seePR gives what GitHub says now. The commit and the branch are asked last.
 func (a *App) seePR(ctx context.Context, repo string, number int) (p github.Pull, pr wire.PR, err error) {
-	list, _, err := a.opt.GitHub.Look(ctx, []github.Ref{{Repo: repo, Number: number}})
+	list, _, err := a.opt.GitHub.Look(ctx, []github.Ref{{Repo: repo, Number: number, Whole: true}})
 	if err != nil {
 		return p, pr, err
 	} else if len(list) != 1 || len(list[0]) != 1 {
@@ -236,7 +236,11 @@ func (a *App) lookAtLanding(ctx context.Context, session, id string) {
 	p, pr, err := a.seePR(ctx, x.Repo, x.Number)
 	if err != nil {
 		if began.Sub(time.UnixMilli(x.Began)) >= landFor && !x.Tried && ctx.Err() == nil {
-			a.endLanding(ctx, session, id, verdict{state: wire.LandEnded, why: tooLong + ", and GitHub gives no answer"})
+			why := tooLong + ", and GitHub gives no answer"
+			if part := (*github.Partial)(nil); errors.As(err, &part) {
+				why = fmt.Sprintf("%s, and GitHub gives no full answer: %q", tooLong, part.Text)
+			}
+			a.endLanding(ctx, session, id, verdict{state: wire.LandEnded, why: why})
 		} else if !x.Green.IsZero() {
 			a.works.landing(session, id, func(x *toLand) { x.Green = time.Time{} })
 		}
