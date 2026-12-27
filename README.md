@@ -92,6 +92,28 @@ Do this in a window of your own on the computer with the app, never from a sessi
 Was it cut off, for example because the power failed? Start it again with the same words. It first repairs what was half done. 
 The old app stays beside the new one as `workmate.exe.before` or `workmate.before`, until the next update that works. To go back to it by hand, close nothing and do the same with that file as the new app: `-new C:\Workmate\workmate.exe.before`. The version that you leave is then the one that is kept.
 
+### With the button in Workmate
+
+Let your own build script put each new version ready. Give the same words as above, with `-ready` at the end:
+
+```
+workmate-update -app C:\Workmate\workmate.exe -new C:\New\workmate.exe -server "docker compose exec -T server workmate-server" -replace "docker compose up -d --no-build" -back "cmd /c back.cmd" -ready
+```
+
+This replaces nothing yet. The window of Workmate on this computer then has a button **Update** under the list, with two choices:
+
+- **Update when the steps are done** waits, as above.
+- **Update now** waits for nothing. The steps that run are cut off. Each session goes on by itself, and hears what was cut off.
+
+Good to know:
+
+- Put a version ready again after each build. If the new app, `workmate-update` or a script that a command names changes afterwards, nothing of it is used, and the button goes away.
+- Workmate has to be open on this computer, and its server has to answer. Else nothing is put ready, and it says why. What was ready before stays.
+- The commands for the server run in the folder where you put the version ready.
+- Give `-commit` with the commit if you build without Git beside it. The button shows it.
+- Only the window on this computer can start it. A phone only shows that there is a new version.
+- If it did not work, the page says why. In `replace.json`, `code` is what the program ended with, and `offer` is which version it was.
+
 Your conversations are never put back to an older state. The settings of the app only are if the new app never linked, and if nothing in them changed that could be a right: what you switched off meanwhile stays off.
 
 ## Test it

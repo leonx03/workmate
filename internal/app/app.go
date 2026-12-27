@@ -369,6 +369,7 @@ func (a *App) Run(ctx context.Context) {
 	}
 	wg.Go(func() { a.getRepos(ctx) })
 	wg.Go(func() { a.updateAgents(ctx) })
+	wg.Go(func() { a.watchOffer(ctx) })
 	for ctx.Err() == nil {
 		one, cancel := context.WithCancel(ctx)
 		a.mu.Lock()
@@ -442,7 +443,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	hello.Rights, hello.Cut, hello.Looks, hello.Files = cfg.Folders, cfg.Cut, true, true
 	hello.Far, hello.Doing, hello.VPN = cfg.Far, a.fars.doing(), cfg.VPN != nil
 	hello.Run, hello.Pauses, hello.Paused = a.update.run, true, a.update.id()
-	hello.Keeps, hello.Open, hello.Nobody = true, a.askedFirst(), true
+	hello.Keeps, hello.Open, hello.Nobody, hello.Offer = true, a.askedFirst(), true, a.offersTo()
 	if hello.Rights == nil {
 		hello.Rights = []wire.Folder{}
 	}

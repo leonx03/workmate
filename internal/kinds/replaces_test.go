@@ -8,7 +8,7 @@ func TestReplacing(t *testing.T) {
 		"workmate-update -app a -new b", "./bin/workmate-update --app a", "workmate-update.exe -apart -app a", "ls; workmate-update -new b",
 		`"workmate-update" "-app" a`, `Workmate-Update -app=a`, "go run ./cmd/workmate-update -app a", "go run -race ./cmd/workmate-update -app a",
 		"cmd/workmate-update/workmate-update -app a", `cmd\workmate-update.exe -app a`, "ssh box workmate-update -app a", `"/opt/my apps/workmate-update" -app a`,
-		"workmate-server update status; workmate-update -app a",
+		"workmate-server update status; workmate-update -app a", "workmate-update -ready -app a -new b", "workmate-update -go x -apart",
 	}
 	unix := []string{`bash -c "workmate-update -app a"`, `workmate-update "$@"`, "workmate-update $x", "workmate-update \\\n  -app a", `git commit -m x && workmate-update -app a`, "sudo workmate-update -app a", "nohup workmate-update -app a &"}
 	windows := []string{`& "C:\My Apps\workmate-update.exe" -app a`, "workmate-update.exe @x", "Start-Process workmate-update -ArgumentList '-app', 'a'", "workmate-update `\n  -app a"}
