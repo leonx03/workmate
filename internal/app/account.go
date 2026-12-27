@@ -79,6 +79,7 @@ func (a *App) RemoveAccount(id string) error {
 	defer func(old []wire.Folder) { a.enforce(old, a.Config().Folders); a.recheckDesk() }(a.Config().Folders)
 	return a.change(func(c *Config) {
 		c.Accounts = slices.DeleteFunc(slices.Clone(c.Accounts), func(x agent.Account) bool { return x.ID == id })
+		c.Apart = slices.DeleteFunc(slices.Clone(c.Apart), func(x string) bool { return x == id })
 		c.Folders = rights.Clone(c.Folders)
 		for _, f := range c.Folders {
 			delete(f.Who, id)

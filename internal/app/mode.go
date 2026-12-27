@@ -122,7 +122,7 @@ func (a *App) SetMode(mode string, shown *Opening) error {
 		text = "how agents work on this computer: " + is + ", confirmed"
 	}
 	s.Mode, s.Chosen, s.Direct = mode, true, direct
-	next := setup{Mode: mode, Chosen: true, Direct: direct, Far: mode == wire.ModeAuto || mode == wire.ModeAsk && cfg.Far, Folders: rights.Fill(cfg.Folders, s)}
+	next := setup{Mode: mode, Chosen: true, Direct: direct, Far: mode == wire.ModeAuto || mode == wire.ModeAsk && cfg.Far, Apart: cfg.Apart, Folders: rights.Fill(cfg.Folders, s)}
 	if mode == wire.ModeAsk { // from here a model that comes later asks
 		for i := range next.Folders {
 			a.know(&next.Folders[i], false)

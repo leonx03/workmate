@@ -159,6 +159,17 @@ One choice for each computer, on top of **Settings** in its own window. It count
 
 The history of the setup keeps the choice too, and Put back puts it back. A line from before there was a choice comes back with marks under the choice of now.
 
+### Sessions without a folder
+
+A session can also work directly on a computer without a linked folder, for work that belongs to the computer and not to a project. This is being built in three parts ([#133](https://github.com/leonx03/workmate/issues/133)): the app knows the switch and the rights, and nothing starts such a session or shows the switch yet.
+
+- **Off, until a person chooses accounts.** That is so for every computer, also a new one. An empty list is off. An account that comes later is not in it.
+- **Only in the window of that computer.** It is no change of the setup like the others, so no agent can propose it, and no phone and no server can carry it. While a session uses the desktop, the window does not take it either. The server hears which accounts may, and where the folders of these sessions are.
+- **Only where direct work is on.** With Only in the sandbox nobody may, and also with an Ask first that [gives only the sandbox](#how-agents-work-on-a-computer). The choice of accounts is kept meanwhile, and counts again when direct work is back.
+- **Put back only takes away.** Of what the older setup says and what counts now, the narrower counts.
+
+It is in `apart` of the configuration of the app and of its history. An older app does not know it and drops it, so after that it is off.
+
 ### Not asking again
 
 An approval can count for longer than once. A question then says in plain words what else it would allow, such as "commands that begin with git fetch" or "read from docs.example.com".

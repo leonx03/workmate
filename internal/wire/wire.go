@@ -945,6 +945,16 @@ type Hello struct {
 
 	Keeps bool     `json:"keeps,omitempty"` // it takes answers while it is getting ready, and keeps open questions over an update
 	Open  []string `json:"open,omitempty"`  // of those, the questions before a turn
+
+	Apart *Apart `json:"apart,omitempty"` // sessions without a linked folder; nothing from an app that does not know them
+}
+
+// Apart says who may work directly on a computer without a linked folder. Only a
+// person in the window of that computer changes it: no Change or Cut does, and
+// nothing that a server sends.
+type Apart struct {
+	In       string   `json:"in"`       // the folder in which each of those sessions gets one of its own
+	Accounts []string `json:"accounts"` // their IDs; without any it is off
 }
 
 // Ping says every few seconds that the app is there. Another one than that has no

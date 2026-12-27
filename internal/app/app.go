@@ -55,6 +55,7 @@ type Config struct {
 	Chosen   bool            `json:"chosen,omitempty"`  // a person confirmed that
 	Direct   bool            `json:"direct,omitempty"`  // Ask first gives direct work too; a computer from before that has it only after a person says so
 	Far      bool            `json:"far,omitempty"`     // sessions elsewhere may ask things of this computer
+	Apart    []string        `json:"apart,omitempty"`   // the accounts that may work without a linked folder; see Config.apart for who may now
 	Desk     bool            `json:"desk,omitempty"`    // sessions may ask to use the desktop of this computer
 	Deleted  []Deleted       `json:"deleted,omitempty"` // folders that can be put back
 	Pending  []wire.Cut      `json:"pending,omitempty"` // narrowings that the server does not know yet
@@ -435,6 +436,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	hello.Far, hello.Doing, hello.VPN = cfg.Far, a.fars.doing(), cfg.VPN != nil
 	hello.Run, hello.Pauses, hello.Paused = a.update.run, true, a.update.id()
 	hello.Keeps, hello.Open = true, a.askedFirst()
+	hello.Apart = &wire.Apart{In: apartIn(), Accounts: cfg.apart()}
 	if hello.Rights == nil {
 		hello.Rights = []wire.Folder{}
 	}
