@@ -665,6 +665,12 @@ const nowhere = async (p, ...titles) => {
   const lists = await p.evaluate(() => ['side', 'sub', 'threads'].map(id => $(id).textContent).join(' ')); for (const t of [/archived/i, ...titles]) if (lists.search(t) >= 0) throw new Error(`the lists have ${t}`);
   await p.evaluate(() => go('archived')); for (const t of titles) await putRows(p).filter({hasText: t}).waitFor(); await p.goBack(); await calm(p);
 };
+// takesBack presses Take back in the dialog of a session and looks at what goes to the server.
+const takesBack = async (p, id) => {
+  await p.evaluate(() => { const real = fetch; window.back = []; window.fetch = (url, o) => { if (/\/archive$/.test(url)) window.back.push([o.method, url, o.body].join(' ')); return real(url, o) } });
+  await p.getByRole('dialog').getByRole('button', {name: 'Take back'}).click(); await p.getByRole('dialog').waitFor({state: 'detached'});
+  const sent = await p.evaluate(() => window.back.join()); if (sent !== `POST /api/sessions/${id}/archive {"ok":false}`) throw new Error('Take back sends ' + sent);
+};
 const putRows = p => p.locator('.pg.past > .it');
 const putIs = async (p, ...want) => { const now = await p.locator('.pg.past > .it b').allTextContents(); if (now.join('|') !== want.join('|')) throw new Error('the page has ' + now.join('|')) };
 // Work goes on in the folder that is not linked any more, of which one was archived.
@@ -1289,6 +1295,14 @@ const states = {
     const h = await p.locator('#body').evaluate(e => e.clientHeight / innerHeight); if (h < .45) throw new Error(`the conversation keeps ${Math.round(h * 100)}% of the screen`);
   }},
   'session-computer-off': {at: 's/s7'},
+  // Archived: Take back in the dialog sends that, and closes it. In a folder that is not linked any more it would put
+  // the session in no list, so there it says what to do instead. One that somebody in the list leads has its place there.
+  'session-take-back': {at: 's/s6', act: async p => { await press('Diagnostics, archive or delete')(p); await p.getByText('Taking it back puts it in the list again.').waitFor(); await takesBack(p, 's6') }},
+  'session-take-back-asked': {both: true, at: 's/s6', act: async p => { await press('Diagnostics, archive or delete')(p); await p.getByRole('dialog').getByRole('button', {name: 'Take back'}).waitFor() }},
+  'session-take-back-unlinked': {both: true, at: 's/s6', data: unlinked, act: async p => {
+    await press('Diagnostics, archive or delete')(p); const box = p.getByRole('dialog'); await box.getByText('webshop is not linked on desktop any more. Link it again, then take this session back to go on there.').waitFor();
+    if (await box.getByRole('button', {name: /Take back|Archive/}).count() || await box.getByText('puts it').count()) throw new Error('the dialog offers what does nothing'); await box.getByRole('button', {name: 'Delete'}).waitFor();
+  }},
   'session-put-away': {at: 's/s2', act: press('Archive or delete')},
   'models': {at: 's/s2', act: press(/ ▾$/)},
   'models-own': {at: 's/s5', act: press(/ ▾$/)},
@@ -1754,6 +1768,9 @@ const states = {
     const more = await p.evaluate(() => [$('crew').textContent.includes('Sweep the hall') && 'what is put away is in the column', /archived/i.test($('crew').textContent) && 'the column says archived', pastList().map(s => s.id).join() !== 'g4,s6' && 'the page for archived sessions has ' + pastList().map(s => s.id), status(rowOf('g1')).textContent === 'archived' && 'one that asks is called archived'].filter(Boolean)); if (more.length) throw new Error(more.join('; '));
     await p.evaluate(() => go('s/g5')); await p.locator('main .head h2', {hasText: 'Clean the shed'}).waitFor(); if (phone) await p.evaluate(() => go('t/g5')); await says(p, '#crew', 'Waiting for you 1', 'Mend the roof'); await p.evaluate(phone => go(phone ? 't/s0' : 's/s0'), phone); await p.locator('#crew .pc').first().waitFor();
     await p.evaluate(() => putAway('g3')); await p.getByText('Link it again to go on there.').waitFor(); await p.getByRole('button', {name: 'Close', exact: true}).click();
+    // The one that was put away says the same here and on the page, and goes back to the one that leads it.
+    const words = 'bakery is not linked on desktop any more. Link it again, then take this session back to go on there.'; await p.evaluate(() => putAway('g4')); await p.getByText(words).waitFor(); await p.getByText('puts it with the one that leads it').waitFor(); await takesBack(p, 'g4');
+    await p.evaluate(() => go('archived')); await putRows(p).filter({hasText: 'Sweep the hall'}).getByText(words).waitFor(); await p.goBack(); await p.locator('#crew .pc').first().waitFor();
   }},
   // The same numbers in the column, its strip, the tab, and the first sidebar and its strip.
   'pieces-numbers': {at: 's/s0', width: 1600, data: d => { pieces(d); d.state.sessions = d.state.sessions.filter(s => s.parent === 's0' || s.parent === 'w7' || s.id === 's0') }, talk: crewTalk, act: async p => {

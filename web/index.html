@@ -1973,10 +1973,12 @@ function gauge(id) {
   return box;
 }
 // looseSays is for a session of which the folder is not linked any more.
-const looseSays = s => `${base(s.folder)} is not linked on ${computer(s.computer).name} any more. ` + (led(s) ? 'Link it again to go on there.' : s.archived ? 'Link it again, and you can take this session back.' : 'Link it again, and this session is back in its place.');
+const looseSays = s => `${base(s.folder)} is not linked on ${computer(s.computer).name} any more. ` + (s.archived ? 'Link it again, then take this session back to go on there.' : led(s) ? 'Link it again to go on there.' : 'Link it again, and this session is back in its place.');
 // putAway asks what to do with a session: archive it, take it back or delete it.
+// One that is stuck would be in no list when it is taken back: its folder is not
+// linked, and nothing that leads it is in the list.
 function putAway(id) {
-  const s = state.sessions.find(x => x.id === id), c = computer(s.computer), busy = atWork(s), away = !!s.archived && !busy, loose = !linkedOn(c, s.folder);
+  const s = state.sessions.find(x => x.id === id), c = computer(s.computer), busy = atWork(s), away = !!s.archived && !busy, loose = !linkedOn(c, s.folder), stuck = away && loose && !led(s);
   const box = el('dialog', {class: 'put', 'aria-label': 'Archive or delete', onclick: e => e.target === box && box.close(), onclose: () => box.remove()});
   const archive = el('button', {class: 'b main', disabled: busy, onclick: () => attempt(async () => {
     await call('POST', `/api/sessions/${id}/archive`, {ok: !away}); box.close(); if (!away) go(upTo());
@@ -1987,9 +1989,9 @@ function putAway(id) {
   }, remove)}, 'Delete');
   box.append(el('h2', {}, s.title), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { box.close(); go('d/' + id) }}, 'Diagnostics'), s.role === 'coordinator' ? el('button', {class: 'b', onclick: () => { box.close(); go('m/' + id) }}, 'What it remembers') : ''), busy ? el('p', {}, s.parked ? 'This session goes on after the update. Stop it first.' : 'This session is still at work. Stop it first.') : '',
     loose ? el('p', {}, looseSays(s)) : '',
-    el('p', {class: 'dim sm'}, away ? 'Taking it back puts it in the list again. A new message does that too.' : 'Archive takes it out of the lists. Everything stays, and you can take it back in Settings, under Archived sessions.'),
+    stuck ? '' : el('p', {class: 'dim sm'}, away ? loose ? 'Taking it back puts it with the one that leads it again.' : 'Taking it back puts it in the list again. A new message does that too.' : 'Archive takes it out of the lists. Everything stays, and you can take it back in Settings, under Archived sessions.'),
     el('p', {class: 'dim sm'}, 'Delete cannot be undone. ' + (me.mayApprove ? files : 'It only works on a phone, because an agent on this computer could otherwise wipe out what it did.')),
-    el('div', {class: 'ops'}, archive, remove), el('button', {class: 'b shut', onclick: () => box.close()}, 'Close'));
+    el('div', {class: 'ops'}, stuck ? '' : archive, remove), el('button', {class: 'b shut', onclick: () => box.close()}, 'Close'));
   document.body.append(box); box.showModal();
 }
 const back = () => el('button', {class: 'i back', 'aria-label': 'Back to the list', onclick: () => go(upTo())}, '←');
