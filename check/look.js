@@ -638,8 +638,15 @@ const putBy = d => {
     session('z3', 'Name the photos', 'idle', 700, {archived: true, computer: 'c2', account: 'b1', model: '', effort: '', folder: '/home/me/photos'}), session('z4', 'Paint the door', 'idle', 400, {archived: true, parent: 's2'}), session('z5', 'Asks something after all', 'asking', 2, {archived: true, folder: notes}));
 };
 const manyBy = n => d => { d.state.sessions.push(...[...Array(n - 1)].map((_, i) => session('z' + i, `Piece of work ${i + 1}`, 'idle', 60 + i * 30, {archived: true}))) };
+// What is archived is in no list, and on the page for it.
+const nowhere = async (p, ...titles) => {
+  const lists = await p.evaluate(() => ['side', 'sub', 'threads'].map(id => $(id).textContent).join(' ')); for (const t of [/archived/i, ...titles]) if (lists.search(t) >= 0) throw new Error(`the lists have ${t}`);
+  await p.evaluate(() => go('archived')); for (const t of titles) await putRows(p).filter({hasText: t}).waitFor(); await p.goBack(); await calm(p);
+};
 const putRows = p => p.locator('.pg.past > .it');
 const putIs = async (p, ...want) => { const now = await p.locator('.pg.past > .it b').allTextContents(); if (now.join('|') !== want.join('|')) throw new Error('the page has ' + now.join('|')) };
+// Work goes on in the folder that is not linked any more, of which one was archived.
+const busyThere = d => { for (const s of d.state.sessions) if (s.id === 's1' || s.id === 's6') s.state = 'asking'; else if (s.id === 's3') s.state = 'running' };
 // Blocks of code as an agent writes them, and what each has to give when copied.
 const copies = ['npm run build', 'build:\n\tgo build ./...\n\n    echo "a line that is much too long for a phone, and also for most windows, so that it has to scroll inside its own block"  ', 'if (a) {\n  b();\n}', '\tone\n  two', 'quoted', 'A quote:\n> ```\n\tone', 'all:\n\ttwo', 'never closed', 'all:\n\tthree'];
 const code = 'Run `npm ci` first:\n\n```\n' + copies[0] + '\n```\n\nThen this one:\n\n```makefile\n' + copies[1] + '\n```\n\n- In a list:\n\n  ```js\n' + copies[2].replace(/^/gm, '  ') + '\n  ```\n- With a tab:\n  ```\n' + copies[3].replace(/^/gm, '  ') + '\n  ```\n\n> ```\n> ' + copies[4] + '\n> ```\n\n```md\n' + copies[5] + '\n```\n\n```makefile\n' + copies[6] + '\n```\n\n> ```\n> ' + copies[7] + '\n\n```makefile\n' + copies[8] + '\n```\n';
@@ -675,8 +682,14 @@ const states = {
   'folder-around-lead': {width: 1600, data: d => { nested(d); d.state.sessions.find(s => s.id === 'p1').role = 'coordinator' }, act: async p => {
     for (const _ of [1, 2]) { if (await p.locator('#side').isHidden()) await p.goBack(); await folder('private')(p); await p.locator('main .head h2', {hasText: 'Plan the holiday'}).waitFor(); await goes(p, 's/p1', 'the folder') }
   }},
-  'folder-inside': {width: 1200, act: async p => { await around('clients')(p); await p.locator('#in .fo', {hasText: 'bakery'}).click(); await inIt_('No sessions yet')(p) }},
-  'folder-archived': {width: 1200, act: async p => { await folder('webshop')(p); await p.locator('#in summary', {hasText: 'Archived'}).click(); await inIt_('Try another font')(p) }},
+  'folder-inside': {width: 1200, act: async p => { await around('clients')(p); await p.locator('#in .fo', {hasText: 'bakery'}).click(); await inIt_('No sessions here')(p) }},
+  'folder-archived': {width: 1200, act: async p => { await folder('webshop')(p); await inIt_('Write a file')(p); await nowhere(p, 'Try another font') }},
+  // Nothing in it but what is archived: then it is a folder without sessions.
+  'folder-archived-only': {width: 1200, data: d => { d.state.sessions = [session('s5', 'Clean up the notes', 'idle', 300, {folder: notes}), session('z1', 'Bake the bread', 'idle', 9, {folder: root + '\\clients\\bakery', archived: true})] }, act: async p => {
+    await p.evaluate(path => choose(inFolder(path)), root + '\\clients'); await p.locator('#in .fo', {hasText: 'bakery'}).click(); await inIt_('No sessions here')(p); await nowhere(p, 'Bake the bread');
+  }},
+  // What asks something after all is never out of sight.
+  'folder-archived-asks': {width: 1200, data: putBy, act: async p => { await folder('notes')(p); const row = p.locator('#in .row', {hasText: 'Asks something after all'}); await row.locator('.asking').waitFor(); await nowhere(p, 'Paint the door') }},
   // The page for archived sessions, under Settings.
   'archived': {at: 'archived', width: 1200, both: true, data: putBy, act: async p => {
     await putIs(p, long + ', also when somebody turns the phone', 'Paint the door', 'Name the photos', 'Bake the bread', 'Try another font');
@@ -719,21 +732,26 @@ const states = {
     await p.locator('main').getByRole('button', {name: 'Back', exact: true}).click(); await goes(p, 'settings', 'back from the page'); await back(); await goes(p, '', 'back from Settings'); await p.goBack(); await p.goBack(); await putRows(p).first().waitFor();
   }},
   'folders-without-sessions': {width: 1200, act: async p => { await p.locator('#list .past', {hasText: 'without sessions'}).click(); await p.locator('#in .fo', {hasText: 'school'}).waitFor() }},
-  'folder-empty': {width: 1200, act: async p => { await p.locator('#list .past', {hasText: 'without sessions'}).click(); await p.locator('#in .fo', {hasText: 'school'}).click(); await inIt_('No folders in it')(p) }},
+  'folder-empty': {width: 1200, act: async p => { await p.locator('#list .past', {hasText: 'without sessions'}).click(); await p.locator('#in .fo', {hasText: 'school'}).click(); await inIt_('No sessions here')(p) }},
   'list-folder-problem': {on: 'phone', data: d => { d.state.sessions = []; d.inIt = {} }, act: async p => { await around('work')(p); await inIt_('cannot be read')(p) }},
   // A folder that went out of Workmate leaves the list at once; its sessions are
   // on the page for archived ones, also while the computer is off.
   'list-unlinked': {width: 1200, data: unlinked, act: async p => {
     if (await p.locator('#list .fo:not(.past)', {hasText: /webshop/}).count()) throw new Error('an unlinked folder is still in the list');
-    await p.locator('#list .past', {hasText: 'Archived'}).click(); await putRows(p).filter({hasText: 'Try another font'}).waitFor();
+    await nowhere(p, 'Try another font', 'Write a file');
   }},
   'list-unlinked-off': {width: 1200, data: d => { unlinked(d); Object.assign(d.state.computers[0], {online: false, folders: [], rights: null}) }, act: async p => {
     if (await p.locator('#list .fo:not(.past)', {hasText: /webshop/}).count()) throw new Error('an unlinked folder is back when its computer is off');
-    await p.locator('#list .past', {hasText: 'Archived'}).waitFor();
+    await nowhere(p, 'Try another font', 'Write a file');
   }},
   'list-deleted': {width: 1200, data: d => { d.state.computers[0].linked = [root, notes]; d.state.computers[0].missing = [shop]; d.state.computers[0].folders = [root, notes]; d.state.computers[0].rights = [rights[0], rights[2]]; for (const s of d.state.sessions) if (s.folder !== notes) { s.archived = true; s.state = 'idle' } }, act: async p => {
-    await p.locator('#list .past', {hasText: 'Archived'}).waitFor();
     if (await p.locator('#list .fo:not(.past)', {hasText: /webshop/}).count()) throw new Error('a deleted folder is still in the list');
+    await nowhere(p, 'Try another font', 'Write a file');
+  }},
+  // Work in a folder that is not linked any more stays in sight, also when the computer goes off. What a person archived does not.
+  'list-unlinked-busy': {width: 1200, data: d => { unlinked(d); busyThere(d) }, act: async p => { await folder('webshop')(p); await says(p, '#in', 'Make the order button', 'asks you', 'Look at the slow start page', 'working', 'Try another font', 'asks you') }},
+  'list-unlinked-busy-off': {width: 1200, data: d => { unlinked(d); busyThere(d); Object.assign(d.state.computers[0], {online: false, folders: [], rights: null}) }, act: async p => {
+    await folder('webshop')(p); await says(p, '#in', 'Make the order button', 'asks you', 'computer off', 'Look at the slow start page', 'computer off'); await nowhere(p, 'Try another font');
   }},
   'list-not-found': {width: 1200, data: d => { Object.assign(d.state.computers[0], {linked: [root, shop, notes], missing: [shop]}) }, act: async p => {
     await folder('webshop')(p); await inIt_('Not found on desktop')(p); await p.locator('#in').getByRole('button', {name: 'Unlink'}).focus();
@@ -742,7 +760,7 @@ const states = {
   }},
   // A second computer of which the work folder is still empty: its balloon is the way to begin there.
   'list-second-computer': {width: 1200, data: d => { d.state.sessions = d.state.sessions.filter(s => s.computer === 'c1'); Object.assign(d.state.computers[1], {online: true, looks: true, folders: [away], rights: [{...rights[0], path: away}]}); d.inIt = {...inIt, [away]: []} }, act: async p => {
-    await around('projects')(p); await inIt_('No folders in it')(p);
+    await around('projects')(p); await inIt_('No sessions here')(p);
     await p.getByRole('button', {name: 'Coordinator of projects', exact: true}).click(); await p.getByText('Say what has to be done in projects').waitFor();
   }},
   'list-off': {width: 1200, data: d => { Object.assign(d.state.computers[0], {online: false, folders: [], linked: [root, shop, notes]}) }, act: folder('webshop')},
@@ -773,11 +791,9 @@ const states = {
     if (await p.locator('#side').isHidden()) { await p.getByRole('button', {name: 'Back to the list'}).click(); await folder('webshop')(p) }
     const wrong = await p.evaluate(async () => {
       const bad = [], box = $('in'), one = box.querySelector('[data-k=x20]'), at = () => one.getBoundingClientRect().top;
-      const sum = box.querySelector('summary'); sum.click(); await new Promise(r => setTimeout(r, 50));
       one.focus(); one.scrollIntoView({block: 'center'}); const was = at();
       on.session({...state.sessions.find(s => s.id === 'x3'), title: 'With another title'}); on.state(structuredClone(state)); await new Promise(r => setTimeout(r, 50));
       if (document.activeElement !== one) bad.push('news takes the focus'); if (Math.abs(at() - was) > 1) bad.push('news moves the list by ' + (at() - was));
-      if (!box.querySelector('details').open) bad.push('news folds what was open');
       on.session({...state.sessions.find(s => s.id === 'x20'), title: 'The one with the focus'});
       if (document.activeElement.dataset.k !== 'x20') bad.push('news of the row itself takes the focus');
       return bad;
@@ -815,7 +831,7 @@ const states = {
   // Two folders with the same name look the same, and each button opens its own.
   'bars-same-name': {on: 'window', width: 1200, data: d => { d.inIt = {...inIt, [root]: ['a', 'b'], [root + '\\a']: ['web'], [root + '\\b']: ['web'], [root + '\\a\\web']: [], [root + '\\b\\web']: []} }, act: async p => {
     for (const [name, page] of [['Settings of web', 'f/'], ['Coordinator of web', 'c/'], ['New session in web', 'new/']]) {
-      for (const x of ['a', 'b', 'a']) { await p.evaluate(path => choose(inFolder(path)), `${root}\\${x}\\web`); await inIt_('No folders in it')(p); }
+      for (const x of ['a', 'b', 'a']) { await p.evaluate(path => choose(inFolder(path)), `${root}\\${x}\\web`); await inIt_('No sessions here')(p); }
       await p.getByRole('button', {name, exact: true}).click(); await goes(p, page + encodeURIComponent(root + '\\a\\web'), name);
     }
   }},
@@ -1542,6 +1558,14 @@ const states = {
     await p.keyboard.press('Alt+2'); await p.evaluate(() => go('s/s2')); await p.locator('main .head h2', {hasText: 'Write a file'}).waitFor(); await columns(p, 'Ab', 'folded again');
     await folder('notes')(p); await columns(p, 'AB', 'a folder');
   }},
+  'bars-folded-choose-archived': {on: 'window', at: 's/s5', width: 1440, data: unlinked, act: async p => { await p.keyboard.press('Alt+1'); await p.locator('#list .mk').first().waitFor(); if (await p.locator('#list .mk[title*=rchived]').count()) throw new Error('the strip has a mark for what is archived'); await nowhere(p, 'Try another font') }},
+  // An archived session that is open shows its folder, without a row of its own. If its folder is not linked, the column stays as it was.
+  'bars-archived-open': {on: 'window', at: 's/s6', width: 1440, act: async p => {
+    await p.locator('#sub h2', {hasText: 'webshop'}).waitFor(); await inIt_('Write a file')(p); if (await p.locator('#in').getByText('Try another font').count()) throw new Error('it has a row'); await p.locator('main .head').getByText('archived', {exact: true}).waitFor();
+  }},
+  'bars-archived-open-unlinked': {on: 'window', at: 's/s5', width: 1440, data: unlinked, act: async p => {
+    await p.locator('#sub h2', {hasText: 'notes'}).waitFor(); await p.evaluate(() => go('s/s6')); await p.locator('main .head h2', {hasText: 'Try another font'}).waitFor(); await calm(p); if (!await p.locator('#sub h2', {hasText: 'notes'}).count()) throw new Error('another folder is open');
+  }},
   'bars-folded-choose-narrow': {on: 'window', at: 's/s2', width: 1000, act: async p => {
     await p.keyboard.press('Alt+2'); await p.locator('#list .mk[title=notes]').click(); await columns(p, 'aB', 'a mark');
     await p.keyboard.press('Alt+2'); await p.keyboard.press('Alt+1'); await columns(p, 'Ab', 'the folders opened'); await folder('notes')(p); await columns(p, 'aB', 'a folder');
@@ -1604,7 +1628,14 @@ const states = {
     await p.locator('#crew .pc > .row').first().click(); await goes(p, 's/s1', 'the title of the piece');
   }},
   'pieces-all-archived': {at: 's/s0', width: 1440, data: crew('s6'), talk: crewTalk, act: async p => {
-    if (!await p.locator('#crew').isVisible()) await p.getByRole('button', {name: 'Who works', exact: true}).click(); await says(p, '#crew', 'All its threads are archived.'); if (await p.locator('#threads').getByText('Try another font').count()) throw new Error('an archived thread is in the column');
+    if (!await p.locator('#crew').isVisible()) await p.getByRole('button', {name: 'Who works', exact: true}).click(); await says(p, '#crew', 'No open threads. The finished ones are archived.'); if (await p.locator('#threads').getByText('Try another font').count()) throw new Error('an archived thread is in the column');
+  }},
+  // So it is for a manager. And one that is archived itself does not say so in its column.
+  'crew-all-archived': {at: 's/s0', width: 1440, data: d => { crew('s6')(d); d.state.sessions.at(-1).role = 'manager' }, talk: crewTalk, act: async p => {
+    if (!await p.locator('#crew').isVisible()) await p.getByRole('button', {name: 'Who works', exact: true}).click(); await says(p, '#crew', 'No open threads. The finished ones are archived.');
+  }},
+  'crew-lead-archived': {at: 's/s0', on: 'window', width: 1600, data: d => { crew('s1')(d); d.state.sessions.at(-1).archived = true }, talk: crewTalk, act: async p => {
+    await p.locator('#threads .lead').waitFor(); await p.locator('main .head').getByText('archived', {exact: true}).waitFor(); if (/archived/i.test(await p.locator('#threads').innerText())) throw new Error('the column says archived');
   }},
   // Threads of which the folder is not linked any more: nobody put them away, so they stand where they belong. The last one was put away.
   'pieces-not-linked': {at: 's/s0', width: 1440, both: true, data: d => {
@@ -1614,7 +1645,7 @@ const states = {
   }, talk: crewTalk, act: async p => {
     const phone = p.viewportSize().width < 700; if (phone) { const n = await p.locator('main .tabs .asking').getAttribute('aria-label'); if (n !== '3 waiting for human') throw new Error('the tab says ' + n); await p.getByRole('button', {name: /^Who works/}).click() }
     await says(p, '#crew', 'Waiting for you 3', 'Bake the bread asks you', 'Clean the shed asks you', 'Paint the door stopped', 'At rest 1', 'Hang the lamp ready');
-    const more = await p.evaluate(() => [$('crew').textContent.includes('Sweep the hall') && 'what is put away is in the column', /archived/i.test($('crew').textContent) && 'the column says archived', strays().some(s => s.parent) && 'a thread is in the list Archived too', status(rowOf('g1')).textContent === 'archived' && 'one that asks is called archived'].filter(Boolean)); if (more.length) throw new Error(more.join('; '));
+    const more = await p.evaluate(() => [$('crew').textContent.includes('Sweep the hall') && 'what is put away is in the column', /archived/i.test($('crew').textContent) && 'the column says archived', pastList().map(s => s.id).join() !== 'g4,s6' && 'the page for archived sessions has ' + pastList().map(s => s.id), status(rowOf('g1')).textContent === 'archived' && 'one that asks is called archived'].filter(Boolean)); if (more.length) throw new Error(more.join('; '));
     await p.evaluate(() => go('s/g5')); await p.locator('main .head h2', {hasText: 'Clean the shed'}).waitFor(); if (phone) await p.evaluate(() => go('t/g5')); await says(p, '#crew', 'Waiting for you 1', 'Mend the roof'); await p.evaluate(phone => go(phone ? 't/s0' : 's/s0'), phone); await p.locator('#crew .pc').first().waitFor();
     await p.evaluate(() => putAway('g3')); await p.getByText('Link it again to go on there.').waitFor(); await p.getByRole('button', {name: 'Close', exact: true}).click();
   }},
