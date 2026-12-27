@@ -181,6 +181,10 @@ func TestUseAnotherComputer(t *testing.T) {
 	if r := get(t, ask(s, "look", "path", note)); !r.ok || r.text != "plum" {
 		t.Errorf("below an allowed place: %+v", r)
 	}
+	var after works // as a new start reads it
+	if err := after.open(there.works.path); err != nil || !slices.Equal(after.get(s).Places, []string{place}) {
+		t.Errorf("%+v %v", after.get(s), err)
+	}
 
 	// Sign-ins stay closed, also through a link.
 	home, _ := os.UserHomeDir()
@@ -282,7 +286,7 @@ func TestUseAnotherComputer(t *testing.T) {
 	}
 
 	// The computer itself decides, whatever the server passes on.
-	there.works.change(s2, func(w *work) { w.Places = []string{place} })
+	reads(there, s2, place)
 	if err := there.SetFar(false); err != nil {
 		t.Fatal(err)
 	}
@@ -435,7 +439,7 @@ func TestNeverHoldsFromElsewhere(t *testing.T) {
 	if r := get(t, c); r.ok || strings.Contains(r.text, "note.txt") {
 		t.Errorf("%+v", r)
 	}
-	there.works.change(s, func(w *work) { w.Places = []string{place} })
+	reads(there, s, place)
 	for _, do := range []string{"look", "get", "run", "start"} {
 		if r := get(t, ask(do)); r.ok || !strings.Contains(r.text, "never work there") {
 			t.Errorf("%s: %+v", do, r)
@@ -829,6 +833,11 @@ func TestOneQuestionToLeave(t *testing.T) {
 	if r, asked := n.told(phone, s, true, do(here, there, s, "read_outside")); !r.ok || !slices.Equal(asked, []string{leave}) {
 		t.Errorf("after switching it off and on: %+v %q", r, asked)
 	}
+}
+
+// reads makes it as if a person let a session read a place.
+func reads(a *App, session, place string) {
+	a.works.change(session, func(w *work) { w.Places = []string{place} })
 }
 
 // anew forgets what a person said about leaving the sandbox.
