@@ -1097,7 +1097,7 @@ func (s *Server) tellFaults(lead string, l *link, piece []wire.Session) {
 	if err != nil {
 		return
 	}
-	from, rows, where, faults := "", "", []string{}, []wire.Fault{}
+	about, where, faults := []wire.Session{}, []string{}, []wire.Fault{}
 	for _, x := range piece {
 		n := len(faults)
 		for _, p := range x.PRs {
@@ -1107,14 +1107,18 @@ func (s *Server) tellFaults(lead string, l *link, piece []wire.Session) {
 			}
 		}
 		if len(faults) > n {
-			from, rows = cmp.Or(from, x.ID), rows+row(me, x)+"\n"
+			about = append(about, x)
 		}
 	}
 	if len(faults) == 0 {
 		return
 	}
 	evs, err := s.write(me.ID, l, func(me wire.Session) wire.Event {
-		return wire.Event{From: from, Faults: faults, Text: "Checks failed, or there are conflicts, in work that you gave out:\n" + rows +
+		rows := "" // for the model that it has now: another one may not read all of it
+		for _, x := range about {
+			rows += row(me, x) + "\n"
+		}
+		return wire.Event{From: about[0].ID, Faults: faults, Text: "Checks failed, or there are conflicts, in work that you gave out:\n" + rows +
 			"\nThis is new: " + strings.Join(where, ", ") + ". Start a repair, or tell the user why not."}
 	})
 	if err != nil {

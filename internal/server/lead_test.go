@@ -7,8 +7,10 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -1996,5 +1998,49 @@ func TestAFaultOfAPrivateSession(t *testing.T) {
 	m.pulls(one, faulty("a1", "a secret"))
 	if got := m.faults(m.boss); len(got) != 1 || strings.Contains(got[0].Text, "secret") || !strings.Contains(got[0].Text, "checks failed") {
 		t.Errorf("%+v", got)
+	}
+}
+
+// The coordinator can go to an outside model while the message about a fault waits
+// for its turn to be stored. What that says is then for the outside model.
+func TestAFaultWhileTheCoordinatorMoves(t *testing.T) {
+	n, pc := leadNet(t)
+	boss := n.begin(pc, "/w", "o", "qwen", wire.Coordinator)
+	if _, why := n.ask(wire.Lead{Session: boss, Do: "start", Folder: "/w/a", Model: "qwen", Title: "a secret title", Text: "one"}); why != "" {
+		t.Fatal(why)
+	}
+	i := slices.IndexFunc(n.srv.store.List(), func(x wire.Session) bool { return x.Parent == boss })
+	one := n.srv.store.List()[i].ID
+	n.finish(boss, "I wait")
+	n.finish(one, "ready")
+	n.finish(boss, "I heard")
+	if !n.session(boss).Own || !n.session(one).Own {
+		t.Fatal("they are not private")
+	}
+	if _, err := n.srv.store.Append(one, wire.Event{Kind: wire.PRs, PRs: []wire.PR{faulty("a1", "a secret check")}}); err != nil {
+		t.Fatal(err)
+	}
+
+	n.srv.choosing.Lock()
+	free := sync.OnceFunc(n.srv.choosing.Unlock)
+	defer free()
+	told := make(chan struct{})
+	go func() { n.srv.newFaults(pc); close(told) }()
+	n.until("the message waits", func() bool {
+		all := make([]byte, 4<<20)
+		return strings.Contains(string(all[:runtime.Stack(all, true)]), "(*Server).write(")
+	})
+	// A person goes on with it on another model, which also happens under choosing.
+	if _, err := n.srv.store.Append(boss, wire.Event{Kind: wire.User, ID: store.NewID(), Text: "go on", By: "me", Account: "c", Model: "big"}); err != nil {
+		t.Fatal(err)
+	}
+	free()
+	<-told
+	got := n.faults(boss)
+	if len(got) != 1 || got[0].Own || got[0].Account != "c" {
+		t.Fatalf("%+v", got)
+	}
+	if strings.Contains(got[0].Text, "secret") || !strings.Contains(got[0].Text, "(private)") || !strings.Contains(got[0].Text, "checks failed") {
+		t.Errorf("the outside model gets: %s", got[0].Text)
 	}
 }
