@@ -846,14 +846,14 @@ function how(lead, first, who) {
   else [word, kind] = ['ready', 'rest'];
   // Who still has to do what was said shows where it is. Else it is as far as anything says.
   if (step && (now === undefined || doing(w => on(w) || w.s.state !== 'idle'))) { now = said; told = true }
-  const over = kind === 'done', done = !over ? now ?? 0 : word === 'merged' ? 5 : 3, seen = open.some(p => p.state === 'approved' || p.state === 'changes'), checks = p?.checks || !over && open[0]?.checks;
+  const over = kind === 'done', done = !over ? now ?? 0 : word === 'merged' ? 5 : 3, seen = open.some(p => p.state === 'approved' || p.state === 'changes'), went = list.filter(p => p.state === 'merged').map(p => p.checks), checks = !over ? p?.checks || open[0]?.checks : went.every(Boolean) ? went.find(c => c !== 'passed') || 'passed' : '';
   const track = STEPS.map((name, i) => {
     if (!over && i === now) return {name, is: 'now', said: told};
     if (i < 2 && !(i && seen)) {
       if (!step) return {name, is: 'unknown'};
       return i >= done ? {name} : i && list.length && !others.some(h => h.as === 'review') ? {name, is: 'none'} : {name, is: 'done', said: true};
     }
-    return i >= done ? {name} : i !== 3 || over || checks === 'passed' ? {name, is: 'done'} : {name, is: checks ? '' : 'unknown'};
+    return i >= done ? {name} : i !== 3 || checks === 'passed' ? {name, is: 'done'} : {name, is: checks ? '' : 'unknown'};
   });
   return {word, group: kind, track, prs: [...open, ...list.filter(ENDED)], busy: all.some(atWork)};
 }

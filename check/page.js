@@ -268,7 +268,9 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
       one('13', {...pr('review'), ...said('building')}, 'pull request open, rest: build+* review- PR! checks merge');
       one('14', {...fail, ...said('building'), at: 30}, 'stopped, you: build!* review PR checks merge');
       is('14, not of a helper', [s('a', said('fixing', ['h', 'building'])), s('h', {...fail, at: 30})], 'A (a,h) ready, rest: build+* review!* PR checks merge');
-      one('15, merged', pr('merged'), 'merged, done: build? review? PR+ checks+ merge+');
+      one('15, merged', pr('merged'), 'merged, done: build? review? PR+ checks? merge+');
+      one('15, merged with checks that passed', pr('merged', {checks: 'passed'}), 'merged, done: build? review? PR+ checks+ merge+');
+      one('15, merged, and of one nobody told how its checks went', {prs: [...pr('merged', {checks: 'passed'}).prs, ...pr('merged', {number: 2}).prs]}, 'merged, done: build? review? PR+ checks? merge+');
       one('15, closed', pr('closed'), 'closed, done: build? review? PR+ checks merge');
       one('16', {}, 'ready, rest: ' + none);
       one('16, after a word', said('building'), 'ready, rest: build!* review PR checks merge');
