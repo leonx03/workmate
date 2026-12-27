@@ -62,7 +62,7 @@ func TestLook(t *testing.T) {
 				{"number":5,"title":"Fork is gone","state":"OPEN","headRepositoryOwner":null}]}},
 			"r2":{"pullRequest":{"number":7,"title":"Seven","state":"MERGED","repository":{"nameWithOwner":"me/thing"}}}}}`))
 	})
-	got, err := c.Look(t.Context(), refs)
+	got, _, err := c.Look(t.Context(), refs)
 	if err != nil || len(got) != 3 {
 		t.Fatal(got, err)
 	}
@@ -75,7 +75,7 @@ func TestAnOldSignInIsNotUsedAgain(t *testing.T) {
 	asked := 0
 	c := client(t, func(w http.ResponseWriter, _ *http.Request) { asked++; w.WriteHeader(http.StatusUnauthorized) })
 	for range 3 {
-		if _, err := c.Look(t.Context(), []Ref{{Repo: "a/b", Number: 1}}); !errors.Is(err, ErrNoSignIn) {
+		if _, _, err := c.Look(t.Context(), []Ref{{Repo: "a/b", Number: 1}}); !errors.Is(err, ErrNoSignIn) {
 			t.Error(err)
 		}
 	}
@@ -219,6 +219,80 @@ func TestReadyToMerge(t *testing.T) {
 	} {
 		if got := open(t, x.more, x.total, 0); got.Merge != x.want || got.Commit != "abc" {
 			t.Errorf("%s %s: %+v, want %q", x.more, x.total, got, x.want)
+		}
+	}
+}
+
+// One request that fails takes only its own answers along.
+func TestAFailedRequestIsAlone(t *testing.T) {
+	refs := make([]Ref, 100)
+	for i := range refs {
+		refs[i] = Ref{Repo: "me/thing", Number: i + 1}
+	}
+	for name, x := range map[string]struct {
+		wrong func(first, count int) int // the status for a request that begins with this number
+		none  func(number int) bool      // of which nothing is known then
+		asked int
+		fails bool
+	}{
+		"nothing": {func(int, int) int { return 200 }, func(int) bool { return false }, 3, false},
+		"too much at once": {func(first, count int) int {
+			if first == 41 && count > 10 {
+				return 504
+			}
+			return 200
+		}, func(int) bool { return false }, 7, false},
+		"a part that never works": {func(first, count int) int {
+			if first <= 41 && first+count > 41 {
+				return 502
+			}
+			return 200
+		}, func(n int) bool { return n > 40 && n <= 50 }, 7, false},
+		"no more is allowed": {func(first, _ int) int {
+			if first > 40 {
+				return 403
+			}
+			return 200
+		}, func(n int) bool { return n > 40 }, 2, false},
+		"each part of the first group": {func(first, _ int) int {
+			if first <= 40 {
+				return 504
+			}
+			return 200
+		}, func(n int) bool { return n <= 40 }, 8, false},
+		"nothing is allowed": {func(int, int) int { return 403 }, nil, 1, true},
+		"GitHub is down":     {func(int, int) int { return 503 }, nil, 6, true},
+	} {
+		asked := 0
+		c := client(t, func(w http.ResponseWriter, r *http.Request) {
+			asked++
+			var q struct{ Variables map[string]any }
+			json.NewDecoder(r.Body).Decode(&q)
+			first, count := int(q.Variables["k0"].(float64)), len(q.Variables)/3
+			if status := x.wrong(first, count); status != 200 {
+				w.WriteHeader(status)
+				return
+			}
+			list := []string{}
+			for i := range count {
+				list = append(list, fmt.Sprintf(`"r%d":{"pullRequest":{"number":%d,"state":"OPEN"}}`, i, first+i))
+			}
+			fmt.Fprintf(w, `{"data":{%s}}`, strings.Join(list, ","))
+		})
+		got, failed, err := c.Look(t.Context(), refs)
+		if (err != nil) != x.fails || asked != x.asked {
+			t.Errorf("%s: asked %d times, want %d: %v", name, asked, x.asked, err)
+		}
+		if x.fails {
+			continue
+		} else if len(got) != len(refs) {
+			t.Errorf("%s: %d answers", name, len(got))
+			continue
+		}
+		for i, list := range got {
+			if none := x.none(i + 1); none != failed[i] || none != (list == nil) || !none && (len(list) != 1 || list[0].Number != i+1) {
+				t.Errorf("%s: number %d gives %+v", name, i+1, list)
+			}
 		}
 	}
 }

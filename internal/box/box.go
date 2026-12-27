@@ -57,6 +57,9 @@ type Engine struct {
 	image   string
 }
 
+// ErrGone says that somebody took the image away since it was made.
+var ErrGone = errors.New("the image of the sandbox is gone from Docker")
+
 // ErrNone says that this computer cannot run a sandbox.
 var ErrNone = errors.New("the sandbox needs Docker, which does not answer on this computer")
 
@@ -314,6 +317,14 @@ func (e *Engine) Start(ctx context.Context, session, account string, gate *Gate)
 	case <-m.hello:
 		return b, nil
 	case <-b.over:
+		if strings.Contains(strings.ToLower(problem.String()), "no such image") {
+			e.mu.Lock()
+			if e.image == image {
+				e.image = "" // so that the next look asks Docker again
+			}
+			e.mu.Unlock()
+			return nil, ErrGone
+		}
 		return nil, fmt.Errorf("the sandbox did not start: %s", strings.TrimSpace(problem.String()))
 	case <-time.After(startTime):
 		b.Close()

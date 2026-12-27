@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/rights"
@@ -85,6 +86,9 @@ func (a *App) connectVPN() {
 		s.mu.Lock()
 		s.busy, s.ready, s.problem = true, false, ""
 		s.mu.Unlock()
+		if !a.Config().Tunnel { // first, as this app can end at any moment
+			a.keep(func(c *Config) { c.Tunnel = true })
+		}
 		err = v.Start(context.Background())
 	}
 	s.mu.Lock()
@@ -153,8 +157,33 @@ func (a *App) dropVPN() {
 	old := a.vpn.now
 	a.vpn.now, a.vpn.busy, a.vpn.ready, a.vpn.problem = nil, false, false, ""
 	a.vpn.mu.Unlock()
-	if old != nil {
-		old.Close()
+	if old != nil && old.Close() == nil {
+		a.noTunnel()
+	}
+}
+
+// sweepVPN removes the VPN of an app that did not end well. Otherwise it stays
+// connected until a session needs it, and the provider counts it all that time.
+func (a *App) sweepVPN(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	v, err := a.tunnel()
+	if err == nil {
+		err = v.Sweep(ctx) // one that connects meanwhile stays
+	} else {
+		err = a.opt.Sandbox.DropVPN(ctx) // its file is gone
+	}
+	if err == nil {
+		a.noTunnel()
+	}
+}
+
+// noTunnel keeps that nothing of a VPN runs, unless one was started since.
+func (a *App) noTunnel() {
+	a.vpn.mu.Lock()
+	defer a.vpn.mu.Unlock()
+	if !a.vpn.busy && !a.vpn.ready && a.Config().Tunnel {
+		a.keep(func(c *Config) { c.Tunnel = false })
 	}
 }
 

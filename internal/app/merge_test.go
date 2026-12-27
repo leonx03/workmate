@@ -108,7 +108,7 @@ func TestAManagerMergesWithTheLimitsOfACoordinator(t *testing.T) {
 				t.Errorf("%s, a session with the role %q: %s, merged %d", x.what, role, text, merged)
 			}
 			want := map[string]string{wire.Coordinator: "pr", wire.Manager: "merge"}[role]
-			if (len(asked) == 0) != (want == "") || slices.ContainsFunc(asked, func(q wire.Lead) bool { return q.Do != want || q.Session != "s" }) {
+			if (len(asked) == 0) != (want == "") || slices.ContainsFunc(asked, func(q wire.Lead) bool { return q.Do != want || q.Session != "s" || q.Commit != "abc" }) {
 				t.Errorf("%s, a session with the role %q asked the server %+v", x.what, role, asked)
 			}
 		}
@@ -128,6 +128,9 @@ func TestAManagerHearsWhenItMayMerge(t *testing.T) {
 	}
 	if !strings.Contains(roleNote(wire.Manager), "only when your task says that you may merge") {
 		t.Error("the text on the role does not say it")
+	}
+	if !strings.Contains(roleNote(wire.Coordinator), "Say in its task that it may merge only if the user said so") {
+		t.Error("a coordinator does not hear when it may pass that on")
 	}
 }
 

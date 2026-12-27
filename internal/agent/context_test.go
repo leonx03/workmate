@@ -34,24 +34,32 @@ func TestOnlyTheSummaryItself(t *testing.T) {
 	const intro = "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\n"
 	const files = "\n\nIf you need specific details from before compaction (like exact code snippets), read the full transcript at: /made/up/talk.jsonl"
 	for name, c := range map[string]struct{ in, want string }{
-		"as it comes":          {intro + "Summary:\n1. A file.\n\n2. A test." + files, "1. A file.\n\n2. A test."},
-		"without its name":     {intro + "1. A file." + files, "1. A file."},
-		"with a marker":        {intro + "<system-reminder>\n<tools-used-before-summary>Bash</tools-used-before-summary>\n</system-reminder>\nSummary:\nA file.", "A file."},
-		"with a bare marker":   {intro + "<tools-used-before-summary>Bash</tools-used-before-summary>\nSummary:\nA file.", "A file."},
-		"told to go on":        {intro + "Summary:\nA file.\nContinue the conversation from where it left off without asking.", "A file."},
-		"what stays":           {intro + "Summary:\nA file.\n\nRecent messages are preserved verbatim.", "A file."},
-		"a reminder after it":  {intro + "Summary:\nA file.\n<system-reminder>\nnot for a person\n</system-reminder>", "A file."},
-		"about these words":    {intro + "Summary:\nThe page shows <system-reminder> in a line.", "The page shows <system-reminder> in a line."},
-		"only the program":     {"<local-command-stdout>Compacted</local-command-stdout>", ""},
-		"only the first words": {strings.TrimSpace(intro), ""},
+		"as it comes":         {intro + "Summary:\n1. A file.\n\n2. A test." + files, "1. A file.\n\n2. A test."},
+		"without its name":    {intro + "1. A file." + files, "1. A file."},
+		"with a marker":       {intro + "<system-reminder>\n<tools-used-before-summary>Bash</tools-used-before-summary>\n</system-reminder>\nSummary:\nA file.", "A file."},
+		"with a bare marker":  {intro + "<tools-used-before-summary>Bash</tools-used-before-summary>\nSummary:\nA file.", "A file."},
+		"told to go on":       {intro + "Summary:\nA file.\nContinue the conversation from where it left off without asking.", "A file."},
+		"what stays":          {intro + "Summary:\nA file.\n\nRecent messages are preserved verbatim.", "A file."},
+		"a reminder after it": {intro + "Summary:\nA file.\n<system-reminder>\nnot for a person\n</system-reminder>", "A file."},
+		"about these words":   {intro + "Summary:\nThe page shows <system-reminder> in a line.", "The page shows <system-reminder> in a line."},
+		"marks in the summary": {intro + "Summary:\n1. One.\n```\n<system-reminder>\n```\n2. Two.\n3. Three.\n```\n</system-reminder>\n```\n4. Four.\n<system-reminder>\nnot for a person\n</system-reminder>" + files + "\n<system-reminder>x</system-reminder>",
+			"1. One.\n```\n<system-reminder>\n```\n2. Two.\n3. Three.\n```\n</system-reminder>\n```\n4. Four."},
+		"its words in the summary": {intro + "Summary:\n1. The button says:\nContinue the conversation from where it left off\n2. Two." + files + "\n\nRecent messages are preserved verbatim.\nContinue the conversation from where it left off without asking.",
+			"1. The button says:\nContinue the conversation from where it left off\n2. Two."},
+		"the note in the summary":   {intro + "Summary:\n1. The text is:\nIf you need specific details from before compaction, ask.\n2. Two." + files, "1. The text is:\nIf you need specific details from before compaction, ask.\n2. Two."},
+		"all of it at the end":      {intro + "<summary>\nA file.\n</summary>\n\nRecent messages are preserved verbatim.\n<system-reminder>\n<command-name>x</command-name>\n</system-reminder>\nContinue the conversation from where it left off without asking.", "A file."},
+		"a mark after its name":     {intro + "Summary:\n<analysis>\nThinking.\n</analysis>\n<summary>\nA file.\n</summary>" + files, "A file."},
+		"a mark after a later name": {intro + "A word.\nSummary:\n<analysis>Thinking.</analysis>\nA file.", "A file."},
+		"only the program":          {"<local-command-stdout>Compacted</local-command-stdout>", ""},
+		"only the first words":      {strings.TrimSpace(intro), ""},
 	} {
 		raw, _ := json.Marshal(c.in)
-		if got := summaryText(raw); got != c.want {
-			t.Errorf("%s: %q, want %q", name, got, c.want)
+		if got, sure := summaryText(raw); got != c.want || sure == (name == "only the program") {
+			t.Errorf("%s: %q, want %q (%v)", name, got, c.want, sure)
 		}
 	}
 	raw, _ := json.Marshal(intro + "Summary:\n" + strings.Repeat("a", 3*maxOutput))
-	if got := summaryText(raw); len(got) > maxOutput+50 {
+	if got, _ := summaryText(raw); len(got) > maxOutput+50 {
 		t.Errorf("a long one keeps %d bytes", len(got))
 	}
 }
@@ -62,6 +70,44 @@ func TestASummaryInTheMiddleOfATurn(t *testing.T) {
 	got := x.packed()
 	if len(got) != 2 || got[1].Kind != wire.Compacted || !got[1].OK || !got[1].Auto || got[1].Text != "A file." || got[1].After != 2000 {
 		t.Errorf("%+v", got)
+	}
+}
+
+// Claude Code can write another message before the one with the summary.
+func TestAnotherMessageBeforeTheSummary(t *testing.T) {
+	const other, real = "What follows are the earlier messages of the user.", "This session is being continued from a previous conversation.\n\nSummary:\nA file."
+	const goes = `{"type":"assistant","message":{"content":[{"type":"text","text":"I go on."}]}}`
+	const end = `{"type":"result","subtype":"success"}`
+	for name, c := range map[string]struct {
+		lines []string
+		want  string
+	}{
+		"before it":           {[]string{synthetic(other), synthetic(real), sized, goes}, "A file."},
+		"and nothing else":    {[]string{synthetic(other), goes, sized}, other},
+		"at the end":          {[]string{synthetic(other), end, sized}, other},
+		"two that are not it": {[]string{synthetic(other), synthetic("And one more."), goes, sized}, other},
+	} {
+		x := newHeld(t, wire.Claude, wire.Yes)
+		x.r.gauge.begin(0, 0, false)
+		x.says(packing, boundary)
+		x.answered()
+		for i, line := range c.lines {
+			x.says(line)
+			if line == sized && !strings.Contains(x.answered(), usageRequest) {
+				t.Errorf("%s: nobody asked for the size before line %d", name, i)
+			}
+		}
+		n := 0
+		for _, ev := range x.packed() {
+			if ev.Kind == wire.Compacted {
+				if n++; !ev.OK || ev.Text != c.want || ev.After != 2000 {
+					t.Errorf("%s: %+v", name, ev)
+				}
+			}
+		}
+		if n != 1 {
+			t.Errorf("%s: told %d times", name, n)
+		}
 	}
 }
 
@@ -80,6 +126,10 @@ func TestWhyThereIsNoSummary(t *testing.T) {
 		"too little":          {asked: true, lines: []string{packing, failed("too_few_groups"), end}, want: "there is too little to summarise"},
 		"in words of the program": {asked: true, lines: []string{
 			`{"type":"assistant","message":{"content":[{"type":"text","text":"Not enough messages to compact."}]}}`, end}, want: "Not enough messages to compact."},
+		"a name, and then words": {asked: true, lines: []string{packing, failed("error"),
+			`{"type":"assistant","message":{"content":[{"type":"text","text":"API Error: 529 Overloaded"}]}}`, end}, want: "API Error: 529 Overloaded"},
+		"words, and then a name": {asked: true, lines: []string{packing,
+			`{"type":"assistant","message":{"content":[{"type":"text","text":"API Error: 529 Overloaded"}]}}`, failed("error"), end}, want: "API Error: 529 Overloaded"},
 		"stopped": {asked: true, halted: true, lines: []string{packing, `{"type":"result","subtype":"error_during_execution","is_error":true}`}, want: "it was stopped"},
 	} {
 		x := newHeld(t, wire.Claude, wire.Yes)

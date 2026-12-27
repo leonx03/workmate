@@ -374,10 +374,7 @@ func (a *App) mayLeave(now []wire.Folder) error {
 			leave = append(leave, id)
 		}
 	}
-	if len(a.busyIn(leave)) > 0 {
-		return errors.New("a session is still at work in a folder that would be unlinked; stop it first")
-	}
-	return nil
+	return a.inTheWay(leave, "a session is still at work in a folder that would be unlinked; stop it first")
 }
 
 // replace puts a new list of folders in force. The caller holds a.setup.

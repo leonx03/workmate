@@ -2,14 +2,18 @@ package app
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/github"
@@ -135,6 +139,59 @@ func TestAnEqualAnswerSendsNoStep(t *testing.T) {
 	look(2, wire.ChecksWaiting)
 }
 
+// Of a session that just ended a turn, the pull request can be new. So one of which
+// the question failed is asked about again, also if nothing of it is open.
+func TestAFailedQuestionIsAskedAgain(t *testing.T) {
+	down, asked := true, 0
+	was := http.DefaultClient.Transport
+	defer func() { http.DefaultClient.Transport = was }()
+	http.DefaultClient.Transport = gitHubSays(func(r *http.Request) (*http.Response, error) {
+		var q struct{ Variables map[string]any }
+		json.NewDecoder(r.Body).Decode(&q)
+		rows := []string{}
+		for i := range len(q.Variables) / 3 {
+			repo, number := q.Variables[fmt.Sprint("n", i)], q.Variables[fmt.Sprint("k", i)]
+			if repo == "new" {
+				if asked++; down {
+					return &http.Response{StatusCode: http.StatusBadGateway, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}, nil
+				}
+			}
+			if repo == "hidden" {
+				rows = append(rows, fmt.Sprintf(`"r%d":null`, i))
+				continue
+			}
+			rows = append(rows, fmt.Sprintf(`"r%d":{"pullRequest":{"number":%v,"state":"MERGED","repository":{"nameWithOwner":"a/%v"}}}`, i, number, repo))
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"data":{` + strings.Join(rows, ",") + `}}`))}, nil
+	})
+	a, err := Open(Options{Dir: t.TempDir(), Agent: &agent.Host{}, GitHub: &github.Client{Token: func(context.Context) (string, error) { return "made-up", nil }}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.outbox.file.Close()
+	made := func(repo string, n int) wire.PR { return wire.PR{Repo: "a/" + repo, Number: n, State: wire.Merged} }
+	many := []wire.PR{} // that are open, so it is always asked about them
+	for i := range 40 {
+		many = append(many, made("old", i+1))
+		many[i].State = wire.Review
+	}
+	a.works.change("many", func(w *work) { w.Made, w.PRs = many, many })
+	a.works.change("s", func(w *work) { w.Made, w.PRs = []wire.PR{made("old", 1), made("new", 2)}, []wire.PR{made("old", 1)} })
+	a.works.fresh["s"] = true
+	a.lookAtPRs(t.Context())
+	if asked == 0 || len(a.works.fresh) != 1 || !a.works.fresh["s"] {
+		t.Fatalf("asked %d times, and looks again at %v", asked, a.works.fresh)
+	}
+	down = false
+	// GitHub answers that it cannot tell of this one, so there is nothing to wait for.
+	a.works.change("hidden", func(w *work) { w.Made, w.PRs = []wire.PR{made("hidden", 1)}, []wire.PR{made("old", 1)} })
+	a.works.fresh["hidden"] = true
+	a.lookAtPRs(t.Context())
+	if got := a.works.get("s").PRs; len(got) != 2 || len(a.works.fresh) != 0 {
+		t.Errorf("%+v, and looks again at %v", got, a.works.fresh)
+	}
+}
+
 func TestForget(t *testing.T) {
 	a, err := Open(Options{Dir: t.TempDir(), Agent: &agent.Host{}})
 	if err != nil {
@@ -192,4 +249,40 @@ func TestASessionStaysWhereItIs(t *testing.T) {
 			t.Errorf("nobody hears of it: %+v", last)
 		}
 	}
+}
+
+// A message can come in just when the one before it is on its way, while the app closes
+// or a test waits for that. With one processor the order is always the same: of all who
+// wait, the first goes on and begins something new before the others see that they may.
+func TestWorkMayBeginWhileSomebodyWaits(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	var w works
+	if err := w.open(filepath.Join(t.TempDir(), "work.json")); err != nil {
+		t.Fatal(err)
+	}
+	const waiting = 5
+	free, waits, over := make(chan struct{}), make(chan struct{}, waiting), make(chan struct{}, waiting)
+	w.inOrder("one", func() { <-free })
+	for range waiting {
+		go func() {
+			waits <- struct{}{}
+			w.pending.Wait()
+			w.inOrder("two", func() {})
+			over <- struct{}{}
+		}()
+	}
+	for range waiting {
+		<-waits
+	}
+	time.Sleep(20 * time.Millisecond) // until all of them wait
+	select {
+	case <-over:
+		t.Fatal("it did not wait for the end")
+	default:
+	}
+	close(free)
+	for range waiting {
+		<-over
+	}
+	w.pending.Wait()
 }

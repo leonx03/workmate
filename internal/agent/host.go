@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/url"
 	"os"
 	"os/exec"
@@ -193,6 +194,9 @@ type run struct {
 
 	mu      sync.Mutex // guards stdin and the fields below, and those of p
 	stdin   io.WriteCloser
+	feed    *feed               // the same, also once stdin is closed; never changes
+	upto    int64               // of the feed: where the message of this turn ends
+	again   *turn               // this turn, as long as a new agent could get it
 	asks    map[string]question // that are open
 	stale   bool                // its next message needs a new agent
 	turns   int                 // messages not answered yet
@@ -251,6 +255,7 @@ type turn struct {
 	compact             bool      // make a summary; text says what must stay
 	own                 bool      // Workmate itself wants that, so nobody waits for its end
 	wakes               bool      // no turn at all: the agent only has to be there
+	job                 *Job      // to start a new agent with, if this one ends before it got the message
 	since, said         time.Time // when the message came in, and when the agent could have it
 }
 
@@ -408,6 +413,10 @@ func (h *Host) Send(j Job, text string) error {
 func (h *Host) give(j Job, t turn) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return h.giveLocked(j, t)
+}
+
+func (h *Host) giveLocked(j Job, t turn) error {
 	r := h.all[j.Session]
 	used := false
 	defer func() {
@@ -446,9 +455,13 @@ func (h *Host) give(j Job, t turn) error {
 		r = nil // it only hears at its start how much the model holds
 	}
 	if r != nil {
+		same := j
+		same.Box = nil // that is only for now
+		t.job = &same
 		if err := r.say(t); err == nil || errors.As(err, &notBegun{}) {
 			return err
 		}
+		t.job = nil // the end of a new agent tells what is wrong with it
 	}
 	// The message can be older than the conversation: it left the server before
 	// that heard its name, and the agent before this one is gone.
@@ -542,7 +555,9 @@ func (h *Host) start(j Job) (*run, error) {
 		return nil, fmt.Errorf("the agent did not start: %w", err)
 	}
 	r.group.started()
-	r.stdin = &feed{to: stdin}
+	r.feed = &feed{to: stdin}
+	r.feed.fresh.Store(true)
+	r.stdin = r.feed
 	go r.read(stdout)
 	return r, nil
 }
@@ -601,7 +616,9 @@ func (r *run) startLocked(t turn) error {
 		return err
 	}
 	r.measure(t)
+	r.gives(t)
 	if err := r.p.begin(t); err != nil {
+		r.again = nil // who gave it gives it to a new agent
 		return err
 	}
 	r.now, r.over = t, false
@@ -611,6 +628,23 @@ func (r *run) startLocked(t turn) error {
 		r.idle.Stop()
 	}
 	return nil
+}
+
+// gives keeps the message of a turn until that ends, or until its agent does.
+func (r *run) gives(t turn) {
+	r.upto, r.again = math.MaxInt64, nil // nothing of it went out yet
+	if t.job != nil {
+		r.again = &t
+	}
+}
+
+// sendTurn sends the message of a turn itself. The caller holds the lock.
+func (r *run) sendTurn(v any) error {
+	err := r.sendLocked(v)
+	if r.feed != nil {
+		r.upto = r.feed.came()
+	}
+	return err
 }
 
 // restLater begins the time after which an agent without work goes.
@@ -642,7 +676,7 @@ func (r *run) finish(problem string, emit func(wire.Event)) {
 	}
 	own := r.now.own
 	r.over = !r.now.compact && !r.halted && (problem == "" || strings.Contains(strings.ToLower(problem), "too long"))
-	r.turns = max(r.turns-1, 0)
+	r.turns, r.again = max(r.turns-1, 0), nil
 	r.dropAsks()
 	r.forget()
 	spent, took := r.gauge.end()
@@ -687,6 +721,19 @@ func (h *Host) get(session string) *run {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.all[session]
+}
+
+// locked is get with the lock of the run held, for what ends an agent or its turn. An
+// agent that ended gives its message to a new one with both locks held, so this comes
+// before that and is seen there, or it finds the new one.
+func (h *Host) locked(session string) *run {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	r := h.all[session]
+	if r != nil {
+		r.mu.Lock()
+	}
+	return r
 }
 
 // Answer approves or refuses an open question. It reports whether the
@@ -899,11 +946,13 @@ func (h *Host) Has(session, account string) bool {
 // gone: until then, what it left running still goes by the rights of the
 // session. It reports whether no agent is left.
 func (h *Host) Leave(ctx context.Context, session string) bool {
-	r := h.get(session)
+	r := h.locked(session)
 	if r == nil {
 		return true
 	}
-	if !r.rest() {
+	rests := r.restLocked()
+	r.mu.Unlock()
+	if !rests {
 		return false
 	}
 	select {
@@ -917,12 +966,15 @@ func (h *Host) Leave(ctx context.Context, session string) bool {
 // Renew lets a session start a new agent at its next message, because what
 // holds for the current one changed. With a reason it also stops at once.
 func (h *Host) Renew(session, why string) {
-	if r := h.get(session); r != nil {
-		r.mu.Lock()
+	if r := h.locked(session); r != nil {
 		r.stale = true
+		stops := why != "" && !r.restLocked()
+		if stops {
+			r.endLocked(why)
+		}
 		r.mu.Unlock()
-		if why != "" && !r.rest() {
-			r.stop(why)
+		if stops {
+			r.kill()
 		}
 	}
 }
@@ -967,8 +1019,7 @@ func (r *run) withdraw(id string, emit func(wire.Event)) {
 // With names, only the turns of those messages end. The ones that still wait for
 // their turn are given back.
 func (h *Host) Interrupt(session string, only ...string) (back []string) {
-	if r := h.get(session); r != nil {
-		r.mu.Lock()
+	if r := h.locked(session); r != nil {
 		defer r.mu.Unlock()
 		if len(only) > 0 {
 			r.queue = slices.DeleteFunc(r.queue, func(t turn) bool {
@@ -1011,8 +1062,7 @@ func (h *Host) Interrupt(session string, only ...string) (back []string) {
 
 // Stop ends the agent of a session, and waits until it is gone.
 func (h *Host) Stop(session string) {
-	if r := h.get(session); r != nil {
-		r.stop(closed)
+	if r := h.end(session, closed); r != nil {
 		<-r.gone
 	}
 }
@@ -1045,9 +1095,18 @@ func (h *Host) Close() {
 
 func (r *run) stop(why string) {
 	r.mu.Lock()
-	r.ended = why
+	r.endLocked(why)
 	r.mu.Unlock()
+	r.kill()
+}
+
+// endLocked says that the agent ends now, and why.
+func (r *run) endLocked(why string) {
+	r.ended = why
 	r.ending.Store(true)
+}
+
+func (r *run) kill() {
 	if r.box != nil {
 		r.box.Close()
 	}
@@ -1055,10 +1114,16 @@ func (r *run) stop(why string) {
 }
 
 // End stops the agent of a session at once, and tells why.
-func (h *Host) End(session, why string) {
-	if r := h.get(session); r != nil {
-		r.stop(why)
+func (h *Host) End(session, why string) { h.end(session, why) }
+
+func (h *Host) end(session, why string) *run {
+	r := h.locked(session)
+	if r != nil {
+		r.endLocked(why)
+		r.mu.Unlock()
+		r.kill()
 	}
+	return r
 }
 
 // Idle counts the agents without work, and Busy the ones with it.
@@ -1136,6 +1201,10 @@ func (h *Host) Sweep() {
 func (r *run) rest() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.restLocked()
+}
+
+func (r *run) restLocked() bool {
 	if r.held > 0 {
 		return false
 	}
@@ -1184,6 +1253,7 @@ func (r *run) read(out io.Reader) {
 	for {
 		raw, err := in.ReadBytes('\n')
 		if raw = bytes.TrimSpace(raw); len(raw) > 0 {
+			r.feed.fresh.Store(false)
 			r.work.Lock()
 			r.p.handle(raw, emit)
 			r.work.Unlock()
@@ -1198,8 +1268,22 @@ func (r *run) read(out io.Reader) {
 		r.box.Close()
 	}
 	r.mu.Lock()
+	upto := r.upto
+	r.mu.Unlock()
+	lacks := r.feed.lacks(upto) // without the lock, because it can take a moment
+	// Both locks from here until a new agent has the message: see locked. A newer message
+	// waits for that too, so it cannot come first.
+	r.host.mu.Lock()
+	r.mu.Lock()
 	busy, why := r.begun, r.ended
 	own := r.now.own
+	again := r.again
+	if !busy || !lacks || r.upto != upto || r.halted || r.ending.Load() || r.host.stage.Load() == holds || r.stale {
+		again = nil // stale: what a new agent has to know changed since its job was made
+	}
+	if again == nil {
+		r.host.mu.Unlock() // what is told now holds up no other session
+	}
 	left := []string{}
 	for _, t := range r.queue {
 		if t.id != "" {
@@ -1221,7 +1305,7 @@ func (r *run) read(out io.Reader) {
 		busy = false
 	}
 	r.dropAsks()
-	if busy && (r.halted || !r.host.closing.Load()) { // told with the lock held, as in finish
+	tell := func() {
 		var x *exec.ExitError
 		if why == "" && r.box != nil && errors.As(err, &x) && x.ExitCode() == 128+9 {
 			why = "Something ended the agent at once. Most likely its sandbox ran out of memory."
@@ -1242,10 +1326,23 @@ func (r *run) read(out io.Reader) {
 			emit(wire.Event{Kind: wire.Stopped, Text: why, Cut: cut})
 		}
 	}
+	if busy && again == nil && (r.halted || !r.host.closing.Load()) { // told with the lock held, as in finish
+		tell()
+	}
 	r.mu.Unlock()
-	r.host.mu.Lock()
+	if again == nil {
+		r.host.mu.Lock()
+	}
 	if r.host.all[r.session] == r {
 		delete(r.host.all, r.session)
+	}
+	// It did nothing with a message that it did not get whole, so a new one gets it. In
+	// a sandbox that cannot start here, and then a person lets it go on.
+	if again != nil && !r.host.closing.Load() {
+		job := *again.job
+		if again.job = nil; r.host.giveLocked(job, *again) != nil {
+			tell()
+		}
 	}
 	r.host.mu.Unlock()
 	if len(left) > 0 && r.host.Dropped != nil && !r.host.closing.Load() {

@@ -59,6 +59,12 @@ func (a *App) closed() []string {
 	}
 	out := []string{}
 	for _, p := range list {
+		// Most are not there. To see that takes one look, and to follow the path a
+		// look at each folder on the way, which is slow on Windows. This is asked
+		// for each command of an agent.
+		if _, err := os.Lstat(p); err != nil {
+			continue
+		}
 		if real, err := filepath.EvalSymlinks(p); err == nil && !slices.Contains(out, real) {
 			out = append(out, real)
 		}

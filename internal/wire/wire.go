@@ -64,6 +64,44 @@ func Reads(tool string) bool {
 	return false
 }
 
+// What a Coordinator keeps outside its conversation. Only the server makes these steps.
+const (
+	KeptState = "state"   // where it is, in Text, all of it each time
+	Decided   = "decided" // Decision, all of it each time: one with the same ID takes the place of the one before
+)
+
+// Decision is what a person decided, in their own words.
+type Decision struct {
+	ID    string   `json:"id"`              // d1, d2 and so on, by the server
+	About string   `json:"about"`           // the question or the subject, as the coordinator says it
+	Words string   `json:"words"`           // of the person, exactly, with the lines that they hang on
+	Place [][2]int `json:"place,omitempty"` // where those are in the message: first the words, then what they hang on
+	Part  bool     `json:"part,omitempty"`  // not all that they lean on fits, so they can mean something else
+	Seq   int64    `json:"seq"`             // of the message they are in
+	At    int64    `json:"at"`              // of that message
+	Done  int64    `json:"done,omitempty"`  // when it was put away
+	Why   string   `json:"why,omitempty"`   // and the reason
+}
+
+// Remembered is what a coordinator keeps, for a person to read.
+type Remembered struct {
+	Decisions []Decision `json:"decisions"` // that count, by the time they were said
+	State     string     `json:"state,omitempty"`
+	At        int64      `json:"at,omitempty"`   // of the state
+	Open      []Unkept   `json:"open"`           // the oldest first
+	Left      int        `json:"left,omitempty"` // older messages that are not in it
+	Noes      int        `json:"noes,omitempty"` // and older times that they refused something
+}
+
+// Unkept is what a person wrote or refused, from which no decision was kept.
+type Unkept struct {
+	Seq     int64  `json:"seq"`
+	At      int64  `json:"at"`
+	Text    string `json:"text"`             // or what they refused
+	Before  string `json:"before,omitempty"` // what the coordinator said just before a short one
+	Refused bool   `json:"refused,omitempty"`
+}
+
 // Event is one step in a session.
 type Event struct {
 	Seq      int64    `json:"seq,omitempty"` // place in the session, from 1
@@ -97,6 +135,7 @@ type Event struct {
 	Role     string   `json:"role,omitempty"`    // of a session that leads others
 	From     string   `json:"from,omitempty"`    // the session that a message comes from, if not from a person
 	About    int64    `json:"about,omitempty"`   // of a report: the Seq of the message in From that it is about
+	Faults   []Fault  `json:"faults,omitempty"`  // of a message about sessions that work for it: what is wrong with their pull requests
 	Cut      string   `json:"cut,omitempty"`     // of a Stopped: a turn was cut off, and how; of a User: that turn goes on with this
 	Behind   bool     `json:"behind,omitempty"`  // of a Tool or Result: a command that goes on in the background
 	Parent   string   `json:"parent,omitempty"`  // of a Tool, Result or Ask: the step that began the subagent it is of, always the outermost one
@@ -105,6 +144,8 @@ type Event struct {
 	Files    []File   `json:"files,omitempty"` // that a person added to a message
 	Asks     []string `json:"asks,omitempty"`  // of a Stopped for an update: the questions that this does not close
 	Under    []Ending `json:"under,omitempty"` // of a report: what From could not hear itself, so this is for that too
+
+	Decision *Decision `json:"decision,omitempty"`
 
 	// Raw is the whole step, if the server did not know its kind.
 	Raw json.RawMessage `json:"raw,omitempty"`
@@ -245,7 +286,7 @@ var WorkSteps = []string{WorkBuilding, WorkReady, WorkReview, WorkFixing}
 // Lead is what the agent of a leading session asks of the server.
 type Lead struct {
 	Session string `json:"session"` // that leads
-	Do      string `json:"do"`      // look, folders, read, start, manage (start a Manager), send, stop, archive, pr, merge (pr, for a Manager), tasks or step
+	Do      string `json:"do"`      // look, folders, read, start, manage (start a Manager), send, stop, archive, pr, merge (pr, for a Manager), tasks, step, back, state or decide
 	To      string `json:"to,omitempty"`
 	Folder  string `json:"folder,omitempty"`
 	Place   string `json:"place,omitempty"`
@@ -257,10 +298,24 @@ type Lead struct {
 	Text    string `json:"text,omitempty"`
 	Repo    string `json:"repo,omitempty"`
 	Number  int    `json:"number,omitempty"`
+	Commit  string `json:"commit,omitempty"` // for pr and merge: the last one of the pull request, as GitHub says now
 	Tasks   []Task `json:"tasks,omitempty"`
 
 	Step string   `json:"step,omitempty"` // one of the WorkSteps
 	With []string `json:"with,omitempty"` // other sessions that do it
+
+	// For decide: what a Coordinator keeps, or with Done puts away. For state that is Text.
+	About string `json:"about,omitempty"`
+	Words string `json:"words,omitempty"`
+	Done  string `json:"done,omitempty"` // the ID of a Decision
+	Why   string `json:"why,omitempty"`
+
+	// For back: a Coordinator reads its own conversation. Without Find and From it gets
+	// what is kept, and with Open what a person wrote that no Decision covers.
+	Open bool   `json:"open,omitempty"`
+	Find string `json:"find,omitempty"` // words
+	From int64  `json:"from,omitempty"` // the Seq to read on from; with Find, the one to look before
+	Skip int    `json:"skip,omitempty"` // bytes of the step From that it has already
 
 	OK bool `json:"ok,omitempty"` // a person approved what Led.Ask said
 }
@@ -306,6 +361,19 @@ func (p PR) Same(q PR) bool {
 	a, b := p.Runs, q.Runs
 	p.Runs, q.Runs = nil, nil
 	return slices.Equal(a, b) && reflect.DeepEqual(p, q)
+}
+
+// Fault is a commit of a PR of which the checks failed, or that has conflicts.
+type Fault struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	Commit string `json:"commit"`
+}
+
+// Fault gives what is wrong with the last commit. An older app does not say which
+// one that is, so then nobody can know whether it is new.
+func (p PR) Fault() (f Fault, is bool) {
+	return Fault{p.Repo, p.Number, p.Commit}, p.Commit != "" && (p.Checks == ChecksFailed || p.Merge == MergeConflicts)
 }
 
 // Check is one of the checks (CI) of a PR.
@@ -750,7 +818,8 @@ type About struct {
 	Unsent    bool     `json:"unsent,omitempty"`    // no branch of the one on GitHub is known here
 	Holds     bool     `json:"holds,omitempty"`     // there are repositories in it, and it is none itself
 	Empty     bool     `json:"empty,omitempty"`
-	Only      *Only    `json:"only,omitempty"` // if that was asked
+	Problem   string   `json:"problem,omitempty"` // it could not be seen where it is linked to
+	Only      *Only    `json:"only,omitempty"`    // if that was asked
 }
 
 // Only is the work in a repository that no remote has, by what is known on the
@@ -760,6 +829,10 @@ type Only struct {
 	Branches []Ahead `json:"branches,omitempty"` // the one with the most first
 	More     int     `json:"more,omitempty"`     // branches that are not in the list
 	Problem  string  `json:"problem,omitempty"`  // it could not be seen
+
+	// Sessions are those with a copy of it, or at work in it. An older app does
+	// not say, and that is not the same as none.
+	Sessions []string `json:"sessions"`
 }
 
 // Ahead is a branch with the number of its commits that no remote has. Without

@@ -84,13 +84,21 @@ func (r *run) notCompacted(why string, emit func(wire.Event)) {
 	}
 	r.mu.Unlock()
 	why = strings.TrimSpace(withoutMarks(why))
-	switch why {
-	case "", "too_few_groups":
+	switch {
+	case why == "" || why == tooLittle:
 		why = "there is too little to summarise"
-	case "exhausted", "aborted", "media_unstrippable", "error": // names inside Claude Code
+	case inner(why):
 		why = "the agent could not make a summary"
 	}
 	r.compacted(wire.Event{Auto: auto, Text: cut(why, maxOutput)}, emit)
+}
+
+const tooLittle = "too_few_groups"
+
+// inner says that this is only a name inside Claude Code for why there is no
+// summary, or nothing.
+func inner(why string) bool {
+	return slices.Contains([]string{"", tooLittle, "exhausted", "aborted", "media_unstrippable", "error"}, strings.TrimSpace(withoutMarks(why)))
 }
 
 // summarises says that this turn only makes a summary.
@@ -213,7 +221,9 @@ func (c *claude) system(l line, raw []byte, emit func(wire.Event)) {
 		c.failed = ""
 		emit(wire.Event{Kind: wire.Compacting})
 	case l.Subtype == "status" && l.CompactResult == "failed":
-		c.failed = l.CompactError
+		if c.failed == "" || !inner(l.CompactError) {
+			c.failed = l.CompactError
+		}
 		if !c.r.summarises() && c.r.gauge.packs() { // else the end of the turn tells it
 			c.r.notCompacted(c.failed, emit)
 			c.failed = ""
@@ -226,7 +236,7 @@ func (c *claude) system(l line, raw []byte, emit func(wire.Event)) {
 		if before == 0 {
 			before = l.Compact.Before
 		}
-		c.summary = &wire.Event{OK: true, Auto: own || l.Compact.Trigger == "auto", Before: before}
+		c.summary, c.guess = &wire.Event{OK: true, Auto: own || l.Compact.Trigger == "auto", Before: before}, false
 	}
 }
 
@@ -234,13 +244,30 @@ func (c *claude) system(l line, raw []byte, emit func(wire.Event)) {
 // begin of a line: a summary can be about these words too.
 var (
 	marks = func() (all []*regexp.Regexp) {
-		for _, name := range []string{"system-reminder", "tools-used-before-summary", "local-command-stdout", "local-command-caveat", "command-name", "command-message", "command-args", "analysis"} {
+		for _, name := range markNames {
 			all = append(all, regexp.MustCompile(`(?ms)^[ \t]*<`+name+`>.*?</`+name+`>[ \t]*\n?`))
 		}
 		return append(all, regexp.MustCompile(`(?m)^<artifact-content-authored-by-others/>\n.*\n?`), regexp.MustCompile(`(?m)^[ \t]*</?summary>[ \t]*$`))
 	}()
-	afterSummary = regexp.MustCompile(`(?m)^(If you need specific details from before compaction|Recent messages are preserved verbatim|The messages after this summary are the most recent messages|Continue the conversation from where it left off)`)
+	markNames = []string{"system-reminder", "tools-used-before-summary", "local-command-stdout", "local-command-caveat", "command-name", "command-message", "command-args", "analysis"}
+
+	// headMark is one of these at the begin of a text, and tailLine a line at its
+	// end that is only for the model.
+	headMark = regexp.MustCompile(`\A(?:[ \t]*(?:` + pairs(`(?s:.*?)`) + `|</?summary>)[ \t]*(?:\n|\z)|<artifact-content-authored-by-others/>\n.*(?:\n|\z))`)
+	tailLine = regexp.MustCompile(`(?m)^(?:[ \t]*</?summary>|<artifact-content-authored-by-others/>\n.*|(?:Recent messages are preserved verbatim|The messages after this summary are the most recent messages|Continue the conversation from where it left off).*)\z`)
+	// The note with the place of the files of Claude Code. What it says after that
+	// is for the model too.
+	filesNote = regexp.MustCompile(`(?m)^If you need specific details from before compaction`)
 )
+
+// pairs gives an expression for each of the marks around what is between them.
+func pairs(between string) string {
+	all := []string{}
+	for _, name := range markNames {
+		all = append(all, `<`+name+`>`+between+`</`+name+`>`)
+	}
+	return strings.Join(all, "|")
+}
 
 const beforeSummary = "This session is being continued from a previous conversation"
 
@@ -254,22 +281,70 @@ func withoutMarks(s string) string {
 
 // summaryText takes the summary itself out of the message with which the
 // conversation goes on. Notes about files on this computer stay out of it. It
-// is empty if the message holds no summary.
-func summaryText(raw json.RawMessage) string {
-	s := strings.TrimSpace(withoutMarks(plain(raw)))
-	if strings.HasPrefix(s, beforeSummary) {
+// is empty if the message holds no summary. sure says that the message begins as
+// that of a summary. What stands in the summary stays, also if it is about the
+// words that Claude Code puts around it.
+func summaryText(raw json.RawMessage) (text string, sure bool) {
+	s := withoutHead(plain(raw))
+	if sure = strings.HasPrefix(s, beforeSummary); sure {
 		_, s, _ = strings.Cut(s, "\n")
+		s = withoutHead(s)
 	}
-	s = strings.TrimSpace(s)
 	if after, ok := strings.CutPrefix(s, "Summary:\n"); ok {
-		s = after
+		s = withoutHead(after)
 	} else if _, after, ok := strings.Cut(s, "\nSummary:\n"); ok {
-		s = after
+		s = withoutHead(after)
 	}
-	if at := afterSummary.FindStringIndex(s); at != nil {
-		s = s[:at[0]]
+	if all := filesNote.FindAllStringIndex(s, -1); len(all) > 0 {
+		s = s[:all[len(all)-1][0]]
 	}
-	return cut(strings.TrimSpace(s), maxOutput)
+	return cut(withoutTail(s), maxOutput), sure
+}
+
+// withoutHead leaves out the marks that a text begins with.
+func withoutHead(s string) string {
+	for {
+		s = strings.TrimSpace(s)
+		at := headMark.FindStringIndex(s)
+		if at == nil {
+			return s
+		}
+		s = s[at[1]:]
+	}
+}
+
+// withoutTail leaves out the marks and the lines for the model that a text ends with.
+func withoutTail(s string) string {
+	for {
+		s = strings.TrimSpace(s)
+		at := -1
+		for _, name := range markNames {
+			if strings.HasSuffix(s, "</"+name+">") {
+				at = lastLine(s, "<"+name+">")
+			}
+		}
+		if at < 0 {
+			if line := tailLine.FindStringIndex(s); line != nil {
+				at = line[0]
+			}
+		}
+		if at < 0 {
+			return s
+		}
+		s = s[:at]
+	}
+}
+
+// lastLine is the place of the last line that begins with this, or -1.
+func lastLine(s, with string) int {
+	for at := len(s); ; {
+		if at = strings.LastIndex(s[:at], with); at < 0 {
+			return -1
+		}
+		if before := strings.TrimRight(s[:at], " \t"); before == "" || strings.HasSuffix(before, "\n") {
+			return at
+		}
+	}
 }
 
 // ended takes the end of a turn. One that made a summary waits for the new

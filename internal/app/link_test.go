@@ -182,3 +182,18 @@ func TestAPingSaysWhichAgentsAreSilent(t *testing.T) {
 		t.Errorf("%q, %v", said, err)
 	}
 }
+
+// TestAnAppWaitsForApproval: until a person approves it there is no link, and
+// after that it links without a new start.
+func TestAnAppWaitsForApproval(t *testing.T) {
+	n, _ := newNetwork(t)
+	a, err := Open(Options{Dir: t.TempDir(), Client: &http.Client{Transport: peer{"pc", n.url}}, Agent: &agent.Host{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.boxes.ready = true // no Docker
+	n.start(a)
+	eventually(t, "it waits for approval", func() bool { return a.LinkState() == Waiting })
+	n.approveAll()
+	eventually(t, "it is linked", func() bool { return a.LinkState() == Linked })
+}

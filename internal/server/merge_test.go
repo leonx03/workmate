@@ -3,6 +3,7 @@ package server
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
@@ -30,7 +31,7 @@ func TestAManagerMergesOnlyOfItsOwnSessions(t *testing.T) {
 		for _, n := range prs {
 			list = append(list, wire.PR{Repo: "me/shop", Number: n, State: wire.Review})
 		}
-		if _, err := s.store.Append(id, wire.Event{Kind: wire.PRs, PRs: list}); err != nil {
+		if _, err := s.store.Append(id, wire.Event{Kind: wire.PRs, PRs: list}, wire.Event{Kind: wire.Got, ID: wire.User + ":" + s.store.Pending(id)[0].ID, OK: true}, wire.Event{Kind: wire.Done}); err != nil {
 			t.Fatal(err)
 		}
 		return id
@@ -106,5 +107,225 @@ func TestAManagerMergesOnlyOfItsOwnSessions(t *testing.T) {
 	}
 	if got, err := ask(man, "merge", "me/shop", 3); err == nil || !strings.Contains(err.Error(), "is gone") {
 		t.Errorf("without its coordinator: %+v %v", got, err)
+	}
+}
+
+// What a session still commits would not be in the merge, so that waits until it is
+// done, whoever gave it that work.
+func TestNoMergeWhileASessionWorksOnIt(t *testing.T) {
+	m := newManaged(t)
+	kid := m.kid()
+	m.finish(m.man, "I wait")
+	m.finish(kid, "ready")
+	m.pulls(kid, wire.PR{Repo: "a/b", Number: 1, State: wire.Review})
+	m.write(m.boss, "merge it") // only one at work can ask it
+	merges := func(when string, goes bool) {
+		t.Helper()
+		for id, do := range map[string]string{m.man: "merge", m.boss: "pr"} {
+			_, why := m.ask(wire.Lead{Session: id, Do: do, Repo: "a/b", Number: 1})
+			if (why == "") != goes || !goes && !strings.Contains(why, "still at work on that pull request") {
+				t.Errorf("%s, %s: %q", when, do, why)
+			}
+		}
+	}
+	merges("at rest", true)
+	m.write(kid, "one more thing")
+	merges("while the user has it work", false)
+	m.finish(kid, "done")
+	merges("after that", true)
+}
+
+// Who waits can do so for days, and a computer that is off does nothing. Neither
+// holds up a merge that has all of their work.
+func TestAMergeDoesNotWaitForOneThatDoesNothing(t *testing.T) {
+	s, err := New(Options{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := &link{id: "pc", hello: wire.Hello{Accounts: []wire.Account{{ID: "c"}}, Rights: []wire.Folder{{Path: "/w", Direct: true, Who: map[string]wire.Rule{"c": {Use: wire.Yes, Push: wire.Yes}}}}}}
+	s.computers["pc"] = l
+	begin := func(parent, role, computer string) string {
+		t.Helper()
+		id, _, err := s.store.Create(wire.Session{ID: store.NewID(), Parent: parent, Role: role, Computer: computer, Place: wire.Direct, Folder: "/w", Account: "c", Model: "m"}, "go", "me")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	told := func(id string, evs ...wire.Event) {
+		t.Helper()
+		for _, ev := range s.store.Pending(id) {
+			evs = append([]wire.Event{{Kind: wire.Got, ID: store.CommandID(ev), OK: true}}, evs...)
+		}
+		if _, err := s.store.Append(id, evs...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := func(commit string) wire.Event {
+		return wire.Event{Kind: wire.PRs, PRs: []wire.PR{{Repo: "me/shop", Number: 3, State: wire.Review, Commit: commit}}}
+	}
+	done, step, asks := wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.Tool, ID: "e", Tool: "Edit", Text: "a.go"}, wire.Event{Kind: wire.Ask, ID: "q", Tool: "Edit", Text: "a.go"}
+	next, more, third := wire.Event{Kind: wire.User, ID: "next", Text: "and now this"}, wire.Event{Kind: wire.User, ID: "more", Text: "more"}, wire.Event{Kind: wire.User, ID: "third", Text: "again"}
+	tool := func(id, name, parent string) wire.Event {
+		return wire.Event{Kind: wire.Tool, ID: id, Tool: name, Parent: parent}
+	}
+	ask := func(id, name, parent string) wire.Event {
+		return wire.Event{Kind: wire.Ask, ID: id, Tool: name, Parent: parent}
+	}
+	result := func(id string) wire.Event { return wire.Event{Kind: wire.Result, ID: id, OK: true} }
+
+	man := begin("", wire.Manager, "pc")
+	told(begin(man, "", "pc"), at("new"), done)
+	merges := func(when, commit string, goes bool) {
+		t.Helper()
+		me, err := s.store.Session(man)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = s.led(me, l, wire.Lead{Session: man, Do: "merge", Repo: "Me/Shop", Number: 3, Commit: commit})
+		if (err == nil) != goes || !goes && !strings.Contains(err.Error(), "still at work on that pull request") {
+			t.Errorf("%s: %v", when, err)
+		}
+	}
+	merges("nobody is at work", "new", true)
+
+	for _, x := range []struct {
+		what   string
+		turn   []wire.Event // after a turn in which it made the pull request
+		commit string       // as GitHub says
+		goes   bool
+	}{
+		{"it is at work", []wire.Event{next}, "new", false},
+		{"it asks, and changed nothing since it began", []wire.Event{next, step, asks}, "new", true},
+		{"an older app does not say which commit it is", []wire.Event{next, step, asks}, "", false},
+		{"it asks, and GitHub has something newer", []wire.Event{next, step, asks}, "newer", false},
+		{"it asks after it sent something", []wire.Event{next, at("newer"), step, asks}, "newer", false},
+		{"it had its answer", []wire.Event{next, step, asks, {Kind: wire.Answer, ID: "q", OK: true}}, "new", false},
+		{"a message comes while it works", []wire.Event{next, at("newer"), more, step, asks}, "newer", false},
+		{"an update cut it off after it sent something", []wire.Event{next, at("newer"), {Kind: wire.Stopped, Cut: wire.CutUpdate}, {Kind: wire.User, ID: "on", Text: "go on", Cut: wire.CutUpdate}, step, asks}, "newer", false},
+		{"it goes on with a turn that broke off after it sent something", []wire.Event{next, at("newer"), {Kind: wire.Stopped, Cut: wire.CutOff}, {Kind: wire.User, ID: "on", Text: "go on", Cut: wire.CutOff}, step, asks}, "newer", false},
+		{"a turn after that one", []wire.Event{next, at("newer"), done, third, step, asks}, "newer", true},
+		{"a message waited while it sent something, and another came", []wire.Event{next, more, done, {Kind: wire.Text, Text: "now the second"}, at("newer"), third, step, asks}, "newer", false},
+		{"it began by itself, sent something, and a message came", []wire.Event{next, done, {Kind: wire.Tool, ID: "p", Tool: "Bash", Text: "git push"}, at("newer"), {Kind: wire.Result, ID: "p", OK: true}, third, step, asks}, "newer", false},
+		{"it began by itself, sent something, and asks", []wire.Event{next, done, {Kind: wire.Text, Text: "the tests ended"}, at("newer"), step, asks}, "newer", false},
+		{"a message waited, and it changed nothing since", []wire.Event{next, more, at("newer"), done, step, asks}, "newer", true},
+		{"GitHub said it only after the turn", []wire.Event{next, done, at("newer"), third, step, asks}, "newer", true},
+		{"another step of it still runs", []wire.Event{next, tool("t", "Bash", ""), step, asks}, "new", false},
+		{"another step of it that has ended", []wire.Event{next, tool("t", "Bash", ""), result("t"), step, asks}, "new", true},
+		{"an equal step of it still runs", []wire.Event{next, tool("t", "Edit", ""), step, asks}, "new", false},
+		{"two steps, each with a question", []wire.Event{next, tool("t", "Edit", ""), ask("tq", "Edit", ""), step, asks}, "new", true},
+		{"of two questions one is answered, so that step runs", []wire.Event{next, tool("t", "Edit", ""), ask("tq", "Edit", ""), step, asks, {Kind: wire.Answer, ID: "tq", OK: true}}, "new", false},
+		{"a subagent asks and another one is at work", []wire.Event{next, tool("a", wire.Subagent, ""), tool("b", wire.Subagent, ""), tool("t", "Edit", "a"), ask("tq", "Edit", "a")}, "new", false},
+		{"the session asks and a subagent is at work", []wire.Event{next, tool("a", wire.Subagent, ""), step, asks}, "new", false},
+		{"its only subagent asks", []wire.Event{next, tool("a", wire.Subagent, ""), tool("t", "Edit", "a"), ask("tq", "Edit", "a")}, "new", true},
+		{"its only subagent asks, and does something else too", []wire.Event{next, tool("a", wire.Subagent, ""), tool("u", "Bash", "a"), tool("t", "Edit", "a"), ask("tq", "Edit", "a")}, "new", false},
+		{"a subagent asks, and the other one has ended", []wire.Event{next, tool("a", wire.Subagent, ""), tool("b", wire.Subagent, ""), tool("t", "Edit", "a"), ask("tq", "Edit", "a"), tool("u", "Bash", "b"), result("b")}, "new", true},
+		{"a command of the turn before still runs in the background", []wire.Event{next, {Kind: wire.Tool, ID: "t", Tool: "Bash", Behind: true}, result("t"), done, third, step, asks}, "new", false},
+		{"that command went with its agent", []wire.Event{next, {Kind: wire.Tool, ID: "t", Tool: "Bash", Behind: true}, result("t"), {Kind: wire.Stopped}, third, step, asks}, "new", true},
+		{"it asks to push", []wire.Event{next, {Kind: wire.Tool, ID: "t", Tool: "Bash", Text: "git push"}, {Kind: wire.Ask, ID: "tq", Tool: "Bash", Text: "git push"}}, "new", false},
+		{"it asks for a command that can push without saying so", []wire.Event{next, tool("t", "Command", ""), ask("tq", "Command", "")}, "new", false},
+		{"it asks for a tool that the server does not know", []wire.Event{next, tool("t", "github", ""), ask("tq", "github", "")}, "new", false},
+		{"its subagent asks to push", []wire.Event{next, tool("a", wire.Subagent, ""), tool("t", "PowerShell", "a"), ask("tq", "PowerShell", "a")}, "new", false},
+		{"it asks to change a file and to push", []wire.Event{next, step, asks, tool("t", "Bash", ""), ask("tq", "Bash", "")}, "new", false},
+		{"it asks to read a page on the web", []wire.Event{next, tool("t", "WebFetch", ""), ask("tq", "WebFetch", "")}, "new", true},
+		{"a question of which the step is not known", []wire.Event{next, asks}, "new", false},
+	} {
+		kid := begin(man, "", "pc")
+		told(kid, at("new"), done)
+		if _, err := s.store.Append(kid, x.turn...); err != nil {
+			t.Fatal(err)
+		}
+		merges(x.what, x.commit, x.goes)
+		if err := s.store.Delete(kid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := begin(man, "", "pc")
+	told(first, at("new"), step, asks)
+	merges("it asks in the turn that made the pull request", "new", false)
+	if err := s.store.Delete(first); err != nil {
+		t.Fatal(err)
+	}
+
+	told(begin(man, "", "off"), at("new"))
+	merges("this server has just started, so its computer can come yet", "new", false)
+	s.began = time.Now().Add(-time.Hour)
+	merges("its computer is off", "new", true)
+	merges("its computer is off, for an older app", "", true)
+	s.left = map[string]time.Time{"off": time.Now().Add(-time.Second)}
+	merges("its computer was there a moment ago", "new", false)
+	s.left["off"] = time.Now().Add(-awayFor)
+	merges("its computer is off since a while", "new", true)
+	s.computers["off"] = &link{id: "off"}
+	merges("its computer is back", "new", false)
+}
+
+// Who hears that a session is in the way can only do something about it if it
+// knows which one. What it may not see keeps its name.
+func TestARefusedMergeSaysWhichSessionIsInTheWay(t *testing.T) {
+	s, err := New(Options{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	who := map[string]wire.Rule{"c": {Use: wire.Yes, Push: wire.Yes}}
+	l := &link{id: "pc", hello: wire.Hello{Accounts: []wire.Account{{ID: "c"}}, Rights: []wire.Folder{{Path: "/w", Direct: true, Who: who}, {Path: "/other", Direct: true, Who: who}}}}
+	s.computers["pc"] = l
+	begin := func(x wire.Session, evs ...wire.Event) wire.Session {
+		t.Helper()
+		x.ID, x.Computer, x.Place, x.Account, x.Model = store.NewID(), "pc", wire.Direct, "c", "m"
+		id, _, err := s.store.Create(x, "go", "me")
+		if err == nil {
+			_, err = s.store.Append(id, append([]wire.Event{{Kind: wire.PRs, PRs: []wire.PR{{Repo: "me/shop", Number: 3, State: wire.Review}}}}, evs...)...)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if x, err = s.store.Session(id); err != nil {
+			t.Fatal(err)
+		}
+		return x
+	}
+	boss := begin(wire.Session{Title: "boss", Role: wire.Coordinator, Folder: "/w"})
+	own := begin(wire.Session{Title: "boss with an own model", Role: wire.Coordinator, Folder: "/w", Own: true})
+	for _, x := range []wire.Session{boss, own} { // these are at work, but not on that one
+		if _, err := s.store.Append(x.ID, wire.Event{Kind: wire.PRs}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, x := range []struct {
+		what   string
+		me     wire.Session
+		in     wire.Session
+		evs    []wire.Event
+		named  bool
+		asking bool
+	}{
+		{"one in its folder", boss, wire.Session{Title: "the hall", Folder: "/w"}, nil, true, false},
+		{"one that asks", boss, wire.Session{Title: "the hall", Folder: "/w"}, []wire.Event{{Kind: wire.Ask, ID: "q", Tool: "Bash"}}, true, true},
+		{"one in another folder", boss, wire.Session{Title: "the hall", Folder: "/other"}, nil, false, false},
+		{"a private one, for an outside model", boss, wire.Session{Title: "the hall", Folder: "/w", Own: true}, nil, false, false},
+		{"a private one, for an own model", own, wire.Session{Title: "the hall", Folder: "/w", Own: true}, nil, true, false},
+	} {
+		done := begin(wire.Session{Title: "ready", Folder: "/w"})
+		if _, err := s.store.Append(done.ID, wire.Event{Kind: wire.Got, ID: store.CommandID(s.store.Pending(done.ID)[0]), OK: true}, wire.Event{Kind: wire.Done}); err != nil {
+			t.Fatal(err)
+		}
+		in := begin(x.in, x.evs...)
+		_, err := s.led(x.me, l, wire.Lead{Session: x.me.ID, Do: "pr", Repo: "me/shop", Number: 3})
+		if err == nil {
+			t.Fatalf("%s: it goes on", x.what)
+		}
+		why := err.Error()
+		if !strings.Contains(why, "still at work on that pull request") || strings.Contains(why, x.in.Title) != x.named || strings.Contains(why, in.ID) != x.named || strings.Contains(why, "may not see") == x.named {
+			t.Errorf("%s: %s", x.what, why)
+		}
+		if strings.Contains(why, "waits for an answer") != x.asking {
+			t.Errorf("%s, does it ask: %s", x.what, why)
+		}
+		for _, id := range []string{in.ID, done.ID} {
+			if err := s.store.Delete(id); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }

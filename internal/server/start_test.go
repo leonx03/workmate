@@ -1,6 +1,9 @@
 package server
 
 import (
+	"bytes"
+	"encoding/json"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -74,14 +77,19 @@ func TestAStartFromBefore(t *testing.T) {
 	if got := s.list(); !reflect.DeepEqual(got, want) {
 		t.Errorf("%+v", got)
 	}
-	// A page from before still sends it like that.
-	n := newNet(t)
-	n.join("phone", "")
-	if got := n.do("phone", "", "POST", "/api/starts", map[string]any{"folder": "work", "start": wire.Start{Kind: wire.Claude, Account: "one", Model: "opus"}}); got != 204 {
-		t.Fatal(got)
+	// A page from before still sends it like that, also beside the account that it
+	// got from here and does not know.
+	n, err := New(Options{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := n.srv.starts.list()["work"]; !reflect.DeepEqual(got, want["work"]) {
-		t.Errorf("%+v", got)
+	for _, seat := range []*wire.Seat{nil, {Kind: wire.Claude, Name: "two"}} {
+		body, _ := json.Marshal(map[string]any{"folder": "work", "start": wire.Start{Kind: wire.Claude, Account: "one", Model: "opus", Seat: seat}})
+		w := httptest.NewRecorder()
+		n.setStart(w, httptest.NewRequest("POST", "/api/starts", bytes.NewReader(body)), caller{mayApprove: true})
+		if got := n.starts.list()["work"]; w.Code != 204 || !reflect.DeepEqual(got, want["work"]) {
+			t.Errorf("%d %+v", w.Code, got)
+		}
 	}
 }
 

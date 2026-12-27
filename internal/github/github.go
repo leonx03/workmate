@@ -21,6 +21,7 @@ import (
 
 const (
 	perAsk   = 40 // questions in one request
+	fewer    = 10 // the same, after GitHub could not do so many in time
 	tryAgain = 5 * time.Minute
 
 	maxAnswer = 32 << 20 // bytes; 40 questions about branches with ten pull requests and 100 checks each take 10 MB
@@ -152,17 +153,56 @@ func (c *Client) SignedIn(ctx context.Context) bool {
 }
 
 // Look answers each question with its pull requests. An answer is nil where
-// GitHub could not tell, such as for a repository that this sign-in cannot see.
-func (c *Client) Look(ctx context.Context, refs []Ref) ([][]wire.PR, error) {
-	out := make([][]wire.PR, 0, len(refs))
-	for part := range slices.Chunk(refs, perAsk) {
-		got, err := c.look(ctx, part)
-		if err != nil {
-			return nil, err
+// GitHub could not tell, such as for a repository that this sign-in cannot see. A
+// request that fails does the same for its own questions, and failed says of which
+// questions that is so. There is only an error if there is no answer at all.
+func (c *Client) Look(ctx context.Context, refs []Ref) (out [][]wire.PR, failed []bool, err error) {
+	out, failed = make([][]wire.PR, len(refs)), slices.Repeat([]bool{true}, len(refs))
+	var wrong error
+	answered, times := false, 0
+	// ask says whether it helps to ask more.
+	var ask func(from, to, size int) bool
+	ask = func(from, to, size int) bool {
+		for end := from; from < to; from = end {
+			n := size
+			if !answered && times > 0 { // first see whether it answers anything
+				n = fewer
+			}
+			end = min(from+n, to)
+			got, err := c.look(ctx, refs[from:end])
+			if err == nil {
+				answered = true
+				copy(out[from:end], got)
+				clear(failed[from:end])
+				continue
+			}
+			// All of the first group and one after that is enough to say that it is down.
+			wrong, times = err, times+1
+			if !errors.As(err, new(tooLate)) || !answered && times > perAsk/fewer+1 {
+				return false
+			}
+			if end-from > fewer && !ask(from, end, fewer) {
+				return false
+			}
 		}
-		out = append(out, got...)
+		return true
 	}
-	return out, nil
+	ask(0, len(refs), perAsk)
+	if !answered && wrong != nil {
+		return nil, nil, wrong
+	}
+	return out, failed, nil
+}
+
+// tooLate is the error of a question that takes GitHub too long. That it is down
+// looks the same.
+type tooLate struct{ error }
+
+func late(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return tooLate{err}
+	}
+	return err
 }
 
 const fields = `
@@ -272,13 +312,15 @@ func (c *Client) graphQL(ctx context.Context, query string, vars map[string]any,
 	req.Header.Set("User-Agent", "workmate")
 	resp, err := c.do(http.DefaultClient, req)
 	if err != nil {
-		return err
+		return late(err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode >= http.StatusInternalServerError {
+		return tooLate{fmt.Errorf("GitHub: %s", resp.Status)}
+	} else if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("GitHub: %s", resp.Status)
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, maxAnswer)).Decode(answer)
+	return late(json.NewDecoder(io.LimitReader(resp.Body, maxAnswer)).Decode(answer))
 }
 
 func (c *Client) look(ctx context.Context, refs []Ref) ([][]wire.PR, error) {

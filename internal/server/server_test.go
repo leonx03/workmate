@@ -128,7 +128,7 @@ func TestOtherWebsitesGetNothing(t *testing.T) {
 
 func TestOnlyLinkedDevices(t *testing.T) {
 	n := newNet(t)
-	paths := []struct{ method, path string }{{"GET", "/api/live"}, {"GET", "/api/sessions/x/events"}, {"GET", "/api/sessions/x/diagnostics"}, {"GET", "/api/diagnostics"}, {"POST", "/api/sessions"}, {"POST", "/api/sessions/x/messages"},
+	paths := []struct{ method, path string }{{"GET", "/api/live"}, {"GET", "/api/sessions/x/events"}, {"GET", "/api/sessions/x/diagnostics"}, {"GET", "/api/sessions/x/memory"}, {"GET", "/api/diagnostics"}, {"POST", "/api/sessions"}, {"POST", "/api/sessions/x/messages"},
 		{"POST", "/api/sessions/x/answer"}, {"POST", "/api/sessions/x/stop"}, {"POST", "/api/sessions/x/go-on"}, {"POST", "/api/sessions/x/archive"}, {"DELETE", "/api/sessions/x"}, {"POST", "/api/devices/x/approve"}, {"DELETE", "/api/devices/x"},
 		{"GET", "/api/app/link"}, {"POST", "/api/app/events"}, {"POST", "/api/app/ping"}}
 	for _, p := range paths {
@@ -465,12 +465,12 @@ func TestASmallModelGetsLessHistory(t *testing.T) {
 	n := newNet(t)
 	n.connect("pc", func() string { n.join("pc", "key"); return "key" }(), wire.Hello{Accounts: []wire.Account{{ID: "a", Kind: wire.Own, Models: []wire.Model{{ID: "small", Size: 32768}, {ID: "middle", Size: 65536}, {ID: "unknown"}}}}})
 	l := n.srv.linkOf(n.srv.Devices()[0].ID)
-	small, middle, unknown := n.srv.historyFor(l, "a", "small"), n.srv.historyFor(l, "a", "middle"), n.srv.historyFor(l, "a", "unknown")
+	small, middle, unknown := n.srv.historyFor(l, "a", "small", 0), n.srv.historyFor(l, "a", "middle", 0), n.srv.historyFor(l, "a", "unknown", 0)
 	if small != 4<<10 || middle <= small || middle >= store.MaxHistory || unknown != store.MaxHistory {
 		t.Error(small, middle, unknown)
 	}
 	n.srv.rooms.set("own/unknown", wire.Room{Size: 65536})
-	if got := n.srv.historyFor(l, "a", "unknown"); got != middle {
+	if got := n.srv.historyFor(l, "a", "unknown", 0); got != middle {
 		t.Error("the size that a person gave does not count: ", got)
 	}
 }

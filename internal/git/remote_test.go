@@ -110,7 +110,7 @@ func TestHowARepositoryGoesWithAFolder(t *testing.T) {
 	if err := Point(ctx, dir, "https://github.com/me/one.git", fit.Heads, fit.Head); err != nil {
 		t.Fatal(err)
 	}
-	if repos, _, unsent := Linked(ctx, dir); len(repos) != 1 || repos[0] != "me/one" || unsent || fit.Head != "main" {
+	if repos, _, unsent, _ := Linked(ctx, dir); len(repos) != 1 || repos[0] != "me/one" || unsent || fit.Head != "main" {
 		t.Errorf("%q %v %q", repos, unsent, fit.Head)
 	}
 	if at, _ := Newest(ctx, dir); at != "refs/remotes/origin/HEAD" || g(dir, "rev-parse", at) != g(dir, "rev-parse", "HEAD~1") {

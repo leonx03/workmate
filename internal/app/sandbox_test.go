@@ -53,6 +53,10 @@ func actsAsDocker(name, here string, args []string) int {
 		}
 		os.WriteFile(filepath.Join(here, "image"), nil, 0o600)
 	case starts("run "):
+		if !there("image") {
+			fmt.Fprintln(os.Stderr, "docker: Error response from daemon: No such image: "+args[len(args)-1])
+			return 125
+		}
 		fmt.Print("H\x00\x00\x00\x00\x00\x00\x00\x00")
 		io.Copy(io.Discard, os.Stdin)
 	case starts("create "):
@@ -107,7 +111,7 @@ func newDockerTest(t *testing.T) *dockerTest {
 		a.opt.Agent.Close()
 		d.until("all has ended", func() bool {
 			s := a.sandboxState()
-			return len(a.opt.Agent.Memory()) == 0 && len(a.boxNames()) == 0 && s["busy"] == false && (s["ready"] == false || d.called("docker builder prune") == 2)
+			return len(a.opt.Agent.Memory()) == 0 && len(a.boxNames()) == 0 && s["busy"] == false && (s["ready"] == false || d.called("docker builder prune") >= 2)
 		})
 	})
 	return d
@@ -483,5 +487,188 @@ func TestCleaningUpMakesTheSandboxForAll(t *testing.T) {
 	d.until("the new one is in the sandbox", func() bool { return d.works.get("new").Box != "" })
 	if n := d.called("docker build "); n != 1 {
 		t.Errorf("it was made %d times", n)
+	}
+}
+
+// Somebody can take the image away while Workmate runs, or between two starts.
+func TestAnImageThatIsGoneIsMadeAgain(t *testing.T) {
+	d := newDockerTest(t)
+	enters := func(session string, built int) {
+		t.Helper()
+		d.say(session, wire.Sandbox)
+		d.until(session+" is in the sandbox", func() bool { return d.works.get(session).Box != "" })
+		if _, ended := d.step(session); ended == nil || !ended.OK {
+			t.Errorf("%s does not show that the sandbox is made: %+v", session, ended)
+		}
+		if n := d.called("docker build "); n != built {
+			t.Errorf("%s: it was made %d times", session, n)
+		}
+		d.until("earlier ones are removed", func() bool { return d.called("docker builder prune") == 2*built })
+	}
+	enters("first", 1)
+	d.take("image")
+	enters("while Workmate runs", 2)
+
+	d.take("image")
+	d.opt.Sandbox = &box.Engine{} // as after another start
+	d.boxes.mu.Lock()
+	d.boxes.ready = false
+	d.boxes.mu.Unlock()
+	if s := d.sandboxState(); s["made"] != true {
+		t.Errorf("the test proves nothing: %v", s)
+	}
+	d.say("after a start", wire.Sandbox)
+	d.until("it is in the sandbox", func() bool { return d.works.get("after a start").Box != "" })
+	d.until("earlier ones are removed", func() bool { return d.called("docker builder prune") == 6 })
+	if n := d.called("docker build "); n != 3 {
+		t.Errorf("it was made %d times", n)
+	}
+}
+
+// The making goes on without the only session that waited, and the next message
+// finds it.
+func TestAStopWhileTheSandboxIsMade(t *testing.T) {
+	d := newDockerTest(t)
+	d.put("slow")
+	d.say("s", wire.Sandbox)
+	d.until("it waits", func() bool { began, _ := d.step("s"); return began != nil })
+	d.takeBack("s")
+	d.until("it stops", func() bool { return d.has("s", wire.Done) })
+	if d.sandboxState()["busy"] != true {
+		t.Error("the making stopped with it")
+	}
+	first, _ := d.step("s")
+	d.say("s", wire.Sandbox)
+	d.until("it waits again", func() bool { began, _ := d.step("s"); return began.ID != first.ID })
+	d.take("slow")
+	d.until("it is in the sandbox", func() bool { return d.works.get("s").Box != "" })
+	if _, ended := d.step("s"); ended == nil || !ended.OK {
+		t.Errorf("its second step says %+v", ended)
+	}
+	if n := d.called("docker build "); n != 1 {
+		t.Errorf("it was made %d times", n)
+	}
+}
+
+// Making it takes minutes, and only the app knows that a sign-in is what waits.
+func TestTheWindowHearsThatASignInWaits(t *testing.T) {
+	d := newDockerTest(t)
+	waits := func() string { return fmt.Sprint(d.sandboxState()["waits"]) }
+	d.put("slow")
+	done := make(chan error)
+	go func() { _, err := d.SignInSandbox("c"); done <- err }()
+	d.until("the window hears it", func() bool { return waits() == "[c]" })
+	d.take("slow")
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := waits(); got != "[]" {
+		t.Errorf("after that %s still waits", got)
+	}
+	d.until("the account is signed in", func() bool { return d.Config().Accounts[0].Sandbox })
+}
+
+// A session that is stopped while an update holds all back shows no new step.
+func TestAStopWhileAnUpdateHoldsItBack(t *testing.T) {
+	d := newDockerTest(t)
+	d.put("slow")
+	steps := func(session string) (n int) {
+		for _, ev := range d.events(session) {
+			if ev.Kind == wire.Tool && ev.Text == "make the sandbox" {
+				n++
+			}
+		}
+		return n
+	}
+	var all []string
+	for i := range 8 { // what goes wrong is a matter of moments
+		all = append(all, fmt.Sprint("s", i))
+		d.say(all[i], wire.Sandbox)
+		d.until(all[i]+" waits", func() bool { return steps(all[i]) == 1 })
+	}
+	d.update.close()
+	for _, s := range all {
+		d.until(s+" is held back", func() bool { _, ended := d.step(s); return ended != nil })
+	}
+	for _, s := range all {
+		d.takeBack(s)
+	}
+	for _, s := range all {
+		d.until(s+" stops", func() bool { return d.has(s, wire.Done) })
+		if n := steps(s); n != 1 {
+			t.Errorf("%s shows %d steps", s, n)
+		}
+	}
+	d.update.reopen()
+	d.take("slow")
+	d.until("the sandbox is made", func() bool { return d.sandboxState()["ready"] == true })
+}
+
+// There is nothing to stop in a session that a person deleted.
+func TestAFolderWaitsUntilAllIsCleanedUp(t *testing.T) {
+	d := newDockerTest(t)
+	d.say("gone", wire.Sandbox)
+	d.until("it is in the sandbox", func() bool { return d.works.get("gone").Box != "" })
+	d.until("earlier ones are removed", func() bool { return d.called("docker builder prune") == 2 })
+	d.opt.Agent.Stop("gone")
+	d.until("its sandbox has ended", func() bool { return len(d.boxNames()) == 0 && len(d.opt.Agent.Memory()) == 0 })
+	d.take("image")
+	d.take("calls")
+	d.opt.Sandbox = &box.Engine{}
+	d.boxes.mu.Lock()
+	d.boxes.ready = false
+	d.boxes.mu.Unlock()
+	d.put("slow")
+	d.do(t.Context(), wire.Command{Type: wire.Forget, Session: "gone", ID: "gone"})
+	d.until("it is made again to clean up", func() bool { return d.called("docker build ") == 1 })
+	if err := d.DeleteFolder(t.Context(), d.cfg.Folders[0].Path, []string{"gone"}); err == nil || !strings.Contains(err.Error(), "still cleans up after a session") {
+		t.Errorf("it says %v", err)
+	}
+	d.take("slow")
+	d.until("it is cleaned up", func() bool { return d.has("gone", wire.Got) })
+}
+
+// An app that did not end well leaves the VPN connected, and its provider counts
+// that.
+func TestAVPNThatWasLeftGoes(t *testing.T) {
+	d := newDockerTest(t)
+	d.withVPN()
+	const drops = "docker rm --force --volumes workmate-vpn"
+	d.say("s", wire.Sandbox)
+	d.until("the VPN is tried", func() bool { return d.called("docker create ") == 1 && d.vpnState()["busy"] == false })
+	d.until("earlier ones are removed", func() bool { return d.called("docker builder prune") == 2 })
+	d.opt.Agent.Stop("s")
+	d.until("its sandbox has ended", func() bool { return len(d.boxNames()) == 0 && len(d.opt.Agent.Memory()) == 0 })
+	calls := d.called(drops)
+	d.starts(func() { d.until("it is removed", func() bool { return d.called(drops) == calls+1 }) })
+	d.starts(func() { time.Sleep(300 * time.Millisecond) })
+	if n := d.called(drops); n != calls+1 {
+		t.Errorf("each start asks Docker again: %d times", n-calls)
+	}
+}
+
+// From a new file on nothing leaves through the old one.
+func TestAnotherVPNAfterTheFirstUse(t *testing.T) {
+	d := newDockerTest(t)
+	d.withVPN()
+	d.say("s", wire.Sandbox)
+	tried := func(n int) func() bool {
+		return func() bool { return d.called("docker create ") == n && d.vpnState()["busy"] == false }
+	}
+	d.until("the VPN is tried", tried(1))
+	old, err := d.tunnel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := write(t, strings.ReplaceAll(aVPN, "203.0.113.1", "203.0.113.2"), t.TempDir(), "next.conf")
+	if err := d.SetVPN(next); err != nil {
+		t.Fatal(err)
+	}
+	d.until("the new one is tried", tried(2))
+	if now, err := d.tunnel(); err != nil || now == old {
+		t.Errorf("it still has the old one: %v", err)
+	}
+	if b, _ := os.ReadFile(d.vpnFile()); !strings.Contains(string(b), "203.0.113.2") || d.vpnState()["name"] != "next.conf" {
+		t.Errorf("the window hears %v", d.vpnState())
 	}
 }

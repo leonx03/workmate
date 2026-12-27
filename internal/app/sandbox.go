@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -35,6 +36,7 @@ type sandboxes struct {
 	hosts   map[string]*answer  // by session and host
 	signing map[string]*signing // by account
 	making  *making             // of the image, while that goes on
+	waits   map[string]bool     // accounts of which the sign-in waits for the image
 	problem error
 	ready   bool
 	give    sync.Mutex // one at a time takes commits out
@@ -108,6 +110,27 @@ func (a *App) haveImage(ctx context.Context) error {
 	}
 }
 
+// startBox starts a sandbox, once image says that its image is there. Somebody can
+// have taken that away since, and then it is made again.
+func (a *App) startBox(ctx context.Context, session, account string, g *box.Gate, image func(context.Context) error) (*box.Box, error) {
+	for again := false; ; again = true {
+		if err := image(ctx); err != nil {
+			return nil, err
+		}
+		b, err := a.opt.Sandbox.Start(ctx, session, account, g)
+		if !errors.Is(err, box.ErrGone) {
+			return b, err
+		}
+		a.boxes.mu.Lock()
+		a.boxes.ready = false
+		a.boxes.mu.Unlock()
+		a.keep(func(c *Config) { c.Made = "" })
+		if again {
+			return nil, err
+		}
+	}
+}
+
 func (a *App) makeImage(m *making) {
 	ctx, s := context.Background(), &a.boxes
 	m.err = a.opt.Sandbox.Prepare(ctx, func() { close(m.begins) })
@@ -170,8 +193,11 @@ func (a *App) imageFor(ctx context.Context, session string) error {
 		case <-look.C:
 			if a.update.held() { // the same message comes again if this app is replaced
 				end(true, "Workmate is being updated. This goes on after that.")
-				a.update.enter(ctx, session)
+				err := a.update.enter(ctx, session)
 				a.update.leave(session)
+				if err != nil {
+					return err // it was stopped meanwhile, so nothing begins again
+				}
 				begins = m.begins
 			}
 		}
@@ -258,11 +284,13 @@ func (a *App) openBox(ctx context.Context, c wire.Command, job agent.Job) (*box.
 	if known := a.works.get(c.Session).Box; known != "" {
 		name = filepath.Base(known)
 	}
-	if err := a.imageFor(ctx, c.Session); err != nil {
-		return nil, "", err
-	}
-	a.needVPN(c.Folder)
-	b, err := a.opt.Sandbox.Start(ctx, c.Session, x.ID, a.gate(c.Session, x))
+	b, err := a.startBox(ctx, c.Session, x.ID, a.gate(c.Session, x), func(ctx context.Context) error {
+		err := a.imageFor(ctx, c.Session)
+		if err == nil {
+			a.needVPN(c.Folder)
+		}
+		return err
+	})
 	if err != nil {
 		return nil, "", err
 	}
@@ -470,7 +498,7 @@ var errLater = errors.New("Workmate tries again at its next start")
 // emptyBox removes the files of a session from the sandbox, unless they hold
 // work that is nowhere else.
 func (a *App) emptyBox(ctx context.Context, session string, w work) (err error) {
-	b, err := a.opt.Sandbox.Start(ctx, session, w.Account, a.gate("", agent.Account{}))
+	b, err := a.startBox(ctx, session, w.Account, a.gate("", agent.Account{}), a.haveImage)
 	if err != nil {
 		return fmt.Errorf("%w; %w", err, errLater)
 	}
@@ -551,12 +579,25 @@ func (a *App) SignInSandbox(id string) (string, error) {
 	if i < 0 {
 		return "", errors.New("this account needs no sign-in for the sandbox")
 	}
-	if err := a.haveImage(context.Background()); err != nil {
+	x, s := cfg.Accounts[i], &a.boxes
+	waits := func(on bool) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.waits == nil {
+			s.waits = map[string]bool{}
+		}
+		if s.waits[id] = on; !on {
+			delete(s.waits, id)
+		}
+	}
+	waits(true)
+	err := a.haveImage(context.Background())
+	waits(false)
+	if err != nil {
 		return "", err
 	}
-	x, s := cfg.Accounts[i], &a.boxes
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-	b, err := a.opt.Sandbox.Start(ctx, "", id, a.gate("", x))
+	b, err := a.startBox(ctx, "", id, a.gate("", x), a.haveImage)
 	if err != nil {
 		cancel()
 		return "", err
@@ -694,6 +735,10 @@ func (a *App) sandboxState() map[string]any {
 		problem = s.problem.Error()
 	}
 	// made is what the app remembers, and ready what Docker said since it started.
-	return map[string]any{"ready": s.ready, "made": s.ready || cfg.Made == a.opt.Sandbox.Latest(), "busy": s.making != nil, "problem": problem,
+	waits := []string{} // only while it is made, which can take minutes
+	if s.making != nil {
+		waits = slices.Sorted(maps.Keys(s.waits))
+	}
+	return map[string]any{"waits": waits, "ready": s.ready, "made": s.ready || cfg.Made == a.opt.Sandbox.Latest(), "busy": s.making != nil, "problem": problem,
 		"noDocker": errors.Is(s.problem, box.ErrNone), "signing": sign, "signedIn": done}
 }

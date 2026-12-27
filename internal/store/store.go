@@ -38,7 +38,11 @@ type session struct {
 	size    int64
 	agent   string
 	agentOf string // the account it belongs to
-	turns   int    // messages the agent took and did not finish
+	agentIs struct {
+		was, src string // the name before this one, and the step that brought this one
+		n        int64
+	}
+	turns   int // messages the agent took and did not finish
 	asks    map[string]wire.Event
 	once    map[string]bool  // the questions since the last end, also with an answer: the app can tell of one again after an update
 	pending []wire.Event     // messages and answers the computer did not confirm
@@ -51,12 +55,15 @@ type session struct {
 	seen    map[string]int64 // highest N per Src
 	gone    bool             // deleted
 	halts   map[string]bool  // messages that a person stopped before their turn
+	stops   map[int64]bool   // by place: messages of which a person stopped the turn, true if nothing was done yet
 	ended   int64            // place of the last end of a turn
 	said    []string         // the names of the last messages
 	asked   int64            // place of the last message
 	heard   map[string]int64 // which message the last report was about, by the session that it came from
 	under   map[string]int64 // which end of a turn a report was for too, by the session that ended; see wire.Event.Under
-	parts   parts            // which steps are of a subagent
+	told    map[wire.Fault]bool
+	parts   parts // which steps are of a subagent
+	kept    Kept
 }
 
 // Store is a folder of sessions.
@@ -215,7 +222,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	s.size += size
 	ev.Seq = int64(len(s.starts))
 	s.sum.Last = ev.Seq
-	if ev.At > s.sum.Updated && ev.Kind != wire.Archive && ev.Kind != wire.Stands {
+	if ev.At > s.sum.Updated && ev.Kind != wire.Archive && ev.Kind != wire.Stands && ev.Kind != wire.PRs {
 		s.sum.Updated = ev.At
 	}
 	if ev.Src != "" && ev.N > s.seen[ev.Src] {
@@ -249,6 +256,12 @@ func (s *session) apply(ev wire.Event, size int64) {
 			}
 			s.under[x.Session] = x.Seq
 		}
+		for _, f := range ev.Faults {
+			if s.told == nil {
+				s.told = map[wire.Fault]bool{}
+			}
+			s.told[f] = true
+		}
 		if ev.Cut == "" { // else it goes on for the same one, and a newer message may wait
 			if !s.sum.Parked { // else that goes on first
 				s.cut = nil
@@ -262,7 +275,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 			} else {
 				s.sum.Alone++
 			}
-			if s.sum.Role != "" && (ev.From == "" || ev.About > 0) { // who leads answers to who started it, not to who else writes in it
+			if s.sum.Role != "" && (ev.From == "" || ev.About > 0 || len(ev.Faults) > 0) { // who leads answers to who started it, not to who else writes in it
 				s.sum.Asker = s.sum.Parent
 			}
 		}
@@ -344,6 +357,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 		}
 		s.pending = keep
 	case wire.Agent:
+		if ev.ID != s.agent {
+			s.agentIs.was, s.agentIs.src, s.agentIs.n = s.agent, ev.Src, ev.N
+		}
 		s.agent, s.agentOf = ev.ID, ev.Account
 	case wire.Branch:
 		s.sum.Branch = ev.Text
@@ -357,8 +373,21 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.sum.Tasks = timed(s.sum.Tasks, ev.Tasks, ev.At)
 	case wire.Stands:
 		s.sum.Work = ev.Work
+	case wire.KeptState:
+		s.kept.State, s.kept.At = ev.Text, ev.At
+	case wire.Decided:
+		if d := ev.Decision; d != nil {
+			// A new list, because the one before can be in use.
+			list := slices.Clone(s.kept.Decisions)
+			if i := slices.IndexFunc(list, func(x wire.Decision) bool { return x.ID == d.ID }); i >= 0 {
+				list[i] = *d
+			} else {
+				list = append(list, *d)
+			}
+			s.kept.Decisions = list
+		}
 	case wire.PRs:
-		s.sum.PRs = ev.PRs
+		s.sum.PRs = fitting(ev.PRs)
 	case wire.Halt:
 		s.sum.Halter = ev.By
 		s.stop()
@@ -502,6 +531,17 @@ func (s *Store) HeardUnder(lead, id string) int64 {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	return ses.under[id]
+}
+
+// Told reports whether a session that leads others was told of a fault.
+func (s *Store) Told(lead string, f wire.Fault) bool {
+	ses, err := s.get(lead)
+	if err != nil {
+		return false
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return ses.told[f]
 }
 
 // Create starts a session with its first message. Of row, the title, the place
@@ -920,6 +960,25 @@ func (s *Store) Session(id string) (wire.Session, error) {
 	return ses.sum, nil
 }
 
+// Kept is what a coordinator keeps outside its conversation. It is not in the row,
+// which every page gets after each step.
+type Kept struct {
+	State     string
+	At        int64           // when that was written, or 0 if it never was
+	Decisions []wire.Decision // in the order of their names, also those that were put away
+}
+
+// Kept returns that.
+func (s *Store) Kept(id string) Kept {
+	ses, err := s.get(id)
+	if err != nil {
+		return Kept{}
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return ses.kept
+}
+
 // Conversation returns the agent's own name for the conversation, if the last
 // one was held with this account.
 func (s *Store) Conversation(id, account string) string {
@@ -933,6 +992,40 @@ func (s *Store) Conversation(id, account string) string {
 		return ""
 	}
 	return ses.agent
+}
+
+// RowOf is the Src of the step that the server puts behind one of the app.
+func RowOf(src string) string { return src + ":row" }
+
+// Anew reports whether a step of the kind Agent begins another conversation than the
+// last one, with any account, and has no row about that yet. The very first one is not
+// anew. A write that was cut off behind the step itself left it without its row.
+func (s *Store) Anew(id string, ev wire.Event) bool {
+	ses, err := s.get(id)
+	if err != nil {
+		return false
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if ev.ID != ses.agent {
+		return ses.agent != "" && ev.N > ses.seen[ev.Src]
+	}
+	is := ses.agentIs
+	return is.was != "" && is.src == ev.Src && is.n == ev.N && ses.seen[RowOf(ev.Src)] < ev.N
+}
+
+// Begun returns the message of the turn that goes on, or nothing.
+func (s *Store) Begun(id string) wire.Event {
+	ses, err := s.get(id)
+	if err != nil {
+		return wire.Event{}
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if ses.now == nil {
+		return wire.Event{}
+	}
+	return ses.now.msg
 }
 
 // MaxHistory is the most that comes along to another model, in bytes.

@@ -74,9 +74,13 @@ type rpc struct {
 }
 
 func (c *codex) call(method string, params any) error {
+	return c.r.sendLocked(c.asks(method, params))
+}
+
+func (c *codex) asks(method string, params any) rpc {
 	c.n++
 	c.calls[fmt.Sprint(c.n)] = method
-	return c.r.sendLocked(rpc{ID: json.RawMessage(fmt.Sprint(c.n)), Method: method, Params: params})
+	return rpc{ID: json.RawMessage(fmt.Sprint(c.n)), Method: method, Params: params}
 }
 
 var hello = map[string]any{"clientInfo": map[string]any{"name": "workmate", "title": "Workmate", "version": "0.1"},
@@ -112,7 +116,7 @@ func (c *codex) begin(t turn) error {
 		return c.call("initialize", hello)
 	}
 	if t.compact {
-		return c.call("thread/compact/start", map[string]any{"threadId": c.thread})
+		return c.r.sendTurn(c.asks("thread/compact/start", map[string]any{"threadId": c.thread}))
 	}
 	input := []any{map[string]any{"type": "text", "text": t.text}}
 	for _, url := range t.images {
@@ -126,7 +130,7 @@ func (c *codex) begin(t turn) error {
 	if t.effort != "" {
 		p["effort"] = t.effort
 	}
-	return c.call("turn/start", p)
+	return c.r.sendTurn(c.asks("turn/start", p))
 }
 
 func (c *codex) interrupt() error {

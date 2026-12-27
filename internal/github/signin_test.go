@@ -62,7 +62,7 @@ func (s *signIns) client(t *testing.T) *Client {
 // ways are all the ways in which the app asks GitHub something.
 var ways = map[string]func(context.Context, *Client) error{
 	"look": func(ctx context.Context, c *Client) error {
-		_, err := c.Look(ctx, []Ref{{Repo: "me/thing", Number: 3}})
+		_, _, err := c.Look(ctx, []Ref{{Repo: "me/thing", Number: 3}})
 		return err
 	},
 	"pull": func(ctx context.Context, c *Client) error {

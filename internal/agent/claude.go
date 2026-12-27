@@ -74,6 +74,7 @@ type claude struct {
 	manual       bool              // it does not summarise by itself
 	unsized      bool              // nobody knows how much the model holds
 	summary      *wire.Event       // that was just made, until its size is known
+	guess        bool              // its text is of a message that does not begin as a summary
 	failed       string            // why there is no summary
 	end          func()            // what waits for the size
 	asked        time.Time         // when it was last asked for the size in this turn
@@ -159,7 +160,7 @@ func (c *claude) begin(t turn) error {
 	if t.compact {
 		text = strings.TrimSpace("/compact " + strings.Join(strings.Fields(t.text), " "))
 	}
-	return c.r.sendLocked(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": text}})
+	return c.r.sendTurn(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": text}})
 }
 
 func (c *claude) control(request map[string]any) error {
@@ -272,6 +273,10 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 		r.gauge.life()
 	}
 	sub := l.Parent != nil && *l.Parent != ""
+	if c.guess && !sub && (l.Type == "stream_event" || l.Type == "assistant") { // the turn goes on, so no other summary comes
+		c.guess = false
+		c.measure()
+	}
 	switch l.Type {
 	case "stream_event":
 		switch l.Event.Type {
@@ -291,7 +296,7 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 			switch {
 			case b.Type == "text" && !sub && strings.TrimSpace(b.Text) != "":
 				if r.summarises() { // these are words of Claude Code, about the summary
-					if c.failed == "" {
+					if inner(c.failed) && !inner(b.Text) {
 						c.failed = b.Text
 					}
 					continue
@@ -324,13 +329,17 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 		c.usage(l, emit)
 		c.heard(l)
 	case "user":
-		if l.Synthetic && !sub && c.summary != nil && c.summary.Text == "" {
-			if c.summary.Text = summaryText(l.Message.Content); c.summary.Text != "" {
-				c.measure()
+		// Another message of Claude Code itself can come before that with the summary.
+		// It only counts if none comes that begins as one.
+		if l.Synthetic && !sub && c.summary != nil && (c.summary.Text == "" || c.guess) {
+			if text, sure := summaryText(l.Message.Content); text != "" && (sure || !c.guess) {
+				if c.summary.Text, c.guess = text, !sure; sure {
+					c.measure()
+				}
 				return
 			}
 		}
-		if !sub {
+		if !sub && (c.summary == nil || !l.Synthetic) {
 			c.measureNowAndThen()
 		}
 		for _, b := range blocks(l.Message.Content) {
