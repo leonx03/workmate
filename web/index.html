@@ -1534,6 +1534,14 @@ function openLog(id, of = '') {
   ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, arrived() {}, cards: [], up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
   return log;
 }
+// firstSteps asks for the steps to begin with until they come. Without those the
+// page takes no other step in, also not when the connection is back.
+async function firstSteps(mine) {
+  for (let told = false; ses === mine; await new Promise(r => setTimeout(r, 1000))) {
+    try { const r = await stepsOf(mine); if (told && ses === mine) showLink(); return r }
+    catch (e) { if (ses === mine && !told) { told = true; note(e.message) } }
+  }
+}
 async function openSession(id, back, from) {
   const log = openLog(id), mine = ses; mine.workers = workers(id);
   const input = el('textarea', {placeholder: 'Message', 'aria-label': 'Message', rows: '1', enterkeyhint: 'send',
@@ -1580,7 +1588,7 @@ async function openSession(id, back, from) {
   connect();
   if (old) { if (back) await land(mine, from); return fill() }
   try {
-    const r = await stepsOf(mine);
+    const r = await firstSteps(mine);
     if (ses !== mine) return;
     ses.first = r.first; add(r.events); ses.last = Math.max(ses.last, r.last); partial(r.partial || '');
     log.scrollTop = log.scrollHeight;
@@ -1598,7 +1606,7 @@ async function openSub(id, of, back) {
   $('main').replaceChildren(mine.up, el('div', {id: 'head'}), log, el('div', {class: 'only'}, el('p', {class: 'dim sm'}, 'A subagent only gets work from its session.'), el('button', {class: 'b', onclick: goUp}, 'Go to the session')));
   drawHead();
   try {
-    const r = await stepsOf(mine);
+    const r = await firstSteps(mine);
     if (ses !== mine) return;
     mine.first = r.first; mine.last = r.last; for (const e of r.events) if (e.kind === 'answer') mine.answers.set(e.id, e);
     for (const e of r.events) { const d = stepAt(e); if (d) mine.partial.before(d) }

@@ -750,6 +750,7 @@ const states = {
   'list-waiting-device': {width: 1200, data: d => { d.state.devices.push({id: 'p2', name: 'tablet', owner: 'me@example.com', waiting: true}) }},
   'list-this-device-waits': {on: 'phone', data: d => { d.me.waiting = true }},
   'session': {at: 's/s2'},
+  'session-first-fails': {at: 's/s2', data: d => { d.fails = 2 }, act: p => p.getByText('Now run the tests as well').waitFor()},
   'session-where': {at: 's/s1', act: p => p.locator('#head details').evaluate(d => { d.open = true })},
   'session-focus': {at: 's/s3', talk: busy, act: focus},
   'session-focus-asks': {at: 's/s1', talk: asks(), act: focus},
@@ -1145,6 +1146,12 @@ const states = {
   'subagent-failed': {...atB1({now: ended('It failed.', sub('b1', helpers[0].name, 'failed', 4, 90, 'The model did not answer'))}, ['result', {id: 'b1', ok: false, text: 'The model did not answer', at: NOW - MIN}]), act: p => says(p, 'main', 'failed 1m', 'Failed: The model did not answer')},
   'subagent-stopped': {...atB1({state: 'failed', now: ended('The computer stopped', sub('b1', helpers[0].name, 'stopped', 4, 180))}, ['ask', {id: 'q8', parent: 'b1', tool: 'Bash', text: 'npm test', detail: 'npm test'}], ['stopped', {text: 'The computer stopped', at: NOW - MIN}]), act: async p => {
     await says(p, 'main', 'stopped 3m', 'Stopped, because the turn ended: The computer stopped', 'Not needed Bash'); if (await p.locator('.ask').count()) throw new Error('it still asks');
+  }},
+  // The server starts again while the page opens: it asks once more, and what comes after that is there too.
+  'subagent-first-fails': {...atB1({now: doing(12, '', '', 0, ...helpers)}), data: d => { d.fails = 2; d.state.sessions[2].now = doing(12, '', '', 0, ...helpers) }, act: async p => {
+    await says(p, 'main', 'Task from Look at the slow start page', 'Grep order-button done');
+    await p.evaluate(() => on.steps({session: 's3', events: [{seq: ses.last + 1, at: Date.now(), kind: 'tool', id: 'k1', parent: 'b1', tool: 'Read', text: 'after-that.css'}]})); await says(p, '#log', 'Read after-that.css');
+    if (await p.locator('#note').isVisible()) throw new Error('it still says that something went wrong');
   }},
   'subagent-long-names': {...atB1({title: long + ' ' + long, now: doing(12, '', '', 0, {...helpers[0], name: long.slice(0, 79) + '…'})}), width: 1024},
   'subagent-nothing-yet': {at: 's/s3/b2', data: d => { d.state.sessions[2].now = doing(12, '', '', 0, ...helpers) }, talk: sideBySide.slice(0, 3), act: p => says(p, 'main', 'Try the button on a small screen working 3m', 'No steps yet.')},
@@ -2012,7 +2019,7 @@ function rules(touch) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses}) {
+function stand({fails, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses}) {
   if (self !== top) return;
   if (lost) for (const [k, v] of Object.entries({me, state})) localStorage.setItem(k, JSON.stringify(v)); // what the window still has from before
   const live = `event: state\ndata: ${JSON.stringify(state)}\n\n`, answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
@@ -2053,6 +2060,7 @@ function stand({older, page, adding, lost, split, drafts, versions, report, flee
       return names ? answer({folders: names.map(name => ({name})), repo: /webshop|bakery/.test(folder)}) : new Response('This folder cannot be read: access is denied', {status: 502});
     }
     if (at === '/api/live') return new Response(new ReadableStream({start: c => c.enqueue(new TextEncoder().encode(live + rest(url)))}));
+    if (fails && /^\/api\/sessions\/\w+\/events$/.test(at)) { fails--; return new Response('The server starts', {status: 502}) }
     const q = new URL(url, location).searchParams, of = q.get('of');
     if (!older && (of || page && q.has('own')) && /^\/api\/sessions\/\w+\/events$/.test(at)) { // the steps of one subagent, or of the session itself
       const asks = new Map(events.filter(e => e.kind === 'ask').map(e => [e.id, e.parent])), whose = e => e.kind === 'answer' ? asks.get(e.id) : e.parent, shut = new Set(events.filter(e => e.kind === 'answer').map(e => e.id)), over = events.some(e => e.id === of && e.kind === 'result');
