@@ -108,6 +108,12 @@ func TestApart(t *testing.T) {
 		t.Fatal(code, why)
 	}
 	s := &talk{room: r, id: id}
+	// Ask first: before anything else a person hears what this account can reach.
+	if ev := s.wait(wire.Ask); ev.Tool != "Start" || !strings.Contains(ev.Detail, "without a linked folder") {
+		t.Errorf("before the start it asks: %+v", ev)
+	} else if code := s.answer(ev.ID, true); code != 204 {
+		t.Fatalf("the answer gets %d", code)
+	}
 	s.wait(wire.Done)
 	folder := ""
 	for _, x := range r.seen().Sessions {
@@ -119,7 +125,7 @@ func TestApart(t *testing.T) {
 		t.Fatalf("it works in %q: %v %v", folder, in, err)
 	}
 
-	// Ask first: it asks before it writes, in its own folder and beside it.
+	// It asks before it writes, in its own folder and beside it.
 	mine, beside := filepath.Join(folder, "made.txt"), filepath.Join(home, "beside.txt")
 	if out, asked := s.try("write: "+mine, true); !asked {
 		t.Errorf("it writes without a question: %q", out)
