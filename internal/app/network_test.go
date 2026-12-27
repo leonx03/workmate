@@ -76,16 +76,24 @@ func eventually(t *testing.T, what string, ok func() bool) {
 	t.Fatal("waited in vain: " + what)
 }
 
+// run starts an app that is approved, and returns when it is linked.
 func (n *network) run(a *App) (stop func()) {
-	ctx, cancel := context.WithCancel(context.Background())
 	// The app asks once a second whether it is approved. Known and approved
-	// before it starts, no test waits for that.
-	if r, err := a.request(ctx, http.MethodGet, "/api/me", nil); err == nil {
+	// before it starts, only TestAnAppWaitsForApproval waits for that.
+	if r, err := a.request(context.Background(), http.MethodGet, "/api/me", nil); err == nil {
 		if resp, err := a.opt.Client.Do(r); err == nil {
 			resp.Body.Close()
 			n.approveAll()
 		}
 	}
+	stop = n.start(a)
+	eventually(n.t, "linked", func() bool { n.approveAll(); return a.LinkState() == Linked })
+	return stop
+}
+
+// start starts an app, and does not wait for anything.
+func (n *network) start(a *App) (stop func()) {
+	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { a.Run(ctx); close(done) }()
 	stop = func() {
@@ -96,7 +104,6 @@ func (n *network) run(a *App) (stop func()) {
 		a.outbox.file.Close()
 	}
 	n.t.Cleanup(stop)
-	eventually(n.t, "linked", func() bool { n.approveAll(); return a.LinkState() == Linked })
 	return stop
 }
 
