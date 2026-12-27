@@ -30,6 +30,8 @@ jobs:
       # it may keep the result. Those are millions, and on Windows that takes
       # longer than the tests.
       - run: go test -count=1 ./...
+      - name: By chance (goes away again)
+        run: go test -count=25 -timeout 10m -run '^(TestNoStepThatCannotBeWrittenDown|TestOutbox.*|TestOneQuestionToLeave)$' ./internal/app
       - name: Build
         run: |
           mkdir -p bin
