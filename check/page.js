@@ -223,6 +223,85 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
     ].filter(([want, s]) => group({state: 'idle', computer: on, folder, ...s}) !== want).map(x => JSON.stringify(x));
   });
   must(!wrong.length, 'each session is in the group it belongs in' + wrong.map(x => '\n  not ' + x).join(''));
+  // One line for each piece of work: the first row of the table in the plan that fits. Of the
+  // track, + is done, ! is now, ? is not known, - is none, and * rests on what the coordinator said.
+  const lines = await p.evaluate(() => {
+    const was = state, {id: on, folders: [folder]} = state.computers.find(c => c.online), wrong = [];
+    const s = (id, more) => ({id, title: id.toUpperCase(), parent: 'c', computer: on, folder, state: 'idle', at: 50, updated: 50, ...more});
+    const pr = (state, more) => ({prs: [{repo: 'example/shop', number: 1, title: '', state, ...more}]});
+    const said = (step, ...others) => ({work: {step, at: 40, with: others.map(([id, as, at = 40]) => ({id, as, at}))}});
+    const run = {state: 'running'}, asks = {state: 'asking'}, fail = {state: 'failed'}, none = 'build? review? PR checks merge', led = {parent: 'm'};
+    const is = (what, list, ...want) => {
+      const lead = {...s('c', {role: 'coordinator', parent: ''}), ...list.find(x => x.lead)?.lead}; state = {...was, sessions: [lead, ...list.filter(x => !x.lead)]};
+      const mark = {done: '+', now: '!', unknown: '?', none: '-'}, now = piecesOf(lead).map(p => `${p.title} (${p.who.map(w => w.s.id)}) ${p.word}, ${p.group}: ${p.track.map(t => t.name + (mark[t.is] || '') + (t.said ? '*' : '')).join(' ')}`);
+      if (now.join('\n') !== want.join('\n')) wrong.push(`${what}: ${now.join(' / ')}, not ${want.join(' / ')}`);
+    };
+    const one = (what, more, want) => is(what, [s('a', more)], 'A (a) ' + want), atWork = {lead: run};
+    try {
+      one('1', asks, 'asks you, you: ' + none);
+      one('2', {...run, computer: 'off'}, 'computer off, rest: ' + none);
+      one('3, without a word', fail, 'stopped, you: ' + none);
+      one('3, after it', {...fail, ...said('building')}, 'stopped, you: build!* review PR checks merge');
+      one('3, no sign of life', {...run, ...said('building'), need: {kind: 'stuck', seq: 1, since: 60}}, 'no sign, you: build!* review PR checks merge');
+      is('3, no sign of life of the thread of a manager', [s('m', {role: 'manager'}), s('x', {...run, ...led, need: {kind: 'stuck', seq: 1, since: 60}})], 'M (m) no sign, you: ' + none);
+      one('4, building', {...run, ...said('building')}, 'building, go: build!* review PR checks merge');
+      one('4, fixing', {...run, ...said('fixing')}, 'fixing, go: build+* review!* PR checks merge');
+      one('4, fixing checks', {...run, ...said('fixing'), ...pr('review', {checks: 'failed'})}, 'fixing, go: build+* review- PR+ checks!* merge');
+      one('4, fixing conflicts', {...run, ...said('fixing'), ...pr('review', {checks: 'passed', merge: 'conflicts'})}, 'fixing, go: build+* review- PR+ checks+ merge!*');
+      is('4, in review', [s('a', said('review', ['r', 'review'])), s('r', run)], 'A (a,r) in review, go: build+* review!* PR checks merge');
+      is('5, not the reviewer', [s('a', {...run, ...said('review', ['r', 'review'])}), s('r')], 'A (a,r) working, go: build+* review!* PR checks merge');
+      is('5, only the reviewer', [s('a', said('building', ['r', 'review'])), s('r', run)], 'A (a,r) working, go: build!* review PR checks merge');
+      one('5', run, 'working, go: ' + none);
+      is('5, a manager with work out', [s('m', {role: 'manager'}), s('x', {...run, ...led})], 'M (m) working, go: ' + none);
+      one('6', pr('review', {checks: 'failed', merge: 'conflicts'}), 'conflicts, you: build? review? PR+ checks merge!');
+      is('6, the coordinator is at work', [atWork, s('a', pr('review', {merge: 'conflicts'}))], 'A (a) conflicts, go: build? review? PR+ checks? merge!');
+      is('7', [atWork, s('a', pr('changes', {checks: 'failed'}))], 'A (a) changes requested, you: build? review! PR checks merge');
+      one('8', pr('approved', {checks: 'failed'}), 'checks failed, you: build? review+ PR+ checks! merge');
+      is('8, the coordinator is at work', [atWork, s('a', pr('review', {checks: 'failed'}))], 'A (a) checks failed, go: build? review? PR+ checks! merge');
+      one('9', pr('draft', {checks: 'running'}), 'checks running, go: build? review? PR+ checks! merge');
+      one('10', {...pr('review', {checks: 'passed', merge: 'ready'}), ...said('fixing')}, 'ready to merge, you: build+* review- PR+ checks+ merge!');
+      is('10, after a review', [s('a', {...pr('review', {checks: 'passed', merge: 'ready'}), ...said('review', ['r', 'review'])}), s('r')], 'A (a,r) ready to merge, you: build+* review+* PR+ checks+ merge!');
+      one('10, without any checks', pr('review', {merge: 'ready'}), 'pull request open, rest: build? review? PR! checks merge');
+      one('11', pr('approved'), 'approved, you: build? review+ PR+ checks? merge!');
+      one('12', {...pr('draft'), ...said('ready')}, 'ready for review, rest: build+* review!* PR checks merge');
+      one('13, a draft', pr('draft', {checks: 'passed'}), 'draft, rest: build? review? PR! checks merge');
+      one('13', {...pr('review'), ...said('building')}, 'pull request open, rest: build+* review- PR! checks merge');
+      one('14', {...fail, ...said('building'), at: 30}, 'stopped, you: build!* review PR checks merge');
+      is('14, not of a helper', [s('a', said('fixing', ['h', 'building'])), s('h', {...fail, at: 30})], 'A (a,h) ready, rest: build+* review!* PR checks merge');
+      one('15, merged', pr('merged'), 'merged, done: build? review? PR+ checks? merge+');
+      one('15, merged with checks that passed', pr('merged', {checks: 'passed'}), 'merged, done: build? review? PR+ checks+ merge+');
+      one('15, merged, and of one nobody told how its checks went', {prs: [...pr('merged', {checks: 'passed'}).prs, ...pr('merged', {number: 2}).prs]}, 'merged, done: build? review? PR+ checks? merge+');
+      one('15, merged after it said ready', {...pr('merged'), ...said('ready')}, 'merged, done: build+* review- PR+ checks? merge+');
+      one('15, closed after it said ready', {...pr('closed'), ...said('ready')}, 'closed, done: build+* review- PR+ checks merge');
+      one('15, merged after it stopped and the coordinator said ready', {...fail, ...pr('merged'), ...said('ready'), at: 30}, 'merged, done: build+* review- PR+ checks? merge+');
+      one('3, stopped after its pull request was merged', {...fail, ...pr('merged'), ...said('ready')}, 'stopped, you: build+* review!* PR checks merge');
+      one('12, one of two is merged', {prs: [...pr('merged').prs, ...pr('review', {number: 2}).prs], ...said('ready')}, 'ready for review, rest: build+* review!* PR checks merge');
+      one('15, closed', pr('closed'), 'closed, done: build? review? PR+ checks merge');
+      one('16', {}, 'ready, rest: ' + none);
+      one('16, after a word', said('building'), 'ready, rest: build!* review PR checks merge');
+      is('no words at all, from an older server', [s('a', {...run, at: undefined}), s('b', {...fail, at: undefined}), s('d', {at: undefined})].map((x, i) => ({...x, updated: 90 - i})), 'A (a) working, go: ' + none, 'B (b) stopped, you: ' + none, 'D (d) ready, rest: ' + none);
+      // Who belongs to which piece. Nobody at work goes out of sight.
+      is('the first session is deleted', [s('h', run)], 'H (h) working, go: ' + none);
+      is('the first session is put away', [s('a', {archived: true, ...said('review', ['h', 'review']), ...pr('review', {checks: 'failed'})}), s('h', asks)], 'A (h) asks you, you: build+* review!* PR checks merge');
+      is('all of it is put away', [s('a', {archived: true, ...said('review', ['h', 'review'])}), s('h', {archived: true}), s('b', {archived: true, ...fail})]);
+      const gone = {folder: '/not/linked/any/more'};
+      one('its folder is not linked any more', {...gone, ...said('ready'), ...pr('review')}, 'ready for review, rest: build+* review!* PR checks merge');
+      one('its folder is not linked, and it stopped', {...gone, ...fail}, 'stopped, you: ' + none);
+      is('its folder is not linked, and it is put away', [s('a', {...gone, archived: true, ...fail})]);
+      is('a thread of a manager of which the folder is not linked', [s('m', {role: 'manager', ...gone}), s('x', {...led, ...gone, ...pr('changes')})], 'M (m) changes requested, you: build? review! PR checks merge');
+      is('put away, and at work after all', [s('a', {archived: true, ...run})], 'A (a) working, go: ' + none);
+      is('a helper in two pieces', [s('a', said('review', ['h', 'review', 40])), s('b', {...said('review', ['h', 'review', 45]), updated: 40}), s('h', run)], 'A (a) ready, rest: build+* review!* PR checks merge', 'B (b,h) in review, go: build+* review!* PR checks merge');
+      is('a helper of a helper', [s('a', said('review', ['b', 'review'])), s('b', said('review', ['h', 'review'])), s('h', {...asks, updated: 40})], 'A (a,b) ready, rest: build+* review!* PR checks merge', 'H (h) asks you, you: ' + none);
+      is('two that help each other', [s('a', {...run, ...said('review', ['b', 'review'])}), s('b', {...run, ...said('review', ['a', 'review']), updated: 40})], 'A (a) working, go: build!* review PR checks merge'.replace('build!* review', 'build+* review!*'), 'B (b) working, go: build+* review!* PR checks merge');
+      is('a helper of another coordinator', [s('a', said('review', ['h', 'review'])), s('h', {...run, parent: 'z'})], 'A (a) ready, rest: build+* review!* PR checks merge');
+      is('a manager as a piece', [s('m', {role: 'manager'}), s('x', {...asks, ...led})], 'M (m) asks you, you: ' + none);
+      is('a manager with a pull request of its thread', [s('m', {role: 'manager'}), s('x', {...pr('review', {checks: 'running'}), ...led})], 'M (m) checks running, go: build? review? PR+ checks! merge');
+      is('a manager goes on after a thread that stopped', [s('m', {role: 'manager', ...run}), s('x', {...fail, ...led})], 'M (m) working, go: ' + none);
+      is('a manager at rest does not', [s('m', {role: 'manager'}), s('x', {...fail, ...led})], 'M (m) stopped, you: ' + none);
+    } finally { state = was }
+    return wrong;
+  });
+  must(!lines.length, 'each piece of work has the word, the group and the track it should have' + lines.map(x => '\n  ' + x).join(''));
   const tree = await p.evaluate(() => {
     const was = state, s = (folder, computer) => ({folder, computer, state: 'idle'});
     state = {computers: [{id: 'a', folders: ['C:\\', 'C:\\unused']}, {id: 'b', folders: []}], devices: [],
