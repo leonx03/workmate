@@ -1092,13 +1092,15 @@ func TestAPersonHearsWhichFoldersStay(t *testing.T) {
 	put1(t, filepath.Join(in, "cccccccc", "x.txt"), "x")
 	put1(t, filepath.Join(in, "of the person", "x.txt"), "x")
 	put1(t, filepath.Join(in, "somefile"), "x")
-	linked := put1(t, filepath.Join(in, "dddddddd", "x.txt"), "x")
-	a.LinkFolder(filepath.Join(in, "dddddddd"))
 	folder(t, in, "eeeeeeee") // of a start that was cut off
-	put1(t, filepath.Join(in, "ffffffff", "x.txt"), "x")
+	// Linking looks at these folders beside this test, so what is in use has to be so
+	// before there is something in it.
+	a.LinkFolder(folder(t, in, "dddddddd"))
+	linked := put1(t, filepath.Join(in, "dddddddd", "x.txt"), "x")
 	a.works.mu.Lock()
 	a.works.halts = []*halting{{session: "ffffffff4444", folder: filepath.Join(in, "ffffffff"), apart: true, cancel: func() {}}}
 	a.works.mu.Unlock()
+	put1(t, filepath.Join(in, "ffffffff", "x.txt"), "x")
 
 	forget(empty)
 	if got := a.leftOwn(); len(got) > 0 {

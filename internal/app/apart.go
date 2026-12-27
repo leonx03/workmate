@@ -371,8 +371,11 @@ func (a *App) leftOwn() []string {
 	if in == "" || err != nil {
 		return out
 	}
-	used := a.apartFolders("")
-	a.works.mu.Lock()
+	used := []string{}
+	a.works.mu.Lock() // once for both: a new session goes from the one to the other
+	for _, w := range a.works.all {
+		used = append(used, w.Folder)
+	}
 	for _, h := range a.works.halts {
 		used = append(used, h.folder)
 	}
