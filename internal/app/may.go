@@ -53,7 +53,7 @@ func (a *App) askOnce(ctx context.Context, session string, ev wire.Event) (ok, a
 		return false, false
 	}
 	k := keeps{&a.works}
-	if got, there := k.Answer(session, q.hash); there {
+	if got, there := k.Answer(session, q.hash, nil); there {
 		a.mu.Unlock()
 		return got.OK, true
 	}
@@ -132,8 +132,8 @@ func (k keeps) Drop(session, id string) error {
 
 // Answer takes an answer away before anybody uses it, so that it never counts twice.
 // If that cannot be written down, there is no answer, and the person is asked anew.
-func (k keeps) Answer(session, hash string) (got agent.Said, there bool) {
-	is := func(x agent.Kept) bool { return x.Got != nil && x.Hash == hash }
+func (k keeps) Answer(session, hash string, open []string) (got agent.Said, there bool) {
+	is := func(x agent.Kept) bool { return x.Got != nil && x.Hash == hash && !slices.Contains(open, x.ID) }
 	if !slices.ContainsFunc(k.w.get(session).Kept, is) {
 		return got, false
 	}

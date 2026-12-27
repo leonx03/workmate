@@ -138,16 +138,16 @@ func (h *Host) lift(to int32) {
 					r.pause.left.let = false
 				}
 			}
+			for id, q := range r.asks { // before an equal step can ask
+				if q.got != nil { // gone from disk first, so that it never counts once more
+					r.give(id, q, *q.got, h.Keeper.Drop(r.session, id) != nil)
+				}
+			}
 			r.mu.Unlock()
 			for _, x := range list {
 				x.do()
 			}
 			r.mu.Lock()
-			for id, q := range r.asks {
-				if q.got != nil { // gone from disk first, so that it never counts once more
-					r.give(id, q, *q.got, h.Keeper.Drop(r.session, id) != nil)
-				}
-			}
 			r.next()
 			r.mu.Unlock()
 		})
@@ -260,9 +260,12 @@ type Kept struct {
 
 // Keeper has those questions on disk. It is called with the lock of a run held.
 type Keeper interface {
-	Keep(session string, q Kept) error                  // in place of the one with that ID
-	Drop(session, id string) error                      // who asked got the answer
-	Answer(session, hash string) (got Said, there bool) // takes the answer away; what cannot be taken away is not there
+	Keep(session string, q Kept) error // in place of the one with that ID
+	Drop(session, id string) error     // who asked got the answer
+
+	// Answer takes the answer to a question with this hash away, but not to one of
+	// open: who asked that still waits for it. What cannot be taken away is not there.
+	Answer(session, hash string, open []string) (got Said, there bool)
 }
 
 // Same is a name for what was shown with a question. Anything else has another one.
@@ -292,11 +295,12 @@ func exactly(tool string, input json.RawMessage) string {
 }
 
 // answered takes the answer that a person gave to exactly this, if there is one.
+// The caller holds the lock.
 func (r *run) answered(hash string) (Said, bool) {
 	if hash == "" || r.host.Keeper == nil {
 		return Said{}, false
 	}
-	return r.host.Keeper.Answer(r.session, hash)
+	return r.host.Keeper.Answer(r.session, hash, slices.Collect(maps.Keys(r.asks)))
 }
 
 // keeps reports whether a question can outlive the agent. In the middle of a step

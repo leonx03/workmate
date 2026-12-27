@@ -258,20 +258,23 @@ func TestAnswersThatAreKept(t *testing.T) {
 	// After a start of the app, and once.
 	a = again(t, home)
 	k = keeps{&a.works}
-	if _, there := k.Answer("s", "3"); there {
+	if _, there := k.Answer("s", "3", nil); there {
 		t.Error("a question without an answer counts as one")
 	}
-	if _, there := k.Answer("another", "1"); there {
+	if _, there := k.Answer("another", "1", nil); there {
 		t.Error("the answer counts in another session")
 	}
-	if got, there := k.Answer("s", "1"); !there || got != yes {
+	if _, there := k.Answer("s", "1", []string{"one"}); there {
+		t.Error("the answer goes to another than who asked")
+	}
+	if got, there := k.Answer("s", "1", nil); !there || got != yes {
 		t.Errorf("%+v %v", got, there)
 	}
-	if got, there := k.Answer("s", "2"); !there || got.OK {
+	if got, there := k.Answer("s", "2", nil); !there || got.OK {
 		t.Errorf("%+v %v", got, there)
 	}
 	for _, x := range []*App{a, again(t, home)} {
-		if _, there := (keeps{&x.works}).Answer("s", "1"); there {
+		if _, there := (keeps{&x.works}).Answer("s", "1", nil); there {
 			t.Error("the yes counts twice")
 		}
 		if x.answered("s", "one", true, true) {
@@ -283,7 +286,7 @@ func TestAnswersThatAreKept(t *testing.T) {
 	k.Keep("s", agent.Kept{ID: "last", Hash: "4", Got: &yes})
 	path := a.works.path
 	a.works.path = filepath.Join(path, "no", "such")
-	if _, there := k.Answer("s", "4"); there {
+	if _, there := k.Answer("s", "4", nil); there {
 		t.Error("a yes counts that can come back")
 	}
 	if k.Keep("s", agent.Kept{ID: "more", Hash: "5"}) == nil || len(a.works.get("s").Kept) != 2 {

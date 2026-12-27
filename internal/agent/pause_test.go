@@ -3,6 +3,7 @@ package agent
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -410,9 +411,9 @@ func (n *notes) Drop(_, id string) error {
 	return nil
 }
 
-func (n *notes) Answer(_, hash string) (Said, bool) {
+func (n *notes) Answer(_, hash string, open []string) (Said, bool) {
 	for i, x := range n.list {
-		if x.Hash == hash && x.Got != nil && !n.full {
+		if x.Hash == hash && x.Got != nil && !slices.Contains(open, x.ID) && !n.full {
 			n.list = slices.Delete(n.list, i, i+1)
 			return *x.Got, true
 		}
@@ -622,5 +623,105 @@ func TestAToolOfWorkmateAsksOnce(t *testing.T) {
 	}
 	if !x.h.Ask("s", setup) || len(kept.list) != 0 || x.asked() != 0 {
 		t.Errorf("left %+v", kept.list)
+	}
+}
+
+// open waits until so many questions are open, and gives their names.
+func (x *held) open(n int) []string {
+	x.t.Helper()
+	for range 1000 {
+		x.r.mu.Lock()
+		ids := slices.Collect(maps.Keys(x.r.asks))
+		x.r.mu.Unlock()
+		if len(ids) == n {
+			return ids
+		}
+		time.Sleep(time.Millisecond)
+	}
+	x.t.Fatalf("there are never %d questions open", n)
+	return nil
+}
+
+// Two equal steps at once, with one question open and the other step held. The yes
+// is for the one that was asked; the other one asks.
+func TestAYesIsForOneOfTwoEqualSteps(t *testing.T) {
+	codexRun := func(id int) string {
+		return fmt.Sprintf(`{"id":%d,"method":"item/commandExecution/requestApproval","params":{"threadId":"t","itemId":"%d","command":"make it","cwd":"/w"}}`, id, id)
+	}
+	for _, c := range []struct {
+		kind, one, two, yes, its string
+	}{
+		{wire.Claude, mayI("1", "Bash", makeIt), mayI("2", "Bash", makeIt), `"behavior":"allow"`, `"request_id":"q-1"`},
+		{wire.OpenAI, codexRun(1), codexRun(2), `"decision":"accept"`, `"id":1,`},
+	} {
+		for name, end := range map[string]func(*Host){"called off": (*Host).Lift, "in vain": (*Host).Gather} {
+			t.Run(c.kind+" "+name, func(t *testing.T) {
+				x := newHeld(t, c.kind, wire.Asks)
+				kept := &notes{}
+				x.h.Keeper = kept
+				x.says(c.one)
+				id := x.open(1)[0]
+				x.h.Pause()
+				x.says(c.two)
+				x.answered()
+				if !x.h.Answer("s", id, true, false) {
+					t.Fatal("the answer is not taken")
+				}
+				end(x.h)
+				if got := x.answered(); strings.Count(got, c.yes) != 1 || !strings.Contains(got, c.its) {
+					t.Errorf("one yes, and it got %s", got)
+				}
+				if x.asked() != 2 || len(x.open(1)) != 1 || len(kept.list) != 0 {
+					t.Errorf("asked %d times, left %+v", x.asked(), kept.list)
+				}
+			})
+		}
+	}
+}
+
+// The same for two equal questions of a tool of Workmate, that is not held itself.
+func TestAYesIsForOneOfTwoEqualQuestions(t *testing.T) {
+	for _, parks := range []bool{false, true} {
+		t.Run(fmt.Sprint("parked ", parks), func(t *testing.T) {
+			x := newHeld(t, wire.Claude, wire.Yes)
+			kept := &notes{}
+			x.h.Keeper = kept
+			over := make(chan bool, 2)
+			ask := func() { over <- x.h.Ask("s", wire.Event{Tool: "Push", Text: "main"}) }
+			go ask()
+			id := x.open(1)[0]
+			x.h.Pause()
+			if !x.h.Answer("s", id, true, false) {
+				t.Fatal("the answer is not taken")
+			}
+			go ask()
+			x.open(2)
+			if !parks {
+				x.h.Lift()
+				if !<-over {
+					t.Error("who asked did not get the yes")
+				}
+				x.r.mu.Lock()
+				x.r.dropAsks()
+				x.r.mu.Unlock()
+				if <-over || len(kept.list) != 0 {
+					t.Errorf("one yes counts twice, left %+v", kept.list)
+				}
+				return
+			}
+			x.parks()
+			x.r.dropAsks()
+			<-over
+			<-over
+			yes := 0
+			for _, q := range kept.list {
+				if q.Got != nil {
+					yes++
+				}
+			}
+			if len(kept.list) != 2 || yes != 1 {
+				t.Errorf("one yes, and kept are %+v", kept.list)
+			}
+		})
 	}
 }
