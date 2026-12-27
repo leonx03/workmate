@@ -183,8 +183,12 @@ func landing(number int) wire.Land {
 func (p *pier) starts(id string, number int) wire.Land {
 	p.t.Helper()
 	x := landing(number)
-	if got := p.may(x, id, ""); got.Do != wire.LandGo {
+	got := p.may(x, id, "")
+	if got.Do != wire.LandGo {
 		p.t.Fatalf("it may not begin: %+v", got)
+	}
+	if got.ID != "" {
+		x.ID, x.Since = got.ID, got.Since
 	}
 	return x
 }
@@ -281,7 +285,7 @@ func TestWhoMayWaitForAMerge(t *testing.T) {
 		got := p.may(landing(x.number), x.id, "")
 		if x.with == "" {
 			p.says(x.what, got, wire.LandOver, "")
-		} else if want := (wire.Landable{Do: wire.LandGo, Folder: "/w", With: x.with, Over: map[string]string{man: boss}[x.id]}); got != want {
+		} else if want := (wire.Landable{Do: wire.LandGo, Folder: "/w", With: x.with, Over: map[string]string{man: boss}[x.id], ID: got.ID, Since: got.Since}); got != want || got.ID == "" {
 			t.Errorf("%s: %+v, not %+v", x.what, got, want)
 		}
 	}
@@ -324,7 +328,6 @@ func TestTheServerRefusesAMerge(t *testing.T) {
 		change(&q)
 		p.says(what, p.asks(q), wire.LandOver, "")
 	}
-	p.says("its step is under way", p.asks(wire.MayLand{Session: boss, ID: store.NewID(), Repo: "me/shop", Number: 3, Commit: "c1", Base: "main"}), wire.LandHold, "")
 	when("after all of that")
 
 	p.write(kid, "one more thing")
@@ -342,7 +345,11 @@ func TestTheServerRefusesAMerge(t *testing.T) {
 	p.l.hello.Rights = rights
 
 	old := landing(4)
-	old.Since = time.Now().Add(-25 * time.Hour).UnixMilli()
+	old.Since, old.State = time.Now().Add(-25*time.Hour).UnixMilli(), wire.LandAsked
+	if _, err := p.s.store.Append(boss, wire.Event{Kind: wire.Landing, Landing: &old}); err != nil {
+		t.Fatal(err)
+	}
+	old.Since, old.State = time.Now().UnixMilli(), wire.LandWaits
 	p.happen(boss, wire.Event{Kind: wire.Landing, Landing: &old})
 	p.says("it waited for more than a day", p.may(old, boss, old.ID), wire.LandOver, "24 hours")
 
@@ -506,6 +513,184 @@ func TestANoEndsWhatWaits(t *testing.T) {
 	}
 }
 
+// late is the step with which a wait begins, after it was on its way for a while. It
+// comes too late: the wait is over, in no row, and the session hears that.
+func (p *pier) late(id, what string, x wire.Land, why string) {
+	p.t.Helper()
+	before, _ := p.told(id)
+	p.happen(id, wire.Event{Kind: wire.Landing, Landing: &x})
+	for _, when := range []string{"", ", after a new start"} {
+		if when != "" {
+			p.again()
+		}
+		p.says(what+when, p.may(x, id, x.ID), wire.LandOver, why)
+		if list := p.session(id).Landings; slices.ContainsFunc(list, func(y wire.Land) bool { return y.ID == x.ID }) {
+			p.t.Errorf("%s%s: it is in the row", what, when)
+		}
+	}
+	p.ends(id)
+	p.hears(id, what, len(before)+1, "me/shop#3 was not merged", why)
+}
+
+// A person can stop or refuse a merge while the step with which another wait for it
+// begins is still on its way. That one may not merge either.
+func TestAStopCountsForAWaitOnItsWay(t *testing.T) {
+	for _, same := range []bool{false, true} {
+		for _, first := range []bool{false, true} { // whether another one waits already
+			for _, how := range []string{"stop", "stop, off", "no on a phone", "no at the computer"} {
+				for _, again := range []bool{false, true} {
+					what := fmt.Sprintf("%s, same session %v, another waits %v, new start %v", how, same, first, again)
+					p := newPier(t)
+					boss := p.begin("", wire.Coordinator, "/w", "c")
+					man := p.begin(boss, wire.Manager, "/w", "d")
+					p.ends(p.begin(man, "", "/w", "d", 3))
+					who := man
+					if same {
+						who = boss
+					}
+					if first {
+						p.waits(boss, 3)
+					}
+					x, why := p.starts(who, 3), "refused"
+					ask := wire.Event{Kind: wire.Ask, ID: "q", Tool: "Merge", Text: "me/shop#3"}
+					switch how {
+					case "stop, off":
+						p.off()
+						fallthrough
+					case "stop":
+						why = "the user stopped it"
+						if code, text := p.do("phone", "POST", "/api/landings/stop", map[string]any{"repo": "me/shop", "number": 3}); code != http.StatusNoContent {
+							t.Errorf("%s: %d %s", what, code, text)
+						}
+					case "no on a phone":
+						p.happen(boss, ask)
+						p.must("phone", "POST", "/api/sessions/"+boss+"/answer", map[string]any{"id": "q"})
+					case "no at the computer":
+						p.happen(boss, ask, wire.Event{Kind: wire.Answer, ID: "q", By: "desktop"})
+					}
+					if again {
+						p.again()
+					} else {
+						p.on()
+					}
+					p.says(what+", before its step came", p.asks(wire.MayLand{Session: who, ID: x.ID, Repo: x.Repo, Number: 3, Commit: "c1", Base: "main"}), wire.LandOver, why)
+					y := p.starts(who, 3) // it asks once more, after the person
+					p.happen(who, wire.Event{Kind: wire.Landing, Landing: &y})
+					p.late(who, what, x, why)
+					p.says(what+", one that began later", p.may(y, who, y.ID), wire.LandGo, "")
+				}
+			}
+		}
+	}
+}
+
+// Who stops or puts away a session ends what is on its way too, also if somebody takes
+// it back or writes something new before the step arrives.
+func TestAStoppedSessionForgetsWhatIsOnItsWay(t *testing.T) {
+	for _, again := range []bool{false, true} {
+		for what, do := range map[string]func(p *pier, id string){
+			"put away and taken back": func(p *pier, id string) {
+				p.off()
+				p.must("phone", "POST", "/api/sessions/"+id+"/archive", map[string]bool{"ok": true})
+				p.must("phone", "POST", "/api/sessions/"+id+"/archive", map[string]bool{"ok": false})
+				p.on()
+				p.write(id, "go on")
+			},
+			"stopped, with a new message": func(p *pier, id string) {
+				p.must("phone", "POST", "/api/sessions/"+id+"/stop", nil)
+				p.write(id, "do something else")
+			},
+			"stopped, in the turn after it": func(p *pier, id string) {
+				p.must("phone", "POST", "/api/sessions/"+id+"/stop", nil)
+				p.write(id, "do something else")
+				p.happen(id, wire.Event{Kind: wire.Done})
+				p.takes(id)
+			},
+		} {
+			p := newPier(t)
+			boss := p.begin("", wire.Coordinator, "/w", "c")
+			p.ends(p.begin(boss, "", "/w", "c", 3))
+			x := p.starts(boss, 3)
+			do(p, boss)
+			if again {
+				p.again()
+			}
+			p.late(boss, what, x, "this session was ")
+			p.write(boss, "merge it after all")
+			p.takes(boss)
+			y := p.waits(boss, 3)
+			p.says(what+", one that began later", p.may(y, boss, y.ID), wire.LandGo, "")
+		}
+	}
+}
+
+// A beginning that never becomes a wait is in nobody's way: it is in no row, is no work
+// that is out, and does not count for how many can wait. A person who refuses it is not
+// told of it either.
+func TestABeginningThatNeverWaits(t *testing.T) {
+	for _, no := range []bool{false, true} {
+		p := newPier(t)
+		boss := p.begin("", wire.Coordinator, "/w", "c")
+		man := p.begin(boss, wire.Manager, "/w", "d")
+		p.ends(boss)
+		p.ends(p.begin(man, "", "/w", "d", 3))
+		for range wire.MaxLands + 1 {
+			p.starts(man, 3)
+		}
+		if no {
+			p.happen(man, wire.Event{Kind: wire.Ask, ID: "q", Tool: "Merge", Text: "me/shop#3"})
+			p.must("phone", "POST", "/api/sessions/"+man+"/answer", map[string]any{"id": "q"})
+		}
+		p.ends(man)
+		p.ends(man) // it heard of its session
+		for range 2 {
+			if x := p.session(man); busy(x) || len(x.Landings) != 0 || p.s.landsOut(x) || p.s.waitsForWork(x) {
+				t.Errorf("no %v: %+v", no, x)
+			}
+			p.hears(man, "a beginning", 0)
+			p.again()
+		}
+		if _, others := p.told(boss); !slices.ContainsFunc(others, func(ev wire.Event) bool { return ev.From == man && ev.About > 0 }) {
+			t.Errorf("no %v: the coordinator does not hear that it ended", no)
+		}
+	}
+}
+
+// Only what the server let begin can wait, for that commit alone, and its day begins by
+// the clock of the server.
+func TestOnlyWhatMayBeginWaits(t *testing.T) {
+	p := newPier(t)
+	boss := p.begin("", wire.Coordinator, "/w", "c")
+	p.ends(p.begin(boss, "", "/w", "c", 3, 4))
+	x := landing(3)
+	p.happen(boss, wire.Event{Kind: wire.Landing, Landing: &x})
+	p.says("the server does not know it", p.may(x, boss, x.ID), wire.LandOver, "did not let")
+	for what, change := range map[string]func(x *wire.Land){
+		"another commit":     func(x *wire.Land) { x.Commit = "c2" },
+		"another branch":     func(x *wire.Land) { x.Base = "next" },
+		"another number":     func(x *wire.Land) { x.Number = 4 },
+		"another repository": func(x *wire.Land) { x.Repo = "me/other" },
+	} {
+		x := p.starts(boss, 3)
+		change(&x)
+		p.happen(boss, wire.Event{Kind: wire.Landing, Landing: &x})
+		p.says(what, p.may(x, boss, x.ID), wire.LandOver, "did not let")
+	}
+	y := p.starts(boss, 3)
+	y.Since = time.Now().Add(100 * 24 * time.Hour).UnixMilli()
+	p.happen(boss, wire.Event{Kind: wire.Landing, Landing: &y})
+	if list := p.session(boss).Landings; len(list) != 1 || time.Since(time.UnixMilli(list[0].Since)).Abs() > time.Minute {
+		t.Errorf("%+v", list)
+	}
+	q := wire.MayLand{Session: boss, ID: p.starts(boss, 3).ID, Repo: "me/shop", Number: 3, Commit: "c1", Base: "main"}
+	p.says("its step is under way", p.asks(q), wire.LandHold, "")
+	q.Kept = true
+	p.says("the server lost its step", p.asks(q), wire.LandOver, "")
+	if code, _ := p.do("pc", "POST", "/api/app/events", []wire.Posted{{Session: boss, Event: wire.Event{Src: "run", N: 1 << 40, Kind: wire.Landing, Landing: &wire.Land{ID: store.NewID(), Repo: "me/shop", Number: 3, Commit: "c1", Base: "main", Since: 1, State: wire.LandAsked}}}}); code != http.StatusNoContent || len(p.session(boss).Landings) != 1 {
+		t.Errorf("an app lets itself begin: %d", code)
+	}
+}
+
 // A no given at the computer can come together with the wait that it is about. It ends
 // what waited before it, and not what began after it, also if all of it comes twice.
 func TestANoInTheSameBatchEndsAWait(t *testing.T) {
@@ -556,7 +741,8 @@ func TestAnAppSaysWhatWaits(t *testing.T) {
 		}
 	}
 	p.happen(boss, wire.Event{Kind: wire.Landing})
-	x := landing(3)
+	p.ends(kid)
+	x := p.starts(boss, 3)
 	p.happen(kid, wire.Event{Kind: wire.Landing, Landing: &x})
 	if list := p.session(kid).Landings; len(list) != 0 {
 		t.Errorf("an ordinary session waits: %+v", list)

@@ -869,6 +869,20 @@ func land(id, state string, more ...string) wire.Event {
 	return wire.Event{Kind: wire.Landing, Landing: &wire.Land{ID: id, Repo: "a/b", Number: 1, Commit: "c1", Base: "main", Since: 5, State: state, Why: strings.Join(more, "")}}
 }
 
+// asked puts before each wait that the server let it begin, if that is not there yet.
+func asked(evs []wire.Event) (out []wire.Event) {
+	known := map[string]bool{}
+	for _, ev := range evs {
+		if x := ev.Landing; x != nil && !known[x.ID] {
+			if known[x.ID] = true; x.State == wire.LandWaits {
+				out = append(out, land(x.ID, wire.LandAsked))
+			}
+		}
+		out = append(out, ev)
+	}
+	return out
+}
+
 // What waits for its checks is the same after a new start, and only what really waits
 // is open. What ended stays so, but for one that turns out to be merged.
 func TestWhatWaitsToBeMerged(t *testing.T) {
@@ -906,6 +920,14 @@ func TestWhatWaitsToBeMerged(t *testing.T) {
 		{"put away", []wire.Event{land("x", wire.LandWaits), {Kind: wire.Archive, OK: true}}, nil, []string{"x"}, true},
 		{"taken back", []wire.Event{land("x", wire.LandWaits), {Kind: wire.Archive, OK: true}, {Kind: wire.Archive}}, nil, []string{"x"}, true},
 		{"a wait of one that was put away", []wire.Event{{Kind: wire.Archive, OK: true}, land("x", wire.LandWaits)}, nil, []string{"x"}, true},
+		{"it may begin", []wire.Event{land("x", wire.LandAsked)}, nil, nil, false},
+		{"it did not begin", []wire.Event{land("x", wire.LandAsked), land("x", wire.LandEnded)}, nil, nil, false},
+		{"it did not begin, and still says so", []wire.Event{land("x", wire.LandAsked), land("x", wire.LandEnded), land("x", wire.LandWaits)}, nil, []string{"x"}, false},
+		{"it says so twice", []wire.Event{land("x", wire.LandAsked), land("x", wire.LandEnded), land("x", wire.LandWaits), told("x"), land("x", wire.LandWaits)}, nil, nil, false},
+		{"merged before it says that it waits", []wire.Event{land("x", wire.LandAsked), land("x", wire.LandMerged), land("x", wire.LandWaits)}, nil, []string{"x"}, false},
+		{"it waits, and may begin", []wire.Event{land("x", wire.LandAsked), land("x", wire.LandWaits), land("x", wire.LandAsked)}, []string{"x"}, nil, false},
+		{"stopped before it says that it waits", []wire.Event{land("x", wire.LandAsked), halt, message, {Kind: wire.Done}, land("x", wire.LandWaits)}, nil, []string{"x"}, false},
+		{"put away before it says that it waits", []wire.Event{land("x", wire.LandAsked), {Kind: wire.Archive, OK: true}, {Kind: wire.Archive}, message, land("x", wire.LandWaits)}, nil, []string{"x"}, false},
 		{"too many", many, all, []string{fmt.Sprint("n", wire.MaxLands)}, false},
 	} {
 		dir := t.TempDir()
@@ -914,7 +936,7 @@ func TestWhatWaitsToBeMerged(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.Append(id, append([]wire.Event{{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}}, x.evs...)...); err != nil {
+		if _, err := s.Append(id, append([]wire.Event{{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}}, asked(x.evs)...)...); err != nil {
 			t.Fatal(err)
 		}
 		names := func(list []wire.Land) (out []string) {
@@ -949,7 +971,7 @@ func TestAStopOfWhatWaits(t *testing.T) {
 	was, _ := s.Session(id)
 	at := land("x", wire.LandWaits)
 	at.At = was.Updated + 1000
-	s.Append(id, at)
+	s.Append(id, land("x", wire.LandAsked), at)
 	if now, _ := s.Session(id); now.Updated != was.Updated || now.State != wire.Idle || len(now.Landings) != 1 {
 		t.Errorf("%+v", now)
 	}

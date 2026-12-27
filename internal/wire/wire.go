@@ -393,7 +393,7 @@ type Land struct {
 	Number int      `json:"number"`
 	Commit string   `json:"commit"`           // the only one that may go in
 	Base   string   `json:"base"`             // the branch that it goes into
-	Since  int64    `json:"since"`            // when it was asked, in Unix milliseconds
+	Since  int64    `json:"since"`            // when the server let it begin, in Unix milliseconds
 	State  string   `json:"state"`            // one of the states below
 	Why    string   `json:"why,omitempty"`    // it ended, in one sentence
 	With   string   `json:"with,omitempty"`   // the session that has the pull request, as the server said
@@ -401,8 +401,9 @@ type Land struct {
 	Failed []string `json:"failed,omitempty"` // names of failed checks; they come from the repository
 }
 
-// States of a Land. Only the first one is open.
+// States of a Land. Only the first two are open. The app says all but the first.
 const (
+	LandAsked     = "asked" // the server let it begin, and does not know yet that it waits; in no row
 	LandWaits     = "waiting"
 	LandMerged    = "merged"
 	LandEnded     = "ended"     // nothing was merged, and the session that asked hears why
@@ -428,6 +429,8 @@ type MayLand struct {
 type Landable struct {
 	Do     string `json:"do"`
 	Why    string `json:"why,omitempty"`
+	ID     string `json:"id,omitempty"`     // of the Land that may begin; the server knows no others
+	Since  int64  `json:"since,omitempty"`  // of that Land, by the clock of the server
 	Folder string `json:"folder,omitempty"` // of the session with the pull request
 	With   string `json:"with,omitempty"`   // that session
 	Over   string `json:"over,omitempty"`   // as in Led

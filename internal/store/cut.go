@@ -254,7 +254,8 @@ func (s *session) stop() {
 }
 
 // Halt keeps that a person stopped what a session does, if it does something
-// that was not stopped yet. A pull request that waits for its checks counts too.
+// that was not stopped yet. A pull request that waits for its checks counts too, and
+// so does one that may begin to.
 func (s *Store) Halt(id, by string) ([]wire.Event, error) {
 	ses, err := s.get(id)
 	if err != nil {
@@ -265,7 +266,7 @@ func (s *Store) Halt(id, by string) ([]wire.Event, error) {
 	if ses.sum.Parked { // no agent has to hear of it
 		return ses.addLocked([]wire.Event{{Kind: wire.Halt, By: by}, {Kind: wire.Done}})
 	}
-	if len(ses.sum.Landings) > 0 {
+	if slices.ContainsFunc(ses.lands, landed.open) {
 		return ses.addLocked([]wire.Event{{Kind: wire.Halt, By: by}})
 	} else if ses.turns > 0 {
 		if ses.now == nil || ses.now.halt {

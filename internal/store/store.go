@@ -71,7 +71,8 @@ type session struct {
 // landed is a pull request that waited for its checks, or still does.
 type landed struct {
 	wire.Land
-	told bool // the session knows how it ended
+	told  bool // the session knows how it ended, or does not have to
+	early bool // the app did not say yet that it waits, so the session thinks nothing of it
 }
 
 // Store is a folder of sessions.
@@ -456,35 +457,74 @@ func (s *session) apply(ev wire.Event, size int64) {
 
 const stoppedLand = "this session was stopped"
 
-// land takes what is said of a pull request that waits for its checks. One that ended
-// never waits again: what a person stopped, no late step of the app brings back. But
-// if it turns out to be merged after all, that is so, and the session hears it.
+// land takes what is said of a pull request that waits for its checks. The server says
+// first that it may, before the app hears that. So whatever a person ends has an end
+// here, also if the step of the app that it waits comes later: that never makes it wait
+// again. But if it turns out to be merged after all, that is so, and the session hears it.
 func (s *session) land(x wire.Land) {
 	i := slices.IndexFunc(s.lands, func(y landed) bool { return y.ID == x.ID })
-	switch {
-	case i < 0 && x.State == wire.LandWaits:
+	if i < 0 {
+		y := landed{Land: x, told: x.State != wire.LandMerged, early: x.State == wire.LandAsked}
 		switch {
-		case s.sum.Archived || s.sum.Halter != "" || s.turns > 0 && s.now != nil && s.now.halt: // it comes too late
-			x.State, x.Why = wire.LandEnded, stoppedLand
-		case len(s.sum.Landings) >= wire.MaxLands:
-			x.State, x.Why = wire.LandEnded, fmt.Sprintf("at most %d can wait for one session", wire.MaxLands)
+		case y.early && s.halted():
+			y.State, y.Why = wire.LandEnded, stoppedLand
+		case x.State == wire.LandWaits:
+			y.State, y.Why, y.told = wire.LandEnded, neverLand, false
 		}
-		s.lands = append(s.lands, landed{Land: x})
-	case i < 0:
-		s.lands = append(s.lands, landed{Land: x, told: x.State == wire.LandCancelled})
-	case s.lands[i].State == wire.LandWaits && x.State != wire.LandWaits, x.State == wire.LandMerged && s.lands[i].State != wire.LandMerged:
-		s.lands[i] = landed{Land: x, told: x.State == wire.LandCancelled}
+		s.lands = append(s.lands, y)
+		s.landings()
+		return
+	}
+	y := &s.lands[i]
+	switch {
+	case x.State == wire.LandMerged && y.State != wire.LandMerged:
+		*y = landed{Land: x}
+	case x.State == wire.LandWaits && y.early:
+		was := y.Land
+		*y = landed{Land: x}
+		y.Since, y.State, y.Why = was.Since, was.State, was.Why
+		if was.State != wire.LandAsked {
+			break // it ended while this was on its way, and now the session has to know
+		}
+		y.State = wire.LandEnded
+		switch {
+		case s.halted():
+			y.Why = stoppedLand
+		case !strings.EqualFold(was.Repo, x.Repo) || was.Number != x.Number || was.Commit != x.Commit || was.Base != x.Base:
+			y.Why = neverLand
+		case len(s.sum.Landings) >= wire.MaxLands:
+			y.Why = fmt.Sprintf("at most %d can wait for one session", wire.MaxLands)
+		default:
+			y.State = wire.LandWaits
+		}
+	case x.State == wire.LandWaits || x.State == wire.LandAsked:
+		return
+	case y.State == wire.LandAsked:
+		y.State, y.Why = x.State, x.Why
+	case y.State == wire.LandWaits:
+		*y = landed{Land: x, told: x.State == wire.LandCancelled}
 	default:
 		return
 	}
 	s.landings()
 }
 
-// landNone ends all that waits, because a person wants nothing more of this session.
+const neverLand = "the server did not let this wait"
+
+// halted reports whether a person wants nothing more of what this session did.
+func (s *session) halted() bool {
+	return s.sum.Archived || s.sum.Halter != "" || s.turns > 0 && s.now != nil && s.now.halt
+}
+
+// open reports whether this can still be merged, now or once the app says that it waits.
+func (x landed) open() bool { return x.State == wire.LandWaits || x.State == wire.LandAsked }
+
+// landNone ends all that waits or may begin to, because a person wants nothing more of
+// this session.
 func (s *session) landNone(why string) {
 	s.still = true
 	for i := range s.lands {
-		if x := &s.lands[i]; x.State == wire.LandWaits {
+		if x := &s.lands[i]; x.open() {
 			x.State, x.Why = wire.LandEnded, why
 		}
 	}
@@ -516,6 +556,23 @@ func (s *Store) Landing(id, land string) (x wire.Land, is bool) {
 	return x, false
 }
 
+// Lands returns all that can still be merged for a session: what waits, and what may
+// begin to. The last is in no row, because it can be that nothing comes of it.
+func (s *Store) Lands(id string) (list []wire.Land) {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	for _, x := range ses.lands {
+		if x.open() {
+			list = append(list, x.Land)
+		}
+	}
+	return list
+}
+
 // Landed returns those that ended without the session having heard of it. With still
 // it hears nothing before somebody writes to it, because a person stopped it.
 func (s *Store) Landed(id string) (list []wire.Land, still bool) {
@@ -526,7 +583,7 @@ func (s *Store) Landed(id string) (list []wire.Land, still bool) {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	for _, x := range ses.lands {
-		if x.State != wire.LandWaits && !x.told {
+		if !x.open() && !x.told {
 			list = append(list, x.Land)
 		}
 	}

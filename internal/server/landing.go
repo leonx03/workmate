@@ -21,7 +21,9 @@ import (
 const landFor = 24 * time.Hour
 
 // mayLand answers the app whether a pull request may be merged now for a session that
-// can be at rest, or without an ID whether one may begin to wait.
+// can be at rest, or without an ID whether one may begin to wait. The answer to that
+// names the Land, and is kept before the app gets it. So what a person stops or refuses
+// from then on has an end, also if the step that it waits is still on its way.
 func (s *Server) mayLand(w http.ResponseWriter, r *http.Request, c caller) {
 	var q wire.MayLand
 	if !read(w, r, 8<<10, &q) {
@@ -50,18 +52,18 @@ func (s *Server) landable(computer string, q wire.MayLand) wire.Landable {
 	} else {
 		x, known := s.store.Landing(me.ID, q.ID)
 		switch {
-		case !known && !q.Kept:
-			return no(wire.LandHold, "the server does not have it yet")
-		case !known:
+		case !known || x.State == wire.LandAsked && q.Kept:
 			return no(wire.LandOver, "the server does not know that this waits")
 		case x.State == wire.LandMerged:
 			return no(wire.LandOver, "it is merged already")
-		case x.State != wire.LandWaits:
+		case x.State != wire.LandWaits && x.State != wire.LandAsked:
 			return no(wire.LandOver, orElse(x.Why, "it does not wait any more"))
 		case !sameRepo(x, q.Repo, q.Number) || x.Commit != q.Commit || x.Base != q.Base:
 			return no(wire.LandOver, "this is not the commit, or not the branch to go into, that was asked about")
 		case time.Since(time.UnixMilli(x.Since)) > landFor:
 			return no(wire.LandOver, "it waited for more than 24 hours")
+		case x.State == wire.LandAsked:
+			return no(wire.LandHold, "the server does not have it yet")
 		case s.heldFor(computer):
 			return no(wire.LandHold, "Workmate is being updated")
 		}
@@ -84,7 +86,21 @@ func (s *Server) landable(computer string, q wire.MayLand) wire.Landable {
 	if err := s.stillAt(me, l, ask, q.ID != ""); err != nil {
 		return no(wire.LandHold, err.Error())
 	}
-	return wire.Landable{Do: wire.LandGo, Folder: with.Folder, With: with.ID, Over: over}
+	yes := wire.Landable{Do: wire.LandGo, Folder: with.Folder, With: with.ID, Over: over}
+	if q.ID != "" {
+		return yes
+	}
+	x := wire.Land{ID: store.NewID(), Repo: q.Repo, Number: q.Number, Commit: q.Commit, Base: q.Base, Since: time.Now().UnixMilli(), State: wire.LandAsked, With: with.ID}
+	evs, err := s.store.Append(me.ID, wire.Event{Kind: wire.Landing, Landing: &x})
+	if err != nil {
+		return no(wire.LandHold, errStorage.Error())
+	}
+	s.pushEvents(me.ID, evs)
+	if x, _ = s.store.Landing(me.ID, x.ID); x.State != wire.LandAsked { // stopped just now
+		return no(wire.LandOver, orElse(x.Why, "it may not wait any more"))
+	}
+	yes.ID, yes.Since = x.ID, x.Since
+	return yes
 }
 
 func orElse(text, other string) string {
@@ -140,18 +156,22 @@ func (s *Server) stopLanding(w http.ResponseWriter, r *http.Request, c caller) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// endLandings ends the waits for a pull request. How says for each session with which
-// state and why, or no state to leave it.
+// endLandings ends the waits for a pull request, and what may begin to wait for it. How
+// says for each session with which state and why, or no state to leave it.
 func (s *Server) endLandings(repo string, number int, by string, how func(wire.Session) (state, why string)) (n int, err error) {
 	for _, x := range s.store.List() {
 		was := x
 		was.Landings = nil
-		for _, land := range x.Landings {
+		for _, land := range s.store.Lands(x.ID) {
 			if !sameRepo(land, repo, number) {
 				continue
 			}
+			early := land.State == wire.LandAsked
 			if land.State, land.Why = how(x); land.State == "" {
 				continue
+			}
+			if early { // if it says later that it waits, the session has to hear that it does not
+				land.State = wire.LandEnded
 			}
 			evs, e := s.store.Append(x.ID, wire.Event{Kind: wire.Landing, By: by, Landing: &land})
 			if errors.Is(e, store.ErrUnknown) {
