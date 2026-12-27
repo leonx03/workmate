@@ -577,6 +577,8 @@ func (a *App) decide(session string, act agent.Action) string {
 				return wire.No
 			case !in && !a.ownFile(session, w, p) && !a.free(w):
 				return wire.Asks
+			case !in && unsure(p, false): // it can be a closed place
+				return wire.Asks
 			}
 		}
 		if len(act.Paths) == 0 {

@@ -262,8 +262,10 @@ func noLinks(from, to string) bool {
 // kept reports whether something in a folder of a session is closed, or has
 // rules of its own: a linked folder in it, or the same place in a copy.
 func (a *App) kept(w work, top, real string) bool {
-	list, at := a.Config().Folders, final(real)
-	if slices.ContainsFunc(a.closed(), func(c string) bool { return touch(c, real) || touch(c, at) }) || never(list, real, w.Account, w.Real) {
+	list, at := a.Config().Folders, allNames(real)
+	if slices.ContainsFunc(a.closed(), func(c string) bool {
+		return slices.ContainsFunc(at, func(name string) bool { return touch(c, name) })
+	}) || never(list, real, w.Account, w.Real) {
 		return true
 	}
 	from := []repoCopy{{Clone: w.Folder, Dir: w.Dir}}
