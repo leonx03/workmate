@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -640,6 +641,37 @@ func TestAskedAgainWithoutAnAnswer(t *testing.T) {
 		d.later(0)
 		d.later(30 * time.Second)
 		d.is("s", wire.LandMerged, "", "7:abc:merge")
+	}
+}
+
+// Without its name the server takes the question before a merge for one to begin, and
+// says go. So such a wait, of a damaged file, never merges.
+func TestAWaitWithoutANameMergesNothing(t *testing.T) {
+	for _, disk := range []bool{true, false} {
+		d := newDock(t)
+		d.begin("s", greenAsk)
+		if disk {
+			b, err := os.ReadFile(d.a.works.path)
+			bad := strings.Replace(string(b), `"id":"l1"`, `"id":""`, 1)
+			if err != nil || bad == string(b) {
+				t.Fatalf("%v %s", err, b)
+			}
+			os.WriteFile(d.a.works.path, []byte(bad), 0o600)
+			d.restart()
+			if got := d.a.works.get("s").Lands; len(got) > 0 {
+				t.Errorf("it still waits: %+v", got)
+			}
+		} else {
+			d.a.works.landing("s", "l1", func(x *toLand) { x.ID = "" })
+		}
+		d.green(7)
+		d.asked = nil
+		for range 3 {
+			d.later(30 * time.Second)
+		}
+		if len(d.puts) > 0 || len(d.asked) > 0 {
+			t.Errorf("on disk %v: merged %q, asked %+v", disk, d.puts, d.asked)
+		}
 	}
 }
 

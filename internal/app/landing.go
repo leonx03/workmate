@@ -261,6 +261,9 @@ func (a *App) lookAtLanding(ctx context.Context, session, id string) {
 // takes long comes before the question to the server, because a stop after its answer
 // is too late.
 func (a *App) tryLanding(ctx context.Context, session string, x toLand, p github.Pull) {
+	if x.ID == "" {
+		return // the server would take it for a question to begin, and its yes is none to merge
+	}
 	if !x.Kept && a.outbox.told() {
 		x.Kept = true
 		a.works.landing(session, x.ID, func(x *toLand) { x.Kept = true })

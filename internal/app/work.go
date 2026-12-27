@@ -149,7 +149,15 @@ func (w *works) open(path string) error {
 	} else if err != nil {
 		return err
 	}
-	return json.Unmarshal(b, &w.all)
+	if err := json.Unmarshal(b, &w.all); err != nil {
+		return err
+	}
+	for _, x := range w.all {
+		if x != nil { // the server cannot refuse a merge without a name
+			x.Lands = slices.DeleteFunc(x.Lands, func(y toLand) bool { return y.ID == "" })
+		}
+	}
+	return nil
 }
 
 // change alters what is known of a session, and returns a copy of it.
