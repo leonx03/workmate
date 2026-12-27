@@ -40,8 +40,8 @@ var secrets = []string{
 
 // closed lists the files and folders that stay shut for every agent, also
 // inside a linked folder: sign-ins, keys, what Workmate itself keeps, and folders
-// that were deleted. It
-// names only what is there.
+// that were deleted. It names only what is there. On Windows that is by the name
+// it really has, and by the one it is looked for: see final.
 func (a *App) closed() []string {
 	list := []string{a.opt.Dir}
 	for _, x := range a.Config().Accounts {
@@ -59,14 +59,16 @@ func (a *App) closed() []string {
 	}
 	out := []string{}
 	for _, p := range list {
-		// Most are not there. To see that takes one look, and to follow the path a
-		// look at each folder on the way, which is slow on Windows. This is asked
-		// for each command of an agent.
+		// Most are not there. To see that takes one look, and to follow the path
+		// more. This is asked for each command of an agent, and nothing is kept in
+		// between: a place can be moved meanwhile.
 		if _, err := os.Lstat(p); err != nil {
 			continue
 		}
-		if real, err := filepath.EvalSymlinks(p); err == nil && !slices.Contains(out, real) {
-			out = append(out, real)
+		for _, name := range names(p) {
+			if !slices.Contains(out, name) {
+				out = append(out, name)
+			}
 		}
 	}
 	return out
@@ -80,23 +82,58 @@ func shut(list []string, path string) bool {
 	return slices.ContainsFunc(list, func(c string) bool { return under(c, path) })
 }
 
+// shuts is shut for a path by each name it has.
+func shuts(list []string, path string) bool { return shut(list, path) || shut(list, final(path)) }
+
+// closedFrom is closed, with the names that those places have from a folder. If
+// that is itself behind a link, they are others. So what is in the folder can be
+// compared as it is, without a look at the disk for each file.
+func (a *App) closedFrom(folder string) []string {
+	list, at := a.closed(), final(folder)
+	if at == folder {
+		return list
+	}
+	for _, c := range slices.Clone(list) {
+		if rel, err := filepath.Rel(at, c); err == nil && filepath.IsLocal(rel) {
+			if name := filepath.Join(folder, rel); !slices.Contains(list, name) {
+				list = append(list, name)
+			}
+		}
+	}
+	return list
+}
+
 // wide reports whether a folder holds places that stay closed. That is so for
 // a whole disk and for a home folder.
 func (a *App) wide(folder string) bool {
-	gone := a.Config().Deleted // no sign-ins, only old work
-	return slices.ContainsFunc(a.closedIn(folder), func(c string) bool {
-		return !slices.ContainsFunc(gone, func(x Deleted) bool { return under(x.Dir, c) })
-	})
+	gone := []string{} // no sign-ins, only old work
+	for _, x := range a.Config().Deleted {
+		gone = append(gone, names(x.Dir)...)
+	}
+	return slices.ContainsFunc(a.closedIn(folder), func(c string) bool { return !shut(gone, final(c)) })
 }
 
+// closedIn lists what is closed in a folder, by the names it has there.
 func (a *App) closedIn(folder string) []string {
-	return slices.DeleteFunc(a.closed(), func(c string) bool { return !under(folder, c) })
+	return slices.DeleteFunc(a.closedFrom(folder), func(c string) bool { return !under(folder, c) })
+}
+
+// untold reports whether a folder holds closed places that the agent did not hear
+// of. At its start it is told those in its own folder, and leaves them out of a
+// search. Elsewhere, or behind a link, a search would not.
+func (a *App) untold(w work, real string) bool {
+	in := a.closedIn(real)
+	if len(in) == 0 {
+		return false
+	}
+	told := a.closedIn(w.Folder)
+	return slices.ContainsFunc(in, func(c string) bool { return !slices.Contains(told, c) })
 }
 
 // mayRead says whether a session may read a real path without a question: in
 // the folder where it started and what is below that, and where a person let it.
 func (a *App) mayRead(w work, real string) bool {
-	if shut(a.closed(), real) || never(a.Config().Folders, real, w.Account, w.Real) {
+	if shuts(a.closed(), real) || never(a.Config().Folders, real, w.Account, w.Real) {
 		return false
 	}
 	if slices.ContainsFunc(w.Reads, func(p string) bool { return within(p, real) }) {
@@ -130,7 +167,7 @@ func (a *App) readOutside(session string, w work, input json.RawMessage) (string
 	if err != nil {
 		real = filepath.Clean(q.Path)
 	}
-	if shut(a.closed(), real) {
+	if shuts(a.closed(), real) {
 		return "this holds sign-ins or keys, and stays closed", false
 	}
 	if never(a.Config().Folders, real, w.Account, w.Real) {
@@ -143,7 +180,7 @@ func (a *App) readOutside(session string, w work, input json.RawMessage) (string
 	}
 	still := func() bool {
 		now, err := realPath(q.Path)
-		return err == nil && now == real && !shut(a.closed(), now)
+		return err == nil && now == real && !shuts(a.closed(), now)
 	}
 	const changed = "this is not there, or it is not what the user was asked about"
 	// Where commands go on nothing is kept either, so that it ends with that.

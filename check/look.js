@@ -138,6 +138,20 @@ const busy = [...talk, ['text', {text: 'I will look for the slow ones first.'}],
 // Workmate stopped an agent between two steps, to update itself.
 const parks = (...ids) => d => { for (const s of d.state.sessions) if (ids.includes(s.id)) Object.assign(s, {state: 'running', parked: true}) };
 const parked = [...busy, ...tool('b6', 'Read', 'cart.js'), ...['b5', 'b6'].map(id => ['result', {id, ok: false, text: 'This did not run. Workmate was about to be updated.'}]), ['stopped', {cut: 'update', text: 'Workmate is being updated', detail: 'For the agent only.'}]];
+// Workmate is being updated: how far that is, what it waits for, and how it went.
+const updating = (phase, more) => d => { d.update = {id: 'u1', computer: 'c1', phase, choose: false, vain: false, away: false, since: NOW - 14 * MIN, steps: [], went: [], ...more} };
+const waited = (id, on, kind, minutes, text, more) => ({id, session: on, kind, since: NOW - minutes * MIN, text, ...more});
+const longWork = [waited('w1', 's3', 'helper', 26, 'Measure the start page', {asked: 's3', said: 'works', why: 'It measured 14 of the 20 pages.'}), waited('w2', 's3', 'step', 1, 'npm test', {tool: 'Bash'}), waited('w3', 's5', 'background', 12, 'npm run watch')];
+const unsure = [waited('w1', 's3', 'background', 95, 'npm run watch', {choose: true, sign: NOW - 31 * MIN, asked: 's3', said: 'unsure', why: 'I do not know <b>whether</b> somebody needs it.'}), ...longWork.slice(1)];
+// upd opens the bar, and holds it to what it says and to its buttons.
+const upd = (says, has, not = [], open = true) => async p => {
+  const top = p.locator('#upd > button'); await top.getByText(says, {exact: true}).waitFor();
+  if (open) await top.click();
+  for (const text of [has].flat()) await p.locator('#updin').getByText(text).first().waitFor();
+  for (const name of not) if (await p.locator('#updin').getByRole('button', {name}).count()) throw new Error('it has the button ' + name);
+};
+const worded = async (p, want) => { const got = await p.evaluate(() => window.words.join(' ')); if (got !== want) throw new Error(`the server heard “${got}”, not “${want}”`) };
+const after = (id, state, why) => ({session: id, title: 'an older title', state, why});
 // quiet looks at what a parked session says, and that nothing in it seems at work or wrong.
 const quiet = says => async p => {
   const now = p.locator('.now.waits'); await now.getByText('Paused for an update', {exact: true}).waitFor(); await now.getByText(says, {exact: true}).waitFor();
@@ -1198,6 +1212,51 @@ const states = {
   'session-parked-goes-on': {at: 's/s3', talk: [...parked, ['user', {by: 'Workmate', cut: 'update', text: 'This comes from Workmate, not from the user. Workmate was updated.'}], ...tool('z1', 'Read', 'cart.js')], act: async p => {
     await p.locator('.ln.by', {hasText: 'by itself, after the update'}).waitFor(); await p.locator('.now.busy').getByText('Read: cart.js').waitFor();
   }},
+  'update-gathering': {at: 's/s3', both: true, data: updating('gathering', {steps: longWork}), act: async p => {
+    await upd('Waits for 2 sessions', ['Its session: it goes on well. “It measured 14 of the 20 pages.”', '26m'], [/Wait on/])(p);
+    p.once('dialog', d => d.accept()); await p.locator('.waited', {hasText: 'Measure the start page'}).getByRole('button', {name: 'Stop this'}).click();
+    await p.waitForFunction(() => window.words?.length); await worded(p, await p.evaluate(() => APP ? '/app/update:u1:stop:w1' : '/api/update:u1:stop:w1'));
+    if (await p.locator('.waited', {hasText: 'npm test'}).getByRole('button').count()) throw new Error('an ordinary step has a button to stop it');
+    // News leaves the list open and in its place.
+    await p.evaluate(() => { const u = structuredClone(update); u.steps[0].stopping = true; on.update(u) }); await p.getByText('Is being stopped').waitFor();
+  }},
+  'update-gathering-folded': {at: 's/s3', data: updating('gathering', {steps: longWork}), act: upd('Waits for 2 sessions', [], [], false)},
+  'update-gathering-quiet': {data: updating('gathering', {steps: longWork, quiet: NOW + 22 * MIN}), act: upd('Waits for 2 sessions', 'You wait on, and are asked again at 12:22')},
+  'update-choose': {at: 's/s3', both: true, data: updating('gathering', {choose: true, steps: unsure}), act: async p => {
+    await upd('You have to choose', ['Its session: cannot tell. “I do not know <b>whether</b> somebody needs it.”', 'Last sign of life 31m ago'])(p);
+    await p.getByRole('button', {name: 'Wait on', exact: true}).click(); await p.waitForFunction(() => window.words?.length); await worded(p, await p.evaluate(() => APP ? '/app/update:u1:wait' : '/api/update:u1:wait'));
+  }},
+  // An open question stays within reach, with the bar folded and open.
+  'update-choose-asks': {at: 's/s1', data: updating('gathering', {choose: true, vain: true, steps: unsure}), talk: asks({}), act: async p => {
+    const yes = p.locator('.ask').getByRole('button', {name: 'Approve', exact: true});
+    for (const open of [false, true]) {
+      await upd('You have to choose', open ? 'Three times the sessions could not be paused' : [], [], open)(p);
+      await yes.scrollIntoViewIfNeeded(); await yes.click({trial: true});
+      const h = await p.locator('#body').evaluate(e => e.clientHeight / innerHeight); if (h < .45) throw new Error(`the conversation keeps ${Math.round(h * 100)}% of the screen`);
+    }
+  }},
+  'update-choose-elsewhere': {on: 'window', data: d => { updating('gathering', {choose: true, computer: 'c2', steps: unsure})(d); d.state.computers[1].online = true }, act: upd('You have to choose', 'in the Workmate window of laptop', [/Stop this|Wait on|Call off/])},
+  'update-late': {data: updating('gathering', {steps: longWork, refuses: 'this update is over already'}), act: async p => {
+    await upd('Waits for 2 sessions', [])(p); p.once('dialog', d => d.accept()); await p.getByRole('button', {name: 'Call off'}).click();
+    await p.locator('#note', {hasText: 'this update is over already'}).waitFor(); await p.evaluate(() => note(''));
+  }},
+  'update-away': {data: d => { updating('gathering', {away: true, choose: true, steps: longWork})(d); d.state.computers[0].online = false }, act: upd('desktop is off', 'You can also call it off', [/Wait on/])},
+  'update-holding': {at: 's/s3', data: updating('holding', {steps: [longWork[1], waited('w4', 's5', 'question', 2, 'Reach registry.npmjs.org'), waited('w5', '', 'tidying', 0, 'copies for a message', {since: 0})]}), act: upd('Pauses all, 3 sessions to go', ['An open question', 'Workmate itself'])},
+  'update-ready': {at: 's/s3', data: d => { parks('s3', 's5')(d); updating('ready')(d) }, talk: parked, act: upd('All sessions are paused', 'Workmate can be replaced now', [/Wait on/])},
+  'update-done': {both: true, data: updating('done', {over: NOW - MIN, went: [after('s3', 'on'), after('s5', 'waiting'), after('s1', 'asks'), after('gone', 'on')]}), act: async p => {
+    await upd('Done, 1 session went on', ['went on', 'still has to begin', 'asks you'])(p);
+    await p.locator('#updin').getByRole('button', {name: 'Close', exact: true}).click(); await p.waitForFunction(() => window.words?.length);
+    await p.evaluate(() => { const was = update; on.update(null); if (!$('upd').hidden) throw new Error('it still shows'); on.update(was) });
+  }},
+  'update-done-not': {data: updating('done', {over: NOW - MIN, went: [after('s3', 'on'), after('s4', 'not', 'it was cut off in the middle of a step, so somebody has to press Go on')]}), act: upd('Done, but 1 session did not go on', ['did not go on', 'it was cut off'])},
+  'update-off': {data: updating('off', {why: 'nobody waited for it any more'}), act: upd('Called off', 'It was called off: nobody waited for it any more.')},
+  'update-long-text': {data: d => { const words = (long + ' ').repeat(6), path = '/a/path/that/is/really/too/long/for/a/phone/and/has/no/space/in/it'.repeat(4);
+    updating('gathering', {choose: true, steps: [waited('w1', 's1', 'helper', 700, words, {choose: true, sign: NOW - 600 * MIN, asked: 's5', said: 'keep', why: words}), waited('w2', 's1', 'step', 80, path, {tool: 'mcp__tickets__search_everything', choose: true, asked: 's1', why: path})]})(d) }, act: upd('You have to choose', 'it never ends by itself, and cannot be started again')},
+  'update-many': {at: 's/s3', data: d => { const steps = []; for (let i = 0; i < 40; i++) { d.state.sessions.push(session('x' + i, 'Another session ' + i, 'running', 5)); steps.push(waited('y' + i, 'x' + i, i % 3 ? 'step' : 'helper', 60 - i, 'something that takes long', {tool: i % 3 ? 'Bash' : ''})) } updating('gathering', {steps})(d) }, act: async p => {
+    await upd('Waits for 40 sessions', [])(p); await p.getByRole('button', {name: 'Call off'}).click({trial: true});
+    await p.locator('#updwho').evaluate(e => { e.scrollTop = 900 }); await p.evaluate(() => { const u = structuredClone(update); u.steps[30].text = 'news'; on.update(u); if ($('updwho').scrollTop !== 900) throw new Error('news moves the list') });
+    const h = await p.locator('#body').evaluate(e => e.clientHeight / innerHeight); if (h < .45) throw new Error(`the conversation keeps ${Math.round(h * 100)}% of the screen`);
+  }},
   'session-computer-off': {at: 's/s7'},
   'session-put-away': {at: 's/s2', act: press('Archive or delete')},
   'models': {at: 's/s2', act: press(/ ▾$/)},
@@ -1207,6 +1266,8 @@ const states = {
   'context-manual': {at: 's/s2', data: full_(150000, {manual: true}), act: press(/^Context/)},
   'context-near': {at: 's/s2', data: full_(150000, {manual: true})},
   'context-compacting': {at: 's/s2', both: true, data: d => { full_(150000)(d); Object.assign(d.state.sessions[1], {compacting: true, packing: NOW - 42e3}) }, act: async p => { await p.locator('.now', {hasText: 'Compacting'}).getByText('42s').waitFor() }},
+  // A session that just began was not measured yet, also if its model has a limit.
+  'context-not-yet': {at: 's/s2', both: true, data: d => { delete d.state.sessions[1].context; d.state.rooms = {'claude/m1': {limit: 120000}} }, act: async p => { await p.getByText('Write a file hello.txt').last().waitFor(); await p.locator('#log .u').first().waitFor(); if (await p.getByText('Connecting').count()) throw new Error('it says that it connects') }},
   'context-size-unknown': {at: 's/s5', data: d => { d.state.sessions[4].context = {used: 23000} }, act: press(/^Context/)},
   'fits-not': {at: 's/s2', data: full_(48000), act: p => p.getByLabel('Message').fill('word '.repeat(160000))},
   'fits-in-part': {at: 's/s2', data: full_(48000), act: other},
@@ -2426,7 +2487,7 @@ function rules(touch) {
   loose.forEach((a, i) => loose.slice(i + 1).forEach(b => {
     const x = box(a), y = box(b), dx = Math.max(x.left, y.left) - Math.min(x.right, y.right), dy = Math.max(x.top, y.top) - Math.min(x.bottom, y.bottom);
     if (a.closest('.tabs')) return; // halves of one bar
-    const same = ['#side', '#sub', '#threads', '#log'].every(q => a.closest(q) === b.closest(q)) && (e => e(a) === e(b))(e => e.closest('.it, .who, .ask, dialog, .in > div, #fill, .warn, .foot'));
+    const same = ['#side', '#sub', '#threads', '#log', '#updwho'].every(q => a.closest(q) === b.closest(q)) && (e => e(a) === e(b))(e => e.closest('.it, .who, .ask, dialog, .in > div, #fill, .warn, .foot'));
     if (!same) return;
     if (Math.max(dx, dy) < 5.5) bad.push(`too close: ${name(a)} and ${name(b)}`);
     if (dy < 0 && (Math.abs(x.top - y.top) > 1 || Math.abs(x.bottom - y.bottom) > 1)) bad.push(`next to each other, but not level: ${name(a)} and ${name(b)}`);
@@ -2447,10 +2508,10 @@ function rules(touch) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses}) {
+function stand({update, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses}) {
   if (self !== top) return;
   if (lost) for (const [k, v] of Object.entries({me, state})) localStorage.setItem(k, JSON.stringify(v)); // what the window still has from before
-  const live = `event: state\ndata: ${JSON.stringify(state)}\n\n`, answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
+  const live = `event: state\ndata: ${JSON.stringify(state)}\n\n` + (update ? `event: update\ndata: ${JSON.stringify(update)}\n\n` : ''), answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
   // After the steps of the open session comes what is not finished yet.
   let line = 0, last = '';
   const rest = url => { const id = /session=(\w+)/.exec(url)?.[1]; return id ? `event: partial\ndata: ${JSON.stringify({session: id, text: ''})}\n\n` : '' };
@@ -2461,6 +2522,7 @@ function stand({keeps, fails, fault, older, page, adding, lost, split, drafts, v
     const at = String(url).split('?')[0];
     if (at === '/api/added') return adding === 'wait' ? new Promise(() => {}) : adding ? new Response(adding, {status: 413}) : answer({id: 'i1'});
     if (at === '/api/me') return answer(me);
+    if (/^\/(api|app)\/update$/.test(at)) { const q = JSON.parse(opts.body); (window.words ||= []).push([at, q.id, q.do, q.step].filter(Boolean).join(':')); return update.refuses ? new Response(update.refuses, {status: 409}) : new Response(null, {status: 204}) }
     if (at === '/app/status') return answer(app);
     if (at === '/api/diagnostics') return answer(fleet);
     if (/\/diagnostics$/.test(at)) return answer(report);

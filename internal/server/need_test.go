@@ -485,6 +485,32 @@ func TestWhatTheCoordinatorHeardStaysHeard(t *testing.T) {
 	}
 }
 
+// That also holds after a new start of the server, for exactly that end: an update
+// would otherwise sound for it once more.
+func TestWhatTheCoordinatorHeardStaysHeardAfterARestart(t *testing.T) {
+	m := newManaged(t)
+	kid := m.kid()
+	m.finish(m.man, "I wait")
+	m.takes(kid)
+	m.putAway(m.man, true)
+	m.happen(kid, wire.Event{Kind: wire.Stopped, Text: "an error"})
+	m.heard(1, "it was put away")
+	for range 2 {
+		m.again()
+		m.heard(0)
+		if x := m.now(kid); x != nil {
+			t.Errorf("%+v", x)
+		}
+	}
+	// Nobody hears of what a person asks after that, so only the person knows it.
+	m.write(kid, "try once more")
+	m.end(kid, "another error")
+	m.again()
+	if x := m.now(kid); x == nil || x.Kind != wire.NeedStuck {
+		t.Errorf("another end: %+v", x)
+	}
+}
+
 // One that leads is not ready while it still has to hear how work ended.
 func TestAnEndThatWaitsIsWorkThatIsOut(t *testing.T) {
 	n, pc, boss, kid := ledNet(t, wire.Coordinator)

@@ -144,6 +144,7 @@ type Event struct {
 	Work     *Work    `json:"work,omitempty"`
 	Files    []File   `json:"files,omitempty"` // that a person added to a message
 	Asks     []string `json:"asks,omitempty"`  // of a Stopped for an update: the questions that this does not close
+	Under    []Ending `json:"under,omitempty"` // of a report: what From could not hear itself, so this is for that too
 
 	Decision *Decision `json:"decision,omitempty"`
 
@@ -154,6 +155,12 @@ type Event struct {
 	// them twice does no harm.
 	Src string `json:"src,omitempty"`
 	N   int64  `json:"n,omitempty"`
+}
+
+// Ending is one end of a turn of a session.
+type Ending struct {
+	Session string `json:"session"`
+	Seq     int64  `json:"seq"`
 }
 
 // How long an answer counts, besides once.
