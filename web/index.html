@@ -307,13 +307,12 @@ const seenAt = c => (today(c.seen) ? '' : new Date(c.seen).toLocaleDateString('e
 const notThere = c => 'not reachable' + (c.seen ? ', last seen ' + seenAt(c) : '');
 const howItWas = c => c.seen ? `as it was ${today(c.seen) ? 'at' : 'on'} ${seenAt(c)}` : '';
 const awayNote = c => c.online || !c.id ? '' : el('div', {class: 'awaynote', role: 'note', 'data-k': 'away/' + c.id}, el('b', {}, `${c.name} is not reachable.`), ` You see ${howItWas(c).replace('as', 'how') || 'how it was when it was last there'}. Work that was busy there may go on.`);
-// awayWith gives the computers that are not reachable and have a folder, if no other one has it.
-const awayWith = path => reach(path) ? [] : state.computers.filter(c => !c.online && (c.linked?.some(f => holds(f, path)) || state.sessions.some(s => s.computer === c.id && holds(path, s.folder))));
-const awaySays = (path, then) => { const all = awayWith(path); return all.length ? all.map(c => `${c.name} is ${notThere(c)}.`).join(' ') + ` ${then} when ${all.length > 1 ? 'one of them' : 'it'} is back.` : 'The computer with this folder is not reachable, or the folder is not linked any more.' };
+const awaySays = (id, then) => { const c = computer(id); return c.id && !c.online ? `${c.name} is ${notThere(c)}. ${then} when it is back.` : 'The computer with this folder is not reachable, or the folder is not linked any more.' };
 // Which folders a computer has linked, also while it is not reachable, and which of those
 // are not on its disk. An older server only knows the first, of one that is on.
 const linkedOn = (c, path) => { const l = c.linked || (c.online ? c.folders : null); return !l || l.some(f => holds(f, path)) };
-const ownLink = (c, path) => (c.linked || c.folders).some(f => plain(f) === plain(path));
+const linksOf = c => c.linked || c.folders;
+const ownLink = (c, path) => linksOf(c).some(f => plain(f) === plain(path));
 const missingOn = (c, path) => (c.missing || []).some(f => plain(f) === plain(path));
 // A session whose folder went out of Workmate has no place in the list of folders.
 const astray = s => !linkedOn(computer(s.computer), s.folder);
@@ -396,59 +395,101 @@ const tick = () => document.querySelectorAll('time[data-since]').forEach(goOn);
 // path. A computer tells that when somebody unfolds the folder.
 const disk = new Map, asked = new Set, spot = (c, path) => c.id + '|' + plain(path);
 const join = (path, name) => { const by = path.includes('\\') ? '\\' : '/'; return path.replace(/[\\/]$/, '') + by + name };
-async function look(path, again) {
-  for (const c of state.computers) {
-    const key = spot(c, path);
-    if (!c.online || !c.looks || !rightsOf(c, path) || asked.has(key) && !again) continue;
-    asked.add(key);
-    try { disk.set(key, {on: c.id, path, ...await call('GET', `/api/folders?computer=${encodeURIComponent(c.id)}&folder=${encodeURIComponent(path)}`)}) }
-    catch (e) { disk.set(key, {on: c.id, path, folders: disk.get(key)?.folders || [], problem: e.message}) }
-    drawList();
-  }
+async function look(id, path, again) {
+  const c = computer(id), key = spot(c, path);
+  if (!c.online || !c.looks || !rightsOf(c, path) || asked.has(key) && !again) return;
+  asked.add(key);
+  try { disk.set(key, {on: id, path, ...await call('GET', `/api/folders?computer=${encodeURIComponent(id)}&folder=${encodeURIComponent(path)}`)}) }
+  catch (e) { disk.set(key, {on: id, path, folders: disk.get(key)?.folders || [], problem: e.message}) }
+  drawList();
 }
-// folders puts the sessions under the folder they work in, and a folder under
-// the one it is in. The same path on two computers is one folder. A session's
-// own copy counts as the folder it was made from.
+// ---- Places ----
+// A place has a name, folders and sessions, and can be reached or not. Now each
+// linked computer is one, and a computer that was removed as long as sessions of
+// it are not put away. All that shows folders goes by this list.
+const collator = new Intl.Collator('en', {numeric: true, sensitivity: 'base'}), byName = (a, b) => collator.compare(a, b);
+// onTop is the computer of which this is the Workmate window. A browser has none.
+const onTop = () => APP ? me.id : '';
+function sites() {
+  const known = new Set(state.computers.map(c => c.id)), left = new Set(state.sessions.filter(s => !known.has(s.computer) && inSight(s) && !led(s)).map(s => s.computer));
+  return [...[...state.computers].sort((a, b) => (b.id === onTop()) - (a.id === onTop()) || byName(a.name, b.name) || (a.id < b.id ? -1 : 1)),
+    ...[...left].map(id => ({id, name: 'Computer that was removed', removed: true, online: false, folders: [], accounts: []}))];
+}
+// rootOf is the work folder of a computer. Only one that can be reached tells it,
+// so this device remembers it. If it is not known, one folder around all others is it.
+const roots = load('roots', {});
+function rootOf(c) {
+  const links = linksOf(c);
+  if (c.online && c.rights) { const now = c.rights.find(f => f.root)?.path || ''; if ((roots[c.id] ?? '') !== now) { roots[c.id] = now; keep('roots', roots) } return now }
+  if (c.id in roots) return links.some(f => plain(f) === plain(roots[c.id])) ? roots[c.id] : '';
+  const outer = links.filter(f => !links.some(x => plain(x) !== plain(f) && holds(x, f))); return outer.length === 1 ? outer[0] : '';
+}
+// aroundOf is the folder around a folder, by its name alone.
+const aroundOf = path => { const up = path.replace(/[\\/]+$/, '').replace(/[^\\/]+$/, ''); return up.replace(/(.)[\\/]+$/, '$1') };
+// folders puts the sessions of each place under the folder they work in, and a
+// folder under the one around it, up to the outermost linked one. So each part of
+// a path is a folder that opens. A session's own copy counts as the folder it was
+// made from. The same path on two computers is two folders.
 function folders() {
-  const all = new Map;
-  const meet = path => {
-    const key = plain(path);
-    if (!all.has(key)) all.set(key, {key, path, name: path, sessions: [], kids: []});
-    return all.get(key);
+  const out = sites().map(c => ({c, all: new Map, tops: []})), by = new Map(out.map(x => [x.c.id, x]));
+  const meet = (x, path) => {
+    const id = plain(path); if (x.all.has(id)) return x.all.get(id);
+    const f = {c: x.c, key: spot(x.c, path), path, name: base(path), sessions: [], kids: [], up: null, lead: null}, up = aroundOf(path); x.all.set(id, f);
+    if (up && linksOf(x.c).some(p => holds(p, up))) f.up = meet(x, up);
+    (f.up ? f.up.kids : x.tops).push(f);
+    return f;
   };
-  for (const c of state.computers) c.folders.forEach(p => { const f = meet(p); if (rightsOf(c, p)?.root) f.root = true });
-  // A thread is with the session that leads it, not in this list as well, and what is archived is in none.
-  for (const s of state.sessions) if (!led(s) && inSight(s)) meet(s.folder).sessions.push(s);
-  for (const d of disk.values()) if (all.has(plain(d.path)) || rightsOf(computer(d.on), d.path)) {
-    const f = meet(d.path); f.known = true; f.repo = d.repo; f.problem = d.problem;
-    for (const x of d.folders) if (!missingOn(computer(d.on), join(d.path, x.name))) meet(join(d.path, x.name));
+  for (const x of out) {
+    for (const p of linksOf(x.c)) meet(x, p).linked = true;
+    const root = rootOf(x.c); if (root) meet(x, root).root = true;
+  }
+  for (const d of disk.values()) {
+    const x = by.get(d.on); if (!x || !linksOf(x.c).some(p => holds(p, d.path))) continue;
+    const f = meet(x, d.path); f.known = true; f.repo = d.repo; f.problem = d.problem;
+    for (const e of d.folders) if (!missingOn(x.c, join(d.path, e.name))) meet(x, join(d.path, e.name)).told = true;
+  }
+  for (const s of state.sessions) {
+    const x = by.get(s.computer); if (!x || !inSight(s)) continue;
+    // A thread is with the session that leads it, not in this list as well, and what is archived is in none.
+    if (!led(s)) meet(x, s.folder).sessions.push(s);
+    if (s.role === 'coordinator') { const f = meet(x, s.folder); if (!f.lead || f.lead.updated < s.updated) f.lead = s }
   }
   // The work folder first, whatever its name.
-  const list = [...all.values()].sort((a, b) => !!b.root - !!a.root || (a.key < b.key ? -1 : 1)), top = [];
-  for (const f of list) {
-    const up = list.filter(x => x !== f && holds(x.key, f.key)).sort((a, b) => b.key.length - a.key.length)[0];
-    if (up) f.name = f.path.slice(up.key.length).replace(/^[\\/]+/, '');
-    else if (f.root) f.name = base(f.path);
-    (up ? up.kids : top).push(f);
-  }
-  return top;
+  const order = list => list.sort((a, b) => !!b.root - !!a.root || byName(a.name, b.name) || (a.key < b.key ? -1 : 1));
+  for (const x of out) { order(x.tops); for (const f of x.all.values()) order(f.kids) }
+  return out;
+}
+const nodeAt = (all, id, path) => all.find(x => x.c.id === id)?.all.get(plain(path)) || null;
+// ---- Addresses ----
+// The page of a folder is l/, the computer and its path, and that of a computer l/
+// and the computer. So go new/, c/ and f/. An older address has no computer.
+const spotAt = (kind, id, path) => `${kind}/${encodeURIComponent(id)}` + (path ? '/' + encodeURIComponent(path) : ''), inFolder = (id, path) => spotAt('l', id, path);
+function whereIn(v) {
+  try {
+    const [, one = '', two = ''] = (v || '').split('/').map(decodeURIComponent);
+    return /^([a-z]:|[\\/])/i.test(one) ? {id: '', path: one, old: true} : {id: one, path: two};
+  } catch { return {id: '', path: ''} }
+}
+// settle gives an older address the first computer that has the folder, or else had a session in it.
+function settle(v) {
+  const x = /^(l|new|c|f)\/./.test(v || '') && whereIn(v); if (!x?.old) return v;
+  const all = sites(), c = all.find(c => linksOf(c).some(f => holds(f, x.path))) || all.find(c => state.sessions.some(s => s.computer === c.id && plain(s.folder) === plain(x.path)));
+  return c ? spotAt(v.split('/')[0], c.id, x.path) : v;
 }
 // notFound says that a folder is not on the disk of a computer, with a way out.
 // Workmate never does that by itself: a disk can be away for a while.
-function notFound(path) {
-  return state.computers.filter(c => c.online && missingOn(c, path)).map(c => {
-    const f = rightsOf(c, path), own = ownLink(c, path), root = own && f?.root, here = APP && c.id === me.id, key = `gone/${c.id}/${own}/${plain(path)}`;
-    const left = () => state.sessions.filter(s => s.computer === c.id && holds(path, s.folder) && !s.archived);
-    const out = el('button', {class: 'b', 'data-k': 'do-' + key, onclick: () => confirm(own ? `Unlink ${path}? Its sessions are archived. They stand in Settings, under Archived sessions.` : `Archive the sessions of ${path}? They stand in Settings, under Archived sessions.`) && attempt(async () => {
-      const q = {folder: path, what: 'link', to: 'no'};
-      if (own) await (here ? call('POST', '/app/folder/change', q) : call('POST', '/api/folders', {computer: c.id, ...q}));
-      // Under another linked folder they would stay in the list.
-      const now = computer(c.id);
-      if ((now.linked || now.folders).some(x => plain(x) !== plain(path) && holds(x, path))) for (const s of left()) await call('POST', `/api/sessions/${s.id}/archive`, {ok: true});
-      if (here) await askApp();
-    }, out)}, own ? 'Unlink' : 'Archive its sessions');
-    return el('div', {class: 'none sm', 'data-k': key}, el('p', {class: 'bad'}, `Not found on ${c.name}. If its disk is not connected, connect it.`), !root && (own ? here || me.mayApprove : left().length) ? el('div', {class: 'ops'}, out) : '');
-  });
+function notFound(id, path) {
+  const c = computer(id); if (!c.online || !missingOn(c, path)) return [];
+  const f = rightsOf(c, path), own = ownLink(c, path), root = own && f?.root, here = APP && c.id === me.id, key = `gone/${c.id}/${own}/${plain(path)}`;
+  const left = () => state.sessions.filter(s => s.computer === c.id && holds(path, s.folder) && !s.archived);
+  const out = el('button', {class: 'b', 'data-k': 'do-' + key, onclick: () => confirm(own ? `Unlink ${path}? Its sessions are archived. They stand in Settings, under Archived sessions.` : `Archive the sessions of ${path}? They stand in Settings, under Archived sessions.`) && attempt(async () => {
+    const q = {folder: path, what: 'link', to: 'no'};
+    if (own) await (here ? call('POST', '/app/folder/change', q) : call('POST', '/api/folders', {computer: c.id, ...q}));
+    // Under another linked folder they would stay in the list.
+    if (linksOf(computer(c.id)).some(x => plain(x) !== plain(path) && holds(x, path))) for (const s of left()) await call('POST', `/api/sessions/${s.id}/archive`, {ok: true});
+    if (here) await askApp();
+  }, out)}, own ? 'Unlink' : 'Archive its sessions');
+  return [el('div', {class: 'none sm', 'data-k': key}, el('p', {class: 'bad'}, `Not found on ${c.name}. If its disk is not connected, connect it.`), !root && (own ? here || me.mayApprove : left().length) ? el('div', {class: 'ops'}, out) : '')];
 }
 // standing is the state of a session, or who has to do something about its pull requests.
 const standing = s => { const g = s.state === 'idle' && group(s); return g === 'human' ? el('span', {class: 'st mine'}, 'waiting for you') : g === 'ci' ? el('span', {class: 'st off'}, 'waiting for CI') : status(s) };
@@ -521,13 +562,12 @@ $('spinec').onclick = () => turn('c');
 // A subagent has its address in that of its session: s/<session>/<subagent>.
 const idIn = v => v.slice(2).split('/')[0], subAt = (id, sub) => `s/${id}/${encodeURIComponent(sub)}`, isIn = id => !!view?.startsWith('s/') && idIn(view) === id;
 const subIn = v => { try { return decodeURIComponent(v.slice(2).split('/')[1] || '') } catch { return '' } };
-const inFolder = path => 'l/' + encodeURIComponent(path), folderOf = v => { try { return decodeURIComponent(v.slice(2)) } catch { return '' } };
 // choose opens something in the second sidebar and leaves the conversation alone.
 // A click unfolds that sidebar, also if a person folded it; an address does not.
 function choose(to, click = true) {
-  if (to.startsWith('l/')) look(folderOf(to), true);
+  if (to.startsWith('l/')) { const {id, path} = whereIn(to); look(id, path, true) }
   if (PHONE.matches) return go(to);
-  at = to; byHand = true; keep('at', at);
+  at = to; byHand = true; keep('at', at); if (click) given = '';
   if (click && !bars.b) { bars.b = true; keep('bars', bars) }
   pulled = true; drawList(); drawHead();
 }
@@ -536,7 +576,7 @@ try { localStorage.removeItem('recent') } catch {} // an older page kept there w
 function arrive() {
   held = [];
   if (!SUBS.test(view) && view) pulled = false;
-  if (SUBS.test(view)) { at = view; byHand = true; keep('at', at); if (at.startsWith('l/')) look(folderOf(at)) }
+  if (SUBS.test(view)) { at = view; byHand = true; keep('at', at); if (at.startsWith('l/')) { const {id, path} = whereIn(at); look(id, path) } }
   else if (view.startsWith('s/')) byHand = false;
   else if (view.startsWith('c/')) { at = 'l/' + view.slice(2); byHand = true }
 }
@@ -577,17 +617,17 @@ const asksYou = n => n ? el('span', {class: 'st asking', 'aria-label': n + ' wai
 const withThreads = list => list.flatMap(s => ROLES[s.role] ? [s, ...withThreads(threadsOf(s).filter(led))] : [s]);
 // needing is how many of these wait for a person, with the threads of who leads.
 const needing = list => list.reduce((n, s) => n + waits(s) + (ROLES[s.role] ? tally(s).you : 0), 0);
-const missing = f => state.computers.some(c => c.online && missingOn(c, f.path));
+const missing = f => f.c.online && missingOn(f.c, f.path);
 // shelf puts the places with sessions under the folders around them; deep says
 // how far down. A repository and a folder with a coordinator are one place with
 // all that is in them; a coordinator deeper down has its own.
-function shelf(tops = folders()) {
+function shelf(sites = folders()) {
   const one = (f, held, lead) => ({f, held, lead, deep: 0, all: held.flatMap(h => h.sessions)});
   const walk = f => {
-    const lead = coordinatorOf(f.path);
+    const lead = f.lead;
     if (lead || f.repo && !f.root && inside(f).length) {
       const held = [], apart = [];
-      (function dig(k) { if (k !== f && coordinatorOf(k.path)) apart.push(...walk(k).rows); else { held.push(k); k.kids.forEach(dig) } })(f);
+      (function dig(k) { if (k !== f && k.lead) apart.push(...walk(k).rows); else { held.push(k); k.kids.forEach(dig) } })(f);
       return {rows: [one(f, held, lead), ...apart], tree: [], bare: []};
     }
     const kids = f.kids.map(walk), rows = kids.flatMap(k => k.rows), tree = kids.flatMap(k => k.tree), bare = kids.flatMap(k => k.bare), under = [...rows, ...tree], own = f.sessions.length || missing(f);
@@ -598,20 +638,25 @@ function shelf(tops = folders()) {
     for (const e of under) e.deep++;
     return {rows: [], tree: [one(f, [f]), ...under], bare};
   };
-  const all = tops.map(walk), rows = all.flatMap(w => w.rows), tree = all.flatMap(w => w.tree);
-  return {tops, groups: [{rows: tree}, {name: tree.length && rows.length ? 'Linked by itself' : '', rows}], bare: all.flatMap(w => w.bare)};
+  const out = {sites, groups: [], bare: []};
+  for (const {c, tops} of sites) {
+    const all = tops.map(walk), rows = all.flatMap(w => w.rows), tree = all.flatMap(w => w.tree);
+    if (rows.length || tree.length) out.groups.push({key: c.id, name: sites.length > 1 ? c.name : '', rows: tree}, {key: 'self/' + c.id, name: tree.length && rows.length ? 'Linked by itself' : '', rows});
+    out.bare.push(...all.flatMap(w => w.bare));
+  }
+  return out;
 }
 const spots = s => s.groups.flatMap(g => g.rows);
-const nodeAt = (list, path) => { for (const f of list) { if (plain(f.path) === plain(path)) return f; if (holds(f.path, path)) { const k = nodeAt(f.kids, path); if (k) return k } } return null };
 // homeOf is where a session stands in the second sidebar. One without a place gives nothing.
 function homeOf(s, all) {
   s = topOf(s);
-  if (inSight(s)) { const e = spots(all).find(e => e.all.includes(s)); return inFolder(e ? e.f.path : s.folder) }
+  if (inSight(s)) { const e = spots(all).find(e => e.all.includes(s)); return inFolder(s.computer, e ? e.f.path : s.folder) }
   // One that is archived has no row, but the folder that it worked in shows, if that is in the list.
-  const f = !astray(s) && nodeAt(all.tops, s.folder), e = f && spots(all).find(e => e.held.includes(f));
-  return f ? inFolder(e ? e.f.path : f.path) : '';
+  const f = !astray(s) && nodeAt(all.sites, s.computer, s.folder), e = f && spots(all).find(e => e.held.includes(f));
+  return f ? inFolder(s.computer, e ? e.f.path : f.path) : '';
 }
-const reach = path => state.computers.some(c => c.online && rightsOf(c, path));
+const reach = (id, path) => { const c = computer(id); return c.online && !!rightsOf(c, path) };
+let given = ''; // an address of a folder that a person opened: it says so if that is not there
 function drawList() {
   // A device that waits sees that, and nothing it cannot use yet.
   $('new').disabled = $('set').disabled = !!me.waiting;
@@ -623,17 +668,18 @@ function drawList() {
   state.sessions.sort((a, b) => rank(a) - rank(b) || b.updated - a.updated);
   const all = shelf(), open = view?.startsWith('s/') && state.sessions.find(s => s.id === idIn(view)), had = document.activeElement?.closest('#side, #sub, #threads');
   // The computer tells what is in a folder, one level at a time.
-  for (const f of all.tops) if (f.root) look(f.path);
-  for (const e of spots(all)) look(e.f.path);
+  for (const {tops} of all.sites) for (const f of tops) if (f.root) look(f.c.id, f.path);
+  for (const e of spots(all)) look(e.f.c.id, e.f.path);
+  const now = settle(at); if (now !== at) { at = now; keep('at', at) }
   // A folder that no computer told about yet is not gone: ask what is around it.
-  const maybe = path => { const up = path.replace(/[\\/][^\\/]+$/, ''); if (!reach(path) || [...disk.values()].some(d => plain(d.path) === plain(up))) return false; look(up); return true };
-  const there = v => v === 'folders' ? all.bare.length : v?.startsWith('l/') && (nodeAt(all.tops, folderOf(v)) || maybe(folderOf(v)));
+  const maybe = (id, path) => { const up = aroundOf(path); if (!reach(id, path) || disk.has(spot(computer(id), up))) return false; look(id, up); return true };
+  const there = v => { if (v === 'folders') return all.bare.length; if (!v?.startsWith('l/')) return false; const {id, path} = whereIn(v); return nodeAt(all.sites, id, path) || maybe(id, path) };
   if (open && !byHand) {
-    const home = homeOf(open, all), s = topOf(open); if (home) at = home; else if (!astray(s)) maybe(s.folder);
+    const home = homeOf(open, all), s = topOf(open); if (home) at = home; else if (!astray(s)) maybe(s.computer, s.folder);
   }
   // What is not there any more gives way to the folder of the first session: one that
   // asks something, or else the newest. Without sessions that is the work folder.
-  if (!there(at) && !SUBS.test(view)) { const s = open && inSight(open) ? open : state.sessions.find(inSight); at = s ? homeOf(s, all) : all.tops[0] ? inFolder(all.tops[0].path) : '' }
+  if (!there(at) && !SUBS.test(view) && !(at && at === given)) { const s = open && inSight(open) ? open : state.sessions.find(inSight); const f = all.sites.flatMap(x => x.tops)[0]; at = s ? homeOf(s, all) : f ? inFolder(f.c.id, f.path) : '' }
   if (open && !byHand) keep('at', at);
   const lead = leadAt(), what = inSub(all);
   seat.b = !!at || SUBS.test(view); seat.c = !!lead; seat.bare = what.bare;
@@ -650,17 +696,17 @@ function drawList() {
   refocus(had);
 }
 const has = (e, s) => !!s && (e.all.includes(topOf(s)) || !!e.lead && topOf(s) === e.lead);
-const isAt = f => at.startsWith('l/') && plain(folderOf(at)) === plain(f.path);
-const openPlace = path => { const lead = coordinatorOf(path); lead ? go('s/' + lead.id) : choose(inFolder(path)) };
+const isAt = f => { const x = at.startsWith('l/') && whereIn(at); return !!x && x.id === f.c.id && plain(x.path) === plain(f.path) };
+const openPlace = ({c, path}) => { const lead = coordinatorOf(c.id, path); lead ? go('s/' + lead.id) : choose(inFolder(c.id, path)) };
 function folderRows(all, joining, open) {
   const out = [];
   if (joining.length) out.push(el('button', {class: 'row', 'data-k': 'joining', onclick: () => go('settings')}, el('b', {}, joining.length === 1 ? 'A device wants to join' : joining.length + ' devices want to join'), el('span', {class: 'st asking'}, 'asks you'), el('small', {}, joining.map(d => d.name).join(', '))));
   if (!state.sessions.some(inSight)) out.push(el('div', {class: 'none', 'data-k': 'none'}, el('b', {}, state.sessions.length ? 'No open sessions' : 'No sessions yet'), el('p', {class: 'dim sm'}, 'Start one with the button below')));
   for (const g of all.groups) {
-    if (g.name) out.push(el('p', {class: 'cap', 'data-k': 'group/'}, el('span', {}, g.name)));
+    if (g.name) out.push(el('p', {class: 'cap', 'data-k': 'group/' + g.key}, el('span', {}, g.name)));
     for (const e of g.rows) {
       const n = needing(e.all), mine = e.lead && tally(e.lead);
-      out.push(el('button', {class: 'row fo' + (e.lead ? ' lead' : '') + (has(e, open) ? ' in' : '') + (e.deep ? ' d' + Math.min(e.deep, 3) : ''), 'data-k': 'folder/' + e.f.key, title: e.f.path, 'aria-current': String(isAt(e.f)), onclick: () => openPlace(e.f.path)},
+      out.push(el('button', {class: 'row fo' + (e.lead ? ' lead' : '') + (has(e, open) ? ' in' : '') + (e.deep ? ' d' + Math.min(e.deep, 3) : ''), 'data-k': 'folder/' + e.f.key, title: e.f.path, 'aria-current': String(isAt(e.f)), onclick: () => openPlace(e.f)},
         el('b', {}, e.lead ? el('span', {class: 'chat on', role: 'img', 'aria-label': 'Coordinator of'}) : '', base(e.f.path)),
         el('span', {}, missing(e.f) ? el('span', {class: 'bad sm'}, 'not found') : '', asksYou(n), e.lead ? '' : el('span', {class: 'dim sm', title: 'Sessions'}, String(e.all.length))),
         mine ? el('small', {}, many(mine.all, 'thread') + (mine.busy ? `, ${mine.busy} at work` : '')) : ''));
@@ -673,28 +719,28 @@ function folderRows(all, joining, open) {
 function folderMarks(all, open) {
   const letters = name => { const w = name.split(/[^\p{L}\p{N}]+/u).filter(Boolean); return (w.length > 1 ? w[0][0] + w[1][0] : name.slice(0, 2)).toUpperCase() };
   const mark = (key, text, title, n, cls, now, onclick) => el('button', {class: 'mk' + cls, 'data-k': key, title, 'aria-label': title + (n ? `, ${n} waiting for human` : ''), 'aria-current': String(now && isOpen('b')), onclick}, text, n ? el('span', {class: 'st asking'}, String(n)) : '');
-  return [...spots(all).map(e => mark('folder/' + e.f.key, letters(base(e.f.path)), (e.lead ? 'Coordinator of ' : '') + base(e.f.path), needing(e.all), (e.lead ? ' lead' : '') + (has(e, open) ? ' in' : ''), isAt(e.f), () => openPlace(e.f.path))),
+  return [...spots(all).map(e => mark('folder/' + e.f.key, letters(base(e.f.path)), (e.lead ? 'Coordinator of ' : '') + base(e.f.path), needing(e.all), (e.lead ? ' lead' : '') + (has(e, open) ? ' in' : ''), isAt(e.f), () => openPlace(e.f))),
     all.bare.length ? mark('folders', '…', 'Folders without sessions', 0, '', at === 'folders', () => choose('folders')) : ''];
 }
 const ORDER = Object.fromEntries(GROUPS.map(([key], i) => [key, i])), byNeed = list => [...list].sort((a, b) => ORDER[group(a)] - ORDER[group(b)] || b.updated - a.updated);
 // inSub is what the second sidebar shows: what waits for a human comes first. A
 // coordinator is not in it, nor its threads: those stand on the right.
 function inSub(all) {
-  const path = at.startsWith('l/') ? folderOf(at) : '', f = path && nodeAt(all.tops, path), e = f && spots(all).find(e => e.f === f), lead = f && coordinatorOf(f.path);
+  const {id = '', path = ''} = at.startsWith('l/') ? whereIn(at) : {}, f = path && nodeAt(all.sites, id, path), e = f && spots(all).find(e => e.f === f), lead = f && f.lead;
   const more = state.computers.length > 1, row = (s, ...says) => leadRow(s, says, more && computer(s.computer).name);
   const out = [];
   const cap = (key, text) => el('h3', {class: 'cap', 'data-k': 'cap/' + key}, el('span', {}, text));
-  const folderRow = k => { const n = needing(inside(k)); return el('button', {class: 'row fo', 'data-k': 'in/' + k.key, title: k.path, onclick: () => openPlace(k.path)}, el('b', {}, k.name), el('span', {}, missing(k) ? el('span', {class: 'bad sm'}, 'not found') : '', asksYou(n), el('span', {class: 'dim', 'aria-hidden': 'true'}, '›'))) };
+  const folderRow = k => { const n = needing(inside(k)); return el('button', {class: 'row fo', 'data-k': 'in/' + k.key, title: k.path, onclick: () => openPlace(k)}, el('b', {}, k.name), el('span', {}, missing(k) ? el('span', {class: 'bad sm'}, 'not found') : '', asksYou(n), el('span', {class: 'dim', 'aria-hidden': 'true'}, '›'))) };
   let title = 'Sessions', says = '', list = [], bare = false;
   if (at === 'folders') { title = 'Folders without sessions'; out.push(...all.bare.map(folderRow)) }
   else if (f) {
     title = base(f.path);
-    const up = all.tops.flatMap(function find(t) { return t.kids.includes(f) ? [t] : t.kids.flatMap(find) })[0], here = reach(f.path);
+    const up = f.up, here = reach(id, f.path);
     says = up ? 'in ' + base(up.path) : '';
-    if (here) out.push(el('div', {class: 'act', 'data-k': 'act/' + f.key}, el('button', {class: 'm', 'data-k': 'plus', 'aria-label': 'New session in ' + title, onclick: () => anew('new/' + encodeURIComponent(f.path))}, '+ New session'),
-      el('button', {class: 'i', 'data-k': 'lead', 'aria-label': 'Coordinator of ' + title, title: lead ? 'Open the coordinator' : 'Start a coordinator', onclick: () => { const lead = coordinatorOf(f.path); go(lead ? 's/' + lead.id : 'c/' + encodeURIComponent(f.path)) }}, el('span', {class: lead ? 'chat on' : 'chat'})),
-      el('button', {class: 'i', 'data-k': 'gear', 'aria-label': 'Settings of ' + title, title: 'Rules and settings', onclick: () => go('f/' + encodeURIComponent(f.path))}, '⚙\uFE0E')));
-    const gone = notFound(f.path), held = e ? e.held : [f]; out.push(...awayWith(f.path).map(awayNote), ...gone);
+    if (here) out.push(el('div', {class: 'act', 'data-k': 'act/' + f.key}, el('button', {class: 'm', 'data-k': 'plus', 'aria-label': 'New session in ' + title, onclick: () => anew(spotAt('new', id, f.path))}, '+ New session'),
+      el('button', {class: 'i', 'data-k': 'lead', 'aria-label': 'Coordinator of ' + title, title: lead ? 'Open the coordinator' : 'Start a coordinator', onclick: () => { const lead = coordinatorOf(id, f.path); go(lead ? 's/' + lead.id : spotAt('c', id, f.path)) }}, el('span', {class: lead ? 'chat on' : 'chat'})),
+      el('button', {class: 'i', 'data-k': 'gear', 'aria-label': 'Settings of ' + title, title: 'Rules and settings', onclick: () => go(spotAt('f', id, f.path))}, '⚙\uFE0E')));
+    const gone = notFound(id, f.path), held = e ? e.held : [f]; out.push(awayNote(f.c), ...gone);
     list = held.flatMap(h => h.sessions).filter(s => s !== lead);
     // What waits goes first, wherever it is. For the rest a folder deeper in the same place is a heading.
     out.push(...byNeed(list.filter(waits)).map(s => row(s, plain(s.folder) === plain(f.path) ? '' : base(s.folder))));
@@ -706,9 +752,8 @@ function inSub(all) {
     if (kids.length) out.push(cap('kids', 'Folders in it'), ...kids.map(folderRow));
     if (!gone.length) out.push(f.problem ? el('p', {class: 'none bad sm', 'data-k': 'problem'}, f.problem) : list.length || kids.length ? '' : el('p', {class: 'none dim sm', 'data-k': 'empty'}, here && !f.known ? 'Looking…' : here && lead ? 'No other sessions here' : 'No sessions here'));
     if (up) out.push(cap('up', 'The folder around it'), folderRow({...up, name: base(up.path)}));
-  } else if (path && reach(path)) { title = base(path); out.push(el('p', {class: 'none dim sm', 'data-k': 'empty'}, 'Looking…')) }
-  else if (path && awayWith(path).length) { title = base(path); out.push(...awayWith(path).map(awayNote), el('p', {class: 'none dim sm', 'data-k': 'empty'}, 'No sessions here')) }
-  else if (SUBS.test(view)) out.push(el('p', {class: 'none dim sm', 'data-k': 'empty'}, 'This is not in the list any more.'));
+  } else if (path && reach(id, path)) { title = base(path); out.push(el('p', {class: 'none dim sm', 'data-k': 'empty'}, 'Looking…')) }
+  else if (at) out.push(el('p', {class: 'none dim sm', 'data-k': 'empty'}, loaded || state.computers.length ? 'This is not in the list any more.' : 'Loading…'));
   return {f, lead, title, says, list, out, bare};
 }
 function drawSub({f, lead, title, says, list, out}, open) {
@@ -758,7 +803,7 @@ function leadRow(s, says, ...after) {
   return d;
 }
 // A folder has one coordinator: the one that is not put away.
-const coordinatorOf = path => state.sessions.filter(s => s.role === 'coordinator' && plain(s.folder) === plain(path) && group(s) !== 'archived').sort((a, b) => b.updated - a.updated)[0];
+const coordinatorOf = (id, path) => state.sessions.filter(s => s.role === 'coordinator' && s.computer === id && plain(s.folder) === plain(path) && group(s) !== 'archived').sort((a, b) => b.updated - a.updated)[0];
 const waits = s => group(s) === 'human';
 const inSight = s => group(s) !== 'archived';
 // leadAt is the one of which the threads show: the open session, or what leads it.
@@ -983,7 +1028,7 @@ function leadTabs(s) {
   const n = tally(lead).you, busy = working(lead), tab = (key, on, to, ...kids) => el('button', {'data-k': key, 'aria-current': String(on), onclick: () => go(to)}, ...kids);
   return el('nav', {class: 'tabs', 'data-k': 'tabs/' + lead.id, 'aria-label': 'Conversation and who works'}, tab('tab', view === 's/' + lead.id, 's/' + lead.id, lead.role[0].toUpperCase() + lead.role.slice(1)),
     tab('tabt', view.startsWith('t/'), 't/' + lead.id, busy ? `Who works ${busy}` : 'Who works', n ? el('span', {class: 'st asking', 'aria-label': n + ' waiting for human'}, String(n)) : ''),
-    lead === coordinatorOf(lead.folder) ? tab('tabf', SUBS.test(view), inFolder(lead.folder), 'Folder') : '');
+    lead === coordinatorOf(lead.computer, lead.folder) ? tab('tabf', SUBS.test(view), inFolder(lead.computer, lead.folder), 'Folder') : '');
 }
 // ---- Back to who started it ----
 // Above a session that another one started is the way back to that one, and above
@@ -1356,7 +1401,7 @@ function step(e) {
     // given at the computer itself.
     const later = () => {
       const list = e.kinds || [], s = state.sessions.find(s => s.id === ses.id) || {}, f = APP && app && rightsOf({rights: app.folders}, s.folder || ''), any = openEnded(list), land = about(list, 'land').join(' and '), free = s.place !== 'sandbox' && about(list, 'run').length, ruled = about(list, 'folder').length;
-      const calm = f && !e.computer && !isAuto(f, s.account) ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => go('f/' + encodeURIComponent(f.path))}, 'Fewer questions: auto mode')) : '';
+      const calm = f && !e.computer && !isAuto(f, s.account) ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => go(spotAt('f', me.id, f.path))}, 'Fewer questions: auto mode')) : '';
       if (!list.length) return /^(Bash|PowerShell|Monitor|Command)$/.test(e.tool) && !e.computer ? el('div', {class: 'later'}, el('p', {class: 'sm'}, e.why?.includes('release to production') ? 'A release is approved each time.' : 'This can only be approved once, because Workmate cannot tell for sure what it does.'), calm) : '';
       return el('div', {class: 'later'}, el('p', {}, 'Or do not ask again for this:'), el('ul', {}, ...sayKinds(list).map(t => el('li', {}, t))),
         land ? el('p', {}, `Does a merge in ${land} go live by itself? Then approve it once each time. If not, choose Always and it never asks here again. That counts for every account on this computer.`) : '',
@@ -2202,10 +2247,8 @@ function chosen(s) { const a = accountOf(s); return a && [a.models?.find(m => m.
 // ---- New session ----
 // places lists every folder that is known, on each computer that has it.
 function places(want) {
-  const flat = list => list.flatMap(f => [f, ...flat(f.kids)]), all = flat(folders());
-  const list = state.computers.flatMap(c => all.filter(x => c.rights?.length ? rightsOf(c, x.path) : c.folders.includes(x.path)).map(x => ({c, f: x.path})));
-  const c = want && !list.some(p => p.f === want) && state.computers.find(c => rightsOf(c, want)); // not looked at yet
-  if (c) list.push({c, f: want});
+  const list = folders().flatMap(({c, all}) => { const flat = f => [f, ...f.kids.flatMap(flat)]; return [...all.values()].filter(f => !f.up).sort((a, b) => !!b.root - !!a.root || byName(a.name, b.name)).flatMap(flat).filter(f => c.rights?.length ? rightsOf(c, f.path) : c.folders.includes(f.path)).map(f => ({c, f: f.path})) });
+  if (want?.path && !list.some(p => p.c.id === want.id && p.f === want.path) && rightsOf(computer(want.id), want.path)) list.push({c: computer(want.id), f: want.path}); // not looked at yet
   const several = new Set(list.map(p => p.c.id)).size > 1;
   for (const p of list) {
     const top = p.c.folders.filter(x => holds(x, p.f)).sort((a, b) => a.length - b.length)[0] || p.f;
@@ -2250,7 +2293,7 @@ function spotOf(c, path, account) {
     const r = rule(want) || want === 'sandbox' && f, text = r ? `${whose(r).replace(/^t/, 'T')} has a rule of its own: ${want === 'direct' ? 'only in the sandbox' : 'not in the sandbox'}. ` : `On ${here ? 'this' : 'that'} computer agents only work in the sandbox. That is chosen in Settings${here ? '' : ', on that computer'}. `;
     return {place: '', no, other: f[other] && other, lines: [], bar: want === 'direct' ? 'Working directly on the computer is not allowed here.' : 'The sandbox is not allowed here.',
       why: starts + text + `Workmate does not choose for you: ${want === 'direct' ? 'use the sandbox' : 'work directly on the computer'} for this session, or ${r ? 'take another folder' : 'change that setting'}.`,
-      open: here && (r ? ['Open the rules', () => { go('f/' + encodeURIComponent(r.path)); [...document.querySelectorAll('.pg h1')].find(h => h.textContent.startsWith('Rules'))?.scrollIntoView() }] : ['Open Settings', () => go('settings')])};
+      open: here && (r ? ['Open the rules', () => { go(spotAt('f', me.id, r.path)); [...document.querySelectorAll('.pg h1')].find(h => h.textContent.startsWith('Rules'))?.scrollIntoView() }] : ['Open Settings', () => go('settings')])};
   }
   const pool = accounts(allowedIn(c, path)).filter(a => account.startsWith('auto:') ? a.kind === account.slice(5) : a.id === account);
   return {place: want, no, lines: want === 'direct' ? [vpn && line('Not through the VPN: that only works in the sandbox.', 'sm')] : [
@@ -2292,12 +2335,12 @@ function spotBox(at, account, changed) {
   return box;
 }
 function openNew() {
-  const want = decodeURIComponent(view.split('/')[1] || ''), list = places(want);
+  const want = whereIn(view), list = places(want);
   const text = el('textarea', {placeholder: 'What should be done?', 'aria-label': 'Message'});
   text.value = load('draft/new', ''); text.oninput = () => { keep('draft/new', text.value); hints.look() };
   const hints = suggest(text, () => skillsIn(place()?.c, place()?.f));
   const where = el('select', {'aria-label': 'Folder'}, ...list.map((p, i) => el('option', {value: String(i)}, p.name)));
-  where.value = String(Math.max(0, [list.findIndex(p => p.c.id === fresh.c && p.f === fresh.f), list.findIndex(p => p.f === want)].find(i => i >= 0) ?? 0));
+  where.value = String(Math.max(0, [list.findIndex(p => p.c.id === fresh.c && p.f === fresh.f), list.findIndex(p => p.c.id === want.id && p.f === want.path)].find(i => i >= 0) ?? 0));
   const known = el('div', {}), last = load('pick', {});
   const hint = el('div', {class: 'dim sm'});
   const place = () => list[where.value], here = () => { const p = place(); return p ? allowedIn(p.c, p.f) : {} };
@@ -2317,7 +2360,7 @@ function openNew() {
     const {path} = await call('POST', '/api/folders/new', {computer: c.id, folder: f, name: called});
     if (kind) await askApp();
     if (kind === 'github') { creating = null; choosing = {path, text: '', list: await call('GET', '/app/repos').catch(() => [])} }
-    await look(f, true); go((kind ? 'f/' : 'new/') + encodeURIComponent(path), true);
+    await look(c.id, f, true); go(spotAt(kind ? 'f' : 'new', c.id, path), true);
     if (kind === 'create') startCreate(path);
     if (kind) document.querySelector('.repos,.step.gh')?.scrollIntoView({block: 'center'});
   }, make) : name.focus()}, 'Make');
@@ -2367,13 +2410,13 @@ function openNew() {
 // on Claude unless you choose another model, always with the same effort.
 const STEADY = 'medium';
 function openLead() {
-  const path = decodeURIComponent(view.slice(2)), there = coordinatorOf(path), draft = 'draft/' + view;
+  const {id, path} = whereIn(view), there = coordinatorOf(id, path), draft = 'draft/' + view, older = 'draft/c/' + encodeURIComponent(path); // from before a folder went by its computer
   if (there) return go('s/' + there.id, true);
-  const all = state.computers.filter(c => c.online && rightsOf(c, path)), name = base(path), head = [el('div', {class: 'head'}, back(), el('h2', {}, 'Coordinator of ' + name))];
-  if (!all.length) return $('main').replaceChildren(...head, el('div', {class: 'pg'}, el('p', {}, awaySays(path, 'A coordinator can begin'))));
+  const all = reach(id, path) ? sites().filter(c => reach(c.id, path)) : [], name = base(path), head = [el('div', {class: 'head'}, back(), el('h2', {}, 'Coordinator of ' + name))];
+  if (!all.length) return $('main').replaceChildren(...head, el('div', {class: 'pg'}, el('p', {}, awaySays(id, 'A coordinator can begin'))));
   const on = el('select', {'aria-label': 'Computer'}, ...all.map(c => el('option', {value: c.id}, c.name)));
   const here = () => allowedIn(computer(on.value), path);
-  if (fresh.f === path && all.some(c => c.id === fresh.c)) on.value = fresh.c;
+  on.value = fresh.f === path && all.some(c => c.id === fresh.c) ? fresh.c : id;
   const first = (kind, model) => seatFor(computer(on.value), path, spot.place, kind, model), begin = () => usual(here(), load('pick', {}), first), known = el('div', {});
   const spot = spotBox(() => [computer(on.value), path], () => who.now().account, () => { if (who.again()) return spot.show(); known.replaceChildren(seatLine(computer(on.value), path, spot.place, who)); send.disabled = !spot.place || starting.has(view); files.draw() });
   const who = picker(here(), begin(), () => { fresh.picked = who.picked(); filled.add(who); spot.show() }, first, {fixed: STEADY, picked: fresh.picked});
@@ -2381,13 +2424,13 @@ function openLead() {
   on.hidden = all.length < 2;
   const text = el('textarea', {rows: 1, placeholder: 'Message', 'aria-label': 'Message'}), hints = suggest(text, () => skillsIn(computer(on.value), path));
   const grow = () => { text.style.height = '44px'; text.style.height = Math.min(text.scrollHeight, 200) + 'px' };
-  text.value = load(draft, ''); text.oninput = () => { keep(draft, text.value); grow(); hints.look() };
+  text.value = load(draft, '') || load(older, ''); text.oninput = () => { keep(draft, text.value); localStorage.removeItem(older); grow(); hints.look() };
   const files = bag(view, text, () => seeing(here(), who), () => spot.place === 'direct');
   const send = el('button', {onclick: () => startOnce(async () => {
     if (!spot.place) return;
     const all = {computer: on.value, folder: path, place: spot.place, role: 'coordinator', ...pick(who)}; // together, as for any new session
     const r = await files.send(ids => call('POST', '/api/sessions', {...all, text: text.value, files: ids}));
-    localStorage.removeItem(draft); go('s/' + r.id, true);
+    localStorage.removeItem(draft); localStorage.removeItem(older); go('s/' + r.id, true);
   }, send)}, 'Send');
   spot.show();
   $('main').replaceChildren(...head, el('div', {class: 'pg'}, el('p', {}, `Say what has to be done in ${name}.`),
@@ -2577,7 +2620,7 @@ function vpnCard(act) {
 function withGitHub(x, f, change, is, from, up) {
   const here = APP && app && x.id === me.id, now = here && app.repos?.[f.path] || {}, repos = f.repos || [], list = rulesOn(x), names = l => l.length > 1 ? l.slice(0, -1).join(', ') + ' and ' + l.at(-1) : l[0];
   const dim = t => el('div', {class: 'dim sm'}, t), line = (title, ...t) => el('div', {}, el('b', {}, title), ...t.filter(Boolean).map(dim)), ops = (...b) => b.some(Boolean) ? el('div', {class: 'ops'}, ...b.filter(Boolean)) : '';
-  const button = (text, onclick, more) => el('button', {class: 'b', onclick, ...more}, text), open = path => button('Open ' + base(path), () => go('f/' + encodeURIComponent(path)));
+  const button = (text, onclick, more) => el('button', {class: 'b', onclick, ...more}, text), open = path => button('Open ' + base(path), () => go(spotAt('f', x.id, path)));
   const elsewhere = what => !here ? dim(`You ${what} in the Workmate window on ${x.name}.`) : '', comes = from && f.local && `This comes from ${base(from.path)}.`;
   const again = path => here && change && button('Link again', e => change(path, '', 'local', 'no')(e)), there = here ? 'this computer' : x.name, STAYS = `The work stays on ${there}. Nothing can be pushed from here, also not by an earlier yes.`, ONLY = `The work is only on ${there}.`;
   const key = `stopped/${x.id}/${f.path}`, stopped = el('details', {ontoggle: e => e.target.open ? unfolded.add(key) : unfolded.delete(key)}, el('summary', {}, el('b', {}, 'What is stopped')),
@@ -2596,7 +2639,7 @@ function withGitHub(x, f, change, is, from, up) {
   if (repos.length) return [...repos.flatMap(r => {
     const bad = now[r]?.problem, held = list.find(y => plain(y.path) === plain(inside(r)))?.local, {ask, step} = unlink({repo: r, look: inside(r), names: [r]});
     return [el('div', {class: 'repo'}, el('div', {}, el('b', {}, r), bad ? el('div', {class: 'bad sm'}, bad) : dim(now[r]?.busy ? 'Is being fetched. A large one takes some minutes.' : held ? 'Unlinked in its own folder. Sessions get a copy, but nothing goes to GitHub.' : 'Linked. Each session gets its own copy.')),
-      change && !step ? ops(here && bad && button('Try again', e => attempt(async () => { await call('POST', '/app/repos'); await askApp() }, e.currentTarget)), here && !bad && !now[r]?.busy && button('Open', () => go('f/' + encodeURIComponent(inside(r))), {'aria-label': 'Open the folder of ' + r}), held ? again(inside(r)) : ask) : ''), step || ''];
+      change && !step ? ops(here && bad && button('Try again', e => attempt(async () => { await call('POST', '/app/repos'); await askApp() }, e.currentTarget)), here && !bad && !now[r]?.busy && button('Open', () => go(spotAt('f', x.id, inside(r))), {'aria-label': 'Open the folder of ' + r}), held ? again(inside(r)) : ask) : ''), step || ''];
   }), mine ? chooser(f, change) : elsewhere('link another one'), mine ? dim(NEW) : ''];
   if (!is) return [dim('Looking…')];
   // A repository itself, or a part of one.
@@ -2900,7 +2943,7 @@ function insideOf(x, path) {
 // putBin asks before a folder goes, and shows what goes with it.
 function putBin(path, title) {
   const box = el('dialog', {class: 'put', 'aria-label': title, onclick: e => e.target === box && box.close(), onclose: () => box.remove()}), shut = el('button', {class: 'b shut', onclick: () => box.close()}, 'Cancel');
-  const gone = async () => { box.close(); await askApp(); const up = path.replace(/[\\/][^\\/]+[\\/]?$/, ''); look(up, true); go(rightsOf({rights: app.folders}, up) ? 'f/' + encodeURIComponent(up) : 'settings', true) };
+  const gone = async () => { box.close(); await askApp(); const up = aroundOf(path); look(me.id, up, true); go(rightsOf({rights: app.folders}, up) ? spotAt('f', me.id, up) : 'settings', true) };
   const draw = x => {
     const says = (text, bad) => el('p', {class: bad ? 'bad' : ''}, text), here = state.sessions.filter(s => x.sessions?.includes(s.id)), busy = here.filter(s => x.busy?.includes(s.id)), left = here.filter(s => !s.archived);
     const rel = p => plain(p) === plain(path) ? base(path) : p.slice(path.length).replace(/^[\\/]+/, ''), more = (x.unsafe || []).length - 5;
@@ -2932,7 +2975,7 @@ function deletedFolders() {
       el('div', {class: 'ops'}, el('button', {class: 'b', onclick: e => attempt(async () => {
         await call('POST', '/app/deleted/' + x.id);
         for (const id of x.sessions || []) await call('POST', `/api/sessions/${id}/archive`, {ok: false}).catch(() => {});
-        await askApp(); look(x.path.replace(/[\\/][^\\/]+$/, ''), true); redraw();
+        await askApp(); look(me.id, aroundOf(x.path), true); redraw();
       }, e.currentTarget)}, 'Put back'), el('button', {class: 'b', onclick: e => confirm(`Remove ${x.path} for good? This cannot be undone.`) && attempt(async () => { try { await call('DELETE', '/app/deleted/' + x.id) } finally { await fill() } }, e.currentTarget)}, 'Remove for good'))))
       : [el('p', {class: 'dim sm'}, 'Nothing. A folder that you delete waits here until you remove it for good.')]));
   };
@@ -2992,11 +3035,14 @@ function putPage(title, pg, up) {
 // openFolder shows one folder: what new sessions in it begin with, who may do
 // what, and what every model gets to know there.
 function openFolder() {
-  const path = decodeURIComponent(view.slice(2)), all = state.computers.filter(c => c.online && rightsOf(c, path)), c = all.find(c => c.id === me.id) || all[0];
+  const {id, path} = whereIn(view), c = reach(id, path) ? computer(id) : null, all = c ? [c] : [];
   const pg = el('div', {class: 'pg'}, el('p', {class: 'dim sm'}, path)), title = 'Settings of ' + base(path);
-  if (!c) { pg.append(el('p', {}, awaySays(path, 'Its settings show'))); return putPage(title, pg) }
-  pg.append(...notFound(path).map(d => { d.className = 'in'; return d }));
+  if (!c) { pg.append(el('p', {}, awaySays(id, 'Its settings show'))); return putPage(title, pg) }
+  pg.append(...notFound(id, path).map(d => { d.className = 'in'; return d }));
   const name = folderName(c, path), own = Object.hasOwn(state.starts || {}, name), {from, seat: _, ...now} = startOf(name), may = allowedIn(c, path);
+  // A folder goes by its name for all that Workmate keeps of it, also if two computers have it.
+  const same = folders().filter(x => x.c.id !== id && !x.c.removed && [...x.all.values()].some(f => folderName({folders: linksOf(x.c)}, f.path) === name)).map(x => x.c.name);
+  if (same.length) pg.append(el('p', {class: 'dim sm'}, `Instructions, memory, shared files and what a new session begins with are the same as for this folder on ${same.length > 1 ? same.slice(0, -1).join(', ') + ' and ' + same.at(-1) : same[0]}.`));
   const mySeat = own ? state.starts[name].seat : undefined, above = name.includes('/') ? seatSet(c, name.slice(0, name.lastIndexOf('/'))) : {...c.seat}; // the account goes by itself
   const save = (rest, seat = mySeat) => attempt(async () => {
     const to = rest && {...rest, ...(seat && {seat})};
@@ -3039,15 +3085,15 @@ function openFolder() {
     if (!f) continue;
     const mine = plain(f.path) === plain(path), change = here ? changeHere : me.mayApprove && changeFar(x);
     const up = rulesOn(x).filter(r => r.repos?.length && plain(r.path) !== plain(path) && holds(r.path, path)).sort((a, b) => b.path.length - a.path.length)[0];
-    pg.append(el('h1', {}, 'GitHub' + (all.length > 1 ? ' on ' + x.name : '')), el('div', {class: 'in'}, ...withGitHub(x, mine ? f : {path, local: f.local}, change, insideOf(x, path), mine ? null : f, up)));
-    pg.append(el('h1', {}, 'Rules' + (all.length > 1 ? ' on ' + x.name : '')));
+    pg.append(el('h1', {}, 'GitHub'), el('div', {class: 'in'}, ...withGitHub(x, mine ? f : {path, local: f.local}, change, insideOf(x, path), mine ? null : f, up)));
+    pg.append(el('h1', {}, 'Rules'));
     if (plain(f.path) === plain(path)) {
       const card = folderCard(f, here ? app.accounts : accounts(x), here ? changeHere : me.mayApprove && changeFar(x), here, nestedIn(here ? app.folders : x.rights, f), true).lastChild;
       card.firstChild.remove(); // the path is on top already
       if (!here) pg.append(el('p', {class: 'dim sm'}, 'From here you can take rights away. Giving more is only possible in the Workmate window on that computer.'));
       pg.append(card);
     } else pg.append(el('p', {}, `The rules of ${base(f.path)} count here. May work here: ${accounts(allowedIn(x, path)).map(a => a.name).join(', ') || 'nobody yet'}. Auto mode is ${(l => l.length ? 'on for ' + l.join(', ') : 'off')(accounts(x).filter(a => isAuto(f, a.id)).map(a => a.name))}.`),
-      el('div', {class: 'ops'}, here ? el('button', {class: 'b', onclick: e => changeHere(path, '', 'link', 'yes')(e)}, 'Give own rules') : '', el('button', {class: 'b', onclick: () => go('f/' + encodeURIComponent(f.path))}, `Open ${base(f.path)}`)),
+      el('div', {class: 'ops'}, here ? el('button', {class: 'b', onclick: e => changeHere(path, '', 'link', 'yes')(e)}, 'Give own rules') : '', el('button', {class: 'b', onclick: () => go(spotAt('f', x.id, f.path))}, `Open ${base(f.path)}`)),
       here ? '' : el('p', {class: 'dim sm'}, 'You give a folder its own rules in the Workmate window on that computer.'));
   }
   const list = state.notes || [], mine = list.filter(n => n.folder === name), around = list.filter(n => n.folder !== name && (!n.folder || name.startsWith(n.folder + '/'))).length;
@@ -3220,7 +3266,7 @@ function modeCard() {
       mode === now && !app.chosen ? el('button', {class: 'b main', 'aria-label': 'Continue with: ' + name, onclick: pick(mode)}, 'Continue') : el('button', {class: 'b', 'aria-pressed': String(mode === now), 'aria-label': name, onclick: mode === now ? null : pick(mode, !boxed)}, mode === now ? 'Chosen' : 'Choose'))),
     el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Folders with a rule of their own'), el('div', {class: 'dim sm'}, ruled.length ? 'Here it goes by what you set, whatever you choose above. Directly on the computer, such a rule is only as good as the text of a command: a program that opens a file by itself gets past it.' : 'None. What you set for a folder, below, shows here.'))),
     ...ruled.map(([f, says]) => el('div', {class: 'repo top'}, el('div', {}, el('b', {}, base(f.path)), el('div', {class: 'dim sm'}, f.path), el('div', {class: 'sm'}, says.join('; '))),
-      el('div', {class: 'ops'}, el('button', {class: 'b', 'aria-label': 'Open the rules of ' + f.path, onclick: () => go('f/' + encodeURIComponent(f.path))}, 'Open'),
+      el('div', {class: 'ops'}, el('button', {class: 'b', 'aria-label': 'Open the rules of ' + f.path, onclick: () => go(spotAt('f', me.id, f.path))}, 'Open'),
         el('button', {class: 'b', 'aria-label': 'Take away the rules of ' + f.path, onclick: sure(`Take away the rules of ${f.path}?\n\n${says.join('; ')}.\n\nThen it goes by the folder around it, or by the choice for this computer.`, () => placed(app.mode, app.folders.find(x => x.path === f.path)), changeHere(f.path, '', 'rules', ''))}, 'Take away')))), seatCard()];
 }
 // seatCard is the account for new sessions on this computer, and the folders
@@ -3232,7 +3278,7 @@ function seatCard() {
   const may = which => rulesOn(c).some(f => which(f) && (!a.models?.length || a.models.some(m => useOf(f, a.id, realOf(m)) === 'yes')));
   const others = Object.entries(state.starts || {}).filter(([name, x]) => x.seat && seatKey(x.seat) !== seatKey(set) && c.folders.some(f => base(f).toLowerCase() === name.split('/')[0])).sort(([a], [b]) => a < b ? -1 : 1);
   const short = name => others.filter(([n]) => base(n) === base(name)).length > 1 ? name : base(name);
-  const open = name => e => attempt(async () => go('f/' + encodeURIComponent(await pathOf(c, name))), e.currentTarget);
+  const open = name => e => attempt(async () => go(spotAt('f', c.id, await pathOf(c, name))), e.currentTarget);
   return el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Account for new sessions'),
     el('div', {class: 'dim sm'}, !set.name ? 'The account with the most of its week left does the work.' : a?.signedIn ? !may(() => true) ? `There is no folder where ${a.name} may work without a question, so it is Automatic for now.` : `Used where it may work without a question and has the model. Else Automatic.${!a.sandbox && may(f => f.sandbox) ? ' It did not sign in for the sandbox, so there it is Automatic too.' : ''}` : `${set.name} cannot be used now, so it is Automatic.`),
     out ? el('div', {class: 'bad sm'}, out) : '',
@@ -3247,7 +3293,7 @@ async function pathOf(c, name) {
   let path = find(way[0]);
   for (let i = 2; i <= way.length && path; i++) {
     const next = way.slice(0, i).join('/');
-    if (!find(next)) await look(path);
+    if (!find(next)) await look(c.id, path);
     path = find(next) || join(path, way[i - 1]);
   }
   return path;
@@ -3473,14 +3519,15 @@ function go(v, replace) { if (v === view && !replace) { byHand = false; pulled =
 // upTo is that list, on a phone. The folder of a coordinator is beside it, not above.
 function upTo() {
   const up = history.state?.up || '', lead = /^[st]\//.test(view) && state.sessions.find(s => s.id === idIn(view) && s.role);
-  return !PHONE.matches || SUBS.test(view) || lead && lead === coordinatorOf(lead.folder) && up === inFolder(lead.folder) ? '' : up;
+  return !PHONE.matches || SUBS.test(view) || lead && lead === coordinatorOf(lead.computer, lead.folder) && up === inFolder(lead.computer, lead.folder) ? '' : up;
 }
 addEventListener('popstate', () => { returns = true; draw() });
 function draw() {
-  const [v, over] = location.hash.slice(1).split('?'), changed = v !== view, was = ses;
+  const [asked, over] = location.hash.slice(1).split('?'), v = settle(asked), changed = v !== view, was = ses;
+  if (v !== asked) history.replaceState(history.state, '', '#' + v + (over ? '?' + over : '')); // an older address, without the computer
   // On a wide screen the second sidebar stands beside the page.
   // A session that was open on a phone gives way, as the address does.
-  if (SUBS.test(v) && !PHONE.matches) { view ??= ''; choose(v, false); return go('', true) }
+  if (SUBS.test(v) && !PHONE.matches) { view ??= ''; given = v; choose(v, false); return go('', true) }
   // The threads are a page only on a phone, and only of what is there.
   if (v.startsWith('t/')) { const id = v.slice(2), here = state.sessions.some(s => s.id === id && ROLES[s.role]); if (here ? !PHONE.matches : loaded || state.sessions.length) return go(here ? 's/' + id : '', true) }
   if (changed && was) leaving(was.key);

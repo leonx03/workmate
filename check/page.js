@@ -20,6 +20,27 @@ const choose = async (page, provider, model, effort, account) => {
 // On a phone the folders, what is in one, and a session are pages after each other.
 const folderOf = (page, name) => page.locator('#list .fo:not(.past)', {hasText: name});
 const inIt = (page, title) => page.locator('#in .row', {hasText: title});
+// In the page, on made-up data: folders go by their computer, and what is kept of them does not.
+const byComputer = () => {
+  const was = state, bad = [], must = (ok, what) => ok || bad.push(what), path = '/work/shop', old = kind => kind + '/' + encodeURIComponent(path);
+  const c = (id, name) => ({id, name, online: true, folders: ['/work', path], linked: ['/work', path], rights: [{path: '/work', root: true}, {path}], accounts: [], seat: {}});
+  const s = (id, computer, more) => ({id, title: id, computer, folder: path, state: 'idle', updated: 1, ...more}), two = [c('b', 'beta'), c('a', 'Alpha')];
+  const sessions = [s('a1', 'a', {state: 'asking'}), s('b1', 'b'), s('b2', 'b'), s('b0', 'b', {role: 'coordinator'})];
+  try {
+    state = {...was, computers: two, sessions, starts: {'work/shop': {role: 'manager'}}};
+    const all = folders(), [x, y] = ['a', 'b'].map(id => nodeAt(all, id, path));
+    must(x !== y && x.sessions.map(s => s.id).join() === 'a1' && y.sessions.map(s => s.id).sort().join() === 'b0,b1,b2', 'each place has its own sessions');
+    must(!x.lead && y.lead.id === 'b0' && !coordinatorOf('a', path) && coordinatorOf('b', path).id === 'b0', 'each place has its own coordinator');
+    must(needing(inside(x)) === 1 && needing(inside(y)) === 0, 'what waits counts at its own computer');
+    must(['l', 'new', 'c', 'f'].every(kind => settle(old(kind)) === spotAt(kind, 'a', path)), 'an address without a computer opens the first one that has the folder');
+    must(settle('l/' + encodeURIComponent('/nowhere')) === 'l/' + encodeURIComponent('/nowhere') && !nodeAt(all, 'gone', path), 'what is nowhere is not found');
+    must(startOf(folderName(two[0], path)).role === 'manager' && startOf(folderName(two[1], path)).role === 'manager', 'what a new session begins with is the same from both');
+    must(all.map(x => x.c.name).join() === 'Alpha,beta', 'the computers stand by name');
+    state = {...state, computers: two.slice(1), sessions: sessions.slice(0, 1)}; must(folders().length === 1, 'one computer is one place');
+    state = {...state, sessions}; must(folders().at(-1).c.removed, 'a computer that was removed keeps its sessions in sight');
+  } finally { state = was }
+  return bad;
+};
 const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' + what) };
 
 (async () => {
@@ -226,6 +247,8 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
     ].filter(([want, s]) => group({state: 'idle', computer: on, folder, ...s}) !== want).map(x => JSON.stringify(x)) } finally { state = was }
   });
   must(!wrong.length, 'each session is in the group it belongs in' + wrong.map(x => '\n  not ' + x).join(''));
+  const mixed = await p.evaluate(byComputer);
+  must(!mixed.length, 'the same path on two computers is two folders' + mixed.map(x => '\n  not: ' + x).join(''));
   // One line for each piece of work: the first row of the table in the plan that fits. Of the
   // track, + is done, ! is now, ? is not known, - is none, and * rests on what the coordinator said.
   const lines = await p.evaluate(() => {
