@@ -45,7 +45,8 @@ import (
 // for a second question, and if that file says "crossed", each goes to the other one.
 // With a file "deaf" nothing can be ended.
 //
-// After an update it first does what did not run, and then the rest.
+// After an update it first does what did not run and what nobody refused, and then the
+// rest. With a file "instead" it does what that says in place of what did not run.
 const worksAsAgent = "WORKMATE_TEST_WORKER"
 
 type worker struct {
@@ -207,8 +208,12 @@ func (w *worker) answer(text string) {
 	case strings.Contains(text, "This comes from Workmate"):
 		if _, list, ok := strings.Cut(text, "These steps did not run"); ok {
 			list, _, _ = strings.Cut(list, "\n\n")
+			_, no, _ := strings.Cut(text, "The user refused this")
+			other, _ := os.ReadFile(filepath.Join(w.dir, "instead"))
 			for _, m := range notRun.FindAllStringSubmatch(list, -1) {
-				steps = append(steps, "run "+m[1])
+				if !strings.Contains(no, m[0]) {
+					steps = append(steps, "run "+cmp.Or(string(other), m[1]))
+				}
 			}
 		}
 		b, _ := os.ReadFile(rest)
@@ -1037,35 +1042,194 @@ func TestWhatElseIsAtWork(t *testing.T) {
 	u.idle(rests)
 }
 
-func TestAQuestionDuringAnUpdate(t *testing.T) {
+// newAsker is an updater whose agents ask before each command.
+func newAsker(t *testing.T) *updater {
 	u := newUpdater(t, quick, server.UpdateTimes{})
 	dir := filepath.Join(u.keeper.dir, "work")
 	if err := u.app.Change("me", true, false, wire.Change{Folder: dir, Account: "c", What: wire.Always, Allow: kinds.Auto, To: wire.No}, wire.Change{Folder: dir, Account: "c", What: wire.Run, To: wire.Asks}); err != nil {
 		t.Fatal(err)
 	}
+	return u
+}
+
+// asked waits until a session asked so many questions, and gives the last one.
+func (u *updater) asked(id string, n int) wire.Event {
+	u.t.Helper()
+	var got []wire.Event
+	eventually(u.t, fmt.Sprint("question ", n), func() bool { got = u.all(id, wire.Ask); return len(got) >= n })
+	if len(got) > n {
+		u.t.Fatalf("it asked %d times, and not %d", len(got), n)
+	}
+	return got[n-1]
+}
+
+// replies gives an answer on the phone or in the window of the computer.
+func (u *updater) replies(where, id, ask string, ok bool) {
+	u.t.Helper()
+	path, body := "/api/sessions/"+id+"/answer", map[string]any{"id": ask, "ok": ok}
+	code, why := 0, ""
+	if where == "window" {
+		code = atWindow(u.app, "POST", path, body)
+	} else {
+		code, why = u.do(u.phone, "POST", path, body, nil)
+	}
+	if code != http.StatusNoContent {
+		u.t.Fatalf("answered in the %s: %d %s", where, code, why)
+	}
+}
+
+func (u *updater) stands(id, want string, parked bool) {
+	u.t.Helper()
+	eventually(u.t, "it is "+want, func() bool { s := u.is(id); return s.State == want && s.Parked == parked })
+}
+
+func TestAQuestionStaysTheSameOverAnUpdate(t *testing.T) {
+	for _, where := range []string{"phone", "window"} {
+		for _, when := range []string{"while it is held", "when all is ready", "after the update"} {
+			for _, ok := range []bool{true, false} {
+				t.Run(fmt.Sprint(where, " ", when, " ", ok), func(t *testing.T) {
+					u := newAsker(t)
+					other := ""
+					if when == "while it is held" { // because another session still runs something
+						other = u.starts("run slow z")
+						u.replies("phone", other, u.asked(other, 1).ID, true)
+						u.until("ran", "slow z")
+					}
+					id := u.starts("run quick a; run quick a")
+					first := u.asked(id, 1)
+					u.prepare()
+					if other != "" {
+						u.phase(wire.UpdateHolding)
+						u.replies(where, id, first.ID, ok)
+						time.Sleep(100 * time.Millisecond)
+						if u.did("ran", "quick a")+u.did("refused", "quick a") != 0 {
+							t.Error("the agent went on while it was held")
+						}
+						u.lets("z")
+					}
+					u.phase(wire.UpdateReady)
+					if other == "" {
+						u.stands(id, wire.Asking, true)
+					}
+					if when == "when all is ready" {
+						u.replies(where, id, first.ID, ok)
+						u.stands(id, wire.Running, true)
+					}
+					u.replace()
+					if when == "after the update" {
+						u.stands(id, wire.Asking, true)
+						if q := u.asked(id, 1); q.ID != first.ID || len(u.all(id, wire.Answer)) != 0 || len(u.lines("heard")) != 1 {
+							t.Errorf("it did not wait for the answer: %+v, heard %q", q, u.lines("heard"))
+						}
+						u.replies(where, id, first.ID, ok)
+					}
+					// The second command is the same. The answer does not count for that.
+					again := u.asked(id, 2)
+					if again.ID == first.ID {
+						t.Error("another question with the same name")
+					}
+					want, says := 0, "The user refused this. Do not do it, also if it is named above:\n- Bash: quick a"
+					if ok {
+						want, says = 1, "Do exactly the same step now. Anything else is asked again:\n- Bash: quick a"
+					}
+					if n := u.did("ran", "quick a"); n != want {
+						t.Errorf("it ran %d times, and not %d", n, want)
+					}
+					if u.did("heard", says) != 1 {
+						t.Errorf("heard %q", u.lines("heard"))
+					}
+					u.replies("phone", id, again.ID, false)
+					u.idle(id)
+					if n := u.did("ran", "quick a"); n != want {
+						t.Errorf("it ran %d times in the end, and not %d", n, want)
+					}
+					if list := u.all(id, wire.Answer); len(list) != 2 || list[0].ID != first.ID || list[0].OK != ok || list[1].OK {
+						t.Errorf("%+v", list)
+					}
+					if left := u.app.works.get(id).Kept; len(left) != 0 {
+						t.Errorf("left %+v", left)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestAnotherCommandThanTheApprovedOneAsks(t *testing.T) {
+	u := newAsker(t)
 	id := u.starts("run quick a")
-	asked := func(n int) wire.Event {
-		var got []wire.Event
-		eventually(t, "it asks", func() bool { got = u.all(id, wire.Ask); return len(got) == n })
-		return got[n-1]
-	}
-	answer := func(q string) (int, string) {
-		return u.do(u.phone, "POST", "/api/sessions/"+id+"/answer", map[string]any{"id": q, "ok": true}, nil)
-	}
-	first := asked(1)
+	first := u.asked(id, 1)
 	u.prepare()
 	u.phase(wire.UpdateReady)
-	if code, why := answer(first.ID); code != http.StatusConflict {
-		t.Errorf("answered during the update: %d %s", code, why)
-	}
+	u.replies("phone", id, first.ID, true)
+	os.WriteFile(filepath.Join(u.work, "instead"), []byte("quick b"), 0o600)
 	u.replace()
-	if code, why := answer(asked(2).ID); code != http.StatusNoContent {
-		t.Fatal(code, why)
+	if q := u.asked(id, 2); q.Text != "quick b" || len(u.lines("ran")) != 0 {
+		t.Errorf("%+v, ran %q", q, u.lines("ran"))
 	}
+	u.replies("window", id, u.asked(id, 2).ID, false)
 	u.idle(id)
-	u.once("quick a")
-	if u.did("refused", "quick a") != 0 {
-		t.Error("it was taken for a no")
+	if len(u.lines("ran")) != 0 || len(u.app.works.get(id).Kept) != 0 {
+		t.Errorf("ran %q, left %+v", u.lines("ran"), u.app.works.get(id).Kept)
+	}
+}
+
+// Called off, the same agent gets the answer that was given meanwhile.
+func TestAnAnswerBeforeAnUpdateIsCalledOff(t *testing.T) {
+	u := newAsker(t)
+	other := u.starts("run slow z")
+	u.replies("phone", other, u.asked(other, 1).ID, true)
+	u.until("ran", "slow z")
+	id := u.starts("run quick a; run quick a")
+	first := u.asked(id, 1)
+	u.prepare()
+	u.phase(wire.UpdateHolding)
+	u.replies("window", id, first.ID, true)
+	u.srv.CallOff()
+	u.replies("phone", id, u.asked(id, 2).ID, false)
+	u.idle(id)
+	u.lets("z")
+	u.idle(other)
+	u.once("quick a", "slow z")
+	if len(u.lines("heard")) != 2 || len(u.app.works.get(id).Kept) != 0 {
+		t.Errorf("heard %q, left %+v", u.lines("heard"), u.app.works.get(id).Kept)
+	}
+}
+
+// Workmate itself asks before the first turn. That is the same question too.
+func TestAQuestionBeforeATurnStaysTheSame(t *testing.T) {
+	for _, when := range []string{"when all is ready", "after the update", "after it is called off"} {
+		t.Run(when, func(t *testing.T) {
+			u := newUpdater(t, quick, server.UpdateTimes{})
+			if err := u.app.Change("me", true, false, wire.Change{Folder: filepath.Join(u.keeper.dir, "work"), Account: "c", What: wire.Who, To: wire.Asks}); err != nil {
+				t.Fatal(err)
+			}
+			id := u.starts("run quick a")
+			first := u.asked(id, 1)
+			u.prepare()
+			u.phase(wire.UpdateReady)
+			if when == "when all is ready" {
+				u.replies("window", id, first.ID, true)
+			}
+			if when == "after it is called off" {
+				u.srv.CallOff()
+				u.phase(wire.UpdateOff)
+			} else {
+				u.replace()
+			}
+			if when != "when all is ready" {
+				time.Sleep(200 * time.Millisecond)
+				if u.asked(id, 1).ID != first.ID || u.is(id).State != wire.Asking || len(u.all(id, wire.Answer))+len(u.all(id, wire.Stopped)) != 0 {
+					t.Errorf("it is not the same question any more: %+v", u.is(id))
+				}
+				u.replies("phone", id, first.ID, true)
+			}
+			u.idle(id)
+			u.once("quick a")
+			if len(u.all(id, wire.Ask)) != 1 || len(u.all(id, wire.Answer)) != 1 || len(u.app.works.get(id).Kept) != 0 {
+				t.Errorf("asked %+v, answered %+v", u.all(id, wire.Ask), u.all(id, wire.Answer))
+			}
+		})
 	}
 }
 

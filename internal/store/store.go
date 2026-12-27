@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -39,6 +40,7 @@ type session struct {
 	agentOf string // the account it belongs to
 	turns   int    // messages the agent took and did not finish
 	asks    map[string]wire.Event
+	once    map[string]bool  // the questions since the last end, also with an answer: the app can tell of one again after an update
 	pending []wire.Event     // messages and answers the computer did not confirm
 	there   map[string]bool  // of those, the messages that wait on the computer
 	now     *begun           // the turn that goes on
@@ -168,7 +170,7 @@ func (s *Store) Old(id string) bool {
 }
 
 func fresh(path, id string) *session {
-	return &session{path: path, sum: wire.Session{ID: id, State: wire.Idle}, asks: map[string]wire.Event{}, seen: map[string]int64{}, there: map[string]bool{}}
+	return &session{path: path, sum: wire.Session{ID: id, State: wire.Idle}, asks: map[string]wire.Event{}, once: map[string]bool{}, seen: map[string]int64{}, there: map[string]bool{}}
 }
 
 func load(path, id string) (*session, error) {
@@ -298,11 +300,12 @@ func (s *session) apply(ev wire.Event, size int64) {
 	case wire.Result:
 		s.follow(ev)
 	case wire.Ask:
-		s.asks[ev.ID] = ev
+		s.asks[ev.ID], s.once[ev.ID] = ev, true
 		s.sum.State = wire.Asking
 	case wire.Answer:
 		if ask, open := s.asks[ev.ID]; open {
 			delete(s.asks, ev.ID)
+			s.answered(ask, ev)
 			if ev.Src == "" && ask.Computer == "" { // given on a phone, so the computer must hear it
 				s.pending = append(s.pending, ev)
 			}
@@ -350,10 +353,12 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.sum.Compacting = false
 		s.end(ev)
 		s.ended = ev.Seq
-		clear(s.asks)
+		stays := func(id string) bool { return s.sum.Parked && slices.Contains(ev.Asks, id) }
+		maps.DeleteFunc(s.asks, func(id string, _ wire.Event) bool { return !stays(id) })
+		maps.DeleteFunc(s.once, func(id string, _ bool) bool { return !stays(id) })
 		keep := s.pending[:0]
 		for _, p := range s.pending {
-			if ForAgent(p.Kind) {
+			if ForAgent(p.Kind) || stays(p.ID) {
 				keep = append(keep, p)
 			}
 		}
@@ -368,6 +373,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.sum.State = wire.Running
 		} else if ev.Kind == wire.Stopped || ev.Text != "" {
 			s.sum.State = wire.Failed
+		}
+		if len(s.asks) > 0 {
+			s.sum.State = wire.Asking
 		}
 		if s.sum.State != was { // else it was at rest already
 			s.sum.Ended = ev.Seq
@@ -617,12 +625,25 @@ func (s *session) addLocked(evs []wire.Event) ([]wire.Event, error) {
 	var out []wire.Event
 	var sizes []int64
 	seen := map[string]int64{}
+	once, over := map[string]bool{}, false
 	for _, ev := range evs {
 		if ev.Src != "" {
 			if ev.N <= max(s.seen[ev.Src], seen[ev.Src]) {
 				continue
 			}
 			seen[ev.Src] = ev.N
+		}
+		switch ev.Kind {
+		case wire.Ask:
+			if once[ev.ID] || !over && s.once[ev.ID] {
+				if ev.Src != "" {
+					s.seen[ev.Src] = ev.N
+				}
+				continue // the same question, after an update
+			}
+			once[ev.ID] = true
+		case wire.Done, wire.Stopped:
+			once, over = map[string]bool{}, true
 		}
 		if ev.At == 0 {
 			ev.At = time.Now().UnixMilli()
@@ -816,8 +837,9 @@ func (s *Store) History(id string, before int64, size int) string {
 	return strings.Join(parts, "\n\n")
 }
 
-// Pending returns what the computer still has to hear in this session. What
-// goes on with a turn that was cut off comes before what waited behind it.
+// Pending returns what the computer still has to hear in this session. Answers come
+// first, because a turn that goes on can need them. What goes on with a turn that was
+// cut off comes before what waited behind it.
 func (s *Store) Pending(id string) []wire.Event {
 	ses, err := s.get(id)
 	if err != nil {
@@ -826,26 +848,34 @@ func (s *Store) Pending(id string) []wire.Event {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	out := append([]wire.Event(nil), ses.pending...)
-	slices.SortStableFunc(out, func(a, b wire.Event) int {
-		if (a.Cut != "") == (b.Cut != "") {
+	place := func(ev wire.Event) int {
+		switch {
+		case ev.Kind == wire.Answer:
 			return 0
-		} else if a.Cut != "" {
-			return -1
+		case ev.Cut != "":
+			return 1
 		}
-		return 1
-	})
+		return 2
+	}
+	slices.SortStableFunc(out, func(a, b wire.Event) int { return place(a) - place(b) })
 	return out
 }
 
-// Busy reports whether the agent took a message and did not finish it.
-func (s *Store) Busy(id string) bool {
+// Busy reports whether the agent took a message and did not finish it, or asks
+// something. Known are questions that the app still has, and that do not count.
+func (s *Store) Busy(id string, known ...string) bool {
 	ses, err := s.get(id)
 	if err != nil {
 		return false
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
-	return ses.turns > 0 || len(ses.asks) > 0
+	for ask := range ses.asks {
+		if !slices.Contains(known, ask) {
+			return true
+		}
+	}
+	return ses.turns > 0
 }
 
 // List returns all sessions, the last used first.

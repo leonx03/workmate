@@ -282,9 +282,7 @@ func TestUseAnotherComputer(t *testing.T) {
 	}
 
 	// The computer itself decides, whatever the server passes on.
-	there.fars.mu.Lock()
-	there.fars.reads = map[string][]string{s2: {place}}
-	there.fars.mu.Unlock()
+	there.works.change(s2, func(w *work) { w.Places = []string{place} })
 	if err := there.SetFar(false); err != nil {
 		t.Fatal(err)
 	}
@@ -437,9 +435,7 @@ func TestNeverHoldsFromElsewhere(t *testing.T) {
 	if r := get(t, c); r.ok || strings.Contains(r.text, "note.txt") {
 		t.Errorf("%+v", r)
 	}
-	there.fars.mu.Lock()
-	there.fars.reads = map[string][]string{s: {place}}
-	there.fars.mu.Unlock()
+	there.works.change(s, func(w *work) { w.Places = []string{place} })
 	for _, do := range []string{"look", "get", "run", "start"} {
 		if r := get(t, ask(do)); r.ok || !strings.Contains(r.text, "never work there") {
 			t.Errorf("%s: %+v", do, r)
@@ -837,9 +833,9 @@ func TestOneQuestionToLeave(t *testing.T) {
 
 // anew forgets what a person said about leaving the sandbox.
 func anew(a *App, session string) {
-	a.works.change(session, func(w *work) { w.Out, w.Wide, w.Reads = "", "", nil })
+	a.works.change(session, func(w *work) { w.Out, w.Wide, w.Reads, w.Places = "", "", nil, nil })
 	a.fars.mu.Lock()
-	a.fars.stays, a.fars.reads = nil, nil
+	a.fars.stays = nil
 	a.fars.mu.Unlock()
 }
 

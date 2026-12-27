@@ -1,8 +1,12 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -334,9 +338,6 @@ func TestAQuestionInTheMiddleOfAStep(t *testing.T) {
 	}
 	x.h.Pause()
 	x.want("the step and its question", "question "+id, "step 1")
-	if !x.h.Within("s", id) {
-		t.Error("not known as such")
-	}
 	if _, ok := x.h.EndWork(id, "you"); !ok || <-no {
 		t.Error("ending it is not a no")
 	}
@@ -349,7 +350,7 @@ func TestAToolThatAsksDidNothingYet(t *testing.T) {
 	x.says(use("1", "mcp__workmate__push", `{}`), hooked("1", "mcp__workmate__push", `{}`))
 	x.h.Pause()
 	x.want("it runs", "step 1")
-	x.r.asks["workmate-1"] = question{done: make(chan said, 1)}
+	x.r.asks["workmate-1"] = question{done: make(chan Said, 1)}
 	x.want("it asks")
 }
 
@@ -387,4 +388,239 @@ func TestAHelperInsideAHelper(t *testing.T) {
 	x.want("the outer one goes on", "helper a")
 	x.says(`{"type":"system","subtype":"task_notification","task_id":"a","tool_use_id":"1","status":"completed"}`, result("1"))
 	x.want("a safe point")
+}
+
+// notes is a Keeper in memory.
+type notes struct {
+	list []Kept
+	full bool // nothing can be written
+}
+
+func (n *notes) Keep(_ string, q Kept) error {
+	if n.full {
+		return errors.New("full")
+	}
+	n.Drop("", q.ID)
+	n.list = append(n.list, q)
+	return nil
+}
+
+func (n *notes) Drop(_, id string) error {
+	n.list = slices.DeleteFunc(n.list, func(x Kept) bool { return x.ID == id })
+	return nil
+}
+
+func (n *notes) Answer(_, hash string) (Said, bool) {
+	for i, x := range n.list {
+		if x.Hash == hash && x.Got != nil && !n.full {
+			n.list = slices.Delete(n.list, i, i+1)
+			return *x.Got, true
+		}
+	}
+	return Said{}, false
+}
+
+func (x *held) parks() wire.Event {
+	x.t.Helper()
+	x.r.mu.Lock()
+	defer x.r.mu.Unlock()
+	x.r.pause.parking = true
+	x.r.parked(&wire.Turn{})
+	return x.events[len(x.events)-1]
+}
+
+func (x *held) asked() (n int) {
+	for _, ev := range x.events {
+		if ev.Kind == wire.Ask {
+			n++
+		}
+	}
+	return n
+}
+
+func TestAnAnswerCountsOnceForExactlyThat(t *testing.T) {
+	codexRun := func(command, dir, reason string) string {
+		return fmt.Sprintf(`{"id":7,"method":"item/commandExecution/requestApproval","params":{"threadId":"t","itemId":"1","command":%q,"cwd":%q,"reason":%q}}`, command, dir, reason)
+	}
+	codexEdit := func(diff string) []string {
+		return []string{fmt.Sprintf(`{"method":"item/started","params":{"threadId":"t","item":{"type":"fileChange","id":"1","changes":[{"path":"/w/a","kind":{"type":"update"},"diff":%q}]}}}`, diff),
+			`{"id":7,"method":"item/fileChange/requestApproval","params":{"threadId":"t","itemId":"1"}}`}
+	}
+	run := func(input string) []string { return []string{mayI("1", "Bash", input)} }
+	for _, c := range []struct {
+		name, kind  string
+		first, next []string
+		same        bool
+	}{
+		{"the same", wire.Claude, run(`{"command":"make it"}`), run(`{"command":"make it"}`), true},
+		{"another description", wire.Claude, run(`{"command":"make it","description":"Builds"}`), run(`{"description":"Makes all","command":"make it"}`), true},
+		{"another command", wire.Claude, run(`{"command":"make it"}`), run(`{"command":"make it all"}`), false},
+		{"more with it", wire.Claude, run(`{"command":"make it"}`), run(`{"command":"make it","run_in_background":true}`), false},
+		{"text that looks like more", wire.Claude, run(`{"command":"make it","timeout":5}`), run(`{"command":"make it\ntimeout: 5"}`), false},
+		{"another tool", wire.Claude, run(`{"command":"make it"}`), []string{mayI("1", "PowerShell", `{"command":"make it"}`)}, false},
+		{"another folder", wire.Claude, run(`{"command":"make it"}`), []string{`{"type":"control_request","request_id":"h","request":{"subtype":"hook_callback","callback_id":"where","tool_use_id":"1","input":{"cwd":` + strconv.Quote(filepath.Join(os.TempDir(), "x")) + `,"tool_name":"Bash","tool_input":{"command":"make it"}}}}`, mayI("1", "Bash", `{"command":"make it"}`)}, false},
+		{"a description that is no name", wire.Claude, []string{mayI("1", "Odd", `{"description":"a"}`)}, []string{mayI("1", "Odd", `{"description":"b"}`)}, false},
+		{"Codex", wire.OpenAI, []string{codexRun("make it", "/w", "to build")}, []string{codexRun("make it", "/w", "to make it")}, true},
+		{"Codex elsewhere", wire.OpenAI, []string{codexRun("make it", "/w", "")}, []string{codexRun("make it", "/x", "")}, false},
+		{"Codex, an edit", wire.OpenAI, codexEdit("+a"), codexEdit("+a"), true},
+		{"Codex, another edit", wire.OpenAI, codexEdit("+a"), codexEdit("+b"), false},
+	} {
+		for _, ok := range []bool{true, false} {
+			t.Run(fmt.Sprint(c.name, " ", ok), func(t *testing.T) {
+				kept := &notes{}
+				x := newHeld(t, c.kind, wire.Asks)
+				x.h.Keeper = kept
+				x.says(c.first...)
+				x.h.Pause()
+				end := x.parks()
+				if len(end.Asks) != 1 || end.Cut != wire.CutUpdate || len(kept.list) != 1 || kept.list[0].ID != end.Asks[0] || kept.list[0].Got != nil {
+					t.Fatalf("%+v, kept %+v", end, kept.list)
+				}
+				kept.list[0].Got = &Said{OK: ok}
+
+				// The agent of the new version.
+				x = newHeld(t, c.kind, wire.Asks)
+				x.h.Keeper = kept
+				x.says(c.next...)
+				got, yes := x.answered(), `"behavior":"allow"`
+				if c.kind == wire.OpenAI {
+					yes = `"decision":"accept"`
+				}
+				if !c.same {
+					if x.asked() != 1 || strings.Contains(got, yes) || len(kept.list) != 1 {
+						t.Errorf("asked %d times, and it got %s", x.asked(), got)
+					}
+					return
+				}
+				if x.asked() != 0 || strings.Contains(got, yes) != ok || len(kept.list) != 0 {
+					t.Fatalf("asked %d times, and it got %s", x.asked(), got)
+				}
+				if x.says(c.next...); x.asked() != 1 || strings.Contains(x.answered(), yes) {
+					t.Error("the answer counts twice")
+				}
+			})
+		}
+	}
+}
+
+// The rights at that moment go before an answer from earlier.
+func TestAnAnswerIsNoRight(t *testing.T) {
+	x := newHeld(t, wire.Claude, wire.Asks)
+	kept := &notes{}
+	x.h.Keeper = kept
+	x.says(mayI("1", "Bash", makeIt))
+	x.h.Pause()
+	x.parks()
+	kept.list[0].Got = &Said{OK: true}
+	x = newHeld(t, wire.Claude, wire.No)
+	x.h.Keeper = kept
+	if x.says(mayI("1", "Bash", makeIt)); strings.Contains(x.answered(), `"allow"`) {
+		t.Error("it may do what is not allowed any more")
+	}
+}
+
+func TestAnAnswerWhileItIsHeld(t *testing.T) {
+	x := newHeld(t, wire.Claude, wire.Asks)
+	kept := &notes{}
+	x.h.Keeper = kept
+	x.says(mayI("1", "Bash", makeIt))
+	x.h.Pause()
+	x.answered()
+	if !x.h.Answer("s", "q-1", true, false) || x.answered() != "" {
+		t.Fatal("a step began while nothing may")
+	}
+	if x.h.Answer("s", "q-1", false, false) {
+		t.Error("it is answered twice")
+	}
+	if len(kept.list) != 1 || kept.list[0].Got == nil || !kept.list[0].Got.OK {
+		t.Fatalf("not written down: %+v", kept.list)
+	}
+	x.want("held")
+	// Called off: the same agent goes on, and nothing is left that could count again.
+	x.h.Lift()
+	if got := x.answered(); strings.Count(got, `"allow"`) != 1 || len(kept.list) != 0 {
+		t.Errorf("it got %s, left %+v", got, kept.list)
+	}
+
+	// Stopped with the answer: it goes along, and the server hears which question it is.
+	x = newHeld(t, wire.Claude, wire.Asks)
+	x.h.Keeper = kept
+	x.says(mayI("1", "Bash", makeIt))
+	x.h.Pause()
+	x.h.Answer("s", "q-1", true, false)
+	if end := x.parks(); !slices.Equal(end.Asks, []string{"q-1"}) || len(kept.list) != 1 || kept.list[0].Got == nil {
+		t.Errorf("%+v, kept %+v", end, kept.list)
+	}
+}
+
+// What cannot be written down closes, and is asked again. Neither the question nor
+// an answer may be anywhere but on disk.
+func TestAQuestionThatCannotBeKept(t *testing.T) {
+	x := newHeld(t, wire.Claude, wire.Asks)
+	kept := &notes{full: true}
+	x.h.Keeper = kept
+	x.says(mayI("1", "Bash", makeIt))
+	x.h.Pause()
+	if end := x.parks(); len(end.Asks) != 0 || end.Cut != wire.CutUpdate {
+		t.Errorf("%+v", end)
+	}
+	x = newHeld(t, wire.Claude, wire.Asks)
+	x.says(mayI("1", "Bash", makeIt))
+	kept = &notes{list: []Kept{{ID: "q-0", Hash: x.r.asks["q-1"].hash, Got: &Said{OK: true}}}, full: true}
+	x = newHeld(t, wire.Claude, wire.Asks)
+	x.h.Keeper = kept
+	if x.says(mayI("1", "Bash", makeIt)); x.asked() != 1 || strings.Contains(x.answered(), `"allow"`) {
+		t.Error("a yes counts that could count again")
+	}
+}
+
+func TestAToolOfWorkmateAsksOnce(t *testing.T) {
+	x := newHeld(t, wire.Claude, wire.Yes)
+	kept := &notes{}
+	x.h.Keeper = kept
+	setup := wire.Event{Tool: "Setup", Text: "one change", Detail: "more rights", Here: true}
+	desk := wire.Event{Tool: wire.DeskTool, Text: "Notes", Keep: wire.ThisSession}
+	over := make(chan bool, 2)
+	for _, ev := range []wire.Event{setup, desk} {
+		go func() { _, answered := x.h.Answered("s", ev); over <- answered }()
+	}
+	for open := 0; open < 2; time.Sleep(time.Millisecond) {
+		x.r.mu.Lock()
+		open = len(x.r.asks)
+		x.r.mu.Unlock()
+	}
+	x.h.Pause()
+	ids := map[string]string{}
+	for id, q := range x.r.asks {
+		ids[strings.Split(q.text, ":")[0]] = id
+	}
+	if x.h.Answer("s", ids["Setup"], true, false) {
+		t.Error("more rights approved from elsewhere, while it is held")
+	}
+	if !x.h.AnswerFor("s", ids[wire.DeskTool], true, false, 30, true) {
+		t.Error("the answer is not taken")
+	}
+	x.parks()
+	x.r.dropAsks()
+	if <-over || <-over {
+		t.Error("a question that waits counts as answered")
+	}
+	for i := range kept.list {
+		if q := &kept.list[i]; q.ID == ids["Setup"] {
+			if !q.Here || q.Got != nil {
+				t.Errorf("%+v", q)
+			}
+			q.Got = &Said{OK: true}
+		} else if !q.Rest {
+			t.Errorf("%+v", q)
+		}
+	}
+	x = newHeld(t, wire.Claude, wire.Yes)
+	x.h.Keeper = kept
+	if ok, minutes, rest := x.h.AskFor("s", desk); !ok || minutes != 30 || !rest {
+		t.Errorf("%v %d %v", ok, minutes, rest)
+	}
+	if !x.h.Ask("s", setup) || len(kept.list) != 0 || x.asked() != 0 {
+		t.Errorf("left %+v", kept.list)
+	}
 }

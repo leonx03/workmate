@@ -4,6 +4,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -560,5 +561,96 @@ func TestWhoHearsOfAManager(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// A question of a parked turn stays open. The turn goes on after the last answer, and
+// the agent hears which it was.
+func TestAQuestionOutlivesAnUpdate(t *testing.T) {
+	ask := func(id, text string) wire.Event {
+		return wire.Event{Kind: wire.Ask, ID: id, Tool: "Bash", Text: text}
+	}
+	dir := t.TempDir()
+	s := open(t, dir)
+	id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a"}, "one", "me")
+	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}, wire.Event{Kind: wire.Text, Text: "a"},
+		ask("old", "make old"), wire.Event{Kind: wire.Answer, ID: "old", OK: true, Src: "x", N: 1},
+		ask("held", "make held"), ask("yes", "make yes"), ask("no", "make no"), ask("gone", "make gone"),
+		wire.Event{Kind: wire.Answer, ID: "held", OK: true}, // on a phone; the app did not confirm it yet
+		wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate, Detail: "These did not run: x", Asks: []string{"held", "no", "yes"}})
+	s = open(t, dir)
+	sum, _ := s.Session(id)
+	if !sum.Parked || sum.State != wire.Asking || sum.Asks == 0 || s.Asked(id, "yes").Text == "" || s.Asked(id, "gone").Text != "" {
+		t.Fatalf("%+v", sum)
+	}
+	if p := s.Pending(id); len(p) != 1 || p[0].ID != "held" {
+		t.Errorf("pending %+v", p)
+	}
+	for _, on := range []func() ([]wire.Event, error){func() ([]wire.Event, error) { return s.GoOnParked(id) }, func() ([]wire.Event, error) { return s.CutOff(id, "restarted") }} {
+		if got, err := on(); err != nil || len(got) != 0 {
+			t.Errorf("it does not wait: %+v %v", got, err)
+		}
+	}
+	// The app tells of a question that it still has. That is no second one.
+	for range 2 {
+		if got, err := s.Append(id, ask("yes", "make yes")); err != nil || len(got) != 0 {
+			t.Errorf("%+v %v", got, err)
+		}
+	}
+	s.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: "no"})
+	if sum, _ = s.Session(id); sum.State != wire.Asking {
+		t.Errorf("%+v", sum)
+	}
+	s.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: "yes", OK: true})
+	if got, err := s.Append(id, ask("yes", "make yes")); err != nil || len(got) != 0 {
+		t.Errorf("it opens again: %+v %v", got, err)
+	}
+	s = open(t, dir)
+	if sum, _ = s.Session(id); !sum.Parked || sum.State != wire.Running {
+		t.Errorf("%+v", sum)
+	}
+	s.Append(id, wire.Event{Kind: wire.User, ID: "two", Text: "two"})
+	got, err := s.GoOnParked(id)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	_, answers, _ := strings.Cut(got[0].Text, "These did not run: x")
+	yes, no, _ := strings.Cut(answers, "The user refused this")
+	if !strings.Contains(yes, "- Bash: make held") || !strings.Contains(yes, "- Bash: make yes") || !strings.Contains(no, "- Bash: make no") ||
+		strings.Contains(yes, "make no") || strings.Contains(got[0].Text, "make old") || strings.Contains(got[0].Text, "make gone") {
+		t.Errorf("%q", got[0].Text)
+	}
+	order := []string{}
+	for _, p := range s.Pending(id) {
+		order = append(order, p.Kind+" "+p.Cut)
+	}
+	if !slices.Equal(order, []string{"answer ", "answer ", "answer ", "user update", "user "}) {
+		t.Errorf("%q", order)
+	}
+
+	// Stopped once more before the agent did anything: it still has to hear of them.
+	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(got[0]), OK: true}, wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate})
+	if got, _ = s.GoOnParked(id); len(got) != 1 || !strings.Contains(got[0].Text, "- Bash: make yes") {
+		t.Errorf("%+v", got)
+	}
+
+	// An older app names no question, so all of them close.
+	_, id, s = parked(t, "", ask("one", "make it"))
+	if sum, _ = s.Session(id); sum.State != wire.Running || s.Asked(id, "one").ID != "" {
+		t.Errorf("%+v", sum)
+	}
+}
+
+func TestAPersonStopsAParkedQuestion(t *testing.T) {
+	s := open(t, t.TempDir())
+	id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a"}, "one", "me")
+	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}, wire.Event{Kind: wire.Ask, ID: "q"},
+		wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate, Asks: []string{"q"}})
+	s.Halt(id, "me")
+	if sum, _ := s.Session(id); sum.Parked || sum.State != wire.Idle || s.Asked(id, "q").ID != "" || len(s.Pending(id)) != 0 {
+		t.Errorf("%+v", sum)
+	}
+	if got, _ := s.GoOnParked(id); len(got) != 0 {
+		t.Errorf("%+v", got)
 	}
 }

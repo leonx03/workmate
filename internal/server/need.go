@@ -14,7 +14,7 @@ import (
 // Untold says that no session hears how its work ended, although one gave it that,
 // and leads that work which it gave out itself is still going on.
 func need(x wire.Session, screen int64, untold, leads bool) *wire.Need {
-	if x.Archived || x.Parked {
+	if x.Archived || x.Parked && x.State != wire.Asking {
 		return nil
 	}
 	ask := screen

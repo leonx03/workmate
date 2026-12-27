@@ -406,6 +406,7 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 		return
 	}
 	detail := pretty(l.Request.Input)
+	shown := []string{l.Request.Tool, exactly(l.Request.Tool, l.Request.Input)}
 	may, why := wire.Yes, ""
 	var kinds []string
 	if !strings.HasPrefix(l.Request.Tool, ownTools) { // those ask by themselves
@@ -415,6 +416,7 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 		if act.Now != "" && act.Now != r.folder {
 			detail += "\nfolder: " + act.Now
 		}
+		shown = append(shown, act.Now)
 		if may = r.decide(act); may == wire.Asks {
 			kinds, why = r.kinds(act), r.why(act)
 		} else if may == wire.No && act.What == wire.Run {
@@ -424,6 +426,7 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 			for _, p := range act.Paths { // a link looks like something in the folder
 				if real, err := filepath.EvalSymlinks(p); err == nil && real != p {
 					detail += "\nthis is really: " + real
+					shown = append(shown, real)
 				}
 			}
 		}
@@ -432,8 +435,18 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 		return // also a question: whether it may is looked at once more
 	}
 	delete(c.at, l.Request.ToolID)
+	hash := r.same(append(shown, why)...)
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if may == wire.Asks {
+		if got, ok := r.answered(hash); ok {
+			if !got.OK {
+				r.mark(l.Request.ToolID, stepShown)
+			}
+			r.p.answer(l.RequestID, l.Request.Input, got.OK)
+			return
+		}
+	}
 	if may != wire.Yes {
 		r.mark(l.Request.ToolID, stepShown)
 	}
@@ -452,7 +465,7 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 		return
 	}
 	r.mark(l.Request.ToolID, stepAsked)
-	r.asks[l.RequestID] = question{raw: l.Request.Input, kinds: kinds, step: l.Request.ToolID}
+	r.asks[l.RequestID] = question{raw: l.Request.Input, kinds: kinds, step: l.Request.ToolID, hash: hash}
 	r.asksChanged()
 	emit(wire.Event{Kind: wire.Ask, ID: l.RequestID, Parent: outer, Tool: l.Request.Tool, Text: r.subject(l.Request.Input), Detail: detail, Kinds: kinds, Why: why})
 }

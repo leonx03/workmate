@@ -214,10 +214,13 @@ func Open(opt Options) (*App, error) {
 	sum := sha256.Sum256([]byte(opt.Dir))
 	opt.Agent.Mark = hex.EncodeToString(sum[:6])
 	opt.Agent.Decide, opt.Agent.Kinds, opt.Agent.Why, opt.Agent.Tools, opt.Agent.Call = a.decide, a.kindsOf, a.why, tools, a.call
-	opt.Agent.Begin, opt.Agent.Dropped = a.begins, a.dropped
+	opt.Agent.Begin, opt.Agent.Dropped, opt.Agent.Keeper = a.begins, a.dropped, keeps{&a.works}
 	opt.Agent.Emit = func(session string, ev wire.Event) {
 		if ev.Turn != nil {
 			ev.Turn.Memory = a.memory.peak(session)
+		}
+		if ev.Kind == wire.Done || ev.Kind == wire.Stopped && ev.Cut == "" {
+			a.forgetAsked(session) // else the next message does that
 		}
 		a.record(session, ev)
 		a.notice(session, ev)
@@ -427,6 +430,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	hello.Rights, hello.Cut, hello.Looks, hello.Files = cfg.Folders, cfg.Cut, true, true
 	hello.Far, hello.Doing, hello.VPN = cfg.Far, a.fars.doing(), cfg.VPN != nil
 	hello.Run, hello.Pauses, hello.Paused = a.update.run, true, a.update.id()
+	hello.Keeps, hello.Open = true, a.askedFirst()
 	if hello.Rights == nil {
 		hello.Rights = []wire.Folder{}
 	}
@@ -544,13 +548,21 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	}
 	switch c.Type {
 	case wire.Answer:
-		a.confirm(c.Session, id, false)
+		// During and after an update an answer is written down, and only then the
+		// server does not have to keep it any more.
+		_, kept := a.keptAsk(c.Session, c.ID)
+		if kept = kept || a.update.held(); !kept {
+			a.confirm(c.Session, id, false)
+		}
 		if c.OK && c.Keep == wire.ThisSession {
 			a.allow(c.Session, c.ID, c.Keep)
 		}
 		a.answeredFor(c.Session, c.ID, c.OK, false, c.Minutes, c.Keep)
+		if kept {
+			a.confirm(c.Session, id, false)
+		}
 	case wire.User, wire.Compact:
-		a.held.join(c.Session, id)
+		a.held.join(c.Session, id, c.On)
 		a.confirm(c.Session, wire.Has+id, false)
 		if c.Place == "" {
 			c.Place = wire.Direct

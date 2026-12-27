@@ -266,13 +266,14 @@ func (c *codex) handle(raw []byte, emit func(wire.Event)) {
 			act = Action{What: "network"}
 		}
 		c.show(p.ItemID, "Command", p.Command, p.Command, emit)
-		c.ask(l.ID, p.ItemID, act, "Command", p.Command, detail, emit)
+		// The reason is what the model calls it, and can differ each time.
+		c.ask(l.ID, p.ItemID, act, "Command", p.Command, detail, []string{p.Command, p.Cwd, string(p.Network)}, emit)
 	case "item/fileChange/requestApproval":
 		detail := c.edits[p.ItemID]
 		if p.Reason != "" && detail != "" {
 			detail = "reason: " + p.Reason + "\n" + detail
 		}
-		c.ask(l.ID, p.ItemID, Action{What: wire.Write, Paths: c.paths[p.ItemID]}, "Edit", "", detail, emit)
+		c.ask(l.ID, p.ItemID, Action{What: wire.Write, Paths: c.paths[p.ItemID]}, "Edit", "", detail, append([]string{detail}, c.paths[p.ItemID]...), emit)
 	case "item/tool/call":
 		id := p.CallID
 		if id == "" {
@@ -473,10 +474,10 @@ func (c *codex) item(i codexItem, done, main bool, emit func(wire.Event)) {
 		Behind: i.Type == "commandExecution" && i.Exit == nil && i.Status != "declined"}) // without an exit code it may still run
 }
 
-func (c *codex) ask(id json.RawMessage, step string, act Action, tool, text, detail string, emit func(wire.Event)) {
+func (c *codex) ask(id json.RawMessage, step string, act Action, tool, text, detail string, shown []string, emit func(wire.Event)) {
 	may := c.r.decide(act)
 	name := c.prefix + string(id)
-	if may != wire.No && c.r.hold(name, step, func() { c.ask(id, step, act, tool, text, detail, emit) }) {
+	if may != wire.No && c.r.hold(name, step, func() { c.ask(id, step, act, tool, text, detail, shown, emit) }) {
 		return
 	}
 	var kinds []string
@@ -484,8 +485,18 @@ func (c *codex) ask(id json.RawMessage, step string, act Action, tool, text, det
 	if may == wire.Asks {
 		kinds, why = c.r.kinds(act), c.r.why(act)
 	}
+	hash := c.r.same(append([]string{tool, why}, shown...)...)
 	c.r.mu.Lock()
 	defer c.r.mu.Unlock()
+	if may == wire.Asks {
+		if got, ok := c.r.answered(hash); ok {
+			if !got.OK {
+				c.r.mark(step, stepShown)
+			}
+			c.answer("", id, got.OK)
+			return
+		}
+	}
 	if may != wire.Yes {
 		c.r.mark(step, stepShown)
 	}
@@ -500,7 +511,7 @@ func (c *codex) ask(id json.RawMessage, step string, act Action, tool, text, det
 		return
 	}
 	c.r.mark(step, stepAsked)
-	c.r.asks[name] = question{raw: id, kinds: kinds, step: step}
+	c.r.asks[name] = question{raw: id, kinds: kinds, step: step, hash: hash}
 	c.r.asksChanged()
 	emit(wire.Event{Kind: wire.Ask, ID: name, Tool: tool, Text: cut(text, 300), Detail: detail, Kinds: kinds, Why: why})
 }

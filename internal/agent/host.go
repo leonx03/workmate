@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,6 +53,9 @@ type Host struct {
 	// Why says in one plain sentence, without the point at its end, why something
 	// asks, or why a command is refused if there is more to say than that.
 	Why func(session string, a Action) string
+
+	// Keeper writes down what is asked, for an update. Without it such questions close.
+	Keeper Keeper
 
 	Tools []Tool // of Workmate itself
 	Call  func(session, tool string, input json.RawMessage) Reply
@@ -219,7 +223,9 @@ type question struct {
 	raw   json.RawMessage // what p needs to answer
 	kinds []string        // that a person can approve with it
 	here  bool            // only at this computer it can be approved
-	done  chan said       // for a question of Workmate itself, instead of p
+	done  chan Said       // for a question of Workmate itself, instead of p
+	hash  string          // of all that was shown; see Same
+	got   *Said           // the answer, if that waits until the update is over
 
 	step   string // of the agent that waits for it, if it is not one of Workmate itself
 	within bool   // it is in the middle of a step that runs
@@ -227,10 +233,11 @@ type question struct {
 	at     time.Time
 }
 
-type said struct {
-	ok      bool
-	minutes int
-	rest    bool // for the rest of the session, which a person chose with a button of its own
+// Said is an answer to a question.
+type Said struct {
+	OK      bool `json:"ok"`
+	Minutes int  `json:"minutes,omitempty"`
+	Rest    bool `json:"rest,omitempty"` // for the rest of the session, which a person chose with a button of its own
 }
 
 type turn struct {
@@ -689,7 +696,7 @@ func (h *Host) Answer(session, id string, ok, here bool) bool {
 // AnswerFor is Answer for a question that a person answers with a time, or for
 // the rest of the session.
 func (h *Host) AnswerFor(session, id string, ok, here bool, minutes int, rest bool) bool {
-	return h.answer(session, id, said{ok, minutes, rest && ok}, here, false)
+	return h.answer(session, id, Said{ok, minutes, rest && ok}, here, false)
 }
 
 // Offers reports whether an open question of Workmate itself can be answered for
@@ -707,10 +714,10 @@ func (h *Host) Offers(session, id string) bool {
 // Lose takes a question back because its answer cannot be kept. That is a no for who
 // waits, but nobody gave it; see Answered.
 func (h *Host) Lose(session, id string) bool {
-	return h.answer(session, id, said{}, false, true)
+	return h.answer(session, id, Said{}, false, true)
 }
 
-func (h *Host) answer(session, id string, got said, here, lost bool) bool {
+func (h *Host) answer(session, id string, got Said, here, lost bool) bool {
 	r := h.get(session)
 	if r == nil {
 		return false
@@ -718,9 +725,20 @@ func (h *Host) answer(session, id string, got said, here, lost bool) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	asked, open := r.asks[id]
-	if !open || got.ok && asked.here && !here {
+	if !open || asked.got != nil || got.OK && asked.here && !here {
 		return false
 	}
+	if h.stage.Load() == holds && !lost && asked.keeps(h) {
+		asked.got = &got
+		r.asks[id] = asked
+		h.Keeper.Keep(session, asked.kept(id)) // if this fails, it is tried again when the agent is stopped
+		return true
+	}
+	return r.give(id, asked, got, lost)
+}
+
+// give passes an answer on to who asked. The caller holds the lock.
+func (r *run) give(id string, asked question, got Said, lost bool) bool {
 	delete(r.asks, id)
 	r.asksChanged()
 	if asked.done != nil {
@@ -732,48 +750,55 @@ func (h *Host) answer(session, id string, got said, here, lost bool) bool {
 		return true
 	}
 	r.mark(asked.step, stepShown)
-	if got.ok {
+	if got.OK {
 		r.mark(asked.step, stepGoes)
 	}
-	return r.p.answer(id, asked.raw, got.ok) == nil
+	return r.p.answer(id, asked.raw, got.OK) == nil
 }
 
 // Ask puts a question of Workmate itself in a session and waits for the
 // answer. Without a turn that waits for it, the answer is no.
 func (h *Host) Ask(session string, ev wire.Event) bool {
 	got, _ := h.asked(session, ev)
-	return got.ok
+	return got.OK
 }
 
 // AskFor is Ask, and gives the time that the person chose with it, or that it is
 // for the rest of the session.
 func (h *Host) AskFor(session string, ev wire.Event) (ok bool, minutes int, rest bool) {
 	got, _ := h.asked(session, ev)
-	return got.ok, got.minutes, got.rest && ev.Keep == wire.ThisSession
+	return got.OK, got.Minutes, got.Rest && ev.Keep == wire.ThisSession
 }
 
 // Answered is Ask, and also says whether it was a person who answered. A
 // turn that ends takes its questions back, and one can be lost; that is no answer.
 func (h *Host) Answered(session string, ev wire.Event) (ok, answered bool) {
 	got, answered := h.asked(session, ev)
-	return got.ok, answered
+	return got.OK, answered
 }
 
-func (h *Host) asked(session string, ev wire.Event) (got said, answered bool) {
+func (h *Host) asked(session string, ev wire.Event) (got Said, answered bool) {
 	return h.askedIn(session, ev, false)
 }
 
-func (h *Host) askedIn(session string, ev wire.Event, within bool) (got said, answered bool) {
+func (h *Host) askedIn(session string, ev wire.Event, within bool) (got Said, answered bool) {
 	r := h.get(session)
 	if r == nil {
-		return said{}, false
+		return Said{}, false
 	}
-	ev.Kind, ev.ID = wire.Ask, fmt.Sprint("workmate-", time.Now().UnixNano())
-	q := question{here: ev.Here, kinds: ev.Kinds, rest: ev.Keep == wire.ThisSession, done: make(chan said, 1), within: within, text: ev.Tool + ": " + ev.Text, at: time.Now()}
+	ev.Kind, ev.ID = wire.Ask, "workmate-"+strings.ToLower(rand.Text())
+	q := question{here: ev.Here, kinds: ev.Kinds, rest: ev.Keep == wire.ThisSession, done: make(chan Said, 1), within: within, text: ev.Tool + ": " + ev.Text, at: time.Now()}
+	if !within {
+		q.hash = r.same(ev.Tool, ev.Text, ev.Detail, ev.Why, ev.Keep, fmt.Sprint(ev.Here))
+	}
 	r.mu.Lock()
 	if r.turns == 0 || r.stdin == nil {
 		r.mu.Unlock()
-		return said{}, false
+		return Said{}, false
+	}
+	if got, ok := r.answered(q.hash); ok {
+		r.mu.Unlock()
+		return got, true
 	}
 	r.asks[ev.ID] = q
 	r.asksChanged()
@@ -824,6 +849,9 @@ func (h *Host) KindsOf(session, id string) []string {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.asks[id].got != nil {
+		return nil
+	}
 	return r.asks[id].kinds
 }
 
@@ -894,7 +922,10 @@ func (r *run) asksChanged() { r.gauge.asking(len(r.asks)) }
 func (r *run) withdraw(id string, emit func(wire.Event)) {
 	r.mu.Lock()
 	r.drop(id)
-	_, open := r.asks[id]
+	q, open := r.asks[id]
+	if q.got != nil {
+		r.host.Keeper.Drop(r.session, id)
+	}
 	delete(r.asks, id)
 	if open {
 		r.asksChanged()

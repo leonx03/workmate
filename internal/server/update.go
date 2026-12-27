@@ -137,13 +137,21 @@ func (s *Server) heldFor(computer string) bool {
 }
 
 // maySend reports whether something goes to an agent now. What does not stays in
-// Pending. A step that runs may still wait for an answer.
+// Pending. A step that runs may still wait for an answer, and an app that keeps the
+// others for later gets those too.
 func (s *Server) maySend(sum wire.Session, ev wire.Event) bool {
-	if sum.Parked {
-		return false
-	}
 	x := s.updates.get()
-	return !x.holds() || x.Computer != sum.Computer || ev.Kind == wire.Answer && x.asksWithin(ev.ID)
+	held := x.holds() && x.Computer == sum.Computer
+	if ev.Kind == wire.Answer {
+		return !held || x.asksWithin(ev.ID) || s.keeps(sum.Computer)
+	}
+	return !held && !sum.Parked
+}
+
+// keeps reports whether the app on a computer takes answers while it is held.
+func (s *Server) keeps(computer string) bool {
+	l := s.linkOf(computer)
+	return l != nil && l.hello.Keeps
 }
 
 func (x update) asksWithin(id string) bool {
@@ -607,6 +615,26 @@ func (s *Server) parkedLate(computer string) {
 	}
 	for _, x := range s.goOnParked(computer) {
 		s.deliver(x.Session, s.store.Pending(x.Session))
+	}
+}
+
+// answeredParked lets a parked session go on once it has the last answer that it
+// waited for. During an update that is for the end of it.
+func (s *Server) answeredParked(id string) {
+	u := s.updates
+	u.turn.Lock()
+	defer u.turn.Unlock()
+	sum, err := s.store.Session(id)
+	if err != nil || !sum.Parked || s.heldFor(sum.Computer) {
+		return
+	}
+	evs, err := s.store.GoOnParked(id)
+	if err != nil {
+		log.Printf("storage: %v", err)
+	}
+	if len(evs) > 0 {
+		s.pushEvents(id, evs)
+		s.deliver(id, s.store.Pending(id))
 	}
 }
 

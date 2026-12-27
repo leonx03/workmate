@@ -1012,6 +1012,10 @@ const states = {
   'session-cut-off': {at: 's/s4', data: d => { d.state.sessions[3].cut = true; d.state.computers[0].online = false }, talk: [...talk, ['stopped', {text: 'Workmate restarted on this computer', cut: 'open'}]]},
   'session-cut-goes-on': {at: 's/s2', talk: [...busy, ['stopped', {text: 'Workmate restarted on this computer', cut: 'cut'}], ['user', {by: 'Workmate', cut: 'cut', text: 'This comes from Workmate, not from the user. Your turn was cut off.'}], ['text', {text: 'I go on with the second test.'}], ['stopped', {text: 'the agent stopped: exit status 1', cut: 'open'}], ['user', {by: 'a phone with a really long name', cut: 'open', text: 'This comes from Workmate, not from the user. Your turn was cut off.'}], ...tool('z1', 'Read', 'cart.js')]},
   'session-parked': {at: 's/s3', data: parks('s3'), talk: parked, act: quiet('Goes on by itself')},
+  'session-parked-asks': {at: 's/s3', data: d => { parks('s3')(d); d.state.sessions.find(s => s.id === 's3').state = 'asking' }, talk: [...asks({}).slice(0, -1), ['ask', {id: 'gone', tool: 'Bash', text: 'npm run old', detail: 'npm run old'}], asks({}).at(-1), ['stopped', {cut: 'update', text: 'Workmate is being updated', asks: ['q2']}]], act: async p => {
+    await p.locator('.ask').getByRole('button', {name: 'Approve', exact: true}).waitFor(); await p.locator('.now.asks').getByText('Waits for you', {exact: true}).waitFor();
+    if (await p.locator('.ask').count() !== 1) throw new Error('a question that an update closed is still open'); await p.locator('#head .st.asking').waitFor();
+  }},
   'session-parked-off': {at: 's/s3', data: d => { parks('s3')(d); d.state.computers[0].online = false }, talk: parked, act: quiet('Goes on when desktop is back')},
   'session-parked-put-away': {at: 's/s3', data: parks('s3'), talk: parked, act: async p => { await press('Archive or delete')(p); await p.getByText('goes on after the update').waitFor() }},
   'session-parked-goes-on': {at: 's/s3', talk: [...parked, ['user', {by: 'Workmate', cut: 'update', text: 'This comes from Workmate, not from the user. Workmate was updated.'}], ...tool('z1', 'Read', 'cart.js')], act: async p => {
