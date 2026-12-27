@@ -396,7 +396,7 @@ func (s *Server) leadLook(me wire.Session, l *link) (wire.Led, error) {
 		}
 		fmt.Fprintf(&b, "- %s (%s): %s\n", f.Path, strings.Join(places, ", "), strings.Join(names, ", "))
 	}
-	b.WriteString("\nAccounts and their models, with the levels of effort. You only choose the model: Workmate chooses the account, the one with the most of its week left.\n")
+	b.WriteString("\nAccounts and their models, with the levels of effort. You only choose the model: Workmate chooses the account: the one that the user set, or else the one with the most of its week left.\n")
 	for _, a := range accounts {
 		if !used[a.ID] {
 			continue

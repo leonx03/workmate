@@ -2109,7 +2109,7 @@ function seatList(c, now, first, set) {
 // picked is what the person chose before the page was drawn again.
 function picker(c, now, changed, first, {fixed, noSeats, held, picked} = {}) {
   let hand = !!held, mine = picked || null; // whether a person chose the account, and what they chose here
-  let cur = {account: '', model: '', effort: ''};
+  let cur = {account: '', model: '', effort: ''}, home = ''; // home is the account that a session has already
   const open = el('button', {class: 'b mdl', 'aria-haspopup': 'dialog', onclick: () => show()});
   const list = el('dialog', {'aria-label': 'Choose a model', onclick: e => e.target === list && list.close()});
   const box = el('span', {class: 'pick'}, open, list);
@@ -2138,7 +2138,9 @@ function picker(c, now, changed, first, {fixed, noSeats, held, picked} = {}) {
   const provider = (kind, name, only) => {
     const all = ofKind(c, kind), d = fold(name, all.length > 1 ? '' : left(all[0]), only || kindOf(c, cur.account) === kind), kids = el('div', {});
     // Until the person chose the account, each model goes to the one that is set for it.
-    let id = kindOf(c, cur.account) === kind ? cur.account : first(kind), by = hand && kindOf(c, cur.account) === kind;
+    // Back at the provider of a session it is the account that the session has.
+    const isNow = kindOf(c, cur.account) === kind, back = !isNow && kindOf(c, home) === kind && accounts(c).find(a => a.id === home)?.signedIn !== false;
+    let id = isNow ? cur.account : back ? home : first(kind), by = isNow ? hand : back;
     if (!all.some(a => a.id === id) && !(id === auto(kind) && all.length > 1)) id = (all.find(a => a.signedIn) || all[0]).id;
     const fill = () => {
       if (kind === 'own') return kids.replaceChildren(...all.flatMap(a => a.signedIn ? a.models.map(m => model(m, () => a.id, true, all.length > 1 ? a.name : '')) : [el('p', {class: 'dim sm'}, a.name + ' does not answer.')]));
@@ -2172,7 +2174,7 @@ function picker(c, now, changed, first, {fixed, noSeats, held, picked} = {}) {
     if (mine) set(hand ? mine : {...mine, account: first(mine.kind, mine.model)});
     if (!mine || !cur.model) { hand = false; set(begin) }
   };
-  box.fill = (to, now) => { c = to; if (held && !box.touched) hand = true; if (!list.open) set(now.auto ? {...now, account: auto(kindOf(c, now.account))} : now) };
+  box.fill = (to, now) => { c = to; if (held && !box.touched) { hand = true; home = now.auto ? auto(kindOf(c, now.account)) : now.account } if (!list.open) set(now.auto ? {...now, account: auto(kindOf(c, now.account))} : now) };
   if (mine) box.move(c, now); else box.fill(c, now);
   return box;
 }
@@ -2977,10 +2979,14 @@ function openFolder() {
   const choice = (label, value, options, set) => { const s = el('select', {'aria-label': label, disabled: !mayWrite(), onchange: () => save({...now, ...set(s.value)})}, ...options.map(([v, n]) => el('option', {value: v}, n))); s.value = value || ''; return el('label', {}, el('span', {class: 'lb'}, label), s) };
   const seatChoice = () => {
     if (!c.seat || !seats(c).length) return [];
-    const set = mySeat || above, id = who.now().model, why = barred(c, path, now.place, set, id), out = !why && spentLine(seatOf(c, set), id);
-    const list = seatList(c, mySeat, `As ${above.from ? 'in ' + base(above.from) : 'on ' + (c.id === me.id ? 'this computer' : c.name)}: ${above.name || 'Automatic'}`, to => save(to || up !== undefined || Object.values(now).some(Boolean) ? now : null, to));
+    const set = mySeat || above, {account, model: id} = who.now(), kind = kindOf(may, account), other = kind && set.kind !== kind; // the set one is of another provider than the model
+    const why = !other && barred(c, path, now.place || (!f.direct && f.sandbox ? 'sandbox' : ''), set, id), out = !other && !why && spentLine(seatOf(c, set), id);
+    // Without an account of its own, and with the rest as around it, nothing here is its own.
+    const around = name.includes('/') ? startOf(name.slice(0, name.lastIndexOf('/'))) : {}, same = ['place', 'role', 'kind', 'account', 'model', 'effort'].every(k => (now[k] || '') === (around[k] || ''));
+    const list = seatList(c, mySeat, `As ${above.from ? 'in ' + base(above.from) : 'on ' + (c.id === me.id ? 'this computer' : c.name)}: ${above.name || 'Automatic'}`, to => save(to || !same ? now : null, to));
     list.disabled = !mayWrite();
-    return [el('label', {}, el('span', {class: 'lb'}, 'Account'), list), why || out ? el('p', {class: out ? 'bad sm' : 'dim sm'}, why || out) : ''];
+    return [el('label', {}, el('span', {class: 'lb'}, 'Account'), list), why || out ? el('p', {class: out ? 'bad sm' : 'dim sm'}, why || out) : '',
+      !own && from != null && mayWrite() ? el('p', {class: 'dim sm'}, `If you choose one here, the rest of what ${base(from)} chose is copied to this folder, and does not follow it any more.`) : ''];
   };
   const f = rightsOf(c, path), closed = !f[now.place || 'direct'], up = own && name.includes('/') ? startOf(name.slice(0, name.lastIndexOf('/'))).from : undefined;
   pg.append(el('h1', {}, 'New sessions'),
@@ -3187,11 +3193,12 @@ function modeCard() {
 function seatCard() {
   const c = computer(me.id), set = c.seat, a = set && seatOf(c, set), out = a?.signedIn && spentLine(a);
   if (!set || !seats(c).length) return '';
+  const may = which => rulesOn(c).some(f => which(f) && (a.models || []).some(m => useOf(f, a.id, realOf(m)) === 'yes'));
   const others = Object.entries(state.starts || {}).filter(([name, x]) => x.seat && seatKey(x.seat) !== seatKey(set) && c.folders.some(f => base(f).toLowerCase() === name.split('/')[0])).sort(([a], [b]) => a < b ? -1 : 1);
   const short = name => others.filter(([n]) => base(n) === base(name)).length > 1 ? name : base(name);
   const open = name => e => attempt(async () => go('f/' + encodeURIComponent(await pathOf(c, name))), e.currentTarget);
   return el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Account for new sessions'),
-    el('div', {class: 'dim sm'}, !set.name ? 'The account with the most of its week left does the work.' : a?.signedIn ? 'Used where it may work without a question and has the model. Else Automatic.' : `${set.name} cannot be used now, so it is Automatic.`),
+    el('div', {class: 'dim sm'}, !set.name ? 'The account with the most of its week left does the work.' : a?.signedIn ? !may(() => true) ? `There is no folder where ${a.name} may work without a question, so it is Automatic for now.` : `Used where it may work without a question and has the model. Else Automatic.${!a.sandbox && may(f => f.sandbox) ? ' It did not sign in for the sandbox, so there it is Automatic too.' : ''}` : `${set.name} cannot be used now, so it is Automatic.`),
     out ? el('div', {class: 'bad sm'}, out) : '',
     others.length ? el('div', {class: 'dim sm wds'}, 'Another choice: ', ...others.flatMap(([name, x], i) => [i ? ', ' : '', el('button', {title: name, 'aria-label': 'Open the settings of ' + name, onclick: open(name)}, short(name)), ` (${x.seat.name || 'Automatic'})`]), '.') : ''),
     seatList(c, set, '', to => attempt(async () => { await call('POST', '/api/app/seat', to); c.seat = to; redraw() })));

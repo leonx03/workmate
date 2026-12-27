@@ -1754,6 +1754,19 @@ const states = {
   'folder-seat-automatic': {at: at(shop), data: set(seat('agents'), {'work/clients/webshop': {}}), act: seatIn('Account', 'Automatic', [], ['so it is Automatic'])},
   'folder-seat-may-not': {at: at(notes), data: set({}, {'work/private/notes': seat('agents')}), act: seatIn('Account', 'agents', ['agents may not work here, so it is Automatic.'])},
   'folder-seat-used-up': {at: at(shop), data: set(seat('agents'), {}, change('a2', {limits: limits(0, 100)})), act: async p => { await p.getByText('agents has used up its limit until').waitFor(); await p.getByLabel('Account', {exact: true}).evaluate(e => e.scrollIntoView({block: 'center'})) }},
+  // Of another provider than the model, it does nothing here and nothing is wrong with it.
+  'folder-seat-other-provider': {at: at(shop), on: 'window', data: set(seat('agents', 'openai'), {}, second), act: seatIn('Account', 'As on this computer: agents', [], ['so it is Automatic'])},
+  'folder-seat-only-sandbox': {at: at(shop), on: 'window', data: set(seat('agents'), {}, boxed(1)), act: seatIn('Account', 'As on this computer: agents', ['agents did not sign in for the sandbox, so it is Automatic.'])},
+  // An account of its own takes along the rest of what the folder around it chose, and without one that goes again.
+  'folder-seat-own-start': {at: at(shop), on: 'window', data: d => { set(seat('agents'))(d); d.state.starts = {'work/clients': own} }, act: async p => {
+    await seatIn('Account', 'As in clients: agents', ['the rest of what clients chose is copied to this folder'])(p);
+    const q = await posts(p, '/api/starts', () => p.getByLabel('Account', {exact: true}).selectOption({label: 'personal'}));
+    if (q.start.model !== 'm2' || q.start.seat.name !== 'personal') throw new Error('sent: ' + JSON.stringify(q));
+    await seatIn('Account', 'personal', [], ['is copied to this folder'])(p);
+    const back = await posts(p, '/api/starts', () => p.getByLabel('Account', {exact: true}).selectOption('up'));
+    if (back.start !== null) throw new Error('sent: ' + JSON.stringify(back));
+    await seatIn('Account', 'As in clients: agents')(p);
+  }},
   'folder-seat-one': {at: at(shop), data: d => { for (const o of [d.app, ...d.state.computers]) o.accounts = o.accounts.filter(a => a.id !== 'a2') }, act: noSeat('Account')},
   'folder-rules': {at: at(shop), data: starts(own), act: p => p.getByRole('heading', {name: 'Rules'}).evaluate(e => e.scrollIntoView())},
   'folder-notes': {at: at(shop), data: d => { starts(own)(d); d.state.notes[2].folder = 'work/clients/webshop' }, act: to('See all')},
@@ -1987,6 +2000,8 @@ const states = {
     await seatIn(FOR, 'personal', ['Another choice: webshop (agents), notes (Automatic).'])(p);
     await p.getByRole('button', {name: 'Open the settings of work/private/notes'}).click(); await p.getByRole('heading', {name: 'Settings of notes'}).waitFor(); await p.evaluate(() => { location.hash = '#settings' }); await p.getByLabel(FOR).evaluate(e => e.scrollIntoView({block: 'center'}));
   }},
+  'settings-seat-asks': {at: 'settings', on: 'window', data: set(seat('agents'), {}, d => { for (const l of lists(d)) l[1] = {...l[1], who: {...l[1].who, a2: rule('ask', 'ask', 'no', 'no', 'ask')}} }), act: seatIn(FOR, 'agents', ['There is no folder where agents may work without a question, so it is Automatic for now.'], ['Used where'])},
+  'settings-seat-no-sandbox': {at: 'settings', on: 'window', data: set(seat('agents')), act: seatIn(FOR, 'agents', ['It did not sign in for the sandbox, so there it is Automatic too.'])},
   'settings-seat-gone': {at: 'settings', on: 'window', data: set(seat('an-old-one')), act: seatIn(FOR, 'an-old-one', ['an-old-one cannot be used now, so it is Automatic.'])},
   'settings-seat-signed-out': {at: 'settings', on: 'window', data: set(seat('agents'), {}, change('a2', {signedIn: false, limits: null})), act: seatIn(FOR, 'agents', ['agents cannot be used now, so it is Automatic.'])},
   'settings-seat-used-up': {at: 'settings', on: 'window', both: true, data: set(seat('agents'), {}, change('a2', {limits: limits(0, 100)})), act: seatIn(FOR, 'agents', ['agents has used up its limit until', 'It stays the chosen one'])},
@@ -2043,6 +2058,14 @@ const states = {
   }},
   // An agent proposed it, and a person approved that.
   'session-auto-off-approved': {at: 's/s1', data: d => { d.state.computers[0].rights[1].off = {a1: {by: '', at: NOW - 9 * MIN}} }, act: async p => { if (!await p.locator('#head dl').isVisible()) await p.locator('#head summary', {hasText: 'webshop'}).click(); await p.getByText('Switched off in a session, after a yes, 14 Jan').waitFor() }},
+  // Back at the provider of the session it is its own account again, and not the one for new sessions.
+  'session-back-to-its-account': {at: 's/s1', data: d => { set(seat('personal'))(d); d.state.sessions[0].account = 'a2'; d.state.sessions[0].place = 'direct' }, act: async p => {
+    await modelNow(p, 'agents'); const list = p.getByRole('dialog');
+    await press(/ ▾$/)(p); await list.locator('summary', {hasText: 'Local'}).click(); await list.getByRole('button', {name: 'own-model'}).click(); await modelNow(p, 'own-model');
+    await press(/ ▾$/)(p); await list.locator('summary', {hasText: 'Claude'}).click();
+    if (await list.getByRole('button', {name: /^agents/}).getAttribute('aria-pressed') !== 'true') throw new Error('it begins with another account');
+    await list.locator('summary', {hasText: 'Sonnet 5.6'}).click(); await list.getByRole('button', {name: 'high', exact: true}).filter({visible: true}).click(); await modelNow(p, 'Sonnet 5.6 · high · agents');
+  }},
   'session-auto-other-account': {at: 's/s1', data: d => { const f = d.state.computers[0].rights[1]; f.always = {a2: ['auto']}; f.who.a2 = rule('yes', 'yes', 'yes', 'yes') }, act: async p => { if (!await p.locator('#head dl').isVisible()) await p.locator('#head summary', {hasText: 'webshop'}).click(); await p.getByText('not for personal').waitFor() }},
   'folder-follows-auto': {at: 'f/' + encodeURIComponent(deep), data: d => { for (const l of [d.app.folders, d.state.computers[0].rights]) { l[1].always = {a1: ['auto']}; l[1].who.a1 = rule('yes', 'yes', 'yes', 'yes') } }, act: async p => { const t = p.getByText('Auto mode is on for personal'); await t.waitFor(); await t.evaluate(e => e.scrollIntoView({block: 'center'})) }},
   'settings-always': {at: 'settings', on: 'window', data: d => { d.app.folders[1].direct = true; d.app.folders[1].always = {a1: ['run git fetch', 'site raw.a-site-with-a-very-long-name.example.com', 'tool mcp__tickets__close_ticket']} }, act: async p => { await unfold('webshop')(p); const s = p.locator('summary:visible', {hasText: 'Without a question'}).first(); await s.click(); await s.evaluate(e => e.scrollIntoView()) }},

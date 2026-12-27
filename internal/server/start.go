@@ -126,7 +126,10 @@ func (s *Server) setStart(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	if q.Start != nil {
-		*q.Start = apart(*q.Start) // a page from before
+		if q.Start.Account != "" && q.Start.Kind != wire.Own {
+			q.Start.Seat = nil // a page from before: a person chose this now, and the seat is what was there
+		}
+		*q.Start = apart(*q.Start)
 	}
 	switch err := s.starts.set(q.Folder, q.Start); {
 	case errors.Is(err, errManyStarts):
