@@ -1,31 +1,37 @@
 package agent
 
 import (
-	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 // feedTime is how long a write waits to hear whether the agent is still there.
 const feedTime = 250 * time.Millisecond
 
+// settleTime is how long the last write to an agent that is gone can take to end.
+const settleTime = 2 * time.Second
+
 // feed is the way in of an agent. A pipe holds only a few kilobytes, and an agent
 // can wait with reading until Workmate has read what it says. Workmate writes with
 // locks held that the reading needs too, so a write here never waits for the agent:
 // what does not fit goes on by itself, in order.
 type feed struct {
-	to io.WriteCloser
+	to    io.WriteCloser
+	fresh atomic.Bool // the agent only just started and does not read yet, so nothing waits for it
 
 	mu     sync.Mutex
 	left   [][]byte
 	busy   chan struct{} // closed when all is written; nothing if nothing is being written
 	closed bool
 	err    error
+	in     int64 // bytes that came in
+	out    int64 // and of those, the ones that the pipe took
 }
 
 // Write reports that the agent is gone if that shows at once. If it shows later, the
-// end of the agent itself tells it.
+// end of the agent itself tells it, and read looks what the agent did not get.
 func (f *feed) Write(b []byte) (int, error) {
 	f.mu.Lock()
 	if f.closed {
@@ -38,13 +44,14 @@ func (f *feed) Write(b []byte) (int, error) {
 	}
 	behind := f.busy != nil
 	f.left = append(f.left, append([]byte(nil), b...))
+	f.in += int64(len(b))
 	if !behind {
 		f.busy = make(chan struct{})
 		go f.write(f.busy)
 	}
 	busy := f.busy
 	f.mu.Unlock()
-	if behind { // the one before this waited already
+	if behind || f.fresh.Load() { // behind: the one before this waited already
 		return len(b), nil
 	}
 	late := time.NewTimer(feedTime)
@@ -68,7 +75,7 @@ func (f *feed) write(done chan struct{}) {
 		if f.err != nil || len(f.left) == 0 {
 			f.left, f.busy = nil, nil
 			if f.closed {
-				f.err = errors.Join(f.err, f.to.Close())
+				f.to.Close()
 			}
 			f.mu.Unlock()
 			return
@@ -76,12 +83,38 @@ func (f *feed) write(done chan struct{}) {
 		b := f.left[0]
 		f.left = f.left[1:]
 		f.mu.Unlock()
-		if _, err := f.to.Write(b); err != nil {
-			f.mu.Lock()
-			f.err = err
-			f.mu.Unlock()
+		_, err := f.to.Write(b)
+		f.mu.Lock()
+		if f.err = err; err == nil {
+			f.out += int64(len(b))
+		}
+		f.mu.Unlock()
+	}
+}
+
+// came is how much came in so far.
+func (f *feed) came() int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.in
+}
+
+// lacks reports whether an agent that is gone surely did not get all of the first so
+// many bytes.
+func (f *feed) lacks(upto int64) bool {
+	f.mu.Lock()
+	busy := f.busy
+	f.mu.Unlock()
+	if busy != nil { // the pipe is closed, so this ends now
+		select {
+		case <-busy:
+		case <-time.After(settleTime):
+			return false
 		}
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.out < upto
 }
 
 // Close lets the agent know that nothing more comes, once it has the rest.

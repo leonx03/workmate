@@ -3,6 +3,7 @@ package agent
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -36,7 +37,7 @@ const (
 	lookEvery = 5 * time.Second  // for what was left running
 	lookTime  = 5 * time.Second
 	mostTold  = 20
-	leftName  = "left-" // and the session: long work that the agent has no name for
+	leftName  = "left-" // and a name of its own: long work that the agent has no name for
 )
 
 // NotRun is the result of a step that was held until its agent stopped.
@@ -81,6 +82,7 @@ type later struct {
 
 // remains is what a command may have left running, without a name.
 type remains struct {
+	id     string
 	text   string
 	since  time.Time
 	before map[int]bool // what ran before that; nothing if it is not known
@@ -363,7 +365,7 @@ func (r *run) track(ev *wire.Event) {
 		look := ev.Behind && p.left == nil && r.cmd != nil
 		r.mu.Unlock()
 		if look { // before the command can begin
-			left = &remains{text: ev.Text, since: time.Now()}
+			left = &remains{id: leftName + strings.ToLower(rand.Text()), text: ev.Text, since: time.Now()}
 			left.before, _ = r.programs()
 		}
 		r.mu.Lock()
@@ -461,7 +463,7 @@ func (r *run) long() (out []wire.Step) {
 		}
 	}
 	if p.left != nil && !p.left.let && len(out) == 0 {
-		add(leftName+r.session, wire.StepBackground, "", "something that this may have left running: "+p.left.text, p.left.since, time.Time{})
+		add(p.left.id, wire.StepBackground, "", "something that this may have left running: "+p.left.text, p.left.since, time.Time{})
 	}
 	return out
 }
@@ -552,8 +554,8 @@ func (r *run) endWork(id, by string, really bool) (x Ended, ok bool) {
 		r.host.Emit(r.session, wire.Event{Kind: wire.Answer, ID: id, By: by, At: time.Now().UnixMilli()})
 		return x, true
 	}
-	if id == leftName+r.session {
-		if p.left == nil || p.left.let {
+	if p.left != nil && id == p.left.id {
+		if p.left.let {
 			return x, false
 		}
 		p.left.let, x.Later = really, true
@@ -588,6 +590,7 @@ func (r *run) next() {
 		return
 	}
 	r.now, r.begun, r.queue = next, true, r.queue[1:]
+	r.gives(next)
 	if r.idle != nil {
 		r.idle.Stop()
 	}
@@ -606,6 +609,7 @@ func (r *run) itself() {
 	}
 	r.now = turn{model: r.now.model, effort: r.now.effort, room: r.now.room}
 	r.turns, r.begun, r.began = 1, true, time.Now()
+	r.again = nil // no message belongs to this turn
 	if r.idle != nil {
 		r.idle.Stop()
 	}

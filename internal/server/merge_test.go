@@ -30,7 +30,7 @@ func TestAManagerMergesOnlyOfItsOwnSessions(t *testing.T) {
 		for _, n := range prs {
 			list = append(list, wire.PR{Repo: "me/shop", Number: n, State: wire.Review})
 		}
-		if _, err := s.store.Append(id, wire.Event{Kind: wire.PRs, PRs: list}); err != nil {
+		if _, err := s.store.Append(id, wire.Event{Kind: wire.PRs, PRs: list}, wire.Event{Kind: wire.Got, ID: wire.User + ":" + s.store.Pending(id)[0].ID, OK: true}, wire.Event{Kind: wire.Done}); err != nil {
 			t.Fatal(err)
 		}
 		return id
@@ -107,4 +107,29 @@ func TestAManagerMergesOnlyOfItsOwnSessions(t *testing.T) {
 	if got, err := ask(man, "merge", "me/shop", 3); err == nil || !strings.Contains(err.Error(), "is gone") {
 		t.Errorf("without its coordinator: %+v %v", got, err)
 	}
+}
+
+// What a session still commits would not be in the merge, so that waits until it is
+// done, whoever gave it that work.
+func TestNoMergeWhileASessionWorksOnIt(t *testing.T) {
+	m := newManaged(t)
+	kid := m.kid()
+	m.finish(m.man, "I wait")
+	m.finish(kid, "ready")
+	m.pulls(kid, wire.PR{Repo: "a/b", Number: 1, State: wire.Review})
+	m.write(m.boss, "merge it") // only one at work can ask it
+	merges := func(when string, goes bool) {
+		t.Helper()
+		for id, do := range map[string]string{m.man: "merge", m.boss: "pr"} {
+			_, why := m.ask(wire.Lead{Session: id, Do: do, Repo: "a/b", Number: 1})
+			if (why == "") != goes || !goes && !strings.Contains(why, "still at work on that pull request") {
+				t.Errorf("%s, %s: %q", when, do, why)
+			}
+		}
+	}
+	merges("at rest", true)
+	m.write(kid, "one more thing")
+	merges("while the user has it work", false)
+	m.finish(kid, "done")
+	merges("after that", true)
 }

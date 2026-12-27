@@ -160,7 +160,7 @@ func (c *claude) begin(t turn) error {
 	if t.compact {
 		text = strings.TrimSpace("/compact " + strings.Join(strings.Fields(t.text), " "))
 	}
-	return c.r.sendLocked(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": text}})
+	return c.r.sendTurn(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": text}})
 }
 
 func (c *claude) control(request map[string]any) error {

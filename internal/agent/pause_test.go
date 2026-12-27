@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -277,6 +278,44 @@ func TestLongWorkOfCodex(t *testing.T) {
 	}
 	x.says(`{"method":"item/completed","params":{"threadId":"t","item":{"type":"commandExecution","id":"1","command":"make it","status":"failed","exitCode":-1}}}`)
 	x.want("ended")
+}
+
+// What was found of something that was left running is kept by its name, so another
+// thing has another one.
+func TestWhatIsLeftRunningHasItsOwnName(t *testing.T) {
+	x := newHeld(t, wire.OpenAI, wire.Yes)
+	x.r.cmd = &exec.Cmd{} // as if it has a program
+	x.r.group = newGroup(x.r.cmd, "")
+	left := func(id, command string) string {
+		t.Helper()
+		x.says(fmt.Sprintf(`{"method":"item/started","params":{"threadId":"t","item":{"type":"commandExecution","id":%q,"command":%q}}}`, id, command),
+			fmt.Sprintf(`{"method":"item/completed","params":{"threadId":"t","item":{"type":"commandExecution","id":%q,"command":%[2]q,"status":"completed","exitCode":0}}}`, id, command))
+		for _, s := range x.h.Steps() {
+			if strings.Contains(s.Text, "left running") {
+				if again := x.h.Steps(); again[0].ID != s.ID {
+					t.Errorf("it is called %s and then %s", s.ID, again[0].ID)
+				}
+				if f := x.h.Facts("s", []string{s.ID})[0]; !strings.Contains(f, command) {
+					t.Errorf("of %s is known: %s", s.ID, f)
+				}
+				return s.ID
+			}
+		}
+		t.Fatalf("nothing is left of %s: %+v", command, x.h.Steps())
+		return ""
+	}
+	one := left("1", "serve one &")
+	x.r.pause.left = nil // it ended
+	two := left("2", "serve two &")
+	if one == two {
+		t.Errorf("both are called %s", one)
+	}
+	if _, ok := x.h.EndIn("s", one, "you", true); ok {
+		t.Error("the word about the first ended the second")
+	}
+	if got, ok := x.h.EndIn("s", two, "you", true); !ok || !strings.Contains(got.Text, "serve two") {
+		t.Errorf("%v %+v", ok, got)
+	}
 }
 
 func TestHowAParkedTurnEnds(t *testing.T) {

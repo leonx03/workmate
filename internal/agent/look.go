@@ -127,6 +127,10 @@ type Judged struct{ Said, Why string }
 // or "works on it" is no clear word, and work must not end because of it.
 var verdict = regexp.MustCompile(`(?i)^[\s>*_#-]*(\d+)[\s*_.:)-]+(works|stuck|endless|keep|unsure)[*_]*\s*(?:$|[-:.,;(–—]+\s*(.*)$)`)
 
+// denied is a reason that takes the word before it back: "stuck: no, it runs well". But
+// "no output since noon" is a reason.
+var denied = regexp.MustCompile(`(?i)^(?:not\b|no\s*(?:$|[^\w\s]|(?:it|this|that|the|they|these|all)\b))`)
+
 // Judge reads the answer to a question about so many pieces of work, of which the first
 // has the number first. A word without its number does not count.
 func Judge(answer string, first, count int) []Judged {
@@ -134,7 +138,7 @@ func Judge(answer string, first, count int) []Judged {
 	twice := make([]bool, count)
 	for l := range strings.Lines(answer) {
 		m := verdict.FindStringSubmatch(strings.TrimSpace(l))
-		if m == nil {
+		if m == nil || denied.MatchString(m[3]) {
 			continue
 		}
 		n, err := strconv.Atoi(m[1])
@@ -227,7 +231,7 @@ func (r *run) fact(id string) string {
 		}
 		return say(what, x.text, x.since, x.output) + wrote(x.output)
 	}
-	if id == leftName+r.session && p.left != nil {
+	if p.left != nil && id == p.left.id {
 		return say("What this may have left running", p.left.text, p.left.since, output{}) + wrote(output{})
 	}
 	return ""
