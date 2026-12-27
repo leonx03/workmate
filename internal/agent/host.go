@@ -1190,20 +1190,22 @@ func (h *Host) Trim(keep int) (n int) {
 }
 
 // MakeRoom lets one idle agent go because memory is short, the longest idle one
-// first, and waits until it is gone. One with long work only goes if there is no
-// other, also none that is on its way out: so no more work ends than has to. It
-// reports whether one went.
+// first. One with long work only goes if there is no other, and not before all that
+// were let go are gone: so no more work ends than has to. It reports whether there
+// can be more room now.
 func (h *Host) MakeRoom(ctx context.Context) bool {
 	lookAll(h.idle())
 	h.mu.Lock()
 	list := h.idleLocked()
-	var r *run
-	if i := slices.IndexFunc(list, func(r *run) bool { return !r.keeps() }); i >= 0 {
-		r = list[i]
-	} else if r = h.leavingLocked(); r == nil && len(list) > 0 {
-		r = list[0]
+	if i := slices.IndexFunc(list, func(r *run) bool { return !r.keeps() }); i >= 0 || len(list) == 0 {
+		defer h.mu.Unlock()
+		return i >= 0 && list[i].rest("")
 	}
-	went := r != nil && r.rest("This computer was short of memory, and no other agent could make room.")
+	r, went := h.leavingLocked(), true
+	if r == nil {
+		r = list[0]
+		went = r.rest("This computer was short of memory, and no other agent could make room.")
+	}
 	h.mu.Unlock()
 	if went {
 		select {

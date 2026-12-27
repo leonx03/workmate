@@ -144,6 +144,15 @@ func TestMemoryEndsWorkInTheBackgroundLast(t *testing.T) {
 	if x.h.MakeRoom(t.Context()) {
 		t.Error("nobody was there")
 	}
+
+	// Without such work nobody waits until an agent is gone.
+	x = newHeld(t, wire.Claude, wire.Yes)
+	x.hasProgram()
+	x.says(turned)
+	if !x.h.MakeRoom(t.Context()) || x.h.MakeRoom(t.Context()) {
+		t.Error("one can go, and then no other")
+	}
+	x.there("one that left nothing", false)
 }
 
 func TestTheConversationSaysWhatEnded(t *testing.T) {
