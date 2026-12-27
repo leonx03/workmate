@@ -134,6 +134,30 @@ func TestAManagerHearsWhenItMayMerge(t *testing.T) {
 	}
 }
 
+// A model that waits for checks itself is woken for each of them, so it hears when to let
+// Workmate wait, and that it hears the end.
+func TestTheToolSaysWhenToLetItWait(t *testing.T) {
+	for _, role := range []string{wire.Coordinator, wire.Manager} {
+		list := leadTools(role)
+		x := list[slices.IndexFunc(list, func(x agent.Tool) bool { return x.Name == "merge_pull_request" })]
+		for _, says := range []string{"While its checks still run, use when green and then end your turn", "you get a message", "If they passed already, use now"} {
+			if !strings.Contains(x.Description, says) {
+				t.Errorf("the tool of a %s does not say %q: %s", role, says, x.Description)
+			}
+		}
+		when, _ := x.Input["properties"].(map[string]any)["when"].(map[string]any)
+		if got, _ := when["enum"].([]string); !slices.Equal(got, []string{"now", "green", "cancel"}) {
+			t.Errorf("when of a %s: %+v", role, when)
+		}
+		if slices.Contains(x.Input["required"].([]string), "when") {
+			t.Errorf("a %s has to say when", role)
+		}
+	}
+	if !strings.Contains(roleNote(wire.Manager), "While its checks still run, merge with when green and end your turn: you get a message when it was merged, or why not.") {
+		t.Error("the text on the role of a manager does not say it")
+	}
+}
+
 // The role comes with a message, because the tool to merge goes by it.
 func TestTheRoleStaysWithTheSession(t *testing.T) {
 	a, home := newApp(t)

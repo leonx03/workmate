@@ -41,7 +41,7 @@ func madeUpNetwork(t *testing.T, known map[string]string, shared map[string]stri
 		return kind(root)
 	}
 	deviceOf = func(drive string) string {
-		if x := drives[strings.ToUpper(drive[:1])]; x != "" {
+		if x := drives[strings.ToUpper(drive[:1])]; x != "" && len(drive) == 2 {
 			return x
 		}
 		return device(drive)

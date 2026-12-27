@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -132,11 +133,11 @@ func ways(path string, deep int) []string {
 	if deep == 0 {
 		return nil
 	}
-	p := strings.ReplaceAll(path, "/", `\`)
+	p := stepped(path)
 	if s, ok := shareOf(p); ok {
 		return []string{`\\` + strings.Join(append([]string{s.host, s.name}, s.rest...), `\`)}
 	}
-	for _, device := range []string{`\\?\`, `\\.\`, `\??\`} {
+	for _, device := range devices {
 		if rest, ok := strings.CutPrefix(p, device); ok {
 			if p = allOf.ReplaceAllLiteralString(rest, ""); len(p) > 4 && strings.EqualFold(p[:4], `UNC\`) {
 				return []string{`\` + p[3:]}
@@ -177,6 +178,21 @@ func ways(path string, deep int) []string {
 		return []string{p}
 	}
 	return []string{p, device + p[2:]}
+}
+
+// devices are what can stand before the name of a device.
+var devices = []string{`\\?\`, `\\.\`, `\??\`}
+
+// stepped takes the steps up out of a path that begins with a device, as Windows does:
+// they can lead out of the drive or the share that stands first.
+func stepped(name string) string {
+	p := strings.ReplaceAll(name, "/", `\`)
+	for _, device := range devices {
+		if rest, ok := strings.CutPrefix(p, device); ok && strings.Contains(rest, `\..`) {
+			return device + strings.ReplaceAll(path.Clean(strings.ReplaceAll(rest, `\`, "/")), "/", `\`)
+		}
+	}
+	return p
 }
 
 // allOf are longer names for where the letters of drives are.
@@ -260,24 +276,33 @@ func leadsAway(path string, deep int) (to string, yes bool) {
 	return filepath.Clean(path), false
 }
 
-// onNet reports whether something without an ordinary name is on the network.
+// onNet reports whether something without an ordinary name is on the network. A device
+// that is not known to be a disk of this computer counts as that.
 func onNet(path string) bool {
-	p := strings.ReplaceAll(path, "/", `\`)
-	for _, device := range []string{`\\?\`, `\\.\`, `\??\`} {
-		p = strings.TrimPrefix(p, device)
+	p, device := stepped(path), false
+	for _, x := range devices {
+		if rest, ok := strings.CutPrefix(p, x); ok {
+			p, device = rest, true
+		}
 	}
 	p = allOf.ReplaceAllLiteralString(p, "")
-	return strings.HasPrefix(p, `\\`) || netDevice.MatchString(p) || oddDevice.MatchString(p) && !diskDevice.MatchString(filepath.Clean(p)) || len(p) > 1 && p[1] == ':' && letter(p[:1]) && (driveOf(p[:2]+`\`) == windows.DRIVE_REMOTE || strings.HasPrefix(deviceOf(p[:2]), `\??\`))
+	if len(p) > 1 && p[1] == ':' && letter(p[:1]) {
+		return driveOf(p[:2]+`\`) == windows.DRIVE_REMOTE || strings.HasPrefix(deviceOf(p[:2]), `\??\`)
+	}
+	return strings.HasPrefix(p, `\\`) || device && !onDisk(p)
 }
 
-var netDevice = regexp.MustCompile(`(?i)(?:^|\\)(?:mup|unc|[^\\]*redirector|webdav[^\\]*)\\`)
+// onDisk reports whether what follows the sign of a device is on a disk of this
+// computer: by the full name of that, or by what Windows says of a shorter one.
+func onDisk(p string) bool {
+	name, rest, _ := strings.Cut(p, `\`)
+	if strings.EqualFold(name, "globalroot") {
+		return diskDevice.MatchString(`\` + rest)
+	}
+	return name != "" && diskDevice.MatchString(deviceOf(name))
+}
 
-// oddDevice is something of which Windows does not say here where it leads, unless it is
-// a disk of this computer. So that counts as another computer.
-var (
-	oddDevice  = regexp.MustCompile(`(?i)^(?:global\\)*globalroot(?:\\|$)`)
-	diskDevice = regexp.MustCompile(`(?i)^(?:global\\)*globalroot\\device\\(?:harddisk|cdrom)[^\\]*(?:\\|$)`)
-)
+var diskDevice = regexp.MustCompile(`(?i)^\\device\\(?:harddisk|cdrom)[^\\]*(?:\\|$)`)
 
 // samePlace reports whether two paths are the same one, by what is known here.
 func samePlace(a, b string) bool {

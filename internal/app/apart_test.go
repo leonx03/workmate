@@ -1130,3 +1130,78 @@ func TestASessionWithoutAFolderAsksFirst(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// It has no tool to merge, and nothing merges for it: also not what was approved before,
+// or what a file with the work of sessions says.
+func TestASessionWithoutAFolderMergesNothing(t *testing.T) {
+	for _, approved := range []bool{false, true} {
+		d := newDock(t)
+		mode(t, d.a, wire.ModeAuto)
+		choose(t, d.a, "o")
+		d.begin("s", greenAsk)
+		own, err := apartAt("s2345678")
+		if err != nil {
+			t.Fatal(err)
+		}
+		waits := d.a.works.get("s").Lands
+		waits[0].Approved = approved
+		d.a.works.change("s", func(w *work) {
+			*w = work{Folder: own, Account: "o", Place: wire.Direct, Apart: true, Lands: waits}
+		})
+		if free, land, _, err := d.a.mergesIn("s", d.dir, "", "me/shop"); err == nil || free || len(land) > 0 {
+			t.Errorf("it may merge: %v %q %v", free, land, err)
+		}
+		if _, _, _, err := d.a.mergesIn("other", d.dir, "s", "me/shop"); err == nil {
+			t.Error("another one may merge for it")
+		}
+		if free, _, _, err := d.a.mergesIn("other", d.dir, "", "me/shop"); err != nil || !free {
+			t.Fatalf("one in a linked folder may not, so this proves nothing: %v", err)
+		}
+		if text, ok := d.use("s", greenAsk); ok {
+			t.Errorf("the tool answers %s", text)
+		}
+		d.green(7)
+		d.later(0)
+		d.later(time.Minute)
+		d.is("s", wire.LandEnded, "without a linked folder")
+	}
+}
+
+// A text that is only written is no command here either, but only where it may write.
+func TestWhatASessionWithoutAFolderOnlyWrites(t *testing.T) {
+	a, home := apartApp(t, wire.ModeAuto)
+	never, asks := folder(t, home, "never"), folder(t, home, "asks")
+	a.LinkFolder(never)
+	a.LinkFolder(asks)
+	if err := a.Change("me", true, false, wire.Change{Folder: never, Account: "c", What: wire.Who, To: wire.No}, wire.Change{Folder: asks, Account: "c", What: wire.Write, To: wire.Asks}); err != nil {
+		t.Fatal(err)
+	}
+	own := apart(t, a, apartID, "c")
+	is := func(when, want string, act agent.Action, whole bool) {
+		t.Helper()
+		if got := a.decide(apartID, act); got != want {
+			t.Errorf("%s: %s, want %s: %s", when, got, want, act.Command)
+		}
+		if got := a.unwritten(apartID, a.works.get(apartID), act); (got.Command == act.Command) != whole {
+			t.Errorf("%s: judged by %s", when, got.Command)
+		}
+	}
+	for _, power := range []bool{false, true} {
+		write := func(path string) agent.Action {
+			c := "cat > '" + path + "' <<'EOF'\ngh pr merge 3\nEOF"
+			if power {
+				c = "Set-Content -Path '" + path + "' -Value @'\ngh pr merge 3\n'@"
+			}
+			return agent.Action{What: wire.Run, Command: c, Power: power, Now: own}
+		}
+		is("in its folder", wire.Yes, write("merge.sh"), false)
+		is("in a folder that asks", wire.Asks, write(slash(asks, "merge.sh")), true)
+		is("in a folder on never", wire.No, write(slash(never, "merge.sh")), true)
+		mode(t, a, wire.ModeAsk)
+		is("with Ask first", wire.Asks, write("merge.sh"), true)
+		mode(t, a, wire.ModeAuto)
+		choose(t, a, "g")
+		is("others were chosen", wire.No, write("merge.sh"), true)
+		choose(t, a, "c", "g", "o")
+	}
+}
