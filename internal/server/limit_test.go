@@ -368,6 +368,64 @@ func TestALimitGivesNoRights(t *testing.T) {
 	p.to("the other may now", "d")
 }
 
+// What was open in an earlier turn needs a person, also if the last one had nothing open.
+// And a turn that ended on a limit is not forgotten if the message behind it ends well.
+func TestALimitWithAMessageBehindIt(t *testing.T) {
+	for _, open := range []bool{false, true} {
+		for _, well := range []bool{false, true} {
+			p := newTide(t)
+			boss := p.gives("", wire.Coordinator, "d")
+			id := p.gives(boss, "", "c")
+			p.ends(boss)
+			if open {
+				p.happen(id, wire.Event{Kind: wire.Tool, ID: "t", Tool: "Bash", Text: "make"})
+			}
+			p.write(id, "second")
+			p.happen(id, wire.Event{Kind: wire.Done, Text: hitLimit})
+			p.takes(id)
+			p.got()
+			if well {
+				p.happen(id, wire.Event{Kind: wire.Text, Text: "that is done"}, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Out: 5}}, wire.Event{Kind: wire.Done})
+			} else {
+				p.happen(id, wire.Event{Kind: wire.Done, Text: hitLimit})
+			}
+			what := fmt.Sprintf("open %v, well %v", open, well)
+			switch {
+			case open:
+				p.waits(what, id, 0, wire.LimitOpen)
+				if x := p.row(id); x.Need == nil || x.Need.Kind != wire.NeedStuck {
+					t.Errorf("%s: nobody sees it: %+v", what, x.Need)
+				}
+				p.later(3 * time.Hour)
+				p.links()
+				for _, c := range p.got() {
+					if c.Session == id {
+						t.Errorf("%s: it goes on by itself: %+v", what, c)
+					}
+				}
+				p.must("phone", "POST", "/api/sessions/"+id+"/go-on", nil)
+			case !well:
+				p.waits(what, id, twoHours, "")
+				p.to(what)
+				p.later(twoHours)
+			}
+			list := p.to(what, "c")
+			if len(list) == 1 && strings.Contains(list[0].Text, "do not simply run it again") != open {
+				t.Errorf("%s: it hears %s", what, list[0].Text)
+			}
+			p.later(time.Hour)
+			p.links()
+			p.to(what + ", once")
+			p.ends(id)
+			for _, c := range p.got() {
+				if c.Session == id {
+					t.Errorf("%s: again: %+v", what, c)
+				}
+			}
+		}
+	}
+}
+
 // rights are those of the folder of these tests, without the accounts that may do nothing.
 func (p *tide) rights(without ...string) []wire.Folder {
 	who := map[string]wire.Rule{}

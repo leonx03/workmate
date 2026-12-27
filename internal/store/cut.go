@@ -29,14 +29,15 @@ type begun struct {
 	told []told // the answers to its questions; after an update only to those that stayed open
 
 	// The rest is for a turn that ended on the usage limit of its account.
-	prior   []*begun // turns that ended on it while this one waited behind them, the oldest first
-	limited bool     // that happened to this turn, so another account may have done a part of it
-	atLimit bool     // it is why the turn was cut off last
-	held    bool     // something may have been open then
-	idle    bool     // Workmate let it go on after a limit by itself, and the agent did nothing before that
-	moves   bool     // the account that goes on does not know the conversation
-	words   words    // the last text, if nothing came after it
-	hide    []int64  // steps that only say that there was a limit
+	prior   []*begun      // turns that ended on it while this one waited behind them, the oldest first
+	limited bool          // that happened to this turn, so another account may have done a part of it
+	atLimit bool          // it is why the turn was cut off last
+	held    bool          // something may have been open before this, and no agent went on since it heard that; of a turn that ended: also in it
+	at      *wire.AtLimit // the last limit that it ended on
+	idle    bool          // Workmate let it go on after a limit by itself, and the agent did nothing before that
+	moves   bool          // the account that goes on does not know the conversation
+	words   words         // the last text, if nothing came after it
+	hide    []int64       // steps that only say that there was a limit
 }
 
 // words is a text of the agent, with said and did from before it.
@@ -63,13 +64,18 @@ func (s *session) begin(msg wire.Event, sure bool) {
 	}
 	was := s.cut
 	s.now, s.cut, s.alone = &begun{msg: msg, text: msg.Text, seq: msg.Seq, sure: sure, last: was, halt: halt, open: map[string]string{}}, nil, nil
-	if was != nil && was.limited {
+	s.wait = nil
+	if was != nil && (was.limited || msg.Cut != "") {
 		s.now.prior, s.now.hide = was.earlier(), was.hide
 		if msg.Cut == "" { // it waited behind that one
 			s.now.prior = append(s.now.prior, was)
 		}
 	}
+	if msg.Cut == "" {
+		s.now.held, s.taken = s.taken, false
+	}
 	if msg.Cut != "" && was != nil {
+		s.now.held, s.now.at = was.held, was.at
 		s.now.text, s.now.seq, s.now.said, s.now.limited = was.text, was.seq, was.said, was.limited
 		s.now.idle = msg.By == wire.Self && (msg.Cut == wire.CutLimit || was.idle && !was.did)
 		if !was.did {
@@ -85,10 +91,28 @@ func (s *session) begin(msg wire.Event, sure bool) {
 func (b *begun) earlier() (list []*begun) {
 	for _, p := range b.prior {
 		one := *p
-		one.said = one.said || b.did // it got that message with this turn
+		one.said = one.said || b.did  // it got that message with this turn
+		if b.did && b.msg.Cut != "" { // and it went on after it heard the rest
+			one.did, one.held = true, false
+		}
 		list = append(list, &one)
 	}
 	return list
+}
+
+// unlooked reports whether something may have been open before this turn, or in one
+// that it waited behind, and no agent went on since it heard that.
+func (b *begun) unlooked() bool {
+	return b.held && !b.did || slices.ContainsFunc(b.earlier(), func(p *begun) bool { return p.held })
+}
+
+// reached is the last limit that a turn ended on, or one that it waited behind.
+func (b *begun) reached() *wire.AtLimit {
+	at := b.at
+	for _, p := range b.prior {
+		at = cmp.Or(at, p.at)
+	}
+	return at
 }
 
 // follow keeps which tools are at work.
@@ -102,7 +126,7 @@ func (s *session) follow(ev wire.Event) {
 		if s.alone == nil && s.last != nil && ev.Kind != wire.Result {
 			own := *s.last
 			own.said, own.did, own.halt, own.desk, own.idle, own.note, own.told = true, false, false, false, false, "", nil
-			own.prior, own.words, own.open = nil, words{}, map[string]string{}
+			own.prior, own.words, own.open, own.held = nil, words{}, map[string]string{}, false
 			s.alone = &own
 		}
 		if b = s.alone; b == nil {
@@ -152,6 +176,7 @@ func (s *session) end(ev wire.Event) {
 	}
 	if ev.Kind == wire.Stopped {
 		if ev.Cut != "" && s.now != nil && s.now.msg.Kind == wire.User && !s.now.halt {
+			s.now.held = ev.Cut == wire.CutOpen || s.now.unlooked()
 			s.cut, s.now.last = s.now, nil
 		} else if ev.Cut == "" && s.now != nil && !s.now.sure && !s.now.did {
 			// Refused, for example because the rights changed. What was cut off
@@ -162,8 +187,23 @@ func (s *session) end(ev wire.Event) {
 	} else if s.turns > 1 {
 		s.now.sure, s.now.halt = false, false
 	} else {
+		s.leaves(ev)
 		s.now = nil
 	}
+}
+
+// leaves is for a turn that ended well while one that ended on a limit before it was not
+// finished: its message was on its way already then. The agent never heard that it still
+// has to do that, so that one waits again.
+func (s *session) leaves(ev wire.Event) {
+	b := s.now
+	if b == nil || ev.Text != "" || b.halt || b.msg.Cut != "" || len(b.prior) == 0 || s.turned != nil && s.turned.Halted {
+		return
+	}
+	list := b.earlier()
+	s.cut = list[len(list)-1]
+	s.cut.prior = list[:len(list)-1]
+	s.behindIt = true
 }
 
 func (s *session) stopped(b *begun) {
@@ -202,10 +242,14 @@ func (s *Store) Stops(id string) map[int64]bool {
 // the agent began by itself goes on as the last one of a message did.
 func (s *session) park(note string, asks []string) bool {
 	b := s.now
-	if b == nil && s.last != nil {
+	if b == nil && s.wait != nil && s.cut != nil { // the agent began by itself while this waited
+		b = s.cut
+	} else if b == nil && s.last != nil {
 		own := *s.last
-		own.said, own.did, own.note, own.halt = true, true, "", false
+		own.said, own.did, own.note, own.halt, own.held = true, true, "", false, false
 		b = &own
+	} else if b != nil {
+		b.held = b.unlooked()
 	}
 	if b == nil || b.halt || b.msg.Kind != wire.User {
 		return false
@@ -213,10 +257,10 @@ func (s *session) park(note string, asks []string) bool {
 	if !b.did && b.note != "" { // it did not hear of the update before this one
 		note = strings.TrimSpace(b.note + "\n\n" + note)
 	}
-	b.idle = b.idle && !b.did
+	b.idle, b.prior = b.idle && !b.did, b.earlier()
 	b.told = slices.DeleteFunc(slices.Clone(b.told), func(x told) bool { return !slices.Contains(asks, x.id) })
 	b.note, b.did, b.last = note, false, nil
-	s.cut, s.now, s.behind, s.sum.Parked = b, nil, false, true
+	s.cut, s.wait, s.now, s.behind, s.sum.Parked = b, nil, nil, false, true
 	return true
 }
 
@@ -299,7 +343,7 @@ func (s *Store) CutOff(id, why string) ([]wire.Event, error) {
 	evs := []wire.Event{{Kind: wire.Stopped, Text: why}}
 	if now := ses.now; now != nil && now.msg.Kind == wire.User && !now.halt {
 		evs[0].Cut = wire.CutOff
-		if ses.behind || ses.loose(now) {
+		if ses.behind || ses.loose(now) || now.reached() != nil && now.unlooked() {
 			evs[0].Cut = wire.CutOpen
 		} else if again := now.msg.Cut != "" && now.msg.Cut != wire.CutUpdate && now.msg.Cut != wire.CutLimit && now.msg.By == wire.Self; !again && !ses.sum.Archived {
 			evs = append(evs, now.goOn(wire.Self, wire.CutOff))
@@ -428,7 +472,7 @@ func (s *session) overLimit(problem string) *begun {
 		over.said, over.did = w.said, w.did
 		over.hide = append(slices.Clone(over.hide), w.seq)
 	}
-	over.held = s.loose(b)
+	over.held = s.loose(b) || over.unlooked()
 	return &over
 }
 
@@ -458,7 +502,7 @@ func (s *session) limit(ev wire.Event) {
 		if s.wait != nil { // the agent began to work by itself meanwhile; what waits stays the same
 			s.cut.held = s.cut.held || over.held
 		} else {
-			over.limited, over.atLimit, over.last = true, true, nil
+			over.limited, over.atLimit, over.last, over.at = true, true, nil, &x
 			s.cut = over
 		}
 		s.wait = nil
@@ -468,6 +512,9 @@ func (s *session) limit(ev wire.Event) {
 	case s.wait != nil:
 		x.Seq = s.wait.Seq
 		s.wait = &x
+		if s.cut != nil {
+			s.cut.at = &x
+		}
 	}
 }
 
@@ -677,10 +724,12 @@ func (b *begun) goOn(by, cut string) wire.Event {
 	if len(b.prior) > 0 {
 		text += " Before the last message another turn was cut off by a limit too. Finish that as well."
 	}
-	if note := b.heard(); note != "" && !b.did {
-		text += "\n\n" + note
+	for _, p := range append(b.earlier(), b) {
+		if note := p.heard(); note != "" && !p.did {
+			text += "\n\n" + note
+		}
 	}
-	if cut == wire.CutOpen || cut == wire.CutLimit && b.held {
+	if cut == wire.CutOpen || b.held && b.reached() != nil {
 		text += " A command, a change or a question may have been open. Nobody knows how far that got, so look at what is there first, and do not simply run it again."
 	}
 	files := []wire.File{}

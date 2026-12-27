@@ -1454,14 +1454,18 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 			}
 		}
 		s.pushEvents(id, kept)
-		if slices.ContainsFunc(kept, func(ev wire.Event) bool { return ev.Kind == wire.Limited }) {
+		ends := slices.ContainsFunc(kept, func(ev wire.Event) bool { return ev.Kind == wire.Done || ev.Kind == wire.Stopped })
+		// Also a turn that ended well can leave one that it waited behind, and that waits again.
+		if x, err := s.store.Session(id); err == nil && ends && x.Limit != nil {
+			s.watchLimits(false)
 			if s.lookLimit(id) && sum.Role != "" { // before a report, because it can go on at once
 				s.tellHeld(c.id)
 			}
-		} else if freed {
+		}
+		if freed {
 			s.lookLimits(c.id)
 		}
-		if slices.ContainsFunc(kept, func(ev wire.Event) bool { return ev.Kind == wire.Done || ev.Kind == wire.Stopped }) {
+		if ends {
 			s.report(id)
 		}
 		if slices.ContainsFunc(kept, func(ev wire.Event) bool {
