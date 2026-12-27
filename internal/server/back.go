@@ -34,6 +34,7 @@ type told struct {
 	who     string
 	text    string
 	line    bool // it stands on the line of its number
+	before  spokenTo
 }
 
 func (t told) head(more string) string {

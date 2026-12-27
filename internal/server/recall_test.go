@@ -296,6 +296,94 @@ func TestWhatCoversAMessage(t *testing.T) {
 	}
 }
 
+// A short answer never comes along without what it answers, wherever the limit of the
+// last messages falls.
+func TestAShortAnswerHasItsQuestion(t *testing.T) {
+	const question = "Number 12: 1a merge it, or 1b throw it away?"
+	alone := regexp.MustCompile(`the user[^\n]*:\n1a\n`)
+	for name, x := range map[string]struct {
+		texts []string // of the coordinator before the answer
+		kept  bool     // the answer is in a decision
+	}{
+		"a long text":    {[]string{strings.Repeat("Much text. ", 200) + question}, false},
+		"a short one":    {[]string{question}, false},
+		"more after it":  {[]string{strings.Repeat("Much text. ", 200), question, "I wait for you."}, false},
+		"it is kept too": {[]string{strings.Repeat("Much text. ", 200) + question}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newMover(t)
+			c := p.send(at("c", "big", "begin"))
+			evs := []wire.Event{}
+			for _, text := range x.texts {
+				evs = append(evs, said(text))
+			}
+			p.turn(c, "t0", append(evs, wire.Event{Kind: wire.Done})...)
+			first := p.send(at("c", "big", "1a"))
+			p.turn(first, "t0")
+			if x.kept {
+				p.decide("number 12", "1a")
+			}
+			me, _ := p.srv.store.Session(p.id)
+			r, err := p.srv.remember(me, me.Last+1, 0, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seq := r.spoken[len(r.spoken)-1].seq
+			with, without, gone := 0, 0, 0
+			before := len(r.spoken)
+			for n := 0; n < maxSpoken+3000; n += 37 {
+				// The same as when the coordinator said so much after it.
+				r := *r
+				r.spoken = slices.Clone(r.spoken)
+				for left := n; left > 0; left -= 3000 {
+					r.speak(told{seq: me.Last + 1, who: "you", text: strings.Repeat("x", min(left, 3000))})
+				}
+				for _, most := range []int{maxSpoken, 6000, 1500} {
+					text, there, _ := r.spokenText(most)
+					if len(text) > most {
+						t.Fatalf("%d after it, at most %d: %d bytes", n, most, len(text))
+					}
+					switch at := alone.FindStringIndex(text); {
+					case !there[seq]:
+						gone++
+						if strings.Contains(text, "\n1a\n") {
+							t.Fatalf("%d after it, at most %d: it is there and not counted", n, most)
+						}
+					case !strings.Contains(text, question):
+						t.Fatalf("%d after it, at most %d: without its question:\n%.900s", n, most, text)
+					case at != nil:
+						with++ // the question is a message of its own
+						if strings.Index(text, question) > at[0] {
+							t.Fatal("the question comes after it")
+						}
+					default:
+						without++
+					}
+				}
+			}
+			// A short question takes no more room itself than with the answer, so it is
+			// always there itself.
+			if short := name == "a short one"; with == 0 || (without == 0) != short || gone == 0 || before < 3 {
+				t.Errorf("not each place of the limit was tried: %d %d %d", with, without, gone)
+			}
+
+			// And in a whole new conversation, around the limit.
+			for n := 11_000; n < 17_000; n += 1500 {
+				p.app(said(strings.Repeat("y", 1500)))
+				c := p.send(at("d", "big", "go on"))
+				if h := c.History; strings.Contains(h, "\n1a\n") && !strings.Contains(h, question) && !x.kept {
+					t.Errorf("a new conversation has the answer alone:\n%.2000s", h)
+				}
+				p.srv.store.Append(p.id, wire.Event{Kind: wire.Got, ID: "user:" + c.ID, OK: true})
+			}
+		})
+	}
+	// What is cut says so, with the way to all of it.
+	if got := (spokenTo{first: 7, text: "one two"}).end(3).tell(); got != "(just before this you said more than this, look_back with from 7 gives all of it: … two)\n" {
+		t.Error(got)
+	}
+}
+
 // Whatever a text looks like, what is kept has the words, and all of it is of the user.
 func TestAnyTextHangsTogether(t *testing.T) {
 	bits := []string{"Do not", "merge it", "word", "Now", ".", "!", "?", ":", " ", " ", "\n", "\n", "\n\n", "- ", "1. ", "2b ", "a) ", "  ", "\t", "> ", "# ", "(", ")", "\"", "~~", "€", "\r\n", "e.g. ", "\xff"}

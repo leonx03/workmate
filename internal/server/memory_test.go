@@ -491,6 +491,20 @@ func TestAPersonReadsWhatIsKept(t *testing.T) {
 		}
 	}
 
+	// Of a long text before a short answer the end is there, and that it is the end.
+	p.add(said("OLD"), user("x"), said(strings.Repeat("a long story ", 100)+"3c or 3d?"), user("3c"))
+	p.got()
+	out, _, _ = get("phone", p.id)
+	if x := out.Open[len(out.Open)-1]; x.Text != "3c" || !strings.HasPrefix(x.Before, "… ") || !strings.HasSuffix(x.Before, "3c or 3d?") {
+		t.Errorf("a short answer to a long text: %+v", x)
+	}
+	p.add(said("NEW"), user("y"))
+	p.got()
+	out, _, _ = get("phone", p.id)
+	if x := out.Open[len(out.Open)-1]; x.Before != "NEW" {
+		t.Errorf("what was said before another message is with it: %+v", x)
+	}
+
 	// What does not fit is counted.
 	const more = 500
 	for range more {
@@ -498,7 +512,7 @@ func TestAPersonReadsWhatIsKept(t *testing.T) {
 	}
 	p.got()
 	out, _, body := get("phone", p.id)
-	if n := len(out.Open) + out.Left; n != 3+1+more || out.Noes != 1 {
+	if n := len(out.Open) + out.Left; n != 3+1+3+more || out.Noes != 1 {
 		t.Errorf("%d in it, %d left and %d noes", len(out.Open), out.Left, out.Noes)
 	}
 	if len(body) > 40<<10 {

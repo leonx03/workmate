@@ -260,9 +260,9 @@ const (
 	longHead   = 1500     // of a longer one
 	longTail   = 400      // the same
 	aShort     = 200      // bytes: a shorter message says little without what came before it
-	beforeSize = 300      // of what came before it
+	beforeSize = 600      // of what came before it
 	beginSize  = 160      // of an older message
-	beginAfter = 100      // of what came before that one
+	beginAfter = 300      // of what came before that one
 	maxWhole   = 8 << 10  // of the newest ones, whole
 	maxOpen    = 14 << 10 // with the begin of older ones
 	maxThreads = 6 << 10
@@ -278,8 +278,8 @@ const (
 // question of Workmate.
 type unkept struct {
 	seq, at int64
-	text    string // empty if it is too old to be held
-	before  string // the end of what the coordinator said last
+	text    string   // empty if it is too old to be held
+	before  spokenTo // what the coordinator said before a short one
 	refused bool
 	title   string // of what was refused
 	asked   string // all of that question, to know it again; it is told to nobody
@@ -291,10 +291,33 @@ func (x unkept) told(mark string, most int) told {
 		t.who, t.text, t.line = "refused by the user", x.title, true
 		return t
 	}
-	if x.before != "" {
-		t.text = "(just before this you said: " + strings.TrimSpace(endOf(x.before, min(most, len(x.before)))) + ")\n" + t.text
-	}
+	t.text = x.before.end(most).tell() + t.text
 	return t
+}
+
+// spokenTo is what a coordinator said since the message before, of which a short answer
+// says nothing without it.
+type spokenTo struct {
+	text  string // the end of it
+	first int64  // where it begins
+	cut   bool
+}
+
+func (b spokenTo) end(most int) spokenTo {
+	if len(b.text) > most {
+		b.text, b.cut = endOf(b.text, most), true
+	}
+	return b
+}
+
+func (b spokenTo) tell() string {
+	switch {
+	case b.text == "":
+		return ""
+	case b.cut:
+		return fmt.Sprintf("(just before this you said more than this, look_back with from %d gives all of it: … %s)\n", b.first, strings.TrimSpace(b.text))
+	}
+	return "(just before this you said: " + strings.TrimSpace(b.text) + ")\n"
 }
 
 // usedTool is a tool that the last turn used.
@@ -320,7 +343,8 @@ type remembered struct {
 	spoken []told
 	size   int // of those
 	tools  []usedTool
-	talk   string // the last that the coordinator said
+	talk   spokenTo // what the coordinator said since a person wrote
+	heard  bool     // a person wrote after that
 	asks   map[string]wire.Event
 	own    bool // the model was an own one at this step
 
@@ -364,7 +388,11 @@ func (r *remembered) add(ev wire.Event) {
 			return
 		}
 		r.does()
-		r.talk = ev.Text
+		if r.heard || r.talk.first == 0 {
+			r.talk, r.heard = spokenTo{first: ev.Seq}, false
+		}
+		r.talk.text += "\n\n" + ev.Text
+		r.talk = r.talk.end(beforeSize)
 		r.speak(told{seq: ev.Seq, at: ev.At, who: "you", text: ev.Text})
 	case wire.Tool:
 		name := strings.TrimPrefix(ev.Tool, "mcp__workmate__")
@@ -423,16 +451,17 @@ func (r *remembered) message(ev wire.Event) {
 	for _, f := range ev.Files {
 		files += "\n[added file: " + f.Name + "]"
 	}
-	r.speak(told{seq: ev.Seq, at: ev.At, who: "the user", text: text + files})
+	r.heard = true
+	before := spokenTo{}
+	if len(text) < aShort {
+		before = r.talk
+	}
+	r.speak(told{seq: ev.Seq, at: ev.At, who: "the user", text: text + files, before: before})
 	left, covered := cover(text, r.decided[ev.Seq])
 	if covered && files == "" {
 		return
 	}
-	x := unkept{seq: ev.Seq, at: ev.At, text: left + files}
-	if len(text) < aShort {
-		x.before = endOf(r.talk, min(beforeSize, len(r.talk)))
-	}
-	r.hold(x)
+	r.hold(unkept{seq: ev.Seq, at: ev.At, text: left + files, before: before})
 }
 
 // hold keeps what no decision covers. Of older ones it only keeps that they are there.
@@ -441,10 +470,10 @@ func (r *remembered) hold(x unkept) {
 	case r.full == 0:
 		x.text = short(x.text, x.seq, aLong, longHead, longTail)
 		if n := len(r.list) - heldWords; n >= 0 && !r.list[n].refused {
-			r.list[n].text, r.list[n].before = "", ""
+			r.list[n].text, r.list[n].before = "", spokenTo{}
 		}
 	case x.seq < r.full || r.held > 3*maxRead:
-		x.text, x.before = "", ""
+		x.text, x.before = "", spokenTo{}
 	default:
 		r.held += len(x.text)
 	}
@@ -593,7 +622,7 @@ func (r *remembered) choose(most int, there map[int64]bool) (out []unkept, left,
 		if len(x.text) > beginSize {
 			x.text = beginOf(x.text, beginSize) + "…"
 		}
-		x.before = endOf(x.before, min(beginAfter, len(x.before)))
+		x.before = x.before.end(beginAfter)
 		if begins -= len(r.line(x)); begins < 0 {
 			break
 		}
@@ -634,7 +663,8 @@ func (r *remembered) unkeptText(most int, there map[int64]bool) (text string, al
 }
 
 // spokenText gives the last messages, the tools of the last turn in front, at most so
-// many bytes. What does not fit goes from the oldest on.
+// many bytes. What does not fit goes from the oldest on. A short answer has what it
+// answers with it, if that is not among them.
 func (r *remembered) spokenText(most int) (text string, there map[int64]bool, along []int64) {
 	there = map[int64]bool{}
 	if len(r.tools) > 0 {
@@ -660,30 +690,45 @@ func (r *remembered) spokenText(most int) (text string, there map[int64]bool, al
 		text = head + strings.Join(out, "") + "\n"
 	}
 	const head = "The last messages, the oldest first:\n\n"
-	out, room := []string{}, most-len(text)-len(head)
+	type spoken struct {
+		told
+		line string // without what came before it
+	}
+	out, room := []spoken{}, most-len(text)-len(head)
+	kept := map[int64]int{} // room for what came before, by where that begins
 	for _, t := range slices.Backward(r.spoken) {
+		// Once all of what came before is there itself, that room is free again.
+		room += kept[t.seq]
+		delete(kept, t.seq)
+		before := len(t.before.tell())
 		mine := strings.HasPrefix(t.who, "the user")
 		if t.who != "you" {
 			t.who += r.mark(t.seq)
 		}
 		line := t.head("") + t.text + "\n\n"
-		if len(line) > room {
+		if len(line)+before > room {
 			// Of the very last one there is always something.
-			if rest := room - len(t.head("")) - 120; len(out) == 0 && rest > 100 {
+			if rest := room - len(t.head("")) - before - 120; len(out) == 0 && rest > 100 {
 				t.text = short(t.text, t.seq, rest, rest*3/4, rest/4)
 				line = t.head("") + t.text + "\n\n"
 			} else {
 				break
 			}
 		}
-		out, room = append(out, line), room-len(line)
+		out, room = append(out, spoken{t, line}), room-len(line)-before
+		kept[t.before.first] += before
 		if there[t.seq] = true; mine {
 			along = append(along, t.seq)
 		}
 	}
 	if len(out) > 0 {
-		slices.Reverse(out)
-		text += head + strings.Join(out, "")
+		text += head
+	}
+	for _, t := range slices.Backward(out) {
+		if !there[t.before.first] {
+			t.line = t.head("") + t.before.tell() + t.text + "\n\n"
+		}
+		text += t.line
 	}
 	return text, there, along
 }
@@ -930,7 +975,11 @@ func (s *Server) remembers(w http.ResponseWriter, r *http.Request, _ caller) {
 		if x.refused {
 			x.text = x.title
 		}
-		out.Open = append(out.Open, wire.Unkept{Seq: x.seq, At: x.at, Text: strings.TrimSpace(x.text), Before: strings.TrimSpace(x.before), Refused: x.refused})
+		before := strings.TrimSpace(x.before.text)
+		if x.before.cut {
+			before = "… " + before
+		}
+		out.Open = append(out.Open, wire.Unkept{Seq: x.seq, At: x.at, Text: strings.TrimSpace(x.text), Before: before, Refused: x.refused})
 	}
 	out.Left, out.Noes = left, noes
 	reply(w, out)
