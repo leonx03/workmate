@@ -814,3 +814,26 @@ func TestSinceWhenASessionIsInItsState(t *testing.T) {
 		}
 	}
 }
+
+// A question of a subagent that an update keeps open is still with the session and
+// with the subagent, and its answer too.
+func TestAPartWithAQuestionThatIsKept(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x"}, "hi", "me")             // 1 and 2
+	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}, tool("a", "Agent", "First"), // 3, 4
+		of("a", wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash"}), of("a", wire.Event{Kind: wire.Ask, ID: "gone", Tool: "Bash"}), // 5, 6
+		wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate, Asks: []string{"q"}}) // 7
+	check := func(when string, session, sub []int64) {
+		t.Helper()
+		own, _, _, _ := s.Part(id, "", 0, 60)
+		its, _, _, _ := s.Part(id, "a", 0, 60)
+		is(t, []any{when, numbers(own), numbers(its)}, []any{when, session, sub})
+	}
+	for _, when := range []string{"parked", "opened again"} {
+		check(when, []int64{1, 2, 3, 4, 5, 7}, []int64{4, 5, 6, 7})
+		s = open(t, dir)
+	}
+	s.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: "q", OK: true}) // 8
+	check("answered", []int64{1, 2, 3, 4, 7}, []int64{4, 5, 6, 7, 8})
+}

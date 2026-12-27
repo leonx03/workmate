@@ -859,3 +859,20 @@ func TestAKeptYesThatCannotBeUsedUp(t *testing.T) {
 		t.Error("a step that was refused runs on the yes before that")
 	}
 }
+
+// Asked anew, a question is still of the subagent that needs it.
+func TestAskedAnewItIsOfTheSameSubagent(t *testing.T) {
+	x, kept := newHeld(t, wire.Claude, wire.Asks), &notes{}
+	x.h.Keeper = kept
+	const look = `{"prompt":"look"}`
+	x.says(use("1", "Agent", look), `{"type":"system","subtype":"task_started","task_id":"a","tool_use_id":"1","task_type":"local_agent","description":"look"}`,
+		strings.Replace(mayI("2", "Bash", makeIt), `"subtype":"can_use_tool"`, `"subtype":"can_use_tool","agent_id":"a"`, 1))
+	first := x.events[len(x.events)-1]
+	x.h.Pause()
+	x.h.Answer("s", "q-2", true, false)
+	kept.full = true
+	x.h.Lift()
+	if last := x.events[len(x.events)-1]; first.Parent != "1" || last.Kind != wire.Ask || last.ID == first.ID || last.Parent != "1" {
+		t.Errorf("first %+v, then %+v", first, last)
+	}
+}

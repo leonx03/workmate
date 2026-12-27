@@ -1610,7 +1610,7 @@ async function openSub(id, of, back) {
 function isEdge(e) {
   if (e.id === ses.of && e.kind === 'tool') ses.began ||= e;
   else if (e.id === ses.of && e.kind === 'result') ses.report ||= e;
-  else if (e.kind === 'done' || e.kind === 'stopped') { closeAsks(e.seq); ses.ends.push(e) }
+  else if (e.kind === 'done' || e.kind === 'stopped') { closeAsks(e.seq, e.cut === 'update' ? e.asks : []); ses.ends.push(e) }
   else return false;
   return true;
 }
