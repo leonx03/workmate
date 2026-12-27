@@ -208,11 +208,29 @@ func (a *App) hiddenFrom(list []wire.Folder, w work) []string {
 
 // toldClosed is that, with the closed places. For a session without a linked folder
 // those are all of them, and not only the ones in its folder.
+//
+// Two of them hold files of its own: its skills, in the folder of Workmate, and its long
+// answers, in that of its account. What its agent hears here it refuses by itself, before
+// the app is asked, so of these two it only hears the files right in them, such as a
+// sign-in. The app refuses all else there that is not its own: see ownPlace. With a
+// linked folder around those two that would not do, because then a search in that folder
+// goes by what the agent heard: see untold.
 func (a *App) toldClosed(w work) []string {
-	if w.Apart {
-		return append(a.hiddenFrom(a.rules(w), w), a.closedFrom(w.Folder)...)
+	out := a.hiddenFrom(a.rules(w), w)
+	if !w.Apart {
+		return append(out, a.closedIn(w.Folder)...)
 	}
-	return append(a.hiddenFrom(a.rules(w), w), a.closedIn(w.Folder)...)
+	own := names(a.opt.Dir)
+	if dir := a.claudeDir(w.Account); dir != "" {
+		own = append(own, names(dir)...)
+	}
+	for _, c := range a.closedFrom(w.Folder) {
+		if slices.Contains(own, c) {
+			c = filepath.Join(c, "*.*")
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 // ---- Its folder ----

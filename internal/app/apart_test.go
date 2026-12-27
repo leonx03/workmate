@@ -682,8 +682,93 @@ func TestASessionWithoutAFolderHearsWhatIsClosed(t *testing.T) {
 	a.LinkFolder(other)
 	let(t, a, wire.Change{Folder: never, Account: "c", What: wire.Who, To: wire.No}, wire.Change{Folder: other, Account: "o", What: wire.Who, To: wire.No})
 	got := a.toldClosed(a.works.get(apartID))
-	if !slices.Contains(got, never) || !slices.Contains(got, keys) || !slices.Contains(got, a.opt.Dir) || slices.Contains(got, other) {
+	if !slices.Contains(got, never) || !slices.Contains(got, keys) || !slices.Contains(got, filepath.Join(a.opt.Dir, "*.*")) || slices.Contains(got, other) {
 		t.Errorf("it hears of %q", got)
+	}
+}
+
+// Its own skills and long answers are in two closed places. Its agent refuses by itself
+// what it hears is closed, so those two files must not be part of that, and all that
+// is not its own has to stay shut.
+func TestASessionWithoutAFolderReadsItsOwnFiles(t *testing.T) {
+	const talk, other = "0a1b2c3d-1111-4222-8333-0123456789ab", "0a1b2c3d-1111-4222-8333-0123456789ac"
+	for _, how := range []string{wire.ModeAuto, wire.ModeAsk} {
+		for _, account := range []string{"c", "o", "g"} {
+			t.Run(how+" "+account, func(t *testing.T) {
+				a, home := apartApp(t, how)
+				own, theirs := filepath.Join(a.opt.Dir, "accounts", "mine"), filepath.Join(a.opt.Dir, "accounts", "theirs")
+				a.keep(func(c *Config) {
+					c.Accounts = append(slices.Clone(c.Accounts), agent.Account{ID: "x", Name: "Other", Kind: wire.Claude, Dir: theirs})
+					for i := range c.Accounts {
+						if c.Accounts[i].ID == account {
+							c.Accounts[i].Dir = own
+						}
+					}
+				})
+				apart(t, a, apartID, account)
+				skill := made(t, a.skillsAt(apartID, wire.Direct), "ship", "SKILL.md")
+				answer := made(t, own, "projects", "x-work", talk, "tool-results", "a.txt")
+				var told []string
+				refuses := func(path string) bool { // as Claude Code does by itself
+					for at := path; at != filepath.Dir(at); at = filepath.Dir(at) {
+						if slices.ContainsFunc(told, func(c string) bool { is, _ := filepath.Match(c, at); return is }) {
+							return true
+						}
+					}
+					return false
+				}
+				do := func(what, path string) string {
+					return a.decide(apartID, agent.Action{What: what, Conversation: talk, Paths: []string{path}})
+				}
+				mine := []string{skill}
+				if account != "g" { // Codex keeps no such files
+					mine = append(mine, answer)
+				}
+				byItself := []string{
+					made(t, a.opt.Dir, "config.json"),
+					made(t, own, ".credentials.json"),
+					made(t, theirs, "projects", "x-work", talk, "tool-results", "a.txt"),
+					made(t, home, ".ssh", "key"),
+				}
+				told = a.toldClosed(a.works.get(apartID))
+				for _, p := range mine {
+					if refuses(p) || do("Read", p) != wire.Yes {
+						t.Errorf("it cannot read %s: by itself %v, the app says %s", p, refuses(p), do("Read", p))
+					}
+					if got := do(wire.Write, p); got != wire.No {
+						t.Errorf("it may change %s: %s", p, got)
+					}
+				}
+				for _, p := range byItself {
+					if !refuses(p) {
+						t.Errorf("its agent does not hear that this is closed: %s", p)
+					}
+				}
+				for _, p := range append(byItself,
+					made(t, a.opt.Dir, "key"),
+					made(t, a.skillsAt("zzzzzzzz12345678", wire.Direct), "ship", "SKILL.md"),
+					made(t, own, "projects", "x-work", talk+".jsonl"),
+					made(t, own, "projects", "x-work", other, "tool-results", "a.txt"),
+				) {
+					if got := do("Read", p); got != wire.No {
+						t.Errorf("it reads %s: %s", p, got)
+					}
+					if got := do(wire.Write, p); got != wire.No {
+						t.Errorf("it writes %s: %s", p, got)
+					}
+					if got := a.decide(apartID, agent.Action{What: wire.Run, Conversation: talk, Command: "cat '" + filepath.ToSlash(p) + "'"}); how == wire.ModeAsk && got == wire.Yes {
+						t.Errorf("a command reads %s", p)
+					}
+				}
+				for _, dir := range []string{home, a.opt.Dir, own, filepath.Join(own, "projects"), filepath.Dir(a.skillsAt(apartID, wire.Direct))} {
+					for _, what := range []string{"Grep", "Glob"} {
+						if got := do(what, dir); got != wire.No {
+							t.Errorf("%s goes through %s: %s", what, dir, got)
+						}
+					}
+				}
+			})
+		}
 	}
 }
 
