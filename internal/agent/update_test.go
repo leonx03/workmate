@@ -13,6 +13,7 @@ import (
 
 // TestMain lets the test program play Workmate and the agent that is updated.
 func TestMain(m *testing.M) {
+	asAgent()
 	if os.Getenv("CHECK_BUSY_AGENT") != "" {
 		busyAgent()
 		os.Exit(0)

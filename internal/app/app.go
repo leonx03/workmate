@@ -75,6 +75,7 @@ type Options struct {
 	GitHub  *github.Client              // empty means: with the sign-in on this computer
 	Memory  func() (memory.Room, error) // of this computer, for tests
 	Desk    Desk                        // the same
+	Close   func()                      // ends the program as a person does, so that it can be replaced
 }
 
 // App is one running app.
