@@ -1098,8 +1098,9 @@ func (s *Server) newFaults(computer string) {
 // out: once for each commit, and not if a report said it. A piece of work is a
 // session with those that help with it, without what was put away. While one of
 // them is at work or stopped, or a person went on with the first, somebody else
-// sees to it. While a report about one of them waits, that will say it. This looks at all the work on a computer, so what cannot be told now
-// is told later, if it is still so. It needs reports.
+// sees to it. While a report about one of them waits, that will say it. This looks
+// at all the work on a computer, so what cannot be told now is told later, if it is
+// still so. It needs reports.
 func (s *Server) faults(computer string) {
 	l, list := s.linkOf(computer), s.store.List()
 	if l == nil {
