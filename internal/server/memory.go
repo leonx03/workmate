@@ -801,14 +801,19 @@ func (s *Server) threadsText(me wire.Session, l *link, most int) string {
 			unseen++
 		}
 	}
-	if len(list)+unseen == 0 {
-		return ""
+	lands := landText(me.Landings, most/2)
+	if lands != "" {
+		lands += "\n"
 	}
+	if len(list)+unseen == 0 {
+		return lands
+	}
+	most -= len(lands)
 	slices.SortStableFunc(list, func(a, b wire.Session) int { return count(busy(b)) - count(busy(a)) })
 	text, n := "The sessions that you started and that are not archived, as they are now. Do not start again what one of them has:\n", 0
 	most -= 200
 	for _, x := range list {
-		if x.Role == wire.Manager && !busy(x) && slices.ContainsFunc(s.workOf(x.ID), busy) {
+		if x.Role == wire.Manager && !busy(x) && (len(x.Landings) > 0 || slices.ContainsFunc(s.workOf(x.ID), busy)) {
 			x.State = waiting
 		}
 		line := "- " + row(me, x) + "\n"
@@ -824,7 +829,7 @@ func (s *Server) threadsText(me wire.Session, l *link, most int) string {
 	if unseen > 0 {
 		text += fmt.Sprintf("%d more are where this account may not look.\n", unseen)
 	}
-	return text + "\n"
+	return text + "\n" + lands
 }
 
 // recalled is what a new conversation begins with.
