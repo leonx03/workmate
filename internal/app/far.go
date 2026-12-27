@@ -255,8 +255,7 @@ func (a *App) wentOnBecause(session, do, what, why string) error {
 type fars struct {
 	mu    sync.Mutex
 	all   map[string]*far
-	reads map[string][]string // by session, where a person let it read
-	stays map[string]string   // by session, the account and model that a person did not let out of the sandbox
+	stays map[string]string // by session, the account and model that a person did not let out of the sandbox
 	turn  map[string]*sync.Mutex
 }
 
@@ -304,14 +303,27 @@ func (a *App) SetFar(on bool) error {
 
 // farChanged stops what is busy when sessions may not use this computer any more.
 func (a *App) farChanged(on bool) {
+	f := &a.fars
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if !on {
-		f := &a.fars
-		f.mu.Lock()
-		defer f.mu.Unlock()
 		for _, x := range f.all {
 			x.stop()
 		}
-		f.reads, f.stays = nil, nil
+		f.stays = nil
+	}
+	a.works.unread() // also when it goes on: Workmate can have stopped just before this
+}
+
+// unread takes back where sessions may read.
+func (w *works) unread() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, x := range w.all {
+		x.Places = nil
+	}
+	if b, err := json.Marshal(w.all); err == nil {
+		store.WriteFile(w.path, b)
 	}
 }
 
@@ -493,24 +505,19 @@ func (a *App) farRead(ctx context.Context, x *far) (string, error) {
 		now, err := realPath(path)
 		return err == nil && now == real && !shut(a.closed(), now) && !a.farNever(x, now)
 	}
-	f.mu.Lock()
-	known := slices.ContainsFunc(f.reads[x.Session], func(p string) bool { return within(p, real) })
-	f.mu.Unlock()
-	if known {
+	if slices.ContainsFunc(a.works.get(x.Session).Places, func(p string) bool { return within(p, real) }) {
 		return real, nil
 	}
-	if err := a.farAsk(ctx, x, why, "Read", real, "read: "+real, "After a yes this session may read this, and all that is below it, and copy files from it to its shared files, until Workmate stops on this computer. Sign-ins and keys stay closed. The model, and who runs it, sees what it reads."); err != nil {
+	if err := a.farAsk(ctx, x, why, "Read", real, "read: "+real, "After a yes this session may read this, and all that is below it, and copy files from it to its shared files, until you switch Use from sessions off on this computer. Sign-ins and keys stay closed. The model, and who runs it, sees what it reads."); err != nil {
 		return "", err
 	}
-	if !same() || !a.Config().Far {
+	there := same()
+	f.mu.Lock() // so that it is not switched off just between these two
+	defer f.mu.Unlock()
+	if !there || !a.Config().Far {
 		return "", errors.New("this is not there, or it is not what the user was asked about")
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.reads == nil {
-		f.reads = map[string][]string{}
-	}
-	f.reads[x.Session] = append(f.reads[x.Session], real)
+	a.works.change(x.Session, func(w *work) { w.Places = append(slices.Clone(w.Places), real) })
 	return real, nil
 }
 

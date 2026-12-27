@@ -103,6 +103,7 @@ type Event struct {
 	Tasks    []Task   `json:"tasks,omitempty"`
 	Work     *Work    `json:"work,omitempty"`
 	Files    []File   `json:"files,omitempty"` // that a person added to a message
+	Asks     []string `json:"asks,omitempty"`  // of a Stopped for an update: the questions that this does not close
 
 	// Raw is the whole step, if the server did not know its kind.
 	Raw json.RawMessage `json:"raw,omitempty"`
@@ -499,6 +500,7 @@ type Command struct {
 	Only    []string `json:"only,omitempty"`  // of a stop: the messages that it is about, each as in a Got; empty is all that the session does
 	Files   []File   `json:"files,omitempty"` // with a message; the app fetches what is in them
 	Pause   *Pause   `json:"pause,omitempty"`
+	On      bool     `json:"on,omitempty"` // of a message: a turn that was cut off or stopped for an update goes on with it
 }
 
 // Pausing is the kind of Command about an update of Workmate, for which the app
@@ -788,6 +790,9 @@ type Hello struct {
 	Run    string `json:"run,omitempty"`    // this start of the app, and no other
 	Pauses bool   `json:"pauses,omitempty"` // it knows Pausing
 	Paused string `json:"paused,omitempty"` // the update that it is getting ready for
+
+	Keeps bool     `json:"keeps,omitempty"` // it takes answers while it is getting ready, and keeps open questions over an update
+	Open  []string `json:"open,omitempty"`  // of those, the questions before a turn
 }
 
 // Memory is that of a computer with agents, in bytes.

@@ -58,6 +58,9 @@ type work struct {
 	Seen   map[string]string `json:"seen,omitempty"`   // files of such a folder that somebody else changed, as a hash
 	Told   map[string]string `json:"told,omitempty"`   // the notes that the conversation of each account has, as a hash
 	Copies []repoCopy        `json:"copies,omitempty"` // of the linked repositories, if the folder has those
+	Hosts  []string          `json:"hosts,omitempty"`  // that a person let its sandbox reach
+	Places []string          `json:"places,omitempty"` // here, that a person let it read with use_computer; also of a session on another computer
+	Kept   []agent.Kept      `json:"kept,omitempty"`   // what it asked when it was stopped for an update
 
 	list []wire.Folder // of who comes from another computer: the folders here, with its rights in them
 }
@@ -92,6 +95,7 @@ type works struct {
 	halts   []*halting               // messages on their way to an agent
 	wake    chan struct{}
 	pending sync.WaitGroup
+	behind  bool // the disk still has what is gone here
 }
 
 func (w *works) open(path string) error {
@@ -121,6 +125,53 @@ func (w *works) change(session string, f func(*work)) work {
 		store.WriteFile(w.path, b)
 	}
 	return *x
+}
+
+// surely is change for what must be on disk. Otherwise nothing changes.
+func (w *works) surely(session string, f func(*work)) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	old, now := w.all[session], &work{}
+	if old != nil {
+		*now = *old
+	}
+	f(now)
+	w.all[session] = now
+	b, err := json.Marshal(w.all)
+	if err == nil {
+		err = store.WriteFile(w.path, b)
+	}
+	if err != nil {
+		if w.all[session] = old; old == nil {
+			delete(w.all, session)
+		}
+	}
+	return err
+}
+
+// gone is surely for what is taken away. Here that is always so. With an error the
+// disk still has it, and each next write takes it off there too.
+func (w *works) gone(session string, f func(*work)) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if x := w.all[session]; x != nil {
+		now := *x
+		f(&now)
+		w.all[session] = &now
+	}
+	b, err := json.Marshal(w.all)
+	if err == nil {
+		err = store.WriteFile(w.path, b)
+	}
+	w.behind = err != nil
+	return err
+}
+
+// stays reports whether something that is gone here can still be on disk.
+func (w *works) stays() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.behind
 }
 
 // drop forgets a session.

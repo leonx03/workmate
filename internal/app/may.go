@@ -15,6 +15,7 @@ import (
 // question waits for a person before there is an agent that could ask.
 type question struct {
 	session string
+	hash    string // of all that is shown
 	done    chan bool
 }
 
@@ -22,7 +23,7 @@ type question struct {
 // for the answer. The end of a turn closes the questions before it, so a turn
 // that is still busy, or just stopped, ends first.
 //
-// An update takes the question back, and it is asked again after that.
+// An update takes the question back, and after that it is still the same one.
 func (a *App) ask(ctx context.Context, session string, ev wire.Event) bool {
 	a.update.leave(session)
 	defer a.update.enter(ctx, session)
@@ -45,11 +46,23 @@ func (a *App) askOnce(ctx context.Context, session string, ev wire.Event) (ok, a
 		}
 	}
 	ev.Kind, ev.ID, ev.At = wire.Ask, "workmate-"+store.NewID(), time.Now().UnixMilli()
-	q := question{session, make(chan bool, 1)}
+	q := question{session, agent.Same("before a turn", ev.Tool, ev.Text, ev.Detail, ev.Why), make(chan bool, 1)}
 	a.mu.Lock()
 	if a.update.held() {
 		a.mu.Unlock()
 		return false, false
+	}
+	k := keeps{&a.works}
+	if got, there := k.Answer(session, q.hash, nil); there {
+		a.mu.Unlock()
+		return got.OK, true
+	}
+	for _, x := range a.works.get(session).Kept {
+		if x.First && x.Hash == q.hash && x.Got == nil {
+			ev.ID = x.ID // the server knows it, and shows it once
+			k.Drop(session, x.ID)
+			break
+		}
 	}
 	a.asks[ev.ID] = q
 	a.record(session, ev)
@@ -79,18 +92,121 @@ func (a *App) answeredFor(session, id string, ok, here bool, minutes int, keep s
 	a.mu.Lock()
 	q, open := a.asks[id]
 	open = open && q.session == session
+	got := agent.Said{OK: ok, Minutes: minutes, Rest: ok && keep == wire.ThisSession}
 	if open {
 		delete(a.asks, id)
+		if a.update.held() && (keeps{&a.works}).Keep(session, agent.Kept{ID: id, Hash: q.hash, First: true, Got: &got}) == nil {
+			close(q.done) // who asked looks there once all goes on
+		} else if (keeps{&a.works}).Clean(session) != nil && ok {
+			close(q.done) // asked anew, or an earlier yes for the same could count too
+		} else {
+			q.done <- ok
+		}
+	} else if !lost {
+		open = a.answerKept(session, id, got, here, true) // with the lock, or it could be asked again just now
 	}
 	a.mu.Unlock()
 	if open {
-		q.done <- ok
 		return true
 	}
 	if lost {
 		return a.opt.Agent.Lose(session, id)
 	}
-	return a.opt.Agent.AnswerFor(session, id, ok, here, minutes, keep == wire.ThisSession)
+	return a.opt.Agent.AnswerFor(session, id, ok, here, minutes, got.Rest) || a.answerKept(session, id, got, here, false)
+}
+
+// ---- Questions that outlive an update ----
+
+// keeps has what sessions asked when they were stopped for an update, on disk.
+type keeps struct{ w *works }
+
+func (k keeps) Keep(session string, q agent.Kept) error {
+	return k.w.surely(session, func(w *work) {
+		w.Kept = append(slices.DeleteFunc(slices.Clone(w.Kept), func(x agent.Kept) bool { return x.ID == q.ID }), q)
+	})
+}
+
+func (k keeps) Drop(session, id string) error {
+	return k.w.gone(session, func(w *work) {
+		w.Kept = slices.DeleteFunc(slices.Clone(w.Kept), func(x agent.Kept) bool { return x.ID == id })
+	})
+}
+
+func (k keeps) Clean(session string) error {
+	if !k.w.stays() {
+		return nil
+	}
+	return k.w.gone(session, func(*work) {})
+}
+
+// Answer takes an answer away before anybody uses it, so that it never counts twice.
+// If that cannot be written down, there is no answer, and the person is asked anew.
+func (k keeps) Answer(session, hash string, open []string) (got agent.Said, there bool) {
+	is := func(x agent.Kept) bool { return x.Got != nil && x.Hash == hash && !slices.Contains(open, x.ID) }
+	if !slices.ContainsFunc(k.w.get(session).Kept, is) {
+		return got, false
+	}
+	err := k.w.gone(session, func(w *work) {
+		if i := slices.IndexFunc(w.Kept, is); i >= 0 {
+			got, there = *w.Kept[i].Got, true
+			w.Kept = slices.Delete(slices.Clone(w.Kept), i, i+1)
+		}
+	})
+	if err != nil {
+		return agent.Said{}, false
+	}
+	return got, there
+}
+
+// keptAsk gives a question that was written down.
+func (a *App) keptAsk(session, id string) (agent.Kept, bool) {
+	list := a.works.get(session).Kept
+	i := slices.IndexFunc(list, func(x agent.Kept) bool { return x.ID == id })
+	if i < 0 {
+		return agent.Kept{}, false
+	}
+	return list[i], true
+}
+
+// answerKept answers one of those: with first one from before a turn, else one of an
+// agent. The same answer can come twice, if the app stopped before the server heard
+// of the first. A no stays a no.
+func (a *App) answerKept(session, id string, got agent.Said, here, first bool) (done bool) {
+	may := func(x agent.Kept) bool {
+		return x.ID == id && x.First == first && !(got.OK && (x.Here && !here || x.Got != nil && !x.Got.OK))
+	}
+	if x, _ := a.keptAsk(session, id); !may(x) {
+		return false
+	}
+	err := a.works.surely(session, func(w *work) {
+		if i := slices.IndexFunc(w.Kept, may); i >= 0 {
+			w.Kept = slices.Clone(w.Kept)
+			w.Kept[i].Got, done = &got, true
+		}
+	})
+	return done && err == nil
+}
+
+// forgetAsked drops what is left of those: the turn that it was for is over.
+func (a *App) forgetAsked(session string) error {
+	if len(a.works.get(session).Kept) == 0 && !a.works.stays() {
+		return nil
+	}
+	return a.works.gone(session, func(w *work) { w.Kept = nil })
+}
+
+// askedFirst names the questions before a turn that are still the same ones.
+func (a *App) askedFirst() (list []string) {
+	a.works.mu.Lock()
+	defer a.works.mu.Unlock()
+	for _, w := range a.works.all {
+		for _, x := range w.Kept {
+			if x.First {
+				list = append(list, x.ID)
+			}
+		}
+	}
+	return list
 }
 
 // interrupt stops what a session does, also if that is waiting for an answer.
@@ -98,6 +214,7 @@ func (a *App) answeredFor(session, id string, ok, here bool, minutes int, keep s
 // of another one stays.
 func (a *App) interrupt(session string, only ...string) {
 	a.deskTurn(session, true) // also with names: who presses Stop wants the mouse to rest
+	a.forgetAsked(session)
 	if len(only) > 0 {
 		for _, id := range a.opt.Agent.Interrupt(session, only...) {
 			a.settle(session, id)
