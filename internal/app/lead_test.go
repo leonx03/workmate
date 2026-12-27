@@ -7,10 +7,12 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -215,6 +217,54 @@ func TestAnOlderServerStartsNoManager(t *testing.T) {
 	text, ok := a.lead("s", "start_session", json.RawMessage(`{"task":"x","title":"x","role":"manager"}`))
 	if ok || !strings.Contains(text, "server is older") || !slices.Equal(asked, []string{"manage"}) {
 		t.Errorf("%v %q, it asked %q", ok, text, asked)
+	}
+}
+
+// What a model asks of the archived sessions, and what an older server makes of it.
+// That one never passes off its ordinary list as the archived one.
+func TestAskingForArchivedSessions(t *testing.T) {
+	a, _ := newApp(t)
+	var asked wire.Lead
+	code, says := http.StatusOK, ""
+	a.keep(func(c *Config) { c.Server = "server" })
+	a.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
+		asked = wire.Lead{}
+		json.NewDecoder(r.Body).Decode(&asked)
+		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(says)), Request: r}, nil
+	})
+	for in, want := range map[string]wire.Lead{
+		`{}`:                                 {Do: "look"},
+		`{"archived":false,"search":" "}`:    {Do: "look"},
+		`{"archived":true}`:                  {Do: "archived"},
+		`{"search":"cart"}`:                  {Do: "archived", Text: "cart"},
+		`{"archived":false,"search":"cart"}`: {Do: "archived", Text: "cart"},
+		`{"archived":true,"search":"cart","text":"x"}`: {Do: "archived", Text: "cart"},
+	} {
+		want.Session = "s"
+		code, says = http.StatusOK, `{"text":"the list"}`
+		if text, ok := a.lead("s", "show_sessions", json.RawMessage(in)); !ok || text != "the list" || !reflect.DeepEqual(asked, want) {
+			t.Errorf("%s: %v %q, it asked %+v", in, ok, text, asked)
+		}
+		if want.Do != "archived" {
+			continue
+		}
+		code, says = http.StatusBadRequest, "there is no such session under this one\n"
+		if text, ok := a.lead("s", "show_sessions", json.RawMessage(in)); ok || !strings.HasPrefix(text, "The server is older than Workmate on this computer and cannot show archived sessions yet.") {
+			t.Errorf("%s at an older server: %v %q", in, ok, text)
+		}
+	}
+	// The word is only of this tool, so it gets into no task.
+	code, says = http.StatusOK, `{"text":"Started as x."}`
+	if a.lead("s", "start_session", json.RawMessage(`{"task":"x","title":"x","search":"cart","archived":true}`)); asked.Do != "start" || asked.Text != "x" {
+		t.Errorf("a new session: %+v", asked)
+	}
+	for _, role := range []string{wire.Coordinator, wire.Manager} {
+		i := slices.IndexFunc(leadTools(role), func(x agent.Tool) bool { return x.Name == "show_sessions" })
+		x := leadTools(role)[i]
+		fields := x.Input["properties"].(map[string]any)
+		if fields["archived"] == nil || fields["search"] == nil || !strings.Contains(x.Description, "Archived sessions are not in that list") {
+			t.Errorf("a %s does not hear of it: %+v", role, x)
+		}
 	}
 }
 
