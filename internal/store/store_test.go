@@ -32,6 +32,43 @@ func state(t *testing.T, s *Store, id string) string {
 	return sum.State
 }
 
+// The mark is in the first line of a session. One from before there was a mark is in a
+// linked folder, also if a line has something that this version does not know.
+func TestASessionWithoutAFolderKeepsItsMark(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	made := map[string]bool{}
+	for _, apart := range []bool{true, false} {
+		id, evs, err := s.Create(wire.Session{Title: "Title", Computer: "pc", Folder: "/x", Place: wire.Direct, Apart: apart}, "hello", "phone")
+		if err != nil || evs[0].Apart != apart {
+			t.Fatal(evs, err)
+		}
+		made[id] = apart
+	}
+	const old = "fromanolderone"
+	line := `{"seq":1,"at":1,"kind":"created","text":"Title","computer":"pc","folder":"/x","place":"direct","later":true}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, old+".jsonl"), []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	made[old] = false
+	look := func(when string, s *Store) {
+		for id, apart := range made {
+			if sum, err := s.Session(id); when != "at first" && err != nil || err == nil && (sum.Apart != apart || sum.Folder != "/x") {
+				t.Errorf("%s: %+v %v, want %v", when, sum, err, apart)
+			}
+		}
+	}
+	look("at first", s)
+	s = open(t, dir)
+	look("after a new start", s)
+	for id := range made { // nothing later changes it
+		if _, err := s.Append(id, wire.Event{Kind: wire.User, ID: "m", Text: "x", Apart: !made[id]}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	look("after a message", s)
+}
+
 func TestStatesSurviveReopening(t *testing.T) {
 	dir := t.TempDir()
 	s := open(t, dir)

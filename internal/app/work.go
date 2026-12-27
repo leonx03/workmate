@@ -675,6 +675,9 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 			return
 		}
 		a.works.drop(c.Session)
+		if w.Apart {
+			go a.tellMissing(context.Background(), false) // its folder can stay, and then the person hears where that is
+		}
 		a.record(c.Session, wire.Event{Kind: wire.Got, ID: wire.Forget + ":" + c.ID, At: time.Now().UnixMilli()})
 	})
 }

@@ -132,6 +132,7 @@ type Event struct {
 	After    int      `json:"after,omitempty"`
 	Context  *Context `json:"context,omitempty"`
 	Place    string   `json:"place,omitempty"` // where the agent works: Sandbox or Direct
+	Apart    bool     `json:"apart,omitempty"` // of a Created: the session has no linked folder
 	Here     bool     `json:"here,omitempty"`  // only a person at the computer itself may approve this
 	Kinds    []string `json:"kinds,omitempty"` // of an Ask: what a person can approve with it for later, as in package kinds
 	Why      string   `json:"why,omitempty"`   // of an Ask: the reason that it asks, in one plain sentence
@@ -199,6 +200,7 @@ type Session struct {
 	Dir        string   `json:"dir,omitempty"`    // where that copy is: on the computer, or in the sandbox
 	Base       string   `json:"base,omitempty"`   // what the copy was made from, for a person
 	Place      string   `json:"place,omitempty"`  // empty is Direct, from before there was a choice
+	Apart      bool     `json:"apart,omitempty"`  // it has no linked folder, from the start; Folder is then one of its own
 	PRs        []PR     `json:"prs,omitempty"`
 	State      string   `json:"state"`
 	At         int64    `json:"at,omitempty"`      // it came to its state
@@ -1213,13 +1215,18 @@ type Computer struct {
 	Linked  []string `json:"linked"`
 	Missing []string `json:"missing,omitempty"`
 
+	// The same for the folders of deleted sessions without a linked one that stay,
+	// because something is in them.
+	Left []string `json:"left,omitempty"`
+
 	Accounts []Account `json:"accounts"`
 	Rights   []Folder  `json:"rights"`
 	Far      bool      `json:"far"`
 	Looks    bool      `json:"looks,omitempty"` // it can tell which folders are on its disk
 	VPN      bool      `json:"vpn,omitempty"`   // it has one for its sandboxes
 	Memory   *Memory   `json:"memory,omitempty"`
-	Seat     Seat      `json:"seat"` // for new sessions, where no folder has its own
+	Seat     Seat      `json:"seat"`            // for new sessions, where no folder has its own
+	Apart    *Apart    `json:"apart,omitempty"` // nothing while it is off, or from an app that does not know it
 }
 
 // Device is anything that was, or wants to be, linked.

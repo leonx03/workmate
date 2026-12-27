@@ -362,6 +362,36 @@ func (a *App) ownTaken(c wire.Command) bool {
 	return false
 }
 
+// leftOwn lists the folders that Workmate made for sessions that are gone, and that still
+// have something in them. It looks how it is now, so one that a person clears away is no
+// longer in it.
+func (a *App) leftOwn() []string {
+	in, out := apartIn(), []string{}
+	list, err := os.ReadDir(in)
+	if in == "" || err != nil {
+		return out
+	}
+	used := a.apartFolders("")
+	a.works.mu.Lock()
+	for _, h := range a.works.halts {
+		used = append(used, h.folder)
+	}
+	a.works.mu.Unlock()
+	for _, f := range a.Config().Folders { // a person made it one of theirs
+		used = append(used, f.Path)
+	}
+	for _, x := range list {
+		at := filepath.Join(in, x.Name())
+		if !x.IsDir() || len(x.Name()) != 8 || !goodID.MatchString(x.Name()) || slices.ContainsFunc(used, func(u string) bool { return strings.EqualFold(u, at) }) {
+			continue
+		}
+		if has, err := os.ReadDir(at); err == nil && len(has) > 0 {
+			out = append(out, at)
+		}
+	}
+	return out
+}
+
 // dropOwn takes the folder of a deleted session away if nothing is left in it.
 func (a *App) dropOwn(session string, w work) {
 	folder, err := apartAt(session)

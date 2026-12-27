@@ -39,7 +39,7 @@ func TestFoldersThatCouldNotBeSaved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := again.places(x.ID); !slices.Equal(got, []string{"/x"}) {
+	if got, _, _ := again.places(x.ID); !slices.Equal(got, []string{"/x"}) {
 		t.Errorf("after a restart: %q", got)
 	}
 }

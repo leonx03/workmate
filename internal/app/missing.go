@@ -16,10 +16,15 @@ import (
 
 const missingEvery = time.Minute
 
-// missing is what the server knows of folders that are not on this disk.
+// missing is what the server knows of folders that are not on this disk, and of those
+// that stay after their session was deleted.
 type missing struct {
-	mu    sync.Mutex
-	told  []string
+	mu         sync.Mutex
+	gone, left told
+}
+
+type told struct {
+	list  []string
 	known bool // the server has it
 }
 
@@ -66,25 +71,29 @@ func notThere(path string) bool {
 	return err != nil && !errors.Is(err, fs.ErrPermission) || err == nil && !st.IsDir()
 }
 
-// tellMissing tells the server which folders are not there, if that changed. An
-// older server does not know this message, and then nothing is marked.
+// tellMissing tells the server which folders are not there, and which stay without a
+// session, if that changed. An older server does not know these messages, and then
+// nothing is marked.
 func (a *App) tellMissing(ctx context.Context, again bool) {
 	m := &a.missing
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if again {
-		m.known = false
+		m.gone.known, m.left.known = false, false
 	}
 	if a.LinkState() != Linked {
 		return
 	}
-	now := a.notFound()
-	if m.known && slices.Equal(m.told, now) {
-		return
+	tell := func(t *told, to string, now []string) {
+		if t.known && slices.Equal(t.list, now) {
+			return
+		}
+		if b, err := json.Marshal(now); err == nil {
+			t.list, t.known = now, a.post(ctx, to, b) == nil
+		}
 	}
-	if b, err := json.Marshal(now); err == nil {
-		m.told, m.known = now, a.post(ctx, "/api/app/missing", b) == nil
-	}
+	tell(&m.gone, "/api/app/missing", a.notFound())
+	tell(&m.left, "/api/app/left", a.leftOwn())
 }
 
 func (a *App) watchMissing(ctx context.Context) {

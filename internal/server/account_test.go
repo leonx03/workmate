@@ -90,7 +90,7 @@ func TestTheAccountWithTheMostLeft(t *testing.T) {
 				}
 				hello.Rights = []wire.Folder{{Path: "/x", Direct: true, Who: who}}
 			}
-			got, chosen, _ := (&Server{store: st}).account(&link{id: "pc", hello: hello}, "/x", wire.Direct, "auto:claude", "opus", c.atWork)
+			got, chosen, _ := (&Server{store: st}).account(&link{id: "pc", hello: hello}, "/x", wire.Direct, "auto:claude", "opus", c.atWork, false)
 			if !chosen || got != nil && got.ID != c.want || got == nil && c.want != "" {
 				t.Errorf("got %+v, want %q", got, c.want)
 			}

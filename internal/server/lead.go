@@ -81,7 +81,7 @@ func (s *Server) led(me wire.Session, l *link, q wire.Lead) (wire.Led, error) {
 		if q.Folder == "" {
 			q.Folder = me.Folder
 		}
-		if !s.mayLead(me, l, q.Folder) {
+		if !s.mayLead(me, l, q.Folder) || s.ofApart(l, q.Folder) {
 			return wire.Led{}, errNotUnder
 		}
 		return wire.Led{Folder: q.Folder}, nil
@@ -387,10 +387,11 @@ func opens(f, own *wire.Folder, accounts []wire.Account, me wire.Session) bool {
 }
 
 // reached lists the sessions that a leading session may reach. A manager that a
-// coordinator started has only those that it started itself.
+// coordinator started has only those that it started itself. One without a linked
+// folder is for the user alone, also with a linked folder around its own one.
 func (s *Server) reached(me wire.Session, l *link) []wire.Session {
 	return slices.DeleteFunc(s.store.List(), func(x wire.Session) bool {
-		return x.ID == me.ID || under(me) && x.Parent != me.ID || x.Computer != me.Computer || !s.mayLead(me, l, x.Folder)
+		return x.Apart || x.ID == me.ID || under(me) && x.Parent != me.ID || x.Computer != me.Computer || !s.mayLead(me, l, x.Folder)
 	})
 }
 
@@ -615,7 +616,7 @@ func (s *Server) leadStart(me wire.Session, l *link, q wire.Lead) (wire.Led, err
 	if q.Folder == "" {
 		q.Folder = me.Folder
 	}
-	if !s.mayLead(me, l, q.Folder) {
+	if !s.mayLead(me, l, q.Folder) || s.ofApart(l, q.Folder) {
 		return none, errNotUnder
 	}
 	// Without a place it works where the one that leads does, or not at all.
@@ -709,7 +710,7 @@ func (s *Server) leadStart(me wire.Session, l *link, q wire.Lead) (wire.Led, err
 func (s *Server) forStarted(me wire.Session, l *link, folder, where, kind, model string) (acc *wire.Account, chosen bool, err error) {
 	switch {
 	case model == "":
-		acc, _, err = s.account(l, folder, where, me.Account, "", "")
+		acc, _, err = s.account(l, folder, where, me.Account, "", "", false)
 	case kind == wire.Own:
 		s.mu.Lock()
 		list := slices.Clone(l.hello.Accounts)
@@ -719,11 +720,11 @@ func (s *Server) forStarted(me wire.Session, l *link, folder, where, kind, model
 		}
 		for _, a := range list {
 			if a.Kind == wire.Own && has(&a, model) && (a.SignedIn || a.ID == me.Account) && acc == nil {
-				acc, _, err = s.account(l, folder, where, a.ID, model, "")
+				acc, _, err = s.account(l, folder, where, a.ID, model, "", false)
 			}
 		}
 	default:
-		acc, chosen, err = s.account(l, folder, where, s.setFor(l, folder, where, kind, model), model, "")
+		acc, chosen, err = s.account(l, folder, where, s.setFor(l, folder, where, kind, model), model, "", false)
 	}
 	if acc == nil && err == nil {
 		err = errors.New("no account that may work in that folder can use this model there now")

@@ -210,6 +210,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/folders", s.viewer(s.narrow))
 	s.mux.HandleFunc("POST /api/app/folders", s.computer(s.folders))
 	s.mux.HandleFunc("POST /api/app/missing", s.computer(s.missing))
+	s.mux.HandleFunc("POST /api/app/left", s.computer(s.leftOver))
 	s.mux.HandleFunc("POST /api/app/cuts", s.computer(s.narrowed))
 	s.mux.HandleFunc("POST /api/app/ping", s.computer(s.ping))
 }
@@ -346,10 +347,10 @@ func (s *Server) state() wire.State {
 			continue
 		}
 		c := wire.Computer{ID: d.ID, Name: d.Name, Folders: []string{}, Accounts: []wire.Account{}}
-		c.Linked, c.Missing = s.devices.places(d.ID)
+		c.Linked, c.Missing, c.Left = s.devices.places(d.ID)
 		c.Seat = s.devices.seat(d.ID)
 		if l := s.computers[d.ID]; l != nil {
-			c.OS, c.Online, c.Folders, c.Accounts, c.Rights, c.Memory, c.Looks, c.Far, c.VPN = l.hello.OS, true, l.hello.Folders, l.hello.Accounts, l.hello.Rights, l.hello.Memory, l.hello.Looks, l.hello.Far, l.hello.VPN
+			c.OS, c.Online, c.Folders, c.Accounts, c.Rights, c.Memory, c.Looks, c.Far, c.VPN, c.Apart = l.hello.OS, true, l.hello.Folders, l.hello.Accounts, l.hello.Rights, l.hello.Memory, l.hello.Looks, l.hello.Far, l.hello.VPN, l.hello.Apart
 		} else if at := s.devices.seen(d.ID); !at.IsZero() {
 			c.Seen = at.UnixMilli()
 		}
@@ -539,6 +540,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 	var q struct {
 		ID, Computer, Folder, Account, Model, Effort, Place, Text, Role string
 		Files                                                           []string // that the device brought
+		Apart                                                           bool     // without a linked folder; it gets one of its own
 	}
 	if !read(w, r, maxMessage, &q) {
 		return
@@ -547,8 +549,19 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 		reply(w, map[string]string{"id": q.ID})
 		return
 	}
+	in := ""
+	if q.Apart {
+		var err error
+		if in, err = s.apartOn(c, q.Computer); err != nil {
+			refuse(w, err)
+			return
+		}
+	}
 	l := s.linkOf(q.Computer)
 	switch {
+	case q.Apart && (q.Folder != "" || q.Role != "" || q.Place != "" && q.Place != wire.Direct):
+		http.Error(w, "a session without a folder works directly on the computer, and leads no others", http.StatusBadRequest)
+		return
 	case strings.TrimSpace(q.Text) == "" && len(q.Files) == 0:
 		http.Error(w, "the message is empty", http.StatusBadRequest)
 		return
@@ -559,12 +572,17 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 		off(w)
 		return
 	}
-	where, err := s.place(l, q.Folder, q.Place)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+	id, where := store.Named(q.ID), wire.Direct
+	if q.Apart {
+		q.Folder = ownOf(in, id)
+	} else {
+		var err error
+		if where, err = s.place(l, q.Folder, q.Place); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 	}
-	acc, _, err := s.forNew(l, q.Folder, where, q.Account, q.Model)
+	acc, _, err := s.forNew(l, q.Folder, where, q.Account, q.Model, q.Apart)
 	if err != nil {
 		refuse(w, err)
 		return
@@ -582,7 +600,6 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 	if q.Role != "" {
 		q.Text = s.withRole(l, q.Role, q.Folder, acc.Kind, q.Model, q.Text)
 	}
-	id := store.Named(q.ID)
 	if !s.giveFiles(w, id, files) {
 		return
 	}
@@ -590,11 +607,11 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 		s.choosing.Lock()
 		defer s.choosing.Unlock()
 		// Another message can have gone first, so this is the choice that counts.
-		acc, auto, err := s.forNew(l, q.Folder, where, q.Account, q.Model)
+		acc, auto, err := s.forNew(l, q.Folder, where, q.Account, q.Model, q.Apart)
 		if err != nil {
 			return "", nil, err
 		}
-		return s.store.Create(wire.Session{ID: id, Role: q.Role, Place: where, Title: title, Computer: q.Computer, Folder: q.Folder, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own}, q.Text, c.name, inMessage(files)...)
+		return s.store.Create(wire.Session{ID: id, Role: q.Role, Place: where, Apart: q.Apart, Title: title, Computer: q.Computer, Folder: q.Folder, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own}, q.Text, c.name, inMessage(files)...)
 	}()
 	if err != nil {
 		s.dropFiles(files)
@@ -632,12 +649,19 @@ func spentFor(err error) error {
 }
 
 // forNew is the account for a new session of a person.
-func (s *Server) forNew(l *link, folder, where, account, model string) (*wire.Account, bool, error) {
-	acc, auto, err := s.account(l, folder, where, account, model, "")
+func (s *Server) forNew(l *link, folder, where, account, model string, apart bool) (*wire.Account, bool, error) {
+	if apart {
+		if err := s.apartFor(l, account); err != nil {
+			return nil, false, err
+		}
+	}
+	acc, auto, err := s.account(l, folder, where, account, model, "", apart)
 	if err != nil {
 		return nil, false, spentFor(err)
 	}
-	if acc == nil {
+	if acc == nil && apart {
+		return nil, false, s.noneApart(l)
+	} else if acc == nil {
 		return nil, false, refusal{http.StatusBadRequest, "no account that may work here can use this model"}
 	}
 	return acc, auto, nil
@@ -646,13 +670,20 @@ func (s *Server) forNew(l *link, folder, where, account, model string) (*wire.Ac
 // forNext is the account for the next message of a person. With share, what an
 // own model saw may go to an outside one.
 func (s *Server) forNext(l *link, x wire.Session, account, model string, share bool) (*wire.Account, bool, error) {
-	acc, auto, err := s.account(l, x.Folder, x.Place, account, model, x.Account)
+	if x.Apart {
+		if err := s.apartFor(l, account); err != nil {
+			return nil, false, err
+		}
+	}
+	acc, auto, err := s.account(l, x.Folder, x.Place, account, model, x.Account, x.Apart)
 	if auto && busy(x) {
-		acc, _, err = s.account(l, x.Folder, x.Place, x.Account, x.Model, "") // it can move after this answer
+		acc, _, err = s.account(l, x.Folder, x.Place, x.Account, x.Model, "", x.Apart) // it can move after this answer
 	}
 	switch {
 	case err != nil:
 		return nil, false, spentFor(err)
+	case acc == nil && x.Apart:
+		return nil, false, s.noneApart(l)
 	case acc == nil:
 		return nil, false, refusal{http.StatusBadRequest, "choose a model that may work in this folder"}
 	case acc.ID != x.Account && busy(x):
@@ -686,12 +717,15 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, "the message is empty", http.StatusBadRequest)
 		return
 	}
+	if s.apartStops(w, c, sum) {
+		return
+	}
 	l := s.linkOf(sum.Computer)
 	if l == nil {
 		off(w)
 		return
 	}
-	if !s.isLinked(l, sum.Folder) {
+	if !sum.Apart && !s.isLinked(l, sum.Folder) {
 		http.Error(w, "the folder of this session is not linked on that computer any more; link it again to go on", http.StatusConflict)
 		return
 	}
@@ -744,6 +778,9 @@ func (s *Server) goOn(w http.ResponseWriter, r *http.Request, c caller) {
 	sum, err := s.store.Session(id)
 	if err != nil {
 		fail(w, err)
+		return
+	}
+	if s.apartStops(w, c, sum) {
 		return
 	}
 	if s.linkOf(sum.Computer) == nil {
@@ -1042,12 +1079,12 @@ func (s *Server) deliver(id string, evs []wire.Event) {
 		return
 	}
 	l := s.linkOf(sum.Computer)
-	if l == nil {
+	if l == nil || sum.Apart && l.hello.Apart == nil { // an older app would take it for one in a linked folder; it waits
 		return
 	}
 	for _, ev := range evs {
 		if (store.ForAgent(ev.Kind) || ev.Kind == wire.Answer) && s.maySend(sum, ev) {
-			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Dir: sum.Dir, Place: sum.Place, Text: ev.Text, OK: ev.OK, Keep: ev.Keep, Minutes: ev.Minutes, Role: sum.Role, Files: ev.Files, On: ev.Cut != ""}
+			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Dir: sum.Dir, Place: sum.Place, Apart: sum.Apart, Text: ev.Text, OK: ev.OK, Keep: ev.Keep, Minutes: ev.Minutes, Role: sum.Role, Files: ev.Files, On: ev.Cut != ""}
 			if store.ForAgent(ev.Kind) {
 				c.Account, c.Model, c.Effort = ev.Account, ev.Model, ev.Effort
 				c.Room = s.roomFor(l, ev.Account, ev.Model)
