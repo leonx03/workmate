@@ -14,5 +14,9 @@ func names(place string) []string {
 	return []string{real}
 }
 
-// final is a path itself: see names.
-func final(path string) string { return path }
+// allNames gives the names of a real path to compare with what is closed. Here it has
+// one: see names.
+func allNames(path string) []string { return []string{path} }
+
+// unsure is about shares of this computer itself, which only Windows opens by a path.
+func unsure(path string, below bool) bool { return false }
