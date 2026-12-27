@@ -270,7 +270,9 @@ func At(ctx context.Context, dir string) string {
 
 // Branch returns the branch that dir is on, or nothing.
 func Branch(ctx context.Context, dir string) string {
-	b, _ := run(ctx, dir, "symbolic-ref", "--quiet", "--short", "HEAD")
+	// Not the short name: with a tag of the same name that is heads/ and the name.
+	b, _ := run(ctx, dir, "symbolic-ref", "--quiet", "HEAD")
+	b, _ = strings.CutPrefix(b, "refs/heads/")
 	return b
 }
 

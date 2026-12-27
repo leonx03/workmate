@@ -118,11 +118,12 @@ func OnlyHere(ctx context.Context, folder string) (out wire.Only, err error) {
 
 // Linked tells where a repository is linked to: the ones on GitHub, or else the
 // address of another place, without a sign-in. Unsent is that it has one on
-// GitHub, and no branch of that is known here.
-func Linked(ctx context.Context, dir string) (repos []string, elsewhere string, unsent bool) {
+// GitHub, and no branch of that is known here. With an error git cannot read it,
+// or not in time, and then nobody knows.
+func Linked(ctx context.Context, dir string) (repos []string, elsewhere string, unsent bool, err error) {
 	list, err := run(ctx, dir, "remote", "-v")
 	if err != nil {
-		return nil, "", false
+		return nil, "", false, err
 	}
 	known := false
 	for _, l := range strings.Split(list, "\n") {
@@ -151,5 +152,5 @@ func Linked(ctx context.Context, dir string) (repos []string, elsewhere string, 
 	if len(repos) > 0 {
 		elsewhere = ""
 	}
-	return repos, elsewhere, len(repos) > 0 && !known
+	return repos, elsewhere, len(repos) > 0 && !known, nil
 }

@@ -60,6 +60,7 @@ type Config struct {
 	Pending  []wire.Cut      `json:"pending,omitempty"` // narrowings that the server does not know yet
 	Closing  []string        `json:"closing,omitempty"` // clones that were unlinked while they were not there, and so have rules already
 	Made     string          `json:"made,omitempty"`    // the image of the sandbox that was there last, so that the window knows without asking Docker
+	Tunnel   bool            `json:"tunnel,omitempty"`  // the VPN was started, and nothing says yet that it ended
 }
 
 // Options of the app.
@@ -355,6 +356,8 @@ func (a *App) Run(ctx context.Context) {
 	}
 	if a.mode() == wire.ModeSandbox && a.usesVPN() {
 		go a.connectVPN()
+	} else if a.Config().Tunnel {
+		wg.Go(func() { a.sweepVPN(ctx) })
 	}
 	wg.Go(func() { a.getRepos(ctx) })
 	wg.Go(func() { a.updateAgents(ctx) })

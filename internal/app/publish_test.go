@@ -738,3 +738,23 @@ func TestPlainWords(t *testing.T) {
 		}
 	}
 }
+
+// To send it again the window has to know what the person chose, also after they
+// closed the screen.
+func TestWhoCanSeeItIsKeptUntilItIsThere(t *testing.T) {
+	a, home := newApp(t)
+	m := withMadeUp(t, a, home)
+	_, dir := open(t, a, home)
+	write(t, "soup", dir, "soup.md")
+	m.refuse = 403
+	for _, public := range []bool{true, false} {
+		x := see(t, a, dir, "")
+		if a.sendAll(t, Publish{Path: dir, Owner: "me", Name: "recipes", Mark: x.Mark, Take: ticks(x), Public: public}) == nil {
+			t.Fatal("GitHub refuses, and it went")
+		}
+		b, _ := json.Marshal(a.sendState()[dir])
+		if strings.Contains(string(b), `"public":true`) != public {
+			t.Errorf("everybody can see it %v: %s", public, b)
+		}
+	}
+}

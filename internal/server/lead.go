@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -93,7 +94,7 @@ func (s *Server) led(me wire.Session, l *link, q wire.Lead) (wire.Led, error) {
 		}
 		for _, x := range s.reached(me, l) {
 			if hasPR(x, q) {
-				return wire.Led{Folder: x.Folder}, s.stillAt(me, q)
+				return wire.Led{Folder: x.Folder}, s.stillAt(me, l, q)
 			}
 		}
 		return wire.Led{}, errNoPR
@@ -161,16 +162,140 @@ func (s *Server) leadMerge(me wire.Session, l *link, q wire.Lead) (wire.Led, err
 	if slices.ContainsFunc(s.store.List(), func(x wire.Session) bool { return x.ID != me.ID && x.Parent != me.ID && hasPR(x, q) }) {
 		return wire.Led{}, errors.New("a session that you did not start works on that pull request too, so it is not yours to merge; say so in your report")
 	}
-	return wire.Led{Folder: list[i].Folder, Over: me.Parent}, s.stillAt(me, q)
+	return wire.Led{Folder: list[i].Folder, Over: me.Parent}, s.stillAt(me, l, q)
 }
 
 // stillAt refuses to merge what another session is at work on, whoever gave it that:
-// what it still commits would not be in it.
-func (s *Server) stillAt(me wire.Session, q wire.Lead) error {
-	if slices.ContainsFunc(s.store.List(), func(x wire.Session) bool { return x.ID != me.ID && busy(x) && hasPR(x, q) }) {
-		return errors.New("a session is still at work on that pull request, so nothing was merged; wait until it is finished, or stop it first")
+// what it still commits would not be in it. One of a computer that is off does
+// nothing now, and one that waits for the user can do so for days.
+func (s *Server) stillAt(me wire.Session, l *link, q wire.Lead) error {
+	list := slices.DeleteFunc(s.store.List(), func(x wire.Session) bool {
+		return x.ID == me.ID || !busy(x) || !hasPR(x, q) || s.away(x.Computer) || x.State == wire.Asking && s.onlyWaits(x.ID, q)
+	})
+	if len(list) == 0 {
+		return nil
 	}
-	return nil
+	// Which one it is, but only of one that this session may read.
+	seen := s.reached(me, l)
+	for _, x := range list {
+		if !private(me, x) && slices.ContainsFunc(seen, func(y wire.Session) bool { return y.ID == x.ID }) {
+			waits := ""
+			if x.State == wire.Asking {
+				waits = " (it waits for an answer of the user)"
+			}
+			return fmt.Errorf("the session %s %q is still at work on that pull request%s, so nothing was merged; wait until it is finished, or stop it first", x.ID, x.Title, waits)
+		}
+	}
+	return errors.New("a session that you may not see is still at work on that pull request, so nothing was merged; wait until it is finished, or tell the user, who can look at it and stop it")
+}
+
+// awayFor is how long a computer has to be gone before what it was doing holds
+// nothing up any more. A connection that breaks comes back sooner than that, and
+// meanwhile its sessions go on.
+const awayFor = 2 * time.Minute
+
+// away reports whether a computer is off. The server itself can have just started.
+func (s *Server) away(computer string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	since := s.began
+	if at := s.left[computer]; at.After(since) {
+		since = at
+	}
+	return s.computers[computer] == nil && time.Since(since) >= awayFor
+}
+
+// onlyWaits reports whether the server knows for certain that nothing in a session
+// runs while it waits for an answer, that its question is only about reading,
+// changing a file or the web, and that the last commit of the pull request is still
+// the one from before its turn began. In doubt the merge is refused.
+//
+// The app of the one that merges says which commit it has now, as only GitHub knows
+// that. An older one does not, and then nobody can say so.
+func (s *Server) onlyWaits(id string, q wire.Lead) bool {
+	var known, began, before string // the commit: as last heard, and at the start of this turn and of the one before
+	open, behind := false, false    // a turn goes on; something may run in the background
+	steps, asks := map[string]wire.Event{}, map[string]wire.Event{}
+	err := s.store.Walk(id, func(ev wire.Event) {
+		if !open && (ev.Kind == wire.Ask || (ev.Kind == wire.Text || ev.Kind == wire.Tool) && ev.Tool != wire.Self) {
+			// A turn without a new message: that one waited already, or the agent
+			// began by itself.
+			open, began = true, known
+		}
+		behind = behind || ev.Behind
+		switch ev.Kind {
+		case wire.PRs:
+			known = ""
+			for _, p := range ev.PRs {
+				if strings.EqualFold(p.Repo, q.Repo) && p.Number == q.Number {
+					known = p.Commit
+				}
+			}
+		case wire.User, wire.Compact:
+			if open {
+				break
+			}
+			if open, began = true, known; ev.Cut != "" { // the turn before goes on
+				began = before
+			}
+		case wire.Tool:
+			steps[ev.ID] = ev
+		case wire.Result:
+			delete(steps, ev.ID)
+			maps.DeleteFunc(steps, func(_ string, x wire.Event) bool { return x.Parent != "" && x.Parent == ev.ID })
+		case wire.Ask:
+			asks[ev.ID] = ev
+		case wire.Answer:
+			delete(asks, ev.ID)
+		case wire.Done, wire.Stopped:
+			clear(steps)
+			clear(asks)
+			if ev.Kind == wire.Stopped { // with the agent went what it began
+				behind = false
+			}
+			if ev.Cut != wire.CutUpdate {
+				open, before, began = false, began, known
+			}
+		}
+	})
+	return err == nil && q.Commit != "" && began == q.Commit && !behind && allAsk(steps, asks)
+}
+
+// allAsk reports whether each step that is open waits for an answer that sends
+// nothing: each question has a step of its own from before it, and what is left are
+// subagents that ask.
+func allAsk(steps, asks map[string]wire.Event) bool {
+	of := map[string]bool{} // the subagents with a question
+	for _, ask := range slices.SortedFunc(maps.Values(asks), func(a, b wire.Event) int { return cmp.Compare(a.Seq, b.Seq) }) {
+		id := ""
+		for _, x := range steps {
+			if x.Tool == ask.Tool && x.Parent == ask.Parent && x.Seq < ask.Seq {
+				id = x.ID
+			}
+		}
+		if id == "" || !sendsNothing(ask.Tool) {
+			return false
+		}
+		delete(steps, id)
+		of[ask.Parent] = true
+	}
+	for _, x := range steps {
+		if x.Tool != wire.Subagent || x.Parent != "" || !of[x.ID] {
+			return false
+		}
+	}
+	return len(asks) > 0
+}
+
+// sendsNothing reports whether a yes to a tool can change no pull request. Any
+// command can push, also one that does not say so, and so can a tool that is not
+// known here.
+func sendsNothing(tool string) bool {
+	switch tool {
+	case "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch":
+		return true
+	}
+	return wire.Reads(tool)
 }
 
 var errNoPR = errors.New("no session under this one has that pull request")
@@ -349,7 +474,7 @@ func (s *Server) leadLook(me wire.Session, l *link) (wire.Led, error) {
 		}
 		fmt.Fprintf(&b, "- %s (%s): %s\n", f.Path, strings.Join(places, ", "), strings.Join(names, ", "))
 	}
-	b.WriteString("\nAccounts and their models, with the levels of effort. You only choose the model: Workmate chooses the account, the one with the most of its week left.\n")
+	b.WriteString("\nAccounts and their models, with the levels of effort. You only choose the model: Workmate chooses the account: the one that the user set, or else the one with the most of its week left.\n")
 	for _, a := range accounts {
 		if !used[a.ID] {
 			continue

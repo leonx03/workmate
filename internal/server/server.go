@@ -57,8 +57,10 @@ type Server struct {
 	latest    sync.Mutex // held from reading what is so until it is sent; taken before mu
 	mu        sync.Mutex
 	watchers  map[*watcher]bool
-	computers map[string]*link  // by device
-	partial   map[string]string // unfinished answers, by session
+	computers map[string]*link     // by device
+	left      map[string]time.Time // when each computer that is off went away
+	began     time.Time            // when this server did
+	partial   map[string]string    // unfinished answers, by session
 	looking   map[string]chan wire.Looked
 	spent     map[seat][]hit   // limits that a turn ended on
 	untold    map[string]int64 // sessions that ended without one that leads and hears it, with Ended; below 0 if the one above that hears it
@@ -139,7 +141,7 @@ func New(opt Options) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{updates: last, opt: opt, store: st, devices: dev, cuts: cut, files: shared, added: added, rooms: room, starts: start, notes: book, mux: http.NewServeMux(),
-		watchers: map[*watcher]bool{}, computers: map[string]*link{}, partial: map[string]string{}, looking: map[string]chan wire.Looked{}, untold: map[string]int64{}, hushed: map[string]*hush{}}
+		watchers: map[*watcher]bool{}, computers: map[string]*link{}, left: map[string]time.Time{}, began: time.Now(), partial: map[string]string{}, looking: map[string]chan wire.Looked{}, untold: map[string]int64{}, hushed: map[string]*hush{}}
 	s.desks.all, s.desks.was = map[string]*desktop{}, map[string]waited{}
 	s.routes()
 	if x := last.get(); x.active() {
@@ -1068,6 +1070,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		mine := s.computers[c.id] == l
 		if mine {
 			delete(s.computers, c.id)
+			s.left[c.id] = time.Now()
 		}
 		s.mu.Unlock()
 		if mine {

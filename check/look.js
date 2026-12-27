@@ -488,7 +488,8 @@ const midway = async (p, act) => {
     return real(url, o);
   } });
   await choose(p, 1); await p.getByRole('textbox', {name: 'Message'}).fill('go'); await begin(p).click(); await p.waitForFunction(() => window.arrives);
-  await act(); await p.evaluate(() => arrives()); await p.locator('#note', {hasText: 'not now'}).waitFor(); await p.locator('#note').evaluate(e => { e.hidden = true });
+  await act(); if (await begin(p).isEnabled()) throw new Error('Start is on while the files are on their way');
+  await p.evaluate(() => arrives()); await p.locator('#note', {hasText: 'not now'}).waitFor(); await p.locator('#note').evaluate(e => { e.hidden = true });
   return p.sent;
 };
 const toFolder = (p, label) => p.getByRole('combobox', {name: 'Folder', exact: true}).selectOption({label});
@@ -508,6 +509,7 @@ const seatIn = (label, want, says = [], not = []) => async p => {
 };
 const FOR = 'Account for new sessions', MOST = 'The account with the most of its week left does the work.';
 const noSeat = label => async p => { await p.locator('.pg h1').first().waitFor(); if (await p.getByLabel(label, {exact: true}).count()) throw new Error('there is nothing to choose, and it shows') };
+const UNSEEN = 'Workmate cannot see where this folder is linked to: git cannot read it, or not in time';
 // posts catches what goes to the server when something is chosen or started.
 // With no, the server refuses it, so that the page stays.
 const posts = async (p, url, act, no) => {
@@ -1669,6 +1671,14 @@ const states = {
     await ticks(p); await p.getByLabel('Kind of session').selectOption('manager');
     sentAs(await midway(p, async () => { await toFolder(p, 'work / private / notes'); await p.getByLabel('Kind of session').selectOption('') }), {folder: shop, place: 'sandbox', role: 'manager', model: 'm1'});
   }},
+  'new-redrawn-while-sending': {at: newIn(shop), act: async p => {
+    sentAs(await midway(p, () => drawn(p)), {folder: shop, place: 'direct'});
+    if (!await begin(p).isEnabled()) throw new Error('Start stays off after a no');
+  }},
+  'lead-redrawn-while-sending': {at: leadOf(shop), act: async p => {
+    sentAs(await midway(p, () => drawn(p)), {folder: shop, role: 'coordinator'});
+    if (!await begin(p).isEnabled()) throw new Error('Send stays off after a no');
+  }},
   'new-place-gone-while-sending': {at: newIn(shop), act: async p => {
     sentAs(await midway(p, () => toFolder(p, 'work')), {folder: shop, place: 'direct'});
     if (await placeOf(p) !== 'none') throw new Error('Start is on without a place');
@@ -1754,6 +1764,19 @@ const states = {
   'folder-seat-automatic': {at: at(shop), data: set(seat('agents'), {'work/clients/webshop': {}}), act: seatIn('Account', 'Automatic', [], ['so it is Automatic'])},
   'folder-seat-may-not': {at: at(notes), data: set({}, {'work/private/notes': seat('agents')}), act: seatIn('Account', 'agents', ['agents may not work here, so it is Automatic.'])},
   'folder-seat-used-up': {at: at(shop), data: set(seat('agents'), {}, change('a2', {limits: limits(0, 100)})), act: async p => { await p.getByText('agents has used up its limit until').waitFor(); await p.getByLabel('Account', {exact: true}).evaluate(e => e.scrollIntoView({block: 'center'})) }},
+  // Of another provider than the model, it does nothing here and nothing is wrong with it.
+  'folder-seat-other-provider': {at: at(shop), on: 'window', data: set(seat('agents', 'openai'), {}, second), act: seatIn('Account', 'As on this computer: agents', [], ['so it is Automatic'])},
+  'folder-seat-only-sandbox': {at: at(shop), on: 'window', data: set(seat('agents'), {}, boxed(1)), act: seatIn('Account', 'As on this computer: agents', ['agents did not sign in for the sandbox, so it is Automatic.'])},
+  // An account of its own takes along the rest of what the folder around it chose, and without one that goes again.
+  'folder-seat-own-start': {at: at(shop), on: 'window', data: d => { set(seat('agents'))(d); d.state.starts = {'work/clients': own} }, act: async p => {
+    await seatIn('Account', 'As in clients: agents', ['the rest of what clients chose is copied to this folder'])(p);
+    const q = await posts(p, '/api/starts', () => p.getByLabel('Account', {exact: true}).selectOption({label: 'personal'}));
+    if (q.start.model !== 'm2' || q.start.seat.name !== 'personal') throw new Error('sent: ' + JSON.stringify(q));
+    await seatIn('Account', 'personal', [], ['is copied to this folder'])(p);
+    const back = await posts(p, '/api/starts', () => p.getByLabel('Account', {exact: true}).selectOption('up'));
+    if (back.start !== null) throw new Error('sent: ' + JSON.stringify(back));
+    await seatIn('Account', 'As in clients: agents')(p);
+  }},
   'folder-seat-one': {at: at(shop), data: d => { for (const o of [d.app, ...d.state.computers]) o.accounts = o.accounts.filter(a => a.id !== 'a2') }, act: noSeat('Account')},
   'folder-rules': {at: at(shop), data: starts(own), act: p => p.getByRole('heading', {name: 'Rules'}).evaluate(e => e.scrollIntoView())},
   'folder-notes': {at: at(shop), data: d => { starts(own)(d); d.state.notes[2].folder = 'work/clients/webshop' }, act: to('See all')},
@@ -1764,6 +1787,8 @@ const states = {
   'folder-github-no-remote': {at: at(notes), data: about({git: true}), act: async p => { await hub(['Not linked to GitHub', 'The work is only on '], ['Unlink', 'Link again'])(p) }},
   'folder-github-itself': {both: true, at: at(notes), data: about(itself), act: hub([LONG, 'Sessions can push and make pull requests'], ['Link again', 'Link a repository'])},
   'folder-github-elsewhere': {at: at(notes), data: about({git: true, elsewhere: 'https://git.example.com/a-team-with-a-long-name/a-repository-with-a-name-that-is-really-too-long'}), act: hub(['Linked, but not to GitHub.'], ['Open on GitHub'])},
+  'folder-github-unseen': {both: true, at: at(notes), data: about({git: true, problem: UNSEEN}), act: async p => { await hub(['Not known where it is linked to', 'git cannot read it'], ['Link a repository', 'Create on GitHub', 'Link again'])(p); await stepOf('Unlink', ['Unlink notes?', 'git cannot read it'])(p); await toGitHub(p) }},
+  'folder-github-unseen-unlinked': {at: at(notes), data: d => { about({git: true, problem: UNSEEN})(d); shut(2)(d) }, act: hub(['Nothing can be pushed from here', 'git cannot read it'], ['Unlink'])},
   'folder-github-elsewhere-unlinked': {at: at(notes), data: d => { about({git: true, elsewhere: 'git.example.com:example/web'})(d); shut(2)(d) }, act: hub(['Not linked to GitHub', 'Was linked to git.example.com:example/web.'])},
   'folder-github-unlinked': {both: true, at: at(notes), data: d => { about(itself)(d); shut(2)(d) }, act: async p => { await hub(['Nothing can be pushed from here, also not by an earlier yes.', 'Was linked to ' + LONG], ['Unlink'])(p); await stoppedOpen(p) }},
   'folder-github-again': {at: at(notes), on: 'window', data: d => { about(itself)(d); shut(2)(d) }, act: async p => { await hub(['Was linked to'])(p); await asked([], [['Link again', '/app/folder/change ' + JSON.stringify({folder: notes, account: '', what: 'local', to: 'no'})]])(p); await toGitHub(p) }},
@@ -1780,6 +1805,11 @@ const states = {
   'folder-github-older-app': {at: at(notes), on: 'phone', data: about('old'), act: hub(['desktop does not tell whether the folder is one itself.', 'You link one in the Workmate window on desktop.'])},
   'folder-github-may-not': {at: at(notes), on: 'phone', data: d => { d.me.mayApprove = false; about(itself)(d) }, act: hub([LONG, 'You unlink it in the Workmate window'], ['Unlink', 'Open on GitHub'].slice(0, 1))},
   'folder-github-choose': {at: at(root + '\\school'), on: 'window', act: async p => { await press('Link a repository')(p); await p.locator('.repos input').waitFor(); await toGitHub(p) }},
+  'folder-github-choose-held': {at: at(shop), on: 'window', both: true, data: heldBack('notes'), act: async p => {
+    await press('Link a repository')(p); const said = p.getByText('This links that again too.'); await said.waitFor();
+    if (await said.count() !== 1) throw new Error('it says so of another one too');
+    await p.getByLabel('Repository', {exact: true}).fill('somebody/notes'); await p.locator('.repo', {hasText: 'not in your list'}).getByText('This links that again too.').waitFor(); await toGitHub(p);
+  }},
   'folder-github-choose-unlinked': {at: at(notes), on: 'window', data: shut(2), act: async p => { await press('Link a repository')(p); await p.getByText('The folder itself is linked again too').waitFor(); await toGitHub(p) }},
   // Linking a folder that has git.
   'folder-link-git': {at: at(notes), on: 'window', both: true, data: about({git: true}), act: async p => { await press('Link a repository')(p); await p.getByText('No file and no branch here changes').waitFor(); await toGitHub(p) }},
@@ -1816,6 +1846,21 @@ const states = {
   'folder-send-later': {at: at(notes), data: d => { sendsNow('send')(d); delete d.app.sends }, act: hub(['Not linked yet', 'Nothing is lost here.'], ['Link again', 'Unlink'])},
   'folder-send-again': {at: at(notes), on: 'window', data: d => { sendsNow('send')(d); delete d.app.sends; d.goes = branch }, act: async p => { await press('Send again')(p); await ghStep(p).getByText('Goes there: branch main').waitFor(); if (await p.evaluate(() => window.went)) throw new Error('it sends what nobody saw'); await toGitHub(p) }},
   'folder-send-again-seen': {at: at(notes), on: 'window', data: d => { sendsNow('send', {mark: branch.mark, problem: 'It took too long.'})(d); d.goes = branch }, act: async p => { await press('Send again')(p); await p.getByText('It goes on.').waitFor(); await toGitHub(p) }},
+  // Who can see it changed since, so the person sees that first.
+  'folder-send-again-public': {at: at(notes), on: 'window', data: d => { sendsNow('send', {mark: branch.mark, problem: 'It took too long.'})(d); d.goes = {...branch, public: true} }, act: async p => { await press('Send again')(p); await ghStep(p).getByText('Everybody on the internet can see it').waitFor(); if (await p.evaluate(() => window.went)) throw new Error('it went without a look'); await toGitHub(p) }},
+  'folder-send-again-chosen': {at: at(notes), on: 'window', data: d => { sendsNow('send', {mark: branch.mark, public: true, problem: 'It took too long.'})(d); d.goes = {...branch, public: true} }, act: async p => { await press('Send again')(p); await p.getByText('It goes on.').waitFor(); await toGitHub(p) }},
+  // Two are on their way at once, and both go wrong.
+  'folder-send-two': {at: at(notes), on: 'window', data: about({git: false}), act: async p => {
+    await p.evaluate(([a, b]) => {
+      const real = fetch, no = {repo: 'example/one', step: 'create', problem: 'GitHub cannot be reached now.'};
+      window.fetch = async (url, o) => url === '/app/status' ? new Response(JSON.stringify({...app, sends: {[a]: no, [b]: no}})) : real(url, o);
+      creating = {path: b, into: '', chose: new Map, open: false, sent: true}; watchSend(a); watchSend(b);
+    }, [root + '\\school', notes]);
+    await p.waitForFunction(() => !creating.sent, null, {timeout: 5000});
+  }},
+  'folder-send-problem-shows': {at: at(notes), on: 'window', both: true, data: sendsNow('create', {problem: 'GitHub cannot be reached now. Nothing was sent.'}), act: async p => {
+    await p.evaluate(path => { creating = {path, into: '', chose: new Map, open: false, sent: true}; redraw() }, notes); await hub(['GitHub cannot be reached now.'])(p);
+  }},
   'folder-send-refused': {at: at(notes), on: 'window', data: sendsNow('create', {problem: 'GitHub refuses: you may not make a repository for studio. Choose another owner, or ask who manages it. Nothing was sent.'}), act: hub(['you may not make a repository for studio', 'Not linked to GitHub'])},
   // The step that unlinks: what is only here, open pull requests, and who is at work.
   'folder-unlink-looking': {at: at(notes), data: d => { about(itself)(d); d.only = 'wait' }, act: async p => { await stepOf('Unlink', ['Looking what is not on GitHub yet…'])(p); if (await sureOf(p).isEnabled()) throw new Error('it unlinks before it shows what is only here') }},
@@ -1824,6 +1869,15 @@ const states = {
   'folder-unlink-problem': {at: at(notes), data: d => { about(itself)(d); d.only = {problem: 'Workmate could not see whether everything in it is on GitHub'} }, act: async p => { await stepOf('Unlink', ['Workmate could not see whether'])(p); if (!await sureOf(p).isEnabled()) throw new Error('it cannot be unlinked any more') }},
   'folder-unlink-full': {both: true, at: at(notes), width: 1100, height: 950, data: unsent, act: stepOf('Unlink', ['Not on GitHub yet', 'And 47 branches more.', 'Files that are in no commit', 'Open pull requests', '#12', 'At work now', 'goes on', 'stops'])},
   'folder-unlink-one': {at: at(shop), data: d => { d.only = {branches: [{name: 'main', commits: 1}]} }, act: async p => { await stepOf('Unlink example/webshop', ['Unlink example/webshop?', 'Its folder stays', '1 commit', '#14', 'Look at the slow start page'])(p); await sends(p, {folder: shop, what: 'repo', to: 'no', repo: 'example/webshop'}) }},
+  'folder-unlink-one-no-clone': {at: at(shop), data: d => { d.only = 'none' }, act: async p => { await stepOf('Unlink example/webshop', ['There is no clone of it on '])(p); if (await ghStep(p).getByText('All of it is').count()) throw new Error('it says where it is') }},
+  // An older app unlinks nothing then, and says nothing of that.
+  'folder-unlink-one-older-app': {at: at(shop), on: 'phone', both: true, data: about('old'), act: async p => { await stepOf('Unlink example/webshop', ['Workmate on desktop has to be updated before you can unlink one repository from here.'])(p); if (await sureOf(p).isEnabled()) throw new Error('it unlinks') }},
+  'folder-unlink-one-copies': {at: at(shop), both: true, data: d => {
+    d.state.sessions.push({...d.state.sessions[0], id: 's8', state: 'running', place: 'direct', folder: shop, title: 'With a copy of it'}, {...d.state.sessions[0], id: 's9', state: 'running', place: 'direct', folder: shop, title: 'Only of the other one'});
+    d.only = {sessions: ['s8']};
+  }, act: async p => { await stepOf('Unlink example/webshop', ['At work now', 'With a copy of it'])(p); if (await ghStep(p).getByText('Only of the other one').count()) throw new Error('it says that this one stops') }},
+  'folder-unlink-elsewhere': {at: at(notes), both: true, data: about({git: true, elsewhere: 'https://git.example.com/a-team/web'}), act: async p => { await stepOf('Unlink', ['All of it is at https://git.example.com/a-team/web, as far as'])(p) }},
+  'folder-unlink-elsewhere-unsent': {at: at(notes), data: d => { about({git: true, elsewhere: 'https://git.example.com/a-team/web'})(d); d.only = {branches: [{name: 'main', commits: 2}]} }, act: stepOf('Unlink', ['Not at https://git.example.com/a-team/web yet', 'If it has to be there, cancel'])},
   'folder-unlink-only-this': {at: at(deep), on: 'window', data: d => { for (const s of d.state.sessions) if (s.id === 's4') s.state = 'running' }, act: async p => { await stepOf('Unlink only this folder', ['Unlink only a-folder-with', 'This folder gets rules of its own.', 'Update the packages'])(p); await sends(p, {folder: deep, what: 'local', to: 'yes'}) }},
   'folder-unlink-inside': {both: true, at: at(notes), width: 1100, height: 950, data: inside, act: async p => { await stepOf('Unlink', ['Unlinked with it', 'drafts', 'they stay unlinked', 'Sort the drafts'])(p); if (await p.locator('.step.gh').getByText('closed-already').count()) throw new Error('it names one that is unlinked already') }},
   'folder-unlink-one-inside': {at: at(shop), data: d => { d.only = {}; for (const l of lists(d)) for (let i = 1; i < 9; i++) l.push({...l[2], path: shop + '\\webshop\\docs-' + i}) }, act: stepOf('Unlink example/webshop', ['Unlinked with it', 'docs-1', 'docs-8'])},
@@ -1987,6 +2041,10 @@ const states = {
     await seatIn(FOR, 'personal', ['Another choice: webshop (agents), notes (Automatic).'])(p);
     await p.getByRole('button', {name: 'Open the settings of work/private/notes'}).click(); await p.getByRole('heading', {name: 'Settings of notes'}).waitFor(); await p.evaluate(() => { location.hash = '#settings' }); await p.getByLabel(FOR).evaluate(e => e.scrollIntoView({block: 'center'}));
   }},
+  'settings-seat-asks': {at: 'settings', on: 'window', data: set(seat('agents'), {}, d => { for (const l of lists(d)) l[1] = {...l[1], who: {...l[1].who, a2: rule('ask', 'ask', 'no', 'no', 'ask')}} }), act: seatIn(FOR, 'agents', ['There is no folder where agents may work without a question, so it is Automatic for now.'], ['Used where'])},
+  'settings-seat-no-models': {at: 'settings', on: 'window', both: true, data: set(seat('agents'), {}, change('a2', {models: []})), act: seatIn(FOR, 'agents', ['Used where it may work without a question and has the model. Else Automatic.'], ['There is no folder'])},
+  'settings-seat-no-models-told': {at: 'settings', on: 'window', data: set(seat('agents'), {}, change('a2', {models: undefined})), act: seatIn(FOR, 'agents', ['Used where'], ['There is no folder'])},
+  'settings-seat-no-sandbox': {at: 'settings', on: 'window', data: set(seat('agents')), act: seatIn(FOR, 'agents', ['It did not sign in for the sandbox, so there it is Automatic too.'])},
   'settings-seat-gone': {at: 'settings', on: 'window', data: set(seat('an-old-one')), act: seatIn(FOR, 'an-old-one', ['an-old-one cannot be used now, so it is Automatic.'])},
   'settings-seat-signed-out': {at: 'settings', on: 'window', data: set(seat('agents'), {}, change('a2', {signedIn: false, limits: null})), act: seatIn(FOR, 'agents', ['agents cannot be used now, so it is Automatic.'])},
   'settings-seat-used-up': {at: 'settings', on: 'window', both: true, data: set(seat('agents'), {}, change('a2', {limits: limits(0, 100)})), act: seatIn(FOR, 'agents', ['agents has used up its limit until', 'It stays the chosen one'])},
@@ -2043,6 +2101,14 @@ const states = {
   }},
   // An agent proposed it, and a person approved that.
   'session-auto-off-approved': {at: 's/s1', data: d => { d.state.computers[0].rights[1].off = {a1: {by: '', at: NOW - 9 * MIN}} }, act: async p => { if (!await p.locator('#head dl').isVisible()) await p.locator('#head summary', {hasText: 'webshop'}).click(); await p.getByText('Switched off in a session, after a yes, 14 Jan').waitFor() }},
+  // Back at the provider of the session it is its own account again, and not the one for new sessions.
+  'session-back-to-its-account': {at: 's/s1', data: d => { set(seat('personal'))(d); d.state.sessions[0].account = 'a2'; d.state.sessions[0].place = 'direct' }, act: async p => {
+    await modelNow(p, 'agents'); const list = p.getByRole('dialog');
+    await press(/ ▾$/)(p); await list.locator('summary', {hasText: 'Local'}).click(); await list.getByRole('button', {name: 'own-model'}).click(); await modelNow(p, 'own-model');
+    await press(/ ▾$/)(p); await list.locator('summary', {hasText: 'Claude'}).click();
+    if (await list.getByRole('button', {name: /^agents/}).getAttribute('aria-pressed') !== 'true') throw new Error('it begins with another account');
+    await list.locator('summary', {hasText: 'Sonnet 5.6'}).click(); await list.getByRole('button', {name: 'high', exact: true}).filter({visible: true}).click(); await modelNow(p, 'Sonnet 5.6 · high · agents');
+  }},
   'session-auto-other-account': {at: 's/s1', data: d => { const f = d.state.computers[0].rights[1]; f.always = {a2: ['auto']}; f.who.a2 = rule('yes', 'yes', 'yes', 'yes') }, act: async p => { if (!await p.locator('#head dl').isVisible()) await p.locator('#head summary', {hasText: 'webshop'}).click(); await p.getByText('not for personal').waitFor() }},
   'folder-follows-auto': {at: 'f/' + encodeURIComponent(deep), data: d => { for (const l of [d.app.folders, d.state.computers[0].rights]) { l[1].always = {a1: ['auto']}; l[1].who.a1 = rule('yes', 'yes', 'yes', 'yes') } }, act: async p => { const t = p.getByText('Auto mode is on for personal'); await t.waitFor(); await t.evaluate(e => e.scrollIntoView({block: 'center'})) }},
   'settings-always': {at: 'settings', on: 'window', data: d => { d.app.folders[1].direct = true; d.app.folders[1].always = {a1: ['run git fetch', 'site raw.a-site-with-a-very-long-name.example.com', 'tool mcp__tickets__close_ticket']} }, act: async p => { await unfold('webshop')(p); const s = p.locator('summary:visible', {hasText: 'Without a question'}).first(); await s.click(); await s.evaluate(e => e.scrollIntoView()) }},
@@ -2078,6 +2144,19 @@ const states = {
   // Where every session is in the sandbox, it is no option, and who did not sign in there can do nothing.
   'settings-sandbox-only': {at: 'settings', on: 'window', data: chooses('sandbox', true), act: boxSays(true, ['Sign in for the sandbox'], ['an option'])},
   'settings-accounts': {at: 'settings', act: account('agents')},
+  // Its image has to be made before an account can sign in, and only then the page opens.
+  'settings-signing-waits': {at: 'settings', on: 'window', both: true, data: sandboxed({made: false, busy: true, waits: ['a2']}), act: boxSays(true, ['The sandbox is made first', 'the page to sign in opens by itself'])},
+  'settings-signing-starts': {at: 'settings', on: 'window', data: sandboxed({made: false}), act: async p => {
+    await boxCard(p).locator('summary').click();
+    await p.evaluate(() => { const real = fetch; let on = false; window.fetch = (url, o) => {
+      if (url === '/app/accounts/a2/sandbox') { on = true; return new Promise(() => {}) }
+      return on && url === '/app/status' ? Promise.resolve(new Response(JSON.stringify({...app, sandbox: {signing: {}, made: false, busy: true, waits: ['a2']}}))) : real(url, o);
+    } });
+    await boxCard(p).locator('.it', {hasText: 'agents'}).getByRole('button', {name: 'Sign in for the sandbox'}).click();
+    await boxCard(p).getByText('The sandbox is made first').waitFor({timeout: 5000}); await boxCard(p).evaluate(e => e.scrollIntoView());
+  }},
+  // Where no folder allows direct work, it is no option.
+  'settings-sandbox-rules': {at: 'settings', on: 'window', data: d => { sandboxed({made: true})(d); for (const f of all(d)) boxedOnly(f) }, act: boxSays(true, ['Signed in for the sandbox.'], ['an option for a session'])},
   'settings-signing-paste': {at: 'settings', on: 'window', data: signing({a2: {paste: true}}), act: async p => {
     // Drawn again, the page keeps its place and what was typed.
     await p.getByLabel('Code from the page').fill('a-made-up'); await boxCard(p).evaluate(e => e.scrollIntoView());
@@ -2211,7 +2290,7 @@ function stand({fails, fault, older, page, adding, lost, split, drafts, versions
   const rest = url => { const id = /session=(\w+)/.exec(url)?.[1]; return id ? `event: partial\ndata: ${JSON.stringify({session: id, text: ''})}\n\n` : '' };
   const heard = new Set;
   // What a folder has to do with GitHub. An older app does not tell a phone.
-  const tells = (all, as = x => x) => (all ? only : folder) === 'wait' ? null : folder === 'old' ? answer({folders: []}) : answer(as({...folder || {git: false}, ...(all && {only: only || {}})}));
+  const tells = (all, as = x => x) => (all ? only : folder) === 'wait' ? null : folder === 'old' ? answer({folders: []}) : answer(as({...folder || {git: false}, ...(all && only !== 'none' && {only: only || {}})}));
   window.fetch = async (url, opts) => {
     const at = String(url).split('?')[0];
     if (at === '/api/added') return adding === 'wait' ? new Promise(() => {}) : adding ? new Response(adding, {status: 413}) : answer({id: 'i1'});

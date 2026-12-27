@@ -2109,7 +2109,7 @@ function seatList(c, now, first, set) {
 // picked is what the person chose before the page was drawn again.
 function picker(c, now, changed, first, {fixed, noSeats, held, picked} = {}) {
   let hand = !!held, mine = picked || null; // whether a person chose the account, and what they chose here
-  let cur = {account: '', model: '', effort: ''};
+  let cur = {account: '', model: '', effort: ''}, home = ''; // home is the account that a session has already
   const open = el('button', {class: 'b mdl', 'aria-haspopup': 'dialog', onclick: () => show()});
   const list = el('dialog', {'aria-label': 'Choose a model', onclick: e => e.target === list && list.close()});
   const box = el('span', {class: 'pick'}, open, list);
@@ -2138,7 +2138,9 @@ function picker(c, now, changed, first, {fixed, noSeats, held, picked} = {}) {
   const provider = (kind, name, only) => {
     const all = ofKind(c, kind), d = fold(name, all.length > 1 ? '' : left(all[0]), only || kindOf(c, cur.account) === kind), kids = el('div', {});
     // Until the person chose the account, each model goes to the one that is set for it.
-    let id = kindOf(c, cur.account) === kind ? cur.account : first(kind), by = hand && kindOf(c, cur.account) === kind;
+    // Back at the provider of a session it is the account that the session has.
+    const isNow = kindOf(c, cur.account) === kind, back = !isNow && kindOf(c, home) === kind && accounts(c).find(a => a.id === home)?.signedIn !== false;
+    let id = isNow ? cur.account : back ? home : first(kind), by = isNow ? hand : back;
     if (!all.some(a => a.id === id) && !(id === auto(kind) && all.length > 1)) id = (all.find(a => a.signedIn) || all[0]).id;
     const fill = () => {
       if (kind === 'own') return kids.replaceChildren(...all.flatMap(a => a.signedIn ? a.models.map(m => model(m, () => a.id, true, all.length > 1 ? a.name : '')) : [el('p', {class: 'dim sm'}, a.name + ' does not answer.')]));
@@ -2172,7 +2174,7 @@ function picker(c, now, changed, first, {fixed, noSeats, held, picked} = {}) {
     if (mine) set(hand ? mine : {...mine, account: first(mine.kind, mine.model)});
     if (!mine || !cur.model) { hand = false; set(begin) }
   };
-  box.fill = (to, now) => { c = to; if (held && !box.touched) hand = true; if (!list.open) set(now.auto ? {...now, account: auto(kindOf(c, now.account))} : now) };
+  box.fill = (to, now) => { c = to; if (held && !box.touched) { hand = true; home = now.auto ? auto(kindOf(c, now.account)) : now.account } if (!list.open) set(now.auto ? {...now, account: auto(kindOf(c, now.account))} : now) };
   if (mine) box.move(c, now); else box.fill(c, now);
   return box;
 }
@@ -2248,12 +2250,20 @@ function sandboxAhead(line) {
     : s.problem ? line('The sandbox could not be made the last time. The session tries it again. Settings says what went wrong.', 'bad sm')
     : s.made === false && line('The sandbox may still have to be made. Then the first message waits for that, some minutes.');
 }
+// A start can take a while, with files. The page can be drawn again meanwhile,
+// and a second press may not start another session.
+const starting = new Set; // by page
+let spotNow = null;
+const startOnce = (f, b, at = view) => {
+  starting.add(at);
+  return attempt(f, b).then(() => { starting.delete(at); if (spotNow?.isConnected) spotNow.show(); else if (b.isConnected) b.disabled = false });
+};
 // spotBox is that on the page: one box, normally off, and what there is to say.
 function spotBox(at, account, changed) {
   const mark = el('i', {'aria-hidden': 'true'}), small = el('small'), says = el('div', {class: 'spot'});
   const take = to => { const [c, f] = at(); fresh = {...fresh, c: c.id, f, to}; box.show(); opt.focus() };
   const opt = el('button', {class: 'opt', onclick: () => take(box.place === 'sandbox' ? 'direct' : 'sandbox')}, mark, el('b', {}, 'Work in the sandbox'), small);
-  const box = el('div', {class: 'spot'}, opt, says);
+  const box = spotNow = el('div', {class: 'spot'}, opt, says);
   box.show = () => {
     const [c, f] = at(), s = c ? spotOf(c, f, account()) : {place: '', lines: []}, on = s.place === 'sandbox';
     box.place = s.place; box.hidden = !c || !rightsOf(c, f);
@@ -2317,18 +2327,18 @@ function openNew() {
     known.replaceChildren(...(a && model ? modelLine(a) : account.startsWith('auto:') ? [el('div', {class: 'dim sm'}, 'The account with the most of its week left does the work.')] : []), p ? seatLine(p.c, p.f, spot.place, who) : '',
       ...others.filter(x => x !== a).map(x => el('div', {class: 'other'}, el('b', {class: 'sm'}, x.name), ...modelLine(x))));
   };
-  const spot = spotBox(() => [place()?.c, place()?.f], () => who.now().account, () => { if (who.again()) return spot.show(); showUsage(); send.disabled = !spot.place; files.draw() });
+  const spot = spotBox(() => [place()?.c, place()?.f], () => who.now().account, () => { if (who.again()) return spot.show(); showUsage(); send.disabled = !spot.place || starting.has(view); files.draw() });
   const who = picker(here(), begin(), () => { fresh.picked = who.picked(); filled.add(who); showUsage(); showHint(); spot.show() }, first, {picked: fresh.picked});
   const files = bag('new', text, () => seeing(here(), who), () => spot.place === 'direct');
   where.onchange = () => { fresh = {c: place().c.id, f: place().f, picked: fresh.picked}; who.move(here(), begin()); showUsage(); showSpots(); showStart() };
-  const send = el('button', {class: 'b main', onclick: () => attempt(async () => {
+  const send = el('button', {class: 'b main', onclick: () => startOnce(async () => {
     if (!spot.place) return;
     // Read together, because somebody can choose something else while the files go.
     const p = place(), to = pick(who), all = {computer: p.c.id, folder: p.f, place: spot.place, role: role.value, ...to};
     const r = await files.send(ids => call('POST', '/api/sessions', {...all, text: text.value, files: ids}));
     keepPick(to);
     localStorage.removeItem('draft/new'); go('s/' + r.id, true);
-  }, send).then(() => send.isConnected && spot.show())}, 'Start');
+  }, send)}, 'Start');
   showUsage(); showSpots(); showStart();
   const none = state.computers.some(c => c.online) ? 'There is no work folder yet. On your computer, open Workmate and choose one. This page follows by itself.' : state.computers.length ? 'Your computer is off, or Workmate is not running there.' : 'No computer is linked yet. Install the Workmate app on a computer.';
   $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'New session')),
@@ -2349,7 +2359,7 @@ function openLead() {
   const here = () => allowedIn(computer(on.value), path);
   if (fresh.f === path && all.some(c => c.id === fresh.c)) on.value = fresh.c;
   const first = (kind, model) => seatFor(computer(on.value), path, spot.place, kind, model), begin = () => usual(here(), load('pick', {}), first), known = el('div', {});
-  const spot = spotBox(() => [computer(on.value), path], () => who.now().account, () => { if (who.again()) return spot.show(); known.replaceChildren(seatLine(computer(on.value), path, spot.place, who)); send.disabled = !spot.place; files.draw() });
+  const spot = spotBox(() => [computer(on.value), path], () => who.now().account, () => { if (who.again()) return spot.show(); known.replaceChildren(seatLine(computer(on.value), path, spot.place, who)); send.disabled = !spot.place || starting.has(view); files.draw() });
   const who = picker(here(), begin(), () => { fresh.picked = who.picked(); filled.add(who); spot.show() }, first, {fixed: STEADY, picked: fresh.picked});
   on.onchange = () => { fresh = {c: on.value, f: path, picked: fresh.picked}; who.move(here(), begin()); spot.show() };
   on.hidden = all.length < 2;
@@ -2357,12 +2367,12 @@ function openLead() {
   const grow = () => { text.style.height = '44px'; text.style.height = Math.min(text.scrollHeight, 200) + 'px' };
   text.value = load(draft, ''); text.oninput = () => { keep(draft, text.value); grow(); hints.look() };
   const files = bag(view, text, () => seeing(here(), who), () => spot.place === 'direct');
-  const send = el('button', {onclick: () => attempt(async () => {
+  const send = el('button', {onclick: () => startOnce(async () => {
     if (!spot.place) return;
     const all = {computer: on.value, folder: path, place: spot.place, role: 'coordinator', ...pick(who)}; // together, as for any new session
     const r = await files.send(ids => call('POST', '/api/sessions', {...all, text: text.value, files: ids}));
     localStorage.removeItem(draft); go('s/' + r.id, true);
-  }, send).then(() => send.isConnected && spot.show())}, 'Send');
+  }, send)}, 'Send');
   spot.show();
   $('main').replaceChildren(...head, el('div', {class: 'pg'}, el('p', {}, `Say what has to be done in ${name}.`),
     el('p', {class: 'dim'}, 'The coordinator starts a thread for each piece of work, in this folder and the folders in it, and tells you what comes out. It merges a pull request only after your approval.'), spot, known),
@@ -2563,7 +2573,7 @@ function withGitHub(x, f, change, is, from, up) {
   if (sent?.busy && sent.step !== 'link') return [sendingStep(sent, f.path)];
   // The ways to link: a repository that is there, or a new one. Not every folder can get a new one.
   const ways = (create, o = {}) => creating?.path === f.path && !creating.sent ? createStep() : chooser(f, change, {...o, create});
-  const wrong = sent?.problem && !(creating?.path === f.path) ? el('div', {class: 'bad sm'}, sentence(sent.problem)) : '', NEW = 'For a new repository, make a new folder in this one.';
+  const wrong = sent?.problem && !(creating?.path === f.path && !creating.sent) ? el('div', {class: 'bad sm'}, sentence(sent.problem)) : '', NEW = 'For a new repository, make a new folder in this one.';
   // Repositories that belong to it, each with a clone in it.
   const inside = r => join(f.path, r.slice(r.indexOf('/') + 1));
   if (repos.length && f.local) return [line('Not linked to GitHub', STAYS), dim(`Was linked to ${names(repos)}.`), ops(again(f.path)) || elsewhere('link it again'), stopped];
@@ -2576,6 +2586,8 @@ function withGitHub(x, f, change, is, from, up) {
   // A repository itself, or a part of one.
   if (is.git || is.in) {
     const name = is.repos?.length ? names(is.repos) : is.elsewhere, top = is.in && is.top, {ask, step} = unlink({names: is.repos || [], only: is.in}, is.in && 'Unlink only this folder');
+    if (is.problem && !name) return [f.local ? line('Not linked to GitHub', STAYS, comes) : el('b', {}, 'Not known where it is linked to'), el('div', {class: 'bad sm'}, sentence(is.problem)), wrong,
+      f.local ? ops(top && open(top), !top && again(f.path)) : step || ops(top && open(top), ask), f.local ? stopped : step || ask ? '' : elsewhere('unlink it')];
     if (!name) return [line('Not linked to GitHub', f.local ? STAYS : ONLY, comes, top && `This folder is a part of the repository ${base(top)}.`), wrong, top ? ops(open(top)) : mine ? ways(true, {git: true}) : elsewhere('link or create one'), f.local ? stopped : ''];
     // Made on GitHub, and nothing of it got there yet.
     if (f.local && !top && is.unsent && is.repos.length === 1) return [el('div', {}, el('b', {}, 'Not linked yet'), el('div', {class: 'bad sm'}, sent?.problem || `${name} is made, but the work did not get there.`), dim('Nothing is lost here. Nothing else goes there until this is done.')),
@@ -2606,22 +2618,25 @@ function startUnlink(x, o) {
   const mine = unlinking = {...o, at: view, key: unlinkKey(x, o), got: o.look ? null : {}};
   redraw(); document.querySelector('.step.gh')?.scrollIntoView({block: 'nearest'});
   if (!o.look) return;
-  const asked = APP && x.id === me.id ? call('GET', '/app/folder?unsent&path=' + encodeURIComponent(o.look)) : call('GET', `/api/folders?computer=${encodeURIComponent(x.id)}&folder=${encodeURIComponent(o.look)}&about=unsent`).then(l => l.about);
-  asked.then(a => a?.only || (a && !a.git && !a.in ? {} : null), () => null).then(only => { mine.got = only || {problem: `${x.name} does not tell what is not on GitHub yet`}; if (unlinking === mine && setting()) again() });
+  const asked = APP && x.id === me.id ? call('GET', '/app/folder?unsent&path=' + encodeURIComponent(o.look)) : call('GET', `/api/folders?computer=${encodeURIComponent(x.id)}&folder=${encodeURIComponent(o.look)}&about=unsent`).then(l => l.about || {old: true});
+  // An older app does not know of one repository of a folder, and would do nothing.
+  const tells = a => a.old && o.repo ? {old: true, problem: `Workmate on ${x.name} has to be updated before you can unlink one repository from here`} : a.only ? {...a.only, problem: a.only.problem || a.problem, at: a.repos?.length ? '' : a.elsewhere} : a.old || a.git || a.in ? null : {none: true};
+  asked.then(tells).catch(() => null).then(got => { mine.got = got || {problem: `${x.name} does not tell what is not on GitHub yet`}; if (unlinking === mine && setting()) again() });
 }
 function unlinkStep(x) {
-  const u = unlinking, here = APP && x.id === me.id, knows = here ? 'this computer' : x.name, got = u.got, list = rulesOn(x), rule = p => rightsOf({rights: list}, p)?.path, shut = () => { unlinking = null; redraw() };
+  const u = unlinking, away = u.got?.at ? 'at ' + u.got.at : 'on GitHub', here = APP && x.id === me.id, knows = here ? 'this computer' : x.name, got = u.got, list = rulesOn(x), rule = p => rightsOf({rights: list}, p)?.path, shut = () => { unlinking = null; redraw() };
   const block = (title, rows, text, most = 6) => rows.length ? el('div', {}, el('b', {}, title), el('ul', {class: 'what'}, ...rows.slice(0, most).map(([t, n]) => el('li', {}, el('span', {}, t), el('span', {}, n)))), el('div', {class: 'dim sm'}, rows.length > most ? `And ${rows.length - most} more. ` : '', text)) : '';
   // The sessions that it is about: under the same rules, and for one repository
-  // of a folder those that have a copy of it, so not in another clone.
+  // of a folder those that have a copy of it. An older app does not tell which,
+  // and then those that are not in another clone.
   const f = list.find(y => plain(y.path) === plain(u.path)), clones = (f?.repos || []).map(r => join(u.path, r.slice(r.indexOf('/') + 1))).filter(p => plain(p) !== plain(u.look));
   // Folders in it with rules of their own go along.
   const top = u.repo ? u.look : u.path, inner = list.filter(y => !y.local && plain(y.path) !== plain(top) && holds(top, y.path)).map(y => y.path);
-  const about = state.sessions.filter(s => s.computer === x.id && holds(u.path, s.folder) && (u.repo ? !clones.some(p => holds(p, s.folder)) : rule(s.folder) === rule(u.path) || inner.includes(rule(s.folder))));
+  const about = state.sessions.filter(s => s.computer === x.id && holds(u.path, s.folder) && (u.repo ? got?.sessions ? got.sessions.includes(s.id) : !clones.some(p => holds(p, s.folder)) : rule(s.folder) === rule(u.path) || inner.includes(rule(s.folder))));
   const same = r => u.names.some(n => n.toLowerCase() === r.toLowerCase()), pulls = new Map(about.flatMap(prs).filter(p => same(p.repo) && p.state !== 'merged' && p.state !== 'closed').map(p => [p.repo + p.number, [p.title, '#' + p.number]]));
   const busy = about.filter(s => atWork(s) || here && app.working?.includes(s.id)).map(s => [s.title, s.place === 'sandbox' ? 'goes on' : 'stops']);
   const only = got && [...(got.branches || []).map(b => [b.name || 'On no branch', many(b.commits, 'commit')]), ...(got.files ? [['Files that are in no commit', String(got.files)]] : [])], rest = got?.more ? `And ${many(got.more, 'branch', 'branches')} more. ` : '';
-  const sure = el('button', {class: 'b main', disabled: !got, onclick: () => attempt(async () => {
+  const sure = el('button', {class: 'b main', disabled: !got || !!got.old, onclick: () => attempt(async () => {
     const q = u.repo ? {folder: u.path, what: 'repo', to: 'no', repo: u.repo} : {folder: u.path, what: 'local', to: 'yes'};
     await (here ? call('POST', '/app/folder/change', q) : call('POST', '/api/folders', {computer: x.id, ...q}));
     unlinking = null; known.clear(); if (here) await askApp(); redraw();
@@ -2630,7 +2645,7 @@ function unlinkStep(x) {
     el('div', {}, el('b', {}, u.only ? `Unlink only ${base(u.path)}?` : `Unlink ${u.repo || (u.names.length === 1 ? u.names[0] : base(u.path))}?`), el('div', {}, 'Nothing is deleted, not here and not on GitHub. After this nothing goes from here to GitHub, also not by an earlier yes.'),
       u.only ? el('div', {class: 'dim sm'}, 'The rest stays linked. This folder gets rules of its own.') : u.repo ? el('div', {class: 'dim sm'}, 'Its folder stays, and new sessions here do not get a copy of it any more.') : ''),
     block('Unlinked with it', inner.map(p => [p.slice(top.length + 1), '']), 'These folders in it have rules of their own. If you link this one again, they stay unlinked: each has its own Link again.', inner.length),
-    !got ? el('div', {class: 'dim sm'}, 'Looking what is not on GitHub yet…') : got.problem ? el('div', {class: 'bad sm'}, got.problem[0].toUpperCase() + got.problem.slice(1) + '.') : only.length ? block('Not on GitHub yet', only, rest + `As far as ${knows} knows. It stays here. If it has to be on GitHub, cancel and push it first.`) : u.look ? el('div', {class: 'dim sm'}, `All of it is on GitHub, as far as ${knows} knows.`) : '',
+    !got ? el('div', {class: 'dim sm'}, 'Looking what is not on GitHub yet…') : got.problem ? el('div', {class: 'bad sm'}, got.problem[0].toUpperCase() + got.problem.slice(1) + '.') : only.length ? block(`Not ${away} yet`, only, rest + `As far as ${knows} knows. It stays here. If it has to be ${got.at ? 'there' : 'on GitHub'}, cancel and push it first.`) : u.look ? el('div', {class: 'dim sm'}, got.none ? `There is no clone of it on ${knows}.` : `All of it is ${away}, as far as ${knows} knows.`) : '',
     block('Open pull requests', [...pulls.values()], 'They stay open on GitHub. Workmate does not show them any more.'),
     block('At work now', busy, 'What works directly on the computer stops, and goes on with your next message. The sandbox goes on, without GitHub.'),
     here ? '' : el('div', {class: 'dim sm'}, u.repo ? `This counts only on ${x.name}. You link it again in the Workmate window there.` : 'This counts on every computer with this folder. You link it again in the Workmate window of each.'),
@@ -2654,16 +2669,18 @@ function lookGoes(m) {
 async function sendAgain(path, repo, b) {
   await attempt(async () => {
     const got = await call('GET', goesAt(path, repo));
-    // Only if it is what the person saw a moment ago. Else they see it first.
-    if (app.sends?.[path]?.mark !== got.mark || got.problem || got.secrets?.length) return startCreate(path, repo, got);
+    // Only if it is what the person saw a moment ago, and for the same people. Else they see it first.
+    if (app.sends?.[path]?.mark !== got.mark || !!app.sends[path].public !== !!got.public || got.problem || got.secrets?.length) return startCreate(path, repo, got);
     await call('POST', '/app/folder/publish', {path, into: repo, mark: got.mark, public: !!got.public}); await askApp(); redraw();
   }, b);
 }
 // watchSend follows it until it is done, also after the page of the folder was left.
-let watching = 0;
+const watching = new Set; // by folder, as two can be on their way
 function watchSend(path) {
-  watching ||= setTimeout(async () => {
-    watching = 0; await askApp();
+  if (watching.has(path)) return;
+  watching.add(path);
+  setTimeout(async () => {
+    await askApp(); watching.delete(path);
     const now = app.sends?.[path], m = creating?.path === path && creating;
     if (now?.busy) return watchSend(path);
     known.clear();
@@ -2741,12 +2758,14 @@ function chooser(f, change, {git, create, text: called = 'Link a repository', fi
     choosing = null; nowLinked = {path: f.path, text: 'Linked. No file here changed.', at: Date.now()}; known.clear(); await askApp(); redraw();
   }, e.currentTarget);
   const add = name => git ? goes(name) : e => { choosing = null; change(f.path, '', 'repo', 'yes', {repo: name})(e) }, link = name => el('button', {class: 'b', onclick: add(name), 'aria-label': 'Link ' + name}, 'Link');
+  // Its clone can be there from before, unlinked by itself. Linking takes that off.
+  const shutHere = name => !git && app.folders.some(y => y.local && plain(y.path) === plain(join(f.path, name.slice(name.indexOf('/') + 1)))) ? el('div', {class: 'dim sm'}, 'Its folder here was unlinked by itself. This links that again too.') : '';
   const show = () => {
     const q = text.value.trim().toLowerCase(), left = mine.list.filter(r => !f.repos?.some(x => x.toLowerCase() === r.name.toLowerCase()));
     const hits = left.filter(r => !q || r.name.toLowerCase().includes(q) || (r.about || '').toLowerCase().includes(q)), typed = text.value.trim();
     const other = /^[\w.-]+\/[\w.-]+$/.test(typed) && !mine.list.some(r => r.name.toLowerCase() === q);
-    found.replaceChildren(...hits.slice(0, 8).map(r => el('div', {class: 'repo'}, el('div', {}, el('b', {}, r.name), el('div', {class: 'dim sm'}, [r.private ? 'private' : 'public', r.old && 'archived', r.about].filter(Boolean).join(' · '))), link(r.name))),
-      other ? el('div', {class: 'repo'}, el('div', {}, el('b', {}, typed), el('div', {class: 'dim sm'}, 'not in your list')), link(typed)) : '',
+    found.replaceChildren(...hits.slice(0, 8).map(r => el('div', {class: 'repo'}, el('div', {}, el('b', {}, r.name), el('div', {class: 'dim sm'}, [r.private ? 'private' : 'public', r.old && 'archived', r.about].filter(Boolean).join(' · ')), shutHere(r.name)), link(r.name))),
+      other ? el('div', {class: 'repo'}, el('div', {}, el('b', {}, typed), el('div', {class: 'dim sm'}, 'not in your list'), shutHere(typed)), link(typed)) : '',
       hits.length > 8 ? el('p', {class: 'dim sm'}, `And ${hits.length - 8} more. Type a part of the name.`) : hits.length || other ? '' : el('p', {class: 'dim sm'}, 'Nothing found.'));
   };
   show();
@@ -2759,7 +2778,7 @@ function chooser(f, change, {git, create, text: called = 'Link a repository', fi
 // opens by itself while something in it is busy or went wrong.
 let shut = ''; // what was so when a person folded it anyway
 function sandboxCard(act) {
-  const s = app.sandbox || {}, v = app.vpn, signs = Object.entries(s.signing || {}), all = app.mode === 'sandbox', there = s.ready || s.made;
+  const s = app.sandbox || {}, v = app.vpn, signs = Object.entries(s.signing || {}), all = app.mode === 'sandbox' || app.folders.length > 0 && !app.folders.some(f => f.direct), there = s.ready || s.made;
   const rows = app.accounts.filter(a => a.kind !== 'own' && (s.signing?.[a.id] || app.folders.some(f => f.sandbox && (useOf(f, a.id, '') !== 'no' || a.models?.some(m => useOf(f, a.id, realOf(m)) !== 'no')))));
   // Where every session works there, an account that did not sign in for it can do nothing.
   const calls = [s.busy && 'busy', s.problem, v?.problem, ...signs.map(([id, x]) => id + (x.problem || '')), ...all ? rows.filter(a => a.signedIn && !a.sandbox).map(a => a.id) : []].filter(Boolean).join('\n');
@@ -2799,8 +2818,9 @@ function sandboxStep(a) {
   if (!s && (!a.signedIn || a.sandbox)) { pasted.delete(a.id); return '' }
   if (s?.problem) pasted.delete(a.id);
   const now = pasted.get(a.id) || {text: ''};
-  const begin = (text, main) => el('button', {class: main ? 'b main' : 'b', onclick: e => { pasted.delete(a.id); act(`/app/accounts/${a.id}/sandbox`)(e) }}, text);
+  const begin = (text, main) => el('button', {class: main ? 'b main' : 'b', onclick: e => { pasted.delete(a.id); act(`/app/accounts/${a.id}/sandbox`)(e); setTimeout(askApp, 500) }}, text); // it answers once the sandbox is made
   const step = (...kids) => el('div', {class: 'step'}, ...kids), ops = (...kids) => el('div', {class: 'ops'}, ...kids);
+  if (app.sandbox?.waits?.includes(a.id)) return step(el('div', {class: 'spin'}, 'The sandbox is made first, and that takes some minutes. After that the page to sign in opens by itself.'));
   if (!s && app.sandbox?.busy) return el('div', {class: 'dim sm'}, 'It can sign in for the sandbox once that is made.');
   if (!s) return step(el('div', {}, 'To work in the sandbox, this account signs in once more.'), ops(begin('Sign in for the sandbox')));
   if (s.problem) return step(el('div', {class: 'bad'}, s.problem), ops(begin('Try again', true)));
@@ -2977,10 +2997,14 @@ function openFolder() {
   const choice = (label, value, options, set) => { const s = el('select', {'aria-label': label, disabled: !mayWrite(), onchange: () => save({...now, ...set(s.value)})}, ...options.map(([v, n]) => el('option', {value: v}, n))); s.value = value || ''; return el('label', {}, el('span', {class: 'lb'}, label), s) };
   const seatChoice = () => {
     if (!c.seat || !seats(c).length) return [];
-    const set = mySeat || above, id = who.now().model, why = barred(c, path, now.place, set, id), out = !why && spentLine(seatOf(c, set), id);
-    const list = seatList(c, mySeat, `As ${above.from ? 'in ' + base(above.from) : 'on ' + (c.id === me.id ? 'this computer' : c.name)}: ${above.name || 'Automatic'}`, to => save(to || up !== undefined || Object.values(now).some(Boolean) ? now : null, to));
+    const set = mySeat || above, {account, model: id} = who.now(), kind = kindOf(may, account), other = kind && set.kind !== kind; // the set one is of another provider than the model
+    const why = !other && barred(c, path, now.place || (!f.direct && f.sandbox ? 'sandbox' : ''), set, id), out = !other && !why && spentLine(seatOf(c, set), id);
+    // Without an account of its own, and with the rest as around it, nothing here is its own.
+    const around = name.includes('/') ? startOf(name.slice(0, name.lastIndexOf('/'))) : {}, same = ['place', 'role', 'kind', 'account', 'model', 'effort'].every(k => (now[k] || '') === (around[k] || ''));
+    const list = seatList(c, mySeat, `As ${above.from ? 'in ' + base(above.from) : 'on ' + (c.id === me.id ? 'this computer' : c.name)}: ${above.name || 'Automatic'}`, to => save(to || !same ? now : null, to));
     list.disabled = !mayWrite();
-    return [el('label', {}, el('span', {class: 'lb'}, 'Account'), list), why || out ? el('p', {class: out ? 'bad sm' : 'dim sm'}, why || out) : ''];
+    return [el('label', {}, el('span', {class: 'lb'}, 'Account'), list), why || out ? el('p', {class: out ? 'bad sm' : 'dim sm'}, why || out) : '',
+      !own && from != null && mayWrite() ? el('p', {class: 'dim sm'}, `If you choose one here, the rest of what ${base(from)} chose is copied to this folder, and does not follow it any more.`) : ''];
   };
   const f = rightsOf(c, path), closed = !f[now.place || 'direct'], up = own && name.includes('/') ? startOf(name.slice(0, name.lastIndexOf('/'))).from : undefined;
   pg.append(el('h1', {}, 'New sessions'),
@@ -3187,11 +3211,13 @@ function modeCard() {
 function seatCard() {
   const c = computer(me.id), set = c.seat, a = set && seatOf(c, set), out = a?.signedIn && spentLine(a);
   if (!set || !seats(c).length) return '';
+  // Without its models, which can be not loaded, nobody knows where it may work.
+  const may = which => rulesOn(c).some(f => which(f) && (!a.models?.length || a.models.some(m => useOf(f, a.id, realOf(m)) === 'yes')));
   const others = Object.entries(state.starts || {}).filter(([name, x]) => x.seat && seatKey(x.seat) !== seatKey(set) && c.folders.some(f => base(f).toLowerCase() === name.split('/')[0])).sort(([a], [b]) => a < b ? -1 : 1);
   const short = name => others.filter(([n]) => base(n) === base(name)).length > 1 ? name : base(name);
   const open = name => e => attempt(async () => go('f/' + encodeURIComponent(await pathOf(c, name))), e.currentTarget);
   return el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Account for new sessions'),
-    el('div', {class: 'dim sm'}, !set.name ? 'The account with the most of its week left does the work.' : a?.signedIn ? 'Used where it may work without a question and has the model. Else Automatic.' : `${set.name} cannot be used now, so it is Automatic.`),
+    el('div', {class: 'dim sm'}, !set.name ? 'The account with the most of its week left does the work.' : a?.signedIn ? !may(() => true) ? `There is no folder where ${a.name} may work without a question, so it is Automatic for now.` : `Used where it may work without a question and has the model. Else Automatic.${!a.sandbox && may(f => f.sandbox) ? ' It did not sign in for the sandbox, so there it is Automatic too.' : ''}` : `${set.name} cannot be used now, so it is Automatic.`),
     out ? el('div', {class: 'bad sm'}, out) : '',
     others.length ? el('div', {class: 'dim sm wds'}, 'Another choice: ', ...others.flatMap(([name, x], i) => [i ? ', ' : '', el('button', {title: name, 'aria-label': 'Open the settings of ' + name, onclick: open(name)}, short(name)), ` (${x.seat.name || 'Automatic'})`]), '.') : ''),
     seatList(c, set, '', to => attempt(async () => { await call('POST', '/api/app/seat', to); c.seat = to; redraw() })));

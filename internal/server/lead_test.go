@@ -129,6 +129,9 @@ func TestALeadStaysInItsFolder(t *testing.T) {
 	if err != "" || !strings.Contains(look.Text, below) || !strings.Contains(look.Text, plain) {
 		t.Errorf("%s %s", look.Text, err)
 	}
+	if !strings.Contains(look.Text, "the one that the user set, or else the one with the most of its week left") {
+		t.Errorf("it does not hear how the account is chosen:\n%s", look.Text)
+	}
 	for _, s := range []string{secret, beside, "/w/secret", "/other"} {
 		if strings.Contains(look.Text, s) {
 			t.Errorf("it sees %s:\n%s", s, look.Text)

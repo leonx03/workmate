@@ -337,8 +337,8 @@ func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 	}
 	free, why := false, ""
 	var land []string // what a person can approve for good
-	may := func() error {
-		got, err := a.askLead(wire.Lead{Session: session, Do: do, Repo: q.Repo, Number: q.Number})
+	may := func(commit string) error {
+		got, err := a.askLead(wire.Lead{Session: session, Do: do, Repo: q.Repo, Number: q.Number, Commit: commit})
 		if do == "merge" && err != nil && err.Error() == "there is no such session under this one" { // so an older one says it
 			return errors.New("The server is older than Workmate on this computer and does not let a manager merge yet, so nothing was merged. Tell the user to update the server.")
 		} else if err != nil {
@@ -376,12 +376,14 @@ func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 		}
 		return nil
 	}
-	if err := may(); err != nil {
-		return err.Error(), false
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), copyTime)
 	defer cancel()
+	// The server needs its last commit, to see whether a session changed it. What
+	// GitHub says is only told to one that may merge there.
 	was, err := a.opt.GitHub.Pull(ctx, q.Repo, q.Number)
+	if err := may(was.Head.SHA); err != nil {
+		return err.Error(), false
+	}
 	if err != nil {
 		return err.Error(), false
 	}
@@ -401,7 +403,7 @@ func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 	// A person can take a while, so all of it has to hold still.
 	ctx, stop := context.WithTimeout(context.Background(), copyTime)
 	defer stop()
-	if err := may(); err != nil {
+	if err := may(was.Head.SHA); err != nil {
 		return err.Error(), false
 	}
 	if !asked && !free {
