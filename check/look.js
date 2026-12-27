@@ -191,6 +191,8 @@ const choose = async (p, n) => {
 // at: the part of the page. on: only 'phone' or only 'window'. data: changes
 // the made-up data. act: what a person does first. A change to the page adds
 // the states it brings: busy, wrong, empty, and with long text.
+// A summary as Claude Code writes them, long and with parts.
+const summed = ['1. Primary request and intent:\n   The person wants a file hello.txt, and a test that reads it. ' + long, '2. Files and code:\n   - `hello.txt`: holds the text hello\n   - `test/hello.test.js`: fails, because it looks for a capital', '3. Errors and fixes:\n   - ' + long, '4. Next step:\n   Change the test, and run it again.'].join('\n\n');
 const press = name => p => p.getByRole('button', {name}).first().click();
 const focus = async p => {
   await p.locator('.run').first().waitFor(); // it is on from the start
@@ -1042,12 +1044,16 @@ const states = {
   'context-open': {at: 's/s2', data: full_(48000), act: press(/^Context/)},
   'context-manual': {at: 's/s2', data: full_(150000, {manual: true}), act: press(/^Context/)},
   'context-near': {at: 's/s2', data: full_(150000, {manual: true})},
-  'context-compacting': {at: 's/s2', data: d => { full_(150000)(d); d.state.sessions[1].compacting = true }},
+  'context-compacting': {at: 's/s2', both: true, data: d => { full_(150000)(d); Object.assign(d.state.sessions[1], {compacting: true, packing: NOW - 42e3}) }, act: async p => { await p.locator('.now', {hasText: 'Compacting'}).getByText('42s').waitFor() }},
   'context-size-unknown': {at: 's/s5', data: d => { d.state.sessions[4].context = {used: 23000} }, act: press(/^Context/)},
   'fits-not': {at: 's/s2', data: full_(48000), act: p => p.getByLabel('Message').fill('word '.repeat(160000))},
   'fits-in-part': {at: 's/s2', data: full_(48000), act: other},
   'fits-smaller-model': {at: 's/s5', data: d => { const [a] = d.state.computers[0].accounts.filter(a => a.id === 'a4'); a.models = [...a.models, {id: 'small', name: 'small-model', size: 32768}]; d.state.sessions[4].context = {used: 48000, size: 65536}; d.state.sessions[4].state = 'idle' }, act: async p => { await press(/ ▾$/)(p); await p.getByRole('dialog').getByRole('button', {name: /^small-model/}).click(); await p.getByText('Compact it before').waitFor() }},
-  'context-compacted': {at: 's/s2', data: full_(9000), talk: [...talk, ['compacted', {ok: true, before: 150000, after: 9000, text: 'The person wants a file and a test run.'}], ['compacted', {text: 'the agent gave no summary'}]], act: press(/compacted by you/)},
+  'context-compacted': {at: 's/s2', both: true, data: full_(9000), talk: [...talk, ['compacted', {ok: true, before: 150000, after: 9000, text: 'The person wants a file and a test run.'}], ['compacted', {text: 'there is too little to summarise'}]], act: async p => { await p.getByText('The person wants a file').waitFor(); await p.getByText('Not compacted').waitFor(); await p.getByRole('button', {name: 'Show all'}).waitFor({state: 'hidden', timeout: 3000}) }},
+  'compacted-long': {at: 's/s2', both: true, data: full_(9000), talk: [...talk, ['compacted', {ok: true, auto: true, before: 150000, after: 9000, text: summed}]], act: async p => { await p.getByRole('button', {name: 'Show all'}).waitFor(); if (await p.locator('.packed .a').evaluate(e => e.clientHeight > 130)) throw new Error('a long summary takes the page') }},
+  'compacted-long-open': {at: 's/s2', both: true, data: full_(9000), talk: [...talk, ['compacted', {ok: true, auto: true, before: 150000, after: 9000, text: summed}]], act: async p => { await press('Show all')(p); await p.getByRole('button', {name: 'Show less'}).waitFor(); if (await p.locator('.packed .a').evaluate(e => e.scrollHeight > e.clientHeight + 1)) throw new Error('a part of the summary stays hidden') }},
+  'compacted-no-summary': {at: 's/s2', both: true, data: full_(9000), talk: [...talk, ['compacted', {ok: true, auto: true, before: 150000, after: 9000}], ['text', {text: 'I go on with the test.'}]], act: async p => { await p.getByText('Compacted', {exact: true}).waitFor(); if (await p.locator('.packed .a, .packed button').count()) throw new Error('there is no summary to show') }},
+  'compacted-failed': {at: 's/s2', both: true, data: full_(150000), talk: [...talk, ['compacted', {text: 'API Error: 529 ' + long}]], act: async p => { await p.getByText('Not compacted').waitFor(); if (await p.locator('.packed').evaluate(e => e.scrollWidth > e.clientWidth)) throw new Error('a part of the reason is cut off') }},
   'diagnostics': {at: 'd/s1'},
   'diagnostics-turn': {at: 'd/s1', act: p => p.locator('.diag summary').nth(1).click()},
   'diagnostics-wrong': {at: 'd/s1', act: async p => { await p.locator('.diag summary').nth(2).click(); await p.locator('.diag summary').nth(2).evaluate(e => e.scrollIntoView()) }},

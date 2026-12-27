@@ -148,9 +148,10 @@ type Session struct {
 	At         int64    `json:"at,omitempty"`      // it came to its state
 	Context    *Context `json:"context,omitempty"` // as last measured
 	Compacting bool     `json:"compacting,omitempty"`
-	Queued     bool     `json:"queued,omitempty"` // running, but no agent took the message yet
-	Cut        bool     `json:"cut,omitempty"`    // its last turn was cut off, and can go on
-	Parked     bool     `json:"parked,omitempty"` // running, but its agent was stopped for an update, and goes on after that
+	Packing    int64    `json:"packing,omitempty"` // since when it is compacting, in Unix milliseconds
+	Queued     bool     `json:"queued,omitempty"`  // running, but no agent took the message yet
+	Cut        bool     `json:"cut,omitempty"`     // its last turn was cut off, and can go on
+	Parked     bool     `json:"parked,omitempty"`  // running, but its agent was stopped for an update, and goes on after that
 	Archived   bool     `json:"archived,omitempty"`
 	Updated    int64    `json:"updated"`
 	Last       int64    `json:"last"`             // Seq of the last event

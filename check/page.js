@@ -156,7 +156,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.getByRole('button', {name: /^Context: /}).click();
   await p.getByRole('textbox', {name: 'What must stay'}).fill('the name of the file');
   await p.getByRole('button', {name: 'Compact now'}).click();
-  await p.getByText('compacted by you').click();
+  await p.getByText('Compacted', {exact: true}).waitFor();
   await p.getByText('A made-up summary').waitFor();
   must(true, 'a person has the conversation compacted, and reads the summary');
   await shot(p, 'compacted');
