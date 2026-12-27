@@ -1,6 +1,8 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -329,6 +331,7 @@ type unkept struct {
 	before  string // the end of what the coordinator said last
 	refused bool
 	title   string // of what was refused
+	asked   string // all of that question, to know it again; it is told to nobody
 }
 
 func (x unkept) told(mark string, most int) told {
@@ -508,12 +511,29 @@ func (r *remembered) answer(ask, ev wire.Event) {
 	if _, _, is := backAnswer(ask, ev); !is {
 		return
 	}
+	asked := allAsked(ask)
 	switch {
 	case ev.OK: // what they approve later counts, and not the no before it
-		r.list = slices.DeleteFunc(r.list, func(x unkept) bool { return x.refused && x.title == title })
+		r.list = slices.DeleteFunc(r.list, func(x unkept) bool { return x.refused && x.asked != "" && x.asked == asked })
 	case ev.By != "cancelled" && ev.By != "the user":
-		r.hold(unkept{seq: ev.Seq, at: ev.At, refused: true, title: title})
+		r.hold(unkept{seq: ev.Seq, at: ev.At, refused: true, title: title, asked: asked})
 	}
+}
+
+// allAsked is all that a question asks, without what belongs to that one time. Two
+// questions with one name can be about something else, and then a yes to the one says
+// nothing about the other. It is empty if the question does not say what it is about.
+func allAsked(ask wire.Event) string {
+	if ask.Text == "" && ask.Detail == "" {
+		return ""
+	}
+	ask.ID, ask.Seq, ask.At, ask.Src, ask.N, ask.Parent = "", 0, 0, "", 0, ""
+	b, err := json.Marshal(ask)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return string(sum[:])
 }
 
 // speak holds one of the last messages, and lets the first ones go.

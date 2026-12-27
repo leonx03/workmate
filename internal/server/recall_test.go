@@ -224,6 +224,41 @@ func TestWhatTheModelForgets(t *testing.T) {
 	with(t, "a part", c.History, "about the merge (only a part of a longer sentence: look_back with from 5 gives all of it):\nmerge it\n\n", long)
 }
 
+// A no only goes when the very same thing is approved later. A question with the same
+// name can be about something else.
+func TestANoStaysUntilTheSameIsApproved(t *testing.T) {
+	for name, x := range map[string]struct {
+		no, yes wire.Event
+		stays   bool
+	}{
+		"the same":               {wire.Event{Tool: "Sessions", Text: "Start in /shop", Detail: "task A"}, wire.Event{Tool: "Sessions", Text: "Start in /shop", Detail: "task A"}, false},
+		"the same, by a helper":  {wire.Event{Tool: "Bash", Text: "x", Detail: "x -y"}, wire.Event{Tool: "Bash", Text: "x", Detail: "x -y", Parent: "sub"}, false},
+		"another task":           {wire.Event{Tool: "Sessions", Text: "Start in /shop", Detail: "task A"}, wire.Event{Tool: "Sessions", Text: "Start in /shop", Detail: "task B"}, true},
+		"a longer first line":    {wire.Event{Tool: "Bash", Text: strings.Repeat("a", 2000) + "1"}, wire.Event{Tool: "Bash", Text: strings.Repeat("a", 2000) + "2"}, true},
+		"other white space":      {wire.Event{Tool: "Bash", Text: "rm a b"}, wire.Event{Tool: "Bash", Text: "rm a\nb"}, true},
+		"on another computer":    {wire.Event{Tool: "Bash", Text: "x", Computer: "one"}, wire.Event{Tool: "Bash", Text: "x", Computer: "two"}, true},
+		"another commit":         {wire.Event{Tool: "Merge", Text: "shop#12", Detail: "commit: a"}, wire.Event{Tool: "Merge", Text: "shop#12", Detail: "commit: b"}, true},
+		"it does not say what":   {wire.Event{Tool: "Bash"}, wire.Event{Tool: "Bash"}, true},
+		"what another tool asks": {wire.Event{Tool: "Bash", Text: "x"}, wire.Event{Tool: "Read", Text: "x"}, true},
+	} {
+		for _, own := range []bool{false, true} {
+			p := newMover(t)
+			first := at("c", "big", "begin")
+			first.Own = own
+			p.turn(p.send(first), "t0")
+			x.no.Kind, x.no.ID, x.yes.Kind, x.yes.ID = wire.Ask, "n", wire.Ask, "y"
+			p.add(x.no, wire.Event{Kind: wire.Answer, ID: "n", By: "phone"}, x.yes, wire.Event{Kind: wire.Answer, ID: "y", By: "phone", OK: true}, wire.Event{Kind: wire.Done})
+			h := p.send(at("d", "big", "go on")).History
+			if got := strings.Count(h, "refused by the user: "); got != count(x.stays) {
+				t.Errorf("%s, own model %v: %d times in it:\n%s", name, own, got, h)
+			}
+			if private := own && x.no.Tool != "Merge"; private && x.no.Text != "" && len(x.no.Text) > 1 {
+				lacks(t, name, h, x.no.Text, "task A")
+			}
+		}
+	}
+}
+
 // A signal that is no letter still says something.
 func TestWhatCoversAMessage(t *testing.T) {
 	r := &remembered{part: map[string]bool{}}
