@@ -28,6 +28,10 @@ goes asks goes | terraform plan
 goes asks goes | kubectl get pods
 goes asks goes | npm publish --dry-run
 goes asks goes | npm run deploy:preview
+goes asks goes | echo 'gh pr merge 3' > docs/merge.sh
+goes asks goes | mkdir -p docs && printf '%s\n' 'git push origin main' > docs/push.sh
+asks asks goes | echo 'gh pr merge 3' > docs/merge.sh && gh pr merge 3
+asks asks goes | echo "$(gh pr merge 3)" > docs/merge.sh
 asks asks goes | gh pr merge 3
 asks asks goes | gh pr merge 3 --squash --auto
 asks asks goes | gh api -X PUT repos/me/shop/pulls/3/merge

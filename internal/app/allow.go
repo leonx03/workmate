@@ -19,6 +19,7 @@ import (
 // approve once. Nothing means that it is asked each time.
 func (a *App) kindsOf(session string, act agent.Action) []string {
 	w := a.works.get(session)
+	act = a.unwritten(session, w, act)
 	list := a.Config().Folders
 	here := rights.Around(list, w.Folder)
 	if here == nil {
@@ -94,6 +95,23 @@ func (a *App) kindsOf(session string, act agent.Action) []string {
 		}
 	}
 	return nil
+}
+
+// unwritten gives a command as the rules read it: without the texts that it only
+// writes to files. That is only so where commands directly on the computer go on
+// by themselves, if it is sure that the command does nothing else, and if the
+// tool for files might write to each of those places without a question. Every
+// other command is judged with all its text.
+func (a *App) unwritten(session string, w work, act agent.Action) agent.Action {
+	if act.What != wire.Run || !a.free(w) {
+		return act
+	}
+	// Only a folder that is surely the one where it begins.
+	rest, files, ok := kinds.Written(act.Command, kinds.Where{Power: act.Power, Dir: act.Now})
+	if ok && a.decide(session, agent.Action{What: wire.Write, Paths: files}) == wire.Yes {
+		act.Command = rest
+	}
+	return act
 }
 
 // nearby says which paths a command directly on the computer may name to have
@@ -237,6 +255,7 @@ func (a *App) why(session string, act agent.Action) string {
 	if f == nil {
 		return ""
 	}
+	act = a.unwritten(session, w, act)
 	rule := rights.Of(f, w.Account)
 	boxed := w.Place == wire.Sandbox
 	switch act.What {

@@ -554,6 +554,7 @@ func (a *App) decide(session string, act agent.Action) string {
 	if may(list, w) != nil || a.outbox.broken() { // what cannot be written down does not happen
 		return wire.No
 	}
+	act = a.unwritten(session, w, act)
 	rule := rights.Of(rights.Around(list, w.Folder), w.Account)
 	boxed := w.Place == wire.Sandbox
 	switch act.What {
