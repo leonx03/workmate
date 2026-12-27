@@ -1777,3 +1777,25 @@ func TestTheWindowSaysWhyItFailed(t *testing.T) {
 		t.Errorf("%q, starting %v", got, u.shows().Starting)
 	}
 }
+
+// The app links anew to tell the server of a version, and an update cannot begin at that
+// moment. So a press waits for it.
+func TestAPressRightAfterItWasPutReady(t *testing.T) {
+	app := quick
+	app.Offer = 300 * time.Millisecond
+	u := newUpdater(t, app, server.UpdateTimes{})
+	x := u.puts()
+	told := ""
+	u.app.update.start = func(ready.Offer, string) error {
+		o := &u.app.update.offers
+		o.mu.Lock()
+		told = o.said + " " + u.app.LinkState()
+		o.mu.Unlock()
+		return u.srv.Prepare("")
+	}
+	u.presses(204, wire.UpdateNow, "", x.ID)
+	if told != x.ID+" "+Linked {
+		t.Errorf("it began while the server knew %q", told)
+	}
+	u.phase(wire.UpdateReady)
+}

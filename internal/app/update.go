@@ -851,6 +851,7 @@ func (a *App) beginUpdate(atOnce bool, id, which string) error {
 	x, err := a.offered(), errNoOffer
 	if x != nil && x.ID == which {
 		log.Printf("an update of Workmate: a person begins it, with %s", cmp.Or(x.Version, "a new version"))
+		a.untilTold(which)
 		err = u.start(*x, a.opt.Dir)
 	}
 	if err != nil {
@@ -948,7 +949,22 @@ func (a *App) offersTo() *wire.Offer {
 	return x
 }
 
+// untilTold waits until the server heard of this version and the app is linked. It
+// links anew to tell that, and an update cannot begin just then. Without a server the
+// program itself says what is wrong, so this takes a moment only.
+func (a *App) untilTold(which string) {
+	for o, began := &a.update.offers, time.Now(); time.Since(began) < 10*time.Second; time.Sleep(20 * time.Millisecond) {
+		o.mu.Lock()
+		told := o.said == which
+		o.mu.Unlock()
+		if told && a.LinkState() == Linked {
+			return
+		}
+	}
+}
+
 // watchOffer tells the server when a version is put ready, or is not there any more.
+// While an update goes on that waits, so that nothing breaks the link.
 func (a *App) watchOffer(ctx context.Context) {
 	for o := &a.update.offers; ctx.Err() == nil; pause(ctx, a.update.times.Offer) {
 		id := ""
@@ -958,7 +974,7 @@ func (a *App) watchOffer(ctx context.Context) {
 		o.mu.Lock()
 		news := id != o.said
 		o.mu.Unlock()
-		if news && a.LinkState() == Linked {
+		if news && a.update.id() == "" && a.LinkState() == Linked {
 			a.mu.Lock()
 			a.relink()
 			a.mu.Unlock()
