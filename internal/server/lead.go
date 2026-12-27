@@ -200,6 +200,11 @@ func (s *Server) untouched(id string, q wire.Lead) bool {
 	var known, began, before string // the commit: as last heard, and at the start of this turn and of the one before
 	open := false
 	err := s.store.Walk(id, func(ev wire.Event) {
+		if !open && (ev.Kind == wire.Ask || (ev.Kind == wire.Text || ev.Kind == wire.Tool) && ev.Tool != wire.Self) {
+			// A turn without a new message: that one waited already, or the agent
+			// began by itself.
+			open, began = true, known
+		}
 		switch {
 		case ev.Kind == wire.PRs:
 			known = ""
@@ -213,7 +218,6 @@ func (s *Server) untouched(id string, q wire.Lead) bool {
 				began = before
 			}
 		case (ev.Kind == wire.Done || ev.Kind == wire.Stopped) && ev.Cut != wire.CutUpdate:
-			// A message that waited goes on from here.
 			open, before, began = false, began, known
 		}
 	})

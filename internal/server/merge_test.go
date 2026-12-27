@@ -164,8 +164,8 @@ func TestAMergeDoesNotWaitForOneThatDoesNothing(t *testing.T) {
 	at := func(commit string) wire.Event {
 		return wire.Event{Kind: wire.PRs, PRs: []wire.PR{{Repo: "me/shop", Number: 3, State: wire.Review, Commit: commit}}}
 	}
-	done, asks := wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash", Text: "which one?"}
-	next := wire.Event{Kind: wire.User, ID: "next", Text: "and now this"}
+	done, step, asks := wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.Tool, ID: "e", Tool: "Edit", Text: "a.go"}, wire.Event{Kind: wire.Ask, ID: "q", Tool: "Edit", Text: "a.go"}
+	next, more, third := wire.Event{Kind: wire.User, ID: "next", Text: "and now this"}, wire.Event{Kind: wire.User, ID: "more", Text: "more"}, wire.Event{Kind: wire.User, ID: "third", Text: "again"}
 
 	man := begin("", wire.Manager, "pc")
 	told(begin(man, "", "pc"), at("new"), done)
@@ -189,15 +189,20 @@ func TestAMergeDoesNotWaitForOneThatDoesNothing(t *testing.T) {
 		goes   bool
 	}{
 		{"it is at work", []wire.Event{next}, "new", false},
-		{"it asks, and changed nothing since it began", []wire.Event{next, asks}, "new", true},
-		{"an older app does not say which commit it is", []wire.Event{next, asks}, "", false},
-		{"it asks, and GitHub has something newer", []wire.Event{next, asks}, "newer", false},
-		{"it asks after it sent something", []wire.Event{next, at("newer"), asks}, "newer", false},
-		{"it had its answer", []wire.Event{next, asks, {Kind: wire.Answer, ID: "q", OK: true}}, "new", false},
-		{"a message comes while it works", []wire.Event{next, at("newer"), {Kind: wire.User, ID: "more", Text: "more"}, asks}, "newer", false},
-		{"an update cut it off after it sent something", []wire.Event{next, at("newer"), {Kind: wire.Stopped, Cut: wire.CutUpdate}, {Kind: wire.User, ID: "on", Text: "go on", Cut: wire.CutUpdate}, asks}, "newer", false},
-		{"it goes on with a turn that broke off after it sent something", []wire.Event{next, at("newer"), {Kind: wire.Stopped, Cut: wire.CutOff}, {Kind: wire.User, ID: "on", Text: "go on", Cut: wire.CutOff}, asks}, "newer", false},
-		{"a turn after that one", []wire.Event{next, at("newer"), done, {Kind: wire.User, ID: "third", Text: "again"}, asks}, "newer", true},
+		{"it asks, and changed nothing since it began", []wire.Event{next, step, asks}, "new", true},
+		{"an older app does not say which commit it is", []wire.Event{next, step, asks}, "", false},
+		{"it asks, and GitHub has something newer", []wire.Event{next, step, asks}, "newer", false},
+		{"it asks after it sent something", []wire.Event{next, at("newer"), step, asks}, "newer", false},
+		{"it had its answer", []wire.Event{next, step, asks, {Kind: wire.Answer, ID: "q", OK: true}}, "new", false},
+		{"a message comes while it works", []wire.Event{next, at("newer"), more, step, asks}, "newer", false},
+		{"an update cut it off after it sent something", []wire.Event{next, at("newer"), {Kind: wire.Stopped, Cut: wire.CutUpdate}, {Kind: wire.User, ID: "on", Text: "go on", Cut: wire.CutUpdate}, step, asks}, "newer", false},
+		{"it goes on with a turn that broke off after it sent something", []wire.Event{next, at("newer"), {Kind: wire.Stopped, Cut: wire.CutOff}, {Kind: wire.User, ID: "on", Text: "go on", Cut: wire.CutOff}, step, asks}, "newer", false},
+		{"a turn after that one", []wire.Event{next, at("newer"), done, third, step, asks}, "newer", true},
+		{"a message waited while it sent something, and another came", []wire.Event{next, more, done, {Kind: wire.Text, Text: "now the second"}, at("newer"), third, step, asks}, "newer", false},
+		{"it began by itself, sent something, and a message came", []wire.Event{next, done, {Kind: wire.Tool, ID: "p", Tool: "Bash", Text: "git push"}, at("newer"), {Kind: wire.Result, ID: "p", OK: true}, third, step, asks}, "newer", false},
+		{"it began by itself, sent something, and asks", []wire.Event{next, done, {Kind: wire.Text, Text: "the tests ended"}, at("newer"), step, asks}, "newer", false},
+		{"a message waited, and it changed nothing since", []wire.Event{next, more, at("newer"), done, step, asks}, "newer", true},
+		{"GitHub said it only after the turn", []wire.Event{next, done, at("newer"), third, step, asks}, "newer", true},
 	} {
 		kid := begin(man, "", "pc")
 		told(kid, at("new"), done)
@@ -210,7 +215,7 @@ func TestAMergeDoesNotWaitForOneThatDoesNothing(t *testing.T) {
 		}
 	}
 	first := begin(man, "", "pc")
-	told(first, at("new"), asks)
+	told(first, at("new"), step, asks)
 	merges("it asks in the turn that made the pull request", "new", false)
 	if err := s.store.Delete(first); err != nil {
 		t.Fatal(err)
