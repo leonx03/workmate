@@ -93,6 +93,9 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 .ln>button>:nth-child(2){max-width:16ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}@media(pointer:coarse){.ln>button,.end{min-height:44px}}.ln .g{text-align:center}.ln .g::before{content:"▸"}.ln button[aria-expanded=true] .g::before{content:"▾"}
 .given .o{white-space:normal;overflow-wrap:anywhere;padding:6px 0}
 .left{border:1.5px solid var(--hott)}#log>.ln+.left,#log>.left+.ln{margin-top:-6px}.ln.left>button{grid-template-columns:22px auto minmax(0,1fr) auto}.left>button>:nth-child(2){color:var(--hott);font-weight:650}.left small{display:block;font-size:13px;color:var(--dim)}
+/* A turn that waits for a usage limit: why, until when, and what a person can do. Its raw error is not shown. */
+.wait{border:1.5px solid var(--line);padding:12px 14px}.wait p{margin:6px 0 0}.wait .ops .b{max-width:100%;overflow-wrap:anywhere}#log>.raw{display:none}
+.ln.went>button{grid-template-columns:22px minmax(0,1fr) auto;padding-block:6px}.ln.went>button>:nth-child(2){max-width:none;white-space:normal}
 .bx{margin:2px 0 8px 33px;padding:8px 12px;border-left:3px solid var(--line);font-size:13px;white-space:pre-wrap;color:var(--dim);max-height:50vh;overflow-y:auto}
 .end{width:100%;font-size:13px;color:var(--dim);display:flex;align-items:center;gap:1.5ch}.end::after{content:"";flex:1;border-top:1px solid var(--line)}
 .ask{background:var(--hot);color:var(--on);padding:12px 14px}
@@ -332,11 +335,28 @@ const ownLink = (c, path) => linksOf(c).some(f => plain(f) === plain(path));
 const missingOn = (c, path) => (c.missing || []).some(f => plain(f) === plain(path));
 // A session whose folder went out of Workmate has no place in the list of folders.
 const astray = s => !linkedOn(computer(s.computer), s.folder);
+// A turn that ended on the usage limit of its account waits, and goes on by itself: `limit`
+// in its row. It asks for a person if that takes long, or if it does not go on by itself.
+const limitAsks = s => !!s.limit && !!(s.need || s.limit.why), limitGoes = s => !!s.limit && !limitAsks(s);
+// Reports for one that leads can wait for room too. It did not stop itself.
+const reportsWait = s => s.state !== 'asking' && s.state !== 'failed' && !hushed(s) && s.need?.held || null;
+// dayTime is a time of today, or else with its day; later than this week that is a date.
+const dayTime = t => (today(t) ? '' : new Date(t).toLocaleDateString('en-GB', t - Date.now() < 6 * 864e5 ? {weekday: 'short'} : {day: 'numeric', month: 'short'}) + (t - Date.now() < 6 * 864e5 ? ' ' : ', ')) + new Date(t).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+const atTime = t => (today(t) ? 'at ' : 'on ') + dayTime(t);
+const limitWord = s => s.limit.why ? 'limit reached' : !computer(s.computer).online && s.limit.goes <= Date.now() ? 'not reachable' : 'limit until ' + dayTime(s.limit.goes);
+// limitSays is in one line what becomes of it.
+function limitSays(s) {
+  const c = computer(s.computer), {why, goes} = s.limit;
+  if (why) return {unknown: 'Not known until when', open: 'Something may have been open', again: 'It reached a limit twice in a row', barred: 'No account may do this work now'}[why] || 'It needs you to go on';
+  return c.online ? 'Goes on by itself ' + atTime(goes) : goes > Date.now() ? `Goes on ${atTime(goes)}, or when ${c.name} is back` : `Goes on when ${c.name} is back`;
+}
 const WORD = {idle: 'ready', running: 'working', asking: 'asks you', failed: 'stopped'};
 function status(s) {
   const off = !computer(s.computer).online && s.state === 'running';
   if (group(s) === 'archived') return el('span', {class: 'st'}, 'archived');
   if (s.parked && s.state !== 'asking') return el('span', {class: 'st off'}, 'paused for an update');
+  if (s.limit) return el('span', {class: limitAsks(s) ? 'st mine' : 'st off'}, limitWord(s));
+  if (reportsWait(s)) return el('span', {class: 'st mine'}, 'reports wait');
   if (s.queued && !off) return el('span', {class: 'st'}, 'sent');
   if (hushed(s)) return el('span', {class: 'st mine'}, 'no sign ', clock(s.need.since));
   if (ROLES[s.role] && s.state === 'idle' && (s.landings?.length || out(s).length)) return el('span', {class: 'st off'}, 'waits');
@@ -352,7 +372,8 @@ function group(s) {
   // away on a computer that is not reachable: that one may never come back. A thread has its place
   // with the one that leads it, so also when its folder is not linked any more.
   if (s.archived ? !atWork(s) : astray(s) && !led(s) && s.state !== 'running' && s.state !== 'asking') return 'archived';
-  if (s.state === 'asking' || s.state === 'failed' || hushed(s)) return 'human';
+  if (limitGoes(s)) return 'agent';
+  if (s.state === 'asking' || s.state === 'failed' || hushed(s) || reportsWait(s)) return 'human';
   if (s.state === 'running') return s.queued || s.parked || !computer(s.computer).online ? 'agent' : 'busy';
   const open = prs(s).filter(p => p.state !== 'merged' && p.state !== 'closed');
   if (open.some(p => p.state === 'changes' || p.checks === 'failed')) return 'human';
@@ -522,7 +543,7 @@ function notFound(id, path) {
 // leftOut says how many steps a session left out, because nobody answered in time.
 const leftOut = s => s.leftOut ? el('small', {class: 'hott'}, s.leftOut + ' left out') : '';
 // standing is the state of a session, or who has to do something about its pull requests.
-const standing = s => { const g = s.state === 'idle' && group(s); return g === 'human' ? el('span', {class: 'st mine'}, 'waiting for you') : g === 'ci' ? el('span', {class: 'st off'}, 'waiting for CI') : status(s) };
+const standing = s => { const g = s.state === 'idle' && !reportsWait(s) && group(s); return g === 'human' ? el('span', {class: 'st mine'}, 'waiting for you') : g === 'ci' ? el('span', {class: 'st off'}, 'waiting for CI') : status(s) };
 // agoOf is the age of a session. Of a computer that is not reachable it says how old what you see is.
 const agoOf = s => { const c = computer(s.computer), was = !c.online && howItWas(c); return was ? [was] : [!c.online && s.state === 'asking' && 'not reachable', ago(s.updated)] };
 // sessionRow is one session in a list, with some words about it.
@@ -876,9 +897,9 @@ const working = s => tally(s).busy + (atWork(s) ? subsAt(s) : 0);
 // jobOf is the group of a session. One that leads waits for its own threads.
 function jobOf(s) {
   const g = group(s);
-  if (s.state !== 'idle') return g === 'agent' ? 'busy' : s.state === 'failed' && g === 'human' ? 'failed' : g;
+  if (s.state !== 'idle') return g === 'agent' ? 'busy' : s.state === 'failed' && g === 'human' && !s.limit ? 'failed' : g;
   const mine = threadsOf(s).filter(led);
-  return g === 'human' || mine.some(waits) ? 'human' : mine.some(atWork) ? 'busy' : 'inactive';
+  return g === 'human' || mine.some(waits) ? 'human' : mine.some(x => atWork(x) || limitGoes(x)) ? 'busy' : 'inactive';
 }
 const sign = (cls, word) => el('span', {class: 'st ' + cls, role: 'img', 'aria-label': word});
 const line = (text, ...side) => text ? el('small', {}, el('span', {}, text), ...side) : '';
@@ -891,6 +912,7 @@ const stepOf = s => s.now?.tool ? said(s.now).filter(Boolean).join(': ') : '';
 // nowOf is what a running session does, and since when if that is a step.
 function nowOf(s) {
   const c = computer(s.computer), step = stepOf(s), n = subsAt(s);
+  if (s.limit) return [limitSays(s)];
   if (s.parked) return [c.online ? 'Paused for an update' : `Goes on when ${c.name} is back`];
   if (!c.online) return [`${c.name} is ${notThere(c)}`];
   if (s.queued) return [`Waits for ${c.name}`];
@@ -905,6 +927,8 @@ const asksOf = s => subsOf(s).find(x => x.state === 'asking') || s.now;
 function does(s) {
   const busy = threadsOf(s).filter(led).filter(atWork).length;
   if (s.state === 'asking') return line(stepOf({now: asksOf(s)}) || 'A question');
+  if (s.limit) return line(limitSays(s));
+  if (reportsWait(s) && s.state === 'idle') return line('Reports wait for room on its account');
   if (s.state === 'failed') return line(s.now?.text || 'Something went wrong');
   if (s.state !== 'running') return line(busy ? `Waits for ${many(busy, 'thread')}` : s.landings?.length ? `Waits to merge ${s.landings.map(x => '#' + x.number).join(', ')}` : s.now?.text);
   const [text, from] = nowOf(s);
@@ -915,7 +939,7 @@ function does(s) {
 const inTurn = s => atWork(s) && !s.queued && !s.parked && !!s.now && !begins(s);
 // out are the sessions that one that leads waits for: at work, or waiting for
 // sessions of their own.
-const out = s => threadsOf(s).filter(led).filter(x => x.state === 'running' || x.state === 'asking' || x.state === 'idle' && (x.landings?.length || out(x).length));
+const out = s => threadsOf(s).filter(led).filter(x => x.state === 'running' || x.state === 'asking' || limitGoes(x) || x.state === 'idle' && (x.landings?.length || out(x).length));
 // ---- Pieces of work ----
 // A coordinator gives out pieces of work. Each is a thread, with the threads that
 // the coordinator named to help with it, but for what is deleted or archived.
@@ -944,7 +968,7 @@ function how(lead, first, who) {
   const by = new Map; for (const s of [...all].sort((a, b) => a.updated - b.updated)) for (const p of prs(s)) { const k = p.repo + '#' + p.number; if (!ENDED(by.get(k))) by.set(k, p) }
   const list = [...by.values()], open = list.filter(p => !ENDED(p)), ended = list.length && !open.length, turn = atWork(lead) ? 'go' : 'you', find = f => open.find(f);
   // A thread that stopped is for its manager, as long as that one goes on.
-  const stopped = s => s.state === 'failed' && !(s.at <= at), stuck = who.some(w => stopped(w.s) || !on(w) && w.under.some(stopped));
+  const stopped = s => s.state === 'failed' && !limitGoes(s) && !(s.at <= at), stuck = who.some(w => stopped(w.s) || !on(w) && w.under.some(stopped));
   // What GitHub says of the pull requests, or the word that it waits for a review.
   const [p, ...says] = [
     [find(p => p.merge === 'conflicts'), 'conflicts', turn, 4], [find(p => p.state === 'changes'), 'changes requested', 'you', 1], [find(p => p.checks === 'failed'), 'checks failed', turn, 3], [find(landSays), GREEN, 'go', 3],
@@ -956,10 +980,11 @@ function how(lead, first, who) {
   let word, kind, now = says[2], told = says[0] === 'ready for review';
   if (all.some(s => s.state === 'asking')) [word, kind] = ['asks you', 'you'];
   else if (all.some(s => s.state === 'running' && !computer(s.computer).online)) [word, kind] = ['not reachable', 'rest'];
-  else if (stuck) [word, kind] = ['stopped', 'you'];
+  else if (stuck) [word, kind] = [all.some(limitAsks) && !all.some(s => stopped(s) && !s.limit) ? 'limit reached' : 'stopped', 'you'];
   else if (all.some(hushed)) [word, kind] = ['no sign', 'you']; // who leads only hears of an end
   else if (doing(on)) [word, kind] = [step === 'review' ? 'in review' : step, 'go'];
   else if (all.some(atWork)) [word, kind] = ['working', 'go'];
+  else if (all.some(limitGoes)) [word, kind] = ['waits for a limit', 'go'];
   else if (p) [word, kind] = says;
   else if (first.state === 'failed' && who[0].s === first && !ended) [word, kind] = ['stopped', 'you'];
   else if (ended) [word, kind] = [list.some(p => p.state === 'merged') ? 'merged' : 'closed', 'done'];
@@ -983,7 +1008,7 @@ function tally(s) {
   if (s.role === 'coordinator') { const all = piecesOf(s); return {all: all.length, you: all.filter(p => p.group === 'you').length, busy: all.filter(p => p.busy).length} }
   const all = threadsOf(s); return {all: all.length, you: all.filter(waits).length, busy: all.filter(atWork).length};
 }
-const MARK = {'asks you': 'asking', stopped: 'failed', 'not reachable': 'off', 'no sign': 'mine', building: 'running', fixing: 'running', 'in review': 'running', working: 'running', conflicts: 'failed', 'changes requested': 'mine', 'checks failed': 'failed', 'checks running': 'off', [GREEN]: 'off', 'ready to merge': 'idle', approved: 'idle', merged: 'idle', ready: 'idle'};
+const MARK = {'asks you': 'asking', stopped: 'failed', 'not reachable': 'off', 'no sign': 'mine', 'limit reached': 'mine', 'waits for a limit': 'off', building: 'running', fixing: 'running', 'in review': 'running', working: 'running', conflicts: 'failed', 'changes requested': 'mine', 'checks failed': 'failed', 'checks running': 'off', [GREEN]: 'off', 'ready to merge': 'idle', approved: 'idle', merged: 'idle', ready: 'idle'};
 const RUN = {passed: 'idle', failed: 'failed', running: 'running', waiting: 'off'};
 // prLine is a pull request of a piece of work: a mark for each check, and the
 // name of the one that failed or else runs. An older app does not give those. What
@@ -1018,7 +1043,7 @@ function jobRow(s, lead, piece) {
   const old = ago(s.updated), c = computer(s.computer), was = !c.online && howItWas(c), off = s.state === 'running' && !c.online;
   const about = cls => el('small', {class: cls}, el('i', {class: 'chat', 'aria-hidden': 'true'}), el('span', {}, [ROLES[s.role] ? s.role : 'session', mine.length && many(mine.length, 'thread') + (busy ? `, ${busy} at work` : ''), list.length && `tasks ${list.filter(t => t.state === 'done').length}/${list.length}`, subs && many(subs, 'subagent'), modelName(s), plain(s.folder) !== plain(lead.folder) && base(s.folder)].filter(Boolean).join(' · '), fullness(s)));
   return el('button', {class: c.online ? 'row job' : 'row job gone', 'data-k': s.id, title: s.title, 'aria-current': String(isIn(s.id)), onclick: () => go('s/' + s.id)},
-    s.state !== 'idle' ? s.parked && s.state !== 'asking' ? sign('off', 'paused for an update') : off ? sign('off', 'not reachable') : s.queued ? sign('', 'sent') : hushed(s) ? sign('mine', 'no sign of life') : begins(s) ? sign('off', 'waits') : sign(s.state, WORD[s.state]) : g === 'human' ? sign('mine', 'waiting for you') : g === 'ci' ? sign('off', 'waiting for CI') : waiting ? sign('off', 'waits') : sign('idle', 'ready'),
+    reportsWait(s) ? sign('mine', 'reports wait') : s.state !== 'idle' ? s.parked && s.state !== 'asking' ? sign('off', 'paused for an update') : off ? sign('off', 'not reachable') : s.limit ? sign(limitAsks(s) ? 'mine' : 'off', limitWord(s)) : s.queued ? sign('', 'sent') : hushed(s) ? sign('mine', 'no sign of life') : begins(s) ? sign('off', 'waits') : sign(s.state, WORD[s.state]) : g === 'human' ? sign('mine', 'waiting for you') : g === 'ci' ? sign('off', 'waiting for CI') : waiting ? sign('off', 'waits') : sign('idle', 'ready'),
     own ? about('is') : el('b', {}, s.title), live && (s.state === 'running' || asksOf(s).from) ? clock(s.state === 'running' ? now.since : asksOf(s).from) : el('time', {}, was ? '' : old === 'now' ? old : old + ' ago'),
     was && !off ? line(was) : '', short ? '' : does(s), n ? el('small', {class: 'hott'}, `! ${many(n, 'thread')} waiting for you`) : '', leftOut(s),
     own || short ? '' : about(''), piece ? '' : el('div', {class: 'prs'}, ...prs(s).map(prRow)));
@@ -1399,7 +1424,9 @@ function step(e) {
   switch (e.kind) {
   case 'user': {
     if (e.seq > (ses.began?.seq || 0)) ses.began = e;
+    ses.next.push(e);
     ses.said.set(e.id, e); ses.arrived();
+    if (e.cut === 'limit') return wentOn(e);
     if (e.cut) { // the same turn, after it was cut off
       const [b, box] = folded('Goes on', e.cut === 'update' ? 'by itself, after the update' : e.by === 'Workmate' ? 'by itself, where it was cut off' : 'where it was cut off · ' + e.by, '', ...honest(e.text));
       return named(el('div', {class: 'ln by'}, b, box), () => {});
@@ -1419,6 +1446,7 @@ function step(e) {
     const d = prose(e.text);
     // A remark along the way: one short paragraph.
     d.small = d.children.length === 1 && d.firstChild.tagName === 'P' && e.text.length <= 400;
+    ses.words = {d, text: e.text};
     return d;
   }
   case 'tool': {
@@ -1504,7 +1532,9 @@ function step(e) {
   case 'answer': { answered(ses, e); const d = ses.asks.get(e.id); if (d) d.close(ses.answers.get(e.id)); return null }
   case 'shared': return fileCard(e);
   case 'compacted': return cutLine(e);
-  case 'done': closeAsks(e.seq); return after && !e.text ? null : e.text ? el('div', {class: 'bad'}, e.text, /not logged in|\/login|authenticat/i.test(e.text) ? el('p', {}, 'On that computer, open Workmate, choose Settings and then Sign in. You can also choose another model here. Send your message again after that.') : null) : el('button', {class: 'end', title: 'Diagnostics', onclick: () => go('d/' + ses.id)}, 'Done in ' + took(e.ms || 0));
+  case 'limited': return waitCard(e);
+  case 'halt': ses.next.push(e); return null;
+  case 'done': closeAsks(e.seq); if (endsWait(e)) return null; return after && !e.text ? null : e.text ? ses.wrong = el('div', {class: 'bad'}, e.text, /not logged in|\/login|authenticat/i.test(e.text) ? el('p', {}, 'On that computer, open Workmate, choose Settings and then Sign in. You can also choose another model here. Send your message again after that.') : null) : el('button', {class: 'end', title: 'Diagnostics', onclick: () => go('d/' + ses.id)}, 'Done in ' + took(e.ms || 0));
   case 'stopped': closeAsks(e.seq, e.cut === 'update' ? e.asks : []); return e.cut === 'update' ? el('div', {class: 'halt dim sm'}, 'Paused for an update') : e.cut ? cutCard(e) : el('div', {class: 'bad'}, 'Stopped: ' + e.text);
   case 'lost': return el('div', {class: 'bad sm'}, 'One step could not be read from disk.');
   }
@@ -1523,6 +1553,94 @@ function cutCard(e) {
     ops.hidden = !on;
     why.textContent = open + (!can ? '' : !on ? 'It can go on when that computer is back.' : open ? 'Go on lets the agent first look how far that got.' : 'Nothing was open, so it can go on where it was.');
     why.hidden = !why.textContent;
+  });
+}
+// ---- A usage limit ----
+// waitCard is a turn that waits for the usage limit of its account. The row of the session
+// says how that is now, so later steps about the same wait are no cards of their own; they
+// have the same time. How it ended is one line: here, or with the message that it went on with.
+function waitCard(e) {
+  const x = e.limited, mine = ses, was = x && mine.waits.get(x.at);
+  if (!x) return null;
+  if (e.seq > (mine.cutAt || 0)) mine.cutAt = e.seq;
+  if (was) { if (e.seq > was.last) Object.assign(was, {x, last: e.seq}); was.seq = Math.min(was.seq, e.seq); if (!x.held) hideRaw(e); was.d.name(); return null }
+  const d = el('div'), w = {x, d, seq: e.seq, last: e.seq}, says = el('div'), ops = el('div', {class: 'ops'}), wrong = el('p', {class: 'bad', role: 'alert', hidden: true});
+  mine.waits.set(x.at, w);
+  if (!x.held) hideRaw(e);
+  // One press at a time. After one that worked they stay off until the news of it comes.
+  const feel = () => { for (const b of ops.children) b.disabled = !!w.busy; wrong.textContent = w.wrong || ''; wrong.hidden = !w.wrong };
+  const key = (k, name, path, body) => el('button', {class: k === 'go' ? 'b main' : 'b', 'data-k': k, onclick: async () => {
+    if (w.busy) return;
+    w.busy = true; w.wrong = ''; feel();
+    try { await call('POST', `/api/sessions/${mine.id}/${path}`, body) } catch (err) { w.busy = false; w.wrong = err.message[0].toUpperCase() + err.message.slice(1); feel() }
+  }}, name);
+  d.append(says, ops, wrong);
+  return named(d, () => {
+    const s = state.sessions.find(s => s.id === mine.id), c = computer(s?.computer), at = s?.limit?.at === x.at ? s.limit : null, cut = !at && !!s?.cut && w.last === mine.cutAt;
+    const over = !at && !cut && endOf(mine, w), others = at && c.online ? goWith(s) : [];
+    if (!at && !cut) w.busy = false, w.wrong = '';
+    d.className = at || cut ? 'wait by' : 'halt past by dim sm' + (over?.cut === 'limit' ? ' raw' : '');
+    const text = at ? limitText(at, c) : cut ? [w.x.why === 'open' ? OPEN : 'This does not go on by itself any more.', c.online ? '' : 'It can go on when that computer is back.'].filter(Boolean).join(' ') : '';
+    const now = JSON.stringify([!!at, cut, text, others, c.online, over?.seq, limitOf(at || w.x, c)]);
+    if (w.now !== now) {
+      const held = ops.contains(document.activeElement) && document.activeElement.dataset.k;
+      w.now = now;
+      says.replaceChildren(...text ? [el('b', {}, limitOf(at || w.x, c)), el('p', {}, text)] : [limitOf(w.x, c) + '.' + (over?.kind === 'halt' ? ` Stopped waiting · ${over.by}` : '')]);
+      ops.replaceChildren(...cut && c.online ? [key('go', 'Go on', 'go-on')] : at ? [c.online && key('go', 'Go on now', 'go-on'), ...others.map(a => key('with/' + a.id, `Go on with “${a.name}”`, 'go-on', {account: a.id})), key('stop', 'Stop waiting', 'stop')].filter(Boolean) : []);
+      ops.hidden = !ops.children.length;
+      if (held) [...ops.children].find(b => b.dataset.k === held)?.focus();
+    }
+    feel();
+  });
+}
+// limitOf says which account reached which limit.
+function limitOf(x, c) {
+  const a = accounts(c).find(a => a.id === x.account), family = /^seven_day_(.+)/.exec(x.name || '')?.[1]?.replaceAll('_', ' '), model = a?.models?.find(m => m.id === x.model)?.name || x.model;
+  const what = x.name === 'five_hour' ? 'its 5-hour limit' : x.name === 'seven_day' ? 'its weekly limit' : family ? 'its weekly limit for ' + family[0].toUpperCase() + family.slice(1) : 'a usage limit';
+  return `${a ? `“${a.name}”` : 'Its account'} ${!x.held ? 'reached' : /^its/.test(what) ? 'has used up' : 'has reached'} ${what}${x.only && !family ? ' for ' + model : ''}`;
+}
+const OPEN = 'A command or a change may have been open, so this does not go on by itself. Go on lets the agent look first how far that got.';
+function limitText(x, c) {
+  const again = x.until > Date.now() ? `The limit starts again ${atTime(x.until)}.` : '', soon = x.goes > Date.now();
+  return [x.held && 'It was to go on after an update or a restart, and now waits for room.', ...{
+    unknown: ['It is not known until when, so this does not go on by itself yet. It does once a look at the usage shows that there is room.'],
+    open: [OPEN, again],
+    again: ['It had just gone on by itself, and reached a limit again before it did anything. So it does not go on by itself any more.', again],
+    barred: ['No account may do this work here now: it is not signed in, may not work in this folder, or does not have this model. This goes on by itself once one may again.'],
+  }[x.why] || (x.why ? ['This does not go on by itself.', again] : [`This goes on by itself ${c.online ? atTime(x.goes) + (x.held ? '' : ', where it was') : soon ? `${atTime(x.goes)}, or later, when ${c.name} is back` : `when ${c.name} is back`}.`]),
+  x.why && !c.online && `You can let it go on when ${c.name} is back.`].filter(Boolean).join(' ');
+}
+// goWith lists the other accounts that a person can choose for it: of the same kind, that may
+// do this work there, also after a question, and have room. The server looks again.
+function goWith(s) {
+  const c = computer(s.computer), f = rightsOf(c, s.folder), kind = s.limit.kind || accountOf(s)?.kind, soon = Date.now() - 12e4; // it goes two minutes after a limit
+  const counts = name => !/^seven_day_/.test(name || '') || s.model.includes(name.slice(10));
+  const room = a => !(a.limits || []).some(l => l.used >= 100 && counts(l.name) && !(new Date(l.resets) <= soon))
+    && !state.sessions.some(x => x.computer === s.computer && x.limit?.account === a.id && x.limit.until > soon && (x.limit.only ? x.limit.model === s.model : counts(x.limit.name)));
+  return accounts(c).filter(a => { const m = a.models?.find(m => m.id === s.model); return m && a.kind === kind && kind !== 'own' && a.id !== s.account && a.signedIn && (s.place !== 'sandbox' || a.sandbox) && (!c.rights || f && useOf(f, a.id, realOf(m)) !== 'no') && room(a) });
+}
+// endOf gives the step that ended a wait: a message, or that a person stopped it.
+const endOf = (of, w) => { const e = of.next.filter(e => e.seq > w.seq).sort((a, b) => a.seq - b.seq)[0]; return e && ![...of.waits.values()].some(x => x.seq > w.seq && x.seq < e.seq) ? e : null };
+// endsWait says of the end of a turn that something else shows it: the wait that it began,
+// also if that came in before it, or that a person stopped a wait.
+function endsWait(e) {
+  const waits = [...ses.waits.values()];
+  if (e.text) { if (!waits.some(w => !w.x.held && w.seq === e.seq + 1)) return false; if (ses.words && sameError(ses.words.text, e.text)) ses.words.d.classList.add('raw'); return true }
+  return ses.next.some(h => h.kind === 'halt' && h.seq === e.seq - 1 && waits.some(w => endOf(ses, w) === h));
+}
+// hideRaw takes away the error that a wait began with. An agent can have said it as a text too.
+function hideRaw(e) {
+  const d = ses.wrong; if (!d || d.at !== e.seq - 1) return;
+  d.classList.add('raw'); if (ses.words && sameError(ses.words.text, d.textContent)) ses.words.d.classList.add('raw');
+}
+const sameError = (text, wrong) => { [text, wrong] = [text, wrong].map(t => t.trim().split(/\s+/).join(' ')); return text === wrong || text.length >= 10 && wrong.includes(text) };
+// wentOn is the message with which it goes on after that. The rest is what the agent heard.
+function wentOn(e) {
+  const mine = ses, [b, box] = folded('', '', '', ...honest(e.text)); b.children[2].remove();
+  return named(el('div', {class: 'ln went by'}, b, box), () => {
+    const s = state.sessions.find(s => s.id === mine.id), c = computer(s?.computer), w = [...mine.waits.values()].filter(w => w.seq < e.seq).sort((a, b) => b.seq - a.seq)[0], a = accounts(c).find(a => a.id === e.account);
+    const how = !w || !a ? '' : a.id === w.x.account ? ' with the same account' : ` with “${a.name}”`;
+    b.children[1].textContent = `${w ? limitOf(w.x, c) + '. ' : ''}Went on${e.by === 'Workmate' ? ` by itself${how}.` : `${how} · ${e.by}`}`;
   });
 }
 // ---- The desktop ----
@@ -1637,7 +1755,7 @@ function tidy() {
   const log = $('log'), on = focused(), kept = new Set;
   if (!log || !ses) return;
   if (ses.of) return drawHelper();
-  const all = [...log.children].filter(e => !e.matches('.run') && e !== ses.partial), folds = new Set;
+  const all = [...log.children].filter(e => !e.matches('.run, .raw') && e !== ses.partial), folds = new Set;
   // From the end of each turn to its start: only the last text stays, or a long one.
   for (let i = all.length - 1, said = false; i >= 0; i--) {
     const e = all[i];
@@ -1667,12 +1785,17 @@ function showNow() {
   const s = ses && state.sessions.find(x => x.id === ses.id), b = ses?.now;
   if (!s || !b) return;
   const c = computer(s.computer), kids = [...$('log').children].filter(e => !e.matches('.run'));
-  const waits = ROLES[s.role] && s.state === 'idle' ? out(s) : [];
+  const waits = ROLES[s.role] && s.state === 'idle' ? out(s) : [], held = reportsWait(s);
   let kind = '', head = 'Ready', text = 'Your turn', from = 0, time = s.updated ? ago(s.updated).replace(/^\d+\S*$/, '$& ago') : '';
   if (s.state === 'asking') { const n = [...ses.asks.values()].filter(d => d.matches('.ask')); kind = 'asks'; head = 'Waits for you'; text = n.at(-1)?.querySelector('b')?.textContent || 'A question'; time = '' }
   else if (s.parked) { kind = 'waits'; head = 'Paused for an update'; text = c.online ? 'Goes on by itself' : `Goes on when ${c.name} is back`; time = '' }
   else if (s.state === 'running' && c.online && ['paused', 'stuck', 'review', 'taken'].includes(deskOf(s.id)?.state)) { kind = 'asks'; head = 'Waits for you'; text = ses.desk?.querySelector('b').textContent || ''; time = '' }
   else if (s.state === 'running' && !c.online) { kind = 'waits'; head = 'Not reachable'; text = `Goes on when ${c.name} is back`; time = '' }
+  else if (s.limit) {
+    const why = s.limit.why; time = '';
+    [kind, head, text] = why ? ['wrong', 'Limit reached', !c.online ? `Can go on when ${c.name} is back` : why === 'barred' ? limitSays(s) : 'Press Go on now, or write what to do'] : ['waits', 'Waits for its limit', limitSays(s)];
+  }
+  else if (held && s.state === 'idle') { [kind, head, text] = [held.why ? 'wrong' : 'waits', 'Reports wait', held.why ? 'Write with another account or model' : 'They come by themselves ' + atTime(held.goes)]; time = '' }
   else if (s.state !== 'running' && isOff(accountOf(s))) { const a = accountOf(s); kind = 'waits'; head = a.runs === 'off' ? 'Model is off' : 'Model starts'; text = a.runs === 'off' ? a.problem || 'Start it to go on' : 'This can take some minutes'; time = '' }
   else if (s.queued) { kind = 'waits'; head = 'Sent'; text = `Waits for ${c.name}`; time = '' }
   else if (s.compacting) { kind = 'busy'; head = 'Compacting'; text = 'Makes a summary of the conversation'; from = s.packing; time = '' }
@@ -1699,6 +1822,12 @@ function showNow() {
   const now = [kind, head, text].join('\n');
   if (b.said !== now) { b.said = now; b.className = 'now ' + kind; b.replaceChildren(el('b', {}, head), el('span', {}, text), el('time', {class: 'dur', title: 'This step'}), el('time', {title: kind === 'busy' ? 'The whole turn' : ''})) }
   b.children[2].textContent = from ? took(Math.max(0, Date.now() - from)) : ''; b.lastChild.textContent = time;
+}
+// showHeld says above the bar that reports for this one wait for room, also while it works.
+function showHeld(s) {
+  const x = reportsWait(s), d = ses.held; if (!d) return;
+  const text = !x ? '' : ` ${limitOf(x, computer(s.computer))}. ${{unknown: 'It is not known until when. They come once a look at the usage shows that there is room.', barred: 'No account may do this work now. They come once one may again.'}[x.why] || (x.goes ? `They come by themselves ${atTime(x.goes)}.` : 'They come once there is room.')} To get them sooner, write with another account or model.`;
+  d.hidden = !x; if (d.said !== text) { d.said = text; d.replaceChildren(el('b', {}, 'Reports wait for room.'), text) }
 }
 // A time without a date is of today, so all is drawn again when the day changes.
 let day = new Date().toDateString();
@@ -1790,7 +1919,7 @@ function openLog(id, of = '') {
   let end = true, high = 0;
   new ResizeObserver(() => { high = log.clientHeight; if (end) log.scrollTop = log.scrollHeight }).observe(log);
   const part = el('div', {class: 'a', hidden: true}); log.append(part);
-  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, arrived() {}, cards: [], reads() { end = atEnd(log) }, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
+  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, waits: new Map, next: [], arrived() {}, cards: [], reads() { end = atEnd(log) }, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
   return log;
 }
 // firstSteps asks for the steps to begin with until they come. Without those the
@@ -1845,10 +1974,11 @@ async function openSession(id, back, from) {
   const fits = el('p', {class: 'fits sm', role: 'status', hidden: true});
   const showFit = ses.showFit = () => { const f = fit(row(), who.now(), input.value); fits.textContent = f?.text || ''; fits.className = 'fits sm' + (f?.stop ? ' bad' : ' dim'); fits.hidden = !f };
   // A tap goes to the question, or to the end.
+  ses.held = el('div', {class: 'awaynote', role: 'note', hidden: true});
   ses.now = el('button', {class: 'now', onclick: () => { const q = [...log.querySelectorAll('.ask')].at(-1); if (q) q.scrollIntoView({block: 'nearest'}); else log.scrollTop = log.scrollHeight }});
   const who = ses.who = picker(allowedIn(computer(row().computer), row().folder), row(), () => { who.touched = true; files.draw(); drawHead() }, (kind, model) => seatFor(computer(row().computer), row().folder, row().place, kind, model), {held: true, fixed: row().role === 'coordinator' && STEADY});
   const files = bag(id, input, () => seeing(computer(row().computer), who), () => row().place !== 'sandbox' && !log.querySelector('.fl')); // only at its first files
-  $('main').replaceChildren(ses.up, el('div', {id: 'head'}), log, ses.now, ses.gauge = gauge(id), el('div', {class: 'who'}, who, ses.gauge.button, ses.known = el('span', {class: 'dim'})), hints, fits, ses.start = el('div', {class: 'starts'}), el('div', {class: 'cmp'}, files.row, files.input, plus(files), input, button));
+  $('main').replaceChildren(ses.up, el('div', {id: 'head'}), log, ses.held, ses.now, ses.gauge = gauge(id), el('div', {class: 'who'}, who, ses.gauge.button, ses.known = el('span', {class: 'dim'})), hints, fits, ses.start = el('div', {class: 'starts'}), el('div', {class: 'cmp'}, files.row, files.input, plus(files), input, button));
   drawHead();
   // The last known steps first, then what is new.
   const old = load('last/' + id, null);
@@ -1940,6 +2070,7 @@ function drawHead() {
   if (ses.of) { drawHelper(); return fill() }
   const log = $('log'), stick = atEnd(log);
   for (const d of log.querySelectorAll('.by')) d.name();
+  showHeld(s);
   ses.workers(s);
   // Which steps stay in sight follows from how the session is.
   const at = [s.state, atWork(s), s.queued, s.parked, begins(s), s.now?.tool && s.now.from].join(); if (ses.at !== at) { ses.at = at; tidy() }

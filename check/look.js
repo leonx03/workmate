@@ -788,6 +788,66 @@ const stayed = async p => {
   await p.clock.setFixedTime(NOW + 5 * MIN); await told(2, 'When nobody does anything');
   await p.clock.setFixedTime(NOW); await p.evaluate(until => on.session({...rowOf('s1'), until}), {q2: NOW + 12 * MIN}); await says(p, '#log', line + '12:12.'); await showsAsk(p);
 };
+// ---- A usage limit ----
+// A turn that ended on one: s3 waits for its account. The number of the last step is that of
+// the wait, as the server has it.
+const SPENT = 'You have hit your limit. It starts again at 14:18 (UTC)';
+const atLimit = more => ({account: 'a1', kind: 'claude', model: 'm1', name: 'five_hour', at: NOW - 5 * MIN, until: NOW + 138 * MIN, goes: NOW + 140 * MIN, ...more});
+const noTime = (why, more) => atLimit({until: undefined, goes: undefined, why, ...more});
+const nextDay = {name: 'seven_day', until: NOW + 1258 * MIN, goes: NOW + 1260 * MIN};
+const spent = (id, five, week = 40) => change(id, {limits: limits(five, week)});
+const limited = (x, need, ...more) => d => {
+  Object.assign(d.state.sessions[2], {state: 'failed', prs: [], limit: {...x, seq: 90}, now: ended(SPENT), ...((need || x.why) && {need: {kind: 'stuck', seq: 89}})});
+  spent(x.account, 100)(d); for (const f of more) f(d);
+};
+const upTo = x => [...busy, ['text', {text: SPENT}], ['done', {text: SPENT}], ['limited', {limited: x}]];
+const wentOn = (by, account) => ['user', {by, account, cut: 'limit', text: 'This comes from Workmate, not from the user. Your turn was cut off, because your account reached its usage limit. Go on where you were.'}];
+const further = [['text', {text: 'I look at the files first, and then run the tests.'}], ...tool('z1', 'Bash', 'npm test')];
+const inCard = '#log .wait', keysOf = p => p.locator(inCard + ' button').allInnerTexts();
+// waitsSo compares all that a person sees of a wait: the words in the card, its buttons and the bar.
+const waitsSo = (words, buttons, now) => async p => {
+  await says(p, inCard, ...words); if (now) await bar(p, now + ' |  | ');
+  const keys = await keysOf(p); if (keys.join() !== buttons.join()) throw new Error(`the buttons are ${keys.join()}, not ${buttons.join()}`);
+  if (await p.locator('#log .bad:visible', {hasText: SPENT}).count() || await p.locator('#log .a:visible', {hasText: SPENT}).count()) throw new Error('the error of the limit shows next to the card');
+};
+// listens keeps what the buttons of a wait send. Each takes a moment, and with text it is refused.
+const listens = (p, text = '') => p.evaluate(text => {
+  const real = fetch; window.went = []; window.refuse = text;
+  window.fetch = async (u, o) => {
+    if (o?.method !== 'POST' || !/\/(go-on|stop|messages)$/.test(u)) return real(u, o);
+    went.push(u + ' ' + (o.body || '')); await new Promise(r => setTimeout(r, 60));
+    return refuse ? new Response(refuse, {status: 409}) : new Response(null, {status: 204});
+  };
+}, text);
+// sendsOnce presses a button twice in a row, and compares what went out.
+const sendsOnce = (name, want, text) => async p => {
+  await listens(p, text);
+  await p.locator(inCard).getByRole('button', {name, exact: true}).evaluate(b => { b.click(); b.click(); b.parentElement.querySelectorAll('button').forEach(x => x.click()) });
+  await calm(p);
+  const went = await p.evaluate(() => window.went); if (went.join(' + ') !== want) throw new Error(`sent: ${went.join(' + ')}, not ${want}`);
+  const shut = await p.locator(inCard + ' button').evaluateAll(l => l.map(b => b.disabled)); if (shut.some(x => x === !!text)) throw new Error(text ? 'after an error the buttons stay off' : 'the buttons can be pressed again');
+  if (!text) return;
+  await p.locator(inCard + ' [role=alert]').getByText(text[0].toUpperCase() + text.slice(1)).waitFor();
+  if (await p.locator('#note').isVisible()) throw new Error('the error stands somewhere else too');
+};
+// tells gives the page news of the open session, as the server sends it: its row, and new steps.
+const tells = (p, row, ...steps) => p.evaluate(([row, steps, at]) => {
+  const s = state.sessions.find(s => s.id === 's3');
+  if (steps.length) on.steps({session: 's3', events: steps.map(([kind, more], i) => ({seq: ses.last + 1 + i, at, kind, ...more}))});
+  if (row) on.session({...s, limit: undefined, need: undefined, ...row});
+}, [row, steps, NOW]);
+// Rows that wait next to each other, and one that leads and waits for reports.
+const limitRows = d => {
+  const row = (id, title, more) => d.state.sessions.push(session(id, title, 'failed', 5, {now: ended(SPENT), ...more}));
+  d.state.sessions = d.state.sessions.filter(s => s.id !== 's3');
+  row('l1', 'Make the order button larger', {limit: atLimit()});
+  row('l2', 'Write the text for the new page', {limit: atLimit(nextDay), need: {kind: 'stuck', seq: 9}});
+  row('l3', long, {limit: noTime('unknown', {name: ''}), need: {kind: 'stuck', seq: 9}});
+  d.state.sessions.push(session('l4', 'Lead the new checkout', 'idle', 5, {role: 'manager', need: {kind: 'stuck', seq: 9, held: atLimit({...nextDay, held: true})}}));
+};
+const heldReports = (held, more) => d => Object.assign(d.state.sessions[2], {role: 'manager', prs: [], state: 'idle', now: ended('Two of the three are at work'), need: {kind: 'stuck', seq: 40, held}, ...more});
+const groupOf = async (p, id, want) => { const g = await p.evaluate(id => group(state.sessions.find(s => s.id === id)), id); if (g !== want) throw new Error(`${id} stands under ${g}, not under ${want}`) };
+
 const states = {
   'list': {both: true, width: 1200, act: p => listIs(p, p.viewportSize().width > 700 ? '0 desktop (this computer)' : '0 desktop (linked)', '1 work', '2 archive', '2 clients !2 4', '2 private 1', '2 school', '0 laptop (not reachable, last seen 10:20)', '1 photos 1')},
   // One computer: its name is nowhere, and all stands a step to the left. Not reachable, a line on top says so.
@@ -1493,6 +1553,146 @@ const states = {
   'session-parked-put-away': {at: 's/s3', data: parks('s3'), talk: parked, act: async p => { await press('Archive or delete')(p); await p.getByText('goes on after the update').waitFor() }},
   'session-parked-goes-on': {at: 's/s3', talk: [...parked, ['user', {by: 'Workmate', cut: 'update', text: 'This comes from Workmate, not from the user. Workmate was updated.'}], ...tool('z1', 'Read', 'cart.js')], act: async p => {
     await p.locator('.ln.by', {hasText: 'by itself, after the update'}).waitFor(); await p.locator('.now.busy').getByText('Read: cart.js').waitFor();
+  }},
+  // ---- A usage limit ----
+  'limit-waits': {at: 's/s3', both: true, data: limited(atLimit()), talk: upTo(atLimit()), act: async p => {
+    await waitsSo(['“personal” reached its 5-hour limit', 'This goes on by itself at 14:20, where it was.'], ['Go on now', 'Go on with “agents”', 'Stop waiting'], 'Waits for its limit | Goes on by itself at 14:20')(p);
+    await groupOf(p, 's3', 'agent');
+  }},
+  'limit-week': {at: 's/s3', both: true, data: limited(atLimit(nextDay), true, spent('a2', 20, 100)), talk: upTo(atLimit(nextDay)), act: async p => {
+    await waitsSo(['“personal” reached its weekly limit', 'This goes on by itself on Thu 09:00, where it was.'], ['Go on now', 'Stop waiting'], 'Waits for its limit | Goes on by itself on Thu 09:00')(p);
+    await groupOf(p, 's3', 'human');
+  }},
+  'limit-unknown': {at: 's/s3', both: true, data: limited(noTime('unknown', {name: ''}), true, spent('a2', 100)), talk: upTo(noTime('unknown', {name: ''})), act: async p => {
+    await waitsSo(['“personal” reached a usage limit', 'It is not known until when', 'once a look at the usage shows that there is room'], ['Go on now', 'Stop waiting'], 'Limit reached | Press Go on now, or write what to do')(p);
+    await groupOf(p, 's3', 'human');
+  }},
+  // A limit that is over later than this week has a date, or its day could be the wrong one.
+  'limit-far': {at: 's/s3', data: limited(atLimit({name: 'seven_day', until: NOW + 9 * 1440 * MIN, goes: NOW + 9 * 1440 * MIN + 2 * MIN}), true), talk: upTo(atLimit({name: 'seven_day'})), act: p => bar(p, 'Waits for its limit | Goes on by itself on 23 Jan, 12:02 |  | ')},
+  // The time is that of who reads it: in Tokyo it is evening, and 14:20 there is another day.
+  'limit-zone': {at: 's/s3', zone: 'Asia/Tokyo', data: limited(atLimit({goes: NOW + 200 * MIN})), talk: upTo(atLimit()), act: p => bar(p, 'Waits for its limit | Goes on by itself on Thu 00:20 |  | ')},
+  'limit-open': {at: 's/s3', both: true, data: limited(noTime('open', {until: NOW + 138 * MIN})), talk: [...busy, ...tool('o1', 'Bash', 'npm run migrate'), ...upTo(noTime('open')).slice(-3)], act: async p => {
+    await waitsSo(['“personal” reached its 5-hour limit', 'A command or a change may have been open, so this does not go on by itself.', 'look first how far that got', 'The limit starts again at 14:18.'], ['Go on now', 'Go on with “agents”', 'Stop waiting'], 'Limit reached | Press Go on now, or write what to do')(p);
+  }},
+  'limit-again': {at: 's/s3', both: true, data: limited(noTime('again')), talk: [...upTo(atLimit({at: NOW - 200 * MIN})), wentOn('Workmate', 'a1'), ['done', {text: SPENT}], ['limited', {limited: noTime('again')}]], act: async p => {
+    if (await p.locator(inCard).count() !== 1) throw new Error('there is more than one card');
+    await waitsSo(['“personal” reached its 5-hour limit', 'reached a limit again before it did anything', 'does not go on by itself any more'], ['Go on now', 'Go on with “agents”', 'Stop waiting'], 'Limit reached | Press Go on now, or write what to do')(p);
+  }},
+  'limit-barred': {at: 's/s3', both: true, data: limited(noTime('barred'), true, change('a1', {signedIn: false}), change('a2', {signedIn: false})), talk: upTo(noTime('barred')), act: async p => {
+    await waitsSo(['No account may do this work here now', 'This goes on by itself once one may again.'], ['Go on now', 'Stop waiting'], 'Limit reached | No account may do this work now')(p);
+  }},
+  'limit-held': {at: 's/s3', both: true, data: limited(atLimit({held: true})), talk: [...busy, ['stopped', {cut: 'update', text: 'Workmate is being updated'}], ['limited', {limited: atLimit({held: true})}]], act: async p => {
+    await waitsSo(['“personal” has used up its 5-hour limit', 'It was to go on after an update or a restart, and now waits for room. This goes on by itself at 14:20.'], ['Go on now', 'Go on with “agents”', 'Stop waiting'], 'Waits for its limit | Goes on by itself at 14:20')(p);
+  }},
+  'limit-held-open': {at: 's/s3', data: limited(noTime('open', {held: true})), talk: [...busy, ['stopped', {cut: 'open', text: 'Workmate restarted on this computer'}], ['limited', {limited: noTime('open', {held: true})}]], act: waitsSo(['has used up its 5-hour limit', 'after an update or a restart', 'may have been open'], ['Go on now', 'Go on with “agents”', 'Stop waiting'], 'Limit reached | Press Go on now, or write what to do')},
+  // Reports for one that leads wait. It did not stop itself, so there is nothing to let go on.
+  'limit-reports': {at: 's/s3', both: true, data: heldReports(atLimit({...nextDay, held: true})), act: async p => {
+    await says(p, '.awaynote', 'Reports wait for room.', '“personal” has used up its weekly limit.', 'They come by themselves on Thu 09:00.', 'To get them sooner, write with another account or model.');
+    await bar(p, 'Reports wait | They come by themselves on Thu 09:00 |  | '); await groupOf(p, 's3', 'human');
+    if (await p.locator(inCard).count()) throw new Error('there is a card of a turn that waits');
+  }},
+  'limit-reports-unknown': {at: 's/s3', data: heldReports(noTime('unknown', {name: '', held: true})), act: async p => {
+    await says(p, '.awaynote', '“personal” has reached a usage limit.', 'It is not known until when. They come once a look at the usage shows that there is room.'); await bar(p, 'Reports wait | Write with another account or model |  | ');
+  }},
+  // At work it still says what it does, and the line above the bar says that reports wait.
+  'limit-reports-busy': {at: 's/s3', data: heldReports(atLimit({...nextDay, held: true}), {state: 'running', now: doing(12, 'Read', 'cart.js', 3)}), act: async p => { await says(p, '.awaynote', 'Reports wait for room.'); await says(p, '.now', 'Working', 'Read: cart.js'); await groupOf(p, 's3', 'human') }},
+  'limit-reports-over': {at: 's/s3', data: heldReports(atLimit({...nextDay, held: true})), act: async p => { await p.locator('.awaynote').waitFor(); await tells(p, {}); await p.locator('.awaynote').waitFor({state: 'hidden'}); await says(p, '.now', 'Ready') }},
+  'limit-moved': {at: 's/s3', both: true, data: d => { Object.assign(d.state.sessions[2], {account: 'a2', prs: [], now: doing(2, 'Bash', 'npm test', 9)}); spent('a1', 100)(d) }, talk: [...upTo(atLimit()), wentOn('Workmate', 'a2'), ...further], act: async p => {
+    await says(p, '#log .ln.by', '“personal” reached its 5-hour limit. Went on by itself with “agents”.');
+    if (await p.locator('#log .wait:visible, #log .past:visible').count() || await p.getByText(SPENT).filter({visible: true}).count()) throw new Error('more than one line tells of the limit');
+    await p.locator('#log .ln.by button').click(); await p.locator('#log .ln.by .bx').getByText('Go on where you were').waitFor();
+  }},
+  // How a wait ended is one line each time: with the same account, by a person, stopped, or by a message.
+  'limit-ends': {at: 's/s3', both: true, data: d => { Object.assign(d.state.sessions[2], {prs: []}) }, talk: [
+    ...upTo(atLimit({at: NOW - 900 * MIN})), wentOn('Workmate', 'a1'), ['text', {text: 'The first part is done.'}], ['done', {ms: 9000}],
+    ...upTo(atLimit({at: NOW - 700 * MIN, name: 'seven_day'})).slice(-3), wentOn('a phone with a really long name', 'a2'), ['text', {text: 'The second part too.'}], ['done', {ms: 9000}],
+    ...upTo(atLimit({at: NOW - 500 * MIN})).slice(-3), ['halt', {by: 'phone'}], ['done', {}],
+    ...upTo(atLimit({at: NOW - 300 * MIN})).slice(-3), ['user', {text: 'Leave the tests, and look at the button.', by: 'phone'}], ['text', {text: 'I look at the button.'}]], act: async p => {
+    const lines = await p.locator('#log .by:visible').allInnerTexts(), want = ['“personal” reached its 5-hour limit. Went on by itself with the same account.', '“personal” reached its weekly limit. Went on with “agents” · a phone with a really long name', '“personal” reached its 5-hour limit. Stopped waiting · phone', '“personal” reached its 5-hour limit.'];
+    if (lines.map(x => x.replace(/\s+/g, ' ').trim()).join('|') !== want.join('|')) throw new Error('the lines are ' + lines.join('|'));
+    const ends = await p.locator('#log .end').count(); const want2 = 2 + busy.filter(([k, x]) => k === 'done' && !x.text).length; if (ends !== want2) throw new Error(`${ends} ends of a turn, not ${want2}`);
+  }},
+  'limit-long': {at: 's/s3', both: true, data: d => {
+    const other = (id, name) => ({...d.state.computers[0].accounts[0], id, name, limits: limits(3, 9)});
+    limited(noTime('open', {name: 'seven_day_opus', until: NOW + 1258 * MIN}), true, change('a1', {name: 'the-account-of-the-whole-company-with-a-name-that-is-really-too-long'}))(d);
+    d.state.computers[0].accounts.push(other('a7', 'another-account-with-a-name-that-is-really-too-long-for-one-button'), other('a8', 'a third one with spaces in a name that goes on and on'));
+    for (const f of [...d.state.computers[0].rights]) Object.assign(f.who, {a7: rule('yes', 'yes', 'ask', 'ask'), a8: rule('yes', 'yes', 'ask', 'ask')});
+    d.state.sessions[2].title = long;
+  }, talk: upTo(noTime('open', {name: 'seven_day_opus'})), act: async p => { await says(p, inCard, 'reached its weekly limit for Opus', 'The limit starts again on Thu 08:58.'); if ((await keysOf(p)).length !== 5) throw new Error('not every account has a button') }},
+  'limit-off': {at: 's/s3', both: true, data: limited(atLimit(), false, d => { d.state.computers[0].online = false; delete d.state.sessions[2].need }), talk: upTo(atLimit()), act: async p => {
+    await waitsSo(['This goes on by itself at 14:20, or later, when desktop is back.'], ['Stop waiting'], 'Waits for its limit | Goes on at 14:20, or when desktop is back')(p);
+  }},
+  'limit-off-stop': {at: 's/s3', data: limited(atLimit(), false, d => { d.state.computers[0].online = false }), talk: upTo(atLimit()), act: sendsOnce('Stop waiting', '/api/sessions/s3/stop ')},
+  'limit-off-over': {at: 's/s3', data: limited(atLimit({goes: NOW - MIN, until: NOW - 3 * MIN}), false, d => { d.state.computers[0].online = false }), talk: upTo(atLimit()), act: waitsSo(['This goes on by itself when desktop is back.'], ['Stop waiting'], 'Waits for its limit | Goes on when desktop is back')},
+  'limit-off-open': {at: 's/s3', data: limited(noTime('open'), false, d => { d.state.computers[0].online = false; delete d.state.sessions[2].need }), talk: upTo(noTime('open')), act: async p => { await waitsSo(['You can let it go on when desktop is back.'], ['Stop waiting'], 'Limit reached | Can go on when desktop is back')(p); await groupOf(p, 's3', 'human') }},
+  // The rows, in the list of a folder.
+  'limit-list': {both: true, width: 1200, data: limitRows, act: async p => {
+    await folder('webshop')(p);
+    await says(p, '#in', 'limit until 14:20', 'limit until Thu 09:00', 'limit reached', 'reports wait'); await groupOf(p, 'l1', 'agent'); for (const id of ['l2', 'l3', 'l4']) await groupOf(p, id, 'human');
+    if (await p.locator('#in :is([data-k=l1], [data-k=l2], [data-k=l3], [data-k=l4]) .st.failed').count()) throw new Error('one that waits stands as stopped');
+  }},
+  // Under the one that leads: what waits is on its way, and what needs a person says so.
+  'limit-crew': {at: 's/s0', both: true, width: 1440, data: d => {
+    crew()(d); const wait = (i, x, need) => Object.assign(d.state.sessions[i], {state: 'failed', prs: [], limit: x, now: ended(SPENT), work: word('building'), ...(need && {need: {kind: 'stuck', seq: 9}})});
+    wait(0, atLimit()); wait(1, atLimit(nextDay), true); wait(3, noTime('open'), true);
+    d.state.sessions.find(s => s.id === 's0').state = 'idle';
+  }, talk: crewTalk, act: async p => {
+    await seeWork(p); await says(p, '#crew', 'waits for a limit', 'limit reached', 'Goes on by itself at 14:20', 'Goes on by itself on Thu 09:00', 'Something may have been open'); await p.locator('#crew').getByText('stopped', {exact: true}).waitFor({state: 'detached'});
+    if (await p.getByText(SPENT).filter({visible: true}).count()) throw new Error('the error of the limit shows in a row');
+  }},
+  'limit-thread': {at: 's/m0', data: d => { chain('idle', 's3')(d); limited(atLimit())(d) }, act: async p => { await says(p, '.now', 'Waits for 1 session', 'Goes on by itself at 14:20'); await groupOf(p, 's3', 'agent') }},
+  // ---- What the buttons do ----
+  'limit-go': {at: 's/s3', data: limited(atLimit()), talk: upTo(atLimit()), act: sendsOnce('Go on now', '/api/sessions/s3/go-on ')},
+  'limit-go-with': {at: 's/s3', data: limited(atLimit()), talk: upTo(atLimit()), act: sendsOnce('Go on with “agents”', '/api/sessions/s3/go-on {"account":"a2"}')},
+  'limit-stop': {at: 's/s3', data: limited(atLimit()), talk: upTo(atLimit()), act: sendsOnce('Stop waiting', '/api/sessions/s3/stop ')},
+  'limit-refused': {at: 's/s3', both: true, data: limited(atLimit()), talk: upTo(atLimit()), act: async p => {
+    await sendsOnce('Go on with “agents”', '/api/sessions/s3/go-on {"account":"a2"}', 'this account has used up its limit too; there is room again in 2 hours and 10 minutes')(p);
+    // News that changes nothing leaves the error there; the next press takes it away.
+    await tells(p, {limit: {...atLimit(), seq: 90}}); await p.locator(inCard + ' [role=alert]').waitFor();
+    await p.evaluate(() => { went.length = 0; refuse = '' }); await p.locator(inCard).getByRole('button', {name: 'Go on now'}).click(); await calm(p);
+    if (await p.locator(inCard + ' [role=alert]:visible').count()) throw new Error('the error stays after a press that worked');
+    if (await p.evaluate(() => went.join()) !== '/api/sessions/s3/go-on ') throw new Error('it cannot be tried again');
+    await p.evaluate(() => { refuse = 'this account has used up its limit too; there is room again in 2 hours and 10 minutes' }); await tells(p, {}); await tells(p, {limit: {...atLimit(), seq: 90}});
+    await p.locator(inCard).getByRole('button', {name: 'Go on with “agents”'}).click(); await p.locator(inCard + ' [role=alert]').waitFor();
+  }},
+  'limit-refused-off': {at: 's/s3', data: limited(atLimit()), talk: upTo(atLimit()), act: sendsOnce('Go on now', '/api/sessions/s3/go-on ', 'this computer is not reachable')},
+  // A button for an account is only there if that account may do this work and has room.
+  'limit-who': {at: 's/s3', width: 1200, data: limited(atLimit(), false, d => {
+    const c = d.state.computers[0], f = c.rights.find(f => f.path === shop), one = (id, name, more, use = rule('yes', 'yes', 'ask', 'ask')) => { c.accounts.push({...c.accounts[0], id, name, limits: limits(3, 9), ...more}); if (use) f.who[id] = use };
+    one('ok', 'has room'); one('asks', 'asks first', {}, rule('yes', 'yes', 'ask', 'ask', 'ask')); one('new', 'nobody set', {}, null); one('over', 'started again', {limits: [{name: 'five_hour', used: 100, resets: new Date(NOW - 5 * MIN).toISOString()}]});
+    one('other', 'only another family', {limits: [{name: 'seven_day_zebra', used: 100, resets: new Date(NOW + 900 * MIN).toISOString()}]});
+    one('no', 'may not work here', {}, rule('yes', 'yes', 'ask', 'ask', 'no')); one('out', 'signed out', {signedIn: false}); one('old', 'without the model', {models: [models[1]]}); one('kind', 'another kind', {kind: 'openai'});
+    one('full', 'used up', {limits: limits(100, 40)}); one('just', 'just started again', {limits: [{name: 'five_hour', used: 100, resets: new Date(NOW - MIN).toISOString()}]}); one('when', 'nobody knows', {limits: [{name: 'five_hour', used: 100}]});
+    one('known', 'reached in another session'); d.state.sessions.push(session('l9', 'Another one', 'failed', 3, {account: 'known', limit: atLimit({account: 'known'})}));
+    change('a2', {signedIn: false})(d);
+  }), talk: upTo(atLimit()), act: async p => { const keys = (await keysOf(p)).join('|'), want = 'Go on now|Go on with “has room”|Go on with “asks first”|Go on with “nobody set”|Go on with “started again”|Go on with “only another family”|Stop waiting'; if (keys !== want) throw new Error('the buttons are ' + keys) }},
+  'limit-who-box': {at: 's/s3', data: limited(atLimit(), false, d => { d.state.sessions[2].place = 'sandbox' }), talk: upTo(atLimit()), act: async p => { if ((await keysOf(p)).join('|') !== 'Go on now|Stop waiting') throw new Error('an account without a sign-in for the sandbox has a button') }},
+  // News of the same wait changes the card in its place, and keeps the focus.
+  'limit-news': {at: 's/s3', data: limited(noTime('unknown')), talk: upTo(noTime('unknown')), act: async p => {
+    await p.locator(inCard).getByRole('button', {name: 'Stop waiting'}).focus();
+    await tells(p, {limit: {...atLimit(), seq: 90}}, ['limited', {limited: atLimit()}]);
+    await waitsSo(['This goes on by itself at 14:20'], ['Go on now', 'Go on with “agents”', 'Stop waiting'], 'Waits for its limit | Goes on by itself at 14:20')(p);
+    if (await p.locator('#log .by').count() !== 1) throw new Error('news of a wait is a card of its own');
+    if (await p.evaluate(() => document.activeElement.textContent) !== 'Stop waiting') throw new Error('the focus is lost');
+    await tells(p, {state: 'running', now: undefined, account: 'a2'}, wentOn('Workmate', 'a2'));
+    await says(p, '#log .ln.by', '“personal” reached its 5-hour limit. Went on by itself with “agents”.'); if (await p.locator(inCard).count()) throw new Error('the card stays after it went on');
+    // And again, after some work: a wait of its own.
+    await tells(p, {state: 'failed', account: 'a2', limit: {...atLimit({account: 'a2', at: NOW}), seq: 99}}, ...further.slice(0, 1), ['done', {text: SPENT}], ['limited', {limited: atLimit({account: 'a2', at: NOW})}]);
+    await says(p, inCard, '“agents” reached its 5-hour limit'); if (await p.locator(inCard).count() !== 1) throw new Error('there is more than one card');
+  }},
+  // The end of the turn is on the page before: scrolled back to, its error does not show either.
+  'limit-older': {at: 's/s3', page: 3, data: limited(atLimit()), past: [...busy, ['user', {text: 'And now the tests.'}], ['text', {text: 'I run them.'}], ['text', {text: SPENT}], ['done', {text: SPENT}]], talk: [['limited', {limited: noTime('unknown')}], ['limited', {limited: atLimit()}], ['limited', {limited: atLimit()}]], act: async p => {
+    await p.locator(inCard).waitFor(); await p.evaluate(async () => { while (ses.first > 1) await older() });
+    await waitsSo(['This goes on by itself at 14:20'], ['Go on now', 'Go on with “agents”', 'Stop waiting'], 'Waits for its limit | Goes on by itself at 14:20')(p);
+  }},
+  // Taken back after it was put away, it has the button that a turn has that was cut off.
+  'limit-taken-back': {at: 's/s3', both: true, data: d => { limited(atLimit())(d); delete d.state.sessions[2].limit; d.state.sessions[2].cut = true }, talk: upTo(atLimit()), act: async p => {
+    await waitsSo(['“personal” reached its 5-hour limit', 'This does not go on by itself any more.'], ['Go on'])(p); await says(p, '.now', 'Cut off', 'Press Go on, or write what to do'); await sendsOnce('Go on', '/api/sessions/s3/go-on ')(p);
+  }},
+  // A message goes the usual way. If it is refused, the wait stays.
+  'limit-message': {at: 's/s3', data: limited(atLimit()), talk: upTo(atLimit()), act: async p => {
+    await listens(p, 'all accounts have used up their limit. What was cut off goes on by itself in 2 hours and 20 minutes.'); await p.getByRole('textbox', {name: 'Message'}).fill('Leave the tests'); await p.getByRole('button', {name: 'Send', exact: true}).click();
+    await p.locator('#note').getByText('goes on by itself in 2 hours').waitFor(); await p.locator(inCard).waitFor(); if (await p.getByRole('textbox', {name: 'Message'}).inputValue() !== 'Leave the tests') throw new Error('what was typed is gone');
   }},
   'update-none': {width: 1360, act: async p => { if (await p.locator('#up').isVisible()) throw new Error('there is a button without an update') }},
   'update-older-app': {on: 'window', data: d => { d.here = 'old' }, act: async p => { if (await p.locator('#up').isVisible()) throw new Error('there is a button that an older app does not know') }},
@@ -2985,7 +3185,7 @@ function stand({update, here, keeps, fails, fault, older, page, adding, lost, sp
   const looks = {phone: {viewport: {width: 360, height: 780}, colorScheme: 'dark', hasTouch: true, isMobile: true, deviceScaleFactor: 2}, window: {viewport: {width: 1000, height: 780}, colorScheme: 'light', deviceScaleFactor: 1.5}};
   for (const [name, s] of Object.entries(states)) for (const on of Object.keys(looks)) if ((!s.on || s.on === on) && name.includes(only)) jobs.push([name, s, on]);
   const shoot = async ([name, s, on]) => {
-    const context = await browser.newContext({...looks[on], ...(s.width && (on === 'window' || s.on === 'phone') ? {viewport: {width: s.width, height: s.height || 950}} : {}), reducedMotion: 'reduce', locale: 'en-GB', timezoneId: 'UTC'}), p = await context.newPage(), id = `${on}-${name}`;
+    const context = await browser.newContext({...looks[on], ...(s.width && (on === 'window' || s.on === 'phone') ? {viewport: {width: s.width, height: s.height || 950}} : {}), reducedMotion: 'reduce', locale: 'en-GB', timezoneId: s.zone || 'UTC'}), p = await context.newPage(), id = `${on}-${name}`;
     p.setDefaultTimeout(8000);
     p.on('pageerror', e => wrong.push([id, e.message]));
     try {
