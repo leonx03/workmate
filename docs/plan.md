@@ -313,7 +313,7 @@ A session may read the folder in which it started, and everything below that. Fo
 
 **What is a wall here, and what is not.** The sandbox is a wall. Directly on the computer it is Workmate that refuses, and only for the reading and writing tools of the agent. A command runs with all your rights, on every system. That is why it asks, and why a yes to a command can reach a closed place too. A wall for that needs a second user on the computer.
 
-**Widening counts on one computer, narrowing counts everywhere.** Linking a folder or giving more rights is only possible in the window of the computer that has the folder. A phone shows the rights and can take them away; that counts for every linked folder with the same name, on every computer, also on one that is off and comes back later. Accounts are matched by kind and name. Unlinking, and switching the sandbox on or off, stay on one computer. One lost phone therefore cannot open a folder.
+**Widening counts on one computer, narrowing counts everywhere.** Linking a folder or giving more rights is only possible in the window of the computer that has the folder. A phone shows the rights and can take them away; that counts for every linked folder with the same name, on every computer, also on one that is not reachable and comes back later. Accounts are matched by kind and name. Unlinking, and switching the sandbox on or off, stay on one computer. One lost phone therefore cannot open a folder.
 
 **Where it is kept.** The rights are on the computer, next to the link itself and [the choice for the computer](#how-agents-work-on-a-computer), with a history of every change that you can put back. The server only passes narrowings on, in a numbered list. It holds no rights that it could give, so whoever takes over the server cannot widen anything. The price: a new computer starts without the rules of the others.
 
@@ -327,7 +327,7 @@ A session may read the folder in which it started, and everything below that. Fo
 - The work folder, a disk, a home folder and what holds sign-ins cannot be deleted here.
 - A folder that is linked by itself has **Only unlink** as the first choice: it goes out of Workmate and its files stay.
 
-**Unlinking a folder** takes it out of the list on every open page at once, also if it has sessions. None of those is lost: they stand [in Settings, under Archived sessions](#archiving-and-deleting), and are back in their place when the folder is linked again. A [thread](#coordinator-and-manager) stays in the column of the one that leads it. A session that is still at work has to be stopped first; a message that waits for its turn or for your yes counts as work. Only the folder that you chose goes, also if another one on that computer has the same name. The same goes for unlinking from a phone, for a proposal of an agent, for putting the setup back and for choosing another work folder. If work begins just after a phone was allowed to unlink, that work stops. Taking the rights of an account away never waits, also not from a phone: that counts at once, and stops its sessions there. The server remembers the paths of the linked folders of each computer, and nothing of their rules, so the folder also stays away while that computer is off. Every device that you approved sees those paths, also a computer with agents.
+**Unlinking a folder** takes it out of the list on every open page at once, also if it has sessions. None of those is lost: they stand [in Settings, under Archived sessions](#archiving-and-deleting), and are back in their place when the folder is linked again. A [thread](#coordinator-and-manager) stays in the column of the one that leads it. A session that is still at work has to be stopped first; a message that waits for its turn or for your yes counts as work. Only the folder that you chose goes, also if another one on that computer has the same name. The same goes for unlinking from a phone, for a proposal of an agent, for putting the setup back and for choosing another work folder. If work begins just after a phone was allowed to unlink, that work stops. Taking the rights of an account away never waits, also not from a phone: that counts at once, and stops its sessions there. The server remembers the paths of the linked folders of each computer, and nothing of their rules, so the folder also stays away while that computer is not reachable. Every device that you approved sees those paths, also a computer with agents.
 
 **A folder that is not on the disk** any more shows as not found, with a button to unlink it. Workmate never unlinks it by itself, also not when you put the setup back, because a disk that is not connected looks the same. The app looks once a minute, and when something goes wrong with a folder, whether the linked folders and those with a session are there. When the folder is back, the mark goes. A message in it stops with an error that says so. The work folder has no such button: you choose another one in Settings.
 
@@ -613,13 +613,15 @@ Two sidebars stand on the left of the conversation. The first has the folders, t
 
 **The second sidebar** has the next layer of a folder: the folders in it, and its sessions. A coordinator is not in it, and neither are threads. It goes along with the conversation. You can also open another folder there, and the conversation stays. At its top are **+ New session**, where you can also make a new folder, the balloon for the [coordinator](#coordinator-and-manager), and the gear for [its settings](#linking-folders). Then come its sessions, what waits for a human first, then the folders in it, and the folder around it. So every folder can be reached, also without sessions.
 
-The computer tells what is in a folder one level at a time, and nothing keeps that. Links do not show, and neither do folders that begin with a dot or that programs keep for themselves, such as `.workmate` and `node_modules`. A folder with a repository is where you work, so it ends there: of what is in it, only folders with a session, with rules of their own or with a repository of their own show. The work folder itself always shows its folders. While the computer is off, only folders with sessions show.
+The computer tells what is in a folder one level at a time, and nothing keeps that. Links do not show, and neither do folders that begin with a dot or that programs keep for themselves, such as `.workmate` and `node_modules`. A folder with a repository is where you work, so it ends there: of what is in it, only folders with a session, with rules of their own or with a repository of their own show. The work folder itself always shows its folders. While the computer is not reachable, only folders with sessions show.
 
 A session with its own copy stands under the folder that the copy was made from. The same path on two computers is one folder; with more than one computer, each session says on which it is.
 
+**A computer that is not reachable** can be off, asleep or without a connection; Workmate cannot tell which, so it says no more than that, with when it was last there: "not reachable, last seen 14:20", and with the date if that was another day. Its sessions stay to be read. Their rows are dim and say "as it was at 14:20" instead of their age. The conversation, and a folder that no other computer has, begin with a line that says the same and that work which was busy there may go on. In such a folder no session can begin. The server keeps the time when the connection of a computer ends, also when the server itself stops in order, and forgets it when that computer is back. So after a hard stop of the server nobody knows it, and the page gives no time.
+
 **What is archived is in no column**, and no number counts it. It has [a page of its own under Settings](#archiving-and-deleting). There too is what is at rest in a folder that is not linked on its computer any more. If the same folder is still linked on another computer, it stays in the list with the sessions of that computer. A thread in a folder that is not linked stands in the column of the one that leads it, as long as that one is in the list. A folder with nothing but archived sessions is one without sessions. An archived session that is open shows its folder in the second sidebar, without a row of its own; if that folder is not in the list, the second sidebar stays as it was.
 
-**What works or asks something is never out of sight**, also if its folder is not linked any more, and then also while its computer is off. The one exception is what you archived yourself on a computer that is off: that computer may never come back. If it does, and the session still works or asks, it shows again.
+**What works or asks something is never out of sight**, also if its folder is not linked any more, and then also while its computer is not reachable. The one exception is what you archived yourself on a computer that is not reachable: that computer may never come back. If it does, and the session still works or asks, it shows again.
 
 A session says at its top where it works: the real folder on the computer, in the sandbox or directly, where its own copy is, on which branch, and from which branch and commit that copy was made.
 
@@ -639,7 +641,7 @@ A session is in one group, by who or what has to do something now, and that give
 | --- | --- |
 | **Waiting for human** | The agent asks something, stopped with an error, or gives no sign of life. Or a pull request needs you: changes requested, failed checks, a review, or merging |
 | **Waiting for CI** | The checks of a pull request are running, and nothing else needs you |
-| **Waiting for agent** | You sent a message, and no agent works on it yet or any more, because the computer is off |
+| **Waiting for agent** | You sent a message, and no agent works on it yet or any more, because the computer is not reachable |
 | **In progress** | The agent is at work |
 | **Inactive** | The agent is finished, and no pull request is open |
 
@@ -655,7 +657,7 @@ The server decides in one place whether a session needs a person, and sends that
 | **It is stuck** | It stopped with an error or on a limit, or was cut off and waits for Go on. Or its agent gives [no sign of life](#no-sign-of-life) | A person or the one that leads stopped it, or the one that leads heard how it ended |
 | **It is ready** | It finished | A person or the one that leads stopped it, somebody leads it, or work that it gave out itself is still going on, or ended and still has to be told |
 
-One that leads cannot always hear it: it is put away or deleted, had 40 reports in a row, or all its accounts are used up. Then its thread needs a person, unless the coordinator above it hears of that now, or will. The report to that one names those ends, so this stays so after a new start of the server. The page first gets the row without a need, and once more if the report could not be told, so it never sees a need that is taken back at once. What is put away, waits for an update or is on a computer that is off needs nobody. When such a computer comes back, a desktop that still waits and an agent that is still silent keep their step.
+One that leads cannot always hear it: it is put away or deleted, had 40 reports in a row, or all its accounts are used up. Then its thread needs a person, unless the coordinator above it hears of that now, or will. The report to that one names those ends, so this stays so after a new start of the server. The page first gets the row without a need, and once more if the report could not be told, so it never sees a need that is taken back at once. What is put away, waits for an update or is on a computer that is not reachable needs nobody. When such a computer comes back, a desktop that still waits and an agent that is still silent keep their step.
 
 This is less than the group Waiting for human, which also has threads whose coordinator goes on with them, and pull requests.
 
@@ -664,7 +666,7 @@ This is less than the group Waiting for human, which also has threads whose coor
 An agent writes line after line while its model thinks and answers. If nothing comes for ten minutes, its session is stuck, and shows **no sign** with the time, in the row and above the message box.
 
 - **Only while the model has to say something.** Not while a step or a helper runs, however long, a question is open, a summary is made or an update holds it. What an agent answers Workmate itself, such as how full the conversation is, is no sign of its model.
-- **The app counts**, in rounds of eight seconds, and not by the clock. So a computer that slept gives no alarm. With each round it tells the server which agents are silent and since when. The server takes it back at the next line, and when the computer goes off.
+- **The app counts**, in rounds of eight seconds, and not by the clock. So a computer that slept gives no alarm. With each round it tells the server which agents are silent and since when. The server takes it back at the next line, and when the computer goes away.
 - **For a thread too.** The one that leads it only hears of an end.
 - **Nothing is stopped because of it.** It can still go on: a slow model of your own can need that long to read a large conversation.
 - **What it cannot tell** is whether a step that runs is stuck. A build that works and one that hangs look the same from outside.
@@ -718,12 +720,12 @@ This is about what stops halfway. It is no copy: who loses the disk of the serve
 
 **Settings, Archived sessions** says how many there are and opens a page with all of them, the last used first and 50 at a time: what you archived, also threads, and what is at rest in a folder that is not linked any more. Each has its title, its folder, its age and, with more than one computer, which one it is on, with **Open** and **Take back**. If its folder is not linked, it says so and has no Take back: link the folder again first. The page follows the news and stays where it was, also when you come back from a session that you opened there. On a phone, back goes to it from such a session, and from it to Settings.
 
-**Deleting** cannot be undone. Neither works while the agent is at work; a computer that is off does not hold it up.
+**Deleting** cannot be undone. Neither works while the agent is at work; a computer that is not reachable does not hold it up.
 
 - The conversation goes from the server at once, and from each phone or window when it connects.
 - The computer then removes the session's own copy of the folder and the branch made for it, but only if no work gets lost: everything is committed, and each commit was pushed or is on another branch. Otherwise the copy and the branch stay. Files that git ignores do not count as work.
 - For a session in the [sandbox](#sandbox) the same holds for its files in there: they go if everything is committed and those commits came out.
-- If the computer is off, it does this when it comes back. Until then the server keeps the name of the session and nothing else.
+- If the computer is not reachable, it does this when it comes back. Until then the server keeps the name of the session and nothing else.
 - Files in a folder without git stay, and so do pull requests, and branches the agent made itself.
 - Claude Code and Codex keep a record of their own on the computer. Workmate does not touch it.
 - Only a device that may approve can delete, so not a computer that runs agents: an agent there could wipe out what it did.
@@ -735,7 +737,7 @@ You choose another computer and, if you like, another model. Workmate shows what
 - The new computer gets the last snapshot and the saved conversation. A long conversation is shortened to a summary, the open work and the last messages.
 - Subagents that were interrupted start again from the snapshot.
 - If the old computer comes back with later work, that is kept separately. You choose whether to merge it.
-- A message to a computer that is off is answered at once with "this computer is off", never with silence.
+- A message to a computer that is not reachable is answered at once with "this computer is not reachable", never with silence.
 
 ## Models
 
@@ -826,7 +828,7 @@ Focus keeps the screen calm, and it is on from the start: between what you say a
 
 ### What a session does now
 
-A bar above the message box always says who has to act: **Working**, with the step of this moment and for how long, and at the right how long the whole turn lasts; **Waits for you**, with the question, and a tap goes there; **Ready**; **Stopped**, when something went wrong; or that the computer is off. A coordinator or manager that is at rest while its sessions work is not ready: it says **Waits for 1 session**, with what that one does and for how long, or with the names if there are more. If one of them asks you something, it says that. On a phone the bar has two lines.
+A bar above the message box always says who has to act: **Working**, with the step of this moment and for how long, and at the right how long the whole turn lasts; **Waits for you**, with the question, and a tap goes there; **Ready**; **Stopped**, when something went wrong; or that the computer is not reachable. A coordinator or manager that is at rest while its sessions work is not ready: it says **Waits for 1 session**, with what that one does and for how long, or with the names if there are more. If one of them asks you something, it says that. On a phone the bar has two lines.
 
 The times come from the server, so they are right when the begin of the turn is not loaded, and a message in the middle of a turn does not begin them anew. A step counts seconds; a turn says minutes, and then hours. The conversation and the message box use the whole width of the window. What you said stands out, so you can find the start of each turn.
 
@@ -954,7 +956,7 @@ The column of a coordinator has one line for each piece of work: a thread, with 
 | # | When | Word | Group |
 | --- | --- | --- | --- |
 | 1 | A session asks | asks you | Waiting for you |
-| 2 | A session is running and its computer is off | computer off | At rest |
+| 2 | A session is running and its computer is not reachable | not reachable | At rest |
 | 3 | A session stopped after the last word of the coordinator, or without one | stopped | Waiting for you |
 | 3b | An agent gives [no sign of life](#no-sign-of-life) | no sign | Waiting for you |
 | 4 | It said building or fixing, and one that is no reviewer is at work; or in review, and a reviewer is | building, fixing, in review | On its way |
@@ -1176,7 +1178,7 @@ The script uses the program of the server, on the server itself. On a computer w
 | `workmate-server update stop ID` | Ends that one thing, because a person says so. The session goes on, and hears after the update to start it again | 0, 2 unknown |
 | `workmate-server update cancel` | Calls it off | 0, 2 there is none |
 
-They give 5 if the server does not answer. **A person has to choose** when no session in charge can tell how long work goes, when work that is stuck cannot be ended, after three times holding in vain, or when the computer is off. With an app that does not let the sessions look yet, that is for all long work after 10 minutes. `wait` and `status` show who looked, and what it said. Then `update wait` once more means: wait on, and ask me again in 30 minutes.
+They give 5 if the server does not answer. **A person has to choose** when no session in charge can tell how long work goes, when work that is stuck cannot be ended, after three times holding in vain, or when the computer is not reachable. With an app that does not let the sessions look yet, that is for all long work after 10 minutes. `wait` and `status` show who looked, and what it said. Then `update wait` once more means: wait on, and ask me again in 30 minutes.
 
 1. `update prepare`, and `update wait` until that gives 0.
 2. Replace the server, the app or both, within 10 minutes. For only the server: `update cancel` afterwards.

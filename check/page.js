@@ -242,7 +242,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
     const one = (what, more, want) => is(what, [s('a', more)], 'A (a) ' + want), atWork = {lead: run};
     try {
       one('1', asks, 'asks you, you: ' + none);
-      one('2', {...run, computer: 'off'}, 'computer off, rest: ' + none);
+      one('2', {...run, computer: 'off'}, 'not reachable, rest: ' + none);
       one('3, without a word', fail, 'stopped, you: ' + none);
       one('3, after it', {...fail, ...said('building')}, 'stopped, you: build!* review PR checks merge');
       one('3, no sign of life', {...run, ...said('building'), need: {kind: 'stuck', seq: 1, since: 60}}, 'no sign, you: build!* review PR checks merge');

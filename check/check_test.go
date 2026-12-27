@@ -385,7 +385,7 @@ func TestQuickCheck(t *testing.T) {
 	ask = w.waitEvent(id, wire.Ask, 3)
 	w.stopApp()
 	w.until("the computer is off", func() bool { return !w.state().Computers[0].Online })
-	if code, text := do(w.phone, "POST", "/api/sessions/"+id+"/messages", map[string]string{"text": "anyone?"}, nil); code != 409 || text != "this computer is off" {
+	if code, text := do(w.phone, "POST", "/api/sessions/"+id+"/messages", map[string]string{"text": "anyone?"}, nil); code != 409 || text != "this computer is not reachable" {
 		t.Fatal(code, text)
 	}
 	step("a message to a computer that is off is answered at once")
@@ -672,7 +672,7 @@ func (w *world) ownCopies(computer wire.Computer) {
 	link := make(chan struct{})
 	w.startApp(link)
 	w.until("the review shows", func() bool { s := row(ids[0]); return len(s.PRs) == 1 && s.PRs[0].State == wire.Changes })
-	if code, text := do(w.phone, "POST", "/api/sessions/"+ids[0]+"/messages", map[string]string{"text": "too early"}, nil); code != 409 || text != "this computer is off" {
+	if code, text := do(w.phone, "POST", "/api/sessions/"+ids[0]+"/messages", map[string]string{"text": "too early"}, nil); code != 409 || text != "this computer is not reachable" {
 		w.t.Fatal(code, text)
 	}
 	close(link)
