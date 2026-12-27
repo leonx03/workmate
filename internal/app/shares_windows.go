@@ -14,8 +14,8 @@ import (
 )
 
 // A path on the network can lead to a disk of this computer. What is closed on
-// that disk stays closed then too. Nothing here asks another computer anything:
-// not to know whose name it is, and not to know what it shares.
+// that disk stays closed then too. Whose name it is, and what is shared, is known
+// here. Only final opens the path itself.
 
 // share is a path on the network in its parts.
 type share struct {
@@ -48,15 +48,21 @@ func shareOf(path string) (s share, ok bool) {
 // here gives the places on the disks of this computer that a path on the network
 // leads to. It is unsure if the path does lead here, but not known where to.
 func (s share) here() (places []string, unsure bool) {
-	if s.host == "wsl$" || s.host == "wsl.localhost" {
-		// Linux shows the disks in a folder with the letter of each. Which one is
-		// a choice of its user, so each such name counts. All else there is Linux.
-		for i, part := range s.rest {
-			if root := part + `:\`; letter(part) && onThisComputer(root) {
-				places = append(places, filepath.Join(root, filepath.Join(s.rest[i+1:]...)))
+	if s.linux() {
+		list, ok := s.disks()
+		at := -1
+		for i, x := range list { // the deepest, and of those the last
+			if startsWith(s.rest, x.at) && (at < 0 || len(x.at) >= len(list[at].at)) {
+				at = i
 			}
 		}
-		return places, false
+		if !ok || at < 0 {
+			return nil, !ok
+		}
+		if list[at].place == "" {
+			return nil, true
+		}
+		return []string{filepath.Join(list[at].place, filepath.Join(s.rest[len(list[at].at):]...))}, false
 	}
 	if !mine(s.host) {
 		return nil, false
@@ -71,36 +77,71 @@ func (s share) here() (places []string, unsure bool) {
 	return []string{filepath.Join(at, filepath.Join(s.rest...))}, false
 }
 
-// holdsDisks reports whether a folder of Linux is around those with the disks.
-func (s share) holdsDisks() bool {
-	return (s.host == "wsl$" || s.host == "wsl.localhost") && (len(s.rest) == 0 || len(s.rest) == 1 && strings.EqualFold(s.rest[0], "mnt"))
+// linux reports whether it is a Linux on this computer.
+func (s share) linux() bool { return s.host == "wsl$" || s.host == "wsl.localhost" }
+
+// disk is a folder of Linux that shows one of Windows, or not known which.
+type disk struct {
+	at    []string
+	place string
 }
 
-// unsure reports whether a path leads to this computer over the network, while it
-// is not known to which place. With below it is about all that is in it.
-func unsure(path string, below bool) bool {
-	return slices.ContainsFunc(allNames(path), func(name string) bool {
-		s, ok := shareOf(name)
-		if !ok {
-			return false
+// disks gives those of a Linux, if that is known.
+func (s share) disks() (out []disk, ok bool) {
+	plain := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
+	for _, line := range strings.Split(mountsOf(s), "\n") {
+		// 60 22 0:50 /in/it /mnt/c rw shared:1 - 9p C:\134 rw,aname=drvfs;path=C:\
+		left, right, _ := strings.Cut(line, " - ")
+		from, kind := strings.Fields(left), strings.Fields(right)
+		if len(from) < 5 || len(kind) < 2 {
+			continue
 		}
-		_, not := s.here()
-		return not || below && s.holdsDisks()
+		ok = true
+		if kind[0] != "drvfs" && kind[0] != "virtiofs" && !(kind[0] == "9p" && strings.Contains(right, "aname=drvfs")) {
+			continue
+		}
+		x := disk{at: strings.FieldsFunc(plain.Replace(from[4]), func(r rune) bool { return r == '/' })}
+		if place := plain.Replace(kind[1]); filepath.IsAbs(place) || len(place) == 2 && place[1] == ':' {
+			x.place = filepath.Join(place+`\`, filepath.FromSlash(plain.Replace(from[3])))
+		}
+		out = append(out, x)
+	}
+	return out, ok
+}
+
+// mountsOf reads what a Linux says of its mounts, or nothing. The path that this is
+// about was opened before, so it does not start one.
+var mountsOf = func(s share) string {
+	b, _ := os.ReadFile(`\\` + s.host + `\` + s.name + `\proc\1\mountinfo`)
+	return string(b)
+}
+
+// startsWith reports whether the parts of a path begin with those of a folder.
+func startsWith(path, dir []string) bool {
+	return len(dir) <= len(path) && slices.EqualFunc(dir, path[:len(dir)], strings.EqualFold)
+}
+
+// unsure reports whether it is not known where a path leads. With below it is about
+// all that is in it.
+func unsure(path string, below bool) bool {
+	names, sure := leads(path, 3)
+	return !sure || below && slices.ContainsFunc(names, func(name string) bool {
+		s, ok := shareOf(name)
+		return ok && s.linux() && s.holdsDisks()
 	})
+}
+
+// holdsDisks reports whether a folder of Linux has one with a disk in it.
+func (s share) holdsDisks() bool {
+	list, ok := s.disks()
+	return !ok || slices.ContainsFunc(list, func(x disk) bool { return len(x.at) > len(s.rest) && startsWith(x.at, s.rest) })
 }
 
 func letter(s string) bool {
 	return len(s) == 1 && (s[0] >= 'a' && s[0] <= 'z' || s[0] >= 'A' && s[0] <= 'Z')
 }
 
-// onThisComputer reports whether a letter is that of a disk here, and not one for
-// a share of another computer.
-func onThisComputer(root string) bool {
-	kind := driveOf(root)
-	return kind == windows.DRIVE_FIXED || kind == windows.DRIVE_REMOVABLE
-}
-
-func driveOf(root string) uint32 {
+var driveOf = func(root string) uint32 {
 	in, err := windows.UTF16PtrFromString(root)
 	if err != nil {
 		return windows.DRIVE_UNKNOWN

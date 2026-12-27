@@ -74,8 +74,13 @@ func (a *App) closed() []string {
 	return out
 }
 
-// under is within, and does not mind capitals.
-func under(dir, path string) bool { return within(strings.ToLower(dir), strings.ToLower(path)) }
+// under reports whether path is dir or something in it, for what stays closed. It
+// does not mind capitals, and takes each name, also one that within does not
+// trust, such as one that is special on Windows.
+func under(dir, path string) bool {
+	rel, err := filepath.Rel(strings.ToLower(dir), strings.ToLower(path))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
 
 // shut reports whether a real path is in one of the places of a list.
 func shut(list []string, path string) bool {

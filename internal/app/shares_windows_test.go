@@ -8,6 +8,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/wire"
+	"golang.org/x/sys/windows"
 )
 
 // asShare writes a path on a disk as one on the network, at a computer.
@@ -111,8 +112,8 @@ func TestClosedByEachNameWhenMoved(t *testing.T) {
 	}
 	atWork(a, dir, true)
 	ask := nameOf
-	nameOf = func(path string) string {
-		if name := ask(path); !under(other, name) {
+	nameOf = func(path string) string { // not for the folders around it either, as on a disk of its own
+		if name := ask(path); !touch(other, name) {
 			return name
 		}
 		return ""
@@ -124,6 +125,32 @@ func TestClosedByEachNameWhenMoved(t *testing.T) {
 		filepath.Join(other, "step", "id"), filepath.Join(other, "config", "gh"), filepath.Join(other, "config", "gh", "id"),
 	} {
 		staysClosed(t, a, p, p)
+		for _, long := range []string{`\\?\`, `\\.\`, `\??\`} {
+			if !shuts(a.closed(), long+p) {
+				t.Errorf("%s%s is open", long, p)
+			}
+			if got := may3(a, long+p); got != [3]string{wire.No, wire.No, wire.No} {
+				t.Errorf("%s%s: %q", long, p, got)
+			}
+		}
+		if at := byVolume(t, p); !shuts(a.closed(), at) || may3(a, at) != [3]string{wire.No, wire.No, wire.No} {
+			t.Errorf("%s: %q", at, may3(a, at))
+		}
+	}
+	// What has no ordinary name is not free, also if it holds nothing closed.
+	w := a.works.get("s")
+	for _, p := range []string{`\\?\GLOBALROOT\Device\MadeUp\x.txt`, `\\.\MadeUp\x.txt`, `\\?\Volume{00000000-0000-0000-0000-000000000000}\x.txt`} {
+		if a.freeRead(w, p, false) || a.freeRead(w, p, true) {
+			t.Errorf("%s is free", p)
+		}
+		if got := a.decide("s", agent.Action{What: wire.Write, Paths: []string{p}}); got != wire.Asks {
+			t.Errorf("a change of %s: %s", p, got)
+		}
+	}
+	for _, long := range []string{`\\?\`, `\\.\`} {
+		if p := long + filepath.Join(other, "plain", "x.txt"); !a.freeRead(w, p, false) {
+			t.Errorf("ordinary %s is not free", p)
+		}
 	}
 	if got := a.decide("s", agent.Action{What: "Grep", Paths: []string{other}}); got != wire.No {
 		t.Errorf("a search around it: %s", got)
@@ -138,5 +165,54 @@ func TestClosedByEachNameWhenMoved(t *testing.T) {
 		if shut(a.closed(), p) {
 			t.Errorf("%s is on the list: %q", p, a.closed())
 		}
+	}
+}
+
+// byVolume writes a path with the name of its volume.
+func byVolume(t *testing.T, path string) string {
+	t.Helper()
+	root, err := windows.UTF16PtrFromString(path[:3])
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := make([]uint16, 64)
+	if err := windows.GetVolumeNameForVolumeMountPoint(root, &b[0], uint32(len(b))); err != nil {
+		t.Fatal(err)
+	}
+	return windows.UTF16ToString(b) + path[3:]
+}
+
+// TestClosedForWhatIsStillToBeMade: with each kind of name that Windows takes.
+func TestClosedForWhatIsStillToBeMade(t *testing.T) {
+	for _, named := range []bool{true, false} {
+		t.Run(map[bool]string{true: "named", false: "not named"}[named], func(t *testing.T) {
+			a, home := newApp(t)
+			dir := folder(t, home, "work")
+			made(t, home, ".aws", "id")
+			made(t, home, ".netrc")
+			made(t, home, "plain", "x.txt")
+			if err := a.LinkFolder(dir); err != nil {
+				t.Fatal(err)
+			}
+			atWork(a, dir, true)
+			if !named {
+				ask := nameOf
+				nameOf = func(string) string { return "" }
+				t.Cleanup(func() { nameOf = ask })
+			}
+			for _, name := range []string{`.aws\new:a`, `.aws\id:a`, `.aws\id::$DATA`, `.aws\new\new:a:$DATA`, `.aws\aux.txt`, `.aws\nul`, `.aws:a`, `.netrc:a`, `.netrc::$DATA`, `.aws.\new`, `.netrc. `} {
+				if got := a.decide("s", agent.Action{What: wire.Write, Paths: []string{home + `\` + name}}); got != wire.No {
+					t.Errorf("a change of %s: %s", name, got)
+				}
+				if got := a.decide("s", agent.Action{What: "Read", Paths: []string{home + `\` + name}}); got != wire.No {
+					t.Errorf("reading %s: %s", name, got)
+				}
+			}
+			for _, name := range []string{`plain\new:a`, `plain\new.txt`, `plain\aux.txt`, `plain\.aws-notes`, `.awsome`} {
+				if got := a.decide("s", agent.Action{What: wire.Write, Paths: []string{home + `\` + name}}); got != wire.Yes {
+					t.Errorf("ordinary, a change of %s: %s", name, got)
+				}
+			}
+		})
 	}
 }

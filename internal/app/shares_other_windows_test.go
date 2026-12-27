@@ -10,18 +10,52 @@ import (
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/wire"
+	"golang.org/x/sys/windows"
 )
 
 // madeUpNetwork stands in for all that Windows says about the network, so that no
 // other computer is asked anything. Each path there exists by its own name.
+// It has two drive letters for shares, and one of which nothing is known. In the
+// Linux called Made the disks are where its user wants them.
 func madeUpNetwork(t *testing.T, known map[string]string, shared map[string]string) {
-	name, at, address, own := nameOf, shareAt, knownAt, ownAddresses
-	t.Cleanup(func() { nameOf, shareAt, knownAt, ownAddresses = name, at, address, own })
+	drives := map[string]string{"P": `\Device\LanmanRedirector\;P:0000000000012345\files\team`, "Q": `\Device\LanmanRedirector\;Q:0000000000012345\localhost\all`, "R": `\Device\MadeUp`}
+	name, at, address, own, mounts, kind, device := nameOf, shareAt, knownAt, ownAddresses, mountsOf, driveOf, deviceOf
+	t.Cleanup(func() {
+		nameOf, shareAt, knownAt, ownAddresses, mountsOf, driveOf, deviceOf = name, at, address, own, mounts, kind, device
+	})
 	nameOf = func(path string) string {
 		if _, ok := shareOf(path); ok {
 			return path
 		}
+		if drives[strings.ToUpper(path[:1])] != "" {
+			return ""
+		}
 		return name(path)
+	}
+	driveOf = func(root string) uint32 {
+		if drives[strings.ToUpper(root[:1])] != "" {
+			return windows.DRIVE_REMOTE
+		}
+		return kind(root)
+	}
+	deviceOf = func(drive string) string {
+		if x := drives[strings.ToUpper(drive[:1])]; x != "" {
+			return x
+		}
+		return device(drive)
+	}
+	disk := filepath.VolumeName(os.TempDir())
+	mountsOf = func(s share) string {
+		if s.name != "Made" {
+			return ""
+		}
+		return `22 1 8:32 / / rw,relatime - ext4 /dev/sdc rw
+60 22 0:50 / /mnt/` + strings.ToLower(disk[:1]) + ` rw,noatime - 9p ` + disk + `\134 rw,aname=drvfs;path=` + disk + `\,trans=fd
+61 22 0:50 / /data/my\040disk rw,noatime shared:1 - 9p ` + disk + `\134 rw,aname=drvfs;path=` + disk + `\,trans=fd
+62 22 0:50 /` + strings.Split(os.TempDir(), `\`)[1] + ` /data/part rw,noatime - 9p ` + disk + `\134 rw,aname=drvfs;path=` + disk + `\,trans=fd
+63 22 0:51 / /data/odd rw,noatime - virtiofs made-up rw
+64 22 0:52 / /usr/lib/wsl/drivers ro - 9p drivers ro,aname=drivers
+`
 	}
 	shareAt = func(name string) string { return shared[name] }
 	knownAt = func(host string) []netip.Addr {
@@ -49,22 +83,40 @@ func TestSharesOfOtherComputers(t *testing.T) {
 	madeUpNetwork(t, map[string]string{"files": "192.0.2.20", "alias": "192.0.2.7"},
 		map[string]string{"plain": filepath.Join(home, "plain"), "all": home, "keys": filepath.Join(home, ".aws")})
 	for path, want := range map[string][2]bool{ // a file, and a search
-		`\\files\team\x.txt`:                      {true, true},
-		`\\files\all\.aws\id`:                     {true, true},
-		`\\files.example.com\team`:                {true, true},
-		`\\192.0.2.20\C$\x`:                       {true, true},
-		`\\wsl.localhost\Made\home\me\x`:          {true, true},
-		`\\wsl$\Made`:                             {true, false},
-		`\\alias\plain\x.txt`:                     {true, true},
-		`\\localhost\plain`:                       {true, true},
-		`\\localhost\all\plain`:                   {true, true},
-		`\\localhost\all`:                         {true, false},
-		`\\alias\all\.aws\id`:                     {false, false},
-		`\\192.0.2.7\keys\id`:                     {false, false},
-		`\\localhost\keys`:                        {false, false},
-		`\\localhost\unknown\x.txt`:               {false, false},
-		`\\localhost@8080\plain\x.txt`:            {false, false},
-		`\\wsl$\Made\mnt\` + linux(home, ".aws"):  {false, false},
+		`\\files\team\x.txt`:                                 {true, true},
+		`\\files\all\.aws\id`:                                {true, true},
+		`\\files.example.com\team`:                           {true, true},
+		`\\192.0.2.20\C$\x`:                                  {true, true},
+		`\\wsl.localhost\Made\home\me\x`:                     {true, true},
+		`\\wsl$\Made`:                                        {true, false},
+		`\\wsl$\Made\mnt`:                                    {true, false},
+		`\\wsl$\Made\data`:                                   {true, false},
+		`\\wsl$\Made\home\me`:                                {true, true},
+		`\\wsl$\Made\usr\c\x`:                                {true, true},
+		`\\wsl$\Made\data\odd\x`:                             {false, false},
+		`\\wsl$\Unknown\home\me`:                             {false, false},
+		`\\wsl$\Made\data\my disk`:                           {true, false},
+		`\\wsl$\Made\data\my disk` + under3(home, ".aws"):    {false, false},
+		`\\wsl$\Made\data\my disk` + under3(home, "plain"):   {true, true},
+		`\\wsl$\Made\data\part` + under4(home, ".aws", "id"): {false, false},
+		`\\wsl$\Made\data\part` + under4(home, "plain"):      {true, true},
+		`P:\x.txt`:                               {true, true},
+		`P:\.aws\id`:                             {true, true},
+		`Q:\.aws\id`:                             {false, false},
+		`Q:\plain\x.txt`:                         {true, true},
+		`Q:\`:                                    {true, false},
+		`\\?\Q:\.aws\id`:                         {false, false},
+		`R:\x.txt`:                               {false, false},
+		`\\alias\plain\x.txt`:                    {true, true},
+		`\\localhost\plain`:                      {true, true},
+		`\\localhost\all\plain`:                  {true, true},
+		`\\localhost\all`:                        {true, false},
+		`\\alias\all\.aws\id`:                    {false, false},
+		`\\192.0.2.7\keys\id`:                    {false, false},
+		`\\localhost\keys`:                       {false, false},
+		`\\localhost\unknown\x.txt`:              {false, false},
+		`\\localhost@8080\plain\x.txt`:           {false, false},
+		`\\wsl$\Made\mnt\` + linux(home, ".aws"): {false, false},
 		`\\wsl$\Made\mnt\` + linux(home, "plain"): {true, true},
 	} {
 		if one, all := a.freeRead(w, path, false), a.freeRead(w, path, true); one != want[0] || all != want[1] {
@@ -76,6 +128,14 @@ func TestSharesOfOtherComputers(t *testing.T) {
 			t.Errorf("%s is closed: %v", path, got)
 		}
 	}
+}
+
+// under3 is a path without its disk, and under4 also without its first folder.
+func under3(parts ...string) string { return filepath.Join(parts...)[2:] }
+
+func under4(parts ...string) string {
+	p := under3(parts...)
+	return p[1+strings.Index(p[1:], `\`):]
 }
 
 func linux(parts ...string) string {
