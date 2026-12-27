@@ -151,6 +151,8 @@ jobs:
             Get-Content out.txt
             if (-not (Select-String -Quiet usable out.txt)) { Get-Content err.txt; throw "the window did not start" }
           }
+      # Also there when a test in another part fails. So the README leads only to
+      # builds that succeeded.
       - uses: actions/upload-artifact@v4
         with: {name: workmate-windows, path: bin/}
       - name: The desktop

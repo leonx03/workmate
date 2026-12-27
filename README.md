@@ -33,7 +33,7 @@ You need [Tailscale](https://tailscale.com) (a free account is enough), Docker f
 
 Tailscale signs devices out after a while. For the server, choose **Disable key expiry** in Tailscale's list of machines.
 
-The app is not released yet. Take it from the latest [build](https://github.com/leonx03/workmate/actions/workflows/build.yml), or build it with Go:
+The app is not released yet. Take it from the latest [build of `main` that succeeded](https://github.com/leonx03/workmate/actions/workflows/build.yml?query=branch%3Amain+is%3Asuccess); one that failed can hold a program too, but not all of its tests passed. Or build it with Go:
 
 | | Command |
 | --- | --- |
