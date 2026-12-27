@@ -302,6 +302,11 @@ func (s *Server) threadName(me wire.Session, id string) string {
 	return fmt.Sprintf("the session %s %q", x.ID, clip(x.Title, 80))
 }
 
+// nobody reports whether a question ended without an answer of a person.
+func nobody(ev wire.Event) bool {
+	return !ev.OK && (ev.By == "cancelled" || ev.By == "the user") // the last is one that ended with long work
+}
+
 // backAnswer tells what a person said to a question. One that ended without them is no
 // refusal, and of a subagent it is not told.
 func backAnswer(ask, ev wire.Event) (who, text string, is bool) {
@@ -312,7 +317,7 @@ func backAnswer(ask, ev wire.Event) (who, text string, is bool) {
 	if ask.Parent != "" {
 		what = "a subagent, " + what
 	}
-	if !ev.OK && (ev.By == "cancelled" || ev.By == "the user") { // the last is a question that ended with long work
+	if nobody(ev) {
 		return "Workmate", "nobody answered the question about " + what, ask.Parent == ""
 	}
 	switch {

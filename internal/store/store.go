@@ -64,6 +64,14 @@ type session struct {
 	told    map[wire.Fault]bool
 	parts   parts // which steps are of a subagent
 	kept    Kept
+	lands   []landed // in the order in which they came
+	still   bool     // a person stopped it or put it away, and nobody wrote to it since
+}
+
+// landed is a pull request that waited for its checks, or still does.
+type landed struct {
+	wire.Land
+	told bool // the session knows how it ended
 }
 
 // Store is a folder of sessions.
@@ -222,7 +230,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	s.size += size
 	ev.Seq = int64(len(s.starts))
 	s.sum.Last = ev.Seq
-	if ev.At > s.sum.Updated && ev.Kind != wire.Archive && ev.Kind != wire.Stands && ev.Kind != wire.PRs {
+	if ev.At > s.sum.Updated && ev.Kind != wire.Archive && ev.Kind != wire.Stands && ev.Kind != wire.PRs && ev.Kind != wire.Landing {
 		s.sum.Updated = ev.At
 	}
 	if ev.Src != "" && ev.N > s.seen[ev.Src] {
@@ -262,6 +270,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 			}
 			s.told[f] = true
 		}
+		for i := range s.lands {
+			s.lands[i].told = s.lands[i].told || slices.Contains(ev.Lands, s.lands[i].ID)
+		}
 		if ev.Cut == "" { // else it goes on for the same one, and a newer message may wait
 			if !s.sum.Parked { // else that goes on first
 				s.cut = nil
@@ -275,21 +286,23 @@ func (s *session) apply(ev wire.Event, size int64) {
 			} else {
 				s.sum.Alone++
 			}
-			if s.sum.Role != "" && (ev.From == "" || ev.About > 0 || len(ev.Faults) > 0) { // who leads answers to who started it, not to who else writes in it
+			if s.sum.Role != "" && (ev.From == "" || ev.About > 0 || len(ev.Faults) > 0 || len(ev.Lands) > 0) { // who leads answers to who started it, not to who else writes in it
 				s.sum.Asker = s.sum.Parent
 			}
 		}
 		if ev.Cut == wire.CutUpdate {
 			s.sum.Parked = false
 		}
-		s.sum.Halter = ""
+		s.sum.Halter, s.still = "", false
 		if s.sum.State != wire.Asking {
 			s.sum.State = wire.Running
 		}
 		s.sum.Archived = false // who goes on with it, wants to see it
 		s.pending = append(s.pending, ev)
 	case wire.Archive:
-		s.sum.Archived = ev.OK
+		if s.sum.Archived = ev.OK; ev.OK {
+			s.landNone("this session was put away")
+		}
 	case wire.Compact:
 		if s.sum.State != wire.Asking {
 			s.sum.State = wire.Running
@@ -388,9 +401,14 @@ func (s *session) apply(ev wire.Event, size int64) {
 		}
 	case wire.PRs:
 		s.sum.PRs = fitting(ev.PRs)
+	case wire.Landing:
+		if ev.Landing != nil {
+			s.land(*ev.Landing)
+		}
 	case wire.Halt:
 		s.sum.Halter = ev.By
 		s.stop()
+		s.landNone(stoppedLand)
 	case wire.Done, wire.Stopped:
 		was := s.sum.State
 		s.sum.Compacting, s.sum.Packing = false, 0
@@ -434,6 +452,85 @@ func (s *session) apply(ev wire.Event, size int64) {
 	s.sum.Cut = s.cut != nil && s.sum.State == wire.Failed
 	s.sum.Queued = s.sum.State == wire.Running && !s.sum.Parked && s.turns == 0 && len(s.there) == 0 && s.atWork()
 	s.keepNow(ev)
+}
+
+const stoppedLand = "this session was stopped"
+
+// land takes what is said of a pull request that waits for its checks. One that ended
+// never waits again: what a person stopped, no late step of the app brings back. But
+// if it turns out to be merged after all, that is so, and the session hears it.
+func (s *session) land(x wire.Land) {
+	i := slices.IndexFunc(s.lands, func(y landed) bool { return y.ID == x.ID })
+	switch {
+	case i < 0 && x.State == wire.LandWaits:
+		switch {
+		case s.sum.Archived || s.sum.Halter != "" || s.turns > 0 && s.now != nil && s.now.halt: // it comes too late
+			x.State, x.Why = wire.LandEnded, stoppedLand
+		case len(s.sum.Landings) >= wire.MaxLands:
+			x.State, x.Why = wire.LandEnded, fmt.Sprintf("at most %d can wait for one session", wire.MaxLands)
+		}
+		s.lands = append(s.lands, landed{Land: x})
+	case i < 0:
+		s.lands = append(s.lands, landed{Land: x, told: x.State == wire.LandCancelled})
+	case s.lands[i].State == wire.LandWaits && x.State != wire.LandWaits, x.State == wire.LandMerged && s.lands[i].State != wire.LandMerged:
+		s.lands[i] = landed{Land: x, told: x.State == wire.LandCancelled}
+	default:
+		return
+	}
+	s.landings()
+}
+
+// landNone ends all that waits, because a person wants nothing more of this session.
+func (s *session) landNone(why string) {
+	s.still = true
+	for i := range s.lands {
+		if x := &s.lands[i]; x.State == wire.LandWaits {
+			x.State, x.Why = wire.LandEnded, why
+		}
+	}
+	s.landings()
+}
+
+// landings makes the open ones anew, because the list before can be in use.
+func (s *session) landings() {
+	s.sum.Landings = nil
+	for _, x := range s.lands {
+		if x.State == wire.LandWaits {
+			s.sum.Landings = append(s.sum.Landings, x.Land)
+		}
+	}
+}
+
+// Landing returns what is known of a pull request that a session wanted merged, by its
+// ID, also after its end.
+func (s *Store) Landing(id, land string) (x wire.Land, is bool) {
+	ses, err := s.get(id)
+	if err != nil {
+		return x, false
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if i := slices.IndexFunc(ses.lands, func(y landed) bool { return y.ID == land }); i >= 0 {
+		return ses.lands[i].Land, true
+	}
+	return x, false
+}
+
+// Landed returns those that ended without the session having heard of it. With still
+// it hears nothing before somebody writes to it, because a person stopped it.
+func (s *Store) Landed(id string) (list []wire.Land, still bool) {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil, false
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	for _, x := range ses.lands {
+		if x.State != wire.LandWaits && !x.told {
+			list = append(list, x.Land)
+		}
+	}
+	return list, ses.still
 }
 
 // atWork says whether a message waits for its end.

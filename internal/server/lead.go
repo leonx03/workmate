@@ -94,12 +94,11 @@ func (s *Server) led(me wire.Session, l *link, q wire.Lead) (wire.Led, error) {
 		if me.Role != wire.Coordinator {
 			return wire.Led{}, errors.New("only a coordinator works with pull requests")
 		}
-		for _, x := range s.reached(me, l) {
-			if hasPR(x, q) {
-				return wire.Led{Folder: x.Folder}, s.stillAt(me, l, q)
-			}
+		x, _, err := s.pullOf(me, l, q)
+		if err != nil {
+			return wire.Led{}, err
 		}
-		return wire.Led{}, errNoPR
+		return wire.Led{Folder: x.Folder}, s.stillAt(me, l, q, false)
 	case "merge":
 		return s.leadMerge(me, l, q)
 	case "back":
@@ -159,30 +158,44 @@ func hasPR(x wire.Session, q wire.Lead) bool {
 }
 
 // leadMerge is pr for a manager. That has a word of its own, because an older app
-// does not hold a manager to the rights of its coordinator. The pull request has to
-// be of a session that it started, and of nobody else: two sessions can work on the
-// same branch, and then it is not for this one to say that it is done.
+// does not hold a manager to the rights of its coordinator.
 func (s *Server) leadMerge(me wire.Session, l *link, q wire.Lead) (wire.Led, error) {
 	if me.Role != wire.Manager {
 		return wire.Led{}, errors.New("only a manager asks it this way")
 	}
+	x, over, err := s.pullOf(me, l, q)
+	if err != nil {
+		return wire.Led{}, err
+	}
+	return wire.Led{Folder: x.Folder, Over: over}, s.stillAt(me, l, q, false)
+}
+
+// pullOf finds the session with a pull request that a leading session may merge, and
+// says which coordinator has to have the rights too. For a manager it has to be of a
+// session that it started, and of nobody else: two sessions can work on the same
+// branch, and then it is not for this one to say that it is done.
+func (s *Server) pullOf(me wire.Session, l *link, q wire.Lead) (x wire.Session, over string, err error) {
 	list := s.reached(me, l)
-	i := slices.IndexFunc(list, func(x wire.Session) bool { return x.Parent == me.ID && hasPR(x, q) })
+	i := slices.IndexFunc(list, func(x wire.Session) bool { return (me.Role == wire.Coordinator || x.Parent == me.ID) && hasPR(x, q) })
 	if i < 0 {
-		return wire.Led{}, errNoPR
+		return x, "", errNoPR
+	}
+	if me.Role == wire.Coordinator {
+		return list[i], "", nil
 	}
 	if slices.ContainsFunc(s.store.List(), func(x wire.Session) bool { return x.ID != me.ID && x.Parent != me.ID && hasPR(x, q) }) {
-		return wire.Led{}, errors.New("a session that you did not start works on that pull request too, so it is not yours to merge; say so in your report")
+		return x, "", errors.New("a session that you did not start works on that pull request too, so it is not yours to merge; say so in your report")
 	}
-	return wire.Led{Folder: list[i].Folder, Over: me.Parent}, s.stillAt(me, l, q)
+	return list[i], me.Parent, nil
 }
 
 // stillAt refuses to merge what another session is at work on, whoever gave it that:
 // what it still commits would not be in it. One of a computer that is off does
-// nothing now, and one that waits for the user can do so for days.
-func (s *Server) stillAt(me wire.Session, l *link, q wire.Lead) error {
+// nothing now, and one that waits for the user can do so for days. With self the one
+// that merges counts too, because it does not ask this itself.
+func (s *Server) stillAt(me wire.Session, l *link, q wire.Lead, self bool) error {
 	list := slices.DeleteFunc(s.store.List(), func(x wire.Session) bool {
-		return x.ID == me.ID || !busy(x) || !hasPR(x, q) || s.away(x.Computer) || x.State == wire.Asking && s.onlyWaits(x.ID, q)
+		return x.ID == me.ID && !self || !busy(x) || !hasPR(x, q) || s.away(x.Computer) || x.State == wire.Asking && s.onlyWaits(x.ID, q)
 	})
 	if len(list) == 0 {
 		return nil
@@ -190,7 +203,9 @@ func (s *Server) stillAt(me wire.Session, l *link, q wire.Lead) error {
 	// Which one it is, but only of one that this session may read.
 	seen := s.reached(me, l)
 	for _, x := range list {
-		if !private(me, x) && slices.ContainsFunc(seen, func(y wire.Session) bool { return y.ID == x.ID }) {
+		if x.ID == me.ID {
+			return errors.New("this session itself is still at work on that pull request, so nothing was merged")
+		} else if !private(me, x) && slices.ContainsFunc(seen, func(y wire.Session) bool { return y.ID == x.ID }) {
 			waits := ""
 			if x.State == wire.Asking {
 				waits = " (it waits for an answer of the user)"
@@ -838,7 +853,7 @@ func (s *Server) leadStop(me wire.Session, l *link, x wire.Session) (wire.Led, e
 			}
 		}
 	}
-	if !busy(x) && len(list)+len(left) == 0 {
+	if !busy(x) && len(list)+len(left)+len(x.Landings) == 0 {
 		return wire.Led{Text: "It was not at work."}, nil
 	}
 	if busy(x) {
@@ -852,6 +867,7 @@ func (s *Server) leadStop(me wire.Session, l *link, x wire.Session) (wire.Led, e
 		}
 		s.pushEvents(x.ID, evs)
 	}
+	s.unland(x)
 	for _, y := range list {
 		if s.halt(l, y.ID, me.Role) != nil {
 			return wire.Led{}, errStorage

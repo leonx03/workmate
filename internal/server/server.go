@@ -192,6 +192,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/notes", s.viewer(s.writeNote))
 	s.mux.HandleFunc("GET /api/app/notes", s.computer(s.appNotes))
 	s.mux.HandleFunc("POST /api/app/lead", s.computer(s.lead))
+	s.mux.HandleFunc("POST /api/app/landing", s.computer(s.mayLand))
+	s.mux.HandleFunc("POST /api/landings/stop", s.viewer(s.stopLanding))
 	s.mux.HandleFunc("GET /api/app/link", s.computer(s.link))
 	s.mux.HandleFunc("POST /api/app/events", s.computer(s.posted))
 	s.mux.HandleFunc("POST /api/app/accounts", s.computer(s.accounts))
@@ -401,7 +403,7 @@ func (s *Server) pushEvents(id string, evs []wire.Event) {
 func visible(evs []wire.Event) []wire.Event {
 	out := make([]wire.Event, 0, len(evs))
 	for _, ev := range evs {
-		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Turned, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided}, ev.Kind) {
+		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Turned, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Landing}, ev.Kind) {
 			ev.Src, ev.N = "", 0
 			out = append(out, ev)
 		}
@@ -808,6 +810,12 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, errUpdating.Error(), http.StatusConflict)
 		return
 	}
+	if far == "" && !q.OK {
+		if err := s.refused(sum, s.store.Asked(id, q.ID), wire.Event{By: c.name}); err != nil {
+			fail(w, err)
+			return
+		}
+	}
 	evs, open, here, err := s.store.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, Keep: q.Keep, Minutes: q.Minutes, By: c.name})
 	if err != nil {
 		fail(w, err)
@@ -839,7 +847,9 @@ func (s *Server) halt(l *link, id, by string) error {
 		return err
 	}
 	s.pushEvents(id, evs)
-	l.send(wire.Command{Type: "stop", Session: id, Only: s.store.Halting(id)})
+	if l != nil { // else it hears of it once it is linked
+		l.send(wire.Command{Type: "stop", Session: id, Only: s.store.Halting(id)})
+	}
 	return nil
 }
 
@@ -850,10 +860,11 @@ func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	l := s.linkOf(sum.Computer)
-	if l == nil && !sum.Parked {
+	if l == nil && !sum.Parked && len(sum.Landings) == 0 {
 		off(w)
 		return
 	}
+	defer s.unland(sum)
 	if sum.Parked { // it has no agent that has to hear of it
 		evs, err := s.store.Halt(sum.ID, c.name)
 		if err != nil {
@@ -910,6 +921,7 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 		s.pushEvents(sum.ID, evs)
 		s.moved(sum, q.OK)
+		s.unland(sum)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1214,7 +1226,7 @@ func (s *Server) clearPartial(id string) {
 // messages, for example, come from people. Of a kind that is in neither, a newer
 // app tells something that this server does not know yet. That is kept as it came.
 var (
-	fromApp    = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted}
+	fromApp    = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted, wire.Landing}
 	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Lost, wire.Halt}
 )
 
@@ -1278,7 +1290,17 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 			ev := batch[i].Event
 			// Only a numbered event counts as the app's own. An answer
 			// without a number would pass for one given on a phone.
-			if ev.Src != "" && ev.N > 0 && !slices.Contains(notFromApp, ev.Kind) {
+			if ev.Src != "" && ev.N > 0 && !slices.Contains(notFromApp, ev.Kind) && (ev.Kind != wire.Landing || landStep(sum, &ev)) {
+				if ev.Kind == wire.Answer && !ev.OK {
+					ask := s.store.Asked(id, ev.ID)
+					if i := slices.IndexFunc(evs, func(x wire.Event) bool { return x.Kind == wire.Ask && x.ID == ev.ID }); i >= 0 {
+						ask = evs[i]
+					}
+					if err := s.refused(sum, ask, ev); err != nil {
+						fail(w, err)
+						return
+					}
+				}
 				evs = append(evs, ev)
 				if ev.Kind == wire.Agent && sum.Role == wire.Coordinator && s.store.Anew(id, ev) {
 					evs = append(evs, s.anewRow(sum, evs, ev))

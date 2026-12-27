@@ -1,0 +1,540 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/leonx03/workmate/internal/store"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// pier is a server with a computer that is linked without a network, and a phone.
+type pier struct {
+	t  *testing.T
+	s  *Server
+	l  *link // of the computer, also while it is off
+	pc string
+	n  int64
+}
+
+func newPier(t *testing.T) *pier {
+	t.Helper()
+	s, err := New(Options{Dir: t.TempDir(), HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
+		id := r.Header.Get("X-Peer")
+		return wire.Peer{ID: id, Name: id, Owner: "me", Addr: "addr-of-" + id}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &pier{t: t, s: s}
+	p.do("phone", "GET", "/api/me", nil)
+	p.do("pc", "GET", "/api/me", nil)
+	for _, d := range s.Devices() {
+		if err := s.Approve(d.ID); err != nil {
+			t.Fatal(err)
+		}
+		if d.Computer {
+			p.pc = d.ID
+		}
+	}
+	who := func(c, d string) map[string]wire.Rule {
+		return map[string]wire.Rule{"c": {Use: c, Push: wire.Yes}, "d": {Use: d, Push: wire.Yes}}
+	}
+	models := []wire.Model{{ID: "m"}}
+	p.l = &link{id: p.pc, out: make(chan wire.Command, 256), stop: make(chan struct{}), heard: time.Now(), hello: wire.Hello{
+		Accounts: []wire.Account{{ID: "c", Kind: wire.Claude, SignedIn: true, Models: models}, {ID: "d", Kind: wire.Claude, SignedIn: true, Models: models}},
+		Rights:   []wire.Folder{{Path: "/w", Direct: true, Who: who(wire.Yes, wire.Yes)}, {Path: "/w/closed", Direct: true, Who: who(wire.No, wire.Yes)}, {Path: "/other", Direct: true, Who: who(wire.Yes, wire.Yes)}}}}
+	p.on()
+	return p
+}
+
+// do asks something of the server, as the phone or the app.
+func (p *pier) do(peer, method, path string, body any) (int, string) {
+	p.t.Helper()
+	b, _ := json.Marshal(body)
+	r := httptest.NewRequest(method, path, bytes.NewReader(b))
+	r.Header.Set("X-Peer", peer)
+	r.Header.Set("X-Workmate", "1")
+	if peer != "phone" && peer != "stranger" {
+		r.Header.Set("Authorization", "Bearer key-of-"+peer)
+	}
+	w := httptest.NewRecorder()
+	p.s.ServeHTTP(w, r)
+	return w.Code, strings.TrimSpace(w.Body.String())
+}
+
+func (p *pier) must(peer, method, path string, body any) {
+	p.t.Helper()
+	if code, text := p.do(peer, method, path, body); code != http.StatusNoContent {
+		p.t.Fatalf("%s %s: %d %s", method, path, code, text)
+	}
+}
+
+// off and on are the connection of the computer. On does what a new link does for
+// what still has to be told.
+func (p *pier) off() {
+	p.s.mu.Lock()
+	defer p.s.mu.Unlock()
+	delete(p.s.computers, p.pc)
+}
+
+func (p *pier) on() {
+	p.s.mu.Lock()
+	p.s.computers[p.pc] = p.l
+	p.s.mu.Unlock()
+	for _, x := range p.s.store.List() {
+		if x.Computer == p.pc && (!x.Archived || under(x)) {
+			p.s.report(x.ID)
+		}
+	}
+	p.s.tellHeld(p.pc)
+}
+
+// again is a new start of the server.
+func (p *pier) again() {
+	p.t.Helper()
+	p.off()
+	st, err := store.Open(filepath.Join(p.s.opt.Dir, "sessions"))
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	p.s.store, p.s.held, p.s.again, p.s.untold = st, nil, nil, map[string]int64{}
+	p.on()
+}
+
+// begin makes a session that works, with these pull requests.
+func (p *pier) begin(parent, role, folder, account string, prs ...int) string {
+	p.t.Helper()
+	id, _, err := p.s.store.Create(wire.Session{Parent: parent, Role: role, Title: role + " in " + folder, Computer: p.pc, Place: wire.Direct, Folder: folder, Account: account, Model: "m"}, "go", "me")
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	if len(prs) > 0 {
+		list := []wire.PR{}
+		for _, n := range prs {
+			list = append(list, wire.PR{Repo: "me/shop", Number: n, State: wire.Review, Commit: "c1", Checks: wire.ChecksRunning})
+		}
+		p.happen(id, wire.Event{Kind: wire.PRs, PRs: list})
+	}
+	p.takes(id)
+	return id
+}
+
+// happen is what the app tells of a session.
+func (p *pier) happen(id string, evs ...wire.Event) {
+	p.t.Helper()
+	list := []wire.Posted{}
+	for _, ev := range evs {
+		p.n++
+		ev.Src, ev.N = "run", p.n
+		list = append(list, wire.Posted{Session: id, Event: ev})
+	}
+	p.must("pc", "POST", "/api/app/events", list)
+}
+
+func (p *pier) takes(id string) {
+	p.t.Helper()
+	for _, ev := range p.s.store.Pending(id) {
+		p.happen(id, wire.Event{Kind: wire.Got, ID: store.CommandID(ev), OK: true})
+	}
+}
+
+// ends lets a session end its turn, and what it still had to do.
+func (p *pier) ends(id string) {
+	p.t.Helper()
+	p.takes(id)
+	for range 10 {
+		if x := p.session(id); !busy(x) {
+			return
+		}
+		p.happen(id, wire.Event{Kind: wire.Text, Text: "done"}, wire.Event{Kind: wire.Done})
+	}
+	p.t.Fatal("it does not end")
+}
+
+func (p *pier) session(id string) wire.Session {
+	p.t.Helper()
+	x, err := p.s.store.Session(id)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	return x
+}
+
+func (p *pier) write(id, text string) {
+	p.t.Helper()
+	p.must("phone", "POST", "/api/sessions/"+id+"/messages", map[string]string{"text": text})
+}
+
+func landing(number int) wire.Land {
+	return wire.Land{ID: store.NewID(), Repo: "me/shop", Number: number, Commit: "c1", Base: "main", Since: time.Now().UnixMilli(), State: wire.LandWaits}
+}
+
+// waits lets a session wait for the checks of a pull request, as the app does it.
+func (p *pier) waits(id string, number int) wire.Land {
+	p.t.Helper()
+	x := landing(number)
+	if got := p.may(x, id, ""); got.Do != wire.LandGo {
+		p.t.Fatalf("it may not begin: %+v", got)
+	}
+	p.happen(id, wire.Event{Kind: wire.Landing, Landing: &x})
+	if got := p.may(x, id, x.ID); got.Do != wire.LandGo && got.Do != wire.LandHold {
+		p.t.Fatalf("it does not wait: %+v", got)
+	}
+	return x
+}
+
+func (p *pier) over(id string, x wire.Land, state, why string) {
+	p.t.Helper()
+	x.State, x.Why = state, why
+	p.happen(id, wire.Event{Kind: wire.Landing, Landing: &x})
+}
+
+// may asks as the app whether something may be merged now, or with no name whether it
+// may begin to wait.
+func (p *pier) may(x wire.Land, session, id string) (got wire.Landable) {
+	p.t.Helper()
+	return p.asks(wire.MayLand{Session: session, ID: id, Kept: id != "", Repo: x.Repo, Number: x.Number, Commit: x.Commit, Base: x.Base})
+}
+
+func (p *pier) asks(q wire.MayLand) (got wire.Landable) {
+	p.t.Helper()
+	code, text := p.do("pc", "POST", "/api/app/landing", q)
+	if code != http.StatusOK || json.Unmarshal([]byte(text), &got) != nil {
+		p.t.Fatalf("%d %s", code, text)
+	}
+	return got
+}
+
+// says holds the answer about a wait to one word, and to a part of its reason.
+func (p *pier) says(what string, got wire.Landable, do, why string) {
+	p.t.Helper()
+	if got.Do != do || !strings.Contains(got.Why, why) || do != wire.LandGo && got.Why == "" {
+		p.t.Errorf("%s: %+v, not %s because of %q", what, got, do, why)
+	}
+}
+
+// sent gives the commands of one kind that the app got since the last time.
+func (p *pier) sent(kind string) (list []string) {
+	for len(p.l.out) > 0 {
+		if c := <-p.l.out; c.Type == kind {
+			list = append(list, c.Session+" "+c.ID)
+		}
+	}
+	return list
+}
+
+// Who may wait for a merge is who may merge now, and nobody more.
+func TestWhoMayWaitForAMerge(t *testing.T) {
+	p := newPier(t)
+	boss := p.begin("", wire.Coordinator, "/w", "c", 1)
+	man := p.begin(boss, wire.Manager, "/w", "d", 2)
+	own := p.begin(man, "", "/w", "d", 3, 4, 5)
+	closed := p.begin(man, "", "/w/closed", "d", 6)
+	beside := p.begin(boss, "", "/w", "c", 4, 7)
+	second := p.begin(boss, wire.Manager, "/w", "d")
+	third := p.begin(second, "", "/w", "d", 8)
+	person := p.begin("", "", "/w", "c", 5, 9)
+	other := p.begin("", "", "/other", "c", 12)
+	for _, id := range []string{own, closed, beside, second, third, person, other} {
+		p.ends(id)
+	}
+	for _, x := range []struct {
+		what, id string
+		number   int
+		with     string // empty if it may not
+	}{
+		{"a manager, of its own session", man, 3, own},
+		{"a manager, of its coordinator", man, 1, ""},
+		{"a manager, of itself alone", man, 2, ""},
+		{"a manager, that a session beside it works on too", man, 4, ""},
+		{"a manager, that a session of a person works on too", man, 5, ""},
+		{"a manager, where its coordinator may not work", man, 6, ""},
+		{"a manager, of a session beside it", man, 7, ""},
+		{"a manager, of another manager", man, 8, ""},
+		{"a manager, of a person", man, 9, ""},
+		{"a manager, of nobody", man, 99, ""},
+		{"a coordinator, under its manager", boss, 3, own},
+		{"a coordinator, of a person", boss, 9, person},
+		{"a coordinator, of itself", boss, 1, ""},
+		{"a coordinator, where it may not work", boss, 6, ""},
+		{"a coordinator, in another folder", boss, 12, ""},
+		{"an ordinary session, of itself", person, 9, ""},
+		{"one that is gone", "nobody", 3, ""},
+	} {
+		got := p.may(landing(x.number), x.id, "")
+		if x.with == "" {
+			p.says(x.what, got, wire.LandOver, "")
+		} else if want := (wire.Landable{Do: wire.LandGo, Folder: "/w", With: x.with, Over: map[string]string{man: boss}[x.id]}); got != want {
+			t.Errorf("%s: %+v, not %+v", x.what, got, want)
+		}
+	}
+	p.ends(man)
+	p.says("a manager that is not at work", p.may(landing(3), man, ""), wire.LandOver, "not at work")
+	for _, q := range []wire.MayLand{{Session: boss, Repo: "me/shop", Number: 3, Base: "main"}, {Session: boss, Repo: "me/shop", Number: 3, Commit: "c1"}, {Session: boss, Number: 3, Commit: "c1", Base: "main"}} {
+		if code, _ := p.do("pc", "POST", "/api/app/landing", q); code != http.StatusBadRequest {
+			t.Errorf("%+v: %d", q, code)
+		}
+	}
+	if code, _ := p.do("phone", "POST", "/api/app/landing", wire.MayLand{Session: boss}); code != http.StatusForbidden {
+		t.Errorf("a phone asks as an app: %d", code)
+	}
+}
+
+// Just before a merge only what waits goes on: that commit, into that branch, while
+// nobody works on it. All else is no.
+func TestTheServerRefusesAMerge(t *testing.T) {
+	p := newPier(t)
+	boss := p.begin("", wire.Coordinator, "/w", "c")
+	kid := p.begin(boss, "", "/w", "c", 3, 4)
+	p.says("it is at work on it", p.may(landing(3), boss, ""), wire.LandHold, "still at work on that pull request")
+	p.ends(kid)
+	x := p.waits(boss, 3)
+	p.ends(boss)
+	when := func(what string) {
+		t.Helper()
+		p.says(what, p.may(x, boss, x.ID), wire.LandGo, "")
+	}
+	when("at rest")
+	for what, change := range map[string]func(q *wire.MayLand){
+		"another commit":     func(q *wire.MayLand) { q.Commit = "c2" },
+		"another branch":     func(q *wire.MayLand) { q.Base = "next" },
+		"another number":     func(q *wire.MayLand) { q.Number = 4 },
+		"another repository": func(q *wire.MayLand) { q.Repo = "me/other" },
+		"another session":    func(q *wire.MayLand) { q.Session = kid },
+		"one of nobody":      func(q *wire.MayLand) { q.ID = store.NewID() },
+	} {
+		q := wire.MayLand{Session: boss, ID: x.ID, Kept: true, Repo: "Me/Shop", Number: 3, Commit: "c1", Base: "main"}
+		change(&q)
+		p.says(what, p.asks(q), wire.LandOver, "")
+	}
+	p.says("its step is under way", p.asks(wire.MayLand{Session: boss, ID: store.NewID(), Repo: "me/shop", Number: 3, Commit: "c1", Base: "main"}), wire.LandHold, "")
+	when("after all of that")
+
+	p.write(kid, "one more thing")
+	p.says("somebody lets the session go on", p.may(x, boss, x.ID), wire.LandHold, "still at work on that pull request")
+	p.ends(kid)
+	when("it ended")
+	p.off()
+	p.says("its computer is not linked", p.may(x, boss, x.ID), wire.LandHold, "")
+	p.again()
+	when("after a new start")
+
+	rights := p.l.hello.Rights
+	p.l.hello.Rights = rights[1:]
+	p.says("the folder is not linked any more", p.may(x, boss, x.ID), wire.LandOver, "")
+	p.l.hello.Rights = rights
+
+	old := landing(4)
+	old.Since = time.Now().Add(-25 * time.Hour).UnixMilli()
+	p.happen(boss, wire.Event{Kind: wire.Landing, Landing: &old})
+	p.says("it waited for more than a day", p.may(old, boss, old.ID), wire.LandOver, "24 hours")
+
+	p.over(boss, x, wire.LandMerged, "")
+	p.says("it is merged already", p.may(x, boss, x.ID), wire.LandOver, "merged")
+	again := x
+	p.happen(boss, wire.Event{Kind: wire.Landing, Landing: &again})
+	p.says("it was merged, and the app says that it waits", p.may(x, boss, x.ID), wire.LandOver, "merged")
+}
+
+// Many can wait, but not without an end.
+func TestNoMoreThanSoManyWait(t *testing.T) {
+	p := newPier(t)
+	boss := p.begin("", wire.Coordinator, "/w", "c")
+	p.ends(p.begin(boss, "", "/w", "c", 3))
+	for range wire.MaxLands {
+		p.waits(boss, 3)
+	}
+	p.says("one more", p.may(landing(3), boss, ""), wire.LandOver, fmt.Sprint(wire.MaxLands))
+}
+
+// A person stops a wait while the computer is off. When that is back it may not merge.
+func TestAPersonStopsAMergeThatWaits(t *testing.T) {
+	for _, off := range []bool{false, true} {
+		p := newPier(t)
+		boss := p.begin("", wire.Coordinator, "/w", "c")
+		man := p.begin(boss, wire.Manager, "/w", "d")
+		p.ends(p.begin(man, "", "/w", "d", 3, 4))
+		one, two, stays := p.waits(boss, 3), p.waits(man, 3), p.waits(boss, 4)
+		p.ends(boss)
+		p.ends(man)
+		p.sent("")
+		if off {
+			p.off()
+		}
+		stop := map[string]any{"repo": "Me/Shop", "number": 3}
+		if code, _ := p.do("stranger", "POST", "/api/landings/stop", stop); code != http.StatusForbidden {
+			t.Errorf("a device that is not linked: %d", code)
+		}
+		p.must("phone", "POST", "/api/landings/stop", stop)
+		if code, text := p.do("phone", "POST", "/api/landings/stop", stop); code != http.StatusConflict {
+			t.Errorf("once more: %d %s", code, text)
+		}
+		sent, want := p.sent(wire.Landing), []string{boss + " " + one.ID, man + " " + two.ID}
+		slices.Sort(sent)
+		slices.Sort(want)
+		if off {
+			want = nil
+		}
+		if !slices.Equal(sent, want) {
+			t.Errorf("off %v: the app hears %q, not %q", off, sent, want)
+		}
+		for _, when := range []string{"at once", "after a new start"} {
+			if off || when != "at once" {
+				p.again()
+			}
+			p.says(when, p.may(one, boss, one.ID), wire.LandOver, "the user stopped it")
+			p.says(when+", of the manager", p.may(two, man, two.ID), wire.LandOver, "the user stopped it")
+			if list := p.session(boss).Landings; len(list) != 1 || list[0].ID != stays.ID {
+				t.Errorf("%s: %+v", when, list)
+			}
+		}
+	}
+}
+
+// Who stops, puts away or deletes the session that asked, wants no merge of it later.
+func TestNoMergeForASessionThatWasStopped(t *testing.T) {
+	for _, off := range []bool{false, true} {
+		for what, do := range map[string]func(p *pier, id string){
+			"stopped": func(p *pier, id string) { p.must("phone", "POST", "/api/sessions/"+id+"/stop", nil) },
+			"put away": func(p *pier, id string) {
+				p.must("phone", "POST", "/api/sessions/"+id+"/archive", map[string]bool{"ok": true})
+			},
+			"put away and taken back": func(p *pier, id string) {
+				p.must("phone", "POST", "/api/sessions/"+id+"/archive", map[string]bool{"ok": true})
+				p.must("phone", "POST", "/api/sessions/"+id+"/archive", map[string]bool{"ok": false})
+			},
+			"deleted": func(p *pier, id string) { p.must("phone", "DELETE", "/api/sessions/"+id, nil) },
+		} {
+			p := newPier(t)
+			boss := p.begin("", wire.Coordinator, "/w", "c")
+			p.ends(p.begin(boss, "", "/w", "c", 3))
+			x := p.waits(boss, 3)
+			p.ends(boss)
+			p.sent("")
+			if off {
+				p.off()
+			}
+			do(p, boss)
+			if sent := p.sent(wire.Landing); what != "deleted" && (len(sent) == 1) == off {
+				t.Errorf("%s, off %v: the app hears %q", what, off, sent)
+			}
+			p.says(what, p.may(x, boss, x.ID), wire.LandOver, "")
+			p.again()
+			p.says(what+", after a new start", p.may(x, boss, x.ID), wire.LandOver, "")
+		}
+	}
+}
+
+// A coordinator stops a manager that only waits for checks.
+func TestACoordinatorStopsAManagerThatWaits(t *testing.T) {
+	p := newPier(t)
+	boss := p.begin("", wire.Coordinator, "/w", "c")
+	man := p.begin(boss, wire.Manager, "/w", "d")
+	p.ends(p.begin(man, "", "/w", "d", 3))
+	x := p.waits(man, 3)
+	p.ends(man)
+	p.sent("")
+	if out, err := p.s.led(p.session(boss), p.l, wire.Lead{Session: boss, Do: "stop", To: man}); err != nil || strings.Contains(out.Text, "not at work") {
+		t.Errorf("%+v %v", out, err)
+	}
+	if sent := p.sent(wire.Landing); len(sent) != 1 {
+		t.Errorf("the app hears %q", sent)
+	}
+	p.says("stopped", p.may(x, man, x.ID), wire.LandOver, "stopped")
+}
+
+// A person who says no to a merge wants no other one to go on with it by itself.
+func TestANoEndsWhatWaits(t *testing.T) {
+	ask := func(id, tool, text string) wire.Event {
+		return wire.Event{Kind: wire.Ask, ID: id, Tool: tool, Text: text}
+	}
+	for _, x := range []struct {
+		what string
+		ask  wire.Event
+		do   func(p *pier, id string)
+		ends bool
+	}{
+		{"no on a phone", ask("q", "Merge", "Me/Shop#3"), func(p *pier, id string) {
+			p.must("phone", "POST", "/api/sessions/"+id+"/answer", map[string]any{"id": "q"})
+		}, true},
+		{"no at the computer", ask("q", "Merge", "me/shop#3"), func(p *pier, id string) {
+			p.happen(id, wire.Event{Kind: wire.Answer, ID: "q", By: "desktop"})
+		}, true},
+		{"yes", ask("q", "Merge", "me/shop#3"), func(p *pier, id string) {
+			p.must("phone", "POST", "/api/sessions/"+id+"/answer", map[string]any{"id": "q", "ok": true})
+		}, false},
+		{"nobody answered", ask("q", "Merge", "me/shop#3"), func(p *pier, id string) {
+			p.happen(id, wire.Event{Kind: wire.Answer, ID: "q", By: "cancelled"})
+		}, false},
+		{"no to another one", ask("q", "Merge", "me/shop#33"), func(p *pier, id string) {
+			p.must("phone", "POST", "/api/sessions/"+id+"/answer", map[string]any{"id": "q"})
+		}, false},
+		{"no to something else", ask("q", "Bash", "me/shop#3"), func(p *pier, id string) {
+			p.must("phone", "POST", "/api/sessions/"+id+"/answer", map[string]any{"id": "q"})
+		}, false},
+	} {
+		p := newPier(t)
+		boss := p.begin("", wire.Coordinator, "/w", "c")
+		man := p.begin(boss, wire.Manager, "/w", "d")
+		p.ends(p.begin(man, "", "/w", "d", 3))
+		one, two := p.waits(boss, 3), p.waits(man, 3)
+		p.happen(boss, x.ask)
+		x.do(p, boss)
+		want := wire.LandGo
+		if x.ends {
+			want = wire.LandOver
+		}
+		p.says(x.what, p.may(two, man, two.ID), want, "")
+		p.says(x.what+", of who asked", p.may(one, boss, one.ID), want, "")
+	}
+}
+
+// What an app says of a wait has to make sense, and be about one that leads. The page
+// gets the row and not the step.
+func TestAnAppSaysWhatWaits(t *testing.T) {
+	p := newPier(t)
+	boss := p.begin("", wire.Coordinator, "/w", "c")
+	kid := p.begin(boss, "", "/w", "c", 3)
+	for what, change := range map[string]func(x *wire.Land){
+		"no name":       func(x *wire.Land) { x.ID = "" },
+		"no repository": func(x *wire.Land) { x.Repo = "shop" },
+		"no number":     func(x *wire.Land) { x.Number = 0 },
+		"no commit":     func(x *wire.Land) { x.Commit = "" },
+		"no branch":     func(x *wire.Land) { x.Base = "" },
+		"no time":       func(x *wire.Land) { x.Since = 0 },
+		"another state": func(x *wire.Land) { x.State = "green" },
+	} {
+		x := landing(3)
+		change(&x)
+		p.happen(boss, wire.Event{Kind: wire.Landing, Landing: &x})
+		if list := p.session(boss).Landings; len(list) != 0 {
+			t.Errorf("%s: %+v", what, list)
+		}
+	}
+	p.happen(boss, wire.Event{Kind: wire.Landing})
+	x := landing(3)
+	p.happen(kid, wire.Event{Kind: wire.Landing, Landing: &x})
+	if list := p.session(kid).Landings; len(list) != 0 {
+		t.Errorf("an ordinary session waits: %+v", list)
+	}
+	p.happen(boss, wire.Event{Kind: wire.Landing, Landing: &x})
+	list := p.session(boss).Landings
+	if len(list) != 1 || list[0].ID != x.ID {
+		t.Fatalf("%+v", list)
+	}
+	if evs, _ := p.s.store.Events(boss, 0, 0, 1); len(visible(evs)) != 0 || evs[0].Kind != wire.Landing {
+		t.Errorf("the page gets %+v", evs)
+	}
+	if b, _ := json.Marshal(p.session(boss)); !strings.Contains(string(b), `"landings":[{"id":"`+x.ID+`","repo":"me/shop","number":3,"commit":"c1","base":"main"`) {
+		t.Errorf("the row: %s", b)
+	}
+}
