@@ -66,7 +66,7 @@ func TestTheStatusKeepsPrivateSessionsPrivate(t *testing.T) {
 	n.sets(update{ID: "u", Computer: "pc", Phase: wire.UpdateDone, Since: 1, Steps: []wire.Step{}, Went: []went{{Session: open}, {Session: own}, {Session: stopped}}})
 	got = srv.UpdateState(false)
 	if len(got.Went) != 3 || got.Went[0] != (UpdateWent{open, "The shop", "waiting", ""}) || got.Went[1] != (UpdateWent{own, "A private session", "waiting", ""}) ||
-		got.Went[2] != (UpdateWent{stopped, "A private session", "not", "its turn ended"}) {
+		got.Went[2] != (UpdateWent{stopped, "A private session", "not", "the page says why"}) {
 		t.Errorf("%+v", got.Went)
 	}
 	after, _ := json.Marshal(got)

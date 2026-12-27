@@ -100,7 +100,7 @@ func (a *App) kindsOf(session string, act agent.Action) []string {
 // a kind: those of the session itself and the folder for temporary files, and
 // nothing with sign-ins, keys or a folder that is closed to the model in it.
 func (a *App) nearby(list []wire.Folder, w work, session, dir string) func(string) bool {
-	shutHere := append(a.closed(), a.hidden(list, w.Folder, w.Account, w.Real)...)
+	shutHere := append(a.closedFrom(w.Folder), a.hidden(list, w.Folder, w.Account, w.Real)...)
 	roots := []string{}
 	for _, d := range []string{os.TempDir(), tmp} {
 		if real, err := filepath.EvalSymlinks(d); err == nil && filepath.IsAbs(real) {
@@ -114,8 +114,12 @@ func (a *App) nearby(list []wire.Folder, w work, session, dir string) func(strin
 	own, _ = filepath.EvalSymlinks(own)
 	return func(path string) bool {
 		real, err := realPath(path)
-		if err != nil || shut(shutHere, real) || never(list, real, w.Account, w.Real) ||
-			slices.ContainsFunc(shutHere, func(c string) bool { return under(real, c) }) {
+		if err != nil {
+			return false
+		}
+		at := final(real)
+		if shuts(shutHere, real) || never(list, real, w.Account, w.Real) ||
+			slices.ContainsFunc(shutHere, func(c string) bool { return under(real, c) || under(at, c) }) {
 			return false
 		}
 		return real == own || a.inside(w, session, path) || slices.ContainsFunc(roots, func(d string) bool { return within(d, real) })
@@ -465,7 +469,7 @@ func landing(ctx context.Context, g kinds.Landing, usual string) (repos []string
 // linked folder there keeps its rules. With below it is about all that is in it.
 func (a *App) freeRead(w work, real string, below bool) bool {
 	list := a.Config().Folders
-	if !a.free(w) || shut(a.closed(), real) || below && len(a.closedIn(real)) > 0 {
+	if !a.free(w) || shuts(a.closed(), real) || below && len(a.closedIn(real)) > 0 {
 		return false
 	}
 	yes := func(f *wire.Folder) bool {
