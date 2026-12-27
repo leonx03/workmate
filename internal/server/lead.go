@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -24,6 +25,8 @@ const (
 	maxListed = 40
 	maxTasks  = 40
 	maxTask   = 500 // characters, for each part of a task
+	maxWith   = 10  // helpers of one piece of work
+	maxFailed = 3   // failed checks of a pull request that are named
 )
 
 // A coordinator hears of many sessions, so it gets less of an answer: the last
@@ -80,6 +83,10 @@ func (s *Server) led(me wire.Session, l *link, q wire.Lead) (wire.Led, error) {
 		return wire.Led{Folder: q.Folder}, nil
 	case "tasks":
 		return s.leadTasks(me, q)
+	case "step":
+		s.leads.Lock()
+		defer s.leads.Unlock()
+		return s.leadStep(me, l, q)
 	case "pr":
 		if me.Role != wire.Coordinator {
 			return wire.Led{}, errors.New("only a coordinator works with pull requests")
@@ -95,7 +102,7 @@ func (s *Server) led(me wire.Session, l *link, q wire.Lead) (wire.Led, error) {
 	list := s.reached(me, l)
 	i := slices.IndexFunc(list, func(x wire.Session) bool { return x.ID == q.To })
 	if i < 0 {
-		return wire.Led{}, errors.New("there is no such session under this one")
+		return wire.Led{}, errNoSuch
 	}
 	x := list[i]
 	switch q.Do {
@@ -133,6 +140,8 @@ func (s *Server) led(me wire.Session, l *link, q wire.Lead) (wire.Led, error) {
 }
 
 var errNoLead = errors.New("the coordinator that started this session is gone, so you cannot work with other sessions any more; tell the user how far you are")
+
+var errNoSuch = errors.New("there is no such session under this one")
 
 var errNotUnder = errors.New("you only reach the folder of this session and those in it, where your account may work")
 
@@ -231,11 +240,43 @@ func row(me, x wire.Session) string {
 	if x.Archived {
 		out += ", archived"
 	}
+	if x.Work != nil {
+		out += ", its work is " + map[string]string{wire.WorkBuilding: "being built", wire.WorkReady: "ready for a review", wire.WorkReview: "in review", wire.WorkFixing: "being repaired"}[x.Work.Step]
+	}
 	for _, p := range x.PRs {
 		out += fmt.Sprintf("\n  pull request %s#%d: %s", p.Repo, p.Number, p.State)
+		if p.Merge == wire.MergeConflicts {
+			out += ", has conflicts"
+		}
 		if p.Checks != "" {
 			out += ", checks " + p.Checks
 		}
+		if !private(me, x) { // it can have written the names itself
+			out += failed(p.Runs)
+		}
+	}
+	return out
+}
+
+// failed names the failed checks. Whoever writes in the repository chose those
+// names, so they stand in quotes and on one line.
+func failed(list []wire.Check) string {
+	names, more := []string{}, 0
+	for _, c := range list {
+		if c.State != wire.ChecksFailed {
+			continue
+		} else if len(names) == maxFailed {
+			more++
+			continue
+		}
+		names = append(names, strconv.Quote(clip(c.Name, 80)))
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	out := ": " + strings.Join(names, ", ")
+	if more > 0 {
+		out += fmt.Sprintf(" and %d more", more)
 	}
 	return out
 }
@@ -531,7 +572,7 @@ func (s *Server) leadSend(me wire.Session, l *link, x wire.Session, q wire.Lead)
 		// A person can have written in it since.
 		var err error
 		if x, err = s.store.Session(x.ID); err != nil {
-			return nil, none, errors.New("there is no such session under this one")
+			return nil, none, errNoSuch
 		}
 		if busy(x) {
 			return nil, none, errAtWork
@@ -644,6 +685,92 @@ func (s *Server) leadTasks(me wire.Session, q wire.Lead) (wire.Led, error) {
 	}
 	s.pushEvents(me.ID, evs)
 	return wire.Led{Text: "Kept."}, nil
+}
+
+// leadStep keeps where a piece of work stands, with the session that it began
+// with. It needs leads.
+func (s *Server) leadStep(me wire.Session, l *link, q wire.Lead) (wire.Led, error) {
+	no := func(text string) (wire.Led, error) { return wire.Led{}, errors.New(text) }
+	if me.Role != wire.Coordinator {
+		return no("only a coordinator says where work stands")
+	}
+	if !slices.Contains(wire.WorkSteps, q.Step) {
+		return no("the step is one of these: " + strings.Join(wire.WorkSteps, ", "))
+	}
+	near, all := s.reached(me, l), s.store.List()
+	find := func(list []wire.Session, id string) *wire.Session {
+		if i := slices.IndexFunc(list, func(x wire.Session) bool { return x.ID == id }); i >= 0 {
+			return &list[i]
+		}
+		return nil
+	}
+	// helps gives the session with whose piece another one helps.
+	helps := func(id string) *wire.Session {
+		i := slices.IndexFunc(all, func(x wire.Session) bool { return x.Work != nil && len(without(x.Work.With, id)) < len(x.Work.With) })
+		if i < 0 {
+			return nil
+		}
+		return &all[i]
+	}
+	for _, id := range append([]string{q.To}, q.With...) {
+		if x := find(near, id); x == nil {
+			return wire.Led{}, errNoSuch
+		} else if x.Parent != me.ID {
+			return no("you did not start the session " + id + ", so you do not say where its work stands")
+		}
+	}
+	x := find(near, q.To)
+	if y := helps(x.ID); y != nil {
+		return no("this session helps with the piece of work that began with " + y.ID + ", so use that one")
+	}
+	work, left := wire.Work{Step: q.Step, At: time.Now().UnixMilli()}, map[string]wire.Work{}
+	if x.Work != nil { // who was named before stays, but for those that are deleted
+		work.With = slices.DeleteFunc(slices.Clone(x.Work.With), func(h wire.Helper) bool { return find(all, h.ID) == nil })
+	}
+	for _, id := range q.With {
+		if id == x.ID {
+			continue
+		}
+		y := find(near, id)
+		if y.Work != nil && len(y.Work.With) > 0 {
+			return no("the session " + id + " began a piece of work with helpers of its own, so it cannot help with this one")
+		}
+		if z := helps(id); z != nil && z.ID != x.ID {
+			rest, more := left[z.ID]
+			if !more {
+				rest = *z.Work
+			}
+			rest.With = without(rest.With, id)
+			left[z.ID] = rest
+		}
+		work.With = append(without(work.With, id), wire.Helper{ID: id, As: q.Step, At: work.At})
+	}
+	if len(work.With) > maxWith {
+		return no(fmt.Sprintf("at most %d other sessions fit with one piece of work", maxWith))
+	}
+	// First out of the other piece, so that after a crash it is never in two.
+	for id, rest := range left {
+		if err := s.stands(id, rest); err != nil {
+			return wire.Led{}, err
+		}
+	}
+	if err := s.stands(x.ID, work); err != nil {
+		return wire.Led{}, err
+	}
+	return wire.Led{Text: "Kept."}, nil
+}
+
+func without(list []wire.Helper, id string) []wire.Helper {
+	return slices.DeleteFunc(slices.Clone(list), func(h wire.Helper) bool { return h.ID == id })
+}
+
+func (s *Server) stands(id string, work wire.Work) error {
+	evs, err := s.store.Append(id, wire.Event{Kind: wire.Stands, Work: &work})
+	if err != nil {
+		return errStorage
+	}
+	s.pushEvents(id, evs)
+	return nil
 }
 
 func taskList(list []wire.Task) string {

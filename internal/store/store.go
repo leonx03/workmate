@@ -214,13 +214,14 @@ func (s *session) apply(ev wire.Event, size int64) {
 	s.size += size
 	ev.Seq = int64(len(s.starts))
 	s.sum.Last = ev.Seq
-	if ev.At > s.sum.Updated && ev.Kind != wire.Archive {
+	if ev.At > s.sum.Updated && ev.Kind != wire.Archive && ev.Kind != wire.Stands {
 		s.sum.Updated = ev.At
 	}
 	if ev.Src != "" && ev.N > s.seen[ev.Src] {
 		s.seen[ev.Src] = ev.N
 	}
 	s.parted(ev)
+	state := s.sum.State
 	switch ev.Kind {
 	case wire.Created:
 		s.sum.Title, s.sum.Computer, s.sum.Folder, s.sum.Place = ev.Text, ev.Computer, ev.Folder, ev.Place
@@ -345,6 +346,8 @@ func (s *session) apply(ev wire.Event, size int64) {
 		}
 	case wire.Tasks:
 		s.sum.Tasks = timed(s.sum.Tasks, ev.Tasks, ev.At)
+	case wire.Stands:
+		s.sum.Work = ev.Work
 	case wire.PRs:
 		s.sum.PRs = ev.PRs
 	case wire.Halt:
@@ -382,6 +385,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 		if s.sum.State != was { // else it was at rest already
 			s.sum.Ended = ev.Seq
 		}
+	}
+	if s.sum.State != state || s.sum.At == 0 {
+		s.sum.At = ev.At
 	}
 	s.sum.Asks = 0
 	for _, ask := range s.asks {

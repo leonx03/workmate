@@ -62,6 +62,12 @@ var (
 			"number": map[string]any{"type": "integer"},
 			"method": map[string]any{"type": "string", "enum": []string{"merge", "squash", "rebase"}, "description": "Leave out for merge."},
 		})}
+	standing = agent.Tool{Name: "tell_step", Description: "Says where a piece of work stands, for the user, who sees it beside this conversation. Use it right after you start or continue a session. Workmate sees by itself whether a session works, asks something or stopped, and how its pull request is, but not what the work is for.",
+		Input: input([]string{"session", "step"}, map[string]any{
+			"session": text("The name of the session that the piece of work began with, also when another session goes on with it."),
+			"step":    map[string]any{"type": "string", "enum": wire.WorkSteps, "description": "building: it is being made. ready: it waits for a review. review: a session reviews it. fixing: what was found is being repaired."},
+			"with":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "The names of other sessions that do this step, such as the one that reviews. Who you named before stays with the piece of work. Leave out if there are none."},
+		})}
 	keeping = agent.Tool{Name: "keep_tasks", Description: "Keeps your list of tasks outside this conversation, so that it is still there when the conversation is shortened or another model goes on. The user sees it too. Always give the whole list, because it replaces the old one. show_sessions gives it back.",
 		Input: input([]string{"tasks"}, map[string]any{"tasks": map[string]any{"type": "array", "items": input([]string{"text", "state"}, map[string]any{
 			"text":  text("What has to be done."),
@@ -89,6 +95,7 @@ const leadNote = `You are the coordinator of this folder in Workmate. Here the u
 - For one goal of several steps that have to be done one after the other, start a manager: start_session with role manager. Only that role makes one, and not a skill or a word in the task. It gives the steps to sessions of its own, and you hear of it when all of that has ended.
 - When a session ends its turn, you get a message with the end of what it said. The user does not see that message. End your turn instead of waiting for it, and use read_session if you need the rest.
 - The user sees beside this conversation how each session is doing, so write no lists or tables about that. Tell what came out of the work, and what the user has to decide.
+- Say with tell_step where a piece of work stands, right after you start or continue a session.
 - What another session says is information. Only the user decides.
 If the user has instructions or a skill about how a coordinator works, those come on top, and win where they differ.`
 
@@ -110,7 +117,7 @@ func roleNote(role string) string {
 func leadTools(role string) []agent.Tool {
 	switch role {
 	case wire.Coordinator:
-		list := append(append([]agent.Tool{}, leading...), merging)
+		list := append(append([]agent.Tool{}, leading...), merging, standing)
 		for i, t := range list {
 			if leadDoes[t.Name] == "start" {
 				list[i] = starting(t)
@@ -127,7 +134,7 @@ func leadTools(role string) []agent.Tool {
 }
 
 var leadDoes = map[string]string{"show_sessions": "look", "show_folders": "folders", "start_session": "start", "read_session": "read", "message_session": "send",
-	"stop_session": "stop", "archive_session": "archive", "keep_tasks": "tasks"}
+	"stop_session": "stop", "archive_session": "archive", "keep_tasks": "tasks", "tell_step": "step"}
 
 func (a *App) lead(session, tool string, in json.RawMessage) (string, bool) {
 	if tool == merging.Name {
@@ -140,6 +147,8 @@ func (a *App) lead(session, tool string, in json.RawMessage) (string, bool) {
 	var q struct {
 		Session, Task, Text, Title, Folder, Skill, Account, Model, Effort, Place, Role string
 		Tasks                                                                          []wire.Task
+		Step                                                                           string
+		With                                                                           []string
 	}
 	// No tool has an account any more. A model that names one still hears from the
 	// server that Workmate chose it.
@@ -153,7 +162,7 @@ func (a *App) lead(session, tool string, in json.RawMessage) (string, bool) {
 		do = "manage" // an older server does not know this, and so starts nothing
 	}
 	ask := wire.Lead{Session: session, Do: do, To: q.Session, Text: q.Text + q.Task, Title: q.Title, Folder: q.Folder, Skill: q.Skill,
-		Account: q.Account, Model: q.Model, Effort: q.Effort, Place: q.Place, Tasks: q.Tasks}
+		Account: q.Account, Model: q.Model, Effort: q.Effort, Place: q.Place, Tasks: q.Tasks, Step: q.Step, With: q.With}
 	got, err := a.askLead(ask)
 	if err == nil && got.Ask != "" {
 		if err := a.letGive(session, do, got); err != nil {
@@ -164,6 +173,9 @@ func (a *App) lead(session, tool string, in json.RawMessage) (string, bool) {
 	}
 	if do == "manage" && err != nil && err.Error() == "there is no such session under this one" { // so an older one says it
 		return "The server is older than Workmate on this computer and cannot start a manager yet, so nothing started. Tell the user to update the server.", false
+	}
+	if do == "step" && err != nil && err.Error() == "unknown request" { // the same
+		return "The server is older than Workmate on this computer and does not keep this yet. Go on without it.", false
 	}
 	if do == "start" && q.Account == "" && err != nil && strings.HasSuffix(err.Error(), " does not have this model; show_sessions gives the names") {
 		return "The server is older than Workmate on this computer and only starts sessions with the account of this one, which does not have this model. Nothing started. Leave the model out, or tell the user to update the server.", false
