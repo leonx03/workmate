@@ -169,8 +169,9 @@ func (s *Server) endLandings(repo string, number int, by string, how func(wire.S
 	return n, err
 }
 
-// unland tells the app that what waited in this row does so no more. If that does not
-// arrive, the app hears it when it asks whether it may merge.
+// unland tells the app that what waited in this row does so no more, and the session
+// how that ended. If it does not arrive, the app hears it when it asks whether it may
+// merge.
 func (s *Server) unland(was wire.Session) {
 	if len(was.Landings) == 0 {
 		return
@@ -180,6 +181,7 @@ func (s *Server) unland(was wire.Session) {
 			l.send(wire.Command{Type: wire.Landing, Session: was.ID, ID: x.ID})
 		}
 	}
+	s.newFaults(was.Computer)
 }
 
 // refused ends all waits on a computer for the pull request that a person did not want
@@ -208,3 +210,121 @@ func (s *Server) refused(sum wire.Session, ask, answer wire.Event) error {
 
 // mergeTool is the Tool of the question about a merge. Its Text is as in owner/name#12.
 const mergeTool = "Merge"
+
+// landsOut reports whether a session that leads others still hears of a pull request
+// that it wants merged: that waits, or its end is still to be told.
+func (s *Server) landsOut(me wire.Session) bool {
+	if me.Role == "" {
+		return false
+	}
+	if len(me.Landings) > 0 {
+		return true
+	}
+	ended, still := s.store.Landed(me.ID)
+	var no deaf
+	return len(ended) > 0 && !still && !errors.As(s.hears(me, s.linkOf(me.Computer), me), &no)
+}
+
+// landTells reports whether a session hears of a fault with the end of a wait for that
+// commit.
+func (s *Server) landTells(me wire.Session, f wire.Fault) bool {
+	ended, _ := s.store.Landed(me.ID)
+	return slices.ContainsFunc(append(ended, me.Landings...), func(x wire.Land) bool { return sameRepo(x, f.Repo, f.Number) && x.Commit == f.Commit })
+}
+
+// tellLandings tells the sessions on a computer how their waits ended: once, and what
+// ended together in one message. A manager that cannot hear it, or that a person
+// stopped, does nothing more by itself, so then its coordinator hears that. It needs
+// reports.
+func (s *Server) tellLandings(l *link) {
+	for _, me := range s.store.List() {
+		if me.Computer != l.id || me.Role == "" {
+			continue
+		}
+		ended, still := s.store.Landed(me.ID)
+		if len(ended) == 0 {
+			continue
+		}
+		var no deaf
+		if err := s.hears(me, l, me); still || errors.As(err, &no) {
+			if under(me) {
+				s.passOn(me.ID, "It wanted a pull request merged once its checks were green. That does not wait any more, and it did not hear how that ended.")
+			}
+			continue
+		} else if err != nil {
+			continue
+		}
+		evs, err := s.write(me.ID, l, func(me wire.Session) wire.Event { return s.landEvent(me, ended) })
+		if err != nil {
+			continue // later, once an account has room
+		}
+		s.pushEvents(me.ID, evs)
+		s.deliver(me.ID, evs)
+	}
+}
+
+// landEvent is the message about waits that ended. It names them, so that the store
+// knows that they are told, also after a crash.
+func (s *Server) landEvent(me wire.Session, ended []wire.Land) wire.Event {
+	ev, all := wire.Event{From: me.ID}, s.store.List()
+	text, again := "You wanted this merged once its checks were green, and that does not wait any more:\n", false
+	for _, x := range ended {
+		ev.Lands = append(ev.Lands, x.ID)
+		have := slices.DeleteFunc(slices.Clone(all), func(y wire.Session) bool {
+			return y.Computer != me.Computer || !hasPR(y, wire.Lead{Repo: x.Repo, Number: x.Number})
+		})
+		if ev.From == me.ID && len(have) > 0 { // without a session it would pass for one of a person
+			ev.From = have[0].ID
+		}
+		how, why := " was merged", x.Why
+		if x.State != wire.LandMerged {
+			how, again = " was not merged", true
+			why = orElse(why, "Workmate does not know why")
+		}
+		// A session with the pull request can have written the names itself.
+		if len(x.Failed) > 0 && len(have) > 0 && !slices.ContainsFunc(have, func(y wire.Session) bool { return private(me, y) }) {
+			names := []string{}
+			for _, name := range x.Failed {
+				names = append(names, strconv.Quote(clip(name, 80)))
+			}
+			why += " (" + strings.Join(names, ", ") + ")"
+		}
+		if text += fmt.Sprintf("- %s#%d%s, at commit %s", x.Repo, x.Number, how, clip(x.Commit, 10)); why != "" {
+			text += ": " + why
+		}
+		text += "\n"
+		if x.Fault { // spelled as the sessions have it, because that is how a fault is known
+			for _, y := range have {
+				for _, p := range y.PRs {
+					if f := (wire.Fault{Repo: p.Repo, Number: p.Number, Commit: x.Commit}); sameRepo(x, p.Repo, p.Number) && !slices.Contains(ev.Faults, f) {
+						ev.Faults = append(ev.Faults, f)
+					}
+				}
+			}
+		}
+	}
+	if ev.Text = text; again {
+		ev.Text += "\nWhat was not merged stays open. To merge it after all, see to the reason first and then ask again, for the commit that it has then. What a person stopped or refused, only when they want it."
+	}
+	return ev
+}
+
+func landName(x wire.Land) string {
+	return fmt.Sprintf("%s#%d at commit %s, into %s", x.Repo, x.Number, clip(x.Commit, 10), clip(x.Base, 80))
+}
+
+// landText lists for a session what it waits for, in at most so many bytes.
+func landText(list []wire.Land, most int) string {
+	if len(list) == 0 {
+		return ""
+	}
+	text := "Pull requests that you wanted merged and that wait for their checks. Workmate merges them, and you get a message when that ended:\n"
+	for i, x := range list {
+		line := "- " + landName(x) + "\n"
+		if len(text)+len(line) > most {
+			return text + fmt.Sprintf("- and %d more: show_sessions gives them.\n", len(list)-i)
+		}
+		text += line
+	}
+	return text
+}

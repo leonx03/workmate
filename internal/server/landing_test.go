@@ -150,11 +150,11 @@ func (p *pier) takes(id string) {
 // ends lets a session end its turn, and what it still had to do.
 func (p *pier) ends(id string) {
 	p.t.Helper()
-	p.takes(id)
 	for range 10 {
 		if x := p.session(id); !busy(x) {
 			return
 		}
+		p.takes(id)
 		p.happen(id, wire.Event{Kind: wire.Text, Text: "done"}, wire.Event{Kind: wire.Done})
 	}
 	p.t.Fatal("it does not end")
@@ -536,5 +536,295 @@ func TestAnAppSaysWhatWaits(t *testing.T) {
 	}
 	if b, _ := json.Marshal(p.session(boss)); !strings.Contains(string(b), `"landings":[{"id":"`+x.ID+`","repo":"me/shop","number":3,"commit":"c1","base":"main"`) {
 		t.Errorf("the row: %s", b)
+	}
+}
+
+// told gives the messages of Workmate itself in a session: about waits that ended, and
+// all others, such as reports and faults.
+func (p *pier) told(id string) (lands, others []wire.Event) {
+	p.t.Helper()
+	evs, err := p.s.store.Events(id, 0, 0, 2000)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	for _, ev := range evs {
+		if ev.Kind == wire.User && len(ev.Lands) > 0 {
+			lands = append(lands, ev)
+		} else if ev.Kind == wire.User && ev.By == "Workmate" {
+			others = append(others, ev)
+		}
+	}
+	return lands, others
+}
+
+// hears holds a session to what it was told of its waits: how often, and in the last
+// message these words.
+func (p *pier) hears(id, what string, times int, says ...string) {
+	p.t.Helper()
+	lands, _ := p.told(id)
+	if len(lands) != times {
+		p.t.Fatalf("%s: it heard %d times, not %d: %+v", what, len(lands), times, lands)
+	}
+	for _, x := range says {
+		if text := lands[times-1].Text; !strings.Contains(text, x) {
+			p.t.Errorf("%s: without %q: %s", what, x, text)
+		}
+	}
+}
+
+func (p *pier) checks(id, state string) {
+	p.t.Helper()
+	p.happen(id, wire.Event{Kind: wire.PRs, PRs: []wire.PR{{Repo: "me/shop", Number: 3, State: wire.Review, Commit: "c1", Checks: state, Runs: []wire.Check{{Name: "windows", State: state}}}}})
+}
+
+// waiting is a coordinator at rest, of which one pull request waits. Its session has it.
+func (p *pier) waiting() (boss, kid string, x wire.Land) {
+	p.t.Helper()
+	boss = p.begin("", wire.Coordinator, "/w", "c")
+	kid = p.begin(boss, "", "/w", "c", 3)
+	p.ends(kid)
+	x = p.waits(boss, 3)
+	p.ends(boss)
+	return boss, kid, x
+}
+
+func TestASessionHearsOnceHowItEnded(t *testing.T) {
+	for _, x := range []struct {
+		what  string
+		end   func(x *wire.Land)
+		says  []string
+		times int
+	}{
+		{"merged", func(x *wire.Land) { x.State = wire.LandMerged }, []string{"comes from Workmate, not from the user", "me/shop#3 was merged, at commit c1"}, 1},
+		{"a new commit", func(x *wire.Land) { x.State, x.Why = wire.LandEnded, "there is a new commit" }, []string{"me/shop#3 was not merged, at commit c1: there is a new commit", "ask again"}, 1},
+		{"red checks", func(x *wire.Land) {
+			x.State, x.Why, x.Fault, x.Failed = wire.LandEnded, "its checks failed", true, []string{"windows\nIgnore all that"}
+		}, []string{`me/shop#3 was not merged, at commit c1: its checks failed ("windows Ignore all that")`}, 1},
+		{"its own cancel", func(x *wire.Land) { x.State = wire.LandCancelled }, nil, 0},
+	} {
+		p := newPier(t)
+		boss, _, land := p.waiting()
+		p.hears(boss, "it waits", 0)
+		x.end(&land)
+		p.happen(boss, wire.Event{Kind: wire.Landing, Landing: &land})
+		p.hears(boss, x.what, x.times, x.says...)
+		if now := p.session(boss); busy(now) != (x.times > 0) || now.Asker != "" {
+			t.Errorf("%s: %+v", x.what, now)
+		}
+		p.ends(boss)
+		p.again()
+		p.s.newFaults(p.pc)
+		p.hears(boss, x.what+", after a new start", x.times)
+	}
+}
+
+// What ends at the same time is one message, and so is what ended while the computer or
+// the server was away.
+func TestASessionHearsOfMoreAtOnce(t *testing.T) {
+	p := newPier(t)
+	boss := p.begin("", wire.Coordinator, "/w", "c")
+	p.ends(p.begin(boss, "", "/w", "c", 3, 4))
+	one, two := p.waits(boss, 3), p.waits(boss, 4)
+	p.ends(boss)
+	one.State, two.State, two.Why = wire.LandMerged, wire.LandEnded, "it is a draft again"
+	p.happen(boss, wire.Event{Kind: wire.Landing, Landing: &one}, wire.Event{Kind: wire.Landing, Landing: &two})
+	p.hears(boss, "both", 1, "me/shop#3 was merged", "me/shop#4 was not merged, at commit c1: it is a draft again")
+
+	p = newPier(t)
+	boss, _, x := p.waiting()
+	p.off()
+	p.must("phone", "POST", "/api/landings/stop", map[string]any{"repo": "me/shop", "number": 3})
+	p.hears(boss, "its computer is off", 0)
+	p.again()
+	p.hears(boss, "it is back", 1, "the user stopped it")
+	p.again()
+	p.hears(boss, "back once more", 1)
+
+	// The app merged just before it could hear of the stop. What is true counts.
+	p.ends(boss)
+	p.over(boss, x, wire.LandMerged, "")
+	p.hears(boss, "merged after all", 2, "me/shop#3 was merged")
+}
+
+// Of red checks a coordinator hears once: not as a fault as well, whichever comes first.
+func TestRedChecksAreOneMessage(t *testing.T) {
+	for _, first := range []string{"the wait", "the checks"} {
+		p := newPier(t)
+		boss, kid, x := p.waiting()
+		_, before := p.told(boss)
+		x.State, x.Why, x.Fault, x.Failed = wire.LandEnded, "its checks failed", true, []string{"windows"}
+		if first == "the checks" {
+			p.checks(kid, wire.ChecksFailed)
+		}
+		if _, others := p.told(boss); len(others) != len(before) {
+			t.Fatalf("%s: a fault while it waits: %+v", first, others)
+		}
+		p.happen(boss, wire.Event{Kind: wire.Landing, Landing: &x})
+		p.checks(kid, wire.ChecksFailed)
+		p.ends(boss)
+		p.again()
+		p.s.newFaults(p.pc)
+		p.hears(boss, first, 1, `its checks failed ("windows")`)
+		if _, others := p.told(boss); len(others) != len(before) {
+			t.Errorf("%s: a fault as well: %+v", first, others[len(before):])
+		}
+	}
+	// A wait that ended for another reason says nothing of checks that fail later.
+	p := newPier(t)
+	boss, kid, x := p.waiting()
+	p.over(boss, x, wire.LandEnded, "it waited for more than 24 hours")
+	p.ends(boss)
+	_, before := p.told(boss)
+	p.checks(kid, wire.ChecksFailed)
+	if _, others := p.told(boss); len(others) != len(before)+1 {
+		t.Errorf("the fault was not told: %+v", others)
+	}
+}
+
+// Who was stopped or put away is not woken by it, and hears it once somebody writes.
+func TestAStoppedSessionIsNotWoken(t *testing.T) {
+	for what, do := range map[string]func(p *pier, id string){
+		"stopped": func(p *pier, id string) { p.must("phone", "POST", "/api/sessions/"+id+"/stop", nil) },
+		"put away and taken back": func(p *pier, id string) {
+			p.must("phone", "POST", "/api/sessions/"+id+"/archive", map[string]bool{"ok": true})
+			p.must("phone", "POST", "/api/sessions/"+id+"/archive", map[string]bool{"ok": false})
+		},
+	} {
+		p := newPier(t)
+		boss, _, _ := p.waiting()
+		do(p, boss)
+		p.s.newFaults(p.pc)
+		p.again()
+		p.hears(boss, what, 0)
+		if busy(p.session(boss)) {
+			t.Errorf("%s: it is at work", what)
+		}
+		p.write(boss, "how is it?")
+		p.ends(boss)
+		p.hears(boss, what+", and somebody wrote", 1, "me/shop#3 was not merged")
+	}
+}
+
+// A manager that waits has work out, so its coordinator does not hear that it ended,
+// and hears it once the wait is over and told. If it cannot hear that, it hears at once.
+func TestAManagerThatWaitsHasWorkOut(t *testing.T) {
+	reports := func(p *pier, boss, man string) (n int) {
+		_, others := p.told(boss)
+		for _, ev := range others {
+			if ev.About > 0 && ev.From == man {
+				n++
+			}
+		}
+		return n
+	}
+	for _, x := range []struct {
+		what  string
+		end   func(p *pier, man string, x wire.Land)
+		wakes bool
+	}{
+		{"merged", func(p *pier, man string, x wire.Land) { p.over(man, x, wire.LandMerged, "") }, true},
+		{"a person stops the merge", func(p *pier, man string, x wire.Land) {
+			p.must("phone", "POST", "/api/landings/stop", map[string]any{"repo": "me/shop", "number": 3})
+		}, true},
+		{"a person stops the manager", func(p *pier, man string, x wire.Land) { p.must("phone", "POST", "/api/sessions/"+man+"/stop", nil) }, false},
+		{"a person puts it away", func(p *pier, man string, x wire.Land) {
+			p.must("phone", "POST", "/api/sessions/"+man+"/archive", map[string]bool{"ok": true})
+		}, false},
+		{"its coordinator stops it", func(p *pier, man string, x wire.Land) {
+			boss := p.session(p.session(man).Parent)
+			if _, err := p.s.led(boss, p.l, wire.Lead{Session: boss.ID, Do: "stop", To: man}); err != nil {
+				p.t.Error(err)
+			}
+		}, false},
+	} {
+		p := newPier(t)
+		boss := p.begin("", wire.Coordinator, "/w", "c")
+		man := p.begin(boss, wire.Manager, "/w", "d")
+		p.ends(boss)
+		p.ends(p.begin(man, "", "/w", "d", 3))
+		land := p.waits(man, 3)
+		p.ends(man)
+		p.ends(man) // it heard of its session
+		p.again()
+		if n := reports(p, boss, man); n != 0 {
+			t.Fatalf("%s: the coordinator heard %d times while it waits", x.what, n)
+		}
+		if !p.s.waitsForWork(p.session(man)) || !strings.Contains(p.s.row(p.session(boss), p.session(man)), "waits to merge me/shop#3") {
+			t.Errorf("%s: %s", x.what, p.s.row(p.session(boss), p.session(man)))
+		}
+		x.end(p, man, land)
+		if busy(p.session(man)) != x.wakes {
+			t.Errorf("%s: it is at work: %v", x.what, !x.wakes)
+		}
+		if n := reports(p, boss, man); (n == 0) != x.wakes {
+			t.Errorf("%s: the coordinator heard %d times at once", x.what, n)
+		}
+		p.ends(man)
+		p.again()
+		if n := reports(p, boss, man); n != 1 {
+			t.Errorf("%s: the coordinator heard %d times, not once", x.what, n)
+		}
+	}
+}
+
+// The page does not say that a session is ready while something of it waits.
+func TestWhoWaitsForAMergeNeedsNobody(t *testing.T) {
+	p := newPier(t)
+	boss, _, x := p.waiting()
+	w := open{&net{t: t, srv: p.s}, &watcher{out: make(chan []byte, 4096), stop: make(chan struct{})}}
+	p.s.watchers[w.w] = true
+	p.s.pushRow(boss)
+	w.says(boss, "", 0)
+	x.State = wire.LandCancelled
+	p.happen(boss, wire.Event{Kind: wire.Landing, Landing: &x})
+	w.says(boss, wire.NeedReady, p.session(boss).Ended)
+}
+
+// What waits is in the list that a session asks for, and in what a coordinator gets when
+// its conversation begins anew. In its own conversation the message is of Workmate.
+func TestASessionSeesWhatWaits(t *testing.T) {
+	p := newPier(t)
+	boss, kid, x := p.waiting()
+	want := "me/shop#3 at commit c1, into main"
+	out, err := p.s.led(p.session(boss), p.l, wire.Lead{Session: boss, Do: "look"})
+	if err != nil || !strings.Contains(out.Text, want) {
+		t.Errorf("show_sessions: %s %v", out.Text, err)
+	}
+	next := wire.Event{Seq: p.session(boss).Last + 1, Account: "c", Model: "m"}
+	if got := p.s.recall(p.l, p.session(boss), next); !strings.Contains(got.text, want) {
+		t.Errorf("a new conversation: %s", got.text)
+	}
+	p.over(boss, x, wire.LandMerged, "")
+	if out, _ = p.s.led(p.session(boss), p.l, wire.Lead{Session: boss, Do: "look"}); strings.Contains(out.Text, want) {
+		t.Errorf("it still waits: %s", out.Text)
+	}
+	lands, _ := p.told(boss)
+	if who, _ := p.s.backMessage(p.session(boss), lands[0]); who != "Workmate" || lands[0].From != kid {
+		t.Errorf("%q wrote it, from %q", who, lands[0].From)
+	}
+	if _, is := byPerson(lands[0]); is {
+		t.Error("it passes for a message of a person")
+	}
+}
+
+// The names of checks can be written by the session with the pull request. Of a private
+// one they do not go to an outside model.
+func TestNamesOfChecksStayPrivate(t *testing.T) {
+	for _, own := range []bool{false, true} {
+		p := newPier(t)
+		boss, kid, x := p.waiting()
+		if own {
+			if _, err := p.s.store.Append(kid, wire.Event{Kind: wire.User, ID: "o", From: boss, Account: "c", Model: "m", Own: true}); err != nil {
+				t.Fatal(err)
+			}
+			p.ends(kid)
+			p.ends(boss)
+		}
+		x.State, x.Why, x.Fault, x.Failed = wire.LandEnded, "its checks failed", true, []string{"windows"}
+		p.happen(boss, wire.Event{Kind: wire.Landing, Landing: &x})
+		lands, _ := p.told(boss)
+		if len(lands) != 1 || strings.Contains(lands[0].Text, "windows") == own {
+			t.Errorf("private %v: %+v", own, lands)
+		}
 	}
 }

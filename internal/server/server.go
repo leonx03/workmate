@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"path/filepath"
 	"runtime/debug"
@@ -1058,6 +1059,9 @@ func (s *Server) deliver(id string, evs []wire.Event) {
 					if len(sum.Tasks) > 0 && c.History != "" {
 						c.History += "\n\n" + taskList(sum.Tasks)
 					}
+					if len(sum.Landings) > 0 && c.History != "" {
+						c.History += "\n\n" + landText(sum.Landings, math.MaxInt)
+					}
 				}
 			}
 			l.send(c)
@@ -1330,7 +1334,7 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 			s.report(id)
 		}
 		if slices.ContainsFunc(kept, func(ev wire.Event) bool {
-			return ev.Kind == wire.PRs || ev.Kind == wire.Done || ev.Kind == wire.Stopped
+			return ev.Kind == wire.PRs || ev.Kind == wire.Landing || ev.Kind == wire.Done || ev.Kind == wire.Stopped
 		}) {
 			s.newFaults(c.id)
 		}
