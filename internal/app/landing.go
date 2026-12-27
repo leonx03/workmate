@@ -156,13 +156,9 @@ type verdict struct {
 func judge(x toLand, p github.Pull, pr wire.PR, now time.Time) verdict {
 	ended := func(why string) verdict { return verdict{state: wire.LandEnded, why: why} }
 	age := now.Sub(time.UnixMilli(x.Began))
-	switch same := p.Head.SHA == x.Commit && p.Base.Ref == x.Base; {
-	case pr.State == wire.Merged && !same:
-		return ended("somebody else merged it, with another commit or into another branch than was asked about")
-	case pr.State == wire.Merged && x.Tried:
-		return verdict{state: wire.LandMerged}
+	switch {
 	case pr.State == wire.Merged:
-		return verdict{state: wire.LandMerged, why: "somebody else merged it"}
+		return x.landed(p)
 	case pr.State == wire.Closed && p.State != "open":
 		return ended("it was closed without merging")
 	case p.State != "open" || pr.State == wire.Closed:
@@ -170,7 +166,7 @@ func judge(x toLand, p github.Pull, pr wire.PR, now time.Time) verdict {
 	case p.Head.SHA != x.Commit:
 		return ended("there is a new commit, and only the one from before was asked about")
 	case p.Base.Ref != x.Base:
-		return ended("it goes into another branch now than was asked about")
+		return ended(otherBase)
 	case p.Draft || pr.State == wire.Draft:
 		return ended("it is a draft now")
 	case pr.State == wire.Changes:
@@ -201,7 +197,26 @@ func judge(x toLand, p github.Pull, pr wire.PR, now time.Time) verdict {
 	return verdict{state: landUnsure}
 }
 
-const tooLong = "it waited for 24 hours"
+const (
+	tooLong   = "it waited for 24 hours"
+	otherBase = "it goes into another branch now than was asked about"
+)
+
+func (x toLand) old(now time.Time) bool { return now.Sub(time.UnixMilli(x.Began)) >= landFor }
+
+// landed says what it means for a wait that a pull request is merged. One that Workmate
+// tried to merge counts as its own, also if it went into another branch.
+func (x toLand) landed(p github.Pull) verdict {
+	switch {
+	case p.Head.SHA != x.Commit || p.Base.Ref != x.Base && !x.Tried:
+		return verdict{state: wire.LandEnded, why: "somebody else merged it, with another commit or into another branch than was asked about"}
+	case p.Base.Ref != x.Base:
+		return verdict{state: wire.LandMerged, why: fmt.Sprintf("but into the branch %q, while %q was asked about", p.Base.Ref, x.Base)}
+	case x.Tried:
+		return verdict{state: wire.LandMerged}
+	}
+	return verdict{state: wire.LandMerged, why: "somebody else merged it"}
+}
 
 // seePR gives what GitHub says now. The commit and the branch are asked last.
 func (a *App) seePR(ctx context.Context, repo string, number int) (p github.Pull, pr wire.PR, err error) {
@@ -235,9 +250,16 @@ func (a *App) lookAtLanding(ctx context.Context, session, id string) {
 	began := l.now()
 	p, pr, err := a.seePR(ctx, x.Repo, x.Number)
 	if err != nil {
-		if began.Sub(time.UnixMilli(x.Began)) >= landFor && !x.Tried && ctx.Err() == nil {
+		part := (*github.Partial)(nil)
+		if errors.As(err, &part) && x.Tried { // whether that merged it is in another answer
+			if p, err := a.opt.GitHub.Pull(ctx, x.Repo, x.Number); err == nil && p.Merged {
+				a.endLanding(ctx, session, id, x.landed(p))
+				return
+			}
+		}
+		if x.old(began) && ctx.Err() == nil {
 			why := tooLong + ", and GitHub gives no answer"
-			if part := (*github.Partial)(nil); errors.As(err, &part) {
+			if part != nil {
 				why = fmt.Sprintf("%s, and GitHub gives no full answer: %q", tooLong, part.Text)
 			}
 			a.endLanding(ctx, session, id, verdict{state: wire.LandEnded, why: why})
@@ -264,7 +286,8 @@ func (a *App) lookAtLanding(ctx context.Context, session, id string) {
 
 // tryLanding merges it, if the server and the rights still say that it may. All that
 // takes long comes before the question to the server, because a stop after its answer
-// is too late.
+// can be too late. Only one short look comes after it: GitHub merges into the branch that
+// the pull request has at that moment, and cannot be told which one it has to be.
 func (a *App) tryLanding(ctx context.Context, session string, x toLand, p github.Pull) {
 	if x.ID == "" {
 		return // the server would take it for a question to begin, and its yes is none to merge
@@ -289,6 +312,15 @@ func (a *App) tryLanding(ctx context.Context, session string, x toLand, p github
 	default:
 		return
 	}
+	switch last, err := a.glance(ctx, x); {
+	case err != nil:
+		return
+	case last.Base.Ref != x.Base:
+		ended(otherBase)
+		return
+	case last.State != "open" || last.Draft || last.Head.SHA != x.Commit:
+		return // the next look says what that means
+	}
 	free, _, _, err := a.mergesIn(session, got.Folder, got.Over, x.Repo)
 	if err != nil {
 		ended(err.Error())
@@ -306,7 +338,12 @@ func (a *App) tryLanding(ctx context.Context, session string, x toLand, p github
 	}
 	err = a.opt.GitHub.Merge(context.WithoutCancel(ctx), x.Repo, x.Number, x.Commit, x.Method) // closing waits for it
 	if err == nil {
-		a.endLanding(ctx, session, x.ID, verdict{state: wire.LandMerged})
+		v := verdict{state: wire.LandMerged, why: "Workmate could not see afterwards into which branch"}
+		if p, err := a.glance(context.WithoutCancel(ctx), x); err == nil {
+			p.Head.SHA = x.Commit // GitHub merged no other one
+			v = now.landed(p)
+		}
+		a.endLanding(ctx, session, x.ID, v)
 		a.lookSoon()
 		return
 	}
@@ -324,6 +361,13 @@ func (a *App) tryLanding(ctx context.Context, session string, x toLand, p github
 	}
 }
 
+// glance is a look at GitHub that may not take long.
+func (a *App) glance(ctx context.Context, x toLand) (github.Pull, error) {
+	ctx, cancel := context.WithTimeout(ctx, knock)
+	defer cancel()
+	return a.opt.GitHub.Pull(ctx, x.Repo, x.Number)
+}
+
 // endLanding ends a wait here, and tells the server. What a stop ended keeps that
 // reason, unless it was merged.
 func (a *App) endLanding(ctx context.Context, session, id string, v verdict) {
@@ -339,15 +383,24 @@ func (a *App) endLanding(ctx context.Context, session, id string, v verdict) {
 
 // settleLanding tells the server how a wait ended, and forgets it once that is written
 // down. If GitHub was asked to merge it, it is first seen whether that happened. Without
-// an answer it is tried again at the next look; it never merges any more.
+// an answer it is tried again at the next look; it never merges any more. If GitHub does
+// answer, but still only with an error when the time of the wait is over, then what is
+// told is that nobody knows it.
 func (a *App) settleLanding(ctx context.Context, session string, x toLand) {
 	if x.Tried && x.State != wire.LandMerged {
-		p, pr, err := a.seePR(ctx, x.Repo, x.Number)
-		if err != nil {
+		p, err := a.opt.GitHub.Pull(ctx, x.Repo, x.Number)
+		no := (*github.Refused)(nil)
+		switch {
+		case err == nil && p.Merged:
+			if v := x.landed(p); v.state == wire.LandMerged {
+				x.State, x.Why, x.Fault, x.Failed = v.state, v.why, false, nil
+			}
+		case err == nil:
+		case errors.As(err, &no) && x.old(a.lands.now()):
+			x.State, x.Unsure, x.Fault, x.Failed = wire.LandEnded, true, false, nil
+			x.Why = fmt.Sprintf("Workmate asked GitHub to merge it and does not know whether that happened, because GitHub only answers with %q", strings.TrimSpace(no.Status+" "+no.Text))
+		default:
 			return
-		}
-		if v := judge(x, p, pr, a.lands.now()); v.state == wire.LandMerged {
-			x.State, x.Why, x.Fault, x.Failed = v.state, v.why, false, nil
 		}
 	}
 	if a.tellLand(session, x.Land) == nil {

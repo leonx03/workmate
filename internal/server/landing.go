@@ -129,6 +129,7 @@ func landStep(sum wire.Session, ev *wire.Event) bool {
 	for i := range x.Failed {
 		x.Failed[i] = clip(x.Failed[i], 80)
 	}
+	x.Unsure = x.Unsure && x.State == wire.LandEnded
 	ev.Landing = &x
 	return store.Named(x.ID) == x.ID && goodRepo(x.Repo) && x.Number > 0 && x.Commit != "" && len(x.Commit) <= 100 && x.Base != "" && len(x.Base) <= 300 && x.Since > 0 &&
 		slices.Contains([]string{wire.LandWaits, wire.LandMerged, wire.LandEnded, wire.LandCancelled}, x.State)
@@ -297,7 +298,9 @@ func (s *Server) landEvent(me wire.Session, ended []wire.Land) wire.Event {
 			ev.From = have[0].ID
 		}
 		how, why := " was merged", x.Why
-		if x.State != wire.LandMerged {
+		if x.Unsure {
+			how = " may have been merged or not; look at GitHub before you do anything with it"
+		} else if x.State != wire.LandMerged {
 			how, again = " was not merged", true
 			why = orElse(why, "Workmate does not know why")
 		}
