@@ -373,7 +373,7 @@ func TestAParkedQuestionIsAnswered(t *testing.T) {
 	if x := n.session(id); !x.Parked || x.State != wire.Asking {
 		t.Fatalf("%+v", x)
 	}
-	if x := need(n.session(id), 0, false, false); x == nil || x.Kind != wire.NeedAsk {
+	if x := need(n.session(id), 0, hush{}, false, false); x == nil || x.Kind != wire.NeedAsk {
 		t.Errorf("nobody hears that it asks: %+v", x)
 	}
 	cut()

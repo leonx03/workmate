@@ -121,6 +121,10 @@ const cases = {
   }],
   'a stop by a person, and what somebody else hears': [[], t => t.row(session('a', 'failed', 11), session('b', 'idle', 11))],
   'what goes on by itself': [[], async t => { await t.row({...session('a', 'running', 13), queued: true}); await t.row({...session('b', 'running', 12), parked: true}); await t.list() }],
+  'an agent without a sign of life': [['stuck'], async t => { // at its last step, which the page knew, and once
+    const quiet = {...session('a', 'running', 10, 'stuck')}; quiet.need.since = NOW - 10 * MINUTE;
+    await t.row(quiet); await t.later(20 * SECOND); await t.row(quiet); await t.list(); await t.row(session('a', 'running', 10)); await t.later(20 * SECOND); await t.row(quiet);
+  }],
   'the setting off': [[], t => t.row(session('a', 'asking', 11, 'ask'), session('b', 'failed', 11, 'stuck')), {sound: {...ON, on: false}}],
   'never chosen': [[], t => t.row(session('a', 'asking', 11, 'ask')), {sound: null}],
   'the open session with somebody at it': [['ask'], async t => {

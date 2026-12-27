@@ -526,3 +526,137 @@ func TestAnEndThatNeverComesIsNoWorkThatIsOut(t *testing.T) {
 		t.Errorf("%+v of %+v", x, n.session(boss))
 	}
 }
+
+// pings says as the app which sessions are silent, and since when.
+func (n *net) pings(silent map[string]int64) {
+	n.t.Helper()
+	if got := n.do("pc", "key", "POST", "/api/app/ping", wire.Ping{Silent: silent}); got != 204 {
+		n.t.Fatal(got)
+	}
+}
+
+// stuck holds the page to a silence, with one row for it.
+func (p open) stuck(id string, seq, since int64) {
+	p.t.Helper()
+	for i, x := range append(p.got(id), p.now(id)) {
+		if x == nil || *x != (wire.Need{Kind: wire.NeedStuck, Seq: seq, Since: since}) {
+			p.t.Fatalf("row %d: %+v", i, x)
+		}
+	}
+}
+
+func TestAnAgentWithoutASignOfLife(t *testing.T) {
+	p, id := alone(t)
+	p.happen(id, wire.Event{Kind: wire.Text, Text: "half"})
+	p.got(id)
+	p.pings(map[string]int64{})
+	if rows := p.got(id); len(rows) != 0 {
+		t.Errorf("rows without news: %+v", rows)
+	}
+	at := p.session(id).Last
+	p.pings(map[string]int64{id: 5000})
+	p.stuck(id, at, 5000)
+	p.pings(map[string]int64{id: 5000})
+	if rows := p.got(id); len(rows) != 0 {
+		t.Errorf("rows without news: %+v", rows)
+	}
+	p.write(id, "are you there?") // no sign of the agent, and the same silence
+	p.happen(id, wire.Event{Kind: wire.Measured, Context: &wire.Context{Used: 5, Size: 10}})
+	p.stuck(id, at, 5000)
+	if got := p.do("pc", "key", "POST", "/api/app/ping", nil); got != 204 { // an older app, or a look at the connection
+		t.Fatal(got)
+	}
+	p.stuck(id, at, 5000)
+
+	p.happen(id, wire.Event{Kind: wire.Text, Text: "yes"})
+	p.says(id, "", 0)
+	p.pings(map[string]int64{id: 5000}) // it was under way
+	if p.now(id) != nil {
+		t.Error("the same silence began again")
+	}
+	p.pings(map[string]int64{})
+	p.pings(map[string]int64{id: 9000})
+	if x := p.now(id); x == nil || x.Seq != p.session(id).Last || x.Since != 9000 {
+		t.Errorf("%+v", x)
+	}
+	p.got(id)
+	p.pings(map[string]int64{}) // it only thinks, so no step comes
+	p.says(id, "", 0)
+	if x := p.session(id); x.State != wire.Running {
+		t.Errorf("it is %s", x.State) // nothing is stopped for it
+	}
+}
+
+func TestASilenceThatNeedsNobody(t *testing.T) {
+	p, id := alone(t)
+	silent := map[string]int64{id: 5000}
+	p.happen(id, wire.Event{Kind: wire.Ask, ID: "one", Tool: "Bash"})
+	asked := p.session(id).Last
+	p.pings(silent)
+	p.says(id, wire.NeedAsk, asked)
+	if got := p.do("phone", "", "POST", "/api/sessions/"+id+"/stop", nil); got != 204 {
+		t.Fatal(got)
+	}
+	p.happen(id, wire.Event{Kind: wire.Answer, ID: "one", By: "cancelled"})
+	p.pings(map[string]int64{})
+	p.pings(silent)
+	if x := p.now(id); x != nil {
+		t.Errorf("one that a person stops: %+v", x)
+	}
+	p.happen(id, wire.Event{Kind: wire.Done})
+	p.pings(map[string]int64{})
+	p.pings(silent)
+	if x := p.now(id); x != nil {
+		t.Errorf("one without a turn: %+v", x)
+	}
+	for state, x := range map[string]wire.Session{
+		"parked":           {State: wire.Running, Parked: true},
+		"asking over that": {State: wire.Asking, Parked: true, Asks: 3},
+		"put away":         {State: wire.Running, Archived: true},
+	} {
+		if got := need(x, 0, hush{since: 5000, seq: 9}, false, false); got != nil && got.Kind != wire.NeedAsk {
+			t.Errorf("%s: %+v", state, got)
+		}
+	}
+	// Of one that is led nobody else hears it.
+	if got := need(wire.Session{State: wire.Running, Asker: "boss"}, 0, hush{since: 5000, seq: 9}, false, false); got == nil || got.Kind != wire.NeedStuck {
+		t.Errorf("%+v", got)
+	}
+}
+
+// A computer can only speak of its own sessions, and once it is off nobody knows.
+func TestASilenceAndItsComputer(t *testing.T) {
+	n, pc := leadNet(t)
+	id := n.begin(pc, "/w", "c", "big", "")
+	n.takes(id)
+	n.srv.silent("other", map[string]int64{id: 5000})
+	if x := n.now(id); x != nil {
+		t.Errorf("of another computer: %+v", x)
+	}
+	n.pings(map[string]int64{id: 5000, "nobody": 5000})
+	at := n.session(id).Last
+	n.srv.silent("other", map[string]int64{id: 7000})
+	n.srv.silent("other", map[string]int64{})
+	if x := n.now(id); x == nil || x.Since != 5000 {
+		t.Errorf("another computer changed it: %+v", x)
+	}
+	hello := n.srv.linkOf(pc).hello
+	hello.Live = []string{id}
+	n.srv.mu.Lock()
+	delete(n.srv.computers, pc)
+	n.srv.mu.Unlock()
+	if x := n.now(id); x != nil {
+		t.Errorf("while it is off: %+v", x)
+	}
+	_, cut := n.connect("pc", "key", hello)
+	defer cut()
+	n.until("it is linked", func() bool { return n.srv.linkOf(pc) != nil })
+	n.write(id, "and this")
+	if x := n.now(id); x != nil {
+		t.Errorf("before it says so again: %+v", x)
+	}
+	n.pings(map[string]int64{id: 5000})
+	if x := n.now(id); x == nil || x.Seq != at || x.Since != 5000 {
+		t.Errorf("%+v, not at %d", x, at)
+	}
+}

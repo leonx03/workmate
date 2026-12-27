@@ -165,12 +165,16 @@ type Session struct {
 type Need struct {
 	Kind string `json:"kind"`
 	Seq  int64  `json:"seq"` // of the step that began it, so the same thing is never new twice
+
+	// Since is for one that is stuck but did not stop: its agent gave no sign of
+	// life since then. In Unix milliseconds.
+	Since int64 `json:"since,omitempty"`
 }
 
 // Kinds of Need.
 const (
 	NeedAsk   = "ask"   // it asks something
-	NeedStuck = "stuck" // it stopped, and nobody else goes on with it
+	NeedStuck = "stuck" // it stopped, and nobody else goes on with it; or its agent gives no sign of life
 	NeedReady = "ready" // it has finished
 )
 
@@ -279,6 +283,7 @@ type Turn struct {
 	Asked   int64 `json:"asked,omitempty"`   // waiting for a person
 	Compact int64 `json:"compact,omitempty"` // making a summary
 	First   int64 `json:"first,omitempty"`   // from the begin to the first sign of the model
+	Silent  int64 `json:"silent,omitempty"`  // the longest time without a sign of life, while nothing ran that explains it
 
 	In     int `json:"in,omitempty"`     // tokens to the model, over all requests
 	Cached int `json:"cached,omitempty"` // of In: what the provider still knew
@@ -723,6 +728,14 @@ type Hello struct {
 
 	Keeps bool     `json:"keeps,omitempty"` // it takes answers while it is getting ready, and keeps open questions over an update
 	Open  []string `json:"open,omitempty"`  // of those, the questions before a turn
+}
+
+// Ping says every few seconds that the app is there. Another one than that has no
+// body, and says nothing of the sessions.
+type Ping struct {
+	// Silent are the sessions whose agent gives no sign of life for too long, all
+	// of them each time, with since when in Unix milliseconds.
+	Silent map[string]int64 `json:"silent"`
 }
 
 // Memory is that of a computer with agents, in bytes.

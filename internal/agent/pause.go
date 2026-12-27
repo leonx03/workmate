@@ -184,6 +184,25 @@ func (h *Host) Steps() []wire.Step {
 	return out
 }
 
+// Silent is called each time that so much time went by. It gives the sessions
+// whose agent has been without a sign of life for too long, and since when in Unix
+// milliseconds. Nothing is stopped for that.
+func (h *Host) Silent(round time.Duration) map[string]int64 {
+	out := map[string]int64{}
+	for _, r := range h.runs() {
+		r.mu.Lock()
+		goesOn := !r.begun || h.stage.Load() == holds || r.now.compact
+		for _, t := range r.pause.tasks {
+			goesOn = goesOn || t.kind == wire.StepHelper
+		}
+		if since, silent := r.gauge.round(round, goesOn); silent {
+			out[r.session] = since.UnixMilli()
+		}
+		r.mu.Unlock()
+	}
+	return out
+}
+
 // Ended is one piece of work that EndWork ended.
 type Ended struct {
 	Session string
