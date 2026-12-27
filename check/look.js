@@ -829,6 +829,7 @@ const sendsOnce = (name, want, text) => async p => {
   if (!text) return;
   await p.locator(inCard + ' [role=alert]').getByText(text[0].toUpperCase() + text.slice(1)).waitFor();
   if (await p.locator('#note').isVisible()) throw new Error('the error stands somewhere else too');
+  if (await p.locator(inCard + ' [role=alert]').evaluate(e => e.getBoundingClientRect().bottom > $('log').getBoundingClientRect().bottom + 1)) throw new Error('the error is out of sight');
 };
 // tells gives the page news of the open session, as the server sends it: its row, and new steps.
 const tells = (p, row, ...steps) => p.evaluate(([row, steps, at]) => {
@@ -1564,7 +1565,7 @@ const states = {
     await groupOf(p, 's3', 'human');
   }},
   'limit-unknown': {at: 's/s3', both: true, data: limited(noTime('unknown', {name: ''}), true, spent('a2', 100)), talk: upTo(noTime('unknown', {name: ''})), act: async p => {
-    await waitsSo(['“personal” reached a usage limit', 'It is not known until when', 'once a look at the usage shows that there is room'], ['Go on now', 'Stop waiting'], 'Limit reached | Press Go on now, or write what to do')(p);
+    await waitsSo(['“personal” reached a usage limit', 'It is not known until when', 'once a look at the usage shows that there is room'], ['Go on now', 'Stop waiting'], 'Limit reached | Go on now, or write what to do')(p);
     await groupOf(p, 's3', 'human');
   }},
   // A limit that is over later than this week has a date, or its day could be the wrong one.
@@ -1572,11 +1573,11 @@ const states = {
   // The time is that of who reads it: in Tokyo it is evening, and 14:20 there is another day.
   'limit-zone': {at: 's/s3', zone: 'Asia/Tokyo', data: limited(atLimit({goes: NOW + 200 * MIN})), talk: upTo(atLimit()), act: p => bar(p, 'Waits for its limit | Goes on by itself on Thu 00:20 |  | ')},
   'limit-open': {at: 's/s3', both: true, data: limited(noTime('open', {until: NOW + 138 * MIN})), talk: [...busy, ...tool('o1', 'Bash', 'npm run migrate'), ...upTo(noTime('open')).slice(-3)], act: async p => {
-    await waitsSo(['“personal” reached its 5-hour limit', 'A command or a change may have been open, so this does not go on by itself.', 'look first how far that got', 'The limit starts again at 14:18.'], ['Go on now', 'Go on with “agents”', 'Stop waiting'], 'Limit reached | Press Go on now, or write what to do')(p);
+    await waitsSo(['“personal” reached its 5-hour limit', 'A command or a change may have been open, so this does not go on by itself.', 'look first how far that got', 'The limit starts again at 14:18.'], ['Go on now', 'Go on with “agents”', 'Stop waiting'], 'Limit reached | Go on now, or write what to do')(p);
   }},
   'limit-again': {at: 's/s3', both: true, data: limited(noTime('again')), talk: [...upTo(atLimit({at: NOW - 200 * MIN})), wentOn('Workmate', 'a1'), ['done', {text: SPENT}], ['limited', {limited: noTime('again')}]], act: async p => {
     if (await p.locator(inCard).count() !== 1) throw new Error('there is more than one card');
-    await waitsSo(['“personal” reached its 5-hour limit', 'reached a limit again before it did anything', 'does not go on by itself any more'], ['Go on now', 'Go on with “agents”', 'Stop waiting'], 'Limit reached | Press Go on now, or write what to do')(p);
+    await waitsSo(['“personal” reached its 5-hour limit', 'reached a limit again before it did anything', 'does not go on by itself any more'], ['Go on now', 'Go on with “agents”', 'Stop waiting'], 'Limit reached | Go on now, or write what to do')(p);
   }},
   'limit-barred': {at: 's/s3', both: true, data: limited(noTime('barred'), true, change('a1', {signedIn: false}), change('a2', {signedIn: false})), talk: upTo(noTime('barred')), act: async p => {
     await waitsSo(['No account may do this work here now', 'This goes on by itself once one may again.'], ['Go on now', 'Stop waiting'], 'Limit reached | No account may do this work now')(p);
@@ -1584,15 +1585,15 @@ const states = {
   'limit-held': {at: 's/s3', both: true, data: limited(atLimit({held: true})), talk: [...busy, ['stopped', {cut: 'update', text: 'Workmate is being updated'}], ['limited', {limited: atLimit({held: true})}]], act: async p => {
     await waitsSo(['“personal” has used up its 5-hour limit', 'It was to go on after an update or a restart, and now waits for room. This goes on by itself at 14:20.'], ['Go on now', 'Go on with “agents”', 'Stop waiting'], 'Waits for its limit | Goes on by itself at 14:20')(p);
   }},
-  'limit-held-open': {at: 's/s3', data: limited(noTime('open', {held: true})), talk: [...busy, ['stopped', {cut: 'open', text: 'Workmate restarted on this computer'}], ['limited', {limited: noTime('open', {held: true})}]], act: waitsSo(['has used up its 5-hour limit', 'after an update or a restart', 'may have been open'], ['Go on now', 'Go on with “agents”', 'Stop waiting'], 'Limit reached | Press Go on now, or write what to do')},
+  'limit-held-open': {at: 's/s3', data: limited(noTime('open', {held: true})), talk: [...busy, ['stopped', {cut: 'open', text: 'Workmate restarted on this computer'}], ['limited', {limited: noTime('open', {held: true})}]], act: waitsSo(['has used up its 5-hour limit', 'after an update or a restart', 'may have been open'], ['Go on now', 'Go on with “agents”', 'Stop waiting'], 'Limit reached | Go on now, or write what to do')},
   // Reports for one that leads wait. It did not stop itself, so there is nothing to let go on.
   'limit-reports': {at: 's/s3', both: true, data: heldReports(atLimit({...nextDay, held: true})), act: async p => {
     await says(p, '.awaynote', 'Reports wait for room.', '“personal” has used up its weekly limit.', 'They come by themselves on Thu 09:00.', 'To get them sooner, write with another account or model.');
-    await bar(p, 'Reports wait | They come by themselves on Thu 09:00 |  | '); await groupOf(p, 's3', 'human');
+    await bar(p, 'Reports wait | They come on Thu 09:00 |  | '); await groupOf(p, 's3', 'human');
     if (await p.locator(inCard).count()) throw new Error('there is a card of a turn that waits');
   }},
   'limit-reports-unknown': {at: 's/s3', data: heldReports(noTime('unknown', {name: '', held: true})), act: async p => {
-    await says(p, '.awaynote', '“personal” has reached a usage limit.', 'It is not known until when. They come once a look at the usage shows that there is room.'); await bar(p, 'Reports wait | Write with another account or model |  | ');
+    await says(p, '.awaynote', '“personal” has reached a usage limit.', 'It is not known until when. They come once a look at the usage shows that there is room.'); await bar(p, 'Reports wait | Write with another account |  | ');
   }},
   // At work it still says what it does, and the line above the bar says that reports wait.
   'limit-reports-busy': {at: 's/s3', data: heldReports(atLimit({...nextDay, held: true}), {state: 'running', now: doing(12, 'Read', 'cart.js', 3)}), act: async p => { await says(p, '.awaynote', 'Reports wait for room.'); await says(p, '.now', 'Working', 'Read: cart.js'); await groupOf(p, 's3', 'human') }},
@@ -1620,7 +1621,7 @@ const states = {
     d.state.sessions[2].title = long;
   }, talk: upTo(noTime('open', {name: 'seven_day_opus'})), act: async p => { await says(p, inCard, 'reached its weekly limit for Opus', 'The limit starts again on Thu 08:58.'); if ((await keysOf(p)).length !== 5) throw new Error('not every account has a button') }},
   'limit-off': {at: 's/s3', both: true, data: limited(atLimit(), false, d => { d.state.computers[0].online = false; delete d.state.sessions[2].need }), talk: upTo(atLimit()), act: async p => {
-    await waitsSo(['This goes on by itself at 14:20, or later, when desktop is back.'], ['Stop waiting'], 'Waits for its limit | Goes on at 14:20, or when desktop is back')(p);
+    await waitsSo(['This goes on by itself at 14:20, or later, when desktop is back.'], ['Stop waiting'], 'Waits for its limit | At 14:20, if desktop is back')(p);
   }},
   'limit-off-stop': {at: 's/s3', data: limited(atLimit(), false, d => { d.state.computers[0].online = false }), talk: upTo(atLimit()), act: sendsOnce('Stop waiting', '/api/sessions/s3/stop ')},
   'limit-off-over': {at: 's/s3', data: limited(atLimit({goes: NOW - MIN, until: NOW - 3 * MIN}), false, d => { d.state.computers[0].online = false }), talk: upTo(atLimit()), act: waitsSo(['This goes on by itself when desktop is back.'], ['Stop waiting'], 'Waits for its limit | Goes on when desktop is back')},
@@ -1687,8 +1688,9 @@ const states = {
   }},
   // Taken back after it was put away, it has the button that a turn has that was cut off.
   'limit-taken-back': {at: 's/s3', both: true, data: d => { limited(atLimit())(d); delete d.state.sessions[2].limit; d.state.sessions[2].cut = true }, talk: upTo(atLimit()), act: async p => {
-    await waitsSo(['“personal” reached its 5-hour limit', 'This does not go on by itself any more.'], ['Go on'])(p); await says(p, '.now', 'Cut off', 'Press Go on, or write what to do'); await sendsOnce('Go on', '/api/sessions/s3/go-on ')(p);
+    await waitsSo(['“personal” reached its 5-hour limit', 'This does not go on by itself any more.'], ['Go on'])(p); await says(p, '.now', 'Cut off', 'Press Go on, or write what to do');
   }},
+  'limit-taken-back-go': {at: 's/s3', data: d => { limited(atLimit())(d); delete d.state.sessions[2].limit; d.state.sessions[2].cut = true }, talk: upTo(atLimit()), act: sendsOnce('Go on', '/api/sessions/s3/go-on ')},
   // A message goes the usual way. If it is refused, the wait stays.
   'limit-message': {at: 's/s3', data: limited(atLimit()), talk: upTo(atLimit()), act: async p => {
     await listens(p, 'all accounts have used up their limit. What was cut off goes on by itself in 2 hours and 20 minutes.'); await p.getByRole('textbox', {name: 'Message'}).fill('Leave the tests'); await p.getByRole('button', {name: 'Send', exact: true}).click();

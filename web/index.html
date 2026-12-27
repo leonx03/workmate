@@ -94,7 +94,7 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 .given .o{white-space:normal;overflow-wrap:anywhere;padding:6px 0}
 .left{border:1.5px solid var(--hott)}#log>.ln+.left,#log>.left+.ln{margin-top:-6px}.ln.left>button{grid-template-columns:22px auto minmax(0,1fr) auto}.left>button>:nth-child(2){color:var(--hott);font-weight:650}.left small{display:block;font-size:13px;color:var(--dim)}
 /* A turn that waits for a usage limit: why, until when, and what a person can do. Its raw error is not shown. */
-.wait{border:1.5px solid var(--line);padding:12px 14px}.wait p{margin:6px 0 0}.wait .ops .b{max-width:100%;overflow-wrap:anywhere}#log>.raw{display:none}
+.wait{border:1.5px solid var(--line);padding:12px 14px}.wait p{margin:6px 0 0}.wait .ops .b{max-width:100%;padding-block:6px;overflow-wrap:anywhere}#log>.raw{display:none}
 .ln.went>button{grid-template-columns:22px minmax(0,1fr) auto;padding-block:6px}.ln.went>button>:nth-child(2){max-width:none;white-space:normal}
 .bx{margin:2px 0 8px 33px;padding:8px 12px;border-left:3px solid var(--line);font-size:13px;white-space:pre-wrap;color:var(--dim);max-height:50vh;overflow-y:auto}
 .end{width:100%;font-size:13px;color:var(--dim);display:flex;align-items:center;gap:1.5ch}.end::after{content:"";flex:1;border-top:1px solid var(--line)}
@@ -348,7 +348,7 @@ const limitWord = s => s.limit.why ? 'limit reached' : !computer(s.computer).onl
 function limitSays(s) {
   const c = computer(s.computer), {why, goes} = s.limit;
   if (why) return {unknown: 'Not known until when', open: 'Something may have been open', again: 'It reached a limit twice in a row', barred: 'No account may do this work now'}[why] || 'It needs you to go on';
-  return c.online ? 'Goes on by itself ' + atTime(goes) : goes > Date.now() ? `Goes on ${atTime(goes)}, or when ${c.name} is back` : `Goes on when ${c.name} is back`;
+  return c.online ? 'Goes on by itself ' + atTime(goes) : goes > Date.now() ? `${today(goes) ? 'At' : 'On'} ${dayTime(goes)}, if ${c.name} is back` : `Goes on when ${c.name} is back`;
 }
 const WORD = {idle: 'ready', running: 'working', asking: 'asks you', failed: 'stopped'};
 function status(s) {
@@ -1572,7 +1572,7 @@ function waitCard(e) {
   const key = (k, name, path, body) => el('button', {class: k === 'go' ? 'b main' : 'b', 'data-k': k, onclick: async () => {
     if (w.busy) return;
     w.busy = true; w.wrong = ''; feel();
-    try { await call('POST', `/api/sessions/${mine.id}/${path}`, body) } catch (err) { w.busy = false; w.wrong = err.message[0].toUpperCase() + err.message.slice(1); feel() }
+    try { await call('POST', `/api/sessions/${mine.id}/${path}`, body) } catch (err) { w.busy = false; w.wrong = err.message[0].toUpperCase() + err.message.slice(1); feel(); wrong.scrollIntoView({block: 'nearest'}) }
   }}, name);
   d.append(says, ops, wrong);
   return named(d, () => {
@@ -1580,7 +1580,7 @@ function waitCard(e) {
     const over = !at && !cut && endOf(mine, w), others = at && c.online ? goWith(s) : [];
     if (!at && !cut) w.busy = false, w.wrong = '';
     d.className = at || cut ? 'wait by' : 'halt past by dim sm' + (over?.cut === 'limit' ? ' raw' : '');
-    const text = at ? limitText(at, c) : cut ? [w.x.why === 'open' ? OPEN : 'This does not go on by itself any more.', c.online ? '' : 'It can go on when that computer is back.'].filter(Boolean).join(' ') : '';
+    const text = at ? limitText(at, c) : cut ? [w.x.why === 'open' ? openSays('Go on') : 'This does not go on by itself any more.', c.online ? '' : 'It can go on when that computer is back.'].filter(Boolean).join(' ') : '';
     const now = JSON.stringify([!!at, cut, text, others, c.online, over?.seq, limitOf(at || w.x, c)]);
     if (w.now !== now) {
       const held = ops.contains(document.activeElement) && document.activeElement.dataset.k;
@@ -1599,12 +1599,12 @@ function limitOf(x, c) {
   const what = x.name === 'five_hour' ? 'its 5-hour limit' : x.name === 'seven_day' ? 'its weekly limit' : family ? 'its weekly limit for ' + family[0].toUpperCase() + family.slice(1) : 'a usage limit';
   return `${a ? `“${a.name}”` : 'Its account'} ${!x.held ? 'reached' : /^its/.test(what) ? 'has used up' : 'has reached'} ${what}${x.only && !family ? ' for ' + model : ''}`;
 }
-const OPEN = 'A command or a change may have been open, so this does not go on by itself. Go on lets the agent look first how far that got.';
+const openSays = key => `A command or a change may have been open, so this does not go on by itself. ${key} lets the agent look first how far that got.`;
 function limitText(x, c) {
   const again = x.until > Date.now() ? `The limit starts again ${atTime(x.until)}.` : '', soon = x.goes > Date.now();
   return [x.held && 'It was to go on after an update or a restart, and now waits for room.', ...{
     unknown: ['It is not known until when, so this does not go on by itself yet. It does once a look at the usage shows that there is room.'],
-    open: [OPEN, again],
+    open: [openSays('Go on now'), again],
     again: ['It had just gone on by itself, and reached a limit again before it did anything. So it does not go on by itself any more.', again],
     barred: ['No account may do this work here now: it is not signed in, may not work in this folder, or does not have this model. This goes on by itself once one may again.'],
   }[x.why] || (x.why ? ['This does not go on by itself.', again] : [`This goes on by itself ${c.online ? atTime(x.goes) + (x.held ? '' : ', where it was') : soon ? `${atTime(x.goes)}, or later, when ${c.name} is back` : `when ${c.name} is back`}.`]),
@@ -1793,9 +1793,9 @@ function showNow() {
   else if (s.state === 'running' && !c.online) { kind = 'waits'; head = 'Not reachable'; text = `Goes on when ${c.name} is back`; time = '' }
   else if (s.limit) {
     const why = s.limit.why; time = '';
-    [kind, head, text] = why ? ['wrong', 'Limit reached', !c.online ? `Can go on when ${c.name} is back` : why === 'barred' ? limitSays(s) : 'Press Go on now, or write what to do'] : ['waits', 'Waits for its limit', limitSays(s)];
+    [kind, head, text] = why ? ['wrong', 'Limit reached', !c.online ? `Can go on when ${c.name} is back` : why === 'barred' ? limitSays(s) : 'Go on now, or write what to do'] : ['waits', 'Waits for its limit', limitSays(s)];
   }
-  else if (held && s.state === 'idle') { [kind, head, text] = [held.why ? 'wrong' : 'waits', 'Reports wait', held.why ? 'Write with another account or model' : 'They come by themselves ' + atTime(held.goes)]; time = '' }
+  else if (held && s.state === 'idle') { [kind, head, text] = [held.why ? 'wrong' : 'waits', 'Reports wait', held.why ? 'Write with another account' : 'They come ' + atTime(held.goes)]; time = '' }
   else if (s.state !== 'running' && isOff(accountOf(s))) { const a = accountOf(s); kind = 'waits'; head = a.runs === 'off' ? 'Model is off' : 'Model starts'; text = a.runs === 'off' ? a.problem || 'Start it to go on' : 'This can take some minutes'; time = '' }
   else if (s.queued) { kind = 'waits'; head = 'Sent'; text = `Waits for ${c.name}`; time = '' }
   else if (s.compacting) { kind = 'busy'; head = 'Compacting'; text = 'Makes a summary of the conversation'; from = s.packing; time = '' }
