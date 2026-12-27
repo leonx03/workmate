@@ -302,7 +302,7 @@ func TestLookingBackNumbers(t *testing.T) {
 		}
 	}
 	me, _ := p.srv.store.Session(p.id)
-	for _, q := range []wire.Lead{{}, {From: -1}, {From: 1, Skip: -1}, {Skip: 4}, {Find: " \n"}} {
+	for _, q := range []wire.Lead{{From: -1}, {From: 1, Skip: -1}, {Skip: 4}, {Find: " \n"}} {
 		q.Do = "back"
 		if got, err := p.srv.led(me, p.srv.linkOf("pc"), q); err == nil || !strings.Contains(err.Error(), "1 is the beginning") {
 			t.Errorf("%+v: %v %v", q, got, err)

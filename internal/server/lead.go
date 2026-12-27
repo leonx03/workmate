@@ -102,6 +102,14 @@ func (s *Server) led(me wire.Session, l *link, q wire.Lead) (wire.Led, error) {
 		return s.leadMerge(me, l, q)
 	case "back":
 		return s.leadBack(me, q)
+	case "state":
+		s.leads.Lock()
+		defer s.leads.Unlock()
+		return s.leadState(me, q)
+	case "decide":
+		s.leads.Lock()
+		defer s.leads.Unlock()
+		return s.leadDecide(me, q)
 	}
 	// The rest is about one session.
 	list := s.reached(me, l)

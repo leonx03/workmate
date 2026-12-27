@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -275,6 +276,43 @@ func TestSayingWhereWorkStands(t *testing.T) {
 	code, says = http.StatusBadRequest, "unknown request\n"
 	if text, ok := a.lead("s", "tell_step", json.RawMessage(in)); ok || !strings.Contains(text, "server is older") {
 		t.Errorf("%v %q", ok, text)
+	}
+}
+
+// What a coordinator keeps goes to the server as it is, and an older one says so plainly.
+func TestACoordinatorKeeps(t *testing.T) {
+	a, _ := newApp(t)
+	a.keep(func(c *Config) { c.Server = "server" })
+	var asked wire.Lead
+	code, says := http.StatusOK, `{"text":"Kept."}`
+	a.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
+		asked = wire.Lead{}
+		json.NewDecoder(r.Body).Decode(&asked)
+		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(says)), Request: r}, nil
+	})
+	for _, x := range []struct {
+		tool, in string
+		want     wire.Lead
+	}{
+		{"keep_state", `{"state":" at work:\n- the shop"}`, wire.Lead{Do: "state", Text: " at work:\n- the shop"}},
+		{"keep_decision", `{"about":"the colour","words":"call it \"plum\"\n"}`, wire.Lead{Do: "decide", About: "the colour", Words: "call it \"plum\"\n"}},
+		{"keep_decision", `{"done":"d3","why":"it is merged"}`, wire.Lead{Do: "decide", Done: "d3", Why: "it is merged"}},
+	} {
+		x.want.Session = "s"
+		code, says = http.StatusOK, `{"text":"Kept."}`
+		if text, ok := a.lead("s", x.tool, json.RawMessage(x.in)); !ok || text != "Kept." || !reflect.DeepEqual(asked, x.want) {
+			t.Errorf("%s: %v %q %+v", x.tool, ok, text, asked)
+		}
+		code, says = http.StatusBadRequest, "there is no such session under this one\n"
+		if text, ok := a.lead("s", x.tool, json.RawMessage(x.in)); ok || text != "The server is older than Workmate on this computer and does not keep this yet. Go on without it." {
+			t.Errorf("%s: %v %q", x.tool, ok, text)
+		}
+		for role, want := range map[string]bool{wire.Coordinator: true, wire.Manager: false} {
+			has := slices.ContainsFunc(leadTools(role), func(y agent.Tool) bool { return y.Name == x.tool })
+			if has != want || strings.Contains(roleNote(role), x.tool) != want {
+				t.Errorf("%s with the role %s: %v", x.tool, role, has)
+			}
+		}
 	}
 }
 

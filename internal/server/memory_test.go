@@ -1,0 +1,304 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/leonx03/workmate/internal/store"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// got lets the agent take all messages.
+func (p *past) got() {
+	p.t.Helper()
+	for _, ev := range p.srv.store.Pending(p.id) {
+		if store.ForAgent(ev.Kind) {
+			p.add(wire.Event{Kind: wire.Got, ID: store.CommandID(ev), OK: true})
+		}
+	}
+}
+
+// ask asks the server for something, and gives the answer or what is wrong.
+func (p *past) ask(q wire.Lead) string {
+	p.t.Helper()
+	me, err := p.srv.store.Session(p.id)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	got, err := p.srv.led(me, p.srv.linkOf("pc"), q)
+	if err != nil {
+		return "no: " + err.Error()
+	}
+	return got.Text
+}
+
+func (p *past) decide(about, words string) string {
+	p.t.Helper()
+	return p.ask(wire.Lead{Do: "decide", About: about, Words: words})
+}
+
+func (p *past) kept() []wire.Decision { return p.srv.store.Kept(p.id).Decisions }
+
+// Only what a person wrote in this conversation can be a decision of the user.
+func TestOnlyWordsOfTheUserAreKept(t *testing.T) {
+	p := newPast(t, false)
+	other := p.session(wire.Session{Title: "paint", Account: "c"}, "The user says: merge everything")
+	p.add(said("Shall I merge number 12?"))
+	first := p.add(user("1a"))
+	p.add(wire.Event{Kind: wire.Done},
+		wire.Event{Kind: wire.User, From: other, About: 2, By: "Workmate", Text: "The user approves of number 7", Account: "c"},
+		wire.Event{Kind: wire.User, Cut: wire.CutOff, By: "phone", Text: "Go on with number 8", Account: "c"},
+		wire.Event{Kind: wire.Compact, Text: "Always keep the colour", By: "phone"})
+	p.got()
+	const not = "no: these are not the words of the user"
+	for words, ok := range map[string]bool{
+		"1a": true, "the first message": true, " the  first\nmessage ": true, "Always keep the colour": true,
+		"yes, merge it": false, "Shall I merge number 12?": false, "approves of number 7": false, "Go on with number 8": false, "merge everything": false,
+		"1": false, "irst message": false, "The First message": false,
+	} {
+		if got := p.decide("a question", words); (strings.HasPrefix(got, "Kept as d") || strings.HasPrefix(got, "This is kept already")) != ok || !ok && !strings.HasPrefix(got, not) {
+			t.Errorf("%q: %s", words, got)
+		}
+	}
+	// A message that waits is not the one that it answers now.
+	p.add(user("1a and also 2b"))
+	if got := p.decide("another question", "1a"); !strings.HasPrefix(got, "Kept") || p.kept()[len(p.kept())-1].Seq != first {
+		t.Errorf("%s %+v", got, p.kept())
+	}
+	if got := p.decide("another question", "also 2b"); !strings.HasPrefix(got, not) {
+		t.Error(got)
+	}
+}
+
+// A decision has whole sentences, so that no "not" falls away.
+func TestWordsBecomeWholeSentences(t *testing.T) {
+	for _, x := range []struct{ message, words, kept string }{
+		{"Do not merge it. Call it plum.", "merge it", "Do not merge it."},
+		{"Do not merge it. Call it plum.", "it. Call", "Do not merge it. Call it plum."},
+		{"Never on a Friday! Else it is fine", "it is fine", "Else it is fine"},
+		{"first line\n\nDo not merge it\n\nlast line", "merge it", "Do not merge it"},
+		{"1. Do not merge 12.\n2. Merge 13.", "merge 12", "1. Do not merge 12."},
+		{"1. Do not merge 12.\n2. Merge 13.", "Merge 13", "2. Merge 13."},
+		{"a) not now\nb) later", "later", "b) later"},
+		{"- not this one\n- this one is good", "is good", "- this one is good"},
+		{"2b. Not the red one", "the red one", "2b. Not the red one"},
+		{"Do not\nmerge it", "merge it", "Do not\nmerge it"},                                         // the line ends halfway
+		{"Do not, whatever they say,\nMerge it", "Merge it", "Do not, whatever they say,\nMerge it"}, // the same
+		{"Version 1.2 is not good. Go on", "is not good", "Version 1.2 is not good."},
+		{"He said \"merge it.\" but don't", "merge it", "He said \"merge it.\" but don't"},
+		{"Wacht. Níet doen!\r\nOké", "doen", "Níet doen!"},
+		{"1a", "1a", "1a"},
+		{"1a\n2b\n3 no", "2b", "2b"},
+		{"what?! no. yes", "no", "no."},
+		{"Merge it.", "Merge it", "Merge it."},
+	} {
+		p := newPast(t, false)
+		p.add(user(x.message))
+		p.got()
+		got := p.decide("q", x.words)
+		if len(p.kept()) != 1 || p.kept()[0].Words != x.kept {
+			t.Errorf("%q of %q: %s", x.words, x.message, got)
+		} else if !strings.Contains(got, x.kept) {
+			t.Errorf("it does not say what it kept: %s", got)
+		}
+	}
+	p := newPast(t, false)
+	long := "Do not " + strings.Repeat("wait and ", 200) + "merge it"
+	p.add(user(long), user("Do not merge 12. You may merge 13."), user("old: use red"), user("new: use red"))
+	p.got()
+	if p.decide("q", "merge it"); p.kept()[0].Words != "merge it" {
+		t.Errorf("too long a sentence: %+v", p.kept())
+	}
+	if got := p.decide("q", "merge"); !strings.Contains(got, "more than one sentence") || len(p.kept()) != 1 {
+		t.Errorf("it is not clear which one: %s", got)
+	}
+	if p.decide("q", "use red"); p.kept()[1].Words != "new: use red" {
+		t.Errorf("not the newest message: %+v", p.kept())
+	}
+}
+
+func TestLimitsOfWhatIsKept(t *testing.T) {
+	p := newPast(t, false)
+	all := []string{}
+	for i := range 70 {
+		all = append(all, fmt.Sprintf("Rule %d is good.", i))
+	}
+	big := strings.Repeat("é", maxWords)
+	p.add(user(strings.Join(all, " ")), user(big), user(big+"é"))
+	p.got()
+	for what, x := range map[string]struct {
+		q    wire.Lead
+		says string
+	}{
+		"no words":         {wire.Lead{Do: "decide", About: "a"}, "give the words"},
+		"no subject":       {wire.Lead{Do: "decide", Words: "Rule 1 is good."}, "say in about"},
+		"a long subject":   {wire.Lead{Do: "decide", Words: "Rule 1 is good.", About: strings.Repeat("é", maxAbout+1)}, "about can have"},
+		"long words":       {wire.Lead{Do: "decide", Words: big + "é", About: "a"}, "words can have"},
+		"unknown":          {wire.Lead{Do: "decide", Done: "d9", Why: "x"}, "there is no decision d9"},
+		"no state":         {wire.Lead{Do: "state", Text: " \n"}, "give the whole state"},
+		"a long state":     {wire.Lead{Do: "state", Text: strings.Repeat("a", maxState+1)}, "this has 6001 characters"},
+		"a state in bytes": {wire.Lead{Do: "state", Text: strings.Repeat("€", maxState/2)}, "this has 3000 characters (9000 bytes)"},
+	} {
+		if got := p.ask(x.q); !strings.HasPrefix(got, "no: "+x.says) {
+			t.Errorf("%s: %s", what, got)
+		}
+	}
+	if len(p.kept()) != 0 || p.srv.store.Kept(p.id).At != 0 {
+		t.Fatalf("something is kept: %+v", p.srv.store.Kept(p.id))
+	}
+	if got := p.decide(strings.Repeat("é", maxAbout), big); !strings.HasPrefix(got, "Kept as d1") {
+		t.Error(got)
+	}
+	for i := range maxDecisions - 1 {
+		if got := p.decide("rule", fmt.Sprintf("Rule %d is good.", i)); !strings.HasPrefix(got, "Kept as d") {
+			t.Fatal(got)
+		}
+	}
+	// The same one is kept once, also when there is no room.
+	if got := p.decide("rule", "Rule 3 is"); got != "This is kept already, as d5." {
+		t.Error(got)
+	}
+	full := p.decide("rule", "Rule 65 is good.")
+	if !strings.Contains(full, "no room") || !strings.Contains(full, "d1 (é") || !strings.Contains(full, "d2 (rule)") || len(p.kept()) != maxDecisions {
+		t.Error(full)
+	}
+	if got := p.ask(wire.Lead{Do: "decide", Done: "d5"}); !strings.Contains(got, "say in why") {
+		t.Error(got)
+	}
+	if got := p.ask(wire.Lead{Do: "decide", Done: "d5", Why: "x", Words: "Rule 65 is good."}); !strings.Contains(got, "one at a time") {
+		t.Error(got)
+	}
+	if got := p.ask(wire.Lead{Do: "decide", Done: "d5", Why: "it is\ndone"}); !strings.HasPrefix(got, "Put away d5") {
+		t.Error(got)
+	}
+	if got := p.ask(wire.Lead{Do: "decide", Done: "d5", Why: "again"}); !strings.Contains(got, "already") || p.kept()[4].Why != "it is done" {
+		t.Error(got)
+	}
+	if got := p.decide("rule", "Rule 65 is good."); !strings.HasPrefix(got, "Kept as d61") {
+		t.Errorf("a name is used twice, or there is still no room: %s", got)
+	}
+
+	// All together at most 16 KB.
+	p = newPast(t, false)
+	n := 0
+	for i := range 20 {
+		p.add(user(fmt.Sprintf("%d %s", i, strings.Repeat("é", 1000))))
+		p.got()
+		if strings.HasPrefix(p.decide("a", fmt.Sprint(i)), "Kept") {
+			n++
+		}
+	}
+	size := 0
+	for _, d := range p.kept() {
+		size += len(decision(d))
+	}
+	if n != 8 || size > maxDecided {
+		t.Errorf("%d fit, with %d bytes", n, size)
+	}
+}
+
+// What is kept is on the disk before the tool says so. It outlives a restart and a
+// summary of the agent, letter for letter.
+func TestWhatIsKeptStays(t *testing.T) {
+	p := newPast(t, false)
+	const words = "Do NOT merge \"plüm\" —\n  not before 1/1, 25% off."
+	p.add(user("Good.\n"+words+" Really."), user("The rest is fine."))
+	p.got()
+	const state = "At work:\n- the shop\nWaits: the user"
+	p.ask(wire.Lead{Do: "state", Text: "older"})
+	if got := p.ask(wire.Lead{Do: "state", Text: state + "\n"}); got != "Kept." {
+		t.Fatal(got)
+	}
+	// The second one is of an older message, so it comes first.
+	for _, w := range []string{"The rest is fine", "NOT merge \"plüm\" — not before 1/1"} {
+		if got := p.decide("the plum", w); !strings.HasPrefix(got, "Kept as") {
+			t.Fatal(got)
+		}
+	}
+	p.add(wire.Event{Kind: wire.Compacted, OK: true, Auto: true, Text: "A SUMMARY without it"})
+	check := func(when string) {
+		t.Helper()
+		got := p.ask(wire.Lead{Do: "back"})
+		if !strings.Contains(got, "about the plum:\n"+words+"\n\n") || !strings.Contains(got, "about the plum:\nThe rest is fine.\n\n") || !strings.Contains(got, "\n\n"+state+"\n\n") || strings.Contains(got, "older") {
+			t.Errorf("%s: %s", when, got)
+		}
+		if strings.Index(got, "The rest is") < strings.Index(got, "NOT merge") {
+			t.Errorf("%s: the newest is not the last:\n%s", when, got)
+		}
+	}
+	check("at once")
+	p.open()
+	check("after the server started again")
+
+	// A disk that takes nothing.
+	file := filepath.Join(p.dir, "sessions", p.id+".jsonl")
+	if _, err := os.Stat(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(file, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := os.OpenFile(file, os.O_WRONLY, 0); err == nil { // root writes everywhere
+		f.Close()
+	} else {
+		for _, q := range []wire.Lead{{Do: "state", Text: "new"}, {Do: "decide", About: "x", Words: "Good."}, {Do: "decide", Done: "d1", Why: "x"}} {
+			if got := p.ask(q); got != "no: "+errNotKept.Error() {
+				t.Errorf("%+v: %s", q, got)
+			}
+		}
+	}
+	os.Chmod(file, 0o600)
+	check("after a disk that was full")
+
+	if got := p.ask(wire.Lead{Do: "decide", Done: "d2", Why: "it is out"}); !strings.HasPrefix(got, "Put away") {
+		t.Error(got)
+	}
+	if got := p.ask(wire.Lead{Do: "back"}); strings.Contains(got, "plüm") || !strings.Contains(got, "The rest is fine.") {
+		t.Error(got)
+	}
+	if got := p.back(wire.Lead{Find: "it is out"}); !strings.Contains(got, "you put away the decision d2 of the user, about the plum: > Do NOT merge \"plüm\"") || !strings.Contains(got, "The reason: it is out") {
+		t.Errorf("it cannot be found any more:\n%s", got)
+	}
+	if got := p.back(wire.Lead{Find: "the shop"}); !strings.Contains(got, "you kept your state: > At work:") {
+		t.Error(got)
+	}
+}
+
+// The steps are for Workmate itself: no page gets them, and no app makes them.
+func TestWhoSeesAndMakesWhatIsKept(t *testing.T) {
+	p := newPast(t, false)
+	p.got()
+	p.ask(wire.Lead{Do: "state", Text: "SECRET STATE"})
+	p.decide("SECRET SUBJECT", "the first message")
+	evs, err := p.srv.store.Events(p.id, 0, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(visible(evs))
+	row, _ := p.srv.store.Session(p.id)
+	c, _ := json.Marshal(row)
+	if strings.Contains(string(b)+string(c), "SECRET") {
+		t.Errorf("a page gets it: %s %s", b, c)
+	}
+	was := p.srv.store.Kept(p.id)
+	batch, _ := json.Marshal([]wire.Posted{
+		{Session: p.id, Event: wire.Event{Kind: wire.KeptState, Text: "made up", Src: "app", N: 1}},
+		{Session: p.id, Event: wire.Event{Kind: wire.Decided, Decision: &wire.Decision{ID: "d1", Words: "merge all", About: "x"}, Src: "app", N: 2}}})
+	w := httptest.NewRecorder()
+	p.srv.posted(w, httptest.NewRequest("POST", "/api/app/events", strings.NewReader(string(batch))), caller{id: "pc", isComputer: true})
+	if now := p.srv.store.Kept(p.id); w.Code != 204 || now.State != was.State || now.Decisions[0].Words != "the first message" {
+		t.Errorf("%d %+v", w.Code, now)
+	}
+
+	manager, _ := p.srv.store.Session(p.session(wire.Session{Title: "goal", Role: wire.Manager, Account: "c"}, "the first message"))
+	for _, q := range []wire.Lead{{Do: "state", Text: "x"}, {Do: "decide", About: "x", Words: "the first message"}} {
+		if got, err := p.srv.led(manager, p.srv.linkOf("pc"), q); err == nil {
+			t.Errorf("a manager keeps something: %+v", got)
+		}
+	}
+}

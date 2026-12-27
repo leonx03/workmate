@@ -64,6 +64,23 @@ func Reads(tool string) bool {
 	return false
 }
 
+// What a Coordinator keeps outside its conversation. Only the server makes these steps.
+const (
+	KeptState = "state"   // where it is, in Text, all of it each time
+	Decided   = "decided" // Decision, all of it each time: one with the same ID takes the place of the one before
+)
+
+// Decision is what a person decided, in their own words.
+type Decision struct {
+	ID    string `json:"id"`             // d1, d2 and so on, by the server
+	About string `json:"about"`          // the question or the subject, as the coordinator says it
+	Words string `json:"words"`          // of the person, exactly
+	Seq   int64  `json:"seq"`            // of the message they are in
+	At    int64  `json:"at"`             // of that message
+	Done  int64  `json:"done,omitempty"` // when it was put away
+	Why   string `json:"why,omitempty"`  // and the reason
+}
+
 // Event is one step in a session.
 type Event struct {
 	Seq      int64    `json:"seq,omitempty"` // place in the session, from 1
@@ -105,6 +122,8 @@ type Event struct {
 	Work     *Work    `json:"work,omitempty"`
 	Files    []File   `json:"files,omitempty"` // that a person added to a message
 	Asks     []string `json:"asks,omitempty"`  // of a Stopped for an update: the questions that this does not close
+
+	Decision *Decision `json:"decision,omitempty"`
 
 	// Raw is the whole step, if the server did not know its kind.
 	Raw json.RawMessage `json:"raw,omitempty"`
@@ -239,7 +258,7 @@ var WorkSteps = []string{WorkBuilding, WorkReady, WorkReview, WorkFixing}
 // Lead is what the agent of a leading session asks of the server.
 type Lead struct {
 	Session string `json:"session"` // that leads
-	Do      string `json:"do"`      // look, folders, read, start, manage (start a Manager), send, stop, archive, pr, merge (pr, for a Manager), tasks, step or back
+	Do      string `json:"do"`      // look, folders, read, start, manage (start a Manager), send, stop, archive, pr, merge (pr, for a Manager), tasks, step, back, state or decide
 	To      string `json:"to,omitempty"`
 	Folder  string `json:"folder,omitempty"`
 	Place   string `json:"place,omitempty"`
@@ -257,7 +276,14 @@ type Lead struct {
 	Step string   `json:"step,omitempty"` // one of the WorkSteps
 	With []string `json:"with,omitempty"` // other sessions that do it
 
-	// For back: a Coordinator reads its own conversation.
+	// For decide: what a Coordinator keeps, or with Done puts away. For state that is Text.
+	About string `json:"about,omitempty"`
+	Words string `json:"words,omitempty"`
+	Done  string `json:"done,omitempty"` // the ID of a Decision
+	Why   string `json:"why,omitempty"`
+
+	// For back: a Coordinator reads its own conversation. Without Find and From it gets
+	// what is kept.
 	Find string `json:"find,omitempty"` // words
 	From int64  `json:"from,omitempty"` // the Seq to read on from; with Find, the one to look before
 	Skip int    `json:"skip,omitempty"` // bytes of the step From that it has already

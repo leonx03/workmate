@@ -58,6 +58,7 @@ type session struct {
 	heard   map[string]int64 // which message the last report was about, by the session that it came from
 	told    map[wire.Fault]bool
 	parts   parts // which steps are of a subagent
+	kept    Kept
 }
 
 // Store is a folder of sessions.
@@ -358,6 +359,19 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.sum.Tasks = timed(s.sum.Tasks, ev.Tasks, ev.At)
 	case wire.Stands:
 		s.sum.Work = ev.Work
+	case wire.KeptState:
+		s.kept.State, s.kept.At = ev.Text, ev.At
+	case wire.Decided:
+		if d := ev.Decision; d != nil {
+			// A new list, because the one before can be in use.
+			list := slices.Clone(s.kept.Decisions)
+			if i := slices.IndexFunc(list, func(x wire.Decision) bool { return x.ID == d.ID }); i >= 0 {
+				list[i] = *d
+			} else {
+				list = append(list, *d)
+			}
+			s.kept.Decisions = list
+		}
 	case wire.PRs:
 		s.sum.PRs = fitting(ev.PRs)
 	case wire.Halt:
@@ -918,6 +932,25 @@ func (s *Store) Session(id string) (wire.Session, error) {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	return ses.sum, nil
+}
+
+// Kept is what a coordinator keeps outside its conversation. It is not in the row,
+// which every page gets after each step.
+type Kept struct {
+	State     string
+	At        int64           // when that was written, or 0 if it never was
+	Decisions []wire.Decision // in the order of their names, also those that were put away
+}
+
+// Kept returns that.
+func (s *Store) Kept(id string) Kept {
+	ses, err := s.get(id)
+	if err != nil {
+		return Kept{}
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return ses.kept
 }
 
 // Conversation returns the agent's own name for the conversation, if the last
