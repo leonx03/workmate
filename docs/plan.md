@@ -997,7 +997,7 @@ A manager merges with the same limits, and only a pull request of a session that
 | A new commit, another branch to go into, failed checks, conflicts, a draft, requested changes, or a review that GitHub still requires | Ends the wait |
 | Somebody else merged or closed it | Ends the wait, and says that |
 | No check began within 10 minutes, or it waited for 24 hours | Ends the wait. Without checks it is never green |
-| A session is at work on it, GitHub or the server gives no answer, or Workmate is updated | Merges nothing, and looks again |
+| A session is at work on it, GitHub or the server gives no answer, GitHub gives one with errors in it, or Workmate is updated | Merges nothing, and looks again |
 | The right to push, Always, or the reach of the session is gone | Ends the wait. No question comes up later |
 | GitHub refuses the merge itself three times | Ends the wait, with the words of GitHub |
 | You press "Do not merge", say no to a merge of it, or stop, archive or delete the session that asked | Ends the wait |
