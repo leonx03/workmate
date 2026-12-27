@@ -81,7 +81,20 @@ func commands(t *testing.T) (out []expected) {
 }
 
 func runIn(a *App, session, command string) string {
-	return a.decide(session, agent.Action{What: wire.Run, Command: command})
+	return a.decide(session, agent.Action{What: wire.Run, Command: command, Now: begins(a, session)})
+}
+
+// begins is where a command of a session starts, as the program of the agent
+// says it. Of the sandbox that is not known.
+func begins(a *App, session string) string {
+	switch w := a.works.get(session); {
+	case w.Place == wire.Sandbox:
+		return ""
+	case w.Dir != "":
+		return w.Dir
+	default:
+		return w.Folder
+	}
 }
 
 func TestWhoHasItAllGoesOn(t *testing.T) {
@@ -95,7 +108,7 @@ func TestWhoHasItAllGoesOn(t *testing.T) {
 	for _, x := range commands(t) {
 		command, want := x.command, x.want
 		for session, i := range map[string]int{"here": 0, "copy": 0, "asks": 1, "box": 2} {
-			act := agent.Action{What: wire.Run, Command: command}
+			act := agent.Action{What: wire.Run, Command: command, Now: begins(a, session)}
 			got := a.decide(session, act)
 			if got != answers[want[i]] {
 				t.Errorf("%s: %s, want %s: %s", session, got, want[i], command)
