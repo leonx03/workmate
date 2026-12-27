@@ -75,25 +75,30 @@ func (a *App) plan(changes []wire.Change) (now []wire.Folder, text []string, wid
 // planned does that. From elsewhere a no does not let commands go on that asked,
 // so it never counts as more and always arrives.
 func (a *App) planned(changes []wire.Change, here bool) (now []wire.Folder, text []string, wider bool, err error) {
-	return a.plannedBy(changes, here, a.linkable)
+	return a.plannedBy(changes, here, func(string) (string, bool) { return "", false })
 }
 
-func (a *App) plannedBy(changes []wire.Change, here bool, linkable func(string) (string, error)) (now []wire.Folder, text []string, wider bool, err error) {
+// plannedBy is planned. What held gives another name is a folder that is not opened
+// now, so that is only looked at when the change is made.
+func (a *App) plannedBy(changes []wire.Change, here bool, held func(path string) (to string, yes bool)) (now []wire.Folder, text []string, wider bool, err error) {
 	cfg := a.Config()
 	s := a.setting()
 	now = cfg.Folders
 	for _, c := range changes {
+		to, shut := held(c.Folder)
 		if s.Mode == wire.ModeSandbox && (c.What == wire.Direct && c.To == wire.Yes || c.What == wire.Sandbox && c.To == wire.No) {
 			return nil, nil, false, errors.New("on this computer agents only work in the sandbox; that is the first choice in Settings")
 		}
 		if c.What == wire.Link && c.To == wire.Yes {
-			if c.Folder, err = linkable(c.Folder); err != nil {
+			if shut {
+				c.Folder = to
+			} else if c.Folder, err = a.linkable(c.Folder); err != nil {
 				return nil, nil, false, err
 			}
 		}
 		linked := rights.Find(now, c.Folder) != nil
 		if c.What == wire.Repo && c.To == wire.Yes && linked {
-			if err = a.linkableRepo(rights.Find(now, c.Folder), c.Repo); err != nil {
+			if err = a.linkableRepo(rights.Find(now, c.Folder), c.Repo, shut); err != nil {
 				return nil, nil, false, err
 			}
 		}
@@ -124,7 +129,11 @@ func (a *App) plannedBy(changes []wire.Change, here bool, linkable func(string) 
 		}
 		now = rights.Loosen(rights.Fill(now, s), s, c)
 		if f := rights.Find(before, c.Folder); c.What == wire.Repo && c.To == wire.Yes && f != nil && !hasRepo(f, c.Repo) {
-			now = rights.Open(now, a.cloneOf(c.Folder, c.Repo), s)
+			clone := clonePath(c.Folder, c.Repo)
+			if !shut {
+				clone = a.cloneOf(c.Folder, c.Repo)
+			}
+			now = rights.Open(now, clone, s)
 		}
 	}
 	// One that is linked again keeps no rules that only unlinking gave it, unless
@@ -868,14 +877,16 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 		}
 		c.Account = a.Config().Accounts[j].ID
 	}
-	held := false // a folder on another computer that is only opened after a yes
-	now, text, wider, err := a.plannedBy(q.Changes, true, func(path string) (string, error) {
-		if to, yes := a.unopened(w, path); yes && filepath.IsAbs(path) && !shuts(a.closed(), to) {
-			held = true
-			return filepath.Clean(to), nil
+	held := map[string]string{} // folders on another computer, only opened after a yes
+	for _, c := range q.Changes {
+		if to, yes := a.unopened(w, c.Folder); yes {
+			if !filepath.IsAbs(c.Folder) || shuts(a.closed(), to) {
+				return "this folder cannot be linked", false
+			}
+			held[c.Folder] = filepath.Clean(to)
 		}
-		return a.linkable(path)
-	})
+	}
+	now, text, wider, err := a.plannedBy(q.Changes, true, func(path string) (string, bool) { to, yes := held[path]; return to, yes })
 	if err == nil {
 		err = a.mayLeave(now) // no question about what cannot be done
 	}
@@ -897,7 +908,7 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 	if err != nil {
 		return err.Error(), false
 	}
-	if held && !slices.Equal(text, again) {
+	if len(held) > 0 && !slices.Equal(text, again) {
 		return "this folder has another name than the user saw; propose it by that name: " + strings.Join(again, "\n"), false
 	}
 	if !slices.Equal(text, again) {

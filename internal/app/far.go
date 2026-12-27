@@ -437,6 +437,8 @@ func (a *App) carryOut(ctx context.Context, x *far) {
 var (
 	errFarOff   = errors.New("the user does not let sessions use this computer")
 	errFarNever = errors.New("the user decided that this model may never work there")
+	errNotThat  = errors.New("this is not there, or it is not what the user was asked about")
+	errClosed   = errors.New("this holds sign-ins or keys, and stays closed")
 	errRefused  = errors.New("The user did not allow this. Do not ask it again unless they say so.")
 )
 
@@ -488,7 +490,7 @@ func (a *App) farRead(ctx context.Context, x *far) (string, error) {
 		real = filepath.Clean(path)
 	}
 	if shuts(a.closed(), real) {
-		return "", errors.New("this holds sign-ins or keys, and stays closed")
+		return "", errClosed
 	}
 	if a.farNever(x, real) {
 		return "", errFarNever
@@ -512,7 +514,10 @@ func (a *App) farRead(ctx context.Context, x *far) (string, error) {
 		}
 		return err == nil && now == real && !shuts(a.closed(), now) && !a.farNever(x, now)
 	}
-	if slices.ContainsFunc(a.works.get(x.Session).Places, func(p string) bool { return within(p, real) }) {
+	if slices.ContainsFunc(w.Places, func(p string) bool { return within(p, real) }) {
+		if !same() { // also what is below a place counts by where it really is
+			return "", errNotThat
+		}
 		return real, nil
 	}
 	if err := a.farAsk(ctx, x, why, "Read", real, "read: "+real, "After a yes this session may read this, and all that is below it, and copy files from it to its shared files, until you switch Use from sessions off on this computer. Sign-ins and keys stay closed. The model, and who runs it, sees what it reads."); err != nil {
@@ -522,7 +527,7 @@ func (a *App) farRead(ctx context.Context, x *far) (string, error) {
 	f.mu.Lock() // so that it is not switched off just between these two
 	defer f.mu.Unlock()
 	if !there || !a.Config().Far {
-		return "", errors.New("this is not there, or it is not what the user was asked about")
+		return "", errNotThat
 	}
 	a.works.change(x.Session, func(w *work) { w.Places = append(slices.Clone(w.Places), real) })
 	return real, nil
@@ -553,7 +558,7 @@ func (a *App) visit(x *far) (w work, goes bool) {
 		w.waits = !goes
 		return w, goes
 	}
-	w = work{Account: stranger, Real: x.Model, Place: wire.Direct}
+	w = work{Account: stranger, Real: x.Model, Place: wire.Direct, Places: w.Places}
 	for _, y := range a.accounts() {
 		if y.Kind == x.Kind && strings.EqualFold(y.Name, x.Account) {
 			w.Account, w.Real = y.ID, rights.Real(&y, x.Model)
@@ -678,13 +683,18 @@ func (a *App) farRun(ctx context.Context, x *far) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	real := "" // where it runs, as far as that is known
 	holds := func() (string, error) {
-		w, _ := a.visit(x)
-		real, err := a.realOf(w, dir)
-		if err != nil && err != errUnopened {
-			real = filepath.Clean(dir)
+		if shuts(a.closed(), real) {
+			return "", errClosed
 		}
 		return a.farHolds(x, agent.Action{What: wire.Run, Command: x.Command, Power: runtime.GOOS == "windows", Dir: real})
+	}
+	w, _ := a.visit(x)
+	real, err = a.realOf(w, dir)
+	held := err == errUnopened
+	if err != nil && !held {
+		real = filepath.Clean(dir)
 	}
 	why, err := holds()
 	if err != nil {
@@ -698,9 +708,23 @@ func (a *App) farRun(ctx context.Context, x *far) (string, error) {
 		if err := a.farAsk(ctx, x, why, tool, x.Command, strings.ToLower(tool)+": "+x.Command+"\nin: "+dir, about); err != nil {
 			return "", err
 		}
+		shown := real
+		if now, err := a.opened(w, dir); err == nil {
+			if name := saidName(now); held && name != "" {
+				now = name
+			}
+			real = now
+		} else if held {
+			return "", errNotThat
+		}
 		if _, err := holds(); err != nil { // the rights can have changed meanwhile
 			return "", err
 		}
+		if held && !samePlace(shown, real) {
+			return "", errors.New("this folder is really " + real + ", and that is not what the user was asked about; ask for that one")
+		}
+	} else if held { // nothing is opened by itself that way
+		return "", errNotThat
 	}
 	if !a.Config().Far {
 		return "", errFarOff

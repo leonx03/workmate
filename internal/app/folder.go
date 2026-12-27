@@ -14,7 +14,7 @@ func (a *App) linkable(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if path, err = filepath.EvalSymlinks(path); err != nil {
+	if path, err = follows(path); err != nil {
 		return "", err
 	}
 	if st, err := os.Stat(path); err != nil {
@@ -37,7 +37,7 @@ func within(dir, path string) bool {
 	return err == nil && filepath.IsLocal(rel)
 }
 
-// follows is EvalSymlinks for what a session names. A test puts another one in its place.
+// follows is EvalSymlinks for what a session names, or a person links. A test puts another one in its place.
 var follows = filepath.EvalSymlinks
 
 // realPath follows links, also for a file that is still to be made.
