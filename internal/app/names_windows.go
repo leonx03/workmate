@@ -39,6 +39,12 @@ func allNames(path string) []string {
 func leads(path string, deep int) (out []string, sure bool) {
 	name, sure := final(path)
 	out = with(out, name)
+	// Windows names no stream that is still to be made, but it does name its file.
+	if p := strings.ReplaceAll(path, "/", `\`); tidy(p) != p {
+		name, ok := final(tidy(p))
+		sure = sure && ok
+		out = with(out, name)
+	}
 	if !sure {
 		places := ordinary(path)
 		sure = len(places) > 0
@@ -107,7 +113,14 @@ func away(path string) bool {
 // without a look at what is there. It gives each way that it knows, and nothing if
 // the path has none. With a letter comes what that stands for, as two can stand for
 // the same disk.
-func ordinary(path string) []string {
+func ordinary(path string) []string { return ways(path, 8) }
+
+// ways is ordinary with a limit, as letters can stand for each other. If it is not
+// known where a letter leads, the path with that letter is no answer either.
+func ways(path string, deep int) []string {
+	if deep == 0 {
+		return nil
+	}
 	p := strings.ReplaceAll(path, "/", `\`)
 	if _, ok := shareOf(p); ok {
 		return []string{p}
@@ -121,7 +134,7 @@ func ordinary(path string) []string {
 	if volume, rest, _ := strings.Cut(p, `\`); len(volume) > 7 && strings.EqualFold(volume[:7], "Volume{") {
 		out := []string{}
 		for _, at := range foldersOf(volume) {
-			out = with(out, ordinary(filepath.Join(at, rest))...)
+			out = with(out, ways(filepath.Join(at, rest), deep-1)...)
 		}
 		return out
 	}
@@ -134,7 +147,11 @@ func ordinary(path string) []string {
 		if strings.EqualFold(to[:min(2, len(to))], p[:2]) {
 			return nil
 		}
-		return with(ordinary(`\\?\`+strings.TrimSuffix(to, `\`)+p[2:]), p)
+		out := ways(`\\?\`+strings.TrimSuffix(to, `\`)+p[2:], deep-1)
+		if len(out) == 0 {
+			return nil
+		}
+		return with(out, p)
 	}
 	if driveOf(p[:3]) == windows.DRIVE_REMOTE {
 		m := mapped.FindStringSubmatch(device)
@@ -180,12 +197,14 @@ func foldersOf(volume string) []string {
 }
 
 // followed reads the links on the way of an ordinary path itself, junctions too. It
-// does not look at what is on the network. It is not sure if it cannot read one.
+// does not look at what is on the network. It is not sure if it cannot read one, or
+// if something is there of which it does not find the name on the disk.
 func followed(path string) (to string, sure bool) {
 	for range 64 { // links can go round
 		if path[1] != ':' || away(path) { // a share, or what a letter stands for
 			return path, true
 		}
+		path = tidy(path) // a stream has no name of its own on the disk
 		at, next := path[:2]+`\`, ""
 		parts := strings.FieldsFunc(path[2:], func(r rune) bool { return r == '\\' })
 		for i, part := range parts {
@@ -215,7 +234,8 @@ func followed(path string) (to string, sure bool) {
 			if real, err := realPath(path); err == nil { // the names on the disk
 				return real, true
 			}
-			return path, true
+			_, err := os.Lstat(path)
+			return path, errors.Is(err, os.ErrNotExist)
 		}
 		places := ordinary(next)
 		if len(places) == 0 {

@@ -2,6 +2,7 @@ package app
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -208,11 +209,80 @@ func TestClosedForWhatIsStillToBeMade(t *testing.T) {
 					t.Errorf("reading %s: %s", name, got)
 				}
 			}
+			for _, place := range []string{".netrc", ".aws"} {
+				place = filepath.Join(home, place)
+				if err := os.WriteFile(place+":there", nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				short := shortOf(t, place)
+				if short == place {
+					t.Log("it has no other name here")
+				}
+				for _, end := range []string{"", ":there", ":there:$DATA", ":new"} {
+					staysClosed(t, a, short+end, short+end)
+				}
+			}
+			short := shortOf(t, filepath.Join(home, ".netrc")) + "::$DATA"
+			staysClosed(t, a, short, short)
+			if p := filepath.Join(home, "plain", "x.txt") + "::$DATA"; !a.freeRead(a.works.get("s"), p, false) {
+				t.Errorf("ordinary %s is not free", p)
+			}
 			for _, name := range []string{`plain\new:a`, `plain\new.txt`, `plain\aux.txt`, `plain\.aws-notes`, `.awsome`} {
 				if got := a.decide("s", agent.Action{What: wire.Write, Paths: []string{home + `\` + name}}); got != wire.Yes {
 					t.Errorf("ordinary, a change of %s: %s", name, got)
 				}
 			}
 		})
+	}
+}
+
+// shortOf writes the last part of a path as the short name of it, if it has one.
+func shortOf(t *testing.T, path string) string {
+	t.Helper()
+	in, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := make([]uint16, 1024)
+	if n, err := windows.GetShortPathName(in, &b[0], uint32(len(b))); err != nil || int(n) > len(b) {
+		t.Fatal(n, err)
+	}
+	return filepath.Join(filepath.Dir(path), filepath.Base(windows.UTF16ToString(b)))
+}
+
+// TestAFileWithoutAKnownNameIsNotFree: it is there, but its folder does not say what
+// is in it. Something beside it that is not there is as free as ever.
+func TestAFileWithoutAKnownNameIsNotFree(t *testing.T) {
+	a, home := newApp(t)
+	dir := folder(t, home, "work")
+	made(t, home, "plain", "x.txt")
+	if err := a.LinkFolder(dir); err != nil {
+		t.Fatal(err)
+	}
+	w := atWork(a, dir, true)
+	ask := nameOf
+	nameOf = func(string) string { return "" }
+	t.Cleanup(func() { nameOf = ask })
+	plain := filepath.Join(home, "plain")
+	if !a.freeRead(w, filepath.Join(plain, "x.txt"), false) {
+		t.Fatal("it is not free while its folder says what is in it")
+	}
+	const all = "*S-1-1-0"
+	if out, err := exec.Command("icacls", plain, "/deny", all+":(RD)").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	t.Cleanup(func() {
+		if out, err := exec.Command("icacls", plain, "/remove:d", all).CombinedOutput(); err != nil {
+			t.Errorf("%v: %s", err, out)
+		}
+	})
+	if _, err := realPath(filepath.Join(plain, "x.txt")); err == nil {
+		t.Skip("this user reads each folder")
+	}
+	if a.freeRead(w, filepath.Join(plain, "x.txt"), false) {
+		t.Error("it is free")
+	}
+	if !a.freeRead(w, filepath.Join(plain, "new.txt"), false) {
+		t.Error("what is not there is not free")
 	}
 }

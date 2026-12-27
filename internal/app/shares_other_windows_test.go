@@ -15,10 +15,12 @@ import (
 
 // madeUpNetwork stands in for all that Windows says about the network, so that no
 // other computer is asked anything. Each path there exists by its own name.
-// It has two drive letters for shares, and one of which nothing is known. In the
-// Linux called Made the disks are where its user wants them.
+// It has two drive letters for shares, one of which nothing is known, and some that
+// stand for a folder on another one. In the Linux called Made the disks are where
+// its user wants them.
 func madeUpNetwork(t *testing.T, known map[string]string, shared map[string]string) {
-	drives := map[string]string{"P": `\Device\LanmanRedirector\;P:0000000000012345\files\team`, "Q": `\Device\LanmanRedirector\;Q:0000000000012345\localhost\all`, "R": `\Device\MadeUp`}
+	drives := map[string]string{"P": `\Device\LanmanRedirector\;P:0000000000012345\files\team`, "Q": `\Device\LanmanRedirector\;Q:0000000000012345\localhost\all`, "R": `\Device\MadeUp`,
+		"X": `\??\R:\some`, "V": `\??\Q:\.aws`, "W": `\??\Q:\plain`, "Y": `\??\Z:\`, "Z": `\??\Y:\`}
 	name, at, address, own, mounts, kind, device := nameOf, shareAt, knownAt, ownAddresses, mountsOf, driveOf, deviceOf
 	t.Cleanup(func() {
 		nameOf, shareAt, knownAt, ownAddresses, mountsOf, driveOf, deviceOf = name, at, address, own, mounts, kind, device
@@ -107,6 +109,12 @@ func TestSharesOfOtherComputers(t *testing.T) {
 		`Q:\`:                                    {true, false},
 		`\\?\Q:\.aws\id`:                         {false, false},
 		`R:\x.txt`:                               {false, false},
+		`X:\x.txt`:                               {false, false},
+		`\\?\X:\x.txt`:                           {false, false},
+		`V:\id`:                                  {false, false},
+		`W:\x.txt`:                               {true, true},
+		`Y:\x.txt`:                               {false, false},
+		`Z:\x.txt`:                               {false, false},
 		`\\alias\plain\x.txt`:                    {true, true},
 		`\\localhost\plain`:                      {true, true},
 		`\\localhost\all\plain`:                  {true, true},
