@@ -638,7 +638,7 @@ A session is in one group, by who or what has to do something now, and that give
 | Group | What is in it |
 | --- | --- |
 | **Waiting for human** | The agent asks something, stopped with an error, or gives no sign of life. Or a pull request needs you: changes requested, failed checks, a review, or merging |
-| **Waiting for CI** | The checks of a pull request are running, and nothing else needs you |
+| **Waiting for CI** | The checks of a pull request are running, or it goes in by itself once they are green, and nothing else needs you. So is the coordinator or manager that asked for that |
 | **Waiting for agent** | You sent a message, and no agent works on it yet or any more, because the computer is off |
 | **In progress** | The agent is at work |
 | **Inactive** | The agent is finished, and no pull request is open |
@@ -962,6 +962,7 @@ The column of a coordinator has one line for each piece of work: a thread, with 
 | 6 | An open pull request has conflicts | conflicts | On its way if the coordinator is at work, else Waiting for you |
 | 7 | Changes are requested | changes requested | Waiting for you |
 | 8 | Checks failed | checks failed | As 6 |
+| 8b | A coordinator or manager wants an open pull request merged once its checks are green | merges when green | On its way |
 | 9 | Checks are running | checks running | On its way |
 | 10 | GitHub says that it can be merged, and its checks passed | ready to merge | Waiting for you |
 | 11 | It is approved | approved | Waiting for you |
@@ -974,7 +975,8 @@ The column of a coordinator has one line for each piece of work: a thread, with 
 - **The line** has the title and the word, the track, each pull request, and the rows of its sessions. The first session has no title of its own there, because the piece has that. One that is done is a single line. With a manager the piece also says how many of its tasks are done.
 - **The track** has five steps: build, review, PR, checks and merge. The one of now has the colour of the group, and those before it are filled. While a session asks, stopped or works, the step of now is the furthest one that is known. Stripes mean that only the coordinator said it.
 - **What is not known does not look certain.** Without a word of the coordinator build and review show "?", unless GitHub says that there was a review. Review shows "none" if there is a pull request and no reviewer was named. Checks show "?" if a step after them is reached and nobody told how they went.
-- **A pull request** has a mark for each check, at most five and then a number, and the name of the check that failed, or else of one that runs. With an app that does not give those it says what it always said. At most three pull requests show, those that are open first.
+- **A pull request** has a mark for each check, at most five and then a number, and the name of the check that failed, or else of one that runs. With an app that does not give those it says what it always said. At most three pull requests show, those that go in by themselves first and then the others that are open.
+- **A pull request that goes in by itself** says "merges when green", or "waits for its computer" if the one that asked for it is on a computer that is off: nothing is merged then. That stands in the list, above the conversation of each session that has the pull request, and in the piece of work. Where there is room for it, so above the conversation and in the piece, the button "Do not merge" stands beside it. One tap ends it, from every linked device, also while the computer is off: the server keeps that first and refuses the merge later. If no session in sight has the pull request, it stands above the conversation of the one that asked for it.
 - **A manager** counts with its own threads: a question of one of them makes the piece ask you. One that stopped is for the manager, until that one is at rest too.
 - **If the first session is archived** and one that helps is not, the piece stays, under the same title. If it is deleted, each that is left is a piece of its own. So nobody at work is out of sight.
 - **Subagents of the coordinator itself** are no piece of work. They stand in a group of their own, and do not count.

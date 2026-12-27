@@ -42,6 +42,9 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 .prs{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:2px 1.5ch;font-size:13px}.prs:empty{display:none}.pr{color:var(--dim);text-decoration:none}.pr::before{content:"◌ "}
 .pr.approved{color:var(--ink);font-weight:650}.pr.approved::before{content:"✓ "}.pr.changes{color:var(--hott);font-weight:650}.pr.changes::before{content:"± "}.pr.merged::before{content:"● "}.pr.closed::before{content:"✕ "}
 #head .prs{flex-flow:column;gap:0;padding:6px var(--edge);border-bottom:1px solid var(--line);max-height:132px;overflow-y:auto}#head .prs:empty{display:none}#head .pr{display:flex;gap:1ch;align-items:center;flex:none;min-height:44px}@media(pointer:fine){#head .pr{min-height:28px}}#head .pr:hover{text-decoration:underline}#head .pr b{font-weight:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#head .pr span{white-space:nowrap;flex:none}
+/* A pull request that goes in by itself, with the button that stops it. */
+.land{display:flex;align-items:center;gap:12px;flex:none}.land>:first-child{flex:1 1 0;min-width:0}.land .b{flex:none;padding:0 10px;font-size:13px}@media(pointer:fine){.land .b{min-height:28px}}.pc>.land{padding:4px var(--edge) 4px 0}.pc>.land .runs{padding-right:0}.runs>.whole:last-child{white-space:normal}
+#head .land{padding-block:3px}#head .land .pr{flex:1 1 0}#head .land .pr span{white-space:normal;flex:0 1 auto}#head .land .pr b{flex:1 1 0}
 #head .tasks{border-bottom:1px solid var(--line);padding:0 var(--edge)}#head .tasks summary{min-height:44px;padding:6px 0;flex-wrap:wrap}#head .tasks summary>b{flex:none;font-weight:650}.tasks summary>span{flex:1;width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tasks time{flex:none;white-space:nowrap}
 /* One part for each task. What is done is full, what is to do is open, and the one of now is higher. */
 .parts{flex:1 0 100%;display:flex;align-items:center;gap:3px;height:12px}.parts i{flex:1;max-width:64px;height:6px;border:1px solid var(--dim)}.parts .done{background:var(--dim)}.parts .busy{height:12px;background:var(--z);border-color:var(--ink)}.parts .stuck{height:12px;background:var(--hot);border-color:var(--ink)}.tasks .busy>div{font-weight:650}.tasks .busy .dim{font-weight:400}
@@ -313,7 +316,7 @@ function status(s) {
   if (s.parked && s.state !== 'asking') return el('span', {class: 'st off'}, 'paused for an update');
   if (s.queued && !off) return el('span', {class: 'st'}, 'sent');
   if (hushed(s)) return el('span', {class: 'st mine'}, 'no sign ', clock(s.need.since));
-  if (ROLES[s.role] && s.state === 'idle' && out(s).length) return el('span', {class: 'st off'}, 'waits');
+  if (ROLES[s.role] && s.state === 'idle' && (s.landings?.length || out(s).length)) return el('span', {class: 'st off'}, 'waits');
   return el('span', {class: 'st ' + (off ? 'off' : s.state)}, off ? 'computer off' : WORD[s.state]);
 }
 // The list is in groups, by who or what has to do something now.
@@ -330,7 +333,7 @@ function group(s) {
   if (s.state === 'running') return s.queued || s.parked || !computer(s.computer).online ? 'agent' : 'busy';
   const open = prs(s).filter(p => p.state !== 'merged' && p.state !== 'closed');
   if (open.some(p => p.state === 'changes' || p.checks === 'failed')) return 'human';
-  if (open.some(p => p.checks === 'running')) return 'ci';
+  if (s.landings?.length || open.some(p => p.checks === 'running' || landSays(p))) return 'ci';
   return open.length ? 'human' : 'inactive';
 }
 // Who may work where. The computer itself decides; this only keeps the page
@@ -365,7 +368,19 @@ const base = p => p.split(/[\\/]/).filter(Boolean).pop() || p;
 // The pull requests of a session and what their reviewers think.
 const PRS = {draft: 'draft', review: 'waiting for review', approved: 'approved', changes: 'changes requested', merged: 'merged', closed: 'closed'};
 const prs = s => (s.prs || []).filter(p => PRS[p.state]);
-const prSays = p => `#${p.number} ${PRS[p.state]}` + ({running: ' · checks running', failed: ' · checks failed'}[p.checks] || '');
+// A session that leads can want a pull request merged once its checks are green. Then
+// that is so for everybody who has it. Its computer has to be on for that.
+const GREEN = 'merges when green', samePR = (p, x) => p.number === x.number && p.repo.toLowerCase() === x.repo.toLowerCase(), ENDED = p => p?.state === 'merged' || p?.state === 'closed';
+function landSays(p) {
+  const who = ENDED(p) ? [] : state.sessions.filter(s => s.landings?.some(x => samePR(p, x)));
+  return !who.length ? '' : who.some(s => computer(s.computer).online) ? GREEN : 'waits for its computer';
+}
+const landStop = p => { const b = el('button', {class: 'b', 'data-k': `land/${p.repo}/${p.number}`, 'aria-label': `Do not merge ${p.repo} #${p.number}`, onclick: () => attempt(() => call('POST', '/api/landings/stop', {repo: p.repo, number: p.number}), b)}, 'Do not merge'); return b };
+// withStop puts that button beside a pull request that waits.
+const withStop = (p, line) => landSays(p) ? el('div', {class: 'land', 'data-k': `waits/${p.repo}/${p.number}`}, line, landStop(p)) : line;
+// aloneIn are those that a session waits for while no session in sight has them.
+const aloneIn = s => (s.landings || []).filter((x, i, all) => all.findIndex(y => samePR(x, y)) === i && !state.sessions.some(o => inSight(o) && prs(o).some(p => samePR(p, x))));
+const prSays = p => [`#${p.number} ${PRS[p.state]}`, {running: 'checks running', failed: 'checks failed'}[p.checks], landSays(p)].filter(Boolean).join(' · ');
 const prRow = p => el('span', {class: 'pr ' + p.state}, prSays(p));
 const prLink = p => el('a', {class: 'pr ' + p.state, href: `https://github.com/${p.repo}/pull/${p.number}`, target: '_blank', rel: 'noopener noreferrer', title: `${p.repo} #${p.number}: ${p.title}`,
   onclick: e => { if (APP) { e.preventDefault(); attempt(() => call('POST', '/app/pr', {repo: p.repo, number: p.number})) } }}, el('span', {}, prSays(p)), el('b', {}, p.title));
@@ -787,7 +802,7 @@ function does(s) {
   const busy = threadsOf(s).filter(led).filter(atWork).length;
   if (s.state === 'asking') return line(stepOf({now: asksOf(s)}) || 'A question');
   if (s.state === 'failed') return line(s.now?.text || 'Something went wrong');
-  if (s.state !== 'running') return line(busy ? `Waits for ${many(busy, 'thread')}` : s.now?.text);
+  if (s.state !== 'running') return line(busy ? `Waits for ${many(busy, 'thread')}` : s.landings?.length ? `Waits to merge ${s.landings.map(x => '#' + x.number).join(', ')}` : s.now?.text);
   const [text, from] = nowOf(s);
   return line(text, from ? clock(from, !hushed(s)) : '');
 }
@@ -795,7 +810,7 @@ function does(s) {
 const inTurn = s => atWork(s) && !s.queued && !s.parked && !!s.now && !begins(s);
 // out are the sessions that one that leads waits for: at work, or waiting for
 // sessions of their own.
-const out = s => threadsOf(s).filter(led).filter(x => x.state === 'running' || x.state === 'asking' || x.state === 'idle' && out(x).length);
+const out = s => threadsOf(s).filter(led).filter(x => x.state === 'running' || x.state === 'asking' || x.state === 'idle' && (x.landings?.length || out(x).length));
 // ---- Pieces of work ----
 // A coordinator gives out pieces of work. Each is a thread, with the threads that
 // the coordinator named to help with it, but for what is deleted or archived.
@@ -827,7 +842,7 @@ function how(lead, first, who) {
   const stopped = s => s.state === 'failed' && !(s.at <= at), stuck = who.some(w => stopped(w.s) || !on(w) && w.under.some(stopped));
   // What GitHub says of the pull requests, or the word that it waits for a review.
   const [p, ...says] = [
-    [find(p => p.merge === 'conflicts'), 'conflicts', turn, 4], [find(p => p.state === 'changes'), 'changes requested', 'you', 1], [find(p => p.checks === 'failed'), 'checks failed', turn, 3],
+    [find(p => p.merge === 'conflicts'), 'conflicts', turn, 4], [find(p => p.state === 'changes'), 'changes requested', 'you', 1], [find(p => p.checks === 'failed'), 'checks failed', turn, 3], [find(landSays), GREEN, 'go', 3],
     [find(p => p.checks === 'running'), 'checks running', 'go', 3], [find(p => p.merge === 'ready' && p.checks === 'passed'), 'ready to merge', 'you', 4], [find(p => p.state === 'approved'), 'approved', 'you', 4],
     [step === 'ready' && !ended && {}, 'ready for review', 'rest', 1], [open.length && (find(p => p.state !== 'draft') || open[0]), open.some(p => p.state !== 'draft') ? 'pull request open' : 'draft', 'rest', 2],
   ].find(x => x[0]) || [];
@@ -855,22 +870,22 @@ function how(lead, first, who) {
     }
     return i >= done ? {name} : i !== 3 || checks === 'passed' ? {name, is: 'done'} : {name, is: checks ? '' : 'unknown'};
   });
-  return {word, group: kind, track, prs: [...open, ...list.filter(ENDED)], busy: all.some(atWork)};
+  return {word, group: kind, track, prs: [...open.filter(landSays), ...open.filter(p => !landSays(p)), ...list.filter(ENDED)], busy: all.some(atWork)};
 }
-const ENDED = p => p?.state === 'merged' || p?.state === 'closed';
 // tally counts the threads of one that leads, and how many of those wait for a
 // person or are at work. Of a coordinator those are its pieces of work.
 function tally(s) {
   if (s.role === 'coordinator') { const all = piecesOf(s); return {all: all.length, you: all.filter(p => p.group === 'you').length, busy: all.filter(p => p.busy).length} }
   const all = threadsOf(s); return {all: all.length, you: all.filter(waits).length, busy: all.filter(atWork).length};
 }
-const MARK = {'asks you': 'asking', stopped: 'failed', 'computer off': 'off', 'no sign': 'mine', building: 'running', fixing: 'running', 'in review': 'running', working: 'running', conflicts: 'failed', 'changes requested': 'mine', 'checks failed': 'failed', 'checks running': 'off', 'ready to merge': 'idle', approved: 'idle', merged: 'idle', ready: 'idle'};
+const MARK = {'asks you': 'asking', stopped: 'failed', 'computer off': 'off', 'no sign': 'mine', building: 'running', fixing: 'running', 'in review': 'running', working: 'running', conflicts: 'failed', 'changes requested': 'mine', 'checks failed': 'failed', 'checks running': 'off', [GREEN]: 'off', 'ready to merge': 'idle', approved: 'idle', merged: 'idle', ready: 'idle'};
 const RUN = {passed: 'idle', failed: 'failed', running: 'running', waiting: 'off'};
 // prLine is a pull request of a piece of work: a mark for each check, and the
-// name of the one that failed or else runs. An older app does not give those.
-function prLine(p) {
-  const runs = ENDED(p) ? [] : p.runs || [], it = runs.find(c => c.state === 'failed') || runs.find(c => c.state === 'running'), more = Math.max(0, runs.length - 5) + (p.more || 0);
-  return el('div', {class: 'runs', 'data-k': `pr/${p.repo}/${p.number}`, title: `${p.repo} #${p.number}: ${p.title}`}, ...runs.length ? [el('span', {}, '#' + p.number), ...runs.slice(0, 5).map(c => sign(RUN[c.state] || '', honest(`${c.name} ${c.state}`).map(x => x.textContent ?? x).join(''))), more ? el('span', {}, '+' + more) : '', el('span', {}, ...it ? honest(it.name) : [])] : [prRow(p)]);
+// name of the one that failed or else runs. An older app does not give those. What
+// the word of the piece does not say of a merge that waits stands there instead.
+function prLine(p, word) {
+  const runs = ENDED(p) ? [] : p.runs || [], it = runs.find(c => c.state === 'failed') || runs.find(c => c.state === 'running'), more = Math.max(0, runs.length - 5) + (p.more || 0), waits = landSays(p);
+  return withStop(p, el('div', {class: 'runs', 'data-k': `pr/${p.repo}/${p.number}`, title: `${p.repo} #${p.number}: ${p.title}`}, ...runs.length ? [el('span', {}, '#' + p.number), ...runs.slice(0, 5).map(c => sign(RUN[c.state] || '', honest(`${c.name} ${c.state}`).map(x => x.textContent ?? x).join(''))), more ? el('span', {}, '+' + more) : '', el('span', waits && waits !== word ? {class: 'whole'} : {}, ...waits && waits !== word ? [waits] : it ? honest(it.name) : [])] : [prRow(p)]));
 }
 function pieceRow(p, lead) {
   const to = p.who[0].s, list = p.who.find(w => w.s.role === 'manager' && w.s.tasks?.length)?.s.tasks, WAY = {done: 'done', now: 'now', unknown: 'not known', none: 'none'}, BOX = {unknown: ' ?', none: ' none'}, by = 'The coordinator said this';
@@ -879,7 +894,7 @@ function pieceRow(p, lead) {
     el('button', {class: 'row', 'data-k': 'open/' + to.id, title: p.title, 'aria-current': String(isIn(to.id)), onclick: () => go('s/' + to.id)}, el('b', {}, p.title), el('span', {class: 'st ' + (MARK[p.word] || '')}, p.word), list ? el('small', {}, `Tasks ${list.filter(t => t.state === 'done').length}/${list.length}`) : ''),
     el('div', {class: 'track', 'data-k': 'track', role: 'img', 'aria-label': p.track.map(t => t.name + (t.is ? ' ' + WAY[t.is] : '') + (t.said ? ', as the coordinator said' : '')).join('; ')},
       ...p.track.map(t => el('span', {class: [t.is === 'now' ? 'at ' + p.group : t.is === 'done' ? 'done' : '', t.said && 'said'].filter(Boolean).join(' '), ...(t.said && {title: by})}, t.name + (BOX[t.is] || '')))),
-    ...p.prs.slice(0, 3).map(prLine), p.prs.length > 3 ? el('div', {class: 'runs', 'data-k': 'more-prs'}, el('span', {}, `and ${many(p.prs.length - 3, 'more pull request')}`)) : '',
+    ...p.prs.slice(0, 3).map(x => prLine(x, p.word)), p.prs.length > 3 ? el('div', {class: 'runs', 'data-k': 'more-prs'}, el('span', {}, `and ${many(p.prs.length - 3, 'more pull request')}`)) : '',
     ...p.who.map(w => jobRow(w.s, lead, p)));
 }
 function pieceList(lead) {
@@ -1553,6 +1568,8 @@ function showNow() {
   else if (s.state === 'running' && s.now) {
     kind = 'busy'; head = 'Working'; [text, from] = nowOf(s); time = lasted(Date.now() - s.now.since);
     if (text === 'Thinks' && ses.text) text = 'Writes an answer';
+  } else if (!waits.length && s.state === 'idle' && s.landings?.length) {
+    kind = 'waits'; head = 'Waits to merge'; text = s.landings.map(x => '#' + x.number).join(', ') + (c.online ? `, once ${s.landings.length > 1 ? 'their' : 'its'} checks are green` : `, when ${c.name} is back`); time = '';
   } else if (waits.length) {
     // A question goes first. Of one session the bar says what that does, of more which they are.
     const [one, ...more] = waits, asks = waits.find(x => x.state === 'asking');
@@ -1819,7 +1836,7 @@ function drawHead() {
       s.state === 'running' || s.state === 'asking' || s.compacting ? el('button', {class: 'i', 'aria-label': 'Stop', title: 'Stop', onclick: e => attempt(() => call('POST', `/api/sessions/${s.id}/stop`), e.currentTarget)}, '■') : null,
       el('button', {class: 'i', 'aria-label': 'Diagnostics, archive or delete', title: 'Diagnostics, archive or delete', 'aria-haspopup': 'dialog', onclick: () => putAway(s.id)}, '⋯')),
     leadTabs(s), el('div', {class: 'seg'}, el('span', c.online ? {} : {class: 'off'}, (c.online ? '● ' : '○ ') + c.name), el('span', {}, base(s.folder)), el('span', {}, chosen(s) || 'no model'), memory(c)[s.id] ? el('span', {title: 'Memory in use, with all that the agent started'}, gb(memory(c)[s.id])) : null),
-    whereabouts(s), el('div', {class: 'prs'}, ...prs(s).map(prLink)), tasks(s), deskBar(s)]);
+    whereabouts(s), el('div', {class: 'prs'}, ...prs(s).sort((a, b) => !!landSays(b) - !!landSays(a)).map(p => withStop(p, prLink(p))), ...aloneIn(s).map(p => withStop(p, el('span', {class: 'pr'}, el('span', {}, `${p.repo} #${p.number} ${landSays(p)}`))))), tasks(s), deskBar(s)]);
   drawDesk(); showNow(); fill(); // what waits on the desktop is known only now
 }
 // tasks shows the list that a manager keeps.

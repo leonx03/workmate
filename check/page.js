@@ -213,10 +213,11 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   const order = await p.locator('#in > .row').allInnerTexts(), nth = title => order.findIndex(t => t.includes(title));
   must(nth('echo one') < nth('echo two') && nth('echo two') < nth('hello from seat 2'), 'what waits for a human stands first');
   const wrong = await p.evaluate(() => {
-    const was = state, {id: on, folders: [folder]} = state.computers.find(c => c.online), pr = (state, checks) => ({state, checks, number: 1}), there = {folder: '/not/linked/any/more'}, away = {...there, computer: 'away'};
+    const was = state, {id: on, folders: [folder]} = state.computers.find(c => c.online), pr = (state, checks) => ({state, checks, number: 1, repo: 'a/b'}), there = {folder: '/not/linked/any/more'}, away = {...there, computer: 'away'};
     state = {...was, computers: [...was.computers, {id: 'away', name: 'away', online: false, folders: [], linked: [folder]}]};
     try { return [
       ['human', {state: 'asking'}], ['human', {state: 'failed'}], ['human', {prs: [pr('review', 'passed')]}], ['human', {prs: [pr('approved', 'failed')]}],
+      ['ci', {prs: [pr('review', 'passed')], landings: [{repo: 'a/b', number: 1}]}], ['human', {prs: [pr('changes', 'passed')], landings: [{repo: 'a/b', number: 1}]}], ['ci', {role: 'coordinator', landings: [{repo: 'a/b', number: 1}]}],
       ['human', {prs: [pr('changes', 'running')]}], ['ci', {prs: [pr('draft', 'running')]}], ['ci', {prs: [pr('merged'), pr('review', 'running')]}],
       ['agent', {state: 'running', queued: true}], ['agent', {state: 'running', computer: 'off'}], ['busy', {state: 'running'}],
       ['inactive', {}], ['inactive', {prs: [pr('merged'), pr('closed')]}],
@@ -261,6 +262,15 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
       is('7', [atWork, s('a', pr('changes', {checks: 'failed'}))], 'A (a) changes requested, you: build? review! PR checks merge');
       one('8', pr('approved', {checks: 'failed'}), 'checks failed, you: build? review+ PR+ checks! merge');
       is('8, the coordinator is at work', [atWork, s('a', pr('review', {checks: 'failed'}))], 'A (a) checks failed, go: build? review? PR+ checks! merge');
+      const lands = {landings: [{repo: 'Example/Shop', number: 1, state: 'waiting'}]}, green = 'merges when green, go: build? review? PR+ checks! merge';
+      is('8b', [{lead: lands}, s('a', pr('review', {checks: 'running'}))], 'A (a) ' + green);
+      is('8b, after its checks passed', [{lead: lands}, s('a', pr('review', {checks: 'passed', merge: 'ready'}))], 'A (a) ' + green);
+      is('8b, its computer is off', [{lead: {...lands, computer: 'off'}}, s('a', pr('review', {checks: 'running'}))], 'A (a) ' + green);
+      is('8b, a manager asked for it', [s('m', {role: 'manager', ...lands}), s('x', {...pr('review', {checks: 'running'}), ...led})], 'M (m) ' + green);
+      is('8b, but its checks failed', [{lead: lands}, s('a', pr('review', {checks: 'failed'}))], 'A (a) checks failed, you: build? review? PR+ checks! merge');
+      is('8b, but somebody works on it', [{lead: lands}, s('a', {...run, ...pr('review', {checks: 'running'})})], 'A (a) working, go: build? review? PR+ checks! merge');
+      is('8b, but it is merged', [{lead: lands}, s('a', pr('merged'))], 'A (a) merged, done: build? review? PR+ checks? merge+');
+      is('8b, of another repository', [{lead: {landings: [{repo: 'example/other', number: 1, state: 'waiting'}]}}, s('a', pr('review', {checks: 'running'}))], 'A (a) checks running, go: build? review? PR+ checks! merge');
       one('9', pr('draft', {checks: 'running'}), 'checks running, go: build? review? PR+ checks! merge');
       one('10', {...pr('review', {checks: 'passed', merge: 'ready'}), ...said('fixing')}, 'ready to merge, you: build+* review- PR+ checks+ merge!');
       is('10, after a review', [s('a', {...pr('review', {checks: 'passed', merge: 'ready'}), ...said('review', ['r', 'review'])}), s('r')], 'A (a,r) ready to merge, you: build+* review+* PR+ checks+ merge!');
