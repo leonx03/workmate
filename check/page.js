@@ -370,7 +370,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await shot(w, 'window-folded');
   await w.getByRole('button', {name: 'Unfold the folders'}).click();
   await w.goto(windowURL + '/#s/' + id);
-  await w.getByText('You said: still there?', {exact: true}).waitFor();
+  await w.locator('#log .u').last().waitFor(); // the first messages are further back than one page
   w.on('dialog', d => d.accept()); // from an own model to an outside one
   await choose(w, 'Claude', /^Opus/, 'low', 'Automatic');
   await w.getByRole('textbox', {name: 'Message'}).fill('and now with this');
