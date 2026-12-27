@@ -829,6 +829,8 @@ const upTo = x => [...busy, ['text', {text: SPENT}], ['done', {text: SPENT}], ['
 const wentOn = (by, account) => ['user', {by, account, cut: 'limit', text: 'This comes from Workmate, not from the user. Your turn was cut off, because your account reached its usage limit. Go on where you were.'}];
 const further = [['text', {text: 'I look at the files first, and then run the tests.'}], ...tool('z1', 'Bash', 'npm test')];
 const bareLimit = ids => d => { apart(ids)(d); Object.assign(d.state.sessions[2], {apart: true, place: 'direct', folder: bareAt('s3', 'c1')}) };
+const onAuto = d => { d.state.sessions[2].auto = true }, asksFirst = d => { d.state.computers[0].rights.find(f => f.path === shop).who.a2 = rule('yes', 'yes', 'ask', 'ask', 'ask') };
+const wholeBar = async p => { if (await p.locator('.now span').evaluate(e => e.scrollWidth > e.clientWidth)) throw new Error('the words in the bar are cut off') };
 const inCard = '#log .wait', keysOf = p => p.locator(inCard + ' button').allInnerTexts();
 // waitsSo compares all that a person sees of a wait: the words in the card, its buttons and the bar.
 const waitsSo = (words, buttons, now) => async p => {
@@ -1625,9 +1627,18 @@ const states = {
     if (await p.locator(inCard).count() !== 1) throw new Error('there is more than one card');
     await waitsSo(['“personal” reached its 5-hour limit', 'reached a limit again before it did anything', 'does not go on by itself any more'], ['Go on now', 'Go on with “agents”', 'Stop waiting'], 'Limit reached | Go on now, or write what to do')(p);
   }},
-  'limit-barred': {at: 's/s3', both: true, data: limited(noTime('barred'), true, change('a1', {signedIn: false}), change('a2', {signedIn: false})), talk: upTo(noTime('barred')), act: async p => {
-    await waitsSo(['No account may do this work here now', 'This goes on by itself once one may again.'], ['Go on now', 'Stop waiting'], 'Limit reached | No account may do this work now')(p);
+  'limit-barred': {at: 's/s3', both: true, data: limited(noTime('barred'), true, onAuto, change('a1', {signedIn: false}), change('a2', {signedIn: false})), talk: upTo(noTime('barred')), act: async p => {
+    await waitsSo(['No account may do this work here now. One', 'This goes on by itself once “personal” may again, or another one without asking, and has room. Sign one in, let one work here without asking, or write with another model.'], ['Go on now', 'Stop waiting'], 'Limit reached | No account may do this work now')(p);
   }},
+  // The server only passes over the others. A person can still choose them, so the words may not say that none may.
+  'limit-barred-set': {at: 's/s3', both: true, data: limited(noTime('barred'), true, change('a1', {signedIn: false})), talk: upTo(noTime('barred')), act: async p => {
+    await waitsSo(['“personal” may not do this work here now. It', 'This goes on by itself once it may again and has room. Or choose another account below.'], ['Go on now', 'Go on with “agents”', 'Stop waiting'], 'Limit reached | Its account may not work here now')(p); await wholeBar(p);
+  }},
+  'limit-barred-asks': {at: 's/s3', both: true, data: limited(noTime('barred'), true, onAuto, asksFirst, change('a1', {signedIn: false})), talk: upTo(noTime('barred')), act: async p => {
+    await waitsSo(['No account may do this work here now without asking.', 'once “personal” may again, or another one without asking, and has room. Or choose an account below.'], ['Go on now', 'Go on with “agents”', 'Stop waiting'], 'Limit reached | None may work here without asking')(p); await wholeBar(p);
+  }},
+  'limit-barred-full': {at: 's/s3', data: limited(noTime('barred'), true, onAuto, asksFirst, change('a1', {signedIn: false}), spent('a2', 100)), talk: upTo(noTime('barred')), act: waitsSo(['now without asking.', 'Sign one in, let one work here without asking, or write with another model.'], ['Go on now', 'Stop waiting'], 'Limit reached | None may work here without asking')},
+  'limit-barred-off': {at: 's/s3', data: limited(noTime('barred'), true, change('a1', {signedIn: false}), d => { d.state.computers[0].online = false }), talk: upTo(noTime('barred')), act: waitsSo(['and has room. You can let it go on when desktop is back.'], ['Stop waiting'], 'Limit reached | Can go on when desktop is back')},
   'limit-held': {at: 's/s3', both: true, data: limited(atLimit({held: true})), talk: [...busy, ['stopped', {cut: 'update', text: 'Workmate is being updated'}], ['limited', {limited: atLimit({held: true})}]], act: async p => {
     await waitsSo(['“personal” has used up its 5-hour limit', 'It was to go on after an update or a restart, and now waits for room. This goes on by itself at 14:20.'], ['Go on now', 'Go on with “agents”', 'Stop waiting'], 'Waits for its limit | Goes on by itself at 14:20')(p);
   }},
@@ -1718,7 +1729,7 @@ const states = {
   'limit-bare': {at: 's/s3', both: true, data: limited(atLimit(), false, bareLimit(['a1', 'a2'])), talk: upTo(atLimit()), act: async p => { await waitsSo(['This goes on by itself at 14:20, where it was.'], ['Go on now', 'Go on with “agents”', 'Stop waiting'], 'Waits for its limit | Goes on by itself at 14:20')(p); await groupOf(p, 's3', 'agent') }},
   'limit-bare-one': {at: 's/s3', data: limited(atLimit(), false, bareLimit(['a1'])), talk: upTo(atLimit()), act: waitsSo([], ['Go on now', 'Stop waiting'])},
   'limit-bare-around': {at: 's/s3', data: limited(atLimit(), false, bareLimit(['a1']), homeAll('yes')), talk: upTo(atLimit()), act: waitsSo([], ['Go on now', 'Stop waiting'])},
-  'limit-bare-barred': {at: 's/s3', both: true, data: limited(noTime('barred'), true, bareLimit([])), talk: upTo(noTime('barred')), act: waitsSo(['No account may do this work here now', 'This goes on by itself once one may again.'], ['Go on now', 'Stop waiting'], 'Limit reached | No account may do this work now')},
+  'limit-bare-barred': {at: 's/s3', both: true, data: limited(noTime('barred'), true, bareLimit([])), talk: upTo(noTime('barred')), act: waitsSo(['“personal” may not do this work here now.', 'This goes on by itself once it may again and has room. Sign it in, let it work here, or write with another model.'], ['Go on now', 'Stop waiting'], 'Limit reached | Its account may not work here now')},
   // News of the same wait changes the card in its place, and keeps the focus.
   'limit-news': {at: 's/s3', data: limited(noTime('unknown')), talk: upTo(noTime('unknown')), act: async p => {
     await p.locator(inCard).getByRole('button', {name: 'Stop waiting'}).focus();

@@ -352,7 +352,7 @@ const limitWord = s => s.limit.why ? 'limit reached' : !computer(s.computer).onl
 // limitSays is in one line what becomes of it.
 function limitSays(s) {
   const c = computer(s.computer), {why, goes} = s.limit;
-  if (why) return {unknown: 'Not known until when', open: 'Something may have been open', again: 'It reached a limit twice in a row', barred: 'No account may do this work now'}[why] || 'It needs you to go on';
+  if (why) return {unknown: 'Not known until when', open: 'Something may have been open', again: 'It reached a limit twice in a row', barred: !s.auto ? 'Its account may not work here now' : mayWith(s).length ? 'None may work here without asking' : 'No account may do this work now'}[why] || 'It needs you to go on';
   return c.online ? 'Goes on by itself ' + atTime(goes) : goes > Date.now() ? `${today(goes) ? 'At' : 'On'} ${dayTime(goes)}, if ${c.name} is back` : `Goes on when ${c.name} is back`;
 }
 const WORD = {idle: 'ready', running: 'working', asking: 'asks you', failed: 'stopped'};
@@ -1604,7 +1604,7 @@ function waitCard(e) {
     const over = !at && !cut && endOf(mine, w), others = at && c.online ? goWith(s) : [];
     if (!at && !cut) w.busy = false, w.wrong = '';
     d.className = at || cut ? 'wait by' : 'halt past by dim sm' + (over?.cut === 'limit' ? ' raw' : '');
-    const text = at ? limitText(at, c) : cut ? [w.x.why === 'open' ? openSays('Go on') : 'This does not go on by itself any more.', c.online ? '' : 'It can go on when that computer is back.'].filter(Boolean).join(' ') : '';
+    const text = at ? limitText(at, c, s, others) : cut ? [w.x.why === 'open' ? openSays('Go on') : 'This does not go on by itself any more.', c.online ? '' : 'It can go on when that computer is back.'].filter(Boolean).join(' ') : '';
     const now = JSON.stringify([!!at, cut, text, others.map(a => [a.id, a.name]), c.online, over?.seq, limitOf(at || w.x, c)]);
     if (w.now !== now) {
       const held = ops.contains(document.activeElement) && document.activeElement.dataset.k;
@@ -1624,24 +1624,38 @@ function limitOf(x, c) {
   return `${a ? `“${a.name}”` : 'Its account'} ${!x.held ? 'reached' : /^its/.test(what) ? 'has used up' : 'has reached'} ${what}${x.only && !family ? ' for ' + model : ''}`;
 }
 const openSays = key => `A command or a change may have been open, so this does not go on by itself. ${key} lets the agent look first how far that got.`;
-function limitText(x, c) {
+function limitText(x, c, s, others) {
   const again = x.until > Date.now() ? `The limit starts again ${atTime(x.until)}.` : '', soon = x.goes > Date.now();
   return [x.held && 'It was to go on after an update or a restart, and now waits for room.', ...{
     unknown: ['It is not known until when, so this does not go on by itself yet. It does once a look at the usage shows that there is room.'],
     open: [openSays('Go on now'), again],
     again: ['It had just gone on by itself, and reached a limit again before it did anything. So it does not go on by itself any more.', again],
-    barred: ['No account may do this work here now. One can be signed out, may not work here any more, or does not have this model. This goes on by itself once one may again.'],
+    barred: barredSays(s, c, others),
   }[x.why] || (x.why ? ['This does not go on by itself.', again] : [`This goes on by itself ${c.online ? atTime(x.goes) + (x.held ? '' : ', where it was') : soon ? `${atTime(x.goes)}, or later, when ${c.name} is back` : `when ${c.name} is back`}.`]),
   x.why && !c.online && `You can let it go on when ${c.name} is back.`].filter(Boolean).join(' ');
 }
-// goWith lists the other accounts that a person can choose for it: of the same kind, that may
-// do this work there, also after a question, and have room. The server looks again.
+// barredSays is for work that no account may do by itself. That is only the one that is set, or
+// on Automatic also another one, if it does not ask first. A person can still choose the others.
+function barredSays(s, c, others) {
+  const a = accountOf(s), own = a ? `“${a.name}”` : 'its account', below = others.length > 0;
+  return s.auto ? [`No account may do this work here now${mayWith(s).length ? ' without asking' : ''}. One can be signed out, may not work here any more, or does not have this model. This goes on by itself once ${own} may again, or another one without asking, and has room.`,
+    below ? 'Or choose an account below.' : c.online && 'Sign one in, let one work here without asking, or write with another model.']
+    : [`${own.replace('its', 'Its')} may not do this work here now. It can be signed out, may not work here any more, or does not have this model. This goes on by itself once it may again and has room.`,
+      below ? 'Or choose another account below.' : c.online && 'Sign it in, let it work here, or write with another model.'];
+}
+// mayWith lists the other accounts that may do the work of a session that waits, also after a
+// question: of the same kind, signed in and with its model.
+function mayWith(s) {
+  const c = computer(s.computer), f = rightsOf(c, s.folder), kind = s.limit.kind || accountOf(s)?.kind;
+  return (s.apart ? bareFor(c).accounts : accounts(c)).filter(a => { const m = a.models?.find(m => m.id === s.model); return m && a.kind === kind && kind !== 'own' && a.id !== s.account && a.signedIn && (s.place !== 'sandbox' || a.sandbox) && (!c.rights || (f ? useOf(f, a.id, realOf(m)) !== 'no' : s.apart)) });
+}
+// goWith lists those of them that have room, for a person to choose. The server looks again.
 function goWith(s) {
-  const c = computer(s.computer), f = rightsOf(c, s.folder), kind = s.limit.kind || accountOf(s)?.kind, soon = Date.now() - 12e4; // it goes two minutes after a limit
+  const soon = Date.now() - 12e4; // it goes two minutes after a limit
   const counts = name => !/^seven_day_/.test(name || '') || s.model.includes(name.slice(10));
   const room = a => !(a.limits || []).some(l => l.used >= 100 && counts(l.name) && !(new Date(l.resets) <= soon))
     && !state.sessions.some(x => x.computer === s.computer && x.limit?.account === a.id && x.limit.until > soon && (x.limit.only ? x.limit.model === s.model : counts(x.limit.name)));
-  return (s.apart ? bareFor(c).accounts : accounts(c)).filter(a => { const m = a.models?.find(m => m.id === s.model); return m && a.kind === kind && kind !== 'own' && a.id !== s.account && a.signedIn && (s.place !== 'sandbox' || a.sandbox) && (!c.rights || (f ? useOf(f, a.id, realOf(m)) !== 'no' : s.apart)) && room(a) });
+  return mayWith(s).filter(room);
 }
 // endOf gives the step that ended a wait: a message, or that a person stopped it.
 const endOf = (of, w) => { const e = of.next.filter(e => e.seq > w.seq).sort((a, b) => a.seq - b.seq)[0]; return e && ![...of.waits.values()].some(x => x.seq > w.seq && x.seq < e.seq) ? e : null };
