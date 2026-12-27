@@ -532,7 +532,7 @@ func (h *Host) start(j Job) (*run, error) {
 		return nil, fmt.Errorf("the agent did not start: %w", err)
 	}
 	r.group.started()
-	r.stdin = stdin
+	r.stdin = &feed{to: stdin}
 	go r.read(stdout)
 	return r, nil
 }
