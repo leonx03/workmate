@@ -53,6 +53,7 @@ type session struct {
 	said    []string         // the names of the last messages
 	asked   int64            // place of the last message
 	heard   map[string]int64 // which message the last report was about, by the session that it came from
+	parts   parts            // which steps are of a subagent
 }
 
 // Store is a folder of sessions.
@@ -217,6 +218,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	if ev.Src != "" && ev.N > s.seen[ev.Src] {
 		s.seen[ev.Src] = ev.N
 	}
+	s.parted(ev)
 	switch ev.Kind {
 	case wire.Created:
 		s.sum.Title, s.sum.Computer, s.sum.Folder, s.sum.Place = ev.Text, ev.Computer, ev.Folder, ev.Place
@@ -673,10 +675,9 @@ func (s *Store) Events(id string, after, before int64, limit int) ([]wire.Event,
 	if ses.gone {
 		return nil, ErrUnknown
 	}
-	n := int64(len(ses.starts))
-	from, to := max(after, 0), n
+	from, to := max(after, 0), int64(len(ses.starts))
 	if before > 0 {
-		to = min(before-1, n)
+		to = min(before-1, to)
 	}
 	if to-from > int64(limit) {
 		if after > 0 {
@@ -688,20 +689,24 @@ func (s *Store) Events(id string, after, before int64, limit int) ([]wire.Event,
 	if from >= to {
 		return []wire.Event{}, nil
 	}
-	end := ses.size
-	if to < n {
-		end = ses.starts[to]
-	}
 	f, err := os.Open(ses.path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	buf := make([]byte, end-ses.starts[from])
-	if _, err := f.ReadAt(buf, ses.starts[from]); err != nil {
+	return ses.read(f, make([]wire.Event, 0, to-from), from, to)
+}
+
+// read adds the steps after from, up to and with to.
+func (s *session) read(f *os.File, out []wire.Event, from, to int64) ([]wire.Event, error) {
+	end := s.size
+	if to < int64(len(s.starts)) {
+		end = s.starts[to]
+	}
+	buf := make([]byte, end-s.starts[from])
+	if _, err := f.ReadAt(buf, s.starts[from]); err != nil {
 		return nil, err
 	}
-	out := make([]wire.Event, 0, to-from)
 	for i, line := range bytes.SplitAfter(buf, []byte{'\n'}) {
 		if len(line) == 0 {
 			break
@@ -711,6 +716,117 @@ func (s *Store) Events(id string, after, before int64, limit int) ([]wire.Event,
 		out = append(out, ev)
 	}
 	return out, nil
+}
+
+// parts says by their numbers which steps are of a subagent, the oldest first.
+type parts struct {
+	inner []int64            // of any subagent
+	of    map[string][]int64 // of each: the step that began it, what it did, and its end
+	open  []string           // those that did not end
+}
+
+// parted comes before all else in apply, because an answer closes its question there.
+func (s *session) parted(ev wire.Event) {
+	p, of := &s.parts, ev.Parent
+	switch {
+	case ev.Kind == wire.Answer:
+		of = s.asks[ev.ID].Parent
+	case ev.Kind == wire.Done || ev.Kind == wire.Stopped:
+		for _, id := range p.open {
+			p.of[id] = append(p.of[id], ev.Seq)
+		}
+		p.open = nil
+		return
+	}
+	if of != "" {
+		p.inner = append(p.inner, ev.Seq)
+	} else if _, known := p.of[ev.ID]; ev.Kind == wire.Tool && ev.Tool == wire.Subagent {
+		if of = ev.ID; !slices.Contains(p.open, of) {
+			p.open = append(p.open, of)
+		}
+	} else if ev.Kind == wire.Result && known {
+		of = ev.ID
+		p.open = slices.DeleteFunc(p.open, func(id string) bool { return id == of })
+	} else {
+		return
+	}
+	if p.of == nil {
+		p.of = map[string][]int64{}
+	}
+	p.of[of] = append(p.of[of], ev.Seq)
+}
+
+// Part returns the last steps before a number, at most limit, of one subagent or
+// without one of the session itself. A question of a subagent that is still open
+// is with both, because a person answers it in the session. The step that began a
+// subagent always comes with its newest ones. Since first all were looked at, and
+// last is the newest step of the whole session.
+func (s *Store) Part(id, of string, before int64, limit int) (evs []wire.Event, first, last int64, err error) {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if ses.gone {
+		return nil, 0, 0, ErrUnknown
+	}
+	last = int64(len(ses.starts))
+	to := last
+	if before > 0 {
+		to = min(before-1, last)
+	}
+	var want []int64 // the newest first
+	first = 1
+	if of != "" {
+		all := ses.parts.of[of]
+		n, _ := slices.BinarySearch(all, to+1)
+		from := max(n-limit, 0)
+		if want = slices.Clone(all[from:n]); from > 0 {
+			first = all[from]
+			if before <= 0 {
+				want = slices.Insert(want, 0, all[0])
+			}
+		}
+		slices.Reverse(want)
+	} else {
+		asked := map[int64]bool{}
+		for _, ask := range ses.asks {
+			asked[ask.Seq] = true
+		}
+		inner := ses.parts.inner
+		n, _ := slices.BinarySearch(inner, to+1)
+		for seq := to; seq > 0; seq-- {
+			if n > 0 && inner[n-1] == seq {
+				if n--; !asked[seq] {
+					continue
+				}
+			}
+			if want = append(want, seq); len(want) == limit {
+				first = seq
+				break
+			}
+		}
+	}
+	if evs = make([]wire.Event, 0, len(want)); len(want) == 0 {
+		return evs, first, last, nil
+	}
+	f, err := os.Open(ses.path)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	defer f.Close()
+	// What stands together is read together.
+	for i := len(want) - 1; i >= 0; i-- {
+		from := want[i] - 1
+		for i > 0 && want[i-1] == want[i]+1 {
+			i--
+		}
+		if evs, err = ses.read(f, evs, from, want[i]); err != nil {
+			return nil, 0, 0, err
+		}
+	}
+	return evs, first, last, nil
 }
 
 // Walk reads a whole session, one event at a time, so that a long one does not
