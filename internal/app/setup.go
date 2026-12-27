@@ -368,10 +368,14 @@ func (a *App) mayLeave(now []wire.Folder) error {
 	folders := map[string]string{}
 	a.works.mu.Lock()
 	for id, w := range a.works.all {
-		folders[id] = w.Folder
+		if !w.Apart { // it has no linked folder to lose
+			folders[id] = w.Folder
+		}
 	}
 	for _, h := range a.works.halts {
-		folders[h.session] = h.folder
+		if !h.apart {
+			folders[h.session] = h.folder
+		}
 	}
 	a.works.mu.Unlock()
 	leave := []string{}
@@ -470,10 +474,14 @@ func (a *App) enforce(old, now []wire.Folder) {
 		if w.Folder == "" {
 			continue
 		}
+		old, now, news := a.withOwn(old, w), a.withOwn(now, w), "the linked folders inside this one changed; your next message goes on with that"
+		if w.Apart {
+			news = "the folders that are closed to this account changed; your next message goes on with that"
+		}
 		if err := may(now, w); err != nil {
 			a.opt.Agent.Renew(id, err.Error())
-		} else if w.Place == wire.Direct && !slices.Equal(a.hidden(old, w.Folder, w.Account, w.Real), a.hidden(now, w.Folder, w.Account, w.Real)) {
-			a.opt.Agent.Renew(id, "the linked folders inside this one changed; your next message goes on with that")
+		} else if w.Place == wire.Direct && !slices.Equal(a.hiddenFrom(old, w), a.hiddenFrom(now, w)) {
+			a.opt.Agent.Renew(id, news)
 		} else if w.Place == wire.Direct && stays(old, w) != stays(now, w) {
 			a.opt.Agent.Renew(id, "whether this folder works with GitHub changed; your next message goes on with that")
 		}
@@ -558,7 +566,7 @@ func (a *App) narrow(c wire.Cut) {
 // is fine.
 func (a *App) decide(session string, act agent.Action) string {
 	w := a.works.get(session)
-	list := a.Config().Folders
+	list := a.rules(w)
 	if may(list, w) != nil || a.outbox.broken() { // what cannot be written down does not happen
 		return wire.No
 	}
@@ -760,8 +768,11 @@ var tools = []agent.Tool{
 
 func (a *App) call(session, tool string, input json.RawMessage) agent.Reply {
 	w := a.works.get(session)
-	if err := may(a.Config().Folders, w); err != nil {
+	if err := may(a.rules(w), w); err != nil {
 		return agent.Reply{Text: err.Error()}
+	}
+	if w.Apart && !slices.Contains(apartTools, tool) {
+		return agent.Reply{Text: noTool(tool)}
 	}
 	switch tool {
 	case "show_setup":
@@ -814,6 +825,9 @@ func (a *App) showSetup(w work) string {
 		You      string   `json:"yourAccount"`
 	}{You: a.accountName(w.Account)}
 	here := rights.Around(cfg.Folders, w.Folder)
+	if w.Apart {
+		here = nil
+	}
 	for i, f := range cfg.Folders {
 		if !rights.Ever(&f, w.Account) {
 			continue
@@ -831,6 +845,9 @@ func (a *App) showSetup(w work) string {
 		out.Accounts = append(out.Accounts, x.Name)
 	}
 	b, _ := json.MarshalIndent(out, "", " ")
+	if w.Apart {
+		return "This session has no linked folder. It works directly on the computer, in a folder of its own, and these are the linked ones:\n" + string(b)
+	}
 	return string(b)
 }
 

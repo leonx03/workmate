@@ -39,6 +39,9 @@ func (a *App) workable(path string) error {
 	if real != path {
 		return errors.New("this folder is a link to another one; start in that one")
 	}
+	if err := a.ofAnother(path, f.Path); err != nil {
+		return err
+	}
 	rel, err := filepath.Rel(f.Path, path)
 	if err != nil || !filepath.IsLocal(rel) {
 		return errors.New("this folder is not in one that Workmate may work in")

@@ -25,11 +25,17 @@ import (
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-// notes asks the server what the user wants agents in a folder to know.
-func (a *App) notes(ctx context.Context, folder string) ([]wire.Note, error) {
+// notes asks the server what the user wants agents in a folder to know. For a
+// session without a linked folder that is what counts in every folder: its own one
+// goes by its last name alone, which no linked folder and no note has.
+func (a *App) notes(ctx context.Context, folder string, apart bool) ([]wire.Note, error) {
+	linked := a.Config().Folders
+	if apart {
+		linked = nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, silence)
 	defer cancel()
-	r, err := a.request(ctx, http.MethodGet, "/api/app/notes?folder="+url.QueryEscape(rights.Name(a.Config().Folders, folder)), nil)
+	r, err := a.request(ctx, http.MethodGet, "/api/app/notes?folder="+url.QueryEscape(rights.Name(linked, folder)), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -51,7 +57,7 @@ func (a *App) notes(ctx context.Context, folder string) ([]wire.Note, error) {
 // withNotes gives a job the notes that count for it, and returns the message
 // with what belongs in there. Afterwards told remembers what the agent knows.
 func (a *App) withNotes(ctx context.Context, c wire.Command, job *agent.Job) (text string, told func(), err error) {
-	all, err := a.notes(ctx, c.Folder)
+	all, err := a.notes(ctx, c.Folder, c.Apart)
 	if err != nil {
 		return "", nil, errors.New("the server did not give your instructions, so nothing started; send this again. " + err.Error())
 	}
@@ -198,7 +204,7 @@ func (a *App) kindOf(account string) string {
 func (a *App) readNote(session string, w work, input json.RawMessage) (string, bool) {
 	var q struct{ Kind, Name string }
 	json.Unmarshal(input, &q)
-	list, err := a.notes(context.Background(), w.Folder)
+	list, err := a.notes(context.Background(), w.Folder, w.Apart)
 	if err != nil {
 		return err.Error(), false
 	}
@@ -245,7 +251,7 @@ func (a *App) proposeNote(session string, w work, input json.RawMessage) (string
 	if !slices.Contains(notes.Around(here), n.Folder) {
 		return "a session only proposes notes for its own folder, the folders around it, or every folder", false
 	}
-	list, err := a.notes(context.Background(), w.Folder)
+	list, err := a.notes(context.Background(), w.Folder, w.Apart)
 	if err != nil {
 		return err.Error(), false
 	}

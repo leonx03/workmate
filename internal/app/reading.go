@@ -143,14 +143,14 @@ func (a *App) untold(w work, real string) bool {
 // mayRead says whether a session may read a real path without a question: in
 // the folder where it started and what is below that, and where a person let it.
 func (a *App) mayRead(w work, real string) bool {
-	if shuts(a.closed(), real) || never(a.Config().Folders, real, w.Account, w.Real) {
+	if shuts(a.closed(), real) || never(a.rules(w), real, w.Account, w.Real) {
 		return false
 	}
 	if slices.ContainsFunc(w.Reads, func(p string) bool { return within(p, real) }) {
 		return true
 	}
 	folder, err := filepath.EvalSymlinks(w.Folder)
-	return err == nil && w.Place != wire.Sandbox && within(folder, real) && !shut(a.hidden(a.Config().Folders, w.Folder, w.Account, w.Real), real)
+	return err == nil && w.Place != wire.Sandbox && within(folder, real) && !shut(a.hidden(a.rules(w), w.Folder, w.Account, w.Real), real)
 }
 
 // readsHome reports whether a session in the sandbox may read a real path of the
@@ -159,7 +159,7 @@ func (a *App) mayRead(w work, real string) bool {
 // a folder in it keeps its own rules.
 func (a *App) readsHome(w work, real string) bool {
 	folder, err := filepath.EvalSymlinks(w.Folder)
-	f := rights.Around(a.Config().Folders, real)
+	f := rights.Around(a.rules(w), real)
 	return err == nil && w.Place == wire.Sandbox && within(folder, real) && a.hasAll(w) && f != nil && rights.Level(f, w.Account, w.Real) == wire.Yes
 }
 
@@ -180,7 +180,7 @@ func (a *App) readOutside(session string, w work, input json.RawMessage) (string
 	if shuts(a.closed(), real) {
 		return "this holds sign-ins or keys, and stays closed", false
 	}
-	if never(a.Config().Folders, real, w.Account, w.Real) {
+	if never(a.rules(w), real, w.Account, w.Real) {
 		return "the user decided that this model may never read here", false
 	}
 	folder, err := filepath.EvalSymlinks(w.Folder)
@@ -203,7 +203,7 @@ func (a *App) readOutside(session string, w work, input json.RawMessage) (string
 		switch free = a.freeRead(w.outside(), real, false); {
 		case !still():
 			return changed, false
-		case never(a.Config().Folders, real, w.Account, w.Real):
+		case never(a.rules(w), real, w.Account, w.Real):
 			return "the user decided that this model may never read here", false
 		case free:
 			if err := a.wentOn(session, "read", "read: "+real, ""); err != nil {

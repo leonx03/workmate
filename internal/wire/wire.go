@@ -647,7 +647,8 @@ type Command struct {
 	Only    []string `json:"only,omitempty"`  // of a stop: the messages that it is about, each as in a Got; empty is all that the session does
 	Files   []File   `json:"files,omitempty"` // with a message; the app fetches what is in them
 	Pause   *Pause   `json:"pause,omitempty"`
-	On      bool     `json:"on,omitempty"` // of a message: a turn that was cut off or stopped for an update goes on with it
+	On      bool     `json:"on,omitempty"`    // of a message: a turn that was cut off or stopped for an update goes on with it
+	Apart   bool     `json:"apart,omitempty"` // the session has no linked folder; Folder is then its own one, as Apart says
 }
 
 // Pausing is the kind of Command about an update of Workmate, for which the app

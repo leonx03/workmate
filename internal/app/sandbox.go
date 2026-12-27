@@ -369,8 +369,9 @@ func (a *App) bring(ctx context.Context, session string) error {
 	if b == nil || w.Box == "" {
 		return nil
 	}
-	f := rights.Around(a.Config().Folders, w.Folder)
-	if f == nil || may(a.Config().Folders, w) != nil || rights.Least(rights.Of(f, w.Account).Write, wire.Yes) == wire.No {
+	list := a.rules(w)
+	f := rights.Around(list, w.Folder)
+	if f == nil || may(list, w) != nil || rights.Least(rights.Of(f, w.Account).Write, wire.Yes) == wire.No {
 		return nil
 	}
 	a.boxes.give.Lock()
@@ -427,7 +428,7 @@ func (a *App) mayPush(w work) string {
 	if w.guest() { // the folder that a command pushes from has the say, and where it runs
 		return wire.Yes
 	}
-	list := a.Config().Folders
+	list := a.rules(w)
 	if may(list, w) != nil || rights.Local(list, w.Folder) {
 		return wire.No
 	}
@@ -438,7 +439,7 @@ func (a *App) mayPush(w work) string {
 // whyPushes says why sending work out from a folder asks. That can be a clone,
 // which follows the folder that it is linked to.
 func (a *App) whyPushes(w work, from string) string {
-	list := a.Config().Folders
+	list := a.rules(w)
 	if f := rights.Around(list, from); a.mayPush(w) == wire.Yes && f != nil {
 		return a.whyInto(w, f)
 	}

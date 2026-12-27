@@ -1,12 +1,16 @@
 package app
 
 import (
+	"context"
 	"errors"
+	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -93,3 +97,265 @@ func both(x, y []string) (out []string) {
 	}
 	return out
 }
+
+// ---- What such a session may do ----
+
+var errApart = errors.New("this account may not work on this computer without a linked folder now; a person there chooses that in the Workmate window, under Settings. This session can go on once it may")
+
+// withOwn adds the folder of a session without a linked one to a list of linked
+// folders, with the rights that count for it at this moment, and leaves the list as it
+// is for each other session. So whatever judges a session finds a folder with rules,
+// and never an empty name. The setup, the page and the server never see this one.
+//
+// It works directly on the computer and nowhere else. Who was not chosen gets nothing.
+// All else follows the setting of the computer, and the linked folder around it if
+// there is one: that has rules that count here too, so nobody gets past those.
+func (a *App) withOwn(list []wire.Folder, w work) []wire.Folder {
+	if !w.Apart {
+		return list
+	}
+	cfg := a.Config()
+	up, also := rights.Around(list, w.Folder), []*wire.Folder{}
+	for _, name := range allNames(w.Folder) { // its place can be in another linked folder by another name
+		if g := rights.Around(list, name); g != nil && g != up && !slices.Contains(also, g) {
+			also = append(also, g)
+		}
+	}
+	same := func(f wire.Folder) bool { return rights.Within(w.Folder, f.Path) && rights.Within(f.Path, w.Folder) }
+
+	own := wire.Folder{}
+	if up != nil { // with what holds for single models, and that it stays away from GitHub
+		own = rights.Clone([]wire.Folder{*up})[0]
+	}
+	if up == nil || !same(*up) { // a person can link the folder itself too
+		own.Set = nil
+	}
+	own.Path, own.Root, own.Sandbox, own.Direct = w.Folder, false, false, up == nil || up.Direct
+	own.Repos, own.Always, own.Off = nil, map[string][]string{}, nil
+	if own.Who == nil {
+		own.Who = map[string]wire.Rule{}
+	}
+	if own.Set == nil {
+		own.Set = map[string][]string{}
+	}
+	place := []string{wire.Place, wire.Sandbox, wire.Direct}
+	own.Set[""] = append(slices.DeleteFunc(slices.Clone(own.Set[""]), func(x string) bool { return slices.Contains(place, x) }), wire.Place)
+	if own.Direct {
+		own.Set[""] = append(own.Set[""], wire.Direct)
+	}
+	ids := []string{w.Account}
+	for _, x := range cfg.Accounts {
+		ids = append(ids, x.ID)
+	}
+	chosen := cfg.apart()
+	for _, id := range ids {
+		if !slices.Contains(chosen, id) {
+			own.Who[id] = wire.Rule{Use: wire.No, Write: wire.No, Run: wire.No, Net: wire.No, Push: wire.No, Desk: wire.No}
+			own.Set[id] = []string{wire.Who, wire.Write, wire.Run, wire.Net, wire.Push, wire.Desk, wire.Auto}
+			delete(own.Models, id) // a yes for one model would win
+			delete(own.Known, id)
+		}
+	}
+
+	around := []wire.Folder{own}
+	for _, f := range list {
+		if rights.Within(f.Path, w.Folder) && !same(f) {
+			around = append(around, f)
+		}
+	}
+	s := a.settingOf(cfg)
+	s.Wide = nil // it holds nothing but what the session makes
+	own = *rights.Find(rights.Fill(around, s), w.Folder)
+	for _, g := range also {
+		own.Local = own.Local || g.Local
+		at := *g
+		at.Path, at.Sandbox = own.Path, false
+		if rights.Wider([]wire.Folder{at}, []wire.Folder{own}) {
+			own.Direct = false // so nobody works here
+		}
+	}
+	return append(slices.DeleteFunc(slices.Clone(list), same), own)
+}
+
+// staysHere reports whether something that a session works on stays away from GitHub.
+func (a *App) staysHere(w work) bool { return stays(a.rules(w), w) }
+
+// hiddenFrom lists the linked folders that a session may not read without a question,
+// and that its agent hears of at its start: those in its folder. One without a linked
+// folder can use the rest of the computer too, so it hears of each that is closed to its
+// account, by all names.
+func (a *App) hiddenFrom(list []wire.Folder, w work) []string {
+	out := a.hidden(list, w.Folder, w.Account, w.Real)
+	if !w.Apart {
+		return out
+	}
+	for _, f := range list {
+		if f.Path == w.Folder || rights.Level(&f, w.Account, w.Real) != wire.No {
+			continue
+		}
+		for _, name := range append([]string{f.Path}, allNames(f.Path)...) {
+			if !slices.Contains(out, name) {
+				out = append(out, name)
+			}
+		}
+	}
+	return out
+}
+
+// toldClosed is that, with the closed places. For a session without a linked folder
+// those are all of them, and not only the ones in its folder.
+func (a *App) toldClosed(w work) []string {
+	if w.Apart {
+		return append(a.hiddenFrom(a.rules(w), w), a.closedFrom(w.Folder)...)
+	}
+	return append(a.hiddenFrom(a.rules(w), w), a.closedIn(w.Folder)...)
+}
+
+// ---- Its folder ----
+
+// apartAt is the folder of one such session. The server says it too, but only this
+// one counts.
+func apartAt(session string) (string, error) {
+	in := apartIn()
+	if in == "" {
+		return "", errors.New("this computer does not say where your home folder is, so a session without a folder has no place here")
+	}
+	if !goodID.MatchString(session) || len(session) < 8 {
+		return "", errors.New("this is not the name of a session")
+	}
+	name, _ := ownBranch(session)
+	return filepath.Join(in, name), nil
+}
+
+// startable says why a session may not work where a message says, if it may not.
+func (a *App) startable(c wire.Command) error {
+	if c.Apart {
+		return a.apartable(c)
+	}
+	return a.workable(c.Folder)
+}
+
+// apartable does that for one without a linked folder: a person chose its account, and
+// the folder is exactly the one that Workmate makes for it, and no link.
+func (a *App) apartable(c wire.Command) error {
+	if !slices.Contains(a.Config().apart(), c.Account) {
+		return errApart
+	}
+	if c.Role != "" || c.Branch != "" || c.Place != wire.Direct {
+		return errors.New("a session without a folder works directly on the computer, leads no others and has no branch")
+	}
+	folder, err := apartAt(c.Session)
+	if err != nil {
+		return err
+	}
+	if c.Folder != folder {
+		return errors.New("this is not the folder of this session")
+	}
+	return a.plainOwn(folder)
+}
+
+// plainOwn says so if that folder, or the one around it, is a link or something else,
+// or is closed. That it is not there yet is fine.
+func (a *App) plainOwn(folder string) error {
+	for _, at := range []string{filepath.Dir(folder), folder} {
+		st, err := os.Lstat(at)
+		if errors.Is(err, fs.ErrNotExist) {
+			break
+		} else if err != nil {
+			return err
+		}
+		if real, err := filepath.EvalSymlinks(at); err != nil || real != at || linked(st.Mode()) || !st.IsDir() {
+			return errors.New("the folder for sessions without a linked folder is a link or something else: " + at)
+		}
+	}
+	if shuts(a.closed(), folder) {
+		return errors.New("the folder of this session is in a place that is closed for agents")
+	}
+	return nil
+}
+
+// ownFolder makes the folder at the first message, for the person alone. Later it has to
+// be there: what is gone does not come back as an empty one.
+func (a *App) ownFolder(c wire.Command) error {
+	if err := a.apartable(c); err != nil { // it can have waited
+		return err
+	}
+	if a.works.get(c.Session).Folder != "" || c.Agent != "" {
+		if notThere(c.Folder) {
+			go a.tellMissing(context.Background(), false)
+			return errors.New("the folder of this session is not there any more: " + c.Folder)
+		}
+		return nil
+	}
+	a.works.mu.Lock()
+	taken := false
+	for id, w := range a.works.all {
+		taken = taken || id != c.Session && w.Apart && strings.EqualFold(w.Folder, c.Folder)
+	}
+	a.works.mu.Unlock()
+	if taken {
+		return errors.New("another session has this folder already: " + c.Folder)
+	}
+	for _, at := range []string{filepath.Dir(c.Folder), c.Folder} {
+		if err := os.Mkdir(at, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+	}
+	// It can be there from a start that was cut off, and then it is empty.
+	if in, err := os.ReadDir(c.Folder); err != nil {
+		return err
+	} else if len(in) > 0 {
+		return errors.New("there is something in the folder for this session already: " + c.Folder)
+	}
+	if err := os.Chmod(c.Folder, 0o700); err != nil {
+		return err
+	}
+	return a.plainOwn(c.Folder)
+}
+
+// dropOwn takes the folder of a deleted session away if nothing is left in it.
+func (a *App) dropOwn(session string, w work) {
+	folder, err := apartAt(session)
+	if err != nil || w.Folder != folder || a.plainOwn(folder) != nil {
+		return
+	}
+	if dir, err := takenAt(folder, session); err == nil {
+		os.Remove(dir)
+		os.Remove(filepath.Dir(dir))
+	}
+	if err := os.Remove(folder); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		log.Printf("the folder of a deleted session stays, because there is something in it: %v", err)
+	}
+}
+
+// ofAnother says so if a folder is that of a session without a linked one, or in it.
+// Another session does not start there, also not where a folder around it is linked. A
+// person can link it by itself.
+func (a *App) ofAnother(path, linked string) error {
+	a.works.mu.Lock()
+	defer a.works.mu.Unlock()
+	for _, w := range a.works.all {
+		if w.Apart && under(w.Folder, path) && !under(w.Folder, linked) {
+			return errors.New("this folder belongs to a session without a linked folder")
+		}
+	}
+	return nil
+}
+
+// ---- Its tools ----
+
+// apartTools are those of Workmate that do not need a linked folder. A new tool is not
+// one of them by itself.
+var apartTools = []string{"show_setup", "read_outside", "read_note", computerTool.Name, deskTool.Name}
+
+func noTool(tool string) string {
+	switch tool {
+	case "push":
+		return "This session has no repository of its own. Push with git in the folder of the repository, as far as the user allows that."
+	case "propose_note":
+		return "This session has no linked folder, so a note of it would count everywhere. Tell the user what you would keep."
+	}
+	return "This session has no linked folder, so this tool does nothing here. Tell the user what you need."
+}
+
+var errNoAlways = errors.New("this session has no linked folder in which Workmate could keep that; approve it once or for this session")

@@ -43,7 +43,7 @@ func (a *App) spares(session string, w work, act agent.Action) bool {
 			at.Dir = d
 		}
 	}
-	at.Inside = a.nearby(a.Config().Folders, w, session, at.Dir)
+	at.Inside = a.nearby(a.rules(w), w, session, at.Dir)
 	l := &glance{App: a, session: session, w: w, act: act, until: time.Now().Add(longSeen), files: map[string]bool{}}
 	return kinds.Spares(act.Command, at, l.may)
 }
@@ -165,7 +165,7 @@ func (l *glance) temporary(path, real string) (root string, ok bool) {
 			}
 			continue
 		}
-		if f := rights.Around(l.Config().Folders, real); f != nil && within(temp, f.Path) {
+		if f := rights.Around(l.rules(l.w), real); f != nil && within(temp, f.Path) {
 			continue
 		}
 		rel, _ := filepath.Rel(temp, real)
@@ -262,7 +262,7 @@ func noLinks(from, to string) bool {
 // kept reports whether something in a folder of a session is closed, or has
 // rules of its own: a linked folder in it, or the same place in a copy.
 func (a *App) kept(w work, top, real string) bool {
-	list, at := a.Config().Folders, allNames(real)
+	list, at := a.rules(w), allNames(real)
 	if slices.ContainsFunc(a.closed(), func(c string) bool {
 		return slices.ContainsFunc(at, func(name string) bool { return touch(c, name) })
 	}) || never(list, real, w.Account, w.Real) {
@@ -296,6 +296,9 @@ func (a *App) others(session, top, real string) bool {
 			continue
 		}
 		places := []string{x.Dir}
+		if x.Apart {
+			places = append(places, x.Folder)
+		}
 		for _, c := range x.Copies {
 			places = append(places, c.Dir)
 		}

@@ -290,7 +290,8 @@ func (a *App) foldersFor(session, path string) (string, bool) {
 	if err != nil {
 		return "this folder cannot be read", false
 	}
-	linked, w := a.Config().Folders, a.works.get(session)
+	w := a.works.get(session)
+	linked := a.rules(w)
 	out := []string{}
 	for _, e := range list {
 		in := filepath.Join(path, e.Name)
@@ -388,7 +389,8 @@ func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 		} else if err != nil {
 			return err
 		}
-		list, w := a.Config().Folders, a.works.get(session)
+		w := a.works.get(session)
+		list := a.rules(w)
 		if !mayMerge(list, w, got.Folder, q.Repo, wire.Asks) {
 			return errors.New("this account may not push in that folder, so it may not merge there either")
 		}

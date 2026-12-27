@@ -62,8 +62,10 @@ func (a *App) bringAdded(ctx context.Context, c wire.Command, in *box.Box) (list
 		if dir, err = takenAt(c.Folder, c.Session); err != nil {
 			return nil, done, err
 		}
-		if err := git.Hide(ctx, c.Folder); err != nil {
-			return nil, done, err
+		if !c.Apart { // its folder has nothing to do with the git around it
+			if err := git.Hide(ctx, c.Folder); err != nil {
+				return nil, done, err
+			}
 		}
 	}
 	for _, f := range c.Files {

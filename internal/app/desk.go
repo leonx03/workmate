@@ -292,7 +292,8 @@ func (a *App) blind(w work) bool {
 func (a *App) mayDesk(w work) error {
 	cfg := a.Config()
 	i := slices.IndexFunc(cfg.Accounts, func(x agent.Account) bool { return x.ID == w.Account })
-	f := rights.Around(cfg.Folders, w.Folder)
+	list := a.rules(w)
+	f := rights.Around(list, w.Folder)
 	switch {
 	case !a.opt.Desk.Here():
 		return errors.New("the desktop can only be used on Windows")
@@ -300,7 +301,7 @@ func (a *App) mayDesk(w work) error {
 		return errors.New("the desktop is switched off on this computer. The user can switch it on in Settings, in the Workmate window there")
 	case w.Place != wire.Direct:
 		return errors.New("a session in the sandbox cannot use the desktop; it has to work directly on the computer")
-	case i < 0 || f == nil || may(cfg.Folders, w) != nil || rights.Of(f, w.Account).Desk != wire.Asks:
+	case i < 0 || f == nil || may(list, w) != nil || rights.Of(f, w.Account).Desk != wire.Asks:
 		return errors.New("the user did not let this account use the desktop in this folder")
 	case a.outbox.broken(): // what cannot be written down does not happen
 		return errors.New("this computer cannot write down what an agent does, so it does nothing on the desktop")

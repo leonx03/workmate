@@ -40,8 +40,9 @@ func called(mode string, direct bool) string {
 	return modeNames[known(mode)]
 }
 
-func (a *App) setting() rights.Setting {
-	cfg := a.Config()
+func (a *App) setting() rights.Setting { return a.settingOf(a.Config()) }
+
+func (a *App) settingOf(cfg Config) rights.Setting {
 	s := rights.Setting{Mode: known(cfg.Mode), Chosen: cfg.Chosen, Direct: opens(cfg.Mode, cfg.Direct), Desk: cfg.Desk, Accounts: map[string]bool{}, Wide: a.wide}
 	for _, x := range cfg.Accounts {
 		s.Accounts[x.ID] = x.Kind == wire.Own

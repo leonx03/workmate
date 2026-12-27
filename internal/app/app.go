@@ -591,7 +591,7 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		if i < 0 {
 			err = errors.New("this account is not on this computer any more")
 		} else if err == nil {
-			if err = a.workable(c.Folder); err == nil {
+			if err = a.startable(c); err == nil {
 				err = a.answers(job.Account)
 			}
 		}

@@ -28,7 +28,7 @@ type missing struct {
 // only looks: a disk that is not connected looks the same as a folder that went.
 func (a *App) notFound() []string {
 	cfg := a.Config()
-	look := []string{}
+	look, own := []string{}, map[string]bool{}
 	for _, f := range cfg.Folders {
 		look = append(look, f.Path)
 	}
@@ -39,6 +39,7 @@ func (a *App) notFound() []string {
 	for _, w := range a.works.all {
 		if w.Folder != "" {
 			look = append(look, w.Folder)
+			own[w.Folder] = own[w.Folder] || w.Apart
 		}
 	}
 	a.works.mu.Unlock()
@@ -50,7 +51,7 @@ func (a *App) notFound() []string {
 	})
 	out := []string{}
 	for _, path := range slices.Compact(look) {
-		if rights.Around(cfg.Folders, path) == nil || slices.ContainsFunc(out, func(up string) bool { return within(up, path) }) {
+		if rights.Around(cfg.Folders, path) == nil && !own[path] || slices.ContainsFunc(out, func(up string) bool { return within(up, path) }) {
 			continue
 		}
 		if notThere(path) {

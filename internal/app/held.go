@@ -78,7 +78,7 @@ func (a *App) begins(session, id string) error {
 	if turn != nil {
 		w := a.works.get(session)
 		turn(&w)
-		if err := may(a.Config().Folders, w); err != nil {
+		if err := may(a.rules(w), w); err != nil {
 			return err
 		}
 	}

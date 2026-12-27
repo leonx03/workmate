@@ -54,7 +54,7 @@ func (a *App) useComputer(session string, w work, input json.RawMessage) (string
 	}
 	run := q.Do == wire.FarRun || q.Do == wire.FarStart
 	if run {
-		f := rights.Around(a.Config().Folders, w.Folder)
+		f := rights.Around(a.rules(w), w.Folder)
 		if f == nil || rights.Least(rights.Of(f, w.Account).Run, rights.Of(f, w.Account).Write) == wire.No {
 			return "This account may not run commands in this folder, so it may not do that elsewhere either.", false
 		}
@@ -82,7 +82,7 @@ func (a *App) useComputer(session string, w work, input json.RawMessage) (string
 				return err.Error(), false
 			}
 			// What does not go on in its own folder does not elsewhere.
-			it.Free = !run || !(stays(a.Config().Folders, w) && kinds.GitHub(q.Command)) && (!looks || a.mayPush(w) == wire.Yes)
+			it.Free = !run || !(a.staysHere(w) && kinds.GitHub(q.Command)) && (!looks || a.mayPush(w) == wire.Yes)
 			if it.Free {
 				if err := a.wentOn(session, q.Do, what, "The computer that it is for can still ask, by its own setting and folders."); err != nil {
 					return err.Error(), false
@@ -164,7 +164,7 @@ func (a *App) boxedIn(w work) bool { return w.Place != wire.Direct && a.mode() =
 // it is out of the sandbox: agents do so on this computer, and nothing in its folder
 // says otherwise. Where they do not, each step outside asks.
 func (a *App) goesOut(w work) bool {
-	return a.mode() == wire.ModeAuto && a.hasAll(w) && may(a.Config().Folders, w) == nil
+	return a.mode() == wire.ModeAuto && a.hasAll(w) && may(a.rules(w), w) == nil
 }
 
 // leave asks once whether a session may leave its sandbox. The yes counts for all

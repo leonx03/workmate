@@ -306,6 +306,9 @@ func (a *App) know(f *wire.Folder, again bool, only ...string) {
 // once a person said yes in this session.
 func may(list []wire.Folder, w work) error {
 	if err := allowed(list, w.Folder, w.Account, w.Real, w.Place); err != nil {
+		if w.Apart {
+			return errApart
+		}
 		return err
 	}
 	if rights.Level(rights.Around(list, w.Folder), w.Account, w.Real) == wire.Asks && !slices.Contains(w.Uses, w.Account+" "+w.Real) {
@@ -319,7 +322,7 @@ var errNotYet = errors.New("this model asks first in this folder; send a message
 // letIn asks a person whether a session may work with its model, if the folder
 // says so. That counts once for each model in each session.
 func (a *App) letIn(ctx context.Context, session string, w work) error {
-	err := may(a.Config().Folders, w)
+	err := may(a.rules(w), w)
 	if err != errNotYet {
 		return err
 	}
@@ -327,13 +330,16 @@ func (a *App) letIn(ctx context.Context, session string, w work) error {
 	if w.Real != "" {
 		name += " with " + w.Real
 	}
-	if !a.ask(ctx, session, wire.Event{Tool: "Start", Text: name, Why: a.whyAsks(w, wire.Who),
-		Detail: name + " wants to work in:\n\n" + w.Folder + "\n\nIt can then read this folder and all that is below it, and its provider sees what it reads. Yes counts for this session."}) {
+	detail := name + " wants to work in:\n\n" + w.Folder + "\n\nIt can then read this folder and all that is below it, and its provider sees what it reads. Yes counts for this session."
+	if w.Apart {
+		detail = name + " wants to work on this computer without a linked folder. It gets a folder of its own:\n\n" + w.Folder + "\n\nIt can also use the rest of the computer, by the choice in Settings for how agents work here. Its provider sees what it reads. Yes counts for this session."
+	}
+	if !a.ask(ctx, session, wire.Event{Tool: "Start", Text: name, Why: a.whyAsks(w, wire.Who), Detail: detail}) {
 		if ctx.Err() != nil {
 			return errors.New("Workmate stopped before there was an answer")
 		}
 		return errors.New(name + " may not work in this folder in this session")
 	}
 	w.Uses = a.works.change(session, func(w2 *work) { w2.Uses = append(slices.Clone(w2.Uses), w.Account+" "+w.Real) }).Uses
-	return may(a.Config().Folders, w)
+	return may(a.rules(w), w)
 }

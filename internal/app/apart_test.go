@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +17,10 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/kinds"
+	"github.com/leonx03/workmate/internal/memory"
+	"github.com/leonx03/workmate/internal/rights"
+	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -270,7 +276,7 @@ type pretend struct {
 	mu     sync.Mutex
 	hellos []string
 	folder []string // for which notes were asked
-	link   chan struct{}
+	asked  []string // all else
 }
 
 func (p *pretend) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -289,6 +295,7 @@ func (p *pretend) RoundTrip(r *http.Request) (*http.Response, error) {
 		p.folder = append(p.folder, r.URL.Query().Get("folder"))
 		return say(http.StatusNotFound, "")
 	}
+	p.asked = append(p.asked, r.URL.Path)
 	return say(http.StatusOK, "{}")
 }
 
@@ -369,3 +376,739 @@ func tick() {
 }
 
 func now() int64 { return time.Now().UnixMilli() }
+
+// ---- What such a session may do ----
+
+const apartID = "abcdefgh12345678"
+
+var kindsOfAccount = []agent.Account{{ID: "c", Name: "Claude", Kind: wire.Claude}, {ID: "g", Name: "ChatGPT", Kind: wire.OpenAI}, {ID: "o", Name: "Home", Kind: wire.Own, URL: "http://127.0.0.1:1"}}
+
+// apartApp has an account of each kind, in a home folder without anything linked. All
+// of them may work without a folder.
+func apartApp(t *testing.T, how string) (a *App, home string) {
+	t.Helper()
+	a, home = newApp(t)
+	a.keep(func(c *Config) { c.Accounts = kindsOfAccount })
+	mode(t, a, how)
+	choose(t, a, "c", "g", "o")
+	return a, home
+}
+
+// apart puts a session to work in its own folder, with a yes for its start.
+func apart(t *testing.T, a *App, id, account string) (dir string) {
+	t.Helper()
+	dir, err := apartAt(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder(t, dir)
+	a.works.change(id, func(w *work) {
+		*w = work{Folder: dir, Account: account, Real: "m", Place: wire.Direct, Apart: true, Uses: []string{account + " m"}}
+	})
+	return dir
+}
+
+// What it may do is what the setting of the computer says, as in a linked folder
+// without rules of its own: that is the control here.
+func TestWhatASessionWithoutAFolderMayDo(t *testing.T) {
+	for _, how := range []string{wire.ModeAuto, wire.ModeAsk} {
+		a, home := apartApp(t, how)
+		plain, never, asks, other := folder(t, home, "plain"), folder(t, home, "never"), folder(t, home, "asks"), folder(t, home, "other")
+		repo := folder(t, home, "repo")
+		gitIn(t, repo, "init", "-q", "-b", "x")
+		for _, dir := range []string{plain, never, asks} {
+			put1(t, filepath.Join(dir, "x.txt"), "x")
+			let(t, a, wire.Change{Folder: dir, What: wire.Link, To: wire.Yes})
+		}
+		put1(t, filepath.Join(other, "x.txt"), "x")
+		key := put1(t, filepath.Join(home, ".ssh", "id"), "x")
+		for _, x := range kindsOfAccount {
+			let(t, a, wire.Change{Folder: never, Account: x.ID, What: wire.Who, To: wire.No}, wire.Change{Folder: asks, Account: x.ID, What: wire.Who, To: wire.Asks})
+		}
+		before, _ := json.Marshal(a.Config().Folders)
+		for _, x := range kindsOfAccount {
+			own := apart(t, a, apartID, x.ID)
+			a.works.change("control", func(w *work) {
+				*w = work{Folder: plain, Account: x.ID, Real: "m", Place: wire.Direct, Uses: []string{x.ID + " m"}}
+			})
+			dirs := map[string]string{apartID: own, "control": plain}
+			for _, y := range []struct {
+				what      string
+				act       string
+				at        string // a path, or a command; OWN is the folder of the session
+				auto, ask string
+			}{
+				{"a command", wire.Run, "./anything $(x)", wire.Yes, wire.Asks},
+				{"writing in its folder", wire.Write, "OWN/x.txt", wire.Yes, wire.Yes},
+				{"writing in a folder in it", wire.Write, "OWN/a/b/x.txt", wire.Yes, wire.Yes},
+				{"writing outside it", wire.Write, other + "/x.txt", wire.Yes, wire.Asks},
+				{"writing in the home folder", wire.Write, home + "/x.txt", wire.Yes, wire.Asks},
+				{"reading in its folder", "Read", "OWN/x.txt", wire.Yes, wire.Yes},
+				{"searching its folder", "Grep", "OWN", wire.Yes, wire.Yes},
+				{"reading outside it", "Read", other + "/x.txt", wire.Yes, wire.No}, // that goes by read_outside, which asks
+				{"searching outside it", "Grep", other, wire.Yes, wire.No},
+				{"a push", wire.Run, "git -C " + slash(repo) + " push", wire.Yes, wire.Asks},
+				{"a merge", wire.Run, "gh pr merge 3 -R me/shop", wire.Asks, wire.Asks},
+				{"a release", wire.Run, "gh release create v1", wire.Asks, wire.Asks},
+				{"the internet", wire.Net, "https://example.com/x", wire.Yes, wire.Asks},
+				{"the network, for a command of Codex", "network", "", wire.Yes, wire.Asks},
+				{"reading a sign-in", "Read", key, wire.No, wire.No},
+				{"changing a sign-in", wire.Write, key, wire.No, wire.No},
+				{"searching the home folder", "Grep", home, wire.No, wire.No},
+				{"a command that names a sign-in", wire.Run, "cat " + key, wire.Yes, wire.Asks},
+				{"reading what is never", "Read", never + "/x.txt", wire.No, wire.No},
+				{"writing what is never", wire.Write, never + "/x.txt", wire.No, wire.No},
+				{"a new file in what is never", wire.Write, never + "/new/x.txt", wire.No, wire.No},
+				{"writing it by a way around", wire.Write, "OWN/../../never/x.txt", wire.No, wire.No},
+				{"a command that names what is never", wire.Run, "cat " + slash(never, "x.txt"), wire.No, wire.No},
+				{"one that names it from the home folder", wire.Run, "cat ~/never/x.txt", wire.No, wire.No},
+				{"one that goes there", wire.Run, "cd " + slash(never) + " && ls", wire.No, wire.No},
+				{"reading what asks", "Read", asks + "/x.txt", wire.No, wire.No}, // the same
+				{"writing what asks", wire.Write, asks + "/x.txt", wire.Asks, wire.Asks},
+				{"a command that names what asks", wire.Run, "cat " + slash(asks, "x.txt"), wire.Asks, wire.Asks},
+				{"a tool of a service", "mcp__chat__send", "", wire.Asks, wire.Asks},
+			} {
+				for _, session := range []string{apartID, "control"} {
+					at, act := strings.ReplaceAll(y.at, "OWN", dirs[session]), agent.Action{What: y.act}
+					if session == "control" && strings.Contains(y.at, "OWN/../..") {
+						continue // its folder is somewhere else
+					}
+					switch y.act {
+					case wire.Run:
+						act.Command = at
+					case wire.Net:
+						act.URL = at
+					case "network", "mcp__chat__send":
+					default:
+						act.Paths = []string{filepath.FromSlash(at)}
+						if strings.Contains(at, "..") {
+							act.Paths = []string{at}
+						}
+					}
+					want := y.auto
+					if how == wire.ModeAsk {
+						want = y.ask
+					}
+					if got := a.decide(session, act); got != want {
+						t.Errorf("%s, %s, %s: %s in %s: %s, want %s (%s)", how, x.Name, session, y.what, dirs[session], got, want, a.why(session, act))
+					}
+				}
+			}
+
+			w, control := a.works.get(apartID), a.works.get("control")
+			if a.mayPush(w) != a.mayPush(control) || a.goesOut(w) != a.goesOut(control) || a.auto(w) != a.auto(control) || a.free(w) != a.free(control) || a.hasRights(w) != a.hasRights(control) || a.whyWaits(w, true) != a.whyWaits(control, true) {
+				t.Errorf("%s, %s: it has other rights than one in a folder without rules", how, x.Name)
+			}
+			if got, want := a.rules(w)[len(a.rules(w))-1], rights.Find(a.Config().Folders, plain); rights.Of(&got, x.ID) != rights.Of(want, x.ID) {
+				t.Errorf("%s, %s: %+v, and in a folder %+v", how, x.Name, rights.Of(&got, x.ID), rights.Of(want, x.ID))
+			}
+
+			// A yes for the session counts for that kind, and for nothing else.
+			if how == wire.ModeAsk {
+				build, fetch := agent.Action{What: wire.Run, Command: "npm run build"}, agent.Action{What: wire.Run, Command: "git fetch"}
+				if a.decide(apartID, build) != wire.Asks || len(a.kindsOf(apartID, build)) == 0 {
+					t.Fatalf("%s: the test proves nothing", x.Name)
+				}
+				kinds := a.kindsOf(apartID, build)
+				a.works.change(apartID, func(w *work) { w.Kept = []agent.Kept{{ID: "q", Kinds: kinds}} })
+				if err := a.allow(apartID, "q", wire.Always); err != errNoAlways || a.decide(apartID, build) != wire.Asks {
+					t.Errorf("%s: always: %v", x.Name, err)
+				}
+				if code, text := press(a, http.MethodPost, "/api/sessions/"+apartID+"/answer", map[string]any{"id": "q", "ok": true, "keep": wire.Always}); code != http.StatusConflict || text != errNoAlways.Error() {
+					t.Errorf("%s: always in the window: %d %s", x.Name, code, text)
+				}
+				if q, open := a.keptAsk(apartID, "q"); !open || q.Got != nil {
+					t.Errorf("%s: the question is gone", x.Name)
+				}
+				if err := a.allow(apartID, "q", wire.ThisSession); err != nil || a.decide(apartID, build) != wire.Yes || a.decide(apartID, fetch) != wire.Asks {
+					t.Errorf("%s: for this session: %v", x.Name, err)
+				}
+			}
+		}
+		if now, _ := json.Marshal(a.Config().Folders); string(now) != string(before) {
+			t.Errorf("%s: the linked folders changed: %s", how, now)
+		}
+	}
+}
+
+// An account that nobody chose gets nothing, whatever else says yes. The same goes for
+// each, once direct work is off.
+func TestWhoWasNotChosenWorksNowhereWithoutAFolder(t *testing.T) {
+	a, home := apartApp(t, wire.ModeAuto)
+	own := apart(t, a, apartID, "c")
+	nothing := func(when string) {
+		t.Helper()
+		w := a.works.get(apartID)
+		if err := may(a.rules(w), w); err != errApart {
+			t.Errorf("%s: %v", when, err)
+		}
+		for _, act := range []agent.Action{{What: wire.Run, Command: "ls"}, {What: wire.Write, Paths: []string{filepath.Join(own, "x")}}, {What: "Read", Paths: []string{filepath.Join(own, "x")}}, {What: wire.Net, URL: "https://example.com"}} {
+			if got := a.decide(apartID, act); got != wire.No {
+				t.Errorf("%s: %s: %s", when, act.What, got)
+			}
+		}
+		if got := a.call(apartID, "read_outside", json.RawMessage(`{"path":"`+slash(home, "x")+`"}`)); got.OK || got.Text != errApart.Error() {
+			t.Errorf("%s: a tool says %s", when, got.Text)
+		}
+		if a.mayPush(w) != wire.No || a.goesOut(w) || a.hasRights(w) || a.startable(wire.Command{Session: apartID, Folder: own, Account: w.Account, Place: wire.Direct, Apart: true}) != errApart {
+			t.Errorf("%s: it may still do something", when)
+		}
+	}
+	works := func(when string) {
+		t.Helper()
+		w := a.works.get(apartID)
+		if err := may(a.rules(w), w); err != nil || a.decide(apartID, agent.Action{What: wire.Run, Command: "ls"}) != wire.Yes {
+			t.Fatalf("%s: %v", when, err)
+		}
+	}
+	works("chosen")
+	choose(t, a, "g", "o")
+	nothing("others were chosen")
+	a.LinkFolder(home)
+	let(t, a, wire.Change{Folder: home, Account: "c", What: wire.Who, To: wire.Yes}, wire.Change{Folder: home, Account: "c", Model: "m", What: wire.Who, To: wire.Yes}, wire.Change{Folder: home, What: wire.Direct, To: wire.Yes})
+	nothing("the home folder says yes, also for this model")
+	a.LinkFolder(own)
+	let(t, a, wire.Change{Folder: own, Account: "c", What: wire.Who, To: wire.Yes}, wire.Change{Folder: own, Account: "c", Model: "m", What: wire.Who, To: wire.Yes})
+	nothing("its own folder is linked too")
+	choose(t, a)
+	nothing("switched off")
+	choose(t, a, "c")
+	works("chosen again")
+	mode(t, a, wire.ModeSandbox)
+	nothing("only the sandbox")
+	mode(t, a, wire.ModeAuto)
+	works("directly again")
+	a.works.change(apartID, func(w *work) { w.Account, w.Uses = "gone", []string{"gone m"} })
+	nothing("an account that is not here")
+}
+
+// A linked folder around it has rules that count too.
+func TestTheRulesAroundASessionWithoutAFolderCount(t *testing.T) {
+	a, home := apartApp(t, wire.ModeAuto)
+	own := apart(t, a, apartID, "c")
+	ok := func() bool { w := a.works.get(apartID); return may(a.rules(w), w) == nil }
+	run := func(command string) string { return a.decide(apartID, agent.Action{What: wire.Run, Command: command}) }
+	for _, at := range []string{filepath.VolumeName(home) + string(filepath.Separator), home, filepath.Dir(own), own} {
+		if err := a.LinkFolder(at); err != nil {
+			t.Fatal(err)
+		}
+		rule := func(what, to, model string) {
+			t.Helper()
+			account := "c"
+			if what == wire.Direct || what == wire.Local {
+				account = ""
+			}
+			if err := a.Change("me", true, false, wire.Change{Folder: at, Account: account, Model: model, What: what, To: to}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !ok() || run("ls") != wire.Yes {
+			t.Fatalf("%s: linked without rules, it cannot work: %+v", at, a.rules(a.works.get(apartID)))
+		}
+		rule(wire.Who, wire.No, "")
+		if ok() || run("ls") != wire.No {
+			t.Errorf("%s: never for the account does not count", at)
+		}
+		rule(wire.Who, wire.Yes, "")
+		rule(wire.Who, wire.No, "m")
+		if ok() {
+			t.Errorf("%s: never for the model does not count", at)
+		}
+		rule(wire.Who, wire.Yes, "m")
+		rule(wire.Direct, wire.No, "")
+		if ok() {
+			t.Errorf("%s: only the sandbox does not count", at)
+		}
+		rule(wire.Direct, wire.Yes, "")
+		rule(wire.Push, wire.No, "")
+		if run("git push") != wire.No {
+			t.Errorf("%s: never pushing does not count", at)
+		}
+		rule(wire.Push, wire.Yes, "")
+		rule(wire.Run, wire.Asks, "")
+		if run("ls") != wire.Asks {
+			t.Errorf("%s: a command that asks does not count: %s", at, run("ls"))
+		}
+		rule(wire.Run, wire.Yes, "")
+		rule(wire.Local, wire.Yes, "")
+		if run("gh pr list") != wire.No || a.mayPush(a.works.get(apartID)) != wire.No || !a.staysHere(a.works.get(apartID)) {
+			t.Errorf("%s: that it stays away from GitHub does not count", at)
+		}
+		rule(wire.Local, wire.No, "")
+		if err := a.Change("me", true, false, always1(at, kinds.Any)); err != nil {
+			t.Fatal(err)
+		}
+		if a.everything(a.works.get(apartID)) {
+			t.Errorf("%s: what was approved for good there counts here", at)
+		}
+		if err := a.Change("me", true, false, wire.Change{Folder: at, What: wire.Link, To: wire.No}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !ok() {
+		t.Error("nothing is linked any more, and it cannot work")
+	}
+}
+
+func always1(dir, kind string) wire.Change {
+	return wire.Change{Folder: dir, Account: "c", What: wire.Always, Allow: kind, To: wire.Yes}
+}
+
+// A session in a linked folder goes by the same list as before, not even a copy.
+func TestASessionInALinkedFolderKeepsItsRules(t *testing.T) {
+	a, home := apartApp(t, wire.ModeAuto)
+	dir := folder(t, home, "work")
+	a.LinkFolder(home)
+	a.LinkFolder(dir)
+	apart(t, a, apartID, "c")
+	list := a.Config().Folders
+	for _, w := range []work{{Folder: dir, Account: "c", Place: wire.Direct}, {Folder: dir, Account: "o", Place: wire.Sandbox}, {}} {
+		if got := a.rules(w); len(got) != 2 || &got[0] != &list[0] {
+			t.Errorf("%+v goes by %+v", w, got)
+		}
+		want := append(a.hidden(list, w.Folder, w.Account, w.Real), a.closedIn(w.Folder)...)
+		if w.Folder != "" && !slices.Equal(a.toldClosed(w), want) {
+			t.Errorf("%+v hears %q is closed, want %q", w, a.toldClosed(w), want)
+		}
+	}
+}
+
+// Its agent hears of all that is closed on the computer, not only in its folder.
+func TestASessionWithoutAFolderHearsWhatIsClosed(t *testing.T) {
+	a, home := apartApp(t, wire.ModeAuto)
+	apart(t, a, apartID, "c")
+	never, other, keys := folder(t, home, "never"), folder(t, home, "other"), folder(t, home, ".ssh")
+	a.LinkFolder(never)
+	a.LinkFolder(other)
+	let(t, a, wire.Change{Folder: never, Account: "c", What: wire.Who, To: wire.No}, wire.Change{Folder: other, Account: "o", What: wire.Who, To: wire.No})
+	got := a.toldClosed(a.works.get(apartID))
+	if !slices.Contains(got, never) || !slices.Contains(got, keys) || !slices.Contains(got, a.opt.Dir) || slices.Contains(got, other) {
+		t.Errorf("it hears of %q", got)
+	}
+}
+
+// The folder is the one that Workmate makes for that session, whatever a message says.
+func TestTheFolderOfASessionWithoutOne(t *testing.T) {
+	a, home := apartApp(t, wire.ModeAuto)
+	in, elsewhere := filepath.Join(home, "workmate-sessions"), folder(t, home, "elsewhere")
+	own := filepath.Join(in, "abcdefgh")
+	good := wire.Command{Type: wire.User, Session: apartID, ID: "1", Folder: own, Account: "c", Place: wire.Direct, Apart: true}
+	if err := a.startable(good); err != nil {
+		t.Fatal(err)
+	}
+	a.LinkFolder(home) // so that each of these is in a linked folder
+	for what, f := range map[string]func(c *wire.Command){
+		"the home folder":        func(c *wire.Command) { c.Folder = home },
+		"the folder of all":      func(c *wire.Command) { c.Folder = in },
+		"nothing":                func(c *wire.Command) { c.Folder = "" },
+		"a linked one":           func(c *wire.Command) { c.Folder = elsewhere },
+		"that of another":        func(c *wire.Command) { c.Folder = filepath.Join(in, "zzzzzzzz") },
+		"the whole id":           func(c *wire.Command) { c.Folder = filepath.Join(in, apartID) },
+		"one in it":              func(c *wire.Command) { c.Folder = filepath.Join(own, "x") },
+		"a way around":           func(c *wire.Command) { c.Folder = own + string(filepath.Separator) + "." },
+		"another session":        func(c *wire.Command) { c.Session = "zzzzzzzz12345678" },
+		"a short name":           func(c *wire.Command) { c.Session, c.Folder = "abc", filepath.Join(in, "abc") },
+		"a name with a way out":  func(c *wire.Command) { c.Session, c.Folder = "../../ab", filepath.Join(in, "../../ab") },
+		"a role":                 func(c *wire.Command) { c.Role = wire.Manager },
+		"a branch":               func(c *wire.Command) { c.Branch = "x" },
+		"the sandbox":            func(c *wire.Command) { c.Place = wire.Sandbox },
+		"an account not chosen":  func(c *wire.Command) { c.Account = "other" },
+		"a linked folder, plain": func(c *wire.Command) { c.Apart = false }, // it is not there
+	} {
+		c := good
+		f(&c)
+		if err := a.startable(c); err == nil {
+			t.Errorf("%s was let through", what)
+		}
+		c.ID = what
+		a.do(t.Context(), c)
+		a.works.pending.Wait()
+		if w := a.works.get(c.Session); w.Folder != "" {
+			t.Errorf("%s: it has a folder now: %+v", what, w)
+		}
+	}
+	if _, err := os.Stat(in); err == nil {
+		t.Error("a message that was refused made the folder")
+	}
+
+	for name, link := range links() {
+		t.Run(name, func(t *testing.T) {
+			for _, at := range []string{in, own} {
+				folder(t, filepath.Dir(at))
+				link(t, elsewhere, at)
+				if a.startable(good) == nil || a.ownFolder(good) == nil {
+					t.Errorf("it starts through a link at %s", at)
+				}
+				if err := os.Remove(at); err != nil {
+					t.Fatal(err)
+				}
+				if list, _ := os.ReadDir(elsewhere); len(list) > 0 {
+					t.Error("something came where the link leads")
+				}
+			}
+			os.Remove(in)
+		})
+	}
+	put1(t, in, "x")
+	if a.startable(good) == nil || a.ownFolder(good) == nil {
+		t.Error("it starts in a file")
+	}
+	os.Remove(in)
+
+	// It is made once, empty, and for the person alone.
+	put1(t, filepath.Join(own, "theirs.txt"), "x")
+	if err := a.ownFolder(good); err == nil {
+		t.Error("a new session got a folder with something in it")
+	}
+	os.Remove(filepath.Join(own, "theirs.txt"))
+	if err := a.ownFolder(good); err != nil { // the start was cut off just then
+		t.Error(err)
+	}
+	os.RemoveAll(in)
+	if err := a.ownFolder(good); err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range []string{in, own} {
+		if st, err := os.Stat(at); err != nil || runtime.GOOS != "windows" && st.Mode().Perm() != 0o700 {
+			t.Errorf("%s: %v %v", at, st, err)
+		}
+	}
+	apart(t, a, "abcdefgh99999999", "c")
+	if err := a.ownFolder(good); err == nil {
+		t.Error("two sessions share a folder")
+	}
+	a.works.drop("abcdefgh99999999")
+	apart(t, a, apartID, "c")
+	os.RemoveAll(own)
+	if err := a.ownFolder(good); err == nil || !strings.Contains(err.Error(), "not there any more") {
+		t.Errorf("its folder is gone: %v", err)
+	}
+	if _, err := os.Stat(own); err == nil {
+		t.Error("it got a new one")
+	}
+	if got := a.notFound(); !slices.Equal(got, []string{own}) {
+		t.Errorf("not found: %q", got)
+	}
+	a.Change("me", true, false, wire.Change{Folder: home, What: wire.Link, To: wire.No})
+	if got := a.notFound(); !slices.Equal(got, []string{own}) {
+		t.Errorf("not found, without a linked folder: %q", got)
+	}
+}
+
+// Other sessions stay out of its folder as they do out of the copy of another one.
+func TestOthersInTheFolderOfASessionWithoutOne(t *testing.T) {
+	a, home := apartApp(t, wire.ModeAuto)
+	own := apart(t, a, apartID, "c")
+	inner := folder(t, own, "inner")
+	a.LinkFolder(home)
+	for _, at := range []string{own, inner} {
+		if err := a.workable(at); err == nil {
+			t.Errorf("a session starts in %s", at)
+		}
+	}
+	if err := a.workable(filepath.Dir(own)); err != nil {
+		t.Errorf("the folder around it: %v", err)
+	}
+	a.LinkFolder(inner) // a person chose that
+	if err := a.workable(inner); err != nil {
+		t.Errorf("one that a person linked: %v", err)
+	}
+	a.works.change("s", func(w *work) { *w = work{Folder: home, Account: "c", Real: "m", Place: wire.Direct} })
+	if !a.others("s", home, own) || !a.others("s", home, filepath.Join(own, "x")) || a.others(apartID, own, filepath.Join(own, "x")) || a.others("s", home, filepath.Join(home, "x")) {
+		t.Error("what is of another session is not known")
+	}
+	if text := a.showSetup(a.works.get("s")); strings.Contains(text, "abcdefgh\",") {
+		t.Errorf("another session hears of it: %s", text)
+	}
+}
+
+// Its tools have a linked folder nowhere, and none is taken for every folder.
+func TestTheToolsOfASessionWithoutAFolder(t *testing.T) {
+	a, home := apartApp(t, wire.ModeAuto)
+	p := &pretend{}
+	a.opt.Client = &http.Client{Transport: p}
+	apart(t, a, apartID, "c")
+	a.LinkFolder(home)
+	inputs := map[string]string{
+		"propose_note":    `{"kind":"memory","name":"x","about":"x","text":"x","reason":"x"}`,
+		"propose_setup":   `{"reason":"x","changes":[{"what":"net","to":"no"}]}`,
+		"shared_files":    `{"do":"list"}`,
+		"start_session":   `{"task":"x","title":"x"}`,
+		"message_session": `{"session":"x","text":"x"}`,
+	}
+	before := len(a.History(100))
+	all := slices.Concat(tools, leadTools(wire.Coordinator), leadTools(wire.Manager), []agent.Tool{{Name: "something_new"}})
+	for _, tool := range all {
+		if slices.Contains(apartTools, tool.Name) {
+			continue
+		}
+		got := a.call(apartID, tool.Name, json.RawMessage(cmp.Or(inputs[tool.Name], "{}")))
+		if got.OK || !strings.Contains(got.Text, "no linked folder") && !strings.Contains(got.Text, "no repository of its own") {
+			t.Errorf("%s: %+v", tool.Name, got)
+		}
+	}
+	p.mu.Lock()
+	if len(p.asked) > 0 {
+		t.Errorf("the server was asked for %q", p.asked)
+	}
+	p.mu.Unlock()
+	if len(a.History(100)) != before {
+		t.Error("the setup changed")
+	}
+	a.call(apartID, "read_note", json.RawMessage(`{"kind":"skill","name":"x"}`))
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !slices.Equal(p.folder, []string{"abcdefgh"}) { // only what counts everywhere is for a name like that
+		t.Errorf("notes were asked for %q", p.folder)
+	}
+	if got := a.call(apartID, "show_setup", nil); !got.OK || strings.Contains(got.Text, "thisSession") || strings.Contains(got.Text, apartDir) || !strings.Contains(got.Text, "no linked folder") {
+		t.Errorf("show_setup: %s", got.Text)
+	}
+}
+
+// Deleting takes an empty folder away and leaves one with work. Git around it is not
+// its own.
+func TestDeletingASessionWithoutAFolder(t *testing.T) {
+	a, home := apartApp(t, wire.ModeAuto)
+	gitIn(t, home, "init", "-q", "-b", "main")
+	gitIn(t, home, "commit", "-q", "--allow-empty", "-m", "x")
+	gitIn(t, home, "branch", "workmate/abcdefgh")
+	exclude, _ := os.ReadFile(filepath.Join(home, ".git", "info", "exclude"))
+	a.LinkFolder(home)
+	own := apart(t, a, apartID, "c")
+	if at, err := a.place(t.Context(), wire.Command{Session: apartID, Folder: own, Account: "c", Place: wire.Direct, Apart: true}); err != nil || at != own {
+		t.Errorf("it works in %s: %v", at, err)
+	}
+	forget := func() {
+		a.forget(t.Context(), wire.Command{Type: wire.Forget, Session: apartID, ID: "f"})
+		a.works.pending.Wait()
+		if w := a.works.get(apartID); w.Folder != "" {
+			t.Errorf("it is still known: %+v", w)
+		}
+	}
+	added := put1(t, filepath.Join(own, ".workmate", "abcdefgh"+sharedExt, "one", "x.txt"), "x")
+	a.works.change(apartID, func(w *work) { w.Added = []string{"one"} })
+	forget()
+	if _, err := os.Stat(own); err == nil {
+		t.Errorf("an empty folder stays, or what was added: %s", added)
+	}
+	apart(t, a, apartID, "c")
+	mine := put1(t, filepath.Join(own, "mine.txt"), "x")
+	forget()
+	if _, err := os.Stat(filepath.FromSlash(mine)); err != nil {
+		t.Errorf("work is gone: %v", err)
+	}
+	if now, _ := os.ReadFile(filepath.Join(home, ".git", "info", "exclude")); string(now) != string(exclude) || !strings.Contains(gitIn(t, home, "branch"), "workmate/abcdefgh") {
+		t.Error("the git around it was changed")
+	}
+}
+
+// ---- With an agent that works ----
+
+// apartLive is that with a stand-in for the agent, and without a port.
+func apartLive(t *testing.T, how string) (m *memoryTest, home string) {
+	t.Helper()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := &agent.Host{Claude: self, Env: []string{actsAsAgent + "=1"}}
+	m = &memoryTest{t: t}
+	m.App, err = Open(Options{Dir: filepath.Join(home, ownDir), Client: &http.Client{Transport: &pretend{}}, Agent: host, Memory: func() (memory.Room, error) { return memory.Room{Free: 64 << 30, Total: 64 << 30}, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.cfg.Accounts = []agent.Account{kindsOfAccount[0], {ID: "d", Name: "Second", Kind: wire.Claude}}
+	t.Cleanup(func() {
+		m.works.pending.Wait()
+		host.Close()
+		m.repos.pending.Wait()
+		m.until("all agents are gone", func() bool { return host.Busy()+host.Idle() == 0 && len(host.Memory()) == 0 })
+		m.outbox.file.Close()
+	})
+	mode(t, m.App, how)
+	choose(t, m.App, "c", "d")
+	return m, home
+}
+
+func (m *memoryTest) sayApart(id, account, text string, f ...func(*wire.Command)) {
+	m.t.Helper()
+	at, err := apartAt(id)
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	c := wire.Command{Type: wire.User, Session: id, ID: store.NewID(), Folder: at, Account: account, Place: wire.Direct, Text: text, Apart: true}
+	for _, f := range f {
+		f(&c)
+	}
+	m.do(m.t.Context(), c)
+}
+
+func (m *memoryTest) count(session, kind string) (n int, last string) {
+	for _, ev := range m.events(session) {
+		if ev.Kind == kind {
+			n, last = n+1, ev.Text
+		}
+	}
+	return n, last
+}
+
+// Whatever takes it away stops who is at work at once, in the middle of a turn, and
+// nobody else. The same session goes on once it may again.
+func TestTakingItAwayStopsASessionWithoutAFolder(t *testing.T) {
+	m, home := apartLive(t, wire.ModeAuto)
+	dir := folder(t, home, "work")
+	m.LinkFolder(dir)
+	const first, second = "aaaaaaaa1111", "bbbbbbbb2222"
+	stops := 0
+	for _, x := range []struct {
+		what      string
+		away, now func()
+		all       bool // the other one stops too
+	}{
+		{"its account is taken out", func() { choose(t, m.App, "d") }, func() { choose(t, m.App, "c", "d") }, false},
+		{"switched off", func() { choose(t, m.App) }, func() { choose(t, m.App, "c", "d") }, true},
+		{"only the sandbox", func() { mode(t, m.App, wire.ModeSandbox) }, func() { mode(t, m.App, wire.ModeAuto) }, true},
+		{"the home folder is linked, with never", func() {
+			m.LinkFolder(home)
+			let(t, m.App, wire.Change{Folder: home, Account: "c", What: wire.Who, To: wire.No})
+		}, func() {
+			let(t, m.App, wire.Change{Folder: home, Account: "c", What: wire.Who, To: wire.Yes}, wire.Change{Folder: home, What: wire.Link, To: wire.No})
+		}, false},
+		{"an older setup is put back", func() {
+			tick()
+			let(t, m.App, wire.Change{Folder: dir, Account: "d", What: wire.Net, To: wire.Asks})
+			at := m.History(1)[0]
+			for _, h := range m.History(100) {
+				if len(h.Apart) == 0 {
+					at = h
+				}
+			}
+			if err := m.Restore(at.At); err != nil {
+				t.Fatal(err)
+			}
+		}, func() { mode(t, m.App, wire.ModeAuto); m.LinkFolder(dir); choose(t, m.App, "c", "d") }, true},
+	} {
+		m.sayApart(first, "c", "think")
+		m.sayApart(second, "d", "think")
+		m.until(x.what+": both are at work", func() bool {
+			return m.opt.Agent.Working(first) && m.opt.Agent.Working(second) && len(m.preparing()) == 0
+		})
+		if t.Failed() {
+			t.Fatal(m.events(first))
+		}
+		x.away()
+		if got := m.decide(first, agent.Action{What: wire.Run, Command: "ls"}); got != wire.No {
+			t.Errorf("%s: at once it still may: %s", x.what, got)
+		}
+		stops++
+		m.until(x.what+": it stopped", func() bool { n, _ := m.count(first, wire.Stopped); return n == stops && !m.opt.Agent.Working(first) })
+		if _, why := m.count(first, wire.Stopped); why != errApart.Error() {
+			t.Errorf("%s: it says %s", x.what, why)
+		}
+		if !x.all && !m.opt.Agent.Working(second) {
+			t.Errorf("%s: the other one stopped too", x.what)
+		}
+		m.sayApart(first, "c", "hello") // and a next message is refused
+		stops++
+		m.until(x.what+": a message is refused", func() bool { n, _ := m.count(first, wire.Stopped); return n == stops })
+		x.now()
+		ended, _ := m.count(first, wire.Done)
+		m.sayApart(first, "c", "hello")
+		m.until(x.what+": it goes on", func() bool { n, _ := m.count(first, wire.Done); return n == ended+1 })
+		m.opt.Agent.Stop(second)
+		m.until(x.what+": the other one ends", func() bool { return !m.opt.Agent.Working(second) })
+	}
+	if _, err := os.Stat(filepath.Join(home, "workmate-sessions", "aaaaaaaa")); err != nil {
+		t.Error(err)
+	}
+}
+
+// A session does not change between with and without a linked folder.
+func TestASessionStaysWithOrWithoutAFolder(t *testing.T) {
+	m, home := apartLive(t, wire.ModeAuto)
+	const id = "aaaaaaaa1111"
+	m.sayApart(id, "c", "hello")
+	m.until("it answers", func() bool { return m.has(id, wire.Done) })
+	own := m.works.get(id)
+	if !own.Apart || own.Folder != filepath.Join(home, "workmate-sessions", "aaaaaaaa") || own.Dir != "" {
+		t.Fatalf("it works as %+v", own)
+	}
+	m.LinkFolder(home)
+	m.LinkFolder(own.Folder)
+	m.sayApart(id, "c", "hello", func(c *wire.Command) { c.Apart = false })
+	m.until("without the mark it is refused", func() bool { return m.has(id, wire.Stopped) || m.count1(id, wire.Done) > 1 })
+	if !m.has(id, wire.Stopped) || !m.works.get(id).Apart {
+		t.Error("it became a session in a linked folder")
+	}
+
+	linked := folder(t, home, "workmate-sessions", "cccccccc")
+	const other = "cccccccc3333"
+	m.LinkFolder(linked)
+	m.sayApart(other, "c", "hello", func(c *wire.Command) { c.Apart = false })
+	m.until("one in a linked folder answers", func() bool { return m.has(other, wire.Done) })
+	m.sayApart(other, "c", "hello")
+	m.until("with the mark it is refused", func() bool { return m.has(other, wire.Stopped) || m.count1(other, wire.Done) > 1 })
+	if !m.has(other, wire.Stopped) || m.works.get(other).Apart {
+		t.Error("it left its linked folder")
+	}
+}
+
+func (m *memoryTest) count1(session, kind string) int { n, _ := m.count(session, kind); return n }
+
+// Under Ask first it asks before it starts, as elsewhere, and says what it is about.
+// While it waits, the switch still counts.
+func TestASessionWithoutAFolderAsksFirst(t *testing.T) {
+	m, home := apartLive(t, wire.ModeAsk)
+	const id = "aaaaaaaa1111"
+	open := func() (ask wire.Event) {
+		m.until("it asks", func() bool {
+			ask = wire.Event{}
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			for _, ev := range m.events(id) {
+				if _, is := m.asks[ev.ID]; ev.Kind == wire.Ask && is {
+					ask = ev
+				}
+			}
+			return ask.ID != ""
+		})
+		return ask
+	}
+	m.sayApart(id, "c", "hello")
+	ask := open()
+	if ask.Tool != "Start" || !strings.Contains(ask.Detail, "without a linked folder") || !strings.Contains(ask.Detail, "rest of the computer") || ask.Why != whyFirst {
+		t.Errorf("it asks %+v", ask)
+	}
+	choose(t, m.App) // the yes comes too late
+	m.answered(id, ask.ID, true, true)
+	m.until("it does not start", func() bool { return m.has(id, wire.Stopped) || m.has(id, wire.Done) })
+	if m.has(id, wire.Done) || m.opt.Agent.Working(id) {
+		t.Error("it started after it was switched off")
+	}
+	choose(t, m.App, "c")
+	m.LinkFolder(home)
+	m.sayApart(id, "c", "hello")
+	if m.count1(id, wire.Done) == 0 {
+		m.until("it goes on", func() bool {
+			m.mu.Lock()
+			for q := range m.asks {
+				defer m.answered(id, q, true, true)
+			}
+			m.mu.Unlock()
+			return m.has(id, wire.Done)
+		})
+	}
+	// At work it does not keep the home folder linked: it has nothing to lose there.
+	m.sayApart(id, "c", "think")
+	m.until("it is at work", func() bool { return m.opt.Agent.Working(id) && len(m.preparing()) == 0 })
+	if err := m.Change("me", true, false, wire.Change{Folder: home, What: wire.Link, To: wire.No}); err != nil {
+		t.Error(err)
+	}
+}
