@@ -422,13 +422,14 @@ func TestAParkedQuestionIsAnswered(t *testing.T) {
 	}
 }
 
-// holding is a computer with an update that waits for one long step.
+// holding is a computer with an update that waits for one long step. The app knows that
+// update when it links, or the server would let it begin anew, at some moment.
 func (n *net) holding(id string, tries int) (pc string, r *bufio.Reader) {
 	pc = n.join("pc", "key")
 	n.join("phone", "")
-	r, _ = n.connect("pc", "key", wire.Hello{Run: "r1", Pauses: true, Folders: []string{"/w"}, Accounts: []wire.Account{{ID: "c", Kind: wire.Claude, SignedIn: true}}})
 	n.sets(update{ID: id, Computer: pc, Run: "r1", Phase: wire.UpdateGathering, Since: time.Now().UnixMilli(), Tries: tries, Looks: true,
 		Steps: []wire.Step{{ID: "a", Kind: wire.StepHelper, Text: "tests", Since: 5}}})
+	r, _ = n.connect("pc", "key", wire.Hello{Run: "r1", Pauses: true, Paused: id, Folders: []string{"/w"}, Accounts: []wire.Account{{ID: "c", Kind: wire.Claude, SignedIn: true}}})
 	return pc, r
 }
 
