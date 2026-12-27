@@ -358,7 +358,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	case wire.Stands:
 		s.sum.Work = ev.Work
 	case wire.PRs:
-		s.sum.PRs = ev.PRs
+		s.sum.PRs = fitting(ev.PRs)
 	case wire.Halt:
 		s.sum.Halter = ev.By
 		s.stop()

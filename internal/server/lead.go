@@ -750,7 +750,7 @@ func (s *Server) leadStep(me wire.Session, l *link, q wire.Lead) (wire.Led, erro
 	if y := helps(x.ID); y != nil {
 		return no("this session helps with the piece of work that began with " + y.ID + ", so use that one")
 	}
-	work, left := wire.Work{Step: q.Step, At: time.Now().UnixMilli()}, map[string]wire.Work{}
+	work, left := wire.Work{Step: q.Step, At: time.Now().UnixMilli()}, map[string]*wire.Work{}
 	if x.Work != nil { // who was named before stays, but for those that are deleted
 		work.With = slices.DeleteFunc(slices.Clone(x.Work.With), func(h wire.Helper) bool { return find(all, h.ID) == nil })
 	}
@@ -761,16 +761,29 @@ func (s *Server) leadStep(me wire.Session, l *link, q wire.Lead) (wire.Led, erro
 		y := find(near, id)
 		if y.Work != nil && len(y.Work.With) > 0 {
 			return no("the session " + id + " began a piece of work with helpers of its own, so it cannot help with this one")
+		} else if y.Work != nil { // from now on that of the other says where it stands
+			left[id] = nil
 		}
 		if z := helps(id); z != nil && z.ID != x.ID {
-			rest, more := left[z.ID]
-			if !more {
-				rest = *z.Work
+			rest := *z.Work
+			if r := left[z.ID]; r != nil {
+				rest = *r
 			}
 			rest.With = without(rest.With, id)
-			left[z.ID] = rest
+			left[z.ID] = &rest
 		}
 		work.With = append(without(work.With, id), wire.Helper{ID: id, As: q.Step, At: work.At})
+	}
+	// Who was put away makes room, the first one first.
+	for len(work.With) > maxWith {
+		i := slices.IndexFunc(work.With, func(h wire.Helper) bool {
+			y := find(all, h.ID)
+			return y != nil && y.Archived && !slices.Contains(q.With, h.ID)
+		})
+		if i < 0 {
+			break
+		}
+		work.With = slices.Delete(work.With, i, i+1)
 	}
 	if len(work.With) > maxWith {
 		return no(fmt.Sprintf("at most %d other sessions fit with one piece of work", maxWith))
@@ -781,7 +794,7 @@ func (s *Server) leadStep(me wire.Session, l *link, q wire.Lead) (wire.Led, erro
 			return wire.Led{}, err
 		}
 	}
-	if err := s.stands(x.ID, work); err != nil {
+	if err := s.stands(x.ID, &work); err != nil {
 		return wire.Led{}, err
 	}
 	return wire.Led{Text: "Kept."}, nil
@@ -791,8 +804,10 @@ func without(list []wire.Helper, id string) []wire.Helper {
 	return slices.DeleteFunc(slices.Clone(list), func(h wire.Helper) bool { return h.ID == id })
 }
 
-func (s *Server) stands(id string, work wire.Work) error {
-	evs, err := s.store.Append(id, wire.Event{Kind: wire.Stands, Work: &work})
+// stands keeps where the work of a session stands. With nil it is no piece of its
+// own any more.
+func (s *Server) stands(id string, work *wire.Work) error {
+	evs, err := s.store.Append(id, wire.Event{Kind: wire.Stands, Work: work})
 	if err != nil {
 		return errStorage
 	}
@@ -876,6 +891,7 @@ func (s *Server) lost(by, x wire.Session, why string) {
 // moved looks again at the reports after a person put a session away or took it
 // back.
 func (s *Server) moved(x wire.Session, away bool) {
+	defer s.newFaults(x.Computer) // after the reports, which can say the same
 	if !away {
 		s.report(x.ID)
 		return
@@ -1082,8 +1098,9 @@ func (s *Server) newFaults(computer string) {
 // out: once for each commit, and not if a report said it. A piece of work is a
 // session with those that help with it, without what was put away. While one of
 // them is at work or stopped, or a person went on with the first, somebody else
-// sees to it. This looks at all the work on a computer, so what cannot be told now
-// is told later, if it is still so. It needs reports.
+// sees to it. While a report about one of them waits, that will say it. This looks
+// at all the work on a computer, so what cannot be told now is told later, if it is
+// still so. It needs reports.
 func (s *Server) faults(computer string) {
 	l, list := s.linkOf(computer), s.store.List()
 	if l == nil {
@@ -1099,7 +1116,9 @@ func (s *Server) faults(computer string) {
 		}
 	}
 	for _, x := range list {
-		if x.Computer != computer || helps[x.ID] || all[x.Parent].Role != wire.Coordinator || x.Asker != x.Parent || x.Aside {
+		// A person can have gone on with the first one. If that is put away, it does
+		// not count.
+		if x.Computer != computer || helps[x.ID] || all[x.Parent].Role != wire.Coordinator || !x.Archived && (x.Asker != x.Parent || x.Aside) {
 			continue
 		}
 		piece := []wire.Session{x}
@@ -1110,7 +1129,7 @@ func (s *Server) faults(computer string) {
 		}
 		piece = slices.DeleteFunc(piece, func(y wire.Session) bool { return y.Archived })
 		if !slices.ContainsFunc(piece, func(y wire.Session) bool {
-			return busy(y) || y.State == wire.Failed || y.Halter != "" || y.Role != "" && s.out(y)
+			return busy(y) || y.State == wire.Failed || y.Halter != "" || y.Role != "" && s.out(y) || s.unheard(y.ID) != 0
 		}) {
 			s.tellFaults(x.Parent, l, piece)
 		}

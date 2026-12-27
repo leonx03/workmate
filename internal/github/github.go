@@ -154,25 +154,31 @@ func (c *Client) SignedIn(ctx context.Context) bool {
 
 // Look answers each question with its pull requests. An answer is nil where
 // GitHub could not tell, such as for a repository that this sign-in cannot see. A
-// request that fails does the same for its own questions. There is only an error if
-// there is no answer at all.
-func (c *Client) Look(ctx context.Context, refs []Ref) ([][]wire.PR, error) {
-	out := make([][]wire.PR, len(refs))
+// request that fails does the same for its own questions, and failed says of which
+// questions that is so. There is only an error if there is no answer at all.
+func (c *Client) Look(ctx context.Context, refs []Ref) (out [][]wire.PR, failed []bool, err error) {
+	out, failed = make([][]wire.PR, len(refs)), slices.Repeat([]bool{true}, len(refs))
 	var wrong error
-	answered, failed := false, 0
+	answered, times := false, 0
 	// ask says whether it helps to ask more.
 	var ask func(from, to, size int) bool
 	ask = func(from, to, size int) bool {
-		for ; from < to; from += size {
-			end := min(from+size, to)
+		for end := from; from < to; from = end {
+			n := size
+			if !answered && times > 0 { // first see whether it answers anything
+				n = fewer
+			}
+			end = min(from+n, to)
 			got, err := c.look(ctx, refs[from:end])
 			if err == nil {
 				answered = true
 				copy(out[from:end], got)
+				clear(failed[from:end])
 				continue
 			}
-			wrong, failed = err, failed+1
-			if !errors.As(err, new(tooLate)) || !answered && failed > perAsk/fewer {
+			// All of the first group and one after that is enough to say that it is down.
+			wrong, times = err, times+1
+			if !errors.As(err, new(tooLate)) || !answered && times > perAsk/fewer+1 {
 				return false
 			}
 			if end-from > fewer && !ask(from, end, fewer) {
@@ -183,9 +189,9 @@ func (c *Client) Look(ctx context.Context, refs []Ref) ([][]wire.PR, error) {
 	}
 	ask(0, len(refs), perAsk)
 	if !answered && wrong != nil {
-		return nil, wrong
+		return nil, nil, wrong
 	}
-	return out, nil
+	return out, failed, nil
 }
 
 // tooLate is the error of a question that takes GitHub too long. That it is down

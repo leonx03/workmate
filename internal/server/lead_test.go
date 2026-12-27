@@ -1585,6 +1585,7 @@ func TestACoordinatorSaysWhereWorkStands(t *testing.T) {
 	for i := range 10 {
 		many = append(many, give(fmt.Sprint("part ", i)))
 	}
+	helper2, helper3, own := give("a second review"), give("a third review"), give("a part of its own")
 	for what, x := range map[string]struct {
 		q    wire.Lead
 		says string
@@ -1624,6 +1625,34 @@ func TestACoordinatorSaysWhereWorkStands(t *testing.T) {
 
 	m.again()
 	want(one, "ready "+fixer+":fixing")
+	// One that was put away makes room, but not one that is named now.
+	n.putAway(many[3], true)
+	n.putAway(many[4], true)
+	if why := say(two, wire.WorkReview, many[3], helper2); why != "" {
+		t.Error(why)
+	}
+	if got := n.steps(two); strings.Contains(got, many[4]) || !strings.Contains(got, many[3]+":review") || !strings.Contains(got, helper2+":review") || len(n.session(two).Work.With) != 10 {
+		t.Error(got)
+	}
+	if why := say(two, wire.WorkReview, helper3); why != "" { // the other one that is away
+		t.Error(why)
+	}
+	if why := say(two, wire.WorkReview, fixer); !strings.Contains(why, "at most 10") {
+		t.Errorf("%q", why)
+	}
+	want(one, "ready "+fixer+":fixing")
+
+	// Of a session that becomes a helper, the piece says where it stands.
+	say(own, wire.WorkBuilding)
+	want(own, "building")
+	if why := say(one, wire.WorkReview, own); why != "" || n.session(own).Work != nil {
+		t.Errorf("%q %+v", why, n.session(own).Work)
+	}
+	m.again()
+	if n.session(own).Work != nil {
+		t.Errorf("%+v", n.session(own).Work)
+	}
+	say(one, wire.WorkReady)
 	if got, why := n.ask(wire.Lead{Session: boss, Do: "read", To: one}); why != "" || !strings.Contains(got.Text, "ready for a review") {
 		t.Errorf("%s %s", got.Text, why)
 	}
@@ -1847,7 +1876,6 @@ func TestWhenNobodyHearsOfAFault(t *testing.T) {
 			fail(m, one)
 		}, func(m managed, one string) { // who is put away is no part of it any more
 			away(m, m.session(one).Work.With[0].ID, true)
-			m.news(m.pc)
 		}},
 		"it stopped": {func(m managed, one string) {
 			m.send(one)
@@ -1885,7 +1913,6 @@ func TestWhenNobodyHearsOfAFault(t *testing.T) {
 			}
 		}, func(m managed, one string) {
 			away(m, m.boss, false)
-			m.news(m.pc)
 		}},
 		"it may not lead there": {func(m managed, one string) {
 			m.change(func(h *wire.Hello) {
@@ -1922,7 +1949,6 @@ func TestWhenNobodyHearsOfAFault(t *testing.T) {
 			fail(m, one)
 		}, func(m managed, one string) {
 			away(m, one, false)
-			m.news(m.pc)
 		}},
 		"an app that does not tell the commit": {func(m managed, one string) { m.pulls(one, faulty("", "lint")) }, nil},
 		"a session of the user": {func(m managed, one string) {
@@ -1948,6 +1974,14 @@ func TestWhenNobodyHearsOfAFault(t *testing.T) {
 			m.finish(m.man, "for you")
 			fail(m, m.man)
 		}, nil},
+		"of a helper, while the user went on with the first": {func(m managed, one string) {
+			id := helper(m, one)
+			m.finish(id, "ready")
+			m.finish(m.boss, "I heard")
+			m.write(one, "and me?")
+			m.finish(one, "for you")
+			fail(m, id)
+		}, func(m managed, one string) { away(m, one, true) }},
 		"of a helper, while the first is at work": {func(m managed, one string) {
 			id := helper(m, one)
 			m.finish(id, "ready")
@@ -1969,6 +2003,37 @@ func TestWhenNobodyHearsOfAFault(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The report on the end of a turn can wait for room on an account. That says it.
+func TestAFaultWaitsForTheReport(t *testing.T) {
+	m, one := newPiece(t)
+	if got := m.do("phone", "", "POST", "/api/sessions/"+m.boss+"/messages", map[string]string{"text": "go on", "account": "auto:claude", "model": "big"}); got != 204 {
+		t.Fatal(got)
+	}
+	if _, why := m.ask(wire.Lead{Session: m.boss, Do: "send", To: one, Text: "again"}); why != "" {
+		t.Fatal(why)
+	}
+	m.finish(m.boss, "sent")
+	m.used(m.pc, "c", "d")
+	m.pulls(one, faulty("a1", "lint"))
+	m.finish(one, "ready")
+	was := m.last(m.boss)
+	m.srv.mu.Lock()
+	clear(m.srv.spent)
+	m.srv.mu.Unlock()
+	m.pulls(one, faulty("a1", "lint", "test"))
+	if got := m.faults(m.boss); len(got) != 0 || m.last(m.boss).Seq != was.Seq {
+		t.Fatalf("told before the report: %+v", got)
+	}
+	m.news(m.pc)
+	if ev := m.last(m.boss); ev.About == 0 || ev.From != one || !strings.Contains(ev.Text, "checks failed") {
+		t.Errorf("%+v", ev)
+	}
+	m.pulls(one, faulty("a1", "lint"))
+	if got := m.faults(m.boss); len(got) != 0 {
+		t.Errorf("told beside the report: %+v", got)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -220,6 +221,61 @@ func TestWhatEachSubagentDoes(t *testing.T) {
 	is(t, w.now().Subs[0], wire.Sub{ID: "b", Name: "Second", State: wire.SubStopped, Since: second, Ended: end})
 }
 
+// An app that says of whom a step is leaves no doubt about those of the session.
+func TestAnOwnStepGoesOnAfterTheSubagent(t *testing.T) {
+	w := atWork(t)
+	w.step(tool("a", "Agent", "First"))
+	own := w.step(tool("own", "Bash", "npm test"))
+	w.step(of("a", tool("a1", "Read", "a.go")), result("a", true, "Done"))
+	now := w.now()
+	is(t, []any{now.Tool, now.Text, now.From}, []any{"Bash", "npm test", own})
+	w.step(result("own", true, ""))
+	is(t, w.now().Tool, "")
+	// The next turn can be that of an older app.
+	w.step(wire.Event{Kind: wire.Done})
+	w.next(wire.Event{Text: "and this"})
+	w.step(tool("b", "Agent", "Second"), tool("b1", "Read", "b.go"), result("b", true, "Done"))
+	is(t, w.now().Tool, "")
+}
+
+// The names of checks come on top of the row, with a limit of their own.
+func TestTheNamesOfChecksStaySmall(t *testing.T) {
+	for _, name := range []string{"linux-check (rest)", strings.Repeat("<", 80), strings.Repeat("🙂", 80), strings.Repeat(`"`, 80)} {
+		w, prs := atWork(t), []wire.PR{}
+		for i := range 4 {
+			p := wire.PR{Repo: "a/b", Number: i + 1, State: wire.Review, More: 5, Runs: []wire.Check{{Name: "bad " + fmt.Sprint(i), State: wire.ChecksFailed}}}
+			for range 29 {
+				p.Runs = append(p.Runs, wire.Check{Name: name, State: wire.ChecksPassed})
+			}
+			prs = append(prs, p)
+		}
+		w.step(wire.Event{Kind: wire.PRs, PRs: prs})
+		w.now()
+		sum, _ := w.s.Session(w.id)
+		size := 0
+		for i, p := range sum.PRs {
+			b, _ := json.Marshal(p.Runs)
+			size += len(b)
+			if len(p.Runs) == 0 || p.Runs[0].Name != "bad "+fmt.Sprint(i) || len(p.Runs)+p.More != 35 {
+				t.Errorf("%.8q: number %d has %d checks and %d more: %+v", name, p.Number, len(p.Runs), p.More, p.Runs)
+			}
+			if d := len(p.Runs) - len(sum.PRs[0].Runs); d < -1 || d > 1 {
+				t.Errorf("%.8q: number %d has %d checks, and the first one %d", name, p.Number, len(p.Runs), len(sum.PRs[0].Runs))
+			}
+		}
+		if len(sum.PRs) != 4 || size > maxNames+8 || size < maxNames/2 {
+			t.Errorf("%.8q: the checks of %d take %d bytes", name, len(sum.PRs), size)
+		}
+		if len(prs[0].Runs) != 30 || prs[0].More != 5 {
+			t.Error("it changed what came in")
+		}
+	}
+	few := []wire.PR{{Repo: "a/b", Number: 1, Runs: []wire.Check{{Name: "x", State: wire.ChecksPassed}}}}
+	if got := fitting(few); !slices.EqualFunc(got, few, wire.PR.Same) || fitting(nil) != nil {
+		t.Errorf("%+v", got)
+	}
+}
+
 // A question always shows, also one of a subagent that is not in the list.
 func TestAQuestionOfAnUnknownSubagent(t *testing.T) {
 	w := atWork(t)
@@ -274,7 +330,7 @@ func (w *work) small(text string) {
 }
 
 func TestTheRowStaysSmall(t *testing.T) {
-	for _, text := range []string{"a long name of what it does ", "een héél lange naam ", "検索してから確認する", "🙂👍", "\x00\u202e\n"} {
+	for _, text := range []string{"a long name of what it does ", "een héél lange naam ", "検索してから確認する", "🙂👍", "\x00\u202e\n", "<a> & <b> ", `<<<<`, `"\"`} {
 		w := atWork(t)
 		for i := range 20 {
 			w.step(tool(fmt.Sprintf("toolu_01AbCdEfGhIjKlMnOpQrStU%d", i), "Agent", strings.Repeat(text, 40)))

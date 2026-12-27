@@ -389,7 +389,7 @@ func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 		return "This pull request is a draft, or not open any more.", false
 	}
 	checks := "none, or unknown"
-	if list, err := a.opt.GitHub.Look(ctx, []github.Ref{{Repo: q.Repo, Number: q.Number}}); err == nil && len(list[0]) == 1 && list[0][0].Checks != "" {
+	if list, _, err := a.opt.GitHub.Look(ctx, []github.Ref{{Repo: q.Repo, Number: q.Number}}); err == nil && len(list[0]) == 1 && list[0][0].Checks != "" {
 		checks = list[0][0].Checks
 	}
 	name := fmt.Sprintf("%s#%d", q.Repo, q.Number)
