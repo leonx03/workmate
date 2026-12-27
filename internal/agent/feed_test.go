@@ -45,6 +45,7 @@ func busyAgent() {
 // that it got whole in a file, by their first word. An agent after it stays.
 //
 //	leaves  it ends a while after that message began to come, and reads nothing of it
+//	waits   the same, but it ends once there is a file with .go after the name
 //	reads   it reads that message, and then ends without a word
 //	deaf    it never reads anything
 func leavingAgent(in *bufio.Reader, how, file string) {
@@ -57,6 +58,12 @@ func leavingAgent(in *bufio.Reader, how, file string) {
 	for {
 		if first && n == 1 && how == "leaves" {
 			time.Sleep(4 * feedTime)
+			return
+		}
+		if first && n == 1 && how == "waits" {
+			for err := error(os.ErrNotExist); err != nil; _, err = os.Stat(file + ".go") {
+				time.Sleep(10 * time.Millisecond)
+			}
 			return
 		}
 		l, err := in.ReadString('\n')
@@ -132,6 +139,49 @@ func TestAMessageThatAnAgentDidNotGet(t *testing.T) {
 				t.Errorf("the agents got %q", b)
 			}
 		})
+	}
+}
+
+// halfway gives a session an agent that got one message and will not get the second. It
+// ends when leave is called. More goes to the agents as say does it.
+func halfway(t *testing.T) (h *Host, end, heard func() string, say func(string), leave func()) {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "heard")
+	h, end = ends(t, "waits", file)
+	say = func(text string) {
+		if err := h.Send(Job{Session: "s", Message: text, Folder: os.TempDir(), Account: Account{ID: "x", Kind: wire.Claude}}, text+strings.Repeat(" long", 200<<10)); err != nil {
+			t.Errorf("%s: %v", text, err)
+		}
+	}
+	heard = func() string {
+		b, _ := os.ReadFile(file)
+		return strings.Join(strings.Fields(string(b)), " ")
+	}
+	say("one")
+	if got := end(); got != wire.Done {
+		t.Fatalf("the first message ended with %q", got)
+	}
+	say("two")
+	return h, end, heard, say, func() {
+		t.Helper()
+		if err := os.WriteFile(file+".go", nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The job of a message says what the agent may not see. Once that changed, no agent may
+// start with it any more: the message is prepared anew.
+func TestNoNewAgentWithAnOldJob(t *testing.T) {
+	h, end, heard, say, leave := halfway(t)
+	h.Renew("s", "")
+	leave()
+	if got := end(); got != wire.Stopped+" "+wire.CutOff {
+		t.Errorf("the turn ended with %q", got)
+	}
+	say("three")
+	if got := end(); got != wire.Done || heard() != "one three" {
+		t.Errorf("the next one ended with %q, and the agents got %q", got, heard())
 	}
 }
 

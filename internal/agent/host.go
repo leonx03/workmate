@@ -1239,8 +1239,8 @@ func (r *run) read(out io.Reader) {
 	busy, why := r.begun, r.ended
 	own := r.now.own
 	again := r.again
-	if !busy || !lacks || r.upto != upto || r.halted || r.ending.Load() || r.host.stage.Load() == holds {
-		again = nil
+	if !busy || !lacks || r.upto != upto || r.halted || r.ending.Load() || r.host.stage.Load() == holds || r.stale {
+		again = nil // stale: what a new agent has to know changed since its job was made
 	}
 	left := []string{}
 	for _, t := range r.queue {
