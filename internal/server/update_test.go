@@ -337,3 +337,84 @@ func TestWhenAPersonChooses(t *testing.T) {
 		t.Errorf("the person wants to wait on: %v", got)
 	}
 }
+
+// The same question stays open over an update, and can be answered at each moment.
+func TestAParkedQuestionIsAnswered(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("phone", "")
+	hello := wire.Hello{Run: "r1", Pauses: true, Keeps: true, Folders: []string{"/w"}, Accounts: []wire.Account{{ID: "c", Kind: wire.Claude, SignedIn: true}}}
+	r, cut := n.connect("pc", "key", hello)
+	id := n.begin(pc, "/w", "c", "", "")
+	ask := func(id string, here bool) wire.Event {
+		return wire.Event{Kind: wire.Ask, ID: id, Tool: "Bash", Text: "make " + id, Here: here}
+	}
+	n.happen(id, wire.Event{Kind: wire.Got, OK: true, ID: wire.User + ":" + n.srv.store.Pending(id)[0].ID}, ask("early", false), ask("later", false), ask("rights", true))
+	n.srv.Prepare("")
+	p := until(t, r, wire.PauseGather)
+	tell := func(phase string) {
+		t.Helper()
+		if code, why := n.asks("/api/app/pause", wire.Paused{ID: p.ID, Run: "r1", Phase: phase}); code != 200 {
+			t.Fatal(code, why)
+		}
+	}
+	answer := func(ask string, ok bool) int {
+		return n.do("phone", "", "POST", "/api/sessions/"+id+"/answer", map[string]any{"id": ask, "ok": ok})
+	}
+	tell(wire.UpdateHolding)
+	if code := answer("early", true); code != 204 {
+		t.Fatalf("while it is held: %d", code)
+	}
+	if c := command(t, r); c.Type != wire.Answer || c.ID != "early" || !c.OK {
+		t.Errorf("the app does not hear it at once: %+v", c)
+	}
+	n.happen(id, wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate, Asks: []string{"early", "later", "rights"}})
+	tell(wire.UpdateParked)
+	if x := n.session(id); !x.Parked || x.State != wire.Asking {
+		t.Fatalf("%+v", x)
+	}
+	if x := need(n.session(id), 0, false, false); x == nil || x.Kind != wire.NeedAsk {
+		t.Errorf("nobody hears that it asks: %+v", x)
+	}
+	cut()
+	for n.srv.linkOf(pc) != nil {
+		time.Sleep(time.Millisecond)
+	}
+	if code := answer("rights", true); code != 403 {
+		t.Errorf("more rights from a phone: %d", code)
+	}
+	if code := n.do("pc", "key", "POST", "/api/sessions/"+id+"/answer", map[string]any{"id": "later", "ok": true}); code != 403 {
+		t.Errorf("a computer with agents approves: %d", code)
+	}
+	if code := answer("later", true); code != 204 {
+		t.Errorf("while its computer is away: %d", code)
+	}
+	if code := answer("later", false); code != 409 {
+		t.Errorf("answered twice: %d", code)
+	}
+	hello.Run = "r2"
+	r, _ = n.connect("pc", "key", hello)
+	for _, want := range []string{"early", "later"} {
+		if c := command(t, r); c.Type != wire.Answer || c.ID != want || !c.OK {
+			t.Errorf("%+v, want the answer to %s", c, want)
+		}
+	}
+	if x := n.session(id); !x.Parked || x.State != wire.Asking {
+		t.Errorf("it goes on with a question open: %+v", x)
+	}
+	// The last answer, in the window of that computer.
+	n.happen(id, wire.Event{Kind: wire.Answer, ID: "rights", OK: true})
+	if x := n.session(id); x.Parked || x.State != wire.Running {
+		t.Errorf("%+v", x)
+	}
+	for {
+		c := command(t, r)
+		if c.Type == wire.Answer { // sent again
+			continue
+		}
+		if c.Type != wire.User || !c.On || !strings.Contains(c.Text, "- Bash: make early\n- Bash: make later\n- Bash: make rights") {
+			t.Errorf("%+v", c)
+		}
+		break
+	}
+}

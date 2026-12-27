@@ -208,7 +208,7 @@ func (a *App) gate(session string, x agent.Account) *box.Gate {
 func (a *App) mayReach(session, host string) bool {
 	reach := []string{kinds.Reach + host}
 	level := a.decide(session, agent.Action{What: wire.Net})
-	if level == wire.Asks && a.granted(a.works.get(session), reach) {
+	if w := a.works.get(session); level == wire.Asks && (a.granted(w, reach) || slices.Contains(w.Hosts, host)) {
 		return true
 	}
 	switch level {
@@ -233,11 +233,17 @@ func (a *App) mayReach(session, host string) bool {
 	s.mu.Unlock()
 	ok := a.opt.Agent.AskWithin(session, wire.Event{Tool: "the internet", Text: host, At: time.Now().UnixMilli(),
 		Kinds: reach, Why: a.whyWaits(a.works.get(session), false),
-		Detail: "A command in the sandbox wants to reach:\n\n" + host + "\n\nWhat it can read in the sandbox, it can also send there. If you approve, this session may reach it until Workmate stops."})
+		Detail: "A command in the sandbox wants to reach:\n\n" + host + "\n\nWhat it can read in the sandbox, it can also send there. If you approve, this session may reach it from now on, also after Workmate starts again."})
 	s.mu.Lock()
 	x.ok, x.at = ok, time.Now()
 	if ok && a.granted(a.works.get(session), reach) {
 		delete(s.hosts, key) // what is kept elsewhere can be taken back
+	} else if ok {
+		a.works.change(session, func(w *work) {
+			if !slices.Contains(w.Hosts, host) {
+				w.Hosts = append(slices.Clone(w.Hosts), host)
+			}
+		})
 	}
 	s.mu.Unlock()
 	close(x.done)

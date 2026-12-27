@@ -789,7 +789,7 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
 	if far != "" {
 		on = far
 	}
-	if s.linkOf(on) == nil {
+	if s.linkOf(on) == nil && (far != "" || !sum.Parked) { // a parked session has no agent that waits for it
 		off(w)
 		return
 	}
@@ -797,7 +797,7 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, "this question is no longer open", http.StatusConflict)
 		return
 	}
-	if far == "" && s.heldFor(sum.Computer) && !s.updates.get().asksWithin(q.ID) {
+	if far == "" && s.heldFor(sum.Computer) && !sum.Parked && !s.keeps(sum.Computer) && !s.updates.get().asksWithin(q.ID) {
 		http.Error(w, errUpdating.Error(), http.StatusConflict)
 		return
 	}
@@ -819,6 +819,7 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
 		s.farAnswered(id, q.ID, q.OK)
 	} else {
 		s.deliver(id, evs)
+		s.answeredParked(id)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1019,7 +1020,7 @@ func (s *Server) deliver(id string, evs []wire.Event) {
 	}
 	for _, ev := range evs {
 		if (store.ForAgent(ev.Kind) || ev.Kind == wire.Answer) && s.maySend(sum, ev) {
-			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Dir: sum.Dir, Place: sum.Place, Text: ev.Text, OK: ev.OK, Keep: ev.Keep, Minutes: ev.Minutes, Role: sum.Role, Files: ev.Files}
+			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Dir: sum.Dir, Place: sum.Place, Text: ev.Text, OK: ev.OK, Keep: ev.Keep, Minutes: ev.Minutes, Role: sum.Role, Files: ev.Files, On: ev.Cut != ""}
 			if store.ForAgent(ev.Kind) {
 				c.Account, c.Model, c.Effort = ev.Account, ev.Model, ev.Effort
 				c.Room = s.roomFor(l, ev.Account, ev.Model)
@@ -1088,7 +1089,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		// message that it still has to get goes on.
 		waits := slices.ContainsFunc(s.store.Pending(sum.ID), func(ev wire.Event) bool { return store.ForAgent(ev.Kind) })
 		live := slices.Contains(hello.Live, sum.ID)
-		if !live && (s.store.Busy(sum.ID) || !waits) {
+		if !live && (s.store.Busy(sum.ID, hello.Open...) || !waits) {
 			evs, err := s.store.CutOff(sum.ID, "Workmate restarted on this computer")
 			if err != nil {
 				log.Printf("storage: %v", err)
@@ -1295,6 +1296,9 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 		if slices.ContainsFunc(kept, func(ev wire.Event) bool { return ev.Kind == wire.Stopped && ev.Cut == wire.CutUpdate }) {
 			s.parkedLate(c.id)
+		}
+		if slices.ContainsFunc(kept, func(ev wire.Event) bool { return ev.Kind == wire.Answer }) {
+			s.answeredParked(id)
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)

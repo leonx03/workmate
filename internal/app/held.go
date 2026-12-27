@@ -14,12 +14,28 @@ import (
 type held struct {
 	mu  sync.Mutex
 	all map[string]func(*work) // by session and message: what its turn changes in the session, if that is known
+	on  map[string]bool        // of those, the ones with which a turn goes on that was stopped
 }
 
-func (h *held) join(session, id string) {
+func (h *held) join(session, id string, on bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.all[session+id] = nil
+	if on {
+		if h.on == nil {
+			h.on = map[string]bool{}
+		}
+		h.on[session+id] = true
+	}
+}
+
+// anew reports whether a message is here that begins something else than the turn
+// before it.
+func (h *held) anew(session, id string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	_, is := h.all[session+id]
+	return is && !h.on[session+id]
 }
 
 // changes keeps what the turn of a message changes in its session. An agent at
@@ -43,6 +59,7 @@ func (h *held) leave(session, id string) (was bool) {
 	defer h.mu.Unlock()
 	_, was = h.all[session+id]
 	delete(h.all, session+id)
+	delete(h.on, session+id)
 	return was
 }
 
@@ -62,6 +79,11 @@ func (a *App) begins(session, id string) error {
 		w := a.works.get(session)
 		turn(&w)
 		if err := may(a.Config().Folders, w); err != nil {
+			return err
+		}
+	}
+	if a.held.anew(session, id) { // an answer was for the turn before
+		if err := a.forgetAsked(session); err != nil {
 			return err
 		}
 	}

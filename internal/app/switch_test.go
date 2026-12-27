@@ -124,7 +124,7 @@ func TestATurnBeginsByTheRulesOfNow(t *testing.T) {
 		c.Folders[0].Models = map[string]map[string]string{"c": {"big-1": wire.No}}
 	})
 	a.works.change("s", func(w *work) { w.Folder, w.Account, w.Place, w.Real = dir, "c", wire.Sandbox, "small-1" })
-	a.held.join("s", "two")
+	a.held.join("s", "two", false)
 	a.held.changes("s", "two", func(w *work) { w.Real = "big-1" })
 	if err := a.begins("s", "two"); err == nil || a.works.get("s").Real != "small-1" {
 		t.Errorf("the turn begins: %v, with %q", err, a.works.get("s").Real)
