@@ -11,6 +11,7 @@ type group struct{ cmd *exec.Cmd }
 
 func newGroup(c *exec.Cmd, _ string) *group {
 	ownGroup(c)
+	sign(c, "agent")
 	return &group{c}
 }
 
@@ -21,3 +22,6 @@ func (g *group) programs() (map[int]bool, bool) { return nil, false }
 
 func used(map[string]*group) map[string]uint64 { return nil }
 func sweep(string)                             {}
+
+func within(*exec.Cmd) (started func()) { return func() {} }
+func fromOne() bool                     { return false }

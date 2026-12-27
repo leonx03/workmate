@@ -75,10 +75,15 @@ func (a *App) gitHub(session string, w http.ResponseWriter, r *http.Request) {
 			why = a.whyPushes(x, from)
 		}
 		goes := !main && level() == wire.Yes && a.mode() == wire.ModeAuto && a.auto(x)
-		if !goes && (q.Speaks || level() != wire.Yes) && !a.granted(x, q.Kinds) &&
-			!a.opt.Agent.AskWithin(session, wire.Event{Tool: "GitHub", Text: q.Does, Detail: q.Text(), Kinds: q.Kinds, Why: why, At: time.Now().UnixMilli()}) {
-			refuse(http.StatusForbidden, "the user did not approve this")
-			return
+		if !goes && (q.Speaks || level() != wire.Yes) && !a.granted(x, q.Kinds) {
+			got := a.opt.Agent.AskWithin(session, wire.Event{Tool: "GitHub", Text: q.Does, Detail: q.Text(), Kinds: q.Kinds, Why: why, At: time.Now().UnixMilli()})
+			if got.Nobody {
+				refuse(http.StatusForbidden, wire.NobodyText)
+				return
+			} else if !got.OK {
+				refuse(http.StatusForbidden, "the user did not approve this")
+				return
+			}
 		}
 		if level() == wire.No {
 			refuse(http.StatusForbidden, "this changed in the meantime")

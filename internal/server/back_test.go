@@ -324,6 +324,7 @@ func TestLookingBackAtQuestions(t *testing.T) {
 		{wire.Event{By: "pc", OK: true, Keep: wire.Always}, "the user: yes, always, to Merge: o/r#3\n"},
 		{wire.Event{By: "cancelled"}, "Workmate: nobody answered the question about Merge: o/r#4\n"},
 		{wire.Event{By: "the user"}, "Workmate: nobody answered the question about Merge: o/r#5\n"},
+		{wire.Event{By: "Workmate", Nobody: true}, "Workmate: nobody answered the question about Merge: o/r#6\n"},
 	} {
 		x.ev.Kind, x.ev.ID = wire.Answer, fmt.Sprint("a", i)
 		p.add(wire.Event{Kind: wire.Ask, ID: x.ev.ID, Tool: "Merge", Text: fmt.Sprintf("o/r#%d", i)}, x.ev)

@@ -75,12 +75,16 @@ type Options struct {
 	GitHub  *github.Client              // empty means: with the sign-in on this computer
 	Memory  func() (memory.Room, error) // of this computer, for tests
 	Desk    Desk                        // the same
+	Close   func()                      // ends the program as a person does, so that it can be replaced
 }
 
 // App is one running app.
 type App struct {
 	opt    Options
 	outbox *outbox
+
+	answering sync.Mutex // held while an answer is given; taken before mu
+	missed    missed
 
 	mu      sync.Mutex
 	cfg     Config
@@ -218,6 +222,7 @@ func Open(opt Options) (*App, error) {
 	sum := sha256.Sum256([]byte(opt.Dir))
 	opt.Agent.Mark = hex.EncodeToString(sum[:6])
 	opt.Agent.Decide, opt.Agent.Kinds, opt.Agent.Why, opt.Agent.Tools, opt.Agent.Call = a.decide, a.kindsOf, a.why, tools, a.call
+	opt.Agent.Real, opt.Agent.After = a.really, a.after
 	opt.Agent.Begin, opt.Agent.Dropped, opt.Agent.Keeper = a.begins, a.dropped, keeps{&a.works}
 	opt.Agent.Emit = func(session string, ev wire.Event) {
 		if ev.Turn != nil {
@@ -364,6 +369,7 @@ func (a *App) Run(ctx context.Context) {
 	}
 	wg.Go(func() { a.getRepos(ctx) })
 	wg.Go(func() { a.updateAgents(ctx) })
+	wg.Go(func() { a.watchOffer(ctx) })
 	for ctx.Err() == nil {
 		one, cancel := context.WithCancel(ctx)
 		a.mu.Lock()
@@ -437,7 +443,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	hello.Rights, hello.Cut, hello.Looks, hello.Files = cfg.Folders, cfg.Cut, true, true
 	hello.Far, hello.Doing, hello.VPN = cfg.Far, a.fars.doing(), cfg.VPN != nil
 	hello.Run, hello.Pauses, hello.Paused = a.update.run, true, a.update.id()
-	hello.Keeps, hello.Open = true, a.askedFirst()
+	hello.Keeps, hello.Open, hello.Nobody, hello.Offer = true, a.askedFirst(), true, a.offersTo()
 	if hello.Rights == nil {
 		hello.Rights = []wire.Folder{}
 	}
@@ -580,10 +586,16 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		if kept = kept || a.update.held(); !kept {
 			a.confirm(c.Session, id, false)
 		}
-		if c.OK && c.Keep == wire.ThisSession {
-			a.allow(c.Session, c.ID, c.Keep)
+		a.answering.Lock()
+		if c.Nobody {
+			a.leaveOut(c.Session, c.ID)
+		} else {
+			if c.OK && c.Keep == wire.ThisSession {
+				a.allow(c.Session, c.ID, c.Keep)
+			}
+			a.answeredFor(c.Session, c.ID, c.OK, false, c.Minutes, c.Keep)
 		}
-		a.answeredFor(c.Session, c.ID, c.OK, false, c.Minutes, c.Keep)
+		a.answering.Unlock()
 		if kept {
 			a.confirm(c.Session, id, false)
 		}

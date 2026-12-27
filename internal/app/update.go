@@ -2,18 +2,22 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"maps"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/ready"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -33,13 +37,21 @@ type updateTimes struct {
 	Long   time.Duration // long work that takes longer is looked at; also when it gives no sign of life for this long
 	Again  time.Duration // when it is looked at once more
 	Answer time.Duration // how long a session may think about it, and how long what was ended may take to be gone
+
+	Tidy  time.Duration // for what Workmate itself does, when a person updates at once
+	Offer time.Duration // how often to see whether a new version was put ready
+	Start time.Duration // for the program that updates, until the update goes on
 }
 
 var usualTimes = updateTimes{Look: 500 * time.Millisecond, Tell: 5 * time.Second, Hold: 10 * time.Minute, Alone: 30 * time.Minute,
-	Long: 10 * time.Minute, Again: 30 * time.Minute, Answer: 2 * time.Minute}
+	Long: 10 * time.Minute, Again: 30 * time.Minute, Answer: 2 * time.Minute, Tidy: 15 * time.Second, Offer: 3 * time.Second, Start: 3 * time.Minute}
 
 var (
-	errOldHost = errors.New("this server does not know of updates")
+	errOldHost  = errors.New("this server does not know of updates")
+	errUpdates  = errors.New("an update goes on already")
+	errStarting = errors.New("an update is being started already")
+	errOver     = errors.New("this update is over already")
+	errNoOffer  = errors.New("this version is not ready any more, or another one was put ready since; look once more")
 )
 
 // updating is how far that is.
@@ -60,6 +72,20 @@ type updating struct {
 	looks   map[string]*finding // what was found of long work, by session and work
 	asking  map[string]struct{} // the sessions whose long work is looked at now
 	numbers int                 // how many pieces of long work were asked about; each question has its own
+
+	offers offers
+	begun  time.Time                             // when a person pressed the button, until the update goes on
+	wants  bool                                  // and that it is at once
+	which  string                                // the ID of that version
+	start  func(x ready.Offer, dir string) error // the program that updates
+}
+
+// offers keeps what a person put ready, so that not each look reads whole programs.
+type offers struct {
+	mu   sync.Mutex
+	mark string       // the size and time of each file in it, when it was last looked at
+	now  *ready.Offer // only if it can be put there
+	said string       // the ID that the server heard of
 }
 
 // finding is what a session found of one piece of long work.
@@ -78,6 +104,7 @@ const mostVain = 3
 func (u *updating) open() {
 	u.times, u.run = usualTimes, store.NewID()
 	u.inside, u.again = map[string]int{}, make(chan struct{}, 1)
+	u.start = ready.Offer.Begin
 }
 
 // id is the update that goes on, or nothing.
@@ -162,7 +189,10 @@ func (a *App) pausing(life context.Context, p wire.Pause) {
 		before := u.end
 		ctx, cancel := context.WithCancel(life)
 		done := make(chan struct{})
-		u.now = &wire.Paused{ID: p.ID, Run: u.run, Phase: wire.UpdateGathering, Steps: []wire.Step{}, Ended: map[string][]string{}, Looks: true}
+		// What a person wants at once is only this update, if it comes of their button.
+		atOnce := u.starting(a.opt.Dir) && u.wants
+		u.begun, u.wants = time.Time{}, false
+		u.now = &wire.Paused{ID: p.ID, Run: u.run, Phase: wire.UpdateGathering, Steps: []wire.Step{}, Ended: map[string][]string{}, Looks: true, Now: atOnce}
 		u.vain = nil
 		u.looks, u.asking = map[string]*finding{}, map[string]struct{}{}
 		u.end = func() { cancel(); <-done }
@@ -180,6 +210,14 @@ func (a *App) pausing(life context.Context, p wire.Pause) {
 		}
 	case wire.PauseLift:
 		a.lift(p.ID)
+	case wire.PauseQuit:
+		u.mu.Lock()
+		parked := u.now != nil && u.now.ID == p.ID && u.now.Phase == wire.UpdateParked
+		u.mu.Unlock()
+		if parked && a.opt.Close != nil {
+			log.Print("an update of Workmate: it closes, to be replaced")
+			go a.opt.Close() // that ends this connection too
+		}
 	}
 }
 
@@ -250,6 +288,10 @@ func (a *App) getReady(ctx context.Context) {
 		}
 	}
 	for ctx.Err() == nil {
+		if u.atOnce() && a.LinkState() == Linked && a.cutOff(ctx, set, tell) {
+			a.staysParked(ctx, tell)
+			return
+		}
 		steps := a.waitsFor()
 		a.lookAt(ctx, &looking, began, steps)
 		set(wire.UpdateGathering, steps)
@@ -273,10 +315,15 @@ func (a *App) getReady(ctx context.Context) {
 			}
 			continue
 		}
-		for ctx.Err() == nil { // parked: the server keeps the rest
-			tell(false)
-			pause(ctx, u.times.Look)
-		}
+		a.staysParked(ctx, tell)
+	}
+}
+
+// staysParked tells the server that it is, which keeps the rest.
+func (a *App) staysParked(ctx context.Context, tell func(bool) ([]wire.Step, bool)) {
+	for ctx.Err() == nil {
+		tell(false)
+		pause(ctx, a.update.times.Look)
 	}
 }
 
@@ -302,6 +349,9 @@ func (a *App) holdAll(ctx context.Context, set func(string, []wire.Step), tell f
 	set(wire.UpdateHolding, a.waitsFor())
 	began, seen := time.Now(), map[string]bool{}
 	for ctx.Err() == nil {
+		if u.atOnce() {
+			return false // the caller sees that too; nothing begins until then
+		}
 		steps := a.waitsFor()
 		set(wire.UpdateHolding, steps)
 		far, ok := tell(len(steps) == 0)
@@ -353,7 +403,11 @@ func (a *App) park(ctx context.Context, set func(string, []wire.Step), tell func
 		ended[id] = slices.Clone(list)
 	}
 	u.mu.Unlock()
-	a.opt.Agent.Park(ended)
+	if u.atOnce() {
+		u.adds(a.opt.Agent.CutOff(ended))
+	} else {
+		a.opt.Agent.Park(ended)
+	}
 	a.takeQuestionsBack()
 	a.outbox.drained(ctx)
 	set(wire.UpdateParked, []wire.Step{})
@@ -726,4 +780,252 @@ func (a *App) takeQuestionsBack() {
 		}
 		close(q.done)
 	}
+}
+
+// ---- The button ----
+
+// atOnce reports whether a person does not want to wait.
+func (u *updating) atOnce() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.now0().Now
+}
+
+// adds puts what was cut off with what a session has to hear after the update.
+func (u *updating) adds(lost map[string][]string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.now == nil {
+		return
+	}
+	ended := maps.Clone(u.now.Ended) // the old one can be on its way to the server
+	for id, list := range lost {
+		ended[id] = append(slices.Clone(ended[id]), list...)
+	}
+	u.now.Ended = ended
+}
+
+// starting reports whether the program that a person started did not come as far as
+// the update yet. The caller holds the lock.
+func (u *updating) starting(dir string) bool {
+	if u.begun.IsZero() {
+		return false
+	}
+	x := ready.Last(dir)
+	if x.Step == ready.Over && x.Offer == u.which && x.Ended >= u.begun.UnixMilli() || time.Since(u.begun) > u.times.Start {
+		u.begun, u.wants = time.Time{}, false
+	}
+	return !u.begun.IsZero()
+}
+
+// beginUpdate does what a person pressed in the window: begin with the version that
+// they saw, or, with id, no longer wait for the update that goes on, whoever began it.
+func (a *App) beginUpdate(atOnce bool, id, which string) error {
+	u := &a.update
+	u.mu.Lock()
+	switch {
+	case u.now != nil && (id == "" || id == u.now.ID):
+		defer u.mu.Unlock()
+		if !atOnce {
+			return errUpdates
+		}
+		u.now.Now = true
+		select {
+		case u.again <- struct{}{}:
+		default:
+		}
+		return nil
+	case id != "":
+		u.mu.Unlock()
+		return errOver
+	case u.starting(a.opt.Dir):
+		defer u.mu.Unlock()
+		if !atOnce || which != u.which {
+			return errStarting
+		}
+		u.wants = true
+		return nil
+	}
+	u.begun, u.wants, u.which = time.Now(), atOnce, which
+	u.mu.Unlock()
+	x, err := a.offered(), errNoOffer
+	if x != nil && x.ID == which {
+		log.Printf("an update of Workmate: a person begins it, with %s", cmp.Or(x.Version, "a new version"))
+		a.untilTold(which)
+		err = u.start(*x, a.opt.Dir)
+	}
+	if err != nil {
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		u.begun, u.wants = time.Time{}, false
+	}
+	return err
+}
+
+// updateHere is what the window shows of a new version, besides the update itself.
+func (a *App) updateHere() any {
+	out := struct {
+		Offer    *wire.Offer `json:"offer"`
+		Starting bool        `json:"starting"`
+		Work     int         `json:"work"` // how many sessions something would be cut off of now
+		Failed   string      `json:"failed,omitempty"`
+	}{Offer: a.offerSays(), Work: len(a.wouldCut())}
+	u := &a.update
+	u.mu.Lock()
+	out.Starting = u.starting(a.opt.Dir)
+	tried := u.which
+	u.mu.Unlock()
+	// Why it is not there, although a person tried. If somebody called it off, they know.
+	if x := ready.Last(a.opt.Dir); x.Offer != "" && (x.Offer == tried || out.Offer != nil && x.Offer == out.Offer.ID) && x.Step == ready.Over && x.Code != 0 && (x.Code != ready.Off || x.Outcome == ready.Half) {
+		out.Failed = line(x.Why)
+	}
+	return out
+}
+
+// wouldCut names the sessions of which something would be cut off now.
+func (a *App) wouldCut() []string {
+	all := append(a.preparing(), a.opt.Agent.AtWork()...)
+	slices.Sort(all)
+	return slices.Compact(all)
+}
+
+// offered gives the version that a person put ready, if it can take the place of this
+// app and all of it is as it was then. The version that runs is no new one.
+func (a *App) offered() *ready.Offer {
+	o := &a.update.offers
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	x, err := ready.Read(a.opt.Dir)
+	if err != nil || x == nil {
+		o.mark, o.now = "", nil
+		return nil
+	}
+	mark := x.ID
+	for _, f := range append(x.All(), x.App) {
+		if i, err := os.Stat(f.Path); err == nil {
+			mark += fmt.Sprint(" ", i.Size(), " ", i.ModTime().UnixNano())
+		}
+	}
+	if mark == o.mark {
+		return o.now
+	}
+	o.mark, o.now = mark, nil
+	self, err := os.Executable()
+	if err != nil {
+		return nil
+	}
+	here, err := os.Stat(self)
+	if place, err2 := os.Stat(x.App.Path); err != nil || err2 != nil || !os.SameFile(here, place) {
+		return nil // it is for another app
+	}
+	if err := ready.Same(x.All()...); err != nil {
+		log.Printf("an update of Workmate: what was put ready is not used: %v", err)
+		return nil
+	}
+	if sum, err := ready.Sum(x.App.Path); err != nil || sum == x.New.Sum && x.Replace == "" {
+		return nil
+	}
+	o.now = x
+	return x
+}
+
+func (a *App) offerSays() *wire.Offer {
+	x := a.offered()
+	if x == nil {
+		return nil
+	}
+	return &wire.Offer{ID: x.ID, Version: x.Version, At: x.At}
+}
+
+// offersTo is offerSays for the server, and keeps that it heard this.
+func (a *App) offersTo() *wire.Offer {
+	x, o := a.offerSays(), &a.update.offers
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.said = ""
+	if x != nil {
+		o.said = x.ID
+	}
+	return x
+}
+
+// untilTold waits until the server heard of this version and the app is linked. It
+// links anew to tell that, and an update cannot begin just then. Without a server the
+// program itself says what is wrong, so this takes a moment only.
+func (a *App) untilTold(which string) {
+	for o, began := &a.update.offers, time.Now(); time.Since(began) < 10*time.Second; time.Sleep(20 * time.Millisecond) {
+		o.mu.Lock()
+		told := o.said == which
+		o.mu.Unlock()
+		if told && a.LinkState() == Linked {
+			return
+		}
+	}
+}
+
+// watchOffer tells the server when a version is put ready, or is not there any more.
+// While an update goes on that waits, so that nothing breaks the link.
+func (a *App) watchOffer(ctx context.Context) {
+	for o := &a.update.offers; ctx.Err() == nil; pause(ctx, a.update.times.Offer) {
+		id := ""
+		if x := a.offered(); x != nil {
+			id = x.ID
+		}
+		o.mu.Lock()
+		news := id != o.said
+		o.mu.Unlock()
+		if news && a.update.id() == "" && a.LinkState() == Linked {
+			a.mu.Lock()
+			a.relink()
+			a.mu.Unlock()
+		}
+	}
+}
+
+// cutOff stops all agents without waiting for their steps, because a person wants to
+// update at once. It reports false if that is not so any more.
+func (a *App) cutOff(ctx context.Context, set func(string, []wire.Step), tell func(bool) ([]wire.Step, bool)) bool {
+	u := &a.update
+	u.close()
+	a.opt.Agent.Pause()
+	log.Print("an update of Workmate: a person does not want to wait, so what runs is cut off")
+	for began := time.Now(); ; pause(ctx, u.times.Look) { // once it knows, the server sends nothing new
+		set(wire.UpdateHolding, a.waitsFor())
+		if _, ok := tell(true); ctx.Err() != nil {
+			return false
+		} else if ok {
+			break
+		}
+		if time.Since(began) > u.times.Hold {
+			log.Print("an update of Workmate: the server cannot be reached, so all goes on")
+			a.lift("")
+			return false
+		}
+	}
+	a.fars.mu.Lock()
+	for _, x := range a.fars.all {
+		x.stop()
+	}
+	a.fars.mu.Unlock()
+	// What Workmate itself does is no step of a session: bringing commits out of a
+	// sandbox, for example. That takes a moment, and what does not end counts no more.
+	for began := time.Now(); a.tidies() && ctx.Err() == nil && time.Since(began) < u.times.Tidy; pause(ctx, u.times.Look) {
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+	a.park(ctx, set, tell)
+	return true
+}
+
+func (a *App) tidies() bool {
+	a.fars.mu.Lock()
+	n := len(a.fars.all)
+	a.fars.mu.Unlock()
+	a.update.mu.Lock()
+	n += len(a.update.inside)
+	a.update.mu.Unlock()
+	a.works.mu.Lock()
+	defer a.works.mu.Unlock()
+	return n+len(a.works.bring) > 0
 }

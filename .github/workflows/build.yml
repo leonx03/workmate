@@ -36,6 +36,7 @@ jobs:
           CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/workmate-server ./cmd/workmate-server
           CGO_ENABLED=0 GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o bin/workmate-server-arm64 ./cmd/workmate-server
           go build -trimpath -tags production -ldflags="-s -w" -o bin/workmate ./cmd/workmate
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/workmate-update ./cmd/workmate-update
       - name: Size limits of the plan
         run: |
           ls -l bin
@@ -122,6 +123,7 @@ jobs:
         shell: bash
         run: |
           CGO_ENABLED=0 go build -trimpath -tags production -ldflags="-s -w -H windowsgui" -o bin/workmate.exe ./cmd/workmate
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/workmate-update.exe ./cmd/workmate-update
           ls -l bin
           test $(stat -c %s bin/workmate.exe) -lt 40000000
       - name: The program file has its icon

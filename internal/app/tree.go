@@ -26,7 +26,8 @@ var aboutTime = 12 * time.Second
 // folder is a linked one or somewhere in it, and by its real path: a link could
 // lead out of it.
 func (a *App) workable(path string) error {
-	f := rights.Around(a.Config().Folders, path)
+	list := a.Config().Folders
+	f := rights.Around(list, path)
 	if f == nil {
 		return errors.New("this folder is not in one that Workmate may work in")
 	}
@@ -38,6 +39,12 @@ func (a *App) workable(path string) error {
 	}
 	if real != path {
 		return errors.New("this folder is a link to another one; start in that one")
+	}
+	for _, g := range rulerOf(list).around(path) {
+		at := *g
+		if at.Path = f.Path; g != f && rights.Wider([]wire.Folder{at}, []wire.Folder{*f}) {
+			return errors.New("this folder is also in " + g.Path + ", which has stricter rules; start there")
+		}
 	}
 	rel, err := filepath.Rel(f.Path, path)
 	if err != nil || !filepath.IsLocal(rel) {

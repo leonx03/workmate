@@ -366,7 +366,7 @@ func TestAQuestionInTheMiddleOfAStep(t *testing.T) {
 	x := newHeld(t, wire.Claude, wire.Yes)
 	x.says(use("1", "Bash", makeIt), hooked("1", "Bash", makeIt))
 	no := make(chan bool)
-	go func() { no <- x.h.AskWithin("s", wire.Event{Tool: "the internet", Text: "example.com"}) }()
+	go func() { no <- x.h.AskWithin("s", wire.Event{Tool: "the internet", Text: "example.com"}).OK }()
 	var id string
 	for id == "" {
 		x.r.mu.Lock()
@@ -669,8 +669,8 @@ func TestAToolOfWorkmateAsksOnce(t *testing.T) {
 	}
 	x = newHeld(t, wire.Claude, wire.Yes)
 	x.h.Keeper = kept
-	if ok, minutes, rest := x.h.AskFor("s", desk); !ok || minutes != 30 || !rest {
-		t.Errorf("%v %d %v", ok, minutes, rest)
+	if got, _ := x.h.Answered("s", desk); !got.OK || got.Minutes != 30 || !got.Rest {
+		t.Errorf("%+v", got)
 	}
 	if !x.h.Ask("s", setup) || len(kept.list) != 0 || x.asked() != 0 {
 		t.Errorf("left %+v", kept.list)
@@ -913,5 +913,171 @@ func TestAskedAnewItIsOfTheSameSubagent(t *testing.T) {
 	x.h.Lift()
 	if last := x.events[len(x.events)-1]; first.Parent != "1" || last.Kind != wire.Ask || last.ID == first.ID || last.Parent != "1" {
 		t.Errorf("first %+v, then %+v", first, last)
+	}
+}
+
+// A person who does not want to wait cuts off what runs. The agent hears what that was,
+// and none of it is among the steps that it has to do now.
+func TestATurnThatIsCutOffAtOnce(t *testing.T) {
+	cut := func(x *held) []wire.Event {
+		x.events = nil
+		x.r.mu.Lock()
+		defer x.r.mu.Unlock()
+		x.r.pause.parking, x.r.pause.atOnce = true, true
+		x.r.parked(&wire.Turn{})
+		return x.events
+	}
+	result := func(all []wire.Event, id string) string {
+		for _, ev := range all {
+			if ev.Kind == wire.Result && ev.ID == id {
+				return ev.Text
+			}
+		}
+		return ""
+	}
+	x := newHeld(t, wire.Claude, wire.Yes)
+	x.says(use("1", "Bash", makeIt), hooked("1", "Bash", makeIt), mayI("1", "Bash", makeIt))
+	if got := x.h.AtWork(); !slices.Equal(got, []string{"s"}) {
+		t.Errorf("at work: %q", got)
+	}
+	x.h.Pause()
+	other := `{"command":"later","description":"later"}`
+	x.says(use("2", "Bash", other), hooked("2", "Bash", other))
+	got := cut(x)
+	end := got[len(got)-1]
+	ran, held, _ := strings.Cut(end.Detail, "These steps did not run")
+	if result(got, "1") != CutNow || result(got, "2") != NotRun || end.Kind != wire.Stopped || end.Cut != wire.CutUpdate || !strings.HasPrefix(ran, cutText) || !strings.Contains(ran, "- Bash: make it") || strings.Contains(ran, "later") || !strings.Contains(held, "- Bash: later") || strings.Contains(held, "make it") {
+		t.Errorf("%+v", got)
+	}
+
+	// A helper counts as a whole, and what goes on in the background too.
+	x = newHeld(t, wire.Claude, wire.Yes)
+	x.says(use("1", "Agent", `{"prompt":"look"}`), hooked("1", "Agent", `{"prompt":"look"}`), mayI("1", "Agent", `{"prompt":"look"}`),
+		`{"type":"system","subtype":"task_started","task_id":"a","tool_use_id":"1","task_type":"local_agent","description":"look","is_backgrounded":false}`,
+		`{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b","task_type":"local_bash","description":"serve"}]}`)
+	got = cut(x)
+	if end := got[len(got)-1]; !strings.Contains(end.Detail, "- A helper: look") || !strings.Contains(end.Detail, "- In the background: serve") || strings.Contains(end.Detail, "did not run") {
+		t.Errorf("%+v", end)
+	}
+
+	// A turn that only thinks loses nothing, and a question stays as it is.
+	x = newHeld(t, wire.Claude, wire.Yes)
+	got = cut(x)
+	if end := got[len(got)-1]; end.Cut != wire.CutUpdate || strings.Contains(end.Detail, "cut off") {
+		t.Errorf("%+v", end)
+	}
+	x = newHeld(t, wire.Claude, wire.Asks)
+	x.r.pause = pausing{}
+	x.says(use("1", "Bash", makeIt), hooked("1", "Bash", makeIt), mayI("1", "Bash", makeIt))
+	if x.asked() != 1 || len(x.h.AtWork()) != 0 {
+		t.Errorf("asked %d, at work %q", x.asked(), x.h.AtWork())
+	}
+	got = cut(x)
+	if end := got[len(got)-1]; result(got, "1") == CutNow || strings.Contains(end.Detail, "cut off") {
+		t.Errorf("%+v", got)
+	}
+}
+
+// Whoever asked hears that nobody was there, in words that never say that the user
+// refused. A yes that came first stands, and one that comes later does nothing.
+func TestNobodyAnsweredIsTold(t *testing.T) {
+	const codexRun = `{"id":7,"method":"item/commandExecution/requestApproval","params":{"threadId":"t","itemId":"1","command":"make it","cwd":"/w"}}`
+	begin := func(kind string) (x *held, ask func(), id string) {
+		x = newHeld(t, kind, wire.Asks)
+		x.h.Keeper = &notes{}
+		if ask, id = func() { x.says(mayI("1", "Bash", makeIt)) }, "q-1"; kind == wire.OpenAI {
+			x.r.p.(*codex).turn = "main"
+			ask, id = func() { x.says(codexRun) }, "7"
+		}
+		return x, ask, id
+	}
+	refused := map[string]string{wire.Claude: `"deny"`, wire.OpenAI: `"decline"`}
+	yes := map[string]string{wire.Claude: `"allow"`, wire.OpenAI: `"accept"`}
+	told := func(what, kind, got string) {
+		t.Helper()
+		if !strings.Contains(got, refused[kind]) || strings.Count(got, wire.NobodyText) != 1 || strings.Contains(got, "Refused by the user") || strings.Contains(got, yes[kind]) {
+			t.Errorf("%s, %s: it got %s", kind, what, got)
+		}
+		if kind == wire.OpenAI && (strings.Index(got, refused[kind]) > strings.Index(got, "turn/steer") || !strings.Contains(got, `"expectedTurnId":"main"`) || !strings.Contains(got, "- Command: make it")) {
+			t.Errorf("%s: %s", what, got)
+		}
+	}
+	for _, kind := range []string{wire.Claude, wire.OpenAI} {
+		x, ask, id := begin(kind)
+		ask()
+		x.answered()
+		if !x.h.LeaveOut("s", id) {
+			t.Fatalf("%s: it is not open", kind)
+		}
+		told("at once", kind, x.answered())
+		if x.h.Answer("s", id, true, true) || x.h.LeaveOut("s", id) || x.h.KindsOf("s", id) != nil || x.answered() != "" {
+			t.Errorf("%s: an answer after that counts", kind)
+		}
+
+		// While it is held for an update this waits, as an answer of a person does.
+		x, ask, id = begin(kind)
+		ask()
+		x.h.Pause()
+		x.answered()
+		if !x.h.LeaveOut("s", id) || x.answered() != "" || x.h.Answer("s", id, true, true) {
+			t.Errorf("%s: it does not wait", kind)
+		}
+		x.h.Lift()
+		told("called off", kind, x.answered())
+
+		// Its agent was stopped with it: the next one does the same step, and hears it.
+		x, ask, id = begin(kind)
+		kept := x.h.Keeper
+		ask()
+		x.h.Pause()
+		x.h.LeaveOut("s", id)
+		x.parks()
+		x, ask, _ = begin(kind)
+		x.h.Keeper = kept
+		ask()
+		if told("after the update", kind, x.answered()); x.asked() != 0 {
+			t.Errorf("%s: it is asked anew", kind)
+		}
+
+		// A person was first.
+		x, ask, id = begin(kind)
+		ask()
+		x.answered()
+		x.h.Answer("s", id, true, true)
+		if x.h.LeaveOut("s", id) || !strings.Contains(x.answered(), yes[kind]) {
+			t.Errorf("%s: the yes does not stand", kind)
+		}
+		x, ask, id = begin(kind)
+		ask()
+		x.h.Pause()
+		x.answered()
+		x.h.Answer("s", id, true, true)
+		if x.h.LeaveOut("s", id) {
+			t.Errorf("%s: the yes that waits does not stand", kind)
+		}
+		x.h.Lift()
+		if got := x.answered(); !strings.Contains(got, yes[kind]) || strings.Contains(got, wire.NobodyText) {
+			t.Errorf("%s: %s", kind, got)
+		}
+
+		// In the middle of a step, and in a tool of Workmate.
+		x, _, _ = begin(kind)
+		over := make(chan Said, 1)
+		go func() { over <- x.h.AskWithin("s", wire.Event{Tool: "the internet", Text: "example.com"}) }()
+		x.h.LeaveOut("s", x.open(1)[0])
+		if got := <-over; got.OK || !got.Nobody {
+			t.Errorf("%s: it reaches it, or it hears that the user refused: %+v", kind, got)
+		}
+		if kind == wire.Claude {
+			x.says(hooked("2", "Bash", makeIt))
+		}
+		if got := x.answered(); strings.Count(got, wire.NobodyText) != 1 || !strings.Contains(got, "- the internet: example.com") || strings.Contains(got, "deny") {
+			t.Errorf("%s, in a step: %s", kind, got)
+		}
+		go func() { got, _ := x.h.Answered("s", wire.Event{Tool: "Push", Text: "b"}); over <- got }()
+		x.h.LeaveOut("s", x.open(1)[0])
+		if got := <-over; got.OK || !got.Nobody || x.answered() != "" {
+			t.Errorf("%s, a tool of Workmate: %+v", kind, got)
+		}
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/github"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -54,8 +55,8 @@ type landings struct {
 	one  sync.Mutex    // held while something is merged, also by the tool itself
 	wake chan struct{} // look now
 
-	now func() time.Time                                      // for tests
-	ask func(session string, ev wire.Event) (ok, person bool) // the same; person says that somebody answered
+	now func() time.Time                                                    // for tests
+	ask func(session string, ev wire.Event) (got agent.Said, answered bool) // the same
 }
 
 func (l *landings) ring() {

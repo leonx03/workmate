@@ -55,7 +55,8 @@ const (
 	CutOff  = "cut"  // between two steps
 	CutOpen = "open" // while a command, a change or a question was open, or perhaps one was
 
-	// CutUpdate is between two steps, by Workmate itself, for its own update. Detail
+	// CutUpdate is by Workmate itself, for its own update: between two steps, or in the
+	// middle of one if a person updates at once, and then the text says which. Detail
 	// holds what the agent has to hear of that. It goes on by itself.
 	CutUpdate = "update"
 )
@@ -131,11 +132,12 @@ type Event struct {
 	Before   int      `json:"before,omitempty"` // tokens, of a summary
 	After    int      `json:"after,omitempty"`
 	Context  *Context `json:"context,omitempty"`
-	Place    string   `json:"place,omitempty"` // where the agent works: Sandbox or Direct
-	Here     bool     `json:"here,omitempty"`  // only a person at the computer itself may approve this
-	Kinds    []string `json:"kinds,omitempty"` // of an Ask: what a person can approve with it for later, as in package kinds
-	Why      string   `json:"why,omitempty"`   // of an Ask: the reason that it asks, in one plain sentence
-	Keep     string   `json:"keep,omitempty"`  // of an Answer: how long the kinds are approved, if not once; of an Ask: how long a person can choose
+	Place    string   `json:"place,omitempty"`  // where the agent works: Sandbox or Direct
+	Here     bool     `json:"here,omitempty"`   // only a person at the computer itself may approve this
+	Kinds    []string `json:"kinds,omitempty"`  // of an Ask: what a person can approve with it for later, as in package kinds
+	Why      string   `json:"why,omitempty"`    // of an Ask: the reason that it asks, in one plain sentence
+	Keep     string   `json:"keep,omitempty"`   // of an Answer: how long the kinds are approved, if not once; of an Ask: how long a person can choose
+	Nobody   bool     `json:"nobody,omitempty"` // of an Answer: the time was over before a person said anything, so the step was left out
 	Turn     *Turn    `json:"turn,omitempty"`
 	Minutes  int      `json:"minutes,omitempty"` // of an Answer about the desktop: how long
 	Role     string   `json:"role,omitempty"`    // of a session that leads others
@@ -163,6 +165,21 @@ type Event struct {
 	Src string `json:"src,omitempty"`
 	N   int64  `json:"n,omitempty"`
 }
+
+// Unanswered reports whether an Answer is none of a person: nobody was there in time,
+// it was taken back, or it ended with long work.
+func (ev Event) Unanswered() bool {
+	return !ev.OK && (ev.Nobody || ev.By == "cancelled" || ev.By == "the user")
+}
+
+// NobodyText is what an agent hears of a step that was left out because nobody
+// answered. It must never read as a word of the user.
+const NobodyText = "Nobody answered within 10 minutes, so this did not run. The user did not refuse it, and did not approve it. " +
+	"Do not ask for the same again and do not reach the same in a way that avoids the question. " +
+	"Do another part, or leave this out, and say in your last message what you left out."
+
+// LateText is what a person reads who answers after that.
+const LateText = "Nobody answered in time, so this step was left out. Write in the session if it still has to happen."
 
 // Ending is one end of a turn of a session.
 type Ending struct {
@@ -218,14 +235,25 @@ type Session struct {
 	Landings   []Land   `json:"landings,omitempty"` // that it asked for and that still wait; never changed, only replaced
 	Now        *Now     `json:"now,omitempty"`      // made by the server; never changed, only replaced
 	Need       *Need    `json:"need,omitempty"`     // made by the server for a page; nil from an older one
+	LeftOut    int      `json:"leftOut,omitempty"`  // steps that did not run because nobody answered, since a person wrote in it or put it away
+
+	// Until says of each open question that does not wait without end when it is
+	// refused, by its ID and in Unix milliseconds. The server makes it for a page.
+	Until map[string]int64 `json:"until,omitempty"`
 
 	Asker  string `json:"-"` // the session that hears how this work ends: the last message came from it, or it started this Manager
 	Aside  bool   `json:"-"` // the last message in this Manager came from a person, and is no part of that work
+	Wrote  bool   `json:"-"` // a person wrote in it, and the one that leads gave it no work since
 	Alone  int    `json:"-"` // messages in a row that did not come from a person
 	Halter string `json:"-"` // who stopped it since the last message
 	Asks   int64  `json:"-"` // Seq of its newest open question, or 0
 	Ended  int64  `json:"-"` // Seq of the step with which it came to rest
 }
+
+// Led reports whether a session does work that another session gave it, and no person
+// wrote in it since. Only then its questions do not wait without end. That is not what
+// Aside says: a report of a session of its own ends that, and is no new work.
+func (x Session) Led() bool { return x.Parent != "" && x.Asker != "" && !x.Wrote }
 
 // Need says that a session needs a person.
 type Need struct {
@@ -640,6 +668,7 @@ type Command struct {
 	OK      bool     `json:"ok,omitempty"`
 	Keep    string   `json:"keep,omitempty"`
 	Minutes int      `json:"minutes,omitempty"`
+	Nobody  bool     `json:"nobody,omitempty"` // of an Answer or FarAnswer: nobody gave it in time; never with OK
 	Place   string   `json:"place,omitempty"`
 	Cut     *Cut     `json:"cut,omitempty"`
 	Far     *Far     `json:"far,omitempty"`
@@ -667,6 +696,7 @@ const (
 	PauseGather = "gather" // begin; or, for the same update, try holding again
 	PauseStop   = "stop"   // end the long work in Only, because By says so
 	PauseLift   = "lift"   // all goes on
+	PauseQuit   = "quit"   // close, now that all is parked, to be replaced
 )
 
 // Paused is how far the app is with that. Older servers do not know it, and then
@@ -680,6 +710,15 @@ type Paused struct {
 	Ended map[string][]string `json:"ended,omitempty"` // by session: the long work that was ended for this update
 	Looks bool                `json:"looks,omitempty"` // the sessions look at their long work, so a person only has to where Step.Person says so
 	Ask   string              `json:"ask,omitempty"`   // a session that does not know: who leads it? Then nothing else in here counts
+	Now   bool                `json:"now,omitempty"`   // a person updates at once: nothing is waited for, and what runs is cut off
+}
+
+// Offer is a new version that a person put ready on a computer. Only the window there
+// can begin with it.
+type Offer struct {
+	ID      string `json:"id"`
+	Version string `json:"version,omitempty"` // its commit, if that is known
+	At      int64  `json:"at"`                // Unix milliseconds
 }
 
 // EndedText comes before the long work that was ended for an update, for the agent
@@ -694,6 +733,13 @@ const (
 	UpdateReady     = "ready"     // the same, and nothing else goes through the server
 	UpdateDone      = "done"
 	UpdateOff       = "off"
+)
+
+// What a person can press in the window of the computer that is updated, and nowhere
+// else.
+const (
+	UpdateStart = "start" // once all steps are done
+	UpdateNow   = "now"   // at once
 )
 
 // Step is one thing that an update waits for.
@@ -945,6 +991,10 @@ type Hello struct {
 
 	Keeps bool     `json:"keeps,omitempty"` // it takes answers while it is getting ready, and keeps open questions over an update
 	Open  []string `json:"open,omitempty"`  // of those, the questions before a turn
+
+	Nobody bool `json:"nobody,omitempty"` // it knows an answer that nobody gave; an older app would tell its agent that the user refused
+
+	Offer *Offer `json:"offer,omitempty"`
 }
 
 // Ping says every few seconds that the app is there. Another one than that has no
@@ -1209,6 +1259,7 @@ type Computer struct {
 	VPN      bool      `json:"vpn,omitempty"`   // it has one for its sandboxes
 	Memory   *Memory   `json:"memory,omitempty"`
 	Seat     Seat      `json:"seat"` // for new sessions, where no folder has its own
+	Offer    *Offer    `json:"offer,omitempty"`
 }
 
 // Device is anything that was, or wants to be, linked.

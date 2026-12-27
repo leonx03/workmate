@@ -148,6 +148,13 @@ func (c *codex) answer(_ string, asked json.RawMessage, ok bool) error {
 	return c.r.sendLocked(map[string]any{"id": asked, "result": map[string]any{"decision": decision}})
 }
 
+// leave says why in a message of its own, because a refusal has no words here.
+func (c *codex) leave(_ string, asked json.RawMessage, about string) error {
+	err := c.answer("", asked, false)
+	c.missed(about)
+	return err
+}
+
 type codexLine struct {
 	ID     json.RawMessage `json:"id"`
 	Method string          `json:"method"`
@@ -491,18 +498,21 @@ func (c *codex) ask(id json.RawMessage, step string, act Action, tool, text, det
 	}
 	var kinds []string
 	why := ""
+	var after Afterwards
 	if may == wire.Asks {
-		kinds, why = c.r.kinds(act), c.r.why(act)
+		kinds, why, after = c.r.kinds(act), c.r.why(act), c.r.after(act)
 	}
 	hash := c.r.same(append([]string{tool, why}, shown...)...)
 	c.r.mu.Lock()
 	defer c.r.mu.Unlock()
+	ev := wire.Event{Kind: wire.Ask, ID: name, Tool: tool, Text: cut(text, 300), Detail: detail, Kinds: kinds, Why: why}
+	q := question{raw: id, kinds: kinds, step: step, hash: hash, after: after, ev: ev}
 	if may == wire.Asks {
 		if got, ok := c.r.answered(hash); ok {
 			if !got.OK {
 				c.r.mark(step, stepShown)
 			}
-			c.answer("", id, got.OK)
+			c.r.settle(name, q, got)
 			return
 		}
 	}
@@ -520,8 +530,7 @@ func (c *codex) ask(id json.RawMessage, step string, act Action, tool, text, det
 		return
 	}
 	c.r.mark(step, stepAsked)
-	ev := wire.Event{Kind: wire.Ask, ID: name, Tool: tool, Text: cut(text, 300), Detail: detail, Kinds: kinds, Why: why}
-	c.r.asks[name] = question{raw: id, kinds: kinds, step: step, hash: hash, ev: ev}
+	c.r.asks[name] = q
 	c.r.asksChanged()
 	emit(ev)
 }

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -82,15 +83,25 @@ func (a *App) Window(d Desktop) http.Handler {
 				http.Error(w, "a session uses this computer now and could press this itself; approve it on another device", http.StatusForbidden)
 				return
 			}
+			if q.Keep == "" && a.farWindow(r.Context(), m[1], q.ID, q.OK) {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			// What a yes also approves for later and the yes itself are one step, or a
+			// refusal could come between them.
+			a.answering.Lock()
+			defer a.answering.Unlock()
+			if a.wasLate(q.ID) {
+				http.Error(w, wire.LateText, http.StatusConflict)
+				return
+			}
 			if q.OK && q.Keep != "" {
 				if err := a.allow(m[1], q.ID, q.Keep); err != nil {
 					http.Error(w, err.Error(), http.StatusConflict)
 					return
 				}
 			}
-			if a.farWindow(r.Context(), m[1], q.ID, q.OK) {
-				w.WriteHeader(http.StatusNoContent)
-			} else if !a.answeredFor(m[1], q.ID, q.OK, true, q.Minutes, q.Keep) {
+			if !a.answeredFor(m[1], q.ID, q.OK, true, q.Minutes, q.Keep) {
 				http.Error(w, "this question is not open on this computer; answer it on a phone, or in the window of the computer it is about", http.StatusConflict)
 			} else {
 				a.record(m[1], wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, Keep: q.Keep, Minutes: q.Minutes, By: a.Config().Name, At: time.Now().UnixMilli()})
@@ -171,10 +182,29 @@ func (a *App) Window(d Desktop) http.Handler {
 		}
 		fail(w, a.RunServer(r.PathValue("id"), q.On))
 	})
+	mux.HandleFunc("GET /app/update", func(w http.ResponseWriter, r *http.Request) { json.NewEncoder(w).Encode(a.updateHere()) })
 	// The server takes no word about an update from a computer that runs agents. From
-	// the window it goes through the app, which signs it.
+	// the window it goes through the app, which signs it. To begin one, or not to wait
+	// for it any more, is only for who sits here: no server is asked, and none can.
 	mux.HandleFunc("POST /app/update", func(w http.ResponseWriter, r *http.Request) {
-		resp, code, err := a.fetch(r.Context(), http.MethodPost, "/api/app/update", io.LimitReader(r.Body, 4<<10))
+		b, err := io.ReadAll(io.LimitReader(r.Body, 4<<10))
+		var q struct{ ID, Do, Offer string }
+		if err == nil {
+			err = json.Unmarshal(b, &q)
+		}
+		if err != nil {
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		if q.Do == wire.UpdateStart || q.Do == wire.UpdateNow {
+			if err := a.beginUpdate(q.Do == wire.UpdateNow, q.ID, q.Offer); err != nil {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		resp, code, err := a.fetch(r.Context(), http.MethodPost, "/api/app/update", bytes.NewReader(b))
 		if err != nil {
 			http.Error(w, err.Error(), cmp.Or(code, http.StatusBadGateway))
 			return

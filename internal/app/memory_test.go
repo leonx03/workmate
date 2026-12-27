@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -27,8 +29,19 @@ import (
 const actsAsAgent = "WORKMATE_TEST_AGENT"
 
 func TestMain(m *testing.M) {
+	// No test reaches another computer, whatever name it asks for: the name that an app
+	// begins with can be that of a real server.
+	http.DefaultTransport.(*http.Transport).DialContext = func(ctx context.Context, network, at string) (net.Conn, error) {
+		if host, _, err := net.SplitHostPort(at); err != nil || host != "localhost" && !net.ParseIP(host).IsLoopback() {
+			return nil, errors.New("a test asks for " + at)
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, at)
+	}
 	if name := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe"); name == "docker" || name == "wsl" {
 		os.Exit(actsAsDocker(name, filepath.Dir(os.Args[0]), os.Args[1:]))
+	}
+	if len(os.Args) == 3 && os.Args[1] == "look" {
+		os.Exit(looksAtItself(os.Args[2]))
 	}
 	if port := os.Getenv("WORKMATE_TEST_SERVER"); port != "" {
 		modelServer(port)
@@ -111,6 +124,13 @@ type memoryTest struct {
 }
 
 func newMemoryTest(t *testing.T, free uint64) *memoryTest {
+	server := httptest.NewServer(http.NotFoundHandler()) // one without notes
+	t.Cleanup(server.Close)
+	return memoryTestAt(t, free, server.Client(), strings.TrimPrefix(server.URL, "http://"))
+}
+
+// memoryTestAt is one with another server, or a stand-in for it.
+func memoryTestAt(t *testing.T, free uint64, client *http.Client, server string) *memoryTest {
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -118,15 +138,13 @@ func newMemoryTest(t *testing.T, free uint64) *memoryTest {
 	m := &memoryTest{t: t}
 	m.free.Store(free)
 	host := &agent.Host{Claude: self, Env: []string{actsAsAgent + "=1"}}
-	server := httptest.NewServer(http.NotFoundHandler()) // one without notes
-	t.Cleanup(server.Close)
-	m.App, err = Open(Options{Dir: t.TempDir(), Client: server.Client(), Agent: host, Memory: func() (memory.Room, error) {
+	m.App, err = Open(Options{Dir: t.TempDir(), Client: client, Agent: host, Memory: func() (memory.Room, error) {
 		return memory.Room{Free: m.free.Load(), Total: 16 << 30}, nil
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.cfg.Server = strings.TrimPrefix(server.URL, "http://")
+	m.cfg.Server = server
 	folder, err := filepath.EvalSymlinks(t.TempDir()) // on GitHub it has a short name
 	if err != nil {
 		t.Fatal(err)

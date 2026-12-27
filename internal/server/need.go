@@ -71,6 +71,9 @@ func (s *Server) allWithNeeds() []wire.Session {
 			leads[x.ID] = true
 		}
 	}
+	for i := range list {
+		list[i].Until = s.until(list[i])
+	}
 	s.withNeeds(list, leads)
 	return list
 }
@@ -98,6 +101,7 @@ func (s *Server) pushRow(id string) {
 	if err != nil {
 		return
 	}
+	x.Until = s.until(x)
 	list := []wire.Session{x}
 	s.withNeeds(list, map[string]bool{id: x.Role != "" && x.State == wire.Idle && (s.landsOut(x) || slices.ContainsFunc(s.workOf(id), s.comes))})
 	s.push(sse("session", list[0]))

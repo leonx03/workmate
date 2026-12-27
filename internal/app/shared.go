@@ -125,9 +125,10 @@ func (a *App) takeFile(ctx context.Context, session string, w work, look bool, n
 	from := "/api/app/files/" + x.ID + "?" + about
 	resp, code, err := a.fetch(ctx, http.MethodGet, from, nil)
 	if code == http.StatusPreconditionRequired {
-		if !a.opt.Agent.Ask(session, wire.Event{Tool: "Private file", Text: x.Name, At: time.Now().UnixMilli(), Why: "This file comes from a private session",
-			Detail: "file: " + x.Name + "\nsession: " + a.accountName(w.Account) + " in " + w.Folder + "\n\nThis file comes from a private session with an own model. After a yes, an outside model can read it."}) {
-			return "", errors.New("The user did not allow this. Do not ask it again unless they say so.")
+		if _, no := a.asksOr(session, wire.Event{Tool: "Private file", Text: x.Name, At: time.Now().UnixMilli(), Why: "This file comes from a private session",
+			Detail: "file: " + x.Name + "\nsession: " + a.accountName(w.Account) + " in " + w.Folder + "\n\nThis file comes from a private session with an own model. After a yes, an outside model can read it."},
+			"The user did not allow this. Do not ask it again unless they say so."); no != "" {
+			return "", errors.New(no)
 		}
 		resp, _, err = a.fetch(ctx, http.MethodGet, from+"&ok=1", nil)
 	}
@@ -211,7 +212,7 @@ func (a *App) shareFile(ctx context.Context, session string, w work, file, name,
 			}
 			file = filepath.Join(dir, file)
 		}
-		real, err := realPath(file)
+		real, err := a.realOf(w, file)
 		if err != nil || !a.mayRead(w, real) {
 			return "", errors.New("this file is outside what this session may read")
 		}

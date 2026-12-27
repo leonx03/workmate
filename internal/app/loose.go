@@ -51,10 +51,10 @@ func (a *App) isLoose(ctx context.Context, c wire.Command) bool {
 // notLoose says which paths a session may not have from a folder, or put there.
 func (a *App) notLoose(w work) func(path string) bool {
 	list := a.Config().Folders
-	here := rights.Around(list, w.Folder)
+	here, rules := rights.Around(list, w.Folder), rulerOf(list)
 	closed := append(a.closedFrom(w.Folder), a.hidden(list, w.Folder, w.Account, w.Real)...)
 	return func(p string) bool {
-		return protected(filepath.Base(p)) || shut(closed, p) || never(list, p, w.Account, w.Real) || rights.Around(list, p) != here
+		return protected(filepath.Base(p)) || shut(closed, p) || rules.never(p, w.Account, w.Real) || rights.Around(list, p) != here || len(rules.others(w, p)) > 0
 	}
 }
 
@@ -161,8 +161,8 @@ func (a *App) putBack(session string, w work, reason string) (string, bool) {
 		if a.auto(w) {
 			why = "This removes " + count(gone) + " from a folder without git"
 		}
-		if !a.opt.Agent.Ask(session, wire.Event{Tool: "Files", Text: count(len(p.list)), Detail: detail, Kinds: back, Why: why, At: time.Now().UnixMilli()}) {
-			return "The user did not allow this. The changes are still in your copy.", false
+		if _, no := a.asksOr(session, wire.Event{Tool: "Files", Text: count(len(p.list)), Detail: detail, Kinds: back, Why: why, At: time.Now().UnixMilli()}, "The user did not allow this."); no != "" {
+			return no + " The changes are still in your copy.", false
 		}
 		var stop func() // the user could take their time
 		ctx, stop = context.WithTimeout(context.Background(), copyTime)

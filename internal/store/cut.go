@@ -34,6 +34,7 @@ type begun struct {
 type told struct {
 	id, step string
 	ok       bool
+	nobody   bool // nobody gave it in time
 }
 
 func (s *session) begin(msg wire.Event, sure bool) {
@@ -167,19 +168,26 @@ func (s *session) answered(ask, ev wire.Event) {
 	if b == nil || ask.Computer != "" || ev.By == "cancelled" {
 		return
 	}
+	b.told = append(b.told, told{ask.ID, stepOf(ask), ev.OK, ev.Nobody})
+}
+
+// stepOf is what a question is about, in one line.
+func stepOf(ask wire.Event) string {
 	step := ask.Tool
 	if text := strings.Join(strings.Fields(cmp.Or(ask.Text, ask.Detail)), " "); text != "" {
 		step += ": " + short(text, 300)
 	}
-	b.told = append(b.told, told{ask.ID, step, ev.OK})
+	return step
 }
 
 // heard is what the agent has to hear first when a turn goes on.
 func (b *begun) heard() string {
-	yes, no := "", ""
+	yes, no, nobody := "", "", ""
 	for _, x := range b.told {
 		if x.ok {
 			yes += "\n- " + x.step
+		} else if x.nobody {
+			nobody += "\n- " + x.step
 		} else {
 			no += "\n- " + x.step
 		}
@@ -190,6 +198,9 @@ func (b *begun) heard() string {
 	}
 	if no != "" {
 		parts = append(parts, "The user refused this. Do not do it, also if it is named above:"+no)
+	}
+	if nobody != "" {
+		parts = append(parts, wire.NobodyText+" This is about:"+nobody)
 	}
 	return strings.TrimSpace(strings.Join(parts, "\n\n"))
 }
@@ -388,7 +399,7 @@ func (b *begun) goOn(by, cut string) wire.Event {
 	text := "This comes from Workmate, not from the user. Your turn was cut off, because the agent or the computer stopped. " +
 		"Go on where you were. What was finished is done, so do not do it again. What ran in the background has ended."
 	if cut == wire.CutUpdate {
-		text = "This comes from Workmate, not from the user. Workmate was updated, so you were stopped between two steps. " +
+		text = "This comes from Workmate, not from the user. Workmate was updated, so you were stopped. " +
 			"Go on where you were. What has a result is done, so do not do it again."
 	}
 	if note := b.heard(); note != "" && !b.did {

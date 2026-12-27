@@ -50,7 +50,7 @@ func TestGate(t *testing.T) {
 	defer own.Close()
 	u, _ := url.Parse(own.URL)
 	asked := ""
-	g := &Gate{Secret: "s", Hosts: []string{"api.example.com"}, Own: u, OwnKey: "key", Allow: func(_ context.Context, h string) bool { asked = h; return h != "no.example.com" }}
+	g := &Gate{Secret: "s", Hosts: []string{"api.example.com"}, Own: u, OwnKey: "key", Allow: func(_ context.Context, h string) (bool, string) { asked = h; return h != "no.example.com", "" }}
 	agent := url.UserPassword("agent", "s")
 
 	if code, body := through(t, g, agent, "http://"+OwnHost+"/v1/x"); code != 200 || body != "Bearer key /v1/x" {
@@ -106,5 +106,28 @@ func TestMuxCarriesMoreThanItsWindow(t *testing.T) {
 	toApp.Close()
 	if _, err := m.Accept(); err != net.ErrClosed {
 		t.Error(err)
+	}
+}
+
+// TestGateSaysWhy: a command hears that nobody answered, and else that the host is
+// not allowed. It opens no port.
+func TestGateSaysWhy(t *testing.T) {
+	for _, why := range []string{"", "Nobody answered"} {
+		g := &Gate{Allow: func(context.Context, string) (bool, string) { return false, why }}
+		for _, method := range []string{http.MethodGet, http.MethodConnect} {
+			target := "http://example.com/"
+			if method == http.MethodConnect {
+				target = "example.com:443"
+			}
+			w := httptest.NewRecorder()
+			g.ServeHTTP(w, httptest.NewRequest(method, target, nil))
+			want := "Workmate: " + why
+			if why == "" {
+				want = "Workmate: example.com is not allowed in this folder"
+			}
+			if w.Code != http.StatusForbidden || strings.TrimSpace(w.Body.String()) != want {
+				t.Errorf("%s: %d %q, not %q", method, w.Code, w.Body, want)
+			}
+		}
 	}
 }
