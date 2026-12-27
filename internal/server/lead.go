@@ -92,11 +92,13 @@ func (s *Server) led(me wire.Session, l *link, q wire.Lead) (wire.Led, error) {
 			return wire.Led{}, errors.New("only a coordinator works with pull requests")
 		}
 		for _, x := range s.reached(me, l) {
-			if slices.ContainsFunc(x.PRs, func(p wire.PR) bool { return strings.EqualFold(p.Repo, q.Repo) && p.Number == q.Number }) {
+			if hasPR(x, q) {
 				return wire.Led{Folder: x.Folder}, nil
 			}
 		}
-		return wire.Led{}, errors.New("no session under this one has that pull request")
+		return wire.Led{}, errNoPR
+	case "merge":
+		return s.leadMerge(me, l, q)
 	}
 	// The rest is about one session.
 	list := s.reached(me, l)
@@ -138,6 +140,31 @@ func (s *Server) led(me wire.Session, l *link, q wire.Lead) (wire.Led, error) {
 	}
 	return wire.Led{}, errors.New("unknown request")
 }
+
+func hasPR(x wire.Session, q wire.Lead) bool {
+	return slices.ContainsFunc(x.PRs, func(p wire.PR) bool { return strings.EqualFold(p.Repo, q.Repo) && p.Number == q.Number })
+}
+
+// leadMerge is pr for a manager. That has a word of its own, because an older app
+// does not hold a manager to the rights of its coordinator. The pull request has to
+// be of a session that it started, and of nobody else: two sessions can work on the
+// same branch, and then it is not for this one to say that it is done.
+func (s *Server) leadMerge(me wire.Session, l *link, q wire.Lead) (wire.Led, error) {
+	if me.Role != wire.Manager {
+		return wire.Led{}, errors.New("only a manager asks it this way")
+	}
+	list := s.reached(me, l)
+	i := slices.IndexFunc(list, func(x wire.Session) bool { return x.Parent == me.ID && hasPR(x, q) })
+	if i < 0 {
+		return wire.Led{}, errNoPR
+	}
+	if slices.ContainsFunc(s.store.List(), func(x wire.Session) bool { return x.ID != me.ID && x.Parent != me.ID && hasPR(x, q) }) {
+		return wire.Led{}, errors.New("a session that you did not start works on that pull request too, so it is not yours to merge; say so in your report")
+	}
+	return wire.Led{Folder: list[i].Folder, Over: me.Parent}, nil
+}
+
+var errNoPR = errors.New("no session under this one has that pull request")
 
 var errNoLead = errors.New("the coordinator that started this session is gone, so you cannot work with other sessions any more; tell the user how far you are")
 
@@ -541,7 +568,7 @@ func asksFor(me wire.Session, q wire.Lead, acc *wire.Account, where, role string
 		} else if !leaves {
 			why = append(why, "It works directly on the computer.")
 		}
-		why = append(why, "A manager keeps a list of tasks for one goal, and starts sessions of its own for them, one at a time. It does that without the coordinator, but only where the coordinator may too. It cannot merge or start another manager.")
+		why = append(why, "A manager keeps a list of tasks for one goal, and starts sessions of its own for them, one at a time. It does that without the coordinator, but only where the coordinator may too. It can merge the pull requests of those sessions, and that asks where it would ask the coordinator. It cannot start another manager.")
 	}
 	if len(why) == 0 {
 		return wire.Led{}
