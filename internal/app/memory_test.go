@@ -343,6 +343,64 @@ func TestWorkInTheBackgroundMakesRoomLast(t *testing.T) {
 	}
 }
 
+// Agents that just started get their part kept free, but work in the background does not
+// end for that: soon they count for what they use, and there can be room as it is.
+func TestWorkInTheBackgroundStaysWhileOthersStart(t *testing.T) {
+	m := memoryTestAt(t, 15<<30, &http.Client{Transport: trip(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: http.NoBody}, nil // one without notes
+	})}, "server.invalid")
+	host := m.opt.Agent
+	until := func(what string, ok func() bool) { // each next step needs the one before
+		t.Helper()
+		if m.until(what, ok); t.Failed() {
+			t.FailNow()
+		}
+	}
+	ends := func() bool {
+		return slices.ContainsFunc(m.events("serving001"), func(ev wire.Event) bool {
+			return ev.Tool == wire.Self && strings.Contains(ev.Text, "in the background: serve")
+		})
+	}
+	started := func(ago time.Duration) {
+		m.memory.mu.Lock()
+		defer m.memory.mu.Unlock()
+		clear(m.memory.fresh)
+		for i := range 3 {
+			m.memory.fresh[fmt.Sprintf("other%04d", i)] = time.Now().Add(-ago)
+		}
+	}
+	m.say(t.Context(), "serving001", "serve")
+	until("it rests", func() bool { return m.has("serving001", wire.Done) && host.Idle() == 1 })
+	m.say(t.Context(), "resting001", "hello")
+	until("the other rests too", func() bool { return m.has("resting001", wire.Done) && host.Idle() == 2 })
+
+	// Enough for one more, but not for the three that just started as well.
+	started(0)
+	m.free.Store(spare(16<<30) + 2*agentNeeds)
+	m.say(t.Context(), "newcomer01", "think")
+	until("the new one waits", func() bool { return m.has("newcomer01", wire.Tool) })
+	time.Sleep(1500 * time.Millisecond) // so that it looks once more
+	if ends() || host.Busy() != 0 {
+		t.Fatalf("work in the background ended: %v; %d at work", ends(), host.Busy())
+	}
+	if n := host.Idle(); n != 1 {
+		t.Errorf("%d idle agents, and only the one that serves had to stay", n)
+	}
+	started(settles + time.Second)
+	until("the new one works", func() bool { return host.Busy() == 1 })
+	if ends() {
+		t.Error("work in the background ended, although there was room")
+	}
+
+	// Not even enough for one: then it goes, whoever just started.
+	started(0)
+	m.free.Store(spare(16<<30) + agentNeeds/2)
+	m.say(t.Context(), "newcomer02", "think")
+	until("work in the background makes room", ends)
+	m.free.Store(15 << 30)
+	until("the second one works", func() bool { return host.Busy() == 2 })
+}
+
 func TestTheLargestStopsWhenMemoryRunsOut(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
 		t.Skip()

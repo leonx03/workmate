@@ -1281,15 +1281,19 @@ func (h *Host) Trim(keep int) (n int) {
 
 // MakeRoom lets one idle agent go because memory is short, the longest idle one
 // first. One with long work only goes if there is no other, and not before all that
-// were let go are gone: so no more work ends than has to. It reports whether there
-// can be more room now.
-func (h *Host) MakeRoom(ctx context.Context) bool {
+// were let go are gone: so no more work ends than has to. Without work it never goes.
+// It reports whether there can be more room now.
+func (h *Host) MakeRoom(ctx context.Context, work bool) bool {
 	lookAll(h.idle())
 	h.mu.Lock()
 	list := h.idleLocked()
 	if i := slices.IndexFunc(list, func(r *run) bool { return !r.keeps() }); i >= 0 || len(list) == 0 {
 		defer h.mu.Unlock()
 		return i >= 0 && list[i].rest("")
+	}
+	if !work {
+		h.mu.Unlock()
+		return false
 	}
 	r, went := h.leavingLocked(), true
 	if r == nil {
