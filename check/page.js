@@ -213,14 +213,17 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   const order = await p.locator('#in > .row').allInnerTexts(), nth = title => order.findIndex(t => t.includes(title));
   must(nth('echo one') < nth('echo two') && nth('echo two') < nth('hello from seat 2'), 'what waits for a human stands first');
   const wrong = await p.evaluate(() => {
-    const {id: on, folders: [folder]} = state.computers.find(c => c.online), pr = (state, checks) => ({state, checks, number: 1});
-    return [
+    const was = state, {id: on, folders: [folder]} = state.computers.find(c => c.online), pr = (state, checks) => ({state, checks, number: 1}), there = {folder: '/not/linked/any/more'}, away = {...there, computer: 'away'};
+    state = {...was, computers: [...was.computers, {id: 'away', name: 'away', online: false, folders: [], linked: [folder]}]};
+    try { return [
       ['human', {state: 'asking'}], ['human', {state: 'failed'}], ['human', {prs: [pr('review', 'passed')]}], ['human', {prs: [pr('approved', 'failed')]}],
       ['human', {prs: [pr('changes', 'running')]}], ['ci', {prs: [pr('draft', 'running')]}], ['ci', {prs: [pr('merged'), pr('review', 'running')]}],
       ['agent', {state: 'running', queued: true}], ['agent', {state: 'running', computer: 'off'}], ['busy', {state: 'running'}],
       ['inactive', {}], ['inactive', {prs: [pr('merged'), pr('closed')]}],
       ['archived', {archived: true}], ['archived', {archived: true, state: 'failed'}], ['archived', {archived: true, state: 'running', computer: 'off'}], ['human', {archived: true, state: 'asking'}],
-    ].filter(([want, s]) => group({state: 'idle', computer: on, folder, ...s}) !== want).map(x => JSON.stringify(x));
+      ['busy', {...there, state: 'running'}], ['human', {...there, state: 'asking'}], ['agent', {...away, state: 'running'}], ['human', {...away, state: 'asking'}],
+      ['archived', there], ['archived', {...there, state: 'failed'}], ['archived', {...away, archived: true, state: 'asking'}],
+    ].filter(([want, s]) => group({state: 'idle', computer: on, folder, ...s}) !== want).map(x => JSON.stringify(x)) } finally { state = was }
   });
   must(!wrong.length, 'each session is in the group it belongs in' + wrong.map(x => '\n  not ' + x).join(''));
   // One line for each piece of work: the first row of the table in the plan that fits. Of the
@@ -313,24 +316,27 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   must(await folderOf(p, place).first().getByLabel('waiting for human').isVisible(), 'a folder says that something in it waits');
   await shot(p, 'folders-first');
   await shelf();
-  const away = p.locator('#in details', {hasText: 'Archived'}), seat = inIt(p, 'hello from seat 2');
+  const seat = inIt(p, 'hello from seat 2');
   await seat.click();
   const menu = () => p.getByRole('button', {name: 'Archive or delete'}).click();
   await menu();
   await shot(p, 'put-away');
   must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'the choice to archive or delete fits');
   await p.getByRole('button', {name: 'Archive', exact: true}).click();
-  await away.waitFor();
-  must(await seat.count() === 1 && !await seat.isVisible(), 'an archived session is out of sight');
-  await away.locator('summary').click();
+  await seat.waitFor({state: 'detached'});
+  must(await p.locator('#in .row').count() > 0 && !/archived/i.test(await p.locator('#sub').innerText()), 'an archived session is gone from its folder');
+  await home();
+  await p.getByRole('button', {name: 'Settings', exact: true}).click();
+  await p.locator('.it', {hasText: 'Archived sessions'}).getByRole('button', {name: 'Open'}).click();
+  const put = p.locator('.pg.past > .it', {hasText: 'hello from seat 2'});
+  await put.getByText('Take back').waitFor();
   await shot(p, 'archived');
+  await put.getByRole('button', {name: /^Take back/}).click();
+  await put.waitFor({state: 'detached'});
+  await p.locator('main').getByRole('button', {name: 'Back', exact: true}).click();
+  await shelf();
   await seat.click();
-  await menu();
-  await p.getByRole('button', {name: 'Take back'}).click();
-  await p.goBack();
-  await away.waitFor({state: 'detached'});
-  await seat.click();
-  must(true, 'and comes back');
+  must(true, 'the page for archived sessions has it, and puts it back in its folder');
   await menu();
   p.once('dialog', d => d.accept());
   await p.getByRole('button', {name: 'Delete', exact: true}).click();

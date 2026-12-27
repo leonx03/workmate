@@ -20,6 +20,7 @@ type signIns struct {
 	has      []string
 	searched int
 	asked    []string // the sign-in of each request
+	plain    int      // questions whose sign-in this is, which do not count in asked
 	merged   int
 }
 
@@ -35,11 +36,15 @@ func (s *signIns) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	s.asked = append(s.asked, t)
+	if r.URL.Path == "/user" {
+		s.plain++
+	} else {
+		s.asked = append(s.asked, t)
+	}
 	var body struct{ SHA, Query string }
 	json.NewDecoder(r.Body).Decode(&body)
 	switch {
-	case t != s.takes:
+	case t != s.takes, r.URL.Path == other:
 		w.WriteHeader(http.StatusUnauthorized)
 	case r.URL.Path == "/graphql" && body.Query != "":
 		w.Write([]byte(`{"data":{"done":{"pullRequest":{"isDraft":false}},"r0":{"pullRequest":{"number":3,"state":"OPEN","repository":{"nameWithOwner":"me/thing"}}}}}`))
@@ -52,6 +57,9 @@ func (s *signIns) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 	}
 }
+
+// other is an address that wants another kind of sign-in, so it refuses each one.
+const other = "/repos/me/thing/installation"
 
 func (s *signIns) client(t *testing.T) *Client {
 	c := client(t, s.ServeHTTP)
@@ -117,13 +125,14 @@ func TestARefusedSignInIsLookedForAgain(t *testing.T) {
 					return
 				}
 				// Now it waits: no request, no search, and the same answer.
+				plain := s.plain
 				for range 2 {
 					if !errors.Is(err, ErrNoSignIn) || !strings.Contains(err.Error(), x.text) || strings.Contains(err.Error(), "expired-") {
 						t.Errorf("it says: %v", err)
 					}
 					err = ask(t.Context(), c)
 				}
-				if len(s.asked) != len(strings.Fields(x.requests)) || s.searched != x.searched || c.SignedIn(t.Context()) {
+				if len(s.asked) != len(strings.Fields(x.requests)) || s.plain != plain || s.searched != x.searched || c.SignedIn(t.Context()) {
 					t.Errorf("while it waits: asked %d, searched %d", len(s.asked), s.searched)
 				}
 				s.has, c.tried = []string{"fresh"}, time.Now().Add(-tryAgain)
@@ -135,6 +144,46 @@ func TestARefusedSignInIsLookedForAgain(t *testing.T) {
 	}
 }
 
+// One address that refuses says nothing about the sign-in, so the rest goes on.
+func TestOneAddressThatRefusesPausesNothing(t *testing.T) {
+	for name, x := range map[string]struct {
+		has      []string
+		plain    int // what GitHub says to the plain question, if not what it thinks
+		requests string
+		searched int
+	}{
+		"a good sign-in":            {[]string{"fresh", "too many"}, 0, "fresh", 1},
+		"a refreshed one":           {[]string{"expired", "fresh", "too many"}, 0, "expired fresh", 2},
+		"GitHub does not tell":      {[]string{"fresh", "too many"}, http.StatusBadGateway, "fresh", 1},
+		"one that has no such page": {[]string{"fresh", "too many"}, http.StatusForbidden, "fresh", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := &signIns{takes: "fresh", has: x.has}
+			c := client(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/user" && x.plain != 0 {
+					w.WriteHeader(x.plain)
+					return
+				}
+				s.ServeHTTP(w, r)
+			})
+			c.Token = s.token
+			w := httptest.NewRecorder()
+			_, err := c.Send(w, httptest.NewRequestWithContext(t.Context(), "GET", "/", nil), Request{Reads: true, method: "GET", path: other})
+			if err != nil || w.Code != http.StatusUnauthorized {
+				t.Errorf("the session hears %d %v", w.Code, err)
+			}
+			if got := strings.Join(s.asked, " "); got != x.requests || s.searched != x.searched || !c.SignedIn(t.Context()) {
+				t.Errorf("asked with %q, searched %d times", got, s.searched)
+			}
+			for way, ask := range ways {
+				if err := ask(t.Context(), c); err != nil {
+					t.Errorf("%s, after it: %v", way, err)
+				}
+			}
+		})
+	}
+}
+
 // Both are on their way with the old sign-in when GitHub refuses it.
 func TestTwoRefusedAtTheSameTimeSearchOnce(t *testing.T) {
 	for want, has := range map[string][]string{"": {"expired", "fresh", "too many"}, "refused": {"expired"}} {
@@ -142,7 +191,7 @@ func TestTwoRefusedAtTheSameTimeSearchOnce(t *testing.T) {
 		var both sync.WaitGroup
 		both.Add(2)
 		c := client(t, func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasSuffix(r.Header.Get("Authorization"), "expired") {
+			if strings.HasSuffix(r.Header.Get("Authorization"), "expired") && r.URL.Path != "/user" {
 				both.Done()
 				both.Wait()
 			}

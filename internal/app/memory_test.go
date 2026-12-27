@@ -44,6 +44,10 @@ func TestMain(m *testing.M) {
 		clean()
 		os.Exit(code)
 	}
+	answersAsAgent()
+}
+
+func answersAsAgent() {
 	var hog []byte
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(nil, 1<<20)
@@ -76,6 +80,9 @@ func TestMain(m *testing.M) {
 		case strings.Contains(text, "command"):
 			fmt.Println(`{"type":"control_request","request_id":"q","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"t","input":{"command":"make install"}}}`)
 			fmt.Println(`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"make install"}}]}}`)
+		case strings.Contains(text, "serve"): // it goes on after the turn
+			fmt.Println(`{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b","task_type":"local_bash","description":"serve"}]}`)
+			fmt.Println(`{"type":"result"}`)
 		case strings.Contains(text, "think"):
 		case strings.Contains(text, "slow"): // to end, also when it is asked to stop
 			fmt.Println(`{"type":"control_request","request_id":"old","request":{"subtype":"can_use_tool","tool_name":"Odd","input":{}}}`)
@@ -269,6 +276,43 @@ func TestIdleAgentsMakeRoom(t *testing.T) {
 	m.until("the new one works", func() bool { return host.Busy() == 1 })
 	if n := host.Idle(); n != 0 {
 		t.Errorf("%d idle agents kept their memory", n)
+	}
+}
+
+// What still runs in the background ends only if nothing else makes room.
+func TestWorkInTheBackgroundMakesRoomLast(t *testing.T) {
+	m := newMemoryTest(t, 15<<30)
+	host := m.opt.Agent
+	ends := func(session string) bool {
+		return slices.ContainsFunc(m.events(session), func(ev wire.Event) bool {
+			return ev.Tool == wire.Self && strings.Contains(ev.Text, "in the background: serve")
+		})
+	}
+	for _, id := range []string{"serving001", "serving002"} { // the longest idle ones
+		m.say(t.Context(), id, "serve")
+		m.until(id+" rests", func() bool { return m.has(id, wire.Done) })
+	}
+	for i := range 5 {
+		m.say(t.Context(), fmt.Sprintf("session%03d", i), "hello")
+	}
+	m.until("at most four stay beside those", func() bool { return host.Busy() == 0 && len(host.Memory()) == 6 })
+	if ends("serving001") || ends("serving002") {
+		t.Fatal("the limit ended what ran in the background")
+	}
+	m.free.Store(spare(16<<30) + agentNeeds/2)
+	m.memory.mu.Lock()
+	clear(m.memory.fresh)
+	m.memory.mu.Unlock()
+	go func() { // there is room once the first of the two is gone
+		for !ends("serving001") && t.Context().Err() == nil {
+			time.Sleep(time.Millisecond)
+		}
+		m.free.Store(15 << 30)
+	}()
+	m.say(t.Context(), "newcomer01", "think")
+	m.until("the new one works", func() bool { return host.Busy() == 1 })
+	if !ends("serving001") || ends("serving002") || host.Idle() != 1 {
+		t.Errorf("ended: %v and %v; %d idle", ends("serving001"), ends("serving002"), host.Idle())
 	}
 }
 

@@ -279,7 +279,9 @@ func Branch(ctx context.Context, dir string) string {
 var (
 	moved   = regexp.MustCompile(`^checkout: moving from (\S+) to \S+$`)
 	renamed = regexp.MustCompile(`^Branch: renamed refs/heads/(\S+) to refs/heads/\S+$`)
-	worked  = regexp.MustCompile(`^(commit|cherry-pick|revert|rebase|am)\b`)
+	// Bringing in others counts only if that made a commit. Without one, the branch
+	// just went on to where they are.
+	worked = regexp.MustCompile(`^((commit|cherry-pick|revert|rebase|am)\b|(merge|pull)\b.*: (Merge made by |In-index merge))`)
 )
 
 // Worked returns the branches on which something was committed in this copy.

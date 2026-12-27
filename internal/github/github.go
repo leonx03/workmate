@@ -108,10 +108,36 @@ func (c *Client) another(ctx context.Context, refused string) (string, error) {
 	return c.token, nil
 }
 
+// refuses reports whether GitHub does not take this sign-in at all. Some addresses
+// want another kind of sign-in and refuse each one, so it asks whose this is, which
+// every sign-in may ask. Without a clear no the sign-in stays.
+func (c *Client) refuses(ctx context.Context, token string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	url := "https://" + Host
+	if c.URL != "" {
+		url = c.URL
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/user", nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("User-Agent", "workmate")
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode == http.StatusUnauthorized
+}
+
 // do sends a request with the sign-in. GitHub's own program refreshes that one
 // from time to time, and then GitHub refuses the old one. So after a 401 the app
 // looks for another one, once, and sends the request again with it. After
-// anything else it does not: GitHub could have done it already.
+// anything else it does not: GitHub could have done it already. A 401 of only this
+// address is an answer like others.
 func (c *Client) do(client *http.Client, req *http.Request) (*http.Response, error) {
 	token, err := c.signIn(req.Context())
 	if err != nil {
@@ -120,7 +146,7 @@ func (c *Client) do(client *http.Client, req *http.Request) (*http.Response, err
 	again := req.Clone(req.Context())
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := client.Do(req)
-	if err != nil || resp.StatusCode != http.StatusUnauthorized {
+	if err != nil || resp.StatusCode != http.StatusUnauthorized || !c.refuses(req.Context(), token) {
 		return resp, err
 	}
 	resp.Body.Close()
@@ -134,7 +160,7 @@ func (c *Client) do(client *http.Client, req *http.Request) (*http.Response, err
 	}
 	again.Header.Set("Authorization", "Bearer "+token)
 	resp, err = client.Do(again)
-	if err != nil || resp.StatusCode != http.StatusUnauthorized {
+	if err != nil || resp.StatusCode != http.StatusUnauthorized || !c.refuses(req.Context(), token) {
 		return resp, err
 	}
 	resp.Body.Close()
