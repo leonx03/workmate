@@ -1837,6 +1837,21 @@ const states = {
   'folder-send-later': {at: at(notes), data: d => { sendsNow('send')(d); delete d.app.sends }, act: hub(['Not linked yet', 'Nothing is lost here.'], ['Link again', 'Unlink'])},
   'folder-send-again': {at: at(notes), on: 'window', data: d => { sendsNow('send')(d); delete d.app.sends; d.goes = branch }, act: async p => { await press('Send again')(p); await ghStep(p).getByText('Goes there: branch main').waitFor(); if (await p.evaluate(() => window.went)) throw new Error('it sends what nobody saw'); await toGitHub(p) }},
   'folder-send-again-seen': {at: at(notes), on: 'window', data: d => { sendsNow('send', {mark: branch.mark, problem: 'It took too long.'})(d); d.goes = branch }, act: async p => { await press('Send again')(p); await p.getByText('It goes on.').waitFor(); await toGitHub(p) }},
+  // Who can see it changed since, so the person sees that first.
+  'folder-send-again-public': {at: at(notes), on: 'window', data: d => { sendsNow('send', {mark: branch.mark, problem: 'It took too long.'})(d); d.goes = {...branch, public: true} }, act: async p => { await press('Send again')(p); await ghStep(p).getByText('Everybody on the internet can see it').waitFor(); if (await p.evaluate(() => window.went)) throw new Error('it went without a look'); await toGitHub(p) }},
+  'folder-send-again-chosen': {at: at(notes), on: 'window', data: d => { sendsNow('send', {mark: branch.mark, public: true, problem: 'It took too long.'})(d); d.goes = {...branch, public: true} }, act: async p => { await press('Send again')(p); await p.getByText('It goes on.').waitFor(); await toGitHub(p) }},
+  // Two are on their way at once, and both go wrong.
+  'folder-send-two': {at: at(notes), on: 'window', data: about({git: false}), act: async p => {
+    await p.evaluate(([a, b]) => {
+      const real = fetch, no = {repo: 'example/one', step: 'create', problem: 'GitHub cannot be reached now.'};
+      window.fetch = async (url, o) => url === '/app/status' ? new Response(JSON.stringify({...app, sends: {[a]: no, [b]: no}})) : real(url, o);
+      creating = {path: b, into: '', chose: new Map, open: false, sent: true}; watchSend(a); watchSend(b);
+    }, [root + '\\school', notes]);
+    await p.waitForFunction(() => !creating.sent, null, {timeout: 5000});
+  }},
+  'folder-send-problem-shows': {at: at(notes), on: 'window', both: true, data: sendsNow('create', {problem: 'GitHub cannot be reached now. Nothing was sent.'}), act: async p => {
+    await p.evaluate(path => { creating = {path, into: '', chose: new Map, open: false, sent: true}; redraw() }, notes); await hub(['GitHub cannot be reached now.'])(p);
+  }},
   'folder-send-refused': {at: at(notes), on: 'window', data: sendsNow('create', {problem: 'GitHub refuses: you may not make a repository for studio. Choose another owner, or ask who manages it. Nothing was sent.'}), act: hub(['you may not make a repository for studio', 'Not linked to GitHub'])},
   // The step that unlinks: what is only here, open pull requests, and who is at work.
   'folder-unlink-looking': {at: at(notes), data: d => { about(itself)(d); d.only = 'wait' }, act: async p => { await stepOf('Unlink', ['Looking what is not on GitHub yet…'])(p); if (await sureOf(p).isEnabled()) throw new Error('it unlinks before it shows what is only here') }},

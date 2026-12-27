@@ -304,3 +304,22 @@ func TestCopiesAtOnce(t *testing.T) {
 		all.Wait()
 	}
 }
+
+// With a tag of the same name git calls a branch heads/ and its name.
+func TestABranchWithTheNameOfATag(t *testing.T) {
+	g := gitFor(t)
+	dir := t.TempDir()
+	g(dir, "init", "-q", "-b", "v1")
+	g(dir, "commit", "-q", "--allow-empty", "-m", "one")
+	g(dir, "tag", "v1")
+	if got := Branch(t.Context(), dir); got != "v1" {
+		t.Errorf("it is on %q", got)
+	}
+	if x, err := Look(t.Context(), dir, t.TempDir(), sorts); err != nil || x.Branch != "v1" {
+		t.Errorf("%q would go: %v", x.Branch, err)
+	}
+	g(dir, "checkout", "-q", "--detach")
+	if got := Branch(t.Context(), dir); got != "" {
+		t.Errorf("it is on no branch, and on %q", got)
+	}
+}

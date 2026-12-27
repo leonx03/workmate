@@ -2565,7 +2565,7 @@ function withGitHub(x, f, change, is, from, up) {
   if (sent?.busy && sent.step !== 'link') return [sendingStep(sent, f.path)];
   // The ways to link: a repository that is there, or a new one. Not every folder can get a new one.
   const ways = (create, o = {}) => creating?.path === f.path && !creating.sent ? createStep() : chooser(f, change, {...o, create});
-  const wrong = sent?.problem && !(creating?.path === f.path) ? el('div', {class: 'bad sm'}, sentence(sent.problem)) : '', NEW = 'For a new repository, make a new folder in this one.';
+  const wrong = sent?.problem && !(creating?.path === f.path && !creating.sent) ? el('div', {class: 'bad sm'}, sentence(sent.problem)) : '', NEW = 'For a new repository, make a new folder in this one.';
   // Repositories that belong to it, each with a clone in it.
   const inside = r => join(f.path, r.slice(r.indexOf('/') + 1));
   if (repos.length && f.local) return [line('Not linked to GitHub', STAYS), dim(`Was linked to ${names(repos)}.`), ops(again(f.path)) || elsewhere('link it again'), stopped];
@@ -2661,16 +2661,18 @@ function lookGoes(m) {
 async function sendAgain(path, repo, b) {
   await attempt(async () => {
     const got = await call('GET', goesAt(path, repo));
-    // Only if it is what the person saw a moment ago. Else they see it first.
-    if (app.sends?.[path]?.mark !== got.mark || got.problem || got.secrets?.length) return startCreate(path, repo, got);
+    // Only if it is what the person saw a moment ago, and for the same people. Else they see it first.
+    if (app.sends?.[path]?.mark !== got.mark || !!app.sends[path].public !== !!got.public || got.problem || got.secrets?.length) return startCreate(path, repo, got);
     await call('POST', '/app/folder/publish', {path, into: repo, mark: got.mark, public: !!got.public}); await askApp(); redraw();
   }, b);
 }
 // watchSend follows it until it is done, also after the page of the folder was left.
-let watching = 0;
+const watching = new Set; // by folder, as two can be on their way
 function watchSend(path) {
-  watching ||= setTimeout(async () => {
-    watching = 0; await askApp();
+  if (watching.has(path)) return;
+  watching.add(path);
+  setTimeout(async () => {
+    await askApp(); watching.delete(path);
     const now = app.sends?.[path], m = creating?.path === path && creating;
     if (now?.busy) return watchSend(path);
     known.clear();
