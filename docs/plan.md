@@ -87,7 +87,7 @@ The app also keeps `workmate.log` in its data folder: start, stop, link up and d
 
 **One work folder.** At the first start you choose one folder for all your work, on the disk that you want. Workmate shows [the folders in it](#folders-and-groups-in-the-list), and a session can start in each of them. Workmate only knows that folder and, from before, folders that were linked one by one. Linking more of those is out of sight for now; the code for it stays, for folders on other computers. If you choose another work folder, the rights move along, and sessions in the old one stop. A whole disk or your home folder can be linked too. What holds sign-ins or keys cannot, and [stays closed](#reading) inside a larger folder.
 
-**The folder in which a session starts decides.** For each folder you set:
+**The folder in which a session starts decides.** The only sessions without a linked one are [those that a person allowed on that computer](#sessions-without-a-folder). For each folder you set:
 
 - where sessions work: in the [sandbox](#sandbox), directly on the computer, or both. With both, a session works directly on the computer, unless you choose the sandbox for it
 - whether each account may work there: [yes, ask first, or never](#yes-ask-first-or-never), and where needed for one model apart
@@ -169,6 +169,23 @@ A session can also work directly on a computer without a linked folder, for work
 - **Put back only takes away.** Of what the older setup says and what counts now, the narrower counts.
 
 It is in `apart` of the configuration of the app and of its history. An older app does not know it and drops it, so after that it is off.
+
+**Where it works.** Each has a new, empty folder of its own: `workmate-sessions` in your home folder, and in it the first 8 characters of the name of the session. The app makes that name itself and refuses a message with any other folder, a link in its place, a folder with something in it already, a role, a branch or the sandbox. It never works in the home folder itself, because then all your files would count as its own. A session never changes between with and without a linked folder. If its folder is gone, it says so and does not get a new one.
+
+**What it may do.** The app makes the rights of that folder anew each time it judges something, and they are nowhere to set or to see as those of a folder:
+
+- An account that was not chosen may do nothing, also if a linked folder around it says yes.
+- For all else it goes as in a linked folder without rules of its own: by [the setting of the computer](#how-agents-work-on-a-computer). Until a person confirmed that setting, everything asks. A yes can count once or for the session. **Always** is not possible: there is no folder to keep it with.
+- If a linked folder lies around it, such as the home folder, its rules count too: never, ask first, only the sandbox, and staying away from GitHub. What you approved for good there does not count here.
+- Outside its folder it goes by the same rules as each session directly on the computer: a linked folder that is never for its account gets a no, one that asks gets a question, and [sign-ins and keys](#reading) stay closed. Its agent hears at its start of all those closed places, and not only of what is in its own folder.
+- It has no shared files, no coordinator or manager, and no repositories, and it cannot propose a change of the setup or a note, or put work back. It gets the [notes](#instructions-skills-and-memory) that count everywhere, and none of a folder. Another computer and the desktop go as for other direct sessions.
+- Another session cannot start in its folder, unless you linked that yourself.
+
+**What stops it.** Switching it off, taking its account out, or going to only the sandbox stops it at once, also in the middle of a turn. Its next message says why, until it may again.
+
+**Deleting it** takes its folder away if that is empty. With something in it, it stays. Git around its folder is never touched, and git that it makes in there gets no [copy](#a-copy-for-each-session).
+
+**What is a wall here, and what is not.** That nobody but a person at that computer can switch it on, that an account that was not chosen gets nothing, and in which folder it starts: the app holds those, whatever a model says. That it stays out of a folder that is closed to its account is **not a wall**. The reading and writing tools of the agent refuse it, and so does a command that names the folder. A command that hides the path, or a program that opens files by itself, gets past that, as for [each session directly on the computer](#reading). Such a session is only more likely to work outside its own folder. So choose only accounts that you would trust with the whole computer.
 
 ### Not asking again
 
@@ -1050,7 +1067,7 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 
 - The program can run commands on your computers. That makes the server and the list of linked devices the most important things to protect.
 - The wall around an agent is the [sandbox](#sandbox). `go test -tags check -run TestSandbox ./check` lets Claude Code and Codex try to get out: to files of the computer, Docker, the sign-in, the network, private addresses, a model server and other sessions. `TestVPN` does the same with a made-up VPN that breaks.
-- Work directly on the computer has no wall. That is why commands ask there, until you [choose otherwise](#how-agents-work-on-a-computer).
+- Work directly on the computer has no wall. That is why commands ask there, until you [choose otherwise](#how-agents-work-on-a-computer). It counts most for a [session without a folder](#sessions-without-a-folder), so that is off until a person at that computer chooses who may.
 - An agent on a linked computer must not be able to approve its own requests. Approving is done in the app window or on a phone, and the app does not offer the page to other programs on the computer.
 - The server therefore refuses approvals from every linked computer: from the app's own connection, and from a browser on that computer. The app window gives the answer to its own agent directly, without the server. A question on one computer cannot be answered in the window of another one; a phone can answer all of them.
 - Directly on the computer, Claude Code asks before everything except reading in its folder, and changing files if the folder allows that. It does not load settings, hooks or MCP servers from files, because an agent could write those. As a result, it does not read a `CLAUDE.md` either; [notes](#instructions-skills-and-memory) take that place.
