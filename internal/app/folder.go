@@ -22,7 +22,7 @@ func (a *App) linkable(path string) (string, error) {
 	} else if !st.IsDir() {
 		return "", errors.New("this is not a folder")
 	}
-	if shut(a.closed(), path) {
+	if shuts(a.closed(), path) {
 		return "", errors.New("this folder holds sign-ins or keys, so it stays closed for agents")
 	}
 	return path, nil

@@ -345,7 +345,7 @@ func (a *App) openFor(path, text string) error {
 // sorts says what of a folder is no work of a person, and what stays here
 // whatever they choose.
 func (a *App) sorts(path string) git.Sorts {
-	list, closed := a.Config().Folders, a.closed()
+	list, closed := a.Config().Folders, a.closedFrom(path)
 	a.sends.mu.Lock()
 	inner := slices.Clone(a.sends.inner[path])
 	a.sends.mu.Unlock()
