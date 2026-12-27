@@ -277,7 +277,7 @@ async function callOnce(method, path, body) {
   if (once) body = once.body;
   const r = await fetch(path, {method, headers: method === 'GET' ? {} : {'X-Workmate': '1', 'Content-Type': 'application/json'}, body: body && JSON.stringify(body)});
   if (once && r.status < 500) once.known();
-  if (!r.ok) throw new Error((await r.text()).trim() || r.statusText);
+  if (!r.ok) throw Object.assign(new Error((await r.text()).trim() || r.statusText), {status: r.status});
   return r.status === 204 ? null : r.json();
 }
 let noteTimer;
@@ -557,7 +557,11 @@ function mend(box, kids) {
     return o;
   }));
   // A row that went to another group is made anew there, and the focus goes along.
-  if (key && !box.contains(document.activeElement)) box.querySelector(`[data-k="${CSS.escape(key)}"]`)?.focus({preventScroll: true});
+  // If that group is folded, its title gets the focus.
+  if (key && !box.contains(document.activeElement)) {
+    const to = box.querySelector(`[data-k="${CSS.escape(key)}"]`), shut = to?.closest('details:not([open])');
+    (shut ? shut.querySelector('summary') : to)?.focus({preventScroll: true});
+  }
 }
 const asksYou = n => n ? el('span', {class: 'st asking', 'aria-label': n + ' waiting for human'}, String(n)) : '';
 const withThreads = list => list.flatMap(s => ROLES[s.role] ? [s, ...withThreads(threadsOf(s).filter(led))] : [s]);
@@ -999,6 +1003,9 @@ function focusOn(id, card) {
   const key = CSS.escape(id), row = $('crew').querySelector(`[data-k="${key}"]`), th = $('log')?.querySelector(`[data-to="${key}"], .subs [data-k="${key}"]`);
   const to = [card ? th : row, row, th, $('log')].find(e => e?.checkVisibility());
   to?.focus({preventScroll: true}); if (to === row) row?.scrollIntoView({block: 'nearest'});
+  // A long list of subagents scrolls by itself. The conversation is in its place already.
+  const box = to?.closest('.subs .rows'); if (!box) return;
+  const a = box.getBoundingClientRect(), b = to.getBoundingClientRect(); box.scrollTop += b.top < a.top ? b.top - a.top : Math.max(0, b.bottom - a.bottom);
 }
 // upOf is who the open conversation works for.
 const upOf = s => ses.of ? s : above(s);
@@ -1657,11 +1664,20 @@ function openLog(id, of = '') {
   return log;
 }
 // firstSteps asks for the steps to begin with until they come. Without those the
-// page takes no other step in, also not when the connection is back.
+// page takes no other step in, also not when the connection is back. What goes
+// wrong stands in the conversation as long as it does. Each time it waits longer,
+// and an answer that stays the same ends it: then there is nothing to return.
 async function firstSteps(mine) {
-  for (let told = false; ses === mine; await new Promise(r => setTimeout(r, 1000))) {
-    try { const r = await stepsOf(mine); if (told && ses === mine) showLink(); return r }
-    catch (e) { if (ses === mine && !told) { told = true; note(e.message) } }
+  const says = el('p', {class: 'bad', role: 'status'});
+  for (let wait = 1000; ses === mine; wait = Math.min(wait * 2, 15000)) {
+    try { const r = await stepsOf(mine); says.remove(); return r }
+    catch (e) {
+      const ends = e.status >= 400 && e.status < 500 && ![401, 403, 408, 429].includes(e.status), text = `The conversation cannot be read${ends ? '' : ' now'}: ${e.message}.${ends ? '' : ' It is tried again by itself.'}`;
+      if (says.textContent !== text) says.textContent = text;
+      if (!says.isConnected) mine.partial.before(says);
+      if (ends) return;
+    }
+    await new Promise(r => setTimeout(r, wait));
   }
 }
 async function openSession(id, back, from) {
@@ -1711,7 +1727,7 @@ async function openSession(id, back, from) {
   if (old) { if (back) await land(mine, from); return fill() }
   try {
     const r = await firstSteps(mine);
-    if (ses !== mine) return;
+    if (!r || ses !== mine) return;
     ses.first = r.first; add(r.events); ses.last = Math.max(ses.last, r.last); partial(r.partial || '');
     log.scrollTop = log.scrollHeight;
     keep('last/' + id, r); trim(id);
@@ -1729,7 +1745,7 @@ async function openSub(id, of, back) {
   drawHead();
   try {
     const r = await firstSteps(mine);
-    if (ses !== mine) return;
+    if (!r || ses !== mine) return;
     mine.first = r.first; mine.last = r.last; for (const e of r.events) if (e.kind === 'answer') mine.answers.set(e.id, e);
     for (const e of r.events) { const d = stepAt(e); if (d) mine.partial.before(d) }
     tidy(); log.scrollTop = log.scrollHeight;
@@ -1773,7 +1789,7 @@ function drawHelper() {
   if (ses.open !== now) { if (ses.open) unfold(ses.open, false); if (now) unfold(now, true); ses.open = now }
   const r = ses.report, stop = ses.ends.find(e => e.text && e.at === x?.ended);
   const [text, bad] = !x ? [all ? 'This session has no such subagent.' : ''] : r?.ok ? [r.text || 'It ended without a report.'] : r || x.state === 'failed' ? ['Failed' + (r?.text || x.said ? ': ' + (r?.text || x.said) : '.'), true]
-    : x.state === 'stopped' ? ['Stopped, because the turn ended' + (stop ? ': ' + stop.text : '.'), true] : [all && !steps.length && !ses.asks.size && on ? 'No steps yet.' : ''];
+    : x.state === 'stopped' ? ['Stopped, because the turn ended' + (stop ? ': ' + stop.text : '.'), true] : [all && !steps.length && !ses.asks.size && on ? 'No steps of it are known.' : ''];
   if (ses.end.said !== text) { ses.end.said = text; ses.end.replaceChildren(r?.ok && r.text ? prose(text) : el('p', {class: bad ? 'bad' : 'dim'}, ...honest(text))); ses.end.hidden = !text }
   drawUp(s);
   if (stick) log.scrollTop = log.scrollHeight;
@@ -1893,7 +1909,8 @@ function bar({c, limit, near}) {
 function cutLine(e) {
   const head = (word, ...rest) => el('div', {}, el('b', {class: e.ok ? 'is' : ''}, word), ...rest);
   if (!e.ok) return el('div', {class: 'packed'}, head('Not compacted', el('span', {}, e.text || 'the agent gave no reason')));
-  const less = e.after < e.before, size = less ? `${K(e.before)} to ${K(e.after)}` : e.after || e.before ? K(e.after || e.before) + ', no smaller' : '';
+  // The agent does not always tell how large it is after that.
+  const size = e.after && e.before ? e.after < e.before ? `${K(e.before)} to ${K(e.after)}` : K(e.after) + ', no smaller' : e.before ? 'from ' + K(e.before) : e.after ? 'to ' + K(e.after) : '';
   const d = el('div', {class: 'packed'}, head('Compacted', el('span', {}, [size, e.auto ? 'by itself' : 'by you'].filter(Boolean).join(' · '))));
   if (!e.text) return d;
   const text = prose(e.text), more = el('button', {class: 'more', 'aria-expanded': 'false', onclick: () => show(text.classList.contains('short'))}, 'Show all');

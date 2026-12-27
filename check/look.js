@@ -321,7 +321,7 @@ const everyWord = async p => {
 // full_pieces has what is long: names, checks, pull requests.
 const full_pieces = d => {
   crew('s1', 's2', 's3', 'm0')(d); const [a, b, c] = d.state.sessions, name = 'windows (a check with a name that is really too long, 1)';
-  Object.assign(a, {title: long + ' ' + long, state: 'idle', at: NOW - MIN, work: word('fixing', ['s2', 'review'], ['s3', 'building']), prs: [{...checked(1204, 'review', 'failed', {name, state: 'failed'}, ...checks(29, 'failed', 'running', 'waiting', 'skipped').map(x => x)), more: 2}, checked(1203, 'approved', 'passed', ...checks(7).map(x => ({...x, name: 'test'}))), pr(1202, 'review', 'Older', 'running'), pr(1201, 'merged', 'Done'), pr(1200, 'closed', 'Not done')]});
+  Object.assign(a, {title: long + ' ' + long, state: 'idle', at: NOW - MIN, work: word('fixing', ['s2', 'review'], ['s3', 'building']), prs: [{...checked(1204, 'review', 'failed', {name, state: 'failed'}, ...checks(29, 'failed', 'running', 'waiting', 'skipped')), more: 2}, checked(1203, 'approved', 'passed', ...checks(7).map(x => ({...x, name: 'test'}))), pr(1202, 'review', 'Older', 'running'), pr(1201, 'merged', 'Done'), pr(1200, 'closed', 'Not done')]});
   Object.assign(b, {title: 'Review ' + long, now: ended('It is good')}); Object.assign(c, {title: 'Read what was built in every folder of the shop, and compare that with the plan', prs: [], now: doing(12, 'mcp__tickets__search_everything_in_every_project', long, 14, ...helpers)});
   d.state.sessions.push({...session('m0', deep, 'idle', 1, {role: 'manager', parent: 's0', at: NOW - MIN, prs: [checked(1301, 'review', 'failed', {name: '\u202eodd', state: 'failed'})]}), tasks: [{text: 'One', state: 'done'}, {text: long, state: 'busy'}, {text: 'Three', state: 'todo'}]});
 };
@@ -793,7 +793,17 @@ const states = {
   'list-waiting-device': {width: 1200, data: d => { d.state.devices.push({id: 'p2', name: 'tablet', owner: 'me@example.com', waiting: true}) }},
   'list-this-device-waits': {on: 'phone', data: d => { d.me.waiting = true }},
   'session': {at: 's/s2'},
-  'session-first-fails': {at: 's/s2', data: d => { d.fails = 2 }, act: p => p.getByText('Now run the tests as well').waitFor()},
+  'session-first-fails': {at: 's/s2', data: d => { d.fails = 2 }, act: async p => { await p.getByText('Now run the tests as well').waitFor(); if (await p.getByText('cannot be read').count()) throw new Error('it still says that something is wrong') }},
+  // As long as it fails the page says so, and asks less and less often.
+  'session-first-keeps-failing': {at: '', both: true, data: d => { d.fails = 99 }, act: async p => {
+    await p.evaluate(() => go('s/s2')); await says(p, '#log', 'The conversation cannot be read now: The server starts. It is tried again by itself.'); await p.waitForTimeout(6500);
+    await says(p, '#log', 'The conversation cannot be read now: The server starts.'); const n = await p.evaluate(() => failed.length); if (n < 2 || n > 3) throw new Error(`it asked ${n} times in 6.5 seconds`);
+    await p.evaluate(() => go('s/s3')); await p.locator('main .head h2', {hasText: 'Look at the slow'}).waitFor(); if (await p.locator('#log [role=status]').count() > 1) throw new Error('it says it twice');
+  }},
+  'session-first-refused': {at: '', data: d => { d.fails = 99; d.fault = 404 }, act: async p => {
+    await p.evaluate(() => go('s/s2')); await says(p, '#log', 'The conversation cannot be read: no such session.'); await p.waitForTimeout(1500); const n = await p.evaluate(() => failed.length); if (n !== 1) throw new Error(`it asked ${n} times`);
+    if ((await p.locator('#log').innerText()).includes('again')) throw new Error('it says that it tries again');
+  }},
   'session-where': {at: 's/s1', act: p => p.locator('#head details').evaluate(d => { d.open = true })},
   'session-focus': {at: 's/s3', talk: busy, act: focus},
   'session-focus-asks': {at: 's/s1', talk: asks(), act: focus},
@@ -1109,6 +1119,10 @@ const states = {
   'compacted-long': {at: 's/s2', both: true, data: full_(9000), talk: [...talk, ['compacted', {ok: true, auto: true, before: 150000, after: 9000, text: summed}]], act: async p => { await p.getByRole('button', {name: 'Show all'}).waitFor(); if (await p.locator('.packed .a').evaluate(e => e.clientHeight > 130)) throw new Error('a long summary takes the page') }},
   'compacted-long-open': {at: 's/s2', both: true, data: full_(9000), talk: [...talk, ['compacted', {ok: true, auto: true, before: 150000, after: 9000, text: summed}]], act: async p => { await press('Show all')(p); await p.getByRole('button', {name: 'Show less'}).waitFor(); if (await p.locator('.packed .a').evaluate(e => e.scrollHeight > e.clientHeight + 1)) throw new Error('a part of the summary stays hidden') }},
   'compacted-no-summary': {at: 's/s2', both: true, data: full_(9000), talk: [...talk, ['compacted', {ok: true, auto: true, before: 150000, after: 9000}], ['text', {text: 'I go on with the test.'}]], act: async p => { await p.getByText('Compacted', {exact: true}).waitFor(); if (await p.locator('.packed .a, .packed button').count()) throw new Error('there is no summary to show') }},
+  // The question for the size after it can fail.
+  'compacted-no-size': {at: 's/s2', data: full_(9000), talk: [...talk, ['compacted', {ok: true, auto: true, before: 150000, text: 'The person wants a file and a test run.'}], ['compacted', {ok: true, before: 9000, after: 9000}]], act: async p => {
+    await says(p, '#log', 'Compacted from 150K · by itself', 'Compacted 9K, no smaller · by you'); if ((await p.locator('.packed').first().innerText()).includes('smaller')) throw new Error('it says that it is no smaller, and nobody knows');
+  }},
   'compacted-failed': {at: 's/s2', both: true, data: full_(150000), talk: [...talk, ['compacted', {text: 'API Error: 529 ' + long}]], act: async p => { await p.getByText('Not compacted').waitFor(); if (await p.locator('.packed').evaluate(e => e.scrollWidth > e.clientWidth)) throw new Error('a part of the reason is cut off') }},
   'diagnostics': {at: 'd/s1'},
   'diagnostics-turn': {at: 'd/s1', act: p => p.locator('.diag summary').nth(1).click()},
@@ -1208,7 +1222,11 @@ const states = {
     if (await p.locator('#note').isVisible()) throw new Error('it still says that something went wrong');
   }},
   'subagent-long-names': {...atB1({title: long + ' ' + long, now: doing(12, '', '', 0, {...helpers[0], name: long.slice(0, 79) + '…'})}), width: 1024},
-  'subagent-nothing-yet': {at: 's/s3/b2', data: d => { d.state.sessions[2].now = doing(12, '', '', 0, ...helpers) }, talk: sideBySide.slice(0, 3), act: p => says(p, 'main', 'Try the button on a small screen working 3m', 'No steps yet.')},
+  'subagent-nothing-yet': {at: 's/s3/b2', data: d => { d.state.sessions[2].now = doing(12, '', '', 0, ...helpers) }, talk: sideBySide.slice(0, 3), act: p => says(p, 'main', 'Try the button on a small screen working 3m', 'No steps of it are known.')},
+  // An app from before that does not say of whom a step is, so this one stands in the conversation.
+  'subagent-older-app': {at: 's/s3/b2', data: d => { d.state.sessions[2].now = doing(12, 'Read', 'small.css', 5, ...helpers.map(({tool, text, from, ...x}) => x)) }, talk: [...sideBySide.slice(0, 3), ...tool('o1', 'Read', 'small.css')], act: async p => {
+    await says(p, 'main', 'Try the button on a small screen working 3m', 'No steps of it are known.'); await p.evaluate(() => go('s/s3')); await p.locator('#log .ln', {hasText: 'small.css'}).first().waitFor(); await p.evaluate(() => go('s/s3/b2')); await says(p, 'main', 'No steps of it are known.');
+  }},
   'subagent-off': {...atB1({computer: 'c2', now: doing(12, '', '', 0, ...helpers)}), act: async p => { await says(p, 'main', 'computer off', 'npm test'); if (await p.locator('.spin').count()) throw new Error('a step turns on a computer that is off') }},
   'subagent-unknown': {at: 's/s3/not%2Fthere', talk: sideBySide, act: async p => { await says(p, 'main', 'Subagent', 'This session has no such subagent.'); await p.getByRole('button', {name: 'Go to the session'}).click(); await goes(p, 's/s3', 'the button'); await p.getByLabel('Message').waitFor() }},
   // What comes in while it is open: only its own steps, and the one before folds.
@@ -1256,6 +1274,14 @@ const states = {
     for (const [what, back] of [['the bar', upBar], ['Escape', p => p.keyboard.press('Escape')], ['the browser', p => p.goBack()]]) {
       const was = await spotOf(p, 'Answer 60.'); await row().evaluate(e => { e.focus({preventScroll: true}); e.click() }); await there(); await calm(p); await back(p); await again(); await p.locator('#log .a', {hasText: 'Answer 60.'}).waitFor(); await calm(p); await on(what + ', halfway');
       const now = await spotOf(p, 'Answer 60.'); if (Math.abs(now - was) > 2) throw new Error(`${what}, halfway: the place was ${was} and is ${now}`);
+    }
+  }},
+  // A long list scrolls by itself: the row that led to the subagent is in sight again, and the conversation stays.
+  'subagent-back-long-list': {at: 's/s3', page: 60, data: d => { d.state.sessions[2].now = doing(12, '', '', 0, ...[...Array(14)].map((_, i) => sub('b' + (i + 1), `Look at part ${i + 1}`, 'running', 4))) }, talk: [...much, ...sideBySide], act: async p => {
+    for (const [name, k] of [['Look at part 13', 'sub/b13'], ['Look at part 2', 'sub/b2']]) {
+      const row = rowOfB(p, name); await row.scrollIntoViewIfNeeded(); await calm(p); const was = await p.locator('#log').evaluate(l => l.scrollTop); await row.click(); await p.locator('main .head h2', {hasText: name}).waitFor(); await calm(p); await p.goBack(); await p.locator('main textarea').waitFor(); await calm(p);
+      const now = await p.evaluate(() => { const e = document.activeElement, box = document.querySelector('.subs .rows'), a = box.getBoundingClientRect(), b = e.getBoundingClientRect(); return {k: e.dataset.k, seen: b.top >= a.top - 1 && b.bottom <= a.bottom + 1, scrolls: box.scrollHeight > box.clientHeight, top: document.querySelector('#log').scrollTop} });
+      if (now.k !== k || !now.seen || !now.scrolls || Math.abs(now.top - was) > 2) throw new Error(`back from ${name}: ${JSON.stringify(now)}, and the conversation was at ${was}`);
     }
   }},
   // From the column, and on a phone from its page: the button of the phone goes back to that page.
@@ -1492,6 +1518,11 @@ const states = {
       must(Math.abs(top() - was) < 1, 'a step moves the piece'); on.state(structuredClone(state)); await wait(); must(at('r6') === one && document.activeElement === one && Math.abs(top() - was) < 1, 'the whole list takes the focus or the place');
       on.session({...of('r6'), state: 'asking', at: Date.now()}); await wait(); must(group(at('r6')) === 'Waiting for you', 'it is in ' + group(at('r6'))); must(document.activeElement === at('r6'), 'the focus is lost when a piece goes to another group');
       must(!rest.isConnected || !rest.parentElement.open, 'news unfolds what was folded');
+      // The title of a piece whose turn ends, while "At rest" is folded.
+      const w = [...box.querySelectorAll('.pc')].find(e => group(e) === 'On its way' && of(e.querySelector('.row').dataset.k.slice(5))?.state === 'running' && e.querySelectorAll('.job').length < 2), id = w.querySelector('.row').dataset.k.slice(5), title = () => [...box.querySelectorAll('summary')].find(e => e.textContent.startsWith('At rest'));
+      w.querySelector('.row').focus(); on.session({...of(id), state: 'idle', prs: [], work: undefined, now: {since: Date.now() - 9e4, ended: Date.now(), text: 'Done'}}); await wait();
+      must(group(at('open/' + id)) === 'At rest', `${id} is in ` + group(at('open/' + id))); must(document.activeElement === title(), 'the focus goes to ' + (document.activeElement.ariaLabel || document.activeElement.textContent));
+      on.session({...of('r6'), updated: of('r6').updated + 9}); await wait(); must(document.activeElement === title() && !title().parentElement.open, 'news takes the focus from the title of a group');
       return bad;
     });
     if (wrong.length) throw new Error(wrong.join('; '));
@@ -2171,7 +2202,7 @@ function rules(touch) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({fails, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses}) {
+function stand({fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses}) {
   if (self !== top) return;
   if (lost) for (const [k, v] of Object.entries({me, state})) localStorage.setItem(k, JSON.stringify(v)); // what the window still has from before
   const live = `event: state\ndata: ${JSON.stringify(state)}\n\n`, answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
@@ -2212,7 +2243,7 @@ function stand({fails, older, page, adding, lost, split, drafts, versions, repor
       return names ? answer({folders: names.map(name => ({name})), repo: /webshop|bakery/.test(folder)}) : new Response('This folder cannot be read: access is denied', {status: 502});
     }
     if (at === '/api/live') return new Response(new ReadableStream({start: c => c.enqueue(new TextEncoder().encode(live + rest(url)))}));
-    if (fails && /^\/api\/sessions\/\w+\/events$/.test(at)) { fails--; return new Response('The server starts', {status: 502}) }
+    if (fails && /^\/api\/sessions\/\w+\/events$/.test(at)) { fails--; (window.failed ||= []).push(performance.now()); return new Response(fault ? 'no such session' : 'The server starts', {status: fault || 502}) }
     const q = new URL(url, location).searchParams, of = q.get('of');
     if (!older && (of || page && q.has('own')) && /^\/api\/sessions\/\w+\/events$/.test(at)) { // the steps of one subagent, or of the session itself
       const asks = new Map(events.filter(e => e.kind === 'ask').map(e => [e.id, e.parent])), whose = e => e.kind === 'answer' ? asks.get(e.id) : e.parent, shut = new Set(events.filter(e => e.kind === 'answer').map(e => e.id)), over = events.some(e => e.id === of && e.kind === 'result');
