@@ -1498,12 +1498,148 @@ func TestWhoLeadsAndALimit(t *testing.T) {
 		"stop":         func(p *tide, kid string) { p.must("phone", "POST", "/api/sessions/"+kid+"/stop", nil) },
 		"deleted this": func(p *tide, kid string) { p.must("phone", "DELETE", "/api/sessions/"+kid, nil) },
 	} {
-		p, boss, kid := newLed(t, wire.Coordinator)
-		p.limit(kid)
-		do(p, kid)
-		if ends, _ := p.hears(what, boss, 1, 0); len(ends) == 1 && !strings.Contains(ends[0], what) {
-			t.Errorf("%s: %s", what, ends[0])
+		for _, role := range []string{wire.Coordinator, wire.Manager} {
+			p, boss, kid := newLed(t, role)
+			other := p.gives(boss, "", "c")
+			p.limit(kid)
+			p.limit(other)
+			do(p, kid)
+			if ends, _ := p.hears(role+", "+what, boss, 1, 0); len(ends) == 1 && !strings.Contains(ends[0], what) {
+				t.Errorf("%s, %s: %s", role, what, ends[0])
+			}
+			p.ends(boss)
+			p.restart()
+			p.links()
+			p.hears(role+", "+what+", once", boss, 1, 0)
+
+			// The one that leads heard of the wait, and cannot hear now that it is over.
+			p, boss, kid = newLed(t, role)
+			p.used("c", "seven_day", 100, 50*time.Hour)
+			p.limit(kid)
+			p.ends(boss)
+			p.used("d", "seven_day", 100, 20*time.Hour)
+			do(p, kid)
+			p.hears(role+", "+what+", held", boss, 0, 1)
+			p.later(21 * time.Hour)
+			p.hears(role+", "+what+", with room", boss, 1, 1)
+			p.s.tellHeld(p.pc)
+			p.hears(role+", "+what+", with room, once", boss, 1, 1)
 		}
+	}
+
+	// Of a manager under a coordinator that one hears it, and the manager does not go on.
+	p = newTide(t)
+	boss = p.gives("", wire.Coordinator, "d")
+	man = p.gives(boss, wire.Manager, "d")
+	kid = p.gives(man, "", "c")
+	p.ends(boss)
+	p.ends(man)
+	p.limit(kid)
+	p.must("phone", "DELETE", "/api/sessions/"+kid, nil)
+	p.hears("the manager", man, 0, 0)
+	if ends, _ := p.hears("its coordinator", boss, 1, 0); len(ends) == 1 && !strings.Contains(ends[0], "The user deleted one of its sessions") {
+		t.Error(ends[0])
+	}
+}
+
+// A long wait was told as one that goes on by itself. If it cannot any more when its time
+// comes, that is news, and it is told once more.
+func TestALongWaitBeginsToNeedAPerson(t *testing.T) {
+	const barred = "no account may do this work there now"
+	long := func(p *tide) { p.used("c", "seven_day", 100, 50*time.Hour) }
+	for _, role := range []string{wire.Coordinator, wire.Manager} {
+		p, boss, one := newLed(t, role)
+		two := p.gives(boss, "", "c")
+		long(p)
+		p.limit(one)
+		p.limit(two)
+		p.hears(role+", at first", boss, 0, 2)
+		was := p.row(one).Need
+		p.ends(boss)
+		p.folders(p.rights("c"))
+		p.later(time.Hour)
+		p.hears(role+", before its time", boss, 0, 2)
+		p.later(50 * time.Hour)
+		_, waits := p.hears(role+", at its time", boss, 0, 4)
+		for _, text := range waits[min(2, len(waits)):] {
+			if !strings.Contains(text, barred) || !strings.Contains(text, "It goes on once that is over") {
+				t.Errorf("%s: %s", role, text)
+			}
+		}
+		now := p.row(one).Need
+		if was == nil || now == nil || now.Seq <= was.Seq {
+			t.Errorf("%s: the need was %+v and is %+v", role, was, now)
+		}
+		for range 2 {
+			p.ends(boss)
+			p.news()
+			p.s.minute()
+			p.restart()
+			p.links()
+		}
+		p.hears(role+", once", boss, 0, 4)
+		if x := p.row(one).Need; x == nil || now == nil || x.Seq != now.Seq {
+			t.Errorf("%s: after a restart the need is %+v, not %+v", role, x, now)
+		}
+		p.got()
+		p.folders(p.rights())
+		p.to(role+", it may again", "c", "c")
+		p.ends(one)
+		p.ends(two)
+		p.hears(role+", the real end", boss, 2, 4)
+
+		// A short wait was not told before.
+		p, boss, kid := newLed(t, role)
+		p.limit(kid)
+		p.folders(p.rights("c"))
+		p.later(3 * time.Hour)
+		p.news()
+		p.hears(role+", a short one", boss, 0, 1)
+
+		// Nothing could be told until now: then only how it is now.
+		p, boss, kid = newLed(t, role)
+		long(p)
+		p.used("d", "seven_day", 100, 60*time.Hour)
+		p.limit(kid)
+		p.folders(p.rights("c"))
+		p.later(51 * time.Hour)
+		p.hears(role+", held", boss, 0, 0)
+		p.later(10 * time.Hour)
+		if _, waits := p.hears(role+", with room", boss, 0, 1); len(waits) == 1 && !strings.Contains(waits[0], barred) {
+			t.Errorf("%s: %s", role, waits[0])
+		}
+	}
+
+	// Under a coordinator the manager hears it, and else the coordinator.
+	for _, away := range []bool{false, true} {
+		p := newTide(t)
+		boss := p.gives("", wire.Coordinator, "d")
+		man := p.gives(boss, wire.Manager, "d")
+		kid := p.gives(man, "", "c")
+		p.ends(boss)
+		long(p)
+		p.limit(kid)
+		p.ends(man)
+		p.hears("the manager, at first", man, 0, 1)
+		if away {
+			p.must("phone", "POST", "/api/sessions/"+man+"/archive", map[string]bool{"ok": true})
+		}
+		p.hears("the coordinator, at first", boss, 0, 0)
+		p.folders(p.rights("c"))
+		p.later(51 * time.Hour)
+		if away {
+			p.hears("the manager that was put away", man, 0, 1)
+			if ends, _ := p.hears("the coordinator instead", boss, 1, 0); len(ends) == 1 && !strings.Contains(ends[0], "it was put away") {
+				t.Error(ends[0])
+			}
+		} else {
+			p.hears("the manager", man, 0, 2)
+			p.hears("the coordinator, while the manager looks at it", boss, 0, 0)
+			p.ends(man)
+		}
+		p.restart()
+		p.links()
+		p.hears("the coordinator, once", boss, 1, 0)
 	}
 }
 

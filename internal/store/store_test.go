@@ -1573,6 +1573,54 @@ func TestWhoEndsAWaitForALimit(t *testing.T) {
 	}
 }
 
+// A wait keeps its number with news about it, and gets a new one when it begins to need a
+// person. It is the same when the steps are read from disk again.
+func TestAWaitThatBeginsToNeedAPerson(t *testing.T) {
+	begin := func() (*limited, wire.AtLimit) {
+		w := &limited{t: t, dir: t.TempDir()}
+		w.s = open(t, w.dir)
+		id, evs, err := w.s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a", Model: "m"}, "one", "me")
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.id = id
+		w.add(wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}, wire.Event{Kind: wire.Text, Text: "a"})
+		w.limit()
+		return w, *w.sum().Limit
+	}
+	w, was := begin()
+	for i, x := range []struct {
+		why   string
+		goes  int64
+		newer bool
+	}{{"", 5000, false}, {wire.LimitBarred, 0, true}, {wire.LimitUnknown, 0, false}, {"", 9000, false}, {wire.LimitUnknown, 0, true}} {
+		news := was
+		news.Why, news.Goes = x.why, x.goes
+		evs, err := w.s.LimitNews(w.id, news)
+		if err != nil || len(evs) != 1 {
+			t.Fatalf("news %d: %+v %v", i, evs, err)
+		}
+		live := *w.sum().Limit
+		w.s = open(t, w.dir)
+		now := *w.sum().Limit
+		if now != live || now.Why != x.why || (now.Seq == evs[0].Seq) != x.newer || !x.newer && now.Seq != was.Seq {
+			t.Errorf("news %d: %+v, from disk %+v, before it %+v", i, live, now, was)
+		}
+		was = now
+	}
+	if _, err := w.s.GoOnLimited(w.id, was.Seq, "me", "a", false); err != nil {
+		t.Error("a person lets it go on: ", err)
+	}
+
+	// The agent began by itself meanwhile, and left something open.
+	w, was = begin()
+	w.add(wire.Event{Kind: wire.Tool, ID: "t", Tool: "Bash"})
+	w.add(wire.Event{Kind: wire.Done})
+	if now := w.sum().Limit; now == nil || now.Why != wire.LimitOpen || now.Seq <= was.Seq {
+		t.Errorf("something is open: %+v, before it %+v", now, was)
+	}
+}
+
 // What another account has to hear: all that was done, also after the message itself.
 func TestAnotherAccountGoesOnAfterALimit(t *testing.T) {
 	dir := t.TempDir()

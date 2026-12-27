@@ -1093,11 +1093,13 @@ func (s *Server) passOn(id, why string) {
 			return
 		}
 	}
+	var no deaf
 	if x.Limit != nil { // its work has not ended
-		s.tellOf(x, "")
+		if errors.As(s.tellOf(x, ""), &no) && s.managed(x.Asker) {
+			s.passOn(x.Asker, "One of its sessions waits for a usage limit and needs the user, and it does not hear that: "+string(no)+". It does nothing more by itself.")
+		}
 		return
 	}
-	var no deaf
 	if errors.As(s.tellOf(x, why), &no) && s.managed(x.Asker) {
 		s.passOn(x.Asker, "One of its sessions ended, and it does not hear how: "+string(no)+". It does nothing more by itself.")
 		if man, err := s.store.Session(x.Asker); err == nil && s.out(man) { // the coordinator hears of it with the rest
@@ -1527,13 +1529,14 @@ func (s *Server) tellFaults(lead string, l *link, piece []wire.Session) {
 }
 
 // deleted tells a leading session of work that ends because a person deletes the
-// session. It is called before, and what it returns after that.
+// session. Of a manager under a coordinator, that one hears it. It is called before, and
+// what it returns after that.
 func (s *Server) deleted(x wire.Session) func() {
 	s.reports.Lock()
 	defer s.reports.Unlock()
 	lead, err := s.store.Session(x.Asker)
 	about := s.store.Unheard(x.ID)
-	if err != nil || about == 0 || lead.Role != wire.Coordinator || !busy(x) && s.store.Old(x.ID) {
+	if err != nil || about == 0 || lead.Role == "" || under(lead) || !busy(x) && s.store.Old(x.ID) {
 		return func() {
 			s.lost(wire.Session{}, x, "The user deleted one of its sessions before it heard how that ended.")
 		}
