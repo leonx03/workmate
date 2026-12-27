@@ -2390,8 +2390,14 @@ function modelOf(c, x, first) {
   return account && modelsOf(c, account).some(m => m.id === x.model) ? {account, model: x.model, effort: x.effort || ''} : null;
 }
 // What the person chose on the page of a new session: the computer, the folder,
-// the place, the kind, and the model with its account. It stays while that page is open and counts for one session.
+// the place, the kind, and the model with its account. It counts for one session, and stands in the
+// step of that page in the history too: so it is there again on the way back, also after loading again.
 let fresh = {};
+const isForm = v => /^(new$|new\/|c\/)/.test(v || '');
+const hold = () => { const s = history.state; if (isForm(view) && JSON.stringify(s?.fresh || {}) !== JSON.stringify(fresh)) history.replaceState({...s, fresh}, '') };
+// What is typed and added stays for the next form, also for one that is opened anew. If it was meant to go
+// without a folder, that stays with it: "bare" is the computer. It never goes to a folder by itself.
+const meantBare = () => (load('draft/new', '') || bags.get('new')?.length) && load('bare', '') || '';
 // cannot says why nothing can begin in a folder now, or nothing: its computer is not
 // reachable, or it is not linked any more, or not on the disk. The page then stays
 // with that folder. What a person wrote never goes to another one by itself.
@@ -2403,7 +2409,7 @@ function cannot(id, path, then) {
 // bareStop says why no session without a folder can work on a computer now, and what to do.
 // Only the window of that computer has a button for it, and nothing asks that computer.
 function bareStop(c, then = 'It can go on') {
-  const n = nameOf(c), N = nameUp(c), here = APP && c.id === me.id, SET = 'This is not switched on yet', open = () => { ticks(/^new/.test(view) ? view : ''); if (apartOff()) ticked = null; go('settings'); $('main').querySelector('[data-k=apart]')?.closest('.it').scrollIntoView({block: 'center'}) };
+  const n = nameOf(c), N = nameUp(c), here = APP && c.id === me.id, SET = 'This is not switched on yet', open = () => { const from = isForm(view) && {to: view, fresh}; ticks(); if (apartOff()) ticked = null; go('settings', false, from ? {from} : {}); $('main').querySelector('[data-k=apart]')?.closest('.it').scrollIntoView({block: 'center'}) };
   if (!c.id) return {text: 'This computer is not linked any more.'};
   if (!c.online) return {text: `${N} is ${notThere(c)}. ${then} when it is back.`};
   if (!APP && !me.mayApprove) return {text: 'On a computer that runs agents, a session without a folder only goes from the Workmate window.'};
@@ -2471,7 +2477,7 @@ const startOnce = (f, b, at = view) => {
 // spotBox is that on the page: one box, normally off, and what there is to say.
 function spotBox(at, account, changed) {
   const mark = el('i', {'aria-hidden': 'true'}), small = el('small'), says = el('div', {class: 'spot'});
-  const take = to => { const [c, f] = at(); fresh = {...fresh, c: c.id, f, to}; box.show(); opt.focus() };
+  const take = to => { const [c, f] = at(); fresh = {...fresh, c: c.id, f, to}; hold(); box.show(); opt.focus() };
   const opt = el('button', {class: 'opt', onclick: () => take(box.place === 'sandbox' ? 'direct' : 'sandbox')}, mark, el('b', {}, 'Work in the sandbox'), small);
   const box = spotNow = el('div', {class: 'spot'}, opt, says);
   box.show = () => {
@@ -2486,8 +2492,8 @@ function spotBox(at, account, changed) {
   return box;
 }
 function openNew() {
-  // The folder that the person chose, or that of the address. Without one it is the first.
-  const want = whereIn(view), mine = fresh.c ? {id: fresh.c, path: fresh.f} : want, list = places(want, mine);
+  // The folder that the person chose, or that of the address, or none if what is typed was for that. Else it is the first.
+  const at = whereIn(view), want = at.id ? at : {id: meantBare(), path: ''}, mine = fresh.c ? {id: fresh.c, path: fresh.f} : want, list = places(want, mine);
   // At the end stands no folder, for each computer that can be reached. Where nothing is
   // linked, that only comes by itself if somebody switched it on; else the page says how to begin.
   const free = sites().filter(c => c.online || c.id === mine.id && !mine.path); if (mine.id && !mine.path && !free.some(c => c.id === mine.id)) free.push({...computer(mine.id), id: mine.id});
@@ -2504,7 +2510,7 @@ function openNew() {
   const first = (kind, model) => { const p = place(); return p && seatFor(p.c, p.f, spot.place, kind, model) };
   aim = null; const THEN = 'A session can begin', why = place() ? aimAt(place().c.id, place().f, THEN) : '';
   // Once it shows a folder it stays there. What a person did here is not loaded away either.
-  const stay = by => { const p = place(); if (!p) return; if (!fresh.c) fresh = {...fresh, c: p.c.id, f: p.f}; if (by) { fresh.by = true; filled.add(folder) } };
+  const stay = by => { const p = place(); if (!p) return; if (!fresh.c) fresh = {...fresh, c: p.c.id, f: p.f}; if (by) { fresh.by = true; filled.add(folder) } keep('bare', p.f ? '' : p.c.id); hold() };
   const showSpots = () => { spot.show(); showHint(); showRules() };
   const showHint = () => {
     const now = who.now(), pool = accounts(here()).filter(a => now.account.startsWith('auto:') ? a.kind === now.account.slice(5) : a.id === now.account);
@@ -2535,7 +2541,7 @@ function openNew() {
   const role = el('select', {'aria-label': 'Kind of session'}, el('option', {value: ''}, 'Ordinary'), el('option', {value: 'manager'}, 'Manager'));
   const roleHint = el('div', {class: 'dim sm'});
   const showRole = () => roleHint.replaceChildren(role.value ? 'Works on one goal with a list of tasks, and gives each task to a session of its own, one at a time. That keeps its own conversation short.' : '');
-  role.onchange = () => { fresh.role = role.value; showRole() };
+  role.onchange = () => { fresh.role = role.value; hold(); showRole() };
   const showStart = () => { role.value = fresh.role ?? start().role ?? ''; showRole() };
   const showUsage = showRuns = () => {
     const p = place(), {account, model} = who.now(), a = p && accounts(p.c).find(a => a.id === account);
@@ -2545,10 +2551,10 @@ function openNew() {
       ...others.filter(x => x !== a).map(x => el('div', {class: 'other'}, el('b', {class: 'sm'}, x.name), ...modelLine(x))));
   };
   const spot = spotBox(() => [place()?.c, place()?.f], () => who.now().account, () => { if (who.again()) return spot.show(); showUsage(); send.disabled = !!why || !spot.place || starting.has(view); files.draw() });
-  const who = picker(here(), begin(), () => { fresh.picked = who.picked(); filled.add(who); showUsage(); showHint(); spot.show() }, first, {picked: fresh.picked});
+  const who = picker(here(), begin(), () => { fresh.picked = who.picked(); hold(); filled.add(who); showUsage(); showHint(); spot.show() }, first, {picked: fresh.picked});
   const files = bag('new', text, () => seeing(here(), who), () => !why && !bare && spot.place === 'direct');
   folder.onchange = () => {
-    const p = place(); fresh = {c: p.c.id, f: p.f, picked: fresh.picked, role: fresh.role, by: true};
+    const p = place(); fresh = {c: p.c.id, f: p.f, picked: fresh.picked, role: fresh.role, by: true}; stay(true);
     if (why || bare || !p.f || cannot(p.c.id, p.f, THEN)) return inPlace(openNew);
     aimAt(p.c.id, p.f, THEN); who.move(here(), begin()); showUsage(); showSpots(); showStart();
   };
@@ -2559,7 +2565,7 @@ function openNew() {
     const to = pick(who), all = p.f ? {computer: p.c.id, folder: p.f, place: spot.place, role: role.value, ...to} : {computer: p.c.id, apart: true, ...to};
     const r = await files.send(ids => { sure(); return call('POST', '/api/sessions', {...all, text: text.value, files: ids}) });
     keepPick(to);
-    localStorage.removeItem('draft/new'); go('s/' + r.id, true);
+    localStorage.removeItem('draft/new'); localStorage.removeItem('bare'); go('s/' + r.id, true);
   }, send)}, 'Start');
   showUsage(); showSpots(); showStart();
   const stop = bare && why && bareStop(computer(place().c.id), THEN), n = bare && nameOf(place().c);
@@ -2590,9 +2596,9 @@ function openLead() {
   on.value = mine; if (fresh.by) filled.add(on);
   const first = (kind, model) => seatFor(computer(on.value), path, spot.place, kind, model), begin = () => usual(here(), load('pick', {}), first), known = el('div', {});
   const spot = spotBox(() => [computer(on.value), path], () => who.now().account, () => { if (who.again()) return spot.show(); known.replaceChildren(seatLine(computer(on.value), path, spot.place, who)); send.disabled = !!why || !spot.place || starting.has(view); files.draw() });
-  const who = picker(here(), begin(), () => { fresh.picked = who.picked(); filled.add(who); spot.show() }, first, {fixed: STEADY, picked: fresh.picked});
+  const who = picker(here(), begin(), () => { fresh.picked = who.picked(); hold(); filled.add(who); spot.show() }, first, {fixed: STEADY, picked: fresh.picked});
   on.onchange = () => {
-    fresh = {c: on.value, f: path, picked: fresh.picked, by: true};
+    fresh = {c: on.value, f: path, picked: fresh.picked, by: true}; hold();
     if (why || stop(on.value)) return inPlace(openLead);
     aimAt(on.value, path, THEN); who.move(here(), begin()); spot.show();
   };
@@ -3083,11 +3089,11 @@ function deskSwitch() {
 // ---- Sessions without a folder, on this computer ----
 // Only this window switches them on, for the accounts that a person ticks. What is
 // ticked stays while the choice is open, also when the page is drawn again.
-let ticked = null, cameFrom = ''; // and the page that sent the person here
+let ticked = null; // the form that sent a person here stands in the history: from
 const apartOff = () => app.mode === 'sandbox' || app.mode === 'ask' && !app.direct; // who works directly here works nowhere without a folder either
 const shutIn = a => app.folders.filter(f => ruleOf(f, a.id).use === 'no');
 const andAll = names => names.join(', ').replace(/, ([^,]*)$/, ' and $1');
-const ticks = (from = '') => { cameFrom = from; ticked = new Set(app.apart?.length ? app.apart : app.accounts.filter(a => !shutIn(a).length).map(a => a.id)) };
+const ticks = () => { ticked = new Set(app.apart?.length ? app.apart : app.accounts.filter(a => !shutIn(a).length).map(a => a.id)) };
 // apartHit are the sessions at work here that lose this, if only these accounts keep it.
 const apartHit = keep => state.sessions.filter(s => s.apart && s.computer === me.id && (atWork(s) || app.working?.includes(s.id)) && !keep.includes(s.account));
 function apartSwitch() {
@@ -3097,7 +3103,7 @@ function apartSwitch() {
     await askApp(); const hit = apartHit(ids);
     if (hit.length && !confirm(`${ids.length ? 'Change who may work without a folder?' : 'Switch off sessions without a folder?'}\n\n${saysStop(hit, computer(me.id))}`)) return;
     try { await call('POST', '/app/apart', {accounts: ids}); ticked = null } finally { await askApp(); redraw() }
-    if (ids.length && cameFrom) { const to = cameFrom; cameFrom = ''; go(to, true) }
+    const from = history.state?.from; if (ids.length && from && view === 'settings') go(from.to, true, {fresh: from.fresh});
   }, b) };
   if (off) ticked = null;
   const now = ticked && app.accounts.filter(a => ticked.has(a.id)).map(a => a.id), asks = app.mode !== 'auto' || !app.chosen;
@@ -3109,7 +3115,7 @@ function apartSwitch() {
       el('div', {class: 'may', role: 'group', 'aria-label': 'Which accounts may do this?'}, ...app.accounts.map(a => { const shut = shutIn(a), has = ticked.has(a.id); return el('button', {class: 'opt', 'data-k': 'may/' + a.id, 'aria-pressed': String(has), onclick: () => { has ? ticked.delete(a.id) : ticked.add(a.id); again('may/' + a.id) }},
         el('i', {'aria-hidden': 'true'}, has ? '✓' : ''), el('b', {}, a.name), el('small', {}, [providers.find(([k]) => k === a.kind)?.[1], shut.length && `may not work in ${shut.length > 1 ? shut.length + ' of your folders' : base(shut[0].path)}`, !a.signedIn && (a.kind === 'own' ? 'does not answer' : 'not signed in')].filter(Boolean).join(' · '))) })),
       now.length ? '' : el('p', {class: 'sm', role: 'status'}, on.length ? 'Choose at least one account, or switch it off.' : 'Choose at least one account.'),
-      el('div', {class: 'ops'}, el('button', {class: 'b main', disabled: !now.length, onclick: set(now)}, on.length ? 'Save' : 'Switch on'), el('button', {class: 'b', onclick: () => { ticked = null; cameFrom = ''; again('apart') }}, 'Cancel'))) : '');
+      el('div', {class: 'ops'}, el('button', {class: 'b main', disabled: !now.length, onclick: set(now)}, on.length ? 'Save' : 'Switch on'), el('button', {class: 'b', onclick: () => { ticked = null; history.replaceState({...history.state, from: undefined}, ''); again('apart') }}, 'Cancel'))) : '');
 }
 // seesStep asks a person whether an own model reads pictures; no server tells.
 const seesStep = a => a.kind !== 'own' || !app.desk?.on || !a.models?.length ? '' : el('div', {class: 'step'}, el('div', {}, 'Which of these read images? Only those can use the desktop.'),
@@ -3733,7 +3739,8 @@ async function openFleet() {
 // Each page knows from which list it was opened, for the way back.
 // Opening what is open already brings back what stands beside it.
 // From the archived sessions a session is opened too, but Settings are above those.
-function go(v, replace) { if (v === view && !replace) { byHand = false; pulled = false } const last = !view || SUBS.test(view) || view === 'archived' ? view || '' : history.state?.up || '', from = {up: last === 'archived' && /^(settings|archived)$/.test(v) ? '' : last}; if (replace) history.replaceState(history.state, '', '#' + v); else history.pushState(from, '', '#' + v); draw() }
+// more is what goes along in its step in the history: see hold.
+function go(v, replace, more) { if (v === view && !replace) { byHand = false; pulled = false } const last = !view || SUBS.test(view) || view === 'archived' ? view || '' : history.state?.up || '', from = {up: last === 'archived' && /^(settings|archived)$/.test(v) ? '' : last}; if (replace) history.replaceState({...history.state, fresh: undefined, from: undefined, ...more}, '', '#' + v); else history.pushState({...from, ...more}, '', '#' + v); draw() }
 // upTo is that list, on a phone. The folder of a coordinator is beside it, not above.
 function upTo() {
   const up = history.state?.up || '', lead = /^[st]\//.test(view) && state.sessions.find(s => s.id === idIn(view) && s.role);
@@ -3753,7 +3760,7 @@ function draw() {
   if (changed && PHONE.matches && !$('updin').hidden) { $('updin').hidden = true; drawUpdate() }
   if (changed || returns) putMark();
   if (changed && $('threads').dataset.of) crewAt.set($('threads').dataset.of, $('crew').scrollTop);
-  view = v; if (changed) { known.clear(); fresh = {}; if (v !== 'settings') { ticked = null; cameFrom = '' } } drawPage(over);
+  view = v; if (changed) { known.clear(); fresh = isForm(v) ? {...history.state?.fresh} : {}; if (v !== 'settings') ticked = null } else hold(); drawPage(over);
   if (changed) arrive();
   if ((returns || !begun) && !SUBS.test(v)) unstamp();
   begun = true;
@@ -3779,7 +3786,7 @@ function draw() {
   else if (APP && app && !app.folders?.some(f => f.root)) $('main').replaceChildren(el('div', {class: 'pg'}, firstFolder(path => e => attempt(async () => { await call('POST', path); await askApp(); view = null; draw() }, e.currentTarget))));
   else if (changed || !$('main').firstChild) $('main').replaceChildren(el('div', {class: 'pg'}, el('p', {class: 'dim'}, 'Choose a session, or start a new one.')));
 }
-// anew begins with nothing chosen, also if that page is open already.
+// anew begins with nothing chosen, also if that page is open already. Only what is typed keeps going without a folder: see meantBare.
 const anew = v => { fresh = {}; go(v) };
 $('new').onclick = () => anew('new'); $('set').onclick = () => go('settings');
 

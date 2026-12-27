@@ -188,6 +188,7 @@ It is in `apart` of the configuration of the app and of its history. An older ap
 
 - The form then has no place, role or new folder to choose. It offers only the accounts that may, and says that the session gets a new, empty folder and can use the rest of that computer.
 - **If it cannot, the form says why and what to do**: this is not switched on yet, that computer is not reachable, Workmate has to be updated there, or no chosen account can do it because of a linked folder around it. Only the window of that computer has a button to its Settings, and comes back to the form after it. A form that was open stays where it is, with what you typed and added, and begins to work when the switch goes on. It sends nothing before that.
+- **The choice stays with what you typed.** On each way out of the form and back, also after the page loaded itself again, it has the same place, account and model. That stands in its step in the history of the browser. A new form that still holds a text or a file for "No folder" begins there too. If its computer is gone, it sends nothing until you choose a place. So what was meant to go without a folder never becomes an ordinary session by itself.
 - The session says "no folder" where others name theirs. Where it works is under that line. A line at its top says why it cannot go on: it is switched off, its account may not any more, or its folder is gone.
 
 **What it may do.** The app makes the rights of that folder anew each time it judges something, and they are nowhere to set or to see as those of a folder:

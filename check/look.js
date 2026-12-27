@@ -2339,6 +2339,46 @@ const states = {
     await p.evaluate(() => { const real = fetch; window.fetch = (url, o) => url === '/app/apart' ? (app.apart = JSON.parse(o.body).accounts, Promise.resolve(new Response(null, {status: 204}))) : url === '/app/status' ? Promise.resolve(new Response(JSON.stringify(app))) : real(url, o) });
     await apartKey(p, 'Switch on').click(); await p.waitForFunction(() => location.hash === '#new/c1'); await waitsFor(p, 'No folder, on desktop', 'It is switched on. This page follows in a moment.');
   }},
+  // From the address without a place, as a person begins: "No folder" is only chosen in the form. Each way out and back keeps it, with all that was filled in.
+  'new-bare-way-back': {on: 'window', at: 'new', data: d => { apart([])(d) }, act: async p => {
+    const AT = 'No folder, on desktop', follow = () => p.evaluate(() => { const s = structuredClone(state); s.computers[0].apart.accounts = app.apart; on.state(s) });
+    await fills(p); await picks(p, 'agents'); await toFolder(p, AT); await waitsFor(p, AT, 'This is not switched on yet'); await press('Open Settings')(p); await goes(p, 'settings', 'the button');
+    await p.goBack(); await waitsFor(p, AT, 'This is not switched on yet'); await press('Open Settings')(p); await goes(p, 'settings', 'the button');
+    await p.evaluate(() => { const real = fetch; window.fetch = (url, o) => url === '/app/apart' ? (app.apart = JSON.parse(o.body).accounts, Promise.resolve(new Response(null, {status: 204}))) : url === '/app/status' ? Promise.resolve(new Response(JSON.stringify(app))) : real(url, o) });
+    await apartKey(p, 'Switch on').click(); await p.waitForFunction(() => /^#new/.test(location.hash)); await calm(p); await waitsFor(p, AT, 'It is switched on. This page follows in a moment.');
+    await follow(); await goesTo(p, {computer: 'c1', apart: true, account: 'a2', text: 'Look at the cart', folder: undefined, place: undefined}); await blurs(p);
+  }},
+  // The page loads itself again while Settings are open, and the switch still leads back.
+  'new-bare-way-back-again': {on: 'window', at: 'new', data: d => { apart([])(d) }, act: async p => {
+    const AT = 'No folder, on desktop'; await p.getByRole('textbox', {name: 'Message'}).fill('Look at the cart'); await toFolder(p, AT); await press('Open Settings')(p); await goes(p, 'settings', 'the button'); await p.reload(); await apartRow(p).waitFor();
+    await p.evaluate(() => { const real = fetch; window.fetch = (url, o) => url === '/app/apart' ? (app.apart = JSON.parse(o.body).accounts, Promise.resolve(new Response(null, {status: 204}))) : url === '/app/status' ? Promise.resolve(new Response(JSON.stringify(app))) : real(url, o) });
+    await apartKey(p, OPENS).click(); await apartKey(p, 'Switch on').click(); await p.waitForFunction(() => /^#new/.test(location.hash)); await calm(p); await catches(p); await waitsFor(p, AT, 'It is switched on. This page follows in a moment.', {files: 0});
+  }},
+  'new-bare-ways': {both: true, at: 'new', data: withBare(apart(['a1', 'a2'])), act: async p => {
+    const AT = 'No folder, on desktop', phone = p.viewportSize().width < 700, list = async () => { if (phone) await p.getByRole('button', {name: 'Back to the list'}).click() };
+    const same = async (way, files = 1, account = 'a2') => {
+      await calm(p); const now = await inForm(p); if (now !== AT) throw new Error(`after ${way} the form is at ${now}`); if (await p.getByRole('textbox', {name: 'Message'}).inputValue() !== 'Look at the cart' || await p.locator('main .chip').count() !== files) throw new Error(`after ${way} what was typed or added is gone`);
+      await goesTo(p, {computer: 'c1', apart: true, folder: undefined, ...(account && {account})}).catch(e => { throw new Error(`after ${way}: ${e.message}`) });
+    };
+    await fills(p); await toFolder(p, AT); await picks(p, 'agents'); await same('the choice');
+    await list(); await p.locator('#set').click(); await goes(p, 'settings', 'the gear'); await p.goBack(); if (phone) await p.goBack(); await same('Settings and back');
+    await p.evaluate(id => go(spotAt('f', 'c1', id)), shop); await calm(p); await p.goBack(); await same('the rules of a folder and back');
+    await p.evaluate(() => go('s/s1')); await p.locator('#log').waitFor(); await p.goBack(); await same('a session and back');
+    await show(notes)(p); await calm(p); await p.goBack(); await same('a folder beside it and back');
+    await list(); await p.locator('#set').click(); await goes(p, 'settings', 'the gear'); await list(); await p.locator('#new').click(); await same('Settings and New session', 1, '');
+    await picks(p, 'agents'); await p.reload(); await p.getByRole('textbox', {name: 'Message'}).waitFor(); await catches(p); await same('loading again', 0);
+    await list(); await p.locator('#new').click(); await same('the list and New session', 0, ''); await blurs(p);
+  }},
+  // The other way round: from the page of a computer to a folder. That stays too, and an empty form begins as always.
+  'new-bare-other-way': {at: 'new/c1', data: withBare(), act: async p => {
+    await fills(p); await toFolder(p, 'work / clients / webshop'); await p.evaluate(() => go('settings')); await calm(p); await p.goBack(); await calm(p); if (await inForm(p) !== 'work / clients / webshop') throw new Error('it is at ' + await inForm(p)); await goesTo(p, {computer: 'c1', folder: shop, apart: undefined});
+    await toFolder(p, 'No folder, on desktop'); await p.getByRole('textbox', {name: 'Message'}).fill(''); await p.getByRole('button', {name: /^Remove /}).click(); await p.evaluate(() => { go('settings'); $('new').click() }); await calm(p); if (await inForm(p) !== 'work') throw new Error('an empty form is at ' + await inForm(p));
+  }},
+  // Its computer was unlinked meanwhile: nothing goes until a person chooses.
+  'new-bare-way-lost': {both: true, at: 'new', data: withBare(laptop({in: '/home/me/workmate-sessions', accounts: ['b1']})), act: async p => {
+    await fills(p); await toFolder(p, 'No folder, on laptop'); await p.evaluate(() => { go('settings'); const s = structuredClone(state); s.computers.pop(); on.state(s); $('new').click() }); await calm(p);
+    await waitsFor(p, 'No folder', 'This computer is not linked any more.'); await toFolder(p, 'work'); await goesTo(p, {computer: 'c1', folder: root, apart: undefined});
+  }},
   'new-bare-sandbox': {on: 'window', at: 'new/c1', data: apart([], 'sandbox'), act: async p => { await says(p, 'main', 'On this computer agents only work in the sandbox', 'That is the first choice in Settings.'); await press('Open Settings')(p); await apartIs(p, {says: ['Off. Agents only work in the sandbox on this computer.'], not: ['Which accounts']}); await p.goBack(); await calm(p) }},
   'new-bare-older': {both: true, at: 'new/c2', data: withBare(laptop(undefined)), act: async p => { await fills(p); await waitsFor(p, 'No folder, on laptop', 'Update Workmate on laptop first.') }},
   // A linked folder lies around the place of these sessions, and refuses the accounts that were chosen.
