@@ -218,6 +218,7 @@ func Open(opt Options) (*App, error) {
 	sum := sha256.Sum256([]byte(opt.Dir))
 	opt.Agent.Mark = hex.EncodeToString(sum[:6])
 	opt.Agent.Decide, opt.Agent.Kinds, opt.Agent.Why, opt.Agent.Tools, opt.Agent.Call = a.decide, a.kindsOf, a.why, tools, a.call
+	opt.Agent.Real, opt.Agent.After = a.really, a.after
 	opt.Agent.Begin, opt.Agent.Dropped, opt.Agent.Keeper = a.begins, a.dropped, keeps{&a.works}
 	opt.Agent.Emit = func(session string, ev wire.Event) {
 		if ev.Turn != nil {

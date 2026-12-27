@@ -143,14 +143,20 @@ func (a *App) untold(w work, real string) bool {
 // mayRead says whether a session may read a real path without a question: in
 // the folder where it started and what is below that, and where a person let it.
 func (a *App) mayRead(w work, real string) bool {
-	if shuts(a.closed(), real) || never(a.Config().Folders, real, w.Account, w.Real) {
+	list := a.Config().Folders
+	rules := rulerOf(list)
+	if shuts(a.closed(), real) || rules.never(real, w.Account, w.Real) {
 		return false
 	}
 	if slices.ContainsFunc(w.Reads, func(p string) bool { return within(p, real) }) {
 		return true
 	}
 	folder, err := filepath.EvalSymlinks(w.Folder)
-	return err == nil && w.Place != wire.Sandbox && within(folder, real) && !shut(a.hidden(a.Config().Folders, w.Folder, w.Account, w.Real), real)
+	if err != nil || w.Place == wire.Sandbox || !within(folder, real) {
+		return false
+	}
+	own := a.own(w.Account)
+	return !slices.ContainsFunc(rules.others(w, real), func(f *wire.Folder) bool { return hides(list, w.Folder, own, f, w.Account, w.Real) })
 }
 
 // readsHome reports whether a session in the sandbox may read a real path of the
@@ -159,8 +165,11 @@ func (a *App) mayRead(w work, real string) bool {
 // a folder in it keeps its own rules.
 func (a *App) readsHome(w work, real string) bool {
 	folder, err := filepath.EvalSymlinks(w.Folder)
-	f := rights.Around(a.Config().Folders, real)
-	return err == nil && w.Place == wire.Sandbox && within(folder, real) && a.hasAll(w) && f != nil && rights.Level(f, w.Account, w.Real) == wire.Yes
+	if err != nil || w.Place != wire.Sandbox || !within(folder, real) || !a.hasAll(w) {
+		return false
+	}
+	rules := rulerOf(a.Config().Folders).around(real)
+	return len(rules) > 0 && !slices.ContainsFunc(rules, func(f *wire.Folder) bool { return rights.Level(f, w.Account, w.Real) != wire.Yes })
 }
 
 const maxRead = 256 << 10
@@ -173,8 +182,9 @@ func (a *App) readOutside(session string, w work, input json.RawMessage) (string
 		return "give the full path of a file or folder on the user's computer", false
 	}
 	// Before the answer the agent hears nothing about what is there.
-	real, err := realPath(q.Path)
-	if err != nil {
+	real, err := a.realOf(w, q.Path)
+	held := err == errUnopened
+	if err != nil && !held {
 		real = filepath.Clean(q.Path)
 	}
 	if shuts(a.closed(), real) {
@@ -189,7 +199,10 @@ func (a *App) readOutside(session string, w work, input json.RawMessage) (string
 		return errBoxed.Error(), false
 	}
 	still := func() bool {
-		now, err := realPath(q.Path)
+		now, err := a.opened(w, q.Path)
+		if held && err == nil && sameName(now, real) {
+			real = now // as it is written there
+		}
 		return err == nil && now == real && !shuts(a.closed(), now)
 	}
 	const changed = "this is not there, or it is not what the user was asked about"
@@ -200,8 +213,13 @@ func (a *App) readOutside(session string, w work, input json.RawMessage) (string
 			return err.Error(), false
 		}
 		w = a.works.get(session)
+		if held && a.freeRead(w.outside(), real, false) {
+			if now, err := a.realOf(w.outside(), q.Path); err == nil {
+				real = now
+			}
+		}
 		switch free = a.freeRead(w.outside(), real, false); {
-		case !still():
+		case (free || !held) && !still():
 			return changed, false
 		case never(a.Config().Folders, real, w.Account, w.Real):
 			return "the user decided that this model may never read here", false
@@ -211,7 +229,7 @@ func (a *App) readOutside(session string, w work, input json.RawMessage) (string
 			}
 		}
 	}
-	if !free {
+	for again := held; !free; again = false {
 		detail := "read: " + real + "\nsession: " + a.accountName(w.Account) + " in " + w.Folder +
 			"\n\nThis is outside what the session may read. After a yes it may read this, and all that is below it, until the session is deleted. Sign-ins and keys stay closed. The model, and who runs it, sees what it reads."
 		detail += because(q.Reason)
@@ -219,8 +237,14 @@ func (a *App) readOutside(session string, w work, input json.RawMessage) (string
 			return "The user did not allow this. Do not ask it again unless they say so.", false
 		}
 		if !still() {
-			return changed, false
+			now, err := a.opened(w, q.Path)
+			if !again || err != nil || shuts(a.closed(), now) || never(a.Config().Folders, now, w.Account, w.Real) {
+				return changed, false
+			}
+			real = now // it leads to another place than the one of the question
+			continue
 		}
+		free = true
 		a.works.change(session, func(w *work) { w.Reads = append(slices.Clone(w.Reads), real) })
 	}
 	text, err := peek(real)
@@ -299,21 +323,17 @@ func (a *App) hidden(list []wire.Folder, folder, account, model string) []string
 	own := a.own(account)
 	out := []string{}
 	for _, f := range list {
-		if own && rights.JustAsks(list, &f, account) || f.Path == folder || !within(folder, f.Path) {
-			continue
-		}
-		if rights.Level(&f, account, model) != wire.Yes {
-			out = append(out, f.Path)
+		if f.Path != folder && hides(list, folder, own, &f, account, model) {
+			out = append(out, in(folder, f)...)
 		}
 	}
 	return out
 }
 
-// never reports whether a path is in a linked folder that this model may never
-// reach. There it cannot ask either.
-func never(list []wire.Folder, path, account, model string) bool {
-	f := rights.Around(list, path)
-	return f != nil && rights.Level(f, account, model) == wire.No
+// hides is hidden for one linked folder. What an own model reads is only what a
+// person linked there, and not what leads there from another place.
+func hides(list []wire.Folder, folder string, own bool, f *wire.Folder, account, model string) bool {
+	return rights.Level(f, account, model) != wire.Yes && !(own && within(folder, f.Path) && rights.JustAsks(list, f, account))
 }
 
 // own reports whether an account is an own model.

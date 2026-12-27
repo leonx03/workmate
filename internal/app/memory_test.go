@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -27,6 +29,14 @@ import (
 const actsAsAgent = "WORKMATE_TEST_AGENT"
 
 func TestMain(m *testing.M) {
+	// No test reaches another computer, whatever name it asks for: the name that an app
+	// begins with can be that of a real server.
+	http.DefaultTransport.(*http.Transport).DialContext = func(ctx context.Context, network, at string) (net.Conn, error) {
+		if host, _, err := net.SplitHostPort(at); err != nil || host != "localhost" && !net.ParseIP(host).IsLoopback() {
+			return nil, errors.New("a test asks for " + at)
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, at)
+	}
 	if name := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe"); name == "docker" || name == "wsl" {
 		os.Exit(actsAsDocker(name, filepath.Dir(os.Args[0]), os.Args[1:]))
 	}

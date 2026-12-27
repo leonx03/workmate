@@ -25,7 +25,7 @@ type share struct {
 
 // shareOf takes a path on the network apart, however it is written.
 func shareOf(path string) (s share, ok bool) {
-	p := strings.ReplaceAll(path, "/", `\`)
+	p := stepped(path)
 	for _, long := range []string{`\\?\UNC\`, `\\.\UNC\`, `\??\UNC\`} {
 		if len(p) > len(long) && strings.EqualFold(p[:len(long)], long) {
 			p = `\\` + p[len(long):]
