@@ -313,6 +313,9 @@ type caller struct {
 	// mayApprove is false for a computer that runs agents, whichever way it
 	// comes in: an agent there could otherwise approve its own request.
 	mayApprove bool
+	// person is the window of an app that is its own server. It has the number of that
+	// app, so it is a computer too, and may approve.
+	person bool
 }
 
 var errWaiting = errors.New("this device is not approved yet")
@@ -339,7 +342,7 @@ func (s *Server) who(r *http.Request) (caller, error) {
 	if d.Waiting {
 		return caller{id: d.ID, name: d.Name}, errWaiting
 	}
-	return caller{id: d.ID, name: d.Name, isComputer: d.Computer, mayApprove: !d.Computer && !s.devices.runsAgents(p.Addr)}, nil
+	return caller{id: d.ID, name: d.Name, isComputer: d.Computer, mayApprove: p.Person || !d.Computer && !s.devices.runsAgents(p.Addr), person: p.Person}, nil
 }
 
 func (s *Server) guard(next func(http.ResponseWriter, *http.Request, caller)) http.HandlerFunc {
@@ -392,7 +395,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	reply(w, map[string]any{"id": c.id, "name": c.name, "waiting": err != nil, "mayApprove": c.mayApprove, "version": Version(), "page": web.Page})
+	reply(w, map[string]any{"id": c.id, "name": c.name, "waiting": err != nil, "mayApprove": c.mayApprove, "window": c.person, "version": Version(), "page": web.Page})
 }
 
 // ---- What the page asks ----
@@ -1130,6 +1133,10 @@ func (s *Server) remove(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, "a computer that runs agents cannot remove devices; use a phone or the server", http.StatusForbidden)
 		return
 	}
+	if c.person && r.PathValue("id") == c.id {
+		http.Error(w, "this is the only computer here, so it stays", http.StatusForbidden)
+		return
+	}
 	if err := s.Remove(r.PathValue("id")); err != nil {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
@@ -1163,6 +1170,11 @@ func (s *Server) Remove(id string) error {
 	s.mu.Unlock()
 	s.pushState()
 	return nil
+}
+
+// Empty reports whether there is no session, note or shared file.
+func (s *Server) Empty() bool {
+	return len(s.store.List()) == 0 && len(s.notes.now()) == 0 && len(s.files.all()) == 0
 }
 
 // Devices lists linked and waiting devices.

@@ -23,7 +23,7 @@ flowchart LR
 
 **Does every computer need a server? No.** There is one server. Every computer that runs agents has the app, and the app connects out to the server. No open port, no port forwarding and no address to type on each computer.
 
-The app can also be the server, for someone with one or two computers. It is the same server code inside the app, switched on in the settings. It can move to a separate server later.
+The app can also be the server, for someone with one or two computers. It is the same server code [inside the app](#the-server-inside-the-app). No page offers that yet. Moving it to a separate server comes later.
 
 ## Installing
 
@@ -84,6 +84,16 @@ The server knows each app by its own network identity and an own key made at the
 **Without a connection** the window says so, and after 15 seconds also why, as far as the app can know, and what to do: not signed in to Tailscale or not approved there, the name is not found, no answer, refused, or an error from the server. It does not guess: a computer that is off and a server that hangs both give no answer. The app keeps trying each second, and gives each try 10 seconds for the first answer. The last error and its time stay in `/app/status` until there is a link again.
 
 The app also keeps `workmate.log` in its data folder: start, stop, link up and down, and each new error. At 128 KB it becomes `workmate.old.log`, in the place of the one before, and a new one begins. It holds no text of conversations, no keys and no addresses that were asked for.
+
+### The server inside the app
+
+The app can carry the server itself, so that it works alone. **No page offers this yet**, so nobody has it by accident.
+
+- **No address.** App and server talk over a connection in the memory of the program. There is no port, also not on the computer itself, where every other program could knock.
+- **Who is the person.** There are two ends, and only this program holds them: one for the app, with all that an agent can bring about, and one for its window. The window has the number of the app and may also do what a phone may, such as deleting sessions and shared files. Only the connection says which end it is, never a header, a key or a name in a request.
+- **An agent with the mouse is not the person.** While a session uses the [desktop](#the-desktop), the window goes through the end of the app, which may not do those things.
+- **The desktop stays closed to the window**: its picture, and Go on, Skip and Take over. An agent with the mouse could press them, and who sits there sees the screen already.
+- The only computer cannot be removed.
 
 ## Linking folders
 

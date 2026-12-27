@@ -1380,4 +1380,8 @@ type Peer struct {
 	Name  string
 	Owner string
 	Addr  string
+
+	// Person is true for the window of an app that is its own server: who sits there
+	// may do what a phone may. Only the connection says so, never the request.
+	Person bool
 }
