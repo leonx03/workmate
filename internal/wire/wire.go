@@ -329,6 +329,10 @@ type Need struct {
 	// Since is for one that is stuck but did not stop: its agent gave no sign of
 	// life since then. In Unix milliseconds.
 	Since int64 `json:"since,omitempty"`
+
+	// Held is for one that leads: reports for it wait until its account has room, and that
+	// takes long or nobody knows how long. It says how, as for a turn that waits.
+	Held *AtLimit `json:"held,omitempty"`
 }
 
 // Kinds of Need.

@@ -60,6 +60,63 @@ func (s *Server) withNeeds(list []wire.Session, leads map[string]bool) {
 				quiet = *h
 			}
 			x.Need = need(*x, screens[x.ID], quiet, x.Ended != 0 && s.untold[x.ID] == x.Ended, leads[x.ID])
+			if y := s.stalled[x.ID]; y != nil && y.at.Long() && !x.Archived && !x.Parked && x.Limit == nil {
+				x.Need = y.need(x.Need)
+			}
+		}
+	}
+}
+
+// stall is a session that leads for which reports wait, because its account is used up.
+type stall struct {
+	computer string
+	seq      int64        // its last step when that began
+	at       wire.AtLimit // how it waits, since then
+	old      bool         // nothing waits any more, unless it is tried in vain again
+}
+
+// need adds that to what the session needs already. Only a person can end it if nobody
+// knows until when, and work that stands still for long should not go unseen.
+func (x *stall) need(n *wire.Need) *wire.Need {
+	at := x.at
+	if n == nil || n.Kind == wire.NeedReady {
+		return &wire.Need{Kind: wire.NeedStuck, Seq: x.seq, Held: &at}
+	}
+	more := *n
+	more.Held = &at
+	return &more
+}
+
+// stalls keeps that a message of Workmate to a session that leads has to wait. It needs
+// reports and choosing.
+func (s *Server) stalls(me wire.Session) {
+	at := wire.AtLimit{Account: me.Account, Model: me.Model, Why: wire.LimitUnknown, Held: true}
+	if x := s.full(me, wire.Event{Seq: me.Last, Account: me.Account, Model: me.Model, Auto: me.Auto, Own: me.Own}); len(x) > 0 {
+		at = x[0]
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	was := s.stalled[me.ID]
+	x := &stall{computer: me.Computer, seq: me.Last, at: at}
+	if x.at.At = s.now().UnixMilli(); was != nil {
+		x.seq, x.at.At = was.seq, was.at.At
+	}
+	if s.stalled == nil {
+		s.stalled = map[string]*stall{}
+	}
+	if s.stalled[me.ID] = x; was == nil || was.at != x.at {
+		s.again = append(s.again, me.ID)
+	}
+}
+
+// unstall is for those for which nothing waits any more. It needs reports.
+func (s *Server) unstall(over func(id string, x *stall) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, x := range s.stalled {
+		if over(id, x) {
+			delete(s.stalled, id)
+			s.again = append(s.again, id)
 		}
 	}
 }

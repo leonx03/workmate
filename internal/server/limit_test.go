@@ -1252,6 +1252,129 @@ func TestAHeldReportOfALimit(t *testing.T) {
 	p.hears("not twice", boss, 0, 1)
 }
 
+// Reports for a session that leads and does not wait itself can be held for long too. Then
+// a person sees that, and each report comes once after it.
+func TestHeldReportsNeedAPerson(t *testing.T) {
+	for name, x := range map[string]struct {
+		look  func(p *tide)
+		sees  bool
+		why   string
+		later func(p *tide, boss string)
+	}{
+		"for two hours": {later: func(p *tide, _ string) { p.later(twoHours) }},
+		"for a week":    {sees: true, look: func(p *tide) { p.used("c", "seven_day", 100, 50*time.Hour) }, later: func(p *tide, _ string) { p.later(51 * time.Hour) }},
+		"nobody knows, and then a look": {sees: true, why: wire.LimitUnknown, look: func(p *tide) { p.account("c", func(a *wire.Account) { a.Limits = nil }) }, later: func(p *tide, _ string) {
+			p.later(30 * time.Hour)
+			p.to("still not")
+			p.used("c", "five_hour", 1, 5*time.Hour)
+			p.news()
+		}},
+		"nobody knows, and a person writes": {sees: true, why: wire.LimitUnknown, look: func(p *tide) { p.account("c", func(a *wire.Account) { a.Limits = nil }) }, later: func(p *tide, boss string) {
+			p.write(boss, "try it")
+			p.to("a person tries", "c")
+			p.takes(boss)
+			p.happen(boss, wire.Event{Kind: wire.Text, Text: "it works"}, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Out: 5}}, wire.Event{Kind: wire.Done, At: p.at.Add(time.Second).UnixMilli()})
+		}},
+	} {
+		for _, role := range []string{wire.Coordinator, wire.Manager} {
+			for _, busy := range []bool{false, true} { // the one that leads
+				what := fmt.Sprintf("%s, %s, at work %v", name, role, busy)
+				p := newTide(t)
+				boss := p.gives("", role, "c")
+				one, two := p.gives(boss, "", "d"), p.gives(boss, "", "d")
+				if !busy {
+					p.ends(boss)
+				}
+				if x.look != nil {
+					x.look(p)
+				}
+				p.spends("c")
+				p.got()
+				p.ends(one)
+				p.ends(two)
+				sees := func(when string) *wire.Need {
+					t.Helper()
+					n := p.row(boss).Need
+					if x.sees != (n != nil && n.Kind == wire.NeedStuck && n.Held != nil && n.Held.Why == x.why && n.Seq > 0) {
+						t.Errorf("%s, %s: %+v", what, when, n)
+					}
+					return n
+				}
+				first := sees("at once")
+				p.later(time.Minute)
+				p.news()
+				if n := sees("a minute later"); x.sees && n != nil && n.Seq != first.Seq {
+					t.Errorf("%s: it is new each time: %d and %d", what, first.Seq, n.Seq)
+				}
+				p.restartWith(func() { p.spends("c") })
+				sees("after a restart")
+				p.to(what)
+				p.hears(what, boss, 0, 0)
+				if busy {
+					p.ends(boss) // without a word of how much it took, so that says nothing of the limit
+					sees("after its turn")
+					p.hears(what+", after its turn", boss, 0, 0)
+				}
+				x.later(p, boss)
+				p.hears(what+", with room", boss, 2, 0)
+				p.news()
+				p.s.minute()
+				p.links()
+				p.hears(what+", once", boss, 2, 0)
+				for range 2 {
+					p.takes(boss)
+				}
+				if n := p.row(boss).Need; n != nil && n.Kind == wire.NeedStuck {
+					t.Errorf("%s, after it: %+v", what, n)
+				}
+			}
+		}
+	}
+
+	// Nothing waits any more if the one that ended is told of nobody.
+	p := newTide(t)
+	boss := p.gives("", wire.Coordinator, "c")
+	kid := p.gives(boss, "", "d")
+	p.ends(boss)
+	p.account("c", func(a *wire.Account) { a.Limits = nil })
+	p.spends("c")
+	p.ends(kid)
+	if n := p.row(boss).Need; n == nil || n.Held == nil {
+		t.Fatalf("%+v", n)
+	}
+	p.must("phone", "POST", "/api/sessions/"+boss+"/archive", map[string]bool{"ok": true})
+	p.s.minute()
+	if n := p.row(boss).Need; n != nil {
+		t.Errorf("put away: %+v", n)
+	}
+
+	// Or if it was only about a wait that is over.
+	p = newTide(t)
+	boss = p.gives("", wire.Coordinator, "c")
+	kid = p.gives(boss, "", "d")
+	p.ends(boss)
+	p.account("c", func(a *wire.Account) { a.Limits = nil })
+	p.spends("c")
+	p.used("d", "seven_day", 100, 50*time.Hour)
+	p.limit(kid)
+	if n := p.row(boss).Need; n == nil || n.Held == nil {
+		t.Fatalf("%+v", n)
+	}
+	p.must("phone", "POST", "/api/sessions/"+kid+"/go-on", nil)
+	p.s.minute()
+	if n := p.row(boss).Need; n != nil {
+		t.Errorf("it went on: %+v", n)
+	}
+	p.hears("it went on", boss, 0, 0)
+}
+
+// restartWith is a restart after which something is known again.
+func (p *tide) restartWith(known func()) {
+	p.restart()
+	known()
+	p.links()
+}
+
 // What the one that leads can do with a wait, and what the user can.
 func TestWhoLeadsAndALimit(t *testing.T) {
 	ask := func(p *tide, boss, do, kid string) string {

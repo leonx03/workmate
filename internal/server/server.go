@@ -71,12 +71,13 @@ type Server struct {
 	untold    map[string]int64 // sessions that ended without one that leads and hears it, with Ended; below 0 if the one above that hears it
 	hushed    map[string]*hush // sessions whose agent gives no sign of life
 
-	leads    sync.Mutex      // held while a session gives work to another
-	unsaid   map[string]bool // private sessions whose last question did not say that an outside model hears it; needs leads
-	reports  sync.Mutex      // held while one hears that work has ended
-	choosing sync.Mutex      // held from the choice of an account until the store has the message; taken after leads and reports, never before
-	held     []ending        // that wait until an account has room; needs reports
-	again    []string        // sessions whose row goes to the pages once more; needs reports
+	leads    sync.Mutex        // held while a session gives work to another
+	unsaid   map[string]bool   // private sessions whose last question did not say that an outside model hears it; needs leads
+	reports  sync.Mutex        // held while one hears that work has ended
+	choosing sync.Mutex        // held from the choice of an account until the store has the message; taken after leads and reports, never before
+	held     []ending          // that wait until an account has room; needs reports
+	stalled  map[string]*stall // the sessions that lead for which something waits like that; needs mu
+	again    []string          // sessions whose row goes to the pages once more; needs reports
 }
 
 // watcher is one open page.
@@ -1466,6 +1467,7 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 		if freed {
 			s.lookLimits(c.id)
+			s.tellHeld(c.id)
 		}
 		if ends {
 			s.report(id)

@@ -1384,6 +1384,11 @@ func (s *Server) tellHeld(computer string) {
 	defer s.reports.Unlock()
 	defer s.pushHeard()
 	leads := []string{}
+	s.mu.Lock()
+	for _, x := range s.stalled {
+		x.old = x.old || x.computer == computer
+	}
+	s.mu.Unlock()
 	s.held = slices.DeleteFunc(s.held, func(r ending) bool {
 		if r.work.Computer != computer {
 			return false
@@ -1408,6 +1413,7 @@ func (s *Server) tellHeld(computer string) {
 		}
 	}
 	s.faults(computer)
+	s.unstall(func(_ string, x *stall) bool { return x.old }) // all was tried just now
 }
 
 // newFaults looks at the pull requests after something changed.
@@ -1601,9 +1607,11 @@ func (s *Server) write(lead string, l *link, message func(me wire.Session) wire.
 	}
 	acc, err := s.next(l, me, true)
 	if err != nil || acc != nil && !s.hasRoomFor(l, acc.ID, me.Model) {
+		s.stalls(me)
 		s.watchLimits(true)
 		return nil, errSpent
 	}
+	s.unstall(func(id string, _ *stall) bool { return id == me.ID })
 	if acc != nil {
 		me.Account = acc.ID
 	}
