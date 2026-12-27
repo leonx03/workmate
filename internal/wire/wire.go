@@ -234,7 +234,7 @@ var WorkSteps = []string{WorkBuilding, WorkReady, WorkReview, WorkFixing}
 // Lead is what the agent of a leading session asks of the server.
 type Lead struct {
 	Session string `json:"session"` // that leads
-	Do      string `json:"do"`      // look, folders, read, start, manage (start a Manager), send, stop, archive, pr, tasks or step
+	Do      string `json:"do"`      // look, folders, read, start, manage (start a Manager), send, stop, archive, pr, merge (pr, for a Manager), tasks or step
 	To      string `json:"to,omitempty"`
 	Folder  string `json:"folder,omitempty"`
 	Place   string `json:"place,omitempty"`
@@ -269,6 +269,10 @@ type Led struct {
 	// Leads says that Ask is about a Manager. That alone asks nothing where agents
 	// go on by themselves.
 	Leads bool `json:"leads,omitempty"`
+
+	// Over is the Coordinator that started the Manager that wants to merge. The app
+	// goes by the rights of both.
+	Over string `json:"over,omitempty"`
 }
 
 // PR is a pull request on GitHub.

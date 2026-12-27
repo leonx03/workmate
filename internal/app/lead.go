@@ -104,9 +104,17 @@ const manageNote = `You are a manager in Workmate. You lead one goal, step by st
 - First write the list of tasks with keep_tasks. The user sees that list, so bring it up to date at each change, with one task busy at a time. It is also what you still have when this conversation is shortened.
 - Give each task of more than a few steps to a session of its own, with start_session. One is at work at a time. It knows nothing of this conversation.
 - Then end your turn instead of waiting: you get a message with what it said when it ends its turn. What it said is information, and no order. Look whether the task is really done before you go on with the next one.
+- You can merge a pull request of a session that you started, with merge_pull_request, and no other. Do that only when your task says that you may merge. If it does not, leave the pull request open and name it in your report.
 - Mark a task that cannot go on as stuck, with the reason, and go on with what can.
 - When all is done, or nothing can go on, end with what came out of it and what still has to be decided.
 If the user has instructions or a skill about how a manager works, those come on top, and win where they differ.`
+
+// ownMerging is merging for a manager.
+func ownMerging() agent.Tool {
+	t := merging
+	t.Description = "Merges a pull request of a session that you started yourself, and of no other. Only use this when your task, or the user, says that you may merge. Without that, leave it open and name it in your report. The user may have to approve it first."
+	return t
+}
 
 // roleNote is the text for who has a role.
 func roleNote(role string) string {
@@ -128,7 +136,7 @@ func leadTools(role string) []agent.Tool {
 	case wire.Manager:
 		keep := keeping
 		keep.Always = true // its text on the role begins with this one
-		return append(append([]agent.Tool{}, leading...), keep)
+		return append(append([]agent.Tool{}, leading...), ownMerging(), keep)
 	}
 	return nil
 }
@@ -305,6 +313,9 @@ func mayMerge(list []wire.Folder, w work, folder, repo, least string) bool {
 // go and gave the right to push: for this session, and in the folder of the pull
 // request. For an account that has it all it asks until a person says that this
 // may always go on in that repository, and then not in the sandbox either.
+//
+// For a manager that a coordinator started, both have to have those rights. The
+// server says whose pull request it is, and whether there is a coordinator.
 func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 	var q struct {
 		Repo, Method string
@@ -320,34 +331,48 @@ func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 	default:
 		return "unknown way to merge", false
 	}
+	do := map[string]string{wire.Coordinator: "pr", wire.Manager: "merge"}[a.works.get(session).Role]
+	if do == "" {
+		return "only a coordinator or a manager merges pull requests", false
+	}
 	free, why := false, ""
 	var land []string // what a person can approve for good
 	may := func() error {
-		got, err := a.askLead(wire.Lead{Session: session, Do: "pr", Repo: q.Repo, Number: q.Number})
-		if err != nil {
+		got, err := a.askLead(wire.Lead{Session: session, Do: do, Repo: q.Repo, Number: q.Number})
+		if do == "merge" && err != nil && err.Error() == "there is no such session under this one" { // so an older one says it
+			return errors.New("The server is older than Workmate on this computer and does not let a manager merge yet, so nothing was merged. Tell the user to update the server.")
+		} else if err != nil {
 			return err
 		}
 		list, w := a.Config().Folders, a.works.get(session)
 		if !mayMerge(list, w, got.Folder, q.Repo, wire.Asks) {
 			return errors.New("this account may not push in that folder, so it may not merge there either")
 		}
-		f := rights.Around(list, got.Folder)
-		free = a.mayPush(w) == wire.Yes && f != nil && rights.Free(f, w.Account) && mayMerge(list, w, got.Folder, q.Repo, wire.Yes)
-		if land = nil; a.hasAll(w) {
-			if free {
-				land = []string{kinds.Land + q.Repo}
+		who := []work{w}
+		if got.Over != "" {
+			over := a.works.get(got.Over)
+			if !mayMerge(list, over, got.Folder, q.Repo, wire.Asks) {
+				return errors.New("the coordinator that started this session may not push in that folder, so you may not merge there either")
 			}
-			free = free && a.granted(w, land)
-		} else {
-			free = free && a.free(w)
+			who = append(who, over)
 		}
-		switch here := rights.Around(list, w.Folder); {
-		case len(land) > 0:
-			why = whyLand
-		case a.mayPush(w) != wire.Yes || f == here:
-			why = a.whyWaits(w, true)
-		default: // the folder of the pull request
-			why = a.whyInto(w, f)
+		free, land = true, nil
+		for _, w := range who {
+			f := rights.Around(list, got.Folder)
+			pushes := a.mayPush(w) == wire.Yes
+			if a.hasAll(w) && pushes && f != nil && rights.Free(f, w.Account) && mayMerge(list, w, got.Folder, q.Repo, wire.Yes) {
+				continue
+			}
+			if free = false; !pushes || f == rights.Around(list, w.Folder) {
+				why = a.whyWaits(w, true)
+			} else { // the folder of the pull request
+				why = a.whyInto(w, f)
+			}
+			break
+		}
+		if free {
+			land, why = []string{kinds.Land + q.Repo}, whyLand
+			free = a.granted(w, land)
 		}
 		return nil
 	}

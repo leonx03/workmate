@@ -178,7 +178,7 @@ An approval can count for longer than once. A question then says in plain words 
 For one account in one folder you can switch on **All commands directly on the computer**. It does what [auto mode](#auto-mode) does there, and switches that on too. On top of it, a command that deletes or that names a place with sign-ins and keys goes on. Nobody looks first. It counts as long as none of the four rights asks, and running commands and changing files are both on yes.
 
 - The file tools of the agent, and `read_outside`, also read and write outside the folder of the session. They still refuse sign-ins and keys, and a folder where this account may never work. A linked folder where it asks first keeps asking.
-- The merge tool of a [coordinator](#coordinator-and-manager) goes by [the project](#who-goes-on-by-themselves), where pushing is on yes: for the coordinator, and in the folder of the pull request, where commands go on too.
+- The merge tool of a [coordinator or manager](#coordinator-and-manager) goes by [the project](#who-goes-on-by-themselves), where pushing is on yes: for that session, and in the folder of the pull request, where commands go on too. For a manager under a coordinator that has to be so for both.
 
 What still asks:
 
@@ -208,7 +208,7 @@ Commands of an account go on in a folder if auto mode and direct work are on the
 - **What a release is** stands in one list, `internal/kinds/release.go`: publishing a package or an image, changing infrastructure, a deploy to a host, a script of the project that is called `deploy`, `release` or `publish`, a release or a workflow at GitHub, and pushing a tag. Not with `--dry-run`, and not if the name of the script has `preview`, `staging`, `dev` or `test` in it. It looks at each program with its own words, so a message or a `grep` with such a word does not ask.
 - **The main branch** is the one that `origin/HEAD` names, or else `main` or `master`. A merge of a pull request counts whatever branch it goes to. A push of which the branch cannot be told counts too. `HEAD`, and a question to git for the current branch such as `$(git branch --show-current)`, is the branch that the folder is on, so that asks only on the main branch.
 - **Always for a project** counts for every account and in every folder of the computer. It is kept under the empty account name in `always` of a folder. Only a person can give it, in the window of that computer, and any device can take it back. A project that is not at GitHub is named by the address that it is pushed to, without a sign-in, or by its folder. If the project cannot be told, the question can only be approved once.
-- **The merge tool** of a coordinator goes by the same Always, also from the sandbox. It still stops if the pull request changed.
+- **The merge tool** of a coordinator or manager goes by the same Always, also from the sandbox. It still stops if the pull request changed.
 - **The folder of a session is never outside.** From the sandbox, `read_outside` in the linked folder where the session was started does not ask, and that does not count as leaving the sandbox. That includes files that git ignores, such as `.env`. Places with sign-ins stay closed, a folder in it that refuses this account stays refused, and one that asks first still asks.
 - In the sandbox there is no sign-in to merge or push with, so there only a release asks.
 
@@ -839,7 +839,7 @@ An ordinary session works for you alone. Two kinds lead other sessions. Only you
 | For | All work in a folder and the folders in it | One goal of several steps, mainly for own models, whose conversation is soon full |
 | Keeps | The conversation with you | A list of tasks, outside the conversation |
 | At work at the same time | At most five sessions, and a manager that waits for its own counts too | One |
-| Pull requests | Sees how they are, and merges one when you ask and approve | Sees how they are |
+| Pull requests | Sees how they are, and merges one when you ask and approve | Sees how they are, and merges one of a session that it started, when its task allows it and you approve |
 
 **Starting one.** A folder has one coordinator. The balloon next to **+ New session** of a folder opens it, and is filled if there is one. If there is none, you get an empty conversation, and your first message starts it. It works on the newest Opus of Claude unless you choose another model, and always on medium effort, if the model has that. It is called after its folder. When you archive it, the balloon begins a new one. A manager is a kind of session that you choose on the page of a new session.
 
@@ -871,9 +871,11 @@ When a coordinator looks at its sessions, the line of each also says this, wheth
 
 **Merging.** Workmate shows the pull request, its last commit and its checks, and asks you each time. Only Always for that project skips that question, [where commands go on](#who-goes-on-by-themselves) and pushing is on yes. It only merges a pull request of a session that the coordinator can see, in a folder where its account may push, and only if nothing changed after you or Workmate looked at it. GitHub holds it to the rules of the repository.
 
+A manager merges with the same limits, and only a pull request of a session that it started itself. The server refuses every other one: of another manager, of its coordinator, of you, or of a session beside it. It also refuses one that such a session works on as well as its own. Workmate tells the manager to merge only when its task allows it; that is an instruction and no wall, and the limits here are. An app or server that is older lets no manager merge.
+
 **How a coordinator works** is built in. Workmate tells its agent what a coordinator is and what its tools are for, at the start of each conversation, and nothing of that shows on the page. Claude Code gets those tools with their descriptions, also when it searches for the others. So it works in a folder without instructions or skills. It gives all work that takes more than one step to a session, also small work: its own conversation is long, and each step there sends all of it again. A skill with the name `coordinator`, which you write yourself, can add to it or change the way of working: such a session begins with it, and it wins where they differ.
 
-So it is for a manager too: it leads one goal, writes its list of tasks first and keeps it up to date, gives each larger task to a session, ends its turn instead of waiting, and tells at the end what came out. Its model sees the tool for that list from the start. A skill with the name `manager` comes on top.
+So it is for a manager too: it leads one goal, writes its list of tasks first and keeps it up to date, gives each larger task to a session, ends its turn instead of waiting, merges only when its task allows it, and tells at the end what came out. Its model sees the tool for that list from the start. A skill with the name `manager` comes on top.
 
 ### Who works
 
@@ -898,7 +900,7 @@ A coordinator can start a manager, for one goal of several steps that have to be
 
 **The question.** Where agents [go on by themselves](#who-goes-on-by-themselves) that it is a manager asks nothing, and the conversation of the coordinator shows that it went on. Elsewhere, and where one of the rights is on ask, there is one question, with what a manager can do, the task, the folder, the model, the place and every other reason in it. A private session that gives work to an outside model always asks. An app or server that is older does not know the role: then nothing starts, and never an ordinary session in its place.
 
-**Its rights are never more than those of the coordinator.** The server looks at each request anew whether both may work in the folder, the manager with its account and the coordinator with its own. Of the sessions it reaches only those that it started itself, so never its coordinator or what works beside it. It merges nothing and starts no manager. If the coordinator is deleted, it can do nothing with other sessions any more.
+**Its rights are never more than those of the coordinator.** The server looks at each request anew whether both may work in the folder, the manager with its account and the coordinator with its own. Of the sessions it reaches only those that it started itself, so never its coordinator or what works beside it. It merges only the pull requests of those, and starts no manager. For a merge the app looks at the right to push of both: it refuses where one of the two may not push, and asks where one of the two would be asked. If the coordinator is deleted, it can do nothing with other sessions any more.
 
 **The coordinator hears of the end of the work, once.** While a session of the manager is at work, asks something, or ended without the manager having heard it, the manager has work out, and the end of its turn is not told. If the last one can no longer be told to it, the coordinator hears that at once, with the reason and the last words of the manager. That is so when somebody deletes that session, puts it away or goes on in it, when the manager is put away, may not lead there any more or had 40 reports in a row, and when the coordinator stops the work. If you delete the manager itself while it has work out, the coordinator hears that too. All of it is looked at again when the computer connects, so also after a new start of the server. One thing is lost then: that you deleted a session while its computer was off or its coordinator had no account left. If you write in the manager, what it answers is not passed on. The coordinator still hears the end of the work, without that answer.
 
