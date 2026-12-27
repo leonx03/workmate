@@ -363,6 +363,9 @@ func mayMerge(list []wire.Folder, w work, folder, repo, least string) bool {
 // good.
 func (a *App) mergesIn(session, folder, over, repo string) (free bool, land []string, why string, err error) {
 	w := a.works.get(session)
+	if w.Apart || over != "" && a.works.get(over).Apart {
+		return false, nil, "", errors.New("a session without a linked folder does not merge a pull request, and nobody does it for one")
+	}
 	list := a.rules(w)
 	if !mayMerge(list, w, folder, repo, wire.Asks) {
 		return false, nil, "", errors.New("this account may not push in that folder, so it may not merge there either")

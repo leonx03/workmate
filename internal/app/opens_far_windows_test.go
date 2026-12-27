@@ -117,7 +117,17 @@ func TestARepositoryOnTheNetworkIsNotOpened(t *testing.T) {
 // TestWhatWindowsDoesNotKnowIsElsewhere, but a disk of this computer is not.
 func TestWhatWindowsDoesNotKnowIsElsewhere(t *testing.T) {
 	madeUpNetwork(t, nil, nil)
+	device := deviceOf
+	deviceOf = func(name string) string {
+		if to, ok := map[string]string{"HarddiskVolume9": `\Device\HarddiskVolume9`, "Volume{9}": `\Device\HarddiskVolume9`, "MadeUp": `\Device\MadeUp`, "HarddiskVolume8": `\??\MadeUp`}[name]; ok {
+			return to
+		}
+		return device(name)
+	}
 	for path, want := range map[string]bool{
+		`\\?\HarddiskVolume9\x.txt`: false, `\\?\Volume{9}\x.txt`: false, `\\.\Global\HarddiskVolume9\x.txt`: false,
+		`\\?\MadeUp\x.txt`: true, `\\.\Global\MadeUp\x.txt`: true, `\\.\HarddiskVolume8\x.txt`: true, `\\?\NotThere\x.txt`: true, `\\?\Volume{8}\x.txt`: true,
+		`\\.\C:\..\MadeUp\x.txt`: true, `\\?\HarddiskVolume9\..\MadeUp\x.txt`: true, `\\.\UNC\localhost\..\files\team\x.txt`: true, `\\.\C:\a\..\x.txt`: false,
 		`\\?\GLOBALROOT\Device\MadeUp\x.txt`: true, `\\.\Global\GLOBALROOT\Device\MadeUp\x.txt`: true, `\\.\globalroot\Device\HarddiskVolume3\..\MadeUp\x.txt`: true, `\\files`: true,
 		`\\?\GLOBALROOT\Device\HarddiskVolume3\x.txt`: false, `\\?\GLOBALROOT\GLOBAL??\C:\x.txt`: false, `C:\x.txt`: false,
 	} {

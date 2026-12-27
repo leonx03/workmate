@@ -650,16 +650,16 @@ func SiteOf(address string) string {
 var onShare = regexp.MustCompile(`^[/\\]{2}[^/\\]+[/\\]+[^/\\]`)
 
 // site is what stands before the slashes of an address on the web, or for git. What
-// such an address leads to is no path; a file: can lead to one.
-var site = regexp.MustCompile(`(?:^|[^\w+.-])-*([A-Za-z][\w+.-]+):$`)
+// such an address leads to is no path. Behind any other word a path can stand. An
+// option of one letter can be written against it.
+var site = regexp.MustCompile(`(?i)(?:^|[^\w+.-])(?:-+[a-z]?)?(?:https?|wss?|ftps?|sftp|ssh|rsync|(?:git|svn|hg)(?:\+(?:https?|ssh))?|ssh\+git):$`)
 
 // ofSite reports whether what stands at a place in a text is the rest of an address.
 func ofSite(text string, at int) bool {
 	if !strings.HasPrefix(text[at:], "//") || strings.HasPrefix(text[at:], "///") {
 		return false
 	}
-	m := site.FindStringSubmatch(text[max(0, at-40):at])
-	return m != nil && !strings.HasSuffix(strings.ToLower(m[1]), "file")
+	return site.MatchString(text[max(0, at-40):at])
 }
 
 func web(a string) bool {
