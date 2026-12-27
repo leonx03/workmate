@@ -75,7 +75,11 @@ func Named(command string, w Where) (paths []string) {
 	for _, p := range quotedPath.FindAllString(left, manyNamed) {
 		add(w.Dir, p[1:len(p)-1])
 	}
-	for _, p := range plainPath.FindAllString(left, manyNamed) {
+	for _, i := range plainPath.FindAllStringIndex(left, manyNamed) {
+		if ofSite(left, i[0]) {
+			continue
+		}
+		p := left[i[0]:i[1]]
 		if runtime.GOOS != "windows" && len(p) > 2 && p[1] == ':' { // no name of a disk
 			p = p[2:]
 		}

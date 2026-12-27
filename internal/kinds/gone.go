@@ -501,8 +501,12 @@ func (r *reader) pattern(full string) []string {
 		return []string{full}
 	}
 	i = strings.LastIndexAny(full[:i], `/\`) + 1
-	list, err := fs.Glob(os.DirFS(full[:i]), filepath.ToSlash(full[i:]))
-	if err != nil {
+	if !r.looks(full[:i]) {
+		return []string{""}
+	}
+	at := &listing{FS: os.DirFS(full[:i]), top: full[:i], looks: r.looks}
+	list, err := fs.Glob(at, filepath.ToSlash(full[i:]))
+	if err != nil || at.held {
 		return []string{""}
 	}
 	for j := range list {
@@ -512,6 +516,23 @@ func (r *reader) pattern(full string) []string {
 		list = append(list, filepath.Join(filepath.Dir(full), ".git"))
 	}
 	return append(list, full)
+}
+
+// listing lists the folders for a pattern, but not by a link to where no look may be.
+type listing struct {
+	fs.FS
+	top   string
+	looks func(string) bool
+	held  bool // there was such a link, so not all is known
+}
+
+func (l *listing) ReadDir(name string) ([]fs.DirEntry, error) {
+	at := filepath.Join(l.top, filepath.FromSlash(name))
+	if st, err := os.Lstat(at); err == nil && st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 && !l.looks(at) {
+		l.held = true
+		return nil, fs.ErrPermission
+	}
+	return fs.ReadDir(l.FS, name)
 }
 
 // found gives where find deletes, and the name of it if there is just one.
