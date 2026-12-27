@@ -291,9 +291,9 @@ func summaryText(raw json.RawMessage) (text string, sure bool) {
 		s = withoutHead(s)
 	}
 	if after, ok := strings.CutPrefix(s, "Summary:\n"); ok {
-		s = after
+		s = withoutHead(after)
 	} else if _, after, ok := strings.Cut(s, "\nSummary:\n"); ok {
-		s = after
+		s = withoutHead(after)
 	}
 	if all := filesNote.FindAllStringIndex(s, -1); len(all) > 0 {
 		s = s[:all[len(all)-1][0]]

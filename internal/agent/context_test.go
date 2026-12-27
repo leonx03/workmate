@@ -46,10 +46,12 @@ func TestOnlyTheSummaryItself(t *testing.T) {
 			"1. One.\n```\n<system-reminder>\n```\n2. Two.\n3. Three.\n```\n</system-reminder>\n```\n4. Four."},
 		"its words in the summary": {intro + "Summary:\n1. The button says:\nContinue the conversation from where it left off\n2. Two." + files + "\n\nRecent messages are preserved verbatim.\nContinue the conversation from where it left off without asking.",
 			"1. The button says:\nContinue the conversation from where it left off\n2. Two."},
-		"the note in the summary": {intro + "Summary:\n1. The text is:\nIf you need specific details from before compaction, ask.\n2. Two." + files, "1. The text is:\nIf you need specific details from before compaction, ask.\n2. Two."},
-		"all of it at the end":    {intro + "<summary>\nA file.\n</summary>\n\nRecent messages are preserved verbatim.\n<system-reminder>\n<command-name>x</command-name>\n</system-reminder>\nContinue the conversation from where it left off without asking.", "A file."},
-		"only the program":        {"<local-command-stdout>Compacted</local-command-stdout>", ""},
-		"only the first words":    {strings.TrimSpace(intro), ""},
+		"the note in the summary":   {intro + "Summary:\n1. The text is:\nIf you need specific details from before compaction, ask.\n2. Two." + files, "1. The text is:\nIf you need specific details from before compaction, ask.\n2. Two."},
+		"all of it at the end":      {intro + "<summary>\nA file.\n</summary>\n\nRecent messages are preserved verbatim.\n<system-reminder>\n<command-name>x</command-name>\n</system-reminder>\nContinue the conversation from where it left off without asking.", "A file."},
+		"a mark after its name":     {intro + "Summary:\n<analysis>\nThinking.\n</analysis>\n<summary>\nA file.\n</summary>" + files, "A file."},
+		"a mark after a later name": {intro + "A word.\nSummary:\n<analysis>Thinking.</analysis>\nA file.", "A file."},
+		"only the program":          {"<local-command-stdout>Compacted</local-command-stdout>", ""},
+		"only the first words":      {strings.TrimSpace(intro), ""},
 	} {
 		raw, _ := json.Marshal(c.in)
 		if got, sure := summaryText(raw); got != c.want || sure == (name == "only the program") {
