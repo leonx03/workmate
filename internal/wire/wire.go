@@ -97,6 +97,7 @@ type Event struct {
 	Role     string   `json:"role,omitempty"`    // of a session that leads others
 	From     string   `json:"from,omitempty"`    // the session that a message comes from, if not from a person
 	About    int64    `json:"about,omitempty"`   // of a report: the Seq of the message in From that it is about
+	Faults   []Fault  `json:"faults,omitempty"`  // of a message about sessions that work for it: what is wrong with their pull requests
 	Cut      string   `json:"cut,omitempty"`     // of a Stopped: a turn was cut off, and how; of a User: that turn goes on with this
 	Behind   bool     `json:"behind,omitempty"`  // of a Tool or Result: a command that goes on in the background
 	Parent   string   `json:"parent,omitempty"`  // of a Tool, Result or Ask: the step that began the subagent it is of, always the outermost one
@@ -289,6 +290,19 @@ func (p PR) Same(q PR) bool {
 	a, b := p.Runs, q.Runs
 	p.Runs, q.Runs = nil, nil
 	return slices.Equal(a, b) && reflect.DeepEqual(p, q)
+}
+
+// Fault is a commit of a PR of which the checks failed, or that has conflicts.
+type Fault struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	Commit string `json:"commit"`
+}
+
+// Fault gives what is wrong with the last commit. An older app does not say which
+// one that is, so then nobody can know whether it is new.
+func (p PR) Fault() (f Fault, is bool) {
+	return Fault{p.Repo, p.Number, p.Commit}, p.Commit != "" && (p.Checks == ChecksFailed || p.Merge == MergeConflicts)
 }
 
 // Check is one of the checks (CI) of a PR.

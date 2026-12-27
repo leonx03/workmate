@@ -53,7 +53,8 @@ type session struct {
 	said    []string         // the names of the last messages
 	asked   int64            // place of the last message
 	heard   map[string]int64 // which message the last report was about, by the session that it came from
-	parts   parts            // which steps are of a subagent
+	told    map[wire.Fault]bool
+	parts   parts // which steps are of a subagent
 }
 
 // Store is a folder of sessions.
@@ -240,6 +241,12 @@ func (s *session) apply(ev wire.Event, size int64) {
 			}
 			s.heard[ev.From] = ev.About
 		}
+		for _, f := range ev.Faults {
+			if s.told == nil {
+				s.told = map[wire.Fault]bool{}
+			}
+			s.told[f] = true
+		}
 		if ev.Cut == "" { // else it goes on for the same one, and a newer message may wait
 			if !s.sum.Parked { // else that goes on first
 				s.cut = nil
@@ -253,7 +260,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 			} else {
 				s.sum.Alone++
 			}
-			if s.sum.Role != "" && (ev.From == "" || ev.About > 0) { // who leads answers to who started it, not to who else writes in it
+			if s.sum.Role != "" && (ev.From == "" || ev.About > 0 || len(ev.Faults) > 0) { // who leads answers to who started it, not to who else writes in it
 				s.sum.Asker = s.sum.Parent
 			}
 		}
@@ -473,6 +480,17 @@ func (s *Store) Heard(lead, id string) int64 {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	return ses.heard[id]
+}
+
+// Told reports whether a session that leads others was told of a fault.
+func (s *Store) Told(lead string, f wire.Fault) bool {
+	ses, err := s.get(lead)
+	if err != nil {
+		return false
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return ses.told[f]
 }
 
 // Create starts a session with its first message. Of row, the title, the place

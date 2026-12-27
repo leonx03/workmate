@@ -1041,6 +1041,87 @@ func (s *Server) tellHeld(computer string) {
 			s.passOn(id, "It does not hear any more how one of its sessions ended.")
 		}
 	}
+	s.faults(computer)
+}
+
+// newFaults looks at the pull requests after something changed.
+func (s *Server) newFaults(computer string) {
+	s.reports.Lock()
+	defer s.reports.Unlock()
+	s.faults(computer)
+}
+
+// faults tells coordinators of failed checks and conflicts in work that they gave
+// out: once for each commit, and not if a report said it. A piece of work is a
+// session with those that help with it, without what was put away. While one of
+// them is at work or stopped, or a person went on with the first, somebody else
+// sees to it. This looks at all the work on a computer, so what cannot be told now
+// is told later, if it is still so. It needs reports.
+func (s *Server) faults(computer string) {
+	l, list := s.linkOf(computer), s.store.List()
+	if l == nil {
+		return
+	}
+	all, helps := map[string]wire.Session{}, map[string]bool{}
+	for _, x := range list {
+		all[x.ID] = x
+		if x.Work != nil {
+			for _, h := range x.Work.With {
+				helps[h.ID] = true
+			}
+		}
+	}
+	for _, x := range list {
+		if x.Computer != computer || helps[x.ID] || all[x.Parent].Role != wire.Coordinator || x.Asker != x.Parent || x.Aside {
+			continue
+		}
+		piece := []wire.Session{x}
+		if x.Work != nil {
+			for _, h := range x.Work.With {
+				piece = append(piece, all[h.ID]) // one that is deleted has no pull requests
+			}
+		}
+		piece = slices.DeleteFunc(piece, func(y wire.Session) bool { return y.Archived })
+		if !slices.ContainsFunc(piece, func(y wire.Session) bool {
+			return busy(y) || y.State == wire.Failed || y.Halter != "" || y.Role != "" && s.out(y)
+		}) {
+			s.tellFaults(x.Parent, l, piece)
+		}
+	}
+}
+
+// tellFaults gives a coordinator one message about all that is new in a piece of
+// work. If it cannot hear that now, nothing is kept.
+func (s *Server) tellFaults(lead string, l *link, piece []wire.Session) {
+	me, err := s.store.Session(lead)
+	if err != nil {
+		return
+	}
+	from, rows, where, faults := "", "", []string{}, []wire.Fault{}
+	for _, x := range piece {
+		n := len(faults)
+		for _, p := range x.PRs {
+			if f, is := p.Fault(); is && !slices.Contains(faults, f) && !s.store.Told(me.ID, f) && s.hears(me, l, x) == nil {
+				faults = append(faults, f)
+				where = append(where, fmt.Sprintf("%s#%d at commit %s", f.Repo, f.Number, clip(f.Commit, 10)))
+			}
+		}
+		if len(faults) > n {
+			from, rows = cmp.Or(from, x.ID), rows+row(me, x)+"\n"
+		}
+	}
+	if len(faults) == 0 {
+		return
+	}
+	evs, err := s.write(me.ID, l, func(me wire.Session) wire.Event {
+		return wire.Event{From: from, Faults: faults, Text: "Checks failed, or there are conflicts, in work that you gave out:\n" + rows +
+			"\nThis is new: " + strings.Join(where, ", ") + ". Start a repair, or tell the user why not."}
+	})
+	if err != nil {
+		return
+	}
+	s.pushEvents(me.ID, evs)
+	s.deliver(me.ID, evs)
 }
 
 // deleted tells a leading session of work that ends because a person deletes the
@@ -1082,7 +1163,7 @@ func (s *Server) tell(r ending) error {
 	if err := s.hears(me, l, x); err != nil {
 		return err
 	}
-	out, err := s.tellNow(r, l)
+	out, err := s.write(r.lead, l, func(me wire.Session) wire.Event { return reportOf(me, r) })
 	if err != nil {
 		return err
 	}
@@ -1092,12 +1173,12 @@ func (s *Server) tell(r ending) error {
 	return nil
 }
 
-// tellNow chooses the account of the one that hears it, and stores the report.
-func (s *Server) tellNow(r ending, l *link) ([]wire.Event, error) {
+// write chooses the account of a leading session, and stores a message of
+// Workmate itself for it.
+func (s *Server) write(lead string, l *link, message func(me wire.Session) wire.Event) ([]wire.Event, error) {
 	s.choosing.Lock()
 	defer s.choosing.Unlock()
-	x := r.work
-	me, err := s.store.Session(r.lead) // it can have moved since the first look
+	me, err := s.store.Session(lead) // it can have moved since the first look
 	if err != nil {
 		return nil, nil
 	}
@@ -1108,11 +1189,20 @@ func (s *Server) tellNow(r ending, l *link) ([]wire.Event, error) {
 	if acc != nil {
 		me.Account = acc.ID
 	}
-	text := "This comes from Workmate, not from the user. "
+	about := "This comes from Workmate, not from the user. "
 	if me.Role == wire.Coordinator {
-		text += "The user does not see this message. "
+		about += "The user does not see this message. "
 	}
-	text += "A session that you gave work has ended its turn:\n" + row(me, x) + "\n\n"
+	ev := message(me)
+	ev.Kind, ev.ID, ev.By, ev.Text = wire.User, store.NewID(), "Workmate", about+ev.Text
+	ev.Account, ev.Model, ev.Effort, ev.Auto, ev.Own = me.Account, me.Model, me.Effort, me.Auto, me.Own
+	return s.store.Append(me.ID, ev)
+}
+
+// reportOf is the message to a leading session about the end of work.
+func reportOf(me wire.Session, r ending) wire.Event {
+	x := r.work
+	text := "A session that you gave work has ended its turn:\n" + row(me, x) + "\n\n"
 	if r.why != "" {
 		text += r.why + "\n\n"
 	}
@@ -1124,8 +1214,13 @@ func (s *Server) tellNow(r ending, l *link) ([]wire.Event, error) {
 	if me.Role == wire.Manager {
 		text += "\n\n" + taskList(me.Tasks)
 	}
-	return s.store.Append(me.ID, wire.Event{Kind: wire.User, ID: store.NewID(), Text: text, By: "Workmate", From: x.ID, About: r.about,
-		Account: me.Account, Model: me.Model, Effort: me.Effort, Auto: me.Auto, Own: me.Own})
+	ev := wire.Event{Text: text, From: x.ID, About: r.about}
+	for _, p := range x.PRs { // the row says these
+		if f, is := p.Fault(); is {
+			ev.Faults = append(ev.Faults, f)
+		}
+	}
+	return ev
 }
 
 // spoken is one text of an agent, or how its work went wrong.
