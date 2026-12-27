@@ -898,8 +898,9 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 		return "nothing would change: it is like that already", true
 	}
 	detail := strings.Join(text, "\n") + because(q.Reason)
-	if !a.opt.Agent.Ask(session, wire.Event{Tool: "Setup", Text: text[0], Detail: detail, Why: whyRights, Here: wider, At: time.Now().UnixMilli()}) {
-		return "The user did not approve this change. Do not propose it again unless they ask.", false
+	if _, no := a.asksOr(session, wire.Event{Tool: "Setup", Text: text[0], Detail: detail, Why: whyRights, Here: wider, At: time.Now().UnixMilli()},
+		"The user did not approve this change. Do not propose it again unless they ask."); no != "" {
+		return no, false
 	}
 	// Meanwhile something else may have changed. Then this is another
 	// change than the one that was shown.

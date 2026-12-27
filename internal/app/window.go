@@ -83,15 +83,25 @@ func (a *App) Window(d Desktop) http.Handler {
 				http.Error(w, "a session uses this computer now and could press this itself; approve it on another device", http.StatusForbidden)
 				return
 			}
+			if q.Keep == "" && a.farWindow(r.Context(), m[1], q.ID, q.OK) {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			// What a yes also approves for later and the yes itself are one step, or a
+			// refusal could come between them.
+			a.answering.Lock()
+			defer a.answering.Unlock()
+			if a.wasLate(q.ID) {
+				http.Error(w, wire.LateText, http.StatusConflict)
+				return
+			}
 			if q.OK && q.Keep != "" {
 				if err := a.allow(m[1], q.ID, q.Keep); err != nil {
 					http.Error(w, err.Error(), http.StatusConflict)
 					return
 				}
 			}
-			if a.farWindow(r.Context(), m[1], q.ID, q.OK) {
-				w.WriteHeader(http.StatusNoContent)
-			} else if !a.answeredFor(m[1], q.ID, q.OK, true, q.Minutes, q.Keep) {
+			if !a.answeredFor(m[1], q.ID, q.OK, true, q.Minutes, q.Keep) {
 				http.Error(w, "this question is not open on this computer; answer it on a phone, or in the window of the computer it is about", http.StatusConflict)
 			} else {
 				a.record(m[1], wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, Keep: q.Keep, Minutes: q.Minutes, By: a.Config().Name, At: time.Now().UnixMilli()})

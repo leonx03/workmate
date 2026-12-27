@@ -28,6 +28,7 @@ const (
 	maxTasks  = 40
 	maxTask   = 500 // characters, for each part of a task
 	maxWith   = 10  // helpers of one piece of work
+	maxLeft   = 20  // steps that nobody answered, in a report
 	maxFailed = 3   // failed checks of a pull request that are named
 )
 
@@ -402,7 +403,13 @@ func (s *Server) row(me, x wire.Session) string {
 	if !busy(x) && s.waitsForWork(x) {
 		x.State = waiting
 	}
-	return row(me, x)
+	return row(me, s.timed(x))
+}
+
+// timed gives a session the times until which its questions wait.
+func (s *Server) timed(x wire.Session) wire.Session {
+	x.Until = s.nobody.ends(x.ID)
+	return x
 }
 
 // row tells about a session in one line.
@@ -415,6 +422,10 @@ func row(me, x wire.Session) string {
 		waiting: "waits for its own sessions"}[x.State]
 	if x.State == waiting && len(x.Landings) > 0 {
 		state = "waits for its own sessions, or for a merge"
+	}
+	if x.State == wire.Asking && len(x.Until) > 0 {
+		first := slices.Min(slices.Collect(maps.Values(x.Until)))
+		state += ", and leaves that step out if nobody answers in time (not before " + time.UnixMilli(first).UTC().Format("15:04") + " UTC)"
 	}
 	if x.Queued {
 		state = "waits for its agent"
@@ -1177,7 +1188,69 @@ func (s *Server) endingOf(x wire.Session, about int64, why string) ending {
 	} else {
 		r.said = s.said(x.ID, maxReport)
 	}
+	r.left = s.leftOut(x)
 	return r
+}
+
+// leftStep is a step that nobody answered in time, in work that a report is about.
+type leftStep struct {
+	store.LeftOut
+	of string // a session of the manager that the report is about, or empty
+}
+
+// leftOut lists those since the last report about a session. With a manager come those
+// of the sessions that worked for it, also if it said nothing of them.
+func (s *Server) leftOut(x wire.Session) (list []leftStep) {
+	own, since := s.store.LeftOut(x.ID, s.store.Heard(x.Asker, x.ID))
+	add := func(of string, y wire.Session, left []store.LeftOut) {
+		for _, z := range left {
+			z.Own = z.Own || y.Own
+			list = append(list, leftStep{z, of})
+		}
+	}
+	add("", x, own)
+	if x.Role != wire.Manager || since == 0 {
+		return list
+	}
+	for _, y := range s.store.List() {
+		if y.ID != x.ID && (y.Parent == x.ID || y.Asker == x.ID) {
+			add(y.ID, y, s.store.LeftSince(y.ID, since))
+		}
+	}
+	slices.SortStableFunc(list, func(a, b leftStep) int { return cmp.Compare(a.At, b.At) })
+	return list
+}
+
+// leftText says it to the one that leads. What is private to it, it only gets as a
+// number.
+func leftText(me wire.Session, list []leftStep) string {
+	hidden, lines := 0, []string{}
+	for _, x := range list {
+		if x.Own && !me.Own {
+			hidden++
+			continue
+		}
+		line := "- " + x.Step
+		if x.of != "" {
+			line += " (in its session " + x.of + ")"
+		}
+		lines = append(lines, line)
+	}
+	if len(list) == 0 {
+		return ""
+	}
+	out := ""
+	if len(lines) > 0 {
+		more := len(lines) - maxLeft
+		out = "Left out, because nobody answered in 10 minutes:\n" + strings.Join(lines[:min(len(lines), maxLeft)], "\n")
+		if more > 0 {
+			out += fmt.Sprintf("\n- and %d more, which the user sees in the session", more)
+		}
+	}
+	if hidden > 0 {
+		out = strings.TrimSpace(fmt.Sprintf("%s\nLeft out in private work, because nobody answered in 10 minutes: %d. Which steps those are stays private.", out, hidden))
+	}
+	return out + "\n\nDo not do these yourself. Tell the user.\n\n"
 }
 
 func (s *Server) tellOrHold(r ending) error {
@@ -1199,6 +1272,7 @@ type ending struct {
 	about int64 // the message that gave the work
 	work  wire.Session
 	said  string
+	left  []leftStep
 	why   string // it ends here, if the session itself does not say so
 	gone  bool   // the session is deleted
 }
@@ -1496,6 +1570,7 @@ func reportOf(me wire.Session, r ending) wire.Event {
 	if r.why != "" {
 		text += r.why + "\n\n"
 	}
+	text += leftText(me, r.left)
 	if private(me, x) {
 		text += "What it said stays private: " + errPrivate.Error() + "."
 	} else {

@@ -54,6 +54,7 @@ type making struct {
 type answer struct {
 	done chan struct{}
 	ok   bool
+	why  string // of a no, if no person gave it
 	at   time.Time
 }
 
@@ -224,24 +225,25 @@ func (a *App) gate(session string, x agent.Account) *box.Gate {
 	}
 	g.Route = func(agent bool) (*box.Route, error) { return a.routeFor(session, agent) }
 	if session != "" {
-		g.Allow = func(ctx context.Context, host string) bool { return a.mayReach(session, host) }
+		g.Allow = func(ctx context.Context, host string) (bool, string) { return a.mayReach(session, host) }
 		g.GitHub = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { a.gitHub(session, w, r) })
 	}
 	return g
 }
 
-// mayReach decides about a command that wants to reach a host on the internet.
-func (a *App) mayReach(session, host string) bool {
+// mayReach decides about a command that wants to reach a host on the internet. If
+// nobody answered, why says that.
+func (a *App) mayReach(session, host string) (ok bool, why string) {
 	reach := []string{kinds.Reach + host}
 	level := a.decide(session, agent.Action{What: wire.Net})
 	if w := a.works.get(session); level == wire.Asks && (a.granted(w, reach) || slices.Contains(w.Hosts, host)) {
-		return true
+		return true, ""
 	}
 	switch level {
 	case wire.Yes:
-		return true
+		return true, ""
 	case wire.No:
-		return false
+		return false, ""
 	}
 	s, key := &a.boxes, session+" "+host
 	s.mu.Lock()
@@ -252,16 +254,19 @@ func (a *App) mayReach(session, host string) bool {
 	if x != nil {
 		s.mu.Unlock()
 		<-x.done
-		return x.ok
+		return x.ok, x.why
 	}
 	x = &answer{done: make(chan struct{})}
 	s.hosts[key] = x
 	s.mu.Unlock()
-	ok := a.opt.Agent.AskWithin(session, wire.Event{Tool: "the internet", Text: host, At: time.Now().UnixMilli(),
+	got := a.opt.Agent.AskWithin(session, wire.Event{Tool: "the internet", Text: host, At: time.Now().UnixMilli(),
 		Kinds: reach, Why: a.whyWaits(a.works.get(session), false),
 		Detail: "A command in the sandbox wants to reach:\n\n" + host + "\n\nWhat it can read in the sandbox, it can also send there. If you approve, this session may reach it from now on, also after Workmate starts again."})
+	if ok = got.OK; got.Nobody {
+		why = wire.NobodyText
+	}
 	s.mu.Lock()
-	x.ok, x.at = ok, time.Now()
+	x.ok, x.why, x.at = ok, why, time.Now()
 	if ok && a.granted(a.works.get(session), reach) {
 		delete(s.hosts, key) // what is kept elsewhere can be taken back
 	} else if ok {
@@ -273,7 +278,7 @@ func (a *App) mayReach(session, host string) bool {
 	}
 	s.mu.Unlock()
 	close(x.done)
-	return ok
+	return ok, why
 }
 
 // openBox starts the sandbox of a session, with its own copy of the
@@ -477,9 +482,11 @@ func (a *App) push(session string, w work, input json.RawMessage) (string, bool)
 	if origin == "" {
 		return "This repository has no origin to push to.", false
 	}
-	if p.level() == wire.Asks && !a.auto(a.works.get(session)) && !a.opt.Agent.Ask(session, wire.Event{Tool: "Push", Text: p.branch, At: time.Now().UnixMilli(), Why: a.whyPushes(w, p.folder),
-		Detail: "branch: " + p.branch + "\ncommit: " + commit + "\nto: " + origin}) {
-		return "The user did not approve this push.", false
+	if p.level() == wire.Asks && !a.auto(a.works.get(session)) {
+		if _, no := a.asksOr(session, wire.Event{Tool: "Push", Text: p.branch, At: time.Now().UnixMilli(), Why: a.whyPushes(w, p.folder),
+			Detail: "branch: " + p.branch + "\ncommit: " + commit + "\nto: " + origin}, "The user did not approve this push."); no != "" {
+			return no, false
+		}
 	}
 	if now, err := git.Commit(ctx, p.folder, "refs/heads/"+p.branch); err != nil || now != commit || p.level() == wire.No {
 		return "This changed in the meantime. Try again.", false

@@ -773,6 +773,21 @@ const busyThere = d => { for (const s of d.state.sessions) if (s.id === 's1' || 
 // Blocks of code as an agent writes them, and what each has to give when copied.
 const copies = ['npm run build', 'build:\n\tgo build ./...\n\n    echo "a line that is much too long for a phone, and also for most windows, so that it has to scroll inside its own block"  ', 'if (a) {\n  b();\n}', '\tone\n  two', 'quoted', 'A quote:\n> ```\n\tone', 'all:\n\ttwo', 'never closed', 'all:\n\tthree'];
 const code = 'Run `npm ci` first:\n\n```\n' + copies[0] + '\n```\n\nThen this one:\n\n```makefile\n' + copies[1] + '\n```\n\n- In a list:\n\n  ```js\n' + copies[2].replace(/^/gm, '  ') + '\n  ```\n- With a tab:\n  ```\n' + copies[3].replace(/^/gm, '  ') + '\n  ```\n\n> ```\n> ' + copies[4] + '\n> ```\n\n```md\n' + copies[5] + '\n```\n\n```makefile\n' + copies[6] + '\n```\n\n> ```\n> ' + copies[7] + '\n\n```makefile\n' + copies[8] + '\n```\n';
+// unanswered is a question that nobody answered, after so many minutes.
+const unanswered = (id, more, minutes = 10) => [['ask', {id, detail: more.text, at: NOW - 30 * MIN, ...more}], ['answer', {id, nobody: true, by: 'Workmate', at: NOW - (30 - minutes) * MIN}]];
+// showsAsk brings the first question in sight, once the page stands still.
+const showsAsk = async p => { await calm(p); await p.locator('#log .ask').first().evaluate(e => e.scrollIntoView({block: 'start'})) };
+// stayed looks when the page tells that somebody is there, and that the time moves then.
+const stayed = async p => {
+  const line = 'Without an answer this is left out at ', told = async (want, when) => { await p.waitForTimeout(1200); const n = await p.evaluate(() => window.here); if (n !== want) throw new Error(`${when} it told ${n} times that somebody is there, not ${want}`) };
+  await p.evaluate(() => { const real = fetch; window.here = 0; window.fetch = async (u, o) => { if (u === '/api/sessions/s1/here' && o?.method === 'POST') { window.here++; return new Response(null, {status: 204}) } return real(u, o) } });
+  await says(p, '#log', line + '12:10.'); await told(0, 'With a page that is only open');
+  await p.clock.setFixedTime(NOW + 1000); await p.keyboard.press('Shift'); await told(1, 'After a key');
+  await p.clock.setFixedTime(NOW + 31000); await p.keyboard.press('Shift'); await told(1, 'After a key in the same minute');
+  await p.clock.setFixedTime(NOW + 62000); await told(2, 'A minute later');
+  await p.clock.setFixedTime(NOW + 5 * MIN); await told(2, 'When nobody does anything');
+  await p.clock.setFixedTime(NOW); await p.evaluate(until => on.session({...rowOf('s1'), until}), {q2: NOW + 12 * MIN}); await says(p, '#log', line + '12:12.'); await showsAsk(p);
+};
 const states = {
   'list': {both: true, width: 1200, act: p => listIs(p, p.viewportSize().width > 700 ? '0 desktop (this computer)' : '0 desktop (linked)', '1 work', '2 archive', '2 clients !2 4', '2 private 1', '2 school', '0 laptop (not reachable, last seen 10:20)', '1 photos 1')},
   // One computer: its name is nowhere, and all stands a step to the left. Not reachable, a line on top says so.
@@ -1155,6 +1170,35 @@ const states = {
   'session-where': {at: 's/s1', act: p => p.locator('#head details').evaluate(d => { d.open = true })},
   'session-focus': {at: 's/s3', talk: busy, act: focus},
   'session-focus-asks': {at: 's/s1', talk: asks(), act: focus},
+  // A question in a session that another one leads waits a limited time.
+  'led-asks': {at: 's/s1', both: true, data: d => { crew('s1', 's3')(d); Object.assign(d.state.sessions[0], {prs: [], until: {q2: NOW + 10 * MIN}}) }, talk: asks({tool: 'Bash', text: 'git push --force origin order-button', detail: 'git push --force origin order-button', why: "This deletes or moves something that is not surely the session's own"}), act: stayed},
+  'led-asks-long': {at: 's/s1', both: true, data: d => { crew('s1')(d); Object.assign(d.state.sessions[0], {prs: [], until: {q8: NOW + 3 * MIN, q9: NOW + 10 * MIN}, now: doing(12, '', '', 0, step({...helpers[1], id: 'b2', name: long}, 'Bash', 'npm test', 9, 'asking'))}) },
+    talk: [...steady(0), ['tool', {id: 'b2', tool: 'Agent', text: long}], ['ask', {id: 'q8', parent: 'b2', tool: 'Bash', text: long, detail: `npm run ${long} `.repeat(6), why: long + ', and ' + long}], ['ask', {id: 'q9', tool: 'Desk', text: 'Photo editor with a really long name', keep: 'session', detail: 'Look at the picture of the order button'}], ['ask', {id: 'q7', tool: 'Write', text: 'cart.css', detail: 'cart.css'}]], act: async p => {
+      await says(p, '#log', 'Without an answer this is left out at 12:03.', 'Without an answer this is left out at 12:10.');
+      if (await p.locator('#log .ask', {hasText: 'May I use Write?'}).getByText('Without an answer').isVisible()) throw new Error('a question without a time says one');
+      // What somebody fills in stays when the time moves.
+      const hours = p.getByRole('spinbutton'); await hours.fill('7'); await p.evaluate(MIN => on.session({...rowOf('s1'), until: {q8: rowOf('s1').until.q8, q9: rowOf('s1').until.q9 + 2 * MIN}}), MIN);
+      await says(p, '#log', 'Without an answer this is left out at 12:12.'); if (await hours.inputValue() !== '7' || !await hours.evaluate(e => e === document.activeElement)) throw new Error('the hours went when the time moved');
+      await showsAsk(p);
+    }},
+  // What nobody answered is never folded away with the other steps.
+  'led-left-out': {at: 's/s1', both: true, data: d => { crew('s1', 's3')(d); Object.assign(d.state.sessions[0], {title: 'Make the order button larger', state: 'idle', prs: [], leftOut: 4}); d.page = 60 },
+    talk: [['user', {text: 'Make the order button larger'}], ...tool('l1', 'Edit', 'cart.css', true), ...tool('l2', 'Bash', 'npm test', true),
+      ...unanswered('q1', {tool: 'Bash', text: 'git push --force origin order-button', why: "This deletes or moves something that is not surely the session's own"}), ...tool('l3', 'Read', 'cart.css', true), ...unanswered('q2', {tool: 'Bash', text: 'git push --force origin order-button'}, 0),
+      ...tool('l4', 'Bash', 'git switch -c order-button-2', true), ...unanswered('q3', {tool: 'Run', computer: 'c2', text: long}), ['tool', {id: 'b1', tool: 'Agent', text: helpers[0].name}], ...unanswered('q4', {tool: 'mcp__tickets__close_ticket', text: 'order button', parent: 'b1'}), ['result', {id: 'b1', ok: true, text: 'ok'}], ...unanswered('q5', {tool: 'Write', text: 'notes.md'}),
+      ['text', {text: 'The button is larger and the tests pass. I left out a few steps, because nobody answered. The work is in a new branch.'}], ['done', {ms: 754000}]], act: async p => {
+      await says(p, '#log', 'Left out Bash: git push --force origin order-button Nobody answered in 10 minutes', 'Left out Bash: git push --force origin order-button Refused at once, because nobody answered before', 'Left out laptop: Run: ' + long, 'Left out close ticket: order button Nobody answered', 'Left out Write: notes.md');
+      if (await p.locator('#log .left').count() !== 5) throw new Error('not each step that was left out has a line');
+      // A yes in the window of the computer can come after it, and then it did run.
+      await p.evaluate(() => on.steps({session: 's1', events: [{seq: ses.last + 1, at: Date.now(), kind: 'answer', id: 'q5', ok: true, by: 'desktop', src: 'a', n: 1}]}));
+      if (await p.locator('#log .left').count() !== 4) throw new Error('what ran after all still stands as left out');
+      await p.locator('#log .left').first().locator('button').click(); await says(p, '#log', 'Why it asked: This deletes'); await p.locator('#log .left').first().locator('button').click();
+      await p.locator('#log').evaluate(e => { e.scrollTop = 0 });
+    }},
+  'led-left-out-list': {at: 's/s0', both: true, width: 1440, data: d => { crew('s1', 's2', 's3', 's4')(d); const [a, b, c, e] = d.state.sessions; a.until = {q2: NOW + 10 * MIN}; a.leftOut = 1; b.leftOut = 2; c.leftOut = 12; Object.assign(c, {now: doing(12, 'Bash', 'npm test', 14)}); e.leftOut = 0 }, talk: crewTalk, act: async p => {
+    if (!await p.locator('#crew').isVisible()) await p.getByRole('button', {name: /^Who works/}).click();
+    await says(p, '#crew', '1 left out', '2 left out', '12 left out'); const n = await p.locator('#crew .job', {hasText: 'left out'}).count(); if (n !== 3) throw new Error(`${n} rows say that something was left out`);
+  }},
   'session-focus-unfolded': {at: 's/s3', talk: busy, act: async p => { await focus(p); await p.locator('.run button').last().click() }},
   // A finished turn on a wide screen, with remarks between the steps.
   'session-wide': {at: 's/s2', on: 'window', width: 1700, talk: [...talk.slice(0, -1), ['user', {text: 'yes'}], ['text', {text: 'I put your answer in the ticket, and read how it goes on.'}],
@@ -2921,7 +2965,7 @@ function stand({update, here, keeps, fails, fault, older, page, adding, lost, sp
     if (fails && /^\/api\/sessions\/\w+\/events$/.test(at)) { fails--; (window.failed ||= []).push(performance.now()); return new Response(fault ? 'no such session' : 'The server starts', {status: fault || 502}) }
     const q = new URL(url, location).searchParams, of = q.get('of');
     if (!older && (of || page && q.has('own')) && /^\/api\/sessions\/\w+\/events$/.test(at)) { // the steps of one subagent, or of the session itself
-      const asks = new Map(events.filter(e => e.kind === 'ask').map(e => [e.id, e.parent])), whose = e => e.kind === 'answer' ? asks.get(e.id) : e.parent, shut = new Set(events.filter(e => e.kind === 'answer').map(e => e.id)), over = events.some(e => e.id === of && e.kind === 'result');
+      const asks = new Map(events.filter(e => e.kind === 'ask').map(e => [e.id, e.parent])), whose = e => e.kind === 'answer' && !(e.nobody && !of) ? asks.get(e.id) : e.parent, shut = new Set(events.filter(e => e.kind === 'answer' && !e.nobody).map(e => e.id)), over = events.some(e => e.id === of && e.kind === 'result');
       const all = events.filter(e => of ? whose(e) === of || e.id === of || !over && /^(done|stopped)$/.test(e.kind) && events.some(x => x.id === of) : !whose(e) || e.kind === 'ask' && !shut.has(e.id)), before = +q.get('before') || events.length + 1;
       const now = all.filter(e => e.seq < before), some = now.slice(-(page || 60)), first = now.length > some.length ? some[0].seq : 1;
       return answer({first, last: events.length, events: first > 1 && of && !q.has('before') ? [all[0], ...some] : some, partial: ''});

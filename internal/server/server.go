@@ -37,6 +37,7 @@ type Options struct {
 	Identify func(*http.Request) (wire.Peer, error)
 	HostOK   func(host string) bool // whether the server goes by this name
 	Update   UpdateTimes            // for tests; empty means the usual ones
+	Nobody   NobodyTimes            // the same
 }
 
 // Server is the whole server. It is an http.Handler.
@@ -53,6 +54,7 @@ type Server struct {
 	starts  *starts
 	desks   desktops
 	updates *updates
+	nobody  nobodies
 	mux     *http.ServeMux
 
 	latest    sync.Mutex // held from reading what is so until it is sent; taken before mu
@@ -145,7 +147,14 @@ func New(opt Options) (*Server, error) {
 	s := &Server{updates: last, opt: opt, store: st, devices: dev, cuts: cut, files: shared, added: added, rooms: room, starts: start, notes: book, mux: http.NewServeMux(),
 		watchers: map[*watcher]bool{}, computers: map[string]*link{}, left: map[string]time.Time{}, began: time.Now(), partial: map[string]string{}, looking: map[string]chan wire.Looked{}, untold: map[string]int64{}, hushed: map[string]*hush{}}
 	s.desks.all, s.desks.was = map[string]*desktop{}, map[string]waited{}
+	s.nobody.times, s.nobody.now, s.nobody.all = opt.Nobody, time.Now, map[string]map[string]wait{}
+	if opt.Nobody == (NobodyTimes{}) {
+		s.nobody.times = usualWaits
+	}
 	s.routes()
+	for _, x := range st.List() { // what was asked before this start
+		s.until(x)
+	}
 	if x := last.get(); x.active() {
 		go s.watchUpdate(x.ID)
 	}
@@ -165,6 +174,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/sessions", s.viewer(s.create))
 	s.mux.HandleFunc("POST /api/sessions/{id}/messages", s.viewer(s.message))
 	s.mux.HandleFunc("POST /api/sessions/{id}/answer", s.viewer(s.answer))
+	s.mux.HandleFunc("POST /api/sessions/{id}/here", s.viewer(s.here))
 	s.mux.HandleFunc("POST /api/sessions/{id}/go-on", s.viewer(s.goOn))
 	s.mux.HandleFunc("POST /api/sessions/{id}/compact", s.viewer(s.compact))
 	s.mux.HandleFunc("POST /api/computers/{id}/accounts/{account}/run", s.viewer(s.runServer))
@@ -796,6 +806,10 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	id := r.PathValue("id")
+	if s.store.WasLeft(id, q.ID) {
+		http.Error(w, wire.LateText, http.StatusConflict)
+		return
+	}
 	if q.Minutes != 0 && (!q.OK || q.Keep == "" && !slices.Contains(wire.DeskTimes, q.Minutes) || q.Keep != "" && !wire.DeskHours(q.Minutes) || s.store.Asked(id, q.ID).Tool != wire.DeskTool) {
 		http.Error(w, "unreadable request", http.StatusBadRequest)
 		return
@@ -838,17 +852,31 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	if !open {
-		http.Error(w, "this question is no longer open", http.StatusConflict)
+		text := "this question is no longer open"
+		if s.store.WasLeft(id, q.ID) { // just now
+			text = wire.LateText
+		}
+		http.Error(w, text, http.StatusConflict)
 		return
 	}
+	s.passAnswer(id, far, evs)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// passAnswer tells an answer that is stored to the pages and to who asked: the agent
+// of the session, or the computer that the question is about.
+func (s *Server) passAnswer(id, far string, evs []wire.Event) {
 	s.pushEvents(id, evs)
-	if far != "" {
-		s.farAnswered(id, q.ID, q.OK)
-	} else {
+	if far == "" {
 		s.deliver(id, evs)
 		s.answeredParked(id)
+		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	for _, ev := range evs {
+		if ev.Kind == wire.Answer {
+			s.farAnswered(id, ev)
+		}
+	}
 }
 
 // halt stops what a session does. That is kept first, or a turn that was
@@ -1055,7 +1083,7 @@ func (s *Server) deliver(id string, evs []wire.Event) {
 	}
 	for _, ev := range evs {
 		if (store.ForAgent(ev.Kind) || ev.Kind == wire.Answer) && s.maySend(sum, ev) {
-			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Dir: sum.Dir, Place: sum.Place, Text: ev.Text, OK: ev.OK, Keep: ev.Keep, Minutes: ev.Minutes, Role: sum.Role, Files: ev.Files, On: ev.Cut != ""}
+			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Dir: sum.Dir, Place: sum.Place, Text: ev.Text, OK: ev.OK, Keep: ev.Keep, Minutes: ev.Minutes, Nobody: ev.Nobody, Role: sum.Role, Files: ev.Files, On: ev.Cut != ""}
 			if store.ForAgent(ev.Kind) {
 				c.Account, c.Model, c.Effort = ev.Account, ev.Model, ev.Effort
 				c.Room = s.roomFor(l, ev.Account, ev.Model)
@@ -1341,6 +1369,9 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 			ev := batch[i].Event
 			// Only a numbered event counts as the app's own. An answer
 			// without a number would pass for one given on a phone.
+			if ev.Kind == wire.Ask && len(evs) > 0 {
+				break // whether it waits in vain hangs on what came before it
+			}
 			if ev.Src != "" && ev.N > 0 && !slices.Contains(notFromApp, ev.Kind) && (ev.Kind != wire.Landing || landStep(sum, &ev)) {
 				if ev.Kind == wire.Answer && !ev.OK {
 					if len(evs) > 0 { // it counts for what came before it, so that is kept first
@@ -1352,6 +1383,10 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 					}
 				}
 				evs = append(evs, ev)
+				if ev.Kind == wire.Ask {
+					i++
+					break
+				}
 				if ev.Kind == wire.Agent && sum.Role == wire.Coordinator && s.store.Anew(id, ev) {
 					evs = append(evs, s.anewRow(sum, evs, ev))
 				}
@@ -1359,7 +1394,13 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 				log.Printf("a step of the kind %q from the app on %s is refused", clip(ev.Kind, 20), c.name)
 			}
 		}
-		kept, err := s.store.Append(id, evs...)
+		var kept []wire.Event
+		if len(evs) == 1 && evs[0].Kind == wire.Ask {
+			_, leaves := s.leaves(sum, "")
+			kept, err = s.store.AppendAsk(id, evs[0], leaves)
+		} else {
+			kept, err = s.store.Append(id, evs...)
+		}
 		if err != nil {
 			fail(w, err)
 			return
@@ -1388,6 +1429,7 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 			s.parkedLate(c.id)
 		}
 		if slices.ContainsFunc(kept, func(ev wire.Event) bool { return ev.Kind == wire.Answer }) {
+			s.deliver(id, slices.DeleteFunc(kept, func(ev wire.Event) bool { return !ev.Nobody })) // what was asked in vain
 			s.answeredParked(id)
 		}
 	}

@@ -109,6 +109,7 @@ type pausing struct {
 	idles    int                    // tools of Workmate that wait for something else, and did nothing yet
 	ended    []string               // the long work that was ended for the update
 	notes    []string               // of that, what the agent still has to hear in its turn
+	missed   []string               // the questions in the middle of a step that nobody answered, and that the agent still has to hear of
 	lost     bool                   // the conversation says what ended with the agent
 	looks    map[string]chan string // what was asked beside the work, by its name
 }
@@ -290,10 +291,12 @@ func (h *Host) park(ended map[string][]string, atOnce bool) []*run {
 }
 
 // AskWithin is Ask for a question in the middle of a step that runs: a command
-// that wants to reach something waits for it.
-func (h *Host) AskWithin(session string, ev wire.Event) bool {
+// that wants to reach something waits for it. The command gets the whole answer,
+// because it has to hear whether a person refused it or nobody answered.
+func (h *Host) AskWithin(session string, ev wire.Event) Said {
 	got, _ := h.askedIn(session, ev, true)
-	return got.OK
+	got.OK = got.OK && !got.Nobody
+	return got
 }
 
 // Waits is told by a tool of Workmate that waits before it does anything, until it

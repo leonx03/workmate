@@ -77,13 +77,14 @@ func (d *dock) wire() {
 	d.a.opt.Client.Transport = trip(d.answer)
 	d.a.opt.GitHub = &github.Client{URL: "http://github.test", Token: func(context.Context) (string, error) { return "x", nil }}
 	d.a.lands.now = func() time.Time { return d.clock }
-	d.a.lands.ask = func(_ string, ev wire.Event) (bool, bool) {
+	d.a.lands.ask = func(_ string, ev wire.Event) (agent.Said, bool) {
 		d.asks = append(d.asks, ev)
 		if d.person == nil {
 			d.t.Errorf("a question that nobody expects: %+v", ev)
-			return false, false
+			return agent.Said{}, false
 		}
-		return d.person(ev)
+		ok, person := d.person(ev)
+		return agent.Said{OK: ok}, person
 	}
 }
 

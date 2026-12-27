@@ -148,6 +148,13 @@ func (c *codex) answer(_ string, asked json.RawMessage, ok bool) error {
 	return c.r.sendLocked(map[string]any{"id": asked, "result": map[string]any{"decision": decision}})
 }
 
+// leave says why in a message of its own, because a refusal has no words here.
+func (c *codex) leave(_ string, asked json.RawMessage, about string) error {
+	err := c.answer("", asked, false)
+	c.missed(about)
+	return err
+}
+
 type codexLine struct {
 	ID     json.RawMessage `json:"id"`
 	Method string          `json:"method"`
@@ -505,7 +512,7 @@ func (c *codex) ask(id json.RawMessage, step string, act Action, tool, text, det
 			if !got.OK {
 				c.r.mark(step, stepShown)
 			}
-			c.r.settle(name, q, got.OK)
+			c.r.settle(name, q, got)
 			return
 		}
 	}

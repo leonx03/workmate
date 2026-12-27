@@ -2323,3 +2323,150 @@ func TestAFaultWhileTheCoordinatorMoves(t *testing.T) {
 		t.Errorf("the outside model gets: %s", got[0].Text)
 	}
 }
+
+// Whoever gave the work hears which steps nobody answered, also if the session does not
+// say it. Of a private one it only hears how many.
+func TestLeftOutIsReported(t *testing.T) {
+	heard := func(q *quiet, lead, from string) string {
+		t.Helper()
+		evs, err := q.s.store.Events(lead, 0, 0, 2000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ev := range slices.Backward(evs) {
+			if ev.Kind == wire.User && ev.From == from && ev.About > 0 {
+				return ev.Text
+			}
+		}
+		t.Fatalf("no report of %s", from)
+		return ""
+	}
+	const head, foot = "Left out, because nobody answered in 10 minutes:\n", "\n\nDo not do these yourself. Tell the user."
+	in := func(q *quiet, id string, list ...string) {
+		for _, text := range list {
+			q.asks(id, text)
+			q.later(tenMinutes)
+		}
+	}
+	more := func(q *quiet, lead, id string) {
+		t.Helper()
+		evs, err := q.s.store.Append(id, wire.Event{Kind: wire.User, ID: store.NewID(), Text: "more", From: lead})
+		if err != nil {
+			t.Fatal(err)
+		}
+		q.s.pushEvents(id, evs)
+	}
+
+	// To a coordinator, with nothing of it from the session itself.
+	q := newQuiet(t)
+	kid := q.begin(q.boss, "", "/w", "c")
+	q.asks(kid, "make a")
+	at := q.at.Add(tenMinutes).UTC().Format("15:04")
+	look := func() string {
+		got, err := q.s.leadLook(q.session(q.boss), q.l)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Text
+	}
+	if got := look(); !strings.Contains(got, "leaves that step out if nobody answers in time (not before "+at+" UTC)") {
+		t.Errorf("its line does not say it: %s", got)
+	}
+	q.l.hello.Nobody = false
+	q.later(0)
+	if got := look(); strings.Contains(got, "leaves that step out") {
+		t.Errorf("with an older app it waits: %s", got)
+	}
+	q.l.hello.Nobody = true
+	q.later(0)
+	q.later(tenMinutes)
+	in(q, kid, "make b\nin two lines")
+	more(q, q.boss, kid) // while it is at work: what came before it is not lost
+	in(q, kid, "make c")
+	q.ends(kid)
+	if got := heard(q, q.boss, kid); strings.Count(got, head+"- Bash: make a\n- Bash: make b in two lines\n- Bash: make c"+foot) != 1 {
+		t.Errorf("it hears %s", got)
+	}
+
+	// The next report only says what came after that.
+	more(q, q.boss, kid)
+	q.ends(kid)
+	if got := heard(q, q.boss, kid); strings.Contains(got, "Left out") {
+		t.Errorf("told twice: %s", got)
+	}
+	more(q, q.boss, kid)
+	for i := range 23 {
+		q.asks(kid, fmt.Sprintf("make %d", i))
+		q.later(tenMinutes)
+	}
+	q.ends(kid)
+	if got := heard(q, q.boss, kid); !strings.Contains(got, head+"- Bash: make 0\n") || !strings.Contains(got, "\n- Bash: make 19\n- and 3 more, which the user sees in the session"+foot) || strings.Contains(got, "make 20") {
+		t.Errorf("it hears %s", got)
+	}
+
+	// A person approved it just before the refusal came, so it ran.
+	more(q, q.boss, kid)
+	ask := q.asks(kid, "make it after all")
+	q.later(tenMinutes)
+	q.happen(kid, wire.Event{Kind: wire.Answer, ID: ask, OK: true, By: "pc"})
+	q.ends(kid)
+	if got := heard(q, q.boss, kid); strings.Contains(got, "Left out") {
+		t.Errorf("it ran: %s", got)
+	}
+
+	// A manager of the owner hears it of its session.
+	man := q.begin("", wire.Manager, "/w", "c")
+	kid = q.begin(man, "", "/w", "c")
+	in(q, kid, "make a")
+	q.ends(kid)
+	if got := heard(q, man, kid); !strings.Contains(got, head+"- Bash: make a"+foot) {
+		t.Errorf("a manager hears %s", got)
+	}
+
+	// Under a coordinator the report of the manager also has those of its sessions, and
+	// only of this work.
+	man = q.begin(q.boss, wire.Manager, "/w", "c")
+	old := q.begin(man, "", "/w", "c")
+	in(q, old, "make old")
+	q.ends(old)
+	q.ends(man)
+	if got := heard(q, q.boss, man); !strings.Contains(got, head+"- Bash: make old (in its session "+old+")"+foot) {
+		t.Errorf("the coordinator hears %s", got)
+	}
+	q.later(time.Second)
+	time.Sleep(5 * time.Millisecond) // the steps have the real time
+	more(q, q.boss, man)
+	kid = q.begin(man, "", "/w", "c")
+	in(q, man, "make own")
+	in(q, kid, "make new")
+	q.ends(kid)
+	q.ends(man)
+	if got := heard(q, q.boss, man); !strings.Contains(got, head+"- Bash: make own\n- Bash: make new (in its session "+kid+")"+foot) || strings.Contains(got, "make old") {
+		t.Errorf("the coordinator hears %s", got)
+	}
+
+	// Of private work only how many, also if it goes on with an outside model later.
+	q = newQuiet(t)
+	kid, _, err := q.s.store.Create(wire.Session{Parent: q.boss, Title: "secret name", Computer: q.pc, Place: wire.Direct, Folder: "/w", Account: "c", Model: "m", Own: true}, "go", "me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.takes(kid)
+	in(q, kid, "make secret", "make hidden")
+	for _, own := range []bool{true, false} {
+		if !own {
+			q.s.store.Append(kid, wire.Event{Kind: wire.User, ID: "out", Text: "more", From: q.boss, Account: "c", Model: "m"})
+			in(q, kid, "make open")
+		}
+		r := q.s.endingOf(q.session(kid), 1, "")
+		got := reportOf(q.session(q.boss), r).Text
+		if strings.Contains(got, "make secret") || strings.Contains(got, "make hidden") || !strings.Contains(got, "nobody answered in 10 minutes: 2. ") || !strings.Contains(got, foot) || strings.Contains(got, "make open") == own {
+			t.Errorf("own model %v: it hears %s", own, got)
+		}
+		me := q.session(q.boss)
+		me.Own = true
+		if got := reportOf(me, r).Text; !strings.Contains(got, "- Bash: make secret\n- Bash: make hidden") {
+			t.Errorf("on an own model it hears %s", got)
+		}
+	}
+}

@@ -161,8 +161,8 @@ func (a *App) putBack(session string, w work, reason string) (string, bool) {
 		if a.auto(w) {
 			why = "This removes " + count(gone) + " from a folder without git"
 		}
-		if !a.opt.Agent.Ask(session, wire.Event{Tool: "Files", Text: count(len(p.list)), Detail: detail, Kinds: back, Why: why, At: time.Now().UnixMilli()}) {
-			return "The user did not allow this. The changes are still in your copy.", false
+		if _, no := a.asksOr(session, wire.Event{Tool: "Files", Text: count(len(p.list)), Detail: detail, Kinds: back, Why: why, At: time.Now().UnixMilli()}, "The user did not allow this."); no != "" {
+			return no + " The changes are still in your copy.", false
 		}
 		var stop func() // the user could take their time
 		ctx, stop = context.WithTimeout(context.Background(), copyTime)
