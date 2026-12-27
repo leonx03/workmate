@@ -755,6 +755,17 @@ func TestTheFolderOfASessionWithoutOne(t *testing.T) {
 	}
 	os.Remove(in)
 
+	// Nor in a place that is closed for agents.
+	for _, at := range []string{in, own} {
+		folder(t, own)
+		a.keep(func(c *Config) { c.Deleted = []Deleted{{Dir: at}} })
+		if a.startable(good) == nil || a.ownFolder(good) == nil {
+			t.Errorf("it starts in a closed place: %s", at)
+		}
+	}
+	a.keep(func(c *Config) { c.Deleted = nil })
+	os.RemoveAll(in)
+
 	// It is made once, empty, and for the person alone.
 	put1(t, filepath.Join(own, "theirs.txt"), "x")
 	if err := a.ownFolder(good); err == nil {
@@ -897,6 +908,13 @@ func TestDeletingASessionWithoutAFolder(t *testing.T) {
 	forget()
 	if _, err := os.Stat(filepath.FromSlash(mine)); err != nil {
 		t.Errorf("work is gone: %v", err)
+	}
+	// It can make a git of its own there. It goes on in the folder, and gets no copy of it.
+	own = apart(t, a, apartID, "c")
+	gitIn(t, own, "init", "-q", "-b", "main")
+	gitIn(t, own, "commit", "-q", "--allow-empty", "-m", "x")
+	if at, err := a.place(t.Context(), wire.Command{Session: apartID, Folder: own, Account: "c", Place: wire.Direct, Apart: true}); err != nil || at != own {
+		t.Errorf("with git in it, it works in %s: %v", at, err)
 	}
 	if now, _ := os.ReadFile(filepath.Join(home, ".git", "info", "exclude")); string(now) != string(exclude) || !strings.Contains(gitIn(t, home, "branch"), "workmate/abcdefgh") {
 		t.Error("the git around it was changed")
