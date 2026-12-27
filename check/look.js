@@ -208,7 +208,12 @@ const around = name => p => p.locator('#list .fo:not(.past)').filter({has: p.get
 const inIt_ = text => p => p.locator('#in').getByText(text).first().waitFor();
 const balloon = async p => { await around('clients')(p); await p.getByRole('button', {name: 'Coordinator of clients', exact: true}).click(); };
 const lead = p => p.locator('#list .fo.lead', {hasText: 'clients'}).click();
-const been = (...ids) => p => p.evaluate(ids => { recent = ids.map((id, i) => ({id, at: Date.now() - i * 7e5})); keep('recent', recent); drawList() }, ids);
+// The folder that was open last, on this device; this page then opens with it.
+const last = path => async p => { await p.evaluate(path => { keep('at', inFolder(path)); keep('recent', [{id: 's1', at: 1}]) }, path); await p.reload(); await p.locator('#list .fo').first().waitFor(); await calm(p) };
+const opens = async (p, name, not) => {
+  const now = await p.evaluate(() => [decodeURIComponent(at.slice(2)), localStorage.getItem('recent')]); if (now[0] !== name) throw new Error(`it opens ${now[0]}, not ${name}`); if (now[1]) throw new Error('what an older page kept is still there');
+  if (/recent/i.test(await p.locator('body').innerText())) throw new Error('the page says Recent');
+};
 // Which of the three columns are open: a the folders, b what is in one, c the threads.
 const columns = async (p, want, when) => { const now = await p.evaluate(() => [['a', 'side'], ['b', 'sub'], ['c', 'threads']].map(([k, id]) => !$(id).checkVisibility() ? '' : $(id).matches('.thin') ? k : k.toUpperCase()).join('')); if (now !== want) throw new Error(`${when}: the columns are ${now}, not ${want}`); const w = (await p.locator('main').boundingBox()).width; if (w < 560) throw new Error(`${when}: the conversation has ${w} px`) };
 // The second sidebar was folded by hand: a click in the first one opens it, and so does one in the strip.
@@ -651,10 +656,17 @@ const busyThere = d => { for (const s of d.state.sessions) if (s.id === 's1' || 
 const copies = ['npm run build', 'build:\n\tgo build ./...\n\n    echo "a line that is much too long for a phone, and also for most windows, so that it has to scroll inside its own block"  ', 'if (a) {\n  b();\n}', '\tone\n  two', 'quoted', 'A quote:\n> ```\n\tone', 'all:\n\ttwo', 'never closed', 'all:\n\tthree'];
 const code = 'Run `npm ci` first:\n\n```\n' + copies[0] + '\n```\n\nThen this one:\n\n```makefile\n' + copies[1] + '\n```\n\n- In a list:\n\n  ```js\n' + copies[2].replace(/^/gm, '  ') + '\n  ```\n- With a tab:\n  ```\n' + copies[3].replace(/^/gm, '  ') + '\n  ```\n\n> ```\n> ' + copies[4] + '\n> ```\n\n```md\n' + copies[5] + '\n```\n\n```makefile\n' + copies[6] + '\n```\n\n> ```\n> ' + copies[7] + '\n\n```makefile\n' + copies[8] + '\n```\n';
 const states = {
-  'list': {both: true, width: 1200, act: been('s1', 's3', 's5', 's2', 's4')},
-  'list-new-device': {width: 1200, act: p => p.getByText('The sessions that you open come here').waitFor()},
+  'list': {both: true, width: 1200, act: p => p.locator('#list .fo', {hasText: 'webshop'}).waitFor()},
+  // The page opens at the folder that was open last. Is that gone, or is the device new: at the first session, one that asks before one that is newer.
+  'list-last': {width: 1200, act: async p => { await last(notes)(p); await opens(p, notes) }},
+  'list-last-gone': {width: 1200, data: d => { d.state.sessions = d.state.sessions.filter(s => s.id !== 's1'); d.state.sessions.find(s => s.id === 's6').updated = NOW }, act: async p => { await last('D:\\old\\shop')(p); await opens(p, shop) }},
+  'list-last-gone-asks': {width: 1200, data: d => { const [one, , , , asks] = d.state.sessions; one.state = 'idle'; asks.state = 'asking' }, act: async p => { await last('D:\\old\\shop')(p); await opens(p, notes) }},
+  // Only archived sessions: no folder has any, and the work folder is open.
+  'list-only-archived': {width: 1200, data: d => { d.state.sessions = [session('z1', 'Bake the bread', 'idle', 9, {archived: true}), session('z2', 'Paint the door', 'failed', 30, {archived: true, folder: notes})] }, act: async p => {
+    await last('D:\\old\\shop')(p); await opens(p, root); await p.locator('#list').getByText('No open sessions').waitFor({state: 'visible'}); if (p.viewportSize().width > 700) await inIt_('clients')(p); await nowhere(p, 'Bake the bread', 'Paint the door');
+  }},
+  'list-new-device': {width: 1200, act: async p => { await p.locator('#list .fo', {hasText: 'webshop'}).waitFor(); await calm(p); await opens(p, shop) }},
   'list-parked': {width: 1200, data: parks('s1', 's3'), act: async p => {
-    await been('s3', 's5', 's2')(p); await p.locator('#list .rec', {hasText: 'paused for an update'}).waitFor();
     await folder('webshop')(p); const rows = p.locator('#in .row', {hasText: 'paused for an update'}); await rows.nth(1).waitFor();
     if (await rows.locator('.st.running').count()) throw new Error('a paused session looks busy in the list');
   }},
@@ -803,7 +815,7 @@ const states = {
   'bars-follow': {on: 'window', at: 's/s2', width: 1200, act: async p => {
     const title = t => p.locator('#sub h2', {hasText: t}).waitFor();
     await title('webshop'); await p.evaluate(() => go('s/s5')); await title('notes');
-    await p.locator('#list .fo.in', {hasText: 'notes'}).waitFor(); await p.locator('#list .was', {hasText: 'hello.txt'}).getByText('you were here').waitFor();
+    await p.locator('#list .fo.in', {hasText: 'notes'}).waitFor();
     await folder('webshop')(p); await title('webshop'); await p.locator('.head h2', {hasText: 'Clean up the notes'}).waitFor(); // looking elsewhere leaves the conversation
   }},
   // The way back on a phone: from a session to its folder, and then to the list.
@@ -812,7 +824,10 @@ const states = {
     await shows('side'); await folder('webshop')(p); await shows('sub'); await p.locator('#in .row', {hasText: 'hello.txt'}).click(); await p.locator('#log .u').first().waitFor(); await shows('main');
     await p.goBack(); await shows('sub'); await p.goBack(); await shows('side'); await p.goForward(); await p.goForward(); await p.locator('#log .u').first().waitFor();
     await p.getByRole('button', {name: 'Back to the list'}).click(); await shows('sub'); await p.getByRole('button', {name: 'Back to the list'}).click(); await shows('side');
-    await p.locator('#list .rec', {hasText: 'hello.txt'}).click(); await p.locator('#log .u').first().waitFor(); await p.getByRole('button', {name: 'Back to the list'}).click(); await shows('side');
+  }},
+  // A folder with a coordinator opens that from the list, so back goes to the list.
+  'bars-phone-back-lead': {on: 'phone', data: crew('s1'), talk: crewTalk, act: async p => {
+    await lead(p); await p.locator('#log .u').first().waitFor(); await p.getByRole('button', {name: 'Back to the list'}).click(); if (!await p.locator('#side').isVisible()) throw new Error('back does not go to the list');
   }},
   'bars-keys': {on: 'window', at: 's/s2', width: 1200, act: async p => {
     const now = () => p.evaluate(() => document.activeElement.closest('nav')?.id + ' ' + document.activeElement.innerText.split('\n')[0]);
@@ -822,9 +837,8 @@ const states = {
   // Folding with the keys leaves the focus where it can be seen.
   'bars-keys-fold': {on: 'window', at: 's/s2', width: 1200, act: async p => {
     const is = async (want, when) => { const now = await p.evaluate(() => { const e = document.activeElement; return e.checkVisibility() && e !== document.body ? e.id || e.getAttribute('aria-label') : 'nothing' }); if (now !== want) throw new Error(`${when}: the focus is on ${now}, not on ${want}`) };
-    await been('s1', 's2')(p);
     await p.locator('#in .row').first().focus(); await p.keyboard.press('Alt+2'); await is('spine', 'folding the sessions'); await p.keyboard.press('Alt+2'); await is('Fold the sessions', 'unfolding them');
-    await p.locator('#list .rec').first().focus(); await p.keyboard.press('Alt+1'); await is('folda', 'folding the folders'); await p.keyboard.press('Alt+1');
+    await p.locator('#list .fo').first().focus(); await p.keyboard.press('Alt+1'); await is('clients', 'folding the folders, on the mark of the same one'); await p.keyboard.press('Alt+1');
     await p.setViewportSize({width: 1000, height: 950}); await p.locator('#side.thin').waitFor();
     await p.locator('#in .row').first().focus(); await p.keyboard.press('Alt+1'); await is('spine', 'opening the folders in a narrow window');
   }},

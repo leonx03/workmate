@@ -106,10 +106,10 @@ summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;l
 #list,#in,#crew{scrollbar-width:thin;scrollbar-color:var(--line) #0000}#list .none,#in .none,#crew .none{padding:12px var(--edge);margin:0}
 #crew summary{padding:0 var(--edge);min-height:44px;font-size:13px}#crew summary:hover{background:var(--up)}#crew .hot>summary b{color:var(--hott)}
 /* In a sidebar a title gets two lines before it is cut off. */
-#in .row b,.job b,.pc>.row b,#list .rec b{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
-.cap{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:36px;padding:6px var(--edge) 0;font-size:13px;font-weight:400;color:var(--dim)}.cap span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cap button{min-height:32px;padding:0 6px;margin-right:-6px;text-decoration:underline;text-underline-offset:3px;flex:none}#in .cap{background:var(--side);padding-block:3px;min-height:32px}
-/* Where you were last, and which folder holds what is open. */
-.row.was,.row.in,:is(#sub,#threads) .row[aria-current=true]{box-shadow:inset 4px 0 var(--z)}:is(#sub,#threads) .row[aria-current=true]{background:var(--up);color:var(--ink)}:is(#sub,#threads) .row[aria-current=true] small,:is(#sub,#threads) .row[aria-current=true] .st:not(.running){color:var(--dim)}
+#in .row b,.job b,.pc>.row b{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+.cap{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:36px;padding:6px var(--edge) 0;font-size:13px;font-weight:400;color:var(--dim)}.cap span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#in .cap{background:var(--side);padding-block:3px;min-height:32px}
+/* Which folder holds what is open. */
+.row.in,:is(#sub,#threads) .row[aria-current=true]{box-shadow:inset 4px 0 var(--z)}:is(#sub,#threads) .row[aria-current=true]{background:var(--up);color:var(--ink)}:is(#sub,#threads) .row[aria-current=true] small,:is(#sub,#threads) .row[aria-current=true] .st:not(.running){color:var(--dim)}
 .rule{border-top:1px solid var(--line);margin-top:10px}
 /* Who works under a session: a sign, what it is for and how long; under that what it does now. */
 .job{grid-template-columns:24px minmax(0,1fr) auto;gap:0;padding-block:7px;min-height:44px}.job>.st{justify-self:start}.job>.st::before{margin:0}.job>.st.asking{padding:0 4px}.job>time{font-size:13px;color:var(--dim);white-space:nowrap;padding-left:10px}
@@ -201,7 +201,7 @@ body.desk #log{scrollbar-gutter:auto;display:flex;flex-direction:column;padding:
 .ask [aria-pressed=true],.step .b[aria-pressed=true]{background:var(--z);color:var(--on)}
 .file{display:flex;flex-wrap:wrap;align-items:center;gap:10px;border:1.5px solid var(--line);padding:10px 12px}.file>div:first-child{flex:1 1 200px;overflow-wrap:anywhere}.file .ops{margin:0}
 @media(min-width:701px){.back{display:none}}
-@media(max-width:700px){#side,#sub,#threads{width:auto;flex:1;border:0}body:not(.open) main,body.open #side,body:not(.sub) #sub,body.sub #side,body.crew main,body:not(.crew) #threads,#side>.head,.head .fold{display:none}#threads>.head{padding:6px var(--edge);gap:10px}#side .foot{padding:10px var(--edge)}#side .foot .b{font-size:15px}.cap,#in .cap,.cap button{min-height:44px}}
+@media(max-width:700px){#side,#sub,#threads{width:auto;flex:1;border:0}body:not(.open) main,body.open #side,body:not(.sub) #sub,body.sub #side,body.crew main,body:not(.crew) #threads,#side>.head,.head .fold{display:none}#threads>.head{padding:6px var(--edge);gap:10px}#side .foot{padding:10px var(--edge)}#side .foot .b{font-size:15px}.cap,#in .cap{min-height:44px}}
 </style>
 <script>
 // Light or dark is a choice of this device. It is here, and not with the rest, so
@@ -512,22 +512,13 @@ function choose(to, click = true) {
   if (click && !bars.b) { bars.b = true; keep('bars', bars) }
   pulled = true; drawList(); drawHead();
 }
-// Where the user was: the sessions that somebody opened or wrote in on this device.
-let recent = load('recent', []).sort((a, b) => b.at - a.at), longer = false;
-function remember(id) {
-  const old = recent.findIndex(r => r.id === id), seen = recentNow().findIndex(r => r.id === id);
-  // What is in sight stays in its place, so the list does not jump under a finger.
-  if (old >= 0 && seen >= 0) recent[old].at = Date.now(); else { if (old >= 0) recent.splice(old, 1); recent.unshift({id, at: Date.now()}) }
-  recent.splice(20); keep('recent', recent);
-}
-const recentNow = () => recent.map(r => ({...r, s: state.sessions.find(s => s.id === r.id)})).filter(r => r.s && (group(r.s) !== 'archived' || isIn(r.id))).slice(0, longer ? 12 : 4);
-$('main').addEventListener('input', () => { if (view.startsWith('s/') && Date.now() - (recent.find(r => r.id === idIn(view))?.at || 0) > 6e4) { remember(idIn(view)); drawList() } });
+try { localStorage.removeItem('recent') } catch {} // an older page kept there which sessions were opened
 // arrive is for another page: the second sidebar goes along with it.
 function arrive() {
   held = [];
   if (!SUBS.test(view) && view) pulled = false;
   if (SUBS.test(view)) { at = view; byHand = true; keep('at', at); if (at.startsWith('l/')) look(folderOf(at)) }
-  else if (view.startsWith('s/')) { byHand = false; remember(idIn(view)) }
+  else if (view.startsWith('s/')) byHand = false;
   else if (view.startsWith('c/')) { at = 'l/' + view.slice(2); byHand = true }
 }
 // swap puts new rows in a list and leaves alone what did not change, so focus,
@@ -621,8 +612,9 @@ function drawList() {
   if (open && !byHand) {
     const home = homeOf(open, all), s = topOf(open); if (home) at = home; else if (!astray(s)) maybe(s.folder);
   }
-  // What is not there any more gives way to where the user was last.
-  if (!there(at) && !SUBS.test(view)) { const s = open || recentNow()[0]?.s; const e = spots(all).find(e => e.all.length) || spots(all)[0]; at = s && homeOf(s, all) || (e ? inFolder(e.f.path) : all.bare.length ? 'folders' : '') }
+  // What is not there any more gives way to the folder of the first session: one that
+  // asks something, or else the newest. Without sessions that is the work folder.
+  if (!there(at) && !SUBS.test(view)) { const s = open && inSight(open) ? open : state.sessions.find(inSight); at = s ? homeOf(s, all) : all.tops[0] ? inFolder(all.tops[0].path) : '' }
   if (open && !byHand) keep('at', at);
   const lead = leadAt(), what = inSub(all);
   seat.b = !!at || SUBS.test(view); seat.c = !!lead; seat.bare = what.bare;
@@ -642,13 +634,9 @@ const has = (e, s) => !!s && (e.all.includes(topOf(s)) || !!e.lead && topOf(s) =
 const isAt = f => at.startsWith('l/') && plain(folderOf(at)) === plain(f.path);
 const openPlace = path => { const lead = coordinatorOf(path); lead ? go('s/' + lead.id) : choose(inFolder(path)) };
 function folderRows(all, joining, open) {
-  const list = recentNow(), last = list.filter(r => r.s !== open).sort((a, b) => b.at - a.at)[0], out = [];
+  const out = [];
   if (joining.length) out.push(el('button', {class: 'row', 'data-k': 'joining', onclick: () => go('settings')}, el('b', {}, joining.length === 1 ? 'A device wants to join' : joining.length + ' devices want to join'), el('span', {class: 'st asking'}, 'asks you'), el('small', {}, joining.map(d => d.name).join(', '))));
-  if (state.sessions.length) out.push(el('h3', {class: 'cap', 'data-k': 'h-recent'}, el('span', {}, 'Recent'), longer || recent.length > 4 ? el('button', {'data-k': 'longer', 'aria-expanded': String(longer), onclick: () => { longer = !longer; drawList() }}, longer ? 'less' : 'more') : ''),
-    list.length ? list.map(({s, at}) => el('button', {class: 'row rec' + (s === last?.s ? ' was' : ''), 'data-k': 'recent/' + s.id, 'aria-current': String(s === open), onclick: () => go('s/' + s.id)}, el('b', {}, s.title), standing(s),
-      el('small', {}, [s === open ? 'open now' : s === last?.s && 'you were here', s.role || base(s.folder), s !== open && ago(at)].filter(Boolean).join(' · ')))) : el('p', {class: 'none dim sm', 'data-k': 'no-recent'}, 'The sessions that you open come here.'),
-    el('div', {class: 'rule', 'data-k': 'rule'}));
-  else out.push(el('div', {class: 'none', 'data-k': 'none'}, el('b', {}, 'No sessions yet'), el('p', {class: 'dim sm'}, 'Start one with the button below')));
+  if (!state.sessions.some(inSight)) out.push(el('div', {class: 'none', 'data-k': 'none'}, el('b', {}, state.sessions.length ? 'No open sessions' : 'No sessions yet'), el('p', {class: 'dim sm'}, 'Start one with the button below')));
   for (const g of all.groups) {
     if (g.name) out.push(el('p', {class: 'cap', 'data-k': 'group/'}, el('span', {}, g.name)));
     for (const e of g.rows) {
