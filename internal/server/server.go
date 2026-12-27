@@ -61,7 +61,7 @@ type Server struct {
 	partial   map[string]string // unfinished answers, by session
 	looking   map[string]chan wire.Looked
 	spent     map[seat][]hit   // limits that a turn ended on
-	untold    map[string]int64 // sessions that ended without one that leads and hears it, with Ended
+	untold    map[string]int64 // sessions that ended without one that leads and hears it, with Ended; below 0 if the one above that hears it
 
 	leads    sync.Mutex      // held while a session gives work to another
 	unsaid   map[string]bool // private sessions whose last question did not say that an outside model hears it; needs leads
@@ -139,7 +139,7 @@ func New(opt Options) (*Server, error) {
 	}
 	s := &Server{updates: last, opt: opt, store: st, devices: dev, cuts: cut, files: shared, added: added, rooms: room, starts: start, notes: book, mux: http.NewServeMux(),
 		watchers: map[*watcher]bool{}, computers: map[string]*link{}, partial: map[string]string{}, looking: map[string]chan wire.Looked{}, untold: map[string]int64{}}
-	s.desks.all = map[string]*desktop{}
+	s.desks.all, s.desks.was = map[string]*desktop{}, map[string]waited{}
 	s.routes()
 	if x := last.get(); x.active() {
 		go s.watchUpdate(x.ID)
@@ -924,6 +924,7 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request, c caller)
 	s.clearPartial(sum.ID)
 	s.endFars(sum.ID)
 	s.setDesk(sum.Computer, sum.ID, wire.Desktop{})
+	s.desks.forget(sum.ID)
 	s.pushState()
 	if l := s.linkOf(sum.Computer); l != nil {
 		l.send(forget(sum.ID))

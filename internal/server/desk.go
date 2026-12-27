@@ -19,6 +19,13 @@ const maxScreen = 2 << 20 // of one picture
 type desktops struct {
 	mu  sync.Mutex
 	all map[string]*desktop
+	was map[string]waited // of a connection that broke; the app says it again with the next one
+}
+
+// waited is a desktop that waited for a person, and the step at which that began.
+type waited struct {
+	state string
+	seq   int64
 }
 
 type desktop struct {
@@ -58,6 +65,13 @@ func (s *Server) pushDesk(session string, now wire.Desktop) {
 	s.push(sse("desk", map[string]any{"session": session, "desk": now}))
 }
 
+// forget is for a session that is deleted, also while its computer is off.
+func (d *desktops) forget(session string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.was, session)
+}
+
 // setDesk keeps what a session does now. What is over has no picture any more.
 // Without a connection of its computer it takes nothing: that comes too late,
 // and nobody would take it away again.
@@ -69,7 +83,8 @@ func (s *Server) setDesk(computer, session string, now wire.Desktop) bool {
 		d.mu.Unlock()
 		return false
 	}
-	old := d.all[session]
+	old, before := d.all[session], d.was[session]
+	delete(d.was, session)
 	if now.State == "" {
 		delete(d.all, session)
 		d.mu.Unlock()
@@ -88,6 +103,9 @@ func (s *Server) setDesk(computer, session string, now wire.Desktop) bool {
 	if now.State == wire.DeskStuck || now.State == wire.DeskReview {
 		if sum, err := s.store.Session(session); err == nil {
 			x.seq = sum.Last
+			if before.state == now.State && before.seq > sum.Ended { // the same turn still waits for it
+				x.seq = before.seq
+			}
 		}
 		if old != nil && old.State == now.State {
 			x.seq = old.seq
@@ -115,6 +133,9 @@ func (s *Server) deskOff(computer string) {
 		gone := x != nil && x.by != s.linkOf(computer)
 		if gone {
 			delete(s.desks.all, id)
+			if x.seq > 0 {
+				s.desks.was[id] = waited{x.State, x.seq}
+			}
 		}
 		s.desks.mu.Unlock()
 		if gone {

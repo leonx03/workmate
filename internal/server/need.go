@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"slices"
 
 	"github.com/leonx03/workmate/internal/wire"
@@ -12,7 +13,7 @@ import (
 //
 // screen is the step at which its desktop began to wait for a person, or 0.
 // Untold says that no session hears how its work ended, although one gave it that,
-// and leads that work which it gave out itself is still going on.
+// and leads that work which it gave out itself is still going on, or that it still has to hear how that ended.
 func need(x wire.Session, screen int64, untold, leads bool) *wire.Need {
 	if x.Archived || x.Parked && x.State != wire.Asking {
 		return nil
@@ -53,12 +54,27 @@ func (s *Server) allWithNeeds() []wire.Session {
 	list := s.store.List()
 	leads := map[string]bool{}
 	for _, x := range list {
-		if busy(x) {
+		if x.Asker != "" && !leads[x.Asker] && s.comes(x) {
 			leads[x.Asker] = true
 		}
 	}
 	s.withNeeds(list, leads)
 	return list
+}
+
+// comes reports whether the one that leads a session still hears of its work: that is
+// going on, or its end waits to be told. It is out for one session, but does not
+// need reports: of what was put away it does not know whether that end waits.
+func (s *Server) comes(x wire.Session) bool {
+	if busy(x) {
+		return true
+	}
+	if x.Archived || s.unheard(x.ID) == 0 {
+		return false
+	}
+	me, err := s.store.Session(x.Asker)
+	var no deaf
+	return err == nil && !errors.As(s.hears(me, s.linkOf(me.Computer), x), &no)
 }
 
 // pushRow gives every page the row of a session as it is now.
@@ -70,7 +86,7 @@ func (s *Server) pushRow(id string) {
 		return
 	}
 	list := []wire.Session{x}
-	s.withNeeds(list, map[string]bool{id: x.Role != "" && x.State == wire.Idle && slices.ContainsFunc(s.workOf(id), busy)})
+	s.withNeeds(list, map[string]bool{id: x.Role != "" && x.State == wire.Idle && slices.ContainsFunc(s.workOf(id), s.comes)})
 	s.push(sse("session", list[0]))
 }
 
@@ -94,7 +110,8 @@ func (s *Server) noLead(id string, evs []wire.Event) {
 func (s *Server) mark(x wire.Session, untold bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if at, is := s.untold[x.ID]; (is && at == x.Ended) == untold {
+	at, is := s.untold[x.ID]
+	if (is && at == x.Ended) == untold || is && at == -x.Ended {
 		return false
 	}
 	if untold {
@@ -111,6 +128,20 @@ func (s *Server) mark(x wire.Session, untold bool) bool {
 func (s *Server) heard(x wire.Session, ok bool) {
 	if s.mark(x, !ok) {
 		s.again = append(s.again, x.ID, x.Asker) // the one that leads may have no work out any more
+	}
+}
+
+// heardAbove is for work of which the one that gave it could not hear the end, while
+// the one that leads that hears of it. That stays so for this end. It needs reports.
+func (s *Server) heardAbove(x wire.Session) {
+	s.mu.Lock()
+	at, is := s.untold[x.ID]
+	if is = is && at == x.Ended; is {
+		s.untold[x.ID] = -x.Ended
+	}
+	s.mu.Unlock()
+	if is {
+		s.again = append(s.again, x.ID, x.Asker)
 	}
 }
 

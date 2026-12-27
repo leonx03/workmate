@@ -400,3 +400,129 @@ func TestAPersonInAManagerThatIsLed(t *testing.T) {
 	m.end(m.man, "an error")
 	p.says(m.man, wire.NeedStuck, m.session(m.man).Last)
 }
+
+// The same wait of a desktop does not begin anew with the next connection.
+func TestADesktopThatWaitsOverABrokenConnection(t *testing.T) {
+	n, pc := leadNet(t)
+	id := n.begin(pc, "/w", "c", "big", "")
+	n.takes(id)
+	hello := n.srv.linkOf(pc).hello
+	hello.Live = []string{id}
+	desk := func(state string) {
+		t.Helper()
+		if got := n.do("pc", "key", "POST", "/api/app/sessions/"+id+"/desk", wire.Desktop{State: state}); got != 200 {
+			t.Fatal(got)
+		}
+	}
+	again := func() {
+		t.Helper()
+		old := n.srv.linkOf(pc)
+		_, cut := n.connect("pc", "key", hello)
+		t.Cleanup(cut)
+		n.until("it is linked again", func() bool { return n.srv.linkOf(pc) != old && len(n.srv.Desktops()) == 0 })
+	}
+	desk(wire.DeskReview)
+	at := n.session(id).Last
+	n.happen(id, wire.Event{Kind: wire.Text, Text: "a word in between"})
+	again()
+	if n.now(id) != nil {
+		t.Error("it waits before the app says so")
+	}
+	desk(wire.DeskReview)
+	if x := n.now(id); x == nil || x.Kind != wire.NeedAsk || x.Seq != at {
+		t.Errorf("%+v, not at %d", x, at)
+	}
+	// Another one is news: after it went on, and in a later turn.
+	again()
+	desk(wire.DeskLive)
+	desk(wire.DeskReview)
+	if x := n.now(id); x == nil || x.Seq != n.session(id).Last || x.Seq == at {
+		t.Errorf("%+v", x)
+	}
+	again()
+	n.finish(id, "done")
+	n.write(id, "again")
+	n.takes(id)
+	desk(wire.DeskReview)
+	if x := n.now(id); x == nil || x.Seq != n.session(id).Last {
+		t.Errorf("%+v, not at %d", x, n.session(id).Last)
+	}
+}
+
+// The coordinator heard of earlier work of a manager. That is not the end of what a
+// person let that manager begin after it.
+func TestWorkOfAPersonInAManagerThatIsPutAway(t *testing.T) {
+	m := newManaged(t)
+	m.finish(m.man, "done")
+	m.heard(1)
+	m.write(m.man, "and one for me")
+	kid := m.kid()
+	m.finish(m.man, "I wait")
+	m.takes(kid)
+	m.putAway(m.man, true)
+	p := m.open()
+	m.happen(kid, wire.Event{Kind: wire.Stopped, Text: "an error"})
+	m.heard(0)
+	p.says(kid, wire.NeedStuck, m.session(kid).Last)
+}
+
+// The coordinator heard of it with the manager. That stays so when the computer
+// connects again, and all reports are looked at once more.
+func TestWhatTheCoordinatorHeardStaysHeard(t *testing.T) {
+	m := newManaged(t)
+	kid := m.kid()
+	m.finish(m.man, "I wait")
+	m.takes(kid)
+	m.putAway(m.man, true)
+	m.happen(kid, wire.Event{Kind: wire.Stopped, Text: "an error"})
+	m.heard(1, "it was put away")
+	for range 2 {
+		m.off(func() {})
+		m.heard(0)
+		if x := m.now(kid); x != nil {
+			t.Errorf("%+v", x)
+		}
+	}
+}
+
+// One that leads is not ready while it still has to hear how work ended.
+func TestAnEndThatWaitsIsWorkThatIsOut(t *testing.T) {
+	n, pc, boss, kid := ledNet(t, wire.Coordinator)
+	n.takes(kid)
+	n.used(pc, "c", "d")
+	p := n.open()
+	n.end(kid, "an error")
+	if n.reports(boss) != 0 {
+		t.Fatal("it was told")
+	}
+	p.says(boss, "", 0)
+	n.srv.mu.Lock()
+	n.srv.spent = nil
+	n.srv.mu.Unlock()
+	n.news(pc)
+	if n.reports(boss) != 1 {
+		t.Fatal("it was not told")
+	}
+	n.end(boss, "")
+	p.got(boss)
+	if x := n.now(boss); x == nil || x.Kind != wire.NeedReady {
+		t.Errorf("%+v", x)
+	}
+}
+
+func TestAnEndThatNeverComesIsNoWorkThatIsOut(t *testing.T) {
+	n, _, boss, kid := ledNet(t, wire.Coordinator)
+	n.takes(kid)
+	for range maxAlone {
+		n.srv.store.Append(boss, wire.Event{Kind: wire.User, Text: "x", From: "someone", About: 1, Account: "c", Model: "big"})
+		n.end(boss, "")
+	}
+	p := n.open()
+	n.end(kid, "an error")
+	if n.reports(boss) != 0 {
+		t.Fatal("it was told")
+	}
+	if x := p.now(boss); x == nil || x.Kind != wire.NeedReady {
+		t.Errorf("%+v of %+v", x, n.session(boss))
+	}
+}
