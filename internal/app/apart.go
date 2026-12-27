@@ -212,7 +212,8 @@ func (a *App) hiddenFrom(list []wire.Folder, w work) []string {
 // Two of them hold files of its own: its skills, in the folder of Workmate, and its long
 // answers, in that of its account. What its agent hears here it refuses by itself, before
 // the app is asked, so of these two it only hears the files right in them, such as a
-// sign-in. The app refuses all else there that is not its own: see ownPlace. With a
+// sign-in. The app refuses its reading and writing tools all else there that is not its
+// own: see ownPlace. A command goes by the rights, as in a linked folder. With a
 // linked folder around those two that would not do, because then a search in that folder
 // goes by what the agent heard: see untold.
 func (a *App) toldClosed(w work) []string {
