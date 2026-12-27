@@ -869,9 +869,29 @@ const space = `(?:[ \t,]|[\\^` + "`" + `]\r?\n)+`
 
 // Serves reports whether a command looks as if it links or removes a device at
 // the server of Workmate, or updates that. Only a person does so. An agent that
-// wants to can hide it. OnlyLooks tells which of these just read.
+// wants to can hide it. OnlyLooks tells which of these just read. The program that
+// replaces a version of Workmate counts in the same way.
 func Serves(command string, power bool) bool {
-	return serves.MatchString(command) && serves.MatchString(Unsaid(command, Where{Power: power}))
+	found := func(s string) bool { return serves.MatchString(s) || startsUpdater(s) }
+	return found(command) && found(Unsaid(command, Where{Power: power}))
+}
+
+// replacer is that program with an option, or with something that a shell fills
+// in. Without one it only says what it can do.
+var replacer = regexp.MustCompile(`(?i)(?:^|[^\w.-])(workmate-update)(\.exe)?["'\\]*` + space + `(?:["'\\@(]*-|["']*[$@%])`)
+
+var (
+	itsSource = regexp.MustCompile(`(?i)\bcmd[/\\]$`)
+	goesRun   = regexp.MustCompile(`(?i)\bgo(?:\.exe)?["']?\s+run\b[^;&|\n]*$`)
+)
+
+// startsUpdater reports whether a command starts it. Its folder with the source has the
+// same name, and what Go does with that is no start, but for go run.
+func startsUpdater(command string) bool {
+	return slices.ContainsFunc(replacer.FindAllStringSubmatchIndex(command, -1), func(m []int) bool {
+		before := command[:m[2]]
+		return m[4] >= 0 || !itsSource.MatchString(before) || goesRun.MatchString(before)
+	})
 }
 
 var github = regexp.MustCompile(`(?i)(^|[\s;&|(/\\"'])gh(\.exe)?["']?\s+[a-z-]`)
