@@ -964,11 +964,13 @@ func TestTheStopOfTheSessionEndsTheTask(t *testing.T) {
 func TestNoStepThatCannotBeWrittenDown(t *testing.T) {
 	c := newDesk(t)
 	c.begin(1, 30)
-	c.a.outbox.disk.Lock()
-	c.a.outbox.tail = []byte("x") // the disk is full
-	c.a.outbox.disk.Unlock()
+	room := c.full(c.a, c.id)
 	if got := c.act(click(5, 5)); got.ok || !strings.Contains(got.text, "write down") || len(c.m.done()) != 0 {
 		t.Errorf("%+v, %d steps", got, len(c.m.done()))
+	}
+	room()
+	if got := c.act(click(5, 5)); !got.ok || len(c.m.done()) != 1 {
+		t.Errorf("once all is written down: %+v, %d steps", got, len(c.m.done()))
 	}
 }
 

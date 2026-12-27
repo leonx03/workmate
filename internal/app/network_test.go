@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -34,6 +35,8 @@ type network struct {
 	mu  sync.RWMutex // guards srv
 	hs  *httptest.Server
 	url string
+
+	deaf sync.RWMutex // locked while the server does not hear what agents do
 
 	times server.UpdateTimes
 }
@@ -95,6 +98,10 @@ func newNetwork(t *testing.T) (*network, *http.Client) {
 	n := &network{t: t, dir: t.TempDir()}
 	n.open()
 	n.hs = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/app/events" {
+			n.deaf.RLock()
+			n.deaf.RUnlock()
+		}
 		n.mu.RLock()
 		srv := n.srv
 		n.mu.RUnlock()
@@ -128,6 +135,38 @@ func (n *network) events(phone *http.Client, id string) []wire.Event {
 	var r struct{ Events []wire.Event }
 	n.do(phone, "GET", "/api/sessions/"+id+"/events", nil, &r)
 	return r.Events
+}
+
+// full makes the disk of an app full, just as a step of this session comes. The
+// server does not hear of that step either: once it has it, the step is written
+// down there. It lasts until room is called.
+func (n *network) full(a *App, session string) (room func()) {
+	n.t.Helper()
+	bad, err := os.Open(filepath.Join(a.opt.Dir, "outbox.jsonl")) // every write fails
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	n.deaf.Lock()
+	a.outbox.disk.Lock()
+	good := a.outbox.file
+	a.outbox.file = bad
+	a.outbox.disk.Unlock()
+	room = sync.OnceFunc(func() {
+		a.outbox.disk.Lock()
+		a.outbox.file = good
+		a.outbox.disk.Unlock()
+		bad.Close()
+		n.deaf.Unlock()
+	})
+	n.t.Cleanup(room) // before the server closes, which waits for its requests
+	if err := a.outbox.add(session, wire.Event{Kind: wire.Text, Text: "does not fit"}); err == nil || !a.outbox.broken() {
+		n.t.Fatal("the disk is not full")
+	}
+	return func() {
+		n.t.Helper()
+		room()
+		eventually(n.t, "the server has the step", func() bool { return !a.outbox.broken() })
+	}
 }
 
 // linkDirect links a folder in which both accounts work directly.
