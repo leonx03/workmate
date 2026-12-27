@@ -32,12 +32,15 @@ type Changed struct {
 	Chosen bool   `json:"chosen,omitempty"`
 	Direct bool   `json:"direct,omitempty"`
 	Far    bool   `json:"far,omitempty"`
+
+	Apart []string `json:"apart,omitempty"`
 }
 
 // setup is all that the history keeps.
 type setup struct {
 	Mode                string
 	Chosen, Direct, Far bool
+	Apart               []string
 	Folders             []wire.Folder
 }
 
@@ -353,7 +356,7 @@ func (a *App) Restore(at int64) error {
 		if err := a.mayLeave(now); err != nil {
 			return err
 		}
-		s, next := a.setting(), setup{cfg.Mode, cfg.Chosen, cfg.Direct, cfg.Far, now}
+		s, next := a.setting(), setup{cfg.Mode, cfg.Chosen, cfg.Direct, cfg.Far, both(c.Apart, cfg.apart()), now}
 		text := []string{}
 		if c.Mode == "" { // from before there was a setting, so that stays
 			next.Folders = rights.Keep(now, s)
@@ -361,6 +364,9 @@ func (a *App) Restore(at int64) error {
 			next.Mode, next.Chosen, next.Direct, next.Far = c.Mode, c.Chosen, c.Direct, c.Far
 			s.Mode, s.Chosen, s.Direct = known(c.Mode), c.Chosen, opens(c.Mode, c.Direct)
 			text = append(text, "how agents work on this computer: "+called(cfg.Mode, cfg.Direct)+" → "+called(c.Mode, c.Direct))
+		}
+		if !slices.Equal(next.Apart, cfg.Apart) {
+			text = append(text, a.saysApart(cfg.Apart, next.Apart))
 		}
 		next.Folders = a.shutClones(cfg.Folders, rights.Fill(next.Folders, s), s)
 		return a.put(cfg.Name, "", next, append(text, rights.Describe(cfg.Folders, next.Folders, a.accountName)...))
@@ -375,10 +381,14 @@ func (a *App) mayLeave(now []wire.Folder) error {
 	folders := map[string]string{}
 	a.works.mu.Lock()
 	for id, w := range a.works.all {
-		folders[id] = w.Folder
+		if !w.Apart { // it has no linked folder to lose
+			folders[id] = w.Folder
+		}
 	}
 	for _, h := range a.works.halts {
-		folders[h.session] = h.folder
+		if !h.apart {
+			folders[h.session] = h.folder
+		}
 	}
 	a.works.mu.Unlock()
 	leave := []string{}
@@ -393,13 +403,13 @@ func (a *App) mayLeave(now []wire.Folder) error {
 // replace puts a new list of folders in force. The caller holds a.setup.
 func (a *App) replace(by, session string, now []wire.Folder, text []string) error {
 	cfg := a.Config()
-	return a.put(by, session, setup{cfg.Mode, cfg.Chosen, cfg.Direct, cfg.Far, now}, text)
+	return a.put(by, session, setup{cfg.Mode, cfg.Chosen, cfg.Direct, cfg.Far, cfg.Apart, now}, text)
 }
 
 // put does that with the setting of the computer as well.
 func (a *App) put(by, session string, next setup, text []string) error {
 	old, now := a.Config(), next.Folders
-	same := old.Mode == next.Mode && old.Chosen == next.Chosen && old.Direct == next.Direct && old.Far == next.Far
+	same := old.Mode == next.Mode && old.Chosen == next.Chosen && old.Direct == next.Direct && old.Far == next.Far && slices.Equal(old.Apart, next.Apart)
 	if same && rights.Same(old.Folders, now) {
 		return nil
 	}
@@ -413,14 +423,16 @@ func (a *App) put(by, session string, next setup, text []string) error {
 		return err
 	}
 	if err := a.keep(func(c *Config) {
-		c.Mode, c.Chosen, c.Direct, c.Far, c.Folders, c.Closing = next.Mode, next.Chosen, next.Direct, next.Far, now, closing(old, now)
+		c.Mode, c.Chosen, c.Direct, c.Far, c.Apart, c.Folders, c.Closing = next.Mode, next.Chosen, next.Direct, next.Far, next.Apart, now, closing(old, now)
 	}); err != nil {
 		return err
 	}
 	a.enforce(old.Folders, now)
 	a.recheckDesk()
-	if old.Far != next.Far { // the server hears that when the app connects
+	if old.Far != next.Far {
 		a.farChanged(next.Far)
+	}
+	if old.Far != next.Far || !slices.Equal(old.apart(), a.Config().apart()) { // the server hears that when the app connects
 		a.mu.Lock()
 		a.relink()
 		a.mu.Unlock()
@@ -436,7 +448,7 @@ func (a *App) put(by, session string, next setup, text []string) error {
 
 // writeHistory adds a line to the history of the setup. The caller holds a.setup.
 func (a *App) writeHistory(at int64, old Config, by, session string, text []string) error {
-	line, err := json.Marshal(Changed{At: at, By: by, Session: session, Text: text, Before: old.Folders, Asking: true, Mode: old.Mode, Chosen: old.Chosen, Direct: old.Direct, Far: old.Far})
+	line, err := json.Marshal(Changed{At: at, By: by, Session: session, Text: text, Before: old.Folders, Asking: true, Mode: old.Mode, Chosen: old.Chosen, Direct: old.Direct, Far: old.Far, Apart: old.Apart})
 	if err != nil {
 		return err
 	}
@@ -475,10 +487,14 @@ func (a *App) enforce(old, now []wire.Folder) {
 		if w.Folder == "" {
 			continue
 		}
+		old, now, news := a.withOwn(old, w), a.withOwn(now, w), "the linked folders inside this one changed; your next message goes on with that"
+		if w.Apart {
+			news = "the folders that are closed to this account changed; your next message goes on with that"
+		}
 		if err := may(now, w); err != nil {
 			a.opt.Agent.Renew(id, err.Error())
-		} else if w.Place == wire.Direct && !slices.Equal(a.hidden(old, w.Folder, w.Account, w.Real), a.hidden(now, w.Folder, w.Account, w.Real)) {
-			a.opt.Agent.Renew(id, "the linked folders inside this one changed; your next message goes on with that")
+		} else if w.Place == wire.Direct && !slices.Equal(a.hiddenFrom(old, w), a.hiddenFrom(now, w)) {
+			a.opt.Agent.Renew(id, news)
 		} else if w.Place == wire.Direct && stays(old, w) != stays(now, w) {
 			a.opt.Agent.Renew(id, "whether this folder works with GitHub changed; your next message goes on with that")
 		}
@@ -562,8 +578,8 @@ func (a *App) narrow(c wire.Cut) {
 // around it, so there a person decides, unless they said before that its kind
 // is fine.
 func (a *App) decide(session string, act agent.Action) string {
-	w := a.works.get(session)
-	list := a.Config().Folders
+	w := a.judging(session)
+	list := a.rules(w)
 	if may(list, w) != nil || a.outbox.broken() { // what cannot be written down does not happen
 		return wire.No
 	}
@@ -766,8 +782,11 @@ var tools = []agent.Tool{
 
 func (a *App) call(session, tool string, input json.RawMessage) agent.Reply {
 	w := a.works.get(session)
-	if err := may(a.Config().Folders, w); err != nil {
+	if err := may(a.rules(w), w); err != nil {
 		return agent.Reply{Text: err.Error()}
+	}
+	if w.Apart && !slices.Contains(apartTools, tool) {
+		return agent.Reply{Text: noTool(tool)}
 	}
 	switch tool {
 	case "show_setup":
@@ -820,6 +839,9 @@ func (a *App) showSetup(w work) string {
 		You      string   `json:"yourAccount"`
 	}{You: a.accountName(w.Account)}
 	here := rights.Around(cfg.Folders, w.Folder)
+	if w.Apart {
+		here = nil
+	}
 	for i, f := range cfg.Folders {
 		if !rights.Ever(&f, w.Account) {
 			continue
@@ -837,6 +859,9 @@ func (a *App) showSetup(w work) string {
 		out.Accounts = append(out.Accounts, x.Name)
 	}
 	b, _ := json.MarshalIndent(out, "", " ")
+	if w.Apart {
+		return "This session has no linked folder. It works directly on the computer, in a folder of its own, and these are the linked ones:\n" + string(b)
+	}
 	return string(b)
 }
 

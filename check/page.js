@@ -51,23 +51,41 @@ const underOther = () => {
     return now === want ? [] : [now];
   } finally { state = was }
 };
+// What works without a folder counts on the row of its computer, or with one computer on a
+// row of its own at the end. It is not one whose folder is gone from Workmate.
+const withoutFolder = () => {
+  const was = state, bad = [], must = (ok, what) => ok || bad.push(what), at = '/home/me/workmate-sessions/n1';
+  const c = (id, name) => ({id, name, online: true, folders: ['/work'], linked: ['/work'], rights: [{path: '/work', root: true}], accounts: [], seat: {}, apart: {in: '/home/me/workmate-sessions', accounts: []}});
+  const s = (id, computer, more) => ({id, title: id, computer, folder: at, apart: true, state: 'idle', updated: 1, ...more});
+  const red = () => rowsOf(folders()).rows.filter(e => e.all && needing(e.all)).map(e => (e.f ? e.f.key : e.bare ? 'without a folder' : e.c.name) + '=' + needing(e.all)).join();
+  try {
+    state = {...was, computers: [c('a', 'one'), c('b', 'two')], sessions: [s('n1', 'b', {state: 'asking'}), s('n2', 'b')]};
+    must(red() === 'two=1', 'with two computers the red sign stands on: ' + red());
+    must(!folders().some(x => [...x.all.values()].some(f => f.path.includes('workmate-sessions'))), 'its folder shows as a linked one');
+    state = {...state, computers: [c('b', 'two')]}; must(red() === 'without a folder=1' && rowsOf(folders()).rows.at(-1).bare, 'with one computer the red sign stands on: ' + red());
+    must(!state.sessions.some(astray), 'it counts as one whose folder is not linked any more');
+    state = {...state, sessions: []}; must(!rowsOf(folders()).rows.some(e => e.bare), 'the row stays without such a session');
+  } finally { state = was }
+  return bad;
+};
 const rowsStay = () => {
   const was = {state, disk: new Map(disk)}, bad = [], must = (ok, what) => ok || bad.push(what);
   const c = (id, name) => ({id, name, online: true, folders: ['/work', '/tools'], linked: ['/work', '/tools'], rights: [{path: '/work', root: true}, {path: '/tools'}], accounts: [], seat: {}});
   const s = (id, computer, folder, more) => ({id, title: id, computer, folder, state: 'idle', updated: 1, ...more});
-  const names = () => rowsOf(folders()).rows.map(e => e.says || (e.f ? e.f.key : e.c.name)).join(), counts = () => rowsOf(folders()).rows.reduce((n, e) => n + (e.f ? needing(e.all) : 0), 0);
+  const names = () => rowsOf(folders()).rows.map(e => e.says || (e.f ? e.f.key : e.c.name)).join(), counts = () => rowsOf(folders()).rows.reduce((n, e) => n + (e.all ? needing(e.all) : 0), 0);
   try {
     state = {...was.state, computers: [c('a', 'one'), c('b', 'two')], sessions: [s('1', 'a', '/work/shop'), s('2', 'a', '/work/shop/a/b/c', {state: 'asking'}), s('3', 'b', '/tools/x/y', {state: 'failed'}), s('4', 'b', '/work', {state: 'asking'}),
-      s('5', 'b', '/work/shop/deep/er', {role: 'coordinator'}), s('6', 'a', '/work/elsewhere', {parent: '5', state: 'asking'})]};
+      s('5', 'b', '/work/shop/deep/er', {role: 'coordinator'}), s('6', 'a', '/work/elsewhere', {parent: '5', state: 'asking'}), s('9', 'b', '/home/me/workmate-sessions/9', {apart: true, state: 'asking'})]};
     for (const id of ['a', 'b']) disk.set(id + '|/work', {on: id, path: '/work', folders: ['shop', 'notes', 'Bakery', 'part 10', 'part 9'].map(name => ({name}))});
     const first = names(), waiting = state.sessions.filter(waits).length;
     must(first === 'one,a|/work,a|/work/Bakery,a|/work/notes,a|/work/part 9,a|/work/part 10,a|/work/shop,Other folders,a|/tools,two,b|/work,b|/work/Bakery,b|/work/notes,b|/work/part 9,b|/work/part 10,b|/work/shop,b|/work/shop/deep/er,Other folders,b|/tools', 'the rows are ' + first);
-    must(counts() === waiting && waiting === 4, `${counts()} on the rows of the ${waiting} that wait`);
+    must(counts() === waiting && waiting === 5, `${counts()} on the rows of the ${waiting} that wait`);
     const same = (what, change) => { const old = state; state = structuredClone(state); change(state); must(names() === first, what + ' moves a row: ' + names()); must(counts() === state.sessions.filter(waits).length, what + ': the numbers are not all that waits'); state = old };
     same('a session that starts', x => x.sessions.push(s('7', 'a', '/work/notes', {state: 'running', updated: 9}), s('8', 'a', '/work/notes/deep/er', {state: 'asking', updated: 10})));
     same('a session that ends', x => { x.sessions[1].state = 'idle' });
     same('a session that is archived', x => { x.sessions[0].archived = x.sessions[2].archived = true });
     same('a computer that goes away', x => Object.assign(x.computers[0], {online: false, seen: 1, folders: [], rights: null}));
+    same('a session without a folder', x => x.sessions.push(s('10', 'a', '/home/me/workmate-sessions/10', {apart: true, state: 'asking', updated: 11})));
     same('both away', x => { for (const y of x.computers) Object.assign(y, {online: false, folders: [], rights: null}) });
   } finally { state = was.state; disk.clear(); for (const [k, v] of was.disk) disk.set(k, v); delete roots.a; delete roots.b; keep('roots', roots) }
   return bad;
@@ -301,12 +319,14 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
       ['inactive', {}], ['inactive', {prs: [pr('merged'), pr('closed')]}],
       ['archived', {archived: true}], ['archived', {archived: true, state: 'failed'}], ['archived', {archived: true, state: 'running', computer: 'off'}], ['human', {archived: true, state: 'asking'}],
       ['busy', {...there, state: 'running'}], ['human', {...there, state: 'asking'}], ['agent', {...away, state: 'running'}], ['human', {...away, state: 'asking'}],
+      ['inactive', {...there, apart: true}], ['human', {...there, apart: true, state: 'failed'}], ['archived', {...there, apart: true, archived: true}],
       ['archived', there], ['archived', {...there, state: 'failed'}], ['archived', {...away, archived: true, state: 'asking'}],
     ].filter(([want, s]) => group({state: 'idle', computer: on, folder, ...s}) !== want).map(x => JSON.stringify(x)) } finally { state = was }
   });
   must(!wrong.length, 'each session is in the group it belongs in' + wrong.map(x => '\n  not ' + x).join(''));
   const mixed = await p.evaluate(byComputer);
-  const moved = await p.evaluate(rowsStay);
+  const moved = await p.evaluate(rowsStay), bare = await p.evaluate(withoutFolder);
+  must(!bare.length, 'what works without a folder counts at its computer, and is not archived by itself' + bare.map(x => '\n  not: ' + x).join(''));
   must(!moved.length, 'the rows of the folders stay where they are, and all that waits counts once' + moved.map(x => '\n  not: ' + x).join(''));
   must(!mixed.length, 'the same path on two computers is two folders' + mixed.map(x => '\n  not: ' + x).join(''));
   // One line for each piece of work: the first row of the table in the plan that fits. Of the
@@ -685,5 +705,18 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await climbs(w, place, true);
   must(true, 'in the window too, and the conversation stays with what was typed');
   await shot(w, 'window-layers');
+
+  // Without a folder: what a person typed on the phone stays while the window of the computer
+  // switches it on and off. Nothing starts here.
+  await p.goto(phoneURL + '/#new/' + await p.evaluate(() => state.computers.find(c => c.online).id));
+  const typed = p.getByRole('textbox', {name: 'Message'}), start = p.getByRole('button', {name: 'Start', exact: true}), notOn = p.getByText('This is not switched on yet');
+  const lets = which => w.evaluate(async which => { const x = await call('GET', '/app/status'); if (which) await call('POST', '/app/mode', {mode: 'ask', direct: x.opening || {}}); await call('POST', '/app/apart', {accounts: which ? [x.accounts[0].id] : []}) }, which);
+  await notOn.waitFor(); await typed.fill('look why it is slow'); await typed.focus();
+  must(await start.isDisabled(), 'without a folder nothing starts until a person at that computer switches it on');
+  await lets(true); await notOn.waitFor({state: 'detached'}); await p.getByText('It gets a new, empty folder on').waitFor();
+  must(await typed.inputValue() === 'look why it is slow' && await start.isEnabled(), 'what was typed stays while it goes on');
+  await shot(p, 'new-without-folder');
+  await lets(false); await notOn.waitFor();
+  must(await typed.inputValue() === 'look why it is slow' && await start.isDisabled(), 'and while it goes off');
   await browser.close();
 })().catch(e => { console.error('✗ ' + e.message); process.exit(1) });

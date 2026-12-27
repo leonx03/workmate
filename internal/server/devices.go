@@ -29,6 +29,7 @@ type device struct {
 	Added    time.Time `json:"added"`
 	Linked   []string  `json:"linked,omitzero"`   // its folders, also while it is off
 	Missing  []string  `json:"missing,omitempty"` // those that are not on its disk
+	Left     []string  `json:"left,omitempty"`    // those of deleted sessions that stay; see wire.Computer
 	Seat     wire.Seat `json:"seat,omitzero"`     // the account for new sessions on it
 	Seen     time.Time `json:"seen,omitzero"`     // when its connection ended; empty while it has one, or if that is not known
 	Waiting  bool      `json:"-"`
@@ -169,6 +170,11 @@ func (d *devices) missing(id string, list []string) error {
 	return d.keep(id, func(x *device) *[]string { return &x.Missing }, list)
 }
 
+// leftOver remembers which folders of deleted sessions stay on a computer.
+func (d *devices) leftOver(id string, list []string) error {
+	return d.keep(id, func(x *device) *[]string { return &x.Left }, list)
+}
+
 func (d *devices) keep(id string, at func(*device) *[]string, list []string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -189,13 +195,13 @@ func (d *devices) keep(id string, at func(*device) *[]string, list []string) err
 	return nil
 }
 
-func (d *devices) places(id string) (linked, missing []string) {
+func (d *devices) places(id string) (linked, missing, left []string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if x := d.all[id]; x != nil {
-		return x.Linked, x.Missing
+		return x.Linked, x.Missing, x.Left
 	}
-	return nil, nil
+	return nil, nil, nil
 }
 
 // seen is when a computer was last there. Nothing means that it is there now, so

@@ -40,8 +40,9 @@ func called(mode string, direct bool) string {
 	return modeNames[known(mode)]
 }
 
-func (a *App) setting() rights.Setting {
-	cfg := a.Config()
+func (a *App) setting() rights.Setting { return a.settingOf(a.Config()) }
+
+func (a *App) settingOf(cfg Config) rights.Setting {
 	s := rights.Setting{Mode: known(cfg.Mode), Chosen: cfg.Chosen, Direct: opens(cfg.Mode, cfg.Direct), Desk: cfg.Desk, Accounts: map[string]bool{}, Wide: a.wide}
 	for _, x := range cfg.Accounts {
 		s.Accounts[x.ID] = x.Kind == wire.Own
@@ -122,7 +123,7 @@ func (a *App) SetMode(mode string, shown *Opening) error {
 		text = "how agents work on this computer: " + is + ", confirmed"
 	}
 	s.Mode, s.Chosen, s.Direct = mode, true, direct
-	next := setup{Mode: mode, Chosen: true, Direct: direct, Far: mode == wire.ModeAuto || mode == wire.ModeAsk && cfg.Far, Folders: rights.Fill(cfg.Folders, s)}
+	next := setup{Mode: mode, Chosen: true, Direct: direct, Far: mode == wire.ModeAuto || mode == wire.ModeAsk && cfg.Far, Apart: cfg.Apart, Folders: rights.Fill(cfg.Folders, s)}
 	if mode == wire.ModeAsk { // from here a model that comes later asks
 		for i := range next.Folders {
 			a.know(&next.Folders[i], false)

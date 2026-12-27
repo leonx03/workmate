@@ -197,6 +197,9 @@ const given = async p => {
   const line = p.locator('.ln .o', {hasText: ', 10 minutes'}), is = async when => { if (!await line.isVisible()) throw new Error('the yes to a program is folded away ' + when); if (await line.evaluate(e => e.scrollWidth > e.clientWidth)) throw new Error('the program or the minutes are cut off') };
   await is('at first'); await focus(p); await is('after /focus');
 };
+// Sessions without a folder, of which one asks something.
+const bareAt = (id, on = 'c1') => on === 'c1' ? 'C:\\Users\\me\\workmate-sessions\\' + id : '/home/me/workmate-sessions/' + id;
+const bareWork = (on = 'c1') => [session('n1aaaaaa', 'Which of these programs may go?', 'asking', 3, {apart: true, place: 'direct', computer: on, folder: bareAt('n1aaaaaa', on)}), session('n2bbbbbb', 'Free some room on the disk', 'running', 8, {apart: true, place: 'direct', computer: on, folder: bareAt('n2bbbbbb', on)}), session('n3cccccc', 'Look why it starts slowly', 'idle', 600, {apart: true, place: 'direct', computer: on, folder: bareAt('n3cccccc', on)})];
 const deskAsk = [['user', {text: 'Fill in the name of the bakery in the form'}], ['ask', {id: 'd1', tool: 'Desk', text: 'Text Editor', why: 'Each task on the desktop asks, also where agents go on by themselves', detail: 'Program: Text Editor, C:\\Program Files\\Text Editor\\editor.exe\nTask, as the agent says it: ' + long + '\nComputer: desktop\nWho sees the screen: personal, at Anthropic'}]];
 const seen = p => p.waitForFunction(() => { const i = document.querySelector('.desk img'); return i && !i.hidden && i.complete && i.naturalWidth });
 const inFull = async p => { await seen(p); await press('Full screen')(p); await p.waitForFunction(() => document.body.classList.contains('desk')) };
@@ -640,7 +643,7 @@ const waitsFor = async (p, folder, why, {text = 'Look at the cart', files = 1, l
   const n = (await outs(p)).length, off = !await begin(p).isEnabled(); await begin(p).evaluate(b => { b.disabled = false; b.click() }); await calm(p); if ((await outs(p)).length !== n) throw new Error('it sends to ' + JSON.stringify((await outs(p)).at(-1)));
   await says(p, 'main', why); const now = await inForm(p, label); if (now !== folder) throw new Error(`the form is at ${now}, not at ${folder}`); if (!off) throw new Error('Start is on');
   if (await p.getByRole('textbox', {name: 'Message'}).inputValue() !== text || await p.locator('main .chip').count() !== files) throw new Error('what was typed or added is gone');
-  await p.evaluate(() => { document.getElementById('note').hidden = true; draw() });
+  await p.evaluate(() => { document.getElementById('note').hidden = true; draw() }); await begin(p).evaluate(b => { b.disabled = true });
 };
 const goesTo = async (p, want) => { const n = (await outs(p)).length; if (!await begin(p).isEnabled()) throw new Error('Start stays off'); await begin(p).click(); await p.waitForFunction(n => outs.length > n, n).catch(async () => { throw new Error('nothing is sent: ' + await p.locator('#note').innerText()) }); sentAs((await outs(p)).at(-1), want); await p.locator('#note', {hasText: 'not now'}).waitFor(); await p.locator('#note').evaluate(e => { e.hidden = true }) };
 const fills = async p => { await catches(p); await p.getByRole('textbox', {name: 'Message'}).fill('Look at the cart'); await choose(p, 1) };
@@ -678,6 +681,17 @@ const old = async p => { await p.evaluate(() => { localStorage.setItem('place', 
 const drawn = async p => { await p.evaluate(() => { document.activeElement.blur(); draw() }) }; // news draws the page again
 const NONE = 'Working directly on the computer is not allowed here.', VPNNOT = 'Not through the VPN: that only works in the sandbox.', VPNIN = 'What its commands do on the internet goes through the VPN.', ONLYVPN = 'Only for sessions in the sandbox. Sessions directly on the computer use your ordinary connection.', USUAL = ['VPN', 'sign in for the sandbox', 'begin in the sandbox'];
 const all = d => d.app.folders, boxed = (i, ...more) => d => { boxedOnly(all(d)[i]); for (const f of more) f(d) };
+// Sessions without a folder: who may on this computer, under which choice for all of it.
+const apart = (ids, mode = 'auto', chosen = true) => function switched(d) { chooses(mode, chosen)(d); d.app.apart = ids; d.app.apartHow = Object.fromEntries(d.app.accounts.map(a => [a.id, mode === 'sandbox' ? 'no' : mode === 'auto' && chosen ? 'yes' : 'ask'])); d.state.computers[0].apart = {in: 'C:\\Users\\me\\workmate-sessions', accounts: ids} };
+const apartRow = p => p.locator('.it', {has: p.locator('b', {hasText: 'Sessions without a folder'})}).first(), apartKey = (p, name) => apartRow(p).getByRole('button', {name, exact: true}), OPENS = 'Sessions without a folder';
+// apartIs looks what the switch says, which accounts are ticked, and that each word is there.
+const apartIs = async (p, {on = false, ticked, says: all = [], not = []}) => {
+  const text = (await apartRow(p).innerText()).replace(/\s+/g, ' '); for (const t of all) if (!text.includes(t)) throw new Error(`it does not say: ${t}: ${text}`); for (const t of not) if (text.includes(t)) throw new Error('it says: ' + t);
+  if (await apartKey(p, OPENS).getAttribute('aria-pressed') !== String(on)) throw new Error('the switch is ' + (on ? 'off' : 'on'));
+  if (ticked) { const now = await apartRow(p).locator('.opt[aria-pressed=true] b').allTextContents(); if (now.join() !== ticked.join()) throw new Error('ticked are ' + now) }
+  await apartRow(p).evaluate(e => e.scrollIntoView({block: 'center'}));
+};
+const WORDS = 'Such a session can change and delete everything on this computer that you can.', FIRST = 'Agents here go on by themselves, so nobody looks first.', ASKED = 'but a command that you allow can reach everything.', AROUND = 'Folders that you closed to an account stay closed, but a command can get around that.';
 const unboxed = i => d => { const f = all(d)[i]; f.sandbox = false; f.direct = true; f.set = {'': ['place', 'direct']} };
 const vpn = d => { d.state.computers[0].vpn = true };
 const bin = text => async p => { await p.getByRole('button', {name: / this folder$/}).click(); await p.getByRole('dialog').getByText(text).first().waitFor() };
@@ -747,6 +761,17 @@ const unlinked = d => {
 // The computer is not reachable, as the server tells it: what was linked, and when it was last there if that is known.
 const oneComputer = d => { d.state.computers.splice(1); d.state.sessions = d.state.sessions.filter(s => s.computer === 'c1') };
 const gone = seen => d => Object.assign(d.state.computers[0], {online: false, ...(seen && {seen}), os: '', looks: false, folders: [], linked: [root, shop, notes], rights: null, accounts: []});
+// With sessions without a folder on the desktop, and the laptop as a second one where a person can allow them.
+const withBare = (...more) => d => { if (!more.some(f => f.name === 'switched')) apart(['a1', 'a4'])(d); d.state.sessions.push(...bareWork()); for (const f of more) f(d) };
+const laptop = x => d => { const c = d.state.computers[1]; delete c.seen; Object.assign(c, {online: true, looks: true, folders: [], linked: [], rights: [], apart: x, accounts: [{id: 'b1', name: 'Claude', kind: 'claude', signedIn: true, models}]}); d.state.sessions = d.state.sessions.filter(s => s.id !== 's7') };
+const bareOnly = d => { d.app.folders = []; Object.assign(d.state.computers[0], {folders: [], linked: [], rights: []}); d.state.sessions = [] };
+// The home folder is linked, so it lies around the place of these sessions.
+const homeLinked = d => { const f = {...clone(rights[2]), path: 'C:\\Users\\me', direct: true}; d.app.folders.push(f); const c = d.state.computers[0]; c.rights = [...c.rights, f]; c.folders = [...c.folders, f.path] };
+// homeAuto is Ask first for the computer, with auto mode for one account in the home folder; homeAsks is the other way round.
+const homeAll = (use, ...more) => d => { homeLinked(d); const f = d.app.folders.at(-1); f.who = Object.fromEntries(d.app.accounts.map(a => [a.id, rule('yes', 'yes', use, use, use)])); f.always = use === 'yes' ? Object.fromEntries(d.app.accounts.map(a => [a.id, ['auto']])) : {}; for (const g of more) g(f, d.app.apartHow) };
+const homeAuto = homeAll('ask', (f, how) => { autoFor('a1')(f); how.a1 = 'yes' }), homeAsks = homeAll('yes', (f, how) => { f.who.a2.net = 'ask'; f.who.a3 = rule('no', 'no', 'no', 'no', 'no'); how.a2 = 'ask'; how.a3 = 'no' });
+const homeShut = d => { homeLinked(d); const c = d.state.computers[0]; for (const f of [c.rights.at(-1), d.app.folders.at(-1)]) for (const id of ['a1', 'a4']) f.who = {...f.who, [id]: rule('no', 'no', 'no', 'no', 'no')} };
+const noBoxes = async p => { for (const q of [box(p), p.getByLabel('Kind of session'), p.getByRole('button', {name: 'New folder'})]) if (await q.isVisible()) throw new Error('the form offers what is only for a folder') };
 const nothingNew = async p => { if (await p.locator('#in').getByText('New session').count()) throw new Error('a session can begin on a computer that is not reachable') };
 // Archived sessions of every kind: with a long title, in a folder that is not linked any more, a thread, and on a computer that is not reachable.
 const putBy = d => {
@@ -803,6 +828,7 @@ const limited = (x, need, ...more) => d => {
 const upTo = x => [...busy, ['text', {text: SPENT}], ['done', {text: SPENT}], ['limited', {limited: x}]];
 const wentOn = (by, account) => ['user', {by, account, cut: 'limit', text: 'This comes from Workmate, not from the user. Your turn was cut off, because your account reached its usage limit. Go on where you were.'}];
 const further = [['text', {text: 'I look at the files first, and then run the tests.'}], ...tool('z1', 'Bash', 'npm test')];
+const bareLimit = ids => d => { apart(ids)(d); Object.assign(d.state.sessions[2], {apart: true, place: 'direct', folder: bareAt('s3', 'c1')}) };
 const inCard = '#log .wait', keysOf = p => p.locator(inCard + ' button').allInnerTexts();
 // waitsSo compares all that a person sees of a wait: the words in the card, its buttons and the bar.
 const waitsSo = (words, buttons, now) => async p => {
@@ -854,7 +880,7 @@ const states = {
   // One computer: its name is nowhere, and all stands a step to the left. Not reachable, a line on top says so.
   'list-one': {both: true, width: 1200, data: oneComputer, act: async p => { await listIs(p, '0 work', '1 archive', '1 clients !2 4', '1 private 1', '1 school'); if (/desktop/.test(await p.locator('#side').innerText())) throw new Error('the name of the only computer shows') }},
   'list-one-off': {both: true, width: 1200, data: d => { oneComputer(d); gone(NOW - 100 * MIN)(d) }, act: async p => {
-    await listIs(p, '0 desktop is not reachable.', '0 work', '1 clients !2 4', '1 private 1');
+    await listIs(p, p.viewportSize().width > 700 ? '0 This computer is not reachable.' : '0 The computer is not reachable.', '0 work', '1 clients !2 4', '1 private 1');
   }},
   // In the window of a computer that one stands on top; a phone has them by name.
   'list-own-first': {width: 1200, data: d => { twice(d); d.state.computers[1].name = 'attic 2'; d.state.computers.push({...d.state.computers[1], id: 'c3', name: 'Attic 10', folders: [], linked: [], rights: []}) }, act: async p => {
@@ -1033,12 +1059,32 @@ const states = {
   // With one computer the way begins at the work folder, and that has none.
   'page-work-folder-one': {both: true, width: 1200, data: oneComputer, act: async p => { await show(root)(p); await pageIs(p, {way: 'Work folder', name: 'work', up: p.viewportSize().width > 700 ? '' : 'Back to the list'}); await down(p, 'clients').click(); await pageIs(p, {way: 'work', name: 'clients', up: 'Up to work'}); await show(root)(p); await calm(p) }},
   'page-computer': {both: true, width: 1200, act: async p => {
-    await show('')(p); await pageIs(p, {name: 'desktop', parts: 'Folders 1', folders: 'work !2'}); if (await p.locator('#sub .chat, #in .b').count()) throw new Error('something can begin without a folder');
+    await show('')(p); await pageIs(p, {name: 'desktop', parts: 'Sessions 0, Folders 1', folders: 'work !2'}); await inIt_('Start one here for work that belongs to no folder.')(p); if (await p.locator('#sub .chat').count()) throw new Error('a coordinator can begin without a folder');
     await p.getByRole('button', {name: 'Settings of this Workmate', exact: true}).click(); await goes(p, 'settings', 'the gear'); await p.goBack(); await pageIs(p, {name: 'desktop'});
   }},
-  'page-computer-empty': {both: true, width: 1200, data: d => { Object.assign(d.state.computers[1], {online: true, linked: []}); delete d.state.computers[1].seen; d.state.sessions = d.state.sessions.filter(s => s.computer === 'c1') }, act: async p => { await show('', 'c2')(p); await pageIs(p, {name: 'laptop', parts: 'Folders 0'}); await inIt_('No folders yet. Choose one in Workmate on laptop.')(p) }},
+  'page-computer-empty': {both: true, width: 1200, data: d => { Object.assign(d.state.computers[1], {online: true, linked: []}); delete d.state.computers[1].seen; d.state.sessions = d.state.sessions.filter(s => s.computer === 'c1') }, act: async p => { await show('', 'c2')(p); await pageIs(p, {name: 'laptop', parts: 'Sessions 0, Folders 0'}); await inIt_('No folders yet. Choose one in Workmate on laptop.')(p) }},
   'page-computer-off': {both: true, width: 1200, act: async p => { await show('', 'c2')(p); await pageIs(p, {way: 'not reachable, last seen 10:20', name: 'laptop', folders: 'photos'}); await inIt_('laptop is not reachable.')(p) }},
   'page-computer-removed': {width: 1200, data: d => { d.state.computers.pop() }, act: async p => { await show('', 'c2')(p); await inIt_('This computer was removed.')(p) }},
+  // Sessions without a folder stand on the page of their computer, before its folders, and count on its row.
+  'page-bare': {both: true, width: 1200, data: withBare(), act: async p => {
+    await show('')(p); await pageIs(p, {name: 'desktop', parts: 'Sessions 3, Folders 1', folders: 'work !2'}); const rows = await p.locator('#in > :nth-child(2) .row b').allTextContents(); if (rows[0] !== 'Which of these programs may go?') throw new Error('what waits does not stand first: ' + rows);
+    await p.getByRole('button', {name: 'New session without a folder on desktop'}).click(); await goes(p, 'new/c1', 'the button'); await p.goBack(); await show('')(p); await calm(p);
+  }},
+  'page-bare-no-folders': {both: true, width: 1200, data: withBare(laptop({in: '/home/me/workmate-sessions', accounts: ['b1']}), d => { d.state.sessions.push(...bareWork('c2').map(s => ({...s, id: s.id.replace('n', 'm'), account: 'b1'}))) }), act: async p => { await show('', 'c2')(p); await pageIs(p, {name: 'laptop', parts: 'Sessions 3, Folders 0'}); await inIt_('No folders yet. Choose one in Workmate on laptop.')(p) }},
+  'page-bare-away': {both: true, width: 1200, data: withBare(d => { d.state.sessions.push(...bareWork('c2').map(s => ({...s, id: s.id.replace('n', 'm'), account: 'b1'}))) }), act: async p => {
+    await show('', 'c2')(p); await pageIs(p, {name: 'laptop', parts: 'Sessions 3, Folders 1'}); await says(p, '#in', 'laptop is not reachable. You see how it was at 10:20. Work that was busy there may go on.', 'Which of these programs may go?', 'as it was at 10:20'); await nothingNew(p);
+  }},
+  'page-bare-one': {both: true, width: 1200, data: withBare(oneComputer), act: async p => {
+    await row(p, 'Without a folder').click(); await pageIs(p, {way: 'This computer', name: 'Without a folder', parts: 'Sessions 3'}); if (/desktop/.test(await p.locator('#side, #sub').allInnerTexts().then(t => t.join()))) throw new Error('the name of the only computer shows');
+    await p.getByRole('button', {name: 'New session without a folder', exact: true}).click(); await goes(p, 'new/c1', 'the button'); await p.goBack(); await show('')(p); await calm(p);
+  }},
+  'page-bare-one-away': {width: 1200, data: withBare(oneComputer, gone(NOW - 100 * MIN)), act: async p => { await show('')(p); await pageIs(p, {name: 'Without a folder', parts: 'Sessions 3'}); await says(p, '#in', 'computer is not reachable. You see how it was at 10:20.'); await nothingNew(p) }},
+  'list-bare': {both: true, width: 1200, data: withBare(), act: p => listIs(p, p.viewportSize().width > 700 ? '0 desktop !1 3 (this computer)' : '0 desktop !1 3 (linked)', '1 work', '2 archive', '2 clients !2 4', '2 private 1', '2 school', '0 laptop (not reachable, last seen 10:20)', '1 photos 1')},
+  'list-bare-one': {both: true, width: 1200, data: withBare(oneComputer), act: p => listIs(p, '0 work', '1 archive', '1 clients !2 4', '1 private 1', '1 school', '0 Without a folder !1 3')},
+  'list-bare-one-archived': {width: 1200, data: withBare(oneComputer, d => { for (const s of d.state.sessions) if (s.apart) Object.assign(s, {archived: true, state: 'idle'}) }), act: async p => { await listIs(p, '0 work', '1 archive', '1 clients !2 4', '1 private 1', '1 school'); await nowhere(p, 'Free some room') }},
+  'list-bare-folded': {on: 'window', at: 's/n1aaaaaa', width: 1200, both: true, data: withBare(), act: async p => { await p.keyboard.press('Alt+1'); await p.getByRole('button', {name: 'desktop, this computer, 1 waiting for human', exact: true}).click(); await pageIs(p, {name: 'desktop'}) }},
+  'list-bare-one-folded': {on: 'window', at: 's/n1aaaaaa', width: 1200, data: withBare(oneComputer), act: async p => { await p.keyboard.press('Alt+1'); await p.getByRole('button', {name: 'Without a folder, 1 waiting for human', exact: true}).click(); await pageIs(p, {name: 'Without a folder'}) }},
+  'list-bare-removed': {width: 1200, data: withBare(d => { d.state.computers.pop(); d.state.sessions = d.state.sessions.filter(s => s.id !== 's7'); d.state.sessions.push({...bareWork('c2')[2], id: 'm3'}) }), act: async p => { await show('', 'c2')(p); await says(p, '#in', 'This computer was removed.', 'Look why it starts slowly'); await nothingNew(p) }},
   // The coordinator stands on top, with what its threads do. Its threads are not among the sessions.
   'page-lead': {both: true, width: 1200, data: crew(), act: async p => { await show(root + '\\clients')(p); await p.locator('#in .boss', {hasText: 'waiting for you'}).waitFor(); await pageIs(p, {name: 'clients', parts: 'Sessions 0, Folders 2'}); await inIt_('No other sessions here.')(p); if (await p.locator('#sub .head .chat').count()) throw new Error('another coordinator can begin') }},
   'page-lead-none': {both: true, width: 1200, data: d => { d.state.sessions.push(session('n0', 'Coordinator of notes', 'idle', 3, {folder: notes, role: 'coordinator'})) }, act: async p => { await show(notes)(p); await p.locator('#in .boss', {hasText: 'No open threads'}).waitFor(); await pageIs(p, {name: 'notes', parts: 'Sessions 1'}); await p.locator('#in .boss').click(); await goes(p, 's/n0', 'the box'); await p.goBack(); await show(notes)(p); await calm(p) }},
@@ -1668,6 +1714,11 @@ const states = {
     change('a2', {signedIn: false})(d);
   }), talk: upTo(atLimit()), act: async p => { const keys = (await keysOf(p)).join('|'), want = 'Go on now|Go on with “has room”|Go on with “asks first”|Go on with “nobody set”|Go on with “started again”|Go on with “only another family”|Stop waiting'; if (keys !== want) throw new Error('the buttons are ' + keys) }},
   'limit-who-box': {at: 's/s3', data: limited(atLimit(), false, d => { d.state.sessions[2].place = 'sandbox' }), talk: upTo(atLimit()), act: async p => { if ((await keysOf(p)).join('|') !== 'Go on now|Stop waiting') throw new Error('an account without a sign-in for the sandbox has a button') }},
+  // Without a linked folder only the accounts count that a person chose for that on the computer, also with a linked folder around it.
+  'limit-bare': {at: 's/s3', both: true, data: limited(atLimit(), false, bareLimit(['a1', 'a2'])), talk: upTo(atLimit()), act: async p => { await waitsSo(['This goes on by itself at 14:20, where it was.'], ['Go on now', 'Go on with “agents”', 'Stop waiting'], 'Waits for its limit | Goes on by itself at 14:20')(p); await groupOf(p, 's3', 'agent') }},
+  'limit-bare-one': {at: 's/s3', data: limited(atLimit(), false, bareLimit(['a1'])), talk: upTo(atLimit()), act: waitsSo([], ['Go on now', 'Stop waiting'])},
+  'limit-bare-around': {at: 's/s3', data: limited(atLimit(), false, bareLimit(['a1']), homeAll('yes')), talk: upTo(atLimit()), act: waitsSo([], ['Go on now', 'Stop waiting'])},
+  'limit-bare-barred': {at: 's/s3', both: true, data: limited(noTime('barred'), true, bareLimit([])), talk: upTo(noTime('barred')), act: waitsSo(['No account may do this work here now', 'This goes on by itself once one may again.'], ['Go on now', 'Stop waiting'], 'Limit reached | No account may do this work now')},
   // News of the same wait changes the card in its place, and keeps the focus.
   'limit-news': {at: 's/s3', data: limited(noTime('unknown')), talk: upTo(noTime('unknown')), act: async p => {
     await p.locator(inCard).getByRole('button', {name: 'Stop waiting'}).focus();
@@ -2469,6 +2520,109 @@ const states = {
     await fills(p); await p.evaluate(path => { const s = structuredClone(state); s.computers[0].missing = [path]; on.state(s) }, shop); await waitsFor(p, 'work / clients / webshop', 'Not found on desktop. If its disk is not connected, connect it.');
     await p.evaluate(() => { const s = structuredClone(state); s.computers[0].missing = []; on.state(s) }); await goesTo(p, {computer: 'c1', folder: shop});
   }},
+  // Without a folder: the choice ends with it, for each computer that can be reached.
+  'new-bare': {both: true, at: 'new/c1', data: withBare(laptop({in: '/home/me/workmate-sessions', accounts: ['b1']})), act: async p => {
+    const all = await p.getByRole('combobox', {name: 'Folder', exact: true}).locator('option').allTextContents(); if (all.slice(-2).join() !== 'No folder, on desktop,No folder, on laptop') throw new Error('the choice ends with ' + all.slice(-2));
+    await says(p, 'main', 'It gets a new, empty folder on desktop and can also use the rest of that computer. The choice in Settings for how agents work there counts here too. Folders that you closed to an account stay closed, but a command can get around that.');
+    await noBoxes(p); await fills(p); await goesTo(p, {computer: 'c1', apart: true, text: 'Look at the cart', folder: undefined, role: undefined, place: undefined, account: 'a1'});
+    await toFolder(p, 'No folder, on laptop'); await noBoxes(p); await goesTo(p, {computer: 'c2', apart: true, account: 'b1', folder: undefined}); await toFolder(p, 'work / clients / webshop'); await box(p).waitFor(); await goesTo(p, {computer: 'c1', folder: shop, apart: undefined, place: 'direct'}); await toFolder(p, 'No folder, on desktop'); await blurs(p);
+  }},
+  'new-bare-one': {both: true, at: 'new', data: withBare(oneComputer), act: async p => {
+    await toFolder(p, 'No folder'); await says(p, 'main', 'It gets a new, empty folder on ' + (p.viewportSize().width > 700 ? 'this' : 'the') + ' computer and can also use the rest of it.'); await noBoxes(p); if (/desktop/.test(await p.locator('main').innerText())) throw new Error('the name of the only computer shows');
+    await fills(p); await goesTo(p, {computer: 'c1', apart: true}); await p.locator('main .pg').evaluate(e => { e.scrollTop = 0 });
+  }},
+  // Of the accounts only those that a person chose. With two of a kind it can be automatic.
+  'new-bare-accounts': {at: 'new/c1', data: withBare(apart(['a2', 'a4'])), act: async p => {
+    await modelNow(p, 'Opus 5.6'); await press(/ ▾$/)(p); const d = p.getByRole('dialog'); await d.locator('summary').first().waitFor(); const text = await d.innerText(); if (/ChatGPT|personal/.test(text)) throw new Error('an account that was not chosen is offered: ' + text);
+  }},
+  'new-bare-automatic': {at: 'new/c1', data: withBare(apart(['a1', 'a2'])), act: async p => { await catches(p); await p.getByRole('textbox', {name: 'Message'}).fill('x'); await picks(p, 'Automatic').catch(() => {}); await goesTo(p, {account: 'auto:claude', apart: true}) }},
+  // The account that is set for new sessions was not chosen for this, so it is another one, and the page says it.
+  'new-bare-seat': {at: 'new/c1', data: withBare(apart(['a1', 'a4']), d => { d.state.computers[0].seat = {kind: 'claude', name: 'agents'} }), act: async p => { await says(p, 'main', 'agents may not work here, so it is Automatic.'); await catches(p); await p.getByRole('textbox', {name: 'Message'}).fill('x'); await goesTo(p, {account: 'a1', apart: true}) }},
+  // Not switched on: only the window of that computer has a button, and what was typed goes along to Settings and back.
+  'new-bare-not-on': {both: true, at: 'new/c1', data: d => { apart([])(d) }, act: async p => {
+    const here = p.viewportSize().width > 700; await fills(p); await waitsFor(p, 'No folder, on desktop', here ? 'This is not switched on yet Without a folder, a session can reach everything on this computer. Switch it on once in Settings.' : 'This is not switched on yet Without a folder, a session can reach everything on desktop. So it has to be switched on once, on desktop itself: in Workmate there, under Settings.');
+    if (await p.getByRole('button', {name: 'Open Settings'}).count() !== +here) throw new Error('the button to Settings');
+  }},
+  'new-bare-not-on-one': {both: true, at: 'new/c1', data: d => { apart([])(d); oneComputer(d) }, act: async p => { await says(p, 'main', p.viewportSize().width > 700 ? 'Switch it on once in Settings.' : 'can reach everything on the computer. So it has to be switched on once, on the computer itself: in Workmate there, under Settings.'); if (/desktop/.test(await p.locator('main').innerText())) throw new Error('the name of the only computer shows') }},
+  'new-bare-not-on-elsewhere': {both: true, on: 'window', at: 'new/c2', data: withBare(laptop({in: '/home/me/workmate-sessions', accounts: []})), act: async p => { await says(p, 'main', 'on laptop itself: in Workmate there, under Settings.'); if (await p.getByRole('button', {name: 'Open Settings'}).count()) throw new Error('it can be switched on from another computer') }},
+  'new-bare-to-settings': {on: 'window', at: 'new/c1', data: d => { apart([])(d) }, act: async p => {
+    await fills(p); await press('Open Settings')(p); await goes(p, 'settings', 'the button'); await apartIs(p, {ticked: ['personal', 'agents', 'ChatGPT', 'own server']}); await calm(p);
+    await p.evaluate(() => { const real = fetch; window.fetch = (url, o) => url === '/app/apart' ? (app.apart = JSON.parse(o.body).accounts, Promise.resolve(new Response(null, {status: 204}))) : url === '/app/status' ? Promise.resolve(new Response(JSON.stringify(app))) : real(url, o) });
+    await apartKey(p, 'Switch on').click(); await p.waitForFunction(() => location.hash === '#new/c1'); await waitsFor(p, 'No folder, on desktop', 'It is switched on. This page follows in a moment.');
+  }},
+  // From the address without a place, as a person begins: "No folder" is only chosen in the form. Each way out and back keeps it, with all that was filled in.
+  'new-bare-way-back': {on: 'window', at: 'new', data: d => { apart([])(d) }, act: async p => {
+    const AT = 'No folder, on desktop', follow = () => p.evaluate(() => { const s = structuredClone(state); s.computers[0].apart.accounts = app.apart; on.state(s) });
+    await fills(p); await picks(p, 'agents'); await toFolder(p, AT); await waitsFor(p, AT, 'This is not switched on yet'); await press('Open Settings')(p); await goes(p, 'settings', 'the button');
+    await p.goBack(); await waitsFor(p, AT, 'This is not switched on yet'); await press('Open Settings')(p); await goes(p, 'settings', 'the button');
+    await p.evaluate(() => { const real = fetch; window.fetch = (url, o) => url === '/app/apart' ? (app.apart = JSON.parse(o.body).accounts, Promise.resolve(new Response(null, {status: 204}))) : url === '/app/status' ? Promise.resolve(new Response(JSON.stringify(app))) : real(url, o) });
+    await apartKey(p, 'Switch on').click(); await p.waitForFunction(() => /^#new/.test(location.hash)); await calm(p); await waitsFor(p, AT, 'It is switched on. This page follows in a moment.');
+    await follow(); await goesTo(p, {computer: 'c1', apart: true, account: 'a2', text: 'Look at the cart', folder: undefined, place: undefined}); await blurs(p);
+  }},
+  // The page loads itself again while Settings are open, and the switch still leads back.
+  'new-bare-way-back-again': {on: 'window', at: 'new', data: d => { apart([])(d) }, act: async p => {
+    const AT = 'No folder, on desktop'; await p.getByRole('textbox', {name: 'Message'}).fill('Look at the cart'); await toFolder(p, AT); await press('Open Settings')(p); await goes(p, 'settings', 'the button'); await p.reload(); await apartRow(p).waitFor();
+    await p.evaluate(() => { const real = fetch; window.fetch = (url, o) => url === '/app/apart' ? (app.apart = JSON.parse(o.body).accounts, Promise.resolve(new Response(null, {status: 204}))) : url === '/app/status' ? Promise.resolve(new Response(JSON.stringify(app))) : real(url, o) });
+    await apartKey(p, OPENS).click(); await apartKey(p, 'Switch on').click(); await p.waitForFunction(() => /^#new/.test(location.hash)); await calm(p); await catches(p); await waitsFor(p, AT, 'It is switched on. This page follows in a moment.', {files: 0});
+  }},
+  'new-bare-ways': {both: true, at: 'new', data: withBare(apart(['a1', 'a2'])), act: async p => {
+    const AT = 'No folder, on desktop', phone = p.viewportSize().width < 700, list = async () => { if (phone) await p.getByRole('button', {name: 'Back to the list'}).click() };
+    const same = async (way, files = 1, account = 'a2') => {
+      await calm(p); const now = await inForm(p); if (now !== AT) throw new Error(`after ${way} the form is at ${now}`); if (await p.getByRole('textbox', {name: 'Message'}).inputValue() !== 'Look at the cart' || await p.locator('main .chip').count() !== files) throw new Error(`after ${way} what was typed or added is gone`);
+      await goesTo(p, {computer: 'c1', apart: true, folder: undefined, ...(account && {account})}).catch(e => { throw new Error(`after ${way}: ${e.message}`) });
+    };
+    await fills(p); await toFolder(p, AT); await picks(p, 'agents'); await same('the choice');
+    await list(); await p.locator('#set').click(); await goes(p, 'settings', 'the gear'); await p.goBack(); if (phone) await p.goBack(); await same('Settings and back');
+    await p.evaluate(id => go(spotAt('f', 'c1', id)), shop); await calm(p); await p.goBack(); await same('the rules of a folder and back');
+    await p.evaluate(() => go('s/s1')); await p.locator('#log').waitFor(); await p.goBack(); await same('a session and back');
+    await show(notes)(p); await calm(p); await p.goBack(); await same('a folder beside it and back');
+    await list(); await p.locator('#set').click(); await goes(p, 'settings', 'the gear'); await list(); await p.locator('#new').click(); await same('Settings and New session', 1, '');
+    await picks(p, 'agents'); await p.reload(); await p.getByRole('textbox', {name: 'Message'}).waitFor(); await catches(p); await same('loading again', 0);
+    await list(); await p.locator('#new').click(); await same('the list and New session', 0, ''); await blurs(p);
+  }},
+  // The other way round: from the page of a computer to a folder. That stays too, and an empty form begins as always.
+  'new-bare-other-way': {at: 'new/c1', data: withBare(), act: async p => {
+    await fills(p); await toFolder(p, 'work / clients / webshop'); await p.evaluate(() => go('settings')); await calm(p); await p.goBack(); await calm(p); if (await inForm(p) !== 'work / clients / webshop') throw new Error('it is at ' + await inForm(p)); await goesTo(p, {computer: 'c1', folder: shop, apart: undefined});
+    await toFolder(p, 'No folder, on desktop'); await p.getByRole('textbox', {name: 'Message'}).fill(''); await p.getByRole('button', {name: /^Remove /}).click(); await p.evaluate(() => { go('settings'); $('new').click() }); await calm(p); if (await inForm(p) !== 'work') throw new Error('an empty form is at ' + await inForm(p));
+  }},
+  // An older step of the form still has a folder, and what is typed since is for "No folder". A look at the form of a folder in between changes nothing.
+  'new-bare-older-step': {both: true, at: 'new', data: withBare(), act: async p => {
+    const AT = 'No folder, on desktop', at = async what => { await calm(p); if (await inForm(p) !== AT) throw new Error(`${what} is at ${await inForm(p)}`) };
+    await p.getByRole('textbox', {name: 'Message'}).click(); await p.evaluate(() => { go('settings'); $('new').click() }); await calm(p); await fills(p); await toFolder(p, AT);
+    await p.goBack(); await calm(p); await p.goBack(); await at('the older step'); await goesTo(p, {computer: 'c1', apart: true, folder: undefined});
+    await p.evaluate(id => { go('settings'); anew(spotAt('new', 'c1', id)) }, shop); await calm(p); if (await inForm(p) !== 'work / clients / webshop') throw new Error('the form of a folder is at ' + await inForm(p));
+    await p.goBack(); await calm(p); await p.goBack(); await at('the way back from a folder'); await goesTo(p, {computer: 'c1', apart: true, folder: undefined});
+  }},
+  // Its computer was unlinked meanwhile: nothing goes until a person chooses.
+  'new-bare-way-lost': {both: true, at: 'new', data: withBare(laptop({in: '/home/me/workmate-sessions', accounts: ['b1']})), act: async p => {
+    await fills(p); await toFolder(p, 'No folder, on laptop'); await p.evaluate(() => { go('settings'); const s = structuredClone(state); s.computers.pop(); on.state(s); $('new').click() }); await calm(p);
+    await waitsFor(p, 'No folder', 'This computer is not linked any more.'); await toFolder(p, 'work'); await goesTo(p, {computer: 'c1', folder: root, apart: undefined});
+  }},
+  'new-bare-sandbox': {on: 'window', at: 'new/c1', data: apart([], 'sandbox'), act: async p => { await says(p, 'main', 'On this computer agents only work in the sandbox', 'That is the first choice in Settings.'); await press('Open Settings')(p); await apartIs(p, {says: ['Off. Agents only work in the sandbox on this computer.'], not: ['Which accounts']}); await p.goBack(); await calm(p) }},
+  'new-bare-older': {both: true, at: 'new/c2', data: withBare(laptop(undefined)), act: async p => { await fills(p); await waitsFor(p, 'No folder, on laptop', 'Update Workmate on laptop first.') }},
+  // Such a folder has a say about asking too, and the form names it.
+  'new-bare-around-rules': {both: true, at: 'new/c1', data: withBare(apart(['a1', 'a4'], 'ask'), homeAuto), act: p => says(p, 'main', 'It gets a new, empty folder on', 'The choice in Settings for how agents work there counts here too, and so do the rules of C:\\Users\\me, the folder around it, also where those let commands go on without a question.')},
+  // A linked folder lies around the place of these sessions, and refuses the accounts that were chosen.
+  'new-bare-around': {both: true, at: 'new/c1', data: withBare(homeShut), act: async p => { await fills(p); await waitsFor(p, 'No folder, on desktop', 'No account can do this now The accounts that were chosen for it may not work directly in C:\\Users\\me, and that folder lies around the place of these sessions.') }},
+  'new-bare-browser': {on: 'phone', at: 'new/c1', data: withBare(d => { d.me.mayApprove = false }), act: async p => { await fills(p); await waitsFor(p, 'No folder, on desktop', 'On a computer that runs agents, a session without a folder only goes from the Workmate window.') }},
+  // The switch goes on and off while the form is open, and the computer goes away and comes back: the form stays, with what was typed and added.
+  'new-bare-follows': {both: true, at: 'new/c1', data: withBare(apart([])), act: async p => {
+    const here = p.viewportSize().width > 700, OFF = here ? 'Switch it on once in Settings.' : 'on desktop itself', at = 'No folder, on desktop', turn = ids => p.evaluate(ids => { const s = structuredClone(state); s.computers[0].apart.accounts = ids; if (app) app.apart = ids; on.state(s) }, ids);
+    await fills(p); const text = p.getByRole('textbox', {name: 'Message'}); await text.focus(); await text.evaluate(e => e.setSelectionRange(4, 6)); await waitsFor(p, at, OFF); await text.focus(); await text.evaluate(e => e.setSelectionRange(4, 6)); await turn(['a1']);
+    if (await p.evaluate(() => [document.activeElement.tagName, document.activeElement.selectionStart, document.activeElement.selectionEnd].join()) !== 'TEXTAREA,4,6') throw new Error('the place in the text is lost');
+    await goesTo(p, {computer: 'c1', apart: true, text: 'Look at the cart'}); await blurs(p); await turn([]); await waitsFor(p, at, OFF); await turn(['a1']); await goesTo(p, {apart: true}); await text.focus(); await turn([]); await waitsFor(p, at, OFF); await turn(['a1']);
+    await leaves(p, 'c1'); await waitsFor(p, at, 'desktop is not reachable, last seen 10:20. A session can begin when it is back.'); await returns(p, 'c1'); await goesTo(p, {computer: 'c1', apart: true}); await blurs(p); await leaves(p, 'c1'); await waitsFor(p, at, 'desktop is not reachable');
+  }},
+  'new-bare-while-sending': {at: 'new/c1', data: withBare(), act: async p => {
+    await fills(p); await p.evaluate(() => { window.slow = true }); await begin(p).click(); await p.waitForFunction(() => window.arrives); await blurs(p);
+    await p.evaluate(() => { const real = window.fetch; window.fetch = async (url, o) => { const r = await real(url, o); return url !== '/app/status' ? r : new Response(JSON.stringify({...await r.json(), apart: []})) }; const s = structuredClone(state); s.computers[0].apart.accounts = []; app && (app.apart = []); on.state(s) });
+    await p.evaluate(() => { window.slow = false; arrives() }); await p.locator('#note', {hasText: 'This is not switched on yet.'}).waitFor(); if ((await outs(p)).length) throw new Error('it is sent'); await waitsFor(p, 'No folder, on desktop', 'This is not switched on yet');
+  }},
+  'new-bare-gone': {at: 'new/gone', data: withBare(), act: async p => { await fills(p); await waitsFor(p, 'No folder, on unlinked computer', 'This computer is not linked any more.'); await toFolder(p, 'No folder, on desktop'); await goesTo(p, {computer: 'c1', apart: true}) }},
+  // Nothing linked: the page says how to begin, and that it also goes without a folder. Once that is on, the form is there at once.
+  'new-bare-nothing-linked': {both: true, at: 'new', data: d => { apart([])(d); oneComputer(d); bareOnly(d) }, act: async p => { await says(p, 'main', 'There is no work folder yet.'); await press('Start without a folder')(p); await goes(p, 'new/c1', 'the button'); await says(p, 'main', 'This is not switched on yet'); await p.goBack(); await calm(p) }},
+  'new-bare-nothing-linked-on': {at: 'new', data: d => { apart(['a1'])(d); oneComputer(d); bareOnly(d) }, act: async p => { await fills(p); if (await inForm(p) !== 'No folder') throw new Error('it is not without a folder'); await goesTo(p, {computer: 'c1', apart: true}) }},
+  'new-bare-long': {both: true, at: 'new/c1', data: withBare(d => { d.state.computers[0].name = 'the-computer-in-the-study-under-the-stairs-with-the-large-screen' })},
   // The page of a new coordinator can choose a computer too.
   'lead-away-chosen': {both: true, at: leadOf(shop), data: twice, act: async p => {
     const why = AWAY.replace('session', 'coordinator'); await fills(p); await p.getByLabel('Computer', {exact: true}).selectOption('c2'); await blurs(p); await leaves(p, 'c2'); await waitsFor(p, 'laptop', why, {label: 'Computer'});
@@ -3018,6 +3172,54 @@ const states = {
   'new-model-not-listed': {at: addr('new', root), data: runs('off', 'It stopped by itself. Start its file by hand once to see why.')},
   'settings-far': {at: 'settings', on: 'window', data: d => { d.app.far = d.state.computers[0].far = true }, act: to('Use from sessions')},
   'settings-far-off': {at: 'settings', on: 'window', act: to('Use from sessions')},
+  // Where a folder stays that no session has any more.
+  'settings-left': {both: true, at: 'settings', data: withBare(d => { d.state.computers[0].left = ['a1b2c3d4', 'pictures'].map(x => bareAt(x)) }), act: async p => { await says(p, 'main', 'Folders without a session on desktop', bareAt('a1b2c3d4'), 'or you made it yourself'); await to('Folders without a session')(p) }},
+  'settings-left-many': {at: 'settings', data: withBare(oneComputer, d => { d.state.computers[0].left = [...Array(63)].map((_, i) => 'C:\\Users\\somebody-with-a-very-long-name-for-a-home-folder\\workmate-sessions\\' + String(i).padStart(8, 'a')) }), act: async p => { await says(p, 'main', 'And 13 more.'); await to('And 13 more.')(p) }},
+  'settings-left-away': {at: 'settings', data: withBare(d => { d.state.computers[1].left = [bareAt('a1b2c3d4', 'c2')] }), act: async p => { await says(p, 'main', 'Folders without a session on laptop', 'This is as it was at 10:20.'); await to('Folders without a session')(p) }},
+  // A session without a folder: where it works, and why it cannot go on.
+  'session-bare': {both: true, at: 's/n3cccccc', data: withBare(), act: async p => { await says(p, '#head', 'no folder', '● desktop'); if (!await p.locator('#head dl').isVisible()) await p.locator('#head summary', {hasText: 'No folder'}).click(); await says(p, '#head', bareAt('n3cccccc'), 'which Workmate made for it') }},
+  'session-bare-one': {at: 's/n3cccccc', data: withBare(oneComputer), act: async p => { await says(p, '#head', 'computer', 'no folder'); if (/desktop/.test(await p.locator('body').innerText())) throw new Error('the name of the only computer shows') }},
+  'session-bare-ask': {both: true, at: 's/n1aaaaaa', data: withBare(homeLinked), talk: asks({kinds: ['run npm test']}), act: async p => { await p.getByRole('button', {name: 'Approve for this session'}).waitFor(); if (await p.getByText(/always/i).count()) throw new Error('it offers always') }},
+  'session-bare-not-on': {both: true, at: 's/n3cccccc', data: withBare(apart([])), act: async p => { await says(p, '#head', 'This is not switched on yet'); await modelNow(p, 'Opus 5.6'); if (await p.getByRole('button', {name: 'Open Settings'}).count() !== +(p.viewportSize().width > 700)) throw new Error('the button to Settings') }},
+  'session-bare-account': {at: 's/n3cccccc', data: withBare(apart(['a4'])), act: p => says(p, '#head', 'Its account may not do this any more. Choose another model below')},
+  'session-bare-lost': {both: true, at: 's/n3cccccc', data: withBare(d => { d.state.computers[0].missing = [bareAt('n3cccccc')] }), act: p => says(p, '#head', 'Its folder is not found.', 'is not there any more, so this session cannot go on.')},
+  'session-bare-away': {at: 's/n1aaaaaa', data: withBare(gone(NOW - 100 * MIN)), act: p => says(p, '#head', 'desktop is not reachable. You see how it was at 10:20. Work that was busy there may go on.')},
+  'session-bare-delete': {both: true, at: 's/n3cccccc', data: withBare(), act: async p => { await p.getByRole('button', {name: 'Diagnostics, archive or delete'}).click(); await p.getByRole('dialog').getByRole('button', {name: 'Archive'}).waitFor(); if (await p.evaluate(() => !APP) && !/If its folder is empty, that goes too\. With something in it, it stays: C:/.test(await p.getByRole('dialog').innerText())) throw new Error('it does not say what stays') }},
+  'archived-bare': {at: 'archived', data: withBare(d => { d.state.sessions.find(s => s.id === 'n3cccccc').archived = true }), act: async p => { const one = putRows(p).filter({hasText: 'Look why it starts slowly'}); await one.getByText('no folder · desktop').waitFor(); await one.getByRole('button', {name: 'Take back'}).waitFor(); if (await one.getByText('not linked').count()) throw new Error('it says that its folder is not linked') }},
+  // Without a folder: off until a person ticks accounts. The ones that may work in each linked folder are ticked beforehand.
+  'settings-apart-off': {at: 'settings', on: 'window', both: true, data: apart([]), act: p => apartIs(p, {says: ['Off. A session always starts in a folder.'], not: ['Which accounts', 'Change']})},
+  'settings-apart-choosing': {at: 'settings', on: 'window', both: true, data: d => { apart([])(d); d.app.folders[2].who.a2 = rule('no', 'no', 'no', 'no', 'no') }, act: async p => {
+    await apartKey(p, OPENS).click(); await apartIs(p, {ticked: ['personal', 'ChatGPT', 'own server'], says: [WORDS, FIRST, AROUND, 'may not work in notes']});
+    await apartRow(p).locator('.opt', {hasText: 'ChatGPT'}).click(); await drawn(p); await p.evaluate(() => again()); await apartIs(p, {ticked: ['personal', 'own server']});
+    if (JSON.stringify(await posts(p, '/app/apart', () => apartKey(p, 'Switch on').click(), true)) !== '{"accounts":["a1","a4"]}') throw new Error('it sends other accounts'); await p.locator('#note').evaluate(e => { e.hidden = true }); await apartIs(p, {ticked: ['personal', 'own server']});
+  }},
+  'settings-apart-nobody': {at: 'settings', on: 'window', data: apart([]), act: async p => {
+    await apartKey(p, OPENS).click(); for (const b of await apartRow(p).locator('.opt').all()) await b.click(); await apartIs(p, {ticked: [], says: ['Choose at least one account.']}); if (await apartKey(p, 'Switch on').isEnabled()) throw new Error('it goes on for nobody');
+  }},
+  'settings-apart-cancel': {at: 'settings', on: 'window', data: apart([]), act: async p => { await apartKey(p, OPENS).click(); await apartKey(p, 'Cancel').click(); await apartIs(p, {not: ['Which accounts']}); if (await p.evaluate(() => document.activeElement.dataset.k) !== 'apart') throw new Error('the focus is lost') }},
+  'settings-apart-on': {at: 'settings', on: 'window', both: true, data: apart(['a1', 'a4']), act: p => apartIs(p, {on: true, says: ['On, for personal and own server.', 'No folder'], not: ['Which accounts']})},
+  'settings-apart-change': {at: 'settings', on: 'window', data: apart(['a1', 'a4']), act: async p => { await apartRow(p).getByRole('button', {name: 'Change which'}).click(); await apartIs(p, {on: true, ticked: ['personal', 'own server'], says: ['Save']}) }},
+  // What is at work stops: a person hears that first.
+  'settings-apart-stops': {at: 'settings', on: 'window', data: d => { apart(['a1', 'a4'])(d); d.state.sessions.push(...bareWork()) }, act: async p => {
+    const said = []; p.on('dialog', d => { said.push(d.message()); return d.dismiss() }); await apartKey(p, OPENS).click(); await p.waitForTimeout(100);
+    if (!/^Switch off sessions without a folder\?\n\nThis stops 2 running sessions\./.test(said.join())) throw new Error('it asks: ' + said); await apartIs(p, {on: true});
+  }},
+  'settings-apart-sandbox': {at: 'settings', on: 'window', data: apart([], 'sandbox'), act: async p => { await apartIs(p, {says: ['Off. Agents only work in the sandbox on this computer.']}); if (await apartKey(p, OPENS).isEnabled()) throw new Error('it can go on') }},
+  'settings-apart-ask': {at: 'settings', on: 'window', data: apart([], 'ask'), act: async p => { await apartKey(p, OPENS).click(); await apartIs(p, {says: [WORDS, 'Agents here ask first, ' + ASKED, AROUND], not: [FIRST]}) }},
+  'settings-apart-not-chosen': {at: 'settings', on: 'window', data: apart([], 'auto', false), act: async p => { await apartKey(p, OPENS).click(); await apartIs(p, {says: ['Agents here ask first until you choose on top of this page how they work, ' + ASKED], not: [FIRST]}) }},
+  // A linked folder around these sessions, such as the home folder, says something else than the choice for the computer. The app tells for whom.
+  'settings-apart-around': {at: 'settings', on: 'window', both: true, data: d => { apart([], 'ask')(d); homeAuto(d) }, act: async p => {
+    const tick = name => apartRow(p).locator('.opt', {hasText: name}).click(), ASK = 'Agents here ask first';
+    await apartKey(p, OPENS).click(); await apartIs(p, {says: ['Agents here go on by themselves for personal, so nobody looks first. For the others they ask first, ' + ASKED], not: [ASK, FIRST]});
+    await tick('personal'); await apartIs(p, {ticked: ['agents', 'ChatGPT', 'own server'], says: [ASK + ', ' + ASKED], not: ['go on by themselves']});
+    for (const x of ['agents', 'ChatGPT', 'own server']) await tick(x); await tick('personal'); await apartIs(p, {ticked: ['personal'], says: [FIRST], not: ['ask first']});
+    await tick('agents'); await apartIs(p, {ticked: ['personal', 'agents'], says: ['go on by themselves for personal, so nobody looks first. For agents they ask first, ' + ASKED], not: [ASK, FIRST]});
+  }},
+  'settings-apart-around-asks': {at: 'settings', on: 'window', data: d => { apart([])(d); homeAsks(d) }, act: async p => { await apartKey(p, OPENS).click(); await apartIs(p, {ticked: ['personal', 'agents', 'own server'], says: ['go on by themselves for personal and own server, so nobody looks first. For agents they ask first, ' + ASKED], not: [FIRST]}) }},
+  'settings-apart-one': {at: 'settings', on: 'window', data: d => { d.app.accounts = d.app.accounts.slice(0, 1); apart([])(d) }, act: async p => { await apartKey(p, OPENS).click(); await apartIs(p, {ticked: ['personal']}) }},
+  'settings-apart-ten': {at: 'settings', on: 'window', data: d => { d.app.accounts.push(...['the account of the bakery with a name that is really too long', 'Seat 3', 'Seat 4', 'Seat 5', 'Seat 6', 'Seat 7'].map((name, i) => ({...d.app.accounts[0], id: 'b' + i, name, ...(i === 3 && {signedIn: false})}))); apart([])(d) }, act: async p => { await apartKey(p, OPENS).click(); await apartIs(p, {says: ['not signed in']}) }},
+  'settings-apart-ten-on': {at: 'settings', on: 'window', data: d => { d.app.accounts.push(...['the account of the bakery with a name that is really too long', 'Seat 3', 'Seat 4', 'Seat 5', 'Seat 6', 'Seat 7'].map((name, i) => ({...d.app.accounts[0], id: 'b' + i, name}))); apart(d.app.accounts.map(a => a.id))(d) }, act: p => apartIs(p, {on: true})},
+  'settings-apart-older': {at: 'settings', on: 'window', data: apart(undefined), act: async p => { await to('Use from sessions')(p); if (await apartRow(p).count()) throw new Error('an app that does not know it has the switch') }},
   'settings-files': {at: 'settings', data: d => { d.state.files = [{id: 'f1', folder: 'webshop', name: 'a-report-with-a-name-that-is-really-long-and-goes-on.pdf', size: 2400000, at: NOW - 5 * MIN, by: 'desktop'}, {id: 'f2', folder: 'notes', name: 'plan.md', size: 900, at: NOW - 90 * MIN, by: 'phone', own: true}] }, act: to('Shared files')},
   'shared-page': {at: 's/s2', data: pages, talk: sharing},
   'shared-page-deleted': {at: 's/s2', talk: sharing},

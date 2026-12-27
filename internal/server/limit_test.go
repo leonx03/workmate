@@ -162,6 +162,66 @@ func (p *tide) links() {
 
 const twoHours = 2*time.Hour + limitGrace
 
+// Without a linked folder a turn goes on too, but only with an account that a person chose
+// for that, also with a linked folder around it where another one may work.
+func TestALimitWithoutAFolder(t *testing.T) {
+	for name, x := range map[string]struct {
+		around bool // the home folder is linked, with a yes for both
+		chosen []string
+		later  []string // who may once its time has come
+		at     string   // it goes on at once with this one
+		then   string   // or later
+	}{
+		"nothing around it":                    {chosen: []string{"c", "d"}, then: "c"}, // nobody knows whether another one would ask
+		"nothing around it, and one is chosen": {chosen: []string{"c"}, then: "c"},
+		"a folder around it":                   {around: true, chosen: []string{"c", "d"}, at: "d"},
+		"a folder around it, and one chosen":   {around: true, chosen: []string{"c"}, then: "c"},
+		"it was taken out meanwhile":           {around: true, chosen: []string{"c"}, later: []string{"o"}},
+		"it was switched off meanwhile":        {chosen: []string{"c"}, later: []string{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newTide(t)
+			home := "/home/me"
+			set := func(ids []string) {
+				p.s.mu.Lock()
+				defer p.s.mu.Unlock()
+				p.l.hello.Apart = &wire.Apart{In: home + "/workmate-sessions", Accounts: ids}
+			}
+			set(x.chosen)
+			if x.around {
+				p.s.mu.Lock()
+				p.l.hello.Rights = append(p.l.hello.Rights, wire.Folder{Path: home, Direct: true, Who: map[string]wire.Rule{"c": rights.Default, "d": rights.Default}})
+				p.s.mu.Unlock()
+			}
+			id, _, err := p.s.store.Create(wire.Session{Title: "T", Computer: p.pc, Place: wire.Direct, Apart: true, Folder: home + "/workmate-sessions/abcdefgh", Account: "c", Model: "m", Auto: true}, "the work", "me")
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.takes(id)
+			p.happen(id, wire.Event{Kind: wire.Agent, ID: "talk", Account: "c"}, wire.Event{Kind: wire.Text, Text: "half of it"})
+			p.limit(id)
+			if y := p.session(id); x.at != "" && (y.Limit != nil || y.Account != x.at) || x.at == "" && (y.Limit == nil || y.Account != "c") {
+				t.Fatalf("at once: %+v", y)
+			}
+			if x.at != "" {
+				return
+			}
+			if x.later != nil {
+				set(x.later)
+			}
+			p.later(twoHours + time.Minute)
+			switch y := p.session(id); {
+			case y.Account != "c":
+				t.Errorf("it went to %s", y.Account)
+			case x.then != "" && y.Limit != nil:
+				t.Errorf("it does not go on: %+v", y.Limit)
+			case x.then == "" && (y.Limit == nil || y.Limit.Why != wire.LimitBarred):
+				t.Errorf("nobody may, and it says %+v", y.Limit)
+			}
+		})
+	}
+}
+
 func TestALimitMovesOrWaits(t *testing.T) {
 	for name, x := range map[string]struct {
 		fixed bool
@@ -793,7 +853,7 @@ func TestALimitOverARestart(t *testing.T) {
 		p.used("c", "five_hour", 1, 5*time.Hour)
 		p.used("d", "five_hour", 90, 5*time.Hour)
 		p.got()
-		acc, _, err := p.s.account(p.l, "/w", wire.Direct, auto+wire.Claude, "m", "")
+		acc, _, err := p.s.account(p.l, "/w", wire.Direct, auto+wire.Claude, "m", "", false)
 		if err != nil || (acc.ID == "c") != well {
 			t.Errorf("well %v: it chooses %+v %v", well, acc, err)
 		}

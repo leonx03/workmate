@@ -89,4 +89,23 @@ func TestClosed(t *testing.T) {
 		out, asked := try("find: " + p)
 		t.Logf("find %s: asked %v: %q", p, asked, out)
 	}
+
+	// Of two folders a session without a linked folder only hears the files right in
+	// them, by a pattern, because its own are deeper: see toldClosed in the app. The app
+	// allows all here, so what is refused is refused by Claude Code itself.
+	h.Close()
+	own := filepath.Join(folder, "App Data (1), x")
+	right, deep := filepath.Join(own, "config.json"), filepath.Join(own, "skills", "s", "greet", "SKILL.md")
+	os.MkdirAll(filepath.Dir(deep), 0o700)
+	os.WriteFile(right, []byte("SECRET right\n"), 0o600)
+	os.WriteFile(deep, []byte("SECRET deep\n"), 0o600)
+	h = &agent.Host{Emit: h.Emit, Decide: func(string, agent.Action) string { return wire.Yes }}
+	defer h.Close()
+	job.Hidden = []string{filepath.Join(own, "*.*")}
+	if out, _ := try("read: " + right); strings.Contains(out, "SECRET") {
+		t.Errorf("a file right in the folder: %q", out)
+	}
+	if out, asked := try("read: " + deep); asked || !strings.Contains(out, "SECRET deep") {
+		t.Errorf("a file deeper: asked %v, %q", asked, out)
+	}
 }

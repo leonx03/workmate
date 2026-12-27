@@ -83,20 +83,30 @@ func (a *App) ownOutput(w work, id, path string) bool {
 	if !conversation.MatchString(id) {
 		return false
 	}
-	for _, x := range a.Config().Accounts {
-		if x.ID != w.Account || x.Kind == wire.OpenAI {
-			continue
-		}
-		dir := x.Dir
-		if home, err := os.UserHomeDir(); dir == "" && err == nil {
-			dir = filepath.Join(home, ".claude")
-		}
+	if dir := a.claudeDir(w.Account); dir != "" {
 		if part := below(dir, path); len(part) == 5 && part[0] == "projects" && part[2] == id && part[3] == "tool-results" {
 			return true
 		}
 	}
 	part := below(os.TempDir(), path)
 	return len(part) == 5 && claudeTemp.MatchString(part[0]) && part[2] == id && part[3] == "tasks"
+}
+
+// claudeDir is where Claude Code keeps what is of an account, or nothing if that works
+// with another program.
+func (a *App) claudeDir(account string) string {
+	for _, x := range a.Config().Accounts {
+		if x.ID != account || x.Kind == wire.OpenAI {
+			continue
+		}
+		if x.Dir != "" {
+			return x.Dir
+		}
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, ".claude")
+		}
+	}
+	return ""
 }
 
 // claudeTemp is where Claude Code keeps temporary files, on Unix one for each user.

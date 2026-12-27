@@ -50,7 +50,7 @@ func (a *App) isLoose(ctx context.Context, c wire.Command) bool {
 
 // notLoose says which paths a session may not have from a folder, or put there.
 func (a *App) notLoose(w work) func(path string) bool {
-	list := a.Config().Folders
+	list := a.rules(w)
 	here, rules := rights.Around(list, w.Folder), rulerOf(list)
 	closed := append(a.closedFrom(w.Folder), a.hidden(list, w.Folder, w.Account, w.Real)...)
 	return func(p string) bool {
@@ -122,7 +122,7 @@ func (a *App) putBack(session string, w work, reason string) (string, bool) {
 		return "This session has a repository. Commit your work there; it comes out by itself.", false
 	}
 	mayWrite := func() bool {
-		list := a.Config().Folders
+		list := a.rules(w)
 		return may(list, w) == nil && rights.Least(rights.Of(rights.Around(list, w.Folder), w.Account).Write, wire.Yes) != wire.No
 	}
 	if !mayWrite() {

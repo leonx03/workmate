@@ -61,10 +61,12 @@ type work struct {
 	Hosts  []string          `json:"hosts,omitempty"`  // that a person let its sandbox reach
 	Places []string          `json:"places,omitempty"` // here, that a person let it read with use_computer; also of a session on another computer
 	Kept   []agent.Kept      `json:"kept,omitempty"`   // what it asked when it was stopped for an update
+	Apart  bool              `json:"apart,omitempty"`  // it has no linked folder; Folder is one of its own
 	Lands  []toLand          `json:"lands,omitempty"`  // pull requests that it wants merged once their checks are green; never changed, only replaced
 
 	list  []wire.Folder // of who comes from another computer: the folders here, with its rights in them
 	waits bool          // for one that asks before each thing it does here
+	now   []wire.Folder // for one without a linked folder: the rules of one judgement; see judging
 }
 
 // guest reports whether this is not a session of this computer, but one on another
@@ -77,12 +79,27 @@ func (w work) outside() work {
 	return w
 }
 
-// rules gives the linked folders with the rights that count for a session.
+// rules gives the linked folders with the rights that count for a session. One
+// without a linked folder has its own one among them; see withOwn.
 func (a *App) rules(w work) []wire.Folder {
 	if w.guest() {
 		return w.list
 	}
-	return a.Config().Folders
+	if w.now != nil {
+		return w.now
+	}
+	return a.withOwn(a.Config().Folders, w)
+}
+
+// judging gives a session for one judgement about it, with one list of rules for all of
+// that. For a session without a linked folder each list is a new one. It is not for what
+// waits for a person: after that other rules can count.
+func (a *App) judging(session string) work {
+	w := a.works.get(session)
+	if w.Apart {
+		w.now = a.rules(w)
+	}
+	return w
 }
 
 // works keeps the work of all sessions, also on disk.
@@ -292,6 +309,7 @@ type halting struct {
 	session string
 	message string
 	folder  string // where it will work; a new session has nothing else yet
+	apart   bool   // that is no linked folder
 	cancel  context.CancelFunc
 }
 
@@ -306,7 +324,7 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 // there, woke hears once whether it is, and the session shows nothing of it.
 func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, woke func(error)) {
 	ctx, cancel := context.WithCancel(life)
-	mine := &halting{c.Session, job.Message, c.Folder, cancel}
+	mine := &halting{c.Session, job.Message, c.Folder, c.Apart, cancel}
 	a.works.mu.Lock()
 	a.works.halts = append(a.works.halts, mine)
 	a.works.mu.Unlock()
@@ -342,16 +360,22 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 		}
 		// The rights follow from these two, so a session keeps them, whatever
 		// the server says.
-		if w := a.works.get(c.Session); w.Folder != "" && (w.Folder != c.Folder || w.Place != c.Place) {
+		if w := a.works.get(c.Session); w.Folder != "" && (w.Folder != c.Folder || w.Place != c.Place || w.Apart != c.Apart) {
 			refuse("a session cannot move to another folder or place")
 			return
+		}
+		if c.Apart {
+			if err := a.ownFolder(c); err != nil {
+				refuse(err.Error())
+				return
+			}
 		}
 		real := a.realModel(ctx, job.Account, c.Model)
 		turn := func(w *work) {
 			if w.Account != c.Account || w.Real != real {
 				w.Out, w.Wide = "", ""
 			}
-			w.Folder, w.Account, w.Place, w.Model, w.Real, w.Role = c.Folder, c.Account, c.Place, c.Model, real, c.Role
+			w.Folder, w.Account, w.Place, w.Model, w.Real, w.Role, w.Apart = c.Folder, c.Account, c.Place, c.Model, real, c.Role, c.Apart
 		}
 		a.held.changes(c.Session, job.Message, turn)
 		then := func() work { // the session as it is in the turn of this message
@@ -383,7 +407,7 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 		}
 		letIn := a.letIn
 		if woke != nil { // a person is not asked for this
-			letIn = func(_ context.Context, _ string, w work) error { return may(a.Config().Folders, w) }
+			letIn = func(_ context.Context, _ string, w work) error { return may(a.rules(w), w) }
 		}
 		if err := letIn(ctx, c.Session, then()); err != nil && life.Err() != nil {
 			halted()
@@ -436,9 +460,9 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 		if err != nil {
 			// What went wrong is told below.
 		} else if !job.Boxed {
-			job.Hidden = append(a.hidden(a.Config().Folders, c.Folder, c.Account, real), a.closedIn(c.Folder)...)
+			job.Hidden = a.toldClosed(then())
 			job.Linked = c.Folder
-			job.Local = stays(a.Config().Folders, a.works.get(c.Session))
+			job.Local = a.staysHere(a.works.get(c.Session))
 			job.Folder, err = a.place(ctx, c)
 			for _, h := range job.Hidden { // its own copy holds them too, if they are part of the same repository
 				if rel, e := filepath.Rel(c.Folder, h); e == nil && job.Folder != c.Folder {
@@ -475,7 +499,10 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 		}
 		if err == nil {
 			if err = ctx.Err(); err == nil {
-				err = may(a.Config().Folders, then())
+				err = may(a.rules(then()), then())
+			}
+			if err == nil && c.Apart { // it can have waited long since that was looked at
+				err = a.ownThere(c.Folder)
 			}
 		}
 		if b != nil {
@@ -591,7 +618,7 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 		if w.Folder == "" && w.Dir != "" { // from before the folder was kept
 			w.Folder = filepath.Dir(filepath.Dir(w.Dir))
 		}
-		folder, linked := w.Folder, rights.Around(a.Config().Folders, w.Folder) != nil
+		folder, linked := w.Folder, !w.Apart && rights.Around(a.Config().Folders, w.Folder) != nil
 		// The image can be gone by now. Making it takes longer than all below may.
 		if boxed := w.Place == wire.Sandbox; linked && (w.Box != "" || boxed && len(w.Copies) > 0) || !linked && boxed && len(w.Added) > 0 {
 			if err := a.haveImage(ctx); err != nil {
@@ -631,6 +658,8 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 		} else if err := a.dropAdded(short, c.Session, w); err != nil {
 			log.Printf("files that were added to a deleted session stay: %v", err)
 			later = true
+		} else if w.Apart {
+			a.dropOwn(c.Session, w)
 		}
 		if ctx.Err() != nil {
 			return // the server asks again
@@ -646,6 +675,9 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 			return
 		}
 		a.works.drop(c.Session)
+		if w.Apart {
+			go a.tellMissing(context.Background(), false) // its folder can stay, and then the person hears where that is
+		}
 		a.record(c.Session, wire.Event{Kind: wire.Got, ID: wire.Forget + ":" + c.ID, At: time.Now().UnixMilli()})
 	})
 }
@@ -653,6 +685,9 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 // place returns the folder in which a session works: its own copy, or the
 // linked folder itself if that has no git.
 func (a *App) place(ctx context.Context, c wire.Command) (string, error) {
+	if c.Apart { // whatever git there is around it
+		return c.Folder, a.ownThere(c.Folder) // files that people added come in it next
+	}
 	if a.withRepos(ctx, c) {
 		return a.placeRepos(ctx, c)
 	}
@@ -842,7 +877,8 @@ func (a *App) lookAtPRs(ctx context.Context) {
 // refsOf are the questions to GitHub about a session, without those about work
 // that stays on this computer. What the list still showed of that goes.
 func (a *App) refsOf(id string) []github.Ref {
-	x, list := a.works.get(id), a.Config().Folders
+	x := a.works.get(id)
+	list := a.rules(x)
 	if !stays(list, x) {
 		return x.refs()
 	}

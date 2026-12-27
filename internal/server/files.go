@@ -245,7 +245,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, c caller) {
 	s.mu.Lock()
 	list := l.hello.Rights
 	s.mu.Unlock()
-	if rights.Around(list, path) == nil {
+	if rights.Around(list, path) == nil || s.ofApart(l, path) {
 		http.Error(w, "this folder is not linked", http.StatusBadRequest)
 		return
 	}
@@ -281,12 +281,13 @@ func (s *Server) atWorkOn(id string, c caller) (sum wire.Session, l *link, err e
 // reach says whose shared files a session may use: those of its own folder and
 // of what is in it. The rights of the nearest linked folder count, so its
 // model must be allowed to work there without a question, or have had its yes. The names are those for the files.
+// A session without a linked folder has none, also with a linked folder around its own one.
 func (s *Server) reach(sum wire.Session, l *link) (here string, may func(name string) bool) {
 	s.mu.Lock()
 	list, accounts := l.hello.Rights, l.hello.Accounts
 	s.mu.Unlock()
 	own := rights.Around(list, sum.Folder)
-	if own == nil {
+	if own == nil || sum.Apart {
 		return "", func(string) bool { return false }
 	}
 	here = rights.Name(list, sum.Folder)

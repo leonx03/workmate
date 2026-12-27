@@ -40,6 +40,9 @@ func (a *App) workable(path string) error {
 	if real != path {
 		return errors.New("this folder is a link to another one; start in that one")
 	}
+	if err := a.ofAnother(path, f.Path); err != nil {
+		return err
+	}
 	for _, g := range rulerOf(list).around(path) {
 		at := *g
 		if at.Path = f.Path; g != f && rights.Wider([]wire.Folder{at}, []wire.Folder{*f}) {
