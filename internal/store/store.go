@@ -51,6 +51,7 @@ type session struct {
 	seen    map[string]int64 // highest N per Src
 	gone    bool             // deleted
 	halts   map[string]bool  // messages that a person stopped before their turn
+	stops   map[int64]bool   // by place: messages of which a person stopped the turn, true if nothing was done yet
 	ended   int64            // place of the last end of a turn
 	said    []string         // the names of the last messages
 	asked   int64            // place of the last message

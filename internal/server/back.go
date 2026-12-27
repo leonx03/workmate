@@ -146,14 +146,19 @@ func (s *Server) backRead(me wire.Session, from int64, skip int) (wire.Led, erro
 // back goes through a conversation from its first step: messages, answers, reports,
 // and which tools were used. Not what those gave back, not what a subagent did, and
 // no summary, which only repeats what stands here already. The uses of look_back stay
-// out too, or a search would find the searches before it.
+// out too, or a search would find the searches before it. What was stored after me was
+// read is left out: whether that still comes by itself is not known here.
 func (s *Server) back(me wire.Session, each func(told)) error {
 	waits := map[int64]bool{}
 	for _, ev := range s.store.Pending(me.ID) {
 		waits[ev.Seq] = store.ForAgent(ev.Kind)
 	}
+	stops := s.store.Stops(me.ID)
 	asks, own := map[string]wire.Event{}, false // own: the model was an own one at that step
 	return s.store.Walk(me.ID, func(ev wire.Event) {
+		if ev.Seq > me.Last {
+			return
+		}
 		t := told{seq: ev.Seq, at: ev.At}
 		switch ev.Kind {
 		case wire.User:
@@ -199,11 +204,26 @@ func (s *Server) back(me wire.Session, each func(told)) error {
 		default:
 			return
 		}
-		if waits[ev.Seq] {
+		if halt := stopNote(stops, ev.Seq); halt != "" {
+			t.who += halt
+		} else if waits[ev.Seq] {
 			t.who += " (if you did not get this yet, it still comes to you by itself, so do nothing with it now)"
 		}
 		each(t)
 	})
+}
+
+// stopNote says of a message that a person stopped the work on it, so that it does not
+// read as an order that is still open.
+func stopNote(stops map[int64]bool, seq int64) string {
+	before, is := stops[seq]
+	switch {
+	case !is:
+		return ""
+	case before:
+		return " (the user stopped this before you began with it, so it is no order any more)"
+	}
+	return " (the user stopped your turn on this)"
 }
 
 // backMessage says who wrote a message, and what. Only what comes from no session, and

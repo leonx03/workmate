@@ -75,9 +75,13 @@ func (s *session) follow(ev wire.Event) {
 
 // end comes before the count of the turns goes down.
 func (s *session) end(ev wire.Event) {
+	if s.now != nil && s.now.halt {
+		s.stopped(s.now)
+	}
 	if s.sum.Parked { // a person ended it, or something went wrong with it
 		s.sum.Parked = false
 		if ev.Kind == wire.Done {
+			s.stopped(s.cut)
 			s.cut = nil
 		}
 		return
@@ -99,6 +103,35 @@ func (s *session) end(ev wire.Event) {
 	} else {
 		s.now = nil
 	}
+}
+
+func (s *session) stopped(b *begun) {
+	if b == nil {
+		return
+	}
+	if s.stops == nil {
+		s.stops = map[int64]bool{}
+	}
+	s.stops[b.seq] = !b.said
+}
+
+// Stops says which messages a person stopped, by their number: true if the agent did
+// nothing with it yet, also when its computer still has to hear of that.
+func (s *Store) Stops(id string) map[int64]bool {
+	out := map[int64]bool{}
+	ses, err := s.get(id)
+	if err != nil {
+		return out
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	maps.Copy(out, ses.stops)
+	for _, p := range ses.pending {
+		if ses.halts[CommandID(p)] {
+			out[p.Seq] = true
+		}
+	}
+	return out
 }
 
 // park keeps a turn that Workmate itself stopped between two steps. A turn that

@@ -356,6 +356,59 @@ func TestLookingBackAtWhatWaits(t *testing.T) {
 	}
 }
 
+// Whether a message that came while it looks back still waits, is not known any more. So
+// it is not told, and never as one that the agent has to do something with.
+func TestLookingBackLeavesOutWhatCameMeanwhile(t *testing.T) {
+	p := newPast(t, false)
+	p.back(wire.Lead{From: 1})
+	me, _ := p.srv.store.Session(p.id)
+	msg := user("merge number 12")
+	msg.ID = "late"
+	p.add(msg, wire.Event{Kind: wire.Got, ID: store.CommandID(msg), OK: true})
+	for _, q := range []wire.Lead{{From: 1}, {Find: "merge"}} {
+		q.Do = "back"
+		got, err := p.srv.led(me, p.srv.linkOf("pc"), q)
+		if err != nil || strings.Contains(got.Text, "number 12") {
+			t.Errorf("%+v: %v %s", q, err, got.Text)
+		}
+	}
+	if got := p.back(wire.Lead{Find: "merge"}); !strings.Contains(got, "the user: merge number 12") {
+		t.Error(got)
+	}
+}
+
+// A message that the user stopped is no order any more, and one that the agent finished
+// stays what it was.
+func TestLookingBackAtWhatWasStopped(t *testing.T) {
+	const before = "the user (the user stopped this before you began with it, so it is no order any more): "
+	for what, x := range map[string]struct {
+		after []wire.Event
+		says  string
+	}{
+		"while it waits":             {[]wire.Event{{Kind: wire.Halt, By: "phone"}}, before},
+		"no computer ever got it":    {[]wire.Event{{Kind: wire.Halt, By: "phone"}, {Kind: wire.Got, ID: "user:m"}, {Kind: wire.Done}}, before},
+		"it began, and did nothing":  {[]wire.Event{{Kind: wire.Got, ID: "user:m", OK: true}, {Kind: wire.Halt, By: "phone"}, {Kind: wire.Done}}, before},
+		"halfway":                    {[]wire.Event{{Kind: wire.Got, ID: "user:m", OK: true}, said("I begin"), {Kind: wire.Halt, By: "phone"}, {Kind: wire.Done}}, "the user (the user stopped your turn on this): "},
+		"nobody stopped it":          {[]wire.Event{{Kind: wire.Got, ID: "user:m", OK: true}, {Kind: wire.Done}}, "the user: "},
+		"stopped during the update":  {[]wire.Event{{Kind: wire.Got, ID: "user:m", OK: true}, {Kind: wire.Stopped, Cut: wire.CutUpdate}, {Kind: wire.Halt, By: "phone"}, {Kind: wire.Done}}, before},
+		"the one after it, not this": {[]wire.Event{{Kind: wire.Got, ID: "user:m", OK: true}, {Kind: wire.Done}, {Kind: wire.User, ID: "n", Text: "later", By: "phone", Account: "c"}, {Kind: wire.Halt, By: "phone"}}, "the user: "},
+	} {
+		p := newPast(t, false)
+		p.back(wire.Lead{From: 1})
+		p.waits = true
+		p.add(wire.Event{Kind: wire.Done})
+		msg := user("merge number 12")
+		msg.ID = "m"
+		p.add(append([]wire.Event{msg}, x.after...)...)
+		for _, when := range []string{"now", "after the server started again"} {
+			if got := p.back(wire.Lead{Find: "merge"}); !strings.Contains(got, ", "+x.says+"merge number 12") {
+				t.Errorf("%s, %s:\n%s", what, when, got)
+			}
+			p.open()
+		}
+	}
+}
+
 func TestLookingBackSaysWho(t *testing.T) {
 	p := newPast(t, false)
 	home := p.session(wire.Session{Title: "SECRET", Account: "o", Own: true}, "x")
