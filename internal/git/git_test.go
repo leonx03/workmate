@@ -141,6 +141,46 @@ func TestWorked(t *testing.T) {
 	}
 }
 
+// A merge that made a commit is work on that branch. Bringing a branch up to date is
+// not, and neither is what a merge brings in work on the branch that it came from.
+func TestAMergeIsWork(t *testing.T) {
+	ctx, r := t.Context(), repo(t)
+	commit := func(dir, name string) {
+		write(t, filepath.Join(dir, name), name)
+		in(t, dir, "add", ".")
+		in(t, dir, "commit", "-q", "-m", name)
+	}
+	in(t, r, "branch", "behind")
+	in(t, r, "checkout", "-q", "-b", "theirs")
+	commit(r, "theirs")
+	in(t, r, "branch", "pulled")
+	in(t, r, "branch", "merged")
+	in(t, r, "checkout", "-q", "main")
+	commit(r, "newer")
+	dir := filepath.Join(r, Dir, "x")
+	if _, err := Worktree(ctx, r, dir, "workmate/x"); err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range []struct {
+		branch string
+		do     []string
+		want   []string
+	}{
+		{"behind", []string{"merge", "-q", "main"}, []string{}},
+		{"behind", []string{"pull", "-q", "--no-rebase", ".", "main"}, []string{}},
+		{"merged", []string{"merge", "-q", "--no-edit", "main"}, []string{"merged"}},
+		{"pulled", []string{"pull", "-q", "--no-rebase", "--no-edit", ".", "main"}, []string{"merged", "pulled"}},
+	} {
+		in(t, dir, "checkout", "-q", x.branch)
+		in(t, dir, x.do...)
+		got, err := Worked(ctx, dir)
+		slices.Sort(got)
+		if err != nil || !slices.Equal(got, x.want) {
+			t.Errorf("%s, after %q: %q %v, want %q", x.branch, x.do, got, err, x.want)
+		}
+	}
+}
+
 func TestGitHub(t *testing.T) {
 	r := repo(t)
 	for name, url := range map[string]string{"a": "https://github.com/someone/thing.git", "b": "git@github.com:someone/thing.git",

@@ -1324,11 +1324,22 @@ func TestNothingAsksTheWindowAfterQuit(t *testing.T) {
 // TestAnotherModelGetsTheTool: which tools an agent has goes by the model of the
 // message that comes, and not by the one before it.
 func TestAnotherModelGetsTheTool(t *testing.T) {
-	k := models(t)
-	starts, self := filepath.Join(k.dir, "starts"), k.app.opt.Agent.Claude
-	k.app.opt.Agent.Claude = filepath.Join(k.dir, "claude")
-	put1(t, k.app.opt.Agent.Claude, "#!/bin/sh\ncase \"$*\" in *mcp-config*) echo start >>'"+starts+"';; esac\nexec '"+self+"' \"$@\"\n")
-	os.Chmod(k.app.opt.Agent.Claude, 0o700)
+	starts := ""
+	started := func() []string {
+		b, _ := os.ReadFile(starts)
+		return strings.Split(strings.TrimSpace(string(b)), "\n")
+	}
+	k := models(t, func(k *keeper) {
+		k.before = func(a *App) { // it runs
+			self := a.opt.Agent.Claude
+			starts, a.opt.Agent.Claude = filepath.Join(k.dir, "starts"), filepath.Join(k.dir, "claude")
+			put1(t, a.opt.Agent.Claude, "#!/bin/sh\ncase \"$*\" in *mcp-config*--model=other*) echo other;; *mcp-config*) echo first;; esac >>'"+starts+"'\nexec '"+self+"' \"$@\"\n")
+			os.Chmod(a.opt.Agent.Claude, 0o700)
+		}
+	})
+	// The app also starts one to ask how the account is doing, which is no agent of the
+	// session. Without this wait it can come at any time, or before the count begins.
+	eventually(t, "the app asks for the account", func() bool { return slices.Equal(started(), []string{"first"}) })
 	k.app.mu.Lock()
 	k.app.opt.Desk = &madeUp{}
 	k.app.usage["c"].Models[0].Images = wire.No
@@ -1344,8 +1355,8 @@ func TestAnotherModelGetsTheTool(t *testing.T) {
 	if err := k.app.mayDesk(k.app.works.get(k.id)); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(starts); strings.Count(string(b), "start") != 2 {
-		t.Errorf("no new agent, that has the tool: %q", b)
+	if got := started(); !slices.Equal(got, []string{"first", "first", "other"}) {
+		t.Errorf("no new agent, that has the tool: %q", got)
 	}
 }
 

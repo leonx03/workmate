@@ -200,29 +200,37 @@ func TestNoNewAgentWithAnOldJob(t *testing.T) {
 }
 
 // between does something just when an agent ended and its message can go to a new one: that
-// waits for the lock of the host here, and what is done comes in before it.
+// waits for the lock of the host here, and what is done stands in line for it already. Who
+// waits first gets it first, whatever else runs.
 func between(t *testing.T, h *Host, leave, do func()) {
 	t.Helper()
-	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1)) // who lets go of the lock is the first to take it again
 	h.mu.Lock()
-	leave()
-	waits := func() bool {
+	waits := func(who, name string) {
+		t.Helper()
 		all := make([]byte, 4<<20)
-		for _, g := range strings.Split(string(all[:runtime.Stack(all, true)]), "\n\n") {
-			if strings.Contains(g, "sync.(*Mutex).Lock(") && strings.Contains(g, "(*run).read(") {
-				return true
+		for end := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			for _, g := range strings.Split(string(all[:runtime.Stack(all, true)]), "\n\n") {
+				// In its first line, because before that it is not in line yet.
+				if first, rest, _ := strings.Cut(g, "\n"); strings.Contains(first, "[sync.Mutex.Lock") && strings.Contains(rest, name) {
+					return
+				}
+			}
+			if time.Now().After(end) {
+				h.mu.Unlock()
+				t.Fatal(who + " does not wait")
 			}
 		}
-		return false
 	}
-	for end := time.Now().Add(20 * time.Second); !waits(); time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(end) {
-			h.mu.Unlock()
-			t.Fatal("the end of the agent does not wait")
-		}
-	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		do()
+	}()
+	waits("what is done", "agent.between.func")
+	leave()
+	waits("the end of the agent", "(*run).read(")
 	h.mu.Unlock()
-	do()
+	<-done
 }
 
 // A stop that comes just when an agent ended is not lost: no new one goes on after it.

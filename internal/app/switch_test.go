@@ -40,8 +40,8 @@ func TestARefusedMessageKeepsTheAccount(t *testing.T) {
 }
 
 // models is a keeper whose account has two models by name.
-func models(t *testing.T) *keeper {
-	k := newKeeper(t)
+func models(t *testing.T, change ...func(*keeper)) *keeper {
+	k := newKeeper(t, change...)
 	k.app.mu.Lock()
 	k.app.usage["c"] = wire.Account{SignedIn: true, Models: []wire.Model{{ID: "", Real: "first-1"}, {ID: "other", Real: "other-1"}}}
 	k.app.mu.Unlock()
