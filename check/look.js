@@ -1147,6 +1147,8 @@ const states = {
   'subagent-stopped': {...atB1({state: 'failed', now: ended('The computer stopped', sub('b1', helpers[0].name, 'stopped', 4, 180))}, ['ask', {id: 'q8', parent: 'b1', tool: 'Bash', text: 'npm test', detail: 'npm test'}], ['stopped', {text: 'The computer stopped', at: NOW - MIN}]), act: async p => {
     await says(p, 'main', 'stopped 3m', 'Stopped, because the turn ended: The computer stopped', 'Not needed Bash'); if (await p.locator('.ask').count()) throw new Error('it still asks');
   }},
+  // An error, such as a used up limit, ends the turn too, and is why it stopped.
+  'subagent-limit': {...atB1({state: 'failed', now: ended('You have reached the limit of your plan', sub('b1', helpers[0].name, 'stopped', 4, 180))}, ['done', {text: 'You have reached the limit of your plan', at: NOW - MIN}]), act: p => says(p, 'main', 'stopped 3m', 'Stopped, because the turn ended: You have reached the limit of your plan')},
   // The server starts again while the page opens: it asks once more, and what comes after that is there too.
   'subagent-first-fails': {...atB1({now: doing(12, '', '', 0, ...helpers)}), data: d => { d.fails = 2; d.state.sessions[2].now = doing(12, '', '', 0, ...helpers) }, act: async p => {
     await says(p, 'main', 'Task from Look at the slow start page', 'Grep order-button done');

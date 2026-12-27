@@ -1649,7 +1649,7 @@ function drawHelper() {
   const steps = [...log.children].filter(e => e.says), now = on ? steps.at(-1) : undefined;
   for (const e of steps) e.side.classList.toggle('spin', on && e.ok === undefined);
   if (ses.open !== now) { if (ses.open) unfold(ses.open, false); if (now) unfold(now, true); ses.open = now }
-  const r = ses.report, stop = ses.ends.find(e => e.kind === 'stopped' && e.text && e.at === x?.ended);
+  const r = ses.report, stop = ses.ends.find(e => e.text && e.at === x?.ended);
   const [text, bad] = !x ? [all ? 'This session has no such subagent.' : ''] : r?.ok ? [r.text || 'It ended without a report.'] : r || x.state === 'failed' ? ['Failed' + (r?.text || x.said ? ': ' + (r?.text || x.said) : '.'), true]
     : x.state === 'stopped' ? ['Stopped, because the turn ended' + (stop ? ': ' + stop.text : '.'), true] : [all && !steps.length && !ses.asks.size && on ? 'No steps yet.' : ''];
   if (ses.end.said !== text) { ses.end.said = text; ses.end.replaceChildren(r?.ok && r.text ? prose(text) : el('p', {class: bad ? 'bad' : 'dim'}, ...honest(text))); ses.end.hidden = !text }
