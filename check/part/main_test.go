@@ -106,6 +106,7 @@ func TestWhatWasSkippedAndWhy(t *testing.T) {
 	}
 	for _, name := range []string{"TestNet", "TestNet/deeper"} {
 		_, err := follow(strings.NewReader(other+`{"Action":"output","Package":"p","Test":"`+name+`","Output":"    b_test.go:1: to run it: WORKMATE_TEST_LISTEN=1\n"}
+{"Action":"output","Package":"p","Test":"`+name+`","Output":"    b_test.go:9: cleaned up\n"}
 {"Action":"skip","Package":"p","Test":"`+name+`"}
 `), &out)
 		if err == nil || err.Error() != "p "+name+" was skipped, because WORKMATE_TEST_LISTEN is not 1" {

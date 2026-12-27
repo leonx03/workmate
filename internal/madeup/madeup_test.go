@@ -42,8 +42,9 @@ var listening = map[string]*regexp.Regexp{
 const meshPath = "github.com/leonx03/workmate/internal/mesh"
 
 // around names the places in a file that listen beyond this computer without
-// Listens or Network before it in the same function. It reads only files that
-// import testing.
+// Listens or Network before it in the same function, or in the one around it. So
+// what one subtest asks does not count for the next. It reads only tests, and
+// files that import testing.
 func around(name string, src any) (found []string, err error) {
 	files := token.NewFileSet()
 	f, err := parser.ParseFile(files, name, src, parser.SkipObjectResolution)
@@ -62,7 +63,7 @@ func around(name string, src any) (found []string, err error) {
 		}
 		from[as] = p
 	}
-	if from["testing"] != "testing" {
+	if from["testing"] != "testing" && !strings.HasSuffix(name, "_test.go") {
 		return nil, nil
 	}
 	// uses gives the package and the name of what is used at n.
@@ -85,10 +86,16 @@ func around(name string, src any) (found []string, err error) {
 		}
 		return "", ""
 	}
-	for _, d := range f.Decls {
-		asked, fine := token.NoPos, map[ast.Node]bool{}
-		ast.Inspect(d, func(n ast.Node) bool {
+	fine := map[ast.Node]bool{}
+	var look func(ast.Node, bool)
+	look = func(top ast.Node, asked bool) {
+		ast.Inspect(top, func(n ast.Node) bool {
 			switch n := n.(type) {
+			case *ast.FuncLit:
+				if n != top {
+					look(n, asked)
+					return false
+				}
 			case *ast.StarExpr: // only the type of a pointer
 				fine[n.X] = true
 			case *ast.CallExpr:
@@ -97,14 +104,17 @@ func around(name string, src any) (found []string, err error) {
 				}
 			}
 			pkg, name := uses(n)
-			if path.Base(pkg) == "madeup" && (name == "Listens" || name == "Network") && asked == token.NoPos {
-				asked = n.Pos()
+			if path.Base(pkg) == "madeup" && (name == "Listens" || name == "Network") {
+				asked = true
 			}
-			if re := listening[pkg]; re != nil && re.MatchString(name) && !fine[n] && asked == token.NoPos {
+			if re := listening[pkg]; re != nil && re.MatchString(name) && !fine[n] && !asked {
 				found = append(found, fmt.Sprintf("%v: %s.%s", files.Position(n.Pos()), path.Base(pkg), name))
 			}
 			return true
 		})
+	}
+	for _, d := range f.Decls {
+		look(d, false)
 	}
 	return found, nil
 }
@@ -178,8 +188,10 @@ func TestFindsWhoGoesAroundIt(t *testing.T) {
 		{`"github.com/leonx03/workmate/internal/mesh"`, `mesh.Start(t.Context(), "", "", nil)`, 1},
 		{`. "net"`, `Listen("tcp", ":0")`, 1},
 		{`"net"; "github.com/leonx03/workmate/internal/madeup"`, `net.Listen("tcp", ":0"); madeup.Listens(t)`, 1},
+		{`"net"; "github.com/leonx03/workmate/internal/madeup"`, `t.Run("a", func(t *testing.T) { madeup.Listens(t) }); t.Run("b", func(t *testing.T) { net.Listen("tcp", ":0") })`, 1},
 
 		{`"net"; "github.com/leonx03/workmate/internal/madeup"`, `madeup.Listens(t); net.Listen("tcp", ":0")`, 0},
+		{`"net"; "github.com/leonx03/workmate/internal/madeup"`, `madeup.Listens(t); t.Run("a", func(t *testing.T) { net.Listen("tcp", ":0") })`, 0},
 		{`"tailscale.com/tsnet"; "github.com/leonx03/workmate/internal/madeup"`, `madeup.Network(t, "127.0.0.1", false); _ = &tsnet.Server{}`, 0},
 		{`"tailscale.com/tsnet"`, `var n *tsnet.Server; _ = n`, 0},
 		{`"net"`, `net.Listen("tcp", "127.0.0.1:0")`, 0},
@@ -192,6 +204,12 @@ func TestFindsWhoGoesAroundIt(t *testing.T) {
 		found, err := around("x_test.go", fmt.Sprintf("package x\nimport (\"testing\"; %s)\nfunc TestX(t *testing.T) { %s }", x.imports, x.body))
 		if err != nil || len(found) != x.found {
 			t.Errorf("%s: %v %v", x.body, found, err)
+		}
+	}
+	helper := "package x\nimport \"net\"\nfunc listen() { net.Listen(\"tcp\", \":0\") }"
+	for name, want := range map[string]int{"x_test.go": 1, "x.go": 0} {
+		if found, err := around(name, helper); err != nil || len(found) != want {
+			t.Errorf("a file %s without testing: %v %v", name, found, err)
 		}
 	}
 	found, err := around("x_test.go", "package mesh\nimport \"testing\"\nfunc TestX(t *testing.T) { Start(t.Context(), \"\", \"\", nil) }")

@@ -152,12 +152,12 @@ func follow(r io.Reader, w io.Writer) (ran []test, err error) {
 			said[t].WriteString(ev.Output)
 		case "pass", "skip", "fail":
 			if ev.Action == "skip" && name != "" {
-				why := ""
+				all := ""
 				if said[t] != nil {
-					why = reason(said[t].String())
+					all = said[t].String()
 				}
-				skipped = append(skipped, fmt.Sprintf("%s %s: %s", ev.Package, ev.Test, why))
-				if strings.Contains(why, setting) {
+				skipped = append(skipped, fmt.Sprintf("%s %s: %s", ev.Package, ev.Test, reason(all)))
+				if strings.Contains(all, setting) { // also when it said more after that
 					held = append(held, fmt.Errorf("%s %s was skipped, because %s is not 1", ev.Package, ev.Test, setting))
 				}
 			}
