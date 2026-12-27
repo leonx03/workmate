@@ -173,6 +173,10 @@ func (c *claude) answer(id string, input json.RawMessage, ok bool) error {
 	return c.reply(id, input, ok, "Refused by the user.")
 }
 
+func (c *claude) leave(id string, _ json.RawMessage, _ string) error {
+	return c.reply(id, nil, false, wire.NobodyText)
+}
+
 func (c *claude) reply(id string, input json.RawMessage, ok bool, why string) error {
 	resp := map[string]any{"behavior": "deny", "message": why}
 	if ok {
@@ -462,7 +466,7 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 			if !got.OK {
 				r.mark(l.Request.ToolID, stepShown)
 			}
-			r.p.answer(l.RequestID, l.Request.Input, got.OK)
+			r.replies(l.RequestID, l.Request.Input, got, "")
 			return
 		}
 	}

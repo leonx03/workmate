@@ -82,6 +82,9 @@ type App struct {
 	opt    Options
 	outbox *outbox
 
+	answering sync.Mutex // held while an answer is given; taken before mu
+	missed    missed
+
 	mu      sync.Mutex
 	cfg     Config
 	link    string    // how the connection is doing
@@ -437,7 +440,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	hello.Rights, hello.Cut, hello.Looks, hello.Files = cfg.Folders, cfg.Cut, true, true
 	hello.Far, hello.Doing, hello.VPN = cfg.Far, a.fars.doing(), cfg.VPN != nil
 	hello.Run, hello.Pauses, hello.Paused = a.update.run, true, a.update.id()
-	hello.Keeps, hello.Open = true, a.askedFirst()
+	hello.Keeps, hello.Open, hello.Nobody = true, a.askedFirst(), true
 	if hello.Rights == nil {
 		hello.Rights = []wire.Folder{}
 	}
@@ -580,10 +583,16 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		if kept = kept || a.update.held(); !kept {
 			a.confirm(c.Session, id, false)
 		}
-		if c.OK && c.Keep == wire.ThisSession {
-			a.allow(c.Session, c.ID, c.Keep)
+		a.answering.Lock()
+		if c.Nobody {
+			a.leaveOut(c.Session, c.ID)
+		} else {
+			if c.OK && c.Keep == wire.ThisSession {
+				a.allow(c.Session, c.ID, c.Keep)
+			}
+			a.answeredFor(c.Session, c.ID, c.OK, false, c.Minutes, c.Keep)
 		}
-		a.answeredFor(c.Session, c.ID, c.OK, false, c.Minutes, c.Keep)
+		a.answering.Unlock()
 		if kept {
 			a.confirm(c.Session, id, false)
 		}

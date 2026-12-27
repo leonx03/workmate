@@ -477,9 +477,11 @@ func (a *App) push(session string, w work, input json.RawMessage) (string, bool)
 	if origin == "" {
 		return "This repository has no origin to push to.", false
 	}
-	if p.level() == wire.Asks && !a.auto(a.works.get(session)) && !a.opt.Agent.Ask(session, wire.Event{Tool: "Push", Text: p.branch, At: time.Now().UnixMilli(), Why: a.whyPushes(w, p.folder),
-		Detail: "branch: " + p.branch + "\ncommit: " + commit + "\nto: " + origin}) {
-		return "The user did not approve this push.", false
+	if p.level() == wire.Asks && !a.auto(a.works.get(session)) {
+		if _, no := a.asksOr(session, wire.Event{Tool: "Push", Text: p.branch, At: time.Now().UnixMilli(), Why: a.whyPushes(w, p.folder),
+			Detail: "branch: " + p.branch + "\ncommit: " + commit + "\nto: " + origin}, "The user did not approve this push."); no != "" {
+			return no, false
+		}
 	}
 	if now, err := git.Commit(ctx, p.folder, "refs/heads/"+p.branch); err != nil || now != commit || p.level() == wire.No {
 		return "This changed in the meantime. Try again.", false

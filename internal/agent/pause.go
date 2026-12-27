@@ -101,6 +101,7 @@ type pausing struct {
 	idles    int                    // tools of Workmate that wait for something else, and did nothing yet
 	ended    []string               // the long work that was ended for the update
 	notes    []string               // of that, what the agent still has to hear in its turn
+	missed   []string               // the questions in the middle of a step that nobody answered, and that the agent still has to hear of
 	lost     bool                   // the conversation says what ended with the agent
 	looks    map[string]chan string // what was asked beside the work, by its name
 }

@@ -2,8 +2,12 @@ package app
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -332,7 +336,7 @@ func TestAYesBeforeATurnThatCannotBeUsedUp(t *testing.T) {
 	mend := breaks(a)
 	over := make(chan bool, 1)
 	a.update.enter(t.Context(), "s")
-	go func() { over <- a.ask(t.Context(), "s", ev) }()
+	go func() { over <- a.ask(t.Context(), "s", ev).OK }()
 	other := func(than string) (id string) {
 		t.Helper()
 		for range 1000 {
@@ -478,5 +482,126 @@ func TestAHostIsApprovedOnce(t *testing.T) {
 	var after works // as a new start reads it
 	if err := after.open(m.works.path); err != nil || !slices.Equal(after.get("s").Hosts, []string{"example.com"}) {
 		t.Errorf("%+v %v", after.get("s"), err)
+	}
+}
+
+// asking waits until Workmate asks something before a turn, and gives its name.
+func asking(t *testing.T, a *App) (id string) {
+	t.Helper()
+	for range 1000 {
+		a.mu.Lock()
+		for x := range a.asks {
+			id = x
+		}
+		a.mu.Unlock()
+		if id != "" {
+			return id
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("nothing is asked")
+	return ""
+}
+
+// What Workmate asks by itself ends too when nobody answers, and says that.
+func TestNobodyAnsweredIsTold(t *testing.T) {
+	a, home := newApp(t)
+	dir := folder(t, home, "work")
+	a.LinkFolder(dir)
+	a.works.change("s", func(w *work) { w.Folder, w.Account, w.Place, w.Real = dir, "c", wire.Sandbox, "big-1" })
+
+	// Before a turn: that does not begin.
+	done := make(chan error, 1)
+	begin := func() { go func() { done <- a.letIn(t.Context(), "s", a.works.get("s")) }() }
+	leave := func(id string) {
+		a.do(t.Context(), wire.Command{Type: wire.Answer, Session: "s", ID: id, OK: true, Keep: wire.ThisSession, Nobody: true}) // also with OK it is a no
+	}
+	begin()
+	leave(asking(t, a))
+	if err := <-done; err == nil || !strings.HasPrefix(err.Error(), "Nobody answered within 10 minutes") || !strings.Contains(err.Error(), "did not refuse") {
+		t.Errorf("%v", err)
+	}
+	if len(a.works.get("s").Uses) > 0 {
+		t.Error("it may work there")
+	}
+
+	// Kept over an update.
+	k := keeps{&a.works}
+	for _, first := range []bool{true, false} {
+		q, y := fmt.Sprint("q", first), fmt.Sprint("y", first)
+		k.Keep("s", agent.Kept{ID: q, Hash: "h", First: first})
+		leave(q)
+		if a.answered("s", q, true, true) || a.answered("s", q, false, true) {
+			t.Error("an answer after it counts")
+		}
+		if got, there := k.Answer("s", "h", nil); !there || got.OK || !got.Nobody {
+			t.Errorf("%+v", got)
+		}
+		k.Keep("s", agent.Kept{ID: y, Hash: "y", First: first})
+		a.answered("s", y, true, true)
+		leave(y)
+		if got, there := k.Answer("s", "y", nil); !there || !got.OK || got.Nobody {
+			t.Errorf("the yes that was first does not stand: %+v", got)
+		}
+	}
+
+	// A tool of Workmate gives it in place of its words about the user.
+	d := newDock(t)
+	let(t, d.a, landsBy(d.dir, wire.No))
+	d.person = func(wire.Event) (bool, bool) { return true, true }
+	d.begin("s", greenAsk)
+	d.a.lands.ask = func(string, wire.Event) (agent.Said, bool) { return agent.Said{Nobody: true}, true }
+	if text, ok := d.use("other", greenAsk); ok || text != wire.NobodyText {
+		t.Errorf("%v %q", ok, text)
+	}
+	if n := len(d.a.works.get("s").Lands); n != 1 {
+		t.Errorf("%d wait: it counts as a refusal of the merge", n)
+	}
+
+	// About this computer, from a session elsewhere.
+	x := &far{Far: wire.Far{ID: "f", Session: "s"}, asks: true, answer: make(chan bool, 1)}
+	a.fars.all = map[string]*far{"f": x}
+	a.do(t.Context(), wire.Command{Type: wire.FarAnswer, Session: "s", ID: "f", OK: true, Nobody: true})
+	if <-x.answer || !x.nobody {
+		t.Error("it is a yes, or a no of the user")
+	}
+}
+
+// Nobody answered, so what a person says after that in the window changes nothing.
+func TestALateYesNeverCounts(t *testing.T) {
+	a, dir, _ := direct(t)
+	session := ""
+	for id := range a.works.all {
+		session = id
+	}
+	win := a.Window(Desktop{LoginURL: func() string { return "" }})
+	press := func(id, more string) (int, string) {
+		w := httptest.NewRecorder()
+		win.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/sessions/"+session+"/answer", strings.NewReader(`{"id":"`+id+`","ok":true`+more+`}`)))
+		return w.Code, w.Body.String()
+	}
+	k := keeps{&a.works}
+	kinds := []string{"run git fetch"}
+	rights := func() string { return fmt.Sprint(a.works.get(session).Allow, a.Config().Folders) }
+	before := rights()
+	k.Keep(session, agent.Kept{ID: "one", Hash: "1", Kinds: kinds})
+	a.do(t.Context(), wire.Command{Type: wire.Answer, Session: session, ID: "one", Nobody: true})
+	for _, more := range []string{"", `,"keep":"session"`, `,"keep":"always"`} {
+		if code, text := press("one", more); code != http.StatusConflict || !strings.Contains(text, wire.LateText) {
+			t.Errorf("%s: %d %s", more, code, text)
+		}
+	}
+	if got, there := k.Answer(session, "1", nil); !there || got.OK || rights() != before {
+		t.Errorf("%+v, %s in %s", got, rights(), dir)
+	}
+
+	// In time, in the same window: that stands, also what it approves for later.
+	k.Keep(session, agent.Kept{ID: "two", Hash: "2", Kinds: kinds})
+	if code, text := press("two", `,"keep":"session"`); code != http.StatusNoContent {
+		t.Fatal(code, text)
+	}
+	a.do(t.Context(), wire.Command{Type: wire.Answer, Session: session, ID: "two", Nobody: true})
+	if got, there := k.Answer(session, "2", nil); !there || !got.OK || rights() == before {
+		t.Errorf("%+v, %s", got, rights())
 	}
 }

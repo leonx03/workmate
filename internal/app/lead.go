@@ -278,8 +278,9 @@ func (a *App) letGive(session, do string, got wire.Led) error {
 		why = whyPrivate
 	}
 	title, _, _ := strings.Cut(got.Ask, "\n")
-	if !a.opt.Agent.Ask(session, wire.Event{Tool: "Sessions", Text: title, Detail: got.Ask, Why: why, At: time.Now().UnixMilli()}) {
-		return errors.New("The user did not approve this. Do not try it again unless they ask.")
+	if _, no := a.asksOr(session, wire.Event{Tool: "Sessions", Text: title, Detail: got.Ask, Why: why, At: time.Now().UnixMilli()},
+		"The user did not approve this. Do not try it again unless they ask."); no != "" {
+		return errors.New(no)
 	}
 	return nil
 }
@@ -479,12 +480,14 @@ func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 		how += ", by itself, once its checks are green"
 	}
 	if asked {
-		ok, person := a.lands.ask(session, wire.Event{Tool: "Merge", Text: name, At: time.Now().UnixMilli(), Kinds: land, Why: why,
+		got, person := a.lands.ask(session, wire.Event{Tool: "Merge", Text: name, At: time.Now().UnixMilli(), Kinds: land, Why: why,
 			Detail: fmt.Sprintf("%s: %s\nfrom: %s\ninto: %s\ncommit: %s\nchecks: %s\nhow: %s", name, was.Title, was.Head.Ref, was.Base.Ref, was.Head.SHA, checks, how)})
-		if !ok && person {
+		if got.Nobody { // no refusal, so what waits for it already goes on
+			return wire.NobodyText, false
+		} else if !got.OK && person {
 			a.refusedLandings(session, q.Repo, q.Number)
 			return "The user did not approve this merge. Do not try it again unless they ask. Nothing waits to merge it any more.", false
-		} else if !ok {
+		} else if !got.OK {
 			return "The user did not approve this merge. Do not try it again unless they ask.", false
 		}
 	}
