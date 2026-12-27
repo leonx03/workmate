@@ -2377,6 +2377,14 @@ const states = {
     await fills(p); await toFolder(p, 'work / clients / webshop'); await p.evaluate(() => go('settings')); await calm(p); await p.goBack(); await calm(p); if (await inForm(p) !== 'work / clients / webshop') throw new Error('it is at ' + await inForm(p)); await goesTo(p, {computer: 'c1', folder: shop, apart: undefined});
     await toFolder(p, 'No folder, on desktop'); await p.getByRole('textbox', {name: 'Message'}).fill(''); await p.getByRole('button', {name: /^Remove /}).click(); await p.evaluate(() => { go('settings'); $('new').click() }); await calm(p); if (await inForm(p) !== 'work') throw new Error('an empty form is at ' + await inForm(p));
   }},
+  // An older step of the form still has a folder, and what is typed since is for "No folder". A look at the form of a folder in between changes nothing.
+  'new-bare-older-step': {both: true, at: 'new', data: withBare(), act: async p => {
+    const AT = 'No folder, on desktop', at = async what => { await calm(p); if (await inForm(p) !== AT) throw new Error(`${what} is at ${await inForm(p)}`) };
+    await p.getByRole('textbox', {name: 'Message'}).click(); await p.evaluate(() => { go('settings'); $('new').click() }); await calm(p); await fills(p); await toFolder(p, AT);
+    await p.goBack(); await calm(p); await p.goBack(); await at('the older step'); await goesTo(p, {computer: 'c1', apart: true, folder: undefined});
+    await p.evaluate(id => { go('settings'); anew(spotAt('new', 'c1', id)) }, shop); await calm(p); if (await inForm(p) !== 'work / clients / webshop') throw new Error('the form of a folder is at ' + await inForm(p));
+    await p.goBack(); await calm(p); await p.goBack(); await at('the way back from a folder'); await goesTo(p, {computer: 'c1', apart: true, folder: undefined});
+  }},
   // Its computer was unlinked meanwhile: nothing goes until a person chooses.
   'new-bare-way-lost': {both: true, at: 'new', data: withBare(laptop({in: '/home/me/workmate-sessions', accounts: ['b1']})), act: async p => {
     await fills(p); await toFolder(p, 'No folder, on laptop'); await p.evaluate(() => { go('settings'); const s = structuredClone(state); s.computers.pop(); on.state(s); $('new').click() }); await calm(p);

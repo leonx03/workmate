@@ -2395,9 +2395,11 @@ function modelOf(c, x, first) {
 let fresh = {};
 const isForm = v => /^(new$|new\/|c\/)/.test(v || '');
 const hold = () => { const s = history.state; if (isForm(view) && JSON.stringify(s?.fresh || {}) !== JSON.stringify(fresh)) history.replaceState({...s, fresh}, '') };
-// What is typed and added stays for the next form, also for one that is opened anew. If it was meant to go
-// without a folder, that stays with it: "bare" is the computer. It never goes to a folder by itself.
-const meantBare = () => (load('draft/new', '') || bags.get('new')?.length) && load('bare', '') || '';
+// What is typed and added stays for the next form, and so does the place that a person last had it in: an
+// older step in the history has that too. A form that is opened anew only takes it if that was without a
+// folder. So what was meant for that never goes to a folder by itself.
+const meant = () => (load('draft/new', '') || bags.get('new')?.length) && load('meant', null) || {};
+const freshIn = v => { const x = {...history.state?.fresh}, m = x.c && !v.startsWith('c/') ? meant() : {}; return m.c && (m.c !== x.c || m.f !== x.f) ? {...x, ...m, to: undefined} : x };
 // cannot says why nothing can begin in a folder now, or nothing: its computer is not
 // reachable, or it is not linked any more, or not on the disk. The page then stays
 // with that folder. What a person wrote never goes to another one by itself.
@@ -2493,7 +2495,7 @@ function spotBox(at, account, changed) {
 }
 function openNew() {
   // The folder that the person chose, or that of the address, or none if what is typed was for that. Else it is the first.
-  const at = whereIn(view), want = at.id ? at : {id: meantBare(), path: ''}, mine = fresh.c ? {id: fresh.c, path: fresh.f} : want, list = places(want, mine);
+  const at = whereIn(view), want = at.id ? at : {id: meant().f === '' ? meant().c : '', path: ''}, mine = fresh.c ? {id: fresh.c, path: fresh.f} : want, list = places(want, mine);
   // At the end stands no folder, for each computer that can be reached. Where nothing is
   // linked, that only comes by itself if somebody switched it on; else the page says how to begin.
   const free = sites().filter(c => c.online || c.id === mine.id && !mine.path); if (mine.id && !mine.path && !free.some(c => c.id === mine.id)) free.push({...computer(mine.id), id: mine.id});
@@ -2510,7 +2512,7 @@ function openNew() {
   const first = (kind, model) => { const p = place(); return p && seatFor(p.c, p.f, spot.place, kind, model) };
   aim = null; const THEN = 'A session can begin', why = place() ? aimAt(place().c.id, place().f, THEN) : '';
   // Once it shows a folder it stays there. What a person did here is not loaded away either.
-  const stay = by => { const p = place(); if (!p) return; if (!fresh.c) fresh = {...fresh, c: p.c.id, f: p.f}; if (by) { fresh.by = true; filled.add(folder) } keep('bare', p.f ? '' : p.c.id); hold() };
+  const stay = by => { const p = place(); if (!p) return; if (!fresh.c) fresh = {...fresh, c: p.c.id, f: p.f}; if (by) { fresh.by = true; filled.add(folder); keep('meant', {c: p.c.id, f: p.f}) } hold() };
   const showSpots = () => { spot.show(); showHint(); showRules() };
   const showHint = () => {
     const now = who.now(), pool = accounts(here()).filter(a => now.account.startsWith('auto:') ? a.kind === now.account.slice(5) : a.id === now.account);
@@ -2565,7 +2567,7 @@ function openNew() {
     const to = pick(who), all = p.f ? {computer: p.c.id, folder: p.f, place: spot.place, role: role.value, ...to} : {computer: p.c.id, apart: true, ...to};
     const r = await files.send(ids => { sure(); return call('POST', '/api/sessions', {...all, text: text.value, files: ids}) });
     keepPick(to);
-    localStorage.removeItem('draft/new'); localStorage.removeItem('bare'); go('s/' + r.id, true);
+    localStorage.removeItem('draft/new'); localStorage.removeItem('meant'); go('s/' + r.id, true);
   }, send)}, 'Start');
   showUsage(); showSpots(); showStart();
   const stop = bare && why && bareStop(computer(place().c.id), THEN), n = bare && nameOf(place().c), round = bare && roundBare(place().c);
@@ -3769,7 +3771,7 @@ function draw() {
   if (changed && PHONE.matches && !$('updin').hidden) { $('updin').hidden = true; drawUpdate() }
   if (changed || returns) putMark();
   if (changed && $('threads').dataset.of) crewAt.set($('threads').dataset.of, $('crew').scrollTop);
-  view = v; if (changed) { known.clear(); fresh = isForm(v) ? {...history.state?.fresh} : {}; if (v !== 'settings') ticked = null } else hold(); drawPage(over);
+  view = v; if (changed) { known.clear(); fresh = isForm(v) ? freshIn(v) : {}; if (v !== 'settings') ticked = null } else hold(); drawPage(over);
   if (changed) arrive();
   if ((returns || !begun) && !SUBS.test(v)) unstamp();
   begun = true;
@@ -3795,7 +3797,7 @@ function draw() {
   else if (APP && app && !app.folders?.some(f => f.root)) $('main').replaceChildren(el('div', {class: 'pg'}, firstFolder(path => e => attempt(async () => { await call('POST', path); await askApp(); view = null; draw() }, e.currentTarget))));
   else if (changed || !$('main').firstChild) $('main').replaceChildren(el('div', {class: 'pg'}, el('p', {class: 'dim'}, 'Choose a session, or start a new one.')));
 }
-// anew begins with nothing chosen, also if that page is open already. Only what is typed keeps going without a folder: see meantBare.
+// anew begins with nothing chosen, also if that page is open already. Only what is typed keeps going without a folder: see meant.
 const anew = v => { fresh = {}; go(v) };
 $('new').onclick = () => anew('new'); $('set').onclick = () => go('settings');
 
