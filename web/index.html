@@ -1951,6 +1951,17 @@ function fill() {
 // findAsk reads back to the question that the session waits for, if many steps
 // of others came after it.
 function findAsk() { const s = ses && rowOf(ses.id); if ((ses?.of ? s && subNow(s)?.state : s?.state) === 'asking' && ![...ses.asks.values()].some(d => d.matches('.ask'))) older() }
+// toWait goes to the card with the buttons of a turn that waits for a limit, and reads back
+// to it if many steps came after it. Without such a card it goes to the end. The focus goes
+// to the card and not to a button, so that a key that is held down presses nothing.
+async function toWait() {
+  const mine = ses, log = $('log'), card = () => log.querySelector('.wait'), far = () => { const s = rowOf(mine.id); return s?.limit || s?.cut && !mine.cutAt };
+  while (ses === mine && !card() && far() && mine.first > 1) if (!await older()) break;
+  if (ses !== mine) return;
+  const d = card(); if (!d) { log.scrollTop = log.scrollHeight; return }
+  d.tabIndex = -1; d.focus({preventScroll: true});
+  for (const e of [d, d.querySelector('.ops')]) e.scrollIntoView({block: 'nearest'}); // of a card that does not fit, the buttons
+}
 // openLog makes the place for the steps of a session, or of one subagent in it.
 function openLog(id, of = '') {
   const log = el('div', {id: 'log', tabindex: '0', onscroll: () => { if (high) end = log.scrollHeight - log.scrollTop - Math.max(high, log.clientHeight) < 80; if (log.scrollTop < 400) older() }});
@@ -2014,9 +2025,9 @@ async function openSession(id, back, from) {
   const row = () => state.sessions.find(x => x.id === id) || {};
   const fits = el('p', {class: 'fits sm', role: 'status', hidden: true});
   const showFit = ses.showFit = () => { const f = fit(row(), who.now(), input.value); fits.textContent = f?.text || ''; fits.className = 'fits sm' + (f?.stop ? ' bad' : ' dim'); fits.hidden = !f };
-  // A tap goes to the question, or to the end.
+  // A tap goes to the question, to the card of a wait, or to the end.
   ses.held = el('div', {class: 'awaynote', role: 'note', hidden: true});
-  ses.now = el('button', {class: 'now', onclick: () => { const q = [...log.querySelectorAll('.ask')].at(-1); if (q) q.scrollIntoView({block: 'nearest'}); else log.scrollTop = log.scrollHeight }});
+  ses.now = el('button', {class: 'now', onclick: () => { const q = [...log.querySelectorAll('.ask')].at(-1); if (q) q.scrollIntoView({block: 'nearest'}); else toWait() }});
   const who = ses.who = picker(mayGoOn(computer(row().computer), row()), row(), () => { who.touched = true; files.draw(); drawHead() }, (kind, model) => seatFor(computer(row().computer), row().apart ? '' : row().folder, row().place, kind, model), {held: true, fixed: row().role === 'coordinator' && STEADY});
   const files = bag(id, input, () => seeing(computer(row().computer), who), () => row().place !== 'sandbox' && !row().apart && !log.querySelector('.fl')); // only at its first files
   $('main').replaceChildren(ses.up, el('div', {id: 'head'}), log, ses.held, ses.now, ses.gauge = gauge(id), el('div', {class: 'who'}, who, ses.gauge.button, ses.known = el('span', {class: 'dim'})), hints, fits, ses.start = el('div', {class: 'starts'}), el('div', {class: 'cmp'}, files.row, files.input, plus(files), input, button));

@@ -838,6 +838,13 @@ const waitsSo = (words, buttons, now) => async p => {
   const keys = await keysOf(p); if (keys.join() !== buttons.join()) throw new Error(`the buttons are ${keys.join()}, not ${buttons.join()}`);
   if (await p.locator('#log .bad:visible', {hasText: SPENT}).count() || await p.locator('#log .a:visible', {hasText: SPENT}).count()) throw new Error('the error of the limit shows next to the card');
 };
+// behind is a message after such a turn, with an answer that ends well. cardSeen looks whether the first button of a wait is in sight.
+const behind = n => [['user', {text: 'And what does the page do without a connection?'}], ...[...Array(n)].map((_, i) => ['text', {text: `Part ${i}. ${long}`}]), ['done', {ms: 9e4}], ['user', {text: 'And on a phone?'}], ['text', {text: 'There it does the same.'}], ['done', {ms: 4000}]];
+const cardSeen = async (p, want, name = 'Go on now') => {
+  await p.locator(inCard).waitFor(); await calm(p);
+  const seen = await p.locator(inCard).getByRole('button', {name, exact: true}).evaluate(e => { const a = e.getBoundingClientRect(), b = $('log').getBoundingClientRect(); return a.top >= b.top && a.bottom <= b.bottom });
+  if (seen !== want) throw new Error(want ? 'the button is out of sight' : 'the button is in sight already');
+};
 // listens keeps what the buttons of a wait send. Each takes a moment, and with text it is refused.
 const listens = (p, text = '') => p.evaluate(text => {
   const real = fetch; window.went = []; window.refuse = text;
@@ -1764,6 +1771,24 @@ const states = {
     await p.locator(inCard).waitFor(); await p.evaluate(async () => { while (ses.first > 1) await older() });
     await waitsSo(['This goes on by itself at 14:20'], ['Go on now', 'Go on with “agents”', 'Stop waiting'], 'Waits for its limit | Goes on by itself at 14:20')(p);
   }},
+  // A message behind the turn that was cut off ended well, so the card stands far above the end. The bar leads to it.
+  'limit-behind': {at: 's/s3', both: true, data: limited(noTime('open')), talk: [...upTo(noTime('open')), ...behind(20)], act: async p => {
+    await bar(p, 'Limit reached | Go on now, or write what to do |  | '); await cardSeen(p, false); await p.locator('.now').click(); await cardSeen(p, true);
+  }},
+  'limit-behind-far': {at: 's/s3', page: 60, both: true, data: limited(noTime('again')), talk: [...much.slice(0, 200), ...upTo(noTime('again')), ...behind(150)], act: async p => {
+    if (await p.locator(inCard).count()) throw new Error('the card is loaded already');
+    await p.locator('.now').click(); await cardSeen(p, true); if (await p.locator(inCard).count() !== 1) throw new Error('there is more than one card');
+    if (await p.evaluate(() => ses.first <= 1)) throw new Error('it read more than it had to');
+  }},
+  'limit-behind-keys': {at: 's/s3', page: 60, data: limited(noTime('open')), talk: [...upTo(noTime('open')), ...behind(150)], act: async p => {
+    await listens(p); await p.locator('.now').focus(); await p.keyboard.press('Enter'); await cardSeen(p, true);
+    await p.keyboard.press('Enter'); await calm(p); if (await p.evaluate(() => went.length)) throw new Error('a second Enter pressed a button of the card');
+    await p.keyboard.press('Tab'); if (await p.evaluate(() => document.activeElement.textContent) !== 'Go on now') throw new Error('Tab does not lead to the buttons');
+    await p.keyboard.press('Enter'); await calm(p); if (await p.evaluate(() => went.join()) !== '/api/sessions/s3/go-on ') throw new Error('the button does not work by keyboard');
+  }},
+  'limit-behind-taken-back': {at: 's/s3', page: 60, data: d => { limited(atLimit())(d); delete d.state.sessions[2].limit; d.state.sessions[2].cut = true }, talk: [...upTo(atLimit()), ...behind(150)], act: async p => { await p.locator('.now').click(); await cardSeen(p, true, 'Go on') }},
+  // Without a card the bar goes to the end, as always.
+  'limit-behind-none': {at: 's/s3', page: 60, talk: much, act: async p => { await p.locator('#log').evaluate(e => { e.scrollTop = 900 }); await p.locator('.now').click(); await calm(p); if (await p.locator('#log').evaluate(e => e.scrollHeight - e.scrollTop - e.clientHeight > 2)) throw new Error('it is not at the end') }},
   // Taken back after it was put away, it has the button that a turn has that was cut off.
   'limit-taken-back': {at: 's/s3', both: true, data: d => { limited(atLimit())(d); delete d.state.sessions[2].limit; d.state.sessions[2].cut = true }, talk: upTo(atLimit()), act: async p => {
     await waitsSo(['“personal” reached its 5-hour limit', 'This does not go on by itself any more.'], ['Go on'])(p); await says(p, '.now', 'Cut off', 'Press Go on, or write what to do');
