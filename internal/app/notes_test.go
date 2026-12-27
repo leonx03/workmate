@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -207,6 +208,9 @@ func TestTheToolsOfACoordinatorAlwaysShow(t *testing.T) {
 		}
 	}
 	names(roleNote(wire.Coordinator))
+	if !has["tell_step"] || !strings.Contains(roleNote(wire.Coordinator), "tell_step") {
+		t.Error("a coordinator cannot say where work stands, or does not hear of it")
+	}
 	clear(has)
 	for _, x := range append(leadTools(wire.Manager), tools...) {
 		if has[x.Name] = true; x.Always != (x.Name == keeping.Name) {
@@ -214,6 +218,9 @@ func TestTheToolsOfACoordinatorAlwaysShow(t *testing.T) {
 		}
 	}
 	names(roleNote(wire.Manager))
+	if has["tell_step"] {
+		t.Error("a manager has the tool for where work stands")
+	}
 }
 
 // Only a coordinator can start a manager, and its tool says what does not make one:
@@ -247,5 +254,26 @@ func TestTheQuestionShowsAll(t *testing.T) {
 		if !strings.Contains(detail, want) {
 			t.Errorf("without %q:\n%s", want, detail)
 		}
+	}
+}
+
+func TestSayingWhereWorkStands(t *testing.T) {
+	a, _ := newApp(t)
+	a.keep(func(c *Config) { c.Server = "server" })
+	var asked wire.Lead
+	code, says := http.StatusOK, `{"text":"Kept."}`
+	a.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
+		asked = wire.Lead{}
+		json.NewDecoder(r.Body).Decode(&asked)
+		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(says)), Request: r}, nil
+	})
+	const in = `{"session":"x","step":"review","with":["y"]}`
+	if text, ok := a.lead("s", "tell_step", json.RawMessage(in)); !ok || text != "Kept." || asked.Do != "step" || asked.To != "x" || asked.Step != wire.WorkReview || !slices.Equal(asked.With, []string{"y"}) {
+		t.Errorf("%v %q %+v", ok, text, asked)
+	}
+	// An older server knows nothing of it, and the work goes on without.
+	code, says = http.StatusBadRequest, "unknown request\n"
+	if text, ok := a.lead("s", "tell_step", json.RawMessage(in)); ok || !strings.Contains(text, "server is older") {
+		t.Errorf("%v %q", ok, text)
 	}
 }
