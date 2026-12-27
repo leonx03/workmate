@@ -971,7 +971,7 @@ A manager merges with the same limits, and only a pull request of a session that
 - It does not use the auto-merge of GitHub: that needs rules for branches, and goes on with a new commit.
 - An older server cannot refuse a merge, so with one nothing waits, and the tool says that the server has to be updated.
 
-It has two limits. Workmate cannot know of a check that starts later than 30 seconds after the others passed. And a stop that comes in the moment between the yes of the server and the merge at GitHub is too late: then the session hears that it was merged.
+It has three limits. Workmate cannot know of a check that starts later than 30 seconds after the others passed. And a stop that comes in the moment between the yes of the server and the merge at GitHub is too late: then the session hears that it was merged. And GitHub guards the commit and not the branch to go into, so a branch that is changed between the last look and the merge is not noticed.
 
 **How a coordinator works** is built in. Workmate tells its agent what a coordinator is and what its tools are for, at the start of each conversation, and nothing of that shows on the page. Claude Code gets those tools with their descriptions, also when it searches for the others. So it works in a folder without instructions or skills. It gives all work that takes more than one step to a session, also small work: its own conversation is long, and each step there sends all of it again. A skill with the name `coordinator`, which you write yourself, can add to it or change the way of working: such a session begins with it, and it wins where they differ.
 
