@@ -1745,6 +1745,124 @@ func TestAQuestionStaysOpenWhenAPersonUpdatesAtOnce(t *testing.T) {
 	}
 }
 
+// What people write while an update waits, and after somebody chose not to wait any more,
+// comes to the new version: each message once, and in the order in which it was written.
+func TestMessagesArriveWhenAPersonUpdatesAtOnce(t *testing.T) {
+	for _, when := range []string{wire.UpdateGathering, wire.UpdateHolding} {
+		t.Run(when, func(t *testing.T) {
+			u := newUpdater(t, quick, server.UpdateTimes{})
+			rests := u.starts("run quick r")
+			u.idle(rests)
+			works := u.starts("run slow a; run quick b")
+			u.until("ran", "slow a")
+			if when == wire.UpdateGathering {
+				u.starts("helper h") // so that it waits, and nothing is held
+				u.until("ran", "h")
+			}
+			writes := func(id string, list ...string) {
+				u.id = id
+				for _, name := range list {
+					u.say("run quick " + name)
+				}
+			}
+			u.prepare()
+			u.phase(when)
+			writes(works, "work-1", "work-2") // the app has them already while it gathers
+			if when == wire.UpdateHolding {
+				writes(rests, "rest-1", "rest-2") // else it would begin with them
+			}
+			u.presses(204, wire.UpdateNow, u.app.update.id(), "")
+			u.phase(wire.UpdateReady)
+			writes(works, "work-3")
+			writes(rests, "rest-3")
+			time.Sleep(100 * time.Millisecond)
+			if n := u.did("ran", "work-") + u.did("ran", "rest-"); n != 0 {
+				t.Fatalf("%d of them began before the update", n)
+			}
+			u.replace()
+			for id, want := range map[string][]string{works: {"quick work-1", "quick work-2", "quick work-3"}, rests: {"quick rest-1", "quick rest-2", "quick rest-3"}} {
+				if id == rests && when == wire.UpdateGathering {
+					want = want[2:]
+				}
+				u.once(want...)
+				u.idle(id)
+				kind := want[0][:len("quick work-")]
+				only := func(list []string) (out []string) {
+					for _, l := range list {
+						if i := strings.Index(l, kind); i >= 0 {
+							out = append(out, l[i:])
+						}
+					}
+					return out
+				}
+				if ran, heard := only(u.lines("ran")), only(u.lines("heard")); !slices.Equal(ran, want) || !slices.Equal(heard, want) {
+					t.Errorf("ran %q and heard %q, want %q", ran, heard, want)
+				}
+				var said []string
+				for _, ev := range u.all(id, wire.User) {
+					said = append(said, ev.Text)
+				}
+				if got := only(said); !slices.Equal(got, want) {
+					t.Errorf("in the conversation is %q, want %q", got, want)
+				}
+			}
+			u.once("quick b")
+		})
+	}
+}
+
+// Somebody answers while all is held, and then chooses not to wait any more. A yes is for
+// that step alone and is used once, and a no stays a no.
+func TestAnAnswerCountsOnceWhenAPersonUpdatesAtOnce(t *testing.T) {
+	u := newAsker(t)
+	other := u.starts("run slow z") // so that all is held
+	u.replies("phone", other, u.asked(other, 1).ID, true)
+	u.until("ran", "slow z")
+	yes := u.starts("run quick yes; run quick yes")
+	no := u.starts("run quick no; run quick no")
+	first := map[string]wire.Event{yes: u.asked(yes, 1), no: u.asked(no, 1)}
+	u.prepare()
+	u.phase(wire.UpdateHolding)
+	u.replies("phone", yes, first[yes].ID, true)
+	u.replies("window", no, first[no].ID, false)
+	eventually(t, "the server has both", func() bool { return len(u.all(yes, wire.Answer))+len(u.all(no, wire.Answer)) == 2 })
+	if n := len(u.lines("ran")) + len(u.lines("refused")); n != 1 {
+		t.Fatalf("an agent went on while it was held: %q", u.lines("ran"))
+	}
+	u.presses(204, wire.UpdateNow, u.app.update.id(), "")
+	u.replace()
+	for id, name := range map[string]string{yes: "quick yes", no: "quick no"} {
+		// The second step is the same. The answer does not count for that.
+		again := u.asked(id, 2)
+		ran, refused := 0, 1
+		if id == yes {
+			ran, refused = 1, 0
+		}
+		if a, b := u.did("ran", name), u.did("refused", name); again.ID == first[id].ID || a != ran || b != refused {
+			t.Errorf("%s: it ran %d times and was refused %d times before the second question %+v", name, a, b, again)
+		}
+		u.replies("phone", id, again.ID, false)
+		u.idle(id)
+		if a, b := u.did("ran", name), u.did("refused", name); a != ran || b != refused+1 {
+			t.Errorf("%s: it ran %d times and was refused %d times in the end", name, a, b)
+		}
+		if list := u.all(id, wire.Answer); len(list) != 2 || list[0].ID != first[id].ID || list[0].OK != (id == yes) || list[1].OK {
+			t.Errorf("%s: %+v", name, list)
+		}
+		if left := u.app.works.get(id).Kept; len(left) != 0 {
+			t.Errorf("%s: left %+v", name, left)
+		}
+	}
+	for _, says := range []string{"Do exactly the same step now. Anything else is asked again:\n- Bash: quick yes", "The user refused this. Do not do it, also if it is named above:\n- Bash: quick no"} {
+		if u.did("heard", says) != 1 {
+			t.Errorf("heard %q", u.lines("heard"))
+		}
+	}
+	if u.idle(other); u.did("ran", "slow z") != 1 || u.did("done", "slow z") != 0 {
+		t.Errorf("the step that was cut off ran again: %q", u.lines("ran"))
+	}
+}
+
 // What the program says of how it went is there to read, until that version works.
 func TestTheWindowSaysWhyItFailed(t *testing.T) {
 	u := newUpdater(t, quick, server.UpdateTimes{})
