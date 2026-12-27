@@ -867,6 +867,31 @@ func TestASessionHearsOfMoreAtOnce(t *testing.T) {
 	p.hears(boss, "merged after all", 2, "me/shop#3 was merged")
 }
 
+// Whether it was merged is not known. Then nobody says that it was not, also after a
+// stop that said so.
+func TestASessionHearsThatNobodyKnows(t *testing.T) {
+	for _, stop := range []bool{false, true} {
+		p := newPier(t)
+		boss, _, x := p.waiting()
+		times := 1
+		if stop {
+			p.must("phone", "POST", "/api/landings/stop", map[string]any{"repo": "me/shop", "number": 3})
+			p.hears(boss, "stopped", 1, "me/shop#3 was not merged")
+			p.ends(boss)
+			times = 2
+		}
+		x.Unsure = true
+		p.over(boss, x, wire.LandEnded, "GitHub only answers with an error")
+		p.hears(boss, "nobody knows", times, "me/shop#3 may have been merged or not", "GitHub only answers with an error")
+		if lands, _ := p.told(boss); strings.Contains(lands[times-1].Text, "not merged") {
+			t.Errorf("it says that nothing was merged: %s", lands[times-1].Text)
+		}
+		p.ends(boss)
+		p.again()
+		p.hears(boss, "after a new start", times)
+	}
+}
+
 // Of red checks a coordinator hears once: not as a fault as well, whichever comes first.
 func TestRedChecksAreOneMessage(t *testing.T) {
 	for _, first := range []string{"the wait", "the checks"} {

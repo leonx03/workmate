@@ -193,10 +193,12 @@ func TestStartAManager(t *testing.T) {
 	if m, o := has(); m != 1 || o != 0 {
 		t.Errorf("%d managers and %d others", m, o)
 	}
+	// Far is on already then, as with goOn of the desk: the app links anew when that
+	// changes, and before it does the old link still answers, so nobody can wait for it.
+	a.keep(func(c *Config) { c.Far = true })
 	if err := a.SetMode(wire.ModeAuto, nil); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "it is linked again", func() bool { know(); return get(t, use(a, boss, "show_sessions", map[string]any{})).ok })
 	before := n.asks(phone, boss)
 	if r, _ := n.told(phone, boss, false, use(a, boss, "start_session", in)); !r.ok || n.asks(phone, boss) != before {
 		t.Errorf("by itself: %+v, with %d questions", r, n.asks(phone, boss)-before)

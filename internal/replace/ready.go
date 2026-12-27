@@ -101,11 +101,15 @@ func (o options) putReady(out io.Writer, t times) int {
 }
 
 // knowsSoon is knows for an app that can be away for a moment: it links anew to tell the
-// server of the version that was put ready before.
+// server of the version that was put ready before. The time for that begins with the first
+// answer that it is away, so a server that is slow to answer does not use it up.
 func (r *runner) knowsSoon(ctx context.Context) error {
-	for began := time.Now(); ; pause(ctx, r.t.Look) {
-		if err := r.knows(ctx); err == nil || !errors.Is(err, errNotLinked) || time.Since(began) > r.t.Relink {
+	for away := (time.Time{}); ; pause(ctx, r.t.Look) {
+		err := r.knows(ctx)
+		if err == nil || !errors.Is(err, errNotLinked) || !away.IsZero() && time.Since(away) > r.t.Relink {
 			return err
+		} else if away.IsZero() {
+			away = time.Now()
 		}
 	}
 }

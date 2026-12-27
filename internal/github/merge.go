@@ -14,11 +14,12 @@ import (
 
 // Pull is what a person has to know of a pull request before it is merged.
 type Pull struct {
-	Title string `json:"title"`
-	State string `json:"state"` // open or closed
-	Draft bool   `json:"draft"`
-	Head  End    `json:"head"`
-	Base  End    `json:"base"`
+	Title  string `json:"title"`
+	State  string `json:"state"` // open or closed
+	Merged bool   `json:"merged"`
+	Draft  bool   `json:"draft"`
+	Head   End    `json:"head"`
+	Base   End    `json:"base"` // also after the merge: where it went into
 }
 
 // End is one side of a pull request.

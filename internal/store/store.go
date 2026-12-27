@@ -561,6 +561,8 @@ const stoppedLand = "this session was stopped"
 // first that it may, before the app hears that. So whatever a person ends has an end
 // here, also if the step of the app that it waits comes later: that never makes it wait
 // again. But if it turns out to be merged after all, that is so, and the session hears it.
+// It also hears it if the app cannot say whether it was, because an end by a person says
+// that it was not.
 func (s *session) land(x wire.Land) {
 	i := slices.IndexFunc(s.lands, func(y landed) bool { return y.ID == x.ID })
 	if i < 0 {
@@ -577,7 +579,7 @@ func (s *session) land(x wire.Land) {
 	}
 	y := &s.lands[i]
 	switch {
-	case x.State == wire.LandMerged && y.State != wire.LandMerged:
+	case y.State != wire.LandMerged && (x.State == wire.LandMerged || x.State == wire.LandEnded && x.Unsure && !y.Unsure):
 		*y = landed{Land: x}
 	case x.State == wire.LandWaits && y.early:
 		was := y.Land
