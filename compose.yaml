@@ -3,7 +3,10 @@
 name: workmate
 services:
   server:
-    build: .
+    build:
+      context: .
+      args:
+        COMMIT: ${WORKMATE_COMMIT:-} # optional: which version the server says it is
     restart: unless-stopped
     environment:
       WORKMATE_NAME: ${WORKMATE_NAME:-workmate}

@@ -180,6 +180,14 @@ func (a *App) pausing(life context.Context, p wire.Pause) {
 		}
 	case wire.PauseLift:
 		a.lift(p.ID)
+	case wire.PauseQuit:
+		u.mu.Lock()
+		parked := u.now != nil && u.now.ID == p.ID && u.now.Phase == wire.UpdateParked
+		u.mu.Unlock()
+		if parked && a.opt.Close != nil {
+			log.Print("an update of Workmate: it closes, to be replaced")
+			go a.opt.Close() // that ends this connection too
+		}
 	}
 }
 
