@@ -2131,8 +2131,8 @@ func TestAFaultWhileTheCoordinatorMoves(t *testing.T) {
 	if _, why := n.ask(wire.Lead{Session: boss, Do: "start", Folder: "/w/a", Model: "qwen", Title: "a secret title", Text: "one"}); why != "" {
 		t.Fatal(why)
 	}
-	i := slices.IndexFunc(n.srv.store.List(), func(x wire.Session) bool { return x.Parent == boss })
-	one := n.srv.store.List()[i].ID
+	list := n.srv.store.List() // once: two that were used at the same time can change places
+	one := list[slices.IndexFunc(list, func(x wire.Session) bool { return x.Parent == boss })].ID
 	n.finish(boss, "I wait")
 	n.finish(one, "ready")
 	n.finish(boss, "I heard")
