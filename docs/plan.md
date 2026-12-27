@@ -1188,7 +1188,7 @@ Go is mainly faster to build with, not faster to run. The network library decide
 - **Two people at once.** Each press names the update that was seen. If that is over, or somebody chose already, or that step is being stopped, it is refused with that reason. What does not end can be stopped again after 30 seconds.
 - **An open page is nobody who waits.** Only the script, and pressing Stop this or Wait on, count for the 30 minutes. After Wait on they begin when the person is asked again, so that this one can still choose without a script. Pressing it once more before that puts nothing off. Once all is ready, the 10 minutes stay 10 minutes.
 
-The script uses the program of the server, on the server itself. On a computer where agents work, a command with `workmate-server` and `approve`, `remove` or `update` asks a person. That reads text, so it is no wall. Only where commands [go on by themselves](#who-goes-on-by-themselves), what just reads goes on:
+The script uses the program of the server, on the server itself. On a computer where agents work, a command with `workmate-server` and `approve`, `remove` or `update` asks a person, and so does one that starts `workmate-update`. That reads text, so it is no wall. Only where commands [go on by themselves](#who-goes-on-by-themselves), what just reads goes on:
 
 - That is a fixed list in `internal/kinds/server.go`: `devices` and `update status`. They show the linked devices with their owners, and how an update is doing: what it waits for, with the title of the session and the command or question itself. Nothing in it is to sign in with. Of a [private session](#models) `status` and `wait` only say that one is at work, waits for an answer or went on, because an outside model can read it: no title, tool, command, question or reason. A session that is gone counts as private. Asking for the status counts as somebody who follows the update, so that is not called off meanwhile. `update wait` is not in the list, because it can say in the name of a person that it may wait on.
 - It counts only if it is known in full: these words and no others, also through `docker exec` and `docker compose exec` with options for the screen, the project or its file, and in `bash -lc` or `wsl -e`. The rest of the line goes by its own rules.
@@ -1201,6 +1201,7 @@ The script uses the program of the server, on the server itself. On a computer w
 | `workmate-server update status` | Shows it once, as JSON, also which sessions went on and which did not, and why | 0 ready or done, 1 off or none, 3 waiting, 4 a person has to choose |
 | `workmate-server update stop ID` | Ends that one thing, because a person says so. The session goes on, and hears after the update to start it again | 0, 2 unknown |
 | `workmate-server update cancel` | Calls it off | 0, 2 there is none |
+| `workmate-server update quit` | Asks the app to close, so that it can be replaced. Only once all is ready | 0, 2 not ready |
 
 They give 5 if the server does not answer. **A person has to choose** when no session in charge can tell how long work goes, when work that is stuck cannot be ended, after three times holding in vain, or when the computer is not reachable. With an app that does not let the sessions look yet, that is for all long work after 10 minutes. `wait` and `status` show who looked, and what it said. Then `update wait` once more means: wait on, and ask me again in 30 minutes.
 
@@ -1209,6 +1210,20 @@ They give 5 if the server does not answer. **A person has to choose** when no se
 3. After replacing the app, ask `update status` until the phase is `done`. The code alone does not say it: `ready` gives 0 too, and for a moment that is still the phase while the new app already counts as linked.
 
 The app from before this version cannot do this, so that one is replaced once with all sessions quiet.
+
+**`workmate-update` does those three steps**, on the computer with the app, and puts the old version back if the new one does not work. The [README](../README.md#update-it-while-sessions-are-at-work) says how to use it.
+
+- **The app, the server or both.** What is left out is neither replaced nor put back. For the server it carries out the commands that the person gave, so it knows nothing of Docker. No command comes from the page or the server.
+- **It works when** the new server answers and the app links to it within 2 minutes, and when the new app links and stays for 5 seconds. A new app that ends or does not link in that time does not work.
+- **Never without an app.** The new one and a copy of the old one are laid beside its place before anything is touched, so a full disk shows then. Each comes in place in one step of the file system.
+- **Cut off at any moment**, it goes on after a next start: each step is in `replace.json` in the settings before it is done. That file also says afterwards how it went. No command and no output of one is in it. Only one runs at a time.
+- **Without a person** it goes on too, with `-apart` also without its window. What takes long is then for the page: it never says to wait on in the name of a person.
+- **Never from a session.** It refuses that, and a command that names it asks a person, also where commands [go on by themselves](#who-goes-on-by-themselves).
+- **An app that is its own server** is asked through a socket in its settings, `server/admin.sock`, which that server has to open. The socket goes and comes with the app, so silence there is no failure for the first 5 minutes.
+
+**What goes back, and what never does.** Conversations never go back, so nothing that was said or done after the update is lost. Of the settings only `config.json` and `vpn.conf` go back, and only while it is sure that the new app never linked and nobody changed the rights since. In doubt they stay as they are. `work.json` never goes back: an answer is taken off it when it is used, so an older copy would let a yes count twice, and forget copies, commits and questions of later. The other files hold steps that still have to be sent, or what is so at this moment.
+
+**What is on disk only gets fields added**, for the app and the server. So an older version always opens what a newer one wrote. It may drop what it does not know, and nothing may depend on that being kept. A change that cannot do this needs a step of its own in the plan.
 
 The versions of Claude Code and Codex that work are listed per release, because an update of those can break the link.
 

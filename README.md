@@ -50,6 +50,49 @@ Chrome on Android installs the page as an app only from an https address.
 
 Once a linked device has opened the page on https, browsers that open it by name on http go to https. If https ever fails, open the server by its address, such as `http://100.64.0.1/`: that stays on http. The address is in Tailscale's list of machines. The browser keeps what it remembers for each address apart, so send unfinished messages first: a draft from http does not come along. Sessions, files and approved devices are on the server and stay. The apps keep using http, inside Tailscale's own encryption. If the access rules of your network name ports, allow 443 next to 80.
 
+## Update it while sessions are at work
+
+`workmate-update` replaces the app, the server or both. It waits until each session is at a safe point, replaces, and the sessions go on by themselves. If the new version does not work, it puts the old one back. It is in the same download as the app, for Windows and Linux.
+
+Both have to know this already. An app or server from before it is replaced by hand once, with all sessions quiet.
+
+Do this in a window of your own on the computer with the app, never from a session: its own agent is stopped for it. For the server, stand in the folder with `compose.yaml`.
+
+1. **Get the new app**, and put it in a folder of its own, not over the old one.
+2. **Get the new server ready**, if you replace that too. First keep the one in use, then make the new one. This replaces nothing yet:
+
+   ```
+   docker tag workmate-server workmate-server:before
+   git pull
+   docker compose build
+   ```
+
+   To see later which version it is, set `WORKMATE_COMMIT` to the commit before the last line.
+3. **Write down how the old server comes back**, in a file `back.cmd` on Windows, or `back.sh` on Linux:
+
+   ```
+   docker tag workmate-server:before workmate-server
+   docker compose up -d --no-build
+   ```
+
+4. **Start it.** On Windows, on one line:
+
+   ```
+   workmate-update -app C:\Workmate\workmate.exe -new C:\New\workmate.exe -server "docker compose exec -T server workmate-server" -replace "docker compose up -d --no-build" -back "cmd /c back.cmd"
+   ```
+
+   On Linux the same, with `-back "sh back.sh"` and the paths there. A path with spaces stands between quotes; inside a command use single ones.
+   - **Only the app:** leave out `-replace` and `-back`.
+   - **Only the server:** leave out `-app` and `-new`.
+   - **The app is its own server:** give only `-app` and `-new`.
+   - **More than one computer:** add `-computer` with the name of this one.
+5. **Wait.** It says what it waits for. If something takes very long, it asks you to choose. With `-apart` it goes on without the window, and you choose on the page of Workmate.
+6. **Look how it went**: in the window, or in `replace.json` in the settings, `%AppData%\workmate` on Windows and `~/.config/workmate` on Linux. `outcome` is `replaced`, `back` (the old version is there again, and `why` says the reason), `server` (only the server is new) or `nothing`.
+
+Was it cut off, for example because the power failed? Start it again with the same words. It first repairs what was half done. The old app stays beside the new one as `workmate.exe.before` or `workmate.before`, until the next update.
+
+Your conversations are never put back to an older state. Only the settings of the app are, and only if the new app never linked.
+
 ## Test it
 
 `go test ./...` takes some minutes. `go test -tags check -v ./check` tries everything together: the server in its container, the app, Claude Code and a phone, on a made-up network with a fake model. It also lets the agents try to get out of the sandbox.
