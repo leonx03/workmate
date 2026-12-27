@@ -124,8 +124,7 @@ func (a *App) waitForRoom(ctx context.Context, session string, boxed bool) error
 				}
 				return nil
 			}
-			if idle := a.opt.Agent.Idle(); idle > 0 {
-				a.opt.Agent.Trim(idle - 1)
+			if a.opt.Agent.MakeRoom(ctx) {
 				pause(ctx, time.Second) // it needs a moment to go
 				continue
 			}
@@ -209,15 +208,15 @@ func (a *App) Memory() *wire.Memory {
 }
 
 // watchMemory tells what each session uses, and steps in when a computer is
-// almost out of memory: idle agents go, and if that is not enough, the
-// session that uses most.
+// almost out of memory: idle agents go, then one by one those that only have
+// something in the background, and if that is not enough, the session that uses most.
 func (a *App) watchMemory(ctx context.Context) {
 	low := 0
 	for ctx.Err() == nil {
 		use := a.measureMemory(ctx)
 		if boxes := a.boxNames(); !a.almostOut(ctx, false) && (len(boxes) == 0 || !a.almostOut(ctx, true)) {
 			low = 0
-		} else if a.opt.Agent.Trim(0) == 0 {
+		} else if a.opt.Agent.Trim(0) == 0 && !a.opt.Agent.MakeRoom(ctx) {
 			// Twice in a row, so that a short peak does no harm.
 			if low++; low > 1 {
 				low = 0

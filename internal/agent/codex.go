@@ -161,6 +161,7 @@ type codexLine struct {
 		Model  string         `json:"model"`
 		Client string         `json:"userAgent"`
 		Data   []codexCommand `json:"data"`
+		Next   string         `json:"nextCursor"`
 	} `json:"result"`
 	Params struct {
 		Thread    string          `json:"threadId"`
@@ -374,6 +375,9 @@ func (c *codex) result(l codexLine, emit func(wire.Event)) error {
 		return c.call("thread/resume", m)
 	case listCommands:
 		c.endThose(l.Result.Data)
+		if l.Result.Next == "" { // else there are more
+			c.onlyThose(l.Result.Data)
+		}
 	case forkThread:
 		c.forked(method, string(l.ID), l.Result.Thread.ID)
 	case "thread/start", "thread/resume":

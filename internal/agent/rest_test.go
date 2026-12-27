@@ -1,0 +1,255 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+const (
+	serves = `{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b","task_type":"local_bash","description":"serve"}]}`
+	served = `{"type":"system","subtype":"background_tasks_changed","tasks":[]}`
+	turned = `{"type":"result"}`
+)
+
+// lost is what the conversation says of work that ended with the agent.
+func (x *held) lost() (what, why string) {
+	id := ""
+	for _, ev := range x.events {
+		if ev.Kind == wire.Tool && ev.Tool == wire.Self {
+			if id != "" {
+				x.t.Errorf("told twice: %+v", x.events)
+			}
+			id, what = ev.ID, ev.Text+"\n"+ev.Detail
+		} else if ev.Kind == wire.Result && ev.ID == id && id != "" {
+			why = ev.Text
+		}
+	}
+	return what, why
+}
+
+func (x *held) there(what string, want bool) {
+	x.t.Helper()
+	x.r.mu.Lock()
+	defer x.r.mu.Unlock()
+	if got := x.r.stdin != nil; got != want {
+		x.t.Errorf("%s: the agent is there: %v", what, got)
+	}
+}
+
+// hasProgram gives the agent a group, so that it can be let go. Nothing runs in it.
+func (x *held) hasProgram() {
+	c := exec.Command(os.Args[0], "-test.run", "^$")
+	x.r.cmd, x.r.group, x.r.gone = c, newGroup(c, ""), make(chan struct{})
+	if err := c.Start(); err != nil {
+		x.t.Fatal(err)
+	}
+	x.r.group.started()
+	x.t.Cleanup(func() { x.r.group.kill(); c.Wait() })
+}
+
+func TestTimeDoesNotEndWorkInTheBackground(t *testing.T) {
+	x := newHeld(t, wire.Claude, wire.Yes)
+	x.hasProgram()
+	x.says(serves, turned)
+	for range 3 {
+		x.r.rested()
+		x.there("while it serves", true)
+	}
+	x.says(served)
+	x.there("it has its time first", true)
+	x.r.rested()
+	x.there("after that work", false)
+	if what, _ := x.lost(); what != "" {
+		t.Errorf("nothing ended with it, but it says %s", what)
+	}
+
+	x = newHeld(t, wire.Claude, wire.Yes)
+	x.hasProgram()
+	x.says(turned)
+	x.r.rested()
+	x.there("one that left nothing", false)
+}
+
+// more adds agents that rest, each one later than the one before.
+func (x *held) more(n int) (out []*held) {
+	x.r.began = time.Now().Add(-time.Hour)
+	for i := range n {
+		y := newHeld(x.t, wire.Claude, wire.Yes)
+		y.hasProgram()
+		y.r.host, y.r.session = x.h, fmt.Sprint("more", i)
+		y.r.turns, y.r.begun, y.r.began = 0, false, x.r.began.Add(time.Duration(i+1)*time.Minute)
+		x.h.all[y.r.session] = y.r
+		out = append(out, y)
+	}
+	return out
+}
+
+func TestTheLimitDoesNotEndWorkInTheBackground(t *testing.T) {
+	x := newHeld(t, wire.Claude, wire.Yes)
+	x.hasProgram()
+	x.says(serves)
+	x.r.turns, x.r.begun = 0, false // without what comes after a turn
+	list := x.more(mostIdle)
+	if n := x.h.Trim(mostIdle); n != 1 {
+		t.Errorf("%d went", n)
+	}
+	x.there("the longest idle one, that serves", true)
+	list[0].there("the next one", false)
+	list[1].there("the one after that", true)
+	x.says(served)
+	x.h.Trim(3)
+	x.there("once that work ended", false)
+	list[1].there("a later one", true)
+}
+
+func TestMemoryEndsWorkInTheBackgroundLast(t *testing.T) {
+	x := newHeld(t, wire.Claude, wire.Yes)
+	x.hasProgram()
+	x.says(serves)
+	x.r.turns, x.r.begun = 0, false
+	other := x.more(1)[0]
+	if n := x.h.Trim(0); n != 1 {
+		t.Errorf("%d went", n)
+	}
+	other.there("the other", false)
+	x.there("the one that serves", true)
+
+	// The other is not gone yet, so what it gives back is not known.
+	soon, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if !x.h.MakeRoom(soon) {
+		t.Error("it does not wait for the one that goes")
+	}
+	x.there("while another goes", true)
+	x.h.mu.Lock()
+	delete(x.h.all, other.r.session)
+	x.h.mu.Unlock()
+	close(x.r.gone)
+	if !x.h.MakeRoom(t.Context()) {
+		t.Error("nothing made room")
+	}
+	x.there("without another", false)
+	if what, why := x.lost(); !strings.Contains(what, "serve") || !strings.Contains(why, "short of memory") {
+		t.Errorf("the conversation says %q, because %q", what, why)
+	}
+	x.h.all = map[string]*run{}
+	if x.h.MakeRoom(t.Context()) {
+		t.Error("nobody was there")
+	}
+}
+
+func TestTheConversationSaysWhatEnded(t *testing.T) {
+	for name, end := range map[string]func(x *held){
+		"short of memory": func(x *held) { x.h.End("s", "It is short of memory.") },
+		"folder changed":  func(x *held) { x.h.Renew("s", "The folder changed.") },
+		"new agent":       func(x *held) { x.r.rest(startsAnew) },
+		"Workmate":        func(x *held) { x.h.Close() },
+		"by itself": func(x *held) {
+			x.r.feed = &feed{to: x.out}
+			x.r.read(strings.NewReader(""))
+		},
+	} {
+		x := newHeld(t, wire.Claude, wire.Yes)
+		x.hasProgram()
+		x.says(serves, turned)
+		end(x)
+		x.r.mu.Lock()
+		x.r.loses("again")
+		x.r.mu.Unlock()
+		if what, why := x.lost(); !strings.Contains(what, "in the background: serve") || !strings.Contains(why, name) {
+			t.Errorf("%s: it says %q, because %q", name, what, why)
+		}
+	}
+	// After an update the session hears it from the server.
+	x := newHeld(t, wire.Claude, wire.Yes)
+	x.hasProgram()
+	x.says(serves, turned)
+	x.r.pause.parking = true
+	x.r.stop(closed)
+	if what, _ := x.lost(); what != "" {
+		t.Errorf("for an update it says %s", what)
+	}
+}
+
+// What a stopped turn waited for ended with it, also if nobody says so.
+func TestAStoppedTurnLeavesNothingToWaitFor(t *testing.T) {
+	x := newHeld(t, wire.Claude, wire.Yes)
+	x.hasProgram()
+	x.says(use("1", "Agent", `{"prompt":"look"}`), hooked("1", "Agent", `{"prompt":"look"}`),
+		`{"type":"system","subtype":"task_started","task_id":"a","tool_use_id":"1","task_type":"local_agent","description":"look","is_backgrounded":false}`, turned)
+	x.r.rested()
+	x.there("Claude Code", false)
+
+	x = newHeld(t, wire.OpenAI, wire.Yes)
+	x.hasProgram()
+	for _, id := range []string{"1", "2"} {
+		x.says(fmt.Sprintf(`{"method":"item/started","params":{"threadId":"t","item":{"type":"commandExecution","id":%q,"command":"make it"}}}`, id))
+	}
+	x.says(`{"method":"turn/completed","params":{"threadId":"t","turn":{"status":"interrupted"}}}`)
+	x.want("nobody knows yet", "background 1", "background 2")
+	lists := func(data string) {
+		t.Helper()
+		if !strings.Contains(x.answered(), listCommands) {
+			t.Fatal("it does not ask what goes on")
+		}
+		for id, method := range x.r.p.(*codex).calls {
+			if method == listCommands {
+				x.says(fmt.Sprintf(`{"id":%s,"result":%s}`, id, data))
+			}
+		}
+	}
+	lists(`{"data":[{"itemId":"2","processId":"9"}],"nextCursor":"more"}`)
+	x.want("there are more", "background 1", "background 2")
+	x.r.rested()
+	lists(`{"data":[{"itemId":"2","processId":"9"}],"nextCursor":null}`)
+	x.want("one goes on", "background 2")
+	x.r.rested()
+	x.there("Codex with a command", true)
+	lists(`{"data":[]}`)
+	x.r.rested()
+	x.there("Codex", false)
+}
+
+// A command can leave something running without a name. Then it is about the programs.
+func TestWhatACommandLeftKeepsItsAgent(t *testing.T) {
+	x := newHeld(t, wire.Claude, wire.Yes)
+	if os.Getenv("WORKMATE_TEST_SERVES") != "" {
+		io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
+	}
+	x.h.Looks = time.Nanosecond
+	c := exec.Command(os.Args[0], "-test.run", "^TestWhatACommandLeftKeepsItsAgent$")
+	c.Env = append(os.Environ(), "WORKMATE_TEST_SERVES=1")
+	in, _ := c.StdinPipe()
+	x.r.cmd, x.r.group = c, newGroup(c, "")
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	x.r.group.started()
+	t.Cleanup(func() { in.Close(); x.r.group.kill(); c.Wait() })
+	now, ok := x.r.programs()
+	x.says(turned)
+	x.r.pause.left = &remains{id: "left-1", text: "serve &", since: time.Now(), before: map[int]bool{}}
+	x.r.rested()
+	x.there("a program is new", true)
+	if !ok {
+		return // it cannot be seen here, so the agent stays
+	}
+	for range 100 { // on Windows a program can get another one beside it when it starts
+		x.r.pause.left = &remains{id: "left-1", text: "serve &", since: time.Now(), before: now}
+		if x.r.rested(); x.r.stdin == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+		now, _ = x.r.programs()
+	}
+	x.there("no program is new", false)
+}

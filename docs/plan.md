@@ -116,7 +116,7 @@ A command can change files, so it never gets more than the right to change files
 
 Switching off the sandbox or direct work therefore stops the sessions that are at work there, also in the middle of a turn. The page first says how many that are, and a no changes nothing. It counts the folders inside that follow the folder, and for direct work also other computers that are on and have the folder, because that counts there too. The same session goes on with your next message once that place is allowed again.
 
-Taking own rules away and putting the setup back say the same if a place to work goes away with it. Not counted there: sessions that stop because their account or model gets less. Nowhere counted: a session whose turn has ended. Its agent goes too, and a command that it left running in the background ends with it, within some 10 seconds. The app cannot tell such a command from the helpers of the agent itself.
+Taking own rules away and putting the setup back say the same if a place to work goes away with it. Not counted there: sessions that stop because their account or model gets less. Nowhere counted: a session whose turn has ended. Its agent goes too, and a command that it left running in the background ends with it, within some 10 seconds. The conversation says so then.
 
 ### How agents work on a computer
 
@@ -1055,7 +1055,10 @@ A long conversation takes more, and so does what an agent starts: a build or a t
 
 - **Before an agent starts**, there must be 1 GB for it, on top of what stays free for the rest: an eighth of the computer, at least 1 and at most 4 GB. If not, idle agents go first. If that is not enough, the message waits its turn. The session says so, and Stop takes the message back. One agent may always run.
 - **Idle agents.** One that has nothing to do stops after ten minutes, and sooner if there are more than four. While files for its next message come in, it does not count as idle. The next message starts it again in the same conversation.
-- **When it runs out anyway**, because a command grows while it runs: if less than half of what should stay free is left, all idle agents stop. If that does not help within a few seconds, the session that uses most stops, if that is more than 2 GB. It says why, and its files stay.
+- **Work in the background keeps its agent**, however long it takes: a build, a test or a server that goes on after the turn. Such an agent counts among the four, but another one goes in its place. Once that work has ended, it stops like any other. The app goes by the list that [an update](#with-sessions-at-work) uses too. Of a command that may have left something running without a name, it looks whether a program is still there that was not there before. Where it cannot look, as on macOS, the agent stays.
+- **The price** is memory: a server that is never stopped keeps its agent, until memory is short. Then such an agent goes too, but only after all others without a turn, and one at a time.
+- **If work in the background ends with its agent**, because memory is short, the session needs a new agent, or the agent stops, the conversation says what ended and why. Not after a crash of the app or the computer.
+- **When it runs out anyway**, because a command grows while it runs: if less than half of what should stay free is left, all idle agents stop, and then one by one those that only have work in the background. If that does not help within a few seconds, the session that uses most stops, if that is more than 2 GB. It says why, and its files stay.
 - **Nothing stays behind.** When an agent stops, all that it started stops too, also a server or a watcher in the background. Claude Code by itself leaves those running. After a crash of the app, Windows does this at once, and on Linux the app does it at its next start.
 - **It shows.** Each session shows what it uses, and the settings show what is free on each computer and who uses the rest.
 

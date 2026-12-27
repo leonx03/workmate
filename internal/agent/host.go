@@ -428,7 +428,7 @@ func (h *Host) giveLocked(j Job, t turn) error {
 		return nil
 	}
 	if r != nil && r.isStale() {
-		if !r.rest() {
+		if !r.rest(startsAnew) {
 			return errors.New("the rights of this folder changed; send this again when the answer is finished")
 		}
 		r = nil
@@ -437,21 +437,21 @@ func (h *Host) giveLocked(j Job, t turn) error {
 		return errors.New("a session cannot move into or out of the sandbox")
 	}
 	if r != nil && r.account.ID != j.Account.ID {
-		if !r.rest() {
+		if !r.rest(startsAnew) {
 			return ErrOther
 		}
 		r = nil
 	}
 	// Other notes need a new start. An agent at work keeps those it has, and so
 	// does one in a sandbox without a new one to start in.
-	if r != nil && r.notes != j.Notes && j.Boxed == (j.Box != nil) && r.rest() {
+	if r != nil && r.notes != j.Notes && j.Boxed == (j.Box != nil) && r.rest(startsAnew) {
 		r = nil
 	}
 	// Neither does an agent hear later of a tool that came or went.
-	if r != nil && !slices.EqualFunc(r.tools, slices.Concat(h.Tools, j.Tools), func(a, b Tool) bool { return a.Name == b.Name }) && j.Boxed == (j.Box != nil) && r.rest() {
+	if r != nil && !slices.EqualFunc(r.tools, slices.Concat(h.Tools, j.Tools), func(a, b Tool) bool { return a.Name == b.Name }) && j.Boxed == (j.Box != nil) && r.rest(startsAnew) {
 		r = nil
 	}
-	if r != nil && j.Account.Kind == wire.Own && j.Conversation != "" && (r.size != j.Room.Size || r.model != j.Model) && r.rest() {
+	if r != nil && j.Account.Kind == wire.Own && j.Conversation != "" && (r.size != j.Room.Size || r.model != j.Model) && r.rest(startsAnew) {
 		r = nil // it only hears at its start how much the model holds
 	}
 	if r != nil {
@@ -653,17 +653,24 @@ func (r *run) restLater() {
 	if r.idle != nil {
 		r.idle.Stop()
 	}
-	r.idle = time.AfterFunc(keepIdle, func() {
-		if !r.keeps() {
-			r.rest()
-			return
-		}
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		if r.turns == 0 && r.stdin != nil {
-			r.restLater()
-		}
-	})
+	r.idle = time.AfterFunc(keepIdle, r.rested)
+	if c, ok := r.p.(*codex); ok {
+		c.askCommands()
+	}
+}
+
+// rested comes when an agent had no work for that time.
+func (r *run) rested() {
+	r.lookLeft()
+	if !r.keeps() {
+		r.rest("")
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.turns == 0 && r.stdin != nil {
+		r.restLater()
+	}
 }
 
 // finish ends a turn, and begins the next one. A problem is what went wrong, if
@@ -950,7 +957,7 @@ func (h *Host) Leave(ctx context.Context, session string) bool {
 	if r == nil {
 		return true
 	}
-	rests := r.restLocked()
+	rests := r.restLocked(startsAnew)
 	r.mu.Unlock()
 	if !rests {
 		return false
@@ -968,7 +975,7 @@ func (h *Host) Leave(ctx context.Context, session string) bool {
 func (h *Host) Renew(session, why string) {
 	if r := h.locked(session); r != nil {
 		r.stale = true
-		stops := why != "" && !r.restLocked()
+		stops := why != "" && !r.restLocked(why)
 		if stops {
 			r.endLocked(why)
 		}
@@ -1069,7 +1076,8 @@ func (h *Host) Stop(session string) {
 
 // Close stops all agents and what they started. It says nothing of the turns
 // that this cuts off: the server marks those when the app is there again. Only
-// what a person stopped is told, or it would go on by itself then.
+// what a person stopped is told, or it would go on by itself then, and long work
+// that ends.
 func (h *Host) Close() {
 	h.closing.Store(true)
 	h.mu.Lock()
@@ -1102,6 +1110,7 @@ func (r *run) stop(why string) {
 
 // endLocked says that the agent ends now, and why.
 func (r *run) endLocked(why string) {
+	r.loses(why)
 	r.ended = why
 	r.ending.Store(true)
 }
@@ -1161,19 +1170,61 @@ func (h *Host) idleLocked() []*run {
 }
 
 // Trim lets idle agents go until at most keep are left, the longest idle one
-// first. It returns how many went. With an update coming, one with long work only
-// goes if none may stay.
+// first. It returns how many went. One with long work counts, but always stays.
 func (h *Host) Trim(keep int) (n int) {
+	list := h.idle()
+	if len(list) <= keep {
+		return 0
+	}
+	lookAll(list)
 	h.mu.Lock() // so that none of them gets a message meanwhile
 	defer h.mu.Unlock()
-	list := h.idleLocked()
+	list = h.idleLocked()
 	most := max(len(list)-keep, 0)
 	for _, r := range list {
-		if n < most && (keep == 0 || !r.keeps()) && r.rest() {
+		if n < most && !r.keeps() && r.rest("") {
 			n++
 		}
 	}
 	return n
+}
+
+// MakeRoom lets one idle agent go because memory is short, the longest idle one
+// first, and waits until it is gone. One with long work only goes if there is no
+// other, also none that is on its way out: so no more work ends than has to. It
+// reports whether one went.
+func (h *Host) MakeRoom(ctx context.Context) bool {
+	lookAll(h.idle())
+	h.mu.Lock()
+	list := h.idleLocked()
+	var r *run
+	if i := slices.IndexFunc(list, func(r *run) bool { return !r.keeps() }); i >= 0 {
+		r = list[i]
+	} else if r = h.leavingLocked(); r == nil && len(list) > 0 {
+		r = list[0]
+	}
+	went := r != nil && r.rest("This computer was short of memory, and no other agent could make room.")
+	h.mu.Unlock()
+	if went {
+		select {
+		case <-r.gone:
+		case <-ctx.Done():
+		}
+	}
+	return went
+}
+
+// leavingLocked finds an agent that was let go and is not gone yet.
+func (h *Host) leavingLocked() *run {
+	for _, r := range h.all {
+		r.mu.Lock()
+		leaves := r.stdin == nil && r.turns == 0 && r.held == 0
+		r.mu.Unlock()
+		if leaves {
+			return r
+		}
+	}
+	return nil
 }
 
 // Memory tells how much each agent uses, with all that it started. What works
@@ -1197,14 +1248,17 @@ func (h *Host) Sweep() {
 	}
 }
 
-// rest lets an agent without work go. The next message resumes it.
-func (r *run) rest() bool {
+const startsAnew = "The session needed a new agent."
+
+// rest lets an agent without work go. The next message resumes it. Why is told if
+// long work ends with it.
+func (r *run) rest(why string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.restLocked()
+	return r.restLocked(why)
 }
 
-func (r *run) restLocked() bool {
+func (r *run) restLocked(why string) bool {
 	if r.held > 0 {
 		return false
 	}
@@ -1217,6 +1271,7 @@ func (r *run) restLocked() bool {
 		return false
 	}
 	if r.stdin != nil {
+		r.loses(why)
 		r.stdin.Close()
 		r.stdin = nil
 		if r.box != nil { // its sandbox takes memory, so that does not wait long
@@ -1276,6 +1331,7 @@ func (r *run) read(out io.Reader) {
 	r.host.mu.Lock()
 	r.mu.Lock()
 	busy, why := r.begun, r.ended
+	r.loses("The agent stopped by itself.") // unless that was told already
 	own := r.now.own
 	again := r.again
 	if !busy || !lacks || r.upto != upto || r.halted || r.ending.Load() || r.host.stage.Load() == holds || r.stale {
