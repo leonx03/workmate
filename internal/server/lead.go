@@ -100,6 +100,8 @@ func (s *Server) led(me wire.Session, l *link, q wire.Lead) (wire.Led, error) {
 		return wire.Led{}, errNoPR
 	case "merge":
 		return s.leadMerge(me, l, q)
+	case "back":
+		return s.leadBack(me, q)
 	}
 	// The rest is about one session.
 	list := s.reached(me, l)
