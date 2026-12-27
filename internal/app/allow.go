@@ -101,6 +101,9 @@ func (a *App) kindsOf(session string, act agent.Action) []string {
 	return nil
 }
 
+// writtenBy is kinds.Written. A test puts another one in its place.
+var writtenBy = kinds.Written
+
 // unwritten gives a command as the rules read it: without the texts that it only
 // writes to files. That is only so where commands directly on the computer go on
 // by themselves, if it is sure that the command does nothing else, and if the
@@ -111,7 +114,7 @@ func (a *App) unwritten(session string, w work, act agent.Action) agent.Action {
 		return act
 	}
 	// Only a folder that is surely the one where it begins.
-	rest, files, ok := kinds.Written(act.Command, kinds.Where{Power: act.Power, Dir: act.Now})
+	rest, files, ok := writtenBy(act.Command, kinds.Where{Power: act.Power, Dir: act.Now, Look: a.looks(w)})
 	if ok && a.decide(session, agent.Action{What: wire.Write, Paths: files}) == wire.Yes {
 		act.Command = rest
 	}

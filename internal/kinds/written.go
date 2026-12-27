@@ -113,6 +113,9 @@ func (x *writing) writes(p string) bool {
 		if !ok {
 			return false
 		}
+		if !x.r.looks(to) { // so it is not known what is there
+			return false
+		}
 		if st, err := os.Stat(to); err == nil && !st.Mode().IsRegular() {
 			return false
 		}
