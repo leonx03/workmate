@@ -42,6 +42,15 @@ const byComputer = () => {
   return bad;
 };
 // The rows of the first column stay where they are, and what waits counts on one of them.
+const underOther = () => {
+  const was = state, s = (folder, computer) => ({folder, computer, state: 'idle'}), show = f => `${f.name}=${f.sessions.length}(${f.kids.map(show)})`;
+  state = {computers: [{id: 'a', name: 'a', folders: ['C:\\', 'C:\\unused']}, {id: 'b', name: 'b', folders: ['c:/work', '/home/me/work']}], devices: [],
+    sessions: [s('C:\\work', 'a'), s('c:/work/', 'b'), s('C:\\work\\shop', 'a'), s('C:\\work\\shop2', 'a'), s('/home/me/work', 'b')]};
+  try {
+    const now = folders().map(x => x.c.id + ': ' + x.tops.map(show).join(' ')).join('; '), want = 'a: C:=0(unused=0(),work=1(shop=1(),shop2=1())); b: work=1() work=1()';
+    return now === want ? [] : [now];
+  } finally { state = was }
+};
 const rowsStay = () => {
   const was = {state, disk: new Map(disk)}, bad = [], must = (ok, what) => ok || bad.push(what);
   const c = (id, name) => ({id, name, online: true, folders: ['/work', '/tools'], linked: ['/work', '/tools'], rights: [{path: '/work', root: true}, {path: '/tools'}], accounts: [], seat: {}});
@@ -378,13 +387,8 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
     return wrong;
   });
   must(!lines.length, 'each piece of work has the word, the group and the track it should have' + lines.map(x => '\n  ' + x).join(''));
-  const tree = await p.evaluate(() => {
-    const was = state, s = (folder, computer) => ({folder, computer, state: 'idle'});
-    state = {computers: [{id: 'a', folders: ['C:\\', 'C:\\unused']}, {id: 'b', folders: []}], devices: [],
-      sessions: [s('C:\\work', 'a'), s('c:/work/', 'b'), s('C:\\work\\shop', 'a'), s('C:\\work\\shop2', 'a'), s('/home/me/work', 'b')]};
-    try { const show = f => `${f.name}=${f.sessions.length}(${f.kids.map(show)})`; return folders().map(show).join(' ') } finally { state = was }
-  });
-  must(tree === '/home/me/work=1() C:\\=0(unused=0(),work=2(shop=1(),shop2=1()))', 'each folder is under the one it is in, once for all computers: ' + tree);
+  const tree = await p.evaluate(underOther);
+  must(!tree.length, 'each folder is under the one it is in, on its own computer' + tree.map(x => '\n  not: ' + x).join(''));
   await home();
   must(await folderOf(p, place).first().getByLabel('waiting for human').isVisible(), 'a folder says that something in it waits');
   await shot(p, 'folders-first');
@@ -435,11 +439,12 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   must(/[\\/]client$/.test(await p.locator('#head dd').first().textContent()) && await p.getByText('the folder itself').isVisible(), 'a session in a new folder says where it works');
   await shot(p, 'where');
   await shelf();
-  await client().waitFor();
+  await client().click();
   await inIt(p, 'hello from a new folder').waitFor();
   must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'the folders fit on the phone');
   await shot(p, 'folders');
 
+  await shelf();
   await inIt(p, 'keep_tasks').click();
   await p.locator('.tasks summary').click();
   must(await p.getByText('Tasks 1/3').isVisible() && await p.locator('.tasks').getByText('It is clean.').isVisible(), 'the list of tasks of a manager shows');
@@ -657,11 +662,11 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'the phone shows a kept skill with its script');
   await shot(p, 'note-files');
 
-  // Five folders in each other. This folder is a repository, so only repositories show in it.
+  // Five folders in each other, with enough beside them that the column scrolls.
   let deep = linked;
   for (const name of LAYERS) {
-    for (let i = 10; i < 40; i++) fs.mkdirSync(`${deep}/a-${i}/.git`, {recursive: true});
-    deep += '/' + name; fs.mkdirSync(deep + '/.git', {recursive: true});
+    for (let i = 10; i < 40; i++) fs.mkdirSync(`${deep}/a-${i}`, {recursive: true});
+    deep += '/' + name; fs.mkdirSync(deep);
   }
   await p.goto(phoneURL); await folderOf(p, place).first().waitFor();
   await climbs(p, place, false);
