@@ -284,15 +284,83 @@ func TestAnswersThatAreKept(t *testing.T) {
 
 	// What cannot be written down does not count.
 	k.Keep("s", agent.Kept{ID: "last", Hash: "4", Got: &yes})
-	path := a.works.path
-	a.works.path = filepath.Join(path, "no", "such")
+	mend := breaks(a)
 	if _, there := k.Answer("s", "4", nil); there {
 		t.Error("a yes counts that can come back")
 	}
-	if k.Keep("s", agent.Kept{ID: "more", Hash: "5"}) == nil || len(a.works.get("s").Kept) != 2 {
+	if k.Keep("s", agent.Kept{ID: "more", Hash: "5"}) == nil || len(a.works.get("s").Kept) != 1 {
 		t.Errorf("%+v", a.works.get("s").Kept)
 	}
-	a.works.path = path
+	mend()
+	if _, there := k.Answer("s", "4", nil); there {
+		t.Error("a yes counts later, after the person was asked anew")
+	}
+
+	// It goes off the disk with the end of the turn, if not before.
+	k.Keep("s", agent.Kept{ID: "left", Hash: "6", Got: &yes})
+	mend = breaks(a)
+	if k.Drop("s", "left") == nil || a.forgetAsked("s") == nil || len(a.works.get("s").Kept) != 0 {
+		t.Errorf("%+v", a.works.get("s").Kept)
+	}
+	mend()
+	if err := a.forgetAsked("s"); err != nil {
+		t.Error(err)
+	}
+	if left := again(t, home).works.get("s").Kept; len(left) != 0 {
+		t.Errorf("after a start: %+v", left)
+	}
+}
+
+// breaks lets nothing be written about the sessions, until mend.
+func breaks(a *App) (mend func()) {
+	path := a.works.path
+	set := func(to string) {
+		a.works.mu.Lock()
+		defer a.works.mu.Unlock()
+		a.works.path = to
+	}
+	set(filepath.Join(path, "no", "such"))
+	return func() { set(path) }
+}
+
+// Before a turn too, a yes only counts when an earlier one cannot come back.
+func TestAYesBeforeATurnThatCannotBeUsedUp(t *testing.T) {
+	a, _ := newApp(t)
+	ev := wire.Event{Tool: "Rights", Text: "may it"}
+	hash := agent.Same("before a turn", ev.Tool, ev.Text, ev.Detail, ev.Why)
+	(keeps{&a.works}).Keep("s", agent.Kept{ID: "old", Hash: hash, First: true, Got: &agent.Said{OK: true}})
+	mend := breaks(a)
+	over := make(chan bool, 1)
+	a.update.enter(t.Context(), "s")
+	go func() { over <- a.ask(t.Context(), "s", ev) }()
+	other := func(than string) (id string) {
+		t.Helper()
+		for range 1000 {
+			a.mu.Lock()
+			for x := range a.asks {
+				id = x
+			}
+			a.mu.Unlock()
+			if id != "" && id != than {
+				return id
+			}
+			time.Sleep(time.Millisecond)
+		}
+		t.Fatal("it is not asked anew")
+		return ""
+	}
+	first := other("")
+	if !a.answered("s", first, true, true) {
+		t.Fatal("the answer is not taken")
+	}
+	next := other(first)
+	mend()
+	if !a.answered("s", next, true, true) || !<-over {
+		t.Error("who asked did not get the yes")
+	}
+	if _, there := (keeps{&a.works}).Answer("s", hash, nil); there {
+		t.Error("the yes from before counts too")
+	}
 }
 
 // An answer is for the turn that goes on, and not for what comes after it.

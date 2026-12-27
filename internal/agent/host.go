@@ -4,6 +4,7 @@ package agent
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -226,6 +227,8 @@ type question struct {
 	done  chan Said       // for a question of Workmate itself, instead of p
 	hash  string          // of all that was shown; see Same
 	got   *Said           // the answer, if that waits until the update is over
+	ev    wire.Event      // the question itself, to ask it anew
+	name  string          // what the agent calls it, if it was asked anew
 
 	step   string // of the agent that waits for it, if it is not one of Workmate itself
 	within bool   // it is in the middle of a step that runs
@@ -734,8 +737,24 @@ func (h *Host) answer(session, id string, got Said, here, lost bool) bool {
 		h.Keeper.Keep(session, asked.kept(id)) // if this fails, it is tried again when the agent is stopped
 		return true
 	}
+	if !lost && h.Keeper != nil && h.Keeper.Clean(session) != nil && got.OK {
+		r.askAnew(id, asked) // else an earlier yes for the same could count too, after a start of the app
+		return true
+	}
 	return r.give(id, asked, got, lost)
 }
+
+// askAnew asks a question once more, because the yes to it cannot count. It gets
+// another ID: this one has its answer. The caller holds the lock.
+func (r *run) askAnew(id string, q question) {
+	delete(r.asks, id)
+	q.name, q.got, q.ev.ID = cmp.Or(q.name, id), nil, newAsk()
+	r.asks[q.ev.ID] = q
+	r.host.Emit(r.session, q.ev)
+}
+
+// newAsk names a question that is not one of an agent.
+func newAsk() string { return "workmate-" + strings.ToLower(rand.Text()) }
 
 // give passes an answer on to who asked. The caller holds the lock.
 func (r *run) give(id string, asked question, got Said, lost bool) bool {
@@ -753,7 +772,7 @@ func (r *run) give(id string, asked question, got Said, lost bool) bool {
 	if got.OK {
 		r.mark(asked.step, stepGoes)
 	}
-	return r.p.answer(id, asked.raw, got.OK) == nil
+	return r.p.answer(cmp.Or(asked.name, id), asked.raw, got.OK) == nil
 }
 
 // Ask puts a question of Workmate itself in a session and waits for the
@@ -786,8 +805,8 @@ func (h *Host) askedIn(session string, ev wire.Event, within bool) (got Said, an
 	if r == nil {
 		return Said{}, false
 	}
-	ev.Kind, ev.ID = wire.Ask, "workmate-"+strings.ToLower(rand.Text())
-	q := question{here: ev.Here, kinds: ev.Kinds, rest: ev.Keep == wire.ThisSession, done: make(chan Said, 1), within: within, text: ev.Tool + ": " + ev.Text, at: time.Now()}
+	ev.Kind, ev.ID = wire.Ask, newAsk()
+	q := question{ev: ev, here: ev.Here, kinds: ev.Kinds, rest: ev.Keep == wire.ThisSession, done: make(chan Said, 1), within: within, text: ev.Tool + ": " + ev.Text, at: time.Now()}
 	if !within {
 		q.hash = r.same(ev.Tool, ev.Text, ev.Detail, ev.Why, ev.Keep, fmt.Sprint(ev.Here))
 	}
@@ -922,6 +941,12 @@ func (r *run) asksChanged() { r.gauge.asking(len(r.asks)) }
 func (r *run) withdraw(id string, emit func(wire.Event)) {
 	r.mu.Lock()
 	r.drop(id)
+	for x, q := range r.asks {
+		if q.name == id {
+			id = x
+			break
+		}
+	}
 	q, open := r.asks[id]
 	if q.got != nil {
 		r.host.Keeper.Drop(r.session, id)

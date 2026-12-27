@@ -465,9 +465,10 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 		return
 	}
 	r.mark(l.Request.ToolID, stepAsked)
-	r.asks[l.RequestID] = question{raw: l.Request.Input, kinds: kinds, step: l.Request.ToolID, hash: hash}
+	ev := wire.Event{Kind: wire.Ask, ID: l.RequestID, Parent: outer, Tool: l.Request.Tool, Text: r.subject(l.Request.Input), Detail: detail, Kinds: kinds, Why: why}
+	r.asks[l.RequestID] = question{raw: l.Request.Input, kinds: kinds, step: l.Request.ToolID, hash: hash, ev: ev}
 	r.asksChanged()
-	emit(wire.Event{Kind: wire.Ask, ID: l.RequestID, Parent: outer, Tool: l.Request.Tool, Text: r.subject(l.Request.Input), Detail: detail, Kinds: kinds, Why: why})
+	emit(ev)
 }
 
 const subagentTool = "Agent"

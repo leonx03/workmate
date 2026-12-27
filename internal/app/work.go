@@ -94,6 +94,7 @@ type works struct {
 	halts   []*halting               // messages on their way to an agent
 	wake    chan struct{}
 	pending sync.WaitGroup
+	behind  bool // the disk still has what is gone here
 }
 
 func (w *works) open(path string) error {
@@ -145,6 +146,31 @@ func (w *works) surely(session string, f func(*work)) error {
 		}
 	}
 	return err
+}
+
+// gone is surely for what is taken away. Here that is always so. With an error the
+// disk still has it, and each next write takes it off there too.
+func (w *works) gone(session string, f func(*work)) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if x := w.all[session]; x != nil {
+		now := *x
+		f(&now)
+		w.all[session] = &now
+	}
+	b, err := json.Marshal(w.all)
+	if err == nil {
+		err = store.WriteFile(w.path, b)
+	}
+	w.behind = err != nil
+	return err
+}
+
+// stays reports whether something that is gone here can still be on disk.
+func (w *works) stays() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.behind
 }
 
 // drop forgets a session.

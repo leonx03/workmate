@@ -511,7 +511,8 @@ func (c *codex) ask(id json.RawMessage, step string, act Action, tool, text, det
 		return
 	}
 	c.r.mark(step, stepAsked)
-	c.r.asks[name] = question{raw: id, kinds: kinds, step: step, hash: hash}
+	ev := wire.Event{Kind: wire.Ask, ID: name, Tool: tool, Text: cut(text, 300), Detail: detail, Kinds: kinds, Why: why}
+	c.r.asks[name] = question{raw: id, kinds: kinds, step: step, hash: hash, ev: ev}
 	c.r.asksChanged()
-	emit(wire.Event{Kind: wire.Ask, ID: name, Tool: tool, Text: cut(text, 300), Detail: detail, Kinds: kinds, Why: why})
+	emit(ev)
 }

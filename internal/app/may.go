@@ -97,6 +97,8 @@ func (a *App) answeredFor(session, id string, ok, here bool, minutes int, keep s
 		delete(a.asks, id)
 		if a.update.held() && (keeps{&a.works}).Keep(session, agent.Kept{ID: id, Hash: q.hash, First: true, Got: &got}) == nil {
 			close(q.done) // who asked looks there once all goes on
+		} else if (keeps{&a.works}).Clean(session) != nil && ok {
+			close(q.done) // asked anew, or an earlier yes for the same could count too
 		} else {
 			q.done <- ok
 		}
@@ -125,9 +127,16 @@ func (k keeps) Keep(session string, q agent.Kept) error {
 }
 
 func (k keeps) Drop(session, id string) error {
-	return k.w.surely(session, func(w *work) {
+	return k.w.gone(session, func(w *work) {
 		w.Kept = slices.DeleteFunc(slices.Clone(w.Kept), func(x agent.Kept) bool { return x.ID == id })
 	})
+}
+
+func (k keeps) Clean(session string) error {
+	if !k.w.stays() {
+		return nil
+	}
+	return k.w.gone(session, func(*work) {})
 }
 
 // Answer takes an answer away before anybody uses it, so that it never counts twice.
@@ -137,7 +146,7 @@ func (k keeps) Answer(session, hash string, open []string) (got agent.Said, ther
 	if !slices.ContainsFunc(k.w.get(session).Kept, is) {
 		return got, false
 	}
-	err := k.w.surely(session, func(w *work) {
+	err := k.w.gone(session, func(w *work) {
 		if i := slices.IndexFunc(w.Kept, is); i >= 0 {
 			got, there = *w.Kept[i].Got, true
 			w.Kept = slices.Delete(slices.Clone(w.Kept), i, i+1)
@@ -180,10 +189,10 @@ func (a *App) answerKept(session, id string, got agent.Said, here, first bool) (
 
 // forgetAsked drops what is left of those: the turn that it was for is over.
 func (a *App) forgetAsked(session string) error {
-	if len(a.works.get(session).Kept) == 0 {
+	if len(a.works.get(session).Kept) == 0 && !a.works.stays() {
 		return nil
 	}
-	return a.works.surely(session, func(w *work) { w.Kept = nil })
+	return a.works.gone(session, func(w *work) { w.Kept = nil })
 }
 
 // askedFirst names the questions before a turn that are still the same ones.

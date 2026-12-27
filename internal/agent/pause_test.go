@@ -393,8 +393,9 @@ func TestAHelperInsideAHelper(t *testing.T) {
 
 // notes is a Keeper in memory.
 type notes struct {
-	list []Kept
-	full bool // nothing can be written
+	list   []Kept
+	full   bool // nothing can be written
+	behind bool // what was taken away is still on the disk
 }
 
 func (n *notes) Keep(_ string, q Kept) error {
@@ -406,15 +407,26 @@ func (n *notes) Keep(_ string, q Kept) error {
 	return nil
 }
 
+func (n *notes) Clean(string) error {
+	if n.behind = n.behind && n.full; n.behind {
+		return errors.New("full")
+	}
+	return nil
+}
+
 func (n *notes) Drop(_, id string) error {
 	n.list = slices.DeleteFunc(n.list, func(x Kept) bool { return x.ID == id })
-	return nil
+	n.behind = n.full
+	return n.Clean("")
 }
 
 func (n *notes) Answer(_, hash string, open []string) (Said, bool) {
 	for i, x := range n.list {
-		if x.Hash == hash && x.Got != nil && !slices.Contains(open, x.ID) && !n.full {
+		if x.Hash == hash && x.Got != nil && !slices.Contains(open, x.ID) {
 			n.list = slices.Delete(n.list, i, i+1)
+			if n.behind = n.full; n.full {
+				break
+			}
 			return *x.Got, true
 		}
 	}
@@ -723,5 +735,127 @@ func TestAYesIsForOneOfTwoEqualQuestions(t *testing.T) {
 				t.Errorf("one yes, and kept are %+v", kept.list)
 			}
 		})
+	}
+}
+
+// A yes that cannot be taken off the disk could count once more, so it does not
+// count at all: the person is asked anew, until it is gone there.
+func TestAYesThatCannotBeUsedUp(t *testing.T) {
+	codexRun := func(id int) string {
+		return fmt.Sprintf(`{"id":%d,"method":"item/commandExecution/requestApproval","params":{"threadId":"t","itemId":"%d","command":"make it","cwd":"/w"}}`, id, id)
+	}
+	for _, c := range []struct {
+		kind, one, two, yes, no, its string
+	}{
+		{wire.Claude, mayI("1", "Bash", makeIt), mayI("2", "Bash", makeIt), `"behavior":"allow"`, `"behavior":"deny"`, `"request_id":"q-1"`},
+		{wire.OpenAI, codexRun(1), codexRun(2), `"decision":"accept"`, `"decision":"decline"`, `"id":1,`},
+	} {
+		// begin gives an agent that got an answer while it is held, and then a disk
+		// that nothing can be written on.
+		begin := func(t *testing.T, ok bool) (*held, *notes, string) {
+			x, kept := newHeld(t, c.kind, wire.Asks), &notes{}
+			x.h.Keeper = kept
+			x.says(c.one)
+			id := x.open(1)[0]
+			x.h.Pause()
+			x.answered()
+			if !x.h.Answer("s", id, ok, false) || len(kept.list) != 1 {
+				t.Fatal("the answer is not taken")
+			}
+			kept.full = true
+			x.h.Lift()
+			return x, kept, id
+		}
+		t.Run(c.kind+" yes", func(t *testing.T) {
+			x, kept, old := begin(t, true)
+			if got := x.answered(); got != "" || x.asked() != 2 {
+				t.Fatalf("asked %d times, and it got %s", x.asked(), got)
+			}
+			id := x.open(1)[0]
+			if last := x.events[len(x.events)-1]; id == old || last.ID != id || last.Text != "make it" || !strings.Contains(last.Detail, "make it") {
+				t.Errorf("%s is asked again as %+v", old, last)
+			}
+			if x.h.Answer("s", old, true, true) {
+				t.Error("the first question can still be answered")
+			}
+			if !x.h.Answer("s", id, true, false) || x.answered() != "" || x.asked() != 3 {
+				t.Fatal("a yes counts while an earlier one for the same can come back")
+			}
+			kept.full = false
+			if !x.h.Answer("s", x.open(1)[0], true, false) {
+				t.Fatal("the answer is not taken")
+			}
+			if got := x.answered(); strings.Count(got, c.yes) != 1 || !strings.Contains(got, c.its) || kept.behind {
+				t.Errorf("it got %s", got)
+			}
+			if x.says(c.two); x.asked() != 4 || x.answered() != "" {
+				t.Error("the yes counts for the next step too")
+			}
+		})
+		t.Run(c.kind+" no", func(t *testing.T) {
+			x, _, _ := begin(t, false)
+			if got := x.answered(); strings.Count(got, c.no) != 1 || x.asked() != 1 {
+				t.Errorf("asked %d times, and it got %s", x.asked(), got)
+			}
+		})
+	}
+
+	// The agent does not know that it is asked anew, and takes back what it asked.
+	x, kept := newHeld(t, wire.Claude, wire.Asks), &notes{}
+	x.h.Keeper = kept
+	x.says(mayI("1", "Bash", makeIt))
+	x.h.Pause()
+	x.h.Answer("s", "q-1", true, false)
+	kept.full = true
+	x.h.Lift()
+	id := x.open(1)[0]
+	x.says(`{"type":"control_cancel_request","request_id":"q-1"}`)
+	if last := x.events[len(x.events)-1]; len(x.r.asks) != 0 || last.Kind != wire.Answer || last.ID != id {
+		t.Errorf("still open: %v, told %+v", x.r.asks, last)
+	}
+
+	// A tool of Workmate waits until the answer counts.
+	x, kept = newHeld(t, wire.Claude, wire.Yes), &notes{}
+	x.h.Keeper = kept
+	over := make(chan bool, 1)
+	go func() { over <- x.h.Ask("s", wire.Event{Tool: "Push", Text: "main", Here: true}) }()
+	id = x.open(1)[0]
+	x.h.Pause()
+	x.h.Answer("s", id, true, true)
+	kept.full = true
+	x.h.Lift()
+	kept.full = false
+	again := x.open(1)[0]
+	if again == id || x.h.Answer("s", again, true, false) {
+		t.Error("asked anew it can be approved from elsewhere")
+	}
+	if !x.h.Answer("s", again, true, true) || !<-over {
+		t.Error("who asked did not get the yes")
+	}
+}
+
+// The same after a stop: what cannot be taken away does not wait for a next step.
+func TestAKeptYesThatCannotBeUsedUp(t *testing.T) {
+	x, kept := newHeld(t, wire.Claude, wire.Asks), &notes{}
+	x.h.Keeper = kept
+	x.says(mayI("1", "Bash", makeIt))
+	x.h.Pause()
+	x.parks()
+	kept.list[0].Got, kept.full = &Said{OK: true}, true
+
+	x = newHeld(t, wire.Claude, wire.Asks)
+	x.h.Keeper = kept
+	if x.says(mayI("1", "Bash", makeIt)); x.asked() != 1 {
+		t.Fatal("a yes counts that could count again")
+	}
+	if x.h.Answer("s", "q-1", true, false); x.asked() != 2 || x.answered() != "" {
+		t.Error("a yes counts while an earlier one for the same can come back")
+	}
+	kept.full = false
+	if x.h.Answer("s", x.open(1)[0], false, false); strings.Contains(x.answered(), `"allow"`) {
+		t.Error("a no became a yes")
+	}
+	if x.says(mayI("2", "Bash", makeIt)); x.asked() != 3 || x.answered() != "" {
+		t.Error("a step that was refused runs on the yes before that")
 	}
 }

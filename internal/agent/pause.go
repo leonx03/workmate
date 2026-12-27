@@ -139,8 +139,14 @@ func (h *Host) lift(to int32) {
 				}
 			}
 			for id, q := range r.asks { // before an equal step can ask
-				if q.got != nil { // gone from disk first, so that it never counts once more
-					r.give(id, q, *q.got, h.Keeper.Drop(r.session, id) != nil)
+				if q.got == nil {
+					continue
+				}
+				// Gone from disk first, so that it never counts once more.
+				if h.Keeper.Drop(r.session, id) != nil && q.got.OK {
+					r.askAnew(id, q)
+				} else {
+					r.give(id, q, *q.got, false)
 				}
 			}
 			r.mu.Unlock()
@@ -258,13 +264,17 @@ type Kept struct {
 	Got   *Said    `json:"got,omitempty"`   // the answer, until it is used
 }
 
-// Keeper has those questions on disk. It is called with the lock of a run held.
+// Keeper has those questions on disk. It is called with the lock of a run held. What
+// it takes away never counts again while the app runs, also if the disk fails. Then
+// it could still come back with a start of the app, until Clean gives no error.
 type Keeper interface {
 	Keep(session string, q Kept) error // in place of the one with that ID
 	Drop(session, id string) error     // who asked got the answer
+	Clean(session string) error        // nothing that was taken away is on disk any more
 
 	// Answer takes the answer to a question with this hash away, but not to one of
-	// open: who asked that still waits for it. What cannot be taken away is not there.
+	// open: who asked that still waits for it. What cannot be taken off the disk is
+	// not there.
 	Answer(session, hash string, open []string) (got Said, there bool)
 }
 
