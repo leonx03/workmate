@@ -28,6 +28,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/server"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -65,12 +66,12 @@ const (
 	exitBack   = 5
 )
 
-// apartMark is set for the part that goes on without a window, and sessionMark for
-// all that an agent starts; see marker in internal/agent.
-const (
-	apartMark   = "WORKMATE_UPDATE_APART"
-	sessionMark = "WORKMATE_AGENT"
-)
+// apartMark is set for the part that goes on without a window. That one looks anew
+// whether a session started it, so setting it is no way around.
+const apartMark = "WORKMATE_UPDATE_APART"
+
+// inSession is only another function in tests, which a session can run.
+var inSession = agent.InSession
 
 // times are fields, so that a test can make them short.
 type times struct {
@@ -114,7 +115,7 @@ func run(args []string, in io.Reader, out io.Writer, t times) int {
 	if errors.Is(err, flag.ErrHelp) {
 		return exitDone
 	}
-	if err == nil && os.Getenv(sessionMark) != "" {
+	if err == nil && inSession() {
 		err = errors.New("a session cannot start this, because its own agent is stopped for it; use a window of your own")
 	}
 	if err == nil && o.apart && !alone {

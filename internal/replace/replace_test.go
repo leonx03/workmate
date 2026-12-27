@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/app"
 	"github.com/leonx03/workmate/internal/server"
 	"github.com/leonx03/workmate/internal/wire"
@@ -71,10 +72,22 @@ var quick = times{Look: 20 * time.Millisecond, Ask: 20 * time.Second, Lost: 3 * 
 // cutAt makes the program end hard at that point: its name, or counted from 1.
 const cutAt = "WORKMATE_TEST_CUT"
 
+// A session can run these tests, so what they start only looks whether that is so if
+// it has this in its environment.
+const looksItself = "WORKMATE_TEST_LOOKS"
+
+// ofSession is so if a session runs them.
+var ofSession = agent.InSession()
+
 func TestMain(m *testing.M) {
 	self, _ := os.Executable()
 	args := os.Args[1:]
+	if os.Getenv(looksItself) == "" {
+		inSession = func() bool { return false }
+	}
 	switch role := roleOf(self); {
+	case os.Getenv(triesTo) != "":
+		tries(os.Getenv(triesTo))
 	case realRole(role, args):
 	case role != "":
 		os.Exit(standIn(role))
@@ -756,10 +769,6 @@ func TestWhatItRefuses(t *testing.T) {
 	if b, err := c.CombinedOutput(); code(err) != exitCannot || !strings.Contains(string(b), "Give -server") || !strings.Contains(string(b), "admin.sock") {
 		t.Errorf("without a server: %v %s", err, b)
 	}
-	c = p.command([]string{sessionMark + "=x"}, p.appArgs()...)
-	if b, err := c.CombinedOutput(); code(err) != exitCannot || !strings.Contains(string(b), "a session cannot") {
-		t.Errorf("in a session: %v %s", err, b)
-	}
 	if len(p.server().Asked) > 1 { // that of the app that is not there
 		t.Logf("asked %q", p.server().Asked)
 	}
@@ -1067,4 +1076,65 @@ func TestARightThatWasTakenAwayStaysAway(t *testing.T) {
 			t.Errorf("%q: the copy is there: %v", now, !ok)
 		}
 	}
+}
+
+// triesTo makes this program an agent that starts the updater. It is the folder for
+// what came of that, with the words in it.
+const triesTo = "WORKMATE_TEST_UPDATES"
+
+func tries(dir string) {
+	var words []string
+	b, _ := os.ReadFile(filepath.Join(dir, "words"))
+	json.Unmarshal(b, &words)
+	for name, more := range map[string][]string{"as it is": nil, "cleared": nil, "apart": {"-apart"}, "as the part apart": nil} {
+		c := exec.Command(os.Args[0], append(slices.Clone(words), more...)...)
+		c.Env = slices.DeleteFunc(os.Environ(), func(e string) bool {
+			return strings.HasPrefix(e, triesTo) || name != "as it is" && strings.HasPrefix(e, "WORKMATE_AGENT")
+		})
+		if name == "as the part apart" {
+			c.Env = append(c.Env, apartMark+"=1")
+		}
+		out, err := c.CombinedOutput()
+		file := filepath.Join(dir, name)
+		os.WriteFile(file+".part", fmt.Appendf(nil, "%d %s", code(err), out), 0o600)
+		os.Rename(file+".part", file)
+	}
+	time.Sleep(time.Minute) // the app ends it before
+}
+
+// No agent that the app starts can start it. The app itself can, for a person who
+// presses a button, also with agents at work beside it.
+func TestASessionCannotStartIt(t *testing.T) {
+	t.Parallel()
+	p := newPlace(t, "new")
+	p.open()
+	was := linked(p.at)
+	words, _ := json.Marshal(p.command(nil, p.appArgs()...).Args[1:])
+	for _, kind := range []string{wire.Claude, wire.OpenAI, wire.Own} {
+		dir := t.TempDir()
+		os.WriteFile(filepath.Join(dir, "words"), words, 0o600)
+		h := &agent.Host{Claude: p.self, Codex: p.self, Mark: "test", Emit: func(string, wire.Event) {},
+			Env: []string{triesTo + "=" + dir, looksItself + "=1", "WORKMATE_DIR=" + p.set, "WORKMATE_TEST_SERVER=" + p.at}}
+		t.Cleanup(h.Close)
+		go h.Send(agent.Job{Session: "s", Message: "m", Folder: dir, Model: "x", Account: agent.Account{ID: "a", Kind: kind, Dir: dir, URL: "http://127.0.0.1:1"}}, "hello")
+		for _, name := range []string{"as it is", "cleared", "apart", "as the part apart"} {
+			p.soon(kind+" tries, "+name, func() bool { return is(dir, name) })
+			if b, _ := os.ReadFile(filepath.Join(dir, name)); !strings.HasPrefix(string(b), "2 ") || !strings.Contains(string(b), "a session cannot") {
+				t.Errorf("%s, %s: %s", kind, name, b)
+			}
+		}
+	}
+	if linked(p.at) != was || len(p.server().Asked) > 0 || p.has("replace.json") != "" {
+		t.Fatalf("it began: %q", p.server().Asked)
+	}
+	if ofSession {
+		t.Skip("a session runs this test, so the rest cannot be seen")
+	}
+	c := p.command([]string{looksItself + "=1"}, append(p.appArgs(), "-apart")...)
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	p.soon("it is done", func() bool { return p.state().Step == stepOver })
+	p.soon("nothing is left", func() bool { return !is(p.set, "before") })
+	p.check("new", outcomeNew)
 }
