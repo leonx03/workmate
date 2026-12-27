@@ -36,8 +36,11 @@ var (
 	oneSession = map[string]any{"session": text("The name of the session, as show_sessions gives it.")}
 
 	leading = []agent.Tool{
-		{Name: "show_sessions", Description: "Shows the sessions in this folder and the folders in it, with their state and pull requests, and with which models and levels of effort you can start new ones. Workmate chooses the account.",
-			Input: input([]string{}, map[string]any{})},
+		{Name: "show_sessions", Description: "Shows the sessions in this folder and the folders in it, with their state and pull requests, and with which models and levels of effort you can start new ones. Workmate chooses the account. Archived sessions are not in that list, unless they are at work or ask something: with archived or search you get only those, and read_session reads them.",
+			Input: input([]string{}, map[string]any{
+				"archived": map[string]any{"type": "boolean", "description": "Show the archived sessions instead."},
+				"search":   text("A part of the title, to find an archived session. Capitals do not count."),
+			})},
 		{Name: "show_folders", Description: "Shows the folders in the folder of this session, or in one of those.",
 			Input: input([]string{}, map[string]any{"folder": text("Full path. Leave out for the folder of this session.")})},
 		{Name: "start_session", Description: "Starts a session that works on its own, in its own conversation and its own copy of the folder. It knows nothing of this conversation, so the task has to say it all: the goal, the exact files, when it is done, what to leave alone, and how long the report may be. You get a message when it is finished. Workmate chooses the account, so you only choose the model.",
@@ -182,6 +185,8 @@ func (a *App) lead(session, tool string, in json.RawMessage) (string, bool) {
 		Skip                                                                           int
 		State, About, Words, Done, Why                                                 string
 		Open                                                                           bool
+		Archived                                                                       bool
+		Search                                                                         string
 	}
 	// No tool has an account any more. A model that names one still hears from the
 	// server that Workmate chose it.
@@ -197,6 +202,10 @@ func (a *App) lead(session, tool string, in json.RawMessage) (string, bool) {
 	ask := wire.Lead{Session: session, Do: do, To: q.Session, Text: q.Text + q.Task + q.State, Title: q.Title, Folder: q.Folder, Skill: q.Skill,
 		Account: q.Account, Model: q.Model, Effort: q.Effort, Place: q.Place, Tasks: q.Tasks, Step: q.Step, With: q.With, Find: q.Find, From: q.From, Skip: q.Skip, Open: q.Open,
 		About: q.About, Words: q.Words, Done: q.Done, Why: q.Why}
+	if do == "look" && (q.Archived || strings.TrimSpace(q.Search) != "") {
+		do = "archived" // an older server does not know this, and so never gives the ordinary list for it
+		ask.Do, ask.Text = do, q.Search
+	}
 	got, err := a.askLead(ask)
 	if err == nil && got.Ask != "" {
 		if err := a.letGive(session, do, got); err != nil {
@@ -216,6 +225,9 @@ func (a *App) lead(session, tool string, in json.RawMessage) (string, bool) {
 	}
 	if do == "back" && err != nil && err.Error() == "there is no such session under this one" { // the same
 		return "The server is older than Workmate on this computer and cannot look back yet. Go on without it.", false
+	}
+	if do == "archived" && err != nil && err.Error() == "there is no such session under this one" { // the same
+		return "The server is older than Workmate on this computer and cannot show archived sessions yet. Tell the user to update the server.", false
 	}
 	if do == "start" && q.Account == "" && err != nil && strings.HasSuffix(err.Error(), " does not have this model; show_sessions gives the names") {
 		return "The server is older than Workmate on this computer and only starts sessions with the account of this one, which does not have this model. Nothing started. Leave the model out, or tell the user to update the server.", false

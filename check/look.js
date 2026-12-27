@@ -1161,7 +1161,8 @@ const states = {
     await p.getByText('U+202E').first().waitFor();
   }},
   // Words of a decision that do not fit as a whole say so, and others do not.
-  'remembers-part': {at: 'm/s0', both: true, data: keeping({decisions: [decided(1, 'what not to merge', 'Do not do these:\n[…]\n- merge 13'), {...decided(2, 'the merge', 'merge it'), part: true}]}), act: async p => {
+  'remembers-part': {at: 'm/s0', both: true, data: keeping({decisions: [decided(1, 'what not to merge', 'Do not do these:\n[…]\n- merge 13'), {...decided(2, 'the merge', 'merge it'), part: true}, {...decided(3, 'the shop', 'Merge 12.'), more: true}]}), act: async p => {
+    await p.locator('.kept', {hasText: 'd3 ·'}).getByText('You wrote more in that message').waitFor(); if (await p.getByText('You wrote more in that message').count() !== 1) throw new Error('not one that says more');
     if (await p.locator('.kept', {hasText: 'Only a part of what you wrote there'}).count() !== 1) throw new Error('not one part'); await p.locator('.kept', {hasText: 'd2 ·'}).getByText('Only a part').waitFor();
     if (!await p.locator('.half').evaluate(e => e.scrollWidth <= e.clientWidth && getComputedStyle(e).textOverflow !== 'ellipsis')) throw new Error('it is cut off');
   }},
