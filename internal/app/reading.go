@@ -41,7 +41,7 @@ var secrets = []string{
 // closed lists the files and folders that stay shut for every agent, also
 // inside a linked folder: sign-ins, keys, what Workmate itself keeps, and folders
 // that were deleted. It names only what is there. On Windows that is by the name
-// it really has, and by the one it is looked for: see final.
+// it really has, and by the one it is looked for: see names.
 func (a *App) closed() []string {
 	list := []string{a.opt.Dir}
 	for _, x := range a.Config().Accounts {
@@ -74,8 +74,13 @@ func (a *App) closed() []string {
 	return out
 }
 
-// under is within, and does not mind capitals.
-func under(dir, path string) bool { return within(strings.ToLower(dir), strings.ToLower(path)) }
+// under reports whether path is dir or something in it, for what stays closed. It
+// does not mind capitals, and takes each name, also one that within does not
+// trust, such as one that is special on Windows.
+func under(dir, path string) bool {
+	rel, err := filepath.Rel(strings.ToLower(dir), strings.ToLower(path))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
 
 // shut reports whether a real path is in one of the places of a list.
 func shut(list []string, path string) bool {
@@ -83,20 +88,25 @@ func shut(list []string, path string) bool {
 }
 
 // shuts is shut for a path by each name it has.
-func shuts(list []string, path string) bool { return shut(list, path) || shut(list, final(path)) }
+func shuts(list []string, path string) bool {
+	return slices.ContainsFunc(allNames(path), func(name string) bool { return shut(list, name) })
+}
 
 // closedFrom is closed, with the names that those places have from a folder. If
 // that is itself behind a link, they are others. So what is in the folder can be
 // compared as it is, without a look at the disk for each file.
 func (a *App) closedFrom(folder string) []string {
-	list, at := a.closed(), final(folder)
-	if at == folder {
-		return list
-	}
-	for _, c := range slices.Clone(list) {
-		if rel, err := filepath.Rel(at, c); err == nil && filepath.IsLocal(rel) {
-			if name := filepath.Join(folder, rel); !slices.Contains(list, name) {
-				list = append(list, name)
+	list := a.closed()
+	all := slices.Clone(list)
+	for _, at := range allNames(folder) {
+		if at == folder {
+			continue
+		}
+		for _, c := range all {
+			if rel, err := filepath.Rel(at, c); err == nil && filepath.IsLocal(rel) {
+				if name := filepath.Join(folder, rel); !slices.Contains(list, name) {
+					list = append(list, name)
+				}
 			}
 		}
 	}
@@ -110,7 +120,7 @@ func (a *App) wide(folder string) bool {
 	for _, x := range a.Config().Deleted {
 		gone = append(gone, names(x.Dir)...)
 	}
-	return slices.ContainsFunc(a.closedIn(folder), func(c string) bool { return !shut(gone, final(c)) })
+	return slices.ContainsFunc(a.closedIn(folder), func(c string) bool { return !shuts(gone, c) })
 }
 
 // closedIn lists what is closed in a folder, by the names it has there.

@@ -496,6 +496,8 @@ func (a *App) farRead(ctx context.Context, x *far) (string, error) {
 		why = a.whyFar(x)
 	} else if f := a.ruled(w, real); f != nil {
 		why = a.whyInto(w, f)
+	} else if unsure(real, false) {
+		why = whyUnclear
 	} else {
 		return real, nil
 	}

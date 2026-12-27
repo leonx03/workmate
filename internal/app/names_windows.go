@@ -1,9 +1,13 @@
 package app
 
 import (
+	"errors"
+	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf16"
 
 	"golang.org/x/sys/windows"
 )
@@ -13,33 +17,255 @@ import (
 // disks and shares do not say the real one. Then it is what following the links
 // gives, as that is how a path there is found too.
 func names(place string) []string {
-	out := []string{nameOf(place)}
-	if out[0] == "" {
-		out[0] = final(place)
+	out := allNames(place)
+	if nameOf(place) == "" {
 		if real, err := filepath.EvalSymlinks(place); err == nil {
-			out = append(out, real)
+			out = with(out, real)
 		}
 	}
-	if !slices.ContainsFunc(out, func(name string) bool { return strings.EqualFold(name, place) }) {
-		out = append(out, place)
-	}
 	return out
+}
+
+// allNames gives the names of a path to compare with what is closed: see leads.
+func allNames(path string) []string {
+	out, _ := leads(path, 3)
+	return out
+}
+
+// leads finds the names of a path, the best one first: that of Windows, what the app
+// itself makes of it if Windows gives none, the path as it is, and where each of
+// these is on a disk of this computer. It is sure if one of these surely says
+// where the path leads.
+func leads(path string, deep int) (out []string, sure bool) {
+	name, sure := final(path)
+	out = with(out, name)
+	// Windows names no stream that is still to be made, but it does name its file.
+	if p := strings.ReplaceAll(path, "/", `\`); tidy(p) != p {
+		name, ok := final(tidy(p))
+		sure = sure && ok
+		out = with(out, name)
+	}
+	if !sure {
+		places := ordinary(path)
+		sure = len(places) > 0
+		for _, p := range places {
+			to, ok := followed(p)
+			sure = sure && ok
+			out = with(out, to)
+			out = with(out, ordinary(to)...)
+		}
+		out = with(out, places...)
+	}
+	out = with(out, path)
+	for _, name := range slices.Clone(out) {
+		out = with(out, tidy(name))
+	}
+	for _, name := range slices.Clone(out) {
+		s, ok := shareOf(name)
+		if !ok {
+			continue
+		}
+		places, not := s.here()
+		if not || deep == 0 && len(places) > 0 { // links and shares that lead to each other
+			sure = false
+			continue
+		}
+		for _, p := range places {
+			more, ok := leads(p, deep-1)
+			sure = sure && ok
+			out = with(out, more...)
+		}
+	}
+	return out, sure
+}
+
+func with(list []string, more ...string) []string {
+	for _, name := range more {
+		if !slices.ContainsFunc(list, func(x string) bool { return strings.EqualFold(x, name) }) {
+			list = append(list, name)
+		}
+	}
+	return list
+}
+
+// tidy leaves out what Windows does not count as the name of a file: a stream of
+// it, and points and spaces at the end.
+func tidy(path string) string {
+	disk := filepath.VolumeName(path)
+	parts := strings.Split(path[len(disk):], `\`)
+	for i, part := range parts {
+		part, _, _ = strings.Cut(part, ":")
+		if short := strings.TrimRight(part, ". "); short != "" {
+			part = short
+		}
+		parts[i] = part
+	}
+	return disk + strings.Join(parts, `\`)
+}
+
+// away reports whether a path is on the network, by its text or by its drive.
+func away(path string) bool {
+	_, ok := shareOf(path)
+	return ok || driveOf(filepath.VolumeName(path)+`\`) == windows.DRIVE_REMOTE
+}
+
+// ordinary writes a path as one with the letter of a drive, or as one on a share,
+// without a look at what is there. It gives each way that it knows, and nothing if
+// the path has none. With a letter comes what that stands for, as two can stand for
+// the same disk.
+func ordinary(path string) []string { return ways(path, 8) }
+
+// ways is ordinary with a limit, as letters can stand for each other. If it is not
+// known where a letter leads, the path with that letter is no answer either.
+func ways(path string, deep int) []string {
+	if deep == 0 {
+		return nil
+	}
+	p := strings.ReplaceAll(path, "/", `\`)
+	if _, ok := shareOf(p); ok {
+		return []string{p}
+	}
+	for _, device := range []string{`\\?\`, `\\.\`, `\??\`} {
+		if rest, ok := strings.CutPrefix(p, device); ok {
+			p = rest
+			break
+		}
+	}
+	if volume, rest, _ := strings.Cut(p, `\`); len(volume) > 7 && strings.EqualFold(volume[:7], "Volume{") {
+		out := []string{}
+		for _, at := range foldersOf(volume) {
+			out = with(out, ways(filepath.Join(at, rest), deep-1)...)
+		}
+		return out
+	}
+	if len(p) < 2 || !letter(p[:1]) || p[1] != ':' || len(p) > 2 && p[2] != '\\' {
+		return nil
+	}
+	p = filepath.Clean(p[:2] + `\` + p[2:])
+	device := deviceOf(p[:2])
+	if to, ok := strings.CutPrefix(device, `\??\`); ok { // a letter for a folder
+		if strings.EqualFold(to[:min(2, len(to))], p[:2]) {
+			return nil
+		}
+		out := ways(`\\?\`+strings.TrimSuffix(to, `\`)+p[2:], deep-1)
+		if len(out) == 0 {
+			return nil
+		}
+		return with(out, p)
+	}
+	if driveOf(p[:3]) == windows.DRIVE_REMOTE {
+		m := mapped.FindStringSubmatch(device)
+		if m == nil {
+			return nil
+		}
+		return []string{`\` + strings.TrimSuffix(m[1], `\`) + p[2:], p}
+	}
+	if device == "" {
+		return []string{p}
+	}
+	return []string{p, device + p[2:]}
+}
+
+// mapped finds the share in what a letter for it stands for.
+var mapped = regexp.MustCompile(`(?i)^\\Device\\(?:[^\\]+\\)*;?[a-z]:[0-9a-f]*(\\[^\\]+\\[^\\]+.*)$`)
+
+// deviceOf gives what the letter of a drive stands for, or nothing. A test puts
+// another one in its place, as for some others here.
+var deviceOf = func(drive string) string {
+	in, err := windows.UTF16PtrFromString(drive)
+	if err != nil {
+		return ""
+	}
+	b := make([]uint16, 1024)
+	if n, err := windows.QueryDosDevice(in, &b[0], uint32(len(b))); err != nil || n == 0 {
+		return ""
+	}
+	return windows.UTF16ToString(b)
+}
+
+// foldersOf gives where a volume can be found.
+func foldersOf(volume string) []string {
+	in, err := windows.UTF16PtrFromString(`\\?\` + volume + `\`)
+	if err != nil {
+		return nil
+	}
+	b, n := make([]uint16, 1024), uint32(0)
+	if windows.GetVolumePathNamesForVolumeName(in, &b[0], uint32(len(b)), &n) != nil || int(n) > len(b) {
+		return nil
+	}
+	return strings.FieldsFunc(string(utf16.Decode(b[:n])), func(r rune) bool { return r == 0 })
+}
+
+// followed reads the links on the way of an ordinary path itself, junctions too. It
+// does not look at what is on the network. It is not sure if it cannot read one, or
+// if something is there of which it does not find the name on the disk.
+func followed(path string) (to string, sure bool) {
+	for range 64 { // links can go round
+		if path[1] != ':' || away(path) { // a share, or what a letter stands for
+			return path, true
+		}
+		path = tidy(path) // a stream has no name of its own on the disk
+		at, next := path[:2]+`\`, ""
+		parts := strings.FieldsFunc(path[2:], func(r rune) bool { return r == '\\' })
+		for i, part := range parts {
+			at = filepath.Join(at, part)
+			st, err := os.Lstat(at)
+			if errors.Is(err, os.ErrNotExist) {
+				break // the rest is still to be made
+			} else if err != nil {
+				return path, false
+			}
+			if !linked(st.Mode()) {
+				continue
+			}
+			to, err := os.Readlink(at)
+			if err != nil {
+				return path, false
+			}
+			if strings.HasPrefix(to, `\`) && !strings.HasPrefix(to, `\\`) {
+				to = path[:2] + to
+			} else if !filepath.IsAbs(to) {
+				to = filepath.Join(filepath.Dir(at), to)
+			}
+			next = strings.TrimSuffix(to, `\`) + `\` + strings.Join(parts[i+1:], `\`)
+			break
+		}
+		if next == "" {
+			if real, err := realPath(path); err == nil { // the names on the disk
+				return real, true
+			}
+			_, err := os.Lstat(path)
+			return path, errors.Is(err, os.ErrNotExist)
+		}
+		places := ordinary(next)
+		if len(places) == 0 {
+			return next, false
+		}
+		path = places[0]
+	}
+	return path, false
 }
 
 // final is the name that Windows itself gives a path: through each junction and
 // symbolic link on the way, also to another disk. EvalSymlinks does not follow a
 // junction. It is only for comparing with what is closed; the rights of folders go
-// by the names that a person sees. Of what is not there, or does not say its name,
-// it is that of the nearest folder around it, with the rest behind it.
-func final(path string) string {
-	rest := ""
+// by the names that a person sees. Of what is still to be made it is that of the
+// nearest folder around it, with the rest behind it. It is not sure if something
+// on the way is there but has no name, or if nothing has one. A link that leads
+// nowhere is not there either.
+func final(path string) (name string, sure bool) {
+	rest, sure := "", true
 	for at := path; ; {
 		if name := nameOf(at); name != "" {
-			return filepath.Join(name, rest)
+			return filepath.Join(name, rest), sure
+		}
+		if sure && !away(at) {
+			_, err := os.Stat(at)
+			sure = errors.Is(err, os.ErrNotExist)
 		}
 		up := filepath.Dir(at)
 		if up == at {
-			return path
+			return path, false
 		}
 		rest, at = filepath.Join(filepath.Base(at), rest), up
 	}
@@ -71,5 +297,8 @@ var nameOf = func(path string) string {
 	if share, ok := strings.CutPrefix(name, `\\?\UNC\`); ok {
 		return `\\` + share
 	}
-	return strings.TrimPrefix(name, `\\?\`)
+	if short := strings.TrimPrefix(name, `\\?\`); len(short) > 1 && short[1] == ':' {
+		return short
+	}
+	return name // a volume without a letter
 }
