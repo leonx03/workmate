@@ -195,7 +195,7 @@ func (a *App) dropAdded(ctx context.Context, session string, w work) error {
 		return nil
 	}
 	if w.Place == wire.Sandbox {
-		b, err := a.opt.Sandbox.Start(ctx, session, w.Account, a.gate("", agent.Account{}))
+		b, err := a.startBox(ctx, session, w.Account, a.gate("", agent.Account{}), a.haveImage)
 		if err != nil {
 			return err
 		}

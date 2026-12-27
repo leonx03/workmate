@@ -2761,7 +2761,7 @@ function chooser(f, change, {git, create, text: called = 'Link a repository', fi
 // opens by itself while something in it is busy or went wrong.
 let shut = ''; // what was so when a person folded it anyway
 function sandboxCard(act) {
-  const s = app.sandbox || {}, v = app.vpn, signs = Object.entries(s.signing || {}), all = app.mode === 'sandbox', there = s.ready || s.made;
+  const s = app.sandbox || {}, v = app.vpn, signs = Object.entries(s.signing || {}), all = app.mode === 'sandbox' || app.folders.length > 0 && !app.folders.some(f => f.direct), there = s.ready || s.made;
   const rows = app.accounts.filter(a => a.kind !== 'own' && (s.signing?.[a.id] || app.folders.some(f => f.sandbox && (useOf(f, a.id, '') !== 'no' || a.models?.some(m => useOf(f, a.id, realOf(m)) !== 'no')))));
   // Where every session works there, an account that did not sign in for it can do nothing.
   const calls = [s.busy && 'busy', s.problem, v?.problem, ...signs.map(([id, x]) => id + (x.problem || '')), ...all ? rows.filter(a => a.signedIn && !a.sandbox).map(a => a.id) : []].filter(Boolean).join('\n');
@@ -2801,8 +2801,9 @@ function sandboxStep(a) {
   if (!s && (!a.signedIn || a.sandbox)) { pasted.delete(a.id); return '' }
   if (s?.problem) pasted.delete(a.id);
   const now = pasted.get(a.id) || {text: ''};
-  const begin = (text, main) => el('button', {class: main ? 'b main' : 'b', onclick: e => { pasted.delete(a.id); act(`/app/accounts/${a.id}/sandbox`)(e) }}, text);
+  const begin = (text, main) => el('button', {class: main ? 'b main' : 'b', onclick: e => { pasted.delete(a.id); act(`/app/accounts/${a.id}/sandbox`)(e); setTimeout(askApp, 500) }}, text); // it answers once the sandbox is made
   const step = (...kids) => el('div', {class: 'step'}, ...kids), ops = (...kids) => el('div', {class: 'ops'}, ...kids);
+  if (app.sandbox?.waits?.includes(a.id)) return step(el('div', {class: 'spin'}, 'The sandbox is made first, and that takes some minutes. After that the page to sign in opens by itself.'));
   if (!s && app.sandbox?.busy) return el('div', {class: 'dim sm'}, 'It can sign in for the sandbox once that is made.');
   if (!s) return step(el('div', {}, 'To work in the sandbox, this account signs in once more.'), ops(begin('Sign in for the sandbox')));
   if (s.problem) return step(el('div', {class: 'bad'}, s.problem), ops(begin('Try again', true)));

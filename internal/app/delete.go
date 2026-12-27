@@ -101,6 +101,21 @@ func (a *App) busyIn(sessions []string) []string {
 	return slices.DeleteFunc(slices.Clone(sessions), func(id string) bool { return !slices.Contains(live, id) })
 }
 
+// inTheWay says so if one of these sessions is at work. One that a person deleted
+// has nothing left to stop: Workmate only cleans up after it.
+func (a *App) inTheWay(sessions []string, text string) error {
+	busy := a.busyIn(sessions)
+	if len(busy) == 0 {
+		return nil
+	}
+	a.works.mu.Lock()
+	defer a.works.mu.Unlock()
+	if slices.ContainsFunc(busy, func(id string) bool { return !a.works.leaving[id] }) {
+		return errors.New(text)
+	}
+	return errors.New("Workmate still cleans up after a session in this folder that was deleted. That can take some minutes; try it again after that")
+}
+
 // Contents looks at what goes away with a folder.
 func (a *App) Contents(ctx context.Context, path string) Contents {
 	out := Contents{Path: path}
@@ -212,8 +227,8 @@ func (a *App) DeleteFolder(ctx context.Context, path string, sessions []string) 
 		return errSending
 	}
 	in := a.sessionsIn(path)
-	if len(a.busyIn(in)) > 0 {
-		return errors.New("a session is still at work in this folder; stop it first")
+	if err := a.inTheWay(in, "a session is still at work in this folder; stop it first"); err != nil {
+		return err
 	}
 	cfg := a.Config()
 	x := Deleted{ID: store.NewID(), Path: path, At: time.Now().UnixMilli()}

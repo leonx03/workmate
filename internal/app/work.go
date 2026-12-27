@@ -95,7 +95,8 @@ type works struct {
 	halts   []*halting               // messages on their way to an agent
 	wake    chan struct{}
 	pending underway
-	behind  bool // the disk still has what is gone here
+	behind  bool            // the disk still has what is gone here
+	leaving map[string]bool // sessions that were deleted, as long as Workmate cleans up after them
 }
 
 // underway counts what is not done yet, as a WaitGroup does. But that panics if something
@@ -212,6 +213,19 @@ func (w *works) stays() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.behind
+}
+
+// leaves notes that Workmate cleans up after a session that was deleted, or that
+// this ended.
+func (w *works) leaves(session string, on bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.leaving == nil {
+		w.leaving = map[string]bool{}
+	}
+	if w.leaving[session] = on; !on {
+		delete(w.leaving, session)
+	}
 }
 
 // drop forgets a session.
@@ -553,7 +567,9 @@ func ownBranch(session string) (name, branch string) {
 // that holds work that is nowhere else.
 func (a *App) forget(ctx context.Context, c wire.Command) {
 	a.takeBack(c.Session) // nobody can answer or stop them any more
+	a.works.leaves(c.Session, true)
 	a.works.inOrder(c.Session, func() {
+		defer a.works.leaves(c.Session, false)
 		a.endDesk(c.Session, "", closedNow)
 		a.opt.Agent.Stop(c.Session)
 		a.sweepAdded()

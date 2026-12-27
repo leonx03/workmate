@@ -2101,6 +2101,19 @@ const states = {
   // Where every session is in the sandbox, it is no option, and who did not sign in there can do nothing.
   'settings-sandbox-only': {at: 'settings', on: 'window', data: chooses('sandbox', true), act: boxSays(true, ['Sign in for the sandbox'], ['an option'])},
   'settings-accounts': {at: 'settings', act: account('agents')},
+  // Its image has to be made before an account can sign in, and only then the page opens.
+  'settings-signing-waits': {at: 'settings', on: 'window', both: true, data: sandboxed({made: false, busy: true, waits: ['a2']}), act: boxSays(true, ['The sandbox is made first', 'the page to sign in opens by itself'])},
+  'settings-signing-starts': {at: 'settings', on: 'window', data: sandboxed({made: false}), act: async p => {
+    await boxCard(p).locator('summary').click();
+    await p.evaluate(() => { const real = fetch; let on = false; window.fetch = (url, o) => {
+      if (url === '/app/accounts/a2/sandbox') { on = true; return new Promise(() => {}) }
+      return on && url === '/app/status' ? Promise.resolve(new Response(JSON.stringify({...app, sandbox: {signing: {}, made: false, busy: true, waits: ['a2']}}))) : real(url, o);
+    } });
+    await boxCard(p).locator('.it', {hasText: 'agents'}).getByRole('button', {name: 'Sign in for the sandbox'}).click();
+    await boxCard(p).getByText('The sandbox is made first').waitFor({timeout: 5000}); await boxCard(p).evaluate(e => e.scrollIntoView());
+  }},
+  // Where no folder allows direct work, it is no option.
+  'settings-sandbox-rules': {at: 'settings', on: 'window', data: d => { sandboxed({made: true})(d); for (const f of all(d)) boxedOnly(f) }, act: boxSays(true, ['Signed in for the sandbox.'], ['an option for a session'])},
   'settings-signing-paste': {at: 'settings', on: 'window', data: signing({a2: {paste: true}}), act: async p => {
     // Drawn again, the page keeps its place and what was typed.
     await p.getByLabel('Code from the page').fill('a-made-up'); await boxCard(p).evaluate(e => e.scrollIntoView());
