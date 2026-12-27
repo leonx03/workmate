@@ -1148,7 +1148,11 @@ Go is mainly faster to build with, not faster to run. The network library decide
 - **Helpers** count as one piece of long work with all that is in them. Claude Code never tells how the steps of a helper inside a helper went, so those end with that helper.
 - **If things go wrong.** The app that goes too early, the connection that breaks, or a server that starts again: what was parked goes on when the app links, and the rest is as after a crash. If the script does not ask anything for 30 minutes, or replaces nothing within 10 minutes after all was ready, the update is called off and all goes on. An agent that Workmate ends for want of memory is not waited for.
 
-The script uses the program of the server, on the server itself. On a computer where agents work, a command with `workmate-server` and `approve`, `remove` or `update` always asks a person. That reads text, so it is no wall.
+The script uses the program of the server, on the server itself. On a computer where agents work, a command with `workmate-server` and `approve`, `remove` or `update` asks a person. That reads text, so it is no wall. Only where commands [go on by themselves](#who-goes-on-by-themselves), what just reads goes on:
+
+- That is a fixed list in `internal/kinds/server.go`: `devices` and `update status`. They show names and how an update is doing, and nothing to sign in with. Asking for the status counts as somebody who follows the update, so that is not called off meanwhile. `update wait` is not in the list, because it can say in the name of a person that it may wait on.
+- It counts only if it is known in full: these words and no others, also through `docker exec` and `docker compose exec` with options for the screen, the project or its file, and in `bash -lc` or `wsl -e`. The rest of the line goes by its own rules.
+- The whole line asks if it names the program in any other way, gives a word another meaning, such as with a function or an alias, or has a shell carry out what it reads.
 
 | Command | Does | Exit code |
 | --- | --- | --- |

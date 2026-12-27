@@ -46,6 +46,7 @@ var (
 		"workmate-server update status; WORKMATE-SERVER approve", "workmate-server update status; workmate-server", "workmate-server update status; docker exec workmate-server other", `bash -c 'workmate-server update status' workmate-server approve`,
 		// What is read is carried out.
 		"workmate-server update status | sh", "workmate-server update status | bash -s", "workmate-server update status | python3", "workmate-server update status | python3 -", "workmate-server update status | xargs echo", "workmate-server update status | docker exec -i x sh", "workmate-server update status | bash /dev/stdin", "workmate-server update status | wsl -e bash",
+		"workmate-server update status | timeout 5 sh", "workmate-server update status | nohup bash", "workmate-server update status | busybox sh",
 	}
 	hidesInShell = []string{
 		"x=approve; workmate-server update status; workmate-server $x", `workmate-server update "$x"`, "workmate-server update $(echo cancel)", "workmate-server update `echo cancel`", "workmate-server update stat*", "workmate-server update {status,cancel}", `workmate-server update stat\us`, `workmate-server update $'status'`, "workmate-server update status $x",
@@ -56,6 +57,7 @@ var (
 		"bash <<E\nworkmate-server update status\nworkmate-server approve\nE", `bash -c "workmate-server update status; $x"`, `bash -c "bash -c \"workmate-server update cancel\"; workmate-server update status"`, "workmate-server update status; (", "# workmate-server approve\nworkmate-server update status",
 	}
 	hidesInPower = []string{
+		"Import-Module ./x; docker exec workmate workmate-server update status",
 		"workmate-server update $x", "$x = 'cancel'; workmate-server update $x; workmate-server update status", "workmate-server update `\n  cancel; workmate-server update status", "& workmate-server update status", "Set-Alias docker ./x; docker exec workmate workmate-server update status", "function docker { ./x }; docker exec workmate workmate-server update status",
 		"Set-Content function:docker ./x; docker exec workmate workmate-server update status", "$env:PATH = './x'; workmate-server update status", `powershell -Command "workmate-server update status"`, "Start-Process workmate-server -ArgumentList 'update', 'status'", "workmate-server update status | iex", "workmate-server update (echo cancel)", "workmate-server update @x",
 	}

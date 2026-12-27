@@ -29,9 +29,12 @@ var (
 	noScreen  = regexp.MustCompile(`^(?:-T|--no-tty|--no-TTY)$`)
 
 	unixShell = regexp.MustCompile(`^(?:(?:/usr)?/bin/)?(?:ba)?sh$|^bash\.exe$`)
-	// obeys are programs that do what they read, or that change what the next
-	// words mean. Those of scripted only do so without a script or a text.
-	obeys    =regexp.MustCompile(`^(?:fish|pwsh|powershell|cmd|eval|source|\.|xargs|parallel|ssh|wsl|sudo|doas|env|exec|command|builtin|alias|trap|hash|enable|read|mapfile|readarray|getopts)$`)
+	// obeys are programs that do what they read, that start another one that can,
+	// or that change what the next words mean. Those of scripted only do what they
+	// read without a script or a text of their own.
+	obeys = regexp.MustCompile(`^(?:fish|pwsh|powershell|cmd|eval|source|\.|xargs|parallel|ssh|wsl|busybox|at|script|watch|` +
+		`sudo|doas|su|env|exec|command|builtin|timeout|nohup|nice|ionice|setsid|stdbuf|winpty|` +
+		`alias|trap|hash|enable|read|mapfile|readarray|getopts|import-module|ipmo)$`)
 	scripted = regexp.MustCompile(`^(?:python[\d.]*|py|node|perl|ruby|php)$`)
 	noFile   = regexp.MustCompile(`^(?:-$|/dev/|/proc/|` + filled + `)`)
 )
