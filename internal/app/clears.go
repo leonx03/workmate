@@ -43,6 +43,7 @@ func (a *App) spares(session string, w work, act agent.Action) bool {
 			at.Dir = d
 		}
 	}
+	at.Look = a.looks(w)
 	at.Inside = a.nearby(a.rules(w), w, session, at.Dir)
 	l := &glance{App: a, session: session, w: w, act: act, until: time.Now().Add(longSeen), files: map[string]bool{}}
 	return kinds.Spares(act.Command, at, l.may)
@@ -57,7 +58,7 @@ func (l *glance) may(x kinds.Loss) bool {
 	if x.Path == "" {
 		return small && !x.From
 	}
-	real, err := realPath(filepath.Dir(x.Path))
+	real, err := l.realOf(l.w, filepath.Dir(x.Path))
 	if err != nil {
 		return small && !x.From
 	}
@@ -222,6 +223,11 @@ func leaves(root, link string) bool {
 	if !filepath.IsAbs(to) {
 		to = filepath.Join(filepath.Dir(link), to)
 	}
+	if _, out := elsewhere(to); out {
+		if _, all := elsewhere(root); !all {
+			return true
+		}
+	}
 	st, err := os.Stat(to)
 	if err != nil || !st.IsDir() {
 		return false
@@ -274,7 +280,7 @@ func (a *App) kept(w work, top, real string) bool {
 		if f.Path == w.Folder {
 			continue
 		}
-		places := []string{f.Path}
+		places := with([]string{f.Path}, ownNames(f.Path)...)
 		for _, x := range from {
 			if rel, err := filepath.Rel(x.Clone, f.Path); x.Dir != "" && err == nil && filepath.IsLocal(rel) {
 				places = append(places, filepath.Join(x.Dir, rel))
@@ -284,11 +290,32 @@ func (a *App) kept(w work, top, real string) bool {
 			return true
 		}
 	}
-	return rights.Around(list, top) != rights.Around(list, real)
+	rules := rulerOf(list)
+	return !slices.Equal(rules.around(top), rules.around(real))
 }
 
 // others reports whether something holds, or is in, a place of another session.
 func (a *App) others(session, top, real string) bool {
+	return a.inApart(session, top, real) || a.inCopy(session, top, real)
+}
+
+// inApart is that for the folders of sessions without a linked one, by every name.
+func (a *App) inApart(session, top, real string) bool {
+	theirs := a.apartFolders(session)
+	if len(theirs) == 0 {
+		return false
+	}
+	in := func(dirs, paths []string) bool {
+		return slices.ContainsFunc(paths, func(p string) bool { return shut(dirs, p) })
+	}
+	at, own := with([]string{real}, allNames(real)...), with([]string{top}, allNames(top)...)
+	return slices.ContainsFunc(theirs, func(folder string) bool {
+		names := with([]string{folder}, ownNames(folder)...)
+		return in(at, names) || in(names, at) && (in(own, names) || !in(names, own)) // a person can link a folder in it
+	})
+}
+
+func (a *App) inCopy(session, top, real string) bool {
 	a.works.mu.Lock()
 	defer a.works.mu.Unlock()
 	for id, x := range a.works.all {
@@ -296,9 +323,6 @@ func (a *App) others(session, top, real string) bool {
 			continue
 		}
 		places := []string{x.Dir}
-		if x.Apart {
-			places = append(places, x.Folder)
-		}
 		for _, c := range x.Copies {
 			places = append(places, c.Dir)
 		}

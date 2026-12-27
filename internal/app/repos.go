@@ -84,8 +84,9 @@ func goodRepoName(repo string) error {
 	return nil
 }
 
-// linkableRepo says why a repository cannot belong to a folder, if it cannot.
-func (a *App) linkableRepo(f *wire.Folder, repo string) error {
+// linkableRepo says why a repository cannot belong to a folder, if it cannot. A folder
+// that is shut is not looked at.
+func (a *App) linkableRepo(f *wire.Folder, repo string, shut bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	if f.Local {
@@ -94,16 +95,19 @@ func (a *App) linkableRepo(f *wire.Folder, repo string) error {
 	if err := goodRepoName(repo); err != nil {
 		return err
 	}
-	if isClone(ctx, f.Path, repo) {
+	if !shut && isClone(ctx, f.Path, repo) {
 		return errors.New("this folder is that repository already, so there is nothing to link")
 	}
-	if git.Inside(ctx, f.Path) {
+	if !shut && git.Inside(ctx, f.Path) {
 		return errors.New("this folder is part of a repository itself; link " + repo + " to a folder without git, such as the one above it")
 	}
 	for _, r := range f.Repos {
 		if !strings.EqualFold(r, repo) && strings.EqualFold(clonePath("", r), clonePath("", repo)) {
 			return errors.New(r + " has the same name, so both would need the same folder")
 		}
+	}
+	if shut {
+		return nil
 	}
 	return usable(ctx, clonePath(f.Path, repo), repo)
 }
@@ -436,7 +440,7 @@ func (a *App) loose(w work, file string) bool {
 	if err != nil || !filepath.IsAbs(file) {
 		return false
 	}
-	real, err := realPath(file)
+	real, err := a.realOf(w, file)
 	if err != nil || !within(folder, real) || real == folder {
 		return false
 	}

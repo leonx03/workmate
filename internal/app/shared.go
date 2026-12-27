@@ -211,7 +211,7 @@ func (a *App) shareFile(ctx context.Context, session string, w work, file, name,
 			}
 			file = filepath.Join(dir, file)
 		}
-		real, err := realPath(file)
+		real, err := a.realOf(w, file)
 		if err != nil || !a.mayRead(w, real) {
 			return "", errors.New("this file is outside what this session may read")
 		}

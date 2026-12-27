@@ -17,7 +17,7 @@ import (
 // disks and shares do not say the real one. Then it is what following the links
 // gives, as that is how a path there is found too.
 func names(place string) []string {
-	out := allNames(place)
+	out := ownNames(place)
 	if nameOf(place) == "" {
 		if real, err := filepath.EvalSymlinks(place); err == nil {
 			out = with(out, real)
@@ -32,18 +32,38 @@ func allNames(path string) []string {
 	return out
 }
 
+// ownNames is allNames for a place that the user chose, and no agent. Such a place is
+// on another computer only if its text says so, and that saves a look at each link.
+func ownNames(path string) []string {
+	places := ordinary(path)
+	out, _ := leadsFrom(path, 3, len(places) == 0 || theirs(places[0]))
+	return out
+}
+
+func theirs(path string) bool {
+	s, ok := shareOf(path)
+	return ok && !s.linux() && !mine(s.host)
+}
+
 // leads finds the names of a path, the best one first: that of Windows, what the app
 // itself makes of it if Windows gives none, the path as it is, and where each of
 // these is on a disk of this computer. It is sure if one of these surely says
 // where the path leads.
 func leads(path string, deep int) (out []string, sure bool) {
-	name, sure := final(path)
-	out = with(out, name)
+	_, away := elsewhere(path)
+	return leadsFrom(path, deep, away)
+}
+
+// leadsFrom is leads. What is on another computer is not opened for this.
+func leadsFrom(path string, deep int, away bool) (out []string, sure bool) {
+	sure = !away
 	// Windows names no stream that is still to be made, but it does name its file.
-	if p := strings.ReplaceAll(path, "/", `\`); tidy(p) != p {
-		name, ok := final(tidy(p))
-		sure = sure && ok
-		out = with(out, name)
+	for _, p := range with([]string{path}, tidy(strings.ReplaceAll(path, "/", `\`))) {
+		if sure {
+			var name string
+			name, sure = final(p)
+			out = with(out, name)
+		}
 	}
 	if !sure {
 		places := ordinary(path)
@@ -77,15 +97,6 @@ func leads(path string, deep int) (out []string, sure bool) {
 		}
 	}
 	return out, sure
-}
-
-func with(list []string, more ...string) []string {
-	for _, name := range more {
-		if !slices.ContainsFunc(list, func(x string) bool { return strings.EqualFold(x, name) }) {
-			list = append(list, name)
-		}
-	}
-	return list
 }
 
 // tidy leaves out what Windows does not count as the name of a file: a stream of
@@ -122,12 +133,14 @@ func ways(path string, deep int) []string {
 		return nil
 	}
 	p := strings.ReplaceAll(path, "/", `\`)
-	if _, ok := shareOf(p); ok {
-		return []string{p}
+	if s, ok := shareOf(p); ok {
+		return []string{`\\` + strings.Join(append([]string{s.host, s.name}, s.rest...), `\`)}
 	}
 	for _, device := range []string{`\\?\`, `\\.\`, `\??\`} {
 		if rest, ok := strings.CutPrefix(p, device); ok {
-			p = rest
+			if p = allOf.ReplaceAllLiteralString(rest, ""); len(p) > 4 && strings.EqualFold(p[:4], `UNC\`) {
+				return []string{`\` + p[3:]}
+			}
 			break
 		}
 	}
@@ -166,6 +179,9 @@ func ways(path string, deep int) []string {
 	return []string{p, device + p[2:]}
 }
 
+// allOf are longer names for where the letters of drives are.
+var allOf = regexp.MustCompile(`(?i)^(?:global\\|globalroot\\(?:global\?\?|\?\?|dosdevices)\\)+`)
+
 // mapped finds the share in what a letter for it stands for.
 var mapped = regexp.MustCompile(`(?i)^\\Device\\(?:[^\\]+\\)*;?[a-z]:[0-9a-f]*(\\[^\\]+\\[^\\]+.*)$`)
 
@@ -200,6 +216,92 @@ func foldersOf(volume string) []string {
 // does not look at what is on the network. It is not sure if it cannot read one, or
 // if something is there of which it does not find the name on the disk.
 func followed(path string) (to string, sure bool) {
+	path, sure = walked(path)
+	if !sure || path[1] != ':' || away(path) {
+		return path, sure
+	}
+	if real, err := realPath(path); err == nil { // the names on the disk
+		return real, true
+	}
+	_, err := os.Lstat(path)
+	return path, errors.Is(err, os.ErrNotExist)
+}
+
+// elsewhere says whether a path leads to another computer, and to what there. It asks
+// nothing of that computer: it reads the text, the links on the disks here, and what
+// Windows knows of letters and shares. A Linux on this computer is not another one.
+func elsewhere(path string) (to string, yes bool) { return leadsAway(path, 3) }
+
+func leadsAway(path string, deep int) (to string, yes bool) {
+	places := ordinary(path)
+	if len(places) == 0 {
+		return filepath.Clean(path), onNet(path)
+	}
+	at, _ := walked(places[0])
+	if at != places[0] && at != tidy(places[0]) { // by way of a link
+		path = at
+		if places = ordinary(at); len(places) == 0 {
+			return at, onNet(at)
+		}
+	}
+	s, ok := shareOf(places[0])
+	if !ok || s.linux() || deep == 0 {
+		return filepath.Clean(path), false
+	}
+	if !mine(s.host) {
+		return filepath.Clean(path), true
+	}
+	in, _ := s.here()
+	for _, p := range in {
+		if to, yes := leadsAway(p, deep-1); yes {
+			return to, true
+		}
+	}
+	return filepath.Clean(path), false
+}
+
+// onNet reports whether something without an ordinary name is on the network.
+func onNet(path string) bool {
+	p := strings.ReplaceAll(path, "/", `\`)
+	for _, device := range []string{`\\?\`, `\\.\`, `\??\`} {
+		p = strings.TrimPrefix(p, device)
+	}
+	p = allOf.ReplaceAllLiteralString(p, "")
+	return strings.HasPrefix(p, `\\`) || netDevice.MatchString(p) || oddDevice.MatchString(p) && !diskDevice.MatchString(filepath.Clean(p)) || len(p) > 1 && p[1] == ':' && letter(p[:1]) && (driveOf(p[:2]+`\`) == windows.DRIVE_REMOTE || strings.HasPrefix(deviceOf(p[:2]), `\??\`))
+}
+
+var netDevice = regexp.MustCompile(`(?i)(?:^|\\)(?:mup|unc|[^\\]*redirector|webdav[^\\]*)\\`)
+
+// oddDevice is something of which Windows does not say here where it leads, unless it is
+// a disk of this computer. So that counts as another computer.
+var (
+	oddDevice  = regexp.MustCompile(`(?i)^(?:global\\)*globalroot(?:\\|$)`)
+	diskDevice = regexp.MustCompile(`(?i)^(?:global\\)*globalroot\\device\\(?:harddisk|cdrom)[^\\]*(?:\\|$)`)
+)
+
+// samePlace reports whether two paths are the same one, by what is known here.
+func samePlace(a, b string) bool {
+	all := func(path string) []string {
+		to, _ := elsewhere(path)
+		return with([]string{filepath.Clean(path), to}, ordinary(to)...)
+	}
+	names := all(b)
+	return slices.ContainsFunc(all(a), func(x string) bool {
+		return slices.ContainsFunc(names, func(y string) bool { return strings.EqualFold(x, y) })
+	})
+}
+
+// saidName is the name that another computer gives something, if that is another one.
+func saidName(path string) string {
+	name, _ := final(path)
+	if slices.ContainsFunc(append(ordinary(path), path), func(p string) bool { return sameName(p, name) }) {
+		return ""
+	}
+	return name
+}
+
+// walked is followed up to the last link, without a look at the names on the disk.
+func walked(path string) (to string, sure bool) {
 	for range 64 { // links can go round
 		if path[1] != ':' || away(path) { // a share, or what a letter stands for
 			return path, true
@@ -231,11 +333,7 @@ func followed(path string) (to string, sure bool) {
 			break
 		}
 		if next == "" {
-			if real, err := realPath(path); err == nil { // the names on the disk
-				return real, true
-			}
-			_, err := os.Lstat(path)
-			return path, errors.Is(err, os.ErrNotExist)
+			return path, true
 		}
 		places := ordinary(next)
 		if len(places) == 0 {

@@ -51,10 +51,10 @@ func (a *App) isLoose(ctx context.Context, c wire.Command) bool {
 // notLoose says which paths a session may not have from a folder, or put there.
 func (a *App) notLoose(w work) func(path string) bool {
 	list := a.rules(w)
-	here := rights.Around(list, w.Folder)
+	here, rules := rights.Around(list, w.Folder), rulerOf(list)
 	closed := append(a.closedFrom(w.Folder), a.hidden(list, w.Folder, w.Account, w.Real)...)
 	return func(p string) bool {
-		return protected(filepath.Base(p)) || shut(closed, p) || never(list, p, w.Account, w.Real) || rights.Around(list, p) != here
+		return protected(filepath.Base(p)) || shut(closed, p) || rules.never(p, w.Account, w.Real) || rights.Around(list, p) != here || len(rules.others(w, p)) > 0
 	}
 }
 

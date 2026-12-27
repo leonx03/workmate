@@ -114,20 +114,28 @@ func (a *App) withOwn(list []wire.Folder, w work) []wire.Folder {
 	if !w.Apart {
 		return list
 	}
-	cfg := a.Config()
-	up, also := rights.Around(list, w.Folder), []*wire.Folder{}
-	for _, name := range allNames(w.Folder) { // its place can be in another linked folder by another name
-		if g := rights.Around(list, name); g != nil && g != up && !slices.Contains(also, g) {
-			also = append(also, g)
+	cfg, rules, own := a.Config(), rulerOf(list), wire.Folder{}
+	// A person can link the folder itself too, also by another name.
+	mine, linked := with([]string{w.Folder}, allNames(w.Folder)...), map[string]bool{}
+	for i, x := range rules.names {
+		if slices.ContainsFunc(mine, func(name string) bool { return rights.Within(name, x.Path) && rights.Within(x.Path, name) }) {
+			linked[list[rules.of[i]].Path] = true
 		}
 	}
-	same := func(f wire.Folder) bool { return rights.Within(w.Folder, f.Path) && rights.Within(f.Path, w.Folder) }
+	same := func(f wire.Folder) bool { return linked[f.Path] }
+	var up *wire.Folder
+	also := rules.around(w.Folder) // by each name, the nearest one by its own name first
+	if i := slices.IndexFunc(also, func(f *wire.Folder) bool { return same(*f) }); i >= 0 {
+		up = also[i]
+	} else {
+		up = rights.Around(list, w.Folder)
+	}
+	also = slices.DeleteFunc(also, func(f *wire.Folder) bool { return f == up })
 
-	own := wire.Folder{}
 	if up != nil { // with what holds for single models, and that it stays away from GitHub
 		own = rights.Clone([]wire.Folder{*up})[0]
 	}
-	if up == nil || !same(*up) { // a person can link the folder itself too
+	if up == nil || !same(*up) {
 		own.Set = nil
 	}
 	own.Path, own.Root, own.Sandbox, own.Direct = w.Folder, false, false, up == nil || up.Direct
@@ -193,11 +201,7 @@ func (a *App) hiddenFrom(list []wire.Folder, w work) []string {
 		if f.Path == w.Folder || rights.Level(&f, w.Account, w.Real) != wire.No {
 			continue
 		}
-		for _, name := range append([]string{f.Path}, allNames(f.Path)...) {
-			if !slices.Contains(out, name) {
-				out = append(out, name)
-			}
-		}
+		out = with(out, with([]string{f.Path}, ownNames(f.Path)...)...)
 	}
 	return out
 }
@@ -328,14 +332,24 @@ func (a *App) dropOwn(session string, w work) {
 	}
 }
 
-// ofAnother says so if a folder is that of a session without a linked one, or in it.
-// Another session does not start there, also not where a folder around it is linked. A
-// person can link it by itself.
-func (a *App) ofAnother(path, linked string) error {
+// apartFolders gives the folders of the sessions without a linked one, but for one session.
+func (a *App) apartFolders(but string) (out []string) {
 	a.works.mu.Lock()
 	defer a.works.mu.Unlock()
-	for _, w := range a.works.all {
-		if w.Apart && under(w.Folder, path) && !under(w.Folder, linked) {
+	for id, w := range a.works.all {
+		if w.Apart && id != but {
+			out = append(out, w.Folder)
+		}
+	}
+	return out
+}
+
+// ofAnother says so if a folder is that of a session without a linked one, or in it.
+// Another session does not start there, also not where a folder around it is linked. A
+// person can link it by itself. All of that is by every name.
+func (a *App) ofAnother(path, linked string) error {
+	for _, folder := range a.apartFolders("") {
+		if names := with([]string{folder}, ownNames(folder)...); shuts(names, path) && !shuts(names, linked) {
 			return errors.New("this folder belongs to a session without a linked folder")
 		}
 	}

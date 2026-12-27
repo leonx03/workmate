@@ -57,6 +57,7 @@ type Where struct {
 	Now    string                 // where it surely starts, if that is another folder; all has to hold for both
 	Home   string                 // of the user
 	Inside func(path string) bool // whether it may touch a full path; nothing if there is a wall around it
+	Look   func(path string) bool // whether there may be a look at what is there; without it always
 }
 
 // Of returns the kinds of all parts of a command, or nothing if one of them
@@ -645,6 +646,22 @@ func SiteOf(address string) string {
 	return Site + h
 }
 
+// onShare knows a path that starts with the name of a computer, or of a device.
+var onShare = regexp.MustCompile(`^[/\\]{2}[^/\\]+[/\\]+[^/\\]`)
+
+// site is what stands before the slashes of an address on the web, or for git. What
+// such an address leads to is no path; a file: can lead to one.
+var site = regexp.MustCompile(`(?:^|[^\w+.-])-*([A-Za-z][\w+.-]+):$`)
+
+// ofSite reports whether what stands at a place in a text is the rest of an address.
+func ofSite(text string, at int) bool {
+	if !strings.HasPrefix(text[at:], "//") || strings.HasPrefix(text[at:], "///") {
+		return false
+	}
+	m := site.FindStringSubmatch(text[max(0, at-40):at])
+	return m != nil && !strings.HasSuffix(strings.ToLower(m[1]), "file")
+}
+
 func web(a string) bool {
 	return strings.HasPrefix(a, "https://") || strings.HasPrefix(a, "http://")
 }
@@ -657,8 +674,8 @@ func (r *reader) near(arg string) bool {
 	if r.Inside == nil || web(arg) || arg == "/dev/null" {
 		return true
 	}
-	for _, p := range piece.FindAllString(arg, -1) {
-		if !r.nearPath(p) || strings.HasPrefix(p, "-") && !r.nearPath(short.ReplaceAllString(p, "")) {
+	for _, at := range piece.FindAllStringIndex(arg, -1) {
+		if p := arg[at[0]:at[1]]; ofSite(arg, at[0]) || !r.nearPath(p) || strings.HasPrefix(p, "-") && !r.nearPath(short.ReplaceAllString(p, "")) {
 			return false
 		}
 	}
@@ -701,6 +718,8 @@ func (r *reader) full(dir, p string) string {
 		}
 		if !r.Power && msys.MatchString(p) { // as Git Bash writes it
 			p = msys.ReplaceAllString(p, "$1:/")
+		} else if onShare.MatchString(p) {
+			return filepath.Clean(p)
 		} else if strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`) {
 			return filepath.Clean(filepath.VolumeName(dir) + `\` + p)
 		}

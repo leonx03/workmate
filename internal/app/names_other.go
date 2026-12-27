@@ -18,5 +18,14 @@ func names(place string) []string {
 // one: see names.
 func allNames(path string) []string { return []string{path} }
 
+func ownNames(path string) []string { return []string{path} }
+
 // unsure is about shares of this computer itself, which only Windows opens by a path.
 func unsure(path string, below bool) bool { return false }
+
+// elsewhere is about paths on the network that only Windows opens by themselves.
+func elsewhere(path string) (to string, yes bool) { return path, false }
+
+func saidName(path string) string { return "" }
+
+func samePlace(a, b string) bool { return a == b }

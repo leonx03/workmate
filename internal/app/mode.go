@@ -171,20 +171,22 @@ func (a *App) named(w work, act agent.Action) (to string, folders []*wire.Folder
 	}) {
 		return to, nil
 	}
+	rules := rulerOf(list)
 	for _, p := range kinds.Named(act.Command, startOf(w, act)) {
-		real, err := realPath(p)
-		if err != nil {
+		real, err := a.realOf(w, p)
+		if err != nil && err != errUnopened {
 			real = p
 		}
-		f := rights.Around(list, real)
-		if f == nil || f == here || slices.Contains(folders, f) {
-			continue
-		}
-		switch a.inFolder(w, f, true) {
-		case wire.No:
-			return wire.No, []*wire.Folder{f}
-		case wire.Asks:
-			to, folders = wire.Asks, append(folders, f)
+		for _, f := range rules.others(w, real) {
+			if slices.Contains(folders, f) {
+				continue
+			}
+			switch a.inFolder(w, f, true) {
+			case wire.No:
+				return wire.No, []*wire.Folder{f}
+			case wire.Asks:
+				to, folders = wire.Asks, append(folders, f)
+			}
 		}
 	}
 	return to, folders

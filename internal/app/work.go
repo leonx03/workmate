@@ -63,7 +63,9 @@ type work struct {
 	Kept   []agent.Kept      `json:"kept,omitempty"`   // what it asked when it was stopped for an update
 	Apart  bool              `json:"apart,omitempty"`  // it has no linked folder; Folder is one of its own
 
-	list []wire.Folder // of who comes from another computer: the folders here, with its rights in them
+	list  []wire.Folder // of who comes from another computer: the folders here, with its rights in them
+	waits bool          // for one that asks before each thing it does here
+	now   []wire.Folder // for one without a linked folder: the rules of one judgement; see judging
 }
 
 // guest reports whether this is not a session of this computer, but one on another
@@ -82,7 +84,21 @@ func (a *App) rules(w work) []wire.Folder {
 	if w.guest() {
 		return w.list
 	}
+	if w.now != nil {
+		return w.now
+	}
 	return a.withOwn(a.Config().Folders, w)
+}
+
+// judging gives a session for one judgement about it, with one list of rules for all of
+// that. For a session without a linked folder each list is a new one. It is not for what
+// waits for a person: after that other rules can count.
+func (a *App) judging(session string) work {
+	w := a.works.get(session)
+	if w.Apart {
+		w.now = a.rules(w)
+	}
+	return w
 }
 
 // works keeps the work of all sessions, also on disk.

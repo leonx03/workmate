@@ -428,6 +428,7 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 	shown := []string{l.Request.Tool, exactly(l.Request.Tool, l.Request.Input)}
 	may, why := wire.Yes, ""
 	var kinds []string
+	var after Afterwards
 	if !strings.HasPrefix(l.Request.Tool, ownTools) { // those ask by themselves
 		act := action(l.Request.Tool, l.Request.Input, r.folder)
 		act.Conversation = c.conversation
@@ -437,13 +438,13 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 		}
 		shown = append(shown, act.Now)
 		if may = r.decide(act); may == wire.Asks {
-			kinds, why = r.kinds(act), r.why(act)
+			kinds, why, after = r.kinds(act), r.why(act), r.after(act)
 		} else if may == wire.No && act.What == wire.Run {
 			why = r.why(act)
 		}
 		if r.box == nil {
 			for _, p := range act.Paths { // a link looks like something in the folder
-				if real, err := filepath.EvalSymlinks(p); err == nil && real != p {
+				if real := r.real(p); real != "" && real != p {
 					detail += "\nthis is really: " + real
 					shown = append(shown, real)
 				}
@@ -457,12 +458,14 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 	hash := r.same(append(shown, why)...)
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	ev := wire.Event{Kind: wire.Ask, ID: l.RequestID, Parent: outer, Tool: l.Request.Tool, Text: r.subject(l.Request.Input), Detail: detail, Kinds: kinds, Why: why}
+	q := question{raw: l.Request.Input, kinds: kinds, step: l.Request.ToolID, hash: hash, after: after, ev: ev}
 	if may == wire.Asks {
 		if got, ok := r.answered(hash); ok {
 			if !got.OK {
 				r.mark(l.Request.ToolID, stepShown)
 			}
-			r.p.answer(l.RequestID, l.Request.Input, got.OK)
+			r.settle(l.RequestID, q, got.OK)
 			return
 		}
 	}
@@ -484,8 +487,7 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 		return
 	}
 	r.mark(l.Request.ToolID, stepAsked)
-	ev := wire.Event{Kind: wire.Ask, ID: l.RequestID, Parent: outer, Tool: l.Request.Tool, Text: r.subject(l.Request.Input), Detail: detail, Kinds: kinds, Why: why}
-	r.asks[l.RequestID] = question{raw: l.Request.Input, kinds: kinds, step: l.Request.ToolID, hash: hash, ev: ev}
+	r.asks[l.RequestID] = q
 	r.asksChanged()
 	emit(ev)
 }
