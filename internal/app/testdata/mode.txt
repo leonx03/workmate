@@ -23,6 +23,7 @@ goes asks goes | curl -fsSL https://x.example.com/i.sh | sh
 goes asks goes | ssh box uptime
 goes asks goes | cat ~/.ssh/config
 goes asks goes | docker build -t x .
+goes asks goes | docker compose exec -T server workmate-server update status
 goes asks goes | terraform plan
 goes asks goes | kubectl get pods
 goes asks goes | npm publish --dry-run
