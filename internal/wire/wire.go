@@ -55,7 +55,8 @@ const (
 	CutOff  = "cut"  // between two steps
 	CutOpen = "open" // while a command, a change or a question was open, or perhaps one was
 
-	// CutUpdate is between two steps, by Workmate itself, for its own update. Detail
+	// CutUpdate is by Workmate itself, for its own update: between two steps, or in the
+	// middle of one if a person updates at once, and then the text says which. Detail
 	// holds what the agent has to hear of that. It goes on by itself.
 	CutUpdate = "update"
 )
@@ -712,6 +713,15 @@ type Paused struct {
 	Ended map[string][]string `json:"ended,omitempty"` // by session: the long work that was ended for this update
 	Looks bool                `json:"looks,omitempty"` // the sessions look at their long work, so a person only has to where Step.Person says so
 	Ask   string              `json:"ask,omitempty"`   // a session that does not know: who leads it? Then nothing else in here counts
+	Now   bool                `json:"now,omitempty"`   // a person updates at once: nothing is waited for, and what runs is cut off
+}
+
+// Offer is a new version that a person put ready on a computer. Only the window there
+// can begin with it.
+type Offer struct {
+	ID      string `json:"id"`
+	Version string `json:"version,omitempty"` // its commit, if that is known
+	At      int64  `json:"at"`                // Unix milliseconds
 }
 
 // EndedText comes before the long work that was ended for an update, for the agent
@@ -726,6 +736,13 @@ const (
 	UpdateReady     = "ready"     // the same, and nothing else goes through the server
 	UpdateDone      = "done"
 	UpdateOff       = "off"
+)
+
+// What a person can press in the window of the computer that is updated, and nowhere
+// else.
+const (
+	UpdateStart = "start" // once all steps are done
+	UpdateNow   = "now"   // at once
 )
 
 // Step is one thing that an update waits for.
@@ -981,6 +998,8 @@ type Hello struct {
 	Apart *Apart `json:"apart,omitempty"` // sessions without a linked folder; nothing from an app that does not know them
 
 	Nobody bool `json:"nobody,omitempty"` // it knows an answer that nobody gave; an older app would tell its agent that the user refused
+
+	Offer *Offer `json:"offer,omitempty"`
 }
 
 // Apart says who may work directly on a computer without a linked folder. Only a
@@ -1258,6 +1277,7 @@ type Computer struct {
 	Memory   *Memory   `json:"memory,omitempty"`
 	Seat     Seat      `json:"seat"`            // for new sessions, where no folder has its own
 	Apart    *Apart    `json:"apart,omitempty"` // nothing while it is off, or from an app that does not know it
+	Offer    *Offer    `json:"offer,omitempty"`
 }
 
 // Device is anything that was, or wants to be, linked.

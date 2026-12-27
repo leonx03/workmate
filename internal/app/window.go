@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -181,10 +182,29 @@ func (a *App) Window(d Desktop) http.Handler {
 		}
 		fail(w, a.RunServer(r.PathValue("id"), q.On))
 	})
+	mux.HandleFunc("GET /app/update", func(w http.ResponseWriter, r *http.Request) { json.NewEncoder(w).Encode(a.updateHere()) })
 	// The server takes no word about an update from a computer that runs agents. From
-	// the window it goes through the app, which signs it.
+	// the window it goes through the app, which signs it. To begin one, or not to wait
+	// for it any more, is only for who sits here: no server is asked, and none can.
 	mux.HandleFunc("POST /app/update", func(w http.ResponseWriter, r *http.Request) {
-		resp, code, err := a.fetch(r.Context(), http.MethodPost, "/api/app/update", io.LimitReader(r.Body, 4<<10))
+		b, err := io.ReadAll(io.LimitReader(r.Body, 4<<10))
+		var q struct{ ID, Do, Offer string }
+		if err == nil {
+			err = json.Unmarshal(b, &q)
+		}
+		if err != nil {
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		if q.Do == wire.UpdateStart || q.Do == wire.UpdateNow {
+			if err := a.beginUpdate(q.Do == wire.UpdateNow, q.ID, q.Offer); err != nil {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		resp, code, err := a.fetch(r.Context(), http.MethodPost, "/api/app/update", bytes.NewReader(b))
 		if err != nil {
 			http.Error(w, err.Error(), cmp.Or(code, http.StatusBadGateway))
 			return

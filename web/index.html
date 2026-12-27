@@ -111,7 +111,7 @@ summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;l
 /* Two sidebars: the folders, and what is in the one that is open. The threads of a coordinator stand on the right. Each folds to a strip. */
 #sub{width:340px;flex:none;background:var(--bg);border-right:1px solid var(--line);display:flex;flex-direction:column}
 #threads{width:320px;flex:none;background:var(--side);border-left:1px solid var(--line);display:flex;flex-direction:column}#threads>.head{padding:0 4px 0 0;gap:0}#threads>.head .fold{margin:0}.row.lead{flex:1;min-height:56px}
-#side .foot{padding:10px 12px}#side .foot .b{padding:0 4px;font-size:13px}#side .foot i{font-style:normal}#side:not(.thin) .foot i{display:none}
+#side .foot{padding:10px 12px}#side .foot .b{padding:0 4px;font-size:13px}#side .foot i{font-style:normal}#side:not(.thin) .foot i{display:none}#side:not(.thin) .foot:has(#up:not([hidden])){flex-wrap:wrap}#side:not(.thin) #up{flex:1 0 100%}
 #side>.head{padding-right:4px}#side>.head .i{margin:0}
 /* The second column is one folder: where it is, who leads it, its sessions, and what is in it. */
 #sub>.loc{display:block;padding:0;min-height:0}.where{display:flex;align-items:flex-start;padding:0 4px 0 var(--edge)}.where .fold{margin:0;height:36px}
@@ -244,7 +244,7 @@ function scheme(pick) {
 <div id="note" role="status" hidden></div><div id="told" role="status"></div>
 <section id="upd" aria-label="Update of Workmate" hidden><button aria-expanded="false" aria-controls="updin"></button><div id="updin" hidden><p></p><div id="updwho"></div><div class="ops"></div></div></section>
 <div id="body">
-<nav id="side" aria-label="Folders"><div class="head"><h2>Folders</h2><button class="i fold" id="folda" aria-controls="side"></button></div><div id="list"></div><div class="foot"><button class="b main" id="new" aria-label="New session"><i aria-hidden="true">+</i><span>New session</span></button><button class="b" id="set" aria-label="Settings"><i aria-hidden="true">⚙&#xFE0E;</i><span>Settings</span></button></div></nav>
+<nav id="side" aria-label="Folders"><div class="head"><h2>Folders</h2><button class="i fold" id="folda" aria-controls="side"></button></div><div id="list"></div><div class="foot"><button class="b" id="up" hidden><i aria-hidden="true">↑</i><span></span></button><button class="b main" id="new" aria-label="New session"><i aria-hidden="true">+</i><span>New session</span></button><button class="b" id="set" aria-label="Settings"><i aria-hidden="true">⚙&#xFE0E;</i><span>Settings</span></button></div></nav>
 <nav id="sub" aria-label="Sessions and folders" hidden><div class="head loc"></div><div id="in"><div></div><section class="part" aria-label="Sessions"></section><section class="part dirs" aria-label="Folders"></section></div><button class="spine" id="spine" aria-controls="sub" aria-expanded="false" hidden></button></nav>
 <main id="main"></main>
 <section id="pre" aria-label="Preview" hidden></section>
@@ -3885,15 +3885,18 @@ const goesOn = u => u.phase !== 'done' && u.phase !== 'off';
 const wentOf = u => u.went.filter(x => state.sessions.some(s => s.id === x.session)); // a deleted one did not go anywhere
 function updateSays(u) {
   const c = computer(u.computer), n = new Set(u.steps.map(y => y.session)).size, [bad, on] = ['not', 'on'].map(is => wentOf(u).filter(x => x.state === is).length);
+  if (!goesOn(u) && u.back) return ['wrong', 'The old version is back', `The new version did not work: ${full(u.back)} ` + (bad ? `${many(bad, 'session')} did not go on.` : 'All sessions go on in the old one.')];
   if (!goesOn(u)) return [bad ? 'wrong' : '', (u.phase === 'done' ? 'Done' : 'Called off') + (bad ? `, but ${many(bad, 'session')} did not go on` : on ? `, ${many(on, 'session')} went on` : ''),
     u.phase === 'done' ? 'Workmate was replaced.' : `It was called off: ${u.why || 'nobody said why'}.`];
   if (u.phase === 'ready') return ['', 'All sessions are paused', 'Workmate can be replaced now. After that all sessions go on by themselves.'];
   if (!c.online) return [u.away ? 'asks' : '', `${c.name} is not reachable`, (c.seen ? `Last seen ${seenAt(c)}. ` : '') + `The update goes on when ${c.name} is back. You can also call it off.`];
+  if (u.now) return ['', 'Updates now', 'Nothing is waited for, so what runs is cut off. After that all sessions go on by themselves, and hear what was cut off.'];
   if (u.choose) return ['asks', 'You have to choose', (u.vain ? 'Three times the sessions could not be paused, because something did not end in time.' : 'No session can tell how long this still takes.') + ' Stop it, wait on and be asked again in 30 minutes, or call off the update.'];
   if (u.phase === 'holding') return ['', n ? `Pauses all, ${many(n, 'session')} to go` : 'Pauses all sessions', 'No new step begins. What runs may end, for at most 10 minutes. After that all sessions go on by themselves.'];
   return ['', n ? `Waits for ${many(n, 'session')}` : 'Looks for a moment to pause', (u.quiet ? `You wait on, and are asked again at ${new Date(u.quiet).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})} if it still lasts. ` : '') + 'All sessions go on working. Once no long work is left, they pause for a moment.'];
 }
 function drawUpdate() {
+  drawOffer();
   const box = $('upd'), u = update; box.hidden = !u;
   if (!u) return;
   const [kind, short, says] = updateSays(u), [top, all] = box.children, may = me.mayApprove || APP && u.computer === me.id, open = !all.hidden;
@@ -3918,10 +3921,56 @@ function drawUpdate() {
   mend(all.children[1], goesOn(u) ? by.map(([id, list]) => [head(id, list[0].title, ''), list.map(step)])
     : wentOf(u).sort((x, y) => order.indexOf(x.state) - order.indexOf(y.state)).map(x => { const [is, says] = HOW[x.state] || HOW.waiting; return head(x.session, x.title, el('span', {class: 'st ' + is}, says), x.why) }));
   mend(all.children[2], !may ? [] : goesOn(u) ? [u.choose && computer(u.computer).online ? b('wait', 'Wait on', true, word('wait')) : '',
+    here?.offer !== undefined && APP && u.computer === me.id && !u.now && u.phase !== 'ready' ? b('now', 'Update now', false, async e => { const b = e.currentTarget; await askUp(); if (update?.id === u.id && goesOn(update)) word('now', `Update now?\n\n${cutSays()}\n\n${AFTER}`)({currentTarget: b}) }) : '',
     b('cancel', 'Call off', false, word('cancel', 'Call off the update?\n\nAll sessions go on in the version that is there now.'))] : [b('close', 'Close', false, word('close'))]);
   all.children[2].hidden = !may;
 }
 $('upd').firstChild.onclick = () => { $('updin').hidden = !$('updin').hidden; drawUpdate() };
+
+// The button under the list is there while a version is ready or an update goes on.
+// What the window itself can start comes from its app, and only that window starts
+// it. Every other device hears from the server that there is one, and where.
+let here = null, upBox = null;
+const full = text => text.replace(/[.\s]*$/, '.');
+const AFTER = 'After that all sessions go on by themselves in the new version. Each hears what was cut off. Workmate does nothing a second time.';
+const cutSays = () => { const n = here?.work || 0; return n ? `${many(n, 'session is', 'sessions are')} at work: “Update now” cuts off the step that ${n === 1 ? 'it runs' : 'each of them runs'}.` : 'No session is at work now.' };
+const elsewhere = () => state.computers.filter(c => c.offer && !(APP && c.id === me.id));
+function drawOffer() {
+  const b = $('up'), runs = update && goesOn(update), text = me.waiting ? '' : runs ? 'Updating…' : here?.starting ? 'Update starts…' : here?.offer || elsewhere().length ? 'Update' : '';
+  b.hidden = !text;
+  if (b.lastChild.textContent !== text) { b.lastChild.textContent = text; b.setAttribute('aria-label', text) }
+  if (upBox) if (!text || runs) upBox.close(); else upBox.fill();
+}
+$('up').onclick = () => {
+  if (!update || !goesOn(update)) return openUp();
+  $('updin').hidden = false; drawUpdate(); $('upd').firstChild.focus();
+};
+// askUp asks the app what is ready here. An older one does not know, so it shows none.
+async function askUp() {
+  if (!APP) return;
+  const was = here;
+  try { here = await call('GET', '/app/update') } catch { here = null }
+  if (JSON.stringify(was) === JSON.stringify(here)) return;
+  drawUpdate();
+  if (was?.starting && here && !here.starting && here.failed && !upBox) note(`The update did not work: ${full(here.failed)}`);
+}
+function openUp() {
+  const box = upBox = el('dialog', {class: 'put', 'aria-label': 'Update Workmate', onclick: e => e.target === box && box.close(), onclose: () => { box.remove(); upBox = null }}), wrong = el('p', {class: 'bad', role: 'alert', 'data-k': 'wrong'});
+  const press = what => async e => {
+    const b = e.currentTarget; b.disabled = true; wrong.textContent = '';
+    try { await call('POST', '/app/update', {do: what, offer: here.offer.id}); box.close(); note(what === 'now' ? 'The update starts now.' : 'The update starts. It waits until the steps are done.') } catch (e) { wrong.textContent = e.message }
+    b.disabled = false; askUp();
+  };
+  const p = (k, text, dim) => el('p', {'data-k': k, class: dim ? 'dim sm' : ''}, text), b = (k, text, main) => el('button', {class: main ? 'b main' : 'b', 'data-k': k, onclick: press(k)}, text);
+  const version = o => (o.version ? `Version ${o.version.slice(0, 7)}` : 'A new version') + ` was put ready ${today(o.at) ? 'today' : 'on ' + new Date(o.at).toLocaleDateString('en-GB', {day: 'numeric', month: 'short'})} at ${new Date(o.at).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}`;
+  box.fill = () => swap(box, [el('h2', {'data-k': 'head'}, 'Update Workmate'),
+    here?.offer ? [p('what', version(here.offer) + '.'), here.failed && !here.starting ? p('failed', `The last try did not work: ${full(here.failed)}`) : '', here.starting ? p('starts', 'The update is being started.') : '',
+      p('work', cutSays()), p('after', AFTER, true), wrong, el('div', {class: 'ops', 'data-k': 'ops'}, here.starting ? '' : b('start', 'Update when the steps are done', true), b('now', 'Update now'))] : here?.starting ? p('starts', 'The update is being started.') : '',
+    elsewhere().map(c => p('on/' + c.id, `${version(c.offer)} on ${c.name}. Start it there, in the window of Workmate.`)),
+    el('button', {class: 'b shut', 'data-k': 'shut', onclick: () => box.close()}, 'Close')]);
+  box.fill(); document.body.append(box); box.showModal(); askUp();
+}
+if (APP) { askUp(); let n = 0; setInterval(() => { if (!document.hidden && (here?.starting || upBox || ++n % 5 === 0)) askUp() }, 2000) }
 
 // ---- Live ----
 let rulesSeen;

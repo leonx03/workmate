@@ -462,7 +462,26 @@ func TestWhoMayPressTheButtonsOfAnUpdate(t *testing.T) {
 			}
 		}
 	}
-	if x := n.srv.updates.get(); !x.active() || x.Quiet != 0 || x.Tries != mostVain {
+	// To begin one, or not to wait any more, is never for the server: the app does it
+	// itself, for who sits there. So nobody gets that here, also not that computer.
+	for _, do := range []string{wire.UpdateStart, wire.UpdateNow} {
+		for _, id := range []string{"u", ""} {
+			for what, x := range map[string][3]string{
+				"the computer":              {"pc", "key", "/api/update"},
+				"its window":                {"pc", "key", "/api/app/update"},
+				"another computer":          {"other", "key2", "/api/update"},
+				"a browser beside an agent": {"browser-on-pc", "", "/api/update"},
+				"the window of another one": {"other", "key2", "/api/app/update"},
+				"a phone":                   {"phone", "", "/api/update"},
+				"a stranger":                {"stranger", "", "/api/update"},
+			} {
+				if code, _ := n.press(x[0], x[1], x[2], id, do); code != 403 {
+					t.Errorf("%s: %s %q: %d", what, do, id, code)
+				}
+			}
+		}
+	}
+	if x := n.srv.updates.get(); !x.active() || x.Quiet != 0 || x.Tries != mostVain || x.Now {
 		t.Fatalf("one of them did something: %+v", x)
 	}
 	// The window of the computer itself may.
@@ -774,5 +793,33 @@ func TestThePageFollowsAnUpdate(t *testing.T) {
 	// It stays closed for a page that opens later, also after a new start.
 	if u, err := openUpdates(filepath.Join(n.srv.opt.Dir, "update.json"), UpdateTimes{}); err != nil || !u.now.Closed {
 		t.Errorf("%+v %v", u, err)
+	}
+}
+
+// The pages say that the old version is there again, and why, until somebody closes it.
+func TestThePagesHearThatItWentBack(t *testing.T) {
+	n := newNet(t)
+	if n.srv.WentBack("nothing goes on") != ErrNoUpdate {
+		t.Error("there was no update")
+	}
+	n.holding("u", 0)
+	if err := n.srv.WentBack("it did not start"); err != nil {
+		t.Fatal(err)
+	}
+	n.srv.updates.change("u", func(x *update) { x.Phase, x.Over = wire.UpdateDone, time.Now().UnixMilli() })
+	if x := n.srv.updateShown(); x == nil || x.Back != "it did not start" {
+		t.Errorf("%+v", x)
+	}
+	if code, why := n.press("phone", "", "/api/update", "u", "close"); code != 204 || n.srv.updateShown() != nil {
+		t.Errorf("%d %s", code, why)
+	}
+}
+
+func TestAComputerSaysWhichVersionIsReady(t *testing.T) {
+	n := newNet(t)
+	n.join("pc", "key")
+	n.connect("pc", "key", wire.Hello{Run: "r1", Pauses: true, Offer: &wire.Offer{ID: "o", Version: "1234567", At: 5}})
+	if c := n.srv.state().Computers; len(c) != 1 || c[0].Offer == nil || c[0].Offer.ID != "o" {
+		t.Errorf("%+v", c)
 	}
 }

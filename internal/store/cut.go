@@ -399,7 +399,7 @@ func (b *begun) goOn(by, cut string) wire.Event {
 	text := "This comes from Workmate, not from the user. Your turn was cut off, because the agent or the computer stopped. " +
 		"Go on where you were. What was finished is done, so do not do it again. What ran in the background has ended."
 	if cut == wire.CutUpdate {
-		text = "This comes from Workmate, not from the user. Workmate was updated, so you were stopped between two steps. " +
+		text = "This comes from Workmate, not from the user. Workmate was updated, so you were stopped. " +
 			"Go on where you were. What has a result is done, so do not do it again."
 	}
 	if note := b.heard(); note != "" && !b.did {
