@@ -67,3 +67,20 @@ func TestWhereACommandUsesGh(t *testing.T) {
 		}
 	}
 }
+
+// TestAPathOnAShareIsNamed: it is not one of the disk where the command is.
+func TestAPathOnAShareIsNamed(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("only Windows has these")
+	}
+	for command, want := range map[string]string{
+		`Get-Content '\\files\team\x.txt'`: `\\files\team\x.txt`,
+		`type \\files\d$\x.txt`:            `\\files\d$\x.txt`,
+		`Get-Content "\\?\C:\made\x.txt"`:  `\\?\C:\made\x.txt`,
+		`type \made\x.txt`:                 `C:\made\x.txt`,
+	} {
+		if got := Named(command, Where{Power: true, Dir: `C:\w`}); !slices.Contains(got, want) {
+			t.Errorf("%s: %q, without %q", command, got, want)
+		}
+	}
+}

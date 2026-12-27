@@ -26,14 +26,18 @@ func (a *App) kindsOf(session string, act agent.Action) []string {
 	}
 	switch act.What {
 	case wire.Write:
+		rules := rulerOf(list)
 		if a.free(w) {
 			folders := []*wire.Folder{}
 			for _, p := range act.Paths {
 				real, err := realPath(p)
-				if f := rights.Around(list, real); err != nil {
+				if err != nil {
 					return nil
-				} else if f != nil && f != here && a.inFolder(w, f, false) == wire.Asks {
-					folders = append(folders, f)
+				}
+				for _, f := range rules.others(w, real) {
+					if a.inFolder(w, f, false) == wire.Asks && !slices.Contains(folders, f) {
+						folders = append(folders, f)
+					}
 				}
 			}
 			if len(folders) > 0 {
@@ -47,7 +51,7 @@ func (a *App) kindsOf(session string, act agent.Action) []string {
 			}
 			if w.Place != wire.Sandbox {
 				real, err := realPath(p)
-				if f := rights.Around(list, real); err != nil || f != nil && f != here {
+				if err != nil || len(rules.others(w, real)) > 0 {
 					return nil
 				}
 			}
@@ -112,13 +116,14 @@ func (a *App) nearby(list []wire.Folder, w work, session, dir string) func(strin
 		own = w.Folder
 	}
 	own, _ = filepath.EvalSymlinks(own)
+	rules := rulerOf(list)
 	return func(path string) bool {
 		real, err := realPath(path)
 		if err != nil {
 			return false
 		}
 		at := allNames(real)
-		if shuts(shutHere, real) || never(list, real, w.Account, w.Real) ||
+		if shuts(shutHere, real) || rules.never(real, w.Account, w.Real) ||
 			slices.ContainsFunc(shutHere, func(c string) bool {
 				return slices.ContainsFunc(at, func(name string) bool { return under(name, c) })
 			}) {
@@ -396,8 +401,10 @@ func startOf(w work, act agent.Action) kinds.Where {
 // where a command uses gh in one that stays away from GitHub.
 func (a *App) pushThere(w work, act agent.Action) string {
 	list, level := a.rules(w), wire.Yes
+	rules := rulerOf(list)
+	local := func(f *wire.Folder) bool { return f.Local }
 	for _, dir := range kinds.AtGitHub(act.Command, startOf(w, act)) {
-		if real, err := realPath(dir); err == nil && rights.Local(list, real) {
+		if real, err := realPath(dir); err == nil && slices.ContainsFunc(rules.around(real), local) {
 			return wire.No
 		}
 	}
@@ -406,12 +413,10 @@ func (a *App) pushThere(w work, act agent.Action) string {
 		if err != nil {
 			real = g.Dir
 		}
-		f := rights.Around(list, real)
-		if f == nil || f == rights.Around(list, w.Folder) {
-			continue
-		}
-		if level = rights.Least(level, rights.Least(rights.Of(f, w.Account).Push, rights.Level(f, w.Account, w.Real))); f.Local {
-			level = wire.No
+		for _, f := range rules.others(w, real) {
+			if level = rights.Least(level, rights.Least(rights.Of(f, w.Account).Push, rights.Level(f, w.Account, w.Real))); f.Local {
+				level = wire.No
+			}
 		}
 	}
 	return level
@@ -475,14 +480,14 @@ func (a *App) freeRead(w work, real string, below bool) bool {
 	if !a.free(w) || shuts(a.closed(), real) || below && len(a.closedIn(real)) > 0 || unsure(real, below) {
 		return false
 	}
-	yes := func(f *wire.Folder) bool {
+	no := func(f *wire.Folder) bool {
 		level := rights.Level(f, w.Account, w.Real)
-		return level == wire.Yes || level == wire.Asks && a.letInto(w, f)
+		return level != wire.Yes && !(level == wire.Asks && a.letInto(w, f))
 	}
-	if f := rights.Around(list, real); f != nil && !yes(f) {
+	if slices.ContainsFunc(rulerOf(list).around(real), no) {
 		return false
 	}
-	return !below || !slices.ContainsFunc(list, func(f wire.Folder) bool { return under(real, f.Path) && !yes(&f) })
+	return !below || !slices.ContainsFunc(list, func(f wire.Folder) bool { return no(&f) && len(in(real, f)) > 0 })
 }
 
 // refused says why a command directly on the computer may never go on, or nothing

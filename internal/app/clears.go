@@ -274,7 +274,7 @@ func (a *App) kept(w work, top, real string) bool {
 		if f.Path == w.Folder {
 			continue
 		}
-		places := []string{f.Path}
+		places := with([]string{f.Path}, allNames(f.Path)...)
 		for _, x := range from {
 			if rel, err := filepath.Rel(x.Clone, f.Path); x.Dir != "" && err == nil && filepath.IsLocal(rel) {
 				places = append(places, filepath.Join(x.Dir, rel))
@@ -284,7 +284,8 @@ func (a *App) kept(w work, top, real string) bool {
 			return true
 		}
 	}
-	return rights.Around(list, top) != rights.Around(list, real)
+	rules := rulerOf(list)
+	return !slices.Equal(rules.around(top), rules.around(real))
 }
 
 // others reports whether something holds, or is in, a place of another session.

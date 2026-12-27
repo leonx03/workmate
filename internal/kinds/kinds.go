@@ -645,6 +645,9 @@ func SiteOf(address string) string {
 	return Site + h
 }
 
+// onShare knows a path that starts with the name of a computer, or of a device.
+var onShare = regexp.MustCompile(`^[/\\]{2}[^/\\]+[/\\]+[^/\\]`)
+
 func web(a string) bool {
 	return strings.HasPrefix(a, "https://") || strings.HasPrefix(a, "http://")
 }
@@ -701,6 +704,8 @@ func (r *reader) full(dir, p string) string {
 		}
 		if !r.Power && msys.MatchString(p) { // as Git Bash writes it
 			p = msys.ReplaceAllString(p, "$1:/")
+		} else if onShare.MatchString(p) {
+			return filepath.Clean(p)
 		} else if strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`) {
 			return filepath.Clean(filepath.VolumeName(dir) + `\` + p)
 		}

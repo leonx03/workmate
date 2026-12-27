@@ -20,6 +20,9 @@ var (
 	home       = regexp.MustCompile(`(?i)\$\{?HOME\b\}?|\$env:USERPROFILE\b|%USERPROFILE%`)
 	joined     = regexp.MustCompile(`^--?[\w-]+=(.+)$`)
 
+	// unknown is something that the shell fills in. Any other $ is part of a name.
+	unknown = regexp.MustCompile(`\$[\w{(?@*#!$-]`)
+
 	// texts are the options of git and gh that a text comes after.
 	texts = regexp.MustCompile(`^(?:-[a-zA-Z]*m|--message|--title|-t|--body|-b|--notes|-n|--subject)$`)
 	// words of these are names of their own, if there is no slash in them.
@@ -38,10 +41,10 @@ func Named(command string, w Where) (paths []string) {
 		if rest, ok := strings.CutPrefix(p, "~"); ok && (rest == "" || rest[0] == '/' || rest[0] == '\\') && w.Home != "" {
 			dir, p = w.Home, "."+rest
 		}
-		if p == "" || len(p) > 4096 || len(paths) >= manyNamed || web(p) || strings.Contains(p, "$") || strings.ContainsAny(p, "\n\x00") {
+		if p == "" || len(p) > 4096 || len(paths) >= manyNamed || web(p) || unknown.MatchString(p) || strings.ContainsAny(p, "\n\x00") {
 			return
 		}
-		if full := at.full(dir, p); !seen[full] && filepath.IsAbs(full) && !strings.Contains(full, "$") {
+		if full := at.full(dir, p); !seen[full] && filepath.IsAbs(full) && !unknown.MatchString(full) {
 			seen[full] = true
 			paths = append(paths, full)
 		}

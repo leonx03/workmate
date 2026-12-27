@@ -561,13 +561,14 @@ func (a *App) decide(session string, act agent.Action) string {
 		if rule.Write == wire.No {
 			return wire.No
 		}
+		rules := rulerOf(list)
 		if !boxed && slices.ContainsFunc(act.Paths, func(p string) bool {
 			real, err := realPath(p)
 			if err != nil {
-				return shuts(a.closed(), filepath.Clean(p))
+				real = filepath.Clean(p)
 			}
-			f := rights.Around(list, real)
-			return shuts(a.closed(), real) || never(list, real, w.Account, w.Real) || f != nil && f != rights.Around(list, w.Folder) && a.inFolder(w, f, false) == wire.No
+			return shuts(a.closed(), real) || rules.never(real, w.Account, w.Real) ||
+				slices.ContainsFunc(rules.others(w, real), func(f *wire.Folder) bool { return a.inFolder(w, f, false) == wire.No })
 		}) {
 			return wire.No
 		}
@@ -585,13 +586,12 @@ func (a *App) decide(session string, act agent.Action) string {
 			return wire.Asks
 		}
 		if !boxed { // a folder deeper can have stricter rules
-			here := rights.Around(list, w.Folder)
 			for _, p := range act.Paths {
 				real, err := realPath(p)
 				if err != nil {
 					return rights.Least(rule.Write, wire.Asks)
 				}
-				if f := rights.Around(list, real); f != nil && f != here {
+				for _, f := range rules.others(w, real) {
 					rule.Write = rights.Least(rule.Write, a.inFolder(w, f, false))
 				}
 			}

@@ -150,7 +150,11 @@ func (a *App) mayRead(w work, real string) bool {
 		return true
 	}
 	folder, err := filepath.EvalSymlinks(w.Folder)
-	return err == nil && w.Place != wire.Sandbox && within(folder, real) && !shut(a.hidden(a.Config().Folders, w.Folder, w.Account, w.Real), real)
+	if err != nil || w.Place == wire.Sandbox || !within(folder, real) {
+		return false
+	}
+	list, own := a.Config().Folders, a.own(w.Account)
+	return !slices.ContainsFunc(rulerOf(list).others(w, real), func(f *wire.Folder) bool { return hides(list, w.Folder, own, f, w.Account, w.Real) })
 }
 
 // readsHome reports whether a session in the sandbox may read a real path of the
@@ -159,8 +163,11 @@ func (a *App) mayRead(w work, real string) bool {
 // a folder in it keeps its own rules.
 func (a *App) readsHome(w work, real string) bool {
 	folder, err := filepath.EvalSymlinks(w.Folder)
-	f := rights.Around(a.Config().Folders, real)
-	return err == nil && w.Place == wire.Sandbox && within(folder, real) && a.hasAll(w) && f != nil && rights.Level(f, w.Account, w.Real) == wire.Yes
+	if err != nil || w.Place != wire.Sandbox || !within(folder, real) || !a.hasAll(w) {
+		return false
+	}
+	rules := rulerOf(a.Config().Folders).around(real)
+	return len(rules) > 0 && !slices.ContainsFunc(rules, func(f *wire.Folder) bool { return rights.Level(f, w.Account, w.Real) != wire.Yes })
 }
 
 const maxRead = 256 << 10
@@ -299,21 +306,17 @@ func (a *App) hidden(list []wire.Folder, folder, account, model string) []string
 	own := a.own(account)
 	out := []string{}
 	for _, f := range list {
-		if own && rights.JustAsks(list, &f, account) || f.Path == folder || !within(folder, f.Path) {
-			continue
-		}
-		if rights.Level(&f, account, model) != wire.Yes {
-			out = append(out, f.Path)
+		if f.Path != folder && hides(list, folder, own, &f, account, model) {
+			out = append(out, in(folder, f)...)
 		}
 	}
 	return out
 }
 
-// never reports whether a path is in a linked folder that this model may never
-// reach. There it cannot ask either.
-func never(list []wire.Folder, path, account, model string) bool {
-	f := rights.Around(list, path)
-	return f != nil && rights.Level(f, account, model) == wire.No
+// hides is hidden for one linked folder. What an own model reads is only what a
+// person linked there, and not what leads there from another place.
+func hides(list []wire.Folder, folder string, own bool, f *wire.Folder, account, model string) bool {
+	return rights.Level(f, account, model) != wire.Yes && !(own && within(folder, f.Path) && rights.JustAsks(list, f, account))
 }
 
 // own reports whether an account is an own model.

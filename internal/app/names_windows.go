@@ -79,15 +79,6 @@ func leads(path string, deep int) (out []string, sure bool) {
 	return out, sure
 }
 
-func with(list []string, more ...string) []string {
-	for _, name := range more {
-		if !slices.ContainsFunc(list, func(x string) bool { return strings.EqualFold(x, name) }) {
-			list = append(list, name)
-		}
-	}
-	return list
-}
-
 // tidy leaves out what Windows does not count as the name of a file: a stream of
 // it, and points and spaces at the end.
 func tidy(path string) string {

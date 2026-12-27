@@ -564,12 +564,12 @@ func (a *App) visit(x *far) (w work, goes bool) {
 // ruled gives the linked folder that a path is in, if that is not the one of the
 // session and it asks who comes in from elsewhere.
 func (a *App) ruled(w work, real string) *wire.Folder {
-	list := a.rules(w)
-	f := rights.Around(list, real)
-	if f == nil || f == rights.Around(list, w.Folder) || rights.Level(f, w.Account, w.Real) != wire.Asks || a.letInto(w, f) {
-		return nil
+	for _, f := range rulerOf(a.rules(w)).others(w, real) {
+		if rights.Level(f, w.Account, w.Real) == wire.Asks && !a.letInto(w, f) {
+			return f
+		}
 	}
-	return f
+	return nil
 }
 
 // whyFar says why each step of a session asks here.
@@ -636,10 +636,9 @@ func (a *App) farHolds(x *far, act agent.Action) (why string, err error) {
 		return "", errFarNever
 	}
 	w, goes := a.visit(x)
-	list := a.rules(w)
 	to, folders := a.named(w, act)
-	if f := rights.Around(list, act.Dir); f != nil && f != rights.Around(list, w.Folder) && to != wire.No {
-		if in := a.inFolder(w, f, true); in != wire.Yes {
+	for _, f := range rulerOf(a.rules(w)).others(w, act.Dir) {
+		if in := a.inFolder(w, f, true); to != wire.No && in != wire.Yes {
 			to, folders = rights.Least(to, in), []*wire.Folder{f}
 		}
 	}
