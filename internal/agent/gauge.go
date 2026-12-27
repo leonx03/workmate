@@ -23,7 +23,15 @@ type gauge struct {
 	since   time.Time
 	began   time.Time
 	tools   map[string]running
+
+	line  time.Time     // the last sign of life in this turn
+	wrote bool          // there was one since the last round
+	quiet time.Duration // how long there was none, in rounds
 }
+
+// silentAfter is how long an agent gives no sign of life before a person hears of
+// it. That is a guess: Silent of each turn shows what is normal.
+const silentAfter = 10 * time.Minute
 
 // running is a tool that was not finished yet.
 type running struct {
@@ -70,6 +78,7 @@ func (g *gauge) begin(prep, queue time.Duration, own bool) {
 	g.on, g.packing, g.tools = true, false, map[string]running{}
 	g.began = g.clock()
 	g.since = g.began
+	g.lifeLocked()
 	g.t = wire.Turn{Prep: max(prep, 0).Milliseconds(), Queue: max(queue, 0).Milliseconds(), Own: own, Name: g.t.Name, Agent: g.t.Agent}
 }
 
@@ -126,6 +135,35 @@ func (g *gauge) sign() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.signLocked(g.tick())
+}
+
+// life notes that the agent wrote something, whatever it is.
+func (g *gauge) life() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.lifeLocked()
+}
+
+func (g *gauge) lifeLocked() { g.line, g.wrote, g.quiet = g.clock(), true, 0 }
+
+// round is called each time that so much time went by, and tells since when the
+// agent has been silent, if that is too long. The rounds are counted and not the
+// clock, so a computer that slept is no silence. While something goes on that can
+// take long without a word, it is not silent either.
+func (g *gauge) round(d time.Duration, goesOn bool) (since time.Time, silent bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.on || goesOn || g.asks > 0 || g.packing || len(g.tools) > 0 {
+		g.lifeLocked()
+		return
+	}
+	if g.wrote { // somewhere in this round
+		g.wrote = false
+		return
+	}
+	g.quiet += d
+	g.t.Silent = max(g.t.Silent, g.quiet.Milliseconds())
+	return g.line, g.quiet >= silentAfter
 }
 
 func (g *gauge) signLocked(now time.Time) {

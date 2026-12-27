@@ -164,3 +164,21 @@ func TestTheLogStaysSmall(t *testing.T) {
 		t.Errorf("%d files, and the newest line is not at the end", len(files))
 	}
 }
+
+// Without a silent agent the ping says that too, so the server takes back what it
+// was told before.
+func TestAPingSaysWhichAgentsAreSilent(t *testing.T) {
+	said := ""
+	a, err := Open(Options{Dir: t.TempDir(), Agent: &agent.Host{}, Client: &http.Client{Transport: trip(func(r *http.Request) (*http.Response, error) {
+		b, _ := io.ReadAll(r.Body)
+		said = r.URL.Path + " " + string(b)
+		return httptest.NewRecorder().Result(), nil
+	})}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.outbox.file.Close()
+	if err := a.ping(t.Context()); err != nil || said != `/api/app/ping {"silent":{}}` {
+		t.Errorf("%q, %v", said, err)
+	}
+}

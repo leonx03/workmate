@@ -60,7 +60,7 @@ const turn = (seq, minutes, end, ms, more) => ({seq, at: NOW - minutes * MIN, ac
 full.report = {count: 41, bad: 2, turns: [
   turn(90, 1, 'working', 0),
   turn(60, 20, 'ok', 754000, {refused: 1, compacted: 1, tools: [used('Bash', 14, 401000, 212000, 2), used('mcp__tickets__search_everything', 3, 4100, 2300), used('Read', 22, 400, 90)],
-    turn: {prep: 2100, queue: 9000, start: 1400, model: 310000, tools: 405500, asked: 1260000, compact: 38000, first: 3100, in: 2410000, cached: 2190000, out: 18400, calls: 31, retries: 3, retryWait: 7200, retry: '529 overloaded', asks: 4, allowed: 12, denied: 1, memory: 1.4 * 2 ** 30, name: 'claude-opus-5-6', agent: '2.1.357'}}),
+    turn: {prep: 2100, queue: 9000, start: 1400, model: 310000, tools: 405500, asked: 1260000, compact: 38000, first: 3100, silent: 208000, in: 2410000, cached: 2190000, out: 18400, calls: 31, retries: 3, retryWait: 7200, retry: '529 overloaded', asks: 4, allowed: 12, denied: 1, memory: 1.4 * 2 ** 30, name: 'claude-opus-5-6', agent: '2.1.357'}}),
   turn(50, 45, 'bad', 4000, {why: 'limit', turn: {model: 4000, name: 'claude-opus-5-6', agent: '2.1.357'}}),
   turn(20, 70, 'ok', 6200, {turn: {start: 1400, model: 4800, first: 3000, in: 31000, cached: 28000, out: 240, calls: 1, name: 'claude-opus-5-6', agent: '2.1.357'}}),
   turn(2, 3000, 'bad', 0, {why: 'start', context: undefined}),
@@ -293,6 +293,7 @@ const pieces = d => {
   const open = (n, state, all, more, ...runs) => ({prs: [{...checked(n, state, all, ...runs), ...more}]}), at = (m, ...step) => ({now: doing(m, ...step)}), by = (id, name = 'Review the work') => add(id, name, 'idle', 70);
   add('w1', 'Export orders as a table', 'asking', 1, {work: word('building'), now: doing(14, 'Bash', 'npm install countries', 65)});
   add('w2', 'Dark colours on the invoice', 'failed', 6, {work: word('building'), now: ended('You have reached the limit of your plan')});
+  add('w20', 'Compare the prices', 'running', 0, {work: word('building'), ...at(14), need: {kind: 'stuck', seq: 40, since: NOW - 12 * MIN}});
   add('w3', 'Points in the account', 'idle', 20, {work: word('ready', ['r3', 'review']), ...open(203, 'review', 'passed', {merge: 'conflicts'}, ...checks(4))}); by('r3');
   add('w4', 'Search in products', 'idle', 30, {work: word('fixing', ['r4', 'review']), ...open(204, 'changes', 'passed', {}, ...checks(3))}); by('r4');
   add('w5', 'Prices with tax', 'idle', 40, {work: word('building'), ...open(205, 'draft', 'failed', {}, ...checks(12, 'failed', 'running'))});
@@ -313,7 +314,7 @@ const pieces = d => {
 };
 const everyWord = async p => {
   const now = await p.locator('#crew details').evaluateAll(l => l.map(d => d.querySelector('b').textContent + ': ' + [...d.querySelectorAll('.pc > .row:first-child > .st')].map(e => e.textContent).sort().join(', ')).join('\n'));
-  const want = 'Waiting for you: approved, asks you, changes requested, checks failed, conflicts, ready to merge, stopped\nOn its way: building, checks running, fixing, in review, working\nAt rest: computer off, draft, pull request open, ready, ready for review\nDone: closed, merged';
+  const want = 'Waiting for you: approved, asks you, changes requested, checks failed, conflicts, no sign, ready to merge, stopped\nOn its way: building, checks running, fixing, in review, working\nAt rest: computer off, draft, pull request open, ready, ready for review\nDone: closed, merged';
   if (now !== want) throw new Error('the words are ' + now);
   if (await p.locator('#crew').evaluate(e => e.scrollHeight > e.clientHeight)) throw new Error('not all of it is in the picture');
 };
@@ -333,6 +334,8 @@ const ten = d => {
 // A turn at work since so many minutes, with the step of now. The steps are of
 // the same turn, and the last one still runs.
 const turning = (minutes, ...step) => d => { d.state.sessions[2].now = doing(minutes, ...step) };
+// A turn whose agent has said nothing for so many minutes, as the server tells.
+const noSign = minutes => d => Object.assign(d.state.sessions[2], {now: doing(minutes + 2, '', '', 0), need: {kind: 'stuck', seq: 40, since: NOW - minutes * MIN}});
 const steady = (n, seconds, text = 'Run the tests of the order button') => [['user', {text: 'Make the order button work on small screens', at: NOW - 72 * MIN}],
   ...[...Array(Math.max(0, n - 1))].flatMap((_, i) => tool('n' + i, 'Read', `file-${i}.js`, true)), ...(n ? [['tool', {id: 'last', tool: 'Bash', text, detail: text, at: NOW - seconds * 1000}]] : [])];
 // One that leads and is at rest, with these at work.
@@ -833,6 +836,14 @@ const states = {
     await p.locator('.run button').last().click(); await p.locator('.ln:visible', {hasText: 'file-3.js'}).waitFor();
     await p.locator('.run button').last().click(); await shown(p, '30 steps', 'file-27.js', 'file-28.js', 'Run the tests of the order button');
   }},
+  // An agent without a sign of life: in the row, in the bar and among the threads, with the time.
+  'turn-no-sign': {at: 's/s3', both: true, data: noSign(12), talk: steady(4, 700).slice(0, -1), act: p => bar(p, 'No sign | Wait for the agent, or stop it |  | 12m')},
+  'turn-no-sign-long': {at: 's/s3', width: 1200, data: d => { noSign(1390)(d); d.state.sessions[2].title = long }, talk: steady(4, 700).slice(0, -1), act: p => bar(p, 'No sign | Wait for the agent, or stop it |  | 23h 10m')},
+  'list-no-sign': {width: 1200, data: noSign(12), act: async p => {
+    const is = await p.evaluate(() => group(state.sessions.find(s => s.id === 's3')) + ' ' + status(state.sessions.find(s => s.id === 's3')).textContent);
+    if (is !== 'human no sign 12m') throw new Error('it is ' + is);
+  }},
+  'crew-no-sign': {at: 's/s0', width: 1600, data: d => { crew('s3')(d); noSign(12)(d) }},
   'turn-long-text': {at: 's/s3', data: turning(605, 'Bash', long + ' ' + long, 4005), talk: steady(4, 4005, long + ' ' + long), act: p => bar(p, 'Working | Bash: ' + long + ' ' + long + ' | 66m 45s | 10h 5m')},
   // The begin of the turn is far back, so the page does not have it.
   'turn-far-back': {at: 's/s3', page: 60, data: turning(72, 'Bash', 'Run the tests', 14), talk: steady(260, 14, 'Run the tests').toSpliced(-21, 0, ['text', {text: words + '\n\n' + words}]), act: async p => {
@@ -1432,13 +1443,13 @@ const states = {
   'pieces-numbers': {at: 's/s0', width: 1600, data: d => { pieces(d); d.state.sessions = d.state.sessions.filter(s => s.parent === 's0' || s.parent === 'w7' || s.id === 's0') }, talk: crewTalk, act: async p => {
     const row = () => p.locator('#list .fo.lead', {hasText: 'clients'}).evaluate(e => [e.querySelector('.asking').textContent, e.querySelector('small').textContent].join('; ')), of = q => p.locator(q).evaluate(e => e.ariaLabel || e.textContent), want = (is, x) => { if (is !== x) throw new Error(`it says “${is}”, not “${x}”`) };
     if (p.viewportSize().width < 700) {
-      want(await of('main .tabs .asking'), '7 waiting for human'); want(await p.locator('main .tabs button').nth(1).evaluate(e => e.firstChild.data), 'Who works 5');
-      await p.locator('main .back').click(); want(await row(), '7; 19 threads, 5 at work'); await p.evaluate(() => go('t/s0')); await p.locator('#crew .pc').first().waitFor();
+      want(await of('main .tabs .asking'), '8 waiting for human'); want(await p.locator('main .tabs button').nth(1).evaluate(e => e.firstChild.data), 'Who works 6');
+      await p.locator('main .back').click(); want(await row(), '8; 20 threads, 6 at work'); await p.evaluate(() => go('t/s0')); await p.locator('#crew .pc').first().waitFor();
     } else {
-      want(await row(), '7; 19 threads, 5 at work'); await p.keyboard.press('Alt+1'); want(await of('#list .mk.lead .asking'), '7'); await p.keyboard.press('Alt+1');
-      await p.keyboard.press('Alt+3'); want(await of('#spinec'), 'Unfold the threads: 19, 7 waiting for human'); want(await of('#spinec b'), 'Threads 19'); await p.keyboard.press('Alt+3');
+      want(await row(), '8; 20 threads, 6 at work'); await p.keyboard.press('Alt+1'); want(await of('#list .mk.lead .asking'), '8'); await p.keyboard.press('Alt+1');
+      await p.keyboard.press('Alt+3'); want(await of('#spinec'), 'Unfold the threads: 20, 8 waiting for human'); want(await of('#spinec b'), 'Threads 20'); await p.keyboard.press('Alt+3');
     }
-    want((await p.locator('#crew summary').allTextContents()).join(' '), 'Waiting for you7 On its way5 At rest5 Done2'); want(String(await p.locator('#crew .pc').count()), '19');
+    want((await p.locator('#crew summary').allTextContents()).join(' '), 'Waiting for you8 On its way5 At rest5 Done2'); want(String(await p.locator('#crew .pc').count()), '20');
   }},
   // A piece that goes to another group takes the focus along, and what is folded stays folded.
   'pieces-live': {at: 's/s0', on: 'window', width: 1440, data: pieces, talk: crewTalk, act: async p => {

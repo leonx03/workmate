@@ -850,8 +850,8 @@ func (s *Server) passOn(id, why string) {
 	var no deaf
 	if errors.As(s.tellOf(x, why), &no) && s.managed(x.Asker) {
 		s.passOn(x.Asker, "One of its sessions ended, and it does not hear how: "+string(no)+". It does nothing more by itself.")
-		if man, err := s.store.Session(x.Asker); err == nil && (s.unheard(man.ID) == 0 || s.out(man)) { // the coordinator hears of it
-			s.heard(x, true)
+		if man, err := s.store.Session(x.Asker); err == nil && s.out(man) { // the coordinator hears of it with the rest
+			s.heardAbove(x)
 		}
 	}
 }
@@ -1114,6 +1114,13 @@ func (s *Server) tell(r ending) error {
 		return err
 	}
 	s.heard(x, true)
+	if x.Role != "" {
+		for _, y := range s.workOf(x.ID) { // what x could not hear itself
+			if !busy(y) {
+				s.heardAbove(y)
+			}
+		}
+	}
 	s.pushEvents(r.lead, out)
 	s.deliver(r.lead, out)
 	return nil

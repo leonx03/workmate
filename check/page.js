@@ -242,6 +242,8 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
       one('2', {...run, computer: 'off'}, 'computer off, rest: ' + none);
       one('3, without a word', fail, 'stopped, you: ' + none);
       one('3, after it', {...fail, ...said('building')}, 'stopped, you: build!* review PR checks merge');
+      one('3, no sign of life', {...run, ...said('building'), need: {kind: 'stuck', seq: 1, since: 60}}, 'no sign, you: build!* review PR checks merge');
+      is('3, no sign of life of the thread of a manager', [s('m', {role: 'manager'}), s('x', {...run, ...led, need: {kind: 'stuck', seq: 1, since: 60}})], 'M (m) no sign, you: ' + none);
       one('4, building', {...run, ...said('building')}, 'building, go: build!* review PR checks merge');
       one('4, fixing', {...run, ...said('fixing')}, 'fixing, go: build+* review!* PR checks merge');
       one('4, fixing checks', {...run, ...said('fixing'), ...pr('review', {checks: 'failed'})}, 'fixing, go: build+* review- PR+ checks!* merge');

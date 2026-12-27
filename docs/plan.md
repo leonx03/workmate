@@ -628,7 +628,7 @@ A session is in one group, by who or what has to do something now, and that give
 
 | Group | What is in it |
 | --- | --- |
-| **Waiting for human** | The agent asks something, or stopped with an error. Or a pull request needs you: changes requested, failed checks, a review, or merging |
+| **Waiting for human** | The agent asks something, stopped with an error, or gives no sign of life. Or a pull request needs you: changes requested, failed checks, a review, or merging |
 | **Waiting for CI** | The checks of a pull request are running, and nothing else needs you |
 | **Waiting for agent** | You sent a message, and no agent works on it yet or any more, because the computer is off |
 | **In progress** | The agent is at work |
@@ -644,12 +644,23 @@ The server decides in one place whether a session needs a person, and sends that
 | | When | Not when |
 | --- | --- | --- |
 | **It asks** | A question is open, the newest one counts. Or its desktop does not get further, or waits for a click at the computer. So it is for a thread too: only a person can answer | |
-| **It is stuck** | It stopped with an error or on a limit, or was cut off and waits for Go on | A person or the one that leads stopped it, or the one that leads heard how it ended |
-| **It is ready** | It finished | A person or the one that leads stopped it, somebody leads it, or work that it gave out itself is still going on |
+| **It is stuck** | It stopped with an error or on a limit, or was cut off and waits for Go on. Or its agent gives [no sign of life](#no-sign-of-life) | A person or the one that leads stopped it, or the one that leads heard how it ended |
+| **It is ready** | It finished | A person or the one that leads stopped it, somebody leads it, or work that it gave out itself is still going on, or ended and still has to be told |
 
-One that leads cannot always hear it: it is put away or deleted, had 40 reports in a row, or all its accounts are used up. Then its thread needs a person, unless the coordinator above it hears of that. The page first gets the row without a need, and once more if the report could not be told, so it never sees a need that is taken back at once. What is put away, waits for an update or is on a computer that is off needs nobody.
+One that leads cannot always hear it: it is put away or deleted, had 40 reports in a row, or all its accounts are used up. Then its thread needs a person, unless the coordinator above it hears of that now, or will. The page first gets the row without a need, and once more if the report could not be told, so it never sees a need that is taken back at once. What is put away, waits for an update or is on a computer that is off needs nobody. When such a computer comes back, a desktop that still waits and an agent that is still silent keep their step.
 
 This is less than the group Waiting for human, which also has threads whose coordinator goes on with them, and pull requests.
+
+### No sign of life
+
+An agent writes line after line while its model thinks and answers. If nothing comes for ten minutes, its session is stuck, and shows **no sign** with the time, in the row and above the message box.
+
+- **Only while the model has to say something.** Not while a step or a helper runs, however long, a question is open, a summary is made or an update holds it. What an agent answers Workmate itself, such as how full the conversation is, is no sign of its model.
+- **The app counts**, in rounds of eight seconds, and not by the clock. So a computer that slept gives no alarm. With each round it tells the server which agents are silent and since when. The server takes it back at the next line, and when the computer goes off.
+- **For a thread too.** The one that leads it only hears of an end.
+- **Nothing is stopped because of it.** It can still go on: a slow model of your own can need that long to read a large conversation.
+- **What it cannot tell** is whether a step that runs is stuck. A build that works and one that hangs look the same from outside.
+- Ten minutes is a guess. [Diagnostics](#diagnostics) shows the longest silence of each turn, so the number can follow what is normal.
 
 ### A sound
 
@@ -781,7 +792,7 @@ For each session you can see what every turn took and why it was slow, dear or w
 | What | From |
 | --- | --- |
 | Time: getting ready (the copy of the folder, the sandbox, waiting for memory), waiting in line, starting the agent, the model, tools, waiting for a person, a summary | The app, from the steps that pass by. Each moment counts once, so the parts add up |
-| Time to the first sign of the model, and how often each tool was used, failed and how long it took | The same |
+| Time to the first sign of the model, its longest silence, and how often each tool was used, failed and how long it took | The same |
 | Tokens in and out, how much of that came from the cache, requests, and trying again after a fault | The agent |
 | Questions to a person, what they refused, and what the rights of the folder answered by themselves | Workmate |
 | How full the conversation was, memory at its highest, the model that really answered, the version of the agent, and why it ended | Workmate and the agent |
@@ -897,6 +908,7 @@ The column of a coordinator has one line for each piece of work: a thread, with 
 | 1 | A session asks | asks you | Waiting for you |
 | 2 | A session is running and its computer is off | computer off | At rest |
 | 3 | A session stopped after the last word of the coordinator, or without one | stopped | Waiting for you |
+| 3b | An agent gives [no sign of life](#no-sign-of-life) | no sign | Waiting for you |
 | 4 | It said building or fixing, and one that is no reviewer is at work; or in review, and a reviewer is | building, fixing, in review | On its way |
 | 5 | A session is at work, or a manager has work out | working | On its way |
 | 6 | An open pull request has conflicts | conflicts | On its way if the coordinator is at work, else Waiting for you |

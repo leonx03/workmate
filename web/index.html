@@ -305,16 +305,19 @@ function status(s) {
   if (group(s) === 'archived') return el('span', {class: 'st'}, 'archived');
   if (s.parked && s.state !== 'asking') return el('span', {class: 'st off'}, 'paused for an update');
   if (s.queued && !off) return el('span', {class: 'st'}, 'sent');
+  if (hushed(s)) return el('span', {class: 'st mine'}, 'no sign ', clock(s.need.since));
   if (ROLES[s.role] && s.state === 'idle' && out(s).length) return el('span', {class: 'st off'}, 'waits');
   return el('span', {class: 'st ' + (off ? 'off' : s.state)}, off ? 'computer off' : WORD[s.state]);
 }
 // The list is in groups, by who or what has to do something now.
 const GROUPS = [['human', 'Waiting for human'], ['ci', 'Waiting for CI'], ['agent', 'Waiting for agent'], ['busy', 'In progress'], ['inactive', 'Inactive'], ['archived', 'Archived']];
+// hushed says since when the agent of a session at work gives no sign of life.
+const hushed = s => s.state === 'running' && s.need?.since;
 const atWork = s => (s.state === 'running' || s.state === 'asking') && computer(s.computer).online;
 function group(s) {
   // What works or asks something is never out of sight.
   if ((s.archived || astray(s)) && !atWork(s)) return 'archived';
-  if (s.state === 'asking' || s.state === 'failed') return 'human';
+  if (s.state === 'asking' || s.state === 'failed' || hushed(s)) return 'human';
   if (s.state === 'running') return s.queued || s.parked || !computer(s.computer).online ? 'agent' : 'busy';
   const open = prs(s).filter(p => p.state !== 'merged' && p.state !== 'closed');
   if (open.some(p => p.state === 'changes' || p.checks === 'failed')) return 'human';
@@ -773,6 +776,7 @@ function nowOf(s) {
   if (!c.online) return [`${c.name} is off`];
   if (s.queued) return [`Waits for ${c.name}`];
   if (s.compacting) return ['Makes a summary of the conversation', s.packing];
+  if (hushed(s)) return ['No sign of life', s.need.since];
   if (begins(s)) return ['Still has to begin'];
   return step ? [step, s.now.from] : [n ? 'Waits for ' + many(n, 'subagent') : s.now ? 'Thinks' : ''];
 }
@@ -785,7 +789,7 @@ function does(s) {
   if (s.state === 'failed') return line(s.now?.text || 'Something went wrong');
   if (s.state !== 'running') return line(busy ? `Waits for ${many(busy, 'thread')}` : s.now?.text);
   const [text, from] = nowOf(s);
-  return line(text, from ? clock(from, true) : '');
+  return line(text, from ? clock(from, !hushed(s)) : '');
 }
 // inTurn says that a turn goes on, of which the server knows the times.
 const inTurn = s => atWork(s) && !s.queued && !s.parked && !!s.now && !begins(s);
@@ -833,6 +837,7 @@ function how(lead, first, who) {
   if (all.some(s => s.state === 'asking')) [word, kind] = ['asks you', 'you'];
   else if (all.some(s => s.state === 'running' && !computer(s.computer).online)) [word, kind] = ['computer off', 'rest'];
   else if (stuck) [word, kind] = ['stopped', 'you'];
+  else if (all.some(hushed)) [word, kind] = ['no sign', 'you']; // who leads only hears of an end
   else if (doing(on)) [word, kind] = [step === 'review' ? 'in review' : step, 'go'];
   else if (all.some(atWork)) [word, kind] = ['working', 'go'];
   else if (p) [word, kind] = says;
@@ -859,7 +864,7 @@ function tally(s) {
   if (s.role === 'coordinator') { const all = piecesOf(s); return {all: all.length, you: all.filter(p => p.group === 'you').length, busy: all.filter(p => p.busy).length} }
   const all = threadsOf(s).filter(inSight); return {all: all.length, you: all.filter(waits).length, busy: all.filter(atWork).length};
 }
-const MARK = {'asks you': 'asking', stopped: 'failed', 'computer off': 'off', building: 'running', fixing: 'running', 'in review': 'running', working: 'running', conflicts: 'failed', 'changes requested': 'mine', 'checks failed': 'failed', 'checks running': 'off', 'ready to merge': 'idle', approved: 'idle', merged: 'idle', ready: 'idle'};
+const MARK = {'asks you': 'asking', stopped: 'failed', 'computer off': 'off', 'no sign': 'mine', building: 'running', fixing: 'running', 'in review': 'running', working: 'running', conflicts: 'failed', 'changes requested': 'mine', 'checks failed': 'failed', 'checks running': 'off', 'ready to merge': 'idle', approved: 'idle', merged: 'idle', ready: 'idle'};
 const RUN = {passed: 'idle', failed: 'failed', running: 'running', waiting: 'off'};
 // prLine is a pull request of a piece of work: a mark for each check, and the
 // name of the one that failed or else runs. An older app does not give those.
@@ -893,7 +898,7 @@ function jobRow(s, lead, piece) {
   const old = ago(s.updated), off = s.state === 'running' && !computer(s.computer).online;
   const about = cls => el('small', {class: cls}, el('i', {class: 'chat', 'aria-hidden': 'true'}), el('span', {}, [ROLES[s.role] ? s.role : 'session', mine.length && many(mine.length, 'thread') + (busy ? `, ${busy} at work` : ''), list.length && `tasks ${list.filter(t => t.state === 'done').length}/${list.length}`, subs && many(subs, 'subagent'), modelName(s), plain(s.folder) !== plain(lead.folder) && base(s.folder)].filter(Boolean).join(' · '), fullness(s)));
   return el('button', {class: 'row job', 'data-k': s.id, title: s.title, 'aria-current': String(isIn(s.id)), onclick: () => go('s/' + s.id)},
-    s.state !== 'idle' ? s.parked && s.state !== 'asking' ? sign('off', 'paused for an update') : off ? sign('off', 'computer off') : s.queued ? sign('', 'sent') : begins(s) ? sign('off', 'waits') : sign(s.state, WORD[s.state]) : g === 'human' ? sign('mine', 'waiting for you') : g === 'ci' ? sign('off', 'waiting for CI') : waiting ? sign('off', 'waits') : sign('idle', 'ready'),
+    s.state !== 'idle' ? s.parked && s.state !== 'asking' ? sign('off', 'paused for an update') : off ? sign('off', 'computer off') : s.queued ? sign('', 'sent') : hushed(s) ? sign('mine', 'no sign of life') : begins(s) ? sign('off', 'waits') : sign(s.state, WORD[s.state]) : g === 'human' ? sign('mine', 'waiting for you') : g === 'ci' ? sign('off', 'waiting for CI') : waiting ? sign('off', 'waits') : sign('idle', 'ready'),
     own ? about('is') : el('b', {}, s.title), live && (s.state === 'running' || asksOf(s).from) ? clock(s.state === 'running' ? now.since : asksOf(s).from) : el('time', {}, old === 'now' ? old : old + ' ago'),
     short ? '' : does(s), n ? el('small', {class: 'hott'}, `! ${many(n, 'thread')} waiting for you`) : '',
     own || short ? '' : about(''), piece ? '' : el('div', {class: 'prs'}, ...prs(s).map(prRow)));
@@ -1540,6 +1545,7 @@ function showNow() {
   else if (s.state !== 'running' && isOff(accountOf(s))) { const a = accountOf(s); kind = 'waits'; head = a.runs === 'off' ? 'Model is off' : 'Model starts'; text = a.runs === 'off' ? a.problem || 'Start it to go on' : 'This can take some minutes'; time = '' }
   else if (s.queued) { kind = 'waits'; head = 'Sent'; text = `Waits for ${c.name}`; time = '' }
   else if (s.compacting) { kind = 'busy'; head = 'Compacting'; text = 'Makes a summary of the conversation'; from = s.packing; time = '' }
+  else if (hushed(s)) { kind = 'asks'; head = 'No sign'; text = 'Wait for the agent, or stop it'; time = lasted(Date.now() - s.need.since) }
   else if (begins(s)) { kind = 'waits'; head = 'Sent'; text = 'Still has to begin'; time = '' }
   else if (s.state === 'running' && s.now) {
     kind = 'busy'; head = 'Working'; [text, from] = nowOf(s); time = lasted(Date.now() - s.now.since);
@@ -3266,6 +3272,7 @@ function times(t) {
 const facts = t => [fact('Tokens in', cached(t)), fact('Tokens out', t.out ? K(t.out) : ''),
   fact('Requests', t.calls ? String(t.calls) : ''),
   fact('Tried again', t.retries ? `${many(t.retries, 'time')}${t.retry ? ', last for ' + t.retry : ''}${t.retryWait >= 1000 ? ', waited ' + span(t.retryWait) : ''}` : ''),
+  fact('Longest silence', t.silent >= 6e4 ? span(t.silent) : ''),
   fact('Questions', t.asks ? `${t.asks} to you` : ''), fact('By the rules', [t.allowed && `${t.allowed} allowed`, t.denied && `${t.denied} refused`].filter(Boolean).join(', '))];
 function toolRows(list) {
   const all = list.reduce((n, t) => n + t.ms, 0) || 1;

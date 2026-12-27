@@ -219,6 +219,7 @@ func (c *codex) handle(raw []byte, emit func(wire.Event)) {
 	if c.beside(l) {
 		return
 	}
+	c.r.gauge.life()
 	p := l.Params
 	main := p.Thread == c.thread // and not that of a helper it started
 	switch l.Method {

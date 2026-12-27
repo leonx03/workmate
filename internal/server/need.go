@@ -1,6 +1,8 @@
 package server
 
 import (
+	"errors"
+	"net/http"
 	"slices"
 
 	"github.com/leonx03/workmate/internal/wire"
@@ -10,10 +12,11 @@ import (
 // is decided here alone: a page follows it, and has no rule of its own. In doubt
 // there is none, because the list shows the session in any case.
 //
-// screen is the step at which its desktop began to wait for a person, or 0.
-// Untold says that no session hears how its work ended, although one gave it that,
-// and leads that work which it gave out itself is still going on.
-func need(x wire.Session, screen int64, untold, leads bool) *wire.Need {
+// screen is the step at which its desktop began to wait for a person, or 0, and
+// quiet is about an agent that gives no sign of life. Untold says that no session
+// hears how its work ended, although one gave it that, and leads that work which it
+// gave out itself is still going on, or that it still has to hear how that ended.
+func need(x wire.Session, screen int64, quiet hush, untold, leads bool) *wire.Need {
 	if x.Archived || x.Parked && x.State != wire.Asking {
 		return nil
 	}
@@ -25,7 +28,11 @@ func need(x wire.Session, screen int64, untold, leads bool) *wire.Need {
 	switch {
 	case ask > 0: // also of one that is led: only a person can answer
 		return &wire.Need{Kind: wire.NeedAsk, Seq: ask}
-	case x.Halter != "" || x.Ended == 0: // who stopped it knows that
+	case x.Halter != "": // who stopped it knows that
+		return nil
+	case quiet.since > 0 && x.State == wire.Running: // also of one that is led, because that is no end that is reported
+		return &wire.Need{Kind: wire.NeedStuck, Seq: quiet.seq, Since: quiet.since}
+	case x.Ended == 0:
 		return nil
 	case x.State == wire.Failed && (!led || untold):
 		return &wire.Need{Kind: wire.NeedStuck, Seq: x.Ended}
@@ -43,7 +50,11 @@ func (s *Server) withNeeds(list []wire.Session, leads map[string]bool) {
 	defer s.mu.Unlock()
 	for i := range list {
 		if x := &list[i]; s.computers[x.Computer] != nil {
-			x.Need = need(*x, screens[x.ID], x.Ended != 0 && s.untold[x.ID] == x.Ended, leads[x.ID])
+			quiet := hush{}
+			if h := s.hushed[x.ID]; h != nil && !h.over && h.by == s.computers[x.Computer] {
+				quiet = *h
+			}
+			x.Need = need(*x, screens[x.ID], quiet, x.Ended != 0 && s.untold[x.ID] == x.Ended, leads[x.ID])
 		}
 	}
 }
@@ -53,12 +64,27 @@ func (s *Server) allWithNeeds() []wire.Session {
 	list := s.store.List()
 	leads := map[string]bool{}
 	for _, x := range list {
-		if busy(x) {
+		if x.Asker != "" && !leads[x.Asker] && s.comes(x) {
 			leads[x.Asker] = true
 		}
 	}
 	s.withNeeds(list, leads)
 	return list
+}
+
+// comes reports whether the one that leads a session still hears of its work: that is
+// going on, or its end waits to be told. It is out for one session, but does not
+// need reports: of what was put away it does not know whether that end waits.
+func (s *Server) comes(x wire.Session) bool {
+	if busy(x) {
+		return true
+	}
+	if x.Archived || s.unheard(x.ID) == 0 {
+		return false
+	}
+	me, err := s.store.Session(x.Asker)
+	var no deaf
+	return err == nil && !errors.As(s.hears(me, s.linkOf(me.Computer), x), &no)
 }
 
 // pushRow gives every page the row of a session as it is now.
@@ -70,7 +96,7 @@ func (s *Server) pushRow(id string) {
 		return
 	}
 	list := []wire.Session{x}
-	s.withNeeds(list, map[string]bool{id: x.Role != "" && x.State == wire.Idle && slices.ContainsFunc(s.workOf(id), busy)})
+	s.withNeeds(list, map[string]bool{id: x.Role != "" && x.State == wire.Idle && slices.ContainsFunc(s.workOf(id), s.comes)})
 	s.push(sse("session", list[0]))
 }
 
@@ -94,7 +120,8 @@ func (s *Server) noLead(id string, evs []wire.Event) {
 func (s *Server) mark(x wire.Session, untold bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if at, is := s.untold[x.ID]; (is && at == x.Ended) == untold {
+	at, is := s.untold[x.ID]
+	if (is && at == x.Ended) == untold || is && at == -x.Ended {
 		return false
 	}
 	if untold {
@@ -111,6 +138,97 @@ func (s *Server) mark(x wire.Session, untold bool) bool {
 func (s *Server) heard(x wire.Session, ok bool) {
 	if s.mark(x, !ok) {
 		s.again = append(s.again, x.ID, x.Asker) // the one that leads may have no work out any more
+	}
+}
+
+// heardAbove is for work of which the one that gave it could not hear the end, while
+// the one that leads that hears of it. That stays so for this end. It needs reports.
+func (s *Server) heardAbove(x wire.Session) {
+	s.mu.Lock()
+	at, is := s.untold[x.ID]
+	if is = is && at == x.Ended; is {
+		s.untold[x.ID] = -x.Ended
+	}
+	s.mu.Unlock()
+	if is {
+		s.again = append(s.again, x.ID, x.Asker)
+	}
+}
+
+// hush is an agent that gives no sign of life for too long, as its app tells. It is
+// only in memory, because the app tells it every few seconds.
+type hush struct {
+	computer string
+	by       *link // it was last told with; with another one it is not known whether it goes on
+	since    int64 // in Unix milliseconds
+	seq      int64 // the last step of the session when this server heard of it
+	over     bool  // a step came after it, so the same silence is no news any more
+}
+
+// ping takes that an app is there, and which of its agents give no sign of life.
+func (s *Server) ping(w http.ResponseWriter, r *http.Request, c caller) {
+	var now wire.Ping
+	if r.ContentLength != 0 && !read(w, r, 64<<10, &now) {
+		return
+	}
+	if now.Silent != nil { // else it is an older app, or only says that it is there
+		s.silent(c.id, now.Silent)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// silent keeps the silent sessions of a computer, which are all that there are. The
+// same silence keeps its step, also over a connection that broke.
+func (s *Server) silent(computer string, now map[string]int64) {
+	last := map[string]int64{}
+	for id, since := range now {
+		if x, err := s.store.Session(id); err == nil && x.Computer == computer && since > 0 {
+			last[id] = x.Last
+		}
+	}
+	var news []string
+	s.mu.Lock()
+	l := s.computers[computer]
+	for id, seq := range last {
+		h := s.hushed[id]
+		if h != nil && h.since == now[id] && h.by == l {
+			continue
+		}
+		if h == nil || h.since != now[id] {
+			h = &hush{computer: computer, since: now[id], seq: seq}
+			s.hushed[id] = h
+		}
+		h.by = l
+		news = append(news, id)
+	}
+	for id, h := range s.hushed {
+		if _, still := last[id]; !still && h.computer == computer {
+			delete(s.hushed, id)
+			news = append(news, id)
+		}
+	}
+	s.mu.Unlock()
+	for _, id := range news {
+		s.pushRow(id)
+	}
+}
+
+// bySelf are the steps that an app adds by itself, so they are no sign of the agent.
+var bySelf = []string{wire.Got, wire.Branch, wire.PRs, wire.Measured}
+
+// signs ends the silence of the sessions of which an app sends steps.
+func (s *Server) signs(computer string, batch []wire.Posted) {
+	var news []string
+	s.mu.Lock()
+	for _, p := range batch {
+		if h := s.hushed[p.Session]; h != nil && !h.over && h.computer == computer && !slices.Contains(bySelf, p.Event.Kind) {
+			h.over = true
+			news = append(news, p.Session)
+		}
+	}
+	s.mu.Unlock()
+	for _, id := range news {
+		s.pushRow(id)
 	}
 }
 
