@@ -197,6 +197,8 @@ func TestApart(t *testing.T) {
 	}
 	r.set("own", wire.Who, wire.No)
 	window("/app/mode", map[string]any{"mode": wire.ModeAuto})
+	// The app links again for this, and until then the server still has the link of before.
+	r.until("the server knows that they go on", func() bool { c := r.seen().Computers; return len(c) == 1 && c[0].Online && c[0].Far })
 	r.set("own", wire.Who, wire.No)
 	may("own")
 	if out, asked := s.try("run: echo by itself > '"+filepath.ToSlash(beside)+"'", false); asked {
