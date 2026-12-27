@@ -79,7 +79,7 @@ func TestAnOldSignInIsNotUsedAgain(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if asked != 1 {
+	if asked != 2 { // the first time, and then whose sign-in it is
 		t.Errorf("asked %d times", asked)
 	}
 }
