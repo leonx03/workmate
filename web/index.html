@@ -1596,7 +1596,7 @@ function waitCard(e) {
   const key = (k, name, path, body) => el('button', {class: k === 'go' ? 'b main' : 'b', 'data-k': k, onclick: async () => {
     if (w.busy) return;
     w.busy = true; w.wrong = ''; feel();
-    try { await call('POST', `/api/sessions/${mine.id}/${path}`, body) } catch (err) { w.busy = false; w.wrong = err.message[0].toUpperCase() + err.message.slice(1); feel(); wrong.scrollIntoView({block: 'nearest'}) }
+    try { await call('POST', `/api/sessions/${mine.id}/${path}`, body) } catch (err) { const text = err.message || 'That did not work. Try it again.'; w.busy = false; w.wrong = text[0].toUpperCase() + text.slice(1); feel(); wrong.scrollIntoView({block: 'nearest'}) }
   }}, name);
   d.append(says, ops, wrong);
   return named(d, () => {
@@ -1605,7 +1605,7 @@ function waitCard(e) {
     if (!at && !cut) w.busy = false, w.wrong = '';
     d.className = at || cut ? 'wait by' : 'halt past by dim sm' + (over?.cut === 'limit' ? ' raw' : '');
     const text = at ? limitText(at, c) : cut ? [w.x.why === 'open' ? openSays('Go on') : 'This does not go on by itself any more.', c.online ? '' : 'It can go on when that computer is back.'].filter(Boolean).join(' ') : '';
-    const now = JSON.stringify([!!at, cut, text, others, c.online, over?.seq, limitOf(at || w.x, c)]);
+    const now = JSON.stringify([!!at, cut, text, others.map(a => [a.id, a.name]), c.online, over?.seq, limitOf(at || w.x, c)]);
     if (w.now !== now) {
       const held = ops.contains(document.activeElement) && document.activeElement.dataset.k;
       w.now = now;

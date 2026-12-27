@@ -1732,6 +1732,12 @@ const states = {
     await tells(p, {state: 'failed', account: 'a2', limit: {...atLimit({account: 'a2', at: NOW}), seq: 99}}, ...further.slice(0, 1), ['done', {text: SPENT}], ['limited', {limited: atLimit({account: 'a2', at: NOW})}]);
     await says(p, inCard, '“agents” reached its 5-hour limit'); if (await p.locator(inCard).count() !== 1) throw new Error('there is more than one card');
   }},
+  // A new look at the usage leaves the buttons as they are, under a finger too. An error without words still says something.
+  'limit-same': {at: 's/s3', data: limited(atLimit()), talk: upTo(atLimit()), act: async p => {
+    if (!await p.evaluate(() => { const b = document.querySelector('#log .wait button'), a = state.computers[0].accounts[1]; a.checked += 6e5; a.limits[0].used = 7; draw(); return b === document.querySelector('#log .wait button') })) throw new Error('the buttons were made anew');
+    await p.evaluate(() => { const real = fetch; window.fetch = async (u, o) => /go-on$/.test(u) ? new Response('', {status: 502}) : real(u, o) });
+    await p.locator(inCard).getByRole('button', {name: 'Go on now'}).click(); await p.locator(inCard + ' [role=alert]').getByText('That did not work. Try it again.').waitFor();
+  }},
   // The end of the turn is on the page before: scrolled back to, its error does not show either.
   'limit-older': {at: 's/s3', page: 3, data: limited(atLimit()), past: [...busy, ['user', {text: 'And now the tests.'}], ['text', {text: 'I run them.'}], ['text', {text: SPENT}], ['done', {text: SPENT}]], talk: [['limited', {limited: noTime('unknown')}], ['limited', {limited: atLimit()}], ['limited', {limited: atLimit()}]], act: async p => {
     await p.locator(inCard).waitFor(); await p.evaluate(async () => { while (ses.first > 1) await older() });
