@@ -34,6 +34,7 @@ type dock struct {
 
 	pulls  map[int]*hub
 	down   bool                      // GitHub gives no answer
+	part   string                    // what it says is wrong, beside an answer without the reviews
 	puts   []string                  // what it was asked to merge, as 7:abc:merge
 	put    func(n int) (int, string) // in place of merging; code 0 is no answer
 	early  func()                    // just before the server answers whether it may be merged
@@ -148,11 +149,16 @@ func (d *dock) answer(r *http.Request) (*http.Response, error) {
 		for _, name := range p.Failed {
 			runs = append(runs, map[string]any{"__typename": "CheckRun", "name": name, "status": "COMPLETED", "conclusion": "FAILURE"})
 		}
-		return give(200, map[string]any{"data": map[string]any{"r0": map[string]any{"pullRequest": map[string]any{
+		says := map[string]any{}
+		if d.part != "" {
+			says["errors"] = []any{map[string]any{"message": d.part, "path": []any{"r0", "pullRequest", "latestOpinionatedReviews"}}}
+		}
+		says["data"] = map[string]any{"r0": map[string]any{"pullRequest": map[string]any{
 			"number": q.Variables["k0"], "title": "x", "state": p.State, "isDraft": p.Draft, "reviewDecision": p.Review, "mergeable": p.Mergeable,
 			"repository": map[string]any{"nameWithOwner": "me/shop"},
 			"commits": map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"oid": p.SHA,
-				"statusCheckRollup": map[string]any{"state": p.Checks, "contexts": map[string]any{"totalCount": len(runs), "nodes": runs}}}}}}}}}})
+				"statusCheckRollup": map[string]any{"state": p.Checks, "contexts": map[string]any{"totalCount": len(runs), "nodes": runs}}}}}}}}}
+		return give(200, says)
 	}
 	if _, err := fmt.Sscanf(strings.ToLower(r.URL.Path), "/repos/me/shop/pulls/%d", &n); err != nil || d.pulls[n] == nil {
 		return give(404, "{}")
@@ -275,6 +281,10 @@ func TestWhatEndsAWait(t *testing.T) {
 		{"GitHub does not know about conflicts", func(d *dock, p *hub) { p.Checks, p.Mergeable = "SUCCESS", "UNKNOWN" }, wire.LandWaits, "", nil},
 		{"GitHub is away", func(d *dock, p *hub) { p.Checks, d.down = "SUCCESS", true }, wire.LandWaits, "", nil},
 		{"GitHub is away for a day", func(d *dock, p *hub) { d.down, d.clock = true, d.clock.Add(24*time.Hour) }, wire.LandEnded, "24 hours", nil},
+		{"GitHub answers in part", func(d *dock, p *hub) { p.Checks, d.part = "SUCCESS", "no reviews now" }, wire.LandWaits, "", nil},
+		{"GitHub answers in part for a day", func(d *dock, p *hub) {
+			p.Checks, d.part, d.clock = "SUCCESS", "no reviews now", d.clock.Add(24*time.Hour)
+		}, wire.LandEnded, `24 hours, and GitHub gives no full answer: "no reviews now"`, nil},
 		{"green after a day", func(d *dock, p *hub) { p.Checks, d.clock = "SUCCESS", d.clock.Add(24*time.Hour) }, wire.LandEnded, "24 hours", nil},
 		{"a session is at work on it", func(d *dock, p *hub) {
 			p.Checks = "SUCCESS"
@@ -413,6 +423,7 @@ func TestWhatDoesNotBeginToWait(t *testing.T) {
 		{"red checks", func(d *dock, p *hub) { p.Checks, p.Failed = "FAILURE", []string{"lint"} }, "checks failed"},
 		{"changes requested", func(d *dock, p *hub) { p.Review = "CHANGES_REQUESTED" }, "asked for changes"},
 		{"GitHub is away", func(d *dock, p *hub) { d.down = true }, ""},
+		{"GitHub answers in part", func(d *dock, p *hub) { d.part = "no reviews now" }, "no reviews now"},
 		{"a session is at work on it", func(d *dock, p *hub) {
 			d.may = func(wire.MayLand) (int, wire.Landable) {
 				return 200, wire.Landable{Do: wire.LandHold, Why: "the session is still at work"}
@@ -439,7 +450,7 @@ func TestWhatDoesNotBeginToWait(t *testing.T) {
 					t.Errorf("%v %q, and the person was asked %+v", ok, text, d.asks)
 				}
 				d.green(7)
-				d.down, d.may = false, nil
+				d.down, d.part, d.may = false, "", nil
 				for range 3 {
 					d.later(30 * time.Second)
 				}
@@ -828,6 +839,7 @@ func TestItGoesOnAfterAHold(t *testing.T) {
 			return func() { d.may = nil }
 		},
 		"no GitHub":           func(d *dock) func() { d.down = true; return func() { d.down = false } },
+		"half an answer":      func(d *dock) func() { d.part = "no reviews now"; return func() { d.part = "" } },
 		"an update":           func(d *dock) func() { d.a.update.close(); return d.a.update.reopen },
 		"an update just then": func(d *dock) func() { d.early = d.a.update.close; return func() { d.early = nil; d.a.update.reopen() } },
 		"GitHub does not know it": func(d *dock) func() {
