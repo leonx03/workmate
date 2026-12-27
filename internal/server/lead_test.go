@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -808,6 +809,42 @@ func TestALeadDoesNotPassAQuestion(t *testing.T) {
 	set("/w", "big", wire.No)
 	if n.srv.mayLead(me, l, "/w") {
 		t.Error("it leads with a model that never may")
+	}
+}
+
+// Work that a person stopped halfway is not finished for the one that gave it, until a
+// whole turn came after it. The end of a stopped turn has no text that says so.
+func TestALeadHearsThatWorkWasStopped(t *testing.T) {
+	for _, role := range []string{wire.Manager, wire.Coordinator} {
+		p, boss, kid := newLed(t, role)
+		says := func(what, want, not string) {
+			t.Helper()
+			ends, _ := p.heard(boss, 0)
+			if len(ends) == 0 {
+				t.Fatalf("%s, %s: it heard nothing", role, what)
+			}
+			p.takes(boss)
+			code, list := p.do("pc", "POST", "/api/app/lead", wire.Lead{Session: boss, Do: "look"})
+			if code != http.StatusOK {
+				t.Fatalf("%s, %s: %d %s", role, what, code, list)
+			}
+			for where, text := range map[string]string{"report": ends[len(ends)-1], "list": list} {
+				if !strings.Contains(text, want) || strings.Contains(text, not) {
+					t.Errorf("%s, %s: the %s says %s", role, what, where, text)
+				}
+			}
+		}
+		const stopped, finished = ": stopped before it was finished, in /w", ": finished, in /w"
+		p.must("phone", "POST", "/api/sessions/"+kid+"/stop", nil)
+		p.happen(kid, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Out: 5, Halted: true}}, wire.Event{Kind: wire.Done})
+		says("after Stop", stopped, finished)
+
+		if code, text := p.do("pc", "POST", "/api/app/lead", wire.Lead{Session: boss, Do: "send", To: kid, Text: "do the rest"}); code != http.StatusOK {
+			t.Fatalf("%s: %d %s", role, code, text)
+		}
+		p.takes(kid)
+		p.happen(kid, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Out: 5}}, wire.Event{Kind: wire.Done})
+		says("after a whole turn", finished, stopped)
 	}
 }
 

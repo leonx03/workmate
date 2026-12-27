@@ -77,7 +77,8 @@ func (w *waiting) first(session string) bool {
 }
 
 // waitForRoom waits until there is memory for one more agent. Idle agents go
-// first. It fails only if a person or the end of the app stops it.
+// first, but none with work in the background if there is enough once those that just
+// started count for what they use. It fails only if a person or the end of the app stops it.
 func (a *App) waitForRoom(ctx context.Context, session string, boxed bool) error {
 	w := &a.memory
 	a.update.leave(session)
@@ -117,14 +118,15 @@ func (a *App) waitForRoom(ctx context.Context, session string, boxed bool) error
 		}
 		why := othersFirst
 		if w.first(session) {
-			if why = a.short(ctx, boxed); why == "" {
+			settling := false
+			if why, settling = a.short(ctx, boxed); why == "" {
 				w.starts(session)
 				if told != "" {
 					say(wire.Event{Kind: wire.Result, OK: true, Text: "There is room now."})
 				}
 				return nil
 			}
-			if a.opt.Agent.MakeRoom(ctx) {
+			if a.opt.Agent.MakeRoom(ctx, !settling) {
 				pause(ctx, time.Second) // it needs a moment to go
 				continue
 			}
@@ -148,22 +150,29 @@ func (a *App) noRoom(ctx context.Context, boxed bool) string {
 	if others {
 		return othersFirst
 	}
-	return a.short(ctx, boxed)
+	why, _ := a.short(ctx, boxed)
+	return why
 }
 
 // short says why there is no room for one more agent, or nothing if there is.
-// One agent may always run, or a small computer could do nothing at all.
-func (a *App) short(ctx context.Context, boxed bool) string {
+// One agent may always run, or a small computer could do nothing at all. Settling is
+// that only the part kept for those that just started is lacking.
+func (a *App) short(ctx context.Context, boxed bool) (why string, settling bool) {
 	starting := a.memory.starting()
 	if starting == 0 && a.opt.Agent.Busy()+a.opt.Agent.Idle() == 0 {
-		return ""
+		return "", false
 	}
 	for _, m := range a.rooms(ctx, boxed) {
-		if need := spare(m.Total) + (starting+1)*agentNeeds; m.Free < need {
-			return fmt.Sprintf("%s is free of %s, and one more agent needs %s to be free.", inGB(m.Free), inGB(m.Total), inGB(need))
+		need := spare(m.Total) + (starting+1)*agentNeeds
+		if m.Free >= need {
+			continue
 		}
+		if why == "" {
+			why, settling = fmt.Sprintf("%s is free of %s, and one more agent needs %s to be free.", inGB(m.Free), inGB(m.Total), inGB(need)), true
+		}
+		settling = settling && m.Free >= need-starting*agentNeeds
 	}
-	return ""
+	return why, settling
 }
 
 func inGB(n uint64) string { return fmt.Sprintf("%.1f GB", float64(n)/(1<<30)) }
@@ -216,7 +225,7 @@ func (a *App) watchMemory(ctx context.Context) {
 		use := a.measureMemory(ctx)
 		if boxes := a.boxNames(); !a.almostOut(ctx, false) && (len(boxes) == 0 || !a.almostOut(ctx, true)) {
 			low = 0
-		} else if a.opt.Agent.Trim(0) == 0 && !a.opt.Agent.MakeRoom(ctx) {
+		} else if a.opt.Agent.Trim(0) == 0 && !a.opt.Agent.MakeRoom(ctx, true) {
 			// Twice in a row, so that a short peak does no harm.
 			if low++; low > 1 {
 				low = 0

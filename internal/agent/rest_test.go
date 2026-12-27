@@ -150,7 +150,7 @@ func TestMemoryEndsWorkInTheBackgroundLast(t *testing.T) {
 	// The other is not gone yet, so what it gives back is not known.
 	soon, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
-	if !x.h.MakeRoom(soon) {
+	if !x.h.MakeRoom(soon, true) {
 		t.Error("it does not wait for the one that goes")
 	}
 	x.there("while another goes", true)
@@ -158,7 +158,11 @@ func TestMemoryEndsWorkInTheBackgroundLast(t *testing.T) {
 	delete(x.h.all, other.r.session)
 	x.h.mu.Unlock()
 	close(x.r.gone)
-	if !x.h.MakeRoom(t.Context()) {
+	if x.h.MakeRoom(t.Context(), false) {
+		t.Error("only what has work in the background was there")
+	}
+	x.there("while others only start", true)
+	if !x.h.MakeRoom(t.Context(), true) {
 		t.Error("nothing made room")
 	}
 	x.there("without another", false)
@@ -166,7 +170,7 @@ func TestMemoryEndsWorkInTheBackgroundLast(t *testing.T) {
 		t.Errorf("the conversation says %q, because %q", what, why)
 	}
 	x.h.all = map[string]*run{}
-	if x.h.MakeRoom(t.Context()) {
+	if x.h.MakeRoom(t.Context(), true) {
 		t.Error("nobody was there")
 	}
 
@@ -174,7 +178,7 @@ func TestMemoryEndsWorkInTheBackgroundLast(t *testing.T) {
 	x = newHeld(t, wire.Claude, wire.Yes)
 	x.hasProgram()
 	x.says(turned)
-	if !x.h.MakeRoom(t.Context()) || x.h.MakeRoom(t.Context()) {
+	if !x.h.MakeRoom(t.Context(), true) || x.h.MakeRoom(t.Context(), true) {
 		t.Error("one can go, and then no other")
 	}
 	x.there("one that left nothing", false)

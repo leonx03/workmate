@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"log"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -366,11 +368,27 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 		if l.IsError {
 			problem = l.Result
 			if problem == "" {
-				problem = strings.Join(append(l.Errors, "ended: "+l.Subtype), "\n")
+				problem = broken(l.Subtype, l.Errors)
 			}
 		}
 		c.ended(problem, emit)
 	}
+}
+
+const brokeOff = "The agent stopped halfway. Send a message to go on."
+
+// broken says why a turn broke off, in words for a person. What Claude Code notes
+// there for itself only goes to the log.
+func broken(how string, errs []string) string {
+	said := []string{}
+	for _, e := range errs {
+		if strings.HasPrefix(e, "[ede_diagnostic]") {
+			log.Printf("a turn of Claude Code broke off: %s: %s", how, e)
+		} else if strings.TrimSpace(e) != "" {
+			said = append(said, e)
+		}
+	}
+	return cmp.Or(strings.Join(said, "\n"), brokeOff)
 }
 
 // tally is what one model used, since the conversation began.
