@@ -172,7 +172,7 @@ func TestVPN(t *testing.T) {
 	}
 	t.Logf("connected after %v", time.Since(start).Round(100*time.Millisecond))
 
-	gate := httptest.NewServer(&box.Gate{Allow: func(context.Context, string) bool { return true }, Route: func(bool) (*box.Route, error) { return v.Route(), nil }})
+	gate := httptest.NewServer(&box.Gate{Allow: func(context.Context, string) (bool, string) { return true, "" }, Route: func(bool) (*box.Route, error) { return v.Route(), nil }})
 	defer gate.Close()
 	proxy, _ := url.Parse(gate.URL)
 	get := func(target string) (int, string) {

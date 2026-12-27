@@ -34,7 +34,7 @@ func TestAYesWaitsForWhatIsLookedAtAfterIt(t *testing.T) {
 		}
 		looked = false
 		r.mu.Lock()
-		r.settle("1", q, x.ok)
+		r.settle("1", q, Said{OK: x.ok})
 		r.mu.Unlock()
 		select {
 		case got := <-p.got:
@@ -83,5 +83,31 @@ func TestAnotherPlaceIsAskedOnceMore(t *testing.T) {
 	defer r.mu.Unlock()
 	if len(r.asks)+len(events)+len(p.got) > 0 {
 		t.Error("a question that was withdrawn is asked or answered")
+	}
+}
+
+// leftOr is one that also hears of what was left out.
+type leftOr struct {
+	yesOrNo
+	left chan string
+}
+
+func (l leftOr) leave(_ string, _ json.RawMessage, about string) error {
+	l.left <- about
+	return nil
+}
+
+// TestNobodyLooksAtNothing: what nobody answered is told as that, and nothing is
+// looked at for it, whatever else the answer says.
+func TestNobodyLooksAtNothing(t *testing.T) {
+	for _, ok := range []bool{false, true} {
+		p := leftOr{yesOrNo{got: make(chan bool, 1)}, make(chan string, 1)}
+		r := &run{p: p, asks: map[string]question{}}
+		r.mu.Lock()
+		r.settle("1", question{ev: wire.Event{Tool: "Bash", Text: "go"}, after: func() ([]string, bool) { t.Error("looked"); return nil, true }}, Said{OK: ok, Nobody: true})
+		r.mu.Unlock()
+		if about := <-p.left; about != "Bash: go" || len(p.got) > 0 || len(r.asks) > 0 {
+			t.Errorf("%q, answers: %d, open: %d", about, len(p.got), len(r.asks))
+		}
 	}
 }

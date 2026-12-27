@@ -518,7 +518,7 @@ func (r *remembered) answer(ask, ev wire.Event) {
 		r.list = slices.DeleteFunc(r.list, func(x unkept) bool { return x.refused && x.asked != "" && x.asked == asked })
 	case ask.Tool == "Merge" && r.merged[strings.ToLower(ask.Text)]:
 		// It is merged after all, so a no to an older commit of it says nothing any more.
-	case ev.By != "cancelled" && ev.By != "the user":
+	case !nobody(ev):
 		r.hold(unkept{seq: ev.Seq, at: ev.At, refused: true, title: title, asked: asked})
 	}
 }
@@ -816,7 +816,7 @@ func (s *Server) threadsText(me wire.Session, l *link, most int) string {
 		if x.Role == wire.Manager && !busy(x) && (len(x.Landings) > 0 || slices.ContainsFunc(s.workOf(x.ID), busy)) {
 			x.State = waiting
 		}
-		line := "- " + row(me, x) + "\n"
+		line := "- " + row(me, s.timed(x)) + "\n"
 		if len(text)+len(line) > most {
 			break
 		}

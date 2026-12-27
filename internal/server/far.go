@@ -32,7 +32,7 @@ type far struct {
 	taken    bool   // the other computer began, so it never gets this twice
 	ask      string // the open question, if any
 	asked    bool   // it asks once
-	answered *bool
+	answered *wire.Event
 	began    time.Time
 	off      time.Time // since when that computer is off
 	over     time.Time
@@ -198,10 +198,13 @@ func (s *Server) closeAsk(x *far) {
 	}
 }
 
-func (s *Server) farAnswer(session string, ev wire.Event) {
-	if evs, open, _, err := s.store.AnswerAsk(session, ev); err == nil && open {
-		s.pushEvents(session, evs)
+func (s *Server) farAnswer(session string, ev wire.Event) bool {
+	evs, open, _, err := s.store.AnswerAsk(session, ev)
+	if err != nil || !open {
+		return false
 	}
+	s.pushEvents(session, evs)
+	return true
 }
 
 // farStep takes what the computer that carries it out says. That computer can
@@ -234,12 +237,16 @@ func (s *Server) farStep(w http.ResponseWriter, r *http.Request, c caller) {
 		x.ask, x.asked = "far-"+x.ID+"-"+q.ID, true
 		ev := wire.Event{Kind: wire.Ask, ID: x.ask, Tool: q.Tool, Text: q.Text, Detail: q.Detail, Why: q.Why, Computer: c.id}
 		f.mu.Unlock()
-		evs, err := s.store.Append(x.Session, ev)
+		leaves := false
+		if sum, err := s.store.Session(x.Session); err == nil {
+			_, leaves = s.leaves(sum, c.id)
+		}
+		evs, err := s.store.AppendAsk(x.Session, ev, leaves)
 		if err != nil {
 			fail(w, err)
 			return
 		}
-		s.pushEvents(x.Session, evs)
+		s.passAnswer(x.Session, c.id, evs)
 		// The turn can have ended just before the question came.
 		f.mu.Lock()
 		over := !x.over.IsZero()
@@ -256,9 +263,16 @@ func (s *Server) farStep(w http.ResponseWriter, r *http.Request, c caller) {
 			return
 		}
 		ask := x.ask
+		f.mu.Unlock()
+		// First the store, which decides who was first. If that was somebody else, the
+		// computer hears their answer.
+		if !s.farAnswer(x.Session, wire.Event{Kind: wire.Answer, ID: ask, OK: q.OK, By: c.name}) {
+			http.Error(w, "this question is no longer open", http.StatusConflict)
+			return
+		}
+		f.mu.Lock()
 		x.ask = ""
 		f.mu.Unlock()
-		s.farAnswer(x.Session, wire.Event{Kind: wire.Answer, ID: ask, OK: q.OK, By: c.name})
 		w.WriteHeader(http.StatusNoContent)
 		return
 	case "done":
@@ -305,19 +319,19 @@ func (s *Server) farFile(w http.ResponseWriter, r *http.Request, c caller) {
 	s.kept(w, y, err)
 }
 
-// farAnswered passes on what a person answered on a phone.
-func (s *Server) farAnswered(session, ask string, ok bool) {
+// farAnswered passes on what a person answered on a phone, or that nobody did.
+func (s *Server) farAnswered(session string, ev wire.Event) {
 	f := &s.fars
 	f.mu.Lock()
-	x := f.asking(session, ask)
+	x := f.asking(session, ev.ID)
 	if x == nil {
 		f.mu.Unlock()
 		return
 	}
-	x.ask, x.answered = "", &ok
+	x.ask, x.answered = "", &ev
 	f.mu.Unlock()
 	if l := s.linkOf(x.to); l != nil {
-		l.send(wire.Command{Type: wire.FarAnswer, Session: session, ID: x.ID, OK: ok})
+		l.send(wire.Command{Type: wire.FarAnswer, Session: session, ID: x.ID, OK: ev.OK, Nobody: ev.Nobody})
 	}
 }
 
@@ -366,7 +380,7 @@ func (s *Server) farConnected(computer string, l *link) {
 			x.finish("Workmate stopped on that computer in the meantime. "+unsure, false)
 			lost = append(lost, x)
 		case x.answered != nil:
-			l.send(wire.Command{Type: wire.FarAnswer, Session: x.Session, ID: id, OK: *x.answered})
+			l.send(wire.Command{Type: wire.FarAnswer, Session: x.Session, ID: id, OK: x.answered.OK, Nobody: x.answered.Nobody})
 		}
 	}
 	f.mu.Unlock()

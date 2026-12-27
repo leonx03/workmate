@@ -29,6 +29,7 @@ func TestDiagnosis(t *testing.T) {
 		user("1"), got("1"), user("2"), got("2"), // the second waits in line
 		wire.Event{Kind: wire.Tool, ID: "t", Tool: "Bash", Text: "secret", Detail: "secret"},
 		wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash"}, wire.Event{Kind: wire.Answer, ID: "q", By: "phone"},
+		wire.Event{Kind: wire.Ask, ID: "q2", Tool: "Bash"}, wire.Event{Kind: wire.Answer, ID: "q2", By: "Workmate", Nobody: true}, // no refusal
 		wire.Event{Kind: wire.Result, ID: "t", Text: "secret", MS: 700},
 		turned(wire.Turn{Model: 300, Tools: 700}), wire.Event{Kind: wire.Done, MS: 1000},
 		turned(wire.Turn{Own: true, Compact: 50}),

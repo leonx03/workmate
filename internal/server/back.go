@@ -303,9 +303,7 @@ func (s *Server) threadName(me wire.Session, id string) string {
 }
 
 // nobody reports whether a question ended without an answer of a person.
-func nobody(ev wire.Event) bool {
-	return !ev.OK && (ev.By == "cancelled" || ev.By == "the user") // the last is one that ended with long work
-}
+func nobody(ev wire.Event) bool { return ev.Unanswered() }
 
 // backAnswer tells what a person said to a question. One that ended without them is no
 // refusal, and of a subagent it is not told.

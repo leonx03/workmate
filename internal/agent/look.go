@@ -287,12 +287,21 @@ const endedNow = "This comes from Workmate, not from the user. It was ended beca
 func (r *run) news() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	list := r.pause.notes
-	if r.pause.notes = nil; len(list) == 0 {
-		return ""
+	list, missed := r.pause.notes, r.pause.missed
+	r.pause.notes, r.pause.missed = nil, nil
+	out := []string{}
+	if len(list) > 0 {
+		out = append(out, fmt.Sprintf(endedNow, listed(list)))
 	}
-	return fmt.Sprintf(endedNow, listed(list))
+	if len(missed) > 0 {
+		out = append(out, fmt.Sprintf(leftNow, listed(missed)))
+	}
+	return strings.Join(out, "\n\n")
 }
+
+// leftNow is for a step that nobody answered in time, where the agent does not hear
+// that with the refusal itself.
+const leftNow = "This comes from Workmate, not from the user. " + wire.NobodyText + " This is about:\n%s"
 
 // ---- Claude Code ----
 
@@ -311,6 +320,9 @@ func (c *claude) unlook(id string) {
 // note waits for the next step, where Claude Code lets a hook tell something. If no
 // step comes, the agent hears it after the update.
 func (c *claude) note(text string) { c.r.pause.notes = append(c.r.pause.notes, text) }
+
+// missed waits for the next step too. The report about this work names it in any case.
+func (c *claude) missed(about string) { c.r.pause.missed = append(c.r.pause.missed, about) }
 
 // heard takes the answer to a question, or the output of a command.
 func (c *claude) heard(l line) {
@@ -467,9 +479,13 @@ func (c *codex) beside(l codexLine) bool {
 }
 
 // note goes into the turn that runs.
-func (c *codex) note(text string) {
+func (c *codex) note(text string) { c.steer(fmt.Sprintf(endedNow, listed([]string{text}))) }
+
+func (c *codex) missed(about string) { c.steer(fmt.Sprintf(leftNow, listed([]string{about}))) }
+
+func (c *codex) steer(text string) {
 	if c.turn != "" {
 		c.call("turn/steer", map[string]any{"threadId": c.thread, "expectedTurnId": c.turn,
-			"input": []any{map[string]any{"type": "text", "text": fmt.Sprintf(endedNow, listed([]string{text}))}}})
+			"input": []any{map[string]any{"type": "text", "text": text}}})
 	}
 }
