@@ -17,6 +17,8 @@ const (
 	maxSubs = 20
 	maxLine = 120 // characters
 	maxName = 80
+
+	maxNames = 4 << 10 // bytes that the names of checks take, of all pull requests together
 )
 
 // doing is the turn that goes on, or the last one.
@@ -27,6 +29,7 @@ type doing struct {
 	subs  []wire.Sub
 	more  int    // subagents that ended and that nobody has to see any more
 	batch int64  // place of the first of the subagents that run at the same time
+	tells bool   // the app says of which subagent a step is
 	said  string // the last answer
 }
 
@@ -90,6 +93,7 @@ func (s *session) keepNow(ev wire.Event) {
 }
 
 func (d *doing) begin(ev wire.Event) {
+	d.tells = d.tells || ev.Parent != ""
 	if ev.Tool != wire.Subagent || ev.Parent != "" { // one inside a subagent is a step of that
 		d.drop(ev.ID)
 		d.open = append(d.open, opened{ev.ID, ev.Tool, said(ev), ev.Parent, ev.At, ev.Seq})
@@ -117,7 +121,7 @@ func (d *doing) result(ev wire.Event) {
 	}
 	// What it still had open ended with it. An older app does not say of whom a
 	// step is, so there all that began under these subagents ends with the last.
-	last := d.running() == 0
+	last := !d.tells && d.running() == 0
 	d.open = slices.DeleteFunc(d.open, func(o opened) bool { return o.parent == ev.ID || last && o.seq > d.batch })
 	d.trim()
 }
@@ -238,7 +242,7 @@ func said(ev wire.Event) string {
 }
 
 // short makes one line of at most max characters, and not many more bytes than
-// that: a character can take four of them.
+// that on its way to a page: a character can take six of them.
 func short(text string, max int) string {
 	if most := 40 * max; len(text) > most { // the rest can never show
 		text = text[:most]
@@ -251,11 +255,53 @@ func short(text string, max int) string {
 		if n++; n <= max && size <= max*5/4-len("…") {
 			cut = i
 		}
-		if size += utf8.RuneLen(r); n > max || size > max*5/4 {
+		if size += inJSON(r); n > max || size > max*5/4 {
 			return strings.TrimRight(text[:cut], " ") + "…"
 		}
 	}
 	return text
+}
+
+// inJSON is how many bytes a character that can be printed takes there.
+func inJSON(r rune) int {
+	switch r {
+	case '<', '>', '&':
+		return 6
+	case '"', '\\':
+		return 2
+	}
+	return utf8.RuneLen(r)
+}
+
+// fitting gives pull requests of which the names of the checks take at most
+// maxNames bytes together. The others only count. Each gets as much as the next, and
+// what needs attention comes first in each.
+func fitting(list []wire.PR) []wire.PR {
+	left, out := maxNames, slices.Clone(list)
+	for i := range out {
+		out[i].Runs = nil
+	}
+	for n, more := 0, true; more; n++ {
+		more = false
+		for i, p := range list {
+			if n >= len(p.Runs) || len(out[i].Runs) < n {
+				continue
+			}
+			size := len(`{"name":"","state":""},`) + len(p.Runs[n].State)
+			for _, r := range p.Runs[n].Name {
+				size += inJSON(r)
+			}
+			if size <= left {
+				left -= size
+				out[i].Runs = append(out[i].Runs, p.Runs[n])
+				more = true
+			}
+		}
+	}
+	for i, p := range list {
+		out[i].More += len(p.Runs) - len(out[i].Runs)
+	}
+	return out
 }
 
 // timed gives each task its times, by comparing with the list before it.
