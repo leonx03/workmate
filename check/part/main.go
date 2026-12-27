@@ -5,7 +5,8 @@
 // runs the first of three. Which test is in which part follows from its name
 // alone, so a new test is in one of them by itself. What ran is compared with
 // what is in the part: a test that is left out is a failure, and so is a part
-// without tests.
+// without tests. It says which tests skipped themselves and why, and a test that
+// did so only for want of WORKMATE_TEST_LISTEN is a failure too.
 package main
 
 import (
@@ -118,9 +119,11 @@ func pick(all []test, part, of int) (mine []test) {
 
 // follow reads go test -json, and shows what go test shows without it: a line
 // for each package, and all of a test that failed. After that it names all that
-// ran, the slowest first; GitHub folds that. It gives the tests that ran.
+// ran, the slowest first; GitHub folds that, and what was skipped stands below
+// it. It gives the tests that ran.
 func follow(r io.Reader, w io.Writer) (ran []test, err error) {
 	said, took, how := map[test]*bytes.Buffer{}, map[test]float64{}, map[test]string{}
+	skipped, held := []string{}, []error{}
 	in := bufio.NewReader(r)
 	for {
 		line, err := in.ReadBytes('\n')
@@ -148,6 +151,16 @@ func follow(r io.Reader, w io.Writer) (ran []test, err error) {
 			}
 			said[t].WriteString(ev.Output)
 		case "pass", "skip", "fail":
+			if ev.Action == "skip" && name != "" {
+				all := ""
+				if said[t] != nil {
+					all = said[t].String()
+				}
+				skipped = append(skipped, fmt.Sprintf("%s %s: %s", ev.Package, ev.Test, reason(all)))
+				if strings.Contains(all, setting) { // also when it said more after that
+					held = append(held, fmt.Errorf("%s %s was skipped, because %s is not 1", ev.Package, ev.Test, setting))
+				}
+			}
 			if name != "" && !sub {
 				ran, took[t], how[t] = append(ran, t), ev.Elapsed, ev.Action
 			}
@@ -176,7 +189,25 @@ func follow(r io.Reader, w io.Writer) (ran []test, err error) {
 		fmt.Fprintf(w, "%s %7.2fs %v\n", how[t], took[t], t)
 	}
 	fmt.Fprintln(w, "::endgroup::")
-	return ran, nil
+	fmt.Fprintf(w, "skipped: %d, of which for want of %s: %d\n", len(skipped), setting, len(held))
+	for _, s := range skipped {
+		fmt.Fprintln(w, "  "+s)
+	}
+	return ran, errors.Join(held...)
+}
+
+// setting lets the tests run that listen on all addresses, see internal/madeup.
+const setting = "WORKMATE_TEST_LISTEN"
+
+// reason is the last thing that a test said before it skipped itself.
+func reason(said string) string {
+	last := ""
+	for line := range strings.Lines(said) {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "--- ") && !strings.HasPrefix(line, "=== ") {
+			last = line
+		}
+	}
+	return last
 }
 
 // same compares what is in a part with what ran. A package and its _test package
