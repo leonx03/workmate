@@ -1,0 +1,269 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Prototype 206: aiming on the desktop</title>
+<style>
+:root{color-scheme:light dark;background:var(--bg);
+--bg:light-dark(#fbfcfa,#0b2227);--side:light-dark(#edf3f1,#0f2b31);--up:light-dark(#dfe9e6,#173a42);--line:light-dark(#bfd0cd,#28525b);
+--ink:light-dark(#0b2227,#e8f2ef);--dim:light-dark(#486467,#9dbbb9);--hot:#ff6a4d;--hott:light-dark(#b5310f,#ff927a);--on:#0b2227;--z:#7fd6cb;--fix:light-dark(#5d7f82,#5f8a8c);--out:light-dark(#2f9c90,#3f9c93);--hoto:light-dark(#d9492c,#d9583e);
+/* One left edge, one width for what you read, one step in. In rem, so small text lines up with the rest. */
+--edge:16px;--w:44rem;--in:1.1rem}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.55 "Cascadia Mono",Consolas,"Ubuntu Mono","Roboto Mono",monospace;font-variant-ligatures:none;overflow:hidden;
+display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+h1,h2,h3,h4,p,ul,ol,pre,blockquote{margin:0}h1{font-size:22px;line-height:1.2}h2{font-size:15px}
+button,input,textarea,select{font:inherit;color:inherit}button{cursor:pointer;background:none;border:0;padding:0;text-align:start}
+:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+[hidden]{display:none!important}
+.dim{color:var(--dim)}.sm{font-size:13px}.bad{color:var(--hott)}.use{display:grid;grid-template-columns:minmax(9ch,max-content) 11ch 4ch 1fr;font-size:13px;white-space:nowrap}.use :nth-child(3){text-align:right}.use :nth-child(4){padding-left:1ch}
+.b{min-height:44px;padding:0 14px;border:1.5px solid var(--line);display:inline-flex;align-items:center;font-weight:600}
+a.b{color:inherit;text-decoration:none}.b:hover{border-color:var(--ink)}.b.main{background:var(--ink);color:var(--bg);border-color:var(--ink)}.b:disabled{opacity:.45;cursor:not-allowed}
+.cmd{gap:1.5ch;max-width:100%}.cmd .sm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.i{width:44px;height:44px;display:grid;place-items:center;flex:none;font-size:18px}.i:hover{background:var(--up)}
+#note{background:var(--hot);color:var(--on);padding:8px var(--edge);font-weight:600;font-size:14px;flex:none}
+/* An update of Workmate: one line above everything, and what it waits for under that. The conversation keeps at least half of the screen. */
+#upd{flex:none;font-size:14px;border-bottom:1px solid var(--line)}#upd>button{display:flex;align-items:center;gap:1.2ch;width:100%;min-height:44px;padding:0 var(--edge);white-space:nowrap;background:var(--up)}#upd>button::before{content:"▸"}#upd>[aria-expanded=true]::before{content:"▾"}
+#upd>button b,#upd>button time{flex:none}#upd>button span{overflow:hidden;text-overflow:ellipsis}#upd>button time{margin-left:auto}#upd.asks>button{background:var(--hot);color:var(--on)}#upd.wrong>button b{color:var(--hott)}
+#updin{display:flex;flex-direction:column;max-height:min(46vh,460px);padding:10px 0}#updin>p,#updin>.ops{flex:none;padding:0 var(--edge)}#updin>p{max-width:calc(var(--w) + 2*var(--edge))}#updwho{overflow-y:auto;margin-top:6px;border:solid var(--line);border-width:1px 0}#updwho:empty{display:none}
+#updwho .row{min-height:44px}#updwho .row:not(:first-child){border-top:1px solid var(--line)}#updwho .row small{white-space:normal;overflow-wrap:anywhere}.waited{padding:0 var(--edge) 10px calc(var(--edge) + var(--in));max-width:calc(var(--w) + 2*var(--edge));overflow-wrap:anywhere}.waited>:first-child{display:flex;gap:1.2ch}.waited time{color:var(--dim)}.waited .most{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+#body{flex:1;display:flex;min-height:0}
+#side{width:264px;flex:none;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column}
+#list,#in,#crew{flex:1;overflow-y:auto}
+main{flex:1;display:flex;flex-direction:column;min-height:0}
+.row{display:grid;grid-template-columns:1fr auto;gap:0 10px;align-items:baseline;align-content:center;width:100%;padding:8px var(--edge);min-height:56px;line-height:1.4}
+.row b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row.gone b{color:var(--dim)}.awaynote{flex:none;margin:12px var(--edge) 8px;padding:10px 14px;border-left:3px solid var(--line);background:var(--up);font-size:13px;overflow-wrap:anywhere}
+.row small{font-size:13px;color:var(--dim);grid-column:1/-1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .hott{color:var(--hott)}.row:hover{background:var(--up)}.row[aria-current=true]{background:var(--z);color:var(--on)}.row[aria-current=true] *{color:inherit}
+.prs{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:2px 1.5ch;font-size:13px}.prs:empty{display:none}.pr{color:var(--dim);text-decoration:none}.pr::before{content:"◌ "}
+.pr.approved{color:var(--ink);font-weight:650}.pr.approved::before{content:"✓ "}.pr.changes{color:var(--hott);font-weight:650}.pr.changes::before{content:"± "}.pr.merged::before{content:"● "}.pr.closed::before{content:"✕ "}
+#head .prs{flex-flow:column;gap:0;padding:6px var(--edge);border-bottom:1px solid var(--line);max-height:132px;overflow-y:auto}#head .prs:empty{display:none}#head .pr{display:flex;gap:1ch;align-items:center;flex:none;min-height:44px}@media(pointer:fine){#head .pr{min-height:28px}}#head .pr:hover{text-decoration:underline}#head .pr b{font-weight:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#head .pr span{white-space:nowrap;flex:none}
+/* A pull request that goes in by itself, with the button that stops it. */
+.land{display:flex;align-items:center;gap:12px;flex:none}.land>:first-child{flex:1 1 0;min-width:0}.land .b{flex:none;padding:0 10px;font-size:13px}@media(pointer:fine){.land .b{min-height:28px}}.pc>.land{padding:4px var(--edge) 4px 0}.pc>.land .runs{padding-right:0}.runs>.whole:last-child{white-space:normal}
+#head .land{padding-block:3px}#head .land .pr{flex:1 1 0}#head .land .pr span{white-space:normal;flex:0 1 auto}#head .land .pr b{flex:1 1 0}
+#head .tasks{border-bottom:1px solid var(--line);padding:0 var(--edge)}#head .tasks summary{min-height:44px;padding:6px 0;flex-wrap:wrap}#head .tasks summary>b{flex:none;font-weight:650}.tasks summary>span{flex:1;width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tasks time{flex:none;white-space:nowrap}
+/* One part for each task. What is done is full, what is to do is open, and the one of now is higher. */
+.parts{flex:1 0 100%;display:flex;align-items:center;gap:3px;height:12px}.parts i{flex:1;max-width:64px;height:6px;border:1px solid var(--dim)}.parts .done{background:var(--dim)}.parts .busy{height:12px;background:var(--z);border-color:var(--ink)}.parts .stuck{height:12px;background:var(--hot);border-color:var(--ink)}.tasks .busy>div{font-weight:650}.tasks .busy .dim{font-weight:400}
+.tasks ol{list-style:none;margin:0 0 10px;padding:0;max-height:38vh;overflow-y:auto;font-size:13px;max-width:var(--w)}.tasks li{display:flex;gap:1ch;padding:4px 0;overflow-wrap:anywhere}.tasks li .g{width:1ch;flex:none}.tasks .stuck .g{color:var(--hott);font-weight:700}
+.foot{padding:10px 14px;display:flex;gap:8px;border-top:1px solid var(--line)}.foot .b{flex:1;justify-content:center}
+.st{white-space:nowrap;font-size:13px;color:var(--dim)}.st::before{display:inline-block;width:1ch;margin-right:1ch;content:"·"}
+.st.asking{background:var(--hot);color:var(--on)!important;padding:0 6px;font-weight:650}.st.asking::before{content:"!"}
+.st.failed{color:var(--hott)}.st.failed::before{content:"✕"}.st.off::before{content:"○"}.st.idle::before{content:"✓"}
+.st.running{color:var(--ink);font-weight:650}.st.running::before{content:"⠋";animation:sp .9s steps(1) infinite}
+@keyframes sp{0%{content:"⠋"}16%{content:"⠙"}33%{content:"⠸"}50%{content:"⠴"}66%{content:"⠦"}83%{content:"⠇"}}
+@media(prefers-reduced-motion:reduce){.st.running::before,.spin::before,.now::before{animation:none!important}.mt i{transition:none}}
+/* What the session does now, above the message box: at work, waiting for you, or done. */
+.now{display:flex;align-items:center;gap:1.2ch;min-height:44px;margin:8px var(--edge);padding:0 12px;flex:none;font-size:14px;white-space:nowrap;border:1.5px solid var(--line);color:var(--dim)}.now b{flex:none;color:var(--ink)}.now::before{width:1ch;flex:none;content:"✓";color:var(--ink)}
+.how{flex:1 0 100%}.other{margin-top:12px}.starts{display:flex;margin:0 var(--edge) 8px;flex:none}.starts .b{flex:1;justify-content:center}.now span{overflow:hidden;text-overflow:ellipsis}.now time{flex:none}.now time:last-child{margin-left:auto;padding-left:1.2ch}.now .dur:empty{display:none}
+.now.busy{background:var(--z);border-color:var(--z);color:var(--on)}.now.busy b,.now.busy::before{color:inherit}.now.busy::before{content:"⠋";animation:sp .9s steps(1) infinite}
+.now.asks{background:var(--hot);border-color:var(--hot);color:var(--on)}.now.asks b,.now.asks::before{color:inherit}.now.asks::before{content:"!";font-weight:700}
+.now.wrong{border-color:var(--hott)}.now.wrong b,.now.wrong::before{color:var(--hott)}.now.wrong::before{content:"✕"}.now.waits::before{content:"○"}
+.head,.foot{padding-inline:var(--edge)}.head{display:flex;align-items:center;gap:10px;padding-block:6px;min-height:57px;flex:none;border-bottom:1px solid var(--line)}
+/* The sign lines up with the edge; the area to tap is larger. */
+.head .i{margin:0 -14px}.head .i+.i{margin-left:-10px}
+.head h2{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row.upto{min-height:44px;flex:none;border-bottom:1px solid var(--line);font-size:14px}
+.seg{display:flex;flex:none;min-height:34px;background:var(--side);font-size:13px;font-weight:650;overflow:hidden}
+.seg span{line-height:34px;padding:0 24px;overflow:hidden;text-overflow:ellipsis;margin-right:-13px;clip-path:polygon(0 0,calc(100% - 13px) 0,100% 50%,calc(100% - 13px) 100%,0 100%,13px 50%);white-space:nowrap}
+.seg span:nth-child(1){clip-path:polygon(0 0,calc(100% - 13px) 0,100% 50%,calc(100% - 13px) 100%,0 100%);background:var(--ink);color:var(--bg);padding-left:var(--edge);flex:none}
+.seg span:nth-child(1).off{background:var(--hot);color:var(--on)}
+.seg span:nth-child(2){background:var(--z);color:var(--on);flex:none;max-width:45%}.seg span:nth-child(3){background:var(--up);flex:0 1 auto}
+#log{flex:1;overflow-y:auto;padding:16px var(--edge) 8px;overscroll-behavior:contain;overflow-anchor:none}
+/* The scrollbar stands in the margin, so the text ends where the message box does. */
+@media(pointer:fine){#log{scrollbar-gutter:stable;padding-right:calc(var(--edge) - 10px)}#log::-webkit-scrollbar{width:10px}#log::-webkit-scrollbar-thumb{background:var(--line)}#log::-webkit-scrollbar-thumb:hover{background:var(--dim)}}
+#log>*{margin:0 0 14px;overflow-wrap:anywhere}
+.u{display:flex;font-weight:650;white-space:pre-wrap;background:var(--up);padding:9px 12px 9px 0}#log>*+.u{margin-top:26px}.u::before{content:"❯";color:var(--on);background:var(--z);width:22px;height:22px;line-height:22px;text-align:center;flex:none;margin:0 11px 0 0}
+.a>*+*,.a li>*+*,.a blockquote>*+*{margin-top:12px}.a>*+h3,.a>*+h4{margin-top:22px}.a p{white-space:pre-wrap}.a h3,.a h4{font-size:15px;line-height:1.4}.a h3{font-size:18px}
+.a ul,.a ol{padding-left:var(--in)}.a li+li,.a li>ul,.a li>ol{margin-top:4px}.a ::marker{color:var(--dim)}.a blockquote{border-left:3px solid var(--line);padding-left:12px;color:var(--dim)}.a hr{width:100%;border:0;border-top:1px solid var(--line);margin:18px 0}
+.cp{display:flex;align-items:flex-start;background:var(--side);border-left:3px solid var(--line)}.cp pre{flex:1;padding:8px 12px;overflow-x:auto;font:inherit;font-size:13px;tab-size:4}
+/* Beside the code, never over it, and as wide for each word it says. */
+.cp button{flex:none;width:calc(6ch + 24px);min-height:36px;text-align:center;font-size:13px;color:var(--dim);user-select:none;-webkit-user-select:none}.cp button:hover{background:var(--up);color:var(--ink)}.cp pre:empty+button{visibility:hidden}@media(pointer:coarse){.cp pre{padding-block:12px}.cp button{min-height:44px}}
+#told{position:fixed;top:0;left:0;clip-path:inset(50%);pointer-events:none}
+.a code{white-space:normal;background:var(--up);padding:0 4px;-webkit-box-decoration-break:clone;box-decoration-break:clone}
+.a a{color:inherit;text-underline-offset:3px;unicode-bidi:isolate}.a a:hover{background:var(--up)}
+.tb{overflow-x:auto}.tb table{border-collapse:collapse;font-size:14px;line-height:1.45;overflow-wrap:break-word}.tb th,.tb td{padding:7px 18px 7px 0;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;white-space:pre-wrap}.tb th{border-color:var(--ink)}.tb .num{text-align:right;white-space:nowrap}.tb :last-child{padding-right:0}
+#log>.ln+.ln,#log>.late{margin-top:-14px}.r.spin::before{width:1ch}
+.ln>button{display:grid;grid-template-columns:22px minmax(11ch,auto) minmax(0,1fr) auto;gap:0 11px;width:100%;min-height:36px;align-items:center;color:var(--dim);font-size:14px}
+.ln>button:hover{background:var(--side)}.ln .o{color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ln>button>:nth-child(2){max-width:16ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}@media(pointer:coarse){.ln>button,.end{min-height:44px}}.ln .g{text-align:center}.ln .g::before{content:"▸"}.ln button[aria-expanded=true] .g::before{content:"▾"}
+.given .o{white-space:normal;overflow-wrap:anywhere;padding:6px 0}
+.left{border:1.5px solid var(--hott)}#log>.ln+.left,#log>.left+.ln{margin-top:-6px}.ln.left>button{grid-template-columns:22px auto minmax(0,1fr) auto}.left>button>:nth-child(2){color:var(--hott);font-weight:650}.left small{display:block;font-size:13px;color:var(--dim)}
+.bx{margin:2px 0 8px 33px;padding:8px 12px;border-left:3px solid var(--line);font-size:13px;white-space:pre-wrap;color:var(--dim);max-height:50vh;overflow-y:auto}
+.end{width:100%;font-size:13px;color:var(--dim);display:flex;align-items:center;gap:1.5ch}.end::after{content:"";flex:1;border-top:1px solid var(--line)}
+.ask{background:var(--hot);color:var(--on);padding:12px 14px}
+.ask .because{margin:6px 0 0;overflow-wrap:anywhere}
+.ask pre{background:var(--on);color:#e8f2ef;padding:8px 10px;margin:8px 0;font:inherit;font-size:13px;white-space:pre-wrap;max-height:45vh;overflow-y:auto}
+.ask pre.first{max-height:30vh}
+.later{border-top:1.5px solid var(--on);margin-top:14px;padding-top:10px}.later p{margin:0 0 6px}.later ul{margin:0 0 6px;padding-left:20px;overflow-wrap:anywhere}.later .sm{margin-top:8px}.later .b{overflow-wrap:anywhere}.hours{display:inline-flex;align-items:center;gap:8px}.ask .hours input{width:5em;height:44px;margin:0;padding:0 10px;background:none;color:inherit;border:1.5px solid var(--on)}.mode p{margin:8px 0 12px}
+.ops{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.ops[hidden]{display:none}.halt{overflow-wrap:anywhere}.halt b{font-weight:inherit}.halt p{margin:4px 0 0}.ask .b{border-color:var(--on)}.ask .b.main{background:var(--on);color:#fff}
+.odd{background:var(--hot);color:var(--on)}
+.cmp{display:flex;flex-wrap:wrap;align-items:flex-end;margin:0 var(--edge) 14px;border:1.5px solid var(--line);flex:none}
+.cmp:focus-within{border-color:var(--ink)}
+.who{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:0 var(--edge) 6px;font-size:13px;flex:none}.pick{display:flex}.mdl{min-width:0;font-weight:400;white-space:pre}.mdl span{overflow:hidden;text-overflow:ellipsis}
+dialog{margin:auto;width:min(460px,calc(100vw - 24px));max-height:80vh;overflow-y:auto;background:var(--bg);color:var(--ink);border:1.5px solid var(--ink);padding:0 14px 14px;font-size:15px;white-space:normal}dialog h2{margin:14px 0 10px var(--in);overflow-wrap:anywhere}dialog p{margin:0 0 8px var(--in)}.put h2,.put p,dialog.put .ops{margin-left:0}dialog::backdrop{background:#0009}
+summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;list-style:none}summary::before{content:"▸";width:1ch}[open]>summary::before{content:"▾"}summary::-webkit-details-marker{display:none}summary>b{flex:1}
+.chat{position:relative;display:inline-block;width:17px;height:12px;border:1.5px solid;margin-bottom:4px;flex:none}.chat::after{content:"";position:absolute;left:2px;top:100%;border:solid;border-width:5px 5px 0 0;border-color:currentcolor #0000}.chat.on{background:currentcolor}
+/* Two sidebars: the folders, and what is in the one that is open. The threads of a coordinator stand on the right. Each folds to a strip. */
+#sub{width:340px;flex:none;background:var(--bg);border-right:1px solid var(--line);display:flex;flex-direction:column}
+#threads{width:320px;flex:none;background:var(--side);border-left:1px solid var(--line);display:flex;flex-direction:column}#threads>.head{padding:0 4px 0 0;gap:0}#threads>.head .fold{margin:0}.row.lead{flex:1;min-height:56px}
+#side .foot{padding:10px 12px}#side .foot .b{padding:0 4px;font-size:13px}#side .foot i{font-style:normal}#side:not(.thin) .foot i{display:none}#side:not(.thin) .foot:has(#up:not([hidden])){flex-wrap:wrap}#side:not(.thin) #up{flex:1 0 100%}
+#side>.head{padding-right:4px}#side>.head .i{margin:0}
+/* The second column is one folder: where it is, who leads it, its sessions, and what is in it. */
+#sub>.loc{display:block;padding:0;min-height:0}.where{display:flex;align-items:flex-start;padding:0 4px 0 var(--edge)}.where .fold{margin:0;height:36px}
+.path{display:flex;flex:1;font-size:13px;color:var(--dim)}.path>*{line-height:36px;white-space:nowrap}.path button{flex:0 1000000 auto;min-width:2.4ch;overflow:hidden;text-overflow:ellipsis}.path .short{flex-shrink:0}.path .near{flex-shrink:100}.path button:first-child{flex-shrink:1}.path i{flex:none;padding:0 .7ch;font-style:normal}.path.deep i{padding:0 .2ch}.path.most{flex-wrap:wrap;row-gap:8px}.path button:hover{color:var(--ink);text-decoration:underline;text-underline-offset:3px}
+.here{display:flex;align-items:center;min-height:48px;padding:0 4px 6px var(--edge)}#sub .here h2{font-size:18px;line-height:1.3;white-space:normal;overflow:visible;overflow-wrap:anywhere}#sub .here .i{margin:0}#sub .here .up{margin-left:-14px}
+#in{display:flex;flex-direction:column}#in>*{flex:none}#in>:empty{display:none}#in .boss{margin:14px 12px 0;width:calc(100% - 24px);padding:8px 12px}.boss>.st{align-self:baseline}
+.part{padding-block:14px 8px}.ph{display:flex;align-items:center;gap:1ch;min-height:44px;padding:0 var(--edge)}.ph h3{font-size:15px;line-height:1.4}.ph .b{margin-left:auto;min-height:36px;padding:0 12px;font-size:13px}#in .part>.none{padding-block:4px 12px}
+/* What is in the folder lies on the ground of the first column: another surface, no other colour. */
+#in>.dirs{flex:1 0 auto;margin-top:14px;padding-bottom:16px;background:var(--side);border-top:1px solid var(--line)}#in>:empty+.dirs{margin-top:0;border-top:0}
+@media(max-width:700px),(pointer:coarse){.path>*{line-height:44px}.where .fold{height:44px}.ph .b{min-height:44px}}
+#list,#in,#crew{scrollbar-width:thin;scrollbar-color:var(--line) #0000}#list .none,#in .none,#crew .none{padding:12px var(--edge);margin:0}
+#crew summary{padding:0 var(--edge);min-height:44px;font-size:13px}#crew summary:hover{background:var(--up)}#crew .hot>summary b{color:var(--hott)}
+/* In a sidebar a title gets two lines before it is cut off. */
+#in .row b,.job b,.pc>.row b{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+.cap{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:36px;padding:6px var(--edge) 0;font-size:13px;font-weight:400;color:var(--dim)}.cap span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Which folder holds what is open. */
+.row.in,:is(#sub,#threads) .row[aria-current=true]{box-shadow:inset 4px 0 var(--z)}:is(#sub,#threads) .row[aria-current=true]{background:var(--up);color:var(--ink)}:is(#sub,#threads) .row[aria-current=true] small,:is(#sub,#threads) .row[aria-current=true] .st:not(.running){color:var(--dim)}
+.rule{border-top:1px solid var(--line);margin-top:10px}
+/* Who works under a session: a sign, what it is for and how long; under that what it does now. */
+.job{grid-template-columns:24px minmax(0,1fr) auto;gap:0;padding-block:7px;min-height:44px}.job>.st{justify-self:start}.job>.st::before{margin:0}.job>.st.asking{padding:0 4px}.job>time{font-size:13px;color:var(--dim);white-space:nowrap;padding-left:10px}
+.job>small,.job>.prs{grid-column:2/-1}.job>small{display:flex;gap:1ch;align-items:baseline}.job>small>span{overflow:hidden;text-overflow:ellipsis}.job>small>time{flex:none;margin-left:auto}.job .chat{width:12px;height:9px;border-width:1px;margin:0 0 3px}.job .chat::after{border-width:3px 3px 0 0}
+.job.past b{color:var(--dim);font-weight:400}.only{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:8px var(--edge) 14px;flex:none}.only p{flex:1 1 24ch;margin:0}
+.subs .row{padding-inline:0}.subs .rows{max-height:38vh;overflow-y:auto}.subs summary{min-height:44px;font-size:14px}.subs summary>b{font-weight:650}
+.row.job>.is{grid-column:2}.job>.whole{white-space:normal;overflow-wrap:anywhere}
+/* One piece of work: what it is, how far it is, its pull requests, and who works on it. */
+.pc{padding:4px 0}.pc+.pc{border-top:1px solid var(--line)}.pc>.row{padding-block:3px}@media(pointer:fine){.pc>.row{min-height:0}}@media(pointer:coarse){.pc>.row{min-height:44px}}
+.track{display:flex;gap:3px;padding:2px var(--edge) 3px}.track span{flex:1 1 auto;text-align:center;font-size:13px;border:1px solid var(--line);color:var(--dim);white-space:nowrap}
+.track .done{background:var(--up);color:var(--ink)}.track .at{background:var(--up);border-color:var(--ink);color:var(--ink);font-weight:700}.track .go{background-color:var(--z);color:var(--on)}.track .you{background-color:var(--hot);color:var(--on)}
+/* Stripes: only the coordinator said it. */
+.track .said{background-image:repeating-linear-gradient(135deg,var(--line) 0 2px,#0000 2px 7px)}.track .said:is(.go,.you){background-image:repeating-linear-gradient(135deg,#0002 0 2px,#0000 2px 7px)}
+.runs{display:flex;gap:1ch;padding:0 var(--edge) 3px;font-size:13px;color:var(--dim)}.runs .st{flex:none}.runs .st::before{margin:0}.runs>:not(:last-child){flex:none}.runs>:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.runs>.pr{white-space:normal}
+/* What is in a folder stands a step in under it. */
+.fo{min-height:44px;padding-block:6px;padding-left:calc(var(--edge) + var(--deep,0rem))}.d1{--deep:var(--in)}.d2{--deep:calc(2*var(--in))}.d3{--deep:calc(3*var(--in))}.fo b{font-weight:600}.fo>span{display:flex;gap:1ch;align-items:center}#list .fo[aria-current=true]{background:var(--bg);color:var(--ink);outline:1px solid var(--line);outline-offset:-1px}#list .fo[aria-current=true] .dim{color:var(--dim)}#list .fo[aria-current=true] .bad{color:var(--hott)}#list .fo:focus-visible{outline:2px solid var(--ink);outline-offset:-2px}
+/* A folder with a coordinator is heavier, and does not open like the others. */
+.fo.quiet b{font-weight:400;color:var(--dim)}#list .fo.quiet[aria-current=true] b{color:var(--ink)}
+/* A computer: its name with a line above it, and its folders a step in under it. */
+.row.fo.dev b{font-weight:700;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}.fo.dev small{white-space:normal}.fo.dev~.fo.dev{border-top:1.5px solid var(--line);margin-top:14px;padding-top:12px}#list .cap{padding-left:calc(var(--edge) + var(--deep,0rem))}#list .awaynote{margin-top:14px}
+.fo.lead{width:calc(100% - 24px - var(--deep,0rem));margin:6px 12px 6px calc(12px + var(--deep,0rem));padding:8px 10px;border:2px solid var(--ink);background:var(--bg);min-height:60px}.fo.lead b{font-weight:700}.fo.lead .chat{width:14px;height:10px;margin:0 1ch 3px 0}.fo.lead:hover,#list .fo.lead[aria-current=true]{background:var(--up)}
+/* Folded: letters for the folders, a name on its side for the rest. */
+#side.thin{width:60px}#sub.thin,#threads.thin{width:48px;background:var(--side)}#side.thin>.head{padding:0;justify-content:center}#side.thin h2,#side.thin .foot span:not(.st){display:none}#sub.thin>:not(.spine),#threads.thin>:not(.spine){display:none}
+#side.thin #list{display:flex;flex-direction:column;align-items:center;gap:10px;padding:10px 0;scrollbar-width:none}#side.thin .foot{flex-direction:column;align-items:center;padding:8px 0}#side.thin .foot .b{position:relative;flex:none;width:44px;padding:0;font-size:18px}
+.mk{position:relative;width:44px;height:44px;flex:none;display:grid;place-items:center;font-size:14px;font-weight:600;border:1px solid var(--line);background:var(--bg)}.mk:hover{background:var(--up)}.mk.gone{color:var(--dim)}.mk.dev{border-color:transparent;background:none;font-size:13px;font-weight:700}.mk.dev~.mk.dev::after{content:"";position:absolute;left:0;right:0;top:-6px;border-top:1.5px solid var(--line)}.mk.lead{border:2px solid var(--ink);font-weight:700}.mk[aria-current=true]{background:var(--ink);color:var(--bg)}.mk.in::before{content:"";position:absolute;left:-9px;top:-1px;bottom:-1px;width:4px;background:var(--z)}
+#side.thin .st{position:absolute;right:-7px;top:-6px;padding:0 4px;line-height:18px}#side.thin .st::before,.spine .st.asking::before{content:none}
+.spine{flex:1;width:100%;display:flex;flex-direction:column;align-items:center;gap:12px;padding:16px 0}.spine:hover{background:var(--up)}.spine.in{box-shadow:inset 4px 0 var(--z)}.spine b{writing-mode:vertical-rl;font-weight:600;max-height:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.st.mine{color:var(--hott)}.st.mine::before{content:"±"}
+.tabs{display:flex;flex:none;border-bottom:1px solid var(--line)}.tabs button{flex:1 1 auto;padding:0 6px;white-space:nowrap;min-height:44px;display:flex;align-items:center;justify-content:center;gap:1ch;font-weight:600;color:var(--dim)}.tabs [aria-current=true]{color:var(--ink);box-shadow:inset 0 -3px var(--z)}
+.th{display:grid;min-height:44px;align-content:center;grid-template-columns:1fr auto;gap:0 10px;align-items:baseline;width:100%;padding:10px 14px;border:1.5px solid var(--line);line-height:1.4}.th b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.th small{font-size:13px;color:var(--dim);grid-column:1/-1}.th:hover:not(:disabled){border-color:var(--ink)}.th:disabled{color:var(--dim);cursor:default}
+#head details{font-size:13px;flex:none}#head summary{min-height:44px;padding:0 var(--edge)}#head summary b{font-weight:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#head summary .dim{flex:none}@media(pointer:fine){#head summary{min-height:32px}}
+#head dl{display:grid;grid-template-columns:max-content 1fr;gap:2px 2ch;margin:0;padding:0 var(--edge) 10px calc(var(--edge) + 2ch)}#head dt{color:var(--dim)}#head dd{margin:0;overflow-wrap:anywhere}
+/* In a window it is one line, and the folder is in the line above. */
+@media(min-width:701px){#head dl{display:flex;flex-wrap:wrap;gap:2px 1ch}#head dd{margin-right:2ch}#head dl:not(.bare)>:nth-child(-n+2){display:none}}@media(max-width:700px){.now{display:grid;grid-template-columns:1ch minmax(0,1fr) auto;gap:0 1.2ch;padding-block:6px;text-align:left}.now::before,.now b,.now time:last-child{grid-row:1}.now b{overflow:hidden;text-overflow:ellipsis}.now span{grid-area:2/2}.now span:has(+:empty){grid-column:2/-1}.now .dur{grid-area:2/3;text-align:right}
+.run>button{grid-template-columns:22px max-content minmax(0,1fr) auto}}
+dialog .ops{margin:4px 0 12px var(--in);gap:6px}dialog .ops .b{flex:1 1 auto;justify-content:center;padding:0 3px;font-size:14px}
+dialog .seats{flex-direction:column}dialog .seats .b{justify-content:space-between;gap:10px;padding:0 12px}dialog [aria-pressed=true],.pg [aria-pressed=true]{background:var(--z);color:var(--on);border-color:var(--z)}
+details{border-bottom:1px solid var(--line)}.pg details{border:0;border-top:1.5px solid var(--line)}.pg details{margin-bottom:0}.pg details+.it{margin-top:0}.pg details>.in{margin:0 0 14px var(--in)}.pg .in>*{margin-bottom:14px}.pg .in>.dim{margin-bottom:10px}.pg .in>.both .b{flex:1 1 auto;justify-content:center}.pg .in>.who1{border-top:1px solid var(--line);padding-top:14px}.nm{align-items:center;margin:0 0 6px}.nm>b{flex:1}.nm>select{width:auto}.lv{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}details details{border:0;margin-left:var(--in)}
+.m{display:flex;align-items:center;justify-content:space-between;gap:10px;width:calc(100% - var(--in));min-height:48px;margin-left:var(--in);padding:0 10px 0 2ch;font-weight:600}.m:hover{background:var(--up)}dialog>.shut{margin-top:14px;width:100%;justify-content:center;position:sticky;bottom:0;background:var(--bg);box-shadow:0 14px var(--bg),0 -8px var(--bg)}.who .pick{flex:0 1 auto}.who .mdl{font-size:14px}.who select{width:auto;min-height:44px;padding-block:0;border:1.5px solid var(--line);font-size:14px}.who>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* How full the conversation is: a bar with a notch where it is compacted. */
+.who>span:empty{display:none}.fits{margin:0 var(--edge) 8px;flex:none}.fill{flex:1 1 165px;min-height:44px;border:1.5px solid var(--line);padding:4px 10px;display:flex;align-items:center;gap:1.2ch;white-space:nowrap;font-size:14px}.fill:hover,.fill[aria-expanded=true]{border-color:var(--ink)}.fill .mt{flex:1 1 40px}
+.mt{position:relative;display:flex;height:14px;background:var(--up)}.mt i{height:100%;transition:width .5s}.mt u{position:absolute;top:-4px;bottom:-4px;width:3px;margin-left:-1px;background:var(--ink)}
+.c0{background:var(--fix)}.c1{background:var(--z)}.c2{background:var(--out)}.near .c1{background:var(--hot)}.near .c2{background:var(--hoto)}
+.spin::before{display:inline-block;width:2ch;content:"⠋";animation:sp .9s steps(1) infinite}
+#fill{border:1.5px solid var(--ink);margin:0 var(--edge) 8px;padding:14px;max-width:var(--w);max-height:min(62vh,560px);overflow-y:auto;font-size:14px;flex:0 1 auto}
+#fill .top{display:flex;flex-wrap:wrap;gap:0 12px;align-items:baseline;justify-content:space-between;margin-bottom:14px}#fill .top b{font-size:22px;line-height:1.2}#fill .mt{height:30px}#fill p{margin-top:12px}
+#fill dl{display:grid;grid-template-columns:2ch 1fr auto;gap:2px 1ch;margin:14px 0 0}#fill dt,#fill dd{margin:0}#fill dd{text-align:right}#fill dl i{width:12px;height:12px;align-self:center}
+.spot{display:grid;gap:10px}.spot>:empty{display:none}.opt{display:grid;grid-template-columns:22px minmax(0,1fr);gap:0 11px;width:100%;min-height:56px;align-items:center;border:1.5px solid var(--line);padding:9px 12px}.opt:hover:not(:disabled){border-color:var(--ink)}.opt:disabled{cursor:not-allowed;color:var(--dim)}
+.opt i{width:20px;height:20px;border:1.5px solid;display:grid;place-items:center;font-style:normal;font-weight:700;line-height:1}.opt:disabled i{border-color:var(--line)}.opt small{grid-column:2;font-size:13px;color:var(--dim)}.opt[aria-pressed=true] small{color:inherit}.may{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:8px;margin-top:12px}.may .opt{align-content:start}.may .opt:not([aria-pressed=true]){background:var(--bg)}.may .opt b{overflow-wrap:anywhere}.may+p{margin-top:10px}.spot .step{border-color:var(--hot)}.spot .step .ops{margin-top:10px}
+.duo{display:grid;grid-template-columns:1fr 1fr;margin-top:16px}.duo button{border:1.5px solid var(--line);padding:8px 12px;min-height:56px;font-weight:700}.duo button+button{border-left:0}.duo small{display:block;font-weight:400;font-size:13px}.duo [aria-pressed=true]{background:var(--z);color:var(--on);border-color:var(--z)}.duo button:hover:not([aria-pressed=true]){background:var(--up)}
+#fill label{display:block;margin-top:14px}#fill label span{display:flex;justify-content:space-between;gap:12px}.kp{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}.kp input{flex:1 1 220px;min-height:44px;border:1.5px solid var(--line)}
+input[type=range]{appearance:none;height:44px;background:none;padding:0;cursor:pointer}input[type=range]::-webkit-slider-runnable-track{height:4px;background:var(--line)}input[type=range]::-moz-range-track{height:4px;background:var(--line)}input[type=range]::-webkit-slider-thumb{appearance:none;width:14px;height:28px;margin-top:-12px;background:var(--ink)}input[type=range]::-moz-range-thumb{width:14px;height:28px;background:var(--ink);border:0;border-radius:0}
+.warn{background:var(--hot);color:var(--on);margin:0 var(--edge) 8px;padding:10px 14px;font-size:14px;flex:none}.warn .b{border-color:var(--on)}.warn .b.main{background:var(--on);color:#fff}
+.cutoff{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.packed>div:first-child{display:flex;flex-wrap:wrap;align-items:center;gap:4px 1.5ch;font-size:13px;color:var(--dim);overflow-wrap:anywhere}.packed>div:first-child::after{content:"";flex:1;border-top:1px solid var(--line)}.packed b.is{color:var(--on);background:var(--z);padding:0 8px}
+.packed .a{margin-top:8px;padding-left:12px;border-left:3px solid var(--line);font-size:13px;color:var(--dim)}.packed .a :is(h3,h4){font-size:inherit}.packed .a.short{max-height:6.4em;line-height:1.6;overflow:hidden}.packed .more{min-height:36px;margin-top:6px;padding-left:15px;font-size:13px;color:var(--dim);text-decoration:underline;text-underline-offset:3px}.packed .more:hover{color:var(--ink)}@media(pointer:coarse){.packed .more{min-height:44px}}
+textarea,input,select{border:0;background:var(--bg);padding:10px 14px;outline:0;resize:none;font-size:16px;line-height:1.4;width:100%}
+.cmp textarea{height:44px;flex:1;outline:0}.cmp button{min-height:44px;padding:0 14px;font-weight:700;background:var(--up)}.cmp button:hover{background:var(--ink);color:var(--bg)}.cmp button:disabled{opacity:.45;cursor:not-allowed}
+/* Files with a message: before it is sent, and in the conversation. */
+.att,.fl{display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px}.att p{flex:1 0 100%}.cmp .att{flex:1 0 100%;padding:8px;max-height:35vh;overflow-y:auto}
+.chip{display:flex;align-items:center;gap:10px;max-width:100%;min-height:44px;font-size:13px;background:var(--side)}.chip>:first-child:not(img){padding-left:12px}.chip img{width:44px;height:44px;object-fit:cover;flex:none}
+.chip b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.chip .dim{white-space:nowrap;flex:none}.att[inert]{opacity:.6}
+.u>div{min-width:0}.fl{white-space:normal}.fl:not(:first-child){margin-top:8px}.fl a{color:inherit;max-width:100%}.fl a.chip{padding-right:12px;text-decoration:none}.fl .chip b{text-decoration:underline;text-underline-offset:3px}.fl a.chip:hover{background:var(--up)}.fl a>img{display:block;height:160px;max-width:100%;object-fit:contain;object-position:left}
+.pg{flex:1;overflow-y:auto;padding:20px var(--edge) 40px}.pg>*{max-width:var(--w);margin-bottom:14px}.pg>*+h1{margin-top:36px}.pg>div:empty{display:none}
+/* The same sign as on the list of models. */
+select{appearance:none;text-overflow:ellipsis;padding-right:36px;background:linear-gradient(to top right,#0000 50%,currentcolor 51%) right 19px center/5px 6px no-repeat,linear-gradient(to top left,#0000 50%,currentcolor 51%) right 14px center/5px 6px no-repeat,var(--bg)}select option{background:var(--bg);color:var(--ink)}
+.pg .mdl{width:100%;min-height:48px;justify-content:space-between;font-size:16px}
+.pg input,.pg select,.pg textarea{border:1.5px solid var(--line);min-height:48px}.pg textarea{min-height:120px;resize:vertical}.pg .long{min-height:45vh;font-size:14px}.notes .row{padding-inline:0}.changed{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;overflow-wrap:anywhere}.changed pre{max-height:30vh}pre.in{white-space:pre-wrap;overflow-wrap:anywhere;max-height:45vh;overflow-y:auto}.pg .who{margin-inline:0}
+.pg label{display:block}.wds{line-height:1.9}.wds button{line-height:1.3;margin:3px 0;text-decoration:underline;text-underline-offset:3px}.pg .lb{display:block;font-size:13px;color:var(--dim);margin-bottom:4px}
+.it{border-top:1.5px solid var(--line);padding:14px 0 0;display:flex;gap:10px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap}
+/* A step that is still to do: it gets the whole width, under what it belongs to. */
+.step{flex:1 0 100%;background:var(--side);border-left:3px solid var(--line);padding:12px 14px;font-size:14px}.it .step .ops,.it .ops.low{margin-top:10px}.it .step input{flex:1 1 220px;margin:0;width:auto}.step .b{min-height:48px;background:var(--bg)}.step .b.main{background:var(--ink)}.step .code{display:block;font-size:22px;letter-spacing:.08em;margin-top:6px}.it input,.add select,.add .sm{margin-top:8px}.it .ops{margin:0}.it:has(>div>input){align-items:flex-end}.it:has(>div>input)>.b{min-height:48px}.it.add{display:block}.add .ops{margin-top:12px}.it>div:first-child{flex:1 1 220px;overflow-wrap:anywhere}
+/* Measurements: a name, how large a share, and the number. */
+.tm{display:grid;grid-template-columns:16ch 11ch 8ch 1fr;gap:0 1ch;font-size:13px}@media(max-width:700px){.tm .more{grid-column:2/-1}}.tm.two{grid-template-columns:16ch 1fr}.tm>:first-child{color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tm.bad>*{color:var(--hott)}
+.diag .in>div>h2{margin-bottom:4px}.diag>div>h2{margin-bottom:4px}.diag summary{padding:8px 0}.diag summary .sm{flex:none}.diag .ops{margin-top:0}.one{border-top:1.5px solid var(--line);padding-top:14px}
+/* What a coordinator remembers: the words as they were written. */
+.kept{display:block;width:100%;min-height:44px;padding:10px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}.kept small{display:block;font-size:13px;color:var(--dim)}.kept .half{color:var(--hott)}.kept:hover b{text-decoration:underline}.state{margin-top:8px}.said{display:block;white-space:pre-wrap;overflow-wrap:anywhere}
+.repo{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}.repo>div:first-child{flex:1 1 200px;overflow-wrap:anywhere}.repo .ops{margin:0}.repo.top{align-items:flex-start}.repos{display:grid;gap:10px}.lost{margin:0 0 12px;padding:8px 12px;border-left:3px solid var(--hott);background:var(--side);font-size:14px;overflow-wrap:anywhere}.lost>div{margin-top:4px}.step>select{margin:8px 0 2px}.what{list-style:none;margin:4px 0 0;padding:0}.what li{display:flex;justify-content:space-between;gap:12px;padding:2px 0}.what li>:first-child{overflow-wrap:anywhere;min-width:0}.what li>:last-child{flex:none}.step.gh{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}.step.gh .ops{margin:0}.step.nosign{margin-top:12px}.step.gh .lost{margin:0;background:none}.pg .step.gh .tick>input{flex:none;width:22px;height:22px;min-height:0;margin:0;padding:0;accent-color:var(--ink)}
+.pg .pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:700px){.pg .pair{grid-template-columns:1fr}}.pair input{margin-top:8px}.pair label>input{margin-top:0}.pg .tick{display:flex;align-items:flex-start;gap:12px;flex:1;min-height:44px;padding:11px 0;cursor:pointer}.tick>span:nth-child(2){flex:1;min-width:0;overflow-wrap:anywhere}.tick>span:nth-child(3){flex:none;max-width:45%;text-align:right;color:var(--dim);font-size:13px}.pg .ticks li>.tick{flex:1;min-width:0}@media(max-width:700px){.pg .ticks .tick{flex-wrap:wrap;gap:2px 12px}.pg .ticks .tick>span:nth-child(3){flex:1 0 100%;max-width:none;padding-left:34px;text-align:left}}.what.ticks li{padding:0;border-top:1px solid var(--line)}.go{list-style:none;margin:0;padding:0}.go li{padding:3px 0}.go li:not(.spin)::before{display:inline-block;width:2ch;content:"·"}.go .done::before{content:"✓"!important}dialog.put p{overflow-wrap:anywhere}.cut{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* A page that a session made. The bar is always there, so it never passes for Workmate. */
+#pre{flex:1;display:flex;flex-direction:column;min-height:0;background:var(--bg)}#pre iframe{flex:1;width:100%;border:0;background:#fff}#pre .pg{padding-top:24px}
+#pre .bar{display:flex;align-items:center;gap:10px;min-height:57px;padding:6px var(--edge);flex:none;background:var(--z);color:var(--on)}#pre .bar .i{margin:0 0 0 -14px}#pre .bar .i:hover{background:#0002}#pre .bar .b{border-color:var(--on);flex:none}#pre .bar .b.main{background:var(--hot);color:var(--on)}
+#pre .bar h2{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#pre .bar small{display:block;font-size:13px;font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+body.full #side,body.full #sub,body.full #threads,body.full main{display:none!important}@media(max-width:1099px){body.pre main{display:none}}@media(min-width:1100px){body.pre:not(.full) #pre{border-left:1px solid var(--line)}}
+/* The desktop: a line in the head, and the live picture at the end of the conversation. */
+.uses{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;padding:6px var(--edge);background:var(--up);border-bottom:1px solid var(--line);font-size:13px}.uses>span{flex:1 1 170px;overflow-wrap:anywhere}
+.desk>b::before{content:"● ";color:var(--hot)}.desk.waits>b::before{content:none}.desk p{margin-top:4px}.desk img{display:block;width:100%;height:auto;aspect-ratio:auto 16/9;margin-top:10px;background:#000;border:1px solid var(--line)}
+/* In full it is the same picture, with only what belongs to it: the line above it, and an open question under it. */
+body.desk #upd,body.desk #side,body.desk #sub,body.desk #threads,body.desk main>:not(#head,#log),body.desk #head>:not(.uses),body.desk #log>:not(.desk,.ask){display:none!important}
+body.desk #log{scrollbar-gutter:auto;display:flex;flex-direction:column;padding:0;background:var(--bg)}body.desk #log>.desk{flex:1 0 50%;min-height:0;display:flex;flex-direction:column;margin:0;padding:0;border:0;max-width:none}body.desk #log>.desk>:not(img){margin:0;padding:8px var(--edge)}body.desk .desk .big{display:none}body.desk #log>.desk>img{flex:1 1 0;min-height:0;height:0;margin:0;border:0;object-fit:contain}body.desk #log>.ask{order:1;margin:0;flex:none}body.desk .desk p{margin:0}
+.ask [aria-pressed=true],.step .b[aria-pressed=true]{background:var(--z);color:var(--on)}
+.file{display:flex;flex-wrap:wrap;align-items:center;gap:10px;border:1.5px solid var(--line);padding:10px 12px}.file>div:first-child{flex:1 1 200px;overflow-wrap:anywhere}.file .ops{margin:0}
+@media(min-width:701px){.back{display:none}}
+@media(max-width:700px){#side,#sub,#threads{width:auto;flex:1;border:0}body:not(.open) main,body.open #side,body:not(.sub) #sub,body.sub #side,body.crew main,body:not(.crew) #threads,#side>.head,.head .fold{display:none}#threads>.head{padding:6px var(--edge);gap:10px}#side .foot{padding:10px var(--edge)}#side .foot .b{font-size:15px}.cap{min-height:44px}}
+
+/* only of this prototype */
+html,body{height:auto;min-height:100%}body{display:block;overflow:auto}.pg{overflow:visible;padding-bottom:110px}
+.rows{list-style:none;padding:0;display:grid;gap:10px;margin-top:10px}.rows li{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;justify-content:space-between;border-top:1px solid var(--line);padding-top:10px}
+.rows li>div:first-child{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}.rows li>div:last-child:not(:first-child){text-align:right}.rows+p{margin-top:16px!important}.rows+p+.ops,.rows+p+.step{margin-top:12px!important}details>.rows{margin-top:0}.rows{margin-bottom:14px}@media(max-width:700px){.rows li:has(.nr){display:block}.rows li:has(.nr)>div:last-child{text-align:left!important;margin-top:4px}}.nr{white-space:nowrap;font-variant-numeric:tabular-nums}
+#pb{position:fixed;right:16px;bottom:16px;z-index:9;background:var(--ink);color:var(--bg);min-height:44px;padding:0 14px;font-weight:600}
+#pp{position:fixed;right:16px;bottom:70px;z-index:9;width:min(340px,calc(100vw - 32px));max-height:70vh;overflow:auto;background:var(--bg);border:1.5px solid var(--line);padding:14px;font-size:13px}#pp[hidden]{display:none}#pp .ops{margin:6px 0 12px}#pp ul{padding-left:18px}
+</style></head><body><div class="pg" id="pg"></div>
+<button id="pb" data-prototype-button aria-expanded="false">Prototype</button><div id="pp" hidden></div>
+<script>
+const $=i=>document.getElementById(i),el=(t,a={},...k)=>{const e=document.createElement(t);for(const[n,v]of Object.entries(a||{}))n.startsWith('on')?e.addEventListener(n.slice(2),v):v===false||v==null||e.setAttribute(n,v===true?'':v);e.append(...k.flat().filter(x=>x!==''&&x!=null&&x!==false));return e};
+const LONG='a-model-of-my-own-with-a-really-long-name-that-goes-on-and-on-Q4_K_M.gguf';
+let state='good',open=false,sure=false,cleared=false,page='settings',days=30;
+const states={good:'Works',busy:'Test runs',bad:'Does not aim well',silent:'Model does not answer',empty:'No clicks yet',long:'Long name'};
+const variant=()=>location.hash==='#b'?'b':'a';
+const name=()=>state==='long'?LONG:'own-model-35b';
+const facts=()=>cleared||state==='empty'?[]:[[name(),'Text Editor',212,state==='bad'?71:3,9],[name(),'Drawing Board',64,state==='bad'?22:5,14],['Claude Opus','Text Editor',118,1,2]];
+const pct=(a,b)=>Math.round(100*a/b)+'%';
+function aim(){ // how well a model aims
+  const again=el('button',{class:'b',onclick:()=>{const was=state;state='busy';draw();setTimeout(()=>{if(state==='busy'){state=was==='silent'||was==='bad'||was==='busy'?'good':was;draw()}},2200)}},state==='silent'||state==='bad'?'Try again':'Test again');
+  const said={busy:el('div',{class:'spin sm'},'Aiming at 24 drawn buttons, about 20 seconds'),
+    bad:el('div',{class:'bad sm'},'Hits 9 of 24 drawn buttons. It can look at the screen, but it gets no clicks.'),
+    silent:el('div',{class:'bad sm'},'Its server did not answer, so the test did not run. Until then it gets no clicks.')}[state]||el('div',{class:'dim sm'},'Aims well: hits 24 of 24 drawn buttons, at most 5 pixels off.');
+  return el('ul',{class:'rows'},el('li',{},el('div',{},el('b',{},name()),said),state==='busy'?'':again));
+}
+function list(){
+  const f=facts();if(!f.length)return el('p',{class:'dim sm'},'No clicks in the last 30 days.');
+  return el('ul',{class:'rows'},f.map(([m,p,n,miss,look])=>el('li',{},el('div',{},el('b',{},p),el('div',{class:'dim sm'},m)),el('div',{class:'sm'},el('span',{class:'nr'+(miss/n>.1?' bad':'')},`${n} clicks, ${pct(miss,n)} changed nothing`),el('div',{class:'dim nr'},`looked closer ${look} times`)))));
+}
+const note=()=>el('p',{class:'dim sm'},'Only numbers, and the names of the model and the program. No pictures, no typed text. They stay on this computer and go after 30 days.');
+function clear(){if(!facts().length)return'';return sure?el('div',{class:'step'},el('b',{},'Clear all of it?'),el('div',{class:'ops'},el('button',{class:'b main',onclick:()=>{cleared=true;sure=false;draw()}},'Clear'),el('button',{class:'b',onclick:()=>{sure=false;draw()}},'Cancel'))):el('div',{class:'ops'},el('button',{class:'b',onclick:()=>{sure=true;draw()}},'Clear'))}
+function settings(){
+  const a=variant()==='a';
+  const desk=el('div',{class:'it'},el('div',{},el('b',{},'Use the desktop'),el('div',{class:'dim sm'},'On. A session directly on this computer can ask to see the screen and to click and type. Each task asks, for one program.'),el('div',{class:'dim sm'},'DeskDive is ready.')),
+    el('div',{class:'ops'},el('button',{class:'b','aria-pressed':'true'},'On')),
+    a?el('div',{class:'step'},el('b',{},'How well your own models aim'),aim(),el('details',{open:open,ontoggle:e=>{open=e.target.open}},el('summary',{},el('b',{},'Clicks in the last 30 days')),list(),note(),clear())):'');
+  return[el('h1',{},'This computer'),desk,a?'':el('div',{class:'it'},el('div',{},el('b',{},'Clicks on the desktop'),state==='bad'||state==='silent'?el('div',{class:'bad sm'},'One of your own models gets no clicks.'):state==='busy'?el('div',{class:'spin sm'},'A model is being tested'):el('div',{class:'dim sm'},'How well each model aims, and how often a click changes nothing.')),el('button',{class:'b',onclick:()=>{page='clicks';draw();scrollTo(0,0)}},'Open')),
+    el('div',{class:'it'},el('div',{},el('b',{},'GitHub'),el('div',{class:'dim sm'},'Signed in. Sessions show their pull requests.')))];
+}
+function clicks(){return[el('div',{},el('button',{class:'b',onclick:()=>{page='settings';draw()}},'‹ Settings')),el('h1',{},'Clicks on the desktop'),el('div',{class:'it'},el('div',{},el('b',{},'How well your own models aim'),aim())),el('div',{class:'it'},el('div',{},el('b',{},'The last 30 days'),list(),note(),clear()))]}
+function draw(){
+  if(variant()==='a')page='settings';
+  $('pg').replaceChildren(...(page==='clicks'?clicks():settings()).filter(x=>x!==''));
+  $('pp').replaceChildren(el('b',{},'Variant'),el('div',{class:'ops'},[['a','A. In the desktop card'],['b','B. A page of its own']].map(([k,t])=>el('button',{class:'b','aria-pressed':String(variant()===k),onclick:()=>{location.hash=k}},t))),
+    el('b',{},'State'),el('div',{class:'ops'},Object.entries(states).map(([k,t])=>el('button',{class:'b','aria-pressed':String(state===k),onclick:()=>{state=k;cleared=false;sure=false;draw()}},t))),
+    el('b',{},'Assumed'),el('ul',{},el('li',{},'The test runs by itself when you say that an own model reads images.'),el('li',{},'A model that aims badly may look, not click.'),el('li',{},'Only the window on the computer itself shows this.'),el('li',{},'All names and numbers are made up.')));
+}
+$('pb').onclick=()=>{const p=$('pp');p.hidden=!p.hidden;$('pb').setAttribute('aria-expanded',String(!p.hidden))};
+const q=new URLSearchParams(location.search);if(q.get('state'))state=q.get('state');if(q.get('open')){open=true}if(q.get('page'))page=q.get('page');
+addEventListener('hashchange',()=>{page='settings';draw()});draw();
+</script></body></html>
