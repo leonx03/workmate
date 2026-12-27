@@ -1191,6 +1191,7 @@ type Computer struct {
 	Name    string   `json:"name"`
 	OS      string   `json:"os"`
 	Online  bool     `json:"online"`
+	Seen    int64    `json:"seen,omitempty"` // when it was last there, in milliseconds; 0 while it is, or if that is not known
 	Folders []string `json:"folders"`
 
 	// Also while it is off, as it was last: which folders are linked, null if

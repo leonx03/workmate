@@ -30,6 +30,7 @@ type device struct {
 	Linked   []string  `json:"linked,omitzero"`   // its folders, also while it is off
 	Missing  []string  `json:"missing,omitempty"` // those that are not on its disk
 	Seat     wire.Seat `json:"seat,omitzero"`     // the account for new sessions on it
+	Seen     time.Time `json:"seen,omitzero"`     // when its connection ended; empty while it has one, or if that is not known
 	Waiting  bool      `json:"-"`
 }
 
@@ -195,6 +196,36 @@ func (d *devices) places(id string) (linked, missing []string) {
 		return x.Linked, x.Missing
 	}
 	return nil, nil
+}
+
+// seen is when a computer was last there. Nothing means that it is there now, so
+// after a hard stop of the server nobody knows it, instead of an older time.
+func (d *devices) seen(id string) time.Time {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if x := d.all[id]; x != nil {
+		return x.Seen
+	}
+	return time.Time{}
+}
+
+func (d *devices) setSeen(id string, at time.Time) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	x := d.all[id]
+	if x == nil {
+		return errNoDevice
+	}
+	old := x.Seen
+	if old.Equal(at) {
+		return nil
+	}
+	x.Seen = at
+	if err := d.saveLocked(); err != nil {
+		x.Seen = old
+		return err
+	}
+	return nil
 }
 
 // seat is the account that a person set for new sessions on a computer.
