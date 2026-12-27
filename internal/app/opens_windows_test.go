@@ -96,7 +96,11 @@ func TestAPathOnTheNetworkIsOnlyOpenedWhenAllowed(t *testing.T) {
 	a.call("s", "read_outside", in) // nobody answers, so that is a no
 	in, _ = json.Marshal(map[string]any{"reason": "x", "changes": []any{map[string]string{"what": wire.Link, "to": wire.Yes, "folder": `P:\shop`}}})
 	a.call("s", "propose_setup", in)
-	a.farRead(context.Background(), &far{Far: wire.Far{Path: `P:\shop\x.txt`}})
+	ended, end := context.WithCancel(context.Background())
+	end() // so that the question goes nowhere: there is no server
+	if _, err := a.farRead(ended, &far{Far: wire.Far{Path: `P:\shop\x.txt`}}); err == nil {
+		t.Error("it is read for another computer without an answer")
+	}
 	if list := opened(); len(list) > 0 {
 		t.Errorf("before an answer: opened %q", list)
 	}
