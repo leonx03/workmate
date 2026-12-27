@@ -133,6 +133,9 @@ func (s *Server) compact(w http.ResponseWriter, r *http.Request, c caller) {
 		fail(w, err)
 		return
 	}
+	if s.apartStops(w, c, sum) {
+		return
+	}
 	switch {
 	case s.linkOf(sum.Computer) == nil:
 		off(w)

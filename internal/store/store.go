@@ -266,7 +266,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	state := s.sum.State
 	switch ev.Kind {
 	case wire.Created:
-		s.sum.Title, s.sum.Computer, s.sum.Folder, s.sum.Place = ev.Text, ev.Computer, ev.Folder, ev.Place
+		s.sum.Title, s.sum.Computer, s.sum.Folder, s.sum.Place, s.sum.Apart = ev.Text, ev.Computer, ev.Folder, ev.Place, ev.Apart
 		s.sum.Role, s.sum.Parent = ev.Role, ev.From
 	case wire.User:
 		if s.said = append(s.said, ev.ID); len(s.said) > maxSaid {
@@ -830,7 +830,7 @@ func (s *Store) Create(row wire.Session, text, by string, files ...wire.File) (s
 	}
 	ses := fresh(filepath.Join(s.dir, id+".jsonl"), id)
 	evs, err := ses.add([]wire.Event{
-		{Kind: wire.Created, Text: row.Title, Computer: row.Computer, Folder: row.Folder, Place: row.Place, Role: row.Role, From: row.Parent},
+		{Kind: wire.Created, Text: row.Title, Computer: row.Computer, Folder: row.Folder, Place: row.Place, Apart: row.Apart, Role: row.Role, From: row.Parent},
 		{Kind: wire.User, ID: NewID(), Text: text, By: by, Account: row.Account, Model: row.Model, Effort: row.Effort, Auto: row.Auto, Own: row.Own, From: row.Parent, Files: files},
 	})
 	if err != nil {

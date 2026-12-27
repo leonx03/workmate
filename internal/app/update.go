@@ -755,7 +755,7 @@ func (a *App) wake(ctx context.Context, c wire.Command) error {
 		return errors.New("this account is not on this computer any more")
 	}
 	job.Account = list[i]
-	if err := errors.Join(a.workable(c.Folder), a.answers(job.Account)); err != nil {
+	if err := errors.Join(a.startable(c), a.answers(job.Account)); err != nil {
 		return err
 	}
 	woke := make(chan error, 1)

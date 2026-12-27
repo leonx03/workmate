@@ -302,6 +302,9 @@ func lets(list []wire.Folder, f *wire.Folder, w work) bool {
 // A folder that is a repository or in one does not need those.
 func (a *App) withRepos(ctx context.Context, c wire.Command) bool {
 	w := a.works.get(c.Session)
+	if c.Apart || w.Apart {
+		return false
+	}
 	if len(w.Copies) > 0 {
 		return true
 	}
@@ -421,7 +424,7 @@ func (a *App) fillRepos(ctx context.Context, b *box.Box, c wire.Command, top, br
 func (a *App) hiddenCopies(w work) []string {
 	out := []string{}
 	for _, x := range w.Copies {
-		for _, h := range a.hidden(a.Config().Folders, x.Clone, w.Account, w.Real) {
+		for _, h := range a.hidden(a.rules(w), x.Clone, w.Account, w.Real) {
 			if rel, err := filepath.Rel(x.Clone, h); err == nil {
 				out = append(out, filepath.Join(x.Dir, rel))
 			}
@@ -453,7 +456,7 @@ func (a *App) loose(w work, file string) bool {
 		}
 	}
 	// Another folder with rules of its own is not part of this one.
-	return !slices.ContainsFunc(a.Config().Folders, func(f wire.Folder) bool {
+	return !slices.ContainsFunc(a.rules(w), func(f wire.Folder) bool {
 		return f.Path != w.Folder && within(w.Folder, f.Path) && within(f.Path, real)
 	})
 }
@@ -461,7 +464,7 @@ func (a *App) loose(w work, file string) bool {
 // ownerLevel is what a session may do in the folder that a repository is
 // linked to. That can be a folder around the one of the session.
 func (a *App) ownerLevel(x repoCopy, w work) wire.Rule {
-	list := a.Config().Folders
+	list := a.rules(w)
 	f := rights.Find(list, filepath.Dir(x.Clone))
 	if f == nil || !lets(list, f, w) || !slices.Contains(f.Repos, x.Repo) {
 		return wire.Rule{Write: wire.No, Push: wire.No}

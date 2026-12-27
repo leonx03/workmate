@@ -172,7 +172,7 @@ type Job struct {
 	Local        bool              // the work stays on this computer: no push, no GitHub
 	Added        []File            // files that came with the message
 	Earlier      string            // the folder with those of earlier messages, if there are any
-	Hidden       []string          // files and folders inside this one that the agent may not read
+	Hidden       []string          // files and folders that the agent may not read; a name in it can be a pattern
 	Since        time.Time         // when the message came in, to measure from
 }
 

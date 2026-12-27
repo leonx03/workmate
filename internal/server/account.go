@@ -26,28 +26,37 @@ const auto = "auto:"
 // that a turn just used up is not chosen. If that leaves none, the error says
 // so and for how long; without an error there was none that may do it.
 //
+// With apart it is for a session without a linked folder. Then only the accounts count
+// that a person chose for that on the computer, and the linked folder around its own one,
+// if there is one, still has its say.
+//
 // Who chooses for a new message holds choosing until the store has it, because
 // only then the next choice counts it.
-func (s *Server) account(l *link, folder, where, id, model, atWork string) (a *wire.Account, chosen bool, err error) {
-	return s.accountFor(l, folder, where, id, model, atWork, false)
+func (s *Server) account(l *link, folder, where, id, model, atWork string, apart bool) (a *wire.Account, chosen bool, err error) {
+	return s.accountFor(l, folder, where, id, model, atWork, apart, false)
 }
 
 // accountFor is account. With self Workmate sends the message, and no person or agent.
 // Then an account of which nobody knows until when it is used up counts as such for as
 // long as that is so.
-func (s *Server) accountFor(l *link, folder, where, id, model, atWork string, self bool) (a *wire.Account, chosen bool, err error) {
+func (s *Server) accountFor(l *link, folder, where, id, model, atWork string, apart, self bool) (a *wire.Account, chosen bool, err error) {
 	if l == nil {
 		return nil, false, nil
 	}
 	now := s.now()
 	s.mu.Lock()
 	list := slices.Clone(l.hello.Accounts)
+	if apart {
+		list = slices.DeleteFunc(list, func(a wire.Account) bool {
+			return l.hello.Apart == nil || !slices.Contains(l.hello.Apart.Accounts, a.ID)
+		})
+	}
 	asks := map[string]bool{} // they need a yes of a person first
 	if f := rights.Around(l.hello.Rights, folder); f != nil {
 		list = slices.DeleteFunc(list, func(a wire.Account) bool {
 			level := rights.Level(f, a.ID, rights.Real(&a, model))
 			asks[a.ID] = level == wire.Asks
-			return level == wire.No
+			return level == wire.No || apart && !f.Direct
 		})
 	}
 	out := map[string]hit{}
@@ -170,11 +179,11 @@ func (s *Server) next(l *link, x wire.Session, self bool) (*wire.Account, error)
 			}
 		}
 		s.mu.Unlock()
-		if a, _, err := s.accountFor(l, x.Folder, x.Place, auto+kind, x.Model, x.Account, self); a != nil || err != nil {
+		if a, _, err := s.accountFor(l, x.Folder, x.Place, auto+kind, x.Model, x.Account, x.Apart, self); a != nil || err != nil {
 			return a, err
 		}
 	}
-	a, _, err := s.accountFor(l, x.Folder, x.Place, x.Account, x.Model, x.Account, self)
+	a, _, err := s.accountFor(l, x.Folder, x.Place, x.Account, x.Model, x.Account, x.Apart, self)
 	return a, err
 }
 

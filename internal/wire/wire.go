@@ -187,6 +187,7 @@ type Event struct {
 	After    int      `json:"after,omitempty"`
 	Context  *Context `json:"context,omitempty"`
 	Place    string   `json:"place,omitempty"`  // where the agent works: Sandbox or Direct
+	Apart    bool     `json:"apart,omitempty"`  // of a Created: the session has no linked folder
 	Here     bool     `json:"here,omitempty"`   // only a person at the computer itself may approve this
 	Kinds    []string `json:"kinds,omitempty"`  // of an Ask: what a person can approve with it for later, as in package kinds
 	Why      string   `json:"why,omitempty"`    // of an Ask: the reason that it asks, in one plain sentence
@@ -278,6 +279,7 @@ type Session struct {
 	Dir        string   `json:"dir,omitempty"`    // where that copy is: on the computer, or in the sandbox
 	Base       string   `json:"base,omitempty"`   // what the copy was made from, for a person
 	Place      string   `json:"place,omitempty"`  // empty is Direct, from before there was a choice
+	Apart      bool     `json:"apart,omitempty"`  // it has no linked folder, from the start; Folder is then one of its own
 	PRs        []PR     `json:"prs,omitempty"`
 	State      string   `json:"state"`
 	At         int64    `json:"at,omitempty"`      // it came to its state
@@ -747,7 +749,8 @@ type Command struct {
 	Only    []string `json:"only,omitempty"`  // of a stop: the messages that it is about, each as in a Got; empty is all that the session does
 	Files   []File   `json:"files,omitempty"` // with a message; the app fetches what is in them
 	Pause   *Pause   `json:"pause,omitempty"`
-	On      bool     `json:"on,omitempty"` // of a message: a turn that was cut off or stopped for an update goes on with it
+	On      bool     `json:"on,omitempty"`    // of a message: a turn that was cut off or stopped for an update goes on with it
+	Apart   bool     `json:"apart,omitempty"` // the session has no linked folder; Folder is then its own one, as Apart says
 }
 
 // Pausing is the kind of Command about an update of Workmate, for which the app
@@ -1063,9 +1066,19 @@ type Hello struct {
 	Keeps bool     `json:"keeps,omitempty"` // it takes answers while it is getting ready, and keeps open questions over an update
 	Open  []string `json:"open,omitempty"`  // of those, the questions before a turn
 
+	Apart *Apart `json:"apart,omitempty"` // sessions without a linked folder; nothing from an app that does not know them
+
 	Nobody bool `json:"nobody,omitempty"` // it knows an answer that nobody gave; an older app would tell its agent that the user refused
 
 	Offer *Offer `json:"offer,omitempty"`
+}
+
+// Apart says who may work directly on a computer without a linked folder. Only a
+// person in the window of that computer changes it: no Change or Cut does, and
+// nothing that a server sends.
+type Apart struct {
+	In       string   `json:"in"`       // the folder in which each of those sessions gets one of its own
+	Accounts []string `json:"accounts"` // their IDs; without any it is off
 }
 
 // Ping says every few seconds that the app is there. Another one than that has no
@@ -1323,13 +1336,18 @@ type Computer struct {
 	Linked  []string `json:"linked"`
 	Missing []string `json:"missing,omitempty"`
 
+	// The same for the folders of deleted sessions without a linked one that stay,
+	// because something is in them.
+	Left []string `json:"left,omitempty"`
+
 	Accounts []Account `json:"accounts"`
 	Rights   []Folder  `json:"rights"`
 	Far      bool      `json:"far"`
 	Looks    bool      `json:"looks,omitempty"` // it can tell which folders are on its disk
 	VPN      bool      `json:"vpn,omitempty"`   // it has one for its sandboxes
 	Memory   *Memory   `json:"memory,omitempty"`
-	Seat     Seat      `json:"seat"` // for new sessions, where no folder has its own
+	Seat     Seat      `json:"seat"`            // for new sessions, where no folder has its own
+	Apart    *Apart    `json:"apart,omitempty"` // nothing while it is off, or from an app that does not know it
 	Offer    *Offer    `json:"offer,omitempty"`
 }
 

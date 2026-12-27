@@ -175,7 +175,7 @@ func (g goes) in(x wire.AtLimit, now time.Time) wire.AtLimit {
 // of the same kind that may do this work now: its own one, and on Automatic also another
 // one with a plain yes there.
 func (s *Server) goesOn(l *link, x wire.Session, kind string) (g goes) {
-	if l == nil || kind == "" || kind == wire.Own || x.Own || !s.isLinked(l, x.Folder) {
+	if l == nil || kind == "" || kind == wire.Own || x.Own || !x.Apart && !s.isLinked(l, x.Folder) {
 		return g
 	}
 	now, work := s.now(), s.busyOn(l.id)
@@ -223,11 +223,17 @@ func (s *Server) levelOf(l *link, a *wire.Account, x wire.Session) string {
 	if !a.SignedIn || !has(a, x.Model) || x.Place == wire.Sandbox && !a.Sandbox {
 		return wire.No
 	}
+	if x.Apart && (l.hello.Apart == nil || !slices.Contains(l.hello.Apart.Accounts, a.ID)) { // a person chose who may
+		return wire.No
+	}
 	if l.hello.Rights == nil { // an older app does not say it, and refuses what may not
 		return wire.Asks
 	}
 	f := rights.Around(l.hello.Rights, x.Folder)
-	if f == nil {
+	switch {
+	case f == nil && x.Apart: // the choice for that computer counts, and only its app knows whether that asks
+		return wire.Asks
+	case f == nil || x.Apart && !f.Direct:
 		return wire.No
 	}
 	return rights.Level(f, a.ID, rights.Real(a, x.Model))

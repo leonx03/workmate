@@ -18,9 +18,9 @@ import (
 // kindsOf returns the kinds of what an agent wants to do, for a person to
 // approve once. Nothing means that it is asked each time.
 func (a *App) kindsOf(session string, act agent.Action) []string {
-	w := a.works.get(session)
+	w := a.judging(session)
 	act = a.unwritten(session, w, act)
-	list := a.Config().Folders
+	list := a.rules(w)
 	here := rights.Around(list, w.Folder)
 	if here == nil {
 		return nil
@@ -158,7 +158,7 @@ func (a *App) nearby(list []wire.Folder, w work, session, dir string) func(strin
 // files back, remembering, and issues and comments at GitHub. A right that is on
 // ask keeps asking, and what is never stays never.
 func (a *App) auto(w work) bool {
-	f := rights.Around(a.Config().Folders, w.Folder)
+	f := rights.Around(a.rules(w), w.Folder)
 	return f != nil && rights.GoesOn(f, w.Account)
 }
 
@@ -258,8 +258,8 @@ func (a *App) whyWaits(w work, out bool) string {
 // why says why something that an agent wants asks, or why a command is refused.
 // Nothing means that it goes on, or that there is no more to say of a refusal.
 func (a *App) why(session string, act agent.Action) string {
-	w := a.works.get(session)
-	f := rights.Around(a.Config().Folders, w.Folder)
+	w := a.judging(session)
+	f := rights.Around(a.rules(w), w.Folder)
 	if f == nil {
 		return ""
 	}
@@ -271,7 +271,7 @@ func (a *App) why(session string, act agent.Action) string {
 		if !boxed {
 			// Only one of its repositories is unlinked, and a command does not say for
 			// sure which one it is about.
-			if list := a.Config().Folders; stays(list, w) && !rights.Local(list, w.Folder) && kinds.GitHub(act.Command) {
+			if list := a.rules(w); stays(list, w) && !rights.Local(list, w.Folder) && kinds.GitHub(act.Command) {
 				return whyOneAway
 			}
 			if why := a.refused(w, act); why != "" {
@@ -291,7 +291,7 @@ func (a *App) why(session string, act agent.Action) string {
 	case wire.Write:
 		into := []*wire.Folder{}
 		for _, p := range about(a.kindsOf(session, act), kinds.Folder) {
-			into = append(into, rights.Find(a.Config().Folders, p))
+			into = append(into, rights.Find(a.rules(w), p))
 		}
 		if len(into) > 0 && !slices.Contains(into, nil) {
 			return a.whyInto(w, into...)
@@ -340,21 +340,21 @@ func (a *App) free(w work) bool { return w.Place != wire.Sandbox && a.hasAll(w) 
 // of a session in its folder. Then nothing asks but what holds says. It is also
 // so for a session in the sandbox.
 func (a *App) hasAll(w work) bool {
-	f := rights.Around(a.Config().Folders, w.Folder)
+	f := rights.Around(a.rules(w), w.Folder)
 	return w.guest() || f != nil && f.Direct && rights.Free(f, w.Account)
 }
 
 // everything reports whether a person once let all commands of the account go on,
 // so also those that delete.
 func (a *App) everything(w work) bool {
-	f := rights.Around(a.Config().Folders, w.Folder)
+	f := rights.Around(a.rules(w), w.Folder)
 	return f != nil && slices.Contains(f.Always[w.Account], kinds.Any)
 }
 
 // hasRights reports whether direct work is on in the folder of a session, and its
 // account has a yes for each right.
 func (a *App) hasRights(w work) bool {
-	f := rights.Around(a.Config().Folders, w.Folder)
+	f := rights.Around(a.rules(w), w.Folder)
 	if f == nil || !f.Direct {
 		return false
 	}
@@ -511,7 +511,7 @@ func landing(ctx context.Context, g kinds.Landing, usual string, look func(strin
 // linked folder there keeps its rules. Where it cannot be told whether it is closed,
 // it is not free. With below it is about all that is in it.
 func (a *App) freeRead(w work, real string, below bool) bool {
-	list := a.Config().Folders
+	list := a.rules(w)
 	if !a.free(w) || shuts(a.closed(), real) || below && len(a.closedIn(real)) > 0 || unsure(real, below) {
 		return false
 	}
@@ -639,7 +639,7 @@ func (a *App) allow(session, id, keep string) error {
 		return nil
 	}
 	w := a.works.get(session)
-	f := rights.Around(a.Config().Folders, w.Folder)
+	f := rights.Around(a.rules(w), w.Folder)
 	if len(list) == 0 || f == nil {
 		return errNoKind
 	}
@@ -654,6 +654,9 @@ func (a *App) allow(session, id, keep string) error {
 		})
 		return nil
 	case wire.Always:
+		if w.Apart {
+			return errNoAlways
+		}
 		changes := []wire.Change{}
 		for _, k := range list {
 			c := wire.Change{Folder: f.Path, Account: w.Account, What: wire.Always, Allow: k, To: wire.Yes}

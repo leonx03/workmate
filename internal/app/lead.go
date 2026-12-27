@@ -295,7 +295,8 @@ func (a *App) foldersFor(session, path string) (string, bool) {
 	if err != nil {
 		return "this folder cannot be read", false
 	}
-	linked, w := a.Config().Folders, a.works.get(session)
+	w := a.works.get(session)
+	linked := a.rules(w)
 	out := []string{}
 	for _, e := range list {
 		in := filepath.Join(path, e.Name)
@@ -362,7 +363,11 @@ func mayMerge(list []wire.Folder, w work, folder, repo, least string) bool {
 // it does not have to ask; if it does, why, and land is what a person can approve for
 // good.
 func (a *App) mergesIn(session, folder, over, repo string) (free bool, land []string, why string, err error) {
-	list, w := a.Config().Folders, a.works.get(session)
+	w := a.works.get(session)
+	if w.Apart || over != "" && a.works.get(over).Apart {
+		return false, nil, "", errors.New("a session without a linked folder does not merge a pull request, and nobody does it for one")
+	}
+	list := a.rules(w)
 	if !mayMerge(list, w, folder, repo, wire.Asks) {
 		return false, nil, "", errors.New("this account may not push in that folder, so it may not merge there either")
 	}

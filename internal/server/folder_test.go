@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/rights"
+	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -49,6 +50,10 @@ func TestTheFolderSaysWhoMayWorkAndWhere(t *testing.T) {
 func TestANewSessionNeverGetsAnotherPlace(t *testing.T) {
 	const box, direct = wire.Sandbox, wire.Direct
 	const onlyBox, noBox = "this folder only allows work in the sandbox", "this folder does not allow the sandbox"
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	who := map[string]wire.Rule{"a": rights.Default}
 	both, boxed, open := wire.Folder{Sandbox: true, Direct: true}, wire.Folder{Sandbox: true}, wire.Folder{Direct: true}
 	for _, x := range []struct {
@@ -66,7 +71,7 @@ func TestANewSessionNeverGetsAnotherPlace(t *testing.T) {
 			x.folder.Path, x.folder.Who = "/w", who
 			l.hello.Rights = []wire.Folder{*x.folder}
 		}
-		got, err := new(Server).place(l, "/w", x.named)
+		got, err := (&Server{store: st}).place(l, "/w", x.named)
 		why := ""
 		if err != nil {
 			why = err.Error()

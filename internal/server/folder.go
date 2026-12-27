@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -153,7 +154,7 @@ func (s *Server) narrow(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	if q.What == wire.Link {
 		for _, sum := range s.store.List() {
-			if sum.Computer == q.Computer && (sum.State == wire.Running || sum.State == wire.Asking) && rights.Around(folders, sum.Folder) != nil && rights.Around(next, sum.Folder) == nil {
+			if !sum.Apart && sum.Computer == q.Computer && (sum.State == wire.Running || sum.State == wire.Asking) && rights.Around(folders, sum.Folder) != nil && rights.Around(next, sum.Folder) == nil {
 				http.Error(w, "a session is still at work in this folder; stop it first: "+sum.Title, http.StatusConflict)
 				return
 			}
@@ -234,6 +235,20 @@ func (s *Server) missing(w http.ResponseWriter, r *http.Request, c caller) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// leftOver takes news about the folders of deleted sessions that stay.
+func (s *Server) leftOver(w http.ResponseWriter, r *http.Request, c caller) {
+	list := []string{}
+	if !read(w, r, 1<<20, &list) {
+		return
+	}
+	if err := s.devices.leftOver(c.id, list); err != nil {
+		fail(w, err)
+		return
+	}
+	s.pushState()
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // isLinked reports whether a computer still has a folder linked. An app from
 // before the rules decides for itself.
 func (s *Server) isLinked(l *link, folder string) bool {
@@ -251,6 +266,9 @@ var (
 // directly on the computer. What the folder does not have is refused, and the
 // other place never comes instead of it.
 func (s *Server) place(l *link, folder, want string) (string, error) {
+	if s.ofApart(l, folder) {
+		return "", errors.New("this folder belongs to a session without a linked folder")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f := rights.Around(l.hello.Rights, folder)
@@ -275,4 +293,97 @@ func (s *Server) place(l *link, folder, want string) (string, error) {
 		return "", errOnlySandbox
 	}
 	return "", errors.New("this folder does not allow work there")
+}
+
+// ---- Sessions without a linked folder ----
+//
+// Only a person starts one, on a computer where a person switched that on in its window.
+// The app there decides: it looks at each message itself, and takes nothing that this
+// server says for a yes.
+
+// apartOn gives the folder in which those sessions of a computer have theirs. If this
+// caller may not start one there, or go on with one, it says why. An agent could be
+// using a browser on a computer with agents.
+func (s *Server) apartOn(c caller, computer string) (in string, err error) {
+	if !c.mayApprove && !c.isComputer {
+		return "", refusal{http.StatusForbidden, "on a computer that runs agents, a session without a folder only goes from the Workmate window"}
+	}
+	on, l := s.called(computer), s.linkOf(computer)
+	no := func(why string) (string, error) { return "", refusal{http.StatusConflict, why} }
+	switch {
+	case l == nil:
+		return no(on + " is not reachable")
+	case l.hello.Apart == nil:
+		return no("Update Workmate on " + on + " first.")
+	case len(l.hello.Apart.Accounts) == 0:
+		return no("This is not switched on yet. Without a folder, a session can reach everything on " + on + ". So it has to be switched on once, on " + on + " itself: in Workmate there, under Settings.")
+	case l.hello.Apart.In == "":
+		return no(on + " does not say where its home folder is, so a session without a folder has no place there")
+	}
+	return l.hello.Apart.In, nil
+}
+
+// apartStops answers a request about a session without a linked folder that cannot go
+// on now, for whatever gives its agent work.
+func (s *Server) apartStops(w http.ResponseWriter, c caller, sum wire.Session) bool {
+	if !sum.Apart {
+		return false
+	}
+	_, err := s.apartOn(c, sum.Computer)
+	if err != nil {
+		refuse(w, err)
+	}
+	return err != nil
+}
+
+// apartFor says why an account that a person named may not do that. Automatic only
+// chooses among those that may.
+func (s *Server) apartFor(l *link, account string) error {
+	if strings.HasPrefix(account, auto) || l.hello.Apart != nil && slices.Contains(l.hello.Apart.Accounts, account) {
+		return nil
+	}
+	on := s.called(l.id)
+	return refusal{http.StatusConflict, "This account may not work without a folder on " + on + ". A person chooses that on " + on + " itself: in Workmate there, under Settings."}
+}
+
+// noneApart is what a person hears if no account is left for such a session.
+func (s *Server) noneApart(l *link) error {
+	return refusal{http.StatusConflict, "no account that may work without a folder on " + s.called(l.id) + " can use this model there"}
+}
+
+// called is the name of a computer for a person. One that is the only one has none.
+func (s *Server) called(computer string) string {
+	name, n := "", 0
+	for _, d := range s.devices.list() {
+		if d.Computer && !d.Waiting {
+			if n++; d.ID == computer {
+				name = d.Name
+			}
+		}
+	}
+	if n < 2 || name == "" {
+		return "this computer"
+	}
+	return name
+}
+
+// ownOf is the folder of one such session, as the app there makes it itself.
+func ownOf(in, id string) string {
+	sep := "/"
+	if strings.Contains(in, `\`) {
+		sep = `\`
+	}
+	return strings.TrimRight(in, sep) + sep + id[:8]
+}
+
+// ofApart reports whether a folder is that of a session without a linked one, or in it.
+// Nothing else goes there, also not with a linked folder around it. A person can link it
+// by itself.
+func (s *Server) ofApart(l *link, folder string) bool {
+	s.mu.Lock()
+	f := rights.Around(l.hello.Rights, folder)
+	s.mu.Unlock()
+	return slices.ContainsFunc(s.store.List(), func(x wire.Session) bool {
+		return x.Apart && x.Computer == l.id && rights.Within(x.Folder, folder) && (f == nil || !rights.Within(x.Folder, f.Path))
+	})
 }

@@ -143,7 +143,7 @@ func (a *App) untold(w work, real string) bool {
 // mayRead says whether a session may read a real path without a question: in
 // the folder where it started and what is below that, and where a person let it.
 func (a *App) mayRead(w work, real string) bool {
-	list := a.Config().Folders
+	list := a.rules(w)
 	rules := rulerOf(list)
 	if shuts(a.closed(), real) || rules.never(real, w.Account, w.Real) {
 		return false
@@ -168,7 +168,7 @@ func (a *App) readsHome(w work, real string) bool {
 	if err != nil || w.Place != wire.Sandbox || !within(folder, real) || !a.hasAll(w) {
 		return false
 	}
-	rules := rulerOf(a.Config().Folders).around(real)
+	rules := rulerOf(a.rules(w)).around(real)
 	return len(rules) > 0 && !slices.ContainsFunc(rules, func(f *wire.Folder) bool { return rights.Level(f, w.Account, w.Real) != wire.Yes })
 }
 
@@ -190,7 +190,7 @@ func (a *App) readOutside(session string, w work, input json.RawMessage) (string
 	if shuts(a.closed(), real) {
 		return "this holds sign-ins or keys, and stays closed", false
 	}
-	if never(a.Config().Folders, real, w.Account, w.Real) {
+	if never(a.rules(w), real, w.Account, w.Real) {
 		return "the user decided that this model may never read here", false
 	}
 	folder, err := filepath.EvalSymlinks(w.Folder)
@@ -221,7 +221,7 @@ func (a *App) readOutside(session string, w work, input json.RawMessage) (string
 		switch free = a.freeRead(w.outside(), real, false); {
 		case (free || !held) && !still():
 			return changed, false
-		case never(a.Config().Folders, real, w.Account, w.Real):
+		case never(a.rules(w), real, w.Account, w.Real):
 			return "the user decided that this model may never read here", false
 		case free:
 			if err := a.wentOn(session, "read", "read: "+real, ""); err != nil {
@@ -239,7 +239,7 @@ func (a *App) readOutside(session string, w work, input json.RawMessage) (string
 		}
 		if !still() {
 			now, err := a.opened(w, q.Path)
-			if !again || err != nil || shuts(a.closed(), now) || never(a.Config().Folders, now, w.Account, w.Real) {
+			if !again || err != nil || shuts(a.closed(), now) || never(a.rules(w), now, w.Account, w.Real) {
 				return changed, false
 			}
 			real = now // it leads to another place than the one of the question
