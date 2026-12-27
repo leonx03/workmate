@@ -1402,6 +1402,12 @@ const states = {
     const runs = await p.locator('#log .run').allInnerTexts();
     if (runs.length !== 3) throw new Error('the steps before and after a report fold together: ' + runs.join(' / '));
   }},
+  // So is a message about failed checks. What the coordinator does with it shows.
+  'coordinator-faults': {at: 's/s0', both: true, data: d => { crew()(d); d.state.sessions.find(s => s.id === 's0').state = 'running' }, talk: [...crewTalk,
+    ['user', {from: 's1', by: 'Workmate', faults: [{repo: 'example/webshop', number: 12, commit: 'a1b2c3d4e5'}], text: 'This comes from Workmate, not from the user. The user does not see this message. Checks failed, or there are conflicts, in work that you gave out:\ns1 "Make the order button work": finished\n  pull request example/webshop#12: review, checks failed: "test"\n\nThis is new: example/webshop#12 at commit a1b2c3d4e5. Start a repair, or tell the user why not.'}],
+    ['text', {text: 'The checks of example/webshop#12 failed. I let the same session repair that.'}], ...tool('f1', 'mcp__workmate__message_session', 's1')], act: async p => {
+    await p.getByText('I let the same session').waitFor(); await showsReports(p, false); if (await p.getByText('This is new').isVisible()) throw new Error('the message about failed checks shows');
+  }},
   'manager-reports': {at: 's/s1', data: led(), talk: told, act: async p => { await p.getByText('Both are done').waitFor(); await showsReports(p, true);
     await p.locator('#log .ln', {hasText: 'Report'}).first().locator('button').first().click(); await p.getByText('This comes from Workmate').first().waitFor() }},
   'coordinator-reports-list-later': {at: 's/s0', data: crew(), talk: told, act: async p => {
