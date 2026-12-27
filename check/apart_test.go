@@ -98,7 +98,7 @@ func TestApart(t *testing.T) {
 	if _, err := os.Stat(works); err == nil {
 		t.Error("there is a folder already, and nothing started")
 	}
-	if code, why := r.phone("POST", "/api/notes", wire.NoteChange{Note: wire.Note{Kind: wire.Skill, Name: "greet", About: "to greet", Text: "say hello first"}}, nil); code != 200 {
+	if code, why := r.phone("POST", "/api/notes", wire.NoteChange{Note: wire.Note{Kind: wire.Skill, Name: "greet", About: "to greet", Text: "say hello first", Files: []wire.NoteFile{{Path: "how.txt", Text: "wave as well\n"}}}}, nil); code != 200 {
 		t.Fatal(code, why)
 	}
 
@@ -125,10 +125,10 @@ func TestApart(t *testing.T) {
 		t.Fatalf("it works in %q: %v %v", folder, in, err)
 	}
 
-	// It asks before it writes, in its own folder and beside it.
+	// It writes in its own folder as in a linked one, and asks before it does so beside it.
 	mine, beside := filepath.Join(folder, "made.txt"), filepath.Join(home, "beside.txt")
-	if out, asked := s.try("write: "+mine, true); !asked {
-		t.Errorf("it writes without a question: %q", out)
+	if out, asked := s.try("write: "+mine, false); asked {
+		t.Errorf("it asks for its own folder: %q", out)
 	}
 	if b, err := os.ReadFile(mine); !strings.Contains(string(b), "written by the fake model") {
 		t.Errorf("the file in its own folder: %q %v", b, err)
@@ -157,7 +157,7 @@ func TestApart(t *testing.T) {
 	}
 	s.try("run: seq 100000 106000", true)
 	for what, x := range map[string][2]string{
-		"its skill":       {find("its skill", "app", func(p string) bool { return strings.HasSuffix(p, "/greet/SKILL.md") }), "say hello first"},
+		"its skill":       {find("its skill", "app", func(p string) bool { return strings.HasSuffix(p, "/greet/how.txt") }), "wave as well"},
 		"its long answer": {find("its long answer", "accounts", func(p string) bool { return strings.Contains(p, "/tool-results/") }), "100010"},
 	} {
 		if out, asked := s.try("read: "+x[0], false); asked || !strings.Contains(out, x[1]) {
