@@ -661,11 +661,11 @@ A session is in one group, by who or what has to do something now, and that give
 | --- | --- |
 | **Waiting for human** | The agent asks something, stopped with an error, or gives no sign of life. Or a pull request needs you: changes requested, failed checks, a review, or merging |
 | **Waiting for CI** | The checks of a pull request are running, or it goes in by itself once they are green, and nothing else needs you. So is the coordinator or manager that asked for that |
-| **Waiting for agent** | You sent a message, and no agent works on it yet or any more, because the computer is not reachable |
+| **Waiting for agent** | You sent a message, and no agent works on it yet or any more, because the computer is not reachable. Or it waits for a [usage limit](#a-usage-limit) and goes on by itself soon |
 | **In progress** | The agent is at work |
 | **Inactive** | The agent is finished, and no pull request is open |
 
-A session that reached the usage limit of its account waits, and [goes on by itself](#a-usage-limit) with another account or when that limit starts again. It only needs a person if that takes more than six hours, or if it may not go on by itself.
+A session that reached the usage limit of its account waits, and [goes on by itself](#a-usage-limit) with another account or when that limit starts again. It only needs a person if that takes more than six hours, or if it may not go on by itself; then it stands under Waiting for human. So does one that leads and for which [reports wait](#a-usage-limit) that long.
 
 ### Who needs a person
 
@@ -803,6 +803,8 @@ For an own model, Claude Code gives all its tools from the start. Otherwise it l
 - **A wait of more than six hours** still ends by itself, but [needs a person](#who-needs-a-person) too, so that work does not stand still for days unseen.
 - **What the agent hears:** that this comes from Workmate, that its account reached a limit, to go on where it was, and not to do again what has a result. If nothing had happened yet, the message comes along whole. Another account also gets what was said and which tools were used, but not what those gave, so it has to look at the files first.
 - **What a person can do:** let it go on now, also on that account, because you can have bought more. Choose another account of the same kind that may work there and has room, also one that asks first; the session stays with that one. Stop the wait, also while the computer is off. Or just write: that message goes first, and the agent still knows what was cut off. If no account has room for it, the message is refused and the wait stays. Putting the session away ends the wait; taken back, it has the button **Go on**.
+- **What the page shows.** The row says "limit until 14:20", or "limit reached" if it does not go on by itself. The bar above the message says that it waits for its limit and when it goes on. In the conversation a card takes the place of the raw error: which account reached which limit, what happens next or why nothing does, and the buttons. A button for another account is only there if the page knows that it may work there and has room; the server looks again. A press works once. If it is refused, the reason stands in the card. While the computer is off, only **Stop waiting** is there. News of the same wait changes the card in its place. Afterwards one line stays, with the account that it went on with; what the agent heard is folded under it. Times are those of who reads them, with the day if that is not today, and with the date if it is almost a week or more.
+- **Reports that wait** for one that leads have words of their own, because it did not stop itself: the row says "reports wait", and a line above the bar says for which account and until when. There is nothing to let go on, so there are no buttons. A message with another account or model gets them sooner.
 - **What Workmate sends by itself** looks at the account too. A turn that would go on after an update or a restart of the app waits in the same way, and the agent still hears all that it had to hear then. The update does not wait for that. A message of a person goes to the account that they chose, also if that is used up.
 - **What is no usage limit:** too many requests at once, a full conversation or a full disk. Sessions that stopped on a limit before the server had this stay as they are.
 
