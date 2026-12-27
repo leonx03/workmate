@@ -595,6 +595,8 @@ Each session shows its pull requests on GitHub, in the list and above the conver
 - The app asks GitHub after each turn and every minute while a pull request is open.
 - It uses the sign-in that is on the computer already: that of `gh`, or the one git pushes with. There is nothing to add, and the sign-in does not go to the server. `gh` refreshes it from time to time. So when GitHub refuses it, the app looks once for a newer one and asks again with that. Once [Connectors](#connectors) exist, that sign-in takes over.
 - If a repository has no rule that asks for reviews, GitHub draws no conclusion. Workmate then takes the last word of each reviewer who may write.
+- For an open pull request the app also keeps its last commit, the names of its checks with how each one is, and whether it can be merged. Of a check that ran twice for the same event only the newest counts. At most 30 names go to the server, those that failed first, and a number for the rest. A name comes from the repository, so it is cut at 80 characters and loses what cannot be printed. The page does not show these yet.
+- It can be merged if it is no draft, GitHub says that it can be merged, all checks passed, no review is still required and nobody asked for changes. While GitHub works out whether there are conflicts, what was known stays, as long as the commit, the state and the checks are the same.
 
 ### Folders and groups in the list
 

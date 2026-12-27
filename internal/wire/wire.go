@@ -1,7 +1,11 @@
 // Package wire holds what the app, the server and the page say to each other.
 package wire
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"reflect"
+	"slices"
+)
 
 // Kinds of Event. A session is the list of its events and nothing else.
 const (
@@ -238,6 +242,25 @@ type PR struct {
 	Title  string `json:"title"`
 	State  string `json:"state"`
 	Checks string `json:"checks,omitempty"` // of the last commit, while the pull request is open
+
+	// These too are only there while it is open, and not from an older app.
+	Commit string  `json:"commit,omitempty"` // the last one
+	Merge  string  `json:"merge,omitempty"`  // MergeReady, MergeConflicts, or empty for anything else
+	Runs   []Check `json:"runs,omitempty"`   // each check of that commit, what needs attention first
+	More   int     `json:"more,omitempty"`   // checks that did not fit
+}
+
+// Same reports whether two are equal in all.
+func (p PR) Same(q PR) bool {
+	a, b := p.Runs, q.Runs
+	p.Runs, q.Runs = nil, nil
+	return slices.Equal(a, b) && reflect.DeepEqual(p, q)
+}
+
+// Check is one of the checks (CI) of a PR.
+type Check struct {
+	Name  string `json:"name"` // comes from the repository
+	State string `json:"state"`
 }
 
 // States of a PR.
@@ -250,11 +273,19 @@ const (
 	Closed   = "closed" // without merging
 )
 
-// How the checks (CI) of a PR are doing.
+// Whether a PR can be merged.
+const (
+	MergeReady     = "ready" // nothing is in the way
+	MergeConflicts = "conflicts"
+)
+
+// How the checks (CI) of a PR are doing: all together, or one Check.
 const (
 	ChecksRunning = "running"
 	ChecksPassed  = "passed"
 	ChecksFailed  = "failed"
+	ChecksWaiting = "waiting" // only of one Check: it did not begin
+	ChecksSkipped = "skipped" // the same: it had nothing to say
 )
 
 // Context is how full a conversation is, in tokens as the agent counts them.
