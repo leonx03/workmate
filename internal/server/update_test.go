@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/leonx03/workmate/internal/wire"
@@ -539,6 +542,123 @@ func TestWaitingOnFromThePageAnswersTheScriptToo(t *testing.T) {
 	if x := n.srv.UpdateState(true); x.Code != UpdateChoose {
 		t.Errorf("the script waits on without a person: %+v", x)
 	}
+}
+
+// clocked is an update that waits for a person, in a test with a clock of its own. Such
+// a clock does not run while something is on a network, so there is none here.
+type clocked struct {
+	open
+	app *link
+	is  *shownUpdate // what the page shows
+}
+
+func newClocked(t *testing.T) *clocked {
+	srv, err := New(Options{Dir: t.TempDir(), HostOK: func(string) bool { return true },
+		Identify: func(*http.Request) (wire.Peer, error) { return wire.Peer{ID: "phone", Name: "phone", Addr: "far"}, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &clocked{open: (&net{t, srv, ""}).open(), app: &link{id: "pc", out: make(chan wire.Command, 64), stop: make(chan struct{})}}
+	srv.computers["pc"] = c.app
+	c.press("wait") // so that the server knows the phone
+	if err := srv.Approve(srv.Devices()[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	c.sets(update{ID: "u", Computer: "pc", Phase: wire.UpdateGathering, Since: time.Now().UnixMilli(), Looks: true,
+		Steps: []wire.Step{{ID: "a", Kind: wire.StepHelper, Text: "tests", Since: 5, Person: true}}})
+	go srv.watchUpdate("u")
+	return c
+}
+
+func (c *clocked) press(do string) int {
+	r := httptest.NewRequest("POST", "/api/update", strings.NewReader(`{"id":"u","do":"`+do+`","step":"a"}`))
+	r.Header.Set("X-Workmate", "1")
+	w := httptest.NewRecorder()
+	c.srv.ServeHTTP(w, r)
+	return w.Code
+}
+
+// after lets time go by, and looks whether the page shows this phase then, and whether
+// it asks a person.
+func (c *clocked) after(d time.Duration, phase string, asks bool) {
+	c.t.Helper()
+	time.Sleep(d)
+	synctest.Wait()
+	if list := c.updates(); len(list) > 0 {
+		c.is = list[len(list)-1]
+	}
+	if c.is == nil || c.is.Phase != phase || c.is.Choose != asks {
+		c.t.Fatalf("after %s: %+v", d, c.is)
+	}
+}
+
+// off looks whether the update was called off for this reason, and all goes on.
+func (c *clocked) off(why string) {
+	c.t.Helper()
+	if c.is.Why != why {
+		c.t.Errorf("%+v", c.is)
+	}
+	var last wire.Command
+	for len(c.app.out) > 0 {
+		last = <-c.app.out
+	}
+	if last.Pause == nil || last.Pause.Do != wire.PauseLift {
+		c.t.Errorf("the app does not let all go on: %+v", last)
+	}
+	time.Sleep(time.Minute) // nobody watches it any more
+}
+
+// Once a person has to choose, the script has ended. Who then waits on from a page is
+// asked again, and has the usual time to choose from then on.
+func TestWaitingOnWithoutAScript(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newClocked(t)
+		c.after(20*time.Minute, wire.UpdateGathering, true)
+		for range 3 {
+			if code := c.press("wait"); code != 204 {
+				t.Fatal(code)
+			}
+			c.after(time.Second, wire.UpdateGathering, false)
+			for range 5 { // once more puts nothing off
+				c.after(5*time.Minute, wire.UpdateGathering, false)
+				if code := c.press("wait"); code != 409 {
+					t.Error(code)
+				}
+			}
+			c.after(4*time.Minute, wire.UpdateGathering, false)
+			c.after(time.Minute+10*time.Second, wire.UpdateGathering, true)
+			c.after(28*time.Minute, wire.UpdateGathering, true) // and still can choose
+		}
+		c.after(3*time.Minute, wire.UpdateOff, false)
+		c.off("nobody waited for it any more")
+	})
+}
+
+// Without a wish to wait on, 30 minutes without the script are enough.
+func TestAScriptThatIsGone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newClocked(t)
+		c.after(10*time.Minute, wire.UpdateGathering, true)
+		c.srv.UpdateState(false) // the last time that it asks
+		c.after(29*time.Minute, wire.UpdateGathering, true)
+		c.after(2*time.Minute, wire.UpdateOff, false)
+		c.off("nobody waited for it any more")
+	})
+}
+
+// A wish to wait on does not make it last longer once all is ready.
+func TestReadyAfterWaitingOn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newClocked(t)
+		c.after(20*time.Minute, wire.UpdateGathering, true)
+		if code := c.press("wait"); code != 204 {
+			t.Fatal(code)
+		}
+		c.srv.updates.change("u", func(x *update) { x.Phase, x.Steps = wire.UpdateReady, []wire.Step{} })
+		c.after(9*time.Minute, wire.UpdateReady, false)
+		c.after(2*time.Minute, wire.UpdateOff, false)
+		c.off("nothing was replaced for too long")
+	})
 }
 
 // updates gives what the page got of an update since the last time.

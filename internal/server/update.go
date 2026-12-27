@@ -790,6 +790,10 @@ func (s *Server) watchUpdate(id string) {
 		u.mu.Lock()
 		x, seen, done := u.now, u.seen, u.done
 		u.mu.Unlock()
+		// Who waits on without a script is asked again first, and then has as long to choose.
+		if asks := time.UnixMilli(x.Quiet); asks.After(seen) {
+			seen = asks
+		}
 		switch {
 		case x.ID != id || !x.active():
 			return

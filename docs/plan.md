@@ -1153,7 +1153,7 @@ Go is mainly faster to build with, not faster to run. The network library decide
 - **Three buttons do what the commands do**, through the same code: Stop this is `update stop`, Wait on is `update wait` after a 4, Call off is `update cancel`. An update cannot be begun on the page.
 - **Who may press.** Each device sees it. Only a device that may approve has the buttons, and the window of the computer that is updated. The server refuses each computer that runs agents. From the window they go through the app, which signs them, and not while a session uses the desktop there.
 - **Two people at once.** Each press names the update that was seen. If that is over, or somebody chose already, or that step is being stopped, it is refused with that reason. What does not end can be stopped again after 30 seconds.
-- **An open page is nobody who waits.** Only the script, and pressing Stop this or Wait on, count for the 30 minutes.
+- **An open page is nobody who waits.** Only the script, and pressing Stop this or Wait on, count for the 30 minutes. After Wait on they begin when the person is asked again, so that this one can still choose without a script. Pressing it once more before that puts nothing off. Once all is ready, the 10 minutes stay 10 minutes.
 
 The script uses the program of the server, on the server itself. On a computer where agents work, a command with `workmate-server` and `approve`, `remove` or `update` always asks a person. That reads text, so it is no wall.
 
