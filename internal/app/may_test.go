@@ -434,10 +434,11 @@ func TestPlacesAndHostsOutliveAStart(t *testing.T) {
 		return err
 	}
 	b := again(t, home)
-	if !b.mayReach("s", "example.com") {
+	if ok, _ := b.mayReach("s", "example.com"); !ok {
 		t.Error("the host is asked again")
 	}
-	if b.mayReach("s", "example.org") || b.mayReach("elsewhere", "example.com") {
+	other, _ := b.mayReach("s", "example.org")
+	if elsewhere, _ := b.mayReach("elsewhere", "example.com"); other || elsewhere {
 		t.Error("a yes counts for another host or session")
 	}
 	if err := look(b, "elsewhere", filepath.Join(stuff, "a")); err != nil {
@@ -450,7 +451,7 @@ func TestPlacesAndHostsOutliveAStart(t *testing.T) {
 	if err := b.Change("me", true, false, wire.Change{Folder: dir, Account: "c", What: wire.Net, To: wire.No}); err != nil {
 		t.Fatal(err)
 	}
-	if b.mayReach("s", "example.com") {
+	if ok, _ := b.mayReach("s", "example.com"); ok {
 		t.Error("it reaches what is not allowed any more")
 	}
 	b.farChanged(false)
@@ -466,7 +467,7 @@ func TestAHostIsApprovedOnce(t *testing.T) {
 	m.say(t.Context(), "s", "think")
 	m.until("it is at work", func() bool { return m.opt.Agent.Working("s") })
 	reach := make(chan bool, 1)
-	go func() { reach <- m.mayReach("s", "example.com") }()
+	go func() { ok, _ := m.mayReach("s", "example.com"); reach <- ok }()
 	ask := ""
 	m.until("it asks", func() bool {
 		for _, ev := range m.events("s") {
@@ -564,6 +565,64 @@ func TestNobodyAnsweredIsTold(t *testing.T) {
 	a.do(t.Context(), wire.Command{Type: wire.FarAnswer, Session: "s", ID: "f", OK: true, Nobody: true})
 	if <-x.answer || !x.nobody {
 		t.Error("it is a yes, or a no of the user")
+	}
+}
+
+// A command that waits in the middle of a step hears it itself: the turn can end with
+// that command.
+func TestNobodyAnsweredIsToldToACommand(t *testing.T) {
+	m := memoryTestAt(t, 16<<30, &http.Client{Transport: trip(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody, Header: http.Header{}}, nil
+	})}, "workmate.example")
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.cfg.Folders[0].Path = project(t, "me/shop", home, "work")
+	m.cfg.Folders[0].Who = map[string]wire.Rule{"default": {Write: wire.Yes, Run: wire.Yes, Net: wire.Asks, Push: wire.Asks}}
+	m.say(t.Context(), "s", "think")
+	m.until("it is at work", func() bool { return m.opt.Agent.Working("s") })
+	seen := 0
+	for name, command := range map[string]func(n int) string{
+		"GitHub": func(int) string {
+			w := httptest.NewRecorder()
+			m.gitHub("s", w, httptest.NewRequest("POST", "http://api.github.com/repos/me/shop/issues/1/comments", strings.NewReader(`{"body":"x"}`)))
+			if w.Code != http.StatusForbidden {
+				t.Errorf("the command got %d", w.Code)
+			}
+			return w.Body.String()
+		},
+		"the internet": func(n int) string {
+			ok, why := m.mayReach("s", fmt.Sprintf("example%d.com", n))
+			if ok {
+				t.Error("the command reaches it")
+			}
+			if _, again := m.mayReach("s", fmt.Sprintf("example%d.com", n)); again != why {
+				t.Errorf("a moment later it hears %q", again)
+			}
+			return why
+		},
+	} {
+		for n, nobody := range []bool{true, false} {
+			said := make(chan string, 1)
+			go func() { said <- command(n) }()
+			ask := ""
+			m.until("it asks", func() bool {
+				asks := slices.DeleteFunc(m.events("s"), func(ev wire.Event) bool { return ev.Kind != wire.Ask })
+				if len(asks) > seen {
+					ask = asks[seen].ID
+				}
+				return ask != "" || len(said) > 0
+			})
+			if ask == "" {
+				t.Fatalf("%s: nothing is asked, and the command hears %q", name, <-said)
+			}
+			seen++
+			m.do(t.Context(), wire.Command{Type: wire.Answer, Session: "s", ID: ask, Nobody: nobody})
+			if got := <-said; strings.Contains(got, wire.NobodyText) != nobody || nobody && strings.Contains(got, "the user did not approve") {
+				t.Errorf("%s, nobody answered: %v: the command hears %q", name, nobody, got)
+			}
+		}
 	}
 }
 

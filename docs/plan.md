@@ -959,7 +959,7 @@ A message that still waits for the agent is not in it, because that comes by its
 
 The server counts the time, looks every 15 seconds, and refuses in the way of a phone, with a mark that nobody answered. An app from before this does not know that mark, so there a question waits as before.
 
-- **The agent hears** that nobody answered, and never that you refused. It is told not to ask the same again and not to get there in another way, but to do another part and to say at the end what it left out.
+- **The agent hears** that nobody answered, and never that you refused. So does a command that waited in the middle of a step, for GitHub or a host on the internet. The agent is told not to ask the same again and not to get there in another way, but to do another part and to say at the end what it left out.
 - **The one that leads hears** nothing at that moment. The line of a session that asks says that the step is left out if nobody answers. The report at the end names each step that was left out, at most 20, with "Do not do these yourself. Tell the user." Of a private session an outside model only hears how many. The report of a manager also has what its sessions left out. For the memory of a coordinator it is no refusal by you.
 - **You see** in the question until when it waits. Afterwards the step stands in the conversation as **Left out**, and is never folded away. The row of the session says how many there are, until you write in it or archive it. That makes no sound and [needs nobody](#who-needs-a-person), because the work goes on.
 

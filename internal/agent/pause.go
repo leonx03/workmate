@@ -251,10 +251,12 @@ func (h *Host) Park(ended map[string][]string) {
 }
 
 // AskWithin is Ask for a question in the middle of a step that runs: a command
-// that wants to reach something waits for it.
-func (h *Host) AskWithin(session string, ev wire.Event) bool {
+// that wants to reach something waits for it. The command gets the whole answer,
+// because it has to hear whether a person refused it or nobody answered.
+func (h *Host) AskWithin(session string, ev wire.Event) Said {
 	got, _ := h.askedIn(session, ev, true)
-	return got.OK
+	got.OK = got.OK && !got.Nobody
+	return got
 }
 
 // Waits is told by a tool of Workmate that waits before it does anything, until it

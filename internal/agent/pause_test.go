@@ -366,7 +366,7 @@ func TestAQuestionInTheMiddleOfAStep(t *testing.T) {
 	x := newHeld(t, wire.Claude, wire.Yes)
 	x.says(use("1", "Bash", makeIt), hooked("1", "Bash", makeIt))
 	no := make(chan bool)
-	go func() { no <- x.h.AskWithin("s", wire.Event{Tool: "the internet", Text: "example.com"}) }()
+	go func() { no <- x.h.AskWithin("s", wire.Event{Tool: "the internet", Text: "example.com"}).OK }()
 	var id string
 	for id == "" {
 		x.r.mu.Lock()
@@ -1001,10 +1001,10 @@ func TestNobodyAnsweredIsTold(t *testing.T) {
 		// In the middle of a step, and in a tool of Workmate.
 		x, _, _ = begin(kind)
 		over := make(chan Said, 1)
-		go func() { over <- Said{OK: x.h.AskWithin("s", wire.Event{Tool: "the internet", Text: "example.com"})} }()
+		go func() { over <- x.h.AskWithin("s", wire.Event{Tool: "the internet", Text: "example.com"}) }()
 		x.h.LeaveOut("s", x.open(1)[0])
-		if (<-over).OK {
-			t.Errorf("%s: it reaches it", kind)
+		if got := <-over; got.OK || !got.Nobody {
+			t.Errorf("%s: it reaches it, or it hears that the user refused: %+v", kind, got)
 		}
 		if kind == wire.Claude {
 			x.says(hooked("2", "Bash", makeIt))
