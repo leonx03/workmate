@@ -34,6 +34,7 @@ func newPier(t *testing.T) *pier {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	p := &pier{t: t, s: s}
 	p.do("phone", "GET", "/api/me", nil)
 	p.do("pc", "GET", "/api/me", nil)

@@ -39,7 +39,7 @@ func (s *Server) UpdateHandler() http.Handler {
 	mux.HandleFunc("POST /update/quit", step(func(*http.Request) error { return s.QuitApp() }))
 	mux.HandleFunc("POST /update/back", step(func(r *http.Request) error { return s.WentBack(r.FormValue("why")) }))
 	mux.HandleFunc("DELETE /update", step(func(*http.Request) error { return s.CallOff() }))
-	return mux
+	return s.WhileOpen(mux)
 }
 
 // AskAdmin asks something at such a socket.

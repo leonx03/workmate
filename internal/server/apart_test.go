@@ -39,6 +39,9 @@ func newDoor(t *testing.T) *door {
 
 func (d *door) open() {
 	d.t.Helper()
+	if d.srv != nil {
+		d.srv.Close()
+	}
 	srv, err := New(Options{Dir: d.dir, HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
 		id := r.Header.Get("X-Peer")
 		return wire.Peer{ID: id, Name: id, Owner: "me", Addr: "addr-of-" + id}, nil
@@ -46,6 +49,7 @@ func (d *door) open() {
 	if err != nil {
 		d.t.Fatal(err)
 	}
+	d.t.Cleanup(srv.Close)
 	d.srv = srv
 }
 

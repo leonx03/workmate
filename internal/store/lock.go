@@ -1,0 +1,49 @@
+package store
+
+import (
+	"errors"
+	"log"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"syscall"
+)
+
+// ErrTaken says that another server has the folder open.
+var ErrTaken = errors.New("another Workmate server uses this folder")
+
+// lockFile takes a file for this open handle alone, or gives ErrTaken at once. The
+// system lets go when the handle closes, so also after a crash. A test puts a disk
+// without locks in its place.
+var lockFile = systemLock
+
+// Lock takes a data folder until unlock is called, for one server at a time: in this
+// program, in another one, or in a container on the same system. It changes nothing
+// that is there. On a disk that has no locks it only says so in the log.
+func Lock(dir string) (unlock func(), err error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockFile(f); errors.Is(err, ErrTaken) {
+		f.Close()
+		return nil, err
+	} else if err != nil {
+		log.Printf("this disk has no locks, so nothing stops a second server on the same folder: %v", err)
+	}
+	return sync.OnceFunc(func() { f.Close() }), nil
+}
+
+// Full reports whether an error says that the disk is full.
+func Full(err error) bool {
+	if runtime.GOOS == "windows" { // ERROR_HANDLE_DISK_FULL and ERROR_DISK_FULL
+		if errors.Is(err, syscall.Errno(39)) || errors.Is(err, syscall.Errno(112)) {
+			return true
+		}
+	}
+	return errors.Is(err, syscall.ENOSPC)
+}

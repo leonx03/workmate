@@ -134,6 +134,12 @@ func newNetwork(t *testing.T) (*network, *http.Client) {
 // open starts the server on its folder, also once more after a stop.
 func (n *network) open() {
 	n.t.Helper()
+	n.mu.RLock()
+	was := n.srv
+	n.mu.RUnlock()
+	if was != nil {
+		was.Close()
+	}
 	srv, err := server.New(server.Options{Dir: n.dir, Update: n.times, HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
 		id := r.Header.Get("X-Peer")
 		return wire.Peer{ID: id, Name: id, Owner: "me", Addr: "addr-of-" + id}, nil
@@ -141,6 +147,7 @@ func (n *network) open() {
 	if err != nil {
 		n.t.Fatal(err)
 	}
+	n.t.Cleanup(srv.Close)
 	n.mu.Lock()
 	n.srv = srv
 	n.mu.Unlock()

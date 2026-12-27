@@ -45,7 +45,7 @@ A container stops with the computer it runs on. While that computer is off, the 
 
 A computer you work on gets the app. A computer that is always on gets only `workmate-server`.
 
-You can start with both on one computer: the app, and the server in a container beside it. Moving the server later takes three steps: stop it, copy its data folder to the other computer, start it there. Its network identity is in that folder, so the address and the linked computers stay the same. The old server must not start again with that folder.
+You can start with both on one computer: the app, and the server in a container beside it. Moving the server later takes three steps: stop it, copy its data folder to the other computer, start it there. Its network identity is in that folder, so the address and the linked computers stay the same. The old server must not start again with its copy of that folder: nothing can [stop it](#never-lose-anything).
 
 ## Testing without a release
 
@@ -781,6 +781,7 @@ The sound starts from the message of the server and not from a timer, because ti
 - What a person stopped does not go on. The server keeps the stop before the computer hears of it, and tells it again if the connection broke, before any newer message. A stop names the messages that it is about, so one that comes late cannot stop a later turn. An app from before this version stops all that it has at that moment. A message that was stopped before its turn is not carried out either. A new message takes the place of the button, also one that waited already.
 - A turn that stopped because the rights changed waits for the button. While it is not allowed, the button gives the reason; after it is allowed again, it works.
 - **The update to this version** is the exception. The app before it ends its own turns when it stops: those get a plain "Stopped" without a button. It also told the server that it had the messages that waited in it, so those are never carried out. Let all sessions finish before you replace that app.
+- **One server for one folder.** Two would write over each other. So a server first takes a lock in its data folder, before it reads or repairs anything, and a second one is refused: in the same program, in another one, or in a container and beside it on Linux. The system holds that lock, so a crash or a power cut leaves nothing to clean up. `workmate-server` waits ten seconds for the one before it, and then stops with the reason. When a server stops in order, it lets go only after its last request. A disk that has no locks gets a line in the log, and the server starts as before. No lock can see a copy of the folder that runs elsewhere.
 - **Between versions.** An app does not confirm a request that it does not know, and says so in the session. The server keeps a step that it does not know.
 
 **An open page loads itself again after an update.** It waits until nobody did anything for ten seconds or the page is out of sight, and until nothing is on its way, no question is open, no model is chosen, no file waits to be sent, and no field is filled in, except a message that the device keeps. A [sound](#a-sound) that just began comes to its end first. Then it stands where it was. It does this once for each new page, and not twice within five minutes.

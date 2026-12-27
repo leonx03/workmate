@@ -47,8 +47,7 @@ type wait struct {
 // watchNobody goes on as long as a session that is led asks something.
 func (s *Server) watchNobody() {
 	n := &s.nobody
-	for {
-		time.Sleep(n.times.Look)
+	for s.rests(n.times.Look) {
 		n.mu.Lock()
 		n.news = false
 		n.mu.Unlock()
@@ -100,7 +99,7 @@ func (s *Server) until(x wire.Session) map[string]int64 {
 	defer n.mu.Unlock()
 	if n.news = n.news || asks; asks && !n.on {
 		n.on = true
-		go s.watchNobody()
+		s.beside(s.watchNobody)
 	}
 	if len(waits) == 0 {
 		delete(n.all, x.ID)

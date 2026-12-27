@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"os"
 	"path/filepath"
 	"runtime/debug"
 	"slices"
@@ -57,6 +59,7 @@ type Server struct {
 	nobody  nobodies
 	limits  limits
 	mux     *http.ServeMux
+	closing closing
 
 	latest    sync.Mutex // held from reading what is so until it is sent; taken before mu
 	mu        sync.Mutex
@@ -103,35 +106,68 @@ type link struct {
 
 func (l *link) close() { l.once.Do(func() { close(l.stop) }) }
 
-// New opens the data folder and makes a server.
-func New(opt Options) (*Server, error) {
-	st, err := store.Open(filepath.Join(opt.Dir, "sessions"))
+// Unreadable is something in the data folder that a server cannot open. Without it no
+// server starts: going on without what is there would lose it.
+type Unreadable struct {
+	Name string // of the file
+	Err  error
+}
+
+func (e *Unreadable) Error() string { return e.Name + " cannot be read: " + e.Err.Error() }
+func (e *Unreadable) Unwrap() error { return e.Err }
+
+func unreadable(name string, err error) error {
+	var p *os.PathError
+	if errors.As(err, &p) {
+		name = filepath.Base(p.Path)
+	}
+	return &Unreadable{name, err}
+}
+
+// New opens the data folder and makes a server. As long as that is open, no other one
+// gets the folder: then it gives store.ErrTaken, and has read and changed nothing.
+func New(opt Options) (_ *Server, err error) {
+	unlock, err := store.Lock(opt.Dir)
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if err != nil {
+			unlock()
+		}
+	}()
+	// The small files come first, so that nothing was repaired yet if one is damaged.
 	dev, err := openDevices(filepath.Join(opt.Dir, "devices.json"))
 	if err != nil {
-		return nil, err
+		return nil, unreadable("devices.json", err)
 	}
 	cut, err := openCuts(filepath.Join(opt.Dir, "cuts.jsonl"))
 	if err != nil {
-		return nil, err
+		return nil, unreadable("cuts.jsonl", err)
 	}
 	book, err := openNotes(filepath.Join(opt.Dir, "notes.jsonl"))
 	if err != nil {
-		return nil, err
+		return nil, unreadable("notes.jsonl", err)
 	}
 	room, err := openRooms(filepath.Join(opt.Dir, "rooms.json"))
 	if err != nil {
-		return nil, err
+		return nil, unreadable("rooms.json", err)
 	}
 	start, err := openStarts(filepath.Join(opt.Dir, "starts.json"))
 	if err != nil {
-		return nil, err
+		return nil, unreadable("starts.json", err)
+	}
+	last, err := openUpdates(filepath.Join(opt.Dir, "update.json"), opt.Update)
+	if err != nil {
+		return nil, unreadable("update.json", err)
+	}
+	st, err := store.Open(filepath.Join(opt.Dir, "sessions"))
+	if err != nil {
+		return nil, unreadable("sessions", err)
 	}
 	shared, err := openFiles(filepath.Join(opt.Dir, "files"), maxFile)
 	if err != nil {
-		return nil, err
+		return nil, unreadable("files/list.json", err)
 	}
 	added, err := openFiles(filepath.Join(opt.Dir, "added"), wire.MaxAdded)
 	if err == nil { // what waited for a message, or lost its session
@@ -141,14 +177,12 @@ func New(opt Options) (*Server, error) {
 		})
 	}
 	if err != nil {
-		return nil, err
-	}
-	last, err := openUpdates(filepath.Join(opt.Dir, "update.json"), opt.Update)
-	if err != nil {
-		return nil, err
+		return nil, unreadable("added/list.json", err)
 	}
 	s := &Server{updates: last, opt: opt, store: st, devices: dev, cuts: cut, files: shared, added: added, rooms: room, starts: start, notes: book, mux: http.NewServeMux(),
 		watchers: map[*watcher]bool{}, computers: map[string]*link{}, left: map[string]time.Time{}, began: time.Now(), partial: map[string]string{}, looking: map[string]chan wire.Looked{}, untold: map[string]int64{}, hushed: map[string]*hush{}}
+	s.closing.unlock = unlock
+	s.closing.life, s.closing.end = context.WithCancel(context.Background())
 	s.desks.all, s.desks.was = map[string]*desktop{}, map[string]waited{}
 	s.nobody.times, s.nobody.now, s.nobody.all = opt.Nobody, time.Now, map[string]map[string]wait{}
 	if opt.Nobody == (NobodyTimes{}) {
@@ -160,7 +194,7 @@ func New(opt Options) (*Server, error) {
 	}
 	s.knownLimits()
 	if x := last.get(); x.active() {
-		go s.watchUpdate(x.ID)
+		s.beside(func() { s.watchUpdate(x.ID) })
 	}
 	return s, nil
 }
@@ -249,6 +283,10 @@ func Version() string {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.WhileOpen(http.HandlerFunc(s.serve)).ServeHTTP(w, r)
+}
+
+func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
@@ -1192,9 +1230,85 @@ func (s *Server) keepSeen(id string) {
 	}
 }
 
-// Close ends the connections of the computers and keeps when that was. It is for
-// a stop in order: the program can be gone before those connections notice.
-func (s *Server) Close() {
+// closing is about a stop in order. Whoever opens the folder next must find it as it
+// stays, so nothing here may write in it any more once the lock is gone.
+type closing struct {
+	unlock func()
+	life   context.Context // until Close
+	end    context.CancelFunc
+	once   sync.Once
+
+	mu   sync.Mutex // taken last
+	over bool
+	work sync.WaitGroup // what still goes on: requests, and what runs beside them
+}
+
+// enter says that something begins, unless the server is closing. Then
+// s.closing.work.Done says that it is over.
+func (s *Server) enter() bool {
+	s.closing.mu.Lock()
+	defer s.closing.mu.Unlock()
+	if s.closing.over {
+		return false
+	}
+	s.closing.work.Add(1)
+	return true
+}
+
+// beside runs something that Close waits for. If it takes long, it has to rest with rests.
+func (s *Server) beside(f func()) {
+	if s.enter() {
+		go func() {
+			defer s.closing.work.Done()
+			f()
+		}()
+	}
+}
+
+// later does something after a while, if the server is still open then.
+func (s *Server) later(d time.Duration, f func()) {
+	time.AfterFunc(d, func() { s.beside(f) })
+}
+
+// rests waits, and reports whether the server is still open after that.
+func (s *Server) rests(d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return s.closing.life.Err() == nil
+	case <-s.closing.life.Done():
+		return false
+	}
+}
+
+// WhileOpen lets requests through until Close. That ends those which wait for news, and
+// waits for all others.
+func (s *Server) WhileOpen(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.enter() {
+			http.Error(w, "the server is closing", http.StatusServiceUnavailable)
+			return
+		}
+		defer s.closing.work.Done()
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		defer context.AfterFunc(s.closing.life, cancel)()
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+// Close ends all connections, keeps when those of the computers ended, and lets go of
+// the folder. Whoever closes the network first does not wait for a slow visitor.
+func (s *Server) Close() { s.closing.once.Do(s.close) }
+
+func (s *Server) close() {
+	s.closing.mu.Lock()
+	s.closing.over = true
+	s.closing.mu.Unlock()
+	s.closing.end()
+	defer s.closing.unlock()
+	defer s.closing.work.Wait()
 	s.mu.Lock()
 	gone := []string{}
 	for id, l := range s.computers {

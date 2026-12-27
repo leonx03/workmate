@@ -143,10 +143,12 @@ func (p *tide) waits(what, id string, in time.Duration, why string) {
 func (p *tide) restart() {
 	p.t.Helper()
 	p.off()
+	p.s.Close()
 	s, err := New(p.s.opt)
 	if err != nil {
 		p.t.Fatal(err)
 	}
+	p.t.Cleanup(s.Close)
 	p.s = s
 	p.clock()
 }

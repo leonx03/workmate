@@ -39,6 +39,7 @@ func TestAddedFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer srv.Close()
 	hs := httptest.NewServer(srv)
 	defer hs.Close()
 	defer hs.CloseClientConnections()

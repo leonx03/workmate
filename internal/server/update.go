@@ -230,7 +230,7 @@ func (s *Server) Prepare(name string) error {
 	u.change(x.ID, func(x *update) { x.Tries, x.Quiet = 0, 0 })
 	l.send(wire.Command{Type: wire.Pausing, Pause: &wire.Pause{ID: x.ID, Do: wire.PauseGather}})
 	if fresh {
-		go s.watchUpdate(x.ID)
+		s.beside(func() { s.watchUpdate(x.ID) })
 	}
 	s.pushUpdate()
 	return nil
@@ -849,8 +849,7 @@ func (s *Server) closeUpdate(id string) error {
 // watchUpdate calls an update off that nobody waits for any more.
 func (s *Server) watchUpdate(id string) {
 	u := s.updates
-	for {
-		time.Sleep(u.times.Look)
+	for s.rests(u.times.Look) {
 		u.mu.Lock()
 		x, seen, done := u.now, u.seen, u.done
 		u.mu.Unlock()
