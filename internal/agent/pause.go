@@ -101,6 +101,7 @@ type pausing struct {
 	idles    int                    // tools of Workmate that wait for something else, and did nothing yet
 	ended    []string               // the long work that was ended for the update
 	notes    []string               // of that, what the agent still has to hear in its turn
+	lost     bool                   // the conversation says what ended with the agent
 	looks    map[string]chan string // what was asked beside the work, by its name
 }
 
@@ -409,10 +410,13 @@ func (r *run) mark(id string, state int) {
 	}
 }
 
-// forget drops the steps of a turn that ended. Codex lets a command go on after it.
+// forget drops the steps of a turn that ended, and the helpers and commands that it
+// waited for: after a stop nobody tells that those ended. Codex lets a command go on
+// after it.
 func (r *run) forget() {
 	p := &r.pause
 	p.later, p.finished = nil, nil
+	maps.DeleteFunc(p.tasks, func(_ string, t *task) bool { return !t.behind })
 	maps.DeleteFunc(p.steps, func(_ string, x *step) bool {
 		return r.account.Kind != wire.OpenAI || x.tool != "Command" || x.state != stepGoes
 	})
@@ -616,12 +620,31 @@ func (r *run) itself() {
 	r.measure(r.now)
 }
 
-// keeps reports whether an agent without a turn has to stay, because an update
-// waits for what it left running or for its answer.
+// keeps reports whether an agent without a turn has to stay, because it left
+// something running, or an update waits for its answer.
 func (r *run) keeps() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return len(r.pause.looks) > 0 || r.host.stage.Load() != goes && len(r.long()) > 0
+	return len(r.pause.looks) > 0 || len(r.long()) > 0
+}
+
+// loses tells in the conversation which long work ends with the agent, once. After
+// an update the session hears that in another way. The caller holds the lock.
+func (r *run) loses(why string) {
+	if r.pause.lost || r.pause.parking {
+		return
+	}
+	list := []string{}
+	for _, x := range r.long() {
+		list = append(list, cut(strings.Join(strings.Fields(x.Text), " "), 300))
+	}
+	if len(list) == 0 {
+		return
+	}
+	r.pause.lost = true
+	id, now := newAsk(), time.Now().UnixMilli()
+	r.host.Emit(r.session, wire.Event{Kind: wire.Tool, ID: id, Tool: wire.Self, Text: "end what still ran in the background: " + cut(strings.Join(list, ", "), 300), Detail: listed(list), At: now})
+	r.host.Emit(r.session, wire.Event{Kind: wire.Result, ID: id, OK: true, Text: why, At: now})
 }
 
 // ---- Stopping at a safe point ----
@@ -674,6 +697,15 @@ func named(tool, text string) string {
 }
 
 // ---- What a command left running ----
+
+// lookAll is lookLeft for each of these, without a lock.
+func lookAll(list []*run) {
+	var wg sync.WaitGroup
+	for _, r := range list {
+		wg.Go(r.lookLeft)
+	}
+	wg.Wait()
+}
 
 // lookLeft looks whether what a command may have left running is still there.
 func (r *run) lookLeft() {
@@ -919,6 +951,25 @@ func (c *codex) endCommand(item string) error {
 	}
 	c.ends[item] = true
 	return c.call(listCommands, map[string]any{"threadId": c.thread})
+}
+
+// askCommands asks which commands still go on, if there are any after the turn: of
+// one that ended with a turn that was stopped, nobody tells that. The caller holds
+// the lock.
+func (c *codex) askCommands() {
+	if c.thread != "" && len(c.r.pause.steps) > 0 {
+		c.call(listCommands, map[string]any{"threadId": c.thread})
+	}
+}
+
+// onlyThose forgets the commands that do not go on any more. The caller holds the lock.
+func (c *codex) onlyThose(list []codexCommand) {
+	if c.r.begun { // the list does not have those that a turn waits for
+		return
+	}
+	maps.DeleteFunc(c.r.pause.steps, func(id string, x *step) bool {
+		return x.tool == "Command" && !slices.ContainsFunc(list, func(y codexCommand) bool { return y.Item == id })
+	})
 }
 
 const listCommands = "thread/backgroundTerminals/list"
