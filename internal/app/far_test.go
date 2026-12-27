@@ -805,13 +805,9 @@ func TestOneQuestionToLeave(t *testing.T) {
 		id = evs[len(evs)-1].ID
 		return evs[len(evs)-1].Kind == wire.Ask
 	})
-	here.outbox.disk.Lock()
-	here.outbox.tail = []byte("x") // as after a step that did not fit on the disk
-	here.outbox.disk.Unlock()
+	room := n.full(here, s)
 	here.answered(s, id, true, false)
-	here.outbox.disk.Lock()
-	here.outbox.tail = nil
-	here.outbox.disk.Unlock()
+	room()
 	if r := get(t, c); r.ok || r.text != errNoTurn.Error() {
 		t.Errorf("a yes that is lost: %+v", r)
 	}
