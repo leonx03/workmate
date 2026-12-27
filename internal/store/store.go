@@ -229,6 +229,13 @@ func decode(line []byte) wire.Event {
 	return ev
 }
 
+// givesWork reports whether a message is work from the one that leads this session. One
+// that Workmate writes by itself never is: a report, checks that failed, a merge that
+// ended. Only the one that started a manager leads it.
+func (s *session) givesWork(ev wire.Event) bool {
+	return ev.From != "" && ev.By != wire.Self && ev.About == 0 && len(ev.Faults)+len(ev.Lands) == 0 && (s.sum.Role == "" || ev.From == s.sum.Parent)
+}
+
 // apply moves the session on by one event that is on disk.
 func (s *session) apply(ev wire.Event, size int64) {
 	s.starts = append(s.starts, s.size)
@@ -253,6 +260,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		}
 		if ev.Cut == "" {
 			s.sum.Aside = ev.From == "" && s.sum.Role != "" && s.sum.Parent != ""
+			s.sum.Wrote = ev.From == "" || s.sum.Wrote && !s.givesWork(ev)
 		}
 		if ev.Cut == "" && ev.About == 0 && len(ev.Faults)+len(ev.Lands) == 0 {
 			if s.anew = ev.Seq; ev.From == "" {

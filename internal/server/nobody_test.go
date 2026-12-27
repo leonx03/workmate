@@ -164,6 +164,77 @@ func TestNobodyLeadsWhatAPersonWroteIn(t *testing.T) {
 	q.left("after an answer", id, ask, true)
 }
 
+// What Workmate tells a manager by itself is no new work. So one in which a person wrote
+// waits on through all of it, and one in which nobody wrote stays led.
+func TestNobodyLeadsAManagerByAReport(t *testing.T) {
+	for what, message := range map[string]func(man, kid string) wire.Event{
+		"a report of its session": func(_, kid string) wire.Event { return wire.Event{From: kid, About: 2} },
+		"a report with failed checks": func(_, kid string) wire.Event {
+			return wire.Event{From: kid, About: 2, Faults: []wire.Fault{{Repo: "me/shop", Number: 1, Commit: "c1"}}}
+		},
+		"failed checks": func(_, kid string) wire.Event {
+			return wire.Event{From: kid, Faults: []wire.Fault{{Repo: "me/shop", Number: 1, Commit: "c1"}}}
+		},
+		"the end of a merge":            func(_, kid string) wire.Event { return wire.Event{From: kid, Lands: []string{"x"}} },
+		"the end of a merge of its own": func(man, _ string) wire.Event { return wire.Event{From: man, Lands: []string{"x"}} },
+		"another word of Workmate":      func(_, kid string) wire.Event { return wire.Event{From: kid} },
+		"an update":                     func(_, _ string) wire.Event { return wire.Event{Cut: wire.CutUpdate} },
+	} {
+		for _, wrote := range []bool{true, false} {
+			q := newQuiet(t)
+			man := q.begin(q.boss, wire.Manager, "/w", "c")
+			kid := q.begin(man, "", "/w", "c")
+			say := func(ev wire.Event) {
+				t.Helper()
+				ev.Kind, ev.ID, ev.Text = wire.User, store.NewID(), "a message"
+				evs, err := q.s.store.Append(man, ev)
+				if err != nil {
+					t.Fatal(err)
+				}
+				q.s.pushEvents(man, evs)
+			}
+			is := func(when, ask string, left bool) {
+				t.Helper()
+				if q.s.store.WasLeft(man, ask) != left || (q.s.store.Asked(man, ask).ID == "") != left {
+					t.Errorf("%s, a person wrote: %v, %s: left out: %v", what, wrote, when, !left)
+				}
+			}
+			ask := q.asks(man, "make it")
+			if wrote {
+				q.write(man, "wait for me")
+			}
+			ev := message(man, kid)
+			ev.By = wire.Self
+			say(ev)
+			if !wrote {
+				q.again() // the same from disk
+				q.later(0)
+				q.later(tenMinutes)
+				is("after it", ask, true)
+				continue
+			}
+			later := q.asks(man, "make more")
+			for _, when := range []string{"after it", "read from disk again"} {
+				q.later(0)
+				q.later(24 * time.Hour)
+				is(when, ask, false)
+				is(when+", asked later", later, false)
+				if until := q.s.until(q.session(man)); until != nil {
+					t.Errorf("%s, %s: the page has a time: %v", what, when, until)
+				}
+				q.again()
+			}
+			say(wire.Event{From: q.boss, By: wire.Coordinator})
+			q.later(0)
+			q.later(tenMinutes - time.Second)
+			is("just before the end with new work", ask, false)
+			q.later(time.Second)
+			is("with new work", ask, true)
+			is("with new work, asked later", later, true)
+		}
+	}
+}
+
 // While a computer is off or an update goes on the time stands still, and then all of
 // it begins anew. So it does after a start of the server.
 func TestNobodyIsBlamedForAnUpdate(t *testing.T) {

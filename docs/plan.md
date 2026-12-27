@@ -951,7 +951,7 @@ A message that still waits for the agent is not in it, because that comes by its
 
 | | |
 | --- | --- |
-| Which sessions | Those that another session started and gave the last work, also those of a manager, and a manager that a coordinator started. A session that you started waits without end, and so does one in which you wrote last, from that message on. It is led again when it gets new work from the other session |
+| Which sessions | Those that another session started and gave the last work, also those of a manager, and a manager that a coordinator started. A session that you started waits without end, and so does one in which you wrote last, from that message on. It is led again when the one that leads it gives it new work. What Workmate tells it by itself is no new work: a report of a session of its own, failed checks, the end of a merge, or that it goes on after an update |
 | What moves the time | Something that you do on the page with that session open: then it is at least 10 minutes from there. The page tells the server at most once a minute (`POST /api/sessions/{id}/here`). A page that is only open does not count |
 | What begins it anew | An update, a restart of the server, and a computer that was away. While that lasts nothing is left out |
 | Asking again | The same tool with the same text is refused at once, and after three different questions without an answer every next one is. That begins anew when you answer a question or write there, or when new work is given |

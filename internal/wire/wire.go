@@ -242,6 +242,7 @@ type Session struct {
 
 	Asker  string `json:"-"` // the session that hears how this work ends: the last message came from it, or it started this Manager
 	Aside  bool   `json:"-"` // the last message in this Manager came from a person, and is no part of that work
+	Wrote  bool   `json:"-"` // a person wrote in it, and the one that leads gave it no work since
 	Alone  int    `json:"-"` // messages in a row that did not come from a person
 	Halter string `json:"-"` // who stopped it since the last message
 	Asks   int64  `json:"-"` // Seq of its newest open question, or 0
@@ -249,8 +250,9 @@ type Session struct {
 }
 
 // Led reports whether a session does work that another session gave it, and no person
-// wrote in it since. Only then its questions do not wait without end.
-func (x Session) Led() bool { return x.Parent != "" && x.Asker != "" && !x.Aside }
+// wrote in it since. Only then its questions do not wait without end. That is not what
+// Aside says: a report of a session of its own ends that, and is no new work.
+func (x Session) Led() bool { return x.Parent != "" && x.Asker != "" && !x.Wrote }
 
 // Need says that a session needs a person.
 type Need struct {
