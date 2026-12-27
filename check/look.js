@@ -1224,6 +1224,11 @@ const states = {
       return bad;
     }); if (bad.length) throw new Error(bad.join('; '));
   }},
+  // Three at work in the middle of a turn of 500 steps. The page has only the last of those, also when it loads again.
+  'subagents-three-again': {at: 's/s3', page: 60, data: d => { d.state.sessions[2].now = doing(72, 'Bash', 'npm test', 14, sub('b1', 'Read the tests', 'running', 60), sub('b2', 'Try it on a small screen', 'running', 45), sub('b3', 'Find every place', 'running', 9)) }, talk: steady(500, 14).toSpliced(-21, 0, ['text', {text: words + '\n\n' + words}]), act: async p => {
+    const three = async when => { await says(p, '#log .subs', 'Subagents: 3 at work', 'working Read the tests 1h', 'working Try it on a small screen 45m', 'working Find every place 9m'); if (await p.evaluate(() => ses.first <= 1)) throw new Error('all steps are there ' + when) };
+    await p.locator('#log .subs').waitFor(); await three('at first'); await p.reload(); await p.locator('#log .subs').waitFor(); await three('after loading again');
+  }},
   // Thousands of steps of subagents between those of the session: only its own are in the conversation, also with an older server, that sends all.
   'subagents-between': {at: 's/s3', page: 60, data: d => { d.state.sessions[2].now = doing(12, '', '', 0, ...helpers) }, talk: between, act: async p => {
     if (await p.evaluate(() => ses.first) !== 1) throw new Error('not all of the session is there at once');
@@ -1425,7 +1430,7 @@ const states = {
     const n = await p.locator('#crew .pc').nth(1).locator('.runs .st').count(); if (n !== 10) throw new Error(`${n} marks, not 5 for each of two pull requests`);
   }},
   // An older server and app: no words, no times, no names of checks. What is not known says so.
-  'pieces-older': {at: 's/s0', width: 1440, data: d => { crew('s1', 's2', 's3', 's4')(d); d.older = true }, talk: crewTalk, act: async p => {
+  'pieces-older': {at: 's/s0', width: 1440, data: d => { crew('s1', 's2', 's3', 's4')(d); d.older = true; d.state.notes = [] }, talk: crewTalk, act: async p => {
     if (!await p.locator('#crew').isVisible()) await p.getByRole('button', {name: /^Who works/}).click();
     await says(p, '#crew', 'Make the order button work on small screens and check that the cart keeps its contents asks you build not known; review now; PR; checks; merge', '#12 changes requested · checks failed', 'Look at the slow start page working build not known; review not known; PR done; checks now; merge #14 waiting for review · checks running', 'Update the packages stopped build not known; review not known; PR; checks; merge', 'Write a file hello.txt ready build not known; review not known; PR; checks; merge');
     if (await p.locator('#crew .said').count()) throw new Error('it says that the coordinator said something');
