@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -169,7 +170,7 @@ func (s *Server) leadMerge(me wire.Session, l *link, q wire.Lead) (wire.Led, err
 // nothing now, and one that waits for the user can do so for days.
 func (s *Server) stillAt(me wire.Session, q wire.Lead) error {
 	if slices.ContainsFunc(s.store.List(), func(x wire.Session) bool {
-		return x.ID != me.ID && busy(x) && hasPR(x, q) && !s.away(x.Computer) && !(x.State == wire.Asking && s.untouched(x.ID, q))
+		return x.ID != me.ID && busy(x) && hasPR(x, q) && !s.away(x.Computer) && !(x.State == wire.Asking && s.onlyWaits(x.ID, q))
 	}) {
 		return errors.New("a session is still at work on that pull request, so nothing was merged; wait until it is finished, or stop it first")
 	}
@@ -192,36 +193,83 @@ func (s *Server) away(computer string) bool {
 	return s.computers[computer] == nil && time.Since(since) >= awayFor
 }
 
-// untouched reports whether a pull request is still at the commit that it had
-// before the turn of a session began. The app of the one that merges says which
+// onlyWaits reports whether the server knows for certain that nothing in a session
+// runs while it waits for an answer, and that the last commit of the pull request is
+// still the one from before its turn began. The app of the one that merges says which
 // commit it has now, as only GitHub knows that. An older one does not, and then
 // nobody can say so.
-func (s *Server) untouched(id string, q wire.Lead) bool {
+func (s *Server) onlyWaits(id string, q wire.Lead) bool {
 	var known, began, before string // the commit: as last heard, and at the start of this turn and of the one before
-	open := false
+	open, behind := false, false    // a turn goes on; something may run in the background
+	steps, asks := map[string]wire.Event{}, map[string]wire.Event{}
 	err := s.store.Walk(id, func(ev wire.Event) {
 		if !open && (ev.Kind == wire.Ask || (ev.Kind == wire.Text || ev.Kind == wire.Tool) && ev.Tool != wire.Self) {
 			// A turn without a new message: that one waited already, or the agent
 			// began by itself.
 			open, began = true, known
 		}
-		switch {
-		case ev.Kind == wire.PRs:
+		behind = behind || ev.Behind
+		switch ev.Kind {
+		case wire.PRs:
 			known = ""
 			for _, p := range ev.PRs {
 				if strings.EqualFold(p.Repo, q.Repo) && p.Number == q.Number {
 					known = p.Commit
 				}
 			}
-		case store.ForAgent(ev.Kind) && !open:
+		case wire.User, wire.Compact:
+			if open {
+				break
+			}
 			if open, began = true, known; ev.Cut != "" { // the turn before goes on
 				began = before
 			}
-		case (ev.Kind == wire.Done || ev.Kind == wire.Stopped) && ev.Cut != wire.CutUpdate:
-			open, before, began = false, began, known
+		case wire.Tool:
+			steps[ev.ID] = ev
+		case wire.Result:
+			delete(steps, ev.ID)
+			maps.DeleteFunc(steps, func(_ string, x wire.Event) bool { return x.Parent != "" && x.Parent == ev.ID })
+		case wire.Ask:
+			asks[ev.ID] = ev
+		case wire.Answer:
+			delete(asks, ev.ID)
+		case wire.Done, wire.Stopped:
+			clear(steps)
+			clear(asks)
+			if ev.Kind == wire.Stopped { // with the agent went what it began
+				behind = false
+			}
+			if ev.Cut != wire.CutUpdate {
+				open, before, began = false, began, known
+			}
 		}
 	})
-	return err == nil && q.Commit != "" && began == q.Commit
+	return err == nil && q.Commit != "" && began == q.Commit && !behind && allAsk(steps, asks)
+}
+
+// allAsk reports whether each step that is open waits for an answer: each question
+// has a step of its own from before it, and what is left are subagents that ask.
+func allAsk(steps, asks map[string]wire.Event) bool {
+	of := map[string]bool{} // the subagents with a question
+	for _, ask := range slices.SortedFunc(maps.Values(asks), func(a, b wire.Event) int { return cmp.Compare(a.Seq, b.Seq) }) {
+		id := ""
+		for _, x := range steps {
+			if x.Tool == ask.Tool && x.Parent == ask.Parent && x.Seq < ask.Seq {
+				id = x.ID
+			}
+		}
+		if id == "" {
+			return false
+		}
+		delete(steps, id)
+		of[ask.Parent] = true
+	}
+	for _, x := range steps {
+		if x.Tool != wire.Subagent || x.Parent != "" || !of[x.ID] {
+			return false
+		}
+	}
+	return len(asks) > 0
 }
 
 var errNoPR = errors.New("no session under this one has that pull request")

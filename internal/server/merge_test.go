@@ -166,6 +166,13 @@ func TestAMergeDoesNotWaitForOneThatDoesNothing(t *testing.T) {
 	}
 	done, step, asks := wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.Tool, ID: "e", Tool: "Edit", Text: "a.go"}, wire.Event{Kind: wire.Ask, ID: "q", Tool: "Edit", Text: "a.go"}
 	next, more, third := wire.Event{Kind: wire.User, ID: "next", Text: "and now this"}, wire.Event{Kind: wire.User, ID: "more", Text: "more"}, wire.Event{Kind: wire.User, ID: "third", Text: "again"}
+	tool := func(id, name, parent string) wire.Event {
+		return wire.Event{Kind: wire.Tool, ID: id, Tool: name, Parent: parent}
+	}
+	ask := func(id, name, parent string) wire.Event {
+		return wire.Event{Kind: wire.Ask, ID: id, Tool: name, Parent: parent}
+	}
+	result := func(id string) wire.Event { return wire.Event{Kind: wire.Result, ID: id, OK: true} }
 
 	man := begin("", wire.Manager, "pc")
 	told(begin(man, "", "pc"), at("new"), done)
@@ -203,6 +210,19 @@ func TestAMergeDoesNotWaitForOneThatDoesNothing(t *testing.T) {
 		{"it began by itself, sent something, and asks", []wire.Event{next, done, {Kind: wire.Text, Text: "the tests ended"}, at("newer"), step, asks}, "newer", false},
 		{"a message waited, and it changed nothing since", []wire.Event{next, more, at("newer"), done, step, asks}, "newer", true},
 		{"GitHub said it only after the turn", []wire.Event{next, done, at("newer"), third, step, asks}, "newer", true},
+		{"another step of it still runs", []wire.Event{next, tool("t", "Bash", ""), step, asks}, "new", false},
+		{"another step of it that has ended", []wire.Event{next, tool("t", "Bash", ""), result("t"), step, asks}, "new", true},
+		{"an equal step of it still runs", []wire.Event{next, tool("t", "Edit", ""), step, asks}, "new", false},
+		{"two steps, each with a question", []wire.Event{next, tool("t", "Edit", ""), ask("tq", "Edit", ""), step, asks}, "new", true},
+		{"of two questions one is answered, so that step runs", []wire.Event{next, tool("t", "Edit", ""), ask("tq", "Edit", ""), step, asks, {Kind: wire.Answer, ID: "tq", OK: true}}, "new", false},
+		{"a subagent asks and another one is at work", []wire.Event{next, tool("a", wire.Subagent, ""), tool("b", wire.Subagent, ""), tool("t", "Edit", "a"), ask("tq", "Edit", "a")}, "new", false},
+		{"the session asks and a subagent is at work", []wire.Event{next, tool("a", wire.Subagent, ""), step, asks}, "new", false},
+		{"its only subagent asks", []wire.Event{next, tool("a", wire.Subagent, ""), tool("t", "Edit", "a"), ask("tq", "Edit", "a")}, "new", true},
+		{"its only subagent asks, and does something else too", []wire.Event{next, tool("a", wire.Subagent, ""), tool("u", "Bash", "a"), tool("t", "Edit", "a"), ask("tq", "Edit", "a")}, "new", false},
+		{"a subagent asks, and the other one has ended", []wire.Event{next, tool("a", wire.Subagent, ""), tool("b", wire.Subagent, ""), tool("t", "Edit", "a"), ask("tq", "Edit", "a"), tool("u", "Bash", "b"), result("b")}, "new", true},
+		{"a command of the turn before still runs in the background", []wire.Event{next, {Kind: wire.Tool, ID: "t", Tool: "Bash", Behind: true}, result("t"), done, third, step, asks}, "new", false},
+		{"that command went with its agent", []wire.Event{next, {Kind: wire.Tool, ID: "t", Tool: "Bash", Behind: true}, result("t"), {Kind: wire.Stopped}, third, step, asks}, "new", true},
+		{"a question of which the step is not known", []wire.Event{next, asks}, "new", false},
 	} {
 		kid := begin(man, "", "pc")
 		told(kid, at("new"), done)
