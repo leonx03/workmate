@@ -20,6 +20,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/app"
+	"github.com/leonx03/workmate/internal/ready"
 	"github.com/leonx03/workmate/internal/server"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -89,6 +90,12 @@ func TestMain(m *testing.M) {
 	case os.Getenv(triesTo) != "":
 		tries(os.Getenv(triesTo))
 	case realRole(role, args):
+	case role == "updater": // the program with nothing before its words, as a button starts it
+		t := quick
+		if os.Getenv(isReal) != "" {
+			t = slower
+		}
+		os.Exit(run(args, os.Stdin, os.Stdout, t))
 	case role != "":
 		os.Exit(standIn(role))
 	case len(args) > 1 && args[0] == "reach":
@@ -1098,8 +1105,12 @@ func tries(dir string) {
 	var words []string
 	b, _ := os.ReadFile(filepath.Join(dir, "words"))
 	json.Unmarshal(b, &words)
-	for name, more := range map[string][]string{"as it is": nil, "cleared": nil, "apart": {"-apart"}, "as the part apart": nil} {
-		c := exec.Command(os.Args[0], append(slices.Clone(words), more...)...)
+	var button []string
+	b, _ = os.ReadFile(filepath.Join(dir, "button"))
+	json.Unmarshal(b, &button)
+	with := func(more string) []string { return append(slices.Clone(words), more) }
+	for name, words := range map[string][]string{"as it is": words, "cleared": words, "apart": with("-apart"), "as the part apart": words, "to put it ready": with("-ready"), "as the button": button} {
+		c := exec.Command(os.Args[0], words...)
 		c.Env = slices.DeleteFunc(os.Environ(), func(e string) bool {
 			return strings.HasPrefix(e, triesTo) || name != "as it is" && strings.HasPrefix(e, "WORKMATE_AGENT")
 		})
@@ -1122,21 +1133,25 @@ func TestASessionCannotStartIt(t *testing.T) {
 	p.open()
 	was := linked(p.at)
 	words, _ := json.Marshal(p.command(nil, p.appArgs()...).Args[1:])
+	p.update(exitDone, append(p.appArgs(), "-ready")...) // a person did
+	offer := p.has("offer.json")
+	button, _ := json.Marshal([]string{"update", "-go", p.offer().ID, "-settings", p.set, "-apart"})
 	for _, kind := range []string{wire.Claude, wire.OpenAI, wire.Own} {
 		dir := t.TempDir()
 		os.WriteFile(filepath.Join(dir, "words"), words, 0o600)
+		os.WriteFile(filepath.Join(dir, "button"), button, 0o600)
 		h := &agent.Host{Claude: p.self, Codex: p.self, Mark: "test", Emit: func(string, wire.Event) {},
 			Env: []string{triesTo + "=" + dir, looksItself + "=1", "WORKMATE_DIR=" + p.set, "WORKMATE_TEST_SERVER=" + p.at}}
 		t.Cleanup(h.Close)
 		go h.Send(agent.Job{Session: "s", Message: "m", Folder: dir, Model: "x", Account: agent.Account{ID: "a", Kind: kind, Dir: dir, URL: "http://127.0.0.1:1"}}, "hello")
-		for _, name := range []string{"as it is", "cleared", "apart", "as the part apart"} {
+		for _, name := range []string{"as it is", "cleared", "apart", "as the part apart", "to put it ready", "as the button"} {
 			p.soon(kind+" tries, "+name, func() bool { return is(dir, name) })
 			if b, _ := os.ReadFile(filepath.Join(dir, name)); !strings.HasPrefix(string(b), "2 ") || !strings.Contains(string(b), "a session cannot") {
 				t.Errorf("%s, %s: %s", kind, name, b)
 			}
 		}
 	}
-	if linked(p.at) != was || len(p.server().Asked) > 0 || p.has("replace.json") != "" {
+	if linked(p.at) != was || len(p.server().Asked) > 0 || p.has("replace.json") != "" || p.has("offer.json") != offer {
 		t.Fatalf("it began: %q", p.server().Asked)
 	}
 	if ofSession {
@@ -1148,5 +1163,192 @@ func TestASessionCannotStartIt(t *testing.T) {
 	}
 	p.soon("it is done", func() bool { return p.state().Step == stepOver })
 	p.soon("nothing is left", func() bool { return !is(p.set, "before") })
+	p.check("new", outcomeNew)
+}
+
+// ---- What a person puts ready ----
+
+func (p *place) offer() ready.Offer {
+	p.t.Helper()
+	x, err := ready.Read(p.set)
+	if err != nil || x == nil {
+		p.t.Fatalf("nothing is ready: %v", err)
+	}
+	return *x
+}
+
+// presses starts the program as the button does it, and gives what it says first.
+func (p *place) presses(want int, id string) string {
+	p.t.Helper()
+	at := filepath.Join(p.dir, "updater.exe")
+	if !is(at, "") {
+		stand(p.t, at, "updater")
+	}
+	c := exec.Command(at, "-go", id, "-settings", p.set, "-apart")
+	c.Env = p.env()
+	b, err := c.CombinedOutput()
+	if got := code(err); got != want {
+		p.t.Fatalf("it said %d, want %d:\n%s", got, want, b)
+	}
+	return string(b)
+}
+
+func (p *place) ends(outcome string) {
+	p.t.Helper()
+	p.soon("it is over", func() bool { s := p.state(); return s.Step == stepOver && s.Outcome == outcome })
+	p.soon("nothing is left", func() bool { return !is(p.set, "before") })
+}
+
+func TestTheButtonReplacesWhatAPersonPutReady(t *testing.T) {
+	t.Parallel()
+	p := newPlace(t, "new")
+	p.open()
+	was := linked(p.at)
+	p.update(exitDone, append(append(p.appArgs(), p.serverArgs("newer")...), "-ready", "-commit", "0123456789abc")...)
+	x := p.offer()
+	if x.Version != "0123456" || linked(p.at) != was || p.server().Phase != "" || p.has("replace.json") != "" || roleOf(p.app) != "old" {
+		t.Fatalf("it did more than to put it ready: %+v", x)
+	}
+	if out := p.presses(exitCannot, "another"); !strings.Contains(out, "not ready any more") {
+		t.Error(out)
+	}
+	p.presses(exitDone, x.ID)
+	p.ends(outcomeNew)
+	p.check("new", outcomeNew)
+	if p.server().Version != "newer" || p.has("offer.json") != "" || p.state().Offer != x.ID {
+		t.Errorf("%+v, ready is %s", p.server(), p.has("offer.json"))
+	}
+	p.presses(exitCannot, x.ID) // it is no update any more
+
+	// The version that runs is no update either.
+	if out := p.update(exitDone, append(p.appArgs(), "-ready")...); !strings.Contains(out, "there already") || p.has("offer.json") != "" {
+		t.Errorf("%s %s", out, p.has("offer.json"))
+	}
+	for says, args := range map[string][]string{"-ready needs": append(p.serverArgs("x"), "-ready"), "only writes": append(p.appArgs(), "-ready", "-apart"), "belongs to": append(p.appArgs(), "-commit", "x"), "all the rest": append(p.appArgs(), "-go", "x")} {
+		if out := p.update(exitCannot, args...); !strings.Contains(out, says) {
+			t.Errorf("%q: %s", says, out)
+		}
+	}
+}
+
+func TestAVersionThatChangedIsNotPutThere(t *testing.T) {
+	t.Parallel()
+	p := newPlace(t, "new")
+	p.open()
+	was := linked(p.at)
+	script := filepath.Join(p.dir, "renew.txt")
+	os.WriteFile(script, []byte("the script of the server"), 0o600)
+	server := []string{"-replace", p.quoted(p.self, "renew", p.at, "newer", script), "-back", p.quoted(p.self, "renew", p.at, "old")}
+	puts := func() ready.Offer {
+		t.Helper()
+		p.update(exitDone, append(append(p.appArgs(), server...), "-ready")...)
+		return p.offer()
+	}
+	same := func(what string) {
+		t.Helper()
+		if roleOf(p.app) != "old" || linked(p.at) != was || p.server().Version != "old" {
+			t.Fatalf("%s: something was replaced: %+v", what, p.server())
+		}
+	}
+	x := puts()
+	b, _ := os.ReadFile(p.fresh)
+	os.WriteFile(p.fresh, append(slices.Clone(b), ' '), 0o700)
+	if out := p.presses(exitCannot, x.ID); !strings.Contains(out, "it changed after") {
+		t.Error(out)
+	}
+	same("the app")
+	os.WriteFile(p.fresh, b, 0o700)
+	os.WriteFile(script, []byte("something else"), 0o600)
+	if out := p.presses(exitCannot, x.ID); !strings.Contains(out, "it changed after") {
+		t.Error(out)
+	}
+	same("a script")
+	if slices.Contains(p.server().Asked, "prepare") {
+		t.Error("the sessions were held for it")
+	}
+
+	// It is looked at once more when no session is at work any more.
+	x = puts()
+	os.WriteFile(filepath.Join(p.at, "choose"), nil, 0o600)
+	p.presses(exitDone, x.ID)
+	p.soon("it waits", func() bool { return p.server().Phase == wire.UpdateGathering })
+	os.WriteFile(script, []byte("changed while it waits"), 0o600)
+	p.goesOn()
+	p.ends(outcomeNothing)
+	same("a script, later")
+	if s := p.state(); s.Code != exitCannot || !strings.Contains(s.Why, "it changed after") || p.server().Phase != wire.UpdateOff {
+		t.Errorf("%+v %+v", s, p.server())
+	}
+}
+
+// goesOn is somebody who chooses on the page.
+func (p *place) goesOn() {
+	f := p.server()
+	for f.Phase = wire.UpdateReady; p.server().Phase == wire.UpdateGathering; time.Sleep(5 * time.Millisecond) {
+		f.write(p.at) // the other side can write over it
+	}
+}
+
+// What a person puts ready while another version is put there is not lost.
+func TestAVersionThatIsPutReadyMeanwhile(t *testing.T) {
+	t.Parallel()
+	p := newPlace(t, "new")
+	p.open()
+	p.update(exitDone, append(p.appArgs(), "-ready")...)
+	first := p.offer().ID
+	os.WriteFile(filepath.Join(p.at, "choose"), nil, 0o600)
+	p.presses(exitDone, first)
+	p.soon("it waits", func() bool { return p.server().Phase == wire.UpdateGathering })
+	if out := p.presses(exitCannot, first); !strings.Contains(out, "at work already") { // pressed twice
+		t.Error(out)
+	}
+	later := filepath.Join(p.dir, "later.exe")
+	stand(t, later, "ends")
+	p.update(exitDone, "-app", p.app, "-new", later, "-ready")
+	next := p.offer().ID
+	p.goesOn()
+	p.ends(outcomeNew)
+	p.check("new", outcomeNew)
+	if next == first || p.offer().ID != next {
+		t.Errorf("ready is %s", p.has("offer.json"))
+	}
+	// That one does not start. The old one comes back, the pages hear it, and it stays
+	// ready for another try.
+	p.presses(exitDone, next)
+	p.ends(outcomeBack)
+	if s := p.state(); roleOf(p.app) != "new" || s.Offer != next || s.Code != exitBack || s.Why == "" || p.offer().ID != next || !slices.Contains(p.server().Asked, "back") {
+		t.Errorf("%+v, asked %q", s, p.server().Asked)
+	}
+}
+
+// Somebody chooses on the page while the program asks the same in its window.
+func TestSomebodyChoosesOnThePage(t *testing.T) {
+	t.Parallel()
+	p := newPlace(t, "new")
+	os.WriteFile(filepath.Join(p.at, "choose"), nil, 0o600)
+	p.open()
+	c := p.command(nil, p.appArgs()...)
+	in, err := c.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close() // nobody types
+	said := filepath.Join(p.dir, "said")
+	f, err := os.Create(said)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	c.Stdout, c.Stderr = f, f
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer c.Process.Kill()
+	reads := func() string { b, _ := os.ReadFile(said); return string(b) }
+	p.soon("it asks", func() bool { return strings.Contains(reads(), "Type w") })
+	p.goesOn()
+	if err := c.Wait(); err != nil || !strings.Contains(reads(), "chosen on the page") {
+		t.Errorf("%v\n%s", err, reads())
+	}
 	p.check("new", outcomeNew)
 }

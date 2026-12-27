@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/ready"
 	"github.com/leonx03/workmate/internal/server"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -46,6 +47,10 @@ new version does not work. Start it in a window of your own, never from a sessio
                   or its ID if two have the same name
   -settings DIR   the settings of the app, if they are not in the usual place
   -apart          go on without this window and without questions
+  -ready          replace nothing yet, but put this version ready. The window of
+                  Workmate then has a button for it. Your own build script can do this
+  -commit NAME    with -ready: the commit of the new version, if the app does not say so
+  -go ID          replace with what was put ready under this ID. The button does this
 
 Give -app and -new, or -replace and -back, or all four. What you leave out stays as
 it is. Without -server it asks the app itself, if that is its own server.
@@ -99,6 +104,8 @@ type options struct {
 	computer           string // by its name or ID, if the person gave that
 	name               string // of this computer, as its app calls it
 	apart              bool
+	ready              *ready.Offer // only write this down
+	offer              *ready.Offer // do what this says
 }
 
 // Main is the whole program. It gives the exit code.
@@ -115,7 +122,7 @@ func run(args []string, in io.Reader, out io.Writer, t times) int {
 	if errors.Is(err, flag.ErrHelp) {
 		return exitDone
 	}
-	if err == nil && inSession() {
+	if err == nil && inSession() { // also to put a version ready
 		err = errors.New("a session cannot start this, because its own agent is stopped for it; use a window of your own")
 	}
 	if err == nil && o.apart && !alone {
@@ -138,6 +145,9 @@ func run(args []string, in io.Reader, out io.Writer, t times) int {
 		first(exitCannot, err.Error())
 		return exitCannot
 	}
+	if o.ready != nil {
+		return o.putReady(out, t)
+	}
 	free, err := lock(filepath.Join(o.settings, "replace.lock"))
 	if err != nil {
 		if errors.Is(err, errTaken) {
@@ -155,10 +165,7 @@ func run(args []string, in io.Reader, out io.Writer, t times) int {
 		r.person = true
 	}
 	r.out = out
-	r.ask = r.command
-	if len(o.reach) == 0 {
-		r.ask = r.socket
-	}
+	r.reaches()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	signals := make(chan os.Signal, 4)
@@ -176,8 +183,16 @@ func run(args []string, in io.Reader, out io.Writer, t times) int {
 	return r.do(ctx)
 }
 
+func (r *runner) reaches() {
+	r.ask = r.command
+	if len(r.o.reach) == 0 {
+		r.ask = r.socket
+	}
+}
+
 func parse(args []string, out io.Writer) (o options, err error) {
-	var reach, renew, back string
+	var reach, renew, back, commit, goes string
+	puts := false
 	f := flag.NewFlagSet("workmate-update", flag.ContinueOnError)
 	f.SetOutput(io.Discard) // it would show the words that it does not know
 	f.StringVar(&o.app, "app", "", "")
@@ -188,13 +203,42 @@ func parse(args []string, out io.Writer) (o options, err error) {
 	f.StringVar(&o.computer, "computer", "", "")
 	f.StringVar(&o.settings, "settings", "", "")
 	f.BoolVar(&o.apart, "apart", false, "")
+	f.BoolVar(&puts, "ready", false, "")
+	f.StringVar(&commit, "commit", "", "")
+	f.StringVar(&goes, "go", "", "")
 	if err := f.Parse(args); errors.Is(err, flag.ErrHelp) {
 		fmt.Fprint(out, usage)
 		return o, err
 	} else if err != nil || f.NArg() > 0 {
 		return o, errors.New("there is a word that it does not know, or a command without quotes around it; without any words it says what it takes")
 	}
+	if err := o.finds(); err != nil {
+		return o, err
+	}
+	if goes != "" {
+		given := false
+		f.Visit(func(x *flag.Flag) { given = given || !slices.Contains([]string{"go", "settings", "apart"}, x.Name) })
+		if given {
+			return o, errors.New("with -go all the rest was said when the version was put ready")
+		}
+		x, err := ready.Read(o.settings)
+		if err != nil {
+			return o, fmt.Errorf("what was put ready cannot be read: %w", err)
+		} else if x == nil || x.ID != goes {
+			return o, errNotReady
+		} else if err := ready.Same(x.All()...); err != nil {
+			return o, err
+		} else if err := os.Chdir(x.Dir); err != nil { // its commands count from there
+			return o, err
+		}
+		o.offer, o.app, o.fresh, o.computer = x, x.App.Path, x.New.Path, x.Computer
+		reach, renew, back = x.Reach, x.Replace, x.Back
+	}
 	switch {
+	case puts && (o.apart || o.app == ""):
+		return o, errors.New("-ready needs -app and -new, and only writes them down")
+	case commit != "" && !puts:
+		return o, errors.New("-commit belongs to -ready")
 	case (o.app == "") != (o.fresh == ""):
 		return o, errors.New("-app and -new belong together")
 	case (renew == "") != (back == ""):
@@ -217,20 +261,6 @@ func parse(args []string, out io.Writer) (o options, err error) {
 		if _, err := exec.LookPath((*c.to)[0]); err != nil {
 			return o, fmt.Errorf("%s: that program is not there: %w", c.name, err)
 		}
-	}
-	o.moved = o.settings != ""
-	if !o.moved {
-		o.settings = os.Getenv("WORKMATE_DIR")
-	}
-	if o.settings == "" {
-		base, err := os.UserConfigDir()
-		if err != nil {
-			return o, err
-		}
-		o.settings = filepath.Join(base, "workmate")
-	}
-	if o.settings, err = filepath.Abs(o.settings); err != nil {
-		return o, err
 	}
 	var cfg struct{ Name string }
 	if b, err := os.ReadFile(filepath.Join(o.settings, "config.json")); err != nil {
@@ -257,7 +287,27 @@ func parse(args []string, out io.Writer) (o options, err error) {
 	if runtime.GOOS != "windows" && runtime.GOOS != "linux" {
 		return o, errors.New("this works on Windows and Linux only")
 	}
-	return o, nil
+	if puts {
+		o.ready, err = o.offers(commit, reach, renew, back)
+	}
+	return o, err
+}
+
+// finds looks where the settings are.
+func (o *options) finds() (err error) {
+	o.moved = o.settings != ""
+	if !o.moved {
+		o.settings = os.Getenv("WORKMATE_DIR")
+	}
+	if o.settings == "" {
+		base, err := os.UserConfigDir()
+		if err != nil {
+			return err
+		}
+		o.settings = filepath.Join(base, "workmate")
+	}
+	o.settings, err = filepath.Abs(o.settings)
+	return err
 }
 
 // words splits a command. Quotes keep words together, and nothing else counts, so
@@ -338,10 +388,11 @@ type runner struct {
 	st     state
 	out    io.Writer
 	in     *bufio.Reader
-	person bool        // somebody is there to choose
-	leads  bool        // this update is ours, so we may call it off
-	stays  bool        // the new server does not go back
-	busy   atomic.Bool // something is half done, so nobody can stop it now
+	typed  <-chan string // the lines of the person, once the first was asked
+	person bool          // somebody is there to choose
+	leads  bool          // this update is ours, so we may call it off
+	stays  bool          // the new server does not go back
+	busy   atomic.Bool   // something is half done, so nobody can stop it now
 
 	// ask gives workmate-server a word of an update. It gives the exit code of that,
 	// and 5 if nothing answers.
@@ -536,8 +587,12 @@ func (r *runner) wait(ctx context.Context) int {
 func (r *runner) choose(ctx context.Context) {
 	for {
 		fmt.Fprint(r.out, "Type w to wait on, c to call it off, or the ID of what has to end: ")
-		line, ok := r.line(ctx)
-		if !ok {
+		line, ok, chosen := r.line(ctx)
+		if chosen {
+			fmt.Fprintln(r.out)
+			r.say("That was chosen on the page.")
+			return
+		} else if !ok {
 			if r.person = false; ctx.Err() == nil {
 				r.say("Nobody is here to choose, so that is for the page of Workmate now.")
 			}
@@ -569,19 +624,36 @@ func (r *runner) choose(ctx context.Context) {
 	}
 }
 
-func (r *runner) line(ctx context.Context) (string, bool) {
-	got := make(chan string, 1)
-	go func() {
-		defer close(got)
-		if s, err := r.in.ReadString('\n'); err == nil || s != "" {
-			got <- strings.TrimSpace(s)
+// line is what the person types. It gives up once nobody has to choose any more,
+// because somebody did that on the page.
+func (r *runner) line(ctx context.Context) (s string, ok, chosen bool) {
+	if r.typed == nil {
+		c := make(chan string)
+		r.typed = c
+		go func() {
+			defer close(c)
+			for {
+				s, err := r.in.ReadString('\n')
+				if err == nil || s != "" {
+					c <- strings.TrimSpace(s)
+				}
+				if err != nil {
+					return
+				}
+			}
+		}()
+	}
+	for {
+		select {
+		case s, ok := <-r.typed:
+			return s, ok, false
+		case <-ctx.Done():
+			return "", false, false
+		case <-time.After(r.t.Look):
+			if x, err := r.status(ctx); err == nil && x.Code != server.UpdateChoose {
+				return "", true, true
+			}
 		}
-	}()
-	select {
-	case s, ok := <-got:
-		return s, ok
-	case <-ctx.Done():
-		return "", false
 	}
 }
 
@@ -594,17 +666,29 @@ func (r *runner) do(ctx context.Context) int {
 	}
 	switch r.st.Step {
 	case stepServer, stepApp, stepBack:
-		return r.repair()
+		code, was := r.repair(), r.st.Offer
+		// Another version was put ready since then. The person wants that one.
+		if r.o.offer == nil || r.st.Step != stepOver || was == r.o.offer.ID {
+			return code
+		}
+		r.busy.Store(false)
+		r.leads, r.stays = false, false
 	case stepOver:
 		if _, err := os.Stat(r.st.Place + oldExt); r.st.Place != "" && err == nil {
 			r.tidy() // it was cut off just before that
 		}
 	}
 	r.st = state{Began: time.Now().UnixMilli(), Step: stepWait, Alone: r.alone()}
+	if r.o.offer != nil {
+		r.st.Offer = r.o.offer.ID
+	}
 	if err := r.begin(ctx); err != nil {
 		return r.nothing(exitCannot, err)
 	}
 	if err := r.ready(ctx); err != nil {
+		return r.never(ctx, err)
+	}
+	if err := r.same(); err != nil {
 		return r.never(ctx, err)
 	}
 	if r.busy.Store(true); ctx.Err() != nil {
@@ -654,6 +738,15 @@ func (r *runner) do(ctx context.Context) int {
 	}
 	r.st.App = partNew
 	return r.over(exitDone, outcomeNew, "")
+}
+
+// same makes sure that all is still what the person put ready. It comes once the
+// sessions of this computer are stopped, so none of them can change it after this.
+func (r *runner) same() error {
+	if r.o.offer == nil {
+		return nil
+	}
+	return ready.Same(r.o.offer.Files...)
 }
 
 // halfway leaves a new server that works with the app from before it.
@@ -708,6 +801,11 @@ func (r *runner) begin(ctx context.Context) error {
 	}
 	if err := r.lay(r.o.fresh); err != nil {
 		return err
+	}
+	// The copy has this hash, and only that copy is put there; see swap.
+	if r.o.offer != nil && r.st.NewSum != r.o.offer.New.Sum {
+		r.tidy()
+		return fmt.Errorf("the new app: %w", ready.ErrChanged)
 	}
 	return r.save()
 }
@@ -972,6 +1070,7 @@ func (r *runner) goBack(why string) int {
 			left = append(left, "the old server is not back: "+err.Error())
 		}
 	}
+	r.wentBack() // before the old app links, because that ends the update
 	started := false
 	if x, err := r.status(context.Background()); err == nil && r.st.App != "" {
 		r.st.know(x) // the app that did not work can still be on its list
@@ -986,6 +1085,7 @@ func (r *runner) goBack(why string) int {
 	if !started {
 		r.letGo() // what is there still runs, so the sessions go on in there
 	}
+	r.wentBack() // an app that is its own server only hears it now
 	if len(left) > 0 {
 		r.st.Left = strings.Join(left, "; ")
 		r.save() // still going back, so the next start tries again
@@ -1000,6 +1100,14 @@ func (r *runner) goBack(why string) int {
 		r.st.App = partOld
 	}
 	return r.over(exitBack, outcomeBack, why)
+}
+
+// wentBack lets the pages say so. An older server does not know that, and says that
+// Workmate was replaced.
+func (r *runner) wentBack() {
+	if x, err := r.status(context.Background()); err == nil && r.st.mine(x) {
+		r.act("back", clip(r.st.Why, 300))
+	}
 }
 
 // never ends it before anything was replaced.
@@ -1019,7 +1127,18 @@ func (r *runner) nothing(code int, err error) int {
 }
 
 func (r *runner) over(code int, outcome, why string) int {
-	r.st.Step, r.st.Outcome, r.st.Why, r.st.Ended = stepOver, outcome, why, time.Now().UnixMilli()
+	r.st.Step, r.st.Outcome, r.st.Why, r.st.Ended, r.st.Code = stepOver, outcome, why, time.Now().UnixMilli(), code
+	if outcome == outcomeNew {
+		// One that a person put ready meanwhile stays: that is another version.
+		if err := ready.Drop(r.dir, func(x ready.Offer) bool {
+			if r.st.Offer != "" {
+				return x.ID == r.st.Offer
+			}
+			return r.o.app != "" && x.At < r.st.Began
+		}); err != nil {
+			r.say("What was put ready could not be taken away: %v", err)
+		}
+	}
 	if err := r.save(); err != nil {
 		r.say("How it went could not be written down: %v", err)
 	} else {

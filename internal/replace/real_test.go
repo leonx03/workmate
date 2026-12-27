@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,6 +25,7 @@ import (
 	"github.com/leonx03/workmate/internal/app"
 	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/memory"
+	"github.com/leonx03/workmate/internal/ready"
 	"github.com/leonx03/workmate/internal/server"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -204,9 +206,27 @@ func realApp(role string) int {
 		log.Print(err)
 		return 2
 	}
+	go presses(ctx, a, far)
 	a.Run(ctx)
 	log.Print("app closes")
 	return 0
+}
+
+// presses is the person in the window of the app. The test writes down what they press.
+func presses(ctx context.Context, a *app.App, far string) {
+	for ; ctx.Err() == nil; time.Sleep(20 * time.Millisecond) {
+		at := filepath.Join(far, "press")
+		b, err := os.ReadFile(at)
+		if err != nil || patient(time.Second, func() error { return os.Remove(at) }) != nil {
+			continue
+		}
+		r := httptest.NewRequest(http.MethodPost, "/app/update", bytes.NewReader(b))
+		r.Header.Set("X-Workmate", "1")
+		w := httptest.NewRecorder()
+		a.Window(app.Desktop{LoginURL: func() string { return "" }}).ServeHTTP(w, r)
+		log.Printf("pressed %s: %d %s", b, w.Code, w.Body)
+		whole(filepath.Join(far, "pressed"), []byte(strconv.Itoa(w.Code)))
+	}
 }
 
 // realSetup links a folder in which an account may do all.
@@ -685,6 +705,90 @@ func TestRealPowerCut(t *testing.T) {
 			o.update(code, "", append(o.args("newer"), o.apps()...))
 			o.is(now, outcome)
 			o.once("slow a", "quick b", "quick c")
+		})
+	}
+}
+
+// A person puts a version ready and presses the button in the window of the app. The
+// app starts the program, which outlives it.
+func TestRealButton(t *testing.T) {
+	for _, x := range []struct {
+		name, old, fresh, server, do string
+		outcome, app                 string
+	}{
+		{"when the steps are done", "old", "new", "newer", wire.UpdateStart, outcomeNew, "new"},
+		{"now", "old", "new", "newer", wire.UpdateNow, outcomeNew, "new"},
+		{"from waiting to now", "old", "new", "", wire.UpdateStart + " " + wire.UpdateNow, outcomeNew, "new"},
+		{"now, and it ends at once", "old", "ends", "newer", wire.UpdateNow, outcomeBack, "old"},
+		{"alone, now", "alone-old", "alone-new", "", wire.UpdateNow, outcomeNew, "alone-new"},
+		{"alone, now, and it ends at once", "alone-old", "alone-ends", "", wire.UpdateNow, outcomeBack, "alone-old"},
+	} {
+		t.Run(x.name, func(t *testing.T) {
+			t.Parallel()
+			o := newOffice(t, x.old, x.fresh)
+			o.works()
+			was := o.run()
+			updater := filepath.Join(o.dir, "updater.exe")
+			stand(t, updater, "updater")
+			if out, err := o.env(exec.Command(updater, append(append(o.args(x.server)[1:], o.apps()...), "-ready")...)).CombinedOutput(); err != nil {
+				t.Fatalf("%v %s", err, out)
+			}
+			offer, err := ready.Read(o.set)
+			if err != nil || offer == nil {
+				t.Fatal(err)
+			}
+			press := func(word map[string]string) {
+				t.Helper()
+				os.Remove(filepath.Join(o.far, "pressed"))
+				b, _ := json.Marshal(word)
+				whole(filepath.Join(o.far, "press"), b)
+				o.soon("the window answers", func() bool { return is(o.far, "pressed") })
+				if b, _ := os.ReadFile(filepath.Join(o.far, "pressed")); string(b) != "204" {
+					t.Fatalf("%v: %s", word, b)
+				}
+			}
+			do, then, _ := strings.Cut(x.do, " ")
+			press(map[string]string{"do": do, "offer": offer.ID})
+			atOnce := do == wire.UpdateNow || then != ""
+			if do == wire.UpdateStart {
+				o.soon("the sessions are held", func() bool { return o.status().Phase == wire.UpdateHolding })
+				if o.count("done", "slow a") != 0 {
+					t.Error("it did not wait for the step")
+				}
+			}
+			if then != "" {
+				b, _ := os.ReadFile(filepath.Join(o.far, "update.json"))
+				var now struct{ ID string }
+				json.Unmarshal(b, &now)
+				press(map[string]string{"do": then, "id": now.ID})
+			} else if !atOnce {
+				os.WriteFile(filepath.Join(o.dir, "notes", "go-a"), nil, 0o600)
+			}
+			o.soon("it is over", func() bool {
+				s := ready.Last(o.set)
+				return s.Step == ready.Over && s.Offer == offer.ID
+			})
+			if o.once("quick b", "quick c"); !atOnce {
+				o.once("slow a")
+			} else if ran, done := o.count("ran", "slow a"), o.count("done", "slow a"); ran != 1 || done != 0 {
+				t.Errorf("the step that was cut off began %d times and ended %d times", ran, done)
+			}
+			heard, _ := os.ReadFile(filepath.Join(o.dir, "notes", "heard"))
+			if got := strings.Contains(string(heard), "Look first at what was done"); got != atOnce {
+				t.Errorf("it heard that something was cut off: %v\n%s", got, heard)
+			}
+			o.is(x.app, x.outcome)
+			if o.run() == was {
+				t.Error("the same start of the app is still there")
+			}
+			now, _ := os.ReadFile(filepath.Join(o.far, "update.json"))
+			if got := strings.Contains(string(now), `"back":`); got != (x.outcome == outcomeBack) {
+				t.Errorf("the pages hear that it went back: %v\n%s", got, now)
+			}
+			if is(o.set, "offer.json") != (x.outcome == outcomeBack) {
+				t.Error("it is ready still, or not any more")
+			}
+			o.soon("nothing is left", func() bool { return !is(o.set, "before") })
 		})
 	}
 }
