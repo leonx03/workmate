@@ -98,6 +98,10 @@ func TestTheLimitDoesNotEndWorkInTheBackground(t *testing.T) {
 	x.says(serves)
 	x.r.turns, x.r.begun = 0, false // without what comes after a turn
 	list := x.more(mostIdle)
+	if n := x.h.Trim(mostIdle); n != 0 {
+		t.Errorf("%d went, and only four rest without such work", n)
+	}
+	list = x.more(mostIdle + 1)
 	if n := x.h.Trim(mostIdle); n != 1 {
 		t.Errorf("%d went", n)
 	}
@@ -105,9 +109,30 @@ func TestTheLimitDoesNotEndWorkInTheBackground(t *testing.T) {
 	list[0].there("the next one", false)
 	list[1].there("the one after that", true)
 	x.says(served)
-	x.h.Trim(3)
+	x.h.Trim(mostIdle)
 	x.there("once that work ended", false)
 	list[1].there("a later one", true)
+}
+
+// However many agents have work in the background, one that just finished stays for
+// what comes after a turn, such as the summary at the limit that a person set.
+func TestWorkInTheBackgroundPushesNobodyOut(t *testing.T) {
+	for _, n := range []int{mostIdle, mostIdle + 2} {
+		x := newHeld(t, wire.Claude, wire.Yes)
+		x.hasProgram()
+		for _, y := range x.more(n) {
+			y.says(serves)
+		}
+		x.r.now.room = wire.Room{Limit: 1000}
+		x.says(turned)
+		x.h.Trim(mostIdle) // the end of the turn does that too, but beside this
+		x.there("just after its turn", true)
+		x.answered()
+		x.says(sized)
+		if sent := x.answered(); !strings.Contains(sent, "/compact") || !x.r.now.compact || !x.r.now.own {
+			t.Errorf("with %d others no summary began: %s", n, sent)
+		}
+	}
 }
 
 func TestMemoryEndsWorkInTheBackgroundLast(t *testing.T) {

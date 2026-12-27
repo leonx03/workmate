@@ -44,6 +44,10 @@ func TestMain(m *testing.M) {
 		clean()
 		os.Exit(code)
 	}
+	answersAsAgent()
+}
+
+func answersAsAgent() {
 	var hog []byte
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(nil, 1<<20)
@@ -288,10 +292,10 @@ func TestWorkInTheBackgroundMakesRoomLast(t *testing.T) {
 		m.say(t.Context(), id, "serve")
 		m.until(id+" rests", func() bool { return m.has(id, wire.Done) })
 	}
-	for i := range 4 {
+	for i := range 5 {
 		m.say(t.Context(), fmt.Sprintf("session%03d", i), "hello")
 	}
-	m.until("at most four stay", func() bool { return host.Busy() == 0 && len(host.Memory()) == 4 })
+	m.until("at most four stay beside those", func() bool { return host.Busy() == 0 && len(host.Memory()) == 6 })
 	if ends("serving001") || ends("serving002") {
 		t.Fatal("the limit ended what ran in the background")
 	}

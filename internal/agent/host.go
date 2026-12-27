@@ -31,7 +31,7 @@ import (
 const (
 	keepIdle     = 10 * time.Minute // an agent without work stops after this
 	haltTime     = 10 * time.Second // to end a turn when asked, before the agent itself is ended
-	mostIdle     = 4                // and the longest idle one sooner, if there are more
+	mostIdle     = 4                // and the longest idle one sooner, if there are more; not counting those with long work
 	leaveTime    = 10 * time.Second // for an agent to stop by itself
 	maxOutput    = 8 << 10          // of a tool result, what is kept
 	measureEvery = 15 * time.Second // how often to look in a long turn how full the conversation is
@@ -1170,7 +1170,8 @@ func (h *Host) idleLocked() []*run {
 }
 
 // Trim lets idle agents go until at most keep are left, the longest idle one
-// first. It returns how many went. One with long work counts, but always stays.
+// first. It returns how many went. Those with long work stay and do not count, or
+// they would push out one that just finished, before its summary and its commits.
 func (h *Host) Trim(keep int) (n int) {
 	list := h.idle()
 	if len(list) <= keep {
@@ -1179,10 +1180,9 @@ func (h *Host) Trim(keep int) (n int) {
 	lookAll(list)
 	h.mu.Lock() // so that none of them gets a message meanwhile
 	defer h.mu.Unlock()
-	list = h.idleLocked()
-	most := max(len(list)-keep, 0)
-	for _, r := range list {
-		if n < most && !r.keeps() && r.rest("") {
+	list = slices.DeleteFunc(h.idleLocked(), (*run).keeps)
+	for _, r := range list[:max(len(list)-keep, 0)] {
+		if r.rest("") {
 			n++
 		}
 	}

@@ -62,6 +62,12 @@ func actsAsDocker(name, here string, args []string) int {
 	case starts("create "):
 		fmt.Fprintln(os.Stderr, "no tunnel here")
 		return 1
+	case strings.Contains(all, "/opt/box/give-back ") && there("commits"):
+		b, _ := os.ReadFile(filepath.Join(here, "commits"))
+		os.Stdout.Write(b)
+	case strings.Contains(all, "/opt/box/enter login claude ") && there("agent"):
+		os.Setenv(actsAsAgent, "1")
+		answersAsAgent()
 	case strings.HasSuffix(all, "claude auth login"):
 		fmt.Println("Open https://claude.ai/made-up to sign in")
 	}
@@ -409,6 +415,37 @@ func TestTheSandboxIsMadeBeforeThereIsRoom(t *testing.T) {
 	}
 	d.free.Store(16 << 30)
 	d.until("the other goes on", func() bool { return count(in) == 2 })
+}
+
+// However many agents have work in the background, a sandbox stays after a turn until
+// the commits are out.
+func TestTheCommitsAreOutBeforeTheSandboxCloses(t *testing.T) {
+	d := newDockerTest(t)
+	d.put("agent")
+	d.keep(func(c *Config) { c.Folders[0].Who["o"] = wire.Rule{Write: wire.Yes} })
+	work := d.cfg.Folders[0].Path
+	gitIn(t, work, "init", "-q", "-b", "main")
+	gitIn(t, work, "commit", "-q", "--allow-empty", "-m", "first")
+	copied := filepath.Join(t.TempDir(), "copy")
+	gitIn(t, work, "clone", "-q", work, copied)
+	gitIn(t, copied, "commit", "-q", "--allow-empty", "-m", "second")
+	gitIn(t, copied, "bundle", "create", "-q", filepath.Join(d.here, "commits"), "HEAD")
+
+	tell := func(session, place, text string) {
+		d.prepare(t.Context(), wire.Command{Session: session, Folder: work, Account: "o", Place: place, Text: text},
+			agent.Job{Session: session, Folder: work, Account: d.cfg.Accounts[1]})
+		d.until(session+" rests", func() bool { return d.has(session, wire.Done) })
+	}
+	for i := range 4 {
+		tell(fmt.Sprintf("serving%03d", i), wire.Direct, "serve")
+	}
+	tell("commits001", wire.Sandbox, "hello")
+	time.Sleep(time.Second) // an agent that was let go is gone by then, with its sandbox
+	d.bringAndTell(t.Context(), "commits001")
+	_, branch := ownBranch("commits001")
+	if out := gitIn(t, work, "for-each-ref", "--format=%(subject)", "refs/heads/"+branch); out != "second" {
+		t.Errorf("the commits are not out: %q; idle %d, sandboxes %v", out, d.opt.Agent.Idle(), d.boxNames())
+	}
 }
 
 // An account that did not sign in there hears that, and nothing is made for it.
