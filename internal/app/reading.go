@@ -106,10 +106,11 @@ func (a *App) closedFrom(folder string) []string {
 // wide reports whether a folder holds places that stay closed. That is so for
 // a whole disk and for a home folder.
 func (a *App) wide(folder string) bool {
-	gone := a.Config().Deleted // no sign-ins, only old work
-	return slices.ContainsFunc(a.closedIn(folder), func(c string) bool {
-		return !slices.ContainsFunc(gone, func(x Deleted) bool { return under(x.Dir, c) })
-	})
+	gone := []string{} // no sign-ins, only old work
+	for _, x := range a.Config().Deleted {
+		gone = append(gone, names(x.Dir)...)
+	}
+	return slices.ContainsFunc(a.closedIn(folder), func(c string) bool { return !shut(gone, final(c)) })
 }
 
 // closedIn lists what is closed in a folder, by the names it has there.

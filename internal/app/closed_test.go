@@ -331,3 +331,29 @@ func TestNoSearchAroundAClosedPlace(t *testing.T) {
 		t.Errorf("a search in its own folder: %s", got)
 	}
 }
+
+// TestDeletedWorkBehindALinkIsNoSignIn: what was deleted stays closed by both
+// names too, but a folder around it does not count as one with sign-ins.
+func TestDeletedWorkBehindALinkIsNoSignIn(t *testing.T) {
+	for kind, link := range links() {
+		t.Run(kind, func(t *testing.T) {
+			a, home := newApp(t)
+			other, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			made(t, other, "all", "deleted", "x.txt")
+			work := filepath.Join(home, "work")
+			link(t, filepath.Join(other, "all"), work)
+			a.keep(func(c *Config) { c.Deleted = []Deleted{{Dir: filepath.Join(work, "deleted")}} })
+			if !shuts(a.closed(), filepath.Join(other, "all", "deleted", "x.txt")) {
+				t.Error("what was deleted is open by its real name")
+			}
+			for _, dir := range []string{other, filepath.Join(other, "all"), work} {
+				if a.wide(dir) {
+					t.Errorf("%s counts as one with sign-ins", dir)
+				}
+			}
+		})
+	}
+}
