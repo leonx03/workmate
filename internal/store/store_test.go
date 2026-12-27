@@ -654,3 +654,88 @@ func TestAPersonStopsAParkedQuestion(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 }
+
+// numbers are the places of these steps.
+func numbers(evs []wire.Event) (all []int64) {
+	for _, ev := range evs {
+		all = append(all, ev.Seq)
+	}
+	return all
+}
+
+func TestPartsOfASession(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	id, _, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x"}, "hi", "me") // 1 and 2
+	ask := func(id string) wire.Event { return wire.Event{Kind: wire.Ask, ID: id, Tool: "Bash"} }
+	s.Append(id,
+		tool("a", "Agent", "First"), tool("b", "Agent", "Second"), // 3, 4
+		of("a", tool("a1", "Read", "x")), of("b", tool("b1", "Read", "x")), of("a", tool("a2", "Agent", "Deeper")), // 5, 6, 7
+		tool("own", "Grep", "x"), of("a", result("a1", true, "")), result("own", true, ""), // 8, 9, 10
+		of("a", ask("qa")), of("b", ask("qb")), ask("q"), // 11, 12, 13
+		wire.Event{Kind: wire.Answer, ID: "qa", OK: true}, wire.Event{Kind: wire.Answer, ID: "q", OK: true}, // 14, 15
+		result("a", true, "Done"), of("x", tool("x1", "Read", "x"))) // 16, 17
+	check := func(when string, cases ...[]any) {
+		t.Helper()
+		for _, c := range cases {
+			evs, first, last, err := s.Part(id, c[0].(string), int64(c[1].(int)), c[2].(int))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sum, _ := s.Session(id); last != sum.Last {
+				t.Errorf("%s: the last step is %d, not %d", when, sum.Last, last)
+			}
+			is(t, []any{when, c[0], c[1], numbers(evs), first}, []any{when, c[0], c[1], c[3], int64(c[4].(int))})
+		}
+	}
+	for _, when := range []string{"at work", "opened again"} {
+		check(when,
+			// An open question stays with the session, because a person answers it there.
+			[]any{"", 0, 60, []int64{1, 2, 3, 4, 8, 10, 12, 13, 15, 16}, 1},
+			[]any{"", 0, 4, []int64{12, 13, 15, 16}, 12},
+			[]any{"", 12, 3, []int64{4, 8, 10}, 4},
+			[]any{"", 4, 60, []int64{1, 2, 3}, 1},
+			[]any{"a", 0, 60, []int64{3, 5, 7, 9, 11, 14, 16}, 1},
+			// The step that began it always comes with the newest ones.
+			[]any{"a", 0, 2, []int64{3, 14, 16}, 14},
+			[]any{"a", 14, 2, []int64{9, 11}, 9},
+			[]any{"a", 9, 60, []int64{3, 5, 7}, 1},
+			[]any{"b", 0, 60, []int64{4, 6, 12}, 1},
+			[]any{"x", 0, 60, []int64{17}, 1}, // its begin is not known
+			[]any{"unknown", 0, 60, []int64(nil), 1},
+		)
+		s = open(t, dir)
+	}
+	// The end of the turn is the end of who was still at work, and of its question.
+	s.Append(id, wire.Event{Kind: wire.Stopped, Text: "The computer stopped"}, tool("own2", "Read", "x")) // 18, 19
+	check("after its end", []any{"b", 0, 60, []int64{4, 6, 12, 18}, 1}, []any{"a", 0, 60, []int64{3, 5, 7, 9, 11, 14, 16}, 1}, []any{"", 0, 5, []int64{13, 15, 16, 18, 19}, 13})
+	if _, _, _, err := s.Part("nothere", "", 0, 60); err != ErrUnknown {
+		t.Errorf("a session that is not there: %v", err)
+	}
+}
+
+// A turn can hold thousands of steps of subagents between those of its session.
+func TestAPageBetweenManySubagents(t *testing.T) {
+	s := open(t, t.TempDir())
+	id, _, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x"}, "hi", "me")
+	evs := []wire.Event{tool("a", "Agent", "First")}
+	for i := range 10 {
+		for range 150 {
+			evs = append(evs, of("a", tool("in", "Read", "x")), of("a", result("in", true, strings.Repeat("output ", 1000))))
+		}
+		evs = append(evs, wire.Event{Kind: wire.Text, Text: string(rune('0' + i))})
+	}
+	s.Append(id, evs...)
+	start := time.Now()
+	own, first, last, err := s.Part(id, "", 0, 60)
+	if took := time.Since(start); took > 100*time.Millisecond {
+		t.Errorf("it took %v", took)
+	}
+	if err != nil || len(own) != 13 || first != 1 || last != 3013 || own[12].Text != "9" || own[3].Text != "0" {
+		t.Errorf("%d steps from %d to %d: %v", len(own), first, last, err)
+	}
+	sub, first, _, _ := s.Part(id, "a", 0, 60)
+	if len(sub) != 61 || sub[0].Tool != "Agent" || first != sub[1].Seq || sub[60].Seq != 3012 {
+		t.Errorf("%d steps of the subagent from %d", len(sub), first)
+	}
+}

@@ -349,6 +349,18 @@ const showsReports = async (p, want) => {
 };
 // A coordinator of a folder with nothing in it but its thread.
 const alone = d => { d.state.sessions.push(session('n0', 'Coordinator of notes', 'idle', 3, {folder: notes, role: 'coordinator'})); d.state.sessions[4].parent = 'n0'; d.inIt = {...inIt, [notes]: []} };
+// What the subagent b1 did, between the steps of the session and of another one.
+const within = (sub, list) => list.map(([kind, more]) => [kind, {...more, parent: sub}]);
+// Ten steps of the session, with hundreds of two subagents around each.
+const between = [['user', {text: 'Make the order button work on small screens'}], ['tool', {id: 'b1', tool: 'Agent', text: helpers[0].name, detail: 'prompt: Look'}], ['tool', {id: 'b2', tool: 'Agent', text: helpers[1].name, detail: 'prompt: Look'}],
+  ...[...Array(10)].flatMap((_, i) => [...[...Array(150)].flatMap((_, k) => within('b' + (1 + k % 2), tool(`g${i}-${k}`, 'Read', `sub-${i * 150 + k}.js`, true))), ...tool('n' + i, 'Read', `own-${i}.js`, true)])];
+const prompted = 'description: Read the tests of the order button\nprompt: \nRead every test of the order button, and say which ones do not look at the width.\n\nChange nothing.\nrun_in_background: false\nsubagent_type: general-purpose';
+const sideBySide = [...steady(0), ['tool', {id: 'b1', tool: 'Agent', text: helpers[0].name, detail: prompted, at: NOW - 4 * MIN}], ['tool', {id: 'b2', tool: 'Agent', text: helpers[1].name, detail: prompted, at: NOW - 3 * MIN}],
+  ...within('b1', tool('i1', 'Grep', 'order-button', true)), ...within('b2', tool('j1', 'Read', 'small.css', true)), ...tool('o1', 'Read', 'own.js', true), ...within('b1', [...tool('i2', 'Bash', 'npm test', false), ...tool('i3', 'Read', 'tests/order-button.test.js')])];
+// atB1 opens a session with what its subagent did until the end that is given.
+const atB1 = (now, ...end) => ({at: 's/s3/b1', data: d => { Object.assign(d.state.sessions[2], now) }, talk: [...sideBySide, ...end]});
+const report = 'Two of the nine tests do not look at the width:\n\n- `small-screen.test.js` only looks whether the button is there\n- `cart.test.js` sets the width itself\n\n**The others are fine.** I changed nothing.';
+const rowOfB = (p, name) => p.locator('#log .subs button.job', {hasText: name});
 const crewTalk = [['user', {text: 'Fix the order button, and see why the start page is slow'}], ['text', {text: 'I start a thread for each.'}],
   ...[['c1', 's1'], ['c2', 's3'], ['c3', 'gone']].flatMap(([id, to]) => [['tool', {id, tool: 'mcp__workmate__start_session', text: 'a title', detail: 'task: the whole message'}], ['result', {id, ok: true, text: `Started as ${to}. You get a message when it is finished, so do not wait or look for it in this turn.`}]]),
   ['text', {text: 'Both are at work. I tell you when there is something for you to decide.'}], ['done', {ms: 21000}]];
@@ -823,8 +835,13 @@ const states = {
   // Two subagents ask something at the same time: each question says which one, and so do the rows.
   'subagents-ask': {at: 's/s3', both: true, data: d => { crew('s3')(d); Object.assign(d.state.sessions[2], {state: 'asking', now: doing(12, '', '', 0, step(helpers[0], 'Bash', 'npm test', 65, 'asking'), step({...helpers[1], name: long}, 'mcp__workmate__propose_setup', '', 9, 'asking'), helpers[2])}) },
     talk: [...steady(0), ['tool', {id: 'b1', tool: 'Agent', text: helpers[0].name}], ['tool', {id: 'b2', tool: 'Agent', text: long}], ['ask', {id: 'q8', parent: 'b1', tool: 'Bash', text: 'npm test', detail: 'npm test'}], ['ask', {id: 'q9', parent: 'b2', tool: 'Write', text: 'cart.css', detail: 'cart.css', why: 'This computer is set to ask first'}]], act: async p => {
-      await says(p, '#log', `The subagent “${helpers[0].name}” asks this.`, `The subagent “${long}” asks this.`, 'asks you Read the tests of the order button 4m Bash: npm test 1m 5s', 'Workmate: propose setup 9s');
+      await says(p, '#log', `The subagent “${helpers[0].name}” asks this.`, `The subagent “${long.slice(0, 79)}…” asks this.`, 'asks you Read the tests of the order button 4m Bash: npm test 1m 5s', 'Workmate: propose setup 9s');
       await p.locator('#log .ask').first().evaluate(e => e.scrollIntoView({block: 'start'}));
+    }},
+  // Hidden signs in the name of a subagent are shown, not followed, and a yes leaves the question with its other steps.
+  'subagents-ask-hidden': {at: 's/s3', data: d => { Object.assign(d.state.sessions[2], {state: 'asking', now: doing(12, '', '', 0, step(helpers[0], 'Bash', 'npm test', 65, 'asking'))}) },
+    talk: [...steady(0), ['tool', {id: 'b1', tool: 'Agent', text: 'Read \u202eeht\u200b tests'}], ['ask', {id: 'q8', parent: 'b1', tool: 'Bash', text: 'npm test', detail: 'npm test'}]], act: async p => {
+      const t = await p.locator('.because').textContent(); if (t !== 'The subagent “Read U+202EehtU+200B tests” asks this.') throw new Error('the question says ' + t);
     }},
   // The page has only the last steps, so the name comes from the list of the server; and one that nobody knows.
   'subagents-ask-row': {at: 's/s0', width: 1440, data: d => { crew('s3')(d); Object.assign(d.state.sessions[2], {state: 'asking', now: doing(12, 'Read', 'cart.css', 80, step(helpers[0], 'Bash', 'npm test', 65, 'asking'))}); Object.assign(d.state.sessions.at(-1), {state: 'asking', now: doing(5, '', '', 0, step(helpers[1], 'Write', 'cart.css', 7, 'asking'))}) },
@@ -1077,7 +1094,7 @@ const states = {
   'works': {at: 's/s0', both: true, width: 1440, data: everyone, talk: crewTalk, act: async p => {
     if (!await p.locator('#crew').isVisible()) await p.getByRole('button', {name: 'Who works 6'}).click();
     await says(p, '#crew', 'Waiting for you 1', 'Stopped 3', 'At work 6', 'Ready 2', 'asks you Make the order', '1m Bash: Remove the old build', 'working Look at the slow start page 12m Bash: Run the tests of the start page 14s session · 3 subagents · Opus 5.6', 'You have reached the limit', 'failed Ask the server', '31s Failed: The server did not answer', 'stopped Look at the old design 40s Stopped, because the turn ended', 'done Find every place that sets the width done in 1m', 'ready Write a file hello.txt 4m ago The file hello.txt', 'computer off Sort the photos', 'laptop is off', 'sent Write the text', 'Waits for desktop');
-    if (await p.locator('#crew button', {hasText: 'Read the tests of the order'}).count()) throw new Error('a subagent looks as if it can be opened');
+    if (await p.locator('#crew button', {hasText: 'Read the tests of the order'}).count() !== 1) throw new Error('a subagent cannot be opened');
     await stays(p);
   }},
   // The computer has the next message, but the turn did not begin: what is known is of the one before.
@@ -1098,12 +1115,89 @@ const states = {
   'works-many': {at: 's/s0', on: 'window', width: 1440, data: d => { crew('none')(d); Object.assign(d.state.sessions.at(-1), {now: {...ended('All of it was read.', ...[...Array(20)].map((_, i) => sub('w' + i, `Read part ${i + 1} of the plan`, 'done', 30, 60 + i * 9, 'It is clear'))), more: 5}}) }, talk: crewTalk, act: p => says(p, '#crew', 'Ready 20', 'and 5 more subagents')},
   'works-line': {at: 's/s0', data: everyone, talk: crewTalk, act: async p => {
     await says(p, '#log .subs', 'Subagents 2 at work, 1 failed, 1 stopped, 1 done');
-    const phone = !await p.locator('#crew').isVisible(); await p.locator('#log .subs button:visible').click(); await p.locator('#crew div.job').first().waitFor(); if (phone) { await goes(p, 't/s0', 'the line of the subagents'); await p.goBack(); await p.locator('#log .subs').waitFor() }
+    const phone = !await p.locator('#crew').isVisible(); await p.locator('#log .subs button:visible').click(); await p.locator('#crew [data-k^="sub/"]').first().waitFor(); if (phone) { await goes(p, 't/s0', 'the line of the subagents'); await p.goBack(); await p.locator('#log .subs').waitFor() }
   }},
   // A session without a role has no column, so they stand in its conversation.
   'works-session': {at: 's/s3', both: true, data: everyone, talk: [...busy.slice(0, 1), ...helpers.map(x => ['tool', {id: x.id, tool: 'Agent', text: x.name, detail: 'prompt: Look'}]), ['result', {id: 'b3', ok: true, text: 'The width is set in cart.css'}]], act: async p => {
     await says(p, '#log .subs', 'Subagents: 2 at work, 1 done', 'working Read the tests of the order button 4m Read: tests/order-button.test.js 3s', 'working Try the button on a small screen 3m', 'done Find every place that sets the width done in 1m The width is set');
     await p.evaluate(() => { const s = state.sessions.find(s => s.id === 's3'), head = document.querySelector('#log .subs summary'); head.focus(); on.session({...s, now: {...s.now, subs: s.now.subs.map(x => ({...x, state: 'done', ended: x.since + 9000}))}}); if (document.activeElement !== head) throw new Error('the focus is gone'); if (!head.textContent.includes('3 done')) throw new Error('it says ' + head.textContent); on.session(s) });
+  }},
+  // One subagent, opened from its row: only its own steps, and the newest one is open.
+  'subagent': {...atB1({now: doing(12, '', '', 0, ...helpers)}), both: true, width: 1440, act: async p => {
+    await says(p, 'main', '← Back to Look at the slow start page', 'Read the tests of the order button working 4m', 'Task from Look at the slow start page Read every test', 'Change nothing.', 'Grep order-button done', 'Bash npm test failed', 'Read tests/order-button.test.js', 'A subagent only gets work from its session.');
+    const t = await p.locator('#log').innerText(); for (const x of ['small.css', 'own.js', 'run_in_background', 'Make the order button']) if (t.includes(x)) throw new Error('it shows ' + x);
+    const open = await p.locator('#log .ln').evaluateAll(l => l.map(e => +(e.querySelector('button').ariaExpanded === 'true')).join('')); if (open !== '1001') throw new Error('these are open: ' + open);
+    if (await p.locator('textarea, .now, .run').count()) throw new Error('it has more than a subagent has');
+  }},
+  'subagent-phone': {...atB1({now: doing(12, '', '', 0, ...helpers)}), on: 'phone', width: 390, height: 844},
+  'subagent-asks': {...atB1({state: 'asking', now: doing(12, '', '', 0, step(helpers[0], 'Bash', 'npm test', 65, 'asking'), helpers[1])}, ['ask', {id: 'q8', parent: 'b1', tool: 'Bash', text: 'npm test', detail: 'npm test'}], ['ask', {id: 'q9', parent: 'b2', tool: 'Write', text: 'cart.css', detail: 'cart.css'}]), both: true, act: async p => {
+    await says(p, 'main', 'asks you 4m', 'May I use Bash?'); if (await p.locator('.ask').count() !== 1) throw new Error('it shows the question of another one');
+    // The answer leaves it here as a step, and takes it out of the conversation.
+    await p.evaluate(() => add([{seq: ses.last + 1, at: Date.now(), kind: 'answer', id: 'q8', ok: true, by: 'phone'}])); await says(p, '#log', 'Approved Bash · phone');
+    await p.evaluate(() => go('s/s3')); await p.locator('#log .ask').nth(1).waitFor(); await p.evaluate(() => { add([{seq: ses.last + 1, at: Date.now(), kind: 'answer', id: 'q8', ok: true, by: 'phone'}]) });
+    await says(p, '#log', 'May I use Write?'); if (await p.locator('#log .ask').count() !== 1 || (await p.locator('#log').innerText()).includes('Approved')) throw new Error('the answered question of a subagent stays in the conversation');
+    await p.evaluate(() => go('s/s3/b1')); await p.locator('#log .ask').waitFor();
+  }},
+  // Its turn is over and the next one runs, so all that is known comes from the steps.
+  'subagent-done': {...atB1({now: doing(1, 'Read', 'next.js', 5)}, ['result', {id: 'b1', ok: true, text: report, at: NOW - MIN}], ['done', {ms: 9000}], ['user', {text: 'And the next page'}]), both: true, act: async p => {
+    await says(p, 'main', 'Read the tests of the order button done 3m', 'The others are fine. I changed nothing.'); if (await p.locator('.spin').count()) throw new Error('a step still turns');
+  }},
+  'subagent-failed': {...atB1({now: ended('It failed.', sub('b1', helpers[0].name, 'failed', 4, 90, 'The model did not answer'))}, ['result', {id: 'b1', ok: false, text: 'The model did not answer', at: NOW - MIN}]), act: p => says(p, 'main', 'failed 1m', 'Failed: The model did not answer')},
+  'subagent-stopped': {...atB1({state: 'failed', now: ended('The computer stopped', sub('b1', helpers[0].name, 'stopped', 4, 180))}, ['ask', {id: 'q8', parent: 'b1', tool: 'Bash', text: 'npm test', detail: 'npm test'}], ['stopped', {text: 'The computer stopped', at: NOW - MIN}]), act: async p => {
+    await says(p, 'main', 'stopped 3m', 'Stopped, because the turn ended: The computer stopped', 'Not needed Bash'); if (await p.locator('.ask').count()) throw new Error('it still asks');
+  }},
+  'subagent-long-names': {...atB1({title: long + ' ' + long, now: doing(12, '', '', 0, {...helpers[0], name: long.slice(0, 79) + '…'})}), width: 1024},
+  'subagent-nothing-yet': {at: 's/s3/b2', data: d => { d.state.sessions[2].now = doing(12, '', '', 0, ...helpers) }, talk: sideBySide.slice(0, 3), act: p => says(p, 'main', 'Try the button on a small screen working 3m', 'No steps yet.')},
+  'subagent-off': {...atB1({computer: 'c2', now: doing(12, '', '', 0, ...helpers)}), act: async p => { await says(p, 'main', 'computer off', 'npm test'); if (await p.locator('.spin').count()) throw new Error('a step turns on a computer that is off') }},
+  'subagent-unknown': {at: 's/s3/not%2Fthere', talk: sideBySide, act: async p => { await says(p, 'main', 'Subagent', 'This session has no such subagent.'); await p.getByRole('button', {name: 'Go to the session'}).click(); await goes(p, 's/s3', 'the button'); await p.getByLabel('Message').waitFor() }},
+  // What comes in while it is open: only its own steps, and the one before folds.
+  'subagent-live': {...atB1({now: doing(12, '', '', 0, ...helpers)}), act: async p => {
+    const bad = await p.evaluate(async () => {
+      const bad = [], log = $('log'), s = () => state.sessions.find(s => s.id === 's3'), must = (ok, what) => ok || bad.push(what), open = () => [...log.children].filter(e => e.says && !e.children[1].hidden).map(e => e.says[1]).join();
+      const come = (...list) => on.steps({session: 's3', events: list.map(([kind, more], i) => ({seq: ses.last + 1 + i, at: Date.now(), kind, ...more}))});
+      on.delta({session: 's3', text: 'It is of the session'}); come(['tool', {id: 'k1', parent: 'b1', tool: 'Read', text: 'cart.test.js'}], ['tool', {id: 'k2', parent: 'b2', tool: 'Read', text: 'of-another.css'}], ['text', {text: 'The session says this'}]);
+      must(open() === 'cart.test.js', 'open is ' + open()); must(!/of-another|session says|is of the session/.test(log.textContent), 'it shows steps of others'); must(atEnd(log), 'it does not follow the end');
+      const button = [...log.children].filter(e => e.says).at(-1).firstChild; button.focus(); on.session({...s(), updated: s().updated + 1}); must(document.activeElement === button, 'news takes the focus');
+      come(['result', {id: 'k1', parent: 'b1', ok: true, text: 'fine'}], ['result', {id: 'b1', ok: true, text: 'All of it is **clear**.'}]); on.session({...s(), now: {...s().now, subs: s().now.subs.map(x => x.id === 'b1' ? {...x, state: 'done', ended: Date.now()} : x)}});
+      must(!open(), 'at the end this is open: ' + open()); must(log.querySelector('.a strong, .a b')?.textContent === 'clear', 'the report does not show'); must(document.querySelector('#head').textContent.includes('done'), 'the head does not say done');
+      return bad;
+    }); if (bad.length) throw new Error(bad.join('; '));
+  }},
+  // Thousands of steps of subagents between those of the session: only its own are in the conversation, also with an older server, that sends all.
+  'subagents-between': {at: 's/s3', page: 60, data: d => { d.state.sessions[2].now = doing(12, '', '', 0, ...helpers) }, talk: between, act: async p => {
+    if (await p.evaluate(() => ses.first) !== 1) throw new Error('not all of the session is there at once');
+    await shown(p, '12 steps', 'own-8.js', 'own-9.js'); if (await p.evaluate(() => document.querySelector('#log').textContent.includes('sub-'))) throw new Error('steps of a subagent are in the conversation');
+  }},
+  'subagents-older-server': {at: 's/s3', page: 60, data: d => { d.older = true; d.state.sessions[2].now = doing(12, '', '', 0, ...helpers) }, talk: between.slice(0, 400), act: async p => {
+    await p.waitForFunction(() => ses.first === 1); if (await p.evaluate(() => document.querySelector('#log').textContent.includes('sub-'))) throw new Error('steps of a subagent are in the conversation');
+    await p.evaluate(() => go('s/s3/b1')); await p.locator('#log .ln', {hasText: 'sub-'}).first().waitFor(); if ((await p.locator('#log').innerText()).includes('own-')) throw new Error('steps of the session are with the subagent');
+  }},
+  // More steps than come at once: reading on goes to the begin, below the task.
+  'subagent-long': {at: 's/s3/b1', page: 60, data: d => { d.state.sessions[2].now = doing(12, '', '', 0, ...helpers) }, talk: between.slice(0, 400), act: async p => {
+    if (await p.evaluate(() => ses.first < 100)) throw new Error('all of it is there at once');
+    for (let i = 0; i < 20 && await p.evaluate(() => ses.first) > 1; i++) { await p.locator('#log').evaluate(l => { l.scrollTop = 0 }); await calm(p) }
+    const all = await p.locator('#log > .ln').evaluateAll(l => l.map(e => e.querySelector('.o').textContent)); if (all[0] !== 'from Look at the slow start page' || all[1] !== 'sub-0.js' || new Set(all).size !== all.length) throw new Error('the steps are ' + all.slice(0, 5) + ' … ' + all.length);
+  }},
+  // Back ends at the same place and the same row: from the end, from halfway, by key, bar and browser.
+  'subagent-back': {at: 's/s3', page: 60, data: d => { d.state.sessions[2].now = doing(12, '', '', 0, ...helpers) }, talk: [...much, ...sideBySide], act: async p => {
+    const row = () => rowOfB(p, 'Try the button'), there = () => p.locator('main .head h2', {hasText: 'Try the button'}).waitFor(), again = async () => { await p.locator('main textarea').waitFor(); await calm(p) };
+    const on = async what => { const k = await p.evaluate(() => document.activeElement.dataset.k); if (k !== 'sub/b2') throw new Error(what + ': the focus is on ' + k) };
+    for (const [what, back] of [['the bar', upBar], ['Escape', p => p.keyboard.press('Escape')], ['the browser', p => p.goBack()]]) {
+      await row().focus(); await p.keyboard.press('Enter'); await there(); await goes(p, 's/s3/b2', 'the row'); await calm(p); await back(p); await again(); await goes(p, 's/s3', what); await on(what); if (!await asEnd(p)) throw new Error(what + ' does not go to the end');
+    }
+    while (!await p.locator('#log .a', {hasText: 'Answer 60.'}).count()) { await p.locator('#log').evaluate(l => { l.scrollTop = 0 }); await calm(p) }
+    await p.locator('#log .a', {hasText: 'Answer 60.'}).evaluate(e => { document.querySelector('#log').scrollTop += e.getBoundingClientRect().top - 200 }); await calm(p);
+    for (const [what, back] of [['the bar', upBar], ['Escape', p => p.keyboard.press('Escape')], ['the browser', p => p.goBack()]]) {
+      const was = await spotOf(p, 'Answer 60.'); await row().evaluate(e => { e.focus({preventScroll: true}); e.click() }); await there(); await calm(p); await back(p); await again(); await p.locator('#log .a', {hasText: 'Answer 60.'}).waitFor(); await calm(p); await on(what + ', halfway');
+      const now = await spotOf(p, 'Answer 60.'); if (Math.abs(now - was) > 2) throw new Error(`${what}, halfway: the place was ${was} and is ${now}`);
+    }
+  }},
+  // From the column, and on a phone from its page: the button of the phone goes back to that page.
+  'subagent-back-column': {at: 's/s0', width: 1440, page: 60, data: everyone, talk: [...much, ...sideBySide], act: async p => {
+    const row = p.locator('#crew button', {hasText: 'Try the button'}), phone = !await p.locator('#crew').isVisible(); if (phone) await p.getByRole('button', {name: /^Who works/}).click();
+    await row.click(); await goes(p, 's/s0/b2', 'the row'); await p.locator('main .head h2', {hasText: 'Try the button'}).waitFor(); await calm(p);
+    if (!phone && await row.getAttribute('aria-current') !== 'true') throw new Error('the column does not say which one is open');
+    await p.goBack(); await calm(p); await goes(p, phone ? 't/s0' : 's/s0', 'the browser'); if (await p.evaluate(() => document.activeElement.dataset.k) !== 'sub/b2') throw new Error('the focus is not on the row');
   }},
   // Their begin is far back in a long turn, and the page has only its last steps.
   'works-session-long': {at: 's/s3', page: 60, data: everyone, talk: [...busy.slice(0, 1), ...helpers.map(x => ['tool', {id: x.id, tool: 'Agent', text: x.name}]), ...[...Array(250)].flatMap((_, i) => tool('n' + i, 'Read', `file-${i}.js`, true))], act: p => says(p, '#log .subs', 'Subagents: 2 at work, 1 done', 'Read the tests of the order button 4m', 'Try the button on a small screen 3m', 'Find every place that sets the width done in 1m')},
@@ -1918,7 +2012,7 @@ function rules(touch) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses}) {
+function stand({older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses}) {
   if (self !== top) return;
   if (lost) for (const [k, v] of Object.entries({me, state})) localStorage.setItem(k, JSON.stringify(v)); // what the window still has from before
   const live = `event: state\ndata: ${JSON.stringify(state)}\n\n`, answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
@@ -1959,6 +2053,13 @@ function stand({page, adding, lost, split, drafts, versions, report, fleet, me, 
       return names ? answer({folders: names.map(name => ({name})), repo: /webshop|bakery/.test(folder)}) : new Response('This folder cannot be read: access is denied', {status: 502});
     }
     if (at === '/api/live') return new Response(new ReadableStream({start: c => c.enqueue(new TextEncoder().encode(live + rest(url)))}));
+    const q = new URL(url, location).searchParams, of = q.get('of');
+    if (!older && (of || page && q.has('own')) && /^\/api\/sessions\/\w+\/events$/.test(at)) { // the steps of one subagent, or of the session itself
+      const asks = new Map(events.filter(e => e.kind === 'ask').map(e => [e.id, e.parent])), whose = e => e.kind === 'answer' ? asks.get(e.id) : e.parent, shut = new Set(events.filter(e => e.kind === 'answer').map(e => e.id)), over = events.some(e => e.id === of && e.kind === 'result');
+      const all = events.filter(e => of ? whose(e) === of || e.id === of || !over && /^(done|stopped)$/.test(e.kind) && events.some(x => x.id === of) : !whose(e) || e.kind === 'ask' && !shut.has(e.id)), before = +q.get('before') || events.length + 1;
+      const now = all.filter(e => e.seq < before), some = now.slice(-(page || 60)), first = now.length > some.length ? some[0].seq : 1;
+      return answer({first, last: events.length, events: first > 1 && of && !q.has('before') ? [all[0], ...some] : some, partial: ''});
+    }
     if (page && /^\/api\/sessions\/\w+\/events$/.test(at)) { // as the server does it: so many steps at a time
       const end = +(/before=(\d+)/.exec(url)?.[1] || events.length + 1) - 1, from = Math.max(0, end - page);
       return answer({first: from + 1, last: end, events: events.slice(from, end), partial: ''});
@@ -1989,7 +2090,7 @@ function stand({page, adding, lost, split, drafts, versions, report, fleet, me, 
       await p.addInitScript(x => self === top && localStorage.setItem('pick', JSON.stringify(x)), s.pick || {model: 'm1', effort: 'high'});
       await p.goto('http://workmate.example/#' + (s.at || ''));
       await p.locator('#note').waitFor({state: d.me.waiting || d.lost ? 'visible' : 'hidden'});
-      if (s.at?.startsWith('s/')) await p.locator('#log .u, #log .ln').first().waitFor();
+      if (s.at?.startsWith('s/')) await p.locator(/^s\/.*\//.test(s.at) ? '#log .ln:visible, #log p:visible' : '#log .u, #log .ln').first().waitFor();
       if (/^d(\/|iag)/.test(s.at || '')) await p.getByText('Measuring…').waitFor({state: 'detached'});
       if (s.at?.startsWith('note/')) await p.getByRole('textbox', {name: 'Text', exact: true}).waitFor();
       await s.act?.(p);

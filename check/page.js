@@ -89,6 +89,35 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   must(await p.locator('.ln:visible', {has: p.locator('.spin')}).count() === 1, 'a turn says what it does now and for how long, and that step stays in sight');
   await shot(p, 'working');
   await p.locator('.now', {hasText: 'Ready'}).waitFor();
+  // Two subagents at the same time. Each opens with only its own steps, and a question can be answered there too.
+  const ran = () => p.evaluate(() => [...document.querySelector('#log').children].filter(e => e.says?.[0] === 'Bash').length);
+  await p.getByRole('textbox', {name: 'Message'}).fill('together: run: echo 1 > one.txt also: run: echo 2 > two.txt');
+  await p.getByRole('button', {name: 'Send'}).click();
+  const part = p.locator('#log .subs button.job', {hasText: 'part 1'});
+  await p.locator('#log .ask', {hasText: 'one.txt'}).waitFor();
+  await p.locator('#log .ask', {hasText: 'two.txt'}).waitFor();
+  await part.click();
+  await p.locator('#head h2', {hasText: 'part 1'}).waitFor();
+  await p.locator('#log .ask', {hasText: 'one.txt'}).waitFor();
+  must(await p.locator('#log .ask').count() === 1 && await ran() === 1, 'a subagent opens with its own steps and its own question');
+  await shot(p, 'subagent-asks');
+  await p.getByRole('button', {name: 'Approve', exact: true}).click();
+  await p.locator('#head', {hasText: 'done'}).waitFor();
+  await p.locator('#log .ln', {hasText: /^Approved/}).waitFor();
+  await p.locator('#log').getByText('The tool said:').waitFor();
+  must(true, 'it goes on while it is open, and ends with its report');
+  await shot(p, 'subagent');
+  await p.locator('main .upto').click();
+  await p.locator('#log .ask', {hasText: 'two.txt'}).waitFor();
+  await p.waitForFunction(() => document.activeElement?.matches('.subs button.job') && document.activeElement.textContent.includes('part 1'));
+  // The page begins with the steps that it kept; the answer comes right after them.
+  await p.locator('#log .ask', {hasText: 'one.txt'}).waitFor({state: 'detached'});
+  must(await p.locator('#log .ask').count() === 1, 'the bar goes back to its row, and its answered question is gone there');
+  await p.getByRole('button', {name: 'Approve', exact: true}).click();
+  await p.locator('.now', {hasText: 'Ready'}).waitFor();
+  // The page can have loaded more or less of the conversation, so this looks at the steps themselves.
+  const theirs = await p.evaluate(async () => { const all = (await call('GET', `/api/sessions/${ses.id}/events`)).events.filter(e => e.parent && e.kind === 'tool'); return [all.length, all.filter(e => ses.tools.has(e.id)).length] });
+  must(theirs[0] >= 2 && theirs[1] === 0, `the conversation does not show the steps of subagents: ${theirs[1]} of ${theirs[0]}`);
   // Whether it fits the model that is chosen.
   await choose(p, 'Claude', /^Opus/, 'low', 'Automatic');
   await p.getByText('Another account gets the last part').waitFor();
@@ -341,7 +370,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await shot(w, 'window-folded');
   await w.getByRole('button', {name: 'Unfold the folders'}).click();
   await w.goto(windowURL + '/#s/' + id);
-  await w.getByText('You said: still there?', {exact: true}).waitFor();
+  await w.locator('#log .u').last().waitFor(); // the first messages are further back than one page
   w.on('dialog', d => d.accept()); // from an own model to an outside one
   await choose(w, 'Claude', /^Opus/, 'low', 'Automatic');
   await w.getByRole('textbox', {name: 'Message'}).fill('and now with this');

@@ -472,19 +472,28 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 }
 
+// events gives a page of the newest steps, or of those before a number. With own
+// it leaves out what subagents did, and with of it gives only that of one. A page
+// that was loaded before an update asks for neither, and gets all.
 func (s *Server) events(w http.ResponseWriter, r *http.Request, _ caller) {
-	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
-	evs, err := s.store.Events(r.PathValue("id"), 0, before, page)
+	id, q := r.PathValue("id"), r.URL.Query()
+	before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
+	var evs []wire.Event
+	var first, last int64
+	var err error
+	if of := q.Get("of"); of != "" || q.Get("own") == "1" {
+		evs, first, last, err = s.store.Part(id, of, before, page)
+	} else if evs, err = s.store.Events(id, 0, before, page); len(evs) > 0 {
+		first, last = evs[0].Seq, evs[len(evs)-1].Seq
+	} else {
+		first = 1
+	}
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	first, last := int64(1), int64(0)
-	if len(evs) > 0 {
-		first, last = evs[0].Seq, evs[len(evs)-1].Seq
-	}
 	s.mu.Lock()
-	text := s.partial[r.PathValue("id")]
+	text := s.partial[id]
 	s.mu.Unlock()
 	reply(w, map[string]any{"events": visible(evs), "first": first, "last": last, "partial": text})
 }
