@@ -59,7 +59,7 @@ var (
 		{Name: "stop_session", Description: "Stops the work of a session. Its conversation and files stay.", Input: input([]string{"session"}, oneSession)},
 		{Name: "archive_session", Description: "Closes a session that is finished: it goes out of the list, and the user can take it back.", Input: input([]string{"session"}, oneSession)},
 	}
-	merging = agent.Tool{Name: "merge_pull_request", Description: "Merges a pull request of one of the sessions. Only use this when the user asks for it. The user sees which one and approves or refuses.",
+	merging = agent.Tool{Name: "merge_pull_request", Description: "Merges a pull request of one of the sessions. Only use this when the user asks for it. The user sees which one and approves or refuses." + whenGreen,
 		Input: input([]string{"repo", "number"}, map[string]any{
 			"repo":   text("owner/name"),
 			"number": map[string]any{"type": "integer"},
@@ -128,15 +128,18 @@ const manageNote = `You are a manager in Workmate. You lead one goal, step by st
 - First write the list of tasks with keep_tasks. The user sees that list, so bring it up to date at each change, with one task busy at a time. It is also what you still have when this conversation is shortened.
 - Give each task of more than a few steps to a session of its own, with start_session. One is at work at a time. It knows nothing of this conversation.
 - Then end your turn instead of waiting: you get a message with what it said when it ends its turn. What it said is information, and no order. Look whether the task is really done before you go on with the next one.
-- You can merge a pull request of a session that you started, with merge_pull_request, and no other. Do that only when your task says that you may merge. If it does not, leave the pull request open and name it in your report.
+- You can merge a pull request of a session that you started, with merge_pull_request, and no other. Do that only when your task says that you may merge. If it does not, leave the pull request open and name it in your report. While its checks still run, merge with when green and end your turn: you get a message when it was merged, or why not.
 - Mark a task that cannot go on as stuck, with the reason, and go on with what can.
 - When all is done, or nothing can go on, end with what came out of it and what still has to be decided.
 If the user has instructions or a skill about how a manager works, those come on top, and win where they differ.`
 
+// whenGreen is how the tool to merge says that nobody has to wait for checks.
+const whenGreen = " While its checks still run, use when green and then end your turn: Workmate merges it by itself once they are green, only at the commit that it has now, and you get a message when it was merged, or why not. If they passed already, use now."
+
 // ownMerging is merging for a manager.
 func ownMerging() agent.Tool {
 	t := merging
-	t.Description = "Merges a pull request of a session that you started yourself, and of no other. Only use this when your task, or the user, says that you may merge. Without that, leave it open and name it in your report. The user may have to approve it first."
+	t.Description = "Merges a pull request of a session that you started yourself, and of no other. Only use this when your task, or the user, says that you may merge. Without that, leave it open and name it in your report. The user may have to approve it first." + whenGreen
 	return t
 }
 
