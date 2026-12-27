@@ -702,3 +702,28 @@ func TestSinceWhenASessionIsInItsState(t *testing.T) {
 		}
 	}
 }
+
+// Checks that begin and end go on without anybody, so a session keeps its place.
+func TestPullRequestsDoNotMoveASession(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	older, _, _ := s.Create(wire.Session{Title: "older"}, "hi", "me")
+	was, _ := s.Session(older)
+	newer, _, _ := s.Create(wire.Session{Title: "newer"}, "hi", "me")
+	s.Append(newer, wire.Event{Kind: wire.Text, Text: "a", At: was.Updated + 1000})
+	for i, state := range []string{wire.ChecksRunning, wire.ChecksPassed} {
+		pr := wire.PR{Repo: "a/b", Number: 1, State: wire.Review, Checks: state, Runs: []wire.Check{{Name: "test", State: state}}}
+		if _, err := s.Append(older, wire.Event{Kind: wire.PRs, PRs: []wire.PR{pr}, At: was.Updated + 2000 + int64(i)}); err != nil {
+			t.Fatal(err)
+		}
+		for _, x := range []*Store{s, open(t, dir)} {
+			now, _ := x.Session(older)
+			if now.Updated != was.Updated || len(now.PRs) != 1 || now.PRs[0].Checks != state {
+				t.Errorf("%+v, and before %+v", now, was)
+			}
+			if list := x.List(); list[0].ID != newer {
+				t.Errorf("%s stands first", list[0].Title)
+			}
+		}
+	}
+}
