@@ -499,7 +499,7 @@ func (a *App) holds(session string, w work, act agent.Action) (why string, later
 	if boxed {
 		return why, later
 	}
-	if kinds.Serves(act.Command, act.Power) {
+	if kinds.Serves(act.Command, act.Power) && !(a.hasAll(w) && kinds.OnlyLooks(act.Command, act.Power)) {
 		return whyServer, nil
 	}
 	if a.mayPush(w) != wire.Yes {
