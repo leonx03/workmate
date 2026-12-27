@@ -90,7 +90,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await shot(p, 'working');
   await p.locator('.now', {hasText: 'Ready'}).waitFor();
   // Two subagents at the same time. Each opens with only its own steps, and a question can be answered there too.
-  const ran = () => p.evaluate(() => [...document.querySelector('#log').children].filter(e => e.says?.[0] === 'Bash').length), before = await ran();
+  const ran = () => p.evaluate(() => [...document.querySelector('#log').children].filter(e => e.says?.[0] === 'Bash').length);
   await p.getByRole('textbox', {name: 'Message'}).fill('together: run: echo 1 > one.txt also: run: echo 2 > two.txt');
   await p.getByRole('button', {name: 'Send'}).click();
   const part = p.locator('#log .subs button.job', {hasText: 'part 1'});
@@ -113,7 +113,9 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   must(await p.locator('#log .ask').count() === 1, 'the bar goes back to its row, and its answered question is gone there');
   await p.getByRole('button', {name: 'Approve', exact: true}).click();
   await p.locator('.now', {hasText: 'Ready'}).waitFor();
-  must(await ran() === before, 'the conversation does not show the steps of subagents');
+  // The page can have loaded more or less of the conversation, so this looks at the steps themselves.
+  const theirs = await p.evaluate(async () => { const all = (await call('GET', `/api/sessions/${ses.id}/events`)).events.filter(e => e.parent && e.kind === 'tool'); return [all.length, all.filter(e => ses.tools.has(e.id)).length] });
+  must(theirs[0] >= 2 && theirs[1] === 0, `the conversation does not show the steps of subagents: ${theirs[1]} of ${theirs[0]}`);
   // Whether it fits the model that is chosen.
   await choose(p, 'Claude', /^Opus/, 'low', 'Automatic');
   await p.getByText('Another account gets the last part').waitFor();
