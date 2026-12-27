@@ -7,6 +7,8 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -19,6 +21,10 @@ import (
 // on once Workmate took all of that.
 func busyAgent() {
 	in := bufio.NewReader(os.Stdin)
+	if how, file, is := strings.Cut(os.Getenv("CHECK_BUSY_AGENT"), " "); is {
+		leavingAgent(in, how, file)
+		return
+	}
 	in.ReadString('\n')
 	fmt.Println(`{"type":"control_request","request_id":"1","request":{"subtype":"mcp_message","message":{"id":1,"method":"tools/list"}}}`)
 	for range 64 {
@@ -32,6 +38,139 @@ func busyAgent() {
 		if strings.HasPrefix(l, `{"message"`) {
 			fmt.Println(`{"type":"result","subtype":"success"}`)
 		}
+	}
+}
+
+// leavingAgent plays one that ends when a second message comes. It writes the messages
+// that it got whole in a file, by their first word. An agent after it stays.
+//
+//	leaves  it ends a while after that message began to come, and reads nothing of it
+//	reads   it reads that message, and then ends without a word
+//	deaf    it never reads anything
+func leavingAgent(in *bufio.Reader, how, file string) {
+	if how == "deaf" {
+		time.Sleep(time.Minute)
+		return
+	}
+	_, err := os.Stat(file)
+	first, n := err != nil, 0
+	for {
+		if first && n == 1 && how == "leaves" {
+			time.Sleep(4 * feedTime)
+			return
+		}
+		l, err := in.ReadString('\n')
+		if err != nil {
+			return
+		}
+		_, text, is := strings.Cut(l, `"content":"`)
+		if !is {
+			continue
+		}
+		n++
+		word, _, _ := strings.Cut(text, " ")
+		f, _ := os.OpenFile(file, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		fmt.Fprintln(f, word)
+		f.Close()
+		if first && n == 2 {
+			return
+		}
+		fmt.Println(`{"type":"result","subtype":"success"}`)
+	}
+}
+
+// ends collects how the turns of a session end.
+func ends(t *testing.T, how, file string) (*Host, func() string) {
+	t.Helper()
+	t.Setenv("CHECK_BUSY_AGENT", how+" "+file)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := make(chan string, 20)
+	h := &Host{Claude: self, Emit: func(_ string, ev wire.Event) {
+		if ev.Kind == wire.Done || ev.Kind == wire.Stopped {
+			seen <- strings.TrimSpace(ev.Kind + " " + ev.Cut)
+		}
+	}}
+	t.Cleanup(func() { h.Stop("s") })
+	return h, func() string {
+		t.Helper()
+		select {
+		case s := <-seen:
+			return s
+		case <-time.After(20 * time.Second):
+			t.Fatal("the turn does not end")
+			return ""
+		}
+	}
+}
+
+// An agent can end while a message to it still waits. If it did not get all of it, it
+// did nothing with it, so a new one gets it. What it did get never goes out twice.
+func TestAMessageThatAnAgentDidNotGet(t *testing.T) {
+	for how, want := range map[string]struct{ end, heard string }{
+		"leaves": {wire.Done, "one two three"},
+		"reads":  {wire.Stopped + " " + wire.CutOff, "one two three"},
+	} {
+		t.Run(how, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "heard")
+			h, end := ends(t, how, file)
+			say := func(text string) {
+				t.Helper()
+				if err := h.Send(Job{Session: "s", Message: text, Folder: os.TempDir(), Account: Account{ID: "x", Kind: wire.Claude}}, text+strings.Repeat(" long", 200<<10)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, x := range []struct{ text, end string }{{"one", wire.Done}, {"two", want.end}, {"three", wire.Done}} {
+				say(x.text)
+				if got := end(); got != x.end {
+					t.Errorf("%s ended with %q, want %q", x.text, got, x.end)
+				}
+			}
+			if b, _ := os.ReadFile(file); strings.Join(strings.Fields(string(b)), " ") != want.heard {
+				t.Errorf("the agents got %q", b)
+			}
+		})
+	}
+}
+
+// An agent that reads nothing can be stopped, its turn ends, and nothing of the
+// writing stays behind.
+func TestStoppingAnAgentThatDoesNotRead(t *testing.T) {
+	h, end := ends(t, "deaf", filepath.Join(t.TempDir(), "heard"))
+	if err := h.Send(Job{Session: "s", Folder: os.TempDir(), Account: Account{ID: "x", Kind: wire.Claude}}, strings.Repeat("long ", 200<<10)); err != nil {
+		t.Fatal(err)
+	}
+	writes := func() bool {
+		all := make([]byte, 4<<20)
+		return strings.Contains(string(all[:runtime.Stack(all, true)]), "(*feed).write(")
+	}
+	if !writes() {
+		t.Fatal("nothing waits")
+	}
+	h.Stop("s")
+	if got := end(); !strings.HasPrefix(got, wire.Stopped) {
+		t.Errorf("it ended with %q", got)
+	}
+	for until := time.Now().Add(10 * time.Second); writes(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatal("it still writes")
+		}
+	}
+}
+
+// A new agent does not read yet, and all sessions wait while Workmate writes to it.
+func TestNobodyWaitsForANewAgent(t *testing.T) {
+	h, _ := ends(t, "deaf", filepath.Join(t.TempDir(), "heard"))
+	if err := h.Send(Job{Session: "s", Folder: os.TempDir(), Account: Account{ID: "x", Kind: wire.Claude}}, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	f := h.get("s").stdin.(*feed)
+	began := time.Now()
+	f.Write(make([]byte, 1<<20))
+	if took := time.Since(began); took >= feedTime {
+		t.Errorf("a write to it waited %v", took)
 	}
 }
 

@@ -590,6 +590,7 @@ func (r *run) next() {
 		return
 	}
 	r.now, r.begun, r.queue = next, true, r.queue[1:]
+	r.gives(next)
 	if r.idle != nil {
 		r.idle.Stop()
 	}
