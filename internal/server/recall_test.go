@@ -3,9 +3,11 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -221,7 +223,7 @@ func TestWhatTheModelForgets(t *testing.T) {
 	p.decide("the merge", "merge it")
 	p.app(wire.Event{Kind: wire.Done})
 	c = p.send(at("d", "big", "go on"))
-	with(t, "a part", c.History, "about the merge (only a part of a longer sentence: look_back with from 5 gives all of it):\nmerge it\n\n", long)
+	with(t, "a part", c.History, "about the merge (only a part of what they wrote there, so a \"not\" can be missing: look_back with from 5 gives all of it):\nmerge it\n\n", long)
 }
 
 // A no only goes when the very same thing is approved later. A question with the same
@@ -261,26 +263,76 @@ func TestANoStaysUntilTheSameIsApproved(t *testing.T) {
 
 // A signal that is no letter still says something.
 func TestWhatCoversAMessage(t *testing.T) {
-	r := &remembered{part: map[string]bool{}}
-	d := []wire.Decision{{ID: "d1", Words: "Merge it."}, {ID: "d2", Words: "Now!", Done: 1}}
-	for text, want := range map[string]struct {
+	for _, x := range []struct {
+		text    string
+		words   []string // of decisions; the second is put away
 		left    string
 		covered bool
 	}{
-		"Merge it. Now!":               {"[d1] [d2, put away]", true},
-		"Merge it. Now! ❌":             {"[d1] [d2, put away] ❌", false},
-		"Merge it.\n\n- \nNow! …":      {"[d1]\n\n- \n[d2, put away] …", true},
-		"Do not merge it. Merge it.":   {"Do not merge it. [d1]", false},
-		"Rather not.\nMerge it. Now!":  {"Rather not.\n[d1] [d2, put away]", false},
-		"Only merge it.":               {"Only merge it.", false},
-		"Merge it. Merge it. Now! 7th": {"[d1] Merge it. [d2, put away] 7th", false},
+		{"Merge it. Now!", []string{"Merge it", "Now"}, "[d1] [d2, put away]", true},
+		{"Merge it. Now! ❌", []string{"Merge it", "Now"}, "[d1] [d2, put away] ❌", false},
+		{"Merge it.\n\n- \nNow! …", []string{"Merge it", "Now"}, "[d1]\n\n- \n[d2, put away] …", true},
+		{"Do not merge it. Merge it.", []string{"Merge it."}, "Do not merge it. [d1]", false},
+		{"Rather not.\nMerge it.", []string{"Merge it"}, "Rather not.\n[d1]", false},
+		{"Not these:\n- merge 12\n- merge 13", []string{"merge 12"}, "Not these:\n[d1]\n- merge 13", false},
+		{"Not these:\n- merge 12\n- merge 13", []string{"merge 12", "merge 13"}, "Not these:\n[d1]\n[d2, put away]", true},
+		{"Merge all\n- not 12", []string{"Merge all"}, "[d1]\n- not 12", true},
+		{"Merge it. " + strings.Repeat("long ", 300), []string{"long"}, "Merge it. " + strings.Repeat("long ", 300), false},
 	} {
-		if left, covered := r.cover(text, d); left != want.left || covered != want.covered {
-			t.Errorf("%q: %q %v", text, left, covered)
+		list := []wire.Decision{}
+		for i, words := range x.words {
+			_, place, part, _ := placeOf(regexp.MustCompile(words), x.text)
+			list = append(list, wire.Decision{ID: fmt.Sprintf("d%d", i+1), Place: place, Part: part, Done: int64(i)})
+		}
+		if left, covered := cover(x.text, list); left != x.left || covered != x.covered {
+			t.Errorf("%.60q: %.80q %v", x.text, left, covered)
 		}
 	}
-	if left, covered := r.cover("👍", nil); left != "👍" || covered {
+	if left, covered := cover("👍", nil); left != "👍" || covered {
 		t.Error("a message of which nothing is kept is covered")
+	}
+	if left, covered := cover("short", []wire.Decision{{ID: "d1", Place: [][2]int{{2, 90}}}}); left != "short" || covered {
+		t.Error("a place that is not there covers something")
+	}
+}
+
+// Whatever a text looks like, what is kept has the words, and all of it is of the user.
+func TestAnyTextHangsTogether(t *testing.T) {
+	bits := []string{"Do not", "merge it", "word", "Now", ".", "!", "?", ":", " ", " ", "\n", "\n", "\n\n", "- ", "1. ", "2b ", "a) ", "  ", "\t", "> ", "# ", "(", ")", "\"", "~~", "€", "\r\n", "e.g. ", "\xff"}
+	rnd := rand.New(rand.NewPCG(1, 2))
+	find := regexp.MustCompile("merge it")
+	for range 20_000 {
+		text := ""
+		for range 3 + rnd.IntN(25) {
+			text += bits[rnd.IntN(len(bits))]
+		}
+		said, place, part, _ := placeOf(find, text)
+		if said == "" {
+			if len(place) > 0 || strings.Contains(text, " merge it ") {
+				t.Fatalf("%q: nothing", text)
+			}
+			continue
+		}
+		if !strings.Contains(text[place[0][0]:place[0][1]], "merge it") || part {
+			t.Fatalf("%q: %q %v", text, said, part)
+		}
+		for piece := range strings.SplitSeq(said, "\n"+leftOut+"\n") {
+			if !strings.Contains(text, piece) {
+				t.Fatalf("%q: %q", text, said)
+			}
+		}
+		// Right after a "not" at the end of a line it never stands without it.
+		if strings.Contains(text, "Do not\nmerge it") && strings.Count(text, "merge it") == 1 && !strings.Contains(said, "Do not") {
+			t.Fatalf("%q: %q", text, said)
+		}
+	}
+	// A very long message takes no long time.
+	for _, bit := range []string{"merge it. ", "- merge it\n", "word \"( ", "- a\nb:\n", "# x\n", "  - x\n    - y\n"} {
+		from := time.Now()
+		placeOf(find, strings.Repeat(bit, 200_000/len(bit))+" merge it")
+		if took := time.Since(from); took > 2*time.Second {
+			t.Errorf("%q: it took %s", bit, took)
+		}
 	}
 }
 

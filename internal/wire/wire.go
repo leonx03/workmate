@@ -72,13 +72,15 @@ const (
 
 // Decision is what a person decided, in their own words.
 type Decision struct {
-	ID    string `json:"id"`             // d1, d2 and so on, by the server
-	About string `json:"about"`          // the question or the subject, as the coordinator says it
-	Words string `json:"words"`          // of the person, exactly
-	Seq   int64  `json:"seq"`            // of the message they are in
-	At    int64  `json:"at"`             // of that message
-	Done  int64  `json:"done,omitempty"` // when it was put away
-	Why   string `json:"why,omitempty"`  // and the reason
+	ID    string   `json:"id"`              // d1, d2 and so on, by the server
+	About string   `json:"about"`           // the question or the subject, as the coordinator says it
+	Words string   `json:"words"`           // of the person, exactly, with the lines that they hang on
+	Place [][2]int `json:"place,omitempty"` // where those are in the message: first the words, then what they hang on
+	Part  bool     `json:"part,omitempty"`  // not all that they lean on fits, so they can mean something else
+	Seq   int64    `json:"seq"`             // of the message they are in
+	At    int64    `json:"at"`              // of that message
+	Done  int64    `json:"done,omitempty"`  // when it was put away
+	Why   string   `json:"why,omitempty"`   // and the reason
 }
 
 // Remembered is what a coordinator keeps, for a person to read.

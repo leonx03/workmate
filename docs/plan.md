@@ -887,7 +887,15 @@ No other session has this: not a manager, and nobody reads the conversation of a
 - **The state**: what is at work, what waits and what comes next, in the words of the coordinator. It is replaced as a whole, and has at most 6,000 characters. A longer one is refused and never cut.
 - **Decisions, in your own words.** The coordinator names the words and says what they are about, because "1a" says nothing later. The server looks the words up in the newest message of a person in that conversation that has them, and takes them from there. Words that no person wrote there are refused: also those of a report, of the coordinator itself, or of a message that it did not get yet. If they stand in more than one sentence of that message, it has to copy more of them.
 
-The server makes the words as long as the sentences they are in, and says what it kept, so that no "not" falls away. A line that ends halfway a sentence goes on in the next one. The number or letter of a list belongs to what follows it. If that becomes longer than 1,200 characters, it keeps the words as they were given. At most 60 decisions and 16 KB fit. If it is full the tool says so and names the oldest ones, and nothing goes by itself. A decision that is carried out or replaced is put away, with the reason. `look_back` still finds it, and gives all that is kept if it gets no words and no number.
+The server keeps with the words all that they lean on, and says what it kept, so that no "not" falls away. It goes by marks and lines, and knows no language (`internal/server/passage.go`):
+
+- The whole sentence. A line without an end of its own goes on in the next one, also after an empty line. If that one begins as a new sentence, all of that paragraph belongs to it. A question goes on in its answer. Nothing ends within quotes or brackets, or after a word such as "e.g.".
+- Of an item in a list: the lines that the list hangs on, the items that it is under, and the text right under the list. Items next to it are left out, with **[…]** in their place.
+- Of a line above a list: the list too. And the titles that it all stands under.
+
+If that is more than 1,200 characters, what is furthest away is left out first. Then each place that shows the decision says that it is only a part, and the message still comes along whole. What comes in a later sentence or paragraph, such as "But not before Friday.", is not in the decision: it comes along as a part of the message that no decision covers.
+
+At most 60 decisions and 16 KB fit. If it is full the tool says so and names the oldest ones, and nothing goes by itself. A decision that is carried out or replaced is put away, with the reason. `look_back` still finds it, and gives all that is kept if it gets no words and no number.
 
 **A new conversation of a coordinator.** It begins one when it goes on with another account. The model there gets this, put together by the server from its own steps, so it does not depend on what a model kept:
 

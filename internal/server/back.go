@@ -204,8 +204,8 @@ func (s *Server) back(me wire.Session, each func(told)) error {
 			if d == nil {
 				return
 			}
-			if t.who, t.text = "you kept the decision "+d.ID+" of the user, about "+d.About, d.Words; d.Done != 0 {
-				t.who, t.text = "you put away the decision "+d.ID+" of the user, about "+d.About, d.Words+"\n\nThe reason: "+d.Why
+			if t.who, t.text = "you kept the decision "+d.ID+" of the user, about "+d.About+partOf(*d), d.Words; d.Done != 0 {
+				t.who, t.text = "you put away the decision "+d.ID+" of the user, about "+d.About+partOf(*d), d.Words+"\n\nThe reason: "+d.Why
 			}
 			t.text = signed(t.text)
 		case wire.Ask:

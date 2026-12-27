@@ -82,7 +82,7 @@ func TestWordsBecomeWholeSentences(t *testing.T) {
 		{"Do not merge it. Call it plum.", "merge it", "Do not merge it."},
 		{"Do not merge it. Call it plum.", "it. Call", "Do not merge it. Call it plum."},
 		{"Never on a Friday! Else it is fine", "it is fine", "Else it is fine"},
-		{"first line\n\nDo not merge it\n\nlast line", "merge it", "Do not merge it"},
+		{"First line.\n\nDo not merge it.\n\nLast line", "merge it", "Do not merge it."},
 		{"1. Do not merge 12.\n2. Merge 13.", "merge 12", "1. Do not merge 12."},
 		{"1. Do not merge 12.\n2. Merge 13.", "Merge 13", "2. Merge 13."},
 		{"a) not now\nb) later", "later", "b) later"},
@@ -95,8 +95,71 @@ func TestWordsBecomeWholeSentences(t *testing.T) {
 		{"Wacht. Níet doen!\r\nOké", "doen", "Níet doen!"},
 		{"1a", "1a", "1a"},
 		{"1a\n2b\n3 no", "2b", "2b"},
-		{"what?! no. yes", "no", "no."},
+		{"what?! no. yes", "no", "no. yes"},
 		{"Merge it.", "Merge it", "Merge it."},
+
+		// A list and what it hangs on.
+		{"Do not do these:\n- merge 12\n- merge 13", "merge 12", "Do not do these:\n- merge 12"},
+		{"Do not do these:\n- merge 12\n- merge 13", "merge 13", "Do not do these:\n[…]\n- merge 13"},
+		{"Do not do these:\n- merge 12\n- merge 13\n- merge 14", "merge 12\n- merge 13", "Do not do these:\n- merge 12\n- merge 13"},
+		{"Do not do these:\n1. merge 12\n2. merge 13", "merge 13", "Do not do these:\n[…]\n2. merge 13"},
+		{"Do not do these:\n1) merge 12\n2) merge 13", "merge 13", "Do not do these:\n[…]\n2) merge 13"},
+		{"Not these\n• merge 12\n• merge 13", "merge 13", "Not these\n[…]\n• merge 13"},
+		{"Do not merge\n12\n13", "13", "Do not merge\n[…]\n13"},
+		{"Do not do these:\n\n- merge 12\n\n- merge 13", "merge 13", "Do not do these:\n[…]\n- merge 13"},
+		{"Do not do these.\n- merge 12", "merge 12", "Do not do these.\n- merge 12"},
+		{"Fine. Do not do these. They are bad:\n- merge 12", "merge 12", "Fine. Do not do these. They are bad:\n- merge 12"},
+		{"Do not do these\n\nnow that it is late:\n\n- merge 12", "merge 12", "Do not do these\n\nnow that it is late:\n\n- merge 12"},
+		{"Good.\n\nNot these:\n- merge 12\n\nBut these:\n- merge 13", "merge 13", "But these:\n- merge 13"},
+		{"Not these:\n- merge 12\nBut these:\n- merge 13", "merge 13", "Not these:\n[…]\nBut these:\n- merge 13"},
+		{"Not these:\n- merge 12\nBut these:\n- merge 13", "merge 12", "Not these:\n- merge 12"},
+		{"Do these\n- merge 12\nDo not do these\n- merge 13", "merge 13", "Do these\n[…]\nDo not do these\n- merge 13"},
+		// Nested ones.
+		{"Do not:\n- in the shop:\n  - merge 12\n  - merge 13\n- in the bakery:\n  - merge 14", "merge 13", "Do not:\n- in the shop:\n[…]\n- merge 13"},
+		{"Do not:\n- in the shop:\n  - merge 12\n- in the bakery:\n  - merge 14", "merge 14", "Do not:\n[…]\n- in the bakery:\n  - merge 14"},
+		{"- not these\n\t- merge 12\n\t- merge 13\n- merge 14", "merge 13", "- not these\n[…]\n- merge 13"},
+		{"- not these\n\t- merge 12\n\t- merge 13\n- merge 14", "merge 14", "- merge 14"},
+		{"1. Not these:\n- merge 12\n- merge 13\n2. Merge 14", "merge 13", "1. Not these:\n[…]\n- merge 13"},
+		{"1. Not these:\n- merge 12\n- merge 13\n2. Merge 14", "Merge 14", "2. Merge 14"},
+		{"1. Not these:\n1a. merge 12\n1b. merge 13\n2. Merge 14", "merge 13", "1. Not these:\n[…]\n1b. merge 13"},
+		// What stands under a list, or under what was said.
+		{"- merge 12\n- merge 13\nNot before Friday", "merge 12", "- merge 12\n[…]\nNot before Friday"},
+		{"- merge 12.\n- merge 13.\nNone of these before Friday.", "merge 12", "- merge 12.\n[…]\nNone of these before Friday."},
+		{"- merge 12\nbut not on Friday\n- merge 13", "merge 12", "- merge 12\nbut not on Friday"},
+		{"- merge 12\n\nbut not on Friday", "merge 12", "- merge 12\n\nbut not on Friday"},
+		{"- merge 12\n  Not on Friday\n- merge 13", "merge 12", "- merge 12\n  Not on Friday"},
+		{"Merge all of it\n- not 12\n- not 13\n\nThanks.", "Merge all of it", "Merge all of it\n- not 12\n- not 13"},
+		{"- merge the shop\n  - not 12\n- merge 14", "merge the shop", "- merge the shop\n  - not 12"},
+		{"- merge 12.\nAlso in the shop\n- merge 13", "merge 12", "- merge 12."},
+		{"- merge 12.\n\nand thanks", "merge 12", "- merge 12."},
+		{"- do not merge 12\n  or touch the shop\n- merge 13", "merge 13", "- merge 13"},
+		{"Merge it. But not these:\n- 12", "Merge it", "Merge it."},
+		{"Not these:\n- merge 12\nMerge 13", "Merge 13", "Not these:\n- merge 12\nMerge 13"},
+		{"1a\nNot on Friday", "1a", "1a\nNot on Friday"},
+		{"- do not\nMerge it", "Merge it", "- do not\nMerge it"},
+		// A line without an end.
+		{"Do not\nMerge it", "Merge it", "Do not\nMerge it"},
+		{"Do not\r\n\r\nMerge it", "Merge it", "Do not\r\n\r\nMerge it"},
+		{"Do not do this:\nMerge 12.\nMerge 13.\n\nThanks.", "Merge 13", "Do not do this:\nMerge 12.\nMerge 13."},
+		{"Do not do this:\n\nMerge 12. Merge 13.\n\nThanks.", "Merge 13", "Do not do this:\n\nMerge 12. Merge 13."},
+		{"> Do not\n> Merge it", "Merge it", "> Do not\n> Merge it"},
+		{"> Not these:\n> - merge 12\n> - merge 13", "merge 13", "> Not these:\n[…]\n> - merge 13"},
+		{"Do not merge 12\nor touch the shop. Merge 13.", "Merge 13", "Merge 13."},
+		// Titles.
+		{"Do not wait\n# Shop\nMerge it.", "Merge it", "# Shop\nMerge it."},
+		{"# Not now\n\nThe shop is old.\n\nMerge 12. Go.\n\n# Now\n\nMerge 13.", "Merge 12", "# Not now\n[…]\nMerge 12."},
+		{"# Not now\n\nMerge 12.\n\n# Now\n\nMerge 13.", "Merge 13", "# Now\n\nMerge 13."},
+		{"# Not now\n\n## Shop\n\n- merge 12\n\n## Bakery\n\n- merge 13", "merge 13", "# Not now\n[…]\n## Bakery\n\n- merge 13"},
+		// A point that ends no sentence, a question, quotes, brackets and what is struck.
+		{"Do not touch e.g. the shop.", "the shop", "Do not touch e.g. the shop."},
+		{"Do not touch e.g. Workmate.", "Workmate", "Do not touch e.g. Workmate."},
+		{"Do not merge no. 12 or approx. Merge 13.", "12", "Do not merge no. 12 or approx. Merge 13."},
+		{"Never ask Mr. Smith to merge.", "Smith to merge", "Never ask Mr. Smith to merge."},
+		{"Do not merge the shop. or touch it", "touch it", "Do not merge the shop. or touch it"},
+		{"Merge 12? No! And 13?", "Merge 12", "Merge 12? No!"},
+		{"You said \"Go on. Merge it. Fine.\" and that is wrong.", "Merge it", "You said \"Go on. Merge it. Fine.\" and that is wrong."},
+		{"Not this (it is old. Merge it. Go).", "Merge it", "Not this (it is old. Merge it. Go)."},
+		{"~~Go on. Merge it. Fine.~~", "Merge it", "~~Go on. Merge it. Fine.~~"},
 	} {
 		p := newPast(t, false)
 		p.add(user(x.message))
@@ -112,14 +175,56 @@ func TestWordsBecomeWholeSentences(t *testing.T) {
 	long := "Do not " + strings.Repeat("wait and ", 200) + "merge it"
 	p.add(user(long), user("Do not merge 12. You may merge 13."), user("old: use red"), user("new: use red"))
 	p.got()
-	if p.decide("q", "merge it"); p.kept()[0].Words != "merge it" {
-		t.Errorf("too long a sentence: %+v", p.kept())
+	if got := p.decide("q", "merge it"); p.kept()[0].Words != "merge it" || !p.kept()[0].Part || !strings.Contains(got, "only a part") {
+		t.Errorf("too long a sentence: %s %+v", got, p.kept())
 	}
 	if got := p.decide("q", "merge"); !strings.Contains(got, "more than one sentence") || len(p.kept()) != 1 {
 		t.Errorf("it is not clear which one: %s", got)
 	}
 	if p.decide("q", "use red"); p.kept()[1].Words != "new: use red" {
 		t.Errorf("not the newest message: %+v", p.kept())
+	}
+}
+
+// What does not fit is left out from the far end on, and each place that shows the
+// decision says that it is a part.
+func TestAPartOfADecisionSaysSo(t *testing.T) {
+	far, near := "Do not do these, "+strings.Repeat("whatever they say, ", 80)+"at all:", "- in the shop:"
+	for name, x := range map[string]struct {
+		message, words, kept string
+		part                 bool
+	}{
+		"the whole":        {"Not these:\n- merge 12\n- merge 13", "merge 13", "Not these:\n[…]\n- merge 13", false},
+		"a long head":      {far + "\n" + near + "\n  - merge 12", "merge 12", near + "\n  - merge 12", true},
+		"a long sentence":  {"Do not, " + strings.Repeat("whatever they say, ", 80) + "merge it", "merge it", "merge it", true},
+		"many lines":       {strings.Repeat("Some words without an end\n", 60) + "Do not merge it\n" + strings.Repeat("and more\n", 60), "merge it", "Do not merge it", true},
+		"a long list":      {"Merge all of it:\n" + strings.Repeat("- but not this one here\n", 80), "Merge all of it", "Merge all of it:\n" + strings.TrimSpace(strings.Repeat("- but not this one here\n", 42)), true},
+		"just as it fits":  {"Not " + strings.Repeat("w", maxWords-4-1-3-5) + ":\n- m", "m", "Not " + strings.Repeat("w", maxWords-4-1-3-5) + ":\n- m", false},
+		"one letter more":  {"Not " + strings.Repeat("w", maxWords-4-1-3-4) + ":\n- m", "m", "- m", true},
+		"a letter of many": {"Not " + strings.Repeat("€", maxWords-4-1-3-5) + ":\n- m", "m", "Not " + strings.Repeat("€", maxWords-4-1-3-5) + ":\n- m", false},
+	} {
+		p := newMover(t)
+		p.turn(p.send(at("c", "big", x.message)), "t0")
+		said := p.decide("the merge", x.words)
+		if len(p.kept()) != 1 || p.kept()[0].Words != x.kept || p.kept()[0].Part != x.part {
+			t.Errorf("%s: %s\n%+v", name, said, p.kept())
+			continue
+		}
+		p.app(wire.Event{Kind: wire.Done})
+		view := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", "/", nil)
+		r.SetPathValue("id", p.id)
+		p.srv.remembers(view, r, caller{})
+		c := p.send(at("d", "big", "go on"))
+		p.turn(c, "t1")
+		for where, text := range map[string]string{"the answer of the tool": said, "a new conversation": c.History, "the row": p.rows()[0].Text, "what is kept": p.back(wire.Lead{}), "looking back": p.back(wire.Lead{Find: x.words})} {
+			if strings.Contains(text, "only a part") != x.part {
+				t.Errorf("%s, %s:\n%.900s", name, where, text)
+			}
+		}
+		if strings.Contains(view.Body.String(), `"part":true`) != x.part {
+			t.Errorf("%s, on the page: %s", name, view.Body)
+		}
 	}
 }
 

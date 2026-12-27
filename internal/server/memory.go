@@ -104,7 +104,11 @@ func (s *Server) leadDecide(me wire.Session, q wire.Lead) (wire.Led, error) {
 		}
 		return no("there is no room for one more decision, so this one is not kept: at most %d, and %d KB together. Put away what is carried out or replaced, with done and why, and then keep this one again. The oldest ones are %s", maxDecisions, maxDecided>>10, strings.Join(names, ", "))
 	}
-	return s.keep(me, wire.Event{Kind: wire.Decided, Decision: &d}, "Kept as "+d.ID+", in these words of the user:\n"+d.Words)
+	says := "Kept as " + d.ID + ", in these words of the user:\n" + d.Words
+	if d.Part {
+		says = "Kept as " + d.ID + ", but only a part of what the user wrote there, because the whole of it is too long. A \"not\" can be missing, so look at the message, and if it says something else, put this away with done and why. The words that are kept:\n" + d.Words
+	}
+	return s.keep(me, wire.Event{Kind: wire.Decided, Decision: &d}, says)
 }
 
 func (s *Server) putAway(me wire.Session, all []wire.Decision, words, done, why string) (wire.Led, error) {
@@ -131,7 +135,15 @@ func oneLine(text string) string { return strings.Join(strings.Fields(text), " "
 
 // decision tells about one, with the words exactly as they are.
 func decision(d wire.Decision) string {
-	return fmt.Sprintf("%s, #%d, %s, about %s:\n%s\n\n", d.ID, d.Seq, day(d.At), d.About, d.Words)
+	return fmt.Sprintf("%s, #%d, %s, about %s%s:\n%s\n\n", d.ID, d.Seq, day(d.At), d.About, partOf(d), d.Words)
+}
+
+// partOf warns if the words of a decision may say something else than all of them.
+func partOf(d wire.Decision) string {
+	if !d.Part {
+		return ""
+	}
+	return fmt.Sprintf(" (only a part of what they wrote there, so a \"not\" can be missing: look_back with from %d gives all of it)", d.Seq)
 }
 
 func day(at int64) string { return time.UnixMilli(at).UTC().Format("2006-01-02 15:04") }
@@ -155,8 +167,8 @@ func (s *Server) saidBy(me wire.Session, words string) (d wire.Decision, err err
 		if !is || waits[ev.Seq] {
 			return
 		}
-		if from, to, more := placeOf(find, text); to > 0 {
-			d.Seq, d.At, d.Words, twice = ev.Seq, ev.At, text[from:to], more
+		if said, place, part, more := placeOf(find, text); said != "" {
+			d.Seq, d.At, d.Words, d.Place, d.Part, twice = ev.Seq, ev.At, said, place, part, more
 		}
 	})
 	switch {
@@ -181,11 +193,13 @@ func (s *Server) waits(id string) map[int64]bool {
 	return out
 }
 
-// placeOf says where words stand in a text, made as long as the sentences that they are
-// in. If those would be too long, it is only the words. With more they stand in
-// another sentence too. To is 0 if they are not there as whole words.
-func placeOf(find *regexp.Regexp, text string) (from, to int, more bool) {
-	var all [][2]int
+// placeOf finds words in a text, and gives them with all that they lean on: the whole
+// sentences, and the lines that a list hangs on. The first place is that of the words
+// themselves. With part not all of that fits. With more they stand somewhere else too,
+// and mean something else there. It gives nothing if they are not there as whole words.
+func placeOf(find *regexp.Regexp, text string) (said string, place [][2]int, part, more bool) {
+	var t *passage
+	same := 0
 	for at := 0; at < len(text); {
 		m := find.FindStringIndex(text[at:])
 		if m == nil {
@@ -194,23 +208,20 @@ func placeOf(find *regexp.Regexp, text string) (from, to int, more bool) {
 		a, b := at+m[0], at+m[1]
 		_, size := utf8.DecodeRuneInString(text[a:])
 		at = a + size
-		if inWord(text, a) || inWord(text, b) || to > 0 && a >= from && b <= to {
+		if inWord(text, a) || inWord(text, b) || place != nil && a >= place[0][0] && b <= place[0][1] {
 			continue
 		}
-		if all == nil {
-			all = sentences(text)
+		if t == nil {
+			t = passageOf(text)
 		}
-		if x, y := whole(all, a, b); utf8.RuneCountInString(text[x:y]) <= maxWords {
-			a, b = x, y
-		}
-		if to > 0 && text[a:b] != text[from:to] {
-			return from, to, true
-		}
-		if to == 0 {
-			from, to = a, b
+		pieces, cut := t.around(a, b)
+		if now := t.tell(pieces); place == nil {
+			said, place, part = now, pieces, cut
+		} else if same++; now != said || same == 100 { // or too many to look at
+			return said, place, part, true
 		}
 	}
-	return from, to, false
+	return said, place, part, false
 }
 
 // inWord says whether a place is in the middle of a word or a number.
@@ -221,67 +232,7 @@ func inWord(text string, at int) bool {
 	return at > 0 && at < len(text) && is(before) && is(after)
 }
 
-// whole makes a piece as long as the sentences that it is in.
-func whole(all [][2]int, from, to int) (int, int) {
-	a, b := from, to
-	for _, x := range all {
-		if x[1] > from && x[0] < to {
-			a, b = min(a, x[0]), max(b, x[1])
-		}
-	}
-	return a, b
-}
-
-var (
-	// aMark is the mark of a list that ends as a sentence does, such as "2.".
-	aMark = regexp.MustCompile(`^(?:[-*+•>]\s*)*\(?(?:\d{1,3}[A-Za-z]?|[A-Za-z])\.$`)
-	// newItem is a line that begins with such a mark.
-	newItem = regexp.MustCompile(`^\(?(?:\d{1,3}[A-Za-z]?|[A-Za-z])[.)]\s`)
-)
-
-// sentences cuts a text into sentences: up to a mark with white space behind it, and up
-// to the end of a line. The mark of a list belongs to what follows. A line that ends
-// halfway a sentence goes on in the next one, because the "not" can stand in the first.
-// In doubt a sentence is longer: then more words are kept, and none are lost.
-func sentences(text string) (all [][2]int) {
-	from, last := -1, 0
-	for i, r := range text {
-		if !unicode.IsSpace(r) {
-			if from < 0 {
-				from = i
-			}
-			last = i + utf8.RuneLen(r)
-			if r == utf8.RuneError {
-				_, size := utf8.DecodeRuneInString(text[i:])
-				last = i + size
-			}
-			continue
-		}
-		if from < 0 {
-			continue
-		}
-		part := text[from:last]
-		if ends := strings.ContainsAny(part[len(part)-1:], ".!?") && !(len(part) < 20 && aMark.MatchString(part)); ends || r == '\n' && !runsOn(part, text[i+1:]) {
-			all, from = append(all, [2]int{from, last}), -1
-		}
-	}
-	if from >= 0 {
-		all = append(all, [2]int{from, last})
-	}
-	return all
-}
-
-// runsOn says whether a line without the end of a sentence goes on in the next one.
-func runsOn(line, next string) bool {
-	next = strings.TrimLeft(next, " \t\r")
-	first, _ := utf8.DecodeRuneInString(next)
-	if next == "" || first == '\n' || newItem.MatchString(next) {
-		return false
-	}
-	return unicode.IsLower(first) || strings.HasSuffix(line, ",") || aMark.MatchString(line)
-}
-
-const decidedHead = "Decisions of the user, in their own words, the oldest first. Where two differ, the newest counts, and so does what the user wrote after them:\n\n"
+const decidedHead = "Decisions of the user, in their own words, the oldest first. " + leftOut + " stands for a part of a list that is left out. Where two differ, the newest counts, and so does what the user wrote after them:\n\n"
 
 // openOnes are the decisions that were not put away, in the order in which the user
 // made them, which can be another one than that in which they were kept.
@@ -365,8 +316,7 @@ type remembered struct {
 	who     func(me wire.Session, ev wire.Event) (who, text string)
 
 	list   []unkept
-	held   int             // bytes of whole texts that are still to be read
-	part   map[string]bool // decisions of which the words are only a part of a sentence
+	held   int // bytes of whole texts that are still to be read
 	spoken []told
 	size   int // of those
 	tools  []usedTool
@@ -383,7 +333,7 @@ type remembered struct {
 
 func (s *Server) remember(me wire.Session, before, along, full int64, skip int) (*remembered, error) {
 	r := &remembered{me: me, decided: map[int64][]wire.Decision{}, waits: s.waits(me.ID), stops: s.store.Stops(me.ID), before: before, along: along, full: full, held: -skip, who: s.backMessage,
-		part: map[string]bool{}, asks: map[string]wire.Event{}, names: map[string]int64{}, broken: map[int64]bool{}}
+		asks: map[string]wire.Event{}, names: map[string]int64{}, broken: map[int64]bool{}}
 	for _, d := range s.store.Kept(me.ID).Decisions {
 		r.decided[d.Seq] = append(r.decided[d.Seq], d)
 	}
@@ -474,7 +424,7 @@ func (r *remembered) message(ev wire.Event) {
 		files += "\n[added file: " + f.Name + "]"
 	}
 	r.speak(told{seq: ev.Seq, at: ev.At, who: "the user", text: text + files})
-	left, covered := r.cover(text, r.decided[ev.Seq])
+	left, covered := cover(text, r.decided[ev.Seq])
 	if covered && files == "" {
 		return
 	}
@@ -554,53 +504,54 @@ func short(text string, seq int64, most, head, tail int) string {
 	return beginOf(text, head) + fmt.Sprintf("\n\n(A part is left out here: look_back with from %d gives all of it.)\n\n", seq) + endOf(text, tail)
 }
 
-// cover puts the names of decisions in the place of their sentences. If nothing is left
-// that says something, the message is covered. Words that are only a part of a sentence
-// cover nothing: what is left of it would read as something else.
-func (r *remembered) cover(text string, list []wire.Decision) (left string, covered bool) {
-	if len(list) == 0 {
-		return text, false
-	}
+// cover puts the names of decisions in the place of their words. If nothing is left that
+// says something, the message is covered. What the words of a decision hang on is in that
+// decision too, but it stays here for what is left. A decision that is only a part
+// covers nothing: what is left of the message would read as something else.
+func cover(text string, list []wire.Decision) (left string, covered bool) {
 	type place struct {
 		from, to int
-		name     string
+		name     string // empty for what words hang on
 	}
-	all, found := sentences(text), []place{}
+	all, named := []place{}, false
 	for _, d := range list {
-		name, is := "["+d.ID+"]", false
+		if d.Part || len(d.Place) == 0 || slices.ContainsFunc(d.Place, func(p [2]int) bool { return p[0] < 0 || p[0] > p[1] || p[1] > len(text) }) {
+			continue
+		}
+		name := "[" + d.ID + "]"
 		if d.Done != 0 {
 			name = "[" + d.ID + ", put away]"
 		}
-		for at := 0; at < len(text) && d.Words != "" && !is; {
-			i := strings.Index(text[at:], d.Words)
-			if i < 0 {
-				break
+		for i, p := range d.Place {
+			if i > 0 {
+				name = ""
 			}
-			a, b := at+i, at+i+len(d.Words)
-			if x, y := whole(all, a, b); x == a && y == b {
-				found, is = append(found, place{a, b, name}), true
-			}
-			_, size := utf8.DecodeRuneInString(text[a:])
-			at = a + size
-		}
-		if !is {
-			r.part[d.ID] = true
+			all, named = append(all, place{p[0], p[1], name}), true
 		}
 	}
-	if len(found) == 0 {
+	if !named {
 		return text, false
 	}
-	slices.SortStableFunc(found, func(a, b place) int { return a.from - b.from })
+	slices.SortStableFunc(all, func(a, b place) int { return a.from - b.from })
+	// First whether all of it is in a decision, and then what is left to read.
 	at, covered := 0, true
-	for _, p := range found {
+	for _, p := range all {
+		covered = covered && (p.from <= at || !says(text[at:p.from]))
+		at = max(at, p.to)
+	}
+	covered = covered && !says(text[at:])
+	at = 0
+	for _, p := range all {
+		if p.name == "" {
+			continue
+		}
 		if p.from > at {
-			covered = covered && !says(text[at:p.from])
 			left += text[at:p.from]
 		}
 		left += p.name
 		at = max(at, p.to)
 	}
-	return left + text[at:], covered && !says(text[at:])
+	return left + text[at:], covered
 }
 
 // says reports whether something in a text can mean something: a letter, a number, or a
@@ -739,18 +690,14 @@ func (r *remembered) spokenText(most int) (text string, there map[int64]bool, al
 
 // decidedText gives the decisions that count, at most so many bytes. If not all fit, the
 // newest ones go first.
-func decidedText(all []wire.Decision, part map[string]bool, most int) string {
+func decidedText(all []wire.Decision, most int) string {
 	list := openOnes(all)
 	if len(list) == 0 {
 		return "No decision of the user was kept.\n\n"
 	}
 	out, room, n := []string{}, most-len(decidedHead)-120, len(list)
 	for ; n > 0; n-- {
-		d := list[n-1]
-		if part[d.ID] {
-			d.About += fmt.Sprintf(" (only a part of a longer sentence: look_back with from %d gives all of it)", d.Seq)
-		}
-		line := decision(d)
+		line := decision(list[n-1])
 		if room -= len(line); room < 0 {
 			break
 		}
@@ -851,9 +798,9 @@ func (s *Server) recall(l *link, me wire.Session, ev wire.Event) recalled {
 		return recalled{} // it is the first message
 	}
 	room := size - len(recallHead)
-	decided, state := decidedText(kept.Decisions, r.part, math.MaxInt), stateText(kept, math.MaxInt)
+	decided, state := decidedText(kept.Decisions, math.MaxInt), stateText(kept, math.MaxInt)
 	if room-len(decided)-len(state) < leastRoom {
-		decided, state = decidedText(kept.Decisions, r.part, room/2), stateText(kept, room/4)
+		decided, state = decidedText(kept.Decisions, room/2), stateText(kept, room/4)
 	}
 	room -= len(decided) + len(state)
 	threads := s.threadsText(me, l, min(maxThreads, room/4))
@@ -892,7 +839,11 @@ func rowText(kept store.Kept, got recalled) string {
 	if len(list) > 0 {
 		out, room, n := []string{}, maxRow*5/8, len(list)
 		for ; n > 0; n-- {
-			line := "- " + list[n-1].About + ": “" + oneLine(list[n-1].Words) + "”\n"
+			line := "- " + list[n-1].About + ": “" + oneLine(list[n-1].Words) + "”"
+			if list[n-1].Part {
+				line += " (only a part of what you wrote there)"
+			}
+			line += "\n"
 			if room -= len(line); room < 0 {
 				all = false
 				break
@@ -931,7 +882,7 @@ func (s *Server) backKept(me wire.Session) (wire.Led, error) {
 		return wire.Led{}, errNotRead
 	}
 	kept := s.store.Kept(me.ID)
-	text := "Times are in UTC.\n\n" + decidedText(kept.Decisions, r.part, math.MaxInt) + stateOf(kept.State, kept.At)
+	text := "Times are in UTC.\n\n" + decidedText(kept.Decisions, math.MaxInt) + stateOf(kept.State, kept.At)
 	open, _, _ := r.unkeptText(min(maxOpen, maxKept-len(text)), nil)
 	return wire.Led{Text: text + open}, nil
 }

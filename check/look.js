@@ -1160,6 +1160,11 @@ const states = {
     if (await p.locator('.pg img, .pg a, .pg code, .pg strong').count()) throw new Error('the words became something else');
     await p.getByText('U+202E').first().waitFor();
   }},
+  // Words of a decision that do not fit as a whole say so, and others do not.
+  'remembers-part': {at: 'm/s0', both: true, data: keeping({decisions: [decided(1, 'what not to merge', 'Do not do these:\n[…]\n- merge 13'), {...decided(2, 'the merge', 'merge it'), part: true}]}), act: async p => {
+    if (await p.locator('.kept', {hasText: 'Only a part of what you wrote there'}).count() !== 1) throw new Error('not one part'); await p.locator('.kept', {hasText: 'd2 ·'}).getByText('Only a part').waitFor();
+    if (!await p.locator('.half').evaluate(e => e.scrollWidth <= e.clientWidth && getComputedStyle(e).textOverflow !== 'ellipsis')) throw new Error('it is cut off');
+  }},
   'remembers-loading': {at: 'm/s0', both: true, data: d => { crew()(d); d.keeps = 'wait' }, act: p => p.getByText('Loading…').waitFor()},
   'remembers-fails': {at: 'm/s0', both: true, data: d => { crew()(d); d.keeps = 'the server cannot be reached' }, act: async p => {
     const n = await p.evaluate(() => window.asked); await press('Try again')(p); await p.waitForFunction(n => window.asked > n, n); await p.getByRole('button', {name: 'Try again'}).waitFor();
