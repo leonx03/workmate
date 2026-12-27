@@ -35,6 +35,7 @@ type dock struct {
 	pulls  map[int]*hub
 	down   bool                      // GitHub gives no answer
 	part   string                    // what it says is wrong, beside an answer without the reviews
+	deny   bool                      // it answers a look at one pull request with an error
 	puts   []string                  // what it was asked to merge, as 7:abc:merge
 	put    func(n int) (int, string) // in place of merging; code 0 is no answer
 	early  func()                    // just before the server answers whether it may be merged
@@ -181,11 +182,14 @@ func (d *dock) answer(r *http.Request) (*http.Response, error) {
 		return give(200, `{"merged":true}`)
 	}
 	d.order = append(d.order, "pull")
+	if d.deny {
+		return give(403, `{"message":"not for you"}`)
+	}
 	state := "open"
 	if p.State != "OPEN" {
 		state = "closed"
 	}
-	return give(200, map[string]any{"title": "x", "state": state, "draft": p.Draft, "head": map[string]any{"ref": "x", "sha": p.SHA}, "base": map[string]any{"ref": p.Base, "sha": fmt.Sprint("main moved ", len(d.order))}})
+	return give(200, map[string]any{"title": "x", "state": state, "merged": p.State == "MERGED", "draft": p.Draft, "head": map[string]any{"ref": "x", "sha": p.SHA}, "base": map[string]any{"ref": p.Base, "sha": fmt.Sprint("main moved ", len(d.order))}})
 }
 
 // use is the tool, for a session.
@@ -382,7 +386,7 @@ func TestTheServerIsAskedLast(t *testing.T) {
 	d.later(0)
 	d.order, d.asked = nil, nil
 	d.later(30 * time.Second)
-	if want := []string{"look", "pull", "server", "merge"}; !slices.Equal(d.order, want) {
+	if want := []string{"look", "pull", "server", "pull", "merge", "pull"}; !slices.Equal(d.order, want) {
 		t.Errorf("in the order %q, not %q", d.order, want)
 	}
 	if want := (wire.MayLand{Session: "s", ID: "l1", Repo: "me/shop", Number: 7, Commit: "abc", Base: "main"}); len(d.asked) != 1 || d.asked[0] != want {
@@ -785,6 +789,97 @@ func TestACrashBetweenTheMergeAndTellingIt(t *testing.T) {
 		if got := d.steps("s"); got[len(got)-1].Why != "" {
 			t.Errorf("it was not somebody else: %+v", got)
 		}
+	}
+}
+
+// Somebody lets the pull request go into another branch at the last moment. Before the
+// merge that ends the wait. GitHub does not look at it, so what is too late is told.
+func TestAnotherBranchAtTheLastMoment(t *testing.T) {
+	d := newDock(t)
+	d.begin("s", greenAsk)
+	d.green(7)
+	d.early = func() { d.pulls[7].Base = "live" }
+	for range 3 {
+		d.later(30 * time.Second)
+	}
+	d.is("s", wire.LandEnded, "it goes into another branch now")
+
+	for what, x := range map[string]struct {
+		code int
+		deny bool
+		why  string
+	}{
+		"too late":                        {200, false, `into the branch "live", while "main" was asked about`},
+		"too late, and no answer":         {0, false, `into the branch "live", while "main" was asked about`},
+		"nobody can say where it went to": {200, true, "could not see afterwards into which branch"},
+	} {
+		t.Run(what, func(t *testing.T) {
+			d := newDock(t)
+			d.begin("s", greenAsk)
+			d.green(7)
+			d.put = func(n int) (int, string) {
+				d.pulls[n].Base, d.pulls[n].State, d.deny = "live", "MERGED", x.deny
+				return x.code, `{"merged":true}`
+			}
+			for range 3 {
+				d.later(30 * time.Second)
+			}
+			d.is("s", wire.LandMerged, x.why, "7:abc:merge")
+		})
+	}
+}
+
+// GitHub was asked to merge it, that failed or its answer was lost, and from then on what
+// it says has errors in it. The wait has an end all the same, and tells only what is known.
+func TestATryAndThenOnlyErrors(t *testing.T) {
+	const day = 24 * time.Hour
+	for _, x := range []struct {
+		what   string
+		merged bool
+		deny   bool // it does not say of the pull request itself how it is either
+		cancel bool
+		soon   bool // it is known before the day is over
+		state  string
+		why    string
+		unsure bool
+	}{
+		{"it was merged", true, false, false, true, wire.LandMerged, "", false},
+		{"it was not", false, false, false, false, wire.LandEnded, "24 hours", false},
+		{"merged, and nobody knows", true, true, false, false, wire.LandEnded, `does not know whether that happened, because GitHub only answers with "403 not for you"`, true},
+		{"not merged, and nobody knows", false, true, false, false, wire.LandEnded, "does not know whether that happened", true},
+		{"cancelled, and it was merged", true, false, true, true, wire.LandMerged, "", false},
+		{"cancelled, and it was not", false, false, true, true, wire.LandCancelled, "", false},
+		{"cancelled, and nobody knows", true, true, true, false, wire.LandEnded, "does not know whether that happened", true},
+	} {
+		t.Run(x.what, func(t *testing.T) {
+			d := newDock(t)
+			d.begin("s", greenAsk)
+			d.green(7)
+			d.put = func(n int) (int, string) {
+				if x.merged {
+					d.pulls[n].State = "MERGED"
+				}
+				d.part, d.deny = "no reviews now", x.deny
+				return 0, ""
+			}
+			d.later(0)
+			d.later(30 * time.Second)
+			if x.cancel {
+				d.use("s", `{"repo":"me/shop","number":7,"when":"cancel"}`)
+			}
+			for range 3 {
+				d.later(30 * time.Second)
+			}
+			if got := d.steps("s"); (len(got) == 2) != x.soon {
+				t.Errorf("within the day the server hears %+v", got)
+			}
+			d.later(day)
+			d.later(day)
+			d.is("s", x.state, x.why, "7:abc:merge")
+			if got := d.steps("s"); got[len(got)-1].Unsure != x.unsure {
+				t.Errorf("%+v", got)
+			}
+		})
 	}
 }
 

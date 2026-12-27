@@ -427,6 +427,7 @@ type Land struct {
 	With   string   `json:"with,omitempty"`   // the session that has the pull request, as the server said
 	Fault  bool     `json:"fault,omitempty"`  // it ended because the checks of Commit failed, or it has conflicts
 	Failed []string `json:"failed,omitempty"` // names of failed checks; they come from the repository
+	Unsure bool     `json:"unsure,omitempty"` // it ended, and nobody knows whether it was merged
 }
 
 // States of a Land. Only the first two are open. The app says all but the first.
@@ -434,7 +435,7 @@ const (
 	LandAsked     = "asked" // the server let it begin, and does not know yet that it waits; in no row
 	LandWaits     = "waiting"
 	LandMerged    = "merged"
-	LandEnded     = "ended"     // nothing was merged, and the session that asked hears why
+	LandEnded     = "ended"     // nothing was merged, unless it is Unsure, and the session that asked hears why
 	LandCancelled = "cancelled" // the same, but that session knows it already
 )
 

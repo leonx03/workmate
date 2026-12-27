@@ -1047,6 +1047,8 @@ func asked(evs []wire.Event) (out []wire.Event) {
 func TestWhatWaitsToBeMerged(t *testing.T) {
 	message, halt := wire.Event{Kind: wire.User, From: "kid", Faults: []wire.Fault{{Repo: "a/b"}}}, wire.Event{Kind: wire.Halt, By: "me"}
 	told := func(ids ...string) wire.Event { return wire.Event{Kind: wire.User, From: "kid", Lands: ids} }
+	unsure := land("x", wire.LandEnded)
+	unsure.Landing.Unsure = true
 	many, all := []wire.Event{}, []string{}
 	for i := range wire.MaxLands + 1 {
 		id := fmt.Sprint("n", i)
@@ -1069,6 +1071,9 @@ func TestWhatWaitsToBeMerged(t *testing.T) {
 		{"it ended and begins again", []wire.Event{land("x", wire.LandWaits), land("x", wire.LandEnded), land("x", wire.LandWaits)}, nil, []string{"x"}, false},
 		{"it was told, and begins again", []wire.Event{land("x", wire.LandWaits), land("x", wire.LandEnded), told("x"), land("x", wire.LandWaits)}, nil, nil, false},
 		{"it was merged just before it ended", []wire.Event{land("x", wire.LandWaits), land("x", wire.LandEnded), told("x"), land("x", wire.LandMerged)}, nil, []string{"x"}, false},
+		{"it ended, and then nobody knows whether it was merged", []wire.Event{land("x", wire.LandWaits), land("x", wire.LandEnded), told("x"), unsure}, nil, []string{"x"}, false},
+		{"that was told", []wire.Event{land("x", wire.LandWaits), unsure, told("x"), unsure}, nil, nil, false},
+		{"it was merged, and that is known", []wire.Event{land("x", wire.LandWaits), land("x", wire.LandMerged), told("x"), unsure}, nil, nil, false},
 		{"it was merged, whatever comes later", []wire.Event{land("x", wire.LandWaits), land("x", wire.LandMerged), told("x"), land("x", wire.LandEnded)}, nil, nil, false},
 		{"two, of which one ended", []wire.Event{land("x", wire.LandWaits), land("y", wire.LandWaits), land("x", wire.LandEnded)}, []string{"y"}, []string{"x"}, false},
 		{"stopped", []wire.Event{land("x", wire.LandWaits), halt}, nil, []string{"x"}, true},
