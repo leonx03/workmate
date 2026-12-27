@@ -75,9 +75,13 @@ func (s *session) follow(ev wire.Event) {
 
 // end comes before the count of the turns goes down.
 func (s *session) end(ev wire.Event) {
+	if s.now != nil && s.now.halt {
+		s.stopped(s.now)
+	}
 	if s.sum.Parked { // a person ended it, or something went wrong with it
 		s.sum.Parked = false
 		if ev.Kind == wire.Done {
+			s.stopped(s.cut)
 			s.cut = nil
 		}
 		return
@@ -99,6 +103,35 @@ func (s *session) end(ev wire.Event) {
 	} else {
 		s.now = nil
 	}
+}
+
+func (s *session) stopped(b *begun) {
+	if b == nil {
+		return
+	}
+	if s.stops == nil {
+		s.stops = map[int64]bool{}
+	}
+	s.stops[b.seq] = !b.said
+}
+
+// Stops says which messages a person stopped, by their number: true if the agent did
+// nothing with it yet, also when its computer still has to hear of that.
+func (s *Store) Stops(id string) map[int64]bool {
+	out := map[int64]bool{}
+	ses, err := s.get(id)
+	if err != nil {
+		return out
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	maps.Copy(out, ses.stops)
+	for _, p := range ses.pending {
+		if ses.halts[CommandID(p)] {
+			out[p.Seq] = true
+		}
+	}
+	return out
 }
 
 // park keeps a turn that Workmate itself stopped between two steps. A turn that
@@ -345,6 +378,9 @@ func (s *Store) CutAt(id string) int64 {
 	return ses.cut.seq
 }
 
+// AskedText comes before the message of a turn that was cut off before it did anything.
+const AskedText = "\n\nYou had just got this message:\n\n"
+
 func (b *begun) goOn(by, cut string) wire.Event {
 	text := "This comes from Workmate, not from the user. Your turn was cut off, because the agent or the computer stopped. " +
 		"Go on where you were. What was finished is done, so do not do it again. What ran in the background has ended."
@@ -359,7 +395,7 @@ func (b *begun) goOn(by, cut string) wire.Event {
 		text += " A command, a change or a question may have been open. Nobody knows how far that got, so look at what is there first, and do not simply run it again."
 	}
 	if !b.said {
-		text += "\n\nYou had just got this message:\n\n" + b.text
+		text += AskedText + b.text
 	}
 	m := b.msg
 	ev := wire.Event{Kind: wire.User, ID: NewID(), Text: text, By: by, Cut: cut, Account: m.Account, Model: m.Model, Effort: m.Effort, Auto: m.Auto, Own: m.Own}

@@ -786,6 +786,8 @@ Each model holds a different amount of text, its window. Above the message a bar
 - The model that knows the conversation makes the summary, so a private session stays private. The server keeps the summary as a step of the session, at most 8 KB of it, and only who may read the conversation sees it. What Claude Code puts around it for the model, such as reminders and the place of its own files, stays out. What the summary itself says about such words stays.
 - An own server says how much its model holds. If it does not, you can fill that in; until then the page shows no share, because Claude Code would take it for a very large model. Of a window of 65,536 tokens, 8,192 are kept free for an answer, and Claude Code compacts at about 44,000.
 
+**A coordinator that begins a new conversation** shows the same row, from the server: the decisions and the state that it kept, how many of your messages came along, and how many older ones did not fit. It stands right behind the step that began the conversation, and both are written at once, so it is there once. No model made it, so it has no sizes and is not counted in the diagnosis. All that stood above it stays. See [Coordinator and manager](#coordinator-and-manager).
+
 **Before you send** the page says so when a message is larger than the chosen model holds, when another model of the account has to compact the conversation first, and when another account gets only a part of it.
 
 ### Diagnostics
@@ -872,13 +874,39 @@ When a coordinator looks at its sessions, the line of each also says this, wheth
 
 **The list of tasks.** Each task has a text, a way to see that it is finished, a state (todo, busy, done or stuck) and what came out of it. The server keeps the list with the session, you see it above the conversation, and the manager gets it again with every report. Without a tap you see how many are done, the task that is stuck or else busy, for how long, and a bar with one part for each task. In a window the whole list is open from the start, on a phone it is folded; what you choose stays. The server also keeps since when a task has its state and how long it was busy, by comparing with the list before. So it is still there when the conversation is shortened or another model goes on.
 
-**Looking back.** A coordinator can search and read its own conversation from the first message on, also what its agent does not have any more. The server reads the steps on its disk, so a summary, another account or a restart changes nothing. With words it gets the newest 20 places that have all of them, each with its number, its time, who said it and 300 characters around them, and how to get those before. With a number it reads on from there, at most 12 KB at a time. A message that is longer than that is cut between two characters, and the answer says how to go on in it, so nothing is out of reach. It reads messages, answers to questions, reports, and one line for each tool that was used. It does not read what tools gave back, what a subagent did (but for a question that you answered), summaries, or its own searches. Three things keep that honest:
+**Looking back.** A coordinator can search and read its own conversation from the first message on, also what its agent does not have any more. The server reads the steps on its disk, so a summary, another account or a restart changes nothing. With words it gets the newest 20 places that have all of them, each with its number, its time, who said it and 300 characters around them, and how to get those before. With a number it reads on from there, at most 12 KB at a time. A message that is longer than that is cut between two characters, and the answer says how to go on in it, so nothing is out of reach. It reads messages, answers to questions, reports, and one line for each tool that was used. It does not read what tools gave back, what a subagent did (but for a question that you answered), summaries, or its own searches. What it kept and put away stands there too. Three things keep that honest:
 
 - It says of each step who it is from. Only what you wrote stands there as yours. What comes from a session or from Workmate has a sign before each line, so it cannot pass for a message of yours. A question that nobody answered is not told as a no.
 - A message that its agent may not have yet says so, because it still comes by itself. Else it would be done twice.
 - An outside model gets no title of a private session, and no report from the time that the coordinator had an own model itself.
 
 No other session has this: not a manager, and nobody reads the conversation of another one this way.
+
+**What a coordinator keeps.** Its conversation can be shortened, or go on with another account. So it keeps two things outside it, with a tool for each. The descriptions of those tools and the text on its role ask for that, so it needs no instructions or skills. The server keeps both as steps of the session: they are on its disk before the tool says "Kept", outlive a restart, and go when the session is deleted. They do not show in the conversation.
+
+- **The state**: what is at work, what waits and what comes next, in the words of the coordinator. It is replaced as a whole, and has at most 6,000 characters. A longer one is refused and never cut.
+- **Decisions, in your own words.** The coordinator names the words and says what they are about, because "1a" says nothing later. The server looks the words up in the newest message of a person in that conversation that has them, and takes them from there. Words that no person wrote there are refused: also those of a report, of the coordinator itself, or of a message that it did not get yet. If they stand in more than one sentence of that message, it has to copy more of them.
+
+The server keeps with the words all that they lean on, and says what it kept, so that no "not" falls away. It goes by marks and lines, and knows no language (`internal/server/passage.go`):
+
+- The whole sentence. A line without an end of its own goes on in the next one, also after an empty line. If that one begins as a new sentence, all of that paragraph belongs to it. A question goes on in its answer. Nothing ends within quotes or brackets, or after a word such as "e.g.".
+- Of an item in a list: the lines that the list hangs on, the items that it is under, and the text right under the list. Items next to it are left out, with **[…]** in their place.
+- Of a line above a list: the list too. And the titles that it all stands under.
+
+If that is more than 1,200 characters, what is furthest away is left out first. Then each place that shows the decision says that it is only a part, and the message still comes along whole. What comes in a later sentence or paragraph, such as "But not before Friday.", is not in the decision: it comes along as a part of the message that no decision covers.
+
+At most 60 decisions and 16 KB fit. If it is full the tool says so and names the oldest ones, and nothing goes by itself. A decision that is carried out or replaced is put away, with the reason. `look_back` still finds it, and gives all that is kept if it gets no words and no number.
+
+**A new conversation of a coordinator.** It begins one when it goes on with another account. The model there gets this, put together by the server from its own steps, so it does not depend on what a model kept:
+
+1. The decisions that were not put away, the oldest first, and the state with its date.
+2. How the sessions that it started are now, with their pull requests, whatever the state says. So nothing is started or merged once more.
+3. What you wrote that no decision covers: the newest 8 KB whole, the begin of older messages, and how many there are besides. The server decides that by comparing words, and no model can mark a message as unimportant. Of a message from which a part was kept the rest comes along. A short answer has the end of what the coordinator said just before it, and says if that was more. What you refused when Workmate asked is there too, until you approve the same thing: a question that differs in anything, such as another commit of the same pull request, does not take a no away.
+4. The last messages, and which tools the last turn used. A short answer of which the question is not among these has it with it.
+
+A message that still waits for the agent is not in it, because that comes by itself. A message that you stopped, and one of which the turn ended with an error, says so. A cut is never within a character, and what is left out is counted, with the way to read it. Together it is at most 60 KB, or less for a small window: then decisions go before the state, and the newest ones first. With `open`, `look_back` reads all that no decision covers from the oldest on. The app puts your skill `coordinator` before it, if you wrote one. What stays private after a move to an outside model is the same as with looking back, and a question that you refused is then only named if it was about merging. A manager and an ordinary session get the plain history, as before.
+
+**What it remembers**, behind the three dots of a coordinator, shows a person the same: the decisions, the state with its date, and what they wrote or refused that is in no decision, the newest first, with how many did not fit. The words stand there as plain text, so nothing in them becomes a link or a picture. A tap on a decision opens the conversation at the message it comes from, however far back. Every linked device may read it, as it may read the conversation. Nothing can be changed there: you say it to the coordinator.
 
 **Its limits.** The server checks each of these, whatever the model or its skill says:
 

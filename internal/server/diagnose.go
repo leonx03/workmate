@@ -69,7 +69,7 @@ func (d *diagnosis) add(ev wire.Event) {
 	case wire.Measured:
 		d.full = ev.Context
 	case wire.Compacted:
-		if ev.OK && now != nil {
+		if ev.OK && now != nil && ev.By != "Workmate" { // else only the row of a conversation that began anew
 			now.Compacted++
 		}
 	case wire.Turned:

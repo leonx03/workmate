@@ -7,7 +7,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -21,6 +20,12 @@ const (
 
 const lookBack = "look_back"
 
+// ownUse is the use of a tool that is not told: it is a search in the conversation, or
+// what came of it is a step of its own.
+func ownUse(name string) bool {
+	return name == lookBack || name == "keep_state" || name == "keep_decision"
+}
+
 var errNotRead = errors.New("this conversation could not be read now; try it again later, and tell the user if it stays so")
 
 // told is one step of a conversation, as the one that looks back reads it.
@@ -29,6 +34,7 @@ type told struct {
 	who     string
 	text    string
 	line    bool // it stands on the line of its number
+	before  spokenTo
 }
 
 func (t told) head(more string) string {
@@ -44,12 +50,18 @@ func (t told) head(more string) string {
 func (s *Server) leadBack(me wire.Session, q wire.Lead) (wire.Led, error) {
 	words := strings.Fields(strings.ToLower(q.Find))
 	switch {
+	case me.Role == wire.Coordinator && q.Open && q.Find == "" && q.From >= 0 && q.Skip >= 0 && (q.From > 0 || q.Skip == 0):
+		return s.backOpen(me, q.From, q.Skip)
+	case me.Role == wire.Coordinator && q.Open:
+		return wire.Led{}, errors.New("open goes alone, or with from and skip to read on; without open, find searches all of the conversation")
 	case me.Role != wire.Coordinator:
 		return wire.Led{}, errors.New("only a coordinator looks back this way")
-	case q.From < 0 || q.Skip < 0 || q.From == 0 && len(words) == 0:
-		return wire.Led{}, errors.New("give words to find, or from: the number to read on from, where 1 is the beginning")
+	case q.From < 0 || q.Skip < 0 || q.From == 0 && (q.Skip > 0 || q.Find != "" && len(words) == 0):
+		return wire.Led{}, errors.New("give words to find, or from: the number to read on from, where 1 is the beginning; or nothing at all, for what is kept")
 	case len(words) > 0:
 		return s.backFind(me, words, q.From)
+	case q.From == 0:
+		return s.backKept(me)
 	}
 	return s.backRead(me, q.From, q.Skip)
 }
@@ -105,9 +117,14 @@ func (s *Server) backFind(me wire.Session, words []string, before int64) (wire.L
 // comes next, whole. Only what is too long for any answer is cut: skip says how many
 // bytes of the first one were given already.
 func (s *Server) backRead(me wire.Session, from int64, skip int) (wire.Led, error) {
+	return backPage("", from, skip, func(each func(told)) error { return s.back(me, each) })
+}
+
+// backPage gives a page of steps. With is what to give besides the number, to go on.
+func backPage(with string, from int64, skip int, steps func(each func(told)) error) (wire.Led, error) {
 	var b strings.Builder
 	last, end := int64(0), ""
-	err := s.back(me, func(t told) {
+	err := steps(func(t told) {
 		last = t.seq
 		if t.seq < from || end != "" {
 			return
@@ -123,11 +140,11 @@ func (s *Server) backRead(me wire.Session, from int64, skip int) (wire.Led, erro
 		head := t.head(more)
 		if room := maxRead - backRoom - b.Len() - len(head); len(text) > room {
 			if b.Len() > 0 {
-				end = fmt.Sprintf("Go on with from %d.", t.seq)
+				end = fmt.Sprintf("Go on with %sfrom %d.", with, t.seq)
 				return
 			}
 			text = beginOf(text, room)
-			end = fmt.Sprintf("Number %d is longer, %d bytes in all: go on with from %d and skip %d.", t.seq, len(t.text), t.seq, at+len(text))
+			end = fmt.Sprintf("Number %d is longer, %d bytes in all: go on with %sfrom %d and skip %d.", t.seq, len(t.text), with, t.seq, at+len(text))
 		}
 		b.WriteString(head + text + "\n\n")
 	})
@@ -146,14 +163,16 @@ func (s *Server) backRead(me wire.Session, from int64, skip int) (wire.Led, erro
 // back goes through a conversation from its first step: messages, answers, reports,
 // and which tools were used. Not what those gave back, not what a subagent did, and
 // no summary, which only repeats what stands here already. The uses of look_back stay
-// out too, or a search would find the searches before it.
+// out too, or a search would find the searches before it, and so do those of what is
+// kept, which stands here itself. What was stored after me was
+// read is left out: whether that still comes by itself is not known here.
 func (s *Server) back(me wire.Session, each func(told)) error {
-	waits := map[int64]bool{}
-	for _, ev := range s.store.Pending(me.ID) {
-		waits[ev.Seq] = store.ForAgent(ev.Kind)
-	}
+	waits, stops := s.waits(me.ID), s.store.Stops(me.ID)
 	asks, own := map[string]wire.Event{}, false // own: the model was an own one at that step
 	return s.store.Walk(me.ID, func(ev wire.Event) {
+		if ev.Seq > me.Last {
+			return
+		}
 		t := told{seq: ev.Seq, at: ev.At}
 		switch ev.Kind {
 		case wire.User:
@@ -172,17 +191,24 @@ func (s *Server) back(me wire.Session, each func(told)) error {
 			}
 		case wire.Tool:
 			name := strings.TrimPrefix(ev.Tool, "mcp__workmate__")
-			if ev.Parent != "" || name == lookBack {
+			if ev.Parent != "" || ownUse(name) {
 				return
 			}
-			what := ev.Text
-			if what == "" && (me.Own || !own) { // it can name what is private
-				what = ev.Detail
-			}
-			t.line, t.who, t.text = true, "you used "+clip(name, 80), clip(what, maxUsed)
+			t.line, t.who, t.text = true, "you used "+clip(name, 80), usedFor(me, ev, own, maxUsed)
 			if ev.Tool == wire.Self {
 				t.who = "Workmate"
 			}
+		case wire.KeptState:
+			t.who, t.text = "you kept your state", signed(ev.Text)
+		case wire.Decided:
+			d := ev.Decision
+			if d == nil {
+				return
+			}
+			if t.who, t.text = "you kept the decision "+d.ID+" of the user, about "+d.About+partOf(*d), d.Words; d.Done != 0 {
+				t.who, t.text = "you put away the decision "+d.ID+" of the user, about "+d.About+partOf(*d), d.Words+"\n\nThe reason: "+d.Why
+			}
+			t.text = signed(t.text)
 		case wire.Ask:
 			asks[ev.ID] = ev
 			return
@@ -199,11 +225,35 @@ func (s *Server) back(me wire.Session, each func(told)) error {
 		default:
 			return
 		}
-		if waits[ev.Seq] {
+		if halt := stopNote(stops, ev.Seq); halt != "" {
+			t.who += halt
+		} else if waits[ev.Seq] {
 			t.who += " (if you did not get this yet, it still comes to you by itself, so do nothing with it now)"
 		}
 		each(t)
 	})
+}
+
+// usedFor says for what a tool was used. Own says that the model was an own one then.
+func usedFor(me wire.Session, ev wire.Event, own bool, most int) string {
+	what := ev.Text
+	if what == "" && (me.Own || !own) { // it can name what is private
+		what = ev.Detail
+	}
+	return clip(what, most)
+}
+
+// stopNote says of a message that a person stopped the work on it, so that it does not
+// read as an order that is still open.
+func stopNote(stops map[int64]bool, seq int64) string {
+	before, is := stops[seq]
+	switch {
+	case !is:
+		return ""
+	case before:
+		return " (the user stopped this before you began with it, so it is no order any more)"
+	}
+	return " (the user stopped your turn on this)"
 }
 
 // backMessage says who wrote a message, and what. Only what comes from no session, and
@@ -224,7 +274,21 @@ func (s *Server) backMessage(me wire.Session, ev wire.Event) (who, text string) 
 	if ev.Own && !me.Own {
 		text = "This was written for an own model, so it does not go to an outside model."
 	}
-	return who, "> " + strings.ReplaceAll(text, "\n", "\n> ")
+	return who, signed(text)
+}
+
+func signed(text string) string { return "> " + strings.ReplaceAll(text, "\n", "\n> ") }
+
+// byPerson gives the words of a person in a step, if it has any. What Workmate put
+// before the first message, to begin with a skill, is not theirs.
+func byPerson(ev wire.Event) (string, bool) {
+	switch {
+	case ev.Kind == wire.User && ev.From == "" && ev.Cut == "":
+		return strings.TrimPrefix(ev.Text, "/"+wire.Coordinator+" "), true
+	case ev.Kind == wire.Compact && ev.Text != "": // what has to stay
+		return ev.Text, true
+	}
+	return "", false
 }
 
 func (s *Server) threadName(me wire.Session, id string) string {

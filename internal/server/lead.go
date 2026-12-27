@@ -102,6 +102,14 @@ func (s *Server) led(me wire.Session, l *link, q wire.Lead) (wire.Led, error) {
 		return s.leadMerge(me, l, q)
 	case "back":
 		return s.leadBack(me, q)
+	case "state":
+		s.leads.Lock()
+		defer s.leads.Unlock()
+		return s.leadState(me, q)
+	case "decide":
+		s.leads.Lock()
+		defer s.leads.Unlock()
+		return s.leadDecide(me, q)
 	}
 	// The rest is about one session.
 	list := s.reached(me, l)
@@ -1545,12 +1553,22 @@ func endOf(text string, n int) string {
 }
 
 func (s *Server) hasSkill(l *link, name, folder, kind, model string) bool {
+	_, has := s.skill(l, name, folder, kind, model)
+	return has
+}
+
+func (s *Server) skill(l *link, name, folder, kind, model string) (text string, has bool) {
 	s.mu.Lock()
 	at := rights.Name(l.hello.Rights, folder)
 	s.mu.Unlock()
-	return slices.ContainsFunc(notes.For(s.notes.now(), at), func(n wire.Note) bool {
+	list := notes.For(s.notes.now(), at)
+	i := slices.IndexFunc(list, func(n wire.Note) bool {
 		return n.Kind == wire.Skill && n.Name == name && notes.May(n, kind, model)
 	})
+	if i < 0 {
+		return "", false
+	}
+	return list[i].Text, true
 }
 
 // withRole lets a leading session begin with the skill of that name, if the user

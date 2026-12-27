@@ -156,6 +156,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/live", s.viewer(s.live))
 	s.mux.HandleFunc("GET /api/sessions/{id}/events", s.viewer(s.events))
 	s.mux.HandleFunc("GET /api/sessions/{id}/diagnostics", s.viewer(s.diagnostics))
+	s.mux.HandleFunc("GET /api/sessions/{id}/memory", s.viewer(s.remembers))
 	s.mux.HandleFunc("POST /api/added", s.viewer(s.addFile))
 	s.mux.HandleFunc("GET /api/sessions/{id}/files/{file}", s.viewer(s.addedFile))
 	s.mux.HandleFunc("GET /api/diagnostics", s.viewer(s.fleet))
@@ -397,7 +398,7 @@ func (s *Server) pushEvents(id string, evs []wire.Event) {
 func visible(evs []wire.Event) []wire.Event {
 	out := make([]wire.Event, 0, len(evs))
 	for _, ev := range evs {
-		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Turned, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive, wire.Tasks, wire.Stands}, ev.Kind) {
+		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Turned, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided}, ev.Kind) {
 			ev.Src, ev.N = "", 0
 			out = append(out, ev)
 		}
@@ -1031,12 +1032,14 @@ func (s *Server) deliver(id string, evs []wire.Event) {
 			if store.ForAgent(ev.Kind) {
 				c.Account, c.Model, c.Effort = ev.Account, ev.Model, ev.Effort
 				c.Room = s.roomFor(l, ev.Account, ev.Model)
-				if c.Agent = s.store.Conversation(id, ev.Account); c.Agent == "" {
+				if c.Agent = s.store.Conversation(id, ev.Account); c.Agent == "" && sum.Role == wire.Coordinator {
+					c.History = s.recall(l, sum, ev).text
+				} else if c.Agent == "" {
 					before := ev.Seq
 					if at := s.store.CutAt(id); ev.Cut != "" && at > 0 {
 						before = at // the text of that message comes along
 					}
-					c.History = s.store.History(id, before, s.historyFor(l, ev.Account, ev.Model))
+					c.History = s.store.History(id, before, s.historyFor(l, ev.Account, ev.Model, 0))
 					if len(sum.Tasks) > 0 && c.History != "" {
 						c.History += "\n\n" + taskList(sum.Tasks)
 					}
@@ -1209,7 +1212,7 @@ func (s *Server) clearPartial(id string) {
 // app tells something that this server does not know yet. That is kept as it came.
 var (
 	fromApp    = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted}
-	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.Lost, wire.Halt}
+	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Lost, wire.Halt}
 )
 
 // newer reports whether this server does not know a kind of step.
@@ -1274,6 +1277,9 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 			// without a number would pass for one given on a phone.
 			if ev.Src != "" && ev.N > 0 && !slices.Contains(notFromApp, ev.Kind) {
 				evs = append(evs, ev)
+				if ev.Kind == wire.Agent && sum.Role == wire.Coordinator && s.store.Anew(id, ev) {
+					evs = append(evs, s.anewRow(sum, evs, ev))
+				}
 			} else {
 				log.Printf("a step of the kind %q from the app on %s is refused", clip(ev.Kind, 20), c.name)
 			}
