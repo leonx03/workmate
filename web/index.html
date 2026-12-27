@@ -2849,7 +2849,7 @@ function deskSwitch() {
 }
 // seesStep asks a person whether an own model reads pictures; no server tells.
 const seesStep = a => a.kind !== 'own' || !app.desk?.on || !a.models?.length ? '' : el('div', {class: 'step'}, el('div', {}, 'Which of these read images? Only those can use the desktop.'),
-  el('div', {class: 'ops'}, ...a.models.map(m => el('button', {class: 'b', 'aria-pressed': String(!!m.sees), 'aria-label': m.name + ' reads images', disabled: m.images === 'no', title: m.images === 'no' ? 'Its server says that it does not read images' : '', onclick: act(`/app/accounts/${a.id}/sees`, () => ({model: realOf(m), on: !m.sees}))}, el('span', {class: 'half'}, (m.sees ? '✓ ' : '') + m.name)))));
+  el('div', {class: 'ops'}, ...a.models.map(m => el('button', {class: 'b', 'aria-pressed': String(!!m.sees), 'aria-label': m.name + ' reads images', disabled: m.images === 'no', title: m.images === 'no' ? 'Its server says that it does not read images' : '', onclick: act(`/app/accounts/${a.id}/sees`, () => ({model: realOf(m), on: !m.sees}))}, el('span', {class: 'cutoff'}, (m.sees ? '✓ ' : '') + m.name)))));
 const nestedIn = (list, f) => list.some(x => x !== f && holds(x.path, f.path));
 // firstFolder asks once where all work goes.
 const firstFolder = act => el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Choose your work folder'), el('div', {class: 'dim sm'}, 'One folder for all your work, on the disk that you want. Workmate shows everything in it, and you start sessions from there. Outside accounts may only work in it once you let them in.')),
