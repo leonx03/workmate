@@ -9,9 +9,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/github"
@@ -247,4 +249,40 @@ func TestASessionStaysWhereItIs(t *testing.T) {
 			t.Errorf("nobody hears of it: %+v", last)
 		}
 	}
+}
+
+// A message can come in just when the one before it is on its way, while the app closes
+// or a test waits for that. With one processor the order is always the same: of all who
+// wait, the first goes on and begins something new before the others see that they may.
+func TestWorkMayBeginWhileSomebodyWaits(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	var w works
+	if err := w.open(filepath.Join(t.TempDir(), "work.json")); err != nil {
+		t.Fatal(err)
+	}
+	const waiting = 5
+	free, waits, over := make(chan struct{}), make(chan struct{}, waiting), make(chan struct{}, waiting)
+	w.inOrder("one", func() { <-free })
+	for range waiting {
+		go func() {
+			waits <- struct{}{}
+			w.pending.Wait()
+			w.inOrder("two", func() {})
+			over <- struct{}{}
+		}()
+	}
+	for range waiting {
+		<-waits
+	}
+	time.Sleep(20 * time.Millisecond) // until all of them wait
+	select {
+	case <-over:
+		t.Fatal("it did not wait for the end")
+	default:
+	}
+	close(free)
+	for range waiting {
+		<-over
+	}
+	w.pending.Wait()
 }

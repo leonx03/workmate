@@ -94,8 +94,48 @@ type works struct {
 	last    map[string]chan struct{} // closed when the last message of a session is on its way
 	halts   []*halting               // messages on their way to an agent
 	wake    chan struct{}
-	pending sync.WaitGroup
+	pending underway
 	behind  bool // the disk still has what is gone here
+}
+
+// underway counts what is not done yet, as a WaitGroup does. But that panics if something
+// begins just when a wait for the rest ends. Here it can: a message comes in at any
+// moment, and while the app closes, an update can still wake an agent.
+type underway struct {
+	mu   sync.Mutex
+	n    int
+	none chan struct{} // closed when n is 0 again
+}
+
+func (u *underway) Go(f func()) {
+	u.mu.Lock()
+	if u.n++; u.n == 1 {
+		u.none = make(chan struct{})
+	}
+	u.mu.Unlock()
+	go func() {
+		defer func() {
+			u.mu.Lock()
+			defer u.mu.Unlock()
+			if u.n--; u.n == 0 {
+				close(u.none)
+			}
+		}()
+		f()
+	}()
+}
+
+// Wait returns once nothing is left, also of what began while it waited.
+func (u *underway) Wait() {
+	for {
+		u.mu.Lock()
+		n, none := u.n, u.none
+		u.mu.Unlock()
+		if n == 0 {
+			return
+		}
+		<-none
+	}
 }
 
 func (w *works) open(path string) error {
@@ -346,8 +386,7 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 		if err == nil && !a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
 			change() // a new agent starts with it; one at work refuses the message below
 			if woke != nil {
-				// Memory is not worth waiting for here.
-				if why := a.short(ctx, job.Boxed); why != "" {
+				if why := a.noRoom(ctx, job.Boxed); why != "" {
 					refuse(why)
 					return
 				}
@@ -359,7 +398,13 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 			} else if job.Boxed && signed {
 				err = a.imageFor(ctx, c.Session)
 			}
-			if err == nil && a.waitForRoom(ctx, c.Session, job.Boxed) != nil {
+			if err == nil && woke != nil {
+				if why := a.noRoom(ctx, job.Boxed); why != "" { // the image can have taken a while
+					refuse(why)
+					return
+				}
+				a.memory.starts(c.Session)
+			} else if err == nil && a.waitForRoom(ctx, c.Session, job.Boxed) != nil {
 				halted()
 				return
 			}
