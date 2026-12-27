@@ -34,8 +34,9 @@ import (
 )
 
 const (
-	silence = 25 * time.Second
-	knock   = 10 * time.Second // for the first answer, so that a person soon sees that there is none
+	silence   = 25 * time.Second
+	pingEvery = 8 * time.Second
+	knock     = 10 * time.Second // for the first answer, so that a person soon sees that there is none
 )
 
 // Config is what the app remembers.
@@ -463,8 +464,11 @@ func (a *App) connect(life, ctx context.Context) error {
 
 	go func() {
 		for ctx.Err() == nil {
-			pause(ctx, 8*time.Second)
-			a.post(ctx, "/api/app/ping", nil)
+			pause(ctx, pingEvery)
+			if ctx.Err() != nil {
+				return // this round was not a whole one
+			}
+			a.ping(ctx)
 		}
 	}()
 	lines := bufio.NewReaderSize(resp.Body, 64<<10)
@@ -481,6 +485,13 @@ func (a *App) connect(life, ctx context.Context) error {
 			}
 		})
 	}
+}
+
+// ping is called every pingEvery. It says that the app is there, and which agents
+// give no sign of life.
+func (a *App) ping(ctx context.Context) error {
+	b, _ := json.Marshal(wire.Ping{Silent: a.opt.Agent.Silent(pingEvery)})
+	return a.post(ctx, "/api/app/ping", b)
 }
 
 func (a *App) addrs() []string {

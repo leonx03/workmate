@@ -55,6 +55,16 @@ func TestDiagnosis(t *testing.T) {
 	}
 }
 
+func TestTheLongestSilence(t *testing.T) {
+	var all wire.Turn
+	for _, ms := range []int64{8000, 64000, 16000} {
+		sum(&all, &wire.Turn{Silent: ms})
+	}
+	if all.Silent != 64000 {
+		t.Errorf("%d", all.Silent)
+	}
+}
+
 func TestWhy(t *testing.T) {
 	for text, want := range map[string]string{
 		"Not logged in · Please run /login":             wire.WhySignIn,

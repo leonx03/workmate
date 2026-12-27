@@ -268,6 +268,9 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 		c.conversation = l.SessionID
 		emit(wire.Event{Kind: wire.Agent, ID: l.SessionID, Account: r.account.ID})
 	}
+	if l.Type != "control_response" { // that is an answer to Workmate, also of an agent whose model says nothing
+		r.gauge.life()
+	}
 	sub := l.Parent != nil && *l.Parent != ""
 	switch l.Type {
 	case "stream_event":
