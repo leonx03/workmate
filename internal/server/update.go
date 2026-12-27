@@ -304,7 +304,9 @@ const (
 )
 
 // UpdateState tells how the last update is doing. Whoever asks is there, so it is
-// not called off. With on, a person looked and wants to wait on.
+// not called off. With on, a person looked and wants to wait on. An agent with an
+// outside model can read this too, so of a private session it only says that there
+// is one.
 func (s *Server) UpdateState(on bool) UpdateState {
 	u := s.updates
 	u.see()
@@ -332,12 +334,23 @@ func (s *Server) UpdateState(on bool) UpdateState {
 		u.told = true
 		u.mu.Unlock()
 	}
-	title := map[string]string{}
+	title, open := map[string]string{}, map[string]bool{}
 	list := s.store.List()
 	for _, sum := range list {
-		title[sum.ID] = sum.Title
+		title[sum.ID], open[sum.ID] = sum.Title, !sum.Own
+		if sum.Own {
+			title[sum.ID] = "A private session"
+		}
 	}
 	for _, y := range x.Steps {
+		switch {
+		case !open[y.Session]: // also one that is gone, because nobody knows what it was
+			if y.Tool, y.Text, y.Why = "", "at work", ""; y.Kind == wire.StepQuestion {
+				y.Text = "waits for an answer"
+			}
+		case y.Asked != "" && !open[y.Asked]:
+			y.Why = ""
+		}
 		out.Steps = append(out.Steps, UpdateStep{y, title[y.Session], look[y.ID]})
 	}
 	for _, d := range s.devices.list() {
@@ -354,6 +367,9 @@ func (s *Server) UpdateState(on bool) UpdateState {
 	for _, y := range x.Went {
 		if title[y.Session] != "" {
 			state, why := s.wentOn(y)
+			if why != "" && !open[y.Session] {
+				why = "its turn ended"
+			}
 			out.Went = append(out.Went, UpdateWent{y.Session, title[y.Session], state, why})
 		}
 	}
