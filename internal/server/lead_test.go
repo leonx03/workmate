@@ -882,7 +882,10 @@ func (m managed) again() {
 			m.t.Fatal(err)
 		}
 		m.srv.reports.Lock()
-		m.srv.store, m.srv.held = st, nil
+		m.srv.store, m.srv.held, m.srv.again = st, nil, nil
+		m.srv.mu.Lock()
+		m.srv.untold, m.srv.hushed = map[string]int64{}, map[string]*hush{}
+		m.srv.mu.Unlock()
 		m.srv.reports.Unlock()
 	})
 }

@@ -136,6 +136,9 @@ func (s *Server) mark(x wire.Session, untold bool) bool {
 // everything that follows from it: so none sees a need that is taken back at
 // once. It needs reports.
 func (s *Server) heard(x wire.Session, ok bool) {
+	if !ok && s.toldAbove(x) {
+		return // also after a new start of the server
+	}
 	if s.mark(x, !ok) {
 		s.again = append(s.again, x.ID, x.Asker) // the one that leads may have no work out any more
 	}
@@ -153,6 +156,29 @@ func (s *Server) heardAbove(x wire.Session) {
 	if is {
 		s.again = append(s.again, x.ID, x.Asker)
 	}
+}
+
+// toldAbove reports whether the store has that the one above the one that gave this
+// work heard of its end.
+func (s *Server) toldAbove(x wire.Session) bool {
+	man, err := s.store.Session(x.Asker)
+	return err == nil && x.Ended != 0 && slices.ContainsFunc([]string{man.Asker, man.Parent}, func(id string) bool {
+		return id != "" && s.store.HeardUnder(id, x.ID) == x.Ended
+	})
+}
+
+// deafTo lists the ends that a leading session could not hear itself, for the report
+// about that one. It needs reports.
+func (s *Server) deafTo(id string) (out []wire.Ending) {
+	work := s.workOf(id)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, x := range work {
+		if !busy(x) && x.Ended != 0 && s.untold[x.ID] == x.Ended {
+			out = append(out, wire.Ending{Session: x.ID, Seq: x.Ended})
+		}
+	}
+	return out
 }
 
 // hush is an agent that gives no sign of life for too long, as its app tells. It is

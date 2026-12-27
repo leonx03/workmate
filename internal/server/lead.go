@@ -1158,7 +1158,7 @@ func (s *Server) tellNow(r ending, l *link) ([]wire.Event, error) {
 	if me.Role == wire.Manager {
 		text += "\n\n" + taskList(me.Tasks)
 	}
-	return s.store.Append(me.ID, wire.Event{Kind: wire.User, ID: store.NewID(), Text: text, By: "Workmate", From: x.ID, About: r.about,
+	return s.store.Append(me.ID, wire.Event{Kind: wire.User, ID: store.NewID(), Text: text, By: "Workmate", From: x.ID, About: r.about, Under: s.deafTo(x.ID),
 		Account: me.Account, Model: me.Model, Effort: me.Effort, Auto: me.Auto, Own: me.Own})
 }
 

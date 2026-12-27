@@ -55,6 +55,7 @@ type session struct {
 	said    []string         // the names of the last messages
 	asked   int64            // place of the last message
 	heard   map[string]int64 // which message the last report was about, by the session that it came from
+	under   map[string]int64 // which end of a turn a report was for too, by the session that ended; see wire.Event.Under
 	parts   parts            // which steps are of a subagent
 }
 
@@ -241,6 +242,12 @@ func (s *session) apply(ev wire.Event, size int64) {
 				s.heard = map[string]int64{}
 			}
 			s.heard[ev.From] = ev.About
+		}
+		for _, x := range ev.Under {
+			if s.under == nil {
+				s.under = map[string]int64{}
+			}
+			s.under[x.Session] = x.Seq
 		}
 		if ev.Cut == "" { // else it goes on for the same one, and a newer message may wait
 			if !s.sum.Parked { // else that goes on first
@@ -483,6 +490,18 @@ func (s *Store) Heard(lead, id string) int64 {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	return ses.heard[id]
+}
+
+// HeardUnder returns the last end of a turn of a session of which a lead heard with
+// the report of the one that gave that work, or 0.
+func (s *Store) HeardUnder(lead, id string) int64 {
+	ses, err := s.get(lead)
+	if err != nil {
+		return 0
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return ses.under[id]
 }
 
 // Create starts a session with its first message. Of row, the title, the place
