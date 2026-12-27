@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"regexp"
 	"slices"
 	"strings"
@@ -601,39 +602,32 @@ func (r *remembered) mark(seq int64) string {
 
 const unkeptHead = "Nothing was kept from these messages of the user, the oldest first. If one of them decides something that still counts, follow it, and keep it with keep_decision. The name of a decision in brackets stands in the place of its words. Of one that ends with … only the begin stands here: look_back with its number gives all of it.\n\n"
 
-// unkeptText gives what no decision covers, at most so many bytes: the newest ones whole,
-// the begin of older ones, and how many there are besides. Those in there stand somewhere
-// else already.
-func (r *remembered) unkeptText(most int, there map[int64]bool) (text string, along []int64, left int) {
+// choose gives what no decision covers, the oldest first, at most so many bytes as it is
+// told: the newest ones whole, the begin of older ones, and how many messages and noes
+// there are besides. Those in there stand somewhere else already.
+func (r *remembered) choose(most int, there map[int64]bool) (out []unkept, left, noes int) {
 	const note = 400 // for the lines about what is left out
 	list := slices.DeleteFunc(slices.Clone(r.list), func(x unkept) bool { return there[x.seq] })
-	if len(list) == 0 {
-		return "", nil, 0
-	}
 	whole := min(maxWhole, most-len(unkeptHead)-note)
 	begins := most - whole - len(unkeptHead) - note
-	out, i := []string{}, len(list)-1
+	i := len(list) - 1
 	for ; i >= 0 && (list[i].text != "" || list[i].refused); i-- {
-		t := list[i].told(r.mark(list[i].seq), beforeSize)
-		line := t.head("") + t.text + "\n\n"
-		if whole -= len(line); whole < 0 {
+		if whole -= len(r.line(list[i])); whole < 0 {
 			break
 		}
-		out, along = append(out, line), append(along, list[i].seq)
+		out = append(out, list[i])
 	}
 	for ; i >= 0 && (list[i].text != "" || list[i].refused); i-- {
 		x := list[i]
 		if len(x.text) > beginSize {
 			x.text = beginOf(x.text, beginSize) + "…"
 		}
-		t := x.told(r.mark(x.seq), beginAfter)
-		line := t.head("") + t.text + "\n\n"
-		if begins -= len(line); begins < 0 {
+		x.before = endOf(x.before, min(beginAfter, len(x.before)))
+		if begins -= len(r.line(x)); begins < 0 {
 			break
 		}
-		out, along = append(out, line), append(along, x.seq)
+		out = append(out, x)
 	}
-	noes := 0
 	for _, x := range list[:i+1] {
 		if x.refused {
 			noes++
@@ -642,8 +636,22 @@ func (r *remembered) unkeptText(most int, there map[int64]bool) (text string, al
 		}
 	}
 	slices.Reverse(out)
-	if len(out) > 0 {
-		text = unkeptHead + strings.Join(out, "")
+	return out, left, noes
+}
+
+func (r *remembered) line(x unkept) string {
+	t := x.told(r.mark(x.seq), beforeSize)
+	return t.head("") + t.text + "\n\n"
+}
+
+// unkeptText tells what choose gives, and which messages are in it.
+func (r *remembered) unkeptText(most int, there map[int64]bool) (text string, along []int64, left int) {
+	list, left, noes := r.choose(most, there)
+	if len(list) > 0 {
+		text = unkeptHead
+	}
+	for _, x := range list {
+		text, along = text+r.line(x), append(along, x.seq)
 	}
 	if left > 0 {
 		text += fmt.Sprintf("%d older messages of the user from which nothing was kept are not here. look_back with open gives them.\n\n", left)
@@ -924,4 +932,35 @@ func (s *Server) backOpen(me wire.Session, from int64, skip int) (wire.Led, erro
 		}
 		return nil
 	})
+}
+
+// remembers shows a person what a coordinator keeps, and what they wrote from which
+// nothing was kept, as a new conversation would get it.
+func (s *Server) remembers(w http.ResponseWriter, r *http.Request, _ caller) {
+	me, err := s.store.Session(r.PathValue("id"))
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if me.Role != wire.Coordinator {
+		http.Error(w, "only a coordinator keeps something", http.StatusNotFound)
+		return
+	}
+	me.Own = true // this goes to no model, so what was refused has its whole name
+	all, err := s.remember(me, me.Last+1, 0, 0, 0)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	kept := s.store.Kept(me.ID)
+	out := wire.Remembered{Decisions: openOnes(kept.Decisions), State: kept.State, At: kept.At, Open: []wire.Unkept{}}
+	list, left, noes := all.choose(maxOpen, nil)
+	for _, x := range list {
+		if x.refused {
+			x.text = x.title
+		}
+		out.Open = append(out.Open, wire.Unkept{Seq: x.seq, At: x.at, Text: strings.TrimSpace(x.text), Before: strings.TrimSpace(x.before), Refused: x.refused})
+	}
+	out.Left, out.Noes = left, noes
+	reply(w, out)
 }

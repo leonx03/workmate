@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -300,5 +301,105 @@ func TestWhoSeesAndMakesWhatIsKept(t *testing.T) {
 		if got, err := p.srv.led(manager, p.srv.linkOf("pc"), q); err == nil {
 			t.Errorf("a manager keeps something: %+v", got)
 		}
+	}
+}
+
+// A person can read what is kept, in the same words as a new conversation gets it.
+func TestAPersonReadsWhatIsKept(t *testing.T) {
+	p := newMover(t)
+	p.srv.opt.HostOK = func(string) bool { return true }
+	p.srv.opt.Identify = func(r *http.Request) (wire.Peer, error) {
+		return wire.Peer{Name: r.Header.Get("X-Peer"), Addr: r.Header.Get("X-Peer")}, nil
+	}
+	get := func(peer, id string) (out wire.Remembered, code int, body string) {
+		t.Helper()
+		w, r := httptest.NewRecorder(), httptest.NewRequest("GET", "/api/sessions/"+id+"/memory", nil)
+		r.Header.Set("X-Peer", peer)
+		p.srv.ServeHTTP(w, r)
+		if w.Code == 200 {
+			if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return out, w.Code, w.Body.String()
+	}
+	p.got()
+	if _, code, body := get("phone", p.id); code != 403 || strings.Contains(body, "first message") {
+		t.Fatalf("a device that is not linked: %d %s", code, body)
+	}
+	for _, d := range p.srv.Devices() {
+		if err := p.srv.Approve(d.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, code, _ := get("phone", "none"); code != 404 {
+		t.Errorf("a session that is not there: %d", code)
+	}
+	for _, role := range []string{wire.Manager, ""} {
+		if _, code, _ := get("phone", p.session(wire.Session{Title: "x", Role: role, Account: "c"}, "x")); code != 404 {
+			t.Errorf("a session with role %q: %d", role, code)
+		}
+	}
+
+	// Nothing kept: lists that are empty, and never null.
+	p.decide("all", "the first message")
+	id := p.kept()[0].ID
+	p.ask(wire.Lead{Do: "decide", Done: id, Why: "carried out"})
+	if _, _, body := get("phone", p.id); body != `{"decisions":[],"open":[]}`+"\n" {
+		t.Error(body)
+	}
+
+	first := p.add(user("Do NOT merge on Friday. And what is the weather?"))
+	p.add(said("Blue or red?"))
+	short := p.add(user("2b"))
+	p.add(wire.Event{Kind: wire.User, Own: true, By: "phone", Account: "o", Text: strings.Repeat("a long story ", 30)})
+	p.add(wire.Event{Kind: wire.Ask, ID: "q", Tool: "Sessions", Text: "Message the shop"})
+	no := p.add(wire.Event{Kind: wire.Answer, ID: "q", By: "phone"})
+	p.got()
+	p.decide("merging", "NOT merge on Friday")
+	p.ask(wire.Lead{Do: "state", Text: "The button waits."})
+	waits := p.add(user("this one still waits"))
+
+	out, _, _ := get("phone", p.id)
+	if len(out.Decisions) != 1 || out.Decisions[0].Words != "Do NOT merge on Friday." || out.Decisions[0].Seq != first || out.Decisions[0].About != "merging" {
+		t.Errorf("decisions: %+v", out.Decisions)
+	}
+	if out.State != "The button waits." || out.At == 0 {
+		t.Errorf("state: %q %d", out.State, out.At)
+	}
+	if len(out.Open) != 4 {
+		t.Fatalf("open: %+v", out.Open)
+	}
+	if x := out.Open[0]; x.Seq != first || x.Text != "["+out.Decisions[0].ID+"] And what is the weather?" || x.At == 0 {
+		t.Errorf("the rest of a message: %+v", x)
+	}
+	if x := out.Open[1]; x.Seq != short || x.Text != "2b" || x.Before != "Blue or red?" {
+		t.Errorf("a short answer: %+v", x)
+	}
+	// It is for a person, so what stays private from an outside model has its name.
+	if x := out.Open[3]; x.Seq != no || !x.Refused || x.Text != "Sessions Message the shop" {
+		t.Errorf("a no: %+v", x)
+	}
+	for _, x := range out.Open {
+		if x.Seq == waits {
+			t.Error("a message that waits is in it")
+		}
+	}
+
+	// What does not fit is counted.
+	const more = 500
+	for range more {
+		p.add(user(strings.Repeat("word ", 100)))
+	}
+	p.got()
+	out, _, body := get("phone", p.id)
+	if n := len(out.Open) + out.Left; n != 3+1+more || out.Noes != 1 {
+		t.Errorf("%d in it, %d left and %d noes", len(out.Open), out.Left, out.Noes)
+	}
+	if len(body) > 40<<10 {
+		t.Errorf("%d bytes", len(body))
+	}
+	if last := out.Open[len(out.Open)-1]; last.Text != strings.TrimSpace(strings.Repeat("word ", 100)) {
+		t.Errorf("the newest one is not whole: %q", last.Text)
 	}
 }

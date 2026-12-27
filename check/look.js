@@ -407,6 +407,20 @@ const rowOfB = (p, name) => p.locator('#log .subs button.job', {hasText: name});
 const crewTalk = [['user', {text: 'Fix the order button, and see why the start page is slow'}], ['text', {text: 'I start a thread for each.'}],
   ...[['c1', 's1'], ['c2', 's3'], ['c3', 'gone']].flatMap(([id, to]) => [['tool', {id, tool: 'mcp__workmate__start_session', text: 'a title', detail: 'task: the whole message'}], ['result', {id, ok: true, text: `Started as ${to}. You get a message when it is finished, so do not wait or look for it in this turn.`}]]),
   ['text', {text: 'Both are at work. I tell you when there is something for you to decide.'}], ['done', {ms: 21000}]];
+// What a coordinator keeps, and the row about it in its conversation.
+const decided = (i, about, text, seq = i * 3) => ({id: 'd' + i, about, words: text, seq, at: NOW - (70 - i) * 47 * MIN});
+const keeping = more => d => { crew()(d); d.keeps = {decisions: [decided(1, 'which button', 'Make the order button blue, NOT red.', 1), decided(2, 'whether to merge on Friday (asked: 1a merge, 1b wait)', '1b', 3)], state: 'At work: the order button (s1).\nWaits: the text of the new page, for an answer of the user.\n\nNext: the start page.', at: NOW - 12 * MIN, open: [
+  {seq: 5, at: NOW - 90 * MIN, text: '[d2] And what does the start page load first?'}, {seq: 7, at: NOW - 80 * MIN, text: '2', before: 'Do you want 1 picture or 2 on the start page?'}, {seq: 9, at: NOW - 30 * MIN, text: 'Merge example/webshop#9', refused: true}], ...more} };
+const anew = text => ['compacted', {ok: true, auto: true, by: 'Workmate', text}];
+const keptShort = 'No decision and no state was kept.\n\n2 of your messages came along.';
+const keptLong = 'Decisions:\n' + [...Array(30)].map((_, i) => `- ${long}, number ${i + 1}`).join('\n') + '\n\nState of 14 January 2026:\nThe order button is being built.\n\n12 of your messages came along, and 31 older ones from which nothing was kept did not fit. All of it is under What it remembers.';
+const farBack = [['user', {text: 'The very first message'}], ...Array(40).fill(['text', {text: long}]), ['user', {text: 'Make the order button blue, NOT red.'}], ...[...Array(150)].map((_, i) => ['text', {text: `Step ${i}. ${long}`}]), ['user', {text: 'How far is it?'}]];
+// at the top of the conversation is this message
+const atTop = async (p, text) => {
+  const e = p.locator('#log').getByText(text, {exact: true}); await e.waitFor(); await calm(p);
+  const y = await e.evaluate(x => x.getBoundingClientRect().top - $('log').getBoundingClientRect().top);
+  if (y < 0 || y > 60) throw new Error(`"${text}" is ${Math.round(y)} from the top`);
+};
 // Switching off a place to work: what the page asks first, what a no does, and
 // what goes out after a yes.
 const placed = d => { for (const [i, more] of [[0, {place: 'direct'}], [1, {place: 'direct'}], [2, {place: 'sandbox'}], [3, {place: 'direct', state: 'running'}], [4, {place: 'direct'}]]) Object.assign(d.state.sessions[i], more) };
@@ -1131,6 +1145,58 @@ const states = {
   'diagnostics-wrong': {at: 'd/s1', act: async p => { await p.locator('.diag summary').nth(2).click(); await p.locator('.diag summary').nth(2).evaluate(e => e.scrollIntoView()) }},
   'diagnostics-one-turn': {at: 'd/s2', data: d => { d.report.turns = [d.report.turns[3]]; d.report.count = 1; d.report.bad = 0 }},
   'diagnostics-empty': {at: 'd/s2', data: d => { d.report = {turns: [], count: 0, bad: 0, total: {}, tools: []} }},
+  'remembers': {at: 'm/s0', both: true, data: keeping(), act: async p => {
+    const text = await p.locator('.pg').innerText();
+    for (const x of ['Coordinator of clients', '2 decisions, and 2 messages with something', 'A name such as [d2]', 'NOT red', 'It said: Do you want 1 picture', 'You refused', 'At work: the order button (s1).\nWaits:']) if (!text.includes(x)) throw new Error(`without "${x}"`);
+    if (text.indexOf('d2 ·') > text.indexOf('d1 ·')) throw new Error('the newest decision is not first');
+  }},
+  'remembers-empty': {at: 'm/s0', both: true, data: d => { crew()(d) }, act: p => p.getByText('Nothing yet.').waitFor()},
+  'remembers-many': {at: 'm/s0', both: true, data: keeping({decisions: [...Array(60)].map((_, i) => decided(i + 1, i % 3 ? 'the start page' : long, i % 4 ? 'Yes, do it.' : long + '. ' + long + '.')), left: 412, noes: 3}), act: async p => {
+    if (await p.locator('.kept', {hasText: /d\d+ ·/}).count() !== 60) throw new Error('not all 60'); await p.getByText('60 decisions, and 414 messages').waitFor(); await p.getByText('412 older messages and 3 older refusals did not fit').waitFor({state: 'attached'});
+  }},
+  'remembers-many-end': {at: 'm/s0', data: keeping({decisions: [...Array(60)].map((_, i) => decided(i + 1, 'the start page', 'Yes, do it.')), left: 412, noes: 3}), act: p => p.getByText('did not fit').scrollIntoViewIfNeeded()},
+  'remembers-only-words': {at: 'm/s0', both: true, data: keeping({decisions: [], state: undefined, at: undefined}), act: async p => { await p.getByText('None was kept.').waitFor(); await p.getByText('0 decisions, and 2 messages').waitFor() }},
+  'remembers-long': {at: 'm/s0', both: true, data: keeping({decisions: [decided(1, 'x'.repeat(300), 'https://example.com/' + 'a-long-address/'.repeat(30)), decided(2, '**bold** ![x](https://example.com/x.png)', '<img src=x> [a link](https://example.com)\u202e `code`\n\n    and   spaces')], state: 'w'.repeat(900) + '\n# no title', open: [{seq: 5, at: NOW, text: 'y'.repeat(700), before: 'z'.repeat(300)}]}), act: async p => {
+    if (await p.locator('.pg img, .pg a, .pg code, .pg strong').count()) throw new Error('the words became something else');
+    await p.getByText('U+202E').first().waitFor();
+  }},
+  'remembers-loading': {at: 'm/s0', both: true, data: d => { crew()(d); d.keeps = 'wait' }, act: p => p.getByText('Loading…').waitFor()},
+  'remembers-fails': {at: 'm/s0', both: true, data: d => { crew()(d); d.keeps = 'the server cannot be reached' }, act: async p => {
+    const n = await p.evaluate(() => window.asked); await press('Try again')(p); await p.waitForFunction(n => window.asked > n, n); await p.getByRole('button', {name: 'Try again'}).waitFor();
+  }},
+  // What is there stays when the session changes and it cannot be read again.
+  'remembers-live': {at: 'm/s0', data: keeping(), act: async p => {
+    const n = await p.evaluate(() => { const n = window.asked; on.session({...state.sessions.find(s => s.id === 's0'), state: 'running'}); return n });
+    await p.waitForFunction(n => window.asked === n + 1, n); await p.getByText('NOT red').waitFor();
+  }},
+  'remembers-button': {at: 's/s0', both: true, data: keeping(), talk: crewTalk, act: async p => {
+    for (const [id, n] of [['s1', 0], ['s2', 0], ['s0', 1]]) {
+      await p.evaluate(id => putAway(id), id); await p.getByRole('dialog').getByRole('button', {name: 'Diagnostics'}).waitFor();
+      if (await p.getByRole('button', {name: 'What it remembers'}).count() !== n) throw new Error(`${id} has ${n ? 'no' : 'a'} button`);
+      if (!n) await p.getByRole('dialog').getByRole('button', {name: 'Close'}).click();
+    }
+  }},
+  'remembers-button-manager': {at: 's/s1', data: led(), act: async p => { await press('Diagnostics, archive or delete')(p); await p.getByRole('dialog').getByRole('button', {name: 'Diagnostics'}).waitFor(); if (await p.getByRole('button', {name: 'What it remembers'}).count()) throw new Error('a manager has the button') }},
+  // From the conversation to a decision whose message is not loaded, and back to the list.
+  'remembers-tap': {at: 's/s0', page: 60, talk: farBack, data: keeping({decisions: [...Array(20)].map((_, i) => decided(i + 1, 'the start page', 'Yes, do it.')).concat(decided(21, 'which button', 'Make the order button blue, NOT red.', 42))}), act: async p => {
+    if (await p.locator('#log').getByText('NOT red').count()) throw new Error('it is loaded already');
+    await p.evaluate(() => putAway('s0')); await p.getByRole('dialog').getByRole('button', {name: 'What it remembers'}).click();
+    await p.locator('.kept', {hasText: 'NOT red'}).click(); await atTop(p, 'Make the order button blue, NOT red.');
+  }},
+  'remembers-tap-back': {at: 'm/s0', page: 60, talk: farBack, data: keeping({decisions: [...Array(40)].map((_, i) => decided(i + 1, 'the start page', 'Yes, do it.', 42))}), act: async p => {
+    const row = p.locator('.kept', {hasText: 'd5 ·'}); await row.scrollIntoViewIfNeeded(); const y = await p.locator('.pg').evaluate(e => e.scrollTop); if (!y) throw new Error('it does not scroll');
+    await row.click(); await atTop(p, 'Make the order button blue, NOT red.'); await p.goBack(); await row.waitFor();
+    if (Math.abs(await p.locator('.pg').evaluate(e => e.scrollTop) - y) > 2) throw new Error('not back at the same place');
+  }},
+  'anew-short': {at: 's/s0', both: true, data: crew(), talk: [...crewTalk, anew(keptShort), ['text', {text: 'I go on with the button.'}]], act: async p => { await p.getByText('Compacted', {exact: true}).waitFor(); await p.locator('.packed').getByText('by itself').waitFor(); if (await p.getByRole('button', {name: 'Show all'}).isVisible()) throw new Error('there is nothing more to show') }},
+  'anew-long': {at: 's/s0', both: true, data: crew(), talk: [...crewTalk, anew(keptLong)], act: p => p.getByRole('button', {name: 'Show all'}).waitFor()},
+  'anew-long-open': {at: 's/s0', both: true, data: crew(), talk: [...crewTalk, anew(keptLong)], act: async p => { await press('Show all')(p); await p.getByRole('button', {name: 'Show less'}).waitFor(); await p.getByText('All of it is under What it remembers.').scrollIntoViewIfNeeded() }},
+  // Above the row stands all that was said before.
+  'anew-scroll': {at: 's/s0', page: 60, data: crew(), talk: [...farBack, anew(keptLong), ...Array(30).fill(['text', {text: long}]), anew(keptShort), ['user', {text: 'And now?'}], ...Array(30).fill(['text', {text: long}])], act: async p => {
+    const first = p.getByText('The very first message', {exact: true}), log = p.locator('#log');
+    for (let i = 0; i < 40 && !await first.count(); i++) { await log.evaluate(l => { l.scrollTop = 0 }); await p.waitForTimeout(50) }
+    await first.scrollIntoViewIfNeeded(); if (await p.locator('.packed').count() !== 2) throw new Error('not both rows');
+  }},
   'diagnostics-all': {at: 'diagnostics'},
   'diagnostics-all-empty': {at: 'diagnostics', data: d => { d.fleet = [] }},
   'message-too-long': {at: 's/s2', data: full_(9000, {size: 20000}), act: p => p.getByRole('textbox', {name: 'Message'}).fill('word '.repeat(16000))},
@@ -2254,7 +2320,7 @@ function rules(touch) {
     for (const e of c.children) if (seen.includes(e) && Math.abs(box(e).left - left) > 1) bad.push('not on the left edge: ' + name(e));
   }
   // Controls. Rows of a list may touch; other controls may not.
-  const all = seen.filter(e => e.matches('button, input, select, textarea, summary, a') && (!e.closest('.a') || e.matches('button'))), rows = '.row, .cap, .spine, summary, .m, .i, .ln > button, .pr';
+  const all = seen.filter(e => e.matches('button, input, select, textarea, summary, a') && (!e.closest('.a') || e.matches('button'))), rows = '.row, .kept, .cap, .spine, summary, .m, .i, .ln > button, .pr';
   if (touch) for (const e of all) if (box(e).height < 43.5) bad.push('too low for a finger: ' + name(e));
   const loose = all.filter(e => !e.matches(rows) && !e.closest('.cmp, .duo') && !(e.closest('dialog') && e.matches('.shut')));
   loose.forEach((a, i) => loose.slice(i + 1).forEach(b => {
@@ -2281,7 +2347,7 @@ function rules(touch) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses}) {
+function stand({keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses}) {
   if (self !== top) return;
   if (lost) for (const [k, v] of Object.entries({me, state})) localStorage.setItem(k, JSON.stringify(v)); // what the window still has from before
   const live = `event: state\ndata: ${JSON.stringify(state)}\n\n`, answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
@@ -2298,6 +2364,7 @@ function stand({fails, fault, older, page, adding, lost, split, drafts, versions
     if (at === '/app/status') return answer(app);
     if (at === '/api/diagnostics') return answer(fleet);
     if (/\/diagnostics$/.test(at)) return answer(report);
+    if (/\/memory$/.test(at)) { window.asked = (window.asked || 0) + 1; return keeps === 'wait' ? new Promise(() => {}) : typeof keeps === 'string' ? new Response(keeps, {status: 502}) : answer(keeps || {decisions: [], open: []}) }
     if (at === '/app/repos') return answer([...Array(12)].map((_, i) => ({name: 'example/' + ['webshop','notes','website','handbook','a-very-long-name-of-a-repository-that-does-not-fit'][i%5] + (i > 4 ? i : ''), private: i % 2 === 0, old: i === 3, about: i === 1 ? 'Notes about everything that has to be done this year and the next, in one place' : ''})));
     if (at === '/app/setup') return answer(setup);
     if (at === '/app/deleted') return answer(deleted || []);
@@ -2362,6 +2429,7 @@ function stand({fails, fault, older, page, adding, lost, split, drafts, versions
       await p.locator('#note').waitFor({state: d.me.waiting || d.lost ? 'visible' : 'hidden'});
       if (s.at?.startsWith('s/')) await p.locator(/^s\/.*\//.test(s.at) ? '#log .ln:visible, #log p:visible' : '#log .u, #log .ln').first().waitFor();
       if (/^d(\/|iag)/.test(s.at || '')) await p.getByText('Measuring…').waitFor({state: 'detached'});
+      if (s.at?.startsWith('m/') && d.keeps !== 'wait') await p.getByText('Loading…').waitFor({state: 'detached'});
       if (s.at?.startsWith('note/')) await p.getByRole('textbox', {name: 'Text', exact: true}).waitFor();
       await s.act?.(p);
       await p.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));

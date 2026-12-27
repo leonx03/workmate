@@ -81,6 +81,25 @@ type Decision struct {
 	Why   string `json:"why,omitempty"`  // and the reason
 }
 
+// Remembered is what a coordinator keeps, for a person to read.
+type Remembered struct {
+	Decisions []Decision `json:"decisions"` // that count, by the time they were said
+	State     string     `json:"state,omitempty"`
+	At        int64      `json:"at,omitempty"`   // of the state
+	Open      []Unkept   `json:"open"`           // the oldest first
+	Left      int        `json:"left,omitempty"` // older messages that are not in it
+	Noes      int        `json:"noes,omitempty"` // and older times that they refused something
+}
+
+// Unkept is what a person wrote or refused, from which no decision was kept.
+type Unkept struct {
+	Seq     int64  `json:"seq"`
+	At      int64  `json:"at"`
+	Text    string `json:"text"`             // or what they refused
+	Before  string `json:"before,omitempty"` // what the coordinator said just before a short one
+	Refused bool   `json:"refused,omitempty"`
+}
+
 // Event is one step in a session.
 type Event struct {
 	Seq      int64    `json:"seq,omitempty"` // place in the session, from 1

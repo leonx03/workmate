@@ -898,6 +898,8 @@ The server makes the words as long as the sentences they are in, and says what i
 
 A message that still waits for the agent is not in it, because that comes by itself. A message that you stopped, and one of which the turn ended with an error, says so. A cut is never within a character, and what is left out is counted, with the way to read it. Together it is at most 60 KB, or less for a small window: then decisions go before the state, and the newest ones first. With `open`, `look_back` reads all that no decision covers from the oldest on. The app puts your skill `coordinator` before it, if you wrote one. What stays private after a move to an outside model is the same as with looking back, and a question that you refused is then only named if it was about merging. A manager and an ordinary session get the plain history, as before.
 
+**What it remembers**, behind the three dots of a coordinator, shows a person the same: the decisions, the state with its date, and what they wrote or refused that is in no decision, the newest first, with how many did not fit. The words stand there as plain text, so nothing in them becomes a link or a picture. A tap on a decision opens the conversation at the message it comes from, however far back. Every linked device may read it, as it may read the conversation. Nothing can be changed there: you say it to the coordinator.
+
 **Its limits.** The server checks each of these, whatever the model or its skill says:
 
 - It reaches its own folder and the folders in it, on its own computer. Of those, only the ones where its own account may work. Others it does not even see. A folder without rules of its own [follows the one around it](#linking-folders).

@@ -183,6 +183,8 @@ select{appearance:none;text-overflow:ellipsis;padding-right:36px;background:line
 /* Measurements: a name, how large a share, and the number. */
 .tm{display:grid;grid-template-columns:16ch 11ch 8ch 1fr;gap:0 1ch;font-size:13px}@media(max-width:700px){.tm .more{grid-column:2/-1}}.tm.two{grid-template-columns:16ch 1fr}.tm>:first-child{color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tm.bad>*{color:var(--hott)}
 .diag .in>div>h2{margin-bottom:4px}.diag>div>h2{margin-bottom:4px}.diag summary{padding:8px 0}.diag summary .sm{flex:none}.diag .ops{margin-top:0}.one{border-top:1.5px solid var(--line);padding-top:14px}
+/* What a coordinator remembers: the words as they were written. */
+.kept{display:block;width:100%;min-height:44px;padding:10px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}.kept small{display:block;font-size:13px;color:var(--dim)}.kept:hover b{text-decoration:underline}.state{margin-top:8px}.said{display:block;white-space:pre-wrap;overflow-wrap:anywhere}
 .repo{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}.repo>div:first-child{flex:1 1 200px;overflow-wrap:anywhere}.repo .ops{margin:0}.repo.top{align-items:flex-start}.repos{display:grid;gap:10px}.lost{margin:0 0 12px;padding:8px 12px;border-left:3px solid var(--hott);background:var(--side);font-size:14px;overflow-wrap:anywhere}.lost>div{margin-top:4px}.step>select{margin:8px 0 2px}.what{list-style:none;margin:4px 0 0;padding:0}.what li{display:flex;justify-content:space-between;gap:12px;padding:2px 0}.what li>:first-child{overflow-wrap:anywhere;min-width:0}.what li>:last-child{flex:none}.step.gh{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}.step.gh .ops{margin:0}.step.nosign{margin-top:12px}.step.gh .lost{margin:0;background:none}.pg .step.gh .tick>input{flex:none;width:22px;height:22px;min-height:0;margin:0;padding:0;accent-color:var(--ink)}
 .pg .pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:700px){.pg .pair{grid-template-columns:1fr}}.pair input{margin-top:8px}.pair label>input{margin-top:0}.pg .tick{display:flex;align-items:flex-start;gap:12px;flex:1;min-height:44px;padding:11px 0;cursor:pointer}.tick>span:nth-child(2){flex:1;min-width:0;overflow-wrap:anywhere}.tick>span:nth-child(3){flex:none;max-width:45%;text-align:right;color:var(--dim);font-size:13px}.pg .ticks li>.tick{flex:1;min-width:0}@media(max-width:700px){.pg .ticks .tick{flex-wrap:wrap;gap:2px 12px}.pg .ticks .tick>span:nth-child(3){flex:1 0 100%;max-width:none;padding-left:34px;text-align:left}}.what.ticks li{padding:0;border-top:1px solid var(--line)}.go{list-style:none;margin:0;padding:0}.go li{padding:3px 0}.go li:not(.spin)::before{display:inline-block;width:2ch;content:"·"}.go .done::before{content:"✓"!important}dialog.put p{overflow-wrap:anywhere}.cut{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* A page that a session made. The bar is always there, so it never passes for Workmate. */
@@ -1974,7 +1976,7 @@ function putAway(id) {
   const remove = el('button', {class: 'b', disabled: busy || !me.mayApprove, onclick: () => confirm(`Delete "${s.title}"?\n\nThe conversation goes from Workmate for good. ${files}`) && attempt(async () => {
     await call('DELETE', `/api/sessions/${id}`); box.close(); if (ses?.id === id) { ses = null; go('', true) }
   }, remove)}, 'Delete');
-  box.append(el('h2', {}, s.title), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { box.close(); go('d/' + id) }}, 'Diagnostics')), busy ? el('p', {}, s.parked ? 'This session goes on after the update. Stop it first.' : 'This session is still at work. Stop it first.') : '',
+  box.append(el('h2', {}, s.title), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { box.close(); go('d/' + id) }}, 'Diagnostics'), s.role === 'coordinator' ? el('button', {class: 'b', onclick: () => { box.close(); go('m/' + id) }}, 'What it remembers') : ''), busy ? el('p', {}, s.parked ? 'This session goes on after the update. Stop it first.' : 'This session is still at work. Stop it first.') : '',
     loose ? el('p', {}, `${base(s.folder)} is not linked on ${c.name} any more. ${led(s) ? 'Link it again to go on there.' : 'Link it again, and this session is back in its place.'}`) : '',
     el('p', {class: 'dim sm'}, away ? 'Taking it back puts it in the list again. A new message does that too.' : 'Archive puts it away. Everything stays, and you can take it back.'),
     el('p', {class: 'dim sm'}, 'Delete cannot be undone. ' + (me.mayApprove ? files : 'It only works on a phone, because an agent on this computer could otherwise wipe out what it did.')),
@@ -3382,6 +3384,32 @@ async function openDiagnostics(id, again) {
     el('div', {class: 'ops'}, copyButton(r), el('button', {class: 'b', onclick: () => go('diagnostics')}, 'All models')),
     el('h1', {}, 'Turns'), r.count ? el('div', {}, ...r.turns.map(d => turnCard(d, c))) : el('p', {class: 'dim'}, 'None yet. What a message takes shows here.'), r.count > r.turns.length ? el('p', {class: 'dim sm'}, `The last ${r.turns.length} are shown.`) : '');
 }
+// openKept shows what a coordinator keeps. All words stand there as they are: nothing
+// in them becomes a link or a picture. A tap goes to where they were said.
+const keptAt = new Map; // how far down a person was, by session
+async function openKept(id, again, back) {
+  const at = 'm/' + id, title = 'What it remembers', up = 's/' + id;
+  if (!again) show(at, title, up, el('p', {class: 'dim'}, 'Loading…'));
+  let r;
+  try { r = await call('GET', `/api/sessions/${id}/memory`) } catch (e) { return again && $('main').querySelector('.said') ? undefined : show(at, title, up, el('p', {class: 'bad'}, e.message), el('button', {class: 'b', onclick: () => openKept(id)}, 'Try again')) }
+  if (view !== at) return;
+  const s = state.sessions.find(x => x.id === id); bare = !s;
+  const time = t => new Date(t).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'});
+  const row = (x, head, before, text) => el('button', {class: 'kept', onclick: () => {
+    keptAt.set(id, $('main').querySelector('.pg').scrollTop);
+    leftAt.set(id, {end: false, seq: x.seq, top: 8}); returns = true; go(up);
+  }}, head ? el('b', {class: 'said'}, ...honest(head)) : '', before ? el('small', {class: 'said'}, ...honest('It said: ' + before)) : '', el('span', {class: 'said'}, ...honest(text)), el('small', {}, [x.id, time(x.at)].filter(Boolean).join(' · ')));
+  const words = r.open.filter(x => !x.refused).length + (r.left || 0), more = [r.left && many(r.left, 'older message'), r.noes && many(r.noes, 'older refusal')].filter(Boolean).join(' and ');
+  const none = !r.decisions.length && !r.at && !r.open.length && !more;
+  show(at, title, up, el('h1', {}, s?.title || 'Session'),
+    el('p', {class: 'dim sm'}, none ? 'Nothing yet. What you decide shows here, and where the work is.' : `${many(r.decisions.length, 'decision')}, and ${many(words, 'message')} with something that is in none. A new conversation of this coordinator begins with this. Tap your words to see where you said them.`),
+    ...(none ? [] : [
+      el('h1', {}, 'Decisions'), r.decisions.length ? el('div', {}, ...[...r.decisions].reverse().map(d => row(d, d.about, '', d.words))) : el('p', {class: 'dim'}, 'None was kept.'),
+      el('h1', {}, 'Where the work is'), r.at ? el('div', {}, el('p', {class: 'dim sm'}, 'Written by the coordinator on ' + time(r.at)), el('div', {class: 'said state'}, ...honest(r.state || ''))) : el('p', {class: 'dim'}, 'Nothing was kept.'),
+      el('h1', {}, 'Not in a decision'), r.open.some(x => /\[d\d+[\],]/.test(x.text)) ? el('p', {class: 'dim sm'}, 'A name such as [d2] stands in the place of the words of that decision.') : '', r.open.length ? el('div', {}, ...[...r.open].reverse().map(x => row(x, x.refused ? 'You refused' : '', x.before, x.text))) : more ? '' : el('p', {class: 'dim'}, 'No message. All that you wrote is in a decision.'),
+      more ? el('p', {class: 'dim sm'}, `${more} did not fit. The coordinator can look them up.`) : '']));
+  if (back) $('main').querySelector('.pg').scrollTop = keptAt.get(id) || 0;
+}
 async function openFleet() {
   const title = 'All models';
   if (!$('main').querySelector('.one')) show('diagnostics', title, 'settings', el('p', {class: 'dim'}, 'Measuring…'));
@@ -3433,6 +3461,7 @@ function draw() {
   else if (v === 'notes') openNotes();
   else if (v.startsWith('note/')) { if (changed) { $('main').replaceChildren(); openNote(v) } }
   else if (v.startsWith('d/')) { if (changed) openDiagnostics(v.slice(2)); else if (bare && state.sessions.some(s => s.id === v.slice(2))) { bare = false; openDiagnostics(v.slice(2), true) } }
+  else if (v.startsWith('m/')) { if (changed) openKept(v.slice(2), false, back); else if (bare && state.sessions.some(s => s.id === v.slice(2))) { bare = false; openKept(v.slice(2), true) } }
   else if (v === 'diagnostics') { if (changed || bare && state.computers.length) openFleet() }
   else if (setting()) { if (changed) redraw(); else if (!typing()) again(); else showUses() }
   else if (APP && app && !app.folders?.some(f => f.root)) $('main').replaceChildren(el('div', {class: 'pg'}, firstFolder(path => e => attempt(async () => { await call('POST', path); await askApp(); view = null; draw() }, e.currentTarget))));
@@ -3546,6 +3575,7 @@ const on = {
   session(s) {
     const i = state.sessions.findIndex(x => x.id === s.id);
     if (view === 'd/' + s.id && state.sessions[i]?.state !== s.state) openDiagnostics(s.id, true);
+    if (view === 'm/' + s.id && state.sessions[i]?.state !== s.state) openKept(s.id, true);
     if (i < 0) state.sessions.push(s); else state.sessions[i] = s;
     needs([s]);
     drawList(); drawHead(); keep('state', state);
