@@ -107,6 +107,8 @@ func (s *Server) leadDecide(me wire.Session, q wire.Lead) (wire.Led, error) {
 	says := "Kept as " + d.ID + ", in these words of the user:\n" + d.Words
 	if d.Part {
 		says = "Kept as " + d.ID + ", but only a part of what the user wrote there, because the whole of it is too long. A \"not\" can be missing, so look at the message, and if it says something else, put this away with done and why. The words that are kept:\n" + d.Words
+	} else if d.More {
+		says += "\n\nThe user wrote more in that message. If that limits this or turns it around, such as \"but not before Friday\", keep those words too, with the same about."
 	}
 	return s.keep(me, wire.Event{Kind: wire.Decided, Decision: &d}, says)
 }
@@ -138,9 +140,12 @@ func decision(d wire.Decision) string {
 	return fmt.Sprintf("%s, #%d, %s, about %s%s:\n%s\n\n", d.ID, d.Seq, day(d.At), d.About, partOf(d), d.Words)
 }
 
-// partOf warns if the words of a decision may say something else than all of them.
+// partOf warns if the words of a decision may say something else than all of them, or
+// than the whole message.
 func partOf(d wire.Decision) string {
-	if !d.Part {
+	if d.More {
+		return fmt.Sprintf(" (they wrote more in that message, which can limit this or turn it around: look_back with from %d gives all of it)", d.Seq)
+	} else if !d.Part {
 		return ""
 	}
 	return fmt.Sprintf(" (only a part of what they wrote there, so a \"not\" can be missing: look_back with from %d gives all of it)", d.Seq)
@@ -169,6 +174,8 @@ func (s *Server) saidBy(me wire.Session, words string) (d wire.Decision, err err
 		}
 		if said, place, part, more := placeOf(find, text); said != "" {
 			d.Seq, d.At, d.Words, d.Place, d.Part, twice = ev.Seq, ev.At, said, place, part, more
+			_, all := cover(text, []wire.Decision{d})
+			d.More = !part && !all
 		}
 	})
 	switch {
@@ -346,7 +353,8 @@ type remembered struct {
 	talk   spokenTo // what the coordinator said since a person wrote
 	heard  bool     // a person wrote after that
 	asks   map[string]wire.Event
-	own    bool // the model was an own one at this step
+	merged map[string]bool // pull requests, as a question names them, in small letters
+	own    bool            // the model was an own one at this step
 
 	names  map[string]int64 // messages, by the name with which a computer confirms them
 	turn   int64            // the message that the agent works on
@@ -357,11 +365,25 @@ type remembered struct {
 
 func (s *Server) remember(me wire.Session, before, along, full int64, skip int) (*remembered, error) {
 	r := &remembered{me: me, decided: map[int64][]wire.Decision{}, waits: s.waits(me.ID), stops: s.store.Stops(me.ID), before: before, along: along, full: full, held: -skip, who: s.backMessage,
-		asks: map[string]wire.Event{}, names: map[string]int64{}, broken: map[int64]bool{}}
+		asks: map[string]wire.Event{}, merged: s.merged(), names: map[string]int64{}, broken: map[int64]bool{}}
 	for _, d := range s.store.Kept(me.ID).Decisions {
 		r.decided[d.Seq] = append(r.decided[d.Seq], d)
 	}
 	return r, s.store.Walk(me.ID, r.add)
+}
+
+// merged gives the pull requests of all sessions that are merged, whoever did that. That
+// never changes any more.
+func (s *Server) merged() map[string]bool {
+	out := map[string]bool{}
+	for _, x := range s.store.List() {
+		for _, p := range x.PRs {
+			if p.State == wire.Merged {
+				out[strings.ToLower(fmt.Sprintf("%s#%d", p.Repo, p.Number))] = true
+			}
+		}
+	}
+	return out
 }
 
 func (r *remembered) add(ev wire.Event) {
@@ -494,6 +516,8 @@ func (r *remembered) answer(ask, ev wire.Event) {
 	switch {
 	case ev.OK: // what they approve later counts, and not the no before it
 		r.list = slices.DeleteFunc(r.list, func(x unkept) bool { return x.refused && x.asked != "" && x.asked == asked })
+	case ask.Tool == "Merge" && r.merged[strings.ToLower(ask.Text)]:
+		// It is merged after all, so a no to an older commit of it says nothing any more.
 	case ev.By != "cancelled" && ev.By != "the user":
 		r.hold(unkept{seq: ev.Seq, at: ev.At, refused: true, title: title, asked: asked})
 	}
@@ -806,10 +830,13 @@ func (s *Server) threadsText(me wire.Session, l *link, most int) string {
 // recalled is what a new conversation begins with.
 type recalled struct {
 	text        string
-	along, left int // messages of the user that are in it, and those of which nothing was kept and that are not
+	along, left int  // messages of the user that are in it, and those of which nothing was kept and that are not
+	unread      bool // the conversation could not be read, so only what is in memory is in it
 }
 
 const recallHead = "This comes from Workmate. look_back gives everything from before. What stands here has happened: do not do it again, and do not answer it again. Only the new message is new. If it says that your turn on a message ended with an error, look first how far that got. Times are in UTC.\n\n"
+
+const unreadHead = "This comes from Workmate. This conversation went on before, but what was said could not be read now. Tell the user, and use look_back before you do anything. Only what was kept is here, and how your sessions are. What the user wrote or refused besides that is missing, and it can change a decision. Times are in UTC.\n\n"
 
 // recall is what a coordinator gets at the start of a new conversation, with the message
 // that begins it: what is kept, how its sessions are, what the user wrote that no
@@ -836,24 +863,27 @@ func (s *Server) recall(l *link, me wire.Session, ev wire.Event) recalled {
 	}
 	r, err := s.remember(me, ev.Seq, along, 0, 0)
 	kept := s.store.Kept(me.ID)
+	head := recallHead
 	if err != nil {
-		return recalled{text: "This comes from Workmate. This conversation went on before, but what was said could not be read now. Tell the user, and use look_back before you do anything."}
-	}
-	if len(r.list)+len(r.spoken)+len(r.tools)+len(kept.Decisions) == 0 && kept.At == 0 {
+		head = unreadHead
+	} else if len(r.list)+len(r.spoken)+len(r.tools)+len(kept.Decisions) == 0 && kept.At == 0 {
 		return recalled{} // it is the first message
 	}
-	room := size - len(recallHead)
+	room := size - len(head)
 	decided, state := decidedText(kept.Decisions, math.MaxInt), stateText(kept, math.MaxInt)
 	if room-len(decided)-len(state) < leastRoom {
 		decided, state = decidedText(kept.Decisions, room/2), stateText(kept, room/4)
 	}
 	room -= len(decided) + len(state)
 	threads := s.threadsText(me, l, min(maxThreads, room/4))
+	if err != nil {
+		return recalled{text: strings.TrimSpace(head + decided + state + threads), unread: true}
+	}
 	room -= len(threads)
 	most := min(maxOpen, (room+len(threads))/2)
 	spoken, there, last := r.spokenText(min(maxSpoken, room-most))
 	open, older, left := r.unkeptText(most, there)
-	return recalled{text: strings.TrimSpace(recallHead + decided + state + threads + open + spoken), along: len(last) + len(older), left: left}
+	return recalled{text: strings.TrimSpace(head + decided + state + threads + open + spoken), along: len(last) + len(older), left: left}
 }
 
 // anewRow is the row on the page about a conversation that begins anew: what was kept.
@@ -887,6 +917,8 @@ func rowText(kept store.Kept, got recalled) string {
 			line := "- " + list[n-1].About + ": “" + oneLine(list[n-1].Words) + "”"
 			if list[n-1].Part {
 				line += " (only a part of what you wrote there)"
+			} else if list[n-1].More {
+				line += " (you wrote more in that message)"
 			}
 			line += "\n"
 			if room -= len(line); room < 0 {
@@ -909,7 +941,11 @@ func rowText(kept store.Kept, got recalled) string {
 		}
 		text += "**Where it was**, on " + day(kept.At) + " UTC\n\n" + state + "\n\n"
 	}
-	text += fmt.Sprintf("%d of your messages came along", got.along)
+	if got.unread {
+		text += "Your messages could not be read at that moment, so only this went along"
+	} else {
+		text += fmt.Sprintf("%d of your messages came along", got.along)
+	}
 	if got.left > 0 {
 		text += fmt.Sprintf(", and %d older ones from which nothing was kept did not fit", got.left)
 	}
