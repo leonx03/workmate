@@ -146,18 +146,20 @@ func TestStoppingAnAgentThatDoesNotRead(t *testing.T) {
 		all := make([]byte, 4<<20)
 		return strings.Contains(string(all[:runtime.Stack(all, true)]), "(*feed).write(")
 	}
-	if !writes() {
-		t.Fatal("nothing waits")
+	until := func(what string, ok func() bool) {
+		t.Helper()
+		for end := time.Now().Add(10 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal(what)
+			}
+		}
 	}
+	until("nothing waits", writes)
 	h.Stop("s")
 	if got := end(); !strings.HasPrefix(got, wire.Stopped) {
 		t.Errorf("it ended with %q", got)
 	}
-	for until := time.Now().Add(10 * time.Second); writes(); time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(until) {
-			t.Fatal("it still writes")
-		}
-	}
+	until("it still writes", func() bool { return !writes() })
 }
 
 // A new agent does not read yet, and all sessions wait while Workmate writes to it.
