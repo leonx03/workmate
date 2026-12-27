@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -169,6 +170,17 @@ func (a *App) Window(d Desktop) http.Handler {
 			return
 		}
 		fail(w, a.RunServer(r.PathValue("id"), q.On))
+	})
+	// The server takes no word about an update from a computer that runs agents. From
+	// the window it goes through the app, which signs it.
+	mux.HandleFunc("POST /app/update", func(w http.ResponseWriter, r *http.Request) {
+		resp, code, err := a.fetch(r.Context(), http.MethodPost, "/api/app/update", io.LimitReader(r.Body, 4<<10))
+		if err != nil {
+			http.Error(w, err.Error(), cmp.Or(code, http.StatusBadGateway))
+			return
+		}
+		resp.Body.Close()
+		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST /app/login", func(w http.ResponseWriter, r *http.Request) { d.OpenLogin(); w.WriteHeader(http.StatusNoContent) })
 	mux.HandleFunc("POST /app/pr", func(w http.ResponseWriter, r *http.Request) {

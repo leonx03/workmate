@@ -194,6 +194,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/app/accounts", s.computer(s.accounts))
 	s.mux.HandleFunc("POST /api/app/seat", s.computer(s.setSeat))
 	s.mux.HandleFunc("POST /api/app/pause", s.computer(s.paused))
+	s.mux.HandleFunc("POST /api/update", s.viewer(s.updateWord))
+	s.mux.HandleFunc("POST /api/app/update", s.computer(s.updateHere))
 	s.mux.HandleFunc("GET /api/folders", s.viewer(s.look))
 	s.mux.HandleFunc("POST /api/folders/new", s.viewer(s.makeFolder))
 	s.mux.HandleFunc("POST /api/app/looked", s.computer(s.looked))
@@ -388,6 +390,7 @@ func (s *Server) pushEvents(id string, evs []wire.Event) {
 	s.noLead(id, evs)
 	s.push(sse("steps", stepMsg{id, visible(evs)}))
 	s.pushRow(id)
+	s.updateMoved(evs)
 }
 
 // visible leaves out what is only for Workmate itself. The page still learns
@@ -428,7 +431,7 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request, c caller) {
 		s.mu.Unlock()
 	}()
 	send := stream(w)
-	if !send(sse("state", s.state())) {
+	if !send(sse("state", s.state())) || !send(sse("update", s.updateShown())) {
 		return
 	}
 	// Catch up on the open session. Steps that also arrive live are the same
