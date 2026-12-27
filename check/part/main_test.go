@@ -55,8 +55,10 @@ func TestWhatRanIsWhatIsInThePart(t *testing.T) {
 		says      string
 	}{
 		{[]test{a, b}, []test{b, a}, ""},
-		{[]test{a, b}, []test{a}, "p TestB ran 0 times"},
-		{[]test{a}, []test{a, a}, "p TestA ran 2 times"},
+		{[]test{a, b}, []test{a}, "p TestB ran 0 times, not 1"},
+		{[]test{a}, []test{a, a}, "p TestA ran 2 times, not 1"},
+		{[]test{a, a}, []test{a, a}, ""}, // also in the _test package
+		{[]test{a, a}, []test{a}, "p TestA ran 1 times, not 2"},
 		{[]test{a}, []test{a, b}, "p TestB is not in this part, and ran"},
 	} {
 		if err := same(x.mine, x.ran); x.says == "" && err != nil || x.says != "" && (err == nil || err.Error() != x.says) {

@@ -179,21 +179,26 @@ func follow(r io.Reader, w io.Writer) (ran []test, err error) {
 	return ran, nil
 }
 
-// same compares what is in a part with what ran.
+// same compares what is in a part with what ran. A package and its _test package
+// can both have a test with the same name; then both have to run.
 func same(mine, ran []test) error {
 	var errs []error
-	count := map[test]int{}
+	want, count := map[test]int{}, map[test]int{}
+	for _, t := range mine {
+		want[t]++
+	}
 	for _, t := range ran {
 		count[t]++
 	}
-	for _, t := range mine {
-		if count[t] != 1 {
-			errs = append(errs, fmt.Errorf("%v ran %d times", t, count[t]))
+	for t, n := range want {
+		if count[t] != n {
+			errs = append(errs, fmt.Errorf("%v ran %d times, not %d", t, count[t], n))
 		}
-		delete(count, t)
 	}
 	for t := range count {
-		errs = append(errs, fmt.Errorf("%v is not in this part, and ran", t))
+		if want[t] == 0 {
+			errs = append(errs, fmt.Errorf("%v is not in this part, and ran", t))
+		}
 	}
 	return errors.Join(errs...)
 }
