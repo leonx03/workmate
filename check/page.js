@@ -87,12 +87,12 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   const home = async () => {
     while (await p.locator('#side').isHidden()) {
       const was = p.url();
-      await p.locator('.back:visible').first().click();
+      await p.locator('.back:visible, .up:visible').first().click();
       await p.waitForFunction(was => location.href !== was, was);
     }
   };
   // The folder has a coordinator, so it opens that, with a tab for the rest of the folder.
-  const shelf = async () => { await home(); await folderOf(p, place).first().click(); await p.getByRole('button', {name: 'Folder', exact: true}).click(); await p.locator('#in .act').waitFor() };
+  const shelf = async () => { await home(); await folderOf(p, place).first().click(); await p.getByRole('button', {name: 'Folder', exact: true}).click(); await p.locator('#in .boss').waitFor() };
   const client = () => p.locator('#in .fo', {hasText: /^client/});
   await folderOf(p, place).first().waitFor();
   await shot(p, 'list');
@@ -253,7 +253,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   must(await row.getByText('waiting for you').isVisible(), 'a review that asks for changes waits for a human');
   await inIt(p, 'echo two > same.txt').getByText('waiting for CI').waitFor();
   must(true, 'checks that run wait for CI');
-  const order = await p.locator('#in > .row').allInnerTexts(), nth = title => order.findIndex(t => t.includes(title));
+  const order = await p.locator('#in .part .row').allInnerTexts(), nth = title => order.findIndex(t => t.includes(title));
   must(nth('echo one') < nth('echo two') && nth('echo two') < nth('hello from seat 2'), 'what waits for a human stands first');
   const wrong = await p.evaluate(() => {
     const was = state, {id: on, folders: [folder]} = state.computers.find(c => c.online), pr = (state, checks) => ({state, checks, number: 1}), there = {folder: '/not/linked/any/more'}, away = {...there, computer: 'away'};
@@ -422,7 +422,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.locator('.tasks summary').click();
   await p.getByRole('button', {name: 'Back to the list'}).click();
   must(!await p.locator('#in .row', {has: p.getByText('The hall', {exact: true})}).count(), 'a thread is not between the other sessions of the folder');
-  await p.locator('#in .tabs').getByRole('button', {name: 'Coordinator', exact: true}).click();
+  await p.locator('#in .boss').click();
   await p.locator('#log .th', {hasText: 'The hall'}).waitFor();
   await p.getByRole('button', {name: /^Who works/}).click();
   await p.locator('#crew .row', {has: p.getByText('The hall', {exact: true})}).click();

@@ -250,6 +250,23 @@ const twice = d => {
   Object.assign(two, {online: true, looks: true, folders: [root, shop], linked: [root, shop], rights: clone(rights.slice(0, 2)), accounts: clone(accounts)}); d.state.sessions = d.state.sessions.filter(s => s.computer === 'c1');
   d.state.sessions.push(session('x0', 'Lead the laptop', 'idle', 3, {computer: 'c2', folder: root + '\\clients', role: 'coordinator'}), session('x1', 'Try it on the laptop', 'asking', 30, {computer: 'c2'}));
 };
+// pageIs is the second sidebar from top to bottom: the way to the folder, its name, and its parts with their rows.
+const pageIs = async (p, want) => {
+  await calm(p); const now = await p.evaluate(() => {
+    const all = (q, f = e => e.textContent) => [...document.querySelectorAll('#sub ' + q)].filter(e => e.checkVisibility()).map(f), path = document.querySelector('#sub .path'), h = document.querySelector('#sub h2'), box = path.getBoundingClientRect();
+    const out = {way: all('.path button').join(' / ') || path.textContent, name: h.textContent, up: all('.up', e => e.getAttribute('aria-label')).join(), parts: all('.ph', e => e.querySelector('h3').textContent + ' ' + e.querySelector('h3').nextSibling.textContent).join(', '), folders: all('.dirs .row', e => [...e.querySelectorAll('.chat')].map(() => '*').join('') + e.querySelector('b').textContent + (e.querySelector('.asking') ? ' !' + e.querySelector('.asking').textContent : '')).join(', ')};
+    // The name is never cut, and each part of the way can be seen and pressed.
+    if (h.scrollWidth > h.clientWidth || h.scrollHeight > h.clientHeight + 1) out.fault = 'the name is cut';
+    for (const b of path.querySelectorAll('button')) { const r = b.getBoundingClientRect(); if (r.width < 15 || r.right > box.right + 1 || !b.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))) out.fault = b.textContent + ' in the way cannot be pressed' }
+    if (/The folder around it|Folders in it/.test(document.body.innerText)) out.fault = 'an old heading is there';
+    return out;
+  });
+  if (now.fault) throw new Error(now.fault);
+  for (const [k, v] of Object.entries(want)) if (now[k] !== v) throw new Error(`${k} is ${now[k]}, not ${v}`);
+};
+// Folders in each other, from the work folder down, with something in each beside the way.
+const layers = (...names) => d => { d.inIt = {...inIt}; let at = root; for (const [i, name] of names.entries()) { d.inIt[at] = [...i ? ['drafts'] : inIt[root], name]; at += '\\' + name } d.inIt[at] = []; d.state.sessions.push(session('l1', 'Order the paint', 'asking', 6, {folder: at}), session('l2', 'Measure the wall', 'idle', 60, {folder: at})) };
+const longWay = ['everything-for-the-house-and-the-garden', 'the-room-under-the-roof-on-the-north-side', 'paint', 'the-colours-that-we-chose-together-last-summer'], bottom = [root, ...longWay].join('\\'), eight = ['one', 'two-with-more', 'three', 'four', 'five-with-more', 'six', 'seven'];
 // Which of the three columns are open: a the folders, b what is in one, c the threads.
 const columns = async (p, want, when) => { const now = await p.evaluate(() => [['a', 'side'], ['b', 'sub'], ['c', 'threads']].map(([k, id]) => !$(id).checkVisibility() ? '' : $(id).matches('.thin') ? k : k.toUpperCase()).join('')); if (now !== want) throw new Error(`${when}: the columns are ${now}, not ${want}`); const w = (await p.locator('main').boundingBox()).width; if (w < 560) throw new Error(`${when}: the conversation has ${w} px`) };
 // The second sidebar was folded by hand: a click in the first one opens it, and so does one in the strip.
@@ -766,7 +783,7 @@ const states = {
   // One session of its own shows after a click, also when the folder was open already.
   'folder-around': {width: 1200, data: nested, act: async p => {
     for (const _ of [1, 2]) { if (await p.locator('#side').isHidden()) await p.goBack(); await around('private')(p); await inIt_('Plan the holiday')(p) }
-    if (await p.locator('#sub h2').evaluate(e => e.firstChild.textContent) !== 'private') throw new Error('another folder is open');
+    if (await p.locator('#sub h2').textContent() !== 'private') throw new Error('another folder is open');
   }},
   'folder-around-lead': {width: 1600, data: d => { nested(d); d.state.sessions.find(s => s.id === 'p1').role = 'coordinator' }, act: async p => {
     for (const _ of [1, 2]) { if (await p.locator('#side').isHidden()) await p.goBack(); await folder('private')(p); await p.locator('main .head h2', {hasText: 'Plan the holiday'}).waitFor(); await goes(p, 's/p1', 'the folder') }
@@ -872,6 +889,38 @@ const states = {
     await show(shop)(p); await says(p, '#in', 'Write a file hello.txt'); if (await p.locator('#in .awaynote').count()) throw new Error('a folder that can be reached says that it cannot');
     await show(shop, 'c2')(p); await says(p, '#in', 'laptop is not reachable. You see how it was at 10:20.', 'Try it on the laptop', 'as it was at 10:20'); await nothingNew(p);
   }},
+  // The page of a folder: the way to it, its coordinator, its sessions and what is in it.
+  'page-five': {both: true, width: 1200, data: layers(...longWay), act: async p => {
+    await show(bottom)(p); await inIt_('Order the paint')(p); await pageIs(p, {way: ['desktop', 'work', ...longWay.slice(0, 3)].join(' / '), name: longWay[3], up: 'Up to paint', parts: 'Sessions 2'});
+    await p.locator('#sub .path button').nth(2).click(); await pageIs(p, {name: longWay[0], way: 'desktop / work', parts: 'Sessions 0, Folders 2', folders: `drafts, ${longWay[1]} !1`}); await show(bottom)(p); await inIt_('Order the paint')(p);
+  }},
+  'page-eight': {both: true, width: 1200, data: layers(...eight), act: async p => {
+    await show([root, ...eight].join('\\'))(p); await inIt_('Order the paint')(p); await pageIs(p, {way: ['desktop', 'work', ...eight.slice(0, 6)].join(' / '), name: 'seven', up: 'Up to six'}); await p.locator('#sub .path button').nth(4).click(); await pageIs(p, {name: 'three'}); await show([root, ...eight].join('\\'))(p); await inIt_('Order the paint')(p);
+  }},
+  'page-fourteen': {both: true, width: 1200, data: layers(...eight, ...eight.slice(0, 6).map(x => x + '-again')), act: async p => { await show([root, ...eight, ...eight.slice(0, 6).map(x => x + '-again')].join('\\'))(p); await inIt_('Order the paint')(p); await pageIs(p, {name: 'six-again'}) }},
+  'page-work-folder': {both: true, width: 1200, act: async p => { await show(root)(p); await pageIs(p, {way: 'desktop', name: 'work', up: 'Up to desktop', parts: 'Sessions 0, Folders 4', folders: 'archive, clients !2, private, school'}) }},
+  // With one computer the way begins at the work folder, and that has none.
+  'page-work-folder-one': {both: true, width: 1200, data: oneComputer, act: async p => { await show(root)(p); await pageIs(p, {way: 'Work folder', name: 'work', up: p.viewportSize().width > 700 ? '' : 'Back to the list'}); await down(p, 'clients').click(); await pageIs(p, {way: 'work', name: 'clients', up: 'Up to work'}); await show(root)(p); await calm(p) }},
+  'page-computer': {both: true, width: 1200, act: async p => {
+    await show('')(p); await pageIs(p, {name: 'desktop', parts: 'Folders 1', folders: 'work !2'}); if (await p.locator('#sub .chat, #in .b').count()) throw new Error('something can begin without a folder');
+    await p.getByRole('button', {name: 'Settings of this Workmate', exact: true}).click(); await goes(p, 'settings', 'the gear'); await p.goBack(); await pageIs(p, {name: 'desktop'});
+  }},
+  'page-computer-empty': {both: true, width: 1200, data: d => { Object.assign(d.state.computers[1], {online: true, linked: []}); delete d.state.computers[1].seen; d.state.sessions = d.state.sessions.filter(s => s.computer === 'c1') }, act: async p => { await show('', 'c2')(p); await pageIs(p, {name: 'laptop', parts: 'Folders 0'}); await inIt_('No folders yet. Choose one in Workmate on laptop.')(p) }},
+  'page-computer-off': {both: true, width: 1200, act: async p => { await show('', 'c2')(p); await pageIs(p, {way: 'not reachable, last seen 10:20', name: 'laptop', folders: 'photos'}); await inIt_('laptop is not reachable.')(p) }},
+  'page-computer-removed': {width: 1200, data: d => { d.state.computers.pop() }, act: async p => { await show('', 'c2')(p); await inIt_('This computer was removed.')(p) }},
+  // The coordinator stands on top, with what its threads do. Its threads are not among the sessions.
+  'page-lead': {both: true, width: 1200, data: crew(), act: async p => { await show(root + '\\clients')(p); await p.locator('#in .boss', {hasText: 'waiting for you'}).waitFor(); await pageIs(p, {name: 'clients', parts: 'Sessions 0, Folders 2'}); await inIt_('No other sessions here.')(p); if (await p.locator('#sub .head .chat').count()) throw new Error('another coordinator can begin') }},
+  'page-lead-none': {both: true, width: 1200, data: d => { d.state.sessions.push(session('n0', 'Coordinator of notes', 'idle', 3, {folder: notes, role: 'coordinator'})) }, act: async p => { await show(notes)(p); await p.locator('#in .boss', {hasText: 'No open threads'}).waitFor(); await pageIs(p, {name: 'notes', parts: 'Sessions 1'}); await p.locator('#in .boss').click(); await goes(p, 's/n0', 'the box'); await p.goBack(); await show(notes)(p); await calm(p) }},
+  'page-lead-off': {width: 1200, data: d => { crew()(d); gone(NOW - 100 * MIN)(d) }, act: async p => { await show(root + '\\clients')(p); await p.locator('#in .boss').waitFor(); await inIt_('No sessions here.')(p); await nothingNew(p) }},
+  'page-empty': {both: true, width: 1200, act: async p => { await show(root + '\\school')(p); await inIt_('No sessions here yet.')(p); await pageIs(p, {parts: 'Sessions 0', name: 'school'}) }},
+  'page-only-folders': {width: 1200, act: async p => { await show(root + '\\private')(p); await inIt_('No sessions here yet.')(p); await pageIs(p, {parts: 'Sessions 0, Folders 2', folders: 'holiday, notes'}) }},
+  'page-only-sessions': {width: 1200, act: async p => { await show(notes)(p); await inIt_('Clean up the notes')(p); await pageIs(p, {parts: 'Sessions 1', name: 'notes'}) }},
+  // A repository is one folder, with the sessions deeper in it, which say where they are. A coordinator there has a folder of its own.
+  'page-repository': {both: true, width: 1200, act: async p => { await show(shop)(p); await says(p, '#in', 'Update the packages', 'a-folder-with-a-name-that-is-really-too-long'); await pageIs(p, {parts: 'Sessions 4', way: 'desktop / work / clients'}) }},
+  'page-repository-lead': {width: 1200, data: d => { d.state.sessions.push(session('n0', 'Lead the packages', 'idle', 3, {folder: shop + '\\packages', role: 'coordinator'})) }, act: async p => { await show(shop)(p); await pageIs(p, {parts: 'Sessions 3, Folders 1', folders: '*packages !1'}) }},
+  'page-looking': {width: 1200, data: d => { d.state.sessions = d.state.sessions.filter(s => s.folder !== shop) }, act: async p => { await p.evaluate(() => { const real = fetch; window.fetch = (url, o) => /\/folders|\/dirs|\/look/.test(url) ? new Promise(() => {}) : real(url, o) }); await show(root + '\\clients\\bakery')(p); await inIt_('Looking…')(p) }},
+  'page-problem': {width: 1200, data: d => { d.inIt = {...inIt}; delete d.inIt[root + '\\clients\\bakery'] }, act: async p => { await show(root + '\\clients\\bakery')(p); await inIt_('cannot be read')(p) }},
+  'page-not-found': {both: true, width: 1200, data: d => { Object.assign(d.state.computers[0], {linked: [root, shop, notes], missing: [shop]}) }, act: async p => { await show(shop)(p); await inIt_('Not found on desktop')(p); await nothingNew(p); if (await p.locator('#sub .head .chat').count()) throw new Error('a coordinator can begin where nothing is'); await p.getByRole('button', {name: 'Up to clients'}).click(); await inIt_('not found')(p); await show(shop)(p); await calm(p) }},
   // An address from before a folder went by its computer, and what a browser kept then.
   'folder-old-address': {at: 'l/' + encodeURIComponent(shop), width: 1200, data: twice, act: async p => { await inIt_('Write a file')(p); await opens(p, shop); const id = await p.evaluate(() => whereIn(at).id); if (id !== 'c1') throw new Error('it opens the folder on ' + id) }},
   'folder-old-last': {width: 1200, act: async p => { await p.evaluate(path => keep('at', 'l/' + encodeURIComponent(path)), notes); await p.reload(); await p.locator('#list .fo').first().waitFor(); await calm(p); await opens(p, notes); if (await p.evaluate(() => JSON.parse(localStorage.getItem('at'))) !== addr('l', notes)) throw new Error('the old one stays on the device') }},
@@ -954,7 +1003,8 @@ const states = {
     const shows = async id => { for (const x of ['side', 'sub', 'main']) if (await p.locator('#' + x).isVisible() !== (x === id)) throw new Error(`${x} instead of ${id}`) };
     await shows('side'); await folder('webshop')(p); await shows('sub'); await p.locator('#in .row', {hasText: 'hello.txt'}).click(); await p.locator('#log .u').first().waitFor(); await shows('main');
     await p.goBack(); await shows('sub'); await p.goBack(); await p.goBack(); await shows('side'); for (const _ of [1, 2, 3]) await p.goForward(); await p.locator('#log .u').first().waitFor();
-    await p.getByRole('button', {name: 'Back to the list'}).click(); await shows('sub'); await p.getByRole('button', {name: 'Back to the list'}).click(); await shows('side');
+    await p.getByRole('button', {name: 'Back to the list'}).click(); await shows('sub');
+    for (const x of ['clients', 'work', 'desktop']) { await p.getByRole('button', {name: 'Up to ' + x}).click(); await p.locator('#sub h2', {hasText: x}).waitFor() } await p.getByRole('button', {name: 'Back to the list'}).click(); await shows('side');
   }},
   // A folder with a coordinator opens that from the list, so back goes to the list.
   'bars-phone-back-lead': {on: 'phone', data: crew('s1'), talk: crewTalk, act: async p => {
@@ -983,14 +1033,14 @@ const states = {
   // So it is with a coordinator that took the place of another one.
   'bars-next-coordinator': {on: 'window', width: 1200, data: d => { crew('none')(d); d.state.sessions.push({...d.state.sessions.at(-1), id: 'next', archived: true}) }, act: async p => {
     const next = () => p.evaluate(() => { const s = structuredClone(state); for (const x of s.sessions) if (x.id === 's0' || x.id === 'next') x.archived = x.id === 's0'; on.state(s) });
-    await p.evaluate(path => choose(inFolder('c1', path)), root + '\\clients'); await p.locator('#in .act').waitFor(); await next();
-    await p.getByRole('button', {name: 'Coordinator of clients', exact: true}).click(); await goes(p, 's/next', 'the balloon');
+    await p.evaluate(path => choose(inFolder('c1', path)), root + '\\clients'); await p.locator('#in .boss').waitFor(); await next();
+    await p.locator('#in .boss').click(); await goes(p, 's/next', 'the box');
     await p.waitForFunction(() => !state.sessions.find(s => s.id === 's0').archived); // the live connection began anew, with what it had
     await p.evaluate(() => go('')); await next(); await lead(p); await goes(p, 's/next', 'the folder');
   }},
   'bars-two-coordinators': {on: 'phone', data: d => { crew('none')(d); d.state.sessions.push(session('n0', 'Coordinator of notes', 'idle', 3, {folder: notes, role: 'coordinator'})) }, act: async p => {
-    for (const path of [root + '\\clients', notes]) { await p.evaluate(path => go(inFolder('c1', path)), path); await p.locator('#sub .tabs').waitFor() }
-    await p.locator('#sub .tabs').getByRole('button', {name: 'Coordinator', exact: true}).click(); await goes(p, 's/n0', 'the tab');
+    for (const path of [root + '\\clients', notes]) { await p.evaluate(path => go(inFolder('c1', path)), path); await p.locator('#in .boss').waitFor() }
+    await p.locator('#in .boss').click(); await goes(p, 's/n0', 'the box');
   }},
   // A phone that turns, or a window that gets wide, on the way back from a session.
   'bars-phone-wide': {on: 'phone', act: async p => {
