@@ -640,3 +640,62 @@ func TestTheStateSaysWhetherAComputerHasAVPN(t *testing.T) {
 		cut()
 	}
 }
+
+// The page asks for the steps of the session itself, or for those of one subagent.
+func TestStepsOfSubagentsApart(t *testing.T) {
+	srv, err := New(Options{Dir: t.TempDir(), HostOK: func(string) bool { return true }, Identify: func(*http.Request) (wire.Peer, error) {
+		return wire.Peer{ID: "phone", Name: "phone", Owner: "me"}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Without a port: only what the server answers counts here.
+	get := func(path string) (code int, kinds []string, first, last int64) {
+		t.Helper()
+		r := httptest.NewRequest("GET", path, nil)
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, r)
+		var got struct {
+			Events      []wire.Event
+			First, Last int64
+		}
+		json.Unmarshal(w.Body.Bytes(), &got)
+		for _, ev := range got.Events {
+			kinds = append(kinds, fmt.Sprint(ev.Kind, ev.Seq))
+		}
+		return w.Code, kinds, got.First, got.Last
+	}
+	get("/api/me")
+	for _, d := range srv.Devices() {
+		srv.Approve(d.ID)
+	}
+	id, _, _ := srv.store.Create(wire.Session{Title: "t", Computer: "pc", Folder: "/x"}, "hi", "me") // 1 and 2
+	begin := wire.Event{Kind: wire.Tool, ID: "toolu_1", Tool: wire.Subagent, Text: "Look"}
+	evs := []wire.Event{begin} // 3
+	for range 100 {            // 4 to 103
+		evs = append(evs, wire.Event{Kind: wire.Tool, ID: "in", Parent: "toolu_1", Tool: "Read"})
+	}
+	srv.store.Append(id, append(evs, wire.Event{Kind: wire.Text, Text: "It looks."}, wire.Event{Kind: wire.Got, ID: "x"})...) // 104, 105
+	at := "/api/sessions/" + id + "/events"
+	for _, c := range []struct {
+		path        string
+		n           int
+		begins      string
+		first, last int64
+	}{
+		{at, 59, "tool46", 46, 105},
+		{at + "?before=46", 44, "user2", 1, 45},
+		{at + "?own=1", 3, "user2", 1, 105},
+		{at + "?of=toolu_1", 61, "tool3", 44, 105},
+		{at + "?of=toolu_1&before=44", 41, "tool3", 1, 105},
+		{at + "?of=unknown", 0, "", 1, 105},
+	} {
+		code, kinds, first, last := get(c.path)
+		if code != 200 || len(kinds) != c.n || c.n > 0 && kinds[0] != c.begins || first != c.first || last != c.last {
+			t.Errorf("%s: %d, %d steps %v from %d to %d", c.path, code, len(kinds), kinds, first, last)
+		}
+	}
+	if code, _, _, _ := get("/api/sessions/nothere/events?of=toolu_1"); code != 404 {
+		t.Errorf("a session that is not there: %d", code)
+	}
+}
