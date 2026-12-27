@@ -1880,7 +1880,7 @@ function memoryOf(c) {
 const K = n => n < 1000 ? String(n) : n >= 999500 ? +(n / 1e6).toFixed(1) + 'M' : Math.round(n / 1000) + 'K';
 function room(s) {
   const c = s.context, kind = accountOf(s)?.kind, set = (state.rooms || {})[`${kind}/${s.model}`] || {}, most = c?.stop || c?.size || 0;
-  const limit = set.limit && !set.manual ? Math.min(set.limit, most || set.limit) : most;
+  const limit = !c ? 0 : set.limit && !set.manual ? Math.min(set.limit, most || set.limit) : most;
   return {c, kind, set, most, limit, near: !!limit && c.used >= limit * .8, full: limit ? Math.min(100, Math.round(c.used / limit * 100)) : 0};
 }
 // fit says what happens to the conversation with the model that is chosen, if
@@ -3599,7 +3599,8 @@ function parser() {
     const parts = (rest + text).split('\n\n'); rest = parts.pop();
     for (const p of parts) {
       const m = /^event: (\w+)\ndata: (.*)$/s.exec(p);
-      if (m && on[m[1]]) on[m[1]](JSON.parse(m[2]));
+      // What cannot be drawn is no lost connection: a new one brings the same again.
+      if (m && on[m[1]]) try { on[m[1]](JSON.parse(m[2])) } catch (e) { reportError(e) }
     }
   };
 }
