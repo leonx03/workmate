@@ -3211,7 +3211,8 @@ function modeCard() {
 function seatCard() {
   const c = computer(me.id), set = c.seat, a = set && seatOf(c, set), out = a?.signedIn && spentLine(a);
   if (!set || !seats(c).length) return '';
-  const may = which => rulesOn(c).some(f => which(f) && (a.models || []).some(m => useOf(f, a.id, realOf(m)) === 'yes'));
+  // Without its models, which can be not loaded, nobody knows where it may work.
+  const may = which => rulesOn(c).some(f => which(f) && (!a.models?.length || a.models.some(m => useOf(f, a.id, realOf(m)) === 'yes')));
   const others = Object.entries(state.starts || {}).filter(([name, x]) => x.seat && seatKey(x.seat) !== seatKey(set) && c.folders.some(f => base(f).toLowerCase() === name.split('/')[0])).sort(([a], [b]) => a < b ? -1 : 1);
   const short = name => others.filter(([n]) => base(n) === base(name)).length > 1 ? name : base(name);
   const open = name => e => attempt(async () => go('f/' + encodeURIComponent(await pathOf(c, name))), e.currentTarget);

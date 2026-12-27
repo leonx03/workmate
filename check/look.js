@@ -2042,6 +2042,8 @@ const states = {
     await p.getByRole('button', {name: 'Open the settings of work/private/notes'}).click(); await p.getByRole('heading', {name: 'Settings of notes'}).waitFor(); await p.evaluate(() => { location.hash = '#settings' }); await p.getByLabel(FOR).evaluate(e => e.scrollIntoView({block: 'center'}));
   }},
   'settings-seat-asks': {at: 'settings', on: 'window', data: set(seat('agents'), {}, d => { for (const l of lists(d)) l[1] = {...l[1], who: {...l[1].who, a2: rule('ask', 'ask', 'no', 'no', 'ask')}} }), act: seatIn(FOR, 'agents', ['There is no folder where agents may work without a question, so it is Automatic for now.'], ['Used where'])},
+  'settings-seat-no-models': {at: 'settings', on: 'window', both: true, data: set(seat('agents'), {}, change('a2', {models: []})), act: seatIn(FOR, 'agents', ['Used where it may work without a question and has the model. Else Automatic.'], ['There is no folder'])},
+  'settings-seat-no-models-told': {at: 'settings', on: 'window', data: set(seat('agents'), {}, change('a2', {models: undefined})), act: seatIn(FOR, 'agents', ['Used where'], ['There is no folder'])},
   'settings-seat-no-sandbox': {at: 'settings', on: 'window', data: set(seat('agents')), act: seatIn(FOR, 'agents', ['It did not sign in for the sandbox, so there it is Automatic too.'])},
   'settings-seat-gone': {at: 'settings', on: 'window', data: set(seat('an-old-one')), act: seatIn(FOR, 'an-old-one', ['an-old-one cannot be used now, so it is Automatic.'])},
   'settings-seat-signed-out': {at: 'settings', on: 'window', data: set(seat('agents'), {}, change('a2', {signedIn: false, limits: null})), act: seatIn(FOR, 'agents', ['agents cannot be used now, so it is Automatic.'])},
