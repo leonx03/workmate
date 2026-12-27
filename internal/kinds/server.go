@@ -113,10 +113,20 @@ func onlyLooks(command string, power bool, deep int) (found, ok bool) {
 			return false, false
 		}
 	}
-	for _, x := range slices.Backward(cut) {
-		command = command[:x.from] + "x" + command[x.to:]
+	// The parser gives a text between marks before what stands behind its mark, and
+	// a command before what goes to it.
+	slices.SortFunc(cut, func(a, b span) int { return a.from - b.from })
+	var rest strings.Builder
+	at := 0
+	for _, x := range cut {
+		if x.from < at || x.to < x.from || x.to > len(command) {
+			return false, false
+		}
+		rest.WriteString(command[at:x.from] + "x")
+		at = x.to
 	}
-	return len(cut) > 0, !mentions.MatchString(quotes.ReplaceAllString(command, ""))
+	rest.WriteString(command[at:])
+	return len(cut) > 0, !mentions.MatchString(quotes.ReplaceAllString(rest.String(), ""))
 }
 
 // filled stands for a word that a shell fills in or changes.

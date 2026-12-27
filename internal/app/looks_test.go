@@ -29,6 +29,7 @@ var (
 		`for i in 1 2 3; do docker exec workmate workmate-server update status; sleep 5; done`, `docker ps --format '{{.Names}}'; (workmate-server update status)`,
 		`workmate-server update status | python3 -c 'import json, sys; print(json.load(sys.stdin)["phase"])'`, "if [ -f compose.yaml ]; then docker compose exec -T server workmate-server update status; fi",
 		"workmate-server update status > status.json",
+		"cat <<E; workmate-server update status\n$(workmate-server update status)\nE\n./x other", // in another order for the parser
 	}
 	// What changes something, or cannot be read for sure.
 	changesServer = []string{
@@ -55,6 +56,12 @@ var (
 		"for PATH in ./x; do workmate-server update status; done", "printf -v PATH ./x; workmate-server update status", ". ./x; workmate-server update status", "hash -p ./x docker; docker exec workmate workmate-server update status",
 		"$(workmate-server update status)", `eval "$(workmate-server update status)"`, "bash <(workmate-server update status)", "workmate-server update status > >(sh)", "bash <<< $(workmate-server update status)", "workmate-server update status | while read x; do $x; done", "for x in $(workmate-server update status); do $x; done",
 		"bash <<E\nworkmate-server update status\nworkmate-server approve\nE", `bash -c "workmate-server update status; $x"`, `bash -c "bash -c \"workmate-server update cancel\"; workmate-server update status"`, "workmate-server update status; (", "# workmate-server approve\nworkmate-server update status",
+		// The parser does not give these readings in the order in which they stand.
+		"cat <<E; workmate-server update status\n$(docker compose exec -T server workmate-server update status)\nE\n./x workmate-server approve",
+		"cat <<E; docker exec x workmate-server update status\n$(docker compose -p workmate exec -T server workmate-server update status)\nE\nfind . -exec workmate-server approve +",
+		">$(workmate-server update status) docker compose exec -T server workmate-server update status; ./x workmate-server approve",
+		"bash -lc 'cat <<E; workmate-server update status\n$(docker compose exec -T server workmate-server update status)\nE\n./x workmate-server approve'",
+		"wsl.exe -d Debian -e bash -lc '>$(workmate-server update status) docker compose exec -T server workmate-server update status; ./x workmate-server approve'",
 	}
 	hidesInPower = []string{
 		"Import-Module ./x; docker exec workmate workmate-server update status",
