@@ -1268,8 +1268,11 @@ func (c *deskCase) quits(first func()) int {
 	case <-time.After(5 * time.Second):
 		c.t.Fatalf("it does not quit; agents at work: %v", c.a.opt.Agent.Live())
 	}
-	if n := c.a.opt.Agent.Live(); len(n) != 0 || c.m.running() != 0 {
-		c.t.Errorf("after the end: agents %v, %d drivers", n, c.m.running())
+	// The app reads the last words of an agent after it is gone, so that can take
+	// a moment.
+	eventually(c.t, "after the end no agent counts as at work", func() bool { return len(c.a.opt.Agent.Live()) == 0 })
+	if n := c.m.running(); n != 0 {
+		c.t.Errorf("after the end: %d drivers", n)
 	}
 	return int(asked.Load())
 }

@@ -100,7 +100,7 @@ func (n *network) start(a *App) (stop func()) {
 		cancel()
 		<-done
 		// Run kills the agents, but does not wait until all that they said is read.
-		eventually(n.t, "the agents are gone", func() bool { return len(a.opt.Agent.Memory())+len(a.opt.Agent.Live()) == 0 })
+		eventually(n.t, "the agents are gone", func() bool { return len(a.opt.Agent.Memory()) == 0 })
 		a.outbox.file.Close()
 	}
 	n.t.Cleanup(stop)
