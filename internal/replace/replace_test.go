@@ -135,20 +135,29 @@ func (f *fake) read(dir string) {
 
 func (f fake) write(dir string) {
 	b, _ := json.Marshal(f)
-	os.WriteFile(filepath.Join(dir, "server.json"), b, 0o600)
+	whole(filepath.Join(dir, "server.json"), b)
 }
 
-// linked gives the run of the app that is there now.
+// whole writes a file in one step, so that nobody reads half of it. On Windows that
+// fails for a moment while somebody reads.
+func whole(path string, b []byte) {
+	part := fmt.Sprintf("%s.%d-%d", path, os.Getpid(), time.Now().UnixNano())
+	if os.WriteFile(part, b, 0o600) != nil {
+		return
+	}
+	if patient(time.Second, func() error { return os.Rename(part, path) }) != nil {
+		os.Remove(part)
+	}
+}
+
+// linked gives the run of the app that is there now. An app that is ended counts a
+// little longer, because on a busy computer a living one can be silent that long.
 func linked(dir string) string {
 	i, err := os.Stat(filepath.Join(dir, "run"))
-	if err != nil || time.Since(i.ModTime()) > time.Second {
+	if err != nil || time.Since(i.ModTime()) > 3*time.Second {
 		return ""
 	}
 	b, _ := os.ReadFile(filepath.Join(dir, "run"))
-	for n := 0; len(b) == 0 && n < 20; n++ { // just when the app writes it anew
-		time.Sleep(time.Millisecond)
-		b, _ = os.ReadFile(filepath.Join(dir, "run"))
-	}
 	return string(b)
 }
 
@@ -282,7 +291,7 @@ func standIn(role string) int {
 			f.Close()
 		}
 	}
-	links := true
+	goes := true
 	switch role {
 	case "ends":
 		return 1
@@ -292,9 +301,9 @@ func standIn(role string) int {
 		f.Close()
 		return 1
 	case "mute":
-		links = false
+		goes = false
 	case "far", "desk": // a person switches that off in its window, and nothing is in the history
-		links = false
+		goes = false
 		os.WriteFile(filepath.Join(dir, "config.json"), []byte(strings.Replace(mySettings, `"`+role+`":true,`, "", 1)), 0o600)
 	case "flash": // it links, and does not stay
 		time.AfterFunc(2*quick.Look, func() { os.Exit(1) })
@@ -306,9 +315,12 @@ func standIn(role string) int {
 		f.Phase = wire.UpdateDone
 		f.write(far)
 	}
+	if goes {
+		whole(filepath.Join(far, "run"), []byte(run))
+	}
 	for began := time.Now(); time.Since(began) < 3*time.Minute && is(far, ""); time.Sleep(20 * time.Millisecond) {
-		if links {
-			os.WriteFile(filepath.Join(far, "run"), []byte(run), 0o600)
+		if now := time.Now(); goes && os.Chtimes(filepath.Join(far, "run"), now, now) != nil { // it is there, and stays as it is
+			whole(filepath.Join(far, "run"), []byte(run))
 		}
 		if is(far, "quit") && !is(far, "deaf") {
 			os.Remove(filepath.Join(far, "quit"))
