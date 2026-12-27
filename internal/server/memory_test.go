@@ -228,6 +228,47 @@ func TestAPartOfADecisionSaysSo(t *testing.T) {
 	}
 }
 
+// What the user wrote elsewhere in a message can turn a decision around, and it is not in
+// its words. So each place that shows the decision says that there is more.
+func TestADecisionSaysThatTheMessageSaysMore(t *testing.T) {
+	for name, x := range map[string]struct {
+		message, words, kept string
+		more                 bool
+	}{
+		"a later paragraph":   {"Merge 12.\n\nBut not before Friday.", "Merge 12", "Merge 12.", true},
+		"a later sentence":    {"Merge 12. But not before Friday.", "Merge 12", "Merge 12.", true},
+		"an earlier sentence": {"None of this before Friday. Merge 12.", "Merge 12", "Merge 12.", true},
+		"a second list":       {"Do not do these:\n- merge 12\n\nAnd also these:\n- merge 13", "merge 13", "And also these:\n- merge 13", true},
+		"the item next to it": {"Not these:\n- merge 12\n- merge 13", "merge 13", "Not these:\n[…]\n- merge 13", true},
+		"a sign":              {"Merge 12. ❌", "Merge 12", "Merge 12.", true},
+		"all of it":           {"Not these:\n- merge 12", "merge 12", "Not these:\n- merge 12", false},
+		"only marks":          {"Merge 12.\n\n…\n", "Merge 12", "Merge 12.", false},
+	} {
+		p := newMover(t)
+		p.turn(p.send(at("c", "big", x.message)), "t0")
+		said := p.decide("the merge", x.words)
+		if len(p.kept()) != 1 || p.kept()[0].Words != x.kept || p.kept()[0].More != x.more || p.kept()[0].Part {
+			t.Errorf("%s: %s\n%+v", name, said, p.kept())
+			continue
+		}
+		p.app(wire.Event{Kind: wire.Done})
+		p.reopen()
+		view, r := httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil)
+		r.SetPathValue("id", p.id)
+		p.srv.remembers(view, r, caller{})
+		c := p.send(at("d", "big", "go on"))
+		p.turn(c, "t1")
+		for where, text := range map[string]string{"the answer of the tool": said, "a new conversation": c.History, "the row": p.rows()[0].Text, "what is kept": p.back(wire.Lead{}), "looking back": p.back(wire.Lead{Find: x.words})} {
+			if strings.Contains(text, "wrote more in that message") != x.more {
+				t.Errorf("%s, %s:\n%.900s", name, where, text)
+			}
+		}
+		if strings.Contains(view.Body.String(), `"more":true`) != x.more {
+			t.Errorf("%s, on the page: %s", name, view.Body)
+		}
+	}
+}
+
 func TestLimitsOfWhatIsKept(t *testing.T) {
 	p := newPast(t, false)
 	all := []string{}
@@ -330,7 +371,7 @@ func TestWhatIsKeptStays(t *testing.T) {
 	check := func(when string) {
 		t.Helper()
 		got := p.ask(wire.Lead{Do: "back"})
-		if !strings.Contains(got, "about the plum:\n"+words+"\n\n") || !strings.Contains(got, "about the plum:\nThe rest is fine.\n\n") || !strings.Contains(got, "\n\n"+state+"\n\n") || strings.Contains(got, "older") {
+		if !strings.Contains(got, "about the plum (they wrote more in that message, which can limit this or turn it around: look_back with from 3 gives all of it):\n"+words+"\n\n") || !strings.Contains(got, "about the plum:\nThe rest is fine.\n\n") || !strings.Contains(got, "\n\n"+state+"\n\n") || strings.Contains(got, "older") {
 			t.Errorf("%s: %s", when, got)
 		}
 		if strings.Index(got, "The rest is") < strings.Index(got, "NOT merge") {
@@ -367,7 +408,7 @@ func TestWhatIsKeptStays(t *testing.T) {
 	if got := p.ask(wire.Lead{Do: "back"}); strings.Contains(got, "plüm") || !strings.Contains(got, "The rest is fine.") {
 		t.Error(got)
 	}
-	if got := p.back(wire.Lead{Find: "it is out"}); !strings.Contains(got, "you put away the decision d2 of the user, about the plum: > Do NOT merge \"plüm\"") || !strings.Contains(got, "The reason: it is out") {
+	if got := p.back(wire.Lead{Find: "it is out"}); !strings.Contains(got, "you put away the decision d2 of the user, about the plum (they wrote more in that message, which can limit this or turn it around: look_back with from 3 gives all of it): > Do NOT merge \"plüm\"") || !strings.Contains(got, "The reason: it is out") {
 		t.Errorf("it cannot be found any more:\n%s", got)
 	}
 	if got := p.back(wire.Lead{Find: "the shop"}); !strings.Contains(got, "you kept your state: > At work:") {

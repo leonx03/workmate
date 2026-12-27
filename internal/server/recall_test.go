@@ -156,7 +156,7 @@ func TestNoDecisionGetsLost(t *testing.T) {
 		if c.Agent != "" {
 			t.Fatalf("%s: no new conversation", what)
 		}
-		with(t, what, c.History, "about what to do:\n"+words+"\n\n", fmt.Sprintf("At work: STATE-%d", max(1, i)), "refused by the user: Merge shop#8")
+		with(t, what, c.History, "gives all of it):\n"+words+"\n\n", fmt.Sprintf("At work: STATE-%d", max(1, i)), "refused by the user: Merge shop#8")
 		lacks(t, what, c.History, gone, "shop#7", fmt.Sprintf("message %d", i))
 		if len(c.History) > store.MaxHistory {
 			t.Errorf("%s: %d bytes", what, len(c.History))
@@ -199,7 +199,7 @@ func TestWhatTheModelForgets(t *testing.T) {
 		p.app(said(strings.Repeat("filler ", 3000)))
 	}
 	c = p.send(at("d", "big", "go on"))
-	with(t, "half", c.History, "about the merge:\nDo not merge it.\n\n", "[d1] Call it plum.", "refused by the user: Merge shop#12", "Which colour: 1a red, or 1b blue?)\n1a\n\n")
+	with(t, "half", c.History, "about the merge (they wrote more in that message, which can limit this or turn it around: look_back with from 5 gives all of it):\nDo not merge it.\n\n", "[d1] Call it plum.", "refused by the user: Merge shop#12", "Which colour: 1a red, or 1b blue?)\n1a\n\n")
 	lacks(t, "half", c.History, "shop#13", "shop#14", "Do not [d1]", "go on")
 
 	// Once all of it is covered it stays away, also after its decisions are put away.
@@ -259,6 +259,82 @@ func TestANoStaysUntilTheSameIsApproved(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A no to a merge is about a pull request, and not only about the commit it had then. So
+// a yes to a newer commit is not enough, and once it is merged nothing of the no is left.
+func TestANoToAMergeGoesOnceItIsMerged(t *testing.T) {
+	p := newMover(t)
+	p.turn(p.send(at("c", "big", "begin")), "t0")
+	ask := func(id, tool, text, commit string, ok bool) {
+		p.add(wire.Event{Kind: wire.Ask, ID: id, Tool: tool, Text: text, Detail: "commit: " + commit}, wire.Event{Kind: wire.Answer, ID: id, By: "phone", OK: ok})
+	}
+	ask("a", "Merge", "O/shop#12", "a", false)
+	ask("b", "Merge", "o/shop#1", "a", false)
+	ask("c", "Merge", "o/bakery#12", "a", false)
+	ask("d", "Bash", "o/shop#12", "a", false)
+	ask("e", "Merge", "o/shop#12", "b", true)
+	p.add(wire.Event{Kind: wire.Done})
+	const no = "refused by the user: Merge O/shop#12\n"
+	others := []string{"refused by the user: Merge o/shop#1\n", "refused by the user: Merge o/bakery#12\n", "refused by the user: Bash o/shop#12\n"}
+
+	kid := p.session(wire.Session{Title: "paint", Account: "c", Parent: p.id}, "x")
+	for _, state := range []string{wire.Review, wire.Closed, wire.Merged} {
+		if _, err := p.srv.store.Append(kid, wire.Event{Kind: wire.PRs, PRs: []wire.PR{{Repo: "o/shop", Number: 12, State: state}}}); err != nil {
+			t.Fatal(err)
+		}
+		merged := state == wire.Merged
+		w, r := httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil)
+		r.SetPathValue("id", p.id)
+		p.srv.remembers(w, r, caller{})
+		me, _ := p.srv.store.Session(p.id)
+		for where, text := range map[string]string{
+			"a new conversation": p.srv.recall(p.srv.linkOf("pc"), me, wire.Event{Seq: me.Last + 1, Account: "d", Model: "big"}).text + "\n",
+			"what is kept":       p.back(wire.Lead{}) + "\n",
+		} {
+			with(t, state+", "+where, text, others...)
+			if strings.Contains(text, no) == merged {
+				t.Errorf("%s, %s:\n%s", state, where, text)
+			}
+		}
+		if strings.Contains(w.Body.String(), "Merge O/shop#12") == merged {
+			t.Errorf("%s, on the page: %s", state, w.Body)
+		}
+	}
+}
+
+// A disk that fails for a moment takes nothing of what is kept: that is in memory.
+func TestWhatIsKeptComesAlongWithoutTheDisk(t *testing.T) {
+	p := newMover(t)
+	p.turn(p.send(at("c", "big", "Do NOT merge it.")), "t0")
+	p.decide("the merge", "merge it")
+	p.ask(wire.Lead{Do: "state", Text: "At work: the shop"})
+	p.app(wire.Event{Kind: wire.Done})
+	p.session(wire.Session{Title: "paint the shop", Account: "c", Parent: p.id}, "x")
+	evs, err := p.srv.store.Append(p.id, at("d", "big", "go on"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(p.dir, "sessions", p.id+".jsonl")
+	if err := os.Rename(file, file+".gone"); err != nil {
+		t.Fatal(err)
+	}
+	c := p.deliver(evs)
+	me, _ := p.srv.store.Session(p.id)
+	row := p.srv.anewRow(me, nil, wire.Event{Kind: wire.Agent, ID: "t1", Account: "d", Src: "run", N: 1}).Text
+	small := p.srv.recall(p.srv.linkOf("pc"), me, wire.Event{Seq: me.Last, Account: "d", Model: "small"}).text
+	if err := os.Rename(file+".gone", file); err != nil {
+		t.Fatal(err)
+	}
+	for what, text := range map[string]string{"the new conversation": c.History, "a small window": small} {
+		with(t, what, text, "could not be read now", "Tell the user", "about the merge:\nDo NOT merge it.\n\n", "At work: the shop", "paint the shop")
+		lacks(t, what, text, "go on\n", recallHead)
+	}
+	with(t, "the row", row, "Do NOT merge it.", "At work: the shop", "could not be read")
+	lacks(t, "the row", row, "came along")
+
+	// Once the disk is back so is all the rest.
+	with(t, "later", p.deliver(evs).History, recallHead, "Do NOT merge it.", "The last messages")
 }
 
 // A signal that is no letter still says something.

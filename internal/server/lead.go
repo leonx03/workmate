@@ -70,6 +70,8 @@ func (s *Server) led(me wire.Session, l *link, q wire.Lead) (wire.Led, error) {
 	switch q.Do {
 	case "look":
 		return s.leadLook(me, l)
+	case "archived":
+		return s.leadArchived(me, l, q), nil
 	case "start", "manage":
 		s.leads.Lock()
 		defer s.leads.Unlock()
@@ -325,6 +327,10 @@ func private(me, x wire.Session) bool { return x.Own && !me.Own }
 
 func busy(x wire.Session) bool { return x.State == wire.Running || x.State == wire.Asking }
 
+// inArchive reports whether a session is only in the list of archived ones. One that
+// works or asks something is never out of sight.
+func inArchive(x wire.Session) bool { return x.Archived && !busy(x) }
+
 // under reports whether a session is a manager that a coordinator started.
 func under(me wire.Session) bool { return me.Role == wire.Manager && me.Parent != "" }
 
@@ -503,7 +509,7 @@ func (s *Server) leadLook(me wire.Session, l *link) (wire.Led, error) {
 			}
 		}
 	}
-	list := slices.DeleteFunc(s.reached(me, l), func(x wire.Session) bool { return x.Archived && x.State == wire.Idle })
+	list := slices.DeleteFunc(s.reached(me, l), inArchive)
 	fmt.Fprintf(&b, "\nSessions, the last used first (%d, without the archived ones):\n", len(list))
 	for i, x := range list {
 		if i == maxListed {
@@ -516,6 +522,33 @@ func (s *Server) leadLook(me wire.Session, l *link) (wire.Led, error) {
 		b.WriteString("\n" + taskList(me.Tasks))
 	}
 	return wire.Led{Text: b.String()}, nil
+}
+
+// leadArchived lists what leadLook leaves out, with Text only those that have it in
+// their title. That finds no private one, because a hit would tell what is in it.
+func (s *Server) leadArchived(me wire.Session, l *link, q wire.Lead) wire.Led {
+	search := strings.TrimSpace(q.Text)
+	list := slices.DeleteFunc(s.reached(me, l), func(x wire.Session) bool {
+		return !inArchive(x) || search != "" && (private(me, x) || !strings.Contains(strings.ToLower(x.Title), strings.ToLower(search)))
+	})
+	having := ""
+	if search != "" {
+		having = fmt.Sprintf(" with %q in the title", search)
+	}
+	if len(list) == 0 && search != "" {
+		return wire.Led{Text: "No archived session in reach has that in its title."}
+	} else if len(list) == 0 {
+		return wire.Led{Text: "No archived session in reach."}
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Archived sessions in reach%s, the last used first (%d):\n", having, len(list))
+	for _, x := range list[:min(len(list), maxListed)] {
+		b.WriteString("- " + s.row(me, x) + "\n")
+	}
+	if more := len(list) - maxListed; more > 0 {
+		fmt.Fprintf(&b, "%d more are left out. Give a part of the title in search.\n", more)
+	}
+	return wire.Led{Text: b.String()}
 }
 
 // room says why a leading session has to wait before it gives out more work, to
