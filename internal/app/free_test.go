@@ -250,7 +250,7 @@ func TestMergingWithAllCommands(t *testing.T) {
 		}
 		levels(t, a, dir, map[string]string{wire.Push: x.push})
 		levels(t, a, inner, map[string]string{wire.Push: x.pushIn, wire.Who: wire.Yes})
-		a.works.change("s", func(w *work) { w.Place = x.place })
+		a.works.change("s", func(w *work) { w.Place, w.Role = x.place, wire.Coordinator })
 		text, ok := a.merge("s", json.RawMessage(`{"repo":"me/shop","number":7}`))
 		if ok != x.goes || (merged == 1) != x.goes { // a question has nobody to answer it
 			t.Errorf("%s: %s, merged %d", x.what, text, merged)
