@@ -39,7 +39,7 @@ func (a *App) notes(ctx context.Context, folder string, apart bool) ([]wire.Note
 	if err != nil {
 		return nil, err
 	}
-	resp, err := a.opt.Client.Do(r)
+	resp, err := a.client().Do(r)
 	if err != nil {
 		return nil, err
 	}
@@ -366,7 +366,7 @@ func (a *App) sendNote(c wire.NoteChange) error {
 	if err != nil {
 		return err
 	}
-	resp, err := a.opt.Client.Do(r)
+	resp, err := a.client().Do(r)
 	if err != nil {
 		return err
 	}

@@ -580,6 +580,10 @@ func fail(w http.ResponseWriter, err error) {
 		return
 	}
 	log.Printf("storage: %v", err)
+	if store.Full(err) {
+		http.Error(w, "the disk with the data of Workmate is full; make room", http.StatusInsufficientStorage)
+		return
+	}
 	http.Error(w, "the server could not store or read this", http.StatusInternalServerError)
 }
 

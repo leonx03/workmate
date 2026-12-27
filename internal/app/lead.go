@@ -325,7 +325,7 @@ func (a *App) askLead(q wire.Lead) (got wire.Led, err error) {
 	if err != nil {
 		return got, err
 	}
-	resp, err := a.opt.Client.Do(r)
+	resp, err := a.client().Do(r)
 	if err != nil {
 		return got, errNoServer
 	}

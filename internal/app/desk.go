@@ -1411,7 +1411,7 @@ func (a *App) postDesk(path string, body []byte) (watched bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	resp, err := a.opt.Client.Do(r)
+	resp, err := a.client().Do(r)
 	if err != nil {
 		return false, err
 	}

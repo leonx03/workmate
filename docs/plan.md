@@ -77,11 +77,11 @@ The page and the connection use the same path in both places, because the server
 3. Approve the new computer on a device that is already linked. The first one is approved on the server itself.
 4. Add your accounts in **Settings** on that computer. See [Models](#models).
 
-There are no passwords or codes to copy. Workmate carries its own connection through Tailscale's library, so a computer does not need Tailscale installed. A phone does need the Tailscale app, switched on.
+There are no passwords or codes to copy. Workmate carries its own connection through Tailscale's library, so a computer does not need Tailscale installed. A phone does need the Tailscale app, switched on. That connection starts with the first request to a server, so an app that uses none does not start it.
 
 The server knows each app by its own network identity and an own key made at the first start. Removing a computer in the settings makes that key worthless.
 
-**Without a connection** the window says so, and after 15 seconds also why, as far as the app can know, and what to do: not signed in to Tailscale or not approved there, the name is not found, no answer, refused, or an error from the server. It does not guess: a computer that is off and a server that hangs both give no answer. The app keeps trying each second, and gives each try 10 seconds for the first answer. The last error and its time stay in `/app/status` until there is a link again.
+**Without a connection** the window says so, and after 15 seconds also why, as far as the app can know, and what to do: not signed in to Tailscale or not approved there, the name is not found, no answer, refused, an error from the server, the disk of the server is full, or the part for Tailscale does not start. That last one does not end the app. It does not guess: a computer that is off and a server that hangs both give no answer. The app keeps trying each second, and gives each try 10 seconds for the first answer. The last error and its time stay in `/app/status` until there is a link again.
 
 The app also keeps `workmate.log` in its data folder: start, stop, link up and down, and each new error. At 128 KB it becomes `workmate.old.log`, in the place of the one before, and a new one begins. It holds no text of conversations, no keys and no addresses that were asked for.
 
@@ -94,6 +94,20 @@ The app can carry the server itself, so that it works alone. **No page offers th
 - **An agent with the mouse is not the person.** While a session uses the [desktop](#the-desktop), the window goes through the end of the app, which may not do those things.
 - **The desktop stays closed to the window**: its picture, and Go on, Skip and Take over. An agent with the mouse could press them, and who sits there sees the screen already.
 - The only computer cannot be removed.
+
+**Where the work is** stands in `config.json` of the app as `home`:
+
+| `home` | Means |
+| --- | --- |
+| `server` | With a server on the network. Every computer from before this word has this |
+| `here` | On this computer, in the folder `server` beside `config.json`. It has the same files as the data folder of `workmate-server` |
+| `ask` | Nobody chose yet. Nothing starts and nothing is asked of a network. Only for a program that can ask |
+
+- An older version drops that word when it saves. So without it the folder tells: with sessions in `server` it is `here`. Going back a version and forward again then does not end with an empty Workmate.
+- **The choice can change as long as nothing can get lost by it**: away from a server only if this computer was never linked, and away from `here` only if there is no session, note, shared file or step that waits. The app checks that itself. It moves no work and removes none.
+- **Something wrong with the data** does not end the app. The window says what: another Workmate uses the same data, a file cannot be read, or the disk is full. Nothing is changed, and it goes on by itself once that is over.
+- **Agents that work directly on the computer** have the conversations and notes within reach there. Their tools for reading and writing are refused in that folder, as in all of the settings of Workmate. A command that names it asks a person each time, under every choice of [how agents work](#how-agents-work-on-a-computer), and cannot be approved for longer. Workmate only reads the text of a command, so that is a warning and [no wall](#reading). **This is less of a wall than a server on another computer.**
+- There is no copy of that folder yet.
 
 ## Linking folders
 
