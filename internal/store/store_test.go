@@ -4,6 +4,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -665,5 +666,59 @@ func TestAPageBetweenManySubagents(t *testing.T) {
 	sub, first, _, _ := s.Part(id, "a", 0, 60)
 	if len(sub) != 61 || sub[0].Tool != "Agent" || first != sub[1].Seq || sub[60].Seq != 3012 {
 		t.Errorf("%d steps of the subagent from %d", len(sub), first)
+	}
+}
+
+func TestWhereWorkStands(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	id, _, _ := s.Create(wire.Session{Title: "T"}, "hi", "me")
+	s.Append(id, wire.Event{Kind: wire.Archive, OK: true})
+	was, _ := s.Session(id)
+	first := &wire.Work{Step: wire.WorkBuilding, At: was.Updated + 1000}
+	then := &wire.Work{Step: wire.WorkReview, At: was.Updated + 2000, With: []wire.Helper{{ID: "other", As: wire.WorkReview, At: was.Updated + 2000}}}
+	for _, w := range []*wire.Work{first, then} {
+		if _, err := s.Append(id, wire.Event{Kind: wire.Stands, Work: w, At: w.At}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, x := range []*Store{s, open(t, dir)} {
+		now, _ := x.Session(id)
+		if !reflect.DeepEqual(now.Work, then) {
+			t.Errorf("%+v", now.Work)
+		}
+		if now.Updated != was.Updated || now.State != was.State || now.At != was.At || !now.Archived || now.Queued != was.Queued {
+			t.Errorf("it changed more: %+v, and before %+v", now, was)
+		}
+	}
+}
+
+func TestSinceWhenASessionIsInItsState(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	id, evs, _ := s.Create(wire.Session{Title: "T"}, "hi", "me")
+	began := evs[1].At
+	for i, x := range []struct {
+		ev   wire.Event
+		want int64 // after began
+	}{
+		{wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), At: began + 10}, 0},
+		{wire.Event{Kind: wire.Text, Text: "a", At: began + 20}, 0},
+		{wire.Event{Kind: wire.Ask, ID: "q", At: began + 30}, 30},
+		{wire.Event{Kind: wire.Answer, ID: "q", OK: true, At: began + 40}, 40},
+		{wire.Event{Kind: wire.Done, Text: "no more room", At: began + 50}, 50},
+		{wire.Event{Kind: wire.PRs, At: began + 60}, 50},
+		{wire.Event{Kind: wire.User, ID: "2", Text: "again", At: began + 70}, 70},
+		{wire.Event{Kind: wire.Got, ID: wire.User + ":2", At: began + 80}, 70},
+		{wire.Event{Kind: wire.Done, At: began + 90}, 90},
+	} {
+		if _, err := s.Append(id, x.ev); err != nil {
+			t.Fatal(err)
+		}
+		for _, st := range []*Store{s, open(t, dir)} {
+			if now, _ := st.Session(id); now.At != began+x.want {
+				t.Errorf("step %d, %s: %s since %d, want %d", i, x.ev.Kind, now.State, now.At-began, x.want)
+			}
+		}
 	}
 }
