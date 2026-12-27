@@ -62,7 +62,7 @@ func TestLook(t *testing.T) {
 				{"number":5,"title":"Fork is gone","state":"OPEN","headRepositoryOwner":null}]}},
 			"r2":{"pullRequest":{"number":7,"title":"Seven","state":"MERGED","repository":{"nameWithOwner":"me/thing"}}}}}`))
 	})
-	got, err := c.Look(t.Context(), refs)
+	got, _, err := c.Look(t.Context(), refs)
 	if err != nil || len(got) != 3 {
 		t.Fatal(got, err)
 	}
@@ -75,7 +75,7 @@ func TestAnOldSignInIsNotUsedAgain(t *testing.T) {
 	asked := 0
 	c := client(t, func(w http.ResponseWriter, _ *http.Request) { asked++; w.WriteHeader(http.StatusUnauthorized) })
 	for range 3 {
-		if _, err := c.Look(t.Context(), []Ref{{Repo: "a/b", Number: 1}}); !errors.Is(err, ErrNoSignIn) {
+		if _, _, err := c.Look(t.Context(), []Ref{{Repo: "a/b", Number: 1}}); !errors.Is(err, ErrNoSignIn) {
 			t.Error(err)
 		}
 	}
@@ -254,8 +254,14 @@ func TestAFailedRequestIsAlone(t *testing.T) {
 			}
 			return 200
 		}, func(n int) bool { return n > 40 }, 2, false},
+		"each part of the first group": {func(first, _ int) int {
+			if first <= 40 {
+				return 504
+			}
+			return 200
+		}, func(n int) bool { return n <= 40 }, 8, false},
 		"nothing is allowed": {func(int, int) int { return 403 }, nil, 1, true},
-		"GitHub is down":     {func(int, int) int { return 503 }, nil, 5, true},
+		"GitHub is down":     {func(int, int) int { return 503 }, nil, 6, true},
 	} {
 		asked := 0
 		c := client(t, func(w http.ResponseWriter, r *http.Request) {
@@ -273,7 +279,7 @@ func TestAFailedRequestIsAlone(t *testing.T) {
 			}
 			fmt.Fprintf(w, `{"data":{%s}}`, strings.Join(list, ","))
 		})
-		got, err := c.Look(t.Context(), refs)
+		got, failed, err := c.Look(t.Context(), refs)
 		if (err != nil) != x.fails || asked != x.asked {
 			t.Errorf("%s: asked %d times, want %d: %v", name, asked, x.asked, err)
 		}
@@ -284,7 +290,7 @@ func TestAFailedRequestIsAlone(t *testing.T) {
 			continue
 		}
 		for i, list := range got {
-			if none := x.none(i + 1); none != (list == nil) || !none && (len(list) != 1 || list[0].Number != i+1) {
+			if none := x.none(i + 1); none != failed[i] || none != (list == nil) || !none && (len(list) != 1 || list[0].Number != i+1) {
 				t.Errorf("%s: number %d gives %+v", name, i+1, list)
 			}
 		}

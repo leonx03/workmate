@@ -725,15 +725,20 @@ func (a *App) lookAtPRs(ctx context.Context) {
 	if len(refs) == 0 {
 		return
 	}
-	answers, err := a.opt.GitHub.Look(ctx, refs)
+	answers, failed, err := a.opt.GitHub.Look(ctx, refs)
 	if errors.Is(err, github.ErrNoSignIn) {
 		return
 	} else if err != nil {
-		w.mu.Lock() // try again in a minute
-		for _, id := range fresh {
+		failed = slices.Repeat([]bool{true}, len(refs))
+	}
+	w.mu.Lock() // try again in a minute
+	for i, id := range of {
+		if failed[i] && slices.Contains(fresh, id) && w.all[id] != nil {
 			w.fresh[id] = true
 		}
-		w.mu.Unlock()
+	}
+	w.mu.Unlock()
+	if err != nil {
 		return
 	}
 	found, unsure := map[string][]wire.PR{}, map[string]bool{}
