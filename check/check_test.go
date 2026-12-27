@@ -798,6 +798,14 @@ func (w *world) leads(computer wire.Computer) {
 	if n := len(slices.DeleteFunc(w.events(chief), func(ev wire.Event) bool { return ev.Kind != wire.User || ev.From != shed.ID })); n != 1 {
 		w.t.Errorf("the coordinator heard %d times of its manager", n)
 	}
+	// It says where that work stands, and the page gets that with the session.
+	w.say(chief, `call: tell_step {"session":"`+shed.ID+`","step":"building"}`)
+	w.waitEvent(chief, wire.Done, 3)
+	for _, s := range w.state().Sessions {
+		if s.ID == shed.ID && (s.Work == nil || s.Work.Step != wire.WorkBuilding) {
+			w.t.Errorf("where the work stands: %+v", s.Work)
+		}
+	}
 	// A folder opens its newest coordinator, and the page looks for the first one.
 	for _, made := range []string{roof.ID, shed.ID, chief} {
 		if code, text := do(w.phone, "DELETE", "/api/sessions/"+made, nil, nil); code != 204 {

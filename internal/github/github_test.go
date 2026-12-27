@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -64,7 +66,7 @@ func TestLook(t *testing.T) {
 	if err != nil || len(got) != 3 {
 		t.Fatal(got, err)
 	}
-	if !slices.Equal(got[0], []wire.PR{{Repo: "me/thing", Number: 3, Title: "Mine", State: wire.Review}}) || got[1] != nil || len(got[2]) != 1 || got[2][0].State != wire.Merged {
+	if !slices.EqualFunc(got[0], []wire.PR{{Repo: "me/thing", Number: 3, Title: "Mine", State: wire.Review}}, wire.PR.Same) || got[1] != nil || len(got[2]) != 1 || got[2][0].State != wire.Merged {
 		t.Errorf("%+v", got)
 	}
 }
@@ -114,6 +116,109 @@ func TestChecks(t *testing.T) {
 		}
 		if got := p.checks(); got != want {
 			t.Errorf("%s: %q, want %q", a, got, want)
+		}
+	}
+}
+
+// open is an open pull request with these checks, as GitHub tells it.
+func open(t *testing.T, more, total string, count int, checks ...string) wire.PR {
+	t.Helper()
+	var p pull
+	if err := json.Unmarshal(fmt.Appendf(nil, `{"state":"OPEN",%s"commits":{"nodes":[{"commit":{"oid":"abc","statusCheckRollup":{"state":%q,"contexts":{"totalCount":%d,"nodes":[%s]}}}}]}}`,
+		more, total, count, strings.Join(checks, ",")), &p); err != nil {
+		t.Fatal(err)
+	}
+	return p.row()
+}
+
+func run(name, status, conclusion, started, event string) string {
+	return fmt.Sprintf(`{"__typename":"CheckRun","name":%q,"status":%q,"conclusion":%q,"startedAt":%q,"checkSuite":{"workflowRun":{"event":%q,"workflow":{"name":"build"}}}}`, name, status, conclusion, started, event)
+}
+
+func TestTheStateOfEachCheck(t *testing.T) {
+	for want, answers := range map[string][]string{
+		wire.ChecksPassed:  {run("x", "COMPLETED", "SUCCESS", "", ""), `{"__typename":"StatusContext","context":"x","state":"SUCCESS"}`},
+		wire.ChecksSkipped: {run("x", "COMPLETED", "NEUTRAL", "", ""), run("x", "COMPLETED", "SKIPPED", "", "")},
+		wire.ChecksFailed: {run("x", "COMPLETED", "FAILURE", "", ""), run("x", "COMPLETED", "TIMED_OUT", "", ""), run("x", "COMPLETED", "CANCELLED", "", ""),
+			run("x", "COMPLETED", "ACTION_REQUIRED", "", ""), run("x", "COMPLETED", "STARTUP_FAILURE", "", ""),
+			`{"__typename":"StatusContext","context":"x","state":"FAILURE"}`, `{"__typename":"StatusContext","context":"x","state":"ERROR"}`},
+		wire.ChecksRunning: {run("x", "IN_PROGRESS", "", "", ""), `{"__typename":"StatusContext","context":"x","state":"PENDING"}`, `{"__typename":"StatusContext","context":"x","state":"EXPECTED"}`},
+		wire.ChecksWaiting: {run("x", "QUEUED", "", "", ""), run("x", "WAITING", "", "", ""), run("x", "PENDING", "", "", ""), run("x", "COMPLETED", "STALE", "", ""), run("x", "BRAND_NEW", "", "", ""), run("x", "COMPLETED", "BRAND_NEW", "", ""),
+			`{"__typename":"StatusContext","context":"x","state":"BRAND_NEW"}`, `{"__typename":"CheckRun","name":"x","status":"QUEUED","conclusion":null,"startedAt":null,"checkSuite":{"workflowRun":null}}`},
+	} {
+		for _, a := range answers {
+			if got := open(t, "", "PENDING", 1, a).Runs; !slices.Equal(got, []wire.Check{{Name: "x", State: want}}) {
+				t.Errorf("%s: %+v, want %s", a, got, want)
+			}
+		}
+	}
+}
+
+func TestOnlyTheNewestOfACheckCounts(t *testing.T) {
+	const early, late = "2026-01-01T10:00:00Z", "2026-01-01T11:00:00Z"
+	bad, good := run("x", "COMPLETED", "FAILURE", early, "push"), run("x", "COMPLETED", "SUCCESS", late, "push")
+	for _, list := range [][]string{{bad, good}, {good, bad}} {
+		if got := open(t, "", "SUCCESS", 2, list...); !slices.Equal(got.Runs, []wire.Check{{Name: "x", State: wire.ChecksPassed}}) || got.More != 0 {
+			t.Errorf("%+v", got)
+		}
+	}
+	// Without a time it did not begin yet, so it is the newest.
+	if got := open(t, "", "PENDING", 2, run("x", "QUEUED", "", "", "push"), good).Runs; !slices.Equal(got, []wire.Check{{Name: "x", State: wire.ChecksWaiting}}) {
+		t.Errorf("%+v", got)
+	}
+	// For another event it is another check.
+	if got := open(t, "", "FAILURE", 2, run("x", "COMPLETED", "SUCCESS", late, "pull_request"), bad).Runs; !slices.Equal(got, []wire.Check{{Name: "x", State: wire.ChecksFailed}, {Name: "x", State: wire.ChecksPassed}}) {
+		t.Errorf("%+v", got)
+	}
+}
+
+func TestManyChecks(t *testing.T) {
+	list := []string{run("skipped", "COMPLETED", "SKIPPED", "", ""), run("queued", "QUEUED", "", "", ""), run("runs", "IN_PROGRESS", "", "", "")}
+	for i := range 35 {
+		list = append(list, run(fmt.Sprintf("good %02d", 34-i), "COMPLETED", "SUCCESS", "", ""))
+	}
+	list = append(list, run("bad b", "COMPLETED", "FAILURE", "", ""), run("bad a", "COMPLETED", "FAILURE", "", ""))
+	got := open(t, "", "FAILURE", 140, list...) // GitHub gave 40 of them
+	names := []string{}
+	for _, c := range got.Runs {
+		names = append(names, c.Name)
+	}
+	if len(names) != 30 || got.More != 110 || !slices.Equal(names[:6], []string{"bad a", "bad b", "runs", "queued", "good 00", "good 01"}) {
+		t.Errorf("%d and %d more: %q", len(names), got.More, names)
+	}
+
+	long := open(t, "", "SUCCESS", 1, run("a\nb\u202e\u2028"+strings.Repeat("é", 5000), "COMPLETED", "SUCCESS", "", "")).Runs[0].Name
+	if !strings.HasPrefix(long, "a b é") || utf8.RuneCountInString(long) != 80 || !strings.HasSuffix(long, "…") {
+		t.Errorf("%q", long)
+	}
+
+	var p pull
+	json.Unmarshal([]byte(`{"state":"MERGED","mergeable":"CONFLICTING","commits":{"nodes":[{"commit":{"oid":"abc","statusCheckRollup":{"state":"SUCCESS","contexts":{"totalCount":1,"nodes":[`+list[0]+`]}}}}]}}`), &p)
+	if got := p.row(); !got.Same(wire.PR{State: wire.Merged}) {
+		t.Errorf("after its end: %+v", got)
+	}
+}
+
+func TestReadyToMerge(t *testing.T) {
+	const can = `"mergeable":"MERGEABLE",`
+	for _, x := range []struct{ more, total, want string }{
+		{can, "SUCCESS", wire.MergeReady},
+		{can + `"reviewDecision":"APPROVED",`, "SUCCESS", wire.MergeReady},
+		{can + `"isDraft":true,`, "SUCCESS", ""},
+		{can, "PENDING", ""},
+		{can, "FAILURE", ""},
+		{can, "", ""},
+		{can + `"reviewDecision":"REVIEW_REQUIRED",`, "SUCCESS", ""},
+		{can + `"reviewDecision":"CHANGES_REQUESTED",`, "SUCCESS", ""},
+		{can + `"latestOpinionatedReviews":{"nodes":[{"state":"CHANGES_REQUESTED"}]},`, "SUCCESS", ""},
+		{`"mergeable":"CONFLICTING",`, "SUCCESS", wire.MergeConflicts},
+		{`"mergeable":"CONFLICTING","isDraft":true,`, "FAILURE", wire.MergeConflicts},
+		{`"mergeable":"UNKNOWN",`, "SUCCESS", MergeUnsure},
+		{`"mergeable":"BRAND_NEW",`, "SUCCESS", ""},
+		{"", "SUCCESS", ""},
+	} {
+		if got := open(t, x.more, x.total, 0); got.Merge != x.want || got.Commit != "abc" {
+			t.Errorf("%s %s: %+v, want %q", x.more, x.total, got, x.want)
 		}
 	}
 }

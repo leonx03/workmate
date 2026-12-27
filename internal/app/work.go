@@ -632,7 +632,7 @@ func (w *works) madeAt(session, text string) {
 	}
 	n, _ := strconv.Atoi(m[2])
 	w.change(session, func(x *work) {
-		if p := (wire.PR{Repo: m[1], Number: n}); !slices.Contains(x.Made, p) {
+		if p := (wire.PR{Repo: m[1], Number: n}); !slices.ContainsFunc(x.Made, p.Same) {
 			x.Made = append(slices.Clone(x.Made), p)
 		}
 	})
@@ -743,7 +743,7 @@ func (a *App) lookAtPRs(ctx context.Context) {
 	for _, id := range slices.Compact(of) {
 		was := w.get(id).PRs
 		now := merge(found[id], was, unsure[id])
-		if slices.Equal(now, was) {
+		if slices.EqualFunc(now, was, wire.PR.Same) {
 			continue
 		}
 		w.change(id, func(x *work) { x.PRs = now })
@@ -828,13 +828,22 @@ func (x work) refs() []github.Ref {
 }
 
 // merge puts what was found in order, each pull request once. What GitHub could
-// not tell now stays as it was.
+// not tell now stays as it was, also whether it can be merged, as long as the
+// rest of what that goes by is the same.
 func merge(found, was []wire.PR, unsure bool) []wire.PR {
 	if unsure {
 		found = append(found, was...)
 	}
 	out := []wire.PR{}
 	for _, p := range found {
+		if p.Merge == github.MergeUnsure {
+			p.Merge = ""
+			if i := slices.IndexFunc(was, func(q wire.PR) bool {
+				return q.Repo == p.Repo && q.Number == p.Number && q.Commit == p.Commit && q.State == p.State && q.Checks == p.Checks
+			}); i >= 0 {
+				p.Merge = was[i].Merge
+			}
+		}
 		if !slices.ContainsFunc(out, func(q wire.PR) bool { return q.Repo == p.Repo && q.Number == p.Number }) {
 			out = append(out, p)
 		}
