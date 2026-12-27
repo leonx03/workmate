@@ -277,3 +277,30 @@ func TestSayingWhereWorkStands(t *testing.T) {
 		t.Errorf("%v %q", ok, text)
 	}
 }
+
+func TestACoordinatorLooksBack(t *testing.T) {
+	a, _ := newApp(t)
+	a.keep(func(c *Config) { c.Server = "server" })
+	var asked wire.Lead
+	code, says := http.StatusOK, `{"text":"#7, the user: plum"}`
+	a.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
+		asked = wire.Lead{}
+		json.NewDecoder(r.Body).Decode(&asked)
+		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(says)), Request: r}, nil
+	})
+	const in = `{"find":"plum","from":7,"skip":12}`
+	if text, ok := a.lead("s", "look_back", json.RawMessage(in)); !ok || text != "#7, the user: plum" || asked.Session != "s" || asked.Do != "back" || asked.Find != "plum" || asked.From != 7 || asked.Skip != 12 {
+		t.Errorf("%v %q %+v", ok, text, asked)
+	}
+	// An older server looks for a session, and the work goes on without.
+	code, says = http.StatusBadRequest, "there is no such session under this one\n"
+	if text, ok := a.lead("s", "look_back", json.RawMessage(in)); ok || text != "The server is older than Workmate on this computer and cannot look back yet. Go on without it." {
+		t.Errorf("%v %q", ok, text)
+	}
+	has := func(role string) bool {
+		return slices.ContainsFunc(leadTools(role), func(x agent.Tool) bool { return x.Name == "look_back" })
+	}
+	if !has(wire.Coordinator) || has(wire.Manager) || !strings.Contains(roleNote(wire.Coordinator), "look_back") || strings.Contains(roleNote(wire.Manager), "look_back") {
+		t.Error("the tool, or the line about it, is not only with a coordinator")
+	}
+}

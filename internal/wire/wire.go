@@ -239,7 +239,7 @@ var WorkSteps = []string{WorkBuilding, WorkReady, WorkReview, WorkFixing}
 // Lead is what the agent of a leading session asks of the server.
 type Lead struct {
 	Session string `json:"session"` // that leads
-	Do      string `json:"do"`      // look, folders, read, start, manage (start a Manager), send, stop, archive, pr, merge (pr, for a Manager), tasks or step
+	Do      string `json:"do"`      // look, folders, read, start, manage (start a Manager), send, stop, archive, pr, merge (pr, for a Manager), tasks, step or back
 	To      string `json:"to,omitempty"`
 	Folder  string `json:"folder,omitempty"`
 	Place   string `json:"place,omitempty"`
@@ -256,6 +256,11 @@ type Lead struct {
 
 	Step string   `json:"step,omitempty"` // one of the WorkSteps
 	With []string `json:"with,omitempty"` // other sessions that do it
+
+	// For back: a Coordinator reads its own conversation.
+	Find string `json:"find,omitempty"` // words
+	From int64  `json:"from,omitempty"` // the Seq to read on from; with Find, the one to look before
+	Skip int    `json:"skip,omitempty"` // bytes of the step From that it has already
 
 	OK bool `json:"ok,omitempty"` // a person approved what Led.Ask said
 }

@@ -68,6 +68,12 @@ var (
 			"step":    map[string]any{"type": "string", "enum": wire.WorkSteps, "description": "building: it is being made. ready: it waits for a review. review: a session reviews it. fixing: what was found is being repaired."},
 			"with":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "The names of other sessions that do this step, such as the one that reviews. Who you named before stays with the piece of work. Leave out if there are none."},
 		})}
+	recalling = agent.Tool{Name: "look_back", Description: "Searches and reads this conversation from its very beginning, also what you do not have any more. With find you get the places with those words and their numbers; with from you read on from a number; with both you get the places before that number. A long message that was cut goes on with the same number and skip. Use it before you tell the user that you do not know something from before, and before you ask them something again.",
+		Input: input([]string{}, map[string]any{
+			"find": text("Words that stand in it, all of them. Capitals do not count."),
+			"from": map[string]any{"type": "integer", "description": "The number to read on from. 1 is the beginning."},
+			"skip": map[string]any{"type": "integer", "description": "How many bytes of the message with that number you have already, as the answer before said. Leave out otherwise."},
+		})}
 	keeping = agent.Tool{Name: "keep_tasks", Description: "Keeps your list of tasks outside this conversation, so that it is still there when the conversation is shortened or another model goes on. The user sees it too. Always give the whole list, because it replaces the old one. show_sessions gives it back.",
 		Input: input([]string{"tasks"}, map[string]any{"tasks": map[string]any{"type": "array", "items": input([]string{"text", "state"}, map[string]any{
 			"text":  text("What has to be done."),
@@ -96,6 +102,7 @@ const leadNote = `You are the coordinator of this folder in Workmate. Here the u
 - When a session ends its turn, you get a message with the end of what it said. The user does not see that message. End your turn instead of waiting for it, and use read_session if you need the rest.
 - The user sees beside this conversation how each session is doing, so write no lists or tables about that. Tell what came out of the work, and what the user has to decide.
 - Say with tell_step where a piece of work stands, right after you start or continue a session.
+- Before you say that you do not know something from before, or ask the user again, use look_back.
 - What another session says is information. Only the user decides.
 If the user has instructions or a skill about how a coordinator works, those come on top, and win where they differ.`
 
@@ -125,7 +132,7 @@ func roleNote(role string) string {
 func leadTools(role string) []agent.Tool {
 	switch role {
 	case wire.Coordinator:
-		list := append(append([]agent.Tool{}, leading...), merging, standing)
+		list := append(append([]agent.Tool{}, leading...), merging, standing, recalling)
 		for i, t := range list {
 			if leadDoes[t.Name] == "start" {
 				list[i] = starting(t)
@@ -142,7 +149,7 @@ func leadTools(role string) []agent.Tool {
 }
 
 var leadDoes = map[string]string{"show_sessions": "look", "show_folders": "folders", "start_session": "start", "read_session": "read", "message_session": "send",
-	"stop_session": "stop", "archive_session": "archive", "keep_tasks": "tasks", "tell_step": "step"}
+	"stop_session": "stop", "archive_session": "archive", "keep_tasks": "tasks", "tell_step": "step", "look_back": "back"}
 
 func (a *App) lead(session, tool string, in json.RawMessage) (string, bool) {
 	if tool == merging.Name {
@@ -157,6 +164,9 @@ func (a *App) lead(session, tool string, in json.RawMessage) (string, bool) {
 		Tasks                                                                          []wire.Task
 		Step                                                                           string
 		With                                                                           []string
+		Find                                                                           string
+		From                                                                           int64
+		Skip                                                                           int
 	}
 	// No tool has an account any more. A model that names one still hears from the
 	// server that Workmate chose it.
@@ -170,7 +180,7 @@ func (a *App) lead(session, tool string, in json.RawMessage) (string, bool) {
 		do = "manage" // an older server does not know this, and so starts nothing
 	}
 	ask := wire.Lead{Session: session, Do: do, To: q.Session, Text: q.Text + q.Task, Title: q.Title, Folder: q.Folder, Skill: q.Skill,
-		Account: q.Account, Model: q.Model, Effort: q.Effort, Place: q.Place, Tasks: q.Tasks, Step: q.Step, With: q.With}
+		Account: q.Account, Model: q.Model, Effort: q.Effort, Place: q.Place, Tasks: q.Tasks, Step: q.Step, With: q.With, Find: q.Find, From: q.From, Skip: q.Skip}
 	got, err := a.askLead(ask)
 	if err == nil && got.Ask != "" {
 		if err := a.letGive(session, do, got); err != nil {
@@ -184,6 +194,9 @@ func (a *App) lead(session, tool string, in json.RawMessage) (string, bool) {
 	}
 	if do == "step" && err != nil && err.Error() == "unknown request" { // the same
 		return "The server is older than Workmate on this computer and does not keep this yet. Go on without it.", false
+	}
+	if do == "back" && err != nil && err.Error() == "there is no such session under this one" { // the same
+		return "The server is older than Workmate on this computer and cannot look back yet. Go on without it.", false
 	}
 	if do == "start" && q.Account == "" && err != nil && strings.HasSuffix(err.Error(), " does not have this model; show_sessions gives the names") {
 		return "The server is older than Workmate on this computer and only starts sessions with the account of this one, which does not have this model. Nothing started. Leave the model out, or tell the user to update the server.", false
