@@ -483,30 +483,44 @@ func (a *App) farRead(ctx context.Context, x *far) (string, error) {
 		return "", err
 	}
 	// Before the answer the session hears nothing about what is there.
-	w, goes := a.visit(x)
-	real, err := a.realOf(w, path)
-	held := err == errUnopened
-	if err != nil && !held {
-		real = filepath.Clean(path)
+	var w work
+	real, held := "", false
+	asks := func() (why string, err error) {
+		goes := false
+		w, goes = a.visit(x)
+		real, err = a.realOf(w, path)
+		held = err == errUnopened
+		if err != nil && !held {
+			real = filepath.Clean(path)
+		}
+		switch {
+		case shuts(a.closed(), real):
+			return "", errClosed
+		case a.farNever(x, real):
+			return "", errFarNever
+		case !goes:
+			return a.whyFar(x), nil
+		}
+		if f := a.ruled(w, real); f != nil {
+			return a.whyInto(w, f), nil
+		} else if unsure(real, false) {
+			return whyUnclear, nil
+		}
+		return "", nil
 	}
-	if shuts(a.closed(), real) {
-		return "", errClosed
-	}
-	if a.farNever(x, real) {
-		return "", errFarNever
-	}
-	why := ""
-	if !goes {
-		why = a.whyFar(x)
-	} else if f := a.ruled(w, real); f != nil {
-		why = a.whyInto(w, f)
-	} else if unsure(real, false) {
-		why = whyUnclear
-	} else {
-		return real, nil
+	if why, err := asks(); err != nil || why == "" {
+		return real, err
 	}
 	f := &a.fars
 	defer f.one(x.Session)()
+	// Meanwhile a person can have said yes to the same, or taken it all back.
+	if !a.Config().Far {
+		return "", errFarOff
+	}
+	why, err := asks()
+	if err != nil || why == "" {
+		return real, err
+	}
 	same := func() bool {
 		now, err := a.opened(w, path)
 		if held && err == nil && sameName(now, real) {
