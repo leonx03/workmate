@@ -592,6 +592,30 @@ const posts = async (p, url, act, no) => {
 const picks = async (p, name) => { await press(/ ▾$/)(p); const d = p.getByRole('dialog'); await d.getByRole('button', {name: new RegExp('^' + name)}).click(); await d.getByRole('button', {name: 'Close'}).click(); await modelNow(p, name) };
 const modelNow = async (p, want) => { const got = await p.locator('.pick .mdl').first().innerText(); if (!got.includes(want)) throw new Error(`it begins with ${got}, not with ${want}`) };
 const newIn = path => addr('new', path), leadOf = path => addr('c', path);
+// A computer goes away while a form is open, and comes back. catches keeps each thing that is really sent to begin a session or share a file.
+const leaves = (p, id) => p.evaluate(id => { const s = structuredClone(state), c = s.computers.find(c => c.id === id); (window.left ||= {})[id] = structuredClone(c); Object.assign(c, {online: false, seen: Date.now() - 100 * 60000, looks: false, linked: c.linked || c.folders, folders: [], rights: null, accounts: []}); on.state(s) }, id);
+const returns = (p, id) => p.evaluate(id => { const s = structuredClone(state); s.computers[s.computers.findIndex(c => c.id === id)] = window.left[id]; on.state(s) }, id);
+const catches = async p => {
+  await p.evaluate(() => { window.outs = []; const real = fetch; window.fetch = async (url, o) => {
+    if (String(url).startsWith('/api/added') && window.slow) await new Promise(r => { window.arrives = r });
+    if (o?.method === 'POST' && /^\/(api\/sessions$|api\/files\?|app\/folder\/change)/.test(url)) { outs.push(typeof o.body === 'string' ? JSON.parse(o.body) : Object.fromEntries(new URLSearchParams(String(url).split('?')[1]))); return new Response('not now', {status: 409}) }
+    return real(url, o);
+  } });
+};
+const outs = p => p.evaluate(() => outs), blurs = p => p.evaluate(() => document.activeElement.blur());
+const inForm = (p, label = 'Folder') => p.getByRole('combobox', {name: label, exact: true}).evaluate(e => e.selectedOptions[0]?.textContent);
+// waitsFor looks that the form stays with its folder, says why, keeps what was typed and added, and sends nothing, also by a press that still comes.
+const waitsFor = async (p, folder, why, {text = 'Look at the cart', files = 1, label} = {}) => {
+  const n = (await outs(p)).length, off = !await begin(p).isEnabled(); await begin(p).evaluate(b => { b.disabled = false; b.click() }); await calm(p); if ((await outs(p)).length !== n) throw new Error('it sends to ' + JSON.stringify((await outs(p)).at(-1)));
+  await says(p, 'main', why); const now = await inForm(p, label); if (now !== folder) throw new Error(`the form is at ${now}, not at ${folder}`); if (!off) throw new Error('Start is on');
+  if (await p.getByRole('textbox', {name: 'Message'}).inputValue() !== text || await p.locator('main .chip').count() !== files) throw new Error('what was typed or added is gone');
+  await p.evaluate(() => { document.getElementById('note').hidden = true; draw() });
+};
+const goesTo = async (p, want) => { const n = (await outs(p)).length; if (!await begin(p).isEnabled()) throw new Error('Start stays off'); await begin(p).click(); await p.waitForFunction(n => outs.length > n, n).catch(async () => { throw new Error('nothing is sent: ' + await p.locator('#note').innerText()) }); sentAs((await outs(p)).at(-1), want); await p.locator('#note', {hasText: 'not now'}).waitFor(); await p.locator('#note').evaluate(e => { e.hidden = true }) };
+const fills = async p => { await catches(p); await p.getByRole('textbox', {name: 'Message'}).fill('Look at the cart'); await choose(p, 1) };
+// loose lets sessions work directly in each folder, so that the form can start in all.
+const loose = (...more) => d => { for (const f of more) f(d); d.state.computers[0].rights = clone(rights).map(f => ({...f, direct: true})); if (more.includes(twice)) d.state.computers[1].rights = clone(d.state.computers[0].rights.slice(0, 2)) };
+const AWAY = 'laptop is not reachable, last seen 10:20. A session can begin when it is back.', UNLINKED = 'The computer with this folder is not reachable, or the folder is not linked any more.', OTHER = 'work / clients / webshop · laptop';
 // Where a new session works: the one box, and nothing if the page waits for a choice.
 const box = p => p.getByRole('button', {name: 'Work in the sandbox'}), begin = p => p.getByRole('button', {name: /^(Start|Send)$/});
 const placeOf = async p => !await begin(p).isEnabled() ? 'none' : await box(p).getAttribute('aria-pressed') === 'true' ? 'sandbox' : 'direct';
@@ -2069,6 +2093,63 @@ const states = {
     await p.getByLabel('Kind of session').selectOption(''); await p.getByRole('combobox', {name: 'Folder', exact: true}).selectOption({label: 'work'}); await begins('Opus 5.6', 'none', '')(p);
   }},
   // Where a new session works.
+  // A new session stays with its computer and folder, also when that computer goes away. Then nothing is sent, until it is back or a person chooses another one.
+  'new-away': {both: true, at: addr('new', shop, 'c2'), data: loose(twice), act: async p => {
+    await fills(p); const text = p.getByRole('textbox', {name: 'Message'}); await text.focus(); await text.evaluate(e => e.setSelectionRange(4, 6)); await leaves(p, 'c2');
+    if (await p.evaluate(() => [document.activeElement.tagName, document.activeElement.selectionStart, document.activeElement.selectionEnd].join()) !== 'TEXTAREA,4,6') throw new Error('the place in the text is lost');
+    await waitsFor(p, OTHER, AWAY); await blurs(p); await drawn(p); await waitsFor(p, OTHER, AWAY);
+    await text.focus(); await returns(p, 'c2'); if (await inForm(p) !== OTHER) throw new Error('back in another folder'); await goesTo(p, {computer: 'c2', folder: shop, text: 'Look at the cart'});
+    await blurs(p); await leaves(p, 'c2'); await waitsFor(p, OTHER, AWAY); await toFolder(p, 'work · desktop'); await goesTo(p, {computer: 'c1', folder: root, text: 'Look at the cart'});
+    await toFolder(p, OTHER); await waitsFor(p, OTHER, AWAY);
+  }},
+  'new-away-opened': {at: addr('new', shop, 'c2'), data: d => { loose(twice)(d); const c = d.state.computers[1]; Object.assign(c, {online: false, seen: NOW - 100 * MIN, looks: false, folders: [], rights: null, accounts: []}) }, act: async p => {
+    await fills(p); await waitsFor(p, OTHER, AWAY);
+    await p.getByRole('textbox', {name: 'Message'}).focus(); await p.evaluate(() => { const s = structuredClone(state), [one, two] = s.computers; Object.assign(two, {online: true, looks: true, folders: one.folders.slice(0, 2), rights: one.rights.slice(0, 2), accounts: one.accounts}); on.state(s) });
+    await goesTo(p, {computer: 'c2', folder: shop});
+  }},
+  'new-away-chosen': {at: newIn(notes), data: loose(twice), act: async p => {
+    await fills(p); await p.getByLabel('Kind of session').selectOption('manager'); await toFolder(p, OTHER); await blurs(p); await leaves(p, 'c2'); await waitsFor(p, OTHER, AWAY); await returns(p, 'c2'); await goesTo(p, {computer: 'c2', folder: shop, role: 'manager'});
+  }},
+  // Also the folder that the form began with by itself.
+  'new-away-first': {at: 'new', data: loose(twice), act: async p => {
+    await fills(p); const was = await inForm(p); if (was !== 'work · desktop') throw new Error('it begins in ' + was); await blurs(p); await leaves(p, 'c1');
+    await waitsFor(p, was, 'desktop is not reachable, last seen 10:20. A session can begin when it is back.'); await returns(p, 'c1'); await goesTo(p, {computer: 'c1', folder: root});
+  }},
+  'new-away-only-one': {at: newIn(shop), data: loose(oneComputer), act: async p => {
+    await fills(p); await blurs(p); await leaves(p, 'c1'); await waitsFor(p, 'work / clients / webshop', 'desktop is not reachable, last seen 10:20. A session can begin when it is back.'); await returns(p, 'c1'); await goesTo(p, {computer: 'c1', folder: shop});
+  }},
+  // It goes away while the files are on their way: then the message does not go.
+  'new-away-while-sending': {at: addr('new', shop, 'c2'), data: loose(twice), act: async p => {
+    await fills(p); await p.evaluate(() => { window.slow = true }); await begin(p).click(); await p.waitForFunction(() => window.arrives); await blurs(p); await leaves(p, 'c2');
+    await p.evaluate(() => { window.slow = false; arrives() }); await p.locator('#note', {hasText: AWAY}).waitFor(); if ((await outs(p)).length) throw new Error('it is sent'); await waitsFor(p, OTHER, AWAY);
+  }},
+  'new-unlinked': {both: true, at: newIn(notes), data: loose(), pick: {model: 'own-model', effort: ''}, act: async p => {
+    await fills(p); await blurs(p); await p.evaluate(path => { const s = structuredClone(state), c = s.computers[0], not = f => f !== path; window.left = {c1: structuredClone(c)}; c.rights = c.rights.filter(f => f.path !== path && !f.root); c.folders = c.folders.filter(not); c.linked = c.folders.filter(f => c.rights.some(r => r.path === f)); on.state(s) }, notes);
+    await waitsFor(p, 'notes', UNLINKED); await returns(p, 'c1'); await goesTo(p, {computer: 'c1', folder: notes});
+  }},
+  'new-computer-gone': {at: addr('new', shop, 'gone'), data: loose(), act: async p => { await fills(p); await waitsFor(p, 'webshop · unlinked computer', UNLINKED); await toFolder(p, 'work / clients / webshop · desktop'); await goesTo(p, {computer: 'c1', folder: shop}) }},
+  'new-folder-not-found': {at: newIn(shop), data: loose(), act: async p => {
+    await fills(p); await p.evaluate(path => { const s = structuredClone(state); s.computers[0].missing = [path]; on.state(s) }, shop); await waitsFor(p, 'work / clients / webshop', 'Not found on desktop. If its disk is not connected, connect it.');
+    await p.evaluate(() => { const s = structuredClone(state); s.computers[0].missing = []; on.state(s) }); await goesTo(p, {computer: 'c1', folder: shop});
+  }},
+  // The page of a new coordinator can choose a computer too.
+  'lead-away-chosen': {both: true, at: leadOf(shop), data: twice, act: async p => {
+    const why = AWAY.replace('session', 'coordinator'); await fills(p); await p.getByLabel('Computer', {exact: true}).selectOption('c2'); await blurs(p); await leaves(p, 'c2'); await waitsFor(p, 'laptop', why, {label: 'Computer'});
+    await returns(p, 'c2'); await goesTo(p, {computer: 'c2', folder: shop, role: 'coordinator'}); await p.getByRole('textbox', {name: 'Message'}).focus(); await leaves(p, 'c2'); await waitsFor(p, 'laptop', why, {label: 'Computer'});
+    await p.getByLabel('Computer', {exact: true}).selectOption('c1'); await goesTo(p, {computer: 'c1', folder: shop});
+    await returns(p, 'c2'); await drawn(p); await p.getByLabel('Computer', {exact: true}).selectOption('c2'); await leaves(p, 'c2'); await waitsFor(p, 'laptop', why, {label: 'Computer'});
+  }},
+  // Shared files and own rules go to the folder that was chosen, also after the page was drawn again.
+  'files-away': {both: true, at: 'settings', data: twice, act: async p => {
+    await catches(p); const where = p.getByLabel('Folder for the file'), share = () => p.getByLabel('File to share').setInputFiles({name: 'list.txt', mimeType: 'text/plain', buffer: Buffer.from('x')}), is = async want => { const now = await inForm(p, 'Folder for the file'); if (now !== want) throw new Error(`the file goes to ${now}, not to ${want}`) };
+    await where.selectOption({label: 'webshop · laptop'}); await drawn(p); await is('webshop · laptop'); await share(); await p.waitForFunction(() => outs.length === 1); sentAs((await outs(p))[0], {computer: 'c2', folder: shop});
+    await blurs(p); await leaves(p, 'c2'); await is('webshop · laptop'); await says(p, 'main', 'laptop is not reachable, last seen 10:20. A file can be shared when it is back.'); await share(); await calm(p); if ((await outs(p)).length !== 1) throw new Error('it is shared anyway');
+    await p.locator('#note').evaluate(e => { e.hidden = true }); await where.evaluate(e => e.scrollIntoView({block: 'center'}));
+  }},
+  'folder-rules-chosen': {at: 'settings', on: 'window', width: 1200, act: async p => {
+    await catches(p); const which = p.locator('.it.add', {hasText: 'Own rules for a folder'}); await p.locator('#list .fo', {hasText: 'school'}).waitFor(); await drawn(p); await which.locator('select').selectOption(root + '\\school'); await drawn(p); await which.getByRole('button', {name: 'Give own rules'}).click();
+    await p.waitForFunction(() => outs.length === 1); sentAs((await outs(p))[0], {folder: root + '\\school', what: 'link', to: 'yes'});
+  }},
   'new-place-usual': {at: newIn(shop), act: spot('direct', ['Only for this session.'], USUAL)},
   'new-place-sandbox': {at: newIn(shop), act: spot('sandbox', [], USUAL, async p => { await ticks(p); await drawn(p) })},
   'new-place-other-folder': {at: newIn(shop), act: spot('direct', [], USUAL, async p => {
