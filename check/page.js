@@ -63,6 +63,32 @@ const rowsStay = () => {
   } finally { state = was.state; disk.clear(); for (const [k, v] of was.disk) disk.set(k, v); delete roots.a; delete roots.b; keep('roots', roots) }
   return bad;
 };
+// climbs goes down through five folders in each other as a person does, two up in one
+// press, and then back and forward through all of it. Each opens at the place where it
+// was left. In the window the conversation stays, with what was typed.
+const LAYERS = ['z-one', 'z-two', 'z-three', 'z-four', 'z-five'];
+const climbs = async (page, top, wide) => {
+  const open = name => page.evaluate(name => { const f = folders().flatMap(x => [...x.all.values()]).find(f => f.name === name); choose(inFolder(f.c.id, f.path)) }, name), name = () => page.locator('#sub h2').textContent();
+  const place = () => page.evaluate(() => Math.round(document.getElementById('in').scrollTop)), left = {}, hash = () => page.evaluate(() => location.hash);
+  const is = async (want, how, at = left[want] || 0) => {
+    await page.waitForFunction(([want, at]) => document.querySelector('#sub h2')?.textContent === want && Math.abs(document.getElementById('in').scrollTop - at) < 3, [want, at], {timeout: 5000}).catch(async () => { throw new Error(`${how}: it is ${await name()} at ${await place()}, not ${want} at ${at}`) });
+  };
+  if (wide) await page.getByRole('textbox', {name: 'Message'}).fill('half a sentence');
+  await open(top); await is(top, 'the first folder'); const was = await hash(), way = [top, ...LAYERS];
+  for (const [i, next] of LAYERS.entries()) {
+    const row = page.locator('#in .fo').filter({has: page.getByText(next, {exact: true})}); await row.scrollIntoViewIfNeeded(); left[way[i]] = await place(); await row.click(); await is(next, 'down', 0);
+  }
+  if (!left[top] || !left['z-two']) throw new Error('nothing had to scroll, so no place is looked at');
+  await page.locator('#sub .path button').nth(-2).click(); await is('z-three', 'two up in one press');
+  for (const x of ['z-five', 'z-four', 'z-three', 'z-two', 'z-one', top]) { await page.goBack(); await is(x, 'back') }
+  for (const x of [...LAYERS, 'z-three']) { await page.goForward(); await is(x, 'forward') }
+  const stays = async when => { if (wide && (await hash() !== was || await page.getByRole('textbox', {name: 'Message'}).inputValue() !== 'half a sentence')) throw new Error(when + ': the conversation or what was typed is gone') };
+  await stays('after all of it'); await page.reload(); await is('z-three', 'loaded again', await page.locator('#sub h2').waitFor().then(place)); await page.goBack(); await is('z-five', 'back after loading again', 0); await page.goBack(); await is('z-four', 'and once more', 0); await stays('loaded again');
+  if (wide) return page.getByRole('textbox', {name: 'Message'}).fill('');
+  // On a phone the arrow goes up one by one, and at the top to the list.
+  for (let i = 0; await page.locator('#sub').isVisible(); i++) { if (i > 9) throw new Error('the arrow never comes at the list'); const from = await page.locator('#sub .up').getAttribute('aria-label') + await name(); await page.locator('#sub .up').click(); await page.waitForFunction(from => !document.getElementById('sub').checkVisibility() || document.querySelector('#sub .up').getAttribute('aria-label') + document.querySelector('#sub h2').textContent !== from, from) }
+  if (!await page.locator('#side').isVisible()) throw new Error('the arrow at the top does not go to the list');
+};
 const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' + what) };
 
 (async () => {
@@ -630,5 +656,19 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.getByText('wc -l').waitFor();
   must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'the phone shows a kept skill with its script');
   await shot(p, 'note-files');
+
+  // Five folders in each other. This folder is a repository, so only repositories show in it.
+  let deep = linked;
+  for (const name of LAYERS) {
+    for (let i = 10; i < 40; i++) fs.mkdirSync(`${deep}/a-${i}/.git`, {recursive: true});
+    deep += '/' + name; fs.mkdirSync(deep + '/.git', {recursive: true});
+  }
+  await p.goto(phoneURL); await folderOf(p, place).first().waitFor();
+  await climbs(p, place, false);
+  must(true, 'on a phone back and forward follow the folders, each at its place, and the arrow goes up to the list');
+  await w.setViewportSize({width: 1200, height: 760}); await w.goto(windowURL + '/#s/' + id); await w.locator('#log .u').last().waitFor();
+  await climbs(w, place, true);
+  must(true, 'in the window too, and the conversation stays with what was typed');
+  await shot(w, 'window-layers');
   await browser.close();
 })().catch(e => { console.error('✗ ' + e.message); process.exit(1) });

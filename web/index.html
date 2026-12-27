@@ -578,9 +578,23 @@ const subIn = v => { try { return decodeURIComponent(v.slice(2).split('/')[1] ||
 function choose(to, click = true) {
   if (to.startsWith('l/')) { const {id, path} = whereIn(to); look(id, path, true) }
   if (PHONE.matches) return go(to);
-  at = to; byHand = true; keep('at', at); if (click) given = '';
+  // The address stays that of the conversation, so the folder goes in the step.
+  if (click && to !== at) history.pushState({...history.state, at: to, hand: true}, '');
+  putMark(); at = to; byHand = true; keep('at', at); if (click) given = '';
   if (click && !bars.b) { bars.b = true; keep('bars', bars) }
-  pulled = true; drawList(); drawHead();
+  pulled = true; drawList(); drawHead(); if (click) returns = false;
+}
+// climb opens a folder above this one: that is a way back, so it opens where it was left.
+const climb = to => { returns = true; choose(to) };
+// Each step in the history knows which folder stood beside the page, and whether a
+// person chose that. So back and forward follow the folders too, also after a reload.
+function stamp() { const s = history.state; if (loaded && at && (s?.at !== at || !!s.hand !== byHand)) history.replaceState({...s, at, hand: byHand}, '') }
+function unstamp() { const s = history.state; if (!SUBS.test(s?.at || '')) return; if (s.at !== at && s.hand) pulled = true; at = s.at; byHand = !!s.hand; keep('at', at) }
+// putMark keeps where a person was in the folder that is open, and on a phone in the first sidebar.
+const inAt = new Map; let listAt = 0;
+function putMark() {
+  const inn = $('in'); if (inn.dataset.at && inn.checkVisibility()) inAt.set(inn.dataset.at, inn.scrollTop);
+  if (PHONE.matches && $('list').checkVisibility()) listAt = $('list').scrollTop;
 }
 try { localStorage.removeItem('recent') } catch {} // an older page kept there which sessions were opened
 // arrive is for another page: the second sidebar goes along with it.
@@ -702,7 +716,7 @@ function drawList() {
   drawSub(what, open);
   drawThreads(lead);
   if ($('pasts')) $('pasts').textContent = pastSays();
-  refocus(had);
+  refocus(had); stamp();
 }
 const openPlace = ({c, path}) => { const lead = coordinatorOf(c.id, path); lead ? go('s/' + lead.id) : choose(inFolder(c.id, path)) };
 function folderRows(all, joining, open) {
@@ -780,18 +794,18 @@ function drawSub({title, key, path, above = [], says, lone, gear, list, top, ses
   swap(spine, wide ? [] : [el('span', {'aria-hidden': 'true', 'data-k': 'x'}, '»'), n ? el('span', {class: 'st asking', 'data-k': 'n'}, String(n)) : '', el('b', {'data-k': 't'}, title), busy ? el('span', {class: 'st running', 'data-k': 'b', title: 'In progress'}) : '']);
   // Where this is, on one line. Each part opens. Without room the long names in the
   // middle get shorter first, then the nearest folder, and the first name last.
-  const up = above.at(-1), way = above.flatMap((x, i) => [el('button', {class: x === up ? 'near' : x.name.length <= [8, 8, 8, 7, 4, 4, 3][above.length] ? 'short' : '', 'data-k': 'way/' + x.to, title: x.path, onclick: () => choose(x.to)}, x.name), el('i', {'aria-hidden': 'true'}, '/')]);
+  const up = above.at(-1), way = above.flatMap((x, i) => [el('button', {class: x === up ? 'near' : x.name.length <= [8, 8, 8, 7, 4, 4, 3][above.length] ? 'short' : '', 'data-k': 'way/' + x.to, title: x.path, onclick: () => climb(x.to)}, x.name), el('i', {'aria-hidden': 'true'}, '/')]);
   swap(box.querySelector('.head'), [
     el('div', {class: 'where', 'data-k': 'where/' + key}, el('div', {class: 'path' + (above.length > 4 ? ' deep' : '') + (above.length > 8 ? ' most' : ''), role: 'group', 'aria-label': 'Where this is'}, ...way.length ? way : [el('span', {}, says)]),
       el('button', {class: 'i fold', 'data-k': 'fold', 'aria-controls': 'sub', 'aria-expanded': 'true', 'aria-label': 'Fold the sessions', title: 'Fold the sessions', onclick: () => turn('b')}, '«')),
-    el('div', {class: 'here', 'data-k': 'here/' + key}, up ? el('button', {class: 'i up', 'data-k': 'up', 'aria-label': 'Up to ' + up.name, title: 'Up to ' + up.name, onclick: () => choose(up.to)}, '↑') : el('button', {class: 'i up back', 'data-k': 'up', 'aria-label': 'Back to the list', onclick: () => go('')}, '←'),
+    el('div', {class: 'here', 'data-k': 'here/' + key}, up ? el('button', {class: 'i up', 'data-k': 'up', 'aria-label': 'Up to ' + up.name, title: 'Up to ' + up.name, onclick: () => climb(up.to)}, '↑') : el('button', {class: 'i up back', 'data-k': 'up', 'aria-label': 'Back to the list', onclick: () => go('')}, '←'),
       el('h2', {title: path || title}, title),
       lone ? el('button', {class: 'i', 'data-k': 'lead', 'aria-label': 'Coordinator of ' + title, title: 'Start a coordinator', onclick: lone}, el('span', {class: 'chat'})) : '',
       gear ? el('button', {class: 'i', 'data-k': 'gear', 'aria-label': path ? 'Settings of ' + title : 'Settings of this Workmate', title: path ? 'Rules and settings' : 'Settings', onclick: () => go(gear)}, '⚙\uFE0E') : '')]);
-  // Another folder begins at its top; the same one stays where it was.
+  // Another folder begins at its top, and on the way back where it was left; the same one stays as it is.
   const inn = $('in'), other = inn.dataset.at !== at; inn.dataset.at = at;
   [top, sessions, folders].forEach((kids, i) => swap(inn.children[i], kids));
-  if (other) inn.scrollTop = 0;
+  if (other) inn.scrollTop = returns && inAt.get(at) || 0;
 }
 // The arrows walk through a column and to the one beside it; Alt with 1, 2 or 3 folds one.
 for (const box of [$('side'), $('sub'), $('threads')]) box.addEventListener('keydown', e => {
@@ -3549,9 +3563,10 @@ function upTo() {
   const up = history.state?.up || '', lead = /^[st]\//.test(view) && state.sessions.find(s => s.id === idIn(view) && s.role);
   return !PHONE.matches || SUBS.test(view) || lead && lead === coordinatorOf(lead.computer, lead.folder) && up === inFolder(lead.computer, lead.folder) ? '' : up;
 }
+let begun = false; // whether the first page was drawn
 addEventListener('popstate', () => { returns = true; draw() });
 function draw() {
-  const [asked, over] = location.hash.slice(1).split('?'), v = settle(asked), changed = v !== view, was = ses;
+  const [asked, over] = location.hash.slice(1).split('?'), v = settle(asked), changed = v !== view, was = ses, page = view;
   if (v !== asked) history.replaceState(history.state, '', '#' + v + (over ? '?' + over : '')); // an older address, without the computer
   // On a wide screen the second sidebar stands beside the page.
   // A session that was open on a phone gives way, as the address does.
@@ -3560,12 +3575,17 @@ function draw() {
   if (v.startsWith('t/')) { const id = v.slice(2), here = state.sessions.some(s => s.id === id && ROLES[s.role]); if (here ? !PHONE.matches : loaded || state.sessions.length) return go(here ? 's/' + id : '', true) }
   if (changed && was) leaving(was.key);
   if (changed && PHONE.matches && !$('updin').hidden) { $('updin').hidden = true; drawUpdate() }
+  if (changed || returns) putMark();
   if (changed && $('threads').dataset.of) crewAt.set($('threads').dataset.of, $('crew').scrollTop);
   view = v; if (changed) { known.clear(); fresh = {} } drawPage(over);
   if (changed) arrive();
+  if ((returns || !begun) && !SUBS.test(v)) unstamp();
+  begun = true;
   document.body.classList.toggle('desk', over === 'desk' && v.startsWith('s/') && DESK.includes(deskOf(v.slice(2))?.state));
   document.body.classList.toggle('open', !!v && !SUBS.test(v)); document.body.classList.toggle('sub', SUBS.test(v)); document.body.classList.toggle('crew', v.startsWith('t/'));
   drawList();
+  // On a phone a column is a page, which was out of sight meanwhile. From a folder down begins at the top.
+  if (changed && PHONE.matches) { if (!v) $('list').scrollTop = listAt; else if (SUBS.test(v)) $('in').scrollTop = (returns || page && !SUBS.test(page)) && inAt.get(at) || 0 }
   // Only what the open session started leads the focus back to its row.
   const back = returns, up = back && was && (was.of ? was.id : state.sessions.find(s => s.id === was.id)?.parent), from = up && up === v.slice(2) ? was.of ? 'sub/' + was.of : was.id : ''; returns = false;
   if (changed && was) { if (!was.of) refreshKept(was.id); ses = null }

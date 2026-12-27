@@ -648,7 +648,9 @@ A session says at its top where it works: the real folder on the computer, in th
 
 **What you fold stays folded** until you open it again, in a wide and in a narrow window, and beside a preview. Only what you chose is kept, and not what folded for lack of room, so that opens again when there is room. A click on a folder or a computer in the first sidebar or its strip always opens the second sidebar, also if you folded it, and it stays open until you fold it again. Only a folder with a coordinator opens that conversation and leaves the second sidebar as it was.
 
-**On a phone** they are pages after each other: the folders, what is in one, and the session, and the back button goes the same way. The threads are a page too. When a phone turns and gets wide, back closes the session and shows its folder beside an empty page. If it showed threads, it opens their coordinator, with the threads beside it.
+**Back and forward** of the browser follow the folders that you opened, also beside one conversation, which then stays as it is with what you typed. Each step in the history keeps its folder, so this also works after loading the page again. A folder that you come back to, also with the arrow up or a part of the way to it, stands at the place where you left it, until the page loads again. A folder that you go down to begins at its top.
+
+**On a phone** they are pages after each other: the folders, what is in one, and the session, and the back button goes the same way. The arrow up goes to the folder above, and at the top of the way to the list, which is still at its place. The threads are a page too. When a phone turns and gets wide, back closes the session and shows its folder beside an empty page. If it showed threads, it opens their coordinator, with the threads beside it.
 
 News does not take away the focus, the place in a column or what is unfolded, and folding moves the focus to the button that unfolds. Rows that look the same still each open their own folder or session. The arrow keys walk through a column and to the one beside it. With 300 sessions in 40 folders on three computers, drawing them takes less than 50 ms.
 

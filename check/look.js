@@ -237,7 +237,7 @@ const inIt_ = text => p => p.locator('#in').getByText(text).first().waitFor();
 const balloon = async p => { await around('clients')(p); await p.getByRole('button', {name: 'Coordinator of clients', exact: true}).click(); };
 const lead = p => p.locator('#list .fo.lead', {hasText: 'clients'}).click();
 // The folder that was open last, on this device; this page then opens with it.
-const last = path => async p => { await p.evaluate(path => { keep('at', inFolder('c1', path)); keep('recent', [{id: 's1', at: 1}]) }, path); await p.reload(); await p.locator('#list .fo').first().waitFor(); await calm(p) };
+const last = path => async p => { await p.evaluate(path => { keep('at', inFolder('c1', path)); keep('recent', [{id: 's1', at: 1}]); history.replaceState(null, '') }, path); await p.reload(); await p.locator('#list .fo').first().waitFor(); await calm(p) };
 const opens = async (p, name, not) => {
   const now = await p.evaluate(() => [whereIn(at).path, localStorage.getItem('recent')]); if (now[0] !== name) throw new Error(`it opens ${now[0]}, not ${name}`); if (now[1]) throw new Error('what an older page kept is still there');
   if (/recent/i.test(await p.locator('body').innerText())) throw new Error('the page says Recent');
@@ -923,7 +923,7 @@ const states = {
   'page-not-found': {both: true, width: 1200, data: d => { Object.assign(d.state.computers[0], {linked: [root, shop, notes], missing: [shop]}) }, act: async p => { await show(shop)(p); await inIt_('Not found on desktop')(p); await nothingNew(p); if (await p.locator('#sub .head .chat').count()) throw new Error('a coordinator can begin where nothing is'); await p.getByRole('button', {name: 'Up to clients'}).click(); await inIt_('not found')(p); await show(shop)(p); await calm(p) }},
   // An address from before a folder went by its computer, and what a browser kept then.
   'folder-old-address': {at: 'l/' + encodeURIComponent(shop), width: 1200, data: twice, act: async p => { await inIt_('Write a file')(p); await opens(p, shop); const id = await p.evaluate(() => whereIn(at).id); if (id !== 'c1') throw new Error('it opens the folder on ' + id) }},
-  'folder-old-last': {width: 1200, act: async p => { await p.evaluate(path => keep('at', 'l/' + encodeURIComponent(path)), notes); await p.reload(); await p.locator('#list .fo').first().waitFor(); await calm(p); await opens(p, notes); if (await p.evaluate(() => JSON.parse(localStorage.getItem('at'))) !== addr('l', notes)) throw new Error('the old one stays on the device') }},
+  'folder-old-last': {width: 1200, act: async p => { await p.evaluate(path => { keep('at', 'l/' + encodeURIComponent(path)); history.replaceState(null, '') }, notes); await p.reload(); await p.locator('#list .fo').first().waitFor(); await calm(p); await opens(p, notes); if (await p.evaluate(() => JSON.parse(localStorage.getItem('at'))) !== addr('l', notes)) throw new Error('the old one stays on the device') }},
   'folder-computer-gone': {at: addr('l', shop, 'gone'), width: 1200, act: inIt_('This is not in the list any more.')},
   // A second computer comes and goes: its name and that of the first come and go at once, and what is open stays.
   'folder-computer-comes': {at: 's/s2', width: 1200, data: d => { twice(d); d.state.computers.pop(); d.state.sessions = d.state.sessions.filter(s => s.computer === 'c1') }, act: async p => {
@@ -1009,6 +1009,22 @@ const states = {
   // A folder with a coordinator opens that from the list, so back goes to the list.
   'bars-phone-back-lead': {on: 'phone', data: crew('s1'), talk: crewTalk, act: async p => {
     await lead(p); await p.locator('#log .u').first().waitFor(); await p.getByRole('button', {name: 'Back to the list'}).click(); if (!await p.locator('#side').isVisible()) throw new Error('back does not go to the list');
+  }},
+  // The list and a folder are pages on a phone: back from what is in them they are where they were left.
+  'bars-phone-places': {on: 'phone', data: d => { d.inIt = {...inIt, [root]: [...Array(40)].map((_, i) => 'project-' + (i + 1))}; d.state.sessions.push(...[...Array(30)].map((_, i) => session('m' + i, `Task ${i} of many`, 'idle', 400 + i, {folder: root + '\\project-30'}))) }, act: async p => {
+    const at = q => p.evaluate(q => document.querySelector(q).scrollTop, q), near = async (q, want, what) => { const now = await at(q); if (!want || Math.abs(now - want) > 2) throw new Error(`${what} is at ${now}, not ${want}`) };
+    await row(p, 'project-30').scrollIntoViewIfNeeded(); const list = await at('#list'); await row(p, 'project-30').click(); const task = p.locator('#in .row', {hasText: 'Task 25 of'}); await task.scrollIntoViewIfNeeded(); const inn = await at('#in');
+    await task.click(); await p.locator('#log .u').first().waitFor(); await p.getByRole('button', {name: 'Back to the list'}).click(); await task.waitFor(); await near('#in', inn, 'the folder, by the button');
+    await p.goBack(); await p.locator('#log .u').first().waitFor(); await p.goBack(); await task.waitFor(); await near('#in', inn, 'the folder, by going back'); await p.goBack(); await row(p, 'project-30').waitFor(); await near('#list', list, 'the list');
+    await row(p, 'project-30').click(); await task.waitFor(); if (await at('#in')) throw new Error('from the list a folder does not begin at its top');
+  }},
+  // Back between two folders beside one conversation. The address says nothing of it.
+  'bars-back': {on: 'window', at: 's/s2', width: 1200, act: async p => {
+    const title = t => p.locator('#sub h2', {hasText: t}).waitFor(), talk = p.locator('main .head h2', {hasText: 'Write a file'}); await title('webshop'); await p.getByLabel('Message').fill('half a sentence');
+    await around('private')(p); await title('private'); await down(p, 'notes').click(); await title('notes'); await p.goBack(); await title('private'); await p.goBack(); await title('webshop'); await p.goForward(); await p.goForward(); await title('notes');
+    await goes(p, 's/s2', 'back and forward'); if (!await talk.count() || await p.getByLabel('Message').inputValue() !== 'half a sentence') throw new Error('the conversation or what was typed is gone');
+    await p.locator('#in .row', {hasText: 'Clean up the notes'}).click(); await p.locator('main .head h2', {hasText: 'Clean up the notes'}).waitFor(); await p.goBack(); await talk.waitFor(); await title('notes'); await p.goBack(); await title('private');
+    await p.reload(); await title('private'); await talk.waitFor(); await p.goBack(); await title('webshop');
   }},
   'bars-keys': {on: 'window', at: 's/s2', width: 1200, act: async p => {
     const now = () => p.evaluate(() => document.activeElement.closest('nav')?.id + ' ' + document.activeElement.innerText.split('\n')[0]);
