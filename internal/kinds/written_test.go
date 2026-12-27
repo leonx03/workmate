@@ -288,6 +288,23 @@ var at1 = map[bool]string{true: "C:/not-there/work", false: "/not-there/work"}[r
 
 // Whatever stands before, behind or in a command that only writes, it is not
 // taken for one any more, or it is still nothing but writing.
+func TestAFileThatMayNotBeLookedAtIsNotSure(t *testing.T) {
+	dir := t.TempDir()
+	for _, power := range []bool{false, true} {
+		for _, may := range []bool{true, false} {
+			asked := []string{}
+			w := Where{Dir: dir, Power: power, Look: func(p string) bool { asked = append(asked, p); return may }}
+			command := "echo 'gh pr merge 3' > a.go"
+			if power {
+				command = "@'\ngh pr merge 3\n'@ | Set-Content a.go"
+			}
+			if _, _, ok := Written(command, w); ok != may || !slices.Equal(asked, []string{filepath.Join(dir, "a.go")}) {
+				t.Errorf("PowerShell %v, may look %v: sure %v, asked about %q", power, may, ok, asked)
+			}
+		}
+	}
+}
+
 func TestNothingElseIsWritten(t *testing.T) {
 	for _, power := range []bool{false, true} {
 		sure := surelyUnix
