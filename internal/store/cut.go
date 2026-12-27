@@ -488,7 +488,7 @@ func (s *Store) EndAtLimit(id string, end wire.Event, x wire.AtLimit) ([]wire.Ev
 	} else if b != nil && b.idle && !b.did {
 		x.Why = wire.LimitAgain
 	}
-	if w := ses.wait; w != nil && w.Why != "" && w.Why != wire.LimitUnknown {
+	if w := ses.wait; w != nil && !w.MayGo() {
 		x.Why = w.Why
 	}
 	if x.Why != "" {
@@ -522,7 +522,7 @@ func (s *Store) GoOnLimited(id string, wait int64, by, account string, auto bool
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	x := ses.sum.Limit
-	if x == nil || x.Seq != wait || ses.cut == nil || by == wire.Self && x.Why != "" && x.Why != wire.LimitUnknown {
+	if x == nil || x.Seq != wait || ses.cut == nil || by == wire.Self && !x.MayGo() {
 		return nil, ErrNotCut
 	}
 	b := *ses.cut

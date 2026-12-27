@@ -198,7 +198,7 @@ func (s *Server) pullOf(me wire.Session, l *link, q wire.Lead) (x wire.Session, 
 // that merges counts too, because it does not ask this itself.
 func (s *Server) stillAt(me wire.Session, l *link, q wire.Lead, self bool) error {
 	list := slices.DeleteFunc(s.store.List(), func(x wire.Session) bool {
-		return x.ID == me.ID && !self || !busy(x) && !mayGo(x.Limit) || !hasPR(x, q) || s.away(x.Computer) || x.State == wire.Asking && s.onlyWaits(x.ID, q)
+		return x.ID == me.ID && !self || !busy(x) && !x.Limit.MayGo() || !hasPR(x, q) || s.away(x.Computer) || x.State == wire.Asking && s.onlyWaits(x.ID, q)
 	})
 	if len(list) == 0 {
 		return nil

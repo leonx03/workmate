@@ -23,6 +23,10 @@ const (
 	// clocks and rounding differ.
 	limitGrace = 2 * time.Minute
 	limitLook  = time.Minute
+
+	// firstLook is how long an app that just started can take to look at its accounts.
+	// Until then it tells of them as if they were signed out.
+	firstLook = 10 * time.Minute
 )
 
 // limits is about what waits for room.
@@ -83,12 +87,9 @@ func (s *Server) minute() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	// Looked up with the lock, so that what begins to wait now begins a new look.
-	w.on = w.held || slices.ContainsFunc(s.store.List(), func(x wire.Session) bool { return mayGo(x.Limit) })
+	w.on = w.held || slices.ContainsFunc(s.store.List(), func(x wire.Session) bool { return x.Limit.MayGo() })
 	return w.on
 }
-
-// mayGo reports whether a turn can go on without a person, now or once the time is known.
-func mayGo(x *wire.AtLimit) bool { return x != nil && (x.Why == "" || x.Why == wire.LimitUnknown) }
 
 // isLimit reports whether a turn ended on a usage limit, with what its error says of
 // that. Too many requests at once pass by themselves in a moment.
@@ -150,6 +151,7 @@ func (s *Server) kindOf(l *link, account string) string {
 // goes is what is the best for a turn that ended on a limit.
 type goes struct {
 	may   bool          // an account may do this work without asking
+	fresh bool          // nothing is known yet of an account that perhaps may
 	to    *wire.Account // that has room now
 	at    time.Time     // else: when the first one has it again
 	known bool          // somebody knows that
@@ -158,7 +160,7 @@ type goes struct {
 // in brings what is known of a wait up to date.
 func (g goes) in(x wire.AtLimit, now time.Time) wire.AtLimit {
 	switch {
-	case !mayGo(&x) || !g.may: // it is looked up again when its time has come
+	case !x.MayGo() || !g.may: // it is looked up again when its time has come
 	case g.to != nil:
 		x.Goes, x.Why = now.UnixMilli(), ""
 	case g.known:
@@ -183,7 +185,13 @@ func (s *Server) goesOn(l *link, x wire.Session, kind string) (g goes) {
 	for _, a := range l.hello.Accounts {
 		own := a.ID == x.Account
 		level := s.levelOf(l, &a, x)
-		if a.Kind != kind || !own && !x.Auto || level == wire.No || level != wire.Yes && !own {
+		if a.Kind != kind || !own && !x.Auto {
+			continue
+		}
+		if level == wire.No && a.Checked == 0 && now.Sub(l.since) < firstLook {
+			g.fresh = true
+		}
+		if level == wire.No || level != wire.Yes && !own {
 			continue // its own one got its yes in this session
 		}
 		g.may = true
@@ -299,7 +307,7 @@ func (s *Server) hasRoomFor(l *link, account, model string) bool {
 // Who waits the longest goes first.
 func (s *Server) lookLimits(computer string) {
 	list := slices.DeleteFunc(s.store.List(), func(x wire.Session) bool {
-		return !mayGo(x.Limit) || computer != "" && x.Computer != computer
+		return !x.Limit.MayGo() || computer != "" && x.Computer != computer
 	})
 	slices.SortStableFunc(list, func(a, b wire.Session) int { return int(a.Limit.At - b.Limit.At) })
 	lead := map[string]bool{}
@@ -339,7 +347,7 @@ func (s *Server) chooseAfterLimit(id string) (evs []wire.Event, err error) {
 	s.choosing.Lock()
 	defer s.choosing.Unlock()
 	x, err := s.store.Session(id)
-	if err != nil || !mayGo(x.Limit) {
+	if err != nil || !x.Limit.MayGo() {
 		return nil, err
 	}
 	l, now, was := s.linkOf(x.Computer), s.now(), *x.Limit
@@ -354,7 +362,7 @@ func (s *Server) chooseAfterLimit(id string) (evs []wire.Event, err error) {
 		return s.store.GoOnLimited(id, was.Seq, wire.Self, g.to.ID, x.Auto)
 	}
 	is := g.in(was, now)
-	if !g.may && was.Goes > 0 && was.Goes <= now.UnixMilli() {
+	if !g.may && !g.fresh && was.Goes > 0 && was.Goes <= now.UnixMilli() {
 		is.Why, is.Goes = wire.LimitBarred, 0
 	}
 	// When its own limit starts again, if a look tells that only now.
@@ -411,7 +419,7 @@ func (s *Server) knownLimits() {
 			s.mu.Unlock()
 		}
 	}
-	if slices.ContainsFunc(s.store.List(), func(x wire.Session) bool { return mayGo(x.Limit) }) {
+	if slices.ContainsFunc(s.store.List(), func(x wire.Session) bool { return x.Limit.MayGo() }) {
 		s.watchLimits(false)
 	}
 }
@@ -483,7 +491,7 @@ func (s *Server) limitSays(x *wire.AtLimit) string {
 	case wire.LimitAgain:
 		return says + " again before it did anything; the user has to look"
 	}
-	return says + ", and that may not do this work any more; the user has to look"
+	return says + ", and no account may do this work there now; the user has to look"
 }
 
 // waitsForLimit refuses a message of a session that leads.
@@ -496,6 +504,8 @@ func (s *Server) waitOf(me, x wire.Session) wire.Event {
 	text := "A session that you gave work has not ended it, but waits:\n" + s.row(me, x) + "\n\n"
 	if x.Limit.ByItself() {
 		text += "You get a message when it has really ended. "
+	} else if x.Limit.MayGo() {
+		text += "It goes on once that is over, or once the user lets it. After that you get a message when it has really ended. "
 	} else {
 		text += "It does not go on before the user lets it. After that you get a message when it has really ended. "
 	}

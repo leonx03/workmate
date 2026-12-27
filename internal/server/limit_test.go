@@ -333,6 +333,30 @@ func TestALimitGivesNoRights(t *testing.T) {
 		}
 		p.to(name)
 	}
+	// What passes is not the end: once it is over, the turn goes on by itself, and once.
+	for name, x := range map[string]struct{ do, undo func(p *tide) }{
+		"the folder": {func(p *tide) { p.folders(p.l.hello.Rights[2:]) }, func(p *tide) { p.folders(p.rights()) }},
+		"the rights": {func(p *tide) { p.folders(p.rights("c")) }, func(p *tide) { p.folders(p.rights()) }},
+		"the sign-in": {func(p *tide) { p.account("c", func(a *wire.Account) { a.SignedIn = false }) },
+			func(p *tide) { p.account("c", func(a *wire.Account) { a.SignedIn = true }); p.news() }},
+	} {
+		p := newTide(t)
+		id := p.works("c", false)
+		p.limit(id)
+		x.do(p)
+		p.later(3 * time.Hour)
+		p.waits(name, id, 0, wire.LimitBarred)
+		p.restart()
+		p.links()
+		p.waits(name+", after a restart", id, 0, wire.LimitBarred)
+		p.to(name)
+		x.undo(p)
+		p.to(name+" is back", "c")
+		x.undo(p)
+		p.news()
+		p.s.minute()
+		p.to(name + " is back, once")
+	}
 	// Another one that may work there only now takes over, and one that may not any more does not.
 	p := newTide(t)
 	p.may("d", wire.Asks)
@@ -342,6 +366,86 @@ func TestALimitGivesNoRights(t *testing.T) {
 	p.may("d", wire.Yes)
 	p.later(time.Minute)
 	p.to("the other may now", "d")
+}
+
+// rights are those of the folder of these tests, without the accounts that may do nothing.
+func (p *tide) rights(without ...string) []wire.Folder {
+	who := map[string]wire.Rule{}
+	for _, id := range []string{"c", "d", "e", "o"} {
+		if who[id] = (wire.Rule{Use: wire.Yes, Push: wire.Yes}); slices.Contains(without, id) {
+			who[id] = wire.Rule{Use: wire.No}
+		}
+	}
+	return []wire.Folder{{Path: "/w", Direct: true, Who: who}}
+}
+
+// folders is the app that tells which folders are linked, with their rights.
+func (p *tide) folders(list []wire.Folder) {
+	p.t.Helper()
+	p.must("pc", "POST", "/api/app/folders", list)
+}
+
+// startsAnew is an app that just started and links: it did not look at its accounts yet.
+func (p *tide) startsAnew() (looked []wire.Account) {
+	looked = slices.Clone(p.l.hello.Accounts)
+	for i := range p.l.hello.Accounts {
+		a := &p.l.hello.Accounts[i]
+		*a = wire.Account{ID: a.ID, Name: a.Name, Kind: a.Kind, Models: []wire.Model{}}
+	}
+	p.l.since = p.at
+	p.links()
+	return looked
+}
+
+// A computer that was off for the night: its app links before it looked at the accounts.
+func TestALimitBeforeTheFirstLook(t *testing.T) {
+	for _, auto := range []bool{false, true} {
+		night := func() (p *tide, id string, looked []wire.Account) {
+			p = newTide(t)
+			p.may("d", wire.Asks)
+			id = p.works("c", auto)
+			p.limit(id)
+			p.off()
+			p.later(9 * time.Hour)
+			looked = p.startsAnew()
+			p.later(time.Minute)
+			p.to("nothing is known yet")
+			if x := p.session(id); x.Limit == nil || x.Limit.Why != "" || p.row(id).Need != nil {
+				t.Fatalf("%+v", x.Limit)
+			}
+			return p, id, looked
+		}
+		look := func(p *tide, list []wire.Account, in bool) {
+			for i := range list {
+				list[i].Checked, list[i].Limits, list[i].SignedIn = p.at.UnixMilli(), nil, in
+			}
+			p.must("pc", "POST", "/api/app/accounts", list)
+		}
+		p, id, looked := night()
+		look(p, looked, true)
+		p.to("after the look", "c")
+		p.news()
+		p.s.minute()
+		p.to("once")
+
+		// It is really signed out, so a person has to act.
+		p, id, looked = night()
+		look(p, slices.Clone(looked), false)
+		p.waits("signed out", id, 0, wire.LimitBarred)
+		p.later(time.Hour)
+		p.to("signed out")
+		look(p, looked, true)
+		p.news()
+		p.to("signed in again", "c")
+
+		// If no look comes at all, a person sees that.
+		p, id, looked = night()
+		p.later(firstLook)
+		p.waits("no look", id, 0, wire.LimitBarred)
+		p.to("no look")
+		look(p, looked, true)
+		p.to("a late look", "c")
+	}
 }
 
 func TestALimitOverARestart(t *testing.T) {

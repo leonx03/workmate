@@ -90,7 +90,7 @@ const (
 	LimitUnknown = "unknown" // nobody knows when the limit starts again; once that is known, it does
 	LimitOpen    = "open"    // a command, a change or a question may have been open
 	LimitAgain   = "again"   // it did so before, and ended on a limit again before it did anything
-	LimitBarred  = "barred"  // no account may do this work there any more
+	LimitBarred  = "barred"  // no account may do this work there now; once one may again, it does
 )
 
 // LongWait is how long a turn waits at most without a person who has to know.
@@ -98,6 +98,12 @@ const LongWait = 6 * time.Hour
 
 // ByItself reports whether the turn goes on without a person.
 func (x *AtLimit) ByItself() bool { return x != nil && x.Why == "" }
+
+// MayGo reports whether the turn can still go on without a person: now, or once it is
+// known when, or once an account may do this work again.
+func (x *AtLimit) MayGo() bool {
+	return x != nil && (x.Why == "" || x.Why == LimitUnknown || x.Why == LimitBarred)
+}
 
 // Long reports whether a person has to know of the wait: it is a long one, or the turn
 // does not go on by itself.

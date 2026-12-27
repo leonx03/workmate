@@ -97,6 +97,7 @@ type link struct {
 	stop  chan struct{}
 	once  sync.Once
 	heard time.Time
+	since time.Time // it linked then
 }
 
 func (l *link) close() { l.once.Do(func() { close(l.stop) }) }
@@ -1180,7 +1181,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		fail(w, err)
 		return
 	}
-	l := &link{id: c.id, hello: hello, out: make(chan wire.Command, 256), stop: make(chan struct{}), heard: time.Now()}
+	l := &link{id: c.id, hello: hello, out: make(chan wire.Command, 256), stop: make(chan struct{}), heard: time.Now(), since: s.now()}
 	s.mu.Lock()
 	if old := s.computers[c.id]; old != nil {
 		old.close()
