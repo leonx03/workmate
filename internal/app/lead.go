@@ -64,6 +64,7 @@ var (
 			"repo":   text("owner/name"),
 			"number": map[string]any{"type": "integer"},
 			"method": map[string]any{"type": "string", "enum": []string{"merge", "squash", "rebase"}, "description": "Leave out for merge."},
+			"when":   map[string]any{"type": "string", "enum": []string{"now", "green", "cancel"}, "description": "now: at once, whatever its checks say; the same as leaving it out. green: by itself, once its checks are green. cancel: do not merge what you asked for with green."},
 		})}
 	standing = agent.Tool{Name: "tell_step", Description: "Says where a piece of work stands, for the user, who sees it beside this conversation. Use it right after you start or continue a session. Workmate sees by itself whether a session works, asks something or stopped, and how its pull request is, but not what the work is for.",
 		Input: input([]string{"session", "step"}, map[string]any{
@@ -352,6 +353,38 @@ func mayMerge(list []wire.Folder, w work, folder, repo, least string) bool {
 	return may(rights.Around(list, folder))
 }
 
+// mergesIn looks at the rights to merge a pull request of a session in that folder,
+// and with over also at those of the coordinator that started this one. Free says that
+// it does not have to ask; if it does, why, and land is what a person can approve for
+// good.
+func (a *App) mergesIn(session, folder, over, repo string) (free bool, land []string, why string, err error) {
+	list, w := a.Config().Folders, a.works.get(session)
+	if !mayMerge(list, w, folder, repo, wire.Asks) {
+		return false, nil, "", errors.New("this account may not push in that folder, so it may not merge there either")
+	}
+	who := []work{w}
+	if over != "" {
+		over := a.works.get(over)
+		if !mayMerge(list, over, folder, repo, wire.Asks) {
+			return false, nil, "", errors.New("the coordinator that started this session may not push in that folder, so you may not merge there either")
+		}
+		who = append(who, over)
+	}
+	for _, w := range who {
+		f := rights.Around(list, folder)
+		pushes := a.mayPush(w) == wire.Yes
+		if a.hasAll(w) && pushes && f != nil && rights.Free(f, w.Account) && mayMerge(list, w, folder, repo, wire.Yes) {
+			continue
+		}
+		if !pushes || f == rights.Around(list, w.Folder) {
+			return false, nil, a.whyWaits(w, true), nil
+		}
+		return false, nil, a.whyInto(w, f), nil // the folder of the pull request
+	}
+	land = []string{kinds.Land + repo}
+	return a.granted(w, land), land, whyLand, nil
+}
+
 // merge merges a pull request, after a person approved that one, with the
 // commits it had when they saw it. It does not ask where they let all commands
 // go and gave the right to push: for this session, and in the folder of the pull
@@ -360,10 +393,13 @@ func mayMerge(list []wire.Folder, w work, folder, repo, least string) bool {
 //
 // For a manager that a coordinator started, both have to have those rights. The
 // server says whose pull request it is, and whether there is a coordinator.
+//
+// With when it can also wait until the checks are green; see landing.go. All until and
+// with the question is the same then.
 func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 	var q struct {
-		Repo, Method string
-		Number       int
+		Repo, Method, When string
+		Number             int
 	}
 	if json.Unmarshal(in, &q) != nil || !goodRepo.MatchString(q.Repo) || q.Number < 1 {
 		return "give the repository as owner/name, and the number", false
@@ -375,10 +411,17 @@ func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 	default:
 		return "unknown way to merge", false
 	}
+	if !slices.Contains([]string{"", "now", "green", "cancel"}, q.When) {
+		return "when can only be now, green or cancel; nothing was merged and nothing changed", false
+	}
 	do := map[string]string{wire.Coordinator: "pr", wire.Manager: "merge"}[a.works.get(session).Role]
 	if do == "" {
 		return "only a coordinator or a manager merges pull requests", false
 	}
+	if q.When == "cancel" {
+		return a.cancelLanding(session, q.Repo, q.Number), true
+	}
+	green := q.When == "green"
 	free, why := false, ""
 	var land []string // what a person can approve for good
 	may := func(commit string) error {
@@ -388,37 +431,8 @@ func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 		} else if err != nil {
 			return err
 		}
-		list, w := a.Config().Folders, a.works.get(session)
-		if !mayMerge(list, w, got.Folder, q.Repo, wire.Asks) {
-			return errors.New("this account may not push in that folder, so it may not merge there either")
-		}
-		who := []work{w}
-		if got.Over != "" {
-			over := a.works.get(got.Over)
-			if !mayMerge(list, over, got.Folder, q.Repo, wire.Asks) {
-				return errors.New("the coordinator that started this session may not push in that folder, so you may not merge there either")
-			}
-			who = append(who, over)
-		}
-		free, land = true, nil
-		for _, w := range who {
-			f := rights.Around(list, got.Folder)
-			pushes := a.mayPush(w) == wire.Yes
-			if a.hasAll(w) && pushes && f != nil && rights.Free(f, w.Account) && mayMerge(list, w, got.Folder, q.Repo, wire.Yes) {
-				continue
-			}
-			if free = false; !pushes || f == rights.Around(list, w.Folder) {
-				why = a.whyWaits(w, true)
-			} else { // the folder of the pull request
-				why = a.whyInto(w, f)
-			}
-			break
-		}
-		if free {
-			land, why = []string{kinds.Land + q.Repo}, whyLand
-			free = a.granted(w, land)
-		}
-		return nil
+		free, land, why, err = a.mergesIn(session, got.Folder, got.Over, q.Repo)
+		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), copyTime)
 	defer cancel()
@@ -439,14 +453,56 @@ func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 		checks = list[0][0].Checks
 	}
 	name := fmt.Sprintf("%s#%d", q.Repo, q.Number)
-	asked := !free
-	if asked && !a.opt.Agent.Ask(session, wire.Event{Tool: "Merge", Text: name, At: time.Now().UnixMilli(), Kinds: land, Why: why,
-		Detail: fmt.Sprintf("%s: %s\nfrom: %s\ninto: %s\ncommit: %s\nchecks: %s\nhow: %s", name, was.Title, was.Head.Ref, was.Base.Ref, was.Head.SHA, checks, q.Method)}) {
-		return "The user did not approve this merge. Do not try it again unless they ask.", false
+	asked, how := !free, q.Method
+	if green {
+		if slices.ContainsFunc(a.works.get(session).Lands, func(x toLand) bool {
+			return x.of(q.Repo, q.Number) && x.State == wire.LandWaits && x.Commit == was.Head.SHA && x.Base == was.Base.Ref && x.Method == q.Method
+		}) {
+			return name + " waits already, for this commit. End your turn: you get a message when that ended.", true
+		}
+		if err := a.fitToWait(ctx, q.Repo, q.Number, was); err != nil {
+			return err.Error(), false
+		}
+		if asked { // nobody is asked for what cannot be
+			if _, err := a.mayBegin(ctx, session, q.Repo, q.Number, was); err != nil {
+				return err.Error(), false
+			}
+		}
+		how += ", by itself, once its checks are green"
+	}
+	if asked {
+		ok, person := a.lands.ask(session, wire.Event{Tool: "Merge", Text: name, At: time.Now().UnixMilli(), Kinds: land, Why: why,
+			Detail: fmt.Sprintf("%s: %s\nfrom: %s\ninto: %s\ncommit: %s\nchecks: %s\nhow: %s", name, was.Title, was.Head.Ref, was.Base.Ref, was.Head.SHA, checks, how)})
+		if !ok && person {
+			a.refusedLandings(session, q.Repo, q.Number)
+			return "The user did not approve this merge. Do not try it again unless they ask. Nothing waits to merge it any more.", false
+		} else if !ok {
+			return "The user did not approve this merge. Do not try it again unless they ask.", false
+		}
 	}
 	// A person can take a while, so all of it has to hold still.
 	ctx, stop := context.WithTimeout(context.Background(), copyTime)
 	defer stop()
+	if green {
+		if asked {
+			if err := a.fitToWait(ctx, q.Repo, q.Number, was); err != nil {
+				return err.Error(), false
+			}
+		}
+		// The server is asked after the yes: what a person stopped before that stays so.
+		got, err := a.mayBegin(ctx, session, q.Repo, q.Number, was)
+		if err != nil {
+			return err.Error(), false
+		}
+		if free, _, _, err = a.mergesIn(session, got.Folder, got.Over, q.Repo); err != nil {
+			return err.Error(), false
+		} else if !asked && !free {
+			return "The rights changed in the meantime, so nothing waits. Try again.", false
+		}
+		return a.beginLanding(session, q.Method, asked, q.Repo, q.Number, was, got)
+	}
+	a.lands.one.Lock() // one merge at a time, also of what waits
+	defer a.lands.one.Unlock()
 	if err := may(was.Head.SHA); err != nil {
 		return err.Error(), false
 	}
@@ -461,9 +517,7 @@ func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 	if err := a.opt.GitHub.Merge(ctx, q.Repo, q.Number, was.Head.SHA, q.Method); err != nil {
 		return err.Error(), false
 	}
-	select { // the list shows it soon
-	case a.works.wake <- struct{}{}:
-	default:
-	}
+	a.landedNow(session, q.Repo, q.Number)
+	a.lookSoon()
 	return "Merged " + name + ".", true
 }

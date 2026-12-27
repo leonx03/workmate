@@ -190,6 +190,13 @@ func (o *outbox) sent() {
 	o.empty.Broadcast()
 }
 
+// told reports whether the server has every finished step until now.
+func (o *outbox) told() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.left == 0
+}
+
 // drained waits until everything was sent once.
 func (o *outbox) drained(ctx context.Context) {
 	o.mu.Lock()
