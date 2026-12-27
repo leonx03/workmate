@@ -113,6 +113,7 @@ type App struct {
 	desks   desks
 	runs    runs
 	update  updating
+	lands   landings
 }
 
 // States of the connection.
@@ -141,6 +142,7 @@ func Open(opt Options) (*App, error) {
 	}
 	a := &App{opt: opt, link: Connecting, down: time.Now(), journal: journal{path: filepath.Join(opt.Dir, "workmate.log")}, taken: map[string]bool{}, held: held{all: map[string]func(*work){}}, lives: map[string]*liveFeed{}, asks: map[string]question{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}}
 	a.update.open()
+	a.lands.wake, a.lands.now, a.lands.ask = make(chan struct{}, 1), time.Now, opt.Agent.Answered
 	a.desks.waits, a.desks.views, a.desks.quit = map[string]*waiter{}, map[string]*view{}, make(chan struct{})
 	b, err := os.ReadFile(filepath.Join(opt.Dir, "config.json"))
 	if err == nil {
@@ -349,6 +351,7 @@ func (a *App) Run(ctx context.Context) {
 	})
 	wg.Go(func() { a.watchUsage(ctx) })
 	wg.Go(func() { a.watchPRs(ctx) })
+	wg.Go(func() { a.watchLandings(ctx) })
 	wg.Go(func() { a.watchFiles(ctx) })
 	wg.Go(func() { a.watchMissing(ctx) })
 	wg.Go(func() { a.watchRuns(ctx) })
@@ -537,6 +540,15 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	}
 	if c.Type == wire.Pausing && c.Pause != nil {
 		a.pausing(ctx, *c.Pause)
+		return
+	}
+	if c.Type == wire.Landing { // the server ended it already
+		a.stopLandings(func(x landingOf) (string, string) {
+			if x.session != c.Session || x.ID != c.ID {
+				return "", ""
+			}
+			return wire.LandEnded, "the server ended it"
+		})
 		return
 	}
 	if c.Type == "stop" {

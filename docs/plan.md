@@ -978,6 +978,29 @@ A message that still waits for the agent is not in it, because that comes by its
 
 A manager merges with the same limits, and only a pull request of a session that it started itself. The server refuses every other one: of another manager, of its coordinator, of you, or of a session beside it. It also refuses one that such a session works on as well as its own. Workmate tells the manager to merge only when its task allows it; that is an instruction and no wall, and the limits here are. A coordinator is told to write that in the task only if you said so. An app or server that is older lets no manager merge.
 
+**Merging once the checks are green.** A coordinator or manager can also ask to merge a pull request by itself once its checks are green, and end its turn. The tool has `when` for that: `now`, which is what it does without it, `green`, or `cancel`. It asks you at that moment if it would ask for a merge now, and then waits without a session that wakes up. The app waits, because only that has the sign-in of GitHub and the rights. It looks every 30 seconds, merges exactly the commit that was asked about, and one pull request at a time. In doubt it merges nothing.
+
+| What happens | What Workmate does |
+| --- | --- |
+| It is a draft, closed, has conflicts, failed checks or requested changes, or a session is at work on it, when it is asked | Refuses at once. Nothing waits |
+| All checks passed or were skipped, in two looks at least 30 seconds apart | Merges it, also if the main branch moved on, as long as GitHub sees no conflict |
+| A new commit, another branch to go into, failed checks, conflicts, a draft, requested changes, or a review that GitHub still requires | Ends the wait |
+| Somebody else merged or closed it | Ends the wait, and says that |
+| No check began within 10 minutes, or it waited for 24 hours | Ends the wait. Without checks it is never green |
+| A session is at work on it, GitHub or the server gives no answer, or Workmate is updated | Merges nothing, and looks again |
+| The right to push, Always, or the reach of the session is gone | Ends the wait. No question comes up later |
+| GitHub refuses the merge itself three times | Ends the wait, with the words of GitHub |
+| You press "Do not merge", say no to a merge of it, or stop, archive or delete the session that asked | Ends the wait |
+
+- The session that asked hears once how it ended, unless it cancelled it or merged it itself.
+- **The server has a veto.** The app sees at GitHub how it is, and then asks the server, just before each try. Anything but a clear yes is no. What you stopped is kept there first, so a computer that was off cannot merge it later.
+- **A yes counts for that one wait.** One that began without a question, by Always, ends when Always is gone.
+- The wait is on the disk of the computer before the tool answers, and that it tries before it tries. So after a crash the app first looks whether it was merged, and does not try twice.
+- It does not use the auto-merge of GitHub: that needs rules for branches, and goes on with a new commit.
+- An older server cannot refuse a merge, so with one nothing waits, and the tool says that the server has to be updated.
+
+It has three limits. Workmate cannot know of a check that starts later than 30 seconds after the others passed. And a stop that comes in the moment between the yes of the server and the merge at GitHub is too late: then the session hears that it was merged. And GitHub guards the commit and not the branch to go into, so a branch that is changed between the last look and the merge is not noticed.
+
 **How a coordinator works** is built in. Workmate tells its agent what a coordinator is and what its tools are for, at the start of each conversation, and nothing of that shows on the page. Claude Code gets those tools with their descriptions, also when it searches for the others. So it works in a folder without instructions or skills. It gives all work that takes more than one step to a session, also small work: its own conversation is long, and each step there sends all of it again. A skill with the name `coordinator`, which you write yourself, can add to it or change the way of working: such a session begins with it, and it wins where they differ.
 
 So it is for a manager too: it leads one goal, writes its list of tasks first and keeps it up to date, gives each larger task to a session, ends its turn instead of waiting, merges only when its task allows it, and tells at the end what came out. Its model sees the tool for that list from the start. A skill with the name `manager` comes on top.
