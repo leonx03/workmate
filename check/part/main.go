@@ -1,0 +1,197 @@
+// Part runs the tests of this repository in parts, on a computer each:
+//
+//	go run ./check/part 1 3
+//
+// runs the first of three. Which test is in which part follows from its name
+// alone, so a new test is in one of them by itself. What ran is compared with
+// what is in the part: a test that is left out is a failure, and so is a part
+// without tests.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// test is one test of one package.
+type test struct{ pkg, name string }
+
+func (t test) String() string { return t.pkg + " " + t.name }
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "part:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	if len(args) != 2 {
+		return errors.New("which part, and of how many?")
+	}
+	part, err1 := strconv.Atoi(args[0])
+	of, err2 := strconv.Atoi(args[1])
+	if err1 != nil || err2 != nil || part < 1 || part > of {
+		return fmt.Errorf("there is no part %s of %s", args[0], args[1])
+	}
+	list := exec.Command("go", "test", "-list", ".", "./...")
+	list.Stderr = os.Stderr
+	out, err := list.Output()
+	if err != nil {
+		os.Stdout.Write(out)
+		return fmt.Errorf("listing the tests: %w", err)
+	}
+	all := listed(string(out))
+	mine := pick(all, part, of)
+	if len(mine) == 0 {
+		return errors.New("there are no tests in this part")
+	}
+	names := []string{}
+	for _, t := range mine {
+		names = append(names, regexp.QuoteMeta(t.name))
+	}
+	slices.Sort(names)
+	c := exec.Command("go", "test", "-json", "-count=1", "-timeout", "20m", "-run", "^("+strings.Join(slices.Compact(names), "|")+")$", "./...")
+	c.Stderr = os.Stderr
+	pipe, err := c.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := c.Start(); err != nil {
+		return err
+	}
+	ran, readErr := follow(pipe, os.Stdout)
+	if err := errors.Join(readErr, c.Wait()); err != nil {
+		return fmt.Errorf("the tests: %w", err)
+	}
+	fmt.Printf("part %d of %d ran %d of the %d tests\n", part, of, len(ran), len(all))
+	return same(mine, ran)
+}
+
+// listed reads what go test -list says: the tests of a package, and then its
+// name. It also names benchmarks, which only run when somebody asks for them.
+func listed(out string) (all []test) {
+	names := []string{}
+	for line := range strings.Lines(out) {
+		f := strings.Fields(line)
+		switch {
+		case len(f) == 1 && !strings.HasPrefix(f[0], "Benchmark"):
+			names = append(names, f[0])
+		case len(f) > 1 && f[0] == "ok":
+			for _, name := range names {
+				all = append(all, test{f[1], name})
+			}
+			names = nil
+		}
+	}
+	return all
+}
+
+// pick gives the tests of one part. All names are dealt out in turn, like cards.
+// Tests with the same name in several packages are in the same part, because one
+// -run counts for all packages.
+func pick(all []test, part, of int) (mine []test) {
+	names := []string{}
+	for _, t := range all {
+		names = append(names, t.name)
+	}
+	slices.Sort(names)
+	names = slices.Compact(names)
+	for _, t := range all {
+		if i, _ := slices.BinarySearch(names, t.name); i%of == part-1 {
+			mine = append(mine, t)
+		}
+	}
+	return mine
+}
+
+// follow reads go test -json, and shows what go test shows without it: a line
+// for each package, and all of a test that failed. It gives the tests that ran.
+func follow(r io.Reader, w io.Writer) (ran []test, err error) {
+	said, took := map[test]*bytes.Buffer{}, map[test]float64{}
+	in := bufio.NewReader(r)
+	for {
+		line, err := in.ReadBytes('\n')
+		var ev struct {
+			Action, Package, Test, Output string
+			Elapsed                       float64
+		}
+		if len(line) > 0 && json.Unmarshal(line, &ev) != nil {
+			w.Write(line)
+		}
+		name, _, sub := strings.Cut(ev.Test, "/")
+		t := test{ev.Package, name}
+		switch ev.Action {
+		case "build-output":
+			fmt.Fprint(w, ev.Output)
+		case "output":
+			if name == "" {
+				if ev.Output != "PASS\n" {
+					fmt.Fprint(w, ev.Output)
+				}
+				break
+			}
+			if said[t] == nil {
+				said[t] = &bytes.Buffer{}
+			}
+			said[t].WriteString(ev.Output)
+		case "pass", "skip", "fail":
+			if name != "" && !sub {
+				ran, took[t] = append(ran, t), ev.Elapsed
+			}
+			if ev.Action == "fail" && !sub {
+				for x, text := range said { // of a package: also what had no end
+					if x == t || name == "" && x.pkg == t.pkg {
+						w.Write(text.Bytes())
+						delete(said, x)
+					}
+				}
+			} else if !sub {
+				delete(said, t)
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return ran, err
+		}
+	}
+	slow := slices.Clone(ran)
+	slices.SortFunc(slow, func(a, b test) int { return int(1000 * (took[b] - took[a])) })
+	fmt.Fprintln(w, "the slowest:")
+	for _, t := range slow[:min(10, len(slow))] {
+		fmt.Fprintf(w, "%8v  %v\n", time.Duration(took[t]*float64(time.Second)).Round(10*time.Millisecond), t)
+	}
+	return ran, nil
+}
+
+// same compares what is in a part with what ran.
+func same(mine, ran []test) error {
+	var errs []error
+	count := map[test]int{}
+	for _, t := range ran {
+		count[t]++
+	}
+	for _, t := range mine {
+		if count[t] != 1 {
+			errs = append(errs, fmt.Errorf("%v ran %d times", t, count[t]))
+		}
+		delete(count, t)
+	}
+	for t := range count {
+		errs = append(errs, fmt.Errorf("%v is not in this part, and ran", t))
+	}
+	return errors.Join(errs...)
+}

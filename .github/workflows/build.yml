@@ -29,7 +29,7 @@ jobs:
       # Without -count=1, Go looks up every file that a test touched, to see if
       # it may keep the result. Those are millions, and on Windows that takes
       # longer than the tests.
-      - run: go test -v -count=1 ./...
+      - run: go test -count=1 ./...
       - name: Build
         run: |
           mkdir -p bin
@@ -93,29 +93,31 @@ jobs:
     timeout-minutes: 5
     steps:
       - run: test "${{ needs.linux-build.result }} ${{ needs.linux-check.result }}" = "success success"
-  windows:
+  windows-test:
+    # The tests of internal/app wait and start programs a lot, one after another.
+    # So all tests are dealt out over these parts, by a rule that a new test
+    # follows by itself. Another part more is only another number here.
+    name: windows-test (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with: {go-version-file: go.mod}
-      # internal/app starts many programs, which is slow here: it takes about 10 minutes.
-      - name: Measure the machine
-        shell: pwsh
-        continue-on-error: true
-        run: |
-          "cores $env:NUMBER_OF_PROCESSORS temp $env:TEMP"
-          Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
-          Get-MpComputerStatus | Format-List RealTimeProtectionEnabled, AMRunningMode
-          Get-MpPreference | Format-List DisableRealtimeMonitoring, ExclusionPath
-          git config --list --show-origin
-          foreach ($t in @($env:TEMP, "D:\t", "$env:RUNNER_TEMP\t")) {
-            New-Item -ItemType Directory -Force $t | Out-Null
-            $env:TEMP = $t; $env:TMP = $t
-            foreach ($i in 1..2) { "in $t"; go test -count=1 ./internal/git ./internal/rights }
-          }
-      - run: go test -v -count=1 -timeout 25m ./... # see linux-build
+      # Counted by GitHub, so that no part can be left out or run twice.
+      - run: go run ./check/part $((${{ strategy.job-index }} + 1)) ${{ strategy.job-total }}
+        shell: bash
+  windows-build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod}
       - name: Build
         shell: bash
         run: |
@@ -159,3 +161,11 @@ jobs:
         run: |
           go test -count=1 -run 'TestWindows|TestConsole|TestTied|TestResident' -v ./internal/desk
           go test -tags check -run 'TestDesk$' -v ./check
+  # Green only when all parts are.
+  windows:
+    needs: [windows-test, windows-build]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: test "${{ needs.windows-test.result }} ${{ needs.windows-build.result }}" = "success success"

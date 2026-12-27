@@ -52,7 +52,9 @@ Once a linked device has opened the page on https, browsers that open it by name
 
 ## Test it
 
-`go test ./...` takes seconds. `go test -tags check -v ./check` tries everything together: the server in its container, the app, Claude Code and a phone, on a made-up network with a fake model. It also lets the agents try to get out of the sandbox.
+`go test ./...` takes some minutes. `go test -tags check -v ./check` tries everything together: the server in its container, the app, Claude Code and a phone, on a made-up network with a fake model. It also lets the agents try to get out of the sandbox.
+
+GitHub runs all of it for each pull request, in parts beside each other: `linux` and `windows` are green only when all their parts are. On Windows, `go run ./check/part 1 3` runs the first of three parts of `go test ./...`. A new test is in one of them by itself.
 
 No Go on the computer? `sh check/go.sh 'go test ./internal/...'` runs it in a container. Its caches are Docker volumes on disk and nothing goes to `/tmp`, which is memory on many Linux systems.
 
