@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/leonx03/workmate/internal/wire"
@@ -416,5 +419,360 @@ func TestAParkedQuestionIsAnswered(t *testing.T) {
 			t.Errorf("%+v", c)
 		}
 		break
+	}
+}
+
+// holding is a computer with an update that waits for one long step. The app knows that
+// update when it links, or the server would let it begin anew, at some moment.
+func (n *net) holding(id string, tries int) (pc string, r *bufio.Reader) {
+	pc = n.join("pc", "key")
+	n.join("phone", "")
+	n.sets(update{ID: id, Computer: pc, Run: "r1", Phase: wire.UpdateGathering, Since: time.Now().UnixMilli(), Tries: tries, Looks: true,
+		Steps: []wire.Step{{ID: "a", Kind: wire.StepHelper, Text: "tests", Since: 5}}})
+	r, _ = n.connect("pc", "key", wire.Hello{Run: "r1", Pauses: true, Paused: id, Folders: []string{"/w"}, Accounts: []wire.Account{{ID: "c", Kind: wire.Claude, SignedIn: true}}})
+	return pc, r
+}
+
+func (n *net) press(peer, key, path, id, do string) (int, string) {
+	n.t.Helper()
+	resp := n.request(n.t.Context(), peer, key, "POST", path, map[string]string{"id": id, "do": do, "step": "a"})
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+// A computer that runs agents has none of the buttons, whichever way it comes in.
+func TestWhoMayPressTheButtonsOfAnUpdate(t *testing.T) {
+	n := newNet(t)
+	_, r := n.holding("u", mostVain)
+	n.join("browser-on-pc", "")
+	n.join("other", "key2")
+	n.connect("other", "key2", wire.Hello{Addrs: []string{"addr-of-browser-on-pc"}})
+	for _, do := range []string{"stop", "wait", "cancel", "close"} {
+		for what, x := range map[string][3]string{
+			"the computer":              {"pc", "key", "/api/update"},
+			"another computer":          {"other", "key2", "/api/update"},
+			"a browser beside an agent": {"browser-on-pc", "", "/api/update"},
+			"the window of another one": {"other", "key2", "/api/app/update"},
+			"a phone as the app":        {"phone", "", "/api/app/update"},
+			"a stranger":                {"stranger", "", "/api/update"},
+		} {
+			if code, _ := n.press(x[0], x[1], x[2], "u", do); code != 403 {
+				t.Errorf("%s: %s: %d", what, do, code)
+			}
+		}
+	}
+	if x := n.srv.updates.get(); !x.active() || x.Quiet != 0 || x.Tries != mostVain {
+		t.Fatalf("one of them did something: %+v", x)
+	}
+	// The window of the computer itself may.
+	if code, why := n.press("pc", "key", "/api/app/update", "u", "stop"); code != 204 {
+		t.Fatal(code, why)
+	}
+	if p := until(t, r, wire.PauseStop); len(p.Only) != 1 || p.Only[0] != "a" || p.By != "the user" {
+		t.Errorf("%+v", p)
+	}
+}
+
+// Two people can press at once, or for an update that is over. Then the second one
+// does nothing and hears that.
+func TestTheButtonsOfAnUpdate(t *testing.T) {
+	n := newNet(t)
+	_, r := n.holding("u", 0)
+	press := func(id, do string, want int, says string) {
+		t.Helper()
+		if code, why := n.press("phone", "", "/api/update", id, do); code != want || !strings.Contains(why, says) {
+			t.Errorf("%s: %d %q", do, code, why)
+		}
+	}
+	press("", "cancel", 400, "")
+	press("u", "else", 400, "")
+	press("u", "wait", 409, "nobody has to choose now")
+	press("u", "close", 409, "still goes on")
+	press("before", "cancel", 409, "over already")
+	press("before", "stop", 409, "does not wait for this")
+	press("u", "stop", 204, "")
+	press("u", "stop", 409, "being stopped already")
+	if err := n.srv.StopStep("a"); err != ErrStopping {
+		t.Errorf("the command does it once more: %v", err)
+	}
+	n.srv.updates.change("u", func(x *update) { x.Tries = mostVain })
+	press("u", "wait", 204, "")
+	press("u", "wait", 409, "nobody has to choose now")
+	if x := n.srv.updates.get(); x.Tries != 0 || x.Quiet < time.Now().Add(29*time.Minute).UnixMilli() {
+		t.Errorf("%+v", x)
+	}
+	press("u", "cancel", 204, "")
+	press("u", "cancel", 409, "over already")
+	press("u", "stop", 409, "does not wait for this")
+	press("u", "wait", 409, "over already")
+	if n.srv.CallOff() != ErrNoUpdate {
+		t.Error("the command calls it off once more")
+	}
+	// The app heard each of them once, and in this order.
+	for _, want := range []string{wire.PauseStop, wire.PauseGather, wire.PauseLift} {
+		if c := command(t, r); c.Pause == nil || c.Pause.Do != want {
+			t.Errorf("%+v, not %s", c, want)
+		}
+	}
+	press("u", "close", 204, "")
+	press("u", "close", 204, "")
+	if n.srv.updateShown() != nil {
+		t.Error("it still shows")
+	}
+	n.sets(update{ID: "next", Phase: wire.UpdateGathering})
+	press("u", "cancel", 409, "over already")
+	press("u", "close", 409, "over already")
+	if x := n.srv.updates.get(); !x.active() || x.Closed {
+		t.Errorf("an old page ended another update: %+v", x)
+	}
+}
+
+// A wish to wait on from a page is the answer to what the script heard. The next
+// time a person is asked anew.
+func TestWaitingOnFromThePageAnswersTheScriptToo(t *testing.T) {
+	n := newNet(t)
+	n.holding("u", mostVain)
+	if x := n.srv.UpdateState(false); x.Code != UpdateChoose {
+		t.Fatalf("%+v", x)
+	}
+	if code, why := n.press("phone", "", "/api/update", "u", "wait"); code != 204 {
+		t.Fatal(code, why)
+	}
+	n.srv.updates.change("u", func(x *update) { x.Tries, x.Quiet = mostVain, 0 })
+	if x := n.srv.UpdateState(true); x.Code != UpdateChoose {
+		t.Errorf("the script waits on without a person: %+v", x)
+	}
+}
+
+// clocked is an update that waits for a person, in a test with a clock of its own. Such
+// a clock does not run while something is on a network, so there is none here.
+type clocked struct {
+	open
+	app *link
+	is  *shownUpdate // what the page shows
+}
+
+func newClocked(t *testing.T) *clocked {
+	srv, err := New(Options{Dir: t.TempDir(), HostOK: func(string) bool { return true },
+		Identify: func(*http.Request) (wire.Peer, error) { return wire.Peer{ID: "phone", Name: "phone", Addr: "far"}, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &clocked{open: (&net{t, srv, ""}).open(), app: &link{id: "pc", out: make(chan wire.Command, 64), stop: make(chan struct{})}}
+	srv.computers["pc"] = c.app
+	c.press("wait") // so that the server knows the phone
+	if err := srv.Approve(srv.Devices()[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	c.sets(update{ID: "u", Computer: "pc", Phase: wire.UpdateGathering, Since: time.Now().UnixMilli(), Looks: true,
+		Steps: []wire.Step{{ID: "a", Kind: wire.StepHelper, Text: "tests", Since: 5, Person: true}}})
+	go srv.watchUpdate("u")
+	return c
+}
+
+func (c *clocked) press(do string) int {
+	r := httptest.NewRequest("POST", "/api/update", strings.NewReader(`{"id":"u","do":"`+do+`","step":"a"}`))
+	r.Header.Set("X-Workmate", "1")
+	w := httptest.NewRecorder()
+	c.srv.ServeHTTP(w, r)
+	return w.Code
+}
+
+// after lets time go by, and looks whether the page shows this phase then, and whether
+// it asks a person.
+func (c *clocked) after(d time.Duration, phase string, asks bool) {
+	c.t.Helper()
+	time.Sleep(d)
+	synctest.Wait()
+	if list := c.updates(); len(list) > 0 {
+		c.is = list[len(list)-1]
+	}
+	if c.is == nil || c.is.Phase != phase || c.is.Choose != asks {
+		c.t.Fatalf("after %s: %+v", d, c.is)
+	}
+}
+
+// off looks whether the update was called off for this reason, and all goes on.
+func (c *clocked) off(why string) {
+	c.t.Helper()
+	if c.is.Why != why {
+		c.t.Errorf("%+v", c.is)
+	}
+	var last wire.Command
+	for len(c.app.out) > 0 {
+		last = <-c.app.out
+	}
+	if last.Pause == nil || last.Pause.Do != wire.PauseLift {
+		c.t.Errorf("the app does not let all go on: %+v", last)
+	}
+	time.Sleep(time.Minute) // nobody watches it any more
+}
+
+// Once a person has to choose, the script has ended. Who then waits on from a page is
+// asked again, and has the usual time to choose from then on.
+func TestWaitingOnWithoutAScript(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newClocked(t)
+		c.after(20*time.Minute, wire.UpdateGathering, true)
+		for range 3 {
+			if code := c.press("wait"); code != 204 {
+				t.Fatal(code)
+			}
+			c.after(time.Second, wire.UpdateGathering, false)
+			for range 5 { // once more puts nothing off
+				c.after(5*time.Minute, wire.UpdateGathering, false)
+				if code := c.press("wait"); code != 409 {
+					t.Error(code)
+				}
+			}
+			c.after(4*time.Minute, wire.UpdateGathering, false)
+			c.after(time.Minute+10*time.Second, wire.UpdateGathering, true)
+			c.after(28*time.Minute, wire.UpdateGathering, true) // and still can choose
+		}
+		c.after(3*time.Minute, wire.UpdateOff, false)
+		c.off("nobody waited for it any more")
+	})
+}
+
+// Without a wish to wait on, 30 minutes without the script are enough.
+func TestAScriptThatIsGone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newClocked(t)
+		c.after(10*time.Minute, wire.UpdateGathering, true)
+		c.srv.UpdateState(false) // the last time that it asks
+		c.after(29*time.Minute, wire.UpdateGathering, true)
+		c.after(2*time.Minute, wire.UpdateOff, false)
+		c.off("nobody waited for it any more")
+	})
+}
+
+// A wish to wait on does not make it last longer once all is ready.
+func TestReadyAfterWaitingOn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newClocked(t)
+		c.after(20*time.Minute, wire.UpdateGathering, true)
+		if code := c.press("wait"); code != 204 {
+			t.Fatal(code)
+		}
+		c.srv.updates.change("u", func(x *update) { x.Phase, x.Steps = wire.UpdateReady, []wire.Step{} })
+		c.after(9*time.Minute, wire.UpdateReady, false)
+		c.after(2*time.Minute, wire.UpdateOff, false)
+		c.off("nothing was replaced for too long")
+	})
+}
+
+// updates gives what the page got of an update since the last time.
+func (p open) updates() (list []*shownUpdate) {
+	p.t.Helper()
+	for len(p.w.out) > 0 {
+		if data, ok := strings.CutPrefix(strings.TrimSpace(string(<-p.w.out)), "event: update\ndata: "); ok {
+			var x *shownUpdate
+			if err := json.Unmarshal([]byte(data), &x); err != nil {
+				p.t.Fatal(err)
+			}
+			list = append(list, x)
+		}
+	}
+	return list
+}
+
+func TestThePageFollowsAnUpdate(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("phone", "")
+	hello := wire.Hello{Run: "r1", Pauses: true, Folders: []string{"/w"}, Accounts: []wire.Account{{ID: "c", Kind: wire.Claude, SignedIn: true}}}
+	r, cut := n.connect("pc", "key", hello)
+	goes, stops, asks := n.begin(pc, "/w", "c", "", ""), n.begin(pc, "/w", "c", "", ""), n.begin(pc, "/w", "c", "", "")
+	for _, id := range []string{goes, stops, asks} {
+		n.happen(id, wire.Event{Kind: wire.Got, OK: true, ID: wire.User + ":" + n.srv.store.Pending(id)[0].ID})
+	}
+	p := n.open()
+	n.srv.Prepare("")
+	id := until(t, r, wire.PauseGather).ID
+	tell := func(phase string, steps ...wire.Step) {
+		t.Helper()
+		if code, why := n.asks("/api/app/pause", wire.Paused{ID: id, Run: "r1", Phase: phase, Steps: steps, Looks: true}); code != 200 {
+			t.Fatal(code, why)
+		}
+	}
+	last := func() *shownUpdate {
+		t.Helper()
+		list := p.updates()
+		if len(list) == 0 {
+			t.Fatal("the page hears nothing")
+		}
+		return list[len(list)-1]
+	}
+	if x := last(); x.ID != id || x.Computer != pc || x.Phase != wire.UpdateGathering || len(x.Steps) != 0 {
+		t.Errorf("%+v", x)
+	}
+	seen := n.srv.updates.seen
+	step := wire.Step{ID: "a", Session: goes, Kind: wire.StepHelper, Text: "<b>tests</b>", Since: 9, Sign: 10, Asked: goes, Said: wire.LookWorks, Why: "it goes on"}
+	early := wire.Step{ID: "b", Session: stops, Kind: wire.StepBackground, Since: 5}
+	tidy := wire.Step{ID: "c", Session: stops, Kind: wire.StepTidying, Since: 1}
+	tell(wire.UpdateGathering, tidy, step, early)
+	if x := last(); len(x.Steps) != 3 || x.Steps[0].ID != "b" || x.Steps[1].ID != "a" || x.Steps[2].Since != 0 || x.Choose || x.Steps[1].Why != "it goes on" || x.Steps[1].Title == "" || x.Steps[1].Text != "<b>tests</b>" {
+		t.Errorf("%+v", x)
+	}
+	step.Sign, tidy.Since = 20, 2
+	tell(wire.UpdateGathering, step, tidy, early)
+	if list := p.updates(); len(list) != 0 {
+		t.Errorf("a sign of life is news: %+v", list[0])
+	}
+	step.Person = true
+	tell(wire.UpdateGathering, early, step)
+	if x := last(); !x.Choose || !x.Steps[0].Long || x.Steps[0].ID != "a" || x.Steps[1].Long {
+		t.Errorf("%+v", x)
+	}
+	if n.srv.updates.seen != seen {
+		t.Error("an open page counts as a script that waits")
+	}
+	tell(wire.UpdateHolding)
+	if x := last(); x.Phase != wire.UpdateHolding || x.Choose {
+		t.Errorf("%+v", x)
+	}
+	n.happen(goes, wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate})
+	n.happen(stops, wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate})
+	n.happen(asks, wire.Event{Kind: wire.Ask, ID: "q"}, wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate, Asks: []string{"q"}})
+	tell(wire.UpdateParked)
+	if x := last(); x.Phase != wire.UpdateReady || len(x.Went) != 0 {
+		t.Errorf("%+v", x)
+	}
+	cut()
+	for n.srv.linkOf(pc) != nil {
+		time.Sleep(time.Millisecond)
+	}
+	hello.Run = "r2"
+	n.connect("pc", "key", hello)
+	n.until("it is done", func() bool { return n.srv.updates.get().Phase == wire.UpdateDone })
+	how := func() map[string]string {
+		out := map[string]string{}
+		for _, x := range n.srv.updateShown().Went {
+			out[x.Session] = strings.TrimSpace(x.State + " " + x.Why)
+		}
+		return out
+	}
+	if got := how(); got[goes] != "waiting" || got[stops] != "waiting" || got[asks] != "asks" {
+		t.Errorf("%v", got)
+	}
+	n.happen(goes, wire.Event{Kind: wire.Got, OK: true, ID: wire.User + ":" + n.srv.store.Pending(goes)[0].ID})
+	n.happen(stops, wire.Event{Kind: wire.Stopped, Text: "the folder is gone"})
+	if x := last(); x.Phase != wire.UpdateDone || len(x.Went) != 3 {
+		t.Errorf("%+v", x)
+	}
+	n.happen(goes, wire.Event{Kind: wire.Done})
+	if got := how(); got[goes] != "on" || got[stops] != "not the folder is gone" {
+		t.Errorf("%v", got)
+	}
+	if code, why := n.press("phone", "", "/api/update", id, "close"); code != 204 {
+		t.Fatal(code, why)
+	}
+	if x := last(); x != nil {
+		t.Errorf("%+v", x)
+	}
+	// It stays closed for a page that opens later, also after a new start.
+	if u, err := openUpdates(filepath.Join(n.srv.opt.Dir, "update.json"), UpdateTimes{}); err != nil || !u.now.Closed {
+		t.Errorf("%+v %v", u, err)
 	}
 }

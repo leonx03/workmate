@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1474,4 +1475,36 @@ func TestAnOlderServer(t *testing.T) {
 	u.lets("a")
 	u.idle(id)
 	u.once("slow a", "quick b")
+}
+
+// The window has the buttons of an update for its own computer. Its app passes them
+// on, with what the server says to it, but not while a session has the mouse.
+func TestTheWindowPassesOnAWordAboutAnUpdate(t *testing.T) {
+	a, _ := newApp(t)
+	got, code := "", http.StatusNoContent
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = r.Method + " " + r.URL.Path + " " + string(b)
+		if code != http.StatusNoContent {
+			http.Error(w, "this update is over already", code)
+			return
+		}
+		w.WriteHeader(code)
+	}))
+	t.Cleanup(s.Close)
+	a.keep(func(c *Config) { c.Server = strings.TrimPrefix(s.URL, "http://") })
+	word := map[string]string{"do": "cancel", "id": "u"}
+	if now := atWindow(a, "POST", "/app/update", word); now != 204 || got != `POST /api/app/update {"do":"cancel","id":"u"}` {
+		t.Errorf("%d %s", now, got)
+	}
+	code = http.StatusConflict
+	if now := atWindow(a, "POST", "/app/update", word); now != 409 {
+		t.Errorf("what the server refuses: %d", now)
+	}
+	got = ""
+	a.guard(1)
+	defer a.guard(-1)
+	if now := atWindow(a, "POST", "/app/update", word); now != 403 || got != "" {
+		t.Errorf("a session that has the mouse: %d %s", now, got)
+	}
 }
