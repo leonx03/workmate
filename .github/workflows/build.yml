@@ -5,6 +5,10 @@ on:
   pull_request:
 permissions:
   contents: read
+env:
+  # Some tests listen on all addresses. On Windows they skip themselves without
+  # this, because there the firewall asks a person about it. Here all must run.
+  WORKMATE_TEST_LISTEN: 1
 jobs:
   linux-build:
     runs-on: ubuntu-24.04

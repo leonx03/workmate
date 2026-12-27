@@ -15,7 +15,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -32,13 +31,10 @@ import (
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/app"
 	"github.com/leonx03/workmate/internal/github"
+	"github.com/leonx03/workmate/internal/madeup"
 	"github.com/leonx03/workmate/internal/memory"
 	"github.com/leonx03/workmate/internal/wire"
-	"tailscale.com/net/netns"
-	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
-	"tailscale.com/tstest/integration"
-	"tailscale.com/tstest/integration/testcontrol"
 	"tailscale.com/types/logger"
 )
 
@@ -73,6 +69,7 @@ func (w *world) compose(stdin string, args ...string) string {
 }
 
 func (w *world) node(name, dir string) *tsnet.Server {
+	madeup.Listens(w.t)
 	n := &tsnet.Server{Hostname: name, Dir: dir, ControlURL: w.control, AuthKey: "check", Logf: logger.Discard, UserLogf: logger.Discard}
 	w.t.Cleanup(func() { n.Close() })
 	ctx, cancel := context.WithTimeout(w.t.Context(), 30*time.Second)
@@ -84,27 +81,16 @@ func (w *world) node(name, dir string) *tsnet.Server {
 }
 
 func start(t *testing.T) *world {
+	madeup.Listens(t)
 	// The made-up network listens where containers can reach this computer.
 	out, err := exec.Command("docker", "network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}").Output()
 	if err != nil {
 		t.Fatal("Docker does not answer: ", err)
 	}
 	ip := strings.TrimSpace(string(out))
-	netns.SetEnabled(false)
-	control := &testcontrol.Server{DERPMap: integration.RunDERPAndSTUN(t, logger.Discard, ip),
-		DNSConfig: &tailcfg.DNSConfig{Proxied: true}, MagicDNSDomain: "example.ts.net", Logf: logger.Discard}
-	ln, err := net.Listen("tcp", net.JoinHostPort(ip, "0"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	hs := httptest.NewUnstartedServer(control)
-	hs.Listener.Close()
-	hs.Listener = ln
-	control.HTTPTestServer = hs
-	hs.Start()
-	t.Cleanup(hs.CloseClientConnections)
+	control := madeup.Network(t, ip, false)
 
-	w := &world{t: t, control: hs.URL, folder: t.TempDir(), appDir: t.TempDir()}
+	w := &world{t: t, control: control.HTTPTestServer.URL, folder: t.TempDir(), appDir: t.TempDir()}
 	w.compose("", "down", "-v")
 	t.Cleanup(func() {
 		if t.Failed() {

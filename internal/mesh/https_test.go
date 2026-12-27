@@ -23,11 +23,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"tailscale.com/net/netns"
-	"tailscale.com/tailcfg"
-	"tailscale.com/tstest/integration"
-	"tailscale.com/tstest/integration/testcontrol"
-	"tailscale.com/types/logger"
+	"github.com/leonx03/workmate/internal/madeup"
 )
 
 const testName = "workmate.example.ts.net"
@@ -386,11 +382,7 @@ func TestWhoGoesToHTTPS(t *testing.T) {
 // the same one as on 80, and http does not wait for the certificate.
 func TestWhoIsWhoOnBothPorts(t *testing.T) {
 	catchLog(t)
-	netns.SetEnabled(false)
-	control := &testcontrol.Server{DERPMap: integration.RunDERPAndSTUN(t, logger.Discard, "127.0.0.1"),
-		DNSConfig: &tailcfg.DNSConfig{Proxied: true}, MagicDNSDomain: "example.ts.net", Logf: logger.Discard}
-	control.HTTPTestServer = httptest.NewServer(control)
-	t.Cleanup(control.HTTPTestServer.CloseClientConnections)
+	control := madeup.Network(t, "127.0.0.1", false)
 	t.Setenv("WORKMATE_CONTROL_URL", control.HTTPTestServer.URL)
 	start := func(name string) *Node {
 		n, err := Start(t.Context(), t.TempDir(), name, func(string) {})

@@ -82,7 +82,7 @@ type AtLimit struct {
 	Until   int64  `json:"until,omitempty"` // when the limit starts again, or nothing if nobody knows
 	Goes    int64  `json:"goes,omitempty"`  // when the turn goes on by itself, or nothing if that is not known
 	Why     string `json:"why,omitempty"`   // it does not go on by itself: one of the words below
-	Seq     int64  `json:"seq,omitempty"`   // in a row: place of the step that began this wait
+	Seq     int64  `json:"seq,omitempty"`   // in a row: place of the step that began this wait, or with which it began to need a person
 
 	// Held says that no turn ended on the limit: Workmate itself had a message for this
 	// session, after an update or a restart of the app, while the account was used up.
