@@ -1732,7 +1732,7 @@ func TestAQuestionStaysOpenWhenAPersonUpdatesAtOnce(t *testing.T) {
 	}
 	u.presses(204, wire.UpdateNow, "", x.ID)
 	u.replace()
-	u.stands(id, wire.Asking, false)
+	u.stands(id, wire.Asking, true) // its agent only starts with the answer
 	if n := len(u.all(id, wire.Answer)); n != 0 {
 		t.Errorf("%d answers", n)
 	}
@@ -1750,7 +1750,7 @@ func TestTheWindowSaysWhyItFailed(t *testing.T) {
 	u := newUpdater(t, quick, server.UpdateTimes{})
 	x := u.puts()
 	says := func(code int, offer string) string {
-		b, _ := json.Marshal(ready.Went{Step: ready.Over, Outcome: "back", Offer: offer, Code: code, Why: "the new version did not start", Ended: time.Now().UnixMilli() + 1000})
+		b, _ := json.Marshal(ready.Went{Step: ready.Over, Outcome: "back", Offer: offer, Code: code, Why: "the new version did not start", Ended: time.Now().UnixMilli()})
 		os.WriteFile(filepath.Join(u.app.opt.Dir, "replace.json"), b, 0o600)
 		return u.shows().Failed
 	}
@@ -1766,6 +1766,7 @@ func TestTheWindowSaysWhyItFailed(t *testing.T) {
 		t.Error("it still starts")
 	}
 	u.app.update.start = func(ready.Offer, string) error { return nil } // it goes on, and ends before the update began
+	os.Remove(filepath.Join(u.app.opt.Dir, "replace.json"))
 	u.presses(204, wire.UpdateStart, "", x.ID)
 	if !u.shows().Starting {
 		t.Error("it does not start")

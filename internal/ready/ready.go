@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"time"
 
 	"github.com/leonx03/workmate/internal/store"
 )
@@ -79,7 +80,17 @@ func (x Offer) Write(dir string) error {
 	if err != nil {
 		return err
 	}
-	return store.WriteFile(Path(dir), b)
+	return patient(func() error { return store.WriteFile(Path(dir), b) })
+}
+
+// patient tries again for a moment: on Windows a file cannot be replaced or taken away
+// while the app reads it.
+func patient(f func() error) error {
+	for began := time.Now(); ; time.Sleep(20 * time.Millisecond) {
+		if err := f(); err == nil || time.Since(began) > 2*time.Second {
+			return err
+		}
+	}
 }
 
 // Drop takes away what was put ready, if which says that it is that one.
@@ -87,7 +98,7 @@ func Drop(dir string, which func(Offer) bool) error {
 	if x, err := Read(dir); err != nil || x == nil || !which(*x) {
 		return err
 	}
-	return os.Remove(Path(dir))
+	return patient(func() error { return os.Remove(Path(dir)) })
 }
 
 // Sum is the hash of a file.

@@ -1314,6 +1314,7 @@ func TestAVersionThatIsPutReadyMeanwhile(t *testing.T) {
 	}
 	// That one does not start. The old one comes back, the pages hear it, and it stays
 	// ready for another try.
+	os.Remove(filepath.Join(p.at, "choose"))
 	p.presses(exitDone, next)
 	p.ends(outcomeBack)
 	if s := p.state(); roleOf(p.app) != "new" || s.Offer != next || s.Code != exitBack || s.Why == "" || p.offer().ID != next || !slices.Contains(p.server().Asked, "back") {

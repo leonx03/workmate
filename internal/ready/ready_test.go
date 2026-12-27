@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestWhatIsPutReady(t *testing.T) {
@@ -52,6 +53,28 @@ func TestWhatIsPutReady(t *testing.T) {
 	}
 	if _, err := Of(dir); err == nil {
 		t.Error("a folder is no program")
+	}
+}
+
+// The app looks at it every few seconds, and on Windows nobody can replace a file that
+// is open.
+func TestItIsWrittenWhileTheAppReads(t *testing.T) {
+	dir := t.TempDir()
+	if err := (Offer{ID: "a"}).Write(dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []func() error{func() error {
+		return Offer{ID: "b", App: File{Path: "a"}, New: File{"b", "c"}, Program: File{"d", "e"}}.Write(dir)
+	},
+		func() error { return Drop(dir, func(Offer) bool { return true }) }} {
+		f, err := os.Open(Path(dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.AfterFunc(200*time.Millisecond, func() { f.Close() })
+		if err := change(); err != nil {
+			t.Error(err)
+		}
 	}
 }
 
