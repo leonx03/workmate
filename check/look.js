@@ -185,6 +185,9 @@ const given = async p => {
   const line = p.locator('.ln .o', {hasText: ', 10 minutes'}), is = async when => { if (!await line.isVisible()) throw new Error('the yes to a program is folded away ' + when); if (await line.evaluate(e => e.scrollWidth > e.clientWidth)) throw new Error('the program or the minutes are cut off') };
   await is('at first'); await focus(p); await is('after /focus');
 };
+// Sessions without a folder, of which one asks something.
+const bareAt = (id, on = 'c1') => on === 'c1' ? 'C:\\Users\\me\\workmate-sessions\\' + id : '/home/me/workmate-sessions/' + id;
+const bareWork = (on = 'c1') => [session('n1aaaaaa', 'Which of these programs may go?', 'asking', 3, {apart: true, place: 'direct', computer: on, folder: bareAt('n1aaaaaa', on)}), session('n2bbbbbb', 'Free some room on the disk', 'running', 8, {apart: true, place: 'direct', computer: on, folder: bareAt('n2bbbbbb', on)}), session('n3cccccc', 'Look why it starts slowly', 'idle', 600, {apart: true, place: 'direct', computer: on, folder: bareAt('n3cccccc', on)})];
 const deskAsk = [['user', {text: 'Fill in the name of the bakery in the form'}], ['ask', {id: 'd1', tool: 'Desk', text: 'Text Editor', why: 'Each task on the desktop asks, also where agents go on by themselves', detail: 'Program: Text Editor, C:\\Program Files\\Text Editor\\editor.exe\nTask, as the agent says it: ' + long + '\nComputer: desktop\nWho sees the screen: personal, at Anthropic'}]];
 const seen = p => p.waitForFunction(() => { const i = document.querySelector('.desk img'); return i && !i.hidden && i.complete && i.naturalWidth });
 const inFull = async p => { await seen(p); await press('Full screen')(p); await p.waitForFunction(() => document.body.classList.contains('desk')) };
@@ -666,6 +669,17 @@ const old = async p => { await p.evaluate(() => { localStorage.setItem('place', 
 const drawn = async p => { await p.evaluate(() => { document.activeElement.blur(); draw() }) }; // news draws the page again
 const NONE = 'Working directly on the computer is not allowed here.', VPNNOT = 'Not through the VPN: that only works in the sandbox.', VPNIN = 'What its commands do on the internet goes through the VPN.', ONLYVPN = 'Only for sessions in the sandbox. Sessions directly on the computer use your ordinary connection.', USUAL = ['VPN', 'sign in for the sandbox', 'begin in the sandbox'];
 const all = d => d.app.folders, boxed = (i, ...more) => d => { boxedOnly(all(d)[i]); for (const f of more) f(d) };
+// Sessions without a folder: who may on this computer, under which choice for all of it.
+const apart = (ids, mode = 'auto', chosen = true) => function switched(d) { chooses(mode, chosen)(d); d.app.apart = ids; d.state.computers[0].apart = {in: 'C:\\Users\\me\\workmate-sessions', accounts: ids} };
+const apartRow = p => p.locator('.it', {has: p.locator('b', {hasText: 'Sessions without a folder'})}).first(), apartKey = (p, name) => apartRow(p).getByRole('button', {name, exact: true}), OPENS = 'Sessions without a folder';
+// apartIs looks what the switch says, which accounts are ticked, and that each word is there.
+const apartIs = async (p, {on = false, ticked, says: all = [], not = []}) => {
+  const text = (await apartRow(p).innerText()).replace(/\s+/g, ' '); for (const t of all) if (!text.includes(t)) throw new Error(`it does not say: ${t}: ${text}`); for (const t of not) if (text.includes(t)) throw new Error('it says: ' + t);
+  if (await apartKey(p, OPENS).getAttribute('aria-pressed') !== String(on)) throw new Error('the switch is ' + (on ? 'off' : 'on'));
+  if (ticked) { const now = await apartRow(p).locator('.opt[aria-pressed=true] b').allTextContents(); if (now.join() !== ticked.join()) throw new Error('ticked are ' + now) }
+  await apartRow(p).evaluate(e => e.scrollIntoView({block: 'center'}));
+};
+const WORDS = 'Such a session can change and delete everything on this computer that you can.', FIRST = 'Agents here go on by themselves, so nobody looks first.', ASKED = 'but a command that you allow can reach everything.', AROUND = 'Folders that you closed to an account stay closed, but a command can get around that.';
 const unboxed = i => d => { const f = all(d)[i]; f.sandbox = false; f.direct = true; f.set = {'': ['place', 'direct']} };
 const vpn = d => { d.state.computers[0].vpn = true };
 const bin = text => async p => { await p.getByRole('button', {name: / this folder$/}).click(); await p.getByRole('dialog').getByText(text).first().waitFor() };
@@ -2721,6 +2735,31 @@ const states = {
   'new-model-not-listed': {at: addr('new', root), data: runs('off', 'It stopped by itself. Start its file by hand once to see why.')},
   'settings-far': {at: 'settings', on: 'window', data: d => { d.app.far = d.state.computers[0].far = true }, act: to('Use from sessions')},
   'settings-far-off': {at: 'settings', on: 'window', act: to('Use from sessions')},
+  // Without a folder: off until a person ticks accounts. The ones that may work in each linked folder are ticked beforehand.
+  'settings-apart-off': {at: 'settings', on: 'window', both: true, data: apart([]), act: p => apartIs(p, {says: ['Off. A session always starts in a folder.'], not: ['Which accounts', 'Change']})},
+  'settings-apart-choosing': {at: 'settings', on: 'window', both: true, data: d => { apart([])(d); d.app.folders[2].who.a2 = rule('no', 'no', 'no', 'no', 'no') }, act: async p => {
+    await apartKey(p, OPENS).click(); await apartIs(p, {ticked: ['personal', 'ChatGPT', 'own server'], says: [WORDS, FIRST, AROUND, 'may not work in notes']});
+    await apartRow(p).locator('.opt', {hasText: 'ChatGPT'}).click(); await drawn(p); await p.evaluate(() => again()); await apartIs(p, {ticked: ['personal', 'own server']});
+    if (JSON.stringify(await posts(p, '/app/apart', () => apartKey(p, 'Switch on').click(), true)) !== '{"accounts":["a1","a4"]}') throw new Error('it sends other accounts'); await p.locator('#note').evaluate(e => { e.hidden = true }); await apartIs(p, {ticked: ['personal', 'own server']});
+  }},
+  'settings-apart-nobody': {at: 'settings', on: 'window', data: apart([]), act: async p => {
+    await apartKey(p, OPENS).click(); for (const b of await apartRow(p).locator('.opt').all()) await b.click(); await apartIs(p, {ticked: [], says: ['Choose at least one account.']}); if (await apartKey(p, 'Switch on').isEnabled()) throw new Error('it goes on for nobody');
+  }},
+  'settings-apart-cancel': {at: 'settings', on: 'window', data: apart([]), act: async p => { await apartKey(p, OPENS).click(); await apartKey(p, 'Cancel').click(); await apartIs(p, {not: ['Which accounts']}); if (await p.evaluate(() => document.activeElement.dataset.k) !== 'apart') throw new Error('the focus is lost') }},
+  'settings-apart-on': {at: 'settings', on: 'window', both: true, data: apart(['a1', 'a4']), act: p => apartIs(p, {on: true, says: ['On, for personal and own server.', 'No folder'], not: ['Which accounts']})},
+  'settings-apart-change': {at: 'settings', on: 'window', data: apart(['a1', 'a4']), act: async p => { await apartRow(p).getByRole('button', {name: 'Change which'}).click(); await apartIs(p, {on: true, ticked: ['personal', 'own server'], says: ['Save']}) }},
+  // What is at work stops: a person hears that first.
+  'settings-apart-stops': {at: 'settings', on: 'window', data: d => { apart(['a1', 'a4'])(d); d.state.sessions.push(...bareWork()) }, act: async p => {
+    const said = []; p.on('dialog', d => { said.push(d.message()); return d.dismiss() }); await apartKey(p, OPENS).click(); await p.waitForTimeout(100);
+    if (!/^Switch off sessions without a folder\?\n\nThis stops 2 running sessions\./.test(said.join())) throw new Error('it asks: ' + said); await apartIs(p, {on: true});
+  }},
+  'settings-apart-sandbox': {at: 'settings', on: 'window', data: apart([], 'sandbox'), act: async p => { await apartIs(p, {says: ['Off. Agents only work in the sandbox on this computer.']}); if (await apartKey(p, OPENS).isEnabled()) throw new Error('it can go on') }},
+  'settings-apart-ask': {at: 'settings', on: 'window', data: apart([], 'ask'), act: async p => { await apartKey(p, OPENS).click(); await apartIs(p, {says: [WORDS, 'Agents here ask first, ' + ASKED, AROUND], not: [FIRST]}) }},
+  'settings-apart-not-chosen': {at: 'settings', on: 'window', data: apart([], 'auto', false), act: async p => { await apartKey(p, OPENS).click(); await apartIs(p, {says: ['Agents here ask first until you choose on top of this page how they work, ' + ASKED], not: [FIRST]}) }},
+  'settings-apart-one': {at: 'settings', on: 'window', data: d => { d.app.accounts = d.app.accounts.slice(0, 1); apart([])(d) }, act: async p => { await apartKey(p, OPENS).click(); await apartIs(p, {ticked: ['personal']}) }},
+  'settings-apart-ten': {at: 'settings', on: 'window', data: d => { d.app.accounts.push(...['the account of the bakery with a name that is really too long', 'Seat 3', 'Seat 4', 'Seat 5', 'Seat 6', 'Seat 7'].map((name, i) => ({...d.app.accounts[0], id: 'b' + i, name, ...(i === 3 && {signedIn: false})}))); apart([])(d) }, act: async p => { await apartKey(p, OPENS).click(); await apartIs(p, {says: ['not signed in']}) }},
+  'settings-apart-ten-on': {at: 'settings', on: 'window', data: d => { d.app.accounts.push(...['the account of the bakery with a name that is really too long', 'Seat 3', 'Seat 4', 'Seat 5', 'Seat 6', 'Seat 7'].map((name, i) => ({...d.app.accounts[0], id: 'b' + i, name}))); apart(d.app.accounts.map(a => a.id))(d) }, act: p => apartIs(p, {on: true})},
+  'settings-apart-older': {at: 'settings', on: 'window', data: apart(undefined), act: async p => { await to('Use from sessions')(p); if (await apartRow(p).count()) throw new Error('an app that does not know it has the switch') }},
   'settings-files': {at: 'settings', data: d => { d.state.files = [{id: 'f1', folder: 'webshop', name: 'a-report-with-a-name-that-is-really-long-and-goes-on.pdf', size: 2400000, at: NOW - 5 * MIN, by: 'desktop'}, {id: 'f2', folder: 'notes', name: 'plan.md', size: 900, at: NOW - 90 * MIN, by: 'phone', own: true}] }, act: to('Shared files')},
   'shared-page': {at: 's/s2', data: pages, talk: sharing},
   'shared-page-deleted': {at: 's/s2', talk: sharing},
