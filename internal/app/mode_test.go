@@ -621,6 +621,7 @@ func TestTheMergeToolGoesByTheProject(t *testing.T) {
 			sha = "moves"
 		}
 		for _, s := range []string{"here", "box"} {
+			a.works.change(s, func(w *work) { w.Role = wire.Coordinator })
 			merged, looks = 0, 0
 			text, ok := a.merge(s, json.RawMessage(`{"repo":"me/shop","number":7}`))
 			if goes := x.says == "Merged"; !strings.Contains(text, x.says) || ok != goes || (merged == 1) != goes {

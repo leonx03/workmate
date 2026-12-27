@@ -310,3 +310,30 @@ func TestTheLargestStopsWhenMemoryRunsOut(t *testing.T) {
 	cancel()
 	<-done
 }
+
+// An agent that only has to be there, to be asked something for an update, is not worth
+// waiting for memory. Its session shows nothing of it.
+func TestWakingWaitsForNobody(t *testing.T) {
+	m := newMemoryTest(t, 15<<30)
+	m.memory.mu.Lock()
+	m.memory.line = append(m.memory.line, "session000")
+	m.memory.mu.Unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	err := m.wake(ctx, wire.Command{Session: "boss0000", Folder: m.cfg.Folders[0].Path, Account: "default"})
+	if err == nil || !strings.Contains(err.Error(), "were first") {
+		t.Errorf("while others are first: %v", err)
+	}
+	if evs := m.events("boss0000"); len(evs) != 0 {
+		t.Errorf("the session shows %+v", evs)
+	}
+	m.memory.mu.Lock()
+	m.memory.line = nil
+	m.memory.mu.Unlock()
+	if err := m.wake(t.Context(), wire.Command{Session: "boss0000", Folder: m.cfg.Folders[0].Path, Account: "default"}); err != nil {
+		t.Errorf("with room: %v", err)
+	}
+	if n := m.opt.Agent.Idle(); n != 1 || len(m.events("boss0000")) != 0 || m.memory.starting() != 1 {
+		t.Errorf("%d agents, %d starting, and the session shows %+v", n, m.memory.starting(), m.events("boss0000"))
+	}
+}

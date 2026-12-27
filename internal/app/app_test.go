@@ -93,6 +93,71 @@ func TestOutboxTellsWhatItCannotKeep(t *testing.T) {
 	}
 }
 
+// What did not fit on the disk is written down once the server has it, and not
+// when the server only has what came before.
+func TestOutboxWaitsForTheServerWithAFullDisk(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "outbox.jsonl")
+	o, err := openOutbox(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer o.file.Close()
+	o.add("s", wire.Event{Kind: wire.Text, Text: "one"})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	sends, has := make(chan string, 9), make(chan bool, 9)
+	go o.run(ctx, func(_ context.Context, b []byte) error {
+		var batch []wire.Posted
+		json.Unmarshal(b, &batch)
+		text := ""
+		for _, p := range batch {
+			text += p.Event.Text + " "
+		}
+		sends <- text
+		select {
+		case <-has:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}, func(context.Context) {})
+	next := func(want string) {
+		t.Helper()
+		select {
+		case got := <-sends:
+			if got != want {
+				t.Fatalf("it sends %q and not %q", got, want)
+			}
+		case <-ctx.Done():
+			t.Fatalf("it never sends %q", want)
+		}
+	}
+	next("one ")
+	bad, err := os.Open(path) // every write fails now, as on a full disk
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bad.Close()
+	o.disk.Lock()
+	good := o.file
+	o.file = bad
+	o.disk.Unlock()
+	defer good.Close()
+	if o.add("s", wire.Event{Kind: wire.Text, Text: "two"}) == nil || !o.broken() {
+		t.Fatal("it says that a step is kept that is not")
+	}
+	has <- true
+	next("two ") // so it is done with the first one
+	if !o.broken() {
+		t.Error("a step that nobody has counts as written down, because the server has the one before")
+	}
+	has <- true
+	o.drained(ctx)
+	if ctx.Err() != nil || o.broken() {
+		t.Error("the server has all, and still nothing may go on")
+	}
+}
+
 func TestASessionStopsWhenNothingCanBeKept(t *testing.T) {
 	m := newMemoryTest(t, 15<<30)
 	m.say(t.Context(), "writing0", "think")

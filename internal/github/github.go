@@ -3,6 +3,7 @@ package github
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,13 +14,19 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/leonx03/workmate/internal/wire"
 )
 
 const (
 	perAsk   = 40 // questions in one request
+	fewer    = 10 // the same, after GitHub could not do so many in time
 	tryAgain = 5 * time.Minute
+
+	maxAnswer = 32 << 20 // bytes; 40 questions about branches with ten pull requests and 100 checks each take 10 MB
+	maxRuns   = 30       // checks of a pull request that are told by name
+	maxName   = 80       // characters
 )
 
 // ErrNoSignIn says that this computer has no working sign-in to GitHub.
@@ -146,26 +153,69 @@ func (c *Client) SignedIn(ctx context.Context) bool {
 }
 
 // Look answers each question with its pull requests. An answer is nil where
-// GitHub could not tell, such as for a repository that this sign-in cannot see.
-func (c *Client) Look(ctx context.Context, refs []Ref) ([][]wire.PR, error) {
-	out := make([][]wire.PR, 0, len(refs))
-	for part := range slices.Chunk(refs, perAsk) {
-		got, err := c.look(ctx, part)
-		if err != nil {
-			return nil, err
+// GitHub could not tell, such as for a repository that this sign-in cannot see. A
+// request that fails does the same for its own questions, and failed says of which
+// questions that is so. There is only an error if there is no answer at all.
+func (c *Client) Look(ctx context.Context, refs []Ref) (out [][]wire.PR, failed []bool, err error) {
+	out, failed = make([][]wire.PR, len(refs)), slices.Repeat([]bool{true}, len(refs))
+	var wrong error
+	answered, times := false, 0
+	// ask says whether it helps to ask more.
+	var ask func(from, to, size int) bool
+	ask = func(from, to, size int) bool {
+		for end := from; from < to; from = end {
+			n := size
+			if !answered && times > 0 { // first see whether it answers anything
+				n = fewer
+			}
+			end = min(from+n, to)
+			got, err := c.look(ctx, refs[from:end])
+			if err == nil {
+				answered = true
+				copy(out[from:end], got)
+				clear(failed[from:end])
+				continue
+			}
+			// All of the first group and one after that is enough to say that it is down.
+			wrong, times = err, times+1
+			if !errors.As(err, new(tooLate)) || !answered && times > perAsk/fewer+1 {
+				return false
+			}
+			if end-from > fewer && !ask(from, end, fewer) {
+				return false
+			}
 		}
-		out = append(out, got...)
+		return true
 	}
-	return out, nil
+	ask(0, len(refs), perAsk)
+	if !answered && wrong != nil {
+		return nil, nil, wrong
+	}
+	return out, failed, nil
+}
+
+// tooLate is the error of a question that takes GitHub too long. That it is down
+// looks the same.
+type tooLate struct{ error }
+
+func late(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return tooLate{err}
+	}
+	return err
 }
 
 const fields = `
 fragment F on PullRequest {
-  number title state isDraft reviewDecision
+  number title state isDraft reviewDecision mergeable
   repository { nameWithOwner }
   headRepositoryOwner { login }
   latestOpinionatedReviews(first: 50, writersOnly: true) { nodes { state } }
-  commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+  commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 100) { totalCount nodes {
+    __typename
+    ... on CheckRun { name status conclusion startedAt checkSuite { workflowRun { event workflow { name } } } }
+    ... on StatusContext { context state createdAt }
+  } } } } } }
 }`
 
 // question writes the request. All that comes from a repository goes in as a
@@ -192,20 +242,54 @@ func question(refs []Ref) (string, map[string]any) {
 	return "query(" + strings.TrimSuffix(names.String(), ", ") + ") {\n" + body.String() + "}" + fields, vars
 }
 
+// MergeUnsure is the Merge of a PR about which GitHub does not know it now. It
+// is not for the server: who asked keeps what it knew.
+const MergeUnsure = "unsure"
+
 type pull struct {
 	Number         int
 	Title          string
 	State          string
 	IsDraft        bool
 	ReviewDecision string
+	Mergeable      string
 	Repository     struct{ NameWithOwner string }
 	Head           struct{ Login string }                   `json:"headRepositoryOwner"`
 	Reviews        struct{ Nodes []struct{ State string } } `json:"latestOpinionatedReviews"`
 	Commits        struct {
 		Nodes []struct {
-			Commit struct{ StatusCheckRollup struct{ State string } }
+			Commit struct {
+				OID               string
+				StatusCheckRollup struct {
+					State    string
+					Contexts struct {
+						TotalCount int
+						Nodes      []check
+					}
+				}
+			}
 		}
 	}
+}
+
+// check is a CheckRun, such as those of GitHub Actions, or a StatusContext, which
+// is how other services tell the same.
+type check struct {
+	Type       string `json:"__typename"`
+	Name       string
+	Status     string
+	Conclusion string
+	StartedAt  string
+	CheckSuite struct {
+		WorkflowRun struct {
+			Event    string
+			Workflow struct{ Name string }
+		}
+	}
+
+	Context   string
+	State     string
+	CreatedAt string
 }
 
 // graphQL asks a question in GitHub's own language, and reads the answer.
@@ -228,13 +312,15 @@ func (c *Client) graphQL(ctx context.Context, query string, vars map[string]any,
 	req.Header.Set("User-Agent", "workmate")
 	resp, err := c.do(http.DefaultClient, req)
 	if err != nil {
-		return err
+		return late(err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode >= http.StatusInternalServerError {
+		return tooLate{fmt.Errorf("GitHub: %s", resp.Status)}
+	} else if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("GitHub: %s", resp.Status)
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(answer)
+	return late(json.NewDecoder(io.LimitReader(resp.Body, maxAnswer)).Decode(answer))
 }
 
 func (c *Client) look(ctx context.Context, refs []Ref) ([][]wire.PR, error) {
@@ -275,7 +361,99 @@ func (c *Client) look(ctx context.Context, refs []Ref) ([][]wire.PR, error) {
 }
 
 func (p *pull) row() wire.PR {
-	return wire.PR{Repo: p.Repository.NameWithOwner, Number: p.Number, Title: p.Title, State: p.state(), Checks: p.checks()}
+	out := wire.PR{Repo: p.Repository.NameWithOwner, Number: p.Number, Title: p.Title, State: p.state(), Checks: p.checks(), Merge: p.merge()}
+	if p.State == "OPEN" && len(p.Commits.Nodes) > 0 {
+		last := p.Commits.Nodes[0].Commit
+		out.Commit = last.OID
+		out.Runs, out.More = runs(last.StatusCheckRollup.Contexts.Nodes)
+		out.More += max(last.StatusCheckRollup.Contexts.TotalCount-len(last.StatusCheckRollup.Contexts.Nodes), 0)
+	}
+	return out
+}
+
+// merge says whether the pull request can be merged now.
+func (p *pull) merge() string {
+	switch {
+	case p.State != "OPEN":
+	case p.Mergeable == "CONFLICTING":
+		return wire.MergeConflicts
+	case p.Mergeable == "UNKNOWN":
+		return MergeUnsure
+	case p.Mergeable == "MERGEABLE" && p.checks() == wire.ChecksPassed && !p.IsDraft && p.ReviewDecision != "REVIEW_REQUIRED" && p.state() != wire.Changes:
+		return wire.MergeReady
+	}
+	return ""
+}
+
+// order is that of the checks in the list: what needs attention comes first.
+var order = []string{wire.ChecksFailed, wire.ChecksRunning, wire.ChecksWaiting, wire.ChecksPassed, wire.ChecksSkipped}
+
+// runs gives the checks by name, and how many did not fit.
+func runs(list []check) (out []wire.Check, more int) {
+	type key struct{ name, workflow, event string }
+	newest := map[key]check{}
+	for _, c := range list {
+		if c.Type == "StatusContext" {
+			c.Name, c.StartedAt = c.Context, c.CreatedAt
+		} else if c.Type != "CheckRun" {
+			continue // GitHub gave nothing here, or something new
+		}
+		run := c.CheckSuite.WorkflowRun
+		k := key{c.Name, run.Workflow.Name, run.Event}
+		// One without a time did not begin yet. The times of GitHub sort as text.
+		if was, twice := newest[k]; !twice || c.StartedAt == "" || was.StartedAt != "" && c.StartedAt >= was.StartedAt {
+			newest[k] = c
+		}
+	}
+	for _, c := range newest {
+		out = append(out, wire.Check{Name: oneLine(c.Name), State: c.state()})
+	}
+	slices.SortFunc(out, func(a, b wire.Check) int {
+		return cmp.Or(slices.Index(order, a.State)-slices.Index(order, b.State), strings.Compare(a.Name, b.Name))
+	})
+	if len(out) > maxRuns {
+		out, more = out[:maxRuns:maxRuns], len(out)-maxRuns
+	}
+	return out, more
+}
+
+func (c *check) state() string {
+	how := c.Conclusion
+	if c.Type == "StatusContext" {
+		how = c.State
+	} else if c.Status == "IN_PROGRESS" {
+		return wire.ChecksRunning
+	} else if c.Status != "COMPLETED" {
+		return wire.ChecksWaiting
+	}
+	switch how {
+	case "SUCCESS":
+		return wire.ChecksPassed
+	case "NEUTRAL", "SKIPPED":
+		return wire.ChecksSkipped
+	case "FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE":
+		return wire.ChecksFailed
+	case "PENDING", "EXPECTED":
+		return wire.ChecksRunning
+	}
+	return wire.ChecksWaiting
+}
+
+// oneLine is the name of a check as it can be shown: whoever writes in the
+// repository chose it.
+func oneLine(name string) string {
+	name = strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return ' '
+		} else if !unicode.IsPrint(r) {
+			return -1
+		}
+		return r
+	}, name)), " ")
+	if r := []rune(name); len(r) > maxName {
+		return string(r[:maxName-1]) + "…"
+	}
+	return name
 }
 
 // checks says how the checks of the last commit are doing. Without checks, and

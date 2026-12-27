@@ -1,7 +1,11 @@
 // Package wire holds what the app, the server and the page say to each other.
 package wire
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"reflect"
+	"slices"
+)
 
 // Kinds of Event. A session is the list of its events and nothing else.
 const (
@@ -22,6 +26,7 @@ const (
 	Archive = "archive" // a person put the session away, or took it back; OK says which
 	Shared  = "shared"  // the session shared the file Text in Folder; ID is that of the file
 	Tasks   = "tasks"   // the task list of a manager, all of it each time
+	Stands  = "stands"  // how far a piece of work is, as its coordinator says: Work, all of it each time
 	Lost    = "lost"    // a line on disk that could not be read
 	Turned  = "turn"    // Turn says what the turn that ends now took; Done or Stopped follows
 
@@ -59,6 +64,44 @@ func Reads(tool string) bool {
 	return false
 }
 
+// What a Coordinator keeps outside its conversation. Only the server makes these steps.
+const (
+	KeptState = "state"   // where it is, in Text, all of it each time
+	Decided   = "decided" // Decision, all of it each time: one with the same ID takes the place of the one before
+)
+
+// Decision is what a person decided, in their own words.
+type Decision struct {
+	ID    string   `json:"id"`              // d1, d2 and so on, by the server
+	About string   `json:"about"`           // the question or the subject, as the coordinator says it
+	Words string   `json:"words"`           // of the person, exactly, with the lines that they hang on
+	Place [][2]int `json:"place,omitempty"` // where those are in the message: first the words, then what they hang on
+	Part  bool     `json:"part,omitempty"`  // not all that they lean on fits, so they can mean something else
+	Seq   int64    `json:"seq"`             // of the message they are in
+	At    int64    `json:"at"`              // of that message
+	Done  int64    `json:"done,omitempty"`  // when it was put away
+	Why   string   `json:"why,omitempty"`   // and the reason
+}
+
+// Remembered is what a coordinator keeps, for a person to read.
+type Remembered struct {
+	Decisions []Decision `json:"decisions"` // that count, by the time they were said
+	State     string     `json:"state,omitempty"`
+	At        int64      `json:"at,omitempty"`   // of the state
+	Open      []Unkept   `json:"open"`           // the oldest first
+	Left      int        `json:"left,omitempty"` // older messages that are not in it
+	Noes      int        `json:"noes,omitempty"` // and older times that they refused something
+}
+
+// Unkept is what a person wrote or refused, from which no decision was kept.
+type Unkept struct {
+	Seq     int64  `json:"seq"`
+	At      int64  `json:"at"`
+	Text    string `json:"text"`             // or what they refused
+	Before  string `json:"before,omitempty"` // what the coordinator said just before a short one
+	Refused bool   `json:"refused,omitempty"`
+}
+
 // Event is one step in a session.
 type Event struct {
 	Seq      int64    `json:"seq,omitempty"` // place in the session, from 1
@@ -92,11 +135,16 @@ type Event struct {
 	Role     string   `json:"role,omitempty"`    // of a session that leads others
 	From     string   `json:"from,omitempty"`    // the session that a message comes from, if not from a person
 	About    int64    `json:"about,omitempty"`   // of a report: the Seq of the message in From that it is about
+	Faults   []Fault  `json:"faults,omitempty"`  // of a message about sessions that work for it: what is wrong with their pull requests
 	Cut      string   `json:"cut,omitempty"`     // of a Stopped: a turn was cut off, and how; of a User: that turn goes on with this
 	Behind   bool     `json:"behind,omitempty"`  // of a Tool or Result: a command that goes on in the background
 	Parent   string   `json:"parent,omitempty"`  // of a Tool, Result or Ask: the step that began the subagent it is of, always the outermost one
 	Tasks    []Task   `json:"tasks,omitempty"`
+	Work     *Work    `json:"work,omitempty"`
 	Files    []File   `json:"files,omitempty"` // that a person added to a message
+	Asks     []string `json:"asks,omitempty"`  // of a Stopped for an update: the questions that this does not close
+
+	Decision *Decision `json:"decision,omitempty"`
 
 	// Raw is the whole step, if the server did not know its kind.
 	Raw json.RawMessage `json:"raw,omitempty"`
@@ -138,17 +186,20 @@ type Session struct {
 	Place      string   `json:"place,omitempty"`  // empty is Direct, from before there was a choice
 	PRs        []PR     `json:"prs,omitempty"`
 	State      string   `json:"state"`
+	At         int64    `json:"at,omitempty"`      // it came to its state
 	Context    *Context `json:"context,omitempty"` // as last measured
 	Compacting bool     `json:"compacting,omitempty"`
-	Queued     bool     `json:"queued,omitempty"` // running, but no agent took the message yet
-	Cut        bool     `json:"cut,omitempty"`    // its last turn was cut off, and can go on
-	Parked     bool     `json:"parked,omitempty"` // running, but its agent was stopped for an update, and goes on after that
+	Packing    int64    `json:"packing,omitempty"` // since when it is compacting, in Unix milliseconds
+	Queued     bool     `json:"queued,omitempty"`  // running, but no agent took the message yet
+	Cut        bool     `json:"cut,omitempty"`     // its last turn was cut off, and can go on
+	Parked     bool     `json:"parked,omitempty"`  // running, but its agent was stopped for an update, and goes on after that
 	Archived   bool     `json:"archived,omitempty"`
 	Updated    int64    `json:"updated"`
 	Last       int64    `json:"last"`             // Seq of the last event
 	Role       string   `json:"role,omitempty"`   // Coordinator or Manager, from the start; only a person starts a Coordinator
 	Parent     string   `json:"parent,omitempty"` // the session that started this one
 	Tasks      []Task   `json:"tasks,omitempty"`
+	Work       *Work    `json:"work,omitempty"` // of a session with which a piece of work began; never changed, only replaced
 	Now        *Now     `json:"now,omitempty"`  // made by the server; never changed, only replaced
 	Need       *Need    `json:"need,omitempty"` // made by the server for a page; nil from an older one
 
@@ -164,12 +215,16 @@ type Session struct {
 type Need struct {
 	Kind string `json:"kind"`
 	Seq  int64  `json:"seq"` // of the step that began it, so the same thing is never new twice
+
+	// Since is for one that is stuck but did not stop: its agent gave no sign of
+	// life since then. In Unix milliseconds.
+	Since int64 `json:"since,omitempty"`
 }
 
 // Kinds of Need.
 const (
 	NeedAsk   = "ask"   // it asks something
-	NeedStuck = "stuck" // it stopped, and nobody else goes on with it
+	NeedStuck = "stuck" // it stopped, and nobody else goes on with it; or its agent gives no sign of life
 	NeedReady = "ready" // it has finished
 )
 
@@ -195,10 +250,36 @@ type Task struct {
 // TaskStates are the states of a Task.
 var TaskStates = []string{"todo", "busy", "done", "stuck"}
 
+// Work is how far a piece of work is, as its coordinator said. That a session of it
+// works, asks or stopped, and how its pull request is, Workmate sees by itself.
+type Work struct {
+	Step string   `json:"step"` // one of the WorkSteps
+	At   int64    `json:"at"`   // when that was said
+	With []Helper `json:"with,omitempty"`
+}
+
+// Helper is another session on the same piece of work.
+type Helper struct {
+	ID string `json:"id"`
+	As string `json:"as"` // the step that it was named with last: with WorkReview it is a reviewer
+	At int64  `json:"at"` // when it was
+}
+
+// Steps of a piece of work.
+const (
+	WorkBuilding = "building"
+	WorkReady    = "ready" // for a review
+	WorkReview   = "review"
+	WorkFixing   = "fixing"
+)
+
+// WorkSteps are all of them.
+var WorkSteps = []string{WorkBuilding, WorkReady, WorkReview, WorkFixing}
+
 // Lead is what the agent of a leading session asks of the server.
 type Lead struct {
 	Session string `json:"session"` // that leads
-	Do      string `json:"do"`      // look, folders, read, start, manage (start a Manager), send, stop, archive, pr or tasks
+	Do      string `json:"do"`      // look, folders, read, start, manage (start a Manager), send, stop, archive, pr, merge (pr, for a Manager), tasks, step, back, state or decide
 	To      string `json:"to,omitempty"`
 	Folder  string `json:"folder,omitempty"`
 	Place   string `json:"place,omitempty"`
@@ -210,8 +291,26 @@ type Lead struct {
 	Text    string `json:"text,omitempty"`
 	Repo    string `json:"repo,omitempty"`
 	Number  int    `json:"number,omitempty"`
+	Commit  string `json:"commit,omitempty"` // for pr and merge: the last one of the pull request, as GitHub says now
 	Tasks   []Task `json:"tasks,omitempty"`
-	OK      bool   `json:"ok,omitempty"` // a person approved what Led.Ask said
+
+	Step string   `json:"step,omitempty"` // one of the WorkSteps
+	With []string `json:"with,omitempty"` // other sessions that do it
+
+	// For decide: what a Coordinator keeps, or with Done puts away. For state that is Text.
+	About string `json:"about,omitempty"`
+	Words string `json:"words,omitempty"`
+	Done  string `json:"done,omitempty"` // the ID of a Decision
+	Why   string `json:"why,omitempty"`
+
+	// For back: a Coordinator reads its own conversation. Without Find and From it gets
+	// what is kept, and with Open what a person wrote that no Decision covers.
+	Open bool   `json:"open,omitempty"`
+	Find string `json:"find,omitempty"` // words
+	From int64  `json:"from,omitempty"` // the Seq to read on from; with Find, the one to look before
+	Skip int    `json:"skip,omitempty"` // bytes of the step From that it has already
+
+	OK bool `json:"ok,omitempty"` // a person approved what Led.Ask said
 }
 
 // Led is the answer. With Ask nothing happened yet: a person has to approve.
@@ -229,6 +328,10 @@ type Led struct {
 	// Leads says that Ask is about a Manager. That alone asks nothing where agents
 	// go on by themselves.
 	Leads bool `json:"leads,omitempty"`
+
+	// Over is the Coordinator that started the Manager that wants to merge. The app
+	// goes by the rights of both.
+	Over string `json:"over,omitempty"`
 }
 
 // PR is a pull request on GitHub.
@@ -238,6 +341,38 @@ type PR struct {
 	Title  string `json:"title"`
 	State  string `json:"state"`
 	Checks string `json:"checks,omitempty"` // of the last commit, while the pull request is open
+
+	// These too are only there while it is open, and not from an older app.
+	Commit string  `json:"commit,omitempty"` // the last one
+	Merge  string  `json:"merge,omitempty"`  // MergeReady, MergeConflicts, or empty for anything else
+	Runs   []Check `json:"runs,omitempty"`   // each check of that commit, what needs attention first
+	More   int     `json:"more,omitempty"`   // checks that did not fit
+}
+
+// Same reports whether two are equal in all.
+func (p PR) Same(q PR) bool {
+	a, b := p.Runs, q.Runs
+	p.Runs, q.Runs = nil, nil
+	return slices.Equal(a, b) && reflect.DeepEqual(p, q)
+}
+
+// Fault is a commit of a PR of which the checks failed, or that has conflicts.
+type Fault struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	Commit string `json:"commit"`
+}
+
+// Fault gives what is wrong with the last commit. An older app does not say which
+// one that is, so then nobody can know whether it is new.
+func (p PR) Fault() (f Fault, is bool) {
+	return Fault{p.Repo, p.Number, p.Commit}, p.Commit != "" && (p.Checks == ChecksFailed || p.Merge == MergeConflicts)
+}
+
+// Check is one of the checks (CI) of a PR.
+type Check struct {
+	Name  string `json:"name"` // comes from the repository
+	State string `json:"state"`
 }
 
 // States of a PR.
@@ -250,11 +385,19 @@ const (
 	Closed   = "closed" // without merging
 )
 
-// How the checks (CI) of a PR are doing.
+// Whether a PR can be merged.
+const (
+	MergeReady     = "ready" // nothing is in the way
+	MergeConflicts = "conflicts"
+)
+
+// How the checks (CI) of a PR are doing: all together, or one Check.
 const (
 	ChecksRunning = "running"
 	ChecksPassed  = "passed"
 	ChecksFailed  = "failed"
+	ChecksWaiting = "waiting" // only of one Check: it did not begin
+	ChecksSkipped = "skipped" // the same: it had nothing to say
 )
 
 // Context is how full a conversation is, in tokens as the agent counts them.
@@ -278,6 +421,7 @@ type Turn struct {
 	Asked   int64 `json:"asked,omitempty"`   // waiting for a person
 	Compact int64 `json:"compact,omitempty"` // making a summary
 	First   int64 `json:"first,omitempty"`   // from the begin to the first sign of the model
+	Silent  int64 `json:"silent,omitempty"`  // the longest time without a sign of life, while nothing ran that explains it
 
 	In     int `json:"in,omitempty"`     // tokens to the model, over all requests
 	Cached int `json:"cached,omitempty"` // of In: what the provider still knew
@@ -429,6 +573,7 @@ type Command struct {
 	Only    []string `json:"only,omitempty"`  // of a stop: the messages that it is about, each as in a Got; empty is all that the session does
 	Files   []File   `json:"files,omitempty"` // with a message; the app fetches what is in them
 	Pause   *Pause   `json:"pause,omitempty"`
+	On      bool     `json:"on,omitempty"` // of a message: a turn that was cut off or stopped for an update goes on with it
 }
 
 // Pausing is the kind of Command about an update of Workmate, for which the app
@@ -666,7 +811,8 @@ type About struct {
 	Unsent    bool     `json:"unsent,omitempty"`    // no branch of the one on GitHub is known here
 	Holds     bool     `json:"holds,omitempty"`     // there are repositories in it, and it is none itself
 	Empty     bool     `json:"empty,omitempty"`
-	Only      *Only    `json:"only,omitempty"` // if that was asked
+	Problem   string   `json:"problem,omitempty"` // it could not be seen where it is linked to
+	Only      *Only    `json:"only,omitempty"`    // if that was asked
 }
 
 // Only is the work in a repository that no remote has, by what is known on the
@@ -676,6 +822,10 @@ type Only struct {
 	Branches []Ahead `json:"branches,omitempty"` // the one with the most first
 	More     int     `json:"more,omitempty"`     // branches that are not in the list
 	Problem  string  `json:"problem,omitempty"`  // it could not be seen
+
+	// Sessions are those with a copy of it, or at work in it. An older app does
+	// not say, and that is not the same as none.
+	Sessions []string `json:"sessions"`
 }
 
 // Ahead is a branch with the number of its commits that no remote has. Without
@@ -718,6 +868,17 @@ type Hello struct {
 	Run    string `json:"run,omitempty"`    // this start of the app, and no other
 	Pauses bool   `json:"pauses,omitempty"` // it knows Pausing
 	Paused string `json:"paused,omitempty"` // the update that it is getting ready for
+
+	Keeps bool     `json:"keeps,omitempty"` // it takes answers while it is getting ready, and keeps open questions over an update
+	Open  []string `json:"open,omitempty"`  // of those, the questions before a turn
+}
+
+// Ping says every few seconds that the app is there. Another one than that has no
+// body, and says nothing of the sessions.
+type Ping struct {
+	// Silent are the sessions whose agent gives no sign of life for too long, all
+	// of them each time, with since when in Unix milliseconds.
+	Silent map[string]int64 `json:"silent"`
 }
 
 // Memory is that of a computer with agents, in bytes.

@@ -46,6 +46,13 @@ func (w *waiting) stop(session string) {
 	}
 }
 
+// starts is told that the agent of a session starts now.
+func (w *waiting) starts(session string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.fresh[session] = time.Now()
+}
+
 // starting counts the agents that started a moment ago.
 func (w *waiting) starting() uint64 {
 	w.mu.Lock()
@@ -108,12 +115,10 @@ func (a *App) waitForRoom(ctx context.Context, session string, boxed bool) error
 			a.update.leave(session)
 			continue
 		}
-		why := "Other sessions wait for memory too, and were first."
+		why := othersFirst
 		if w.first(session) {
 			if why = a.short(ctx, boxed); why == "" {
-				w.mu.Lock()
-				w.fresh[session] = time.Now()
-				w.mu.Unlock()
+				w.starts(session)
 				if told != "" {
 					say(wire.Event{Kind: wire.Result, OK: true, Text: "There is room now."})
 				}
@@ -131,6 +136,20 @@ func (a *App) waitForRoom(ctx context.Context, session string, boxed bool) error
 		}
 		pause(ctx, time.Second)
 	}
+}
+
+const othersFirst = "Other sessions wait for memory too, and were first."
+
+// noRoom says why an agent for which it is not worth waiting cannot start now, or
+// nothing if it can.
+func (a *App) noRoom(ctx context.Context, boxed bool) string {
+	a.memory.mu.Lock()
+	others := len(a.memory.line) > 0
+	a.memory.mu.Unlock()
+	if others {
+		return othersFirst
+	}
+	return a.short(ctx, boxed)
 }
 
 // short says why there is no room for one more agent, or nothing if there is.

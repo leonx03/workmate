@@ -53,10 +53,14 @@ type work struct {
 	Active   int64     `json:"active,omitempty"`   // Unix milliseconds
 	Added    []string  `json:"addedIDs,omitempty"` // of the files that people added; each names a folder
 
+	Role   string            `json:"role,omitempty"` // of a session that leads others
 	Model  string            `json:"model,omitempty"`
 	Seen   map[string]string `json:"seen,omitempty"`   // files of such a folder that somebody else changed, as a hash
 	Told   map[string]string `json:"told,omitempty"`   // the notes that the conversation of each account has, as a hash
 	Copies []repoCopy        `json:"copies,omitempty"` // of the linked repositories, if the folder has those
+	Hosts  []string          `json:"hosts,omitempty"`  // that a person let its sandbox reach
+	Places []string          `json:"places,omitempty"` // here, that a person let it read with use_computer; also of a session on another computer
+	Kept   []agent.Kept      `json:"kept,omitempty"`   // what it asked when it was stopped for an update
 
 	list []wire.Folder // of who comes from another computer: the folders here, with its rights in them
 }
@@ -90,7 +94,49 @@ type works struct {
 	last    map[string]chan struct{} // closed when the last message of a session is on its way
 	halts   []*halting               // messages on their way to an agent
 	wake    chan struct{}
-	pending sync.WaitGroup
+	pending underway
+	behind  bool            // the disk still has what is gone here
+	leaving map[string]bool // sessions that were deleted, as long as Workmate cleans up after them
+}
+
+// underway counts what is not done yet, as a WaitGroup does. But that panics if something
+// begins just when a wait for the rest ends. Here it can: a message comes in at any
+// moment, and while the app closes, an update can still wake an agent.
+type underway struct {
+	mu   sync.Mutex
+	n    int
+	none chan struct{} // closed when n is 0 again
+}
+
+func (u *underway) Go(f func()) {
+	u.mu.Lock()
+	if u.n++; u.n == 1 {
+		u.none = make(chan struct{})
+	}
+	u.mu.Unlock()
+	go func() {
+		defer func() {
+			u.mu.Lock()
+			defer u.mu.Unlock()
+			if u.n--; u.n == 0 {
+				close(u.none)
+			}
+		}()
+		f()
+	}()
+}
+
+// Wait returns once nothing is left, also of what began while it waited.
+func (u *underway) Wait() {
+	for {
+		u.mu.Lock()
+		n, none := u.n, u.none
+		u.mu.Unlock()
+		if n == 0 {
+			return
+		}
+		<-none
+	}
 }
 
 func (w *works) open(path string) error {
@@ -120,6 +166,66 @@ func (w *works) change(session string, f func(*work)) work {
 		store.WriteFile(w.path, b)
 	}
 	return *x
+}
+
+// surely is change for what must be on disk. Otherwise nothing changes.
+func (w *works) surely(session string, f func(*work)) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	old, now := w.all[session], &work{}
+	if old != nil {
+		*now = *old
+	}
+	f(now)
+	w.all[session] = now
+	b, err := json.Marshal(w.all)
+	if err == nil {
+		err = store.WriteFile(w.path, b)
+	}
+	if err != nil {
+		if w.all[session] = old; old == nil {
+			delete(w.all, session)
+		}
+	}
+	return err
+}
+
+// gone is surely for what is taken away. Here that is always so. With an error the
+// disk still has it, and each next write takes it off there too.
+func (w *works) gone(session string, f func(*work)) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if x := w.all[session]; x != nil {
+		now := *x
+		f(&now)
+		w.all[session] = &now
+	}
+	b, err := json.Marshal(w.all)
+	if err == nil {
+		err = store.WriteFile(w.path, b)
+	}
+	w.behind = err != nil
+	return err
+}
+
+// stays reports whether something that is gone here can still be on disk.
+func (w *works) stays() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.behind
+}
+
+// leaves notes that Workmate cleans up after a session that was deleted, or that
+// this ended.
+func (w *works) leaves(session string, on bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.leaving == nil {
+		w.leaving = map[string]bool{}
+	}
+	if w.leaving[session] = on; !on {
+		delete(w.leaving, session)
+	}
 }
 
 // drop forgets a session.
@@ -235,7 +341,7 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 			if w.Account != c.Account || w.Real != real {
 				w.Out, w.Wide = "", ""
 			}
-			w.Folder, w.Account, w.Place, w.Model, w.Real = c.Folder, c.Account, c.Place, c.Model, real
+			w.Folder, w.Account, w.Place, w.Model, w.Real, w.Role = c.Folder, c.Account, c.Place, c.Model, real, c.Role
 		}
 		a.held.changes(c.Session, job.Message, turn)
 		then := func() work { // the session as it is in the turn of this message
@@ -294,8 +400,7 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 		if err == nil && !a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
 			change() // a new agent starts with it; one at work refuses the message below
 			if woke != nil {
-				// Memory is not worth waiting for here.
-				if why := a.short(ctx, job.Boxed); why != "" {
+				if why := a.noRoom(ctx, job.Boxed); why != "" {
 					refuse(why)
 					return
 				}
@@ -307,7 +412,13 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 			} else if job.Boxed && signed {
 				err = a.imageFor(ctx, c.Session)
 			}
-			if err == nil && a.waitForRoom(ctx, c.Session, job.Boxed) != nil {
+			if err == nil && woke != nil {
+				if why := a.noRoom(ctx, job.Boxed); why != "" { // the image can have taken a while
+					refuse(why)
+					return
+				}
+				a.memory.starts(c.Session)
+			} else if err == nil && a.waitForRoom(ctx, c.Session, job.Boxed) != nil {
 				halted()
 				return
 			}
@@ -456,7 +567,9 @@ func ownBranch(session string) (name, branch string) {
 // that holds work that is nowhere else.
 func (a *App) forget(ctx context.Context, c wire.Command) {
 	a.takeBack(c.Session) // nobody can answer or stop them any more
+	a.works.leaves(c.Session, true)
 	a.works.inOrder(c.Session, func() {
+		defer a.works.leaves(c.Session, false)
 		a.endDesk(c.Session, "", closedNow)
 		a.opt.Agent.Stop(c.Session)
 		a.sweepAdded()
@@ -581,7 +694,7 @@ func (w *works) madeAt(session, text string) {
 	}
 	n, _ := strconv.Atoi(m[2])
 	w.change(session, func(x *work) {
-		if p := (wire.PR{Repo: m[1], Number: n}); !slices.Contains(x.Made, p) {
+		if p := (wire.PR{Repo: m[1], Number: n}); !slices.ContainsFunc(x.Made, p.Same) {
 			x.Made = append(slices.Clone(x.Made), p)
 		}
 	})
@@ -673,15 +786,20 @@ func (a *App) lookAtPRs(ctx context.Context) {
 	if len(refs) == 0 {
 		return
 	}
-	answers, err := a.opt.GitHub.Look(ctx, refs)
+	answers, failed, err := a.opt.GitHub.Look(ctx, refs)
 	if errors.Is(err, github.ErrNoSignIn) {
 		return
 	} else if err != nil {
-		w.mu.Lock() // try again in a minute
-		for _, id := range fresh {
+		failed = slices.Repeat([]bool{true}, len(refs))
+	}
+	w.mu.Lock() // try again in a minute
+	for i, id := range of {
+		if failed[i] && slices.Contains(fresh, id) && w.all[id] != nil {
 			w.fresh[id] = true
 		}
-		w.mu.Unlock()
+	}
+	w.mu.Unlock()
+	if err != nil {
 		return
 	}
 	found, unsure := map[string][]wire.PR{}, map[string]bool{}
@@ -692,7 +810,7 @@ func (a *App) lookAtPRs(ctx context.Context) {
 	for _, id := range slices.Compact(of) {
 		was := w.get(id).PRs
 		now := merge(found[id], was, unsure[id])
-		if slices.Equal(now, was) {
+		if slices.EqualFunc(now, was, wire.PR.Same) {
 			continue
 		}
 		w.change(id, func(x *work) { x.PRs = now })
@@ -777,13 +895,22 @@ func (x work) refs() []github.Ref {
 }
 
 // merge puts what was found in order, each pull request once. What GitHub could
-// not tell now stays as it was.
+// not tell now stays as it was, also whether it can be merged, as long as the
+// rest of what that goes by is the same.
 func merge(found, was []wire.PR, unsure bool) []wire.PR {
 	if unsure {
 		found = append(found, was...)
 	}
 	out := []wire.PR{}
 	for _, p := range found {
+		if p.Merge == github.MergeUnsure {
+			p.Merge = ""
+			if i := slices.IndexFunc(was, func(q wire.PR) bool {
+				return q.Repo == p.Repo && q.Number == p.Number && q.Commit == p.Commit && q.State == p.State && q.Checks == p.Checks
+			}); i >= 0 {
+				p.Merge = was[i].Merge
+			}
+		}
 		if !slices.ContainsFunc(out, func(q wire.PR) bool { return q.Repo == p.Repo && q.Number == p.Number }) {
 			out = append(out, p)
 		}

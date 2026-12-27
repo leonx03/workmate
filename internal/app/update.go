@@ -39,8 +39,7 @@ var usualTimes = updateTimes{Look: 500 * time.Millisecond, Tell: 5 * time.Second
 	Long: 10 * time.Minute, Again: 30 * time.Minute, Answer: 2 * time.Minute}
 
 var (
-	errUpdating = errors.New("Workmate is being updated; this question comes back in a moment")
-	errOldHost  = errors.New("this server does not know of updates")
+	errOldHost = errors.New("this server does not know of updates")
 )
 
 // updating is how far that is.
@@ -715,23 +714,16 @@ func (a *App) wake(ctx context.Context, c wire.Command) error {
 	}
 }
 
-// takeQuestionsBack closes the questions of Workmate before a turn. Nobody said no:
-// they come again with the message.
+// takeQuestionsBack writes down the questions of Workmate before a turn. They stay
+// open, and are the same ones when the message comes again.
 func (a *App) takeQuestionsBack() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for id, q := range a.asks {
 		delete(a.asks, id)
+		if (keeps{&a.works}).Keep(q.session, agent.Kept{ID: id, Hash: q.hash, First: true}) != nil {
+			a.record(q.session, wire.Event{Kind: wire.Answer, ID: id, By: "cancelled", At: time.Now().UnixMilli()})
+		}
 		close(q.done)
-		a.record(q.session, wire.Event{Kind: wire.Answer, ID: id, By: "cancelled", At: time.Now().UnixMilli()})
 	}
-}
-
-// refusesAnswer reports whether an answer has to wait for the update. In the middle
-// of a step that runs it does not, or that would never end.
-func (a *App) refusesAnswer(session, id string) bool {
-	if !a.update.held() || a.opt.Agent.Within(session, id) {
-		return false
-	}
-	return !strings.HasPrefix(id, "far-")
 }

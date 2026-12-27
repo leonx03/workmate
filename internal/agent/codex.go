@@ -74,9 +74,13 @@ type rpc struct {
 }
 
 func (c *codex) call(method string, params any) error {
+	return c.r.sendLocked(c.asks(method, params))
+}
+
+func (c *codex) asks(method string, params any) rpc {
 	c.n++
 	c.calls[fmt.Sprint(c.n)] = method
-	return c.r.sendLocked(rpc{ID: json.RawMessage(fmt.Sprint(c.n)), Method: method, Params: params})
+	return rpc{ID: json.RawMessage(fmt.Sprint(c.n)), Method: method, Params: params}
 }
 
 var hello = map[string]any{"clientInfo": map[string]any{"name": "workmate", "title": "Workmate", "version": "0.1"},
@@ -112,7 +116,7 @@ func (c *codex) begin(t turn) error {
 		return c.call("initialize", hello)
 	}
 	if t.compact {
-		return c.call("thread/compact/start", map[string]any{"threadId": c.thread})
+		return c.r.sendTurn(c.asks("thread/compact/start", map[string]any{"threadId": c.thread}))
 	}
 	input := []any{map[string]any{"type": "text", "text": t.text}}
 	for _, url := range t.images {
@@ -126,7 +130,7 @@ func (c *codex) begin(t turn) error {
 	if t.effort != "" {
 		p["effort"] = t.effort
 	}
-	return c.call("turn/start", p)
+	return c.r.sendTurn(c.asks("turn/start", p))
 }
 
 func (c *codex) interrupt() error {
@@ -219,6 +223,7 @@ func (c *codex) handle(raw []byte, emit func(wire.Event)) {
 	if c.beside(l) {
 		return
 	}
+	c.r.gauge.life()
 	p := l.Params
 	main := p.Thread == c.thread // and not that of a helper it started
 	switch l.Method {
@@ -266,13 +271,14 @@ func (c *codex) handle(raw []byte, emit func(wire.Event)) {
 			act = Action{What: "network"}
 		}
 		c.show(p.ItemID, "Command", p.Command, p.Command, emit)
-		c.ask(l.ID, p.ItemID, act, "Command", p.Command, detail, emit)
+		// The reason is what the model calls it, and can differ each time.
+		c.ask(l.ID, p.ItemID, act, "Command", p.Command, detail, []string{p.Command, p.Cwd, string(p.Network)}, emit)
 	case "item/fileChange/requestApproval":
 		detail := c.edits[p.ItemID]
 		if p.Reason != "" && detail != "" {
 			detail = "reason: " + p.Reason + "\n" + detail
 		}
-		c.ask(l.ID, p.ItemID, Action{What: wire.Write, Paths: c.paths[p.ItemID]}, "Edit", "", detail, emit)
+		c.ask(l.ID, p.ItemID, Action{What: wire.Write, Paths: c.paths[p.ItemID]}, "Edit", "", detail, append([]string{detail}, c.paths[p.ItemID]...), emit)
 	case "item/tool/call":
 		id := p.CallID
 		if id == "" {
@@ -473,10 +479,10 @@ func (c *codex) item(i codexItem, done, main bool, emit func(wire.Event)) {
 		Behind: i.Type == "commandExecution" && i.Exit == nil && i.Status != "declined"}) // without an exit code it may still run
 }
 
-func (c *codex) ask(id json.RawMessage, step string, act Action, tool, text, detail string, emit func(wire.Event)) {
+func (c *codex) ask(id json.RawMessage, step string, act Action, tool, text, detail string, shown []string, emit func(wire.Event)) {
 	may := c.r.decide(act)
 	name := c.prefix + string(id)
-	if may != wire.No && c.r.hold(name, step, func() { c.ask(id, step, act, tool, text, detail, emit) }) {
+	if may != wire.No && c.r.hold(name, step, func() { c.ask(id, step, act, tool, text, detail, shown, emit) }) {
 		return
 	}
 	var kinds []string
@@ -484,8 +490,18 @@ func (c *codex) ask(id json.RawMessage, step string, act Action, tool, text, det
 	if may == wire.Asks {
 		kinds, why = c.r.kinds(act), c.r.why(act)
 	}
+	hash := c.r.same(append([]string{tool, why}, shown...)...)
 	c.r.mu.Lock()
 	defer c.r.mu.Unlock()
+	if may == wire.Asks {
+		if got, ok := c.r.answered(hash); ok {
+			if !got.OK {
+				c.r.mark(step, stepShown)
+			}
+			c.answer("", id, got.OK)
+			return
+		}
+	}
 	if may != wire.Yes {
 		c.r.mark(step, stepShown)
 	}
@@ -500,7 +516,8 @@ func (c *codex) ask(id json.RawMessage, step string, act Action, tool, text, det
 		return
 	}
 	c.r.mark(step, stepAsked)
-	c.r.asks[name] = question{raw: id, kinds: kinds, step: step}
+	ev := wire.Event{Kind: wire.Ask, ID: name, Tool: tool, Text: cut(text, 300), Detail: detail, Kinds: kinds, Why: why}
+	c.r.asks[name] = question{raw: id, kinds: kinds, step: step, hash: hash, ev: ev}
 	c.r.asksChanged()
-	emit(wire.Event{Kind: wire.Ask, ID: name, Tool: tool, Text: cut(text, 300), Detail: detail, Kinds: kinds, Why: why})
+	emit(ev)
 }

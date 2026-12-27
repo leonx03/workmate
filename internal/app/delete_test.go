@@ -285,28 +285,20 @@ func TestLinkingToAnUnlinkedFolder(t *testing.T) {
 	}
 }
 
-func TestNewFolderThatStaysHere(t *testing.T) {
+func TestAFolderThatStaysHereBegins(t *testing.T) {
 	a, home := newApp(t)
 	root := folder(t, home, "work")
 	a.SetRoot(root)
-	path, err := a.NewFolder(t.Context(), root, "diary")
-	if err != nil {
+	path := folder(t, root, "diary")
+	if err := a.BeginGit(t.Context(), path); err != nil {
 		t.Fatal(err)
 	}
 	if ready, _ := git.Ready(t.Context(), path); !ready || !rights.Local(a.Config().Folders, path) || rights.Local(a.Config().Folders, root) {
 		t.Error("no git, or not only on this computer")
 	}
-	for _, name := range []string{"diary", "../up", ""} {
-		if _, err := a.NewFolder(t.Context(), root, name); err == nil {
-			t.Errorf("made %q", name)
-		}
-	}
 	x, err := a.About(t.Context(), path, false)
 	if err != nil || !x.Git || a.BeginGit(t.Context(), path) == nil {
 		t.Errorf("%+v %v", x, err)
-	}
-	if err := a.BeginGit(t.Context(), folder(t, root, "empty")); err != nil {
-		t.Error(err)
 	}
 	full := folder(t, root, "full")
 	write(t, "x", full, "x")
@@ -329,9 +321,9 @@ func TestTheWindowDeletesAFolder(t *testing.T) {
 		}
 		return w.Body.String()
 	}
-	in, _ := json.Marshal(map[string]string{"in": root, "name": "diary"})
-	call("POST", "/app/folder/new", string(in))
-	diary := filepath.Join(root, "diary")
+	diary := folder(t, root, "diary")
+	in, _ := json.Marshal(map[string]string{"path": diary})
+	call("POST", "/app/folder/git", string(in))
 	if x := call("GET", "/app/folder?path="+url.QueryEscape(diary), ""); !strings.Contains(x, `"git":true`) {
 		t.Error(x)
 	}

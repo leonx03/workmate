@@ -422,6 +422,9 @@ func TestQuickCheck(t *testing.T) {
 	w.ownCopies(computer)
 	step("two sessions in one folder do not touch each other's files, and show their pull requests; deleting one keeps work that is nowhere else")
 
+	w.leadsWithoutNotes(computer)
+	step("in a folder without instructions, skills or memory a coordinator and a manager lead, and each hears once what came out")
+
 	w.notes(computer)
 	step("a session proposes a memory; after approval on the phone a new session knows it, and an open one hears of it")
 
@@ -715,6 +718,43 @@ func (w *world) ownCopies(computer wire.Computer) {
 	}
 }
 
+// leadsWithoutNotes goes the whole way of leads while nobody gave the agents any
+// instructions, skill or memory, and leaves nothing of it behind.
+func (w *world) leadsWithoutNotes(computer wire.Computer) {
+	w.t.Helper()
+	none := func() {
+		w.t.Helper()
+		var r struct{ Notes []wire.Note }
+		if code, text := do(w.phone, "GET", "/api/notes", nil, &r); code != 200 || len(r.Notes) != 0 {
+			w.t.Fatalf("the server has notes: %d %s %+v", code, text, r.Notes)
+		}
+		for _, name := range []string{"AGENTS.md", "CLAUDE.md", ".claude/skills/*", ".agents/skills/*", ".workmate/memory/*.md"} {
+			if got, _ := filepath.Glob(filepath.Join(w.folder, name)); len(got) != 0 {
+				w.t.Fatalf("the folder has %s", name)
+			}
+		}
+	}
+	none()
+	was := map[string]bool{}
+	for _, s := range w.state().Sessions {
+		was[s.ID] = true
+	}
+	w.leads(computer)
+	none()
+	made := slices.DeleteFunc(w.state().Sessions, func(s wire.Session) bool { return was[s.ID] })
+	// Who was started goes first, so that nobody hears of it any more.
+	slices.SortStableFunc(made, func(a, b wire.Session) int { return strings.Compare(b.Parent, a.Parent) })
+	for _, s := range made {
+		if code, text := do(w.phone, "DELETE", "/api/sessions/"+s.ID, nil, nil); code != 204 {
+			w.t.Fatal(code, text)
+		}
+	}
+	if err := os.Remove(filepath.Join(w.folder, "shed")); err != nil {
+		w.t.Fatal(err)
+	}
+	w.merged.Store("")
+}
+
 // leads lets a coordinator give out work and merge.
 func (w *world) leads(computer wire.Computer) {
 	w.t.Helper()
@@ -797,6 +837,14 @@ func (w *world) leads(computer wire.Computer) {
 	}
 	if n := len(slices.DeleteFunc(w.events(chief), func(ev wire.Event) bool { return ev.Kind != wire.User || ev.From != shed.ID })); n != 1 {
 		w.t.Errorf("the coordinator heard %d times of its manager", n)
+	}
+	// It says where that work stands, and the page gets that with the session.
+	w.say(chief, `call: tell_step {"session":"`+shed.ID+`","step":"building"}`)
+	w.waitEvent(chief, wire.Done, 3)
+	for _, s := range w.state().Sessions {
+		if s.ID == shed.ID && (s.Work == nil || s.Work.Step != wire.WorkBuilding) {
+			w.t.Errorf("where the work stands: %+v", s.Work)
+		}
 	}
 	// A folder opens its newest coordinator, and the page looks for the first one.
 	for _, made := range []string{roof.ID, shed.ID, chief} {

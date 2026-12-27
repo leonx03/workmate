@@ -181,6 +181,10 @@ func TestUseAnotherComputer(t *testing.T) {
 	if r := get(t, ask(s, "look", "path", note)); !r.ok || r.text != "plum" {
 		t.Errorf("below an allowed place: %+v", r)
 	}
+	var after works // as a new start reads it
+	if err := after.open(there.works.path); err != nil || !slices.Equal(after.get(s).Places, []string{place}) {
+		t.Errorf("%+v %v", after.get(s), err)
+	}
 
 	// Sign-ins stay closed, also through a link.
 	home, _ := os.UserHomeDir()
@@ -282,9 +286,7 @@ func TestUseAnotherComputer(t *testing.T) {
 	}
 
 	// The computer itself decides, whatever the server passes on.
-	there.fars.mu.Lock()
-	there.fars.reads = map[string][]string{s2: {place}}
-	there.fars.mu.Unlock()
+	reads(there, s2, place)
 	if err := there.SetFar(false); err != nil {
 		t.Fatal(err)
 	}
@@ -437,9 +439,7 @@ func TestNeverHoldsFromElsewhere(t *testing.T) {
 	if r := get(t, c); r.ok || strings.Contains(r.text, "note.txt") {
 		t.Errorf("%+v", r)
 	}
-	there.fars.mu.Lock()
-	there.fars.reads = map[string][]string{s: {place}}
-	there.fars.mu.Unlock()
+	reads(there, s, place)
 	for _, do := range []string{"look", "get", "run", "start"} {
 		if r := get(t, ask(do)); r.ok || !strings.Contains(r.text, "never work there") {
 			t.Errorf("%s: %+v", do, r)
@@ -805,13 +805,9 @@ func TestOneQuestionToLeave(t *testing.T) {
 		id = evs[len(evs)-1].ID
 		return evs[len(evs)-1].Kind == wire.Ask
 	})
-	here.outbox.disk.Lock()
-	here.outbox.tail = []byte("x") // as after a step that did not fit on the disk
-	here.outbox.disk.Unlock()
+	room := n.full(here, s)
 	here.answered(s, id, true, false)
-	here.outbox.disk.Lock()
-	here.outbox.tail = nil
-	here.outbox.disk.Unlock()
+	room()
 	if r := get(t, c); r.ok || r.text != errNoTurn.Error() {
 		t.Errorf("a yes that is lost: %+v", r)
 	}
@@ -835,11 +831,16 @@ func TestOneQuestionToLeave(t *testing.T) {
 	}
 }
 
+// reads makes it as if a person let a session read a place.
+func reads(a *App, session, place string) {
+	a.works.change(session, func(w *work) { w.Places = []string{place} })
+}
+
 // anew forgets what a person said about leaving the sandbox.
 func anew(a *App, session string) {
-	a.works.change(session, func(w *work) { w.Out, w.Wide, w.Reads = "", "", nil })
+	a.works.change(session, func(w *work) { w.Out, w.Wide, w.Reads, w.Places = "", "", nil, nil })
 	a.fars.mu.Lock()
-	a.fars.stays, a.fars.reads = nil, nil
+	a.fars.stays = nil
 	a.fars.mu.Unlock()
 }
 

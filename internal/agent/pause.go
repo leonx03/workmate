@@ -3,6 +3,9 @@ package agent
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -34,7 +37,7 @@ const (
 	lookEvery = 5 * time.Second  // for what was left running
 	lookTime  = 5 * time.Second
 	mostTold  = 20
-	leftName  = "left-" // and the session: long work that the agent has no name for
+	leftName  = "left-" // and a name of its own: long work that the agent has no name for
 )
 
 // NotRun is the result of a step that was held until its agent stopped.
@@ -79,6 +82,7 @@ type later struct {
 
 // remains is what a command may have left running, without a name.
 type remains struct {
+	id     string
 	text   string
 	since  time.Time
 	before map[int]bool // what ran before that; nothing if it is not known
@@ -136,6 +140,17 @@ func (h *Host) lift(to int32) {
 					r.pause.left.let = false
 				}
 			}
+			for id, q := range r.asks { // before an equal step can ask
+				if q.got == nil {
+					continue
+				}
+				// Gone from disk first, so that it never counts once more.
+				if h.Keeper.Drop(r.session, id) != nil && q.got.OK {
+					r.askAnew(id, q)
+				} else {
+					r.give(id, q, *q.got, false)
+				}
+			}
 			r.mu.Unlock()
 			for _, x := range list {
 				x.do()
@@ -168,6 +183,25 @@ func (h *Host) Steps() []wire.Step {
 	slices.SortFunc(out, func(a, b wire.Step) int {
 		return cmp.Or(cmp.Compare(a.Since, b.Since), strings.Compare(a.ID, b.ID))
 	})
+	return out
+}
+
+// Silent is called each time that so much time went by. It gives the sessions
+// whose agent has been without a sign of life for too long, and since when in Unix
+// milliseconds. Nothing is stopped for that.
+func (h *Host) Silent(round time.Duration) map[string]int64 {
+	out := map[string]int64{}
+	for _, r := range h.runs() {
+		r.mu.Lock()
+		goesOn := !r.begun || h.stage.Load() == holds || r.now.compact
+		for _, t := range r.pause.tasks {
+			goesOn = goesOn || t.kind == wire.StepHelper
+		}
+		if since, silent := r.gauge.round(round, goesOn); silent {
+			out[r.session] = since.UnixMilli()
+		}
+		r.mu.Unlock()
+	}
 	return out
 }
 
@@ -218,18 +252,7 @@ func (h *Host) Park(ended map[string][]string) {
 // that wants to reach something waits for it.
 func (h *Host) AskWithin(session string, ev wire.Event) bool {
 	got, _ := h.askedIn(session, ev, true)
-	return got.ok
-}
-
-// Within reports whether an open question is one of those.
-func (h *Host) Within(session, id string) bool {
-	r := h.get(session)
-	if r == nil {
-		return false
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.asks[id].within
+	return got.OK
 }
 
 // Waits is told by a tool of Workmate that waits before it does anything, until it
@@ -248,6 +271,88 @@ func (h *Host) Waits(session string) (over func()) {
 	return func() { add(-1) }
 }
 
+// ---- Questions that outlive their agent ----
+
+// Kept is a question as it is written down for an update. After that the agent does
+// the same step again. The answer counts for that, once, and for nothing else.
+type Kept struct {
+	ID    string   `json:"id"`
+	Hash  string   `json:"hash"` // of all that was shown; see Same
+	Kinds []string `json:"kinds,omitempty"`
+	Here  bool     `json:"here,omitempty"`  // only at this computer it can be approved
+	Rest  bool     `json:"rest,omitempty"`  // a person can answer it for the rest of the session
+	First bool     `json:"first,omitempty"` // it is one of Workmate, before a turn
+	Got   *Said    `json:"got,omitempty"`   // the answer, until it is used
+}
+
+// Keeper has those questions on disk. It is called with the lock of a run held. What
+// it takes away never counts again while the app runs, also if the disk fails. Then
+// it could still come back with a start of the app, until Clean gives no error.
+type Keeper interface {
+	Keep(session string, q Kept) error // in place of the one with that ID
+	Drop(session, id string) error     // who asked got the answer
+	Clean(session string) error        // nothing that was taken away is on disk any more
+
+	// Answer takes the answer to a question with this hash away, but not to one of
+	// open: who asked that still waits for it. What cannot be taken off the disk is
+	// not there.
+	Answer(session, hash string, open []string) (got Said, there bool)
+}
+
+// Same is a name for what was shown with a question. Anything else has another one.
+func Same(shown ...string) string {
+	b, _ := json.Marshal(shown) // so that no text can pass for two
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// same is Same for the account of this agent.
+func (r *run) same(shown ...string) string {
+	return Same(append([]string{r.account.ID}, shown...)...)
+}
+
+// exactly is the input of a tool without what a model calls it. That can differ
+// each time, and is no part of what happens.
+func exactly(tool string, input json.RawMessage) string {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(input, &m) != nil {
+		return string(input)
+	}
+	if slices.Contains([]string{"Bash", "PowerShell", "Monitor"}, tool) {
+		delete(m, "description")
+	}
+	b, _ := json.Marshal(m)
+	return string(b)
+}
+
+// answered takes the answer that a person gave to exactly this, if there is one.
+// The caller holds the lock.
+func (r *run) answered(hash string) (Said, bool) {
+	if hash == "" || r.host.Keeper == nil {
+		return Said{}, false
+	}
+	return r.host.Keeper.Answer(r.session, hash, slices.Collect(maps.Keys(r.asks)))
+}
+
+// keeps reports whether a question can outlive the agent. In the middle of a step
+// that runs it cannot: nobody can do half a step again.
+func (q question) keeps(h *Host) bool { return q.hash != "" && !q.within && h.Keeper != nil }
+
+func (q question) kept(id string) Kept {
+	return Kept{ID: id, Hash: q.hash, Kinds: q.kinds, Here: q.here, Rest: q.rest, Got: q.got}
+}
+
+// keepAsks writes the questions down and names those that stay open. The caller
+// holds the lock, and the agent is gone.
+func (r *run) keepAsks() (list []string) {
+	for _, id := range slices.Sorted(maps.Keys(r.asks)) {
+		if q := r.asks[id]; q.keeps(r.host) && r.host.Keeper.Keep(r.session, q.kept(id)) == nil {
+			list = append(list, id)
+		}
+	}
+	return list
+}
+
 // ---- What a run keeps ----
 
 // track follows the steps. It comes with each event, without the lock.
@@ -260,7 +365,7 @@ func (r *run) track(ev *wire.Event) {
 		look := ev.Behind && p.left == nil && r.cmd != nil
 		r.mu.Unlock()
 		if look { // before the command can begin
-			left = &remains{text: ev.Text, since: time.Now()}
+			left = &remains{id: leftName + strings.ToLower(rand.Text()), text: ev.Text, since: time.Now()}
 			left.before, _ = r.programs()
 		}
 		r.mu.Lock()
@@ -358,7 +463,7 @@ func (r *run) long() (out []wire.Step) {
 		}
 	}
 	if p.left != nil && !p.left.let && len(out) == 0 {
-		add(leftName+r.session, wire.StepBackground, "", "something that this may have left running: "+p.left.text, p.left.since, time.Time{})
+		add(p.left.id, wire.StepBackground, "", "something that this may have left running: "+p.left.text, p.left.since, time.Time{})
 	}
 	return out
 }
@@ -445,12 +550,12 @@ func (r *run) endWork(id, by string, really bool) (x Ended, ok bool) {
 		}
 		delete(r.asks, id)
 		r.asksChanged()
-		q.done <- said{}
+		q.done <- Said{}
 		r.host.Emit(r.session, wire.Event{Kind: wire.Answer, ID: id, By: by, At: time.Now().UnixMilli()})
 		return x, true
 	}
-	if id == leftName+r.session {
-		if p.left == nil || p.left.let {
+	if p.left != nil && id == p.left.id {
+		if p.left.let {
 			return x, false
 		}
 		p.left.let, x.Later = really, true
@@ -485,6 +590,7 @@ func (r *run) next() {
 		return
 	}
 	r.now, r.begun, r.queue = next, true, r.queue[1:]
+	r.gives(next)
 	if r.idle != nil {
 		r.idle.Stop()
 	}
@@ -503,6 +609,7 @@ func (r *run) itself() {
 	}
 	r.now = turn{model: r.now.model, effort: r.now.effort, room: r.now.room}
 	r.turns, r.begun, r.began = 1, true, time.Now()
+	r.again = nil // no message belongs to this turn
 	if r.idle != nil {
 		r.idle.Stop()
 	}
@@ -543,7 +650,7 @@ func (r *run) parked(spent *wire.Turn) {
 	part("These steps did not run, whatever the conversation says about them. Do them now if they are still needed:", not)
 	part(wire.EndedText, r.pause.ended)
 	r.tell(wire.Event{Kind: wire.Turned, Turn: spent})
-	r.tell(wire.Event{Kind: wire.Stopped, Text: "Workmate is being updated", Cut: wire.CutUpdate, Detail: strings.Join(parts, "\n\n")})
+	r.tell(wire.Event{Kind: wire.Stopped, Text: "Workmate is being updated", Cut: wire.CutUpdate, Detail: strings.Join(parts, "\n\n"), Asks: r.keepAsks()})
 }
 
 func listed(list []string) string {

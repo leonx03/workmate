@@ -93,15 +93,31 @@ jobs:
     timeout-minutes: 5
     steps:
       - run: test "${{ needs.linux-build.result }} ${{ needs.linux-check.result }}" = "success success"
-  windows:
+  windows-test:
+    # The tests of internal/app wait and start programs a lot, one after another.
+    # So all tests are dealt out over these parts, by a rule that a new test
+    # follows by itself. For one part more, add a number here.
+    name: windows-test (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with: {go-version-file: go.mod}
-      # internal/app starts many programs, which is slow here: it takes about 10 minutes.
-      - run: go test -count=1 -timeout 20m ./... # see linux-build
+      # Counted by GitHub, so that no part can be left out or run twice.
+      - run: go run ./check/part $((${{ strategy.job-index }} + 1)) ${{ strategy.job-total }}
+        shell: bash
+  windows-build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod}
       - name: Build
         shell: bash
         run: |
@@ -135,6 +151,8 @@ jobs:
             Get-Content out.txt
             if (-not (Select-String -Quiet usable out.txt)) { Get-Content err.txt; throw "the window did not start" }
           }
+      # Also there when a test in another part fails. So the README leads only to
+      # builds that succeeded.
       - uses: actions/upload-artifact@v4
         with: {name: workmate-windows, path: bin/}
       - name: The desktop
@@ -145,3 +163,11 @@ jobs:
         run: |
           go test -count=1 -run 'TestWindows|TestConsole|TestTied|TestResident' -v ./internal/desk
           go test -tags check -run 'TestDesk$' -v ./check
+  # Green only when all parts are.
+  windows:
+    needs: [windows-test, windows-build]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: test "${{ needs.windows-test.result }} ${{ needs.windows-build.result }}" = "success success"

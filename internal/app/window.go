@@ -77,10 +77,6 @@ func (a *App) Window(d Desktop) http.Handler {
 				http.Error(w, "unreadable request", http.StatusBadRequest)
 				return
 			}
-			if a.refusesAnswer(m[1], q.ID) {
-				http.Error(w, errUpdating.Error(), http.StatusConflict)
-				return
-			}
 			if q.OK && a.guarded() {
 				http.Error(w, "a session uses this computer now and could press this itself; approve it on another device", http.StatusForbidden)
 				return
@@ -305,7 +301,9 @@ func (a *App) Window(d Desktop) http.Handler {
 		fail(w, a.ChangeHere(q))
 	})
 	mux.HandleFunc("GET /app/folder", func(w http.ResponseWriter, r *http.Request) {
-		x, err := a.About(r.Context(), r.URL.Query().Get("path"), r.URL.Query().Has(wire.AskUnsent))
+		short, cancel := context.WithTimeout(r.Context(), aboutTime) // as for a phone: a person waits for this
+		defer cancel()
+		x, err := a.About(short, r.URL.Query().Get("path"), r.URL.Query().Has(wire.AskUnsent))
 		if err != nil {
 			fail(w, err)
 			return
@@ -325,16 +323,6 @@ func (a *App) Window(d Desktop) http.Handler {
 			return
 		}
 		fail(w, a.DeleteFolder(context.WithoutCancel(r.Context()), q.Path, q.Sessions))
-	})
-	mux.HandleFunc("POST /app/folder/new", func(w http.ResponseWriter, r *http.Request) {
-		var q struct{ In, Name string }
-		json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q)
-		path, err := a.NewFolder(r.Context(), q.In, q.Name)
-		if err != nil {
-			fail(w, err)
-			return
-		}
-		json.NewEncoder(w).Encode(map[string]string{"path": path})
 	})
 	mux.HandleFunc("POST /app/folder/git", func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ Path string }

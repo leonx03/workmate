@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -37,8 +38,13 @@ type session struct {
 	size    int64
 	agent   string
 	agentOf string // the account it belongs to
-	turns   int    // messages the agent took and did not finish
+	agentIs struct {
+		was, src string // the name before this one, and the step that brought this one
+		n        int64
+	}
+	turns   int // messages the agent took and did not finish
 	asks    map[string]wire.Event
+	once    map[string]bool  // the questions since the last end, also with an answer: the app can tell of one again after an update
 	pending []wire.Event     // messages and answers the computer did not confirm
 	there   map[string]bool  // of those, the messages that wait on the computer
 	now     *begun           // the turn that goes on
@@ -49,10 +55,14 @@ type session struct {
 	seen    map[string]int64 // highest N per Src
 	gone    bool             // deleted
 	halts   map[string]bool  // messages that a person stopped before their turn
+	stops   map[int64]bool   // by place: messages of which a person stopped the turn, true if nothing was done yet
 	ended   int64            // place of the last end of a turn
 	said    []string         // the names of the last messages
 	asked   int64            // place of the last message
 	heard   map[string]int64 // which message the last report was about, by the session that it came from
+	told    map[wire.Fault]bool
+	parts   parts // which steps are of a subagent
+	kept    Kept
 }
 
 // Store is a folder of sessions.
@@ -168,7 +178,7 @@ func (s *Store) Old(id string) bool {
 }
 
 func fresh(path, id string) *session {
-	return &session{path: path, sum: wire.Session{ID: id, State: wire.Idle}, asks: map[string]wire.Event{}, seen: map[string]int64{}, there: map[string]bool{}}
+	return &session{path: path, sum: wire.Session{ID: id, State: wire.Idle}, asks: map[string]wire.Event{}, once: map[string]bool{}, seen: map[string]int64{}, there: map[string]bool{}}
 }
 
 func load(path, id string) (*session, error) {
@@ -211,12 +221,14 @@ func (s *session) apply(ev wire.Event, size int64) {
 	s.size += size
 	ev.Seq = int64(len(s.starts))
 	s.sum.Last = ev.Seq
-	if ev.At > s.sum.Updated && ev.Kind != wire.Archive {
+	if ev.At > s.sum.Updated && ev.Kind != wire.Archive && ev.Kind != wire.Stands && ev.Kind != wire.PRs {
 		s.sum.Updated = ev.At
 	}
 	if ev.Src != "" && ev.N > s.seen[ev.Src] {
 		s.seen[ev.Src] = ev.N
 	}
+	s.parted(ev)
+	state := s.sum.State
 	switch ev.Kind {
 	case wire.Created:
 		s.sum.Title, s.sum.Computer, s.sum.Folder, s.sum.Place = ev.Text, ev.Computer, ev.Folder, ev.Place
@@ -237,6 +249,12 @@ func (s *session) apply(ev wire.Event, size int64) {
 			}
 			s.heard[ev.From] = ev.About
 		}
+		for _, f := range ev.Faults {
+			if s.told == nil {
+				s.told = map[wire.Fault]bool{}
+			}
+			s.told[f] = true
+		}
 		if ev.Cut == "" { // else it goes on for the same one, and a newer message may wait
 			if !s.sum.Parked { // else that goes on first
 				s.cut = nil
@@ -250,7 +268,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 			} else {
 				s.sum.Alone++
 			}
-			if s.sum.Role != "" && (ev.From == "" || ev.About > 0) { // who leads answers to who started it, not to who else writes in it
+			if s.sum.Role != "" && (ev.From == "" || ev.About > 0 || len(ev.Faults) > 0) { // who leads answers to who started it, not to who else writes in it
 				s.sum.Asker = s.sum.Parent
 			}
 		}
@@ -269,15 +287,17 @@ func (s *session) apply(ev wire.Event, size int64) {
 		if s.sum.State != wire.Asking {
 			s.sum.State = wire.Running
 		}
-		s.sum.Compacting = true
+		s.sum.Compacting, s.sum.Packing = true, ev.At
 		if !s.sum.Parked {
 			s.cut = nil
 		}
 		s.pending = append(s.pending, ev)
 	case wire.Compacting:
-		s.sum.Compacting = true
+		if !s.sum.Compacting { // else a person asked for it, and it counts from there
+			s.sum.Compacting, s.sum.Packing = true, ev.At
+		}
 	case wire.Compacted:
-		s.sum.Compacting = false
+		s.sum.Compacting, s.sum.Packing = false, 0
 	case wire.Measured:
 		if c := ev.Context; c != nil {
 			now := *c
@@ -298,11 +318,12 @@ func (s *session) apply(ev wire.Event, size int64) {
 	case wire.Result:
 		s.follow(ev)
 	case wire.Ask:
-		s.asks[ev.ID] = ev
+		s.asks[ev.ID], s.once[ev.ID] = ev, true
 		s.sum.State = wire.Asking
 	case wire.Answer:
 		if ask, open := s.asks[ev.ID]; open {
 			delete(s.asks, ev.ID)
+			s.answered(ask, ev)
 			if ev.Src == "" && ask.Computer == "" { // given on a phone, so the computer must hear it
 				s.pending = append(s.pending, ev)
 			}
@@ -329,6 +350,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 		}
 		s.pending = keep
 	case wire.Agent:
+		if ev.ID != s.agent {
+			s.agentIs.was, s.agentIs.src, s.agentIs.n = s.agent, ev.Src, ev.N
+		}
 		s.agent, s.agentOf = ev.ID, ev.Account
 	case wire.Branch:
 		s.sum.Branch = ev.Text
@@ -340,20 +364,37 @@ func (s *session) apply(ev wire.Event, size int64) {
 		}
 	case wire.Tasks:
 		s.sum.Tasks = timed(s.sum.Tasks, ev.Tasks, ev.At)
+	case wire.Stands:
+		s.sum.Work = ev.Work
+	case wire.KeptState:
+		s.kept.State, s.kept.At = ev.Text, ev.At
+	case wire.Decided:
+		if d := ev.Decision; d != nil {
+			// A new list, because the one before can be in use.
+			list := slices.Clone(s.kept.Decisions)
+			if i := slices.IndexFunc(list, func(x wire.Decision) bool { return x.ID == d.ID }); i >= 0 {
+				list[i] = *d
+			} else {
+				list = append(list, *d)
+			}
+			s.kept.Decisions = list
+		}
 	case wire.PRs:
-		s.sum.PRs = ev.PRs
+		s.sum.PRs = fitting(ev.PRs)
 	case wire.Halt:
 		s.sum.Halter = ev.By
 		s.stop()
 	case wire.Done, wire.Stopped:
 		was := s.sum.State
-		s.sum.Compacting = false
+		s.sum.Compacting, s.sum.Packing = false, 0
 		s.end(ev)
 		s.ended = ev.Seq
-		clear(s.asks)
+		stays := func(id string) bool { return s.sum.Parked && slices.Contains(ev.Asks, id) }
+		maps.DeleteFunc(s.asks, func(id string, _ wire.Event) bool { return !stays(id) })
+		maps.DeleteFunc(s.once, func(id string, _ bool) bool { return !stays(id) })
 		keep := s.pending[:0]
 		for _, p := range s.pending {
-			if ForAgent(p.Kind) {
+			if ForAgent(p.Kind) || stays(p.ID) {
 				keep = append(keep, p)
 			}
 		}
@@ -369,9 +410,15 @@ func (s *session) apply(ev wire.Event, size int64) {
 		} else if ev.Kind == wire.Stopped || ev.Text != "" {
 			s.sum.State = wire.Failed
 		}
+		if len(s.asks) > 0 {
+			s.sum.State = wire.Asking
+		}
 		if s.sum.State != was { // else it was at rest already
 			s.sum.Ended = ev.Seq
 		}
+	}
+	if s.sum.State != state || s.sum.At == 0 {
+		s.sum.At = ev.At
 	}
 	s.sum.Asks = 0
 	for _, ask := range s.asks {
@@ -465,6 +512,17 @@ func (s *Store) Heard(lead, id string) int64 {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	return ses.heard[id]
+}
+
+// Told reports whether a session that leads others was told of a fault.
+func (s *Store) Told(lead string, f wire.Fault) bool {
+	ses, err := s.get(lead)
+	if err != nil {
+		return false
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return ses.told[f]
 }
 
 // Create starts a session with its first message. Of row, the title, the place
@@ -617,12 +675,25 @@ func (s *session) addLocked(evs []wire.Event) ([]wire.Event, error) {
 	var out []wire.Event
 	var sizes []int64
 	seen := map[string]int64{}
+	once, over := map[string]bool{}, false
 	for _, ev := range evs {
 		if ev.Src != "" {
 			if ev.N <= max(s.seen[ev.Src], seen[ev.Src]) {
 				continue
 			}
 			seen[ev.Src] = ev.N
+		}
+		switch ev.Kind {
+		case wire.Ask:
+			if once[ev.ID] || !over && s.once[ev.ID] {
+				if ev.Src != "" {
+					s.seen[ev.Src] = ev.N
+				}
+				continue // the same question, after an update
+			}
+			once[ev.ID] = true
+		case wire.Done, wire.Stopped:
+			once, over = map[string]bool{}, true
 		}
 		if ev.At == 0 {
 			ev.At = time.Now().UnixMilli()
@@ -673,10 +744,9 @@ func (s *Store) Events(id string, after, before int64, limit int) ([]wire.Event,
 	if ses.gone {
 		return nil, ErrUnknown
 	}
-	n := int64(len(ses.starts))
-	from, to := max(after, 0), n
+	from, to := max(after, 0), int64(len(ses.starts))
 	if before > 0 {
-		to = min(before-1, n)
+		to = min(before-1, to)
 	}
 	if to-from > int64(limit) {
 		if after > 0 {
@@ -688,20 +758,24 @@ func (s *Store) Events(id string, after, before int64, limit int) ([]wire.Event,
 	if from >= to {
 		return []wire.Event{}, nil
 	}
-	end := ses.size
-	if to < n {
-		end = ses.starts[to]
-	}
 	f, err := os.Open(ses.path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	buf := make([]byte, end-ses.starts[from])
-	if _, err := f.ReadAt(buf, ses.starts[from]); err != nil {
+	return ses.read(f, make([]wire.Event, 0, to-from), from, to)
+}
+
+// read adds the steps after from, up to and with to.
+func (s *session) read(f *os.File, out []wire.Event, from, to int64) ([]wire.Event, error) {
+	end := s.size
+	if to < int64(len(s.starts)) {
+		end = s.starts[to]
+	}
+	buf := make([]byte, end-s.starts[from])
+	if _, err := f.ReadAt(buf, s.starts[from]); err != nil {
 		return nil, err
 	}
-	out := make([]wire.Event, 0, to-from)
 	for i, line := range bytes.SplitAfter(buf, []byte{'\n'}) {
 		if len(line) == 0 {
 			break
@@ -711,6 +785,117 @@ func (s *Store) Events(id string, after, before int64, limit int) ([]wire.Event,
 		out = append(out, ev)
 	}
 	return out, nil
+}
+
+// parts says by their numbers which steps are of a subagent, the oldest first.
+type parts struct {
+	inner []int64            // of any subagent
+	of    map[string][]int64 // of each: the step that began it, what it did, and its end
+	open  []string           // those that did not end
+}
+
+// parted comes before all else in apply, because an answer closes its question there.
+func (s *session) parted(ev wire.Event) {
+	p, of := &s.parts, ev.Parent
+	switch {
+	case ev.Kind == wire.Answer:
+		of = s.asks[ev.ID].Parent
+	case ev.Kind == wire.Done || ev.Kind == wire.Stopped:
+		for _, id := range p.open {
+			p.of[id] = append(p.of[id], ev.Seq)
+		}
+		p.open = nil
+		return
+	}
+	if of != "" {
+		p.inner = append(p.inner, ev.Seq)
+	} else if _, known := p.of[ev.ID]; ev.Kind == wire.Tool && ev.Tool == wire.Subagent {
+		if of = ev.ID; !slices.Contains(p.open, of) {
+			p.open = append(p.open, of)
+		}
+	} else if ev.Kind == wire.Result && known {
+		of = ev.ID
+		p.open = slices.DeleteFunc(p.open, func(id string) bool { return id == of })
+	} else {
+		return
+	}
+	if p.of == nil {
+		p.of = map[string][]int64{}
+	}
+	p.of[of] = append(p.of[of], ev.Seq)
+}
+
+// Part returns the last steps before a number, at most limit, of one subagent or
+// without one of the session itself. A question of a subagent that is still open
+// is with both, because a person answers it in the session. The step that began a
+// subagent always comes with its newest ones. Since first all were looked at, and
+// last is the newest step of the whole session.
+func (s *Store) Part(id, of string, before int64, limit int) (evs []wire.Event, first, last int64, err error) {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if ses.gone {
+		return nil, 0, 0, ErrUnknown
+	}
+	last = int64(len(ses.starts))
+	to := last
+	if before > 0 {
+		to = min(before-1, last)
+	}
+	var want []int64 // the newest first
+	first = 1
+	if of != "" {
+		all := ses.parts.of[of]
+		n, _ := slices.BinarySearch(all, to+1)
+		from := max(n-limit, 0)
+		if want = slices.Clone(all[from:n]); from > 0 {
+			first = all[from]
+			if before <= 0 {
+				want = slices.Insert(want, 0, all[0])
+			}
+		}
+		slices.Reverse(want)
+	} else {
+		asked := map[int64]bool{}
+		for _, ask := range ses.asks {
+			asked[ask.Seq] = true
+		}
+		inner := ses.parts.inner
+		n, _ := slices.BinarySearch(inner, to+1)
+		for seq := to; seq > 0; seq-- {
+			if n > 0 && inner[n-1] == seq {
+				if n--; !asked[seq] {
+					continue
+				}
+			}
+			if want = append(want, seq); len(want) == limit {
+				first = seq
+				break
+			}
+		}
+	}
+	if evs = make([]wire.Event, 0, len(want)); len(want) == 0 {
+		return evs, first, last, nil
+	}
+	f, err := os.Open(ses.path)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	defer f.Close()
+	// What stands together is read together.
+	for i := len(want) - 1; i >= 0; i-- {
+		from := want[i] - 1
+		for i > 0 && want[i-1] == want[i]+1 {
+			i--
+		}
+		if evs, err = ses.read(f, evs, from, want[i]); err != nil {
+			return nil, 0, 0, err
+		}
+	}
+	return evs, first, last, nil
 }
 
 // Walk reads a whole session, one event at a time, so that a long one does not
@@ -756,6 +941,25 @@ func (s *Store) Session(id string) (wire.Session, error) {
 	return ses.sum, nil
 }
 
+// Kept is what a coordinator keeps outside its conversation. It is not in the row,
+// which every page gets after each step.
+type Kept struct {
+	State     string
+	At        int64           // when that was written, or 0 if it never was
+	Decisions []wire.Decision // in the order of their names, also those that were put away
+}
+
+// Kept returns that.
+func (s *Store) Kept(id string) Kept {
+	ses, err := s.get(id)
+	if err != nil {
+		return Kept{}
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return ses.kept
+}
+
 // Conversation returns the agent's own name for the conversation, if the last
 // one was held with this account.
 func (s *Store) Conversation(id, account string) string {
@@ -769,6 +973,40 @@ func (s *Store) Conversation(id, account string) string {
 		return ""
 	}
 	return ses.agent
+}
+
+// RowOf is the Src of the step that the server puts behind one of the app.
+func RowOf(src string) string { return src + ":row" }
+
+// Anew reports whether a step of the kind Agent begins another conversation than the
+// last one, with any account, and has no row about that yet. The very first one is not
+// anew. A write that was cut off behind the step itself left it without its row.
+func (s *Store) Anew(id string, ev wire.Event) bool {
+	ses, err := s.get(id)
+	if err != nil {
+		return false
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if ev.ID != ses.agent {
+		return ses.agent != "" && ev.N > ses.seen[ev.Src]
+	}
+	is := ses.agentIs
+	return is.was != "" && is.src == ev.Src && is.n == ev.N && ses.seen[RowOf(ev.Src)] < ev.N
+}
+
+// Begun returns the message of the turn that goes on, or nothing.
+func (s *Store) Begun(id string) wire.Event {
+	ses, err := s.get(id)
+	if err != nil {
+		return wire.Event{}
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if ses.now == nil {
+		return wire.Event{}
+	}
+	return ses.now.msg
 }
 
 // MaxHistory is the most that comes along to another model, in bytes.
@@ -816,8 +1054,9 @@ func (s *Store) History(id string, before int64, size int) string {
 	return strings.Join(parts, "\n\n")
 }
 
-// Pending returns what the computer still has to hear in this session. What
-// goes on with a turn that was cut off comes before what waited behind it.
+// Pending returns what the computer still has to hear in this session. Answers come
+// first, because a turn that goes on can need them. What goes on with a turn that was
+// cut off comes before what waited behind it.
 func (s *Store) Pending(id string) []wire.Event {
 	ses, err := s.get(id)
 	if err != nil {
@@ -826,26 +1065,34 @@ func (s *Store) Pending(id string) []wire.Event {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	out := append([]wire.Event(nil), ses.pending...)
-	slices.SortStableFunc(out, func(a, b wire.Event) int {
-		if (a.Cut != "") == (b.Cut != "") {
+	place := func(ev wire.Event) int {
+		switch {
+		case ev.Kind == wire.Answer:
 			return 0
-		} else if a.Cut != "" {
-			return -1
+		case ev.Cut != "":
+			return 1
 		}
-		return 1
-	})
+		return 2
+	}
+	slices.SortStableFunc(out, func(a, b wire.Event) int { return place(a) - place(b) })
 	return out
 }
 
-// Busy reports whether the agent took a message and did not finish it.
-func (s *Store) Busy(id string) bool {
+// Busy reports whether the agent took a message and did not finish it, or asks
+// something. Known are questions that the app still has, and that do not count.
+func (s *Store) Busy(id string, known ...string) bool {
 	ses, err := s.get(id)
 	if err != nil {
 		return false
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
-	return ses.turns > 0 || len(ses.asks) > 0
+	for ask := range ses.asks {
+		if !slices.Contains(known, ask) {
+			return true
+		}
+	}
+	return ses.turns > 0
 }
 
 // List returns all sessions, the last used first.

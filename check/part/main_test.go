@@ -1,0 +1,102 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+const list = `TestOne
+TestTwo
+ExampleThree
+BenchmarkFour
+ok  	made/up/a	0.1s
+?   	made/up/none	[no test files]
+TestTwo
+TestFive
+ok  	made/up/b	(cached)
+`
+
+func TestEveryTestIsInOnePart(t *testing.T) {
+	all := listed(list)
+	if fmt.Sprint(all) != "[made/up/a TestOne made/up/a TestTwo made/up/a ExampleThree made/up/b TestTwo made/up/b TestFive]" {
+		t.Fatal(all)
+	}
+	for i := range 40 {
+		all = append(all, test{"made/up/c", fmt.Sprint("TestMore", i)})
+	}
+	for of := 1; of <= 5; of++ {
+		count, most := map[test]int{}, 0
+		for part := 1; part <= of; part++ {
+			mine := pick(all, part, of)
+			most = max(most, len(mine))
+			for _, x := range mine {
+				count[x]++
+			}
+		}
+		for _, x := range all {
+			if count[x] != 1 {
+				t.Errorf("of %d: %v is in %d parts", of, x, count[x])
+			}
+		}
+		if most > len(all)/of+2 {
+			t.Errorf("of %d: one part has %d of the %d tests", of, most, len(all))
+		}
+	}
+	if got := pick(all[:1], 2, 2); len(got) != 0 {
+		t.Error(got)
+	}
+}
+
+func TestWhatRanIsWhatIsInThePart(t *testing.T) {
+	a, b := test{"p", "TestA"}, test{"p", "TestB"}
+	for _, x := range []struct {
+		mine, ran []test
+		says      string
+	}{
+		{[]test{a, b}, []test{b, a}, ""},
+		{[]test{a, b}, []test{a}, "p TestB ran 0 times, not 1"},
+		{[]test{a}, []test{a, a}, "p TestA ran 2 times, not 1"},
+		{[]test{a, a}, []test{a, a}, ""}, // also in the _test package
+		{[]test{a, a}, []test{a}, "p TestA ran 1 times, not 2"},
+		{[]test{a}, []test{a, b}, "p TestB is not in this part, and ran"},
+	} {
+		if err := same(x.mine, x.ran); x.says == "" && err != nil || x.says != "" && (err == nil || err.Error() != x.says) {
+			t.Errorf("%v and %v: %v", x.mine, x.ran, err)
+		}
+	}
+}
+
+func TestAFailureShowsAllOfIt(t *testing.T) {
+	var out strings.Builder
+	ran, err := follow(strings.NewReader(`{"Action":"output","Package":"p","Test":"TestGood","Output":"nobody reads this\n"}
+{"Action":"pass","Package":"p","Test":"TestGood","Elapsed":1}
+{"Action":"output","Package":"p","Test":"TestBad/deeper","Output":"what went wrong\n"}
+{"Action":"fail","Package":"p","Test":"TestBad/deeper"}
+{"Action":"fail","Package":"p","Test":"TestBad","Elapsed":2}
+{"Action":"output","Package":"p","Test":"TestHangs","Output":"panic: test timed out\n"}
+{"Action":"output","Package":"p","Output":"FAIL\tp\t3s\n"}
+{"Action":"fail","Package":"p"}
+{"Action":"build-output","ImportPath":"q","Output":"does not compile\n"}
+not JSON
+`), &out)
+	if err != nil || fmt.Sprint(ran) != "[p TestGood p TestBad]" {
+		t.Errorf("%v %v", ran, err)
+	}
+	for _, want := range []string{"what went wrong\n", "panic: test timed out\n", "FAIL\tp\t3s\n", "does not compile\n", "not JSON\n", "fail    2.00s p TestBad\npass    1.00s p TestGood\n"} {
+		if strings.Count(out.String(), want) != 1 {
+			t.Errorf("not once: %q in\n%s", want, &out)
+		}
+	}
+	if strings.Contains(out.String(), "nobody reads this") {
+		t.Error(&out)
+	}
+}
+
+func TestAPartThatIsNotThere(t *testing.T) {
+	for _, args := range [][]string{nil, {"1"}, {"0", "3"}, {"4", "3"}, {"x", "3"}, {"1", ""}} {
+		if run(args) == nil {
+			t.Error(args)
+		}
+	}
+}

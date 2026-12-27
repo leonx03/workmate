@@ -4,6 +4,8 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -229,6 +231,26 @@ func TestHistoryBeginsAtTheSummary(t *testing.T) {
 	if h := s.History(id, 0, 500); h != "Summary of what came before: all in short\n\n(A part is left out here.)\n\nUser: third" {
 		t.Errorf("%q", h)
 	}
+}
+
+// The page counts how long a summary takes from when it was asked for.
+func TestSinceWhenItCompacts(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	id, _, _ := s.Create(wire.Session{Title: "t"}, "one", "me")
+	since := func(want int64, evs ...wire.Event) {
+		t.Helper()
+		if _, err := s.Append(id, evs...); err != nil {
+			t.Fatal(err)
+		}
+		if sum, _ := s.Session(id); sum.Packing != want || sum.Compacting != (want > 0) {
+			t.Errorf("since %d, want %d", sum.Packing, want)
+		}
+	}
+	since(5000, wire.Event{Kind: wire.Compact, ID: "c", At: 5000}, wire.Event{Kind: wire.Compacting, At: 6000})
+	since(0, wire.Event{Kind: wire.Compacted, OK: true, Text: "all in short", At: 7000})
+	since(8000, wire.Event{Kind: wire.Compacting, At: 8000}) // the agent by itself
+	since(0, wire.Event{Kind: wire.Done, At: 9000})
 }
 
 // A message that waits on the computer stays with the server until its turn
@@ -561,4 +583,282 @@ func TestWhoHearsOfAManager(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A question of a parked turn stays open. The turn goes on after the last answer, and
+// the agent hears which it was.
+func TestAQuestionOutlivesAnUpdate(t *testing.T) {
+	ask := func(id, text string) wire.Event {
+		return wire.Event{Kind: wire.Ask, ID: id, Tool: "Bash", Text: text}
+	}
+	dir := t.TempDir()
+	s := open(t, dir)
+	id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a"}, "one", "me")
+	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}, wire.Event{Kind: wire.Text, Text: "a"},
+		ask("old", "make old"), wire.Event{Kind: wire.Answer, ID: "old", OK: true, Src: "x", N: 1},
+		ask("held", "make held"), ask("yes", "make yes"), ask("no", "make no"), ask("gone", "make gone"),
+		wire.Event{Kind: wire.Answer, ID: "held", OK: true}, // on a phone; the app did not confirm it yet
+		wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate, Detail: "These did not run: x", Asks: []string{"held", "no", "yes"}})
+	s = open(t, dir)
+	sum, _ := s.Session(id)
+	if !sum.Parked || sum.State != wire.Asking || sum.Asks == 0 || s.Asked(id, "yes").Text == "" || s.Asked(id, "gone").Text != "" {
+		t.Fatalf("%+v", sum)
+	}
+	if p := s.Pending(id); len(p) != 1 || p[0].ID != "held" {
+		t.Errorf("pending %+v", p)
+	}
+	for _, on := range []func() ([]wire.Event, error){func() ([]wire.Event, error) { return s.GoOnParked(id) }, func() ([]wire.Event, error) { return s.CutOff(id, "restarted") }} {
+		if got, err := on(); err != nil || len(got) != 0 {
+			t.Errorf("it does not wait: %+v %v", got, err)
+		}
+	}
+	// The app tells of a question that it still has. That is no second one.
+	for range 2 {
+		if got, err := s.Append(id, ask("yes", "make yes")); err != nil || len(got) != 0 {
+			t.Errorf("%+v %v", got, err)
+		}
+	}
+	s.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: "no"})
+	if sum, _ = s.Session(id); sum.State != wire.Asking {
+		t.Errorf("%+v", sum)
+	}
+	s.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: "yes", OK: true})
+	if got, err := s.Append(id, ask("yes", "make yes")); err != nil || len(got) != 0 {
+		t.Errorf("it opens again: %+v %v", got, err)
+	}
+	s = open(t, dir)
+	if sum, _ = s.Session(id); !sum.Parked || sum.State != wire.Running {
+		t.Errorf("%+v", sum)
+	}
+	s.Append(id, wire.Event{Kind: wire.User, ID: "two", Text: "two"})
+	got, err := s.GoOnParked(id)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	_, answers, _ := strings.Cut(got[0].Text, "These did not run: x")
+	yes, no, _ := strings.Cut(answers, "The user refused this")
+	if !strings.Contains(yes, "- Bash: make held") || !strings.Contains(yes, "- Bash: make yes") || !strings.Contains(no, "- Bash: make no") ||
+		strings.Contains(yes, "make no") || strings.Contains(got[0].Text, "make old") || strings.Contains(got[0].Text, "make gone") {
+		t.Errorf("%q", got[0].Text)
+	}
+	order := []string{}
+	for _, p := range s.Pending(id) {
+		order = append(order, p.Kind+" "+p.Cut)
+	}
+	if !slices.Equal(order, []string{"answer ", "answer ", "answer ", "user update", "user "}) {
+		t.Errorf("%q", order)
+	}
+
+	// Stopped once more before the agent did anything: it still has to hear of them.
+	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(got[0]), OK: true}, wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate})
+	if got, _ = s.GoOnParked(id); len(got) != 1 || !strings.Contains(got[0].Text, "- Bash: make yes") {
+		t.Errorf("%+v", got)
+	}
+
+	// An older app names no question, so all of them close.
+	_, id, s = parked(t, "", ask("one", "make it"))
+	if sum, _ = s.Session(id); sum.State != wire.Running || s.Asked(id, "one").ID != "" {
+		t.Errorf("%+v", sum)
+	}
+}
+
+func TestAPersonStopsAParkedQuestion(t *testing.T) {
+	s := open(t, t.TempDir())
+	id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a"}, "one", "me")
+	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}, wire.Event{Kind: wire.Ask, ID: "q"},
+		wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate, Asks: []string{"q"}})
+	s.Halt(id, "me")
+	if sum, _ := s.Session(id); sum.Parked || sum.State != wire.Idle || s.Asked(id, "q").ID != "" || len(s.Pending(id)) != 0 {
+		t.Errorf("%+v", sum)
+	}
+	if got, _ := s.GoOnParked(id); len(got) != 0 {
+		t.Errorf("%+v", got)
+	}
+}
+
+// numbers are the places of these steps.
+func numbers(evs []wire.Event) (all []int64) {
+	for _, ev := range evs {
+		all = append(all, ev.Seq)
+	}
+	return all
+}
+
+func TestPartsOfASession(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	id, _, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x"}, "hi", "me") // 1 and 2
+	ask := func(id string) wire.Event { return wire.Event{Kind: wire.Ask, ID: id, Tool: "Bash"} }
+	s.Append(id,
+		tool("a", "Agent", "First"), tool("b", "Agent", "Second"), // 3, 4
+		of("a", tool("a1", "Read", "x")), of("b", tool("b1", "Read", "x")), of("a", tool("a2", "Agent", "Deeper")), // 5, 6, 7
+		tool("own", "Grep", "x"), of("a", result("a1", true, "")), result("own", true, ""), // 8, 9, 10
+		of("a", ask("qa")), of("b", ask("qb")), ask("q"), // 11, 12, 13
+		wire.Event{Kind: wire.Answer, ID: "qa", OK: true}, wire.Event{Kind: wire.Answer, ID: "q", OK: true}, // 14, 15
+		result("a", true, "Done"), of("x", tool("x1", "Read", "x"))) // 16, 17
+	check := func(when string, cases ...[]any) {
+		t.Helper()
+		for _, c := range cases {
+			evs, first, last, err := s.Part(id, c[0].(string), int64(c[1].(int)), c[2].(int))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sum, _ := s.Session(id); last != sum.Last {
+				t.Errorf("%s: the last step is %d, not %d", when, sum.Last, last)
+			}
+			is(t, []any{when, c[0], c[1], numbers(evs), first}, []any{when, c[0], c[1], c[3], int64(c[4].(int))})
+		}
+	}
+	for _, when := range []string{"at work", "opened again"} {
+		check(when,
+			// An open question stays with the session, because a person answers it there.
+			[]any{"", 0, 60, []int64{1, 2, 3, 4, 8, 10, 12, 13, 15, 16}, 1},
+			[]any{"", 0, 4, []int64{12, 13, 15, 16}, 12},
+			[]any{"", 12, 3, []int64{4, 8, 10}, 4},
+			[]any{"", 4, 60, []int64{1, 2, 3}, 1},
+			[]any{"a", 0, 60, []int64{3, 5, 7, 9, 11, 14, 16}, 1},
+			// The step that began it always comes with the newest ones.
+			[]any{"a", 0, 2, []int64{3, 14, 16}, 14},
+			[]any{"a", 14, 2, []int64{9, 11}, 9},
+			[]any{"a", 9, 60, []int64{3, 5, 7}, 1},
+			[]any{"b", 0, 60, []int64{4, 6, 12}, 1},
+			[]any{"x", 0, 60, []int64{17}, 1}, // its begin is not known
+			[]any{"unknown", 0, 60, []int64(nil), 1},
+		)
+		s = open(t, dir)
+	}
+	// The end of the turn is the end of who was still at work, and of its question.
+	s.Append(id, wire.Event{Kind: wire.Stopped, Text: "The computer stopped"}, tool("own2", "Read", "x")) // 18, 19
+	check("after its end", []any{"b", 0, 60, []int64{4, 6, 12, 18}, 1}, []any{"a", 0, 60, []int64{3, 5, 7, 9, 11, 14, 16}, 1}, []any{"", 0, 5, []int64{13, 15, 16, 18, 19}, 13})
+	if _, _, _, err := s.Part("nothere", "", 0, 60); err != ErrUnknown {
+		t.Errorf("a session that is not there: %v", err)
+	}
+}
+
+// A turn can hold thousands of steps of subagents between those of its session.
+func TestAPageBetweenManySubagents(t *testing.T) {
+	s := open(t, t.TempDir())
+	id, _, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x"}, "hi", "me")
+	evs := []wire.Event{tool("a", "Agent", "First")}
+	for i := range 10 {
+		for range 150 {
+			evs = append(evs, of("a", tool("in", "Read", "x")), of("a", result("in", true, strings.Repeat("output ", 1000))))
+		}
+		evs = append(evs, wire.Event{Kind: wire.Text, Text: string(rune('0' + i))})
+	}
+	s.Append(id, evs...)
+	start := time.Now()
+	own, first, last, err := s.Part(id, "", 0, 60)
+	if took := time.Since(start); took > 100*time.Millisecond {
+		t.Errorf("it took %v", took)
+	}
+	if err != nil || len(own) != 13 || first != 1 || last != 3013 || own[12].Text != "9" || own[3].Text != "0" {
+		t.Errorf("%d steps from %d to %d: %v", len(own), first, last, err)
+	}
+	sub, first, _, _ := s.Part(id, "a", 0, 60)
+	if len(sub) != 61 || sub[0].Tool != "Agent" || first != sub[1].Seq || sub[60].Seq != 3012 {
+		t.Errorf("%d steps of the subagent from %d", len(sub), first)
+	}
+}
+
+func TestWhereWorkStands(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	id, _, _ := s.Create(wire.Session{Title: "T"}, "hi", "me")
+	s.Append(id, wire.Event{Kind: wire.Archive, OK: true})
+	was, _ := s.Session(id)
+	first := &wire.Work{Step: wire.WorkBuilding, At: was.Updated + 1000}
+	then := &wire.Work{Step: wire.WorkReview, At: was.Updated + 2000, With: []wire.Helper{{ID: "other", As: wire.WorkReview, At: was.Updated + 2000}}}
+	for _, w := range []*wire.Work{first, then} {
+		if _, err := s.Append(id, wire.Event{Kind: wire.Stands, Work: w, At: w.At}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, x := range []*Store{s, open(t, dir)} {
+		now, _ := x.Session(id)
+		if !reflect.DeepEqual(now.Work, then) {
+			t.Errorf("%+v", now.Work)
+		}
+		if now.Updated != was.Updated || now.State != was.State || now.At != was.At || !now.Archived || now.Queued != was.Queued {
+			t.Errorf("it changed more: %+v, and before %+v", now, was)
+		}
+	}
+}
+
+func TestSinceWhenASessionIsInItsState(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	id, evs, _ := s.Create(wire.Session{Title: "T"}, "hi", "me")
+	began := evs[1].At
+	for i, x := range []struct {
+		ev   wire.Event
+		want int64 // after began
+	}{
+		{wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), At: began + 10}, 0},
+		{wire.Event{Kind: wire.Text, Text: "a", At: began + 20}, 0},
+		{wire.Event{Kind: wire.Ask, ID: "q", At: began + 30}, 30},
+		{wire.Event{Kind: wire.Answer, ID: "q", OK: true, At: began + 40}, 40},
+		{wire.Event{Kind: wire.Done, Text: "no more room", At: began + 50}, 50},
+		{wire.Event{Kind: wire.PRs, At: began + 60}, 50},
+		{wire.Event{Kind: wire.User, ID: "2", Text: "again", At: began + 70}, 70},
+		{wire.Event{Kind: wire.Got, ID: wire.User + ":2", At: began + 80}, 70},
+		{wire.Event{Kind: wire.Done, At: began + 90}, 90},
+	} {
+		if _, err := s.Append(id, x.ev); err != nil {
+			t.Fatal(err)
+		}
+		for _, st := range []*Store{s, open(t, dir)} {
+			if now, _ := st.Session(id); now.At != began+x.want {
+				t.Errorf("step %d, %s: %s since %d, want %d", i, x.ev.Kind, now.State, now.At-began, x.want)
+			}
+		}
+	}
+}
+
+// Checks that begin and end go on without anybody, so a session keeps its place.
+func TestPullRequestsDoNotMoveASession(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	older, _, _ := s.Create(wire.Session{Title: "older"}, "hi", "me")
+	was, _ := s.Session(older)
+	newer, _, _ := s.Create(wire.Session{Title: "newer"}, "hi", "me")
+	s.Append(newer, wire.Event{Kind: wire.Text, Text: "a", At: was.Updated + 1000})
+	for i, state := range []string{wire.ChecksRunning, wire.ChecksPassed} {
+		pr := wire.PR{Repo: "a/b", Number: 1, State: wire.Review, Checks: state, Runs: []wire.Check{{Name: "test", State: state}}}
+		if _, err := s.Append(older, wire.Event{Kind: wire.PRs, PRs: []wire.PR{pr}, At: was.Updated + 2000 + int64(i)}); err != nil {
+			t.Fatal(err)
+		}
+		for _, x := range []*Store{s, open(t, dir)} {
+			now, _ := x.Session(older)
+			if now.Updated != was.Updated || len(now.PRs) != 1 || now.PRs[0].Checks != state {
+				t.Errorf("%+v, and before %+v", now, was)
+			}
+			if list := x.List(); list[0].ID != newer {
+				t.Errorf("%s stands first", list[0].Title)
+			}
+		}
+	}
+}
+
+// A question of a subagent that an update keeps open is still with the session and
+// with the subagent, and its answer too.
+func TestAPartWithAQuestionThatIsKept(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x"}, "hi", "me")             // 1 and 2
+	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}, tool("a", "Agent", "First"), // 3, 4
+		of("a", wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash"}), of("a", wire.Event{Kind: wire.Ask, ID: "gone", Tool: "Bash"}), // 5, 6
+		wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate, Asks: []string{"q"}}) // 7
+	check := func(when string, session, sub []int64) {
+		t.Helper()
+		own, _, _, _ := s.Part(id, "", 0, 60)
+		its, _, _, _ := s.Part(id, "a", 0, 60)
+		is(t, []any{when, numbers(own), numbers(its)}, []any{when, session, sub})
+	}
+	for _, when := range []string{"parked", "opened again"} {
+		check(when, []int64{1, 2, 3, 4, 5, 7}, []int64{4, 5, 6, 7})
+		s = open(t, dir)
+	}
+	s.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: "q", OK: true}) // 8
+	check("answered", []int64{1, 2, 3, 4, 7}, []int64{4, 5, 6, 7, 8})
 }

@@ -140,6 +140,7 @@ const (
 	whyPush    = "This looks like a push, and pushing is not on yes here"
 	whyMerge   = "This looks like a merge at GitHub, and pushing is not on yes here"
 	whyNever   = "This looks like a push or a merge, and that is never allowed there"
+	whyOneAway = "A repository of this session was unlinked from GitHub, so no command here reaches GitHub. For the other ones the push tool works, and a new session can do all"
 	whyRelease = "This is a release to production"
 	whyLand    = "This can go live by itself"
 	whyTool    = "This is a tool of a connected service, which can do something for others to see"
@@ -235,6 +236,11 @@ func (a *App) why(session string, act agent.Action) string {
 	switch act.What {
 	case wire.Run:
 		if !boxed {
+			// Only one of its repositories is unlinked, and a command does not say for
+			// sure which one it is about.
+			if list := a.Config().Folders; stays(list, w) && !rights.Local(list, w.Folder) && kinds.GitHub(act.Command) {
+				return whyOneAway
+			}
 			if why := a.refused(w, act); why != "" {
 				return why
 			}
@@ -578,10 +584,13 @@ var errNoKind = errors.New("this question is not open here any more, or it can o
 // allow keeps the kinds of an open question, for the session or for good. The
 // second is only for a person at this computer.
 func (a *App) allow(session, id, keep string) error {
-	if keep == "" || keep == wire.ThisSession && a.opt.Agent.Offers(session, id) { // who asked keeps that itself
+	list, rest := a.opt.Agent.KindsOf(session, id), a.opt.Agent.Offers(session, id)
+	if x, ok := a.keptAsk(session, id); ok && x.Got == nil {
+		list, rest = x.Kinds, x.Rest
+	}
+	if keep == "" || keep == wire.ThisSession && rest { // who asked keeps that itself
 		return nil
 	}
-	list := a.opt.Agent.KindsOf(session, id)
 	w := a.works.get(session)
 	f := rights.Around(a.Config().Folders, w.Folder)
 	if len(list) == 0 || f == nil {

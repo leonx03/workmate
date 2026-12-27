@@ -174,13 +174,30 @@ func secretFiles(files map[string][]byte) []byte {
 	return b.Bytes()
 }
 
-func (v *VPN) remove(ctx context.Context) {
-	run(v.engine.command(ctx, "rm", "--force", "--volumes", v.name()))
+func (v *VPN) remove(ctx context.Context) error {
 	v.addr = ""
+	return v.engine.DropVPN(ctx)
 }
 
-// Close ends the connection. What uses it then has no internet.
-func (v *VPN) Close() {
+// DropVPN removes the container of a VPN, also one of an app that did not end well.
+func (e *Engine) DropVPN(ctx context.Context) error {
+	_, err := run(e.command(ctx, "rm", "--force", "--volumes", e.name()+"-vpn"))
+	return err
+}
+
+// Sweep does that if this one did not connect itself.
+func (v *VPN) Sweep(ctx context.Context) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.addr != "" {
+		return nil
+	}
+	return v.remove(ctx)
+}
+
+// Close ends the connection. What uses it then has no internet. With an error its
+// container can still be there.
+func (v *VPN) Close() error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.done = true
@@ -188,8 +205,9 @@ func (v *VPN) Close() {
 	if v.addr != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		v.remove(ctx)
+		return v.remove(ctx)
 	}
+	return nil
 }
 
 var errProxy = errors.New("the VPN does not answer")

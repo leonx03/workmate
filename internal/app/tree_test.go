@@ -205,6 +205,10 @@ func TestWhatAFolderHasToDoWithGitHub(t *testing.T) {
 			want := want
 			if more == "" {
 				want.Only = nil
+			} else if want.Only != nil {
+				o := *want.Only
+				o.Sessions = []string{} // none, and not that the app does not know
+				want.Only = &o
 			}
 			got = wire.Looked{}
 			a.lookIn(t.Context(), wire.Command{Type: wire.Look, Folder: path, Text: ask})

@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -24,6 +26,8 @@ const (
 	maxListed = 40
 	maxTasks  = 40
 	maxTask   = 500 // characters, for each part of a task
+	maxWith   = 10  // helpers of one piece of work
+	maxFailed = 3   // failed checks of a pull request that are named
 )
 
 // A coordinator hears of many sessions, so it gets less of an answer: the last
@@ -80,22 +84,38 @@ func (s *Server) led(me wire.Session, l *link, q wire.Lead) (wire.Led, error) {
 		return wire.Led{Folder: q.Folder}, nil
 	case "tasks":
 		return s.leadTasks(me, q)
+	case "step":
+		s.leads.Lock()
+		defer s.leads.Unlock()
+		return s.leadStep(me, l, q)
 	case "pr":
 		if me.Role != wire.Coordinator {
 			return wire.Led{}, errors.New("only a coordinator works with pull requests")
 		}
 		for _, x := range s.reached(me, l) {
-			if slices.ContainsFunc(x.PRs, func(p wire.PR) bool { return strings.EqualFold(p.Repo, q.Repo) && p.Number == q.Number }) {
-				return wire.Led{Folder: x.Folder}, nil
+			if hasPR(x, q) {
+				return wire.Led{Folder: x.Folder}, s.stillAt(me, l, q)
 			}
 		}
-		return wire.Led{}, errors.New("no session under this one has that pull request")
+		return wire.Led{}, errNoPR
+	case "merge":
+		return s.leadMerge(me, l, q)
+	case "back":
+		return s.leadBack(me, q)
+	case "state":
+		s.leads.Lock()
+		defer s.leads.Unlock()
+		return s.leadState(me, q)
+	case "decide":
+		s.leads.Lock()
+		defer s.leads.Unlock()
+		return s.leadDecide(me, q)
 	}
 	// The rest is about one session.
 	list := s.reached(me, l)
 	i := slices.IndexFunc(list, func(x wire.Session) bool { return x.ID == q.To })
 	if i < 0 {
-		return wire.Led{}, errors.New("there is no such session under this one")
+		return wire.Led{}, errNoSuch
 	}
 	x := list[i]
 	switch q.Do {
@@ -132,7 +152,167 @@ func (s *Server) led(me wire.Session, l *link, q wire.Lead) (wire.Led, error) {
 	return wire.Led{}, errors.New("unknown request")
 }
 
+func hasPR(x wire.Session, q wire.Lead) bool {
+	return slices.ContainsFunc(x.PRs, func(p wire.PR) bool { return strings.EqualFold(p.Repo, q.Repo) && p.Number == q.Number })
+}
+
+// leadMerge is pr for a manager. That has a word of its own, because an older app
+// does not hold a manager to the rights of its coordinator. The pull request has to
+// be of a session that it started, and of nobody else: two sessions can work on the
+// same branch, and then it is not for this one to say that it is done.
+func (s *Server) leadMerge(me wire.Session, l *link, q wire.Lead) (wire.Led, error) {
+	if me.Role != wire.Manager {
+		return wire.Led{}, errors.New("only a manager asks it this way")
+	}
+	list := s.reached(me, l)
+	i := slices.IndexFunc(list, func(x wire.Session) bool { return x.Parent == me.ID && hasPR(x, q) })
+	if i < 0 {
+		return wire.Led{}, errNoPR
+	}
+	if slices.ContainsFunc(s.store.List(), func(x wire.Session) bool { return x.ID != me.ID && x.Parent != me.ID && hasPR(x, q) }) {
+		return wire.Led{}, errors.New("a session that you did not start works on that pull request too, so it is not yours to merge; say so in your report")
+	}
+	return wire.Led{Folder: list[i].Folder, Over: me.Parent}, s.stillAt(me, l, q)
+}
+
+// stillAt refuses to merge what another session is at work on, whoever gave it that:
+// what it still commits would not be in it. One of a computer that is off does
+// nothing now, and one that waits for the user can do so for days.
+func (s *Server) stillAt(me wire.Session, l *link, q wire.Lead) error {
+	list := slices.DeleteFunc(s.store.List(), func(x wire.Session) bool {
+		return x.ID == me.ID || !busy(x) || !hasPR(x, q) || s.away(x.Computer) || x.State == wire.Asking && s.onlyWaits(x.ID, q)
+	})
+	if len(list) == 0 {
+		return nil
+	}
+	// Which one it is, but only of one that this session may read.
+	seen := s.reached(me, l)
+	for _, x := range list {
+		if !private(me, x) && slices.ContainsFunc(seen, func(y wire.Session) bool { return y.ID == x.ID }) {
+			waits := ""
+			if x.State == wire.Asking {
+				waits = " (it waits for an answer of the user)"
+			}
+			return fmt.Errorf("the session %s %q is still at work on that pull request%s, so nothing was merged; wait until it is finished, or stop it first", x.ID, x.Title, waits)
+		}
+	}
+	return errors.New("a session that you may not see is still at work on that pull request, so nothing was merged; wait until it is finished, or tell the user, who can look at it and stop it")
+}
+
+// awayFor is how long a computer has to be gone before what it was doing holds
+// nothing up any more. A connection that breaks comes back sooner than that, and
+// meanwhile its sessions go on.
+const awayFor = 2 * time.Minute
+
+// away reports whether a computer is off. The server itself can have just started.
+func (s *Server) away(computer string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	since := s.began
+	if at := s.left[computer]; at.After(since) {
+		since = at
+	}
+	return s.computers[computer] == nil && time.Since(since) >= awayFor
+}
+
+// onlyWaits reports whether the server knows for certain that nothing in a session
+// runs while it waits for an answer, that its question is only about reading,
+// changing a file or the web, and that the last commit of the pull request is still
+// the one from before its turn began. In doubt the merge is refused.
+//
+// The app of the one that merges says which commit it has now, as only GitHub knows
+// that. An older one does not, and then nobody can say so.
+func (s *Server) onlyWaits(id string, q wire.Lead) bool {
+	var known, began, before string // the commit: as last heard, and at the start of this turn and of the one before
+	open, behind := false, false    // a turn goes on; something may run in the background
+	steps, asks := map[string]wire.Event{}, map[string]wire.Event{}
+	err := s.store.Walk(id, func(ev wire.Event) {
+		if !open && (ev.Kind == wire.Ask || (ev.Kind == wire.Text || ev.Kind == wire.Tool) && ev.Tool != wire.Self) {
+			// A turn without a new message: that one waited already, or the agent
+			// began by itself.
+			open, began = true, known
+		}
+		behind = behind || ev.Behind
+		switch ev.Kind {
+		case wire.PRs:
+			known = ""
+			for _, p := range ev.PRs {
+				if strings.EqualFold(p.Repo, q.Repo) && p.Number == q.Number {
+					known = p.Commit
+				}
+			}
+		case wire.User, wire.Compact:
+			if open {
+				break
+			}
+			if open, began = true, known; ev.Cut != "" { // the turn before goes on
+				began = before
+			}
+		case wire.Tool:
+			steps[ev.ID] = ev
+		case wire.Result:
+			delete(steps, ev.ID)
+			maps.DeleteFunc(steps, func(_ string, x wire.Event) bool { return x.Parent != "" && x.Parent == ev.ID })
+		case wire.Ask:
+			asks[ev.ID] = ev
+		case wire.Answer:
+			delete(asks, ev.ID)
+		case wire.Done, wire.Stopped:
+			clear(steps)
+			clear(asks)
+			if ev.Kind == wire.Stopped { // with the agent went what it began
+				behind = false
+			}
+			if ev.Cut != wire.CutUpdate {
+				open, before, began = false, began, known
+			}
+		}
+	})
+	return err == nil && q.Commit != "" && began == q.Commit && !behind && allAsk(steps, asks)
+}
+
+// allAsk reports whether each step that is open waits for an answer that sends
+// nothing: each question has a step of its own from before it, and what is left are
+// subagents that ask.
+func allAsk(steps, asks map[string]wire.Event) bool {
+	of := map[string]bool{} // the subagents with a question
+	for _, ask := range slices.SortedFunc(maps.Values(asks), func(a, b wire.Event) int { return cmp.Compare(a.Seq, b.Seq) }) {
+		id := ""
+		for _, x := range steps {
+			if x.Tool == ask.Tool && x.Parent == ask.Parent && x.Seq < ask.Seq {
+				id = x.ID
+			}
+		}
+		if id == "" || !sendsNothing(ask.Tool) {
+			return false
+		}
+		delete(steps, id)
+		of[ask.Parent] = true
+	}
+	for _, x := range steps {
+		if x.Tool != wire.Subagent || x.Parent != "" || !of[x.ID] {
+			return false
+		}
+	}
+	return len(asks) > 0
+}
+
+// sendsNothing reports whether a yes to a tool can change no pull request. Any
+// command can push, also one that does not say so, and so can a tool that is not
+// known here.
+func sendsNothing(tool string) bool {
+	switch tool {
+	case "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch":
+		return true
+	}
+	return wire.Reads(tool)
+}
+
+var errNoPR = errors.New("no session under this one has that pull request")
+
 var errNoLead = errors.New("the coordinator that started this session is gone, so you cannot work with other sessions any more; tell the user how far you are")
+
+var errNoSuch = errors.New("there is no such session under this one")
 
 var errNotUnder = errors.New("you only reach the folder of this session and those in it, where your account may work")
 
@@ -231,11 +411,43 @@ func row(me, x wire.Session) string {
 	if x.Archived {
 		out += ", archived"
 	}
+	if x.Work != nil {
+		out += ", its work is " + map[string]string{wire.WorkBuilding: "being built", wire.WorkReady: "ready for a review", wire.WorkReview: "in review", wire.WorkFixing: "being repaired"}[x.Work.Step]
+	}
 	for _, p := range x.PRs {
 		out += fmt.Sprintf("\n  pull request %s#%d: %s", p.Repo, p.Number, p.State)
+		if p.Merge == wire.MergeConflicts {
+			out += ", has conflicts"
+		}
 		if p.Checks != "" {
 			out += ", checks " + p.Checks
 		}
+		if !private(me, x) { // it can have written the names itself
+			out += failed(p.Runs)
+		}
+	}
+	return out
+}
+
+// failed names the failed checks. Whoever writes in the repository chose those
+// names, so they stand in quotes and on one line.
+func failed(list []wire.Check) string {
+	names, more := []string{}, 0
+	for _, c := range list {
+		if c.State != wire.ChecksFailed {
+			continue
+		} else if len(names) == maxFailed {
+			more++
+			continue
+		}
+		names = append(names, strconv.Quote(clip(c.Name, 80)))
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	out := ": " + strings.Join(names, ", ")
+	if more > 0 {
+		out += fmt.Sprintf(" and %d more", more)
 	}
 	return out
 }
@@ -272,7 +484,7 @@ func (s *Server) leadLook(me wire.Session, l *link) (wire.Led, error) {
 		}
 		fmt.Fprintf(&b, "- %s (%s): %s\n", f.Path, strings.Join(places, ", "), strings.Join(names, ", "))
 	}
-	b.WriteString("\nAccounts and their models, with the levels of effort. You only choose the model: Workmate chooses the account, the one with the most of its week left.\n")
+	b.WriteString("\nAccounts and their models, with the levels of effort. You only choose the model: Workmate chooses the account: the one that the user set, or else the one with the most of its week left.\n")
 	for _, a := range accounts {
 		if !used[a.ID] {
 			continue
@@ -500,7 +712,7 @@ func asksFor(me wire.Session, q wire.Lead, acc *wire.Account, where, role string
 		} else if !leaves {
 			why = append(why, "It works directly on the computer.")
 		}
-		why = append(why, "A manager keeps a list of tasks for one goal, and starts sessions of its own for them, one at a time. It does that without the coordinator, but only where the coordinator may too. It cannot merge or start another manager.")
+		why = append(why, "A manager keeps a list of tasks for one goal, and starts sessions of its own for them, one at a time. It does that without the coordinator, but only where the coordinator may too. It can merge the pull requests of those sessions, and that asks where it would ask the coordinator. It cannot start another manager.")
 	}
 	if len(why) == 0 {
 		return wire.Led{}
@@ -531,7 +743,7 @@ func (s *Server) leadSend(me wire.Session, l *link, x wire.Session, q wire.Lead)
 		// A person can have written in it since.
 		var err error
 		if x, err = s.store.Session(x.ID); err != nil {
-			return nil, none, errors.New("there is no such session under this one")
+			return nil, none, errNoSuch
 		}
 		if busy(x) {
 			return nil, none, errAtWork
@@ -646,6 +858,107 @@ func (s *Server) leadTasks(me wire.Session, q wire.Lead) (wire.Led, error) {
 	return wire.Led{Text: "Kept."}, nil
 }
 
+// leadStep keeps where a piece of work stands, with the session that it began
+// with. It needs leads.
+func (s *Server) leadStep(me wire.Session, l *link, q wire.Lead) (wire.Led, error) {
+	no := func(text string) (wire.Led, error) { return wire.Led{}, errors.New(text) }
+	if me.Role != wire.Coordinator {
+		return no("only a coordinator says where work stands")
+	}
+	if !slices.Contains(wire.WorkSteps, q.Step) {
+		return no("the step is one of these: " + strings.Join(wire.WorkSteps, ", "))
+	}
+	near, all := s.reached(me, l), s.store.List()
+	find := func(list []wire.Session, id string) *wire.Session {
+		if i := slices.IndexFunc(list, func(x wire.Session) bool { return x.ID == id }); i >= 0 {
+			return &list[i]
+		}
+		return nil
+	}
+	// helps gives the session with whose piece another one helps.
+	helps := func(id string) *wire.Session {
+		i := slices.IndexFunc(all, func(x wire.Session) bool { return x.Work != nil && len(without(x.Work.With, id)) < len(x.Work.With) })
+		if i < 0 {
+			return nil
+		}
+		return &all[i]
+	}
+	for _, id := range append([]string{q.To}, q.With...) {
+		if x := find(near, id); x == nil {
+			return wire.Led{}, errNoSuch
+		} else if x.Parent != me.ID {
+			return no("you did not start the session " + id + ", so you do not say where its work stands")
+		}
+	}
+	x := find(near, q.To)
+	if y := helps(x.ID); y != nil {
+		return no("this session helps with the piece of work that began with " + y.ID + ", so use that one")
+	}
+	work, left := wire.Work{Step: q.Step, At: time.Now().UnixMilli()}, map[string]*wire.Work{}
+	if x.Work != nil { // who was named before stays, but for those that are deleted
+		work.With = slices.DeleteFunc(slices.Clone(x.Work.With), func(h wire.Helper) bool { return find(all, h.ID) == nil })
+	}
+	for _, id := range q.With {
+		if id == x.ID {
+			continue
+		}
+		y := find(near, id)
+		if y.Work != nil && len(y.Work.With) > 0 {
+			return no("the session " + id + " began a piece of work with helpers of its own, so it cannot help with this one")
+		} else if y.Work != nil { // from now on that of the other says where it stands
+			left[id] = nil
+		}
+		if z := helps(id); z != nil && z.ID != x.ID {
+			rest := *z.Work
+			if r := left[z.ID]; r != nil {
+				rest = *r
+			}
+			rest.With = without(rest.With, id)
+			left[z.ID] = &rest
+		}
+		work.With = append(without(work.With, id), wire.Helper{ID: id, As: q.Step, At: work.At})
+	}
+	// Who was put away makes room, the first one first.
+	for len(work.With) > maxWith {
+		i := slices.IndexFunc(work.With, func(h wire.Helper) bool {
+			y := find(all, h.ID)
+			return y != nil && y.Archived && !slices.Contains(q.With, h.ID)
+		})
+		if i < 0 {
+			break
+		}
+		work.With = slices.Delete(work.With, i, i+1)
+	}
+	if len(work.With) > maxWith {
+		return no(fmt.Sprintf("at most %d other sessions fit with one piece of work", maxWith))
+	}
+	// First out of the other piece, so that after a crash it is never in two.
+	for id, rest := range left {
+		if err := s.stands(id, rest); err != nil {
+			return wire.Led{}, err
+		}
+	}
+	if err := s.stands(x.ID, &work); err != nil {
+		return wire.Led{}, err
+	}
+	return wire.Led{Text: "Kept."}, nil
+}
+
+func without(list []wire.Helper, id string) []wire.Helper {
+	return slices.DeleteFunc(slices.Clone(list), func(h wire.Helper) bool { return h.ID == id })
+}
+
+// stands keeps where the work of a session stands. With nil it is no piece of its
+// own any more.
+func (s *Server) stands(id string, work *wire.Work) error {
+	evs, err := s.store.Append(id, wire.Event{Kind: wire.Stands, Work: work})
+	if err != nil {
+		return errStorage
+	}
+	s.pushEvents(id, evs)
+	return nil
+}
+
 func taskList(list []wire.Task) string {
 	if len(list) == 0 {
 		return "Your list of tasks is empty.\n"
@@ -696,8 +1009,8 @@ func (s *Server) passOn(id, why string) {
 	var no deaf
 	if errors.As(s.tellOf(x, why), &no) && s.managed(x.Asker) {
 		s.passOn(x.Asker, "One of its sessions ended, and it does not hear how: "+string(no)+". It does nothing more by itself.")
-		if man, err := s.store.Session(x.Asker); err == nil && (s.unheard(man.ID) == 0 || s.out(man)) { // the coordinator hears of it
-			s.heard(x, true)
+		if man, err := s.store.Session(x.Asker); err == nil && s.out(man) { // the coordinator hears of it with the rest
+			s.heardAbove(x)
 		}
 	}
 }
@@ -722,6 +1035,7 @@ func (s *Server) lost(by, x wire.Session, why string) {
 // moved looks again at the reports after a person put a session away or took it
 // back.
 func (s *Server) moved(x wire.Session, away bool) {
+	defer s.newFaults(x.Computer) // after the reports, which can say the same
 	if !away {
 		s.report(x.ID)
 		return
@@ -914,6 +1228,113 @@ func (s *Server) tellHeld(computer string) {
 			s.passOn(id, "It does not hear any more how one of its sessions ended.")
 		}
 	}
+	s.faults(computer)
+}
+
+// newFaults looks at the pull requests after something changed.
+func (s *Server) newFaults(computer string) {
+	s.reports.Lock()
+	defer s.reports.Unlock()
+	defer s.pushHeard()
+	s.faults(computer)
+}
+
+// faults tells coordinators of failed checks and conflicts in work that they gave
+// out: once for each commit, and not if a report said it. A piece of work is a
+// session with those that help with it, without what was put away. While one of
+// them is at work or stopped, or a person went on with the first, somebody else
+// sees to it. While a report to this coordinator about one of them waits, that will
+// say it. This looks at all the work on a computer, so what cannot be told now is told
+// later, if it is still so. It needs reports.
+func (s *Server) faults(computer string) {
+	l, list := s.linkOf(computer), s.store.List()
+	if l == nil {
+		return
+	}
+	all, helps := map[string]wire.Session{}, map[string]bool{}
+	for _, x := range list {
+		all[x.ID] = x
+		if x.Work != nil {
+			for _, h := range x.Work.With {
+				helps[h.ID] = true
+			}
+		}
+	}
+	for _, x := range list {
+		// A person can have gone on with the first one. If that is put away, it does
+		// not count.
+		if x.Computer != computer || helps[x.ID] || all[x.Parent].Role != wire.Coordinator || !x.Archived && (x.Asker != x.Parent || x.Aside) {
+			continue
+		}
+		piece := []wire.Session{x}
+		if x.Work != nil {
+			for _, h := range x.Work.With {
+				piece = append(piece, all[h.ID]) // one that is deleted has no pull requests
+			}
+		}
+		piece = slices.DeleteFunc(piece, func(y wire.Session) bool { return y.Archived })
+		if slices.ContainsFunc(piece, func(y wire.Session) bool {
+			return busy(y) || y.State == wire.Failed || y.Halter != "" || y.Role != "" && s.out(y)
+		}) {
+			continue
+		}
+		waits := false
+		for _, y := range piece {
+			waits = y.Asker == x.Parent && s.reportWaits(y) || waits
+		}
+		if !waits {
+			s.tellFaults(x.Parent, l, piece)
+		}
+	}
+}
+
+// reportWaits reports whether the end of the work of a session is still told later. If
+// it only waited for rights that are back, it is told now. It needs reports.
+func (s *Server) reportWaits(x wire.Session) bool {
+	about := s.unheard(x.ID)
+	if about == 0 {
+		return false
+	}
+	var no deaf
+	return s.isHeld(x.ID, about) || !errors.As(s.tellOf(x, ""), &no) && s.unheard(x.ID) != 0
+}
+
+// tellFaults gives a coordinator one message about all that is new in a piece of
+// work. If it cannot hear that now, nothing is kept.
+func (s *Server) tellFaults(lead string, l *link, piece []wire.Session) {
+	me, err := s.store.Session(lead)
+	if err != nil {
+		return
+	}
+	about, where, faults := []wire.Session{}, []string{}, []wire.Fault{}
+	for _, x := range piece {
+		n := len(faults)
+		for _, p := range x.PRs {
+			if f, is := p.Fault(); is && !slices.Contains(faults, f) && !s.store.Told(me.ID, f) && s.hears(me, l, x) == nil {
+				faults = append(faults, f)
+				where = append(where, fmt.Sprintf("%s#%d at commit %s", f.Repo, f.Number, clip(f.Commit, 10)))
+			}
+		}
+		if len(faults) > n {
+			about = append(about, x)
+		}
+	}
+	if len(faults) == 0 {
+		return
+	}
+	evs, err := s.write(me.ID, l, func(me wire.Session) wire.Event {
+		rows := "" // for the model that it has now: another one may not read all of it
+		for _, x := range about {
+			rows += row(me, x) + "\n"
+		}
+		return wire.Event{From: about[0].ID, Faults: faults, Text: "Checks failed, or there are conflicts, in work that you gave out:\n" + rows +
+			"\nThis is new: " + strings.Join(where, ", ") + ". Start a repair, or tell the user why not."}
+	})
+	if err != nil {
+		return
+	}
+	s.pushEvents(me.ID, evs)
+	s.deliver(me.ID, evs)
 }
 
 // deleted tells a leading session of work that ends because a person deletes the
@@ -955,22 +1376,29 @@ func (s *Server) tell(r ending) error {
 	if err := s.hears(me, l, x); err != nil {
 		return err
 	}
-	out, err := s.tellNow(r, l)
+	out, err := s.write(r.lead, l, func(me wire.Session) wire.Event { return reportOf(me, r) })
 	if err != nil {
 		return err
 	}
 	s.heard(x, true)
+	if x.Role != "" {
+		for _, y := range s.workOf(x.ID) { // what x could not hear itself
+			if !busy(y) {
+				s.heardAbove(y)
+			}
+		}
+	}
 	s.pushEvents(r.lead, out)
 	s.deliver(r.lead, out)
 	return nil
 }
 
-// tellNow chooses the account of the one that hears it, and stores the report.
-func (s *Server) tellNow(r ending, l *link) ([]wire.Event, error) {
+// write chooses the account of a leading session, and stores a message of
+// Workmate itself for it.
+func (s *Server) write(lead string, l *link, message func(me wire.Session) wire.Event) ([]wire.Event, error) {
 	s.choosing.Lock()
 	defer s.choosing.Unlock()
-	x := r.work
-	me, err := s.store.Session(r.lead) // it can have moved since the first look
+	me, err := s.store.Session(lead) // it can have moved since the first look
 	if err != nil {
 		return nil, nil
 	}
@@ -981,11 +1409,20 @@ func (s *Server) tellNow(r ending, l *link) ([]wire.Event, error) {
 	if acc != nil {
 		me.Account = acc.ID
 	}
-	text := "This comes from Workmate, not from the user. "
+	about := "This comes from Workmate, not from the user. "
 	if me.Role == wire.Coordinator {
-		text += "The user does not see this message. "
+		about += "The user does not see this message. "
 	}
-	text += "A session that you gave work has ended its turn:\n" + row(me, x) + "\n\n"
+	ev := message(me)
+	ev.Kind, ev.ID, ev.By, ev.Text = wire.User, store.NewID(), "Workmate", about+ev.Text
+	ev.Account, ev.Model, ev.Effort, ev.Auto, ev.Own = me.Account, me.Model, me.Effort, me.Auto, me.Own
+	return s.store.Append(me.ID, ev)
+}
+
+// reportOf is the message to a leading session about the end of work.
+func reportOf(me wire.Session, r ending) wire.Event {
+	x := r.work
+	text := "A session that you gave work has ended its turn:\n" + row(me, x) + "\n\n"
 	if r.why != "" {
 		text += r.why + "\n\n"
 	}
@@ -997,8 +1434,13 @@ func (s *Server) tellNow(r ending, l *link) ([]wire.Event, error) {
 	if me.Role == wire.Manager {
 		text += "\n\n" + taskList(me.Tasks)
 	}
-	return s.store.Append(me.ID, wire.Event{Kind: wire.User, ID: store.NewID(), Text: text, By: "Workmate", From: x.ID, About: r.about,
-		Account: me.Account, Model: me.Model, Effort: me.Effort, Auto: me.Auto, Own: me.Own})
+	ev := wire.Event{Text: text, From: x.ID, About: r.about}
+	for _, p := range x.PRs { // the row says these
+		if f, is := p.Fault(); is {
+			ev.Faults = append(ev.Faults, f)
+		}
+	}
+	return ev
 }
 
 // spoken is one text of an agent, or how its work went wrong.
@@ -1111,12 +1553,22 @@ func endOf(text string, n int) string {
 }
 
 func (s *Server) hasSkill(l *link, name, folder, kind, model string) bool {
+	_, has := s.skill(l, name, folder, kind, model)
+	return has
+}
+
+func (s *Server) skill(l *link, name, folder, kind, model string) (text string, has bool) {
 	s.mu.Lock()
 	at := rights.Name(l.hello.Rights, folder)
 	s.mu.Unlock()
-	return slices.ContainsFunc(notes.For(s.notes.now(), at), func(n wire.Note) bool {
+	list := notes.For(s.notes.now(), at)
+	i := slices.IndexFunc(list, func(n wire.Note) bool {
 		return n.Kind == wire.Skill && n.Name == name && notes.May(n, kind, model)
 	})
+	if i < 0 {
+		return "", false
+	}
+	return list[i].Text, true
 }
 
 // withRole lets a leading session begin with the skill of that name, if the user

@@ -108,8 +108,13 @@ func TestContext(t *testing.T) {
 			if c.account.Kind == wire.Own && (!strings.HasPrefix(ev.Text, "A made-up summary") || strings.Contains(ev.Text, ".jsonl")) {
 				t.Errorf("the summary: %q", ev.Text)
 			}
-			if done := until(wire.Done); done[len(done)-1].Text != "" {
+			done := until(wire.Done)
+			if done[len(done)-1].Text != "" {
 				t.Errorf("%+v", done)
+			}
+			// What the program says about it is not from the agent.
+			if all := append(got, done...); count(all, wire.Text)+count(all, wire.Delta) != 0 || strings.ContainsAny(ev.Text, "<>") {
+				t.Errorf("words of the program: %+v", all)
 			}
 
 			// At the limit of a person, after the answer, and nobody waits for it.

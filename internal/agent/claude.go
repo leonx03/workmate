@@ -74,6 +74,7 @@ type claude struct {
 	manual       bool              // it does not summarise by itself
 	unsized      bool              // nobody knows how much the model holds
 	summary      *wire.Event       // that was just made, until its size is known
+	guess        bool              // its text is of a message that does not begin as a summary
 	failed       string            // why there is no summary
 	end          func()            // what waits for the size
 	asked        time.Time         // when it was last asked for the size in this turn
@@ -159,7 +160,7 @@ func (c *claude) begin(t turn) error {
 	if t.compact {
 		text = strings.TrimSpace("/compact " + strings.Join(strings.Fields(t.text), " "))
 	}
-	return c.r.sendLocked(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": text}})
+	return c.r.sendTurn(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": text}})
 }
 
 func (c *claude) control(request map[string]any) error {
@@ -268,7 +269,14 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 		c.conversation = l.SessionID
 		emit(wire.Event{Kind: wire.Agent, ID: l.SessionID, Account: r.account.ID})
 	}
+	if l.Type != "control_response" { // that is an answer to Workmate, also of an agent whose model says nothing
+		r.gauge.life()
+	}
 	sub := l.Parent != nil && *l.Parent != ""
+	if c.guess && !sub && (l.Type == "stream_event" || l.Type == "assistant") { // the turn goes on, so no other summary comes
+		c.guess = false
+		c.measure()
+	}
 	switch l.Type {
 	case "stream_event":
 		switch l.Event.Type {
@@ -287,6 +295,12 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 		for _, b := range blocks(l.Message.Content) {
 			switch {
 			case b.Type == "text" && !sub && strings.TrimSpace(b.Text) != "":
+				if r.summarises() { // these are words of Claude Code, about the summary
+					if inner(c.failed) && !inner(b.Text) {
+						c.failed = b.Text
+					}
+					continue
+				}
 				emit(wire.Event{Kind: wire.Text, Text: b.Text})
 			case b.Type == "tool_use":
 				outer := ""
@@ -315,12 +329,17 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 		c.usage(l, emit)
 		c.heard(l)
 	case "user":
-		if l.Synthetic && !sub && c.summary != nil && c.summary.Text == "" {
-			c.summary.Text = summaryText(l.Message.Content)
-			c.measure()
-			return
+		// Another message of Claude Code itself can come before that with the summary.
+		// It only counts if none comes that begins as one.
+		if l.Synthetic && !sub && c.summary != nil && (c.summary.Text == "" || c.guess) {
+			if text, sure := summaryText(l.Message.Content); text != "" && (sure || !c.guess) {
+				if c.summary.Text, c.guess = text, !sure; sure {
+					c.measure()
+				}
+				return
+			}
 		}
-		if !sub {
+		if !sub && (c.summary == nil || !l.Synthetic) {
 			c.measureNowAndThen()
 		}
 		for _, b := range blocks(l.Message.Content) {
@@ -406,6 +425,7 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 		return
 	}
 	detail := pretty(l.Request.Input)
+	shown := []string{l.Request.Tool, exactly(l.Request.Tool, l.Request.Input)}
 	may, why := wire.Yes, ""
 	var kinds []string
 	if !strings.HasPrefix(l.Request.Tool, ownTools) { // those ask by themselves
@@ -415,6 +435,7 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 		if act.Now != "" && act.Now != r.folder {
 			detail += "\nfolder: " + act.Now
 		}
+		shown = append(shown, act.Now)
 		if may = r.decide(act); may == wire.Asks {
 			kinds, why = r.kinds(act), r.why(act)
 		} else if may == wire.No && act.What == wire.Run {
@@ -424,6 +445,7 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 			for _, p := range act.Paths { // a link looks like something in the folder
 				if real, err := filepath.EvalSymlinks(p); err == nil && real != p {
 					detail += "\nthis is really: " + real
+					shown = append(shown, real)
 				}
 			}
 		}
@@ -432,8 +454,18 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 		return // also a question: whether it may is looked at once more
 	}
 	delete(c.at, l.Request.ToolID)
+	hash := r.same(append(shown, why)...)
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if may == wire.Asks {
+		if got, ok := r.answered(hash); ok {
+			if !got.OK {
+				r.mark(l.Request.ToolID, stepShown)
+			}
+			r.p.answer(l.RequestID, l.Request.Input, got.OK)
+			return
+		}
+	}
 	if may != wire.Yes {
 		r.mark(l.Request.ToolID, stepShown)
 	}
@@ -452,9 +484,10 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 		return
 	}
 	r.mark(l.Request.ToolID, stepAsked)
-	r.asks[l.RequestID] = question{raw: l.Request.Input, kinds: kinds, step: l.Request.ToolID}
+	ev := wire.Event{Kind: wire.Ask, ID: l.RequestID, Parent: outer, Tool: l.Request.Tool, Text: r.subject(l.Request.Input), Detail: detail, Kinds: kinds, Why: why}
+	r.asks[l.RequestID] = question{raw: l.Request.Input, kinds: kinds, step: l.Request.ToolID, hash: hash, ev: ev}
 	r.asksChanged()
-	emit(wire.Event{Kind: wire.Ask, ID: l.RequestID, Parent: outer, Tool: l.Request.Tool, Text: r.subject(l.Request.Input), Detail: detail, Kinds: kinds, Why: why})
+	emit(ev)
 }
 
 const subagentTool = "Agent"

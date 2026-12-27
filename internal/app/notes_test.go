@@ -1,11 +1,14 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -189,6 +192,49 @@ func TestACoordinatorKnowsItsRole(t *testing.T) {
 	}
 }
 
+// A new conversation has the text on the role, what was kept, and the skill of the user if
+// there is one, each once.
+func TestANewConversationOfACoordinator(t *testing.T) {
+	a, home := newApp(t)
+	in := folder(t, home, "work")
+	a.LinkFolder(in)
+	a.keep(func(c *Config) { c.Server = "server" })
+	list := []wire.Note{}
+	a.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
+		b, _ := json.Marshal(list)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(b)), Request: r}, nil
+	})
+	const kept, role = "This comes from Workmate. KEPT", "You are the coordinator of this folder"
+	skill := wire.Note{Kind: wire.Skill, Name: wire.Coordinator, About: "leads", Text: "my own way", N: 2}
+	only := skill
+	only.Models = []string{"qwen"}
+	for _, x := range []struct {
+		what, role, text, talk string
+		list                   []wire.Note
+		skill, bare            int // how often the skill is there, and whether what was kept is as the server gave it
+	}{
+		{"without notes", wire.Coordinator, "go", "", nil, 0, 1},
+		{"with a skill", wire.Coordinator, "go", "", []wire.Note{skill}, 1, 0},
+		{"the message begins with it", wire.Coordinator, "/coordinator go", "", []wire.Note{skill}, 1, 1},
+		{"a skill for another model", wire.Coordinator, "go", "", []wire.Note{only}, 0, 1},
+		{"it goes on", wire.Coordinator, "go", "talk", []wire.Note{skill}, 0, 1},
+		{"a manager", wire.Manager, "go", "", []wire.Note{skill}, 0, 1},
+	} {
+		list = append([]wire.Note{}, x.list...)
+		job := agent.Job{Account: a.Config().Accounts[0], History: kept}
+		text, _, err := a.withNotes(t.Context(), wire.Command{Session: "s", Folder: in, Account: "c", Model: "claude-opus-5-6", Place: wire.Direct, Role: x.role, Agent: x.talk, Text: x.text}, &job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(text+job.History, "my own way"); n != x.skill || strings.Count(job.History, kept) != 1 || (job.History == kept) != (x.bare == 1) || strings.Contains(job.History, role) || strings.Contains(job.History, "/coordinator") {
+			t.Errorf("%s: %q before %q", x.what, job.History, text)
+		}
+		if x.role == wire.Coordinator && strings.Count(job.Notes, role) != 1 {
+			t.Errorf("%s: the role is not there once", x.what)
+		}
+	}
+}
+
 // The text on a role names only tools that come with it. The model of a coordinator
 // sees what each of those is for from the start, and that of a manager its list.
 func TestTheToolsOfACoordinatorAlwaysShow(t *testing.T) {
@@ -207,6 +253,9 @@ func TestTheToolsOfACoordinatorAlwaysShow(t *testing.T) {
 		}
 	}
 	names(roleNote(wire.Coordinator))
+	if !has["tell_step"] || !strings.Contains(roleNote(wire.Coordinator), "tell_step") {
+		t.Error("a coordinator cannot say where work stands, or does not hear of it")
+	}
 	clear(has)
 	for _, x := range append(leadTools(wire.Manager), tools...) {
 		if has[x.Name] = true; x.Always != (x.Name == keeping.Name) {
@@ -214,6 +263,9 @@ func TestTheToolsOfACoordinatorAlwaysShow(t *testing.T) {
 		}
 	}
 	names(roleNote(wire.Manager))
+	if has["tell_step"] {
+		t.Error("a manager has the tool for where work stands")
+	}
 }
 
 // Only a coordinator can start a manager, and its tool says what does not make one:
@@ -247,5 +299,93 @@ func TestTheQuestionShowsAll(t *testing.T) {
 		if !strings.Contains(detail, want) {
 			t.Errorf("without %q:\n%s", want, detail)
 		}
+	}
+}
+
+func TestSayingWhereWorkStands(t *testing.T) {
+	a, _ := newApp(t)
+	a.keep(func(c *Config) { c.Server = "server" })
+	var asked wire.Lead
+	code, says := http.StatusOK, `{"text":"Kept."}`
+	a.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
+		asked = wire.Lead{}
+		json.NewDecoder(r.Body).Decode(&asked)
+		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(says)), Request: r}, nil
+	})
+	const in = `{"session":"x","step":"review","with":["y"]}`
+	if text, ok := a.lead("s", "tell_step", json.RawMessage(in)); !ok || text != "Kept." || asked.Do != "step" || asked.To != "x" || asked.Step != wire.WorkReview || !slices.Equal(asked.With, []string{"y"}) {
+		t.Errorf("%v %q %+v", ok, text, asked)
+	}
+	// An older server knows nothing of it, and the work goes on without.
+	code, says = http.StatusBadRequest, "unknown request\n"
+	if text, ok := a.lead("s", "tell_step", json.RawMessage(in)); ok || !strings.Contains(text, "server is older") {
+		t.Errorf("%v %q", ok, text)
+	}
+}
+
+// What a coordinator keeps goes to the server as it is, and an older one says so plainly.
+func TestACoordinatorKeeps(t *testing.T) {
+	a, _ := newApp(t)
+	a.keep(func(c *Config) { c.Server = "server" })
+	var asked wire.Lead
+	code, says := http.StatusOK, `{"text":"Kept."}`
+	a.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
+		asked = wire.Lead{}
+		json.NewDecoder(r.Body).Decode(&asked)
+		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(says)), Request: r}, nil
+	})
+	for _, x := range []struct {
+		tool, in string
+		want     wire.Lead
+	}{
+		{"keep_state", `{"state":" at work:\n- the shop"}`, wire.Lead{Do: "state", Text: " at work:\n- the shop"}},
+		{"keep_decision", `{"about":"the colour","words":"call it \"plum\"\n"}`, wire.Lead{Do: "decide", About: "the colour", Words: "call it \"plum\"\n"}},
+		{"keep_decision", `{"done":"d3","why":"it is merged"}`, wire.Lead{Do: "decide", Done: "d3", Why: "it is merged"}},
+	} {
+		x.want.Session = "s"
+		code, says = http.StatusOK, `{"text":"Kept."}`
+		if text, ok := a.lead("s", x.tool, json.RawMessage(x.in)); !ok || text != "Kept." || !reflect.DeepEqual(asked, x.want) {
+			t.Errorf("%s: %v %q %+v", x.tool, ok, text, asked)
+		}
+		code, says = http.StatusBadRequest, "there is no such session under this one\n"
+		if text, ok := a.lead("s", x.tool, json.RawMessage(x.in)); ok || text != "The server is older than Workmate on this computer and does not keep this yet. Go on without it." {
+			t.Errorf("%s: %v %q", x.tool, ok, text)
+		}
+		for role, want := range map[string]bool{wire.Coordinator: true, wire.Manager: false} {
+			has := slices.ContainsFunc(leadTools(role), func(y agent.Tool) bool { return y.Name == x.tool })
+			if has != want || strings.Contains(roleNote(role), x.tool) != want {
+				t.Errorf("%s with the role %s: %v", x.tool, role, has)
+			}
+		}
+	}
+}
+
+func TestACoordinatorLooksBack(t *testing.T) {
+	a, _ := newApp(t)
+	a.keep(func(c *Config) { c.Server = "server" })
+	var asked wire.Lead
+	code, says := http.StatusOK, `{"text":"#7, the user: plum"}`
+	a.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
+		asked = wire.Lead{}
+		json.NewDecoder(r.Body).Decode(&asked)
+		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(says)), Request: r}, nil
+	})
+	if a.lead("s", "look_back", json.RawMessage(`{"open":true,"from":3}`)); !asked.Open || asked.From != 3 || asked.Find != "" {
+		t.Errorf("%+v", asked)
+	}
+	const in = `{"find":"plum","from":7,"skip":12}`
+	if text, ok := a.lead("s", "look_back", json.RawMessage(in)); !ok || text != "#7, the user: plum" || asked.Session != "s" || asked.Do != "back" || asked.Find != "plum" || asked.From != 7 || asked.Skip != 12 {
+		t.Errorf("%v %q %+v", ok, text, asked)
+	}
+	// An older server looks for a session, and the work goes on without.
+	code, says = http.StatusBadRequest, "there is no such session under this one\n"
+	if text, ok := a.lead("s", "look_back", json.RawMessage(in)); ok || text != "The server is older than Workmate on this computer and cannot look back yet. Go on without it." {
+		t.Errorf("%v %q", ok, text)
+	}
+	has := func(role string) bool {
+		return slices.ContainsFunc(leadTools(role), func(x agent.Tool) bool { return x.Name == "look_back" })
+	}
+	if !has(wire.Coordinator) || has(wire.Manager) || !strings.Contains(roleNote(wire.Coordinator), "look_back") || strings.Contains(roleNote(wire.Manager), "look_back") {
+		t.Error("the tool, or the line about it, is not only with a coordinator")
 	}
 }

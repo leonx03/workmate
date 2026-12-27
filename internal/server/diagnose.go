@@ -69,7 +69,7 @@ func (d *diagnosis) add(ev wire.Event) {
 	case wire.Measured:
 		d.full = ev.Context
 	case wire.Compacted:
-		if ev.OK && now != nil {
+		if ev.OK && now != nil && ev.By != "Workmate" { // else only the row of a conversation that began anew
 			now.Compacted++
 		}
 	case wire.Turned:
@@ -182,7 +182,7 @@ func sum(all *wire.Turn, t *wire.Turn) {
 	}{{&all.Prep, t.Prep}, {&all.Queue, t.Queue}, {&all.Start, t.Start}, {&all.Model, t.Model}, {&all.Tools, t.Tools}, {&all.Asked, t.Asked}, {&all.Compact, t.Compact}, {&all.RetryWait, t.RetryWait}} {
 		*x.to += x.more
 	}
-	all.Memory = max(all.Memory, t.Memory)
+	all.Memory, all.Silent = max(all.Memory, t.Memory), max(all.Silent, t.Silent)
 	for _, x := range []struct {
 		to   *int
 		more int

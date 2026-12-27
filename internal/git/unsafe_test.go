@@ -87,13 +87,13 @@ func TestWhereARepositoryIsLinkedTo(t *testing.T) {
 	} {
 		dir := repo(t)
 		in(t, dir, "remote", "add", "origin", address)
-		repos, elsewhere, unsent := Linked(t.Context(), dir)
+		repos, elsewhere, unsent, _ := Linked(t.Context(), dir)
 		if strings.Join(repos, " ") != want.repo || elsewhere != want.elsewhere || unsent != (want.repo != "") {
 			t.Errorf("%s: %q %q %v", address, repos, elsewhere, unsent)
 		}
 	}
 	dir := repo(t)
-	if repos, elsewhere, unsent := Linked(t.Context(), dir); len(repos) > 0 || elsewhere != "" || unsent {
+	if repos, elsewhere, unsent, err := Linked(t.Context(), dir); err != nil || len(repos) > 0 || elsewhere != "" || unsent {
 		t.Error("linked without a remote")
 	}
 	// GitHub goes before another place, and a branch of it that is known counts.
@@ -101,11 +101,11 @@ func TestWhereARepositoryIsLinkedTo(t *testing.T) {
 	in(t, dir, "remote", "add", "b", "https://github.com/example/shop")
 	in(t, dir, "remote", "add", "c", "https://github.com/other/shop")
 	in(t, dir, "update-ref", "refs/remotes/a/main", "HEAD")
-	if repos, elsewhere, unsent := Linked(t.Context(), dir); !slices.Equal(repos, []string{"example/shop", "other/shop"}) || elsewhere != "" || !unsent {
+	if repos, elsewhere, unsent, _ := Linked(t.Context(), dir); !slices.Equal(repos, []string{"example/shop", "other/shop"}) || elsewhere != "" || !unsent {
 		t.Errorf("%q %q %v", repos, elsewhere, unsent)
 	}
 	in(t, dir, "update-ref", "refs/remotes/c/main", "HEAD")
-	if _, _, unsent := Linked(t.Context(), dir); unsent {
+	if _, _, unsent, _ := Linked(t.Context(), dir); unsent {
 		t.Error("a branch at GitHub is known, and it counts as not sent")
 	}
 }

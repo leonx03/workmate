@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"errors"
 	"maps"
 	"slices"
@@ -25,6 +26,14 @@ type begun struct {
 	note string // what the agent has to hear after an update; it did once it does something
 	halt bool   // a person stopped it
 	desk bool   // it used the desktop
+	told []told // the answers to its questions; after an update only to those that stayed open
+}
+
+// told is an answer that a person gave, for an agent that was stopped before it
+// could hear that.
+type told struct {
+	id, step string
+	ok       bool
 }
 
 func (s *session) begin(msg wire.Event, sure bool) {
@@ -39,7 +48,7 @@ func (s *session) begin(msg wire.Event, sure bool) {
 	if msg.Cut != "" && was != nil {
 		s.now.text, s.now.seq, s.now.said = was.text, was.seq, was.said
 		if !was.did {
-			s.now.note = was.note
+			s.now.note = was.heard()
 		}
 	}
 	if msg.Kind == wire.User {
@@ -66,14 +75,18 @@ func (s *session) follow(ev wire.Event) {
 
 // end comes before the count of the turns goes down.
 func (s *session) end(ev wire.Event) {
+	if s.now != nil && s.now.halt {
+		s.stopped(s.now)
+	}
 	if s.sum.Parked { // a person ended it, or something went wrong with it
 		s.sum.Parked = false
 		if ev.Kind == wire.Done {
+			s.stopped(s.cut)
 			s.cut = nil
 		}
 		return
 	}
-	if ev.Kind == wire.Stopped && ev.Cut == wire.CutUpdate && s.park(ev.Detail) {
+	if ev.Kind == wire.Stopped && ev.Cut == wire.CutUpdate && s.park(ev.Detail, ev.Asks) {
 		return
 	}
 	if ev.Kind == wire.Stopped {
@@ -92,9 +105,38 @@ func (s *session) end(ev wire.Event) {
 	}
 }
 
+func (s *session) stopped(b *begun) {
+	if b == nil {
+		return
+	}
+	if s.stops == nil {
+		s.stops = map[int64]bool{}
+	}
+	s.stops[b.seq] = !b.said
+}
+
+// Stops says which messages a person stopped, by their number: true if the agent did
+// nothing with it yet, also when its computer still has to hear of that.
+func (s *Store) Stops(id string) map[int64]bool {
+	out := map[int64]bool{}
+	ses, err := s.get(id)
+	if err != nil {
+		return out
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	maps.Copy(out, ses.stops)
+	for _, p := range ses.pending {
+		if ses.halts[CommandID(p)] {
+			out[p.Seq] = true
+		}
+	}
+	return out
+}
+
 // park keeps a turn that Workmate itself stopped between two steps. A turn that
 // the agent began by itself goes on as the last one of a message did.
-func (s *session) park(note string) bool {
+func (s *session) park(note string, asks []string) bool {
 	b := s.now
 	if b == nil && s.last != nil {
 		own := *s.last
@@ -107,9 +149,49 @@ func (s *session) park(note string) bool {
 	if !b.did && b.note != "" { // it did not hear of the update before this one
 		note = strings.TrimSpace(b.note + "\n\n" + note)
 	}
+	b.told = slices.DeleteFunc(slices.Clone(b.told), func(x told) bool { return !slices.Contains(asks, x.id) })
 	b.note, b.did, b.last = note, false, nil
 	s.cut, s.now, s.behind, s.sum.Parked = b, nil, false, true
 	return true
+}
+
+// answered keeps what a person said to a question, in case the agent is stopped
+// before it hears that, or is gone already.
+func (s *session) answered(ask, ev wire.Event) {
+	b := s.now
+	if s.sum.Parked {
+		b = s.cut
+	} else if b == nil {
+		b = s.last // it began to answer by itself
+	}
+	if b == nil || ask.Computer != "" || ev.By == "cancelled" {
+		return
+	}
+	step := ask.Tool
+	if text := strings.Join(strings.Fields(cmp.Or(ask.Text, ask.Detail)), " "); text != "" {
+		step += ": " + short(text, 300)
+	}
+	b.told = append(b.told, told{ask.ID, step, ev.OK})
+}
+
+// heard is what the agent has to hear first when a turn goes on.
+func (b *begun) heard() string {
+	yes, no := "", ""
+	for _, x := range b.told {
+		if x.ok {
+			yes += "\n- " + x.step
+		} else {
+			no += "\n- " + x.step
+		}
+	}
+	parts := []string{b.note}
+	if yes != "" {
+		parts = append(parts, "The user approved this, but it did not run yet. Do exactly the same step now. Anything else is asked again:"+yes)
+	}
+	if no != "" {
+		parts = append(parts, "The user refused this. Do not do it, also if it is named above:"+no)
+	}
+	return strings.TrimSpace(strings.Join(parts, "\n\n"))
 }
 
 // loose reports whether something was open that must not simply happen again.
@@ -248,7 +330,8 @@ func (s *Store) GoOn(id, by string) ([]wire.Event, error) {
 	return ses.addLocked([]wire.Event{ses.cut.goOn(by, wire.CutOpen)})
 }
 
-// GoOnParked lets a turn go on that was stopped for an update, once.
+// GoOnParked lets a turn go on that was stopped for an update, once. With a
+// question that is still open it waits for the answer.
 func (s *Store) GoOnParked(id string) ([]wire.Event, error) {
 	ses, err := s.get(id)
 	if err != nil {
@@ -256,7 +339,7 @@ func (s *Store) GoOnParked(id string) ([]wire.Event, error) {
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
-	if !ses.sum.Parked || ses.cut == nil {
+	if !ses.sum.Parked || ses.cut == nil || len(ses.asks) > 0 {
 		return nil, nil
 	}
 	return ses.addLocked([]wire.Event{ses.cut.goOn(wire.Self, wire.CutUpdate)})
@@ -275,7 +358,7 @@ func (s *Store) AfterUpdate(id, note string) ([]wire.Event, error) {
 		return nil, nil
 	}
 	own := *ses.last
-	own.said, own.note = true, note
+	own.said, own.note, own.told = true, note, nil
 	ev := own.goOn(wire.Self, wire.CutUpdate)
 	ev.Text = "This comes from Workmate, not from the user. " + note
 	return ses.addLocked([]wire.Event{ev})
@@ -295,6 +378,9 @@ func (s *Store) CutAt(id string) int64 {
 	return ses.cut.seq
 }
 
+// AskedText comes before the message of a turn that was cut off before it did anything.
+const AskedText = "\n\nYou had just got this message:\n\n"
+
 func (b *begun) goOn(by, cut string) wire.Event {
 	text := "This comes from Workmate, not from the user. Your turn was cut off, because the agent or the computer stopped. " +
 		"Go on where you were. What was finished is done, so do not do it again. What ran in the background has ended."
@@ -302,14 +388,14 @@ func (b *begun) goOn(by, cut string) wire.Event {
 		text = "This comes from Workmate, not from the user. Workmate was updated, so you were stopped between two steps. " +
 			"Go on where you were. What has a result is done, so do not do it again."
 	}
-	if b.note != "" && !b.did {
-		text += "\n\n" + b.note
+	if note := b.heard(); note != "" && !b.did {
+		text += "\n\n" + note
 	}
 	if cut == wire.CutOpen {
 		text += " A command, a change or a question may have been open. Nobody knows how far that got, so look at what is there first, and do not simply run it again."
 	}
 	if !b.said {
-		text += "\n\nYou had just got this message:\n\n" + b.text
+		text += AskedText + b.text
 	}
 	m := b.msg
 	ev := wire.Event{Kind: wire.User, ID: NewID(), Text: text, By: by, Cut: cut, Account: m.Account, Model: m.Model, Effort: m.Effort, Auto: m.Auto, Own: m.Own}

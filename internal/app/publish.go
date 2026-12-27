@@ -34,7 +34,8 @@ type sending struct {
 	Step    string `json:"step"`
 	Busy    bool   `json:"busy,omitempty"`
 	Problem string `json:"problem,omitempty"`
-	Mark    string `json:"mark,omitempty"` // of what the person saw, as it is now
+	Mark    string `json:"mark,omitempty"`   // of what the person saw, as it is now
+	Public  bool   `json:"public,omitempty"` // they let everybody see it
 }
 
 const (
@@ -149,6 +150,8 @@ func (a *App) canGet(ctx context.Context, path string) (wire.About, error) {
 		_, elsewhere = git.Origin(ctx, path)
 	}
 	switch {
+	case x.Problem != "":
+		return x, errors.New(x.Problem)
 	case x.In:
 		return x, errors.New("this folder is a part of the repository in " + x.Top + "; link that one")
 	case x.Git && !isRepo(path):
@@ -440,7 +443,7 @@ func (a *App) Publish(ctx context.Context, q Publish) error {
 	if err := a.workable(q.Path); err != nil {
 		return err
 	}
-	if err := a.claim(q.Path, sending{Repo: repo, Step: stepCommit, Mark: q.Mark}); err != nil {
+	if err := a.claim(q.Path, sending{Repo: repo, Step: stepCommit, Mark: q.Mark, Public: q.Public}); err != nil {
 		return err
 	}
 	there, g, err := a.checked(ctx, q, repo)

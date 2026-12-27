@@ -6,12 +6,14 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/github"
@@ -729,5 +731,87 @@ func TestUnlinkingInAHomeFolder(t *testing.T) {
 	a.getRepos(t.Context())
 	if err := a.Change("phone", false, false, link(home, "me/shop", wire.No)); err != nil || !rights.Local(a.Config().Folders, filepath.Join(home, "shop")) {
 		t.Errorf("%v %+v", err, a.Config().Folders)
+	}
+}
+
+// Nobody can say which repository a command is about, so one that was unlinked
+// closes the whole session. The one who asks hears why.
+func TestOneOfTheRepositoriesOfASessionIsUnlinked(t *testing.T) {
+	a, home := newApp(t)
+	withGitHub(t, a, home, "me/shop", "me/site")
+	dir := folder(t, home, "work")
+	a.LinkFolder(dir)
+	let(t, a, link(dir, "me/shop", wire.Yes), link(dir, "me/site", wire.Yes), wire.Change{Folder: dir, What: wire.Direct, To: wire.Yes})
+	a.getRepos(t.Context())
+	c := wire.Command{Session: "abcdefghij", Folder: dir, Account: "o", Place: wire.Direct}
+	a.works.change(c.Session, func(w *work) { w.Folder, w.Account, w.Place = dir, "o", wire.Direct })
+	if _, err := a.place(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	act, says := agent.Action{What: wire.Run, Command: "gh pr list"}, "A repository of this session was unlinked from GitHub"
+	if why := a.why(c.Session, act); strings.Contains(why, says) {
+		t.Errorf("before it was unlinked: %q", why)
+	}
+	let(t, a, link(dir, "me/shop", wire.No))
+	if got, why := a.decide(c.Session, act), a.why(c.Session, act); got != wire.No || !strings.Contains(why, says) {
+		t.Errorf("%s, %q", got, why)
+	}
+	if why := a.why(c.Session, agent.Action{What: wire.Run, Command: "make"}); strings.Contains(why, says) {
+		t.Errorf("a command that stays here: %q", why)
+	}
+	let(t, a, wire.Change{Folder: dir, What: wire.Local, To: wire.Yes})
+	if why := a.why(c.Session, act); strings.Contains(why, says) {
+		t.Errorf("all of it is unlinked: %q", why)
+	}
+}
+
+// The window asks before it unlinks, and says what that stops: only the sessions
+// that have a copy of it. What git cannot tell, it does not make up.
+func TestWhatTheWindowHearsBeforeUnlinking(t *testing.T) {
+	a, home := newApp(t)
+	withGitHub(t, a, home, "me/shop", "me/site")
+	dir := folder(t, home, "work")
+	a.LinkFolder(dir)
+	let(t, a, link(dir, "me/shop", wire.Yes), link(dir, "me/site", wire.Yes))
+	a.getRepos(t.Context())
+	shop := filepath.Join(dir, "shop")
+	a.works.change("both", func(w *work) {
+		w.Folder, w.Copies = dir, []repoCopy{{Clone: shop}, {Clone: filepath.Join(dir, "site")}}
+	})
+	a.works.change("other", func(w *work) { w.Folder, w.Copies = dir, []repoCopy{{Clone: filepath.Join(dir, "site")}} })
+	a.works.change("inside", func(w *work) { w.Folder = filepath.Join(shop, "docs") })
+	h := a.Window(Desktop{})
+	about := func() (got struct {
+		Problem string
+		Repos   []string
+		Only    struct {
+			Problem  string
+			Sessions []string
+		}
+	}) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "/app/folder?unsent&path="+url.QueryEscape(shop), nil))
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != 200 {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		return got
+	}
+	if got := about(); got.Problem != "" || got.Only.Problem != "" || !slices.Equal(got.Repos, []string{"me/shop"}) || !slices.Equal(got.Only.Sessions, []string{"both", "inside"}) {
+		t.Errorf("%+v", got)
+	}
+	was := aboutTime
+	aboutTime = time.Nanosecond
+	got := about()
+	aboutTime = was
+	if got.Problem == "" || got.Only.Problem == "" {
+		t.Errorf("git takes too long: %+v", got)
+	}
+	write(t, "[broken", shop, ".git", "config")
+	if got := about(); got.Problem == "" || got.Only.Problem == "" || len(got.Only.Sessions) != 2 {
+		t.Errorf("git cannot read it: %+v", got)
+	}
+	if x, err := a.WouldGo(t.Context(), shop, ""); err == nil {
+		t.Errorf("it would send that: %+v", x)
 	}
 }

@@ -379,15 +379,16 @@ func TestAgentsHeld(t *testing.T) {
 				return nil
 			}
 			job := agent.Job{Session: "s", Folder: folder, Account: c.account, Model: c.model}
-			say := func(h *agent.Host, text string) {
+			give := func(send func(agent.Job, string) error, text string) {
 				t.Helper()
 				if c.account.Kind == wire.OpenAI && runtime.GOOS == "linux" {
 					job.Boxed, job.Box = true, unwalled{[]string{"CODEX_HOME=" + c.account.Dir}}
 				}
-				if err := h.Send(job, text); err != nil {
+				if err := send(job, text); err != nil {
 					t.Fatal(err)
 				}
 			}
+			say := func(h *agent.Host, text string) { t.Helper(); give(h.Send, text) }
 			name := func(x string) string { return c.account.Kind + "-" + x + ".txt" }
 			lines := func(x string) int {
 				b, _ := os.ReadFile(filepath.Join(folder, name(x)))
@@ -514,6 +515,34 @@ func TestAgentsHeld(t *testing.T) {
 			counted := func(ev wire.Event) bool { return ev.Kind == wire.Text && strings.HasPrefix(ev.Text, "That is there ") }
 			if ev := wait("the count", counted); ev.Text != "That is there 0 times." {
 				t.Errorf("the conversation holds the question: %q", ev.Text)
+			}
+			wait("the end", kind(wire.Done))
+			h.Close()
+
+			// An agent at rest is woken and asked, and that is no turn. Nor does it begin
+			// one of its own, which would count as work of its session.
+			mu.Lock()
+			evs = nil
+			mu.Unlock()
+			h = start()
+			h.Gather()
+			give(h.Wake, "")
+			ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+			got, err := h.AskBeside(ctx, "s", "beside: 1: works - quokka")
+			cancel()
+			if x := agent.Judge(got, 1, 1)[0]; err != nil || x.Said != wire.LookWorks || x.Why != "quokka" {
+				t.Errorf("at rest it said %q, %v", got, err)
+			}
+			time.Sleep(time.Second) // nor a moment later
+			mu.Lock()
+			for _, ev := range evs {
+				if slices.Contains([]string{wire.Turned, wire.Done, wire.Stopped, wire.Text, wire.Tool, wire.Ask}, ev.Kind) {
+					t.Errorf("waking shows in the session: %+v", ev)
+				}
+			}
+			mu.Unlock()
+			if live := h.Live(); len(live) != 0 {
+				t.Errorf("waking counts as work: %q", live)
 			}
 			h.Close()
 			// Windows lets go of the files of a program some time after that ended.
