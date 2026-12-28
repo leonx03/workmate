@@ -2,7 +2,7 @@
 //
 //	go run ./check/part 1 3
 //
-// runs the first of three. Which test is in which part follows from its name
+// runs the first of three, with the tags of the app that people get. Which test is in which part follows from its name
 // alone, so a new test is in one of them by itself. What ran is compared with
 // what is in the part: a test that is left out is a failure, and so is a part
 // without tests. It says which tests skipped themselves and why, and a test that
@@ -46,7 +46,12 @@ func run(args []string) error {
 	if err1 != nil || err2 != nil || part < 1 || part > of {
 		return fmt.Errorf("there is no part %s of %s", args[0], args[1])
 	}
-	list := exec.Command("go", "test", "-list", ".", "./...")
+	tags, err := os.ReadFile("cmd/workmate/tags")
+	if err != nil {
+		return err
+	}
+	with := "-tags=" + strings.TrimSpace(string(tags))
+	list := exec.Command("go", "test", with, "-list", ".", "./...")
 	list.Stderr = os.Stderr
 	out, err := list.Output()
 	if err != nil {
@@ -63,7 +68,7 @@ func run(args []string) error {
 		names = append(names, regexp.QuoteMeta(t.name))
 	}
 	slices.Sort(names)
-	c := exec.Command("go", "test", "-json", "-count=1", "-timeout", "20m", "-run", "^("+strings.Join(slices.Compact(names), "|")+")$", "./...")
+	c := exec.Command("go", "test", with, "-json", "-count=1", "-timeout", "20m", "-run", "^("+strings.Join(slices.Compact(names), "|")+")$", "./...")
 	c.Stderr = os.Stderr
 	pipe, err := c.StdoutPipe()
 	if err != nil {

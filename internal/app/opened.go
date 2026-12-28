@@ -442,8 +442,8 @@ func (a *App) strays(w work, act agent.Action, dirs []string, lands []kinds.Land
 		case strings.ContainsAny(g.Remote, `/\:$`):
 			to = append(to, git.RepoAt(g.Remote, a.opt.GitHub.Web))
 		case look != "":
-			if g.Remote == "" {
-				g.Remote, _ = git.PushesTo(ctx, look)
+			if g.Remote == "" { // it stays so if git does not say it, and then it leads nowhere
+				g.Remote, _, _ = git.PushOf(ctx, look)
 			}
 			if repo, err := git.Leads(ctx, look, g.Remote, a.opt.GitHub.Web); err == nil {
 				to = append(to, repo)

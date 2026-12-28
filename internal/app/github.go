@@ -15,21 +15,36 @@ import (
 const (
 	whySpeaks = "Others at GitHub see this as if you did it, or it cannot be undone"
 	whyMain   = "This deletes the main branch"
+	whyMaybe  = "This can delete the main branch: git did not say which one that is"
 )
 
-// endsMain reports whether a request deletes the main branch of a repository.
-func (a *App) endsMain(r *http.Request, w work) bool {
+// endsMain says why a request that deletes a branch asks: it is the main branch of
+// a repository of the session, or git did not say which one that is. It is nothing
+// for any other request.
+func (a *App) endsMain(r *http.Request, w work) (why string) {
 	_, branch, ok := strings.Cut(r.URL.Path, "/git/refs/heads/")
 	if !ok || r.Method != http.MethodDelete {
-		return false
+		return ""
 	}
 	dirs := []string{w.Folder}
 	for _, x := range w.Copies {
 		dirs = append(dirs, x.Clone)
 	}
-	return slices.ContainsFunc(dirs, func(dir string) bool {
-		return slices.ContainsFunc(git.Main(r.Context(), dir), func(m string) bool { return strings.EqualFold(m, branch) })
-	})
+	for i, dir := range dirs {
+		names, err := git.MainOf(r.Context(), dir, "origin")
+		// The folder of a session with clones does not have to be a repository. Then
+		// it says nothing about other branches, but the usual names still count.
+		if err != nil && i == 0 && len(w.Copies) > 0 && git.Outside(r.Context(), dir) {
+			names, err = []string{"main", "master"}, nil
+		}
+		if slices.ContainsFunc(names, func(m string) bool { return strings.EqualFold(m, branch) }) {
+			return whyMain
+		}
+		if err != nil {
+			why = whyMaybe
+		}
+	}
+	return why
 }
 
 // gitHub answers what a command in the sandbox asks of GitHub. The app does it
@@ -71,8 +86,8 @@ func (a *App) gitHub(session string, w http.ResponseWriter, r *http.Request) {
 	if !q.Reads {
 		x, main := a.works.get(session), a.endsMain(r, x)
 		why := whySpeaks
-		if main {
-			why = whyMain
+		if main != "" {
+			why = main
 		} else if level() != wire.Yes {
 			from := x.Folder
 			for _, c := range x.Copies {
@@ -82,7 +97,7 @@ func (a *App) gitHub(session string, w http.ResponseWriter, r *http.Request) {
 			}
 			why = a.whyPushes(x, from)
 		}
-		goes := !main && level() == wire.Yes && a.mode() == wire.ModeAuto && a.auto(x)
+		goes := main == "" && level() == wire.Yes && a.mode() == wire.ModeAuto && a.auto(x)
 		if !goes && (q.Speaks || level() != wire.Yes) && !a.granted(x, q.Kinds) {
 			got := a.opt.Agent.AskWithin(session, wire.Event{Tool: "GitHub", Text: q.Does, Detail: q.Text(), Kinds: q.Kinds, Why: why, At: time.Now().UnixMilli()})
 			if got.Nobody {

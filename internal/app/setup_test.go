@@ -350,3 +350,297 @@ func TestWhatStayedHereStaysHere(t *testing.T) {
 		t.Error("it can go to GitHub")
 	}
 }
+
+// twoModels gives the accounts of an app models with a short and a full name.
+func twoModels(a *App, ids ...string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, id := range ids {
+		a.usage[id] = wire.Account{ID: id, SignedIn: true, Models: []wire.Model{{ID: "big", Real: "big-1"}, {ID: "small", Real: "small-1"}}}
+	}
+}
+
+func onlyModels(t *testing.T, a *App, q map[string]any) {
+	t.Helper()
+	if code, text := press(a, http.MethodPost, "/app/folder/models", q); code != http.StatusNoContent {
+		t.Fatalf("%v: %d %s", q, code, text)
+	}
+}
+
+// It is one change, also with a folder in it, and putting it back gives the old rights.
+func TestOnlyTheseModelsIsOneChange(t *testing.T) {
+	a, home := newApp(t)
+	twoModels(a, "c", "o")
+	outer, inner := folder(t, home, "all"), folder(t, home, "all", "client")
+	a.LinkFolder(outer)
+	a.LinkFolder(inner)
+	for _, f := range []string{outer, inner} {
+		let(t, a, wire.Change{Folder: f, Account: "c", What: wire.Who, To: wire.Yes}, wire.Change{Folder: f, Account: "o", What: wire.Who, To: wire.Yes})
+	}
+	was, lines := a.Config().Folders, len(a.History(1000))
+	level := func(path, id, model string) string {
+		return rights.Level(rights.Find(a.Config().Folders, path), id, model)
+	}
+
+	onlyModels(t, a, map[string]any{"folder": outer, "picks": map[string][]string{"c": {"big-1"}}, "inside": true})
+	h := a.History(1000)
+	if len(h) != lines+1 || len(h[0].Text) != 2 || h[0].Text[0] != outer+": only these models may work here, and no later one: Claude with big-1" {
+		t.Fatalf("%d lines more: %q", len(h)-lines, h[0].Text)
+	}
+	for _, f := range []string{outer, inner} {
+		if level(f, "c", "big-1") != wire.Yes || level(f, "c", "small-1") != wire.No || level(f, "o", "big-1") != wire.No || level(f, "c", "big-2") != wire.No || level(f, "c", "") != wire.No {
+			t.Errorf("%s: %+v", f, rights.Find(a.Config().Folders, f))
+		}
+	}
+	// An account that is added later is no way in.
+	id, err := a.AddAccount(t.Context(), agent.Account{Name: "Later", Kind: wire.Own, URL: "http://127.0.0.1:1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if level(outer, id, "big-1") != wire.No || level(inner, id, "big-1") != wire.No {
+		t.Error("an account that came later may work there")
+	}
+	if err := a.RemoveAccount(id); err != nil {
+		t.Fatal(err)
+	}
+	// Whoever is refused hears which ones may.
+	if err := allowed(a.Config().Folders, inner, "o", "small-1", wire.Direct); err == nil || !strings.Contains(err.Error(), "big-1") || strings.Contains(err.Error(), "small-1") {
+		t.Errorf("it says %v", err)
+	}
+	if err := allowed(a.Config().Folders, inner, "c", "big-1", wire.Direct); err != nil {
+		t.Error(err)
+	}
+
+	if err := a.Restore(h[0].At); err != nil {
+		t.Fatal(err)
+	}
+	if now := a.Config().Folders; !rights.Same(was, now) {
+		t.Errorf("put back:\n%+v\n%+v", was, now)
+	}
+
+	// Without the folders in it, one with a rule of its own keeps that. For who has none
+	// there it still follows this one, and gets no tick of its own.
+	let(t, a, wire.Change{Folder: inner, Account: "c", What: wire.Who, To: wire.Asks})
+	onlyModels(t, a, map[string]any{"folder": outer, "picks": map[string][]string{"c": {"small-1"}, "o": {"big-1"}}})
+	if level(outer, "c", "big-1") != wire.No || level(outer, "o", "big-1") != wire.Yes || level(inner, "c", "big-1") != wire.Asks || level(inner, "o", "big-1") != wire.No {
+		t.Errorf("%+v", a.Config().Folders)
+	}
+	onlyModels(t, a, map[string]any{"folder": outer, "picks": map[string][]string{"c": {"small-1"}}})
+	// Every model is for the account that had a tick, and not for the closed one.
+	onlyModels(t, a, map[string]any{"folder": outer, "every": true})
+	if level(outer, "c", "big-1") != wire.Yes || level(outer, "c", "small-1") != wire.Yes || level(outer, "o", "big-1") != wire.No {
+		t.Errorf("%+v", rights.Find(a.Config().Folders, outer))
+	}
+}
+
+// What cannot be meant changes nothing, and neither does who has the mouse now.
+func TestOnlyTheseModelsRefuses(t *testing.T) {
+	a, home := newApp(t)
+	twoModels(a, "c", "o")
+	dir := folder(t, home, "work")
+	a.LinkFolder(dir)
+	let(t, a, wire.Change{Folder: dir, Account: "o", What: wire.Who, To: wire.No}, wire.Change{Folder: dir, Account: "c", Model: "gone-1", What: wire.Who, To: wire.Yes})
+	was, lines := a.Config().Folders, len(a.History(1000))
+	pick := func(id string, models ...string) map[string][]string { return map[string][]string{id: models} }
+	good := map[string]any{"folder": dir, "picks": pick("c", "big-1")}
+	for name, q := range map[string]any{
+		"nothing":                    map[string]any{"folder": dir},
+		"no model":                   map[string]any{"folder": dir, "picks": pick("c")},
+		"a model without a name":     map[string]any{"folder": dir, "picks": pick("o", "")},
+		"an unknown account":         map[string]any{"folder": dir, "picks": pick("x", "big-1")},
+		"a short name":               map[string]any{"folder": dir, "picks": pick("c", "big")},
+		"a model that nobody has":    map[string]any{"folder": dir, "picks": pick("c", "big-1", "big-2")},
+		"another folder":             map[string]any{"folder": filepath.Join(dir, "in"), "picks": pick("c", "big-1")},
+		"both at once":               map[string]any{"folder": dir, "picks": pick("c", "big-1"), "every": true},
+		"every where nobody chose":   map[string]any{"folder": dir, "every": true},
+		"something that is no words": []int{1},
+	} {
+		if code, text := press(a, http.MethodPost, "/app/folder/models", q); code != http.StatusBadRequest || text == "" {
+			t.Errorf("%s: %d %s", name, code, text)
+		}
+	}
+	if code, _ := press(a, http.MethodGet, "/app/folder/models", nil); code == http.StatusNoContent {
+		t.Error("a look changes it")
+	}
+	a.guard(1)
+	if code, text := press(a, http.MethodPost, "/app/folder/models", good); code != http.StatusForbidden {
+		t.Errorf("while a session uses the desktop: %d %s", code, text)
+	}
+	a.guard(-1)
+	if !rights.Same(was, a.Config().Folders) || len(a.History(1000)) != lines {
+		t.Fatalf("something changed: %+v", a.Config().Folders)
+	}
+	// A tick for a model that no account offers now can stay.
+	onlyModels(t, a, map[string]any{"folder": dir, "picks": pick("c", "gone-1", "big-1")})
+	if may, only := rights.Only(a.Config().Folders, &a.Config().Folders[0]); !only || len(may["c"]) != 2 {
+		t.Errorf("%v %v", may, only)
+	}
+}
+
+// What goes to the other computers gives nobody more there, whatever was set there, and
+// the same choice from elsewhere is refused if it gives more.
+func TestOnlyTheseModelsElsewhere(t *testing.T) {
+	a, home := newApp(t)
+	twoModels(a, "c", "o")
+	outer, inner := folder(t, home, "all"), folder(t, home, "all", "client")
+	who := func(account, model, to string) wire.Change {
+		return wire.Change{Account: account, Model: model, What: wire.Who, To: to}
+	}
+	both := func(c ...wire.Change) (out []wire.Change) {
+		for _, f := range []string{outer, inner} {
+			for _, x := range c {
+				x.Folder = f
+				out = append(out, x)
+			}
+		}
+		return out
+	}
+	a.LinkFolder(outer)
+	a.LinkFolder(inner)
+	open := both(who("c", "", wire.Yes), who("o", "", wire.Yes))
+	let(t, a, open...)
+	a.keep(func(c *Config) { c.Pending = nil })
+	start := a.Config().Folders
+	choose := func(q map[string]any) []wire.Cut {
+		t.Helper()
+		a.keep(func(c *Config) { c.Pending = nil })
+		onlyModels(t, a, q)
+		return a.Config().Pending
+	}
+	first := choose(map[string]any{"folder": outer, "picks": map[string][]string{"c": {"big-1"}, "o": {"small-1"}}, "inside": true})
+	fewer := choose(map[string]any{"folder": outer, "picks": map[string][]string{"c": {"big-1"}}, "inside": true})
+	other := choose(map[string]any{"folder": outer, "picks": map[string][]string{"c": {"small-1"}}, "inside": true}) // more here
+	if every := choose(map[string]any{"folder": outer, "every": true, "inside": true}); len(every) > 0 {
+		t.Errorf("every model takes something away elsewhere: %+v", every)
+	}
+	if len(first) == 0 || len(fewer) == 0 || len(other) == 0 {
+		t.Fatalf("nothing goes to the others: %d %d %d", len(first), len(fewer), len(other))
+	}
+
+	n := int64(0)
+	for name, x := range map[string]struct {
+		there []wire.Change
+		big   string // what the model with a tick may there afterwards
+	}{
+		"all may there":           {nil, wire.Yes},
+		"it asks first there":     {both(who("c", "", wire.Asks)), wire.No},
+		"it may not there":        {both(who("c", "big-1", wire.No)), wire.No},
+		"the account may not":     {both(who("c", "", wire.No)), wire.No},
+		"one other model may too": {both(who("c", "", wire.No), who("c", "small-1", wire.Yes)), wire.No},
+	} {
+		a.keep(func(c *Config) { c.Folders = start })
+		if len(x.there) > 0 {
+			let(t, a, x.there...)
+		}
+		for i, cuts := range [][]wire.Cut{first, fewer, other} {
+			for _, c := range cuts {
+				was := a.Config().Folders
+				n++
+				c.N = n
+				a.narrow(c)
+				if now := a.Config().Folders; rights.Wider(was, now) {
+					t.Fatalf("%s: %+v gives more:\n%+v\n%+v", name, c, was, now)
+				}
+			}
+			if i > 1 {
+				continue
+			}
+			for _, path := range []string{outer, inner} {
+				f := rights.Find(a.Config().Folders, path)
+				if got := rights.Level(f, "c", "big-1"); got != x.big {
+					t.Errorf("%s: the model with a tick in %s: %s, want %s", name, path, got, x.big)
+				}
+				if rights.Level(f, "c", "small-1") != wire.No && x.there == nil || rights.Level(f, "c", "") != wire.No || i == 1 && rights.Level(f, "o", "small-1") != wire.No {
+					t.Errorf("%s: something else may still work in %s: %+v", name, path, f)
+				}
+			}
+		}
+	}
+
+	// The same choice from a phone: less goes, more does not, and then nothing changes.
+	a.keep(func(c *Config) { c.Folders = start })
+	let(t, a, wire.Change{Folder: outer, Account: "o", What: wire.Who, To: wire.No})
+	send := func(p map[string][]string) error {
+		all, err := rights.Choose(a.Config().Folders, outer, []string{"c", "o"}, p, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.Change("phone", false, false, all...)
+	}
+	was := a.Config().Folders
+	if err := send(map[string][]string{"c": {"big-1"}, "o": {"big-1"}}); err != errWider || !rights.Same(was, a.Config().Folders) {
+		t.Errorf("a model that may not is let in from a phone: %v", err)
+	}
+	if err := send(map[string][]string{"c": {"big-1"}}); err != nil {
+		t.Error(err)
+	}
+	if err := send(map[string][]string{"c": {"big-1", "small-1"}}); err != errWider {
+		t.Errorf("a tick more from a phone: %v", err)
+	}
+	back, err := rights.Every(a.Config().Folders, outer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Change("phone", false, false, back...); err != errWider {
+		t.Errorf("every model from a phone: %v", err)
+	}
+}
+
+// waitsForSetup reports whether a choice of models waits for the lock of the setup
+// itself, and not for another one on its way there.
+func waitsForSetup() bool {
+	b := make([]byte, 4<<20)
+	for _, one := range strings.Split(string(b[:runtime.Stack(b, true)]), "\n\n") {
+		if _, own, in := strings.Cut(one, "internal/app."); in && strings.Contains(one, "[sync.Mutex.Lock") && strings.HasPrefix(own, "(*App).ChooseModels(") {
+			return true
+		}
+	}
+	return false
+}
+
+// An account that is added while a choice waits for its turn gets no way in: the choice
+// goes by the rules of when that turn comes, and not by those of when it was made.
+func TestOnlyTheseModelsSeesWhoJustCame(t *testing.T) {
+	for _, how := range []string{wire.ModeAuto, wire.ModeAsk} { // open, or open after a question
+		t.Run(how, func(t *testing.T) {
+			a, home := newApp(t)
+			twoModels(a, "c", "o")
+			dir := folder(t, home, "work")
+			a.LinkFolder(dir)
+			mode(t, a, how)
+			let(t, a, wire.Change{Folder: dir, Account: "c", What: wire.Who, To: wire.Yes})
+			level := func(model string) string { return rights.Level(&a.Config().Folders[0], "later", model) }
+			done := make(chan error, 1)
+			func() {
+				a.setup.Lock()
+				defer a.setup.Unlock()
+				go func() {
+					done <- a.ChooseModels(ModelChoice{Folder: dir, Picks: map[string][]string{"c": {"big-1"}}})
+				}()
+				eventually(t, "the choice waits for the lock", waitsForSetup)
+				// What AddAccount does once it has the lock.
+				x := agent.Account{ID: "later", Name: "Later", Kind: wire.Own, URL: "http://127.0.0.1:1"}
+				s := a.setting()
+				s.Accounts[x.ID] = true
+				now := rights.Fill(a.Config().Folders, s)
+				if err := a.change(func(c *Config) { c.Accounts, c.Folders = append(slices.Clone(c.Accounts), x), now }); err != nil {
+					t.Fatal(err)
+				}
+				if level("big-1") == wire.No {
+					t.Fatal("the new account is closed already, so this shows nothing")
+				}
+			}()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			for _, model := range []string{"big-1", "small-1", ""} {
+				if got := level(model); got != wire.No {
+					t.Errorf("the account that just came, with %q: %s", model, got)
+				}
+			}
+			if may, only := rights.Only(a.Config().Folders, &a.Config().Folders[0]); !only || len(may) != 1 {
+				t.Errorf("%v %v", may, only)
+			}
+		})
+	}
+}

@@ -300,7 +300,8 @@ Commands of an account go on in a folder if auto mode and direct work are on the
 **The tools of Workmate go by the same order.** With Go on by themselves, reading outside the folder, using a computer, starting or messaging a session, putting files back and changes at GitHub go on too. What of that leaves the sandbox first asks once whether the session may [leave it](#another-computer-from-a-session).
 
 - **What a release is** stands in one list, `internal/kinds/release.go`: publishing a package or an image, changing infrastructure, a deploy to a host, a script of the project that is called `deploy`, `release` or `publish`, a release or a workflow at GitHub, and pushing a tag. Not with `--dry-run`, and not if the name of the script has `preview`, `staging`, `dev` or `test` in it. It looks at each program with its own words, so a message or a `grep` with such a word does not ask.
-- **The main branch** is the one that `origin/HEAD` names, or else `main` or `master`. A merge of a pull request counts whatever branch it goes to. A push of which the branch cannot be told counts too. `HEAD`, and a question to git for the current branch such as `$(git branch --show-current)`, or in PowerShell `(git branch --show-current)`, is the branch that the folder is on, so that asks only on the main branch.
+- **The main branch** is the one that `origin/HEAD` names, and also the one that the `HEAD` of the remote names where the push goes, if that is another one. If a remote has no `HEAD` here, `main` and `master` count for it. A merge of a pull request counts whatever branch it goes to. A push of which the branch cannot be told counts too. `HEAD`, and a question to git for the current branch such as `$(git branch --show-current)`, or in PowerShell `(git branch --show-current)`, is the branch that the folder is on, so that asks only on the main branch.
+- **What git does not say asks.** An error of git, or no answer within five seconds, is never a no. So a push asks as one to the main branch if git refuses the folder, if there may be no look in it, if it is not there yet or is no repository, and if branches of a remote are known here but not which one is the main one. Always for the project counts then too, if the project is known. If git does not say whether a name is a tag, that asks as a release, each time. Deleting a branch at GitHub asks too if git does not say what the main branch is.
 - **More than one project in a command.** Each merge and push is judged by the folder where it runs: by the branch that the command went to in that copy, and the tags it made in that repository. If it can run in more than one folder, such as after a condition, it is judged in each. A step to another folder or branch counts only where it surely ran before. If it cannot be told which folder or branch it is, it asks. That is so after `popd`, in a function, after a loop that goes elsewhere, and after a step to another branch that may not have run. Where the folder cannot be told, the right to push of each folder that the command goes to counts: if one is never, it is refused. The disk says whether two folders are one repository, only where there may be a look.
 - **The project of a merge** is the one of `--repo` or of the address of the pull request, and else the one of the folder. A text in the command, such as that of `--body`, never names it. If the command names two for one merge, another host than GitHub, an option that Workmate does not know, or quotes that can end the text elsewhere, the project cannot be told.
 - **Always for a project** counts for every account and in every folder of the computer. It is kept under the empty account name in `always` of a folder. Only a person can give it, in the window of that computer, and any device can take it back. A project that is not at GitHub is named by the address that it is pushed to, without a sign-in, or by its folder. If the project cannot be told, the question can only be approved once.
@@ -380,6 +381,15 @@ You set this per account, for example your Claude account. Under **Per model** y
 **What came later asks first**, unless a person [chose that agents go on](#how-agents-work-on-a-computer), in every folder or only in the sandbox. Then a new model or account goes on, except in a folder that is only for others. Else a yes for an account holds for the models that it has at that moment. A new model, a new account, and a model that Workmate does not know get no more than a question. The folder shows which models are new, with a button to say yes to those too. Short names such as "opus" mean another model after a release, so the rights go by the full name.
 
 **A message that names no model** keeps to the setting of the model that does it. In a folder where single models of the account have a setting of their own, Workmate looks up which one the agent would take by itself, goes by the rule of that one, and starts the agent with that name. So another one cannot take its place, and a question names it. If Workmate cannot tell which one it is, or does not know the name in the message, it asks first and says so. If one of the account is on never there, it then refuses, and asks to choose a model. An earlier yes without a known model changes nothing about that.
+
+**Only these models.** A folder can be kept for some models. Every other one may not work there, also one that comes out later, one that Workmate does not know, and an account that is added later. The page has no button for it yet.
+
+- It is no right of its own, so an older app keeps to it too: each account is on Never in that folder, the models with a tick have a yes, and no later account may come. The app reads it back from that (`internal/rights/models.go`). A folder where later accounts may still come, or where one account asks first, is not one of these.
+- The window saves it in one step, with one line in the history. A session at work with another model stops, and one with a tick goes on. Who is refused hears which models may.
+- An empty choice, an unknown account and a short name are refused. A model that no account offers any more can keep its tick.
+- Folders inside with rules of their own can go along. One where the same models could work gets the choice whole. Any other one only loses what has no tick. If they do not go along, one still follows this folder for each account that has no rule there. It gets no tick by that, so that account cannot work there.
+- **Every model** gives the accounts with a tick all their models again. An account where each of those asked first keeps asking. The others stay on Never, and later ones still may not come.
+- On other computers with the folder only what was taken away counts. A tick gives no model more there: if it asked first or was on Never on that computer, nothing can work there until a person ticks it in the window of that one. Every model takes nothing away, so nothing of it goes there.
 
 **A turn keeps its account and model.** The rights of a session follow the account and model of the turn at work. A message for another model waits for that turn, and the rights change when its own turn begins, by the rules of that moment. A message for another account is refused while an agent is at work, and then nothing changes. One at rest is ended first.
 
@@ -1295,16 +1305,28 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 
 | | Measured on 23 December 2026 | Limit |
 | --- | --- | --- |
-| Server program | 21 to 23 MB, for Windows, Linux and macOS | 30 MB |
+| Server program | 23 to 25 MB on Linux, measured on 28 December 2026 | 30 MB |
 | Server memory in use | 17 MB, in its container, on a made-up network | 50 MB |
-| App on Windows | 33 MB | 40 MB |
-| App on Linux | 32 MB | 40 MB |
+| App on Windows | 37.9 MB, measured on 28 December 2026. It was 39.8 MB with the parts below | 40 MB |
+| App on Linux | 37.0 MB, measured on 28 December 2026. It was 38.9 MB with the parts below | 40 MB |
 | App memory on Linux | 400 MB with the window open, nearly all of it the browser engine of the system. Measured without a graphics card, which makes it higher | Set after measuring on a real computer |
 | Holder of agents, on Windows, not in the app yet | 3.2 MB, measured on 28 December 2026 | 5 MB |
 | Its memory | 13 MB, and 17 MB with 10 agents | 25 MB with 10 agents |
 | App memory on Windows | 82 MB with the window open, of which 16 MB for the app itself, shortly after starting on a real computer. 160 MB on a build machine without a graphics card | 150 MB, on a real computer |
 
 Agents come on top, see [Memory](#memory). The server gets at most 256 MB from Docker, whatever goes wrong in it. With 1,000 sessions of 1,000 steps it takes 60 MB, just after starting.
+
+The app is built without the parts of Tailscale's library that it cannot reach. The list is `cmd/workmate/tags`, the only one: the checks, the README and the tests at GitHub use it, and a test fails if one of them does not, or if a name in the list does not exist. Without tags the app works the same and is larger. The server has all parts, because it fits its own limit with them, so its connection is also tested without the list.
+
+| Left out (`ts_omit_…`) | Why the app cannot miss it |
+| --- | --- |
+| `webclient` | Tailscale's own page about this device. It is on by itself, but only the app itself can reach it, and it never does. Showing it to other devices needs a setting that Workmate never makes |
+| `serve`, `drive`, `appconnectors` | Serve and Funnel, shared folders, and being a connector for others. Each needs a setting on this computer that Workmate never makes, and the network cannot switch it on |
+| `netlog` | Logs of connections for Tailscale. Workmate always has all logs to Tailscale switched off |
+| `debugeventbus`, `hujsonconf` | A debug page, and comments in a settings file. Only Tailscale's own service uses them |
+| `routecheck` | Which of several routers answers. Without a part that Workmate never had, the answer is the same |
+
+Kept on purpose: all that makes or guards a connection, such as Tailnet Lock, certificates, ways through a router, proxies, DNS and health. Also signing in with a key from the environment (`oauthkey`), because the library reads that by itself. Using exit nodes and routes of others stays too: Workmate does not set them, and leaving them out was not needed. After an update of the library, look again if this still holds.
 
 ## Memory
 
