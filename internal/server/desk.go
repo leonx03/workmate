@@ -23,6 +23,52 @@ type desktops struct {
 	was map[string]waited // of a connection that broke; the app says it again with the next one
 
 	pressed map[string]press // by session, the last word that the app did not confirm yet
+	stops   map[string]press // the last Stop for its turns, without an ID once the app has it
+}
+
+// stop tells an app which turns a person stopped, also again over a new connection, and
+// keeps whether it has that.
+func (s *Server) stop(l *link, session string) {
+	c, d := wire.Command{Type: "stop", Session: session, Only: s.store.Halting(session)}, &s.desks
+	d.mu.Lock()
+	old := d.stops[session]
+	again := slices.Equal(old.Only, c.Only)
+	if l.hello.Presses && len(c.Only) > 0 && !(again && old.ID == "") {
+		c.ID = store.NewID()
+		if d.stops == nil {
+			d.stops = map[string]press{}
+		}
+		d.stops[session] = press{c, l.id, again && old.late}
+		s.later(hearsIn, func() { s.stopIs(session, c.ID, true) })
+	}
+	d.mu.Unlock()
+	l.send(c)
+}
+
+// stopIs takes that the app has a Stop, or that it is late, and tells the pages.
+func (s *Server) stopIs(session, id string, late bool) {
+	d := &s.desks
+	d.mu.Lock()
+	x := d.stops[session]
+	news := x.ID == id && x.late != late
+	if x.ID == id {
+		if x.late = late; !late {
+			x.ID = ""
+		}
+		d.stops[session] = x
+	}
+	d.mu.Unlock()
+	if news {
+		s.pushRow(session)
+	}
+}
+
+// unstopped reports whether a Stop is late for a turn that did not end meanwhile.
+func (s *Server) unstopped(session string) bool {
+	s.desks.mu.Lock()
+	late := s.desks.stops[session].late
+	s.desks.mu.Unlock()
+	return late && len(s.store.Halting(session)) > 0
 }
 
 // press is what a person pressed. late is that the app should have had it by now.
@@ -164,6 +210,7 @@ func (d *desktops) forget(session string) {
 	defer d.mu.Unlock()
 	delete(d.was, session)
 	delete(d.pressed, session)
+	delete(d.stops, session)
 }
 
 // setDesk keeps what a session does now. What is over has no picture any more.

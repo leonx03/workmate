@@ -299,6 +299,7 @@ type Session struct {
 	Landings   []Land   `json:"landings,omitempty"` // that it asked for and that still wait; never changed, only replaced
 	Now        *Now     `json:"now,omitempty"`      // made by the server; never changed, only replaced
 	Need       *Need    `json:"need,omitempty"`     // made by the server for a page; nil from an older one
+	Unheard    bool     `json:"unheard,omitempty"`  // made by the server for a page: its computer does not have yet that a person stopped it
 	LeftOut    int      `json:"leftOut,omitempty"`  // steps that did not run because nobody answered, since a person wrote in it or put it away
 
 	// Limit is there while the last turn waits for a usage limit. Its state is Failed
@@ -1089,7 +1090,7 @@ type Hello struct {
 
 	Offer *Offer `json:"offer,omitempty"`
 
-	Presses bool `json:"presses,omitempty"` // it confirms a UseDesk, and knows what About is
+	Presses bool `json:"presses,omitempty"` // it confirms a UseDesk and a "stop", and knows what About is
 }
 
 // Apart says who may work directly on a computer without a linked folder. Only a

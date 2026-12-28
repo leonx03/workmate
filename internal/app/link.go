@@ -48,8 +48,51 @@ func (a *App) setLink(s string) {
 	}
 }
 
-// lineLate is how long nothing may come on the line while marks are under way.
-var lineLate = 4 * time.Second
+var (
+	lineLate = 4 * time.Second // that nothing may come on the line while marks are under way
+	lineGone = silence         // that nothing may come on it at all
+)
+
+const (
+	mostLate = 2   // silent lines, before marks do not count any more
+	goodRow  = 300 // marks in time, about ten minutes, that make up for one silent line
+)
+
+// patience is how long the app waits for a mark. What stands between it and the server can
+// keep back what comes, and then another line is no better.
+type patience struct {
+	mu   sync.Mutex
+	late int // silent lines that nothing made up for, at most mostLate
+	good int // marks in time since then
+}
+
+// limit is lineLate, twice that after a silent line, which is still less than between two
+// ticks of the server, and 0 if only lineGone counts.
+func (p *patience) limit() time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.late == mostLate {
+		return 0
+	}
+	return lineLate << p.late
+}
+
+func (p *patience) silent() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.late, p.good = min(p.late+1, mostLate), 0
+}
+
+// came is told how long a mark took.
+func (p *patience) came(after time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.good++; after >= lineLate {
+		p.good = 0
+	} else if p.good == goodRow {
+		p.late, p.good = max(p.late-1, 0), 0
+	}
+}
 
 // downlink is the line on which the server sends its commands, as the app hears it. It
 // can fall silent without an error, while the server still answers all else.
@@ -71,9 +114,9 @@ func (l *downlink) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (l *downlink) silent() bool {
+func (l *downlink) silent(limit time.Duration) bool {
 	at := l.since.Load()
-	return at != nil && time.Since(*at) >= lineLate
+	return at != nil && time.Since(*at) >= limit
 }
 
 // marked is called when a mark came on the line. What the server sent before it was
@@ -89,7 +132,11 @@ func (a *App) marked(b []byte) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for len(t.marks) > 0 && t.marks[0].UnixMilli() <= n {
-		t.sure, t.marks = t.marks[0], t.marks[1:]
+		a.patience.came(time.Since(t.marks[0]))
+		if t.marks[0].After(t.sure) {
+			t.sure = t.marks[0]
+		}
+		t.marks = t.marks[1:]
 		t.mute.Store(false)
 	}
 }

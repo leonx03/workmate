@@ -980,9 +980,11 @@ func (a *App) deskLost() {
 // connection can go unnoticed for long. Without it a task ends soon. With each question it
 // asks for a mark on the line for commands, because only that one brings a Stop. If the
 // server answers and that line is silent, the app makes another one. For the task that is
-// a break like any other: what a person pressed since the last mark did not come.
+// a break like any other: what a person pressed since the last mark did not come. Once new
+// lines turn out to be no better, it goes by the answers alone, as with an older server.
 func (a *App) tend(t *task, most time.Duration) {
-	last := time.Now() // that it was there
+	last := time.Now()       // that it was there
+	var gone, seen *downlink // the line that the app gave up, and the last one that the server answered about
 	for {
 		asked, status, silent := time.Now(), 0, false
 		a.mu.Lock()
@@ -991,13 +993,19 @@ func (a *App) tend(t *task, most time.Duration) {
 			on = nil // it is in this program, and has no marks
 		}
 		a.mu.Unlock()
-		if linked {
+		if linked && (on == nil || on != gone) {
 			status = a.beat(t, asked, on != nil, min(deskMute, time.Until(last.Add(most))))
 		}
 		t.mu.Lock()
 		switch status {
 		case http.StatusAccepted:
-			t.marked, silent = true, len(t.marks) >= goneMarks && on.silent()
+			t.marked = true
+			if limit := a.patience.limit(); limit > 0 {
+				silent = len(t.marks) >= goneMarks && on.silent(limit)
+			} else {
+				t.sure = asked
+				t.mute.Store(false)
+			}
 		case http.StatusOK: // it is busy to begin the line
 			t.marks = nil
 		case 0:
@@ -1014,9 +1022,12 @@ func (a *App) tend(t *task, most time.Duration) {
 		}
 		if silent {
 			a.journal.write("the line from the server is silent")
+			a.patience.silent()
+			gone = on
 			on.anew()
 		}
-		if !mute || status == http.StatusOK {
+		if !mute || status == http.StatusOK || silent || status == http.StatusAccepted && on != seen {
+			seen = on
 			last = time.Now()
 		} else if time.Since(last) >= most {
 			a.endTask(t, wire.DeskEnded, a.lonely())

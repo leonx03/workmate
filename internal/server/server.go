@@ -1002,7 +1002,7 @@ func (s *Server) halt(l *link, id, by string) error {
 		return nil
 	}
 	if l != nil { // else it hears of it once it is linked
-		l.send(wire.Command{Type: "stop", Session: id, Only: s.store.Halting(id)})
+		s.stop(l, id)
 	}
 	return nil
 }
@@ -1411,8 +1411,8 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		s.pushEvents(sum.ID, evs)
 		// Perhaps it did not hear of a stop. That comes before the messages: an
 		// older app stops all that it has.
-		if only := s.store.Halting(sum.ID); live && len(only) > 0 {
-			l.send(wire.Command{Type: "stop", Session: sum.ID, Only: only})
+		if live && len(s.store.Halting(sum.ID)) > 0 {
+			s.stop(l, sum.ID)
 		}
 		s.deliver(sum.ID, s.store.Pending(sum.ID))
 	}
@@ -1623,6 +1623,8 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 		for _, ev := range kept {
 			if press, is := strings.CutPrefix(ev.ID, wire.UseDesk+":"); is && ev.Kind == wire.Got {
 				s.pressIs(id, press, false)
+			} else if stop, is := strings.CutPrefix(ev.ID, "stop:"); is && ev.Kind == wire.Got {
+				s.stopIs(id, stop, false)
 			}
 			if ev.Kind == wire.Text || ev.Kind == wire.Done || ev.Kind == wire.Stopped {
 				s.clearPartial(id)

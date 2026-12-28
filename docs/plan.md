@@ -630,7 +630,8 @@ The window of Workmate, the terminals that Workmate knows, the desktop of Window
 - A Stop that waits is not replaced by a Go on or Skip.
 - Who presses what, and where, is as before. **Take over** is sent once. So is all of it to an older app, which confirms nothing: there the page cannot tell that it did not arrive.
 - It is kept in the memory of the server only. If the server itself starts again before a Stop arrived, you have to press it once more.
-- The ordinary Stop is kept with the session, and goes with the next connection to the turn that it was for. The page does not say yet that it did not arrive, and without a task on the desktop the app can take 25 seconds to notice a silent line.
+- The ordinary Stop of a turn says it in the same way and with the same words. It is kept with the session, also when the server starts again, and goes with the next connection to the turn that it was for. The app confirms it before it ends the agent, so an agent that takes a while to end is no Stop that did not arrive. The words also go away when that turn ended by itself.
+- Without a task on the desktop the app can take 25 seconds to notice a silent line. The page says after three that the Stop did not arrive.
 
 **Without the server** nobody can watch or stop it from afar. The app asks every two seconds whether the server is there. If it is not, no step begins and typing stops.
 
@@ -639,9 +640,10 @@ The window of Workmate, the terminals that Workmate knows, the desktop of Window
 - If three marks are missing, and for four seconds nothing at all came while the app was listening, the line is silent. Then the app makes another one. That is four to six seconds after the line stopped, or some more if the server answers slowly.
 - A slow line is not a silent one: each byte counts, also of a big message that is still under way. One or two marks that are late break nothing, and neither does a server that needs long to begin a line.
 - It costs one small packet each way every two seconds, about 2 kB of text a minute, and only during such a task. A phone or another page gets nothing of it. There are no marks with an older server, or with the server inside the app, where the line does not leave the program.
-- What stands between app and server has to pass on what comes at once. One that keeps it back for more than four seconds breaks the line again and again during a task.
+- What stands between app and server can keep back what comes, or let no mark through. Then another line is no better, and each one would be a break for nothing. So after one silent line the app waits twice as long, eight seconds, and after a second one only the 25 seconds count, as without marks. The task then goes by the answers of the server alone, as with an older server. That costs a task one or two breaks.
+- The app remembers that for the next tasks, until it starts again. Marks that came in time for about ten minutes in a row make up for one silent line, so it does not go back and forth.
 - A line that is made anew is a break like any other, also if the server answered all the time: a Stop pressed since the last mark did not arrive. So it counts from that mark.
-- After a break nothing happens on the desktop until a mark came on the new line. What a person pressed meanwhile comes before that mark. That can take two seconds more.
+- After a break nothing happens on the desktop until a mark came on the new line, as long as marks count. What a person pressed meanwhile comes before that mark. That can take two seconds more.
 
 What comes after the break depends on what DeskDive was at:
 

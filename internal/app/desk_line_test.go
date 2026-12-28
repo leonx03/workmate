@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -37,6 +38,8 @@ type lined struct {
 	lines []*gate
 	shut  chan struct{} // no new line begins until this closes
 	older bool          // the server does not know of marks
+	holds time.Duration // that something on the way keeps back what comes, on each line
+	loses bool          // no mark comes through, on each line
 	slow  time.Duration // that the server takes for an answer
 	beats atomic.Int64  // that were answered
 }
@@ -48,6 +51,7 @@ type gate struct {
 	hung  bool // nothing comes any more, without an error
 	skips int  // marks that get lost
 	drips bool // a big message is under way: something comes all the time, and no mark
+	holds time.Duration
 	over  chan struct{}
 	once  sync.Once
 	rest  []byte
@@ -62,6 +66,13 @@ func (g *gate) Close() error {
 
 func (g *gate) Read(p []byte) (int, error) {
 	for len(g.rest) == 0 {
+		var holds time.Duration
+		g.set(func() { holds = g.holds })
+		select {
+		case <-g.over:
+			return 0, net.ErrClosed
+		case <-time.After(holds): // and then all that came meanwhile, at once
+		}
 		b := make([]byte, 64<<10)
 		n, err := g.ReadCloser.Read(b)
 		if err != nil {
@@ -93,7 +104,7 @@ func (l *lined) Fetch(context.Context) error       { return nil }
 
 func (l *lined) RoundTrip(r *http.Request) (*http.Response, error) {
 	l.mu.Lock()
-	shut, older, slow := l.shut, l.older, l.slow
+	shut, older, slow, holds := l.shut, l.older, l.slow, l.holds
 	l.mu.Unlock()
 	link, beat := r.URL.Path == "/api/app/link", r.URL.Path == "/api/app/ping" && r.ContentLength == 0
 	if link && shut != nil {
@@ -111,8 +122,16 @@ func (l *lined) RoundTrip(r *http.Request) (*http.Response, error) {
 		time.Sleep(slow)
 	}
 	resp, err := l.ends.RoundTrip(r)
+	if link {
+		time.Sleep(holds) // the beginning is kept back too
+	}
 	if err == nil && link {
 		g := &gate{ReadCloser: resp.Body, over: make(chan struct{})}
+		l.mu.Lock()
+		if g.holds = l.holds; l.loses {
+			g.skips = 1 << 30
+		}
+		l.mu.Unlock()
 		context.AfterFunc(r.Context(), func() { g.once.Do(func() { close(g.over) }) })
 		l.mu.Lock()
 		l.lines = append(l.lines, g)
@@ -448,6 +467,141 @@ func TestALinePastItsMarks(t *testing.T) {
 	}
 }
 
+// TestALineThatHoldsBack: something between the app and the server keeps back what comes,
+// or lets no mark through. Another line is no better, so after two of them the task goes on
+// without. A line that is silent after that is still noticed.
+func TestALineThatHoldsBack(t *testing.T) {
+	for name, x := range map[string]struct {
+		holds time.Duration // on each line, also before its beginning; or else no mark comes
+		lone  time.Duration
+	}{
+		"all comes late":           {500 * time.Millisecond, deskLone},
+		"no mark comes":            {0, deskLone},
+		"a task may not wait long": {time.Second, 2 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lateAfter(t, 100*time.Millisecond)
+			was, lone := lineGone, deskLone
+			lineGone, deskLone = 4*time.Second, x.lone
+			t.Cleanup(func() { lineGone, deskLone = was, lone })
+			l := newLined(t)
+			task := l.starts()
+			n, g := l.last()
+			l.mu.Lock()
+			l.holds, l.loses = x.holds, x.holds == 0
+			l.mu.Unlock()
+			g.set(func() {
+				if g.holds = x.holds; x.holds == 0 {
+					g.skips = 1 << 30
+				}
+			})
+			soon(t, "another line, and one more", func() bool { m, _ := l.last(); return m == n+2 })
+			soon(t, "the task goes on", func() bool { return !l.app.alone(task) })
+			if r := l.hears(l.key(1)); !r.OK || !strings.Contains(r.Text, "Did 1 of 1") {
+				t.Errorf("%+v", r)
+			}
+			from, end := l.beats.Load(), time.Now().Add(max(5*x.holds/2, time.Second))
+			soon(t, "some time passes", func() bool { return l.beats.Load() >= from+10 && time.Now().After(end) })
+			if m, _ := l.last(); m != n+2 || l.app.alone(task) || l.app.desks.of(l.id) != task {
+				t.Errorf("%d lines, and before %d; alone %v", m, n, l.app.alone(task))
+			}
+			if x.lone != lone {
+				return
+			}
+			l.hangs()()
+			soon(t, "a silent line is noticed", func() bool { m, _ := l.last(); return m == n+3 })
+			soon(t, "the task goes on once more", func() bool { return !l.app.alone(task) })
+		})
+	}
+}
+
+// TestHowPatienceGrows: with each silent line, and it goes back one step only after many
+// marks in a row that came in time.
+func TestHowPatienceGrows(t *testing.T) {
+	var p patience
+	is := func(want time.Duration) {
+		t.Helper()
+		if got := p.limit(); got != want {
+			t.Errorf("%s, and not %s", got, want)
+		}
+	}
+	row := func(n int) {
+		for range n {
+			p.came(lineLate - 1)
+		}
+	}
+	is(lineLate)
+	p.silent()
+	is(2 * lineLate)
+	p.silent()
+	p.silent()
+	is(0)
+	row(goodRow - 1)
+	p.came(lineLate)
+	row(goodRow - 1)
+	is(0)
+	row(1)
+	is(2 * lineLate)
+	p.silent()
+	is(0)
+	row(3 * goodRow)
+	is(lineLate)
+}
+
+// TestThePageSaysThatAnOrdinaryStopDidNotArrive: the same for the Stop of a turn, without
+// a task on the desktop.
+func TestThePageSaysThatAnOrdinaryStopDidNotArrive(t *testing.T) {
+	l := newLined(t)
+	r, _ := http.NewRequestWithContext(t.Context(), "GET", "http://workmate/api/live", nil)
+	resp, err := l.ends.RoundTrip(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var now atomic.Pointer[wire.Session] // as a page has it that stays open
+	go func() {
+		kind := ""
+		for in := bufio.NewReader(resp.Body); ; {
+			line, err := in.ReadString('\n')
+			if err != nil {
+				return
+			}
+			if k, is := strings.CutPrefix(line, "event: "); is {
+				kind = strings.TrimSpace(k)
+			}
+			b, is := strings.CutPrefix(line, "data: ")
+			var all wire.State
+			var one wire.Session
+			if is && kind == "state" && json.Unmarshal([]byte(b), &all) == nil {
+				for _, x := range all.Sessions {
+					if x.ID == l.id {
+						now.Store(&x)
+					}
+				}
+			} else if is && kind == "session" && json.Unmarshal([]byte(b), &one) == nil && one.ID == l.id {
+				now.Store(&one)
+			}
+		}
+	}()
+	soon(t, "the page is there", func() bool { return now.Load() != nil })
+	row := func() wire.Session { return *now.Load() }
+	l.hangs()()
+	if code := l.phone("POST", "/api/sessions/"+l.id+"/stop", nil, nil); code != 204 {
+		t.Fatal(code)
+	}
+	if x := row(); x.State != wire.Running || x.Unheard {
+		t.Errorf("at once: %+v", x)
+	}
+	soon(t, "the page says it", func() bool { return row().Unheard })
+	l.app.mu.Lock()
+	l.app.relink()
+	l.app.mu.Unlock()
+	soon(t, "it arrived, and the page is right again", func() bool { return !row().Unheard })
+	if x := row(); x.State != wire.Running {
+		t.Errorf("this agent takes a while to end, and that is no reason to say it: %+v", x)
+	}
+}
+
 // TestOneMissingMarkIsNoSilentLine: however long nothing came, the app asks for some marks
 // before it makes another line.
 func TestOneMissingMarkIsNoSilentLine(t *testing.T) {
@@ -466,7 +620,7 @@ func TestOneMissingMarkIsNoSilentLine(t *testing.T) {
 	after := make(chan int64, 100)
 	on := &downlink{from: from, came: func() {}, anew: func() { after <- asked.Load() }}
 	go on.Read(make([]byte, 1))
-	soon(t, "the app listens", on.silent)
+	soon(t, "the app listens", func() bool { return on.silent(lineLate) })
 	b.app.mu.Lock()
 	b.app.line = on
 	b.app.mu.Unlock()

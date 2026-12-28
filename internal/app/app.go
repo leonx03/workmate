@@ -128,6 +128,8 @@ type App struct {
 	lands   landings
 	homes   homes
 	tries   tries
+
+	patience patience
 }
 
 // States of the connection.
@@ -500,7 +502,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	if r, err = a.request(ctx, http.MethodGet, "/api/app/link?hello="+url.QueryEscape(string(b)), nil); err != nil {
 		return err
 	}
-	quiet := time.AfterFunc(silence, cancel)
+	quiet := time.AfterFunc(lineGone, cancel)
 	defer quiet.Stop()
 	if resp, err = a.client().Do(r); err != nil {
 		return err
@@ -509,7 +511,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	if resp.StatusCode != http.StatusOK {
 		return badStatus(resp.StatusCode)
 	}
-	on := &downlink{from: resp.Body, came: func() { quiet.Reset(silence) }}
+	on := &downlink{from: resp.Body, came: func() { quiet.Reset(lineGone) }}
 	a.mu.Lock()
 	on.anew, a.line = a.relink, on
 	a.mu.Unlock()
@@ -605,6 +607,9 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		return
 	}
 	if c.Type == "stop" {
+		if c.ID != "" { // before the agent ends, which can take a while
+			a.confirm(c.Session, c.Type+":"+c.ID, false)
+		}
 		a.halt(c.Session, c.Only...)
 		return
 	}

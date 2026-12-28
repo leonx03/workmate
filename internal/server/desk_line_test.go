@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -78,7 +79,7 @@ func (p *pressing) do(peer, method, path string, body any) int {
 }
 
 // line links the computer, and gives what comes on that line for its desktop: the words,
-// and the marks as they are.
+// and the marks as they are. A Stop for its turn comes too.
 func (p *pressing) line(h wire.Hello) (next func() wire.Command) {
 	b, _ := json.Marshal(h)
 	r, w := io.Pipe()
@@ -98,7 +99,7 @@ func (p *pressing) line(h wire.Hello) (next func() wire.Command) {
 			c := wire.Command{}
 			if n, is := strings.CutPrefix(l, wire.MarkLine); is {
 				got <- wire.Command{Type: wire.Mark, ID: strings.TrimSpace(n)}
-			} else if v, is := strings.CutPrefix(l, "data: "); is && json.Unmarshal([]byte(v), &c) == nil && c.Type == wire.UseDesk {
+			} else if v, is := strings.CutPrefix(l, "data: "); is && json.Unmarshal([]byte(v), &c) == nil && (c.Type == wire.UseDesk || c.Type == "stop") {
 				got <- c
 			}
 		}
@@ -238,4 +239,97 @@ func TestAnOlderAppGetsAPressOnce(t *testing.T) {
 	if got := p.do("pc", "POST", "/api/app/ping", nil); got != 204 {
 		t.Errorf("an app that asks for no mark: %d", got)
 	}
+}
+
+// TestAnOrdinaryStopIsLateUntilTheAppHasIt: that the agent takes a while to end is no
+// reason to say it, and once its turn is over there is none either.
+func TestAnOrdinaryStopIsLateUntilTheAppHasIt(t *testing.T) {
+	row := func(p *pressing) wire.Session {
+		p.t.Helper()
+		for _, x := range p.srv.allWithNeeds() {
+			if x.ID == p.id {
+				return x
+			}
+		}
+		p.t.Fatal("no row")
+		return wire.Session{}
+	}
+	n := int64(0)
+	posts := func(p *pressing, ev wire.Event) {
+		p.t.Helper()
+		n++
+		ev.Src, ev.N = "r", n
+		if got := p.do("pc", "POST", "/api/app/events", []wire.Posted{{Session: p.id, Event: ev}}); got != 204 {
+			p.t.Fatal(got)
+		}
+	}
+	begin := func(t *testing.T, h wire.Hello) (*pressing, func() wire.Command, wire.Hello) {
+		p := newPressing(t)
+		h.Live = []string{p.id}
+		next := p.line(h)
+		next()
+		posts(p, wire.Event{Kind: wire.Got, ID: store.CommandID(p.srv.store.Pending(p.id)[0]), OK: true})
+		return p, next, h
+	}
+	stop := func(p *pressing, next func() wire.Command) wire.Command {
+		p.t.Helper()
+		if got := p.do("phone", "POST", "/api/sessions/"+p.id+"/stop", nil); got != 204 {
+			p.t.Fatal(got)
+		}
+		c := next()
+		if c.Type != "stop" || len(c.Only) != 1 {
+			p.t.Fatalf("%+v", c)
+		}
+		return c
+	}
+	t.Run("it arrives late", func(t *testing.T) {
+		p, next, h := begin(t, wire.Hello{Presses: true})
+		first := stop(p, next)
+		if first.ID == "" || row(p).Unheard {
+			t.Errorf("at once: %+v", first)
+		}
+		p.soon("the page says it", func() bool { return row(p).Unheard })
+		stop(p, next)
+		if !row(p).Unheard {
+			t.Error("a second time takes it away")
+		}
+		next = p.line(h)
+		again := next()
+		if again.Type != "stop" || again.ID == "" || !row(p).Unheard {
+			t.Errorf("over a new line: %+v", again)
+		}
+		posts(p, wire.Event{Kind: wire.Got, ID: "stop:" + again.ID})
+		if x := row(p); x.Unheard || x.State != wire.Running {
+			t.Errorf("the app has it: %+v", x)
+		}
+		time.Sleep(3 * hearsIn)
+		if x := row(p); x.Unheard || x.State != wire.Running {
+			t.Errorf("the agent takes a while: %+v", x)
+		}
+		next() // the mark
+		stop(p, next)
+		time.Sleep(3 * hearsIn)
+		if row(p).Unheard {
+			t.Error("the app has the first one, so a second one says nothing new")
+		}
+	})
+	t.Run("the turn ends by itself", func(t *testing.T) {
+		p, next, _ := begin(t, wire.Hello{Presses: true})
+		stop(p, next)
+		p.soon("the page says it", func() bool { return row(p).Unheard })
+		posts(p, wire.Event{Kind: wire.Done})
+		if row(p).Unheard {
+			t.Error("the page still says it")
+		}
+	})
+	t.Run("an older app", func(t *testing.T) {
+		p, next, _ := begin(t, wire.Hello{})
+		if c := stop(p, next); c.ID != "" {
+			t.Errorf("%+v", c)
+		}
+		time.Sleep(3 * hearsIn)
+		if row(p).Unheard {
+			t.Error("the page says something that it cannot know")
+		}
+	})
 }

@@ -1738,6 +1738,13 @@ const states = {
     }).catch(() => false);
     if (!stays) throw new Error('it loads itself while a model is chosen');
   }},
+  // The Stop of a turn did not arrive yet. The line goes away with the next row that does not say so.
+  'session-unheard': {at: 's/s2', both: true, data: d => { Object.assign(d.state.sessions.find(s => s.id === 's2'), {state: 'running', unheard: true}) }, talk: busy, act: async p => {
+    const late = p.getByRole('status').filter({hasText: 'desktop does not answer. Stop did not arrive yet, and goes on trying.'}), now = unheard => p.evaluate(unheard => on.session({...rowOf('s2'), unheard}), unheard);
+    await late.waitFor(); await now(undefined); await late.waitFor({state: 'detached'}); await now(true); await late.waitFor();
+    if (!await p.getByRole('button', {name: 'Stop', exact: true}).isEnabled()) throw new Error('Stop cannot be pressed again');
+  }},
+  'session-unheard-off': {at: 's/s2', data: d => { Object.assign(d.state.sessions.find(s => s.id === 's2'), {state: 'running', unheard: true}); Object.assign(d.state.computers[0], {online: false, name: 'a-computer-with-a-name-that-is-really-too-long-for-a-phone'}) }, talk: busy, act: p => p.getByText('Stop did not arrive yet').waitFor()},
   'session-stopped-midway': {at: 's/s4', talk: [...talk, ['stopped', {text: 'the app was closed'}]]},
   'session-cut': {at: 's/s4', data: d => { d.state.sessions[3].cut = true }, talk: [...busy, ['stopped', {text: 'Workmate restarted on this computer', cut: 'open'}]]},
   'session-cut-long': {at: 's/s4', data: d => { d.state.sessions[3].cut = true }, talk: [...talk, ['stopped', {text: 'This computer was almost out of memory, and this session used the most: 11.8 GB. Its files are still there. /a/path/that/is/really/too/long/for/a/phone/and/has/no/space/in/it', cut: 'cut'}]]},

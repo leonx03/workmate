@@ -52,6 +52,9 @@ func need(x wire.Session, screen int64, quiet hush, untold, leads bool) *wire.Ne
 // them have work out. A computer that is off can do nothing with an answer.
 func (s *Server) withNeeds(list []wire.Session, leads map[string]bool) {
 	screens := s.desks.waits()
+	for i := range list {
+		list[i].Unheard = s.unstopped(list[i].ID)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range list {
