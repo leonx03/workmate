@@ -74,6 +74,13 @@ func actsAsDocker(name, here string, args []string) int {
 		}
 		answersAsAgent()
 	case strings.Contains(all, " /opt/box/skills"):
+		for there("holds") {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if there("fails") {
+			fmt.Fprintln(os.Stderr, "no answer from "+here)
+			return 1
+		}
 		for _, name := range args[slices.Index(args, "/opt/box/skills")+1:] {
 			os.RemoveAll(filepath.Join(here, "skills", name))
 		}

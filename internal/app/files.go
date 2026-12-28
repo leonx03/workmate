@@ -66,7 +66,7 @@ func (a *App) watchFiles(ctx context.Context) {
 		if a.LinkState() == Linked {
 			a.Drafts(ctx)
 		}
-		a.closeFiles()
+		a.works.pending.Go(a.closeFiles)
 		pause(ctx, filesEvery)
 	}
 }

@@ -22,8 +22,8 @@ type feed struct {
 	fresh atomic.Bool // the agent only just started and does not read yet, so nothing waits for it
 
 	mu     sync.Mutex
-	left   [][]byte
-	busy   chan struct{} // closed when all is written; nothing if nothing is being written
+	left   []func() (int, error) // what goes out, or has to happen before the rest does
+	busy   chan struct{}         // closed when all is written; nothing if nothing is being written
 	closed bool
 	err    error
 	in     int64 // bytes that came in
@@ -43,13 +43,9 @@ func (f *feed) Write(b []byte) (int, error) {
 		return 0, f.err
 	}
 	behind := f.busy != nil
-	f.left = append(f.left, append([]byte(nil), b...))
+	b = append([]byte(nil), b...)
 	f.in += int64(len(b))
-	if !behind {
-		f.busy = make(chan struct{})
-		go f.write(f.busy)
-	}
-	busy := f.busy
+	busy := f.addLocked(func() (int, error) { return f.to.Write(b) })
 	f.mu.Unlock()
 	if behind || f.fresh.Load() { // behind: the one before this waited already
 		return len(b), nil
@@ -68,6 +64,23 @@ func (f *feed) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
+// first does something before all that is written from now on goes out. Nobody waits for
+// it with a lock held. If it fails, the agent gets nothing more.
+func (f *feed) first(do func() error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.addLocked(func() (int, error) { return 0, do() })
+}
+
+func (f *feed) addLocked(do func() (int, error)) (busy chan struct{}) {
+	f.left = append(f.left, do)
+	if f.busy == nil {
+		f.busy = make(chan struct{})
+		go f.write(f.busy)
+	}
+	return f.busy
+}
+
 func (f *feed) write(done chan struct{}) {
 	defer close(done)
 	for {
@@ -80,10 +93,10 @@ func (f *feed) write(done chan struct{}) {
 			f.mu.Unlock()
 			return
 		}
-		b := f.left[0]
+		do := f.left[0]
 		f.left = f.left[1:]
 		f.mu.Unlock()
-		n, err := f.to.Write(b)
+		n, err := do()
 		f.mu.Lock()
 		f.err = err
 		f.out += int64(n)

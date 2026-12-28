@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/git"
@@ -218,7 +219,7 @@ func TestEachSessionKeepsItsOwnFiles(t *testing.T) {
 	n.brings("paint", "1")
 	from, list := n.a.heard(), slices.DeleteFunc(slices.Clone(n.list), func(x wire.Note) bool { return len(x.Files) == 0 })
 	for s, model := range map[string]string{"s": "model-b", "s2": "model-c"} {
-		if err := n.a.layFiles(s, wire.Direct, from, wire.Claude, model, list); err != nil {
+		if err := n.a.layFiles(t.Context(), s, wire.Direct, from, wire.Claude, model, list); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -364,6 +365,58 @@ func TestTheFilesOfSkillsInTheSandbox(t *testing.T) {
 	if asked() != before {
 		t.Error("a turn without a change asks Docker")
 	}
+
+	// A sandbox that does not do it: the person hears it once, and it is tried again.
+	told := func() (list []string) {
+		for _, ev := range d.events("skills0001") {
+			if strings.Contains(ev.Text, d.here) {
+				t.Errorf("it names a place on this computer: %q", ev.Text)
+			}
+			if ev.Kind == wire.Tool && strings.HasPrefix(ev.Text, "take away") {
+				list = append(list, ev.Text)
+			}
+		}
+		return list
+	}
+	d.put("fails")
+	n.brings("mine", "1", "model-b")
+	n.learns()
+	d.until("the person hears it", func() bool { return slices.Equal(told(), []string{"take away the files of the skill mine"}) })
+	d.closeFiles()
+	if got := told(); len(got) != 1 {
+		t.Errorf("the person hears it more than once: %q", got)
+	}
+	d.take("fails")
+	d.closeFiles()
+	is("tried again", "both 2; other 1")
+
+	// One that takes long holds up only the turn that needs it.
+	d.put("holds")
+	n.brings("both", "3")
+	before = asked()
+	say("model-c", "f (ends)")
+	d.until("it is asked", func() bool { return asked() > before })
+	began := time.Now()
+	d.say("another001", wire.Direct)
+	d.until("another session begins", func() bool { return slices.Contains(d.opt.Agent.Live(), "another001") })
+	d.halt("another001")
+	if took := time.Since(began); took > 10*time.Second {
+		t.Errorf("another session waited %v", took)
+	}
+	if slices.ContainsFunc(n.heard(), func(s string) bool { return strings.Contains(s, "f (") }) {
+		t.Error("the message came before the files")
+	}
+	d.take("holds")
+	hears("f")
+	is("after that", "both 3; other 1")
+
+	d.put("fails")
+	n.brings("both", "4")
+	say("model-c", "g (ends)")
+	if why := d.stopped("skills0001"); why != "the files of your skills could not be put in the sandbox; send this again" {
+		t.Errorf("the turn ends with %q", why)
+	}
+	told()
 	if _, err := os.Lstat(filepath.Join(work, git.Dir, "skills")); err == nil {
 		t.Error("something lies in the folder")
 	}

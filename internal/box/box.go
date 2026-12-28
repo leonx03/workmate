@@ -487,9 +487,7 @@ func (b *Box) skills(ctx context.Context, files io.Reader, gone []string, then m
 	c.Stdin = files
 	if _, err := run(c, nil); err != nil {
 		then = maps.Clone(then)
-		for skill := range b.given {
-			then[skill] = [32]byte{}
-		}
+		maps.Copy(then, b.given)
 		for skill := range then {
 			then[skill] = [32]byte{}
 		}

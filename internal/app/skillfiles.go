@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"log"
 	"maps"
 	"os"
 	"path"
@@ -41,7 +42,7 @@ func (k *newest) opens(n wire.Note, kind, model string) bool {
 
 // layFiles puts the files of these skills ready for the turn that begins, and takes away
 // all others. Only what differs is touched, as what runs in the background can use them.
-func (a *App) layFiles(session, place string, from *newest, kind, model string, skills []wire.Note) error {
+func (a *App) layFiles(ctx context.Context, session, place string, from *newest, kind, model string, skills []wire.Note) error {
 	l := a.laidOf(session)
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -60,14 +61,15 @@ func (a *App) layFiles(session, place string, from *newest, kind, model string, 
 	var left stuck
 	if place != wire.Direct {
 		if b := a.boxOf(session); b != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), silence)
+			ctx, cancel := context.WithTimeout(ctx, silence)
 			defer cancel()
 			if err := b.Give(ctx, files); err != nil && !b.Over() {
-				return errors.New("the files of your skills could not be put in the sandbox. " + err.Error())
+				log.Printf("the files of skills could not be put in a sandbox: %v", err)
+				return errors.New("the files of your skills could not be put in the sandbox; send this again")
 			}
 		}
 	} else if err := a.giveFiles(session, files); err != nil && !errors.As(err, &left) {
-		return errors.New("the files of your skills could not be put ready. " + err.Error())
+		return errors.New("the files of your skills could not be put ready. " + reason(err))
 	}
 	l.place, l.from, l.kind, l.model, l.has = place, from, kind, model, has
 	is := func(name string) bool {
@@ -86,10 +88,12 @@ func (a *App) layFiles(session, place string, from *newest, kind, model string, 
 // there for, or removed, as far as the app has heard. What could not go the last time is
 // tried once more.
 func (a *App) closeFiles() {
+	var all sync.WaitGroup // side by side, as a sandbox can take long to answer
 	a.laid.Range(func(session, x any) bool {
-		a.closeFilesOf(session.(string), x.(*laid))
+		all.Go(func() { a.closeFilesOf(session.(string), x.(*laid)) })
 		return true
 	})
+	all.Wait()
 }
 
 func (a *App) closeFilesOf(session string, l *laid) {
@@ -116,13 +120,21 @@ func (a *App) closeFilesOf(session string, l *laid) {
 			}
 			in.Close()
 		} else if !errors.Is(err, fs.ErrNotExist) {
-			left, why = names, err.Error()
+			left, why = names, "The computer says: "+reason(err)+"."
 		}
 	} else if b := a.boxOf(session); b != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), silence)
 		defer cancel()
-		if err := b.Take(ctx, names); err != nil && !b.Over() {
-			left, why = names, err.Error()
+		go func() {
+			select {
+			case <-a.desks.quit:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+		if err := b.Take(ctx, names); err != nil && !b.Over() && !a.quitting() {
+			log.Printf("the files of closed skills are still in a sandbox: %v", err)
+			left, why = names, "The sandbox did not do it."
 		}
 	}
 	a.leftOver(session, l, left, why)
