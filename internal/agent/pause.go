@@ -840,11 +840,12 @@ func (r *run) next() {
 func (r *run) itself() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.turns > 0 || r.stdin == nil {
+	if r.begun || r.stdin == nil {
 		return
 	}
 	r.now = turn{model: r.now.model, effort: r.now.effort, room: r.now.room}
-	r.turns, r.begun, r.began = 1, true, time.Now()
+	// What waits for an update is counted already, and begins after this turn.
+	r.turns, r.begun, r.began = r.turns+1, true, time.Now()
 	r.again = nil // no message belongs to this turn
 	if r.idle != nil {
 		r.idle.Stop()

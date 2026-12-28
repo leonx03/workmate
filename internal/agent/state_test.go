@@ -1864,6 +1864,12 @@ func aMessageThatWaitsDuringATurnOfTheAgent(t *testing.T, kind string) {
 			t.Fatalf("over %v: %v", over, p.why)
 		}
 		p.settle()
+		if !over && kind != wire.OpenAI { // it begins after that turn; of Codex nobody knows such a turn
+			if _, in := p.took(); strings.Contains(strings.Join(in, "\n"), "wait for me") {
+				t.Errorf("it came in the turn of the agent: %q", in)
+			}
+			p.step(seenLine{Out: ends})
+		}
 		if _, in := p.took(); strings.Count(strings.Join(in, "\n"), "wait for me") != 1 {
 			t.Errorf("over %v: the agent got %q", over, in)
 		}
