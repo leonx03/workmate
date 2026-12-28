@@ -28,6 +28,10 @@ import (
 // test is the person at its window, over a socket there. It opens no port.
 const worksAlone = "WORKMATE_TEST_ALONE"
 
+// fromNothing is a file in that folder if nobody used the app before: the person has to
+// choose everything, and the app looks for Docker itself.
+const fromNothing = "from-nothing"
+
 func appAlone(dir string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	fatal := func(err error) {
@@ -45,9 +49,10 @@ func appAlone(dir string) {
 		Agent:  &agent.Host{Claude: self, Env: []string{worksAsAgent + "=" + filepath.Join(dir, "notes")}, Thinks: 100 * time.Millisecond, Looks: 10 * time.Millisecond},
 		Memory: func() (memory.Room, error) { return memory.Room{Free: 15 << 30, Total: 16 << 30}, nil }})
 	fatal(err)
-	a.boxes.ready = true // no Docker
 	a.update.times = quick
-	if work := filepath.Join(dir, "work"); len(a.Config().Folders) == 0 {
+	work := filepath.Join(dir, "work")
+	_, err = os.Stat(filepath.Join(dir, fromNothing))
+	if a.boxes.ready = err != nil; a.boxes.ready && len(a.Config().Folders) == 0 {
 		fatal(a.LinkFolder(work))
 		fatal(a.Change("me", true, false, wire.Change{Folder: work, What: wire.Direct, To: wire.Yes}, wire.Change{Folder: work, Account: "c", What: wire.Who, To: wire.Yes}, wire.Change{Folder: work, Account: "c", What: wire.Run, To: wire.Asks}))
 	}
@@ -55,12 +60,13 @@ func appAlone(dir string) {
 	os.Remove(at)
 	ln, err := net.Listen("unix", at)
 	fatal(err)
-	go http.Serve(ln, a.Window(Desktop{LoginURL: func() string { return "" }}))
+	go http.Serve(ln, a.Window(Desktop{LoginURL: func() string { return "" }, PickFolder: func(string) (string, error) { return work, nil }}))
 	a.Run(ctx)
 }
 
-// newAlone is an updater with such an app, and begins it.
-func newAlone(t *testing.T) *updater {
+// newAlone is an updater with such an app, and begins it. The app is one that somebody
+// uses already, unless it is from nothing.
+func newAlone(t *testing.T, nothing bool) *updater {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "wm") // the path of a socket may not be long
 	if err == nil {
@@ -83,7 +89,11 @@ func newAlone(t *testing.T) *updater {
 		folder(t, dir, name)
 	}
 	cfg, _ := json.Marshal(map[string]any{"home": HomeHere, "name": "pc", "key": "a-made-up-key", "accounts": []agent.Account{{ID: "c", Name: "Seat", Kind: wire.Claude, Dir: filepath.Join(dir, "seat")}}})
-	if err := os.WriteFile(filepath.Join(dir, "app", "config.json"), cfg, 0o600); err != nil {
+	if first := filepath.Join(dir, "app", "config.json"); nothing {
+		first, cfg = filepath.Join(dir, fromNothing), nil
+		putDocker(t, filepath.Join(dir, "programs"))
+		putFile(t, first)
+	} else if err := os.WriteFile(first, cfg, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	u := &updater{work: filepath.Join(dir, "notes"), socket: server.AdminSocket(filepath.Join(dir, "app", "server"))}
@@ -126,7 +136,11 @@ func (u *updater) starting() {
 	go func() { c.Wait(); close(ended) }()
 	u.stopApp = func() { c.Process.Kill(); <-ended }
 	u.t.Cleanup(u.stopApp)
-	eventually(u.t, "the app links with itself", func() bool { now := u.run(); return now != "" && now != was })
+	u.pid = c.Process.Pid
+	eventually(u.t, "the app is there, and links with itself if it is its own server already", func() bool {
+		home, now := u.home(), u.run()
+		return home == HomeAsk || home == HomeHere && now != "" && now != was
+	})
 	u.closes = func() {
 		u.t.Helper()
 		if err := server.AskAdmin(u.socket, http.MethodPost, "/update/quit", nil); err != nil {
@@ -138,6 +152,16 @@ func (u *updater) starting() {
 			u.t.Fatal("the app does not close")
 		}
 	}
+}
+
+// home is where the work of the app is, or nothing if its window does not answer.
+func (u *updater) home() string {
+	var x struct{ Home string }
+	if resp, err := u.phone.Get("http://workmate/app/status"); err == nil {
+		defer resp.Body.Close()
+		json.NewDecoder(resp.Body).Decode(&x)
+	}
+	return x.Home
 }
 
 func (u *updater) run() string {
@@ -164,7 +188,7 @@ func (u *updater) startsAs(role, script string) string {
 func TestAnAppAloneIsReplaced(t *testing.T) {
 	for _, hard := range []bool{false, true} {
 		t.Run(map[bool]string{false: "it closes", true: "it is ended hard"}[hard], func(t *testing.T) {
-			u := newAlone(t)
+			u := newAlone(t, false)
 			yes := func(id string, n int) {
 				t.Helper()
 				u.replies("phone", id, u.asked(id, n).ID, true)

@@ -79,11 +79,9 @@ type dockerTest struct {
 	here string
 }
 
-// newDockerTest makes an app with a folder where sessions may work in both
-// places, and a Docker that notes each call. It opens no port.
-func newDockerTest(t *testing.T) *dockerTest {
-	a, home := newApp(t)
-	d := &dockerTest{&memoryTest{App: a, t: t}, t.TempDir()}
+// putDocker puts that Docker and that WSL in a folder. It gives the test program itself.
+func putDocker(t *testing.T, dir string) (self string) {
+	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -96,10 +94,19 @@ func newDockerTest(t *testing.T) *dockerTest {
 		if runtime.GOOS == "windows" {
 			name += ".exe"
 		}
-		if err := os.WriteFile(filepath.Join(d.here, name), program, 0o700); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, name), program, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
+	return self
+}
+
+// newDockerTest makes an app with a folder where sessions may work in both
+// places, and a Docker that notes each call. It opens no port.
+func newDockerTest(t *testing.T) *dockerTest {
+	a, home := newApp(t)
+	d := &dockerTest{&memoryTest{App: a, t: t}, t.TempDir()}
+	self := putDocker(t, d.here)
 	t.Setenv("PATH", d.here+string(os.PathListSeparator)+os.Getenv("PATH"))
 	a.opt.Sandbox = &box.Engine{}
 	a.opt.Agent.Claude, a.opt.Agent.Env = self, []string{actsAsAgent + "=1"}

@@ -352,6 +352,7 @@ type updater struct {
 	work string // where the agents write
 	// Of an app that is its own server. It has no srv then.
 	socket string
+	pid    int
 	closes func() // it ends by itself, because the program that replaces it asks that
 }
 
