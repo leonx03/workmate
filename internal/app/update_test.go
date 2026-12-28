@@ -1904,6 +1904,77 @@ func TestTheAppStaysLinkedWhileAMessageWaits(t *testing.T) {
 	}
 }
 
+// An update is called off during a turn that the agent began by itself, while a message
+// waits. The end of that turn is not the end of the message: the session stays at work, and
+// the one that leads hears of it once, after the message.
+func TestTheUpdateIsCalledOffInATurnOfTheAgent(t *testing.T) {
+	u := newUpdater(t, quick, server.UpdateTimes{})
+	other := u.starts("run slow z") // keeps the update from being ready
+	u.until("ran", "slow z")
+	boss := u.leads()
+	started := make(chan string, 1)
+	go func() {
+		got, ok := u.app.lead(boss, "start_session", json.RawMessage(`{"title":"The shop","role":"manager","task":"do: behind a; run slow c"}`))
+		if ok {
+			got = ""
+		}
+		started <- got
+	}()
+	u.replies("phone", boss, u.asked(boss, 1).ID, true)
+	if why := <-started; why != "" {
+		t.Fatal(why)
+	}
+	u.until("ran", "slow c")
+	i := slices.IndexFunc(u.list(), func(x wire.Session) bool { return x.Role == wire.Manager })
+	if i < 0 {
+		t.Fatal("there is no manager")
+	}
+	id := u.list()[i].ID
+	u.lets("boss") // at rest it hears of an end at once
+	u.idle(boss)
+	u.lets("a") // the agent answers that by itself after this turn
+	u.until("done", "a")
+	u.id = id
+	u.say("do: run slow m") // a manager still reports then
+	eventually(t, "the app has it", func() bool {
+		u.app.held.mu.Lock()
+		defer u.app.held.mu.Unlock()
+		return len(u.app.held.all) == 1
+	})
+	u.prepare()
+	u.phase(wire.UpdateHolding)
+	u.lets("c")
+	shows := func(kind, text string) int {
+		return slices.IndexFunc(u.events(u.phone, id), func(ev wire.Event) bool { return ev.Kind == kind && strings.Contains(ev.Text, text) })
+	}
+	eventually(t, "its own turn is at a command", func() bool { return shows(wire.Tool, "quick after-a") >= 0 })
+	reports := func() int { return len(u.all(boss, wire.User)) }
+	before := reports()
+	works := func(when string) {
+		t.Helper()
+		if s := u.is(id).State; s != wire.Running {
+			t.Errorf("%s the session is %s", when, s)
+		}
+		if n := reports(); n != before {
+			t.Errorf("%s the one that leads got %d reports", when, n-before)
+		}
+	}
+	works("while its own turn is held")
+	if err := u.srv.CallOff(); err != nil {
+		t.Fatal(err)
+	}
+	u.until("ran", "slow m")
+	eventually(t, "two turns ended", func() bool { return len(u.all(id, wire.Done)) == 2 })
+	time.Sleep(100 * time.Millisecond) // time enough for a report
+	works("while the message is at work")
+	u.lets("m")
+	u.idle(id)
+	u.once("slow c", "quick after-a", "slow m")
+	eventually(t, "the one that leads hears of it", func() bool { return reports() == before+1 })
+	u.lets("z")
+	u.idle(other)
+}
+
 // Somebody answers while all is held, and then chooses not to wait any more. A yes is for
 // that step alone and is used once, and a no stays a no.
 func TestAnAnswerCountsOnceWhenAPersonUpdatesAtOnce(t *testing.T) {

@@ -344,6 +344,11 @@ func TestTheRepositoriesToChooseFrom(t *testing.T) {
 	if x = asks(root, ""); x.Signed || !strings.Contains(x.Problem, "gh auth login") {
 		t.Errorf("no sign-in: %+v", x)
 	}
+	// Who signed in meanwhile and looks again gets the list at once, and does not wait until the next try.
+	a.opt.GitHub.Token = func(context.Context) (string, error) { return "made-up", nil }
+	if x = asks(root, ""); !x.Signed {
+		t.Errorf("after the sign-in: %+v", x)
+	}
 	log, _ := os.ReadFile(a.journal.path)
 	for _, secret := range []string{"studio/open", "me/Shop", "me/many"} {
 		if strings.Contains(string(log), secret) {
