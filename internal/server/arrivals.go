@@ -440,9 +440,13 @@ func (s *Server) keepArrival(c caller, x arrival, add []wire.File) error {
 // ways are the words that count for an arrival now.
 func (s *Server) ways(x arrival) []string {
 	if x.Problem == nil {
-		if x.Ready {
+		waits := s.reaches(x.Computer) == nil // that can be for long, or for good
+		switch {
+		case x.Ready && waits:
+			return []string{wire.WayLeave}
+		case x.Ready:
 			return []string{}
-		} else if s.linkOf(x.Computer) == nil { // it can be off for long
+		case waits:
 			return []string{wire.WayStop, wire.WayLeave}
 		}
 		return []string{wire.WayStop}
@@ -588,13 +592,27 @@ func (s *Server) nextWay(c caller, x arrival, do string, form *pressed) error {
 func (s *Server) stopArrival(x arrival) error {
 	x.N++
 	x.Do, x.Step = wire.ArriveStop, wire.StepStop
-	if s.linkOf(x.Computer) == nil {
-		x.Step, x.Problem = "", &wire.Trouble{Kind: wire.TroubleStopped, Text: "It was stopped."}
+	if s.reaches(x.Computer) == nil {
+		x = x.stopped()
 	}
 	if err := s.arrivals.put(x); err != nil {
 		return err
 	}
 	s.passArrival(x)
+	return nil
+}
+
+func (x arrival) stopped() arrival {
+	x.Step, x.Problem = "", &wire.Trouble{Kind: wire.TroubleStopped, Text: "It was stopped."}
+	return x
+}
+
+// reaches gives the link of a computer that can go on with an arrival now. One that is
+// off or removed cannot, and one with an older app does not know what that is.
+func (s *Server) reaches(computer string) *link {
+	if l := s.linkOf(computer); l != nil && s.gets(l) {
+		return l
+	}
 	return nil
 }
 
@@ -611,7 +629,7 @@ func (s *Server) leaveArrival(x arrival) error {
 	if err := s.added.drop(func(f wire.File) bool { return f.Session == x.ID }); err != nil {
 		log.Printf("storage: %v", err) // the next start tries again
 	}
-	if l := s.linkOf(x.Computer); l != nil && s.gets(l) {
+	if l := s.reaches(x.Computer); l != nil {
 		l.send(leaves(x.ID))
 	}
 	return nil
@@ -630,7 +648,7 @@ func (x arrival) command() wire.Command {
 // passArrival tells the computer what to do, if it is there. Else it hears that when it
 // links.
 func (s *Server) passArrival(x arrival) {
-	if l := s.linkOf(x.Computer); l != nil && s.gets(l) {
+	if l := s.reaches(x.Computer); l != nil {
 		l.send(x.command())
 	}
 }
@@ -639,11 +657,18 @@ func (s *Server) passArrival(x arrival) {
 // has to clean up, and again what is on its way. Of what is there already only the
 // session has to start.
 func (s *Server) arrivalsOn(l *link) (out []wire.Command) {
-	if !s.gets(l) {
-		return nil
-	}
 	s.arrivals.turn.Lock()
 	defer s.arrivals.turn.Unlock()
+	if !s.gets(l) { // an older app was put back, which never says that it stopped one
+		for _, x := range s.arrivals.list() {
+			if x.Computer == l.id && !x.Ready && x.Do == wire.ArriveStop && x.Problem == nil {
+				if err := s.arrivals.put(x.stopped()); err != nil {
+					log.Printf("storage: %v", err)
+				}
+			}
+		}
+		return nil
+	}
 	names := wire.Command{Type: wire.Arrivals, Only: []string{}}
 	for _, id := range s.arrivals.toClean(l.id) { // first, because another one can be for the same place
 		names.Only = append(names.Only, id)
@@ -715,7 +740,7 @@ func (s *Server) arrived(w http.ResponseWriter, r *http.Request, c caller) {
 // the account may not work there any more. Then the arrival waits, with its task. The
 // session is stored first, and only then the arrival goes. The caller holds turn.
 func (s *Server) startArrived(x arrival) {
-	l := s.linkOf(x.Computer)
+	l := s.reaches(x.Computer)
 	if l == nil {
 		return // it goes on when that links
 	}

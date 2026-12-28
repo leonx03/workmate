@@ -987,6 +987,103 @@ func TestThrowAStartAway(t *testing.T) {
 	gone("removed", 0)
 }
 
+// Nothing waits for good: a start whose computer is off, removed or gets an older app back
+// can be thrown away, also when only its session was still to come, and Stop ends it.
+func TestAStartWhoseComputerIsAway(t *testing.T) {
+	older := func(y *yard) {
+		t.Helper()
+		hello := y.hello
+		hello.Gets = false
+		r, cut := y.connect("pc", "key", hello)
+		go io.Copy(io.Discard, r)
+		y.cut = cut
+		y.until("the older app is there", func() bool { l := y.srv.linkOf(y.pc); return l != nil && !y.srv.gets(l) })
+	}
+	for what, away := range map[string]func(y *yard){
+		"off":          func(y *yard) { y.off() },
+		"removed":      func(y *yard) { y.do("phone", "", "DELETE", "/api/devices/"+y.pc, nil); y.off() },
+		"an older app": func(y *yard) { y.off(); older(y) },
+	} {
+		for _, ready := range []bool{true, false} {
+			y := newYard(t)
+			y.hello.Accounts[0].Unseen, y.hello.Accounts[0].SignedIn = true, false // so that it waits
+			y.off()
+			y.hello.Accounts = y.hello.Accounts[:1]
+			y.on()
+			_, file := y.bring("phone", "", "i.png", strings.NewReader(png))
+			id := y.begins(fields{"files": []string{file.ID}})
+			y.job()
+			if ready {
+				x, _ := y.srv.arrivals.get(id)
+				x.Account = auto + wire.Claude
+				y.srv.arrivals.put(x)
+				y.tells(wire.Arrived{ID: id, N: 1, There: true})
+				if x, _, _ := y.sees("phone", id); x.Step != wire.StepStart || len(x.Ways) > 0 {
+					t.Errorf("before it is away: %+v", x)
+				}
+			}
+			away(y)
+			want := []string{wire.WayLeave}
+			if !ready {
+				want = []string{wire.WayStop, wire.WayLeave}
+			}
+			x, _, _ := y.sees("phone", id)
+			if x.Problem != nil || x.Text == "" || len(x.Files) != 1 || !slices.Equal(x.Ways, want) {
+				t.Errorf("%s, ready %v: %+v", what, ready, x)
+			}
+			n := int64(1)
+			if !ready {
+				if code, why := y.word("phone", "", id, 1, wire.WayStop, nil); code != 200 {
+					t.Errorf("%s, stop: %d %s", what, code, why)
+				}
+				if x, _, _ = y.sees("phone", id); x.Step != "" || x.Problem == nil || x.Problem.Kind != wire.TroubleStopped || !slices.Contains(x.Ways, wire.WayLeave) || !slices.Contains(x.Ways, wire.WayOther) {
+					t.Errorf("%s, stopped: %+v", what, x)
+				}
+				n = 2
+			}
+			if code, why := y.word("phone", "", id, n, wire.WayLeave, nil); code != 200 {
+				t.Errorf("%s, ready %v: %d %s", what, ready, code, why)
+			}
+			names := y.srv.arrivals.toClean(y.pc)
+			if y.stored() > 0 || len(y.srv.arrivals.list()) > 0 || len(names) != map[bool]int{true: 0, false: 1}[what == "removed"] || len(y.srv.store.List()) > 0 {
+				t.Errorf("%s, ready %v: there is left %v, %d files", what, ready, names, y.stored())
+			}
+			if what == "removed" {
+				continue
+			}
+			y.off()
+			y.on()
+			if got := y.job(); got.ID != id || got.Do != wire.ArriveLeave {
+				t.Errorf("%s: it hears %+v", what, got)
+			}
+		}
+	}
+
+	// The older app came back before the answer to Stop.
+	y := newYard(t)
+	stops, goes := y.begins(nil), y.begins(fields{"folder": "/w/goes", "get": wire.Get{Repo: "me/goes"}})
+	y.word("phone", "", stops, 1, wire.WayStop, nil)
+	if x, _, _ := y.sees("phone", stops); x.Step != wire.StepStop || x.Problem != nil {
+		t.Fatalf("the test proves nothing: %+v", x)
+	}
+	y.off()
+	older(y)
+	y.until("it is stopped", func() bool { x, _ := y.srv.arrivals.get(stops); return x.Problem != nil })
+	if x, _, _ := y.sees("phone", stops); x.Problem.Kind != wire.TroubleStopped || x.Step != "" || !slices.Contains(x.Ways, wire.WayAgain) {
+		t.Errorf("%+v", x)
+	}
+	if x, _, _ := y.sees("phone", goes); x.Problem != nil {
+		t.Errorf("nobody stopped this one: %+v", x)
+	}
+	y.off()
+	y.on()
+	for range 2 { // the app has to hear it once more
+		if got := y.job(); got.ID == stops && (got.Do != wire.ArriveStop || got.N != 2) || got.ID == goes && got.Do != wire.ArriveGet {
+			t.Errorf("%+v", got)
+		}
+	}
+}
+
 // The bare name of one that was thrown away goes with its computer.
 func TestTheNameGoesWithTheComputer(t *testing.T) {
 	y := newYard(t)
