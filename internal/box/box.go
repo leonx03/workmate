@@ -267,7 +267,7 @@ type Box struct {
 	secret string
 
 	giving sync.Mutex
-	given  [32]byte // what Give put there last
+	given  map[string][32]byte // the skills that have files there, with a hash of those
 }
 
 // Start starts a sandbox for a session, with the sign-in of an account. Both
@@ -422,12 +422,25 @@ func (b *Box) Only(ctx context.Context, folder string, names []string) (bool, er
 // Skills is where the files of skills are in a sandbox, by the name of the skill.
 const Skills = "/tmp/skills"
 
-// Give puts files in the sandbox that commands can read and run, but not
-// change. They take the place of those that were there. The names have "/".
+// Give makes these the files in the sandbox that commands can read and run, but not
+// change. The names begin with that of a skill, with "/". A skill that is the same as
+// before is not touched, and without a difference nothing runs in the sandbox.
 func (b *Box) Give(ctx context.Context, all map[string]string) error {
+	b.giving.Lock()
+	defer b.giving.Unlock()
+	names, sums := slices.Sorted(maps.Keys(all)), map[string][32]byte{}
+	for _, name := range names {
+		skill, _, _ := strings.Cut(name, "/")
+		sum := sums[skill]
+		sums[skill] = sha256.Sum256(fmt.Appendf(sum[:], "%q %q", name, all[name]))
+	}
 	var t bytes.Buffer
 	w := tar.NewWriter(&t)
-	for _, name := range slices.Sorted(maps.Keys(all)) {
+	for _, name := range names {
+		skill, _, _ := strings.Cut(name, "/")
+		if b.given[skill] == sums[skill] {
+			continue
+		}
 		if err := w.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(all[name]))}); err != nil {
 			return err
 		}
@@ -436,21 +449,54 @@ func (b *Box) Give(ctx context.Context, all map[string]string) error {
 	if err := w.Close(); err != nil {
 		return err
 	}
-	sum := sha256.Sum256(t.Bytes())
-	b.giving.Lock()
-	defer b.giving.Unlock()
-	if b.given == sum || len(all) == 0 && b.given == [32]byte{} {
+	gone := []string{}
+	for skill := range b.given {
+		if _, stays := sums[skill]; !stays {
+			gone = append(gone, skill)
+		}
+	}
+	if len(gone) == 0 && maps.Equal(b.given, sums) {
 		return nil
 	}
-	c, err := b.engine.command(ctx, "exec", "--interactive", "--user", "0:0", b.name, "/opt/box/skills")
+	return b.skills(ctx, &t, gone, sums)
+}
+
+// Take takes the files of these skills away again, and leaves the others alone.
+func (b *Box) Take(ctx context.Context, skills []string) error {
+	b.giving.Lock()
+	defer b.giving.Unlock()
+	left := maps.Clone(b.given)
+	maps.DeleteFunc(left, func(skill string, _ [32]byte) bool { return slices.Contains(skills, skill) })
+	if len(left) == len(b.given) {
+		return nil
+	}
+	var none bytes.Buffer
+	if err := tar.NewWriter(&none).Close(); err != nil {
+		return err
+	}
+	return b.skills(ctx, &none, skills, left)
+}
+
+// skills changes those files, after which these are there. If that fails, nobody knows
+// what is there, and the next time all of it counts as changed.
+func (b *Box) skills(ctx context.Context, files io.Reader, gone []string, then map[string][32]byte) error {
+	c, err := b.engine.command(ctx, append([]string{"exec", "--interactive", "--user", "0:0", b.name, "/opt/box/skills"}, gone...)...)
 	if err != nil {
 		return err
 	}
-	c.Stdin = &t
+	c.Stdin = files
 	if _, err := run(c, nil); err != nil {
+		then = maps.Clone(then)
+		for skill := range b.given {
+			then[skill] = [32]byte{}
+		}
+		for skill := range then {
+			then[skill] = [32]byte{}
+		}
+		b.given = then
 		return err
 	}
-	b.given = sum
+	b.given = then
 	return nil
 }
 

@@ -175,22 +175,22 @@ type Job struct {
 	Folder       string
 	Linked       string // the folder that Folder is a copy of, if it is one
 	Account      Account
-	Model        string            // empty is the first choice of the account
-	Effort       string            // the same
-	Conversation string            // to go on with
-	History      string            // what was said before, for a new conversation
-	Notes        string            // what the user wants it to know
-	Latest       func() string     // if set, Notes as they are by now, for when a new agent gets them
-	Files        map[string]string // of its skills, by the name of the skill
-	Tools        []Tool            // of Workmate, on top of those that every session has
-	Boxed        bool              // it works in a sandbox, and never outside one
-	Box          Place             // that sandbox, if the agent has to start; Send takes it over
-	Room         wire.Room         // when to summarise
-	Local        bool              // the work stays on this computer: no push, no GitHub
-	Added        []File            // files that came with the message
-	Earlier      string            // the folder with those of earlier messages, if there are any
-	Hidden       []string          // files and folders that the agent may not read; a name in it can be a pattern
-	Since        time.Time         // when the message came in, to measure from
+	Model        string        // empty is the first choice of the account
+	Effort       string        // the same
+	Conversation string        // to go on with
+	History      string        // what was said before, for a new conversation
+	Notes        string        // what the user wants it to know
+	Latest       func() string // if set, Notes as they are by now, for when a new agent gets them
+	Files        func() error  // puts the files of its skills ready, for a sandbox that is new
+	Tools        []Tool        // of Workmate, on top of those that every session has
+	Boxed        bool          // it works in a sandbox, and never outside one
+	Box          Place         // that sandbox, if the agent has to start; Send takes it over
+	Room         wire.Room     // when to summarise
+	Local        bool          // the work stays on this computer: no push, no GitHub
+	Added        []File        // files that came with the message
+	Earlier      string        // the folder with those of earlier messages, if there are any
+	Hidden       []string      // files and folders that the agent may not read; a name in it can be a pattern
+	Since        time.Time     // when the message came in, to measure from
 }
 
 // ErrNoBox says that the agent has to start in a sandbox, but got none.

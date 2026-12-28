@@ -17,7 +17,7 @@ type held struct {
 	on  map[string]bool        // of those, the ones with which a turn goes on that was stopped
 
 	news  map[string]func(first *string) string // of those, what comes before the message when its turn begins; see App.news
-	still map[string]func(first *string) error  // of those, whether the skills in the message may still go to its model
+	still map[string]func(first *string) error  // of those, whether the skills in the message may still go to its model; then it puts the files of its skills ready
 }
 
 func (h *held) join(session, id string, on bool) {
@@ -108,7 +108,8 @@ func (a *App) confirm(session, id string, begins bool) error {
 //
 // From here on the session goes by the account and model of this message. The
 // rules can have changed while it waited, so they are looked at once more, and so is
-// whether its model may have the skills in it. What the conversation still has to hear of
+// whether its model may have the skills in it. The files of its skills take the place of
+// those of the turn before. What the conversation still has to hear of
 // its notes is worked out only now too: a message that waits can be taken back or lost.
 func (a *App) begins(session, id string, first *string) (before string, err error) {
 	turn := a.held.get(session, id)

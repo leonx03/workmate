@@ -63,6 +63,7 @@ func (a *App) notesFrom(ctx context.Context, folder string, apart bool) ([]wire.
 		return nil, nil, errOtherServer
 	}
 	from.hear(list)
+	a.works.pending.Go(a.closeFiles)
 	return list, from, nil
 }
 
@@ -145,23 +146,12 @@ func (a *App) withNotes(ctx context.Context, c wire.Command, job *agent.Job) (te
 	if err != nil {
 		return "", nil, errors.New(a.says("the server", "Workmate") + " did not give your instructions, so nothing started; send this again. " + err.Error())
 	}
-	// What a model may not have, it does not get as files either.
 	may := func(n wire.Note) bool { return notes.May(n, job.Account.Kind, c.Model) }
-	job.Files = map[string]string{}
-	for _, n := range all {
-		if len(n.Files) == 0 || !may(n) {
-			continue
-		}
-		job.Files[n.Name+"/"+notes.Main] = notes.Page(n)
-		for _, f := range n.Files {
-			job.Files[n.Name+"/"+f.Path] = f.Text
-		}
-	}
-	if c.Place == wire.Direct {
-		if err := a.giveFiles(c.Session, job.Files); err != nil {
-			return "", nil, err
-		}
-	}
+	// What a model may not have, it does not get as files either. An earlier turn can still
+	// use those that are there, so these only come when the turn of this message begins.
+	bring := slices.DeleteFunc(slices.Clone(all), func(n wire.Note) bool { return len(n.Files) == 0 || !may(n) })
+	kind := job.Account.Kind
+	job.Files = func() error { return a.layFiles(c.Session, c.Place, from, kind, c.Model, bring) }
 	all = a.withPlaces(all, c.Session, c.Place)
 	if text, err = notes.Expand(c.Text, all, job.Account.Kind, c.Model); err != nil {
 		return "", nil, err
@@ -195,7 +185,7 @@ func (a *App) withNotes(ctx context.Context, c wire.Command, job *agent.Job) (te
 		}
 	}
 	job.Latest = func() string { return brief(from.now(all)) }
-	kind := job.Account.Kind
+	lay := job.Files
 	still := func(began *string) error {
 		for _, x := range []string{skill, opens} {
 			if x == "" || x == opens && began == nil {
@@ -207,7 +197,7 @@ func (a *App) withNotes(ctx context.Context, c wire.Command, job *agent.Job) (te
 				return errors.New("the skill " + x[1:] + " was removed while this message waited; send it again")
 			}
 		}
-		return nil
+		return lay()
 	}
 	a.held.checks(c.Session, job.Message, still)
 	if c.Type == wire.Compact {
@@ -372,26 +362,6 @@ func (a *App) withPlaces(list []wire.Note, session, place string) []wire.Note {
 		}
 	}
 	return list
-}
-
-// giveFiles writes the files of the skills of a session that works directly on
-// the computer. It writes all of them each time: what was approved counts, and
-// not what is there.
-func (a *App) giveFiles(session string, all map[string]string) error {
-	dir := a.skillsAt(session, wire.Direct)
-	if err := os.RemoveAll(dir); err != nil || len(all) == 0 {
-		return err
-	}
-	for name, text := range all {
-		file := filepath.Join(dir, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
-			return err
-		}
-		if err := os.WriteFile(file, []byte(text), 0o700); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // kindOf returns the kind of an account.

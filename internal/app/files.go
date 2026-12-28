@@ -61,10 +61,12 @@ func sumOf(n wire.Note) string {
 }
 
 func (a *App) watchFiles(ctx context.Context) {
+	a.sweepFiles()
 	for ctx.Err() == nil {
 		if a.LinkState() == Linked {
 			a.Drafts(ctx)
 		}
+		a.closeFiles()
 		pause(ctx, filesEvery)
 	}
 }
@@ -140,6 +142,7 @@ func (a *App) fetchNotes(ctx context.Context) error {
 	if all.New {
 		f.n, f.list = fmt.Sprint(all.N), all.Notes
 		from.hearAll(all)
+		a.works.pending.Go(a.closeFiles)
 	}
 	return nil
 }

@@ -326,15 +326,15 @@ func (a *App) openBox(ctx context.Context, c wire.Command, job agent.Job) (*box.
 		}
 		a.works.change(c.Session, func(w *work) { w.Base = base })
 	}
-	if err := b.Give(ctx, job.Files); err != nil {
-		b.Close()
-		return nil, "", errors.New("the files of your skills could not be put in the sandbox. " + err.Error())
-	}
-	a.works.change(c.Session, func(w *work) { w.Box = dir })
-	a.onBranch(c.Session, branch, c.Branch, dir, c.Dir, from)
 	a.boxes.mu.Lock()
 	a.boxes.all[c.Session] = b
 	a.boxes.mu.Unlock()
+	if err := job.Files(); err != nil { // no turn runs in a new sandbox, and so the first one begins at once
+		b.Close()
+		return nil, "", err
+	}
+	a.works.change(c.Session, func(w *work) { w.Box = dir })
+	a.onBranch(c.Session, branch, c.Branch, dir, c.Dir, from)
 	return b, dir, nil
 }
 

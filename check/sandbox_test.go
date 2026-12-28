@@ -26,6 +26,7 @@ import (
 	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/github"
+	"github.com/leonx03/workmate/internal/notes"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/server"
 	"github.com/leonx03/workmate/internal/wire"
@@ -667,7 +668,34 @@ func TestSandbox(t *testing.T) {
 			s.say("hello") // it hears of the skill first
 			s.wait(wire.Done)
 			says("ls "+box.Skills+"; echo; [ -e "+box.Skills+"/"+note.Name+" ] || echo hidden", "hidden")
-			t.Log("✓ a skill brings its files, only for its models, and a command cannot change them")
+			// One that is closed goes during a turn too, and the other keeps its files.
+			note.Name, note.Models = "say-"+k.account, nil
+			closing := note
+			closing.Name = "closing-" + k.account
+			if code, text := r.phone("POST", "/api/notes", wire.NoteChange{Note: closing}, nil); code != 200 {
+				t.Fatal(code, text)
+			}
+			s.say("hello")
+			s.wait(wire.Done)
+			var all struct{ Notes []wire.Note }
+			if code, text := r.phone("GET", "/api/notes", nil, &all); code != 200 {
+				t.Fatal(code, text)
+			}
+			s.say("run: lost=0; for i in $(seq 40); do [ -x " + at + " ] || lost=1; [ -e " + box.Skills + "/" + closing.Name + " ] || break; sleep 0.5; done; echo lost $lost after $((i < 40))")
+			s.wait(wire.Tool)
+			closing.Models = []string{"another-model"}
+			if code, text := r.phone("POST", "/api/notes", wire.NoteChange{Note: closing, Was: notes.Find(all.Notes, closing).N}, nil); code != 200 {
+				t.Fatal(code, text)
+			}
+			if _, err := r.core.Drafts(t.Context()); err != nil { // so that the app hears of it now
+				t.Fatal(err)
+			}
+			if ev := s.wait(wire.Result); !strings.Contains(ev.Text, "lost 0 after 1") {
+				t.Errorf("a skill that is closed during a turn: %q", ev.Text)
+			}
+			s.wait(wire.Done)
+			says("ls "+box.Skills+"/"+note.Name+"/lib; stat -c %U "+box.Skills, "say.sh\nroot")
+			t.Log("✓ a skill brings its files, only for its models and as long as those may have it, and a command cannot change them")
 
 			// GitHub, with its own program and without the sign-in.
 			says("gh api repos/me/shop/issues/1 --jq .title; env | grep GH_; cat /opt/box/gh/config.yml", "A made-up issue")
