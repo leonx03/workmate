@@ -1,13 +1,29 @@
 #!/bin/bash -p
 # Puts the files of skills, a tar on standard input, where commands can read
-# and run them but not change them. Runs as root, without any rights beside.
+# and run them but not change them. A skill in there is there as a whole, and takes the
+# place of the one with that name. Those that are named go away, and others stay as
+# they are. Runs as root, without any rights beside.
 PATH=/usr/bin:/bin
 set -e
 umask 022
+shopt -s nullglob
 cd /tmp
-rm -rf .skills.new .skills.old
-mkdir .skills.new
-tar --extract --no-same-owner --directory .skills.new
-[ ! -e skills ] || mv -T skills .skills.old
-mv -T .skills.new skills
-rm -rf .skills.old
+new=$(mktemp -d .skills.XXXXXX)
+trap 'rm -rf "/tmp/$new"' EXIT
+tar --extract --no-same-owner --directory "$new"
+if [ -L skills ] || [ ! -O skills ]; then # a command can have made this one
+  [ ! -L skills ] || rm skills
+  [ ! -e skills ] || mv -T skills "$(mktemp -d .skills.XXXXXX)"
+  mkdir skills
+fi
+for name; do rm -rf "skills/${name:?}"; done
+cd "$new"
+for name in *; do
+  # What stays gets its new text at once, so it is never gone or half there.
+  if [ -d "../skills/$name" ]; then
+    (cd "../skills/$name" && find . -type f) | while read -r f; do [ -f "$name/$f" ] || rm "../skills/$name/$f"; done
+    find "../skills/$name" -mindepth 1 -type d -empty -delete
+  fi
+  find "$name" -type d | while read -r d; do mkdir -p "../skills/$d"; done
+  find "$name" -type f | while read -r f; do mv -f -T "$f" "../skills/$f"; done
+done
