@@ -12,6 +12,9 @@ env:
   # Some tests listen on all addresses. On Windows they skip themselves without
   # this, because there the firewall asks a person about it. Here all must run.
   WORKMATE_TEST_LISTEN: 1
+  # One test makes a user of its own and removes it, to see that it cannot reach the
+  # agents of another one. That may only happen on a computer that is thrown away.
+  WORKMATE_TEST_USER: 1
 jobs:
   linux-build:
     runs-on: ubuntu-24.04
@@ -164,6 +167,15 @@ jobs:
           CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/workmate-update.exe ./cmd/workmate-update
           ls -l bin
           test $(stat -c %s bin/workmate.exe) -lt 40000000
+      - name: The program that holds agents
+        # Not in bin: nobody uses it yet. TestCost runs in the parts above too, and here its
+        # numbers show.
+        shell: bash
+        run: |
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -H windowsgui" -o "$RUNNER_TEMP/workmate-holder.exe" ./cmd/workmate-holder
+          ls -l "$RUNNER_TEMP/workmate-holder.exe"
+          test $(stat -c %s "$RUNNER_TEMP/workmate-holder.exe") -lt 5000000
+          go test -count=1 -run '^TestCost$' -v ./internal/holder
       - name: The program file has its icon
         shell: pwsh
         run: |
