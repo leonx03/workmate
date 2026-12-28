@@ -116,6 +116,44 @@ const climbs = async (page, top, wide) => {
   for (let i = 0; await page.locator('#sub').isVisible(); i++) { if (i > 9) throw new Error('the arrow never comes at the list'); const from = await page.locator('#sub .up').getAttribute('aria-label') + await name(); await page.locator('#sub .up').click(); await page.waitForFunction(from => !document.getElementById('sub').checkVisibility() || document.querySelector('#sub .up').getAttribute('aria-label') + document.querySelector('#sub h2').textContent !== from, from) }
   if (!await page.locator('#side').isVisible()) throw new Error('the arrow at the top does not go to the list');
 };
+// answersBelow lets a person answer what a thread asks in the conversation of its coordinator: one
+// yes in the card, and one no in the list above the message box. The page stays with the coordinator:
+// the messages to the thread do not go through its message box.
+const answersBelow = async (page, must, shot, where) => {
+  const [boss, thread] = await page.evaluate(() => { const s = state.sessions.find(x => x.title === 'The hall'); return [s.parent, s.id] }), sent = [];
+  const asks = text => page.evaluate(([id, text]) => call('POST', `/api/sessions/${id}/messages`, {text}), [thread, text]);
+  // goesOn waits until the thread ended the turn of that message, with that in its answer.
+  const goesOn = (text, says) => page.waitForFunction(async ([id, text, says]) => {
+    const {events} = await call('GET', `/api/sessions/${id}/events`), rest = events.slice(events.findLastIndex(e => e.kind === 'user' && e.text === text) + 1);
+    return rest.length < events.length && rest.some(e => e.kind === 'text' && e.text.includes(says)) && rest.some(e => e.kind === 'done');
+  }, [thread, text, says], {polling: 500});
+  const listen = r => { if (r.method() === 'POST' && r.url().endsWith('/answer')) sent.push([r.url().includes(`/api/sessions/${thread}/`), r.postDataJSON()]) };
+  page.on('request', listen);
+  const yes = `run: echo ${where} > yes-${where}.txt && echo went-on-${where}`, no = `run: echo ${where} > no-${where}.txt`;
+  await asks(yes);
+  const card = page.locator('#log .askq:not(.over)'), tray = page.locator('#tray');
+  await card.getByText('May I use Bash?').waitFor();
+  must(await page.evaluate(() => ses.id) === boss && await card.getByText('The hall').isVisible() && await card.locator('.ops button').count() === 2, `a question of a thread shows with its coordinator, on the ${where}, with only two answers`);
+  await shot(page, `below-${where}`);
+  await page.waitForTimeout(600); // a press right after something moved does nothing
+  await card.getByRole('button', {name: 'Approve', exact: true}).click();
+  await page.locator('#log .askq.over', {hasText: 'You approved'}).last().waitFor();
+  await goesOn(yes, `The tool said: went-on-${where}`);
+  await asks(no);
+  await card.getByText('May I use Bash?').waitFor();
+  await page.locator('.now.below').click();
+  await tray.getByText('May I use Bash?').waitFor();
+  await shot(page, `below-${where}-list`);
+  await page.waitForTimeout(600);
+  await tray.getByRole('button', {name: 'Refuse', exact: true}).click();
+  await page.locator('#log .askq.over', {hasText: 'You refused'}).last().waitFor({state: 'attached'});
+  await goesOn(no, 'The tool did not run');
+  await page.getByRole('button', {name: /^Nothing waits any more/}).click();
+  await page.locator('.now.below').waitFor({state: 'hidden'});
+  page.off('request', listen);
+  must(true, `a yes and a no there count, on the ${where}, and the thread goes on`);
+  must(sent.length === 2 && sent.every(([its, body], i) => its && Object.keys(body).sort().join() === 'id,ok' && body.ok === !i), 'they go to the thread, and only for this one time');
+};
 const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' + what) };
 
 (async () => {
@@ -508,6 +546,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.locator('#log .th').waitFor();
   must(await p.locator('.ln', {hasText: 'Report'}).count() && !await p.locator('.ln', {hasText: 'Report'}).first().isVisible(), 'a coordinator does not show the reports that it gets');
   await shot(p, 'coordinator');
+  await answersBelow(p, must, shot, 'phone');
   await shelf();
   await client().click();
   await p.getByRole('button', {name: 'Coordinator of client'}).click();
@@ -577,6 +616,9 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   must(await w.locator('#side.thin').count() === 1 && !await w.locator('#sub.thin').count(), 'a folded sidebar still says that something waits, and stays folded');
   await shot(w, 'window-folded');
   await w.getByRole('button', {name: 'Unfold the folders'}).click();
+  await w.goto(windowURL + '/#s/' + await w.evaluate(() => state.sessions.find(x => x.title === 'The hall').parent));
+  await w.locator('#log .th', {hasText: 'The hall'}).waitFor();
+  await answersBelow(w, must, shot, 'window');
   await w.goto(windowURL + '/#s/' + id);
   await w.locator('#log .u').last().waitFor(); // the first messages are further back than one page
   w.on('dialog', d => d.accept()); // from an own model to an outside one
