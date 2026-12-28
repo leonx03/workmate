@@ -1286,6 +1286,7 @@ Until there are connectors, GitHub works through the sign-in that the computer h
   - The provider of the model sees the whole screen, not only the approved program. What stands on it can try to steer the model.
   - Another agent directly on that computer, with a command that you approved or with [all commands](#all-commands) switched on, can use the mouse without Workmate. A phone that is mirrored on that desktop by a program that Workmate does not know can be used to approve.
   - A container shares the kernel of the computer. A fault in that kernel or in Docker can be a way out; a virtual machine would be a stronger wall.
+  - Once agents are [held by a program of their own](#a-program-that-holds-agents) during an update: another program of the same user. The holder checks what Windows shows of a program that links, and that is no wall between programs of one user. The number of claims only shows that somebody claimed an agent.
   - An agent could be talked into using its own sign-in at its provider. It cannot show that sign-in to a command.
 
 ## Size
@@ -1297,6 +1298,8 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 | App on Windows | 33 MB | 40 MB |
 | App on Linux | 32 MB | 40 MB |
 | App memory on Linux | 400 MB with the window open, nearly all of it the browser engine of the system. Measured without a graphics card, which makes it higher | Set after measuring on a real computer |
+| Holder of agents, on Windows, not in the app yet | 3.2 MB, measured on 28 December 2026 | 5 MB |
+| Its memory | 13 MB, and 17 MB with 10 agents | 25 MB with 10 agents |
 | App memory on Windows | 82 MB with the window open, of which 16 MB for the app itself, shortly after starting on a real computer. 160 MB on a build machine without a graphics card | 150 MB, on a real computer |
 
 Agents come on top, see [Memory](#memory). The server gets at most 256 MB from Docker, whatever goes wrong in it. With 1,000 sessions of 1,000 steps it takes 60 MB, just after starting.
@@ -1320,7 +1323,7 @@ A long conversation takes more, and so does what an agent starts: a build or a t
 - **If work in the background ends with its agent**, because memory is short, the session needs a new agent, or the agent stops, the conversation says what ended and why. Not after a crash of the app or the computer.
 - **When it runs out anyway**, because a command grows while it runs: if less than half of what should stay free is left, all idle agents stop, and then one by one those that only have work in the background. If that does not help within a few seconds, the session that uses most stops, if that is more than 2 GB. It says why, and its files stay.
 - **Nothing stays behind.** When an agent stops, all that it started stops too, also a server or a watcher in the background. Claude Code by itself leaves those running. After a crash of the app, Windows does this at once, and on Linux the app does it at its next start.
-- **A session knows its agent only through one interface** (`internal/agent/process.go`): start, write, read, wait, end, which programs run in it and how much memory they use. No command, file or handle comes through, so that another program could hold the agent later. There is one kind now, also for a sandbox: the app starts the agent itself.
+- **A session knows its agent only through one interface** (`internal/agent/process.go`): start, write, read, wait, end, which programs run in it and how much memory they use. No command, file or handle comes through, so that another program could hold the agent later. There is one kind now, also for a sandbox: the app starts the agent itself. The second kind, [a program that holds agents](#a-program-that-holds-agents), is there and not used yet. What was written counts once it went into the input of the agent, and after an error that count is a lower bound. A read confirms nothing.
 - **What waits in a session is data, and not a piece of the program that runs**, so that it could be handed on later. A step that is held and a tool of Workmate that is under way are the line that the agent sent. That line is handled again from the start, so the rights are looked at again too. What is looked at after a yes is made from the action, with where its path led when the person saw it. A tool of Workmate whose question is open waits for that answer, under the same name, and does nothing before it. After a yes it is carried out from the start, by the rights of then, and the yes counts once, for [exactly what was shown](#with-sessions-at-work): if it asks anything else, that is a new question. The yes is of that tool alone, but a question does not say which tool asks it. So until that tool used the yes or ended, no other one of that name begins, and of two that both have a yes the second begins after the first ended. If another one of that name began before and is still under way, neither gets the yes when it asks: a person is asked, for that tool once more. An answer that comes, or is lost, before the next app carried anything out waits for the tool. After a no, or if nobody answered, it is not carried out at all, because a newer rule may not ask any more. The agent then gets the words that the tool would have given.
 - **The state of a session can be packed**, with Claude Code and with Codex, so that another app goes on with it while the agent runs on (`internal/agent/state.go`). Nothing in the app does that yet, and a session in a sandbox is refused.
   - **Only when it is quiet**: at the end of a line, while nothing of Workmate itself is under way for it. A command, a helper, work in the background and an open question do not matter, and neither does a tool of Workmate that waits for a person. A summary, a stop, the start of an agent and a tool of Workmate that runs do, also one that runs after a yes. Two questions of tools do too: that about a merge, because a no to it also ends what waits to merge, and one that is asked while a different tool of Workmate waits as well, because then it is not known which one asks.
@@ -1485,6 +1488,40 @@ The app from before this version cannot do this, so that one is replaced once wi
   - A terminal that a session opened counts as the session. Start the program from one of your own.
 - **An app that is its own server** is asked through a socket in its settings, `server/admin.sock`. It opens that once it holds the lock of its folder, and only for who has the rights of the person on that computer. It knows updates and nothing else: listing, letting in or removing a device is not there. App and server end and start together, so the socket goes and comes with them, and silence there is no failure for the first 5 minutes. If it cannot be opened, for example because the path is too long, `workmate.log` says so, and the app works on without updates of this kind.
 
+### A program that holds agents
+
+`workmate-holder` is a small program that keeps agents going while the app is replaced. **Nobody uses it yet, and it is not in the app**: that is the next step of #254. Only Windows has it. The code is in `internal/holder`, with the side of the app in `client_windows.go`.
+
+- **What it does:** it starts an agent when the app says so, keeps its input, its output, the end of its errors and its job object, counts bytes and messages, and tells memory, programs and exit code.
+- **What it never does:** answer a question, start something by itself, choose a program, a folder or a limit, or open data of Workmate, the network or a log. It has no code for any of that. Of what an agent says it only looks where a line ends. A test looks at what it takes in: `golang.org/x/sys` and the standard library, without `crypto`, which costs 32 MB of memory. Its own code uses no `net` and no log, and of `os` only a short list that opens no file to read or write.
+- **A start** goes on beside all else, because Windows can hold one up, for example while a virus scanner looks. One that is late or fails, fails alone. If the app ended it or left meanwhile, the agent never runs.
+- **Output** stays there until the app says up to which byte it handled it. With 8 MB of whole lines that are not handled, the agent waits. A longer line comes through whole; at 128 MB the agent is ended, with that as the reason. After an agent was ended, only what it wrote just before that is kept, and its output is closed after a second.
+- **A message** to an agent has a number, is at most 64 MB, and is taken whole or not at all.
+- **Letting go:** the app leaves a package of at most 16 MB with the agent, for one byte of the output and one number of the input. The holder takes it only if both fit with what it counted, and gives it back exactly as it was. The next app **claims** the agent and reads on from that byte. Claims are counted, and after one the package is gone. The count shows that somebody claimed, and not that somebody linked or read a package.
+- **Numbers:** the holder says first which number it speaks. An app reads its own and the one before. If it does not fit, nothing in the holder changes.
+
+| The end | What happens |
+| --- | --- |
+| The line to the app breaks without a word | All agents that this app had end at once, with all that they started. One that was let go, and that this app did not claim, goes on waiting. #254 said that all agents end then; this was changed, because else an app that does not work could not be replaced by the one before |
+| Nobody claims an agent that was let go | It ends after 30 minutes. Time that the computer sleeps does not count, and an app that only links gets no more time |
+| The holder itself ends | Windows ends all its agents, through their job objects |
+| No agents and no app | The holder ends by itself |
+
+**Who may link** is decided at the pipe, by Windows and then by the holder:
+
+| | |
+| --- | --- |
+| Another user, another computer, a program with fewer rights | Refused by Windows |
+| A program in the job object of the sessions, as an agent and what it starts are | Refused by the holder. That is a check on what Windows shows of a program, and no wall between programs of one user |
+| A program that does not run from the file of Workmate | Refused by the holder, by the same kind of check |
+| A second app, or a second pipe with that name | Not possible: Windows allows one |
+
+The holder makes the name of its pipe itself, from random numbers, so nobody can have it before. The app looks from which file the program at the other end runs, and does not let it act as the user.
+
+What this does not stop is under [Safety](#safety).
+
+The tests end the app hard at random moments, until 100 times another app went on: no line, message or question was lost or there twice, and where the agent had not been let go, nothing was left of it.
+
 ### The update button
 
 Under the list, with New session and Settings, there is a button **Update** as long as a version is ready. While an update goes on the same place says so, and leads to the line above everything. Without either there is nothing.
@@ -1573,6 +1610,7 @@ Not in 0.2: the server inside the app, taking over, automatic updates, signed in
 - The app on Ubuntu 24.04 and later as it comes. Ubuntu blocks the sandbox that WebKitGTK puts around the page, and the app then stops at once. The package for Ubuntu has to bring an AppArmor profile; switching the sandbox off is not an option.
 - Notifications on a phone. They need HTTPS.
 - The sound on a real Windows computer: with the window minimised, in the tray, with the screen locked, and after half an hour in the background.
+- The program that holds agents, with real agents, on a computer that sleeps, and with a virus scanner that looks at it. It was tried with a made-up agent.
 - The memory of agents with real, long conversations, and on a real Windows computer with Docker inside WSL.
 
 ## Open questions
