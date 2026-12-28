@@ -44,7 +44,10 @@ type pipe struct {
 
 // ends reads and writes one pipe, which can happen at the same time. Each has a handle of
 // its own, because a file of Go counts how far it is, and that is not made for both at once.
-type ends struct{ r, w *os.File }
+type ends struct {
+	r, w  *os.File
+	other windows.Handle // of an app: the program of the holder, to end that
+}
 
 // newEnds has the handle from then on, also if it fails.
 func newEnds(h windows.Handle, name string) (*ends, error) {
@@ -54,7 +57,7 @@ func newEnds(h windows.Handle, name string) (*ends, error) {
 		windows.CloseHandle(h)
 		return nil, err
 	}
-	return &ends{os.NewFile(uintptr(h), name), os.NewFile(uintptr(w), name)}, nil
+	return &ends{r: os.NewFile(uintptr(h), name), w: os.NewFile(uintptr(w), name)}, nil
 }
 
 func (e *ends) Read(b []byte) (int, error)  { return e.r.Read(b) }
@@ -232,33 +235,45 @@ func open(name, file, sessions string, wait time.Duration) (*ends, error) {
 			return nil, ErrTaken
 		}
 	}
-	if err := genuine(h, file, sessions); err != nil {
+	pid, err := genuine(h, file, sessions)
+	if err != nil {
 		windows.CloseHandle(h)
 		return nil, err
 	}
-	return newEnds(h, name)
+	// It has the pipe, so it is there, and nobody else has its number.
+	other, err := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, pid)
+	if err != nil {
+		windows.CloseHandle(h)
+		return nil, err
+	}
+	e, err := newEnds(h, name)
+	if err != nil {
+		windows.CloseHandle(other)
+		return nil, err
+	}
+	e.other = other
+	return e, nil
 }
 
-func genuine(h windows.Handle, file, sessions string) error {
+func genuine(h windows.Handle, file, sessions string) (pid uint32, err error) {
 	job, err := openJob(sessions)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if job != 0 {
 		defer windows.CloseHandle(job)
 	}
-	var pid uint32
 	if err := windows.GetNamedPipeServerProcessId(h, &pid); err != nil {
-		return err
+		return 0, err
 	}
 	is, inside, err := who(pid, job)
 	if err != nil {
-		return fmt.Errorf("nobody can see who has the pipe of the holder: %w", err)
+		return 0, fmt.Errorf("nobody can see who has the pipe of the holder: %w", err)
 	}
 	if inside || !same(is, file) {
-		return errors.New("another program has the pipe of the holder")
+		return 0, errors.New("another program has the pipe of the holder")
 	}
-	return nil
+	return pid, nil
 }
 
 // awake is how long this computer has been on, without the time that it slept.

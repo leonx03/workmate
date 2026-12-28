@@ -25,12 +25,16 @@ var (
 	ErrLetGo = errors.New("this agent was let go")
 	// ErrGone says that the holder is gone, and all its agents with it.
 	ErrGone = errors.New("the program that holds the agents is gone")
+	// ErrUnsure comes with one of the others, for a message that was on its way then: the
+	// agent can have it as a whole.
+	ErrUnsure = errors.New("nobody knows whether the agent got this message")
 )
 
 const (
 	startTime  = 30 * time.Second // for a holder to say its name
 	linkTime   = 10 * time.Second // for one that is busy with somebody else
 	answerTime = time.Minute      // for an answer, and for a start that a virus scanner holds up
+	endTime    = 2 * time.Second  // for a holder to end its agents, before Windows does that
 )
 
 // Start starts a holder from this file, and gives the name of its pipe. Only programs that
@@ -91,6 +95,7 @@ type Link struct {
 	answers chan error
 
 	mu     sync.Mutex
+	ending bool                    // the app said that all has to end
 	on     func(body []byte) error // what is done with the answer, before anything after it is read
 	agents map[uint32]*Agent
 }
@@ -207,14 +212,37 @@ func (k *Link) Close() {
 	<-k.gone
 }
 
-// End ends all agents, also those that no app claimed, and the holder.
+// Gone is closed when the line is broken, whoever did that.
+func (k *Link) Gone() <-chan struct{} { return k.gone }
+
+// End ends all agents, also those that no app claimed, and the holder. If the holder does
+// not do it soon, because something holds it up, Windows ends it, and with it its agents.
 func (k *Link) End() {
-	k.l.send(endAll)
+	k.mu.Lock()
+	k.ending = true
+	k.mu.Unlock()
+	go k.l.send(endAll) // it waits for ever if nobody reads there
 	select {
 	case <-k.gone:
-	case <-time.After(answerTime):
+	case <-time.After(endTime):
+		windows.TerminateProcess(k.f.other, 1)
 		k.Close()
 	}
+}
+
+// Finish is called once, after the end of the line. It returns when the holder is gone. One
+// that was not told to end, and is still there after a moment, hangs: Windows ends it, or
+// its agents would go on without anybody. So it is not for who let an agent go.
+func (k *Link) Finish() {
+	<-k.gone
+	k.mu.Lock()
+	told := k.ending
+	k.mu.Unlock()
+	if x, err := windows.WaitForSingleObject(k.f.other, uint32(endTime.Milliseconds())); (err != nil || x != windows.WAIT_OBJECT_0) && !told {
+		windows.TerminateProcess(k.f.other, 1)
+		windows.WaitForSingleObject(k.f.other, uint32(endTime.Milliseconds()))
+	}
+	windows.CloseHandle(k.f.other)
 }
 
 // ask asks one thing. What is done with the answer is done before anything else that comes.
@@ -249,7 +277,10 @@ func nothing([]byte) error { return nil }
 
 // Start starts an agent. This app has it then, without a claim. If that takes too long, only
 // this start fails: all else goes on meanwhile, and what still comes of it is ended.
-func (k *Link) Start(c Command) (*Agent, error) {
+func (k *Link) Start(c Command) (*Agent, error) { return k.StartIn(c, k.late) }
+
+// StartIn is Start with a time of its own for what is too long.
+func (k *Link) StartIn(c Command, most time.Duration) (*Agent, error) {
 	b, err := json.Marshal(c)
 	if err != nil {
 		return nil, err
@@ -258,7 +289,7 @@ func (k *Link) Start(c Command) (*Agent, error) {
 	if err := k.ask(start, func(b []byte) (err error) { a, err = k.hasLocked(b); return err }, b); err != nil {
 		return nil, err
 	}
-	late := time.AfterFunc(k.late, func() {
+	late := time.AfterFunc(most, func() {
 		a.Kill()
 		k.mu.Lock()
 		defer k.mu.Unlock()
@@ -428,7 +459,8 @@ func (a *Agent) Handled(upto int64) {
 func (a *Agent) at(n uint64) []byte { return place{a.id, a.claim, n}.bytes() }
 
 // Write gives the agent one message, and returns once that went into its input as a whole.
-// If it went wrong, the count is what surely went in: it can be more.
+// If it went wrong, the count is what surely went in: it can be more. With ErrUnsure it can
+// be all of it.
 func (a *Agent) Write(b []byte) (int, error) {
 	if len(b) == 0 {
 		return 0, nil
@@ -454,7 +486,7 @@ func (a *Agent) Write(b []byte) (int, error) {
 	defer k.mu.Unlock()
 	for a.took == nil {
 		if err := a.closedLocked(); err != nil {
-			return 0, err
+			return 0, fmt.Errorf("%w: %w", err, ErrUnsure)
 		}
 		a.on.Wait()
 	}
