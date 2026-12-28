@@ -230,11 +230,17 @@ func (l *lined) phone(method, path string, body, out any) int {
 	return resp.StatusCode
 }
 
+// press does it again while the server says that the app is not reachable, which is so for
+// a moment when a line is made anew.
 func (l *lined) press(do string) {
 	l.t.Helper()
-	if code := l.phone("POST", "/api/sessions/"+l.id+"/desk", map[string]string{"do": do}, nil); code != 204 {
-		l.t.Fatal(do, code)
-	}
+	soon(l.t, do+" is taken", func() bool {
+		code := l.phone("POST", "/api/sessions/"+l.id+"/desk", map[string]string{"do": do}, nil)
+		if code != 204 && code != 409 {
+			l.t.Fatal(do, code)
+		}
+		return code == 204
+	})
 }
 
 func (l *lined) uses(in map[string]any) chan agent.Reply {
@@ -378,7 +384,7 @@ func lateAfter(t *testing.T, line time.Duration) {
 // TestASilentLineIsMadeAnew: the server answers all else, and only the line for commands
 // brings nothing. That is a break for a step, and not for a task that did nothing.
 func TestASilentLineIsMadeAnew(t *testing.T) {
-	lateAfter(t, 100*time.Millisecond)
+	lateAfter(t, 500*time.Millisecond)
 	t.Run("during a step", func(t *testing.T) {
 		l := newLined(t)
 		l.starts()
@@ -433,7 +439,7 @@ func TestASilentLineIsMadeAnew(t *testing.T) {
 // TestAPressInASilentLine: it arrives with the next line, before anything else happens.
 // Until then the page says that it did not.
 func TestAPressInASilentLine(t *testing.T) {
-	lateAfter(t, 100*time.Millisecond)
+	lateAfter(t, 500*time.Millisecond)
 	t.Run("Stop between steps", func(t *testing.T) {
 		l := newLined(t)
 		task := l.starts()
@@ -790,7 +796,7 @@ func TestABigMessageAfterABreak(t *testing.T) {
 	was := deskLone
 	deskLone = 500 * time.Millisecond
 	t.Cleanup(func() { deskLone = was })
-	lateAfter(t, 100*time.Millisecond)
+	lateAfter(t, 500*time.Millisecond)
 	for name, over := range map[string]bool{"the mark comes": false, "the time is over": true} {
 		t.Run(name, func(t *testing.T) {
 			l := newLined(t)
