@@ -1231,6 +1231,35 @@ func TestThePageShowsThePauseAgain(t *testing.T) {
 	}
 }
 
+// TestATextWaitsForGoOnAfterABreak goes the whole way through the server.
+func TestATextWaitsForGoOnAfterABreak(t *testing.T) {
+	for name, cut := range map[string]bool{"the connection broke": true, "the server is silent": false} {
+		t.Run(name, func(t *testing.T) {
+			c := newDesk(t)
+			c.begin(1, 10)
+			task := c.a.desks.of(c.id)
+			c.m.set(func() { c.m.slow = true })
+			out := c.use(c.id, map[string]any{"do": "act", "steps": []any{map[string]any{"do": "type", "text": "a long text"}, click(5, 5)}})
+			eventually(t, "it types", func() bool { return len(c.m.done()) == 1 })
+			back := c.silent(cut)
+			eventually(t, "DeskDive is gone", func() bool { return c.m.running() == 0 })
+			back()
+			eventually(t, "the page shows the pause", func() bool {
+				now := c.state(c.id)
+				return now.State == wire.DeskPaused && now.Now == serverBroke
+			})
+			if len(out) != 0 || c.m.running() != 0 || c.a.desks.of(c.id) != task {
+				t.Errorf("before Go on: %d replies, %d drivers", len(out), c.m.running())
+			}
+			eventually(t, "the connection is back", func() bool { return !c.a.alone(task) })
+			c.press(c.id, wire.DeskResume)
+			if got := get(t, out); !got.ok || !strings.Contains(got.text, "Step 1 was done in part") || len(c.m.done()) != 1 {
+				t.Errorf("after Go on: %+v, %d steps", got, len(c.m.done()))
+			}
+		})
+	}
+}
+
 func TestATaskEndsWhenNobodyCanWatch(t *testing.T) {
 	was := deskLone
 	deskLone = time.Second
