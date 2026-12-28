@@ -39,8 +39,9 @@ type madeUp struct {
 	slow   bool   // a step takes until the driver closes
 	shield bool
 	shots  int
-	fixed  bool     // no program comes to the front
-	class  []string // of all windows
+	fixed  bool                   // no program comes to the front
+	class  []string               // of all windows
+	screen func(m *madeUp) []byte // what a picture shows, if it can be looked at
 }
 
 const screenText = "\xff\xd8\xff what was on the screen"
@@ -116,7 +117,19 @@ func (d *madeUpDriver) Look(context.Context, desk.Rect) (desk.Picture, error) {
 	d.m.mu.Lock()
 	defer d.m.mu.Unlock()
 	d.m.shots++
-	return desk.Picture{JPEG: fmt.Append([]byte(screenText), d.m.shots), Width: 300, Height: 100, Bounds: desk.Rect{Width: 300, Height: 100}}, nil
+	p := desk.Picture{JPEG: fmt.Append([]byte(screenText), d.m.shots), Width: 300, Height: 100, Bounds: desk.Rect{Width: 300, Height: 100}}
+	if d.m.screen != nil {
+		p.JPEG = d.m.screen(d.m)
+	}
+	return p, nil
+}
+
+// Closer gives the part of 40 x 20 around a place, twice as large.
+func (d *madeUpDriver) Closer(_ context.Context, x, y int) (desk.Picture, error) {
+	if err := d.halt(); err != nil {
+		return desk.Picture{}, err
+	}
+	return desk.Picture{JPEG: []byte("closer"), Width: 80, Height: 40, Bounds: desk.Rect{X: max(x-20, 0), Y: max(y-10, 0), Width: 40, Height: 20}}, nil
 }
 func (d *madeUpDriver) Do(ctx context.Context, s desk.Step) error {
 	if err := d.halt(); err != nil {
@@ -146,6 +159,7 @@ func (d *madeUpDriver) Close() {
 
 func init() {
 	deskPace, deskBeat, deskEye = 40*time.Millisecond, 40*time.Millisecond, 5*time.Millisecond
+	deskWait, deskPeek = 300*time.Millisecond, 20*time.Millisecond
 }
 
 type deskCase struct {
