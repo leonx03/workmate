@@ -1166,6 +1166,10 @@ type Folder struct {
 	NoVPN   bool            `json:"noVpn,omitempty"` // its sandboxes go around the VPN of this computer, if it has one
 	Who     map[string]Rule `json:"who"`             // by account; about who is not in it, a person is asked
 
+	// Without Local, the one repository on GitHub that work from here can go to, as
+	// owner/name; empty is any. With Local it is the one that this folder was open for.
+	OnlyFor string `json:"onlyFor,omitempty"`
+
 	// Per account, by the full name of a model: where one differs from its
 	// account, and which ones there were when the account got its yes.
 	Models map[string]map[string]string `json:"models,omitempty"`

@@ -26,7 +26,10 @@ type Request struct {
 	// Speaks says that this tells others something as if you said it, or cannot
 	// be undone. A person decides that, whatever the right to push.
 	Speaks bool
-	Does   string // in words
+	// Vague says that it also names something by a number of all of GitHub, which does
+	// not tell in which repository that is.
+	Vague bool
+	Does  string // in words
 	// Kinds are what a person could approve at once for a next time. If it is
 	// empty, this is asked each time.
 	Kinds []string
@@ -108,7 +111,7 @@ func Read(r *http.Request) (Request, error) {
 				return Request{}, fmt.Errorf("the body has to be a JSON object")
 			}
 		}
-		q.Does, q.Speaks = w.does, w.speaks
+		q.Does, q.Speaks, q.Vague = w.does, w.speaks, strings.HasSuffix(m[2], "/sub_issues")
 		_, labels := q.body["labels"]
 		if labels { // some start work elsewhere
 			q.Speaks = true

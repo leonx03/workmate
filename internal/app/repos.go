@@ -100,6 +100,9 @@ func (a *App) linkableRepo(f *wire.Folder, repo string, shut bool) error {
 	if f.Local {
 		return errors.New("this folder is unlinked from GitHub; link it again first")
 	}
+	if f.OnlyFor != "" {
+		return errors.New("this folder is only linked to " + f.OnlyFor + ", because the one around it is unlinked from GitHub")
+	}
 	if err := goodRepoName(repo); err != nil {
 		return err
 	}
@@ -210,6 +213,9 @@ func (a *App) cloneRepo(ctx context.Context, folder, repo, dir string) error {
 		return taken(dir)
 	} else if err != nil {
 		return wrong(err)
+	}
+	if err := a.settleOpened(ctx, dir); err != nil { // it can have the place of one that is gone
+		return err
 	}
 	return a.linkedStill(folder, repo)
 }
@@ -600,7 +606,7 @@ func (a *App) ownerLevel(x repoCopy, w work) wire.Rule {
 
 // mayPushCopy is mayPush for one of the linked repositories.
 func (a *App) mayPushCopy(w work, x repoCopy) string {
-	if localCopy(a.Config().Folders, x) {
+	if list := a.Config().Folders; localCopy(list, x) || !reaches(list, w, x.Repo, x) {
 		return wire.No
 	}
 	r := a.ownerLevel(x, w)
@@ -627,12 +633,21 @@ func (a *App) atGitHub(ctx context.Context, w work, repo string) (level func() s
 		list, _ := git.GitHub(ctx, folder)
 		return slices.ContainsFunc(list, func(r string) bool { return strings.EqualFold(r, repo) })
 	}
-	for _, x := range w.Copies {
-		if in(x.Clone) {
-			return func() string { return a.mayPushCopy(w, x) }, true
+	// A folder that is open for one repository has no other one, whatever else it leads to.
+	only := func(level func() string, copies ...repoCopy) func() string {
+		return func() string {
+			if !reaches(a.rules(w), w, repo, copies...) {
+				return wire.No
+			}
+			return level()
 		}
 	}
-	return func() string { return a.mayPush(w) }, len(w.Copies) == 0 && in(w.Folder)
+	for _, x := range w.Copies {
+		if in(x.Clone) {
+			return only(func() string { return a.mayPushCopy(w, x) }, x), true
+		}
+	}
+	return only(func() string { return a.mayPush(w) }), len(w.Copies) == 0 && in(w.Folder)
 }
 
 // bringRepos takes the new commits out of the sandbox, to the branch of the

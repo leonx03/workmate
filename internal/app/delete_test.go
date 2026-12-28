@@ -224,6 +224,35 @@ func TestOnlyOnThisComputer(t *testing.T) {
 	}
 }
 
+// One that was open for a repository in an unlinked folder comes back closed. That is
+// so too if it was deleted by a version that kept it open.
+func TestAnOpenFolderComesBackClosed(t *testing.T) {
+	for _, off := range []bool{false, true} {
+		x := newLone(t)
+		if err := x.a.DeleteFolder(t.Context(), x.shop, nil); err != nil {
+			t.Fatal(err)
+		}
+		if x.rules() != nil || there(x.shop) {
+			t.Fatalf("%+v", x.rules())
+		}
+		x.refuses("deleted", false)
+		if f := x.a.Config().Deleted[0].Rules[0]; !f.Local || f.OnlyFor != "me/shop" {
+			t.Errorf("what is kept of it is open: %+v", f)
+		}
+		if off {
+			x.a.keep(func(c *Config) { c.Deleted[0].Rules[0].Local = false })
+			x.restart(func() {})
+		}
+		if _, err := x.a.PutBack(x.a.DeletedFolders()[0].ID); err != nil {
+			t.Fatal(err)
+		}
+		if f := x.rules(); f == nil || !f.Local || f.OnlyFor != "me/shop" {
+			t.Errorf("%+v", f)
+		}
+		x.refuses("put back", false)
+	}
+}
+
 func TestOneRepositoryStaysHere(t *testing.T) {
 	a, home := newApp(t)
 	root := folder(t, home, "work")
