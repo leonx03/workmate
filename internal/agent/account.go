@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -152,8 +153,11 @@ func readClaude(line []byte, out *wire.Account) bool {
 	r := m.Response.Response
 	if m.Response.ID == "initialize" {
 		var real []string
+		usual := ""
 		for _, x := range r.Models {
-			if x.ID != "default" { // which model that is may change
+			if x.ID == "default" { // which model that is may change
+				usual = x.Real
+			} else {
 				out.Models = append(out.Models, wire.Model{ID: x.ID, Name: modelName(x.Name, x.Real), Real: x.Real, Efforts: x.Efforts})
 				if x.Real == "" {
 					x.Real = x.ID
@@ -162,6 +166,9 @@ func readClaude(line []byte, out *wire.Account) bool {
 			}
 		}
 		out.Models = withOlder(out.Models, real)
+		if slices.ContainsFunc(out.Models, func(m wire.Model) bool { return usual != "" && cmp.Or(m.Real, m.ID) == usual }) {
+			out.Usual = usual // the rights know it by that name
+		}
 		return true
 	}
 	// This part of Claude Code may change, so take what looks like a limit and
@@ -220,6 +227,7 @@ func readCodex(line []byte, out *wire.Account) bool {
 				ID      string `json:"model"`
 				Name    string `json:"displayName"`
 				Hidden  bool   `json:"hidden"`
+				Usual   bool   `json:"isDefault"`
 				Next    string `json:"upgrade"` // the model that replaces it
 				Efforts []struct {
 					ID string `json:"reasoningEffort"`
@@ -253,6 +261,9 @@ func readCodex(line []byte, out *wire.Account) bool {
 				m.Efforts = append(m.Efforts, e.ID)
 			}
 			out.Models, real = append(out.Models, m), append(real, x.ID)
+			if x.Usual {
+				out.Usual = x.ID
+			}
 		}
 		markOlder(out.Models, real)
 	case "limits":

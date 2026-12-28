@@ -380,6 +380,11 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 			}
 		}
 		real := a.realModel(ctx, job.Account, c.Model)
+		if f := rights.Around(a.rules(work{Folder: c.Folder, Account: c.Account, Apart: c.Apart}), c.Folder); c.Model == "" && f != nil && rights.PerModel(f, c.Account) {
+			// The rule of the model that the agent would take counts, so it gets that name.
+			real = a.usualModel(ctx, job.Account)
+			job.Model = real
+		}
 		first := woke == nil && c.Type == wire.User && c.Agent == "" && c.History == "" // nothing was said before
 		turn := func(w *work) {
 			w.Outside = job.Account.Kind != wire.Own && (w.Outside || first && w.Account == "")
