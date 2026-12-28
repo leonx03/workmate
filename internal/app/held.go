@@ -117,8 +117,11 @@ func (a *App) begins(session, id string, first *string) (before string, err erro
 	if turn != nil {
 		w := a.works.get(session)
 		turn(&w)
-		if err := may(a.rules(w), w); err != nil {
+		list := a.rules(w)
+		if err := may(list, w); err != nil {
 			return "", err
+		} else if strict(list, w) && !w.only {
+			return "", errAnew
 		}
 	}
 	if still != nil {
