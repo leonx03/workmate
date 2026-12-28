@@ -476,6 +476,75 @@ func TestRemoveLosesNoWork(t *testing.T) {
 	}
 }
 
+// The look of Workmate is the only one before a copy goes, so what git itself kept
+// back stays too, and nothing that the folder names is started.
+func TestRemoveGoesByTheLookAlone(t *testing.T) {
+	const branch = "workmate/x"
+	own(t, "")
+	leavesNothing(t)
+	shop := func(t *testing.T, command string) string {
+		return filtered(t, "shop", "mine", func(dir string) { in(t, dir, "config", "filter.mine.clean", command+"; tr a-z A-Z") })
+	}
+	first := nested(t)
+	withSub := func(t *testing.T, _ string) string {
+		dir := filepath.Join(t.TempDir(), "shop")
+		if err := os.CopyFS(dir, os.DirFS(first)); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	for name, x := range map[string]struct {
+		folder func(t *testing.T, command string) string
+		do     func(t *testing.T, r, dir string)
+		goes   bool
+		work   bool // it says that there is work
+	}{
+		"nothing done":                {shop, func(t *testing.T, r, dir string) {}, true, false},
+		"a file that git cannot read": {shop, func(t *testing.T, r, dir string) { put(t, dir, map[string]string{"one.bin": "the first file"}) }, false, true},
+		"locked":                      {shop, func(t *testing.T, r, dir string) { in(t, r, "worktree", "lock", dir) }, false, false},
+		"a submodule": {withSub, func(t *testing.T, r, dir string) {
+			in(t, dir, "submodule", "update", "-q", "--init", "--recursive")
+		}, false, false},
+		"work in an ignored one": {withSub, func(t *testing.T, r, dir string) {
+			in(t, dir, "submodule", "update", "-q", "--init", "--recursive")
+			in(t, r, "config", "submodule.lib/sub.ignore", "all")
+			in(t, r, "config", "diff.ignoreSubmodules", "all")
+			put(t, dir, map[string]string{"lib/sub/deep/new": "n"})
+		}, false, true},
+		"one that was emptied": {withSub, func(t *testing.T, r, dir string) {
+			in(t, dir, "submodule", "update", "-q", "--init")
+			in(t, dir, "submodule", "deinit", "-q", "-f", "--all")
+		}, false, false},
+		"one never filled": {withSub, func(t *testing.T, r, dir string) {}, true, false},
+		"no index": {shop, func(t *testing.T, r, dir string) {
+			write(t, in(t, dir, "rev-parse", "--path-format=absolute", "--git-path", "index"), "broken")
+		}, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			command, ran := leaves(t)
+			ctx, r := t.Context(), x.folder(t, command)
+			dir := filepath.Join(r, Dir, "x")
+			if _, err := Worktree(ctx, r, dir, branch); err != nil {
+				t.Fatal(err)
+			}
+			x.do(t, r, dir)
+			ran()
+			err := Remove(ctx, r, dir, branch)
+			if x.goes != (err == nil) || x.work != (err == ErrWork) {
+				t.Error(err)
+			}
+			_, gone := os.Stat(filepath.Join(dir, ".git"))
+			if known, _ := has(ctx, r, "refs/heads/"+branch); x.goes == (gone == nil) || known == x.goes {
+				t.Errorf("copy: %v, branch there: %v", gone, known)
+			}
+			if ran() {
+				t.Error("it started a program that the folder names")
+			}
+		})
+	}
+}
+
 // Sessions that begin at the same moment each get their copy.
 func TestCopiesAtOnce(t *testing.T) {
 	for range 8 {

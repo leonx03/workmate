@@ -250,14 +250,6 @@ func Remove(ctx context.Context, folder, path, branch string) error {
 		return err
 	}
 	if _, err := os.Lstat(filepath.Join(path, ".git")); err == nil {
-		// Asked for in full, whatever the settings of the repository say.
-		changes, err := run(ctx, path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
-		if err != nil {
-			return err
-		}
-		if changes != "" {
-			return ErrWork
-		}
 		head, err := run(ctx, path, "rev-parse", "--verify", "HEAD^{commit}")
 		if err != nil {
 			return err
@@ -265,7 +257,26 @@ func Remove(ctx context.Context, folder, path, branch string) error {
 		if err := elsewhere(head); err != nil {
 			return err
 		}
-		if _, err := run(ctx, folder, "worktree", "remove", path); err != nil {
+		// In full, whatever the settings of the repository say, and as the last thing
+		// before the copy goes.
+		seen, err := lookIn(ctx, path, true, true)
+		if err != nil {
+			return err
+		}
+		if len(seen.changes) > 0 {
+			return ErrWork
+		}
+		// The commits of a submodule can be nowhere else, and they go with the copy.
+		modules, err := run(ctx, path, "rev-parse", "--path-format=absolute", "--git-path", "modules")
+		if err != nil {
+			return err
+		}
+		if _, err := os.Lstat(modules); seen.filled || !errors.Is(err, os.ErrNotExist) {
+			return errors.New("this copy has submodules, so Workmate does not remove it")
+		}
+		// Without force git looks once more, by the settings of the folder. Force given
+		// once still leaves a copy that is locked.
+		if _, err := run(ctx, folder, "worktree", "remove", "--force", path); err != nil {
 			return err
 		}
 	} else if _, err := run(ctx, folder, "worktree", "prune"); err != nil {

@@ -98,12 +98,15 @@ func lookIn(ctx context.Context, folder string, full, sub bool) (out found, err 
 		}
 	}
 	// The index can go on from another file beside it, and git marks that one as used.
-	beside, err := filepath.Glob(filepath.Join(globbed(filepath.Dir(index)), "sharedindex.*"))
+	beside, err := os.ReadDir(filepath.Dir(index))
 	if err != nil {
 		return out, err
 	}
-	for _, p := range beside {
-		if err := copied(p, filepath.Join(dir, filepath.Base(p))); err != nil {
+	for _, f := range beside {
+		if !strings.HasPrefix(f.Name(), "sharedindex.") {
+			continue
+		}
+		if err := copied(filepath.Join(filepath.Dir(index), f.Name()), filepath.Join(dir, f.Name())); err != nil {
 			return out, err
 		}
 	}
@@ -382,14 +385,6 @@ func copied(from, to string) error {
 		return err
 	}
 	return os.WriteFile(to, b, 0o600)
-}
-
-// globbed is a path in which no sign stands for others.
-func globbed(p string) string {
-	if filepath.Separator == '\\' {
-		return strings.ReplaceAll(p, "[", "[[]")
-	}
-	return strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`).Replace(p)
 }
 
 // gone takes a folder away. What git started can still be busy in it for a moment.
