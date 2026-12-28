@@ -198,7 +198,7 @@ func TestEachRepositoryByItsOwn(t *testing.T) {
 		"cd ../site; git switch -c x; cd ../shop; git push": "push HEAD", "cd ../site; git switch -c x; git push; cd ../shop; git push": "push in ../site on x true HEAD; push HEAD",
 		// A chain that comes back.
 		"git switch main; cd ../site; git push; cd ../shop; git push": "push in ../site HEAD; push on main true HEAD", "git switch main; cd ../site; git switch -c y; git push; cd ../shop; git push": "push in ../site on y true HEAD; push on main true HEAD",
-		"pushd ../site; git switch -c x; popd; git push": "push HEAD", "git switch main; pushd ../site; popd; git push": "push on main true HEAD", "popd; git push": "push HEAD; push somewhere HEAD",
+		"pushd ../site; git switch -c x; popd; git push": "push in ../site on x true HEAD; push somewhere HEAD vague", "git switch main; pushd ../site; popd; git push": "push in ../site HEAD; push somewhere HEAD vague", "popd; git push": "push HEAD; push somewhere HEAD",
 		// The same repository in another folder.
 		"git switch main; cd web; git push": "push in web on main true HEAD", "cd web; git switch main; cd ..; git push": "push on main true HEAD", "git switch main; cd empty; git push": "push in empty HEAD vague", "git switch main; git -C web push": "push in web on main true HEAD",
 		"git switch -c x; cd ../copy; git push": "push in ../copy HEAD",
@@ -217,20 +217,20 @@ func TestEachRepositoryByItsOwn(t *testing.T) {
 		"if ls x; then cd ../site; fi; git push": "push in ../site HEAD; push HEAD", "if ls x; then cd ../site; else cd web; fi; git push": "push in ../site HEAD; push in web HEAD", "case $x in a) cd ../site;; esac; git push": "push HEAD; push in ../site HEAD", "ls x && cd ../site; git switch -c x; cd ../shop; git push": "push HEAD vague",
 		"ls x && cd ../site; git switch -c x; git push": "push on x true HEAD; push in ../site on x true HEAD",
 		// More of them in a loop.
-		"for r in ../shop ../site; do git -C $r push; done": "push HEAD; push in ../site HEAD", `for r in shop site; do git -C "../$r" push origin HEAD; done`: "push origin HEAD; push in ../site origin HEAD", "for r in ../shop ../site; do cd $r; git push; done": "push HEAD; push in ../site HEAD", "for r in ../shop ../site; do (cd $r && git switch -c x && git push); done": "push on x true HEAD; push in ../site on x true HEAD",
-		"for i in 1 2; do git push; cd ../site; done": "push HEAD; push in ../site HEAD",
-		// A function runs where it is called.
-		"p() { git push; }; cd ../site; p":               "push HEAD; push in ../site HEAD",
-		"p() { git push; }; git switch main; p":          "push HEAD; push on main true HEAD",
+		"for r in ../shop ../site; do git -C $r push; done": "push HEAD; push in ../site HEAD", `for r in shop site; do git -C "../$r" push origin HEAD; done`: "push origin HEAD; push in ../site origin HEAD", "for r in ../shop ../site; do cd $r; git push; done": "push $ HEAD vague; push in ../site $ HEAD vague", "for r in ../shop ../site; do (cd $r && git switch -c x && git push); done": "push on x true HEAD; push in ../site on x true HEAD",
+		"for i in 1 2; do git push; cd ../site; done": "push $ HEAD vague",
+		// Where a function runs is not known.
+		"p() { git push; }; cd ../site; p":               "push $ HEAD vague",
+		"p() { git push; }; git switch main; p":          "push $ HEAD vague",
 		"git switch -c x; GIT_DIR=../site/.git git push": "push $ HEAD vague", "env -C ../site git push": "push $ HEAD vague", "cat x | xargs git push origin": "push $ HEAD vague",
 		// Tags.
 		"git tag autumn; git push origin autumn": "push origin", "git tag autumn; cd ../site; git push origin autumn": "push in ../site origin autumn", "git tag autumn; cd ../copy; git push origin autumn": "push in ../copy origin", "git tag autumn; cd ../loose; git push origin autumn": "push in ../loose origin", "git tag autumn; cd ../site; cd ../shop/web; git push origin autumn": "push in web origin",
 		"alias n=; n; git push": "push HEAD",
 	}
 	power := map[string]string{
-		"if (Test-Path x) { Set-Location ../site }; git push": "push HEAD; push in ../site HEAD", "Set-Location -Path ../site -ErrorAction Stop; git push": "push in ../site HEAD", "Push-Location ../site; git switch -c x; Pop-Location; git push": "push HEAD", "cd ../site && git status; git push": "push in ../site HEAD", "ls x && cd ../site; git push": "push HEAD; push in ../site HEAD",
+		"if (Test-Path x) { Set-Location ../site }; git push": "push HEAD; push in ../site HEAD", "Set-Location -Path ../site -ErrorAction Stop; git push": "push in ../site HEAD", "Push-Location ../site; git switch -c x; Pop-Location; git push": "push in ../site on x true HEAD; push somewhere HEAD vague", "cd ../site && git status; git push": "push in ../site HEAD", "ls x && cd ../site; git push": "push HEAD; push in ../site HEAD",
 		"cd ../site || exit 1; git push": "push in ../site HEAD", "cmd /c 'cd /d ../site & git push'; git push": "push in ../site HEAD; push HEAD", "powershell -Command 'cd ../site'; git push": "push HEAD", "git push origin (Get-Content x)": "push $ HEAD vague", "Set-Location (Get-Content x); git push": "push HEAD; push somewhere HEAD",
-		"git switch -c x; $env:GIT_DIR = '../site/.git'; git push": "push $ HEAD vague", "foreach ($i in 1, 2) { git push; cd ../site }": "push HEAD; push in ../site HEAD; push somewhere HEAD",
+		"git switch -c x; $env:GIT_DIR = '../site/.git'; git push": "push $ HEAD vague", "foreach ($i in 1, 2) { git push; cd ../site }": "push $ HEAD vague",
 	}
 	for _, x := range []struct {
 		power bool
@@ -243,7 +243,7 @@ func TestEachRepositoryByItsOwn(t *testing.T) {
 			}
 		}
 	}
-	for c, want := range map[string]bool{"git tag autumn; git push origin autumn": true, "git tag autumn; cd ../site; git push origin autumn": false, "git tag autumn; cd ../copy; git push origin autumn": true, "git tag autumn; cd ../loose; git push origin autumn": true} {
+	for c, want := range map[string]bool{"f() { cd ../site; }; git tag autumn; f; git push origin autumn": true, "git tag autumn; git push origin autumn": true, "git tag autumn; cd ../site; git push origin autumn": false, "git tag autumn; cd ../copy; git push origin autumn": true, "git tag autumn; cd ../loose; git push origin autumn": true} {
 		if got := Release(c, Where{Dir: shop, Look: func(string) bool { return true }}); (got != "") != want {
 			t.Errorf("%q is a release: %q", c, got)
 		}
@@ -258,6 +258,102 @@ func TestEachRepositoryByItsOwn(t *testing.T) {
 	}
 	if !looked {
 		t.Error("it did not ask whether it may look")
+	}
+}
+
+// What may not have run, or ran in a folder that depends on that, counts as not
+// known: then a person is asked. The first of each list is how it was found.
+func TestWhatMayNotHaveRunIsNotKnown(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"shop/web", "site/web"} {
+		if err := os.MkdirAll(filepath.Join(home, filepath.FromSlash(name)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"shop", "site"} {
+		for _, in := range []string{"objects", "refs", "HEAD"} {
+			if err := os.MkdirAll(filepath.Join(home, name, ".git", in), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	const both, unix, power = "both", "unix", "power"
+	for _, x := range []struct {
+		what, shell string
+		list        []string
+	}{
+		{"popd", unix, []string{
+			"f() { pushd ../site; git pull || return 1; popd; }; f; git push", "for i in 1 2; do pushd ../site; git pull || continue; popd; done; git push", "for i in 1 2; do pushd ../site; git pull || break; popd; done; git push", "bash -c 'pushd ../site; ls x && popd; git push'", "pushd ../site; ls x && popd; git push", "pushd ../site; popd || true; git push",
+			"f() { cd ../site; git pull || return 1; cd ../shop; }; f; git push", "for i in 1 2; do cd ../site; git pull || continue; cd ../shop; done; git push", "while ls x; do cd ../site; git pull || break; cd ../shop; done; git push",
+		}},
+		{"popd", both, []string{"pushd ../site; pushd ../gone; popd; gh pr merge 3", "pushd ../site; popd; git push", "pushd ../site; popd; popd; git push", "popd; gh pr merge 3"}},
+		{"popd", power, []string{
+			"function F { Push-Location ../site; git pull; if (!$?) { return }; Pop-Location }; F; git push", "try { Push-Location ../site; git pull; Pop-Location } catch { }; git push", "foreach ($i in 1, 2) { pushd ../site; git pull; if (!$?) { continue }; popd }; git push", "foreach ($i in 1, 2) { cd ../site; git pull; if (!$?) { continue }; cd ../shop }; git push",
+			"function F { cd ../site; git pull; if (!$?) { return }; cd ../shop }; F; gh pr merge 3",
+		}},
+		{"a function", power, []string{
+			"function Sync { git switch main }; cd ../site; Sync; git push", "function Sync($x) { git switch main }; cd ../site; Sync; git push", "function Sync\n{ git switch main }\ncd ../site; Sync; git push", "filter Sync { git switch main }; cd ../site; Sync; git push", "$s = { git switch main }; cd ../site; & $s; git push", "function Go { cd ../site }; Go; git push",
+			"function Go { cd .. }; cd ../site/web; Go; git push", "function Sync { git switch main }; git switch -c y; Sync; git push", "function Put { git push }; cd ../site; Put", "function Put { gh pr merge 3 }; cd ../site; Put", "Invoke-Command -ScriptBlock { git push }", "function A { if ($x) { git switch main } }; cd ../site; A; git push",
+		}},
+		{"a function", unix, []string{
+			"sync() { git switch main; }; cd ../site; sync; git push", "function sync { git switch main; }; cd ../site; sync; git push", "sync() { git switch main; }; git switch -c y; time sync; git push", "go() { cd ..; }; cd ../site/web; go; git push", "put() { git push; }; cd ../site; put", "put() { gh pr merge 3; }; cd ../site; eval put", "sync() (git switch main); cd ../site; sync; git push",
+		}},
+		{"a loop", power, []string{
+			"foreach ($i in 1, 2) { git switch main; cd ../site }; git push", "for ($i = 0; $i -lt 2; $i++) { git switch main; cd ../site }; git push", "while ($x) { git switch main; cd ../site }; git push", "do { git switch main; cd ../site } while ($x); git push", "1..2 | ForEach-Object { git switch main; cd ../site }; git push", "1..2 | % { git switch main; cd ../site }; git push", "foreach ($i in 1, 2)\n{\ngit switch main\ncd ../site\n}\ngit push",
+			"foreach ($i in 1, 2) { git push; git switch main }", "cmd /c 'for /L %i in (1,1,2) do (git switch main & cd ../site) & git push'",
+		}},
+		{"a loop", unix, []string{"for i in 1 2; do git switch main; cd ../site; done; git push", "while ls x; do git switch main; cd ../site; done; git push", "until ls x; do git switch main; cd ../site; done; git push", "for ((i=0; i<2; i++)); do git switch main; cd ../site; done; git push", "for i in 1 2; do git push; git switch main; done"}},
+		{"a step that may not have run", both, []string{
+			"git switch main; ls x && git switch -c y; git -C ../site switch main; git push", "git switch main; ls x && git checkout -b y; git push", "git switch main; ls x || git switch -c y; git push", "git switch main; ls x && ls y && git switch -c y; git push", "git switch main; git switch -c y || ls; git push", "git switch main; ls x && git switch -c y; gh pr merge 3; git push origin HEAD",
+		}},
+		{"a step that may not have run", unix, []string{
+			"git switch main; if ls x; then git switch -c y; fi; git push", "git switch main; if ls x; then ls; else git switch -c y; fi; git push", "git switch main; if git switch -c y; then ls; fi; git push", "git switch main; for i in $x; do git switch -c y; done; git push", "git switch main; while ls x; do git switch -c y; done; git push", "git switch main; case $x in a) git switch -c y;; esac; git push",
+			"git switch main; bash -c 'exit; git switch -c y'; git push", "git switch main; (ls x || exit 1; git switch -c y); git push", "git switch main; git switch -c y & git push", "git switch main; ls x && { git switch -c y; }; git push", "git switch main; ls x && eval 'git switch -c y'; git push", "git switch main; x=$(ls x && git switch -c y); git push", "coproc { git switch -c y; }; git push",
+		}},
+		{"a step that may not have run", power, []string{
+			"git switch main; if (Test-Path x) { git switch -c y }; git push", "git switch main; if (Test-Path x) { ls } else { git switch -c y }; git push", "git switch main; try { ls x; git switch -c y } catch { }; git push", "git switch main; foreach ($i in $x) { git switch -c y }; git push", "git switch main; cmd /c 'ls x && git switch -c y'; git push", "git switch main; cmd /c 'if exist x (git switch -c y) & git push'",
+		}},
+		{"a quote", power, []string{
+			"gh pr merge 3 --body \"see `\" -R me/site\"", "gh pr merge 3 --body \"see \"\" -R me/site \"\" x\"", "gh pr merge 3 --body 'see \" -R me/site \" x'", "gh pr merge 3 --body \"$(Get-Content \"a\")\" -R me/site", "gh pr merge 3 --body \u201csee\" -R me/site \"x\u201d", "gh pr merge 3 --body a,-R,me/site", "gh pr merge 3 --body a{b}c -R me/site",
+			"gh pr merge 3 --body @\"\nsee \" -R me/site \"\n\"@", "cmd /c \"gh pr merge 3 --body 'see -R me/site x'\"", "cmd /c 'gh pr merge 3 --body ^\"see -R me/site ^\"'",
+		}},
+		{"a path", both, []string{
+			`cd "$X/.."; git push`, `cd "$X/../shop"; git push`, `cd "$X/web"; cd ../..; git push`, `git -C "$X/.." push`, `git -C "$X/.." push origin x`, `cd "$X/.."; gh pr merge 3`, `git switch -c y; cd "$X/.."; git push`, `pushd "$X/.."; git push`, "cd ~else/..; git push", "cd */..; git push", `git -C "$X/.." switch main; git push`,
+		}},
+		{"a path", power, []string{"cd $env:X/..; git push", "Set-Location \"$X\\..\"; git push", "cd (Get-Content x)/..; git push", "cmd /c 'cd %X%/.. & git push'"}},
+	} {
+		for _, in := range []bool{false, true} {
+			if x.shell == unix && in || x.shell == power && !in {
+				continue
+			}
+			for _, c := range x.list {
+				list := Landings(c, Where{Power: in, Dir: filepath.Join(home, "shop"), Home: home, Look: func(string) bool { return true }})
+				if !slices.ContainsFunc(list, func(g Landing) bool { return g.Vague || strings.Contains(g.Dir, "$") }) {
+					t.Errorf("%s (PowerShell %v): %q: %q", x.what, in, c, landed(list, filepath.Join(home, "shop")))
+				}
+			}
+		}
+	}
+
+	// These are known.
+	for c, want := range map[string]string{
+		"gh pr merge 3 --body \"see `$x\"": "merge", "gh pr merge 3 --body \"a `n b\" -R me/shop": "merge me/shop", "gh pr merge 3 --body see` -R` me/site": "merge", "gh pr merge 3 --squash 2>&1": "merge", "gh pr merge 3 --body 'it''s'": "merge",
+		"git switch -c y && git push": "push on y true HEAD", "if (Test-Path x) { git switch -c y; git push }": "push on y true HEAD", "git switch -c y; if (Test-Path x) { git push }": "push on y true HEAD", "foreach ($i in 1, 2) { gh pr merge 3 }": "merge",
+	} {
+		if got := landed(Landings(c, inShop(true)), inShop(true).Dir); got != want {
+			t.Errorf("PowerShell: %q: %q, want %q", c, got, want)
+		}
+	}
+	for c, want := range map[string]string{
+		"ls x && git switch -c y && git push": "push on y true HEAD", "ls x && { git switch -c y; git push; }": "push on y true HEAD", "git switch -c y || exit 1; git push": "push on y true HEAD", "git switch -c y 2>&1 | tail -1; git push": "push on y true HEAD", "if ls x; then git switch -c y; git push; fi": "push on y true HEAD",
+		"for b in x y; do git switch $b; git push origin $b; done": "push origin x,y",
+	} {
+		if got := landed(Landings(c, inShop(false)), inShop(false).Dir); got != want {
+			t.Errorf("%q: %q, want %q", c, got, want)
+		}
 	}
 }
 

@@ -251,6 +251,7 @@ func (p program) repo() (does string, args []string, dir string, lost bool) {
 		lost = lost || strings.HasPrefix(args[0], "--git-dir") || strings.HasPrefix(args[0], "--work-tree")
 		if slices.Contains([]string{"-C", "-c", "--git-dir", "--work-tree", "--namespace"}, args[0]) && len(args) > 1 {
 			if args[0] == "-C" {
+				lost = lost || dim(dir, args[1])
 				dir = p.to(dir, args[1])
 			}
 			args = args[1:]
@@ -315,14 +316,14 @@ func (p program) push() (g Landing, ok bool) {
 				g.All = true
 				continue
 			}
-			lost := gone || two && from == ""
+			none := gone || two && from == ""
 			to, tag := strings.CutPrefix(to, "refs/tags/")
 			to = strings.TrimPrefix(to, "refs/heads/")
 			switch {
 			case strings.Contains(to, "$"):
 				g.Vague = true
-			case tag || version.MatchString(to) || len(p.tags) > many || p.tagged(dir, to):
-				g.tags = g.tags || !lost
+			case tag || version.MatchString(to) || len(p.tags) > many || p.tagged(dir, to, lost):
+				g.tags = g.tags || !none
 			case strings.Contains(to, "*"):
 				g.All = true
 			case to == Now || to == "@":
@@ -347,8 +348,13 @@ func (p program) push() (g Landing, ok bool) {
 }
 
 // went gives to which branches the command went before, in the copy of a
-// repository that a folder is in. It is not sure if one of them can be of another.
+// repository that a folder is in. It is not sure if one of them can be of another,
+// or may not have run.
 func (p program) went(dir string) (on []Switch, sure bool) {
+	ran := map[*way]bool{}
+	for w := p.way; w != nil; w = w.from {
+		ran[w] = true
+	}
 	sure = true
 	for _, s := range p.on {
 		if s.id == p.id && s.base != p.dir { // this one began in another of the folders that it can be in
@@ -357,7 +363,7 @@ func (p program) went(dir string) (on []Switch, sure bool) {
 		copy, _ := p.x.same(spotted{dir, p.id}, s.spotted)
 		switch {
 		case copy == differs:
-		case copy == isSame && (s.sure || s.id == p.id):
+		case copy == isSame && ran[s.way] && (s.sure || s.id == p.id):
 			on = append(on, s.Switch)
 			sure = sure || s.Made // what was before that does not count any more
 		default:
@@ -368,11 +374,11 @@ func (p program) went(dir string) (on []Switch, sure bool) {
 }
 
 // tagged reports whether the command can have made a tag in the repository that a
-// folder is in.
-func (p program) tagged(dir, name string) bool {
+// folder is in. With lost that can be any.
+func (p program) tagged(dir, name string, lost bool) bool {
 	return slices.ContainsFunc(p.tags, func(t made) bool {
-		if t.name != name {
-			return false
+		if t.name != name || lost {
+			return t.name == name
 		}
 		_, repo := p.x.same(spotted{dir, p.id}, t.spotted)
 		return repo != differs
@@ -577,7 +583,8 @@ func ofGh(does, args []string) (repo string, known bool) {
 	if len(words) > 0 && (what[1] == "create" || what[1] == "list") {
 		return "", false
 	}
-	all := strings.Fields(strings.Join(words, " ")) // a value can have more of them
+	all := strings.Fields(strings.Join(words, " "))                        // a value can have more of them
+	all = slices.DeleteFunc(all, func(w string) bool { return w == "2>" }) // of 2>&1 in PowerShell
 	for _, w := range all {
 		if m := ofRequest.FindStringSubmatch(w); m != nil {
 			to.add(m[1])
@@ -657,6 +664,7 @@ type program struct {
 	id    int  // of the spot where it runs
 	sure  bool // it can only be in that folder
 	lost  bool // it can be about something else than its words and its folder say
+	way   *way
 	on    []went
 	tags  []made  // that the command made before
 	at    *reader // to work out a path
@@ -675,6 +683,7 @@ type went struct {
 	spotted
 	base string // the folder where the program ran
 	sure bool
+	way  *way
 }
 
 type made struct {
@@ -697,6 +706,12 @@ func (p program) to(dir, to string) string {
 	return full
 }
 
+// dim reports whether a path goes up from a part that is not known. Then it can
+// lead anywhere, also if the text says that it comes back.
+func dim(dir, to string) bool {
+	return strings.Contains(to, "..") && (strings.Contains(dir, "$") || strings.ContainsAny(to, "$%*?[{~"))
+}
+
 func (p program) name() string {
 	s := strings.ToLower(path.Base(strings.ReplaceAll(p.words[0], `\`, "/")))
 	for _, end := range []string{".exe", ".cmd", ".bat"} {
@@ -715,9 +730,12 @@ type outs struct {
 	spots int
 	also  map[string][]string
 	power bool
+	cmd   bool // the shell of Windows, which is read as PowerShell
 	vague bool // the repository of gh is set in another way
 	lost  bool // the next command is not read as a whole
 	much  bool // there are more ways to go than are looked at, so no folder is sure
+	later int  // in what is only done when something calls it
+	moves int  // steps to another folder
 	deep  int
 	spent int // on filling in what variables and aliases stand for
 
@@ -731,9 +749,26 @@ type outs struct {
 type spot struct {
 	dirs []string
 	id   int
-	dead bool  // the shell has ended
-	back *spot // where popd goes
+	dead bool // the shell has ended
+	way  *way
 }
+
+// A way is a part of a command that may not run, such as what stands after && or
+// between braces. What ran on the way to a program surely ran before it.
+type way struct{ from *way }
+
+// part begins one.
+func (x *outs) part() { x.spot.way = &way{x.spot.way} }
+
+// after is where a command is after such a part: in one of the folders of before
+// or of now.
+func (x *outs) after(from spot) {
+	x.spot = x.either(from, x.spot)
+	x.spot.way = from.way
+}
+
+// steps counts what goes to another folder or branch.
+func (x *outs) steps() int { return x.moves + len(x.now.on) }
 
 // folders is how many of them are kept apart.
 const folders = 8
@@ -762,10 +797,7 @@ func (x *outs) either(a, b spot) spot {
 		}
 		return a
 	}
-	if a.back != b.back {
-		a.back = nil
-	}
-	if a.id == b.id || !slices.ContainsFunc(b.dirs, func(d string) bool { return !slices.Contains(a.dirs, d) }) && len(a.dirs) == len(b.dirs) && !unclear(a.dirs) {
+	if a.id == b.id || !beyond(b.dirs, a.dirs) && len(a.dirs) == len(b.dirs) && !unclear(a.dirs) {
 		return a
 	}
 	return x.in(a, slices.Concat(a.dirs, b.dirs)...)
@@ -779,13 +811,15 @@ func unclear(dirs []string) bool {
 // stays where it is.
 func (x *outs) child(command string, power bool) {
 	from := x.spot
+	x.part()
 	x.read(command, power)
 	x.spot = from
 }
 
-var goes = strings.Fields("cd chdir pushd set-location sl push-location")
+var goes = strings.Fields("cd chdir pushd set-location sl push-location popd pop-location")
 
-// cd goes to another folder.
+// cd goes to another folder. Where popd goes depends on what ran before, so that
+// is not known.
 func (x *outs) cd(p program, cmd string, args []string) {
 	words, lost, all := []string{}, p.lost, len(args)
 	for ; len(args) > 0; args = args[1:] {
@@ -804,10 +838,14 @@ func (x *outs) cd(p program, cmd string, args []string) {
 	}
 	from := x.spot
 	dirs := []string{}
+	x.moves++
 	switch {
+	case strings.HasPrefix(cmd, "pop"):
+		dirs, lost = from.dirs, true
 	case len(words) > 0:
 		for _, d := range from.dirs {
 			dirs = append(dirs, p.to(d, words[len(words)-1]))
+			lost = lost || dim(d, words[len(words)-1])
 		}
 		lost = lost || len(words) > 1
 	case all > 0 || p.lost || strings.HasPrefix(cmd, "push"):
@@ -822,21 +860,6 @@ func (x *outs) cd(p program, cmd string, args []string) {
 		dirs = append(slices.Clone(dirs), "$")
 	}
 	x.spot = x.in(from, dirs...)
-	if strings.HasPrefix(cmd, "push") {
-		x.spot.back = &from
-	}
-}
-
-// popd goes back to where pushd was.
-func (x *outs) popd(sure bool) {
-	if to := x.spot.back; sure && to != nil {
-		dead := x.spot.dead
-		x.spot = *to
-		x.spot.dead = dead
-	} else {
-		x.spot = x.in(x.spot, append(slices.Clone(x.spot.dirs), "$")...)
-		x.spot.back = nil
-	}
 }
 
 // ---- Which repository a folder is in ----
@@ -973,7 +996,7 @@ var setsGit = regexp.MustCompile(`\bGIT_(?:DIR|WORK_TREE)["'}]?\s*=`)
 
 func out(command string, w Where) (x *outs) {
 	w.Inside = nil
-	x = &outs{spot: spot{dirs: []string{w.Dir}}, also: map[string][]string{}, copies: map[string]copied{}}
+	x = &outs{spot: spot{dirs: []string{w.Dir}, way: &way{}}, also: map[string][]string{}, copies: map[string]copied{}}
 	x.now = program{at: &reader{Where: w}, x: x}
 	defer func() { recover() }() // as in Of; what was found counts
 	x.vague = strings.Contains(command, "GH_REPO") || strings.Contains(command, "GH_HOST")
@@ -1162,29 +1185,25 @@ func (x *outs) shell(f *syntax.File, command string) {
 			syntax.Walk(s, visit)
 		}
 	}
-	// again does what can run more than once, until there is no new folder.
+	// again does what can run more than once. The next time it begins on the branch
+	// where it ended. If it ends in another folder, none is sure.
+	var around []string // the folders where the loop around it began
 	again := func(what func()) {
-		for i := 0; ; i++ {
-			from := x.spot
-			what()
-			x.spot = x.either(from, x.spot)
-			if i == 2 || !slices.ContainsFunc(x.spot.dirs, func(d string) bool { return !slices.Contains(from.dirs, d) }) {
-				return
-			} else if !x.spend(len(command)) {
+		from, on, outer := x.spot, len(x.now.on), around
+		around = from.dirs
+		x.part()
+		if what(); len(x.now.on) > on {
+			if x.spot.way = from.way; x.spend(len(command)) {
+				x.part()
+				what()
+			} else {
 				x.much = true
-				return
-			} else if i == 1 {
-				x.spot = x.in(x.spot, append(slices.Clone(x.spot.dirs), "$")...)
 			}
 		}
+		around = outer
+		x.much = x.much || beyond(x.spot.dirs, from.dirs)
+		x.after(from)
 	}
-	type function struct {
-		body *syntax.Stmt
-		seen []string // the folders that it was read in
-		on   int      // how many steps to another branch there were then
-		busy bool
-	}
-	functions := map[string]*function{}
 	visit = func(n syntax.Node) bool {
 		from := x.spot
 		switch n := n.(type) {
@@ -1200,6 +1219,9 @@ func (x *outs) shell(f *syntax.File, command string) {
 				}
 			}
 			list := false
+			if n.Background || n.Coprocess {
+				x.part()
+			}
 			if n.Cmd != nil {
 				b, ok := n.Cmd.(*syntax.BinaryCmd)
 				list = ok && b.Op != syntax.Pipe && b.Op != syntax.PipeAll && !n.Negated
@@ -1220,41 +1242,60 @@ func (x *outs) shell(f *syntax.File, command string) {
 			if said := call(n.X); n.Op == syntax.Pipe && isShell(call(n.Y)) && len(said) > 1 && (said[0] == "echo" || said[0] == "printf") {
 				x.child(strings.Join(said[1:], " "), false)
 			}
+			if n.Op == syntax.OrStmt { // it says that this can go wrong
+				x.part()
+			}
 			syntax.Walk(n.X, visit)
 			end, well := x.spot, good
 			switch n.Op {
 			case syntax.AndStmt:
 				x.spot = well
+				x.part()
 				syntax.Walk(n.Y, visit)
 				well = good
-				x.spot = x.either(end, x.spot)
+				x.after(end)
 				good = well
 			case syntax.OrStmt:
 				if said := call(n.X); len(said) > 0 && slices.Contains(goes, said[0]) {
 					x.spot = x.either(from, end)
 				}
+				x.spot.way = &way{from.way}
 				syntax.Walk(n.Y, visit)
-				x.spot = x.either(well, x.spot)
+				if x.spot.dead {
+					x.spot = well
+				} else {
+					x.spot = x.either(well, x.spot)
+					x.spot.way = from.way
+				}
 				good = x.spot
 			default: // both sides of a pipe can be in a shell of their own
 				x.spot = from
 				syntax.Walk(n.Y, visit)
-				x.spot = x.either(from, x.spot)
+				x.after(from)
 			}
 			return false
 		case *syntax.Subshell:
+			x.part()
 			do(n.Stmts)
 			x.spot = from
 			return false
 		case *syntax.CmdSubst:
+			x.part()
 			do(n.Stmts)
 			x.spot = from
 			return false
 		case *syntax.ProcSubst:
+			x.part()
 			do(n.Stmts)
 			x.spot = from
 			return false
+		case *syntax.CoprocClause:
+			x.part()
+			syntax.Walk(n.Stmt, visit)
+			x.spot = from
+			return false
 		case *syntax.IfClause:
+			x.part()
 			do(n.Cond)
 			if len(n.Cond) == 0 { // the last else
 				do(n.Then)
@@ -1262,12 +1303,15 @@ func (x *outs) shell(f *syntax.File, command string) {
 			}
 			not := x.spot
 			x.spot = good
+			x.part()
 			do(n.Then)
 			end := x.spot
 			if x.spot = not; n.Else != nil {
+				x.spot.way = from.way
 				syntax.Walk(n.Else, visit)
 			}
 			x.spot = x.either(end, x.spot)
+			x.spot.way = from.way
 			return false
 		case *syntax.WhileClause:
 			again(func() { do(n.Cond); do(n.Do) })
@@ -1283,8 +1327,10 @@ func (x *outs) shell(f *syntax.File, command string) {
 				for _, w := range item.Patterns {
 					syntax.Walk(w, visit)
 				}
+				x.part()
 				do(item.Stmts)
 				end = x.either(end, x.spot)
+				end.way = from.way
 				if x.spot = from; item.Op != syntax.Break { // the next one can follow on it
 					x.spot = end
 				}
@@ -1292,11 +1338,14 @@ func (x *outs) shell(f *syntax.File, command string) {
 			x.spot = end
 			return false
 		case *syntax.FuncDecl:
+			// What calls it, and from where, is not looked at.
+			steps := x.steps()
+			x.part()
+			x.later++
 			syntax.Walk(n.Body, visit)
-			x.spot = x.either(from, x.spot)
-			if n.Name != nil {
-				functions[n.Name.Value] = &function{body: n.Body, seen: from.dirs, on: len(x.now.on)}
-			}
+			x.later--
+			x.much = x.much || x.steps() > steps
+			x.after(from)
 			return false
 		case *syntax.Assign:
 			if n.Name != nil && len(values[n.Name.Value]) <= longest && branchNow.MatchString(values[n.Name.Value]) {
@@ -1304,24 +1353,18 @@ func (x *outs) shell(f *syntax.File, command string) {
 			}
 		case *syntax.CallExpr:
 			add(n)
-			if len(n.Args) == 0 {
-				break
-			}
-			// A function runs where it is called.
-			if g := functions[n.Args[0].Lit()]; g != nil && !g.busy && (g.on != len(x.now.on) || slices.ContainsFunc(x.spot.dirs, func(d string) bool { return !slices.Contains(g.seen, d) || strings.Contains(d, "$") })) {
-				if len(g.seen) > folders || !x.spend(len(command)) {
-					x.much = true
-					break
-				}
-				g.busy, g.seen, g.on = true, slices.Compact(slices.Sorted(slices.Values(slices.Concat(g.seen, x.spot.dirs)))), len(x.now.on)
-				syntax.Walk(g.body, visit)
-				x.spot = x.either(from, x.spot)
-				g.busy = false
+			if len(n.Args) > 0 && (n.Args[0].Lit() == "continue" || n.Args[0].Lit() == "break") {
+				x.much = x.much || beyond(x.spot.dirs, around)
 			}
 		}
 		return true
 	}
 	syntax.Walk(f, visit)
+}
+
+// beyond reports whether there is a folder in the first that is not in the second.
+func beyond(dirs, of []string) bool {
+	return slices.ContainsFunc(dirs, func(d string) bool { return !slices.Contains(of, d) })
 }
 
 // aims reports whether these words can say in which folder or at which project a
@@ -1396,19 +1439,25 @@ func isShell(words []string) bool {
 func (x *outs) pieces(command string) {
 	command = folded.ReplaceAllString(strings.ReplaceAll(command, "\r\n", "\n"), " ")
 	values, asked, words, now, open := map[string]string{}, map[string]string{}, []string{}, built{x: x}, false
-	// What stands between braces does not always run. After that it can be in the
-	// folder of before too, and what is set there is not sure any more.
+	// What stands between braces does not always run, and can end halfway. After
+	// that it can be in each folder where it was, and what is set there is not sure
+	// any more. What does not run where it stands, such as a function, is of an
+	// unknown repository.
 	type block struct {
-		from, failed spot
-		chain, loop  bool
-		first        int
-		set          []string
+		from, failed       spot
+		chain, loop, later bool
+		head               string
+		steps              int
+		seen, set          []string
 	}
-	in, blocks, unsure, mixed, loop := block{}, []block{}, map[string]bool{}, false, false
+	in, blocks, unsure, mixed, head := block{}, []block{}, map[string]bool{}, false, ""
 	was := x.spot // before the last command
 	word := func() {
 		if open {
-			words = append(words, now.String())
+			s := now.String()
+			words = append(words, s)
+			// A program can get more words than one of a text with such a sign in it.
+			mixed = mixed || x.power && strings.ContainsAny(s, "\"\u2018\u2019\u201a\u201b\u201c\u201d\u201e")
 		}
 		now, open = built{x: x}, false
 	}
@@ -1433,6 +1482,9 @@ func (x *outs) pieces(command string) {
 			was, x.lost = x.spot, mixed
 			x.add(words)
 			x.lost = false
+			if x.spot.id != was.id && len(in.seen) < many {
+				in.seen = append(in.seen, x.spot.dirs...)
+			}
 		}
 		words, mixed = nil, false
 	}
@@ -1440,26 +1492,40 @@ func (x *outs) pieces(command string) {
 	over := func() {
 		if in.chain {
 			x.spot, in.chain = x.either(in.failed, x.spot), false
+			x.spot.way = in.failed.way
 		}
 	}
 	and := func(or bool) {
 		if in.chain {
+			from := in.failed.way
 			in.failed = x.either(in.failed, x.spot)
+			in.failed.way = from
 		} else {
 			in.failed, in.chain = x.spot, true
 		}
-		if or {
+		if or { // it says that what came before can go wrong
 			x.spot = x.either(was, x.spot)
+			x.spot.way = in.failed.way
+			x.now.on = slices.Clone(x.now.on)
+			for i := max(0, len(x.now.on)-folders); i < len(x.now.on); i++ {
+				x.now.on[i].way = &way{}
+			}
 		}
+		x.part()
 	}
 	deeper := 0 // in more of them than are kept apart
-	begin := func() {
+	begin := func(what block) {
 		if len(blocks) == many {
 			deeper++
+			x.much = true
 			return
 		}
 		blocks = append(blocks, in)
-		in = block{from: x.spot, first: len(x.all)}
+		what.from, what.steps = x.spot, x.steps()
+		if in = what; in.later {
+			x.later++
+		}
+		x.part()
 	}
 	leave := func() {
 		if over(); deeper > 0 {
@@ -1468,27 +1534,16 @@ func (x *outs) pieces(command string) {
 		} else if len(blocks) == 0 {
 			return
 		}
-		if in.loop && x.spot.id != in.from.id { // the next time it begins where this one ended
-			dirs := append(slices.Clone(x.spot.dirs), "$")
-			for _, p := range x.all[in.first:] {
-				if p.id != in.from.id {
-					continue
-				}
-				for _, dir := range dirs {
-					if slices.Contains(in.from.dirs, dir) {
-						continue
-					} else if len(x.all) > many {
-						x.much = true
-						break
-					}
-					p.dir, p.sure = dir, false
-					x.all = append(x.all, p)
-				}
-			}
+		if in.later {
+			x.later--
 		}
-		x.spot = x.either(in.from, x.spot)
-		set := in.set
+		x.much = x.much || (in.later || in.loop) && x.steps() > in.steps
+		if x.spot = in.from; len(in.seen) > 0 {
+			x.spot = x.in(in.from, slices.Concat(in.from.dirs, in.seen)...)
+		}
+		set, seen := in.set, in.seen
 		in, blocks = blocks[len(blocks)-1], blocks[:len(blocks)-1]
+		in.seen = append(in.seen, seen[:min(len(seen), many)]...)
 		for _, name := range set {
 			unsure[name] = true
 		}
@@ -1514,6 +1569,10 @@ func (x *outs) pieces(command string) {
 		}
 		now.WriteString(s[from:])
 	}
+	escape := byte('\\')
+	if x.power {
+		escape = '`'
+	}
 	for i := 0; i < len(command); i++ {
 		switch c := command[i]; {
 		case c == '@' && i+2 < len(command) && (command[i+1] == '\'' || command[i+1] == '"') && command[i+2] == '\n':
@@ -1525,35 +1584,61 @@ func (x *outs) pieces(command string) {
 			open = true
 			i += to + 4
 		case c == '\'' || c == '"':
-			to := strings.IndexByte(command[i+1:], c)
-			if to < 0 {
-				to = len(command) - i - 1
-			}
-			if s := command[i+1 : i+1+to]; c == '"' {
-				fill(inText.ReplaceAllStringFunc(s, func(m string) string { return here(inText.FindStringSubmatch(m), words) }))
-			} else {
-				now.WriteString(s)
-			}
 			open = true
-			i += to + 1
+			mixed = mixed || x.power && c == '"' && i > 0 && command[i-1] == c // two are one in the text
+			from := i + 1
+			text := func() {
+				if s := command[from:i]; c == '"' {
+					s = inText.ReplaceAllStringFunc(s, func(m string) string { return here(inText.FindStringSubmatch(m), words) })
+					mixed = mixed || strings.Contains(s, "$(") // a quote in that does not end the text
+					fill(s)
+				} else {
+					now.WriteString(s)
+				}
+			}
+			for i++; i < len(command) && command[i] != c; i++ {
+				if c == '"' && command[i] == escape && i+1 < len(command) {
+					text()
+					i++
+					now.WriteByte(command[i])
+					from = i + 1
+				}
+			}
+			text()
+			mixed = mixed || c == '\'' && x.cmd // no quote there
+		case c == escape && i+1 < len(command):
+			i++
+			now.WriteByte(command[i])
+			open = true
 		case c == ' ' || c == '\t':
 			word()
 		case strings.IndexByte(";|&\n(){}", c) >= 0:
-			if word(); c == '(' && len(words) > 0 { // that gives it more words
+			first := head
+			if word(); len(words) > 0 {
+				first = strings.ToLower(words[0])
+			}
+			head = ""
+			if (c == '(' || c == '{') && len(words) > 0 { // that gives it more words
 				if mixed = true; len(words) == 2 && words[1] == "=" {
 					words = append(words, "$")
 				}
 			}
-			loop = loop || (c == '(' || c == '{') && len(words) > 0 && slices.Contains(loops, strings.ToLower(words[0]))
+			alone := len(words) == 0
 			switch end(); c {
 			case '(':
-				begin()
+				begin(block{head: first, loop: first == "do"})
 			case '{':
-				begin()
-				in.loop, loop = loop, false
-			case ')', '}':
+				begin(block{loop: slices.Contains(loops, first), later: !slices.Contains(loops, first) && !slices.Contains(heads, first)})
+			case ')':
+				first = in.head
 				leave()
-			case ';', '\n':
+				head = first
+			case '}':
+				leave()
+			case ';':
+				over()
+			case '\n': // a brace can stand on the next line
+				head = first
 				over()
 			case '&', '|':
 				x.spot.dead = x.spot.dead && i+1 < len(command) && command[i+1] == c // else that was in a shell of its own
@@ -1561,7 +1646,9 @@ func (x *outs) pieces(command string) {
 					i++
 					and(c == '|')
 				} else if c == '&' {
-					over()
+					if over(); alone {
+						head = "&"
+					}
 				}
 			}
 		case c == '#' && !open:
@@ -1580,6 +1667,7 @@ func (x *outs) pieces(command string) {
 				now.WriteByte(c)
 			}
 		default:
+			mixed = mixed || x.power && (c == ',' || c == '^' && i+1 < len(command) && command[i+1] == '"') // more words than one, or no quote
 			now.WriteByte(c)
 			open = true
 		}
@@ -1591,7 +1679,9 @@ func (x *outs) pieces(command string) {
 }
 
 var (
-	loops  = strings.Fields("foreach foreach-object for while do %")
+	loops = strings.Fields("foreach foreach-object for while do %")
+	// heads are the other words before braces of which the text runs where it stands.
+	heads  = strings.Fields("if elseif else try catch finally switch where-object ? & .")
 	isSet  = regexp.MustCompile(`^\$\w+\s*=`)
 	isUsed = regexp.MustCompile(`^\$\w+`)
 )
@@ -1699,7 +1789,10 @@ func (x *outs) add(words []string) {
 		case cmd == "cmd":
 			for i, a := range args {
 				if strings.EqualFold(a, "/c") || strings.EqualFold(a, "//c") {
+					was := x.cmd
+					x.cmd = true
 					x.child(strings.Join(args[i+1:], " "), true)
+					x.cmd = was
 					return
 				}
 			}
@@ -1718,8 +1811,6 @@ func (x *outs) add(words []string) {
 			x.also[args[0]] = args[1:]
 		case slices.Contains(goes, cmd):
 			x.cd(p, cmd, args)
-		case cmd == "popd" || cmd == "pop-location":
-			x.popd(len(args) == 0 && !p.lost)
 		default:
 			x.run(p)
 			x.spot.dead = x.spot.dead || cmd == "exit" && i == 0
@@ -1743,6 +1834,7 @@ func (x *outs) file(p program, args []string) {
 
 // run keeps a program, in each folder that it can be in.
 func (x *outs) run(p program) {
+	p.way, p.lost = x.spot.way, p.lost || x.later > 0
 	for _, dir := range x.spot.dirs {
 		p.dir, p.id, p.sure = dir, x.spot.id, len(x.spot.dirs) == 1
 		x.all = append(x.all, p)
@@ -1781,6 +1873,6 @@ func (x *outs) follow(p program) {
 			}
 		}
 	case (does == "checkout" || does == "switch") && len(names) > 0 && (create || len(names) == 1):
-		x.now.on = append(x.now.on, went{Switch{Name: names[0], Made: create || does == "switch"}, at, p.dir, p.sure})
+		x.now.on = append(x.now.on, went{Switch{Name: names[0], Made: create || does == "switch"}, at, p.dir, p.sure, p.way})
 	}
 }
