@@ -13,7 +13,7 @@ import (
 )
 
 type group struct {
-	cmd  *exec.Cmd
+	direct
 	mark string
 }
 
@@ -21,7 +21,7 @@ func newGroup(c *exec.Cmd, mark string) *group {
 	ownGroup(c)
 	id := mark + "-" + rand.Text()
 	sign(c, id)
-	return &group{c, marker + id}
+	return &group{direct: direct{cmd: c}, mark: marker + id}
 }
 
 func (g *group) started() {}
