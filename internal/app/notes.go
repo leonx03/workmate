@@ -59,7 +59,7 @@ func (a *App) notes(ctx context.Context, folder string, apart bool) ([]wire.Note
 func (a *App) withNotes(ctx context.Context, c wire.Command, job *agent.Job) (text string, told func(), err error) {
 	all, err := a.notes(ctx, c.Folder, c.Apart)
 	if err != nil {
-		return "", nil, errors.New("the server did not give your instructions, so nothing started; send this again. " + err.Error())
+		return "", nil, errors.New(a.says("the server", "Workmate") + " did not give your instructions, so nothing started; send this again. " + err.Error())
 	}
 	// What a model may not have, it does not get as files either.
 	may := func(n wire.Note) bool { return notes.May(n, job.Account.Kind, c.Model) }

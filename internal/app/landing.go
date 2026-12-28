@@ -305,7 +305,7 @@ func (a *App) tryLanding(ctx context.Context, session string, x toLand, p github
 	case wire.LandGo:
 	case wire.LandOver:
 		if got.Why == "" {
-			got.Why = "the server does not allow it any more"
+			got.Why = a.says("the server", "Workmate") + " does not allow it any more"
 		}
 		ended(got.Why)
 		return
@@ -502,7 +502,7 @@ func (a *App) askLanding(ctx context.Context, q wire.MayLand) (got wire.Landable
 	}
 	resp, err := a.client().Do(r)
 	if err != nil {
-		return got, errNoServer
+		return got, a.noServer()
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {
@@ -525,7 +525,7 @@ func (a *App) stillWaits(ctx context.Context, session string, x toLand) (bool, e
 	case err == nil && (got.Do == wire.LandGo || got.Do == wire.LandHold):
 		return true, nil
 	case err != nil || got.Do != wire.LandOver:
-		return false, errors.New("The server did not answer whether this still waits, so nothing changed: what you asked for before stays as it was. Try again later.")
+		return false, errors.New(a.says("The server", "Workmate") + " did not answer whether this still waits, so nothing changed: what you asked for before stays as it was. Try again later.")
 	}
 	a.stopLandings(func(y landingOf) (string, string) {
 		if y.session != session || y.ID != x.ID {
@@ -544,10 +544,10 @@ func (a *App) mayBegin(ctx context.Context, session, repo string, number int, wa
 	case errors.Is(err, errOldLand):
 		return got, err
 	case err != nil:
-		return got, errors.New("The server did not answer whether this may wait, so nothing waits. Try again later.")
+		return got, errors.New(a.says("The server", "Workmate") + " did not answer whether this may wait, so nothing waits. Try again later.")
 	case got.Do != wire.LandGo || got.ID == "" || got.Since <= 0:
 		if got.Why == "" {
-			got.Why = "the server does not allow it now"
+			got.Why = a.says("the server", "Workmate") + " does not allow it now"
 		}
 		return got, errors.New(got.Why + ". Nothing waits.")
 	}

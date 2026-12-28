@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -539,7 +541,13 @@ func TestWhenTheChoiceCanChange(t *testing.T) {
 	if a.SetServer("box") == nil {
 		t.Error("it takes a server while the work is here")
 	}
+	if !a.canChoose() {
+		t.Error("with nothing in it, the page does not offer the choice")
+	}
 	a.outbox.add("s", wire.Event{Kind: wire.Text, Text: "x"})
+	if a.canChoose() {
+		t.Error("the page offers the choice while a step waits")
+	}
 	no("a step waits", HomeServer, "box")
 	a.outbox.batch()
 	a.outbox.sent()
@@ -565,6 +573,63 @@ func TestWhenTheChoiceCanChange(t *testing.T) {
 	older := aloneIn(t, t.TempDir(), Options{})
 	if older.SetHome(HomeAsk, "") == nil {
 		t.Error("a program that cannot ask waits for an answer")
+	}
+}
+
+// A server can let this computer in, or tell of a narrowing, while the choice changes.
+func TestTheChoiceChangesMeanwhile(t *testing.T) {
+	a := aloneIn(t, t.TempDir(), Options{Ask: true})
+	if err := a.SetHome(HomeServer, "box"); err != nil {
+		t.Fatal(err)
+	}
+	a.followed(HomeHere, 5) // it is of the place that this computer left
+	if a.Config().Cut != nil {
+		t.Error("it takes a narrowing of another place for one of this server")
+	}
+	a.followed(HomeServer, 7)
+	if cut := a.Config().Cut; cut == nil || *cut != 7 {
+		t.Errorf("the narrowing of its own server is %v", cut)
+	}
+	if err := a.choose(HomeHere, ""); !errors.Is(err, errLinked) || a.Config().Home != HomeServer || a.Config().Cut == nil {
+		t.Errorf("it was let in just before: %v, %+v", err, a.Config())
+	}
+}
+
+// The page of Tailscale for signing in is only for who chose a server.
+func TestOnlyAServerNeedsASignIn(t *testing.T) {
+	a := aloneIn(t, t.TempDir(), Options{Ask: true})
+	window := a.Window(Desktop{LoginURL: func() string { return "https://login.example" }})
+	for _, home := range []string{HomeAsk, HomeHere, HomeAsk, HomeServer} {
+		a.keep(func(c *Config) { c.Home = home })
+		w := httptest.NewRecorder()
+		window.ServeHTTP(w, httptest.NewRequest("GET", "/app/status", nil))
+		var got struct{ Login bool }
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Login != (home == HomeServer) {
+			t.Errorf("%s: it offers to sign in: %v, %v", home, got.Login, err)
+		}
+	}
+}
+
+// An app that works alone never names a server or a phone when something is wrong. One
+// with a server says what it always said.
+func TestTheWordsOfAnAppAlone(t *testing.T) {
+	a := aloneIn(t, t.TempDir(), Options{Ask: true, Client: &http.Client{Transport: trip(func(*http.Request) (*http.Response, error) { return nil, errors.New("away") })}})
+	elsewhere := regexp.MustCompile(`(?i)server|phone|device|tailscale`)
+	for _, home := range []string{HomeServer, HomeHere} { // and here its data is not open
+		a.keep(func(c *Config) { c.Home, c.Server = home, "box" })
+		_, _, fetched := a.fetch(t.Context(), http.MethodGet, "/api/me", nil)
+		_, led := a.askLead(wire.Lead{})
+		_, landed := a.askLanding(t.Context(), wire.MayLand{})
+		_, _, noted := a.withNotes(t.Context(), wire.Command{Folder: "/x"}, &agent.Job{})
+		started, _ := a.lead("s", "start_session", json.RawMessage(`{"task":"x","title":"x"}`))
+		_, answered := inWindow(a, "POST", "/api/sessions/s1/answer", map[string]any{"id": "x", "ok": false}, nil)
+		_, proxied := inWindow(a, "GET", "/api/me", nil, nil)
+		for what, text := range map[string]string{"a file": fmt.Sprint(fetched), "leading": fmt.Sprint(led), "a pull request": fmt.Sprint(landed), "the notes": fmt.Sprint(noted),
+			"a session to start": started, "a question that is over": answered, "the page": proxied, "the desktop": a.lonely()} {
+			if len(text) < 20 || elsewhere.MatchString(text) != (home == HomeServer) {
+				t.Errorf("%s, %s: %q", home, what, text)
+			}
+		}
 	}
 }
 
@@ -701,6 +766,10 @@ func TestWhatIsWrongWithTheData(t *testing.T) {
 			p := a.LinkProblem()
 			return p != nil && p.Text == text
 		})
+		a.failed(errNotOpen) // as when a step waits, which knows no more than that
+		if p := a.LinkProblem(); p == nil || p.Text != text {
+			t.Fatalf("a step that waits makes it %+v", p)
+		}
 		for range 30 { // and nothing else in turn
 			if p := a.LinkProblem(); p != nil && p.Text != text {
 				t.Fatalf("it says %q too", p.Text)

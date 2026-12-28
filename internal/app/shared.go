@@ -48,7 +48,7 @@ func (a *App) fetch(ctx context.Context, method, path string, body io.Reader) (*
 	}
 	resp, err := a.client().Do(r)
 	if err != nil {
-		return nil, 0, errors.New("the server cannot be reached; try again later")
+		return nil, 0, a.noServer()
 	}
 	if resp.StatusCode >= 300 {
 		defer resp.Body.Close()
