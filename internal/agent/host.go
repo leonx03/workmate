@@ -191,6 +191,7 @@ type Job struct {
 	Added   []File    // files that came with the message
 	Earlier string    // the folder with those of earlier messages, if there are any
 	Hidden  []string  // files and folders that the agent may not read; a name in it can be a pattern
+	Only    bool      // it works with Model and no other; that is its full name then. See only.go
 	Since   time.Time // when the message came in, to measure from
 }
 
@@ -217,6 +218,7 @@ type run struct {
 	p       protocol
 	box     Place
 	model   string // it started with
+	only    bool   // it works with that one and no other; see Job.Only
 	size    int    // of an own model, as a person gave it
 
 	mu      sync.Mutex // guards stdin and the fields below, and those of p
@@ -247,8 +249,9 @@ type run struct {
 	gauge gauge
 	pause pausing
 	work  sync.Mutex // held while something that the agent asks is handled; taken before mu
-	heard int64      // bytes of what the agent said that were handled; work guards this and the next one
+	heard int64      // bytes of what the agent said that were handled; work guards this and the next two
 	deaf  bool       // nothing more is heard here: the agent said all, or another app goes on with it
+	wrong bool       // it answered with another model than its only one: what it still says does not count
 
 	gone chan struct{} // closed when the program has ended
 }
@@ -367,7 +370,7 @@ func (h *Host) env(a Account) []string {
 		name, _, _ := strings.Cut(e, "=")
 		return slices.Contains([]string{"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_OAUTH_TOKEN",
 			"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL",
-			"OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"}, strings.ToUpper(name))
+			"OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"}, strings.ToUpper(name)) || changesModel(strings.ToUpper(name))
 	}), h.Env...), accountEnv(a, a.Dir, a.URL, a.Key)...)
 }
 
@@ -512,6 +515,9 @@ func (h *Host) giveLocked(j Job, t turn) error {
 	if r != nil && j.Account.Kind == wire.Own && j.Conversation != "" && (r.size != j.Room.Size || r.model != j.Model) && r.rest(startsAnew) {
 		r = nil // it only hears at its start how much the model holds
 	}
+	if r != nil && (r.only != j.Only || r.unlike(&j)) && r.rest(startsAnew) {
+		r = nil // nor which model its helpers use. One at work first ends its turn; see begin
+	}
 	if r != nil {
 		same := j
 		same.Box = nil // that is only for now
@@ -555,23 +561,15 @@ func (h *Host) start(j Job) (*run, error) {
 	if j.Boxed != (j.Box != nil) {
 		return nil, ErrNoBox
 	}
-	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, model: j.Model, notes: j.Notes, latest: j.Latest, anew: j.Conversation == "", tools: slices.Concat(h.Tools, j.Tools), box: j.Box, asks: map[string]question{}, gone: make(chan struct{})}
+	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, model: j.Model, only: j.Only, notes: j.Notes, latest: j.Latest, anew: j.Conversation == "", tools: slices.Concat(h.Tools, j.Tools), box: j.Box, asks: map[string]question{}, gone: make(chan struct{})}
 	args := codexArgs(j)
-	var env []string
-	if j.Box != nil {
-		env = boxEnv(j.Account)
-	} else {
-		env = h.env(j.Account)
-		if j.Local {
-			env = append(env, localEnv()...)
-		}
-	}
+	env := h.envOf(j)
 	if j.Account.Kind == wire.OpenAI {
 		r.p = newCodex(r, j)
 	} else {
 		c := &claude{r: r, model: j.Model, effort: j.Effort}
 		if j.Conversation == "" {
-			c.used = &tally{}
+			c.used, c.each = &tally{}, map[string]tally{}
 		}
 		r.p = c
 		args = claudeArgs(j)
@@ -598,6 +596,19 @@ func (h *Host) start(j Job) (*run, error) {
 	r.stdin = r.feed
 	go r.read(p)
 	return r, nil
+}
+
+// envOf is the environment that the agent of a job starts with.
+func (h *Host) envOf(j Job) (env []string) {
+	if j.Box != nil {
+		env = boxEnv(j.Account)
+	} else {
+		env = h.env(j.Account)
+		if j.Local {
+			env = append(env, localEnv()...)
+		}
+	}
+	return append(env, onlyEnv(j)...)
 }
 
 // say gives the agent a message, or keeps it until the current turn is over.
@@ -653,6 +664,9 @@ func (r *run) renew() {
 // begin tells that a turn begins, unless Workmate itself wanted it. After that the agent
 // gets its notes, if it did not have those yet.
 func (r *run) begin(t *turn) error {
+	if t.job != nil && r.unlike(t.job) {
+		return notBegun{errUnlike}
+	}
 	if r.latest != nil && t.job != nil { // not the message that the agent was started for
 		r.latest = t.job.Latest
 	}
@@ -1532,7 +1546,7 @@ func (r *run) read(out io.Reader) {
 			r.work.Unlock()
 			return // another app goes on with it, from the first byte that was not handled here
 		}
-		if line := bytes.TrimSpace(raw); len(line) > 0 {
+		if line := bytes.TrimSpace(raw); len(line) > 0 && !r.wrong {
 			r.feed.fresh.Store(false)
 			if r.host.trial != nil {
 				r.host.trial.heard(line)
