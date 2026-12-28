@@ -21,9 +21,9 @@ flowchart LR
 | **Server** (`workmate-server`) | Keeps sessions and file snapshots, serves the page to phones, passes messages, checks who may do what | Run agents, or see folders of the computer it runs on |
 | **Phone** | Opens the page in the browser | Need a Workmate app |
 
-**Does every computer need a server? No.** There is one server. Every computer that runs agents has the app, and the app connects out to the server. No open port, no port forwarding and no address to type on each computer.
+**Does every computer need a server? No.** With more computers or a phone there is one server. Every computer that runs agents has the app, and the app connects out to the server. No open port, no port forwarding and no address to type on each computer.
 
-The app can also be the server, for someone with one or two computers. It is the same server code [inside the app](#the-server-inside-the-app). No page offers that yet. Moving it to a separate server comes later.
+The app can also be the server, for someone with one computer. It is the same server code [inside the app](#the-server-inside-the-app), and it needs no Tailscale. The pages that [ask where you want to work](#the-first-start) are there. The program that you download does not ask this yet: it goes on as a computer that looks for a server. Moving work from there to a separate server comes later.
 
 ## Installing
 
@@ -38,6 +38,8 @@ The app can also be the server, for someone with one or two computers. It is the
 The installer on Windows also puts Workmate in the Start menu and under App Paths, both for the one user. Then `start workmate` in a terminal opens it too, and no path needs to change.
 
 The app runs directly on the computer and not in a container, because it has to reach the linked folders and the sign-ins of the agents. The server fits well in a container: it only needs its own data folder.
+
+Someone who works on one computer needs only the app. The two rows for a server are for more computers, or for a phone.
 
 A container stops with the computer it runs on. While that computer is off, the page cannot be opened and nothing can be taken over. For taking over at any time, the server belongs on a computer that is always on.
 
@@ -73,7 +75,23 @@ The page and the connection use the same path in both places, because the server
 
 ## Linking a computer
 
-1. Install the app and choose **Connect to my server**.
+### The first start
+
+An app that nobody used yet asks three things, one on each page. The program that you download does not ask this yet: `Options.Ask` switches it on, and only the tests set that. Without it a new computer goes on with step 2 of [a computer with a server](#a-computer-with-a-server).
+
+1. **Where do you want to work?** On this computer, or with a Workmate server that you already have.
+2. **Where is your work?** The work folder. **Back** goes to the first question, as long as [the choice can change](#the-server-inside-the-app).
+3. **Who does the work?** Claude, ChatGPT or a model of your own. If Claude Code or Codex is not on the computer, the page says so and opens the page of its maker that tells how to install it. Workmate installs neither. This one can wait: **Later, in Settings**.
+
+Then the usual page is there, with what is still open in a few lines: no account yet, and [how agents work](#how-agents-work-on-a-computer), which asks first until you choose.
+
+Whoever chooses a server gives its name and signs in to Tailscale. These pages stay, with **Choose again**, until the computer was linked for the first time. The page asks and shows; the app decides. It refuses each of these steps while a session uses the [desktop](#the-desktop), and a choice that would put other data over work that is there.
+
+A computer that uses a server already sees none of this, and nothing else on its page changed.
+
+### A computer with a server
+
+1. Install the app and choose **Use my server**, if it asks.
 2. Sign in to Tailscale once in the browser that opens.
 3. Approve the new computer on a device that is already linked. The first one is approved on the server itself.
 4. Add your accounts in **Settings** on that computer. See [Models](#models).
@@ -88,11 +106,11 @@ The app also keeps `workmate.log` in its data folder: start, stop, link up and d
 
 ### The server inside the app
 
-The app can carry the server itself, so that it works alone. **No page offers this yet**, so nobody has it by accident.
+The app can carry the server itself, so that it works alone. A person chooses that at [the first start](#the-first-start). **The program that you download does not ask this yet**, so nobody has it by accident.
 
 - **No address.** App and server talk over a connection in the memory of the program. There is no port, also not on the computer itself, where every other program could knock.
-- **Who is the person.** There are two ends, and only this program holds them: one for the app, with all that an agent can bring about, and one for its window. The window has the number of the app and may also do what a phone may, such as deleting sessions and shared files. Only the connection says which end it is, never a header, a key or a name in a request.
-- **An agent with the mouse is not the person.** While a session uses the [desktop](#the-desktop), the window goes through the end of the app, which may not do those things.
+- **Who is the person.** There are two ends, and only this program holds them: one for the app, with all that an agent can bring about, and one for its window. The window has the number of the app and may also do what a phone may, such as deleting sessions and shared files, each after a question. Only the connection says which end it is, never a header, a key or a name in a request.
+- **An agent with the mouse is not the person.** While a session uses the [desktop](#the-desktop), the window goes through the end of the app, which may not do those things. The page says so, and what to do: stop that session first.
 - **The desktop stays closed to the window**: its picture, and Go on, Skip and Take over. An agent with the mouse could press them, and who sits there sees the screen already.
 - The only computer cannot be removed.
 
@@ -102,10 +120,12 @@ The app can carry the server itself, so that it works alone. **No page offers th
 | --- | --- |
 | `server` | With a server on the network. Every computer from before this word has this |
 | `here` | On this computer, in the folder `server` beside `config.json`. It has the same files as the data folder of `workmate-server` |
-| `ask` | Nobody chose yet. Nothing starts and nothing is asked of a network. Only for a program that can ask |
+| `ask` | Nobody chose yet. Nothing starts and nothing is asked of a network. Only for a program that asks (`Options.Ask`), which `cmd/workmate` does not do yet |
 
 - An older version drops that word when it saves. So without it the folder tells: with sessions in `server` it is `here`. Going back a version and forward again then does not end with an empty Workmate.
-- **The choice can change as long as nothing can get lost by it**: away from a server only if this computer was never linked, and away from `here` only if there is no session, note, shared file or step that waits. The app checks that itself. It moves no work and removes none.
+- **The choice can change as long as nothing can get lost by it**: away from a server only if this computer was never linked, and away from `here` only if there is no session, note, shared file or step that waits. The app checks that itself. It moves no work and removes none. As long as it can change, **Settings** has **Use my server instead**.
+- **Settings, Where your work is kept** gives the path of that folder, and says that there is no copy anywhere else.
+- **The page names no phone and no server** where there is none: a question that waits for the mouse says to stop that session, and a session does not wait for a computer that is not reachable but for this one to be ready.
 - **Something wrong with the data** does not end the app. The window says what: another Workmate uses the same data, a file cannot be read, or the disk is full. Nothing is changed, and it goes on by itself once that is over.
 - **Agents that work directly on the computer** have the conversations and notes within reach there. Their tools for reading and writing are refused in that folder, as in all of the settings of Workmate. A command that names it asks a person each time, under every choice of [how agents work](#how-agents-work-on-a-computer), and cannot be approved for longer. Workmate only reads the text of a command, so that is a warning and [no wall](#reading). **This is less of a wall than a server on another computer.**
 - There is no copy of that folder yet.
@@ -575,11 +595,11 @@ For own models you say which ones read images. If the server of a model says tha
 - The window in front has not moved since the picture that the model points at.
 - The key does not switch to another program, open the start menu or the like.
 
-While a text is typed, Workmate keeps looking at the window in front, and ends DeskDive at once when another one comes there. DeskDive still gets the text in one piece, because it judges the whole of it. A program that does not come to the front is not used.
+While a text is typed, Workmate keeps looking at the window in front, and ends DeskDive at once when another one comes there. DeskDive still gets the text in one piece, because it judges the whole of it. A step has at most 1500 characters, because DeskDive ends each step after 60 seconds; a longer text goes in several steps. If typing goes wrong, the model hears that a part can be there and looks before it types the rest, unless it is certain that nothing was typed. A program that does not come to the front is not used.
 
 The window of Workmate, the terminals that Workmate knows, the desktop of Windows itself, DeskDive and programs that show a phone or another computer can never be approved. Workmate knows terminals by the name of the program and by the class of the window. The class also gives away the console window of a program that was approved. A terminal inside the window of another program, such as an editor, is only seen if it is a window of its own to Windows.
 
-**An agent cannot approve anything with the mouse.** While a turn uses the desktop, the window of Workmate on that computer gives no approval to any session and changes no setting. Refusing and stopping still work. Approve on a phone meanwhile. The window is also left out of the pictures, as far as Windows does that.
+**An agent cannot approve anything with the mouse.** While a turn uses the desktop, the window of Workmate on that computer gives no approval to any session and changes no setting. Refusing and stopping still work. Approve on a phone meanwhile, or, with the [server inside the app](#the-server-inside-the-app), stop that session first. The window is also left out of the pictures, as far as Windows does that.
 
 **Watching.** The conversation shows the live picture, what happens now, and a line with the program, the time left and Stop. **Full screen** gives the picture the whole phone, with an open question under it. The window of the computer itself shows no picture: you are looking at it. A device that may not approve, such as the window of another computer that runs agents, gets no picture. Pictures are only in the memory of the server, the last one of each session, and gone with the end of the turn, the task or the connection. They are not in the steps of a session. The provider of the model gets them, and the agent program can keep them with its own data of the conversation on that computer.
 
@@ -597,7 +617,7 @@ What this does not stop is under [Safety](#safety).
 
 ## Shared files
 
-Each folder where sessions work has a place for loose files, for you and for those sessions. It is on the server, so it is the same from every computer, and git does not see it.
+Each folder where sessions work has a place for loose files, for you and for those sessions. It is on the server, so it is the same from every computer, and git does not see it. With the [server inside the app](#the-server-inside-the-app) it is on that computer.
 
 - A session shares a copy of a file it can read, and takes a copy of a shared one. What it gets from another computer arrives there too.
 - It reaches the shared files of its own folder and of the folders in it, where its model may work without a question. It does not see those of the folder around it or beside it. The server checks that.
@@ -827,7 +847,7 @@ This is about what stops halfway. It is no copy: who loses the disk of the serve
 - If the computer is not reachable, it does this when it comes back. Until then the server keeps the name of the session and nothing else.
 - Files in a folder without git stay, and so do pull requests, and branches the agent made itself.
 - Claude Code and Codex keep a record of their own on the computer. Workmate does not touch it.
-- Only a device that may approve can delete, so not a computer that runs agents: an agent there could wipe out what it did.
+- Only a device that may approve can delete, so not a computer that runs agents: an agent there could wipe out what it did. The exception is an app with the [server inside](#the-server-inside-the-app), where no other device can. Its window can delete, after a question, and not while a session uses the desktop.
 
 ### Taking over
 
@@ -1184,6 +1204,7 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 - No question is ever approved because a time is over. In a session that another one leads, one that [nobody answers](#coordinator-and-manager) is refused after 10 minutes, and a yes after that does not count.
 - An agent on a linked computer must not be able to approve its own requests. Approving is done in the app window or on a phone, and the app does not offer the page to other programs on the computer.
 - The server therefore refuses approvals from every linked computer: from the app's own connection, and from a browser on that computer. The app window gives the answer to its own agent directly, without the server. A question on one computer cannot be answered in the window of another one; a phone can answer all of them.
+- With the [server inside the app](#the-server-inside-the-app) there is no server on another computer to refuse things. The app then tells its window and its agents apart by the connection, and while a session uses the desktop the window counts as an agent. The conversations are on the same computer as the agents, which is less of a wall.
 - Directly on the computer, Claude Code asks before everything except reading in its folder, and changing files if the folder allows that. It does not load settings, hooks or MCP servers from files, because an agent could write those. As a result, it does not read a `CLAUDE.md` either; [notes](#instructions-skills-and-memory) take that place.
 - Codex asks before every command, also before reading, unless you approved its kind. It treats every folder as not trusted, because settings in a trusted one can start programs without a question. On Linux an approved command still runs in the sandbox of Codex: it can write only in the linked folder and in temporary folders, and has no network. On Windows Workmate does not use that sandbox yet, so there an approved command has all your rights.
 - A [coordinator](#coordinator-and-manager) reads what other agents wrote, and one of those can try to steer it. That is why the server holds it to its folder, and why a merge asks, unless you chose [Always for that project](#who-goes-on-by-themselves).
@@ -1471,4 +1492,3 @@ Not in 0.2: the server inside the app, taking over, automatic updates, signed in
 
 - A wall for computers without Docker, and for work that needs more than a container, such as building for Windows.
 - How a computer without a screen links folders. The server download could get this role later.
-- Whether Workmate should also work without Tailscale.
