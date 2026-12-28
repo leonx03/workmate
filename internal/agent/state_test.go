@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
@@ -52,10 +53,11 @@ var places = map[reflect.Type]map[string]string{
 	},
 	reflect.TypeFor[question](): {
 		"rest": stored, "raw": stored, "kinds": stored, "here": stored, "act": stored, "hash": stored, "got": stored, "ev": stored, "name": stored, "step": stored, "text": stored, "at": stored,
-		"alone": stored, "done": again, "after": again, "looks": empty, "within": empty,
+		"no": stored, "alone": stored, "done": again, "after": again, "looks": empty, "within": empty,
 	},
-	reflect.TypeFor[request](): {"later": stored, "again": again},
-	reflect.TypeFor[later]():   {"id": stored, "line": stored},
+	reflect.TypeFor[request](): {"later": stored, "ask": stored, "again": again, "what": again, "begin": again, "yes": empty}, // or of a question that is not asked any more
+
+	reflect.TypeFor[later](): {"id": stored, "line": stored},
 	reflect.TypeFor[claude](): {
 		"model": stored, "effort": stored, "conversation": stored, "brief": stored, "used": stored, "greeted": stored, "manual": stored, "unsized": stored, "asked": stored,
 		"at": stored, "shown": stored, "shells": stored, "behind": stored,
@@ -178,7 +180,7 @@ func fill(v reflect.Value, n *int) {
 }
 
 // unlike are the fields that differ while nothing is lost.
-var unlike = map[string]bool{"run.upto": true, "run.again": true, "question.alone": true}
+var unlike = map[string]bool{"run.upto": true, "run.again": true, "question.alone": true, "request.ask": true}
 
 // dump writes down all fields of a run, but not what is made again. Without exact it
 // leaves out when things were.
@@ -339,7 +341,7 @@ func TestWhatIsStoredComesBack(t *testing.T) {
 
 // Each field that is empty when a session is quiet keeps it from being packed.
 func TestWhenASessionIsNotQuiet(t *testing.T) {
-	closed, other := &feed{closed: true}, &feed{}
+	closed, other, asks := &feed{closed: true}, &feed{}, question{done: make(chan Said), no: "no"}
 	other.fresh.Store(true)
 	for name, c := range map[string]struct {
 		why string
@@ -381,16 +383,42 @@ func TestWhenASessionIsNotQuiet(t *testing.T) {
 		"not taken":          {notSent, func(r *run) { r.feed = &feed{busy: make(chan struct{})} }},
 		"closed":             {notSent, func(r *run) { r.feed = closed }},
 		"a tool":             {notTool, func(r *run) { r.under = []request{{}} }},
-		"a tool that asks":   {"", func(r *run) { r.under, r.asks["1"] = []request{{}}, question{done: make(chan Said)} }},
-		"a tool that has to ask": {"", func(r *run) {
+		"a tool that asks":   {"", func(r *run) { r.under, r.asks["1"] = []request{{}}, asks }},
+		"a tool of which a no is more than words": {notWords, func(r *run) {
+			r.under, r.asks["1"] = []request{{}}, question{done: make(chan Said)}
+		}},
+		"a tool that did not begin again": {"", func(r *run) {
+			r.under, r.asks["1"] = []request{{ask: "1"}}, question{alone: true}
+		}},
+		"a tool that goes on after a yes": {notTool, func(r *run) { r.under = []request{{again: true, yes: &yes{}}} }},
+		"after a yes, while an earlier question is known": {notTool, func(r *run) {
 			r.under, r.asks["1"] = []request{{again: true}}, question{alone: true}
 		}},
-		"a tool that waits": {"", func(r *run) { r.under, r.pause.idles = []request{{}}, 1 }},
-		"one of two asks": {notTool, func(r *run) {
-			r.under, r.asks["1"] = []request{{}, {}}, question{done: make(chan Said)}
+		"after a yes, while another tool asks": {notTool, func(r *run) {
+			r.under, r.asks["1"] = []request{{again: true, yes: &yes{}}, {}}, asks
 		}},
-		"one of two waits before it asks again": {notTool, func(r *run) {
-			r.under, r.asks["1"], r.pause.idles = []request{{}, {}}, question{alone: true}, 1
+		"after a yes, but it asks something else": {"", func(r *run) {
+			r.under, r.asks["1"] = []request{{again: true, yes: &yes{}}}, asks
+		}},
+		"after a yes, while it waits": {notTool, func(r *run) {
+			r.under, r.pause.idles = []request{{again: true, yes: &yes{}}}, 1
+		}},
+		"a tool that waits": {"", func(r *run) { r.under, r.pause.idles = []request{{}}, 1 }},
+		"one of two asks":   {notTool, func(r *run) { r.under, r.asks["1"] = []request{{}, {}}, asks }},
+		"one of two waits, and the other did not begin again": {"", func(r *run) {
+			r.under, r.asks["1"], r.pause.idles = []request{{ask: "1"}, {}}, question{alone: true}, 1
+		}},
+		"one of two runs, and the other did not begin again": {notTool, func(r *run) {
+			r.under, r.asks["1"] = []request{{ask: "1"}, {}}, question{alone: true}
+		}},
+		"two that are the same ask": {"", func(r *run) {
+			r.under, r.asks["1"], r.asks["2"] = []request{{what: "a"}, {what: "a"}}, asks, asks
+		}},
+		"two that differ ask": {notAlike, func(r *run) {
+			r.under, r.asks["1"], r.asks["2"] = []request{{what: "a"}, {what: "b"}}, asks, asks
+		}},
+		"one asks and another one waits": {notAlike, func(r *run) {
+			r.under, r.asks["1"], r.pause.idles = []request{{what: "a"}, {what: "b"}}, asks, 1
 		}},
 		"only the agent asks": {notTool, func(r *run) { r.under, r.asks["1"] = []request{{}}, question{} }},
 	} {
@@ -584,7 +612,7 @@ func (p *player) app() *Host {
 		Tools: []Tool{{Name: "push", Description: "Pushes.", Always: true, Input: map[string]any{"type": "object", "properties": map[string]any{"branch": map[string]any{"type": "string"}}}}},
 	}
 	h.Call = func(session, _ string, input json.RawMessage) Reply {
-		if !h.Ask(session, wire.Event{Tool: "Push", Text: string(input)}) {
+		if got, _ := h.AnsweredOr(session, wire.Event{Tool: "Push", Text: string(input)}, "refused"); !got.OK {
 			return Reply{Text: "refused"}
 		}
 		return Reply{Text: "pushed", OK: true}
@@ -947,67 +975,289 @@ func parted(t *testing.T, lines ...string) *player {
 	return p
 }
 
-// A question of a tool of Workmate that is handed over twice, before the tool asked it
-// again, is still that of the tool: it is asked once, and the tool acts once.
-func TestATwiceHandedOverQuestion(t *testing.T) {
-	for _, when := range []string{"before", "between", "after"} {
-		for _, yes := range []bool{true, false} {
-			t.Run(fmt.Sprint(when, " ", yes), func(t *testing.T) {
-				p := parted(t, pushes(wire.Claude, 1))
-				id, acts, slow := p.asks[0], 0, make(chan struct{})
-				p.in = nil
-				next := func(waits bool) {
-					t.Helper()
-					parcel, why := p.run().letGo(0)
-					if why != "" {
-						t.Fatal(why)
+// handed is a tool of Workmate whose question is open while app after app has the session.
+type handed struct {
+	*player
+	rule  string        // yes, asks or no; anything else is another question
+	works chan struct{} // if there is one, what it does takes until this
+	calls atomic.Int32  // how often the tool began
+	acts  atomic.Int32  // and how often it did something
+}
+
+const notAny = "not allowed any more"
+
+func (p *handed) call(h *Host) func(string, string, json.RawMessage) Reply {
+	return func(session, _ string, input json.RawMessage) Reply {
+		p.calls.Add(1)
+		ev := wire.Event{Tool: "Push", Text: string(input)}
+		switch p.rule {
+		case wire.Yes:
+		case wire.No:
+			return Reply{Text: notAny}
+		default:
+			if p.rule != wire.Asks {
+				ev.Detail = p.rule
+			}
+			if got, _ := h.AnsweredOr(session, ev, "refused"); got.Nobody {
+				return Reply{Text: wire.NobodyText}
+			} else if !got.OK {
+				return Reply{Text: "refused"}
+			}
+		}
+		p.acts.Add(1)
+		if p.works != nil {
+			<-p.works
+		}
+		return Reply{Text: "pushed", OK: true}
+	}
+}
+
+// next lets another app take over, once the session is quiet.
+func (p *handed) next() {
+	p.t.Helper()
+	parcel, why := p.run().letGo(5 * time.Second)
+	if why != "" {
+		p.t.Fatal(why)
+	}
+	p.view.leave()
+	p.view = &view{tape: p.tape, at: parcel.read}
+	keeper := p.h.Keeper
+	p.h = p.app()
+	p.h.Call, p.h.Keeper = p.call(p.h), keeper
+	n, err := p.h.unpack(parcel, []Account{{ID: "own", Kind: wire.Own}}, nil, p.view)
+	if err == nil {
+		err = p.h.goOn(n)
+	}
+	if err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+// still says that nothing happened: each question is open, and no tool began.
+func (p *handed) still(asks int) {
+	p.t.Helper()
+	time.Sleep(5 * time.Millisecond)
+	if _, in := p.took(); p.calls.Load() > 0 || len(in) > 0 || len(p.asked()) != asks || len(p.run().asks) != asks {
+		p.t.Fatalf("without an answer it began %d times and gave %q, with %d questions open of %d", p.calls.Load(), in, len(p.run().asks), len(p.asked()))
+	}
+}
+
+func (p *handed) asked() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.asks)
+}
+
+// ends says what the agent got and how often the tool did something, and that nothing is
+// left: no question, no tool and no word that a question was taken back.
+func (p *handed) ends(acts int32, want ...string) {
+	p.t.Helper()
+	p.settle()
+	events, in := p.took()
+	for _, w := range want {
+		i := slices.IndexFunc(in, func(l string) bool { return strings.Contains(l, `"text":"`+w+`"`) })
+		if i < 0 {
+			p.t.Errorf("the agent never got %q", w)
+			continue
+		}
+		in = slices.Delete(in, i, i+1)
+	}
+	r := p.run()
+	if len(in) > 0 || p.acts.Load() != acts || len(r.asks) > 0 || len(r.under) > 0 {
+		p.t.Errorf("it acted %d times and not %d, the agent also got %q, open: %v, under way: %v", p.acts.Load(), acts, in, r.asks, r.under)
+	}
+	if i := slices.IndexFunc(events, func(l string) bool { return strings.Contains(l, `"kind":"answer"`) }); i >= 0 {
+		p.t.Errorf("a question was taken back: %s", events[i])
+	}
+}
+
+func hands(t *testing.T, rule string, tools int) *handed {
+	lines := []string{}
+	for i := range tools {
+		lines = append(lines, pushes(wire.Claude, i+1))
+	}
+	p := &handed{player: parted(t, lines...), rule: rule}
+	p.mu.Lock()
+	p.in = nil
+	p.mu.Unlock()
+	return p
+}
+
+// A question of a tool of Workmate that is open stays one, whatever the new app would do
+// with that tool. Only a yes lets it begin, once and by the rights of then. A no or no
+// answer goes to the agent as the tool would have said it, and nothing is carried out.
+func TestAToolWaitsForItsAnswer(t *testing.T) {
+	for _, rule := range []string{wire.Yes, wire.Asks, wire.No, "something else"} {
+		for name, said := range map[string]Said{"yes": {OK: true}, "no": {}, "nobody": {Nobody: true}} {
+			for _, when := range []string{"in the first", "in the second", "while it is handed over"} {
+				t.Run(rule+" "+name+" "+when, func(t *testing.T) {
+					t.Parallel()
+					p := hands(t, rule, 1)
+					if when != "while it is handed over" {
+						p.next()
+						p.still(1)
 					}
-					p.view.leave()
-					p.view = &view{tape: p.tape, at: parcel.read}
-					p.h = p.app()
-					h := p.h
-					h.Call = func(session, _ string, input json.RawMessage) Reply {
-						if waits {
-							<-slow
-						}
-						if !h.Ask(session, wire.Event{Tool: "Push", Text: string(input)}) {
-							return Reply{Text: "refused"}
-						}
-						acts++
-						return Reply{Text: "pushed", OK: true}
+					if when == "in the second" {
+						p.next()
+						p.still(1)
 					}
-					n, err := h.unpack(parcel, []Account{{ID: "own", Kind: wire.Own}}, nil, p.view)
-					if err == nil {
-						err = h.goOn(n)
+					if when == "while it is handed over" { // the answer is in the package
+						p.h.Keeper = &notes{}
+						p.h.Pause()
 					}
-					if err != nil {
-						t.Fatal(err)
-					}
-				}
-				answer := func(now string) {
-					if now == when && (!p.h.Answer("s", id, yes, true) || p.h.Answer("s", id, true, true)) {
+					id := p.asked()[0]
+					if !p.h.answer("s", id, said, true, false) || p.h.Answer("s", id, true, true) {
 						t.Fatal("it does not take one answer")
 					}
-				}
-				next(true) // its tool does not get to its question
-				answer("before")
-				next(true)
-				answer("between")
-				next(false)
-				answer("after")
-				p.settle()
-				close(slow) // the ones of the apps that are gone do nothing any more
-				time.Sleep(10 * time.Millisecond)
-				want := `"text":"refused"`
-				if yes {
-					want = `"text":"pushed"`
-				}
-				if _, in := p.took(); len(in) != 1 || !strings.Contains(in[0], want) || acts == 1 != yes || len(p.asks) != 1 {
-					t.Errorf("it acted %d times, asked %q and got %q", acts, p.asks, in)
-				}
-			})
+					if when == "while it is handed over" {
+						p.next()
+					}
+					if when == "in the first" {
+						if said.OK && rule == "something else" {
+							p.until("it asks anew", func(*run) bool { return len(p.asked()) == 2 })
+						}
+						p.next() // only once it did all, or asks again
+					}
+					switch {
+					case said.Nobody:
+						p.ends(0, wire.NobodyText)
+					case !said.OK:
+						p.ends(0, "refused")
+					case rule == wire.No:
+						p.ends(0, notAny)
+					case rule == "something else":
+						p.until("it asks anew", func(*run) bool { return len(p.asked()) == 2 })
+						if p.acts.Load() > 0 || !p.h.Answer("s", p.asked()[1], true, true) {
+							t.Fatal("the yes counted for another question")
+						}
+						p.ends(1, "pushed")
+					default:
+						p.ends(1, "pushed")
+					}
+					if !said.OK && p.calls.Load() > 0 {
+						t.Errorf("it began %d times after a no", p.calls.Load())
+					}
+					if asks := len(p.asked()); asks != 1 && rule != "something else" {
+						t.Errorf("asked %d times", asks)
+					}
+				})
+			}
 		}
 	}
+}
+
+// A tool that is really carried out cannot be handed over, also if it asked nothing after
+// the yes. So it is not carried out twice.
+func TestAToolThatActsIsNotHandedOver(t *testing.T) {
+	for _, rule := range []string{wire.Yes, wire.Asks} {
+		p := hands(t, rule, 1)
+		p.works = make(chan struct{})
+		p.next()
+		p.h.Answer("s", p.asks[0], true, true)
+		for p.acts.Load() == 0 {
+			if _, why := p.run().letGo(0); why != notTool {
+				t.Fatalf("%s: before it acts: %q", rule, why)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if _, why := p.run().letGo(20 * time.Millisecond); why != notTool {
+			t.Fatalf("%s: while it acts: %q", rule, why)
+		}
+		close(p.works)
+		p.next()
+		if p.ends(1, "pushed"); p.calls.Load() != 1 {
+			t.Errorf("%s: it began %d times", rule, p.calls.Load())
+		}
+	}
+}
+
+// Of two equal tools each gets its own answer, and one that comes later is another one.
+func TestTwoEqualToolsWaitForTheirAnswers(t *testing.T) {
+	for _, rule := range []string{wire.Yes, wire.Asks, wire.No} {
+		for _, first := range []bool{true, false} {
+			for times := range 2 {
+				p := hands(t, rule, 2)
+				for range times + 1 {
+					p.next()
+					p.still(2)
+				}
+				p.h.Answer("s", p.asks[0], first, true)
+				yes := map[string]string{wire.No: notAny}[rule]
+				if yes == "" {
+					yes = "pushed"
+				}
+				p.until("the first has its answer", func(r *run) bool { return len(r.under) == 1 })
+				if _, in := p.took(); len(in) != 1 || len(p.run().asks) != 1 {
+					t.Fatalf("%s: after one answer the agent got %q", rule, in)
+				}
+				p.h.Answer("s", p.asks[1], !first, true)
+				acts := int32(1)
+				if rule == wire.No {
+					acts = 0
+				}
+				p.ends(acts, yes, "refused")
+			}
+		}
+	}
+
+	p := hands(t, wire.Asks, 1)
+	p.next()
+	p.tape.says(pushes(wire.Claude, 2) + "\n")
+	p.until("the new one asks itself", func(r *run) bool { return len(r.asks) == 2 })
+	if p.h.Answer("s", p.asked()[1], false, true); len(p.asked()) != 2 {
+		t.Errorf("asked %q", p.asks)
+	}
+	p.until("only that one has its answer", func(r *run) bool { return len(r.under) == 1 })
+	if _, in := p.took(); len(in) != 1 || !strings.Contains(in[0], `"request_id":"2"`) {
+		t.Errorf("the agent got %q", in)
+	}
+	p.h.Answer("s", p.asks[0], true, true)
+	p.ends(1, "refused", "pushed")
+}
+
+// Nobody has to answer a question whose turn ended, or whose answer is lost. The agent
+// hears the same as without another app, and the tool never begins.
+func TestAToolThatWaitsEndsWithItsTurn(t *testing.T) {
+	for name, end := range map[string]func(p *handed){
+		"the turn": func(p *handed) { p.run().finish("", func(wire.Event) {}) },
+		"the lost": func(p *handed) { p.h.Lose("s", p.asks[0]) },
+	} {
+		for _, rule := range []string{wire.Yes, wire.Asks} {
+			p := hands(t, rule, 1)
+			p.next()
+			end(p)
+			if p.ends(0, "refused"); p.calls.Load() > 0 {
+				t.Errorf("%s: it began", name)
+			}
+		}
+	}
+	// A yes that cannot be taken off the disk does not count, and the new question is that
+	// of the tool too.
+	kept := &notes{full: true, behind: true}
+	k := hands(t, wire.Yes, 1)
+	k.next()
+	k.h.Keeper = kept
+	k.h.Answer("s", k.asks[0], true, true)
+	if ids := k.asked(); len(ids) != 2 || k.calls.Load() > 0 {
+		t.Fatalf("asked %q, and it began %d times", ids, k.calls.Load())
+	}
+	kept.full = false
+	k.next()
+	k.h.Answer("s", k.asked()[1], true, true)
+	k.ends(1, "pushed")
+
+	// A yes of a turn that is over does not count in the next one.
+	p := hands(t, wire.Asks, 1)
+	p.next()
+	r := p.run()
+	r.mu.Lock()
+	r.under[0].ask, r.under[0].yes = "", &yes{r.asks[p.asks[0]].hash, Said{OK: true}}
+	hash := r.under[0].yes.hash
+	r.dropAsks()
+	if _, there := r.said(hash); there {
+		t.Error("the yes is still there")
+	}
+	r.mu.Unlock()
 }
 
 // The rights are those of the new app. A step that was held goes by them, and a question
@@ -1018,6 +1268,7 @@ func TestTheRightsAreThoseOfNow(t *testing.T) {
 		p.folder = t.TempDir()
 		p.step(seenLine{Do: "say", ID: "m1", Text: "go"})
 		p.step(seenLine{Out: mayI("1", "Bash", `{"command":"ask me"}`)})
+		p.step(seenLine{Out: pushes(wire.Claude, 3)})
 		p.h.Pause()
 		p.step(seenLine{Out: mayI("2", "Bash", `{"command":"make it"}`)})
 		p.in, p.events = nil, nil
@@ -1028,6 +1279,8 @@ func TestTheRightsAreThoseOfNow(t *testing.T) {
 		p.view.leave()
 		p.h = p.app()
 		p.h.Decide = func(string, Action) string { return may }
+		tool := &handed{player: p, rule: may}
+		p.h.Call = tool.call(p.h)
 		p.view = &view{tape: p.tape, at: parcel.read}
 		n, err := p.h.unpack(parcel, []Account{{ID: "own", Kind: wire.Own}}, nil, p.view)
 		if err != nil {
@@ -1053,6 +1306,21 @@ func TestTheRightsAreThoseOfNow(t *testing.T) {
 		}
 		if p.h.Answer("s", "q-1", false, true); n.asks["q-1"].ev.ID != "" {
 			t.Errorf("%s: it takes no answer", may)
+		}
+		// The same for a question of a tool of Workmate: the rule of now only counts after a yes.
+		own := p.asks[1]
+		if _, open := n.asks[own]; !open || tool.calls.Load() > 0 {
+			t.Fatalf("%s: the tool did not wait for its answer", may)
+		}
+		p.in = nil
+		p.h.Answer("s", own, true, true)
+		p.settle()
+		acts, says := int32(1), `"text":"pushed"`
+		if may == wire.No {
+			acts, says = 0, notAny
+		}
+		if _, in := p.took(); len(in) != 1 || !strings.Contains(in[0], says) || tool.acts.Load() != acts || len(n.under) > 0 {
+			t.Errorf("%s: after a yes the tool acted %d times, and the agent got %q", may, tool.acts.Load(), in)
 		}
 	}
 }

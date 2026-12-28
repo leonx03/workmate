@@ -265,6 +265,7 @@ type question struct {
 	got   *Said           // the answer, if that waits until the update is over
 	ev    wire.Event      // the question itself, to ask it anew
 	name  string          // what the agent calls it, if it was asked anew
+	no    string          // what the agent hears of a tool of Workmate after a no, if that is all that the tool does then
 
 	step   string // of the agent that waits for it, if it is not one of Workmate itself
 	within bool   // it is in the middle of a step that runs
@@ -841,6 +842,9 @@ func (h *Host) answer(session, id string, got Said, here, lost bool) bool {
 func (r *run) askAnew(id string, q question) {
 	delete(r.asks, id)
 	q.name, q.got, q.ev.ID = cmp.Or(q.name, id), nil, newAsk()
+	if x := r.asker(id); x != nil {
+		x.ask = q.ev.ID
+	}
 	r.asks[q.ev.ID] = q
 	r.host.Emit(r.session, q.ev)
 }
@@ -860,6 +864,12 @@ func (r *run) release(id string, q question) {
 
 // give passes an answer on to who asked. The caller holds the lock.
 func (r *run) give(id string, asked question, got Said, lost bool) bool {
+	if x := r.asker(id); x != nil && x.begin != nil {
+		delete(r.asks, id)
+		r.asksChanged()
+		r.goesOn(x, asked, got)
+		return true
+	}
 	if asked.alone && !lost { // it stays here until its tool is there
 		asked.got = &got
 		r.asks[id] = asked
@@ -963,18 +973,24 @@ func (h *Host) Ask(session string, ev wire.Event) bool {
 // with it, or that nobody was there in time. A turn that ends takes its questions
 // back, and one can be lost; then there is no answer at all.
 func (h *Host) Answered(session string, ev wire.Event) (got Said, answered bool) {
-	got, answered = h.askedIn(session, ev, false)
+	return h.AnsweredOr(session, ev, "")
+}
+
+// AnsweredOr is Answered for a tool that does nothing after a no but give the agent
+// these words. Then another app can do that for it.
+func (h *Host) AnsweredOr(session string, ev wire.Event, no string) (got Said, answered bool) {
+	got, answered = h.askedIn(session, ev, false, no)
 	got.OK, got.Rest = got.OK && !got.Nobody, got.Rest && ev.Keep == wire.ThisSession
 	return got, answered
 }
 
-func (h *Host) askedIn(session string, ev wire.Event, within bool) (got Said, answered bool) {
+func (h *Host) askedIn(session string, ev wire.Event, within bool, no string) (got Said, answered bool) {
 	r := h.get(session)
 	if r == nil {
 		return Said{}, false
 	}
 	ev.Kind, ev.ID = wire.Ask, newAsk()
-	q := question{ev: ev, here: ev.Here, kinds: ev.Kinds, rest: ev.Keep == wire.ThisSession, done: make(chan Said, 1), within: within, text: ev.Tool + ": " + ev.Text, at: time.Now()}
+	q := question{ev: ev, here: ev.Here, kinds: ev.Kinds, rest: ev.Keep == wire.ThisSession, done: make(chan Said, 1), within: within, no: no, text: ev.Tool + ": " + ev.Text, at: time.Now()}
 	if !within {
 		q.hash = r.same(ev.Tool, ev.Text, ev.Detail, ev.Why, ev.Keep, fmt.Sprint(ev.Here))
 	}
@@ -982,6 +998,10 @@ func (h *Host) askedIn(session string, ev wire.Event, within bool) (got Said, an
 	if r.turns == 0 || r.stdin == nil {
 		r.mu.Unlock()
 		return Said{}, false
+	}
+	if got, ok := r.said(q.hash); ok {
+		r.mu.Unlock()
+		return got, true
 	}
 	if !r.takes(q) {
 		if got, ok := r.answered(q.hash); ok {
@@ -1003,6 +1023,12 @@ func (r *run) dropAsks() {
 	for _, q := range r.asks {
 		if q.done != nil {
 			close(q.done)
+		}
+	}
+	for i := range r.under { // the same for a tool that did not begin yet, and a yes is gone too
+		x := &r.under[i]
+		if x.yes = nil; x.ask != "" && x.begin != nil {
+			r.goesOn(x, r.asks[x.ask], Said{})
 		}
 	}
 	clear(r.asks)

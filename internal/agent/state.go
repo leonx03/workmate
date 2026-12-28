@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -85,6 +86,7 @@ type askState struct {
 	Kinds      []string
 	Act        *Action
 	Hash, Name string
+	No         string // what its tool says after a no
 	Got        *Said
 	Ev         wire.Event
 	Step, Text string
@@ -94,6 +96,7 @@ type askState struct {
 type lineState struct {
 	ID   string
 	Line []byte
+	Ask  string // of a tool: its question, that is open
 }
 
 type outputState struct {
@@ -182,6 +185,8 @@ const (
 	notBeside  = "something is asked beside the work"
 	notWithin  = "a question is open in the middle of a step"
 	notNamed   = "a message waits that nobody could send again"
+	notAlike   = "more than one tool of Workmate waits, and it is not known which one asks"
+	notWords   = "after a no to a tool of Workmate, that has more to do than say so"
 )
 
 // quiet says what of Workmate itself is under way for a session, or nothing if another
@@ -210,26 +215,36 @@ func (r *run) quiet() string {
 	case slices.ContainsFunc(r.queue, func(t turn) bool { return t.id == "" && !t.own }):
 		return notNamed
 	}
-	asking, alone := 0, 0
-	for _, q := range r.asks {
+	asking, words, free := 0, true, []request{}
+	for id, q := range r.asks {
 		switch {
 		case q.looks:
 			return notLook
 		case q.within:
 			return notWithin
+		case r.asker(id) != nil: // that tool did not begin here
 		case q.alone:
-			alone++
+			return notTool
 		case q.done != nil:
 			asking++
+			words = words && q.no != ""
 		}
 	}
-	// A tool that waits for a person or for something else did nothing yet. One that
-	// has to ask its question again can wait for something first, and counts once.
-	if alone == 0 {
-		asking += r.pause.idles
+	// A tool that waits for a person or for something else did nothing yet. One that goes
+	// on after a yes can do it any moment, unless all of them ask something now.
+	said := false
+	for _, x := range r.under {
+		if x.ask == "" {
+			free, said = append(free, x), said || x.yes != nil
+		}
 	}
-	if len(r.under) > asking+alone {
+	switch {
+	case len(free) > asking+r.pause.idles || said && len(free) > asking:
 		return notTool
+	case !words:
+		return notWords
+	case asking > 0 && slices.ContainsFunc(free, func(x request) bool { return x.what != free[0].what }):
+		return notAlike
 	}
 	if _, all := r.feed.rests(); !all {
 		return notSent
@@ -311,10 +326,16 @@ func (r *run) pack() (p parcel, back []string, err error) {
 	s.Turns -= len(back)
 	for id, q := range r.asks {
 		// A tool that did not ask it again yet still has to, also if this is the second time.
-		s.Asks[id] = askState{Rest: q.rest, Here: q.here, Tool: q.done != nil || q.alone, Raw: q.raw, Kinds: q.kinds, Act: q.act, Hash: q.hash, Name: q.name, Got: q.got, Ev: q.ev, Step: q.step, Text: q.text, At: q.at}
+		s.Asks[id] = askState{Rest: q.rest, Here: q.here, Tool: q.done != nil || q.alone, Raw: q.raw, Kinds: q.kinds, Act: q.act, Hash: q.hash, Name: q.name, No: q.no, Got: q.got, Ev: q.ev, Step: q.step, Text: q.text, At: q.at}
 	}
+	// Which tool asks what is only known if they are all the same, and then it does not
+	// matter; see quiet. What waits for something else asks nothing.
+	open := slices.DeleteFunc(slices.Sorted(maps.Keys(r.asks)), func(id string) bool { return r.asks[id].done == nil || r.asker(id) != nil })
 	for _, x := range r.under {
-		s.Under = append(s.Under, lineState{x.id, x.line})
+		if x.ask == "" && len(open) > 0 {
+			x.ask, open = open[0], open[1:]
+		}
+		s.Under = append(s.Under, lineState{x.id, x.line, x.ask})
 	}
 	s.Pause, s.Gauge = r.pause.pack(), r.gauge.pack()
 	s.Claude = &claudeState{Model: c.model, Effort: c.effort, Conversation: c.conversation, Brief: c.brief, Used: c.used, Greeted: c.greeted, Manual: c.manual, Unsized: c.unsized,
@@ -354,7 +375,7 @@ func (p *pausing) pack() pauseState {
 		s.Tasks[id] = taskState{t.use, t.kind, t.text, t.parent, t.behind, t.since, packOutput(t.output), t.recent}
 	}
 	for _, x := range p.later {
-		s.Later = append(s.Later, lineState{x.id, x.line})
+		s.Later = append(s.Later, lineState{ID: x.id, Line: x.line})
 	}
 	if x := p.left; x != nil {
 		s.Left = &leftState{x.id, x.text, x.since, x.before, x.looked, x.let}
@@ -508,10 +529,10 @@ func (h *Host) unpack(p parcel, accounts []Account, more []Tool, agent process) 
 		r.queue = append(r.queue, t.turn())
 	}
 	for _, x := range s.Under {
-		r.under = append(r.under, request{later: later{x.ID, x.Line}})
+		r.under = append(r.under, request{later: later{x.ID, x.Line}, ask: x.Ask})
 	}
 	for id, a := range s.Asks {
-		q := question{rest: a.Rest, raw: a.Raw, kinds: a.Kinds, here: a.Here, alone: a.Tool, act: a.Act, hash: a.Hash, got: a.Got, ev: a.Ev, name: a.Name, step: a.Step, text: a.Text, at: a.At}
+		q := question{rest: a.Rest, raw: a.Raw, kinds: a.Kinds, here: a.Here, alone: a.Tool, act: a.Act, hash: a.Hash, no: a.No, got: a.Got, ev: a.Ev, name: a.Name, step: a.Step, text: a.Text, at: a.At}
 		if a.Act != nil {
 			if q.after, q.act = r.after(*a.Act); q.after == nil {
 				// Something had to be looked at after a yes. If that cannot be done any
@@ -527,8 +548,9 @@ func (h *Host) unpack(p parcel, accounts []Account, more []Tool, agent process) 
 }
 
 // goOn takes a session over that unpack made, and hears its agent from there. First what
-// waited goes on: the tools of Workmate from the start, and the steps that were held by
-// the rights of now. It is called once, and not while steps are held.
+// waited goes on: the tools of Workmate that asked nothing from the start, and the steps
+// that were held by the rights of now. A tool that asked something waits for the answer.
+// It is called once, and not while steps are held.
 func (h *Host) goOn(r *run) error {
 	h.mu.Lock()
 	if h.all[r.session] != nil {
