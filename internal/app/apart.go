@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -111,10 +112,21 @@ var errApart = errors.New("this account may not work on this computer without a 
 // All else follows the setting of the computer, and the linked folder around it if
 // there is one: that has rules that count here too, so nobody gets past those.
 func (a *App) withOwn(list []wire.Folder, w work) []wire.Folder {
-	if !w.Apart {
+	if list = a.asNamed(list, w); !w.Apart {
 		return list
 	}
 	return a.ownBy(a.Config(), list, w)
+}
+
+// asNamed gives the rules as they count for the model of a session. If only a short name of
+// that is known, it is in no folder that is kept for some models.
+func (a *App) asNamed(list []wire.Folder, w work) []wire.Folder {
+	cfg := a.Config()
+	i := slices.IndexFunc(cfg.Accounts, func(x agent.Account) bool { return x.ID == w.Account })
+	if i < 0 || w.Real == "" || rights.Full(cfg.Accounts[i].Kind, w.Real) {
+		return list
+	}
+	return rights.Untick(list, w.Account)
 }
 
 // ownBy is that by a configuration that need not be the one of now.

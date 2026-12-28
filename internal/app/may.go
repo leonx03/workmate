@@ -270,7 +270,21 @@ func (a *App) askedFirst() (list []string) {
 // began after it, and goes on. A yes for longer ends in any case, and with it a task that
 // began on that alone.
 func (a *App) interrupt(session string, only ...string) {
-	if len(only) == 0 || slices.Contains(a.preparing(), session) || a.opt.Agent.Knows(session, only...) {
+	a.interruptIf(session, a.has(session, only...), only...)
+}
+
+// has reports whether one of these messages is not over yet: it is on its way to the
+// agent, or that has it. Without names that is whatever there is.
+func (a *App) has(session string, only ...string) bool {
+	a.works.mu.Lock()
+	comes := slices.ContainsFunc(a.works.halts, func(h *halting) bool { return h.session == session && slices.Contains(only, h.message) })
+	a.works.mu.Unlock()
+	return len(only) == 0 || comes || a.opt.Agent.Knows(session, only...)
+}
+
+// interruptIf is interrupt for who looked before whether there was something to stop.
+func (a *App) interruptIf(session string, has bool, only ...string) {
+	if has {
 		a.deskTurn(session, true) // also with names: who presses Stop wants the mouse to rest
 	} else {
 		a.desks.forget(session)
@@ -401,6 +415,16 @@ func may(list []wire.Folder, w work) error {
 	}
 	return nil
 }
+
+// strict reports whether a session works in a folder that is kept for some models.
+func strict(list []wire.Folder, w work) bool {
+	f := rights.Around(list, w.Folder)
+	return f != nil && rights.Strict(f, w.Account)
+}
+
+// errAnew is for a message whose agent was started before its folder was kept for some
+// models. It can use others beside the one that may.
+var errAnew = errors.New("this folder was just kept for some models, so this needs a new agent; send it again")
 
 // errWhich is for a model that is not known, where one of the account never may. A yes
 // would be about a model that nobody can name.

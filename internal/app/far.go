@@ -626,6 +626,12 @@ func (a *App) visit(x *far) (w work, goes bool) {
 		s.Accounts[stranger] = x.Kind == wire.Own
 		w.list = rights.Fill(w.list, s)
 	}
+	// Where the session runs, a short name can mean another model than here. An older app
+	// there does not tell which one it is.
+	if w.Real != cmp.Or(x.Real, x.Model) {
+		w.list = rights.Untick(w.list, w.Account)
+	}
+	w.list = a.asNamed(w.list, w)
 	// Until a person confirms how agents work here, sessions elsewhere ask as they did.
 	w.waits = !free || !cfg.Chosen
 	return w, !w.waits

@@ -22,6 +22,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/leonx03/workmate/internal/release"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 	"github.com/leonx03/workmate/web"
@@ -198,6 +199,9 @@ func New(opt Options) (_ *Server, err error) {
 	s.closing.unlock = unlock
 	s.closing.life, s.closing.end = context.WithCancel(context.Background())
 	s.desks.all, s.desks.was = map[string]*desktop{}, map[string]waited{}
+	if err = s.desks.open(filepath.Join(opt.Dir, "stops.json"), func(session, computer string) bool { return has(session) && dev.all[computer] != nil }); err != nil {
+		return nil, unreadable("stops.json", err)
+	}
 	s.nobody.times, s.nobody.now, s.nobody.all = opt.Nobody, time.Now, map[string]map[string]wait{}
 	if opt.Nobody == (NobodyTimes{}) {
 		s.nobody.times = usualWaits
@@ -300,6 +304,16 @@ func Version() string {
 		}
 	}
 	return "dev"
+}
+
+// Release is the name of the release that this is, such as 2026.12.28, and empty in an
+// own build: -ldflags "-X github.com/leonx03/workmate/internal/server.Release=..."
+var Release string
+
+// Build is what a newer release is compared with.
+func Build() release.Build {
+	info, _ := debug.ReadBuildInfo()
+	return release.Of(Release, info)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -1254,6 +1268,7 @@ func (s *Server) Remove(id string) error {
 		}
 	}
 	s.mu.Unlock()
+	s.desks.gone(id)
 	s.pushState()
 	return nil
 }

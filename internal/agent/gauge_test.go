@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -37,7 +38,7 @@ func TestGaugeAddsUp(t *testing.T) {
 	after(300)
 	got, took := g.end()
 	want := wire.Turn{Prep: 3000, Start: 400, Model: 1500, Tools: 700, Asked: 60_000, Compact: 50, First: 1400, Asks: 1}
-	if got != want || took != 2650 {
+	if !reflect.DeepEqual(got, want) || took != 2650 {
 		t.Errorf("%+v, %d", got, took)
 	}
 	if a.MS != 700 || b.MS != 100 {
@@ -48,7 +49,7 @@ func TestGaugeAddsUp(t *testing.T) {
 	after(5000)
 	g.begin(0, time.Second, false)
 	after(10)
-	if got, _ := g.end(); got != (wire.Turn{Queue: 1000, Model: 10}) {
+	if got, _ := g.end(); !reflect.DeepEqual(got, wire.Turn{Queue: 1000, Model: 10}) {
 		t.Errorf("%+v", got)
 	}
 }

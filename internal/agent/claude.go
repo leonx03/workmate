@@ -2,6 +2,7 @@ package agent
 
 import (
 	"cmp"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -71,8 +72,9 @@ type claude struct {
 	model        string
 	effort       string
 	conversation string
-	brief        string // that it got
-	used         *tally // by this program, up to the last turn; nothing if it is not known
+	brief        string           // that it got
+	used         *tally           // by this program, up to the last turn; nothing if it is not known
+	each         map[string]tally // the same for each model
 	greeted      bool
 	manual       bool              // it does not summarise by itself
 	unsized      bool              // nobody knows how much the model holds
@@ -86,6 +88,42 @@ type claude struct {
 	shown  map[string]bool // the tools of this turn that the server heard of
 	shells map[string]bool // of those, the commands without a result
 	behind bool            // something went to the background since the last result
+
+	// Claude Code can be in a turn of its own when it gets a message, before Workmate read
+	// that. It takes the message along at the next step of that turn, or begins with it
+	// after that turn. Newer ones tell which. The lock of the run is for these.
+	sent  string // the name of the last message
+	tells bool   // it says when it begins with a message
+	began bool   // it did with the last one, or never will
+	first bool   // a turn of its own goes before that one
+}
+
+// newName gives a message a name of its own, in the form that Claude Code asks for.
+func newName() string {
+	b := make([]byte, 16)
+	rand.Read(b)
+	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+// inOwn reports whether it is in a turn of its own, and the message still waits.
+func (c *claude) inOwn() bool {
+	c.r.mu.Lock()
+	defer c.r.mu.Unlock()
+	return c.first && !c.began
+}
+
+// ownEnd reports whether what ended is a turn of its own, and the message still waits. An
+// answer to a message has no origin.
+func (c *claude) ownEnd(l line) bool {
+	c.r.mu.Lock()
+	defer c.r.mu.Unlock()
+	if !c.tells || c.began || c.sent == "" || len(l.Origin) == 0 || string(l.Origin) == "null" {
+		return false
+	}
+	c.first = false
+	c.r.forget()
+	return true
 }
 
 // show tells of a tool, once. That comes before the tool may do anything, so
@@ -163,7 +201,8 @@ func (c *claude) begin(t turn) error {
 	if t.compact {
 		text = strings.TrimSpace("/compact " + strings.Join(strings.Fields(t.text), " "))
 	}
-	return c.r.sendTurn(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": text}})
+	c.sent, c.began, c.first = newName(), false, false
+	return c.r.sendTurn(map[string]any{"type": "user", "uuid": c.sent, "message": map[string]any{"role": "user", "content": text}})
 }
 
 func (c *claude) control(request map[string]any) error {
@@ -183,7 +222,14 @@ func stamp() int64 {
 	}
 }
 
-func (c *claude) interrupt() error { return c.control(map[string]any{"subtype": "interrupt"}) }
+func (c *claude) interrupt() error {
+	if c.first && !c.began { // else it begins with the message once its own turn is stopped
+		if err := c.control(map[string]any{"subtype": "cancel_async_message", "message_uuid": c.sent}); err != nil {
+			return err
+		}
+	}
+	return c.control(map[string]any{"subtype": "interrupt"})
+}
 
 func (c *claude) answer(id string, input json.RawMessage, ok bool) error {
 	return c.reply(id, input, ok, "Refused by the user.")
@@ -219,6 +265,9 @@ type line struct {
 	Tasks     json.RawMessage `json:"tasks"`
 	Synthetic bool            `json:"isSynthetic"` // a message that Claude Code wrote itself
 	Status    string          `json:"status"`
+	Origin    json.RawMessage `json:"origin"` // of a result: what began that turn, if no message did
+	About     string          `json:"command_uuid"`
+	State     string          `json:"state"` // of the message with that name
 
 	CompactResult string `json:"compact_result"`
 	CompactError  string `json:"compact_error"`
@@ -245,7 +294,10 @@ type line struct {
 		Message json.RawMessage `json:"message"`
 	} `json:"request"`
 	Event struct {
-		Type  string `json:"type"`
+		Type    string `json:"type"`
+		Message struct {
+			Model string `json:"model"`
+		} `json:"message"`
 		Delta struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
@@ -296,6 +348,9 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 		r.gauge.life()
 	}
 	sub := l.Parent != nil && *l.Parent != ""
+	if !sub && r.otherwise(cmp.Or(l.Event.Message.Model, l.Message.Model)) {
+		return
+	}
 	if c.guess && !sub && (l.Type == "stream_event" || l.Type == "assistant") { // the turn goes on, so no other summary comes
 		c.guess = false
 		c.measure()
@@ -318,7 +373,7 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 		for _, b := range blocks(l.Message.Content) {
 			switch {
 			case b.Type == "text" && !sub && strings.TrimSpace(b.Text) != "":
-				if r.summarises() { // these are words of Claude Code, about the summary
+				if r.summarises() && !c.inOwn() { // these are words of Claude Code, about the summary
 					if inner(c.failed) && !inner(b.Text) {
 						c.failed = b.Text
 					}
@@ -342,12 +397,21 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 		}
 	case "system":
 		if l.Subtype == "init" && c.greeted {
+			r.mu.Lock()
+			c.first = c.tells && !c.began && c.sent != ""
+			r.mu.Unlock()
 			r.itself()
 		}
 		c.tasks(l.Subtype, raw, emit)
 		// Claude Code can put any tool in the background by itself.
 		c.behind = c.behind || l.Subtype == "task_started" && string(l.Behind) == "true" || l.Subtype == "background_tasks_changed" && len(l.Tasks) > len("[]")
 		c.system(l, raw, emit)
+	case "command_lifecycle":
+		r.mu.Lock()
+		if c.tells = true; l.About == c.sent && l.State != "queued" {
+			c.began = true
+		}
+		r.mu.Unlock()
 	case "control_response":
 		c.usage(l, emit)
 		c.heard(l)
@@ -381,6 +445,11 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 	case "result":
 		clear(c.shown)
 		c.count(raw)
+		if c.ownEnd(l) {
+			c.failed = ""
+			c.measure()
+			return
+		}
 		problem := ""
 		if l.IsError {
 			problem = wire.Problem(l.Result)
@@ -414,6 +483,8 @@ type tally struct {
 	New   int `json:"cacheCreationInputTokens"`
 	Cache int `json:"cacheReadInputTokens"`
 	Out   int `json:"outputTokens"`
+
+	Name string `json:"canonicalModel"` // only of a model that worked since the program started, and not of one that it remembers
 }
 
 // count adds the tokens of a turn. Claude Code counts those of its helpers
@@ -427,11 +498,17 @@ func (c *claude) count(raw []byte) {
 		all.In, all.New, all.Cache, all.Out = all.In+m.In, all.New+m.New, all.Cache+m.Cache, all.Out+m.Out
 	}
 	u := l.Usage
-	turn := tally{u.In, u.New, u.Cache, u.Out}
+	turn := tally{In: u.In, New: u.New, Cache: u.Cache, Out: u.Out}
 	if was := c.used; was != nil && all.In >= was.In && all.New >= was.New && all.Cache >= was.Cache && all.Out >= was.Out {
-		turn = tally{all.In - was.In, all.New - was.New, all.Cache - was.Cache, all.Out - was.Out}
+		turn = tally{In: all.In - was.In, New: all.New - was.New, Cache: all.Cache - was.Cache, Out: all.Out - was.Out}
 	}
 	c.used = &all
+	if c.r.only {
+		c.r.gauge.others(c.others(l.Models))
+	}
+	if l.Models != nil {
+		c.each = l.Models
+	}
 	c.r.gauge.spent(turn.In+turn.New+turn.Cache, turn.Cache, turn.Out, 0)
 }
 
