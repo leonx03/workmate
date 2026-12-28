@@ -37,6 +37,7 @@ type madeUp struct {
 	most   int
 	state  string // that a driver is in
 	slow   bool   // a step takes until the driver closes
+	fails  error  // what comes of a step that began
 	shield bool
 	shots  int
 	fixed  bool                   // no program comes to the front
@@ -141,7 +142,7 @@ func (d *madeUpDriver) Do(ctx context.Context, s desk.Step) error {
 		return err
 	}
 	d.m.mu.Lock()
-	slow := d.m.slow
+	slow, fails := d.m.slow, d.m.fails
 	d.m.steps = append(d.m.steps, s)
 	d.m.mu.Unlock()
 	if slow {
@@ -151,7 +152,7 @@ func (d *madeUpDriver) Do(ctx context.Context, s desk.Step) error {
 		}
 		return errors.New("DeskDive stopped")
 	}
-	return nil
+	return fails
 }
 func (d *madeUpDriver) State(context.Context) (string, error) {
 	d.m.mu.Lock()
@@ -1236,6 +1237,38 @@ func TestTypingWatchesTheWindow(t *testing.T) {
 	c.m.set(func() { c.m.fixed = false })
 	if got := get(t, c.use(c.id, map[string]any{"do": "look"})); !got.ok || c.m.most != 1 {
 		t.Errorf("%d drivers: %+v", c.m.most, got)
+	}
+}
+
+// TestATextThatFailsHalfway: a model that hears that nothing was done types it
+// all again.
+func TestATextThatFailsHalfway(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 10)
+	text := map[string]any{"do": "type", "text": "a long text"}
+	const part = "something of the text can be there"
+	c.m.set(func() { c.m.fails = errors.New("DeskDive did not finish this: failed Model deadline exceeded") })
+	if got := c.act(text, click(5, 5)); !got.ok || !strings.Contains(got.text, "Did 0 of 2") || !strings.Contains(got.text, part) || strings.Contains(got.text, "not done") {
+		t.Errorf("the time was over: %+v", got)
+	}
+	if got := c.act(click(5, 5)); !strings.Contains(got.text, "Step 1 was not done") || strings.Contains(got.text, part) {
+		t.Errorf("a click is no text: %+v", got)
+	}
+	c.m.set(func() { c.m.fails = &desk.Halt{State: desk.Paused} })
+	if got := c.act(text); !got.ok || !strings.Contains(got.text, part) || !strings.Contains(got.text, "was at the computer") {
+		t.Errorf("a person came in between: %+v", got)
+	}
+	c.m.set(func() { c.m.fails = &desk.Refused{Why: "DeskDive did not do this: nack"} })
+	if got := c.act(text); !got.ok || !strings.Contains(got.text, "Step 1 was not done") || strings.Contains(got.text, part) {
+		t.Errorf("a refusal: %+v", got)
+	}
+	c.m.set(func() { c.m.fails = nil })
+	before := len(c.m.done())
+	if got := c.act(click(5, 5), map[string]any{"do": "type", "text": strings.Repeat("x", mostText+1)}); got.ok || !strings.Contains(got.text, "Nothing was done") || len(c.m.done()) != before {
+		t.Errorf("too long: %+v", got)
+	}
+	if c.m.most != 1 {
+		t.Errorf("%d drivers at once", c.m.most)
 	}
 }
 
