@@ -299,9 +299,11 @@ func (a *App) realModel(ctx context.Context, x agent.Account, model string) stri
 }
 
 // usualModel is the full name of the model that an account takes if a message names
-// none. Empty means unknown.
+// none. Empty means unknown. It asks the account only where a folder has a setting for
+// single models.
 func (a *App) usualModel(ctx context.Context, x agent.Account) string {
-	return a.withModels(ctx, x, true).Usual
+	ask := slices.ContainsFunc(a.Config().Folders, func(f wire.Folder) bool { return rights.PerModel(&f, x.ID) })
+	return a.withModels(ctx, x, ask).Usual
 }
 
 // withModels gives what is known of an account. With ask, and just after the start, it
@@ -383,7 +385,9 @@ func may(list []wire.Folder, w work) error {
 	if rights.Unsure(f, w.Account, w.Real) {
 		return errWhich
 	}
-	if rights.Level(f, w.Account, w.Real) == wire.Asks && !slices.Contains(w.Uses, w.Account+" "+w.Real) {
+	// Without a setting for single models a yes from before the name was known stays one.
+	before := w.Model == "" && !rights.PerModel(f, w.Account) && slices.Contains(w.Uses, w.Account+" ")
+	if rights.Level(f, w.Account, w.Real) == wire.Asks && !before && !slices.Contains(w.Uses, w.Account+" "+w.Real) {
 		return errNotYet
 	}
 	return nil

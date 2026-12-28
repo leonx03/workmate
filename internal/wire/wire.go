@@ -993,6 +993,7 @@ type Far struct {
 	Kind    string `json:"kind,omitempty"`
 	Account string `json:"account,omitempty"`
 	Model   string `json:"model,omitempty"`
+	Real    string `json:"real,omitempty"` // the full name of the model at work, as the app of the session says it; empty is not known
 }
 
 // FarStep is what the computer that carries out a Far says about it.
