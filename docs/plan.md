@@ -568,7 +568,7 @@ For own models you say which ones read images. If the server of a model says tha
 
 **Own models point in their own way.** Some give places in pixels of the picture, others from 0 to 1000 over it, and some mix the two when they are asked for pixels. So Workmate tests each own model that reads images: it asks for the middle of 24 buttons in a drawn picture, first on the scale of 0 to 1000 and then in pixels. A way passes with 22 places inside their button. The text with every picture then asks that model in the way that passed, in the same words as the test, and Workmate converts.
 
-- The test runs by itself when you say that a model reads images, when the switch goes on, and when an untested model wants to begin a task. It can take a minute, because the model may think first. Settings has **Test again**.
+- The test runs by itself when you say that a model reads images, when the switch goes on, and when an untested model wants to begin a task. It can take some minutes, because the model may think first; each of the two questions has at most three. Settings has **Test again**.
 - A model that passes neither way, or that was never tested, may look, type and press keys, but give no place: no click, move, drag, scroll or closer look.
 - Claude and ChatGPT get pixels and no test.
 

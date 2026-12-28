@@ -56,7 +56,7 @@ const (
 	aimPass          = 22         // buttons that a model has to hit
 )
 
-var aimTime = 3 * time.Minute // for a whole test; a model may think first
+var aimTime = 3 * time.Minute // for one question; a model may think first
 
 var errNoAim = errors.New("only an own model that reads images can be tested")
 
@@ -103,7 +103,7 @@ func (a *App) aim(account, model string) error {
 	a.aims.mu.Unlock()
 
 	a.aims.one.Lock()
-	ctx, cancel := context.WithTimeout(context.Background(), aimTime)
+	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		select {
 		case <-a.desks.quit:
@@ -140,7 +140,9 @@ func tryAim(ctx context.Context, x agent.Account, model string) (agent.Outcome, 
 	}
 	best := agent.Outcome{Model: model, Of: len(aimButtons)}
 	for _, way := range []string{agent.Scale, agent.Pixels} {
-		spots, err := agent.Aim(ctx, x, model, aimPicture, names, pointing(way))
+		one, cancel := context.WithTimeout(ctx, aimTime)
+		spots, err := agent.Aim(one, x, model, aimPicture, names, pointing(way))
+		cancel()
 		if errors.Is(err, agent.ErrNoAnswer) {
 			return best, err
 		}

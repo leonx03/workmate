@@ -3242,7 +3242,7 @@ function aimPart() {
   const aims = app.desk?.aims, key = 'clicks', n = x => x.toLocaleString('en-US');
   if (!app.desk?.on || !aims) return '';
   const line = x => {
-    const says = x.busy ? el('div', {class: 'spin sm'}, 'Points at 24 drawn buttons. This can take a minute.')
+    const says = x.busy ? el('div', {class: 'spin sm'}, 'Points at 24 drawn buttons. This can take some minutes.')
       : x.silent ? el('div', {class: 'bad sm'}, 'Its server did not answer, so the test did not run.' + (x.known ? ' What an earlier test found still counts.' : ' Until it does, this model gets no clicks.'))
       : !x.known ? el('div', {class: 'dim sm'}, 'Not tested yet. That happens by itself when it first uses the desktop.')
       : !x.way ? el('div', {class: 'bad sm'}, `Points badly: hits ${x.hits} of ${x.of} drawn buttons. It can look and type, but it gets no clicks.`)
