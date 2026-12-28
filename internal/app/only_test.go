@@ -560,3 +560,35 @@ func TestNoAgentGoesOnWithACopyThatItsModelMayNotHave(t *testing.T) {
 		}
 	}
 }
+
+// When a folder becomes kept for some models, an agent at rest there goes: it can begin a
+// turn by itself, with other models for its helpers. One at work goes after its turn. The
+// next message gets one that is held.
+func TestAnAgentOfBeforeDoesNotStayInAKeptFolder(t *testing.T) {
+	for _, works := range []bool{false, true} {
+		m, id, say := keptFor(t, false)
+		if works {
+			m.sayWith(t, "s", "big", "hello (waits)")
+			m.until("it is at work", func() bool { return m.opt.Agent.Working("s") && len(m.preparing()) == 0 })
+		} else {
+			say("s", "big", "serve")
+		}
+		if !m.opt.Agent.Has("s", id) {
+			t.Fatal("there is no agent, so this proves nothing")
+		}
+		onlyModels(t, m.App, map[string]any{"folder": m.Config().Folders[0].Path, "picks": map[string][]string{id: {"big-1"}}})
+		if works {
+			if !m.opt.Agent.Working("s") {
+				t.Fatal("the turn with a tick stopped")
+			}
+			put1(t, filepath.Join(m.Config().Folders[0].Path, "1.goes"), "")
+		}
+		m.until("the agent of before is gone", func() bool { return !m.opt.Agent.Has("s", id) })
+		if m.has("s", wire.Stopped) {
+			t.Errorf("at work %v: the session stopped", works)
+		}
+		if got := say("s", "big", "which helpers"); got != "helpers run big-1" {
+			t.Errorf("at work %v: %s", works, got)
+		}
+	}
+}

@@ -411,6 +411,13 @@ func strict(list []wire.Folder, w work) bool {
 	return f != nil && rights.Strict(f, w.Account)
 }
 
+// binds lets no agent of a session stay in such a folder that is not held to one model.
+func (a *App) binds(session string, list []wire.Folder, w work) {
+	if strict(list, w) {
+		a.opt.Agent.Bind(session, "This folder was just kept for some models, so the session needs a new agent.")
+	}
+}
+
 // errAnew is for a message whose agent was started before its folder was kept for some
 // models. It can use others beside the one that may.
 var errAnew = errors.New("this folder was just kept for some models, so this needs a new agent; send it again")

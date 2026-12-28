@@ -592,6 +592,8 @@ func (a *App) enforce(old, now []wire.Folder) {
 			a.opt.Agent.Renew(id, news)
 		} else if w.Place == wire.Direct && stays(old, w) != stays(now, w) {
 			a.opt.Agent.Renew(id, "whether this folder works with GitHub changed; your next message goes on with that")
+		} else {
+			a.binds(id, now, w)
 		}
 	}
 }
