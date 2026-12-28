@@ -2884,7 +2884,7 @@ function badName(name) {
 }
 // hubBox is the part of the form for that. at gives the computer and the folder that are
 // chosen, folder goes to another one, and changed is for what goes along with it.
-function hubBox(at, folder, changed, {way, cancel} = {}) {
+function hubBox(at, folder, changed, {way, cancel, there} = {}) {
   const box = el('div', {}), dim = (...t) => el('div', {class: 'dim sm'}, ...t), ops = (...b) => el('div', {class: 'ops'}, ...b), button = (text, onclick, more) => el('button', {class: 'b', onclick, ...more}, text);
   let into = '', soft = () => {};
   const get = () => at()[1] && fresh.get || null, set = to => { fresh.get = to || undefined; hold(); box.show(); changed(); const e = matchMedia('(pointer:fine)').matches && box.querySelector('input') || box.querySelector('.step') || box.querySelector('.b'); e?.focus() };
@@ -2909,7 +2909,9 @@ function hubBox(at, folder, changed, {way, cancel} = {}) {
   // What the start that chooses again has on its way itself is not in the way of it.
   const hereIn = (from, name) => way && name.toLowerCase() === way.get.repo.toLowerCase() && from.coming?.includes(name.toLowerCase()) ? {} : ({at: from.here?.[name.toLowerCase()], coming: from.coming?.includes(name.toLowerCase())});
   const lookAt = repo => { const x = comings().find(x => x.computer === at()[0].id && x.get.repo.toLowerCase() === repo.toLowerCase()); return x ? button('Look at it', () => go('g/' + x.id), {'aria-label': 'Look at it: ' + repo}) : '' };
-  const goThere = (repo, path) => { wentTo = {c: at()[0].id, f: path, repo}; folder(path) };
+  // A new start goes to that folder in the form. One that chooses again starts there at once.
+  const itself = path => way && plain(path) === plain(way.folder), OWN = ' This start made that folder. Cancel goes back to it.';
+  const goThere = (repo, path, more) => itself(path) ? '' : button('Go there', ev => { if (there) return there(repo, ev.currentTarget); wentTo = {c: at()[0].id, f: path, repo}; folder(path) }, more);
   const comes = () => {
     const [c, f] = at(), n = name() || '…', up = rules();
     return el('div', {}, `It comes in ${placeName(c, join(into, n))}, `, heldBack(up) ? `linked as the only one there: ${base(up.path)} is not linked to GitHub, so Workmate asks you first.` : `linked at once, and follows the rules of ${base(up?.path || into)}.`,
@@ -2935,8 +2937,8 @@ function hubBox(at, folder, changed, {way, cancel} = {}) {
     if (!x.signed) return noSign(c);
     if (x.problem && !(g.mode === 'new' ? x.owners : x.repos)?.length) return failed(x.problem);
     if (g.mode === 'new') return create(g, x);
-    const says = r => { const h = hereIn(x, r.name), where = h.at && placeName(c, h.at); return [dim(r.typed ? 'not in your list' : h.coming ? `on its way to ${where} already` : h.at ? `here already, in ${where}` : [...about(r), r.pushed && ago(r.pushed)].filter(Boolean).join(' · '))] };
-    const act = r => { const h = hereIn(x, r.name); return h.coming ? lookAt(r.name) : h.at ? button('Go there', () => goThere(r.name, h.at), {'aria-label': 'Go there: ' + r.name}) : button('Choose', () => set({mode: 'got', repo: r.name}), {'aria-label': 'Choose ' + r.name}) };
+    const says = r => { const h = hereIn(x, r.name), where = h.at && placeName(c, h.at); return [dim(r.typed ? 'not in your list' : h.coming ? `on its way to ${where} already` : h.at ? `here already, in ${where}${itself(h.at) ? '.' + OWN : ''}` : [...about(r), r.pushed && ago(r.pushed)].filter(Boolean).join(' · '))] };
+    const act = r => { const h = hereIn(x, r.name); return h.coming ? lookAt(r.name) : h.at ? goThere(r.name, h.at, {'aria-label': 'Go there: ' + r.name}) : button('Choose', () => set({mode: 'got', repo: r.name}), {'aria-label': 'Choose ' + r.name}) };
     return step(' repos', ops(button('New repository', () => set({mode: 'new', name: (hub.text || '').includes('/') ? '' : (hub.text || '').trim()})), quit()), el('div', {}, 'Or one that you can use already, the last changed first:'),
       ...repoList(hub, () => hub.list, {says, act, most: 6, cls: 'found'}), x.problem ? el('div', {class: 'bad sm'}, sentence(x.problem)) : '',
       x.more ? dim('You can use more than 1000. The ones that changed last are here; type owner/name for another one.') : '', x.part ? dim(`Workmate did not look in all folders on ${nameOf(c)}, so one of these can be there already.`) : '',
@@ -2949,7 +2951,7 @@ function hubBox(at, folder, changed, {way, cancel} = {}) {
     if (!k.r && !k.problem) return step('', el('b', {}, g.repo), dim(el('span', {class: 'spin'}), ' Looking on GitHub…'), ops(another, quit()));
     if (!k.r) return failed(k.problem, another);
     const r = k.r, head = el('div', {}, el('b', {}, r.name), dim(about(r).join(' · ')));
-    if (k.at) return step('', head, el('div', {}, k.coming ? `It is on its way to ${placeName(c, k.at)} already.` : `It is in Workmate already, in ${placeName(c, k.at)}.`), ops(k.coming ? lookAt(r.name) : button('Go there', () => goThere(r.name, k.at)), another, quit()));
+    if (k.at) return step('', head, el('div', {}, k.coming ? `It is on its way to ${placeName(c, k.at)} already.` : `It is in Workmate already, in ${placeName(c, k.at)}.${itself(k.at) ? OWN : ''}`), ops(k.coming ? lookAt(r.name) : goThere(r.name, k.at), another, quit()));
     const where = el('div', {'aria-live': 'polite'}), bad = el('div', {class: 'bad', role: 'alert'}), field = el('input', {'aria-label': 'Name of the folder', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false', oninput: () => { g.as = field.value.trim(); soft() }}), label = el('label', {}, el('span', {class: 'lb'}, 'Name of the folder'), field);
     field.value = name();
     soft = () => { const no = wrong(); bad.textContent = no; bad.hidden = !no; if (no) label.hidden = false; where.replaceChildren(comes()); changed() };
@@ -3206,7 +3208,7 @@ function openWay() {
   const place = () => list[folder.value], area = () => other ? git.into() || place().f : around, here = () => mayWork(c, area());
   let ruled = null;
   const git = hubBox(() => [c, place()?.f], to => { fresh = {...fresh, f: to, get: {mode: 'list'}}; hold(); inPlace(openWay) }, () => ruled == null ? 0 : (unasked(), ruled !== area()) ? moved() : show(),
-    {way: w, cancel: () => { fresh = {...fresh, other: false, get: undefined, f: around, toIn: around}; hold(); inPlace(openWay) }});
+    {way: w, there: (repo, b) => press('there', b, '', repo), cancel: () => { fresh = {...fresh, other: false, get: undefined, f: around, toIn: around}; hold(); inPlace(openWay) }});
   const first = (kind, model) => seatFor(c, area(), spot.place, kind, model), begin = {account: w.account, model: w.model, effort: w.effort};
   const rules = dim(), known = el('div', {}), role = el('select', {'aria-label': 'Kind of session'}, el('option', {value: ''}, 'Ordinary'), el('option', {value: 'manager'}, 'Manager')); role.value = fresh.role ?? w.role ?? '';
   role.onchange = () => { fresh.role = role.value; hold() };
@@ -3229,12 +3231,14 @@ function openWay() {
   const key = 'g/' + id, held = bags.get(key), theirs = () => w.files?.map(f => ({id: f.id, file: {name: f.name, size: f.size, type: f.type}, url: f.type ? `/api/sessions/${id}/files/${f.id}` : ''})) || [];
   if (form && (!held || onWay.filed !== w.n && !held.mine)) { const all = held || []; all.splice(0, all.length, ...theirs(), ...all.filter(x => !x.id)); bags.set(key, all) } // the same list, because files of it can be on their way
   onWay.filed = w.n;
-  const files = form && bag(key, text, () => seeing(here(), who), () => false, () => buttons.find(([, how]) => how === onWay.how)?.[0].click());
-  const press = (how, b, yes) => startOnce(async () => {
-    const says = !['stop', 'leave'].includes(how), mine = onWay, wrote = text.value; mine.said = null; mine.how = how;
+  const files = form && bag(key, text, () => seeing(here(), who), () => false, () => onWay.repo && send ? press('there', send, '', onWay.repo) : buttons.find(([, how]) => how === onWay.how)?.[0].click());
+  // repo is another one that is in Workmate already, to go there.
+  const press = (how, b, yes, repo) => startOnce(async () => {
+    const says = !['stop', 'leave'].includes(how), mine = onWay, wrote = text.value; mine.said = null; mine.how = how; mine.repo = repo;
     if (says && !wrote.trim() && !files.list.length) { text.focus(); return note('Write first what should be done.') }
+    if (repo && !spot.place) return note('Choose first where the session works: below, under Kind of session.');
     if (how === 'leave' && !confirm(leaves())) return;
-    const to = {id, computer: c.id, folder: how === 'other' ? git.target() : w.folder, get: how === 'other' ? git.wants() : w.get}; let goes = null;
+    const to = {id, computer: c.id, folder: how === 'other' ? git.target() : w.folder, get: how === 'other' ? git.wants() : repo ? {repo} : w.get}; let goes = null;
     const start = says && {...to, place: spot.place, role: role.value, ...pick(who), text: wrote}; // read now, because files can take minutes
     const say = async ids => {
       if (goes) await sayYes(to, w.n + 1, goes);
@@ -3256,6 +3260,7 @@ function openWay() {
       else mine.said = {text: noAnswer(e) ? 'There was no answer, so it is not known whether that was done. This is how it is now.' : sentence(e.message) + (e.status === 409 && !e.arrival ? ' This is how it is now.' : ''), id: e.arrival};
     }
     if (onWay === mine && view === 'g/' + id) await askWay(id);
+    if (repo && mine.said) $('main').querySelector('.pg > .halt')?.scrollIntoView({block: 'nearest'}); // the press was far above it
   }, b).then(() => { if (form && b.isConnected) show() });
   const way = (how, name, main) => { const b = el('button', {class: main ? 'b main' : 'b', onclick: () => how === 'choose' ? again() : press(how, b)}, name); if (how !== 'choose') buttons.push([b, how]); return b };
   const again = () => { hub = null; const [owner, called] = w.get.repo.split('/'); fresh = {...fresh, other: true, f: around, get: w.get.new ? {mode: 'new', owner, name: called, open: !!w.get.public} : {mode: 'list'}}; hold(); inPlace(openWay); $('main').querySelector('.hub')?.focus() };
