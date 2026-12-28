@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/github"
 	"github.com/leonx03/workmate/internal/memory"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -37,6 +38,8 @@ func TestMain(m *testing.M) {
 		}
 		return (&net.Dialer{}).DialContext(ctx, network, at)
 	}
+	// And none looks for the sign-in of this computer: that can take 15 seconds.
+	signIn = func(context.Context) (string, error) { return "", github.ErrNoSignIn }
 	if name := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe"); name == "docker" || name == "wsl" {
 		os.Exit(actsAsDocker(name, filepath.Dir(os.Args[0]), os.Args[1:]))
 	}
