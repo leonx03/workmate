@@ -427,3 +427,136 @@ func TestACoordinatorMergesByItsOwnRules(t *testing.T) {
 		}
 	}
 }
+
+// A session does not go on with a copy of a kept repository if its model may not work
+// there. The copy stays as it is, and a lost one is not made again for that model.
+func TestACopyOfAKeptRepositoryStaysWithItsModels(t *testing.T) {
+	a, home := newApp(t)
+	dir, open := keptRepos(t, a, home)
+	for _, x := range []struct{ session, folder, repo string }{
+		{"workwork1", dir, "shop"},  // the clone is kept
+		{"openopen1", open, "site"}, // the folder that it is linked to is
+	} {
+		as := func(real string) work {
+			return a.works.change(x.session, func(w *work) {
+				w.Folder, w.Account, w.Place, w.Model, w.Real = x.folder, "c", wire.Direct, real, real
+			})
+		}
+		place := func(real string) (string, error) {
+			as(real)
+			return a.place(t.Context(), wire.Command{Session: x.session, Folder: x.folder, Account: "c", Model: real, Place: wire.Direct})
+		}
+		top, err := place("big-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		mine, copied := filepath.Join(top, x.repo, "mine.txt"), a.works.get(x.session).Copies
+		put1(t, mine, "not saved elsewhere")
+		for _, real := range []string{"small-1", "opus", ""} {
+			w := as(real)
+			if err := may(a.rules(w), w); err == nil || !strings.Contains(err.Error(), "copy of me/"+x.repo) {
+				t.Errorf("%s goes on with %q: %v", x.session, real, err)
+			}
+			if got := a.decide(x.session, agent.Action{What: wire.Write, Paths: []string{mine}}); got != wire.No {
+				t.Errorf("%s changes its copy with %q: %s", x.session, real, got)
+			}
+		}
+		away := top + "-away" // lost, for the moment
+		if err := os.Rename(filepath.Join(top, x.repo), away); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := place("small-1"); err == nil || there(filepath.Join(top, x.repo)) {
+			t.Errorf("%s: a lost copy is made again: %v", x.session, err)
+		}
+		if err := os.Rename(away, filepath.Join(top, x.repo)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := place("big-1"); err != nil {
+			t.Errorf("%s does not go on with the model that may: %v", x.session, err)
+		}
+		if w := a.works.get(x.session); may(a.rules(w), w) != nil || !slices.EqualFunc(w.Copies, copied, func(x, y repoCopy) bool { return x.Dir == y.Dir && x.Base == y.Base }) {
+			t.Errorf("%s has other copies than before: %+v", x.session, w.Copies)
+		}
+		if b, _ := os.ReadFile(mine); string(b) != "not saved elsewhere" {
+			t.Errorf("%s lost work: %q", x.session, b)
+		}
+	}
+
+	// A copy of what nobody keeps for some models goes on with any model that may work
+	// there, also one that asks first.
+	a.keep(func(c *Config) {
+		c.Folders = rights.Clone(c.Folders)
+		f := rights.Find(c.Folders, filepath.Join(dir, "shop"))
+		f.Who["c"], f.Models["c"] = wire.Rule{Use: wire.Asks}, nil
+	})
+	w := a.works.change("workwork1", func(w *work) { w.Model, w.Real = "small-1", "small-1" })
+	if err := may(a.rules(w), w); err != nil {
+		t.Errorf("a folder that is not kept: %v", err)
+	}
+}
+
+// The same with an agent, on the computer and in the sandbox: a message for another model
+// is refused, and a session at work stops when the clone becomes kept.
+func TestNoAgentGoesOnWithACopyThatItsModelMayNotHave(t *testing.T) {
+	d := newDockerTest(t)
+	d.put("agent")
+	dir, _ := keptRepos(t, d.App, filepath.Dir(d.cfg.Folders[0].Path))
+	d.keep(func(c *Config) {
+		c.Accounts = slices.Clone(c.Accounts)
+		c.Accounts[0].Sandbox = true
+	})
+	d.mu.Lock()
+	d.usage["c"] = wire.Account{ID: "c", SignedIn: true, Models: []wire.Model{{ID: "opus"}, {ID: "big", Real: "big-1"}, {ID: "small", Real: "small-1"}}}
+	d.mu.Unlock()
+	shop := filepath.Join(dir, "shop")
+	kept := func(models ...string) {
+		t.Helper()
+		onlyModels(t, d.App, map[string]any{"folder": shop, "picks": map[string][]string{"c": models}})
+	}
+	for _, place := range []string{wire.Direct, wire.Sandbox} {
+		session := place + "work1"
+		kept("big-1")
+		say := func(model, text string) (stopped string) {
+			t.Helper()
+			was := len(d.events(session))
+			d.held.join(session, text, false) // as each message that comes from the server
+			d.prepare(t.Context(), wire.Command{Session: session, Folder: dir, Account: "c", Model: model, Place: place, Text: text},
+				agent.Job{Session: session, Message: text, Folder: dir, Account: d.Config().Accounts[0], Model: model})
+			d.until(text+" ends in "+place, func() bool {
+				for _, ev := range d.events(session)[was:] {
+					if ev.Kind == wire.Stopped {
+						stopped = ev.Text
+					}
+					if ev.Kind == wire.Stopped || ev.Kind == wire.Done {
+						return true
+					}
+				}
+				return text == "think" && d.opt.Agent.Working(session) && len(d.preparing()) == 0
+			})
+			return stopped
+		}
+		if got := say("big", "hello"); got != "" {
+			t.Fatalf("%s: %s", place, got)
+		}
+		if n := len(d.works.get(session).Copies); n != 2 {
+			t.Fatalf("%s: %d copies, so this proves nothing", place, n)
+		}
+		for _, model := range []string{"small", "opus"} {
+			if got := say(model, "hello again"); !strings.Contains(got, "copy of me/shop") || model == "small" && !strings.Contains(got, "only these models may: big-1.") {
+				t.Errorf("%s: %s goes on: %q", place, model, got)
+			}
+		}
+		if got := say("big", "hello once more"); got != "" {
+			t.Errorf("%s: the model that may does not go on: %s", place, got)
+		}
+		kept("big-1", "small-1")
+		if got := say("small", "think"); got != "" {
+			t.Errorf("%s: a model that may now: %s", place, got)
+		}
+		kept("big-1")
+		d.until("it stops in "+place, func() bool { return !d.opt.Agent.Working(session) })
+		if n := len(d.works.get(session).Copies); n != 2 {
+			t.Errorf("%s: %d copies are left", place, n)
+		}
+	}
+}

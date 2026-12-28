@@ -604,10 +604,8 @@ func allowed(list []wire.Folder, folder, account, model, place string) error {
 		return errors.New("this folder is not linked on this computer any more")
 	}
 	if rights.Level(f, account, model) == wire.No {
-		if may, _ := rights.Only(list, f); len(may) > 0 {
-			names := slices.Concat(slices.Collect(maps.Values(may))...)
-			slices.Sort(names)
-			return errors.New("this account may not work in this folder with this model; only these models may work here: " + strings.Join(slices.Compact(names), ", "))
+		if names := ticked(list, f); names != "" {
+			return errors.New("this account may not work in this folder with this model; only these models may work here: " + names)
 		}
 		return errors.New("this account may not work in this folder")
 	}
@@ -618,6 +616,14 @@ func allowed(list []wire.Folder, folder, account, model, place string) error {
 		return errors.New("this folder only allows work in the sandbox; this session can go on once direct work is allowed again")
 	}
 	return nil
+}
+
+// ticked names the models that may work in a folder that is kept for some, or none.
+func ticked(list []wire.Folder, f *wire.Folder) string {
+	may, _ := rights.Only(list, f)
+	names := slices.Concat(slices.Collect(maps.Values(may))...)
+	slices.Sort(names)
+	return strings.Join(slices.Compact(names), ", ")
 }
 
 // keepOut makes a no of what is not set. That is what it meant before there

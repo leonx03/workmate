@@ -390,6 +390,9 @@ func may(list []wire.Folder, w work) error {
 		}
 		return err
 	}
+	if err := keepsCopies(list, w); err != nil {
+		return err
+	}
 	f := rights.Around(list, w.Folder)
 	if rights.Unsure(f, w.Account, w.Real) {
 		return errWhich
