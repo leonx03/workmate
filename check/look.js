@@ -691,7 +691,8 @@ const apartIs = async (p, {on = false, ticked, says: all = [], not = []}) => {
   if (ticked) { const now = await apartRow(p).locator('.opt[aria-pressed=true] b').allTextContents(); if (now.join() !== ticked.join()) throw new Error('ticked are ' + now) }
   await apartRow(p).evaluate(e => e.scrollIntoView({block: 'center'}));
 };
-const WORDS = 'Such a session can change and delete everything on this computer that you can.', FIRST = 'Agents here go on by themselves, so nobody looks first.', ASKED = 'but a command that you allow can reach everything.', AROUND = 'Folders that you closed to an account stay closed, but a command can get around that.';
+const WORDS = 'Such a session can change and delete everything on this computer that you can. It can also read all of it, sign-ins and keys included, and the provider of its model sees what it reads.', FIRST = 'Agents here go on by themselves, so nobody looks first.', ASKED = 'but a command that you allow can reach everything.', AROUND = 'Folders that you closed to an account stay closed, but a command can get around that.';
+const LEAVES = 'Switching it off also ends every yes to leave the sandbox.';
 const unboxed = i => d => { const f = all(d)[i]; f.sandbox = false; f.direct = true; f.set = {'': ['place', 'direct']} };
 const vpn = d => { d.state.computers[0].vpn = true };
 const bin = text => async p => { await p.getByRole('button', {name: / this folder$/}).click(); await p.getByRole('dialog').getByText(text).first().waitFor() };
@@ -1541,6 +1542,21 @@ const states = {
     await p.evaluate(() => go('s/m0')); await p.locator('#head h2', {hasText: 'Lead the new checkout'}).waitFor(); await bar(p, 'Waits for 1 session | Bash: Run the tests | 14s | 12m');
   }},
   'waits-asks': {at: 's/m0', data: d => { chain('idle', 's1')(d); d.state.sessions[0].now = doing(12, 'Bash', 'npm test', 65) }, talk: leading, act: p => bar(p, `Waits for 1 session | Asks you: ${long} |  | `)},
+  // A question goes first from any depth: under a manager at rest, at work or stopped, and before a pull request that waits.
+  'waits-asks-deep': {at: 's/s0', both: true, data: chain('idle', 's1', 's3'), talk: crewTalk, act: async p => {
+    await bar(p, `Waits for 1 session | Asks you: ${long} |  | `);
+    const now = (id, more) => p.evaluate(([id, more]) => { on.session({...state.sessions.find(s => s.id === id), ...more}); showNow() }, [id, more]);
+    await now('m0', {state: 'running'}); await bar(p, `Waits for 1 session | Asks you: ${long} |  | `);
+    await now('m0', {state: 'failed'}); await now('s0', {landings: [{repo: 'example/webshop', number: 12}]}); await bar(p, `Waits for 1 session | Asks you: ${long} |  | `);
+    await now('s0', {landings: null}); await now('s1', {state: 'idle'}); await bar(p, 'Ready | Your turn |  | 2m ago');
+    await now('m0', {state: 'idle'}); await now('s1', {state: 'asking'}); await bar(p, `Waits for 1 session | Asks you: ${long} |  | `);
+  }},
+  // So does one that waits for a person at the desktop, but not one that works there.
+  'waits-asks-desk': {at: 's/s0', data: d => { chain('running', 's3')(d); using('stuck')(d); d.state.sessions[2].now = doing(12, 'Bash', 'Run the tests', 14) }, talk: crewTalk, act: async p => {
+    for (const is of ['stuck', 'paused', 'review']) { await p.evaluate(is => { state.desktops.s3.state = is; showNow() }, is); await bar(p, 'Waits for 1 session | Asks you: Look at the slow start page |  | ') }
+    await p.evaluate(() => { state.desktops.s3.state = 'live'; showNow() }); if (/Asks you/.test(await p.locator('.now').innerText())) throw new Error('it says that one at work asks');
+    await p.evaluate(() => { state.desktops.s3.state = 'stuck'; showNow() });
+  }},
   // Files with a message: chosen, on their way, refused, and in the conversation.
   'files-chosen': {at: 's/s2', act: p => choose(p, 4)},
   'files-many': {at: 's/s2', act: p => choose(p, 10)},
@@ -1568,6 +1584,16 @@ const states = {
   }},
   'files-near-lead': {at: leadOf(shop), act: async p => { await choose(p, 3); await p.getByText(NEAR).waitFor() }},
   'files-lead': {at: addr('c', root), act: p => choose(p, 3)},
+  // Who stopped a turn reads that at its end. A stop of a pull request that waits, or of the turn before, says nothing of this one.
+  'session-stopped': {at: 's/s2', both: true, past: [['user', {text: 'Build it again'}], ['text', {text: 'I begin.'}], ['halt', {by: 'phone'}]], talk: [['done', {ms: 3000}],
+    ['user', {text: 'Run all the tests'}], ['text', {text: 'I run them.'}], ['halt', {by: 'phone'}], ['user', {text: 'Only those of the order button'}], ['done', {ms: 12000}], ['text', {text: 'They pass.'}], ['done', {ms: 5000}],
+    ['halt', {by: 'phone'}], ['user', {text: 'And the start page?'}], ['text', {text: 'That one too.'}], ['done', {ms: 4000}], ['user', {text: 'Then build it'}], ['halt', {by: 'phone'}], ['done', {}]], act: async p => {
+    await p.locator('#log').evaluate(l => { l.scrollTop = 0 }); await p.waitForFunction(() => ses.first === 1 && !ses.busy);
+    const ends = async want => { const is = (await p.locator('#log .end').allTextContents()).join(); if (is !== want) throw new Error('the ends are ' + is) };
+    await ends('Stopped after 3s,Stopped after 12s,Done in 5s,Done in 4s,Stopped');
+    await p.evaluate(() => { const at = ses.last; add([['user', {id: 'u9', text: 'Try once more'}], ['text', {text: 'I try.'}], ['halt', {by: 'phone'}], ['done', {ms: 7000}]].map(([kind, more], i) => ({seq: at + 1 + i, at: Date.now(), kind, ...more}))) });
+    await ends('Stopped after 3s,Stopped after 12s,Done in 5s,Done in 4s,Stopped,Stopped after 7s');
+  }},
   'session-commands': {at: 's/s2', act: p => p.getByLabel('Message').fill('/')},
   'session-asks': {at: 's/s1', talk: asks()},
   // Older steps come in while a question is open. The ends of their turns close
@@ -2020,6 +2046,20 @@ const states = {
   'context-compacting': {at: 's/s2', both: true, data: d => { full_(150000)(d); Object.assign(d.state.sessions[1], {compacting: true, packing: NOW - 42e3}) }, act: async p => { await p.locator('.now', {hasText: 'Compacting'}).getByText('42s').waitFor() }},
   // A session that just began was not measured yet, also if its model has a limit.
   'context-not-yet': {at: 's/s2', both: true, data: d => { delete d.state.sessions[1].context; d.state.rooms = {'claude/m1': {limit: 120000}} }, act: async p => { await p.getByText('Write a file hello.txt').last().waitFor(); await p.locator('#log .u').first().waitFor(); if (await p.getByText('Connecting').count()) throw new Error('it says that it connects') }},
+  // Escape first closes the panel, wherever the focus is, and what was typed in it stays.
+  'context-escape': {at: 's/s3', data: d => { crew('s3')(d); full_(48000)(d); Object.assign(d.state.sessions[2], {context: d.state.sessions[1].context, state: 'idle', prs: []}) }, act: async p => {
+    const stays = p.getByLabel('What must stay'), key = p.getByRole('button', {name: /^Context/});
+    await key.click(); await stays.fill('the names of the clients'); await p.keyboard.press('Escape'); await stays.waitFor({state: 'hidden'}); await goes(p, 's/s3', 'Escape in the panel');
+    if (!await key.evaluate(b => b === document.activeElement)) throw new Error('the focus is lost');
+    await key.click(); if (await stays.inputValue() !== 'the names of the clients') throw new Error('what was typed is gone');
+    await p.locator('#log').focus(); await p.keyboard.press('Escape'); await stays.waitFor({state: 'hidden'}); await goes(p, 's/s3', 'Escape beside the panel');
+    await p.keyboard.press('Escape'); await goes(p, 's/s0', 'Escape without the panel'); await p.evaluate(() => go('s/s3')); await key.click(); await stays.waitFor();
+  }},
+  'context-escape-size': {at: 's/s5', data: d => { crew('s5')(d); d.state.sessions[4].context = {used: 23000} }, act: async p => {
+    const size = p.getByLabel('Size in tokens'), key = p.getByRole('button', {name: /^Context/});
+    await key.click(); await size.fill('65536'); await p.keyboard.press('Escape'); await size.waitFor({state: 'hidden'}); await goes(p, 's/s5', 'Escape in the size');
+    await key.click(); if (await size.inputValue() !== '65536') throw new Error('the size is gone');
+  }},
   'context-size-unknown': {at: 's/s5', data: d => { d.state.sessions[4].context = {used: 23000} }, act: press(/^Context/)},
   'fits-not': {at: 's/s2', data: full_(48000), act: p => p.getByLabel('Message').fill('word '.repeat(160000))},
   'fits-in-part': {at: 's/s2', data: full_(48000), act: other},
@@ -3082,6 +3122,16 @@ const states = {
   'stop-own-rules': {at: 'settings', on: 'window', data: placed, act: stopping('Remove own rules', 'This stops 2 running sessions.')},
   'stop-own-rules-nobody': {at: 'settings', on: 'window', act: stopping('Remove own rules', 'Then those of the folder around it count.')},
   'stop-put-back': {at: 'settings', on: 'window', data: d => { placed(d); d.setup[0].before = [d.app.folders[0]] }, act: stopping('Put back', 'This stops 2 running sessions.', 'Changes of the setup')},
+  // Sessions without a folder lose their place with the switch, the mode, or a linked folder around them. Each counts once.
+  'stop-put-back-bare': {at: 'settings', on: 'window', data: withBare(d => { d.setup[0].before = d.app.folders; d.setup[0].mode = 'auto' }), act: stopping('Put back', 'This stops 2 running sessions.', 'Changes of the setup')},
+  'stop-put-back-bare-one': {at: 'settings', on: 'window', data: withBare(d => { d.state.sessions.find(s => s.id === 'n2bbbbbb').account = 'a4'; Object.assign(d.setup[0], {before: d.app.folders, mode: 'auto', apart: ['a1']}) }), act: stopping('Put back', 'This stops 1 running session.', 'Changes of the setup')},
+  'stop-put-back-bare-stays': {at: 'settings', on: 'window', data: withBare(d => { Object.assign(d.setup[0], {before: d.app.folders, mode: 'auto', apart: ['a1', 'a4']}) }), act: stopping('Put back', 'Put the setup back to how it was before this change?', 'Changes of the setup')},
+  'stop-put-back-bare-mode': {at: 'settings', on: 'window', data: withBare(homeLinked, d => { Object.assign(d.setup[0], {before: d.app.folders.map(f => ({...f, direct: false})), mode: 'sandbox', apart: ['a1', 'a4']}); for (const s of d.state.sessions) if (!s.apart) s.state = 'idle' }), act: stopping('Put back', 'This stops 2 running sessions.', 'Changes of the setup')},
+  'stop-direct-bare': {at: 'settings', on: 'window', data: withBare(homeLinked), act: stopping('Directly on the computer', 'This stops 2 running sessions.', /^mesandbox/)},
+  'stop-mode-bare': {at: 'settings', on: 'window', data: withBare(homeLinked, d => { for (const s of d.state.sessions) if (!s.apart) s.state = 'idle' }), act: async p => {
+    const said = []; p.on('dialog', d => { said.push(d.message()); return d.dismiss() }); await p.getByRole('button', {name: 'Only in the sandbox'}).first().click(); await p.waitForTimeout(150);
+    if (said.length !== 1 || !said[0].includes('This stops 2 running sessions.')) throw new Error('it asks: ' + JSON.stringify(said));
+  }},
   // Who is at work changes while the settings are open: what was typed stays.
   'link-typed-stays': {at: 'settings', on: 'window', data: d => { lost(silent, 40)(d); d.app.working = ['s1', 's2'] }, act: async p => {
     await p.getByLabel('Name of the account').fill('half a na'); await p.getByLabel('Name of the account').blur();
@@ -3216,7 +3266,7 @@ const states = {
   'settings-seat-one': {at: 'settings', on: 'window', data: d => { for (const o of [d.app, ...d.state.computers]) o.accounts = o.accounts.filter(a => a.id !== 'a2') }, act: noSeat(FOR)},
   'mode-narrow': {at: 'settings', on: 'window', width: 360, data: chooses('auto', false)},
   // Sessions at work lose their place with the last choice, and the question says that.
-  'settings-used-by-all': {at: 'settings', on: 'window', data: d => { placed(d); chooses('auto', true)(d); d.app.far = true }, act: to('Use from sessions')},
+  'settings-used-by-all': {at: 'settings', on: 'window', data: d => { placed(d); chooses('auto', true)(d); d.app.far = true }, act: async p => { await to('Use from sessions')(p); await says(p, 'main', LEAVES) }},
   'mode-stops': {at: 'settings', on: 'window', data: d => { placed(d); chooses('auto', true)(d) }, act: asked(['running session'], [['Only in the sandbox', '/app/mode {"mode":"sandbox"}']])},
   'question-folder-rule': {at: 's/s1', data: d => { delete d.state.sessions[0].place }, talk: asks({tool: 'Bash', text: 'cat ../../private/notes/list.md', detail: 'cat ../../private/notes/list.md', kinds: ['folder ' + notes], why: 'The folder ' + notes + ' has a rule of its own'}), act: async p => { await p.getByRole('button', {name: 'Approve for this session'}).waitFor(); if (await p.getByRole('button', {name: /^Always/}).count()) throw new Error('for good') }},
   'settings-empty': {at: 'settings', data: d => { d.app.folders = []; d.app.accounts = []; d.app.github = false; d.app.sandbox = {}; for (const c of d.state.computers) c.accounts = c.rights = [] }},
@@ -3341,8 +3391,8 @@ const states = {
   'session-model-starting': {at: 's/s5', data: runs('starting')},
   'new-model-off': {at: addr('new', notes), data: runs('off'), pick: {model: 'own-model', effort: ''}},
   'new-model-not-listed': {at: addr('new', root), data: runs('off', 'It stopped by itself. Start its file by hand once to see why.')},
-  'settings-far': {at: 'settings', on: 'window', data: d => { d.app.far = d.state.computers[0].far = true }, act: to('Use from sessions')},
-  'settings-far-off': {at: 'settings', on: 'window', act: to('Use from sessions')},
+  'settings-far': {at: 'settings', on: 'window', both: true, data: d => { d.app.far = d.state.computers[0].far = true }, act: async p => { await to('Use from sessions')(p); await says(p, 'main', LEAVES) }},
+  'settings-far-off': {at: 'settings', on: 'window', act: async p => { await to('Use from sessions')(p); if (await p.getByText(LEAVES).count()) throw new Error('it is off already') }},
   // Where a folder stays that no session has any more.
   'settings-left': {both: true, at: 'settings', data: withBare(d => { d.state.computers[0].left = ['a1b2c3d4', 'pictures'].map(x => bareAt(x)) }), act: async p => { await says(p, 'main', 'Folders without a session on desktop', bareAt('a1b2c3d4'), 'or you made it yourself'); await to('Folders without a session')(p) }},
   'settings-left-many': {at: 'settings', data: withBare(oneComputer, d => { d.state.computers[0].left = [...Array(63)].map((_, i) => 'C:\\Users\\somebody-with-a-very-long-name-for-a-home-folder\\workmate-sessions\\' + String(i).padStart(8, 'a')) }), act: async p => { await says(p, 'main', 'And 13 more.'); await to('And 13 more.')(p) }},
@@ -3370,6 +3420,13 @@ const states = {
   'settings-apart-cancel': {at: 'settings', on: 'window', data: apart([]), act: async p => { await apartKey(p, OPENS).click(); await apartKey(p, 'Cancel').click(); await apartIs(p, {not: ['Which accounts']}); if (await p.evaluate(() => document.activeElement.dataset.k) !== 'apart') throw new Error('the focus is lost') }},
   'settings-apart-on': {at: 'settings', on: 'window', both: true, data: apart(['a1', 'a4']), act: p => apartIs(p, {on: true, says: ['On, for personal and own server.', 'No folder'], not: ['Which accounts']})},
   'settings-apart-change': {at: 'settings', on: 'window', data: apart(['a1', 'a4']), act: async p => { await apartRow(p).getByRole('button', {name: 'Change which'}).click(); await apartIs(p, {on: true, ticked: ['personal', 'own server'], says: ['Save']}) }},
+  // What was typed elsewhere stays through the whole step, and the focus goes along with it.
+  'settings-apart-typed-stays': {at: 'settings', on: 'window', data: apart([]), act: async p => {
+    const name = p.getByLabel('Name of the account'), still = async (what, key) => { if (await name.inputValue() !== 'half a na') throw new Error('what was typed is gone after ' + what); const at = await p.evaluate(() => document.activeElement.dataset.k); if (key && at !== key) throw new Error(`the focus is at ${at} after ${what}`) };
+    await name.fill('half a na'); await apartKey(p, OPENS).click(); await still('opening', 'apart-title');
+    await apartRow(p).locator('.opt', {hasText: 'ChatGPT'}).click(); await still('a tick', 'may/a3'); await apartKey(p, 'Cancel').click(); await still('Cancel', 'apart');
+    await apartKey(p, OPENS).click(); await posts(p, '/app/apart', () => apartKey(p, 'Switch on').click()); await p.waitForFunction(() => !document.querySelector('[data-k="apart-title"]')); await still('Switch on');
+  }},
   // What is at work stops: a person hears that first.
   'settings-apart-stops': {at: 'settings', on: 'window', data: d => { apart(['a1', 'a4'])(d); d.state.sessions.push(...bareWork()) }, act: async p => {
     const said = []; p.on('dialog', d => { said.push(d.message()); return d.dismiss() }); await apartKey(p, OPENS).click(); await p.waitForTimeout(100);
