@@ -1,0 +1,657 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Workmate prototype: repositories and folders</title>
+<!-- The style of web/index.html, taken over word for word. -->
+<style>
+:root{color-scheme:light dark;background:var(--bg);
+--bg:light-dark(#fbfcfa,#0b2227);--side:light-dark(#edf3f1,#0f2b31);--up:light-dark(#dfe9e6,#173a42);--line:light-dark(#bfd0cd,#28525b);
+--ink:light-dark(#0b2227,#e8f2ef);--dim:light-dark(#486467,#9dbbb9);--hot:#ff6a4d;--hott:light-dark(#b5310f,#ff927a);--on:#0b2227;--z:#7fd6cb;--fix:light-dark(#5d7f82,#5f8a8c);--out:light-dark(#2f9c90,#3f9c93);--hoto:light-dark(#d9492c,#d9583e);
+/* One left edge, one width for what you read, one step in. In rem, so small text lines up with the rest. */
+--edge:16px;--w:44rem;--in:1.1rem}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.55 "Cascadia Mono",Consolas,"Ubuntu Mono","Roboto Mono",monospace;font-variant-ligatures:none;overflow:hidden;
+display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+h1,h2,h3,h4,p,ul,ol,pre,blockquote{margin:0}h1{font-size:22px;line-height:1.2}h2{font-size:15px}
+button,input,textarea,select{font:inherit;color:inherit}button{cursor:pointer;background:none;border:0;padding:0;text-align:start}
+:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+[hidden]{display:none!important}
+.dim{color:var(--dim)}.sm{font-size:13px}.bad{color:var(--hott)}.use{display:grid;grid-template-columns:minmax(9ch,max-content) 11ch 4ch 1fr;font-size:13px;white-space:nowrap}.use :nth-child(3){text-align:right}.use :nth-child(4){padding-left:1ch}
+.b{min-height:44px;padding:0 14px;border:1.5px solid var(--line);display:inline-flex;align-items:center;font-weight:600}
+a.b{color:inherit;text-decoration:none}.b:hover{border-color:var(--ink)}.b.main{background:var(--ink);color:var(--bg);border-color:var(--ink)}.b:disabled{opacity:.45;cursor:not-allowed}
+.cmd{gap:1.5ch;max-width:100%}.cmd .sm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.i{width:44px;height:44px;display:grid;place-items:center;flex:none;font-size:18px}.i:hover{background:var(--up)}
+#note{background:var(--hot);color:var(--on);padding:8px var(--edge);font-weight:600;font-size:14px;flex:none}
+/* An update of Workmate: one line above everything, and what it waits for under that. The conversation keeps at least half of the screen. */
+#upd{flex:none;font-size:14px;border-bottom:1px solid var(--line)}#upd>button{display:flex;align-items:center;gap:1.2ch;width:100%;min-height:44px;padding:0 var(--edge);white-space:nowrap;background:var(--up)}#upd>button::before{content:"▸"}#upd>[aria-expanded=true]::before{content:"▾"}
+#upd>button b,#upd>button time{flex:none}#upd>button span{overflow:hidden;text-overflow:ellipsis}#upd>button time{margin-left:auto}#upd.asks>button{background:var(--hot);color:var(--on)}#upd.wrong>button b{color:var(--hott)}
+#updin{display:flex;flex-direction:column;max-height:min(46vh,460px);padding:10px 0}#updin>p,#updin>.ops{flex:none;padding:0 var(--edge)}#updin>p{max-width:calc(var(--w) + 2*var(--edge))}#updwho{overflow-y:auto;margin-top:6px;border:solid var(--line);border-width:1px 0}#updwho:empty{display:none}
+#updwho .row{min-height:44px}#updwho .row:not(:first-child){border-top:1px solid var(--line)}#updwho .row small{white-space:normal;overflow-wrap:anywhere}.waited{padding:0 var(--edge) 10px calc(var(--edge) + var(--in));max-width:calc(var(--w) + 2*var(--edge));overflow-wrap:anywhere}.waited>:first-child{display:flex;gap:1.2ch}.waited time{color:var(--dim)}.waited .most{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+#body{flex:1;display:flex;min-height:0}
+#side{width:264px;flex:none;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column}
+#list,#in,#crew{flex:1;overflow-y:auto}
+main{flex:1;display:flex;flex-direction:column;min-height:0}
+.row{display:grid;grid-template-columns:1fr auto;gap:0 10px;align-items:baseline;align-content:center;width:100%;padding:8px var(--edge);min-height:56px;line-height:1.4}
+.row b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row.gone b{color:var(--dim)}.awaynote{flex:none;margin:12px var(--edge) 8px;padding:10px 14px;border-left:3px solid var(--line);background:var(--up);font-size:13px;overflow-wrap:anywhere}
+.row small{font-size:13px;color:var(--dim);grid-column:1/-1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .hott{color:var(--hott)}.row:hover{background:var(--up)}.row[aria-current=true]{background:var(--z);color:var(--on)}.row[aria-current=true] *{color:inherit}
+.prs{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:2px 1.5ch;font-size:13px}.prs:empty{display:none}.pr{color:var(--dim);text-decoration:none}.pr::before{content:"◌ "}
+.pr.approved{color:var(--ink);font-weight:650}.pr.approved::before{content:"✓ "}.pr.changes{color:var(--hott);font-weight:650}.pr.changes::before{content:"± "}.pr.merged::before{content:"● "}.pr.closed::before{content:"✕ "}
+#head .prs{flex-flow:column;gap:0;padding:6px var(--edge);border-bottom:1px solid var(--line);max-height:132px;overflow-y:auto}#head .prs:empty{display:none}#head .pr{display:flex;gap:1ch;align-items:center;flex:none;min-height:44px}@media(pointer:fine){#head .pr{min-height:28px}}#head .pr:hover{text-decoration:underline}#head .pr b{font-weight:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#head .pr span{white-space:nowrap;flex:none}
+/* A pull request that goes in by itself, with the button that stops it. */
+.land{display:flex;align-items:center;gap:12px;flex:none}.land>:first-child{flex:1 1 0;min-width:0}.land .b{flex:none;padding:0 10px;font-size:13px}@media(pointer:fine){.land .b{min-height:28px}}.pc>.land{padding:4px var(--edge) 4px 0}.pc>.land .runs{padding-right:0}.runs>.whole:last-child{white-space:normal}
+#head .land{padding-block:3px}#head .land .pr{flex:1 1 0}#head .land .pr span{white-space:normal;flex:0 1 auto}#head .land .pr b{flex:1 1 0}
+#head .tasks{border-bottom:1px solid var(--line);padding:0 var(--edge)}#head .tasks summary{min-height:44px;padding:6px 0;flex-wrap:wrap}#head .tasks summary>b{flex:none;font-weight:650}.tasks summary>span{flex:1;width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tasks time{flex:none;white-space:nowrap}
+/* One part for each task. What is done is full, what is to do is open, and the one of now is higher. */
+.parts{flex:1 0 100%;display:flex;align-items:center;gap:3px;height:12px}.parts i{flex:1;max-width:64px;height:6px;border:1px solid var(--dim)}.parts .done{background:var(--dim)}.parts .busy{height:12px;background:var(--z);border-color:var(--ink)}.parts .stuck{height:12px;background:var(--hot);border-color:var(--ink)}.tasks .busy>div{font-weight:650}.tasks .busy .dim{font-weight:400}
+.tasks ol{list-style:none;margin:0 0 10px;padding:0;max-height:38vh;overflow-y:auto;font-size:13px;max-width:var(--w)}.tasks li{display:flex;gap:1ch;padding:4px 0;overflow-wrap:anywhere}.tasks li .g{width:1ch;flex:none}.tasks .stuck .g{color:var(--hott);font-weight:700}
+.foot{padding:10px 14px;display:flex;gap:8px;border-top:1px solid var(--line)}.foot .b{flex:1;justify-content:center}
+.st{white-space:nowrap;font-size:13px;color:var(--dim)}.st::before{display:inline-block;width:1ch;margin-right:1ch;content:"·"}
+.st.asking{background:var(--hot);color:var(--on)!important;padding:0 6px;font-weight:650}.st.asking::before{content:"!"}
+.st.failed{color:var(--hott)}.st.failed::before{content:"✕"}.st.off::before{content:"○"}.st.idle::before{content:"✓"}
+.st.running{color:var(--ink);font-weight:650}.st.running::before{content:"⠋";animation:sp .9s steps(1) infinite}
+@keyframes sp{0%{content:"⠋"}16%{content:"⠙"}33%{content:"⠸"}50%{content:"⠴"}66%{content:"⠦"}83%{content:"⠇"}}
+@media(prefers-reduced-motion:reduce){.st.running::before,.spin::before,.now::before{animation:none!important}.mt i{transition:none}}
+/* What the session does now, above the message box: at work, waiting for you, or done. */
+.now{display:flex;align-items:center;gap:1.2ch;min-height:44px;margin:8px var(--edge);padding:0 12px;flex:none;font-size:14px;white-space:nowrap;border:1.5px solid var(--line);color:var(--dim)}.now b{flex:none;color:var(--ink)}.now::before{width:1ch;flex:none;content:"✓";color:var(--ink)}
+.how{flex:1 0 100%}.other{margin-top:12px}.starts{display:flex;margin:0 var(--edge) 8px;flex:none}.starts .b{flex:1;justify-content:center}.now span{overflow:hidden;text-overflow:ellipsis}.now time{flex:none}.now time:last-child{margin-left:auto;padding-left:1.2ch}.now .dur:empty{display:none}
+.now.busy{background:var(--z);border-color:var(--z);color:var(--on)}.now.busy b,.now.busy::before{color:inherit}.now.busy::before{content:"⠋";animation:sp .9s steps(1) infinite}
+.now.asks{background:var(--hot);border-color:var(--hot);color:var(--on)}.now.asks b,.now.asks::before{color:inherit}.now.asks::before{content:"!";font-weight:700}
+.now.wrong{border-color:var(--hott)}.now.wrong b,.now.wrong::before{color:var(--hott)}.now.wrong::before{content:"✕"}.now.waits::before{content:"○"}
+.head,.foot{padding-inline:var(--edge)}.head{display:flex;align-items:center;gap:10px;padding-block:6px;min-height:57px;flex:none;border-bottom:1px solid var(--line)}
+/* The sign lines up with the edge; the area to tap is larger. */
+.head .i{margin:0 -14px}.head .i+.i{margin-left:-10px}
+.head h2{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row.upto{min-height:44px;flex:none;border-bottom:1px solid var(--line);font-size:14px}
+.seg{display:flex;flex:none;min-height:34px;background:var(--side);font-size:13px;font-weight:650;overflow:hidden}
+.seg span{line-height:34px;padding:0 24px;overflow:hidden;text-overflow:ellipsis;margin-right:-13px;clip-path:polygon(0 0,calc(100% - 13px) 0,100% 50%,calc(100% - 13px) 100%,0 100%,13px 50%);white-space:nowrap}
+.seg span:nth-child(1){clip-path:polygon(0 0,calc(100% - 13px) 0,100% 50%,calc(100% - 13px) 100%,0 100%);background:var(--ink);color:var(--bg);padding-left:var(--edge);flex:none}
+.seg span:nth-child(1).off{background:var(--hot);color:var(--on)}
+.seg span:nth-child(2){background:var(--z);color:var(--on);flex:none;max-width:45%}.seg span:nth-child(3){background:var(--up);flex:0 1 auto}
+#log{flex:1;overflow-y:auto;padding:16px var(--edge) 8px;overscroll-behavior:contain;overflow-anchor:none}
+/* The scrollbar stands in the margin, so the text ends where the message box does. */
+@media(pointer:fine){#log{scrollbar-gutter:stable;padding-right:calc(var(--edge) - 10px)}#log::-webkit-scrollbar{width:10px}#log::-webkit-scrollbar-thumb{background:var(--line)}#log::-webkit-scrollbar-thumb:hover{background:var(--dim)}}
+#log>*{margin:0 0 14px;overflow-wrap:anywhere}
+.u{display:flex;font-weight:650;white-space:pre-wrap;background:var(--up);padding:9px 12px 9px 0}#log>*+.u{margin-top:26px}.u::before{content:"❯";color:var(--on);background:var(--z);width:22px;height:22px;line-height:22px;text-align:center;flex:none;margin:0 11px 0 0}
+.a>*+*,.a li>*+*,.a blockquote>*+*{margin-top:12px}.a>*+h3,.a>*+h4{margin-top:22px}.a p{white-space:pre-wrap}.a h3,.a h4{font-size:15px;line-height:1.4}.a h3{font-size:18px}
+.a ul,.a ol{padding-left:var(--in)}.a li+li,.a li>ul,.a li>ol{margin-top:4px}.a ::marker{color:var(--dim)}.a blockquote{border-left:3px solid var(--line);padding-left:12px;color:var(--dim)}.a hr{width:100%;border:0;border-top:1px solid var(--line);margin:18px 0}
+.cp{display:flex;align-items:flex-start;background:var(--side);border-left:3px solid var(--line)}.cp pre{flex:1;padding:8px 12px;overflow-x:auto;font:inherit;font-size:13px;tab-size:4}
+/* Beside the code, never over it, and as wide for each word it says. */
+.cp button{flex:none;width:calc(6ch + 24px);min-height:36px;text-align:center;font-size:13px;color:var(--dim);user-select:none;-webkit-user-select:none}.cp button:hover{background:var(--up);color:var(--ink)}.cp pre:empty+button{visibility:hidden}@media(pointer:coarse){.cp pre{padding-block:12px}.cp button{min-height:44px}}
+#told{position:fixed;top:0;left:0;clip-path:inset(50%);pointer-events:none}
+.a code{white-space:normal;background:var(--up);padding:0 4px;-webkit-box-decoration-break:clone;box-decoration-break:clone}
+.a a{color:inherit;text-underline-offset:3px;unicode-bidi:isolate}.a a:hover{background:var(--up)}
+.tb{overflow-x:auto}.tb table{border-collapse:collapse;font-size:14px;line-height:1.45;overflow-wrap:break-word}.tb th,.tb td{padding:7px 18px 7px 0;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;white-space:pre-wrap}.tb th{border-color:var(--ink)}.tb .num{text-align:right;white-space:nowrap}.tb :last-child{padding-right:0}
+#log>.ln+.ln,#log>.late{margin-top:-14px}.r.spin::before{width:1ch}
+.ln>button{display:grid;grid-template-columns:22px minmax(11ch,auto) minmax(0,1fr) auto;gap:0 11px;width:100%;min-height:36px;align-items:center;color:var(--dim);font-size:14px}
+.ln>button:hover{background:var(--side)}.ln .o{color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ln>button>:nth-child(2){max-width:16ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}@media(pointer:coarse){.ln>button,.end{min-height:44px}}.ln .g{text-align:center}.ln .g::before{content:"▸"}.ln button[aria-expanded=true] .g::before{content:"▾"}
+.given .o{white-space:normal;overflow-wrap:anywhere;padding:6px 0}
+.left{border:1.5px solid var(--hott)}#log>.ln+.left,#log>.left+.ln{margin-top:-6px}.ln.left>button{grid-template-columns:22px auto minmax(0,1fr) auto}.left>button>:nth-child(2){color:var(--hott);font-weight:650}.left small{display:block;font-size:13px;color:var(--dim)}
+/* A turn that waits for a usage limit: why, until when, and what a person can do. Its raw error is not shown. */
+.wait{border:1.5px solid var(--line);padding:12px 14px}.wait p{margin:6px 0 0}.wait>[role=alert]{scroll-margin-bottom:22px}.wait .ops .b{max-width:100%;padding-block:6px;overflow-wrap:anywhere}#log>.raw{display:none}
+.ln.went>button{grid-template-columns:22px minmax(0,1fr) auto;padding-block:6px}.ln.went>button>:nth-child(2){max-width:none;white-space:normal}
+.bx{margin:2px 0 8px 33px;padding:8px 12px;border-left:3px solid var(--line);font-size:13px;white-space:pre-wrap;color:var(--dim);max-height:50vh;overflow-y:auto}
+.end{width:100%;font-size:13px;color:var(--dim);display:flex;align-items:center;gap:1.5ch}.end::after{content:"";flex:1;border-top:1px solid var(--line)}
+.ask{background:var(--hot);color:var(--on);padding:12px 14px}
+.ask .because{margin:6px 0 0;overflow-wrap:anywhere}
+.ask pre{background:var(--on);color:#e8f2ef;padding:8px 10px;margin:8px 0;font:inherit;font-size:13px;white-space:pre-wrap;max-height:45vh;overflow-y:auto}
+.ask pre.first{max-height:30vh}
+.later{border-top:1.5px solid var(--on);margin-top:14px;padding-top:10px}.later p{margin:0 0 6px}.later ul{margin:0 0 6px;padding-left:20px;overflow-wrap:anywhere}.later .sm{margin-top:8px}.later .b{overflow-wrap:anywhere}.hours{display:inline-flex;align-items:center;gap:8px}.ask .hours input{width:5em;height:44px;margin:0;padding:0 10px;background:none;color:inherit;border:1.5px solid var(--on)}.mode p{margin:8px 0 12px}
+.ops{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.ops[hidden]{display:none}.halt{overflow-wrap:anywhere}.halt b{font-weight:inherit}.halt p{margin:4px 0 0}.ask .b{border-color:var(--on)}.ask .b.main{background:var(--on);color:#fff}
+.odd{background:var(--hot);color:var(--on)}
+.cmp{display:flex;flex-wrap:wrap;align-items:flex-end;margin:0 var(--edge) 14px;border:1.5px solid var(--line);flex:none}
+.cmp:focus-within{border-color:var(--ink)}
+.who{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:0 var(--edge) 6px;font-size:13px;flex:none}.pick{display:flex}.mdl{min-width:0;font-weight:400;white-space:pre}.mdl span{overflow:hidden;text-overflow:ellipsis}
+dialog{margin:auto;width:min(460px,calc(100vw - 24px));max-height:80vh;overflow-y:auto;background:var(--bg);color:var(--ink);border:1.5px solid var(--ink);padding:0 14px 14px;font-size:15px;white-space:normal}dialog h2{margin:14px 0 10px var(--in);overflow-wrap:anywhere}dialog p{margin:0 0 8px var(--in)}.put h2,.put p,dialog.put .ops{margin-left:0}dialog::backdrop{background:#0009}
+summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;list-style:none}summary::before{content:"▸";width:1ch}[open]>summary::before{content:"▾"}summary::-webkit-details-marker{display:none}summary>b{flex:1}
+.chat{position:relative;display:inline-block;width:17px;height:12px;border:1.5px solid;margin-bottom:4px;flex:none}.chat::after{content:"";position:absolute;left:2px;top:100%;border:solid;border-width:5px 5px 0 0;border-color:currentcolor #0000}.chat.on{background:currentcolor}
+/* Two sidebars: the folders, and what is in the one that is open. The threads of a coordinator stand on the right. Each folds to a strip. */
+#sub{width:340px;flex:none;background:var(--bg);border-right:1px solid var(--line);display:flex;flex-direction:column}
+#threads{width:320px;flex:none;background:var(--side);border-left:1px solid var(--line);display:flex;flex-direction:column}#threads>.head{padding:0 4px 0 0;gap:0}#threads>.head .fold{margin:0}.row.lead{flex:1;min-height:56px}
+#side .foot{padding:10px 12px}#side .foot .b{padding:0 4px;font-size:13px}#side .foot i{font-style:normal}#side:not(.thin) .foot i{display:none}#side:not(.thin) .foot:has(#up:not([hidden])){flex-wrap:wrap}#side:not(.thin) #up{flex:1 0 100%}
+#side>.head{padding-right:4px}#side>.head .i{margin:0}
+/* The second column is one folder: where it is, who leads it, its sessions, and what is in it. */
+#sub>.loc{display:block;padding:0;min-height:0}.where{display:flex;align-items:flex-start;padding:0 4px 0 var(--edge)}.where .fold{margin:0;height:36px}
+.path{display:flex;flex:1;font-size:13px;color:var(--dim)}.path>*{line-height:36px;white-space:nowrap}.path button{flex:0 1000000 auto;min-width:2.4ch;overflow:hidden;text-overflow:ellipsis}.path .short{flex-shrink:0}.path .near{flex-shrink:100}.path button:first-child{flex-shrink:1}.path i{flex:none;padding:0 .7ch;font-style:normal}.path.deep i{padding:0 .2ch}.path.most{flex-wrap:wrap;row-gap:8px}.path button:hover{color:var(--ink);text-decoration:underline;text-underline-offset:3px}
+.here{display:flex;align-items:center;min-height:48px;padding:0 4px 6px var(--edge)}#sub .here h2{font-size:18px;line-height:1.3;white-space:normal;overflow:visible;overflow-wrap:anywhere}#sub .here .i{margin:0}#sub .here .up{margin-left:-14px}
+#in{display:flex;flex-direction:column}#in>*{flex:none}#in>:empty{display:none}#in .boss{margin:14px 12px 0;width:calc(100% - 24px);padding:8px 12px}.boss>.st{align-self:baseline}
+.part{padding-block:14px 8px}.ph{display:flex;align-items:center;gap:1ch;min-height:44px;padding:0 var(--edge)}.ph h3{font-size:15px;line-height:1.4}.ph .b{margin-left:auto;min-height:36px;padding:0 12px;font-size:13px}#in .part>.none{padding-block:4px 12px}
+/* What is in the folder lies on the ground of the first column: another surface, no other colour. */
+#in>.dirs{flex:1 0 auto;margin-top:14px;padding-bottom:16px;background:var(--side);border-top:1px solid var(--line)}#in>:empty+.dirs{margin-top:0;border-top:0}
+@media(max-width:700px),(pointer:coarse){.path>*{line-height:44px}.where .fold{height:44px}.ph .b{min-height:44px}}
+#list,#in,#crew{scrollbar-width:thin;scrollbar-color:var(--line) #0000}#list .none,#in .none,#crew .none{padding:12px var(--edge);margin:0}
+#crew summary{padding:0 var(--edge);min-height:44px;font-size:13px}#crew summary:hover{background:var(--up)}#crew .hot>summary b{color:var(--hott)}
+/* In a sidebar a title gets two lines before it is cut off. */
+#in .row b,.job b,.pc>.row b{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+.cap{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:36px;padding:6px var(--edge) 0;font-size:13px;font-weight:400;color:var(--dim)}.cap span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Which folder holds what is open. */
+.row.in,:is(#sub,#threads) .row[aria-current=true]{box-shadow:inset 4px 0 var(--z)}:is(#sub,#threads) .row[aria-current=true]{background:var(--up);color:var(--ink)}:is(#sub,#threads) .row[aria-current=true] small,:is(#sub,#threads) .row[aria-current=true] .st:not(.running){color:var(--dim)}
+.rule{border-top:1px solid var(--line);margin-top:10px}
+/* Who works under a session: a sign, what it is for and how long; under that what it does now. */
+.job{grid-template-columns:24px minmax(0,1fr) auto;gap:0;padding-block:7px;min-height:44px}.job>.st{justify-self:start}.job>.st::before{margin:0}.job>.st.asking{padding:0 4px}.job>time{font-size:13px;color:var(--dim);white-space:nowrap;padding-left:10px}
+.job>small,.job>.prs{grid-column:2/-1}.job>small{display:flex;gap:1ch;align-items:baseline}.job>small>span{overflow:hidden;text-overflow:ellipsis}.job>small>time{flex:none;margin-left:auto}.job .chat{width:12px;height:9px;border-width:1px;margin:0 0 3px}.job .chat::after{border-width:3px 3px 0 0}
+.job.past b{color:var(--dim);font-weight:400}.only{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:8px var(--edge) 14px;flex:none}.only p{flex:1 1 24ch;margin:0}
+.subs .row{padding-inline:0}.subs .rows{max-height:38vh;overflow-y:auto}.subs summary{min-height:44px;font-size:14px}.subs summary>b{font-weight:650}
+.row.job>.is{grid-column:2}.job>.whole{white-space:normal;overflow-wrap:anywhere}
+/* One piece of work: what it is, how far it is, its pull requests, and who works on it. */
+.pc{padding:4px 0}.pc+.pc{border-top:1px solid var(--line)}.pc>.row{padding-block:3px}@media(pointer:fine){.pc>.row{min-height:0}}@media(pointer:coarse){.pc>.row{min-height:44px}}
+.track{display:flex;gap:3px;padding:2px var(--edge) 3px}.track span{flex:1 1 auto;text-align:center;font-size:13px;border:1px solid var(--line);color:var(--dim);white-space:nowrap}
+.track .done{background:var(--up);color:var(--ink)}.track .at{background:var(--up);border-color:var(--ink);color:var(--ink);font-weight:700}.track .go{background-color:var(--z);color:var(--on)}.track .you{background-color:var(--hot);color:var(--on)}
+/* Stripes: only the coordinator said it. */
+.track .said{background-image:repeating-linear-gradient(135deg,var(--line) 0 2px,#0000 2px 7px)}.track .said:is(.go,.you){background-image:repeating-linear-gradient(135deg,#0002 0 2px,#0000 2px 7px)}
+.runs{display:flex;gap:1ch;padding:0 var(--edge) 3px;font-size:13px;color:var(--dim)}.runs .st{flex:none}.runs .st::before{margin:0}.runs>:not(:last-child){flex:none}.runs>:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.runs>.pr{white-space:normal}
+/* What is in a folder stands a step in under it. */
+.fo{min-height:44px;padding-block:6px;padding-left:calc(var(--edge) + var(--deep,0rem))}.d1{--deep:var(--in)}.d2{--deep:calc(2*var(--in))}.d3{--deep:calc(3*var(--in))}.fo b{font-weight:600}.fo>span{display:flex;gap:1ch;align-items:center}#list .fo[aria-current=true]{background:var(--bg);color:var(--ink);outline:1px solid var(--line);outline-offset:-1px}#list .fo[aria-current=true] .dim{color:var(--dim)}#list .fo[aria-current=true] .bad{color:var(--hott)}#list .fo:focus-visible{outline:2px solid var(--ink);outline-offset:-2px}
+/* A folder with a coordinator is heavier, and does not open like the others. */
+.fo.quiet b{font-weight:400;color:var(--dim)}#list .fo.quiet[aria-current=true] b{color:var(--ink)}
+/* A computer: its name with a line above it, and its folders a step in under it. */
+.row.fo.dev b{font-weight:700;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}.fo.dev small{white-space:normal}.fo.dev~.fo.dev{border-top:1.5px solid var(--line);margin-top:14px;padding-top:12px}#list .cap{padding-left:calc(var(--edge) + var(--deep,0rem))}#list .awaynote{margin-top:14px}
+.fo.lead{width:calc(100% - 24px - var(--deep,0rem));margin:6px 12px 6px calc(12px + var(--deep,0rem));padding:8px 10px;border:2px solid var(--ink);background:var(--bg);min-height:60px}.fo.lead b{font-weight:700}.fo.lead .chat{width:14px;height:10px;margin:0 1ch 3px 0}.fo.lead:hover,#list .fo.lead[aria-current=true]{background:var(--up)}
+/* Folded: letters for the folders, a name on its side for the rest. */
+#side.thin{width:60px}#sub.thin,#threads.thin{width:48px;background:var(--side)}#side.thin>.head{padding:0;justify-content:center}#side.thin h2,#side.thin .foot span:not(.st){display:none}#sub.thin>:not(.spine),#threads.thin>:not(.spine){display:none}
+#side.thin #list{display:flex;flex-direction:column;align-items:center;gap:10px;padding:10px 0;scrollbar-width:none}#side.thin .foot{flex-direction:column;align-items:center;padding:8px 0}#side.thin .foot .b{position:relative;flex:none;width:44px;padding:0;font-size:18px}
+.mk{position:relative;width:44px;height:44px;flex:none;display:grid;place-items:center;font-size:14px;font-weight:600;border:1px solid var(--line);background:var(--bg)}.mk:hover{background:var(--up)}.mk.gone{color:var(--dim)}.mk.dev{border-color:transparent;background:none;font-size:13px;font-weight:700}.mk.dev~.mk.dev::after{content:"";position:absolute;left:0;right:0;top:-6px;border-top:1.5px solid var(--line)}.mk.lead{border:2px solid var(--ink);font-weight:700}.mk[aria-current=true]{background:var(--ink);color:var(--bg)}.mk.in::before{content:"";position:absolute;left:-9px;top:-1px;bottom:-1px;width:4px;background:var(--z)}
+#side.thin .st{position:absolute;right:-7px;top:-6px;padding:0 4px;line-height:18px}#side.thin .st::before,.spine .st.asking::before{content:none}
+.spine{flex:1;width:100%;display:flex;flex-direction:column;align-items:center;gap:12px;padding:16px 0}.spine:hover{background:var(--up)}.spine.in{box-shadow:inset 4px 0 var(--z)}.spine b{writing-mode:vertical-rl;font-weight:600;max-height:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.st.mine{color:var(--hott)}.st.mine::before{content:"±"}
+.tabs{display:flex;flex:none;border-bottom:1px solid var(--line)}.tabs button{flex:1 1 auto;padding:0 6px;white-space:nowrap;min-height:44px;display:flex;align-items:center;justify-content:center;gap:1ch;font-weight:600;color:var(--dim)}.tabs [aria-current=true]{color:var(--ink);box-shadow:inset 0 -3px var(--z)}
+.th{display:grid;min-height:44px;align-content:center;grid-template-columns:1fr auto;gap:0 10px;align-items:baseline;width:100%;padding:10px 14px;border:1.5px solid var(--line);line-height:1.4}.th b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.th small{font-size:13px;color:var(--dim);grid-column:1/-1}.th:hover:not(:disabled){border-color:var(--ink)}.th:disabled{color:var(--dim);cursor:default}
+#head details{font-size:13px;flex:none}#head summary{min-height:44px;padding:0 var(--edge)}#head summary b{font-weight:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#head summary .dim{flex:none}@media(pointer:fine){#head summary{min-height:32px}}
+#head dl{display:grid;grid-template-columns:max-content 1fr;gap:2px 2ch;margin:0;padding:0 var(--edge) 10px calc(var(--edge) + 2ch)}#head dt{color:var(--dim)}#head dd{margin:0;overflow-wrap:anywhere}
+/* In a window it is one line, and the folder is in the line above. */
+@media(min-width:701px){#head dl{display:flex;flex-wrap:wrap;gap:2px 1ch}#head dd{margin-right:2ch}#head dl:not(.bare)>:nth-child(-n+2){display:none}}@media(max-width:700px){.now{display:grid;grid-template-columns:1ch minmax(0,1fr) auto;gap:0 1.2ch;padding-block:6px;text-align:left}.now::before,.now b,.now time:last-child{grid-row:1}.now b{overflow:hidden;text-overflow:ellipsis}.now span{grid-area:2/2}.now span:has(+:empty){grid-column:2/-1}.now .dur{grid-area:2/3;text-align:right}
+.run>button{grid-template-columns:22px max-content minmax(0,1fr) auto}}
+dialog .ops{margin:4px 0 12px var(--in);gap:6px}dialog .ops .b{flex:1 1 auto;justify-content:center;padding:0 3px;font-size:14px}
+dialog .seats{flex-direction:column}dialog .seats .b{justify-content:space-between;gap:10px;padding:0 12px}dialog [aria-pressed=true],.pg [aria-pressed=true]{background:var(--z);color:var(--on);border-color:var(--z)}
+details{border-bottom:1px solid var(--line)}.pg details{border:0;border-top:1.5px solid var(--line)}.pg details{margin-bottom:0}.pg details+.it{margin-top:0}.pg details>.in{margin:0 0 14px var(--in)}.pg .in>*{margin-bottom:14px}.pg .in>.dim{margin-bottom:10px}.pg .in>.both .b{flex:1 1 auto;justify-content:center}.pg .in>.who1{border-top:1px solid var(--line);padding-top:14px}.nm{align-items:center;margin:0 0 6px}.nm>b{flex:1}.nm>select{width:auto}.lv{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}details details{border:0;margin-left:var(--in)}
+.m{display:flex;align-items:center;justify-content:space-between;gap:10px;width:calc(100% - var(--in));min-height:48px;margin-left:var(--in);padding:0 10px 0 2ch;font-weight:600}.m:hover{background:var(--up)}dialog>.shut{margin-top:14px;width:100%;justify-content:center;position:sticky;bottom:0;background:var(--bg);box-shadow:0 14px var(--bg),0 -8px var(--bg)}.who .pick{flex:0 1 auto}.who .mdl{font-size:14px}.who select{width:auto;min-height:44px;padding-block:0;border:1.5px solid var(--line);font-size:14px}.who>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* How full the conversation is: a bar with a notch where it is compacted. */
+.who>span:empty{display:none}.fits{margin:0 var(--edge) 8px;flex:none}.fill{flex:1 1 165px;min-height:44px;border:1.5px solid var(--line);padding:4px 10px;display:flex;align-items:center;gap:1.2ch;white-space:nowrap;font-size:14px}.fill:hover,.fill[aria-expanded=true]{border-color:var(--ink)}.fill .mt{flex:1 1 40px}
+.mt{position:relative;display:flex;height:14px;background:var(--up)}.mt i{height:100%;transition:width .5s}.mt u{position:absolute;top:-4px;bottom:-4px;width:3px;margin-left:-1px;background:var(--ink)}
+.c0{background:var(--fix)}.c1{background:var(--z)}.c2{background:var(--out)}.near .c1{background:var(--hot)}.near .c2{background:var(--hoto)}
+.spin::before{display:inline-block;width:2ch;content:"⠋";animation:sp .9s steps(1) infinite}
+#fill{border:1.5px solid var(--ink);margin:0 var(--edge) 8px;padding:14px;max-width:var(--w);max-height:min(62vh,560px);overflow-y:auto;font-size:14px;flex:0 1 auto}
+#fill .top{display:flex;flex-wrap:wrap;gap:0 12px;align-items:baseline;justify-content:space-between;margin-bottom:14px}#fill .top b{font-size:22px;line-height:1.2}#fill .mt{height:30px}#fill p{margin-top:12px}
+#fill dl{display:grid;grid-template-columns:2ch 1fr auto;gap:2px 1ch;margin:14px 0 0}#fill dt,#fill dd{margin:0}#fill dd{text-align:right}#fill dl i{width:12px;height:12px;align-self:center}
+.spot{display:grid;gap:10px}.spot>:empty{display:none}.opt{display:grid;grid-template-columns:22px minmax(0,1fr);gap:0 11px;width:100%;min-height:56px;align-items:center;border:1.5px solid var(--line);padding:9px 12px}.opt:hover:not(:disabled){border-color:var(--ink)}.opt:disabled{cursor:not-allowed;color:var(--dim)}
+.opt i{width:20px;height:20px;border:1.5px solid;display:grid;place-items:center;font-style:normal;font-weight:700;line-height:1}.opt:disabled i{border-color:var(--line)}.opt small{grid-column:2;font-size:13px;color:var(--dim)}.opt[aria-pressed=true] small{color:inherit}.may{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:8px;margin-top:12px}.may .opt{align-content:start}.may .opt:not([aria-pressed=true]){background:var(--bg)}.may .opt b{overflow-wrap:anywhere}.may+p{margin-top:10px}.spot .step{border-color:var(--hot)}.spot .step .ops{margin-top:10px}
+.duo{display:grid;grid-template-columns:1fr 1fr;margin-top:16px}.duo button{border:1.5px solid var(--line);padding:8px 12px;min-height:56px;font-weight:700}.duo button+button{border-left:0}.duo small{display:block;font-weight:400;font-size:13px}.duo [aria-pressed=true]{background:var(--z);color:var(--on);border-color:var(--z)}.duo button:hover:not([aria-pressed=true]){background:var(--up)}
+#fill label{display:block;margin-top:14px}#fill label span{display:flex;justify-content:space-between;gap:12px}.kp{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}.kp input{flex:1 1 220px;min-height:44px;border:1.5px solid var(--line)}
+input[type=range]{appearance:none;height:44px;background:none;padding:0;cursor:pointer}input[type=range]::-webkit-slider-runnable-track{height:4px;background:var(--line)}input[type=range]::-moz-range-track{height:4px;background:var(--line)}input[type=range]::-webkit-slider-thumb{appearance:none;width:14px;height:28px;margin-top:-12px;background:var(--ink)}input[type=range]::-moz-range-thumb{width:14px;height:28px;background:var(--ink);border:0;border-radius:0}
+.warn{background:var(--hot);color:var(--on);margin:0 var(--edge) 8px;padding:10px 14px;font-size:14px;flex:none}.warn .b{border-color:var(--on)}.warn .b.main{background:var(--on);color:#fff}
+.cutoff{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.packed>div:first-child{display:flex;flex-wrap:wrap;align-items:center;gap:4px 1.5ch;font-size:13px;color:var(--dim);overflow-wrap:anywhere}.packed>div:first-child::after{content:"";flex:1;border-top:1px solid var(--line)}.packed b.is{color:var(--on);background:var(--z);padding:0 8px}
+.packed .a{margin-top:8px;padding-left:12px;border-left:3px solid var(--line);font-size:13px;color:var(--dim)}.packed .a :is(h3,h4){font-size:inherit}.packed .a.short{max-height:6.4em;line-height:1.6;overflow:hidden}.packed .more{min-height:36px;margin-top:6px;padding-left:15px;font-size:13px;color:var(--dim);text-decoration:underline;text-underline-offset:3px}.packed .more:hover{color:var(--ink)}@media(pointer:coarse){.packed .more{min-height:44px}}
+textarea,input,select{border:0;background:var(--bg);padding:10px 14px;outline:0;resize:none;font-size:16px;line-height:1.4;width:100%}
+.cmp textarea{height:44px;flex:1;outline:0}.cmp button{min-height:44px;padding:0 14px;font-weight:700;background:var(--up)}.cmp button:hover{background:var(--ink);color:var(--bg)}.cmp button:disabled{opacity:.45;cursor:not-allowed}
+/* Files with a message: before it is sent, and in the conversation. */
+.att,.fl{display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px}.att p{flex:1 0 100%}.cmp .att{flex:1 0 100%;padding:8px;max-height:35vh;overflow-y:auto}
+.chip{display:flex;align-items:center;gap:10px;max-width:100%;min-height:44px;font-size:13px;background:var(--side)}.chip>:first-child:not(img){padding-left:12px}.chip img{width:44px;height:44px;object-fit:cover;flex:none}
+.chip b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.chip .dim{white-space:nowrap;flex:none}.att[inert]{opacity:.6}
+.u>div{min-width:0}.fl{white-space:normal}.fl:not(:first-child){margin-top:8px}.fl a{color:inherit;max-width:100%}.fl a.chip{padding-right:12px;text-decoration:none}.fl .chip b{text-decoration:underline;text-underline-offset:3px}.fl a.chip:hover{background:var(--up)}.fl a>img{display:block;height:160px;max-width:100%;object-fit:contain;object-position:left}
+.pg{flex:1;overflow-y:auto;padding:20px var(--edge) 40px}.pg>*{max-width:var(--w);margin-bottom:14px}.pg>*+h1{margin-top:36px}.pg>div:empty{display:none}
+/* The same sign as on the list of models. */
+select{appearance:none;text-overflow:ellipsis;padding-right:36px;background:linear-gradient(to top right,#0000 50%,currentcolor 51%) right 19px center/5px 6px no-repeat,linear-gradient(to top left,#0000 50%,currentcolor 51%) right 14px center/5px 6px no-repeat,var(--bg)}select option{background:var(--bg);color:var(--ink)}
+.pg .mdl{width:100%;min-height:48px;justify-content:space-between;font-size:16px}
+.pg input,.pg select,.pg textarea{border:1.5px solid var(--line);min-height:48px}.pg textarea{min-height:120px;resize:vertical}.pg .long{min-height:45vh;font-size:14px}.notes .row{padding-inline:0}.changed{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;overflow-wrap:anywhere}.changed pre{max-height:30vh}pre.in{white-space:pre-wrap;overflow-wrap:anywhere;max-height:45vh;overflow-y:auto}.pg .who{margin-inline:0}
+.pg label{display:block}.wds{line-height:1.9}.wds button{line-height:1.3;margin:3px 0;text-decoration:underline;text-underline-offset:3px}.pg .lb{display:block;font-size:13px;color:var(--dim);margin-bottom:4px}
+.it{border-top:1.5px solid var(--line);padding:14px 0 0;display:flex;gap:10px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap}
+/* A step that is still to do: it gets the whole width, under what it belongs to. */
+.step{flex:1 0 100%;background:var(--side);border-left:3px solid var(--line);padding:12px 14px;font-size:14px}.it .step .ops,.it .ops.low{margin-top:10px}.it .step input{flex:1 1 220px;margin:0;width:auto}.step .b{min-height:48px;background:var(--bg)}.step .b.main{background:var(--ink)}.step .code{display:block;font-size:22px;letter-spacing:.08em;margin-top:6px}.it input,.add select,.add .sm{margin-top:8px}.it .ops{margin:0}.it:has(>div>input){align-items:flex-end}.it:has(>div>input)>.b{min-height:48px}.it.add{display:block}.add .ops{margin-top:12px}.it>div:first-child{flex:1 1 220px;overflow-wrap:anywhere}
+/* Measurements: a name, how large a share, and the number. */
+.tm{display:grid;grid-template-columns:16ch 11ch 8ch 1fr;gap:0 1ch;font-size:13px}@media(max-width:700px){.tm .more{grid-column:2/-1}}.tm.two{grid-template-columns:16ch 1fr}.tm>:first-child{color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tm.bad>*{color:var(--hott)}
+.diag .in>div>h2{margin-bottom:4px}.diag>div>h2{margin-bottom:4px}.diag summary{padding:8px 0}.diag summary .sm{flex:none}.diag .ops{margin-top:0}.one{border-top:1.5px solid var(--line);padding-top:14px}
+/* What a coordinator remembers: the words as they were written. */
+.kept{display:block;width:100%;min-height:44px;padding:10px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}.kept small{display:block;font-size:13px;color:var(--dim)}.kept .half{color:var(--hott)}.kept:hover b{text-decoration:underline}.state{margin-top:8px}.said{display:block;white-space:pre-wrap;overflow-wrap:anywhere}
+.repo{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}.repo>div:first-child{flex:1 1 200px;overflow-wrap:anywhere}.repo .ops{margin:0}.repo.top{align-items:flex-start}.repos{display:grid;gap:10px}.lost{margin:0 0 12px;padding:8px 12px;border-left:3px solid var(--hott);background:var(--side);font-size:14px;overflow-wrap:anywhere}.lost>div{margin-top:4px}.step>select{margin:8px 0 2px}.what{list-style:none;margin:4px 0 0;padding:0}.what li{display:flex;justify-content:space-between;gap:12px;padding:2px 0}.what li>:first-child{overflow-wrap:anywhere;min-width:0}.what li>:last-child{flex:none}.step.gh{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}.step.gh .ops{margin:0}.step.nosign{margin-top:12px}.step.gh .lost{margin:0;background:none}.pg .step.gh .tick>input{flex:none;width:22px;height:22px;min-height:0;margin:0;padding:0;accent-color:var(--ink)}
+.pg .pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:700px){.pg .pair{grid-template-columns:1fr}}.pair input{margin-top:8px}.pair label>input{margin-top:0}.pg .tick{display:flex;align-items:flex-start;gap:12px;flex:1;min-height:44px;padding:11px 0;cursor:pointer}.tick>span:nth-child(2){flex:1;min-width:0;overflow-wrap:anywhere}.tick>span:nth-child(3){flex:none;max-width:45%;text-align:right;color:var(--dim);font-size:13px}.pg .ticks li>.tick{flex:1;min-width:0}@media(max-width:700px){.pg .ticks .tick{flex-wrap:wrap;gap:2px 12px}.pg .ticks .tick>span:nth-child(3){flex:1 0 100%;max-width:none;padding-left:34px;text-align:left}}.what.ticks li{padding:0;border-top:1px solid var(--line)}.go{list-style:none;margin:0;padding:0}.go li{padding:3px 0}.go li:not(.spin)::before{display:inline-block;width:2ch;content:"·"}.go .done::before{content:"✓"!important}dialog.put p{overflow-wrap:anywhere}.cut{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* A page that a session made. The bar is always there, so it never passes for Workmate. */
+#pre{flex:1;display:flex;flex-direction:column;min-height:0;background:var(--bg)}#pre iframe{flex:1;width:100%;border:0;background:#fff}#pre .pg{padding-top:24px}
+#pre .bar{display:flex;align-items:center;gap:10px;min-height:57px;padding:6px var(--edge);flex:none;background:var(--z);color:var(--on)}#pre .bar .i{margin:0 0 0 -14px}#pre .bar .i:hover{background:#0002}#pre .bar .b{border-color:var(--on);flex:none}#pre .bar .b.main{background:var(--hot);color:var(--on)}
+#pre .bar h2{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#pre .bar small{display:block;font-size:13px;font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+body.full #side,body.full #sub,body.full #threads,body.full main{display:none!important}@media(max-width:1099px){body.pre main{display:none}}@media(min-width:1100px){body.pre:not(.full) #pre{border-left:1px solid var(--line)}}
+/* The desktop: a line in the head, and the live picture at the end of the conversation. */
+.uses{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;padding:6px var(--edge);background:var(--up);border-bottom:1px solid var(--line);font-size:13px}.uses>span{flex:1 1 170px;overflow-wrap:anywhere}
+.desk>b::before{content:"● ";color:var(--hot)}.desk.waits>b::before{content:none}.desk p{margin-top:4px}.desk img{display:block;width:100%;height:auto;aspect-ratio:auto 16/9;margin-top:10px;background:#000;border:1px solid var(--line)}
+/* In full it is the same picture, with only what belongs to it: the line above it, and an open question under it. */
+body.desk #upd,body.desk #side,body.desk #sub,body.desk #threads,body.desk main>:not(#head,#log),body.desk #head>:not(.uses),body.desk #log>:not(.desk,.ask){display:none!important}
+body.desk #log{scrollbar-gutter:auto;display:flex;flex-direction:column;padding:0;background:var(--bg)}body.desk #log>.desk{flex:1 0 50%;min-height:0;display:flex;flex-direction:column;margin:0;padding:0;border:0;max-width:none}body.desk #log>.desk>:not(img){margin:0;padding:8px var(--edge)}body.desk .desk .big{display:none}body.desk #log>.desk>img{flex:1 1 0;min-height:0;height:0;margin:0;border:0;object-fit:contain}body.desk #log>.ask{order:1;margin:0;flex:none}body.desk .desk p{margin:0}
+.ask [aria-pressed=true],.step .b[aria-pressed=true]{background:var(--z);color:var(--on)}
+.file{display:flex;flex-wrap:wrap;align-items:center;gap:10px;border:1.5px solid var(--line);padding:10px 12px}.file>div:first-child{flex:1 1 200px;overflow-wrap:anywhere}.file .ops{margin:0}
+@media(min-width:701px){.back{display:none}}
+@media(max-width:700px){#side,#sub,#threads{width:auto;flex:1;border:0}body:not(.open) main,body.open #side,body:not(.sub) #sub,body.sub #side,body.crew main,body:not(.crew) #threads,#side>.head,.head .fold{display:none}#threads>.head{padding:6px var(--edge);gap:10px}#side .foot{padding:10px var(--edge)}#side .foot .b{font-size:15px}.cap{min-height:44px}}
+</style>
+<!-- Only what this prototype adds. -->
+<style>
+.d4{--deep:calc(4*var(--in))}
+.pg{padding-bottom:90px}
+.pg h2{margin-top:26px;margin-bottom:8px}
+.found{display:grid}.found .repo{border-top:1px solid var(--line);padding:8px 0;flex-wrap:nowrap}.found .repo .b{flex:none}.found .repo>div:first-child{flex:1 1 0}
+.repos .low{margin:0}
+.step.new{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}.step.new .ops{margin:0}.step.new .ops input{flex:1 1 180px;width:auto}
+.rule2{width:100%}.rule2 table{width:100%}.rule2 td:first-child,.rule2 th:first-child{width:40%}.more{color:var(--hott);font-weight:650}
+.pg .what{max-width:var(--w)}.pg .what li{border-top:1px solid var(--line);padding:7px 0}.pg .what li>:last-child{color:var(--dim);flex:0 1 auto;text-align:right;overflow-wrap:anywhere}
+.pg .duo{margin-top:0}.pg .lost{margin-bottom:14px}.lost .ops{margin-top:8px}
+.arr{padding:6px var(--edge) 12px;background:var(--bg);border-bottom:1px solid var(--line)}.arr .ops{margin:0;gap:6px}.arr .b{min-height:44px;padding:0 10px;font-size:13px}.arr input{border:1.5px solid var(--line);margin-bottom:6px}.arr p{margin-bottom:8px}
+#list .fo.over{outline:2px solid var(--ink);outline-offset:-2px;background:var(--z);color:var(--on)}#list .fo:disabled{opacity:.45;cursor:not-allowed}
+.arrow{display:flex;align-items:center;gap:1ch;width:100%;min-height:44px;margin-top:10px;padding:0 var(--edge);border-top:1px solid var(--line);font-size:13px;color:var(--dim)}.arrow:hover{background:var(--up);color:var(--ink)}
+.back1{margin:12px var(--edge) 4px;padding:10px 14px;border-left:3px solid var(--z);background:var(--up);font-size:14px;overflow-wrap:anywhere}.pg .back1{margin:0 0 14px}
+.dirs .step{margin:0 var(--edge) 10px;flex:none;background:var(--bg)}.dirs .step input{border:1.5px solid var(--line)}
+.step.new .go li{padding-left:2ch;text-indent:-2ch}.step.new .go li::before{text-indent:0}.step.new .go .bad::before{content:"✕"}.dirs .ph{margin-bottom:6px}
+/* The controls of the prototype itself. */
+#proto{position:fixed;right:12px;bottom:8px;z-index:9;min-height:34px;padding:0 12px;font-size:13px;background:var(--z);color:var(--on);border:1.5px solid var(--on)}
+#panel{position:fixed;right:12px;bottom:50px;z-index:9;width:min(430px,calc(100vw - 24px));max-height:calc(100vh - 70px);overflow-y:auto;background:var(--bg);border:1.5px solid var(--ink);padding:14px;font-size:14px}
+#panel h2{margin:16px 0 6px}#panel h2:first-child{margin-top:0}#panel .duo{margin-top:6px}#panel .duo button{min-height:44px;font-size:13px}#panel .go2{display:block;width:100%;padding:7px 0;min-height:36px;border-top:1px solid var(--line)}#panel .go2:hover{text-decoration:underline}#panel ul{padding-left:18px;font-size:13px}#panel li+li{margin-top:5px}
+@media(max-width:700px){#body{margin-bottom:46px}.pg{padding-bottom:30px}}
+</style>
+</head>
+<body>
+<div id="note" role="status" hidden></div>
+<div id="body">
+<nav id="side" aria-label="Folders"><div class="head"><h2>Folders</h2><button class="i fold" id="folda" aria-controls="side"></button></div><div id="list"></div><div class="foot"><button class="b main" id="new" aria-label="New session"><i aria-hidden="true">+</i><span>New session</span></button><button class="b" id="set" aria-label="Settings"><i aria-hidden="true">⚙&#xFE0E;</i><span>Settings</span></button></div></nav>
+<nav id="sub" aria-label="Sessions and folders"><div class="head loc"></div><div id="in"><div></div><section class="part" aria-label="Sessions"></section><section class="part dirs" aria-label="Folders"></section></div></nav>
+<main id="main"></main>
+</div>
+<button class="b" id="proto" data-prototype-button aria-expanded="false">Prototype</button>
+<div id="panel" role="group" aria-label="Controls of the prototype" hidden></div>
+<script>
+'use strict';
+// A prototype for #265 and #266. Everything in it is made up, and nothing leaves this page.
+const $ = id => document.getElementById(id), PHONE = matchMedia('(max-width:700px)');
+function el(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null) continue;
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k === 'class') e.className = v;
+    else if (k in e && typeof v === 'boolean') e[k] = v;
+    else e.setAttribute(k, v);
+  }
+  e.append(...kids.flat(9).filter(x => x != null && x !== ''));
+  return e;
+}
+const button = (text, onclick, main, more) => el('button', {class: main ? 'b main' : 'b', onclick, ...more}, text);
+const ops = (...k) => el('div', {class: 'ops'}, ...k), dim = (...k) => el('div', {class: 'dim sm'}, ...k), many = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+let noteTimer; const note = t => { clearTimeout(noteTimer); $('note').textContent = t; $('note').hidden = !t; if (t) noteTimer = setTimeout(() => note(''), 5000) };
+const notHere = () => note('This button is not part of the prototype.');
+
+// ---- Made-up data ----
+const PC = 'studio-pc', ME = 'robin-example', ORGS = ['harbour-lane', 'tide-museum'];
+let D, N, M, R, A, U, making, thin = null;
+function reset() {
+  D = {signed: true, far: false, fail: '', held: false,
+    folders: {
+      'Work': {root: true, rules: {may: {Studio: 'yes', 'Night shift': 'ask'}, run: 'asks', push: 'asks', auto: 'off', where: 'both'}, notes: ['Instructions: How we write'], start: 'Claude Opus · medium'},
+      'Work/garden': {files: '61 files, 4 MB'},
+      'Work/museum': {rules: {may: {Studio: 'yes', 'Night shift': 'no'}, run: 'asks', push: 'no', auto: 'off', where: 'only in the sandbox'}, notes: ['Instructions: The museum', 'Memory: opening-hours'], files: '40 files, 9 MB'},
+      'Work/museum/audio-tour': {repo: 'tide-museum/audio-tour', files: '388 files, 120 MB'},
+      'Work/shop': {rules: {may: {Studio: 'yes', 'Night shift': 'yes'}, run: 'yes', push: 'yes', auto: 'on for Studio', where: 'both'}, notes: ['Instructions: The shop', 'Skill: price-check'], start: 'Claude Sonnet · high', files: '12 files, 1 MB'},
+      'Work/shop/menu-board': {repo: 'harbour-lane/menu-board', notes: ['Memory: screen-sizes'], files: '214 files, 18 MB', shared: 2},
+      'Work/shop/price-list': {files: '9 files, 300 KB'},
+      'Work/shop/webshop': {repo: 'harbour-lane/webshop', files: '1,902 files, 64 MB'},
+      'Archive': {disk: 'E:', rules: {may: {Studio: 'ask', 'Night shift': 'no'}, run: 'asks', push: 'no', auto: 'off', where: 'both'}, files: '90 files, 2 GB'},
+    },
+    sessions: [
+      {id: '1', title: 'Show the prices of autumn', folder: 'Work/shop/webshop', state: 'running', ago: '2m'},
+      {id: '2', title: 'Larger letters on the board', folder: 'Work/shop/menu-board', state: 'idle', ago: '1h'},
+      {id: '3', title: 'Board stays black after a restart', folder: 'Work/shop/menu-board', state: 'idle', ago: '1d'},
+      {id: '4', title: 'Text for room three', folder: 'Work/museum/audio-tour', state: 'idle', ago: '3d'},
+      {id: '5', title: 'Which plants need water', folder: 'Work/garden', state: 'idle', ago: '5d'}],
+    repos: [
+      ['harbour-lane/webshop', 1, '2h'], ['harbour-lane/tide-table', 1, '5h', 'Times of high and low water for the shop window'], ['robin-example/recipe-cards', 0, '1d', 'A card for each recipe'], ['harbour-lane/menu-board', 1, '2d'], ['robin-example/price-list', 1, '3d'],
+      ['tide-museum/audio-tour', 1, '6d'], ['tide-museum/floor-plan', 0, '8d', 'Map of the rooms'], ['robin-example/bird-counter', 0, '12d', '', 'fork'], ['harbour-lane/old-till', 1, '1y', '', 'archived'], ['robin-example/knitting-patterns', 1, '1y'],
+      ['harbour-lane/label-printer', 1, '1y'], ['robin-example/boat-log', 1, '2y'], ['tide-museum/ticket-desk', 1, '2y'], ['robin-example/first-site', 0, '4y', '', 'archived']].map(([name, secret, ago, about, kind]) => ({name, secret: !!secret, ago, about, kind}))};
+  N = {folder: 'Work/shop', mode: '', repo: null, q: '', text: '', owner: ME, name: '', open: false, run: null, says: '', inn: ''};
+  M = null; R = null; A = {on: false, pick: '', moving: false, step: ''}; U = null; making = null;
+}
+const F = p => D.folders[p], base = p => p.split('/').pop(), up = p => p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '', nameOf = p => p.split('/').join(' / ');
+const disk = p => { const top = p.split('/')[0]; return (F(top)?.disk || 'D:') + '\\' + p.replaceAll('/', '\\') };
+const paths = () => { const out = [], walk = p => { out.push(p); Object.keys(D.folders).filter(x => up(x) === p).sort().forEach(walk) }; ['Work', ...Object.keys(D.folders).filter(x => !up(x) && x !== 'Work').sort()].forEach(walk); return out };
+const kids = p => Object.keys(D.folders).filter(x => up(x) === p).sort(), within = (p, x) => x === p || x.startsWith(p + '/');
+const ruler = p => { while (p && !F(p)?.rules) p = up(p); return p || 'Work' }, rulesOf = p => F(ruler(p)).rules;
+const inRepo = p => { for (; p; p = up(p)) if (F(p)?.repo) return p; return '' }, homeFor = p => { for (let r; r = inRepo(p);) p = up(r); return p };
+const mayWork = p => Object.entries(rulesOf(p).may).filter(([, v]) => v !== 'no').map(([k, v]) => k + (v === 'ask' ? ' (asks first)' : '')).join(', ');
+const startOf = p => { for (; p; p = up(p)) if (F(p)?.start) return F(p).start; return 'Claude Opus · medium' };
+const sessionsIn = p => D.sessions.filter(s => within(p, s.folder)), busyIn = p => sessionsIn(p).filter(s => s.state === 'running');
+const hasRepo = name => Object.keys(D.folders).find(p => F(p).repo === name), isOrg = name => ORGS.includes(name.split('/')[0]);
+const WORD = {idle: 'ready', running: 'working', asking: 'asks you', failed: 'stopped'}, status = s => el('span', {class: 'st ' + s.state}, WORD[s.state]);
+
+// ---- Addresses: #a/new, with a letter for each of the two wishes ----
+let V = 'a', view = 'new';
+const v1 = () => V[0], v2 = () => V[1] || V[0], enc = encodeURIComponent, dec = decodeURIComponent;
+const go = to => { const h = `#${V}/${to}`; if (location.hash === h) draw(); else location.hash = h };
+const pathIn = (i = 1) => dec(view.split('/')[i] || '');
+function read() {
+  const [, v, to = ''] = location.hash.match(/^#(a|b|ab|ba)(?:\/(.*))?$/) || [null, 'a', 'new'];
+  V = v; view = location.hash.includes('/') ? to : 'new';
+  if (view[0] === '=') { const s = STATES.flatMap(x => x[1]).find(x => x[0] === view.slice(1)); reset(); if (s) { view = s[2]() || 'new' } }
+  draw();
+}
+
+// ---- Choosing a place: the same list on New session, for a new repository, and for moving ----
+function placeSelect(label, value, set, {off = () => '', more = []} = {}) {
+  const s = el('select', {'aria-label': label, onchange: () => set(s.value)}, ...paths().map(p => { const why = off(p); return el('option', {value: p, disabled: !!why}, nameOf(p) + (why ? ` (${why})` : '')) }), ...more);
+  s.value = value; return el('label', {}, el('span', {class: 'lb'}, label), s);
+}
+
+// ---- New session ----
+function openNew() {
+  const want = pathIn(); if (want && F(want) && !N.run) { N.folder = want; view = 'new'; history.replaceState(null, '', `#${V}/new`) }
+  if (!F(N.folder)) N.folder = 'Work';
+  let ready = () => {}; // set below, when the button is there
+  const pg = el('div', {class: 'pg'}), place = homeFor(N.inn || N.folder), beside = place !== (N.inn || N.folder);
+  const set = (x, focus) => { Object.assign(N, x); openNew(); if (focus) $('main').querySelector(focus)?.focus() };
+  const quit = () => set({mode: '', repo: null, run: null, says: '', q: '', inn: ''});
+  const goesTo = name => `${place}/${name}`, clean = () => N.name.trim().replace(/[^A-Za-z0-9_.-]+/g, '-');
+  const target = N.mode === 'got' ? goesTo(base(N.repo.name)) : N.mode === 'new' ? goesTo(clean()) : '', taken = target && F(target) && !(N.run?.made || []).includes('folder');
+  const github = N.mode === 'list' || N.mode === 'got' || N.mode === 'new', stuck = N.run && !N.run.busy;
+  const pickFolder = v => v[0] === '+' ? set({mode: v.slice(1), inn: homeFor(N.folder), name: '', q: '', says: '', run: null}, '.step input') : set({folder: v, mode: github ? N.mode : '', run: null, says: '', inn: ''});
+  const extra = v1() === 'b' ? [el('optgroup', {label: 'Not here yet'}, el('option', {value: '+folder'}, 'New folder…'), el('option', {value: '+list'}, 'Repository from GitHub…'), el('option', {value: '+new'}, 'New repository…'))] : [];
+  const inList = v1() === 'b' && N.mode && !N.run;
+  pg.append(placeSelect('Folder', inList ? {folder: '+folder', new: '+new'}[N.mode] || '+list' : N.folder, pickFolder, {more: extra}));
+  if (N.run) pg.querySelector('select').disabled = true;
+  const where = N.mode ? place : N.folder;
+  if (!inList) pg.append(dim(`${ruler(where) === where ? 'This folder has its own rules.' : `The rules of ${base(ruler(where))} count here.`} May work here: ${mayWork(where)}.`));
+  if (N.says) pg.append(el('div', {class: 'back1', role: 'status'}, N.says));
+
+  // In variant b the folder around it is asked in the step itself.
+  const inWhich = () => v1() !== 'b' ? '' : placeSelect('Put it in', place, v => set({inn: v}), {off: p => inRepo(p) ? 'a repository' : ''});
+  const comes = name => [`It comes in ${nameOf(goesTo(name || '…'))}, linked at once, and follows the rules of ${base(ruler(place))}.`, beside ? ` ${base(inRepo(N.inn || N.folder))} is a repository itself, so it goes beside that.` : ''];
+  const clash = () => taken ? el('div', {class: 'bad', role: 'alert'}, `${nameOf(place)} has a folder ${base(target)} already, with other work in it. Choose another ${N.mode === 'new' ? 'name' : 'folder'}.`) : '';
+
+  if (N.run) pg.append(runStep());
+  else if (!N.mode) { if (v1() === 'a') pg.append(ops(button('New folder', () => set({mode: 'folder', says: ''}, '.step input')), button('From GitHub', () => set({mode: 'list', says: ''}, '.repos input')))) }
+  else if (N.mode === 'folder') {
+    const name = el('input', {'aria-label': 'Name of the new folder', placeholder: 'Name', autocomplete: 'off', spellcheck: 'false', onkeydown: e => e.key === 'Enter' && make()}), bad = el('div', {class: 'bad', role: 'alert'});
+    const make = () => { const p = goesIn + '/' + name.value.trim(); if (!name.value.trim()) return name.focus(); if (F(p)) return bad.textContent = `${nameOf(goesIn)} has a folder with that name already.`; D.folders[p] = {files: 'Nothing yet'}; Object.assign(N, {folder: p, mode: '', inn: ''}); draw() };
+    const goesIn = v1() === 'b' ? place : N.folder;
+    pg.append(el('div', {class: 'step new'}, v1() === 'b' ? inWhich() : el('div', {}, 'A new folder in ' + disk(N.folder)), ops(name, button('Make', make, true), button('Cancel', quit)), bad));
+  }
+  else if (!D.signed) pg.append(el('div', {class: 'step new'}, el('b', {}, `${PC} is not signed in to GitHub`), el('div', {}, D.far ? `Do that once on ${PC}. Then your repositories show here too.` : 'Run “gh auth login” once in a terminal, or push once with git. Then your repositories show here. Without GitHub you can start in a folder as always.'),
+    ops(button('Look again', () => { D.signed = true; set({}) }, true), button('Cancel', quit))));
+  else if (N.mode === 'list') pg.append(repoList());
+  else if (N.mode === 'got') {
+    const r = N.repo;
+    pg.append(el('div', {class: 'step new'}, el('div', {}, el('b', {}, r.name), dim(about(r))), inWhich(), el('div', {}, ...comes(base(r.name)), ' Nothing is made before you start.'), clash(),
+      ops(button('Another one', () => set({mode: 'list', repo: null}, '.repos input')), button('Cancel', quit))));
+  }
+  else if (N.mode === 'new') pg.append(newStep());
+
+  const text = el('textarea', {placeholder: 'What should be done?', 'aria-label': 'Message', oninput: () => N.text = text.value}); text.value = N.text;
+  const send = button(N.mode === 'got' ? 'Get it and start' : N.mode === 'new' ? 'Create and start' : 'Start', () => start(target), true);
+  ready = () => { send.disabled = !!N.run || N.mode === 'list' || N.mode === 'folder' || N.mode === 'new' && !/[^.-]/.test(clean()) || !!N.mode && (!D.signed || taken) };
+  ready(); if (stuck) send.hidden = true;
+  pg.append(el('div', {}, el('span', {class: 'lb'}, 'Model'), el('button', {class: 'b mdl', onclick: notHere}, startOf(where), el('span', {class: 'dim', 'aria-hidden': 'true'}, '▾'))), dim('The account with the most of its week left does the work.'),
+    el('label', {}, el('span', {class: 'lb'}, 'Kind of session'), el('select', {'aria-label': 'Kind of session'}, el('option', {}, 'Ordinary'), el('option', {}, 'Manager'))),
+    sandbox(), text, ops(button('Add files', notHere), send));
+  const keepAt = $('main').querySelector('.pg')?.dataset.at === 'new' ? $('main').querySelector('.pg').scrollTop : 0; pg.dataset.at = 'new';
+  $('main').replaceChildren(head('New session'), pg); pg.scrollTop = keepAt;
+
+  function about(r) { return [r.secret ? 'private' : 'public', isOrg(r.name) && 'organisation', r.kind, r.about].filter(Boolean).join(' · ') }
+  function repoList() {
+    const found = el('div', {class: 'found'}), q = el('input', {type: 'search', 'aria-label': 'Repository', placeholder: 'Search, or type owner/name', autocomplete: 'off', spellcheck: 'false', oninput: () => { N.q = q.value; show() }}); q.value = N.q;
+    const take = r => { const p = hasRepo(r.name); p ? set({folder: p, mode: '', repo: null, q: '', inn: '', says: `${r.name} is in Workmate already. The session starts in its folder, ${nameOf(p)}.`}) : set({mode: 'got', repo: r}) };
+    const show = () => {
+      const t = N.q.trim(), hits = D.repos.filter(r => (r.name + ' ' + (r.about || '')).toLowerCase().includes(t.toLowerCase())), typed = /^[\w.-]+\/[\w.-]+$/.test(t) && !D.repos.some(r => r.name.toLowerCase() === t.toLowerCase());
+      const row = (r, says, word) => el('div', {class: 'repo'}, el('div', {}, el('b', {}, r.name), dim(says)), button(word, () => take(r), false, {'aria-label': `${word} ${r.name}`}));
+      found.replaceChildren(...hits.slice(0, 6).map(r => { const p = hasRepo(r.name); return row(r, p ? `here already, in ${nameOf(p)}` : `${about(r)} · ${r.ago}`, p ? 'Go there' : 'Choose') }), typed ? row({name: t, secret: false}, 'not in your list', 'Choose') : '',
+        hits.length > 6 ? dim(`And ${hits.length - 6} more. Type a part of the name.`) : !hits.length && !typed ? dim('Nothing found. An organisation can keep its repositories from Workmate until one of its owners approves that. You can also type owner/name.') : '');
+    };
+    show();
+    return el('div', {class: 'step new repos'}, ops(button('New repository', () => set({mode: 'new', name: N.q.includes('/') ? '' : N.q.trim()}, 'input[aria-label=Name]')), button('Cancel', quit)), el('div', {}, 'Or one that you can use already, the last changed first:'), q, found);
+  }
+  function newStep() {
+    const owner = el('select', {'aria-label': 'Owner', onchange: () => { N.owner = owner.value; sum() }}, el('option', {value: ME}, ME + ' (your own account)'), ...ORGS.map(o => el('option', {value: o}, o + ' (organisation)'))); owner.value = N.owner;
+    const name = el('input', {'aria-label': 'Name', autocomplete: 'off', spellcheck: 'false', oninput: () => { N.name = name.value; sum() }, onchange: () => set({})}); name.value = N.name;
+    const who = el('div', {class: 'ops', role: 'group', 'aria-label': 'Who can see it'}, ...[[false, 'Private'], [true, 'Public']].map(([o, t]) => button(t, () => { N.open = o; sum() }, false, {disabled: o && D.far})));
+    const says = el('div', {'aria-live': 'polite'});
+    const sum = () => {
+      [...who.children].forEach((b, i) => b.setAttribute('aria-pressed', String(!!i === N.open)));
+      says.replaceChildren(el('div', {}, `Will be github.com/${N.owner}/${clean() || '…'}. `, N.open ? el('span', {class: 'bad'}, 'Everybody on the internet can see it, with the name and email address in the commits.') : ORGS.includes(N.owner) ? 'Only who the organisation lets in can see it.' : 'Only you and who you invite can see it.'),
+        el('div', {}, ...comes(clean()), ' Nothing is made before you start.'), D.far ? dim(`You make a public one in the Workmate window on ${PC}.`) : '');
+      ready();
+    };
+    sum();
+    return el('div', {class: 'step new'}, el('b', {}, 'A new repository on GitHub'), inWhich(), el('div', {class: 'pair'}, el('label', {}, el('span', {class: 'lb'}, 'Owner'), owner), el('label', {}, el('span', {class: 'lb'}, 'Name'), name)), el('div', {}, el('span', {class: 'lb'}, 'Who can see it'), who), says, clash(),
+      ops(button('Choose an existing one', () => set({mode: 'list'}, '.repos input')), button('Cancel', quit)));
+  }
+  function runStep() {
+    const r = N.run, li = r.steps.map(([, t], i) => el('li', {class: i < r.at ? 'done' : i === r.at && r.busy ? 'spin' : i === r.at && r.bad ? 'bad' : ''}, t));
+    const box = el('div', {class: 'step new', role: r.bad ? 'alert' : 'status'}, el('b', {class: r.bad ? 'bad' : ''}, r.bad ? r.bad.title : N.mode === 'new' ? `Making ${N.owner}/${clean()}` : `Getting ${N.repo.name}`), r.bad ? el('div', {}, r.bad.text) : '', el('ul', {class: 'go'}, ...li));
+    if (r.busy) box.append(dim('You can leave this page. It goes on, and the session starts when this is ready.'));
+    if (r.bad) box.append(el('div', {}, 'Your task is still in the box below.'), ops(...r.bad.ways.map(([t, f], i) => button(t, f, !i))));
+    return box;
+  }
+  function start(path) {
+    if (!N.text.trim()) { text.focus(); return note('Write first what should be done.') }
+    if (!N.mode) return begin(N.folder);
+    const fresh = N.mode === 'new', full = fresh ? `${N.owner}/${clean()}` : N.repo.name, made = N.run?.made || [];
+    const steps = fresh ? [['folder', `Folder ${nameOf(path)}`], ['github', `Repository ${full}, ${N.open ? 'public' : 'private'}`], ['send', 'First commit sent, and the folder linked'], ['session', 'Session']] : [['get', `Get ${full}`], ['folder', `Folder ${nameOf(path)}, linked`], ['session', 'Session']];
+    const run = N.run = {steps, at: 0, busy: true, made, path};
+    const bare = () => { N.run = null; begin(path) };
+    const next = () => {
+      if (N.run !== run) return;
+      const [key] = steps[run.at] || [];
+      const stop = (title, text, ways) => { run.busy = false; run.bad = {title, text, ways}; D.fail = ''; draw() };
+      if (key === 'get' && D.fail === 'get') return stop('The connection broke', `${full} did not come in whole. Nothing was made on ${PC}.`, [['Try again', () => { N.run = null; start(path) }], ['Another one', () => set({run: null, mode: 'list', repo: null})]]);
+      if (key === 'github' && D.fail === 'refuse') return stop('GitHub refused it', `${N.owner} does not let its members make repositories. The folder is there already, and it is empty. It is not linked.`, [['Another owner or name', () => { delete D.folders[path]; set({run: null}, 'select[aria-label=Owner]') }], ['Start without GitHub', bare]]);
+      if (key === 'send' && D.fail === 'send') return stop('Not linked yet', 'The connection broke at the last step. The folder and the empty repository are there already, and nothing is made twice. No session can push from here until it is linked.', [['Go on', () => { delete run.bad; run.busy = true; draw(); setTimeout(next, 700) }], ['Start without GitHub', bare]]);
+      if (key === 'folder') { D.folders[path] = {files: fresh ? 'Nothing yet' : '96 files, 7 MB'}; run.made.push('folder'); if (!fresh) F(path).repo = full }
+      if (key === 'send') { F(path).repo = full; D.repos.unshift({name: full, secret: !N.open, ago: 'now'}) }
+      if (key === 'session') { N.run = null; return begin(path) }
+      run.at++; if (view === 'new') openNew(); drawList(); setTimeout(next, 800);
+    };
+    draw(); setTimeout(next, 900);
+  }
+  function begin(path) {
+    const id = String(Date.now()); D.sessions.unshift({id, title: N.text.trim().split('\n')[0].slice(0, 60), text: N.text.trim(), folder: path, state: 'running', ago: 'now'});
+    Object.assign(N, {folder: path, mode: '', repo: null, q: '', text: '', name: '', run: null, says: '', inn: ''}); go('s/' + id);
+  }
+}
+let boxed = false;
+function sandbox() {
+  const b = el('button', {class: 'opt', 'aria-pressed': String(boxed), onclick: () => { boxed = !boxed; b.replaceWith(sandbox()) }}, el('i', {'aria-hidden': 'true'}, boxed ? '✓' : ''), el('b', {}, 'Work in the sandbox'), el('small', {}, 'Only for this session. Behind a wall, on a copy of the folder.'));
+  return b;
+}
+const head = (title, to, ...more) => el('div', {class: 'head'}, el('button', {class: to ? 'i' : 'i back', 'aria-label': 'Back', onclick: () => to ? go(to) : PHONE.matches ? go('') : history.back()}, '←'), el('h2', {}, title), ...more);
+
+// ---- One session, only as far as it is needed here ----
+function openSession() {
+  const s = D.sessions.find(s => s.id === pathIn()), f = s && F(s.folder);
+  if (!s) return go('');
+  const busy = s.state === 'running';
+  $('main').replaceChildren(el('div', {id: 'head'}, el('div', {class: 'head'}, el('button', {class: 'i back', 'aria-label': 'Back', onclick: () => go('l/' + enc(s.folder))}, '←'), el('h2', {}, s.title), status(s)),
+      el('details', {open: true}, el('summary', {}, el('b', {}, nameOf(s.folder))), el('dl', {class: 'bare'}, el('dt', {}, 'Folder'), el('dd', {}, disk(s.folder)), el('dt', {}, 'GitHub'), el('dd', {}, f.repo || 'not linked'), el('dt', {}, 'Rules'), el('dd', {}, 'of ' + base(ruler(s.folder)))))),
+    el('div', {id: 'log'}, el('div', {class: 'u'}, el('div', {}, s.text || s.title)), el('div', {class: 'a'}, el('p', {}, s.text ? 'I look first at what is in the folder.' : busy ? 'I am changing the page with the prices.' : 'It is done. I tried it, and it works.'))),
+    el('div', {class: busy ? 'now busy' : 'now'}, el('b', {}, busy ? 'Working' : 'Ready'), el('span', {}, busy ? 'Reading files' : 'Waits for your next message')),
+    el('div', {class: 'cmp'}, el('textarea', {'aria-label': 'Message', placeholder: 'Message'}), busy ? el('button', {onclick: () => { s.state = 'idle'; draw() }}, 'Stop') : el('button', {onclick: notHere}, 'Send')));
+}
+
+// ---- The page of a folder ----
+function moved(p) { return U && U.now === p ? el('div', {class: 'back1', role: 'status'}, el('div', {}, U.says), ops(button('Put it back', () => { if (busyIn(U.now).length) return note('A session is at work in it. Stop it first.'); const u = U; shift(u.now, u.was); if (u.kept) delete F(u.was).rules; U = null; note('It is back where it was.'); go((view[0] === 'l' ? 'l/' : 'f/') + enc(u.was)) }), button('Leave it here', () => { U = null; draw() }))) : '' }
+function openFolder() {
+  const p = pathIn(), f = F(p); if (!f) return go('');
+  const line = (t, ...k) => [el('h1', {}, t), ...k], own = ruler(p) === p, top = !up(p);
+  $('main').replaceChildren(head('Settings of ' + base(p)), el('div', {class: 'pg'}, moved(p), el('p', {class: 'dim sm'}, disk(p)),
+    v2() === 'b' || top ? '' : D.far ? dim(`You rename and move a folder in the Workmate window on ${PC}.`) : ops(button('Rename', () => go('rn/' + enc(p))), button('Move', () => go('mv/' + enc(p)))),
+    line('New sessions', el('p', {class: 'dim sm'}, 'What a session here begins with. You can still choose something else each time.'), el('div', {}, el('span', {class: 'lb'}, 'Model'), el('button', {class: 'b mdl', onclick: notHere}, startOf(p), el('span', {class: 'dim'}, '▾')))),
+    line('GitHub', f.repo ? el('div', {}, el('b', {}, f.repo), dim('Linked')) : el('p', {}, 'Not linked to GitHub.'), ops(...(f.repo ? ['Open on GitHub', 'Unlink'] : ['Link a repository', 'Create on GitHub']).map(t => button(t, notHere)))),
+    line('Rules', el('p', {}, `${own ? 'This folder has its own rules.' : `The rules of ${base(ruler(p))} count here.`} May work here: ${mayWork(p)}. Pushing: ${rulesOf(p).push}. Auto mode: ${rulesOf(p).auto}.`)),
+    line('Instructions, skills and memory', f.notes ? el('ul', {class: 'what'}, ...f.notes.map(n => el('li', {}, el('span', {}, n)))) : el('p', {class: 'dim sm'}, 'Nothing is written for this folder yet.')),
+    top && f.root ? '' : line('Delete', el('p', {class: 'dim sm'}, 'You first see what goes away, and you can put it back later.'), ops(button('Delete this folder', notHere)))));
+}
+
+// ---- Moving and renaming ----
+function shift(from, to) {
+  const out = {}; for (const [p, f] of Object.entries(D.folders)) out[within(from, p) ? to + p.slice(from.length) : p] = f;
+  D.folders = out; for (const s of D.sessions) if (within(from, s.folder)) s.folder = to + s.folder.slice(from.length);
+  if (within(from, N.folder)) N.folder = to + N.folder.slice(from.length);
+}
+const barTo = (p, x) => x === up(p) ? 'it is here now' : within(p, x) ? 'the folder itself' : inRepo(x) ? 'a repository' : F(x.split('/')[0]).disk ? 'another disk' : F(x + '/' + base(p)) ? 'has one with this name' : '';
+const RANK = {no: 0, ask: 1, asks: 1, yes: 2, off: 0, 'only in the sandbox': 0, both: 2}, rank = v => RANK[v] ?? 2, SAY = {ask: 'asks first', asks: 'asks first', both: 'directly or in the sandbox'}, say = v => SAY[v] || v;
+function ruleRows(a, b) {
+  const rows = [...Object.keys(a.may).map(k => [`${k} may work`, a.may[k], b.may[k]]), ['Run commands', a.run, b.run], ['Push to GitHub', a.push, b.push], ['Auto mode', a.auto, b.auto], ['Where it works', a.where, b.where]];
+  return rows.filter(([, x, y]) => x !== y);
+}
+const table = (rows, from, to) => el('div', {class: 'tb rule2'}, el('table', {}, el('tr', {}, el('th', {}, ''), el('th', {}, 'Now, in ' + from), el('th', {}, 'After, in ' + to)), ...rows.map(([t, x, y]) => el('tr', {}, el('td', {}, t), el('td', {}, say(x)), el('td', {class: rank(y) > rank(x) ? 'more' : ''}, say(y) + (rank(y) > rank(x) ? ', more' : rank(y) < rank(x) ? ', less' : ''))))));
+function busyBox(p) {
+  const list = busyIn(p); if (!list.length) return '';
+  return el('div', {class: 'lost', role: 'alert'}, el('b', {class: 'bad'}, list.length > 1 ? `${list.length} sessions are at work in it` : 'A session is at work in it'), ...list.map(s => el('div', {}, s.title)), el('div', {}, 'Stop it first. What it did stays, and it goes on in the new place with your next message.'),
+    ops(button('Stop it', () => { list.forEach(s => s.state = 'idle'); draw() }), button('Open it', () => go('s/' + list[0].id))));
+}
+const heldBox = () => M?.held ? el('div', {class: 'lost', role: 'alert'}, el('b', {class: 'bad'}, 'Another program has a file open in it'), el('div', {}, 'Nothing changed. Close that program, often an editor or a terminal, and try again.')) : '';
+function perform(path, to, kept, says) {
+  if (D.held) { D.held = false; M.held = true; return draw() }
+  M.busy = true; draw();
+  setTimeout(() => { if (kept) F(path).rules = structuredClone(rulesOf(path)); shift(path, to); M = null; Object.assign(A, {pick: to, moving: false, step: ''}); U = {now: to, was: path, kept, says}; go((v2() === 'b' ? 'l/' : 'f/') + enc(to)) }, 900);
+}
+const goesAlong = p => { const f = F(p), all = sessionsIn(p), n = Object.keys(D.folders).filter(x => within(p, x) && x !== p).length, notes = Object.keys(D.folders).filter(x => within(p, x)).reduce((t, x) => t + (F(x).notes?.length || 0), 0);
+  return el('ul', {class: 'what'}, ...[['Files', f.files], n && ['Folders in it', String(n)], all.length && ['Sessions, with their own copies', String(all.length)], f.repo && ['Link with GitHub', f.repo], notes && ['Its own instructions, skills and memory', String(notes)], f.shared && ['Shared files', String(f.shared)], f.rules && ['Its own rules', 'as they are']].filter(Boolean).map(([a, b]) => el('li', {}, el('span', {}, a), el('span', {}, b)))) };
+function openMove() {
+  const p = pathIn(), to = pathIn(2), f = F(p); if (!f) return go('');
+  if (M?.path !== p || M.to !== to) M = {path: p, to, kept: false, held: M?.held && M.path === p && M.to === to};
+  const pg = el('div', {class: 'pg'}), now = up(p), cancel = button('Cancel', () => { M = null; Object.assign(A, {moving: false}); go((v2() === 'b' ? 'l/' : 'f/') + enc(p)) });
+  const into = placeSelect('Into', to, v => go(`mv/${enc(p)}/${enc(v)}`), {off: x => barTo(p, x)});
+  if (!to) into.querySelector('select').prepend(el('option', {value: '', disabled: true}, 'Choose a folder')), into.querySelector('select').value = '';
+  pg.append(into);
+  if (to) {
+    const a = rulesOf(p), b = rulesOf(to), rows = f.rules ? [] : ruleRows(a, b), wider = rows.some(([, x, y]) => rank(y) > rank(x));
+    const above = x => { const out = []; for (; x; x = up(x)) out.push(...(F(x).notes || [])); return out }, was = above(now), will = above(to), goes = was.filter(n => !will.includes(n)), comes = will.filter(n => !was.includes(n)), m0 = startOf(p), m1 = f.start || startOf(to);
+    pg.append(el('p', {class: 'dim sm'}, `From ${disk(p)} to ${disk(to + '/' + base(p))}. The folder really moves on ${PC}.`), busyBox(p), heldBox(),
+      el('h2', {}, 'Rules and accounts'));
+    if (f.rules) pg.append(el('p', {}, `${base(p)} has its own rules. They go along, so nothing changes in who may do what.`));
+    else if (!rows.length) pg.append(el('p', {}, 'The same rules count there.'));
+    else pg.append(el('div', {class: 'duo', role: 'group', 'aria-label': 'Which rules'}, ...[[false, `Follow ${base(ruler(to))}`, 'The rules of its new place'], [true, 'Keep what counts now', 'As rules of its own']].map(([k, t, s]) => el('button', {'aria-pressed': String(M.kept === k), onclick: () => { M.kept = k; draw() }}, t, el('small', {}, s)))),
+      M.kept ? el('p', {}, `Nothing changes in who may do what. A later change in ${base(ruler(to))} does not reach ${base(p)}.`) : table(rows, base(ruler(p)), base(ruler(to))), !M.kept && wider ? el('p', {class: 'bad'}, `Agents may do more there than in ${base(ruler(p))}.`) : '');
+    pg.append(el('h2', {}, 'Instructions, skills and memory'), goes.length || comes.length || m0 !== m1 ? el('ul', {class: 'what'}, ...goes.map(n => el('li', {}, el('span', {}, n), el('span', {}, 'counts no more'))), ...comes.map(n => el('li', {}, el('span', {}, n), el('span', {class: ''}, 'counts from now on'))), m0 !== m1 ? el('li', {}, el('span', {}, 'New sessions begin with'), el('span', {}, m1)) : '') : el('p', {}, 'The same ones count there.'),
+      el('h2', {}, 'Goes along'), goesAlong(p), dim('Other programs that know the old place, such as an editor or a shortcut, do not follow. You can put it back afterwards.'));
+  } else pg.append(el('p', {class: 'dim sm'}, 'You first see what changes. Nothing moves before you say so.'));
+  const move = button(M.busy ? 'Moving…' : M.held ? 'Try again' : 'Move', () => { M.held = false; perform(p, to + '/' + base(p), M.kept, `Moved from ${nameOf(now)} to ${nameOf(to)}.`) }, true, {disabled: !to || M.busy || !!busyIn(p).length});
+  pg.append(ops(move, cancel));
+  $('main').replaceChildren(head('Move ' + base(p), (v2() === 'b' ? 'l/' : 'f/') + enc(p)), pg);
+}
+function openRename() {
+  const p = pathIn(), f = F(p); if (!f) return go('');
+  if (M?.path !== p || !M.rename) M = {path: p, rename: true, name: base(p)};
+  const says = el('div', {'aria-live': 'polite'}), name = el('input', {'aria-label': 'Name', autocomplete: 'off', spellcheck: 'false', oninput: () => { M.name = name.value; sum() }, onkeydown: e => e.key === 'Enter' && !ok.disabled && ok.click()}); name.value = M.name;
+  const ok = button(M.busy ? 'Renaming…' : M.held ? 'Try again' : 'Rename', () => { M.held = false; perform(p, up(p) + '/' + M.name.trim(), false, `${base(p)} is now called ${M.name.trim()}.`) }, true);
+  const sum = () => { const n = M.name.trim(), to = up(p) + '/' + n, bad = /[\\/:*?"<>|]/.test(n) ? 'A name cannot have \\ / : * ? " < > or |.' : n !== base(p) && F(to) ? `${nameOf(up(p))} has a folder with that name already.` : '';
+    says.replaceChildren(bad ? el('div', {class: 'bad'}, bad) : dim(`Will be ${disk(up(p) + '/' + (n || '…'))}. The folder really gets this name on ${PC}.`)); ok.disabled = !n || n === base(p) || !!bad || M.busy || !!busyIn(p).length };
+  sum();
+  const back = (v2() === 'b' ? 'l/' : 'f/') + enc(p);
+  $('main').replaceChildren(head('Rename ' + base(p), back), el('div', {class: 'pg'}, busyBox(p), heldBox(), el('label', {}, el('span', {class: 'lb'}, 'Name'), name), says,
+    el('p', {}, 'Rules, accounts and instructions stay the same.' + (f.repo ? ` The repository on GitHub keeps its own name, ${f.repo}.` : '')), el('h2', {}, 'Goes along'), goesAlong(p), ops(ok, button('Cancel', () => { M = null; go(back) }))));
+}
+
+// ---- The two columns ----
+function nameBox(p, done, cancel, says) {
+  const name = el('input', {'aria-label': 'Name of the new folder', placeholder: 'Name', autocomplete: 'off', spellcheck: 'false', onkeydown: e => { if (e.key === 'Enter') make(); if (e.key === 'Escape') cancel() }}), bad = el('div', {class: 'bad sm', role: 'alert'});
+  const make = () => { const n = name.value.trim(), to = p + '/' + n; if (!n) return name.focus(); if (F(to)) return bad.textContent = 'There is a folder with that name already.'; D.folders[to] = {files: 'Nothing yet'}; done(to) };
+  return [says ? el('p', {class: 'dim sm'}, says) : '', name, bad, ops(button('Make', make, true), button('Cancel', cancel))];
+}
+let at = 'Work/shop';
+const narrow = () => innerWidth < 1164, isThin = () => !PHONE.matches && !A.on && (thin ?? narrow());
+function drawList() {
+  const wide = !isThin(), list = $('list'), rows = [], cur = view.startsWith('s/') ? D.sessions.find(s => s.id === pathIn())?.folder : at;
+  $('side').classList.toggle('thin', !wide); $('folda').textContent = wide ? '«' : '»'; $('folda').title = (wide ? 'Fold' : 'Unfold') + ' the folders'; $('folda').setAttribute('aria-label', $('folda').title); $('folda').onclick = () => { thin = wide; draw() };
+  if (!wide) return list.replaceChildren(...paths().filter(p => p.split('/').length < 3).map(p => el('button', {class: 'mk' + (cur && within(p, cur) && up(p) ? ' in' : ''), title: p, 'aria-label': base(p), 'aria-current': String(at === p), onclick: () => choose(p)}, base(p).slice(0, 2).toUpperCase())));
+  if (A.on) return arrange(list);
+  const shown = paths().filter(p => p.split('/').length < 3 && !F(p).disk), other = paths().filter(p => F(p).disk);
+  const row = p => { const n = p.split('/').length < 2 && p === 'Work' ? 0 : sessionsIn(p).length, here = at === p || p !== 'Work' && within(p, at); return el('button', {class: `row fo d${p.split('/').length - 1}` + (n ? '' : ' quiet') + (cur && within(p, cur) && p !== 'Work' ? ' in' : ''), title: disk(p), 'aria-current': String(here), onclick: () => choose(p)}, el('b', {}, base(p)), el('span', {}, n ? el('span', {class: 'dim sm'}, String(n)) : '')) };
+  rows.push(...shown.map(row)); if (other.length) rows.push(el('p', {class: 'cap'}, el('span', {}, 'Other folders')), ...other.map(row));
+  if (v2() === 'b' && !D.far) rows.push(el('button', {class: 'arrow', onclick: () => { Object.assign(A, {on: true, pick: '', moving: false, step: ''}); draw() }}, '⇅ Arrange folders'));
+  list.replaceChildren(...rows);
+}
+// Variant b: the whole tree in the first column, to pick something up and put it down.
+function arrange(list) {
+  const rows = [], over = (r, on) => r.classList.toggle('over', on), put = (p, to) => { if (!barTo(p, to)) { A.pick = p; go(`mv/${enc(p)}/${enc(to)}`) } else note(`${base(p)} cannot go in ${base(to)}: ${barTo(p, to)}.`) };
+  rows.push(el('div', {class: 'arr'}, el('p', {class: 'sm'}, A.moving ? `Where does ${base(A.pick)} go?` : (PHONE.matches ? 'Choose a folder.' : 'Choose a folder, or drag it to another one.') + ' You always see first what changes.'), ops(A.moving ? button('Cancel', () => { A.moving = false; draw() }) : button('Done', () => { A.on = false; M = null; if (/^(mv|rn)/.test(view)) go('l/' + enc(at)); else draw() }))));
+  for (const p of paths()) {
+    const why = A.moving && barTo(A.pick, p), fixed = !up(p), r = el('button', {class: `row fo d${p.split('/').length - 1}`, title: disk(p), 'aria-current': String(A.pick === p), disabled: !!why && p !== A.pick, draggable: fixed ? 'false' : 'true',
+      onclick: () => { if (A.moving) { if (p !== A.pick) put(A.pick, p) } else { A.pick = A.pick === p ? '' : p; A.step = ''; draw() } },
+      ondragstart: e => { e.dataTransfer.setData('text/plain', p); A.drag = p }, ondragover: e => { if (A.drag && !barTo(A.drag, p)) { e.preventDefault(); over(r, true) } }, ondragleave: () => over(r, false), ondrop: e => { e.preventDefault(); over(r, false); put(A.drag, p) }},
+      el('b', {}, base(p)), el('span', {class: 'dim sm'}, A.moving ? p === A.pick ? 'this one' : why ? '' : 'put here' : F(p).repo ? 'GitHub' : F(p).rules && up(p) ? 'own rules' : ''));
+    rows.push(r);
+    if (A.pick === p && !A.moving) rows.push(el('div', {class: 'arr'}, A.step === 'make' ? nameBox(p, to => { Object.assign(A, {pick: to, step: ''}); draw() }, () => { A.step = ''; draw() }, 'A new folder in ' + base(p)) : F(p).disk ? el('p', {class: 'dim sm'}, 'It is on another disk. Its name and place stay as they are.') : ops(inRepo(p) ? '' : button('New folder', () => { A.step = 'make'; draw(); $('list').querySelector('input')?.focus() }), fixed ? '' : button('Rename', () => go('rn/' + enc(p))), fixed ? '' : button('Move', () => { A.moving = true; draw() }))));
+  }
+  const top = list.scrollTop; list.replaceChildren(...rows); list.scrollTop = top;
+}
+function choose(p) { at = p; making = null; if (PHONE.matches) go('l/' + enc(p)); else { if (view.startsWith('l/')) go('l/' + enc(p)); else draw() } }
+function drawSub() {
+  const p = F(at) ? at : at = 'Work', f = F(p), [top, sess, dirs] = $('in').children, above = p.split('/').slice(0, -1).map((n, i, l) => l.slice(0, i + 1).join('/')), list = D.sessions.filter(s => s.folder === p), in1 = kids(p), canMake = !f.repo && !f.disk && v2() === 'a';
+  $('sub').querySelector('.head').replaceChildren(el('div', {class: 'where'}, el('div', {class: 'path', role: 'group', 'aria-label': 'Where this is'}, ...above.length ? above.flatMap(x => [el('button', {class: 'short', onclick: () => choose(x)}, base(x)), el('i', {'aria-hidden': 'true'}, '/')]) : [el('span', {}, f.root ? 'Work folder' : 'Other folders')])),
+    el('div', {class: 'here'}, el('button', {class: 'i up' + (above.length ? '' : ' back'), 'aria-label': above.length ? 'Up to ' + base(up(p)) : 'Back to the list', onclick: () => above.length ? choose(up(p)) : go('')}, above.length ? '↑' : '←'), el('h2', {}, base(p)), el('button', {class: 'i', 'aria-label': 'Settings of ' + base(p), title: 'Rules and settings', onclick: () => go('f/' + enc(p))}, '⚙\uFE0E')));
+  top.replaceChildren(...[view.startsWith('f/') && !PHONE.matches ? '' : moved(p)].filter(Boolean));
+  const part = (name, n, more) => el('div', {class: 'ph'}, el('h3', {}, name), el('span', {class: 'dim'}, String(n)), more || ''), none = t => el('p', {class: 'none dim sm'}, t);
+  sess.replaceChildren(part('Sessions', list.length, el('button', {class: 'b', 'aria-label': 'New session in ' + base(p), onclick: () => { if (!N.run) Object.assign(N, {folder: p, mode: '', says: '', repo: null}); go('new') }}, '+ New session')), ...list.length ? list.map(s => el('button', {class: 'row', 'aria-current': String(view === 's/' + s.id), onclick: () => go('s/' + s.id)}, el('b', {}, s.title), status(s), el('small', {}, s.ago))) : [none('No sessions here yet.')]);
+  dirs.replaceChildren(...in1.length || canMake ? [part('Folders', in1.length, canMake ? el('button', {class: 'b', 'aria-label': 'New folder in ' + base(p), onclick: () => { making = p; draw(); dirs.querySelector('input')?.focus() }}, '+ New folder') : ''),
+    making === p ? el('div', {class: 'step'}, nameBox(p, to => { making = null; draw(); note(`Made ${base(to)}. It follows the rules of ${base(ruler(to))}.`) }, () => { making = null; draw() })) : '',
+    ...in1.length ? in1.map(x => el('button', {class: 'row fo' + (sessionsIn(x).length ? '' : ' quiet'), title: disk(x), onclick: () => choose(x)}, el('b', {}, base(x)), el('span', {class: 'dim', 'aria-hidden': 'true'}, '›'))) : [none('No folders in it.')]].filter(Boolean) : []);
+}
+
+function draw() {
+  const kind = view.split('/')[0]; if (kind === 'l') at = F(pathIn()) ? pathIn() : 'Work'; else if (/^(f|mv|rn)$/.test(kind) && F(pathIn())) at = pathIn(); else if (kind === 's') at = D.sessions.find(s => s.id === pathIn())?.folder || at;
+  document.body.className = PHONE.matches ? kind === '' || A.on && !/^(mv|rn)$/.test(kind) ? '' : kind === 'l' ? 'sub' : 'open' : 'open sub';
+  $('sub').hidden = A.on && !PHONE.matches && innerWidth < 1024;
+  const page = {new: openNew, s: openSession, f: openFolder, mv: openMove, rn: openRename}[kind];
+  if (page) page(); else if (!$('main').firstChild || !PHONE.matches && /^(l|)$/.test(kind)) { const s = D.sessions.find(s => s.folder === at); $('main').replaceChildren(el('div', {class: 'pg'}, el('p', {class: 'dim'}, A.on ? 'Choose a folder in the first column. What changes shows here.' : s ? 'Choose a session, or start one.' : 'Nothing is open.'))) }
+  drawList(); drawSub(); if (!$('panel').hidden) drawPanel();
+}
+
+// ---- The controls of the prototype ----
+const TASK = 'Show the tides of this week in the shop window';
+const newWith = x => { Object.assign(N, {text: TASK}, x); return 'new' }, repo = n => D.repos.find(r => r.name === n);
+const STATES = [
+  ['New session (#265)', [
+    ['folder', 'The ordinary case: a folder that is there', () => newWith({text: ''})],
+    ['list', 'A repository from GitHub: the list', () => newWith({mode: 'list'})],
+    ['chosen', 'One was chosen', () => newWith({mode: 'got', repo: repo('harbour-lane/tide-table')})],
+    ['clash', 'Its name is taken there', () => newWith({mode: 'got', repo: repo('robin-example/price-list')})],
+    ['here', 'It is in Workmate already', () => newWith({folder: 'Work/shop/menu-board', says: 'harbour-lane/menu-board is in Workmate already. The session starts in its folder, Work / shop / menu-board.'})],
+    ['none', 'Nothing found', () => newWith({mode: 'list', q: 'lighthouse'})],
+    ['nosign', 'No GitHub on this computer', () => { D.signed = false; return newWith({mode: 'list'}) }],
+    ['make', 'A new repository', () => newWith({mode: 'new', name: 'tide-window'})],
+    ['failget', 'Getting it fails: press the button', () => { D.fail = 'get'; return newWith({mode: 'got', repo: repo('harbour-lane/tide-table')}) }],
+    ['failsend', 'It fails halfway: press the button', () => { D.fail = 'send'; return newWith({mode: 'new', name: 'tide-window'}) }],
+    ['refuse', 'The organisation refuses: press the button', () => { D.fail = 'refuse'; return newWith({mode: 'new', name: 'tide-window', owner: 'harbour-lane'}) }],
+    ['first', 'The first day: only a work folder', () => { D.folders = {Work: D.folders.Work}; D.sessions = []; D.signed = false; at = 'Work'; return newWith({folder: 'Work', text: ''}) }]]],
+  ['Folders (#266)', [
+    ['add', 'Make a folder in another one', () => { at = 'Work/shop'; if (v2() === 'b') A = {on: true, pick: 'Work/shop', step: 'make'}; else making = 'Work/shop'; return 'l/' + enc('Work/shop') }],
+    ['where', 'Where you begin to rename or move', () => { if (v2() === 'b') { A = {on: true, pick: 'Work/shop/menu-board', step: ''}; return 'l/' + enc('Work/shop/menu-board') } return 'f/' + enc('Work/shop/menu-board') }],
+    ['rename', 'Rename', () => { A.on = v2() === 'b'; A.pick = 'Work/shop/menu-board'; return 'rn/' + enc('Work/shop/menu-board') }],
+    ['less', 'Move: agents may do less there', () => { A.on = v2() === 'b'; A.pick = 'Work/shop/menu-board'; return `mv/${enc('Work/shop/menu-board')}/${enc('Work/museum')}` }],
+    ['more', 'Move: agents may do more there', () => { A.on = v2() === 'b'; A.pick = 'Work/museum/audio-tour'; return `mv/${enc('Work/museum/audio-tour')}/${enc('Work/shop')}` }],
+    ['own', 'Move: it has its own rules', () => { A.on = v2() === 'b'; A.pick = 'Work/museum'; return `mv/${enc('Work/museum')}/${enc('Work/garden')}` }],
+    ['busy', 'Move: a session is at work in it', () => { A.on = v2() === 'b'; A.pick = 'Work/shop/webshop'; return `mv/${enc('Work/shop/webshop')}/${enc('Work/garden')}` }],
+    ['held', 'Move: another program holds it, press Move', () => { D.held = true; A.on = v2() === 'b'; A.pick = 'Work/shop/price-list'; return `mv/${enc('Work/shop/price-list')}/${enc('Work/garden')}` }],
+    ['far', 'The page of a folder on a phone', () => { D.far = true; return 'f/' + enc('Work/shop/menu-board') }]]]];
+function drawPanel() {
+  const two = (label, now, opts, set) => el('div', {class: 'duo', role: 'group', 'aria-label': label}, ...opts.map(([v, t]) => el('button', {'aria-pressed': String(now === v), onclick: () => set(v)}, t)));
+  const turn = (i, v) => { const x = [v1(), v2()]; x[i] = v; A.on = false; location.hash = `#${x[0] === x[1] ? x[0] : x.join('')}/${view}` };
+  $('panel').replaceChildren(el('h2', {}, 'Where you begin a repository (#265)'), two('Variant of New session', v1(), [['a', 'a. A button under Folder'], ['b', 'b. In the list of folders']], v => turn(0, v)),
+    el('h2', {}, 'Where you arrange folders (#266)'), two('Variant of arranging', v2(), [['a', 'a. On the page of a folder'], ['b', 'b. In the first column']], v => turn(1, v)),
+    el('h2', {}, 'Seen from'), two('Seen from', D.far, [[false, 'The window of the computer'], [true, 'A phone']], v => { D.far = v; A.on = false; draw() }),
+    ...STATES.flatMap(([t, list]) => [el('h2', {}, t), ...list.map(([k, says]) => el('button', {class: 'go2', onclick: () => { $('panel').hidden = true; $('proto').setAttribute('aria-expanded', 'false'); const h = `#${V}/=${k}`; if (location.hash === h) read(); else location.hash = h }}, says))]),
+    el('h2', {}, 'What is assumed'), el('ul', {}, ...[
+      'Nothing is made before you press the button to start. So there is nothing to undo when you change your mind.',
+      'A repository becomes a folder itself, in the folder that is chosen. If that is a repository, it goes beside it.',
+      'A new repository begins with one empty commit, so each session gets a copy of its own at once.',
+      'New folder loses its choice for GitHub: From GitHub does that now.',
+      'From a phone you can choose a repository or make a private one. Public, renaming and moving are only in the window. This is a question.',
+      'Moving is real: the folder moves on the disk. Only on the same disk and the same computer.',
+      'A session at work has to stop first. Workmate never stops it by itself.',
+      'All names are made up. Buttons outside these two wishes do nothing.'].map(t => el('li', {}, t))), ops(button('Start over', () => { reset(); at = 'Work/shop'; go('new'); draw() })));
+}
+$('proto').onclick = () => { const p = $('panel'); p.hidden = !p.hidden; $('proto').setAttribute('aria-expanded', String(!p.hidden)); if (!p.hidden) drawPanel() };
+$('new').onclick = () => { A.on = false; if (!N.run) Object.assign(N, {folder: homeFor(at) === at || F(at).repo ? at : N.folder, mode: '', says: '', repo: null}); go('new') };
+$('set').onclick = notHere;
+addEventListener('hashchange', read); PHONE.addEventListener('change', draw); addEventListener('resize', () => { if (!document.activeElement?.matches('input,textarea,select')) draw() });
+reset(); read();
+</script>
+</body>
+</html>
