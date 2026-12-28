@@ -586,14 +586,18 @@ func TestNarrowingsArriveInOrder(t *testing.T) {
 	n.srv.computers["one"] = l
 	n.srv.mu.Unlock()
 	done := make(chan error)
-	n.srv.mu.Lock() // nobody can send yet, so without an order each of them would be numbered by now
+	n.srv.mu.Lock() // nobody can send yet, so the others have to wait for their numbers
 	for range 10 {
 		go func() { done <- n.srv.cut(make([]cut, 5)...) }()
 	}
 	for until := time.Now().Add(300 * time.Millisecond); len(cutsOf(n.srv)) < 50 && time.Now().Before(until); {
 		time.Sleep(5 * time.Millisecond)
 	}
+	numbered := len(cutsOf(n.srv))
 	n.srv.mu.Unlock()
+	if numbered > 5 {
+		t.Errorf("%d have a number before the first were sent", numbered)
+	}
 	for range 10 {
 		if err := <-done; err != nil {
 			t.Fatal(err)
