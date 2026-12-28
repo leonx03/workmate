@@ -91,10 +91,10 @@ func besides(ctx context.Context, folder, temp, url, token string) (a aside, don
 }
 
 // settings lists what counts in a repository, and where that comes from.
-func settings(ctx context.Context, dir string) (out []setting) {
+func settings(ctx context.Context, env []string, dir string) (out []setting, err error) {
 	var b bytes.Buffer
-	if into(ctx, dir, &b, "config", "--null", "--show-scope", "--list") != nil {
-		return nil // an older git
+	if err := intoWith(ctx, env, dir, &b, "config", "--null", "--show-scope", "--list"); err != nil {
+		return nil, err // also with a git from before 2.26
 	}
 	parts := strings.Split(b.String(), "\x00")
 	for i := 0; i+1 < len(parts); i += 2 {
@@ -104,31 +104,41 @@ func settings(ctx context.Context, dir string) (out []setting) {
 		}
 		out = append(out, setting{parts[i], key, value})
 	}
-	return out
+	return out, nil
 }
 
-// personal gives what a person wrote for folders in this place, in settings of
-// their own: git reads those by itself only for a repository that is there. Of
-// the folder it takes only that some of its files are still at the address.
-func personal(ctx context.Context, folder, dir, url string) (out []setting) {
+// placed gives what a person wrote for folders in this place, in settings of
+// their own. The list is of the folder. For the repository aside in dir, git
+// finds the rest by itself.
+func placed(ctx context.Context, env []string, dir string, list []setting) (out []setting, err error) {
 	theirs := func(s setting) bool { return s.scope == "global" || s.scope == "system" }
-	list, places, part := settings(ctx, folder), false, false
+	if !slices.ContainsFunc(list, func(s setting) bool { return theirs(s) && strings.HasPrefix(s.key, "includeif.") }) {
+		return nil, nil
+	}
+	there, err := settings(ctx, env, dir)
+	if err != nil {
+		return nil, err
+	}
+	known := map[setting]int{}
+	for _, s := range there {
+		known[s]++
+	}
 	for _, s := range list {
-		places = places || theirs(s) && strings.HasPrefix(s.key, "includeif.")
-		part = part || s.scope == "local" && strings.HasPrefix(s.key, "remote.") && strings.HasSuffix(s.key, ".promisor") && s.value == "true"
-	}
-	if places {
-		known := map[setting]int{}
-		for _, s := range settings(ctx, dir) {
-			known[s]++
-		}
-		for _, s := range list {
-			if known[s]--; known[s] < 0 && theirs(s) && !strings.HasPrefix(s.key, "include") {
-				out = append(out, s)
-			}
+		if known[s]--; known[s] < 0 && theirs(s) && !strings.HasPrefix(s.key, "include") {
+			out = append(out, s)
 		}
 	}
-	if part {
+	return out, nil
+}
+
+// personal is placed for an address. Of the folder it takes only that some of its
+// files are still at that address.
+func personal(ctx context.Context, folder, dir, url string) []setting {
+	list, _ := settings(ctx, nil, folder)
+	out, _ := placed(ctx, nil, dir, list)
+	if slices.ContainsFunc(list, func(s setting) bool {
+		return s.scope == "local" && strings.HasPrefix(s.key, "remote.") && strings.HasSuffix(s.key, ".promisor") && s.value == "true"
+	}) {
 		out = append(out, setting{key: "remote.origin.url", value: url}, setting{key: "remote.origin.promisor", value: "true"})
 	}
 	return out

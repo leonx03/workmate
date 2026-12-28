@@ -2,8 +2,12 @@ package git
 
 import (
 	"os/exec"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
+
+	"golang.org/x/sys/windows"
 )
 
 const createNoWindow = 0x08000000
@@ -25,4 +29,18 @@ func whole(c *exec.Cmd) {
 		}
 		return c.Process.Kill()
 	}
+}
+
+// onDisk reports whether a file is on a disk of this computer, by its name. Two
+// strokes begin the name of another computer, and a letter can stand for one too.
+func onDisk(path string) bool {
+	path = filepath.FromSlash(path)
+	if strings.HasPrefix(path, `\\`) {
+		return false
+	}
+	if letter := filepath.VolumeName(path); letter != "" {
+		root, err := windows.UTF16PtrFromString(letter + `\`)
+		return err == nil && windows.GetDriveType(root) != windows.DRIVE_REMOTE
+	}
+	return true
 }
