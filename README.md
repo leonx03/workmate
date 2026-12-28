@@ -59,10 +59,10 @@ Both have to know this already. An app or server from before it is replaced by h
 Do this in a window of your own on the computer with the app, never from a session: its own agent is stopped for it. For the server, stand in the folder with `compose.yaml`.
 
 1. **Get the new app**, and put it in a folder of its own, not over the old one.
-2. **Get the new server ready**, if you replace that too. First keep the one in use, then make the new one. This replaces nothing yet:
+2. **Get the new server ready**, if you replace that too. First keep the one that runs, then make the new one. This replaces nothing yet, and you can do it again. On Windows, use PowerShell. If a line fails, stop there:
 
    ```
-   docker tag workmate-server workmate-server:before
+   docker tag $(docker compose images -q server) workmate-server:before
    git pull
    docker compose build
    ```
@@ -89,7 +89,7 @@ Do this in a window of your own on the computer with the app, never from a sessi
 5. **Wait.** It says what it waits for. If something takes very long, it asks you to choose. With `-apart` it goes on without the window, and you choose on the page of Workmate.
 6. **Look how it went**: in the window, or in `replace.json` in the settings, `%AppData%\workmate` on Windows and `~/.config/workmate` on Linux. `outcome` is `replaced`, `back` (the old version is there again, and `why` says the reason), `server` (only the server is new) or `nothing`.
 
-Was it cut off, for example because the power failed? Start it again with the same words. It first repairs what was half done. 
+Was it cut off, for example because the power failed, or does it say that not all is back? Start it again with the same words, before you do step 2 again. It first repairs what was half done.
 The old app stays beside the new one as `workmate.exe.before` or `workmate.before`, until the next update that works. To go back to it by hand, close nothing and do the same with that file as the new app: `-new C:\Workmate\workmate.exe.before`. The version that you leave is then the one that is kept.
 
 ### With the button in Workmate
